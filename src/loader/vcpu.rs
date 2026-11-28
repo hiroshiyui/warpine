@@ -396,7 +396,18 @@ impl super::Loader {
         // Mutex semaphores it still owns lose their owner (ERROR_SEM_OWNER_DIED
         // for the next requester); before its vCPU can go to a new thread.
         self.shared.sem_mgr.lock_or_recover().owner_ended(vcpu_id, tid);
-        let (outcome, memory) = {
+        // Its memory and its slot of the session's THREADS= limit go back
+        // before the table says it ended: a DosWaitThread that sees it ended
+        // (it polls, and wakes at any thread's end) must find both free for
+        // the next thread or child process (a CI run of threads_limit_test
+        // on a slow host, 2026-11-28). Its vCPU runs no guest code any more.
+        let memory = self.shared.threads.table.lock_or_recover().take_memory(tid);
+        super::guest_mem::set_thread_tlm_backing(0);
+        if let Some(mem) = memory {
+            self.release_thread_memory(mem.stack, mem.tib, mem.paging);
+        }
+        self.shared.thread_slots.lock_or_recover().release_thread();
+        let (outcome, _) = {
             let mut table = self.shared.threads.table.lock_or_recover();
             let ended = table.end(tid);
             // Only created threads' vCPUs are reused (thread 1's runs on the
@@ -406,14 +417,8 @@ impl super::Loader {
             }
             ended
         };
-        if let Some(mem) = memory {
-            self.release_thread_memory(mem.stack, mem.tib, mem.paging);
-        }
-        super::guest_mem::set_thread_tlm_backing(0);
         // A critical section the thread was in ends with it.
         self.shared.threads.release_crit_sec(tid);
-        // So does its slot of the session's THREADS= limit.
-        self.shared.thread_slots.lock_or_recover().release_thread();
         match end {
             ThreadEnd::Thread(rc) => {
                 info!("  [VCPU {}] Thread {} ended (rc={}).", vcpu_id, tid, rc);

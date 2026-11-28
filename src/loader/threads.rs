@@ -176,6 +176,12 @@ impl ThreadTable {
 
     /// Thread `tid` has ended. Returns whether it was the last one and the
     /// guest memory to free.
+    /// Take thread `tid`'s memory (stack, TIB, paging block) out of the
+    /// table, to be given back before the thread is marked ended ([`Self::end`]).
+    pub fn take_memory(&mut self, tid: u32) -> Option<ThreadMemory> {
+        self.memory.remove(&tid)
+    }
+
     pub fn end(&mut self, tid: u32) -> (EndOutcome, Option<ThreadMemory>) {
         let was_running = self.running.remove(&tid);
         self.killed.remove(&tid);
@@ -571,6 +577,20 @@ mod tests {
         assert_eq!(t.end(2), (EndOutcome::ThreadOnly, Some(MEM)));
         assert!(!t.is_running(2));
         assert_eq!(t.running_count(), 2);
+    }
+
+    /// A thread's memory is taken before it is marked ended (`end_thread`
+    /// gives it back first, so a DosWaitThread that sees it ended finds it
+    /// free); then `end` has none left to give, and the thread still ends
+    /// once, waitable.
+    #[test]
+    fn memory_is_taken_before_the_thread_is_marked_ended() {
+        let mut t = with_threads(&[2]);
+        assert_eq!(t.take_memory(2), Some(MEM));
+        assert_eq!(t.wait(MAIN_TID, 2), WaitOutcome::Running, "not ended yet");
+        assert_eq!(t.end(2), (EndOutcome::ThreadOnly, None), "nothing left to give back");
+        assert_eq!(t.wait(MAIN_TID, 2), WaitOutcome::Ended(2));
+        assert_eq!(t.take_memory(2), None);
     }
 
     #[test]
