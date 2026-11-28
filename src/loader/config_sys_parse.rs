@@ -10,12 +10,19 @@ use std::ffi::OsStr;
 
 /// The CONFIG.SYS Warpine reads.
 pub const CONFIG_SYS_PATH: &str = "C:\\CONFIG.SYS";
-/// Smallest `THREADS=` value (unverified: 32 in some sources).
+/// Smallest `THREADS=` value (unverified: the Command Reference gives none;
+/// 32 in some older sources).
 pub const MIN_THREADS: u32 = 64;
 /// Largest `THREADS=` value.
 pub const MAX_THREADS: u32 = 4095;
 /// The limit without a `THREADS=` statement.
 pub const DEFAULT_THREADS: u32 = 64;
+/// `MAXWAIT=` range, in seconds (OS/2 Warp Command Reference).
+pub const MIN_MAXWAIT: u32 = 1;
+pub const MAX_MAXWAIT: u32 = 255;
+/// `QSV_MAX_WAIT` without a `MAXWAIT=` statement: "the system default is
+/// three seconds" (OS/2 Warp Command Reference).
+pub const DEFAULT_MAXWAIT: u32 = 3;
 /// Environment override of the limit.
 pub const THREADS_ENV: &str = "WARPINE_THREADS";
 /// Most bytes of CONFIG.SYS read (the rest is ignored).
@@ -36,6 +43,10 @@ pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\", b"COMSPEC=C:\\CMD.EXE", b
 pub struct ConfigSys {
     /// The last valid `THREADS=` value (not yet clamped).
     pub threads: Option<u64>,
+    /// The last valid `MAXWAIT=` value (not yet clamped): the seconds a
+    /// ready thread may wait before its priority is raised. Warpine's
+    /// threads are host threads, so it is only reported (`QSV_MAX_WAIT`).
+    pub maxwait: Option<u64>,
     /// The last `LIBPATH=` statement's directories (codepage bytes).
     pub libpath: Option<Vec<Vec<u8>>>,
     /// The `SET` statements in order: upper-cased name, value (empty:
@@ -62,11 +73,19 @@ impl ConfigSys {
             let (key, value) = (line[..eq].trim_ascii(), &line[eq + 1..]);
             if key.eq_ignore_ascii_case(b"THREADS") {
                 if let Some(n) = parse_number(value) { cfg.threads = Some(n); }
+            } else if key.eq_ignore_ascii_case(b"MAXWAIT") {
+                if let Some(n) = parse_number(value) { cfg.maxwait = Some(n); }
             } else if key.eq_ignore_ascii_case(b"LIBPATH") {
                 cfg.libpath = Some(split_path_list(value));
             }
         }
         cfg
+    }
+
+    /// `QSV_MAX_WAIT`: the `MAXWAIT=` value clamped to
+    /// [`MIN_MAXWAIT`]..=[`MAX_MAXWAIT`], else [`DEFAULT_MAXWAIT`].
+    pub fn max_wait(&self) -> u32 {
+        self.maxwait.map_or(DEFAULT_MAXWAIT, |n| n.clamp(u64::from(MIN_MAXWAIT), u64::from(MAX_MAXWAIT)) as u32)
     }
 
     /// The `LIBPATH` directories: the statement's, else [`DEFAULT_LIBPATH`].

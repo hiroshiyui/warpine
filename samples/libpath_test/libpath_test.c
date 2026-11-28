@@ -133,6 +133,11 @@ int main(void)
     /* ENDLIBPATH, searched after LIBPATH. */
     load("K3END", path, sizeof path);
     check_str("K3END not on LIBPATH", path, "error 126");
+    {
+        ULONG maxwait = 0;
+        check("DosQuerySysInfo(QSV_MAX_WAIT)", DosQuerySysInfo(QSV_MAX_WAIT, QSV_MAX_WAIT, &maxwait, sizeof(maxwait)), NO_ERROR);
+        check("  MAXWAIT= from CONFIG.SYS", maxwait, 9);
+    }
     check("DosSetExtLIBPATH END", DosSetExtLIBPATH((PCSZ)"C:\\END", END_LIBPATH), NO_ERROR);
     load("K3END", path, sizeof path);
     check_str("ENDLIBPATH finds K3END", path, "C:\\END\\K3END.DLL");

@@ -358,11 +358,11 @@ Other drives (A:–B:, D:–Z:) are not mounted by default.
 
 ### CONFIG.SYS: THREADS=
 
-Warpine reads `C:\CONFIG.SYS` (on drive C as mapped above) when a process starts; it never writes or creates the file. It uses three statements: `THREADS=` here, and [`LIBPATH=` and `SET`](#configsys-libpath-and-set) below. `THREADS=n` is the most threads the whole session runs at once, counted over all its processes (the first one and every process started by `DosExecPgm`, `WinStartApp` or CMD.EXE; each needs one thread for its thread 1).
+Warpine reads `C:\CONFIG.SYS` (on drive C as mapped above) when a process starts; it never writes or creates the file. It uses four statements: `THREADS=` here, [`LIBPATH=` and `SET`](#configsys-libpath-and-set) below (`SET DPATH=` gives the data-file path `DosGetMessage` and `DosSearchPath` search), and `MAXWAIT=n`, the seconds a ready thread waits before OS/2 raises its priority: Warpine's threads are host threads, so it is only reported, by `DosQuerySysInfo(QSV_MAX_WAIT)` (1 to 255, 3 seconds without the statement, as the OS/2 Warp Command Reference says; clamping is unverified). `THREADS=n` is the most threads the whole session runs at once, counted over all its processes (the first one and every process started by `DosExecPgm`, `WinStartApp` or CMD.EXE; each needs one thread for its thread 1).
 
 | | |
 |---|---|
-| Range | 64 … 4095 (values outside are clamped; the lower bound is unverified — some OS/2 sources give 32) |
+| Range | 64 … 4095 (values outside are clamped; the Command Reference confirms the maximum 4095 and the default 64, but gives no lower bound — some OS/2 sources give 32) |
 | Default | 64 (no file, or no valid statement) |
 | Syntax | `THREADS=n`, keyword case-insensitive, blanks around `=` allowed; lines starting with `REM` are comments; the last valid statement wins; a value that is not a number is ignored |
 | Override | `WARPINE_THREADS` (environment) |

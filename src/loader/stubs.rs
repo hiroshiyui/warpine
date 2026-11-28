@@ -1097,7 +1097,7 @@ impl super::Loader {
                 QSV_MAX_VDM_SESSIONS => 0,
                 QSV_BOOT_DRIVE => 3,         // C: (1=A, 2=B, 3=C)
                 QSV_DYN_PRI_VARIATION => 1,
-                QSV_MAX_WAIT => 5,           // seconds
+                QSV_MAX_WAIT => self.shared.config_sys().max_wait(), // seconds, CONFIG.SYS MAXWAIT=
                 QSV_MIN_SLICE => 32,         // milliseconds
                 QSV_MAX_SLICE => 248,        // milliseconds
                 QSV_PAGE_SIZE => 4096,

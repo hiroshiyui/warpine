@@ -966,12 +966,12 @@ fn test_config_sys_libpath_and_set() {
         std::fs::copy(sample_path(dll), c.join(copy)).unwrap();
     }
     std::fs::write(c.join("CONFIG.SYS"), concat!(
-        "REM Warpine's libpath_test\r\n", "LIBPATH=C:\\LIBA;C:\\LIBB;.\r\n",
+        "REM Warpine's libpath_test\r\n", "LIBPATH=C:\\LIBA;C:\\LIBB;.\r\n", "MAXWAIT=9\r\n",
         "SET K3VAR=from config.sys\r\n", "SET PATH=C:\\BIN;C:\\\r\n", "SET TMP=\r\n")).unwrap();
     let home = data.path().to_str().unwrap();
     let (out, code) = run_sample_env(sample, 30, &[("XDG_DATA_HOME", home)]);
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("libpath_test: done 17/17"), "{out}");
+    assert!(out.contains("libpath_test: done 19/19"), "{out}");
     assert!(out.contains("libpath_test: child: done 4/4"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

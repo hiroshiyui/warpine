@@ -9,7 +9,15 @@
 //! - `LIBPATH=dir;dir;…`: the directories searched for DLLs
 //!   (`lx_loader.rs` `find_dll_path`), between BEGINLIBPATH and ENDLIBPATH.
 //! - `SET name=value`: a variable of the environment every program starts
-//!   with when no parent gives it one.
+//!   with when no parent gives it one (`SET DPATH=` gives the data-file
+//!   path `DosGetMessage` and `DosSearchPath` take).
+//! - `MAXWAIT=n`: the seconds a ready thread waits before OS/2 raises its
+//!   priority; Warpine's threads are host threads, so the value is only
+//!   reported (`DosQuerySysInfo` `QSV_MAX_WAIT`). The OS/2 Warp Command
+//!   Reference (`CMDREF.INF`, read with `warpine --inf-panel`): "You can
+//!   specify a number from 1 through 255", and "the system default is
+//!   three seconds". Clamping a value outside the range is Warpine's
+//!   choice (**unverified**).
 //!
 //! From public OS/2 documentation (CONFIG.SYS reference of the OS/2 Warp
 //! Command Reference and the tuning notes derived from it):
@@ -22,11 +30,14 @@
 //!   statement (EDM/2's Config.sys Documentation Project, a CONFIG.SYS
 //!   editor's data file, Arca Noae's kernel errata: "The default number of
 //!   threads in the ArcaOS kernel is 64, inherited from Warp 4"), 4095 in
-//!   IBM's Redbook GG24-3730 — but still no text of IBM's Command
-//!   Reference (`CMDREF.INF` exists online only inside disk images of
-//!   install media, which Warpine does not use). Warpine takes 64 to 4095,
-//!   **unverified**. No source says whether OS/2 rejects or clamps a value
-//!   outside the range; Warpine clamps it.
+//!   IBM's Redbook GG24-3730. IBM's Command Reference itself (`CMDREF.INF`,
+//!   "OS/2 Warp Command Reference", 1996, from os2site.com's INF collection,
+//!   read with `warpine --inf-panel`, 2026-11-29) confirms both: "The system
+//!   supports a maximum of 4095 threads", and "If no THREADS statement is
+//!   in the CONFIG.SYS file, the default number of threads is 64". It gives
+//!   no lower bound: Warpine's 64 stays **unverified**, and so does
+//!   clamping a value outside the range (no source says whether OS/2
+//!   rejects or clamps it).
 //! - `LIBPATH` lists directories separated by `;`, `.` being the current
 //!   directory; it is not an environment variable.
 //! - `SET` puts a variable in the environment programs start with.
@@ -201,6 +212,18 @@ mod tests {
         assert!(l.shared.initial_environment().contains(&b"K3=yes".to_vec()));
         std::fs::write(dir.path().join("CONFIG.SYS"), b"THREADS=200\r\n").unwrap();
         assert_eq!(l.shared.config_sys().threads, Some(99), "kept from the first read");
+    }
+
+    /// MAXWAIT= is read like THREADS= (case, spaces, the last valid one)
+    /// and reported clamped to 1..=255, 5 without it.
+    #[test]
+    fn maxwait_is_read_and_clamped() {
+        assert_eq!(ConfigSys::parse(b"maxwait = 10\r\n").max_wait(), 10);
+        assert_eq!(ConfigSys::parse(b"MAXWAIT=3\nREM MAXWAIT=9\nMAXWAIT=x\n").max_wait(), 3, "the last valid one");
+        assert_eq!(ConfigSys::parse(b"MAXWAIT=0\n").max_wait(), MIN_MAXWAIT);
+        assert_eq!(ConfigSys::parse(b"MAXWAIT=99999999999\n").max_wait(), MAX_MAXWAIT);
+        assert_eq!(ConfigSys::parse(b"MAXWAIT=99999999999999999999\n").max_wait(), DEFAULT_MAXWAIT, "not a number that fits: ignored");
+        assert_eq!(ConfigSys::parse(b"THREADS=100\n").max_wait(), DEFAULT_MAXWAIT);
     }
 
     #[test]
