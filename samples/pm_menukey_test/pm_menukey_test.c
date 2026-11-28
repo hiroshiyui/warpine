@@ -27,6 +27,14 @@
  *                                      Zoom before its cascade opened)
  *   click View, click Zoom, click Zoom in    -> WM_COMMAND 403, by the
  *                                      pointer
+ *   click View, pointer over the owner-drawn item, then over Zoom, click
+ *   View                            -> the item redrawn highlighted, then
+ *                                      plain (WM_DRAWITEM, MIA_HILITED in
+ *                                      fsAttribute / fsAttributeOld)
+ *   F10, Enter, Enter, Esc, Esc     -> File / New (WM_COMMAND 101), an
+ *                                      MIA_NODISMISS item: menu mode goes on
+ *                                      (no WM_MENUEND before its command)
+ *                                      until the two Escs
  *
  * Before that, main() works on the menu with the MM_* item messages and
  * their macros: WinCheckMenuItem (Copy stays checked, so the golden
@@ -58,6 +66,8 @@ static int   helps = 0;
 static int   measured = 0, drawn = 0, drawn_h = 0;
 static int   init_bar = 0, init_edit = 0, chosen_paste = 0, chosen_open = 0, ends = 0;
 static int   init_zoom = 0, pointer_sources = 0;
+static int   ends_at_new_select = -1, ends_at_new_command = -1;
+static int   drawn_on = 0, drawn_off = 0;   /* owner-drawn item highlighted / plain again */
 static char  chars[MAX_LOG + 1];
 static int   n_chars = 0;
 
@@ -160,6 +170,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
 {
     switch( msg ) {
     case WM_COMMAND:
+        if( SHORT1FROMMP( mp1 ) == IDM_NEW ) ends_at_new_command = ends;
         if( n_commands < MAX_LOG )
             commands[n_commands++] = SHORT1FROMMP( mp1 );
         if( SHORT1FROMMP( mp2 ) == CMDSRC_MENU && SHORT2FROMMP( mp2 ) == FALSE )
@@ -175,6 +186,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     case WM_MENUSELECT:
         if( SHORT2FROMMP( mp1 ) && SHORT1FROMMP( mp1 ) == IDM_PASTE ) chosen_paste++;
         if( SHORT2FROMMP( mp1 ) && SHORT1FROMMP( mp1 ) == IDM_OPEN ) chosen_open++;
+        if( SHORT2FROMMP( mp1 ) && SHORT1FROMMP( mp1 ) == IDM_NEW ) ends_at_new_select = ends;
         break;   /* WinDefWindowProc returns TRUE: post the command */
     case WM_MENUEND:
         ends++;
@@ -189,6 +201,8 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
         if( SHORT1FROMMP( mp1 ) == FID_MENU ) {
             POWNERITEM oi = (POWNERITEM)mp2;
             if( measured ) drawn++;
+            if( ( oi->fsAttribute & MIA_HILITED ) && !( oi->fsAttributeOld & MIA_HILITED ) ) drawn_on++;
+            if( !( oi->fsAttribute & MIA_HILITED ) && ( oi->fsAttributeOld & MIA_HILITED ) ) drawn_off++;
             drawn_h = oi->rclItem.yTop - oi->rclItem.yBottom;
             WinFillRect( oi->hps, &oi->rclItem, CLR_BLUE );
             return (MRESULT)TRUE;
@@ -231,19 +245,26 @@ int main( void )
     check( "MM_STARTMENUMODE", (LONG)WinSendMsg( menu, MM_STARTMENUMODE, MPFROMSHORT( TRUE ), 0 ), TRUE );
     WinSendMsg( menu, MM_ENDMENUMODE, MPFROMSHORT( TRUE ), 0 );
     check_items( frame, client, menu );
+    check( "MM_SETITEMATTR makes New MIA_NODISMISS",
+           (LONG)WinSendMsg( menu, MM_SETITEMATTR, MPFROM2SHORT( IDM_NEW, TRUE ),
+                             MPFROM2SHORT( MIA_NODISMISS, MIA_NODISMISS ) ), TRUE );
     WinSetFocus( HWND_DESKTOP, client );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
 
     chars[n_chars] = '\0';
-    check( "four commands chosen", n_commands, 4 );
+    check( "five commands chosen", n_commands, 5 );
     check( "  Edit / Paste", commands[0], IDM_PASTE );
     check( "  File / Open (the separator and disabled item skipped)", commands[1], IDM_OPEN );
-    check( "  three from the menu by keyboard", menu_sources, 3 );
+    check( "  four from the menu by keyboard", menu_sources, 4 );
     check( "  View / Zoom / Zoom out from the cascade", commands[2], IDM_ZOOMOUT );
     check( "  Zoom in from the cascade, by the pointer", commands[3], IDM_ZOOMIN );
     check( "  one by the pointer", pointer_sources, 1 );
+    check( "  File / New, MIA_NODISMISS", commands[4], IDM_NEW );
+    check( "  menu mode did not end when New was chosen",
+           ends_at_new_select >= 0 && ends_at_new_command == ends_at_new_select, TRUE );
+    check( "  it ended with the Escs after", ends > ends_at_new_command, TRUE );
     check( "WM_INITMENU for Zoom before each cascade opened", init_zoom, 2 );
     check( "F1 posts WM_HELP", helps, 1 );
     check( "WM_INITMENU for the menu bar", init_bar >= 3, TRUE );
@@ -254,6 +275,8 @@ int main( void )
     check( "WM_MEASUREITEM for the owner-drawn item", measured, 1 );
     check( "WM_DRAWITEM after it", drawn >= 1, TRUE );
     check( "  in a row of the measured height", drawn_h, 28 );
+    check( "the owner-drawn item redrawn highlighted: twice by key, once by the pointer", drawn_on, 3 );
+    check( "  and plain again as often", drawn_off, 3 );
     check( "the client saw one character", n_chars, 1 );
     check( "  the x typed after Esc", chars[0], 'x' );
 

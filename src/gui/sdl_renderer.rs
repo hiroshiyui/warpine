@@ -1720,7 +1720,7 @@ impl SdlRenderer {
                 let frame_flags = display_flags(w.frame_flags, state);
                 let menu = wm.get_window(w.menu_hwnd).filter(|_| w.menu_hwnd != 0 && state & WS_MINIMIZED == 0).map(|m| {
                     let ul = |k| m.window_ulong.get(&k).copied().unwrap_or(0);
-                    (m.menu_items.as_slice(), menubar::draw_state(ul(menubar::OPEN_ITEM_KEY), ul(menubar::MENU_MODE_KEY)),
+                    (m.menu_items.as_slice(), menubar::draw_state(ul(menubar::OPEN_ITEM_KEY), ul(menubar::MENU_MODE_KEY), ul(menubar::HOVER_ROW_KEY)),
                      ul(menubar::CASCADE_KEY))
                 });
                 let bar_w = w.cx - 2 * frame_border_px(frame_flags);
@@ -3201,6 +3201,9 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
                 Button::Right => SDL_RIGHT_BUTTON_MASK,
             }),
             x: *x as f32, y: *y as f32, xrel: *dx as f32, yrel: *dy as f32 },
+        Input::MouseMove { x, y } => Event::MouseMotion {
+            timestamp, window_id, which, mousestate: MouseState::from_sdl_state(0),
+            x: *x as f32, y: *y as f32, xrel: 0.0, yrel: 0.0 },
         Input::KeyDown { key, mods } => {
             let (keycode, scancode) = script_key_to_sdl(*key)?;
             Event::KeyDown { timestamp, window_id, keycode: Some(keycode),

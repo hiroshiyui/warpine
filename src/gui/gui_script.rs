@@ -32,6 +32,7 @@
 //! * `[MOD+]...click X Y` — the same with modifier keys held, e.g.
 //!   `shift+click 10 20`: the modifiers go down before the press and up
 //!   after the release.
+//! * `move X Y` — the pointer moves to `(X, Y)`, no button held.
 //! * `rclick X Y` — right button press and release at `(X, Y)`.
 //! * `wheel X Y N` — the mouse wheel turned `N` notches (up positive,
 //!   within ±64) with the pointer at `(X, Y)`.
@@ -208,6 +209,8 @@ fn parse_mods(spec: &str) -> Option<Mods> {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Action {
     Click { x: i32, y: i32 },
+    /// The pointer moved to `(x, y)`, no button held (`move X Y`).
+    Move { x: i32, y: i32 },
     /// A left click with modifier keys held (`shift+click X Y`).
     ModClick { x: i32, y: i32, mods: Mods },
     RClick { x: i32, y: i32 },
@@ -239,6 +242,8 @@ pub enum Input {
     MouseDoubleDown { button: Button, x: i32, y: i32 },
     /// Pointer moved to `(x, y)` by `(dx, dy)` with `button` held.
     MouseDrag { button: Button, x: i32, y: i32, dx: i32, dy: i32 },
+    /// Pointer moved to `(x, y)` with no button held.
+    MouseMove { x: i32, y: i32 },
     MouseUp { button: Button, x: i32, y: i32 },
     /// `mods` is the modifier state including the effect of this event, so
     /// pressing Shift reports `shift: true` and releasing it `shift: false`.
@@ -320,6 +325,7 @@ impl Action {
         };
         match self {
             &Action::Click { x, y } => press_release(Button::Left, x, y),
+            &Action::Move { x, y } => out.push((at, Input::MouseMove { x, y })),
             &Action::ModClick { x, y, mods } => push_with_mods(&mut out, at, mods, |out| {
                 out.push((at, Input::MouseDown { button: Button::Left, x, y }));
                 out.push((at, Input::MouseUp { button: Button::Left, x, y }));
@@ -409,6 +415,8 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         let action = match name {
             "click" => coords(args).map(|[x, y]| Action::Click { x, y })
                 .ok_or_else(|| err("click needs X and Y"))?,
+            "move" => coords(args).map(|[x, y]| Action::Move { x, y })
+                .ok_or_else(|| err("move needs X and Y"))?,
             _ if name.ends_with("+click") => {
                 let mods = parse_mods(&name[..name.len() - "+click".len()])
                     .ok_or_else(|| err("unknown modifier (expected shift, ctrl or alt)"))?;
@@ -609,7 +617,8 @@ mod tests {
             3 key enter\n\
             4 key alt+f4\n\
             5 text Hello, wörld  日本 \n\
-            6   dump   /tmp/a b.ppm\n").unwrap().into_iter().map(|s| s.action).collect();
+            6   dump   /tmp/a b.ppm\n\
+            7 move 12 34\n").unwrap().into_iter().map(|s| s.action).collect();
         assert_eq!(actions, vec![
             Action::RClick { x: 300, y: -4 },
             Action::Drag { x1: 100, y1: 42, x2: 400, y2: 300 },
@@ -618,12 +627,14 @@ mod tests {
             Action::Text("Hello, wörld  日本".into()),
             // Runs of blanks before the action do not leak into its argument.
             Action::Dump(PathBuf::from("/tmp/a b.ppm")),
+            Action::Move { x: 12, y: 34 },
         ]);
+        assert_eq!(Action::Move { x: 12, y: 34 }.expand(5), vec![(5, Input::MouseMove { x: 12, y: 34 })]);
     }
 
     #[test]
     fn parse_rejects_malformed_lines_and_names_the_line() {
-        for bad in ["soon click 1 2", "10 click 1", "10 click a b", "10 click 1 2 3",
+        for bad in ["soon click 1 2", "10 click 1", "10 click a b", "10 click 1 2 3", "10 move 1", "10 move a b",
                     "10 dump", "10 quit now", "10 drag 1 2", "10",
                     "10 rclick", "10 rclick 1", "10 rclick 1 2 3", "10 rclick x 2",
                     "10 drag", "10 drag 1 2 3", "10 drag 1 2 3 4 5", "10 drag 1 2 3 x",

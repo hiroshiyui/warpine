@@ -35,7 +35,12 @@
 //! `WinDefWindowProc` does; `WM_MENUEND(FID_MENU, menu)` when menu mode
 //! ends. An `MIS_OWNERDRAW` item gets `WM_DRAWITEM` again when the
 //! keyboard highlight comes to it or leaves it, with `MIA_HILITED` in
-//! `fsAttribute` and the opposite in `fsAttributeOld`. TODO(unverified):
+//! `fsAttribute` and the opposite in `fsAttributeOld`. Choosing an
+//! `MIA_NODISMISS` item, by key or click, leaves the menu open ([`keeps_open`]).
+//! The pointer over an open pull-down highlights the row under it, with the
+//! same `WM_DRAWITEM` / `WM_MENUSELECT` calls ([`Loader::mouse_menu_hover`],
+//! `HOVER_ROW_KEY`).
+//! TODO(unverified):
 //! which identity `WM_INITMENU` / `WM_MENUEND` carry for the bar and its
 //! pull-downs, and that pull-downs, which are not windows in Warpine, give
 //! the menu bar's handle.
@@ -56,6 +61,10 @@ pub const MENU_MODE_KEY: i32 = -2;
 
 /// `window_ulong` key of the open cascade ([`Cascade::encode`]).
 pub const CASCADE_KEY: i32 = -3;
+/// `window_ulong` key of the pull-down row the pointer highlights
+/// (1-based; [`Loader::mouse_menu_hover`]).
+pub const HOVER_ROW_KEY: i32 = -4;
+
 /// How far a cascade overlaps the pull-down it opens from (pels).
 pub const CASCADE_OVERLAP: i32 = 2;
 
@@ -136,11 +145,14 @@ const DRAW_BAR_ONLY: u32 = 0x8000_0000;
 /// (`window_ulong[-1]`) and its keyboard menu mode `mode` (`[-2]`): the
 /// highlighted item (1-based) in the low word, the highlighted row
 /// (1-based) above it, and [`DRAW_BAR_ONLY`] when no pull-down shows.
-pub fn draw_state(open: u32, mode: u32) -> u32 {
+/// Without keyboard menu mode, the row the pointer highlights in the open
+/// pull-down (`hover`, 1-based, 0 for none) is drawn highlighted.
+pub fn draw_state(open: u32, mode: u32, hover: u32) -> u32 {
     match MenuMode::decode(mode) {
         Some(MenuMode { item, row: None, .. }) => (item as u32 + 1) & 0xFFFF | DRAW_BAR_ONLY,
         Some(MenuMode { row: Some(r), .. }) => open & 0xFFFF | ((r as u32 + 1) & 0x7FFF) << 16,
-        None => open & 0xFFFF,
+        None if open != 0 => open & 0xFFFF | (hover & 0x7FFF) << 16,
+        None => 0,
     }
 }
 
@@ -175,6 +187,14 @@ pub enum MenuKey {
 pub struct MenuItemRef {
     pub id: u16,
     pub style: u16,
+}
+
+/// Whether choosing item `id` of `items` (or their pull-downs and
+/// cascades) leaves its menu open: `MIA_NODISMISS` (PM Reference, menu
+/// item attributes: the menu is not dismissed when the item is selected).
+pub fn keeps_open(items: &[MenuItem], id: u16) -> bool {
+    items.iter().any(|i| (i.id == id && i.children.is_empty() && i.attr & MIA_NODISMISS != 0)
+                         || keeps_open(&i.children, id))
 }
 
 fn selectable(item: &MenuItem) -> bool {
@@ -423,13 +443,21 @@ impl Loader {
         self.queue_menu_calls(menu, vec![OwnerCallKind::MenuEnd { id: menu_id }]);
     }
 
-    /// A click chose pull-down item `id` of `style`.
-    pub(super) fn mouse_menu_chose(&self, menu: u32, id: u16, style: u16) {
+    /// A click chose pull-down item `id` of `style`: the pull-down closes
+    /// and menu mode ends, unless the item is `MIA_NODISMISS` (`keep_open`).
+    pub(super) fn mouse_menu_chose(&self, menu: u32, id: u16, style: u16, keep_open: bool) {
         let (msg, mp1, _) = chosen_message(MenuItemRef { id, style });
         let post = (msg, mp1, super::pm_dialog::command_mp2(CMDSRC_MENU, true));
         let menu_id = self.shared.window_mgr.lock_or_recover().get_window(menu).map_or(0, |w| w.id as u16);
-        self.queue_menu_calls(menu, vec![OwnerCallKind::MenuSelect { id, post: Some(post) },
-                                         OwnerCallKind::MenuEnd { id: menu_id }]);
+        let mut calls = vec![OwnerCallKind::MenuSelect { id, post: Some(post) }];
+        if keep_open {
+            self.queue_menu_calls(menu, calls);
+            return;
+        }
+        calls.push(OwnerCallKind::MenuEnd { id: menu_id });
+        self.close_pulldown(menu);
+        self.dispatch_builtin_control(menu, WM_PAINT, 0, 0);
+        self.queue_menu_calls(menu, calls);
     }
 
     /// Close `menu`'s pull-down and its cascade (the mouse's state).
@@ -437,7 +465,81 @@ impl Loader {
         if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(menu) {
             w.window_ulong.remove(&OPEN_ITEM_KEY);
             w.window_ulong.remove(&CASCADE_KEY);
+            w.window_ulong.remove(&HOVER_ROW_KEY);
         }
+    }
+
+    /// The pointer moved to `(px, py)` (frame coordinates, y up) over
+    /// `menu`'s open pull-down: the selectable row under it, or its open
+    /// cascade's, is highlighted. As the keyboard highlight does, a move
+    /// to another item redraws owner-drawn items (`WM_DRAWITEM` with
+    /// `MIA_HILITED` going and coming) and sends `WM_MENUSELECT` for it.
+    /// Elsewhere, or over a separator or a disabled item, the highlight
+    /// stays.
+    pub(super) fn mouse_menu_hover(&self, menu: u32, px: i32, py: i32) {
+        let (items, open, hover, cascade, (x, y)) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window(menu) else { return };
+            let ul = |k| w.window_ulong.get(&k).copied().unwrap_or(0);
+            let (ax, ay, _, _) = wm.get_abs_rect_in_frame(menu);
+            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY),
+             w.window_ulong.get(&CASCADE_KEY).copied().and_then(Cascade::decode), (ax, ay))
+        };
+        let Some(parent) = (open as usize).checked_sub(1).and_then(|i| items.get(i)) else { return };
+        let drop_x = x + MENU_BAR_ITEM_INSET + items.iter().take(open as usize - 1)
+            .filter(|i| i.style & MIS_SEPARATOR == 0)
+            .map(|i| super::pm_types::menu_bar_item_width(&i.text)).sum::<i32>();
+        let row_at = |p: &MenuItem, left: i32, top: i32| -> Option<usize> {
+            let h = p.row_h();
+            let bottom = top - p.children.len() as i32 * h;
+            if px < left || px >= left + MENU_DROPDOWN_W || py >= top || py < bottom || h <= 0 {
+                return None;
+            }
+            let r = ((top - 1 - py) / h) as usize;
+            p.children.get(r).filter(|c| selectable(c)).map(|_| r)
+        };
+        // An open cascade lies over the pull-down's side.
+        let in_cascade = self.open_cascade(menu, parent, drop_x, y)
+            .and_then(|(left, top, sub)| row_at(sub, left, top));
+        let (new_row, new_sub) = match (in_cascade, cascade) {
+            (Some(r), Some(c)) => (Some(c.row), Some(r)),
+            _ => match row_at(parent, drop_x, y) {
+                Some(r) => (Some(r), None),
+                None => return,
+            },
+        };
+        let old_row = (hover as usize).checked_sub(1);
+        let old_sub = cascade.and_then(|c| c.hilite);
+        let item_at = |row: Option<usize>, sub: Option<usize>| -> Option<&MenuItem> {
+            let r = parent.children.get(row?)?;
+            match sub { Some(s) => r.children.get(s), None => Some(r) }
+        };
+        let (before, after) = (item_at(old_row, old_sub), item_at(new_row, new_sub));
+        if before.map(|i| i.id) == after.map(|i| i.id) {
+            return;
+        }
+        let owner_drawn = |i: &&MenuItem| i.style & MIS_OWNERDRAW != 0;
+        let mut calls = Vec::new();
+        if let Some(i) = before.filter(owner_drawn) {
+            calls.push(OwnerCallKind::DrawMenuItem { id: i.id, hilite: Some(false) });
+        }
+        if let Some(i) = after {
+            if owner_drawn(&i) {
+                calls.push(OwnerCallKind::DrawMenuItem { id: i.id, hilite: Some(true) });
+            }
+            calls.push(OwnerCallKind::MenuSelect { id: i.id, post: None });
+        }
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window_mut(menu) else { return };
+            if let Some(r) = new_row { w.window_ulong.insert(HOVER_ROW_KEY, r as u32 + 1); }
+            if let Some(c) = cascade {
+                w.window_ulong.insert(CASCADE_KEY, Cascade { row: c.row, hilite: new_sub }.encode());
+            }
+            let frame = wm.find_frame_for_hwnd(menu);
+            wm.mark_dirty(frame);
+        }
+        self.queue_menu_calls(menu, calls);
     }
 
     /// A click on pull-down row `row` of `parent`, an item with a cascade:
@@ -523,6 +625,7 @@ impl Loader {
                     w.window_ulong.remove(&MENU_MODE_KEY);
                     w.window_ulong.remove(&OPEN_ITEM_KEY);
                     w.window_ulong.remove(&CASCADE_KEY);
+                    w.window_ulong.remove(&HOVER_ROW_KEY);
                 }
             }
             let frame = wm.find_frame_for_hwnd(menu);
@@ -622,7 +725,10 @@ impl Loader {
             MenuKey::Choose(item) => {
                 // WM_MENUSELECT(TRUE) first; its reply decides the post.
                 self.queue_menu_calls(menu, vec![OwnerCallKind::MenuSelect { id: item.id, post: Some(chosen_message(item)) }]);
-                self.set_menu_mode(menu, None);
+                // An MIA_NODISMISS item leaves the menu where it is.
+                if !keeps_open(&items, item.id) {
+                    self.set_menu_mode(menu, None);
+                }
             }
         }
         swallow(msg)
@@ -660,13 +766,13 @@ mod tests {
 
     #[test]
     fn the_drawn_state_shows_the_highlight_and_the_pull_down() {
-        let s = draw_state(2, 0);
+        let s = draw_state(2, 0, 0);
         assert_eq!((drawn_item(s), drawn_pulldown(s), drawn_row(s)), (Some(1), Some(1), None), "a click");
-        let s = draw_state(0, at(1, None).encode());
+        let s = draw_state(0, at(1, None).encode(), 0);
         assert_eq!((drawn_item(s), drawn_pulldown(s), drawn_row(s)), (Some(1), None, None), "bar only");
-        let s = draw_state(1, at(0, Some(3)).encode());
+        let s = draw_state(1, at(0, Some(3)).encode(), 0);
         assert_eq!((drawn_item(s), drawn_pulldown(s), drawn_row(s)), (Some(0), Some(0), Some(3)));
-        assert_eq!(drawn_item(draw_state(0, 0)), None);
+        assert_eq!(drawn_item(draw_state(0, 0, 0)), None);
     }
 
     /// A bar whose View pull-down has a row (Zoom) with a cascade.
@@ -767,6 +873,19 @@ mod tests {
         assert_eq!(menu_key(&b, at(0, Some(0)), VK_ESC, None), MenuKey::Stay(at(0, None)));
         assert_eq!(menu_key(&b, at(0, None), VK_ESC, None), MenuKey::Leave);
         assert_eq!(menu_key(&b, at(0, Some(0)), VK_F10, None), MenuKey::Leave);
+    }
+
+    /// Only a chosen item with `MIA_NODISMISS` keeps its menu open, at any
+    /// depth; a pull-down's own item never does.
+    #[test]
+    fn nodismiss_items_keep_the_menu_open() {
+        let mut items = cascading();
+        assert!(!keeps_open(&items, 43));
+        items[1].children[1].children[0].attr |= MIA_NODISMISS;
+        assert!(keeps_open(&items, 43), "in a cascade");
+        assert!(!keeps_open(&items, 44), "only that item");
+        items[1].attr |= MIA_NODISMISS;
+        assert!(!keeps_open(&items, items[1].id), "an item with a pull-down is not chosen");
     }
 
     #[test]

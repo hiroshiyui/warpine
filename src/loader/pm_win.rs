@@ -2279,7 +2279,22 @@ impl super::Loader {
             WM_MENUSELECT => return ApiResult::Normal(1),
             // "The default window procedure sets the pointer shape":
             // the arrow (pm_pointer.rs).
-            WM_MOUSEMOVE => { self.default_mouse_pointer(hwnd, mp1); }
+            WM_MOUSEMOVE => {
+                self.default_mouse_pointer(hwnd, mp1);
+                // Over an open pull-down of the frame's menu bar, the
+                // pointer highlights its rows (pm_menubar.rs), as clicks
+                // there go to the menu (WM_BUTTON1DOWN below).
+                let open_menu = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    let frame = wm.client_to_frame(hwnd);
+                    let menu = wm.get_window(hwnd).map(|w| w.menu_hwnd).filter(|&m| m != 0)
+                        .or_else(|| wm.get_window(frame).map(|w| w.menu_hwnd)).unwrap_or(0);
+                    wm.get_window(menu).filter(|m| m.window_ulong.get(&-1).is_some_and(|&o| o != 0)).map(|_| menu)
+                };
+                if let Some(menu) = open_menu {
+                    self.dispatch_builtin_control(menu, WM_MOUSEMOVE, mp1, 0);
+                }
+            }
             // A disabled window takes no pointer input (pm_input.rs).
             super::pm_input::WM_HITTEST => {
                 let disabled = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
@@ -3078,17 +3093,67 @@ mod tests {
     /// to the client window when a child item is clicked.
     #[test]
     fn test_menu_bar_click_opens_submenu_and_posts_command() {
+        menu_click_posts_command(0);
+    }
+
+    /// An `MIA_NODISMISS` item posts its command and leaves its pull-down
+    /// open (PM Reference, menu item attributes).
+    #[test]
+    fn a_nodismiss_item_posts_its_command_and_stays_open() {
+        menu_click_posts_command(super::super::constants::MIA_NODISMISS);
+    }
+
+    /// The pointer over an open pull-down highlights the row under it:
+    /// an owner-drawn row is redrawn highlighted, the one it leaves
+    /// redrawn plain, and WM_MENUSELECT names the new item; a move within
+    /// the same row, or onto nothing, changes nothing (pm_menubar.rs).
+    #[test]
+    fn the_pointer_highlights_pull_down_rows() {
         use super::super::mutex_ext::MutexExt;
-        use super::super::constants::{WM_BUTTON1DOWN, WM_COMMAND, MIS_SUBMENU, MIS_TEXT, MENU_BAR_HEIGHT, CHROME_TITLE_H};
-        use super::super::pm_types::MenuItem;
-
+        use super::super::constants::{WM_BUTTON1DOWN, WM_MOUSEMOVE, MIS_TEXT, MIS_OWNERDRAW};
+        use super::super::pm_owner::OwnerCallKind;
+        use super::super::pm_menubar::HOVER_ROW_KEY;
         let loader = Loader::new_mock();
+        let (_frame, menu, _client, _hmq) = menu_fixture(&loader, MIS_TEXT | MIS_OWNERDRAW, 0);
+        loader.dispatch_builtin_control(menu, WM_BUTTON1DOWN, 6 | (445 << 16), 0);
+        let take = || {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            std::mem::take(&mut wm.owner_calls).into_iter().map(|c| c.kind).collect::<Vec<_>>()
+        };
+        let hover = || loader.shared.window_mgr.lock_or_recover().get_window(menu).unwrap()
+            .window_ulong.get(&HOVER_ROW_KEY).copied().unwrap_or(0);
+        take();
+        // Rows of 16 pels below the bar's bottom at 440: About [424, 440), Exit [408, 424).
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
+        assert_eq!(hover(), 1, "About highlighted");
+        assert_eq!(take(), vec![OwnerCallKind::MenuSelect { id: 201, post: None }]);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 8 | (428 << 16), 0);
+        assert!(take().is_empty(), "the same row: nothing");
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (415 << 16), 0);
+        assert_eq!(hover(), 2, "Exit highlighted");
+        assert_eq!(take(), vec![OwnerCallKind::DrawMenuItem { id: 202, hilite: Some(true) },
+                                OwnerCallKind::MenuSelect { id: 202, post: None }]);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 6 | (430 << 16), 0);
+        assert_eq!(take(), vec![OwnerCallKind::DrawMenuItem { id: 202, hilite: Some(false) },
+                                OwnerCallKind::MenuSelect { id: 201, post: None }]);
+        loader.dispatch_builtin_control(menu, WM_MOUSEMOVE, 600 | (200 << 16), 0);
+        assert!(take().is_empty() && hover() == 1, "off the pull-down the highlight stays");
+        loader.close_pulldown(menu);
+        assert_eq!(hover(), 0, "a closed pull-down has none");
+    }
 
+    /// A frame (cy 480) with a client and a menu bar (y 440, cy 20) whose
+    /// "File" (200) holds "About" (201) and "Exit" (202, `exit_style`,
+    /// `exit_attr`): (frame, menu, client, queue).
+    fn menu_fixture(loader: &Loader, exit_style: u16, exit_attr: u16) -> (u32, u32, u32, u32) {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::constants::{MIS_SUBMENU, MIS_TEXT, MENU_BAR_HEIGHT, CHROME_TITLE_H};
+        use super::super::pm_types::MenuItem;
         // Build: frame (cy=480) → menu window (y=440, cy=20) with one SUBMENU "File"
         //        containing two children: "About" (id=201) and "Exit" (id=202).
         //        Menu sits just below the title bar: y = frame_cy - CHROME_TITLE_H - MENU_BAR_HEIGHT.
         //        Also create a client window so frame_to_client resolves.
-        let (_frame_hwnd, menu_hwnd, client_hwnd, hmq) = {
+        {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let hmq = wm.create_mq(TEST_CODEPAGE);
             wm.tid_to_hmq.insert(0, hmq);
@@ -3109,13 +3174,23 @@ mod tests {
                 text: "~File".to_string(),
                 children: vec![
                     MenuItem { id: 201, style: MIS_TEXT, attr: 0, text: "~About".to_string(), children: vec![], image: None, row_h: 0 },
-                    MenuItem { id: 202, style: MIS_TEXT, attr: 0, text: "Exit".to_string(),   children: vec![], image: None, row_h: 0 },
+                    MenuItem { id: 202, style: exit_style, attr: exit_attr, text: "Exit".to_string(), children: vec![], image: None, row_h: 0 },
                 ],
                 image: None, row_h: 0,
             };
             wm.get_window_mut(menu).unwrap().menu_items = vec![file_item];
             (frame, menu, client, hmq)
-        };
+        }
+    }
+
+    /// Open "File" with a click, click "Exit" (attributes `exit_attr`):
+    /// the command is posted; the pull-down closes unless `MIA_NODISMISS`.
+    fn menu_click_posts_command(exit_attr: u16) {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::constants::{WM_BUTTON1DOWN, WM_COMMAND};
+
+        let loader = Loader::new_mock();
+        let (_frame_hwnd, menu_hwnd, client_hwnd, hmq) = menu_fixture(&loader, super::super::constants::MIS_TEXT, exit_attr);
 
         // --- Step 1: click on "File" in the menu bar (x=6, y=445) ---
         // item_x starts at x+4 = 0+4 = 4; "File" label_w = 4*8+8 = 40 (stripping ~)
@@ -3140,7 +3215,8 @@ mod tests {
         let open_item = loader.shared.window_mgr.lock_or_recover()
             .get_window(menu_hwnd).unwrap()
             .window_ulong.get(&-1).copied().unwrap_or(0);
-        assert_eq!(open_item, 0, "open_item should be 0 after clicking Exit");
+        let keeps = exit_attr & super::super::constants::MIA_NODISMISS != 0;
+        assert_eq!(open_item, u32::from(keeps), "the pull-down closes after Exit unless MIA_NODISMISS");
         // WM_MENUSELECT(TRUE) decides; without a window procedure the
         // command is posted (pm_menubar.rs).
         loader.drain_owner_calls(|_| 1);

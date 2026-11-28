@@ -2,6 +2,18 @@
 
 Open work only, highest priority first. Finished work is in the [CHANGELOG](../CHANGELOG.md), the [Developer Guide](developer_guide.md), the [Reference Manual](reference_manual.md) and the [ADRs](adr/README.md); unconfirmed behaviour in [Unverified behaviour](unverified.md). Everything follows the near-clean-room policy (CLAUDE.md). Items marked 🚧 wait on a source: see [Blockers](#blockers).
 
+## Plan: the foundations (2026-11-27)
+
+The common object classes and the UI widgets come next: applications and the Workplace Shell build on them. One phase at a time, each with its tests, samples and docs; the details are in the items below.
+
+1. **Menus** (Presentation Manager → Dialogs, Frames): `WM_UPDATEFRAME(FCF_MENU)` and its other flags, `WinSetParent` / `WinSetOwner` of a menu; pop-up menus on a minimized frame. Small, documented, used by almost every program.
+2. **Text controls and presentation parameters**: `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*` / `PP_DISABLED*`, row heights following `PP_FONTNAMESIZE`; `WinSetSysValue` beyond the cursor and scroll rates. How most dialogs look.
+3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views (`wpOpen`, `wpClose`, `wpViewObject`), icons, pop-up menus (on phase 1), `wpCopyObject` / `wpMoveObject`, file objects' handles (`wpQueryHandle`, `WinQueryObject` of a path). Every class inherits it.
+4. **Containers** (Controls): keep an edit when focus leaves the MLE, `CA_OWNERPAINTBACKGROUND`, grid squares; what `WPFolder`'s views stand on.
+5. **`WPFolder`'s views and the classes a desktop needs**: icon, tree and details views on `WC_CONTAINER` (on phase 4), icon positions, sorting, system folder IDs; `WPProgram`, `WPDesktop`, shadows (an ADR-0129 addendum first).
+6. **Sliders and value sets** (Controls): `CSN_QUERYBACKGROUNDCOLOR`, `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`, a `wrc` dialog with `CTLDATA` in a sample.
+7. **SOM kernel gaps, when a class needs them**: `somDispatchD`, `somAddDynamicMethod` and dynamic methods.
+
 ## Security
 
 - [ ] **Per-application permissions**: a manifest per program naming the drives, network and devices it gets (and whether it needs execute protection off, ADR-0131), narrowing Landlock / seccomp per process (ADR-0066, 0111, 0124); the desktop server asking the user when a program reaches for more.
@@ -42,7 +54,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): keep an edit when focus leaves the MLE without a click; `CA_OWNERPAINTBACKGROUND`; grid squares (`GRIDINFO.pGrid`, `CN_GRIDRESIZED`); records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068): `DrgAcceptDroppedFiles`, `DrgQueryFormat`; lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
-- [ ] **Menus**: redraw an owner-drawn item on mouse highlight; `MIA_NODISMISS`.
 - [ ] **Sliders, value sets**: `CSN_QUERYBACKGROUNDCOLOR`; `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`; a `wrc` dialog with `CTLDATA` in a sample.
 - [ ] **Text controls**: `WinSetSysValue` beyond the cursor and scroll rates; hide the cursor while a frame is tracked.
 

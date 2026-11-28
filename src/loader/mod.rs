@@ -1079,6 +1079,13 @@ impl Loader {
                 ApiResult::Normal(0)
             }
 
+            // The pointer over an open pull-down highlights its rows
+            // (pm_menubar.rs).
+            WM_MOUSEMOVE if class_name == "#Menu" => {
+                self.mouse_menu_hover(hwnd, (mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
+                ApiResult::Normal(1)
+            }
+
             WM_BUTTON1DOWN if class_name == "#Menu" => {
                 // A click ends keyboard menu mode (pm_menubar.rs).
                 if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
@@ -1124,6 +1131,7 @@ impl Loader {
                             let mut wm = self.shared.window_mgr.lock_or_recover();
                             if let Some(win) = wm.get_window_mut(hwnd) {
                                 win.window_ulong.remove(&pm_menubar::CASCADE_KEY);
+                                win.window_ulong.remove(&pm_menubar::HOVER_ROW_KEY);
                                 if new_open == 0 { win.window_ulong.remove(&-1); }
                                 else { win.window_ulong.insert(-1, new_open); }
                             }
@@ -1171,9 +1179,7 @@ impl Loader {
                                     .filter(|c| c.style & MIS_SEPARATOR == 0 && c.attr & MIA_DISABLED == 0
                                                 && c.children.is_empty());
                                 if let Some(c) = pick {
-                                    self.close_pulldown(hwnd);
-                                    self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
-                                    self.mouse_menu_chose(hwnd, c.id, c.style);
+                                    self.mouse_menu_chose(hwnd, c.id, c.style, c.attr & MIA_NODISMISS != 0);
                                 }
                                 return ApiResult::Normal(0);
                             }
@@ -1194,14 +1200,12 @@ impl Loader {
                             if let Some(child) = parent_item.children.get(child_idx)
                                 && child.style & MIS_SEPARATOR == 0 && child.attr & MIA_DISABLED == 0
                             {
-                                // Close dropdown before dispatching.
-                                self.close_pulldown(hwnd);
-                                self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
-                                // WM_MENUSELECT(TRUE) to the client, whose
+                                // The pull-down closes (unless MIA_NODISMISS),
+                                // then WM_MENUSELECT(TRUE) to the client, whose
                                 // reply decides whether the command (with
                                 // MPFROM2SHORT(CMDSRC_MENU, fPointer = TRUE))
                                 // is posted; then WM_MENUEND (pm_menubar.rs).
-                                self.mouse_menu_chose(hwnd, child.id, child.style);
+                                self.mouse_menu_chose(hwnd, child.id, child.style, child.attr & MIA_NODISMISS != 0);
                                 return ApiResult::Normal(0);
                             }
                         } else {
