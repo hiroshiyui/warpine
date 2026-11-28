@@ -198,6 +198,10 @@ typedef somMToken  SOMLINK somTP_SOMClass_somAddStaticMethod( SOMClass *, somId,
                                                               somMethodProc *, somMethodProc *,
                                                               somMethodProc * );
 typedef void       SOMLINK somTP_SOMClass_somOverrideSMethod( SOMClass *, somId, somMethodProc * );
+/* A dynamic method (ADR-0126 addendum), found by name only; its apply
+ * stub is the Reference's: stub(receiver, retValue, methodPtr, va_list). */
+typedef void       SOMLINK somTP_SOMClass_somAddDynamicMethod( SOMClass *, somId, somId,
+                                                               somMethodProc *, somMethodProc * );
 typedef void       SOMLINK somTP_SOMClass_somClassReady( SOMClass * );
 typedef void       SOMLINK somTP_SOMClass_somDeallocate( SOMClass *, string );
 typedef boolean    SOMLINK somTP_SOMClass_somCheckVersion( SOMClass *, long, long );
@@ -220,6 +224,13 @@ typedef somTP_SOMClass_somDescendedFrom    *somTD_SOMClass_somDescendedFrom;
 typedef somTP_SOMClass_somInitClass        *somTD_SOMClass_somInitClass;
 typedef somTP_SOMClass_somAddStaticMethod  *somTD_SOMClass_somAddStaticMethod;
 typedef somTP_SOMClass_somOverrideSMethod  *somTD_SOMClass_somOverrideSMethod;
+typedef somTP_SOMClass_somAddDynamicMethod *somTD_SOMClass_somAddDynamicMethod;
+/* Name-lookup resolution: somFindMethod(Ok) load *m and return TRUE for a
+ * static method, FALSE for a dynamic one (or none: *m NULL). */
+typedef boolean    SOMLINK somTP_SOMClass_somFindMethod( SOMClass *, somId, somMethodPtr * );
+typedef boolean    SOMLINK somTP_SOMClass_somFindMethodOk( SOMClass *, somId, somMethodPtr * );
+typedef somTP_SOMClass_somFindMethod   *somTD_SOMClass_somFindMethod;
+typedef somTP_SOMClass_somFindMethodOk *somTD_SOMClass_somFindMethodOk;
 typedef somTP_SOMClass_somClassReady       *somTD_SOMClass_somClassReady;
 typedef somTP_SOMClass_somDeallocate       *somTD_SOMClass_somDeallocate;
 typedef somTP_SOMClass_somCheckVersion     *somTD_SOMClass_somCheckVersion;
@@ -247,6 +258,12 @@ typedef somTP_SOMClass_somInitMIClass      *somTD_SOMClass_somInitMIClass;
     SOM_Resolve( c, SOMClass, somAddStaticMethod )( (SOMClass *)(c), (id), (desc), (m), (rd), (ap) )
 #define _somOverrideSMethod( c, id, m ) \
     SOM_Resolve( c, SOMClass, somOverrideSMethod )( (SOMClass *)(c), (id), (m) )
+#define _somAddDynamicMethod( c, id, desc, m, ap ) \
+    SOM_Resolve( c, SOMClass, somAddDynamicMethod )( (SOMClass *)(c), (id), (desc), (m), (ap) )
+#define _somFindMethod( c, id, m ) \
+    SOM_Resolve( c, SOMClass, somFindMethod )( (SOMClass *)(c), (id), (m) )
+#define _somFindMethodOk( c, id, m ) \
+    SOM_Resolve( c, SOMClass, somFindMethodOk )( (SOMClass *)(c), (id), (m) )
 #define _somClassReady( c )       SOM_Resolve( c, SOMClass, somClassReady )( (SOMClass *)(c) )
 #define _somInitMIClass( c, iv, n, ps, sz, al, mx, ma, mi ) \
     SOM_Resolve( c, SOMClass, somInitMIClass )( (SOMClass *)(c), (iv), (n), (ps), (sz), (al), (mx), (ma), (mi) )

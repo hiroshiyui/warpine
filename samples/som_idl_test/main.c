@@ -12,6 +12,19 @@
 extern char counter_trail[32];
 static int passed, total;
 
+/* A dynamic method added to Counter at run time (ADR-0126 addendum): its
+ * procedure, and the apply stub as the SOM Programming Reference describes
+ * it (receiver, retValue, method procedure, the caller's va_list holding
+ * the receiver and the arguments). */
+static long SOMLINK thrice( SOMObject *self, long x ) { (void)self; return 3 * x; }
+static void SOMLINK thrice_apply( SOMObject *receiver, void *retVal, somMethodProc *method, va_list ap )
+{
+    SOMObject *self = va_arg( ap, SOMObject * );
+    long       x = va_arg( ap, long );
+    (void)receiver;
+    *(long *)retVal = ( (long (SOMLINK *)( SOMObject *, long ))method )( self, x );
+}
+
 static void check( const char *name, int ok )
 {
     total++;
@@ -158,6 +171,26 @@ int main( void )
         somVaBuf_destroy( vb );
         check( "somDispatchD (varargs)", _somDispatchD( m, mixId, 0, m, ev, sa, fb, dc ) == 3.5 );
         check( "somDispatchD of an unknown method: 0.0", _somDispatchD( m, noneId, 0, m, ev ) == 0.0 );
+
+        /* A dynamic method: found by name only, inherited by Doubler,
+           which was made before it was added. */
+        {
+            somId        thriceId = somIdFromString( "thrice" );
+            somMethodPtr mp = 0;
+            _somAddDynamicMethod( _Counter, thriceId, 0, (somMethodProc *)thrice, (somMethodProc *)thrice_apply );
+            check( "somAddDynamicMethod: somRespondsTo", _somRespondsTo( k, thriceId ) );
+            check( "  somFindMethod finds it, FALSE (not static)",
+                   !_somFindMethod( _Counter, thriceId, &mp ) && mp == (somMethodPtr)thrice );
+            check( "  somDispatch through its apply stub", _somDispatch( k, (somToken *)&r, thriceId, k, 21L ) && r == 63 );
+            check( "  on a subclass too", _somDispatch( dd, (somToken *)&r, thriceId, dd, 5L ) && r == 15 );
+            /* Counter gets a dynamic "twice"; Doubler keeps its static one. */
+            _somAddDynamicMethod( _Counter, somIdFromString( "twice" ), 0, (somMethodProc *)thrice,
+                                  (somMethodProc *)thrice_apply );
+            check( "  a dynamic method of a name a subclass has statically: on the class",
+                   _somDispatch( k, (somToken *)&r, somIdFromString( "twice" ), k, 7L ) && r == 21 );
+            check( "  the subclass's static method wins",
+                   _somDispatch( dd, (somToken *)&r, somIdFromString( "twice" ), dd, ev ) && r == _twice( dd, ev ) );
+        }
 
         /* The reference's example: somGetName through somApply. */
         cc = _Counter;

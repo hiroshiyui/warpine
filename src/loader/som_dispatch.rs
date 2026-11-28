@@ -131,8 +131,7 @@ impl Loader {
     fn som_apply_chain(&self, vcpu: u32, ret: u32, token: u32, method: u32, args: u32) -> Option<ApiResult> {
         let stub = self.shared.som.lock_or_recover().apply.get(&token).copied();
         if let Some(stub) = stub {
-            let step = CallStep::hook(stub, vec![ret, method, args], false);
-            return Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(1))));
+            return Some(self.som_apply_stub(vcpu, ret, stub, method, args));
         }
         // A root method: the thunk of a SOMObject, SOMClass or SOMClassMgr
         // method. Not any of this module's thunks: somApply's own, given
@@ -149,6 +148,13 @@ impl Loader {
         let words = bytes.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect();
         let step = CallStep::hook(method, words, false);
         Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomStoreLast { at: ret })))
+    }
+
+    /// Apply `method` through apply stub `stub` (guest code somidl writes,
+    /// ADR-0126): `stub(retVal, method, args)`; TRUE.
+    fn som_apply_stub(&self, vcpu: u32, ret: u32, stub: u32, method: u32, args: u32) -> ApiResult {
+        let step = CallStep::hook(stub, vec![ret, method, args], false);
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(1)))
     }
 
     /// `somApply(objPtr, retVal, mdPtr, args)`: the method the
@@ -173,13 +179,23 @@ impl Loader {
         let fail = ApiResult::Normal(0);
         let cls = if cls != 0 { cls } else { match self.som_object_class(obj) { Some(c) => c, None => return fail } };
         let Some(name) = self.som_method_name(id) else { return fail };
-        let resolved = {
+        // A static method; else a dynamic one (ADR-0126 addendum), applied
+        // as the Reference has it: its apply stub (none: not dispatched)
+        // gets the receiver, retValue, the procedure and the caller's own
+        // va_list, which must lead to an object (its receiver first).
+        let (resolved, dynamic) = {
             let rt = self.shared.som.lock_or_recover();
-            rt.token_of(cls, &name).and_then(|t| rt.class_method(cls, t).map(|m| (t, m)))
+            (rt.token_of(cls, &name).and_then(|t| rt.class_method(cls, t).map(|m| (t, m))),
+             rt.dynamic_method(cls, &name).map(|m| (m.proc, m.stub)))
         };
-        let Some((token, method)) = resolved else { return fail };
-        let Some(args) = self.som_va_args(ap, None) else { return fail };
-        self.som_apply_chain(vcpu, ret, token, method, args).unwrap_or(fail)
+        if let Some((token, method)) = resolved {
+            let Some(args) = self.som_va_args(ap, None) else { return fail };
+            return self.som_apply_chain(vcpu, ret, token, method, args).unwrap_or(fail);
+        }
+        let Some((method, stub)) = dynamic.filter(|&(_, s)| s != 0) else { return fail };
+        if self.som_va_args(ap, None).is_none() { return fail; }
+        let step = CallStep::hook(stub, vec![obj, ret, method, ap], false);
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::Return(1)))
     }
 
     /// `somDispatchV` / `L` / `A(self, methodId, descriptor, ap)`: the

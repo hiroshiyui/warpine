@@ -1073,6 +1073,7 @@ SOM.3336   WrpSOMClass_somGetNthMethodData
 SOM.3337   WrpSOMClass_somGetMethodDescriptor
 SOM.3338   WrpSOMClass_somGetParents
 SOM.3339   WrpSOMClass__get_somInstanceDataOffsets
+SOM.3340   WrpSOMClass_somAddDynamicMethod
 SOM.3400   WrpSOMClassMgr_somFindClass
 SOM.3401   WrpSOMClassMgr_somClassFromId
 SOM.3402   WrpSOMClassMgr_somRegisterClass

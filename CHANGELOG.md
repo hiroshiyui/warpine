@@ -7,12 +7,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **SOM dynamic methods** (ADR-0126 addendum; Warpine's ordinal 3340): `somAddDynamicMethod` adds a method found only by name (`somDispatch`, `somFindMethod`, `somLookupMethod`, `somResolveByName`, `somRespondsTo`), inherited by subclasses, applied through the apply stub the SOM Programming Reference describes; `som.h` binds it and `somFindMethod(Ok)`. `som_idl_test` has 68 checks. 1050 entry points.
 - **API implementation principle** (ADR-0004 addendum): without IBM's binaries, each API is implemented as a functionally equivalent implementation of its public specification, for source-level compatibility; what only a binary could tell is never reverse-engineered.
-- **`somDispatchD`** (ADR-0126 addendum): the SDK's `SOMObject_somDispatchD` and varargs `_somDispatchD` (`som.h`) return a dispatched method's `double`, as guest code over `somDispatch`, whose apply stub stores it (a `double` comes back in the FPU, which a call into Warpine cannot load). `som_idl_test` has 62 checks.
+- **`somDispatchD`** (ADR-0126 addendum): the SDK's `SOMObject_somDispatchD` and varargs `_somDispatchD` (`som.h`) return a dispatched method's `double`, as guest code over `somDispatch`, whose apply stub stores it (a `double` comes back in the FPU, which a call into Warpine cannot load). 
 - **A minimized frame's system menu**: a single click on a minimized frame, without dragging it, opens its system menu; a double click still restores it, passing through the menu its first click opened. `pm_minmax_test` restores once through that menu.
 - **Menu bars in dialogs**: a dialog given an `FID_MENU` menu (`WinLoadMenu` with the dialog as frame, or `WinSetParent`) shows it below its title bar after `WM_UPDATEFRAME(FCF_MENU)`; `WinDefDlgProc` passes clicks and pointer moves to it, starts keyboard menu mode on F10 or a lone Alt (`SC_APPMENU`) and answers `WM_MENUSELECT` TRUE, so chosen items post their commands. New sample `pm_dlgmenu_test` (12 checks) and the golden picture `pm_dlgmenu`.
 - **The pointer highlights pull-down rows**: moving over an open menu bar pull-down or its cascade highlights the selectable row under it, redraws owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED` going and coming) and sends `WM_MENUSELECT`, as the keyboard highlight does. GUI scripts gain `move X Y`. `pm_menukey_test` has 49 checks.
 - **`MIA_NODISMISS` menu items**: choosing one, by key or click, posts its command and leaves the menu open (no `WM_MENUEND` until menu mode ends otherwise).
+
 
 ## [0.0.21] - 2026-11-27
 

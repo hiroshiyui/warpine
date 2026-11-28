@@ -278,7 +278,7 @@ pub const SOMCLASS_METHODS: &[(u32, &str)] = &[
     (3307, "somGetNumMethods"), (3304, "somGetInstanceSize"), (3320, "somGetInstanceOffset"),
     (3305, "somGetInstancePartSize"), (3333, "somGetMethodIndex"),
     (3308, "somGetNumStaticMethods"), (NOT_IMPLEMENTED, "somGetPClsMtab"), (3319, "somGetClassMtab"),
-    (3311, "somAddStaticMethod"), (3312, "somOverrideSMethod"), (NOT_IMPLEMENTED, "somAddDynamicMethod"),
+    (3311, "somAddStaticMethod"), (3312, "somOverrideSMethod"), (3340, "somAddDynamicMethod"),
     (NOT_IMPLEMENTED, "somcPrivate0"), (NOT_IMPLEMENTED, "somGetApplyStub"), (3323, "somFindSMethod"),
     (3324, "somFindSMethodOk"), (3337, "somGetMethodDescriptor"),
     (3334, "somGetNthMethodInfo"), (NOT_IMPLEMENTED, "somSetClassData"),
@@ -505,6 +505,18 @@ impl SomHeap {
 }
 
 /// The process's SOM runtime.
+/// A dynamic method: its name, procedure and apply stub, the procedure
+/// the SOM Programming Reference describes for `somAddDynamicMethod`:
+/// `stub(receiver, retValue, methodPtr, ap)`, which takes the receiver and
+/// the arguments from the caller's `va_list` (0: none, so it is found but
+/// not dispatched).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DynamicMethod {
+    pub name: String,
+    pub proc: u32,
+    pub stub: u32,
+}
+
 #[derive(Debug, Default)]
 pub struct SomRuntime {
     pub initialized: bool,
@@ -557,6 +569,10 @@ pub struct SomRuntime {
     /// Apply stubs (ADR-0126): method token → the stub its introducing
     /// class registered in a `somApplyInfo`.
     pub apply: HashMap<u32, u32>,
+    /// Dynamic methods (`somAddDynamicMethod`, ADR-0126 addendum): class
+    /// object → its own, in the order added. They have no token and no
+    /// method-table slot; only lookups by name find them.
+    pub dynamic: HashMap<u32, Vec<DynamicMethod>>,
     /// The buffers of the live `somVaBuf`s.
     pub va_buffers: HashMap<u32, u32>,
     /// `somSubstituteClass`: the class a lookup by an old class's name
@@ -628,6 +644,32 @@ impl SomRuntime {
         c.slots.iter().map(|s| s.token).find(|&t| {
             t.checked_sub(1).and_then(|i| self.methods.get(i as usize)).is_some_and(|m| m.1 == name)
         })
+    }
+
+    /// The dynamic method `name` class `cls` supports: its own, else the
+    /// first a parent supports (parents left to right, depth first; each
+    /// class once, at most `MAX_CLASSES`). A static method of that name
+    /// comes first in every lookup, so none is looked for here.
+    pub fn dynamic_method(&self, cls: u32, name: &str) -> Option<&DynamicMethod> {
+        let mut seen = HashSet::new();
+        let mut todo = vec![cls];
+        while let Some(c) = todo.pop() {
+            if seen.len() >= MAX_CLASSES || !seen.insert(c) { continue; }
+            if let Some(m) = self.dynamic.get(&c).and_then(|v| v.iter().find(|m| m.name == name)) {
+                return Some(m);
+            }
+            if let Some(k) = self.classes.get(&c) {
+                todo.extend(k.parents.iter().rev());
+            }
+        }
+        None
+    }
+
+    /// The procedure of method `name` as class `cls` resolves it: its
+    /// static method, else a dynamic one.
+    pub fn method_by_name(&self, cls: u32, name: &str) -> Option<u32> {
+        self.token_of(cls, name).and_then(|t| self.class_method(cls, t))
+            .or_else(|| self.dynamic_method(cls, name).map(|m| m.proc))
     }
 
     /// A new token for method `name` introduced by `cls`.
@@ -1523,6 +1565,31 @@ impl Loader {
         token
     }
 
+    /// `somAddDynamicMethod(self, methodId, methodDescriptor, method,
+    /// applyStub)` (SOM Programming Reference): method `methodId` for
+    /// `cls` and its subclasses, found only by name (`somDispatch`,
+    /// `somFindMethod`, `somRespondsTo`, `somResolveByName`), at any time,
+    /// ready or not. Adding it again replaces it. Not added (Warpine's
+    /// choices, unverified): a name the class has as a static method, a
+    /// NULL procedure, a class unknown or nameless, past `MAX_METHODS`.
+    /// `applyStub` is the Reference's procedure (see [`DynamicMethod`]),
+    /// not the `somApplyInfo` of Warpine's static methods (ADR-0126),
+    /// whose protocol IBM did not publish.
+    fn som_add_dynamic(&self, cls: u32, id: u32, method: u32, stub: u32) {
+        let Some(name) = self.som_id_name(id) else { return };
+        let mut rt = self.shared.som.lock_or_recover();
+        if method == 0 || !rt.classes.get(&cls).is_some_and(|c| !c.name.is_empty()) || rt.token_of(cls, &name).is_some() {
+            return;
+        }
+        let own = rt.dynamic.entry(cls).or_default();
+        let entry = DynamicMethod { name, proc: method, stub };
+        if let Some(i) = own.iter().position(|m| m.name == entry.name) {
+            own[i] = entry;
+        } else if own.len() < MAX_METHODS {
+            own.push(entry);
+        }
+    }
+
     /// `somOverrideSMethod(self, methodId, method)`.
     fn som_override(&self, cls: u32, id: u32, method: u32) -> u32 {
         let Some(name) = self.som_id_name(id) else { return 0 };
@@ -2035,12 +2102,17 @@ impl Loader {
     }
 
     /// The procedure of the method named by somId `id` that class `cls`
-    /// supports.
+    /// supports: a static method, else a dynamic one.
     fn som_find_method(&self, cls: u32, id: u32) -> Option<u32> {
         let name = self.som_id_name(id)?;
+        self.shared.som.lock_or_recover().method_by_name(cls, &name)
+    }
+
+    /// [`Self::som_find_method`] for static methods only.
+    fn som_find_static_method(&self, cls: u32, id: u32) -> Option<u32> {
+        let name = self.som_id_name(id)?;
         let rt = self.shared.som.lock_or_recover();
-        let token = rt.token_of(cls, &name)?;
-        rt.class_method(cls, token)
+        rt.token_of(cls, &name).and_then(|t| rt.class_method(cls, t))
     }
 
     /// Raise SOM error `code` through `SOMError` (a program's own, else
@@ -2337,8 +2409,7 @@ impl Loader {
             SOM_RESOLVE_BY_NAME => {
                 let name = self.som_name(a[1]).unwrap_or_default();
                 let cls = class_of(a[0]);
-                let rt = self.shared.som.lock_or_recover();
-                ok(rt.token_of(cls, &name).and_then(|t| rt.class_method(cls, t)).unwrap_or(0))
+                ok(self.shared.som.lock_or_recover().method_by_name(cls, &name).unwrap_or(0))
             }
             SOM_CLASS_RESOLVE => ok(self.shared.som.lock_or_recover().class_method(a[0], a[1]).unwrap_or_else(|| thunk(SOM_METHOD_ERROR))),
             // somDataResolve: an object without the token's data is a
@@ -2571,7 +2642,7 @@ impl Loader {
             3208 => {
                 let name = self.som_id_name(a[1]).unwrap_or_default();
                 let cls = class_of(a[0]);
-                ok(self.shared.som.lock_or_recover().token_of(cls, &name).is_some() as u32)
+                ok(self.shared.som.lock_or_recover().method_by_name(cls, &name).is_some() as u32)
             }
             // somPrintSelf / somDumpSelf write through the thread's output
             // routine, as somPrintf does.
@@ -2731,20 +2802,23 @@ impl Loader {
             3319 => ok(info(a[0], &|c| c.mtab)),
             3320 => ok(info(a[0], &|c| c.offset_of(a[0]).unwrap_or(0))),
             3321 | 3322 => {
-                // somFindMethod(Ok)(id, &m): the procedure in *m, TRUE (all of
-                // Warpine's methods are static); not found: NULL, and the
-                // Ok form raises SOMERROR_MethodNotFound.
+                // somFindMethod(Ok)(id, &m): the procedure in *m, TRUE when
+                // it is static, FALSE for a dynamic one (SOM Programming
+                // Reference); not found: NULL, FALSE, and the Ok form raises
+                // SOMERROR_MethodNotFound.
                 let proc = self.som_find_method(a[0], a[1]);
                 if a[2] != 0 { let _ = self.guest_write::<u32>(a[2], proc.unwrap_or(0)); }
                 match proc {
-                    Some(_) => ok(1),
+                    Some(_) => ok(self.som_find_static_method(a[0], a[1]).is_some() as u32),
                     None if ord == 3322 => self.som_raise(vcpu, SOMERROR_METHOD_NOT_FOUND, 0, 0, 0),
                     None => ok(0),
                 }
             }
             3323..=3325 => {
-                // somFindSMethod / somFindSMethodOk / somLookupMethod(id).
-                match self.som_find_method(a[0], a[1]) {
+                // somFindSMethod / somFindSMethodOk (static methods) /
+                // somLookupMethod(id) (name lookup: dynamic ones too).
+                let proc = if ord == 3325 { self.som_find_method(a[0], a[1]) } else { self.som_find_static_method(a[0], a[1]) };
+                match proc {
                     Some(p) => ok(p),
                     None if ord == 3323 => ok(0),
                     None => self.som_raise(vcpu, SOMERROR_METHOD_NOT_FOUND, 0, 0, 0),
@@ -2767,6 +2841,10 @@ impl Loader {
             }
             3311 => ok(self.som_add_method(a[0], a[1], a[3], a[5])),
             3312 => ok(self.som_override(a[0], a[1], a[2])),
+            3340 => {
+                self.som_add_dynamic(a[0], a[1], a[3], a[4]);
+                ok(0)
+            }
             3313 => ok(self.som_class_ready(a[0])),
             3314 | 3315 => {
                 let name = self.som_id_name(a[1]).unwrap_or_default();
@@ -3994,6 +4072,54 @@ mod tests {
 
     /// `somGetNumStaticMethods` counts inherited static methods too (SOM
     /// Programming Reference: "including inherited ones").
+    /// somAddDynamicMethod (SOM Programming Reference): a method added to a
+    /// ready class, found by name only (somFindMethod's FALSE marks it as
+    /// not static; somFindSMethod does not see it, somLookupMethod and
+    /// somRespondsTo do), inherited by a class made after it, replaced
+    /// when added again; a static name or a NULL procedure is not added.
+    /// somDispatch applies it through its apply stub as the Reference has
+    /// it: (receiver, retValue, procedure, the caller's va_list).
+    #[test]
+    fn dynamic_methods_are_found_by_name_and_dispatched_through_their_stub() {
+        let l = Loader::new_mock();
+        let (som_class, som_object) = (root(&l, SOM_CLASS_CLASS_DATA), root(&l, SOM_OBJECT_CLASS_DATA));
+        let base = new_class(&l, som_class, "DynBase", &[som_object], 0, &[("one", 0x0060_0000)]);
+        let id = |s: &str| ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3900, s)]));
+        let add = |c: u32, name: &str, p: u32, stub: u32| ok(call(&l, 3340, &[c, id(name), 0, p, stub]));
+        add(base, "dyn", 0x0060_3000, 0x0060_4000);
+        add(base, "one", 0x0060_5000, 0x0060_4000);
+        add(base, "nullProc", 0, 0x0060_4000);
+        let derived = new_class(&l, som_class, "DynDerived", &[base], 0, &[]);
+        let find = |c: u32, name: &str| {
+            let r = ok(call(&l, 3321, &[c, id(name), 0x3A00]));
+            (r, l.guest_read::<u32>(0x3A00).unwrap())
+        };
+        assert_eq!(find(base, "dyn"), (0, 0x0060_3000), "found; FALSE: not static");
+        assert_eq!(find(derived, "dyn"), (0, 0x0060_3000), "inherited");
+        assert_eq!(find(base, "one"), (1, 0x0060_0000), "the static method is not replaced");
+        assert_eq!(find(base, "nullProc"), (0, 0), "a NULL procedure is not added");
+        assert_eq!(ok(call(&l, 3323, &[base, id("dyn")])), 0, "somFindSMethod: static methods only");
+        assert_eq!(ok(call(&l, 3325, &[derived, id("dyn")])), 0x0060_3000, "somLookupMethod: name lookup");
+        assert_eq!(ok(call(&l, 3314, &[base, id("dyn")])), 0, "no token");
+        add(base, "dyn", 0x0060_6000, 0x0060_4000);
+        assert_eq!(find(derived, "dyn").1, 0x0060_6000, "added again: replaced");
+        let obj = finish(&l, call(&l, 3300, &[derived]));
+        assert_eq!(ok(call(&l, 3208, &[obj, id("dyn")])), 1, "somRespondsTo");
+        assert_eq!(ok(call(&l, 3208, &[obj, id("none")])), 0);
+        // A va_list (GCC's form) whose first argument is the receiver.
+        l.guest_write::<u32>(0x3B00, obj).unwrap();
+        let ApiResult::CallChain(c) = l.som_dispatch(0, obj, 0, 0x3C00, id("dyn"), 0x3B00) else { panic!("a chain") };
+        match c.steps.front() {
+            Some(CallStep::Guest { proc_addr, args, .. }) => {
+                assert_eq!((*proc_addr, args.as_slice()), (0x0060_4000, &[obj, 0x3C00, 0x0060_6000, 0x3B00][..]));
+            }
+            other => panic!("{other:?}"),
+        }
+        add(base, "noStub", 0x0060_7000, 0);
+        assert!(matches!(l.som_dispatch(0, obj, 0, 0x3C00, id("noStub"), 0x3B00), ApiResult::Normal(0)),
+                "without an apply stub it is found but not dispatched");
+    }
+
     #[test]
     fn static_method_counts_include_inherited_ones() {
         let l = Loader::new_mock();

@@ -1339,6 +1339,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| l.som_call(i,3338,&a) },
     ApiEntry { ordinal: SOM_BASE + 3339, module: "SOM", name: "WrpSOMClass__get_somInstanceDataOffsets", argc: 2,
                handler: |l,_v,i,a| l.som_call(i,3339,&a) },
+    ApiEntry { ordinal: SOM_BASE + 3340, module: "SOM", name: "WrpSOMClass_somAddDynamicMethod", argc: 5,
+               handler: |l,_v,i,a| l.som_call(i,3340,&a) },
     ApiEntry { ordinal: SOM_BASE + 3400, module: "SOM", name: "WrpSOMClassMgr_somFindClass", argc: 4,
                handler: |l,_v,i,a| l.som_call(i,3400,&a) },
     ApiEntry { ordinal: SOM_BASE + 3401, module: "SOM", name: "WrpSOMClassMgr_somClassFromId", argc: 2,
