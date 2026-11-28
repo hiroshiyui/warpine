@@ -3600,6 +3600,27 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 49, &steps);
 }
 
+/// pm_dlgmenu_test: a dialog given a menu bar in WM_INITDLG (WinLoadMenu
+/// with the dialog as frame, WinSetOwner, WM_UPDATEFRAME(FCF_MENU)); its
+/// items are chosen: Choose by click, then by F10 Enter Enter (keyboard
+/// menu mode), then Close by click, which ends the dialog. The dialog
+/// lies at (100, 300), 300 x 200, so its menu bar is 20 pels below its top
+/// edge at screen y 268.
+#[test]
+fn gui_pm_dlgmenu_test_takes_a_menu_in_a_dialog() {
+    let steps = "1500 click 116 298\n1800 click 116 316\n2000 key f10\n2200 key enter\n2400 key enter\n\
+                 2800 click 116 298\n3100 click 116 332\n6000 quit\n";
+    assert_scripted_checks_pass("samples/pm_dlgmenu_test/pm_dlgmenu_test.exe", "pm_dlgmenu_test", 12, steps);
+}
+
+/// pm_dlgmenu_test: the dialog's menu bar below its title bar, its File
+/// pull-down open.
+#[test]
+fn gui_dialog_menu_matches_golden() {
+    check_gui_golden("pm_dlgmenu", "samples/pm_dlgmenu_test/pm_dlgmenu_test.exe",
+        "1500 click 116 298\n2500 dump {dump}\n2600 quit\n");
+}
+
 /// Keyboard menu mode: Edit highlighted on the bar, its pull-down dropped
 /// with Paste highlighted.
 #[test]

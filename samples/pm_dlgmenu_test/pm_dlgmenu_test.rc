@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_dlgmenu_test.rc - a dialog and the menu it takes */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_dlgmenu_test.h"
+
+MENU ID_MENU
+BEGIN
+    SUBMENU "~File", IDM_FILE
+    BEGIN
+        MENUITEM "~Choose", IDM_CHOOSE
+        MENUITEM "C~lose", IDM_CLOSE
+    END
+END
+
+DLGTEMPLATE ID_DLG
+BEGIN
+    DIALOG "Dialog with a menu", ID_DLG, 10, 10, 200, 100, WS_VISIBLE, FCF_TITLEBAR | FCF_DLGBORDER
+    BEGIN
+        LTEXT "A menu bar above", IDC_TEXT, 10, 10, 150, 10
+    END
+END

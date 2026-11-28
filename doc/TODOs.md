@@ -6,7 +6,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 
 The common object classes and the UI widgets come next: applications and the Workplace Shell build on them. One phase at a time, each with its tests, samples and docs; the details are in the items below.
 
-1. **Menus** (Presentation Manager → Dialogs, Frames): `WM_UPDATEFRAME(FCF_MENU)` and its other flags, `WinSetParent` / `WinSetOwner` of a menu; pop-up menus on a minimized frame. Small, documented, used by almost every program.
+1. **Menus** (Presentation Manager → Dialogs, Frames): `WM_UPDATEFRAME`'s other flags; a minimized frame's system menu on a single click (with a double click still restoring it). The rest is done: `MIA_NODISMISS`, the pointer highlighting rows, menu bars in dialogs. Small, documented, used by almost every program.
 2. **Text controls and presentation parameters**: `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*` / `PP_DISABLED*`, row heights following `PP_FONTNAMESIZE`; `WinSetSysValue` beyond the cursor and scroll rates. How most dialogs look.
 3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views (`wpOpen`, `wpClose`, `wpViewObject`), icons, pop-up menus (on phase 1), `wpCopyObject` / `wpMoveObject`, file objects' handles (`wpQueryHandle`, `WinQueryObject` of a path). Every class inherits it.
 4. **Containers** (Controls): keep an edit when focus leaves the MLE, `CA_OWNERPAINTBACKGROUND`, grid squares; what `WPFolder`'s views stand on.
@@ -59,7 +59,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Dialogs, menus, message boxes**
 - [ ] **Dialogs**: `WM_ACTIVATE` when the active window is destroyed; confirm `WinProcessDlg` leaves its dialog to the caller.
-- [ ] **Menus in dialogs**: `WM_UPDATEFRAME(FCF_MENU)` and its other flags; `WinSetParent` / `WinSetOwner` of a menu.
+- [ ] **Menus in dialogs**: `WM_UPDATEFRAME`'s flags other than `FCF_MENU` (the frame controls are drawn from the frame's flags, not `FID_*` windows a program can destroy and re-create).
 - [ ] **Message boxes**: the `HK_HELP` hook; `MB_SYSTEMMODAL` as system modal.
 - [ ] **Standard dialogs**: a default error box when `FDM_ERROR` returns 0; style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`; the read-only check box, overwrite confirmation, sample emphasis; a PMCTLS section in `os2_ordinals.md`.
 - [ ] **Help viewer**: the rest of the INF / HLP reader (ADR-0132; header and table of contents read, `ipf_file.rs`): the dictionary, cells and their text and formatting, panel numbers and names, the index, images; then a viewer; `RT_HELPTABLE` / `RT_HELPSUBTABLE` and F1 panels; `HM_*` notifications, `Ddf*`.

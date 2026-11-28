@@ -1930,6 +1930,14 @@ impl super::Loader {
         let client = wm.frame_to_client.get(&hwnd_frame).copied();
         let old_size = client.and_then(|c| wm.get_window(c)).map(|w| (w.cx, w.cy));
         let prev = wm.attach_menu(hwnd_frame, hwnd_menu);
+        // A dialog has no client: its surface (below its title and menu
+        // bars) follows the menu bar coming or going.
+        if client.is_none() && prev != hwnd_menu && wm.surfaces.contains_key(&hwnd_frame) {
+            let surface = wm.layout_frame(hwnd_frame);
+            wm.resize_surface(hwnd_frame, surface.0, surface.1);
+            wm.mark_dirty(hwnd_frame);
+            return prev;
+        }
         let new_size = client.and_then(|c| wm.get_window(c)).map(|w| (w.cx, w.cy));
         if let (Some(client), Some(old), Some(new)) = (client, old_size, new_size)
             && old != new
@@ -2304,11 +2312,14 @@ impl super::Loader {
             // As WinBeginPaint + WinEndPaint would: the window is valid.
             // (Its children keep their own update rectangles.)
             WM_PAINT => { self.shared.window_mgr.lock_or_recover().begin_paint(hwnd); }
-            // Frame controls changed: show the frame's current menu
-            // (standard frames; dialogs do not take menus yet).
+            // Frame controls changed: show the frame's current menu, a
+            // standard frame's or a dialog's (one given an FID_MENU child
+            // by WinLoadMenu or WinSetParent).
             WM_UPDATEFRAME => {
-                let is_frame = self.shared.window_mgr.lock_or_recover()
-                    .frame_to_client.contains_key(&hwnd);
+                let is_frame = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    wm.frame_to_client.contains_key(&hwnd) || wm.is_dialog(hwnd)
+                };
                 if is_frame && mp1 & FCF_MENU != 0 {
                     self.update_frame_menu(hwnd);
                 }

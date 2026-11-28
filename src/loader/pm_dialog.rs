@@ -510,6 +510,12 @@ impl Loader {
                 }
                 ApiResult::Normal(0)
             }
+            // F10 or a lone Alt: keyboard menu mode on the dialog's menu
+            // bar, if it has one (pm_menubar.rs).
+            WM_SYSCOMMAND if mp1 & 0xFFFF == SC_APPMENU => {
+                self.app_menu(hwnd);
+                ApiResult::Normal(0)
+            }
             // The window list (pm_switch.rs), the system menu and keyboard
             // move / size (pm_sysmenu.rs).
             WM_SYSCOMMAND => {
@@ -530,6 +536,16 @@ impl Loader {
                 self.dismiss_dialog(hwnd, DID_CANCEL);
                 ApiResult::Normal(0)
             }
+            // A dialog's menu bar (WinLoadMenu / WinSetParent, then
+            // WM_UPDATEFRAME): shown, clicked and hovered as a standard
+            // frame's, by the window procedure's defaults (pm_win.rs), which
+            // need no caller vCPU for these.
+            WM_UPDATEFRAME | WM_BUTTON1DOWN | WM_BUTTON1DBLCLK | WM_MOUSEMOVE => {
+                self.def_window_proc(0, hwnd, msg, mp1, mp2)
+            }
+            // TRUE, as WinDefWindowProc answers: a chosen item of the
+            // dialog's menu posts its command (pm_menubar.rs).
+            WM_MENUSELECT => ApiResult::Normal(1),
             _ => ApiResult::Normal(0),
         }
     }
@@ -1016,6 +1032,29 @@ pub(super) mod tests {
         let d = dialog();
         assert_eq!(d.vkey(d.dlg, VK_ESC, 0), 1);
         assert_eq!(command(&d.take_messages()), Some((d.dlg, DID_CANCEL, CMDSRC_OTHER)));
+    }
+
+    /// A dialog takes a menu bar (WinLoadMenu with it as frame, then
+    /// WM_UPDATEFRAME(FCF_MENU)) through its default processing, and
+    /// answers WM_MENUSELECT TRUE, so a chosen item posts its command.
+    #[test]
+    fn default_processing_shows_a_dialog_menu() {
+        let d = dialog();
+        let menu = {
+            let mut wm = d.loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.get_window(d.dlg).unwrap().hmq;
+            let menu = wm.create_window("#Menu".to_string(), d.dlg, hmq);
+            wm.get_window_mut(menu).unwrap().id = FID_MENU;
+            menu
+        };
+        assert!(matches!(d.loader.def_dlg_proc(d.dlg, WM_UPDATEFRAME, FCF_MENU, 0), ApiResult::Normal(1)));
+        assert_eq!(d.loader.shared.window_mgr.lock_or_recover().get_window(d.dlg).unwrap().menu_hwnd, menu,
+                   "the FID_MENU child is its menu bar");
+        assert!(matches!(d.loader.def_dlg_proc(d.dlg, WM_MENUSELECT, 7 | 1 << 16, menu), ApiResult::Normal(1)));
+        // SC_APPMENU (F10) does nothing to a menu bar without items, and
+        // does not end the dialog.
+        d.loader.def_dlg_proc(d.dlg, WM_SYSCOMMAND, SC_APPMENU, CMDSRC_ACCELERATOR);
+        assert_eq!(d.dismissed(), None);
     }
 
     #[test]
