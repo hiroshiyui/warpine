@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! INF / HLP help files (ADR-0132): the header and the table of contents.
+//! INF / HLP help files (ADR-0132): the header, the table of contents and
+//! the panels' text.
 //!
 //! The layout is the one Open Watcom's IPF compiler `wipfc` writes (its
 //! `header.hpp`, `toc.hpp`, `page.cpp`), the public specification ADR-0132
@@ -17,6 +18,21 @@
 //!   and the optional origin (5 bytes), size (5), style (2), group (2) and
 //!   control (2) it announces, then a `u16` cell index per cell, then the
 //!   title, to the end of the entry.
+//! - The global dictionary (`gdict.cpp`, `gdword.cpp`): `dictCount` words
+//!   from `dictOffset`, `dictSize` bytes in all, each a length byte that
+//!   counts itself, then the word.
+//! - A cell (`cell.hpp`, `cell.cpp`), found through the `u32` file offset at
+//!   `cellOffsetOffset + 4 * i`: a zero byte, the `u32` file offset of its
+//!   local dictionary, that dictionary's entry count (a byte), the length of
+//!   its encoded text (`u16`), the text, then the local dictionary: a `u16`
+//!   global word index per entry. A panel's text is its cells' in order.
+//! - Encoded text (`cell.hpp`, `text.cpp`, `link.cpp`): a byte below `0xFA`
+//!   is a word (its local dictionary entry); `0xFA` ends a paragraph, `0xFB`
+//!   centres, `0xFC` toggles automatic spacing (on at each cell's start: a
+//!   space follows each word), `0xFD` breaks the line, `0xFE` is a space,
+//!   and `0xFF` starts an escape sequence: a size byte counting itself and
+//!   the type byte, the type, its arguments (formatting, links, images).
+//!   [`panel_text`] gives the plain text: escape sequences are skipped.
 //!
 //! No `Loader`: the fuzz target (`fuzz/fuzz_targets/ipf_file.rs`) reads this
 //! file alone. Every offset and size comes from the file and is checked
@@ -46,6 +62,17 @@ const EXT_SET_GROUP: u16 = 0x0400;
 const EXT_PARTS: [(u16, usize); 5] = [(EXT_SET_POS, 5), (EXT_SET_SIZE, 5), (EXT_SET_STYLE, 2),
                                       (EXT_SET_GROUP, 2), (EXT_SET_CTRL, 2)];
 
+/// A cell's fixed part: a zero byte, the local dictionary's offset, its
+/// count, the text's length.
+const CELL_FIXED: usize = 8;
+/// Encoded text's codes (`cell.hpp`); smaller bytes are words.
+const TEXT_PARAGRAPH: u8 = 0xFA;
+const TEXT_CENTER: u8 = 0xFB;
+const TEXT_TOGGLE_SPACING: u8 = 0xFC;
+const TEXT_LINE_BREAK: u8 = 0xFD;
+const TEXT_SPACE: u8 = 0xFE;
+const TEXT_ESCAPE: u8 = 0xFF;
+
 /// Why a file is not one this reader takes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum IpfError {
@@ -64,7 +91,12 @@ pub struct IpfHeader {
     pub toc_count: u16,
     pub toc_offset_offset: u32,
     pub cell_count: u16,
+    /// The file offset of the cells' offset table (`u32` each).
+    pub cell_offset_offset: u32,
     pub dict_count: u16,
+    /// The global dictionary: its file offset and size in bytes.
+    pub dict_offset: u32,
+    pub dict_size: u32,
     /// The database title, its bytes up to the first NUL (codepage text).
     pub title: Vec<u8>,
 }
@@ -113,7 +145,10 @@ pub fn parse_header(data: &[u8]) -> Result<IpfHeader, IpfError> {
         toc_count: u16_at(data, 8).unwrap_or(0),
         toc_offset_offset: u32_at(data, 18).unwrap_or(0),
         cell_count: u16_at(data, 62).unwrap_or(0),
+        cell_offset_offset: u32_at(data, 64).unwrap_or(0),
+        dict_size: u32_at(data, 68).unwrap_or(0),
         dict_count: u16_at(data, 72).unwrap_or(0),
+        dict_offset: u32_at(data, 74).unwrap_or(0),
         title,
     })
 }
@@ -155,6 +190,101 @@ fn parse_toc_entry(data: &[u8], at: usize) -> Result<TocEntry, IpfError> {
         cells,
         title: entry[cells_end..].to_vec(),
     })
+}
+
+/// The global dictionary of the file in `data`: its words, in order
+/// (codepage text).
+pub fn parse_dictionary<'a>(data: &'a [u8], header: &IpfHeader) -> Result<Vec<&'a [u8]>, IpfError> {
+    let start = header.dict_offset as usize;
+    let dict = start.checked_add(header.dict_size as usize).and_then(|end| data.get(start..end))
+        .ok_or(IpfError::Malformed("dictionary"))?;
+    let mut pos = 0;
+    (0..header.dict_count).map(|_| {
+        let len = *dict.get(pos).ok_or(IpfError::Malformed("dictionary word"))? as usize;
+        let word = dict.get(pos + 1..pos + len).filter(|_| len >= 1).ok_or(IpfError::Malformed("dictionary word"))?;
+        pos += len;
+        Ok(word)
+    }).collect()
+}
+
+/// A cell: its local dictionary (global word indices) and encoded text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Cell<'a> {
+    pub local: Vec<u16>,
+    pub text: &'a [u8],
+}
+
+/// Cell `index` of the file in `data`.
+pub fn parse_cell<'a>(data: &'a [u8], header: &IpfHeader, index: u16) -> Result<Cell<'a>, IpfError> {
+    if index >= header.cell_count {
+        return Err(IpfError::Malformed("cell index"));
+    }
+    let at = (header.cell_offset_offset as usize).checked_add(4 * index as usize)
+        .and_then(|o| u32_at(data, o)).ok_or(IpfError::Malformed("cell offset"))? as usize;
+    let fixed = at.checked_add(CELL_FIXED).and_then(|end| data.get(at..end)).ok_or(IpfError::Malformed("cell"))?;
+    let (dict_at, dict_count, text_len) = (u32_at(fixed, 1).unwrap_or(0) as usize, fixed[5] as usize,
+                                           u16_at(fixed, 6).unwrap_or(0) as usize);
+    let text = data.get(at + CELL_FIXED..at + CELL_FIXED + text_len).ok_or(IpfError::Malformed("cell text"))?;
+    let local = dict_at.checked_add(2 * dict_count).and_then(|end| data.get(dict_at..end))
+        .ok_or(IpfError::Malformed("cell dictionary"))?
+        .as_chunks::<2>().0.iter().map(|w| u16::from_le_bytes(*w)).collect();
+    Ok(Cell { local, text })
+}
+
+/// The plain text of TOC entry `entry`'s panel (codepage text): its cells'
+/// words, spaces and line ends; escape sequences (formatting, links,
+/// images) are skipped. A word index outside a dictionary is malformed.
+pub fn panel_text(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocEntry) -> Result<Vec<u8>, IpfError> {
+    let mut out = Vec::new();
+    for &index in &entry.cells {
+        let cell = parse_cell(data, header, index)?;
+        decode_cell(&cell, dict, &mut out)?;
+    }
+    while out.last().is_some_and(|&c| c == b' ' || c == b'\n') { out.pop(); }
+    out.push(b'\n');
+    Ok(out)
+}
+
+/// End the line in `out`: its trailing spaces go; no line ends lead the
+/// text.
+fn end_line(out: &mut Vec<u8>) {
+    while out.last() == Some(&b' ') { out.pop(); }
+    if !out.is_empty() { out.push(b'\n'); }
+}
+
+/// End the paragraph in `out`: its line, then one blank line (not more).
+fn end_paragraph(out: &mut Vec<u8>) {
+    end_line(out);
+    if !out.is_empty() && !out.ends_with(b"\n\n") { out.push(b'\n'); }
+}
+
+/// Append cell `cell`'s plain text to `out`.
+fn decode_cell(cell: &Cell, dict: &[&[u8]], out: &mut Vec<u8>) -> Result<(), IpfError> {
+    let mut spacing = true;
+    let mut i = 0;
+    while let Some(&b) = cell.text.get(i) {
+        i += 1;
+        match b {
+            TEXT_PARAGRAPH => end_paragraph(out),
+            TEXT_LINE_BREAK => end_line(out),
+            TEXT_CENTER => {}
+            TEXT_TOGGLE_SPACING => spacing = !spacing,
+            TEXT_SPACE => out.push(b' '),
+            TEXT_ESCAPE => {
+                // The size counts itself and the type byte.
+                let size = *cell.text.get(i).ok_or(IpfError::Malformed("escape sequence"))? as usize;
+                if size < 2 { return Err(IpfError::Malformed("escape sequence")); }
+                i += size;
+            }
+            w => {
+                let word = cell.local.get(w as usize).and_then(|&g| dict.get(g as usize))
+                    .ok_or(IpfError::Malformed("word index"))?;
+                out.extend_from_slice(word);
+                if spacing { out.push(b' '); }
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -212,6 +342,55 @@ mod tests {
         assert!(toc[2].hidden && toc[2].extended, "the extended parts skipped");
         assert_eq!(toc[2].cells, vec![3]);
         assert!(parse_header(&file(FLAG_HLP, b"", &[])).unwrap().help_library);
+    }
+
+    /// A file with a dictionary and one cell after a header: words,
+    /// spacing toggles, line ends and an escape sequence decode to text.
+    #[test]
+    fn panel_text_decodes_words_spacing_and_escapes() {
+        let mut f = vec![0u8; HEADER_SIZE];
+        f[..3].copy_from_slice(MAGIC);
+        f[3] = FLAG_INF;
+        f[4..6].copy_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
+        // Dictionary: "Hello", "World", "a.b".
+        let dict_at = f.len() as u32;
+        for w in [&b"Hello"[..], b"World", b"a.b"] { f.push(w.len() as u8 + 1); f.extend_from_slice(w); }
+        let dict_size = f.len() as u32 - dict_at;
+        // Cell 0: Hello World <para> <toggle>a.b<toggle>... with an escape.
+        let text = [0u8, 1, TEXT_PARAGRAPH, TEXT_TOGGLE_SPACING, 2, TEXT_SPACE, TEXT_ESCAPE, 3, 0x0B, 0xAA, 1,
+                    TEXT_LINE_BREAK, TEXT_CENTER, 0];
+        let cell_at = f.len() as u32;
+        let local_at = cell_at + CELL_FIXED as u32 + text.len() as u32;
+        f.push(0);
+        f.extend_from_slice(&local_at.to_le_bytes());
+        f.push(3);
+        f.extend_from_slice(&(text.len() as u16).to_le_bytes());
+        f.extend_from_slice(&text);
+        for g in [0u16, 1, 2] { f.extend_from_slice(&g.to_le_bytes()); }
+        let table = f.len() as u32;
+        f.extend_from_slice(&cell_at.to_le_bytes());
+        f[62..64].copy_from_slice(&1u16.to_le_bytes());
+        f[64..68].copy_from_slice(&table.to_le_bytes());
+        f[68..72].copy_from_slice(&dict_size.to_le_bytes());
+        f[72..74].copy_from_slice(&3u16.to_le_bytes());
+        f[74..78].copy_from_slice(&dict_at.to_le_bytes());
+        let h = parse_header(&f).unwrap();
+        let dict = parse_dictionary(&f, &h).unwrap();
+        assert_eq!(dict, vec![&b"Hello"[..], b"World", b"a.b"]);
+        let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, cells: vec![0], title: vec![] };
+        assert_eq!(panel_text(&f, &h, &dict, &entry).unwrap(), b"Hello World\n\na.b World\nHello\n");
+        // Hostile: a word past the local dictionary, a cell past the table,
+        // a dictionary past the end, a zero-length word.
+        let bad_word = TocEntry { cells: vec![0], ..entry.clone() };
+        let mut g = f.clone();
+        g[cell_at as usize + CELL_FIXED] = 9;
+        assert_eq!(panel_text(&g, &h, &dict, &bad_word), Err(IpfError::Malformed("word index")));
+        assert_eq!(parse_cell(&f, &h, 1), Err(IpfError::Malformed("cell index")));
+        let big = IpfHeader { dict_size: u32::MAX, ..h.clone() };
+        assert_eq!(parse_dictionary(&f, &big), Err(IpfError::Malformed("dictionary")));
+        let mut z = f.clone();
+        z[dict_at as usize] = 0;
+        assert_eq!(parse_dictionary(&z, &h), Err(IpfError::Malformed("dictionary word")));
     }
 
     #[test]

@@ -62,7 +62,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Frame controls as windows**: `WM_UPDATEFRAME`'s flags other than `FCF_MENU` (the frame controls are drawn from the frame's flags, not `FID_*` windows a program can destroy and re-create).
 - [ ] **Message boxes**: the `HK_HELP` hook; `MB_SYSTEMMODAL` as system modal.
 - [ ] **Standard dialogs**: a default error box when `FDM_ERROR` returns 0; style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`; the read-only check box, overwrite confirmation, sample emphasis; a PMCTLS section in `os2_ordinals.md`.
-- [ ] **Help viewer**: the rest of the INF / HLP reader (ADR-0132; header and table of contents read, `ipf_file.rs`): the dictionary, cells and their text and formatting, panel numbers and names, the index, images; then a viewer; `RT_HELPTABLE` / `RT_HELPSUBTABLE` and F1 panels; `HM_*` notifications, `Ddf*`.
+- [ ] **Help viewer**: the rest of the INF / HLP reader (ADR-0132; header, table of contents and plain panel text read, `ipf_file.rs`): the text's formatting (escape sequences: margins, styles, fonts, colours, links), the NLS table's codepage, panel numbers and names, the index, images; then a viewer; `RT_HELPTABLE` / `RT_HELPSUBTABLE` and F1 panels; `HM_*` notifications, `Ddf*`.
 
 **Frames, input, messages**
 - [ ] **Frames**: cascades deeper than one level, opening on hover; `MM_SETITEM`, `MM_SETITEMHANDLE`, `MM_SELECTITEM`, `MM_QUERYITEMRECT`, `MM_QUERYSELITEMID`, default-item messages; minimized icons (`FCF_ICON`, `WinSetIcon`), min/max for dialogs; `WinSetActiveWindow` on minimized or disabled frames; `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`, `WinFlashWindow`'s alarm, `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
@@ -142,7 +142,7 @@ Each waits on a permissive public source; where none turns up and the original c
 
 - **Unpublished formats**: binary OS/2 INI, `ERRINFO`, the `select` family's ordinals and layouts.
 - **Missing export lists**: DIVE, OpenGL / PGL, the SO32DLL / TCP32DLL split, dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
-- **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED`; `THREADS=` (`CMDREF.INF` needs the INF reader's panel text, ADR-0132); `WinQueryWindowPos` / `WinCreateWindow` errors.
+- **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED`; `THREADS=`'s lower bound and clamping (IBM's Command Reference, now read, gives neither); `WinQueryWindowPos` / `WinCreateWindow` errors.
 - **Third-party binaries**: bitwiseworks GCC / LIBCn / LIBCx (licences).
 
 ## Long-term: Warpine as a Wayland compositor

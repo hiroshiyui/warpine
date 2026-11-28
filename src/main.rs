@@ -126,6 +126,53 @@ fn print_inf_toc(path: Option<&str>) -> i32 {
     0
 }
 
+/// `warpine --inf-panel <file> <title or number>`: the plain text of the
+/// panels whose title contains the text (case-insensitive), or of TOC
+/// entry `number`, as codepage 850 text converted to UTF-8.
+const INF_PANEL_SWITCH: &str = "--inf-panel";
+
+fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
+    use loader::ipf_file::{panel_text, parse_dictionary, parse_header, parse_toc};
+    let (Some(path), Some(which)) = (path, which) else {
+        eprintln!("usage: warpine {INF_PANEL_SWITCH} <file.inf|file.hlp> <title text or TOC number>");
+        return 1;
+    };
+    let data = match std::fs::read(path) {
+        Ok(d) => d,
+        Err(e) => { eprintln!("{path}: {e}"); return 1 }
+    };
+    let parsed = parse_header(&data).and_then(|h| {
+        let toc = parse_toc(&data, &h)?;
+        let dict = parse_dictionary(&data, &h)?;
+        Ok((h, toc, dict))
+    });
+    let (header, toc, dict) = match parsed {
+        Ok(p) => p,
+        Err(e) => { eprintln!("{path}: not a readable INF / HLP file ({e:?})"); return 1 }
+    };
+    let decode = |b: &[u8]| loader::codepage::cp_decode(b, INF_CODEPAGE);
+    let wanted = which.to_lowercase();
+    let picked: Vec<usize> = match which.parse::<usize>() {
+        Ok(n) if n < toc.len() => vec![n],
+        _ => (0..toc.len()).filter(|&i| decode(&toc[i].title).to_lowercase().contains(&wanted)).collect(),
+    };
+    if picked.is_empty() { eprintln!("{path}: no panel matches {which:?}"); return 1; }
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    for i in picked {
+        let text = match panel_text(&data, &header, &dict, &toc[i]) {
+            Ok(t) => decode(&t),
+            Err(e) => format!("(unreadable: {e:?})\n"),
+        };
+        if writeln!(out, "== {i}: {}\n{text}", decode(&toc[i].title)).is_err() { break; }
+    }
+    0
+}
+
+/// The codepage `--inf-panel` reads text in (the NLS table is not read
+/// yet; unverified).
+const INF_CODEPAGE: u32 = 850;
+
 /// Warpine's licence and the licences of the fonts built into the binary
 /// (ADR-0076). The SIL Open Font License asks that every copy of the fonts
 /// carry their copyright notice and the licence, readable by the user; a
@@ -222,6 +269,9 @@ fn main() {
 
     if args[1] == INF_TOC_SWITCH {
         std::process::exit(print_inf_toc(args.get(2).map(String::as_str)));
+    }
+    if args[1] == INF_PANEL_SWITCH {
+        std::process::exit(print_inf_panel(args.get(2).map(String::as_str), args.get(3).map(String::as_str)));
     }
 
     // A process started past the nesting limit runs no guest code

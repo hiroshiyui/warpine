@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! INF / HLP help files (src/loader/ipf_file.rs, ADR-0132): parsing the
-//! header and the table of contents never panics or reads past the data;
-//! every entry's level fits its four bits and its cells fit its size.
+//! header, the table of contents, the dictionary and the panels' text never
+//! panics or reads past the data; every entry's level fits its four bits
+//! and its cells fit its size.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -18,6 +19,12 @@ fuzz_target!(|data: &[u8]| {
         for e in &toc {
             assert!(e.level <= 15);
             assert!(3 + 2 * e.cells.len() + e.title.len() <= 255, "an entry fits its size byte");
+        }
+        if let Ok(dict) = ipf_file::parse_dictionary(data, &header) {
+            assert_eq!(dict.len(), header.dict_count as usize);
+            for e in &toc {
+                let _ = ipf_file::panel_text(data, &header, &dict, e);
+            }
         }
     }
 });

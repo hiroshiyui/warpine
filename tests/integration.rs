@@ -4199,6 +4199,15 @@ fn inf_toc_reads_a_book_compiled_by_wipfc() {
     assert!(out.status.success(), "{out:?}");
     assert_eq!(String::from_utf8_lossy(&out.stdout),
                "INF 2.2: Warpine Test Book\nIntroduction\n  Details\n  Positioned panel\nHidden panel (hidden)\n");
+    // The panels' text, by title and by TOC number.
+    let panel = |which: &str| {
+        let out = Command::new(warpine()).arg("--inf-panel").arg(dir.path().join("book.inf")).arg(which).output().unwrap();
+        (out.status.code(), String::from_utf8_lossy(&out.stdout).into_owned())
+    };
+    assert_eq!(panel("details"), (Some(0), "== 1: Details\nA second panel, nested under the first.\n\n".into()));
+    assert_eq!(panel("3"), (Some(0), "== 3: Hidden panel\nNot in the contents.\n\n".into()));
+    assert!(panel("Introduction").1.contains("Hello from Warpine's own IPF source."));
+    assert_eq!(panel("no such panel").0, Some(1));
     let junk = dir.path().join("junk.inf");
     std::fs::write(&junk, b"not a help file").unwrap();
     assert_eq!(Command::new(warpine()).arg("--inf-toc").arg(&junk).output().unwrap().status.code(), Some(1));

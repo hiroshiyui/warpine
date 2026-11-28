@@ -34,6 +34,7 @@ warpine <os2_executable> [--gdb <port>]
 warpine --compat
 warpine --licenses
 warpine --inf-toc <file.inf|file.hlp>
+warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 ```
 
 ### Arguments
@@ -44,6 +45,7 @@ warpine --inf-toc <file.inf|file.hlp>
 | `--gdb <port>` | u16 | Enable GDB Remote Stub on the given TCP port |
 | `--compat` | Flag | Print API compatibility report and exit |
 | `--inf-toc` | Path | Print an INF / HLP help file's title and table of contents (one panel a line, indented by its heading level, hidden panels marked) and exit; 1 for a file that is not one (ADR-0132) |
+| `--inf-panel` | Path, then a title text or a TOC number | Print the plain text of the panels whose title contains the text (case-insensitive), or of that TOC entry, read as codepage 850, and exit; 1 when none matches (ADR-0132) |
 | `--licenses` | Flag | Print Warpine's licence and the notices and licences of the fonts built into the binary (IBM Plex, GNU Unifont), and exit |
 
 ### Exit Codes

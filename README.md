@@ -40,7 +40,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 
 - **Containers and drag and drop** — drags work within a program, between programs and from the host's file manager; lazy drag and owner-painted container backgrounds are missing.
 - **Menus** — keyboard menus, the pointer highlighting pull-down rows, menu notifications, item changes, `MIA_NODISMISS` items, owner-drawn items measured with `WM_MEASUREITEM`, one level of cascading submenus and menu bars in dialogs work; deeper cascades are missing.
-- **Help** — F1 posts `WM_HELP`, but there is no help viewer yet; the INF / HLP reader is under way (headers and tables of contents, `warpine --inf-toc`; ADR-0132).
+- **Help** — F1 posts `WM_HELP`, but there is no help viewer yet; the INF / HLP reader is under way (headers, tables of contents and panel text, `warpine --inf-toc` / `--inf-panel`; ADR-0132).
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
 
@@ -419,7 +419,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2522 unit tests (no KVM required)
+cargo test                        # 2523 unit tests (no KVM required)
 cargo test --test integration     # 239 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```
@@ -464,6 +464,7 @@ Warpine follows a near-clean-room policy: API behaviour is derived from public d
 ### Documentation
 
 - [IBM OS/2 Toolkit Documentation](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation) (EDM/2) — the *Control Program*, *Presentation Manager* and *Graphics Programming Interface* programming guides and references; the primary description of API semantics.
+- [OS/2 Site — INF collection](https://www.os2site.com/sw/info/inf/index.html) — IBM's *OS/2 Warp Command Reference* (`cmdref.inf`, 1996), read with Warpine's own INF reader for the CONFIG.SYS statements `THREADS=` and `MAXWAIT=` (ADR-0132 addendum); kept locally, cited only.
 - [IBM OS/2 Device Driver Development Kit](https://www.edm2.com/index.php/IBM_OS/2_Device_Driver_Development_Kit) (EDM/2) — lower-level system and driver documentation.
 - [List of OS/2 Software Development Related Books](https://www.edm2.com/index.php/List_of_OS/2_Software_Development_Related_Books) (EDM/2) — index of further published material.
 - [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — the OS/2 headers and import libraries are the source of the ordinal table in [`doc/os2_ordinals.md`](doc/os2_ordinals.md), and its compiler builds the sample programs used as the test oracle.
