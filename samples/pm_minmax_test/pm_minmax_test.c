@@ -30,7 +30,7 @@
  *
  *   double click on the title bar      X      Alt+F10    X
  *   double click on the title bar      R      Alt+F5     R
- *   Alt+F9                             N      double click on the icon  R
+ *   Alt+F9                             N      click on the icon, Restore R
  *   minimize button                    N      double click on the icon  R
  *   maximize button                    X      restore button            R
  *

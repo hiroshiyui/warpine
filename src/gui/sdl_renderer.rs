@@ -779,6 +779,12 @@ struct DragState {
     anchor_x: i32,
     /// Vertical offset (SDL pixels) from the top of the frame in SDL coords to the press point.
     anchor_y_sdl: i32,
+    /// The frame was minimized when pressed: released without moving,
+    /// the press opens its system menu, as on OS/2's desktop (Warpine's
+    /// reading, unverified; a double click still restores the frame).
+    minimized: bool,
+    /// The pointer moved since the press.
+    moved: bool,
 }
 
 /// Which edge or corner is being resized (VDR-C5).
@@ -1243,18 +1249,31 @@ impl SdlRenderer {
     /// Button `button` went down at screen `(x, y)` while a pop-up menu is
     /// open. Button 1 on the menu works it; any other press closes it and
     /// is otherwise ignored (Warpine's choice), except a double click on
-    /// a system-menu icon, which goes on to close the window (`None`:
-    /// handle the click as usual). Returns whether Warpine keeps running.
+    /// a system-menu icon, which goes on to close the window, or on a
+    /// minimized frame, which restores it (`None`: handle the click as
+    /// usual). Returns whether Warpine keeps running.
     fn popup_press(&mut self, shared: &SharedState, button: sdl3::mouse::MouseButton, clicks: u8,
                    x: i32, y: i32) -> Option<bool> {
-        let popup = self.popup.as_mut()?;
         let left = button == sdl3::mouse::MouseButton::Left;
+        let dh = self.desktop_size().1 as i32;
+        // A double click on a minimized frame (whose first click opened
+        // the menu, which may lie over it) restores the frame.
+        let double = left && button_down_msg(button, clicks) == Some(WM_BUTTON1DBLCLK);
+        let on_minimized = double && {
+            let wm = shared.window_mgr.lock_or_recover();
+            wm.z_hit_test(x, dh - 1 - y).and_then(|h| wm.get_window(h))
+                .is_some_and(|f| f.style & WS_MINIMIZED != 0)
+        };
+        if on_minimized {
+            self.close_popup();
+            return None;
+        }
+        let popup = self.popup.as_mut()?;
         if left && popup.contains(x, y) {
             let action = popup.press(x, y);
             return Some(self.popup_action(shared, action, true));
         }
         self.close_popup();
-        let dh = self.desktop_size().1 as i32;
         let on_icon = {
             let wm = shared.window_mgr.lock_or_recover();
             wm.z_hit_test(x, dh - 1 - y).and_then(|h| wm.get_window(h)).is_some_and(|f| {
@@ -1262,7 +1281,7 @@ impl SdlRenderer {
                 frame_chrome_hit(f.x, f.y, f.cx, f.cy, f.frame_flags, state, x, dh - 1 - y) == ChromeHit::SysMenu
             })
         };
-        if left && on_icon && button_down_msg(button, clicks) == Some(WM_BUTTON1DBLCLK) {
+        if double && on_icon {
             return None;
         }
         self.swallow_release = true;
@@ -1999,7 +2018,8 @@ impl SdlRenderer {
                         if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
                     }
                 // VDR-D3: if a drag is active, move the window.
-                } else if let Some(ref ds) = self.drag_state {
+                } else if let Some(ds) = self.drag_state.as_mut() {
+                    ds.moved = true;
                     let hwnd = ds.hwnd;
                     let anchor_x = ds.anchor_x;
                     let anchor_y_sdl = ds.anchor_y_sdl;
@@ -2147,6 +2167,7 @@ impl SdlRenderer {
                             };
                             self.drag_state = Some(DragState {
                                 hwnd, anchor_x, anchor_y_sdl: y - dst_top_y,
+                                minimized: state & WS_MINIMIZED != 0, moved: false,
                             });
                         }
                         ChromeHit::None => {
@@ -2229,8 +2250,11 @@ impl SdlRenderer {
                     return true;
                 }
                 // VDR-D3: end drag on button release, regardless of which button.
-                if self.drag_state.is_some() {
-                    self.drag_state = None;
+                if let Some(ds) = self.drag_state.take() {
+                    // A minimized frame clicked, not dragged: its system menu.
+                    if left && ds.minimized && !ds.moved {
+                        self.open_frame_menu(shared, ds.hwnd, false);
+                    }
                     // Trigger one final composite to show the window at its resting position.
                     self.composite_and_present(shared);
                     return true;

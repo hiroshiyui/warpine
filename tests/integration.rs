@@ -4604,6 +4604,10 @@ fn gui_in_process_desktop_matches_the_server() {
 /// x 636–651, system menu x 35–50. Maximized it covers the desktop with its
 /// 2-px border outside (title bar y −2–17, restore button x 990–1005);
 /// minimized it is a 160×22 bar in the first icon slot, desktop (4, 742).
+/// The first restore from the icon is a single click, which opens the
+/// system menu just above it, then its Restore item (y 631); the second
+/// is a double click, which passes through the menu its first click
+/// opened.
 #[test]
 fn gui_pm_minmax_test_minimizes_maximizes_and_restores() {
     let steps = "\
@@ -4612,7 +4616,8 @@ fn gui_pm_minmax_test_minimizes_maximizes_and_restores() {
         2500 key alt+f10\n\
         3000 key alt+f5\n\
         3500 key alt+f9\n\
-        4000 dblclick 80 752\n\
+        4000 click 80 752\n\
+        4200 click 40 631\n\
         4500 click 626 42\n\
         5000 dblclick 80 752\n\
         5500 click 644 42\n\
