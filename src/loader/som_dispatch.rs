@@ -22,7 +22,10 @@
 //!   so the kernel takes whichever form leads to the target object (or to
 //!   a `somVaBuf`'s buffer).
 //! - **somDispatchD** returns a `double` in the FPU, which a host call
-//!   cannot give: it stays not implemented.
+//!   cannot give: its method-table entry stays not implemented, and the
+//!   SDK's `SOMObject_somDispatchD` / `_somDispatchD` (`som.h`) are guest
+//!   code over `somDispatch`, whose apply stub stores the `double`
+//!   (ADR-0126 addendum).
 
 use super::constants::{MAGIC_API_BASE, SOM_BASE, SOM_ORDINALS};
 use super::pm_hook::{CallChain, CallStep, ChainThen};

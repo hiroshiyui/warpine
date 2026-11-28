@@ -12,7 +12,7 @@ The common object classes and the UI widgets come next: applications and the Wor
 4. **Containers** (Controls): keep an edit when focus leaves the MLE, `CA_OWNERPAINTBACKGROUND`, grid squares; what `WPFolder`'s views stand on.
 5. **`WPFolder`'s views and the classes a desktop needs**: icon, tree and details views on `WC_CONTAINER` (on phase 4), icon positions, sorting, system folder IDs; `WPProgram`, `WPDesktop`, shadows (an ADR-0129 addendum first).
 6. **Sliders and value sets** (Controls): `CSN_QUERYBACKGROUNDCOLOR`, `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`, a `wrc` dialog with `CTLDATA` in a sample.
-7. **SOM kernel gaps, when a class needs them**: `somDispatchD`, `somAddDynamicMethod` and dynamic methods.
+7. **SOM kernel gaps, when a class needs them**: `somAddDynamicMethod` and dynamic methods (`somDispatchD` is done, in the SDK).
 
 ## Security
 
@@ -25,7 +25,7 @@ The common object classes and the UI widgets come next: applications and the Wor
 
 The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to be a PM application on it. Sources: the Warp 4 Toolkit's SOM and WPS guides and references, IBM's OS/390 SOMobjects books and the SOMobjects 3.0 Toolkit books (`doc/references/`, never committed; URLs in the README). The object model is SOM (ADR-0127).
 
-- [ ] **Kernel calls missing**: `somDispatchD` (a `double` in the FPU), `somAddDynamicMethod` and dynamic methods; applying IBM-built classes (their apply-stub protocol is not public).
+- [ ] **Kernel calls missing**: `somAddDynamicMethod` and dynamic methods; applying IBM-built classes (their apply-stub protocol is not public).
 - [ ] 🚧 **IBM's SOM.DLL ordinals 48+ and control blocks**: Warpine's own ordinals (3072+, ADR-0123) serve programs built from source; IBM-built binaries need IBM's ordinals and initializer / destructor / assignment control blocks. Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI`, `inheritVars`, `somConstructClass`. An interface repository (`somInterfaceRepository` is NULL).
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, an `ir` emitter and interface repository, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `dllname` for `somLocateClassFile`; `SOMU` classes, `SOMIR`, IDL metadata.

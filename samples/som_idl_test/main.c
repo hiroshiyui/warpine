@@ -100,7 +100,8 @@ int main( void )
 
     /* Dynamic dispatch (ADR-0126): somDispatch by name, from a varargs
        call and from a somVaBuf, somClassDispatch, somApply (an apply stub
-       somidl wrote, and a root method), somDispatchL, the va_list's
+       somidl wrote, and a root method), somDispatchL, somDispatchD (a
+       double result, SDK guest code over somDispatch), the va_list's
        target, and floating point through a va_list. */
     {
         Counter    *k = CounterNew();
@@ -152,7 +153,11 @@ int main( void )
         somVaBuf_get_valist( vb, &args );
         dr = 0;
         check( "... from a somVaBuf (widened)", SOMObject_somDispatch( m, &dr, mixId, args ) && dr == 3.5 );
+        somVaBuf_get_valist( vb, &args );
+        check( "somDispatchD: the double returned", SOMObject_somDispatchD( m, mixId, 0, args ) == 3.5 );
         somVaBuf_destroy( vb );
+        check( "somDispatchD (varargs)", _somDispatchD( m, mixId, 0, m, ev, sa, fb, dc ) == 3.5 );
+        check( "somDispatchD of an unknown method: 0.0", _somDispatchD( m, noneId, 0, m, ev ) == 0.0 );
 
         /* The reference's example: somGetName through somApply. */
         cc = _Counter;

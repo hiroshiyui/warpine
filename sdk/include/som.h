@@ -130,17 +130,20 @@ typedef somTP_SOMObject_somCastObj  *somTD_SOMObject_somCastObj;
 typedef somTP_SOMObject_somResetObj *somTD_SOMObject_somResetObj;
 /* Dispatch method resolution (ADR-0126): the method named methodId, its
  * arguments in ap (the target object first), its result to retValue. The
- * somDispatchX forms call somDispatch (somDispatchD is not available). */
+ * somDispatchX forms call somDispatch; somDispatchD is guest code below
+ * (a double comes back in the FPU, which Warpine's kernel cannot load). */
 typedef boolean    SOMLINK somTP_SOMObject_somDispatch( SOMObject *, somToken *, somId, va_list );
 typedef boolean    SOMLINK somTP_SOMObject_somClassDispatch( SOMObject *, SOMClass *, somToken *, somId, va_list );
 typedef void       SOMLINK somTP_SOMObject_somDispatchV( SOMObject *, somId, somId, va_list );
 typedef long       SOMLINK somTP_SOMObject_somDispatchL( SOMObject *, somId, somId, va_list );
 typedef void      *SOMLINK somTP_SOMObject_somDispatchA( SOMObject *, somId, somId, va_list );
+typedef double     SOMLINK somTP_SOMObject_somDispatchD( SOMObject *, somId, somId, va_list );
 typedef somTP_SOMObject_somDispatch      *somTD_SOMObject_somDispatch;
 typedef somTP_SOMObject_somClassDispatch *somTD_SOMObject_somClassDispatch;
 typedef somTP_SOMObject_somDispatchV     *somTD_SOMObject_somDispatchV;
 typedef somTP_SOMObject_somDispatchL     *somTD_SOMObject_somDispatchL;
 typedef somTP_SOMObject_somDispatchA     *somTD_SOMObject_somDispatchA;
+typedef somTP_SOMObject_somDispatchD     *somTD_SOMObject_somDispatchD;
 
 #define _somInit( o )           SOM_Resolve( o, SOMObject, somInit )( (SOMObject *)(o) )
 #define _somUninit( o )         SOM_Resolve( o, SOMObject, somUninit )( (SOMObject *)(o) )
@@ -367,5 +370,32 @@ static WRP_SOM_UNUSED boolean somva_SOMObject_somClassDispatch( SOMObject *somSe
 }
 #define _somDispatch      somva_SOMObject_somDispatch
 #define _somClassDispatch somva_SOMObject_somClassDispatch
+
+/* somDispatchD (ADR-0126 addendum): the double result of the method
+ * named methodId, through somDispatch and the class's apply stub, which
+ * stores it; 0.0 when somDispatch fails (no such method, or none it can
+ * apply). Guest code, so the double is returned in the FPU as the i386
+ * calling convention has it; the kernel's method-table entry for
+ * somDispatchD stays unimplemented, so call it through these. The
+ * descriptor is not used, as in somDispatchV / L / A. */
+static WRP_SOM_UNUSED double WrpSOMObject_somDispatchD( SOMObject *somSelf, somId methodId, somId descriptor, va_list ap )
+{
+    double r = 0.0;
+    (void)descriptor;
+    if( !SOMObject_somDispatch( somSelf, (somToken *)&r, methodId, ap ) )
+        return( 0.0 );
+    return( r );
+}
+static WRP_SOM_UNUSED double somva_SOMObject_somDispatchD( SOMObject *somSelf, somId methodId, somId descriptor, ... )
+{
+    double r;
+    va_list ap;
+    va_start( ap, descriptor );
+    r = WrpSOMObject_somDispatchD( somSelf, methodId, descriptor, ap );
+    va_end( ap );
+    return( r );
+}
+#define SOMObject_somDispatchD( o, id, d, ap ) WrpSOMObject_somDispatchD( (SOMObject *)(o), (id), (d), (ap) )
+#define _somDispatchD     somva_SOMObject_somDispatchD
 
 #endif

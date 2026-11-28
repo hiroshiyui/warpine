@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **`somDispatchD`** (ADR-0126 addendum): the SDK's `SOMObject_somDispatchD` and varargs `_somDispatchD` (`som.h`) return a dispatched method's `double`, as guest code over `somDispatch`, whose apply stub stores it (a `double` comes back in the FPU, which a call into Warpine cannot load). `som_idl_test` has 62 checks.
 - **A minimized frame's system menu**: a single click on a minimized frame, without dragging it, opens its system menu; a double click still restores it, passing through the menu its first click opened. `pm_minmax_test` restores once through that menu.
 - **Menu bars in dialogs**: a dialog given an `FID_MENU` menu (`WinLoadMenu` with the dialog as frame, or `WinSetParent`) shows it below its title bar after `WM_UPDATEFRAME(FCF_MENU)`; `WinDefDlgProc` passes clicks and pointer moves to it, starts keyboard menu mode on F10 or a lone Alt (`SC_APPMENU`) and answers `WM_MENUSELECT` TRUE, so chosen items post their commands. New sample `pm_dlgmenu_test` (12 checks) and the golden picture `pm_dlgmenu`.
 - **The pointer highlights pull-down rows**: moving over an open menu bar pull-down or its cascade highlights the selectable row under it, redraws owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED` going and coming) and sends `WM_MENUSELECT`, as the keyboard highlight does. GUI scripts gain `move X Y`. `pm_menukey_test` has 49 checks.
