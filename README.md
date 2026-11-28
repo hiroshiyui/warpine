@@ -459,7 +459,7 @@ IBM, OS/2, Presentation Manager, Workplace Shell and IBM Plex are trademarks or 
 These names are used only to describe what Warpine is compatible with or built from. Warpine does not use IBM's logos or branding.
 
 
-Warpine follows a near-clean-room policy: API behaviour is derived from public documentation and from the observable behaviour of applications built with Open Watcom, never from IBM binaries or their disassembly. These are the sources the project draws on.
+Warpine follows a near-clean-room policy: API behaviour is derived from public documentation and from the observable behaviour of applications built with Open Watcom, never from IBM binaries or their disassembly. Without IBM's binaries, each API is still implemented as a functionally equivalent implementation of its public specification, for source-level compatibility: programs written to the documented API and built with Warpine's tools work (ADR-0004 addendum). These are the sources the project draws on.
 
 ### Documentation
 

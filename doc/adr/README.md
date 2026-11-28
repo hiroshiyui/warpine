@@ -9,7 +9,7 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0001](0001-record-architecture-decisions.md) | Record architecture decisions | Accepted | 2026-11-18 |
 | [0002](0002-gpl-3-only.md) | License Warpine under GPL-3.0-only | Superseded by 0074 | 2026-03-12 |
 | [0003](0003-kvm-native-execution.md) | Run OS/2 code natively on KVM | Accepted | 2026-03-12 |
-| [0004](0004-near-clean-room-policy.md) | Implement OS/2 from public documentation only (near-clean-room) | Accepted | 2026-03-18 |
+| [0004](0004-near-clean-room-policy.md) | Implement OS/2 from public documentation only (near-clean-room); addendum: spec-equivalent implementations of each API for source-level compatibility, nothing taken from binaries | Accepted | 2026-03-18 |
 | [0005](0005-api-thunks-and-module-slots.md) | Dispatch API calls through INT 3 thunks with one ordinal slot per built-in module | Accepted | 2026-03-14 |
 | [0006](0006-ordinal-sources-of-truth.md) | Use the Open Watcom import library and toolkit headers as the sources of ordinals and constants | Accepted | 2026-03-14 |
 | [0007](0007-threads-on-vcpus.md) | Run each OS/2 thread on its own host thread and KVM vCPU | Accepted | 2026-03-12 |

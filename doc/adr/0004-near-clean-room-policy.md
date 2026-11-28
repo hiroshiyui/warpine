@@ -20,3 +20,12 @@ Warpine's API behaviour is derived from public documentation only: IBM's program
 - Some behaviour is Warpine's own choice until a public source confirms it; the unverified lists show where.
 - Formats that IBM never documented are not reproduced byte for byte. Warpine uses its own format instead, for example for profiles (ADR-0017).
 - Contributors must not add code or data derived from OS/2 binaries.
+
+## Addendum (2026-11-28): spec-equivalent implementations
+
+An API principle that follows from this policy, stated so that every component applies it alike. Without IBM's binaries (`SOM.DLL`, `PMWIN.DLL` …), Warpine still implements an API as a functionally equivalent implementation of its public specification: equivalent wherever the documents speak.
+
+- **From the documents:** the documented functions, methods, structures, constants, behaviour and errors are implemented as written (the *Control Program* and *PM* references, the SOM Programming Guide and Reference, the Warp 4 Toolkit's headers and IDL, osFree's lists). Where they are silent, Warpine chooses, and marks the choice unverified (in its ADR and `doc/unverified.md`).
+- **Source-level compatibility is the aim:** a program written to the documented API and built with Warpine's tools works; Open Watcom's samples, built from unchanged sources, are the oracle. The SOM kernel (ADR-0122 onward) is the model: built from the SOM books and headers, never from `SOM.DLL`.
+- **What only a binary could tell is not reverse-engineered:** undocumented ordinals (SOM's above 47), private protocols (the apply-stub protocol of IBM-built SOM classes), undocumented control blocks and file formats. Each stays a blocker, or gets a Warpine-own design recorded in an ADR that names the compatibility given up (ADR-0123's own ordinals, ADR-0017's profiles).
+- **A gap that needs only engineering is not a blocker:** when the documents describe the behaviour and only Warpine's architecture stands in the way, it is built (for example `somDispatchD`, ADR-0126 addendum, whose `double` result the host cannot return, done as SDK guest code).
