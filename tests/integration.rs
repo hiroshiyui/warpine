@@ -5660,7 +5660,8 @@ fn check_drag_title_bar_moves_window(env: &[(&str, &str)]) {
     assert_eq!(gui_pixel(before, 800, 600), GUI_DESKTOP_BG, "desktop right of / below the frame");
 
     // After: the frame spans x 232..872 from y 232; its title bar is 200 px lower.
-    assert_eq!(gui_pixel(after, 600, 242), GUI_TITLE_ACTIVE, "title bar at the new position");
+    // Left of the centred title text (ADR-0140), past the system menu.
+    assert_eq!(gui_pixel(after, 300, 242), GUI_TITLE_ACTIVE, "title bar at the new position");
     assert_eq!(gui_pixel(after, 800, 242), GUI_TITLE_ACTIVE, "title bar reaches the new right edge");
     assert_eq!(gui_pixel(after, 800, 600), GUI_WHITE, "client area moved with the frame");
     for (x, y) in [(600, 42), (100, 42), (100, 400), (600, 220), (220, 600)] {

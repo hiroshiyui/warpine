@@ -611,7 +611,7 @@ binary. The VIO text-mode console is separate and keeps its 8×16 bitmap font.
   nothing until a character needs them.
 - **`FontSpec { family, bold, italic, px }`.** `px` is the line height
   (ascent + descent). `FontSpec::SYSTEM` is Plex Sans at 16 px, matching the
-  16-px rows the PM layout uses; title bars use `FontSpec::SYSTEM_BOLD`.
+  16-px rows the PM layout uses; title bars use `FontSpec::SYSTEM_BOLD`, the title centred between the controls, whose pictograms follow OS/2 Warp 4 (`draw_chrome_button`, ADR-0140).
 - **Face-name mapping.** `FontSpec::from_facename()` maps the FATTRS face name
   by case-insensitive substring: Courier / System Monospaced / System VIO →
   Mono; Tms Rmn / Times New Roman → Serif; anything else (Helv, WarpSans,

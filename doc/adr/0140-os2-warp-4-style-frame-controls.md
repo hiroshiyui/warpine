@@ -1,0 +1,22 @@
+# ADR-0140: OS/2 Warp 4-style frame controls
+
+- **Status:** Accepted
+- **Date:** 2026-12-02
+- **Sources:** the general, publicly visible look of OS/2 Warp 4's title bars (square minimize / hide and maximize pictograms on raised buttons, a mini-icon for the system menu, the title centred); no IBM bitmaps, icons or resource files were used or copied (ADR-0004, "API-compatible, not a clone")
+
+## Context
+
+Warpine's one look (ADR-0121) drew the title bar's controls with pictograms of other systems: an underscore bar to minimize, a window outline with a thick top edge to maximize, a raised plate for the system menu, and the title left-aligned. The user asked for controls that look like OS/2's, and chose Warp 4's look.
+
+## Decision
+
+- **Pictograms** (`sdl_renderer.rs`, `draw_chrome_button`): on the same raised buttons, minimize is a small filled square, hide a small hollow square, maximize a large square outline, restore a small square inside the large one; close keeps a thin X (later OS/2 releases have a close button; Warp 4 itself closes from the system menu).
+- **The system menu** is a flat mini-icon of a window (a white window with a grey title stripe) without a button around it, until frames draw their program's icon (`FCF_ICON`).
+- **The title** is centred between the controls, clipped as before.
+- **Geometry does not change:** the buttons' places and sizes, the title bar's height and the hit tests stay as they were, so nothing a program can query or click moves.
+- Warpine's own drawing of the look, from its public appearance: unverified in its details (sizes of the squares, the mini-icon).
+
+## Consequences
+
+- Frames read as OS/2 windows; every golden picture with a title bar was regenerated (`WARPINE_UPDATE_GOLDEN=1`), and the README's screenshots retaken.
+- Tests that probe title-bar pixels avoid the centred title.

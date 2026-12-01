@@ -17,6 +17,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **OS/2 Warp 4-style title bars** (ADR-0140): minimize, hide, maximize and restore are square pictograms on the raised buttons, the system menu a flat mini-icon, the title centred — Warpine's own drawing of the OS/2 look in place of the earlier mix of other systems' pictograms. Button places and hit tests are unchanged; the golden pictures and screenshots were regenerated.
 - **One clock per session** (ADR-0039 addendum): `DosSetDateTime` moves the clock of every process of the session, those already running too — the offset is a word in the session's shared segment. `datetime_test` checks it with a child started before the date is set.
 - **The VIO border**: the overscan colour of `VioSetState` now colours the bars around the VIO window's scaled screen (it was kept but not drawn).
 - **Rust edition 2024 everywhere**: the guest crates (`warpine-os2-sys`, `-rt`, `warpine-os2`) and `samples/rust_hello` move from 2021 to 2024, as the main crate and `fuzz/` already were: `unsafe extern` blocks, `#[unsafe(no_mangle)]`, unsafe calls in unsafe functions inside `unsafe` blocks.

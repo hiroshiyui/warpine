@@ -44,7 +44,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
 
-_Screenshots captured from commit `2f33443` on 2026-12-02; the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
+_Screenshots captured from uncommitted changes on top of `245d481` on 2026-12-02 (OS/2 Warp 4-style title bars, ADR-0140); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
 <!-- screenshots:end -->
 
 ## Key Features

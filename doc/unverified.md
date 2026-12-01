@@ -138,6 +138,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `WinSetParent` keeping the relative position;
   - frames moved under windows not drawn;
   - `WinQueryWindowTextLength` not sending `WM_QUERYWINDOWPARAMS`.
+- **Title-bar look** (ADR-0140): the Warp 4-style pictograms' sizes, the system menu's mini-icon and the close button's X are Warpine's own drawing of the public look.
 - **Window lookups and colours**:
   - `WinWindowFromPoint` skipping hidden, not disabled, windows;
   - the `PMERR_*` codes for bad counts / pointers / keys;

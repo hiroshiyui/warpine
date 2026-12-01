@@ -206,63 +206,62 @@ fn draw_raised_box(buf: &mut [u32], buf_w: usize, x0: i32, y0: i32, x1: i32, y1:
     draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, shadow);
 }
 
-/// Draw one raised title-bar button with its pictogram. `(x, y)` is the
-/// button's top-left corner; it is `CHROME_BTN_W` wide and `h` tall.
+/// A 1-px outline of `[x0,x1) × [y0,y1)` in `ink`.
+#[allow(clippy::too_many_arguments)]
+fn draw_outline(buf: &mut [u32], buf_w: usize, x0: i32, y0: i32, x1: i32, y1: i32, ink: u32) {
+    draw_filled_rect(buf, buf_w, x0, y0, x1, y0 + 1, ink);
+    draw_filled_rect(buf, buf_w, x0, y1 - 1, x1, y1, ink);
+    draw_filled_rect(buf, buf_w, x0, y0, x0 + 1, y1, ink);
+    draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, ink);
+}
+
+/// Draw one title-bar control in the OS/2 Warp 4 style (ADR-0140,
+/// Warpine's own drawing of the public look, not IBM's bitmaps): a raised
+/// button with a square pictogram — a small square to minimize or hide, a
+/// large one to maximize, a small square inside a large one to restore —
+/// and the system menu as a flat mini-icon. `(x, y)` is the control's
+/// top-left corner; it is `CHROME_BTN_W` wide and `h` tall.
 fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, glyph: ButtonGlyph) {
     let w = CHROME_BTN_W;
+    let ink = CHROME_DARK_COLOR;
+    if let ButtonGlyph::SysMenu = glyph {
+        // A mini-icon of a window (no program icon yet: FCF_ICON is not
+        // drawn): a white window with a grey title stripe, no button
+        // around it.
+        let (x0, y0, x1, y1) = (x + 2, y + 2, x + w - 2, y + h - 1);
+        draw_filled_rect(buf, buf_w, x0, y0, x1, y1, CHROME_LIGHT_COLOR);
+        draw_outline(buf, buf_w, x0, y0, x1, y1, ink);
+        draw_filled_rect(buf, buf_w, x0 + 1, y0 + 1, x1 - 1, y0 + 4, CHROME_SHADOW_COLOR);
+        return;
+    }
     draw_raised_box(buf, buf_w, x, y, x + w, y + h,
                     CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR);
     // Pictogram box: the button interior minus a 4-px margin.
     let (gx0, gy0, gx1, gy1) = (x + 4, y + 4, x + w - 4, y + h - 4);
-    let ink = CHROME_DARK_COLOR;
+    let (cx, cy) = ((gx0 + gx1) / 2, (gy0 + gy1) / 2);
     match glyph {
         ButtonGlyph::Close => {
-            // Two 2-px-wide diagonals.
+            // Two 1-px diagonals.
             let n = (gx1 - gx0).min(gy1 - gy0);
             for i in 0..n {
-                draw_filled_rect(buf, buf_w, gx0 + i, gy0 + i, gx0 + i + 2, gy0 + i + 1, ink);
-                draw_filled_rect(buf, buf_w, gx1 - i - 2, gy0 + i, gx1 - i, gy0 + i + 1, ink);
+                draw_filled_rect(buf, buf_w, gx0 + i, gy0 + i, gx0 + i + 1, gy0 + i + 1, ink);
+                draw_filled_rect(buf, buf_w, gx0 + n - 1 - i, gy0 + i, gx0 + n - i, gy0 + i + 1, ink);
             }
         }
-        ButtonGlyph::Maximize => {
-            // Window outline with a thick top edge.
-            draw_filled_rect(buf, buf_w, gx0, gy0, gx1, gy0 + 2, ink);
-            draw_filled_rect(buf, buf_w, gx0, gy1 - 1, gx1, gy1, ink);
-            draw_filled_rect(buf, buf_w, gx0, gy0, gx0 + 1, gy1, ink);
-            draw_filled_rect(buf, buf_w, gx1 - 1, gy0, gx1, gy1, ink);
-        }
+        ButtonGlyph::Maximize => draw_outline(buf, buf_w, gx0, gy0, gx1, gy1, ink),
         ButtonGlyph::Restore => {
-            // Two overlapping window outlines.
-            let (dx, dy) = ((gx1 - gx0) / 3, (gy1 - gy0) / 3);
-            for (x0, y0, x1, y1) in [(gx0 + dx, gy0, gx1, gy1 - dy), (gx0, gy0 + dy, gx1 - dx, gy1)] {
-                draw_filled_rect(buf, buf_w, x0, y0, x1, y0 + 2, ink);
-                draw_filled_rect(buf, buf_w, x0, y1 - 1, x1, y1, ink);
-                draw_filled_rect(buf, buf_w, x0, y0, x0 + 1, y1, ink);
-                draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, ink);
-            }
-            // The front window hides the back one's lines.
-            draw_filled_rect(buf, buf_w, gx0 + 1, gy0 + dy + 2, gx1 - dx - 1, gy1 - 1, CHROME_FACE_COLOR);
+            draw_outline(buf, buf_w, gx0, gy0, gx1, gy1, ink);
+            draw_outline(buf, buf_w, cx - 2, cy - 2, cx + 3, cy + 3, ink);
         }
         ButtonGlyph::Minimize => {
-            // Bar along the bottom.
-            draw_filled_rect(buf, buf_w, gx0, gy1 - 2, gx1, gy1, ink);
+            // A small filled square: the window made small.
+            draw_filled_rect(buf, buf_w, cx - 2, cy - 2, cx + 3, cy + 3, ink);
         }
         ButtonGlyph::Hide => {
-            // A small hollow square in the middle: the window shrunk to
-            // nothing (Warpine's own pictogram).
-            let (cx, cy) = ((gx0 + gx1) / 2, (gy0 + gy1) / 2);
-            let (x0, y0, x1, y1) = (cx - 2, cy - 2, cx + 3, cy + 3);
-            draw_filled_rect(buf, buf_w, x0, y0, x1, y0 + 1, ink);
-            draw_filled_rect(buf, buf_w, x0, y1 - 1, x1, y1, ink);
-            draw_filled_rect(buf, buf_w, x0, y0, x0 + 1, y1, ink);
-            draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, ink);
+            // A small hollow square: the window put away.
+            draw_outline(buf, buf_w, cx - 2, cy - 2, cx + 3, cy + 3, ink);
         }
-        ButtonGlyph::SysMenu => {
-            // Small raised plate with a horizontal slot.
-            let my = (gy0 + gy1) / 2;
-            draw_raised_box(buf, buf_w, gx0 - 1, my - 2, gx1 + 1, my + 2,
-                            CHROME_LIGHT_COLOR, CHROME_DARK_COLOR, CHROME_DARK_COLOR);
-        }
+        ButtonGlyph::SysMenu => unreachable!("drawn above"),
     }
 }
 
@@ -342,12 +341,15 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
             draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph);
         }
 
-        // Title text, clipped so it never runs under the buttons.
+        // Title text, centred between the controls as OS/2 draws it
+        // (ADR-0140), clipped so it never runs under the buttons.
         let text_y = c.top + (title_h - GLYPH_H) / 2;
         let avail = btn_x - 4 - text_left;
         let face = FontSpec { cjk: c.cjk, ..FontSpec::SYSTEM_BOLD };
         let title = font::fit_text(c.title, avail.max(0), face);
-        draw_text_screen(buf, buf_w, buf_h, text_left, text_y, title, text_color, face);
+        let text_w = font::text_width(title, face);
+        let text_x = text_left + ((avail - text_w) / 2).max(0);
+        draw_text_screen(buf, buf_w, buf_h, text_x, text_y, title, text_color, face);
     }
 }
 
@@ -3523,13 +3525,18 @@ mod tests {
         // Title bar fill between the system menu and the title text start.
         assert_eq!(px(10 + 3 + CHROME_BTN_W + 1, 12), CHROME_TITLE_ACTIVE);
         assert_eq!(px(100, 10 + CHROME_TITLE_H), 0x00FF_00FF, "nothing drawn below the title bar");
-        // Close, maximise, minimise from the right edge; system menu on the left.
+        // Close, maximise, minimise from the right edge, raised buttons
+        // (ADR-0140); the system menu on the left a flat mini-icon.
         let close_x = 10 + 200 - CHROME_BTN_MARGIN - CHROME_BTN_W;
         let max_x = close_x - CHROME_BTN_W - CHROME_BTN_GAP;
         let min_x = max_x - CHROME_BTN_W - CHROME_BTN_GAP;
         let btn_y = 10 + CHROME_BTN_INSET_Y;
         let btn_bot = 10 + CHROME_TITLE_H - CHROME_BTN_INSET_Y - 1;
-        for x in [close_x, max_x, min_x, 10 + 3] {
+        let sys_x = 10 + super::SYSMENU_ICON_X;
+        assert_eq!(px(sys_x, btn_y), CHROME_TITLE_ACTIVE, "no button around the system menu");
+        assert_eq!(px(sys_x + 2, btn_y + 2), CHROME_DARK_COLOR, "the mini-icon's outline");
+        assert_eq!(px(sys_x + CHROME_BTN_W / 2, btn_bot - 3), CHROME_LIGHT_COLOR, "its window");
+        for x in [close_x, max_x, min_x] {
             assert_eq!(px(x, btn_y), CHROME_LIGHT_COLOR, "lit corner at x={x}");
             assert_eq!(px(x + CHROME_BTN_W - 1, btn_bot - 1), CHROME_SHADOW_COLOR, "shaded corner at x={x}");
             assert_eq!(px(x + 2, btn_y + 2), CHROME_FACE_COLOR, "face at x={x}");
