@@ -885,6 +885,26 @@ impl VioManager {
         input
     }
 
+    /// The next key of the host's standard input (`KbdCharIn`, `KbdPeek`,
+    /// `KbdStringIn`): a terminal's escape sequences decoded into extended
+    /// keys (`term_keys.rs`), and keys reassigned by `ESC[…p` — characters
+    /// and extended keys alike — read as their strings.
+    pub fn read_key(&self) -> KeyInput {
+        if let Some(b) = self.key_pending.borrow_mut().pop_front() {
+            return KeyInput::Key(super::term_keys::char_key(b));
+        }
+        let mut pushed = None;
+        let key = next_key(&mut || self.read_host_byte(), &mut pushed);
+        if let Some(b) = pushed { self.key_pending.borrow_mut().push_front(b); }
+        let KeyInput::Key(key) = key else { return key };
+        let assigned = if key.is_ext() { super::ansi::AnsiKey::Ext(key.scan) } else { super::ansi::AnsiKey::Char(key.ch) };
+        if let Some((&first, rest)) = self.key_map.get(&assigned).and_then(|s| s.split_first()) {
+            self.key_pending.borrow_mut().extend(rest);
+            return KeyInput::Key(super::term_keys::char_key(first));
+        }
+        KeyInput::Key(key)
+    }
+
     /// One byte of the host's standard input, as it comes.
     fn read_host_byte(&self) -> HostInput {
         let mut buf = [0u8; 1];
@@ -902,6 +922,38 @@ pub enum HostInput {
     Empty,
     /// A pipe or file at its end: no key will ever come.
     EndOfInput,
+}
+
+/// What [`VioManager::read_key`] found.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum KeyInput {
+    Key(super::term_keys::Key),
+    /// Nothing yet.
+    Empty,
+    /// A pipe or file at its end.
+    End,
+}
+
+/// The next key of the bytes `read` gives: an escape sequence decoded
+/// (`term_keys.rs`), an unknown one dropped (`Empty`); a byte read after an
+/// `ESC` that starts no sequence goes to `pushed`, to be read next.
+pub(crate) fn next_key(read: &mut dyn FnMut() -> HostInput, pushed: &mut Option<u8>) -> KeyInput {
+    use super::term_keys::{char_key, decode_escape, Escape};
+    let b = match read() {
+        HostInput::Byte(b) => b,
+        HostInput::Empty => return KeyInput::Empty,
+        HostInput::EndOfInput => return KeyInput::End,
+    };
+    if b != ESC { return KeyInput::Key(char_key(b)); }
+    match decode_escape(|| match read() { HostInput::Byte(b) => Some(b), _ => None }) {
+        Escape::Key(k) => KeyInput::Key(k),
+        Escape::Esc => KeyInput::Key(char_key(ESC)),
+        Escape::EscThen(then) => {
+            *pushed = Some(then);
+            KeyInput::Key(char_key(ESC))
+        }
+        Escape::Unknown => KeyInput::Empty,
+    }
 }
 
 /// Classify the result `n` of a one-byte `read(2)` of standard input.
@@ -1009,82 +1061,6 @@ impl Drop for VioManager {
     }
 }
 
-/// Map a Linux terminal input byte/escape sequence to OS/2 (charcode, scancode).
-/// Returns (ascii_char, scan_code) for the KBDKEYINFO struct.
-pub fn map_key_to_os2(first: u8, vio: &VioManager) -> (u8, u8) {
-    match first {
-        // Regular ASCII characters
-        0x01..=0x1A if first != 0x1B && first != 0x0D && first != 0x09 && first != 0x08 => {
-            // Ctrl+A through Ctrl+Z (except ESC, CR, TAB, BS)
-            (first, first + 0x1D) // approximate scan codes
-        }
-        0x0D => (0x0D, 0x1C), // Enter
-        0x09 => (0x09, 0x0F), // Tab
-        0x08 | 0x7F => (0x08, 0x0E), // Backspace
-        0x1B => {
-            // Escape sequence — try to read more
-            if let Some(b'[') = vio.read_byte() {
-                match vio.read_byte() {
-                    Some(b'A') => (0x00, 0x48), // Up
-                    Some(b'B') => (0x00, 0x50), // Down
-                    Some(b'C') => (0x00, 0x4D), // Right
-                    Some(b'D') => (0x00, 0x4B), // Left
-                    Some(b'H') => (0x00, 0x47), // Home
-                    Some(b'F') => (0x00, 0x4F), // End
-                    Some(b'1') => {
-                        let _ = vio.read_byte(); // consume '~'
-                        (0x00, 0x47) // Home
-                    }
-                    Some(b'3') => {
-                        let _ = vio.read_byte(); // consume '~'
-                        (0xE0, 0x53) // Delete
-                    }
-                    Some(b'4') => {
-                        let _ = vio.read_byte(); // consume '~'
-                        (0x00, 0x4F) // End
-                    }
-                    Some(b'5') => {
-                        let _ = vio.read_byte(); // consume '~'
-                        (0x00, 0x49) // PgUp
-                    }
-                    Some(b'6') => {
-                        let _ = vio.read_byte(); // consume '~'
-                        (0x00, 0x51) // PgDn
-                    }
-                    _ => (0x1B, 0x01), // Unknown escape — return ESC
-                }
-            } else {
-                (0x1B, 0x01) // Plain ESC
-            }
-        }
-        0x20..=0x7E => {
-            // Printable ASCII — map to approximate scan codes
-            let scan = match first {
-                b' ' => 0x39,
-                b'0'..=b'9' => first - b'0' + 0x0B, // approximate
-                b'a'..=b'z' => {
-                    const MAP: [u8; 26] = [
-                        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24,
-                        0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14,
-                        0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
-                    ];
-                    MAP[(first - b'a') as usize]
-                }
-                b'A'..=b'Z' => {
-                    const MAP: [u8; 26] = [
-                        0x1E, 0x30, 0x2E, 0x20, 0x12, 0x21, 0x22, 0x23, 0x17, 0x24,
-                        0x25, 0x26, 0x32, 0x31, 0x18, 0x19, 0x10, 0x13, 0x1F, 0x14,
-                        0x16, 0x2F, 0x11, 0x2D, 0x15, 0x2C,
-                    ];
-                    MAP[(first - b'A') as usize]
-                }
-                _ => 0,
-            };
-            (first, scan)
-        }
-        _ => (first, 0),
-    }
-}
 
 #[cfg(test)]
 mod tests {
@@ -1290,28 +1266,13 @@ mod tests {
         assert_eq!(cells[1], ('Y', 0x2A));
     }
 
+    /// A string `ESC[…p` gave a key comes before the terminal's input.
     #[test]
-    fn test_map_key_enter() {
+    fn reassigned_strings_come_first() {
         let mgr = VioManager::new();
-        let (ch, scan) = map_key_to_os2(0x0D, &mgr);
-        assert_eq!(ch, 0x0D);
-        assert_eq!(scan, 0x1C);
-    }
-
-    #[test]
-    fn test_map_key_printable() {
-        let mgr = VioManager::new();
-        let (ch, scan) = map_key_to_os2(b'a', &mgr);
-        assert_eq!(ch, b'a');
-        assert_eq!(scan, 0x1E); // 'a' scancode
-    }
-
-    #[test]
-    fn test_map_key_backspace() {
-        let mgr = VioManager::new();
-        let (ch, scan) = map_key_to_os2(0x7F, &mgr);
-        assert_eq!(ch, 0x08);
-        assert_eq!(scan, 0x0E);
+        mgr.key_pending.borrow_mut().extend(b"ab");
+        assert_eq!(mgr.read_key(), KeyInput::Key(super::super::term_keys::char_key(b'a')));
+        assert_eq!(mgr.read_key(), KeyInput::Key(super::super::term_keys::char_key(b'b')));
     }
 
     #[test]

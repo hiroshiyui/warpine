@@ -333,13 +333,16 @@ static void kbd_checks(void)
         KbdSetStatus(&info, 0);
         VioWrtNChar(&space, 80, 21, 0, 0);
         VioSetCurPos(21, 0, 0);
-        sib.cb = 3;
+        sib.cb = 5;
         sib.cchIn = 0;
         rc = KbdStringIn(line, &sib, IO_WAIT, 0);
         shown = !(read_at(21, 0, scr, 4) && same(scr, blank, 4));
         check("KbdStringIn (binary)", rc == 0);
         check("-> every byte, until the buffer is full",
-              sib.cchIn == 3 && line[0] == 'q' && line[1] == 0x08 && line[2] == ';');
+              sib.cchIn == 5 && line[0] == 'q' && line[1] == 0x08 && line[2] == ';');
+        /* A terminal's F1 (ESC O P) is the extended key's two bytes. */
+        check("-> an extended key as 0x00 and its scan code",
+              line[3] == 0 && line[4] == 0x3B);
         check("-> not echoed", !shown);
         info.fsMask = KEYBOARD_ASCII_MODE;
         KbdSetStatus(&info, 0);
@@ -356,6 +359,25 @@ static void kbd_checks(void)
         VioWrtTTY((PCH)unassign, sizeof(unassign) - 1, 0);
         check("ESC[\"k\";\"OK\"p: the k key types OK", a == 'O' && b == 'K');
         check("-> given back by ESC[107p", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 'k');
+    }
+    {
+        /* A terminal's escape sequences are extended keys: character 0,
+           the BIOS's scan code and the shift state. */
+        static const char assign[] = "\x1b[0;68;\"dir\";13p";
+        static const char unassign[] = "\x1b[0;68p";
+        char typed[5];
+        int i;
+        check("Shift+F5 (ESC[15;2~)", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 0
+              && key.chScan == 0x58 && (key.fsState & KBDSTF_LEFTSHIFT) && (key.fbStatus & 0x02));
+        check("Ctrl+Left (ESC[1;5D)", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 0
+              && key.chScan == 0x73 && (key.fsState & KBDSTF_CONTROL));
+        check("Del (ESC[3~)", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 0 && key.chScan == 0x53);
+        /* ESC[0;68;"dir";13p: F10 (ESC[21~) types "dir" and Enter. */
+        VioWrtTTY((PCH)assign, sizeof(assign) - 1, 0);
+        for (i = 0; i < 4; i++) typed[i] = KbdCharIn(&key, IO_WAIT, 0) == 0 ? key.chChar : 0;
+        typed[4] = 0;
+        VioWrtTTY((PCH)unassign, sizeof(unassign) - 1, 0);
+        check("a reassigned F10 types its string", same(typed, "dir\r", 4));
     }
     check("KbdFlushBuffer", KbdFlushBuffer(0) == 0);
 }

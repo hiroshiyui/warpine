@@ -746,12 +746,24 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
         crate::loader::signals::post_signal(shared, signal);
         return;
     }
-    let scan = sdl_scancode_to_os2(sc);
-    let ch   = sdl_keycode_to_text_char(kc, keymod);
+    use crate::loader::term_keys::{named_from_set1, named_key, KBDSTF_ALT, KBDSTF_CONTROL, KBDSTF_LEFTSHIFT};
+    let ch = sdl_keycode_to_text_char(kc, keymod);
+    let (shift, ctrl, alt) = (keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD),
+                              keymod.intersects(KeyMod::LCTRLMOD | KeyMod::RCTRLMOD),
+                              keymod.intersects(KeyMod::LALTMOD | KeyMod::RALTMOD));
+    // An extended key's code is the BIOS's, with its modifiers (Shift+F1
+    // 0x54, F11 0x85 …), as a terminal's keys are (term_keys.rs).
+    let mut scan = sdl_scancode_to_os2(sc);
+    if ch == 0
+        && let Some(k) = named_from_set1(scan).and_then(|n| named_key(n, u8::from(shift) | u8::from(alt) << 1 | u8::from(ctrl) << 2)) {
+        scan = k.scan;
+    }
+    // KBDSTF_* (bsesub.h): Shift was reported as Alt's bit and Alt as
+    // left Shift's before.
     let mut state: u16 = 0;
-    if keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD) { state |= 0x0008; }
-    if keymod.intersects(KeyMod::LCTRLMOD  | KeyMod::RCTRLMOD)  { state |= 0x0004; }
-    if keymod.intersects(KeyMod::LALTMOD   | KeyMod::RALTMOD)   { state |= 0x0002; }
+    if shift { state |= KBDSTF_LEFTSHIFT; }
+    if ctrl  { state |= KBDSTF_CONTROL; }
+    if alt   { state |= KBDSTF_ALT; }
     // A key reassigned by `ESC[…p` types its string instead.
     let key = if ch == 0 || ch == 0xE0 { AnsiKey::Ext(scan) } else { AnsiKey::Char(ch) };
     let string = shared.console_mgr.lock_or_recover().key_map.get(&key).cloned();

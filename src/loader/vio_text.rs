@@ -80,7 +80,7 @@ pub struct KbdState {
     /// The keyboard codepage of `KbdSetCp`; 0 is the default table.
     pub codepage: u16,
     /// `(character, scan code)` of a key `KbdPeek` took from the terminal.
-    pub peeked: Option<(u8, u8)>,
+    pub peeked: Option<super::term_keys::Key>,
     /// The logical keyboard handles `KbdOpen` gave out (0, the default
     /// keyboard, is always valid).
     pub handles: Vec<u16>,

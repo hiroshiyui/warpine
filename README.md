@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2624 unit tests (no KVM required)
+cargo test                        # 2627 unit tests (no KVM required)
 cargo test --test integration     # 239 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```
@@ -310,6 +310,8 @@ Warpine follows a near-clean-room policy: API behaviour is derived from public d
 - [IBM Toolkit 4.5 books on os2.kr](https://www.os2.kr/komh/os2books/os2tk45/) — the Toolkit 4.5 references as HTML (Control Program, PM, GPI, Workplace Shell, Unicode, Multimedia, TCP/IP, REXX, SOM): the Warp 4 dates of the chart.
 - [OS/2 2.0 *System Object Model Guide and Reference*](https://archive.org/details/os2-2.0-som-1991) (Internet Archive, 1991) and the [*SOMobjects Base Toolkit Quick Reference*](https://archive.org/details/manualzz-id-40748) (Bull's AIX edition of IBM's SOM 2.0 reference) — the chart's SOM 1.0 and 2.0 kernel lists.
 - [The Config.sys Documentation Project](https://www.edm2.com/index.php?title=CONFIG.SYS_-_Commands#THREADS) (EDM/2), IBM's Redbook [GG24-3730](https://www.os2.kr/komh/os2books/gg243730/249_L2_Exercise4MultipleThr.html) (os2.kr) and Arca Noae's [ArcaOS kernel errata](https://www.arcanoae.com/wiki/arcaos/kernel-errata/) — secondary sources for CONFIG.SYS's `THREADS=` (64 to 4095, 64 without the statement); IBM's *Command Reference* itself was not found online as text.
+- [Keyboard Scan Codes](https://www.stanislavs.org/helppc/scan_codes.html) (HelpPC) — the PC BIOS's extended key codes (function, cursor and editing keys, with Shift, Ctrl and Alt) a terminal's keys become.
+- [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) — the sequences a terminal sends for function, cursor and editing keys, and their modifier parameter.
 - [KbdStringIn](http://www.edm2.com/index.php/KbdStringIn) (EDM/2) — the template a line's `cchIn` leaves for the next call's line-editing keys, and binary mode's two-byte extended keys.
 - [ICU's conversion tables](https://github.com/unicode-org/icu-data/tree/main/charset/data/ucm) (`ibm-942_P12A-1999`, `ibm-943_P15A-2003`, `ibm-1381_P110-1999`, `ibm-1386_P100-2001`; Unicode License) — the lead-byte ranges of IBM's DBCS code pages 942, 943, 1381 and 1386.
 - [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — the `EXPORTS` of its `SOM/som/makefile` are the source of `SOM.DLL`'s ordinals 1–47, IBM's SOM 1.0 exports ([ADR-0070](doc/adr/0070-som-ordinals-from-osfree.md)). Only that list is used; osFree's SOM headers and kernel are not.

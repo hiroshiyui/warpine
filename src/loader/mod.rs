@@ -111,6 +111,7 @@ mod sem16;
 mod ne_mod16;
 mod ne_dll16;
 mod ne_register16;
+pub(crate) mod term_keys;
 mod ne_names16;
 mod ne_signal16;
 mod ne_fileinfo16;

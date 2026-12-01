@@ -12,15 +12,11 @@
 // Warpine's are DOS's (unverified, `doc/unverified.md`) — F1 and → copy
 // the template's next character, F3 the rest of it, Esc cancels the line,
 // Backspace takes the last character back (and the template position with
-// it). A terminal sends the keys as escape sequences (`ESC O P` / `ESC [ 1
-// 1 ~` F1, `ESC O R` / `ESC [ 1 3 ~` F3, `ESC [ C` →; an `ESC` with
-// nothing after it is Esc); the SDL windows as scan codes.
+// it). Keys come as `KBDKEYINFO`'s character and scan code: an SDL
+// window's as they are, a terminal's escape sequences decoded first
+// (`term_keys.rs`), so both read the same (`sdl_key`).
 
 #![forbid(unsafe_code)]
-
-use std::collections::VecDeque;
-
-use super::console::HostInput;
 
 /// The editing keys.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -68,80 +64,6 @@ pub fn sdl_key(ch: u8, scan: u8, binary: bool) -> Option<KeyIn> {
         (true, _, _) => None,
         (false, ESC, _) => Some(KeyIn::Edit(EditKey::Cancel)),
         (false, c, _) => Some(KeyIn::Byte(c)),
-    }
-}
-
-/// A terminal's bytes as keys: the editing keys' escape sequences decoded,
-/// other sequences dropped.
-pub struct TermKeys<F: FnMut() -> HostInput> {
-    read: F,
-    pending: VecDeque<u8>,
-}
-
-impl<F: FnMut() -> HostInput> TermKeys<F> {
-    pub fn new(read: F) -> Self { TermKeys { read, pending: VecDeque::new() } }
-
-    fn byte(&mut self) -> HostInput {
-        match self.pending.pop_front() {
-            Some(b) => HostInput::Byte(b),
-            None => (self.read)(),
-        }
-    }
-
-    /// The next byte as it is (binary mode).
-    pub fn next_byte(&mut self) -> KeyIn {
-        match self.byte() {
-            HostInput::Byte(b) => KeyIn::Byte(b),
-            HostInput::Empty => KeyIn::Empty,
-            HostInput::EndOfInput => KeyIn::End,
-        }
-    }
-
-    /// The next key.
-    pub fn next_key(&mut self) -> KeyIn {
-        match self.byte() {
-            HostInput::Byte(ESC) => self.escape(),
-            HostInput::Byte(b) => KeyIn::Byte(b),
-            HostInput::Empty => KeyIn::Empty,
-            HostInput::EndOfInput => KeyIn::End,
-        }
-    }
-
-    /// After an `ESC`: a sequence's key, Esc alone, or nothing (`Empty`)
-    /// for a sequence that is no editing key.
-    fn escape(&mut self) -> KeyIn {
-        let key = |k| KeyIn::Edit(k);
-        match self.byte() {
-            HostInput::Byte(b'O') => match self.byte() {
-                HostInput::Byte(b'P') => key(EditKey::CopyOne),
-                HostInput::Byte(b'R') => key(EditKey::CopyRest),
-                HostInput::Byte(b'C') => key(EditKey::CopyOne),
-                _ => KeyIn::Empty,
-            },
-            HostInput::Byte(b'[') => {
-                // Parameters, then the final byte (0x40–0x7E).
-                let mut params = Vec::new();
-                loop {
-                    match self.byte() {
-                        HostInput::Byte(b) if (0x40..=0x7E).contains(&b) => {
-                            return match (params.as_slice(), b) {
-                                (b"", b'C') => key(EditKey::CopyOne),
-                                (b"11", b'~') => key(EditKey::CopyOne),
-                                (b"13", b'~') => key(EditKey::CopyRest),
-                                _ => KeyIn::Empty,
-                            };
-                        }
-                        HostInput::Byte(b) if params.len() < 16 => params.push(b),
-                        _ => return KeyIn::Empty,
-                    }
-                }
-            }
-            HostInput::Byte(b) => {
-                self.pending.push_back(b);
-                key(EditKey::Cancel)
-            }
-            HostInput::Empty | HostInput::EndOfInput => key(EditKey::Cancel),
-        }
     }
 }
 
@@ -237,29 +159,6 @@ mod tests {
         e.edit(EditKey::CopyRest);
         assert_eq!(e.line, b"abcd");
         assert!(e.full());
-    }
-
-    fn keys(bytes: &[u8]) -> Vec<KeyIn> {
-        let mut it = bytes.iter().copied();
-        let mut t = TermKeys::new(move || it.next().map_or(HostInput::EndOfInput, HostInput::Byte));
-        let mut out = Vec::new();
-        loop {
-            match t.next_key() {
-                KeyIn::End => return out,
-                k => out.push(k),
-            }
-        }
-    }
-
-    #[test]
-    fn terminal_sequences_are_the_editing_keys() {
-        use EditKey::*;
-        assert_eq!(keys(b"a\x1bOPb"), [KeyIn::Byte(b'a'), KeyIn::Edit(CopyOne), KeyIn::Byte(b'b')]);
-        assert_eq!(keys(b"\x1b[13~\x1b[C\x1b[11~\x1bOR"),
-                   [KeyIn::Edit(CopyRest), KeyIn::Edit(CopyOne), KeyIn::Edit(CopyOne), KeyIn::Edit(CopyRest)]);
-        assert_eq!(keys(b"\x1b[A\x1b[2;5~x"), [KeyIn::Empty, KeyIn::Empty, KeyIn::Byte(b'x')], "other keys dropped");
-        assert_eq!(keys(b"\x1bx"), [KeyIn::Edit(Cancel), KeyIn::Byte(b'x')], "Esc, then a key");
-        assert_eq!(keys(b"\x1b"), [KeyIn::Edit(Cancel)]);
     }
 
     #[test]

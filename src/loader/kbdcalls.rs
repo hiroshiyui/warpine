@@ -9,7 +9,8 @@ use std::time::Duration;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::console::{map_key_to_os2, HostInput};
+use super::console::{HostInput, KeyInput};
+use super::term_keys::Key;
 use super::kbd_line::{KeyIn, LineEditor};
 use super::ne_sub16::Sub;
 
@@ -146,13 +147,13 @@ impl super::Loader {
             let mut console = self.shared.console_mgr.lock_or_recover();
             console.enable_raw_mode();
             // A key KbdPeek read is the next one.
-            if let Some((ch, scan)) = console.kbd.peeked.take() {
+            if let Some(key) = console.kbd.peeked.take() {
                 drop(console);
-                self.write_key_info(p_key_info, ch, scan, 0x40, 0);
+                self.write_key(p_key_info, key);
                 return NO_ERROR;
             }
         }
-        self.kbd_char_in_host(p_key_info, wait, || self.shared.console_mgr.lock_or_recover().read_input())
+        self.kbd_char_in_host(p_key_info, wait, || self.shared.console_mgr.lock_or_recover().read_key())
     }
 
     /// End the process because a waiting keyboard read found the end of a
@@ -171,36 +172,25 @@ impl super::Loader {
         ERROR_KBD_NO_DEVICE
     }
 
-    /// `KbdCharIn` from the host's standard input (`read` gives one byte or
-    /// says why it has none).
-    fn kbd_char_in_host(&self, p_key_info: u32, wait: u32, mut read: impl FnMut() -> HostInput) -> u32 {
+    /// `KbdCharIn` from the host's standard input (`read` gives a key —
+    /// a terminal's escape sequences decoded, `term_keys.rs` — or says why
+    /// it has none).
+    fn kbd_char_in_host(&self, p_key_info: u32, wait: u32, mut read: impl FnMut() -> KeyInput) -> u32 {
         loop {
             if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
 
-            let byte = match read() {
+            let key = match read() {
                 // Ctrl+C is a signal, not a character (cooked mode).
-                HostInput::Byte(b) if self.keyboard_signal(b) => None,
-                HostInput::Byte(b) => Some(b),
-                HostInput::Empty => None,
+                KeyInput::Key(k) if !k.is_ext() && self.keyboard_signal(k.ch) => None,
+                KeyInput::Key(k) => Some(k),
+                KeyInput::Empty => None,
                 // A non-waiting call still just reports "no character".
-                HostInput::EndOfInput if wait != IO_NOWAIT => return self.kbd_end_of_input(),
-                HostInput::EndOfInput => None,
+                KeyInput::End if wait != IO_NOWAIT => return self.kbd_end_of_input(),
+                KeyInput::End => None,
             };
 
-            if let Some(first_byte) = byte {
-                let (charcode, scancode) = {
-                    let console = self.shared.console_mgr.lock_or_recover();
-                    map_key_to_os2(first_byte, &console)
-                };
-
-                if p_key_info != 0 {
-                    self.guest_write::<u8>(p_key_info, charcode);
-                    self.guest_write::<u8>(p_key_info + 1, scancode);
-                    self.guest_write::<u8>(p_key_info + 2, 0x40);
-                    self.guest_write::<u8>(p_key_info + 3, 0);
-                    self.guest_write::<u16>(p_key_info + 4, 0);
-                    self.guest_write::<u32>(p_key_info + 6, 0);
-                }
+            if let Some(key) = key {
+                self.write_key(p_key_info, key);
                 return NO_ERROR;
             }
 
@@ -231,6 +221,14 @@ impl super::Loader {
             }
         }
         NO_ERROR
+    }
+
+    /// Fill a `KBDKEYINFO` with a key from the host's input: fbStatus
+    /// `KBDTRF_FINAL_CHAR_IN`, or 0x02 for an extended key, as the SDL
+    /// windows report them.
+    fn write_key(&self, p: u32, key: Key) {
+        let status = if key.is_ext() { 0x02 } else { 0x40 };
+        self.write_key_info(p, key.ch, key.scan, status, key.state);
     }
 
     /// Fill a `KBDKEYINFO` (chChar, chScan, fbStatus, bNlsShift, fsState,
@@ -266,16 +264,15 @@ impl super::Loader {
         let mut console = self.shared.console_mgr.lock_or_recover();
         console.enable_raw_mode();
         if console.kbd.peeked.is_none()
-            && let HostInput::Byte(b) = console.read_input()
-            && !self.keyboard_signal(b)
+            && let KeyInput::Key(key) = console.read_key()
+            && (key.is_ext() || !self.keyboard_signal(key.ch))
         {
-            let key = map_key_to_os2(b, &console);
             console.kbd.peeked = Some(key);
         }
         let peeked = console.kbd.peeked;
         drop(console);
         match peeked {
-            Some((ch, scan)) => self.write_key_info(p_key_info, ch, scan, 0x40, 0),
+            Some(key) => self.write_key(p_key_info, key),
             None => self.write_key_info(p_key_info, 0, 0, 0, 0),
         }
         NO_ERROR
@@ -468,7 +465,7 @@ impl super::Loader {
             console.enable_raw_mode();
         }
         self.kbd_string_in_host(p_buf, p_length, max_len, wait,
-                                || self.shared.console_mgr.lock_or_recover().read_input())
+                                || self.shared.console_mgr.lock_or_recover().read_key())
     }
 
     /// Whether `KbdSetStatus` set binary mode.
@@ -476,15 +473,17 @@ impl super::Loader {
         self.shared.console_mgr.lock_or_recover().kbd.mask & super::vio_text::KEYBOARD_BINARY_MODE != 0
     }
 
-    /// `KbdStringIn` from the host's standard input: in ASCII mode the
-    /// editing keys' escape sequences decoded (`kbd_line::TermKeys`), in
-    /// binary mode every byte as it is.
+    /// `KbdStringIn` from the host's standard input, its keys decoded
+    /// (`term_keys.rs`) and read as an SDL window's are (`kbd_line::sdl_key`):
+    /// in ASCII mode the editing keys, in binary mode every key, an
+    /// extended one as its two bytes.
     fn kbd_string_in_host(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
-                          read: impl FnMut() -> HostInput) -> u32 {
+                          mut read: impl FnMut() -> KeyInput) -> u32 {
         let binary = self.string_in_binary();
-        let mut keys = super::kbd_line::TermKeys::new(read);
-        self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || {
-            if binary { keys.next_byte() } else { keys.next_key() }
+        self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || match read() {
+            KeyInput::Key(k) => super::kbd_line::sdl_key(k.ch, k.scan, binary).unwrap_or(KeyIn::Empty),
+            KeyInput::Empty => KeyIn::Empty,
+            KeyInput::End => KeyIn::End,
         })
     }
 
@@ -562,6 +561,17 @@ mod tests {
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::constants::ERROR_INVALID_FUNCTION;
     use std::sync::atomic::Ordering;
+    use super::super::console::{HostInput, KeyInput};
+
+    /// Keys from piped bytes, as `VioManager::read_key` reads a terminal.
+    fn keys(input: Vec<HostInput>) -> impl FnMut() -> KeyInput {
+        let mut input = input.into_iter();
+        let mut pushed: Option<u8> = None;
+        move || {
+            if let Some(b) = pushed.take() { return KeyInput::Key(super::super::term_keys::char_key(b)); }
+            super::super::console::next_key(&mut || input.next().unwrap_or(HostInput::Empty), &mut pushed)
+        }
+    }
 
     /// Push Pascal-convention args: args[0] at ESP+4, args[1] at ESP+8, …
     fn write_stack(loader: &Loader, esp: u32, args: &[u32]) {
@@ -721,7 +731,6 @@ mod tests {
 
     // ── End of piped input (terminal path) ───────────────────────────────────
 
-    use super::super::console::HostInput;
     use super::super::constants::{EXIT_CODE_KBD_END_OF_INPUT, IO_NOWAIT, IO_WAIT};
 
     /// A waiting KbdCharIn at the end of piped input ends the process: as
@@ -732,9 +741,9 @@ mod tests {
         use super::super::interrupt;
         let loader = Loader::new_mock();
         loader.shared.exit_code.store(99, Ordering::Relaxed);
-        let mut reads = vec![HostInput::Empty, HostInput::EndOfInput].into_iter();
+        let mut reads = keys(vec![HostInput::Empty, HostInput::EndOfInput]);
         interrupt::begin_call(super::super::threads::MAIN_TID, true);
-        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, || reads.next().unwrap());
+        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, &mut reads);
         assert!(interrupt::end_call(), "thread 1 goes on to its exit list");
         assert_ne!(rc, 0);
         let mut signals = loader.shared.threads.signals.lock().unwrap();
@@ -744,7 +753,7 @@ mod tests {
         // With thread 1 gone, the process ends at once.
         let loader = Loader::new_mock();
         loader.shared.threads.table.lock().unwrap().end(super::super::threads::MAIN_TID);
-        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, || HostInput::EndOfInput);
+        let rc = loader.kbd_char_in_host(0x2000, IO_WAIT, || KeyInput::End);
         assert_ne!(rc, 0);
         assert!(loader.shared.exit_requested.load(Ordering::Relaxed));
         assert_eq!(loader.shared.exit_code.load(Ordering::Relaxed), EXIT_CODE_KBD_END_OF_INPUT);
@@ -756,8 +765,8 @@ mod tests {
     fn test_kbd_char_in_ctrl_c_is_a_signal() {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
-        let mut reads = vec![HostInput::Byte(0x03), HostInput::Byte(b'x')].into_iter();
-        assert_eq!(loader.kbd_char_in_host(p, IO_WAIT, || reads.next().unwrap()), 0);
+        let mut reads = keys(vec![HostInput::Byte(0x03), HostInput::Byte(b'x')]);
+        assert_eq!(loader.kbd_char_in_host(p, IO_WAIT, &mut reads), 0);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'x'));
         let mut signals = loader.shared.threads.signals.lock().unwrap();
         assert_eq!(signals.take(), Some(super::super::constants::XCPT_SIGNAL_INTR));
@@ -769,7 +778,7 @@ mod tests {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
         loader.guest_write::<u32>(p, 0xFFFF_FFFF).unwrap();
-        let rc = loader.kbd_char_in_host(p, IO_NOWAIT, || HostInput::EndOfInput);
+        let rc = loader.kbd_char_in_host(p, IO_NOWAIT, || KeyInput::End);
         assert_eq!(rc, 0);
         assert_eq!(loader.guest_read::<u32>(p), Some(0), "zeroed KBDKEYINFO");
         assert!(!loader.shared.exit_requested.load(Ordering::Relaxed));
@@ -779,7 +788,7 @@ mod tests {
     fn test_kbd_char_in_delivers_a_piped_byte() {
         let loader = Loader::new_mock();
         let p = 0x2000u32;
-        let rc = loader.kbd_char_in_host(p, IO_WAIT, || HostInput::Byte(b'q'));
+        let rc = loader.kbd_char_in_host(p, IO_WAIT, || KeyInput::Key(super::super::term_keys::char_key(b'q')));
         assert_eq!(rc, 0);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'));
         assert_eq!(loader.guest_read::<u8>(p + 2), Some(0x40), "final character");
@@ -792,16 +801,16 @@ mod tests {
         let loader = Loader::new_mock();
         loader.shared.console_mgr.lock().unwrap().enable_sdl_mode(); // echo stays in the buffer
         let (buf, len) = (0x3000u32, 0x2000u32);
-        let mut reads = vec![HostInput::Byte(b'h'), HostInput::Byte(b'i'), HostInput::EndOfInput].into_iter();
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || reads.next().unwrap()), 0);
+        let mut reads = keys(vec![HostInput::Byte(b'h'), HostInput::Byte(b'i'), HostInput::EndOfInput]);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
         assert_eq!(loader.guest_read::<u16>(len + 2), Some(2));
         assert_eq!((loader.guest_read::<u8>(buf), loader.guest_read::<u8>(buf + 1)), (Some(b'h'), Some(b'i')));
         assert!(!loader.shared.exit_requested.load(Ordering::Relaxed));
         // Nothing left, not waiting: an empty line.
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_NOWAIT, || HostInput::EndOfInput), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_NOWAIT, || KeyInput::End), 0);
         assert_eq!(loader.guest_read::<u16>(len + 2), Some(0));
         // Nothing left, waiting: the process ends (thread 1 runs its exit list).
-        assert_ne!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || HostInput::EndOfInput), 0);
+        assert_ne!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || KeyInput::End), 0);
         assert!(loader.shared.threads.signals.lock().unwrap().termination_pending());
     }
 
@@ -817,13 +826,12 @@ mod tests {
         loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
         let (buf, len) = (0x0020_0000u32, 0x0020_1000u32);
         let feed = |bytes: &[u8]| {
-            let v: Vec<HostInput> = bytes.iter().map(|&b| HostInput::Byte(b)).collect();
-            v.into_iter().chain(std::iter::repeat(HostInput::Empty))
+            keys(bytes.iter().map(|&b| HostInput::Byte(b)).collect())
         };
         let screen_row0 = |l: &Loader| l.shared.console_mgr.lock().unwrap().buffer[..4].iter().map(|c| c.0).collect::<String>();
         // ASCII, echo on (the default), turnaround CR.
         let mut r = feed(b"xz\x08y\rrest");
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || r.next().unwrap()), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut r), 0);
         assert_eq!(loader.guest_read::<u16>(len + 2), Some(2));
         assert_eq!(loader.guest_read_bytes(buf, 2).unwrap(), b"xy");
         assert_eq!(screen_row0(&loader), "xy  ", "echoed, the Backspace too");
@@ -835,14 +843,14 @@ mod tests {
             c.write_tty(b"\x1b[2J", 437);
         }
         let mut r = feed(b"ab;c");
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || r.next().unwrap()), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut r), 0);
         assert_eq!(loader.guest_read::<u16>(len + 2), Some(2));
         assert_eq!(screen_row0(&loader), "    ", "no echo");
         // Binary: raw bytes until the buffer is full, no echo, the
         // turnaround character stored like any byte.
         loader.shared.console_mgr.lock().unwrap().kbd.mask = KEYBOARD_ECHO_ON | KEYBOARD_BINARY_MODE;
         let mut r = feed(b"q\x08;\r\x00more");
-        assert_eq!(loader.kbd_string_in_host(buf, len, 5, IO_WAIT, || r.next().unwrap()), 0);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 5, IO_WAIT, &mut r), 0);
         assert_eq!(loader.guest_read::<u16>(len + 2), Some(5));
         assert_eq!(loader.guest_read_bytes(buf, 5).unwrap(), b"q\x08;\r\x00");
         assert_eq!(screen_row0(&loader), "    ", "binary mode does not echo");
@@ -859,15 +867,14 @@ mod tests {
         loader.dos_set_signal_exception_focus(super::super::constants::SIG_SETFOCUS, 0);
         let (buf, len) = (0x3000u32, 0x2000u32);
         interrupt::begin_call(MAIN_TID, true);
-        let mut reads = vec![HostInput::Byte(0x03)].into_iter().chain(std::iter::repeat(HostInput::Empty));
-        loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || reads.next().unwrap());
+        let mut reads = keys(vec![HostInput::Byte(0x03)]);
+        loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads);
         assert!(interrupt::end_call(), "made again");
         loader.shared.threads.signals.lock().unwrap().take();
         loader.shared.threads.signals.lock().unwrap().acknowledge(super::super::constants::XCPT_SIGNAL_INTR);
         interrupt::begin_call(MAIN_TID, true);
-        let mut reads = vec![HostInput::Byte(b'a'), HostInput::Byte(0x03)].into_iter()
-            .chain(std::iter::repeat(HostInput::Empty));
-        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || reads.next().unwrap()), 0);
+        let mut reads = keys(vec![HostInput::Byte(b'a'), HostInput::Byte(0x03)]);
+        assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
         assert!(!interrupt::end_call(), "a partly typed line is returned");
         assert_eq!(loader.guest_read::<u16>(len + 2), Some(1));
     }

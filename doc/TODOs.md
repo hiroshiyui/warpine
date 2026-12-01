@@ -109,10 +109,9 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 - [ ] **CMD.EXE** (ADR-0075–0080, 0082): START's sessions on the shared desktop; further OS/2 commands case by case.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123): `_res` state and options, TCP for answers over 512 bytes, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `%ETC%` files; `sendmsg` / `recvmsg`, `so_cancel`, `addsockettolist` / `removesocketfromlist`, `rexec`, SOCKS (`Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`); 🚧 `select`, `bsdselect`, `os2_select` ordinals and layouts (ADR-0041).
-- [ ] **KBD**: `KbdStringIn`'s TERM mode and Ins / Del editing, and binary mode's extended keys on a terminal (its escape bytes come as they are, not as 0x00 / 0xE0 and a scan code); `KbdSetCustXt`, `KbdSetFgnd`, `KbdSetHWID`, non-US layouts (`KbdXlate`).
+- [ ] **KBD**: `KbdStringIn`'s TERM mode and Ins / Del editing; `KbdSetCustXt`, `KbdSetFgnd`, `KbdSetHWID`, non-US layouts (`KbdXlate`).
 - [ ] **VIO**: fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda); the overscan (border) colour; `VioPrtSc` / `VioPrtScToggle`, several VIO sessions on one desktop; Advanced VIO (`VioCreatePS`, `VioAssociate`).
 - [ ] **DBCS code pages**: IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available; 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes; cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
-- [ ] **ANSI**: reassigned extended keys on a terminal (`ESC[0;n…p` acts in the SDL and VIO windows only; a terminal's function keys come as escape sequences).
 - [ ] **Audio**: sound in headless runs; `MCI_RECORD` from SDL3; the `capability` command (`mciSendString` answers "unknown verb", as `audio_test` shows); MIDI (deferred).
 
 ## Application compatibility

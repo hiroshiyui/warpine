@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **Terminal keys as OS/2 keys** (`term_keys.rs`): a terminal's escape sequences for F1–F12, the cursor and editing keys, with Shift / Alt / Control (xterm's and the Linux console's), become extended keys with the PC BIOS's codes and the shift state in `KbdCharIn`, `KbdPeek` and `KbdStringIn` — in binary mode as their two bytes — and ANSI's `ESC[0;n;…p` reassigns them on a terminal too. The SDL windows report the same codes for modified function and cursor keys (Shift+F1 0x54, Ctrl+Left 0x73, F11 0x85 …). `vio_kbd_test` now makes 88 checks.
+
+### Fixed
+
+- **KBD shift state**: the SDL windows reported Shift as `KBDSTF_ALT` and Alt as `KBDSTF_LEFTSHIFT`; a terminal's keys had no shift state, approximate scan codes for digits and Ctrl+letters, and Del alone with character 0xE0.
+
 ## [0.0.22] - 2026-12-02
 
 ### Added
