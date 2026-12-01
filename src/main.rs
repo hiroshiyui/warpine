@@ -424,6 +424,9 @@ fn run_ne(file_path: &str, args: &[&str]) -> ! {
     join_thread_session(&loader);
     confine(&loader, Some(std::path::Path::new(file_path)));
     set_host_args(&loader, args);
+    // The program's name (argv[0], DosGetModName, DosExecPgm of itself),
+    // as for LX programs.
+    *loader.get_shared().exe_name.lock_or_recover() = file_path.to_string();
     if let Err(e) = loader.load_ne(&ne_file, file_path) {
         eprintln!("Failed to load NE executable: {}", e);
         std::process::exit(1);

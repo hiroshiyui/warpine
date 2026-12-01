@@ -69,6 +69,13 @@ impl MemoryManager {
     }
 
     /// Whether `addr` lies in an allocated block.
+    /// The largest block `alloc` could still give: a freed block or the
+    /// space above the last allocation (`DosMemAvail`).
+    pub fn largest_free(&self) -> u32 {
+        let top = self.limit.saturating_sub(self.next_free);
+        self.free_list.iter().map(|b| b._size).fold(top, u32::max)
+    }
+
     pub fn contains(&self, addr: u32) -> bool {
         self.allocated.iter().any(|b| addr >= b.addr && u64::from(addr) < u64::from(b.addr) + u64::from(b._size))
     }

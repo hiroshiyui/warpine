@@ -105,6 +105,7 @@ mod vio_lvb;
 mod vio_fullscreen;
 mod vio_font;
 mod kbd_line;
+mod ne_proc16;
 pub mod vio_text;
 mod process;
 pub mod locale;

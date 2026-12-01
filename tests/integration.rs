@@ -2208,6 +2208,21 @@ fn a_16_bit_program_uses_vio_and_kbd() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// ne_dos_test: a 16-bit C program's process, time and error calls
+/// (ne_proc16.rs) — the date and time, DosSleep, priorities, DosGetPPID,
+/// DosErrClass, DosMemAvail, DosQSysInfo, critical sections — and
+/// DosExecPgm of itself (synchronous; asynchronous with DosCwait; killed
+/// with DosKillProcess).
+#[test]
+fn a_16_bit_program_runs_children_and_reads_the_time() {
+    const SAMPLE: &str = "samples/ne_dos_test/ne_dos_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 30);
+    assert!(out.contains("ne_dos_test: done 29/29"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// far16_test (ADR-0134 addendum): a 32-bit program calls 16-bit APIs
 /// through Open Watcom's Far16 thunks — DOS16GETINFOSEG, DOS16GETVERSION,
 /// DOS16GETPID, VIO16GETCURPOS — and gets real answers, not a bypass.
