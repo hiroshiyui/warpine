@@ -343,6 +343,12 @@ pub fn dbcs_lead_ranges(cp: u32) -> &'static [(u8, u8)] {
     match cp {
         // CP932 — Shift-JIS (Japanese): two disjoint lead-byte ranges.
         932 => &[(0x81, 0x9F), (0xE0, 0xFC)],
+        // CP942 / CP943 — IBM Japanese (ICU's ibm-942 / ibm-943 tables)
+        942 | 943 => &[(0x81, 0x9F), (0xE0, 0xFC)],
+        // CP1381 — IBM Simplified Chinese, GB 2312 (ICU's ibm-1381: 8C–FE)
+        1381 => &[(0x8C, 0xFE)],
+        // CP1386 — IBM Simplified Chinese, GBK (ICU's ibm-1386)
+        1386 => &[(0x81, 0xFE)],
         // CP936 — GBK / GB2312 (Simplified Chinese)
         936 => &[(0x81, 0xFE)],
         // CP949 — EUC-KR / UHC (Korean)

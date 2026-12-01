@@ -1263,7 +1263,7 @@ mod tests {
     fn every_dbcs_character_has_a_glyph() {
         use crate::loader::codepage::cp_decode;
         use crate::loader::locale::dbcs_lead_ranges;
-        for cp in [932, 936, 949, 950] {
+        for cp in [932, 936, 942, 943, 949, 950, 1381, 1386] {
             let mut blank = Vec::new();
             for &(lo, hi) in dbcs_lead_ranges(cp) {
                 for lead in lo..=hi {

@@ -11,6 +11,7 @@
  *  6. VioCheckCharType — col 1 must be 3 (DBCS-trail)
  *  7. VioCheckCharType — col 2 must be 0 (SBCS)
  *  8. VioCheckCharType — out-of-bounds row must return non-zero error code
+ *  8b. IBM's code pages: DosSetProcessCp(943), DosQueryDBCSEnv(1381)
  *  9. A DBCS screen: 漢○ by VioWrtCharStrAtt, あ→ by VioWrtTTY (split bytes)
  */
 
@@ -165,6 +166,18 @@ int main(void) {
     rc = VioCheckCharType(&type, 9999, 0, 0);
     print("  rc="); print_num(rc); print("\r\n");
     check("Out-of-bounds row returns non-zero error", rc != 0, &passed, &failed);
+
+    /* ── Test 8b: IBM's DBCS code pages (943 Japanese, 1381 Simplified
+       Chinese: lead bytes 0x8C-0xFE, as ICU's ibm-1381 table) ── */
+    print("\r\nTest 8b: DosSetProcessCp(943), DosQueryDBCSEnv(1381)\r\n");
+    check("DosSetProcessCp(943) returns 0", DosSetProcessCp(943) == 0, &passed, &failed);
+    cc.country = 0;
+    cc.codepage = 1381;
+    memset(dbcsBuf, 0, sizeof(dbcsBuf));
+    rc = DosQueryDBCSEnv(sizeof(dbcsBuf), &cc, dbcsBuf);
+    check("CP1381 lead bytes 0x8C-0xFE",
+          rc == 0 && (UCHAR)dbcsBuf[0] == 0x8C && (UCHAR)dbcsBuf[1] == 0xFE && dbcsBuf[2] == 0, &passed, &failed);
+    DosSetProcessCp(932);
 
     /* ── Test 9: a DBCS screen (the picture the integration test checks) ──
        Row 0 by VioWrtCharStrAtt in white: 漢 (0x8A,0xBF) and ○ (0x81,0x9B,

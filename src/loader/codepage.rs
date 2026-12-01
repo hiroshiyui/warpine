@@ -212,7 +212,7 @@ pub fn cp_map_case_upper(byte: u8, cp: u32) -> u8 {
         852 => map_case_sbcs(byte, &CP852_UPPER),
         // DBCS: a single byte may be a multi-byte lead byte — cannot case-map
         // in isolation.  Pair-level mapping is handled by `map_case_guest_buf`.
-        932 | 936 | 949 | 950 => byte,
+        932 | 936 | 942 | 943 | 949 | 950 | 1381 | 1386 => byte,
         // The upper half of 1004 is that of Windows-1252.
         CP1004 => cp_map_case_upper(byte, 1252),
         _ => {
@@ -429,6 +429,11 @@ pub fn cp_to_encoding(cp: u32) -> Option<&'static encoding_rs::Encoding> {
         866  => Some(encoding_rs::IBM866),
         932  => Some(encoding_rs::SHIFT_JIS),
         936  => Some(encoding_rs::GBK),
+        // IBM's Japanese and Simplified Chinese code pages, as their Shift-JIS
+        // and GBK relatives (unverified: IBM's own tables differ in
+        // user-defined and vendor characters).
+        942 | 943 => Some(encoding_rs::SHIFT_JIS),
+        1381 | 1386 => Some(encoding_rs::GBK),
         949  => Some(encoding_rs::EUC_KR),
         950  => Some(encoding_rs::BIG5),
         1250 => Some(encoding_rs::WINDOWS_1250),
@@ -514,6 +519,21 @@ mod tests {
         // HKSCS pairs (one outside the BMP) are no longer decoded as such.
         assert_eq!(cp_decode(&[0x87, 0x40], 950), char::from_u32(0xEEB8 + 6 * 157).unwrap().to_string());
         assert!(cp_decode(&[0xC8, 0x7A], 950).chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)));
+    }
+
+    #[test]
+    fn ibm_dbcs_code_pages_decode_as_their_relatives() {
+        use super::super::locale::is_dbcs_lead_byte;
+        for cp in [942, 943] {
+            assert_eq!(cp_decode(&[0x82, 0xA0], cp), "あ", "CP{cp}");
+            assert_eq!(cp_encode("あ", cp), [0x82, 0xA0]);
+            assert!(is_dbcs_lead_byte(0x82, cp) && !is_dbcs_lead_byte(0xB1, cp), "half-width katakana single");
+        }
+        for cp in [1381, 1386] {
+            assert_eq!(cp_decode(&[0xC4, 0xE3], cp), "你", "CP{cp}");
+        }
+        assert!(!is_dbcs_lead_byte(0x81, 1381) && is_dbcs_lead_byte(0x8C, 1381), "ICU's ibm-1381 lead bytes");
+        assert!(is_dbcs_lead_byte(0x81, 1386));
     }
 
     #[test]

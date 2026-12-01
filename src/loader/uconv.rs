@@ -490,7 +490,7 @@ fn parse_uconv_name(name: &str) -> Option<u32> {
 
     // Validate: only accept codepages warpine can actually convert.
     match cp {
-        437 | 850 | 852 | 932 | 936 | 949 | 950 |
+        437 | 850 | 852 | 932 | 936 | 942 | 943 | 949 | 950 | 1381 | 1386 |
         1250 | 1251 | 1252 | 1253 | 1254 | 1255 | 1256 | 1257 | 1258 => Some(cp),
         _ => None,
     }

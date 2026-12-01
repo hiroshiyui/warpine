@@ -442,7 +442,9 @@ fn test_dbcs_env_and_vio_char_types() {
     for line in ["CP932 range (0x81,0x9F) present OK",
                  "col 0 classified as DBCS-lead (type==2) OK",
                  "col 1 classified as DBCS-trail (type==3) OK",
-                 "VioWrtTTY of split SJIS returns 0 OK"] {
+                 "VioWrtTTY of split SJIS returns 0 OK",
+                 "DosSetProcessCp(943) returns 0 OK",
+                 "CP1381 lead bytes 0x8C-0xFE OK"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
     // On the terminal each DBCS pair is one character (ADR-0012 addendum):
