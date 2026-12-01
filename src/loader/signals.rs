@@ -83,6 +83,9 @@ pub const KILL_GRACE: Duration = Duration::from_secs(5);
 /// How much longer a parent waits before it ends a killed child's host
 /// process itself.
 pub const KILL_GRACE_PARENT_MARGIN: Duration = Duration::from_secs(2);
+/// How long a killed child's watcher waits for its host process to end
+/// after `SIGKILL`, before the sweep.
+const KILLED_CHILD_EXIT_WAIT: Duration = Duration::from_secs(2);
 /// How often the end-of-grace watcher looks at the process.
 const GRACE_POLL: Duration = Duration::from_millis(50);
 /// Bytes the handler call frame needs below thread 1's stack pointer.
@@ -372,6 +375,24 @@ pub(crate) fn end_session(shared: &Arc<SharedState>) {
     exit_after(shared, KILL_GRACE);
 }
 
+/// The watcher of child `pid` that `DosKillProcess` asked to end: after
+/// `grace` its host process is ended if still there; once it has ended, the
+/// session's shared blocks and semaphores are swept at once, so a killed
+/// child whose parent never waits for it leaves nothing behind (ADR-0049
+/// addendum).
+pub(crate) fn watch_killed_child(shared: &SharedState, handle: &ProcessHandle, pid: u32, grace: Duration) {
+    let mut ended = handle.wait_exit(grace);
+    if !ended {
+        warn!("  killed child {} did not end within the grace period; ending it", pid);
+        handle.send(libc::SIGKILL);
+        ended = handle.wait_exit(KILLED_CHILD_EXIT_WAIT);
+    }
+    shared.kills.lock_or_recover().unwatch(pid);
+    if ended {
+        shared.sweep_after_child();
+    }
+}
+
 impl super::Loader {
     /// DosSetSignalExceptionFocus (ordinal 378). A Presentation Manager
     /// program cannot take the signal focus: it gets `ERROR_INVALID_PROCID`
@@ -498,11 +519,7 @@ impl super::Loader {
         if self.shared.kills.lock_or_recover().mark_killed(pid) {
             let shared = Arc::clone(&self.shared);
             let watcher = std::thread::Builder::new().name("os2-kill-watch".into()).spawn(move || {
-                if !handle.wait_exit(KILL_GRACE + KILL_GRACE_PARENT_MARGIN) {
-                    warn!("  killed child {} did not end within the grace period; ending it", pid);
-                    handle.send(libc::SIGKILL);
-                }
-                shared.kills.lock_or_recover().unwatch(pid);
+                watch_killed_child(&shared, &handle, pid, KILL_GRACE + KILL_GRACE_PARENT_MARGIN);
             });
             if watcher.is_err() {
                 self.shared.kills.lock_or_recover().unwatch(pid);

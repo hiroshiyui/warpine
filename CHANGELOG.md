@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **A killed child's shared blocks go at once**: once a child `DosKillProcess` ended is gone, its parent sweeps the session's shared memory and semaphores without waiting for `DosWaitChild` (ADR-0049 addendum); before, they stayed until the next use of the table.
 - **`DosSetSignalExceptionFocus` from PM programs**: a Presentation Manager program gets `ERROR_INVALID_PROCID` and its focus count stays as it was, as the Control Program Reference says; signals sent to it still reach its handlers (unverified). `pm_dlg_signal_test` has 8 checks.
 - **INF / HLP panel text** (ADR-0132 addendum): the global dictionary, cells and a panel's plain text are read; `warpine --inf-panel <file> <title or number>` prints panels. Every panel of IBM's OS/2 Warp Command Reference (`CMDREF.INF`) and of the local INF / HLP corpus decodes; its `THREADS` and `MAXWAIT` panels confirm `THREADS=`'s maximum 4095 and default 64, and `MAXWAIT=`'s 1–255 seconds and default 3.
 - **CONFIG.SYS `MAXWAIT=`**: read like `THREADS=` and reported by `DosQuerySysInfo(QSV_MAX_WAIT)` (1–255, 3 seconds without it, as IBM's Command Reference says; it answered 5 always); Warpine's threads are host threads, so it changes no scheduling. `libpath_test` has 19 checks.

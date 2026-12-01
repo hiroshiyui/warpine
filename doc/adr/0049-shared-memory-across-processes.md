@@ -103,3 +103,11 @@ The security audit of 2026-11-25 left one window: an API call checked that the p
 Each host access to guest memory now keeps the holds' read lock from the check to the end of its copy (`GuestMemory::arena_access` returns an `ArenaPin`; `slice_mut` returns a `GuestSlice` that carries it). Letting a block go updates the holds under the write lock (`set_arena_holds`) before the session's table lock is released, so it waits for every access in progress, and the range reaches no other process until they end. Accesses outside the arena take no lock. A miss still refreshes from the table under the write lock, then pins under the read lock and checks the holds as they are then.
 
 The lock is not reentrant: a thread holding a slice must drop it before another guest access, or a refresh would wait for itself. The slices Warpine keeps are short (a check, a fill, a copy, a host call such as `getsockopt`); copies that may block for long (receives, pipe reads) already go through host buffers (2026-11-25, H2), so letting a block go never waits on a peer. The alternative considered, pinning with a counter and releasing a block to the session only when the last pin dropped, would have kept long accesses from delaying a release, but needed deferred table updates; no such long access exists. `letting_a_block_go_waits_for_an_access_in_progress` tests the wait.
+
+## Addendum (2026-12-01): a killed child swept without being waited for
+
+The first addendum left a process whose parent never waits for it to the next use of the table. For a child `DosKillProcess` ended, the parent already watches it through a pidfd (`signals.rs`, the kill watcher); that watcher (`watch_killed_child`) now sweeps the table and the semaphore segment (`sweep_after_child`) as soon as the child is gone, after the grace and, when needed, `SIGKILL`. A zombie counts as gone (`proc_start_time`), so the sweep needs no reaping and `DosWaitChild` still gets the child's status.
+
+A process that ends by itself and is never waited for, or one ended from outside the session, is still swept at the next use of the table; guests cannot tell the difference, since every use of the table sweeps first.
+
+Test: `a_killed_child_is_swept_without_being_waited_for` (fails without the sweep); `kill_test` unchanged.

@@ -1066,6 +1066,28 @@ mod tests {
         l.shared.leave_thread_session();
     }
 
+    /// A child DosKillProcess ended is swept as soon as its host process
+    /// is gone, even when the parent never waits for it (ADR-0049
+    /// addendum): the watcher ends a child that outlives the grace and
+    /// sweeps the table.
+    #[test]
+    fn a_killed_child_is_swept_without_being_waited_for() {
+        let d = tempfile::tempdir().unwrap();
+        let l = loader_in_session(d.path());
+        let path = d.path().join("s").join(SHARED_MEM_TABLE);
+        let mut t = ArenaTable { arena: Some(l.shared.arena.get().unwrap().id()), blocks: Vec::new() };
+        let dead = t.alloc(1, PAG_READ, Some("\\SHAREMEM\\KILLED".into()), 0x7777).unwrap();
+        std::fs::write(&path, t.encode()).unwrap();
+        // A host child that ignores nothing but outlives a short grace.
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let handle = super::super::host_signal::ProcessHandle::open(child.id()).expect("pidfd_open");
+        super::super::signals::watch_killed_child(&l.shared, &handle, 0x7777, std::time::Duration::from_millis(50));
+        let t = ArenaTable::parse(&std::fs::read(&path).unwrap());
+        assert!(t.at(dead).is_none(), "the killed child's block is gone before anyone waits for it");
+        assert!(child.try_wait().unwrap().is_some(), "its host process was ended");
+        l.shared.leave_thread_session();
+    }
+
     #[test]
     fn a_table_of_another_arena_is_not_shared() {
         let d = tempfile::tempdir().unwrap();
