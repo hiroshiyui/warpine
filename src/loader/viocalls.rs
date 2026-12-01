@@ -117,6 +117,8 @@ impl super::Loader {
             18 => self.vio_scr_unlock(read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
             // VioGetState(pState, hvio) → ESP+4=hvio, +8=pState
             49 => self.vio_get_state(read_stack(8)),
+            29 => self.vio_get_font(read_stack(8)),
+            33 => self.vio_set_font(read_stack(8)),
             _ => { warn!("Warning: Unknown VIOCALLS Ordinal {}", ordinal); NO_ERROR }
         }
     }
@@ -145,6 +147,7 @@ impl super::Loader {
             44 | 12 => 28, // VioScrollLf / VioScrollRt
             13 | 53 | 30 => 20, // VioWrtCharStr, VioWrtNChar, VioReadCharStr
             40 => 12, 11 => 8, 1 => 4, 23 => 12, 18 => 4, 49 => 8,
+            29 | 33 => 8, // VioGetFont / VioSetFont
             _ => 0,
         }
     }

@@ -9,7 +9,7 @@
  * VioEndPopUp (the screen saved and put back), VioScrLock / VioScrUnLock
  * and VioGetState, VioGetBuf / VioShowBuf (the logical video buffer), the
  * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
- * waiting threads).
+ * waiting threads), VioGetFont / VioSetFont (8 x 16 only).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
  * character), KbdGetCp / KbdSetCp, KbdGetHWID, KbdOpen / KbdClose,
  * KbdGetFocus / KbdFreeFocus, KbdSynch, and KbdPeek / KbdCharIn /
@@ -332,6 +332,53 @@ static void kbd_checks(void)
     check("KbdFlushBuffer", KbdFlushBuffer(0) == 0);
 }
 
+/* VIOFONTINFO.pbData: a 16:16 pointer (Open Watcom converts to _Seg16). */
+#ifdef __WATCOMC__
+#define FONT_PTR(p) ((PVOID16)(p))
+#else
+#define FONT_PTR(p) OS2_FLAT_TO_16(p)
+#endif
+
+static BYTE rom_font[4096], own_font[4096], got_font[4096];
+
+static USHORT font_call(int set, USHORT type, USHORT cx, USHORT cy, PBYTE data, USHORT cb_data, VIOFONTINFO *fi)
+{
+    fi->cb = sizeof(VIOFONTINFO);
+    fi->type = type;
+    fi->cxCell = cx;
+    fi->cyCell = cy;
+    /* Not a ?: expression: Open Watcom converts its _Seg16 result twice. */
+    if (data) fi->pbData = FONT_PTR(data);
+    else fi->pbData = 0;
+    fi->cbData = cb_data;
+    return set ? VioSetFont(fi, 0) : VioGetFont(fi, 0);
+}
+
+static void font_checks(void)
+{
+    VIOFONTINFO fi;
+    USHORT rc;
+    int i, lit = 0;
+
+    rc = font_call(0, VGFI_GETROMFONT, 8, 16, rom_font, sizeof(rom_font), &fi);
+    for (i = 0; i < 16; i++) lit |= rom_font['A' * 16 + i];
+    check("VioGetFont ROM 8x16", rc == 0 && fi.cbData == 4096 && lit != 0);
+    rc = font_call(0, VGFI_GETCURFONT, 0, 0, 0, 0, &fi);
+    check("VioGetFont current size", rc == 0 && fi.cxCell == 8 && fi.cyCell == 16 && fi.cbData == 4096);
+    check("VioGetFont ROM 8x8 refused", font_call(0, VGFI_GETROMFONT, 8, 8, rom_font, 4096, &fi) == 467);
+    check("VioSetFont 16x16 refused", font_call(1, VGFI_GETCURFONT, 16, 16, rom_font, 4096, &fi) == 467);
+    check("VioSetFont short buffer refused", font_call(1, VGFI_GETCURFONT, 8, 16, rom_font, 100, &fi) == 438);
+    /* A font whose 'A' is a full block. */
+    for (i = 0; i < 4096; i++) own_font[i] = rom_font[i];
+    for (i = 0; i < 16; i++) own_font['A' * 16 + i] = 0xFF;
+    rc = font_call(1, VGFI_GETCURFONT, 8, 16, own_font, 4096, &fi);
+    font_call(0, VGFI_GETCURFONT, 8, 16, got_font, 4096, &fi);
+    check("VioSetFont then current font", rc == 0 && same((char *)got_font, (char *)own_font, 4096));
+    rc = font_call(1, VGFI_GETCURFONT, 8, 16, rom_font, 4096, &fi);
+    font_call(0, VGFI_GETCURFONT, 8, 16, got_font, 4096, &fi);
+    check("VioSetFont restores the ROM font", rc == 0 && same((char *)got_font, (char *)rom_font, 4096));
+}
+
 int main(void)
 {
     char num[12];
@@ -339,6 +386,7 @@ int main(void)
 
     vio_checks();
     fullscreen_checks();
+    font_checks();
     kbd_checks();
 
     print("Passed: ");

@@ -24,3 +24,11 @@ PM programs ask for fonts by OS/2 face names (System Proportional, Helv, Tms Rmn
 - **Glyphs:** a DBCS character draws across its two cells as Unifont's 16 × 16 glyph; where Unifont has only an 8 × 16 one (283 characters of CP932, 394 of CP936, 385 of CP949, 233 of CP950: `○ → × °`, the full-width Greek and Cyrillic letters …), that glyph centred in the double cell (`dbcs_cell_glyph`; Warpine's own, unverified). A unit test checks that every DBCS character of the four DBCS code pages draws something; only user-defined (private-use) characters, the ideographic space and characters outside the BMP stay blank.
 - **Terminal mode:** a DBCS pair reaches the host terminal as one character, which the terminal shows over two columns. Cell writes show their span again widened to whole pairs; in TTY output (`VioWrtTTY`, `DosWrite` to the screen) a lead byte waits for its trail byte, also across writes, and a lead byte followed by a control byte or an escape sequence, or in the last column, shows alone (`�`).
 - So no other font is needed for 8 × 16 cells; other cell sizes resample Unifont.
+
+## Addendum (2026-12-01): a program's font (`VioGetFont` / `VioSetFont`)
+
+`VIOFONTINFO` (Open Watcom's `bsesub.h`) describes one table of one cell size: the glyphs of the code page's 256 bytes. It has no place for DBCS glyphs, so a double-cell font cannot be given through it.
+
+- **8 × 16 only**, the screen's own cell (`vio_font.rs`): another `cxCell` × `cyCell` is `ERROR_VIO_FONT` (`bseerr.h`; Warpine's reading of it, unverified), until a font with more native sizes is chosen.
+- **The ROM font** (`VGFI_GETROMFONT`) is Unifont's glyphs for the screen code page's bytes, as the screen draws them; DBCS lead bytes are blank.
+- **`VioSetFont`** keeps the program's 4096 bytes (`VioManager::font`); the renderer draws a single-byte cell by its raw byte from them, in the full-screen window and the VIO window on the desktop. DBCS characters keep Unifont's 16 × 16 glyphs; a terminal shows its own font. The font lasts until the process ends, across code-page changes (unverified).

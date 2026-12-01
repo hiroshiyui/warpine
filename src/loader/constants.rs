@@ -1065,6 +1065,10 @@ pub const ERROR_VIO_EXISTING_POPUP: u32 = 406;
 pub const ERROR_VIO_LOCK: u32 = 434;
 pub const ERROR_VIO_INVALID_HANDLE: u32 = 436;
 pub const ERROR_VIO_INVALID_LENGTH: u32 = 438;
+pub const ERROR_VIO_FONT: u32 = 467; // <bseerr.h>: no font of the cell size
+/// `VIOFONTINFO.type` (`bsesub.h`): the current font, the screen's own.
+pub const VGFI_GETCURFONT: u16 = 0;
+pub const VGFI_GETROMFONT: u16 = 1;
 pub const ERROR_VIO_TRANSPARENT_POPUP: u32 = 483;
 pub const ERROR_VIO_BAD_CP: u32 = 469;
 // The full-screen protocol's errors (<bseerr.h>) and flags (<bsesub.h>).

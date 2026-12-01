@@ -242,6 +242,35 @@ OS2_PASCAL_API(APIRET16, VioScrUnLock, (HVIO hvio),
 OS2_PASCAL_API(APIRET16, VioGetState, (PVOID pState, HVIO hvio),
                (ULONG hvio, PVOID pState), (hvio, pState))
 
+/* VioGetFont / VioSetFont: the glyphs of the code page's 256 bytes, one
+ * byte a row; Warpine has 8 x 16 cells only (others: ERROR_VIO_FONT), and
+ * a program's font draws single-byte characters only. pbData is a 16:16
+ * pointer: OS/2's tiling of a flat address, as OS2_FLAT_TO_16 makes it. */
+#define VGFI_GETCURFONT 0
+#define VGFI_GETROMFONT 1
+
+#ifndef OS2_FLAT_TO_16
+#define OS2_FLAT_TO_16(p) ((((ULONG)(p) >> 16) << 19) | (7UL << 16) | ((ULONG)(p) & 0xFFFFUL))
+#endif
+
+/* Packed, as Open Watcom's (14 bytes). */
+#pragma pack(push, 1)
+typedef struct _VIOFONTINFO {
+    USHORT cb;
+    USHORT type;
+    USHORT cxCell;
+    USHORT cyCell;
+    ULONG  pbData;      /* PVOID16 */
+    USHORT cbData;
+} VIOFONTINFO, *PVIOFONTINFO;
+#pragma pack(pop)
+
+OS2_PASCAL_API(APIRET16, VioGetFont, (PVIOFONTINFO pviofi, HVIO hvio),
+               (ULONG hvio, PVIOFONTINFO pviofi), (hvio, pviofi))
+
+OS2_PASCAL_API(APIRET16, VioSetFont, (PVIOFONTINFO pviofi, HVIO hvio),
+               (ULONG hvio, PVIOFONTINFO pviofi), (hvio, pviofi))
+
 
 /* ── KBD ────────────────────────────────────────────────────────────── */
 

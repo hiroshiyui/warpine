@@ -623,9 +623,11 @@ VIOCALLS.25   VioSavRedrawWait
 VIOCALLS.26   VioWrtNAttr
 VIOCALLS.27   VioGetCurType
 VIOCALLS.28   VioSavRedrawUndo
+VIOCALLS.29   VioGetFont
 VIOCALLS.30   VioReadCharStr
 VIOCALLS.31   VioGetBuf
 VIOCALLS.32   VioSetCurType
+VIOCALLS.33   VioSetFont
 VIOCALLS.35   VioModeUndo
 VIOCALLS.37   VioModeWait
 VIOCALLS.40   VioGetCp

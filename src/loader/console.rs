@@ -119,6 +119,8 @@ pub struct VioManager {
     pub lvb: Option<super::vio_lvb::Lvb>,
     /// The full-screen protocol's waits (`vio_fullscreen.rs`).
     pub fs_waits: super::vio_fullscreen::FsWaits,
+    /// The program's 8 × 16 font (`VioSetFont`); `None`: GNU Unifont's glyphs.
+    pub font: Option<std::sync::Arc<[u8]>>,
     /// Terminal mode: the cell of a DBCS lead byte written by TTY output and
     /// not yet shown — the terminal shows it with its trail byte, as one
     /// character over both cells (`put_tty_char`).
@@ -161,6 +163,7 @@ impl VioManager {
             ansi_reply: std::collections::VecDeque::new(),
             lvb: None,
             fs_waits: Default::default(),
+            font: None,
             tty_lead: None,
         }
     }

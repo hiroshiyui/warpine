@@ -9,7 +9,8 @@
  * VioGetCurPos, VioWrtCharStrAtt read back with VioReadCellStr,
  * VioWrtNChar, VioScrollUp clearing a row, the logical video buffer
  * (VioGetBuf, VioShowBuf, VioGetPhysBuf refused), the full-screen
- * protocol's refusals, KbdGetStatus, and KbdCharIn
+ * protocol's refusals, VioGetFont / VioSetFont (8 x 16 only, the font a
+ * far pointer), KbdGetStatus, and KbdCharIn
  * reading the key the test pipes in ("k"). Output lines are
  * "ne_vio_test: <check>: ok" (or FAIL); the exit code is the failures.
  */
@@ -101,6 +102,22 @@ int main( void )
         USHORT notify = 0;
         check( "VioSavRedrawUndo without an owner", VioSavRedrawUndo( 0, 0, 0 ), 428 );
         check( "VioModeWait refuses a bad request", VioModeWait( 1, &notify, 0 ), 421 );
+    }
+    {
+        static BYTE font[4096];
+        VIOFONTINFO fi;
+        int         i, lit = 0;
+        USHORT      rc;
+        fi.cb = sizeof( fi ); fi.type = VGFI_GETROMFONT; fi.cxCell = 8; fi.cyCell = 16;
+        fi.pbData = font; fi.cbData = sizeof( font );
+        rc = VioGetFont( &fi, 0 );
+        for( i = 0; i < 16; i++ ) lit |= font['A' * 16 + i];
+        check( "VioGetFont ROM 8x16", rc, 0 );
+        check( "-> 'A' has a glyph", lit != 0, 1 );
+        fi.type = VGFI_GETCURFONT; fi.cxCell = 8; fi.cyCell = 8;
+        check( "VioSetFont 8x8 refused", VioSetFont( &fi, 0 ), 467 );
+        fi.cyCell = 16;
+        check( "VioSetFont of the ROM font", VioSetFont( &fi, 0 ), 0 );
     }
     ki.cb = sizeof( ki );
     check( "KbdGetStatus", KbdGetStatus( &ki, 0 ), 0 );

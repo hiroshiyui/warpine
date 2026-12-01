@@ -149,6 +149,9 @@ pub struct VgaTextBuffer {
     pub cursor_visible: bool,
     pub cursor_start: u8,
     pub cursor_end: u8,
+    /// The program's 8 × 16 font for single-byte cells, by byte
+    /// (`VioSetFont`); `None`: Unifont's glyph of the cell's character.
+    pub font: Option<std::sync::Arc<[u8]>>,
 }
 
 impl VgaTextBuffer {
@@ -184,6 +187,7 @@ impl VgaTextBuffer {
             cursor_visible: vio.cursor_visible,
             cursor_start: vio.cursor_start,
             cursor_end: vio.cursor_end,
+            font: vio.font.clone(),
         }
     }
 }
@@ -362,7 +366,14 @@ pub fn render_cells_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32
                     col += 1;
                 }
                 CellKind::Sbcs => {
-                    let glyph = get_glyph_for_char(ch_);
+                    let glyph = match (&buf.font, buf.raw_bytes.get(idx)) {
+                        (Some(font), Some(&b)) => {
+                            let mut g = [0u8; 16];
+                            g.copy_from_slice(&font[b as usize * 16..][..16]);
+                            g
+                        }
+                        _ => get_glyph_for_char(ch_),
+                    };
                     draw_glyph(pixels, win, base, (cw, ch), GLYPH_W,
                                |x, y| glyph[y] & (0x80 >> x) != 0, fg, bg);
                     if cursor_at(row, col) {
@@ -868,8 +879,20 @@ mod tests {
     fn one_cell(ch: char, cursor: bool) -> VgaTextBuffer {
         VgaTextBuffer {
             rows: 1, cols: 1, cells: vec![(ch, 0x07)], raw_bytes: vec![ch as u8], cell_kind: vec![CellKind::Sbcs],
-            cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15,
+            cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None,
         }
+    }
+
+    #[test]
+    fn a_program_font_draws_single_byte_cells_by_byte() {
+        // A font whose 'H' is a full block.
+        let mut font = vec![0u8; 4096];
+        font[b'H' as usize * 16..][..16].fill(0xFF);
+        let mut buf = one_cell('H', false);
+        buf.font = Some(std::sync::Arc::from(font));
+        let mut px = vec![0u32; 8 * 16];
+        render_cells(&buf, true, &mut px, 8, 16);
+        assert_eq!(lit(&px), 8 * 16, "every pel of the cell lit");
     }
 
     fn lit(pixels: &[u32]) -> usize {

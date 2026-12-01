@@ -782,10 +782,10 @@ UCS-2 name parser accepts `"IBM-NNN"`, `"CP-NNN"`, and `"UTF-8"` (case-insensiti
 - **`UniStrToUcs(uobj, ucsbuf, str, size)` / `UniStrFromUcs(uobj, outbuf, ucsstr, size)`:** a NUL-terminated string converted with its NUL; `size` is the room in UniChars / bytes; a short buffer gets the characters that fit whole and `ULS_BUFFERFULL`. `UniStrFromUcs` always substitutes what the codepage lacks.
 - **`UniQueryUconvObject` / `UniSetUconvObject`:** the object's `uconv_attribute_t` (version 0, 60 bytes): the lengths and `esid` computed from the codepage (SBCS PC 1 / 1, mixed DBCS 1 / 2, UTF-8 1 / 3), the settable fields as `UniSetUconvObject` left them (substitution `UCONV_OPTION_SUBSTITUTE_FROM_UNICODE`, `?` and U+FFFD, `DSPMASK_DATA` at first); `first` gives each byte's character length as a first byte, `other` whether it can follow one; no user-defined ranges. `UniSetUconvObject` refuses (`ULS_BADATTR`) a version other than 0, an unknown option or endian, substitution strings longer than their arrays. The conversions do not act on the attributes yet.
 
-### VIOCALLS (38 APIs, all implemented)
+### VIOCALLS (40 APIs, all implemented)
 
 **Implemented:**
-VioEndPopUp (1), VioGetPhysBuf (2), VioGetAnsi (3), VioSetAnsi (5), VioScrollUp (7), VioGetCurPos (9), VioWrtCellStr (10), VioPopUp (11), VioScrollRt (12), VioWrtCharStr (13), VioSetCurPos (15), VioScrUnLock (18), VioWrtTTY (19), VioGetMode (21), VioSetMode (22), VioScrLock (23), VioReadCellStr (24), VioSavRedrawWait (25), VioWrtNAttr (26), VioGetCurType (27), VioSavRedrawUndo (28), VioReadCharStr (30), VioGetBuf (31), VioSetCurType (32), VioModeUndo (35), VioModeWait (37), VioGetCp (40), VioSetCp (42), VioShowBuf (43), VioScrollLf (44), VioGetConfig (46), VioScrollDn (47), VioWrtCharStrAtt (48), VioGetState (49), VioSetState (51), VioWrtNCell (52), VioWrtNChar (53), VioCheckCharType (75)
+VioEndPopUp (1), VioGetPhysBuf (2), VioGetAnsi (3), VioSetAnsi (5), VioScrollUp (7), VioGetCurPos (9), VioWrtCellStr (10), VioPopUp (11), VioScrollRt (12), VioWrtCharStr (13), VioSetCurPos (15), VioScrUnLock (18), VioWrtTTY (19), VioGetMode (21), VioSetMode (22), VioScrLock (23), VioReadCellStr (24), VioSavRedrawWait (25), VioWrtNAttr (26), VioGetCurType (27), VioSavRedrawUndo (28), VioGetFont (29), VioReadCharStr (30), VioGetBuf (31), VioSetCurType (32), VioSetFont (33), VioModeUndo (35), VioModeWait (37), VioGetCp (40), VioSetCp (42), VioShowBuf (43), VioScrollLf (44), VioGetConfig (46), VioScrollDn (47), VioWrtCharStrAtt (48), VioGetState (49), VioSetState (51), VioWrtNCell (52), VioWrtNChar (53), VioCheckCharType (75)
 
 The ordinals are those of Open Watcom's `os2386.lib` (`VIO16*` exports), which programs built with the standard headers call through a 16-bit thunk. `VioCheckCharType` is `VIO16CHECKCHARTYPE` (75); its type values (0 SBCS, 2 DBCS lead, 3 DBCS trail) are not in the public reference page. `VioWrtCellStr` writes 2-byte cells, continues on the next row and stops at the end of the screen. The VIO screen's codepage follows `DosSetProcessCp` and `VioSetCp`; `VioGetCp` reports it.
 
@@ -793,6 +793,7 @@ The ordinals are those of Open Watcom's `os2386.lib` (`VIO16*` exports), which p
 - **Scrolls** (`VioScrollUp`, `Dn`, `Lf`, `Rt`): the rectangle only; a corner or line count beyond the screen is its last row or column (so `0, 0, -1, -1, -1` fills the screen with the cell), 0 lines scroll nothing.
 - **Pop-up** (`VioPopUp` / `VioEndPopUp`): the screen itself, saved and put back; option bit 1 keeps it (transparent), otherwise it starts blank with the cursor at the top left; one at a time (`ERROR_VIO_EXISTING_POPUP`, waiting or not), `ERROR_VIO_NO_POPUP` without one.
 - **Screen lock** (`VioScrLock` / `VioScrUnLock`): nothing switches Warpine's screen away, so the lock only keeps other threads of the process out (status 1 for one that does not wait, `ERROR_VIO_LOCK` for one that would); `ERROR_VIO_UNLOCK` from a thread that does not hold it.
+- **Fonts** (`VioGetFont` / `VioSetFont`): 8 × 16 cells only (another size: `ERROR_VIO_FONT`); `pbData` is a 16:16 pointer (a far pointer, or a 32-bit program's tiled address) to the 4096 bytes of 256 glyphs, one byte a row; `cbData` below that is `ERROR_VIO_INVALID_LENGTH`. `VGFI_GETROMFONT` gives GNU Unifont's glyphs for the screen code page's bytes (DBCS lead bytes blank), `VGFI_GETCURFONT` the font in use (with `pbData` 0, only its size). `VioSetFont` makes the screen draw single-byte characters from the program's table, in the SDL window and the VIO window; DBCS characters keep Unifont's 16 × 16 glyphs, and a terminal shows its own font. The font lasts until the process ends.
 - **DBCS characters** (code pages 932, 936, 949, 950): a lead and a trail byte in adjacent cells of a row are one character over both cells, drawn with GNU Unifont's 16 × 16 glyph (an 8 × 16 one centred where Unifont has no wide one) and shown on a terminal as one wide character; a lead byte in the last column, or without its trail byte, is shown alone as `�`. Characters outside the BMP (CP950's HKSCS pairs as decoded) and user-defined ones are blank.
 - **`VioGetState`:** palette registers (type 0, the EGA / VGA text defaults), overscan (1, black) and intensity (2: 1, bright backgrounds, which the renderer draws instead of blinking); other types `ERROR_VIO_INVALID_PARMS`.
 
@@ -1252,7 +1253,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 618 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 443 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 618 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 445 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1264,7 +1265,7 @@ Counts are taken from the static registry (`api_registry.rs`, 618 entries) and t
 | UCONV | registry | 9 | 0 | 9 |
 | SO32DLL (sockets) | registry | 30 | 0 | 30 |
 | TCP32DLL (sockets, resolver, utilities) | registry | 64 | 0 | 64 |
-| VIOCALLS | sub-dispatcher | 38 | 0 | 38 |
+| VIOCALLS | sub-dispatcher | 40 | 0 | 40 |
 | KBDCALLS | sub-dispatcher | 15 | 0 | 15 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
 | PMSHAPI (profiles, applications, switch list) | registry | 20 | 6 | 26 |
@@ -1279,7 +1280,7 @@ Counts are taken from the static registry (`api_registry.rs`, 618 entries) and t
 | PMWP (window positions, Workplace objects) | registry | 6 | 0 | 6 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1038** | **23** | **1061** |
+| **Total** | | **1040** | **23** | **1063** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

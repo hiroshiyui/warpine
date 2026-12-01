@@ -991,6 +991,13 @@
     P("VIOPHYSBUF.pBuf", offsetof(VIOPHYSBUF, pBuf));
     P("VIOPHYSBUF.cb", offsetof(VIOPHYSBUF, cb));
     P("VIOPHYSBUF.asel", offsetof(VIOPHYSBUF, asel));
+    P("VIOFONTINFO", sizeof(VIOFONTINFO));
+    P("VIOFONTINFO.cb", offsetof(VIOFONTINFO, cb));
+    P("VIOFONTINFO.type", offsetof(VIOFONTINFO, type));
+    P("VIOFONTINFO.cxCell", offsetof(VIOFONTINFO, cxCell));
+    P("VIOFONTINFO.cyCell", offsetof(VIOFONTINFO, cyCell));
+    P("VIOFONTINFO.pbData", offsetof(VIOFONTINFO, pbData));
+    P("VIOFONTINFO.cbData", offsetof(VIOFONTINFO, cbData));
     P("VIOCURSORINFO", sizeof(VIOCURSORINFO));
     P("VIOCURSORINFO.yStart", offsetof(VIOCURSORINFO, yStart));
     P("VIOCURSORINFO.cEnd", offsetof(VIOCURSORINFO, cEnd));

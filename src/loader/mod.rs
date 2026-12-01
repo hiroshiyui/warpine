@@ -103,6 +103,7 @@ mod kbdcalls;
 mod viocalls;
 mod vio_lvb;
 mod vio_fullscreen;
+mod vio_font;
 pub mod vio_text;
 mod process;
 pub mod locale;

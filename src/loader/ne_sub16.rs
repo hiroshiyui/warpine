@@ -107,6 +107,8 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 47, "wwwwwpw"), // VioScrollDn
     (Sub::Vio, 48, "pwwwpw"), // VioWrtCharStrAtt
     (Sub::Vio, 49, "pw"), // VioGetState
+    (Sub::Vio, 29, "pw"), // VioGetFont
+    (Sub::Vio, 33, "pw"), // VioSetFont
     (Sub::Vio, 51, "pw"), // VioSetState
     (Sub::Vio, 52, "pwwww"), // VioWrtNCell
     (Sub::Vio, 53, "pwwww"), // VioWrtNChar
