@@ -17,7 +17,8 @@
  * two exit-list routines (their lines come after \"done\"); file calls
  * (ne_fileinfo16.rs): handles, locks, path information, a pipe, DosCopy …;
  * extended attributes (ne_ea16.rs): DosOpen2, DosQPathInfo level 3,
- * DosEnumAttribute, DosFindFirst2 level 2, DosMkDir2.
+ * DosEnumAttribute, DosFindFirst2 level 2, DosMkDir2; ne_misc16.rs: async
+ * I/O, suballocation, DosFileIO, device and file-system queries.
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -357,6 +358,57 @@ int main( int argc, char **argv )
         check( "DosMkDir2 (with an EA)", DosMkDir2( "C:\\NEEADIR", &eaop, 0L ), 0 );
         DosRmDir( "C:\\NEEADIR", 0L );
         DosDelete( "C:\\NEEA.TMP", 0L );
+    }
+
+    {
+        /* ne_misc16.rs: asynchronous I/O, suballocation, DosFileIO, devices. */
+        static ULONG iosem;
+        static BYTE  cmds[] = {
+            2, 0,  0, 0,  0, 0, 0, 0,  0, 0, 0, 0,           /* FIO_SEEK to 0 (begin) */
+            4, 0,  0, 0, 0, 0,  5, 0,  0, 0,                 /* FIO_WRITE: buffer set below, 5 bytes */
+            2, 0,  0, 0,  0, 0, 0, 0,  0, 0, 0, 0,           /* FIO_SEEK to 0 */
+            3, 0,  0, 0, 0, 0,  5, 0,  0, 0                  /* FIO_READ: buffer set below */
+        };
+        HFILE       hf;
+        USHORT      action, err = 0xFFFF, count = 0, off1, off2, cbq;
+        SEL         sel;
+        LONG        bad = -1;
+        BYTE        info, qbuf[64];
+        USHORT      disks = 9;
+        PFN         prev;
+        char        rbuf[8];
+
+        DosOpen( "C:\\NEIO.TMP", &hf, &action, 0L, 0, 0x12, 0x42, 0L );
+        iosem = 1;
+        check( "DosWriteAsync", DosWriteAsync( hf, &iosem, &err, "async", 5, &count ), 0 );
+        check( "-> done, the semaphore clear", DosSemWait( &iosem, 2000L ) == 0 && err == 0 && count == 5, 1 );
+        *(char FAR * FAR *)(cmds + 14) = "fileio";
+        *(char FAR * FAR *)(cmds + 36) = rbuf;
+        check( "DosFileIO (seek, write, seek, read)", DosFileIO( hf, cmds, sizeof( cmds ), &bad ), 0 );
+        check( "-> wrote and read back", memcmp( rbuf, "filei", 5 ) == 0 && *(USHORT *)(cmds + 42) == 5, 1 );
+        DosChgFilePtr( hf, 0L, 0, (PULONG)&bad );
+        iosem = 1;
+        check( "DosReadAsync", DosReadAsync( hf, &iosem, &err, rbuf, 5, &count ), 0 );
+        check( "-> done", DosSemWait( &iosem, 2000L ) == 0 && count == 5, 1 );
+        DosClose( hf );
+        DosDelete( "C:\\NEIO.TMP", 0L );
+
+        DosAllocSeg( 4096, &sel, 0 );
+        check( "DosSubSet", DosSubSet( sel, 1, 4096 ), 0 );
+        check( "DosSubAlloc", DosSubAlloc( sel, &off1, 64 ), 0 );
+        check( "DosSubAlloc (another)", DosSubAlloc( sel, &off2, 64 ), 0 );
+        check( "-> two blocks", off1 != off2, 1 );
+        check( "DosSubFree", DosSubFree( sel, off1, 64 ), 0 );
+        DosFreeSeg( sel );
+
+        check( "DosDevConfig (printers)", DosDevConfig( &info, 0, 0 ), 0 );
+        cbq = sizeof( qbuf );
+        check( "DosQFSAttach (C:)", DosQFSAttach( "C:", 0, 1, qbuf, &cbq, 0L ), 0 );
+        check( "-> the name C:", qbuf[4] == 'C' && qbuf[5] == ':', 1 );
+        check( "DosPhysicalDisk (count)", DosPhysicalDisk( 1, (PBYTE)&disks, 2, NULL, 0 ), 0 );
+        check( "-> no disks of its own", disks, 0 );
+        check( "DosSetVec", DosSetVec( 0, (PFN)thread_returns, &prev ), 0 );
+        check( "DosR2StackRealloc", DosR2StackRealloc( 512 ), 0 );
     }
 
     exec_args( args, argv[0], "child 7" );

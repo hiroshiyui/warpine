@@ -113,6 +113,8 @@ mod ne_names16;
 mod ne_signal16;
 mod ne_fileinfo16;
 mod ne_ea16;
+mod fileio16;
+mod ne_misc16;
 pub mod vio_text;
 mod process;
 pub mod locale;
@@ -562,6 +564,8 @@ pub struct SharedState {
     /// The level each 16-bit `DosFindFirst2` chose, by 32-bit directory
     /// handle (`ne_ea16.rs`).
     pub ne_find_levels: Mutex<std::collections::HashMap<u32, u16>>,
+    /// `DosSetVec`'s routines by vector (recorded, not called; `ne_misc16.rs`).
+    pub ne_vectors: Mutex<std::collections::HashMap<u16, u32>>,
     /// The VIO session's mouse (MOUCALLS): event queue, pointer, settings.
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
@@ -705,6 +709,7 @@ impl Loader {
             ne_scratch: Mutex::new(0),
             ne_program: AtomicBool::new(false),
             ne_find_levels: Default::default(),
+            ne_vectors: Default::default(),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             vio_cond: Condvar::new(),
@@ -840,6 +845,7 @@ impl Loader {
             ne_scratch: Mutex::new(0),
             ne_program: AtomicBool::new(false),
             ne_find_levels: Default::default(),
+            ne_vectors: Default::default(),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             vio_cond:     Condvar::new(),

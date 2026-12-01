@@ -1983,6 +1983,8 @@ src/
     ne_signal16.rs     OS/2 1.x signals (handlers, hold, flags) and exit lists for 16-bit programs
     ne_fileinfo16.rs   more 16-bit file calls: handles, file / path / file-system information, locks, pipes, names
     ne_ea16.rs         16-bit extended attributes: DosOpen2, DosMkDir2, DosFindFirst2, DosEnumAttribute, EA levels
+    ne_misc16.rs       16-bit async I/O, suballocation, DosFileIO, device and file-system calls
+    fileio16.rs        DosFileIO's command-list parser (no loader state; fuzzed)
     seg16.rs           16-bit segments: DosAllocSeg / DosAllocHuge … as LDT tiles (Seg16Table, ADR-0134)
     vm_backend.rs      VmBackend/VcpuBackend traits (KVM + mock implementations); set_sregs refuses a segment whose limit and granularity disagree (Intel's VM-entry rule, on every CPU)
     kvm_backend.rs     KVM-based VmBackend implementation
@@ -2248,7 +2250,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2610: 2489 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2612: 2491 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2421,6 +2423,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `pointer`, `src/loader/pointer_codec.rs` (`WinLoadPointer`'s `RT_POINTER` decoder, out of `pm_pointer.rs`, which re-exports it) on `bitmap_codec.rs`, with shims for the constants and `PointerImage`: a decoded image must be at most 256 pels square, four bytes a pel, its hot spot inside;
   - `wav`, `src/loader/wav.rs` (the waveaudio device's WAV parser, out of `mmpm.rs`), with a shim for `PcmSpec`: whole frames only; `seed.sh` writes a minimal WAV, as no sample ships one;
   - `ansi`, `src/loader/ansi.rs` (the console's escape-sequence parser, a program's output): every sequence stays within `MAX_PARAMS`, its items match its parameters, and a keyboard reassignment's string within `MAX_SEQUENCE_LEN`;
+  - `fileio16`, `src/loader/fileio16.rs` (the command list of OS/2 1.x's `DosFileIO`, a 16-bit program's bytes): errors name an offset inside the list, every field written back lies inside it;
   - `config_sys`, `src/loader/config_sys_parse.rs` (out of `config_sys.rs`), with a shim for `MAX_ENV_BLOCK`: the LIBPATH entries, the environment block and the `THREADS=` limit stay in their bounds;
   - `profile`, `src/loader/profile_text.rs` (the model and text format, out of `profile.rs`): a parsed profile written back parses to the same profile;
   - `resolver`, `src/loader/resolver.rs` and `src/loader/inet_names.rs` (the address and name parsers, out of `tcpip_util.rs`), included through a module whose path is `src/loader`: the first byte picks a DNS message (every name expanded and skipped, the two agreeing), the hosts, networks or `resolv.conf` file, or a string (packed names expand back, addresses print and parse back);
@@ -2599,7 +2602,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2610 unit tests (2489 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 256 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2612 unit tests (2491 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 256 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

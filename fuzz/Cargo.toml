@@ -143,3 +143,9 @@ name = "ansi"
 path = "fuzz_targets/ansi.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "fileio16"
+path = "fuzz_targets/fileio16.rs"
+test = false
+doc = false

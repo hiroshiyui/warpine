@@ -79,6 +79,11 @@ enum Sem {
     System(u32),
 }
 
+impl Sem16State {
+    /// Wake the waiters to look again (a RAM semaphore changed elsewhere).
+    pub(crate) fn notify(&self) { self.cond.notify_all(); }
+}
+
 impl super::Loader {
     fn sem16(&self, hsem: u32) -> Result<Sem, u32> {
         if hsem & SYSTEM_BIT != 0 { return Ok(Sem::System(hsem)); }

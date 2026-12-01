@@ -2218,13 +2218,13 @@ fn a_16_bit_program_uses_vio_and_kbd() {
 /// DOSCALLS through DosGetProcAddr and an RCDATA resource (ne_mod16.rs);
 /// 1.x signal handlers and an exit list (ne_signal16.rs); file calls on a
 /// file of drive C: and a pipe (ne_fileinfo16.rs); extended attributes
-/// (ne_ea16.rs).
+/// (ne_ea16.rs); async I/O, suballocation and DosFileIO (ne_misc16.rs).
 #[test]
 fn a_16_bit_program_runs_children_and_reads_the_time() {
     const SAMPLE: &str = "samples/ne_dos_test/ne_dos_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample(SAMPLE, 30);
-    assert!(out.contains("ne_dos_test: done 110/110"), "{out}");
+    assert!(out.contains("ne_dos_test: done 128/128"), "{out}");
     // The exit list runs after main returns (ne_signal16.rs).
     assert!(out.contains("exit routine 1 (TC_EXIT): ok") && out.contains("exit routine 2 (returns): ok"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
