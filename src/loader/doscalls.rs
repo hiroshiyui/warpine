@@ -2767,6 +2767,7 @@ mod tests {
                     super::SemKind::Event => sm.get_event(h).unwrap().0.lock_or_recover().waiters,
                     super::SemKind::Mutex => sm.get_mutex(h).unwrap().0.lock_or_recover().waiters,
                     super::SemKind::MuxWait => sm.get_mux(h).unwrap().lock_or_recover().waiters,
+                    super::SemKind::Sys16 => unreachable!("1.x semaphores are shared"),
                 }
             };
             if w == n { return; }

@@ -84,3 +84,13 @@ The *Control Program Guide and Reference* (Semaphores) gives a system-wide limit
 - **Private semaphores** stop at 65536 per process with `ERROR_TOO_MANY_SEMAPHORES` (`MAX_PRIVATE_SEMS`, `ipc.rs`).
 
 Tests: `a_semaphore_takes_max_openers_processes`, `create_and_open_sweep_the_slot_they_find`, `private_semaphores_are_limited_to_64k`, the full-segment test at 65536; `samples/semquery_test` (84 checks: 64K private semaphores, then `ERROR_TOO_MANY_SEMAPHORES`).
+
+## Addendum (2026-12-01): OS/2 1.x semaphores
+
+16-bit programs use OS/2 1.x's semaphores (`sem16.rs`; Open Watcom's 16-bit `bsedos.h` and `bseerr.h`), which are set or clear rather than posted or owned:
+
+- **System semaphores** (`\SEM\` names, `DosCreateSem` / `DosOpenSem` / `DosCloseSem`) are a fourth kind of slot in this segment, `KIND_SYS16` (segment version 4): set or clear, and for an exclusive one (`CSEM_PRIVATE`) an owner with a request count. So they get the segment's lock, its futex wake-ups and its sweep: when the owner's process ends, the semaphore is clear and the next `DosSemRequest` returns `ERROR_SEM_OWNER_DIED`. Their handles are the segment's (bit 31 set).
+- **RAM semaphores** stay in the program's memory: the `HSEM` is a far pointer to a ULONG, nonzero while set. A per-process host lock makes a request atomic; waiters sleep on a condition variable and look again every 20 ms, so one in shared memory also works across processes. No 16:16 pointer Warpine gives out has bit 31 set, which tells the two kinds apart.
+- `DosMuxSemWait`, `DosFSRamSemRequest` / `DosFSRamSemClear` (an owner and a use count beside the ULONG), the PM variants and the timers (`DosTimerAsync` / `DosTimerStart` clear the semaphore from a host thread) build on these.
+
+Warpine's readings (unverified, `doc/unverified.md`): a waiting call on an exclusive semaphore does not take it; `DosCreateSem` of an existing name is `ERROR_ALREADY_EXISTS`; a RAM semaphore across processes notices a clear within the poll interval.

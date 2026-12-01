@@ -428,6 +428,9 @@ impl super::Loader {
         } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_proc_call(vcpu_id, ordinal, &args) {
             rc
+        } else if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_sem_call(vcpu_id, ordinal, &args) {
+            rc
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
                 // DosExit(fTerminate:16, usExitCode:16) — Pascal: last pushed first
@@ -661,6 +664,16 @@ impl super::Loader {
                 156 => 6,        // DosGetPPID: 2 + 4
                 166 => 8,        // DosQSysInfo: 2 + 4 + 2
                 145 => 12,       // DosCreateThread: 4 + 4 + 4 (ne_thread16.rs)
+                // sem16.rs
+                143 | 141 | 23 => 4,      // DosSemSet / DosSemClear / DosCloseSem: HSEM
+                142 | 574 | 20 | 140 => 8, // DosSemWait / DosPMSemWait / DosSemSetWait / DosSemRequest: HSEM + LONG
+                22 | 575 => 12,          // DosMuxSemWait / DosPMMuxSemWait: 4 + 4 + LONG
+                24 => 10,                // DosCreateSem: 2 + 4 + 4
+                25 => 8,                 // DosOpenSem: 4 + 4
+                161 => 8,                // DosFSRamSemRequest: 4 + LONG
+                162 => 4,                // DosFSRamSemClear: 4
+                29 | 30 => 12,           // DosTimerAsync / DosTimerStart: ULONG + HSEM + 4
+                31 => 2,                 // DosTimerStop: HTIMER
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))

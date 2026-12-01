@@ -2213,13 +2213,14 @@ fn a_16_bit_program_uses_vio_and_kbd() {
 /// DosErrClass, DosMemAvail, DosQSysInfo, critical sections — and
 /// DosExecPgm of itself (synchronous; asynchronous with DosCwait; killed
 /// with DosKillProcess), and 16-bit threads (ne_thread16.rs): one ending
-/// with DosExit(EXIT_THREAD), one returning from its function.
+/// with DosExit(EXIT_THREAD), one returning from its function; OS/2 1.x
+/// semaphores (sem16.rs) cleared by a thread, a timer and a child process.
 #[test]
 fn a_16_bit_program_runs_children_and_reads_the_time() {
     const SAMPLE: &str = "samples/ne_dos_test/ne_dos_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample(SAMPLE, 30);
-    assert!(out.contains("ne_dos_test: done 35/35"), "{out}");
+    assert!(out.contains("ne_dos_test: done 47/47"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

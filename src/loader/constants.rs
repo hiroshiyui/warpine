@@ -1947,6 +1947,9 @@ pub const ERROR_INVALID_DATA: u32 = 13;
 pub const ERROR_TOO_MANY_SEMAPHORES: u32 = 100;
 /// A mutex semaphore's owner ended without releasing it.
 pub const ERROR_SEM_OWNER_DIED: u32 = 105;
+pub const ERROR_EXCL_SEM_ALREADY_OWNED: u32 = 101; // <bseerr.h>
+pub const ERROR_TOO_MANY_MUXWAITERS: u32 = 152;
+pub const ERROR_INVALID_LIST_FORMAT: u32 = 153;
 pub const ERROR_INVALID_NAME: u32 = 123;
 pub const ERROR_SEM_NOT_FOUND: u32 = 187;
 pub const ERROR_DUPLICATE_HANDLE: u32 = 284;

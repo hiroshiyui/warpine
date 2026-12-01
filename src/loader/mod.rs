@@ -107,6 +107,7 @@ mod vio_font;
 mod kbd_line;
 mod ne_proc16;
 mod ne_thread16;
+mod sem16;
 pub mod vio_text;
 mod process;
 pub mod locale;
@@ -557,6 +558,8 @@ pub struct SharedState {
     /// Condvar paired with `console_mgr` to wake the full-screen waits
     /// (`VioSavRedrawWait`, `VioModeWait`) when they are undone.
     pub vio_cond: Condvar,
+    /// OS/2 1.x semaphores and timers of 16-bit programs (`sem16.rs`).
+    pub sem16: sem16::Sem16State,
     /// Ring buffer of the last 256 OS/2 API calls — always populated,
     /// regardless of log level, so crash dumps include full call history.
     pub api_ring: Mutex<ApiRingBuffer>,
@@ -690,6 +693,7 @@ impl Loader {
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             vio_cond: Condvar::new(),
+            sem16: Default::default(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(inherit::inherited_libpath(inherit::BEGINLIBPATH_ENV)),
@@ -821,6 +825,7 @@ impl Loader {
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             vio_cond:     Condvar::new(),
+            sem16:        Default::default(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(String::new()),

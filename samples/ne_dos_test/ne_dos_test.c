@@ -9,7 +9,8 @@
  * DosMemAvail, DosQSysInfo, DosEnterCritSec / DosExitCritSec, DosBeep,
  * DosExecPgm (synchronous, and asynchronous with DosCwait), DosKillProcess;
  * DosCreateThread (ne_thread16.rs): a thread ending with DosExit(EXIT_THREAD)
- * and one returning from its function.
+ * and one returning from its function; OS/2 1.x semaphores (sem16.rs): RAM
+ * semaphores, a timer, DosMuxSemWait, a system semaphore a child clears.
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -21,12 +22,15 @@
 #include <stdlib.h>
 #include <string.h>
 
+#define SYS_SEM             "\\SEM\\NEDOSTEST"
+
 /* Not in Open Watcom's 1.x headers: the values of the 32-bit ones. */
 #define ERRCLASS_NOTFOUND   8
 #define HARDERROR_ENABLE    1
 #define TC_EXIT             0
 #define TC_KILLPROCESS      3
 #define DKP_PROCESS         1
+#define CSEM_PUBLIC         1
 
 static int checks, failures;
 
@@ -48,6 +52,17 @@ static VOID FAR thread_exits( VOID )
 static VOID FAR thread_returns( VOID )
 {
     ran2 = 1;
+}
+
+/* OS/2 1.x semaphores (sem16.rs): a RAM semaphore another thread clears. */
+static ULONG ramsem, ramsem2;
+static char stack3[2048];
+
+static VOID FAR thread_clears( VOID )
+{
+    DosSleep( 50L );
+    DosSemClear( &ramsem );
+    DosExit( EXIT_THREAD, 0 );
 }
 #pragma on (check_stack)
 
@@ -91,6 +106,11 @@ int main( int argc, char **argv )
     if( argc >= 3 && strcmp( argv[1], "child" ) == 0 ) {
         return atoi( argv[2] );
     }
+    if( argc >= 2 && strcmp( argv[1], "semclear" ) == 0 ) {
+        HSEM hs;
+        if( DosOpenSem( &hs, SYS_SEM ) != 0 ) return 2;
+        return DosSemClear( hs ) == 0 ? 0 : 3;
+    }
     if( argc >= 2 && strcmp( argv[1], "wait" ) == 0 ) {
         DosSleep( 10000L );
         return 1;
@@ -126,6 +146,40 @@ int main( int argc, char **argv )
                DosCreateThread( thread_returns, &tid2, (PBYTE)stack2 + sizeof( stack2 ) ), 0 );
         check( "-> it ran and ended", wait_for( &ran2 ), 1 );
         check( "-> the process goes on", DosSleep( 50L ), 0 );
+    }
+
+    {
+        TID         tid;
+        HTIMER      ht;
+        MUXSEMLIST  ml;
+        USHORT      index = 0xFFFF;
+        HSYSSEM     hs;
+
+        DosSemSet( &ramsem );
+        DosCreateThread( thread_clears, &tid, (PBYTE)stack3 + sizeof( stack3 ) );
+        check( "DosSemWait (another thread clears it)", DosSemWait( &ramsem, 5000L ), 0 );
+        check( "DosSemRequest", DosSemRequest( &ramsem, 0L ), 0 );
+        check( "-> again: taken", DosSemRequest( &ramsem, 0L ), ERROR_SEM_TIMEOUT );
+        check( "DosSemClear", DosSemClear( &ramsem ), 0 );
+        DosSemSet( &ramsem );
+        check( "DosTimerAsync", DosTimerAsync( 30L, &ramsem, &ht ), 0 );
+        check( "-> it clears the semaphore", DosSemWait( &ramsem, 5000L ), 0 );
+        DosSemSet( &ramsem );
+        ramsem2 = 0;
+        ml.cmxs = 2;
+        ml.amxs[0].zero = 0; ml.amxs[0].hsem = &ramsem;
+        ml.amxs[1].zero = 0; ml.amxs[1].hsem = &ramsem2;
+        check( "DosMuxSemWait", DosMuxSemWait( &index, &ml, 0L ), 0 );
+        check( "-> the clear one", index, 1 );
+        DosSemClear( &ramsem );
+
+        check( "DosCreateSem", DosCreateSem( CSEM_PUBLIC, &hs, SYS_SEM ), 0 );
+        check( "-> the name is taken", DosCreateSem( CSEM_PUBLIC, &hs, SYS_SEM ), ERROR_ALREADY_EXISTS );
+        DosSemSet( hs );
+        exec_args( args, argv[0], "semclear" );
+        DosExecPgm( fail, sizeof( fail ), EXEC_ASYNC, args, NULL, &res, argv[0] );
+        check( "DosSemWait (a child process clears it)", DosSemWait( hs, 10000L ), 0 );
+        check( "DosCloseSem", DosCloseSem( hs ), 0 );
     }
 
     exec_args( args, argv[0], "child 7" );

@@ -223,6 +223,8 @@ pub enum SemKind {
     Event,
     Mutex,
     MuxWait,
+    /// An OS/2 1.x system semaphore (`\SEM\…`, 16-bit programs; `sem16.rs`).
+    Sys16,
 }
 
 /// One `SEMRECORD` of a muxwait list.
