@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **16-bit code calling 32-bit DLLs** (ADR-0138): a 16-bit program's imports from, and `DosLoadModule` of, a 32-bit (LX) DLL load it into the 16-bit process; entries in its 16-bit objects are reached by their 16:16 address, and its `_DLL_InitTerm` runs before the program starts or before `DosLoadModule` returns. New sample `ne_lx_test` (16 checks) with a hand-written assembly DLL that switches to 32-bit code and back.
 - **Registered VIO / KBD / MOU subsystems** (ADR-0137, `ne_register16.rs`): a 16-bit program's `VioRegister`, `KbdRegister` and `MouRegister` route the calls their masks name to a replacement routine in a 16-bit DLL, through the router frame the reference describes; the routine ends a call (AX 0 or an error) or passes it on to Warpine's own subsystem (AX -1); `VioDeRegister`, `KbdDeRegister`, `MouDeRegister`; `VioGlobalReg` is refused as after system initialization. `ne_dll_test` now makes 43 checks.
 - **16-bit DLLs of a program's own** (ADR-0136, `ne_dll16.rs`): a 16-bit program's NE DLLs load — imported (by ordinal or name, DLLs importing each other too) or with `DosLoadModule` — from the 32-bit DLL search path, each segment in a tile of its own; their initialization routines run before the program starts or before `DosLoadModule` returns; `DosGetProcAddr` by ordinal, `"#n"` or name, `DosFreeModule` unloads at the last use. New sample `ne_dll_test` (23 checks): a DLL on Open Watcom's 16-bit DLL startup and one with its own initialization routine.
 - **More 16-bit VIO and MOU calls**: `VioCheckCharType`, `MouGetHotKey` / `MouSetHotKey` and `MouGetThreshold` / `MouSetThreshold` reach the 32-bit code from 16-bit programs (they were missing from the 16-bit signature table). `ne_vio_test` has 30 checks.
@@ -58,6 +59,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
 
 ### Fixed
+
+- **LX loader** (ADR-0138): ENTRY16 and CALLGATE entry bundles were read without their object number, so every entry after one was misread; 16:32 fixups always wrote ring 0's flat code selector — they now give ring 3's flat code or data selector, or a 16-bit object's tiled selector.
 - **`DosQueryAppType` of the program's own name** was not found (it is no file on drive C:); it now resolves names as `DosExecPgm` does.
 - **A 16-bit program's name**: an NE program's command line named it `C:\APP.EXE`, whatever its file, so it could not start a copy of itself; it now names its own file, as for LX programs.
 - **CP950 without the Hong Kong additions**: Traditional Chinese text was decoded as WHATWG Big5, so bytes in CP950's user-defined areas came out as HKSCS characters (some outside the BMP) OS/2's code page does not have. Those areas (lead bytes 0x81–0xA0, 0xFA–0xFE, and C7FD–C8FE) now decode to private-use characters in Windows' EUDC layout and encode back; Big5 and its ETEN extensions are unchanged.

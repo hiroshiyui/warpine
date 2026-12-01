@@ -47,6 +47,8 @@ pub type Change = (u32, PageAccess);
 pub const LX_OBJECT_WRITE: u32 = 0x0002;
 /// An LX object's execute flag (`OBJEXEC`).
 pub const LX_OBJECT_EXEC: u32 = 0x0004;
+/// `OBJBIGDEF`: a 32-bit object; without it the object is 16-bit.
+pub const LX_OBJECT_BIG: u32 = 0x2000;
 
 /// The main thread's stack (thread 1): from `bottom` up to `top`, the
 /// entry ESP, in the program's stack object.

@@ -188,7 +188,7 @@ mod tests {
         let l = Loader::new_mock();
         let mut d = l.shared.dll_mgr.lock_or_recover();
         d.exe_objects = vec![(0x1_0000, 0x1000), (0x2_0000, 0x1000)];
-        d.register(LoadedDll { name: "X".into(), handle: 0x1001, object_bases: vec![0x0200_0000],
+        d.register(LoadedDll { object_flags: Vec::new(), name: "X".into(), handle: 0x1001, object_bases: vec![0x0200_0000],
                                object_sizes: vec![0x2000], exports_by_ordinal: Default::default(),
                                exports_by_name: Default::default(), ref_count: 1, initterm_addr: None, is_builtin: false });
         drop(d);

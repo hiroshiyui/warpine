@@ -91,24 +91,25 @@ impl super::Loader {
             // DosGetProcAddr(HMODULE, PSZ name, PFN FAR *)
             45 => {
                 let (ppfn, (name_off, name_sel), hmod) = (a.far(0), (a.w(4), a.w(6)), a.w(8));
-                let own = self.shared.ne_modules.lock_or_recover().by_handle.get(&u32::from(hmod)).cloned();
                 match self.module16(hmod) {
-                    // A DLL of the program's own: its entry table and names.
-                    None if own.is_some() => {
-                        let m = own.unwrap_or_default();
-                        let far = if name_sel == 0 { m.entry(Some(name_off), None) } else {
+                    // A DLL of the program's own (NE, or 32-bit with
+                    // 16-bit entry points): its entries.
+                    None => {
+                        let found = if name_sel == 0 { self.entry16(u32::from(hmod), Some(name_off), None) } else {
                             let name = self.read_guest_string(a.far(4));
-                            match name.strip_prefix('#') {
-                                Some(n) => n.parse().ok().and_then(|o| m.entry(Some(o), None)),
-                                None => m.entry(None, Some(&name)),
+                            match name.strip_prefix('#').map(str::parse::<u16>) {
+                                Some(Ok(o)) => self.entry16(u32::from(hmod), Some(o), None),
+                                Some(Err(_)) => Err(ERROR_PROC_NOT_FOUND),
+                                None => self.entry16(u32::from(hmod), None, Some(&name)),
                             }
                         };
-                        match far {
-                            Some(pfn) => if ppfn == 0 || self.guest_write::<u32>(ppfn, pfn).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR },
-                            None => ERROR_PROC_NOT_FOUND,
+                        match found {
+                            Ok(pfn) => if ppfn == 0 || self.guest_write::<u32>(ppfn, pfn).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR },
+                            // An ordinal the DLL lacks is not found either.
+                            Err(182) => ERROR_PROC_NOT_FOUND,
+                            Err(e) => e,
                         }
                     }
-                    None => ERROR_INVALID_HANDLE,
                     Some(module) => {
                         let ordinal = if name_sel == 0 { Some(name_off) } else { proc_ordinal(module, &self.read_guest_string(a.far(4))) };
                         match ordinal.filter(|&o| self.ne_knows(module, o)).and_then(|o| super::ne_exec::thunk_offset_16(module, o)) {

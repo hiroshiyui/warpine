@@ -44,6 +44,8 @@ pub(crate) const ERROR_BAD_EXE_FORMAT: u32 = 193;
 /// `ERROR_INVALID_ORDINAL`: an import of an entry the DLL lacks.
 const ERROR_INVALID_ORDINAL: u32 = 182;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
+/// `ERROR_INVALID_SEGMENT_NUMBER`: a 32-bit entry imported by 16-bit code.
+const ERROR_INVALID_SEGMENT_NUMBER: u32 = 180;
 /// An NE entry's segment number for a constant (no segment).
 const ENTRY_CONSTANT_SEGMENT: u8 = 0xFE;
 
@@ -84,6 +86,8 @@ struct Init16 {
     ds: u16,
     heap: u16,
     hmod: u16,
+    /// A 32-bit DLL's `_DLL_InitTerm` at this flat address (ADR-0138).
+    flat: Option<u32>,
 }
 
 thread_local! {
@@ -122,25 +126,50 @@ impl super::Loader {
             return Ok((STUB_AREA_SIZE as u16 - 1, NE_THUNK_SELECTOR));
         }
         let hmod = self.load_ne_dll16(&upper, ldt_ready)?;
-        let modules = self.shared.ne_modules.lock_or_recover();
-        let m = modules.by_handle.get(&hmod).ok_or((ERROR_BAD_EXE_FORMAT, upper.clone()))?;
         let far = match import {
-            Import16::Ordinal(o) => m.entry(Some(o), None).ok_or((ERROR_INVALID_ORDINAL, upper))?,
-            Import16::Name(n) => m.entry(None, Some(n)).ok_or((ERROR_PROC_NOT_FOUND, upper))?,
-        };
+            Import16::Ordinal(o) => self.entry16(hmod, Some(o), None),
+            Import16::Name(n) => self.entry16(hmod, None, Some(n)),
+        }.map_err(|rc| (rc, upper))?;
         Ok((far as u16, (far >> 16) as u16))
     }
 
-    /// Load the 16-bit DLL `name` (a plain module name) of the program's
-    /// own, or count one more use of it when it is loaded: its module
-    /// handle, or the error and the name that failed.
+    /// The far address (a 16:16 pointer) of loaded DLL `hmod`'s entry
+    /// `ordinal` or `name`: an NE DLL's entry, or the 16:16 address of a
+    /// 32-bit DLL's entry in one of its 16-bit objects (ADR-0138); an entry
+    /// in a 32-bit object is `ERROR_INVALID_SEGMENT_NUMBER` (16-bit code
+    /// cannot call it).
+    pub(crate) fn entry16(&self, hmod: u32, ordinal: Option<u16>, name: Option<&str>) -> Result<u32, u32> {
+        let not_found = if ordinal.is_some() { ERROR_INVALID_ORDINAL } else { ERROR_PROC_NOT_FOUND };
+        if let Some(m) = self.shared.ne_modules.lock_or_recover().by_handle.get(&hmod) {
+            return m.entry(ordinal, name).ok_or(not_found);
+        }
+        let dlls = self.shared.dll_mgr.lock_or_recover();
+        let dll = dlls.find_by_handle(hmod).filter(|d| !d.is_builtin && !d.object_flags.is_empty()).ok_or(ERROR_INVALID_HANDLE)?;
+        let addr = match (ordinal, name) {
+            (Some(o), _) => dll.exports_by_ordinal.get(&u32::from(o)).copied(),
+            (None, Some(n)) => dll.exports_by_name.get(&n.to_ascii_uppercase()).copied(),
+            (None, None) => None,
+        }.ok_or(not_found)?;
+        let object = dll.object_bases.iter().zip(&dll.object_sizes).position(|(&b, &s)| addr >= b && addr - b < s);
+        let flags = object.and_then(|i| dll.object_flags.get(i)).copied().ok_or(not_found)?;
+        if flags & super::vmem::LX_OBJECT_BIG != 0 { return Err(ERROR_INVALID_SEGMENT_NUMBER); }
+        let selector = if flags & super::vmem::LX_OBJECT_EXEC != 0 { code_tile_selector(addr) } else { ldt_selector(addr) };
+        Ok((u32::from(selector) << 16) | (addr & 0xFFFF))
+    }
+
+    /// Load the DLL `name` (a plain module name) of a 16-bit program's
+    /// own — a 16-bit NE DLL, or a 32-bit LX DLL with 16-bit entry points
+    /// (ADR-0138) —, or count one more use of it when it is loaded: its
+    /// module handle, or the error and the name that failed.
     pub(crate) fn load_ne_dll16(&self, name: &str, ldt_ready: bool) -> Result<u32, (u32, String)> {
         let upper = name.to_ascii_uppercase();
         let stem = upper.strip_suffix(".DLL").unwrap_or(&upper).to_string();
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
-            if let Some(h) = dlls.find_by_name(&stem).map(|d| d.handle) {
-                if !self.shared.ne_modules.lock_or_recover().by_handle.contains_key(&h) {
+            if let Some(d) = dlls.find_by_name(&stem) {
+                let h = d.handle;
+                let lx = !d.is_builtin && !d.object_flags.is_empty();
+                if !lx && !self.shared.ne_modules.lock_or_recover().by_handle.contains_key(&h) {
                     return Err((ERROR_BAD_EXE_FORMAT, stem));
                 }
                 dlls.increment_refcount(h);
@@ -150,7 +179,8 @@ impl super::Loader {
         let path = self.find_dll_path(&stem).ok_or((ERROR_FILE_NOT_FOUND, stem.clone()))?;
         let ne = match NeFile::open(&path) {
             Ok(ne) if ne.header.is_dll() => ne,
-            _ => return Err((ERROR_BAD_EXE_FORMAT, stem)),
+            Ok(_) => return Err((ERROR_BAD_EXE_FORMAT, stem)),
+            Err(_) => return self.load_lx_dll16(&stem, &path),
         };
         log::info!("16-bit DLL load: '{stem}' from '{path}'");
 
@@ -188,6 +218,7 @@ impl super::Loader {
                 ds: if ds == 0 { 0 } else { selector(ds as u8).unwrap_or(0) },
                 heap: ne.header.initial_heap_size,
                 hmod: 0,
+                flat: None,
             })
         };
 
@@ -198,7 +229,7 @@ impl super::Loader {
         let handle = {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             let handle = dlls.alloc_handle();
-            dlls.register(super::managers::LoadedDll {
+            dlls.register(super::managers::LoadedDll { object_flags: Vec::new(),
                 name: stem.clone(), handle, object_bases: bases.clone(),
                 object_sizes: module.segments.iter().map(|s| u32::from(s.1) + 1).collect(),
                 exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
@@ -229,6 +260,23 @@ impl super::Loader {
             init.hmod = handle as u16;
             PENDING.with(|p| p.borrow_mut().push(init));
         }
+        Ok(handle)
+    }
+
+    /// Load 32-bit DLL `stem` at `path` into a 16-bit process (ADR-0138):
+    /// as a 32-bit program loads it; its `_DLL_InitTerm` (and those of the
+    /// DLLs it loaded) run as 16-bit DLLs' initializations do.
+    fn load_lx_dll16(&self, stem: &str, path: &str) -> Result<u32, (u32, String)> {
+        if crate::lx::LxFile::open(path).is_err() { return Err((ERROR_BAD_EXE_FORMAT, stem.to_string())); }
+        log::info!("32-bit DLL load into a 16-bit process: '{stem}' from '{path}'");
+        let handle = self.load_dll(stem, path).map_err(|e| {
+            log::warn!("{e}");
+            (ERROR_BAD_EXE_FORMAT, stem.to_string())
+        })?;
+        let inits = self.shared.dll_mgr.lock_or_recover().take_pending_init();
+        PENDING.with(|p| p.borrow_mut().extend(inits.into_iter().map(|(hmod, entry)| Init16 {
+            entry: (0, 0), ds: 0, heap: 0, hmod: hmod as u16, flat: Some(entry),
+        })));
         Ok(handle)
     }
 
@@ -297,7 +345,17 @@ impl super::Loader {
     /// `DosFreeModule` of 16-bit DLL `handle`: one use less; at none it is
     /// unloaded. `None` when `handle` is no 16-bit DLL.
     pub(crate) fn free_module16(&self, handle: u32) -> Option<u32> {
-        if !self.shared.ne_modules.lock_or_recover().by_handle.contains_key(&handle) { return None; }
+        if !self.shared.ne_modules.lock_or_recover().by_handle.contains_key(&handle) {
+            // A 32-bit DLL: its termination is not called (ADR-0138).
+            let lx = self.shared.dll_mgr.lock_or_recover().find_by_handle(handle)
+                .is_some_and(|d| !d.is_builtin && !d.object_flags.is_empty());
+            if !lx { return None; }
+            return Some(match self.dos_free_module(handle) {
+                super::ApiResult::CallGuest { object_bases, .. } => { self.free_module_objects(object_bases); NO_ERROR }
+                super::ApiResult::Normal(rc) => rc,
+                _ => NO_ERROR,
+            });
+        }
         let freed = self.shared.dll_mgr.lock_or_recover().decrement_refcount(handle).is_some();
         if freed {
             self.shared.resource_mgr.lock_or_recover().remove_module(handle);
@@ -345,6 +403,7 @@ impl super::Loader {
 
     /// Call one initialization routine (registers as ADR-0136 sets them).
     fn call_dll_init16(&self, vcpu: &mut dyn VcpuBackend, init: Init16) -> bool {
+        if let Some(entry) = init.flat { return self.call_dll_init32(vcpu, init.hmod, entry); }
         let (env_sel, cmd_offset) = self.environment16();
         let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         regs.rax = u64::from(env_sel);
@@ -360,6 +419,35 @@ impl super::Loader {
         if vcpu.set_regs(&regs).is_err() || vcpu.set_sregs(&sregs).is_err() { return false; }
         self.call16(vcpu, init.entry, &[DLL_INIT_RETURN, NE_THUNK_SELECTOR])
     }
+
+    /// Call a 32-bit DLL's `_DLL_InitTerm(hmod, 0)` (`_System`) at `entry`
+    /// from a 16-bit thread: flat code and data selectors, the thread's
+    /// 16-bit stack used flat below SS:SP, returning (near) to the flat
+    /// address of `DLL_INIT_RETURN`, where `restore16` brings the 16-bit
+    /// registers back (ADR-0138).
+    fn call_dll_init32(&self, vcpu: &mut dyn VcpuBackend, hmod: u16, entry: u32) -> bool {
+        let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
+        let (Some(code), Some(data)) = (self.gdt_segment(super::ring::user_selector(0x08)), self.gdt_segment(super::ring::user_selector(0x10))) else { return false };
+        let top = (sregs.ss.base as u32).wrapping_add(regs.rsp as u16 as u32) & !3;
+        let esp = top.wrapping_sub(12);
+        let frame = [NE_THUNK_BASE + u32::from(DLL_INIT_RETURN), u32::from(hmod), 0];
+        let bytes: Vec<u8> = frame.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if self.guest_write_bytes(esp, &bytes).is_none() { return false; }
+        regs.rsp = u64::from(esp);
+        regs.rip = u64::from(entry);
+        sregs.cs = code;
+        sregs.ds = data.clone();
+        sregs.es = data.clone();
+        sregs.ss = data;
+        vcpu.set_regs(&regs).is_ok() && vcpu.set_sregs(&sregs).is_ok()
+    }
+}
+
+/// The GDT code tile over `addr` (16-bit code of a 32-bit DLL, as LX
+/// 16:16 fixups reach it), or its LDT tile past the code tiles.
+fn code_tile_selector(addr: u32) -> u16 {
+    let tile = addr / TILE_SIZE;
+    if tile < NUM_CODE_TILES { ((TILED_CODE_START_INDEX + tile) * 8) as u16 | 3 } else { ldt_selector(addr) }
 }
 
 #[cfg(test)]
@@ -375,6 +463,12 @@ mod tests {
         assert_eq!(m.entry(None, Some("DllAdd")), Some(0x0107_0010), "names match in any case");
         assert_eq!(m.entry(Some(3), None), None);
         assert_eq!(m.entry(None, Some("NOSUCH")), None);
+    }
+
+    #[test]
+    fn code_tiles_of_32_bit_dlls() {
+        assert_eq!(code_tile_selector(0x0201_0010), ((TILED_CODE_START_INDEX + 0x201) * 8) as u16 | 3, "GDT code tile");
+        assert_eq!(code_tile_selector(NUM_CODE_TILES * TILE_SIZE), ldt_selector(NUM_CODE_TILES * TILE_SIZE), "past the code tiles");
     }
 
     #[test]

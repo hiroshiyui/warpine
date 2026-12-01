@@ -374,7 +374,7 @@ mod tests {
     fn register(l: &Loader, name: &str, builtin: bool, path: Option<&str>) -> u32 {
         let mut dm = l.shared.dll_mgr.lock_or_recover();
         let handle = dm.alloc_handle();
-        dm.register(LoadedDll {
+        dm.register(LoadedDll { object_flags: Vec::new(),
             name: name.into(), handle, object_bases: vec![], object_sizes: vec![], exports_by_ordinal: HashMap::new(),
             exports_by_name: HashMap::new(), ref_count: 1, initterm_addr: None, is_builtin: builtin,
         });

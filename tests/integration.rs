@@ -2253,6 +2253,21 @@ fn a_16_bit_program_loads_its_own_dlls() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// ne_lx_test (ADR-0138): a 16-bit program calls a 32-bit DLL with 16-bit
+/// entry points (hand-written ne32dll.asm): imported NE32DLL, initialized
+/// before the program; arguments, a 16:16 buffer, a 32-bit API call from
+/// the DLL; NE32DYN loaded with DosLoadModule, its initialization in the
+/// call, then freed.
+#[test]
+fn a_16_bit_program_calls_a_32_bit_dll() {
+    const SAMPLE: &str = "samples/ne_lx_test/ne_lx_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 20);
+    assert!(out.contains("ne_lx_test: done 16/16"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// far16_test (ADR-0134 addendum): a 32-bit program calls 16-bit APIs
 /// through Open Watcom's Far16 thunks — DOS16GETINFOSEG, DOS16GETVERSION,
 /// DOS16GETPID, VIO16GETCURPOS — and gets real answers, not a bypass.

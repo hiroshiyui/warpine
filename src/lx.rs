@@ -239,19 +239,20 @@ impl LxFile {
                             ordinal += 1;
                         }
                     }
-                    1 => {
-                        // ENTRY16 — count×(flags:u8 + offset:u16)
+                    1 | 2 => {
+                        // ENTRY16 — object_num then count×(flags:u8 +
+                        // offset:u16); CALLGATE — the same and a gate
+                        // selector (u16) the loader fills (a 16-bit
+                        // object's entries, for 16-bit callers).
+                        let mut obj_buf = [0u8; 2];
+                        reader.read_exact(&mut obj_buf)?;
+                        let object_num = u16::from_le_bytes(obj_buf);
+                        let mut entry_buf = [0u8; 5];
+                        let len = if bundle_type == 1 { 3 } else { 5 };
                         for _ in 0..count {
-                            let mut skip = [0u8; 3];
-                            reader.read_exact(&mut skip)?;
-                            ordinal += 1;
-                        }
-                    }
-                    2 => {
-                        // CALLGATE — count×(flags:u8 + offset:u16 + gate:u16)
-                        for _ in 0..count {
-                            let mut skip = [0u8; 5];
-                            reader.read_exact(&mut skip)?;
+                            reader.read_exact(&mut entry_buf[..len])?;
+                            let offset = u32::from(u16::from_le_bytes([entry_buf[1], entry_buf[2]]));
+                            exports.push(LxExport { ordinal, object_num, offset });
                             ordinal += 1;
                         }
                     }
@@ -386,6 +387,29 @@ mod tests {
         // It will fail because object tables etc are missing, 
         // but it should at least get past MZ check
         assert!(res.is_ok() || !res.unwrap_err().to_string().contains("Invalid LX signature"));
+    }
+
+    /// ENTRY16 and CALLGATE bundles carry their object number, as ENTRY32
+    /// ones do (ADR-0138: they were skipped without it, misreading what
+    /// followed).
+    #[test]
+    fn sixteen_bit_entry_bundles_are_read() {
+        let mut data = vec![0u8; 1024];
+        data[0] = b'M'; data[1] = b'Z';
+        data[0x3C] = 0x80;
+        data[0x80] = b'L'; data[0x81] = b'X';
+        // The entry table at LX + 0x100.
+        data[0x80 + 0x5C..0x80 + 0x60].copy_from_slice(&0x100u32.to_le_bytes());
+        let table: &[u8] = &[
+            2, 1, 3, 0, 0x01, 0x10, 0x00, 0x01, 0x20, 0x00,  // ENTRY16: object 3, offsets 0x10, 0x20
+            1, 2, 2, 0, 0x01, 0x30, 0x00, 0x00, 0x00,        // CALLGATE: object 2, offset 0x30
+            1, 3, 1, 0, 0x01, 0x40, 0x00, 0x00, 0x00,        // ENTRY32: object 1, offset 0x40
+            0,
+        ];
+        data[0x180..0x180 + table.len()].copy_from_slice(table);
+        let lx = LxFile::parse(Cursor::new(data)).expect("parse");
+        let got: Vec<(u32, u16, u32)> = lx.exports.iter().map(|e| (e.ordinal, e.object_num, e.offset)).collect();
+        assert_eq!(got, vec![(1, 3, 0x10), (2, 3, 0x20), (3, 2, 0x30), (4, 1, 0x40)]);
     }
 
     #[test]

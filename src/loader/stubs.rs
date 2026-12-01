@@ -424,7 +424,7 @@ impl super::Loader {
                 return ApiResult::Normal(NO_ERROR);
             }
             let h = dll_mgr.alloc_handle();
-            dll_mgr.register(LoadedDll {
+            dll_mgr.register(LoadedDll { object_flags: Vec::new(),
                 name: stem.to_string(),
                 handle: h,
                 object_bases: vec![],
@@ -2039,7 +2039,7 @@ mod tests {
 
         let mut dll_mgr = loader.shared.dll_mgr.lock_or_recover();
         let h = dll_mgr.alloc_handle();
-        dll_mgr.register(LoadedDll {
+        dll_mgr.register(LoadedDll { object_flags: Vec::new(),
             name: name.to_ascii_uppercase(),
             handle: h,
             object_bases: bases,

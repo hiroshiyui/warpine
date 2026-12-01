@@ -42,6 +42,23 @@ fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
     ((target_addr & 0xFFFF) as u16, ldt_selector(target_addr))
 }
 
+/// A 16:32 pointer's offset and selector (fixup source type 6, ADR-0138):
+/// an internal target in a 16-bit object gets its 16:16 selector (as
+/// `far16_target`) and offset; one in a 32-bit object the flat code
+/// selector (executable) or the flat data selector, at ring 3, with the
+/// flat address; an import the flat code selector.
+fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u32, u16) {
+    let flat_code = super::ring::user_selector(0x08);
+    let flat_data = super::ring::user_selector(0x10);
+    let FixupTarget::Internal { object_num, .. } = target else { return (target_addr, flat_code) };
+    let Some(obj) = lx_file.object_table.get((*object_num as usize).wrapping_sub(1)) else { return (target_addr, flat_code) };
+    if obj.flags & super::vmem::LX_OBJECT_BIG == 0 {
+        let (offset, selector) = far16_target(lx_file, target, target_addr);
+        return (u32::from(offset), selector);
+    }
+    (target_addr, if obj.flags & super::vmem::LX_OBJECT_EXEC != 0 { flat_code } else { flat_data })
+}
+
 impl super::Loader {
     pub fn is_pm_app(&self, lx_file: &LxFile) -> bool {
         lx_file.imported_modules.iter().any(|m| m == "PMWIN" || m == "PMGPI")
@@ -245,8 +262,12 @@ impl super::Loader {
                                 self.guest_write::<u16>(source_phys as u32, (target_addr & 0xFFFF) as u16).expect("fixup: 16-bit offset OOB");
                             }
                             0x06 => {
-                                self.guest_write::<u32>(source_phys as u32, target_addr as u32).expect("fixup: 16:32 offset OOB");
-                                self.guest_write::<u16>(source_phys as u32 + 4, 0x08).expect("fixup: 16:32 selector OOB");
+                                // A 16:32 pointer (ADR-0138): into a 16-bit
+                                // object, its tiled selector and offset; else
+                                // the flat code or data selector.
+                                let (offset, selector) = far32_target(lx_file, &record.target, target_addr as u32);
+                                self.guest_write::<u32>(source_phys as u32, offset).expect("fixup: 16:32 offset OOB");
+                                self.guest_write::<u16>(source_phys as u32 + 4, selector).expect("fixup: 16:32 selector OOB");
                             }
                             _ => {
                                 log::warn!("Unhandled fixup source type 0x{:02X} at 0x{:08X}", src_type, source_phys);
@@ -312,7 +333,15 @@ impl super::Loader {
         for obj in &lx_file.object_table {
             let pages = obj.page_count.saturating_mul(PAGE_SIZE);
             let size = obj.size.max(pages).max(PAGE_SIZE);
-            let Some(addr) = self.alloc_zeroed(size) else {
+            // A 16-bit object (no OBJBIGDEF) starts a tile, so that one
+            // tiled selector reaches all of it (16:16 entries, ADR-0138).
+            let addr = if obj.flags & super::vmem::LX_OBJECT_BIG == 0 && size <= TILE_SIZE {
+                self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(size)
+                    .filter(|&a| self.guest_write_bytes(a, &vec![0u8; size as usize]).is_some())
+            } else {
+                self.alloc_zeroed(size)
+            };
+            let Some(addr) = addr else {
                 self.free_module_objects(object_bases);
                 return Err(format!("Out of guest memory for DLL '{}'", dll_name_upper));
             };
@@ -403,7 +432,7 @@ impl super::Loader {
         let handle = {
             let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
             let handle = dll_mgr.alloc_handle();
-            dll_mgr.register(LoadedDll {
+            dll_mgr.register(LoadedDll { object_flags: lx_file.object_table.iter().map(|o| o.flags).collect(),
                 name: dll_name_upper.clone(),
                 handle,
                 object_bases,

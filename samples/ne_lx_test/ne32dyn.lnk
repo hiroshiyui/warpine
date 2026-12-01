@@ -1,0 +1,5 @@
+system os2v2_dll initinstance terminstance
+name ne32dyn.dll
+file ne32dll.o
+import DosQuerySysInfo DOSCALLS.348
+export ADD32.1, GREET32.2, SYSVER32.3, INITED32.4

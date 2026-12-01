@@ -112,13 +112,12 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **KBD**: `KbdStringIn`'s TERM mode and Ins / Del editing, and binary mode's extended keys on a terminal (its escape bytes come as they are, not as 0x00 / 0xE0 and a scan code); `KbdSetCustXt`, `KbdRegister` / `KbdDeRegister`, `KbdSetFgnd`, `KbdSetHWID`, non-US layouts (`KbdXlate`).
 - [ ] **VIO**: fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda); the overscan (border) colour; `VioRegister` / `VioDeRegister`, `VioGlobalReg`, `VioPrtSc` / `VioPrtScToggle`, several VIO sessions on one desktop; Advanced VIO (`VioCreatePS`, `VioAssociate`).
 - [ ] **DBCS code pages**: IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available; 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes; cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
-- [ ] **MOU**: calls passed to a registered subsystem (`MouRegister`).
+- [ ] **MOU**: calls passed to a registered subsystem (`MouRegister`) for 32-bit programs (16-bit programs: ADR-0137); it needs a 16-bit DLL in a 32-bit process.
 - [ ] **ANSI**: reassigned extended keys on a terminal (`ESC[0;n…p` acts in the SDL and VIO windows only; a terminal's function keys come as escape sequences).
 - [ ] **Audio**: sound in headless runs; `MCI_RECORD` from SDL3; the `capability` command (`mciSendString` answers "unknown verb", as `audio_test` shows); MIDI (deferred).
 
 ## Application compatibility
 
-- [ ] **16-bit (NE)**: 16-bit code calling 32-bit DLLs. Left out on purpose: the session and program-list calls (stubs in 32-bit too), Advanced VIO (16-bit PM), internal entry points, port / CLI access, `DosFindNotify*` / `DosHugeIncr` / `DosForceDelete` (no 1.x prototypes).
 - [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; REXXUTIL screen and keyboard functions, EAs, INI files, WPS objects; `TRACE ?`; a separate error output.
 - [ ] **Session clock**: `DosSetDateTime` reaching running processes (ADR-0039).
 

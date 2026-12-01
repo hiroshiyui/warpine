@@ -510,6 +510,10 @@ pub struct LoadedDll {
     /// The size of each object (DosQueryModFromEIP); empty for built-in
     /// modules.
     pub object_sizes: Vec<u32>,
+    /// The LX flags of each object (empty for built-in and NE modules):
+    /// a 16-bit program's import of an entry in a 16-bit object gets its
+    /// 16:16 address (ADR-0138).
+    pub object_flags: Vec<u32>,
     /// ordinal → guest flat address
     pub exports_by_ordinal: HashMap<u32, u32>,
     /// UPPERCASE name → guest flat address
@@ -742,7 +746,7 @@ mod tests {
     }
 
     fn user_dll(name: &str, handle: u32, bases: Vec<u32>, builtin: bool) -> LoadedDll {
-        LoadedDll { name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
+        LoadedDll { object_flags: Vec::new(), name: name.into(), handle, object_bases: bases, object_sizes: Vec::new(),
                     exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
                     ref_count: 1, initterm_addr: None, is_builtin: builtin }
     }
@@ -893,7 +897,7 @@ mod tests {
     }
 
     fn make_dll(handle: u32, name: &str, bases: Vec<u32>) -> LoadedDll {
-        LoadedDll {
+        LoadedDll { object_flags: Vec::new(),
             name: name.to_string(),
             handle,
             object_bases: bases,
