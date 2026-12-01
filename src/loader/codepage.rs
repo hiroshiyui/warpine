@@ -285,6 +285,7 @@ pub fn cp_decode(bytes: &[u8], cp: u32) -> String {
         850 => decode_single_byte(bytes, &CP850_UPPER),
         852 => decode_single_byte(bytes, &CP852_UPPER),
         CP1004 => decode_cp1004(bytes),
+        950 => decode_cp950(bytes),
         _ => {
             if let Some(enc) = cp_to_encoding(cp) {
                 let (decoded, _, _) = enc.decode(bytes);
@@ -308,6 +309,7 @@ pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
         850 => encode_single_byte(s, &CP850_UPPER),
         852 => encode_single_byte(s, &CP852_UPPER),
         CP1004 => encode_cp1004(s),
+        950 => encode_cp950(s),
         _ => {
             if let Some(enc) = cp_to_encoding(cp) {
                 let (encoded, _, _) = enc.encode(s);
@@ -320,6 +322,99 @@ pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
             }
         }
     }
+}
+
+// ── CP950 ─────────────────────────────────────────────────────────────────────
+//
+// Big5 as `encoding_rs` decodes it (WHATWG's, with the ETEN extensions), but
+// without the Hong Kong (HKSCS) additions, which code page 950 does not have:
+// their byte ranges are CP950's user-defined (EUDC) areas, mapped to the
+// private-use characters in the layout Windows uses for them (Warpine's
+// choice for OS/2's CP950, unverified): FA40–FEFE → U+E000, 8E40–A0FE →
+// U+E311, 8140–8DFE → U+EEB8, C6A1–C8FE → U+F6B1, each lead byte's 157
+// trail bytes (40–7E, A1–FE) in order. C6A1–C7FC keep the ETEN characters
+// `encoding_rs` gives them.
+
+/// The user-defined areas: (first lead, last lead, first trail of the first
+/// lead, first private-use character).
+const CP950_EUDC: [(u8, u8, u8, u32); 4] = [
+    (0xFA, 0xFE, 0x40, 0xE000),
+    (0x8E, 0xA0, 0x40, 0xE311),
+    (0x81, 0x8D, 0x40, 0xEEB8),
+    (0xC6, 0xC8, 0xA1, 0xF6B1),
+];
+/// Trail bytes a lead byte takes: 40–7E, then A1–FE.
+const CP950_TRAILS: u32 = 157;
+/// ETEN's last character in the C6–C8 area; the user-defined area follows.
+const CP950_ETEN_END: u16 = 0xC7FC;
+
+/// A trail byte's index (0..157), `None` for a byte no trail byte.
+fn cp950_trail_index(t: u8) -> Option<u32> {
+    match t {
+        0x40..=0x7E => Some(u32::from(t - 0x40)),
+        0xA1..=0xFE => Some(u32::from(t - 0xA1) + 63),
+        _ => None,
+    }
+}
+
+/// The private-use character of a user-defined pair.
+fn cp950_eudc_char(lead: u8, trail: u8) -> Option<char> {
+    if (0xC6A1..=CP950_ETEN_END).contains(&u16::from_be_bytes([lead, trail])) { return None; }
+    let t = cp950_trail_index(trail)?;
+    let &(first, _, first_trail, base) = CP950_EUDC.iter().find(|&&(f, l, ..)| (f..=l).contains(&lead))?;
+    let start = cp950_trail_index(first_trail)?;
+    let index = u32::from(lead - first) * CP950_TRAILS + t;
+    (index >= start).then(|| char::from_u32(base + index - start)).flatten()
+}
+
+/// The user-defined pair of a private-use character.
+fn cp950_eudc_pair(ch: char) -> Option<[u8; 2]> {
+    let c = ch as u32;
+    CP950_EUDC.iter().find_map(|&(first, last, first_trail, base)| {
+        let start = cp950_trail_index(first_trail)?;
+        let size = u32::from(last - first + 1) * CP950_TRAILS - start;
+        if !(base..base + size).contains(&c) { return None; }
+        let index = c - base + start;
+        let lead = first + (index / CP950_TRAILS) as u8;
+        let t = index % CP950_TRAILS;
+        let trail = if t < 63 { 0x40 + t as u8 } else { 0xA1 + (t - 63) as u8 };
+        Some([lead, trail])
+    })
+}
+
+fn decode_cp950(bytes: &[u8]) -> String {
+    let mut out = String::new();
+    let mut i = 0;
+    while i < bytes.len() {
+        let b = bytes[i];
+        if (0x81..=0xFE).contains(&b) && i + 1 < bytes.len() {
+            let pair = [b, bytes[i + 1]];
+            if let Some(ch) = cp950_eudc_char(pair[0], pair[1]) {
+                out.push(ch);
+            } else {
+                out.push_str(&encoding_rs::BIG5.decode_without_bom_handling(&pair).0);
+            }
+            i += 2;
+        } else {
+            out.push_str(&encoding_rs::BIG5.decode_without_bom_handling(&bytes[i..=i]).0);
+            i += 1;
+        }
+    }
+    out
+}
+
+fn encode_cp950(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    for ch in s.chars() {
+        match cp950_eudc_pair(ch) {
+            Some(pair) => out.extend_from_slice(&pair),
+            None => {
+                let mut buf = [0u8; 4];
+                out.extend_from_slice(&encoding_rs::BIG5.encode(ch.encode_utf8(&mut buf)).0);
+            }
+        }
+    }
+    out
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
@@ -405,6 +500,29 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn cp950_user_defined_areas_are_private_use() {
+        // The areas' first and last pairs.
+        for (pair, ch) in [([0xFA, 0x40], 0xE000), ([0xFE, 0xFE], 0xE310), ([0x8E, 0x40], 0xE311),
+                           ([0xA0, 0xFE], 0xEEB7), ([0x81, 0x40], 0xEEB8), ([0x8D, 0xFE], 0xF6B0),
+                           ([0xC8, 0xFE], 0xF848)] {
+            let c = char::from_u32(ch).unwrap();
+            assert_eq!(cp_decode(&pair, 950), c.to_string(), "{pair:x?}");
+            assert_eq!(cp_encode(&c.to_string(), 950), pair, "{ch:x}");
+        }
+        // HKSCS pairs (one outside the BMP) are no longer decoded as such.
+        assert_eq!(cp_decode(&[0x87, 0x40], 950), char::from_u32(0xEEB8 + 6 * 157).unwrap().to_string());
+        assert!(cp_decode(&[0xC8, 0x7A], 950).chars().all(|c| ('\u{E000}'..='\u{F8FF}').contains(&c)));
+    }
+
+    #[test]
+    fn cp950_keeps_big5_and_eten() {
+        assert_eq!(cp_decode(&[0xA4, 0x40], 950), "一");
+        assert_eq!(cp_encode("一", 950), [0xA4, 0x40]);
+        assert_eq!(cp_decode(&[0xC6, 0xA1], 950), "①", "ETEN's C6A1");
+        assert_eq!(cp_decode(b"a\xA4\x40b", 950), "a一b");
+    }
 
     // ASCII bytes are identical in all codepages.
     #[test]

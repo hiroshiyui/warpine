@@ -350,7 +350,7 @@ impl super::Loader {
     /// (1:1 only), and re-encoded; the pair index advances by 2.  An orphaned lead
     /// byte at the end of the buffer is left unchanged.
     pub fn map_case_guest_buf(&self, p_str: u32, cb: u32, cp: u32) {
-        use super::codepage::{cp_map_case_upper, cp_to_encoding, decode_dbcs};
+        use super::codepage::{cp_map_case_upper, decode_dbcs};
         use super::locale::is_dbcs_lead_byte;
 
         // Keep `p_str + i` (and `+ 1`) from overflowing near the top of
@@ -368,11 +368,8 @@ impl super::Loader {
                         let mut upper_it = ch.to_uppercase();
                         let upper_ch = upper_it.next().unwrap_or(ch);
                         let is_single = upper_it.next().is_none();
-                        if is_single && upper_ch != ch
-                            && let Some(enc) = cp_to_encoding(cp)
-                        {
-                            let s = upper_ch.to_string();
-                            let (encoded, _, _) = enc.encode(&s);
+                        if is_single && upper_ch != ch {
+                            let encoded = super::codepage::cp_encode(&upper_ch.to_string(), cp);
                             if encoded.len() == 2 {
                                 let _ = self.guest_write::<u8>(p_str + i, encoded[0]);
                                 let _ = self.guest_write::<u8>(p_str + i + 1, encoded[1]);
