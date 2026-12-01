@@ -15,7 +15,8 @@
  *     WinQueryMsgPos against the QMSG the loop read
  *   - with input from a GUI script (shift+click in the client, then
  *     Shift+F5): WinGetKeyState as of the message being processed
- *     (VK_BUTTON1, VK_SHIFT, VK_F5), WinQueryMsgPos at the click,
+ *     (VK_BUTTON1, VK_SHIFT, VK_F5; VK_CAPSLOCK / VK_NUMLOCK toggled as
+ *     the host's locks), WinQueryMsgPos at the click,
  *     WinGetPhysKeyState of the Shift key
  *
  * The script: "shift+click" somewhere in the client away from the buttons,
@@ -259,6 +260,9 @@ static void click_checks( HWND hwnd, MPARAM mp1 )
 
     check( "click: VK_BUTTON1 down", WinGetKeyState( HWND_DESKTOP, VK_BUTTON1 ) & 0x8000, 0x8000 );
     check( "click: VK_SHIFT down", WinGetKeyState( HWND_DESKTOP, VK_SHIFT ) & 0x8000, 0x8000 );
+    /* The script runs with Caps Lock on and Num Lock off on the host. */
+    check( "click: Caps Lock toggled (the host's)", WinGetKeyState( HWND_DESKTOP, VK_CAPSLOCK ) & 0x0001, 0x0001 );
+    check( "click: Num Lock not toggled", WinGetKeyState( HWND_DESKTOP, VK_NUMLOCK ) & 0x0001, 0 );
     check( "click: WinQueryMsgPos", WinQueryMsgPos( hab, &msg_pt ), TRUE );
     pt.x = SHORT1FROMMP( mp1 );
     pt.y = SHORT2FROMMP( mp1 );

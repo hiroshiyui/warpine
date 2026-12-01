@@ -729,6 +729,15 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
                     keymod: sdl3::keyboard::Mod) {
     use sdl3::keyboard::{Keycode, Mod as KeyMod};
     use crate::gui::sdl_renderer::sdl_scancode_to_os2;
+    use crate::loader::term_keys::{lock_bits, KBDSTF_LOCKS};
+    // The host's Caps / Num / Scroll Lock, in KbdGetStatus's shift state
+    // and every key's (lock keys included: their press changes it).
+    let locks = lock_bits(keymod.contains(KeyMod::CAPSMOD), keymod.contains(KeyMod::NUMMOD),
+                          keymod.contains(KeyMod::SCROLLMOD));
+    {
+        let mut console = shared.console_mgr.lock_or_recover();
+        console.kbd.shift = (console.kbd.shift & !KBDSTF_LOCKS) | locks;
+    }
     if matches!(kc,
         Keycode::LShift | Keycode::RShift |
         Keycode::LCtrl  | Keycode::RCtrl  |
@@ -760,7 +769,7 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
     }
     // KBDSTF_* (bsesub.h): Shift was reported as Alt's bit and Alt as
     // left Shift's before.
-    let mut state: u16 = 0;
+    let mut state: u16 = locks;
     if shift { state |= KBDSTF_LEFTSHIFT; }
     if ctrl  { state |= KBDSTF_CONTROL; }
     if alt   { state |= KBDSTF_ALT; }
@@ -820,7 +829,9 @@ fn sdl_keycode_to_text_char(kc: sdl3::keyboard::Keycode, mods: sdl3::keyboard::M
         Keycode::Space     => b' ',
         _ => {
             if let Some(c) = keycode_to_alpha(kc) {
-                if shifted { c.to_ascii_uppercase() as u8 } else { c as u8 }
+                // Caps Lock turns letters only, Shift back (as KbdXlate).
+                let caps = mods.contains(KeyMod::CAPSMOD);
+                if shifted != caps { c.to_ascii_uppercase() as u8 } else { c as u8 }
             } else {
                 keycode_to_digit_or_symbol(kc, shifted).unwrap_or(0x00)
             }
@@ -1403,6 +1414,15 @@ mod tests {
             let ch = sdl_keycode_to_text_char(kc, shift_mod);
             assert_eq!(ch, 0x00, "{:?} should produce ch=0x00, got 0x{:02X}", kc, ch);
         }
+    }
+
+    #[test]
+    fn caps_lock_changes_letters_only() {
+        use sdl3::keyboard::{Keycode, Mod as KeyMod};
+        assert_eq!(sdl_keycode_to_text_char(Keycode::A, KeyMod::CAPSMOD), b'A');
+        assert_eq!(sdl_keycode_to_text_char(Keycode::A, KeyMod::CAPSMOD | KeyMod::LSHIFTMOD), b'a');
+        assert_eq!(sdl_keycode_to_text_char(Keycode::_1, KeyMod::CAPSMOD), b'1');
+        assert_eq!(crate::loader::term_keys::lock_bits(true, true, false), 0x0060);
     }
 
     #[test]

@@ -1058,6 +1058,7 @@ impl WindowManager {
         }
         self.tid_to_hmq.remove(&tid);
         self.msg_queues.remove(&hmq);
+        self.key_state.drop_queue(hmq);
         // Hooks set on the queue go with it.
         self.hooks.drop_queue(hmq);
         // The queue's cursor goes with it.

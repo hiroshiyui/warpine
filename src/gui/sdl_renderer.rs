@@ -2865,6 +2865,12 @@ fn clicks_blocked(shared: &Arc<SharedState>, hwnd: u32) -> bool {
 /// desktop `desk_h` pixels tall.
 fn track_physical_input(shared: &Arc<SharedState>, event: &Event, desk_h: i32) {
     let key = |sc: Option<Scancode>, down: bool| sc.map(|sc| (sdl_scancode_to_os2(sc), down));
+    // The host's lock keys, for the first key event (pm_keystate.rs).
+    let locks = match *event {
+        Event::KeyDown { keymod, keycode, .. } => Some((host_locks(keymod), lock_vk(keycode))),
+        Event::KeyUp { keymod, .. } => Some((host_locks(keymod), None)),
+        _ => None,
+    };
     let (key, pointer) = match *event {
         Event::KeyDown { scancode, .. } => (key(scancode, true), None),
         Event::KeyUp { scancode, .. } => (key(scancode, false), None),
@@ -2873,11 +2879,33 @@ fn track_physical_input(shared: &Arc<SharedState>, event: &Event, desk_h: i32) {
         _ => return,
     };
     let mut wm = shared.window_mgr.lock_or_recover();
+    if let Some((locks, pressed)) = locks {
+        wm.key_state.host_locks(locks, pressed);
+    }
     if let Some((sc, down)) = key.filter(|&(sc, _)| sc != 0) {
         wm.key_state.physical_key(sc, down);
     }
     if let Some(p) = pointer {
         wm.key_state.pointer = p;
+    }
+}
+
+/// The host's lock keys in SDL's modifier state.
+pub fn host_locks(keymod: KeyMod) -> crate::loader::pm_keystate::HostLocks {
+    crate::loader::pm_keystate::HostLocks {
+        caps: keymod.contains(KeyMod::CAPSMOD),
+        num: keymod.contains(KeyMod::NUMMOD),
+        scroll: keymod.contains(KeyMod::SCROLLMOD),
+    }
+}
+
+/// The virtual key of a lock key (`None` for any other key).
+fn lock_vk(kc: Option<Keycode>) -> Option<u32> {
+    match kc? {
+        Keycode::CapsLock => Some(VK_CAPSLOCK),
+        Keycode::NumLockClear => Some(VK_NUMLOCK),
+        Keycode::ScrollLock => Some(VK_SCRLLOCK),
+        _ => None,
     }
 }
 
@@ -3196,6 +3224,8 @@ fn script_mods_to_sdl(mods: gui_script::Mods) -> KeyMod {
     if mods.shift { keymod |= KeyMod::LSHIFTMOD; }
     if mods.ctrl  { keymod |= KeyMod::LCTRLMOD; }
     if mods.alt   { keymod |= KeyMod::LALTMOD; }
+    if mods.caps  { keymod |= KeyMod::CAPSMOD; }
+    if mods.num   { keymod |= KeyMod::NUMMOD; }
     keymod
 }
 
@@ -4047,9 +4077,11 @@ mod script_tests {
     #[test]
     fn script_mods_map_to_left_hand_sdl_modifiers() {
         assert_eq!(script_mods_to_sdl(Mods::default()), KeyMod::NOMOD);
-        assert_eq!(script_mods_to_sdl(Mods { shift: true, ctrl: false, alt: false }), KeyMod::LSHIFTMOD);
-        assert_eq!(script_mods_to_sdl(Mods { shift: true, ctrl: true, alt: true }),
+        assert_eq!(script_mods_to_sdl(Mods { shift: true, ctrl: false, alt: false, ..Mods::default() }), KeyMod::LSHIFTMOD);
+        assert_eq!(script_mods_to_sdl(Mods { shift: true, ctrl: true, alt: true, ..Mods::default() }),
                    KeyMod::LSHIFTMOD | KeyMod::LCTRLMOD | KeyMod::LALTMOD);
+        assert_eq!(script_mods_to_sdl(Mods { caps: true, num: true, ..Mods::default() }),
+                   KeyMod::CAPSMOD | KeyMod::NUMMOD, "lock states");
     }
 
     /// `key esc` / `key enter` reach the application as the WM_CHAR pair a

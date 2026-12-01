@@ -4743,11 +4743,12 @@ fn gui_pm_frame_accel_test_checks_frames_accelerators_and_window_calls() {
 /// Shift+click in the client (frame at (100, 100), 500×400: screen
 /// (400, 600) is client (298, 67), away from the buttons) and Shift+F5 —
 /// WinGetKeyState as of the message being processed, WinQueryMsgPos at the
-/// click, WinGetPhysKeyState of the Shift key after its second release.
+/// click, WinGetPhysKeyState of the Shift key after its second release;
+/// Caps Lock on in the host's modifiers, so VK_CAPSLOCK is toggled.
 #[test]
 fn gui_pm_query_test_checks_lookups_input_state_and_system_colours() {
-    let steps = "1000 shift+click 400 600\n1500 key shift+f5\n6000 quit\n";
-    assert_scripted_checks_pass("samples/pm_query_test/pm_query_test.exe", "pm_query_test", 83, steps);
+    let steps = "1000 caps+shift+click 400 600\n1500 key shift+f5\n6000 quit\n";
+    assert_scripted_checks_pass("samples/pm_query_test/pm_query_test.exe", "pm_query_test", 85, steps);
 }
 
 /// pm_pointer_test: system pointer handles and copies, WinSetPointer /

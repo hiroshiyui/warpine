@@ -33,6 +33,18 @@
 pub const KBDSTF_LEFTSHIFT: u16 = 0x0002;
 pub const KBDSTF_CONTROL: u16 = 0x0004;
 pub const KBDSTF_ALT: u16 = 0x0008;
+pub const KBDSTF_SCROLLLOCK_ON: u16 = 0x0010;
+pub const KBDSTF_NUMLOCK_ON: u16 = 0x0020;
+pub const KBDSTF_CAPSLOCK_ON: u16 = 0x0040;
+/// The lock keys' "on" bits of the shift state.
+pub const KBDSTF_LOCKS: u16 = KBDSTF_SCROLLLOCK_ON | KBDSTF_NUMLOCK_ON | KBDSTF_CAPSLOCK_ON;
+
+/// The shift state's lock bits for the host's lock keys.
+pub fn lock_bits(caps: bool, num: bool, scroll: bool) -> u16 {
+    (if caps { KBDSTF_CAPSLOCK_ON } else { 0 })
+        | (if num { KBDSTF_NUMLOCK_ON } else { 0 })
+        | (if scroll { KBDSTF_SCROLLLOCK_ON } else { 0 })
+}
 
 const ESC: u8 = 0x1B;
 /// The longest parameter string of a sequence Warpine reads.

@@ -30,21 +30,28 @@
 //! event carries the time and pointer position of its arrival; other
 //! messages are stamped when they are read.
 //!
-//! Unverified (no source): one synchronous key state for the whole process
-//! rather than one per queue; a double click counts as a press; `vkey` /
+//! Each queue answers as of the input it read last: reading input updates
+//! the synchronous state and keeps a copy of it for that queue
+//! (`InputState::read_input`); a queue that has read no input yet answers
+//! the current synchronous state. Caps Lock, Num Lock and Scroll Lock start
+//! as the host has them: the first key event the GUI thread sees seeds
+//! their toggle bits (`InputState::host_locks`).
+//!
+//! Unverified (no source): a double click counts as a press; `vkey` /
 //! `sc` above 0xFF and a NULL `PPOINTL` fail with
 //! `PMERR_PARAMETER_OUT_OF_RANGE`; `WinQueryMsgPos` / `WinQueryMsgTime` on
 //! a thread without a message queue fail with `PMERR_NO_MSG_QUEUE` (FALSE /
 //! 0) and give (0, 0) / 0 before the first message; `WinSetPointerPos`
 //! keeps the pointer on the desktop (clamped) and moves the host pointer
 //! only in an interactive session (not in a scripted or headless one);
-//! keys pressed before Warpine started count as up, Caps Lock and Num Lock
-//! as not toggled.
+//! keys pressed before Warpine started count as up; the lock keys' toggle
+//! bits taken from the host (lock on = toggled) at the first key event.
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::OS2Message;
 use super::ApiResult;
+use std::collections::HashMap;
 use crate::gui::GUIMessage;
 
 /// Number of virtual keys and of scan codes Warpine tracks (one byte each).
@@ -59,14 +66,27 @@ pub struct InputState {
     /// By scan code: the keyboard now (`KEY_STATE_DOWN`, and
     /// `KEY_STATE_TOGGLED` = pressed since the last `WinGetPhysKeyState`).
     phys_scan: [u16; KEY_SLOTS],
+    /// By message queue: `sync_vk` as of the input that queue read last.
+    per_queue: HashMap<u32, Box<[u16; KEY_SLOTS]>>,
+    /// Whether the lock keys' toggle bits were taken from the host yet.
+    locks_seeded: bool,
     /// The pointer position: desktop coordinates, bottom-left origin.
     pub pointer: (i32, i32),
 }
 
 impl Default for InputState {
     fn default() -> Self {
-        InputState { sync_vk: [0; KEY_SLOTS], phys_scan: [0; KEY_SLOTS], pointer: (0, 0) }
+        InputState { sync_vk: [0; KEY_SLOTS], phys_scan: [0; KEY_SLOTS], per_queue: HashMap::new(),
+                     locks_seeded: false, pointer: (0, 0) }
     }
+}
+
+/// The host's lock keys (on or off) as the GUI thread saw them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct HostLocks {
+    pub caps: bool,
+    pub num: bool,
+    pub scroll: bool,
 }
 
 /// Record a press (`down`) or release of a key in `slot`. A press of a key
@@ -83,9 +103,35 @@ fn record(slot: &mut u16, down: bool) {
 
 impl InputState {
     /// `WinGetKeyState`: the state of virtual key `vk` (0 for a value that
-    /// is no virtual key).
+    /// is no virtual key) as of the input queue `hmq` read last.
+    pub fn key_state_for(&self, hmq: Option<u32>, vk: u32) -> u32 {
+        let state = hmq.and_then(|h| self.per_queue.get(&h)).map_or(&self.sync_vk, |s| &**s);
+        state.get(vk as usize).copied().unwrap_or(0) as u32
+    }
+
+    /// The current synchronous state of `vk` (any queue's last read).
     pub fn key_state(&self, vk: u32) -> u32 {
-        self.sync_vk.get(vk as usize).copied().unwrap_or(0) as u32
+        self.key_state_for(None, vk)
+    }
+
+    /// Queue `hmq` is gone: its copy too.
+    pub fn drop_queue(&mut self, hmq: u32) {
+        self.per_queue.remove(&hmq);
+    }
+
+    /// The GUI thread's first key event: the lock keys' toggle bits from
+    /// the host (`locks`, as they are after the event). When the event is
+    /// a lock key's own press, that key's bit is set as before it, since
+    /// reading the press flips it (`read_input`). Later events change
+    /// nothing: presses read keep the bits.
+    pub fn host_locks(&mut self, locks: HostLocks, pressed_vk: Option<u32>) {
+        if self.locks_seeded { return; }
+        self.locks_seeded = true;
+        for (vk, on) in [(VK_CAPSLOCK, locks.caps), (VK_NUMLOCK, locks.num), (VK_SCRLLOCK, locks.scroll)] {
+            let on = if pressed_vk == Some(vk) { !on } else { on };
+            let slot = &mut self.sync_vk[vk as usize];
+            if on { *slot |= KEY_STATE_TOGGLED as u16; } else { *slot &= !(KEY_STATE_TOGGLED as u16); }
+        }
     }
 
     /// `WinGetPhysKeyState`: the state of the key with scan code `sc`;
@@ -108,10 +154,17 @@ impl InputState {
         }
     }
 
-    /// A thread read input message `m` from the system input queue: its
+    /// Queue `hmq` read input message `m` from the system input queue: its
     /// virtual key (`WM_CHAR` with `KC_VIRTUALKEY`) or pointer button
-    /// (`WM_BUTTONn*`) changes the synchronous state.
-    pub fn read_input(&mut self, m: &OS2Message) {
+    /// (`WM_BUTTONn*`) changes the synchronous state, which the queue keeps
+    /// a copy of.
+    pub fn read_input(&mut self, hmq: u32, m: &OS2Message) {
+        self.update(m);
+        let copy = self.per_queue.entry(hmq).or_insert_with(|| Box::new([0; KEY_SLOTS]));
+        **copy = self.sync_vk;
+    }
+
+    fn update(&mut self, m: &OS2Message) {
         let button = |vk: u32, down: bool| (vk, down);
         let (vk, down) = match m.msg {
             WM_CHAR => {
@@ -144,7 +197,8 @@ impl super::Loader {
     pub(super) fn win_get_key_state(&self, tid: u32, hwnd: u32, vk: u32) -> ApiResult {
         if !self.check_desktop_arg(tid, hwnd) { return ApiResult::Normal(0); }
         if vk > 0xFF { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().key_state.key_state(vk))
+        let wm = self.shared.window_mgr.lock_or_recover();
+        ApiResult::Normal(wm.key_state.key_state_for(wm.thread_queue(tid), vk))
     }
 
     /// WinGetPhysKeyState(HWND hwndDesktop, LONG sc) -> LONG
@@ -335,6 +389,33 @@ mod tests {
         assert_eq!(get_msg(&loader), WM_CHAR);
         assert_eq!(call(&loader, ORD_WIN_GET_KEY_STATE, &[HWND_DESKTOP, VK_TAB]) & KEY_STATE_DOWN, KEY_STATE_DOWN);
         assert_eq!(call(&loader, ORD_WIN_GET_KEY_STATE, &[HWND_DESKTOP, VK_BACKTAB]) & KEY_STATE_DOWN, KEY_STATE_DOWN);
+    }
+
+    /// Each queue answers as of the input it read; the lock keys start as
+    /// the host has them, a lock key's own first press counted once.
+    #[test]
+    fn key_state_per_queue_and_host_locks() {
+        use super::{HostLocks, InputState};
+        let mut s = InputState::default();
+        s.host_locks(HostLocks { caps: true, num: false, scroll: false }, Some(VK_CAPSLOCK));
+        assert_eq!(s.key_state(VK_CAPSLOCK), 0, "the press read next turns it on");
+        s.host_locks(HostLocks { caps: false, num: true, scroll: true }, None);
+        assert_eq!(s.key_state(VK_NUMLOCK), 0, "seeded once");
+        let mut t = InputState::default();
+        t.host_locks(HostLocks { caps: false, num: true, scroll: false }, None);
+        assert_eq!(t.key_state(VK_NUMLOCK), KEY_STATE_TOGGLED);
+        let ch = |vk: u32, up: bool| OS2Message {
+            msg: WM_CHAR, mp1: KC_VIRTUALKEY | if up { KC_KEYUP } else { 0 },
+            mp2: vk << WM_CHAR_VKEY_SHIFT, hwnd: 0, time: 0, x: 0, y: 0,
+        };
+        t.read_input(1, &ch(VK_SHIFT, false));
+        t.read_input(2, &ch(VK_SHIFT, true));
+        assert_eq!(t.key_state_for(Some(1), VK_SHIFT) & KEY_STATE_DOWN, KEY_STATE_DOWN, "queue 1 read the press");
+        assert_eq!(t.key_state_for(Some(2), VK_SHIFT) & KEY_STATE_DOWN, 0, "queue 2 the release");
+        assert_eq!(t.key_state_for(Some(3), VK_SHIFT) & KEY_STATE_DOWN, 0, "no input read: the current state");
+        assert_eq!(t.key_state_for(Some(1), VK_NUMLOCK), KEY_STATE_TOGGLED);
+        t.drop_queue(1);
+        assert_eq!(t.key_state_for(Some(1), VK_SHIFT) & KEY_STATE_DOWN, 0);
     }
 
     #[test]

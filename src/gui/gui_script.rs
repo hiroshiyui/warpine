@@ -52,6 +52,8 @@
 //!   `up`, `down`, `home`, `end`, `pageup`, `pagedown`, `space`, `f1`..`f12`
 //!   (case-insensitive), or a single printable ASCII character (`key a`).
 //!   Modifiers are `shift+`, `ctrl+` and `alt+`, e.g. `key alt+f4`,
+//!   and the lock states `caps+` and `num+` (Caps Lock / Num Lock on in
+//!   the host's modifier state of every event, no key pressed for them),
 //!   `key ctrl+shift+tab`. A character that needs Shift on a US keyboard
 //!   (`key A`, `key ?`) implies `shift+`. Modifier keys are pressed before
 //!   and released after the key, as on a real keyboard.
@@ -106,6 +108,10 @@ pub struct Mods {
     pub shift: bool,
     pub ctrl: bool,
     pub alt: bool,
+    /// Caps Lock on (a lock state: no key is pressed for it).
+    pub caps: bool,
+    /// Num Lock on.
+    pub num: bool,
 }
 
 /// Mouse button.
@@ -182,6 +188,8 @@ pub fn parse_key_spec(spec: &str) -> Option<(Key, Mods)> {
             "shift" => mods.shift = true,
             "ctrl" => mods.ctrl = true,
             "alt" => mods.alt = true,
+            "caps" => mods.caps = true,
+            "num" => mods.num = true,
             _ => return None,
         }
         name = rest;
@@ -199,6 +207,8 @@ fn parse_mods(spec: &str) -> Option<Mods> {
             "shift" => mods.shift = true,
             "ctrl" => mods.ctrl = true,
             "alt" => mods.alt = true,
+            "caps" => mods.caps = true,
+            "num" => mods.num = true,
             _ => return None,
         }
     }
@@ -286,7 +296,8 @@ fn push_with_mods_until(out: &mut Vec<(u64, Input)>, at: u64, end: u64, mods: Mo
         Key::Alt => m.alt = on,
         _ => m.shift = on,
     };
-    let mut state = Mods::default();
+    // The lock states hold through every event.
+    let mut state = Mods { caps: mods.caps, num: mods.num, ..Mods::default() };
     for &k in &held {
         set(&mut state, k, true);
         out.push((at, Input::KeyDown { key: k, mods: state }));
@@ -564,7 +575,27 @@ pub fn write_ppm(path: &Path, pixels: &[u32], width: u32, height: u32) -> std::i
 mod tests {
     use super::*;
 
-    fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods { Mods { shift, ctrl, alt } }
+    fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods { Mods { shift, ctrl, alt, ..Mods::default() } }
+
+    /// `caps+` / `num+` are lock states: in every event's modifiers, no
+    /// key pressed for them.
+    #[test]
+    fn lock_states_ride_on_every_event() {
+        let steps = parse("10 caps+num+shift+click 3 4").unwrap();
+        let Action::ModClick { mods, .. } = steps[0].action else { panic!("{steps:?}") };
+        assert!(mods.caps && mods.num && mods.shift);
+        let events = steps[0].action.expand(0);
+        assert_eq!(events.len(), 4, "Shift down, press, release, Shift up");
+        match events[0].1 {
+            Input::KeyDown { key: Key::Shift, mods } => assert!(mods.caps && mods.num),
+            ref e => panic!("{e:?}"),
+        }
+        match events[3].1 {
+            Input::KeyUp { key: Key::Shift, mods } => assert!(mods.caps && !mods.shift),
+            ref e => panic!("{e:?}"),
+        }
+        assert_eq!(parse_key_spec("caps+a").map(|(_, m)| m.caps), Some(true));
+    }
 
     #[test]
     fn next_due_follows_the_script_clock() {

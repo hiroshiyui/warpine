@@ -433,7 +433,7 @@ impl WindowManager {
                     if remove {
                         self.pop_input();
                         // WinGetKeyState answers as of the input read last.
-                        self.key_state.read_input(&msg);
+                        self.key_state.read_input(hmq, &msg);
                         self.wake_input_reader();
                     }
                     return Some(msg);
