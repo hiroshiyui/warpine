@@ -1443,7 +1443,17 @@ impl super::Loader {
                         // signal for thread 1 only when it can take it now.
                         let signals_ok = tid == MAIN_TID && self.can_take_signal(&*vcpu);
                         interrupt::begin_call(tid, signals_ok);
-                        let api_result = self.handle_api_call_ex(&mut *vcpu, vcpu_id, ordinal);
+                        // A call a registered 16-bit subsystem replaces goes
+                        // to its routine; the registration calls themselves
+                        // (ne_register16.rs, ADR-0137 addendum).
+                        if self.route32(&mut *vcpu, ordinal) {
+                            interrupt::end_call();
+                            continue;
+                        }
+                        let api_result = match self.register_call32(&*vcpu, ordinal) {
+                            Some(rc) => ApiResult::Normal(rc),
+                            None => self.handle_api_call_ex(&mut *vcpu, vcpu_id, ordinal),
+                        };
                         if interrupt::end_call() && matches!(api_result, ApiResult::Normal(_)) {
                             // Interrupted, to be made again: the guest stays at
                             // the thunk with the call's stack; the top of the
@@ -1476,18 +1486,13 @@ impl super::Loader {
                                 regs.rip = self.guest_read::<u32>(regs.rsp as u32)
                                     .unwrap_or(0) as u64;
                                 regs.rsp += 4;
-                                // VIO/KBD use Pascal calling convention (callee cleanup).
-                                // Pop the arguments from the stack after the return address.
-                                if (VIOCALLS_BASE..SESMGR_BASE).contains(&ordinal) {
-                                    regs.rsp += self.viocalls_arg_bytes(ordinal - VIOCALLS_BASE);
-                                } else if (KBDCALLS_BASE..VIOCALLS_BASE).contains(&ordinal) {
-                                    regs.rsp += self.kbdcalls_arg_bytes(ordinal - KBDCALLS_BASE);
-                                } else if (MOUCALLS_BASE..PMSHAPI_BASE).contains(&ordinal) {
-                                    regs.rsp += self.moucalls_arg_bytes(ordinal - MOUCALLS_BASE);
-                                } else if (MSG_BASE..MDM_BASE).contains(&ordinal) {
-                                    regs.rsp += super::msgcalls::msg_callee_pop(ordinal - MSG_BASE);
-                                }
+                                // VIO/KBD/MOU/MSG use the Pascal convention
+                                // (callee cleanup): the arguments go too.
+                                regs.rsp += self.pascal_pop32(ordinal);
                                 vcpu.set_regs(&regs).unwrap();
+                                // 16-bit DLLs the call loaded (a registered
+                                // subsystem's, ADR-0137) initialize first.
+                                if self.begin_dll_init16(&mut *vcpu) { continue; }
                                 // Owner drawing queued by the call runs before
                                 // its result reaches the caller (pm_owner.rs).
                                 if let Some(hmq) = self.begin_owner_chain_for_thread(vcpu_id) {

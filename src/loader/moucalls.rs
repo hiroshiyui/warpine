@@ -48,9 +48,8 @@
 // - `MouRegister` checks its names' lengths (9 and 33 bytes with the NUL,
 //   `ERROR_MOUSE_INVALID_ASCIIZ`) and the mask (bits for function codes 0
 //   to 14H, `ERROR_MOUSE_INVALID_MASK`), and refuses a second registration
-//   (`ERROR_MOUSE_REGISTER`); the registration is per process; a 16-bit
-//   program's calls go to the registered routine (`ne_register16.rs`,
-//   ADR-0137), a 32-bit program's are not passed to it;
+//   (`ERROR_MOUSE_REGISTER`); the registration is per process, and the
+//   calls go to the registered routine (`ne_register16.rs`, ADR-0137);
 //   `MouDeRegister` without one is `ERROR_MOUSE_DEREGISTER`;
 // - `MouInitReal`, for the Base Video Subsystem at system initialisation,
 //   is `ERROR_MOUSE_SMG_ONLY` for programs.

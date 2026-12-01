@@ -2253,6 +2253,20 @@ fn a_16_bit_program_loads_its_own_dlls() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// reg32_test (ADR-0137 addendum): a 32-bit program registers NEREG16's
+/// 16-bit routines; its VioWrtTTY (one swallowed, one passed on),
+/// VioGetCurPos (16:16 pointers to its stack), KbdGetStatus and
+/// MouGetNumButtons reach them.
+#[test]
+fn a_32_bit_program_registers_16_bit_subsystems() {
+    const SAMPLE: &str = "samples/ne_dll_test/reg32_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 20);
+    assert!(out.contains("reg32_test: done 17/17"), "{out}");
+    assert!(out.contains("[repl] shown32") && !out.contains("!hidden32"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// ne_lx_test (ADR-0138): a 16-bit program calls a 32-bit DLL with 16-bit
 /// entry points (hand-written ne32dll.asm): imported NE32DLL, initialized
 /// before the program; arguments, a 16:16 buffer, a 32-bit API call from

@@ -1485,9 +1485,9 @@ const STUB_ORDINALS: &[u32] = &[
 ];
 
 /// VIOCALLS ordinals of `viocalls.rs`, `vio_lvb.rs` and `vio_fullscreen.rs`.
-const VIOCALLS_ORDINALS: u32 = 40;
+const VIOCALLS_ORDINALS: u32 = 43;
 /// KBDCALLS ordinals of `kbdcalls.rs`.
-const KBDCALLS_ORDINALS: u32 = 15;
+const KBDCALLS_ORDINALS: u32 = 17;
 /// MOUCALLS ordinals of `moucalls.rs`.
 const MOUCALLS_ORDINALS: u32 = 27;
 /// PMWIN ordinals dispatched by `pm_win.rs` and `pm_winutil.rs` (checked
@@ -1545,19 +1545,22 @@ pub fn compat_report() -> String {
     // Sub-dispatcher summaries
     out.push_str("Sub-dispatchers (separate from registry)\n");
     out.push_str("----------------------------------------\n");
-    out.push_str("  VIOCALLS   40 implemented  (VioWrtTTY, VioGetMode, VioSetMode, VioSetCurPos, \
+    out.push_str(&format!("  VIOCALLS   {VIOCALLS_ORDINALS} implemented  (VioWrtTTY, VioGetMode, VioSetMode, VioSetCurPos, \
                   VioGetCurPos, VioScrollUp, VioScrollDn, VioWrtCharStrAtt, VioWrtCellStr, VioWrtNCell, \
                   VioWrtNAttr, VioReadCellStr, VioSetCurType, VioGetCurType, VioGetConfig, VioGetAnsi, VioSetAnsi, \
                   VioCheckCharType, VioWrtCharStr, VioWrtNChar, VioReadCharStr, VioScrollLf, VioScrollRt, \
                   VioGetCp, VioPopUp, VioEndPopUp, VioScrLock, VioScrUnLock, VioGetState, \
                   VioSetState, VioSetCp, VioGetBuf, VioShowBuf, VioGetPhysBuf, \
-                  VioSavRedrawWait, VioSavRedrawUndo, VioModeWait, VioModeUndo, VioGetFont, VioSetFont)\n");
-    out.push_str("  KBDCALLS   15 implemented  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
-                  KbdFlushBuffer, KbdXlate, KbdGetCp, KbdSetCp, KbdGetHWID, KbdOpen, KbdClose, KbdGetFocus, KbdFreeFocus, KbdSynch)\n");
-    out.push_str("  MOUCALLS   20 implemented  (MouOpen, MouClose, MouReadEventQue, MouFlushQue, \
+                  VioSavRedrawWait, VioSavRedrawUndo, VioModeWait, VioModeUndo, VioGetFont, VioSetFont, \
+                  VioRegister, VioDeRegister, VioGlobalReg)\n"));
+    out.push_str(&format!("  KBDCALLS   {KBDCALLS_ORDINALS} implemented  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
+                  KbdFlushBuffer, KbdXlate, KbdGetCp, KbdSetCp, KbdGetHWID, KbdOpen, KbdClose, KbdGetFocus, KbdFreeFocus, KbdSynch, \
+                  KbdRegister, KbdDeRegister)\n"));
+    out.push_str(&format!("  MOUCALLS   {MOUCALLS_ORDINALS} implemented  (MouOpen, MouClose, MouReadEventQue, MouFlushQue, \
                   MouGetNumQueEl, MouGet/SetPtrPos, MouGetNumButtons, MouGetNumMickeys, \
                   MouGet/SetDevStatus, MouGet/SetEventMask, MouGet/SetScaleFact, \
-                  MouDrawPtr, MouRemovePtr, MouGet/SetPtrShape, MouSynch)\n");
+                  MouDrawPtr, MouRemovePtr, MouGet/SetPtrShape, MouSynch, MouRegister, MouDeRegister, \
+                  MouGet/SetHotKey, MouGet/SetThreshold, MouInitReal)\n"));
     out.push_str(&format!("  PMWIN     {PMWIN_ORDINALS} implemented  (WinInitialize, message queues, hooks, broadcasts, window mgmt, \
                   input, paint, timers, menus, dialogs, controls, clipboard, resources, regions, atoms, DDE)\n"));
     out.push_str(&format!("  PMGPI     {} implemented, {PMGPI_STUBS} stub  (presentation spaces, colour and mix, \

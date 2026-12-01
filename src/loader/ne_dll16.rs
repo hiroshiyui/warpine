@@ -306,6 +306,12 @@ impl super::Loader {
                 });
             }
         }
+        drop(seg16);
+        // Code may run where memory is no-execute by default (a 32-bit
+        // process, ADR-0131); it is read-only then too.
+        let code: Vec<(u32, u32, u32)> = segments.iter().filter(|s| s.2)
+            .map(|&(base, ..)| (base, TILE_SIZE, super::vmem::LX_OBJECT_EXEC)).collect();
+        self.protect_objects(&code);
     }
 
     /// Set the descriptors of every 16-bit DLL loaded before the LDT was
@@ -404,6 +410,9 @@ impl super::Loader {
     /// Call one initialization routine (registers as ADR-0136 sets them).
     fn call_dll_init16(&self, vcpu: &mut dyn VcpuBackend, init: Init16) -> bool {
         if let Some(entry) = init.flat { return self.call_dll_init32(vcpu, init.hmod, entry); }
+        // From a 32-bit thread (a registered subsystem's DLL, ADR-0137):
+        // on its 16-bit stack.
+        if !self.enter_stack16(vcpu) { return false; }
         let (env_sel, cmd_offset) = self.environment16();
         let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         regs.rax = u64::from(env_sel);

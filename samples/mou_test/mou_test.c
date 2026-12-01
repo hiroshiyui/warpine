@@ -224,12 +224,13 @@ int main(void)
     check("MouGetThreshold short structure", rc == ERROR_MOUSE_INV_PARMS, rc);
     rc = MouDeRegister();
     check("MouDeRegister with none", rc == ERROR_MOUSE_DEREGISTER, rc);
+    /* The routine's module must load (ADR-0137): MOUSUB is nowhere, and
+     * nothing is registered. reg32_test (samples/ne_dll_test) registers a
+     * real one. */
     rc = MouRegister("MOUSUB", "MouRouter", 0x00000003UL);
-    check("MouRegister", rc == 0, rc);
-    rc = MouRegister("MOUSUB", "MouRouter", 0x00000003UL);
-    check("MouRegister twice", rc == ERROR_MOUSE_REGISTER, rc);
+    check("MouRegister of a module not there", rc == ERROR_FILE_NOT_FOUND, rc);
     rc = MouDeRegister();
-    check("MouDeRegister", rc == 0, rc);
+    check("MouDeRegister after it", rc == ERROR_MOUSE_DEREGISTER, rc);
     rc = MouRegister("A_LONG_MODULE", "MouRouter", 1UL);
     check("MouRegister long module name", rc == ERROR_MOUSE_INVALID_ASCIIZ, rc);
     rc = MouRegister("MOUSUB", "MouRouter", 0x00400000UL);

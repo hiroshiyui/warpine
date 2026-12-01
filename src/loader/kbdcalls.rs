@@ -11,6 +11,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::console::{map_key_to_os2, HostInput};
 use super::kbd_line::{KeyIn, LineEditor};
+use super::ne_sub16::Sub;
 
 /// `KBDINFO`'s size, its `cb`.
 const KBDINFO_SIZE: u16 = 10;
@@ -32,6 +33,17 @@ impl super::Loader {
 
         // KBDCALLS uses Pascal calling convention: last arg at ESP+4.
         match ordinal {
+            // Registered subsystems (ne_register16.rs, ADR-0137): a 16-bit
+            // program's calls are handled before they reach here.
+            8 => {
+                // KbdRegister(pszModName, pszEntryName, flFunctions)
+                let r = read_stack;
+                self.register_call(Sub::Kbd, 8, (r(12), r(8), r(4), 0), &|| None).unwrap_or(NO_ERROR)
+            }
+            20 => {
+                // KbdDeRegister()
+                self.register_call(Sub::Kbd, 20, (0, 0, 0, 0), &|| None).unwrap_or(NO_ERROR)
+            }
             // KbdCharIn(pKeyInfo, wait, hkbd) → ESP+4=hkbd, +8=wait, +12=pKeyInfo
             4  => self.kbd_char_in(read_stack(12), read_stack(8), read_stack(4)),
             // KbdGetStatus(pInfo, hkbd) → ESP+4=hkbd, +8=pInfo
@@ -71,6 +83,7 @@ impl super::Loader {
             4 => 12, 10 => 8, 9 => 16,
             22 => 8, 13 => 4, 11 => 8, 3 => 12, 5 => 12, 24 => 8,
             23 => 4, 17 => 4, 12 => 8, 18 => 4, 7 => 4, 14 => 8,
+            8 => 12, // KbdRegister (ne_register16.rs)
             _ => 0,
         }
     }
