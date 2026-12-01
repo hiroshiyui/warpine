@@ -87,6 +87,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 5, "ww"), // VioSetAnsi
     (Sub::Vio, 6, ""), // VioDeRegister
     (Sub::Vio, 7, "wwwwwpw"), // VioScrollUp
+    (Sub::Vio, 8, "w"), // VioPrtSc
     (Sub::Vio, 9, "ppw"), // VioGetCurPos
     (Sub::Vio, 10, "pwwww"), // VioWrtCellStr
     (Sub::Vio, 11, "pw"), // VioPopUp
@@ -120,6 +121,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 49, "pw"), // VioGetState
     (Sub::Vio, 29, "pw"), // VioGetFont
     (Sub::Vio, 33, "pw"), // VioSetFont
+    (Sub::Vio, 50, "w"), // VioPrtScToggle
     (Sub::Vio, 51, "pw"), // VioSetState
     (Sub::Vio, 52, "pwwww"), // VioWrtNCell
     (Sub::Vio, 53, "pwwww"), // VioWrtNChar

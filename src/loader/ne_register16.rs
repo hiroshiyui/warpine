@@ -58,7 +58,7 @@ const PASS_ON: u16 = 0xFFFF;
 
 /// VIOCALLS ordinal → (mask, bit, index), from the `VioRegister` page's
 /// tables (mask 0 is FunctionMask1, 1 is FunctionMask2).
-const VIO_ROUTES: [(u16, u8, u8, u16); 39] = [
+const VIO_ROUTES: [(u16, u8, u8, u16); 41] = [
     (9, 0, 0, 3),    // VioGetCurPos
     (27, 0, 1, 4),   // VioGetCurType
     (21, 0, 2, 5),   // VioGetMode
@@ -83,12 +83,14 @@ const VIO_ROUTES: [(u16, u8, u8, u16); 39] = [
     (12, 0, 21, 21), // VioScrollRt
     (5, 0, 22, 22),  // VioSetAnsi
     (3, 0, 23, 23),  // VioGetAnsi
+    (8, 0, 24, 24),  // VioPrtSc
     (23, 0, 25, 25), // VioScrLock
     (18, 0, 26, 26), // VioScrUnLock
     (25, 0, 27, 27), // VioSavRedrawWait
     (28, 0, 28, 28), // VioSavRedrawUndo
     (11, 0, 29, 29), // VioPopUp
     (1, 0, 30, 30),  // VioEndPopUp
+    (50, 0, 31, 31), // VioPrtScToggle
     (37, 1, 0, 32),  // VioModeWait
     (35, 1, 1, 33),  // VioModeUndo
     (29, 1, 2, 34),  // VioGetFont

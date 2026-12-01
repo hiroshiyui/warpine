@@ -169,6 +169,10 @@ pub struct VgaTextBuffer {
     /// Attribute bit 7 blinks the character instead of brightening the
     /// background (`VIOINTENSITY` 0).
     pub blink_mode: bool,
+    /// The overscan (border) colour of `VioSetState` type 1, as the palette
+    /// colour its low four bits name (unverified: the reference does not
+    /// say what the value means); the bars around the scaled screen.
+    pub border: u32,
 }
 
 impl VgaTextBuffer {
@@ -207,8 +211,15 @@ impl VgaTextBuffer {
             font: vio.font.clone(),
             palette: vio.vio_state.palette.map(ega_color),
             blink_mode: vio.vio_state.intensity == 0,
+            border: border_color(vio.vio_state.overscan, &vio.vio_state.palette),
         }
     }
+}
+
+/// The border's colour: overscan value `overscan`'s low four bits as an
+/// attribute colour through the palette registers `palette`.
+fn border_color(overscan: u16, palette: &[u16; 16]) -> u32 {
+    ega_color(palette[usize::from(overscan & 0x0F)])
 }
 
 /// The text cell (row, column) nearest to point (`x`, `y`) of a window of
@@ -580,7 +591,7 @@ impl SdlTextRenderer {
     }
 
     /// Upload the pixel buffer to the texture and blit to the screen.
-    fn present(&mut self) {
+    fn present(&mut self, border: u32) {
         let w = text_screen_px(self.current_cols, self.current_rows).0 as usize;
         let pixels = &self.pixels;
         self.texture.with_lock(None, |data: &mut [u8], pitch: usize| {
@@ -589,8 +600,10 @@ impl SdlTextRenderer {
                 dst.copy_from_slice(bytemuck::cast_slice(row));
             }
         }).expect("texture lock failed");
-        // The bars around the scaled screen are the clear colour.
-        self.canvas.set_draw_color(sdl3::pixels::Color::RGB(0, 0, 0));
+        // The bars around the scaled screen are the clear colour: the
+        // border (overscan) colour, as a CRT shows it around the text.
+        let [b, g, r, _] = border.to_le_bytes();
+        self.canvas.set_draw_color(sdl3::pixels::Color::RGB(r, g, b));
         self.canvas.clear();
         self.canvas.copy(&self.texture, None::<sdl3::render::FRect>, None::<sdl3::render::FRect>)
             .expect("canvas copy failed");
@@ -627,7 +640,7 @@ impl TextModeRenderer for SdlTextRenderer {
         let (win_w, win_h) = (self.current_cols as usize * 8, self.current_rows as usize * 16);
         render_cells(buf, blink_on, &mut self.pixels, win_w, win_h);
 
-        self.present();
+        self.present(buf.border);
     }
 
     fn poll_events(&mut self, shared: &Arc<SharedState>) -> bool {
@@ -947,7 +960,7 @@ mod tests {
         VgaTextBuffer {
             rows: 1, cols: 1, cells: vec![(ch, 0x07)], raw_bytes: vec![ch as u8], cell_kind: vec![CellKind::Sbcs],
             cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None,
-            palette: CGA_PALETTE, blink_mode: false,
+            palette: CGA_PALETTE, blink_mode: false, border: CGA_PALETTE[0],
         }
     }
 
@@ -1442,6 +1455,19 @@ mod tests {
         assert_eq!(host_layout_char(Scancode::A, KeyMod::CAPSMOD), None);
         assert_eq!(host_layout_char(Scancode::A, KeyMod::LCTRLMOD), None);
         assert_eq!(host_layout_char(Scancode::Return, KeyMod::NOMOD), None);
+    }
+
+    /// The border is the overscan value's attribute colour through the
+    /// palette registers.
+    #[test]
+    fn the_overscan_value_colours_the_border() {
+        let regs = crate::loader::vio_text::VioState::default().palette;
+        assert_eq!(border_color(0, &regs), CGA_PALETTE[0]);
+        assert_eq!(border_color(1, &regs), CGA_PALETTE[1], "blue");
+        assert_eq!(border_color(0x14, &regs), CGA_PALETTE[4], "the low four bits");
+        let mut red = regs;
+        red[2] = 0x04;
+        assert_eq!(border_color(2, &red), ega_color(0x04), "through the palette registers");
     }
 
     #[test]

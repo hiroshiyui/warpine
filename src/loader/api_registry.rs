@@ -1485,7 +1485,7 @@ const STUB_ORDINALS: &[u32] = &[
 ];
 
 /// VIOCALLS ordinals of `viocalls.rs`, `vio_lvb.rs` and `vio_fullscreen.rs`.
-const VIOCALLS_ORDINALS: u32 = 43;
+const VIOCALLS_ORDINALS: u32 = 45;
 /// KBDCALLS ordinals of `kbdcalls.rs`.
 const KBDCALLS_ORDINALS: u32 = 20;
 /// MOUCALLS ordinals of `moucalls.rs`.
@@ -1552,7 +1552,7 @@ pub fn compat_report() -> String {
                   VioGetCp, VioPopUp, VioEndPopUp, VioScrLock, VioScrUnLock, VioGetState, \
                   VioSetState, VioSetCp, VioGetBuf, VioShowBuf, VioGetPhysBuf, \
                   VioSavRedrawWait, VioSavRedrawUndo, VioModeWait, VioModeUndo, VioGetFont, VioSetFont, \
-                  VioRegister, VioDeRegister, VioGlobalReg)\n"));
+                  VioRegister, VioDeRegister, VioGlobalReg, VioPrtSc, VioPrtScToggle)\n"));
     out.push_str(&format!("  KBDCALLS   {KBDCALLS_ORDINALS} implemented  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
                   KbdFlushBuffer, KbdXlate, KbdGetCp, KbdSetCp, KbdGetHWID, KbdSetHWID, KbdOpen, KbdClose, KbdGetFocus, KbdFreeFocus, KbdSynch, \
                   KbdRegister, KbdDeRegister, KbdSetCustXt, KbdSetFgnd)\n"));

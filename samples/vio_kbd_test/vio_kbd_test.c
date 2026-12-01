@@ -7,7 +7,8 @@
  * column errors), VioScrollLf / VioScrollRt and VioScrollUp inside a
  * rectangle (0 lines, limits beyond the screen), VioGetCp, VioPopUp /
  * VioEndPopUp (the screen saved and put back), VioScrLock / VioScrUnLock
- * and VioGetState, VioGetBuf / VioShowBuf (the logical video buffer), the
+ * and VioGetState (the overscan colour is the window's border), VioPrtSc /
+ * VioPrtScToggle refused (the session manager's), VioGetBuf / VioShowBuf (the logical video buffer), the
  * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
  * waiting threads), VioGetFont / VioSetFont (8 x 16 only).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
@@ -184,6 +185,9 @@ static void vio_checks(void)
         overscan.color = 0;
         check("VioGetState reports it", VioGetState(&overscan, 0) == 0 && overscan.color == 3);
     }
+    /* The session manager's calls: a program gets ERROR_VIO_SMG_ONLY. */
+    check("VioPrtSc is the session manager's", VioPrtSc(0) == 402);
+    check("VioPrtScToggle is the session manager's", VioPrtScToggle(0) == 402);
 }
 
 /* The full-screen protocol: what each waiting thread's call returned

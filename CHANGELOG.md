@@ -10,12 +10,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Terminal keys as OS/2 keys** (`term_keys.rs`): a terminal's escape sequences for F1–F12, the cursor and editing keys, with Shift / Alt / Control (xterm's and the Linux console's), become extended keys with the PC BIOS's codes and the shift state in `KbdCharIn`, `KbdPeek` and `KbdStringIn` — in binary mode as their two bytes — and ANSI's `ESC[0;n;…p` reassigns them on a terminal too. The SDL windows report the same codes for modified function and cursor keys (Shift+F1 0x54, Ctrl+Left 0x73, F11 0x85 …). `vio_kbd_test` now makes 88 checks (89 below).
 - **`KbdSetHWID`, `KbdSetCustXt`, `KbdSetFgnd`** (KBD reference via EDM/2): the hardware ID `KbdGetHWID` then reports; a per-handle translation table recorded until `KbdSetCp` (its format is not read: the US layout stays); `KbdSetFgnd` succeeds. `KbdSetCustXt` is routed to a registered KBD subsystem too. `vio_kbd_test` (96 checks).
+- **`VioPrtSc`, `VioPrtScToggle`**: the session manager's calls, refused to programs with `ERROR_VIO_SMG_ONLY` as the VIO reference says; routed to a registered VIO subsystem. `vio_kbd_test` (98 checks).
 - **Keyboard layouts** (ADR-0139): `KbdXlate` translates with the US, UK, German or French layout (Warpine's own tables) into the keyboard codepage; CONFIG.SYS `DEVINFO=KBD,layout,file` chooses the starting one and CMD's new `KEYB` built-in switches it for CMD and the programs it starts afterwards. New sample `kbd_layout_test`.
 - **Key state per queue and the host's lock keys**: `WinGetKeyState` answers as of the input the calling thread's queue read last (a copy per queue); Caps Lock, Num Lock and Scroll Lock start toggled as the host has them; in the SDL and VIO windows the KBD shift state and `KbdGetStatus` carry the lock bits. GUI scripts take `caps+` / `num+` lock states. `pm_query_test` (85 checks).
 - **`KbdStringIn` Del and Ins**: in ASCII line editing Del skips the template's next character and Ins toggles insertion (typed characters leave the template position where it is), as on DOS. `vio_kbd_test` (89 checks) types them as a terminal's sequences.
 
 ### Changed
 
+- **The VIO border**: the overscan colour of `VioSetState` now colours the bars around the VIO window's scaled screen (it was kept but not drawn).
 - **Rust edition 2024 everywhere**: the guest crates (`warpine-os2-sys`, `-rt`, `warpine-os2`) and `samples/rust_hello` move from 2021 to 2024, as the main crate and `fuzz/` already were: `unsafe extern` blocks, `#[unsafe(no_mangle)]`, unsafe calls in unsafe functions inside `unsafe` blocks.
 
 ### Fixed

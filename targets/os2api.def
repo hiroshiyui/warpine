@@ -610,6 +610,7 @@ VIOCALLS.2    VioGetPhysBuf
 VIOCALLS.3    VioGetAnsi
 VIOCALLS.5    VioSetAnsi
 VIOCALLS.7    VioScrollUp
+VIOCALLS.8    VioPrtSc
 VIOCALLS.9    VioGetCurPos
 VIOCALLS.10   VioWrtCellStr
 VIOCALLS.11   VioPopUp
@@ -641,6 +642,7 @@ VIOCALLS.46   VioGetConfig
 VIOCALLS.47   VioScrollDn
 VIOCALLS.48   VioWrtCharStrAtt
 VIOCALLS.49   VioGetState
+VIOCALLS.50   VioPrtScToggle
 VIOCALLS.51   VioSetState
 VIOCALLS.52   VioWrtNCell
 VIOCALLS.53   VioWrtNChar

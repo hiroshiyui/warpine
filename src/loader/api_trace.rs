@@ -274,6 +274,8 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             47 => "VioScrollDn",
             48 => "VioWrtCharStrAtt",
             49 => "VioGetState",
+            8  => "VioPrtSc",
+            50 => "VioPrtScToggle",
             29 => "VioGetFont",
             33 => "VioSetFont",
             51 => "VioSetState",

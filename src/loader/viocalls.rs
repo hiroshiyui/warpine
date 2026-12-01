@@ -88,6 +88,10 @@ impl super::Loader {
             3  => self.vio_get_ansi(read_stack(8), read_stack(4)),
             // VioSetState(pState, hvio) → ESP+4=hvio, +8=pState
             51 => self.vio_set_state(read_stack(8)),
+            // VioPrtSc(hvio) / VioPrtScToggle(hvio): "reserved for use by
+            // the session manager. Application programs may not issue" them
+            // (VIO reference); a program gets ERROR_VIO_SMG_ONLY.
+            8 | 50 => { debug!("  VioPrtSc{}: session manager only", if ordinal == 50 { "Toggle" } else { "" }); ERROR_VIO_SMG_ONLY }
             // VioSetCp(reserved, idCodePage, hvio) → ESP+4=hvio, +8=idCodePage, +12=reserved
             42 => self.vio_set_cp(read_stack(12), read_stack(8)),
             // VioGetConfig(reserved, pConfig, hvio) → ESP+4=hvio, +8=pConfig, +12=reserved
@@ -164,6 +168,7 @@ impl super::Loader {
             44 | 12 => 28, // VioScrollLf / VioScrollRt
             13 | 53 | 30 => 20, // VioWrtCharStr, VioWrtNChar, VioReadCharStr
             40 => 12, 11 => 8, 1 => 4, 23 => 12, 18 => 4, 49 => 8,
+            8 | 50 => 4, // VioPrtSc / VioPrtScToggle(hvio)
             29 | 33 => 8, // VioGetFont / VioSetFont
             _ => 0,
         }
@@ -1166,6 +1171,15 @@ mod tests {
     /// Every VIOCALLS and KBDCALLS ordinal of the def has its Pascal
     /// argument size: the callee removes the arguments, and an ordinal
     /// without a size would leave them on the caller's stack.
+    /// VioPrtSc and VioPrtScToggle are the session manager's: a program
+    /// gets ERROR_VIO_SMG_ONLY (VIO reference).
+    #[test]
+    fn print_screen_calls_are_the_session_managers() {
+        let loader = Loader::new_mock();
+        assert_eq!(loader.viocalls_with(1, 8, &|_| 0), super::super::constants::ERROR_VIO_SMG_ONLY);
+        assert_eq!(loader.viocalls_with(1, 50, &|_| 0), super::super::constants::ERROR_VIO_SMG_ONLY);
+    }
+
     #[test]
     fn every_vio_and_kbd_ordinal_has_its_argument_size() {
         let loader = Loader::new_mock();

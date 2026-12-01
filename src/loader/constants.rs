@@ -1071,6 +1071,7 @@ pub const ERROR_VIO_INVALID_PARMS: u32 = 421; // <bseerr.h>
 pub const ERROR_VIO_MODE: u32 = 355;
 pub const ERROR_VIO_WAIT_FLAG: u32 = 366;
 pub const ERROR_VIO_UNLOCK: u32 = 367;
+pub const ERROR_VIO_SMG_ONLY: u32 = 402;
 pub const ERROR_VIO_NO_POPUP: u32 = 405;
 pub const ERROR_VIO_EXISTING_POPUP: u32 = 406;
 pub const ERROR_VIO_LOCK: u32 = 434;

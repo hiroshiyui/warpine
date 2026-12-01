@@ -242,6 +242,12 @@ OS2_PASCAL_API(APIRET16, VioScrUnLock, (HVIO hvio),
 OS2_PASCAL_API(APIRET16, VioGetState, (PVOID pState, HVIO hvio),
                (ULONG hvio, PVOID pState), (hvio, pState))
 
+OS2_PASCAL_API(APIRET16, VioPrtSc, (HVIO hvio),
+               (ULONG hvio), (hvio))
+
+OS2_PASCAL_API(APIRET16, VioPrtScToggle, (HVIO hvio),
+               (ULONG hvio), (hvio))
+
 /* VioGetFont / VioSetFont: the glyphs of the code page's 256 bytes, one
  * byte a row; Warpine has 8 x 16 cells only (others: ERROR_VIO_FONT), and
  * a program's font draws single-byte characters only. pbData is a 16:16

@@ -119,6 +119,7 @@
 #define ERROR_MOUSE_REGISTER          415
 #define ERROR_MOUSE_DEREGISTER        416
 #define ERROR_NLS_TABLE_TRUNCATED     399
+#define ERROR_VIO_SMG_ONLY            402
 #define ERROR_VIO_INVALID_PARMS       421
 #define ERROR_VIO_INVALID_LENGTH      438
 #define ERROR_VIO_FONT                467
