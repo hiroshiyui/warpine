@@ -71,7 +71,7 @@ When capturing screenshots for the README, always follow these steps:
    Rules for the content:
    - **Every screenshot captured in this run is embedded** — a new or updated image is never left out of the README. An image whose name is already in the section replaces that entry (rewrite its alt text and caption to match the new picture); a new name gets a new entry, in Working today or, if it shows a gap, Work in progress.
    - **Working today** holds only features that are visible in a screenshot captured in this run (or the kept text-mode image). Give every image descriptive alt text.
-   - **Work in progress** is a short list taken from the open items in `doc/TODOs.md` that a reader would care about. Where a screenshot shows the gap (for example a control that displays text but cannot be edited yet), embed it there with a caption that says plainly what is missing. Do not present unfinished features as done, and do not list long-term roadmap items (SOM/WPS, 64-bit XE) as in progress.
+   - **Work in progress** is a short list taken from the open items in `doc/TODOs.md` that a reader would care about. Where a screenshot shows the gap (for example a control that displays text but cannot be edited yet), embed it there with a caption that says plainly what is missing. Do not present unfinished features as done, and do not list long-term roadmap items (SOM/WPS, 64-bit WE) as in progress.
    - Keep it brief: about six to eight images (choose fewer shots in step 2 rather than dropping captured ones) and at most six work-in-progress bullets.
    - Use relative paths so the images render on GitHub. Take the commit hash from `git rev-parse --short HEAD`; if the working tree has uncommitted changes, say "uncommitted changes on top of `<hash>`".
 

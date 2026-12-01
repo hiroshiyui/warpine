@@ -438,7 +438,7 @@ cargo clippy --all-targets -- -D warnings  # Lint, test code included — must p
 | 6 | SDL VGA Text Renderer — 640×400 CP437 window, CGA palette, blinking cursor | ✅ Complete |
 | 7 | Application Compatibility — DLL loader chain (`DosLoadModule`, DLL initialization), case by case | 🔄 In progress |
 | 8 | SOM / Workplace Shell — the SOM kernel runs Open Watcom's SOM samples and builds IBM-style classes; the WPS is not started | 🔄 In progress |
-| 9 | XE — 64-bit OS/2-lineage platform (new format + API set + Rust toolchain) | 🔮 Far future |
+| 9 | WE (Warpine Executable) — a 64-bit platform with an OS/2-style API (new format + API set + Rust toolchain) | 🔮 Far future |
 
 See [doc/TODOs.md](doc/TODOs.md) for the detailed roadmap and [doc/unverified.md](doc/unverified.md) for behaviour still to be checked against OS/2.
 

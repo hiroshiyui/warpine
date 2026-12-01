@@ -147,9 +147,9 @@ Each waits on a permissive public source; where none turns up and the original c
 
 - [ ] **Linux applications in a Warpine session** (after level 2 of the login session): the desktop server as a Wayland compositor (Smithay), Linux windows as surfaces in Warpine's own compositor (ADR-0011) beside OS/2 programs; its own seccomp role and Landlock policy for the larger surface; needs an ADR.
 
-## Long-term: XE, a 64-bit OS/2-lineage platform
+## Long-term: WE (Warpine Executable), a 64-bit platform with an OS/2-style API
 
-- [ ] **Format**: an XE spec (`entry_rip: u64`, 64-bit objects, fixups, imports, exports) behind an MZ stub that says "requires a 64-bit OS/2" (an ADR); `src/xe/`, `detect_format()` → `load_xe()` / `run_xe()`.
+- [ ] **Format**: a WE spec (`entry_rip: u64`, 64-bit objects, fixups, imports, exports) behind an MZ stub that says "requires Warpine" (an ADR); `src/we/`, `detect_format()` → `load_we()` / `run_we()`. WE is Warpine's own format, never called a 64-bit OS/2.
 - [ ] **Long mode**: `EFER.LME`, 4-level paging, a 64-bit GDT with FS / GS for TIB / PIB, System V AMD64 thunks.
 - [ ] **ABI** (ADR-0109, proposed): System V AMD64 psABI and Itanium C++ ABI, LP64 (`ULONG` 32-bit, handles and `MPARAM` 64-bit, a layout table per structure and message), a psABI CPU level in the header; to decide: OS/2 handlers against `.eh_frame`, the red zone, ELF-specific parts, SOM's 64-bit interface.
-- [ ] **APIs and tools**: `DOSCALLS64`, `PMWIN64`, `UCONV64` on UTF-8; a `warpine-xe` crate, `x86_64-warpine-xe`, `xe_hello` in Rust and C; LX and XE side by side, `DosExecPgm` starting XE.
+- [ ] **APIs and tools**: `DOSCALLS64`, `PMWIN64`, `UCONV64` on UTF-8; a `warpine-we` crate, `x86_64-warpine-we`, `we_hello` in Rust and C; LX and WE side by side, `DosExecPgm` starting WE.

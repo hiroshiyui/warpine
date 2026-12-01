@@ -21,7 +21,7 @@ A guest can therefore load CR3, change CR0, write its own page tables, or execut
 
 EPT / NPT still bound the guest to its own memory, so this is not a hypervisor escape. But it is a window in which a guest controls its own translation, and a rule enforced by polling rather than by the processor.
 
-OS/2 itself runs applications at ring 3. ADR-0109's red-zone question for XE points the same way: at ring 3 an interrupt switches stacks and cannot overwrite a function's red zone.
+OS/2 itself runs applications at ring 3. ADR-0109's red-zone question for WE points the same way: at ring 3 an interrupt switches stacks and cannot overwrite a function's red zone.
 
 ## Decision
 
@@ -100,7 +100,7 @@ OS/2 itself runs applications at ring 3. ADR-0109's red-zone question for XE poi
 - **Selectors in saved state:** answered at review. No OS/2 program can know Warpine's 0x08 / 0x10 / 0x18, since OS/2's own flat selectors have other values; a program that compares a selector with a constant fails under Warpine at either ring. Using OS/2's values would be a decision of its own, needing a public source for them.
 - **IOPL code:** OS/2 lets IOPL segments run at ring 2 with I/O privilege; Warpine has no `DosPortAccess` and no I/O, so ring 2 is not needed now.
 - **Performance:** a privilege change on every exception and the stack switch cost little next to the VM exit each API call already is; to be measured.
-- **The same design for XE** (ADR-0109): ring 3 keeps the psABI's red zone usable.
+- **The same design for WE** (ADR-0109): ring 3 keeps the psABI's red zone usable.
 
 ## Warpine's choices (unverified)
 

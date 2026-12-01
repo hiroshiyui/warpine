@@ -21,6 +21,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The pointer highlights pull-down rows**: moving over an open menu bar pull-down or its cascade highlights the selectable row under it, redraws owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED` going and coming) and sends `WM_MENUSELECT`, as the keyboard highlight does. GUI scripts gain `move X Y`. `pm_menukey_test` has 49 checks.
 - **`MIA_NODISMISS` menu items**: choosing one, by key or click, posts its command and leaves the menu open (no `WM_MENUEND` until menu mode ends otherwise).
 
+### Changed
+- **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
+
 ### Fixed
 - **A thread's slot and memory before it is reported ended**: `end_thread` gave back a thread's `THREADS=` slot and its stack / paging block only after marking it ended, so a `DosWaitThread` that saw it ended (it polls, and wakes at any thread's end) could find the slot still taken and a `DosExecPgm` or `DosCreateThread` right after it fail; `threads_limit_test` failed so once on a slow CI runner. Both now go back first.
 
