@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Frame icons** (ADR-0140 addendum): `FCF_ICON` loads a frame's icon from its `RT_POINTER` resource, `WM_SETICON` / `WM_QUERYICON` set and read it, and the title bar shows it as the system menu (and beside a minimized frame's title). `pm_pointer_test` (57 checks).
 - **Terminal keys as OS/2 keys** (`term_keys.rs`): a terminal's escape sequences for F1–F12, the cursor and editing keys, with Shift / Alt / Control (xterm's and the Linux console's), become extended keys with the PC BIOS's codes and the shift state in `KbdCharIn`, `KbdPeek` and `KbdStringIn` — in binary mode as their two bytes — and ANSI's `ESC[0;n;…p` reassigns them on a terminal too. The SDL windows report the same codes for modified function and cursor keys (Shift+F1 0x54, Ctrl+Left 0x73, F11 0x85 …). `vio_kbd_test` now makes 88 checks (89 below).
 - **`KbdSetHWID`, `KbdSetCustXt`, `KbdSetFgnd`** (KBD reference via EDM/2): the hardware ID `KbdGetHWID` then reports; a per-handle translation table recorded until `KbdSetCp` (its format is not read: the US layout stays); `KbdSetFgnd` succeeds. `KbdSetCustXt` is routed to a registered KBD subsystem too. `vio_kbd_test` (96 checks).
 - **`VioPrtSc`, `VioPrtScToggle`**: the session manager's calls, refused to programs with `ERROR_VIO_SMG_ONLY` as the VIO reference says; routed to a registered VIO subsystem. `vio_kbd_test` (98 checks).

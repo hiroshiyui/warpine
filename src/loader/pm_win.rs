@@ -184,6 +184,11 @@ impl super::Loader {
                 let fcf_accel = if fl_create_flags & FCF_ACCELTABLE != 0 {
                     self.load_accel_table(hmod, id_resources)
                 } else { None };
+                // FCF_ICON: the frame's icon is the RT_POINTER resource with
+                // that id (set once the frame exists, below).
+                let fcf_icon = if fl_create_flags & FCF_ICON != 0 {
+                    self.load_frame_icon(hmod, id_resources, vcpu_id)
+                } else { None };
 
                 // The switch-list title, in the thread's codepage (taken
                 // before the window manager is locked).
@@ -258,6 +263,7 @@ impl super::Loader {
                     let pfn_wp = wm.get_window(h_client).map(|w| w.pfn_wp).unwrap_or(0);
                     (h_frame, h_client, pfn_wp)
                 };
+                if let Some(hptr) = fcf_icon { self.frame_icon_message(h_frame, WM_SETICON, hptr); }
 
                 if phwnd_client_ptr != 0 {
                     self.guest_write::<u32>(phwnd_client_ptr, h_client);

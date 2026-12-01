@@ -127,6 +127,8 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_ERASEBACKGROUND     0x004F
 #define WM_CALCFRAMERECT       0x0053
 #define WM_QUERYFRAMECTLCOUNT  0x0059
+#define WM_SETICON             0x0047
+#define WM_QUERYICON           0x0048
 #define WM_MOUSEMOVE           0x0070
 #define WM_BUTTON1DOWN         0x0071
 #define WM_BUTTON1UP           0x0072

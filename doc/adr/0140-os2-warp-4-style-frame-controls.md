@@ -20,3 +20,8 @@ Warpine's one look (ADR-0121) drew the title bar's controls with pictograms of o
 
 - Frames read as OS/2 windows; every golden picture with a title bar was regenerated (`WARPINE_UPDATE_GOLDEN=1`), and the README's screenshots retaken.
 - Tests that probe title-bar pixels avoid the centred title.
+
+## Addendum (2026-12-02): program icons
+
+Frames have icons now (PM Reference: `FCF_ICON`, `WM_SETICON`, `WM_QUERYICON`): `FCF_ICON` loads the `RT_POINTER` resource `idResources` names, `WM_SETICON` sets one and `WM_QUERYICON` returns it. The title bar draws a frame's icon, scaled by nearest pel, as its system menu in place of the default mini-icon, and a minimized frame's strip shows it left of the title. The picture is kept with the window when it is set, so the compositor never takes the pointer manager's lock under the window manager's.
+

@@ -132,6 +132,10 @@ pub struct OS2Window {
     pub menu_items: Vec<MenuItem>,
     /// HWND of the menu attached to this frame window (WinLoadMenu / FCF_MENU).
     pub menu_hwnd: u32,
+    /// A frame's icon (`FCF_ICON`, `WM_SETICON`; `WM_QUERYICON`): its
+    /// `HPOINTER` (0: none) and the picture the title bar shows, taken
+    /// when it was set (`pm_frame.rs`).
+    pub icon: (u32, Option<std::sync::Arc<crate::gui::pointer::PointerImage>>),
     /// Set by WinDismissDlg; inspected by the DlgRunLoop to end the modal loop.
     pub dialog_dismissed: bool,
     /// The result code passed to WinDismissDlg; returned by WinDlgBox.
@@ -924,6 +928,7 @@ impl WindowManager {
             top_row: 0,
             menu_items: Vec::new(),
             menu_hwnd: 0,
+            icon: (0, None),
             dialog_dismissed: false,
             dialog_result: 0,
             modal_owner: 0,

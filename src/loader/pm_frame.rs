@@ -343,6 +343,8 @@ impl Loader {
         let (hmod, id) = (hmod as u32, id as u32);
         let menu_items = if fl & FCF_MENU != 0 { self.load_menu_resource(hmod, id, tid) } else { None };
         let accel = if fl & FCF_ACCELTABLE != 0 { self.load_accel_table(hmod, id) } else { None };
+        let icon = if fl & FCF_ICON != 0 { self.load_frame_icon(hmod, id, tid) } else { None };
+        if let Some(hptr) = icon { self.frame_icon_message(frame, WM_SETICON, hptr); }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let hmq = wm.get_window(frame).map_or(0, |w| w.hmq);
@@ -530,9 +532,46 @@ impl Loader {
         wm.mark_dirty(frame);
     }
 
+    /// A frame's `WM_SETICON` (mp1 = the `HPOINTER`, 0 for none; TRUE) and
+    /// `WM_QUERYICON` (its icon). The title bar's system menu shows the
+    /// icon (ADR-0140). Warpine's own (unverified): a handle that is no
+    /// pointer is refused (FALSE), and a pointer without a picture (a
+    /// system pointer) is kept but the title bar shows the default mini-icon.
+    pub(super) fn frame_icon_message(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
+        if msg == WM_QUERYICON {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            return wm.is_frame_window(hwnd).then(|| wm.get_window(hwnd).map_or(0, |w| w.icon.0));
+        }
+        // Pointers before the window manager (lock order).
+        let image = if mp1 == 0 { Some(None) } else {
+            self.shared.pointers.lock_or_recover().shape(mp1).map(|s| match s {
+                crate::gui::pointer::PointerShape::Image(img) => Some(img),
+                crate::gui::pointer::PointerShape::System(_) => None,
+            })
+        };
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.is_frame_window(hwnd) { return None; }
+        let Some(image) = image else { return Some(0) };
+        if let Some(w) = wm.get_window_mut(hwnd) { w.icon = (mp1, image); }
+        wm.mark_dirty(hwnd);
+        Some(1)
+    }
+
+    /// The frame icon `FCF_ICON` names: the `RT_POINTER` resource `id` of
+    /// module `hmod` as a new pointer (`None` when there is none).
+    pub(super) fn load_frame_icon(&self, hmod: u32, id: u32, tid: u32) -> Option<u32> {
+        let id = u16::try_from(id).ok()?;
+        let res = self.shared.resource_mgr.lock_or_recover().find(hmod, crate::lx::header::RT_POINTER, id)?;
+        let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
+        let image = super::pointer_codec::decode_pointer_resource(&bytes)?;
+        let shape = crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image));
+        Some(self.shared.pointers.lock_or_recover().create(shape, tid))
+    }
+
     /// `WinDefWindowProc` for the frame formatting messages of a frame
     /// window; `None` when `hwnd` is no frame or `msg` is another message.
     pub(super) fn frame_default_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
+        if matches!(msg, WM_SETICON | WM_QUERYICON) { return self.frame_icon_message(hwnd, msg, mp1); }
         if !matches!(msg, WM_FORMATFRAME | WM_QUERYFRAMECTLCOUNT | WM_CALCFRAMERECT) { return None; }
         let places = {
             let wm = self.shared.window_mgr.lock_or_recover();

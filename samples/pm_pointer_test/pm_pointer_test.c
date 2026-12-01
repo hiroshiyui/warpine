@@ -6,6 +6,7 @@
  *     that WinDestroyPointer frees, PMERR_PARAMETER_OUT_OF_RANGE
  *   - WinSetPointer / WinQueryPointer, NULLHANDLE removing the pointer,
  *     PMERR_INVALID_HPTR for a handle that is no pointer
+ *   - a frame's icon: FCF_ICON loads it, WM_SETICON / WM_QUERYICON
  *   - WinShowPointer: the pointer display level (SV_POINTERLEVEL), never
  *     below zero
  *   - WinLoadPointer: a black-and-white pointer and a bitmap array from
@@ -110,7 +111,8 @@ int main( void )
     HMQ      hmq;
     HWND     frame, client;
     ULONG    flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
-    HWND     entry, button;
+    HWND     entry, button, iconic, iclient;
+    ULONG    iflags = FCF_TITLEBAR | FCF_SYSMENU | FCF_ICON;
     HPOINTER arrow, text, wait, copy, cross, cross2, array;
     char     line[64], *p;
 
@@ -218,6 +220,22 @@ int main( void )
     WinSendMsg( button, WM_MOUSEMOVE, MPFROM2SHORT( 5, 5 ), 0 );
     check( "the arrow over a button", WinQueryPointer( HWND_DESKTOP ) == arrow, TRUE );
     check( "WM_CONTROLPOINTER from the button", asked_id, ID_BUTTON );
+
+    /* A frame's icon: FCF_ICON loads the RT_POINTER resource idResources
+       names; WM_SETICON / WM_QUERYICON set and read it. */
+    iconic = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &iflags, "PointerTest",
+                                 "Icon", 0, NULLHANDLE, ID_PTR_ARRAY, &iclient );
+    check( "FCF_ICON gives the frame an icon",
+           (HPOINTER)WinSendMsg( iconic, WM_QUERYICON, 0, 0 ) != NULLHANDLE, TRUE );
+    check( "a frame without FCF_ICON has none",
+           (HPOINTER)WinSendMsg( frame, WM_QUERYICON, 0, 0 ), NULLHANDLE );
+    check( "WM_SETICON", (LONG)WinSendMsg( iconic, WM_SETICON, (MPARAM)cross, 0 ), TRUE );
+    check( "WM_QUERYICON reports it", (HPOINTER)WinSendMsg( iconic, WM_QUERYICON, 0, 0 ) == cross, TRUE );
+    check( "WM_SETICON with no pointer", (LONG)WinSendMsg( iconic, WM_SETICON, (MPARAM)BAD_HPTR, 0 ), FALSE );
+    check( "WM_SETICON NULLHANDLE removes it",
+           (LONG)WinSendMsg( iconic, WM_SETICON, 0, 0 ) == TRUE
+           && (HPOINTER)WinSendMsg( iconic, WM_QUERYICON, 0, 0 ) == NULLHANDLE, TRUE );
+    WinDestroyWindow( iconic );
 
     check( "WinDestroyPointer cross", WinDestroyPointer( cross ), TRUE );
     check( "WinDestroyPointer second cross", WinDestroyPointer( cross2 ), TRUE );

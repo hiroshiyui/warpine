@@ -4783,7 +4783,7 @@ fn gui_pm_query_test_checks_lookups_input_state_and_system_colours() {
 /// which the program must not notice.
 #[test]
 fn gui_pm_pointer_test_sets_and_loads_pointers() {
-    assert_sample_checks_pass("samples/pm_pointer_test/pm_pointer_test.exe", "pm_pointer_test", 51);
+    assert_sample_checks_pass("samples/pm_pointer_test/pm_pointer_test.exe", "pm_pointer_test", 57);
 }
 
 /// pm_typeahead_test: keyboard input is routed when the program reads it.

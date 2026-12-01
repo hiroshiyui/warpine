@@ -150,6 +150,9 @@ struct FrameChrome<'a> {
     /// title bar has no buttons, a maximized frame's maximize button is a
     /// restore button.
     state: u32,
+    /// The frame's icon (`WM_SETICON`), drawn as its system menu and in a
+    /// minimized frame's strip; `None`: the default mini-icon.
+    icon: Option<&'a super::pointer::PointerImage>,
 }
 
 /// The colours of a title bar: `SYSCLR_ACTIVETITLE` / `SYSCLR_INACTIVETITLE`
@@ -215,16 +218,44 @@ fn draw_outline(buf: &mut [u32], buf_w: usize, x0: i32, y0: i32, x1: i32, y1: i3
     draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, ink);
 }
 
+/// Draw `icon` scaled (nearest pel) into the `size` × `size` square at
+/// `(x, y)`, keeping its aspect ratio; pels at least half opaque are drawn.
+fn draw_icon_scaled(buf: &mut [u32], buf_w: usize, x: i32, y: i32, size: i32,
+                    icon: &super::pointer::PointerImage) {
+    let (iw, ih) = (icon.width as i32, icon.height as i32);
+    if size <= 0 || iw <= 0 || ih <= 0 || icon.rgba.len() < (iw * ih * 4) as usize { return; }
+    let buf_h = (buf.len() / buf_w.max(1)) as i32;
+    let side = iw.max(ih);
+    for dy in 0..size {
+        for dx in 0..size {
+            // The icon centred in a square of its longer side.
+            let sx = dx * side / size - (side - iw) / 2;
+            let sy = dy * side / size - (side - ih) / 2;
+            if sx < 0 || sy < 0 || sx >= iw || sy >= ih { continue; }
+            let i = ((sy * iw + sx) * 4) as usize;
+            let [r, g, b, a] = [icon.rgba[i], icon.rgba[i + 1], icon.rgba[i + 2], icon.rgba[i + 3]];
+            let (px, py) = (x + dx, y + dy);
+            if a < 0x80 || px < 0 || py < 0 || px >= buf_w as i32 || py >= buf_h { continue; }
+            buf[py as usize * buf_w + px as usize] = 0xFF00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
+        }
+    }
+}
+
 /// Draw one title-bar control in the OS/2 Warp 4 style (ADR-0140,
 /// Warpine's own drawing of the public look, not IBM's bitmaps): a raised
 /// button with a square pictogram — a small square to minimize or hide, a
 /// large one to maximize, a small square inside a large one to restore —
 /// and the system menu as a flat mini-icon. `(x, y)` is the control's
 /// top-left corner; it is `CHROME_BTN_W` wide and `h` tall.
-fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, glyph: ButtonGlyph) {
+fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, glyph: ButtonGlyph,
+                      icon: Option<&super::pointer::PointerImage>) {
     let w = CHROME_BTN_W;
     let ink = CHROME_DARK_COLOR;
     if let ButtonGlyph::SysMenu = glyph {
+        if let Some(icon) = icon {
+            draw_icon_scaled(buf, buf_w, x + 1, y + 1, (w - 2).min(h - 1), icon);
+            return;
+        }
         // A mini-icon of a window (no program icon yet: FCF_ICON is not
         // drawn): a white window with a grey title stripe, no button
         // around it.
@@ -316,29 +347,33 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         let btn_h = title_h - 2 * CHROME_BTN_INSET_Y - 1;
         let mut text_left = c.x + 4;
         if c.state & WS_MINIMIZED != 0 {
-            // A minimized frame: its title only.
+            // A minimized frame: its icon (if it has one) and title.
+            if let Some(icon) = c.icon {
+                draw_icon_scaled(buf, buf_w, text_left, btn_y, btn_h, icon);
+                text_left += btn_h + 4;
+            }
             let text_y = c.top + (title_h - GLYPH_H) / 2;
-            let title = font::fit_text(c.title, c.cx - 8, FontSpec::SYSTEM_BOLD);
+            let title = font::fit_text(c.title, (c.x + c.cx - 4 - text_left).max(0), FontSpec::SYSTEM_BOLD);
             draw_text_screen(buf, buf_w, buf_h, text_left, text_y, title,
                              text_color, FontSpec::SYSTEM_BOLD);
             return;
         }
         if c.frame_flags & FCF_SYSMENU != 0 {
-            draw_chrome_button(buf, buf_w, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu);
+            draw_chrome_button(buf, buf_w, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, c.icon);
             text_left = c.x + SYSMENU_ICON_X + CHROME_BTN_W + 4;
         }
 
         // Right-side buttons: close, then maximise and minimise when present.
         let mut btn_x = c.x + c.cx - CHROME_BTN_MARGIN - CHROME_BTN_W;
-        draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, ButtonGlyph::Close);
+        draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, ButtonGlyph::Close, None);
         if c.frame_flags & FCF_MAXBUTTON != 0 {
             btn_x -= CHROME_BTN_W + CHROME_BTN_GAP;
             let glyph = if c.state & WS_MAXIMIZED != 0 { ButtonGlyph::Restore } else { ButtonGlyph::Maximize };
-            draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph);
+            draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph, None);
         }
         if let Some(glyph) = min_slot_glyph(c.frame_flags) {
             btn_x -= CHROME_BTN_W + CHROME_BTN_GAP;
-            draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph);
+            draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph, None);
         }
 
         // Title text, centred between the controls as OS/2 draws it
@@ -562,6 +597,8 @@ struct ChromeCache {
     cjk: CjkRegion,
     /// Title-bar colours.
     colors: TitleColors,
+    /// The frame's icon picture (`WM_SETICON`).
+    icon: Option<Arc<super::pointer::PointerImage>>,
     /// `cx` × `title_bar_h(frame_flags)`.
     title_px: Vec<u32>,
     menu: Option<MenuChrome>,
@@ -572,7 +609,7 @@ struct ChromeCache {
 impl ChromeCache {
     fn new() -> Self {
         ChromeCache { title: String::new(), cx: 0, frame_flags: 0, state: 0, focused: false, cjk: CjkRegion::Auto,
-                      colors: TitleColors::default(), title_px: Vec::new(), menu: None, stale: true }
+                      colors: TitleColors::default(), icon: None, title_px: Vec::new(), menu: None, stale: true }
     }
 
     /// Bring the cached state up to date; returns whether it changed (or
@@ -615,6 +652,19 @@ impl ChromeCache {
         changed
     }
 
+    /// Show `icon` as the frame's icon from now on; returns whether it
+    /// changed (the chrome must then be redrawn).
+    fn set_icon(&mut self, icon: Option<&Arc<super::pointer::PointerImage>>) -> bool {
+        let changed = match (&self.icon, icon) {
+            (None, None) => false,
+            (Some(a), Some(b)) => !Arc::ptr_eq(a, b),
+            _ => true,
+        };
+        if changed { self.icon = icon.cloned(); }
+        self.stale |= changed;
+        changed
+    }
+
     /// Draw the title bar in `colors` from now on; returns whether they
     /// changed (the chrome must then be redrawn).
     fn set_colors(&mut self, colors: TitleColors) -> bool {
@@ -630,7 +680,7 @@ impl ChromeCache {
         let (w, th) = (self.cx.max(0) as usize, title_bar_h(self.frame_flags));
         self.title_px = vec![0; w * th as usize];
         if !self.title_px.is_empty() {
-            draw_title_bar(&mut self.title_px, w, &FrameChrome { colors: self.colors,
+            draw_title_bar(&mut self.title_px, w, &FrameChrome { icon: self.icon.as_deref(), colors: self.colors,
                 x: 0, top: 0, cx: self.cx, cy: th, frame_flags: self.frame_flags,
                 title: &self.title, focused: self.focused, state: self.state, cjk: self.cjk,
             });
@@ -740,7 +790,7 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     };
     blit(buf, &fb.buffer, fb.width as i32, p.client);
     blit(buf, &chrome.title_px, chrome.cx, p.title);
-    draw_frame_border(buf, buf_w, &FrameChrome { colors: Default::default(),
+    draw_frame_border(buf, buf_w, &FrameChrome { icon: None, colors: Default::default(),
         x: p.frame.x0, top: p.frame.y0, cx: p.frame.width(), cy: p.frame.height(),
         frame_flags: p.frame_flags, title: "", focused: false, state: 0, cjk: CjkRegion::Auto,
     }, clip);
@@ -1748,7 +1798,7 @@ impl SdlRenderer {
                 // Title and menu text follow the frame's queue codepage.
                 let cjk = wm.queue_codepage(hwnd).map_or(CjkRegion::Auto, CjkRegion::from_codepage);
                 let cache = chrome.entry(hwnd).or_insert_with(ChromeCache::new);
-                let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(title_colors);
+                let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(title_colors) | cache.set_icon(w.icon.1.as_ref());
                 // A flashing frame (WinFlashWindow) swaps active and inactive.
                 let active = wm.frame_flash.title_active(hwnd, hwnd == focused);
                 if cache.sync(&w.text, w.cx, frame_flags, state, active, menu, bar_w) || cjk_changed {
@@ -3508,7 +3558,7 @@ mod tests {
     /// Chrome for a 200×100 frame at (10, 10) in a 240×140 buffer.
     fn chrome_buf(frame_flags: u32, focused: bool) -> Vec<u32> {
         let mut buf = vec![0x00FF_00FFu32; 240 * 140];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
             x: 10, top: 10, cx: 200, cy: 100, frame_flags, title: "Title", focused, cjk: super::CjkRegion::Auto, state: 0,
         });
         buf
@@ -3552,12 +3602,34 @@ mod tests {
         assert_eq!(buf[12 * 240 + (10 + 3 + CHROME_BTN_W + 1) as usize], CHROME_TITLE_INACTIVE);
     }
 
+    /// A frame's icon (WM_SETICON) is its system menu, scaled into the
+    /// slot, and a minimized frame shows it left of its title.
+    #[test]
+    fn the_frame_icon_is_the_system_menu() {
+        let red = super::super::pointer::PointerImage { width: 4, height: 4, hot_x: 0, hot_y: 0,
+            rgba: [0xFF, 0, 0, 0xFF].repeat(16) };
+        let draw = |state: u32| {
+            let mut buf = vec![0x00FF_00FFu32; 240 * 140];
+            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: Some(&red), colors: Default::default(),
+                x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR | FCF_SYSMENU,
+                title: "T", focused: true, cjk: super::CjkRegion::Auto, state });
+            buf
+        };
+        let buf = draw(0);
+        let reds = |buf: &[u32], x0: i32, x1: i32| (x0..x1).flat_map(|x| (10..10 + CHROME_TITLE_H).map(move |y| (x, y)))
+            .filter(|&(x, y)| buf[y as usize * 240 + x as usize] == 0xFFFF_0000).count();
+        let sys = 10 + super::SYSMENU_ICON_X;
+        assert!(reds(&buf, sys, sys + CHROME_BTN_W) > 50, "the icon fills the system menu's slot");
+        let buf = draw(WS_MINIMIZED);
+        assert!(reds(&buf, 10, 10 + CHROME_TITLE_H + 4) > 50, "a minimized frame shows its icon");
+    }
+
     /// Without FCF_MINBUTTON / FCF_MAXBUTTON only the close button is drawn,
     /// and a long title is clipped before it.
     #[test]
     fn frame_chrome_omits_absent_buttons_and_clips_title() {
         let mut buf = vec![0u32; 240 * 140];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
             x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR,
             title: "A very long window title that cannot possibly fit in the bar", focused: true, cjk: super::CjkRegion::Auto, state: 0,
         });
@@ -3581,7 +3653,7 @@ mod tests {
         let flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINBUTTON | FCF_MAXBUTTON;
         let draw = |state: u32| {
             let mut buf = vec![0u32; 240 * 140];
-            draw_frame_chrome(&mut buf, 240, &FrameChrome { colors: Default::default(),
+            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
                 x: 10, top: 10, cx: 200, cy: 100, frame_flags: flags, title: "T", focused: true, state, cjk: super::CjkRegion::Auto,
             });
             buf
@@ -3607,7 +3679,7 @@ mod tests {
         use crate::loader::constants::{FCF_HIDEBUTTON, FCF_HIDEMAX, FCF_MINMAX};
         let draw = |flags: u32| {
             let mut buf = vec![0u32; 240 * 140];
-            draw_frame_chrome(&mut buf, 240, &FrameChrome { colors: Default::default(),
+            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
                 x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR | flags, title: "T",
                 focused: true, state: 0, cjk: super::CjkRegion::Auto,
             });
@@ -3643,7 +3715,7 @@ mod tests {
         assert_eq!(shown, FCF_TITLEBAR | FCF_BORDER);
         assert_eq!(display_flags(flags, WS_MAXIMIZED), flags);
         let mut buf = vec![0u32; 240 * 40];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
             x: 0, top: 0, cx: MINIMIZED_CX, cy: MINIMIZED_CY, frame_flags: shown,
             title: "Iconic", focused: true, state: WS_MINIMIZED, cjk: super::CjkRegion::Auto,
         });
