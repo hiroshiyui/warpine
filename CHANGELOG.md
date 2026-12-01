@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **More 16-bit VIO and MOU calls**: `VioCheckCharType`, `MouGetHotKey` / `MouSetHotKey` and `MouGetThreshold` / `MouSetThreshold` reach the 32-bit code from 16-bit programs (they were missing from the 16-bit signature table). `ne_vio_test` has 30 checks.
 - **16-bit shell calls** (`ne_shell16.rs`): the profile calls (`Prf*` and the older `WinQueryProfile*` / `WinWriteProfile*`) and the switch list (`WinAddSwitchEntry` … `WinSwitchToProgram`, from PMSHAPI or OS/2 1.x's `OS2SM`) for 16-bit programs; a 16-bit call's 32-bit result now comes back in DX:AX. `ne_dos_test` (159 checks) uses a private profile and a switch entry.
 - **16-bit queues, NLS and code pages** (`ne_que16.rs`): the eight QUECALLS calls (their 16-bit imports reached no dispatcher), `DosCaseMap`, `DosGetCollate`, `DosGetCtryInfo`, `DosSetCp` and `DosSetProcCp` for 16-bit programs. `ne_dos_test` (143 checks) passes an element through a queue.
 - **16-bit asynchronous I/O, suballocation, DosFileIO and device calls** (`ne_misc16.rs`): `DosReadAsync` / `DosWriteAsync` (clearing their RAM semaphore), `DosSubSet` / `DosSubAlloc` / `DosSubFree`, `DosFileIO` (its command list parsed by `fileio16.rs`, a new fuzz target), `DosDevIOCtl` / `DosDevIOCtl2`, `DosDevConfig`, `DosQFSAttach`, `DosPhysicalDisk`, `DosSetVec` (recorded), `DosR2StackRealloc`, and refusals for `DosFSAttach` / `DosFSCtl`. `ne_dos_test` has 128 checks.

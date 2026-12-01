@@ -9,16 +9,23 @@
  * VioGetCurPos, VioWrtCharStrAtt read back with VioReadCellStr,
  * VioWrtNChar, VioScrollUp clearing a row, the logical video buffer
  * (VioGetBuf, VioShowBuf, VioGetPhysBuf refused), the full-screen
- * protocol's refusals, VioGetFont / VioSetFont (8 x 16 only, the font a
+ * protocol's refusals, VioCheckCharType, the mouse hot key,
+ * VioGetFont / VioSetFont (8 x 16 only, the font a
  * far pointer), KbdGetStatus, and KbdCharIn
  * reading the key the test pipes in ("k"). Output lines are
  * "ne_vio_test: <check>: ok" (or FAIL); the exit code is the failures.
  */
 #define INCL_VIO
 #define INCL_KBD
+#define INCL_MOU
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
+
+/* In Open Watcom's 16-bit os2.lib but not its 1.x headers. */
+USHORT APIENTRY VioCheckCharType( PUSHORT, USHORT, USHORT, HVIO );
+USHORT APIENTRY MouGetHotKey( PUSHORT, HMOU );
+USHORT APIENTRY MouSetHotKey( PUSHORT, HMOU );
 
 static int checks, failures;
 
@@ -118,6 +125,17 @@ int main( void )
         check( "VioSetFont 8x8 refused", VioSetFont( &fi, 0 ), 467 );
         fi.cyCell = 16;
         check( "VioSetFont of the ROM font", VioSetFont( &fi, 0 ), 0 );
+    }
+    {
+        USHORT    type = 0xFFFF, hot = 0xFFFF;
+        HMOU      hmou;
+        check( "VioCheckCharType (a plain cell)", VioCheckCharType( &type, 0, 0, 0 ) == 0 && type == 0, 1 );
+        if( MouOpen( NULL, &hmou ) == 0 ) {
+            check( "MouGetHotKey", MouGetHotKey( &hot, hmou ), 0 );
+            check( "MouSetHotKey", MouSetHotKey( &hot, hmou ), 0 );
+            MouClose( hmou );
+        }
+        /* Headless there is no mouse: MouOpen fails and the checks are skipped. */
     }
     ki.cb = sizeof( ki );
     check( "KbdGetStatus", KbdGetStatus( &ki, 0 ), 0 );

@@ -2203,7 +2203,7 @@ fn a_16_bit_program_uses_vio_and_kbd() {
     const SAMPLE: &str = "samples/ne_vio_test/ne_vio_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
-    assert!(out.contains("ne_vio_test: done 29/29"), "{out}");
+    assert!(out.contains("ne_vio_test: done 30/30"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

@@ -53,10 +53,12 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Mou, 1, "ppw"), // MouGetPtrShape
     (Sub::Mou, 2, "ppw"), // MouSetPtrShape
     (Sub::Mou, 3, "pw"), // MouGetNumMickeys
+    (Sub::Mou, 4, "pw"), // MouGetHotKey
     (Sub::Mou, 6, "pw"), // MouGetScaleFact
     (Sub::Mou, 7, "w"), // MouFlushQue
     (Sub::Mou, 8, "pw"), // MouGetNumButtons
     (Sub::Mou, 9, "w"), // MouClose
+    (Sub::Mou, 10, "pw"), // MouSetHotKey
     (Sub::Mou, 11, "pw"), // MouSetScaleFact
     (Sub::Mou, 13, "pw"), // MouGetNumQueEl
     (Sub::Mou, 14, ""), // MouDeRegister
@@ -73,6 +75,8 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Mou, 25, "pw"), // MouSetDevStatus
     (Sub::Mou, 26, "w"), // MouDrawPtr
     (Sub::Mou, 27, "p"), // MouInitReal
+    (Sub::Mou, 29, "pw"), // MouGetThreshold
+    (Sub::Mou, 30, "pw"), // MouSetThreshold
     (Sub::Vio, 1, "w"), // VioEndPopUp
     (Sub::Vio, 3, "pw"), // VioGetAnsi
     (Sub::Vio, 5, "ww"), // VioSetAnsi
@@ -112,6 +116,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 51, "pw"), // VioSetState
     (Sub::Vio, 52, "pwwww"), // VioWrtNCell
     (Sub::Vio, 53, "pwwww"), // VioWrtNChar
+    (Sub::Vio, 75, "pwww"), // VioCheckCharType
 ];
 
 /// The signature of `sub`'s call `ord`.
@@ -169,6 +174,10 @@ mod tests {
         assert_eq!(Sub::of(KBDCALLS_BASE + 4), Some((Sub::Kbd, 4)));
         assert_eq!(Sub::of(MOUCALLS_BASE + 7), Some((Sub::Mou, 7)));
         assert_eq!(Sub::of(5), None, "DOSCALLS");
+        // The mouse hot key and threshold, VioCheckCharType.
+        for (sub, ord, sig) in [(Sub::Mou, 4, "pw"), (Sub::Mou, 10, "pw"), (Sub::Mou, 29, "pw"), (Sub::Mou, 30, "pw"), (Sub::Vio, 75, "pwww")] {
+            assert_eq!(signature(sub, ord), Some(sig), "{sub:?} {ord}");
+        }
     }
 
     /// A 16-bit call's arguments become the 32-bit slots the dispatcher
