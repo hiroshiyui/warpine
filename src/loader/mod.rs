@@ -153,6 +153,7 @@ mod critsec;
 pub mod dostimer;
 pub mod suballoc;
 pub mod suballoc_table;
+pub mod seg16;
 mod modpath;
 
 pub use constants::*;
@@ -536,6 +537,8 @@ pub struct SharedState {
     /// or PMGPI); set before its first thread runs. Calls OS/2 refuses to
     /// PM programs (`DosSetSignalExceptionFocus`) check it.
     pub pm_app: AtomicBool,
+    /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
+    pub seg16: Mutex<seg16::Seg16Table>,
     /// The VIO session's mouse (MOUCALLS): event queue, pointer, settings.
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
@@ -668,6 +671,7 @@ impl Loader {
             kbd_cond: Condvar::new(),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
+            seg16: Mutex::new(seg16::Seg16Table::default()),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
@@ -796,6 +800,7 @@ impl Loader {
             kbd_cond:     Condvar::new(),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
+            seg16: Mutex::new(seg16::Seg16Table::default()),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),

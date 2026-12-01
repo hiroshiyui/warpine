@@ -408,6 +408,21 @@ impl super::Loader {
                     let p_global = read_far_ptr(4);
                     self.dos_get_info_seg(vcpu_id, p_global, p_local)
                 }
+                // DosAllocSeg(Size, pSel:far, Flags) — ordinal 34 (Pascal:
+                // Flags nearest the top).
+                34 => self.dos_alloc_seg16(read_arg16(6), read_far_ptr(2), read_arg16(0)),
+                // DosReallocSeg(Size, Sel) — 38.
+                38 => self.dos_realloc_seg16(read_arg16(2), read_arg16(0)),
+                // DosFreeSeg(Sel) — 39.
+                39 => self.dos_free_seg16(read_arg16(0)),
+                // DosAllocHuge(NumSeg, Size, pSel:far, MaxNumSeg, Flags) — 40.
+                40 => self.dos_alloc_huge16(read_arg16(10), read_arg16(8), read_far_ptr(4), read_arg16(2), read_arg16(0)),
+                // DosReallocHuge(NumSeg, Size, Sel) — 42.
+                42 => self.dos_realloc_huge16(read_arg16(4), read_arg16(2), read_arg16(0)),
+                // DosLockSeg(Sel) / DosUnlockSeg(Sel) — 122 / 123.
+                122 | 123 => self.dos_lock_seg16(read_arg16(0)),
+                // DosSizeSeg(Sel, pSize:far) — 126.
+                126 => self.dos_size_seg16(read_arg16(4), read_far_ptr(0)),
                 // DosGetHugeShift(pShift:far) — ordinal 41: the selectors of
                 // a huge block are (1 << shift) apart; Warpine's tiles are
                 // consecutive GDT entries, 8 apart.
@@ -493,6 +508,13 @@ impl super::Loader {
             match ordinal {
                 5 => 4,    // DosExit: 2 + 2
                 8 => 8,    // DosGetInfoSeg: 4 + 4
+                34 => 8,   // DosAllocSeg: Size + pSel:far + Flags
+                38 => 4,   // DosReallocSeg: Size + Sel
+                39 => 2,   // DosFreeSeg: Sel
+                40 => 12,  // DosAllocHuge: NumSeg + Size + pSel:far + MaxNumSeg + Flags
+                42 => 6,   // DosReallocHuge: NumSeg + Size + Sel
+                122 | 123 => 2, // DosLockSeg / DosUnlockSeg: Sel
+                126 => 6,  // DosSizeSeg: Sel + pSize:far
                 41 => 4,   // DosGetHugeShift: pShift:far
                 49 => 4,   // DosGetMachineMode: pMode:far
                 91 => 8,   // DosGetEnv: pEnvSel:far + pCmdOffset:far

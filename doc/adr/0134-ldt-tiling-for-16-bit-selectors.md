@@ -16,7 +16,7 @@ Warpine put its tiles in the GDT, six descriptors in: tile `i` had the selector 
 - **Tiles are 16-bit data descriptors by default** (DPL 3, read/write, limit 64 KB − 1, accessed bit set so that the processor never writes the table). Tiles that hold a 16-bit program's segments get that segment's descriptor instead: code (execute/read) for code segments, and the segment's size as limit (as the GDT tiles had). The NE thunk tile is a code tile.
 - **Every 16-bit selector Warpine hands out is an LDT selector:** the NE segments and their fixups, the entry registers and `DosGetEnv`, the information segments (`DosGetInfoSeg`, the `LINFOSEG`), and `DosFlatToSel`. `DosSelToFlat` takes LDT selectors (and, for now, the GDT code tiles).
 - **The GDT keeps** the fixed descriptors (0x08 flat code, 0x10 flat data, 0x18 FS, the 16-bit aliases 0x20 / 0x28), the code tiles for 32-bit programs' 16:16 code until Far16 thunks are reworked (the next step of the 16-bit plan), the ring-0 descriptors and the TSS (ADR-0113), and the LDT's descriptor.
-- **Next, on this base:** a 16-bit segment allocator (`DosAllocSeg`, `DosReallocSeg`, `DosFreeSeg`, `DosAllocHuge` with `DosGetHugeShift` = 3) handing out tiles of the allocator's memory; 16-bit shared segments in the shared arena's tiles.
+- **On this base:** a 16-bit segment allocator (`seg16.rs`: `DosAllocSeg`, `DosReallocSeg`, `DosFreeSeg`, `DosAllocHuge`, `DosReallocHuge`, `DosSizeSeg`, `DosLockSeg` / `DosUnlockSeg`, with `DosGetHugeShift` = 3) hands out whole tiles of the process's memory, each descriptor limited to the segment's size; next, 16-bit shared segments in the shared arena's tiles.
 
 ## Consequences
 

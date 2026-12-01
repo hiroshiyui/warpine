@@ -82,7 +82,26 @@ impl MemoryManager {
     /// environment segment). The space skipped to reach the tile goes to
     /// the free list.
     pub fn alloc_tile_aligned(&mut self, size: u32) -> Option<u32> {
-        let aligned = self.next_free.checked_next_multiple_of(super::constants::TILE_SIZE)?;
+        const TILE: u32 = super::constants::TILE_SIZE;
+        let size_pages = (size.checked_add(4095)?) & !4095;
+        // A freed block holding a tile-aligned run of `size`: what lies
+        // before and after the run stays free.
+        let fit = self.free_list.iter().position(|b| {
+            b.addr.checked_next_multiple_of(TILE)
+                .and_then(|a| a.checked_add(size_pages))
+                .is_some_and(|e| e <= b.addr + b._size)
+        });
+        if let Some(i) = fit {
+            let b = self.free_list.remove(i);
+            let addr = b.addr.next_multiple_of(TILE);
+            if addr > b.addr { self.free_list.push(AllocBlock { addr: b.addr, _size: addr - b.addr }); }
+            let end = addr + size_pages;
+            if end < b.addr + b._size { self.free_list.push(AllocBlock { addr: end, _size: b.addr + b._size - end }); }
+            self.allocated.push(AllocBlock { addr, _size: size_pages });
+            self.note(addr, size_pages, true);
+            return Some(addr);
+        }
+        let aligned = self.next_free.checked_next_multiple_of(TILE)?;
         if aligned > self.next_free && aligned <= self.limit {
             self.free_list.push(AllocBlock { addr: self.next_free, _size: aligned - self.next_free });
             self.next_free = aligned;
@@ -697,6 +716,8 @@ mod tests {
         assert_eq!(m.alloc(4096), Some(a + 4096), "the gap is reused");
         let t2 = m.alloc_tile_aligned(TILE_SIZE).unwrap();
         assert_eq!(t2, t + TILE_SIZE);
+        assert!(m.free(t2));
+        assert_eq!(m.alloc_tile_aligned(TILE_SIZE), Some(t2), "a freed tile comes back");
         let mut full = super::MemoryManager::new(0x0200_0000, 0x0200_1000);
         full.alloc(4096).unwrap();
         assert_eq!(full.alloc_tile_aligned(1), None, "no tile left");

@@ -2093,6 +2093,23 @@ fn a_16_bit_program_gets_its_environment_at_the_start() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// ne_seg_test (ADR-0134): DosAllocSeg gives an LDT tile sized to the
+/// segment, DosSizeSeg / DosReallocSeg / DosLockSeg / DosUnlockSeg /
+/// DosFreeSeg work on it, a huge block's selectors are 1 << shift apart and
+/// DosReallocHuge grows it; a read past a segment's size faults.
+#[test]
+fn a_16_bit_program_allocates_segments() {
+    const SAMPLE: &str = "samples/ne_seg_test/ne_seg_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 15);
+    let checks: Vec<&str> = out.lines().filter(|l| l.starts_with("ne_seg_test: ")).collect();
+    assert_eq!(checks.len(), 9, "every check reported:\n{out}");
+    assert!(checks.iter().all(|l| l.ends_with(": ok")), "{out}");
+    assert!(out.contains("ne_seg_test info: reading past the end"), "{out}");
+    assert!(!out.contains("went on: FAIL"), "a read past the end must fault:\n{out}");
+    assert_ne!(code, 0, "{out}");
+}
+
 /// ne_hello: 16-bit NE format DosWrite + DosExit — pure assembly, no CRT.
 #[test]
 fn test_ne_hello() {

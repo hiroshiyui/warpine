@@ -1,0 +1,17 @@
+# ne_seg_test.lnk — wlink directive file for the 16-bit segment test
+format os2
+option nodefaultlibs
+option stack=0x800
+import DosExit DOSCALLS.5
+import DosAllocSeg DOSCALLS.34
+import DosReallocSeg DOSCALLS.38
+import DosFreeSeg DOSCALLS.39
+import DosAllocHuge DOSCALLS.40
+import DosGetHugeShift DOSCALLS.41
+import DosReallocHuge DOSCALLS.42
+import DosLockSeg DOSCALLS.122
+import DosUnlockSeg DOSCALLS.123
+import DosSizeSeg DOSCALLS.126
+import DosWrite DOSCALLS.138
+file ne_seg_test.o
+name ne_seg_test.exe
