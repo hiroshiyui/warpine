@@ -1,0 +1,14 @@
+# ne_startup_test.lnk — wlink directive file for the 16-bit startup test
+format os2
+option nodefaultlibs
+option stack=0x800
+import DosExit DOSCALLS.5
+import DosGetInfoSeg DOSCALLS.8
+import DosGetHugeShift DOSCALLS.41
+import DosGetMachineMode DOSCALLS.49
+import DosGetEnv DOSCALLS.91
+import DosGetVersion DOSCALLS.92
+import DosGetPID DOSCALLS.94
+import DosWrite DOSCALLS.138
+file ne_startup_test.o
+name ne_startup_test.exe

@@ -119,7 +119,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Application compatibility
 
-- [ ] **16-bit (NE)**: the Watcom 16-bit CRT (LDT selectors); 16-bit code calling 32-bit DLLs; more DOSCALLS / VIOCALLS / KBDCALLS ordinals; entry registers (AX environment, BX command line); real 16-bit `DosGetEnv` / `DosGetPID`.
+- [ ] **16-bit (NE)**: the selector model and a 16-bit segment allocator (`DosAllocSeg` / `DosReallocSeg` / `DosFreeSeg` / `DosAllocHuge`; an ADR first); the Watcom 16-bit CRT (LDT selectors); 16-bit code calling 32-bit DLLs; more DOSCALLS / VIOCALLS / KBDCALLS ordinals.
 - [ ] **Far16 thunks**: dispatch 16-bit calls through thunks (now bypassed, returning 0, e.g. `DosGetInfoSeg`); OS/2's tiling `(sel >> 3) << 16`.
 - [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; REXXUTIL screen and keyboard functions, EAs, INI files, WPS objects; `TRACE ?`; a separate error output.
 - [ ] **Session clock**: `DosSetDateTime` reaching running processes (ADR-0039).

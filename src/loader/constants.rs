@@ -979,6 +979,7 @@ pub const ERROR_FILE_NOT_FOUND: u32 = 2;
 pub const ERROR_PATH_NOT_FOUND: u32 = 3;
 pub const ERROR_ACCESS_DENIED: u32 = 5;
 pub const ERROR_INVALID_HANDLE: u32 = 6;
+pub const ERROR_INVALID_ACCESS: u32 = 12;
 pub const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
 pub const ERROR_INVALID_DRIVE: u32 = 15;
 pub const ERROR_INVALID_FUNCTION: u32 = 1;
@@ -1698,6 +1699,11 @@ pub const QSV_PAGE_SIZE: u32 = 10;
 /// 20, `QSV_VERSION_MINOR` 45; `WinQueryVersion`).
 pub const OS2_VERSION_MAJOR: u32 = 20;
 pub const OS2_VERSION_MINOR: u32 = 45;
+/// `DosGetHugeShift`: a huge block's selectors are `1 << 3` apart (the
+/// GDT tiles are consecutive descriptors).
+pub const HUGE_SHIFT_16: u16 = 3;
+/// `DosGetMachineMode`: OS/2 mode (0 would be DOS mode).
+pub const MACHINE_MODE_OS2: u8 = 1;
 pub const QSV_VERSION_MAJOR: u32 = 11;
 pub const QSV_VERSION_MINOR: u32 = 12;
 pub const QSV_VERSION_REVISION: u32 = 13;

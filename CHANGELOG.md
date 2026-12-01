@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **16-bit program startup** (OS/2 1.x's convention): an NE program starts with AX = its environment segment's selector and BX = the command line's offset, the environment at offset 0 of its tile; `DosGetEnv` (91) answers the same (it gave selector 0), `DosGetPID` (94) fills its `PIDINFO`, and `DosGetVersion` (92, 20.45), `DosGetHugeShift` (41, 3) and `DosGetMachineMode` (49, OS/2 mode) are new. New sample `ne_startup_test` (10 checks).
 - **Program-list stubs**: `PrfAddProgram`, `PrfChangeProgram`, `PrfDestroyGroup`, `PrfQueryDefinition`, `PrfQueryProgramTitles` and `PrfRemoveProgram` (PMSHAPI 104–113) fail cleanly with `PMERR_INVALID_PROGRAM_HANDLE`: OS/2 1.x's program list has no public description, so Warpine's is empty until program objects come from the Workplace Shell. `pmshl.h` declares them with `HPROGRAM`, `SGH_ROOT` and `PROGTITLE`. `pm_profile_test` has 94 checks. 1056 entry points.
 - **Shared suballocation pools** (ADR-0133): a `DosSubSetMem` pool in shared memory is one pool for the session's processes: others attach to it, blocks one takes are taken for all, and it ends with its last attach or its block. Its bookkeeping is a checked session table (new fuzz target `suballoc_table`). `shmem_test` has 47 checks + 28 in the child.
 - **Semaphore limits from the Control Program Guide** (ADR-0050 addendum): 65536 shared semaphores per session (was 512) and 65536 private semaphores per process (was unbounded), both `ERROR_TOO_MANY_SEMAPHORES`; one shared semaphore takes 136 processes (was 28; Warpine's own, unverified). The segment is a sparse memfd with a used-slot bitmap, and creating or opening a semaphore sweeps only the slot it finds. `semquery_test` has 84 checks.
@@ -26,6 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
 
 ### Fixed
+- **16-bit DOSCALLS ordinals**: 41, 49, 91, 92 and 94 were handled as `DosSetSigHandler`, `DosSetVec`, —, `DosGetPID` and `DosGetEnv` with wrong argument sizes, so a caller's stack was cleaned up wrongly; they are `DosGetHugeShift`, `DosGetMachineMode`, `DosGetEnv`, `DosGetVersion` and `DosGetPID` (Open Watcom's import library).
 - **A thread's slot and memory before it is reported ended**: `end_thread` gave back a thread's `THREADS=` slot and its stack / paging block only after marking it ended, so a `DosWaitThread` that saw it ended (it polls, and wakes at any thread's end) could find the slot still taken and a `DosExecPgm` or `DosCreateThread` right after it fail; `threads_limit_test` failed so once on a slow CI runner. Both now go back first.
 
 ## [0.0.21] - 2026-11-27

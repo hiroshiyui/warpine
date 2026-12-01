@@ -156,8 +156,11 @@ impl super::Loader {
         // Reuse common setup: TIB, PIB, environment, BDA
         let (env_block, cmdline_offset) = self.startup_block();
         let cmdline_offset = cmdline_offset as u32;
+        // The environment starts a tile: its selector (AX at entry,
+        // DosGetEnv, the LINFOSEG) addresses it at offset 0, as OS/2 1.x
+        // programs read it.
         let env_addr = self.shared.mem_mgr.lock_or_recover()
-            .alloc(env_block.len() as u32)
+            .alloc_tile_aligned(env_block.len() as u32)
             .expect("setup_guest_ne: env alloc failed");
         let cmdline_addr = env_addr + cmdline_offset;
         self.guest_write_bytes(env_addr, &env_block).expect("setup_guest_ne: env write OOB");
@@ -275,6 +278,12 @@ impl super::Loader {
         let mut regs = vcpu.get_regs().unwrap();
         regs.rip = entry_ip as u64;
         regs.rsp = sp as u64;
+        // OS/2 1.x hands a program its environment: AX the environment
+        // segment's selector, BX the command line's offset in it (Open
+        // Watcom's 16-bit startup reads them so, cstrto16.asm).
+        let (env_sel, cmd_offset) = self.environment16();
+        regs.rax = u64::from(env_sel);
+        regs.rbx = u64::from(cmd_offset);
         regs.rflags = 2;
         vcpu.set_regs(&regs).unwrap();
 
@@ -417,28 +426,50 @@ impl super::Loader {
                     let p_global = read_far_ptr(4);
                     self.dos_get_info_seg(vcpu_id, p_global, p_local)
                 }
-                // DosSetSigHandler — ordinal 41
-                41 => { debug!("  16-bit DosSetSigHandler (stub)"); 0 }
-                // DosSetVec (exception vector) — ordinal 49
-                49 => { debug!("  16-bit DosSetVec (stub)"); 0 }
+                // DosGetHugeShift(pShift:far) — ordinal 41: the selectors of
+                // a huge block are (1 << shift) apart; Warpine's tiles are
+                // consecutive GDT entries, 8 apart.
+                41 => {
+                    let p = read_far_ptr(0);
+                    if p == 0 || self.guest_write::<u16>(p, HUGE_SHIFT_16).is_none() { ERROR_INVALID_PARAMETER } else { 0 }
+                }
+                // DosGetMachineMode(pMode:far) — ordinal 49: 1, OS/2 mode.
+                49 => {
+                    let p = read_far_ptr(0);
+                    if p == 0 || self.guest_write::<u8>(p, MACHINE_MODE_OS2).is_none() { ERROR_INVALID_PARAMETER } else { 0 }
+                }
+                // DosGetVersion(pVersion:far) — ordinal 92: the minor
+                // version in the low byte, the major in the high byte, as
+                // DosQuerySysInfo reports them (20.45).
+                92 => {
+                    let p = read_far_ptr(0);
+                    let v = ((OS2_VERSION_MAJOR << 8) | OS2_VERSION_MINOR) as u16;
+                    if p == 0 || self.guest_write::<u16>(p, v).is_none() { ERROR_INVALID_PARAMETER } else { 0 }
+                }
                 // DosGetPID — ordinal 92
-                92 => { debug!("  16-bit DosGetPID (ordinal 92, stub)"); 0 }
-                // DosGetEnv — ordinal 94
+                // DosGetPID(pPidInfo:far) — ordinal 94: PIDINFO { pid, tid,
+                // pidParent } (USHORTs).
                 94 => {
+                    let p = read_far_ptr(0);
+                    let info = [self.shared.process_id() as u16, super::threads::tid_of_vcpu(vcpu_id) as u16,
+                                self.shared.parent_process_id() as u16];
+                    let bytes: Vec<u8> = info.iter().flat_map(|v| v.to_le_bytes()).collect();
+                    if p == 0 || self.guest_write_bytes(p, &bytes).is_none() { ERROR_INVALID_PARAMETER } else { 0 }
+                }
+                // DosGetEnv — ordinal 91
+                91 => {
                     // Returns environment selector and command line offset
                     // Pascal: DosGetEnv(pEnvSel:far, pCmdOffset:far)
                     let p_cmd_offset = read_far_ptr(0);
                     let p_env_sel = read_far_ptr(4);
                     debug!("  16-bit DosGetEnv(pEnvSel=0x{:08X}, pCmdOffset=0x{:08X})", p_env_sel, p_cmd_offset);
-                    // Write environment selector (use data segment selector)
-                    // and command line offset (0 for now)
-                    if p_env_sel != 0 {
-                        self.guest_write::<u16>(p_env_sel, 0); // env selector (stub)
-                    }
-                    if p_cmd_offset != 0 {
-                        self.guest_write::<u16>(p_cmd_offset, 0); // cmd offset
-                    }
-                    0
+                    let (sel, offset) = self.environment16();
+                    let written = p_env_sel != 0 && p_cmd_offset != 0
+                        && self.guest_write::<u16>(p_env_sel, sel).is_some()
+                        && self.guest_write::<u16>(p_cmd_offset, offset).is_some();
+                    // ERROR_INVALID_ACCESS for an output it cannot write
+                    // (EDM/2's DosGetEnv lists 0 and 12).
+                    if written { 0 } else { ERROR_INVALID_ACCESS }
                 }
                 _ => {
                     warn!("  [VCPU {}] Unimplemented 16-bit DOSCALLS ordinal {}", vcpu_id, ordinal);
@@ -480,10 +511,11 @@ impl super::Loader {
             match ordinal {
                 5 => 4,    // DosExit: 2 + 2
                 8 => 8,    // DosGetInfoSeg: 4 + 4
-                41 => 10,  // DosSetSigHandler: 4 + 2 + 4 (pfnSigHandler:far, fAction:16, pPrevHandler:far, ...)
-                49 => 8,   // DosSetVec: 2 + 4 + 4? approximately
-                92 => 4,   // DosGetInfoSeg: far pointer
-                94 => 8,   // DosGetEnv: 4 + 4 (pEnvSel:far, pCmdOffset:far)
+                41 => 4,   // DosGetHugeShift: pShift:far
+                49 => 4,   // DosGetMachineMode: pMode:far
+                91 => 8,   // DosGetEnv: pEnvSel:far + pCmdOffset:far
+                92 => 4,   // DosGetVersion: pVersion:far
+                94 => 4,   // DosGetPID: pPidInfo:far
                 138 => 12, // DosWrite: 2 + 4 + 2 + 4
                 _ => 0,    // Unknown
             }
@@ -511,10 +543,13 @@ mod tests {
         let loader = Loader::new_mock();
         assert_eq!(loader.ne_api_arg_bytes(5),   4,  "DosExit: fTerminate(2)+usExitCode(2)");
         assert_eq!(loader.ne_api_arg_bytes(138), 12, "DosWrite: hf(2)+pBuf(4)+cb(2)+pcb(4)");
-        assert_eq!(loader.ne_api_arg_bytes(41),  10, "DosSetSigHandler");
-        assert_eq!(loader.ne_api_arg_bytes(49),  8,  "DosSetVec");
-        assert_eq!(loader.ne_api_arg_bytes(92),  4,  "DosGetPID");
-        assert_eq!(loader.ne_api_arg_bytes(94),  8,  "DosGetEnv");
+        // Open Watcom's import library: 41 DosGetHugeShift, 49
+        // DosGetMachineMode, 91 DosGetEnv, 92 DosGetVersion, 94 DosGetPID.
+        assert_eq!(loader.ne_api_arg_bytes(41),  4,  "DosGetHugeShift");
+        assert_eq!(loader.ne_api_arg_bytes(49),  4,  "DosGetMachineMode");
+        assert_eq!(loader.ne_api_arg_bytes(91),  8,  "DosGetEnv");
+        assert_eq!(loader.ne_api_arg_bytes(92),  4,  "DosGetVersion");
+        assert_eq!(loader.ne_api_arg_bytes(94),  4,  "DosGetPID");
         // VioWrtTTY at VIOCALLS_BASE+19
         let vio_ord = (VIOCALLS_BASE + 19) as u16;
         assert_eq!(loader.ne_api_arg_bytes(vio_ord), 8,

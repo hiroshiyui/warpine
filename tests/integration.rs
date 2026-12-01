@@ -2055,6 +2055,22 @@ fn a_16_bit_program_cannot_reach_the_shared_arena() {
     assert_ne!(code, 0, "{out}");
 }
 
+/// ne_startup_test: a 16-bit program starts with AX = its environment's
+/// selector and BX = the command line's offset (as DosGetEnv and the
+/// LINFOSEG say), the environment at offset 0 of its segment; DosGetPID,
+/// DosGetVersion, DosGetHugeShift and DosGetMachineMode answer.
+#[test]
+fn a_16_bit_program_gets_its_environment_at_the_start() {
+    const SAMPLE: &str = "samples/ne_startup_test/ne_startup_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 15);
+    let checks: Vec<&str> = out.lines().filter(|l| l.starts_with("ne_startup_test: ") && !l.ends_with(": done")).collect();
+    assert_eq!(checks.len(), 10, "every check reported:\n{out}");
+    assert!(checks.iter().all(|l| l.ends_with(": ok")), "{out}");
+    assert!(out.contains("ne_startup_test: done"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// ne_hello: 16-bit NE format DosWrite + DosExit — pure assembly, no CRT.
 #[test]
 fn test_ne_hello() {

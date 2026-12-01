@@ -165,6 +165,7 @@ samples/               OS/2 sample applications and build scripts
   vfs_test/            VFS subsystem integration test
   screen_test/         VIO screen buffer and cursor operations
   ne_hello/            NE (16-bit) format hello world
+  ne_startup_test/     A 16-bit program's start: AX / BX, its environment, DosGetPID
   dbcs_test/           DBCS VIO cell classification and lead-byte query
   uconv_test/          UCONV.DLL Unicode conversion round-trip
   audio_test/          MMPM/2 audio: DosBeep and mciSendString
@@ -419,7 +420,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2533 unit tests (no KVM required)
+cargo test                        # 2535 unit tests (no KVM required)
 cargo test --test integration     # 239 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```

@@ -77,6 +77,29 @@ impl MemoryManager {
         self.alloc_reporting(size).map(|(addr, _)| addr)
     }
 
+    /// [`Self::alloc`] at the start of a 64 KB tile, so that a tiled
+    /// selector addresses the block at offset 0 (a 16-bit program's
+    /// environment segment). The space skipped to reach the tile goes to
+    /// the free list.
+    pub fn alloc_tile_aligned(&mut self, size: u32) -> Option<u32> {
+        let aligned = self.next_free.checked_next_multiple_of(super::constants::TILE_SIZE)?;
+        if aligned > self.next_free && aligned <= self.limit {
+            self.free_list.push(AllocBlock { addr: self.next_free, _size: aligned - self.next_free });
+            self.next_free = aligned;
+        }
+        let size = (size.checked_add(4095)?) & !4095;
+        let end = self.next_free.checked_add(size)?;
+        if !self.next_free.is_multiple_of(super::constants::TILE_SIZE) || end > self.limit {
+            return None;
+        }
+        let addr = self.next_free;
+        self.allocated.push(AllocBlock { addr, _size: size });
+        self.note(addr, size, true);
+        self.next_free = end;
+        self.high_water = self.high_water.max(end);
+        Some(addr)
+    }
+
     /// [`Self::alloc`], also telling the bytes that may hold what an
     /// earlier user left: the whole block when it was freed before
     /// (memory never handed out is still zero); 0 otherwise.
@@ -662,6 +685,23 @@ impl DllManager {
 
 #[cfg(test)]
 mod tests {
+    /// A tile-aligned block starts a 64 KB tile; the space skipped is
+    /// handed out later.
+    #[test]
+    fn tile_aligned_blocks_start_a_tile() {
+        use super::super::constants::TILE_SIZE;
+        let mut m = super::MemoryManager::new(0x0200_0000, 0x0300_0000);
+        let a = m.alloc(4096).unwrap();
+        let t = m.alloc_tile_aligned(100).unwrap();
+        assert!(t.is_multiple_of(TILE_SIZE) && t > a, "{t:#x}");
+        assert_eq!(m.alloc(4096), Some(a + 4096), "the gap is reused");
+        let t2 = m.alloc_tile_aligned(TILE_SIZE).unwrap();
+        assert_eq!(t2, t + TILE_SIZE);
+        let mut full = super::MemoryManager::new(0x0200_0000, 0x0200_1000);
+        full.alloc(4096).unwrap();
+        assert_eq!(full.alloc_tile_aligned(1), None, "no tile left");
+    }
+
     #[test]
     fn dll_inits_wait_in_load_order_until_taken() {
         let mut m = DllManager::new();

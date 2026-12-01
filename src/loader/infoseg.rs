@@ -195,6 +195,18 @@ impl super::Loader {
     /// `DosGetInfoSeg` (DOSCALLS 8): build both segments, start the
     /// `GINFOSEG` refresher on the first call, and write the two selectors
     /// to `p_global_sel` / `p_local_sel` (flat addresses of `SEL`s).
+    /// The 16-bit view of the process's environment: the tiled selector of
+    /// the environment's tile and the command line's offset in it (0 when
+    /// it lies elsewhere). A 16-bit program's environment starts its tile
+    /// (`alloc_tile_aligned`), so the selector addresses it at offset 0.
+    pub fn environment16(&self) -> (u16, u16) {
+        let env = self.system_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(0);
+        let cmd = self.system_read::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET).unwrap_or(0);
+        if env == 0 { return (0, 0); }
+        let offset = if cmd / TILE_SIZE == env / TILE_SIZE { (cmd % TILE_SIZE) as u16 } else { 0 };
+        (tile_selector(env & !(TILE_SIZE - 1)), offset)
+    }
+
     pub fn dos_get_info_seg(&self, vcpu_id: u32, p_global_sel: u32, p_local_sel: u32) -> u32 {
         debug!("DosGetInfoSeg(pGlobal=0x{:08X}, pLocal=0x{:08X})", p_global_sel, p_local_sel);
         if p_global_sel == 0 || p_local_sel == 0 {
@@ -203,16 +215,14 @@ impl super::Loader {
         let Some(t) = info_time(&self.shared) else { return ERROR_INVALID_PARAMETER };
         let pid = self.shared.process_id() as u16;
         let g = build_ginfoseg(&t, pid);
-        let env = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(0);
-        let cmd = self.guest_read::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET).unwrap_or(0);
+        let (env_selector, cmdline_offset) = self.environment16();
         let local = LocalInfo {
             pid,
             ppid: self.shared.parent_process_id() as u16,
             tid: super::threads::tid_of_vcpu(vcpu_id) as u16,
             process_type: self.guest_read::<u32>(PIB_BASE + PIB_ULTYPE_OFFSET).unwrap_or(0) as u8,
-            env_selector: if env != 0 { tile_selector(env & !(TILE_SIZE - 1)) } else { 0 },
-            // The command line's offset in the environment's tile, when it is there.
-            cmdline_offset: if cmd != 0 && cmd / TILE_SIZE == env / TILE_SIZE { (cmd % TILE_SIZE) as u16 } else { 0 },
+            env_selector,
+            cmdline_offset,
             hmod: self.guest_read::<u32>(PIB_BASE + PIB_HMTE_OFFSET).unwrap_or(0) as u16,
         };
         let written = self.guest_write_bytes(GINFOSEG_ADDR, &g)
@@ -298,4 +308,19 @@ mod tests {
         assert!(secs >= 4_102_444_800 + 3_600 - 5, "time refreshed: {secs}");
         l.shared.exit_requested.store(true, Ordering::Relaxed);
     }
+
+    /// The 16-bit environment: the selector of the environment's tile and
+    /// the command line's offset in it; none without an environment.
+    #[test]
+    fn the_16_bit_environment_is_the_tile_and_the_offset() {
+        let l = Loader::new_mock();
+        l.system_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, 0).unwrap();
+        assert_eq!(l.environment16(), (0, 0));
+        l.system_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, 0x0203_0000).unwrap();
+        l.system_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, 0x0203_0123).unwrap();
+        assert_eq!(l.environment16(), (tile_selector(0x0203_0000), 0x123));
+        l.system_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, 0x0204_0010).unwrap();
+        assert_eq!(l.environment16().1, 0, "a command line outside the tile");
+    }
+
 }
