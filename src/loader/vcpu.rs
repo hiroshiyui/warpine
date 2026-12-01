@@ -147,6 +147,10 @@ impl super::Loader {
 
         self.setup_stubs();
         self.setup_idt();
+        // Far16 calls into 16-bit APIs land in the 16-bit thunk tile
+        // (ADR-0134 addendum), unless the program's objects are there.
+        let objects: Vec<(u32, u32)> = lx_file.object_table.iter().map(|o| (o.base_address, o.size)).collect();
+        self.setup_far16_tile(&objects);
         // Other Warpine processes may send signal exceptions (signals.rs).
         self.listen_for_signals();
         (entry_eip, entry_esp, tib_base)

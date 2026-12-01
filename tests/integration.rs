@@ -2140,6 +2140,19 @@ fn a_16_bit_program_uses_vio_and_kbd() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// far16_test (ADR-0134 addendum): a 32-bit program calls 16-bit APIs
+/// through Open Watcom's Far16 thunks — DOS16GETINFOSEG, DOS16GETVERSION,
+/// DOS16GETPID, VIO16GETCURPOS — and gets real answers, not a bypass.
+#[test]
+fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
+    const SAMPLE: &str = "samples/far16_test/far16_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 15);
+    assert!(out.contains("far16_test: done 12/12"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// ne_hello: 16-bit NE format DosWrite + DosExit — pure assembly, no CRT.
 #[test]
 fn test_ne_hello() {

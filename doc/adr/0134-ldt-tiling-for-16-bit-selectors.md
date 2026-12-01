@@ -30,3 +30,19 @@ Warpine put its tiles in the GDT, six descriptors in: tile `i` had the selector 
 - With the LDT and the segment allocator, Open Watcom's 16-bit C runtime runs (`ne_crt_test`, every memory model). It also needed the automatic data segment sized as the NE header says (heap and stack added), DGROUP resizable with `DosReallocSeg`, and the data segment registers reloaded after each 16-bit call.
 
 Warpine's own choices (unverified): an LDT shared by the threads of a process and not by processes (each Warpine process is a host process anyway, ADR-0020); every tile present as data until something else is there; the accessed bit preset.
+
+## Addendum (2026-12-01): Far16 calls dispatched
+
+A 32-bit program built with Open Watcom calls a 16-bit API (an `APIENTRY16` / `_Far16` function such as `DOS16GETINFOSEG`) through its C library's thunk (`far16fun` in `clib3r.lib`, as Open Watcom's disassembler shows it): the caller puts the function's 16:16 address in EAX; `__Far16Pascal2` / `__Far16Func2` copy the arguments, take a 16:16 view of the stack from `DosFlatToSel(ESP)` and load it with `LSS`, and jump to 16-bit code of the program (`_TEXT16`), which sets DS = ES = SS, far-calls the function, and jumps back to 32-bit code (16:32). Until now Warpine caught the jump's fault and skipped the call, returning 0.
+
+The call now runs:
+
+- **16:16 fixups by target.** `lx_loader::far16_target`: a built-in module's 16-bit entry point (DOSCALLS, VIOCALLS, KBDCALLS, MOUCALLS, SESMGR, NLS, MSG; `ne_exec::thunk_offset_16`) is its INT 3 in the 16-bit thunk tile; an address in an executable object takes the GDT code tile over it (the 16-bit code and the return path); anything else its LDT data tile. A selector-only fixup (source type 0x02) writes the selector alone (it used to write a whole 16:16 pointer over the next two bytes).
+- **The thunk tile in 32-bit processes.** `setup_far16_tile`: `NE_THUNK_BASE`'s tile gets INT 3s, an LDT code descriptor, and is executable and read-only (`protect_objects`), unless the program's objects cover it (then the old bypass still skips such calls).
+- The 16-bit dispatcher needs nothing new: it reads the arguments from the 16:16 stack, returns to the far caller (the GDT code tile) and reloads the segment registers.
+
+MOUCALLS was missing from the 16-bit modules (`thunk_offset_16`): a 16-bit program's mouse imports now reach the dispatcher too.
+
+Tests: `far16_targets_pick_their_selector`, `sixteen_bit_entry_points_have_thunk_offsets`; `samples/far16_test` (12 checks: `DOS16GETINFOSEG`, `DOS16GETVERSION`, `DOS16GETPID`, `VIO16GETCURPOS`); `bigdata_test`'s `DOS16GETINFOSEG` now runs instead of being skipped.
+
+Warpine's own choices (unverified): the thunk tile at a fixed place in the program area, given up when the program's objects are there; GDT code tiles (over the first 128 MB) for 16-bit code in executable objects.

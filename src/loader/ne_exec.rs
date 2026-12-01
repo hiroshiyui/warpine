@@ -11,6 +11,22 @@ use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
 use log::{info, debug, error, warn};
 
+/// The offset in the 16-bit thunk tile of a built-in module's 16-bit entry
+/// point `ordinal` (`None`: not a module with 16-bit entry points here).
+pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
+    let base = match module {
+        "DOSCALLS" => 0,
+        "VIOCALLS" => VIOCALLS_BASE,
+        "KBDCALLS" => KBDCALLS_BASE,
+        "MOUCALLS" => MOUCALLS_BASE,
+        "SESMGR" => SESMGR_BASE,
+        "NLS" => NLS_BASE,
+        "MSG" => MSG_BASE,
+        _ => return None,
+    };
+    u16::try_from(base + u32::from(ordinal)).ok()
+}
+
 /// The size of NE segment `seg_num` (1-based) in memory, 1 to 65536 bytes:
 /// its minimum allocation, and for the automatic data segment also the
 /// header's initial local heap and, when the stack is in it (SS is that
@@ -158,17 +174,10 @@ impl super::Loader {
     /// Resolve a 16-bit import to an offset within the NE thunk tile.
     /// Uses the same module base offsets as 32-bit (DOSCALLS=0, KBDCALLS=4096, etc.)
     pub(crate) fn resolve_import_16(&self, module: &str, ordinal: u16) -> u16 {
-        let base: u16 = if module == "DOSCALLS" { 0 }
-            else if module == "VIOCALLS" { VIOCALLS_BASE as u16 }
-            else if module == "KBDCALLS" { KBDCALLS_BASE as u16 }
-            else if module == "SESMGR" { SESMGR_BASE as u16 }
-            else if module == "NLS" { NLS_BASE as u16 }
-            else if module == "MSG" { MSG_BASE as u16 }
-            else {
-                warn!("Unknown 16-bit import module: {} ordinal {}", module, ordinal);
-                STUB_AREA_SIZE as u16 - 1
-            };
-        base + ordinal
+        thunk_offset_16(module, ordinal).unwrap_or_else(|| {
+            warn!("Unknown 16-bit import module: {} ordinal {}", module, ordinal);
+            STUB_AREA_SIZE as u16 - 1
+        })
     }
 
     /// Set up guest memory for an NE executable and return (entry_cs_sel,
@@ -366,6 +375,25 @@ impl super::Loader {
         // The whole code for the parent (exit_report.rs).
         super::exit_report::report(code as u32);
         std::process::exit(code);
+    }
+
+    /// The 16-bit thunk tile in a 32-bit process (ADR-0134 addendum): INT 3s
+    /// behind an LDT code descriptor, executable and read-only, so that a
+    /// Far16 call into a 16-bit API (`far16_target`) reaches the 16-bit
+    /// dispatcher. Not when `objects` (base, size) overlap it: then such a
+    /// call faults, and the Far16 bypass in `vcpu.rs` skips it.
+    pub(crate) fn setup_far16_tile(&self, objects: &[(u32, u32)]) -> bool {
+        let (lo, hi) = (NE_THUNK_BASE, NE_THUNK_BASE + TILE_SIZE);
+        if objects.iter().any(|&(b, s)| b < hi && lo < b.saturating_add(s)) {
+            warn!("the program's objects cover the 16-bit thunk tile: Far16 calls are skipped");
+            return false;
+        }
+        if self.guest_write_bytes(NE_THUNK_BASE, &vec![0xCC; TILE_SIZE as usize]).is_none() {
+            return false;
+        }
+        self.set_ldt_tile(NE_THUNK_BASE, 0xFFFF, true);
+        self.protect_objects(&[(NE_THUNK_BASE, TILE_SIZE, super::vmem::LX_OBJECT_EXEC)]);
+        true
     }
 
     /// Handle a 16-bit NE API call. Ordinal includes module base offset.
@@ -721,6 +749,18 @@ mod tests {
     fn loader_arg_bytes(ords: &[u16]) -> Vec<u16> {
         let l = Loader::new_mock();
         ords.iter().map(|&o| l.ne_api_arg_bytes(o)).collect()
+    }
+
+
+    /// A built-in module's 16-bit entry point is its offset in the thunk
+    /// tile; MOUCALLS is one of them.
+    #[test]
+    fn sixteen_bit_entry_points_have_thunk_offsets() {
+        use super::thunk_offset_16;
+        assert_eq!(thunk_offset_16("DOSCALLS", 8), Some(8));
+        assert_eq!(thunk_offset_16("VIOCALLS", 9), Some((VIOCALLS_BASE + 9) as u16));
+        assert_eq!(thunk_offset_16("MOUCALLS", 7), Some((MOUCALLS_BASE + 7) as u16));
+        assert_eq!(thunk_offset_16("PMWIN", 1), None, "no 16-bit entry points here");
     }
 
 }

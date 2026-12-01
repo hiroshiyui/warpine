@@ -20,6 +20,28 @@ const BUILTIN_MODULES: &[&str] = &[
     "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM",
 ];
 
+/// The 16:16 address of a fixup's target (ADR-0134 addendum): a built-in
+/// module's 16-bit entry point is its INT 3 in the 16-bit thunk tile (a
+/// Far16 call reaches the 16-bit dispatcher); an address in an executable
+/// object takes the GDT code tile over it (16-bit code a Far16 thunk jumps
+/// to and returns through); anything else its LDT data tile.
+fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u16, u16) {
+    if let FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } = target {
+        let module = lx_file.imported_modules.get((*module_ordinal as usize).wrapping_sub(1)).map(|s| s.as_str()).unwrap_or("");
+        if let Some(off) = u16::try_from(*proc_ordinal).ok().and_then(|o| super::ne_exec::thunk_offset_16(module, o)) {
+            return (off, NE_THUNK_SELECTOR);
+        }
+    }
+    if let FixupTarget::Internal { object_num, .. } = target
+        && lx_file.object_table.get((*object_num as usize).wrapping_sub(1))
+            .is_some_and(|o| o.flags & super::vmem::LX_OBJECT_EXEC != 0)
+        && target_addr / TILE_SIZE < NUM_CODE_TILES {
+        let code_tile = ((TILED_CODE_START_INDEX + target_addr / TILE_SIZE) * 8) as u16 | 3;
+        return ((target_addr & 0xFFFF) as u16, code_tile);
+    }
+    ((target_addr & 0xFFFF) as u16, ldt_selector(target_addr))
+}
+
 impl super::Loader {
     pub fn is_pm_app(&self, lx_file: &LxFile) -> bool {
         lx_file.imported_modules.iter().any(|m| m == "PMWIN" || m == "PMGPI")
@@ -209,15 +231,15 @@ impl super::Loader {
                                 self.guest_write::<i32>(source_phys as u32, (target_addr as isize - (source_phys as isize + 4)) as i32).expect("fixup: write OOB");
                             }
                             0x02 | 0x03 => {
-                                // 16:16 far pointer: the target's LDT tile selector
-                                // (ADR-0134), a data tile. If a Far16 thunk tries to
-                                // JMP FAR to it, the resulting #GP is caught by the
-                                // VMEXIT handler, which skips the call (Far16 thunks
-                                // are not dispatched yet).
-                                let offset16 = (target_addr & 0xFFFF) as u16;
-                                let selector = ldt_selector(target_addr as u32);
-                                self.guest_write::<u16>(source_phys as u32, offset16).expect("fixup: 16:16 offset OOB");
-                                self.guest_write::<u16>(source_phys as u32 + 2, selector).expect("fixup: 16:16 sel OOB");
+                                // A 16:16 pointer (0x03) or its selector alone
+                                // (0x02), by what it reaches (ADR-0134 addendum).
+                                let (offset16, selector) = far16_target(lx_file, &record.target, target_addr as u32);
+                                if src_type == 0x03 {
+                                    self.guest_write::<u16>(source_phys as u32, offset16).expect("fixup: 16:16 offset OOB");
+                                    self.guest_write::<u16>(source_phys as u32 + 2, selector).expect("fixup: 16:16 sel OOB");
+                                } else {
+                                    self.guest_write::<u16>(source_phys as u32, selector).expect("fixup: selector OOB");
+                                }
                             }
                             0x05 => {
                                 self.guest_write::<u16>(source_phys as u32, (target_addr & 0xFFFF) as u16).expect("fixup: 16-bit offset OOB");
@@ -542,6 +564,29 @@ fn exe_dir(exe: &str) -> Option<String> {
 mod tests {
     use super::super::Loader;
     use super::super::MutexExt;
+
+    /// A 16:16 fixup's selector by what it reaches (ADR-0134 addendum): a
+    /// built-in 16-bit entry point → the thunk tile; an executable object →
+    /// its GDT code tile; data → its LDT tile.
+    #[test]
+    fn far16_targets_pick_their_selector() {
+        use super::super::constants::*;
+        use crate::lx::header::FixupTarget;
+        let path = "samples/hello/hello.exe";
+        if !std::path::Path::new(path).exists() { return; }
+        let mut lx = crate::lx::LxFile::open(path).expect("hello.exe parses");
+        lx.imported_modules = vec!["DOSCALLS".into(), "MYDLL".into()];
+        lx.object_table[0].flags |= super::super::vmem::LX_OBJECT_EXEC;
+        lx.object_table[1].flags &= !super::super::vmem::LX_OBJECT_EXEC;
+        let api = FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 8 };
+        assert_eq!(super::far16_target(&lx, &api, 0x0100_0008), (8, NE_THUNK_SELECTOR));
+        let user = FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 8 };
+        assert_eq!(super::far16_target(&lx, &user, 0x0203_0010), (0x10, ldt_selector(0x0203_0010)), "a user DLL: data");
+        let code = FixupTarget::Internal { object_num: 1, target_offset: 0x34 };
+        assert_eq!(super::far16_target(&lx, &code, 0x0001_0034), (0x34, ((TILED_CODE_START_INDEX + 1) * 8) as u16 | 3));
+        let data = FixupTarget::Internal { object_num: 2, target_offset: 0x10 };
+        assert_eq!(super::far16_target(&lx, &data, 0x0002_0010), (0x10, ldt_selector(0x0002_0010)));
+    }
 
     /// A program whose entry or stack object is not one of its objects is
     /// refused, not run into a panic.
