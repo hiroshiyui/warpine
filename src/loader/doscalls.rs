@@ -1385,15 +1385,20 @@ impl super::Loader {
         // 4OS2 falls back to getchar() (DosRead), bypassing KbdCharIn. That
         // creates double backspace/echo processing: dos_read_stdin does it
         // once and egets does it again, producing garbled command-line input.
-        let (htype, attr) = match self.handle_target(hfile) {
-            Some(HandleTarget::Console(_)) => (HANDTYPE_DEVICE, CONSOLE_DEVICE_ATTR),
-            Some(HandleTarget::Pipe) => (HANDTYPE_PIPE, 0),
-            Some(HandleTarget::File) => (HANDTYPE_FILE, 0),
-            None => return ERROR_INVALID_HANDLE,
-        };
+        let Some((htype, attr)) = self.handle_type(hfile) else { return ERROR_INVALID_HANDLE };
         if ptype != 0 { self.guest_write::<u32>(ptype, htype); }
         if pattr != 0 { self.guest_write::<u32>(pattr, attr); }
         0
+    }
+
+    /// A handle's type and device attribute word (`DosQueryHType`, the
+    /// 16-bit `DosQHandType`); `None` for a handle that is not open.
+    pub fn handle_type(&self, hfile: u32) -> Option<(u32, u32)> {
+        Some(match self.handle_target(hfile)? {
+            HandleTarget::Console(_) => (HANDTYPE_DEVICE, CONSOLE_DEVICE_ATTR),
+            HandleTarget::Pipe => (HANDTYPE_PIPE, 0),
+            HandleTarget::File => (HANDTYPE_FILE, 0),
+        })
     }
 
     /// DosCreatePipe (ordinal 239): an anonymous pipe, a host pipe whose
@@ -2152,18 +2157,24 @@ impl super::Loader {
     /// The vector is a series of `(first, last)` byte pairs representing the
     /// lead-byte ranges of the codepage (`nls_codepage`), terminated by
     /// `(0x00, 0x00)`; for SBCS codepages only the terminator. The 16-bit
-    /// `DOS16GETDBCSEV` (NLS ordinal 4) is not implemented.
+    /// `DosGetDBCSEv` (NLS ordinal 4, `ne_exec.rs`) answers the same.
     ///
     /// A buffer that is too small gets "as much information as possible ...
     /// in the order in which the data would appear" (CP Reference); the call
     /// then returns `ERROR_NLS_TABLE_TRUNCATED` — Warpine's choice: the
     /// reference lists the code but does not say when it is returned.
     pub fn dos_query_dbcs_env(&self, cb: u32, pcc: u32, pbuf: u32) -> u32 {
-        use crate::loader::locale::dbcs_lead_ranges;
         if pbuf == 0 {
             return ERROR_INVALID_PARAMETER;
         }
-        let mut vec: Vec<u8> = dbcs_lead_ranges(self.nls_codepage(pcc))
+        self.dbcs_env_for(cb, self.nls_codepage(pcc), pbuf)
+    }
+
+    /// The DBCS environmental vector of `codepage` into the caller's
+    /// `cb`-byte buffer (DosQueryDBCSEnv, the 16-bit DosGetDBCSEv).
+    pub fn dbcs_env_for(&self, cb: u32, codepage: u32, pbuf: u32) -> u32 {
+        use crate::loader::locale::dbcs_lead_ranges;
+        let mut vec: Vec<u8> = dbcs_lead_ranges(codepage)
             .iter()
             .flat_map(|&(first, last)| [first, last])
             .collect();

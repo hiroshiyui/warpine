@@ -1132,6 +1132,15 @@ impl super::Loader {
                         if let Some(cs) = self.gdt_segment(ret_cs_sel) {
                             sregs.cs = cs;
                         }
+                        // The data segment registers come back reloaded,
+                        // as OS/2's call path restores them: a call may have
+                        // resized their segment (DosReallocSeg on DGROUP),
+                        // and the processor's cached descriptor must follow.
+                        for seg in [&mut sregs.ds, &mut sregs.es, &mut sregs.ss] {
+                            if let Some(fresh) = self.gdt_segment(seg.selector) {
+                                *seg = fresh;
+                            }
+                        }
                         vcpu.set_sregs(&sregs).unwrap();
                         continue;
                     }

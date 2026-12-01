@@ -35,7 +35,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **Shared memory** (ADR-0049): the 16-bit `DosAllocShrSeg` / `DosGetShrSeg` (deferred: they need a 16-bit segment allocator first, LDT selectors over the shared arena — see 16-bit (NE) below).
+- [ ] **Shared memory** (ADR-0049): the 16-bit `DosAllocShrSeg` / `DosGetShrSeg` (unblocked: the 16-bit segment allocator and the LDT exist, ADR-0134; next, LDT tiles over the shared arena).
 - [ ] **Signals** (ADR-0035, 0093): interrupting anonymous-pipe writes and host I/O on FIFOs and devices; signal focus across the session (today a process's own count).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Threads**: the paging arena caps a process at 751 threads (ADR-0115), below `THREADS=`'s 4095; allocator blocks would lift it.
@@ -119,7 +119,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Application compatibility
 
-- [ ] **16-bit (NE)**: an NE column in `gen_compat`'s chart; `DosGiveSeg` / `DosGetSeg` / `DosAllocShrSeg` (the segments' sharing flags are kept); the Watcom 16-bit CRT (LDT selectors); 16-bit code calling 32-bit DLLs; more DOSCALLS / VIOCALLS / KBDCALLS ordinals.
+- [ ] **16-bit (NE)**: an NE column in `gen_compat`'s chart; `DosGiveSeg` / `DosGetSeg` / `DosAllocShrSeg` (the segments' sharing flags are kept); the rest of the 16-bit API beyond what the C runtime's start-up needs (file I/O such as `DosOpen` / `DosRead`, the 16-bit KBD / MOU calls, more VIO); 16-bit code calling 32-bit DLLs; more DOSCALLS / VIOCALLS / KBDCALLS ordinals.
 - [ ] **Far16 thunks**: dispatch 16-bit calls through thunks (now bypassed, returning 0, e.g. `DosGetInfoSeg`); OS/2's tiling `(sel >> 3) << 16`.
 - [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; REXXUTIL screen and keyboard functions, EAs, INI files, WPS objects; `TRACE ?`; a separate error output.
 - [ ] **Session clock**: `DosSetDateTime` reaching running processes (ADR-0039).

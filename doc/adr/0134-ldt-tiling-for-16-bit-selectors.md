@@ -27,4 +27,6 @@ Warpine put its tiles in the GDT, six descriptors in: tile `i` had the selector 
 - The bypass of a Far16 call (until step 3) restores the flat segments whole from their descriptors: patching base and limit over the 16-bit stack tile kept its G = 0, which Intel's VM entry refuses with a 4 GB limit (AMD does not check). Every `set_sregs` now refuses such a segment on any CPU (`GuestSegment::granularity_consistent`).
 - Selectors programs saw before change value (the GDT tile `0x30 + 8 i` becomes the LDT tile `8 i + 7`); nothing in the SDK hard-coded them.
 
+- With the LDT and the segment allocator, Open Watcom's 16-bit C runtime runs (`ne_crt_test`, every memory model). It also needed the automatic data segment sized as the NE header says (heap and stack added), DGROUP resizable with `DosReallocSeg`, and the data segment registers reloaded after each 16-bit call.
+
 Warpine's own choices (unverified): an LDT shared by the threads of a process and not by processes (each Warpine process is a host process anyway, ADR-0020); every tile present as data until something else is there; the accessed bit preset.

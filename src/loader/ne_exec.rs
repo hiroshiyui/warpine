@@ -3,12 +3,31 @@
 use super::constants::*;
 use super::MutexExt;
 use crate::ne::NeFile;
+use crate::ne::header::{NeHeader, NeSegmentEntry};
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
 use log::{info, debug, error, warn};
+
+/// The size of NE segment `seg_num` (1-based) in memory, 1 to 65536 bytes:
+/// its minimum allocation, and for the automatic data segment also the
+/// header's initial local heap and, when the stack is in it (SS is that
+/// segment), the initial stack — the NE header's `heap` and `stack` sizes
+/// are added to the automatic data segment (unverified: Warpine's reading
+/// of the NE format). 0 for a segment number past the table.
+fn ne_segment_size(h: &NeHeader, segments: &[NeSegmentEntry], seg_num: usize) -> u32 {
+    let Some(seg) = seg_num.checked_sub(1).and_then(|i| segments.get(i)) else { return 0 };
+    let mut size = seg.actual_min_alloc();
+    if seg_num == usize::from(h.auto_data_segment) {
+        size += u32::from(h.initial_heap_size);
+        if usize::from(h.stack_ss()) == seg_num {
+            size += u32::from(h.initial_stack_size);
+        }
+    }
+    size.clamp(1, TILE_SIZE)
+}
 
 /// The LDT tile selector of NE segment `seg_num` (1-based): each segment
 /// has a tile of its own from `NE_SEGMENT_BASE` (ADR-0134).
@@ -222,8 +241,15 @@ impl super::Loader {
         // data, limited to its allocation so that accesses past it fault.
         for (i, seg) in ne_file.segment_table.iter().enumerate() {
             let guest_base = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
-            let limit = seg.actual_min_alloc().saturating_sub(1).min(0xFFFF) as u16;
+            let limit = (ne_segment_size(&ne_file.header, &ne_file.segment_table, i + 1) - 1) as u16;
             self.set_ldt_tile(guest_base, limit, seg.is_code());
+            // Its data segments are segments like DosAllocSeg's: the C
+            // runtime grows its DGROUP with DosReallocSeg (within the tile).
+            if !seg.is_code() {
+                self.shared.seg16.lock_or_recover().insert(guest_base / TILE_SIZE, super::seg16::Seg16 {
+                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false,
+                });
+            }
             debug!("  NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
                 i + 1, if seg.is_code() { "CODE" } else { "DATA" }, guest_base, limit, ldt_selector(guest_base));
         }
@@ -237,10 +263,11 @@ impl super::Loader {
         let cs_sel = if entry_cs > 0 { ne_segment_selector(u32::from(entry_cs)) } else { 0x08 }; // fallback to 32-bit code
         let ss_sel = if stack_ss > 0 { ne_segment_selector(u32::from(stack_ss)) } else { 0x10 }; // fallback to 32-bit data
 
-        // SP=0 in 16-bit means top of segment (wrap around)
-        let actual_sp = if stack_sp == 0 {
-            let ss_seg = &ne_file.segment_table[(stack_ss as usize).wrapping_sub(1)];
-            ss_seg.actual_min_alloc() as u16
+        // SP = 0: the stack's top is the end of its segment (with the
+        // header's stack and heap added to the automatic data segment);
+        // 65536 bytes wrap to SP 0.
+        let actual_sp = if stack_sp == 0 && stack_ss > 0 {
+            ne_segment_size(&ne_file.header, &ne_file.segment_table, usize::from(stack_ss)) as u16
         } else { stack_sp };
 
         info!("NE entry: CS:IP = 0x{:04X}:0x{:04X}, SS:SP = 0x{:04X}:0x{:04X}",
@@ -423,6 +450,28 @@ impl super::Loader {
                 122 | 123 => self.dos_lock_seg16(read_arg16(0)),
                 // DosSizeSeg(Sel, pSize:far) — 126.
                 126 => self.dos_size_seg16(read_arg16(4), read_far_ptr(0)),
+                // DosQHandType(hf, pType:far, pFlags:far) — 77: as
+                // DosQueryHType, in USHORTs.
+                77 => {
+                    let (p_flags, p_type, hf) = (read_far_ptr(0), read_far_ptr(4), read_arg16(8));
+                    match self.handle_type(u32::from(hf)) {
+                        None => ERROR_INVALID_HANDLE,
+                        Some((t, a)) => {
+                            if p_type != 0 { self.guest_write::<u16>(p_type, t as u16); }
+                            if p_flags != 0 { self.guest_write::<u16>(p_flags, a as u16); }
+                            0
+                        }
+                    }
+                }
+                // DosGetCp(Length, pCpList:far, pDataLength:far) — 130: the
+                // process's codepage, as DosQueryCp, in USHORTs.
+                130 => {
+                    let (p_len, p_list, length) = (read_far_ptr(0), read_far_ptr(4), read_arg16(8));
+                    let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) as u16;
+                    if p_list != 0 && length >= 2 { self.guest_write::<u16>(p_list, cp); }
+                    if p_len != 0 { self.guest_write::<u16>(p_len, 2); }
+                    0
+                }
                 // DosGetHugeShift(pShift:far) — ordinal 41: the selectors of
                 // a huge block are (1 << shift) apart; Warpine's tiles are
                 // consecutive GDT entries, 8 apart.
@@ -495,9 +544,28 @@ impl super::Loader {
                     0
                 }
             }
+        } else if (ordinal as u32) >= NLS_BASE && (ordinal as u32) < NLS_BASE + 1024 {
+            let nls_ord = (ordinal as u32) - NLS_BASE;
+            match nls_ord {
+                // DosGetDBCSEv(Length, pCountry:far, pBuf:far) — NLS 4: the
+                // 16-bit COUNTRYCODE is two USHORTs (country, codepage; 0:
+                // the process's).
+                4 => {
+                    let p_buf = read_far_ptr(0);
+                    let p_country = read_far_ptr(4);
+                    let length = read_arg16(8);
+                    let given = if p_country != 0 { self.guest_read::<u16>(p_country.wrapping_add(2)).unwrap_or(0) } else { 0 };
+                    let cp = if given != 0 { u32::from(given) } else { self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) };
+                    if p_buf == 0 { ERROR_INVALID_PARAMETER } else { self.dbcs_env_for(u32::from(length), cp, p_buf) }
+                }
+                _ => {
+                    warn!("  [VCPU {}] Unimplemented 16-bit NLS ordinal {}", vcpu_id, nls_ord);
+                    0
+                }
+            }
         } else {
-            warn!("  [VCPU {}] Unimplemented 16-bit API ordinal {} (module base {})",
-                vcpu_id, ordinal, if ordinal as u32 >= KBDCALLS_BASE { "KBDCALLS" } else { "?" });
+            warn!("  [VCPU {}] Unimplemented 16-bit API: {}.{}", vcpu_id,
+                super::api_trace::module_for_ordinal(u32::from(ordinal)), ordinal);
             0
         }
     }
@@ -515,6 +583,8 @@ impl super::Loader {
                 42 => 6,   // DosReallocHuge: NumSeg + Size + Sel
                 122 | 123 => 2, // DosLockSeg / DosUnlockSeg: Sel
                 126 => 6,  // DosSizeSeg: Sel + pSize:far
+                77 => 10,  // DosQHandType: hf + pType:far + pFlags:far
+                130 => 10, // DosGetCp: Length + pCpList:far + pDataLength:far
                 41 => 4,   // DosGetHugeShift: pShift:far
                 49 => 4,   // DosGetMachineMode: pMode:far
                 91 => 8,   // DosGetEnv: pEnvSel:far + pCmdOffset:far
@@ -529,6 +599,12 @@ impl super::Loader {
                 19 => 8,  // VioWrtTTY: 4 + 2 + 2 (pStr:far, cb:16, hvio:16)
                 _ => 0,
             }
+        } else if (ordinal as u32) >= NLS_BASE && (ordinal as u32) < NLS_BASE + 1024 {
+            let nls_ord = ordinal as u32 - NLS_BASE;
+            match nls_ord {
+                4 => 10,  // DosGetDBCSEv: Length + pCountry:far + pBuf:far
+                _ => 0,
+            }
         } else {
             0
         }
@@ -538,6 +614,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::super::{Loader, MutexExt};
+    use super::ne_segment_size;
     use super::super::constants::*;
 
     /// ne_api_arg_bytes must return the correct Pascal callee-cleanup byte counts
@@ -618,4 +695,31 @@ mod tests {
         assert_eq!(console.buffer[1].0, 'i', "buffer[1]='i'");
         assert_eq!(console.buffer[2].0, '!', "buffer[2]='!'");
     }
+
+    /// The automatic data segment gets the header's heap and, with SS in
+    /// it, the header's stack; other segments their minimum allocation;
+    /// 65536 at most.
+    #[test]
+    fn the_automatic_data_segment_holds_heap_and_stack() {
+        use crate::ne::header::{NeHeader, NeSegmentEntry};
+        let seg = |min: u16| NeSegmentEntry { min_alloc_size: min, ..Default::default() };
+        let segs = [seg(0x2000), seg(0x4E0)];
+        let mut h = NeHeader { auto_data_segment: 2, initial_heap_size: 0x100, initial_stack_size: 0x1000,
+                               initial_ss_sp: 2 << 16, ..Default::default() };
+        assert_eq!(ne_segment_size(&h, &segs, 1), 0x2000, "code: its own size");
+        assert_eq!(ne_segment_size(&h, &segs, 2), 0x4E0 + 0x100 + 0x1000);
+        h.initial_ss_sp = 1 << 16;
+        assert_eq!(ne_segment_size(&h, &segs, 2), 0x4E0 + 0x100, "the stack elsewhere");
+        h.initial_heap_size = 0xFFFF;
+        assert_eq!(ne_segment_size(&h, &segs, 2), 0x10000, "at most 64 KB");
+        assert_eq!(ne_segment_size(&h, &segs, 3), 0, "no such segment");
+        assert_eq!(loader_arg_bytes(&[77, 130]), [10, 10]);
+        assert_eq!(Loader::new_mock().ne_api_arg_bytes((NLS_BASE + 4) as u16), 10, "DosGetDBCSEv");
+    }
+
+    fn loader_arg_bytes(ords: &[u16]) -> Vec<u16> {
+        let l = Loader::new_mock();
+        ords.iter().map(|&o| l.ne_api_arg_bytes(o)).collect()
+    }
+
 }
