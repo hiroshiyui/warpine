@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`MIA_NODISMISS` menu items**: choosing one, by key or click, posts its command and leaves the menu open (no `WM_MENUEND` until menu mode ends otherwise).
 
 ### Changed
+- **The architecture diagram is narrower** (ADR-0021): `gen_arch` wraps the layer and external titles at about 36 characters and puts three modules per line, so the top-to-bottom diagram is 2900 × 1913 pt (was 8818 × 1288).
 - **16-bit selectors follow OS/2's tiling** (ADR-0134): a per-process LDT of 4096 tiles, selector `((addr >> 16) << 3) | 7` at RPL 3, replaces the GDT's data tiles (selector `0x30 + 8 i`). NE segments, their fixups, the entry registers, `DosGetEnv`, the information segments and `DosFlatToSel` hand out LDT selectors; `DosSelToFlat` takes them. The GDT shrinks to 2058 descriptors. `ne_startup_test` has 11 checks.
 - **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
 

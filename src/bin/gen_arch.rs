@@ -32,7 +32,10 @@ const PNG_FILE: &str = "doc/architecture/warpine.png";
 /// Raster resolution of the PNG.
 const PNG_DPI: &str = "96";
 /// Modules listed per line inside a layer node.
-const MODULES_PER_LINE: usize = 4;
+const MODULES_PER_LINE: usize = 3;
+/// A layer's title wraps at about this many characters, so that boxes stay
+/// narrow and the top-to-bottom diagram fits a page's width.
+const TITLE_WIDTH: usize = 36;
 
 // ── Model ────────────────────────────────────────────────────────────────────
 
@@ -297,6 +300,19 @@ fn dot_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
+/// `text` in lines of at most about `width` characters, broken between
+/// words (a longer word gets a line of its own).
+fn wrap_words(text: &str, width: usize) -> Vec<String> {
+    let mut lines: Vec<String> = Vec::new();
+    for word in text.split_whitespace() {
+        match lines.last_mut() {
+            Some(line) if line.len() + 1 + word.len() <= width => { line.push(' '); line.push_str(word); }
+            _ => lines.push(word.to_string()),
+        }
+    }
+    lines
+}
+
 /// The diagram of `map` in Graphviz DOT; deterministic.
 fn to_dot(map: &LayerMap) -> String {
     let mut out = String::new();
@@ -312,10 +328,12 @@ fn to_dot(map: &LayerMap) -> String {
         let _ = writeln!(out, "    label=\"{}\"; style=\"rounded,filled\"; fillcolor=\"{bg}\"; color=\"#90a4ae\";", dot_escape(&zone.label));
         for n in map.nodes.iter().filter(|n| n.zone == zone.id) {
             if n.external {
-                let _ = writeln!(out, "    {} [label=\"{}\", shape=component, fillcolor=\"#ffffff\"];", n.id, dot_escape(&n.label));
+                let label = wrap_words(&n.label, TITLE_WIDTH).iter().map(|l| dot_escape(l)).collect::<Vec<_>>().join("\\n");
+                let _ = writeln!(out, "    {} [label=\"{label}\", shape=component, fillcolor=\"#ffffff\"];", n.id);
                 continue;
             }
-            let mut label = format!("<<B>{}</B>", html_escape(&n.label));
+            let title = wrap_words(&n.label, TITLE_WIDTH).iter().map(|l| html_escape(l)).collect::<Vec<_>>().join("<BR/>");
+            let mut label = format!("<<B>{title}</B>");
             for chunk in n.modules.chunks(MODULES_PER_LINE) {
                 let line = chunk.iter().map(|m| html_escape(m)).collect::<Vec<_>>().join(", ");
                 let _ = write!(label, "<BR/><FONT POINT-SIZE=\"8\" COLOR=\"#37474f\">{line}</FONT>");
@@ -480,6 +498,17 @@ label = "calls \"x\""
         let mut bad_zone = map;
         bad_zone.nodes[0].zone = "mars".into();
         assert!(validate(&bad_zone, &sources(&["main.rs", "lib.rs"])).iter().any(|p| p.contains("unknown zone")));
+    }
+
+    /// Titles wrap between words at about TITLE_WIDTH characters; a word
+    /// longer than that keeps a line of its own.
+    #[test]
+    fn titles_wrap_between_words() {
+        assert_eq!(wrap_words("API dispatch: registry, sub-dispatchers, tracing", 20),
+                   ["API dispatch:", "registry,", "sub-dispatchers,", "tracing"]);
+        assert_eq!(wrap_words("a b c", 36), ["a b c"]);
+        assert_eq!(wrap_words("averyveryverylongword x", 5), ["averyveryverylongword", "x"]);
+        assert!(wrap_words("", 10).is_empty());
     }
 
     #[test]
