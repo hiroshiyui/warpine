@@ -15,10 +15,12 @@
  * KbdGetFocus / KbdFreeFocus, KbdSynch, and KbdPeek / KbdCharIn /
  * KbdFlushBuffer on the keys "ab" the test pipes in, then KbdStringIn on
  * the keys that follow ("xz", Backspace, "y", CR; F3, "!", CR; F1, "Q",
- * F3, CR, the function keys as a terminal's escape sequences; then "q",
+ * F3, CR; Del, Ins, "Z", Ins, F3, CR, the function and editing keys as a
+ * terminal's escape sequences; then "q",
  * Backspace, ";"; then "k" twice, reassigned by ESC[..p the first time): in ASCII mode (the default, with echo) Backspace edits,
  * CR ends the line, echoed to the screen, and F1 / F3 recall the previous
- * line (the template, cchIn on entry); in binary mode every byte is kept,
+ * line (the template, cchIn on entry), Del skips its next character and
+ * Ins toggles insertion; in binary mode every byte is kept,
  * none echoed, until the buffer is full.
  *
  * Each check prints "<name> OK" or "<name> FAILED", then
@@ -328,6 +330,11 @@ static void kbd_checks(void)
         VioSetCurPos(22, 0, 0);
         rc = KbdStringIn(line, &sib, IO_WAIT, 0);
         check("KbdStringIn F1 / F3 with a typed character", rc == 0 && sib.cchIn == 3 && same(line, "xQ!", 3));
+        /* Del (ESC [ 3 ~) skips the template's "x", Ins (ESC [ 2 ~) inserts
+           "Z" before its next place, Ins again, F3 the rest: "ZQ!". */
+        VioSetCurPos(22, 0, 0);
+        rc = KbdStringIn(line, &sib, IO_WAIT, 0);
+        check("KbdStringIn Del / Ins edit the template", rc == 0 && sib.cchIn == 3 && same(line, "ZQ!", 3));
         /* Binary mode: no editing, no echo, until the buffer is full. */
         info.fsMask = KEYBOARD_BINARY_MODE;
         KbdSetStatus(&info, 0);

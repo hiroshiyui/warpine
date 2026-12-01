@@ -10,9 +10,11 @@
 // in binary mode "the extended keys are returned as two-byte strings with
 // a leading 0x00 or 0xe0 character". The reference names no editing keys:
 // Warpine's are DOS's (unverified, `doc/unverified.md`) — F1 and → copy
-// the template's next character, F3 the rest of it, Esc cancels the line,
-// Backspace takes the last character back (and the template position with
-// it). Keys come as `KBDKEYINFO`'s character and scan code: an SDL
+// the template's next character, F3 the rest of it, Del skips the
+// template's next character, Ins toggles insertion (typed characters then
+// leave the template position where it is, until Ins again or the line
+// ends), Esc cancels the line, Backspace takes the last character back (and
+// the template position with it). Keys come as `KBDKEYINFO`'s character and scan code: an SDL
 // window's as they are, a terminal's escape sequences decoded first
 // (`term_keys.rs`), so both read the same (`sdl_key`).
 
@@ -25,6 +27,10 @@ pub enum EditKey {
     CopyOne,
     /// F3: the rest of the template.
     CopyRest,
+    /// Del: the template's next character is skipped.
+    Skip,
+    /// Ins: insertion on or off.
+    Insert,
     /// Esc: the line is cancelled.
     Cancel,
 }
@@ -47,6 +53,8 @@ pub enum KeyIn {
 const SCAN_F1: u8 = 0x3B;
 const SCAN_F3: u8 = 0x3D;
 const SCAN_RIGHT: u8 = 0x4D;
+const SCAN_INS: u8 = 0x52;
+const SCAN_DEL: u8 = 0x53;
 const ESC: u8 = 0x1B;
 
 /// An SDL window's key (`KbdKeyInfo`'s character and scan code) as
@@ -61,6 +69,8 @@ pub fn sdl_key(ch: u8, scan: u8, binary: bool) -> Option<KeyIn> {
     match (extended, ch, scan) {
         (true, _, SCAN_F1 | SCAN_RIGHT) => Some(KeyIn::Edit(EditKey::CopyOne)),
         (true, _, SCAN_F3) => Some(KeyIn::Edit(EditKey::CopyRest)),
+        (true, _, SCAN_DEL) => Some(KeyIn::Edit(EditKey::Skip)),
+        (true, _, SCAN_INS) => Some(KeyIn::Edit(EditKey::Insert)),
         (true, _, _) => None,
         (false, ESC, _) => Some(KeyIn::Edit(EditKey::Cancel)),
         (false, c, _) => Some(KeyIn::Byte(c)),
@@ -75,33 +85,39 @@ pub struct LineEditor {
     /// The template's next character for F1 / F3.
     pos: usize,
     max: usize,
+    /// Ins: typed characters are inserted before the template's next one.
+    inserting: bool,
+    /// Per byte of `line`: whether it moved the template position.
+    advanced: Vec<bool>,
 }
 
 impl LineEditor {
     pub fn new(template: Vec<u8>, max: usize) -> Self {
-        LineEditor { line: Vec::new(), template, pos: 0, max }
+        LineEditor { line: Vec::new(), template, pos: 0, max, inserting: false, advanced: Vec::new() }
     }
 
     pub fn full(&self) -> bool { self.line.len() >= self.max }
 
-    fn push(&mut self, b: u8, echo: &mut Vec<u8>) {
+    /// Appends `b`; `advance`: the template position moves with it.
+    fn push(&mut self, b: u8, advance: bool, echo: &mut Vec<u8>) {
         if self.full() { return; }
         self.line.push(b);
-        self.pos += 1;
+        self.advanced.push(advance);
+        if advance { self.pos += 1; }
         echo.push(b);
     }
 
     /// A character typed; what to echo.
     pub fn char(&mut self, b: u8) -> Vec<u8> {
         let mut echo = Vec::new();
-        self.push(b, &mut echo);
+        self.push(b, !self.inserting, &mut echo);
         echo
     }
 
     /// Backspace; what to echo.
     pub fn backspace(&mut self) -> Vec<u8> {
         if self.line.pop().is_none() { return Vec::new(); }
-        self.pos = self.pos.saturating_sub(1);
+        if self.advanced.pop().unwrap_or(true) { self.pos = self.pos.saturating_sub(1); }
         b"\x08 \x08".to_vec()
     }
 
@@ -110,18 +126,24 @@ impl LineEditor {
         let mut echo = Vec::new();
         match key {
             EditKey::CopyOne => {
-                if let Some(&b) = self.template.get(self.pos) { self.push(b, &mut echo); }
+                if let Some(&b) = self.template.get(self.pos) { self.push(b, true, &mut echo); }
             }
             EditKey::CopyRest => {
                 while let Some(&b) = self.template.get(self.pos) {
                     if self.full() { break; }
-                    self.push(b, &mut echo);
+                    self.push(b, true, &mut echo);
                 }
             }
+            EditKey::Skip => {
+                if self.pos < self.template.len() { self.pos += 1; }
+            }
+            EditKey::Insert => self.inserting = !self.inserting,
             EditKey::Cancel => {
                 for _ in 0..self.line.len() { echo.extend_from_slice(b"\x08 \x08"); }
                 self.line.clear();
+                self.advanced.clear();
                 self.pos = 0;
+                self.inserting = false;
             }
         }
         echo
@@ -154,6 +176,22 @@ mod tests {
     }
 
     #[test]
+    fn del_skips_and_ins_inserts() {
+        let mut e = LineEditor::new(b"dir c:".to_vec(), 40);
+        e.edit(EditKey::CopyOne);
+        assert!(e.edit(EditKey::Skip).is_empty(), "Del echoes nothing");
+        assert_eq!(e.edit(EditKey::CopyOne), b"r", "the 'i' was skipped");
+        e.edit(EditKey::Insert);
+        assert_eq!(e.char(b'/'), b"/");
+        assert_eq!(e.char(b'w'), b"w");
+        assert_eq!(e.backspace(), b"\x08 \x08", "an inserted byte leaves the template where it is");
+        e.edit(EditKey::Insert);
+        assert_eq!(e.edit(EditKey::CopyRest), b" c:");
+        assert_eq!(e.line, b"dr/ c:");
+        assert!(e.edit(EditKey::Skip).is_empty(), "Del past the template's end does nothing");
+    }
+
+    #[test]
     fn the_buffer_limits_copies() {
         let mut e = LineEditor::new(b"abcdef".to_vec(), 4);
         e.edit(EditKey::CopyRest);
@@ -167,6 +205,8 @@ mod tests {
         assert_eq!(sdl_key(0xE0, SCAN_RIGHT, false), Some(KeyIn::Edit(EditKey::CopyOne)));
         assert_eq!(sdl_key(0, SCAN_F3, false), Some(KeyIn::Edit(EditKey::CopyRest)));
         assert_eq!(sdl_key(ESC, 1, false), Some(KeyIn::Edit(EditKey::Cancel)));
+        assert_eq!(sdl_key(0, SCAN_DEL, false), Some(KeyIn::Edit(EditKey::Skip)));
+        assert_eq!(sdl_key(0xE0, SCAN_INS, false), Some(KeyIn::Edit(EditKey::Insert)));
         assert_eq!(sdl_key(0, 0x48, false), None, "↑ is no editing key");
         assert_eq!(sdl_key(0, 0x48, true), Some(KeyIn::Ext(0, 0x48)), "binary: both bytes");
         assert_eq!(sdl_key(b'a', 0x1E, false), Some(KeyIn::Byte(b'a')));
