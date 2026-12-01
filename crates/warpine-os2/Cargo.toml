@@ -2,7 +2,7 @@
 name = "warpine-os2"
 version = "0.1.0"
 license = "GPL-3.0-or-later"
-edition = "2021"
+edition = "2024"
 
 [dependencies]
 warpine-os2-sys = { path = "../warpine-os2-sys" }

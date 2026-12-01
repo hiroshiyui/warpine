@@ -22,7 +22,7 @@ extern crate warpine_os2_rt;
 use warpine_os2 as os2;
 
 /// Guest entry point — called by `warpine-os2-rt::_start`.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub extern "C" fn os2_main() -> u32 {
     if os2::file::write_stdout(b"Hello from Rust on Warpine!\r\n").is_err() {
         return 1;

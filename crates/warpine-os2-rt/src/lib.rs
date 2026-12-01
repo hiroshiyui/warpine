@@ -8,7 +8,7 @@
 //!
 //! Guest binaries must define:
 //! ```rust,ignore
-//! #[no_mangle]
+//! #[unsafe(no_mangle)]
 //! pub extern "C" fn os2_main() -> u32 { ... }
 //! ```
 
@@ -20,17 +20,20 @@ use warpine_os2_sys as sys;
 
 // ── Entry point ──────────────────────────────────────────────────────────────
 
-extern "C" {
+unsafe extern "C" {
     /// The guest application entry point — must be defined by the binary crate.
     fn os2_main() -> u32;
 }
 
 /// LX entry point.  Called by the OS/2 loader after all DLL INITTERMs complete.
-#[no_mangle]
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn _start() -> ! {
-    let code = os2_main();
+    // SAFETY: the binary crate defines `os2_main` with this signature; the
+    // loader calls `_start` once, on thread 1.
+    let code = unsafe { os2_main() };
     // ulTermType = 1 → terminate entire process
-    sys::DosExit(1, code);
+    // SAFETY: DosExit takes plain values and does not return.
+    unsafe { sys::DosExit(1, code) }
 }
 
 // ── Panic handler ────────────────────────────────────────────────────────────
@@ -48,11 +51,14 @@ struct Os2Allocator;
 unsafe impl GlobalAlloc for Os2Allocator {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let mut ptr: *mut u8 = core::ptr::null_mut();
-        let rc = sys::DosAllocMem(
-            &mut ptr as *mut *mut u8 as *mut sys::PVOID,
-            layout.size() as u32,
-            0x13, // PAG_READ | PAG_WRITE | PAG_COMMIT
-        );
+        // SAFETY: `ptr` is a valid place for the address DosAllocMem writes.
+        let rc = unsafe {
+            sys::DosAllocMem(
+                &mut ptr as *mut *mut u8 as *mut sys::PVOID,
+                layout.size() as u32,
+                0x13, // PAG_READ | PAG_WRITE | PAG_COMMIT
+            )
+        };
         if rc != 0 {
             core::ptr::null_mut()
         } else {
@@ -61,7 +67,8 @@ unsafe impl GlobalAlloc for Os2Allocator {
     }
 
     unsafe fn dealloc(&self, ptr: *mut u8, _layout: Layout) {
-        sys::DosFreeMem(ptr);
+        // SAFETY: `ptr` came from `alloc`, i.e. from DosAllocMem.
+        unsafe { sys::DosFreeMem(ptr) };
     }
 }
 

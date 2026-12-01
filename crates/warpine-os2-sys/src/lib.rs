@@ -98,7 +98,7 @@ pub struct KBDINFO {
 
 // ── DOSCALLS — extern "C" (caller-cleanup) ───────────────────────────────────
 
-extern "C" {
+unsafe extern "C" {
     // ── Process / Thread ─────────────────────────────────────────────────────
 
     /// Terminate the current process or thread.
@@ -270,7 +270,7 @@ extern "C" {
 // argument list in the declaration: declare(hvio, cb, pch) causes the compiler
 // to push pch first (deepest), then cb, then hvio (shallowest = ESP+4). ✓
 
-extern "stdcall" {
+unsafe extern "stdcall" {
     /// Write a byte string to the VIO screen at the current cursor position.
     ///
     /// Real OS/2 prototype: `VioWrtTTY(pch, cb, hvio) -> APIRET`
@@ -293,7 +293,7 @@ extern "stdcall" {
 
 // ── KBDCALLS — extern "stdcall" (callee-cleanup), reversed arg order ─────────
 
-extern "stdcall" {
+unsafe extern "stdcall" {
     /// Read one keystroke from the keyboard.
     ///
     /// Real OS/2 prototype: `KbdCharIn(pKeyInfo, wait, hkbd) -> APIRET`

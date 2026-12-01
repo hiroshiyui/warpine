@@ -14,6 +14,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **Key state per queue and the host's lock keys**: `WinGetKeyState` answers as of the input the calling thread's queue read last (a copy per queue); Caps Lock, Num Lock and Scroll Lock start toggled as the host has them; in the SDL and VIO windows the KBD shift state and `KbdGetStatus` carry the lock bits. GUI scripts take `caps+` / `num+` lock states. `pm_query_test` (85 checks).
 - **`KbdStringIn` Del and Ins**: in ASCII line editing Del skips the template's next character and Ins toggles insertion (typed characters leave the template position where it is), as on DOS. `vio_kbd_test` (89 checks) types them as a terminal's sequences.
 
+### Changed
+
+- **Rust edition 2024 everywhere**: the guest crates (`warpine-os2-sys`, `-rt`, `warpine-os2`) and `samples/rust_hello` move from 2021 to 2024, as the main crate and `fuzz/` already were: `unsafe extern` blocks, `#[unsafe(no_mangle)]`, unsafe calls in unsafe functions inside `unsafe` blocks.
+
 ### Fixed
 
 - **Symbol keys on non-US hosts in VIO windows**: their characters came from US shift rules (Shift+7 on a German keyboard typed `&`); they now follow the host's layout.
