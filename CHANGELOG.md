@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **Shared suballocation pools** (ADR-0133): a `DosSubSetMem` pool in shared memory is one pool for the session's processes: others attach to it, blocks one takes are taken for all, and it ends with its last attach or its block. Its bookkeeping is a checked session table (new fuzz target `suballoc_table`). `shmem_test` has 47 checks + 28 in the child.
 - **Semaphore limits from the Control Program Guide** (ADR-0050 addendum): 65536 shared semaphores per session (was 512) and 65536 private semaphores per process (was unbounded), both `ERROR_TOO_MANY_SEMAPHORES`; one shared semaphore takes 136 processes (was 28; Warpine's own, unverified). The segment is a sparse memfd with a used-slot bitmap, and creating or opening a semaphore sweeps only the slot it finds. `semquery_test` has 84 checks.
 - **A killed child's shared blocks go at once**: once a child `DosKillProcess` ended is gone, its parent sweeps the session's shared memory and semaphores without waiting for `DosWaitChild` (ADR-0049 addendum); before, they stayed until the next use of the table.
 - **`DosSetSignalExceptionFocus` from PM programs**: a Presentation Manager program gets `ERROR_INVALID_PROCID` and its focus count stays as it was, as the Control Program Reference says; signals sent to it still reach its handlers (unverified). `pm_dlg_signal_test` has 8 checks.

@@ -131,3 +131,9 @@ name = "ipf_file"
 path = "fuzz_targets/ipf_file.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "suballoc_table"
+path = "fuzz_targets/suballoc_table.rs"
+test = false
+doc = false

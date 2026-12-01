@@ -42,6 +42,8 @@
 
 #define NAMED      "\\SHAREMEM\\SHMTEST"
 #define CHILD_NAME "\\SHAREMEM\\SHMCHILD"
+#define POOL_NAME  "\\SHAREMEM\\SHMPOOL"
+#define POOL_SIZE  8192UL
 #define MAGIC      0x51A2ED00UL
 #define ACCESS     (PAG_READ | PAG_WRITE)
 
@@ -51,6 +53,7 @@ typedef struct {
     ULONG go;            /* the parent has given the block */
     ULONG child_named;   /* where the child found the named block */
     ULONG kept;          /* the block the child gives the parent */
+    ULONG pool_block;    /* the block the child took from the shared pool */
     char  reply[32];
 } SHARED;
 
@@ -180,6 +183,19 @@ static int child_main( const char *args )
     check( "DosFreeMem(the given block)", DosFreeMem( given ), NO_ERROR );
     check( "DosFreeMem(twice)", DosFreeMem( given ), ERROR_INVALID_ADDRESS );
     check( "a block let go cannot be read", faults( read_at, given ), 1 );
+    {
+        /* The parent's suballocation pool is one pool here too (ADR-0133). */
+        PVOID pool, block;
+        check( "DosGetNamedSharedMem(the pool's block)", DosGetNamedSharedMem( &pool, (PSZ)POOL_NAME, ACCESS ), NO_ERROR );
+        check( "DosSubSetMem(attach to the parent's pool)", DosSubSetMem( pool, DOSSUB_SERIALIZE, POOL_SIZE ), NO_ERROR );
+        check( "DosSubAllocMem(in the shared pool)", DosSubAllocMem( pool, &block, 64 ), NO_ERROR );
+        check( "-> after the parent's block", (ULONG)block, (ULONG)pool + 64 + 64 );
+        strcpy( (char *)block, "pooled" );
+        sh->pool_block = (ULONG)block;
+        check( "DosSubUnsetMem(the child's attach)", DosSubUnsetMem( pool ), NO_ERROR );
+        check( "DosSubUnsetMem(again)", DosSubUnsetMem( pool ), ERROR_DOSSUB_CORRUPTED );
+        DosFreeMem( pool );
+    }
     strcpy( sh->reply, "child was here" );
     DosFreeMem( gettable );
     DosFreeMem( named );
@@ -210,7 +226,7 @@ static APIRET start_child( PVOID given, PVOID gettable, PID *pid )
 int main( void )
 {
     const char *args = command_args();
-    PVOID       named, given, gettable, again, other;
+    PVOID       named, given, gettable, again, other, pool, block;
     SHARED     *sh;
     PID         pid, ended;
     RESULTCODES res;
@@ -241,6 +257,14 @@ int main( void )
     check( "DosGetSharedMem(not gettable)", DosGetSharedMem( given, PAG_READ ), ERROR_ACCESS_DENIED );
     check( "DosGetSharedMem(not a block)", DosGetSharedMem( (PBYTE)gettable + 16, PAG_READ ), ERROR_INVALID_ADDRESS );
 
+    check( "DosAllocSharedMem(a pool's block)",
+           DosAllocSharedMem( &pool, (PSZ)POOL_NAME, POOL_SIZE, PAG_COMMIT | ACCESS ), NO_ERROR );
+    check( "DosSubSetMem(a shared pool)", DosSubSetMem( pool, DOSSUB_INIT | DOSSUB_SERIALIZE, POOL_SIZE ), NO_ERROR );
+    check( "DosSubAllocMem(the parent's block)", DosSubAllocMem( pool, &block, 64 ), NO_ERROR );
+    check( "-> after the control information", (ULONG)block, (ULONG)pool + 64 );
+    check( "DosSubSetMem(a pool past its block)",
+           DosSubSetMem( (PBYTE)pool + 4096, DOSSUB_INIT, POOL_SIZE ), ERROR_INVALID_PARAMETER );
+
     check( "DosExecPgm(child)", start_child( given, gettable, &pid ), NO_ERROR );
     check( "DosGiveSharedMem(to the child)", DosGiveSharedMem( given, pid, ACCESS ), NO_ERROR );
     check( "DosGiveSharedMem(unknown process)", DosGiveSharedMem( given, 0x7777, PAG_READ ), ERROR_INVALID_PROCID );
@@ -255,6 +279,19 @@ int main( void )
            DosGetNamedSharedMem( &other, (PSZ)CHILD_NAME, PAG_READ ), ERROR_FILE_NOT_FOUND );
     check( "a block the child gave outlives it", sh->kept != 0 && strcmp( (char *)sh->kept, "kept" ) == 0, 1 );
     check( "DosFreeMem(the kept block)", DosFreeMem( (PVOID)sh->kept ), NO_ERROR );
+    check_str( "the child's pooled block", (char *)sh->pool_block, "pooled" );
+    check( "DosSubAllocMem(after the child's)", DosSubAllocMem( pool, &other, 64 ), NO_ERROR );
+    check( "-> the child's block is still taken", (ULONG)other, sh->pool_block + 64 );
+    check( "DosSubFreeMem(the child's block)", DosSubFreeMem( pool, (PVOID)sh->pool_block, 64 ), NO_ERROR );
+    check( "DosSubFreeMem(it again)", DosSubFreeMem( pool, (PVOID)sh->pool_block, 64 ), ERROR_DOSSUB_OVERLAP );
+    check( "DosFreeMem(the pool's block, not unset)", DosFreeMem( pool ), NO_ERROR );
+    check( "DosAllocSharedMem(the pool's block again)",
+           DosAllocSharedMem( &pool, (PSZ)POOL_NAME, POOL_SIZE, PAG_COMMIT | ACCESS ), NO_ERROR );
+    check( "-> the old pool ended with its block", DosSubAllocMem( pool, &block, 64 ), ERROR_DOSSUB_CORRUPTED );
+    check( "DosSubSetMem(a new pool there)", DosSubSetMem( pool, DOSSUB_INIT, POOL_SIZE ), NO_ERROR );
+    check( "DosSubUnsetMem(the last attach)", DosSubUnsetMem( pool ), NO_ERROR );
+    check( "-> the pool is gone", DosSubAllocMem( pool, &block, 64 ), ERROR_DOSSUB_CORRUPTED );
+    DosFreeMem( pool );
     check( "the parent still writes the block the child reads", faults( write_at, gettable ), 0 );
     check( "DosFreeMem(gettable)", DosFreeMem( gettable ), NO_ERROR );
     check( "a block let go cannot be written", faults( write_at, gettable ), 1 );

@@ -90,3 +90,7 @@ The TCP/IP databases and resolver (v0.0.18) brought parsers of a DNS answer from
 ## Addendum (2026-11-27): INF / HLP files
 
 The INF / HLP reader (ADR-0132) parses files a program or a user supplies, so `src/loader/ipf_file.rs` builds alone and has an `ipf_file` target: parsing the header and table of contents never panics, gives as many entries as the header names, and keeps each within its size byte. `seed.sh` compiles Warpine's own `tests/ipf/book.ipf` with Open Watcom's `wipfc` as the seed. 24 million inputs in two minutes found nothing.
+
+## Addendum (2026-12-01): the shared suballocation table
+
+Shared suballocation pools (ADR-0133) keep their bookkeeping in a session file every process of the session writes, so the pure bookkeeping is its own module (`src/loader/suballoc_table.rs`, no I/O) with a `suballoc_table` target: a table that parses encodes back to itself, stays under `MAX_SHARED_TABLE_BYTES`, and still does after the allocator's calls. `seed.sh` writes a two-pool table as the seed. 20 million inputs in 90 seconds found nothing.

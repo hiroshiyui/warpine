@@ -46,205 +46,72 @@
 //! - free space is handed out first fit, lowest address first;
 //! - each attach (`DosSubSetMem` without `DOSSUB_INIT`) needs its own
 //!   `DosSubUnsetMem`; the last one ends the pool.
-
-use std::collections::BTreeMap;
+//!
+//! **Shared pools** (ADR-0133): a pool in the shared arena is one pool for
+//! every process of the session that holds its memory. Its bookkeeping is
+//! the session's `suballoc` table (`SUBALLOC_TABLE`, read and written under
+//! the shared-memory table's lock, `with_arena_tables`), so `DosSubSetMem`
+//! without `DOSSUB_INIT` in another process attaches to it and blocks one
+//! process takes the others see taken. Attaches count per process; a
+//! process that ends loses its attaches, and the pool ends with its last
+//! attach or with the shared block it lies in. A shared pool must lie in
+//! one block the caller holds (else `ERROR_INVALID_PARAMETER`); smaller
+//! bounds apply (`MAX_SHARED_POOLS`, `MAX_SHARED_FREE_RANGES`,
+//! `MAX_SHARED_ATTACHERS`: `ERROR_NOT_ENOUGH_MEMORY`). Every call on a
+//! shared pool is serialised across the session, so `DOSSUB_SERIALIZE`
+//! changes nothing there either.
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::session_threads::SUBALLOC_TABLE;
+pub use super::suballoc_table::*;
 use log::debug;
 
-/// Bytes of control information at the start of every pool.
-pub const DOSSUB_CONTROL_SIZE: u32 = 64;
-/// Allocation granularity.
-pub const DOSSUB_GRANULE: u32 = 8;
-/// Smallest pool: the control information plus one granule.
-pub const DOSSUB_MIN_POOL: u32 = DOSSUB_CONTROL_SIZE + DOSSUB_GRANULE;
-/// Most pools a process has at once.
-pub const MAX_SUBALLOC_POOLS: usize = 1024;
-/// Most separate free ranges in one pool (a guest cannot make the host
-/// bookkeeping grow without bound by fragmenting a large pool).
-pub const MAX_FREE_RANGES: usize = 65536;
-const VALID_FLAGS: u32 = DOSSUB_INIT | DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_SERIALIZE;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-struct Pool {
-    size: u32,
-    sparse: bool,
-    /// `DosSubSetMem` calls not yet matched by `DosSubUnsetMem`.
-    attaches: u32,
-    /// Free ranges: start address → length (merged, non-adjacent).
-    free: BTreeMap<u32, u32>,
-}
-
-impl Pool {
-    fn largest_block(&self) -> u32 {
-        self.size - DOSSUB_CONTROL_SIZE
+/// Arena blocks `freed` (offsets and sizes from the arena's start) are
+/// gone: the shared pools in them end (under the shared-memory table's
+/// lock, `with_arena_tables`).
+pub(crate) fn forget_shared_pools(t: &super::session_threads::SessionTables, freed: &[(u32, u32)]) -> std::io::Result<()> {
+    let Some(bytes) = t.read(SUBALLOC_TABLE, MAX_SHARED_TABLE_BYTES)? else { return Ok(()) };
+    let mut table = SubAllocTable::parse(&bytes, SHARED_ARENA_BASE, SHARED_ARENA_BASE + SHARED_ARENA_SIZE)
+        .unwrap_or_else(SubAllocTable::shared);
+    let before = table.clone();
+    for &(offset, size) in freed {
+        table.forget_range(SHARED_ARENA_BASE + offset, size);
     }
+    if table != before { t.write(SUBALLOC_TABLE, table.encode().as_bytes())?; }
+    Ok(())
 }
 
-/// `size` rounded up to the granule; `None` on overflow.
-fn round_up(size: u32) -> Option<u32> {
-    size.checked_next_multiple_of(DOSSUB_GRANULE)
-}
-
-/// The process's suballocation pools, by base address (pure bookkeeping).
-#[derive(Debug, Default)]
-pub struct SubAllocTable {
-    pools: BTreeMap<u32, Pool>,
-}
-
-impl SubAllocTable {
-    /// Whether `[start, end)` overlaps a pool other than the one at `except`.
-    fn overlaps_pool(&self, start: u32, end: u32, except: Option<u32>) -> bool {
-        self.pools.iter().any(|(&b, p)| Some(b) != except && b < end && start < b + p.size)
-    }
-
-    /// `DosSubSetMem`; `mem_size` bounds the pool (guest memory size).
-    pub fn set(&mut self, base: u32, flags: u32, size: u32, mem_size: u32) -> u32 {
-        if flags & !VALID_FLAGS != 0 {
-            return ERROR_DOSSUB_BADFLAG;
-        }
-        let size = size & !(DOSSUB_GRANULE - 1);
-        let sparse = flags & DOSSUB_SPARSE_OBJ != 0;
-        if flags & DOSSUB_GROW != 0 {
-            return self.grow(base, size, sparse, mem_size);
-        }
-        if flags & DOSSUB_INIT == 0 {
-            // Attach to a pool set up before.
-            return match self.pools.get_mut(&base) {
-                Some(p) => { p.attaches = p.attaches.saturating_add(1); NO_ERROR }
-                None => ERROR_INVALID_PARAMETER,
+impl super::SharedState {
+    /// Run `f` on the session's shared pools (process `me`), after dropping
+    /// ended processes' attaches and pools whose block is gone; written
+    /// back when changed. `f` also gets whether `[base, base + size)` lies
+    /// in one block `me` holds. `None`: no session table (no shared pool).
+    fn with_shared_pools<R>(&self, f: impl FnOnce(&mut SubAllocTable, u32, &dyn Fn(u32, u32) -> bool) -> R) -> Option<R> {
+        let me = self.process_id();
+        self.with_arena_tables(|arena, live, _, t| -> std::io::Result<R> {
+            let (lo, hi) = (SHARED_ARENA_BASE, SHARED_ARENA_BASE + SHARED_ARENA_SIZE);
+            let bytes = t.read(SUBALLOC_TABLE, MAX_SHARED_TABLE_BYTES)?.unwrap_or_default();
+            let mut table = SubAllocTable::parse(&bytes, lo, hi).unwrap_or_else(|| {
+                if !bytes.is_empty() { log::warn!("shared suballocation table malformed: its pools are gone"); }
+                SubAllocTable::shared()
+            });
+            let original = table.clone();
+            let in_block = |base: u32, size: u32, who: Option<u32>| -> bool {
+                let Some(off) = base.checked_sub(lo) else { return false };
+                arena.containing(off).is_some_and(|b| {
+                    off.checked_add(size).is_some_and(|e| e <= b.offset + b.size)
+                        && who.is_none_or(|p| b.holders.contains(&p))
+                })
             };
-        }
-        if base == 0 || size < DOSSUB_MIN_POOL {
-            return ERROR_INVALID_PARAMETER;
-        }
-        let Some(end) = base.checked_add(size).filter(|&e| e <= mem_size) else {
-            return ERROR_INVALID_PARAMETER;
-        };
-        if self.overlaps_pool(base, end, None) {
-            return ERROR_DOSSUB_OVERLAP;
-        }
-        if self.pools.len() >= MAX_SUBALLOC_POOLS {
-            return ERROR_NOT_ENOUGH_MEMORY;
-        }
-        let usable = base + DOSSUB_CONTROL_SIZE;
-        self.pools.insert(base, Pool {
-            size, sparse, attaches: 1,
-            free: BTreeMap::from([(usable, end - usable)]),
-        });
-        NO_ERROR
+            table.sweep(live, |b, s| in_block(b, s, None));
+            let r = f(&mut table, me, &|b, s| in_block(b, s, Some(me)));
+            if table != original || bytes.is_empty() {
+                t.write(SUBALLOC_TABLE, table.encode().as_bytes())?;
+            }
+            Ok(r)
+        }).ok()?.inspect_err(|e| log::warn!("shared suballocation table: {e}")).ok()
     }
-
-    fn grow(&mut self, base: u32, size: u32, sparse: bool, mem_size: u32) -> u32 {
-        let Some(pool) = self.pools.get(&base) else { return ERROR_INVALID_PARAMETER };
-        if pool.sparse != sparse {
-            return ERROR_DOSSUB_BADFLAG;
-        }
-        if size < pool.size {
-            return ERROR_DOSSUB_SHRINK;
-        }
-        let old_end = base + pool.size;
-        let Some(end) = base.checked_add(size).filter(|&e| e <= mem_size) else {
-            return ERROR_INVALID_PARAMETER;
-        };
-        if self.overlaps_pool(base, end, Some(base)) {
-            return ERROR_DOSSUB_OVERLAP;
-        }
-        let pool = self.pools.get_mut(&base).expect("pool looked up above");
-        pool.size = size;
-        if end > old_end {
-            insert_free(&mut pool.free, old_end, end - old_end);
-        }
-        NO_ERROR
-    }
-
-    /// `DosSubAllocMem`: the address of a new block.
-    pub fn alloc(&mut self, base: u32, size: u32) -> Result<u32, u32> {
-        let pool = self.pools.get_mut(&base).ok_or(ERROR_DOSSUB_CORRUPTED)?;
-        if size == 0 {
-            return Err(ERROR_INVALID_PARAMETER);
-        }
-        let size = round_up(size).filter(|&s| s <= pool.largest_block()).ok_or(ERROR_DOSSUB_BADSIZE)?;
-        let (&start, &len) = pool.free.iter().find(|&(_, &len)| len >= size).ok_or(ERROR_DOSSUB_NOMEM)?;
-        pool.free.remove(&start);
-        if len > size {
-            pool.free.insert(start + size, len - size);
-        }
-        Ok(start)
-    }
-
-    /// `DosSubFreeMem`.
-    pub fn free(&mut self, base: u32, block: u32, size: u32) -> u32 {
-        let Some(pool) = self.pools.get_mut(&base) else { return ERROR_DOSSUB_CORRUPTED };
-        if size == 0 {
-            return ERROR_INVALID_PARAMETER;
-        }
-        let Some(size) = round_up(size).filter(|&s| s <= pool.largest_block()) else {
-            return ERROR_DOSSUB_BADSIZE;
-        };
-        let usable = base + DOSSUB_CONTROL_SIZE;
-        let pool_end = base + pool.size;
-        let inside = block >= usable && (block - usable).is_multiple_of(DOSSUB_GRANULE)
-            && block.checked_add(size).is_some_and(|e| e <= pool_end);
-        if !inside {
-            return ERROR_INVALID_PARAMETER;
-        }
-        let end = block + size;
-        // The free range starting at or before the block, and the next one.
-        let before = pool.free.range(..=block).next_back().map(|(&s, &l)| (s, l));
-        let after = pool.free.range(block..).next().map(|(&s, &l)| (s, l));
-        if before.is_some_and(|(s, l)| s + l > block) || after.is_some_and(|(s, _)| s < end) {
-            return ERROR_DOSSUB_OVERLAP;
-        }
-        let joins = before.is_some_and(|(s, l)| s + l == block) || after.is_some_and(|(s, _)| s == end);
-        if !joins && pool.free.len() >= MAX_FREE_RANGES {
-            return ERROR_NOT_ENOUGH_MEMORY;
-        }
-        insert_free(&mut pool.free, block, size);
-        NO_ERROR
-    }
-
-    /// `DosSubUnsetMem`.
-    pub fn unset(&mut self, base: u32) -> u32 {
-        let Some(pool) = self.pools.get_mut(&base) else { return ERROR_DOSSUB_CORRUPTED };
-        pool.attaches = pool.attaches.saturating_sub(1);
-        if pool.attaches == 0 {
-            self.pools.remove(&base);
-        }
-        NO_ERROR
-    }
-
-    /// `DosFreeMem` freed `[start, start + len)`: pools that overlap it end,
-    /// whatever their attach count, so a new pool may be set up there (the
-    /// reference asks for `DosSubUnsetMem` first; a program that skips it
-    /// would otherwise leave a stale pool behind). How many ended.
-    pub fn forget_range(&mut self, start: u32, len: u32) -> usize {
-        let end = start.saturating_add(len);
-        let before = self.pools.len();
-        self.pools.retain(|&b, p| !(b < end && start < b.saturating_add(p.size)));
-        before - self.pools.len()
-    }
-
-    /// Bytes free in the pool at `base` (tests and tracing).
-    pub fn free_bytes(&self, base: u32) -> Option<u32> {
-        self.pools.get(&base).map(|p| p.free.values().sum())
-    }
-}
-
-/// Add free range `[start, start + len)`, which overlaps no free range,
-/// merging it with adjacent ones.
-fn insert_free(free: &mut BTreeMap<u32, u32>, mut start: u32, mut len: u32) {
-    if let Some((&s, &l)) = free.range(..start).next_back() && s + l == start {
-        free.remove(&s);
-        start = s;
-        len += l;
-    }
-    if let Some(&l) = free.get(&(start + len)) {
-        free.remove(&(start + len));
-        len += l;
-    }
-    free.insert(start, len);
 }
 
 impl super::Loader {
@@ -252,9 +119,37 @@ impl super::Loader {
         u32::try_from(self.shared.guest_mem.size()).unwrap_or(u32::MAX)
     }
 
+    /// Run `f` on the table that keeps the pool at `base`: the session's
+    /// shared one for a pool in the shared arena, else the process's own.
+    /// `f` gets the table, the process id and whether a pool's memory is
+    /// one the process may use there.
+    fn with_pools<R>(&self, base: u32, f: impl FnOnce(&mut SubAllocTable, u32, &dyn Fn(u32, u32) -> bool) -> R) -> R {
+        if super::shared_arena::in_arena(base) {
+            let mut f = Some(f);
+            if let Some(r) = self.shared.with_shared_pools(|t, me, ok| (f.take().expect("called once"))(t, me, ok)) {
+                return r;
+            }
+            // No session table: the arena is not shared; the process's own.
+            let f = f.expect("not called");
+            return f(&mut self.shared.suballoc.lock_or_recover(), 0, &|_, _| true);
+        }
+        f(&mut self.shared.suballoc.lock_or_recover(), 0, &|_, _| true)
+    }
+
     /// DosSubSetMem (ordinal 344).
     pub fn dos_sub_set_mem(&self, base: u32, flags: u32, size: u32) -> u32 {
-        let rc = self.shared.suballoc.lock_or_recover().set(base, flags, size, self.guest_mem_limit());
+        let limit = self.guest_mem_limit();
+        let rc = self.with_pools(base, |t, me, usable| {
+            // A new or grown shared pool must lie in one block this process holds.
+            let rounded = size & !(DOSSUB_GRANULE - 1);
+            if flags & (DOSSUB_INIT | DOSSUB_GROW) != 0 && flags & !VALID_FLAGS == 0 && !usable(base, rounded) {
+                return ERROR_INVALID_PARAMETER;
+            }
+            if flags & (DOSSUB_INIT | DOSSUB_GROW) == 0 && t.pool_size(base).is_some_and(|size| !usable(base, size)) {
+                return ERROR_INVALID_PARAMETER;
+            }
+            t.set(me, base, flags, size, limit)
+        });
         debug!("  DosSubSetMem({:#x}, flags={:#x}, size={}) -> {}", base, flags, size, rc);
         rc
     }
@@ -265,7 +160,7 @@ impl super::Loader {
         if pp_block == 0 || self.guest_read::<u32>(pp_block).is_none() {
             return ERROR_INVALID_PARAMETER;
         }
-        match self.shared.suballoc.lock_or_recover().alloc(base, size) {
+        match self.with_pools(base, |t, _, _| t.alloc(base, size)) {
             Ok(block) => {
                 self.guest_write::<u32>(pp_block, block);
                 NO_ERROR
@@ -276,42 +171,43 @@ impl super::Loader {
 
     /// DosSubFreeMem (ordinal 346).
     pub fn dos_sub_free_mem(&self, base: u32, block: u32, size: u32) -> u32 {
-        self.shared.suballoc.lock_or_recover().free(base, block, size)
+        self.with_pools(base, |t, _, _| t.free(base, block, size))
     }
 
     /// DosSubUnsetMem (ordinal 347).
     pub fn dos_sub_unset_mem(&self, base: u32) -> u32 {
-        self.shared.suballoc.lock_or_recover().unset(base)
+        self.with_pools(base, |t, me, _| t.unset(me, base))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashSet;
 
     const BASE: u32 = 0x0200_0000;
     const MEM: u32 = 0x1000_0000;
 
     fn pool(size: u32) -> SubAllocTable {
         let mut t = SubAllocTable::default();
-        assert_eq!(t.set(BASE, DOSSUB_INIT, size, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT, size, MEM), NO_ERROR);
         t
     }
 
     #[test]
     fn set_checks_flags_size_and_range() {
         let mut t = SubAllocTable::default();
-        assert_eq!(t.set(BASE, DOSSUB_INIT | 0x10, 4096, MEM), ERROR_DOSSUB_BADFLAG);
-        assert_eq!(t.set(BASE, DOSSUB_INIT, DOSSUB_MIN_POOL - 1, MEM), ERROR_INVALID_PARAMETER);
-        assert_eq!(t.set(0, DOSSUB_INIT, 4096, MEM), ERROR_INVALID_PARAMETER);
-        assert_eq!(t.set(MEM - 64, DOSSUB_INIT, 4096, MEM), ERROR_INVALID_PARAMETER);
-        assert_eq!(t.set(u32::MAX - 8, DOSSUB_INIT, 4096, u32::MAX), ERROR_INVALID_PARAMETER);
-        assert_eq!(t.set(BASE, 0, 4096, MEM), ERROR_INVALID_PARAMETER, "attach to nothing");
-        assert_eq!(t.set(BASE, DOSSUB_GROW, 8192, MEM), ERROR_INVALID_PARAMETER, "grow nothing");
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT | 0x10, 4096, MEM), ERROR_DOSSUB_BADFLAG);
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT, DOSSUB_MIN_POOL - 1, MEM), ERROR_INVALID_PARAMETER);
+        assert_eq!(t.set(0, 0, DOSSUB_INIT, 4096, MEM), ERROR_INVALID_PARAMETER);
+        assert_eq!(t.set(0, MEM - 64, DOSSUB_INIT, 4096, MEM), ERROR_INVALID_PARAMETER);
+        assert_eq!(t.set(0, u32::MAX - 8, DOSSUB_INIT, 4096, u32::MAX), ERROR_INVALID_PARAMETER);
+        assert_eq!(t.set(0, BASE, 0, 4096, MEM), ERROR_INVALID_PARAMETER, "attach to nothing");
+        assert_eq!(t.set(0, BASE, DOSSUB_GROW, 8192, MEM), ERROR_INVALID_PARAMETER, "grow nothing");
         // 79 rounds down to 72, the smallest pool: one 8-byte block.
-        assert_eq!(t.set(BASE, DOSSUB_INIT | DOSSUB_SERIALIZE, 79, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT | DOSSUB_SERIALIZE, 79, MEM), NO_ERROR);
         assert_eq!(t.free_bytes(BASE), Some(8));
-        assert_eq!(t.set(BASE + 64, DOSSUB_INIT, 4096, MEM), ERROR_DOSSUB_OVERLAP);
+        assert_eq!(t.set(0, BASE + 64, DOSSUB_INIT, 4096, MEM), ERROR_DOSSUB_OVERLAP);
     }
 
     #[test]
@@ -358,48 +254,48 @@ mod tests {
     #[test]
     fn grow_adds_space_and_checks_flags() {
         let mut t = SubAllocTable::default();
-        assert_eq!(t.set(BASE, DOSSUB_INIT | DOSSUB_SPARSE_OBJ, 128 + 64, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT | DOSSUB_SPARSE_OBJ, 128 + 64, MEM), NO_ERROR);
         let a = t.alloc(BASE, 128).unwrap();
         assert_eq!(t.alloc(BASE, 8), Err(ERROR_DOSSUB_NOMEM));
-        assert_eq!(t.set(BASE, DOSSUB_GROW, 4096, MEM), ERROR_DOSSUB_BADFLAG, "sparse differs");
-        assert_eq!(t.set(BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ, 64, MEM), ERROR_DOSSUB_SHRINK);
-        assert_eq!(t.set(BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ, MEM, MEM), ERROR_INVALID_PARAMETER);
-        assert_eq!(t.set(BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_INIT, 256 + 64, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, DOSSUB_GROW, 4096, MEM), ERROR_DOSSUB_BADFLAG, "sparse differs");
+        assert_eq!(t.set(0, BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ, 64, MEM), ERROR_DOSSUB_SHRINK);
+        assert_eq!(t.set(0, BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ, MEM, MEM), ERROR_INVALID_PARAMETER);
+        assert_eq!(t.set(0, BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ | DOSSUB_INIT, 256 + 64, MEM), NO_ERROR);
         assert_eq!(t.alloc(BASE, 128), Ok(a + 128));
         assert_eq!(t.alloc(BASE, 8), Err(ERROR_DOSSUB_NOMEM));
         assert_eq!(t.alloc(BASE, 256 + 8), Err(ERROR_DOSSUB_BADSIZE));
         assert_eq!(t.free(BASE, a, 256), NO_ERROR, "freed across the old end");
         assert_eq!(t.free_bytes(BASE), Some(256));
         // Growing into another pool overlaps it.
-        assert_eq!(t.set(BASE + 4096, DOSSUB_INIT, 4096, MEM), NO_ERROR);
-        assert_eq!(t.set(BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ, 8192, MEM), ERROR_DOSSUB_OVERLAP);
+        assert_eq!(t.set(0, BASE + 4096, DOSSUB_INIT, 4096, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, DOSSUB_GROW | DOSSUB_SPARSE_OBJ, 8192, MEM), ERROR_DOSSUB_OVERLAP);
     }
 
     #[test]
     fn attach_and_unset_count() {
         let mut t = pool(4096);
-        assert_eq!(t.set(BASE, 0, 4096, MEM), NO_ERROR, "attach");
-        assert_eq!(t.unset(BASE), NO_ERROR);
+        assert_eq!(t.set(0, BASE, 0, 4096, MEM), NO_ERROR, "attach");
+        assert_eq!(t.unset(0, BASE), NO_ERROR);
         assert!(t.alloc(BASE, 8).is_ok(), "still set");
-        assert_eq!(t.unset(BASE), NO_ERROR);
-        assert_eq!(t.unset(BASE), ERROR_DOSSUB_CORRUPTED);
+        assert_eq!(t.unset(0, BASE), NO_ERROR);
+        assert_eq!(t.unset(0, BASE), ERROR_DOSSUB_CORRUPTED);
         assert_eq!(t.alloc(BASE, 8), Err(ERROR_DOSSUB_CORRUPTED));
-        assert_eq!(t.set(BASE, DOSSUB_INIT, 4096, MEM), NO_ERROR, "set up again");
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT, 4096, MEM), NO_ERROR, "set up again");
     }
 
     #[test]
     fn pools_and_free_ranges_are_bounded() {
         let mut t = SubAllocTable::default();
         for i in 0..MAX_SUBALLOC_POOLS as u32 {
-            assert_eq!(t.set(BASE + i * 128, DOSSUB_INIT, 128, MEM), NO_ERROR);
+            assert_eq!(t.set(0, BASE + i * 128, DOSSUB_INIT, 128, MEM), NO_ERROR);
         }
-        assert_eq!(t.set(BASE + 0x100_0000, DOSSUB_INIT, 128, MEM), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!(t.set(0, BASE + 0x100_0000, DOSSUB_INIT, 128, MEM), ERROR_NOT_ENOUGH_MEMORY);
 
         // Fragment a pool: free every other 8-byte block.
         let n = MAX_FREE_RANGES as u32 + 2;
         let size = 2 * 8 * n + DOSSUB_CONTROL_SIZE;
         let mut t = SubAllocTable::default();
-        assert_eq!(t.set(BASE, DOSSUB_INIT, size, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, DOSSUB_INIT, size, MEM), NO_ERROR);
         let first = t.alloc(BASE, size - DOSSUB_CONTROL_SIZE).unwrap();
         let mut last = NO_ERROR;
         for i in 0..n {
@@ -429,8 +325,8 @@ mod tests {
     #[test]
     fn forget_range_ends_overlapping_pools_only() {
         let mut t = pool(4096);
-        assert_eq!(t.set(BASE, 0, 4096, MEM), NO_ERROR, "attached twice");
-        assert_eq!(t.set(BASE + 8192, DOSSUB_INIT, 4096, MEM), NO_ERROR);
+        assert_eq!(t.set(0, BASE, 0, 4096, MEM), NO_ERROR, "attached twice");
+        assert_eq!(t.set(0, BASE + 8192, DOSSUB_INIT, 4096, MEM), NO_ERROR);
         assert_eq!(t.forget_range(BASE + 4096, 4096), 0, "between the pools");
         assert_eq!(t.forget_range(BASE, 4096), 1);
         assert_eq!(t.free_bytes(BASE), None, "gone whatever its attach count");
@@ -457,4 +353,77 @@ mod tests {
         assert_eq!(loader.dos_sub_set_mem(again, DOSSUB_INIT, 8192), NO_ERROR);
         assert_eq!(loader.dos_sub_unset_mem(again), NO_ERROR);
     }
+
+    const LO: u32 = 0x0E00_0000;
+    const HI: u32 = 0x1000_0000;
+
+    /// A shared pool counts attaches per process; one that never attached
+    /// cannot unset it; an ended process's attaches go, and the pool with
+    /// the last of them or its memory (ADR-0133).
+    #[test]
+    fn shared_pools_count_attaches_per_process() {
+        let mut t = SubAllocTable::shared();
+        assert_eq!(t.set(1, LO, DOSSUB_INIT, 4096, HI), NO_ERROR);
+        assert_eq!(t.set(2, LO, DOSSUB_SERIALIZE, 0, HI), NO_ERROR);
+        assert_eq!(t.set(2, LO, 0, 0, HI), NO_ERROR);
+        assert_eq!(t.unset(3, LO), ERROR_DOSSUB_CORRUPTED, "never attached");
+        let a = t.alloc(LO, 8).unwrap();
+        t.sweep(&HashSet::from([2]), |_, _| true);
+        assert_eq!(t.unset(1, LO), ERROR_DOSSUB_CORRUPTED, "process 1 ended");
+        assert_eq!(t.unset(2, LO), NO_ERROR);
+        assert_eq!(t.alloc(LO, 8).unwrap(), a + 8, "one attach left");
+        assert_eq!(t.unset(2, LO), NO_ERROR);
+        assert_eq!(t.alloc(LO, 8), Err(ERROR_DOSSUB_CORRUPTED), "the last attach ended it");
+        assert_eq!(t.set(1, LO, DOSSUB_INIT, 4096, HI), NO_ERROR);
+        t.sweep(&HashSet::from([1]), |_, _| false);
+        assert_eq!(t.free_bytes(LO), None, "its memory is gone");
+    }
+
+    #[test]
+    fn shared_pools_are_bounded() {
+        let mut t = SubAllocTable::shared();
+        for i in 0..MAX_SHARED_POOLS as u32 {
+            assert_eq!(t.set(1, LO + i * 128, DOSSUB_INIT, 128, HI), NO_ERROR);
+        }
+        assert_eq!(t.set(1, HI - 4096, DOSSUB_INIT, 128, HI), ERROR_NOT_ENOUGH_MEMORY);
+        let mut t = SubAllocTable::shared();
+        assert_eq!(t.set(0, LO, DOSSUB_INIT, 4096, HI), NO_ERROR);
+        for p in 1..MAX_SHARED_ATTACHERS as u32 {
+            assert_eq!(t.set(p, LO, 0, 0, HI), NO_ERROR);
+        }
+        assert_eq!(t.set(9999, LO, 0, 0, HI), ERROR_NOT_ENOUGH_MEMORY);
+        assert_eq!(t.set(0, LO, 0, 0, HI), NO_ERROR, "an attacher attaches again");
+    }
+
+    #[test]
+    fn the_shared_table_round_trips_and_rejects_junk() {
+        let mut t = SubAllocTable::shared();
+        assert_eq!(t.set(5, LO, DOSSUB_INIT | DOSSUB_SPARSE_OBJ, 4096, HI), NO_ERROR);
+        assert_eq!(t.set(6, LO, 0, 0, HI), NO_ERROR);
+        let a = t.alloc(LO, 16).unwrap();
+        t.alloc(LO, 16).unwrap();
+        assert_eq!(t.free(LO, a, 16), NO_ERROR);
+        assert_eq!(t.set(5, LO + 8192, DOSSUB_INIT, 72, HI), NO_ERROR);
+        t.alloc(LO + 8192, 8).unwrap();
+        let text = t.encode();
+        assert_eq!(SubAllocTable::parse(text.as_bytes(), LO, HI), Some(t.clone()), "{text}");
+        let head = "warpine-suballoc 1\n";
+        for junk in [
+            "", "warpine-suballoc 2\n", "warpine-suballoc 1\n1 2 3\n",
+            &format!("{head}{LO} 64 0 1:1 -\n"),                         // under the smallest pool
+            &format!("{head}{} 4096 0 1:1 -\n", LO - 8),                  // below the arena
+            &format!("{head}{} 4096 0 1:1 -\n", HI - 8),                  // past it
+            &format!("{head}{LO} 4100 0 1:1 -\n"),                       // off the grid
+            &format!("{head}{LO} 4096 2 1:1 -\n"),                       // sparse neither 0 nor 1
+            &format!("{head}{LO} 4096 0 1:0 -\n"),                       // an attach count of 0
+            &format!("{head}{LO} 4096 0 1:1,1:2 -\n"),                   // a process twice
+            &format!("{head}{LO} 4096 0 1:1 {}:8\n", LO),                // free space in the control bytes
+            &format!("{head}{LO} 4096 0 1:1 {}:8,{}:8\n", LO + 64, LO + 72), // touching ranges
+            &format!("{head}{LO} 4096 0 1:1 {}:8\n", LO + 4096),         // free space past the pool
+            &format!("{head}{LO} 4096 0 1:1 -\n{} 4096 0 1:1 -\n", LO + 8), // overlapping pools
+        ] {
+            assert_eq!(SubAllocTable::parse(junk.as_bytes(), LO, HI), None, "{junk:?}");
+        }
+    }
+
 }

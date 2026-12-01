@@ -152,6 +152,7 @@ pub mod ipf_file;
 mod critsec;
 pub mod dostimer;
 pub mod suballoc;
+pub mod suballoc_table;
 mod modpath;
 
 pub use constants::*;

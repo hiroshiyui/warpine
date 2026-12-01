@@ -470,6 +470,17 @@ impl super::SharedState {
     pub fn with_arena_table<R>(&self, f: impl FnOnce(&mut ArenaTable, &HashSet<u32>, &mut Vec<(u32, u32)>) -> R)
         -> Result<R, TableUnavailable>
     {
+        self.with_arena_tables(|table, live, freed, _| f(table, live, freed))
+    }
+
+    /// `with_arena_table`, `f` also getting the session's tables (under the
+    /// same lock). Blocks gone take the shared suballocation pools in them
+    /// along (`suballoc::forget_shared_pools`), so a block given out again
+    /// at the same place starts without one.
+    pub fn with_arena_tables<R>(&self,
+        f: impl FnOnce(&mut ArenaTable, &HashSet<u32>, &mut Vec<(u32, u32)>, &super::session_threads::SessionTables) -> R)
+        -> Result<R, TableUnavailable>
+    {
         let arena = self.arena.get().ok_or(TableUnavailable)?;
         let slots = self.thread_slots.lock_or_recover();
         let session = slots.session().ok_or(TableUnavailable)?;
@@ -492,7 +503,7 @@ impl super::SharedState {
                 freed = table.sweep(&live);
             }
             let before = table.clone();
-            let r = f(&mut table, &live, &mut freed);
+            let r = f(&mut table, &live, &mut freed, &t);
             // All of this under the lock (security audit 2026-11-25): another
             // process may take a range as soon as it is released, so this
             // process's guest code loses the blocks it let go before the
@@ -505,6 +516,9 @@ impl super::SharedState {
                 t.write(SHARED_MEM_TABLE, &table.encode())?;
             }
             self.guest_mem.set_arena_holds(held_blocks(&table, me));
+            if !freed.is_empty() {
+                super::suballoc::forget_shared_pools(&t, &freed)?;
+            }
             for (offset, size) in freed {
                 arena.zero(offset, size);
             }

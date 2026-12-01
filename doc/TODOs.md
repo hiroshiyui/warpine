@@ -38,7 +38,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Shared memory** (ADR-0049): the 16-bit `DosAllocShrSeg` / `DosGetShrSeg` (deferred: they need a 16-bit segment allocator first, LDT selectors over the shared arena — see 16-bit (NE) below).
 - [ ] **Signals** (ADR-0035, 0093): interrupting anonymous-pipe writes and host I/O on FIFOs and devices; signal focus across the session (today a process's own count).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
-- [ ] **Suballocation**: shared pools between processes.
 - [ ] **Threads**: the paging arena caps a process at 751 threads (ADR-0115), below `THREADS=`'s 4095; allocator blocks would lift it.
 - [ ] **Asynchronous I/O**: a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
 - [ ] **UTF-8 for new programs**: an opt-in per program making codepage 1208 its process codepage, so text passes through as UTF-8 (ADR-0008); old programs keep theirs.

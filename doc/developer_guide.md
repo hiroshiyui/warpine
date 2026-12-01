@@ -275,7 +275,7 @@ All blocking operations (DosSleep, DosWaitEventSem, DosRequestMutexSem, DosWaitM
 
 #### Memory suballocation (src/loader/suballoc.rs)
 
-`SharedState::suballoc` (`SubAllocTable`) keeps every pool on the host, keyed by its base address: size, `DOSSUB_SPARSE_OBJ`, attach count and a merged free list (`BTreeMap` start → length). Nothing is read from or written to the pool's memory except the block address `DosSubAllocMem` returns, so a guest cannot corrupt the bookkeeping; the first 64 bytes (`DOSSUB_CONTROL_SIZE`, OS/2's control information) stay unused so that the documented limits hold (pool ≥ 72 bytes, block ≤ pool − 64). Sizes round down (pool) or up (blocks) to 8 bytes; blocks come first fit, lowest address; a free that overlaps free space is `ERROR_DOSSUB_OVERLAP`. Bounds: pools lie inside guest memory and do not overlap, at most `MAX_SUBALLOC_POOLS` (1024) pools and `MAX_FREE_RANGES` (65536) free ranges per pool (`ERROR_NOT_ENOUGH_MEMORY`). `DOSSUB_SPARSE_OBJ` is only recorded (Warpine commits everything) and `DOSSUB_SERIALIZE` changes nothing (every call holds the table lock). `DosFreeMem` calls `SubAllocTable::forget_range` with the freed block (`MemoryManager::free_block` returns its size), so a pool whose memory is freed without `DosSubUnsetMem` does not stay registered and block a new `DOSSUB_INIT` there (lock order: `mem_mgr`, then `shmem_mgr`, then `suballoc`, each released before the next). The module comment lists the error-code choices.
+`SharedState::suballoc` (`SubAllocTable`) keeps every pool on the host, keyed by its base address: size, `DOSSUB_SPARSE_OBJ`, attach count and a merged free list (`BTreeMap` start → length). Nothing is read from or written to the pool's memory except the block address `DosSubAllocMem` returns, so a guest cannot corrupt the bookkeeping; the first 64 bytes (`DOSSUB_CONTROL_SIZE`, OS/2's control information) stay unused so that the documented limits hold (pool ≥ 72 bytes, block ≤ pool − 64). Sizes round down (pool) or up (blocks) to 8 bytes; blocks come first fit, lowest address; a free that overlaps free space is `ERROR_DOSSUB_OVERLAP`. Bounds: pools lie inside guest memory and do not overlap, at most `MAX_SUBALLOC_POOLS` (1024) pools and `MAX_FREE_RANGES` (65536) free ranges per pool (`ERROR_NOT_ENOUGH_MEMORY`). `DOSSUB_SPARSE_OBJ` is only recorded (Warpine commits everything) and `DOSSUB_SERIALIZE` changes nothing (every call holds the table lock). `DosFreeMem` calls `SubAllocTable::forget_range` with the freed block (`MemoryManager::free_block` returns its size), so a pool whose memory is freed without `DosSubUnsetMem` does not stay registered and block a new `DOSSUB_INIT` there (lock order: `mem_mgr`, then `shmem_mgr`, then `suballoc`, each released before the next). The module comment lists the error-code choices. The bookkeeping itself is `suballoc_table.rs` (no I/O; fuzzed as `suballoc_table`). **Shared pools** (ADR-0133): `Loader::with_pools` sends a pool in the shared arena to `SharedState::with_shared_pools`, which runs inside `with_arena_tables` (the shared-memory table's lock, with the session's `SessionTables`): it reads the `suballoc` table (`SubAllocTable::parse`, bounded by `MAX_SHARED_TABLE_BYTES`; malformed = empty), sweeps attaches of processes not live and pools not inside a live block, runs the call with the caller's OS/2 id and a test that the pool lies in a block the caller holds, and writes the table back when it changed. Attaches are a `BTreeMap` of OS/2 id → count (private tables use id 0). `with_arena_tables` calls `suballoc::forget_shared_pools` for the blocks it frees, under the same lock. Without a session (the arena not shared) the process's own table is used. Tests: `shared_pools_count_attaches_per_process`, `shared_pools_are_bounded`, `the_shared_table_round_trips_and_rejects_junk`; `shmem_test`.
 
 ### MMPM/2 (src/loader/mmpm.rs)
 
@@ -1964,7 +1964,8 @@ src/
     critsec.rs         DosEnterCritSec / DosExitCritSec
     dostimer.rs        DosAsyncTimer / DosStartTimer / DosStopTimer (a host thread per timer)
     modpath.rs         DosSearchPath, DosQueryModuleName, OS/2 paths of modules
-    suballoc.rs        DosSub* memory suballocation (host-side bookkeeping)
+    suballoc.rs        DosSub* memory suballocation (private and shared pools)
+    suballoc_table.rs  Suballocation bookkeeping and the session's shared table format
     vm_backend.rs      VmBackend/VcpuBackend traits (KVM + mock implementations)
     kvm_backend.rs     KVM-based VmBackend implementation
     guest_mem.rs       Guest memory read/write/translate helpers
@@ -2225,7 +2226,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2529: 2412 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 5 `gen_arch` + 12 `gen_compat`) include, among others:
+The unit tests (2532: 2415 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 5 `gen_arch` + 12 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2562,7 +2563,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2529 unit tests (2412 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 5 gen_arch + 12 gen_compat), 246 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2532 unit tests (2415 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 5 gen_arch + 12 gen_compat), 246 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

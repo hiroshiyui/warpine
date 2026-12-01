@@ -1633,7 +1633,9 @@ fn test_named_pipes_and_child_pipes() {
 /// both, a given block outliving the giver's DosFreeMem, a child's block
 /// gone when it ends, one it gave kept by the parent (ADR-0049); guest
 /// code reaches only the blocks its process holds, with the access it
-/// holds them with (ADR-0049 addendum).
+/// holds them with (ADR-0049 addendum); a suballocation pool in a shared
+/// block is one pool for both, ending with its last attach or its block
+/// (ADR-0133).
 #[test]
 fn test_shared_memory_between_processes() {
     const SAMPLE: &str = "samples/shmem_test/shmem_test.exe";
@@ -1641,10 +1643,10 @@ fn test_shared_memory_between_processes() {
     let (out, code) = run_sample(SAMPLE, 60);
     let checks: Vec<&str> = out.lines()
         .filter(|l| l.starts_with("shmem_test: ") && !l.contains(": done")).collect();
-    assert!(checks.iter().filter(|l| l.contains(": child: ")).count() >= 22, "the child's checks:\n{out}");
+    assert!(checks.iter().filter(|l| l.contains(": child: ")).count() >= 28, "the child's checks:\n{out}");
     let failed: Vec<&&str> = checks.iter().filter(|l| !l.ends_with(": ok")).collect();
     assert!(failed.is_empty(), "failed checks: {failed:#?}");
-    assert!(out.contains("shmem_test: done 31/31"), "{out}");
+    assert!(out.contains("shmem_test: done 47/47"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 
