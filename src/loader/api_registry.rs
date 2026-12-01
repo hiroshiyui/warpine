@@ -442,10 +442,13 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_acknowledge_signal_exception(a[0])) },
 
     // ── DOSCALLS — segment / selector utilities ───────────────────────────
-    ApiEntry { ordinal: 425, module: "DOSCALLS", name: "DosFlatToSel",     argc: 1,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_flat_to_sel(a[0])) },
-    ApiEntry { ordinal: 426, module: "DOSCALLS", name: "DosSelToFlat",     argc: 1,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_sel_to_flat(a[0])) },
+    // DosFlatToSel / DosSelToFlat take their argument in EAX and answer in
+    // EAX, as Open Watcom's Far16 thunks call them (`mov eax, esp; call
+    // DosFlatToSel`), not on the stack.
+    ApiEntry { ordinal: 425, module: "DOSCALLS", name: "DosFlatToSel",     argc: 0,
+               handler: |l,v,_i,_a| ApiResult::Normal(l.dos_flat_to_sel(v.get_regs().map_or(0, |r| r.rax as u32))) },
+    ApiEntry { ordinal: 426, module: "DOSCALLS", name: "DosSelToFlat",     argc: 0,
+               handler: |l,v,_i,_a| ApiResult::Normal(l.dos_sel_to_flat(v.get_regs().map_or(0, |r| r.rax as u32))) },
     ApiEntry { ordinal: 428, module: "DOSCALLS", name: "DosSetFileLocks",  argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_file_locks(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: 429, module: "DOSCALLS", name: "DosCancelLockRequest", argc: 2,

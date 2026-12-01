@@ -169,29 +169,49 @@ pub const GDT_BASE: u32 = SYSTEM_AREA_BASE;
 //   [0] null, [1] 32-bit code (0x08), [2] 32-bit data (0x10), [3] FS data (0x18),
 //   [4] 16-bit data alias (0x20, base=0, limit=0xFFFF) — used for SS in 16-bit mode,
 //   [5] 16-bit code alias (0x28, base=0, limit=0xFFFF) — Far16 thunk entry (JMP FAR 0x0028:xxxx),
-//   [6..4101] 16-bit data tiles (0x30, 0x38, …) — one per 64KB, read/write,
-//   [4102..6149] 16-bit code tiles — matching bases, execute/read, for Far16 JMP/CALL fixups,
-//   [6150..6152] ring-0 code, ring-0 data, the TSS (ADR-0113).
-pub const TILED_SEL_START_INDEX: u32 = 6;       // data tiles start at GDT[6] (selector 0x30)
-pub const TILED_SEL_START: u32 = TILED_SEL_START_INDEX * 8; // selector 0x30
+//   [6..2053] 16-bit code tiles — execute/read, for 32-bit programs' 16:16 code,
+//   [2054..2056] ring-0 code, ring-0 data, the TSS (ADR-0113),
+//   [2057] the LDT (ADR-0134).
+// 16-bit data, a 16-bit program's segments and every 16-bit selector
+// handed out are LDT tiles with OS/2's arithmetic (ADR-0134).
 pub const TILE_SIZE: u32 = 0x10000;             // 64KB per tile
-pub const NUM_TILES: u32 = 4096;                // 256MB / 64KB (data tiles)
-// Code tiles: matching base/limit as data tiles but with execute/read access.
-// Used for 16:16 far JMP/CALL fixups targeting executable LX objects.
-pub const NUM_CODE_TILES: u32 = 2048;           // 128MB / 64KB (guest memory size)
-pub const TILED_CODE_START_INDEX: u32 = TILED_SEL_START_INDEX + NUM_TILES; // GDT[4102]
+pub const NUM_TILES: u32 = 4096;                // 256MB / 64KB: the LDT's entries
+// Code tiles: execute/read descriptors over the first 128 MB, for 16:16
+// far JMP/CALL fixups into 32-bit programs' executable objects.
+pub const NUM_CODE_TILES: u32 = 2048;           // 128MB / 64KB
+pub const TILED_CODE_START_INDEX: u32 = 6;      // GDT[6]
 pub const TILED_CODE_START: u32 = TILED_CODE_START_INDEX * 8;
 // Ring-0 descriptors after the code tiles (ADR-0113): code and data for
-// the exception stubs and their stack, and each thread's TSS (TR). The
-// selectors programs know (0x08, 0x10, 0x18, the tiles) keep their values.
-pub const KERNEL_CODE_INDEX: u32 = TILED_CODE_START_INDEX + NUM_CODE_TILES; // GDT[6150]
+// the exception stubs and their stack, and each thread's TSS (TR).
+pub const KERNEL_CODE_INDEX: u32 = TILED_CODE_START_INDEX + NUM_CODE_TILES; // GDT[2054]
 pub const KERNEL_CODE_SEL: u16 = (KERNEL_CODE_INDEX * 8) as u16;
 pub const KERNEL_DATA_SEL: u16 = KERNEL_CODE_SEL + 8;
 pub const TSS_SEL: u16 = KERNEL_DATA_SEL + 8;
-// 6 fixed + 4096 data tiles + 2048 code tiles + 3 ring-0 = 6153
-pub const GDT_ENTRY_COUNT: u32 = 6 + NUM_TILES + NUM_CODE_TILES + 3;
-const _: () = assert!(TSS_SEL as u32 / 8 + 1 == GDT_ENTRY_COUNT);
-pub const GDT_SIZE: u32 = GDT_ENTRY_COUNT * 8;  // 49224 bytes
+/// The LDT's system descriptor (ADR-0134); every vCPU's LDTR.
+pub const LDT_SEL: u16 = TSS_SEL + 8;
+// 6 fixed + 2048 code tiles + 3 ring-0 + the LDT = 2058
+pub const GDT_ENTRY_COUNT: u32 = 6 + NUM_CODE_TILES + 3 + 1;
+const _: () = assert!(LDT_SEL as u32 / 8 + 1 == GDT_ENTRY_COUNT);
+pub const GDT_SIZE: u32 = GDT_ENTRY_COUNT * 8;  // 16464 bytes
+/// The LDT (ADR-0134): one 16-bit descriptor per 64 KB tile of guest
+/// memory, tile `i` at entry `i`, supervisor-only between the GDT and the
+/// IDT.
+pub const LDT_BASE: u32 = SYSTEM_AREA_BASE + 0x5000;
+pub const LDT_SIZE: u32 = NUM_TILES * 8;        // 32 KB
+const _: () = assert!(GDT_BASE + GDT_SIZE <= LDT_BASE && LDT_BASE + LDT_SIZE <= SYSTEM_AREA_BASE + 0xD000);
+/// A selector's table-indicator bit: set for an LDT selector.
+pub const SELECTOR_TI: u16 = 4;
+/// The LDT tile selector of linear address `addr` (OS/2's tiling:
+/// `((addr >> 16) << 3) | 7`, RPL 3).
+pub const fn ldt_selector(addr: u32) -> u16 {
+    (((addr >> 16) << 3) | 7) as u16
+}
+/// The linear address of 16:16 `sel:off` when `sel` is an LDT tile
+/// selector (`None` otherwise).
+pub const fn ldt_flat(sel: u16, off: u16) -> Option<u32> {
+    if sel & SELECTOR_TI == 0 || (sel >> 3) as u32 >= NUM_TILES { return None; }
+    Some(((sel as u32 >> 3) << 16) + off as u32)
+}
 // The IDT after the GDT (which ends at SYSTEM_AREA_BASE + 0xC048).
 pub const IDT_BASE: u32 = SYSTEM_AREA_BASE + 0xD000;
 pub const IDT_HANDLER_BASE: u32 = SYSTEM_AREA_BASE + 0xD800;
@@ -201,13 +221,9 @@ const _: () = assert!(GDT_BASE + GDT_SIZE <= IDT_BASE);
 pub const NE_SEGMENT_BASE: u32 = 0x00100000;   // 1MB — NE segments start here
 pub const NE_THUNK_BASE: u32 = 0x00F00000;     // 16-bit API thunk stubs at 15MB
 pub const NE_THUNK_TILE_INDEX: u32 = NE_THUNK_BASE / TILE_SIZE; // tile 240
-// Data tile selector for NE_THUNK_BASE (cannot be used for CALL FAR — data, not code)
-pub const NE_THUNK_GDT_INDEX: u32 = TILED_SEL_START_INDEX + NE_THUNK_TILE_INDEX; // GDT[246]
-pub const NE_THUNK_SELECTOR: u16 = (NE_THUNK_GDT_INDEX as u16) * 8; // 0x07B0 (data tile)
-// Code tile selector for NE_THUNK_BASE — this is the one used in CALL FAR fixups,
-// because x86 CALL FAR requires a code (execute) segment descriptor.
-pub const NE_THUNK_CODE_GDT_INDEX: u32 = TILED_CODE_START_INDEX + NE_THUNK_TILE_INDEX; // GDT[4342]
-pub const NE_THUNK_CODE_SELECTOR: u16 = (NE_THUNK_CODE_GDT_INDEX as u16) * 8; // 0x87B0
+// The NE thunk tile's LDT selector (ADR-0134): its descriptor is code,
+// as CALL FAR needs.
+pub const NE_THUNK_SELECTOR: u16 = ldt_selector(NE_THUNK_BASE); // 0x0787
 
 // OS/2 WM_ message constants
 pub const WM_CREATE: u32 = 0x0001;

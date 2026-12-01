@@ -88,6 +88,8 @@ pub struct GuestSregs {
     pub ss: GuestSegment,
     /// The task register: the thread's TSS (ADR-0113).
     pub tr: GuestSegment,
+    /// The LDT register: the process's LDT (ADR-0134).
+    pub ldt: GuestSegment,
     pub gdt_base:  u64,
     pub gdt_limit: u32,
     pub idt_base:  u64,

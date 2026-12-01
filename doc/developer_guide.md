@@ -110,15 +110,16 @@ Warpine uses Linux KVM (Kernel-based Virtual Machine) for hardware-accelerated x
 
 1. **Create VM** — Open `/dev/kvm`, create a VM file descriptor.
 2. **Allocate guest memory** — `mmap` 128 MB of anonymous memory, register it as a KVM memory region at guest physical address 0.
-3. **Set up GDT** — A Global Descriptor Table (6150 entries, ~49 KB at `GDT_BASE` 0x80000) is written into guest memory:
+3. **Set up GDT and LDT** — A Global Descriptor Table (2058 entries, ~16 KB at `GDT_BASE` 0x01800000) and the process's LDT (ADR-0134; 4096 entries, 32 KB at `LDT_BASE` 0x01805000, both supervisor-only) are written into guest memory:
    - GDT[0]: null descriptor
    - GDT[1] (selector 0x08): 32-bit code segment — base 0, limit 4 GB, execute/read
    - GDT[2] (selector 0x10): 32-bit data segment — base 0, limit 4 GB, read/write
    - GDT[3] (selector 0x18): FS data segment (TIB pointer)
    - GDT[4] (selector 0x20): 16-bit data alias — base 0, limit 0xFFFF, DPL=0 (used for SS in 16-bit mode)
    - GDT[5] (selector 0x28): 16-bit code alias — base 0, limit 0xFFFF (Far16 thunk entry: `JMP FAR 0x0028:offset`)
-   - GDT[6..4101] (selectors 0x30, 0x38, ...): 4096 tiled 16-bit **data** descriptors — one per 64 KB, DPL=2, read/write; enable 16:16 (selector:offset) addressing for `DosFlatToSel`/`DosSelToFlat` and NE segment DS/ES loads
-   - GDT[4102..6149] (selectors 0x8030+): 2048 tiled 16-bit **code** descriptors — same bases as data tiles, execute/read, DPL=0; required by CALL FAR fixups targeting executable NE objects and by `DosFlatToSel` for code addresses
+   - GDT[6..2053] (selectors 0x30+): 2048 tiled 16-bit **code** descriptors over the first 128 MB — execute/read, DPL 3; for 16:16 far JMP/CALL fixups into 32-bit programs' code (until Far16 thunks are reworked)
+   - GDT[2054..2056]: ring-0 code, ring-0 data, the TSS (ADR-0113); GDT[2057] (`LDT_SEL`): the LDT's descriptor, loaded into every vCPU's LDTR (`vcpu::ldt_register`)
+   - LDT[i] (selector `(i << 3) | 7`, OS/2's tiling, `constants::ldt_selector` / `ldt_flat`): the 16-bit tile at `i * 64 KB` — read/write data, DPL 3, accessed bit preset; `Loader::set_ldt_tile` gives a 16-bit program's segments (and the NE thunk tile) code or data descriptors with their sizes. Every 16-bit selector Warpine hands out is one: NE segments and fixups, the entry registers and `DosGetEnv`, the information segments, `DosFlatToSel`; `DosSelToFlat` takes them and the GDT code tiles. `descriptor` / `gdt_entry_base` / `gdt_segment` read either table by the selector's TI bit
 4. **Configure vCPU** — Set segment registers (CS=0x08, DS/ES/SS=0x10), enable protected mode (CR0.PE), set EFLAGS, configure debug registers to trap INT 3 (`DR7` with `GD` bit, guest debug via `KVM_GUESTDBG_ENABLE | KVM_GUESTDBG_USE_SW_BP`).
 
 The **VMEXIT loop** in `run_vcpu()` repeatedly calls `vcpu.run()` and matches on the exit reason:
@@ -2226,7 +2227,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2535: 2418 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 5 `gen_arch` + 12 `gen_compat`) include, among others:
+The unit tests (2536: 2419 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 5 `gen_arch` + 12 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2560,11 +2561,11 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **API thunk auto-registration** — `api_registry.rs` static sorted table (618 entries); O(log n) binary search replaces ~120-arm match.
 - **SDL2 GUI backend** — migrated from `winit + softbuffer` to SDL2; full keyboard, mouse, clipboard support.
 - **PM renderer abstraction** — `PmRenderer` trait with `Sdl2Renderer` and `HeadlessRenderer` backends.
-- **GDT tiling** — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
+- **GDT tiling** (since 2026-12-01 the data tiles are the LDT's, ADR-0134) — 4096 tiled 16-bit data descriptors (GDT[6..4101], DPL=2) and 2048 tiled 16-bit code descriptors (GDT[4102..6149]) for 16:16 addressing; GDT[4] 16-bit data alias (0x20), GDT[5] 16-bit code alias (0x28) for Far16 thunks.
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2535 unit tests (2418 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 5 gen_arch + 12 gen_compat), 247 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2536 unit tests (2419 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 5 gen_arch + 12 gen_compat), 247 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 2535 unit tests (2418 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 5 gen_arch + 12 gen_compat) + 247 integration tests
+cargo test                                 # 2536 unit tests (2419 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 5 gen_arch + 12 gen_compat) + 247 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -70,7 +70,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 | `MAGIC_API_BASE` / `EXIT_TRAP_ADDR` | `0x01000000` / `0x010003FF` | API thunks / exit trap |
 | `PROCESS_TABLES` | `0x01200000` (2 MB) | Supervisor-only: the process's page tables (8 + 96 + 16: program area, allocator, shared arena) the three directories of 1–4 GB (ADR-0114, ADR-0131) |
 | `PAGING_EXTRA_BASE` – `_END` | `0x01400000` – `0x01800000` | Supervisor-only large pages: 256 more paging blocks (751 threads, ADR-0115) |
-| `SYSTEM_AREA_BASE` | `0x01800000` (256 KB) | GDT, IDT, TIB, PIB, environment, `TLM_PAGE`, info segments (ADR-0094) |
+| `SYSTEM_AREA_BASE` | `0x01800000` (256 KB) | GDT, LDT (16-bit tiles `((addr >> 16) << 3) \| 7`, ADR-0134), IDT, TIB, PIB, environment, `TLM_PAGE`, info segments (ADR-0094) |
 | `TIB_BASE` / `PIB_BASE` | `0x01810000` / `0x01811000` | Thread 1's TIB, the PIB |
 | `TLM_PAGE` | `0x0181F000` | Thread-local page, mapped per 32-bit thread (ADR-0088) |
 | `FS_WINDOW` | `0x01840000` | Each thread's TIB; selector `0x18`'s base (ADR-0110); low 64 KB not present (NULL traps) |

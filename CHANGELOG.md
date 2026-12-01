@@ -24,9 +24,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`MIA_NODISMISS` menu items**: choosing one, by key or click, posts its command and leaves the menu open (no `WM_MENUEND` until menu mode ends otherwise).
 
 ### Changed
+- **16-bit selectors follow OS/2's tiling** (ADR-0134): a per-process LDT of 4096 tiles, selector `((addr >> 16) << 3) | 7` at RPL 3, replaces the GDT's data tiles (selector `0x30 + 8 i`). NE segments, their fixups, the entry registers, `DosGetEnv`, the information segments and `DosFlatToSel` hand out LDT selectors; `DosSelToFlat` takes them. The GDT shrinks to 2058 descriptors. `ne_startup_test` has 11 checks.
 - **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
 
 ### Fixed
+- **`DosFlatToSel` / `DosSelToFlat` take EAX** and answer in EAX, as Open Watcom's Far16 thunks call them (`mov eax, esp; call DosFlatToSel`); they read the stack, so a thunk got a wrong stack selector. With the LDT (ADR-0134) its pushes went to that wrong tile, into `bigdata_test`'s data. `infoseg_test` declares `DosSelToFlat` so (Watcom `#pragma aux`, GCC `regparm(1)`).
+- **`samples/build_sdk.sh`** skips `ne_startup_test` (assembly), which broke the GCC / clang sample builds.
 - **16-bit DOSCALLS ordinals**: 41, 49, 91, 92 and 94 were handled as `DosSetSigHandler`, `DosSetVec`, —, `DosGetPID` and `DosGetEnv` with wrong argument sizes, so a caller's stack was cleaned up wrongly; they are `DosGetHugeShift`, `DosGetMachineMode`, `DosGetEnv`, `DosGetVersion` and `DosGetPID` (Open Watcom's import library).
 - **A thread's slot and memory before it is reported ended**: `end_thread` gave back a thread's `THREADS=` slot and its stack / paging block only after marking it ended, so a `DosWaitThread` that saw it ended (it polls, and wakes at any thread's end) could find the slot still taken and a `DosExecPgm` or `DosCreateThread` right after it fail; `threads_limit_test` failed so once on a slow CI runner. Both now go back first.
 

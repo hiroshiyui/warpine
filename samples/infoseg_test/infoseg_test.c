@@ -31,8 +31,15 @@ extern USHORT APIENTRY DOS16GETINFOSEG( USHORT *pselGlobal, USHORT *pselLocal );
 #else
 #define DOS16GETINFOSEG DosGetInfoSeg   /* the SDK's name for DOSCALLS.8 */
 #endif
-/* DOSCALLS 426: a 16:16 address (selector in the high word) as a flat one. */
-extern ULONG APIENTRY DosSelToFlat( ULONG sel_off );
+/* DOSCALLS 426: a 16:16 address (selector in the high word) as a flat one.
+   It takes the address in EAX and answers in EAX, as Open Watcom's Far16
+   thunks call it. */
+#ifdef __WATCOMC__
+ULONG DosSelToFlat( ULONG sel_off );
+#pragma aux DosSelToFlat "DosSelToFlat" parm [eax] value [eax] modify [ecx edx]
+#else
+extern ULONG __attribute__(( regparm( 1 ) )) DosSelToFlat( ULONG sel_off );
+#endif
 
 #pragma pack( 1 )
 typedef struct {                /* OS/2 1.x toolkit GINFOSEG */

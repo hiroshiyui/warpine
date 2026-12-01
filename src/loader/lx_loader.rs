@@ -209,14 +209,13 @@ impl super::Loader {
                                 self.guest_write::<i32>(source_phys as u32, (target_addr as isize - (source_phys as isize + 4)) as i32).expect("fixup: write OOB");
                             }
                             0x02 | 0x03 => {
-                                // 16:16 far pointer: derive tile selector from target flat address.
-                                // Tile i covers [i*64KB .. (i+1)*64KB); selector = (TILED_SEL_START_INDEX + i) * 8.
-                                // Always uses data tile selectors. If a Far16 thunk tries to JMP FAR
-                                // to a data tile, the resulting #GP is caught by the VMEXIT handler
-                                // which skips the call (Far16 thunks can't work in Warpine's flat model).
-                                let tile_index = (target_addr >> 16) as u32;
+                                // 16:16 far pointer: the target's LDT tile selector
+                                // (ADR-0134), a data tile. If a Far16 thunk tries to
+                                // JMP FAR to it, the resulting #GP is caught by the
+                                // VMEXIT handler, which skips the call (Far16 thunks
+                                // are not dispatched yet).
                                 let offset16 = (target_addr & 0xFFFF) as u16;
-                                let selector = ((TILED_SEL_START_INDEX + tile_index) * 8) as u16;
+                                let selector = ldt_selector(target_addr as u32);
                                 self.guest_write::<u16>(source_phys as u32, offset16).expect("fixup: 16:16 offset OOB");
                                 self.guest_write::<u16>(source_phys as u32 + 2, selector).expect("fixup: 16:16 sel OOB");
                             }

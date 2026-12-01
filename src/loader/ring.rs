@@ -94,15 +94,15 @@ const RING3_FRAME_DWORDS: u32 = 7;
 const RING0_FRAME_DWORDS: u32 = 5;
 
 impl super::Loader {
-    /// The segment the GDT descriptor of `selector` describes, as the
-    /// processor would load it; None for a selector outside the GDT or a
-    /// descriptor that is not present.
+    /// The segment the descriptor of `selector` describes (GDT, or LDT
+    /// for a selector with its TI bit, ADR-0134), as the processor would
+    /// load it; None for the null selector, a selector outside its table
+    /// or a descriptor that is not present.
     pub(crate) fn gdt_segment(&self, selector: u16) -> Option<GuestSegment> {
-        let index = u32::from(selector) / 8;
-        if index == 0 || index >= GDT_ENTRY_COUNT || selector & 4 != 0 {
+        if selector & !3 == 0 {
             return None;
         }
-        let d = self.system_read::<u64>(GDT_BASE + index * 8)?;
+        let d = self.descriptor(selector);
         let access = (d >> 40) as u8;
         let flags = (d >> 52) as u8;
         let raw_limit = (d & 0xFFFF) as u32 | (((d >> 48) & 0xF) as u32) << 16;
@@ -230,10 +230,15 @@ mod tests {
         assert_eq!((cs.base, cs.limit, cs.type_, cs.dpl, cs.db, cs.s, cs.g, cs.present), (0, 0xFFFF_FFFF, 0xB, 3, 1, 1, 1, 1));
         let fs = loader.gdt_segment(0x1B).expect("FS");
         assert_eq!((fs.base, fs.limit, fs.dpl, fs.g), (u64::from(FS_WINDOW), PAGE_SIZE - 1, 3, 0));
-        let tile = loader.gdt_segment((TILED_SEL_START + 8) as u16 | 3).expect("a tile");
-        assert_eq!((tile.base, tile.limit, tile.db, tile.dpl), (u64::from(TILE_SIZE), 0xFFFF, 0, 3));
+        // LDT tiles (ADR-0134): selector (i << 3) | 7 is the tile at i * 64 KB.
+        let tile = loader.gdt_segment(0x0F).expect("an LDT tile");
+        assert_eq!((tile.base, tile.limit, tile.db, tile.dpl, tile.type_), (u64::from(TILE_SIZE), 0xFFFF, 0, 3, 0x3));
+        assert_eq!(loader.gdt_segment(ldt_selector(0x0234_5678)).map(|s| s.base), Some(0x0234_0000));
+        assert!(loader.gdt_segment(((NUM_TILES << 3) | 7) as u16).is_none(), "past the LDT");
+        loader.set_ldt_tile(0x0030_0000, 0x1FF, true);
+        let code = loader.gdt_segment(ldt_selector(0x0030_0000)).expect("a code tile");
+        assert_eq!((code.limit, code.type_, code.dpl), (0x1FF, 0xB, 3));
         assert!(loader.gdt_segment(0).is_none(), "the null selector");
-        assert!(loader.gdt_segment(0x0F).is_none(), "an LDT selector");
         assert!(loader.gdt_segment((GDT_ENTRY_COUNT * 8) as u16).is_none(), "past the GDT");
     }
 

@@ -10,6 +10,12 @@ use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
 use log::{info, debug, error, warn};
 
+/// The LDT tile selector of NE segment `seg_num` (1-based): each segment
+/// has a tile of its own from `NE_SEGMENT_BASE` (ADR-0134).
+fn ne_segment_selector(seg_num: u32) -> u16 {
+    ldt_selector(NE_SEGMENT_BASE + seg_num.wrapping_sub(1) * TILE_SIZE)
+}
+
 impl super::Loader {
     // ── NE (16-bit) loader methods ──
 
@@ -44,10 +50,7 @@ impl super::Loader {
         let seg_base = |seg_num: u8| -> u32 {
             NE_SEGMENT_BASE + ((seg_num as u32).wrapping_sub(1)) * TILE_SIZE
         };
-        let seg_selector = |seg_num: u8| -> u16 {
-            let tile_idx = (NE_SEGMENT_BASE / TILE_SIZE) + (seg_num as u32).wrapping_sub(1);
-            ((TILED_SEL_START_INDEX + tile_idx) * 8) as u16
-        };
+        let seg_selector = |seg_num: u8| -> u16 { ne_segment_selector(u32::from(seg_num)) };
 
         for (seg_idx, relocs) in ne_file.relocations_by_segment.iter().enumerate() {
             let seg_guest_base = seg_base((seg_idx + 1) as u8);
@@ -67,9 +70,9 @@ impl super::Loader {
                             .map(|s| s.as_str())
                             .unwrap_or("?");
                         debug!("  NE fixup: {}.#{} -> thunk", mod_name, ordinal);
-                        // CALL FAR requires a code (execute) descriptor — use NE_THUNK_CODE_SELECTOR
+                        // CALL FAR needs a code descriptor: the thunk tile's is.
                         let thunk_offset = self.resolve_import_16(mod_name, *ordinal);
-                        (thunk_offset, NE_THUNK_CODE_SELECTOR)
+                        (thunk_offset, NE_THUNK_SELECTOR)
                     }
                     NeRelocationTarget::ImportName { module_index, name_offset: _ } => {
                         let mod_name = ne_file.imported_modules
@@ -202,41 +205,27 @@ impl super::Loader {
             error!("no memory for the 16-bit program's page tables: it cannot start");
             std::process::exit(1);
         };
-        let user_dpl = super::ring::USER_RING;
 
-        // Set up the full tiled GDT and IDT using the same path as LX executables.
-        // This writes all 6150 GDT entries (including data/code tiles for all NE
-        // segment selectors and the NE thunk tile at GDT[NE_THUNK_GDT_INDEX]) and
-        // the 32-bit interrupt-gate IDT stubs required by the VMEXIT exception handler.
+        // The GDT, the LDT's data tiles (ADR-0134) and the IDT stubs, as
+        // for LX executables.
         self.setup_idt();
 
-        // Set up 16-bit API thunk tile at NE_THUNK_BASE: fill with INT 3.
-        // The thunk tile GDT entry (a code tile at NE_THUNK_TILE_INDEX) is already
-        // written by setup_idt() as a 16-bit execute/read descriptor (access=0x9B).
+        // The 16-bit API thunk tile at NE_THUNK_BASE: INT 3s, behind a code
+        // descriptor (CALL FAR needs one).
         for i in 0..TILE_SIZE {
             self.guest_write::<u8>(NE_THUNK_BASE + i, 0xCC).expect("setup_ne_thunks: write OOB");
         }
-        debug!("  NE thunk tile: GDT[{}] selector=0x{:04X} base=0x{:08X}",
-            NE_THUNK_GDT_INDEX, NE_THUNK_SELECTOR, NE_THUNK_BASE);
+        self.set_ldt_tile(NE_THUNK_BASE, 0xFFFF, true);
+        debug!("  NE thunk tile: selector=0x{:04X} base=0x{:08X}", NE_THUNK_SELECTOR, NE_THUNK_BASE);
 
-        // Update NE segment GDT entries with accurate byte-granular limits.
-        // setup_idt() writes all tiles with limit=0xFFFF; here we tighten each
-        // NE segment to its actual allocation size so out-of-bounds accesses fault.
+        // Each NE segment's tile gets the segment's descriptor: code or
+        // data, limited to its allocation so that accesses past it fault.
         for (i, seg) in ne_file.segment_table.iter().enumerate() {
             let guest_base = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
-            let tile_idx = guest_base / TILE_SIZE;
-            let gdt_idx = TILED_SEL_START_INDEX + tile_idx;
-            let selector = gdt_idx * 8;
-            let limit = seg.actual_min_alloc().saturating_sub(1).min(0xFFFF);
-            // DPL 3, as the tiles are: OS/2's RPL-2 (IOPL) and RPL-3
-            // selectors both load at CPL 3.
-            let access = super::ring::access_byte(user_dpl, seg.is_code());
-            let gdt_offset = GDT_BASE + gdt_idx * 8;
-            self.system_write::<u64>(gdt_offset,
-                Self::make_gdt_entry(guest_base, limit, access, 0x00)).unwrap();
-            debug!("  GDT[{}] = NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
-                gdt_idx, i + 1, if seg.is_code() { "CODE" } else { "DATA" },
-                guest_base, limit, selector);
+            let limit = seg.actual_min_alloc().saturating_sub(1).min(0xFFFF) as u16;
+            self.set_ldt_tile(guest_base, limit, seg.is_code());
+            debug!("  NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
+                i + 1, if seg.is_code() { "CODE" } else { "DATA" }, guest_base, limit, ldt_selector(guest_base));
         }
 
         // Return entry point and stack as selectors
@@ -245,15 +234,8 @@ impl super::Loader {
         let stack_ss = ne_file.header.stack_ss();
         let stack_sp = ne_file.header.stack_sp();
 
-        let cs_sel = if entry_cs > 0 {
-            let tile_idx = (NE_SEGMENT_BASE / TILE_SIZE) + (entry_cs as u32 - 1);
-            ((TILED_SEL_START_INDEX + tile_idx) * 8) as u16
-        } else { 0x08 }; // fallback to 32-bit code
-
-        let ss_sel = if stack_ss > 0 {
-            let tile_idx = (NE_SEGMENT_BASE / TILE_SIZE) + (stack_ss as u32 - 1);
-            ((TILED_SEL_START_INDEX + tile_idx) * 8) as u16
-        } else { 0x10 }; // fallback to 32-bit data
+        let cs_sel = if entry_cs > 0 { ne_segment_selector(u32::from(entry_cs)) } else { 0x08 }; // fallback to 32-bit code
+        let ss_sel = if stack_ss > 0 { ne_segment_selector(u32::from(stack_ss)) } else { 0x10 }; // fallback to 32-bit data
 
         // SP=0 in 16-bit means top of segment (wrap around)
         let actual_sp = if stack_sp == 0 {
@@ -305,6 +287,7 @@ impl super::Loader {
         sregs.efer |= super::paging::EFER_NXE;
         sregs.cr0 |= super::paging::CR0_PG | super::paging::CR0_WP;
         sregs.tr = super::vcpu::task_register();
+        sregs.ldt = super::vcpu::ldt_register();
 
         // CS: 16-bit code segment
         sregs.cs = GuestSegment {
@@ -316,8 +299,7 @@ impl super::Loader {
         // Fall back to the stack segment if auto_data_segment is 0 or out of range.
         let auto_ds = ne_file.header.auto_data_segment;
         let ds_sel = if auto_ds > 0 && (auto_ds as usize) <= ne_file.segment_table.len() {
-            let tile_idx = (NE_SEGMENT_BASE / TILE_SIZE) + (auto_ds as u32 - 1);
-            super::ring::user_selector(((TILED_SEL_START_INDEX + tile_idx) * 8) as u16)
+            ne_segment_selector(u32::from(auto_ds))
         } else {
             ss_sel
         };

@@ -77,7 +77,7 @@ const PIB_HMTE_OFFSET: u32 = 0x08;
 
 /// The tiled data selector whose tile starts at `addr`.
 pub fn tile_selector(addr: u32) -> u16 {
-    ((TILED_SEL_START_INDEX + addr / TILE_SIZE) * 8) as u16
+    ldt_selector(addr)
 }
 
 /// The time fields of a `GINFOSEG`: seconds since 1970 (wrapping in 2106,

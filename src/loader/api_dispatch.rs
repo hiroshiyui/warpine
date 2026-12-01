@@ -123,6 +123,21 @@ mod tests {
 
     // ── KBDCALLS routing ─────────────────────────────────────────────────────
 
+    /// DosFlatToSel / DosSelToFlat take EAX and answer in EAX, as Open
+    /// Watcom's Far16 thunks call them; the stack is not read.
+    #[test]
+    fn flat_to_sel_and_back_go_through_eax() {
+        let loader = Loader::new_mock();
+        let mut vcpu = MockVcpu::new();
+        setup_stack(&loader, &mut vcpu, 0x1000, &[0xDEAD_BEEF]);
+        vcpu.regs.rax = 0x001C_2699;
+        let r = loader.handle_api_call_ex(&mut vcpu, 0, 425);
+        assert!(matches!(r, ApiResult::Normal(v) if v == 0x00E7_2699), "the LDT tile of 0x1C0000, (0x1C << 3) | 7");
+        vcpu.regs.rax = 0x00E7_2699;
+        let r = loader.handle_api_call_ex(&mut vcpu, 0, 426);
+        assert!(matches!(r, ApiResult::Normal(0x001C_2699)));
+    }
+
     #[test]
     fn test_dispatch_routes_kbdcalls_kbd_get_status() {
         // KbdGetStatus = KBDCALLS_BASE + 10

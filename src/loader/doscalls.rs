@@ -2106,12 +2106,12 @@ impl super::Loader {
 
     /// DosFlatToSel (ordinal 425): convert 32-bit flat address to 16:16 tiled selector:offset.
     ///
-    /// Returns a packed 16:16 pointer: high 16 bits = tile selector, low 16 bits = offset.
-    /// Tile selector = (TILED_SEL_START_INDEX + tile_index) * 8 where tile_index = flat >> 16.
+    /// Returns a packed 16:16 pointer: high 16 bits = the tile's LDT
+    /// selector, `((flat >> 16) << 3) | 7` (OS/2's tiling, ADR-0134), low
+    /// 16 bits = offset.
     pub fn dos_flat_to_sel(&self, flat_addr: u32) -> u32 {
-        let tile_index = flat_addr >> 16;
         let offset = flat_addr & 0xFFFF;
-        let selector = (TILED_SEL_START_INDEX + tile_index) * 8;
+        let selector = u32::from(ldt_selector(flat_addr));
         debug!("DosFlatToSel(0x{:08X}) -> sel=0x{:04X} off=0x{:04X}", flat_addr, selector, offset);
         (selector << 16) | offset
     }
@@ -2123,12 +2123,12 @@ impl super::Loader {
         let selector = (sel_off >> 16) as u16;
         let offset = sel_off & 0xFFFF;
         let gdt_index = (selector / 8) as u32;
-        let flat = if gdt_index >= TILED_CODE_START_INDEX {
-            // Code tile selector → tile_index = gdt_index - TILED_CODE_START_INDEX
+        let flat = if let Some(flat) = ldt_flat(selector, offset as u16) {
+            // An LDT tile (ADR-0134).
+            flat
+        } else if (TILED_CODE_START_INDEX..TILED_CODE_START_INDEX + NUM_CODE_TILES).contains(&gdt_index) {
+            // A GDT code tile → tile_index = gdt_index - TILED_CODE_START_INDEX
             (gdt_index - TILED_CODE_START_INDEX) * TILE_SIZE + offset
-        } else if gdt_index >= TILED_SEL_START_INDEX {
-            // Data tile selector → tile_index = gdt_index - TILED_SEL_START_INDEX
-            (gdt_index - TILED_SEL_START_INDEX) * TILE_SIZE + offset
         } else {
             // Not a tile selector (e.g., null or standard descriptor) — return offset as-is
             offset
@@ -2259,22 +2259,22 @@ mod tests {
     #[test]
     fn test_dos_flat_to_sel_tile_zero() {
         let loader = Loader::new_mock();
-        // Flat 0x00001234 → tile 0 → selector = TILED_SEL_START_INDEX * 8 = 0x30, offset = 0x1234
+        // Flat 0x00001234 → tile 0 → the LDT selector 0x0007 (ADR-0134), offset 0x1234
         let result = loader.dos_flat_to_sel(0x00001234);
         let selector = (result >> 16) as u16;
         let offset   = (result & 0xFFFF) as u16;
-        assert_eq!(selector, (TILED_SEL_START_INDEX * 8) as u16, "tile 0 selector mismatch");
+        assert_eq!(selector, 0x0007, "tile 0 selector mismatch");
         assert_eq!(offset, 0x1234);
     }
 
     #[test]
     fn test_dos_flat_to_sel_tile_one() {
         let loader = Loader::new_mock();
-        // Flat 0x00015678 → tile 1 → selector = (6+1)*8 = 0x38, offset = 0x5678
+        // Flat 0x00015678 → tile 1 → OS/2's (1 << 3) | 7 = 0x000F, offset 0x5678
         let result = loader.dos_flat_to_sel(0x00015678);
         let selector = (result >> 16) as u16;
         let offset   = (result & 0xFFFF) as u16;
-        assert_eq!(selector, ((TILED_SEL_START_INDEX + 1) * 8) as u16);
+        assert_eq!(selector, 0x000F);
         assert_eq!(offset, 0x5678);
     }
 
@@ -2293,7 +2293,7 @@ mod tests {
     fn test_dos_sel_to_flat_non_tile_selector() {
         let loader = Loader::new_mock();
         // Selector 0x00 (null) or 0x10 (standard data) with offset 0x1234
-        // → gdt_index < TILED_SEL_START_INDEX → return offset only
+        // → no tile → return offset only
         let packed = (0x0010u32 << 16) | 0x1234u32;
         let flat = loader.dos_sel_to_flat(packed);
         assert_eq!(flat, 0x1234);
@@ -2303,7 +2303,7 @@ mod tests {
     fn test_dos_sel_to_flat_code_tile_selector() {
         let loader = Loader::new_mock();
         // Code tile for tile_index=1 → flat address 0x10000 + offset
-        let code_tile_sel = (TILED_CODE_START_INDEX + 1) * 8; // GDT[4103]
+        let code_tile_sel = (TILED_CODE_START_INDEX + 1) * 8; // GDT[7]
         let packed = (code_tile_sel << 16) | 0x5678;
         let flat = loader.dos_sel_to_flat(packed);
         assert_eq!(flat, 0x15678, "code tile selector should map to flat 0x15678");

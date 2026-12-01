@@ -27,6 +27,15 @@ const OW_SHIFTED_ARGS: [u8; 7] = [0x8B, 0x45, 0x10, 0x8B, 0x5D, 0x04, 0x50];
 
 /// The task register of a thread (ADR-0113): its TSS, at the ring-0
 /// window its tables map to its own ring-0 page.
+/// The LDT register (ADR-0134): the process's LDT.
+pub(crate) fn ldt_register() -> GuestSegment {
+    const LDT_TYPE: u8 = 2;
+    GuestSegment {
+        base: u64::from(LDT_BASE), limit: LDT_SIZE - 1, selector: LDT_SEL,
+        type_: LDT_TYPE, present: 1, ..Default::default()
+    }
+}
+
 pub(crate) fn task_register() -> GuestSegment {
     const BUSY_TSS_32: u8 = 11;
     GuestSegment {
@@ -292,6 +301,7 @@ impl super::Loader {
         sregs.cr0 |= super::paging::CR0_PG | super::paging::CR0_WP;
         // The thread's TSS, in its ring-0 window (ADR-0113).
         sregs.tr = task_register();
+        sregs.ldt = ldt_register();
         // Set up GDT and IDT registers
         sregs.gdt_base  = GDT_BASE as u64;
         sregs.gdt_limit = GDT_SIZE - 1;
@@ -836,9 +846,14 @@ impl super::Loader {
                         // [addr+4]==0x10 as saved SS), then read the saved
                         // registers and return address from [EBP+0..EBP+24].
                         if vector == 13 && fault_cs & !3 == 0x08 {
+                            // The error code names the selector: an LDT tile
+                            // (its TI bit, ADR-0134) or a GDT code tile.
                             let err_sel_index = error_code / 8;
-                            let is_tiled = (TILED_SEL_START_INDEX..TILED_SEL_START_INDEX + NUM_TILES).contains(&err_sel_index)
-                                || (TILED_CODE_START_INDEX..TILED_CODE_START_INDEX + NUM_CODE_TILES).contains(&err_sel_index);
+                            let is_tiled = if error_code & u32::from(SELECTOR_TI) != 0 {
+                                err_sel_index < NUM_TILES
+                            } else {
+                                (TILED_CODE_START_INDEX..TILED_CODE_START_INDEX + NUM_CODE_TILES).contains(&err_sel_index)
+                            };
                             if is_tiled {
                                 let b0 = self.system_read::<u8>(fault_eip).unwrap_or(0);
                                 let b1 = self.system_read::<u8>(fault_eip + 1).unwrap_or(0);
@@ -891,7 +906,6 @@ impl super::Loader {
                                         let s_edi = self.guest_read::<u32>(ebp + 16).unwrap_or(0);
                                         let s_ebp = self.guest_read::<u32>(ebp + 20).unwrap_or(0);
                                         let ret_addr = self.guest_read::<u32>(ebp + 24).unwrap_or(0);
-
                                         log::warn!("[VCPU {}] Bypassing Far16 thunk ({}): \
                                                    JMP FAR 0x{:04X}:0x{:04X} \
                                                    at EIP=0x{:08X} → return to 0x{:08X}",
@@ -2573,10 +2587,14 @@ mod tests {
         loader.setup_idt();
         let access = |sel: u32| (loader.system_read::<u64>(GDT_BASE + sel).unwrap() >> 40) as u8;
         for (sel, want) in [(0x08, 0xFB), (0x10, 0xF3), (0x18, 0xF3), (0x20, 0xF3), (0x28, 0xFB),
-                            (TILED_SEL_START, 0xF3), (TILED_CODE_START, 0xFB)] {
+                            (TILED_CODE_START, 0xFB)] {
             assert_eq!(access(sel), want, "selector {sel:#x}: DPL 3");
         }
         assert_eq!(access(u32::from(KERNEL_CODE_SEL)), 0x9B, "ring 0's code stays DPL 0");
+        assert_eq!(access(u32::from(LDT_SEL)), 0x82, "the LDT's descriptor: system, DPL 0");
+        assert_eq!((loader.system_read::<u64>(LDT_BASE + 8).unwrap() >> 40) as u8, 0xF3, "LDT tiles: data, DPL 3");
+        let ldtr = ldt_register();
+        assert_eq!((ldtr.selector, ldtr.base, ldtr.limit), (LDT_SEL, u64::from(LDT_BASE), LDT_SIZE - 1));
         for v in 0..32u32 {
             let cs = loader.system_read::<u16>(IDT_BASE + v * 8 + 2).unwrap();
             assert_eq!(cs, KERNEL_CODE_SEL, "gate {v} enters ring 0");

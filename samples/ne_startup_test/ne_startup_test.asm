@@ -5,6 +5,8 @@
 ; OS/2 1.x starts a program with AX = its environment segment's selector
 ; and BX = the command line's offset in it (Open Watcom's 16-bit startup
 ; reads them so). This program checks:
+;   - AX, CS and DS being LDT tile selectors at RPL 3 (OS/2's tiling,
+;     ADR-0134);
 ;   - AX and BX against DosGetEnv and the LINFOSEG of DosGetInfoSeg;
 ;   - the environment starting at offset 0 of its segment (a NAME=VALUE
 ;     string there) and the command line following a NUL;
@@ -41,6 +43,8 @@ DONE_LEN   EQU  $ - done_msg
 
 m_ax       DB   "AX holds a selector"
 M_AX_LEN   EQU  $ - m_ax
+m_ldt      DB   "AX, CS and DS are LDT selectors at RPL 3"
+M_LDT_LEN  EQU  $ - m_ldt
 m_getenv   DB   "DosGetEnv -> NO_ERROR"
 M_GETENV_LEN EQU $ - m_getenv
 m_same     DB   "DosGetEnv gives AX and BX"
@@ -139,6 +143,21 @@ ax_zero:
         or      ax, 1                   ; ZF = 0
 ax_done:
         CHECK   m_ax, M_AX_LEN
+
+        ; TI = 1 and RPL = 3: the low three bits are 7.
+        mov     ax, env_sel
+        and     ax, 7
+        cmp     ax, 7
+        jne     ldt_done
+        mov     ax, cs
+        and     ax, 7
+        cmp     ax, 7
+        jne     ldt_done
+        mov     ax, ds
+        and     ax, 7
+        cmp     ax, 7
+ldt_done:
+        CHECK   m_ldt, M_LDT_LEN
 
         push    ds
         push    OFFSET got_sel

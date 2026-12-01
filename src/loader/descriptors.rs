@@ -40,20 +40,37 @@ pub(crate) fn pm_ordinal_is_dispatched(module: &str, ordinal: u32) -> Option<boo
 }
 
 impl super::Loader {
-    /// Read GDT entry base address from guest memory.
+    /// The descriptor `selector` names: in the LDT (its TI bit set,
+    /// ADR-0134) or the GDT; 0 (a null descriptor) past either table.
+    pub(crate) fn descriptor(&self, selector: u16) -> u64 {
+        let index = u32::from(selector >> 3);
+        let (table, count) = if selector & SELECTOR_TI != 0 { (LDT_BASE, NUM_TILES) } else { (GDT_BASE, GDT_ENTRY_COUNT) };
+        if index >= count { return 0; }
+        self.system_read::<u64>(table + index * 8).unwrap_or(0)
+    }
+
+    /// Write LDT tile `addr >> 16`'s descriptor (ADR-0134): `code` makes it
+    /// execute/read, else read/write data; DPL 3, byte-granular `limit`.
+    pub(crate) fn set_ldt_tile(&self, addr: u32, limit: u16, code: bool) {
+        let access = super::ring::access_byte(super::ring::USER_RING, code);
+        let index = addr / TILE_SIZE;
+        assert!(index < NUM_TILES, "set_ldt_tile: {addr:#x} is past guest memory");
+        self.system_write::<u64>(LDT_BASE + index * 8, Self::make_gdt_entry(index * TILE_SIZE, u32::from(limit), access, 0x00))
+            .expect("set_ldt_tile: the LDT is in guest memory");
+    }
+
+    /// The base address of the descriptor `selector` names (GDT or LDT).
     pub(crate) fn gdt_entry_base(&self, selector: u16) -> u32 {
-        let gdt_idx = (selector / 8) as u32;
-        let entry = self.system_read::<u64>(GDT_BASE + gdt_idx * 8).unwrap_or(0);
+        let entry = self.descriptor(selector);
         let base_lo = ((entry >> 16) & 0xFFFF) as u32;
         let base_mid = ((entry >> 32) & 0xFF) as u32;
         let base_hi = ((entry >> 56) & 0xFF) as u32;
         base_lo | (base_mid << 16) | (base_hi << 24)
     }
 
-    /// Read GDT entry limit from guest memory.
+    /// The limit of the descriptor `selector` names (GDT or LDT).
     pub(crate) fn gdt_entry_limit(&self, selector: u16) -> u32 {
-        let gdt_idx = (selector / 8) as u32;
-        let entry = self.system_read::<u64>(GDT_BASE + gdt_idx * 8).unwrap_or(0);
+        let entry = self.descriptor(selector);
         let limit_lo = (entry & 0xFFFF) as u32;
         let limit_hi = ((entry >> 48) & 0x0F) as u32;
         limit_lo | (limit_hi << 16)
@@ -199,9 +216,9 @@ impl super::Loader {
     ///   [0] null, [1] 32-bit code (0x08), [2] 32-bit data (0x10), [3] FS data (0x18),
     ///   [4] 16-bit data alias (0x20, base=0, limit=0xFFFF) — SS for 16-bit stack,
     ///   [5] 16-bit code alias (0x28, base=0, limit=0xFFFF) — CS target for Far16 thunks,
-    ///   [6..4101] 16-bit data tiles (0x30..0x8020) — one per 64KB of guest address space,
-    ///   [4102..6149] 16-bit code tiles,
-    ///   [6150..6152] ring-0 code, ring-0 data and the TSS (ADR-0113).
+    ///   [6..2053] 16-bit code tiles,
+    ///   [2054..2056] ring-0 code, ring-0 data and the TSS (ADR-0113),
+    ///   [2057] the LDT (ADR-0134), whose entry i is the 16-bit data tile at i * 64 KB.
     ///
     /// The tiled 16-bit descriptors allow OS/2 16:16 (selector:offset) addressing to work
     /// correctly for LSS, JMP FAR, CALL FAR, and other segmented instructions.
@@ -234,19 +251,19 @@ impl super::Loader {
         // from 32-bit to 16-bit execution mode (e.g., calls into JPOS2DLL Far16 exports).
         self.system_write::<u64>(GDT_BASE + 40, Self::make_gdt_entry(0, 0xFFFF, user_code, 0x00)).unwrap();
 
-        // Tiled 16-bit read/write data descriptors: GDT[6..4102].
-        // Each tile i covers [i*64KB .. (i+1)*64KB), allowing OS/2 16:16 (selector:offset)
-        // address arithmetic to work correctly for Far16 thunks (LSS, LES, LDS instructions).
-        // Selector for tile i = (TILED_SEL_START_INDEX + i) * 8 = 0x30 + i*8.
+        // The LDT (ADR-0134): tile i, [i*64KB .. (i+1)*64KB), is entry i,
+        // selector (i << 3) | 7 — OS/2's tiling. 16-bit read/write data,
+        // DPL 3, accessed bit set (the processor never writes the table);
+        // a 16-bit program's code segments get code descriptors later
+        // (`set_ldt_tile`).
         for i in 0..NUM_TILES {
-            let base = i * TILE_SIZE;
-            // DPL 3: OS/2's RPL-2 (IOPL) and RPL-3 selectors both load at
-            // CPL 3.
-            let entry = Self::make_gdt_entry(base, 0xFFFF, user_data, 0x00); // 16-bit data
-            let entry_addr = GDT_BASE + (TILED_SEL_START_INDEX + i) * 8;
-            self.system_write::<u64>(entry_addr, entry).expect("setup_idt: tile descriptor OOB");
+            let entry = Self::make_gdt_entry(i * TILE_SIZE, 0xFFFF, user_data, 0x00);
+            self.system_write::<u64>(LDT_BASE + i * 8, entry).expect("setup_idt: LDT descriptor OOB");
         }
-        // Tiled 16-bit execute/read code descriptors: GDT[4102..6150].
+        const LDT_DESCRIPTOR_ACCESS: u8 = 0x82; // present, DPL 0, system, type 2 (LDT)
+        self.system_write::<u64>(GDT_BASE + u32::from(LDT_SEL),
+            Self::make_gdt_entry(LDT_BASE, LDT_SIZE - 1, LDT_DESCRIPTOR_ACCESS, 0x00)).expect("setup_idt: LDT's descriptor OOB");
+        // Tiled 16-bit execute/read code descriptors: GDT[6..2054].
         // Same base/limit as data tiles, but with code (exec+read) access.
         // Used by 16:16 far JMP/CALL fixups targeting executable LX objects.
         for i in 0..NUM_CODE_TILES {
@@ -266,7 +283,7 @@ impl super::Loader {
         for (sel, entry) in ring0 {
             self.system_write::<u64>(GDT_BASE + u32::from(sel), entry).expect("setup_idt: ring-0 descriptor OOB");
         }
-        debug!("GDT: 6 fixed + {} tiled data + {} tiled code + 3 ring-0 descriptors", NUM_TILES, NUM_CODE_TILES);
+        debug!("GDT: 6 fixed + {} tiled code + 3 ring-0 descriptors + the LDT; LDT: {} tiles", NUM_CODE_TILES, NUM_TILES);
 
         // ── IDT with exception handler stubs ──
         for i in 0..NUM_VECTORS {
