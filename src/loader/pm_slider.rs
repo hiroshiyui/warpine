@@ -920,8 +920,7 @@ impl Loader {
             let Some((t, c)) = g.button(dir) else { continue };
             let pressed = held == Some(Held::Button { dir, over: true });
             let (bx, by, bw, bh) = g.rect(t, BUTTON_SIZE, c, BUTTON_SIZE);
-            control_box(p, (x + bx, y + by, bw - 1, bh - 1),
-                        if pressed { CONTROL_PRESSED_COLOR } else { CONTROL_FACE_COLOR });
+            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), CONTROL_FACE_COLOR, pressed);
             super::pm_scrollbar::draw_arrow(p, (x + bx, y + by, bw, bh), g.vertical,
                                             // The low button points to the low end: left / down.
                                             (dir == Dir::Low) != g.vertical, glyph);

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **OS/2 Warp 4-style controls** (ADR-0140 addendum): push buttons and the arrow buttons of scroll bars, spin buttons, combination boxes and sliders are raised 3D buttons; entry fields, multi-line fields and list boxes are sunken. Sizes and hit tests are unchanged; the golden pictures were regenerated.
+
 ## [0.0.23] - 2026-12-02
 
 ### Added

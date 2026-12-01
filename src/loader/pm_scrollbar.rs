@@ -32,8 +32,8 @@
 //! between them, in which the slider sits in proportion to its position.
 
 use super::constants::*;
-use super::{control_box, ApiResult, Loader, MutexExt, Painter, CONTROL_FACE_COLOR,
-            CONTROL_PRESSED_COLOR, CONTROL_SCROLLBAR_COLOR, CONTROL_TEXT_COLOR};
+use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_FACE_COLOR,
+            CONTROL_SCROLLBAR_COLOR, CONTROL_TEXT_COLOR};
 
 pub(super) const CLASS_SCROLLBAR: &str = "WC_SCROLLBAR";
 
@@ -451,8 +451,7 @@ impl Loader {
         // inclusive.
         let button = |(rx, ry, w, h): (i32, i32, i32, i32), pressed: bool| {
             if w > 0 && h > 0 {
-                control_box(p, (rx, ry, w - 1, h - 1),
-                            if pressed { CONTROL_PRESSED_COLOR } else { CONTROL_FACE_COLOR });
+                super::raised_box(p, (rx, ry, w - 1, h - 1), CONTROL_FACE_COLOR, pressed);
             }
         };
         p.fill((x, y, x + cx - 1, y + cy - 1), CONTROL_SCROLLBAR_COLOR);
@@ -796,7 +795,7 @@ mod tests {
         // A held arrow is drawn pressed.
         f.send(f.vbar, WM_BUTTON1UP, Fixture::at(8, 100), 0);
         f.send(f.vbar, WM_BUTTON1DOWN, Fixture::at(8, 3), 0);
-        assert_eq!(pel(300 + 2, 50 + 2), CONTROL_PRESSED_COLOR);
+        assert_eq!(pel(300 + 2, 50 + 2), super::super::CONTROL_PRESSED_COLOR);
     }
 
     #[test]

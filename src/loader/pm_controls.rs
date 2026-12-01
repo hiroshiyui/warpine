@@ -16,9 +16,9 @@ use super::constants::*;
 use super::pm_edit::{self, EditBuffer, EditKey, CARET_W};
 use super::pm_list::{ListMode, ListSelection};
 use super::pm_types::OS2Message;
-use super::{control_box, control_text, ApiResult, Loader, MutexExt, Painter,
+use super::{control_text, ApiResult, Loader, MutexExt, Painter,
             CONTROL_EMPHASIS_COLOR, CONTROL_FACE_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H,
-            CONTROL_PRESSED_COLOR, CONTROL_TEXT_INSET};
+            CONTROL_TEXT_INSET};
 use crate::gui::font::{self, CjkRegion, FontSpec};
 use crate::gui::surface::DrawOp;
 
@@ -409,8 +409,7 @@ impl Loader {
         };
         let push = |flag: bool| push && flag;
         let face = self.button_face(hwnd).unwrap_or(CONTROL_FACE_COLOR);
-        let face = if push(pressed) { CONTROL_PRESSED_COLOR } else { face };
-        control_box(p, (x, y, cx, cy), face);
+        super::raised_box(p, (x, y, cx, cy), face, push(pressed));
         if push(default) {
             p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx, y2: y + cy, color: CONTROL_EMPHASIS_COLOR,
                                fill: false, mix: crate::gui::surface::Mix::Overpaint });
@@ -460,7 +459,7 @@ impl Loader {
         let selected = if hilite {
             0..buf.chars().len()
         } else if focused { relative(buf.selection(), first) } else { 0..0 };
-        control_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
         let line_y = y + (cy - CONTROL_LINE_H) / 2;
         let caret_x = draw_edit_line(p, (x + CONTROL_TEXT_INSET + shift, line_y),
                                      view_w, &buf.chars()[first..], selected,
@@ -510,7 +509,7 @@ impl Loader {
             win.top_row = top;
             (buf, top, first, focused, focused && !win.caret_off)
         };
-        control_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
         let (caret_line, col) = buf.caret_line();
         let sel = if focused { buf.selection() } else { 0..0 };
         let mut caret_at = None;
@@ -548,7 +547,7 @@ impl Loader {
         };
         let rows = rows_of(cy, row_h);
         let top = listbox_top(top_row, count, rows);
-        control_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
         let visible = top..(top + rows).min(count);
         if owner_draw {
             self.queue_list_item_draws(hwnd, visible);
@@ -576,12 +575,13 @@ impl Loader {
         };
         let Some(row) = index.checked_sub(top).filter(|&r| r < rows_of(cy, row_h)) else { return };
         let row_y = y + row_y_of(cy, row, row_h);
-        let rect = (x + 1, row_y, x + cx - 1, row_y + row_h - 1);
+        // Inside the sunken border's two rings (ADR-0140 addendum).
+        let rect = (x + 2, row_y, x + cx - 2, row_y + row_h - 1);
         p.fill(rect, if selected { CONTROL_SELECT_COLOR } else { p.own_bg.unwrap_or(CONTROL_FIELD_COLOR) });
         // The focused list marks its cursor item, in white on a selected row.
         if focused && cursor {
             let color = if selected { CONTROL_SELECT_TEXT_COLOR } else { CONTROL_EMPHASIS_COLOR };
-            super::pm_button::focus_mark(p, (x + 1, row_y, x + cx - 2, row_y + row_h - 1), color);
+            super::pm_button::focus_mark(p, (x + 2, row_y, x + cx - 3, row_y + row_h - 1), color);
         }
         let label = font::fit_text(&item, cx - 2 * CONTROL_TEXT_INSET, p.font());
         if !label.is_empty() {
@@ -1963,7 +1963,7 @@ mod tests {
         // The selected row is highlighted and its text drawn in the highlight colour.
         let fills = fx.drawn_fills(list, CONTROL_SELECT_COLOR);
         let row_y = ly + control_row_y(lcy, 1);
-        assert_eq!(fills, vec![(lx + 1, row_y, lx + lcx - 1, row_y + CONTROL_LINE_H - 1)]);
+        assert_eq!(fills, vec![(lx + 2, row_y, lx + lcx - 2, row_y + CONTROL_LINE_H - 1)], "inside the sunken border");
         let texts = fx.drawn_texts(list);
         assert_eq!(texts[0].3, super::super::CONTROL_TEXT_COLOR);
         assert_eq!((texts[1].2.as_str(), texts[1].3), ("Item 1", CONTROL_SELECT_TEXT_COLOR));

@@ -25,3 +25,7 @@ Warpine's one look (ADR-0121) drew the title bar's controls with pictograms of o
 
 Frames have icons now (PM Reference: `FCF_ICON`, `WM_SETICON`, `WM_QUERYICON`): `FCF_ICON` loads the `RT_POINTER` resource `idResources` names, `WM_SETICON` sets one and `WM_QUERYICON` returns it. The title bar draws a frame's icon, scaled by nearest pel, as its system menu in place of the default mini-icon, and a minimized frame's strip shows it left of the title. The picture is kept with the window when it is set, so the compositor never takes the pointer manager's lock under the window manager's.
 
+## Addendum (2026-12-02): controls
+
+The controls follow the same look (Warpine's own drawing of OS/2 Warp 4's public appearance): push buttons and the arrow buttons of scroll bars, spin buttons, combination boxes, sliders and circular sliders are raised with a two-pel 3D bevel (light top and left, dark bottom and right; sunk while held), and entry fields, multi-line fields and list boxes are sunken into a two-pel bevel (`raised_box`, `sunken_box` in `loader/mod.rs`). Only pels change: the controls' sizes, the rectangles owner drawing receives and every hit test stay as they were; a list box's rows are drawn inside the bevel.
+

@@ -814,7 +814,9 @@ mod tests {
     fn push_buttons_still_paint_as_push_buttons() {
         let b = buttons();
         let ops = paint_ops(&b, b.push);
-        assert!(!ops.iter().any(|o| matches!(o, DrawOp::Line { .. })));
+        // A raised bevel (two rings of four lines, ADR-0140 addendum), no
+        // check box or radio mark.
+        assert_eq!(ops.iter().filter(|o| matches!(o, DrawOp::Line { .. })).count(), 8);
         assert_eq!(text_of(&ops), ["Option"]);
     }
 }

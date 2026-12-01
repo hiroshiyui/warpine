@@ -32,9 +32,9 @@
 
 use super::constants::*;
 use super::pm_types::WindowManager;
-use super::{control_box, control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
+use super::{control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
             CONTROL_EMPHASIS_COLOR, CONTROL_FACE_COLOR, CONTROL_LINE_H,
-            CONTROL_PRESSED_COLOR, CONTROL_TEXT_COLOR};
+            CONTROL_TEXT_COLOR};
 use crate::gui::font;
 use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern, Stroke, SOLID_LINE};
 
@@ -459,7 +459,7 @@ impl Loader {
             let (bx, by, bw, bh) = rect;
             if bw <= 0 { continue; }
             let pressed = s.held == Some(Held::Button { up, over: true });
-            control_box(p, (x + bx, y + by, bw - 1, bh - 1), if pressed { CONTROL_PRESSED_COLOR } else { CONTROL_FACE_COLOR });
+            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), CONTROL_FACE_COLOR, pressed);
             // CSM_SETBITMAPDATA's picture for this button and state,
             // stretched to it (the reference: "other bit maps are
             // stretched"), else the − / + glyph.

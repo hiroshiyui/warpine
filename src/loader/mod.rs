@@ -1670,6 +1670,46 @@ fn control_box(p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), fill: u32) {
     }
 }
 
+/// The light edge of a 3D bevel (OS/2 Warp 4 style, ADR-0140 addendum).
+const BEVEL_LIGHT_COLOR: u32 = 0x00FF_FFFF;
+/// The dark outer edge of a bevel.
+const BEVEL_DARK_COLOR: u32 = 0x0040_4040;
+
+/// Fill the inclusive box `(x, y)`–`(x + cx, y + cy)` with `fill` and draw
+/// two bevel rings inside its edge: `(top-left, bottom-right)` colours of
+/// the outer ring, then of the inner one. y grows upwards.
+fn bevel_box(p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), fill: u32, rings: [(u32, u32); 2]) {
+    p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx, y2: y + cy, color: fill, fill: true, mix: Mix::Overpaint });
+    for (k, (tl, br)) in rings.into_iter().enumerate() {
+        let k = k as i32;
+        let (l, r, b, t) = (x + k, x + cx - k, y + k, y + cy - k);
+        if l >= r || b >= t { break; }
+        let line = |x1, y1, x2, y2, color| p.op(DrawOp::Line { x1, y1, x2, y2, color, mix: Mix::Overpaint,
+                                                              style: crate::gui::surface::SOLID_LINE });
+        line(l, b, r, b, br);
+        line(r, b, r, t, br);
+        line(l, t, r, t, tl);
+        line(l, b, l, t, tl);
+    }
+}
+
+/// A raised button (OS/2 Warp 4 style): light top and left edges, dark
+/// bottom and right; `pressed` sinks it (dark top and left).
+fn raised_box(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool) {
+    let (fill, rings) = if pressed {
+        (CONTROL_PRESSED_COLOR, [(BEVEL_DARK_COLOR, BEVEL_DARK_COLOR), (CONTROL_BORDER_COLOR, CONTROL_PRESSED_COLOR)])
+    } else {
+        (face, [(BEVEL_LIGHT_COLOR, BEVEL_DARK_COLOR), (face, CONTROL_BORDER_COLOR)])
+    };
+    bevel_box(p, rect, fill, rings);
+}
+
+/// A sunken field (entry field, MLE, list box; OS/2 Warp 4 style): grey
+/// top and left over a dark inner edge, light bottom and right.
+fn sunken_box(p: &Painter, rect: (i32, i32, i32, i32), fill: u32) {
+    bevel_box(p, rect, fill, [(CONTROL_BORDER_COLOR, BEVEL_LIGHT_COLOR), (BEVEL_DARK_COLOR, CONTROL_FACE_COLOR)]);
+}
+
 /// Gap between the bottom of a text line box and a mnemonic underline.
 const MNEMONIC_UNDERLINE_Y: i32 = 2;
 
