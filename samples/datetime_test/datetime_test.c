@@ -12,7 +12,9 @@
  *     session at 2040-03-01 with WARPINE_CLOCK): DosGetDateTime, QSV_TIME
  *     and the C runtime's time() / localtime() are past 2038
  *   - DosSetDateTime to 2110-01-02 03:04:05: DosGetDateTime and
- *     QSV_TIME_HIGH follow; a child started afterwards sees 2110 too;
+ *     QSV_TIME_HIGH follow; a child started afterwards sees 2110 too,
+ *     and so does one started before, still running (the clock is the
+ *     session's, as OS/2's system clock is);
  *     invalid dates give ERROR_TS_DATETIME
  *   - DosSetFileInfo / DosSetPathInfo set file times up to 2107-12-31,
  *     read back by DosQueryFileInfo / DosQueryPathInfo / DosFindFirst;
@@ -21,7 +23,9 @@
  *     WrpTime64, WrpGetDateTime64, WrpLocalTime64, WrpMakeTime64
  *
  * A copy started as "child <year>" (the second string at pib_pchcmd,
- * never argv) ends with 0 when its DosGetDateTime year is <year>.
+ * never argv) ends with 0 when its DosGetDateTime year is <year>; one
+ * started as "waiter <year>" first waits for the event semaphore
+ * \SEM32\DTWAIT.
  *
  * Each check is written to stdout:
  *
@@ -189,6 +193,28 @@ static long run_child( unsigned year )
     return (long)res.codeResult;
 }
 
+/* The semaphore a "waiter" child waits for before it reads the date. */
+static const char WAIT_SEM[] = "\\SEM32\\DTWAIT";
+
+/* Start "waiter <year>" without waiting for it. */
+static int start_waiter( unsigned year, PID *pid )
+{
+    PTIB        ptib;
+    PPIB        ppib;
+    char        me[CCHMAXPATH], args[CCHMAXPATH + 32], *p;
+    RESULTCODES res;
+
+    DosGetInfoBlocks( &ptib, &ppib );
+    if( DosQueryModuleName( ppib->pib_hmte, sizeof( me ), me ) != NO_ERROR ) return 0;
+    memset( args, 0, sizeof( args ) );
+    p = append_str( args, me ) + 1;
+    p = append_str( p, "waiter " );
+    append_ll( p, year );
+    if( DosExecPgm( NULL, 0, EXEC_ASYNCRESULT, (PSZ)args, NULL, &res, (PSZ)me ) != NO_ERROR ) return 0;
+    *pid = res.codeTerminate;
+    return 1;
+}
+
 /* ---------- the checks ---------- */
 
 static void check_clock( long start_year )
@@ -217,9 +243,16 @@ static void check_clock( long start_year )
 
 static void check_set_date_time( void )
 {
-    DATETIME  dt, bad;
-    ULONG     t[2];
+    DATETIME    dt, bad;
+    ULONG       t[2];
+    HEV         hev = 0;
+    PID         waiter = 0, ended;
+    RESULTCODES res;
+    int         started;
 
+    /* A child running before the date is set: it waits for the semaphore. */
+    DosCreateEventSem( (PSZ)WAIT_SEM, &hev, 0, FALSE );
+    started = start_waiter( SET_YEAR, &waiter );
     memset( &dt, 0, sizeof( dt ) );
     dt.year = SET_YEAR; dt.month = 1; dt.day = 2;
     dt.hours = 3; dt.minutes = 4; dt.seconds = 5;
@@ -235,6 +268,11 @@ static void check_set_date_time( void )
     DosQuerySysInfo( QSV_TIME_LOW, QSV_TIME_HIGH, t, sizeof( t ) );
     check( "QSV_TIME_HIGH past 2106", t[1], 1 );
     check( "child started afterwards sees 2110", run_child( SET_YEAR ), 0 );
+    DosPostEventSem( hev );
+    res.codeResult = 99;
+    if( started ) DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &ended, waiter );
+    check( "child running before sees 2110", started ? (long)res.codeResult : -1, 0 );
+    DosCloseEventSem( hev );
 
     bad = dt; bad.month = 13;
     check( "DosSetDateTime month 13", DosSetDateTime( &bad ), ERROR_TS_DATETIME );
@@ -356,6 +394,15 @@ int main( void )
     const char *args = command_args();
     char        line[64];
 
+    if( strncmp( args, "waiter ", 7 ) == 0 ) {
+        DATETIME dt;
+        HEV      hev = 0;
+        if( DosOpenEventSem( (PSZ)WAIT_SEM, &hev ) != NO_ERROR ) return 2;
+        DosWaitEventSem( hev, SEM_INDEFINITE_WAIT );
+        DosCloseEventSem( hev );
+        DosGetDateTime( &dt );
+        return dt.year == parse_long( args + 7 ) ? 0 : 1;
+    }
     if( strncmp( args, "child ", 6 ) == 0 ) {
         DATETIME dt;
         DosGetDateTime( &dt );

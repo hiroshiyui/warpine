@@ -46,7 +46,7 @@
 
 use std::collections::HashMap;
 use std::os::fd::{AsFd, AsRawFd, BorrowedFd, FromRawFd, OwnedFd, RawFd};
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicI64, AtomicU32, Ordering};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -73,10 +73,15 @@ const HEADER_BYTES: usize = BITMAP_AT + MAX_SHARED_SEMS / 8;
 pub const SEGMENT_BYTES: usize = HEADER_BYTES + MAX_SHARED_SEMS * SLOT_BYTES;
 const MAGIC: u32 = 0x4D45_5357; // "WSEM"
 /// 3: 64K slots of 4 KB and the used-slot bitmap; 4: OS/2 1.x system
-/// semaphores (`KIND_SYS16`).
-const VERSION: u32 = 4;
+/// semaphores (`KIND_SYS16`); 5: the session clock's offset.
+const VERSION: u32 = 5;
 /// Offset of the generation word in the header.
 const GENERATION_AT: usize = 8;
+/// Offset of the session clock's offset from the host's, in milliseconds
+/// (an `i64`, `clock.rs`, ADR-0039 addendum): `DosSetDateTime` in one
+/// process moves the clock of every process of the session.
+const CLOCK_AT: usize = 16;
+const _: () = assert!(CLOCK_AT.is_multiple_of(8) && CLOCK_AT >= GENERATION_AT + 4);
 /// The longest semaphore name, `\SEM32\` included.
 const MAX_NAME: usize = 255;
 const NAME_AT: usize = 56;
@@ -570,6 +575,15 @@ impl SharedSems {
             std::ptr::write_unaligned(sems.base.add(4) as *mut u32, VERSION);
         }
         Ok(sems)
+    }
+
+    /// The session clock's offset word (`CLOCK_AT`).
+    pub fn clock_word(&self) -> &AtomicI64 {
+        // SAFETY: CLOCK_AT + 8 lies inside the header of the mapping, which
+        // lives as long as `self`; the mapping is page-aligned, so the word
+        // is 8-aligned; `AtomicI64` has the layout of an `i64`, and every
+        // access to the word is atomic, also from other processes.
+        unsafe { &*(self.base.add(CLOCK_AT) as *const AtomicI64) }
     }
 
     /// The segment a parent passed in `WARPINE_SEM_FD` (`Ok(None)`: none).
@@ -1113,10 +1127,10 @@ impl super::SharedState {
             let Some(s) = slots.session() else { return };
             Proc { os2pid: s.os2pid(), host: s.identity() }
         };
-        let sems = match SharedSems::from_env(me) {
-            Ok(Some(s)) => s,
+        let (sems, created) = match SharedSems::from_env(me) {
+            Ok(Some(s)) => (s, false),
             Ok(None) => match SharedSems::create(me) {
-                Ok(s) => s,
+                Ok(s) => (s, true),
                 Err(e) => { warn!("shared semaphores: cannot make the segment: {e}"); return; }
             },
             Err(e) => {
@@ -1126,6 +1140,8 @@ impl super::SharedState {
         };
         let sems = std::sync::Arc::new(sems);
         if self.shared_sems.set(sems.clone()).is_ok() {
+            // The session's clock: the first process puts its own offset there.
+            self.clock.share(sems.clone(), created);
             self.sem_mgr.lock_or_recover().shared = Some(sems);
         }
     }
@@ -1595,5 +1611,21 @@ mod tests {
     fn a_segment_is_checked_before_use() {
         let plain = OwnedFd::from(tempfile::tempfile().unwrap());
         assert!(SharedSems::map(plain, proc(1, 1)).is_err(), "not a sealed memfd");
+    }
+
+    /// The clock word is one for every process of the session: a
+    /// DosSetDateTime in one moves the other's clock (ADR-0039 addendum).
+    #[test]
+    fn the_clock_offset_is_the_sessions() {
+        use super::super::clock::SessionClock;
+        let (a, b) = pair();
+        let first = SessionClock::with_offset(5_000);
+        first.share(std::sync::Arc::new(a), true);
+        let second = SessionClock::with_offset(0);
+        second.share(std::sync::Arc::new(b), false);
+        assert_eq!(second.offset_ms(), 5_000, "the creator's start offset");
+        first.set_now_ms(4_102_444_800_000); // 2100-01-01 UTC
+        assert!((second.now_ms() - 4_102_444_800_000).abs() < 1_000, "seen by the other process");
+        assert_eq!(first.offset_ms(), second.offset_ms());
     }
 }

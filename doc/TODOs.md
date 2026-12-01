@@ -117,7 +117,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 ## Application compatibility
 
 - [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; REXXUTIL screen and keyboard functions, EAs, INI files, WPS objects; `TRACE ?`; a separate error output.
-- [ ] **Session clock**: `DosSetDateTime` reaching running processes (ADR-0039).
 
 ## Development toolchain
 

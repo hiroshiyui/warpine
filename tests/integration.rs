@@ -4525,7 +4525,7 @@ fn test_large_files() {
 /// 2040-03-01 (`WARPINE_CLOCK`) in a fixed zone nine hours east of UTC
 /// (`TZ=JST-9`, no daylight saving): DosGetDateTime / QSV_TIME / the C
 /// runtime's time() past 2038, DosSetDateTime to 2110 (a child started
-/// afterwards inherits it), file times up to 2107 and WARPINE.DLL's 64-bit
+/// afterwards inherits it, and one already running sees it: the session's clock), file times up to 2107 and WARPINE.DLL's 64-bit
 /// time calls. A second run starts on the host's clock.
 #[test]
 fn test_dates_after_2038() {
@@ -4538,6 +4538,7 @@ fn test_dates_after_2038() {
     assert!(out.contains("datetime_test: timezone=-540"), "minutes west of UTC\n{out}");
     assert!(out.contains("datetime_test: start year from WARPINE_CLOCK: ok"), "{out}");
     assert!(out.contains("datetime_test: child started afterwards sees 2110: ok"), "{out}");
+    assert!(out.contains("datetime_test: child running before sees 2110: ok"), "the session's clock\n{out}");
     let done = out.lines().find(|l| l.starts_with("datetime_test: done ")).expect("done line");
     let (passed, total) = done["datetime_test: done ".len()..].split_once('/').unwrap();
     assert_eq!(passed, total, "{out}");

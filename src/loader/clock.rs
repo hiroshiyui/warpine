@@ -3,11 +3,16 @@
 //! The session clock and date conversions (ADR-0039).
 //!
 //! Warpine cannot set the host's clock, so `DosSetDateTime` moves a
-//! per-process **clock offset** instead: [`SessionClock`] is the host's time
-//! plus that offset, and every call that reports the current date reads it —
+//! **clock offset** instead: [`SessionClock`] is the host's time plus that
+//! offset, and every call that reports the current date reads it —
 //! `DosGetDateTime`, `DosQuerySysInfo(QSV_TIME_LOW / QSV_TIME_HIGH)` and the
-//! `WARPINE.DLL` calls (`warpine_api.rs`). A child process starts with its
-//! parent's offset (`WARPINE_CLOCK_OFFSET`, set by `inherit::admit_child`);
+//! `WARPINE.DLL` calls (`warpine_api.rs`). The offset is the session's: a
+//! word in the header of the segment every process of the session maps
+//! (`shared_sem.rs`, ADR-0039 addendum), so a `DosSetDateTime` reaches the
+//! processes already running, as OS/2's system clock does. Until a process
+//! has the segment (and in unit tests) it is the process's own. A child
+//! process starts with its parent's offset (`WARPINE_CLOCK_OFFSET`, set by
+//! `inherit::admit_child`), which the session's word then supersedes;
 //! the first process of a session can start at any date with
 //! `WARPINE_CLOCK=YYYY-MM-DD[THH:MM[:SS]]` (local time), which is how the
 //! tests run in 2040 or 2110.
@@ -51,16 +56,35 @@ const SECONDS_PER_MINUTE: i32 = 60;
 // Every conversion here relies on a 64-bit host `time_t`.
 const _: () = assert!(std::mem::size_of::<libc::time_t>() == 8);
 
-/// The clock of this process: the host's time plus an offset.
-#[derive(Debug, Default)]
+/// The clock of this process: the host's time plus an offset — the
+/// session's, once the process shares the session's segment
+/// ([`SessionClock::share`]), so `DosSetDateTime` reaches every process.
+#[derive(Default)]
 pub struct SessionClock {
     offset_ms: AtomicI64,
+    /// The session's segment, whose clock word holds the offset.
+    shared: std::sync::OnceLock<std::sync::Arc<super::shared_sem::SharedSems>>,
+}
+
+impl std::fmt::Debug for SessionClock {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionClock").field("offset_ms", &self.offset_ms())
+            .field("shared", &self.shared.get().is_some()).finish()
+    }
 }
 
 impl SessionClock {
     /// A clock `offset_ms` milliseconds from the host's.
     pub fn with_offset(offset_ms: i64) -> Self {
-        SessionClock { offset_ms: AtomicI64::new(offset_ms) }
+        SessionClock { offset_ms: AtomicI64::new(offset_ms), shared: std::sync::OnceLock::new() }
+    }
+
+    /// Keep the offset in the session's segment from now on. The process
+    /// that `created` the segment puts its own offset there (its start
+    /// date); the others take the session's.
+    pub fn share(&self, sems: std::sync::Arc<super::shared_sem::SharedSems>, created: bool) {
+        if created { sems.clock_word().store(self.offset_ms.load(Ordering::Relaxed), Ordering::Relaxed); }
+        let _ = self.shared.set(sems);
     }
 
     /// The clock of a new process: its parent's offset
@@ -89,7 +113,10 @@ impl SessionClock {
 
     /// The offset from the host's clock, in milliseconds.
     pub fn offset_ms(&self) -> i64 {
-        self.offset_ms.load(Ordering::Relaxed)
+        match self.shared.get() {
+            Some(sems) => sems.clock_word().load(Ordering::Relaxed),
+            None => self.offset_ms.load(Ordering::Relaxed),
+        }
     }
 
     /// Milliseconds since 1970-01-01 00:00 UTC on this clock.
@@ -104,7 +131,9 @@ impl SessionClock {
 
     /// Make this clock read `target_ms` now (`DosSetDateTime`).
     pub fn set_now_ms(&self, target_ms: i64) {
-        self.offset_ms.store(target_ms.saturating_sub(host_now_ms()), Ordering::Relaxed);
+        let offset = target_ms.saturating_sub(host_now_ms());
+        self.offset_ms.store(offset, Ordering::Relaxed);
+        if let Some(sems) = self.shared.get() { sems.clock_word().store(offset, Ordering::Relaxed); }
     }
 }
 

@@ -49,3 +49,14 @@ The TODO list asked whether Warpine breaks in 2038 and what to do about it. An a
   - the error for an invalid file date (`ERROR_INVALID_PARAMETER`);
   - what OS/2 reports for host file times outside the `FDATE` range.
 - Name-based imports from registry modules other than DOSCALLS no longer add the module base twice (`api_registry::find_by_module_and_name` returns the module's own ordinal).
+
+## Addendum (2026-12-02): one clock per session
+
+The decision above kept the offset per process, because a shared clock seemed to need a file read on every `DosGetDateTime`. The session already has a host-only shared segment that every process maps (the semaphore segment, ADR-0050, attached at each process's start), so the offset now lives there:
+
+- **The clock word**: an `i64` at offset 16 of the segment's header (version 5), read and written atomically. `SessionClock::offset_ms` reads it once the process has the segment (`SessionClock::share`); `set_now_ms` writes it, so `DosSetDateTime` in one process moves the clock of every process of the session, those already running included, as OS/2's system clock does.
+- **The first process** (the one that creates the segment) writes its own offset into the word: 0, or its `WARPINE_CLOCK` start date. Later processes take the session's word; `WARPINE_CLOCK_OFFSET` still gives a child its parent's offset for the moments before it has the segment, and for a process whose segment could not be made.
+- **Unverified:** a process without the segment (its creation failed) keeps a clock of its own, as before.
+
+Consequence: "a program that sets the date affects only itself and the children it starts afterwards" no longer holds; it affects the whole session. `datetime_test` checks it with a child started before the date is set.
+
