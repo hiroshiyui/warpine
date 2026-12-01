@@ -9,7 +9,8 @@
 // they arrive translated by the host's layout.
 //
 // Warpine's own (unverified, `doc/unverified.md`): dead keys give their
-// spacing characters; Caps Lock capitalizes a key whose shifted character
+// spacing characters (the KBD reference's interim state is for DBCS input
+// conversion, `bNlsShift`, and says nothing of accent keys); Caps Lock capitalizes a key whose shifted character
 // is its plain one in capitals; the subcountry codes accepted.
 
 #![forbid(unsafe_code)]
@@ -113,12 +114,88 @@ const FR: &[KeyDef] = &[
     (0x32, ',', '?', '\0'), (0x33, ';', '.', '\0'), (0x34, ':', '/', '\0'), (0x35, '!', '§', '\0'),
 ];
 
+/// Spain (QWERTY): ñ beside L, inverted marks, dead accents.
+const SP: &[KeyDef] = &[
+    (0x29, 'º', 'ª', '\\'),
+    (0x02, '1', '!', '|'), (0x03, '2', '"', '@'), (0x04, '3', '·', '#'), (0x05, '4', '$', '~'),
+    (0x06, '5', '%', '€'), (0x07, '6', '&', '¬'), (0x08, '7', '/', '\0'), (0x09, '8', '(', '\0'),
+    (0x0A, '9', ')', '\0'), (0x0B, '0', '=', '\0'), (0x0C, '\'', '?', '\0'), (0x0D, '¡', '¿', '\0'),
+    letter!(0x10, 'q'), letter!(0x11, 'w'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'y'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, '`', '^', '['), (0x1B, '+', '*', ']'),
+    letter!(0x1E, 'a'), letter!(0x1F, 's'), letter!(0x20, 'd'), letter!(0x21, 'f'), letter!(0x22, 'g'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), letter!(0x25, 'k'), letter!(0x26, 'l'),
+    (0x27, 'ñ', 'Ñ', '\0'), (0x28, '´', '¨', '{'), (0x2B, 'ç', 'Ç', '}'),
+    (0x56, '<', '>', '\0'),
+    letter!(0x2C, 'z'), letter!(0x2D, 'x'), letter!(0x2E, 'c'), letter!(0x2F, 'v'), letter!(0x30, 'b'),
+    letter!(0x31, 'n'), letter!(0x32, 'm'),
+    (0x33, ',', ';', '\0'), (0x34, '.', ':', '\0'), (0x35, '-', '_', '\0'),
+];
+
+/// Italy (QWERTY): accented vowels on the right.
+const IT: &[KeyDef] = &[
+    (0x29, '\\', '|', '\0'),
+    (0x02, '1', '!', '\0'), (0x03, '2', '"', '\0'), (0x04, '3', '£', '\0'), (0x05, '4', '$', '\0'),
+    (0x06, '5', '%', '\0'), (0x07, '6', '&', '\0'), (0x08, '7', '/', '\0'), (0x09, '8', '(', '\0'),
+    (0x0A, '9', ')', '\0'), (0x0B, '0', '=', '\0'), (0x0C, '\'', '?', '\0'), (0x0D, 'ì', '^', '\0'),
+    letter!(0x10, 'q'), letter!(0x11, 'w'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'y'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'è', 'é', '['), (0x1B, '+', '*', ']'),
+    letter!(0x1E, 'a'), letter!(0x1F, 's'), letter!(0x20, 'd'), letter!(0x21, 'f'), letter!(0x22, 'g'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), letter!(0x25, 'k'), letter!(0x26, 'l'),
+    (0x27, 'ò', 'ç', '@'), (0x28, 'à', '°', '#'), (0x2B, 'ù', '§', '\0'),
+    (0x56, '<', '>', '\0'),
+    letter!(0x2C, 'z'), letter!(0x2D, 'x'), letter!(0x2E, 'c'), letter!(0x2F, 'v'), letter!(0x30, 'b'),
+    letter!(0x31, 'n'), letter!(0x32, 'm'),
+    (0x33, ',', ';', '\0'), (0x34, '.', ':', '\0'), (0x35, '-', '_', '\0'),
+];
+
+/// Sweden (QWERTY): å, ö and ä; AltGr for the brackets.
+const SV: &[KeyDef] = &[
+    (0x29, '§', '½', '\0'),
+    (0x02, '1', '!', '\0'), (0x03, '2', '"', '@'), (0x04, '3', '#', '£'), (0x05, '4', '¤', '$'),
+    (0x06, '5', '%', '€'), (0x07, '6', '&', '\0'), (0x08, '7', '/', '{'), (0x09, '8', '(', '['),
+    (0x0A, '9', ')', ']'), (0x0B, '0', '=', '}'), (0x0C, '+', '?', '\\'), (0x0D, '´', '`', '\0'),
+    letter!(0x10, 'q'), letter!(0x11, 'w'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'y'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'å', 'Å', '\0'), (0x1B, '¨', '^', '~'),
+    letter!(0x1E, 'a'), letter!(0x1F, 's'), letter!(0x20, 'd'), letter!(0x21, 'f'), letter!(0x22, 'g'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), letter!(0x25, 'k'), letter!(0x26, 'l'),
+    (0x27, 'ö', 'Ö', '\0'), (0x28, 'ä', 'Ä', '\0'), (0x2B, '\'', '*', '\0'),
+    (0x56, '<', '>', '|'),
+    letter!(0x2C, 'z'), letter!(0x2D, 'x'), letter!(0x2E, 'c'), letter!(0x2F, 'v'), letter!(0x30, 'b'),
+    letter!(0x31, 'n'), letter!(0x32, 'm'),
+    (0x33, ',', ';', '\0'), (0x34, '.', ':', '\0'), (0x35, '-', '_', '\0'),
+];
+
+/// Switzerland, German (QWERTZ): umlauts with the French accents shifted.
+const SG: &[KeyDef] = &[
+    (0x29, '§', '°', '\0'),
+    (0x02, '1', '+', '¦'), (0x03, '2', '"', '@'), (0x04, '3', '*', '#'), (0x05, '4', 'ç', '\0'),
+    (0x06, '5', '%', '\0'), (0x07, '6', '&', '¬'), (0x08, '7', '/', '|'), (0x09, '8', '(', '¢'),
+    (0x0A, '9', ')', '\0'), (0x0B, '0', '=', '\0'), (0x0C, '\'', '?', '´'), (0x0D, '^', '`', '~'),
+    letter!(0x10, 'q'), letter!(0x11, 'w'), (0x12, 'e', 'E', '€'), letter!(0x13, 'r'), letter!(0x14, 't'),
+    letter!(0x15, 'z'), letter!(0x16, 'u'), letter!(0x17, 'i'), letter!(0x18, 'o'), letter!(0x19, 'p'),
+    (0x1A, 'ü', 'è', '['), (0x1B, '¨', '!', ']'),
+    letter!(0x1E, 'a'), letter!(0x1F, 's'), letter!(0x20, 'd'), letter!(0x21, 'f'), letter!(0x22, 'g'),
+    letter!(0x23, 'h'), letter!(0x24, 'j'), letter!(0x25, 'k'), letter!(0x26, 'l'),
+    (0x27, 'ö', 'é', '\0'), (0x28, 'ä', 'à', '{'), (0x2B, '$', '£', '}'),
+    (0x56, '<', '>', '\\'),
+    letter!(0x2C, 'y'), letter!(0x2D, 'x'), letter!(0x2E, 'c'), letter!(0x2F, 'v'), letter!(0x30, 'b'),
+    letter!(0x31, 'n'), letter!(0x32, 'm'),
+    (0x33, ',', ';', '\0'), (0x34, '.', ':', '\0'), (0x35, '-', '_', '\0'),
+];
+
 /// The layouts Warpine has, US first (the default).
-pub static LAYOUTS: [Layout; 4] = [
+pub static LAYOUTS: [Layout; 8] = [
     Layout { code: "US", subcountries: &[], keys: US },
     Layout { code: "UK", subcountries: &[166], keys: UK },
     Layout { code: "GR", subcountries: &[], keys: GR },
     Layout { code: "FR", subcountries: &[189], keys: FR },
+    Layout { code: "SP", subcountries: &[], keys: SP },
+    Layout { code: "IT", subcountries: &[141], keys: IT },
+    Layout { code: "SV", subcountries: &[], keys: SV },
+    Layout { code: "SG", subcountries: &[], keys: SG },
 ];
 
 /// The default layout (`DEVINFO` absent).
@@ -226,6 +303,18 @@ mod tests {
         assert_eq!(fr.translate(0x03, KBDSTF_LEFTSHIFT), Some('2'));
         assert_eq!(find("UK", None).unwrap().translate(0x04, KBDSTF_LEFTSHIFT), Some('£'));
         assert_eq!(find("FR", Some(120)), Err(LayoutError::Subcountry));
+        let sp = find("sp", None).unwrap();
+        assert_eq!((sp.translate(0x27, 0), sp.translate(0x27, KBDSTF_CAPSLOCK_ON)), (Some('ñ'), Some('Ñ')));
+        assert_eq!(sp.translate(0x0D, KBDSTF_LEFTSHIFT), Some('¿'));
+        let it = find("IT", Some(141)).unwrap();
+        assert_eq!((it.translate(0x28, 0), it.translate(0x27, KBDSTF_RIGHTALT)), (Some('à'), Some('@')));
+        assert_eq!(find("IT", Some(142)), Err(LayoutError::Subcountry), "the alternate keyboard is not described publicly");
+        let sv = find("SV", None).unwrap();
+        assert_eq!((sv.translate(0x1A, KBDSTF_CAPSLOCK_ON), sv.translate(0x08, KBDSTF_RIGHTALT)), (Some('Å'), Some('{')));
+        let sg = find("SG", None).unwrap();
+        assert_eq!((sg.translate(0x15, 0), sg.translate(0x1A, 0), sg.translate(0x1A, KBDSTF_LEFTSHIFT)),
+                   (Some('z'), Some('ü'), Some('è')), "QWERTZ, ü shifting to è");
+        assert_eq!(sg.translate(0x1A, KBDSTF_CAPSLOCK_ON), Some('ü'), "its shifted key is no capital");
         assert_eq!(find("RU", None), Err(LayoutError::Unknown));
     }
 

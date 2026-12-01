@@ -3,7 +3,7 @@
  *
  * The layout comes from CONFIG.SYS (DEVINFO=KBD,layout,file) or from a
  * KEYB in the CMD that started the program. The argument names the layout
- * the test expects (US, GR or FR); each check translates a scan code
+ * the test expects (US, GR, FR or SG); each check translates a scan code
  * (set 1) in a shift state with KbdXlate and compares the character, in
  * code page 850 (or 437: the letters used are the same there).
  *
@@ -67,6 +67,11 @@ int main(int argc, char **argv)
         xlate("GR: Shift+7 is /", 0x08, SHIFT, '/');
         xlate("GR: AltGr+Q is @", 0x10, ALTGR | ALT, '@');
         xlate("GR: u umlaut", 0x1A, 0, 0x81);
+    } else if (layout[0] == 'S' && layout[1] == 'G') {
+        xlate("SG: Y and Z swapped (0x15)", 0x15, 0, 'z');
+        xlate("SG: u umlaut", 0x1A, 0, 0x81);
+        xlate("SG: Shift+u umlaut is e grave", 0x1A, SHIFT, 0x8A);
+        xlate("SG: AltGr+2 is @", 0x03, ALTGR | ALT, '@');
     } else if (layout[0] == 'F') {
         xlate("FR: A and Q swapped", 0x10, 0, 'a');
         xlate("FR: e acute on 2", 0x03, 0, 0x82);

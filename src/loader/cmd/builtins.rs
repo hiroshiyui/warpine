@@ -71,7 +71,7 @@ impl CmdShell {
         self.writeln("  MOVE src [dst]     Move files or a directory on one drive");
         self.writeln("  CLS                Clear screen");
         self.writeln("  VER                Show version");
-        self.writeln("  KEYB [layout [sub]]  Show or switch the keyboard layout (US, UK, GR, FR)");
+        self.writeln("  KEYB [layout [sub]]  Show or switch the keyboard layout (US UK GR FR SP IT SV SG)");
         self.writeln("  REM / ::           Comment");
         self.writeln("  ECHO ON|OFF        Show or hide the prompt and a script's lines");
         self.writeln("  IF [NOT] ERRORLEVEL n | EXIST file | a==b  command");

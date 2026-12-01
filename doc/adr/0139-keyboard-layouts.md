@@ -23,3 +23,8 @@ Keystrokes reach Warpine already translated by the host: a terminal sends charac
 - Programs calling `KbdXlate` get the configured national layout's characters; typed input matches the host keyboard in VIO windows on non-US hosts.
 - A program that relies on the OS/2 layout changing what typed keys produce sees the host's layout instead.
 - More layouts are a table each in `kbd_layout.rs`.
+
+## Addendum (2026-12-02): more layouts
+
+Spain (SP), Italy (IT, subcountry 141), Sweden (SV) and Switzerland German (SG) join US, UK, GR and FR: Warpine's own tables of the public layouts ([Spanish](https://en.wikipedia.org/wiki/QWERTY#Spanish_(Spain)), [Italian](https://en.wikipedia.org/wiki/QWERTY#Italian), [Swedish](https://en.wikipedia.org/wiki/QWERTY#Swedish), [Swiss German](https://en.wikipedia.org/wiki/QWERTZ#Switzerland), Wikipedia). Two items stay open because no public source describes them: the alternate subcountry keyboards (FR 120, UK 168, IT 142 …), which are refused rather than guessed, and dead keys as an interim state — the KBD reference's interim bits (`fbStatus` bits 7–6, `bNlsShift` kept between calls) belong to DBCS input conversion and say nothing of accent keys, so dead keys keep giving their spacing characters.
+

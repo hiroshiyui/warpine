@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **More keyboard layouts** (ADR-0139 addendum): Spain (SP), Italy (IT 141), Sweden (SV) and Switzerland German (SG) for `KbdXlate`, `DEVINFO=KBD` and `KEYB`. `kbd_layout_test` checks SG after `KEYB SG`.
 - **Deeper menu cascades, opening on hover**: a cascade's own submenus open as further cascades, up to three levels below the pull-down, by keyboard (Right / Enter / mnemonic; Left or Esc closes one level), click or the pointer resting on the row, each with `WM_INITMENU` first; all three compositors draw them. New sample `pm_cascade_test`.
 
 ### Changed
