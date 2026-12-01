@@ -64,6 +64,21 @@ pub fn get_glyph_for_char(ch: char) -> [u8; 16] {
     }
 }
 
+/// The 16 × 16 glyph a DBCS character draws across its two cells: Unifont's
+/// wide glyph, else its 8 × 16 one centred (Unifont draws many DBCS symbols,
+/// Greek and Cyrillic letters only narrow: `○ → × °` …), else blank.
+pub fn dbcs_cell_glyph(ch: char) -> [u8; 32] {
+    let wide = get_glyph_dbcs(ch);
+    if wide.iter().any(|&b| b != 0) { return wide; }
+    let narrow = get_glyph_for_char(ch);
+    let mut glyph = [0u8; 32];
+    for (row, &bits) in narrow.iter().enumerate() {
+        glyph[2 * row] = bits >> 4;
+        glyph[2 * row + 1] = bits << 4;
+    }
+    glyph
+}
+
 
 // ── DBCS cell classification ─────────────────────────────────────────────────
 
@@ -329,7 +344,7 @@ pub fn render_cells_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32
                 CellKind::DbcsLead => {
                     // ch_ holds the Unicode codepoint decoded from the
                     // lead+trail byte pair by VgaTextBuffer::snapshot().
-                    let glyph = get_glyph_dbcs(ch_);
+                    let glyph = dbcs_cell_glyph(ch_);
                     draw_glyph(pixels, win, base, (2 * cw, ch), 2 * GLYPH_W,
                                |x, y| glyph[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0, fg, bg);
                     // The cursor on the lead cell covers both halves.
@@ -1149,6 +1164,46 @@ mod tests {
         // After snapshot fix-up, cells[0].0 must be 你 (U+4F60).
         assert_eq!(buf.cells[0].0, '\u{4F60}',
             "DbcsLead cell char should be decoded to 你, got {:?}", buf.cells[0].0);
+    }
+
+    /// Every DBCS character of the supported code pages draws something in
+    /// its double cell (the coverage check of Unifont): private-use
+    /// (user-defined) characters, the ideographic space and characters
+    /// outside the BMP excepted.
+    #[test]
+    fn every_dbcs_character_has_a_glyph() {
+        use crate::loader::codepage::cp_decode;
+        use crate::loader::locale::dbcs_lead_ranges;
+        for cp in [932, 936, 949, 950] {
+            let mut blank = Vec::new();
+            for &(lo, hi) in dbcs_lead_ranges(cp) {
+                for lead in lo..=hi {
+                    for trail in 0x40..=0xFFu8 {
+                        let s = cp_decode(&[lead, trail], cp);
+                        let mut chars = s.chars();
+                        let (Some(ch), None) = (chars.next(), chars.next()) else { continue };
+                        // Outside the BMP: CP950's HKSCS pairs as `encoding_rs`
+                        // decodes them (Unifont's file is the BMP only).
+                        if ch == '\u{FFFD}' || ch == '\u{3000}' || ch > '\u{FFFF}'
+                            || ('\u{E000}'..='\u{F8FF}').contains(&ch) { continue; }
+                        if dbcs_cell_glyph(ch).iter().all(|&b| b == 0) { blank.push((lead, trail, ch)); }
+                    }
+                }
+            }
+            assert!(blank.is_empty(), "CP{cp}: {} blank, e.g. {:x?}", blank.len(), &blank[..blank.len().min(10)]);
+        }
+    }
+
+    #[test]
+    fn a_narrow_only_dbcs_glyph_is_centred() {
+        assert!(get_glyph_dbcs('○').iter().all(|&b| b == 0), "Unifont has ○ narrow only");
+        let narrow = get_glyph_for_char('○');
+        let g = dbcs_cell_glyph('○');
+        for row in 0..16 {
+            let bits = u16::from_be_bytes([g[2 * row], g[2 * row + 1]]);
+            assert_eq!(bits, u16::from(narrow[row]) << 4);
+        }
+        assert_eq!(dbcs_cell_glyph('中'), get_glyph_dbcs('中'));
     }
 
     // ── annotate_dbcs ─────────────────────────────────────────────────────────

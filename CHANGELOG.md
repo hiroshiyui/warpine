@@ -6,6 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+- **DBCS characters on the text screen** (ADR-0012 addendum): DBCS symbols and letters GNU Unifont draws only 8 pels wide (`○ → × ° ※`, full-width Greek and Cyrillic …, a few hundred per code page) were blank in the VIO window; they are now centred in their double cell. On a terminal (no SDL), every DBCS character showed as two `�`; each pair is now one character, also when a program's `VioWrtTTY` or `DosWrite` splits it over two calls. `dbcs_test` draws a DBCS screen, checked on the terminal and as a golden picture (`vio_dbcs_screen`).
+
 ### Added
 - **The full-screen protocol** (ADR-0135 addendum): `VioSavRedrawWait`, `VioSavRedrawUndo`, `VioModeWait` and `VioModeUndo`. A wait gives its thread the function and blocks (Warpine's screens are never switched away); another thread's undo ends it with `ERROR_VIO_RETURN` or ends the thread, and takes the function over or releases it. The SDK declares them and their `VSRWI_*`, `VSRWN_*`, `UNDOI_*`, `UNDOK_*`, `VMW*_POPUP` flags. `vio_kbd_test` has 71 checks, `ne_vio_test` 25. 1061 entry points.
 - **The logical video buffer** (ADR-0135): `VioGetBuf` gives a 16:16 pointer (an LDT tile) to a buffer of the screen's cells and `VioShowBuf` shows the part a program changed; other VIO output reaches the buffer too. `VioGetPhysBuf` is refused with `ERROR_VIO_EXTENDED_SG` (no full-screen video memory). The SDK declares `VioGetPhysBuf` and `VIOPHYSBUF`. `ne_vio_test` has 23 checks, `vio_kbd_test` 62. 1057 entry points; VIOCALLS has no stubs left.

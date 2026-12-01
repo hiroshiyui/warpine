@@ -441,9 +441,45 @@ fn test_dbcs_env_and_vio_char_types() {
     assert!(out.contains("All tests PASSED!"), "dbcs_test failed (exit {code}):\n{out}");
     for line in ["CP932 range (0x81,0x9F) present OK",
                  "col 0 classified as DBCS-lead (type==2) OK",
-                 "col 1 classified as DBCS-trail (type==3) OK"] {
+                 "col 1 classified as DBCS-trail (type==3) OK",
+                 "VioWrtTTY of split SJIS returns 0 OK"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
+    // On the terminal each DBCS pair is one character (ADR-0012 addendum):
+    // the cell write as a whole, the TTY one once its trail byte arrives.
+    assert!(out.contains("漢○"), "VioWrtCharStrAtt's DBCS pairs not shown:\n{out}");
+    assert!(out.contains("あ") && out.contains("→"), "VioWrtTTY's DBCS pairs not shown:\n{out}");
+}
+
+/// dbcs_test full-screen: the DBCS screen of its test 9 drawn with GNU
+/// Unifont — 漢 in its 16 × 16 glyph and ○ (8 × 16 only in Unifont) centred
+/// in its double cell, both in white on row 0; あ→ on row 1 — compared with
+/// `tests/golden/vio_dbcs_screen.sig` (`WARPINE_UPDATE_GOLDEN=1` rewrites it).
+#[test]
+fn gui_vio_dbcs_screen() {
+    let sample = "samples/dbcs_test/dbcs_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+        format!("3000 dump {}\n3100 quit\n", d[0].display())
+    }) else { return };
+    let (w, h, rgb) = frames.remove(0);
+    assert_eq!((w, h), (640, 400));
+    // White pels in a cell span of row 0 (cells of 8 × 16 pels).
+    let white_in = |cols: std::ops::Range<usize>| (0..16).flat_map(|y| cols.clone().map(move |x| (x, y)))
+        .filter(|&(x, y)| { let i = 3 * (y * w + x); rgb[i..i + 3] == [0xFF; 3] }).count();
+    assert!(white_in(0..16) > 40, "漢 not drawn");
+    assert!(white_in(16..32) > 10, "○ (a narrow-only glyph) not drawn");
+    assert_eq!(white_in(16..20) + white_in(28..32), 0, "○ centred: its outer 4 pels are blank");
+    let sig = tile_signature(w, h, &rgb);
+    let golden_path = Path::new("tests/golden/vio_dbcs_screen.sig");
+    if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
+        std::fs::write(golden_path, signature_to_text(w, h, &sig)).unwrap();
+        return;
+    }
+    let golden = std::fs::read_to_string(golden_path).expect("missing tests/golden/vio_dbcs_screen.sig");
+    let (_, _, gsig) = signature_from_text(&golden);
+    let diff = differing_tiles(&sig, &gsig);
+    assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
 }
 
 /// ansi_test: ANSI escape sequences written with VioWrtTTY and DosWrite,
@@ -3166,7 +3202,12 @@ fn run_cmd_session(vio: Option<&str>) -> Option<(usize, usize, Vec<u8>)> {
 /// `script`.
 fn run_cmd_script(vio: Option<&str>, dumps: &[&str], script: impl FnOnce(&[std::path::PathBuf]) -> String)
                    -> Option<Vec<(usize, usize, Vec<u8>)>> {
-    let sample = "CMD.EXE";
+    run_vio_script("CMD.EXE", vio, dumps, script)
+}
+
+/// [`run_cmd_script`] for any VIO `sample`.
+fn run_vio_script(sample: &str, vio: Option<&str>, dumps: &[&str], script: impl FnOnce(&[std::path::PathBuf]) -> String)
+                  -> Option<Vec<(usize, usize, Vec<u8>)>> {
     let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
     if !kvm_available() || !has_script {
         eprintln!("skipping: KVM or util-linux script not available");
@@ -3196,7 +3237,7 @@ fn run_cmd_script(vio: Option<&str>, dumps: &[&str], script: impl FnOnce(&[std::
         cmd.env("WARPINE_VIO", vio);
     }
     let status = cmd.status().expect("run script");
-    assert_session_closed(status, "CMD.EXE");
+    assert_session_closed(status, sample);
     Some(paths.iter().map(|path| {
         let ppm = std::fs::read(path).unwrap_or_else(|_| panic!("no dump {} was written", path.display()));
         parse_ppm(&ppm)

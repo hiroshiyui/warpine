@@ -11,6 +11,7 @@
  *  6. VioCheckCharType — col 1 must be 3 (DBCS-trail)
  *  7. VioCheckCharType — col 2 must be 0 (SBCS)
  *  8. VioCheckCharType — out-of-bounds row must return non-zero error code
+ *  9. A DBCS screen: 漢○ by VioWrtCharStrAtt, あ→ by VioWrtTTY (split bytes)
  */
 
 #define INCL_DOS
@@ -164,6 +165,29 @@ int main(void) {
     rc = VioCheckCharType(&type, 9999, 0, 0);
     print("  rc="); print_num(rc); print("\r\n");
     check("Out-of-bounds row returns non-zero error", rc != 0, &passed, &failed);
+
+    /* ── Test 9: a DBCS screen (the picture the integration test checks) ──
+       Row 0 by VioWrtCharStrAtt in white: 漢 (0x8A,0xBF) and ○ (0x81,0x9B,
+       a symbol GNU Unifont draws only 8 pels wide); row 1 by VioWrtTTY with
+       its bytes split over two calls: あ (0x82,0xA0) and → (0x81,0xA8). */
+    {
+        static char row0[] = { (char)0x8A, (char)0xBF, (char)0x81, (char)0x9B };
+        static char tty0[] = { (char)0x82, (char)0xA0, (char)0x81 };
+        static char tty1[] = { (char)0xA8 };
+        BYTE blank[2] = { ' ', 0x07 };
+        BYTE attr = 0x0F;
+        APIRET r1, r2, r3, r4;
+        r1 = VioScrollUp(0, 0, 0xFFFF, 0xFFFF, 0xFFFF, blank, 0);
+        r2 = VioWrtCharStrAtt(row0, sizeof(row0), 0, 0, &attr, 0);
+        VioSetCurPos(1, 0, 0);
+        r3 = VioWrtTTY(tty0, sizeof(tty0), 0);
+        r4 = VioWrtTTY(tty1, sizeof(tty1), 0);
+        VioSetCurPos(3, 0, 0);
+        print("Test 9: a DBCS screen\r\n");
+        check("VioScrollUp clears the screen", r1 == 0, &passed, &failed);
+        check("VioWrtCharStrAtt of SJIS returns 0", r2 == 0, &passed, &failed);
+        check("VioWrtTTY of split SJIS returns 0", r3 == 0 && r4 == 0, &passed, &failed);
+    }
 
     /* ── Summary ── */
     print("\r\n=== Results ===\r\n");

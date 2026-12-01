@@ -793,6 +793,7 @@ The ordinals are those of Open Watcom's `os2386.lib` (`VIO16*` exports), which p
 - **Scrolls** (`VioScrollUp`, `Dn`, `Lf`, `Rt`): the rectangle only; a corner or line count beyond the screen is its last row or column (so `0, 0, -1, -1, -1` fills the screen with the cell), 0 lines scroll nothing.
 - **Pop-up** (`VioPopUp` / `VioEndPopUp`): the screen itself, saved and put back; option bit 1 keeps it (transparent), otherwise it starts blank with the cursor at the top left; one at a time (`ERROR_VIO_EXISTING_POPUP`, waiting or not), `ERROR_VIO_NO_POPUP` without one.
 - **Screen lock** (`VioScrLock` / `VioScrUnLock`): nothing switches Warpine's screen away, so the lock only keeps other threads of the process out (status 1 for one that does not wait, `ERROR_VIO_LOCK` for one that would); `ERROR_VIO_UNLOCK` from a thread that does not hold it.
+- **DBCS characters** (code pages 932, 936, 949, 950): a lead and a trail byte in adjacent cells of a row are one character over both cells, drawn with GNU Unifont's 16 × 16 glyph (an 8 × 16 one centred where Unifont has no wide one) and shown on a terminal as one wide character; a lead byte in the last column, or without its trail byte, is shown alone as `�`. Characters outside the BMP (CP950's HKSCS pairs as decoded) and user-defined ones are blank.
 - **`VioGetState`:** palette registers (type 0, the EGA / VGA text defaults), overscan (1, black) and intensity (2: 1, bright backgrounds, which the renderer draws instead of blinking); other types `ERROR_VIO_INVALID_PARMS`.
 
 

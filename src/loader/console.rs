@@ -119,6 +119,10 @@ pub struct VioManager {
     pub lvb: Option<super::vio_lvb::Lvb>,
     /// The full-screen protocol's waits (`vio_fullscreen.rs`).
     pub fs_waits: super::vio_fullscreen::FsWaits,
+    /// Terminal mode: the cell of a DBCS lead byte written by TTY output and
+    /// not yet shown — the terminal shows it with its trail byte, as one
+    /// character over both cells (`put_tty_char`).
+    tty_lead: Option<(u16, u16)>,
 }
 
 impl Default for VioManager {
@@ -157,6 +161,7 @@ impl VioManager {
             ansi_reply: std::collections::VecDeque::new(),
             lvb: None,
             fs_waits: Default::default(),
+            tty_lead: None,
         }
     }
 
@@ -270,13 +275,6 @@ impl VioManager {
         s.chars().next().unwrap_or(b as char)
     }
 
-    /// Write a Unicode char to stdout as UTF-8.
-    fn write_char(stdout: &mut io::Stdout, ch: char) {
-        let mut buf = [0u8; 4];
-        let s = ch.encode_utf8(&mut buf);
-        let _ = stdout.write_all(s.as_bytes());
-    }
-
     /// Switch ANSI support on or off (`VioSetAnsi`); an unfinished escape
     /// sequence is dropped.
     pub fn set_ansi(&mut self, on: bool) {
@@ -309,22 +307,40 @@ impl VioManager {
 
     fn write_tty_to(&mut self, text: &[u8], cp: u32, echo: bool) {
         let mut out = TtyOut::new(!echo);
+        self.feed_tty(text, cp, &mut out);
+        out.finish();
+    }
+
+    fn feed_tty(&mut self, text: &[u8], cp: u32, out: &mut TtyOut) {
         for &b in text {
             if !self.ansi_mode {
-                self.tty_byte(b, cp, &mut out);
+                self.tty_byte(b, cp, out);
                 continue;
             }
             match self.ansi.feed(b) {
                 Feed::Pending => {}
-                Feed::Text(b) => self.tty_byte(b, cp, &mut out),
+                Feed::Text(b) => self.tty_byte(b, cp, out),
                 Feed::EscThen(b) => {
-                    self.tty_byte(ESC, cp, &mut out);
-                    self.tty_byte(b, cp, &mut out);
+                    self.tty_byte(ESC, cp, out);
+                    self.tty_byte(b, cp, out);
                 }
-                Feed::Sequence(csi) => self.apply_csi(&csi, &mut out),
+                Feed::Sequence(csi) => {
+                    self.show_tty_lead(out);
+                    self.apply_csi(&csi, out);
+                }
             }
         }
-        out.finish();
+    }
+
+    /// Show a waiting DBCS lead byte alone, as the character its byte
+    /// decodes to (`�`), where it was written.
+    fn show_tty_lead(&mut self, out: &mut TtyOut) {
+        let Some((row, col)) = self.tty_lead.take() else { return };
+        let idx = row as usize * self.cols as usize + col as usize;
+        let Some(&(ch, attr)) = self.buffer.get(idx) else { return };
+        out.cursor(row, col);
+        out.text(ch, attr);
+        out.cursor(self.cursor_row, self.cursor_col);
     }
 
     /// `write_tty` in attribute `attr` instead of the ANSI one (the built-in
@@ -338,6 +354,7 @@ impl VioManager {
 
     /// One TTY byte that is not part of an escape sequence.
     fn tty_byte(&mut self, ch: u8, cp: u32, out: &mut TtyOut) {
+        if matches!(ch, b'\n' | b'\r' | 0x08 | 0x07 | b'\t') { self.show_tty_lead(out); }
         match ch {
             b'\n' => {
                 self.cursor_col = 0;
@@ -377,8 +394,25 @@ impl VioManager {
             self.buffer[idx] = (decoded, attr);
             self.raw_bytes[idx] = ch;
         }
-        let shown = if ch == ESC { ESC_GLYPH } else { decoded };
-        out.text(shown, attr);
+        // A DBCS character reaches the terminal once its trail byte is here
+        // (the lead may end one write and the trail start the next).
+        match self.tty_lead.take() {
+            Some((row, col)) if row == self.cursor_row && col + 1 == self.cursor_col => {
+                let lead = self.raw_bytes[idx - 1];
+                out.cursor(row, col);
+                out.text(super::codepage::decode_dbcs(lead, ch, cp), attr);
+            }
+            stale => {
+                self.tty_lead = stale;
+                self.show_tty_lead(out);
+                if super::locale::is_dbcs_lead_byte(ch, cp) && self.cursor_col + 1 < self.cols {
+                    self.tty_lead = Some((self.cursor_row, self.cursor_col));
+                } else {
+                    let shown = if ch == ESC { ESC_GLYPH } else { decoded };
+                    out.text(shown, attr);
+                }
+            }
+        }
         if self.cursor_col + 1 < self.cols {
             self.cursor_col += 1;
         } else if self.wrap {
@@ -522,12 +556,7 @@ impl VioManager {
     /// Write an attributed string at a specific position.
     /// `cp` is the active OS/2 codepage used to decode non-ASCII bytes.
     pub fn write_char_str_att(&mut self, row: u16, col: u16, text: &[u8], attr: u8, cp: u32) {
-        let sdl = self.sdl_mode;
-        let mut stdout = io::stdout();
-        if !sdl {
-            let _ = write!(stdout, "\x1b[{};{}H", row + 1, col + 1);
-            self.write_ansi_attr(&mut stdout, attr);
-        }
+        let mut end = col;
         for (c, &ch) in (col..self.cols).zip(text.iter()) {
             let decoded = Self::decode_vio_byte(ch, cp);
             let idx = row as usize * self.cols as usize + c as usize;
@@ -535,38 +564,25 @@ impl VioManager {
                 self.buffer[idx] = (decoded, attr);
                 self.raw_bytes[idx] = ch;
             }
-            if !sdl { Self::write_char(&mut stdout, decoded); }
+            end = c + 1;
         }
-        if !sdl {
-            let _ = stdout.write_all(b"\x1b[0m");
-            let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-            let _ = stdout.flush();
-        }
+        self.echo_span(row, col, end);
     }
 
     /// Fill N cells starting at (row, col) with a character+attribute pair.
     /// `cell.0` is already a decoded Unicode char (caller decodes via active codepage).
     /// `raw_byte` is the original guest byte, stored for the DBCS annotation pass.
     pub fn write_n_cell(&mut self, row: u16, col: u16, raw_byte: u8, cell: (char, u8), count: u16) {
-        let sdl = self.sdl_mode;
-        let mut stdout = io::stdout();
-        if !sdl {
-            let _ = write!(stdout, "\x1b[{};{}H", row + 1, col + 1);
-            self.write_ansi_attr(&mut stdout, cell.1);
-        }
+        let mut end = col;
         for c in (col..self.cols).take(count as usize) {
             let idx = row as usize * self.cols as usize + c as usize;
             if idx < self.buffer.len() {
                 self.buffer[idx] = cell;
                 self.raw_bytes[idx] = raw_byte;
             }
-            if !sdl { Self::write_char(&mut stdout, cell.0); }
+            end = c + 1;
         }
-        if !sdl {
-            let _ = stdout.write_all(b"\x1b[0m");
-            let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-            let _ = stdout.flush();
-        }
+        self.echo_span(row, col, end);
     }
 
     /// Write (byte, attribute) cells from (row, col) onwards, continuing at the
@@ -577,39 +593,79 @@ impl VioManager {
         let start = row as usize * self.cols as usize + col as usize;
         let room = self.buffer.len().saturating_sub(start);
         let cols = self.cols.max(1) as usize;
-        for (i, &(raw, attr)) in cells.iter().take(room).enumerate() {
-            let idx = start + i;
-            let cell = (Self::decode_vio_byte(raw, cp), attr);
-            if self.sdl_mode {
-                self.buffer[idx] = cell;
-                self.raw_bytes[idx] = raw;
-            } else {
-                self.write_n_cell((idx / cols) as u16, (idx % cols) as u16, raw, cell, 1);
-            }
+        let n = cells.len().min(room);
+        for (i, &(raw, attr)) in cells[..n].iter().enumerate() {
+            self.buffer[start + i] = (Self::decode_vio_byte(raw, cp), attr);
+            self.raw_bytes[start + i] = raw;
         }
+        // Shown row by row.
+        let mut idx = start;
+        while idx < start + n {
+            let (row, col) = (idx / cols, idx % cols);
+            let end = (cols - col).min(start + n - idx) + col;
+            self.echo_span(row as u16, col as u16, end as u16);
+            idx += end - col;
+        }
+    }
+
+    /// Terminal mode: show cells `from..to` of `row` again, a DBCS pair as
+    /// its one character (the terminal gives it two columns), widened to
+    /// whole pairs at both ends; then the cursor goes back.
+    fn echo_span(&self, row: u16, from: u16, to: u16) {
+        if self.sdl_mode { return; }
+        let bytes = self.span_bytes(row, from, to);
+        if bytes.is_empty() { return; }
+        let mut stdout = io::stdout();
+        let _ = stdout.write_all(&bytes);
+        let _ = stdout.flush();
+    }
+
+    /// What `echo_span` writes.
+    fn span_bytes(&self, row: u16, from: u16, to: u16) -> Vec<u8> {
+        use crate::gui::text_renderer::{annotate_dbcs, CellKind};
+        let cols = self.cols as usize;
+        let base = row as usize * cols;
+        let (Some(raw), Some(cells)) = (self.raw_bytes.get(base..base + cols), self.buffer.get(base..base + cols)) else {
+            return Vec::new();
+        };
+        let cp = u32::from(self.codepage);
+        let kinds = annotate_dbcs(raw, cp, self.cols);
+        let (mut from, mut to) = ((from as usize).min(cols), (to as usize).min(cols));
+        if from >= to { return Vec::new(); }
+        if kinds[from] == CellKind::DbcsTail { from -= 1; }
+        if kinds[to - 1] == CellKind::DbcsLead { to += 1; }
+        let mut out = format!("\x1b[{};{}H", row + 1, from + 1).into_bytes();
+        let mut attr = None;
+        let mut c = from;
+        while c < to {
+            let (mut ch, a) = cells[c];
+            if attr != Some(a) {
+                out.extend_from_slice(ansi_attr_escape(a).as_bytes());
+                attr = Some(a);
+            }
+            let width = if kinds[c] == CellKind::DbcsLead {
+                ch = super::codepage::decode_dbcs(raw[c], raw[c + 1], cp);
+                2
+            } else { 1 };
+            let mut buf = [0u8; 4];
+            out.extend_from_slice(ch.encode_utf8(&mut buf).as_bytes());
+            c += width;
+        }
+        out.extend_from_slice(format!("\x1b[0m\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1).as_bytes());
+        out
     }
 
     /// Fill N attribute bytes starting at (row, col), preserving characters.
     pub fn write_n_attr(&mut self, row: u16, col: u16, attr: u8, count: u16) {
-        let sdl = self.sdl_mode;
-        let mut stdout = io::stdout();
-        if !sdl {
-            let _ = write!(stdout, "\x1b[{};{}H", row + 1, col + 1);
-            self.write_ansi_attr(&mut stdout, attr);
-        }
+        let mut end = col;
         for c in (col..self.cols).take(count as usize) {
             let idx = row as usize * self.cols as usize + c as usize;
             if idx < self.buffer.len() {
-                let ch = self.buffer[idx].0;
                 self.buffer[idx].1 = attr;
-                if !sdl { Self::write_char(&mut stdout, ch); }
+                end = c + 1;
             }
         }
-        if !sdl {
-            let _ = stdout.write_all(b"\x1b[0m");
-            let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-            let _ = stdout.flush();
-        }
+        self.echo_span(row, col, end);
     }
 
     /// Read cell string from the screen buffer.
@@ -761,11 +817,6 @@ impl VioManager {
             }
             let _ = stdout.flush();
         }
-    }
-
-    /// Write ANSI color escape for an OS/2 attribute byte.
-    fn write_ansi_attr(&self, stdout: &mut io::Stdout, attr: u8) {
-        let _ = stdout.write_all(ansi_attr_escape(attr).as_bytes());
     }
 
     /// Read a single byte from stdin (non-blocking with short timeout).
@@ -987,6 +1038,52 @@ mod tests {
     /// `ESC[6n` puts `ESC[row;colR` (1-based) into the keyboard input and
     /// leaves the cursor; unanswered reports are bounded; other device
     /// status requests are ignored.
+    #[test]
+    fn tty_output_shows_a_dbcs_pair_as_one_character_across_writes() {
+        let mut v = VioManager::new();
+        v.ansi_mode = false;
+        let mut out = TtyOut::new(false);
+        // あ in CP932 (0x82 0xA0), its bytes split over two writes.
+        v.feed_tty(b"a\x82", 932, &mut out);
+        assert_eq!(out.collected(), b"a", "the lead waits for its trail");
+        v.feed_tty(b"\xA0b", 932, &mut out);
+        assert_eq!(out.collected(), "a\x1b[1;2Hあb".as_bytes());
+        assert_eq!(v.cursor_col, 4);
+        assert_eq!(&v.raw_bytes[1..3], &[0x82, 0xA0]);
+    }
+
+    #[test]
+    fn a_dbcs_lead_byte_without_its_trail_is_shown_alone() {
+        let mut v = VioManager::new();
+        v.ansi_mode = false;
+        let mut out = TtyOut::new(false);
+        v.feed_tty(b"\x82\r\n", 932, &mut out);
+        assert_eq!(out.collected(), "\x1b[1;1H\u{FFFD}\x1b[1;2H\r\n".as_bytes());
+        // In the last column a lead byte has no room for its trail.
+        let mut v = VioManager::new();
+        v.ansi_mode = false;
+        v.cursor_col = v.cols - 1;
+        let mut out = TtyOut::new(false);
+        v.feed_tty(b"\x82", 932, &mut out);
+        assert_eq!(out.collected(), "\u{FFFD}".as_bytes());
+    }
+
+    #[test]
+    fn cell_writes_show_whole_dbcs_pairs() {
+        let mut v = VioManager::new();
+        v.codepage = 936;
+        // 你 (0xC4 0xE3) then 'x' in attribute 0x1E at row 2.
+        v.write_char_str_att(2, 0, b"\xC4\xE3x", 0x1E, 936);
+        let esc = ansi_attr_escape(0x1E);
+        assert_eq!(v.span_bytes(2, 0, 3), format!("\x1b[3;1H{esc}你x\x1b[0m\x1b[1;1H").into_bytes());
+        // A span from the pair's second cell, or ending on its first, takes the whole pair.
+        assert_eq!(v.span_bytes(2, 1, 3), v.span_bytes(2, 0, 3));
+        assert_eq!(v.span_bytes(2, 0, 1), format!("\x1b[3;1H{esc}你\x1b[0m\x1b[1;1H").into_bytes());
+        // SBCS code pages show each byte.
+        v.codepage = 437;
+        assert_eq!(v.span_bytes(2, 2, 3), format!("\x1b[3;3H{esc}x\x1b[0m\x1b[1;1H").into_bytes());
+    }
+
     #[test]
     fn the_cursor_position_report_goes_to_the_keyboard_input() {
         let mut v = VioManager::new();

@@ -18,3 +18,9 @@ PM programs ask for fonts by OS/2 face names (System Proportional, Helv, Tms Rmn
 - Fonts are freely redistributable and look consistent on every host.
 - Text metrics differ from IBM's fonts, so layouts measured against real OS/2 can differ slightly.
 - The binary is larger because the fonts are embedded.
+
+## Addendum (2026-12-01): DBCS characters on the text screen
+
+- **Glyphs:** a DBCS character draws across its two cells as Unifont's 16 × 16 glyph; where Unifont has only an 8 × 16 one (283 characters of CP932, 394 of CP936, 385 of CP949, 233 of CP950: `○ → × °`, the full-width Greek and Cyrillic letters …), that glyph centred in the double cell (`dbcs_cell_glyph`; Warpine's own, unverified). A unit test checks that every DBCS character of the four DBCS code pages draws something; only user-defined (private-use) characters, the ideographic space and characters outside the BMP stay blank.
+- **Terminal mode:** a DBCS pair reaches the host terminal as one character, which the terminal shows over two columns. Cell writes show their span again widened to whole pairs; in TTY output (`VioWrtTTY`, `DosWrite` to the screen) a lead byte waits for its trail byte, also across writes, and a lead byte followed by a control byte or an escape sequence, or in the last column, shows alone (`�`).
+- So no other font is needed for 8 × 16 cells; other cell sizes resample Unifont.
