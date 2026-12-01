@@ -10,6 +10,8 @@ All sources are public documentation (IBM manuals and Redbooks as scanned on
 bitsavers, the IBM Toolkit 4.5 INF books as HTML on os2.kr, the EDM/2 wiki) or
 the local Open Watcom snapshot. No IBM binary was examined.
 
+**16-bit rows.** The three 16-bit rows chart the 16-bit entry points of `os2386.lib` as `doc/os2_ordinals.md` lists them (names `XXX16…`: `DOS16ALLOCSEG`, `VIO16WRTTTY` …, 415 of them), OS/2 1.x's API, counted in every charted version (they are not dated: OS/2 2.0 and later all export them). A call counts as implemented when Warpine's 16-bit dispatcher handles it (`ne_api_arg_bytes` in `src/loader/ne_exec.rs`). They stay out of the headline and the 32-bit rows.
+
 ## Sources
 
 | id | Title | Location | What it gives us |

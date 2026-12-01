@@ -62,3 +62,7 @@ The chart now also counts the modules the import library leaves out, each by its
 The research also found two ordinal errors in Warpine's own tables, which the chart (matching by name) does not hide; both were fixed the same day:
 - UCONV 2–4 and 6 disagree with Open Watcom's `libconv.lib`.
 - MDM 3 and 4 carry names no OS/2 source has: `mmpm2.lib` has `mciGetErrorString` at 3 and nothing at 4.
+
+## Addendum (2026-12-01): 16-bit rows
+
+As the 16-bit (NE) support grows (ADR-0134), the chart shows it. `gen_compat` reads the 16-bit entry points from `doc/os2_ordinals.md` (the `XXX16…` names of `os2386.lib`, 415 of them) and counts one as implemented when the NE dispatcher handles it (`ne_api_arg_bytes` in `src/loader/ne_exec.rs`, which every implemented 16-bit call needs). Three rows (Control Program, video / keyboard / mouse, the 16-bit shell) chart them apart from the headline and the 32-bit rows. They are OS/2 1.x's API, not dated: every charted version counts them all (unverified that each version exported each one). Tests: `sixteen_bit_exports_are_read_from_the_ordinal_table`, `ne_dispatched_calls_are_read_from_the_arg_bytes_table`, `every_dated_module_has_a_row`.

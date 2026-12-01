@@ -119,7 +119,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Application compatibility
 
-- [ ] **16-bit (NE)**: an NE column in `gen_compat`'s chart; `DosGiveSeg` / `DosGetSeg` / `DosAllocShrSeg` (the segments' sharing flags are kept); the rest of the 16-bit API beyond what the C runtime's start-up needs (file I/O such as `DosOpen` / `DosRead`, the 16-bit KBD / MOU calls, more VIO); 16-bit code calling 32-bit DLLs; more DOSCALLS / VIOCALLS / KBDCALLS ordinals.
+- [ ] **16-bit (NE)**: `DosGiveSeg` / `DosGetSeg` / `DosAllocShrSeg` (the segments' sharing flags are kept); the rest of the 16-bit API beyond what the C runtime's start-up needs (file I/O such as `DosOpen` / `DosRead`, the 16-bit KBD / MOU calls, more VIO); 16-bit code calling 32-bit DLLs; more DOSCALLS / VIOCALLS / KBDCALLS ordinals.
 - [ ] **Far16 thunks**: dispatch 16-bit calls through thunks (now bypassed, returning 0, e.g. `DosGetInfoSeg`); OS/2's tiling `(sel >> 3) << 16`.
 - [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; REXXUTIL screen and keyboard functions, EAs, INI files, WPS objects; `TRACE ?`; a separate error output.
 - [ ] **Session clock**: `DosSetDateTime` reaching running processes (ADR-0039).

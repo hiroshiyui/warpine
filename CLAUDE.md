@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 2542 unit tests (2424 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 12 gen_compat) + 249 integration tests
+cargo test                                 # 2544 unit tests (2424 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 14 gen_compat) + 249 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -45,7 +45,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 - **Generators** (each has a test that fails when stale):
   - `cargo run --bin gen_api -- check | validate-doc | check-headers`: `targets/os2api.def` is the single source of ordinals; `check-headers` holds the SDK to it (ADR-0096);
   - `cargo run --bin gen_arch -- check | render` (ADR-0021): a new, renamed or removed module needs `doc/architecture/layers.toml` and a render;
-  - `cargo run --bin gen_compat -- render` (ADR-0033): after an API is added, removed or stubbed.
+  - `cargo run --bin gen_compat -- render` (ADR-0033): after an API is added, removed or stubbed (16-bit calls too: the chart reads `ne_api_arg_bytes`).
 
 ## Architecture in brief
 
