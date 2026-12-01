@@ -1160,6 +1160,10 @@ impl super::Loader {
                         }
                         let mut regs = vcpu.get_regs().unwrap();
                         regs.rax = result as u64;
+                        // A 32-bit result's high word in DX (DX:AX), as
+                        // 16-bit code reads one (ne_shell16.rs); DX is not
+                        // kept across a call anyway.
+                        regs.rdx = (regs.rdx & !0xFFFF) | u64::from(result >> 16);
                         // Pop far return address (IP + CS = 4 bytes) and restore CS:IP
                         let sregs = vcpu.get_sregs().unwrap();
                         let ss_base = sregs.ss.base as u32;

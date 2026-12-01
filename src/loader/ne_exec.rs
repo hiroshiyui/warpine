@@ -24,6 +24,8 @@ pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
         "SESMGR" => SESMGR_BASE,
         "NLS" => NLS_BASE,
         "MSG" => MSG_BASE,
+        "PMSHAPI" => PMSHAPI16_BASE,
+        "OS2SM" => OS2SM16_BASE,
         _ => return None,
     };
     u16::try_from(base + u32::from(ordinal)).ok()
@@ -611,6 +613,13 @@ impl super::Loader {
                     0
                 }
             }
+        } else if (ordinal as u32).wrapping_sub(PMSHAPI16_BASE) < PMSHAPI_16 {
+            // PMSHAPI (ne_shell16.rs).
+            self.ne_shell_call(vcpu_id, ordinal as u32 - PMSHAPI16_BASE, &args).unwrap_or(0)
+        } else if (ordinal as u32).wrapping_sub(OS2SM16_BASE) < OS2SM_16 {
+            // OS2SM, 1.x's switch list: its calls are PMSHAPI's.
+            super::ne_shell16::os2sm_ordinal(ordinal as u32 - OS2SM16_BASE)
+                .and_then(|o| self.ne_shell_call(vcpu_id, o, &args)).unwrap_or(0)
         } else if let Some(rc) = self.ne_sub_call(vcpu_id, u32::from(ordinal), &args) {
             // VIOCALLS / KBDCALLS / MOUCALLS (ne_sub16.rs).
             rc
@@ -771,6 +780,26 @@ impl super::Loader {
                 160 => 2,                // DosR2StackRealloc: USHORT
                 153 | 164 => 4,          // DosSetCp / DosSetProcCp: 2 + 2 (ne_que16.rs)
                 _ => 0,    // Unknown
+            }
+        } else if (ordinal as u32).wrapping_sub(OS2SM16_BASE) < OS2SM_16 {
+            // OS2SM: as PMSHAPI's call.
+            super::ne_shell16::os2sm_ordinal(ordinal as u32 - OS2SM16_BASE)
+                .map_or(0, |o| self.ne_api_arg_bytes((PMSHAPI16_BASE + o) as u16))
+        } else if (ordinal as u32).wrapping_sub(PMSHAPI16_BASE) < PMSHAPI_16 {
+            let shell_ord = ordinal as u32 - PMSHAPI16_BASE;
+            // PMSHAPI (ne_shell16.rs).
+            match shell_ord {
+                2 | 32 => 14,            // WinQueryProfileInt / PrfQueryProfileInt
+                3 => 22,                 // WinQueryProfileString: 4 + 4 + 4 + 4 + 4 + 2
+                4 | 5 | 34 | 35 => 16,   // the write-string and size calls: 4 × 4
+                6 | 36 | 37 => 20,       // WinQueryProfileData, PrfQueryProfileData / WriteProfileData
+                7 => 18,                 // WinWriteProfileData: 4 + 4 + 4 + 4 + 2
+                33 => 24,                // PrfQueryProfileString: 6 × 4
+                38 | 42 | 43 | 46 | 49 | 56 => 8, // two 32-bit or far arguments
+                39 | 48 | 68 | 69 => 4,  // one
+                57 => 6,                 // WinQuerySwitchHandle: 4 + 2
+                67 => 10,                // WinQuerySwitchList: 4 + 4 + 2
+                _ => 0,
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))
             .and_then(|(sub, o)| super::ne_sub16::signature(sub, o)) {

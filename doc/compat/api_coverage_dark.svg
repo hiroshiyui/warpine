@@ -142,9 +142,12 @@
 <path d="M214 1050h276a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-276z" fill="#199e70"><title>OS/2 Warp 4: 70% (77 of 110)</title></path>
 <text x="500" y="1060" font-size="11" fill="#c3c2b7">70% · 77/110</text>
 <text x="24" y="1100" font-size="12.5" font-weight="400" fill="#f0efec">16-bit shell (PMSHAPI)</text>
-<text x="220" y="1086" font-size="11" fill="#c3c2b7">0% · 0/70</text>
-<text x="220" y="1100" font-size="11" fill="#c3c2b7">0% · 0/70</text>
-<text x="220" y="1114" font-size="11" fill="#c3c2b7">0% · 0/70</text>
+<path d="M214 1076h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#3987e5"><title>OS/2 2.0: 34% (24 of 70)</title></path>
+<text x="357" y="1086" font-size="11" fill="#c3c2b7">34% · 24/70</text>
+<path d="M214 1090h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#d95926"><title>OS/2 Warp 3: 34% (24 of 70)</title></path>
+<text x="357" y="1100" font-size="11" fill="#c3c2b7">34% · 24/70</text>
+<path d="M214 1104h133a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-133z" fill="#199e70"><title>OS/2 Warp 4: 34% (24 of 70)</title></path>
+<text x="357" y="1114" font-size="11" fill="#c3c2b7">34% · 24/70</text>
 <text x="24" y="1160" font-size="10.5" fill="#898781">1230 dated exports: 912 of the Open Watcom os2386.lib, 318 of the other modules; 44 dated after 4.0 or undated are left out.</text>
 <text x="24" y="1175" font-size="10.5" fill="#898781">16-bit rows: the 415 DOS16… / VIO16… entry points of os2386.lib, OS/2 1.x's API, in every version. Sources: doc/compat/SOURCES.md; by gen_compat.</text>
 </svg>

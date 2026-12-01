@@ -73,6 +73,14 @@ pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
 /// range, past its ordinals): offsets below this from `QUECALLS_BASE`.
 pub const QUECALLS_16: u32 = 64;
+/// PMSHAPI's 16-bit entry points in the 16-bit thunk tile (between MSG's
+/// and MDM's ranges; `ne_shell16.rs`).
+pub const PMSHAPI16_BASE: u32 = 9216;
+pub const PMSHAPI_16: u32 = 128;
+/// OS/2 1.x's `OS2SM` (the switch list's module in Open Watcom's 16-bit
+/// `os2.lib`) in the 16-bit thunk tile, after PMSHAPI's.
+pub const OS2SM16_BASE: u32 = PMSHAPI16_BASE + PMSHAPI_16;
+pub const OS2SM_16: u32 = 128;
 
 /// The ordinal base of a built-in module in the stub area: the import
 /// `MODULE.n` is the INT 3 stub at `MAGIC_API_BASE + base + n`, and the

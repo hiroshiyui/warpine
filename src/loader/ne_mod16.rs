@@ -31,7 +31,7 @@ use super::ne_file16::NeArgs;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 const ERROR_BAD_LENGTH: u32 = 24;
 /// The built-in modules with a 16-bit entry point in the thunk tile.
-const MODULES16: [&str; 8] = ["DOSCALLS", "QUECALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "SESMGR", "NLS", "MSG"];
+const MODULES16: [&str; 10] = ["DOSCALLS", "QUECALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "SESMGR", "NLS", "MSG", "PMSHAPI", "OS2SM"];
 
 /// The ordinal a `DosGetProcAddr` name asks for: `"#n"`, or a 1.x name.
 fn proc_ordinal(module: &str, name: &str) -> Option<u16> {

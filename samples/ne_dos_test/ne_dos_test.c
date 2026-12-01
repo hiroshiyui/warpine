@@ -19,13 +19,16 @@
  * extended attributes (ne_ea16.rs): DosOpen2, DosQPathInfo level 3,
  * DosEnumAttribute, DosFindFirst2 level 2, DosMkDir2; ne_misc16.rs: async
  * I/O, suballocation, DosFileIO, device and file-system queries;
- * ne_que16.rs: a queue round trip, the NLS calls, DosSetProcCp.
+ * ne_que16.rs: a queue round trip, the NLS calls, DosSetProcCp;
+ * ne_shell16.rs: profiles (user and private) and the switch list.
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
  */
 #define INCL_DOS
 #define INCL_DOSERRORS
+#define INCL_WINSHELLDATA
+#define INCL_WINSWITCHLIST
 #include <os2.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -446,6 +449,45 @@ int main( int argc, char **argv )
         check( "DosGetCollate", DosGetCollate( sizeof( collate ), &cc, (PCHAR)collate, &len ), 0 );
         check( "DosSetProcCp (850)", DosSetProcCp( 850, 0 ), 0 );
         check( "-> DosGetCp says 850", DosGetCp( sizeof( cps ), cps, &cplen ) == 0 && cps[0] == 850, 1 );
+    }
+
+    {
+        /* ne_shell16.rs: profiles and the switch list (no PM window needed). */
+        char     value[32];
+        ULONG    size, n;
+        HINI     hini;
+        USHORT   wsize;
+        SWCNTRL  swc;
+        HSWITCH  hsw;
+
+        check( "PrfWriteProfileString", PrfWriteProfileString( HINI_USERPROFILE, "NEDT", "key", "value" ), TRUE );
+        check( "PrfQueryProfileString", (int)PrfQueryProfileString( HINI_USERPROFILE, "NEDT", "key", "none", value, sizeof( value ) ), 6 );
+        check( "-> the value", strcmp( value, "value" ), 0 );
+        check( "PrfQueryProfileSize", PrfQueryProfileSize( HINI_USERPROFILE, "NEDT", "key", &size ) == TRUE && size == 6, 1 );
+        check( "WinQueryProfileString (OS2.INI)", WinQueryProfileString( 0, "NEDT", "key", "none", value, sizeof( value ) ), 6 );
+        PrfWriteProfileString( HINI_USERPROFILE, "NEDT", "num", "42" );
+        check( "PrfQueryProfileInt", PrfQueryProfileInt( HINI_USERPROFILE, "NEDT", "num", 0 ), 42 );
+        PrfWriteProfileString( HINI_USERPROFILE, "NEDT", NULL, NULL );
+        hini = PrfOpenProfile( 0, "C:\\NEDT.INI" );
+        check( "PrfOpenProfile (a 32-bit handle in DX:AX)", hini != 0, 1 );
+        check( "PrfWriteProfileData", PrfWriteProfileData( hini, "app", "data", "\x01\x02\x03", 3 ), TRUE );
+        n = sizeof( value );
+        check( "PrfQueryProfileData", PrfQueryProfileData( hini, "app", "data", value, &n ) == TRUE && n == 3 && value[2] == 3, 1 );
+        check( "PrfCloseProfile", PrfCloseProfile( hini ), TRUE );
+        DosDelete( "C:\\NEDT.INI", 0L );
+        wsize = 0;
+        check( "WinQueryProfileSize (none)", WinQueryProfileSize( 0, "NEDT", "gone", &wsize ) == FALSE, 1 );
+
+        memset( &swc, 0, sizeof( swc ) );
+        swc.idProcess = pi.pid;
+        strcpy( swc.szSwtitle, "NE DOS test" );
+        hsw = WinAddSwitchEntry( &swc );
+        check( "WinAddSwitchEntry", hsw != 0, 1 );
+        memset( &swc, 0, sizeof( swc ) );
+        check( "WinQuerySwitchEntry", WinQuerySwitchEntry( hsw, &swc ), 0 );
+        check( "-> its title", strcmp( swc.szSwtitle, "NE DOS test" ), 0 );
+        check( "WinQuerySwitchList (the count)", WinQuerySwitchList( 0, NULL, 0 ) >= 1, 1 );
+        check( "WinRemoveSwitchEntry", WinRemoveSwitchEntry( hsw ), 0 );
     }
 
     exec_args( args, argv[0], "child 7" );

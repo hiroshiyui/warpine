@@ -358,6 +358,7 @@ fn ne_dispatched(ne_exec: &str) -> HashSet<(String, u32)> {
         if line.starts_with("match vio_ord") { module = Some("VIOCALLS"); continue; }
         if line.starts_with("match nls_ord") { module = Some("NLS"); continue; }
         if line.starts_with("match que_ord") { module = Some("QUECALLS"); continue; }
+        if line.starts_with("match shell_ord") { module = Some("PMSHAPI"); continue; }
         let (Some(m), Some((arms, _))) = (module, line.split_once("=>")) else { continue };
         for o in arms.split('|').filter_map(|a| a.trim().parse::<u32>().ok()) {
             out.insert((m.to_owned(), o));
