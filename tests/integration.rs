@@ -2233,6 +2233,22 @@ fn a_16_bit_program_runs_children_and_reads_the_time() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// ne_dll_test (ADR-0136): a 16-bit program's own NE DLLs — NEDLL16
+/// imported (by name) and initialized by Open Watcom's 16-bit DLL startup
+/// before the program starts, its data, a call from it into DOSCALLS, and
+/// DosGetProcAddr by name and ordinal; NEDYN16 loaded with DosLoadModule,
+/// its own initialization routine run in the call (DI the handle, DS its
+/// data), then freed; a missing DLL fails with its name.
+#[test]
+fn a_16_bit_program_loads_its_own_dlls() {
+    const SAMPLE: &str = "samples/ne_dll_test/ne_dll_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 20);
+    assert!(out.contains("ne_dll_test: done 23/23"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// far16_test (ADR-0134 addendum): a 32-bit program calls 16-bit APIs
 /// through Open Watcom's Far16 thunks — DOS16GETINFOSEG, DOS16GETVERSION,
 /// DOS16GETPID, VIO16GETCURPOS — and gets real answers, not a bypass.

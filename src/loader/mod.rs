@@ -109,6 +109,7 @@ mod ne_proc16;
 mod ne_thread16;
 mod sem16;
 mod ne_mod16;
+mod ne_dll16;
 mod ne_names16;
 mod ne_signal16;
 mod ne_fileinfo16;
@@ -579,6 +580,8 @@ pub struct SharedState {
     pub sem16: sem16::Sem16State,
     /// OS/2 1.x signals and exit list of a 16-bit program (`ne_signal16.rs`).
     pub sig16: Mutex<ne_signal16::Sig16State>,
+    /// A 16-bit program's own NE DLLs (`ne_dll16.rs`, ADR-0136).
+    pub(crate) ne_modules: Mutex<ne_dll16::Ne16Modules>,
     /// Ring buffer of the last 256 OS/2 API calls — always populated,
     /// regardless of log level, so crash dumps include full call history.
     pub api_ring: Mutex<ApiRingBuffer>,
@@ -717,6 +720,7 @@ impl Loader {
             vio_cond: Condvar::new(),
             sem16: Default::default(),
             sig16: Default::default(),
+            ne_modules: Default::default(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(inherit::inherited_libpath(inherit::BEGINLIBPATH_ENV)),
@@ -853,6 +857,7 @@ impl Loader {
             vio_cond:     Condvar::new(),
             sem16:        Default::default(),
             sig16:        Default::default(),
+            ne_modules:   Default::default(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(String::new()),

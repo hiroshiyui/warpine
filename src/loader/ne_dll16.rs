@@ -1,0 +1,395 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+//! 16-bit DLLs of a program's own (OS/2 1.x NE DLLs, ADR-0136): loaded
+//! for a 16-bit program's imports and by its `DosLoadModule`, from the
+//! directories 32-bit DLLs are searched in (`find_dll_path`).
+//!
+//! Each segment gets a 64 KB tile of its own from the allocator and its
+//! LDT tile descriptor (ADR-0134): code or data, limited to the segment.
+//! Relocations are applied as for the program (`ne_exec.rs`); an import
+//! from another DLL of the program's own loads that one first, an import
+//! from a built-in module goes to its 16-bit thunk. The module is in the
+//! DLL manager (handle, name, path, reference count) and its entry table
+//! and names in [`Ne16Modules`] (`DosGetProcAddr`).
+//!
+//! A DLL's initialization routine (the NE header's CS:IP) runs on the
+//! thread that loaded it: at program start before the program's entry
+//! point, in load order (a DLL after the ones it imports); after
+//! `DosLoadModule`, before the call returns to the program. It is called
+//! far, returning to `DLL_INIT_RETURN` in the thunk tile, where the
+//! thread's registers come back.
+//!
+//! Warpine's own (unverified, ADR-0136): the initialization registers —
+//! DI the module handle, DS the automatic data segment, CX the local heap
+//! size, ES = DS, and AX / BX the environment selector and command-line
+//! offset as at program start (Open Watcom's 16-bit DLL startup,
+//! `cstrto16.asm`, reads AX and BX as a program's startup does); an
+//! initialization returning AX = 0 is logged, not refused; each process
+//! has its own copy of every DLL, so a DLL's data is never shared
+//! between processes (also `SINGLEDATA` ones); freeing a DLL does not free
+//! the DLLs it imported.
+
+use super::constants::*;
+use super::mutex_ext::MutexExt;
+use super::vm_backend::VcpuBackend;
+use crate::ne::NeFile;
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+/// The spot of the thunk tile an initialization routine returns to
+/// (beside `SIGNAL_RETURN` and `EXIT_LIST_RETURN`).
+pub(crate) const DLL_INIT_RETURN: u16 = 4093;
+/// `ERROR_BAD_EXE_FORMAT`: not a 16-bit DLL.
+pub(crate) const ERROR_BAD_EXE_FORMAT: u32 = 193;
+/// `ERROR_INVALID_ORDINAL`: an import of an entry the DLL lacks.
+const ERROR_INVALID_ORDINAL: u32 = 182;
+const ERROR_PROC_NOT_FOUND: u32 = 127;
+/// An NE entry's segment number for a constant (no segment).
+const ENTRY_CONSTANT_SEGMENT: u8 = 0xFE;
+
+/// A loaded 16-bit DLL: its entry points and its segments.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct NeModule16 {
+    /// Ordinal → far address (selector, offset).
+    pub entries: HashMap<u16, (u16, u16)>,
+    /// UPPERCASE exported name → ordinal (resident and non-resident names).
+    pub names: HashMap<String, u16>,
+    /// Each segment's tile, limit and kind (code or data).
+    pub segments: Vec<(u32, u16, bool)>,
+}
+
+impl NeModule16 {
+    /// The far address (as a 16:16 pointer) of the entry `name` or
+    /// `ordinal` names.
+    pub fn entry(&self, ordinal: Option<u16>, name: Option<&str>) -> Option<u32> {
+        let ord = match (ordinal, name) {
+            (Some(o), _) => o,
+            (None, Some(n)) => *self.names.get(&n.to_ascii_uppercase())?,
+            (None, None) => return None,
+        };
+        self.entries.get(&ord).map(|&(sel, off)| (u32::from(sel) << 16) | u32::from(off))
+    }
+}
+
+/// The process's 16-bit DLLs, by module handle.
+#[derive(Debug, Default)]
+pub(crate) struct Ne16Modules {
+    pub by_handle: HashMap<u32, NeModule16>,
+}
+
+/// A DLL initialization still to run.
+#[derive(Debug, Clone, Copy)]
+struct Init16 {
+    entry: (u16, u16),
+    ds: u16,
+    heap: u16,
+    hmod: u16,
+}
+
+thread_local! {
+    /// Initializations of DLLs this thread loaded, still to start.
+    static PENDING: RefCell<Vec<Init16>> = const { RefCell::new(Vec::new()) };
+    /// Initializations running on this thread: the ones left and the
+    /// registers to come back to.
+    static RUNNING: RefCell<Vec<(Vec<Init16>, super::ne_signal16::Saved)>> = const { RefCell::new(Vec::new()) };
+}
+
+/// How a 16-bit import names its entry.
+pub(crate) enum Import16<'a> {
+    Ordinal(u16),
+    Name(&'a str),
+}
+
+impl super::Loader {
+    /// The far address (offset, selector) a 16-bit import refers to:
+    /// a built-in module's 16-bit thunk, or an entry of a DLL of the
+    /// program's own (loaded first). `ldt_ready`: the LDT is set up, so a
+    /// newly loaded DLL's descriptors are set at once.
+    pub(crate) fn ne_import_target(&self, module: &str, import: Import16, ldt_ready: bool) -> Result<(u16, u16), (u32, String)> {
+        let upper = module.to_ascii_uppercase();
+        let ordinal = match &import {
+            Import16::Ordinal(o) => Some(*o),
+            Import16::Name(n) => super::ne_names16::ordinal16(&upper, n),
+        };
+        if let Some(off) = ordinal.and_then(|o| super::ne_exec::thunk_offset_16(&upper, o)) {
+            return Ok((off, NE_THUNK_SELECTOR));
+        }
+        if super::ne_exec::thunk_offset_16(&upper, 1).is_some() || module_base(&upper).is_some() {
+            // A built-in module's entry with no 16-bit thunk: a call to it
+            // ends at the tile's last spot (an unknown call).
+            log::warn!("16-bit import {upper}.{} has no 16-bit entry point", match import {
+                Import16::Ordinal(o) => format!("#{o}"), Import16::Name(n) => n.to_string() });
+            return Ok((STUB_AREA_SIZE as u16 - 1, NE_THUNK_SELECTOR));
+        }
+        let hmod = self.load_ne_dll16(&upper, ldt_ready)?;
+        let modules = self.shared.ne_modules.lock_or_recover();
+        let m = modules.by_handle.get(&hmod).ok_or((ERROR_BAD_EXE_FORMAT, upper.clone()))?;
+        let far = match import {
+            Import16::Ordinal(o) => m.entry(Some(o), None).ok_or((ERROR_INVALID_ORDINAL, upper))?,
+            Import16::Name(n) => m.entry(None, Some(n)).ok_or((ERROR_PROC_NOT_FOUND, upper))?,
+        };
+        Ok((far as u16, (far >> 16) as u16))
+    }
+
+    /// Load the 16-bit DLL `name` (a plain module name) of the program's
+    /// own, or count one more use of it when it is loaded: its module
+    /// handle, or the error and the name that failed.
+    pub(crate) fn load_ne_dll16(&self, name: &str, ldt_ready: bool) -> Result<u32, (u32, String)> {
+        let upper = name.to_ascii_uppercase();
+        let stem = upper.strip_suffix(".DLL").unwrap_or(&upper).to_string();
+        {
+            let mut dlls = self.shared.dll_mgr.lock_or_recover();
+            if let Some(h) = dlls.find_by_name(&stem).map(|d| d.handle) {
+                if !self.shared.ne_modules.lock_or_recover().by_handle.contains_key(&h) {
+                    return Err((ERROR_BAD_EXE_FORMAT, stem));
+                }
+                dlls.increment_refcount(h);
+                return Ok(h);
+            }
+        }
+        let path = self.find_dll_path(&stem).ok_or((ERROR_FILE_NOT_FOUND, stem.clone()))?;
+        let ne = match NeFile::open(&path) {
+            Ok(ne) if ne.header.is_dll() => ne,
+            _ => return Err((ERROR_BAD_EXE_FORMAT, stem)),
+        };
+        log::info!("16-bit DLL load: '{stem}' from '{path}'");
+
+        // A tile for each segment, its bytes from the file.
+        let mut module = NeModule16::default();
+        let mut file = std::fs::File::open(&path).map_err(|_| (ERROR_FILE_NOT_FOUND, stem.clone()))?;
+        for (i, seg) in ne.segment_table.iter().enumerate() {
+            let Some(base) = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(TILE_SIZE) else {
+                self.drop_segments16(&module.segments);
+                return Err((ERROR_NOT_ENOUGH_MEMORY, stem));
+            };
+            let limit = (super::ne_exec::ne_segment_size(&ne.header, &ne.segment_table, i + 1) - 1) as u16;
+            module.segments.push((base, limit, seg.is_code()));
+            if self.read_ne_segment(&mut file, &ne, i, base).is_err() {
+                self.drop_segments16(&module.segments);
+                return Err((ERROR_BAD_EXE_FORMAT, stem));
+            }
+        }
+        let selector = |seg: u8| module.segments.get(usize::from(seg).wrapping_sub(1)).map(|s| ldt_selector(s.0));
+        for e in &ne.entries {
+            if e.segment_num == ENTRY_CONSTANT_SEGMENT { continue; }
+            if let Some(sel) = selector(e.segment_num) {
+                module.entries.insert(e.ordinal, (sel, e.offset));
+            }
+        }
+        // The names' ordinal 0 is the module's own name.
+        for (n, ord) in ne.resident_names.iter().chain(&ne.non_resident_names) {
+            if *ord != 0 { module.names.insert(n.to_ascii_uppercase(), *ord); }
+        }
+        let init = {
+            let (cs, ip) = (ne.header.entry_cs(), ne.header.entry_ip());
+            let ds = ne.header.auto_data_segment;
+            selector(cs as u8).filter(|_| cs != 0).map(|cs_sel| Init16 {
+                entry: (cs_sel, ip),
+                ds: if ds == 0 { 0 } else { selector(ds as u8).unwrap_or(0) },
+                heap: ne.header.initial_heap_size,
+                hmod: 0,
+            })
+        };
+
+        // Registered before its relocations, so that a DLL importing this
+        // one back finds it.
+        let bases: Vec<u32> = module.segments.iter().map(|s| s.0).collect();
+        let os2_path = self.dll_os2_path(&stem, &path);
+        let handle = {
+            let mut dlls = self.shared.dll_mgr.lock_or_recover();
+            let handle = dlls.alloc_handle();
+            dlls.register(super::managers::LoadedDll {
+                name: stem.clone(), handle, object_bases: bases.clone(),
+                object_sizes: module.segments.iter().map(|s| u32::from(s.1) + 1).collect(),
+                exports_by_ordinal: HashMap::new(), exports_by_name: HashMap::new(),
+                ref_count: 1, initterm_addr: None, is_builtin: false,
+            });
+            dlls.set_module_path(handle, os2_path);
+            dlls.set_host_file(handle, std::path::PathBuf::from(&path));
+            handle
+        };
+        {
+            let mut res = self.shared.resource_mgr.lock_or_recover();
+            for r in &ne.resources {
+                if let Some(&base) = bases.get(usize::from(r.segment).wrapping_sub(1)) {
+                    let len = ne.segment_table[usize::from(r.segment) - 1].actual_data_length();
+                    res.add(handle, r.type_id, r.name_id, base, len);
+                }
+            }
+        }
+        let segments = module.segments.clone();
+        self.shared.ne_modules.lock_or_recover().by_handle.insert(handle, module);
+
+        if let Err(e) = self.apply_ne_fixups(&ne, &bases, ldt_ready) {
+            self.free_ne_dll16(handle);
+            return Err(e);
+        }
+        if ldt_ready { self.set_ne_descriptors(&segments); }
+        if let Some(mut init) = init {
+            init.hmod = handle as u16;
+            PENDING.with(|p| p.borrow_mut().push(init));
+        }
+        Ok(handle)
+    }
+
+    /// Read NE segment `i` of `ne` (in `file`) into the tile at `base`,
+    /// zeroing the rest of the tile (it may hold an earlier user's bytes).
+    pub(crate) fn read_ne_segment(&self, file: &mut std::fs::File, ne: &NeFile, i: usize, base: u32) -> std::io::Result<()> {
+        use std::io::{Read, Seek, SeekFrom};
+        let seg = &ne.segment_table[i];
+        let mut buf = vec![0u8; TILE_SIZE as usize];
+        let len = seg.actual_data_length() as usize;
+        if len > 0 && seg.data_offset != 0 {
+            file.seek(SeekFrom::Start(seg.file_offset(ne.header.alignment_shift_count)))?;
+            file.read_exact(&mut buf[..len.min(TILE_SIZE as usize)])?;
+        }
+        self.guest_write_bytes(base, &buf).ok_or_else(|| std::io::Error::other("segment target out of guest memory"))
+    }
+
+    /// Set the LDT tile descriptors of 16-bit segments, and record the
+    /// data segments as segments (DosReallocSeg grows a DLL's DGROUP too).
+    pub(crate) fn set_ne_descriptors(&self, segments: &[(u32, u16, bool)]) {
+        let mut seg16 = self.shared.seg16.lock_or_recover();
+        for &(base, limit, code) in segments {
+            self.set_ldt_tile(base, limit, code);
+            if !code {
+                seg16.insert(base / TILE_SIZE, super::seg16::Seg16 {
+                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1,
+                });
+            }
+        }
+    }
+
+    /// Set the descriptors of every 16-bit DLL loaded before the LDT was
+    /// set up (the program's imports).
+    pub(crate) fn set_loaded_ne_descriptors(&self) {
+        let all: Vec<_> = self.shared.ne_modules.lock_or_recover().by_handle.values()
+            .flat_map(|m| m.segments.clone()).collect();
+        self.set_ne_descriptors(&all);
+    }
+
+    /// Give back segments' tiles; their descriptors become plain data
+    /// tiles again.
+    fn drop_segments16(&self, segments: &[(u32, u16, bool)]) {
+        let mut seg16 = self.shared.seg16.lock_or_recover();
+        for &(base, ..) in segments {
+            seg16.remove(ldt_selector(base));
+        }
+        drop(seg16);
+        if self.shared.ne_program.load(std::sync::atomic::Ordering::Relaxed) {
+            for &(base, ..) in segments { self.set_ldt_tile(base, 0xFFFF, false); }
+        }
+        self.free_module_objects(segments.iter().map(|s| s.0));
+    }
+
+    /// Unload 16-bit DLL `handle` at once (a load that failed).
+    fn free_ne_dll16(&self, handle: u32) {
+        {
+            let mut dlls = self.shared.dll_mgr.lock_or_recover();
+            while dlls.find_by_handle(handle).is_some() { dlls.decrement_refcount(handle); }
+        }
+        self.shared.resource_mgr.lock_or_recover().remove_module(handle);
+        if let Some(m) = self.shared.ne_modules.lock_or_recover().by_handle.remove(&handle) {
+            self.drop_segments16(&m.segments);
+        }
+    }
+
+    /// `DosFreeModule` of 16-bit DLL `handle`: one use less; at none it is
+    /// unloaded. `None` when `handle` is no 16-bit DLL.
+    pub(crate) fn free_module16(&self, handle: u32) -> Option<u32> {
+        if !self.shared.ne_modules.lock_or_recover().by_handle.contains_key(&handle) { return None; }
+        let freed = self.shared.dll_mgr.lock_or_recover().decrement_refcount(handle).is_some();
+        if freed {
+            self.shared.resource_mgr.lock_or_recover().remove_module(handle);
+            if let Some(m) = self.shared.ne_modules.lock_or_recover().by_handle.remove(&handle) {
+                self.drop_segments16(&m.segments);
+            }
+        }
+        Some(NO_ERROR)
+    }
+
+    /// Start the initialization of the DLLs this thread just loaded, its
+    /// registers kept for when the last one returns; false when there is
+    /// none.
+    pub(crate) fn begin_dll_init16(&self, vcpu: &mut dyn VcpuBackend) -> bool {
+        let pending = PENDING.with(|p| std::mem::take(&mut *p.borrow_mut()));
+        if pending.is_empty() { return false; }
+        let Some(saved) = self.capture16(vcpu) else { return false };
+        RUNNING.with(|r| r.borrow_mut().push((pending, saved)));
+        self.next_dll_init16(vcpu, false);
+        true
+    }
+
+    /// The next DLL initialization, or the thread's registers back when
+    /// none is left. `returned`: one just returned (AX its result).
+    pub(crate) fn next_dll_init16(&self, vcpu: &mut dyn VcpuBackend, returned: bool) {
+        if returned && vcpu.get_regs().is_ok_and(|r| r.rax as u16 == 0) {
+            log::warn!("a 16-bit DLL's initialization returned 0 (failure); it stays loaded");
+        }
+        loop {
+            let next = RUNNING.with(|r| {
+                let mut r = r.borrow_mut();
+                let (queue, _) = r.last_mut()?;
+                if queue.is_empty() { None } else { Some(queue.remove(0)) }
+            });
+            let Some(init) = next else {
+                if let Some((_, saved)) = RUNNING.with(|r| r.borrow_mut().pop()) {
+                    self.restore16(vcpu, &saved);
+                }
+                return;
+            };
+            if self.call_dll_init16(vcpu, init) { return; }
+            log::warn!("16-bit DLL {:#x}: its initialization could not be called", init.hmod);
+        }
+    }
+
+    /// Call one initialization routine (registers as ADR-0136 sets them).
+    fn call_dll_init16(&self, vcpu: &mut dyn VcpuBackend, init: Init16) -> bool {
+        let (env_sel, cmd_offset) = self.environment16();
+        let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
+        regs.rax = u64::from(env_sel);
+        regs.rbx = u64::from(cmd_offset);
+        regs.rcx = u64::from(init.heap);
+        regs.rdi = u64::from(init.hmod);
+        regs.rsi = 0;
+        if init.ds != 0 {
+            let Some(ds) = self.gdt_segment(init.ds) else { return false };
+            sregs.ds = ds.clone();
+            sregs.es = ds;
+        }
+        if vcpu.set_regs(&regs).is_err() || vcpu.set_sregs(&sregs).is_err() { return false; }
+        self.call16(vcpu, init.entry, &[DLL_INIT_RETURN, NE_THUNK_SELECTOR])
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_by_ordinal_and_by_name() {
+        let mut m = NeModule16::default();
+        m.entries.insert(2, (0x0107, 0x0010));
+        m.names.insert("DLLADD".into(), 2);
+        assert_eq!(m.entry(Some(2), None), Some(0x0107_0010));
+        assert_eq!(m.entry(None, Some("DllAdd")), Some(0x0107_0010), "names match in any case");
+        assert_eq!(m.entry(Some(3), None), None);
+        assert_eq!(m.entry(None, Some("NOSUCH")), None);
+    }
+
+    #[test]
+    fn the_init_return_spot_is_free() {
+        let l = super::super::Loader::new_mock();
+        assert_eq!(l.ne_api_arg_bytes(DLL_INIT_RETURN), 0, "no API at the return spot");
+        assert_ne!(DLL_INIT_RETURN, super::super::ne_signal16::SIGNAL_RETURN);
+        assert_ne!(DLL_INIT_RETURN, super::super::ne_signal16::EXIT_LIST_RETURN);
+    }
+
+    #[test]
+    fn built_in_imports_go_to_their_thunks() {
+        let l = super::super::Loader::new_mock();
+        assert_eq!(l.ne_import_target("DOSCALLS", Import16::Ordinal(94), false), Ok((94, NE_THUNK_SELECTOR)));
+        assert_eq!(l.ne_import_target("doscalls", Import16::Name("DOSGETPID"), false), Ok((94, NE_THUNK_SELECTOR)));
+        assert!(matches!(l.ne_import_target("NOSUCH16", Import16::Ordinal(1), false), Err((ERROR_FILE_NOT_FOUND, n)) if n == "NOSUCH16"));
+    }
+}

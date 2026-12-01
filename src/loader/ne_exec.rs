@@ -37,7 +37,7 @@ pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
 /// segment), the initial stack — the NE header's `heap` and `stack` sizes
 /// are added to the automatic data segment (unverified: Warpine's reading
 /// of the NE format). 0 for a segment number past the table.
-fn ne_segment_size(h: &NeHeader, segments: &[NeSegmentEntry], seg_num: usize) -> u32 {
+pub(crate) fn ne_segment_size(h: &NeHeader, segments: &[NeSegmentEntry], seg_num: usize) -> u32 {
     let Some(seg) = seg_num.checked_sub(1).and_then(|i| segments.get(i)) else { return 0 };
     let mut size = seg.actual_min_alloc();
     if seg_num == usize::from(h.auto_data_segment) {
@@ -89,48 +89,47 @@ impl super::Loader {
                 }
             }
         }
-        self.apply_ne_fixups(ne_file, &mut file)
+        let bases: Vec<u32> = (0..ne_file.segment_table.len() as u32).map(|i| NE_SEGMENT_BASE + i * TILE_SIZE).collect();
+        // The DLLs of the program's own it imports load here (ne_dll16.rs);
+        // one missing ends the start, as on OS/2.
+        self.apply_ne_fixups(ne_file, &bases, false).map_err(|(rc, name)| {
+            io::Error::other(format!("cannot load the 16-bit DLL {name}: error {rc}"))
+        })
     }
 
-    /// Apply NE relocations for all segments.
-    fn apply_ne_fixups(&self, ne_file: &NeFile, _file: &mut File) -> io::Result<()> {
+    /// Apply the NE relocations of a module whose segment `i` (from 0) is
+    /// at `bases[i]`: imports from built-in modules go to their 16-bit
+    /// thunks, imports from DLLs of the program's own load them
+    /// (ne_dll16.rs; `ldt_ready`: their descriptors can be set at once).
+    /// The error and the module name when an import cannot be resolved.
+    pub(crate) fn apply_ne_fixups(&self, ne_file: &NeFile, bases: &[u32], ldt_ready: bool) -> Result<(), (u32, String)> {
         use crate::ne::header::*;
+        use super::ne_dll16::Import16;
 
-        // Build segment-to-selector/base map (1-based segment numbers)
-        let seg_base = |seg_num: u8| -> u32 {
-            NE_SEGMENT_BASE + ((seg_num as u32).wrapping_sub(1)) * TILE_SIZE
-        };
-        let seg_selector = |seg_num: u8| -> u16 { ne_segment_selector(u32::from(seg_num)) };
+        let seg_base = |seg_num: u8| bases.get(usize::from(seg_num).wrapping_sub(1)).copied();
+        let module_name = |index: u16| ne_file.imported_modules
+            .get(usize::from(index).wrapping_sub(1)).map(String::as_str).unwrap_or("?");
 
         for (seg_idx, relocs) in ne_file.relocations_by_segment.iter().enumerate() {
-            let seg_guest_base = seg_base((seg_idx + 1) as u8);
+            let Some(&seg_guest_base) = bases.get(seg_idx) else { continue };
 
             for reloc in relocs {
                 // Resolve the target value
                 let (target_offset, target_selector) = match &reloc.target {
                     NeRelocationTarget::InternalRef { segment_num, offset } => {
-                        let sel = seg_selector(*segment_num);
-                        debug!("  NE fixup: InternalRef seg{}+0x{:04X} -> sel=0x{:04X}, type={}",
-                            segment_num, offset, sel, reloc.source_type);
-                        (*offset, sel)
+                        let Some(base) = seg_base(*segment_num) else {
+                            warn!("NE fixup to segment {} past the table", segment_num);
+                            continue;
+                        };
+                        (*offset, ldt_selector(base))
                     }
                     NeRelocationTarget::ImportOrdinal { module_index, ordinal } => {
-                        let mod_name = ne_file.imported_modules
-                            .get((*module_index as usize).wrapping_sub(1))
-                            .map(|s| s.as_str())
-                            .unwrap_or("?");
-                        debug!("  NE fixup: {}.#{} -> thunk", mod_name, ordinal);
                         // CALL FAR needs a code descriptor: the thunk tile's is.
-                        let thunk_offset = self.resolve_import_16(mod_name, *ordinal);
-                        (thunk_offset, NE_THUNK_SELECTOR)
+                        self.ne_import_target(module_name(*module_index), Import16::Ordinal(*ordinal), ldt_ready)?
                     }
-                    NeRelocationTarget::ImportName { module_index, name_offset: _ } => {
-                        let mod_name = ne_file.imported_modules
-                            .get((*module_index as usize).wrapping_sub(1))
-                            .map(|s| s.as_str())
-                            .unwrap_or("?");
-                        warn!("NE import-by-name from {} not implemented", mod_name);
-                        (0, NE_THUNK_SELECTOR)
+                    NeRelocationTarget::ImportName { module_index, name_offset } => {
+                        let name = ne_file.get_imported_name(*name_offset).unwrap_or_default();
+                        self.ne_import_target(module_name(*module_index), Import16::Name(&name), ldt_ready)?
                     }
                     NeRelocationTarget::OsFixup { fixup_type } => {
                         debug!("  NE OS fixup type {}", fixup_type);
@@ -184,15 +183,6 @@ impl super::Loader {
             }
         }
         Ok(())
-    }
-
-    /// Resolve a 16-bit import to an offset within the NE thunk tile.
-    /// Uses the same module base offsets as 32-bit (DOSCALLS=0, KBDCALLS=4096, etc.)
-    pub(crate) fn resolve_import_16(&self, module: &str, ordinal: u16) -> u16 {
-        thunk_offset_16(module, ordinal).unwrap_or_else(|| {
-            warn!("Unknown 16-bit import module: {} ordinal {}", module, ordinal);
-            STUB_AREA_SIZE as u16 - 1
-        })
     }
 
     /// Set up guest memory for an NE executable and return (entry_cs_sel,
@@ -277,6 +267,8 @@ impl super::Loader {
             debug!("  NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
                 i + 1, if seg.is_code() { "CODE" } else { "DATA" }, guest_base, limit, ldt_selector(guest_base));
         }
+        // The DLLs of the program's own loaded with it (ne_dll16.rs).
+        self.set_loaded_ne_descriptors();
 
         // Return entry point and stack as selectors
         let entry_cs = ne_file.header.entry_cs();
@@ -379,6 +371,9 @@ impl super::Loader {
         vcpu.set_sregs(&sregs).unwrap();
         vcpu.enable_software_breakpoints().unwrap();
 
+        // The program's DLLs initialize first, in load order, then the
+        // program starts with these registers (ne_dll16.rs).
+        self.begin_dll_init16(&mut *vcpu);
         info!("Starting NE 16-bit execution at 0x{:04X}:0x{:04X}", cs_sel, entry_ip);
         self.run_vcpu(vcpu, super::threads::MAIN_VCPU_ID, TIB_BASE as u64);
         self.wait_for_process_end();
@@ -845,16 +840,15 @@ mod tests {
             "VioWrtTTY: hvio(2)+cbStr(2)+pszStr_off(2)+pszStr_seg(2)");
     }
 
-    /// resolve_import_16 must map each known module to the correct thunk offset.
+    /// thunk_offset_16 must map each known module to the correct thunk offset.
     #[test]
-    fn resolve_import_16_offset() {
-        let loader = Loader::new_mock();
+    fn thunk_offsets_of_imports() {
         // DOSCALLS base = 0: ordinal N maps to thunk offset N
-        assert_eq!(loader.resolve_import_16("DOSCALLS", 5),   5);
-        assert_eq!(loader.resolve_import_16("DOSCALLS", 138), 138);
+        assert_eq!(super::thunk_offset_16("DOSCALLS", 5), Some(5));
+        assert_eq!(super::thunk_offset_16("DOSCALLS", 138), Some(138));
         // VIOCALLS base: ordinal 19 maps to VIOCALLS_BASE + 19
         let expected = VIOCALLS_BASE as u16 + 19;
-        assert_eq!(loader.resolve_import_16("VIOCALLS", 19), expected);
+        assert_eq!(super::thunk_offset_16("VIOCALLS", 19), Some(expected));
     }
 
     /// VioWrtTTY dispatch: a call to ordinal VIOCALLS_BASE+19 writes to the console
@@ -935,11 +929,10 @@ mod tests {
     /// tile; MOUCALLS is one of them.
     #[test]
     fn sixteen_bit_entry_points_have_thunk_offsets() {
-        use super::thunk_offset_16;
-        assert_eq!(thunk_offset_16("DOSCALLS", 8), Some(8));
-        assert_eq!(thunk_offset_16("VIOCALLS", 9), Some((VIOCALLS_BASE + 9) as u16));
-        assert_eq!(thunk_offset_16("MOUCALLS", 7), Some((MOUCALLS_BASE + 7) as u16));
-        assert_eq!(thunk_offset_16("PMWIN", 1), None, "no 16-bit entry points here");
+        assert_eq!(super::thunk_offset_16("DOSCALLS", 8), Some(8));
+        assert_eq!(super::thunk_offset_16("VIOCALLS", 9), Some((VIOCALLS_BASE + 9) as u16));
+        assert_eq!(super::thunk_offset_16("MOUCALLS", 7), Some((MOUCALLS_BASE + 7) as u16));
+        assert_eq!(super::thunk_offset_16("PMWIN", 1), None, "no 16-bit entry points here");
     }
 
 }

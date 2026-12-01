@@ -7,6 +7,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+
+- **16-bit DLLs of a program's own** (ADR-0136, `ne_dll16.rs`): a 16-bit program's NE DLLs load — imported (by ordinal or name, DLLs importing each other too) or with `DosLoadModule` — from the 32-bit DLL search path, each segment in a tile of its own; their initialization routines run before the program starts or before `DosLoadModule` returns; `DosGetProcAddr` by ordinal, `"#n"` or name, `DosFreeModule` unloads at the last use. New sample `ne_dll_test` (23 checks): a DLL on Open Watcom's 16-bit DLL startup and one with its own initialization routine.
 - **More 16-bit VIO and MOU calls**: `VioCheckCharType`, `MouGetHotKey` / `MouSetHotKey` and `MouGetThreshold` / `MouSetThreshold` reach the 32-bit code from 16-bit programs (they were missing from the 16-bit signature table). `ne_vio_test` has 30 checks.
 - **16-bit shell calls** (`ne_shell16.rs`): the profile calls (`Prf*` and the older `WinQueryProfile*` / `WinWriteProfile*`) and the switch list (`WinAddSwitchEntry` … `WinSwitchToProgram`, from PMSHAPI or OS/2 1.x's `OS2SM`) for 16-bit programs; a 16-bit call's 32-bit result now comes back in DX:AX. `ne_dos_test` (159 checks) uses a private profile and a switch entry.
 - **16-bit queues, NLS and code pages** (`ne_que16.rs`): the eight QUECALLS calls (their 16-bit imports reached no dispatcher), `DosCaseMap`, `DosGetCollate`, `DosGetCtryInfo`, `DosSetCp` and `DosSetProcCp` for 16-bit programs. `ne_dos_test` (143 checks) passes an element through a queue.

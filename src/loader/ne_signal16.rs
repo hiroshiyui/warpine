@@ -130,7 +130,7 @@ impl super::Loader {
     }
 
     /// Push `words` (lowest address first) below SS:SP and jump to `to`.
-    fn call16(&self, vcpu: &mut dyn VcpuBackend, to: Far, words: &[u16]) -> bool {
+    pub(crate) fn call16(&self, vcpu: &mut dyn VcpuBackend, to: Far, words: &[u16]) -> bool {
         let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         let Some(cs) = self.gdt_segment(to.0) else { return false };
         let bytes = 2 * words.len() as u16;
@@ -148,8 +148,7 @@ impl super::Loader {
     /// Call thread 1's handler for `signal` (with `arg`), its registers
     /// saved until it returns to `SIGNAL_RETURN`.
     pub(crate) fn enter_signal16(&self, vcpu: &mut dyn VcpuBackend, handler: Far, signal: u16, arg: u16) -> bool {
-        let (Ok(regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
-        let saved = Saved { regs, cs: sregs.cs.selector, ds: sregs.ds.selector, es: sregs.es.selector, ss: sregs.ss.selector };
+        let Some(saved) = self.capture16(vcpu) else { return false };
         // handler(sigArg, sigNum), Pascal: sigNum nearest the return address.
         if !self.call16(vcpu, handler, &[SIGNAL_RETURN, NE_THUNK_SELECTOR, signal, arg]) { return false; }
         self.shared.sig16.lock_or_recover().saved.push(saved);
@@ -159,6 +158,17 @@ impl super::Loader {
     /// A handler returned: thread 1's registers back.
     pub(crate) fn leave_signal16(&self, vcpu: &mut dyn VcpuBackend) {
         let Some(saved) = self.shared.sig16.lock_or_recover().saved.pop() else { return };
+        self.restore16(vcpu, &saved);
+    }
+
+    /// A thread's registers, to come back to with [`Self::restore16`].
+    pub(crate) fn capture16(&self, vcpu: &mut dyn VcpuBackend) -> Option<Saved> {
+        let (Ok(regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return None };
+        Some(Saved { regs, cs: sregs.cs.selector, ds: sregs.ds.selector, es: sregs.es.selector, ss: sregs.ss.selector })
+    }
+
+    /// Registers [`Self::capture16`] kept back, the segments reloaded.
+    pub(crate) fn restore16(&self, vcpu: &mut dyn VcpuBackend, saved: &Saved) {
         let _ = vcpu.set_regs(&saved.regs);
         if let Ok(mut sregs) = vcpu.get_sregs() {
             for (seg, sel) in [(&mut sregs.cs, saved.cs), (&mut sregs.ds, saved.ds), (&mut sregs.es, saved.es), (&mut sregs.ss, saved.ss)] {

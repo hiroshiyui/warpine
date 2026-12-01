@@ -16,9 +16,12 @@
 //! `DosGetResource` gives the segment's selector, `DosGetResource2` a far
 //! pointer to it.
 //!
-//! Warpine's own (unverified): only built-in modules load (16-bit DLLs of
-//! a program's own are not supported yet: `ERROR_FILE_NOT_FOUND`, the
-//! name in the failure buffer); an entry point Warpine's 16-bit dispatcher
+//! A DLL of the program's own loads with `ne_dll16.rs` (ADR-0136);
+//! `DosGetProcAddr` finds its entries by ordinal or exported name.
+//!
+//! Warpine's own (unverified): a DLL that cannot load is its error
+//! (`ERROR_FILE_NOT_FOUND` when it is nowhere), the failing module's name
+//! in the failure buffer; an entry point Warpine's 16-bit dispatcher
 //! does not run is `ERROR_PROC_NOT_FOUND`, so a program probing for it
 //! falls back; `DosFreeModule` of a built-in module succeeds; a resource
 //! that is not there is `ERROR_INVALID_PARAMETER`, as the 32-bit call
@@ -66,11 +69,18 @@ impl super::Loader {
                 let upper = name.to_ascii_uppercase();
                 let stem = upper.strip_suffix(".DLL").unwrap_or(&upper);
                 if !MODULES16.contains(&stem) && module_base(stem).is_none() {
-                    if p_fail != 0 && cb > 0 {
-                        let n = name.len().min(usize::from(cb) - 1);
-                        let _ = self.guest_write_bytes(p_fail, &[&name.as_bytes()[..n], &[0]].concat());
+                    // A DLL of the program's own (ne_dll16.rs): its
+                    // initialization runs before the call returns.
+                    match self.load_ne_dll16(&name, true) {
+                        Ok(h) => if self.guest_write::<u16>(ph, h as u16).is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER },
+                        Err((rc, failed)) => {
+                            if p_fail != 0 && cb > 0 {
+                                let n = failed.len().min(usize::from(cb) - 1);
+                                let _ = self.guest_write_bytes(p_fail, &[&failed.as_bytes()[..n], &[0]].concat());
+                            }
+                            rc
+                        }
                     }
-                    ERROR_FILE_NOT_FOUND
                 } else {
                     self.with_out_block(|b| match self.dos_query_module_handle(p_name, b) {
                         NO_ERROR => { self.narrow16(b, ph); NO_ERROR }
@@ -81,7 +91,23 @@ impl super::Loader {
             // DosGetProcAddr(HMODULE, PSZ name, PFN FAR *)
             45 => {
                 let (ppfn, (name_off, name_sel), hmod) = (a.far(0), (a.w(4), a.w(6)), a.w(8));
+                let own = self.shared.ne_modules.lock_or_recover().by_handle.get(&u32::from(hmod)).cloned();
                 match self.module16(hmod) {
+                    // A DLL of the program's own: its entry table and names.
+                    None if own.is_some() => {
+                        let m = own.unwrap_or_default();
+                        let far = if name_sel == 0 { m.entry(Some(name_off), None) } else {
+                            let name = self.read_guest_string(a.far(4));
+                            match name.strip_prefix('#') {
+                                Some(n) => n.parse().ok().and_then(|o| m.entry(Some(o), None)),
+                                None => m.entry(None, Some(&name)),
+                            }
+                        };
+                        match far {
+                            Some(pfn) => if ppfn == 0 || self.guest_write::<u32>(ppfn, pfn).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR },
+                            None => ERROR_PROC_NOT_FOUND,
+                        }
+                    }
                     None => ERROR_INVALID_HANDLE,
                     Some(module) => {
                         let ordinal = if name_sel == 0 { Some(name_off) } else { proc_ordinal(module, &self.read_guest_string(a.far(4))) };
@@ -96,7 +122,9 @@ impl super::Loader {
                 }
             }
             // DosFreeModule(HMODULE)
-            46 => if self.module16(a.w(0)).is_some() { NO_ERROR } else { ERROR_INVALID_HANDLE },
+            46 => if self.module16(a.w(0)).is_some() { NO_ERROR } else {
+                self.free_module16(u32::from(a.w(0))).unwrap_or(ERROR_INVALID_HANDLE)
+            },
             // DosGetModHandle(PSZ name, PHMODULE)
             47 => {
                 let (ph, p_name) = (a.far(0), a.far(4));

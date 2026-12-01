@@ -1132,6 +1132,11 @@ impl super::Loader {
                             self.leave_signal16(&mut *vcpu);
                             continue;
                         }
+                        // A DLL's initialization returned (ne_dll16.rs).
+                        if ordinal == super::ne_dll16::DLL_INIT_RETURN {
+                            self.next_dll_init16(&mut *vcpu, true);
+                            continue;
+                        }
                         let exit_routine_ends = ordinal == EXIT_LIST_RETURN
                             || (self.exit_list16_running() && (ordinal == super::ne_thread16::DOS16_EXIT
                                 || (ordinal == 7 && self.guest_read::<u16>(args.wrapping_add(4)).unwrap_or(0) & 0xFF == 3)));
@@ -1194,6 +1199,9 @@ impl super::Loader {
                             }
                         }
                         vcpu.set_sregs(&sregs).unwrap();
+                        // DLLs the call loaded initialize before the
+                        // program goes on (DosLoadModule, ne_dll16.rs).
+                        self.begin_dll_init16(&mut *vcpu);
                         continue;
                     }
                     if rip >= MAGIC_API_BASE && rip < MAGIC_API_BASE + STUB_AREA_SIZE as u64 {

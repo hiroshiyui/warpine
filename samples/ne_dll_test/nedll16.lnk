@@ -1,0 +1,4 @@
+system os2_dll initinstance
+name nedll16.dll
+file nedll16.o
+export DLLINITIALIZED.1, DLLADD.2, DLLNEXT.3, DLLGREETING.4, DLLPID.5

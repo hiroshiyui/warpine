@@ -1,0 +1,5 @@
+system os2_dll initinstance
+name nedyn16.dll
+file nedyn16.o
+option start=DYNENTRY
+export DYNINITIALIZED.1, DYNTWICE.2, DYNHANDLE.3
