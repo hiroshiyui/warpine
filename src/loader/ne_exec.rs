@@ -452,6 +452,9 @@ impl super::Loader {
         } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_fileinfo_call(ordinal, &args) {
             rc
+        } else if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_ea_call(ordinal, &args) {
+            rc
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
                 // DosExit(fTerminate:16, usExitCode:16) — Pascal: last pushed first
@@ -722,6 +725,11 @@ impl super::Loader {
                 201 => 14,               // DosCopy: 4 + 4 + 2 + 4
                 191 | 151 => 16,         // DosEditName / DosSearchPath: 2 + 4 + 4 + 4 + 2
                 152 => 8,                // DosScanEnv: 4 + 4
+                // ne_ea16.rs
+                95 => 30,                // DosOpen2: 4 + 4 + 4 + 4 + 2 + 2 + 2 + 4 + 4
+                185 => 12,               // DosMkDir2: 4 + 4 + 4
+                184 => 26,               // DosFindFirst2: 4 + 4 + 2 + 4 + 2 + 4 + 2 + 4
+                204 => 30,               // DosEnumAttribute: 2 + 4 + 4 + 4 + 4 + 4 + 4 + 4
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))

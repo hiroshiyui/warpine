@@ -15,7 +15,9 @@
  * DosGetProcAddr, an RCDATA resource (ne_dos_test.rc); 1.x signals and exit
  * lists (ne_signal16.rs): a process-flag and a Ctrl+C handler, DosHoldSignal,
  * two exit-list routines (their lines come after \"done\"); file calls
- * (ne_fileinfo16.rs): handles, locks, path information, a pipe, DosCopy …
+ * (ne_fileinfo16.rs): handles, locks, path information, a pipe, DosCopy …;
+ * extended attributes (ne_ea16.rs): DosOpen2, DosQPathInfo level 3,
+ * DosEnumAttribute, DosFindFirst2 level 2, DosMkDir2.
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -324,6 +326,37 @@ int main( int argc, char **argv )
         check( "-> sectors of some bytes", fsa.cbSector > 0, 1 );
         check( "DosScanEnv", DosScanEnv( "PATH", &value ), 0 );
         check( "-> a value", value != NULL, 1 );
+    }
+
+    {
+        /* 1.x EA lists (ne_ea16.rs): FEALIST { cbList; FEA { fEA, cbName,
+           cbValue }, name, NUL, value }, GEALIST { cbList; cbName, name, NUL }. */
+        static BYTE fea[] = { 15, 0, 0, 0,  0, 3, 3, 0,  'K', 'E', 'Y', 0,  'a', 'b', 'c' };
+        static BYTE gea[] = { 9, 0, 0, 0,  3, 'K', 'E', 'Y', 0 };
+        BYTE        answer[64], dena[64];
+        EAOP        eaop;
+        HFILE       hf;
+        HDIR        hdir = HDIR_CREATE;
+        USHORT      action, count = 1;
+        ULONG       n = 1;
+        FILEFINDBUF2 ffb;
+
+        eaop.fpGEAList = NULL; eaop.fpFEAList = (PFEALIST)fea; eaop.oError = 0;
+        check( "DosOpen2 (with an EA)", DosOpen2( "C:\\NEEA.TMP", &hf, &action, 0L, 0, 0x12, 0x42, &eaop, 0L ), 0 );
+        DosClose( hf );
+        *(ULONG *)answer = sizeof( answer );
+        eaop.fpGEAList = (PGEALIST)gea; eaop.fpFEAList = (PFEALIST)answer;
+        check( "DosQPathInfo (level 3, the EA)", DosQPathInfo( "C:\\NEEA.TMP", 3, (PBYTE)&eaop, sizeof( eaop ), 0L ), 0 );
+        check( "-> its value", answer[4 + 2] == 3 && memcmp( answer + 4 + 4 + 4, "abc", 3 ) == 0, 1 );
+        check( "DosEnumAttribute", DosEnumAttribute( 1, "C:\\NEEA.TMP", 1L, dena, sizeof( dena ), &n, 1L, 0L ), 0 );
+        check( "-> one DENA1: KEY", n == 1 && dena[1] == 3 && memcmp( dena + 4, "KEY", 3 ) == 0, 1 );
+        check( "DosFindFirst2 (level 2)", DosFindFirst2( "C:\\NEEA.TMP", &hdir, 0, &ffb, sizeof( ffb ), &count, 2, 0L ), 0 );
+        check( "-> the EA size", ffb.cbList > 4, 1 );
+        DosFindClose( hdir );
+        eaop.fpGEAList = NULL; eaop.fpFEAList = (PFEALIST)fea;
+        check( "DosMkDir2 (with an EA)", DosMkDir2( "C:\\NEEADIR", &eaop, 0L ), 0 );
+        DosRmDir( "C:\\NEEADIR", 0L );
+        DosDelete( "C:\\NEEA.TMP", 0L );
     }
 
     exec_args( args, argv[0], "child 7" );

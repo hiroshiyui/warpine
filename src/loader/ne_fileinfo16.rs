@@ -66,6 +66,8 @@ impl super::Loader {
                 }).unwrap_or(ERROR_NOT_ENOUGH_MEMORY)
             }
             FIL_QUERYFULLNAME => self.dos_query_path_info(name, 5, buf, u32::from(cb)),
+            // The EAs a GEALIST names (ne_ea16.rs).
+            3 => self.q_path_eas16(name, buf),
             _ => ERROR_INVALID_LEVEL,
         }
     }
@@ -129,11 +131,13 @@ impl super::Loader {
             // DosSetPathInfo(PSZ, USHORT level, PBYTE, USHORT cb, USHORT flags, ULONG)
             104 => {
                 let (flags, cb, buf, level, name) = (a.w(4), a.w(6), a.far(8), a.w(12), a.far(14));
+                if level == 2 { return Some(self.set_path_eas16(name, buf)); }
                 self.set_info16(level, buf, cb, |info| self.dos_set_path_info(name, 1, info, FILESTATUS3, u32::from(flags)))
             }
             // DosSetFileInfo(HFILE, USHORT level, PBYTE, USHORT cb)
             83 => {
                 let (cb, buf, level, hf) = (a.w(0), a.far(2), a.w(6), a.w(8));
+                if level == 2 { return Some(self.set_file_eas16(hf, buf)); }
                 self.set_info16(level, buf, cb, |info| self.dos_set_file_info(u32::from(hf), 1, info, FILESTATUS3))
             }
             // DosSetFileMode(PSZ, USHORT attr, ULONG)

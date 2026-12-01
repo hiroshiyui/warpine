@@ -90,7 +90,10 @@ impl super::Loader {
             // DosDelete(PSZ, ULONG)
             60 => self.dos_delete(a.far(4)),
             // DosFindClose(HDIR)
-            63 => self.dos_find_close(hdir32(a.w(0))),
+            63 => {
+                self.shared.ne_find_levels.lock_or_recover().remove(&hdir32(a.w(0)));
+                self.dos_find_close(hdir32(a.w(0)))
+            }
             // DosFindFirst(PSZ, PHDIR, USHORT, PFILEFINDBUF, USHORT, PUSHORT, ULONG)
             64 => {
                 let (p_count, buf_len, p_buf, attr, p_hdir, spec) = (a.far(4), a.w(8), a.far(10), a.w(14), a.far(16), a.far(20));
@@ -110,7 +113,12 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let _ = self.guest_write::<u32>(s + S_OUT2, 1);
                     let rc = self.dos_find_next(hdir32(hdir), s + S_BUF, S_BUF_LEN, s + S_OUT2);
-                    self.find_result16(rc, s, p_buf, buf_len, p_count)
+                    // The layout DosFindFirst2 chose (ne_ea16.rs).
+                    if self.find_level16(hdir32(hdir)) == 2 {
+                        self.find_result16_eas(rc, s, p_buf, buf_len, p_count)
+                    } else {
+                        self.find_result16(rc, s, p_buf, buf_len, p_count)
+                    }
                 })?
             }
             // DosMkDir(PSZ, ULONG)
@@ -202,7 +210,7 @@ impl super::Loader {
     /// After a 32-bit find into the scratch buffer: its one entry as a
     /// 16-bit `FILEFINDBUF` (no `oNextEntryOffset`, USHORT `attrFile`,
     /// then `cchName` and the name with its NUL), and the count.
-    fn find_result16(&self, rc: u32, s: u32, p_buf: u32, buf_len: u16, p_count: u32) -> u32 {
+    pub(crate) fn find_result16(&self, rc: u32, s: u32, p_buf: u32, buf_len: u16, p_count: u32) -> u32 {
         if rc != NO_ERROR {
             self.put16(p_count, 0);
             return rc;

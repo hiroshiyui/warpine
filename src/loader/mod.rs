@@ -112,6 +112,7 @@ mod ne_mod16;
 mod ne_names16;
 mod ne_signal16;
 mod ne_fileinfo16;
+mod ne_ea16;
 pub mod vio_text;
 mod process;
 pub mod locale;
@@ -558,6 +559,9 @@ pub struct SharedState {
     /// The program is a 16-bit (NE) one: OS/2 1.x's signals apply
     /// (`ne_signal16.rs`), not a 32-bit program's in 16-bit code.
     pub ne_program: AtomicBool,
+    /// The level each 16-bit `DosFindFirst2` chose, by 32-bit directory
+    /// handle (`ne_ea16.rs`).
+    pub ne_find_levels: Mutex<std::collections::HashMap<u32, u16>>,
     /// The VIO session's mouse (MOUCALLS): event queue, pointer, settings.
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
@@ -700,6 +704,7 @@ impl Loader {
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(0),
             ne_program: AtomicBool::new(false),
+            ne_find_levels: Default::default(),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             vio_cond: Condvar::new(),
@@ -834,6 +839,7 @@ impl Loader {
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(0),
             ne_program: AtomicBool::new(false),
+            ne_find_levels: Default::default(),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             vio_cond:     Condvar::new(),

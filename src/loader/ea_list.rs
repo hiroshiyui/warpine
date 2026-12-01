@@ -134,6 +134,23 @@ pub fn build_fea2_list(eas: &[Fea2]) -> Vec<u8> {
     out
 }
 
+/// The `GEA2LIST` asking for `names`, `cbList` its whole length.
+pub fn build_gea2_list(names: &[Vec<u8>]) -> Vec<u8> {
+    let entries: Vec<Vec<u8>> = names.iter().map(|n| {
+        let n = &n[..n.len().min(u8::MAX as usize)];
+        let mut e = vec![0u8; 4];
+        e.push(n.len() as u8);
+        e.extend_from_slice(n);
+        e.push(0);
+        e.resize(e.len().next_multiple_of(ENTRY_ALIGN), 0);
+        e
+    }).collect();
+    let body = link(&entries);
+    let mut out = ((body.len() + 4) as u32).to_le_bytes().to_vec();
+    out.extend(body);
+    out
+}
+
 /// The `DENA2` entries of `eas` that fit in `room` bytes, from the first:
 /// the bytes and how many there are.
 pub fn build_dena2(eas: &[Fea2], room: usize) -> (Vec<u8>, usize) {
@@ -146,6 +163,101 @@ pub fn build_dena2(eas: &[Fea2], room: usize) -> (Vec<u8>, usize) {
         entries.push(e);
     }
     (link(&entries), entries.len())
+}
+
+// ── OS/2 1.x lists (16-bit programs, `ne_ea16.rs`) ─────────────────────────
+//
+// After Open Watcom's 16-bit `bsedos.h`: `FEALIST` / `GEALIST` start with
+// their `cbList` too, but their entries follow one another without an
+// offset or alignment — `FEA` (`fEA`, `cbName`, `cbValue` USHORT, the name
+// and its NUL, the value), `GEA` (`cbName`, the name and its NUL), and the
+// `DENA1` of `DosEnumAttribute` (a reserved byte, `cbName`, `cbValue`, the
+// name and its NUL).
+
+/// An `FEA`'s fixed part.
+const FEA_HEADER: usize = 4;
+
+/// The `cbList` bytes of a 1.x list in `list`, bounded.
+fn list16(list: &[u8]) -> Result<&[u8], u32> {
+    let cb_list = list.get(..4).map(|b| u32::from_le_bytes([b[0], b[1], b[2], b[3]])).ok_or(0u32)? as usize;
+    if cb_list < 4 || cb_list > list.len() || cb_list > MAX_FEA2_LIST { return Err(0); }
+    Ok(&list[..cb_list])
+}
+
+/// The entries of the 1.x `FEALIST` in `list`; `Err(offset)` names the
+/// entry that is not well formed (`EAOP.oError`).
+pub fn parse_fea_list16(list: &[u8]) -> Result<Vec<Fea2>, u32> {
+    let list = list16(list)?;
+    let mut out = Vec::new();
+    let mut at = 4;
+    while at < list.len() {
+        let bad = Err(at as u32);
+        if out.len() >= MAX_FEA2_ENTRIES || at + FEA_HEADER > list.len() { return bad; }
+        let (flags, cb_name) = (list[at], list[at + 1] as usize);
+        let cb_value = u16::from_le_bytes([list[at + 2], list[at + 3]]) as usize;
+        let name_at = at + FEA_HEADER;
+        let value_at = name_at + cb_name + 1;
+        let end = value_at + cb_value;
+        if cb_name == 0 || end > list.len() || list[name_at + cb_name] != 0 { return bad; }
+        let name = &list[name_at..name_at + cb_name];
+        if name.contains(&0) { return bad; }
+        out.push(Fea2 { flags, name: name.to_vec(), value: list[value_at..end].to_vec() });
+        at = end;
+    }
+    Ok(out)
+}
+
+/// The names the 1.x `GEALIST` in `list` asks for.
+pub fn parse_gea_list16(list: &[u8]) -> Result<Vec<Vec<u8>>, u32> {
+    let list = list16(list)?;
+    let mut out = Vec::new();
+    let mut at = 4;
+    while at < list.len() {
+        let bad = Err(at as u32);
+        let cb_name = list[at] as usize;
+        let end = at + 1 + cb_name + 1;
+        if out.len() >= MAX_FEA2_ENTRIES || cb_name == 0 || end > list.len() || list[end - 1] != 0 { return bad; }
+        let name = &list[at + 1..at + 1 + cb_name];
+        if name.contains(&0) { return bad; }
+        out.push(name.to_vec());
+        at = end;
+    }
+    Ok(out)
+}
+
+/// An entry of a 1.x list: `FEA` (`first` the flags, with the value) or
+/// `DENA1` (`first` 0, `cbValue` only).
+fn entry16(ea: &Fea2, with_value: bool) -> Vec<u8> {
+    let name = &ea.name[..ea.name.len().min(u8::MAX as usize)];
+    let value = &ea.value[..ea.value.len().min(u16::MAX as usize)];
+    let mut e = vec![if with_value { ea.flags } else { 0 }, name.len() as u8];
+    e.extend((value.len() as u16).to_le_bytes());
+    e.extend_from_slice(name);
+    e.push(0);
+    if with_value { e.extend_from_slice(value); }
+    e
+}
+
+/// The 1.x `FEALIST` of `eas`, `cbList` its whole length.
+pub fn build_fea_list16(eas: &[Fea2]) -> Vec<u8> {
+    let body: Vec<u8> = eas.iter().flat_map(|ea| entry16(ea, true)).collect();
+    let mut out = ((body.len() + 4) as u32).to_le_bytes().to_vec();
+    out.extend(body);
+    out
+}
+
+/// The `DENA1` entries of `eas` that fit in `room` bytes, from the first:
+/// the bytes and how many there are.
+pub fn build_dena1(eas: &[Fea2], room: usize) -> (Vec<u8>, usize) {
+    let mut out = Vec::new();
+    let mut n = 0;
+    for ea in eas {
+        let e = entry16(ea, false);
+        if out.len() + e.len() > room { break; }
+        out.extend(e);
+        n += 1;
+    }
+    (out, n)
 }
 
 #[cfg(test)]
@@ -273,5 +385,30 @@ mod tests {
         let mut l = good;
         l[4..8].copy_from_slice(&2u32.to_le_bytes());
         assert_eq!(parse_fea2_list(&l), Err(4));
+    }
+
+    #[test]
+    fn os2_1_lists_round_trip_without_offsets() {
+        let eas = vec![
+            Fea2 { flags: 0x80, name: b".TYPE".to_vec(), value: b"Plain Text".to_vec() },
+            Fea2 { flags: 0, name: b"X".to_vec(), value: vec![] },
+        ];
+        let list = build_fea_list16(&eas);
+        assert_eq!(list.len(), 4 + (4 + 6 + 10) + (4 + 2));
+        assert_eq!(parse_fea_list16(&list), Ok(eas.clone()));
+        let mut bad = list.clone();
+        bad[4 + 1] = 0;
+        assert_eq!(parse_fea_list16(&bad), Err(4), "an empty name");
+        // GEALIST: cbName, the name and its NUL.
+        let gea = [&11u32.to_le_bytes()[..], &[5], b".TYPE\0"].concat();
+        assert_eq!(parse_gea_list16(&gea), Ok(vec![b".TYPE".to_vec()]));
+        assert_eq!(parse_gea_list16(&gea[..8]), Err(0), "cbList past the bytes");
+        // DENA1: a reserved byte, cbName, cbValue, the name and its NUL.
+        let (dena, n) = build_dena1(&eas, 100);
+        assert_eq!((dena.len(), n), (4 + 6 + 4 + 2, 2));
+        assert_eq!(&dena[..4], &[0, 5, 10, 0]);
+        assert_eq!(build_dena1(&eas, 12).1, 1, "only what fits");
+        let names = vec![b".TYPE".to_vec(), b"X".to_vec()];
+        assert_eq!(parse_gea2_list(&build_gea2_list(&names)), Ok(names), "a GEA2LIST of 1.x names");
     }
 }
