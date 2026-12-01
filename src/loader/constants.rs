@@ -1897,6 +1897,8 @@ pub const MAX_MUXWAIT_SEMS: usize = 64;
 pub const MAX_EVENT_POSTS: u32 = 65535;
 /// Highest usage (open) count of a semaphore.
 pub const MAX_SEM_OPENS: u32 = 65535;
+/// Private semaphores a process may have (Control Program Guide: 64K).
+pub const MAX_PRIVATE_SEMS: usize = 65536;
 /// Error codes of the semaphore calls.
 pub const ERROR_INVALID_DATA: u32 = 13;
 pub const ERROR_TOO_MANY_SEMAPHORES: u32 = 100;

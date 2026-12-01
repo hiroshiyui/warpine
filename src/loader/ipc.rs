@@ -350,6 +350,9 @@ impl SemaphoreManager {
     }
 
     fn insert(&mut self, name: Option<&str>, attr: u32, object: SemObject) -> Result<u32, u32> {
+        if self.sems.len() >= MAX_PRIVATE_SEMS {
+            return Err(ERROR_TOO_MANY_SEMAPHORES);
+        }
         let name = self.check_new_name(name)?;
         let h = self.next_handle;
         self.next_handle = self.next_handle.checked_add(1).ok_or(ERROR_TOO_MANY_HANDLES)?;
@@ -783,6 +786,21 @@ impl QueueManager {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// A process has up to 64K private semaphores (Control Program Guide);
+    /// one more is ERROR_TOO_MANY_SEMAPHORES, and closing one makes room.
+    #[test]
+    fn private_semaphores_are_limited_to_64k() {
+        let mut sm = SemaphoreManager::new();
+        let mut last = 0;
+        for _ in 0..MAX_PRIVATE_SEMS {
+            last = sm.create_event(None, 0, false).unwrap();
+        }
+        assert_eq!(sm.create_event(None, 0, false), Err(ERROR_TOO_MANY_SEMAPHORES));
+        assert_eq!(sm.create_mutex(None, 0, None), Err(ERROR_TOO_MANY_SEMAPHORES));
+        assert_eq!(sm.close(SemKind::Event, last), NO_ERROR);
+        assert!(sm.create_mutex(None, 0, None).is_ok());
+    }
 
     #[test]
     fn signal_wait_ends_on_a_bump() {

@@ -12,7 +12,7 @@ The shared-memory table of ADR-0049 is a file read under a directory lock, which
 
 ## Decision
 
-- **A semaphore segment.** The first process of a session creates a second `memfd`, sealed against resizing (`SEGMENT_BYTES`: a 4 KB header and `MAX_SHARED_SEMS` = 512 slots of 1 KB). Children inherit it through `WARPINE_SEM_FD`, the same way as the arena.
+- **A semaphore segment.** The first process of a session creates a second `memfd`, sealed against resizing (`SEGMENT_BYTES`: a 4 KB header and `MAX_SHARED_SEMS` = 512 slots of 1 KB; 65536 slots of 4 KB since the 2026-12-01 addendum). Children inherit it through `WARPINE_SEM_FD`, the same way as the arena.
   - Unlike the arena, it is mapped only into the host process, never into guest memory, so guests cannot reach semaphore state.
   - A child uses it only if it is a sealed memfd of the right size carrying the header's magic and version.
 - **Slots.** A slot is one event or mutex, encoded field by field:
@@ -52,7 +52,7 @@ The shared-memory table of ADR-0049 is a file read under a directory lock, which
 - Every waiter in the session wakes on every change, so a busy session wakes more often than it strictly needs to.
 - Security: the segment is host-only, inside the user's own processes. A broken or hostile process of the same user can corrupt semaphore state, but decoding is bounded and checked, so Warpine never reads or writes outside the mapping.
 - Limits:
-  - at most 512 shared semaphores per session, and 28 processes holding one semaphore open;
+  - ~~at most 512 shared semaphores per session, and 28 processes holding one semaphore open~~ (65536 and 136: see the 2026-12-01 addendum);
   - named and shared muxwait semaphores cannot be opened from another process;
   - a semaphore that only a killed process had open is deleted only when another process next creates or opens one;
   - without a session, shared semaphores stay within the process.
@@ -73,3 +73,14 @@ Named and `DC_SEM_SHARED` muxwait semaphores now live in the segment too, liftin
 - **Without a session** named muxwait lists stay within their process, as before.
 
 Tests: `shared_sem.rs` (muxwait slots and junk, lists of events and of mutexes across two simulated processes, owner death through a list, the API routing); `samples/shsem_test` (the child opens, reads and adds to the parent's named list, and the parent's wait ends with the record the child added).
+
+## Addendum (2026-12-01): the documented limits
+
+The *Control Program Guide and Reference* (Semaphores) gives a system-wide limit of 65536 shared semaphores, 65536 private semaphores per process, and 65535 opens of one semaphore (`ERROR_TOO_MANY_OPENS`). Warpine's 512 shared semaphores and its 28 processes per semaphore came from the segment's size, not from the reference.
+
+- **65536 slots.** A handle's low 16 bits already name the slot, so every index is now one. Slots are 4 KB (the muxwait records at their last 512 bytes), which leaves room for 136 openers (`MAX_OPENERS`): Warpine's own limit, past which another process's open is `ERROR_TOO_MANY_OPENS` (unverified; the reference names none).
+- **A sparse segment with a used-slot bitmap** (version 3): the memfd is 256 MB plus a 12 KB header, of which only touched pages take memory. A bit per slot after the header's first page marks it in use (`put` sets it, `free` clears it, a slot without its bit is free); scans visit only marked slots.
+- **Sweeps by slot.** Creating or opening no longer sweeps the whole segment: the slot found by name or handle is swept (`sweep_one`), and the whole segment only when no slot is free. Child reaping (`sweep_after_child`) still sweeps all marked slots.
+- **Private semaphores** stop at 65536 per process with `ERROR_TOO_MANY_SEMAPHORES` (`MAX_PRIVATE_SEMS`, `ipc.rs`).
+
+Tests: `a_semaphore_takes_max_openers_processes`, `create_and_open_sweep_the_slot_they_find`, `private_semaphores_are_limited_to_64k`, the full-segment test at 65536; `samples/semquery_test` (84 checks: 64K private semaphores, then `ERROR_TOO_MANY_SEMAPHORES`).

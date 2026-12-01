@@ -61,16 +61,19 @@ use super::session_threads::Identity;
 pub const SEM_FD_ENV: &str = "WARPINE_SEM_FD";
 /// The bit that marks a shared semaphore's handle.
 pub const SHARED_SEM_BIT: u32 = 0x8000_0000;
-/// Semaphores the segment holds.
-pub const MAX_SHARED_SEMS: usize = 512;
-/// Processes one semaphore records as having it open.
-pub const MAX_OPENERS: usize = 28;
-const SLOT_BYTES: usize = 2048;
-const HEADER_BYTES: usize = 4096;
+/// Semaphores the segment holds: the system-wide limit of the Control
+/// Program Guide (64K shared semaphores); a handle's low 16 bits.
+pub const MAX_SHARED_SEMS: usize = 65536;
+const SLOT_BYTES: usize = 4096;
+/// The used-slot bitmap (a bit per slot, set while it holds a semaphore)
+/// after the header's first page: scans visit only slots in use, so the
+/// sparse memfd's other pages are never touched.
+const BITMAP_AT: usize = 4096;
+const HEADER_BYTES: usize = BITMAP_AT + MAX_SHARED_SEMS / 8;
 pub const SEGMENT_BYTES: usize = HEADER_BYTES + MAX_SHARED_SEMS * SLOT_BYTES;
 const MAGIC: u32 = 0x4D45_5357; // "WSEM"
-/// 2: 2 KB slots with muxwait lists.
-const VERSION: u32 = 2;
+/// 3: 64K slots of 4 KB and the used-slot bitmap.
+const VERSION: u32 = 3;
 /// Offset of the generation word in the header.
 const GENERATION_AT: usize = 8;
 /// The longest semaphore name, `\SEM32\` included.
@@ -78,11 +81,14 @@ const MAX_NAME: usize = 255;
 const NAME_AT: usize = 56;
 const OPENERS_AT: usize = NAME_AT + 256;
 const OPENER_BYTES: usize = 24;
-const _: () = assert!(OPENERS_AT + MAX_OPENERS * OPENER_BYTES <= RECORDS_AT);
-/// A muxwait list's `SEMRECORD`s: handle and user value.
-const RECORDS_AT: usize = 1024;
+/// A muxwait list's `SEMRECORD`s (handle and user value), at the slot's end.
 const RECORD_BYTES: usize = 8;
-const _: () = assert!(RECORDS_AT + MAX_MUXWAIT_SEMS * RECORD_BYTES <= SLOT_BYTES);
+const RECORDS_AT: usize = SLOT_BYTES - MAX_MUXWAIT_SEMS * RECORD_BYTES;
+/// Processes one semaphore records as having it open (136): what fits
+/// between the name and the muxwait list.
+pub const MAX_OPENERS: usize = (RECORDS_AT - OPENERS_AT) / OPENER_BYTES;
+const _: () = assert!(OPENERS_AT + MAX_OPENERS * OPENER_BYTES <= RECORDS_AT);
+const _: () = assert!(MAX_SHARED_SEMS <= 0x1_0000 && HEADER_BYTES.is_multiple_of(4096));
 const KIND_FREE: u32 = 0;
 const KIND_EVENT: u32 = 1;
 const KIND_MUTEX: u32 = 2;
@@ -396,13 +402,78 @@ impl Locked<'_> {
         self.changed = true;
     }
 
-    /// Slot `i` (`None`: free).
-    pub fn slot(&self, i: usize) -> Option<Slot> { Slot::decode(&self.raw(i)) }
+    /// Word `w` of the used-slot bitmap.
+    fn used_word(&self, w: usize) -> u64 {
+        assert!(w < MAX_SHARED_SEMS / 64);
+        // SAFETY: the word lies inside the header (w < MAX_SHARED_SEMS / 64);
+        // it is copied out.
+        unsafe { std::ptr::read_unaligned(self.sems.base.add(BITMAP_AT + w * 8) as *const u64) }
+    }
+
+    fn set_used(&mut self, i: usize, used: bool) {
+        let (w, bit) = (i / 64, 1u64 << (i % 64));
+        let v = if used { self.used_word(w) | bit } else { self.used_word(w) & !bit };
+        // SAFETY: as in `used_word`, writing.
+        unsafe { std::ptr::write_unaligned(self.sems.base.add(BITMAP_AT + w * 8) as *mut u64, v); }
+        self.changed = true;
+    }
+
+    fn is_used(&self, i: usize) -> bool { self.used_word(i / 64) & (1u64 << (i % 64)) != 0 }
+
+    /// The slots marked used, in order.
+    fn used(&self) -> Vec<usize> {
+        let mut out = Vec::new();
+        for w in 0..MAX_SHARED_SEMS / 64 {
+            let mut v = self.used_word(w);
+            while v != 0 {
+                out.push(w * 64 + v.trailing_zeros() as usize);
+                v &= v - 1;
+            }
+        }
+        out
+    }
+
+    /// The first slot not marked used.
+    fn first_free(&self) -> Option<usize> {
+        (0..MAX_SHARED_SEMS / 64).find_map(|w| {
+            let v = self.used_word(w);
+            (v != u64::MAX).then(|| w * 64 + v.trailing_ones() as usize)
+        })
+    }
+
+    /// Slot `i` (`None`: free, unmarked or malformed).
+    pub fn slot(&self, i: usize) -> Option<Slot> {
+        if !self.is_used(i) { return None; }
+        Slot::decode(&self.raw(i))
+    }
+
+    /// The used slot named `name`.
+    fn by_name(&self, name: &str) -> Option<(usize, Slot)> {
+        self.used().into_iter().find_map(|i| self.slot(i).filter(|s| s.name.as_deref() == Some(name)).map(|s| (i, s)))
+    }
+
+    /// Sweep slot `i` alone (`Slot::sweep`): `None` when it is (now) free.
+    fn sweep_one(&mut self, i: usize) -> Option<Slot> {
+        let Some(mut s) = self.slot(i) else {
+            if self.is_used(i) { self.free(i); }
+            return None;
+        };
+        let before = s.clone();
+        if !s.sweep(&*self.sems.alive) {
+            self.free(i);
+            return None;
+        }
+        if s != before { self.put(i, &s); }
+        Some(s)
+    }
 
     /// The generation of slot `i`, free or not.
     fn slot_gen(&self, i: usize) -> u32 { get_u32(&self.raw(i), 4) }
 
-    pub fn put(&mut self, i: usize, slot: &Slot) { self.put_raw(i, &slot.encode()); }
+    pub fn put(&mut self, i: usize, slot: &Slot) {
+        self.put_raw(i, &slot.encode());
+        self.set_used(i, true);
+    }
 
     /// Free slot `i`: a new generation, so its handles are dead.
     pub fn free(&mut self, i: usize) {
@@ -410,6 +481,7 @@ impl Locked<'_> {
         put_u32(&mut b, 0, KIND_FREE);
         put_u32(&mut b, 4, self.slot_gen(i).wrapping_add(1) & 0x7FFF);
         self.put_raw(i, &b);
+        self.set_used(i, false);
     }
 
     /// The semaphore behind handle `h` of kind `kind`.
@@ -422,14 +494,8 @@ impl Locked<'_> {
     /// Sweep every semaphore (see `Slot::sweep`); those left without
     /// openers are deleted.
     pub fn sweep(&mut self) {
-        for i in 0..MAX_SHARED_SEMS {
-            let Some(mut s) = self.slot(i) else { continue };
-            let before = s.clone();
-            if !s.sweep(&*self.sems.alive) {
-                self.free(i);
-            } else if s != before {
-                self.put(i, &s);
-            }
+        for i in self.used() {
+            self.sweep_one(i);
         }
     }
 
@@ -600,11 +666,15 @@ impl SharedSems {
     /// A new semaphore held open by this process; its handle.
     pub fn create_sem(&self, name: Option<String>, attr: u32, state: State) -> Result<u32, u32> {
         self.with_lock(|l| {
-            l.sweep();
-            if let Some(n) = &name && (0..MAX_SHARED_SEMS).any(|i| l.slot(i).is_some_and(|s| s.name.as_ref() == Some(n))) {
+            // Only the slots looked at are swept; the whole segment when
+            // it is full.
+            if let Some(n) = &name && let Some((i, _)) = l.by_name(n) && l.sweep_one(i).is_some() {
                 return Err(ERROR_DUPLICATE_NAME);
             }
-            let i = (0..MAX_SHARED_SEMS).find(|&i| l.slot(i).is_none()).ok_or(ERROR_TOO_MANY_SEMAPHORES)?;
+            let i = match l.first_free() {
+                Some(i) => i,
+                None => { l.sweep(); l.first_free().ok_or(ERROR_TOO_MANY_SEMAPHORES)? }
+            };
             let slot = Slot { generation_no: l.slot_gen(i), attr, name, state, openers: vec![(self.me, 1)] };
             l.put(i, &slot);
             Ok(handle(i, slot.generation_no))
@@ -613,18 +683,19 @@ impl SharedSems {
 
     /// Whether a semaphore of any kind has the name.
     pub fn name_exists(&self, name: &str) -> bool {
-        self.with_lock(|l| (0..MAX_SHARED_SEMS).any(|i| l.slot(i).is_some_and(|s| s.name.as_deref() == Some(name))))
+        self.with_lock(|l| l.by_name(name).is_some_and(|(i, _)| l.sweep_one(i).is_some()))
     }
 
     /// `DosOpen*Sem`: by `name` (canonical), else by handle `h`.
     pub fn open(&self, kind: SemKind, name: Option<&str>, h: u32) -> Result<u32, u32> {
         self.with_lock(|l| {
-            l.sweep();
             let (i, mut s) = match name {
-                Some(n) => (0..MAX_SHARED_SEMS)
-                    .find_map(|i| l.slot(i).filter(|s| s.name.as_deref() == Some(n) && s.kind() == kind).map(|s| (i, s)))
+                Some(n) => l.by_name(n).filter(|(_, s)| s.kind() == kind)
+                    .and_then(|(i, _)| Some((i, l.sweep_one(i)?)))
                     .ok_or(ERROR_SEM_NOT_FOUND)?,
-                None => l.by_handle(h, kind).ok_or(ERROR_INVALID_HANDLE)?,
+                None => l.by_handle(h, kind)
+                    .and_then(|(i, _)| Some((i, l.sweep_one(i)?)))
+                    .ok_or(ERROR_INVALID_HANDLE)?,
             };
             let full = s.openers.len() >= MAX_OPENERS;
             match s.openers.iter_mut().find(|(p, _)| p.os2pid == self.me.os2pid) {
@@ -731,7 +802,7 @@ impl SharedSems {
     pub fn owner_ended(&self, tid: u32) {
         let me = self.me;
         self.with_lock(|l| {
-            for i in 0..MAX_SHARED_SEMS {
+            for i in l.used() {
                 let Some(mut s) = l.slot(i) else { continue };
                 if let State::Mutex { owner, count, died } = &mut s.state
                     && owner.is_some_and(|o| o.proc.os2pid == me.os2pid && o.tid == tid) {
@@ -749,7 +820,7 @@ impl SharedSems {
     pub fn leave(&self) {
         let me = self.me;
         self.with_lock(|l| {
-            for i in 0..MAX_SHARED_SEMS {
+            for i in l.used() {
                 let Some(mut s) = l.slot(i) else { continue };
                 let before = s.clone();
                 s.openers.retain(|(p, _)| p.os2pid != me.os2pid);
@@ -1035,12 +1106,52 @@ mod tests {
         assert_eq!(Slot::decode(&b), None, "owned and died");
     }
 
+    /// MAX_OPENERS processes can hold one semaphore open; one more gets
+    /// ERROR_TOO_MANY_OPENS (a Warpine limit, unverified).
+    #[test]
+    fn a_semaphore_takes_max_openers_processes() {
+        let (a, _) = pair();
+        let h = a.create_sem(Some("\\SEM32\\MANY".into()), 0, State::Event { post_count: 0 }).unwrap();
+        let views: Vec<SharedSems> = (2..=MAX_OPENERS as u32 + 1).map(|n| {
+            SharedSems::map(a.fd.try_clone().unwrap(), proc(n, 1000 + n)).unwrap().with_alive(|_| true)
+        }).collect();
+        let (last, others) = views.split_last().unwrap();
+        for v in others {
+            assert_eq!(v.open(SemKind::Event, Some("\\SEM32\\MANY"), 0), Ok(h));
+        }
+        assert_eq!(MAX_OPENERS, 136);
+        assert_eq!(last.open(SemKind::Event, None, h), Err(ERROR_TOO_MANY_OPENS));
+        assert_eq!(others[0].close(SemKind::Event, h), NO_ERROR);
+        assert_eq!(last.open(SemKind::Event, None, h), Ok(h), "room again");
+    }
+
+    /// Create and open sweep only the slot they look at: a name whose
+    /// holders are all gone is free again, and a slot the bitmap does not
+    /// mark is not a semaphore.
+    #[test]
+    fn create_and_open_sweep_the_slot_they_find() {
+        let (a, b) = pair();
+        let dead = Slot { generation_no: 4, attr: 0, name: Some("\\SEM32\\GONE".into()),
+            state: State::Event { post_count: 0 }, openers: vec![(proc(3, 300), 1)] };
+        a.with_lock(|l| l.put(7, &dead));
+        assert!(!b.name_exists("\\SEM32\\GONE"), "its only opener is dead");
+        a.with_lock(|l| l.put(7, &dead));
+        assert_eq!(b.open(SemKind::Event, Some("\\SEM32\\GONE"), 0), Err(ERROR_SEM_NOT_FOUND));
+        a.with_lock(|l| l.put(7, &dead));
+        assert!(b.create_sem(Some("\\SEM32\\GONE".into()), 0, State::Event { post_count: 0 }).is_ok());
+        // Written without its bit: not there.
+        let live = Slot { name: Some("\\SEM32\\HIDDEN".into()), openers: vec![(proc(1, 100), 1)], ..dead };
+        a.with_lock(|l| l.put_raw(9000, &live.encode()));
+        assert!(!a.name_exists("\\SEM32\\HIDDEN"));
+        assert_eq!(a.open(SemKind::Event, None, handle(9000, 4)), Err(ERROR_INVALID_HANDLE));
+    }
+
     #[test]
     fn handles_name_the_slot_and_its_generation() {
         let h = handle(5, 9);
         assert!(is_shared(h));
         assert_eq!(slot_of(h), Some(5));
-        assert_eq!(slot_of(handle(MAX_SHARED_SEMS, 0)), None);
+        assert_eq!(slot_of(handle(MAX_SHARED_SEMS - 1, 3)), Some(MAX_SHARED_SEMS - 1), "every 16-bit index is a slot");
         assert!(!is_shared(7));
     }
 

@@ -217,7 +217,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - getting a block twice counting once;
   - `ERROR_INVALID_ADDRESS` for a non-block.
 - **Semaphores**:
-  - OS/2's limits;
+  - 136 processes holding one shared semaphore open (the Control Program Guide gives no such limit; its 64K shared, 64K private per process and 65535 opens are followed);
   - the owner-died hand-over when a single thread ends;
   - a count of 0 in `DosQueryMutexSem`;
   - `DCE_POSTONE` / `DCE_AUTORESET`;
