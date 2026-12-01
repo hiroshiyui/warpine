@@ -865,6 +865,10 @@
     P("PROGTYPE", sizeof(PROGTYPE));
     P("PROGTYPE.progc", offsetof(PROGTYPE, progc));
     P("PROGTYPE.fbVisible", offsetof(PROGTYPE, fbVisible));
+    P("PROGTITLE", sizeof(PROGTITLE));
+    P("PROGTITLE.hprog", offsetof(PROGTITLE, hprog));
+    P("PROGTITLE.progt", offsetof(PROGTITLE, progt));
+    P("PROGTITLE.pszTitle", offsetof(PROGTITLE, pszTitle));
     P("PROGDETAILS", sizeof(PROGDETAILS));
     P("PROGDETAILS.Length", offsetof(PROGDETAILS, Length));
     P("PROGDETAILS.progt", offsetof(PROGDETAILS, progt));

@@ -45,6 +45,7 @@
 #define INCL_WIN
 #define INCL_WINSHELLDATA
 #define INCL_WINHELP
+#define INCL_WINPROGRAMLIST
 #define INCL_SHLERRORS
 #define INCL_DOSERRORS
 #include <os2.h>
@@ -321,6 +322,29 @@ static void reset_checks( HAB hab )
     check( "-> its data is back", n, 6 );
 }
 
+/* The 1.x program list: Warpine's is empty and cannot be changed; every
+   call fails with PMERR_INVALID_PROGRAM_HANDLE (unverified). */
+static void program_list_checks( HAB hab )
+{
+    PROGDETAILS pd;
+    PROGTITLE   titles[2];
+    ULONG       count = 7;
+
+    memset( &pd, 0, sizeof( pd ) );
+    pd.Length = sizeof( pd );
+    pd.pszTitle = "Test";
+    pd.pszExecutable = "C:\\TEST.EXE";
+    check( "PrfAddProgram -> NULLHANDLE", PrfAddProgram( HINI_USERPROFILE, &pd, SGH_ROOT ), 0 );
+    check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
+    check( "PrfQueryProgramTitles -> 0", PrfQueryProgramTitles( HINI_USERPROFILE, SGH_ROOT, titles, sizeof( titles ), &count ), 0 );
+    check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
+    check( "PrfQueryDefinition -> 0", PrfQueryDefinition( HINI_USERPROFILE, 1, &pd, sizeof( pd ) ), 0 );
+    check( "PrfChangeProgram -> FALSE", PrfChangeProgram( HINI_USERPROFILE, 1, &pd ), FALSE );
+    check( "PrfRemoveProgram -> FALSE", PrfRemoveProgram( HINI_USERPROFILE, 1 ), FALSE );
+    check( "PrfDestroyGroup -> FALSE", PrfDestroyGroup( HINI_USERPROFILE, 1 ), FALSE );
+    check_error( hab, "-> PMERR_INVALID_PROGRAM_HANDLE", PMERR_INVALID_PROGRAM_HANDLE );
+}
+
 int main( void )
 {
     HAB    hab;
@@ -338,6 +362,7 @@ int main( void )
     profile_checks( hab );
     reset_checks( hab );
     help_checks( hab, frame, client );
+    program_list_checks( hab );
 
     WinDestroyWindow( frame );
     p = append_str( line, "pm_profile_test: done " );

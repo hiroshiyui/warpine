@@ -42,7 +42,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Asynchronous I/O**: a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
 - [ ] **UTF-8 for new programs**: an opt-in per program making codepage 1208 its process codepage, so text passes through as UTF-8 (ADR-0008); old programs keep theirs.
 - [ ] **Services**: a service manager (start on demand, restart on failure, ordered dependencies) in place of `CONFIG.SYS`'s `RUN=` lines; needs an ADR.
-- [ ] **Profiles**: program-list calls, `PRF16*` / `WIN16*` exports; 🚧 binary OS/2 INI files.
+- [ ] **Profiles**: `PRF16*` / `WIN16*` exports; 🚧 binary OS/2 INI files; 🚧 the 1.x program-list calls are stubs (an empty list: no public description) until program objects come from the Workplace Shell side (`WPProgram`), when they become a layer over it.
 - [ ] **CONFIG.SYS** (ADR-0032, 0092): 🚧 `THREADS=`'s lower bound and the parsing details (clamping, case, spaces, `REM`): `CMDREF.INF` confirms the maximum 4095 and the default 64, nothing more.
 - [ ] **Compatibility chart** (ADR-0033): date the `unknown` exports (22 of os2386.lib, 7 elsewhere); check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`); 🚧 the SO32DLL / TCP32DLL split; chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI, TCPIP32.
 

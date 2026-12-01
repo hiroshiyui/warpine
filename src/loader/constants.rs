@@ -2321,6 +2321,9 @@ pub const PRFPROFILE_SIZE: u32 = 16;
 /// Posted to every message queue when `PrfReset` changes the user profile.
 pub const PL_ALTERED: u32 = 0x008E;
 pub const PMERR_INVALID_INI_FILE_HANDLE:  u32 = 0x1115;
+pub const PMERR_INVALID_PROGRAM_HANDLE:   u32 = 0x110F;
+/// The program list's top group (`SGH_ROOT`, `pmwin.h`).
+pub const SGH_ROOT: u32 = 0xFFFF_FFFF;
 pub const PMERR_INI_FILE_IS_SYS_OR_USER:  u32 = 0x1124;
 pub const PMERR_OPENING_INI_FILE:         u32 = 0x1301;
 pub const PMERR_INI_FILE_CORRUPT:         u32 = 0x1302;

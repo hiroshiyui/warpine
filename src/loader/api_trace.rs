@@ -457,8 +457,14 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             101 => "PrfQueryProfileSize",
             102 => "PrfOpenProfile",
             103 => "PrfCloseProfile",
+            104 => "PrfRemoveProgram",
+            106 => "PrfDestroyGroup",
             107 => "PrfQueryProfile",
             108 => "PrfReset",
+            109 => "PrfAddProgram",
+            110 => "PrfChangeProgram",
+            111 => "PrfQueryDefinition",
+            113 => "PrfQueryProgramTitles",
             114 => "PrfQueryProfileInt",
             115 => "PrfQueryProfileString",
             116 => "PrfWriteProfileString",
@@ -1569,7 +1575,8 @@ mod tests {
         assert_eq!(ordinal_to_name(PMSHAPI_BASE + 101), "PrfQueryProfileSize");
         assert_eq!(ordinal_to_name(PMSHAPI_BASE + 102), "PrfOpenProfile");
         assert_eq!(ordinal_to_name(PMSHAPI_BASE + 118), "PrfWriteProfileData");
-        assert_eq!(ordinal_to_name(PMSHAPI_BASE + 104), "?");
+        assert_eq!(ordinal_to_name(PMSHAPI_BASE + 104), "PrfRemoveProgram");
+        assert_eq!(ordinal_to_name(PMSHAPI_BASE + 105), "?");
         assert_eq!(ordinal_to_name(HELPMGR_BASE + 51), "WinCreateHelpInstance");
         assert_eq!(ordinal_to_name(HELPMGR_BASE + 56), "WinCreateHelpTable");
         assert_eq!(ordinal_to_name(HELPMGR_BASE + 74), "?");

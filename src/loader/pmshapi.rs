@@ -292,6 +292,17 @@ impl super::Loader {
         self.prf_result(tid, r)
     }
 
+    /// The program list of OS/2 1.x's Desktop Manager (`PrfAddProgram`,
+    /// `PrfChangeProgram`, `PrfDestroyGroup`, `PrfQueryDefinition`,
+    /// `PrfQueryProgramTitles`, `PrfRemoveProgram`): no public description
+    /// says how it behaves, so Warpine's list is empty and cannot be
+    /// changed — each call returns 0 (NULLHANDLE / FALSE / no bytes, no
+    /// titles) with `PMERR_INVALID_PROGRAM_HANDLE` (unverified). Program
+    /// objects are to come from the Workplace Shell side (`WPProgram`).
+    pub fn prf_program_list_stub(&self, tid: u32) -> u32 {
+        self.prf_result(tid, Err(PMERR_INVALID_PROGRAM_HANDLE))
+    }
+
     /// PrfReset(hab, pPrfProfile) → BOOL: make `pszUserName` the user
     /// profile of the session (made when missing; relative to the current
     /// directory), then post `PL_ALTERED` to every message queue of the
@@ -565,6 +576,17 @@ mod tests {
         l.guest_write_bytes(at, s).unwrap();
         l.guest_write::<u8>(at + s.len() as u32, 0).unwrap();
         at
+    }
+
+    /// The program-list calls fail cleanly: 0 and PMERR_INVALID_PROGRAM_HANDLE.
+    #[test]
+    fn the_program_list_is_empty() {
+        let l = Loader::new_mock();
+        for ord in [104, 106, 109, 110, 111, 113] {
+            let e = super::super::api_registry::find(PMSHAPI_BASE + ord).expect("registered");
+            assert_eq!(l.prf_program_list_stub(TID), 0, "{}", e.name);
+            assert_eq!(last_error(&l), PMERR_INVALID_PROGRAM_HANDLE, "{}", e.name);
+        }
     }
 
     fn last_error(l: &Loader) -> u32 {

@@ -4097,7 +4097,7 @@ fn gui_pm_profile_test_reads_and_writes_profiles() {
     let drive = tempfile::tempdir().expect("tempdir");
     let xdg = drive.path().to_str().unwrap();
     if !assert_scripted_checks_pass_env("samples/pm_profile_test/pm_profile_test.exe",
-                                        "pm_profile_test", 85, "5000 quit\n",
+                                        "pm_profile_test", 94, "5000 quit\n",
                                         &[("XDG_DATA_HOME", xdg)]) {
         return;
     }

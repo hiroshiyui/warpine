@@ -797,10 +797,22 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| ApiResult::Normal(l.prf_open_profile(i,a[0],a[1])) },
     ApiEntry { ordinal: PMSHAPI_BASE + 103, module: "PMSHAPI", name: "PrfCloseProfile",       argc: 1,
                handler: |l,_v,i,a| ApiResult::Normal(l.prf_close_profile(i,a[0])) },
+    ApiEntry { ordinal: PMSHAPI_BASE + 104, module: "PMSHAPI", name: "PrfRemoveProgram",      argc: 2,
+               handler: |l,_v,i,_a| ApiResult::Normal(l.prf_program_list_stub(i)) },
+    ApiEntry { ordinal: PMSHAPI_BASE + 106, module: "PMSHAPI", name: "PrfDestroyGroup",       argc: 2,
+               handler: |l,_v,i,_a| ApiResult::Normal(l.prf_program_list_stub(i)) },
     ApiEntry { ordinal: PMSHAPI_BASE + 107, module: "PMSHAPI", name: "PrfQueryProfile",       argc: 2,
                handler: |l,_v,i,a| ApiResult::Normal(l.prf_query_profile(i,a[0],a[1])) },
     ApiEntry { ordinal: PMSHAPI_BASE + 108, module: "PMSHAPI", name: "PrfReset",              argc: 2,
                handler: |l,_v,i,a| ApiResult::Normal(l.prf_reset(i,a[0],a[1])) },
+    ApiEntry { ordinal: PMSHAPI_BASE + 109, module: "PMSHAPI", name: "PrfAddProgram",         argc: 3,
+               handler: |l,_v,i,_a| ApiResult::Normal(l.prf_program_list_stub(i)) },
+    ApiEntry { ordinal: PMSHAPI_BASE + 110, module: "PMSHAPI", name: "PrfChangeProgram",      argc: 3,
+               handler: |l,_v,i,_a| ApiResult::Normal(l.prf_program_list_stub(i)) },
+    ApiEntry { ordinal: PMSHAPI_BASE + 111, module: "PMSHAPI", name: "PrfQueryDefinition",    argc: 4,
+               handler: |l,_v,i,_a| ApiResult::Normal(l.prf_program_list_stub(i)) },
+    ApiEntry { ordinal: PMSHAPI_BASE + 113, module: "PMSHAPI", name: "PrfQueryProgramTitles", argc: 5,
+               handler: |l,_v,i,_a| ApiResult::Normal(l.prf_program_list_stub(i)) },
     ApiEntry { ordinal: PMSHAPI_BASE + 114, module: "PMSHAPI", name: "PrfQueryProfileInt",    argc: 4,
                handler: |l,_v,i,a| ApiResult::Normal(l.prf_query_profile_int(i,a[0],a[1],a[2],a[3])) },
     ApiEntry { ordinal: PMSHAPI_BASE + 115, module: "PMSHAPI", name: "PrfQueryProfileString", argc: 6,
@@ -1464,6 +1476,9 @@ const STUB_ORDINALS: &[u32] = &[
     // The REXX macro space is not there (ADR-0085).
     REXXAPI_BASE + 22, REXXAPI_BASE + 23, REXXAPI_BASE + 24, REXXAPI_BASE + 25,
     REXXAPI_BASE + 26, REXXAPI_BASE + 27, REXXAPI_BASE + 28,
+    // The 1.x program list: empty, no public description (TODOs).
+    PMSHAPI_BASE + 104, PMSHAPI_BASE + 106, PMSHAPI_BASE + 109, PMSHAPI_BASE + 110,
+    PMSHAPI_BASE + 111, PMSHAPI_BASE + 113,
 ];
 
 /// VIOCALLS ordinals of `viocalls.rs` (31 implemented, 2 stubs).

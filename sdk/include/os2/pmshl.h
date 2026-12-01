@@ -105,6 +105,26 @@ typedef struct _PROGDETAILS {
     SWP      swpInitial;
 } PROGDETAILS, *PPROGDETAILS;
 
+/* ── The program list (OS/2 1.x's Desktop Manager) ─────────────────────
+   Declared for source compatibility; Warpine's list is empty and cannot
+   be changed (every call fails with PMERR_INVALID_PROGRAM_HANDLE). */
+typedef LHANDLE HPROGRAM, *PHPROGRAM;
+#define SGH_ROOT ((HPROGRAM)-1)
+
+typedef struct _PROGTITLE {
+    HPROGRAM hprog;
+    PROGTYPE progt;
+    PSZ      pszTitle;
+} PROGTITLE, *PPROGTITLE;
+
+HPROGRAM APIENTRY PrfAddProgram(HINI hini, PPROGDETAILS pDetails, HPROGRAM hprogGroup);
+BOOL     APIENTRY PrfChangeProgram(HINI hini, HPROGRAM hprog, PPROGDETAILS pDetails);
+BOOL     APIENTRY PrfDestroyGroup(HINI hini, HPROGRAM hprogGroup);
+ULONG    APIENTRY PrfQueryDefinition(HINI hini, HPROGRAM hprog, PPROGDETAILS pDetails, ULONG ulBufferLength);
+ULONG    APIENTRY PrfQueryProgramTitles(HINI hini, HPROGRAM hprogGroup, PPROGTITLE pTitles, ULONG ulBufferLength,
+                                        PULONG pulCount);
+BOOL     APIENTRY PrfRemoveProgram(HINI hini, HPROGRAM hprog);
+
 HAPP    APIENTRY WinStartApp(HWND hwndNotify, PPROGDETAILS pDetails, PCSZ pszParams, PVOID Reserved,
                              ULONG fbOptions);
 BOOL    APIENTRY WinTerminateApp(HAPP happ);

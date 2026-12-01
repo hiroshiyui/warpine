@@ -291,6 +291,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `DOSSUB_SPARSE_OBJ` / `DOSSUB_SERIALIZE` changing nothing;
   - shared pools (ADR-0133): every pool in shared memory being the session's, attaches counted per process (unsetting without one `ERROR_DOSSUB_CORRUPTED`), `ERROR_INVALID_PARAMETER` for a pool outside a block the caller holds, the 256-pool / 1024-range / 256-process limits.
 - **Profiles**:
+  - the program-list stubs (an empty list; every call 0 with `PMERR_INVALID_PROGRAM_HANDLE`);
   - a truncated `PrfQueryProfileData` returning TRUE, and a truncated string forced to end in NUL;
   - list sizes and counts;
   - `HINI_PROFILE` merging;

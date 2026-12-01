@@ -815,7 +815,7 @@ PrfQueryProfileSize (101), PrfOpenProfile (102), PrfCloseProfile (103), PrfQuery
 - **Queries.** Names are case-sensitive. A string is stored with its NUL; `PrfQueryProfileString` returns the bytes written including the NUL (truncated to the buffer, still NUL-terminated) or, for a missing key, the default (no default: 0 bytes) and records `PMERR_NOT_IN_IDX`. `PrfQueryProfileInt` reads an optional `-` and the digits that follow ("123xyz" → 123; no digits → 0); a missing key returns the default. A NULL application lists the applications, a NULL key the keys of an application: NUL-terminated names ending with a second NUL; the returned length leaves out the final NUL, and a list cut short by the buffer is not double-terminated. `PrfQueryProfileSize` reports the value's size, or the whole list's (both NULs included). `PrfQueryProfileData` copies what fits and sets `*pulBufferMax` to the bytes copied.
 - **Writes.** NULL data deletes a key, a NULL key the whole application; deleting what does not exist succeeds. Values are limited to 64 KB.
 - **Errors** (`WinGetLastError`): `PMERR_INVALID_INI_FILE_HANDLE`, `PMERR_NOT_IN_IDX`, `PMERR_INVALID_PARM` (NULL application for a write, a string or buffer outside guest memory, a value over 64 KB), `PMERR_OPENING_INI_FILE`, `PMERR_INI_FILE_CORRUPT`, `PMERR_INI_WRITE_FAIL`, `PMERR_INI_FILE_IS_SYS_OR_USER`.
-- Not implemented: `PrfQueryProfile` / `PrfReset`, the program-list calls (`PrfAddProgram`, …), the 16-bit `PRF16*` entry points.
+- The program list of OS/2 1.x's Desktop Manager is a stub: no public description says how it behaves, so the list is empty and cannot be changed — `PrfAddProgram`, `PrfChangeProgram`, `PrfDestroyGroup`, `PrfQueryDefinition`, `PrfQueryProgramTitles` and `PrfRemoveProgram` return 0 (NULLHANDLE / FALSE) with `PMERR_INVALID_PROGRAM_HANDLE` (unverified); `PrfCreateGroup`, `PrfQueryProgramCategory` and `PrfQueryProgramHandle` have no public ordinals and are not there. Program objects are to come from the Workplace Shell (`WPProgram`). Not implemented: the 16-bit `PRF16*` entry points.
 
 ### PMSHAPI — applications and switch list (10 APIs)
 
@@ -1235,7 +1235,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 612 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 438 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 618 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 438 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1250,7 +1250,7 @@ Counts are taken from the static registry (`api_registry.rs`, 612 entries) and t
 | VIOCALLS | sub-dispatcher | 31 | 2 | 33 |
 | KBDCALLS | sub-dispatcher | 15 | 0 | 15 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
-| PMSHAPI (profiles, applications, switch list) | registry | 20 | 0 | 20 |
+| PMSHAPI (profiles, applications, switch list) | registry | 20 | 6 | 26 |
 | HELPMGR (no viewer) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
@@ -1262,7 +1262,7 @@ Counts are taken from the static registry (`api_registry.rs`, 612 entries) and t
 | PMWP (window positions, Workplace objects) | registry | 6 | 0 | 6 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1031** | **19** | **1050** |
+| **Total** | | **1031** | **25** | **1056** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 
