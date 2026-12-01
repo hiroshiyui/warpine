@@ -28,6 +28,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
 
 ### Fixed
+- **The Far16 thunk bypass on Intel CPUs**: restoring the flat segments after a bypassed Far16 call patched base and limit but kept the 16-bit stack tile's G = 0 (its `LSS` now succeeds, ADR-0134), a 4 GB limit with G = 0 that Intel's VM entry refuses (`bigdata_test` failed on Intel runners). The bypass and the 16-bit API return path now load segments whole from their descriptors, and every `set_sregs` refuses a segment whose limit and granularity disagree, on AMD too.
 - **`DosFlatToSel` / `DosSelToFlat` take EAX** and answer in EAX, as Open Watcom's Far16 thunks call them (`mov eax, esp; call DosFlatToSel`); they read the stack, so a thunk got a wrong stack selector. With the LDT (ADR-0134) its pushes went to that wrong tile, into `bigdata_test`'s data. `infoseg_test` declares `DosSelToFlat` so (Watcom `#pragma aux`, GCC `regparm(1)`).
 - **`samples/build_sdk.sh`** skips `ne_startup_test` (assembly), which broke the GCC / clang sample builds.
 - **16-bit DOSCALLS ordinals**: 41, 49, 91, 92 and 94 were handled as `DosSetSigHandler`, `DosSetVec`, —, `DosGetPID` and `DosGetEnv` with wrong argument sizes, so a caller's stack was cleaned up wrongly; they are `DosGetHugeShift`, `DosGetMachineMode`, `DosGetEnv`, `DosGetVersion` and `DosGetPID` (Open Watcom's import library).

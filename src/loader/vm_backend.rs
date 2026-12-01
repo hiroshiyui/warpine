@@ -74,6 +74,18 @@ pub struct GuestSegment {
     pub unusable: u8,
 }
 
+impl GuestSegment {
+    /// Whether the limit agrees with the granularity bit, as Intel's VM
+    /// entry demands of a usable segment (SDM vol. 3, 28.3.1.2): a limit
+    /// whose low 12 bits are not all ones needs G = 0, one above 1 MB − 1
+    /// needs G = 1. AMD does not check; Warpine holds every CPU to it, so
+    /// that a state Intel would refuse fails everywhere.
+    pub fn granularity_consistent(&self) -> bool {
+        if self.present == 0 || self.unusable != 0 { return true; }
+        (self.limit & 0xFFF == 0xFFF || self.g == 0) && (self.limit <= 0xF_FFFF || self.g == 1)
+    }
+}
+
 // ── Special registers ────────────────────────────────────────────────────────
 
 /// Guest special-register state: segment registers, descriptor table bases,
@@ -102,6 +114,15 @@ pub struct GuestSregs {
     pub cr4: u64,
     /// The extended feature enable register (`EFER.NXE`, ADR-0131).
     pub efer: u64,
+}
+
+impl GuestSregs {
+    /// The first segment register whose limit and granularity disagree
+    /// (`GuestSegment::granularity_consistent`), by name.
+    pub fn inconsistent_segment(&self) -> Option<&'static str> {
+        [("CS", &self.cs), ("DS", &self.ds), ("ES", &self.es), ("FS", &self.fs), ("GS", &self.gs), ("SS", &self.ss)]
+            .into_iter().find(|(_, s)| !s.granularity_consistent()).map(|(n, _)| n)
+    }
 }
 
 // ── vCPU kick ────────────────────────────────────────────────────────────────
@@ -256,7 +277,13 @@ pub mod mock {
         fn get_regs(&self) -> Result<GuestRegs, String>          { Ok(self.regs.clone()) }
         fn set_regs(&mut self, r: &GuestRegs) -> Result<(), String> { self.regs = r.clone(); Ok(()) }
         fn get_sregs(&self) -> Result<GuestSregs, String>         { Ok(self.sregs.clone()) }
-        fn set_sregs(&mut self, s: &GuestSregs) -> Result<(), String> { self.sregs = s.clone(); Ok(()) }
+        fn set_sregs(&mut self, s: &GuestSregs) -> Result<(), String> {
+            if let Some(seg) = s.inconsistent_segment() {
+                return Err(format!("{seg}: limit and granularity disagree"));
+            }
+            self.sregs = s.clone();
+            Ok(())
+        }
         fn enable_software_breakpoints(&mut self) -> Result<(), String> { Ok(()) }
         fn set_single_step(&mut self, _enabled: bool) -> Result<(), String> { Ok(()) }
         fn clear_pending_events(&mut self) -> Result<(), String> { Ok(()) }
@@ -284,5 +311,28 @@ pub mod mock {
         assert!(matches!(vcpu.run(), Ok(VmExit::Interrupted)));
         assert!(matches!(vcpu.run(), Ok(VmExit::Debug)), "kicks before the exit count once");
         assert_eq!(vcpu.kick.kicks.load(Ordering::SeqCst), 2);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Intel's VM-entry rule for limit and granularity: the flat 4 GB
+    /// segments need G = 1, 64 KB tiles G = 0, and a 4 GB limit with G = 0
+    /// (the Far16 bypass's old mistake) is refused, by the mock too.
+    #[test]
+    fn limits_must_agree_with_granularity() {
+        let seg = |limit, g| GuestSegment { limit, g, present: 1, s: 1, type_: 3, ..Default::default() };
+        assert!(seg(0xFFFF_FFFF, 1).granularity_consistent());
+        assert!(seg(0xFFFF, 0).granularity_consistent());
+        assert!(seg(0xFFF, 0).granularity_consistent() && seg(0xFFF, 1).granularity_consistent());
+        assert!(!seg(0xFFFF_FFFF, 0).granularity_consistent(), "a 4 GB limit needs G = 1");
+        assert!(!seg(0x1FF, 1).granularity_consistent(), "a byte limit needs G = 0");
+        assert!(GuestSegment { limit: 0xFFFF_FFFF, ..Default::default() }.granularity_consistent(), "not present: not checked");
+        let mut vcpu = mock::MockVcpu::new();
+        let bad = GuestSregs { ss: seg(0xFFFF_FFFF, 0), ..Default::default() };
+        assert_eq!(bad.inconsistent_segment(), Some("SS"));
+        assert!(vcpu.set_sregs(&bad).is_err());
     }
 }

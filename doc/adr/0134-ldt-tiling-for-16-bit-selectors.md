@@ -24,6 +24,7 @@ Warpine put its tiles in the GDT, six descriptors in: tile `i` had the selector 
 - One descriptor per tile: a tile is code or data, never both, as on OS/2. A 16-bit program's segments each have a tile of their own already.
 - The GDT shrinks from 6153 to 2058 descriptors; the selectors of the ring-0 descriptors and the TSS move with it (they are constants, never seen by guests).
 - With a real LDT, Open Watcom's Far16 thunks get further than before: their `LSS` to the stack's tile succeeds, so the stack selector must be right. `DosFlatToSel` / `DosSelToFlat` therefore take EAX and answer in EAX, as those thunks call them (`mov eax, esp; call DosFlatToSel`), not the stack, which they had read.
+- The bypass of a Far16 call (until step 3) restores the flat segments whole from their descriptors: patching base and limit over the 16-bit stack tile kept its G = 0, which Intel's VM entry refuses with a 4 GB limit (AMD does not check). Every `set_sregs` now refuses such a segment on any CPU (`GuestSegment::granularity_consistent`).
 - Selectors programs saw before change value (the GDT tile `0x30 + 8 i` becomes the LDT tile `8 i + 7`); nothing in the SDK hard-coded them.
 
 Warpine's own choices (unverified): an LDT shared by the threads of a process and not by processes (each Warpine process is a host process anyway, ADR-0020); every tile present as data until something else is there; the accessed bit preset.

@@ -224,6 +224,10 @@ impl VcpuBackend for KvmVcpu {
     }
 
     fn set_sregs(&mut self, g: &GuestSregs) -> Result<(), String> {
+        // A segment Intel's VM entry would refuse is refused on every CPU.
+        if let Some(seg) = g.inconsistent_segment() {
+            return Err(format!("{seg}: limit and granularity disagree"));
+        }
         // Read current sregs first so that KVM-internal fields (EFER,
         // interrupt shadow, APIC base, etc.) are preserved.
         let mut s = self.fd.get_sregs().map_err(|e| e.to_string())?;

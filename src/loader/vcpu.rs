@@ -899,7 +899,7 @@ impl super::Loader {
 
                                     if let Some(ebp) = saved_ebp {
                                         // Read saved registers from [EBP+0..EBP+24]
-                                        let s_ds  = self.guest_read::<u32>(ebp).unwrap_or(0x10);
+                                        let _s_ds = self.guest_read::<u32>(ebp).unwrap_or(0x10);
                                         let _s_es = self.guest_read::<u32>(ebp + 4).unwrap_or(0x10);
                                         let s_edx = self.guest_read::<u32>(ebp + 8).unwrap_or(0);
                                         let s_ebx = self.guest_read::<u32>(ebp + 12).unwrap_or(0);
@@ -925,21 +925,18 @@ impl super::Loader {
                                         vcpu.set_regs(&regs).unwrap();
 
                                         let mut sregs = vcpu.get_sregs().unwrap();
-                                        // Restore all segments to 32-bit flat, at ring 3.
-                                        let ring = super::ring::USER_RING;
-                                        sregs.cs.selector = super::ring::user_selector(0x08);
-                                        sregs.cs.base = 0;
-                                        sregs.cs.limit = 0xFFFFFFFF;
-                                        sregs.cs.db = 1;
-                                        sregs.cs.type_ = 0x0B;
-                                        sregs.cs.dpl = ring;
-                                        for seg in [&mut sregs.ds, &mut sregs.es, &mut sregs.ss] {
-                                            seg.selector = s_ds as u16; // typically 0x10 (0x13 at ring 3)
-                                            seg.base = 0;
-                                            seg.limit = 0xFFFFFFFF;
-                                            seg.db = 1;
-                                            seg.type_ = 0x03;
-                                            seg.dpl = ring;
+                                        // Restore the 32-bit flat segments at ring 3,
+                                        // each whole from its descriptor: the thunk's
+                                        // LSS may have left SS a 16-bit LDT tile
+                                        // (G = 0, B = 0), and patching only base and
+                                        // limit made a state Intel's VM entry refuses
+                                        // (a 4 GB limit with G = 0).
+                                        if let (Some(cs), Some(data)) = (self.gdt_segment(super::ring::user_selector(0x08)),
+                                                                         self.gdt_segment(super::ring::user_selector(0x10))) {
+                                            sregs.cs = cs;
+                                            sregs.ds = data.clone();
+                                            sregs.es = data.clone();
+                                            sregs.ss = data;
                                         }
                                         vcpu.set_sregs(&sregs).unwrap();
                                         continue;
@@ -1128,15 +1125,13 @@ impl super::Loader {
                         // Set return CS:IP
                         regs.rip = ret_ip as u64;
                         vcpu.set_regs(&regs).unwrap();
-                        // Update CS segment register to the return code segment
+                        // CS becomes the return code segment, whole from its
+                        // descriptor (every field, so that VM entry finds a
+                        // consistent segment on any CPU).
                         let mut sregs = vcpu.get_sregs().unwrap();
-                        sregs.cs.base     = self.gdt_entry_base(ret_cs_sel) as u64;
-                        sregs.cs.limit    = self.gdt_entry_limit(ret_cs_sel);
-                        sregs.cs.selector = ret_cs_sel;
-                        sregs.cs.type_    = 11; // code, exec+read
-                        sregs.cs.db       = 0; // 16-bit
-                        sregs.cs.present  = 1;
-                        sregs.cs.s        = 1;
+                        if let Some(cs) = self.gdt_segment(ret_cs_sel) {
+                            sregs.cs = cs;
+                        }
                         vcpu.set_sregs(&sregs).unwrap();
                         continue;
                     }
