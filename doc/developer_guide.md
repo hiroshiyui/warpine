@@ -924,7 +924,7 @@ There is no `FID_SYSMENU` window. `WinDefWindowProc` / `WinDefDlgProc` turn `WM_
 
 ## Text-Mode Console Subsystem
 
-**Modules:** `src/loader/console.rs`, `src/loader/viocalls.rs`, `src/loader/vio_text.rs`, `src/loader/vio_lvb.rs`, `src/loader/vio_fullscreen.rs`, `src/loader/vio_font.rs`, `src/loader/kbdcalls.rs`, `src/gui/text_renderer.rs`
+**Modules:** `src/loader/console.rs`, `src/loader/viocalls.rs`, `src/loader/vio_text.rs`, `src/loader/vio_lvb.rs`, `src/loader/vio_fullscreen.rs`, `src/loader/vio_font.rs`, `src/loader/kbdcalls.rs`, `src/loader/kbd_line.rs`, `src/gui/text_renderer.rs`
 
 OS/2 text-mode applications use two subsystems: **VIOCALLS** (Video I/O) for screen output and **KBDCALLS** (Keyboard) for input.
 
@@ -2050,6 +2050,7 @@ src/
     vio_font.rs        VioGetFont / VioSetFont: the 8 × 16 font, a program's own
     kbdcalls.rs        KBDCALLS API: KbdCharIn (kbd_queue in SDL, termios in terminal),
                        KbdStringIn, KbdGet/SetStatus, KbdPeek, KbdOpen, KbdGet/SetCp, …
+    kbd_line.rs        KbdStringIn's line editing: the template, F1 / F3 / Esc, terminal sequences
     stubs.rs           Stub handlers for unimplemented/low-priority APIs
     process.rs         ProcessManager: DosExecPgm, DosWaitChild, directory tracking
     vfs.rs             VfsBackend trait, DriveManager, Os2Error, OS/2 data types, handle types

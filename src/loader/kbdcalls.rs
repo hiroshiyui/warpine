@@ -10,6 +10,7 @@ use std::time::Duration;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::console::{map_key_to_os2, HostInput};
+use super::kbd_line::{KeyIn, LineEditor};
 
 /// `KBDINFO`'s size, its `cb`.
 const KBDINFO_SIZE: u16 = 10;
@@ -436,6 +437,17 @@ impl super::Loader {
         } else {
             return ERROR_INVALID_FUNCTION;
         };
+        if self.shared.use_sdl_text.load(Ordering::Relaxed) {
+            // An SDL window: the keys it queued, by scan code.
+            let binary = self.string_in_binary();
+            return self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || {
+                let next = self.shared.kbd_queue.lock().unwrap().pop_front();
+                match next {
+                    Some(ki) => super::kbd_line::sdl_key(ki.ch, ki.scan, binary).unwrap_or(KeyIn::Empty),
+                    None => KeyIn::Empty,
+                }
+            });
+        }
 
         // Ensure raw mode
         {
@@ -446,76 +458,86 @@ impl super::Loader {
                                 || self.shared.console_mgr.lock_or_recover().read_input())
     }
 
-    /// `KbdStringIn` from the host's standard input, as `KbdSetStatus` set
-    /// the keyboard (KBD reference):
+    /// Whether `KbdSetStatus` set binary mode.
+    fn string_in_binary(&self) -> bool {
+        self.shared.console_mgr.lock_or_recover().kbd.mask & super::vio_text::KEYBOARD_BINARY_MODE != 0
+    }
+
+    /// `KbdStringIn` from the host's standard input: in ASCII mode the
+    /// editing keys' escape sequences decoded (`kbd_line::TermKeys`), in
+    /// binary mode every byte as it is.
+    fn kbd_string_in_host(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
+                          read: impl FnMut() -> HostInput) -> u32 {
+        let binary = self.string_in_binary();
+        let mut keys = super::kbd_line::TermKeys::new(read);
+        self.kbd_string_in_keys(p_buf, p_length, max_len, wait, || {
+            if binary { keys.next_byte() } else { keys.next_key() }
+        })
+    }
+
+    /// `KbdStringIn` over `next` keys, as `KbdSetStatus` set the keyboard
+    /// (KBD reference):
     /// - ASCII mode: characters go into the buffer, Backspace takes the last
-    ///   one back, and the turnaround character (not stored) or a full
-    ///   buffer ends the call; each character is echoed when echo is on;
-    /// - binary mode: every byte goes into the buffer, nothing is echoed,
-    ///   and only a full buffer ends the call.
+    ///   one back, the editing keys recall the template — the `cchIn` bytes
+    ///   of the buffer on entry (`kbd_line`) — and the turnaround character
+    ///   (not stored) or a full buffer ends the call; what is typed is
+    ///   echoed when echo is on;
+    /// - binary mode: every byte goes into the buffer (an extended key as
+    ///   two), nothing is echoed, and only a full buffer ends the call.
     ///
     /// At most 255 bytes. At the end of piped input a partly read line is
     /// returned as if it had ended; with nothing read, a waiting call ends
     /// the process (`kbd_end_of_input`).
-    fn kbd_string_in_host(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
-                          mut read: impl FnMut() -> HostInput) -> u32 {
+    fn kbd_string_in_keys(&self, p_buf: u32, p_length: u32, max_len: u32, wait: u32,
+                          mut next: impl FnMut() -> KeyIn) -> u32 {
         use super::vio_text::{KEYBOARD_BINARY_MODE, KEYBOARD_ECHO_ON};
         const MAX_STRING_IN: u32 = 255;
         let (binary, echo, turnaround) = {
             let k = &self.shared.console_mgr.lock_or_recover().kbd;
             (k.mask & KEYBOARD_BINARY_MODE != 0, k.mask & KEYBOARD_ECHO_ON != 0, (k.turnaround & 0x00FF) as u8)
         };
-        let max_len = max_len.min(MAX_STRING_IN);
-        let mut count = 0u32;
+        let max_len = max_len.min(MAX_STRING_IN) as usize;
+        // The template: the buffer's first cchIn bytes (0: no recall).
+        let template_len = (self.guest_read::<u16>(p_length + 2).unwrap_or(0) as usize).min(max_len);
+        let template = if binary || template_len == 0 { Vec::new() } else {
+            self.guest_read_bytes(p_buf, template_len).unwrap_or_default()
+        };
+        let mut line = LineEditor::new(template, max_len);
+        let show = |bytes: &[u8]| {
+            if echo && !bytes.is_empty() {
+                let cp = self.shared.active_codepage.load(Ordering::Relaxed);
+                self.shared.console_mgr.lock_or_recover().write_tty(bytes, cp);
+            }
+        };
         loop {
-            if self.shutting_down() || count >= max_len { break; }
+            if self.shutting_down() || line.full() { break; }
             // A signal: with nothing typed yet the call is made again after
             // it; a partly typed line is returned as it is.
             if self.interrupted() {
-                if count == 0 { self.interrupt_restart(); }
+                if line.line.is_empty() { self.interrupt_restart(); }
                 break;
             }
-
-            let byte = match read() {
-                HostInput::Byte(b) if self.keyboard_signal(b) => None,
-                HostInput::Byte(b) => Some(b),
-                HostInput::Empty => None,
-                HostInput::EndOfInput if count > 0 || wait == IO_NOWAIT => break,
-                HostInput::EndOfInput => return self.kbd_end_of_input(),
-            };
-
-            if let Some(b) = byte {
-                if binary {
-                    if self.guest_write::<u8>(p_buf + count, b).is_none() { return ERROR_KBD_PARAMETER; }
-                    count += 1;
-                } else if b == turnaround {
-                    break;
-                } else if b == 0x08 || b == 0x7F {
-                    // Backspace: the last character goes.
-                    if count > 0 {
-                        count -= 1;
-                        if echo {
-                            self.shared.console_mgr.lock_or_recover().write_tty(b"\x08 \x08", 437);
-                        }
-                    }
-                } else if b >= 0x20 {
-                    if self.guest_write::<u8>(p_buf + count, b).is_none() { return ERROR_KBD_PARAMETER; }
-                    count += 1;
-                    if echo {
-                        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-                        self.shared.console_mgr.lock_or_recover().write_tty(&[b], cp);
-                    }
+            match next() {
+                KeyIn::Byte(b) if self.keyboard_signal(b) => {}
+                KeyIn::Byte(b) if binary => { line.line.push(b); }
+                KeyIn::Ext(lead, scan) if binary => {
+                    line.line.push(lead);
+                    if !line.full() { line.line.push(scan); }
                 }
-            } else if wait == IO_NOWAIT {
-                break;
-            } else {
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                KeyIn::Byte(b) if b == turnaround => break,
+                KeyIn::Byte(0x08 | 0x7F) => show(&line.backspace()),
+                KeyIn::Byte(b) if b >= 0x20 => show(&line.char(b)),
+                KeyIn::Edit(k) => show(&line.edit(k)),
+                KeyIn::Byte(_) | KeyIn::Ext(..) => {}
+                KeyIn::End if !line.line.is_empty() || wait == IO_NOWAIT => break,
+                KeyIn::End => return self.kbd_end_of_input(),
+                KeyIn::Empty if wait == IO_NOWAIT => break,
+                KeyIn::Empty => std::thread::sleep(std::time::Duration::from_millis(10)),
             }
         }
-
-        // Write actual length
+        if self.guest_write_bytes(p_buf, &line.line).is_none() { return ERROR_KBD_PARAMETER; }
         if p_length != 0 {
-            self.guest_write::<u16>(p_length + 2, count as u16); // cchIn (actual count read)
+            self.guest_write::<u16>(p_length + 2, line.line.len() as u16); // cchIn (actual count read)
         }
         NO_ERROR
     }
@@ -596,6 +618,28 @@ mod tests {
         assert_eq!(loader.guest_read::<u8>(p_key_info + 1), Some(0)); // scan
         assert_eq!(loader.guest_read::<u8>(p_key_info + 2), Some(0)); // fbStatus
         assert_eq!(loader.guest_read::<u16>(p_key_info + 4), Some(0)); // state
+    }
+
+    /// KbdStringIn in an SDL window reads the keys the window queued (it
+    /// read the host's standard input before): F3 recalls the template.
+    #[test]
+    fn kbd_string_in_reads_an_sdl_windows_keys() {
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        loader.shared.console_mgr.lock().unwrap().enable_sdl_mode();
+        let (buf, sib) = (0x0020_0000u32, 0x0020_1000u32);
+        loader.guest_write_bytes(buf, b"dir").unwrap();
+        loader.guest_write::<u16>(sib, 40).unwrap();
+        loader.guest_write::<u16>(sib + 2, 3).unwrap(); // the template: "dir"
+        {
+            let mut q = loader.shared.kbd_queue.lock().unwrap();
+            q.push_back(KbdKeyInfo { ch: 0, scan: 0x3D, state: 0 }); // F3
+            q.push_back(KbdKeyInfo { ch: b'!', scan: 0x02, state: 0 });
+            q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0 });
+        }
+        assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
+        assert_eq!(loader.guest_read::<u16>(sib + 2), Some(4));
+        assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), b"dir!");
     }
 
     #[test]

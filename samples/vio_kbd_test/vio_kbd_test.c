@@ -14,10 +14,12 @@
  * character), KbdGetCp / KbdSetCp, KbdGetHWID, KbdOpen / KbdClose,
  * KbdGetFocus / KbdFreeFocus, KbdSynch, and KbdPeek / KbdCharIn /
  * KbdFlushBuffer on the keys "ab" the test pipes in, then KbdStringIn on
- * the keys that follow ("xz", Backspace, "y", CR, then "q", Backspace,
- * ";"): in ASCII mode (the default, with echo) Backspace edits and CR ends
- * the line, echoed to the screen; in binary mode every byte is kept, none
- * echoed, until the buffer is full.
+ * the keys that follow ("xz", Backspace, "y", CR; F3, "!", CR; F1, "Q",
+ * F3, CR, the function keys as a terminal's escape sequences; then "q",
+ * Backspace, ";"): in ASCII mode (the default, with echo) Backspace edits,
+ * CR ends the line, echoed to the screen, and F1 / F3 recall the previous
+ * line (the template, cchIn on entry); in binary mode every byte is kept,
+ * none echoed, until the buffer is full.
  *
  * Each check prints "<name> OK" or "<name> FAILED", then
  * "Passed: n" / "Failed: n".
@@ -313,6 +315,19 @@ static void kbd_checks(void)
         check("KbdStringIn (ASCII)", rc == 0);
         check("-> Backspace edits, CR ends the line", sib.cchIn == 2 && same(line, "xy", 2));
         check("-> echoed", shown);
+        /* The line read is the template of the next call (cchIn = 2, "xy"):
+           F3 (ESC O R) copies the rest of it, then "!" and CR. */
+        VioWrtNChar(&space, 80, 22, 0, 0);
+        VioSetCurPos(22, 0, 0);
+        rc = KbdStringIn(line, &sib, IO_WAIT, 0);
+        shown = read_at(22, 0, scr, 4) && same(scr, "xy! ", 4);
+        check("KbdStringIn F3 recalls the template", rc == 0 && sib.cchIn == 3 && same(line, "xy!", 3));
+        check("-> the recalled text echoed", shown);
+        /* F1 (ESC O P) copies one character, a typed "Q" takes the
+           template's next place, F3 (ESC [ 1 3 ~) the rest: "xQ!". */
+        VioSetCurPos(22, 0, 0);
+        rc = KbdStringIn(line, &sib, IO_WAIT, 0);
+        check("KbdStringIn F1 / F3 with a typed character", rc == 0 && sib.cchIn == 3 && same(line, "xQ!", 3));
         /* Binary mode: no editing, no echo, until the buffer is full. */
         info.fsMask = KEYBOARD_BINARY_MODE;
         KbdSetStatus(&info, 0);
