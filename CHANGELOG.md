@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.22] - 2026-12-02
+
 ### Added
 
 - **Registered subsystems for 32-bit programs** (ADR-0137 addendum): `VioRegister`, `VioDeRegister`, `VioGlobalReg`, `KbdRegister` and `KbdDeRegister` in 32-bit programs, and their `MouRegister` routes too: the routine (16-bit code in a 16-bit DLL, as on OS/2 2.x) gets the call with its arguments made a 16-bit frame on a per-thread 16-bit stack. New sample `reg32_test` (17 checks, in `samples/ne_dll_test`).
