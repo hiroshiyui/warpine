@@ -1,0 +1,4 @@
+system os2_dll initinstance
+name nereg16.dll
+file nereg16.o
+export VIOREPL.1=_VioRepl, KBDREPL.2=_KbdRepl, MOUREPL.3=_MouRepl, REPLCALLS.4

@@ -1,8 +1,12 @@
 /* ne_dll_test.c — 16-bit DLLs of the program's own (OS/2 1.x NE DLLs):
  * NEDLL16 imported at load time, NEDYN16 loaded with DosLoadModule;
  * their initialization, data, exports by ordinal and by name, and a DLL
- * calling DOSCALLS. Open Watcom's 16-bit C runtime, small model. */
+ * calling DOSCALLS; registered VIO / KBD / MOU subsystems (NEREG16's
+ * replacement routines). Open Watcom's 16-bit C runtime, small model. */
 #define INCL_DOS
+#define INCL_VIO
+#define INCL_KBD
+#define INCL_MOU
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
@@ -82,6 +86,42 @@ int main(void)
     rc = DosLoadModule(fail, sizeof fail, "NOSUCH16", &h2);
     check("missing DLL: ERROR_FILE_NOT_FOUND", rc == 2);
     check("failure buffer names it", stricmp(fail, "NOSUCH16") == 0);
+
+    /* Registered subsystems (ADR-0137): NEREG16's replacement routines. */
+    {
+        KBDINFO ki;
+        USHORT row = 0, col = 0, buttons = 0;
+        PFN0 calls;
+        HMODULE hreg;
+
+        check("VioRegister: an invalid mask", VioRegister("NEREG16", "VIOREPL", 1, 0x200) == 349);
+        check("VioRegister: an entry not there", VioRegister("NEREG16", "NOSUCH", 1, 0) == 127);
+        rc = VioRegister("NEREG16", "VIOREPL", (1UL << 14) | 1UL, 0);
+        check("VioRegister(VioWrtTTY, VioGetCurPos)", rc == 0);
+        check("VioRegister twice: ERROR_VIO_REGISTER", VioRegister("NEREG16", "VIOREPL", 1, 0) == 426);
+        DosGetModHandle("NEREG16", &hreg);
+        DosGetProcAddr(hreg, "REPLCALLS", (PFN far *)&calls);
+        check("a swallowed VioWrtTTY returns 0", VioWrtTTY("!hidden\r\n", 9, 0) == 0);
+        check("the routine ran", calls() == 1);
+        check("a passed-on VioWrtTTY", VioWrtTTY("shown\r\n", 7, 0) == 0 && calls() == 2);
+        check("VioGetCurPos answered by the routine", VioGetCurPos(&row, &col, 0) == 0 && row == 7 && col == 9);
+        check("VioDeRegister", VioDeRegister() == 0);
+        check("VioDeRegister again: ERROR_VIO_DEREGISTER", VioDeRegister() == 404);
+        VioGetCurPos(&row, &col, 0);
+        check("deregistered: the base VioGetCurPos", calls() == 3 && !(row == 7 && col == 9));
+        check("VioGlobalReg: ERROR_VIO_REGISTER", VioGlobalReg("NEREG16", "VIOREPL", 1, 0, 0) == 426);
+
+        check("KbdRegister: an invalid mask", KbdRegister("NEREG16", "KBDREPL", 0x8000UL) == 409);
+        check("KbdRegister(KbdGetStatus)", KbdRegister("NEREG16", "KBDREPL", 1UL << 3) == 0);
+        ki.cb = sizeof ki;
+        check("KbdGetStatus: the routine's error", KbdGetStatus(&ki, 0) == 999 && calls() == 4);
+        check("KbdDeRegister", KbdDeRegister() == 0);
+        check("KbdDeRegister again: ERROR_KBD_DEREGISTER", KbdDeRegister() == 411);
+
+        check("MouRegister(MouGetNumButtons)", MouRegister("NEREG16", "MOUREPL", 1UL) == 0);
+        check("MouGetNumButtons answered by the routine", MouGetNumButtons(&buttons, 0) == 0 && buttons == 7);
+        check("MouDeRegister", MouDeRegister() == 0);
+    }
 
     printf("ne_dll_test: done %d/%d\n", checks - failures, checks);
     return failures;

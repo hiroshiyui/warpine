@@ -2238,13 +2238,17 @@ fn a_16_bit_program_runs_children_and_reads_the_time() {
 /// before the program starts, its data, a call from it into DOSCALLS, and
 /// DosGetProcAddr by name and ordinal; NEDYN16 loaded with DosLoadModule,
 /// its own initialization routine run in the call (DI the handle, DS its
-/// data), then freed; a missing DLL fails with its name.
+/// data), then freed; a missing DLL fails with its name. Registered
+/// subsystems (ADR-0137): NEREG16's routines replace VioWrtTTY (one call
+/// swallowed, one passed on after the routine's own VioWrtTTY reaches the
+/// base subsystem), VioGetCurPos, KbdGetStatus and MouGetNumButtons.
 #[test]
 fn a_16_bit_program_loads_its_own_dlls() {
     const SAMPLE: &str = "samples/ne_dll_test/ne_dll_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample(SAMPLE, 20);
-    assert!(out.contains("ne_dll_test: done 23/23"), "{out}");
+    assert!(out.contains("ne_dll_test: done 43/43"), "{out}");
+    assert!(out.contains("[repl] shown") && !out.contains("!hidden"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

@@ -39,6 +39,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Kbd, 4, "pww"), // KbdCharIn
     (Sub::Kbd, 5, "www"), // KbdSetCp
     (Sub::Kbd, 7, "w"), // KbdSynch
+    (Sub::Kbd, 8, "ppd"), // KbdRegister
     (Sub::Kbd, 9, "ppww"), // KbdStringIn
     (Sub::Kbd, 10, "pw"), // KbdGetStatus
     (Sub::Kbd, 11, "pw"), // KbdSetStatus
@@ -47,6 +48,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Kbd, 14, "pw"), // KbdXlate
     (Sub::Kbd, 17, "w"), // KbdClose
     (Sub::Kbd, 18, "w"), // KbdFreeFocus
+    (Sub::Kbd, 20, ""), // KbdDeRegister
     (Sub::Kbd, 22, "pw"), // KbdPeek
     (Sub::Kbd, 23, "p"), // KbdOpen
     (Sub::Kbd, 24, "pw"), // KbdGetHWId
@@ -80,6 +82,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 1, "w"), // VioEndPopUp
     (Sub::Vio, 3, "pw"), // VioGetAnsi
     (Sub::Vio, 5, "ww"), // VioSetAnsi
+    (Sub::Vio, 6, ""), // VioDeRegister
     (Sub::Vio, 7, "wwwwwpw"), // VioScrollUp
     (Sub::Vio, 9, "ppw"), // VioGetCurPos
     (Sub::Vio, 10, "pwwww"), // VioWrtCellStr
@@ -107,6 +110,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 42, "www"), // VioSetCp
     (Sub::Vio, 43, "www"), // VioShowBuf
     (Sub::Vio, 44, "wwwwwpw"), // VioScrollLf
+    (Sub::Vio, 45, "ppdd"), // VioRegister
     (Sub::Vio, 46, "wpw"), // VioGetConfig
     (Sub::Vio, 47, "wwwwwpw"), // VioScrollDn
     (Sub::Vio, 48, "pwwwpw"), // VioWrtCharStrAtt
@@ -116,6 +120,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 51, "pw"), // VioSetState
     (Sub::Vio, 52, "pwwww"), // VioWrtNCell
     (Sub::Vio, 53, "pwwww"), // VioWrtNChar
+    (Sub::Vio, 70, "ppddd"), // VioGlobalReg
     (Sub::Vio, 75, "pwww"), // VioCheckCharType
 ];
 
@@ -134,6 +139,16 @@ impl super::Loader {
     /// `None` when it is none of the calls in `SIGNATURES`.
     pub(crate) fn ne_sub_call(&self, vcpu_id: u32, ordinal: u32, a: &NeArgs) -> Option<u32> {
         let (sub, ord) = Sub::of(ordinal)?;
+        signature(sub, ord)?;
+        // The registration calls (ne_register16.rs).
+        if let Some(rc) = self.ne_register_call(vcpu_id, sub, ord, a) { return Some(rc); }
+        self.ne_sub_base(vcpu_id, sub, ord, a)
+    }
+
+    /// Run 16-bit VIO / KBD / MOU call `ord` of `sub` with Warpine's own
+    /// subsystem (the base subsystem); `None` when it is not in
+    /// `SIGNATURES`.
+    pub(crate) fn ne_sub_base(&self, vcpu_id: u32, sub: Sub, ord: u16, a: &NeArgs) -> Option<u32> {
         let sig = signature(sub, ord)?;
         // The arguments widened, last first: slot k is at offset 4 + 4 k.
         let mut slots = Vec::with_capacity(sig.len());

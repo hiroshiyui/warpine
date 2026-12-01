@@ -1132,6 +1132,12 @@ impl super::Loader {
                             self.leave_signal16(&mut *vcpu);
                             continue;
                         }
+                        // A registered subsystem's routine returned to the
+                        // router (ne_register16.rs).
+                        if ordinal == super::ne_register16::REGISTER_RETURN {
+                            self.routed_return16(&mut *vcpu);
+                            continue;
+                        }
                         // A DLL's initialization returned (ne_dll16.rs).
                         if ordinal == super::ne_dll16::DLL_INIT_RETURN {
                             self.next_dll_init16(&mut *vcpu, true);
@@ -1155,6 +1161,9 @@ impl super::Loader {
                             }
                             if self.begin_exit_list16(&mut *vcpu, u32::from(code), TC_EXIT as u16) { continue; }
                         }
+                        // A call a registered subsystem replaces goes to its
+                        // routine (ne_register16.rs).
+                        if self.route16(&mut *vcpu, ordinal) { continue; }
                         // Thread 1 takes a signal handler's call even in a
                         // blocking call, which is made again after it.
                         interrupt::begin_call(tid, tid == MAIN_TID);
@@ -1163,42 +1172,7 @@ impl super::Loader {
                             debug!("  [VCPU {}] 16-bit call {} interrupted; it is made again", vcpu_id, ordinal);
                             continue;
                         }
-                        let mut regs = vcpu.get_regs().unwrap();
-                        regs.rax = result as u64;
-                        // A 32-bit result's high word in DX (DX:AX), as
-                        // 16-bit code reads one (ne_shell16.rs); DX is not
-                        // kept across a call anyway.
-                        regs.rdx = (regs.rdx & !0xFFFF) | u64::from(result >> 16);
-                        // Pop far return address (IP + CS = 4 bytes) and restore CS:IP
-                        let sregs = vcpu.get_sregs().unwrap();
-                        let ss_base = sregs.ss.base as u32;
-                        let sp = regs.rsp as u16;
-                        let ret_ip = self.guest_read::<u16>(ss_base + sp as u32).unwrap_or(0);
-                        let ret_cs_sel = self.guest_read::<u16>(ss_base + sp as u32 + 2).unwrap_or(0);
-                        regs.rsp = (sp.wrapping_add(4)) as u64; // pop IP + CS
-                        // Pascal callee cleanup: pop arguments
-                        let arg_bytes = self.ne_api_arg_bytes(ordinal);
-                        regs.rsp = ((regs.rsp as u16).wrapping_add(arg_bytes)) as u64;
-                        // Set return CS:IP
-                        regs.rip = ret_ip as u64;
-                        vcpu.set_regs(&regs).unwrap();
-                        // CS becomes the return code segment, whole from its
-                        // descriptor (every field, so that VM entry finds a
-                        // consistent segment on any CPU).
-                        let mut sregs = vcpu.get_sregs().unwrap();
-                        if let Some(cs) = self.gdt_segment(ret_cs_sel) {
-                            sregs.cs = cs;
-                        }
-                        // The data segment registers come back reloaded,
-                        // as OS/2's call path restores them: a call may have
-                        // resized their segment (DosReallocSeg on DGROUP),
-                        // and the processor's cached descriptor must follow.
-                        for seg in [&mut sregs.ds, &mut sregs.es, &mut sregs.ss] {
-                            if let Some(fresh) = self.gdt_segment(seg.selector) {
-                                *seg = fresh;
-                            }
-                        }
-                        vcpu.set_sregs(&sregs).unwrap();
+                        self.return16(&mut *vcpu, ordinal, result);
                         // DLLs the call loaded initialize before the
                         // program goes on (DosLoadModule, ne_dll16.rs).
                         self.begin_dll_init16(&mut *vcpu);
