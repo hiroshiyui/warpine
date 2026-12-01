@@ -987,6 +987,10 @@
     P("VIOMODEINFO.full_length", offsetof(VIOMODEINFO, full_length));
     P("VIOMODEINFO.partial_length", offsetof(VIOMODEINFO, partial_length));
     P("VIOMODEINFO.ext_data_addr", offsetof(VIOMODEINFO, ext_data_addr));
+    P("VIOPHYSBUF", sizeof(VIOPHYSBUF));
+    P("VIOPHYSBUF.pBuf", offsetof(VIOPHYSBUF, pBuf));
+    P("VIOPHYSBUF.cb", offsetof(VIOPHYSBUF, cb));
+    P("VIOPHYSBUF.asel", offsetof(VIOPHYSBUF, asel));
     P("VIOCURSORINFO", sizeof(VIOCURSORINFO));
     P("VIOCURSORINFO.yStart", offsetof(VIOCURSORINFO, yStart));
     P("VIOCURSORINFO.cEnd", offsetof(VIOCURSORINFO, cEnd));

@@ -82,6 +82,7 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 11, "pw"), // VioPopUp
     (Sub::Vio, 12, "wwwwwpw"), // VioScrollRt
     (Sub::Vio, 13, "pwwww"), // VioWrtCharStr
+    (Sub::Vio, 2, "pw"), // VioGetPhysBuf
     (Sub::Vio, 15, "www"), // VioSetCurPos
     (Sub::Vio, 18, "w"), // VioScrUnLock
     (Sub::Vio, 19, "pww"), // VioWrtTTY

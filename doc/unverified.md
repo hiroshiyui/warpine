@@ -307,6 +307,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 ## Console
 
 - **VIO text calls** (`vio_text.rs`, 2026-11-24): the pop-up being the saved and restored screen, a second pop-up refused even when waiting, the screen lock only keeping other threads out (status 1 / `ERROR_VIO_LOCK`), `VioGetState`'s answers (the EGA / VGA default palette, a black overscan, intensity 1 for bright backgrounds) and refusals, `VioGetCp` reporting the process codepage.
+- **Logical video buffer** (ADR-0135, 2026-12-01): the buffer following other VIO output by copying the cells the screen changed after each VIO call and before `VioShowBuf` (output by `DosWrite` at the next VIO call); `ERROR_VIO_INVALID_PARMS` for `VioShowBuf` before `VioGetBuf` or past the buffer, a length cut at its end, an odd offset starting at its cell; `VioGetPhysBuf` refused with `ERROR_VIO_EXTENDED_SG`.
 - **KBD calls** (2026-11-24): `KbdSetStatus` kept but not acted on, its default (echo off, binary), `KbdGetHWID`'s 0xAB41 and its 4-byte minimum, `KbdSetCp` accepting the codepages Warpine knows, logical handles from 1 all reading one keyboard, `KbdGetFocus` / `KbdFreeFocus` / `KbdSynch` doing nothing else, `KbdPeek` on a terminal keeping one key read ahead.
 - **VIO window**:
   - `SSF_TYPE_DEFAULT` and unknown application types running windowed;

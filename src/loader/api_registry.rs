@@ -1484,8 +1484,8 @@ const STUB_ORDINALS: &[u32] = &[
     PMSHAPI_BASE + 111, PMSHAPI_BASE + 113,
 ];
 
-/// VIOCALLS ordinals of `viocalls.rs` (31 implemented, 2 stubs).
-const VIOCALLS_ORDINALS: u32 = 33;
+/// VIOCALLS ordinals of `viocalls.rs` and `vio_lvb.rs`.
+const VIOCALLS_ORDINALS: u32 = 34;
 /// KBDCALLS ordinals of `kbdcalls.rs`.
 const KBDCALLS_ORDINALS: u32 = 15;
 /// MOUCALLS ordinals of `moucalls.rs`.
@@ -1545,12 +1545,12 @@ pub fn compat_report() -> String {
     // Sub-dispatcher summaries
     out.push_str("Sub-dispatchers (separate from registry)\n");
     out.push_str("----------------------------------------\n");
-    out.push_str("  VIOCALLS   31 implemented, 2 stub  (VioWrtTTY, VioGetMode, VioSetMode, VioSetCurPos, \
+    out.push_str("  VIOCALLS   34 implemented  (VioWrtTTY, VioGetMode, VioSetMode, VioSetCurPos, \
                   VioGetCurPos, VioScrollUp, VioScrollDn, VioWrtCharStrAtt, VioWrtCellStr, VioWrtNCell, \
                   VioWrtNAttr, VioReadCellStr, VioSetCurType, VioGetCurType, VioGetConfig, VioGetAnsi, VioSetAnsi, \
                   VioCheckCharType, VioWrtCharStr, VioWrtNChar, VioReadCharStr, VioScrollLf, VioScrollRt, \
                   VioGetCp, VioPopUp, VioEndPopUp, VioScrLock, VioScrUnLock, VioGetState, \
-                  VioSetState, VioSetCp, VioGetBuf[stub], VioShowBuf[stub])\n");
+                  VioSetState, VioSetCp, VioGetBuf, VioShowBuf, VioGetPhysBuf)\n");
     out.push_str("  KBDCALLS   15 implemented  (KbdCharIn, KbdStringIn, KbdGetStatus, KbdSetStatus, KbdPeek, \
                   KbdFlushBuffer, KbdXlate, KbdGetCp, KbdSetCp, KbdGetHWID, KbdOpen, KbdClose, KbdGetFocus, KbdFreeFocus, KbdSynch)\n");
     out.push_str("  MOUCALLS   20 implemented  (MouOpen, MouClose, MouReadEventQue, MouFlushQue, \

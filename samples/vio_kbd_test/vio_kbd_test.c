@@ -7,7 +7,7 @@
  * column errors), VioScrollLf / VioScrollRt and VioScrollUp inside a
  * rectangle (0 lines, limits beyond the screen), VioGetCp, VioPopUp /
  * VioEndPopUp (the screen saved and put back), VioScrLock / VioScrUnLock
- * and VioGetState.
+ * and VioGetState, VioGetBuf / VioShowBuf (the logical video buffer).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
  * character), KbdGetCp / KbdSetCp, KbdGetHWID, KbdOpen / KbdClose,
  * KbdGetFocus / KbdFreeFocus, KbdSynch, and KbdPeek / KbdCharIn /
@@ -118,6 +118,25 @@ static void vio_checks(void)
     check("VioSetCp", VioSetCp(0, 850, 0) == 0 && VioGetCp(0, &cp, 0) == 0 && cp == 850);
     check("VioSetCp refuses an unknown codepage", VioSetCp(0, 12345, 0) == 469);
     VioSetCp(0, 0, 0); /* back to the process codepage */
+
+    {
+        /* The logical video buffer: a 16:16 address, used here through the
+         * tiling formula (selector >> 3 is the 64 KB tile). Read before the
+         * check lines print. */
+        ULONG lvb = 0;
+        USHORT cb_lvb = 0;
+        PBYTE p;
+        int got, holds, shown;
+        got = VioGetBuf(&lvb, &cb_lvb, 0) == 0 && cb_lvb == rows * cols * 2;
+        p = (PBYTE)(((lvb >> 19) << 16) | (lvb & 0xFFFF));
+        VioWrtCharStr("LVB?", 4, 12, 0, 0);
+        holds = p[12 * cols * 2] == 'L' && p[(12 * cols + 1) * 2] == 'V';
+        p[(12 * cols + 3) * 2] = '!';
+        shown = VioShowBuf((12 * cols + 3) * 2, 2, 0) == 0 && read_at(12, 0, buf, 4) && same(buf, "LVB!", 4);
+        check("VioGetBuf", got);
+        check("the buffer follows VIO output", holds);
+        check("VioShowBuf", shown);
+    }
 
     VioWrtCharStr("SAVE", 4, 0, 0, 0);
     opts = 1; /* wait, not transparent */

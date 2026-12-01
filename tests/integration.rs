@@ -1171,7 +1171,8 @@ fn test_audio() {
 
 /// vio_kbd_test: the VIO text calls (string writes and reads that wrap,
 /// scrolls inside a rectangle with limits beyond the screen, the pop-up
-/// screen, the screen lock, VioGetState) and the logical keyboard (status,
+/// screen, the screen lock, VioGetState, the logical video buffer) and the
+/// logical keyboard (status,
 /// codepage, hardware ID, handles, KbdPeek on the piped keys "ab").
 #[test]
 fn test_vio_text_and_keyboard_calls() {
@@ -1179,7 +1180,7 @@ fn test_vio_text_and_keyboard_calls() {
     let (out, code) = run_sample_with_input("samples/vio_kbd_test/vio_kbd_test.exe", &[], 20, &[], b"abxz\x08y\rq\x08;");
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAILED")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
-    assert!(out.contains("Passed: 59"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
+    assert!(out.contains("Passed: 62"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
 }
 
 /// uconv_test: UCONV loaded at run time, its calls resolved at the ordinals
@@ -2135,7 +2136,7 @@ fn a_16_bit_program_uses_vio_and_kbd() {
     const SAMPLE: &str = "samples/ne_vio_test/ne_vio_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
-    assert!(out.contains("ne_vio_test: done 16/16"), "{out}");
+    assert!(out.contains("ne_vio_test: done 23/23"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
 }

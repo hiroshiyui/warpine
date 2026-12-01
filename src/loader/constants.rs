@@ -1067,6 +1067,8 @@ pub const ERROR_VIO_INVALID_HANDLE: u32 = 436;
 pub const ERROR_VIO_INVALID_LENGTH: u32 = 438;
 pub const ERROR_VIO_TRANSPARENT_POPUP: u32 = 483;
 pub const ERROR_VIO_BAD_CP: u32 = 469;
+/// The call needs a full-screen session (`VioGetPhysBuf`, <bseerr.h>).
+pub const ERROR_VIO_EXTENDED_SG: u32 = 494;
 pub const ERROR_KBD_PARAMETER: u32 = 373;
 pub const ERROR_KBD_INVALID_LENGTH: u32 = 376;
 pub const ERROR_KBD_INVALID_ECHO_MASK: u32 = 377;

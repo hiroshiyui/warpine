@@ -115,6 +115,8 @@ pub struct VioManager {
     /// the keyboard reads (`KbdCharIn`, `KbdPeek`, `DosRead` of the console)
     /// return them before any key.
     pub ansi_reply: std::collections::VecDeque<u8>,
+    /// The logical video buffer `VioGetBuf` gave, once it has (`vio_lvb.rs`).
+    pub lvb: Option<super::vio_lvb::Lvb>,
 }
 
 impl Default for VioManager {
@@ -151,6 +153,7 @@ impl VioManager {
             kbd: super::vio_text::KbdState::default(),
             vio_state: super::vio_text::VioState::default(),
             ansi_reply: std::collections::VecDeque::new(),
+            lvb: None,
         }
     }
 

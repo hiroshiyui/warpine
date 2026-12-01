@@ -238,6 +238,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
         // ── VIOCALLS ──────────────────────────────────────────────
         o if (VIOCALLS_BASE..SESMGR_BASE).contains(&o) => match o - VIOCALLS_BASE {
             1  => "VioEndPopUp",
+            2  => "VioGetPhysBuf",
             3  => "VioGetAnsi",
             5  => "VioSetAnsi",
             7  => "VioScrollUp",

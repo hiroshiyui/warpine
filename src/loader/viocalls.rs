@@ -28,6 +28,13 @@ impl super::Loader {
     /// 32-bit caller's stack, or a 16-bit caller's arguments widened
     /// (`ne_sub16.rs`).
     pub(crate) fn viocalls_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
+        let rc = self.viocalls_dispatch(vcpu_id, ordinal, read_stack);
+        // The logical video buffer follows what the call did to the screen.
+        self.lvb_sync();
+        rc
+    }
+
+    fn viocalls_dispatch(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
 
         // VIOCALLS ordinals from OS/2 VIOCALLS DLL (see doc/os2_ordinals.md).
         // VIO uses Pascal calling convention: args pushed LEFT-TO-RIGHT,
@@ -70,8 +77,12 @@ impl super::Loader {
             46 => self.vio_get_config(read_stack(12), read_stack(8)),
             // VioSetMode(pMode, hvio) → ESP+4=hvio, +8=pMode
             22 => self.vio_set_mode(read_stack(8), read_stack(4)),
-            31 => { debug!("  VioGetBuf (stub)"); NO_ERROR },
-            43 => { debug!("  VioShowBuf (stub)"); NO_ERROR },
+            // VioGetBuf(pLVB, pcbLVB, hvio) → ESP+4=hvio, +8=pcbLVB, +12=pLVB
+            31 => self.vio_get_buf(read_stack(12), read_stack(8)),
+            // VioShowBuf(offLVB, cb, hvio) → ESP+4=hvio, +8=cb, +12=offLVB
+            43 => self.vio_show_buf(read_stack(12) & 0xFFFF, read_stack(8) & 0xFFFF),
+            // VioGetPhysBuf(pPhysBuf, usReserved) → ESP+4=usReserved, +8=pPhysBuf
+            2  => self.vio_get_phys_buf(),
             // VioCheckCharType(pType, usRow, usCol, hvio) → ESP+4=hvio, +8=usCol, +12=usRow, +16=pType.
             // Ordinal 75 (os2386.lib VIO16CHECKCHARTYPE, <bseord.h> ORD_VIOCHECKCHARTYPE).
             75 => self.vio_check_char_type(read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
@@ -119,7 +130,7 @@ impl super::Loader {
             19 => 12, 21 => 8, 9 => 12, 15 => 12, 7 => 28, 47 => 28,
             48 => 24, 52 => 20, 26 => 20, 24 => 20, 32 => 8, 27 => 8,
             5 => 8, 3 => 8, 51 => 8, 42 => 12, 46 => 12,
-            22 => 8, 31 => 12, 43 => 12,
+            22 => 8, 31 => 12, 43 => 12, 2 => 8,
             10 => 20, // VioWrtCellStr — ordinal per Open Watcom VIOCALLS.LIB
             75 => 16, // VioCheckCharType(pType, usRow, usCol, hvio) — 4 args × 4 bytes
             44 | 12 => 28, // VioScrollLf / VioScrollRt
@@ -522,7 +533,7 @@ impl super::Loader {
 
     /// The screen's codepage, which VIO text is decoded with
     /// (`VioSetCp`, or the process's, `DosSetProcessCp`).
-    fn vio_codepage(&self) -> u32 {
+    pub(crate) fn vio_codepage(&self) -> u32 {
         u32::from(self.shared.console_mgr.lock_or_recover().codepage)
     }
 

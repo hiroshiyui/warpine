@@ -135,6 +135,20 @@ OS2_PASCAL_API(APIRET16, VioSetAnsi, (USHORT fAnsi, HVIO hvio),
 OS2_PASCAL_API(APIRET16, VioGetBuf, (PULONG pLVB, PUSHORT pcbLVB, HVIO hvio),
                (ULONG hvio, PUSHORT pcbLVB, PULONG pLVB), (hvio, pcbLVB, pLVB))
 
+/* VioGetPhysBuf: Warpine has no full-screen video memory; the call
+ * returns ERROR_VIO_EXTENDED_SG. */
+/* Four-byte packing, as Open Watcom's (12 bytes). */
+#pragma pack(push, 4)
+typedef struct _VIOPHYSBUF {
+    PBYTE  pBuf;
+    ULONG  cb;
+    SEL    asel[1];
+} VIOPHYSBUF, *PVIOPHYSBUF;
+#pragma pack(pop)
+
+OS2_PASCAL_API(APIRET16, VioGetPhysBuf, (PVIOPHYSBUF pvioPhysBuf, USHORT usReserved),
+               (ULONG usReserved, PVIOPHYSBUF pvioPhysBuf), (usReserved, pvioPhysBuf))
+
 OS2_PASCAL_API(APIRET16, VioShowBuf, (USHORT offLVB, USHORT cb, HVIO hvio),
                (ULONG hvio, ULONG cb, ULONG offLVB), (hvio, cb, offLVB))
 

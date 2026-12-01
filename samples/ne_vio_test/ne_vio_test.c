@@ -7,7 +7,8 @@
  * The 16-bit VIOCALLS / KBDCALLS run Warpine's VIO / KBD code with their
  * arguments widened (ne_sub16.rs). Checks: VioGetMode, VioSetCurPos /
  * VioGetCurPos, VioWrtCharStrAtt read back with VioReadCellStr,
- * VioWrtNChar, VioScrollUp clearing a row, KbdGetStatus, and KbdCharIn
+ * VioWrtNChar, VioScrollUp clearing a row, the logical video buffer
+ * (VioGetBuf, VioShowBuf, VioGetPhysBuf refused), KbdGetStatus, and KbdCharIn
  * reading the key the test pipes in ("k"). Output lines are
  * "ne_vio_test: <check>: ok" (or FAIL); the exit code is the failures.
  */
@@ -64,6 +65,37 @@ int main( void )
     len = 2;
     VioReadCellStr( cells, &len, 8, 0, 0 );
     check( "-> the row is blank", cells[0], ' ' );
+    {
+        /* The logical video buffer, a far pointer here; everything is read
+         * before the check lines print. */
+        ULONG       lvb = 0;
+        USHORT      cb_lvb = 0;
+        USHORT      got, past, phys;
+        BYTE __far  *p;
+        int         holds, shown, follows;
+        VIOPHYSBUF  pb;
+
+        got = VioGetBuf( &lvb, &cb_lvb, 0 );
+        p = (BYTE __far *)lvb;
+        holds = p[(7 * 80 + 2) * 2] == 'W' && p[(7 * 80 + 2) * 2 + 1] == 0x1E;
+        p[10 * 80 * 2] = 'L';
+        p[10 * 80 * 2 + 1] = 0x2F;
+        len = 2;
+        shown = VioShowBuf( 10 * 80 * 2, 2, 0 ) == 0
+             && VioReadCellStr( cells, &len, 10, 0, 0 ) == 0
+             && cells[0] == 'L' && cells[1] == 0x2F;
+        VioWrtNChar( "Z", 1, 11, 0, 0 );
+        follows = p[11 * 80 * 2] == 'Z';
+        past = VioShowBuf( cb_lvb, 2, 0 );
+        phys = VioGetPhysBuf( &pb, 0 );
+        check( "VioGetBuf", got, 0 );
+        check( "-> 80x25 cells", cb_lvb, 4000 );
+        check( "-> the buffer holds the screen", holds, 1 );
+        check( "VioShowBuf shows a changed cell", shown, 1 );
+        check( "-> the buffer follows VIO output", follows, 1 );
+        check( "VioShowBuf past the buffer", past, 421 );
+        check( "VioGetPhysBuf (no full-screen session)", phys, 494 );
+    }
     ki.cb = sizeof( ki );
     check( "KbdGetStatus", KbdGetStatus( &ki, 0 ), 0 );
     check( "KbdCharIn (the piped key)", KbdCharIn( &key, IO_WAIT, 0 ), 0 );

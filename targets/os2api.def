@@ -603,6 +603,7 @@ KBDCALLS.24   KbdGetHWID
 
 # ── VIOCALLS ──────────────────────────────────────────────────────────────────
 VIOCALLS.1    VioEndPopUp
+VIOCALLS.2    VioGetPhysBuf
 VIOCALLS.3    VioGetAnsi
 VIOCALLS.5    VioSetAnsi
 VIOCALLS.7    VioScrollUp
