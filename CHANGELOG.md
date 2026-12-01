@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.23] - 2026-12-02
+
 ### Added
 
 - **Frame icons** (ADR-0140 addendum): `FCF_ICON` loads a frame's icon from its `RT_POINTER` resource, `WM_SETICON` / `WM_QUERYICON` set and read it, and the title bar shows it as the system menu (and beside a minimized frame's title). `pm_pointer_test` (57 checks).
