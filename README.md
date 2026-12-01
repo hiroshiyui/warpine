@@ -419,7 +419,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2524 unit tests (no KVM required)
+cargo test                        # 2525 unit tests (no KVM required)
 cargo test --test integration     # 239 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```
@@ -464,7 +464,7 @@ Warpine follows a near-clean-room policy: API behaviour is derived from public d
 ### Documentation
 
 - [IBM OS/2 Toolkit Documentation](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation) (EDM/2) — the *Control Program*, *Presentation Manager* and *Graphics Programming Interface* programming guides and references; the primary description of API semantics.
-- [OS/2 Site — INF collection](https://www.os2site.com/sw/info/inf/index.html) — IBM's *OS/2 Warp Command Reference* (`cmdref.inf`, 1996), read with Warpine's own INF reader for the CONFIG.SYS statements `THREADS=` and `MAXWAIT=` (ADR-0132 addendum); kept locally, cited only.
+- [OS/2 Site — INF collection](https://www.os2site.com/sw/info/inf/index.html) — IBM's *OS/2 Warp Command Reference* (`cmdref.inf`, 1996), read with Warpine's own INF reader for the CONFIG.SYS statements `THREADS=` and `MAXWAIT=` (ADR-0132 addendum), and the *Control Program Guide and Reference* (`cpgref.zip`) for `DosSetSignalExceptionFocus` refusing PM programs; kept locally, cited only.
 - [IBM OS/2 Device Driver Development Kit](https://www.edm2.com/index.php/IBM_OS/2_Device_Driver_Development_Kit) (EDM/2) — lower-level system and driver documentation.
 - [List of OS/2 Software Development Related Books](https://www.edm2.com/index.php/List_of_OS/2_Software_Development_Related_Books) (EDM/2) — index of further published material.
 - [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — the OS/2 headers and import libraries are the source of the ordinal table in [`doc/os2_ordinals.md`](doc/os2_ordinals.md), and its compiler builds the sample programs used as the test oracle.

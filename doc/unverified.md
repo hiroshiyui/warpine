@@ -263,7 +263,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - the must-complete limit of 65535;
   - only thread 1's sections holding signals;
   - an interrupted `MCI_WAIT` playing on;
-  - CMD.EXE ending its child when interrupted.
+  - CMD.EXE ending its child when interrupted;
+  - a PM program's handlers getting INTR / BREAK without the focus it cannot take (`ERROR_INVALID_PROCID`).
 - **Threads**:
   - a thread's windows destroyed without `WM_DESTROY`;
   - thread 1 ending alone while others run;

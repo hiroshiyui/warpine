@@ -638,6 +638,7 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 
     let shared = loader.get_shared();
     let is_pm = loader.is_pm_app(&lx_file);
+    shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
     // Set first: the DLLs the program imports are looked for beside it.
     *shared.exe_name.lock_or_recover() = file_path.to_string();

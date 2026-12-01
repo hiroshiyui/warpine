@@ -4053,12 +4053,13 @@ fn gui_pm_destroy_test_sends_wm_destroy() {
     assert_sample_checks_pass("samples/pm_destroy_test/pm_destroy_test.exe", "pm_destroy_test", 23);
 }
 
-/// pm_dlg_signal_test (ADR-0093): XCPT_SIGNAL_INTR and XCPT_SIGNAL_BREAK
+/// pm_dlg_signal_test (ADR-0093): DosSetSignalExceptionFocus refuses a PM
+/// program (ERROR_INVALID_PROCID); XCPT_SIGNAL_INTR and XCPT_SIGNAL_BREAK
 /// reach thread 1's handler while it waits in WinDlgBox; the dialog takes
 /// messages between them and returns its result afterwards.
 #[test]
 fn gui_pm_dlg_signal_test_signals_reach_a_modal_dialog() {
-    assert_sample_checks_pass("samples/pm_dlg_signal_test/pm_dlg_signal_test.exe", "pm_dlg_signal_test", 7);
+    assert_sample_checks_pass("samples/pm_dlg_signal_test/pm_dlg_signal_test.exe", "pm_dlg_signal_test", 8);
 }
 
 /// The fourth box of pm_msgbox_test: the information icon left of two

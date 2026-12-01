@@ -63,3 +63,9 @@ ADR-0035 made the common blocking calls interruptible. Three gaps were left:
     - `test_sigquit_is_ctrl_break`;
     - `gui_pm_dlg_signal_test_signals_reach_a_modal_dialog` (7 checks; it fails without the modal-loop change);
     - `test_pipe_writes_interrupted_mid_message` (15 checks).
+
+## Addendum (2026-12-01): PM programs and the signal focus
+
+The *Control Program Guide and Reference* (`DosSetSignalExceptionFocus`, its notes) says a Presentation Manager program cannot take the signal focus and gets `ERROR_INVALID_PROCID`. Warpine follows it: a program importing PMWIN or PMGPI (`SharedState::pm_app`, set before its first thread runs) gets 303 and its focus count stays as it was.
+
+Warpine ends a process that has no focus when INTR or BREAK arrives, without running its handlers. A PM program could then never handle a signal sent to it with `DosSendSignalException`, which the reference allows. So a PM program's handlers always get INTR and BREAK; when none continues, the process ends as before. This is Warpine's choice (unverified, `doc/unverified.md`). The focus is still per process, not shared across the session (`doc/TODOs.md`).

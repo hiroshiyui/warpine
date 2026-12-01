@@ -108,15 +108,19 @@ int main( void )
     ULONG times;
     TID tid;
     ULONG result;
+    APIRET focus_rc;
 
     rec.prev_structure = NULL;
     rec.ExceptionHandler = handler;
     DosSetExceptionHandler( &rec );
-    DosSetSignalExceptionFocus( SIG_SETFOCUS, &times );
+    /* A PM program cannot take the signal focus (Control Program
+       Reference); signals sent to it still reach its handlers. */
+    focus_rc = DosSetSignalExceptionFocus( SIG_SETFOCUS, &times );
     DosCreateThread( &tid, sender, 0, 0, 65536 );
 
     result = WinDlgBox( HWND_DESKTOP, HWND_DESKTOP, dlg_proc, NULLHANDLE, ID_DLG, NULL );
 
+    check( "DosSetSignalExceptionFocus -> ERROR_INVALID_PROCID", (LONG)focus_rc, ERROR_INVALID_PROCID );
     check( "WinDlgBox returns the dismissal's result", (LONG)result, 42 );
     check( "two signals reached the handler", n_signals, 2 );
     check( "the first was XCPT_SIGNAL_INTR", (LONG)signals[0], XCPT_SIGNAL_INTR );

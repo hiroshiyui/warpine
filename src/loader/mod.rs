@@ -531,6 +531,10 @@ pub struct SharedState {
     /// When `true`, `KbdCharIn` reads from `kbd_queue` instead of termios stdin.
     /// Set before spawning the VCPU for SDL text-mode CLI apps.
     pub use_sdl_text: AtomicBool,
+    /// The program is a Presentation Manager application (it imports PMWIN
+    /// or PMGPI); set before its first thread runs. Calls OS/2 refuses to
+    /// PM programs (`DosSetSignalExceptionFocus`) check it.
+    pub pm_app: AtomicBool,
     /// The VIO session's mouse (MOUCALLS): event queue, pointer, settings.
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
@@ -662,6 +666,7 @@ impl Loader {
             kbd_queue: Mutex::new(VecDeque::new()),
             kbd_cond: Condvar::new(),
             use_sdl_text: AtomicBool::new(false),
+            pm_app: AtomicBool::new(false),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
@@ -789,6 +794,7 @@ impl Loader {
             kbd_queue:    Mutex::new(VecDeque::new()),
             kbd_cond:     Condvar::new(),
             use_sdl_text: AtomicBool::new(false),
+            pm_app: AtomicBool::new(false),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),

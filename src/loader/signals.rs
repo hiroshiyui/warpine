@@ -150,7 +150,8 @@ impl SignalState {
         NO_ERROR
     }
 
-    /// Whether `signal` ends the process without reaching its handlers.
+    /// Whether `signal` ends the process without reaching its handlers
+    /// (a PM program's handlers always get it: callers check `pm_app`).
     pub fn ends_process(&self, signal: u32) -> bool {
         signal != XCPT_SIGNAL_KILLPROC && self.focus == 0
     }
@@ -304,7 +305,7 @@ pub(crate) fn post_signal(shared: &SharedState, signal: u32) {
     let ends = {
         let mut signals = shared.threads.signals.lock_or_recover();
         if !signals.post(signal) { return; }
-        signals.ends_process(signal) || signal == XCPT_SIGNAL_KILLPROC
+        (signals.ends_process(signal) && !shared.pm_app.load(Ordering::Relaxed)) || signal == XCPT_SIGNAL_KILLPROC
     };
     let main_runs = shared.threads.table.lock_or_recover().is_running(MAIN_TID);
     if !main_runs {
@@ -372,8 +373,14 @@ pub(crate) fn end_session(shared: &Arc<SharedState>) {
 }
 
 impl super::Loader {
-    /// DosSetSignalExceptionFocus (ordinal 378).
+    /// DosSetSignalExceptionFocus (ordinal 378). A Presentation Manager
+    /// program cannot take the signal focus: it gets `ERROR_INVALID_PROCID`
+    /// (Control Program Reference) and the focus count stays unchanged.
     pub fn dos_set_signal_exception_focus(&self, flag: u32, pul_times: u32) -> u32 {
+        if self.shared.pm_app.load(Ordering::Relaxed) {
+            debug!("  DosSetSignalExceptionFocus({}) from a PM program -> ERROR_INVALID_PROCID", flag);
+            return ERROR_INVALID_PROCID;
+        }
         let mut signals = self.shared.threads.signals.lock_or_recover();
         let mut next = *signals;
         let count = match next.set_focus(flag != SIG_UNSETFOCUS) {
@@ -605,7 +612,9 @@ impl super::Loader {
             if !signals.wants_thread_1() {
                 threads.signal_pending.store(false, Ordering::Release);
             }
-            (signal, signals.ends_process(signal))
+            // A PM program cannot take the focus: its handlers get the
+            // signals sent to it (unverified).
+            (signal, signals.ends_process(signal) && !self.shared.pm_app.load(Ordering::Relaxed))
         };
         debug!("  [VCPU {}] XCPT_SIGNAL {} for thread 1", vcpu_id, signal);
         if ends {
@@ -692,6 +701,18 @@ mod tests {
         assert!(!s.ends_process(XCPT_SIGNAL_KILLPROC));
         s.set_focus(true).unwrap();
         assert!(!s.ends_process(XCPT_SIGNAL_INTR));
+    }
+
+    #[test]
+    fn pm_programs_cannot_take_the_focus() {
+        let loader = Loader::new_mock();
+        loader.shared.pm_app.store(true, Ordering::Relaxed);
+        let p = 0x3000;
+        assert!(loader.guest_write::<u32>(p, 0x5555).is_some());
+        assert_eq!(loader.dos_set_signal_exception_focus(SIG_SETFOCUS, p), ERROR_INVALID_PROCID);
+        assert_eq!(loader.dos_set_signal_exception_focus(SIG_UNSETFOCUS, p), ERROR_INVALID_PROCID);
+        assert_eq!(loader.guest_read::<u32>(p), Some(0x5555));
+        assert_eq!(loader.shared.threads.signals.lock_or_recover().focus(), 0);
     }
 
     #[test]
