@@ -300,6 +300,7 @@ impl super::Loader {
 
     /// Run an NE (16-bit) CLI application.
     pub fn setup_and_run_ne_cli(self, ne_file: &NeFile) -> ! {
+        self.shared.ne_program.store(true, Ordering::Relaxed);
         let (cs_sel, entry_ip, ss_sel, sp, cr3) = self.setup_guest_ne(ne_file);
         let ring = super::ring::USER_RING;
 
@@ -444,6 +445,9 @@ impl super::Loader {
             rc
         } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_mod_call(ordinal, &args) {
+            rc
+        } else if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_signal_call(ordinal, &args) {
             rc
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
@@ -697,6 +701,12 @@ impl super::Loader {
                 163 => 8,                // DosQAppType: 4 + 4
                 155 | 207 => 10,         // DosGetResource / DosGetResource2: 2 + 2 + 2 + 4
                 208 => 4,                // DosFreeResource: PBYTE
+                // ne_signal16.rs
+                14 => 16,                // DosSetSigHandler: 4 + 4 + 4 + 2 + 2
+                13 => 2,                 // DosHoldSignal: USHORT
+                134 => 4,                // DosSendSignal: 2 + 2
+                15 => 8,                 // DosFlagProcess: 2 + 2 + 2 + 2
+                7 => 6,                  // DosExitList: 2 + 4
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))

@@ -92,7 +92,8 @@ const GRACE_POLL: Duration = Duration::from_millis(50);
 const HANDLER_FRAME_BYTES: u32 = 20;
 
 fn signal_bit(signal: u32) -> Option<u32> {
-    matches!(signal, XCPT_SIGNAL_INTR | XCPT_SIGNAL_KILLPROC | XCPT_SIGNAL_BREAK).then(|| 1 << signal)
+    // 5–7: OS/2 1.x's process flags (DosFlagProcess, ne_signal16.rs).
+    matches!(signal, XCPT_SIGNAL_INTR | XCPT_SIGNAL_KILLPROC | XCPT_SIGNAL_BREAK | 5..=7).then(|| 1 << signal)
 }
 
 /// The process's signal-exception state (pure bookkeeping).
@@ -262,6 +263,9 @@ pub(crate) enum SignalAction {
     /// End the process with exit code `rc`; the exit list runs with `tc`
     /// when `exit_list` (thread 1 runs 32-bit code).
     Terminate { rc: u32, tc: u32, exit_list: bool },
+    /// Call a 16-bit program's handler (`ne_signal16.rs`): handler,
+    /// signal, argument.
+    Handler16(super::ne_signal16::Far, u16, u16),
 }
 
 /// End the process with `rc` now, without an exit list (unless it is
@@ -615,6 +619,16 @@ impl super::Loader {
             debug!("  [VCPU {}] the process is to end (rc={}, tc={})", vcpu_id, rc, tc);
             return SignalAction::Terminate { rc, tc, exit_list };
         }
+        // A 16-bit program: OS/2 1.x's handlers (ne_signal16.rs). A 32-bit
+        // program in 16-bit code waits for its 32-bit handlers (below).
+        if self.shared.ne_program.load(Ordering::Relaxed) {
+            use super::ne_signal16::Signal16;
+            return match self.signal16_action() {
+                Signal16::Handler(h, signal, arg) => SignalAction::Handler16(h, signal, arg),
+                Signal16::End => SignalAction::EndProcess,
+                Signal16::Nothing => SignalAction::None,
+            };
+        }
         // Only 32-bit code with room on its stack can take a handler call.
         if !self.can_take_signal(vcpu) {
             return SignalAction::None;
@@ -824,6 +838,18 @@ mod tests {
         let vcpu = main_vcpu(0xFFFF_FFF0);
         assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::None));
         assert!(loader.shared.threads.signals.lock_or_recover().deliverable(), "still pending");
+    }
+
+    /// A 16-bit program's thread 1 takes OS/2 1.x's actions (ne_signal16.rs):
+    /// Ctrl+C with no handler ends it, in 16-bit code at once.
+    #[test]
+    fn a_16_bit_program_takes_1_x_signal_actions() {
+        let loader = Loader::new_mock();
+        loader.shared.ne_program.store(true, Ordering::Relaxed);
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        let mut vcpu = main_vcpu(0x8000);
+        vcpu.sregs.cs.db = 0;
+        assert!(matches!(loader.signal_action(&vcpu, MAIN_VCPU_ID), SignalAction::EndProcess));
     }
 
     #[test]

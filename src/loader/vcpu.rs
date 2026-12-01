@@ -599,6 +599,14 @@ impl super::Loader {
 }
                     continue;
                 }
+                SignalAction::Handler16(handler, signal, arg) => {
+                    if !self.enter_signal16(&mut *vcpu, handler, signal, arg) {
+                        // No room for the handler's frame: the default action.
+                        self.end_process(SIGNAL_EXIT_CODE);
+                        return ThreadEnd::Process;
+                    }
+                    continue;
+                }
                 SignalAction::EndProcess => {
                     match self.begin_exit_list(&mut *vcpu, vcpu_id, SIGNAL_EXIT_CODE, TC_KILLPROCESS,
                                                initial_esp, &mut callback_stack) {
@@ -606,6 +614,7 @@ impl super::Loader {
                         ExitListStart::Finished => return ThreadEnd::Process,
                         ExitListStart::NotStarted => {}
                     }
+                    if self.begin_exit_list16(&mut *vcpu, SIGNAL_EXIT_CODE, TC_KILLPROCESS as u16) { continue; }
                     self.end_process(SIGNAL_EXIT_CODE);
                     return ThreadEnd::Process;
                 }
@@ -619,6 +628,8 @@ impl super::Loader {
                             ExitListStart::Finished => return ThreadEnd::Process,
                             ExitListStart::NotStarted => {}
                         }
+                    } else if self.begin_exit_list16(&mut *vcpu, rc, tc as u16) {
+                        continue;
                     }
                     self.end_process(rc);
                     return ThreadEnd::Process;
@@ -1108,18 +1119,40 @@ impl super::Loader {
                         // kill, the process end; 16-bit code takes no
                         // signal-handler call): it is made again at the
                         // thunk, where the top of the loop ends the thread.
-                        // DosExit(EXIT_THREAD, code) ends only this thread
-                        // (ne_thread16.rs), as the 32-bit DosExit does.
-                        if ordinal == super::ne_thread16::DOS16_EXIT {
+                        // OS/2 1.x signal handlers and exit lists
+                        // (ne_signal16.rs): a handler returned; an exit-list
+                        // routine ended (returned, DosExitList(EXLST_EXIT),
+                        // or DosExit in it).
+                        let args = {
                             let regs = vcpu.get_regs().unwrap();
-                            let args = (vcpu.get_sregs().unwrap().ss.base as u32).wrapping_add(regs.rsp as u16 as u32 + 4);
+                            (vcpu.get_sregs().unwrap().ss.base as u32).wrapping_add(regs.rsp as u16 as u32 + 4)
+                        };
+                        use super::ne_signal16::{SIGNAL_RETURN, EXIT_LIST_RETURN};
+                        if ordinal == SIGNAL_RETURN {
+                            self.leave_signal16(&mut *vcpu);
+                            continue;
+                        }
+                        let exit_routine_ends = ordinal == EXIT_LIST_RETURN
+                            || (self.exit_list16_running() && (ordinal == super::ne_thread16::DOS16_EXIT
+                                || (ordinal == 7 && self.guest_read::<u16>(args.wrapping_add(4)).unwrap_or(0) & 0xFF == 3)));
+                        if exit_routine_ends {
+                            if self.next_exit16(&mut *vcpu) { continue; }
+                            return ThreadEnd::Process;
+                        }
+                        // DosExit(EXIT_THREAD, code) ends only this thread
+                        // (ne_thread16.rs), as the 32-bit DosExit does;
+                        // DosExit(EXIT_PROCESS) runs the exit list first.
+                        if ordinal == super::ne_thread16::DOS16_EXIT {
                             let code = self.guest_read::<u16>(args).unwrap_or(0);
                             let terminate = self.guest_read::<u16>(args + 2).unwrap_or(1);
                             if terminate == super::ne_thread16::EXIT_THREAD_16 {
                                 return ThreadEnd::Thread(u32::from(code));
                             }
+                            if self.begin_exit_list16(&mut *vcpu, u32::from(code), TC_EXIT as u16) { continue; }
                         }
-                        interrupt::begin_call(tid, false);
+                        // Thread 1 takes a signal handler's call even in a
+                        // blocking call, which is made again after it.
+                        interrupt::begin_call(tid, tid == MAIN_TID);
                         let result = self.handle_ne_api_call(&mut *vcpu, vcpu_id, ordinal);
                         if interrupt::end_call() {
                             debug!("  [VCPU {}] 16-bit call {} interrupted; it is made again", vcpu_id, ordinal);

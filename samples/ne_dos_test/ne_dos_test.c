@@ -12,7 +12,9 @@
  * and one returning from its function; OS/2 1.x semaphores (sem16.rs): RAM
  * semaphores, a timer, DosMuxSemWait, a system semaphore a child clears;
  * modules and resources (ne_mod16.rs): DOSCALLS loaded and called through
- * DosGetProcAddr, an RCDATA resource (ne_dos_test.rc).
+ * DosGetProcAddr, an RCDATA resource (ne_dos_test.rc); 1.x signals and exit
+ * lists (ne_signal16.rs): a process-flag and a Ctrl+C handler, DosHoldSignal,
+ * two exit-list routines (their lines come after \"done\").
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -69,6 +71,40 @@ static VOID FAR thread_clears( VOID )
     DosExit( EXIT_THREAD, 0 );
 }
 #pragma on (check_stack)
+
+/* OS/2 1.x signals and exit lists (ne_signal16.rs). */
+static volatile USHORT flag_arg, flag_num, ctrlc_num;
+
+static VOID PASCAL FAR flag_handler( USHORT arg, USHORT num )
+{
+    flag_arg = arg;
+    flag_num = num;
+}
+
+static VOID PASCAL FAR ctrlc_handler( USHORT arg, USHORT num )
+{
+    (void)arg;
+    ctrlc_num = num;
+}
+
+static void say( const char *text )
+{
+    USHORT written;
+    DosWrite( 1, (PVOID)text, strlen( text ), &written );
+}
+
+/* The exit list runs after main returns: the first routine ends with
+   DosExitList(EXLST_EXIT), the second by returning. */
+static VOID PASCAL FAR exit_first( USHORT tc )
+{
+    say( tc == 0 ? "ne_dos_test: exit routine 1 (TC_EXIT): ok\n" : "ne_dos_test: exit routine 1: FAIL\n" );
+    DosExitList( EXLST_EXIT, NULL );
+}
+
+static VOID PASCAL FAR exit_second( USHORT tc )
+{
+    say( tc == 0 ? "ne_dos_test: exit routine 2 (returns): ok\n" : "ne_dos_test: exit routine 2: FAIL\n" );
+}
 
 /* Wait up to two seconds for *flag. */
 static int wait_for( volatile int *flag )
@@ -208,6 +244,35 @@ int main( int argc, char **argv )
         check( "-> its data", _fstrcmp( (char FAR *)MAKEP( sel, 0 ), "hello" ), 0 );
         check( "DosGetResource of no resource", DosGetResource( 0, RT_RCDATA, 2, &sel ), ERROR_INVALID_PARAMETER );
         check( "DosQAppType", DosQAppType( argv[0], &type ), 0 );
+    }
+
+    {
+        PFNSIGHANDLER prev;
+        USHORT        prev_action;
+        int           i;
+
+        check( "DosSetSigHandler (flag A)", DosSetSigHandler( flag_handler, &prev, &prev_action, SIGA_ACCEPT, SIG_PFLG_A ), 0 );
+        check( "-> the default before", prev_action, SIGA_KILL );
+        check( "DosFlagProcess", DosFlagProcess( pi.pid, 0, 0, 42 ), 0 );
+        for( i = 0; i < 100 && !flag_num; i++ ) DosSleep( 10L );
+        check( "-> the handler ran", flag_num, SIG_PFLG_A );
+        check( "-> with the flag's argument", flag_arg, 42 );
+        check( "SIGA_ACKNOWLEDGE", DosSetSigHandler( NULL, NULL, NULL, SIGA_ACKNOWLEDGE, SIG_PFLG_A ), 0 );
+        flag_num = 0;
+        check( "DosHoldSignal (hold)", DosHoldSignal( HLDSIG_DISABLE ), 0 );
+        DosFlagProcess( pi.pid, 0, 0, 7 );
+        DosSleep( 50L );
+        check( "-> held", flag_num, 0 );
+        check( "DosHoldSignal (release)", DosHoldSignal( HLDSIG_ENABLE ), 0 );
+        for( i = 0; i < 100 && !flag_num; i++ ) DosSleep( 10L );
+        check( "-> delivered then", flag_arg, 7 );
+        DosSetSigHandler( NULL, NULL, NULL, SIGA_ACKNOWLEDGE, SIG_PFLG_A );
+        check( "DosSetSigHandler (Ctrl+C)", DosSetSigHandler( ctrlc_handler, &prev, &prev_action, SIGA_ACCEPT, SIG_CTRLC ), 0 );
+        check( "DosSendSignal (Ctrl+C to itself)", DosSendSignal( pi.pid, SIG_CTRLC ), 0 );
+        for( i = 0; i < 100 && !ctrlc_num; i++ ) DosSleep( 10L );
+        check( "-> its handler ran, not the end", ctrlc_num, SIG_CTRLC );
+        check( "DosExitList (add 1)", DosExitList( EXLST_ADD, exit_first ), 0 );
+        check( "DosExitList (add 2)", DosExitList( EXLST_ADD, exit_second ), 0 );
     }
 
     exec_args( args, argv[0], "child 7" );
