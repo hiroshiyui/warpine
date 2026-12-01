@@ -572,10 +572,12 @@ struct MenuChrome {
     /// `bar_w` × `MENU_BAR_HEIGHT`.
     bar_px: Vec<u32>,
     pulldown: Option<Pulldown>,
-    /// The open cascade (`pm_menubar::Cascade`, encoded; 0 = none).
-    cascade: u32,
-    /// Its picture, with the pull-down row it opens from (`dx` unused).
-    cascade_pd: Option<(usize, Pulldown)>,
+    /// The open cascades, level by level (`pm_menubar::Cascade`, encoded;
+    /// 0 = none).
+    cascade: [u32; menubar::MAX_CASCADE_DEPTH],
+    /// Their pictures, level by level, each with the row it opens from
+    /// (`dx` unused).
+    cascade_pd: Vec<(usize, Pulldown)>,
 }
 
 /// Pre-rendered chrome of one frame: title bar, menu bar and open pull-down.
@@ -616,7 +618,7 @@ impl ChromeCache {
     /// was never rendered), in which case the frame's chrome must be redrawn.
     #[allow(clippy::too_many_arguments)]
     fn sync(&mut self, title: &str, cx: i32, frame_flags: u32, state: u32, focused: bool,
-            menu: Option<(&[MenuItem], u32, u32)>, bar_w: i32) -> bool {
+            menu: Option<(&[MenuItem], u32, [u32; menubar::MAX_CASCADE_DEPTH])>, bar_w: i32) -> bool {
         let mut changed = self.stale;
         if self.title != title {
             self.title.clear();
@@ -634,7 +636,7 @@ impl ChromeCache {
             (menu, _) => {
                 self.menu = menu.map(|(items, open_item, cascade)| MenuChrome {
                     items: items.to_vec(), open_item, bar_w, bar_px: Vec::new(), pulldown: None,
-                    cascade, cascade_pd: None,
+                    cascade, cascade_pd: Vec::new(),
                 });
                 changed = true;
             }
@@ -701,15 +703,17 @@ impl ChromeCache {
             }
             _ => None,
         };
-        // The cascade of one of its rows (pm_menubar.rs).
-        let parent = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)).filter(|_| m.pulldown.is_some());
-        m.cascade_pd = menubar::Cascade::decode(m.cascade).and_then(|c| {
-            let sub = parent?.children.get(c.row).filter(|s| pulldown_h(s) > 0)?;
+        // The open cascades, level by level (pm_menubar.rs).
+        m.cascade_pd.clear();
+        let mut parent = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)).filter(|_| m.pulldown.is_some());
+        for c in m.cascade.iter().map_while(|&v| menubar::Cascade::decode(v)) {
+            let Some(sub) = parent.and_then(|p| p.children.get(c.row)).filter(|s| pulldown_h(s) > 0) else { break };
             let h = pulldown_h(sub);
             let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
             draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, sub, c.hilite, self.cjk);
-            Some((c.row, Pulldown { dx: 0, h, pixels }))
-        });
+            m.cascade_pd.push((c.row, Pulldown { dx: 0, h, pixels }));
+            parent = Some(sub);
+        }
     }
 }
 
@@ -726,8 +730,8 @@ struct FramePlacement {
     menu_bar: Rect,
     /// Open pull-down (empty when none is open); may extend past the frame.
     pulldown: Rect,
-    /// The open cascade of one of its rows (empty when none is open).
-    cascade: Rect,
+    /// The open cascades, level by level (empty when not open).
+    cascades: [Rect; menubar::MAX_CASCADE_DEPTH],
     /// Client area, where the frame buffer is drawn (clamped to its size).
     client: Rect,
     /// The frame buffer fills `client`, so every pixel of `frame` is painted
@@ -739,7 +743,7 @@ impl FramePlacement {
     /// Everything the frame paints: the frame plus an open pull-down and
     /// its cascade.
     fn extent(&self) -> Rect {
-        self.frame.union(&self.pulldown).union(&self.cascade)
+        self.cascades.iter().fold(self.frame.union(&self.pulldown), |r, c| r.union(c))
     }
 }
 
@@ -764,21 +768,26 @@ fn place_frame(hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, frame_flags: u32, ha
         pulldown: pulldown
             .map(|(dx, h)| Rect::at(x + bw + dx, top + th + mh, MENU_DROPDOWN_W, h))
             .unwrap_or(Rect::EMPTY),
-        cascade: Rect::EMPTY,
+        cascades: [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH],
         client,
         opaque: fb.0 as i32 >= client.width() && fb.1 as i32 >= client.height(),
     }
 }
 
-/// Where the open cascade of `menu` lands with the frame at `p`
-/// (`pm_menubar::cascade_offset`); empty without one.
-fn cascade_rect(p: &FramePlacement, menu: Option<&MenuChrome>) -> Rect {
-    let Some(m) = menu else { return Rect::EMPTY };
-    let (Some((row, pd)), false) = (&m.cascade_pd, p.pulldown.is_empty()) else { return Rect::EMPTY };
-    let Some(parent) = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)) else { return Rect::EMPTY };
+/// Where the open cascades of `menu` land with the frame at `p`
+/// (`pm_menubar::cascade_places`), level by level; empty without them.
+fn cascade_rects(p: &FramePlacement, menu: Option<&MenuChrome>) -> [Rect; menubar::MAX_CASCADE_DEPTH] {
+    let mut out = [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH];
+    let Some(m) = menu else { return out };
+    if p.pulldown.is_empty() { return out; }
+    let Some(parent) = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)) else { return out };
+    let chain: Vec<menubar::Cascade> = m.cascade.iter().map_while(|&v| menubar::Cascade::decode(v)).collect();
     let at = (p.pulldown.x0 - p.frame.x0, p.pulldown.y0 - p.frame.y0);
-    let (dx, dy) = menubar::cascade_offset(at, parent, *row, (p.frame.width(), p.frame.height()));
-    Rect::at(p.pulldown.x0 + dx, p.pulldown.y0 + dy, MENU_DROPDOWN_W, pd.h)
+    let places = menubar::cascade_places(parent, &chain, at, (p.frame.width(), p.frame.height()));
+    for ((k, ((x, y), _)), (_, pd)) in places.into_iter().enumerate().zip(&m.cascade_pd) {
+        out[k] = Rect::at(p.frame.x0 + x, p.frame.y0 + y, MENU_DROPDOWN_W, pd.h);
+    }
+    out
 }
 
 /// Draw one frame — client content, title bar, border, menu bar and
@@ -799,8 +808,8 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
         if let Some(pd) = &m.pulldown {
             blit(buf, &pd.pixels, MENU_DROPDOWN_W, p.pulldown);
         }
-        if let Some((_, c)) = &m.cascade_pd && !p.cascade.is_empty() {
-            blit(buf, &c.pixels, MENU_DROPDOWN_W, p.cascade);
+        for ((_, c), r) in m.cascade_pd.iter().zip(&p.cascades) {
+            if !r.is_empty() { blit(buf, &c.pixels, MENU_DROPDOWN_W, *r); }
         }
     }
 }
@@ -1792,7 +1801,7 @@ impl SdlRenderer {
                 let menu = wm.get_window(w.menu_hwnd).filter(|_| w.menu_hwnd != 0 && state & WS_MINIMIZED == 0).map(|m| {
                     let ul = |k| m.window_ulong.get(&k).copied().unwrap_or(0);
                     (m.menu_items.as_slice(), menubar::draw_state(ul(menubar::OPEN_ITEM_KEY), ul(menubar::MENU_MODE_KEY), ul(menubar::HOVER_ROW_KEY)),
-                     ul(menubar::CASCADE_KEY))
+                     menubar::CASCADE_KEYS.map(ul))
                 });
                 let bar_w = w.cx - 2 * frame_border_px(frame_flags);
                 // Title and menu text follow the frame's queue codepage.
@@ -1823,7 +1832,7 @@ impl SdlRenderer {
                 .and_then(|m| m.pulldown.as_ref().map(|p| (p.dx, p.h)));
             let mut p = place_frame(s.hwnd, s.x, s.y, s.cx, s.cy, s.frame_flags, s.has_menu, pulldown,
                                     fb, dh);
-            p.cascade = cascade_rect(&p, self.chrome[&s.hwnd].menu.as_ref());
+            p.cascades = cascade_rects(&p, self.chrome[&s.hwnd].menu.as_ref());
             p
         }).collect();
 
@@ -4317,14 +4326,14 @@ mod compositor_tests {
     fn chrome_cache_reports_only_real_changes() {
         let mut c = ChromeCache::new();
         let items = items();
-        assert!(c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 196), "first sync renders");
+        assert!(c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196), "first sync renders");
         c.render();
-        assert!(!c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 196), "unchanged");
+        assert!(!c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196), "unchanged");
         for changed in [
-            c.sync("App 2", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 196),
-            c.sync("App 2", 220, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 216),
-            c.sync("App 2", 220, FCF_TITLEBAR, 0, false, Some((&items, 0, 0)), 216),
-            c.sync("App 2", 220, FCF_TITLEBAR, 0, false, Some((&items, 1, 0)), 216),
+            c.sync("App 2", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196),
+            c.sync("App 2", 220, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 216),
+            c.sync("App 2", 220, FCF_TITLEBAR, 0, false, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 216),
+            c.sync("App 2", 220, FCF_TITLEBAR, 0, false, Some((&items, 1, [0; menubar::MAX_CASCADE_DEPTH])), 216),
             c.sync("App 2", 220, FCF_TITLEBAR, 0, false, None, 216),
         ] {
             assert!(changed);
@@ -4342,11 +4351,11 @@ mod compositor_tests {
         let items = vec![MenuItem { id: 1, style: 0, attr: 0, text: "直骨".into(), children: vec![], image: None, row_h: 0 }];
         assert!(!c.set_cjk(CjkRegion::Auto), "unchanged");
         c.set_cjk(CjkRegion::Japanese);
-        c.sync("直骨", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 196);
+        c.sync("直骨", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
         c.render();
         let (title, bar) = (c.title_px.clone(), c.menu.as_ref().unwrap().bar_px.clone());
         assert!(c.set_cjk(CjkRegion::SimplifiedChinese), "a new face");
-        assert!(!c.sync("直骨", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 196) || c.stale);
+        assert!(!c.sync("直骨", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196) || c.stale);
         c.render();
         assert_ne!(c.title_px, title, "title redrawn in the Chinese face");
         assert_ne!(c.menu.as_ref().unwrap().bar_px, bar, "menu bar redrawn in the Chinese face");
@@ -4378,7 +4387,7 @@ mod compositor_tests {
     fn chrome_cache_renders_title_menu_and_open_pulldown() {
         let mut c = ChromeCache::new();
         let items = items();
-        c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 1, 0)), 196);
+        c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 1, [0; menubar::MAX_CASCADE_DEPTH])), 196);
         c.render();
         assert_eq!(c.title_px.len(), 200 * CHROME_TITLE_H as usize);
         assert_eq!(c.title_px[200 * 5 + 100], CHROME_TITLE_ACTIVE, "title bar background");
@@ -4388,7 +4397,7 @@ mod compositor_tests {
         assert_eq!((pd.dx, pd.h), (MENU_BAR_ITEM_INSET, 2 * MENU_DROPDOWN_ITEM_H));
         assert_eq!(pd.pixels.len(), (MENU_DROPDOWN_W * pd.h) as usize);
         // Closing the menu drops the pull-down.
-        c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, 0)), 196);
+        c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
         c.render();
         assert!(c.menu.as_ref().unwrap().pulldown.is_none());
     }
@@ -4402,22 +4411,30 @@ mod compositor_tests {
         let row = items[0].children.len() - 1;
         items[0].children[row].style |= crate::loader::constants::MIS_SUBMENU;
         items[0].children[row].children = vec![leaf(901), leaf(902), leaf(903)];
+        // A second level under its row 1.
+        items[0].children[row].children[1].style |= crate::loader::constants::MIS_SUBMENU;
+        items[0].children[row].children[1].children = vec![leaf(911), leaf(912)];
         let mut c = ChromeCache::new();
-        let open = menubar::Cascade { row, hilite: Some(1) }.encode();
+        let mut open = [0; menubar::MAX_CASCADE_DEPTH];
+        open[0] = menubar::Cascade { row, hilite: Some(1) }.encode();
+        open[1] = menubar::Cascade { row: 1, hilite: None }.encode();
         assert!(c.sync("App", 400, FCF_TITLEBAR, 0, true, Some((&items, 1, open)), 396));
         c.render();
         let m = c.menu.as_ref().unwrap();
-        let (r, cd) = m.cascade_pd.as_ref().expect("the cascade is drawn");
-        assert_eq!((*r, cd.h), (row, 3 * MENU_DROPDOWN_ITEM_H));
+        assert_eq!(m.cascade_pd.iter().map(|(r, cd)| (*r, cd.h)).collect::<Vec<_>>(),
+                   vec![(row, 3 * MENU_DROPDOWN_ITEM_H), (1, 2 * MENU_DROPDOWN_ITEM_H)], "both levels drawn");
         let p = place_frame(1, 0, 0, 400, 300, FCF_TITLEBAR, true, Some((m.pulldown.as_ref().unwrap().dx, m.pulldown.as_ref().unwrap().h)), (400, 300), 300);
-        let r = cascade_rect(&p, c.menu.as_ref());
-        assert_eq!((r.x0, r.y0), (p.pulldown.x0 + MENU_DROPDOWN_W - menubar::CASCADE_OVERLAP,
-                                  p.pulldown.y0 + row as i32 * MENU_DROPDOWN_ITEM_H));
-        assert!(p.frame.contains(&r), "inside the frame");
+        let r = cascade_rects(&p, c.menu.as_ref());
+        assert_eq!((r[0].x0, r[0].y0), (p.pulldown.x0 + MENU_DROPDOWN_W - menubar::CASCADE_OVERLAP,
+                                        p.pulldown.y0 + row as i32 * MENU_DROPDOWN_ITEM_H));
+        assert_eq!((r[1].x0, r[1].y0), (r[0].x0 + MENU_DROPDOWN_W - menubar::CASCADE_OVERLAP,
+                                        r[0].y0 + MENU_DROPDOWN_ITEM_H), "the second beside the first's row 1");
+        assert!(p.frame.contains(&r[0]) && p.frame.contains(&r[1]), "inside the frame");
+        assert!(r[2].is_empty());
         assert!(!c.sync("App", 400, FCF_TITLEBAR, 0, true, Some((&items, 1, open)), 396), "unchanged");
-        assert!(c.sync("App", 400, FCF_TITLEBAR, 0, true, Some((&items, 1, 0)), 396), "closing it is a change");
+        assert!(c.sync("App", 400, FCF_TITLEBAR, 0, true, Some((&items, 1, [0; menubar::MAX_CASCADE_DEPTH])), 396), "closing it is a change");
         c.render();
-        assert!(c.menu.as_ref().unwrap().cascade_pd.is_none());
+        assert!(c.menu.as_ref().unwrap().cascade_pd.is_empty());
     }
 
     #[test]

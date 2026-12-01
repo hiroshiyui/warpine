@@ -39,7 +39,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 ### Work in progress
 
 - **Containers and drag and drop** — drags work within a program, between programs and from the host's file manager; lazy drag and owner-painted container backgrounds are missing.
-- **Menus** — keyboard menus, the pointer highlighting pull-down rows, menu notifications, item changes, `MIA_NODISMISS` items, owner-drawn items measured with `WM_MEASUREITEM`, one level of cascading submenus and menu bars in dialogs work; deeper cascades are missing.
+- **Menus** — keyboard menus, the pointer highlighting pull-down rows, menu notifications, item changes, `MIA_NODISMISS` items, owner-drawn items measured with `WM_MEASUREITEM`, cascading submenus three levels deep (opened by keyboard, click or hover) and menu bars in dialogs work; `MM_SETITEM`, `MM_SELECTITEM` and default items are missing.
 - **Help** — F1 posts `WM_HELP`, but there is no help viewer yet; the INF / HLP reader is under way (headers, tables of contents and panel text, `warpine --inf-toc` / `--inf-panel`; ADR-0132).
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2641 unit tests (no KVM required)
+cargo test                        # 2642 unit tests (no KVM required)
 cargo test --test integration     # 239 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```

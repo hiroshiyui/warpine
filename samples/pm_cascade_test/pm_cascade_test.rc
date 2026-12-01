@@ -1,0 +1,22 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_cascade_test.rc - a menu with cascades three levels deep */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_cascade_test.h"
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~Tools", IDM_TOOLS
+    BEGIN
+        SUBMENU "~Level 1", IDM_LEVEL1
+        BEGIN
+            SUBMENU "~Level 2", IDM_LEVEL2
+            BEGIN
+                MENUITEM "~Deep", IDM_DEEP
+                MENUITEM "~Other", IDM_OTHER
+            END
+            MENUITEM "~Mid", IDM_MID
+        END
+        MENUITEM "~Plain", IDM_PLAIN
+    END
+END

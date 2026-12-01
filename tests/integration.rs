@@ -3893,6 +3893,28 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 49, &steps);
 }
 
+/// pm_cascade_test: cascades more than one level deep. By keyboard, Right
+/// opens Level 1, then Level 2, and Enter chooses Other; Left closes Level 2
+/// only, and Mid is chosen; by the pointer (the frame at (32, 32): Tools at
+/// (55, 62), the pull-down's first row at y 80, each level 118 pels to the
+/// right), resting on Level 1 and then Level 2 opens them, and a click
+/// chooses Deep.
+#[test]
+fn gui_pm_cascade_test_opens_cascades_level_by_level() {
+    let steps = "1000 key f10\n1200 key down\n1400 key right\n1600 key right\n1800 key down\n2000 key enter\n\
+                 2400 key f10\n2600 key down\n2800 key right\n3000 key right\n3200 key left\n3400 key down\n3600 key enter\n\
+                 4000 click 55 62\n4300 move 90 80\n4600 move 210 80\n4900 click 330 80\n\
+                 5500 key alt+f4\n8000 quit\n";
+    assert_scripted_checks_pass("samples/pm_cascade_test/pm_cascade_test.exe", "pm_cascade_test", 7, steps);
+}
+
+/// Tools / Level 1 / Level 2 open from the keyboard, three menus side by side.
+#[test]
+fn gui_deep_cascades_match_golden() {
+    check_gui_golden("pm_cascade_deep", "samples/pm_cascade_test/pm_cascade_test.exe",
+        "1000 key f10\n1200 key down\n1400 key right\n1600 key right\n2200 dump {dump}\n2300 quit\n");
+}
+
 /// pm_dlgmenu_test: a dialog given a menu bar in WM_INITDLG (WinLoadMenu
 /// with the dialog as frame, WinSetOwner, WM_UPDATEFRAME(FCF_MENU)); its
 /// items are chosen: Choose by click, then by F10 Enter Enter (keyboard

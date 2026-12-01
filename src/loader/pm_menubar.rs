@@ -59,8 +59,98 @@ pub const OPEN_ITEM_KEY: i32 = -1;
 /// `window_ulong` key of the keyboard menu mode ([`MenuMode::encode`]).
 pub const MENU_MODE_KEY: i32 = -2;
 
-/// `window_ulong` key of the open cascade ([`Cascade::encode`]).
+/// `window_ulong` key of the open cascade ([`Cascade::encode`]): the
+/// first level; deeper levels in [`CASCADE_KEYS`].
 pub const CASCADE_KEY: i32 = -3;
+/// Cascade levels below a pull-down (TODO(unverified): PM's limit, if any;
+/// Warpine's own).
+pub const MAX_CASCADE_DEPTH: usize = 3;
+/// `window_ulong` keys of the open cascades, level by level: level `k + 1`
+/// opens from a row of level `k` (level 0 is the pull-down).
+pub const CASCADE_KEYS: [i32; MAX_CASCADE_DEPTH] = [CASCADE_KEY, -5, -6];
+
+/// The open cascades of a menu, from the pull-down down.
+pub fn cascade_chain(ulong: &std::collections::HashMap<i32, u32>) -> Vec<Cascade> {
+    CASCADE_KEYS.iter().map_while(|k| ulong.get(k).copied().and_then(Cascade::decode)).collect()
+}
+
+/// Store `chain` as a menu's open cascades.
+pub fn set_cascade_chain(ulong: &mut std::collections::HashMap<i32, u32>, chain: &[Cascade]) {
+    for (i, k) in CASCADE_KEYS.iter().enumerate() {
+        match chain.get(i) {
+            Some(c) => { ulong.insert(*k, c.encode()); }
+            None => { ulong.remove(k); }
+        }
+    }
+}
+
+/// The menu at depth `depth` of `pulldown` along `chain` (0: the
+/// pull-down itself; `k`: the cascade `chain[k - 1]` opens).
+pub fn menu_at<'a>(pulldown: &'a MenuItem, chain: &[Cascade], depth: usize) -> Option<&'a MenuItem> {
+    let mut m = pulldown;
+    for c in chain.iter().take(depth) {
+        m = m.children.get(c.row)?;
+    }
+    (depth <= chain.len()).then_some(m)
+}
+
+/// Where each open cascade of `chain` lies: its top-left corner, frame
+/// pels from the top-left (y down), and its menu; the pull-down's corner
+/// is `at` in a frame `frame` (width, height).
+pub fn cascade_places<'a>(pulldown: &'a MenuItem, chain: &[Cascade], at: (i32, i32), frame: (i32, i32))
+        -> Vec<((i32, i32), &'a MenuItem)> {
+    let mut out = Vec::new();
+    let (mut parent, mut corner) = (pulldown, at);
+    for c in chain {
+        let Some(sub) = parent.children.get(c.row) else { break };
+        let (dx, dy) = cascade_offset(corner, parent, c.row, frame);
+        corner = (corner.0 + dx, corner.1 + dy);
+        out.push((corner, sub));
+        parent = sub;
+    }
+    out
+}
+
+/// The highlighted rows of the keyboard's open cascades, level by level
+/// (at most [`MAX_CASCADE_DEPTH`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Path {
+    rows: [u16; MAX_CASCADE_DEPTH],
+    len: u8,
+}
+
+impl Path {
+    pub const EMPTY: Path = Path { rows: [0; MAX_CASCADE_DEPTH], len: 0 };
+
+    pub fn of(rows: &[usize]) -> Path {
+        let mut p = Path::EMPTY;
+        for &r in rows.iter().take(MAX_CASCADE_DEPTH) { p = p.pushed(r); }
+        p
+    }
+
+    pub fn len(self) -> usize { self.len as usize }
+    pub fn is_empty(self) -> bool { self.len == 0 }
+    pub fn rows(&self) -> Vec<usize> { self.rows[..self.len()].iter().map(|&r| r as usize).collect() }
+    pub fn last(self) -> Option<usize> { self.len().checked_sub(1).map(|i| self.rows[i] as usize) }
+
+    /// With `row` added as the deepest level (unchanged when full).
+    pub fn pushed(mut self, row: usize) -> Path {
+        if self.len() < MAX_CASCADE_DEPTH { self.rows[self.len()] = row as u16; self.len += 1; }
+        self
+    }
+
+    /// Without its deepest level.
+    pub fn popped(mut self) -> Path {
+        if self.len > 0 { self.len -= 1; self.rows[self.len()] = 0; }
+        self
+    }
+
+    /// With its deepest level's row `row`.
+    pub fn with_last(mut self, row: usize) -> Path {
+        if self.len > 0 { self.rows[self.len() - 1] = row as u16; }
+        self
+    }
+}
 /// `window_ulong` key of the pull-down row the pointer highlights
 /// (1-based; [`Loader::mouse_menu_hover`]).
 pub const HOVER_ROW_KEY: i32 = -4;
@@ -70,12 +160,31 @@ pub const CASCADE_OVERLAP: i32 = 2;
 
 /// Keyboard menu mode: the highlighted bar item; while its pull-down is
 /// dropped, the highlighted row; while that row's cascade is open, the
-/// highlighted row in it (`sub`).
+/// highlighted row in it, and so on down the open cascades (`sub`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct MenuMode {
     pub item: usize,
     pub row: Option<usize>,
-    pub sub: Option<usize>,
+    pub sub: Path,
+}
+
+impl MenuMode {
+    /// The open cascades this mode shows: the first opens from `row`, each
+    /// next one from the row highlighted in the one before.
+    pub fn chain(self) -> Vec<Cascade> {
+        let Some(row) = self.row else { return Vec::new() };
+        let rows = self.sub.rows();
+        rows.iter().enumerate().map(|(k, &h)| Cascade { row: if k == 0 { row } else { rows[k - 1] }, hilite: Some(h) })
+            .collect()
+    }
+
+    /// The mode stored as `v` ([`MenuMode::encode`]) with the cascades
+    /// `chain` holds.
+    pub fn with_chain(self, chain: &[Cascade]) -> MenuMode {
+        let n = self.sub.len().min(chain.len());
+        let rows: Vec<usize> = chain[..n].iter().map_while(|c| c.hilite).collect();
+        MenuMode { sub: Path::of(&rows), ..self }
+    }
 }
 
 /// Bits of each 1-based field of [`MenuMode::encode`].
@@ -84,18 +193,21 @@ const ROW_BITS: u32 = 11;
 
 impl MenuMode {
     /// As stored: the 1-based item in the low 10 bits, the 1-based row (0 =
-    /// no pull-down) in the next 11, the 1-based cascade row (0 = no
-    /// cascade) in the top 11; 0 = not in menu mode.
+    /// no pull-down) in the next 11, the number of open cascades above
+    /// them; 0 = not in menu mode. The cascades' rows are in the cascade
+    /// keys ([`MenuMode::chain`], [`MenuMode::with_chain`]).
     pub fn encode(self) -> u32 {
         let field = |v: Option<usize>, bits: u32| v.map_or(0, |v| (v as u32 + 1) & ((1 << bits) - 1));
         field(Some(self.item), ITEM_BITS) | field(self.row, ROW_BITS) << ITEM_BITS
-            | field(self.sub, ROW_BITS) << (ITEM_BITS + ROW_BITS)
+            | (self.sub.len() as u32) << (ITEM_BITS + ROW_BITS)
     }
 
+    /// The mode stored as `v`, its cascade rows still 0 ([`MenuMode::with_chain`]).
     pub fn decode(v: u32) -> Option<MenuMode> {
         let field = |shift: u32, bits: u32| ((v >> shift) & ((1 << bits) - 1)).checked_sub(1).map(|x| x as usize);
         let item = field(0, ITEM_BITS)?;
-        Some(MenuMode { item, row: field(ITEM_BITS, ROW_BITS), sub: field(ITEM_BITS + ROW_BITS, ROW_BITS) })
+        let depth = ((v >> (ITEM_BITS + ROW_BITS)) as usize).min(MAX_CASCADE_DEPTH);
+        Some(MenuMode { item, row: field(ITEM_BITS, ROW_BITS), sub: Path::of(&vec![0; depth]) })
     }
 }
 
@@ -226,7 +338,7 @@ fn enter_item(items: &[MenuItem], item: usize) -> MenuKey {
     if it.children.is_empty() {
         return MenuKey::Choose(MenuItemRef { id: it.id, style: it.style });
     }
-    MenuKey::Stay(MenuMode { item, row: first_selectable(&it.children), sub: None })
+    MenuKey::Stay(MenuMode { item, row: first_selectable(&it.children), sub: Path::EMPTY })
 }
 
 /// The effect of virtual key `vk` (0 for a character) or character `ch`
@@ -237,15 +349,17 @@ pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -
     let along = |step| {
         let item = step_in(items, mode.item, step);
         match mode.row {
-            Some(_) => MenuKey::Stay(MenuMode { item, row: first_selectable(&items[item].children), sub: None }),
-            None => MenuKey::Stay(MenuMode { item, row: None, sub: None }),
+            Some(_) => MenuKey::Stay(MenuMode { item, row: first_selectable(&items[item].children), sub: Path::EMPTY }),
+            None => MenuKey::Stay(MenuMode { item, row: None, sub: Path::EMPTY }),
         }
     };
-    if let (Some(row), Some(sub)) = (mode.row, mode.sub) {
-        return cascade_key(bar, mode, row, sub, vk, ch, along);
+    if let (Some(row), false) = (mode.row, mode.sub.is_empty()) {
+        return cascade_key(bar, mode, row, vk, ch, along);
     }
     // A row with a cascade opens it (Right, Enter, its mnemonic).
-    let open = |row: usize| MenuKey::Stay(MenuMode { row: Some(row), sub: first_selectable(&bar.children[row].children), ..mode });
+    let open = |row: usize| MenuKey::Stay(MenuMode {
+        row: Some(row), sub: first_selectable(&bar.children[row].children).map_or(Path::EMPTY, |f| Path::of(&[f])), ..mode
+    });
     let has_cascade = |row: usize| bar.children.get(row).is_some_and(|c| !c.children.is_empty() && selectable(c));
     match (mode.row, vk) {
         (_, VK_F10) => MenuKey::Leave,
@@ -281,29 +395,48 @@ pub fn menu_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>) -
     }
 }
 
-/// A key in the open cascade of pull-down row `row` (highlighting `sub`):
-/// Up / Down / Home / End move in it, Enter or a mnemonic chooses, Left or
-/// Esc closes it, Right moves on along the bar (`along`). A cascade's own
-/// submenus do not open: Warpine shows one level.
-fn cascade_key(bar: &MenuItem, mode: MenuMode, row: usize, sub: usize, vk: u32, ch: Option<char>,
+/// A key in the deepest open cascade of pull-down row `row` (`mode.sub`
+/// its highlighted rows): Up / Down / Home / End move in it; Right or Enter
+/// on a row with a submenu opens it one level deeper (up to
+/// [`MAX_CASCADE_DEPTH`]); Enter or a mnemonic chooses; Left or Esc closes
+/// it; Right elsewhere moves on along the bar (`along`).
+fn cascade_key(bar: &MenuItem, mode: MenuMode, row: usize, vk: u32, ch: Option<char>,
                along: impl Fn(isize) -> MenuKey) -> MenuKey {
-    let Some(items) = bar.children.get(row).map(|c| &c.children) else { return MenuKey::Stay(MenuMode { sub: None, ..mode }) };
-    let stay = |sub: Option<usize>| MenuKey::Stay(MenuMode { sub, ..mode });
+    let close = MenuKey::Stay(MenuMode { sub: mode.sub.popped(), ..mode });
+    let (Some(sub), Some(pulldown_row)) = (mode.sub.last(), bar.children.get(row)) else { return close };
+    let rows = mode.sub.rows();
+    // The cascade the deepest highlight lies in.
+    let mut menu = pulldown_row;
+    for &r in &rows[..rows.len() - 1] {
+        match menu.children.get(r) { Some(m) => menu = m, None => return close }
+    }
+    let items = &menu.children;
+    let stay = |s: usize| MenuKey::Stay(MenuMode { sub: mode.sub.with_last(s), ..mode });
+    let can_open = |i: usize| mode.sub.len() < MAX_CASCADE_DEPTH
+        && items.get(i).is_some_and(|c| !c.children.is_empty() && selectable(c));
+    let open = |i: usize| MenuKey::Stay(MenuMode {
+        sub: match first_selectable(&items[i].children) {
+            Some(f) => mode.sub.with_last(i).pushed(f),
+            None => mode.sub.with_last(i),
+        }, ..mode
+    });
     let choose = |i: usize| match items.get(i) {
+        _ if can_open(i) => open(i),
         Some(c) if selectable(c) && c.children.is_empty() => MenuKey::Choose(MenuItemRef { id: c.id, style: c.style }),
-        _ => stay(Some(sub)),
+        _ => stay(sub),
     };
     match vk {
         VK_F10 => MenuKey::Leave,
-        VK_LEFT | VK_ESC => stay(None),
+        VK_LEFT | VK_ESC => close,
+        VK_RIGHT if can_open(sub) => open(sub),
         VK_RIGHT => along(1),
-        VK_DOWN | VK_UP => stay(Some(step_in(items, sub, if vk == VK_DOWN { 1 } else { -1 }))),
-        VK_HOME => stay(first_selectable(items).or(Some(sub))),
-        VK_END => stay(items.iter().rposition(selectable).or(Some(sub))),
+        VK_DOWN | VK_UP => stay(step_in(items, sub, if vk == VK_DOWN { 1 } else { -1 })),
+        VK_HOME => stay(first_selectable(items).unwrap_or(sub)),
+        VK_END => stay(items.iter().rposition(selectable).unwrap_or(sub)),
         VK_ENTER | VK_NEWLINE => choose(sub),
         _ => match ch.and_then(|ch| mnemonic_of(items, ch)) {
             Some(i) => choose(i),
-            None => stay(Some(sub)),
+            None => stay(sub),
         },
     }
 }
@@ -324,16 +457,12 @@ pub fn chosen_message(item: MenuItemRef) -> (u32, u32, u32) {
 /// pull-down, else the bar item.
 fn highlighted(items: &[MenuItem], mode: MenuMode) -> Option<&MenuItem> {
     let bar = items.get(mode.item)?;
-    match (mode.row, mode.sub) {
-        (Some(r), Some(s)) => bar.children.get(r)?.children.get(s),
-        (Some(r), None) => bar.children.get(r),
-        _ => Some(bar),
+    let Some(r) = mode.row else { return Some(bar) };
+    let mut item = bar.children.get(r)?;
+    for s in mode.sub.rows() {
+        item = item.children.get(s)?;
     }
-}
-
-/// The cascade of `mode`'s row, open from the keyboard.
-fn keyboard_cascade(mode: MenuMode) -> Option<(usize, usize)> {
-    Some((mode.row?, mode.sub?))
+    Some(item)
 }
 
 /// The owner calls the pull-down of `parent` makes when it drops: its
@@ -360,13 +489,19 @@ pub fn transition_calls(items: &[MenuItem], menu_id: u16, old: Option<MenuMode>,
         calls.push(OwnerCallKind::MenuInit { id: bar.id });
         calls.extend(pulldown_owner_calls(bar));
     }
-    // A cascade opening: WM_INITMENU for its row's item, then its
+    // Each cascade opening: WM_INITMENU for its row's item, then its
     // owner-drawn items.
-    if let Some(n) = new && let Some((row, _)) = keyboard_cascade(n)
-        && old.is_none_or(|o| o.item != n.item || keyboard_cascade(o).is_none_or(|(r, _)| r != row))
-        && let Some(sub) = items.get(n.item).and_then(|b| b.children.get(row)) {
-        calls.push(OwnerCallKind::MenuInit { id: sub.id });
-        calls.extend(pulldown_owner_calls(sub));
+    if let Some(n) = new && let Some(pulldown) = items.get(n.item) {
+        let (new_chain, old_chain) = (n.chain(), old.filter(|o| o.item == n.item).map(|o| o.chain()).unwrap_or_default());
+        for (k, c) in new_chain.iter().enumerate() {
+            if old_chain.get(k).is_some_and(|o| o.row == c.row) && old_chain[..k].iter().zip(&new_chain[..k]).all(|(a, b)| a.row == b.row) {
+                continue;
+            }
+            if let Some(sub) = menu_at(pulldown, &new_chain, k).and_then(|m| m.children.get(c.row)) {
+                calls.push(OwnerCallKind::MenuInit { id: sub.id });
+                calls.extend(pulldown_owner_calls(sub));
+            }
+        }
     }
     let before = old.and_then(|m| highlighted(items, m));
     let after = new.and_then(|m| highlighted(items, m));
@@ -464,116 +599,152 @@ impl Loader {
     pub(super) fn close_pulldown(&self, menu: u32) {
         if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(menu) {
             w.window_ulong.remove(&OPEN_ITEM_KEY);
-            w.window_ulong.remove(&CASCADE_KEY);
+            set_cascade_chain(&mut w.window_ulong, &[]);
             w.window_ulong.remove(&HOVER_ROW_KEY);
         }
     }
 
     /// The pointer moved to `(px, py)` (frame coordinates, y up) over
-    /// `menu`'s open pull-down: the selectable row under it, or its open
-    /// cascade's, is highlighted. As the keyboard highlight does, a move
-    /// to another item redraws owner-drawn items (`WM_DRAWITEM` with
-    /// `MIA_HILITED` going and coming) and sends `WM_MENUSELECT` for it.
-    /// Elsewhere, or over a separator or a disabled item, the highlight
-    /// stays.
+    /// `menu`'s open pull-down or one of its open cascades: the selectable
+    /// row under it is highlighted (the deepest menu there first). A row
+    /// with a submenu opens it at once, one level deeper (opening on
+    /// hover; TODO(unverified): PM's delay, if any), and levels below a row
+    /// left close. As the keyboard highlight does, a move to another item
+    /// redraws owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED` going
+    /// and coming) and sends `WM_MENUSELECT` for it; an opening cascade
+    /// sends `WM_INITMENU` first. Elsewhere, or over a separator or a
+    /// disabled item, nothing changes.
     pub(super) fn mouse_menu_hover(&self, menu: u32, px: i32, py: i32) {
-        let (items, open, hover, cascade, (x, y)) = {
+        let (items, open, hover, chain, (x, y)) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(menu) else { return };
             let ul = |k| w.window_ulong.get(&k).copied().unwrap_or(0);
             let (ax, ay, _, _) = wm.get_abs_rect_in_frame(menu);
-            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY),
-             w.window_ulong.get(&CASCADE_KEY).copied().and_then(Cascade::decode), (ax, ay))
+            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.window_ulong), (ax, ay))
         };
         let Some(parent) = (open as usize).checked_sub(1).and_then(|i| items.get(i)) else { return };
-        let drop_x = x + MENU_BAR_ITEM_INSET + items.iter().take(open as usize - 1)
-            .filter(|i| i.style & MIS_SEPARATOR == 0)
-            .map(|i| super::pm_types::menu_bar_item_width(&i.text)).sum::<i32>();
-        let row_at = |p: &MenuItem, left: i32, top: i32| -> Option<usize> {
-            let h = p.row_h();
-            let bottom = top - p.children.len() as i32 * h;
-            if px < left || px >= left + MENU_DROPDOWN_W || py >= top || py < bottom || h <= 0 {
-                return None;
+        let drop_x = self.pulldown_x(&items, open as usize - 1, x);
+        let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, (drop_x, y), (px, py)) else { return };
+        let Some(level_menu) = menu_at(parent, &chain, depth) else { return };
+        // The new chain: levels down to this one, this level's highlight
+        // (for a cascade), the next level kept if it opens from this row,
+        // else opened if this row has a submenu.
+        let mut new_chain: Vec<Cascade> = chain[..depth].to_vec();
+        if depth > 0 { new_chain[depth - 1].hilite = Some(row); }
+        let mut opening = None;
+        match chain.get(depth) {
+            Some(c) if c.row == row => new_chain.extend_from_slice(&chain[depth..]),
+            _ if depth < MAX_CASCADE_DEPTH && level_menu.children.get(row).is_some_and(|c| !c.children.is_empty()) => {
+                new_chain.push(Cascade { row, hilite: None });
+                opening = level_menu.children.get(row);
             }
-            let r = ((top - 1 - py) / h) as usize;
-            p.children.get(r).filter(|c| selectable(c)).map(|_| r)
+            _ => {}
+        }
+        let new_hover = if depth == 0 { Some(row) } else { (hover as usize).checked_sub(1) };
+        // The highlighted item before and after: the deepest highlight.
+        let lit = |chain: &[Cascade], hover: Option<usize>| -> Option<&MenuItem> {
+            match chain.iter().rposition(|c| c.hilite.is_some()) {
+                Some(k) => menu_at(parent, chain, k + 1)?.children.get(chain[k].hilite?),
+                None => parent.children.get(hover?),
+            }
         };
-        // An open cascade lies over the pull-down's side.
-        let in_cascade = self.open_cascade(menu, parent, drop_x, y)
-            .and_then(|(left, top, sub)| row_at(sub, left, top));
-        let (new_row, new_sub) = match (in_cascade, cascade) {
-            (Some(r), Some(c)) => (Some(c.row), Some(r)),
-            _ => match row_at(parent, drop_x, y) {
-                Some(r) => (Some(r), None),
-                None => return,
-            },
-        };
-        let old_row = (hover as usize).checked_sub(1);
-        let old_sub = cascade.and_then(|c| c.hilite);
-        let item_at = |row: Option<usize>, sub: Option<usize>| -> Option<&MenuItem> {
-            let r = parent.children.get(row?)?;
-            match sub { Some(s) => r.children.get(s), None => Some(r) }
-        };
-        let (before, after) = (item_at(old_row, old_sub), item_at(new_row, new_sub));
-        if before.map(|i| i.id) == after.map(|i| i.id) {
+        let (before, after) = (lit(&chain, (hover as usize).checked_sub(1)), lit(&new_chain, new_hover));
+        if before.map(|i| i.id) == after.map(|i| i.id) && chain == new_chain {
             return;
         }
         let owner_drawn = |i: &&MenuItem| i.style & MIS_OWNERDRAW != 0;
         let mut calls = Vec::new();
-        if let Some(i) = before.filter(owner_drawn) {
-            calls.push(OwnerCallKind::DrawMenuItem { id: i.id, hilite: Some(false) });
-        }
-        if let Some(i) = after {
-            if owner_drawn(&i) {
-                calls.push(OwnerCallKind::DrawMenuItem { id: i.id, hilite: Some(true) });
+        if before.map(|i| i.id) != after.map(|i| i.id) {
+            if let Some(i) = before.filter(owner_drawn) {
+                calls.push(OwnerCallKind::DrawMenuItem { id: i.id, hilite: Some(false) });
             }
-            calls.push(OwnerCallKind::MenuSelect { id: i.id, post: None });
+            if let Some(i) = after {
+                if owner_drawn(&i) {
+                    calls.push(OwnerCallKind::DrawMenuItem { id: i.id, hilite: Some(true) });
+                }
+                calls.push(OwnerCallKind::MenuSelect { id: i.id, post: None });
+            }
+        }
+        if let Some(sub) = opening {
+            calls.push(OwnerCallKind::MenuInit { id: sub.id });
+            calls.extend(pulldown_owner_calls(sub));
         }
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window_mut(menu) else { return };
-            if let Some(r) = new_row { w.window_ulong.insert(HOVER_ROW_KEY, r as u32 + 1); }
-            if let Some(c) = cascade {
-                w.window_ulong.insert(CASCADE_KEY, Cascade { row: c.row, hilite: new_sub }.encode());
-            }
+            if let Some(r) = new_hover { w.window_ulong.insert(HOVER_ROW_KEY, r as u32 + 1); }
+            set_cascade_chain(&mut w.window_ulong, &new_chain);
             let frame = wm.find_frame_for_hwnd(menu);
             wm.mark_dirty(frame);
         }
         self.queue_menu_calls(menu, calls);
     }
 
-    /// A click on pull-down row `row` of `parent`, an item with a cascade:
-    /// open it (`WM_INITMENU`, then its owner-drawn items), or close it if
-    /// it is the one open.
-    pub(super) fn mouse_cascade(&self, menu: u32, parent: &MenuItem, row: usize) {
-        let Some(sub) = parent.children.get(row) else { return };
+    /// The left edge (frame coordinates) of bar item `index`'s pull-down,
+    /// for a menu bar whose left edge is at `x`.
+    pub(super) fn pulldown_x(&self, items: &[MenuItem], index: usize, x: i32) -> i32 {
+        x + MENU_BAR_ITEM_INSET + items.iter().take(index)
+            .filter(|i| i.style & MIS_SEPARATOR == 0)
+            .map(|i| super::pm_types::menu_bar_item_width(&i.text)).sum::<i32>()
+    }
+
+    /// What lies under `(px, py)` (frame coordinates, y up) of `menu`'s
+    /// pull-down of `parent` (top-left `drop`) and its open cascades
+    /// `chain`, the deepest first: the menu's depth (0 = the pull-down) and
+    /// the selectable row there (`None` over a separator or a disabled
+    /// row). `None` off them all.
+    pub(super) fn menu_row_at(&self, menu: u32, parent: &MenuItem, chain: &[Cascade], drop: (i32, i32),
+                              (px, py): (i32, i32)) -> Option<(usize, Option<usize>)> {
+        let row_at = |p: &MenuItem, left: i32, top: i32| -> Option<Option<usize>> {
+            let h = p.row_h();
+            let bottom = top - p.children.len() as i32 * h;
+            if h <= 0 || px < left || px >= left + MENU_DROPDOWN_W || py >= top || py < bottom {
+                return None;
+            }
+            let r = ((top - 1 - py) / h) as usize;
+            Some(p.children.get(r).filter(|c| selectable(c)).map(|_| r))
+        };
+        let places = self.open_cascades(menu, parent, chain, drop);
+        for (k, &(left, top, m)) in places.iter().enumerate().rev() {
+            if let Some(hit) = row_at(m, left, top) { return Some((k + 1, hit)); }
+        }
+        row_at(parent, drop.0, drop.1).map(|hit| (0, hit))
+    }
+
+    /// A click on row `row` of the menu at depth `depth` (0 = the
+    /// pull-down of `parent`), an item with a submenu: open it there
+    /// (`WM_INITMENU`, then its owner-drawn items; deeper levels close), or
+    /// close it and the levels below if it is the one open.
+    pub(super) fn mouse_cascade(&self, menu: u32, parent: &MenuItem, depth: usize, row: usize) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(w) = wm.get_window_mut(menu) else { return };
-        let open = w.window_ulong.get(&CASCADE_KEY).copied().and_then(Cascade::decode);
-        if open.is_some_and(|c| c.row == row) {
-            w.window_ulong.remove(&CASCADE_KEY);
-        } else {
-            w.window_ulong.insert(CASCADE_KEY, Cascade { row, hilite: None }.encode());
+        let mut chain = cascade_chain(&w.window_ulong);
+        let Some(sub) = menu_at(parent, &chain, depth).and_then(|m| m.children.get(row)) else { return };
+        let was_open = chain.get(depth).is_some_and(|c| c.row == row);
+        chain.truncate(depth);
+        if depth > 0 { chain[depth - 1].hilite = Some(row); }
+        if !was_open && depth < MAX_CASCADE_DEPTH {
+            chain.push(Cascade { row, hilite: None });
+        }
+        set_cascade_chain(&mut w.window_ulong, &chain);
+        if !was_open {
             for kind in std::iter::once(OwnerCallKind::MenuInit { id: sub.id }).chain(pulldown_owner_calls(sub)) {
                 wm.queue_owner_call(OwnerCall { control: menu, kind });
             }
         }
     }
 
-    /// The open cascade of `menu`, whose pull-down of `parent` has its
-    /// top-left corner at `(drop_x, drop_top)` (frame coordinates, y up):
-    /// its left edge, its top (y up) and its item.
-    pub(super) fn open_cascade<'a>(&self, menu: u32, parent: &'a MenuItem, drop_x: i32, drop_top: i32)
-            -> Option<(i32, i32, &'a MenuItem)> {
-        let (cascade, frame) = {
+    /// Where `menu`'s open cascades `chain` lie, whose pull-down of
+    /// `parent` has its top-left corner at `drop` (frame coordinates, y
+    /// up): each one's left edge, top (y up) and menu, level by level.
+    pub(super) fn open_cascades<'a>(&self, menu: u32, parent: &'a MenuItem, chain: &[Cascade], drop: (i32, i32))
+            -> Vec<(i32, i32, &'a MenuItem)> {
+        let frame = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let c = wm.get_window(menu)?.window_ulong.get(&CASCADE_KEY).copied().and_then(Cascade::decode)?;
-            let f = wm.get_window(wm.find_frame_for_hwnd(menu))?;
-            (c, (f.cx, f.cy))
+            match wm.get_window(wm.find_frame_for_hwnd(menu)) { Some(f) => (f.cx, f.cy), None => return Vec::new() }
         };
-        let sub = parent.children.get(cascade.row)?;
-        let (dx, dy) = cascade_offset((drop_x, frame.1 - drop_top), parent, cascade.row, frame);
-        Some((drop_x + dx, drop_top - dy, sub))
+        cascade_places(parent, chain, (drop.0, frame.1 - drop.1), frame).into_iter()
+            .map(|((x, y), m)| (x, frame.1 - y, m)).collect()
     }
 
     /// Queue the owner calls of `kinds` for menu `menu`.
@@ -594,7 +765,9 @@ impl Loader {
     /// Whether `menu` is in keyboard menu mode.
     fn menu_mode(&self, menu: u32) -> Option<MenuMode> {
         let wm = self.shared.window_mgr.lock_or_recover();
-        wm.get_window(menu).and_then(|w| w.window_ulong.get(&MENU_MODE_KEY).copied()).and_then(MenuMode::decode)
+        let w = wm.get_window(menu)?;
+        let mode = w.window_ulong.get(&MENU_MODE_KEY).copied().and_then(MenuMode::decode)?;
+        Some(mode.with_chain(&cascade_chain(&w.window_ulong)))
     }
 
     /// Put `menu` into `mode` (`None`: out of menu mode), with the
@@ -612,10 +785,7 @@ impl Loader {
             match mode {
                 Some(m) => {
                     w.window_ulong.insert(MENU_MODE_KEY, m.encode());
-                    match keyboard_cascade(m) {
-                        Some((row, sub)) => { w.window_ulong.insert(CASCADE_KEY, Cascade { row, hilite: Some(sub) }.encode()); }
-                        None => { w.window_ulong.remove(&CASCADE_KEY); }
-                    }
+                    set_cascade_chain(&mut w.window_ulong, &m.chain());
                     match m.row {
                         Some(_) => { w.window_ulong.insert(OPEN_ITEM_KEY, m.item as u32 + 1); }
                         None => { w.window_ulong.remove(&OPEN_ITEM_KEY); }
@@ -624,7 +794,7 @@ impl Loader {
                 None => {
                     w.window_ulong.remove(&MENU_MODE_KEY);
                     w.window_ulong.remove(&OPEN_ITEM_KEY);
-                    w.window_ulong.remove(&CASCADE_KEY);
+                    set_cascade_chain(&mut w.window_ulong, &[]);
                     w.window_ulong.remove(&HOVER_ROW_KEY);
                 }
             }
@@ -642,7 +812,7 @@ impl Loader {
         };
         let Some(item) = first_selectable(&items) else { return false };
         let row = if show { first_selectable(&items[item].children) } else { None };
-        self.set_menu_mode(menu, Some(MenuMode { item, row, sub: None }));
+        self.set_menu_mode(menu, Some(MenuMode { item, row, sub: Path::EMPTY }));
         true
     }
 
@@ -762,7 +932,7 @@ mod tests {
         ]
     }
 
-    fn at(item: usize, row: Option<usize>) -> MenuMode { MenuMode { item, row, sub: None } }
+    fn at(item: usize, row: Option<usize>) -> MenuMode { MenuMode { item, row, sub: Path::EMPTY } }
 
     #[test]
     fn the_drawn_state_shows_the_highlight_and_the_pull_down() {
@@ -782,7 +952,7 @@ mod tests {
                                    item(42, "~Zoom", vec![item(43, "Zoom ~in", vec![]), item(44, "Zoom ~out", vec![])])])]
     }
 
-    fn sub(item: usize, row: usize, sub: usize) -> MenuMode { MenuMode { item, row: Some(row), sub: Some(sub) } }
+    fn sub(item: usize, row: usize, sub: usize) -> MenuMode { MenuMode { item, row: Some(row), sub: Path::of(&[sub]) } }
 
     #[test]
     fn cascades_open_move_choose_and_close() {
@@ -802,6 +972,36 @@ mod tests {
         assert_eq!(menu_key(&b, sub(1, 1, 1), VK_ESC, None), MenuKey::Stay(at(1, Some(1))), "so does Esc");
         assert_eq!(menu_key(&b, sub(1, 1, 0), VK_RIGHT, None), MenuKey::Stay(at(0, Some(0))),
                    "Right in it moves on along the bar");
+    }
+
+    /// A bar whose View / Zoom cascade has a row (Steps) with its own.
+    fn deeper() -> Vec<MenuItem> {
+        let mut b = cascading();
+        b[1].children[1].children.push(item(45, "~Steps", vec![item(46, "~Ten", vec![]), item(47, "~Fifty", vec![])]));
+        b
+    }
+
+    #[test]
+    fn cascades_open_level_by_level() {
+        let b = deeper();
+        let deep = |rows: &[usize]| MenuMode { item: 1, row: Some(1), sub: Path::of(rows) };
+        assert_eq!(menu_key(&b, deep(&[2]), VK_RIGHT, None), MenuKey::Stay(deep(&[2, 0])), "Right opens the next level");
+        assert_eq!(menu_key(&b, deep(&[2]), VK_ENTER, None), MenuKey::Stay(deep(&[2, 0])), "so does Enter");
+        assert_eq!(menu_key(&b, deep(&[0]), 0, Some('s')), MenuKey::Stay(deep(&[2, 0])), "and its mnemonic");
+        assert_eq!(menu_key(&b, deep(&[2, 0]), VK_DOWN, None), MenuKey::Stay(deep(&[2, 1])));
+        assert_eq!(menu_key(&b, deep(&[2, 1]), VK_ENTER, None), MenuKey::Choose(MenuItemRef { id: 47, style: MIS_TEXT }));
+        assert_eq!(menu_key(&b, deep(&[2, 1]), VK_LEFT, None), MenuKey::Stay(deep(&[2])), "Left closes one level");
+        assert_eq!(menu_key(&b, deep(&[2, 1]), VK_ESC, None), MenuKey::Stay(deep(&[2])));
+        let calls = transition_calls(&b, 9, Some(deep(&[2])), Some(deep(&[2, 0])));
+        assert_eq!(calls, vec![OwnerCallKind::MenuInit { id: 45 }, OwnerCallKind::MenuSelect { id: 46, post: None }],
+                   "the second level asks its owner first");
+        assert_eq!(highlighted(&b, deep(&[2, 1])).map(|i| i.id), Some(47));
+        let view = &b[1];
+        let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480));
+        let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
+        assert_eq!(places.iter().map(|(at, m)| (*at, m.id)).collect::<Vec<_>>(),
+                   vec![((50 + w, 40 + view.row_h()), 42), ((50 + 2 * w, 40 + view.row_h() + 2 * view.children[1].row_h()), 45)]);
+        assert_eq!(menu_at(view, &deep(&[2, 1]).chain(), 2).map(|m| m.id), Some(45));
     }
 
     #[test]
@@ -832,8 +1032,15 @@ mod tests {
             assert_eq!(Cascade::decode(c.encode()), Some(c));
         }
         assert_eq!(Cascade::decode(0), None);
-        let m = sub(5, 7, 2);
-        assert_eq!(MenuMode::decode(m.encode()), Some(m));
+        let m = MenuMode { item: 5, row: Some(7), sub: Path::of(&[2, 4]) };
+        let back = MenuMode::decode(m.encode()).map(|d| d.with_chain(&m.chain()));
+        assert_eq!(back, Some(m), "the rows come back from the cascade chain");
+        assert_eq!(m.chain(), vec![Cascade { row: 7, hilite: Some(2) }, Cascade { row: 2, hilite: Some(4) }]);
+        let mut ul = std::collections::HashMap::new();
+        set_cascade_chain(&mut ul, &m.chain());
+        assert_eq!(cascade_chain(&ul), m.chain());
+        set_cascade_chain(&mut ul, &[]);
+        assert!(ul.is_empty());
     }
 
     #[test]

@@ -408,8 +408,8 @@ struct Layer {
     parts: Vec<Rect>,
     /// The open pull-down's texture and height.
     pulldown: Option<(Texture<'static>, i32)>,
-    /// The open cascade's texture and height.
-    cascade: Option<(Texture<'static>, i32)>,
+    /// The open cascades' textures and heights, level by level.
+    cascades: Vec<Option<(Texture<'static>, i32)>>,
     /// The cursor laid over the texture's client pels.
     cursor: Option<CursorMark>,
 }
@@ -420,7 +420,7 @@ struct DrawItem {
     hwnd: u32,
     origin: (i32, i32),
     pulldown: Rect,
-    cascade: Rect,
+    cascades: [Rect; super::menubar::MAX_CASCADE_DEPTH],
 }
 
 /// One texture per frame, drawn as quads by the SDL renderer.
@@ -480,7 +480,7 @@ impl FramePlacement {
             title: self.title.offset(dx, dy),
             menu_bar: self.menu_bar.offset(dx, dy),
             pulldown: Rect::EMPTY,
-            cascade: Rect::EMPTY,
+            cascades: [Rect::EMPTY; super::menubar::MAX_CASCADE_DEPTH],
             client: self.client.offset(dx, dy),
             opaque: self.opaque,
         }
@@ -593,18 +593,21 @@ impl LayeredCompositor {
                 warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
             }
             self.layers.insert(p.hwnd, Layer { texture, size: (w, h), generation, fb_size,
-                                               parts, pulldown: None, cascade: None, cursor: f.cursor });
+                                               parts, pulldown: None, cascades: Vec::new(), cursor: f.cursor });
         }
         let stale = !reusable;
 
         // The pull-down's texture, and its cascade's, follow the chrome.
         let menu = f.chrome.menu.as_ref();
         let pd = menu.and_then(|m| m.pulldown.as_ref());
-        let cd = menu.and_then(|m| m.cascade_pd.as_ref()).map(|(_, c)| c);
+        let cds: Vec<&super::Pulldown> = menu.map(|m| m.cascade_pd.iter().map(|(_, c)| c).collect()).unwrap_or_default();
         let creator = self.creator;
         let Some(layer) = self.layers.get_mut(&p.hwnd) else { return false };
         menu_texture(creator, &mut layer.pulldown, pd, stale);
-        menu_texture(creator, &mut layer.cascade, cd, stale);
+        layer.cascades.resize_with(super::menubar::MAX_CASCADE_DEPTH, || None);
+        for (k, slot) in layer.cascades.iter_mut().enumerate() {
+            menu_texture(creator, slot, cds.get(k).copied(), stale);
+        }
         true
     }
 
@@ -620,7 +623,7 @@ impl LayeredCompositor {
                     warn!("[GUI] drawing frame {:#x} failed: {e}", item.hwnd);
                 }
             }
-            for (t, rect) in [(&layer.pulldown, item.pulldown), (&layer.cascade, item.cascade)] {
+            for (t, rect) in std::iter::once((&layer.pulldown, item.pulldown)).chain(layer.cascades.iter().zip(item.cascades)) {
                 if let Some((t, _)) = t && !rect.is_empty()
                     && let Err(e) = self.canvas.copy(t, None::<FRect>, frect(rect)) {
                     warn!("[GUI] drawing a pull-down failed: {e}");
@@ -681,7 +684,7 @@ impl Compositor for LayeredCompositor {
             let p = f.placement;
             if self.update_layer(f, scene.full, scene.chrome_changed.contains(&p.hwnd)) {
                 draw_list.push(DrawItem { hwnd: p.hwnd, origin: (p.frame.x0, p.frame.y0),
-                                          pulldown: p.pulldown, cascade: p.cascade });
+                                          pulldown: p.pulldown, cascades: p.cascades });
             }
         }
         self.layers.retain(|h, _| scene.frames.iter().any(|f| f.placement.hwnd == *h));

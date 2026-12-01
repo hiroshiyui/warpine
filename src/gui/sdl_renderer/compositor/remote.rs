@@ -44,8 +44,8 @@ struct FrameLayer {
     parts: Vec<Rect>,
     /// The open pull-down's picture and its height.
     pulldown: Option<(Shared, i32)>,
-    /// The open cascade's picture and its height.
-    cascade: Option<(Shared, i32)>,
+    /// The open cascades' pictures and heights, level by level.
+    cascade: Vec<Option<(Shared, i32)>>,
 }
 
 /// The process's side of the shared desktop.
@@ -104,7 +104,7 @@ impl RemoteDesktop {
         for h in gone {
             if let Some(l) = self.frames.remove(&h) {
                 if let Some((pd, _)) = l.pulldown { self.drop_pixmap(pd); }
-                if let Some((c, _)) = l.cascade { self.drop_pixmap(c); }
+                for (c, _) in l.cascade.into_iter().flatten() { self.drop_pixmap(c); }
                 self.drop_pixmap(l.pixmap);
             }
         }
@@ -187,7 +187,7 @@ impl RemoteDesktop {
                         self.drop_pixmap(l.pixmap);
                         (s, l.pulldown, l.cascade)
                     } else {
-                        (s, None, None)
+                        (s, None, Vec::new())
                     }
                 }
             };
@@ -205,8 +205,13 @@ impl RemoteDesktop {
         let mut layer = self.frames.remove(&p.hwnd).expect("present");
         let pd = menu.and_then(|m| m.pulldown.as_ref());
         self.sync_menu_picture(&mut layer.pulldown, pd, reusable, p.pulldown, p.hwnd, items, damage);
-        let cd = menu.and_then(|m| m.cascade_pd.as_ref()).map(|(_, c)| c);
-        self.sync_menu_picture(&mut layer.cascade, cd, reusable, p.cascade, p.hwnd, items, damage);
+        let cds: Vec<&super::super::Pulldown> = menu.map(|m| m.cascade_pd.iter().map(|(_, c)| c).collect()).unwrap_or_default();
+        layer.cascade.resize_with(super::super::menubar::MAX_CASCADE_DEPTH, || None);
+        let mut slots = std::mem::take(&mut layer.cascade);
+        for (k, slot) in slots.iter_mut().enumerate() {
+            self.sync_menu_picture(slot, cds.get(k).copied(), reusable, p.cascades[k], p.hwnd, items, damage);
+        }
+        layer.cascade = slots;
         self.frames.insert(p.hwnd, layer);
     }
 

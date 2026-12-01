@@ -1205,7 +1205,7 @@ impl Loader {
                         {
                             let mut wm = self.shared.window_mgr.lock_or_recover();
                             if let Some(win) = wm.get_window_mut(hwnd) {
-                                win.window_ulong.remove(&pm_menubar::CASCADE_KEY);
+                                pm_menubar::set_cascade_chain(&mut win.window_ulong, &[]);
                                 win.window_ulong.remove(&pm_menubar::HOVER_ROW_KEY);
                                 if new_open == 0 { win.window_ulong.remove(&-1); }
                                 else { win.window_ulong.insert(-1, new_open); }
@@ -1231,58 +1231,28 @@ impl Loader {
                     // Click below the menu bar — check if it's in the open dropdown.
                     let idx = (open_item - 1) as usize;
                     if let Some(parent_item) = items.get(idx) {
-                        let mut drop_x = x + MENU_BAR_ITEM_INSET;
-                        for (i, item) in items.iter().enumerate() {
-                            if i >= idx { break; }
-                            if item.style & MIS_SEPARATOR != 0 { continue; }
-                            drop_x += pm_types::menu_bar_item_width(&item.text);
-                        }
-                        const DROP_W: i32 = MENU_DROPDOWN_W;
-                        // The owner's measured row height (WM_MEASUREITEM).
-                        let item_h = parent_item.row_h();
-                        let child_count = parent_item.children.len() as i32;
-                        let drop_y2 = y; // same as menu bar bottom
-                        let drop_y1 = drop_y2 - child_count * item_h;
-
-                        // An open cascade (pm_menubar.rs) lies over the
-                        // pull-down's side: a click in it chooses.
-                        if let Some((c_x, c_y2, sub)) = self.open_cascade(hwnd, parent_item, drop_x, drop_y2) {
-                            let sub_h = sub.row_h();
-                            let c_y1 = c_y2 - sub.children.len() as i32 * sub_h;
-                            if click_x >= c_x && click_x < c_x + DROP_W && click_y >= c_y1 && click_y < c_y2 {
-                                let pick = sub.children.get(((c_y2 - 1 - click_y) / sub_h) as usize)
-                                    .filter(|c| c.style & MIS_SEPARATOR == 0 && c.attr & MIA_DISABLED == 0
-                                                && c.children.is_empty());
-                                if let Some(c) = pick {
-                                    self.mouse_menu_chose(hwnd, c.id, c.style, c.attr & MIA_NODISMISS != 0);
-                                }
-                                return ApiResult::Normal(0);
-                            }
-                        }
-                        if click_x >= drop_x && click_x < drop_x + DROP_W
-                           && click_y >= drop_y1 && click_y < drop_y2
-                        {
-                            // Determine which child item was clicked.
-                            let child_idx = ((drop_y2 - 1 - click_y) / item_h) as usize;
-                            if let Some(child) = parent_item.children.get(child_idx)
-                                && child.style & MIS_SEPARATOR == 0 && child.attr & MIA_DISABLED == 0
-                                && !child.children.is_empty()
-                            {
-                                // A row with a cascade opens or closes it.
-                                self.mouse_cascade(hwnd, parent_item, child_idx);
+                        let drop_x = self.pulldown_x(&items, idx, x);
+                        let chain = {
+                            let wm = self.shared.window_mgr.lock_or_recover();
+                            wm.get_window(hwnd).map(|w| pm_menubar::cascade_chain(&w.window_ulong)).unwrap_or_default()
+                        };
+                        // The deepest open menu under the click (pm_menubar.rs):
+                        // a row with a submenu opens or closes it, another
+                        // row chooses.
+                        if let Some((depth, row)) = self.menu_row_at(hwnd, parent_item, &chain, (drop_x, y), (click_x, click_y)) {
+                            let level = pm_menubar::menu_at(parent_item, &chain, depth);
+                            let Some(child) = row.and_then(|r| level?.children.get(r)) else { return ApiResult::Normal(0) };
+                            if !child.children.is_empty() {
+                                self.mouse_cascade(hwnd, parent_item, depth, row.unwrap_or(0));
                                 return self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
                             }
-                            if let Some(child) = parent_item.children.get(child_idx)
-                                && child.style & MIS_SEPARATOR == 0 && child.attr & MIA_DISABLED == 0
-                            {
-                                // The pull-down closes (unless MIA_NODISMISS),
-                                // then WM_MENUSELECT(TRUE) to the client, whose
-                                // reply decides whether the command (with
-                                // MPFROM2SHORT(CMDSRC_MENU, fPointer = TRUE))
-                                // is posted; then WM_MENUEND (pm_menubar.rs).
-                                self.mouse_menu_chose(hwnd, child.id, child.style, child.attr & MIA_NODISMISS != 0);
-                                return ApiResult::Normal(0);
-                            }
+                            // The pull-down closes (unless MIA_NODISMISS),
+                            // then WM_MENUSELECT(TRUE) to the client, whose
+                            // reply decides whether the command (with
+                            // MPFROM2SHORT(CMDSRC_MENU, fPointer = TRUE))
+                            // is posted; then WM_MENUEND (pm_menubar.rs).
+                            self.mouse_menu_chose(hwnd, child.id, child.style, child.attr & MIA_NODISMISS != 0);
+                            return ApiResult::Normal(0);
                         } else {
                             // Click outside dropdown: close it.
                             self.mouse_menu_closed(hwnd);

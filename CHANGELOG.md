@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **Deeper menu cascades, opening on hover**: a cascade's own submenus open as further cascades, up to three levels below the pull-down, by keyboard (Right / Enter / mnemonic; Left or Esc closes one level), click or the pointer resting on the row, each with `WM_INITMENU` first; all three compositors draw them. New sample `pm_cascade_test`.
+
 ### Changed
 
 - **Anti-aliased control pictograms** (ADR-0140 addendum): the circular slider's dial, knob and ticks, radio buttons, check-box ticks, arrow triangles, the title bar's close X and menu check marks and cascade arrows are anti-aliased (`DrawOp::Smooth`); a program's own GPI drawing stays pel-exact.

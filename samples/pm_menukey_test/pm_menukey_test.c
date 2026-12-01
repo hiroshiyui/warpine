@@ -27,7 +27,8 @@
  *                                      Zoom before its cascade opened)
  *   click View, click Zoom, click Zoom in    -> WM_COMMAND 403, by the
  *                                      pointer
- *   click View, pointer over the owner-drawn item, then over Zoom, click
+ *   click View, pointer over the owner-drawn item, then over Zoom (whose
+ *   cascade opens as the pointer rests on it), click
  *   View                            -> the item redrawn highlighted, then
  *                                      plain (WM_DRAWITEM, MIA_HILITED in
  *                                      fsAttribute / fsAttributeOld)
@@ -265,7 +266,7 @@ int main( void )
     check( "  menu mode did not end when New was chosen",
            ends_at_new_select >= 0 && ends_at_new_command == ends_at_new_select, TRUE );
     check( "  it ended with the Escs after", ends > ends_at_new_command, TRUE );
-    check( "WM_INITMENU for Zoom before each cascade opened", init_zoom, 2 );
+    check( "WM_INITMENU for Zoom before each cascade opened (also by hovering)", init_zoom, 3 );
     check( "F1 posts WM_HELP", helps, 1 );
     check( "WM_INITMENU for the menu bar", init_bar >= 3, TRUE );
     check( "WM_INITMENU for Edit before it dropped", init_edit, 1 );
