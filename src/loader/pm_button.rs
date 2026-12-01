@@ -17,7 +17,7 @@ use super::pm_types::WindowManager;
 use super::{control_label, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
             CONTROL_EMPHASIS_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
             CONTROL_TEXT_COLOR};
-use crate::gui::surface::{DrawOp, Mix, SOLID_LINE};
+use crate::gui::surface::{DrawOp, Mix};
 
 /// Check states (`BM_SETCHECK` mp1, `BM_QUERYCHECK` result).
 pub(super) const CHECK_OFF: u32 = 0;
@@ -103,17 +103,6 @@ fn check_state_from(mp1: u32) -> u32 {
     }
 }
 
-/// Horizontal half-widths of a disc of `radius` pels, one per row from
-/// `-radius` to `radius`: the pels within `radius + ½` of the centre.
-pub(super) fn disc_rows(radius: i32) -> Vec<(i32, i32)> {
-    (-radius..=radius).map(|dy| {
-        // Largest dx with dx² + dy² ≤ (r + ½)², in integers: ≤ r² + r.
-        let limit = radius * radius + radius - dy * dy;
-        let mut dx = 0;
-        while (dx + 1) * (dx + 1) <= limit { dx += 1; }
-        (dy, dx)
-    }).collect()
-}
 
 impl WindowManager {
     /// The style of `hwnd` if it is a `WC_BUTTON` with a check state.
@@ -329,10 +318,11 @@ impl Loader {
         if is_radio(style) {
             let r = INDICATOR_SIZE / 2;
             let (ox, oy) = (ix + r, iy + r);
-            disc(p, (ox, oy), r, CONTROL_BORDER_COLOR);
-            disc(p, (ox, oy), r - 1, face);
+            // Anti-aliased discs (ADR-0140 addendum).
+            super::smooth_disc(p, (ox, oy), r as f32, CONTROL_BORDER_COLOR);
+            super::smooth_disc(p, (ox, oy), (r - 1) as f32, face);
             if state != CHECK_OFF {
-                disc(p, (ox, oy), RADIO_DOT_RADIUS, CONTROL_TEXT_COLOR);
+                super::smooth_disc(p, (ox, oy), RADIO_DOT_RADIUS as f32, CONTROL_TEXT_COLOR);
             }
         } else {
             let last = INDICATOR_SIZE - 1;
@@ -342,10 +332,13 @@ impl Loader {
             match state {
                 CHECK_OFF => {}
                 CHECK_ON => {
-                    // A tick two pels thick: down from the left, up to the right.
-                    for t in 0..2 {
-                        line(p, (ix + 3, iy + 6 + t), (ix + 5, iy + 4 + t), CONTROL_TEXT_COLOR, SOLID_LINE);
-                        line(p, (ix + 5, iy + 4 + t), (ix + 9, iy + 8 + t), CONTROL_TEXT_COLOR, SOLID_LINE);
+                    // A smooth tick two pels thick: down from the left, up
+                    // to the right.
+                    use crate::gui::surface::SmoothShape::Stroke;
+                    let (fx, fy) = (ix as f32 + 0.5, iy as f32 + 1.0);
+                    for (a, b) in [((3.0, 6.0), (5.0, 4.0)), ((5.0, 4.0), (9.0, 8.0))] {
+                        super::smooth(p, Stroke { x1: fx + a.0, y1: fy + a.1, x2: fx + b.0, y2: fy + b.1, width: 2.0 },
+                                      CONTROL_TEXT_COLOR);
                     }
                 }
                 _ => {
@@ -369,13 +362,6 @@ impl Loader {
 pub(super) fn focus_mark(p: &Painter, (x1, y1, x2, y2): (i32, i32, i32, i32), color: u32) {
     for (a, b) in [((x1, y1), (x2, y1)), ((x2, y1), (x2, y2)), ((x2, y2), (x1, y2)), ((x1, y2), (x1, y1))] {
         line(p, a, b, color, FOCUS_MARK_STYLE);
-    }
-}
-
-/// A filled disc of `radius` pels around `(cx, cy)`.
-fn disc(p: &Painter, (cx, cy): (i32, i32), radius: i32, color: u32) {
-    for (dy, dx) in disc_rows(radius) {
-        p.fill((cx - dx, cy + dy, cx + dx, cy + dy), color);
     }
 }
 
@@ -420,16 +406,6 @@ mod tests {
         assert_eq!(check_state_from(0x1_0000), 0, "only the low word counts");
     }
 
-    #[test]
-    fn disc_rows_are_symmetric_and_round() {
-        let rows = disc_rows(6);
-        assert_eq!(rows.len(), 13);
-        assert_eq!(rows[6], (0, 6), "full width through the centre");
-        assert_eq!(rows[0].1, rows[12].1);
-        assert!(rows[0].1 < 6 && rows[0].1 > 0, "narrow at the top: {rows:?}");
-        assert!(rows.windows(2).take(6).all(|w| w[0].1 <= w[1].1), "widening to the middle");
-        assert_eq!(disc_rows(0), vec![(0, 0)]);
-    }
 
     /// A client window with, in order: check box (WS_GROUP), auto check box,
     /// 3-state, auto 3-state, then a group of auto-radio, plain radio,
@@ -660,31 +636,32 @@ mod tests {
         let b = buttons();
         let off = paint_ops(&b, b.auto_three);
         assert_eq!(text_of(&off), ["Option"], "the label without its tilde");
-        assert!(!off.iter().any(|o| matches!(o, DrawOp::Line { .. })), "no tick: {off:?}");
+        let ticks = |ops: &[DrawOp]| ops.iter().filter(|o| matches!(o,
+            DrawOp::Smooth { shape: crate::gui::surface::SmoothShape::Stroke { .. }, color: CONTROL_TEXT_COLOR })).count();
+        assert_eq!(ticks(&off), 0, "no tick: {off:?}");
         assert!(!has_color(&off, INDETERMINATE_COLOR));
         b.send(b.auto_three, BM_SETCHECK, 1);
         let on = paint_ops(&b, b.auto_three);
-        assert_eq!(on.iter().filter(|o| matches!(o, DrawOp::Line { color: CONTROL_TEXT_COLOR, .. })).count(), 4,
-                   "a two-pel tick of two strokes");
+        assert_eq!(ticks(&on), 2, "a smooth tick of two strokes (ADR-0140 addendum)");
         b.send(b.auto_three, BM_SETCHECK, 2);
         let mid = paint_ops(&b, b.auto_three);
         assert!(has_color(&mid, INDETERMINATE_COLOR), "a grey square: {mid:?}");
-        assert!(!mid.iter().any(|o| matches!(o, DrawOp::Line { .. })));
+        assert_eq!(ticks(&mid), 0);
     }
 
     #[test]
     fn radio_buttons_paint_a_dot_when_checked_and_a_focus_mark() {
         let b = buttons();
-        let dot = |ops: &[DrawOp]| ops.iter().filter(|o| matches!(o,
-            DrawOp::Box { color: CONTROL_TEXT_COLOR, fill: true, x1, x2, y1, y2, .. }
-                if y1 == y2 && x2 - x1 <= 2 * RADIO_DOT_RADIUS)).count();
+        use crate::gui::surface::SmoothShape::Disc;
+        // Smooth discs (ADR-0140 addendum): the ring's edge, its face, the dot.
+        let discs = |ops: &[DrawOp], c: u32| ops.iter().filter(|o| matches!(o,
+            DrawOp::Smooth { shape: Disc { .. }, color } if *color == c)).count();
         let off = paint_ops(&b, b.radio_a);
-        assert_eq!(dot(&off), 0);
-        assert!(off.iter().filter(|o| matches!(o, DrawOp::Box { color: CONTROL_BORDER_COLOR, .. })).count()
-                == 2 * (INDICATOR_SIZE / 2) as usize + 1, "the circle row by row");
+        assert_eq!(discs(&off, CONTROL_TEXT_COLOR), 0);
+        assert_eq!(discs(&off, CONTROL_BORDER_COLOR), 1, "the circle's edge");
         b.send(b.radio_a, BM_SETCHECK, 1);
         let on = paint_ops(&b, b.radio_a);
-        assert_eq!(dot(&on), 2 * RADIO_DOT_RADIUS as usize + 1, "the dot row by row: {on:?}");
+        assert_eq!(discs(&on, CONTROL_TEXT_COLOR), 1, "the dot: {on:?}");
         assert!(!on.iter().any(|o| matches!(o, DrawOp::Line { style: FOCUS_MARK_STYLE, .. })));
         b.loader.shared.window_mgr.lock_or_recover().focus_hwnd = b.radio_a;
         let focused = paint_ops(&b, b.radio_a);

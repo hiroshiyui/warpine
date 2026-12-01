@@ -322,12 +322,13 @@ impl PopupMenu {
 
 /// A check mark 8 pels wide whose middle left is at `(x, y)`.
 pub(super) fn draw_check(px: &mut [u32], w: usize, x: i32, y: i32, color: u32) {
-    let mut dot = |x: i32, y: i32| {
-        let r = Rect::at(x, y, 2, 2);
-        fill_clipped(px, w, r, r, color);
-    };
-    for i in 0..3 { dot(x + i, y + i - 1); }
-    for i in 0..5 { dot(x + 3 + i, y + 1 - i); }
+    // An anti-aliased tick two pels thick (ADR-0140 addendum), along the
+    // dots it was drawn with: down from the left, up to the right.
+    use super::surface::{smooth_into, SmoothShape::Stroke};
+    let (fx, fy) = (x as f32 + 1.0, y as f32);
+    for (a, b) in [((0.0, 0.0), (2.0, 2.0)), ((2.0, 2.0), (7.0, -3.0))] {
+        smooth_into(px, w, &Stroke { x1: fx + a.0, y1: fy + a.1, x2: fx + b.0, y2: fy + b.1, width: 2.0 }, color);
+    }
 }
 
 #[cfg(test)]

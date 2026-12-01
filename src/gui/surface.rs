@@ -255,6 +255,112 @@ pub enum DrawOp {
     Blit { x: i32, y: i32, w: u32, h: u32, src: Option<Vec<Option<u32>>>, rop: u8, pattern: Pattern },
     /// Fill the whole surface with [`SURFACE_BLANK`].
     Clear,
+    /// An anti-aliased shape of the built-in controls and pictograms
+    /// (ADR-0140 addendum), blended over the pels by its coverage; never
+    /// used for a program's GPI drawing, which stays pel-exact.
+    Smooth { shape: SmoothShape, color: u32 },
+}
+
+/// The shapes [`DrawOp::Smooth`] draws, in PM coordinates of the surface
+/// (y up) as real numbers: pel `(x, y)` covers `[x, x+1) × [y, y+1)`.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SmoothShape {
+    /// A filled disc.
+    Disc { cx: f32, cy: f32, r: f32 },
+    /// A ring `width` pels wide inside radius `r`.
+    Ring { cx: f32, cy: f32, r: f32, width: f32 },
+    /// A filled polygon (even-odd).
+    Polygon(Vec<(f32, f32)>),
+    /// A line `width` pels wide.
+    Stroke { x1: f32, y1: f32, x2: f32, y2: f32, width: f32 },
+}
+
+/// Samples per pel side when [`DrawOp::Smooth`] measures coverage.
+const SMOOTH_SAMPLES: i32 = 4;
+
+impl SmoothShape {
+    /// The PM-coordinate box `(x0, y0, x1, y1)` (inclusive pels) it can touch.
+    fn pel_box(&self) -> (i32, i32, i32, i32) {
+        let (x0, y0, x1, y1) = match self {
+            SmoothShape::Disc { cx, cy, r } | SmoothShape::Ring { cx, cy, r, .. } => (cx - r, cy - r, cx + r, cy + r),
+            SmoothShape::Polygon(pts) => pts.iter().fold((f32::MAX, f32::MAX, f32::MIN, f32::MIN),
+                |(a, b, c, d), &(x, y)| (a.min(x), b.min(y), c.max(x), d.max(y))),
+            SmoothShape::Stroke { x1, y1, x2, y2, width } => {
+                let h = width / 2.0;
+                (x1.min(*x2) - h, y1.min(*y2) - h, x1.max(*x2) + h, y1.max(*y2) + h)
+            }
+        };
+        let clamp = |v: f32| v.clamp(-1.0e6, 1.0e6) as i32;
+        (clamp(x0.floor()), clamp(y0.floor()), clamp(x1.ceil()), clamp(y1.ceil()))
+    }
+
+    /// Whether the point `(x, y)` lies inside.
+    fn contains(&self, x: f32, y: f32) -> bool {
+        match self {
+            SmoothShape::Disc { cx, cy, r } => (x - cx).powi(2) + (y - cy).powi(2) <= r * r,
+            SmoothShape::Ring { cx, cy, r, width } => {
+                let d2 = (x - cx).powi(2) + (y - cy).powi(2);
+                let inner = (r - width).max(0.0);
+                d2 <= r * r && d2 >= inner * inner
+            }
+            SmoothShape::Polygon(pts) => {
+                let mut inside = false;
+                for i in 0..pts.len() {
+                    let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+                    if (a.1 > y) != (b.1 > y) && x < a.0 + (y - a.1) * (b.0 - a.0) / (b.1 - a.1) {
+                        inside = !inside;
+                    }
+                }
+                inside
+            }
+            SmoothShape::Stroke { x1, y1, x2, y2, width } => {
+                let (dx, dy) = (x2 - x1, y2 - y1);
+                let len2 = dx * dx + dy * dy;
+                let t = if len2 > 0.0 { (((x - x1) * dx + (y - y1) * dy) / len2).clamp(0.0, 1.0) } else { 0.0 };
+                let (px, py) = (x1 + t * dx, y1 + t * dy);
+                (x - px).powi(2) + (y - py).powi(2) <= (width / 2.0).powi(2)
+            }
+        }
+    }
+
+    /// The share of pel `(x, y)` it covers, 0–255.
+    fn coverage(&self, x: i32, y: i32) -> u32 {
+        let n = SMOOTH_SAMPLES;
+        let mut hits = 0;
+        for j in 0..n {
+            for i in 0..n {
+                let (sx, sy) = (x as f32 + (i as f32 + 0.5) / n as f32, y as f32 + (j as f32 + 0.5) / n as f32);
+                if self.contains(sx, sy) { hits += 1; }
+            }
+        }
+        (hits * 255 / (n * n)) as u32
+    }
+}
+
+/// Blend `shape` in `color` into the top-row-first pixel buffer `buf`
+/// (`buf_w` wide), its coordinates read as screen pels (y down): the
+/// compositor's anti-aliased pictograms (ADR-0140 addendum). The top byte
+/// of each pel is kept.
+pub fn smooth_into(buf: &mut [u32], buf_w: usize, shape: &SmoothShape, color: u32) {
+    let buf_h = (buf.len() / buf_w.max(1)) as i32;
+    let (x0, y0, x1, y1) = shape.pel_box();
+    for y in y0.max(0)..=y1.min(buf_h - 1) {
+        for x in x0.max(0)..=x1.min(buf_w as i32 - 1) {
+            let a = shape.coverage(x, y);
+            if a == 0 { continue; }
+            let i = y as usize * buf_w + x as usize;
+            buf[i] = (buf[i] & !RGB_MASK) | blend(color & RGB_MASK, buf[i] & RGB_MASK, a);
+        }
+    }
+}
+
+/// `color` over `dst` at coverage `a` (0–255), per channel.
+fn blend(color: u32, dst: u32, a: u32) -> u32 {
+    let ch = |s: u32| {
+        let (c, d) = ((color >> s) & 0xFF, (dst >> s) & 0xFF);
+        ((c * a + d * (255 - a) + 127) / 255) << s
+    };
+    ch(16) | ch(8) | ch(0)
 }
 
 impl DrawOp {
@@ -287,6 +393,14 @@ impl DrawOp {
                 mv(&mut pattern.origin);
             }
             DrawOp::Clear => {}
+            DrawOp::Smooth { shape, .. } => {
+                let (fx, fy) = (dx as f32, dy as f32);
+                match shape {
+                    SmoothShape::Disc { cx, cy, .. } | SmoothShape::Ring { cx, cy, .. } => { *cx += fx; *cy += fy; }
+                    SmoothShape::Polygon(pts) => pts.iter_mut().for_each(|p| { p.0 += fx; p.1 += fy; }),
+                    SmoothShape::Stroke { x1, y1, x2, y2, .. } => { *x1 += fx; *y1 += fy; *x2 += fx; *y2 += fy; }
+                }
+            }
         }
     }
 }
@@ -411,6 +525,11 @@ impl Surface {
             DrawOp::Figures { ref figures, boundary, stroke, .. } =>
                 self.shape_area(&Self::figure_slices(figures), stroke, boundary),
             DrawOp::Clear => self.bounds(),
+            DrawOp::Smooth { ref shape, .. } => {
+                let (x0, y0, x1, y1) = shape.pel_box();
+                let (x0, x1, y0, y1) = (self.clamp(x0), self.clamp(x1), self.clamp(y0), self.clamp(y1));
+                Rect::new(x0, self.row(y1), x1 + 1, self.row(y0) + 1)
+            }
         }
     }
 
@@ -678,6 +797,20 @@ impl Surface {
                 self.figures(&Self::figure_slices(figures), rule, edges, boundary, fill, stroke);
             }
             DrawOp::Clear => self.buffer.fill(SURFACE_BLANK),
+            DrawOp::Smooth { ref shape, color } => {
+                let (x0, y0, x1, y1) = shape.pel_box();
+                let (x0, x1) = (x0.max(0), x1.min(self.width as i32 - 1));
+                let (y0, y1) = (y0.max(0), y1.min(self.height as i32 - 1));
+                for y in y0..=y1 {
+                    for x in x0..=x1 {
+                        let a = shape.coverage(x, y);
+                        if a == 0 { continue; }
+                        if let Some(i) = self.index(x, y) {
+                            self.buffer[i] = blend(color & RGB_MASK, self.buffer[i], a);
+                        }
+                    }
+                }
+            }
         }
     }
 
@@ -1133,6 +1266,24 @@ mod tests {
         s.draw(fill(2, 2, 3, 3, RED, Mix::LeaveAlone));
         assert_eq!(s.pel(0, 0), Some(0x00EF_DFCF));
         assert_eq!(s.pel(3, 3), Some(0x0010_2030));
+    }
+
+    /// A smooth disc is solid inside, partly covered at its edge and
+    /// untouched outside; the compositor's buffer form keeps the top byte.
+    #[test]
+    fn smooth_shapes_blend_by_coverage() {
+        let mut s = Surface::new(20, 20);
+        s.draw(DrawOp::Box { x1: 0, y1: 0, x2: 19, y2: 19, color: 0x00FF_FFFF, fill: true, mix: Mix::Overpaint });
+        s.draw(DrawOp::Smooth { shape: SmoothShape::Disc { cx: 10.0, cy: 10.0, r: 6.0 }, color: 0 });
+        let px = |x: i32, y: i32| s.buffer[s.index(x, y).unwrap()];
+        assert_eq!(px(10, 10), 0, "inside");
+        assert_eq!(px(1, 1), 0x00FF_FFFF, "outside");
+        let edge = px(15, 12);
+        assert!(edge != 0 && edge != 0x00FF_FFFF && edge & 0xFF == edge >> 16 & 0xFF, "a grey edge: {edge:06X}");
+        let mut buf = vec![0xFF00_0000u32; 16];
+        smooth_into(&mut buf, 4, &SmoothShape::Polygon(vec![(0.0, 0.0), (4.0, 0.0), (0.0, 4.0)]), 0x00FF_FFFF);
+        assert_eq!(buf[0], 0xFFFF_FFFF, "covered, top byte kept");
+        assert_eq!(buf[15], 0xFF00_0000, "outside the triangle");
     }
 
     #[test]

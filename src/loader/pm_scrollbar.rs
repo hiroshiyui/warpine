@@ -494,16 +494,18 @@ pub(super) fn draw_arrow(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), vertic
     // As many rows as half its base: 1, 3, 5, ... pels wide.
     let height = ((w.min(h) - 2 * ARROW_GLYPH_INSET) / 2).max(1);
     let (mx, my) = (x + (w - 1) / 2, y + (h - 1) / 2);
-    for i in 0..height {
-        // Row `i` from the tip: 2i+1 pels wide.
-        if vertical {
-            let row = if first { my + height / 2 - i } else { my - height / 2 + i };
-            p.fill((mx - i, row, mx + i, row), color);
-        } else {
-            let col = if first { mx - height / 2 + i } else { mx + height / 2 - i };
-            p.fill((col, my - i, col, my + i), color);
-        }
-    }
+    // An anti-aliased triangle (ADR-0140 addendum) over the pels of the
+    // stepped one: rows 1, 3, 5 … pels wide from the tip.
+    let (c, hgt) = ((mx as f32 + 0.5, my as f32 + 0.5), height as f32);
+    let (lo, hi) = (-(height / 2) as f32 - 0.5, (height - height / 2) as f32 - 0.5);
+    let pts = if vertical {
+        let (tip, base) = if first { (c.1 + hi, c.1 + lo) } else { (c.1 + lo, c.1 + hi) };
+        vec![(c.0 - hgt, base), (c.0 + hgt, base), (c.0, tip)]
+    } else {
+        let (tip, base) = if first { (c.0 + lo, c.0 + hi) } else { (c.0 + hi, c.0 + lo) };
+        vec![(base, c.1 - hgt), (base, c.1 + hgt), (tip, c.1)]
+    };
+    super::smooth(p, crate::gui::surface::SmoothShape::Polygon(pts), color);
 }
 
 #[cfg(test)]

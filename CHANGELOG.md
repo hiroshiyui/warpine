@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Anti-aliased control pictograms** (ADR-0140 addendum): the circular slider's dial, knob and ticks, radio buttons, check-box ticks, arrow triangles, the title bar's close X and menu check marks and cascade arrows are anti-aliased (`DrawOp::Smooth`); a program's own GPI drawing stays pel-exact.
 - **OS/2 Warp 4-style controls** (ADR-0140 addendum): push buttons and the arrow buttons of scroll bars, spin buttons, combination boxes and sliders are raised 3D buttons; entry fields, multi-line fields and list boxes are sunken. Sizes and hit tests are unchanged; the golden pictures were regenerated.
 
 ## [0.0.23] - 2026-12-02

@@ -272,11 +272,12 @@ fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, gly
     let (cx, cy) = ((gx0 + gx1) / 2, (gy0 + gy1) / 2);
     match glyph {
         ButtonGlyph::Close => {
-            // Two 1-px diagonals.
-            let n = (gx1 - gx0).min(gy1 - gy0);
-            for i in 0..n {
-                draw_filled_rect(buf, buf_w, gx0 + i, gy0 + i, gx0 + i + 1, gy0 + i + 1, ink);
-                draw_filled_rect(buf, buf_w, gx0 + n - 1 - i, gy0 + i, gx0 + n - i, gy0 + i + 1, ink);
+            // Two anti-aliased diagonals (ADR-0140 addendum).
+            use super::surface::{smooth_into, SmoothShape::Stroke};
+            let n = (gx1 - gx0).min(gy1 - gy0) as f32;
+            let (x0, y0) = (gx0 as f32 + 0.5, gy0 as f32 + 0.5);
+            for (x1, x2) in [(x0, x0 + n - 1.0), (x0 + n - 1.0, x0)] {
+                smooth_into(buf, buf_w, &Stroke { x1, y1: y0, x2, y2: y0 + n - 1.0, width: 1.3 }, ink);
             }
         }
         ButtonGlyph::Maximize => draw_outline(buf, buf_w, gx0, gy0, gx1, gy1, ink),
@@ -537,10 +538,9 @@ const SUBMENU_ARROW_HALF: i32 = 3;
 /// A small triangle pointing right, its tip's row at `mid_y`, its base at
 /// `x`: the row's item opens a cascade.
 fn draw_submenu_arrow(buf: &mut [u32], buf_w: usize, x: i32, mid_y: i32, color: u32) {
-    for k in -SUBMENU_ARROW_HALF..=SUBMENU_ARROW_HALF {
-        let w = SUBMENU_ARROW_HALF + 1 - k.abs();
-        draw_filled_rect(buf, buf_w, x, mid_y + k, x + w, mid_y + k + 1, color);
-    }
+    // Anti-aliased (ADR-0140 addendum), over the stepped triangle's pels.
+    let (x, y, h) = (x as f32, mid_y as f32 + 0.5, SUBMENU_ARROW_HALF as f32 + 0.5);
+    super::surface::smooth_into(buf, buf_w, &super::surface::SmoothShape::Polygon(vec![(x, y - h), (x, y + h), (x + h, y)]), color);
 }
 
 /// Draw a filled axis-aligned rectangle into a desktop-space pixel buffer.

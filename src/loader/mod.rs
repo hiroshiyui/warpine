@@ -1704,6 +1704,17 @@ fn raised_box(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool)
     bevel_box(p, rect, fill, rings);
 }
 
+/// An anti-aliased shape of a built-in control (ADR-0140 addendum).
+fn smooth(p: &Painter, shape: crate::gui::surface::SmoothShape, color: u32) {
+    p.op(DrawOp::Smooth { shape, color });
+}
+
+/// A smooth disc over the pels of the integer disc of `radius` around pel
+/// `(cx, cy)` (its centre is the pel's centre).
+fn smooth_disc(p: &Painter, (cx, cy): (i32, i32), radius: f32, color: u32) {
+    smooth(p, crate::gui::surface::SmoothShape::Disc { cx: cx as f32 + 0.5, cy: cy as f32 + 0.5, r: radius + 0.5 }, color);
+}
+
 /// A sunken field (entry field, MLE, list box; OS/2 Warp 4 style): grey
 /// top and left over a dark inner edge, light bottom and right.
 fn sunken_box(p: &Painter, rect: (i32, i32, i32, i32), fill: u32) {

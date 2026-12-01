@@ -29,3 +29,7 @@ Frames have icons now (PM Reference: `FCF_ICON`, `WM_SETICON`, `WM_QUERYICON`): 
 
 The controls follow the same look (Warpine's own drawing of OS/2 Warp 4's public appearance): push buttons and the arrow buttons of scroll bars, spin buttons, combination boxes, sliders and circular sliders are raised with a two-pel 3D bevel (light top and left, dark bottom and right; sunk while held), and entry fields, multi-line fields and list boxes are sunken into a two-pel bevel (`raised_box`, `sunken_box` in `loader/mod.rs`). Only pels change: the controls' sizes, the rectangles owner drawing receives and every hit test stay as they were; a list box's rows are drawn inside the bevel.
 
+## Addendum (2026-12-02): anti-aliased pictograms
+
+The curved and diagonal shapes of the controls and the title bar were drawn pel by pel and looked jagged next to the anti-aliased text. They are now anti-aliased: `DrawOp::Smooth` (discs, rings, polygons, strokes; coverage from 4 × 4 samples per pel, blended over the pels) draws the circular slider's dial, knob and ticks, radio buttons, the check-box tick and the arrow triangles of scroll bars, spin buttons, combination boxes and sliders; `surface::smooth_into` draws the compositor's close X, menu check marks and cascade arrows. A program's own GPI drawing is not touched: it stays pel-exact, as on OS/2.
+

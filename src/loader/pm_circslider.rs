@@ -36,7 +36,6 @@ use super::{control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_C
             CONTROL_EMPHASIS_COLOR, CONTROL_FACE_COLOR, CONTROL_LINE_H,
             CONTROL_TEXT_COLOR};
 use crate::gui::font;
-use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern, Stroke, SOLID_LINE};
 
 pub(super) const CLASS_CIRCSLIDER: &str = "WC_CIRCULARSLIDER";
 
@@ -54,8 +53,6 @@ const KNOB_R: i32 = 3;
 const KNOB_INSET: i32 = 6;
 /// The smallest dial.
 const MIN_RADIUS: i32 = 8;
-/// Corners of the polygons that draw circles.
-const CIRCLE_POINTS: usize = 48;
 /// At most this many tick marks are drawn.
 const MAX_TICKS: i32 = 360;
 
@@ -417,15 +414,13 @@ impl Loader {
         let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd;
         p.fill((x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd));
         let at = |a: f32, d: f32| { let (px, py) = g.at(a, d); (x + px, y + py) };
-        let circle = |r: f32| (0..CIRCLE_POINTS).map(|i| at(i as f32 * 360.0 / CIRCLE_POINTS as f32, r)).collect::<Vec<_>>();
-        let shape = |points: Vec<(i32, i32)>, fill: Option<u32>, edge: Option<(u32, u32)>| DrawOp::Shape {
-            points, closed: true,
-            fill: fill.map(|c| AreaFill { pattern: Pattern::solid(c), mix: Mix::Overpaint, back_mix: None }),
-            stroke: edge.map(|(color, width)| Stroke { color, mix: Mix::Overpaint, style: SOLID_LINE, width }),
-        };
         // The dial.
+        // Anti-aliased (ADR-0140 addendum): the edge, then the face inside it.
         let edge = if focused { CONTROL_EMPHASIS_COLOR } else { CONTROL_BORDER_COLOR };
-        p.op(shape(circle(g.radius as f32), Some(CONTROL_FACE_COLOR), Some((edge, if focused { 2 } else { 1 }))));
+        let edge_w = if focused { 2.0 } else { 1.0 };
+        let (ccx, ccy) = (x + g.center.0, y + g.center.1);
+        super::smooth_disc(p, (ccx, ccy), g.radius as f32, edge);
+        super::smooth_disc(p, (ccx, ccy), g.radius as f32 - edge_w, CONTROL_FACE_COLOR);
         // Tick marks every `tick` values (the first and last always).
         if style & CSS_NOTICKS == 0 && s.tick > 0 {
             let span = s.high as i32 - s.low as i32;
@@ -438,17 +433,15 @@ impl Loader {
                 let l = if style & CSS_MIDPOINT != 0 && v == mid { len * 2 } else { len };
                 let (x1, y1) = at(a, g.radius as f32 + 2.0);
                 let (x2, y2) = at(a, (g.radius + 1 + l) as f32);
-                p.op(DrawOp::Line { x1, y1, x2, y2, color: CONTROL_TEXT_COLOR, mix: Mix::Overpaint, style: SOLID_LINE });
+                let f = |v: i32| v as f32 + 0.5;
+                super::smooth(p, crate::gui::surface::SmoothShape::Stroke { x1: f(x1), y1: f(y1), x2: f(x2), y2: f(y2), width: 1.2 },
+                              CONTROL_TEXT_COLOR);
             }
         }
         // The knob, and the value in the middle.
         let knob = CONTROL_TEXT_COLOR;
         let (kx, ky) = g.at(g.angle(&s, s.value), (g.radius - KNOB_INSET) as f32);
-        let knob_points = (0..CIRCLE_POINTS / 3).map(|i| {
-            let a = (i as f32 * 360.0 / (CIRCLE_POINTS / 3) as f32).to_radians();
-            (x + kx + (KNOB_R as f32 * a.cos()).round() as i32, y + ky + (KNOB_R as f32 * a.sin()).round() as i32)
-        }).collect();
-        p.op(shape(knob_points, Some(knob), None));
+        super::smooth_disc(p, (x + kx, y + ky), KNOB_R as f32, knob);
         if style & CSS_NONUMBER == 0 {
             let num = s.value.to_string();
             let w = font::text_width(&num, p.font());
