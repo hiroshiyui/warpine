@@ -14,7 +14,8 @@
  * modules and resources (ne_mod16.rs): DOSCALLS loaded and called through
  * DosGetProcAddr, an RCDATA resource (ne_dos_test.rc); 1.x signals and exit
  * lists (ne_signal16.rs): a process-flag and a Ctrl+C handler, DosHoldSignal,
- * two exit-list routines (their lines come after \"done\").
+ * two exit-list routines (their lines come after \"done\"); file calls
+ * (ne_fileinfo16.rs): handles, locks, path information, a pipe, DosCopy …
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -37,6 +38,9 @@
 #define CSEM_PUBLIC         1
 #define RT_RCDATA           9
 #define ERROR_PROC_NOT_FOUND 127
+
+/* DosFileLocks takes two LONGs, offset and range, for each. */
+typedef struct { LONG lOffset; LONG lRange; } FILELOCK;
 
 static int checks, failures;
 
@@ -273,6 +277,53 @@ int main( int argc, char **argv )
         check( "-> its handler ran, not the end", ctrlc_num, SIG_CTRLC );
         check( "DosExitList (add 1)", DosExitList( EXLST_ADD, exit_first ), 0 );
         check( "DosExitList (add 2)", DosExitList( EXLST_ADD, exit_second ), 0 );
+    }
+
+    {
+        HFILE       hf, hdup = 0xFFFF, hr, hw;
+        USHORT      action, state, verify, wrote, got;
+        FILESTATUS  fs;
+        FSALLOCATE  fsa;
+        FILELOCK    lock, none;
+        char        buf[260];
+        PSZ         value;
+
+        check( "DosOpen (C:\\NEDT.TMP)", DosOpen( "C:\\NEDT.TMP", &hf, &action, 0L, 0, 0x12, 0x42, 0L ), 0 );
+        DosWrite( hf, "0123456789", 10, &wrote );
+        check( "DosDupHandle", DosDupHandle( hf, &hdup ), 0 );
+        check( "-> a new handle", hdup != hf && hdup != 0xFFFF, 1 );
+        check( "DosQFHandState", DosQFHandState( hdup, &state ), 0 );
+        check( "DosBufReset", DosBufReset( hf ), 0 );
+        lock.lOffset = 0; lock.lRange = 4; none.lOffset = 0; none.lRange = 0;
+        check( "DosFileLocks (lock)", DosFileLocks( hf, (PLONG)&none, (PLONG)&lock ), 0 );
+        check( "DosFileLocks (unlock)", DosFileLocks( hf, (PLONG)&lock, (PLONG)&none ), 0 );
+        DosClose( hdup );
+        DosClose( hf );
+        check( "DosQPathInfo (level 1)", DosQPathInfo( "C:\\NEDT.TMP", 1, (PBYTE)&fs, sizeof( fs ), 0L ), 0 );
+        check( "-> its size", fs.cbFile, 10 );
+        check( "DosQPathInfo (full name)", DosQPathInfo( "nedt.tmp", 5, (PBYTE)buf, sizeof( buf ), 0L ), 0 );
+        check( "-> C:\\NEDT.TMP", stricmp( buf, "C:\\NEDT.TMP" ), 0 );
+        check( "DosSetFileMode (read-only)", DosSetFileMode( "C:\\NEDT.TMP", FILE_READONLY, 0L ), 0 );
+        DosQPathInfo( "C:\\NEDT.TMP", 1, (PBYTE)&fs, sizeof( fs ), 0L );
+        check( "-> read-only", fs.attrFile & FILE_READONLY, FILE_READONLY );
+        fs.attrFile = FILE_NORMAL;
+        check( "DosSetPathInfo (normal again)", DosSetPathInfo( "C:\\NEDT.TMP", 1, (PBYTE)&fs, sizeof( fs ), 0, 0L ), 0 );
+        check( "DosCopy", DosCopy( "C:\\NEDT.TMP", "C:\\NEDT2.TMP", 0, 0L ), 0 );
+        check( "DosEditName", DosEditName( 1, "NEDT2.TMP", "*.BAK", (PBYTE)buf, sizeof( buf ) ), 0 );
+        check( "-> NEDT2.BAK", strcmp( buf, "NEDT2.BAK" ), 0 );
+        check( "DosSearchPath", DosSearchPath( 0, "C:\\", "NEDT2.TMP", (PBYTE)buf, sizeof( buf ) ), 0 );
+        check( "-> found on C:", strcmp( buf, "C:\\NEDT2.TMP" ), 0 );
+        DosDelete( "C:\\NEDT.TMP", 0L );
+        DosDelete( "C:\\NEDT2.TMP", 0L );
+        check( "DosMakePipe", DosMakePipe( &hr, &hw, 512 ), 0 );
+        DosWrite( hw, "pipe", 4, &wrote );
+        check( "-> what was written comes out", DosRead( hr, buf, 4, &got ) == 0 && got == 4 && memcmp( buf, "pipe", 4 ) == 0, 1 );
+        DosClose( hr ); DosClose( hw );
+        check( "DosQVerify", DosQVerify( &verify ), 0 );
+        check( "DosQFSInfo (allocation)", DosQFSInfo( 3, 1, (PBYTE)&fsa, sizeof( fsa ) ), 0 );
+        check( "-> sectors of some bytes", fsa.cbSector > 0, 1 );
+        check( "DosScanEnv", DosScanEnv( "PATH", &value ), 0 );
+        check( "-> a value", value != NULL, 1 );
     }
 
     exec_args( args, argv[0], "child 7" );

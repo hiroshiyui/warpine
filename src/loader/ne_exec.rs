@@ -449,6 +449,9 @@ impl super::Loader {
         } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_signal_call(ordinal, &args) {
             rc
+        } else if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_fileinfo_call(ordinal, &args) {
+            rc
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
                 // DosExit(fTerminate:16, usExitCode:16) — Pascal: last pushed first
@@ -707,6 +710,18 @@ impl super::Loader {
                 134 => 4,                // DosSendSignal: 2 + 2
                 15 => 8,                 // DosFlagProcess: 2 + 2 + 2 + 2
                 7 => 6,                  // DosExitList: 2 + 4
+                // ne_fileinfo16.rs
+                61 | 73 => 6,            // DosDupHandle / DosQFHandState: HFILE + far pointer
+                56 | 85 | 86 => 2,       // DosBufReset / DosSetMaxFH / DosSetVerify
+                82 => 4,                 // DosSetFHandState: 2 + 2
+                78 => 4,                 // DosQVerify: PUSHORT
+                76 | 97 => 10,           // DosQFSInfo / DosSetFSInfo: 2 + 2 + 4 + 2
+                98 => 16,                // DosQPathInfo: 4 + 2 + 4 + 2 + 4
+                104 => 18,               // DosSetPathInfo: 4 + 2 + 4 + 2 + 2 + 4
+                83 | 84 | 62 | 16 => 10, // DosSetFileInfo / DosSetFileMode / DosFileLocks / DosMakePipe
+                201 => 14,               // DosCopy: 4 + 4 + 2 + 4
+                191 | 151 => 16,         // DosEditName / DosSearchPath: 2 + 4 + 4 + 4 + 2
+                152 => 8,                // DosScanEnv: 4 + 4
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))

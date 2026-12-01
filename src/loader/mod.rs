@@ -111,6 +111,7 @@ mod sem16;
 mod ne_mod16;
 mod ne_names16;
 mod ne_signal16;
+mod ne_fileinfo16;
 pub mod vio_text;
 mod process;
 pub mod locale;

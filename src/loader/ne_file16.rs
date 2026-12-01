@@ -32,16 +32,16 @@ const HDIR_CREATE_16: u16 = 0xFFFF;
 /// entry (`FILEFINDBUF3`, at most 296 bytes).
 const SCRATCH_BYTES: u32 = 4096;
 /// Where in the scratch block: three ULONG outputs, then a buffer.
-const S_OUT1: u32 = 0;
-const S_OUT2: u32 = 4;
+pub(crate) const S_OUT1: u32 = 0;
+pub(crate) const S_OUT2: u32 = 4;
 const S_OUT3: u32 = 8;
-const S_BUF: u32 = 16;
-const S_BUF_LEN: u32 = 1024;
+pub(crate) const S_BUF: u32 = 16;
+pub(crate) const S_BUF_LEN: u32 = 1024;
 /// `FILESTATUS` (16-bit): dates and times (12), `cbFile`, `cbFileAlloc`,
 /// `attrFile` USHORT.
-const FILESTATUS16: u32 = 22;
+pub(crate) const FILESTATUS16: u32 = 22;
 /// The 32-bit `FILESTATUS3` / `FILEFINDBUF3` before their `attrFile`.
-const DATES_AND_SIZES: u32 = 20;
+pub(crate) const DATES_AND_SIZES: u32 = 20;
 const ERROR_BUFFER_OVERFLOW: u32 = 111;
 const ERROR_INVALID_LEVEL: u32 = 124;
 
@@ -65,7 +65,7 @@ impl NeArgs<'_> {
 impl super::Loader {
     /// The scratch block for 32-bit outputs, allocated once; held under
     /// its lock while a call uses it.
-    fn with_scratch<R>(&self, f: impl FnOnce(u32) -> R) -> Option<R> {
+    pub(crate) fn with_scratch<R>(&self, f: impl FnOnce(u32) -> R) -> Option<R> {
         let mut s = self.shared.ne_scratch.lock_or_recover();
         if *s == 0 {
             *s = self.shared.mem_mgr.lock_or_recover().alloc(SCRATCH_BYTES)?;
@@ -73,7 +73,7 @@ impl super::Loader {
         Some(f(*s))
     }
 
-    fn put16(&self, p: u32, v: u32) {
+    pub(crate) fn put16(&self, p: u32, v: u32) {
         if p != 0 { let _ = self.guest_write::<u16>(p, v as u16); }
     }
 
@@ -191,7 +191,7 @@ impl super::Loader {
     }
 
     /// A 32-bit `FILESTATUS3` at `src` as a 16-bit `FILESTATUS` at `dst`.
-    fn filestatus16(&self, src: u32, dst: u32) -> u32 {
+    pub(crate) fn filestatus16(&self, src: u32, dst: u32) -> u32 {
         let Some(head) = self.guest_read_bytes(src, DATES_AND_SIZES as usize) else { return ERROR_INVALID_PARAMETER };
         let attr = self.guest_read::<u32>(src + DATES_AND_SIZES).unwrap_or(0) as u16;
         let mut out = head;
