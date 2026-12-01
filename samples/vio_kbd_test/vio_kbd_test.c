@@ -7,7 +7,9 @@
  * column errors), VioScrollLf / VioScrollRt and VioScrollUp inside a
  * rectangle (0 lines, limits beyond the screen), VioGetCp, VioPopUp /
  * VioEndPopUp (the screen saved and put back), VioScrLock / VioScrUnLock
- * and VioGetState, VioGetBuf / VioShowBuf (the logical video buffer).
+ * and VioGetState, VioGetBuf / VioShowBuf (the logical video buffer), the
+ * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
+ * waiting threads).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
  * character), KbdGetCp / KbdSetCp, KbdGetHWID, KbdOpen / KbdClose,
  * KbdGetFocus / KbdFreeFocus, KbdSynch, and KbdPeek / KbdCharIn /
@@ -172,6 +174,68 @@ static void vio_checks(void)
     }
 }
 
+/* The full-screen protocol: what each waiting thread's call returned
+ * (0xFFFF until it returns). */
+static volatile USHORT redraw_rc = 0xFFFF, second_rc = 0xFFFF, mode_rc = 0xFFFF;
+
+static VOID APIENTRY redraw_waiter(ULONG arg)
+{
+    USHORT notify = 0;
+    (void)arg;
+    redraw_rc = VioSavRedrawWait(VSRWI_SAVEANDREDRAW, &notify, 0);
+}
+
+static VOID APIENTRY second_waiter(ULONG arg)
+{
+    USHORT notify = 0;
+    (void)arg;
+    second_rc = VioSavRedrawWait(VSRWI_SAVEANDREDRAW, &notify, 0);
+}
+
+static VOID APIENTRY mode_waiter(ULONG arg)
+{
+    USHORT notify = 0;
+    (void)arg;
+    mode_rc = VioModeWait(VMWR_POPUP, &notify, 0);
+}
+
+/* Undo until a thread owns the function (it may not be waiting yet). */
+static USHORT undo_when_owned(int mode, USHORT own, USHORT kill)
+{
+    int i;
+    USHORT rc = 0;
+    for (i = 0; i < 500; i++) {
+        rc = mode ? VioModeUndo(own, kill, 0) : VioSavRedrawUndo(own, kill, 0);
+        if (rc != (mode ? 427 : 428)) break;
+        DosSleep(10);
+    }
+    return rc;
+}
+
+static void fullscreen_checks(void)
+{
+    TID t1, t2, t3;
+    USHORT notify = 0;
+
+    check("VioSavRedrawUndo without an owner", VioSavRedrawUndo(UNDOI_GETOWNER, UNDOK_ERRORCODE, 0) == 428);
+    check("VioModeUndo without an owner", VioModeUndo(UNDOI_GETOWNER, UNDOK_ERRORCODE, 0) == 427);
+    check("VioSavRedrawWait refuses a bad indicator", VioSavRedrawWait(2, &notify, 0) == 421);
+
+    DosCreateThread(&t1, redraw_waiter, 0, 0, 16384);
+    check("VioSavRedrawUndo takes the function over", undo_when_owned(0, UNDOI_GETOWNER, UNDOK_ERRORCODE) == 0);
+    DosWaitThread(&t1, DCWW_WAIT);
+    check("the undone wait returns ERROR_VIO_RETURN", redraw_rc == 423);
+    DosCreateThread(&t2, second_waiter, 0, 0, 16384);
+    DosWaitThread(&t2, DCWW_WAIT);
+    check("another thread's wait is refused while owned", second_rc == 422);
+    check("the owner releases it", VioSavRedrawUndo(UNDOI_RELEASEOWNER, UNDOK_ERRORCODE, 0) == 0);
+
+    DosCreateThread(&t3, mode_waiter, 0, 0, 16384);
+    check("VioModeUndo ending the waiting thread", undo_when_owned(1, UNDOI_RELEASEOWNER, UNDOK_TERMINATE) == 0);
+    DosWaitThread(&t3, DCWW_WAIT);
+    check("the waiting thread ended in the call", mode_rc == 0xFFFF);
+}
+
 static void kbd_checks(void)
 {
     KBDINFO info;
@@ -274,6 +338,7 @@ int main(void)
     int i;
 
     vio_checks();
+    fullscreen_checks();
     kbd_checks();
 
     print("Passed: ");

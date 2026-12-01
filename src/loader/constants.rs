@@ -1067,6 +1067,21 @@ pub const ERROR_VIO_INVALID_HANDLE: u32 = 436;
 pub const ERROR_VIO_INVALID_LENGTH: u32 = 438;
 pub const ERROR_VIO_TRANSPARENT_POPUP: u32 = 483;
 pub const ERROR_VIO_BAD_CP: u32 = 469;
+// The full-screen protocol's errors (<bseerr.h>) and flags (<bsesub.h>).
+pub const ERROR_VIO_FUNCTION_OWNED: u32 = 422;
+pub const ERROR_VIO_RETURN: u32 = 423;
+pub const ERROR_VIO_NO_MODE_THREAD: u32 = 427;
+pub const ERROR_VIO_NO_SAVE_RESTORE_THD: u32 = 428;
+pub const VSRWI_SAVEANDREDRAW: u32 = 0;
+pub const VSRWI_REDRAW: u32 = 1;
+pub const VSRWN_SAVE: u32 = 0;
+pub const VSRWN_REDRAW: u32 = 1;
+pub const UNDOI_GETOWNER: u32 = 0;
+pub const UNDOI_RELEASEOWNER: u32 = 1;
+pub const UNDOK_ERRORCODE: u32 = 0;
+pub const UNDOK_TERMINATE: u32 = 1;
+pub const VMWR_POPUP: u32 = 0;
+pub const VMWN_POPUP: u32 = 0;
 /// The call needs a full-screen session (`VioGetPhysBuf`, <bseerr.h>).
 pub const ERROR_VIO_EXTENDED_SG: u32 = 494;
 pub const ERROR_KBD_PARAMETER: u32 = 373;

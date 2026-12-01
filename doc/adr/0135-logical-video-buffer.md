@@ -24,3 +24,12 @@ How the LVB follows other output (`VioWrtTTY`, `DosWrite` to the screen) while a
 - Each VIO call compares the screen with the copy: a pass over the cells (2000 at 80 × 25), only when a buffer exists.
 - The buffer is never freed before the process ends; one per process, not per VIO handle (Warpine has one screen per process).
 - Showing a full-screen session's video memory, or several sessions, would need this revisited.
+
+## Addendum (2026-12-01): the full-screen protocol
+
+`VioSavRedrawWait` / `VioSavRedrawUndo` and `VioModeWait` / `VioModeUndo` (`vio_fullscreen.rs`; Open Watcom's `bsesub.h` and `bseerr.h` for the prototypes, flags and errors): a full-screen program gives a thread to each wait and loops on it.
+
+- **No notification ever comes**: Warpine's screens are never switched away and keep their mode across pop-ups, so a wait blocks until it is undone or the process ends (Warpine's own reading; unverified).
+- **One owner per function** in a process: the first waiting thread; another thread's wait meanwhile is `ERROR_VIO_FUNCTION_OWNED` (unverified).
+- **An undo** from any thread ends the wait: the waiting call returns `ERROR_VIO_RETURN` (`UNDOK_ERRORCODE`), or its thread is flagged as by `DosKillThread` and ends at the call's return (`UNDOK_TERMINATE`); the caller takes the function over (`UNDOI_GETOWNER`) or releases it (`UNDOI_RELEASEOWNER`). With no owner: `ERROR_VIO_NO_SAVE_RESTORE_THD` / `ERROR_VIO_NO_MODE_THREAD` (unverified).
+- The waits block on a condition variable paired with the console's lock and look at the process's exit and the thread's kill flags every 50 ms, as the other blocking console reads do.

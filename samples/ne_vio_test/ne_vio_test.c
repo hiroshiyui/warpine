@@ -8,7 +8,8 @@
  * arguments widened (ne_sub16.rs). Checks: VioGetMode, VioSetCurPos /
  * VioGetCurPos, VioWrtCharStrAtt read back with VioReadCellStr,
  * VioWrtNChar, VioScrollUp clearing a row, the logical video buffer
- * (VioGetBuf, VioShowBuf, VioGetPhysBuf refused), KbdGetStatus, and KbdCharIn
+ * (VioGetBuf, VioShowBuf, VioGetPhysBuf refused), the full-screen
+ * protocol's refusals, KbdGetStatus, and KbdCharIn
  * reading the key the test pipes in ("k"). Output lines are
  * "ne_vio_test: <check>: ok" (or FAIL); the exit code is the failures.
  */
@@ -95,6 +96,11 @@ int main( void )
         check( "-> the buffer follows VIO output", follows, 1 );
         check( "VioShowBuf past the buffer", past, 421 );
         check( "VioGetPhysBuf (no full-screen session)", phys, 494 );
+    }
+    {
+        USHORT notify = 0;
+        check( "VioSavRedrawUndo without an owner", VioSavRedrawUndo( 0, 0, 0 ), 428 );
+        check( "VioModeWait refuses a bad request", VioModeWait( 1, &notify, 0 ), 421 );
     }
     ki.cb = sizeof( ki );
     check( "KbdGetStatus", KbdGetStatus( &ki, 0 ), 0 );

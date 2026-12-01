@@ -619,11 +619,15 @@ VIOCALLS.21   VioGetMode
 VIOCALLS.22   VioSetMode
 VIOCALLS.23   VioScrLock
 VIOCALLS.24   VioReadCellStr
+VIOCALLS.25   VioSavRedrawWait
 VIOCALLS.26   VioWrtNAttr
 VIOCALLS.27   VioGetCurType
+VIOCALLS.28   VioSavRedrawUndo
 VIOCALLS.30   VioReadCharStr
 VIOCALLS.31   VioGetBuf
 VIOCALLS.32   VioSetCurType
+VIOCALLS.35   VioModeUndo
+VIOCALLS.37   VioModeWait
 VIOCALLS.40   VioGetCp
 VIOCALLS.42   VioSetCp
 VIOCALLS.43   VioShowBuf

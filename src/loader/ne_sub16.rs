@@ -90,11 +90,15 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Vio, 22, "pw"), // VioSetMode
     (Sub::Vio, 23, "wpw"), // VioScrLock
     (Sub::Vio, 24, "ppwww"), // VioReadCellStr
+    (Sub::Vio, 25, "wpw"), // VioSavRedrawWait
     (Sub::Vio, 26, "pwwww"), // VioWrtNAttr
     (Sub::Vio, 27, "pw"), // VioGetCurType
+    (Sub::Vio, 28, "www"), // VioSavRedrawUndo
     (Sub::Vio, 30, "ppwww"), // VioReadCharStr
     (Sub::Vio, 31, "ppw"), // VioGetBuf
     (Sub::Vio, 32, "pw"), // VioSetCurType
+    (Sub::Vio, 35, "www"), // VioModeUndo
+    (Sub::Vio, 37, "wpw"), // VioModeWait
     (Sub::Vio, 40, "wpw"), // VioGetCp
     (Sub::Vio, 42, "www"), // VioSetCp
     (Sub::Vio, 43, "www"), // VioShowBuf

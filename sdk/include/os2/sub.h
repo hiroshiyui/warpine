@@ -135,6 +135,31 @@ OS2_PASCAL_API(APIRET16, VioSetAnsi, (USHORT fAnsi, HVIO hvio),
 OS2_PASCAL_API(APIRET16, VioGetBuf, (PULONG pLVB, PUSHORT pcbLVB, HVIO hvio),
                (ULONG hvio, PUSHORT pcbLVB, PULONG pLVB), (hvio, pcbLVB, pLVB))
 
+/* The full-screen protocol. Warpine's screens are never switched away, so
+ * the waits return only when another thread undoes them. */
+#define VSRWI_SAVEANDREDRAW 0
+#define VSRWI_REDRAW        1
+#define VSRWN_SAVE          0
+#define VSRWN_REDRAW        1
+#define UNDOI_GETOWNER      0
+#define UNDOI_RELEASEOWNER  1
+#define UNDOK_ERRORCODE     0
+#define UNDOK_TERMINATE     1
+#define VMWR_POPUP          0
+#define VMWN_POPUP          0
+
+OS2_PASCAL_API(APIRET16, VioSavRedrawWait, (USHORT usRedrawInd, PUSHORT pNotifyType, USHORT usReserved),
+               (ULONG usReserved, PUSHORT pNotifyType, ULONG usRedrawInd), (usReserved, pNotifyType, usRedrawInd))
+
+OS2_PASCAL_API(APIRET16, VioSavRedrawUndo, (USHORT usOwnerInd, USHORT usKillInd, USHORT usReserved),
+               (ULONG usReserved, ULONG usKillInd, ULONG usOwnerInd), (usReserved, usKillInd, usOwnerInd))
+
+OS2_PASCAL_API(APIRET16, VioModeWait, (USHORT usReqType, PUSHORT pNotifyType, USHORT usReserved),
+               (ULONG usReserved, PUSHORT pNotifyType, ULONG usReqType), (usReserved, pNotifyType, usReqType))
+
+OS2_PASCAL_API(APIRET16, VioModeUndo, (USHORT usOwnerInd, USHORT usKillInd, USHORT usReserved),
+               (ULONG usReserved, ULONG usKillInd, ULONG usOwnerInd), (usReserved, usKillInd, usOwnerInd))
+
 /* VioGetPhysBuf: Warpine has no full-screen video memory; the call
  * returns ERROR_VIO_EXTENDED_SG. */
 /* Four-byte packing, as Open Watcom's (12 bytes). */

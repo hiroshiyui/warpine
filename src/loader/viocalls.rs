@@ -8,6 +8,7 @@ use log::{debug, warn};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::vio_text::ScrollDir;
+use super::vio_fullscreen::FsWaitKind;
 
 /// `VioGetState` / `VioSetState` request types (<bsesub.h> structures).
 const VS_PALETTE: u16 = 0;
@@ -83,6 +84,13 @@ impl super::Loader {
             43 => self.vio_show_buf(read_stack(12) & 0xFFFF, read_stack(8) & 0xFFFF),
             // VioGetPhysBuf(pPhysBuf, usReserved) → ESP+4=usReserved, +8=pPhysBuf
             2  => self.vio_get_phys_buf(),
+            // VioSavRedrawWait(fNotify, pfNotify, hvio) / VioModeWait(fRequest, pfNotify, usReserved)
+            // → ESP+4=hvio, +8=pfNotify, +12=fNotify
+            25 => self.vio_fs_wait(FsWaitKind::SavRedraw, read_stack(12), read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
+            37 => self.vio_fs_wait(FsWaitKind::Mode, read_stack(12), read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
+            // VioSavRedrawUndo / VioModeUndo(fOwnCmd, fKillThread, hvio) → ESP+4=hvio, +8=fKillThread, +12=fOwnCmd
+            28 => self.vio_fs_undo(FsWaitKind::SavRedraw, read_stack(12), read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
+            35 => self.vio_fs_undo(FsWaitKind::Mode, read_stack(12), read_stack(8), read_stack(4), super::threads::tid_of_vcpu(vcpu_id)),
             // VioCheckCharType(pType, usRow, usCol, hvio) → ESP+4=hvio, +8=usCol, +12=usRow, +16=pType.
             // Ordinal 75 (os2386.lib VIO16CHECKCHARTYPE, <bseord.h> ORD_VIOCHECKCHARTYPE).
             75 => self.vio_check_char_type(read_stack(16), read_stack(12), read_stack(8), read_stack(4)),
@@ -131,6 +139,7 @@ impl super::Loader {
             48 => 24, 52 => 20, 26 => 20, 24 => 20, 32 => 8, 27 => 8,
             5 => 8, 3 => 8, 51 => 8, 42 => 12, 46 => 12,
             22 => 8, 31 => 12, 43 => 12, 2 => 8,
+            25 | 28 | 35 | 37 => 12, // the full-screen protocol
             10 => 20, // VioWrtCellStr — ordinal per Open Watcom VIOCALLS.LIB
             75 => 16, // VioCheckCharType(pType, usRow, usCol, hvio) — 4 args × 4 bytes
             44 | 12 => 28, // VioScrollLf / VioScrollRt

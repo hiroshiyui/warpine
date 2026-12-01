@@ -102,6 +102,7 @@ pub mod ansi;
 mod kbdcalls;
 mod viocalls;
 mod vio_lvb;
+mod vio_fullscreen;
 pub mod vio_text;
 mod process;
 pub mod locale;
@@ -549,6 +550,9 @@ pub struct SharedState {
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
     pub mou_cond: Condvar,
+    /// Condvar paired with `console_mgr` to wake the full-screen waits
+    /// (`VioSavRedrawWait`, `VioModeWait`) when they are undone.
+    pub vio_cond: Condvar,
     /// Ring buffer of the last 256 OS/2 API calls — always populated,
     /// regardless of log level, so crash dumps include full call history.
     pub api_ring: Mutex<ApiRingBuffer>,
@@ -681,6 +685,7 @@ impl Loader {
             ne_scratch: Mutex::new(0),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
+            vio_cond: Condvar::new(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(inherit::inherited_libpath(inherit::BEGINLIBPATH_ENV)),
@@ -811,6 +816,7 @@ impl Loader {
             ne_scratch: Mutex::new(0),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
+            vio_cond:     Condvar::new(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),
             config_sys_cell: std::sync::OnceLock::new(),
             begin_libpath: Mutex::new(String::new()),

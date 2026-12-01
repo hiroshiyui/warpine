@@ -117,6 +117,8 @@ pub struct VioManager {
     pub ansi_reply: std::collections::VecDeque<u8>,
     /// The logical video buffer `VioGetBuf` gave, once it has (`vio_lvb.rs`).
     pub lvb: Option<super::vio_lvb::Lvb>,
+    /// The full-screen protocol's waits (`vio_fullscreen.rs`).
+    pub fs_waits: super::vio_fullscreen::FsWaits,
 }
 
 impl Default for VioManager {
@@ -154,6 +156,7 @@ impl VioManager {
             vio_state: super::vio_text::VioState::default(),
             ansi_reply: std::collections::VecDeque::new(),
             lvb: None,
+            fs_waits: Default::default(),
         }
     }
 
