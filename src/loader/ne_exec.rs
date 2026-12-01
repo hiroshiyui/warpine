@@ -393,7 +393,11 @@ impl super::Loader {
 
         // Dispatch based on module base + ordinal
         // 16-bit DOSCALLS ordinals (0..4095)
-        if (ordinal as u32) < KBDCALLS_BASE {
+        let args = super::ne_file16::NeArgs { loader: self, base: arg_base };
+        if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_file_call(ordinal, &args) {
+            rc
+        } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
                 // DosExit(fTerminate:16, usExitCode:16) — Pascal: last pushed first
                 // Stack: [ret] [usExitCode:16] [fTerminate:16]
@@ -583,6 +587,24 @@ impl super::Loader {
                 42 => 6,   // DosReallocHuge: NumSeg + Size + Sel
                 122 | 123 => 2, // DosLockSeg / DosUnlockSeg: Sel
                 126 => 6,  // DosSizeSeg: Sel + pSize:far
+                57 => 8,   // DosChDir: PSZ + ULONG (ne_file16.rs)
+                58 => 12,  // DosChgFilePtr: HFILE + LONG + USHORT + PULONG
+                59 => 2,   // DosClose: HFILE
+                60 => 8,   // DosDelete: PSZ + ULONG
+                63 => 2,   // DosFindClose: HDIR
+                64 => 24,  // DosFindFirst: PSZ + PHDIR + USHORT + PFILEFINDBUF + USHORT + PUSHORT + ULONG
+                65 => 12,  // DosFindNext: HDIR + PFILEFINDBUF + USHORT + PUSHORT
+                66 => 8,   // DosMkDir: PSZ + ULONG
+                67 => 12,  // DosMove: PSZ + PSZ + ULONG
+                68 => 6,   // DosNewSize: HFILE + ULONG
+                70 => 26,  // DosOpen: PSZ + PHFILE + PUSHORT + ULONG + 3 USHORT + ULONG
+                71 => 10,  // DosQCurDir: USHORT + PBYTE + PUSHORT
+                72 => 8,   // DosQCurDisk: PUSHORT + PULONG
+                74 => 10,  // DosQFileInfo: HFILE + USHORT + PBYTE + USHORT
+                75 => 12,  // DosQFileMode: PSZ + PUSHORT + ULONG
+                80 => 8,   // DosRmDir: PSZ + ULONG
+                81 => 2,   // DosSelectDisk: USHORT
+                137 => 12, // DosRead: HFILE + PVOID + USHORT + PUSHORT
                 77 => 10,  // DosQHandType: hf + pType:far + pFlags:far
                 130 => 10, // DosGetCp: Length + pCpList:far + pDataLength:far
                 41 => 4,   // DosGetHugeShift: pShift:far

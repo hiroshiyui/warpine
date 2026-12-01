@@ -154,6 +154,7 @@ pub mod dostimer;
 pub mod suballoc;
 pub mod suballoc_table;
 pub mod seg16;
+pub mod ne_file16;
 mod modpath;
 
 pub use constants::*;
@@ -539,6 +540,9 @@ pub struct SharedState {
     pub pm_app: AtomicBool,
     /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
     pub seg16: Mutex<seg16::Seg16Table>,
+    /// The scratch block of the 16-bit file calls (`ne_file16.rs`), 0
+    /// until first used; its lock serialises them.
+    pub ne_scratch: Mutex<u32>,
     /// The VIO session's mouse (MOUCALLS): event queue, pointer, settings.
     pub mou_mgr: Mutex<moucalls::MouManager>,
     /// Condvar paired with `mou_mgr` to wake `MouReadEventQue` (wait).
@@ -672,6 +676,7 @@ impl Loader {
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             seg16: Mutex::new(seg16::Seg16Table::default()),
+            ne_scratch: Mutex::new(0),
             mou_mgr: Mutex::new(moucalls::MouManager::new()),
             mou_cond: Condvar::new(),
             api_ring: Mutex::new(ApiRingBuffer::new()),
@@ -801,6 +806,7 @@ impl Loader {
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             seg16: Mutex::new(seg16::Seg16Table::default()),
+            ne_scratch: Mutex::new(0),
             mou_mgr:      Mutex::new(moucalls::MouManager::new()),
             mou_cond:     Condvar::new(),
             api_ring:     Mutex::new(ApiRingBuffer::new()),

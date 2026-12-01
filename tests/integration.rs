@@ -2112,13 +2112,15 @@ fn a_16_bit_program_allocates_segments() {
 
 /// ne_crt_test: a 16-bit C program on Open Watcom's 16-bit C runtime, in
 /// the small and the large memory model (ADR-0134): start-up, argv, the
-/// near and far heaps, getenv, printf; its exit code is its failures.
+/// near and far heaps, getenv, printf, and file I/O through the 16-bit
+/// file calls (fopen / fread / fseek, stat, mkdir, opendir, rename,
+/// remove, rmdir); its exit code is its failures.
 #[test]
 fn a_16_bit_c_program_runs_on_open_watcoms_runtime() {
     for sample in ["samples/ne_crt_test/ne_crt_test.exe", "samples/ne_crt_test/ne_crt_test_l.exe"] {
         if !kvm_available() || !sample_exists(sample) { return; }
         let (out, code) = run_sample_args(sample, &["one", "two"], 15, &[]);
-        assert!(out.contains("ne_crt_test: done 9/9"), "{sample}:\n{out}");
+        assert!(out.contains("ne_crt_test: done 26/26"), "{sample}:\n{out}");
         assert!(!out.contains("FAIL"), "{sample}:\n{out}");
         assert_eq!(code, 0, "{sample}:\n{out}");
     }
