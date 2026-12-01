@@ -72,6 +72,21 @@ fn run_sample(sample: &str, timeout_secs: u64) -> (String, i32) {
     run_sample_env(sample, timeout_secs, &[])
 }
 
+/// A program that failed may have left crash dumps in its state directory
+/// (`$XDG_STATE_HOME/warpine`, the run's temporary directory): add them to
+/// its output, so a failed assertion shows them (on CI too, where the
+/// directory is gone afterwards).
+fn append_crash_dumps(out: &mut String, state_home: &std::path::Path) {
+    let Ok(entries) = std::fs::read_dir(state_home.join("warpine")) else { return };
+    for entry in entries.flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("warpine-crash-")
+            && let Ok(dump) = std::fs::read_to_string(entry.path()) {
+            out.push_str(&format!("\n--- {name} ---\n{dump}"));
+        }
+    }
+}
+
 /// [`run_sample`] with extra environment variables (applied after the
 /// pinned locale, so they can override it).
 fn run_sample_env(sample: &str, timeout_secs: u64, env: &[(&str, &str)]) -> (String, i32) {
@@ -129,6 +144,9 @@ fn run_sample_with_input(sample: &str, args: &[&str], timeout_secs: u64, env: &[
                 // stdout handle is a pipe; read it to EOF
                 std::io::BufReader::new(out).read_to_string(&mut buf).ok();
                 let code = status.code().unwrap_or(-1);
+                if code != 0 {
+                    append_crash_dumps(&mut buf, data_home.path());
+                }
                 return (buf, code);
             }
             None => {
@@ -2037,6 +2055,9 @@ fn a_16_bit_program_runs_at_ring_3() {
     assert!(out.contains("ne_ring_test info: executing CLI"), "{out}");
     assert!(!out.contains("went on after CLI"), "CLI is privileged at ring 3:\n{out}");
     assert_ne!(code, 0, "{out}");
+    // A program that ends by a fault leaves a crash dump, which a failed
+    // run's output carries (`append_crash_dumps`).
+    assert!(out.contains("--- warpine-crash-") && out.contains("General Protection"), "{out}");
 }
 
 /// ne_arena_test: a 16-bit program reads its own data, then tries the
