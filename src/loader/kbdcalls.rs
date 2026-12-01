@@ -18,6 +18,9 @@ use super::ne_sub16::Sub;
 const KBDINFO_SIZE: u16 = 10;
 /// The most typed-ahead bytes `KbdFlushBuffer` reads from the terminal.
 const MAX_FLUSHED_BYTES: usize = 4096;
+/// `KBDHWID`'s size, and the least `cb` it takes: cb and idKbd.
+const KBDHWID_SIZE: u16 = 8;
+const KBDHWID_MIN: u16 = 4;
 
 impl super::Loader {
     pub(crate) fn handle_kbdcalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
@@ -63,6 +66,13 @@ impl super::Loader {
             5  => self.kbd_set_cp(read_stack(12), read_stack(8), read_stack(4)),
             // KbdGetHWID(pHwid, hkbd) → ESP+4=hkbd, +8=pHwid
             24 => self.kbd_get_hwid(read_stack(8), read_stack(4)),
+            // KbdSetHWID(pHwid, hkbd) → ESP+4=hkbd, +8=pHwid
+            25 => self.kbd_set_hwid(read_stack(8), read_stack(4)),
+            // KbdSetCustXt(pTable, hkbd) → ESP+4=hkbd, +8=pTable
+            1  => self.kbd_set_cust_xt(read_stack(8), read_stack(4)),
+            // KbdSetFgnd(): a priority boost for the keyboard's owner;
+            // host threads have no such boost, so nothing to do (unverified).
+            21 => { debug!("  KbdSetFgnd"); NO_ERROR },
             // KbdOpen(phkbd) → ESP+4=phkbd
             23 => self.kbd_open(read_stack(4)),
             // KbdClose(hkbd) → ESP+4=hkbd
@@ -84,6 +94,7 @@ impl super::Loader {
             4 => 12, 10 => 8, 9 => 16,
             22 => 8, 13 => 4, 11 => 8, 3 => 12, 5 => 12, 24 => 8,
             23 => 4, 17 => 4, 12 => 8, 18 => 4, 7 => 4, 14 => 8,
+            25 => 8, 1 => 8, 21 => 0,
             8 => 12, // KbdRegister (ne_register16.rs)
             _ => 0,
         }
@@ -352,27 +363,63 @@ impl super::Loader {
         let mut console = self.shared.console_mgr.lock_or_recover();
         if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
         console.kbd.codepage = cp as u16;
+        // Back to a system table from KbdSetCustXt's (KBD reference).
+        console.kbd.custom_xt.retain(|&(h, _)| u32::from(h) != hkbd);
         NO_ERROR
     }
 
     /// KbdGetHWID (ordinal 24): the keyboard's hardware ID (`KBDHWID`: cb,
-    /// idKbd, two reserved words). `cb` on entry is the room given; Warpine
-    /// reports an enhanced (101/102-key) keyboard, ID 0xAB41.
+    /// idKbd, two reserved words — EDM/2 calls the first `idSecond`). `cb`
+    /// on entry is the room given; Warpine reports an enhanced (101/102-key)
+    /// keyboard, ID 0xAB41, until `KbdSetHWID`.
     fn kbd_get_hwid(&self, p_hwid: u32, hkbd: u32) -> u32 {
-        const KBDHWID_SIZE: u16 = 8;
-        /// The ID an enhanced keyboard answers (Warpine's choice: it has no
-        /// keyboard hardware to ask).
-        const ENHANCED_KEYBOARD_ID: u16 = 0xAB41;
-        if !self.shared.console_mgr.lock_or_recover().kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+        let (id, second) = {
+            let console = self.shared.console_mgr.lock_or_recover();
+            if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+            console.kbd.hwid
+        };
         let Some(cb) = self.guest_read::<u16>(p_hwid) else { return ERROR_KBD_PARAMETER };
         debug!("  KbdGetHWID(cb={cb})");
         // cb itself and idKbd at least.
-        if cb < 4 { return ERROR_KBD_PARAMETER; }
+        if cb < KBDHWID_MIN { return ERROR_KBD_PARAMETER; }
         let cb = cb.min(KBDHWID_SIZE);
-        let fields = [cb, ENHANCED_KEYBOARD_ID, 0, 0];
+        let fields = [cb, id, second, 0];
         for (off, v) in (0u32..).step_by(2).zip(fields).take(usize::from(cb / 2)) {
             self.guest_write::<u16>(p_hwid + off, v);
         }
+        NO_ERROR
+    }
+
+    /// KbdSetHWID (ordinal 25): the hardware ID `KbdGetHWID` reports from
+    /// now on. The reference gives only the syntax (EDM/2's legacy page);
+    /// Warpine's reading (unverified): `KBDHWID.cb` as `KbdGetHWID` takes
+    /// it, idKbd and, when `cb` covers it, the word after it.
+    fn kbd_set_hwid(&self, p_hwid: u32, hkbd: u32) -> u32 {
+        let Some(cb) = self.guest_read::<u16>(p_hwid) else { return ERROR_KBD_PARAMETER };
+        if cb < KBDHWID_MIN { return ERROR_KBD_PARAMETER; }
+        let Some(id) = self.guest_read::<u16>(p_hwid + 2) else { return ERROR_KBD_PARAMETER };
+        let second = if cb >= 6 { self.guest_read::<u16>(p_hwid + 4).unwrap_or(0) } else { 0 };
+        debug!("  KbdSetHWID(id=0x{id:04X}, second=0x{second:04X})");
+        let mut console = self.shared.console_mgr.lock_or_recover();
+        if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+        console.kbd.hwid = (id, second);
+        NO_ERROR
+    }
+
+    /// KbdSetCustXt (ordinal 1): installs a translation table on `hkbd`
+    /// only; the table stays in the caller's memory, and `KbdSetCp` puts a
+    /// system table back (KBD reference). The table's format is the Set
+    /// Code Page IOCTL's (50H), in a reference Warpine does not have:
+    /// Warpine records the table but keeps translating with its US layout
+    /// (unverified). A null table is `ERROR_KBD_PARAMETER` (Warpine's own).
+    fn kbd_set_cust_xt(&self, p_table: u32, hkbd: u32) -> u32 {
+        debug!("  KbdSetCustXt(0x{p_table:08X}, hkbd={hkbd})");
+        if p_table == 0 || self.guest_read::<u16>(p_table).is_none() { return ERROR_KBD_PARAMETER; }
+        let mut console = self.shared.console_mgr.lock_or_recover();
+        if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+        let h = hkbd as u16;
+        console.kbd.custom_xt.retain(|&(x, _)| x != h);
+        console.kbd.custom_xt.push((h, p_table));
         NO_ERROR
     }
 
@@ -562,6 +609,7 @@ mod tests {
     use super::super::constants::ERROR_INVALID_FUNCTION;
     use std::sync::atomic::Ordering;
     use super::super::console::{HostInput, KeyInput};
+    use super::super::mutex_ext::MutexExt;
 
     /// Keys from piped bytes, as `VioManager::read_key` reads a terminal.
     fn keys(input: Vec<HostInput>) -> impl FnMut() -> KeyInput {
@@ -914,6 +962,24 @@ mod tests {
         assert_eq!(loader.kbd_get_hwid(p, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u16>(p), Some(6));
         assert_eq!(loader.guest_read::<u16>(p + 2), Some(0xAB41));
+        // KbdSetHWID: what KbdGetHWID reports from then on.
+        for (off, v) in [(0, 6u16), (2, 0xAB54), (4, 0x0007)] { loader.guest_write::<u16>(p + off, v).unwrap(); }
+        assert_eq!(loader.kbd_set_hwid(p, 9), ERROR_KBD_INVALID_HANDLE);
+        assert_eq!(loader.kbd_set_hwid(p, 0), NO_ERROR);
+        loader.guest_write::<u16>(p, 8).unwrap();
+        assert_eq!(loader.kbd_get_hwid(p, 0), NO_ERROR);
+        assert_eq!(loader.guest_read::<u16>(p + 2), Some(0xAB54));
+        assert_eq!(loader.guest_read::<u16>(p + 4), Some(0x0007));
+        loader.guest_write::<u16>(p, 2).unwrap();
+        assert_eq!(loader.kbd_set_hwid(p, 0), ERROR_KBD_PARAMETER, "no idKbd");
+        // KbdSetCustXt: per handle, until KbdSetCp.
+        assert_eq!(loader.kbd_set_cust_xt(0, 0), ERROR_KBD_PARAMETER);
+        assert_eq!(loader.kbd_set_cust_xt(p, 9), ERROR_KBD_INVALID_HANDLE);
+        assert_eq!(loader.kbd_set_cust_xt(p, 0), NO_ERROR);
+        assert_eq!(loader.shared.console_mgr.lock_or_recover().kbd.custom_xt, vec![(0, p)]);
+        assert_eq!(loader.kbd_set_cp(0, 0, 0), NO_ERROR);
+        assert!(loader.shared.console_mgr.lock_or_recover().kbd.custom_xt.is_empty(), "KbdSetCp undoes it");
+        assert_eq!(loader.kbdcalls_with(21, &|_| 0), NO_ERROR, "KbdSetFgnd");
 
         assert_eq!(loader.kbd_open(p), NO_ERROR);
         let h = u32::from(loader.guest_read::<u16>(p).unwrap());

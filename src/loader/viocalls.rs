@@ -1179,7 +1179,8 @@ mod tests {
                 "KBDCALLS" => loader.kbdcalls_arg_bytes(ordinal),
                 _ => continue,
             };
-            if bytes == 0 { missing.push(line.to_owned()); }
+            // KbdSetFgnd takes no arguments.
+            if bytes == 0 && line.split_whitespace().nth(1) != Some("KbdSetFgnd") { missing.push(line.to_owned()); }
         }
         assert!(missing.is_empty(), "no argument size for {missing:?}");
     }

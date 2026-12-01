@@ -833,7 +833,7 @@ The ordinals are those of Open Watcom's `os2386.lib` (`VIO16*` exports), which p
 
 ### KBDCALLS (15 APIs)
 
-KbdGetCp (3), KbdCharIn (4), KbdSetCp (5), KbdSynch (7), KbdStringIn (9), KbdGetStatus (10), KbdSetStatus (11), KbdGetFocus (12), KbdFlushBuffer (13), KbdXlate (14), KbdClose (17), KbdFreeFocus (18), KbdPeek (22), KbdOpen (23), KbdGetHWID (24)
+KbdSetCustXt (1), KbdGetCp (3), KbdCharIn (4), KbdSetCp (5), KbdSynch (7), KbdStringIn (9), KbdGetStatus (10), KbdSetStatus (11), KbdGetFocus (12), KbdFlushBuffer (13), KbdXlate (14), KbdClose (17), KbdFreeFocus (18), KbdSetFgnd (21), KbdPeek (22), KbdOpen (23), KbdGetHWID (24), KbdSetHWID (25)
 
 - **`KbdPeek`** returns the next key without taking it (fbStatus 0x40), or a record of zeros; `KbdFlushBuffer` drops what is typed ahead.
 - **`KbdSetStatus`** checks `KBDINFO.cb` (10, `ERROR_KBD_INVALID_LENGTH`), echo on with off (`ERROR_KBD_INVALID_ECHO_MASK`) and binary with ASCII (`ERROR_KBD_INVALID_INPUT_MASK`), and keeps the modes, turnaround character, interim and shift states for `KbdGetStatus`. The keyboard starts in ASCII mode with echo on and CR as the turnaround character.
@@ -842,7 +842,9 @@ KbdGetCp (3), KbdCharIn (4), KbdSetCp (5), KbdSynch (7), KbdStringIn (9), KbdGet
 - **Line editing** (`kbd_line.rs`): `STRINGINBUF.cchIn` on entry is the length of the template — the buffer's previous line — which the editing keys recall, 0 none (KBD reference). The keys are DOS's (Warpine's own, unverified): F1 and → copy the template's next character, F3 the rest of it, Del skips its next character, Ins toggles insertion (a typed character then goes in before the template's next place instead of taking it, until Ins again or the line ends), a typed character takes the template's next place, Backspace goes back in both (after an inserted character in the line only), Esc cancels the line. A terminal's keys are decoded first (above), so they read as an SDL window's. In binary mode an extended key is two bytes, 0x00 or 0xE0 and its scan code, on a terminal too. In the SDL and VIO windows `KbdStringIn` reads the window's keys.
 - **`KbdSetCp` / `KbdGetCp`:** the keyboard codepage, 0 (the default table) or one Warpine knows (`ERROR_KBD_INVALID_CODEPAGE`); it does not change the process or display codepage.
 - **`KbdXlate`:** a `KBDTRANS`'s `chScan` and `fsState` into `chChar` (US layout, set-1 scan codes; Shift, Caps Lock for letters, Ctrl for letters 1–26; Alt and keys without a character give 0 with the extended-key status), `fbStatus` `KBDTRF_FINAL_CHAR_IN` and `fsXlate` bit 0; an unknown scan code gives 0, not final.
-- **`KbdGetHWID`:** an enhanced keyboard, ID 0xAB41, in as much of `KBDHWID` as `cb` gives (at least 4).
+- **`KbdGetHWID`:** an enhanced keyboard, ID 0xAB41, in as much of `KBDHWID` as `cb` gives (at least 4); after **`KbdSetHWID`**, the ID it set (and the word after it when its `cb` covers it).
+- **`KbdSetCustXt`** installs a translation table on one handle; the table stays in the caller's memory, and `KbdSetCp` (or `KbdClose`) takes it back (KBD reference). Its format is the Set Code Page IOCTL's, which no source Warpine follows describes, so `KbdXlate` and the reads keep the US layout (unverified).
+- **`KbdSetFgnd`** succeeds: the reference's priority boost for the keyboard's owner has nothing to act on with host threads (unverified).
 - **Handles:** `KbdOpen` gives logical keyboard handles from 1, `KbdClose` closes them (`ERROR_KBD_INVALID_HANDLE` for others); `KbdGetFocus` / `KbdFreeFocus` check the handle, as every handle reads the one keyboard; `KbdSynch` does nothing.
 
 On a host terminal or pipe (headless): a waiting `KbdCharIn` / `KbdStringIn` at the end of piped standard input ends the process with exit code 0 (Warpine's choice; the KBD reference lists no end-of-input error).
@@ -1281,7 +1283,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 618 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 450 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 618 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 453 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1294,7 +1296,7 @@ Counts are taken from the static registry (`api_registry.rs`, 618 entries) and t
 | SO32DLL (sockets) | registry | 30 | 0 | 30 |
 | TCP32DLL (sockets, resolver, utilities) | registry | 64 | 0 | 64 |
 | VIOCALLS | sub-dispatcher | 43 | 0 | 43 |
-| KBDCALLS | sub-dispatcher | 17 | 0 | 17 |
+| KBDCALLS | sub-dispatcher | 20 | 0 | 20 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
 | PMSHAPI (profiles, applications, switch list) | registry | 20 | 6 | 26 |
 | HELPMGR (no viewer) | registry | 6 | 0 | 6 |
@@ -1308,7 +1310,7 @@ Counts are taken from the static registry (`api_registry.rs`, 618 entries) and t
 | PMWP (window positions, Workplace objects) | registry | 6 | 0 | 6 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1045** | **23** | **1068** |
+| **Total** | | **1048** | **23** | **1071** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

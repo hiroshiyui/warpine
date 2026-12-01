@@ -35,6 +35,7 @@ impl Sub {
 
 /// Each call's arguments, left to right (see the module comment).
 pub const SIGNATURES: &[(Sub, u16, &str)] = &[
+    (Sub::Kbd, 1, "pw"), // KbdSetCustXt
     (Sub::Kbd, 3, "dpw"), // KbdGetCp
     (Sub::Kbd, 4, "pww"), // KbdCharIn
     (Sub::Kbd, 5, "www"), // KbdSetCp
@@ -49,9 +50,11 @@ pub const SIGNATURES: &[(Sub, u16, &str)] = &[
     (Sub::Kbd, 17, "w"), // KbdClose
     (Sub::Kbd, 18, "w"), // KbdFreeFocus
     (Sub::Kbd, 20, ""), // KbdDeRegister
+    (Sub::Kbd, 21, ""), // KbdSetFgnd
     (Sub::Kbd, 22, "pw"), // KbdPeek
     (Sub::Kbd, 23, "p"), // KbdOpen
     (Sub::Kbd, 24, "pw"), // KbdGetHWId
+    (Sub::Kbd, 25, "pw"), // KbdSetHWID
     (Sub::Mou, 1, "ppw"), // MouGetPtrShape
     (Sub::Mou, 2, "ppw"), // MouSetPtrShape
     (Sub::Mou, 3, "pw"), // MouGetNumMickeys

@@ -217,6 +217,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
 
         // ── KBDCALLS ──────────────────────────────────────────────
         o if (KBDCALLS_BASE..VIOCALLS_BASE).contains(&o) => match o - KBDCALLS_BASE {
+            1  => "KbdSetCustXt",
             3  => "KbdGetCp",
             4  => "KbdCharIn",
             5  => "KbdSetCp",
@@ -229,9 +230,11 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             14 => "KbdXlate",
             17 => "KbdClose",
             18 => "KbdFreeFocus",
+            21 => "KbdSetFgnd",
             22 => "KbdPeek",
             23 => "KbdOpen",
             24 => "KbdGetHWID",
+            25 => "KbdSetHWID",
             _  => "?",
         },
 

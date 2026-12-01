@@ -1250,7 +1250,7 @@ fn test_vio_text_and_keyboard_calls() {
     let (out, code) = run_sample_with_input("samples/vio_kbd_test/vio_kbd_test.exe", &[], 20, &[], b"abxz\x08y\r\x1bOR!\r\x1bOPQ\x1b[13~\r\x1b[3~\x1b[2~Z\x1b[2~\x1b[13~\rq\x08;\x1bOPkk\x1b[15;2~\x1b[1;5D\x1b[3~\x1b[21~");
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAILED")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
-    assert!(out.contains("Passed: 89"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
+    assert!(out.contains("Passed: 96"), "vio_kbd_test did not run every check (exit {code}):\n{out}");
 }
 
 /// uconv_test: UCONV loaded at run time, its calls resolved at the ordinals

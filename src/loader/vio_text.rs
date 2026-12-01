@@ -84,6 +84,13 @@ pub struct KbdState {
     /// The logical keyboard handles `KbdOpen` gave out (0, the default
     /// keyboard, is always valid).
     pub handles: Vec<u16>,
+    /// `KBDHWID.idKbd` and the word after it, as `KbdSetHWID` set them
+    /// (`KbdGetHWID` reports them).
+    pub hwid: (u16, u16),
+    /// The translation tables `KbdSetCustXt` installed: a handle and the
+    /// table's guest address, left in the caller's memory (KBD reference),
+    /// until `KbdSetCp` or `KbdClose`.
+    pub custom_xt: Vec<(u16, u32)>,
 }
 
 impl KbdState {
@@ -103,6 +110,7 @@ impl KbdState {
     pub fn close(&mut self, hkbd: u32) -> bool {
         let before = self.handles.len();
         self.handles.retain(|&h| u32::from(h) != hkbd);
+        self.custom_xt.retain(|&(h, _)| u32::from(h) != hkbd);
         self.handles.len() != before
     }
 }
@@ -112,6 +120,10 @@ pub const KEYBOARD_ECHO_ON: u16 = 0x0001;
 pub const KEYBOARD_ECHO_OFF: u16 = 0x0002;
 pub const KEYBOARD_BINARY_MODE: u16 = 0x0004;
 pub const KEYBOARD_ASCII_MODE: u16 = 0x0008;
+/// The ID `KbdGetHWID` reports until `KbdSetHWID`: a 101/102-key enhanced
+/// keyboard (`KBDHWID`'s listed IDs; Warpine's choice, it has no keyboard
+/// hardware to ask).
+pub const ENHANCED_KEYBOARD_ID: u16 = 0xAB41;
 /// The carriage return that ends `KbdStringIn` by default.
 const DEFAULT_TURNAROUND: u16 = 0x0D;
 
@@ -125,6 +137,8 @@ impl Default for KbdState {
             codepage: 0,
             peeked: None,
             handles: Vec::new(),
+            hwid: (ENHANCED_KEYBOARD_ID, 0),
+            custom_xt: Vec::new(),
         }
     }
 }

@@ -101,7 +101,7 @@ const VIO_ROUTES: [(u16, u8, u8, u16); 39] = [
 ];
 
 /// KBDCALLS ordinal → bit (`KbdRegister`'s mask).
-const KBD_ROUTES: [(u16, u8); 14] = [
+const KBD_ROUTES: [(u16, u8); 15] = [
     (4, 0),   // KbdCharIn
     (22, 1),  // KbdPeek
     (13, 2),  // KbdFlushBuffer
@@ -115,6 +115,7 @@ const KBD_ROUTES: [(u16, u8); 14] = [
     (3, 10),  // KbdGetCp
     (5, 11),  // KbdSetCp
     (14, 12), // KbdXlate
+    (1, 13),  // KbdSetCustXt
     (24, 14), // KbdGetHWId
 ];
 

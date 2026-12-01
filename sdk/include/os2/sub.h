@@ -342,6 +342,15 @@ OS2_PASCAL_API(APIRET16, KbdSetCp, (USHORT usReserved, USHORT pidCP, HKBD hkbd),
 OS2_PASCAL_API(APIRET16, KbdGetHWID, (PKBDHWID pkbdhwid, HKBD hkbd),
                (ULONG hkbd, PKBDHWID pkbdhwid), (hkbd, pkbdhwid))
 
+OS2_PASCAL_API(APIRET16, KbdSetHWID, (PKBDHWID pkbdhwid, HKBD hkbd),
+               (ULONG hkbd, PKBDHWID pkbdhwid), (hkbd, pkbdhwid))
+
+OS2_PASCAL_API(APIRET16, KbdSetCustXt, (PUSHORT pusTransTbl, HKBD hkbd),
+               (ULONG hkbd, PUSHORT pusTransTbl), (hkbd, pusTransTbl))
+
+OS2_PASCAL_API(APIRET16, KbdSetFgnd, (VOID),
+               (VOID), ())
+
 OS2_PASCAL_API(APIRET16, KbdOpen, (PHKBD phkbd),
                (PHKBD phkbd), (phkbd))
 

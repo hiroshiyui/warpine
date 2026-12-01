@@ -585,6 +585,7 @@ PMGPI.649     GpiSetTextAlignment
 PMGPI.650     GpiPolygons
 
 # ── KBDCALLS ──────────────────────────────────────────────────────────────────
+KBDCALLS.1    KbdSetCustXt
 KBDCALLS.3    KbdGetCp
 KBDCALLS.4    KbdCharIn
 KBDCALLS.5    KbdSetCp
@@ -597,9 +598,11 @@ KBDCALLS.13   KbdFlushBuffer
 KBDCALLS.14   KbdXlate
 KBDCALLS.17   KbdClose
 KBDCALLS.18   KbdFreeFocus
+KBDCALLS.21   KbdSetFgnd
 KBDCALLS.22   KbdPeek
 KBDCALLS.23   KbdOpen
 KBDCALLS.24   KbdGetHWID
+KBDCALLS.25   KbdSetHWID
 
 # ── VIOCALLS ──────────────────────────────────────────────────────────────────
 VIOCALLS.1    VioEndPopUp

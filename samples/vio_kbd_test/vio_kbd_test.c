@@ -11,7 +11,8 @@
  * full-screen protocol (VioSavRedrawWait / Undo, VioModeWait / Undo with
  * waiting threads), VioGetFont / VioSetFont (8 x 16 only).
  * KBD: KbdGetStatus / KbdSetStatus (masks, lengths, the turnaround
- * character), KbdGetCp / KbdSetCp, KbdGetHWID, KbdOpen / KbdClose,
+ * character), KbdGetCp / KbdSetCp, KbdGetHWID / KbdSetHWID,
+ * KbdSetCustXt, KbdSetFgnd, KbdOpen / KbdClose,
  * KbdGetFocus / KbdFreeFocus, KbdSynch, and KbdPeek / KbdCharIn /
  * KbdFlushBuffer on the keys "ab" the test pipes in, then KbdStringIn on
  * the keys that follow ("xz", Backspace, "y", CR; F3, "!", CR; F1, "Q",
@@ -37,9 +38,16 @@
  * no prototype: declare the import it names. */
 USHORT _Pascal KBD16GETHWID(PKBDHWID, HKBD);
 #define GET_HWID KBD16GETHWID
+/* KbdSetHWID: a name without a prototype in its bsesub.h. */
+USHORT _Pascal KBD16SETHWID(PKBDHWID, HKBD);
+#define SET_HWID KBD16SETHWID
 #else
 #define GET_HWID KbdGetHWID
+#define SET_HWID KbdSetHWID
 #endif
+
+/* A translation table for KbdSetCustXt: its format is not read. */
+static USHORT xlate_table[64];
 
 static ULONG dummy;
 static int passed, failed;
@@ -274,6 +282,18 @@ static void kbd_checks(void)
 
     hwid.cb = sizeof(hwid);
     check("KbdGetHWID", GET_HWID(&hwid, 0) == 0 && hwid.cb == sizeof(hwid));
+    check("-> an enhanced keyboard", hwid.idKbd == 0xAB41);
+    hwid.cb = sizeof(hwid);
+    hwid.idKbd = 0xAB54;
+    check("KbdSetHWID", SET_HWID(&hwid, 0) == 0);
+    hwid.idKbd = 0;
+    check("-> KbdGetHWID reports it", GET_HWID(&hwid, 0) == 0 && hwid.idKbd == 0xAB54);
+    hwid.idKbd = 0xAB41;
+    SET_HWID(&hwid, 0);
+    check("KbdSetCustXt", KbdSetCustXt(xlate_table, 0) == 0);
+    check("-> a bad handle", KbdSetCustXt(xlate_table, 77) == 439);
+    check("-> KbdSetCp takes it back", KbdSetCp(0, 0, 0) == 0);
+    check("KbdSetFgnd", KbdSetFgnd() == 0);
 
     check("KbdOpen", KbdOpen(&h) == 0 && h != 0);
     check("KbdGetFocus", KbdGetFocus(IO_WAIT, h) == 0);
