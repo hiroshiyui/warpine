@@ -38,16 +38,16 @@ pub struct SavedScreen {
     cursor: (u16, u16),
 }
 
-/// The hardware settings `VioSetState` records and `VioGetState` reports
-/// (Warpine's renderer does not act on them).
+/// The hardware settings `VioSetState` records and `VioGetState` reports;
+/// the renderer draws with the palette registers and the blink or
+/// bright-background choice.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VioState {
     /// The 16 palette registers (type 0), the EGA / VGA text-mode defaults.
     pub palette: [u16; 16],
     /// The overscan (border) colour (type 1).
     pub overscan: u16,
-    /// Blink (0) or bright backgrounds (1) (type 2): 1, which the renderer
-    /// draws.
+    /// Blink (0) or bright backgrounds (1) (type 2): 1 by default.
     pub intensity: u16,
 }
 

@@ -451,6 +451,34 @@ fn test_dbcs_env_and_vio_char_types() {
     assert!(out.contains("あ") && out.contains("→"), "VioWrtTTY's DBCS pairs not shown:\n{out}");
 }
 
+/// vio_palette_test: VioSetState's palette register and blink mode,
+/// VioSetCp keeping the screen's bytes (ADR-0012 addendum).
+#[test]
+fn test_vio_palette_blink_and_code_page() {
+    let sample = "samples/vio_palette_test/vio_palette_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let (out, code) = run_sample(sample, 15);
+    assert!(out.contains("Passed: 6") && out.contains("Failed: 0"), "vio_palette_test (exit {code}):\n{out}");
+    assert!(out.contains('ø'), "VioSetCp(850) shows the 0x9B cell again as CP850's ø:\n{out}");
+}
+
+/// vio_palette_test full-screen: palette register 1 set to EGA 0x24 makes
+/// background 1 bright red; in blink mode attribute 0x9F's background is 1
+/// too (not bright 9).
+#[test]
+fn gui_vio_palette_and_blink_mode() {
+    let sample = "samples/vio_palette_test/vio_palette_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script(sample, Some("fullscreen"), &["screen"], |d| {
+        format!("3000 dump {}\n3100 quit\n", d[0].display())
+    }) else { return };
+    let (w, _, rgb) = frames.remove(0);
+    let pel = |x: usize, y: usize| { let i = 3 * (y * w + x); [rgb[i], rgb[i + 1], rgb[i + 2]] };
+    const BRIGHT_RED: [u8; 3] = [0xFF, 0x00, 0x00];
+    assert_eq!(pel(1, 1), BRIGHT_RED, "row 0: background 1 from palette register 1");
+    assert_eq!(pel(1, 17), BRIGHT_RED, "row 1: blink mode drops the background's bright bit");
+}
+
 /// dbcs_test full-screen: the DBCS screen of its test 9 drawn with GNU
 /// Unifont — 漢 in its 16 × 16 glyph and ○ (8 × 16 only in Unifont) centred
 /// in its double cell, both in white on row 0; あ→ on row 1 — compared with

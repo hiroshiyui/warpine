@@ -47,6 +47,17 @@ pub const CGA_PALETTE: [u32; 16] = [
     0xFF_FF_FF_FF, // 15 White
 ];
 
+/// The colour of an EGA palette register value (`rgbRGB`: bits 0–2 the
+/// primary blue, green, red at 2/3 intensity, bits 3–5 the secondary ones
+/// at 1/3), as `VioSetState`'s `VIOPALSTATE` gives it. The default
+/// registers give [`CGA_PALETTE`].
+pub fn ega_color(value: u16) -> u32 {
+    let level = |primary: u16, secondary: u16| {
+        (if value & primary != 0 { 0xAA } else { 0 }) + (if value & secondary != 0 { 0x55 } else { 0 })
+    };
+    0xFF00_0000 | (level(4, 32) << 16) | (level(2, 16) << 8) | level(1, 8)
+}
+
 // ── GNU Unifont 8×16 glyph lookup ────────────────────────────────────────────
 
 /// Return the 8×16 glyph bitmap for a Unicode character from GNU Unifont 17.
@@ -152,6 +163,11 @@ pub struct VgaTextBuffer {
     /// The program's 8 × 16 font for single-byte cells, by byte
     /// (`VioSetFont`); `None`: Unifont's glyph of the cell's character.
     pub font: Option<std::sync::Arc<[u8]>>,
+    /// The 16 attribute colours, from the palette registers (`VioSetState`).
+    pub palette: [u32; 16],
+    /// Attribute bit 7 blinks the character instead of brightening the
+    /// background (`VIOINTENSITY` 0).
+    pub blink_mode: bool,
 }
 
 impl VgaTextBuffer {
@@ -188,6 +204,8 @@ impl VgaTextBuffer {
             cursor_start: vio.cursor_start,
             cursor_end: vio.cursor_end,
             font: vio.font.clone(),
+            palette: vio.vio_state.palette.map(ega_color),
+            blink_mode: vio.vio_state.intensity == 0,
         }
     }
 }
@@ -340,8 +358,10 @@ pub fn render_cells_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32
             let (ch_, attr) = if idx < buf.cells.len() { buf.cells[idx] } else { (' ', 0x07) };
             let kind = if idx < buf.cell_kind.len() { buf.cell_kind[idx] } else { CellKind::Sbcs };
 
-            let fg = CGA_PALETTE[(attr & 0x0F) as usize];
-            let bg = CGA_PALETTE[((attr >> 4) & 0x0F) as usize];
+            let bg_index = if buf.blink_mode { (attr >> 4) & 0x07 } else { attr >> 4 };
+            let bg = buf.palette[bg_index as usize];
+            // A blinking character shows in the blink phase only.
+            let fg = if buf.blink_mode && attr & 0x80 != 0 && !blink_on { bg } else { buf.palette[(attr & 0x0F) as usize] };
             let base = (col * cw, row * ch);
 
             match kind {
@@ -880,7 +900,43 @@ mod tests {
         VgaTextBuffer {
             rows: 1, cols: 1, cells: vec![(ch, 0x07)], raw_bytes: vec![ch as u8], cell_kind: vec![CellKind::Sbcs],
             cursor_row: 0, cursor_col: 0, cursor_visible: cursor, cursor_start: 14, cursor_end: 15, font: None,
+            palette: CGA_PALETTE, blink_mode: false,
         }
+    }
+
+    #[test]
+    fn the_default_palette_registers_are_the_cga_colours() {
+        let regs = crate::loader::vio_text::VioState::default().palette;
+        assert_eq!(regs.map(ega_color), CGA_PALETTE);
+        assert_eq!(ega_color(0x3F), 0xFF_FF_FF_FF);
+        assert_eq!(ega_color(0x24), 0xFF_FF_00_00, "bright red: both red bits");
+    }
+
+    #[test]
+    fn palette_registers_colour_the_cells() {
+        let mut buf = one_cell(' ', false);
+        buf.cells[0].1 = 0x10; // background 1
+        buf.palette[1] = ega_color(0x24);
+        let mut px = vec![0u32; 8 * 16];
+        render_cells(&buf, true, &mut px, 8, 16);
+        assert!(px.iter().all(|&p| p == 0xFF_FF_00_00));
+    }
+
+    #[test]
+    fn blink_mode_blinks_the_character_on_a_dark_background() {
+        let mut buf = one_cell('H', false);
+        buf.cells[0].1 = 0x9F; // blink, background 1 (bright 9 without blinking), white
+        buf.blink_mode = true;
+        let mut on = vec![0u32; 8 * 16];
+        render_cells(&buf, true, &mut on, 8, 16);
+        assert!(on.contains(&CGA_PALETTE[15]), "shown in the blink phase");
+        assert!(on.contains(&CGA_PALETTE[1]), "the background without its bright bit");
+        let mut off = vec![0u32; 8 * 16];
+        render_cells(&buf, false, &mut off, 8, 16);
+        assert!(off.iter().all(|&p| p == CGA_PALETTE[1]), "hidden outside it");
+        buf.blink_mode = false;
+        render_cells(&buf, false, &mut off, 8, 16);
+        assert!(off.contains(&CGA_PALETTE[9]), "bright backgrounds otherwise");
     }
 
     #[test]

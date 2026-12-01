@@ -274,7 +274,7 @@ impl super::Loader {
         // The VIO screen follows it too: the text renderer pairs DBCS cells
         // and VioCheckCharType classifies them with `VioManager::codepage`.
         // (Every supported codepage fits in a u16.)
-        self.shared.console_mgr.lock_or_recover().codepage = cp as u16;
+        self.shared.console_mgr.lock_or_recover().set_codepage(cp as u16);
         debug!("  DosSetProcessCp({}) → NO_ERROR", cp);
         NO_ERROR
     }

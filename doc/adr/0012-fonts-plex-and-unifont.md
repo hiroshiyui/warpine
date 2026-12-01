@@ -32,3 +32,10 @@ PM programs ask for fonts by OS/2 face names (System Proportional, Helv, Tms Rmn
 - **8 × 16 only**, the screen's own cell (`vio_font.rs`): another `cxCell` × `cyCell` is `ERROR_VIO_FONT` (`bseerr.h`; Warpine's reading of it, unverified), until a font with more native sizes is chosen.
 - **The ROM font** (`VGFI_GETROMFONT`) is Unifont's glyphs for the screen code page's bytes, as the screen draws them; DBCS lead bytes are blank.
 - **`VioSetFont`** keeps the program's 4096 bytes (`VioManager::font`); the renderer draws a single-byte cell by its raw byte from them, in the full-screen window and the VIO window on the desktop. DBCS characters keep Unifont's 16 × 16 glyphs; a terminal shows its own font. The font lasts until the process ends, across code-page changes (unverified).
+
+## Addendum (2026-12-01): palette, blink and code page on the text screen
+
+- **Palette registers** (`VioSetState` type 0) colour the attributes: register *n*'s EGA value (`rgbRGB`: 2/3 and 1/3 intensity bits per primary, `ega_color`) is the colour of attribute colour *n*; the defaults give the CGA colours.
+- **Blink mode** (`VIOINTENSITY` 0): attribute bit 7 blinks the character, shown in the cursor's blink phase, over a background of bits 4–6; bright backgrounds (1) stay the default.
+- **A code-page change** (`VioSetCp`, `DosSetProcessCp`) decodes every cell's byte again, as a hardware screen's code-page font would show it; a terminal gets the rows that changed.
+- The VIO window redraws when any of these (or the program's font, or the raw bytes) change. The overscan colour is not drawn (no border); a terminal keeps its own colours. Unverified: the blink rate (the cursor's) and the re-decoding on `DosSetProcessCp`.

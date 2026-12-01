@@ -17,7 +17,7 @@ To add one: copy the layout of an existing record, take the next number, and add
 | [0009](0009-drives-on-host-directories.md) | Map OS/2 drives to host directories, with C: in the user's data directory | Accepted | 2026-03-14 |
 | [0010](0010-sdl3-safe-only.md) | Use SDL3 through the safe sdl3-rs API only | Accepted | 2026-11-16 |
 | [0011](0011-own-desktop-compositor.md) | Draw the PM desktop in one host window with Warpine's own compositor | Accepted | 2026-04-02 |
-| [0012](0012-fonts-plex-and-unifont.md) | Draw PM text with IBM Plex and text mode with GNU Unifont (addenda: DBCS characters on the text screen; `VioGetFont` / `VioSetFont`) | Accepted | 2026-11-15 |
+| [0012](0012-fonts-plex-and-unifont.md) | Draw PM text with IBM Plex and text mode with GNU Unifont (addenda: DBCS characters on the text screen; `VioGetFont` / `VioSetFont`; palette, blink and code page) | Accepted | 2026-11-15 |
 | [0013](0013-vio-in-pm-window.md) | Run text-mode (VIO) programs in a PM window by default | Accepted (Font Size, Scroll, keyboard marking, Hide and Help, 2026-11-23) | 2026-11-17 |
 | [0014](0014-builtin-cmd.md) | Provide CMD.EXE as a built-in Rust shell | Accepted | 2026-04-01 |
 | [0015](0015-rust-guest-toolchain.md) | Build Rust guest programs with Warpine's own ELF-to-LX linker | Accepted | 2026-04-01 |

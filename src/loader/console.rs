@@ -611,6 +611,27 @@ impl VioManager {
         }
     }
 
+    /// Show the screen in code page `cp` (`VioSetCp`, `DosSetProcessCp`):
+    /// every cell's byte decoded again, as a hardware screen's code-page
+    /// font would show it; on a terminal the rows whose characters changed
+    /// are shown again (on an ASCII screen none).
+    pub fn set_codepage(&mut self, cp: u16) {
+        if cp == self.codepage { return; }
+        self.codepage = cp;
+        let cols = self.cols.max(1) as usize;
+        let mut changed_rows = Vec::new();
+        for (i, (cell, &raw)) in self.buffer.iter_mut().zip(&self.raw_bytes).enumerate() {
+            let ch = Self::decode_vio_byte(raw, u32::from(cp));
+            if cell.0 != ch {
+                cell.0 = ch;
+                if changed_rows.last() != Some(&(i / cols)) { changed_rows.push(i / cols); }
+            }
+        }
+        for row in changed_rows {
+            self.echo_span(row as u16, 0, self.cols);
+        }
+    }
+
     /// Terminal mode: show cells `from..to` of `row` again, a DBCS pair as
     /// its one character (the terminal gives it two columns), widened to
     /// whole pairs at both ends; then the cursor goes back.
@@ -1069,6 +1090,16 @@ mod tests {
         let mut out = TtyOut::new(false);
         v.feed_tty(b"\x82", 932, &mut out);
         assert_eq!(out.collected(), "\u{FFFD}".as_bytes());
+    }
+
+    #[test]
+    fn a_code_page_change_decodes_the_screen_again() {
+        let mut v = VioManager::new();
+        v.write_char_str_att(0, 0, b"A\x9B", 0x07, 437);
+        assert_eq!(v.buffer[1].0, '¢', "CP437 0x9B");
+        v.set_codepage(850);
+        assert_eq!(v.buffer[1].0, 'ø', "CP850 0x9B");
+        assert_eq!(v.buffer[0].0, 'A');
     }
 
     #[test]

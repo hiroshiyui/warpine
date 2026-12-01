@@ -559,7 +559,7 @@ impl super::Loader {
             _ => return ERROR_VIO_BAD_CP,
         };
         debug!("  VioSetCp({cp})");
-        self.shared.console_mgr.lock_or_recover().codepage = cp as u16;
+        self.shared.console_mgr.lock_or_recover().set_codepage(cp as u16);
         NO_ERROR
     }
 
