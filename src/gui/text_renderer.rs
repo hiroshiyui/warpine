@@ -14,6 +14,7 @@
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use crate::loader::{SharedState, KbdKeyInfo, MutexExt};
+use crate::loader::ansi::AnsiKey;
 
 // Generated at build time from vendor/unifont/unifont.hex.
 // Sorted (Unicode codepoint, 8×16 glyph) pairs for all half-width entries.
@@ -751,7 +752,16 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
     if keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD) { state |= 0x0008; }
     if keymod.intersects(KeyMod::LCTRLMOD  | KeyMod::RCTRLMOD)  { state |= 0x0004; }
     if keymod.intersects(KeyMod::LALTMOD   | KeyMod::RALTMOD)   { state |= 0x0002; }
-    shared.kbd_queue.lock_or_recover().push_back(KbdKeyInfo { ch, scan, state });
+    // A key reassigned by `ESC[…p` types its string instead.
+    let key = if ch == 0 || ch == 0xE0 { AnsiKey::Ext(scan) } else { AnsiKey::Char(ch) };
+    let string = shared.console_mgr.lock_or_recover().key_map.get(&key).cloned();
+    {
+        let mut queue = shared.kbd_queue.lock_or_recover();
+        match string {
+            Some(string) => queue.extend(string.into_iter().map(|b| KbdKeyInfo { ch: b, scan: 0, state: 0 })),
+            None => queue.push_back(KbdKeyInfo { ch, scan, state }),
+        }
+    }
     shared.kbd_cond.notify_one();
 }
 

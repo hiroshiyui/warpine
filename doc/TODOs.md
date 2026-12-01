@@ -114,7 +114,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **VIO**: fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda); the overscan (border) colour; `VioRegister` / `VioDeRegister`, `VioGlobalReg`, `VioPrtSc` / `VioPrtScToggle`, several VIO sessions on one desktop; Advanced VIO (`VioCreatePS`, `VioAssociate`).
 - [ ] **DBCS code pages**: CP950's user-defined areas follow Windows' EUDC layout until a public table of OS/2's own CP950 is found; the other OS/2 DBCS code pages (942, 943, 944, 948, 1381, 1386 …); cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
 - [ ] **MOU**: calls passed to a registered subsystem (`MouRegister`).
-- [ ] **ANSI**: keyboard reassignment `ESC[…p`.
+- [ ] **ANSI**: reassigned extended keys on a terminal (`ESC[0;n…p` acts in the SDL and VIO windows only; a terminal's function keys come as escape sequences).
 - [ ] **Audio**: sound in headless runs; `MCI_RECORD` from SDL3; the `capability` command (`mciSendString` answers "unknown verb", as `audio_test` shows); MIDI (deferred).
 
 ## Application compatibility

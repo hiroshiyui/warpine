@@ -16,7 +16,7 @@
  * KbdFlushBuffer on the keys "ab" the test pipes in, then KbdStringIn on
  * the keys that follow ("xz", Backspace, "y", CR; F3, "!", CR; F1, "Q",
  * F3, CR, the function keys as a terminal's escape sequences; then "q",
- * Backspace, ";"): in ASCII mode (the default, with echo) Backspace edits,
+ * Backspace, ";"; then "k" twice, reassigned by ESC[..p the first time): in ASCII mode (the default, with echo) Backspace edits,
  * CR ends the line, echoed to the screen, and F1 / F3 recall the previous
  * line (the template, cchIn on entry); in binary mode every byte is kept,
  * none echoed, until the buffer is full.
@@ -343,6 +343,19 @@ static void kbd_checks(void)
         check("-> not echoed", !shown);
         info.fsMask = KEYBOARD_ASCII_MODE;
         KbdSetStatus(&info, 0);
+    }
+    {
+        /* ANSI keyboard reassignment: "k" types "OK" until it is given
+           back (an empty string). */
+        static const char assign[] = "\x1b[\"k\";\"OK\"p";
+        static const char unassign[] = "\x1b[107p";
+        char a, b;
+        VioWrtTTY((PCH)assign, sizeof(assign) - 1, 0);
+        a = KbdCharIn(&key, IO_WAIT, 0) == 0 ? key.chChar : 0;
+        b = KbdCharIn(&key, IO_WAIT, 0) == 0 ? key.chChar : 0;
+        VioWrtTTY((PCH)unassign, sizeof(unassign) - 1, 0);
+        check("ESC[\"k\";\"OK\"p: the k key types OK", a == 'O' && b == 'K');
+        check("-> given back by ESC[107p", KbdCharIn(&key, IO_WAIT, 0) == 0 && key.chChar == 'k');
     }
     check("KbdFlushBuffer", KbdFlushBuffer(0) == 0);
 }

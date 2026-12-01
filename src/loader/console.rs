@@ -115,6 +115,10 @@ pub struct VioManager {
     /// the keyboard reads (`KbdCharIn`, `KbdPeek`, `DosRead` of the console)
     /// return them before any key.
     pub ansi_reply: std::collections::VecDeque<u8>,
+    /// Keys reassigned by `ESC[…p` (ANSI keyboard reassignment).
+    pub key_map: std::collections::HashMap<super::ansi::AnsiKey, Vec<u8>>,
+    /// The rest of a reassigned key's string, read before the terminal.
+    key_pending: std::cell::RefCell<std::collections::VecDeque<u8>>,
     /// The logical video buffer `VioGetBuf` gave, once it has (`vio_lvb.rs`).
     pub lvb: Option<super::vio_lvb::Lvb>,
     /// The full-screen protocol's waits (`vio_fullscreen.rs`).
@@ -161,6 +165,8 @@ impl VioManager {
             kbd: super::vio_text::KbdState::default(),
             vio_state: super::vio_text::VioState::default(),
             ansi_reply: std::collections::VecDeque::new(),
+            key_map: Default::default(),
+            key_pending: Default::default(),
             lvb: None,
             fs_waits: Default::default(),
             font: None,
@@ -452,6 +458,16 @@ impl VioManager {
                 self.cursor_col = (csi.count(1) - 1).min(last_col);
             }
             (None, b's') => self.saved_cursor = Some((self.cursor_row, self.cursor_col)),
+            (None, b'p') => {
+                // Keyboard reassignment: no effect on the screen.
+                if let Some((key, string)) = super::ansi::key_assignment(&csi.items) {
+                    if string.is_empty() {
+                        self.key_map.remove(&key);
+                    } else if self.key_map.len() < super::ansi::MAX_KEY_ASSIGNMENTS || self.key_map.contains_key(&key) {
+                        self.key_map.insert(key, string);
+                    }
+                }
+            }
             (None, b'u') => {
                 if let Some((r, c)) = self.saved_cursor {
                     self.cursor_row = r.min(last_row);
@@ -856,6 +872,21 @@ impl VioManager {
     /// the end of input: a terminal in raw mode returns no bytes while no
     /// key is pressed, anything else (pipe, file, `/dev/null`) only at its end.
     pub fn read_input(&self) -> HostInput {
+        // A reassigned key (`ESC[…p`) reads as its string.
+        if let Some(b) = self.key_pending.borrow_mut().pop_front() { return HostInput::Byte(b); }
+        let input = self.read_host_byte();
+        if let HostInput::Byte(b) = input
+            && let Some(string) = self.key_map.get(&super::ansi::AnsiKey::Char(b))
+            && let Some((&first, rest)) = string.split_first()
+        {
+            self.key_pending.borrow_mut().extend(rest);
+            return HostInput::Byte(first);
+        }
+        input
+    }
+
+    /// One byte of the host's standard input, as it comes.
+    fn read_host_byte(&self) -> HostInput {
         let mut buf = [0u8; 1];
         // SAFETY: reads at most one byte into a one-byte local buffer.
         let n = unsafe { libc::read(libc::STDIN_FILENO, buf.as_mut_ptr() as *mut libc::c_void, 1) };
@@ -1090,6 +1121,19 @@ mod tests {
         let mut out = TtyOut::new(false);
         v.feed_tty(b"\x82", 932, &mut out);
         assert_eq!(out.collected(), "\u{FFFD}".as_bytes());
+    }
+
+    #[test]
+    fn esc_p_reassigns_keys_without_touching_the_screen() {
+        use super::super::ansi::AnsiKey;
+        let mut v = VioManager::new();
+        v.sdl_mode = true;
+        v.write_tty(b"\x1b[0;59;\"help\";13p\x1b[\"k\";\"OK\"p", 437);
+        assert_eq!(v.key_map.get(&AnsiKey::Ext(59)).map(Vec::as_slice), Some(&b"help\r"[..]), "F1");
+        assert_eq!(v.key_map.get(&AnsiKey::Char(b'k')).map(Vec::as_slice), Some(&b"OK"[..]));
+        assert_eq!((v.cursor_row, v.cursor_col), (0, 0), "nothing written");
+        v.write_tty(b"\x1b[107p", 437);
+        assert!(!v.key_map.contains_key(&AnsiKey::Char(b'k')), "an empty string gives the key back");
     }
 
     #[test]

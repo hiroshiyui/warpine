@@ -44,6 +44,16 @@ pub struct Csi {
     pub params: Vec<Option<u16>>,
     /// The final byte (`A`, `H`, `m`, …).
     pub final_byte: u8,
+    /// Every parameter in order, quoted strings included (keyboard
+    /// reassignment, `ESC[…p`); a string's slot in `params` is `None`.
+    pub items: Vec<CsiItem>,
+}
+
+/// One parameter of a sequence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CsiItem {
+    Num(Option<u16>),
+    Str(Vec<u8>),
 }
 
 impl Csi {
@@ -56,6 +66,41 @@ impl Csi {
     pub fn count(&self, i: usize) -> u16 {
         self.param(i, 1).max(1)
     }
+}
+
+/// A key `ESC[…p` reassigns: a character, or an extended key by its scan
+/// code (`0;n`, as ANSI.SYS's key codes).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum AnsiKey {
+    Char(u8),
+    Ext(u8),
+}
+
+/// The most keys reassigned at once; a further one is ignored.
+pub const MAX_KEY_ASSIGNMENTS: usize = 256;
+
+/// The key and its new string of a keyboard reassignment `ESC[code;string…p`
+/// (CMDREF's "Set keyboard strings": the code a character's number, a
+/// quoted character or `0;n`; the string numbers and quoted strings). An
+/// empty string gives the key back its own meaning (ANSI.SYS's; unverified).
+/// `None` for a malformed sequence.
+pub fn key_assignment(items: &[CsiItem]) -> Option<(AnsiKey, Vec<u8>)> {
+    let byte = |v: u16| u8::try_from(v).ok();
+    let (key, rest) = match items {
+        [CsiItem::Num(Some(0 | 224)), CsiItem::Num(Some(scan)), rest @ ..] => (AnsiKey::Ext(byte(*scan)?), rest),
+        [CsiItem::Num(Some(c)), rest @ ..] => (AnsiKey::Char(byte(*c)?), rest),
+        [CsiItem::Str(s), rest @ ..] if s.len() == 1 => (AnsiKey::Char(s[0]), rest),
+        _ => return None,
+    };
+    let mut string = Vec::new();
+    for item in rest {
+        match item {
+            CsiItem::Num(Some(v)) => string.push(byte(*v)?),
+            CsiItem::Num(None) => {}
+            CsiItem::Str(s) => string.extend_from_slice(s),
+        }
+    }
+    Some((key, string))
 }
 
 /// What one input byte amounts to.
@@ -89,6 +134,9 @@ pub struct AnsiParser {
     private: Option<u8>,
     params: Vec<Option<u16>>,
     current: Option<u16>,
+    items: Vec<CsiItem>,
+    /// The quoted string of the current parameter, if it has one.
+    string: Option<Vec<u8>>,
     len: usize,
 }
 
@@ -106,14 +154,20 @@ impl AnsiParser {
         self.private = None;
         self.params.clear();
         self.current = None;
+        self.items.clear();
+        self.string = None;
         self.len = 2;
     }
 
     fn push_param(&mut self) {
         if self.params.len() < MAX_PARAMS {
-            self.params.push(self.current);
+            match self.string.take() {
+                Some(s) => { self.params.push(None); self.items.push(CsiItem::Str(s)); }
+                None => { self.params.push(self.current); self.items.push(CsiItem::Num(self.current)); }
+            }
         }
         self.current = None;
+        self.string = None;
     }
 
     /// Feed one byte.
@@ -149,6 +203,8 @@ impl AnsiParser {
                 if in_string {
                     if b == STRING_QUOTE {
                         self.state = State::Csi { in_string: false };
+                    } else {
+                        self.string.get_or_insert_with(Vec::new).push(b);
                     }
                     return Feed::Pending;
                 }
@@ -162,19 +218,21 @@ impl AnsiParser {
                     PARAM_SEPARATOR => { self.push_param(); Feed::Pending }
                     b'=' | b'?' if self.len == 3 => { self.private = Some(b); Feed::Pending }
                     STRING_QUOTE => {
+                        self.string.get_or_insert_with(Vec::new);
                         self.state = State::Csi { in_string: true };
                         Feed::Pending
                     }
                     // Intermediate bytes: accepted and ignored.
                     0x20..=0x2F => Feed::Pending,
                     0x40..=0x7E => {
-                        if self.current.is_some() || !self.params.is_empty() {
+                        if self.current.is_some() || self.string.is_some() || !self.params.is_empty() {
                             self.push_param();
                         }
                         let csi = Csi {
                             private: self.private,
                             params: std::mem::take(&mut self.params),
                             final_byte: b,
+                            items: std::mem::take(&mut self.items),
                         };
                         self.reset();
                         Feed::Sequence(csi)
@@ -295,7 +353,8 @@ mod tests {
     }
 
     fn csi(private: Option<u8>, params: &[Option<u16>], final_byte: u8) -> Feed {
-        Feed::Sequence(Csi { private, params: params.to_vec(), final_byte })
+        let items = params.iter().map(|&p| CsiItem::Num(p)).collect();
+        Feed::Sequence(Csi { private, params: params.to_vec(), final_byte, items })
     }
 
     #[test]
@@ -353,8 +412,25 @@ mod tests {
     #[test]
     fn quoted_strings_are_skipped() {
         let mut p = AnsiParser::new();
-        assert_eq!(feed_all(&mut p, b"\x1b[0;68;\"dir;m\";13p"),
-                   vec![csi(None, &[Some(0), Some(68), None, Some(13)], b'p')]);
+        let feeds = feed_all(&mut p, b"\x1b[0;68;\"dir;m\";13p");
+        let [Feed::Sequence(c)] = feeds.as_slice() else { panic!("{feeds:?}") };
+        assert_eq!(c.params, [Some(0), Some(68), None, Some(13)]);
+        assert_eq!(c.items, [CsiItem::Num(Some(0)), CsiItem::Num(Some(68)),
+                             CsiItem::Str(b"dir;m".to_vec()), CsiItem::Num(Some(13))], "the string kept");
+    }
+
+    #[test]
+    fn keyboard_reassignments() {
+        let items = |bytes: &[u8]| {
+            let mut p = AnsiParser::new();
+            match feed_all(&mut p, bytes).pop() { Some(Feed::Sequence(c)) => c.items, f => panic!("{f:?}") }
+        };
+        assert_eq!(key_assignment(&items(b"\x1b[0;68;\"dir\";13p")), Some((AnsiKey::Ext(68), b"dir\r".to_vec())), "F10");
+        assert_eq!(key_assignment(&items(b"\x1b[65;66p")), Some((AnsiKey::Char(b'A'), b"B".to_vec())));
+        assert_eq!(key_assignment(&items(b"\x1b[\"a\";\"xyz\"p")), Some((AnsiKey::Char(b'a'), b"xyz".to_vec())));
+        assert_eq!(key_assignment(&items(b"\x1b[65p")), Some((AnsiKey::Char(b'A'), Vec::new())), "back to itself");
+        assert_eq!(key_assignment(&items(b"\x1b[300;1p")), None);
+        assert_eq!(key_assignment(&items(b"\x1b[\"ab\";1p")), None, "one character only");
     }
 
     #[test]
@@ -378,7 +454,7 @@ mod tests {
 
     #[test]
     fn count_treats_zero_and_missing_as_one() {
-        let c = Csi { private: None, params: vec![Some(0), None, Some(4)], final_byte: b'A' };
+        let c = Csi { private: None, params: vec![Some(0), None, Some(4)], final_byte: b'A', items: Vec::new() };
         assert_eq!((c.count(0), c.count(1), c.count(2), c.count(3)), (1, 1, 4, 1));
         assert_eq!(c.param(3, 9), 9);
     }

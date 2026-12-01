@@ -9,12 +9,13 @@
 # resource files behind each of res_templates' five kinds, pointer and
 # icon files for pointer, WAV files for wav, and a CONFIG.SYS and a
 # profile written here for config_sys and profile, the resolver's
-# inputs, setup strings for wps_setup, and an EA list for fea2_list.
+# inputs, setup strings for wps_setup, an EA list for fea2_list, and
+# console output with escape sequences for ansi.
 # desktop_proto starts from nothing;
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table
+mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -87,4 +88,5 @@ if [ -x "$W/binl64/wipfc" ]; then
 fi
 # A shared suballocation table: two pools, two processes, free ranges.
 printf 'warpine-suballoc 1\n234881024 4096 0 1:1,2:3 234881152:3968\n234889216 72 1 5:1 -\n' > corpus/suballoc_table/seed
+printf '\033[2J\033[1;31mred\033[0m\033[0;68;"dir";13p\033["k";"OK"p\033[=7l\033[6n' > corpus/ansi/seed
 echo "fuzz/seed.sh: $n programs and DLLs, $m lx-link inputs as seeds"
