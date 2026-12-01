@@ -46,8 +46,10 @@ use log::debug;
 pub const SEG16_FLAGS: u16 = 0x000F;
 /// Flag bit 3: a shared segment may shrink.
 const SEG_SIZEABLE: u16 = 0x0008;
-/// Flag bits 0 and 1: shared through `DosGiveSeg` / `DosGetSeg`.
-const SEG_SHARED: u16 = 0x0003;
+/// Flag bit 0: shared through `DosGiveSeg`; bit 1: through `DosGetSeg`.
+const SEG_GIVEABLE: u16 = 0x0001;
+const SEG_GETTABLE: u16 = 0x0002;
+const SEG_SHARED: u16 = SEG_GIVEABLE | SEG_GETTABLE;
 /// Most tiles one huge block may reserve (a selector's 13 index bits).
 const MAX_HUGE_TILES: u32 = 1024;
 
@@ -62,6 +64,12 @@ pub struct Seg16 {
     pub last: u32,
     pub flags: u16,
     pub huge: bool,
+    /// In the session's shared arena (named, giveable or gettable): freed
+    /// by letting the arena block go.
+    pub shared: bool,
+    /// This process's uses of it (`DosGetShrSeg` adds one, `DosFreeSeg`
+    /// takes one; at 0 it is freed).
+    pub uses: u32,
 }
 
 impl Seg16 {
@@ -126,28 +134,51 @@ impl super::Loader {
         }
     }
 
-    /// Allocate `tiles` zeroed tiles for a segment; its first address.
-    fn alloc_seg_tiles(&self, tiles: u32) -> Option<u32> {
+    /// Allocate `tiles` zeroed tiles for a segment with `flags`; its first
+    /// address, and whether it is in the shared arena: a giveable or
+    /// gettable segment is (tile-aligned, so its selector is the same in
+    /// every process), others are the process's own memory.
+    fn alloc_seg_tiles(&self, tiles: u32, flags: u16) -> Option<(u32, bool)> {
         let bytes = tiles.checked_mul(TILE_SIZE)?;
+        if flags & SEG_SHARED != 0 {
+            let mut fl = PAG_READ | PAG_WRITE | PAG_COMMIT;
+            if flags & SEG_GIVEABLE != 0 { fl |= OBJ_GIVEABLE; }
+            if flags & SEG_GETTABLE != 0 { fl |= OBJ_GETTABLE; }
+            match self.arena_alloc_at(None, bytes, fl, TILE_SIZE) {
+                Some(Ok(addr)) => return Some((addr, true)),
+                Some(Err(_)) => return None,
+                None => {} // no session: the process's own memory
+            }
+        }
         let base = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(bytes)?;
         // Memory reused from a freed block may hold an earlier user's bytes.
         if self.guest_write_bytes(base, &vec![0u8; bytes as usize]).is_none() {
             self.shared.mem_mgr.lock_or_recover().free(base);
             return None;
         }
-        Some(base)
+        Some((base, false))
+    }
+
+    /// Give back a segment's memory: its arena hold, or the process's
+    /// memory.
+    fn free_seg_tiles(&self, base: u32, shared: bool) {
+        if shared {
+            let _ = self.arena_free(base);
+        } else {
+            self.shared.mem_mgr.lock_or_recover().free(base);
+        }
     }
 
     /// DosAllocSeg (16-bit DOSCALLS 34).
     pub fn dos_alloc_seg16(&self, size: u16, p_sel: u32, flags: u16) -> u32 {
         if flags & !SEG16_FLAGS != 0 || p_sel == 0 { return ERROR_INVALID_PARAMETER; }
-        let Some(base) = self.alloc_seg_tiles(1) else { return ERROR_NOT_ENOUGH_MEMORY };
-        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags, huge: false };
+        let Some((base, shared)) = self.alloc_seg_tiles(1, flags) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags, huge: false, shared, uses: 1 };
         self.write_seg_tiles(base, 1, &seg.limits());
         let sel = ldt_selector(base);
         if self.guest_write::<u16>(p_sel, sel).is_none() {
             self.write_seg_tiles(base, 1, &[]);
-            self.shared.mem_mgr.lock_or_recover().free(base);
+            self.free_seg_tiles(base, shared);
             return ERROR_INVALID_PARAMETER;
         }
         self.shared.seg16.lock_or_recover().insert(base / TILE_SIZE, seg);
@@ -165,13 +196,13 @@ impl super::Loader {
         // Room to grow to MaxNumSeg full segments and a partial one.
         let reserved = in_use.max(if max_num_seg > 0 { u32::from(max_num_seg) + 1 } else { 0 });
         if reserved > MAX_HUGE_TILES { return ERROR_NOT_ENOUGH_MEMORY; }
-        let Some(base) = self.alloc_seg_tiles(reserved) else { return ERROR_NOT_ENOUGH_MEMORY };
-        let seg = Seg16 { reserved, full, last, flags, huge: true };
+        let Some((base, shared)) = self.alloc_seg_tiles(reserved, flags) else { return ERROR_NOT_ENOUGH_MEMORY };
+        let seg = Seg16 { reserved, full, last, flags, huge: true, shared, uses: 1 };
         self.write_seg_tiles(base, reserved, &seg.limits());
         let sel = ldt_selector(base);
         if self.guest_write::<u16>(p_sel, sel).is_none() {
             self.write_seg_tiles(base, reserved, &[]);
-            self.shared.mem_mgr.lock_or_recover().free(base);
+            self.free_seg_tiles(base, shared);
             return ERROR_INVALID_PARAMETER;
         }
         self.shared.seg16.lock_or_recover().insert(base / TILE_SIZE, seg);
@@ -216,11 +247,97 @@ impl super::Loader {
 
     /// DosFreeSeg (16-bit DOSCALLS 39): a segment, or a huge block whole.
     pub fn dos_free_seg16(&self, sel: u16) -> u32 {
+        {
+            let mut table = self.shared.seg16.lock_or_recover();
+            match table.get_mut(sel) {
+                None => return ERROR_ACCESS_DENIED,
+                Some(s) if s.uses > 1 => { s.uses -= 1; return NO_ERROR; }
+                Some(_) => {}
+            }
+        }
         let Some((tile, seg)) = self.shared.seg16.lock_or_recover().remove(sel) else { return ERROR_ACCESS_DENIED };
         let base = tile * TILE_SIZE;
         self.write_seg_tiles(base, seg.reserved, &[]);
-        self.shared.mem_mgr.lock_or_recover().free(base);
+        self.free_seg_tiles(base, seg.shared);
         NO_ERROR
+    }
+
+    /// DosAllocShrSeg(Size, pszName, pSel) — 16-bit DOSCALLS 35: a named
+    /// segment in the shared arena (`\SHAREMEM\` names), its selector the
+    /// same in every process.
+    pub fn dos_alloc_shr_seg16(&self, size: u16, p_name: u32, p_sel: u32) -> u32 {
+        let Some(name) = super::shared_arena::canonical_name(&self.read_guest_string(p_name)) else { return ERROR_INVALID_NAME };
+        if p_sel == 0 { return ERROR_INVALID_PARAMETER; }
+        let fl = PAG_READ | PAG_WRITE | PAG_COMMIT;
+        let base = match self.arena_alloc_at(Some(name), TILE_SIZE, fl, TILE_SIZE) {
+            Some(Ok(addr)) => addr,
+            Some(Err(e)) => return e,
+            None => return ERROR_NOT_ENOUGH_MEMORY, // no session: nothing to share with
+        };
+        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags: 0, huge: false, shared: true, uses: 1 };
+        self.write_seg_tiles(base, 1, &seg.limits());
+        self.shared.seg16.lock_or_recover().insert(base / TILE_SIZE, seg);
+        self.put_sel(p_sel, ldt_selector(base))
+    }
+
+    /// DosGetShrSeg(pszName, pSel) — 16-bit DOSCALLS 36: the named segment,
+    /// its usage counted (`DosFreeSeg` lets it go).
+    pub fn dos_get_shr_seg16(&self, p_name: u32, p_sel: u32) -> u32 {
+        let Some(name) = super::shared_arena::canonical_name(&self.read_guest_string(p_name)) else { return ERROR_INVALID_NAME };
+        let base = match self.arena_get_named_at(&name, PAG_READ | PAG_WRITE) {
+            Some(Ok(addr)) => addr,
+            Some(Err(e)) => return e,
+            None => return ERROR_FILE_NOT_FOUND,
+        };
+        // A block 32-bit code allocated without OBJ_TILE has no tiled
+        // selector of its own (Warpine's choice: refused).
+        if !base.is_multiple_of(TILE_SIZE) {
+            let _ = self.arena_free(base);
+            return ERROR_ACCESS_DENIED;
+        }
+        self.adopt_shared_seg(base);
+        self.put_sel(p_sel, ldt_selector(base))
+    }
+
+    /// DosGiveSeg(Sel, Pid, pRecipientSel) — 16-bit DOSCALLS 37: process
+    /// `pid` may use the giveable segment too; its selector is the same
+    /// (unverified).
+    pub fn dos_give_seg16(&self, sel: u16, pid: u16, p_recipient: u32) -> u32 {
+        let giveable = self.shared.seg16.lock_or_recover().get(sel).is_some_and(|s| s.shared && s.flags & SEG_GIVEABLE != 0);
+        let Some(base) = ldt_flat(sel, 0).filter(|_| giveable) else { return ERROR_ACCESS_DENIED };
+        match self.arena_give(base, u32::from(pid), PAG_READ | PAG_WRITE) {
+            Some(NO_ERROR) => self.put_sel(p_recipient, sel),
+            Some(ERROR_INVALID_PROCID) => ERROR_INVALID_PROCID,
+            _ => ERROR_ACCESS_DENIED,
+        }
+    }
+
+    /// DosGetSeg(Sel) — 16-bit DOSCALLS 121: access to a gettable segment
+    /// another process allocated and passed the selector of.
+    pub fn dos_get_seg16(&self, sel: u16) -> u32 {
+        let Some(base) = ldt_flat(sel, 0) else { return ERROR_ACCESS_DENIED };
+        match self.arena_get(base, PAG_READ | PAG_WRITE) {
+            Some(NO_ERROR) => { self.adopt_shared_seg(base); NO_ERROR }
+            _ => ERROR_ACCESS_DENIED,
+        }
+    }
+
+    /// Record a shared segment this process got (`DosGetShrSeg`,
+    /// `DosGetSeg`): its tile reaches the whole 64 KB (the size is the
+    /// owner's to know), and `DosFreeSeg` lets it go.
+    fn adopt_shared_seg(&self, base: u32) {
+        // Got again: one more use of the one it has.
+        if let Some(s) = self.shared.seg16.lock_or_recover().get_mut(ldt_selector(base)) {
+            s.uses += 1;
+            return;
+        }
+        let seg = Seg16 { reserved: 1, full: 0, last: TILE_SIZE, flags: 0, huge: false, shared: true, uses: 1 };
+        self.write_seg_tiles(base, 1, &seg.limits());
+        self.shared.seg16.lock_or_recover().insert(base / TILE_SIZE, seg);
+    }
+
+    fn put_sel(&self, p: u32, sel: u16) -> u32 {
+        if p == 0 || self.guest_write::<u16>(p, sel).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR }
     }
 
     /// DosSizeSeg (16-bit DOSCALLS 126).

@@ -273,15 +273,22 @@ impl ArenaTable {
     /// A new block of `size` bytes (rounded up to pages) held by `holder`,
     /// at the lowest free range that fits; its offset (`None`: no room).
     pub fn alloc(&mut self, size: u32, flags: u32, name: Option<String>, holder: u32) -> Option<u32> {
+        self.alloc_aligned(size, flags, name, holder, PAGE)
+    }
+
+    /// [`Self::alloc`] at an offset that is a multiple of `align` (a page
+    /// multiple: `TILE_SIZE` for a block 16-bit code reaches through a
+    /// tiled selector, ADR-0134).
+    pub fn alloc_aligned(&mut self, size: u32, flags: u32, name: Option<String>, holder: u32, align: u32) -> Option<u32> {
         if self.blocks.len() >= MAX_SHARED_BLOCKS || size == 0 { return None; }
         let size = size.checked_add(PAGE - 1)? & !(PAGE - 1);
         let mut at = 0u32;
         let mut index = self.blocks.len();
         for (i, b) in self.blocks.iter().enumerate() {
-            if b.offset - at >= size { index = i; break; }
-            at = b.end();
+            if b.offset >= at && b.offset - at >= size { index = i; break; }
+            at = b.end().checked_next_multiple_of(align)?;
         }
-        if index == self.blocks.len() && SHARED_ARENA_SIZE - at < size { return None; }
+        if index == self.blocks.len() && SHARED_ARENA_SIZE.saturating_sub(at) < size { return None; }
         self.blocks.insert(index, ArenaBlock {
             offset: at, size, flags: flags & BLOCK_FLAGS, name, holders: vec![holder], read_only: Vec::new(),
         });
@@ -645,12 +652,28 @@ impl super::Loader {
     /// cannot be used (the caller then allocates within the process).
     pub(super) fn arena_alloc(&self, ppb: u32, name: Option<String>, cb: u32, flag: u32) -> Option<u32> {
         if self.guest_ptr(ppb, 4).is_none() { return Some(ERROR_INVALID_PARAMETER); }
+        // OBJ_TILE: a block 16-bit code reaches through a tiled selector
+        // starts a tile (ADR-0134).
+        let align = if flag & OBJ_TILE != 0 { TILE_SIZE } else { PAGE };
+        Some(match self.arena_alloc_at(name, cb, flag, align)? {
+            Ok(addr) => {
+                self.guest_write::<u32>(ppb, addr);
+                NO_ERROR
+            }
+            Err(e) => e,
+        })
+    }
+
+    /// A new block in the arena at a multiple of `align`, held by this
+    /// process: its address, or an error code; `None` when the session's
+    /// table cannot be used.
+    pub(crate) fn arena_alloc_at(&self, name: Option<String>, cb: u32, flag: u32, align: u32) -> Option<Result<u32, u32>> {
         let me = self.shared.process_id();
         let r = self.shared.with_arena_table(|t, _, _| {
             if let Some(n) = &name && t.by_name(n).is_some() {
                 return Err(ERROR_ALREADY_EXISTS);
             }
-            let offset = t.alloc(cb, flag, name, me).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
+            let offset = t.alloc_aligned(cb, flag, name, me, align).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
             // Zero whatever a block there before left behind, under the
             // lock: after it, another holder (a named block's) may already
             // have written it (security audit 2026-11-25).
@@ -659,29 +682,29 @@ impl super::Loader {
             }
             Ok(offset)
         }).ok()?;
-        Some(match r {
-            Ok(offset) => {
-                self.guest_write::<u32>(ppb, SHARED_ARENA_BASE + offset);
-                NO_ERROR
-            }
-            Err(e) => e,
-        })
+        Some(r.map(|offset| SHARED_ARENA_BASE + offset))
     }
 
     /// `DosGetNamedSharedMem` in the arena (`name` canonical); the caller
     /// may write the block only when `flag` has `PAG_WRITE`.
     pub(super) fn arena_get_named(&self, ppb: u32, name: &str, flag: u32) -> Option<u32> {
         if self.guest_ptr(ppb, 4).is_none() { return Some(ERROR_INVALID_PARAMETER); }
+        Some(match self.arena_get_named_at(name, flag)? {
+            Ok(addr) => { self.guest_write::<u32>(ppb, addr); NO_ERROR }
+            Err(e) => e,
+        })
+    }
+
+    /// The named block `name` held by this process too: its address and
+    /// size, or an error code; `None` without a session table.
+    pub(crate) fn arena_get_named_at(&self, name: &str, flag: u32) -> Option<Result<u32, u32>> {
         let me = self.shared.process_id();
         let r = self.shared.with_arena_table(|t, _, _| {
             let offset = t.by_name(name).map(|b| b.offset).ok_or(ERROR_FILE_NOT_FOUND)?;
             t.hold_as(offset, me, flag & PAG_WRITE != 0).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)?;
             Ok(offset)
         }).ok()?;
-        Some(match r {
-            Ok(offset) => { self.guest_write::<u32>(ppb, SHARED_ARENA_BASE + offset); NO_ERROR }
-            Err(e) => e,
-        })
+        Some(r.map(|offset| SHARED_ARENA_BASE + offset))
     }
 
     /// `DosGetSharedMem` in the arena: the block at `pb` must be gettable;
@@ -1100,6 +1123,19 @@ mod tests {
         assert!(t.at(dead).is_none(), "the killed child's block is gone before anyone waits for it");
         assert!(child.try_wait().unwrap().is_some(), "its host process was ended");
         l.shared.leave_thread_session();
+    }
+
+    /// A tile-aligned block starts a 64 KB tile, past blocks that do not;
+    /// the space before it stays free for page-aligned ones.
+    #[test]
+    fn tile_aligned_blocks_start_a_tile() {
+        let mut t = ArenaTable { arena: Some((1, 1)), blocks: Vec::new() };
+        let a = t.alloc(PAGE, PAG_READ, None, 1).unwrap();
+        assert_eq!(a, 0);
+        let b = t.alloc_aligned(PAGE, PAG_READ, None, 1, TILE_SIZE).unwrap();
+        assert_eq!(b, TILE_SIZE, "past the first block, at the next tile");
+        assert_eq!(t.alloc(PAGE, PAG_READ, None, 1), Some(PAGE), "the gap is still used");
+        assert_eq!(t.alloc_aligned(SHARED_ARENA_SIZE, PAG_READ, None, 1, TILE_SIZE), None, "no room");
     }
 
     #[test]

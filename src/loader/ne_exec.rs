@@ -256,7 +256,7 @@ impl super::Loader {
             // runtime grows its DGROUP with DosReallocSeg (within the tile).
             if !seg.is_code() {
                 self.shared.seg16.lock_or_recover().insert(guest_base / TILE_SIZE, super::seg16::Seg16 {
-                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false,
+                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1,
                 });
             }
             debug!("  NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
@@ -470,6 +470,14 @@ impl super::Loader {
                 // DosAllocSeg(Size, pSel:far, Flags) — ordinal 34 (Pascal:
                 // Flags nearest the top).
                 34 => self.dos_alloc_seg16(read_arg16(6), read_far_ptr(2), read_arg16(0)),
+                // DosAllocShrSeg(Size, pszName:far, pSel:far) — 35.
+                35 => self.dos_alloc_shr_seg16(read_arg16(8), read_far_ptr(4), read_far_ptr(0)),
+                // DosGetShrSeg(pszName:far, pSel:far) — 36.
+                36 => self.dos_get_shr_seg16(read_far_ptr(4), read_far_ptr(0)),
+                // DosGiveSeg(Sel, Pid, pRecipientSel:far) — 37.
+                37 => self.dos_give_seg16(read_arg16(6), read_arg16(4), read_far_ptr(0)),
+                // DosGetSeg(Sel) — 121.
+                121 => self.dos_get_seg16(read_arg16(0)),
                 // DosReallocSeg(Size, Sel) — 38.
                 38 => self.dos_realloc_seg16(read_arg16(2), read_arg16(0)),
                 // DosFreeSeg(Sel) — 39.
@@ -590,6 +598,10 @@ impl super::Loader {
                 5 => 4,    // DosExit: 2 + 2
                 8 => 8,    // DosGetInfoSeg: 4 + 4
                 34 => 8,   // DosAllocSeg: Size + pSel:far + Flags
+                35 => 10,  // DosAllocShrSeg: Size + pszName:far + pSel:far
+                36 => 8,   // DosGetShrSeg: pszName:far + pSel:far
+                37 => 8,   // DosGiveSeg: Sel + Pid + pRecipientSel:far
+                121 => 2,  // DosGetSeg: Sel
                 38 => 4,   // DosReallocSeg: Size + Sel
                 39 => 2,   // DosFreeSeg: Sel
                 40 => 12,  // DosAllocHuge: NumSeg + Size + pSel:far + MaxNumSeg + Flags

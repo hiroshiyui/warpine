@@ -2153,6 +2153,29 @@ fn a_32_bit_program_calls_16_bit_apis_through_far16_thunks() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// ne_shr_test: 16-bit shared segments between a 32-bit parent and a
+/// 16-bit child (ADR-0134, ADR-0049): the child gets the parent's OBJ_TILE
+/// block by name (DosGetShrSeg), has a named segment of its own
+/// (DosAllocShrSeg, counted uses), gives the parent a segment (DosGiveSeg)
+/// the parent reads through its selector, and gets a gettable one
+/// (DosGetSeg). The child runs from drive C.
+#[test]
+fn sixteen_bit_shared_segments_cross_processes() {
+    let sample = "samples/ne_shr_test/ne_shr_test.exe";
+    let child = "samples/ne_shr_test/ne_shr_c.exe";
+    if !kvm_available() || !sample_exists(sample) || !sample_exists(child) { return; }
+    let data = tempfile::tempdir().expect("tempdir");
+    let c = data.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&c).unwrap();
+    std::fs::copy(sample_path(child), c.join("NE_SHR_C.EXE")).unwrap();
+    let home = data.path().to_str().unwrap();
+    let (out, code) = run_sample_env(sample, 30, &[("XDG_DATA_HOME", home)]);
+    assert!(out.contains("ne_shr_child: done 19/19"), "{out}");
+    assert!(out.contains("ne_shr_test: done 7/7"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// ne_hello: 16-bit NE format DosWrite + DosExit — pure assembly, no CRT.
 #[test]
 fn test_ne_hello() {

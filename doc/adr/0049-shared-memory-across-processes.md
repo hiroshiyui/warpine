@@ -50,7 +50,7 @@ OS/2 places a shared object at the same linear address in every process that use
   - Access flags of a get or give are checked but not enforced.
   - A killed process's blocks stay until the table is next used.
   - OS/2 process ids wrap after 0xFFFF, so a dead holder whose id was reused before the next sweep would count as alive.
-  - 16-bit shared segments (`DosAllocShrSeg`) do not exist yet.
+  - ~~16-bit shared segments (`DosAllocShrSeg`) do not exist yet~~ (see the 2026-12-01 addendum).
 - Unverified:
   - holding a block twice counting once;
   - `ERROR_INVALID_ADDRESS` from `DosGetSharedMem` for an address that is not a block;
@@ -111,3 +111,14 @@ The first addendum left a process whose parent never waits for it to the next us
 A process that ends by itself and is never waited for, or one ended from outside the session, is still swept at the next use of the table; guests cannot tell the difference, since every use of the table sweeps first.
 
 Test: `a_killed_child_is_swept_without_being_waited_for` (fails without the sweep); `kill_test` unchanged.
+
+## Addendum (2026-12-01): 16-bit shared segments
+
+With the LDT's tiled selectors and the 16-bit segment allocator (ADR-0134), 16-bit programs share memory through the same arena:
+
+- **Shared segments are tile-aligned blocks.** `ArenaTable::alloc_aligned` places a block at a multiple of 64 KB, so the tiled selector `((addr >> 16) << 3) | 7` addresses it from offset 0 — the same selector in every process, as the arena is at the same address in each. `DosAllocShrSeg` makes a named one (`\SHAREMEM\` names, `ERROR_ALREADY_EXISTS`, `ERROR_INVALID_NAME`); `DosAllocSeg` / `DosAllocHuge` with the giveable or gettable flag (bits 0 / 1) make an unnamed one (`OBJ_GIVEABLE` / `OBJ_GETTABLE`). A 32-bit `DosAllocSharedMem` with `OBJ_TILE` is tile-aligned too, so a 16-bit program can get it by name.
+- **Getting and giving are holds.** `DosGetShrSeg` holds a named block (`ERROR_FILE_NOT_FOUND`), `DosGetSeg` a gettable one, `DosGiveSeg` makes another process a holder of a giveable one and answers the same selector; access is the arena's paging, as for 32-bit blocks. A process counts its own uses of a segment (`DosGetShrSeg` adds one); `DosFreeSeg` takes one, and at 0 lets the hold go — the block ends with its last holder.
+
+Warpine's own choices (unverified): `DosGiveSeg`'s recipient selector is the giver's; a segment got by name or `DosGetSeg` reaches its whole tile (64 KB; the arena's paging still limits it to the block); a named block a 32-bit program made without `OBJ_TILE` is refused to `DosGetShrSeg` (`ERROR_ACCESS_DENIED`); without a session table, giveable / gettable segments are the process's own memory and `DosAllocShrSeg` fails (`ERROR_NOT_ENOUGH_MEMORY`).
+
+Tests: `tile_aligned_blocks_start_a_tile`; `samples/ne_shr_test` (a 32-bit parent and a 16-bit child: 7 + 19 checks).
