@@ -18,15 +18,22 @@ const STATE_HEADER: u16 = 6;
 
 impl super::Loader {
     pub(crate) fn handle_viocalls(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> super::ApiResult {
-        let regs = vcpu.get_regs().unwrap();
-        let esp = regs.rsp;
+        let esp = vcpu.get_regs().unwrap().rsp;
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp + off) as u32).expect("Stack read OOB") };
+        super::ApiResult::Normal(self.viocalls_with(vcpu_id, ordinal, &read_stack))
+    }
+
+    /// The call `ordinal` with its arguments read by `read_stack(offset)`
+    /// as Pascal stack slots (the last argument at offset 4): from a
+    /// 32-bit caller's stack, or a 16-bit caller's arguments widened
+    /// (`ne_sub16.rs`).
+    pub(crate) fn viocalls_with(&self, vcpu_id: u32, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
 
         // VIOCALLS ordinals from OS/2 VIOCALLS DLL (see doc/os2_ordinals.md).
         // VIO uses Pascal calling convention: args pushed LEFT-TO-RIGHT,
         // so LAST arg is at ESP+4, first arg at highest offset.
         // Example: VioGetMode(pMode, hvio) → ESP+4=hvio, ESP+8=pMode
-        let res = match ordinal {
+        match ordinal {
             // VioWrtTTY(pStr, len, hvio) → ESP+4=hvio, +8=len, +12=pStr
             19 => self.vio_wrt_tty(read_stack(12), read_stack(8), read_stack(4)),
             // VioGetMode(pMode, hvio) → ESP+4=hvio, +8=pMode
@@ -92,8 +99,7 @@ impl super::Loader {
             // VioGetState(pState, hvio) → ESP+4=hvio, +8=pState
             49 => self.vio_get_state(read_stack(8)),
             _ => { warn!("Warning: Unknown VIOCALLS Ordinal {}", ordinal); NO_ERROR }
-        };
-        super::ApiResult::Normal(res)
+        }
     }
 
     /// VioWrtTTY (ordinal 19): write string to display at current cursor position.

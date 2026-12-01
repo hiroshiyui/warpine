@@ -155,6 +155,7 @@ pub mod suballoc;
 pub mod suballoc_table;
 pub mod seg16;
 pub mod ne_file16;
+pub mod ne_sub16;
 mod modpath;
 
 pub use constants::*;

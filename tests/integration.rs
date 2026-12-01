@@ -2126,6 +2126,20 @@ fn a_16_bit_c_program_runs_on_open_watcoms_runtime() {
     }
 }
 
+/// ne_vio_test: a 16-bit C program's VIO and KBD calls run Warpine's VIO /
+/// KBD code with their arguments widened (ne_sub16.rs): the mode, the
+/// cursor, cells written and read back, a scroll, the keyboard status and
+/// a key read from piped input.
+#[test]
+fn a_16_bit_program_uses_vio_and_kbd() {
+    const SAMPLE: &str = "samples/ne_vio_test/ne_vio_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample_with_input(SAMPLE, &[], 15, &[], b"k");
+    assert!(out.contains("ne_vio_test: done 16/16"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// ne_hello: 16-bit NE format DosWrite + DosExit — pure assembly, no CRT.
 #[test]
 fn test_ne_hello() {

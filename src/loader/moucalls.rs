@@ -420,12 +420,20 @@ pub fn text_pointer(shared: &SharedState) -> Option<TextPointer> {
 
 impl super::Loader {
     pub(crate) fn handle_moucalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
-        let regs = vcpu.get_regs().unwrap();
-        let esp = regs.rsp as u32;
+        let esp = vcpu.get_regs().unwrap().rsp as u32;
+        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>(esp.wrapping_add(off as u32)).unwrap_or(0) };
+        super::ApiResult::Normal(self.moucalls_with(ordinal, &read_stack))
+    }
+
+    /// The call `ordinal` with its arguments read by `read_stack(offset)`
+    /// as Pascal stack slots (the last argument at offset 4): from a
+    /// 32-bit caller's stack, or a 16-bit caller's arguments widened
+    /// (`ne_sub16.rs`).
+    pub(crate) fn moucalls_with(&self, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
         // MOUCALLS uses the Pascal convention: the last argument at ESP+4.
-        let arg = |n: u32| -> u32 { self.guest_read::<u32>(esp.wrapping_add(4 * n)).unwrap_or(0) };
+        let arg = |n: u32| -> u32 { read_stack(u64::from(4 * n)) };
         let h = |n: u32| -> u16 { arg(n) as u16 };
-        let res = match ordinal {
+        match ordinal {
             // MouGetPtrShape(pBuf, pShape, hmou)
             1  => self.mou_get_ptr_shape(arg(3), arg(2), h(1)),
             // MouSetPtrShape(pBuf, pShape, hmou)
@@ -485,8 +493,7 @@ impl super::Loader {
                 warn!("Unimplemented MOUCALLS ordinal {}", ordinal);
                 ERROR_INVALID_FUNCTION
             }
-        };
-        super::ApiResult::Normal(res)
+        }
     }
 
     /// Pascal convention: bytes of arguments the callee pops.

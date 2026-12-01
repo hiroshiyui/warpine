@@ -526,28 +526,9 @@ impl super::Loader {
                     0
                 }
             }
-        } else if (ordinal as u32) >= VIOCALLS_BASE && (ordinal as u32) < VIOCALLS_BASE + 1024 {
-            let vio_ord = (ordinal as u32) - VIOCALLS_BASE;
-            match vio_ord {
-                // VioWrtTTY(pszStr:far, cbStr:USHORT, hvio:HVIO) — Pascal, left-to-right push.
-                // Stack after CALL FAR: [ret_IP][ret_CS][hvio][cbStr][pszStr_off][pszStr_seg]
-                19 => {
-                    let hvio     = read_arg16(0);
-                    let cb_str   = read_arg16(2);
-                    let p_str    = read_far_ptr(4); // offset at +4, seg at +6
-                    debug!("  16-bit VioWrtTTY(pszStr=0x{:08X}, cb={}, hvio={})", p_str, cb_str, hvio);
-                    if let Some(bytes) = self.guest_read_buffer(p_str, cb_str as usize) {
-                        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-                        let mut console = self.shared.console_mgr.lock_or_recover();
-                        console.write_tty(&bytes, cp); // ANSI attribute, light grey on black by default
-                    }
-                    0
-                }
-                _ => {
-                    warn!("  [VCPU {}] Unimplemented 16-bit VIOCALLS ordinal {}", vcpu_id, vio_ord);
-                    0
-                }
-            }
+        } else if let Some(rc) = self.ne_sub_call(vcpu_id, u32::from(ordinal), &args) {
+            // VIOCALLS / KBDCALLS / MOUCALLS (ne_sub16.rs).
+            rc
         } else if (ordinal as u32) >= NLS_BASE && (ordinal as u32) < NLS_BASE + 1024 {
             let nls_ord = (ordinal as u32) - NLS_BASE;
             match nls_ord {
@@ -615,12 +596,10 @@ impl super::Loader {
                 138 => 12, // DosWrite: 2 + 4 + 2 + 4
                 _ => 0,    // Unknown
             }
-        } else if (ordinal as u32) < VIOCALLS_BASE + 1024 {
-            let vio_ord = ordinal as u32 - VIOCALLS_BASE;
-            match vio_ord {
-                19 => 8,  // VioWrtTTY: 4 + 2 + 2 (pStr:far, cb:16, hvio:16)
-                _ => 0,
-            }
+        } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))
+            .and_then(|(sub, o)| super::ne_sub16::signature(sub, o)) {
+            // VIOCALLS / KBDCALLS / MOUCALLS: their signatures (ne_sub16.rs).
+            super::ne_sub16::arg_bytes(sig)
         } else if (ordinal as u32) >= NLS_BASE && (ordinal as u32) < NLS_BASE + 1024 {
             let nls_ord = ordinal as u32 - NLS_BASE;
             match nls_ord {

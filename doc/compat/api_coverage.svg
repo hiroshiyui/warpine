@@ -135,12 +135,12 @@
 <path d="M214 996h59a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-59z" fill="#1baf7a"><title>OS/2 Warp 4: 16% (37 of 235)</title></path>
 <text x="283" y="1006" font-size="11" fill="#52514e">16% · 37/235</text>
 <text x="24" y="1046" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit video, kbd, mouse</text>
-<path d="M214 1022h0a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-0z" fill="#2a78d6"><title>OS/2 2.0: 1% (1 of 110)</title></path>
-<text x="224" y="1032" font-size="11" fill="#52514e">1% · 1/110</text>
-<path d="M214 1036h0a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-0z" fill="#eb6834"><title>OS/2 Warp 3: 1% (1 of 110)</title></path>
-<text x="224" y="1046" font-size="11" fill="#52514e">1% · 1/110</text>
-<path d="M214 1050h0a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-0z" fill="#1baf7a"><title>OS/2 Warp 4: 1% (1 of 110)</title></path>
-<text x="224" y="1060" font-size="11" fill="#52514e">1% · 1/110</text>
+<path d="M214 1022h251a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-251z" fill="#2a78d6"><title>OS/2 2.0: 64% (70 of 110)</title></path>
+<text x="475" y="1032" font-size="11" fill="#52514e">64% · 70/110</text>
+<path d="M214 1036h251a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-251z" fill="#eb6834"><title>OS/2 Warp 3: 64% (70 of 110)</title></path>
+<text x="475" y="1046" font-size="11" fill="#52514e">64% · 70/110</text>
+<path d="M214 1050h251a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-251z" fill="#1baf7a"><title>OS/2 Warp 4: 64% (70 of 110)</title></path>
+<text x="475" y="1060" font-size="11" fill="#52514e">64% · 70/110</text>
 <text x="24" y="1100" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit shell (PMSHAPI)</text>
 <text x="220" y="1086" font-size="11" fill="#52514e">0% · 0/70</text>
 <text x="220" y="1100" font-size="11" fill="#52514e">0% · 0/70</text>

@@ -18,12 +18,19 @@ const MAX_FLUSHED_BYTES: usize = 4096;
 
 impl super::Loader {
     pub(crate) fn handle_kbdcalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
-        let regs = vcpu.get_regs().unwrap();
-        let esp = regs.rsp;
+        let esp = vcpu.get_regs().unwrap().rsp;
         let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp + off) as u32).expect("Stack read OOB") };
+        super::ApiResult::Normal(self.kbdcalls_with(ordinal, &read_stack))
+    }
+
+    /// The call `ordinal` with its arguments read by `read_stack(offset)`
+    /// as Pascal stack slots (the last argument at offset 4): from a
+    /// 32-bit caller's stack, or a 16-bit caller's arguments widened
+    /// (`ne_sub16.rs`).
+    pub(crate) fn kbdcalls_with(&self, ordinal: u32, read_stack: &dyn Fn(u64) -> u32) -> u32 {
 
         // KBDCALLS uses Pascal calling convention: last arg at ESP+4.
-        let res = match ordinal {
+        match ordinal {
             // KbdCharIn(pKeyInfo, wait, hkbd) → ESP+4=hkbd, +8=wait, +12=pKeyInfo
             4  => self.kbd_char_in(read_stack(12), read_stack(8), read_stack(4)),
             // KbdGetStatus(pInfo, hkbd) → ESP+4=hkbd, +8=pInfo
@@ -54,8 +61,7 @@ impl super::Loader {
             // KbdSynch(fWait) → ESP+4=fWait
             7  => { debug!("  KbdSynch"); NO_ERROR },
             _ => { warn!("Warning: Unknown KBDCALLS Ordinal {}", ordinal); NO_ERROR }
-        };
-        super::ApiResult::Normal(res)
+        }
     }
 
     /// Pascal calling convention argument byte count for stack cleanup.

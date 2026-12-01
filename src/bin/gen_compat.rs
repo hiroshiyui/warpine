@@ -49,6 +49,8 @@ const ORDINALS_MD: &str = "doc/os2_ordinals.md";
 /// The 16-bit (NE) dispatcher: the calls in its `ne_api_arg_bytes` are
 /// implemented.
 const NE_EXEC_RS: &str = "src/loader/ne_exec.rs";
+/// The 16-bit VIO / KBD / MOU calls: the entries of its `SIGNATURES`.
+const NE_SUB16_RS: &str = "src/loader/ne_sub16.rs";
 const LOADER_DIR: &str = "src/loader";
 
 /// The VIO / KBD / MOU sub-dispatchers and their modules; their stub arms
@@ -363,6 +365,18 @@ fn ne_dispatched(ne_exec: &str) -> HashSet<(String, u32)> {
     out
 }
 
+/// The (module, 16-bit ordinal) pairs of ne_sub16.rs's `SIGNATURES`:
+/// lines `(Sub::Vio, 19, "pww"),`.
+fn ne_sub_signatures(src: &str) -> HashSet<(String, u32)> {
+    src.lines().map(str::trim).filter_map(|l| {
+        let rest = l.strip_prefix("(Sub::")?;
+        let (sub, rest) = rest.split_once(',')?;
+        let ord = rest.split(',').next()?.trim().parse::<u32>().ok()?;
+        let module = match sub { "Vio" => "VIOCALLS", "Kbd" => "KBDCALLS", "Mou" => "MOUCALLS", _ => return None };
+        Some((module.to_owned(), ord))
+    }).collect()
+}
+
 fn read(root: &Path, rel: &str) -> Result<String, String> {
     std::fs::read_to_string(root.join(rel)).map_err(|e| format!("{rel}: {e}"))
 }
@@ -370,7 +384,8 @@ fn read(root: &Path, rel: &str) -> Result<String, String> {
 fn implemented(root: &Path) -> Result<Implemented, String> {
     let registry = read(root, REGISTRY_RS)?;
     let mut imp = Implemented {
-        ne: ne_dispatched(&read(root, NE_EXEC_RS)?),
+        ne: ne_dispatched(&read(root, NE_EXEC_RS)?).into_iter()
+            .chain(ne_sub_signatures(&read(root, NE_SUB16_RS)?)).collect(),
         defined: def_entries(&read(root, API_DEF)?),
         stubs: stub_ordinals(&registry).into_iter().collect(),
         ..Implemented::default()
@@ -603,6 +618,14 @@ mod tests {
         let got: Vec<(&str, u32, &str)> = e.iter().map(|e| (e.module.as_str(), e.ordinal.unwrap(), e.name.as_str())).collect();
         assert_eq!(got, [("DOSCALLS", 34, "DOS16ALLOCSEG"), ("VIOCALLS", 19, "VIO16WRTTTY")]);
         assert!(e.iter().all(|e| e.table == Table::Ne && e.since == 0));
+    }
+
+    #[test]
+    fn ne_sub_signatures_are_read() {
+        let src = "pub const SIGNATURES: &[(Sub, u16, &str)] = &[\n    (Sub::Kbd, 4, \"pww\"), // KbdCharIn\n    (Sub::Mou, 14, \"\"), // x\n    (Sub::Vio, 19, \"pww\"),\n];\n";
+        let want: HashSet<(String, u32)> = [("KBDCALLS", 4), ("MOUCALLS", 14), ("VIOCALLS", 19)]
+            .into_iter().map(|(m, o)| (m.to_owned(), o)).collect();
+        assert_eq!(ne_sub_signatures(src), want);
     }
 
     /// The NE dispatcher's calls are the arms of `ne_api_arg_bytes`: its
