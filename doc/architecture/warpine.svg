@@ -268,19 +268,20 @@
 <!-- textmode -->
 <g id="node13" class="node">
 <title>textmode</title>
-<path fill="#bbdefb" stroke="black" d="M595.42,-1197.66C595.42,-1197.66 388.58,-1197.66 388.58,-1197.66 382.58,-1197.66 376.58,-1191.66 376.58,-1185.66 376.58,-1185.66 376.58,-1144.14 376.58,-1144.14 376.58,-1138.14 382.58,-1132.14 388.58,-1132.14 388.58,-1132.14 595.42,-1132.14 595.42,-1132.14 601.42,-1132.14 607.42,-1138.14 607.42,-1144.14 607.42,-1144.14 607.42,-1185.66 607.42,-1185.66 607.42,-1191.66 601.42,-1197.66 595.42,-1197.66"/>
-<text xml:space="preserve" text-anchor="start" x="397.88" y="-1182.45" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Text mode: VIOCALLS, KBDCALLS,</text>
-<text xml:space="preserve" text-anchor="start" x="422.25" y="-1171.45" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">MOUCALLS, ANSI console</text>
-<text xml:space="preserve" text-anchor="start" x="403.88" y="-1163.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/console.rs, loader/ansi.rs, loader/viocalls.rs</text>
-<text xml:space="preserve" text-anchor="start" x="387.38" y="-1155.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_text.rs, loader/vio_lvb.rs, loader/vio_fullscreen.rs</text>
-<text xml:space="preserve" text-anchor="start" x="390" y="-1147.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_font.rs, loader/kbd_line.rs, loader/term_keys.rs</text>
-<text xml:space="preserve" text-anchor="start" x="390" y="-1139.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/kbdcalls.rs, loader/moucalls.rs, loader/vio_frame.rs</text>
+<path fill="#bbdefb" stroke="black" d="M595.42,-1201.66C595.42,-1201.66 388.58,-1201.66 388.58,-1201.66 382.58,-1201.66 376.58,-1195.66 376.58,-1189.66 376.58,-1189.66 376.58,-1140.14 376.58,-1140.14 376.58,-1134.14 382.58,-1128.14 388.58,-1128.14 388.58,-1128.14 595.42,-1128.14 595.42,-1128.14 601.42,-1128.14 607.42,-1134.14 607.42,-1140.14 607.42,-1140.14 607.42,-1189.66 607.42,-1189.66 607.42,-1195.66 601.42,-1201.66 595.42,-1201.66"/>
+<text xml:space="preserve" text-anchor="start" x="397.88" y="-1186.45" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Text mode: VIOCALLS, KBDCALLS,</text>
+<text xml:space="preserve" text-anchor="start" x="422.25" y="-1175.45" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">MOUCALLS, ANSI console</text>
+<text xml:space="preserve" text-anchor="start" x="403.88" y="-1167.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/console.rs, loader/ansi.rs, loader/viocalls.rs</text>
+<text xml:space="preserve" text-anchor="start" x="387.38" y="-1159.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_text.rs, loader/vio_lvb.rs, loader/vio_fullscreen.rs</text>
+<text xml:space="preserve" text-anchor="start" x="389.25" y="-1151.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_font.rs, loader/kbd_line.rs, loader/kbd_layout.rs</text>
+<text xml:space="preserve" text-anchor="start" x="389.25" y="-1143.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/term_keys.rs, loader/kbdcalls.rs, loader/moucalls.rs</text>
+<text xml:space="preserve" text-anchor="start" x="457.5" y="-1135.3" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vio_frame.rs</text>
 </g>
 <!-- dispatch&#45;&gt;textmode -->
 <g id="edge11" class="edge">
 <title>dispatch&#45;&gt;textmode</title>
-<path fill="none" stroke="#455a64" d="M610.12,-1370.84C587.81,-1332.14 543.69,-1255.59 516.14,-1207.78"/>
-<polygon fill="#455a64" stroke="#455a64" points="519.31,-1206.27 511.28,-1199.36 513.24,-1209.77 519.31,-1206.27"/>
+<path fill="none" stroke="#455a64" d="M610.12,-1370.84C588.43,-1333.21 546.12,-1259.8 518.47,-1211.82"/>
+<polygon fill="#455a64" stroke="#455a64" points="521.58,-1210.22 513.56,-1203.3 515.52,-1213.72 521.58,-1210.22"/>
 </g>
 <!-- pmwin -->
 <g id="node14" class="node">
@@ -470,7 +471,7 @@
 <!-- textmode&#45;&gt;textdisplay -->
 <g id="edge32" class="edge">
 <title>textmode&#45;&gt;textdisplay</title>
-<path fill="none" stroke="#455a64" d="M507.15,-1131.86C527.25,-1093.08 566.53,-1028.85 620,-995.64 655.76,-973.43 675.2,-996.17 713,-977.64 826.11,-922.18 816.01,-852.04 926,-790.62 934.95,-785.62 944.57,-781.15 954.41,-777.16"/>
+<path fill="none" stroke="#455a64" d="M509.33,-1127.7C530.02,-1088.62 568.4,-1027.69 620,-995.64 655.76,-973.43 675.2,-996.17 713,-977.64 826.11,-922.18 816.01,-852.04 926,-790.62 934.95,-785.62 944.57,-781.15 954.41,-777.16"/>
 <polygon fill="#455a64" stroke="#455a64" points="955.66,-780.43 963.74,-773.57 953.15,-773.9 955.66,-780.43"/>
 <text xml:space="preserve" text-anchor="middle" x="799.85" y="-969.09" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">VIO buffer (keys and mouse back)</text>
 </g>

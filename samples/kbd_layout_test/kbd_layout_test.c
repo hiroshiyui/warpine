@@ -1,0 +1,88 @@
+/*
+ * kbd_layout_test - KbdXlate under the keyboard layout (ADR-0139).
+ *
+ * The layout comes from CONFIG.SYS (DEVINFO=KBD,layout,file) or from a
+ * KEYB in the CMD that started the program. The argument names the layout
+ * the test expects (US, GR or FR); each check translates a scan code
+ * (set 1) in a shift state with KbdXlate and compares the character, in
+ * code page 850 (or 437: the letters used are the same there).
+ *
+ * Each check prints "<name> OK" or "<name> FAILED", then
+ * "kbd_layout_test: done passed/checks".
+ */
+
+#define INCL_KBD
+#define INCL_DOS
+#include <os2.h>
+
+#define SHIFT   0x0002
+#define ALT     0x0008
+#define ALTGR   0x0800
+
+static ULONG dummy;
+static int passed, checks;
+
+static void print(const char *msg)
+{
+    ULONG len = 0;
+    while (msg[len]) len++;
+    DosWrite(1, (PVOID)msg, len, &dummy);
+}
+
+static void number(int n)
+{
+    char buf[12];
+    int i = sizeof(buf) - 1;
+    buf[i] = 0;
+    do { buf[--i] = (char)('0' + n % 10); n /= 10; } while (n);
+    print(buf + i);
+}
+
+/* KbdXlate of scan code `scan` in shift state `state` is `ch`. */
+static void xlate(const char *label, UCHAR scan, USHORT state, UCHAR ch)
+{
+    KBDTRANS t;
+    USHORT rc;
+    char *p = (char *)&t;
+    int i;
+    for (i = 0; i < (int)sizeof(t); i++) p[i] = 0;
+    t.chScan = scan;
+    t.fsState = state;
+    rc = KbdXlate(&t, 0);
+    checks++;
+    print(label);
+    if (rc == 0 && (UCHAR)t.chChar == ch) { print(" OK\r\n"); passed++; }
+    else                                  { print(" FAILED\r\n"); }
+}
+
+int main(int argc, char **argv)
+{
+    const char *layout = argc > 1 ? argv[1] : "US";
+
+    xlate("Enter", 0x1C, 0, '\r');
+    xlate("Shift+A", 0x1E, SHIFT, (UCHAR)(layout[0] == 'F' ? 'Q' : 'A'));
+    if (layout[0] == 'G') {
+        xlate("GR: Y and Z swapped (0x15)", 0x15, 0, 'z');
+        xlate("GR: Y and Z swapped (0x2C)", 0x2C, 0, 'y');
+        xlate("GR: Shift+7 is /", 0x08, SHIFT, '/');
+        xlate("GR: AltGr+Q is @", 0x10, ALTGR | ALT, '@');
+        xlate("GR: u umlaut", 0x1A, 0, 0x81);
+    } else if (layout[0] == 'F') {
+        xlate("FR: A and Q swapped", 0x10, 0, 'a');
+        xlate("FR: e acute on 2", 0x03, 0, 0x82);
+        xlate("FR: Shift+2 is 2", 0x03, SHIFT, '2');
+        xlate("FR: M beside L", 0x27, 0, 'm');
+    } else {
+        xlate("US: Y at 0x15", 0x15, 0, 'y');
+        xlate("US: Shift+7 is &", 0x08, SHIFT, '&');
+    }
+
+    print("kbd_layout_test: ");
+    print(layout);
+    print(" done ");
+    number(passed);
+    print("/");
+    number(checks);
+    print("\r\n");
+    return passed == checks ? 0 : 1;
+}

@@ -756,7 +756,7 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
         return;
     }
     use crate::loader::term_keys::{named_from_set1, named_key, KBDSTF_ALT, KBDSTF_CONTROL, KBDSTF_LEFTSHIFT};
-    let ch = sdl_keycode_to_text_char(kc, keymod);
+    let ch = host_layout_char(sc, keymod).unwrap_or_else(|| sdl_keycode_to_text_char(kc, keymod));
     let (shift, ctrl, alt) = (keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD),
                               keymod.intersects(KeyMod::LCTRLMOD | KeyMod::RCTRLMOD),
                               keymod.intersects(KeyMod::LALTMOD | KeyMod::RALTMOD));
@@ -803,6 +803,20 @@ pub fn kbd_text_input(shared: &SharedState, text: &str) {
         }
     }
     shared.kbd_cond.notify_one();
+}
+
+/// The printable ASCII character the host's keyboard layout gives scan
+/// code `sc` with Shift and Caps Lock (`SDL_GetKeyFromScancode`), so symbol
+/// keys type what a non-US keyboard shows (ADR-0139); `None` with Ctrl or
+/// Alt held, for a capital letter (SDL has no key codes for them) or a key
+/// without one: then [`sdl_keycode_to_text_char`].
+fn host_layout_char(sc: sdl3::keyboard::Scancode, keymod: sdl3::keyboard::Mod) -> Option<u8> {
+    use sdl3::keyboard::{Keycode, Mod as KeyMod};
+    if keymod.intersects(KeyMod::LCTRLMOD | KeyMod::RCTRLMOD | KeyMod::LALTMOD | KeyMod::RALTMOD) { return None; }
+    let mods = keymod & (KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD | KeyMod::CAPSMOD);
+    let kc = Keycode::from_scancode(sc, sdl3::sys::keycode::SDL_Keymod(mods.bits()), false)?;
+    let c = kc.to_ll().0;
+    (0x21..=0x7E).contains(&c).then_some(c as u8)
 }
 
 /// Convert an SDL `Keycode` + modifier flags to an OS/2 ASCII character byte.
@@ -1414,6 +1428,20 @@ mod tests {
             let ch = sdl_keycode_to_text_char(kc, shift_mod);
             assert_eq!(ch, 0x00, "{:?} should produce ch=0x00, got 0x{:02X}", kc, ch);
         }
+    }
+
+    /// Symbols come from the host's layout with Shift (SDL's default US
+    /// keymap here).
+    #[test]
+    fn host_layout_gives_shifted_symbols() {
+        use sdl3::keyboard::{Mod as KeyMod, Scancode};
+        assert_eq!(host_layout_char(Scancode::_7, KeyMod::LSHIFTMOD), Some(b'&'));
+        assert_eq!(host_layout_char(Scancode::Slash, KeyMod::NOMOD), Some(b'/'));
+        // Capitals are no SDL key codes: letters fall back to
+        // sdl_keycode_to_text_char, which applies Shift and Caps Lock.
+        assert_eq!(host_layout_char(Scancode::A, KeyMod::CAPSMOD), None);
+        assert_eq!(host_layout_char(Scancode::A, KeyMod::LCTRLMOD), None);
+        assert_eq!(host_layout_char(Scancode::Return, KeyMod::NOMOD), None);
     }
 
     #[test]

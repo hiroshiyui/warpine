@@ -26,6 +26,8 @@
 //   session) is `PROCESS_ID` with parent `NO_PARENT_PROCESS_ID`. Ids come
 //   from a counter in the session's private directory
 //   (`session_threads.rs`), so they are unique within the session.
+// - `WARPINE_KBD_LAYOUT` — the keyboard layout `KEYB` chose (`US`, `FR189`
+//   …), so programs started afterwards translate with it (ADR-0139).
 // - `WARPINE_CLOCK_OFFSET` — the parent's clock offset (`clock.rs`), so a
 //   `DosSetDateTime` before the start reaches the child (ADR-0039).
 //
@@ -50,6 +52,8 @@ pub const HANDLES_ENV: &str = "WARPINE_HANDLES";
 pub const ARG0_ENV: &str = "WARPINE_OS2ARG0";
 pub const ARGS_ENV: &str = "WARPINE_OS2ARGS";
 pub const ENV_ENV: &str = "WARPINE_OS2ENV";
+/// The keyboard layout a child starts with (ADR-0139).
+pub const KBD_LAYOUT_ENV: &str = "WARPINE_KBD_LAYOUT";
 /// The child's process id (decimal).
 pub const PID_ENV: &str = "WARPINE_PID";
 /// The parent's process id (decimal).
@@ -270,6 +274,11 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
         if path.is_empty() { cmd.env_remove(var); } else { cmd.env(var, escape(path.as_bytes())); }
+    }
+    // The keyboard layout this process uses, once chosen (`KEYB`).
+    match shared.console_mgr.lock_or_recover().kbd.layout {
+        Some(l) => { cmd.env(KBD_LAYOUT_ENV, l.code); }
+        None => { cmd.env_remove(KBD_LAYOUT_ENV); }
     }
     // The child's clock starts where this process's is (`clock.rs`); it also
     // overrides a `WARPINE_CLOCK` start date the child would otherwise reread.
@@ -839,6 +848,11 @@ mod tests {
         assert_eq!(env_of(&cmd, PID_ENV), Some(a.pid.to_string()));
         assert_eq!(env_of(&cmd, PPID_ENV), Some((PROCESS_ID + 1).to_string()));
         assert_eq!(env_of(&cmd, super::super::clock::CLOCK_OFFSET_ENV), Some("0".into()));
+        assert_eq!(env_of(&cmd, KBD_LAYOUT_ENV), None, "no layout chosen");
+        l.shared.console_mgr.lock_or_recover().kbd.layout = super::super::kbd_layout::find("GR", None).ok();
+        let mut cmd2 = std::process::Command::new("true");
+        let _child = l.admit_child(&mut cmd2).unwrap();
+        assert_eq!(env_of(&cmd2, KBD_LAYOUT_ENV), Some("GR".into()), "KEYB's layout");
         l.shared.clock.set_now_ms(4_102_444_800_000); // 2100-01-01 UTC
         let mut cmd3 = std::process::Command::new("true");
         let c = l.admit_child(&mut cmd3).unwrap();

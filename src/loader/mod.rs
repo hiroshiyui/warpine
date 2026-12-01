@@ -105,6 +105,7 @@ mod vio_lvb;
 mod vio_fullscreen;
 mod vio_font;
 mod kbd_line;
+pub(crate) mod kbd_layout;
 mod ne_proc16;
 mod ne_thread16;
 mod sem16;

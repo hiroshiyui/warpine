@@ -506,6 +506,7 @@ impl CmdShell {
             "CALL" => return self.cmd_call(rest),
             "CLS"  => { self.cmd_cls(); None }
             "VER"  => { self.cmd_ver(); None }
+            "KEYB" => { self.cmd_keyb(&args); None }
             "HELP" => { self.cmd_help(); None }
             "SET"  => { self.cmd_set(&args); None }
             "CD" | "CHDIR" => { self.cmd_cd(&args); None }
@@ -902,6 +903,36 @@ mod tests {
         assert_eq!(file, "from-script\r\nthird\r\n");
         assert!(matches!(&*shell.output_sink.borrow(), OutputSink::Vio), "the screen again");
         assert!(matches!(&*shell.input_source.borrow(), InputSource::Kbd), "the keyboard again");
+    }
+
+    /// KEYB needs a keyboard DEVINFO statement; then it switches the
+    /// layout, refuses one Warpine lacks, and alone shows the current one.
+    #[test]
+    fn keyb_switches_the_layout() {
+        let (loader, drive) = loader_with_drive_c();
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line("KEYB GR");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "no DEVINFO: {}", buffered(&shell));
+        assert_eq!(loader.shared.keyboard_layout().code, "US");
+
+        let (loader, drive2) = loader_with_drive_c();
+        drop(drive);
+        std::fs::write(drive2.path().join("CONFIG.SYS"), b"DEVINFO=KBD,US,C:\\OS2\\KEYBOARD.DCP\r\n").unwrap();
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line("keyb gr");
+        assert_eq!(shell.last_rc.get(), 0);
+        assert_eq!(loader.shared.keyboard_layout().code, "GR");
+        shell.execute_line("KEYB FR 120");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "a subcountry Warpine lacks");
+        shell.execute_line("KEYB RU");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED);
+        assert_eq!(loader.shared.keyboard_layout().code, "GR", "unchanged");
+        shell.execute_line("KEYB FR 189");
+        shell.execute_line("KEYB");
+        let text = buffered(&shell);
+        assert!(text.contains("FR"), "{text}");
     }
 
     /// PROMPT sets the prompt's template, which the prompt shows; PROMPT

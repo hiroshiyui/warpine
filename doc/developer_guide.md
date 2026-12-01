@@ -924,7 +924,7 @@ There is no `FID_SYSMENU` window. `WinDefWindowProc` / `WinDefDlgProc` turn `WM_
 
 ## Text-Mode Console Subsystem
 
-**Modules:** `src/loader/console.rs`, `src/loader/viocalls.rs`, `src/loader/vio_text.rs`, `src/loader/vio_lvb.rs`, `src/loader/vio_fullscreen.rs`, `src/loader/vio_font.rs`, `src/loader/kbdcalls.rs`, `src/loader/kbd_line.rs`, `src/loader/term_keys.rs`, `src/gui/text_renderer.rs`
+**Modules:** `src/loader/console.rs`, `src/loader/viocalls.rs`, `src/loader/vio_text.rs`, `src/loader/vio_lvb.rs`, `src/loader/vio_fullscreen.rs`, `src/loader/vio_font.rs`, `src/loader/kbdcalls.rs`, `src/loader/kbd_line.rs`, `src/loader/kbd_layout.rs`, `src/loader/term_keys.rs`, `src/gui/text_renderer.rs`
 
 OS/2 text-mode applications use two subsystems: **VIOCALLS** (Video I/O) for screen output and **KBDCALLS** (Keyboard) for input.
 
@@ -2065,6 +2065,7 @@ src/
     kbdcalls.rs        KBDCALLS API: KbdCharIn (kbd_queue in SDL, termios in terminal),
                        KbdStringIn, KbdGet/SetStatus, KbdPeek, KbdOpen, KbdGet/SetCp, …
     kbd_line.rs        KbdStringIn's line editing: the template, F1 / F3 / Esc
+    kbd_layout.rs      Keyboard layouts for KbdXlate (US, UK, GR, FR), DEVINFO=KBD and KEYB (ADR-0139)
     term_keys.rs       a terminal's escape sequences as OS/2 extended keys (BIOS codes, shift state)
     stubs.rs           Stub handlers for unimplemented/low-priority APIs
     process.rs         ProcessManager: DosExecPgm, DosWaitChild, directory tracking
@@ -2255,7 +2256,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2631: 2510 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2637: 2516 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2612,7 +2613,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2631 unit tests (2510 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 259 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2637 unit tests (2516 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 260 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

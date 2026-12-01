@@ -425,10 +425,11 @@ impl super::Loader {
 
     /// KbdXlate (ordinal 14): translate the `KBDTRANS` at `p` — its
     /// `chScan` and `fsState` — into `chChar`, with `fbStatus` and
-    /// `fsXlate` saying the character is final (US layout,
-    /// `vio_text::translate_scan`; a key without a character gives 0 and
-    /// the extended-key status). An unknown scan code is translated to 0
-    /// and not marked final.
+    /// `fsXlate` saying the character is final, by the keyboard layout
+    /// (`kbd_layout.rs`, ADR-0139) into the keyboard codepage (`KbdSetCp`'s,
+    /// else the process codepage); a key without a character, or one the
+    /// codepage lacks, gives 0 and the extended-key status. An unknown scan
+    /// code is translated to 0 and not marked final.
     fn kbd_xlate(&self, p: u32, hkbd: u32) -> u32 {
         const KT_CHAR: u32 = 0;
         const KT_SCAN: u32 = 1;
@@ -440,11 +441,17 @@ impl super::Loader {
         const KBDTRF_EXTENDED: u8 = 0x02;
         /// fsXlate bit 0: the translation is complete.
         const XLATE_COMPLETE: u16 = 0x0001;
-        if !self.shared.console_mgr.lock_or_recover().kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+        let kbd_cp = {
+            let console = self.shared.console_mgr.lock_or_recover();
+            if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
+            console.kbd.codepage
+        };
         let (Some(scan), Some(state)) = (self.guest_read::<u8>(p + KT_SCAN), self.guest_read::<u16>(p + KT_STATE)) else {
             return ERROR_KBD_PARAMETER;
         };
-        let translated = super::vio_text::translate_scan(scan, state);
+        let cp = if kbd_cp != 0 { u32::from(kbd_cp) } else { self.shared.active_codepage.load(Ordering::Relaxed) };
+        let translated = self.shared.keyboard_layout().translate(scan, state)
+            .map(|c| super::kbd_layout::encode(c, cp).unwrap_or(0));
         debug!("  KbdXlate(scan=0x{scan:02X}, state=0x{state:04X}) -> {translated:?}");
         let ch = translated.unwrap_or(0);
         let status = match translated {

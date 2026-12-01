@@ -21,6 +21,40 @@ impl CmdShell {
         self.writeln(&ver_line());
     }
 
+    /// `KEYB [layout [subcountry]]` (Command Reference; ADR-0139): switches
+    /// the keyboard layout `KbdXlate` uses here and in the programs started
+    /// afterwards; refused without a keyboard `DEVINFO` statement in
+    /// CONFIG.SYS. Alone, it shows the layout and the keyboard codepage.
+    /// The messages are Warpine's own.
+    pub(super) fn cmd_keyb(&self, args: &[&str]) {
+        use crate::loader::kbd_layout::{self, LayoutError};
+        let Some(&name) = args.first() else {
+            let layout = self.shared.keyboard_layout();
+            let cp = self.shared.console_mgr.lock_or_recover().kbd.codepage;
+            let cp = if cp != 0 { u32::from(cp) } else { self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed) };
+            self.writeln(&format!("Keyboard layout {}, code page {cp}.", layout.code));
+            return;
+        };
+        if self.shared.config_sys().devinfo_kbd.is_none() {
+            self.error("KEYB needs a DEVINFO=KBD statement in CONFIG.SYS.");
+            return;
+        }
+        let parsed = kbd_layout::split_name(name).and_then(|(code, sub)| match (sub, args.get(1)) {
+            (None, Some(s)) => s.parse().ok().map(|s| (code, Some(s))),
+            (sub, None) => Some((code, sub)),
+            (Some(_), Some(_)) => None,
+        });
+        let Some((code, sub)) = parsed else {
+            self.error("The keyboard layout is not valid.");
+            return;
+        };
+        match kbd_layout::find(code, sub) {
+            Ok(layout) => self.shared.console_mgr.lock_or_recover().kbd.layout = Some(layout),
+            Err(LayoutError::Unknown) => self.error("This keyboard layout is not available."),
+            Err(LayoutError::Subcountry) => self.error("This subcountry keyboard is not available."),
+        }
+    }
+
     pub(super) fn cmd_help(&self) {
         self.writeln("Available commands:");
         self.writeln("  DIR [path]         List directory");
@@ -37,6 +71,7 @@ impl CmdShell {
         self.writeln("  MOVE src [dst]     Move files or a directory on one drive");
         self.writeln("  CLS                Clear screen");
         self.writeln("  VER                Show version");
+        self.writeln("  KEYB [layout [sub]]  Show or switch the keyboard layout (US, UK, GR, FR)");
         self.writeln("  REM / ::           Comment");
         self.writeln("  ECHO ON|OFF        Show or hide the prompt and a script's lines");
         self.writeln("  IF [NOT] ERRORLEVEL n | EXIST file | a==b  command");

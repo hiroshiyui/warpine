@@ -749,6 +749,26 @@ fn run_cmd_headless(args: &[&str], input: &[u8], prepare: impl FnOnce(&Path))
     Some((status.code(), out, dir))
 }
 
+/// kbd_layout_test (ADR-0139): CONFIG.SYS `DEVINFO=KBD,GR,…` makes
+/// KbdXlate translate with the German layout; CMD's `KEYB FR` switches to
+/// the French one for the programs it starts afterwards, and `KEYB` alone
+/// shows it.
+#[test]
+fn test_keyboard_layouts_from_devinfo_and_keyb() {
+    let sample = "samples/kbd_layout_test/kbd_layout_test.exe";
+    if !sample_exists(sample) { return; }
+    let line = "LAYOUT GR & KEYB FR & LAYOUT FR & KEYB";
+    let Some((code, out, _dir)) = run_cmd_headless(&["/C", line], b"", |c| {
+        std::fs::copy(sample_path(sample), c.join("LAYOUT.EXE")).unwrap();
+        std::fs::write(c.join("CONFIG.SYS"), "DEVINFO=KBD,GR,C:\\OS2\\BOOT\\KEYBOARD.DCP\r\n").unwrap();
+    }) else { return };
+    assert!(!out.contains("FAILED"), "{out}");
+    assert!(out.contains("kbd_layout_test: GR done 7/7"), "{out}");
+    assert!(out.contains("kbd_layout_test: FR done 6/6"), "KEYB's layout reached the child:\n{out}");
+    assert!(out.contains("Keyboard layout FR"), "{out}");
+    assert_eq!(code, Some(0), "{out}");
+}
+
 /// The return code of the last command: a program's exit code, 0 or 1
 /// for a built-in; `&&` runs on 0, `||` on anything else, and `/C` ends the
 /// shell with it (ADR-0077).

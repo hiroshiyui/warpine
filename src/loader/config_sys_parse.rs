@@ -52,6 +52,9 @@ pub struct ConfigSys {
     /// The `SET` statements in order: upper-cased name, value (empty:
     /// remove the variable).
     pub set: Vec<(Vec<u8>, Vec<u8>)>,
+    /// The last keyboard `DEVINFO=KBD,layout,file` statement's value
+    /// (ADR-0139: the starting keyboard layout; `kbd_layout.rs` reads it).
+    pub devinfo_kbd: Option<String>,
 }
 
 impl ConfigSys {
@@ -77,6 +80,10 @@ impl ConfigSys {
                 if let Some(n) = parse_number(value) { cfg.maxwait = Some(n); }
             } else if key.eq_ignore_ascii_case(b"LIBPATH") {
                 cfg.libpath = Some(split_path_list(value));
+            } else if key.eq_ignore_ascii_case(b"DEVINFO") {
+                let value = String::from_utf8_lossy(value.trim_ascii());
+                let device = value.split(',').next().unwrap_or("").trim();
+                if device.eq_ignore_ascii_case("KBD") { cfg.devinfo_kbd = Some(value.into_owned()); }
             }
         }
         cfg

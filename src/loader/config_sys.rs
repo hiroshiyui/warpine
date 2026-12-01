@@ -18,6 +18,9 @@
 //!   specify a number from 1 through 255", and "the system default is
 //!   three seconds". Clamping a value outside the range is Warpine's
 //!   choice (**unverified**).
+//! - `DEVINFO=KBD,layout,file`: the keyboard layout the session starts
+//!   with (ADR-0139, `kbd_layout.rs`); the file (`KEYBOARD.DCP`) is not
+//!   read. Without it, the US layout.
 //!
 //! From public OS/2 documentation (CONFIG.SYS reference of the OS/2 Warp
 //! Command Reference and the tuning notes derived from it):
@@ -109,6 +112,21 @@ impl super::SharedState {
         std::sync::Arc::clone(self.config_sys_cell.get_or_init(|| {
             std::sync::Arc::new(load(&self.drive_mgr.lock_or_recover()))
         }))
+    }
+
+    /// The keyboard layout `KbdXlate` translates with (ADR-0139): the one
+    /// `KEYB` chose in this process or a parent (`WARPINE_KBD_LAYOUT`),
+    /// else CONFIG.SYS `DEVINFO=KBD`'s, else US.
+    pub fn keyboard_layout(&self) -> &'static super::kbd_layout::Layout {
+        use super::kbd_layout;
+        use super::mutex_ext::MutexExt;
+        if let Some(l) = self.console_mgr.lock_or_recover().kbd.layout { return l; }
+        let inherited = std::env::var(super::inherit::KBD_LAYOUT_ENV).ok()
+            .and_then(|name| kbd_layout::split_name(&name).and_then(|(c, s)| kbd_layout::find(c, s).ok()));
+        let layout = inherited
+            .or_else(|| self.config_sys().devinfo_kbd.as_deref().and_then(kbd_layout::from_devinfo))
+            .unwrap_or_else(kbd_layout::us);
+        self.console_mgr.lock_or_recover().kbd.layout.get_or_insert(layout)
     }
 
     /// The environment a program starts with when no parent gives one
@@ -212,6 +230,22 @@ mod tests {
         assert!(l.shared.initial_environment().contains(&b"K3=yes".to_vec()));
         std::fs::write(dir.path().join("CONFIG.SYS"), b"THREADS=200\r\n").unwrap();
         assert_eq!(l.shared.config_sys().threads, Some(99), "kept from the first read");
+    }
+
+    /// DEVINFO=KBD chooses the starting layout; other devices and unknown
+    /// layouts leave US.
+    #[test]
+    fn devinfo_kbd_chooses_the_layout() {
+        let cfg = ConfigSys::parse(b"DEVINFO=SCR,VGA,C:\\OS2\\VIOTBL.DCP\r\nDEVINFO = KBD,GR,C:\\OS2\\KEYBOARD.DCP\r\n");
+        assert_eq!(cfg.devinfo_kbd.as_deref(), Some("KBD,GR,C:\\OS2\\KEYBOARD.DCP"));
+        assert_eq!(ConfigSys::parse(b"DEVINFO=SCR,VGA,x\n").devinfo_kbd, None);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("CONFIG.SYS"), b"DEVINFO=KBD,FR189,KEYBOARD.DCP\r\n").unwrap();
+        let l = super::super::Loader::new_mock();
+        { use super::super::mutex_ext::MutexExt; l.shared.drive_mgr.lock_or_recover() }
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        assert_eq!(l.shared.keyboard_layout().code, "FR");
+        assert_eq!(super::super::Loader::new_mock().shared.keyboard_layout().code, "US");
     }
 
     /// MAXWAIT= is read like THREADS= (case, spaces, the last valid one)
