@@ -16,6 +16,8 @@ use log::{info, debug, error, warn};
 pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
     let base = match module {
         "DOSCALLS" => 0,
+        // In the DOSCALLS range, past its 16-bit ordinals (ne_que16.rs).
+        "QUECALLS" => QUECALLS_BASE,
         "VIOCALLS" => VIOCALLS_BASE,
         "KBDCALLS" => KBDCALLS_BASE,
         "MOUCALLS" => MOUCALLS_BASE,
@@ -434,8 +436,15 @@ impl super::Loader {
         // Dispatch based on module base + ordinal
         // 16-bit DOSCALLS ordinals (0..4095)
         let args = super::ne_file16::NeArgs { loader: self, base: arg_base };
-        if (ordinal as u32) < KBDCALLS_BASE
+        let que = (ordinal as u32).wrapping_sub(QUECALLS_BASE);
+        if que < QUECALLS_16 {
+            // QUECALLS (ne_que16.rs).
+            self.ne_queue_call(que, &args).unwrap_or(0)
+        } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_file_call(ordinal, &args) {
+            rc
+        } else if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_cp_call(ordinal, &args) {
             rc
         } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_proc_call(vcpu_id, ordinal, &args) {
@@ -607,6 +616,7 @@ impl super::Loader {
             rc
         } else if (ordinal as u32) >= NLS_BASE && (ordinal as u32) < NLS_BASE + 1024 {
             let nls_ord = (ordinal as u32) - NLS_BASE;
+            if let Some(rc) = self.ne_nls_call(nls_ord, &args) { return rc; }
             match nls_ord {
                 // DosGetDBCSEv(Length, pCountry:far, pBuf:far) — NLS 4: the
                 // 16-bit COUNTRYCODE is two USHORTs (country, codepage; 0:
@@ -633,7 +643,20 @@ impl super::Loader {
 
     /// Return the number of argument bytes for Pascal callee cleanup of a 16-bit API.
     pub(crate) fn ne_api_arg_bytes(&self, ordinal: u16) -> u16 {
-        if (ordinal as u32) < KBDCALLS_BASE {
+        let que_ord = (ordinal as u32).wrapping_sub(QUECALLS_BASE);
+        if que_ord < QUECALLS_16 {
+            // QUECALLS (ne_que16.rs).
+            match que_ord {
+                1 => 26,         // DosReadQueue: 2 + 4 + 4 + 4 + 2 + 2 + 4 + 4
+                2 | 3 => 2,      // DosPurgeQueue / DosCloseQueue: HQUEUE
+                4 => 6,          // DosQueryQueue: 2 + 4
+                5 => 28,         // DosPeekQueue: 2 + 4 + 4 + 4 + 4 + 2 + 4 + 4
+                6 => 12,         // DosWriteQueue: 2 + 2 + 2 + 4 + 2
+                7 => 12,         // DosOpenQueue: 4 + 4 + 4
+                8 => 10,         // DosCreateQueue: 4 + 2 + 4
+                _ => 0,
+            }
+        } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
                 5 => 4,    // DosExit: 2 + 2
                 8 => 8,    // DosGetInfoSeg: 4 + 4
@@ -746,6 +769,7 @@ impl super::Loader {
                 183 => 34,               // DosFSCtl
                 89 => 10,                // DosSetVec: 2 + 4 + 4
                 160 => 2,                // DosR2StackRealloc: USHORT
+                153 | 164 => 4,          // DosSetCp / DosSetProcCp: 2 + 2 (ne_que16.rs)
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))
@@ -756,6 +780,8 @@ impl super::Loader {
             let nls_ord = ordinal as u32 - NLS_BASE;
             match nls_ord {
                 4 => 10,  // DosGetDBCSEv: Length + pCountry:far + pBuf:far
+                1 => 10,      // DosCaseMap: 2 + 4 + 4 (ne_que16.rs)
+                2 | 3 => 14,  // DosGetCollate / DosGetCtryInfo: 2 + 4 + 4 + 4
                 _ => 0,
             }
         } else {

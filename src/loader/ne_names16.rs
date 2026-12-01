@@ -239,6 +239,14 @@ pub(crate) const NAMES16: &[(&str, u16, &str)] = &[
     ("NLS", 2, "DOSGETCOLLATE"),
     ("NLS", 3, "DOSGETCTRYINFO"),
     ("NLS", 4, "DOSGETDBCSEV"),
+    ("QUECALLS", 1, "DOSREADQUEUE"),
+    ("QUECALLS", 2, "DOSPURGEQUEUE"),
+    ("QUECALLS", 3, "DOSCLOSEQUEUE"),
+    ("QUECALLS", 4, "DOSQUERYQUEUE"),
+    ("QUECALLS", 5, "DOSPEEKQUEUE"),
+    ("QUECALLS", 6, "DOSWRITEQUEUE"),
+    ("QUECALLS", 7, "DOSOPENQUEUE"),
+    ("QUECALLS", 8, "DOSCREATEQUEUE"),
     ("SESMGR", 1, "DOSSMSGDOPOPUP"),
     ("SESMGR", 2, "DOSSMSWITCH"),
     ("SESMGR", 3, "DOSSMSERVEAPPREQ"),
@@ -350,7 +358,7 @@ mod tests {
     #[test]
     fn the_table_follows_the_ordinal_table() {
         let doc = std::fs::read_to_string("doc/os2_ordinals.md").unwrap();
-        let mods = ["DOSCALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "SESMGR", "NLS", "MSG"];
+        let mods = ["DOSCALLS", "QUECALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "SESMGR", "NLS", "MSG"];
         let mut module = "";
         let mut rows = Vec::new();
         for line in doc.lines() {

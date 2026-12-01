@@ -128,12 +128,12 @@
 <path d="M214 942h330a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-330z" fill="#1baf7a"><title>OS/2 Warp 4: 84% (66 of 79)</title></path>
 <text x="554" y="952" font-size="11" fill="#52514e">84% · 66/79</text>
 <text x="24" y="992" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit Control Program</text>
-<path d="M214 968h214a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-214z" fill="#2a78d6"><title>OS/2 2.0: 54% (128 of 235)</title></path>
-<text x="438" y="978" font-size="11" fill="#52514e">54% · 128/235</text>
-<path d="M214 982h214a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-214z" fill="#eb6834"><title>OS/2 Warp 3: 54% (128 of 235)</title></path>
-<text x="438" y="992" font-size="11" fill="#52514e">54% · 128/235</text>
-<path d="M214 996h214a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-214z" fill="#1baf7a"><title>OS/2 Warp 4: 54% (128 of 235)</title></path>
-<text x="438" y="1006" font-size="11" fill="#52514e">54% · 128/235</text>
+<path d="M214 968h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#2a78d6"><title>OS/2 2.0: 60% (141 of 235)</title></path>
+<text x="460" y="978" font-size="11" fill="#52514e">60% · 141/235</text>
+<path d="M214 982h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#eb6834"><title>OS/2 Warp 3: 60% (141 of 235)</title></path>
+<text x="460" y="992" font-size="11" fill="#52514e">60% · 141/235</text>
+<path d="M214 996h236a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-236z" fill="#1baf7a"><title>OS/2 Warp 4: 60% (141 of 235)</title></path>
+<text x="460" y="1006" font-size="11" fill="#52514e">60% · 141/235</text>
 <text x="24" y="1046" font-size="12.5" font-weight="400" fill="#0b0b0b">16-bit video, kbd, mouse</text>
 <path d="M214 1022h276a4 4 0 0 1 4 4v4a4 4 0 0 1 -4 4h-276z" fill="#2a78d6"><title>OS/2 2.0: 70% (77 of 110)</title></path>
 <text x="500" y="1032" font-size="11" fill="#52514e">70% · 77/110</text>

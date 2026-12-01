@@ -31,7 +31,7 @@ use super::ne_file16::NeArgs;
 const ERROR_PROC_NOT_FOUND: u32 = 127;
 const ERROR_BAD_LENGTH: u32 = 24;
 /// The built-in modules with a 16-bit entry point in the thunk tile.
-const MODULES16: [&str; 7] = ["DOSCALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "SESMGR", "NLS", "MSG"];
+const MODULES16: [&str; 8] = ["DOSCALLS", "QUECALLS", "VIOCALLS", "KBDCALLS", "MOUCALLS", "SESMGR", "NLS", "MSG"];
 
 /// The ordinal a `DosGetProcAddr` name asks for: `"#n"`, or a 1.x name.
 fn proc_ordinal(module: &str, name: &str) -> Option<u16> {
@@ -171,6 +171,7 @@ mod tests {
         assert!(l.ne_knows("DOSCALLS", 3), "DosEnterCritSec: no arguments");
         assert!(l.ne_knows("VIOCALLS", 19), "VioWrtTTY");
         assert!(!l.ne_knows("DOSCALLS", 69), "DosPortAccess");
-        assert!(!l.ne_knows("QUECALLS", 1), "no 16-bit thunks");
+        assert!(l.ne_knows("QUECALLS", 1), "DosReadQueue (ne_que16.rs)");
+        assert!(!l.ne_knows("PMWIN", 1), "no 16-bit thunks");
     }
 }

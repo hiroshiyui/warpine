@@ -18,7 +18,8 @@
  * (ne_fileinfo16.rs): handles, locks, path information, a pipe, DosCopy …;
  * extended attributes (ne_ea16.rs): DosOpen2, DosQPathInfo level 3,
  * DosEnumAttribute, DosFindFirst2 level 2, DosMkDir2; ne_misc16.rs: async
- * I/O, suballocation, DosFileIO, device and file-system queries.
+ * I/O, suballocation, DosFileIO, device and file-system queries;
+ * ne_que16.rs: a queue round trip, the NLS calls, DosSetProcCp.
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -44,6 +45,8 @@
 
 /* DosFileLocks takes two LONGs, offset and range, for each. */
 typedef struct { LONG lOffset; LONG lRange; } FILELOCK;
+/* DosReadQueue's QUEUERESULT: the writer's process and the event code. */
+typedef struct { USHORT pidProcess; USHORT usEventCode; } QUEUERESULT;
 
 static int checks, failures;
 
@@ -409,6 +412,40 @@ int main( int argc, char **argv )
         check( "-> no disks of its own", disks, 0 );
         check( "DosSetVec", DosSetVec( 0, (PFN)thread_returns, &prev ), 0 );
         check( "DosR2StackRealloc", DosR2StackRealloc( 512 ), 0 );
+    }
+
+    {
+        /* ne_que16.rs: a queue, the NLS calls, the code page. */
+        HQUEUE      hq, hq2;
+        QUEUERESULT qr;
+        USHORT      cb, n, owner, len;
+        ULONG       data;
+        BYTE        pri;
+        COUNTRYCODE cc;
+        COUNTRYINFO ci;
+        char        text[4];
+        USHORT      cps[2], cplen;
+        BYTE        collate[256];
+
+        check( "DosCreateQueue", DosCreateQueue( &hq, 0, "\\QUEUES\\NEDT" ), 0 );
+        check( "DosOpenQueue", DosOpenQueue( &owner, &hq2, "\\QUEUES\\NEDT" ), 0 );
+        check( "DosWriteQueue", DosWriteQueue( hq2, 77, 6, "hello", 0 ), 0 );
+        check( "DosQueryQueue", DosQueryQueue( hq, &n ) == 0 && n == 1, 1 );
+        check( "DosReadQueue", DosReadQueue( hq, (PULONG)&qr, &cb, &data, 0, 0, &pri, 0L ), 0 );
+        check( "-> the element in a segment", cb == 6 && _fstrcmp( (char FAR *)data, "hello" ) == 0, 1 );
+        check( "-> its event code", qr.usEventCode, 77 );
+        DosFreeSeg( (SEL)(data >> 16) );
+        check( "DosCloseQueue", DosCloseQueue( hq ), 0 );
+
+        cc.country = 0; cc.codepage = 0;
+        check( "DosGetCtryInfo", DosGetCtryInfo( sizeof( ci ), &cc, &ci, &len ), 0 );
+        check( "-> 38 bytes with a country", len == 38 && ci.country != 0, 1 );
+        strcpy( text, "abc" );
+        check( "DosCaseMap", DosCaseMap( 3, &cc, text ), 0 );
+        check( "-> ABC", strcmp( text, "ABC" ), 0 );
+        check( "DosGetCollate", DosGetCollate( sizeof( collate ), &cc, (PCHAR)collate, &len ), 0 );
+        check( "DosSetProcCp (850)", DosSetProcCp( 850, 0 ), 0 );
+        check( "-> DosGetCp says 850", DosGetCp( sizeof( cps ), cps, &cplen ) == 0 && cps[0] == 850, 1 );
     }
 
     exec_args( args, argv[0], "child 7" );

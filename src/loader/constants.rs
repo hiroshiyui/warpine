@@ -70,6 +70,9 @@ pub const PMWP_BASE: u32     = REXXAPI_BASE + 1024; // 28672
 pub const STUB_AREA_SIZE: u32 = PMWP_BASE + 1024; // 29696
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
+/// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
+/// range, past its ordinals): offsets below this from `QUECALLS_BASE`.
+pub const QUECALLS_16: u32 = 64;
 
 /// The ordinal base of a built-in module in the stub area: the import
 /// `MODULE.n` is the INT 3 stub at `MAGIC_API_BASE + base + n`, and the
