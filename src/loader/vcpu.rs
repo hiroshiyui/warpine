@@ -1108,6 +1108,17 @@ impl super::Loader {
                         // kill, the process end; 16-bit code takes no
                         // signal-handler call): it is made again at the
                         // thunk, where the top of the loop ends the thread.
+                        // DosExit(EXIT_THREAD, code) ends only this thread
+                        // (ne_thread16.rs), as the 32-bit DosExit does.
+                        if ordinal == super::ne_thread16::DOS16_EXIT {
+                            let regs = vcpu.get_regs().unwrap();
+                            let args = (vcpu.get_sregs().unwrap().ss.base as u32).wrapping_add(regs.rsp as u16 as u32 + 4);
+                            let code = self.guest_read::<u16>(args).unwrap_or(0);
+                            let terminate = self.guest_read::<u16>(args + 2).unwrap_or(1);
+                            if terminate == super::ne_thread16::EXIT_THREAD_16 {
+                                return ThreadEnd::Thread(u32::from(code));
+                            }
+                        }
                         interrupt::begin_call(tid, false);
                         let result = self.handle_ne_api_call(&mut *vcpu, vcpu_id, ordinal);
                         if interrupt::end_call() {

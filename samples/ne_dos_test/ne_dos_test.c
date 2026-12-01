@@ -7,7 +7,9 @@
  * Processes, time and errors (ne_proc16.rs): DosGetDateTime, DosSleep,
  * DosGetPrty / DosSetPrty, DosGetPPID, DosErrClass, DosError,
  * DosMemAvail, DosQSysInfo, DosEnterCritSec / DosExitCritSec, DosBeep,
- * DosExecPgm (synchronous, and asynchronous with DosCwait), DosKillProcess.
+ * DosExecPgm (synchronous, and asynchronous with DosCwait), DosKillProcess;
+ * DosCreateThread (ne_thread16.rs): a thread ending with DosExit(EXIT_THREAD)
+ * and one returning from its function.
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -27,6 +29,35 @@
 #define DKP_PROCESS         1
 
 static int checks, failures;
+
+/* Two threads (ne_thread16.rs): one ends with DosExit(EXIT_THREAD), the
+   other by returning from its function. Their stacks are in DGROUP, so SS
+   is DS, as the small model wants. */
+static char stack1[2048], stack2[2048];
+static volatile int ran1, ran2;
+
+/* The runtime's stack check compares SP with the main stack's limit;
+   these threads run on stacks of their own (_beginthread would set it). */
+#pragma off (check_stack)
+static VOID FAR thread_exits( VOID )
+{
+    ran1 = 1;
+    DosExit( EXIT_THREAD, 0 );
+}
+
+static VOID FAR thread_returns( VOID )
+{
+    ran2 = 1;
+}
+#pragma on (check_stack)
+
+/* Wait up to two seconds for *flag. */
+static int wait_for( volatile int *flag )
+{
+    int i;
+    for( i = 0; i < 200 && !*flag; i++ ) DosSleep( 10L );
+    return *flag;
+}
 
 static void check( const char *what, long got, long want )
 {
@@ -85,6 +116,17 @@ int main( int argc, char **argv )
     check( "DosEnterCritSec", DosEnterCritSec(), 0 );
     check( "DosExitCritSec", DosExitCritSec(), 0 );
     check( "DosBeep", DosBeep( 440, 10 ), 0 );
+
+    {
+        TID tid1 = 0, tid2 = 0;
+        check( "DosCreateThread", DosCreateThread( thread_exits, &tid1, (PBYTE)stack1 + sizeof( stack1 ) ), 0 );
+        check( "-> a new thread ID", tid1 > 1, 1 );
+        check( "-> it ran (DosExit(EXIT_THREAD))", wait_for( &ran1 ), 1 );
+        check( "DosCreateThread (a function that returns)",
+               DosCreateThread( thread_returns, &tid2, (PBYTE)stack2 + sizeof( stack2 ) ), 0 );
+        check( "-> it ran and ended", wait_for( &ran2 ), 1 );
+        check( "-> the process goes on", DosSleep( 50L ), 0 );
+    }
 
     exec_args( args, argv[0], "child 7" );
     check( "DosExecPgm (synchronous)", DosExecPgm( fail, sizeof( fail ), EXEC_SYNC, args, NULL, &res, argv[0] ), 0 );

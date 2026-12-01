@@ -463,6 +463,13 @@ impl super::Loader {
                         Err(rc) => rc,
                     }
                 }
+                // DosCreateThread(pfn:far, ptid:far, pbStack:far) — 145
+                // (ne_thread16.rs): the caller's DS for the new thread.
+                145 => {
+                    let ds = vcpu.get_sregs().map_or(0, |s| s.ds.selector);
+                    self.dos_create_thread16(vcpu_id, ds, (read_arg16(10), read_arg16(8)), read_far_ptr(4),
+                                             (read_arg16(2), read_arg16(0)))
+                }
                 // DosGetInfoSeg(pGlobalSeg:far, pLocalSeg:far) — ordinal 8
                 // Pascal: the last argument (pLocalSeg) is nearest the top.
                 8 => {
@@ -653,6 +660,7 @@ impl super::Loader {
                 144 => 24,       // DosExecPgm: 4 + 2 + 2 + 4 + 4 + 4 + 4
                 156 => 6,        // DosGetPPID: 2 + 4
                 166 => 8,        // DosQSysInfo: 2 + 4 + 2
+                145 => 12,       // DosCreateThread: 4 + 4 + 4 (ne_thread16.rs)
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))
