@@ -36,6 +36,7 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **Process tables** — the page tables all threads of a process share, which hold the page states of its memory (ADR-0114, ADR-0131).
 - **PDPT** — page-directory-pointer table: the four-entry table CR3 names under PAE paging; each Warpine thread has one in a page of its own (ADR-0131).
 - **Protected memory** — Warpine's own structures in guest memory (GDT, IDT, stubs, API thunks, page tables, PDPTs), which no API call reads or writes through a guest's pointer (ADR-0113).
+- **Registered subsystem** — a DLL routine a program installs with `VioRegister`, `KbdRegister` or `MouRegister` to replace or watch VIO, KBD or MOU calls; it answers a call or passes it on to the base subsystem (ADR-0137).
 - **REXX** — OS/2's scripting language; Warpine has its own interpreter and the REXX API (ADR-0081).
 - **Ring 0, ring 3** — the processor's most and least privileged levels; every guest runs at ring 3 (ADR-0113).
 - **SDK** — Warpine's C / C++ headers, runtime and tools for building OS/2 programs with GCC or clang (ADR-0096).
@@ -43,6 +44,7 @@ The OS/2 and Warpine terms these documents use, in alphabetical order. OS/2 term
 - **Session** — the Warpine processes started from one first program, which share one desktop, semaphores and shared memory (ADR-0020, ADR-0052).
 - **Shared arena** — the 32 MB of guest memory at the same address in every process of a session, holding shared memory blocks (ADR-0049).
 - **SOM** — System Object Model: IBM's language-neutral object system, on which the Workplace Shell is built (ADR-0122).
+- **Tiling** — OS/2's fixed mapping between 16-bit selectors and flat addresses: selector `(i << 3) | 7` covers the 64 KB tile at `i << 16`, so 16-bit and 32-bit code can convert addresses by arithmetic (ADR-0134).
 - **Thread-local memory (TLM)** — the per-thread words that `DosAllocThreadLocalMemory` hands out, at the same address in every thread (ADR-0088).
 - **TSS** — task state segment: the processor structure giving each thread its ring-0 stack (ADR-0113).
 - **Unverified** — a behaviour Warpine chose where public documentation is silent; each is listed in `doc/unverified.md`.
