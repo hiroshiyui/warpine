@@ -1,0 +1,4 @@
+RCDATA 1
+BEGIN
+  "hello\0"
+END

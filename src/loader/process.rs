@@ -378,13 +378,8 @@ impl super::Loader {
         let name = self.read_guest_string(psz_name);
         debug!("  DosQueryAppType('{}')", name);
 
-        let path = {
-            let dm = self.shared.drive_mgr.lock_or_recover();
-            match dm.resolve_to_host_path(&name) {
-                Some(p) => p,
-                None => return ERROR_FILE_NOT_FOUND,
-            }
-        };
+        // As DosExecPgm finds it: the program's own name is its file.
+        let Some(path) = self.resolve_program(&name) else { return ERROR_FILE_NOT_FOUND };
 
         if !path.exists() {
             return ERROR_FILE_NOT_FOUND;

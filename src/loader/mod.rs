@@ -108,6 +108,8 @@ mod kbd_line;
 mod ne_proc16;
 mod ne_thread16;
 mod sem16;
+mod ne_mod16;
+mod ne_names16;
 pub mod vio_text;
 mod process;
 pub mod locale;

@@ -10,7 +10,9 @@
  * DosExecPgm (synchronous, and asynchronous with DosCwait), DosKillProcess;
  * DosCreateThread (ne_thread16.rs): a thread ending with DosExit(EXIT_THREAD)
  * and one returning from its function; OS/2 1.x semaphores (sem16.rs): RAM
- * semaphores, a timer, DosMuxSemWait, a system semaphore a child clears.
+ * semaphores, a timer, DosMuxSemWait, a system semaphore a child clears;
+ * modules and resources (ne_mod16.rs): DOSCALLS loaded and called through
+ * DosGetProcAddr, an RCDATA resource (ne_dos_test.rc).
  * Run as "ne_dos_test child N" it exits with code N; "ne_dos_test wait"
  * sleeps until killed. Output lines are "ne_dos_test: <check>: ok" (or
  * FAIL); the exit code is the failures.
@@ -31,6 +33,8 @@
 #define TC_KILLPROCESS      3
 #define DKP_PROCESS         1
 #define CSEM_PUBLIC         1
+#define RT_RCDATA           9
+#define ERROR_PROC_NOT_FOUND 127
 
 static int checks, failures;
 
@@ -180,6 +184,30 @@ int main( int argc, char **argv )
         DosExecPgm( fail, sizeof( fail ), EXEC_ASYNC, args, NULL, &res, argv[0] );
         check( "DosSemWait (a child process clears it)", DosSemWait( hs, 10000L ), 0 );
         check( "DosCloseSem", DosCloseSem( hs ), 0 );
+    }
+
+    {
+        HMODULE  hmod;
+        PFN      pfn;
+        PIDINFO  pi2;
+        SEL      sel;
+        char     name[260];
+        USHORT   type;
+
+        check( "DosLoadModule (DOSCALLS)", DosLoadModule( fail, sizeof( fail ), "DOSCALLS", &hmod ), 0 );
+        check( "DosGetProcAddr by name", DosGetProcAddr( hmod, "DOSGETPID", &pfn ), 0 );
+        check( "-> the call works through it", ((USHORT (APIENTRY *)( PPIDINFO ))pfn)( &pi2 ) == 0 && pi2.pid == pi.pid, 1 );
+        check( "DosGetProcAddr by \"#n\"", DosGetProcAddr( hmod, "#94", &pfn ), 0 );
+        check( "DosGetProcAddr of a call Warpine lacks", DosGetProcAddr( hmod, "DOSPORTACCESS", &pfn ), ERROR_PROC_NOT_FOUND );
+        check( "DosGetModName", DosGetModName( hmod, sizeof( name ), name ), 0 );
+        check( "-> DOSCALLS.DLL", strstr( name, "DOSCALLS" ) != NULL, 1 );
+        check( "DosFreeModule", DosFreeModule( hmod ), 0 );
+        check( "DosLoadModule of no module", DosLoadModule( fail, sizeof( fail ), "NOSUCHDL", &hmod ), ERROR_FILE_NOT_FOUND );
+        check( "-> named in the failure buffer", strcmp( fail, "NOSUCHDL" ), 0 );
+        check( "DosGetResource", DosGetResource( 0, RT_RCDATA, 1, &sel ), 0 );
+        check( "-> its data", _fstrcmp( (char FAR *)MAKEP( sel, 0 ), "hello" ), 0 );
+        check( "DosGetResource of no resource", DosGetResource( 0, RT_RCDATA, 2, &sel ), ERROR_INVALID_PARAMETER );
+        check( "DosQAppType", DosQAppType( argv[0], &type ), 0 );
     }
 
     exec_args( args, argv[0], "child 7" );

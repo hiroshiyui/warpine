@@ -39,7 +39,7 @@ const OUT_BLOCK: u32 = 16;
 impl super::Loader {
     /// Run `f` with a block of `OUT_BLOCK` bytes for a 32-bit call's
     /// outputs, freed afterwards.
-    fn with_out_block(&self, f: impl FnOnce(u32) -> u32) -> u32 {
+    pub(crate) fn with_out_block(&self, f: impl FnOnce(u32) -> u32) -> u32 {
         let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc(OUT_BLOCK) else {
             return ERROR_NOT_ENOUGH_MEMORY;
         };
@@ -50,7 +50,7 @@ impl super::Loader {
     }
 
     /// Copy the ULONG at `from` to the USHORT at `to` (when `to` is given).
-    fn narrow16(&self, from: u32, to: u32) {
+    pub(crate) fn narrow16(&self, from: u32, to: u32) {
         if to != 0 {
             let v = self.guest_read::<u32>(from).unwrap_or(0);
             let _ = self.guest_write::<u16>(to, v as u16);

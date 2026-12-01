@@ -74,6 +74,17 @@ impl super::Loader {
                 i + 1, data_len, guest_addr, if seg.is_code() { "CODE" } else { "DATA" });
         }
 
+        // The resources (each a segment of its own) for DosGetResource.
+        {
+            let mut res = self.shared.resource_mgr.lock_or_recover();
+            for r in &ne_file.resources {
+                let i = usize::from(r.segment) - 1;
+                if let Some(seg) = ne_file.segment_table.get(i) {
+                    res.add(super::managers::EXE_RESOURCE_MODULE, r.type_id, r.name_id,
+                            NE_SEGMENT_BASE + i as u32 * TILE_SIZE, seg.actual_data_length());
+                }
+            }
+        }
         self.apply_ne_fixups(ne_file, &mut file)
     }
 
@@ -431,6 +442,9 @@ impl super::Loader {
         } else if (ordinal as u32) < KBDCALLS_BASE
             && let Some(rc) = self.ne_sem_call(vcpu_id, ordinal, &args) {
             rc
+        } else if (ordinal as u32) < KBDCALLS_BASE
+            && let Some(rc) = self.ne_mod_call(ordinal, &args) {
+            rc
         } else if (ordinal as u32) < KBDCALLS_BASE {
             match ordinal {
                 // DosExit(fTerminate:16, usExitCode:16) — Pascal: last pushed first
@@ -674,6 +688,15 @@ impl super::Loader {
                 162 => 4,                // DosFSRamSemClear: 4
                 29 | 30 => 12,           // DosTimerAsync / DosTimerStart: ULONG + HSEM + 4
                 31 => 2,                 // DosTimerStop: HTIMER
+                // ne_mod16.rs
+                44 => 14,                // DosLoadModule: 4 + 2 + 4 + 4
+                45 => 10,                // DosGetProcAddr: 2 + 4 + 4
+                46 => 2,                 // DosFreeModule: HMODULE
+                47 => 8,                 // DosGetModHandle: 4 + 4
+                48 => 8,                 // DosGetModName: 2 + 2 + 4
+                163 => 8,                // DosQAppType: 4 + 4
+                155 | 207 => 10,         // DosGetResource / DosGetResource2: 2 + 2 + 2 + 4
+                208 => 4,                // DosFreeResource: PBYTE
                 _ => 0,    // Unknown
             }
         } else if let Some(sig) = super::ne_sub16::Sub::of(u32::from(ordinal))

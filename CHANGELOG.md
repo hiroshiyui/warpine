@@ -7,6 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ## [Unreleased]
 
 ### Added
+- **16-bit modules and resources** (`ne_mod16.rs`): `DosLoadModule`, `DosGetModHandle`, `DosGetModName`, `DosFreeModule` and `DosGetProcAddr` (by ordinal or 1.x name, a far pointer into the 16-bit thunk tile) for the built-in modules; `DosGetResource` / `DosGetResource2` / `DosFreeResource` over a program's NE resource segments, which the NE parser now reads; `DosQAppType`. `ne_dos_test` (61 checks) calls `DosGetPID` through `DosGetProcAddr` and reads an RCDATA resource.
 - **OS/2 1.x semaphores and timers for 16-bit programs** (`sem16.rs`, ADR-0050 addendum): RAM semaphores (`DosSemSet`, `DosSemClear`, `DosSemWait`, `DosSemSetWait`, `DosSemRequest`), `DosMuxSemWait`, system semaphores shared by the session's processes (`DosCreateSem`, `DosOpenSem`, `DosCloseSem`; exclusive ones with an owner, `ERROR_SEM_OWNER_DIED` when it ends) as a new kind in the shared semaphore segment, `DosFSRamSemRequest` / `DosFSRamSemClear`, the PM variants, and `DosTimerAsync` / `DosTimerStart` / `DosTimerStop`. `ne_dos_test` (47 checks) has a thread and a child process clear semaphores.
 - **16-bit threads** (`ne_thread16.rs`): `DosCreateThread` starts a 16-bit thread at a far address on the program's stack, and `DosExit(EXIT_THREAD)` ends one thread instead of the process (it ended the process before); a thread function that returns ends its thread. `ne_dos_test` (35 checks) runs both kinds.
 - **16-bit process, time and error calls** (`ne_proc16.rs`): `DosExecPgm`, `DosCwait`, `DosKillProcess`, `DosGetPPID`, `DosSleep`, `DosGetDateTime` / `DosSetDateTime`, `DosBeep`, `DosGetPrty` / `DosSetPrty`, `DosSuspendThread` / `DosResumeThread`, `DosEnterCritSec` / `DosExitCritSec`, `DosError`, `DosErrClass`, `DosMemAvail` and `DosQSysInfo` for 16-bit programs, over the 32-bit calls. New sample `ne_dos_test` (29 checks) starts copies of itself.
@@ -47,6 +48,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **The planned 64-bit format is WE, the Warpine Executable** (was XE; ADR-0109 addendum): a 64-bit platform with an OS/2-style API, never called a 64-bit OS/2.
 
 ### Fixed
+- **`DosQueryAppType` of the program's own name** was not found (it is no file on drive C:); it now resolves names as `DosExecPgm` does.
 - **A 16-bit program's name**: an NE program's command line named it `C:\APP.EXE`, whatever its file, so it could not start a copy of itself; it now names its own file, as for LX programs.
 - **CP950 without the Hong Kong additions**: Traditional Chinese text was decoded as WHATWG Big5, so bytes in CP950's user-defined areas came out as HKSCS characters (some outside the BMP) OS/2's code page does not have. Those areas (lead bytes 0x81–0xA0, 0xFA–0xFE, and C7FD–C8FE) now decode to private-use characters in Windows' EUDC layout and encode back; Big5 and its ETEN extensions are unchanged.
 - **`KbdStringIn` in a window**: in the SDL and VIO windows it read the host's standard input instead of the window's keys, so a program's line input never came; it now reads the window's keys.

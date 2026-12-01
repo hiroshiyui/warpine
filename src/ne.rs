@@ -31,9 +31,21 @@ pub struct NeFile {
     pub non_resident_names: Vec<(String, u16)>,
     /// Raw imported names table data (for name-based relocation resolution).
     pub imported_names_data: Vec<u8>,
+    /// The resources (OS/2's NE resource table): each is a segment of its
+    /// own, the last `resource_segment_count` of the segment table.
+    pub resources: Vec<NeResource>,
     /// NE header file offset (for computing table positions).
     #[allow(dead_code)]
     ne_offset: u64,
+}
+
+/// One resource: its type and name IDs, and the (1-based) segment that
+/// holds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct NeResource {
+    pub type_id: u16,
+    pub name_id: u16,
+    pub segment: u16,
 }
 
 /// Segment offsets are 16-bit sector numbers shifted left by the header's
@@ -95,6 +107,24 @@ impl NeFile {
                    i + 1, seg.data_offset, seg.actual_data_length(), seg.flags,
                    seg.actual_min_alloc(),
                    if seg.is_code() { " [CODE]" } else { " [DATA]" });
+        }
+
+        // Read the resource table: OS/2's NE files have one (type, name)
+        // pair per resource segment, the last segments of the table (a
+        // count past the segments is no resource table).
+        let res_count = header.resource_segment_count;
+        let mut resources = Vec::new();
+        if res_count > 0 && res_count <= header.segment_count {
+            reader.seek(SeekFrom::Start(ne_offset + header.resource_table_offset as u64))?;
+            for i in 0..res_count {
+                let mut pair = [0u8; 4];
+                reader.read_exact(&mut pair)?;
+                resources.push(NeResource {
+                    type_id: u16::from_le_bytes([pair[0], pair[1]]),
+                    name_id: u16::from_le_bytes([pair[2], pair[3]]),
+                    segment: header.segment_count - res_count + i + 1,
+                });
+            }
         }
 
         // Read imported names table (raw bytes, needed for name resolution)
@@ -187,6 +217,7 @@ impl NeFile {
             resident_names,
             non_resident_names,
             imported_names_data,
+            resources,
             ne_offset,
         })
     }
