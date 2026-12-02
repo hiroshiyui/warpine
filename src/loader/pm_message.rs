@@ -262,16 +262,37 @@ impl Loader {
             let rect: [u32; RECTL_WORDS] = [x as u32, y as u32, x.saturating_add(cx) as u32, y.saturating_add(cy) as u32];
             ([MOCK_HAB, mode as u32, topic, sub, 0], rect)
         };
-        // Then the Help Manager (ADR-0143 addendum), unless a hook took
-        // the request (TRUE).
         let (mode, topic, sub) = (args[1] as i32, args[2], args[3]);
+        self.help_hooks_then_manager(tid, target, procs, (mode, topic, sub), rect)
+    }
+
+    /// The `HK_HELP` hooks `procs` with these arguments, then the Help
+    /// Manager (ADR-0143 addendum) unless a hook took the request (TRUE).
+    fn help_hooks_then_manager(&self, tid: u32, target: u32, procs: Vec<u32>, (mode, topic, sub): (i32, u32, u32),
+                               rect: [u32; RECTL_WORDS]) -> ApiResult {
         if procs.is_empty() {
             return self.help_request(tid, target, mode, topic, sub);
         }
+        let args = [MOCK_HAB, mode as u32, topic, sub, 0];
         let steps = procs.into_iter()
             .map(|p| CallStep::hook_with_block(p, args.to_vec(), rect.to_vec(), args.len() - 1, true))
             .collect();
         self.start_chain(CallChain::new(tid, steps, true, ChainThen::HelpAfterHooks { hwnd: target, mode, topic, sub }))
+    }
+
+    /// A help request from window `hwnd` (a message box's Help button)
+    /// with these hook arguments, its rectangle as `prcPosition`.
+    pub(crate) fn help_hook_call(&self, tid: u32, hwnd: u32, mode: i32, topic: u32, sub: u32) -> ApiResult {
+        let (hmq, rect) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let hmq = wm.get_window(hwnd).map_or(0, |w| w.hmq);
+            let hmq = if hmq != 0 { hmq } else { wm.thread_queue(tid).unwrap_or(0) };
+            let (x, y) = wm.window_origin(hwnd).unwrap_or((0, 0));
+            let (cx, cy) = wm.get_window(hwnd).map_or((0, 0), |w| (w.cx, w.cy));
+            (hmq, [x as u32, y as u32, x.saturating_add(cx) as u32, y.saturating_add(cy) as u32])
+        };
+        let procs = self.hooks_to_call(tid, hmq, HK_HELP);
+        self.help_hooks_then_manager(tid, hwnd, procs, (mode, topic, sub), rect)
     }
 }
 

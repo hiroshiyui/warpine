@@ -12,6 +12,8 @@
  *     (FALSE: its extended help, none defined: HM_EXT_HELP_UNDEFINED)
  *   - HM_EXT_HELP, HM_KEYS_HELP (HM_QUERY_KEYS_HELP's panel),
  *     HM_HELP_CONTENTS, HM_HELP_INDEX
+ *   - a message box's Help: the HK_HELP hook with HLPM_WINDOW and its id,
+ *     then its item in the active window's subtable
  *
  * The panel shown is read back as the help window's title: the window
  * that has the focus after help is shown is its text, whose parent is
@@ -24,19 +26,35 @@
  */
 #define INCL_WIN
 #define INCL_WINHELP
+#define INCL_WINHOOKS
+#define INCL_WINDIALOGS
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
 #include "pm_help_test.h"
 
 #ifndef HLPM_FRAME
-#define HLPM_FRAME (-1)   /* PM Reference, HM_HELPSUBITEM_NOT_FOUND */
+#define HLPM_FRAME  (-1)   /* PM Reference, HM_HELPSUBITEM_NOT_FOUND */
+#define HLPM_WINDOW (-2)
 #endif
 
 static int  passed, total;
 static HWND entry, button;
 static ULONG notfound_mp1, notfound_mp2, undefined_count;
 static BOOL handle_notfound;
+static ULONG hook_mode, hook_topic, hook_sub, hook_calls;
+
+/* An HK_HELP hook: notes its arguments and leaves the request to the
+ * Help Manager. */
+static BOOL EXPENTRY help_hook( HAB hab, ULONG mode, ULONG topic, ULONG sub, PRECTL pos )
+{
+    (void)hab; (void)pos;
+    hook_mode = mode;
+    hook_topic = topic;
+    hook_sub = sub;
+    hook_calls++;
+    return( FALSE );
+}
 
 static void check( const char *what, long got, long want )
 {
@@ -144,6 +162,28 @@ static void run_checks( HAB hab, HWND frame, HWND client )
     check( "HM_HELP_CONTENTS", (LONG)WinSendMsg( help, HM_HELP_CONTENTS, 0, 0 ), 0 );
     check_title( "-> the contents", "Contents" );
     check( "HM_HELP_INDEX: no index", (LONG)WinSendMsg( help, HM_HELP_INDEX, 0, 0 ), HMERR_INDEX_NOT_FOUND );
+
+    /* A message box's Help: the hook with its id, then its subtable item
+     * (the client is still the active window). */
+    {
+        struct { MB2INFO info; MB2D more; } mb;
+        HWND box;
+        memset( &mb, 0, sizeof( mb ) );
+        mb.info.cb = sizeof( mb );
+        mb.info.flStyle = MB_NONMODAL | MB_MOVEABLE;
+        mb.info.cButtons = 1;
+        strcpy( mb.info.mb2d[0].achText, "~OK" );
+        mb.info.mb2d[0].idButton = 1;
+        WinSetHook( hab, HMQ_CURRENT, HK_HELP, (PFN)help_hook, NULLHANDLE );
+        box = (HWND)WinMessageBox2( HWND_DESKTOP, frame, "Text", "Box", ID_MSGBOX, &mb.info );
+        check( "a non-modal message box", box != NULLHANDLE, TRUE );
+        WinSendMsg( box, WM_HELP, 0, MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) );
+        check( "its Help calls the HK_HELP hook", (LONG)hook_calls, 1 );
+        check( "-> HLPM_WINDOW, the box's id", hook_mode == (ULONG)HLPM_WINDOW && hook_topic == ID_MSGBOX && hook_sub == ID_MSGBOX, TRUE );
+        check_title( "-> then the box's subtable panel", "Folders" );
+        WinReleaseHook( hab, HMQ_CURRENT, HK_HELP, (PFN)help_hook, NULLHANDLE );
+        WinDestroyWindow( box );
+    }
 
     check( "WinDestroyHelpInstance", WinDestroyHelpInstance( help ), TRUE );
 }

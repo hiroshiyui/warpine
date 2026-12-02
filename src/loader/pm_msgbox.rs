@@ -29,8 +29,16 @@
 //! `MB_MOVEABLE` gives a box its system menu and lets it be moved; without
 //! it the box keeps its title bar but has no system menu and stays where it
 //! is (PM Reference: "Dialog is moveable", with a system menu of Move,
-//! Close and the window list). `MB_SYSTEMMODAL` is treated as
-//! application modal.
+//! Close and the window list). `MB_SYSTEMMODAL` disables, besides the
+//! owner, every other top-level frame of the process while the box is
+//! open (unverified: the Reference says only "system modal").
+//!
+//! The Help button's `WM_HELP` calls the queue's `HK_HELP` hooks with
+//! `HLPM_WINDOW` and the box's `idWindow` as topic and subtopic (the
+//! Reference: idWindow "is passed to the HK_HELP hook if the WM_HELP
+//! message is received by the message-box window"; which arguments is
+//! unverified), then, unless a hook took it, the Help Manager looks the id
+//! up as a field of its active window's subtable (ADR-0143 addendum).
 //!
 //! The layout — sizes, margins, where the text wraps — and the pictograms
 //! are Warpine's own. TODO(unverified): what a non-modal `WinMessageBox2`
@@ -329,6 +337,7 @@ impl Loader {
             wm.focus_hwnd = focus;
             if !nonmodal {
                 wm.begin_modal_dialog(h, true);
+                if spec.style & MB_SYSTEMMODAL != 0 { wm.begin_system_modal(h); }
             }
             (h, hmq, focus)
         };
@@ -477,7 +486,12 @@ impl Loader {
                 ApiResult::Normal(0)
             }
             WM_HELP => {
-                let parent = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.parent);
+                let (parent, is_box, id) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+                    .map_or((0, false, 0), |w| (w.parent, w.message_box, w.id));
+                if is_box {
+                    let tid = super::interrupt::current_vcpu().unwrap_or(0);
+                    return self.help_hook_call(tid, hwnd, super::pm_hook::HLPM_WINDOW, id, id);
+                }
                 if parent != 0 && parent != HWND_DESKTOP {
                     // TODO(unverified): PM sends it; Warpine posts it.
                     self.post_to_window(parent, WM_HELP, mp1, mp2);
@@ -681,6 +695,35 @@ mod tests {
         let label = d.children.iter().filter_map(|&c| wm.get_window(c))
             .find(|w| w.class_name == "WC_STATIC").map(|w| w.text.clone());
         assert_eq!(label.as_deref(), Some("Really?"));
+    }
+
+    /// MB_SYSTEMMODAL disables the process's other frames too, enabled
+    /// again when it ends; its Help calls the HK_HELP hooks with
+    /// HLPM_WINDOW and the box's id.
+    #[test]
+    fn a_system_modal_box_disables_every_frame_and_its_help_calls_the_hook() {
+        let (loader, frame) = with_owner();
+        let other = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.thread_queue(0).unwrap();
+            let other = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            let client = wm.create_window("App".into(), other, hmq);
+            wm.frame_to_client.insert(other, client);
+            wm.get_window_mut(other).unwrap().visible = true;
+            other
+        };
+        let dlg = open(&loader, frame, MB_OK | MB_HELP | MB_SYSTEMMODAL);
+        let disabled = |h: u32| loader.shared.window_mgr.lock_or_recover().get_window(h).unwrap().style & WS_DISABLED != 0;
+        assert!(disabled(frame) && disabled(other), "the owner and the other frame");
+        assert!(!disabled(dlg));
+        // Help: the hook with HLPM_WINDOW and the box's id.
+        loader.win_set_hook(0, super::super::pm_hook::HMQ_CURRENT, super::super::pm_hook::HK_HELP, 0x7000);
+        let ApiResult::CallChain(c) = loader.procless_dialog_message(dlg, WM_HELP, 0, 0) else { panic!("the hook") };
+        let Some(super::super::pm_hook::CallStep::Guest { proc_addr: 0x7000, args, .. }) = c.steps.front() else { panic!() };
+        assert_eq!(args[1..4], [super::super::pm_hook::HLPM_WINDOW as u32, 0, 0]);
+        loader.procless_dialog_message(dlg, WM_COMMAND, MBID_OK, 0);
+        loader.shared.window_mgr.lock_or_recover().finish_modal_dialog(dlg);
+        assert!(!disabled(frame) && !disabled(other), "enabled again");
     }
 
     #[test]

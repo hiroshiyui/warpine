@@ -143,6 +143,9 @@ pub struct OS2Window {
     /// While a modal dialog runs: the owner frame it disabled (0 = none),
     /// enabled again when the dialog ends.
     pub modal_owner: u32,
+    /// While a system-modal message box runs: the other frames it
+    /// disabled, enabled again when it ends.
+    pub modal_disabled: Vec<u32>,
     /// Destroy the dialog when its modal loop ends (WinDlgBox; a dialog run
     /// by WinProcessDlg stays until the program destroys it).
     pub destroy_on_dismiss: bool,
@@ -945,6 +948,7 @@ impl WindowManager {
             dialog_dismissed: false,
             dialog_result: 0,
             modal_owner: 0,
+            modal_disabled: Vec::new(),
             destroy_on_dismiss: false,
             frame_flags: 0,
             msgbox_icon: 0,
@@ -2199,6 +2203,23 @@ impl WindowManager {
         }
     }
 
+    /// A system-modal dialog (`MB_SYSTEMMODAL`): besides its owner, every
+    /// other enabled top-level frame of this process is disabled while it
+    /// runs (unverified: the Reference says only "system modal"; other
+    /// programs' windows are not reached).
+    pub fn begin_system_modal(&mut self, dialog: u32) {
+        use super::constants::WS_DISABLED;
+        let owner = self.windows.get(&dialog).map_or(0, |w| w.modal_owner);
+        let others: Vec<u32> = self.windows.iter()
+            .filter(|&(&h, w)| h != dialog && h != owner && w.parent == super::constants::HWND_DESKTOP && w.visible
+                    && w.style & WS_DISABLED == 0 && self.is_frame(h) && !self.is_foreign(h))
+            .map(|(&h, _)| h).collect();
+        for &h in &others {
+            if let Some(w) = self.windows.get_mut(&h) { w.style |= WS_DISABLED; }
+        }
+        if let Some(d) = self.windows.get_mut(&dialog) { d.modal_disabled = others; }
+    }
+
     /// End the modal loop of `dialog`: take it off the screen
     /// (`close_dialog`), enable the owner frame it disabled, and destroy it
     /// when it was started that way. Returns the dialog result
@@ -2224,8 +2245,9 @@ impl WindowManager {
         if owner != 0 && let Some(f) = self.windows.get_mut(&owner) {
             f.style &= !WS_DISABLED;
         }
-        if let Some(d) = self.windows.get_mut(&dialog) {
-            d.modal_owner = 0;
+        let others = self.windows.get_mut(&dialog).map(|d| { d.modal_owner = 0; std::mem::take(&mut d.modal_disabled) }).unwrap_or_default();
+        for h in others {
+            if let Some(f) = self.windows.get_mut(&h) { f.style &= !WS_DISABLED; }
         }
         (if dismissed { result } else { DID_CANCEL }, destroy)
     }

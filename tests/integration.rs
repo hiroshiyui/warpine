@@ -4500,11 +4500,12 @@ fn gui_pm_error_test_reports_last_errors() {
 /// reaching the frame (the focus window's item, a menu item's), the
 /// active window set by HM_SET_ACTIVE_WINDOW, HM_HELPSUBITEM_NOT_FOUND and
 /// HM_EXT_HELP_UNDEFINED, HM_EXT_HELP, HM_KEYS_HELP / HM_QUERY_KEYS_HELP,
-/// HM_HELP_CONTENTS and HM_HELP_INDEX; panels from WPHELP.HLP, read back
+/// HM_HELP_CONTENTS and HM_HELP_INDEX, a message box's Help through the
+/// HK_HELP hook and its subtable item; panels from WPHELP.HLP, read back
 /// as the help window's title.
 #[test]
 fn gui_pm_help_test_follows_the_help_tables() {
-    assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 18, "8000 quit\n", &[]);
+    assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 22, "8000 quit\n", &[]);
 }
 
 /// pm_profile_test: PMSHAPI profiles — PrfWriteProfileString / Data,

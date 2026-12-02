@@ -4,6 +4,7 @@
 #define ID_ENTRY      10
 #define ID_BUTTON     11
 #define ID_MENU_ITEM  300
+#define ID_MSGBOX     400
 #define HELP_TABLE    100
 #define SUB_FRAME     101
 #define SUB_CLIENT    102
