@@ -91,6 +91,9 @@
 #define CMA_PARENT                    0x0001
 #define CMA_TOP                       0x0001
 #define CMA_ARRANGESELECTED           0x0002
+#define CMA_USER                      0x0020
+#define CMA_AVAIL                     0x0001
+#define CMA_UNAVAIL                   0x0002
 #define CMA_BOTTOM                    0x0002
 #define CMA_DELTA                     0x0002
 #define CMA_FIRSTCHILD                0x0002
@@ -138,6 +141,7 @@
 #define CN_ENDEDIT                    0x0073
 #define CN_COLLAPSETREE               0x0074
 #define CN_EXPANDTREE                 0x0075
+#define CN_GRIDRESIZED                0x0089
 #define CN_HELP                       0x0076
 #define CN_CONTEXTMENU                0x0077
 #define CRA_SELECTED                  0x0001

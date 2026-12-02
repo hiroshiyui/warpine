@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2664 unit tests (no KVM required)
+cargo test                        # 2665 unit tests (no KVM required)
 cargo test --test integration     # 239 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```
@@ -312,6 +312,7 @@ Warpine follows a near-clean-room policy: API behaviour is derived from public d
 - [The Config.sys Documentation Project](https://www.edm2.com/index.php?title=CONFIG.SYS_-_Commands#THREADS) (EDM/2), IBM's Redbook [GG24-3730](https://www.os2.kr/komh/os2books/gg243730/249_L2_Exercise4MultipleThr.html) (os2.kr) and Arca Noae's [ArcaOS kernel errata](https://www.arcanoae.com/wiki/arcaos/kernel-errata/) — secondary sources for CONFIG.SYS's `THREADS=` (64 to 4095, 64 without the statement); IBM's *Command Reference* itself was not found online as text.
 - [Keyboard Scan Codes](https://www.stanislavs.org/helppc/scan_codes.html) (HelpPC) — the PC BIOS's extended key codes (function, cursor and editing keys, with Shift, Ctrl and Alt) a terminal's keys become.
 - [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) — the sequences a terminal sends for function, cursor and editing keys, and their modifier parameter.
+- [GRIDINFO](https://www.edm2.com/index.php/GRIDINFO), [GRIDSQUARE](https://www.edm2.com/index.php/GRIDSQUARE), [CM_SETGRIDINFO](https://www.edm2.com/index.php/CM_SETGRIDINFO), [CM_QUERYGRIDINFO](https://www.edm2.com/index.php/CM_QUERYGRIDINFO), [CN_GRIDRESIZED](https://www.edm2.com/index.php/CN_GRIDRESIZED) (EDM/2) — the container's grid squares: their marks (`CMA_AVAIL` / `CMA_UNAVAIL`) for the `CMA_USER` arrangement, and the notification after the grid is resized.
 - [WinQuerySysValue](https://www.edm2.com/index.php/WinQuerySysValue) (EDM/2) — the system values: `SV_SWAPBUTTON`, the double-click time and area (the system font's character width by half its height), and the menu roll-down / roll-up delays applying while the button is down.
 - [KbdStringIn](http://www.edm2.com/index.php/KbdStringIn) (EDM/2) — the template a line's `cchIn` leaves for the next call's line-editing keys, and binary mode's two-byte extended keys.
 - [VioPrtSc](https://www.edm2.com/index.php/VioPrtSc), [VioPrtScToggle](https://www.edm2.com/index.php/VioPrtScToggle), [VIOOVERSCAN](https://www.edm2.com/index.php/VIOOVERSCAN) (EDM/2) — print screen reserved for the session manager (`ERROR_VIO_SMG_ONLY`), the overscan (border) colour request.

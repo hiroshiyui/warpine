@@ -13,7 +13,9 @@
  *   ICONS (client (246, 8), 240 x 300): the icon view of six records, one
  *     inserted at the bottom of the stacking (RECORDINSERT.zOrder
  *     CMA_BOTTOM), arranged on a 72 x 70 grid (CM_SETGRIDINFO,
- *     CM_ARRANGE CMA_ARRANGEGRID); CM_ERASERECORD and CM_INVALIDATERECORD;
+ *     CM_ARRANGE CMA_ARRANGEGRID), and with square 2 marked unavailable
+ *     (GRIDINFO.pGrid) CMA_USER puts the second icon in square 3;
+ *     CM_ERASERECORD and CM_INVALIDATERECORD;
  *     CM_QUERYVIEWPORTRECT(CMA_WORKSPACE). It is subclassed and paints its
  *     own background (CA_OWNERPAINTBACKGROUND: CM_PAINTBACKGROUND with an
  *     OWNERBACKGROUND); a direct edit of "Two" (CM_OPENEDIT) is kept when
@@ -47,6 +49,9 @@
 static HAB  hab;
 static HWND frame, client, tree, icons;
 static PRECORDCORE alpha, a2, beta, gamma, icon_rec[6];
+/* The icon view's grid squares (CM_QUERYGRIDINFO / CM_SETGRIDINFO pGrid). */
+#define MAX_SQUARES 64
+static GRIDSQUARE squares[MAX_SQUARES];
 static int  n_checks = 0;
 static int  n_passed = 0;
 static TREEITEMDESC alpha_desc;
@@ -234,6 +239,23 @@ static void build_icons( void )
     check( "CM_ARRANGE on the grid", (LONG)WinSendMsg( icons, CM_ARRANGE, MPFROMLONG( CMA_ARRANGEGRID ), 0 ), TRUE );
     check( "... one square apart", icon_rec[1]->ptlIcon.x - icon_rec[0]->ptlIcon.x, 72 );
     check( "... a row down", icon_rec[0]->ptlIcon.y - icon_rec[3]->ptlIcon.y, 70 );
+
+    /* The grid's squares: square 2 marked unavailable, CMA_USER skips it. */
+    if( gi.cGridSquares > 0 && gi.cGridSquares <= MAX_SQUARES ) {
+        gi.pGrid = squares;
+        check( "CM_QUERYGRIDINFO with pGrid", (LONG)WinSendMsg( icons, CM_QUERYGRIDINFO, MPFROMP( &gi ), 0 ), TRUE );
+        check( "... square 2 available, beside square 1",
+               squares[1].ulNumber == 2 && squares[1].ulState == CMA_AVAIL
+               && squares[1].rctlSquare.xLeft == squares[0].rctlSquare.xRight, TRUE );
+        squares[1].ulState = CMA_UNAVAIL;
+        check( "CM_SETGRIDINFO marks square 2", (LONG)WinSendMsg( icons, CM_SETGRIDINFO, MPFROMP( &gi ), 0 ), TRUE );
+        check( "CM_ARRANGE CMA_USER", (LONG)WinSendMsg( icons, CM_ARRANGE, MPFROMLONG( CMA_USER ), 0 ), TRUE );
+        check( "... Two in square 3, past the unavailable one",
+               icon_rec[1]->ptlIcon.x - icon_rec[0]->ptlIcon.x, 2 * 72 );
+        gi.pGrid = NULL;
+    } else {
+        check( "a grid of squares", gi.cGridSquares, -1 );
+    }
 
     /* Stacking: put "Under" where "One" is; One is on top there. */
     icon_rec[5]->ptlIcon = icon_rec[0]->ptlIcon;

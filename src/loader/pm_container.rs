@@ -95,6 +95,12 @@ pub const CN_ENDEDIT: u32 = 115;
 pub const CN_SCROLL: u32 = 110;
 pub const CN_COLLAPSETREE: u32 = 116;
 pub const CN_EXPANDTREE: u32 = 117;
+pub const CN_GRIDRESIZED: u32 = 137;
+/// `CM_ARRANGE`'s pattern of the available grid squares, and a square's
+/// marks (`GRIDSQUARE.ulState`).
+pub const CMA_USER: u32 = 0x0020;
+pub const CMA_AVAIL: u32 = 0x0001;
+pub const CMA_UNAVAIL: u32 = 0x0002;
 
 pub const CCS_EXTENDSEL: u32 = 0x0000_0001;
 pub const CCS_MULTIPLESEL: u32 = 0x0000_0002;
@@ -302,6 +308,18 @@ const EXPANDER: i32 = 9;
 const TREE_PICTURE: i32 = 16;
 /// The largest grid square (`CM_SETGRIDINFO`).
 const MAX_GRID: i32 = 1024;
+/// The most grid squares `CM_SETGRIDINFO` / `CM_QUERYGRIDINFO` read or
+/// write through `GRIDINFO.pGrid`.
+const MAX_GRID_SQUARES: usize = 4096;
+/// `GRIDINFO`: cb, cxGrid, cyGrid, sGridRows, sGridCols, cGridSquares, pGrid.
+const GI_CX: u32 = 4;
+const GI_CY: u32 = 6;
+const GI_ROWS: u32 = 8;
+const GI_COLS: u32 = 10;
+const GI_SQUARES: u32 = 12;
+const GI_PGRID: u32 = 16;
+/// `GRIDSQUARE`: ulNumber, ulState, rctlSquare.
+const GRIDSQUARE_SIZE: u32 = 24;
 /// Icon sizes when `slBitmapOrIcon` is 0: `SV_CXICON` and the mini icon
 /// (`CV_MINI`, and Warpine's tree-view default).
 pub const ICON_SIZE: i32 = 32;
@@ -493,6 +511,12 @@ pub struct CnrState {
     pub erased: HashSet<u32>,
     /// The icon view's grid square (`CM_SETGRIDINFO`); `None`: Warpine's.
     pub grid: Option<(i32, i32)>,
+    /// The grid squares marked `CMA_UNAVAIL` (by number), until the grid
+    /// is resized.
+    pub unavail: HashSet<u32>,
+    /// The grid's rows and columns when last seen, to tell the owner when
+    /// they change (`CN_GRIDRESIZED`).
+    pub grid_dims: Option<(i32, i32)>,
     /// The target emphasis of a drag over the container whose owner
     /// accepts the drop.
     pub target: Option<TargetEmph>,
@@ -545,6 +569,7 @@ impl CnrState {
             info: CnrInfo { window_attr: CV_ICON, ..CnrInfo::default() },
             top: 0, anchor: None, mini: style & CCS_MINIRECORDCORE != 0, sort: None, next_sort_id: 0, filter: None, edit: None, edit_text: None,
             hscroll: [0; 2], split_drag: None, title_cell: 0, zorder: Vec::new(), erased: HashSet::new(), grid: None,
+            unavail: HashSet::new(), grid_dims: None,
             target: None,
         }
     }
@@ -814,6 +839,31 @@ pub fn tree_lines(depths: &[u16]) -> Vec<(u64, bool)> {
 /// two lines of text, at least 64 pels across, with the arrangement gap.
 pub fn default_grid((iw, ih): (i32, i32)) -> (i32, i32) {
     (iw.max(64) + ARRANGE_GAP, ih + icon_text_h(2) + ARRANGE_GAP)
+}
+
+/// `CM_ARRANGE`'s patterns.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Arrange { Standard, Grid, User }
+
+/// A container's grid (see [`Loader::cnr_grid`]).
+#[derive(Clone, Copy, Debug)]
+struct Grid { square: (i32, i32), rows: i32, cols: i32, height: i32 }
+
+/// The grid of a `width` × `height` work area in squares `cx` × `cy`:
+/// (rows, columns), at least one of each.
+pub fn grid_dims((cx, cy): (i32, i32), width: i32, height: i32) -> (i32, i32) {
+    ((height / cy.max(1)).max(1), (width / cx.max(1)).max(1))
+}
+
+/// Grid square `number`'s rectangle (xLeft, yBottom, xRight, yTop) in a
+/// work area `height` pels tall with `cols` columns: squares are numbered
+/// from 1, row by row from the upper left (TODO(unverified): the PM
+/// Reference says a square's number "identifies its location", not how).
+pub fn grid_square_rect(number: u32, (cx, cy): (i32, i32), cols: i32, height: i32) -> (i32, i32, i32, i32) {
+    let k = number.saturating_sub(1) as i32;
+    let (c, r) = (k % cols.max(1), k / cols.max(1));
+    let top = height - r * cy;
+    (c * cx, top - cy, c * cx + cx, top)
 }
 
 /// Grid arrangement (`CMA_ARRANGEGRID`): the `ptlIcon` of `n` items of
@@ -2063,30 +2113,29 @@ impl Loader {
             }
             // mp1 = search after (CMA_FIRST = from the start), mp2 = PQUERYRECFROMRECT.
             CM_QUERYRECORDFROMRECT => self.cnr_record_from_rect(hwnd, mp1, mp2).map_or(minus1, ApiResult::Normal),
-            // mp1 = CMA_ARRANGESTANDARD / CMA_ARRANGEGRID, mp2 = 0 or CMA_ARRANGESELECTED.
+            // mp1 = CMA_ARRANGESTANDARD / CMA_ARRANGEGRID / CMA_USER, mp2 = 0 or CMA_ARRANGESELECTED.
             CM_ARRANGE => {
-                if ![CMA_ARRANGESTANDARD, CMA_ARRANGEGRID].contains(&mp1) || mp2 & !CMA_ARRANGESELECTED != 0 { return Some(ok(false)); }
-                ok(self.cnr_arrange(hwnd, mp1 == CMA_ARRANGEGRID, mp2 & CMA_ARRANGESELECTED != 0))
+                let pattern = match mp1 {
+                    CMA_ARRANGESTANDARD => Arrange::Standard,
+                    CMA_ARRANGEGRID => Arrange::Grid,
+                    CMA_USER => Arrange::User,
+                    _ => return Some(ok(false)),
+                };
+                if mp2 & !CMA_ARRANGESELECTED != 0 { return Some(ok(false)); }
+                ok(self.cnr_arrange(hwnd, pattern, mp2 & CMA_ARRANGESELECTED != 0))
             }
-            // mp1 = PGRIDINFO: the grid square (cxGrid, cyGrid).
-            CM_SETGRIDINFO => {
-                let (Some(cx), Some(cy)) = (self.guest_read::<i16>(mp1.wrapping_add(4)), self.guest_read::<i16>(mp1.wrapping_add(6)))
-                else { return Some(ok(false)) };
-                let (cx, cy) = (i32::from(cx), i32::from(cy));
-                if mp1 == 0 || !(1..=MAX_GRID).contains(&cx) || !(1..=MAX_GRID).contains(&cy) { return Some(ok(false)); }
-                self.with_cnr(hwnd, |s, _| s.grid = Some((cx, cy)));
-                ok(true)
-            }
-            // mp1 = PGRIDINFO out: the square, the rows and columns of the work area.
-            CM_QUERYGRIDINFO => {
-                let Some(snap) = self.snapshot(hwnd).filter(|_| mp1 != 0) else { return Some(ok(false)) };
-                let (cx, cy) = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(snap.icon()));
-                let rows = snap.frame().rows;
-                let (gc, gr) = ((rows.2 / cx).max(1), (rows.3 / cy).max(1));
-                let w16 = |o: u32, v: i32| self.guest_write::<i16>(mp1.wrapping_add(o), v.clamp(0, i32::from(i16::MAX)) as i16);
-                let ok_all = w16(4, cx).and(w16(6, cy)).and(w16(8, gr)).and(w16(10, gc))
-                    .and(self.guest_write::<u32>(mp1.wrapping_add(12), (gr * gc) as u32));
-                ok(ok_all.is_some())
+            // mp1 = PGRIDINFO in, mp2 = bRepaint. With pGrid, its squares'
+            // marks (cxGrid / cyGrid ignored); else the square cxGrid ×
+            // cyGrid, Warpine's when both are 0.
+            CM_SETGRIDINFO => ok(mp1 != 0 && self.cnr_set_grid(hwnd, mp1, mp2 != 0)),
+            // mp1 = PGRIDINFO in / out: the square, the rows and columns of
+            // the work area, their count, and with pGrid each square.
+            CM_QUERYGRIDINFO => ok(mp1 != 0 && self.cnr_query_grid(hwnd, mp1)),
+            // A new size: the owner hears of a grid with other rows or
+            // columns (CN_GRIDRESIZED), every square available again.
+            WM_SIZE => {
+                self.cnr_grid_resized(hwnd);
+                return None;
             }
             // mp1 = record: erased from the view until it is invalidated.
             CM_ERASERECORD => {
@@ -2428,7 +2477,7 @@ impl Loader {
     /// `CM_ARRANGE` (standard): place the shown top-level records in rows
     /// from the upper left of the work area (see [`arrange_icons`]),
     /// writing their `ptlIcon`, and scroll back to the workspace origin.
-    fn cnr_arrange(&self, hwnd: u32, grid: bool, selected_only: bool) -> bool {
+    fn cnr_arrange(&self, hwnd: u32, pattern: Arrange, selected_only: bool) -> bool {
         let Some(snap) = self.snapshot(hwnd) else { return false };
         let font = Painter::new(self, 0, hwnd).font();
         let mut recs: Vec<u32> = if snap.view() == View::Icon { snap.rows.iter().map(|&(r, _)| r).collect() } else {
@@ -2445,11 +2494,22 @@ impl Loader {
         }).collect();
         let icon = icon_size(&CnrInfo { window_attr: CV_ICON | (snap.info.window_attr & CV_MINI), ..snap.info }, snap.mini);
         let rows = snap.plain_frame().rows;
-        let places = if grid {
-            let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(icon));
-            arrange_grid(recs.len(), icon, square, rows.2 - SCROLLBAR_W, rows.3)
-        } else {
-            arrange_icons(&items, icon, rows.2 - SCROLLBAR_W, rows.3, snap.info.line_spacing as i32)
+        let places = match pattern {
+            Arrange::Grid => {
+                let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(icon));
+                arrange_grid(recs.len(), icon, square, rows.2 - SCROLLBAR_W, rows.3)
+            }
+            // The available grid squares in their order, the squares past
+            // the grid after them.
+            Arrange::User => {
+                let Some(g) = self.cnr_grid(hwnd) else { return false };
+                let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
+                (1u32..).filter(|n| !unavail.contains(n)).take(recs.len()).map(|n| {
+                    let (l, _, _, t) = grid_square_rect(n, g.square, g.cols, g.height);
+                    (l + (g.square.0 - icon.0) / 2, t - ARRANGE_GAP / 2 - icon.1)
+                }).collect()
+            }
+            Arrange::Standard => arrange_icons(&items, icon, rows.2 - SCROLLBAR_W, rows.3, snap.info.line_spacing as i32),
         };
         for (&r, &(px, py)) in recs.iter().zip(&places) {
             let _ = self.guest_write::<u32>(r.wrapping_add(RC_PTLX), px as u32);
@@ -2460,10 +2520,96 @@ impl Loader {
         true
     }
 
+    /// The container's grid: its square, rows and columns over the work
+    /// area, and the work area's height.
+    fn cnr_grid(&self, hwnd: u32) -> Option<Grid> {
+        let snap = self.snapshot(hwnd)?;
+        let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(snap.icon()));
+        let rows = snap.frame().rows;
+        let (r, c) = grid_dims(square, rows.2, rows.3);
+        Some(Grid { square, rows: r, cols: c, height: rows.3 })
+    }
+
+    /// `CM_SETGRIDINFO` from the `GRIDINFO` at `gi`; `repaint`: the view
+    /// drawn again at once (TODO(unverified): records are not moved; the
+    /// Reference names repositioning only by its absence without it).
+    fn cnr_set_grid(&self, hwnd: u32, gi: u32, repaint: bool) -> bool {
+        let rd16 = |o: u32| self.guest_read::<i16>(gi.wrapping_add(o)).map(i32::from);
+        let (Some(cx), Some(cy), Some(pgrid)) = (rd16(GI_CX), rd16(GI_CY), self.guest_read::<u32>(gi.wrapping_add(GI_PGRID)))
+        else { return false };
+        if pgrid != 0 {
+            // One GRIDSQUARE for each square of the grid: their marks.
+            let Some(g) = self.cnr_grid(hwnd) else { return false };
+            let count = ((g.rows * g.cols) as usize).min(MAX_GRID_SQUARES);
+            let mut unavail = HashSet::new();
+            for k in 0..count as u32 {
+                let at = pgrid.wrapping_add(k * GRIDSQUARE_SIZE);
+                let (Some(number), Some(state)) = (self.guest_read::<u32>(at), self.guest_read::<u32>(at.wrapping_add(4)))
+                else { return false };
+                if number == 0 || number as usize > count || ![CMA_AVAIL, CMA_UNAVAIL].contains(&state) { return false; }
+                if state == CMA_UNAVAIL { unavail.insert(number); }
+            }
+            self.with_cnr(hwnd, |s, _| s.unavail = unavail);
+        } else if cx == 0 && cy == 0 {
+            self.with_cnr(hwnd, |s, _| s.grid = None);
+        } else if (1..=MAX_GRID).contains(&cx) && (1..=MAX_GRID).contains(&cy) {
+            self.with_cnr(hwnd, |s, _| s.grid = Some((cx, cy)));
+        } else {
+            return false;
+        }
+        // The grid as it is now, so a later size tells of a change from it.
+        if let Some(g) = self.cnr_grid(hwnd) {
+            self.with_cnr(hwnd, |s, _| s.grid_dims = Some((g.rows, g.cols)));
+        }
+        if repaint { self.repaint_control(hwnd); }
+        true
+    }
+
+    /// `CM_QUERYGRIDINFO` into the `GRIDINFO` at `gi`; with its pGrid, each
+    /// square (number, mark, rectangle in the container window).
+    fn cnr_query_grid(&self, hwnd: u32, gi: u32) -> bool {
+        let Some(g) = self.cnr_grid(hwnd) else { return false };
+        let count = g.rows * g.cols;
+        let w16 = |o: u32, v: i32| self.guest_write::<i16>(gi.wrapping_add(o), v.clamp(0, i32::from(i16::MAX)) as i16);
+        if w16(GI_CX, g.square.0).and(w16(GI_CY, g.square.1)).and(w16(GI_ROWS, g.rows)).and(w16(GI_COLS, g.cols))
+            .and(self.guest_write::<u32>(gi.wrapping_add(GI_SQUARES), count as u32)).is_none() {
+            return false;
+        }
+        let Some(pgrid) = self.guest_read::<u32>(gi.wrapping_add(GI_PGRID)) else { return false };
+        if pgrid == 0 { return true; }
+        let unavail = self.with_cnr(hwnd, |s, _| s.unavail.clone()).unwrap_or_default();
+        (1..=(count as usize).min(MAX_GRID_SQUARES) as u32).all(|n| {
+            let at = pgrid.wrapping_add((n - 1) * GRIDSQUARE_SIZE);
+            let (l, b, r, t) = grid_square_rect(n, g.square, g.cols, g.height);
+            let state = if unavail.contains(&n) { CMA_UNAVAIL } else { CMA_AVAIL };
+            [n, state, l as u32, b as u32, r as u32, t as u32].iter().enumerate()
+                .all(|(i, &v)| self.guest_write::<u32>(at.wrapping_add(i as u32 * 4), v).is_some())
+        })
+    }
+
+    /// After a size change: when the grid's rows or columns changed, every
+    /// square is available again and the owner hears the new ones
+    /// (`CN_GRIDRESIZED`, mp2 = MPFROM2SHORT(rows, columns)).
+    fn cnr_grid_resized(&self, hwnd: u32) {
+        let Some(g) = self.cnr_grid(hwnd) else { return };
+        let changed = self.with_cnr(hwnd, |s, _| {
+            let old = s.grid_dims.replace((g.rows, g.cols));
+            let changed = old.is_some_and(|o| o != (g.rows, g.cols));
+            if changed { s.unavail.clear(); }
+            changed
+        }).unwrap_or(false);
+        if changed {
+            self.shared.window_mgr.lock_or_recover().queue_owner_call(OwnerCall {
+                control: hwnd,
+                kind: OwnerCallKind::ContainerValue { code: CN_GRIDRESIZED as u16, mp2: (g.rows as u32 & 0xFFFF) | (g.cols as u32) << 16 },
+            });
+        }
+    }
+
     /// `CCS_AUTOPOSITION`: arrange the icon view after records changed.
     fn cnr_autoposition(&self, hwnd: u32) {
         let auto = self.with_cnr(hwnd, |s, style| style & CCS_AUTOPOSITION != 0 && view_of(s.info.window_attr) == View::Icon);
-        if auto == Some(true) { self.cnr_arrange(hwnd, false, false); }
+        if auto == Some(true) { self.cnr_arrange(hwnd, Arrange::Standard, false); }
     }
 
     /// `CM_QUERYRECORDRECT`: record `rec`'s rectangle; in the icon view
@@ -4997,6 +5143,82 @@ mod tests {
         assert_eq!(f.ptl(r[0]), (222, 6), "the others stay");
         f.loader.guest_write::<i16>(BUF + 0x384, 0).unwrap();
         assert_eq!(f.send(CM_SETGRIDINFO, BUF + 0x380, 0), 0, "an empty square");
+    }
+
+    /// Grid squares: numbered row by row, marked through pGrid, read back
+    /// with their rectangles; CMA_USER arranges into the available ones; a
+    /// size that changes the grid clears the marks and tells the owner.
+    #[test]
+    fn grid_squares_marks_and_resizing() {
+        let f = fixture(0);
+        let r = f.named(&["a", "b", "c"], 0);
+        let gi = BUF + 0x380;
+        let squares = BUF + 0x800;
+        let set_square = |cx: i16, cy: i16, pgrid: u32| {
+            f.wr(gi, 20);
+            f.loader.guest_write::<i16>(gi + 4, cx).unwrap();
+            f.loader.guest_write::<i16>(gi + 6, cy).unwrap();
+            f.wr(gi + 16, pgrid);
+        };
+        set_square(100, 50, 0);
+        assert_eq!(f.send(CM_SETGRIDINFO, gi, 0), 1);
+        // The grid: 2 columns (298 / 100) by 3 rows (the work area's height / 50).
+        f.wr(gi + 16, 0);
+        assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1);
+        let rd16 = |a: u32| f.loader.guest_read::<i16>(a).unwrap() as i32;
+        let (rows, cols) = (rd16(gi + 8), rd16(gi + 10));
+        assert_eq!(cols, 2);
+        assert!(rows >= 2, "{rows} rows");
+        let count = f.rd(gi + 12);
+        assert_eq!(count, (rows * cols) as u32);
+        // Each square read back: its number, available, square 2 to the
+        // right of square 1, square 3 below it.
+        f.wr(gi + 16, squares);
+        assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1);
+        let sq = |n: u32| { let a = squares + (n - 1) * 24; (0..6).map(|i| f.rd(a + 4 * i) as i32).collect::<Vec<_>>() };
+        assert_eq!(sq(1)[..2], [1, CMA_AVAIL as i32]);
+        assert_eq!((sq(1)[2], sq(1)[4]), (0, 100), "square 1 at the left");
+        assert_eq!((sq(2)[2], sq(2)[5]), (100, sq(1)[5]), "square 2 beside it");
+        assert_eq!((sq(3)[2], sq(3)[5]), (0, sq(1)[3]), "square 3 under square 1");
+        // Square 2 marked unavailable: CMA_USER skips it.
+        f.wr(squares + 24 + 4, CMA_UNAVAIL);
+        assert_eq!(f.send(CM_SETGRIDINFO, gi, 1), 1);
+        f.wr(squares + 24 + 4, 0);
+        assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1);
+        assert_eq!(f.rd(squares + 24 + 4), CMA_UNAVAIL, "the mark kept");
+        assert_eq!(f.send(CM_ARRANGE, CMA_USER, 0), 1);
+        assert_eq!(f.ptl(r[0]).0, (100 - ICON_SIZE) / 2, "a in square 1");
+        assert_eq!(f.ptl(r[1]).0, f.ptl(r[0]).0, "b in square 3, under a");
+        assert!(f.ptl(r[1]).1 < f.ptl(r[0]).1);
+        assert_eq!(f.ptl(r[2]).0, 100 + (100 - ICON_SIZE) / 2, "c in square 4");
+        // A bad mark or number refuses the whole grid.
+        f.wr(squares + 4, 7);
+        assert_eq!(f.send(CM_SETGRIDINFO, gi, 0), 0, "an unknown mark");
+        f.wr(squares + 4, CMA_AVAIL);
+        f.wr(squares, count + 1);
+        assert_eq!(f.send(CM_SETGRIDINFO, gi, 0), 0, "a number past the grid");
+        f.wr(squares, 1);
+        // Both sizes 0 and no pGrid: Warpine's default square again.
+        set_square(0, 0, 0);
+        assert_eq!(f.send(CM_SETGRIDINFO, gi, 0), 1);
+        set_square(100, 50, 0);
+        assert_eq!(f.send(CM_SETGRIDINFO, gi, 0), 1);
+        // Wider: another column; the owner hears the new grid, the marks are gone.
+        std::mem::take(&mut f.loader.shared.window_mgr.lock_or_recover().owner_calls);
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(f.cnr).unwrap().cx = 330;
+        let _ = f.loader.dispatch_builtin_control(f.cnr, WM_SIZE, 0, 0);
+        let told: Vec<(u32, u32)> = std::mem::take(&mut f.loader.shared.window_mgr.lock_or_recover().owner_calls)
+            .into_iter().filter_map(|c| match c.kind {
+                OwnerCallKind::ContainerValue { code, mp2 } => Some((u32::from(code), mp2)),
+                _ => None,
+            }).collect();
+        assert_eq!(told, vec![(CN_GRIDRESIZED, rows as u32 | 3 << 16)], "3 columns now");
+        f.wr(gi + 16, squares);
+        assert_eq!(f.send(CM_QUERYGRIDINFO, gi, 0), 1);
+        assert_eq!(f.rd(squares + 24 + 4), CMA_AVAIL, "every square available again");
+        // The same size again: nothing to tell.
+        let _ = f.loader.dispatch_builtin_control(f.cnr, WM_SIZE, 0, 0);
+        assert!(f.loader.shared.window_mgr.lock_or_recover().owner_calls.is_empty());
     }
 
     #[test]
