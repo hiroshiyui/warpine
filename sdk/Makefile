@@ -70,7 +70,13 @@ $(OS2_BUILD)/include/%.h $(OS2_BUILD)/wps/%.ih &: include/%.idl $(WPS_IDLS) $(SO
 $(OS2_BUILD)/wps/%.o: wps/%.c $(OS2_BUILD)/wps/%.ih $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
 	$(CC) $(WPS_CFLAGS) -c $< -o $@
 
-$(OS2_LIBWPS): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o)
+# libwps code that is not a class (no bindings of its own): the folder
+# picker of the pop-up menu.
+WPS_EXTRA = wppick
+$(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o): $(OS2_BUILD)/wps/%.o: wps/%.c $(WPS_HEADERS) wps/wpsint.h $(HEADERS)
+	$(CC) $(WPS_CFLAGS) -c $< -o $@
+
+$(OS2_LIBWPS): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o)
 	rm -f $@
 	$(AR) rcs $@ $^
 

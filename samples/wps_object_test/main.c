@@ -424,6 +424,105 @@ static int load_mode( void )
  * list and the object's record's in-use emphasis; icons. */
 #define OPEN_NOTE ( OPEN_USER + 1 )
 extern int note_views_opened, note_views_closed, note_read_aloud;
+/* The open folder picker (wppick.c): the frame whose client is of its
+ * class, or NULLHANDLE. */
+static HWND find_picker( void )
+{
+    HENUM e = WinBeginEnumWindows( HWND_DESKTOP );
+    HWND  w, found = NULLHANDLE;
+    char  cls[64];
+    while( !found && ( w = WinGetNextWindow( e ) ) != NULLHANDLE ) {
+        HWND client = WinWindowFromID( w, FID_CLIENT );
+        if( client && WinQueryClassName( client, sizeof( cls ), cls ) && strcmp( cls, "WrpFolderPicker" ) == 0 ) found = w;
+    }
+    WinEndEnumWindows( e );
+    return( found );
+}
+
+/* The picker's tree record of folder `name` under its root (C:\), chosen
+ * alone; FALSE when it is not there. */
+static BOOL pick( HWND picker, const char *name )
+{
+    HWND            tree = WinWindowFromID( WinWindowFromID( picker, FID_CLIENT ), 10 );
+    PMINIRECORDCORE root = (PMINIRECORDCORE)WinSendMsg( tree, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+    PMINIRECORDCORE r;
+    if( !root || root == (PMINIRECORDCORE)-1 ) return( FALSE );
+    for( r = (PMINIRECORDCORE)WinSendMsg( tree, CM_QUERYRECORD, MPFROMP( root ), MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) );
+         r && r != (PMINIRECORDCORE)-1;
+         r = (PMINIRECORDCORE)WinSendMsg( tree, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+        if( stricmp( r->pszIcon, name ) == 0 ) {
+            WinSendMsg( tree, CM_SETRECORDEMPHASIS, MPFROMP( root ), MPFROM2SHORT( FALSE, CRA_SELECTED ) );
+            WinSendMsg( tree, CM_SETRECORDEMPHASIS, MPFROMP( r ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
+            return( TRUE );
+        }
+    }
+    return( FALSE );
+}
+
+/* The picker's answer: its new name, then OK or Cancel. */
+static void answer( HWND picker, const char *name, USHORT button )
+{
+    HWND client = WinWindowFromID( picker, FID_CLIENT );
+    if( name ) WinSetWindowText( WinWindowFromID( client, 11 ), (PSZ)name );
+    WinSendMsg( client, WM_COMMAND, MPFROMSHORT( button ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, TRUE ) );
+}
+
+/* The pop-up menu's Copy, Move and Create shadow: a folder picker each,
+ * its tree of the folders under C:\, the action into the folder chosen. */
+static void picker_checks( void )
+{
+    char      full[CCHMAXPATH];
+    WPObject *file, *to, *o;
+    HWND      picker;
+    int       shadows = 0;
+    HAB       hab = WinInitialize( 0 );
+    HMQ       hmq = WinCreateMsgQueue( hab, 0 );
+    DosCreateDir( "C:\\WPSPICK", NULL );
+    DosCreateDir( "WPSPSRC", NULL );
+    make_file( "WPSPSRC\\p.txt", "pick" );
+    DosQueryPathInfo( "WPSPSRC\\p.txt", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, full );
+    to = (WPObject *)_wpclsQueryFolder( _WPObject, "C:\\WPSPICK", FALSE );
+    if( !file || !to ) {
+        check( "the picker's files", FALSE );
+        WinDestroyMsgQueue( hmq );
+        WinTerminate( hab );
+        return;
+    }
+    /* Copy, under a new name. */
+    picker = _wpMenuItemSelected( file, NULLHANDLE, WPMENUID_COPY ) ? find_picker() : NULLHANDLE;
+    check( "WPMENUID_COPY: a folder picker", picker != NULLHANDLE );
+    check( "... its tree holds C:\\'s folders", picker && pick( picker, "WPSPICK" ) );
+    if( picker ) answer( picker, "copied.txt", DID_OK );
+    check( "... OK: copied there under the new name, the picker gone",
+           exists( "C:\\WPSPICK\\copied.txt" ) && exists( "WPSPSRC\\p.txt" ) && find_picker() == NULLHANDLE );
+    /* Cancel: nothing happens. */
+    picker = _wpMenuItemSelected( file, NULLHANDLE, WPMENUID_MOVE ) ? find_picker() : NULLHANDLE;
+    if( picker ) answer( picker, NULL, DID_CANCEL );
+    check( "WPMENUID_MOVE, Cancel: nothing moved, the picker gone",
+           picker && exists( "WPSPSRC\\p.txt" ) && find_picker() == NULLHANDLE );
+    /* Create shadow, then Move. */
+    picker = _wpMenuItemSelected( file, NULLHANDLE, WPMENUID_CREATESHADOW ) ? find_picker() : NULLHANDLE;
+    if( picker && pick( picker, "WPSPICK" ) ) answer( picker, NULL, DID_OK );
+    for( o = _wpQueryContent( (WPFolder *)to, NULL, QC_FIRST ); o; o = _wpQueryContent( (WPFolder *)to, o, QC_NEXT ) )
+        if( _somIsA( o, _WPShadow ) && _wpQueryShadowedObject( (WPShadow *)o, FALSE ) == file ) shadows++;
+    check( "WPMENUID_CREATESHADOW: a shadow of it in the folder chosen", picker && shadows == 1 );
+    picker = _wpMenuItemSelected( file, NULLHANDLE, WPMENUID_MOVE ) ? find_picker() : NULLHANDLE;
+    if( picker && pick( picker, "WPSPICK" ) ) answer( picker, "moved.txt", DID_OK );
+    check( "WPMENUID_MOVE, OK: moved there under the new name",
+           picker && exists( "C:\\WPSPICK\\moved.txt" ) && !exists( "WPSPSRC\\p.txt" ) && _wpQueryFolder( file ) == (WPFolder *)to );
+    /* The shadow and the folder go with the folder. */
+    for( o = _wpQueryContent( (WPFolder *)to, NULL, QC_FIRST ); o; o = _wpQueryContent( (WPFolder *)to, NULL, QC_FIRST ) ) {
+        if( !_somIsA( o, _WPShadow ) ) break;
+        _wpFree( o );
+    }
+    _wpDelete( to, 0 );
+    DosDeleteDir( "WPSPSRC" );
+    check( "... and the picker's folder deleted", !exists( "C:\\WPSPICK" ) );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+}
+
 static void view_checks( void )
 {
     HAB         hab = WinInitialize( 0 );
@@ -483,13 +582,20 @@ static void view_checks( void )
         POINTL at = { 10, 10 };
 #define HAS( m, id ) ( (BOOL)WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, FALSE ), 0 ) )
         menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
-        check( "wpDisplayMenu: Open and Delete, no Close without a view",
-               menu && HAS( menu, WPMENUID_OPEN ) && HAS( menu, WPMENUID_DELETE ) && !HAS( menu, WPMENUID_CLOSE ) );
+        check( "wpDisplayMenu: Open, Copy, Move, Create shadow and Delete, no Close without a view",
+               menu && HAS( menu, WPMENUID_OPEN ) && HAS( menu, WPMENUID_COPY ) && HAS( menu, WPMENUID_MOVE )
+               && HAS( menu, WPMENUID_CREATESHADOW ) && HAS( menu, WPMENUID_DELETE ) && !HAS( menu, WPMENUID_CLOSE ) );
         text[0] = '\0';
         WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x6501, sizeof( text ) ), MPFROMP( text ) );
         check( "wpInsertPopupMenuItems: the class's item from its resource, last", strcmp( text, "Read ~aloud" ) == 0
-               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 2 ), 0 ) ) == 0x6501 );
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 5 ), 0 ) ) == 0x6501 );
         WinDestroyWindow( menu );
+        _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NOCOPY | OBJSTYLE_NOMOVE );
+        menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        check( "wpFilterPopupMenu: no Copy for OBJSTYLE_NOCOPY, no Move for OBJSTYLE_NOMOVE",
+               menu && !HAS( menu, WPMENUID_COPY ) && !HAS( menu, WPMENUID_MOVE ) && HAS( menu, WPMENUID_CREATESHADOW ) );
+        WinDestroyWindow( menu );
+        _wpSetStyle( note, _wpQueryStyle( note ) & ~( OBJSTYLE_NOCOPY | OBJSTYLE_NOMOVE ) );
         _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NODELETE );
         frame = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );
         menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
@@ -911,6 +1017,7 @@ int main( int argc, char **argv )
     view_checks();
     copy_move_checks();
     dos_move_checks();
+    picker_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

@@ -59,6 +59,17 @@ void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, 
 #define WRP_WPS_DESKTOP_PATH "C:\\Desktop"
 WPObject *wrp_wps_make_system_folder( const char *id );
 
+/* A tree view's record: its folder's folders as its children, unless it has
+ * some; an expanded record: its children's folders, one level ahead
+ * (wpfolder.c). */
+void wrp_wps_tree_children( HWND cnr, PMINIRECORDCORE rec );
+void wrp_wps_tree_expanded( HWND cnr, PMINIRECORDCORE rec );
+/* The folder picker of the pop-up menu's Copy, Move and Create shadow
+ * (wppick.c): a window that does `action` (WPMENUID_COPY / _MOVE /
+ * _CREATESHADOW) with obj into the folder chosen; its frame, or NULLHANDLE. */
+#define WRP_WPS_PICKER_CLASS "WrpFolderPicker"
+HWND wrp_wps_pick_folder( WPObject *obj, ULONG action );
+
 /* A file's EA value (SOMMalloc'd, its size at *len; NULL when it has none)
  * and setting one (len 0 removes it); at most WRP_WPS_MAX_EA_VALUE bytes
  * (wpfsys.c). */

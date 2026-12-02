@@ -982,12 +982,16 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
 /* ---- WPObject: pop-up menus ---- */
 
 /* The standard items WPObject's menu has, as far as their actions exist:
- * Open, Delete and, while a view is open, Close. Settings, Copy, Move,
- * Create shadow, Print and Help join when their dialogs do. */
+ * Open; Copy, Move and Create shadow (a folder picker, wppick.c); Delete;
+ * and, while a view is open, Close. Settings, Print and Help join when
+ * their dialogs do. */
 static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
-    { CTXT_OPEN,   WPMENUID_OPEN,   "~Open" },
-    { CTXT_DELETE, WPMENUID_DELETE, "~Delete" },
-    { CTXT_CLOSE,  WPMENUID_CLOSE,  "C~lose" },
+    { CTXT_OPEN,   WPMENUID_OPEN,         "~Open" },
+    { CTXT_COPY,   WPMENUID_COPY,         "~Copy..." },
+    { CTXT_MOVE,   WPMENUID_MOVE,         "~Move..." },
+    { CTXT_LINK,   WPMENUID_CREATESHADOW, "Create ~shadow..." },
+    { CTXT_DELETE, WPMENUID_DELETE,       "~Delete" },
+    { CTXT_CLOSE,  WPMENUID_CLOSE,        "C~lose" },
 };
 
 static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub, const char *text )
@@ -1004,7 +1008,7 @@ static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub,
 SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, HWND hwndClient, PPOINTL ptlPopupPt,
                                             ULONG ulMenuType, ULONG ulReserved )
 {
-    ULONG  flags = CTXT_OPEN | CTXT_DELETE;
+    ULONG  flags = CTXT_OPEN | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
     HWND   menu;
     size_t i;
     (void)ulReserved;
@@ -1087,6 +1091,9 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     case WPMENUID_OPEN:   return( _wpViewObject( somSelf, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE );
     case WPMENUID_DELETE: return( _wpDelete( somSelf, 0 ) == OK_DELETE );
     case WPMENUID_CLOSE:  return( _wpClose( somSelf ) );
+    case WPMENUID_COPY:
+    case WPMENUID_MOVE:
+    case WPMENUID_CREATESHADOW: return( wrp_wps_pick_folder( somSelf, ulMenuId ) != NULLHANDLE );
     default:              return( FALSE );
     }
 }

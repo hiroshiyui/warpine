@@ -357,7 +357,6 @@ static void empty_view( WPFolder *folder, HWND cnr )
     (void)folder;
 }
 
-static void tree_expanded( HWND cnr, PMINIRECORDCORE rec );
 static void store_icons( WPFolder *somSelf, HWND cnr );
 
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -374,7 +373,7 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
             return( 0 );
         }
         if( SHORT2FROMMP( mp1 ) == CN_EXPANDTREE ) {
-            if( mp2 ) tree_expanded( view_cnr( hwnd ), (PMINIRECORDCORE)mp2 );
+            if( mp2 ) wrp_wps_tree_expanded( view_cnr( hwnd ), (PMINIRECORDCORE)mp2 );
             return( 0 );
         }
         if( SHORT2FROMMP( mp1 ) == CN_CONTEXTMENU ) {
@@ -531,7 +530,7 @@ static SHORT EXPENTRY by_title( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID stor
 }
 
 /* A tree record's folders as its children, unless it has some already. */
-static void tree_children( HWND cnr, PMINIRECORDCORE rec )
+void wrp_wps_tree_children( HWND cnr, PMINIRECORDCORE rec )
 {
     WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec ), *sub;
     PMINIRECORDCORE child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ),
@@ -546,12 +545,12 @@ static void tree_children( HWND cnr, PMINIRECORDCORE rec )
 /* A tree record expanded: its children's folders come in, so that each of
  * them shows whether it can be expanded in turn (the tree fills in as it is
  * opened, one level ahead of what is shown). */
-static void tree_expanded( HWND cnr, PMINIRECORDCORE rec )
+void wrp_wps_tree_expanded( HWND cnr, PMINIRECORDCORE rec )
 {
     PMINIRECORDCORE child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ),
                                                          MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) );
     while( child && child != (PMINIRECORDCORE)-1 ) {
-        tree_children( cnr, child );
+        wrp_wps_tree_children( cnr, child );
         child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( child ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) );
     }
 }
@@ -567,7 +566,7 @@ static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
         PMINIRECORDCORE rec;
         if( tree && !_somIsA( obj, _WPFolder ) ) continue;
         rec = _wpCnrInsertObject( obj, cnr, NULL, NULL, NULL );
-        if( tree && rec ) tree_children( cnr, rec );
+        if( tree && rec ) wrp_wps_tree_children( cnr, rec );
     }
     if( view == OPEN_CONTENTS ) {
         WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
