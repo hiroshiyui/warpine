@@ -57,6 +57,8 @@ pub const CM_INSERTDETAILFIELDINFO: u32 = 0x0338;
 pub const CM_INSERTRECORD: u32 = 0x0339;
 pub const CM_INVALIDATEDETAILFIELDINFO: u32 = 0x033a;
 pub const CM_INVALIDATERECORD: u32 = 0x033b;
+/// Sent by a `CA_OWNERPAINTBACKGROUND` container to itself; mp1 = `POWNERBACKGROUND`.
+pub const CM_PAINTBACKGROUND: u32 = 0x033c;
 pub const CM_QUERYCNRINFO: u32 = 0x033d;
 pub const CM_QUERYDETAILFIELDINFO: u32 = 0x033e;
 pub const CM_QUERYRECORD: u32 = 0x0340;
@@ -119,6 +121,8 @@ pub const CA_OWNERDRAW: u32 = 0x0000_4000;
 pub const CA_TITLEREADONLY: u32 = 0x0008_0000;
 pub const CA_ORDEREDTARGETEMPH: u32 = 0x0001_0000;
 pub const CA_MIXEDTARGETEMPH: u32 = 0x0020_0000;
+/// The program paints the background (`CM_PAINTBACKGROUND`).
+pub const CA_OWNERPAINTBACKGROUND: u32 = 0x0010_0000;
 
 pub const CFA_RIGHT: u32 = 0x0000_0002;
 pub const CFA_CENTER: u32 = 0x0000_0004;
@@ -1759,6 +1763,17 @@ impl Loader {
         let lo = mp2 & 0xFFFF;
         let hi = (mp2 >> 16) as u16;
         Some(match msg {
+            // The focus left the editing MLE other than by a click on the
+            // container (Tab, another window, WinSetFocus): the edit is
+            // kept, as a plain click keeps it (TODO(unverified): PM's
+            // choice between keeping and discarding here).
+            WM_CONTROL if mp1 & 0xFFFF == CID_MLE && mp1 >> 16 == super::constants::MLN_KILLFOCUS => {
+                let mle_focused = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    wm.find_child_by_id(hwnd, CID_MLE).is_some_and(|m| m == wm.focus_hwnd)
+                };
+                ok(!mle_focused && self.cnr_close_edit_keeping_focus(hwnd))
+            }
             WM_BUTTON1DOWN => {
                 // A click ends an edit: Alt+click discards it, a plain one
                 // keeps it. Alt+click on a record's text starts one.
@@ -2292,6 +2307,19 @@ impl Loader {
     /// discarded at once, `CN_ENDEDIT`. The MLE is hidden and the focus
     /// goes back to the container.
     pub(crate) fn cnr_close_edit(&self, hwnd: u32, save: bool) -> bool {
+        let closed = self.cnr_end_edit(hwnd, save);
+        if closed { self.set_focus_window(hwnd); }
+        closed
+    }
+
+    /// Keep the edit of container `hwnd` after the focus has gone
+    /// elsewhere, leaving the focus where it is.
+    fn cnr_close_edit_keeping_focus(&self, hwnd: u32) -> bool {
+        self.cnr_end_edit(hwnd, true)
+    }
+
+    /// [`Self::cnr_close_edit`] without moving the focus.
+    fn cnr_end_edit(&self, hwnd: u32, save: bool) -> bool {
         let Some(Some(session)) = self.with_cnr(hwnd, |c, _| c.edit.take()) else { return false };
         let text = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -2311,7 +2339,6 @@ impl Loader {
         } else {
             self.queue_edit_note(hwnd, CN_ENDEDIT, session.block(hwnd, 0));
         }
-        self.set_focus_window(hwnd);
         self.repaint_control(hwnd);
         true
     }
@@ -3022,8 +3049,50 @@ impl Loader {
     /// Items the owner draws (`CA_OWNERDRAW`: every record's icon and
     /// text; `CFA_OWNER`: the cells of that details column) get their
     /// background and are queued as owner calls (`WM_DRAWITEM`).
+    /// With `CA_OWNERPAINTBACKGROUND` a subclassed container is asked to
+    /// paint the background first (`CM_PAINTBACKGROUND`, an owner call).
     pub(super) fn paint_container(&self, p: &Painter, hwnd: u32, rect: (i32, i32, i32, i32)) {
         self.paint_container_parts(p, hwnd, rect, None);
+        let (attr, subclassed) = {
+            let attr = self.with_cnr(hwnd, |s, _| s.info.window_attr).unwrap_or(0);
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (attr, wm.get_window(hwnd).is_some_and(|w| w.pfn_wp != 0))
+        };
+        if attr & CA_OWNERPAINTBACKGROUND != 0 && subclassed {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let pending = |c: &OwnerCall| c.control == hwnd && matches!(c.kind, OwnerCallKind::ContainerBackground);
+            if !wm.owner_calls.iter().any(pending) {
+                // Before the items the owner draws, so they land on it.
+                let at = wm.owner_calls.iter().position(|c| c.control == hwnd).unwrap_or(wm.owner_calls.len());
+                wm.owner_calls.insert(at, OwnerCall { control: hwnd, kind: OwnerCallKind::ContainerBackground });
+            }
+        }
+    }
+
+    /// How to send `CM_PAINTBACKGROUND` to container `hwnd`: to its own
+    /// (subclassed) procedure, mp1 = an `OWNERBACKGROUND` for the whole
+    /// window (`idWindow` = the container's id; TODO(unverified): a split
+    /// details view is asked once, not per pane).
+    pub(crate) fn container_background_setup(&self, hwnd: u32) -> super::pm_owner::OwnerSetup {
+        let Some((wnd_proc, id, cx, cy)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .map(|w| (w.pfn_wp, w.id, w.cx, w.cy)) else { return super::pm_owner::OwnerSetup::Skip };
+        if wnd_proc == 0 { return super::pm_owner::OwnerSetup::Skip; }
+        let hps = self.owner_ps(hwnd);
+        let block = vec![hwnd, hps, 0, 0, cx as u32, cy as u32, id];
+        super::pm_owner::OwnerSetup::Call { wnd_proc, owner: hwnd, msg: CM_PAINTBACKGROUND, mp1: 0, mp2: 0, block, hps }
+    }
+
+    /// The container answered `CM_PAINTBACKGROUND`: TRUE (`painted`) puts
+    /// its contents back over the program's background; FALSE keeps the
+    /// container's own.
+    pub(crate) fn container_background_done(&self, hwnd: u32, painted: bool) {
+        if !painted { return; }
+        let (frame, rect) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.find_frame_for_hwnd(hwnd), wm.get_abs_rect_in_frame(hwnd))
+        };
+        let p = Painter::new(self, frame, hwnd).clipped_to(rect);
+        self.paint_container_contents(&p, hwnd, rect);
     }
 
     /// Paint one part of record `rec` (`fi`: its details-view column,
@@ -3035,8 +3104,19 @@ impl Loader {
 
     /// Paint the whole container, or with `only` just that item part
     /// (see [`Self::paint_container_item`]).
-    fn paint_container_parts(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32),
+    fn paint_container_parts(&self, p: &Painter, hwnd: u32, rect: (i32, i32, i32, i32),
                              only: Option<(u32, u32, u32)>) {
+        self.paint_container_with(p, hwnd, rect, only, true);
+    }
+
+    /// Everything but the background (over a program's
+    /// `CM_PAINTBACKGROUND`).
+    fn paint_container_contents(&self, p: &Painter, hwnd: u32, rect: (i32, i32, i32, i32)) {
+        self.paint_container_with(p, hwnd, rect, None, false);
+    }
+
+    fn paint_container_with(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32),
+                            only: Option<(u32, u32, u32)>, background: bool) {
         let Some(snap) = self.snapshot(hwnd) else { return };
         let full = only.is_none();
         let want = |rec: u32, fi: u32, part: u32| only.is_none_or(|o| o == (rec, fi, part));
@@ -3051,7 +3131,7 @@ impl Loader {
             // The scroll bars first: a bar this paint hides must not keep
             // its place out of the painting.
             self.cnr_sync_scrollbar(hwnd, &snap);
-            p.fill((x, y, x + cx - 1, y + cy - 1), bg);
+            if background { p.fill((x, y, x + cx - 1, y + cy - 1), bg); }
             // The border.
             p.fill((x, y, x + cx - 1, y), BORDER_COLOR);
             p.fill((x, y + cy - 1, x + cx - 1, y + cy - 1), BORDER_COLOR);
@@ -4060,6 +4140,28 @@ mod tests {
     }
 
     #[test]
+    fn an_edit_is_kept_when_the_focus_leaves_without_a_click() {
+        let f = fixture(0);
+        f.set_view(CV_TEXT);
+        let r = f.named(&["old"], 0);
+        assert_eq!(f.send(WM_BUTTON1DOWN, Fx::at(20, 1 + 198 - 9), KC_ALT << 16), 1);
+        let mle = f.loader.shared.window_mgr.lock_or_recover().find_child_by_id(f.cnr, CID_MLE).expect("the MLE");
+        f.notes();
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(mle).unwrap().text = "new".into();
+        let kill = (MLN_KILLFOCUS << 16) | CID_MLE;
+        assert_eq!(f.send(WM_CONTROL, kill, mle), 0, "still focused: a stale notice changes nothing");
+        assert!(f.notes().is_empty());
+        // The focus goes to another window (Tab, WinSetFocus): the edit is
+        // kept, and the focus stays where it went.
+        f.loader.shared.window_mgr.lock_or_recover().focus_hwnd = 0;
+        assert_eq!(f.send(WM_CONTROL, kill, mle), 1);
+        assert_eq!(f.notes(), vec![(CN_REALLOCPSZ, [CNREDITDATA_SIZE, f.cnr, r[0], 0, r[0] + RC_PSZTEXT, 4, ID])]);
+        assert!(!f.loader.shared.window_mgr.lock_or_recover().get_window(mle).unwrap().visible);
+        assert_eq!(f.loader.shared.window_mgr.lock_or_recover().focus_hwnd, 0);
+        assert_eq!(f.send(WM_CONTROL, kill, mle), 0, "nothing open any more");
+    }
+
+    #[test]
     fn direct_editing_asks_the_owner_and_copies_the_text() {
         let f = fixture(0);
         f.set_view(CV_TEXT);
@@ -4568,6 +4670,46 @@ mod tests {
         f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter().filter_map(|c| match c.kind {
             OwnerCallKind::ContainerDrawItem { rec, fi, part } => Some((rec, fi, part)), _ => None,
         }).collect()
+    }
+
+    #[test]
+    fn a_subclassed_container_paints_its_own_background() {
+        use crate::gui::surface::DrawOp;
+        let f = fixture(0);
+        f.set_view(CV_TEXT | CA_OWNERDRAW | CA_OWNERPAINTBACKGROUND);
+        let r = f.named(&["one"], 0);
+        let kinds = |f: &Fx| f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter()
+            .filter(|c| c.control == f.cnr).map(|c| c.kind).collect::<Vec<_>>();
+        f.paint_ops();
+        assert_eq!(kinds(&f), vec![OwnerCallKind::ContainerDrawItem { rec: r[0], fi: 0, part: CMA_TEXT }],
+                   "not subclassed: nobody to ask");
+        f.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(f.cnr).unwrap().pfn_wp = 0x6000;
+        let whole = |o: &DrawOp| matches!(o, DrawOp::Box { x1: 10, y1: 10, x2: 309, y2: 209, fill: true, .. });
+        assert!(f.paint_ops().iter().any(whole), "the container's own background first");
+        assert_eq!(kinds(&f), vec![OwnerCallKind::ContainerBackground,
+                                   OwnerCallKind::ContainerDrawItem { rec: r[0], fi: 0, part: CMA_TEXT }],
+                   "the background first, so the items land on it");
+        // CM_PAINTBACKGROUND to the container's own procedure, mp1 = an
+        // OWNERBACKGROUND for the whole window.
+        let call = OwnerCall { control: f.cnr, kind: OwnerCallKind::ContainerBackground };
+        let crate::loader::pm_owner::OwnerSetup::Call { wnd_proc, owner, msg, block, hps, .. } = f.loader.owner_call_setup(&call)
+        else { panic!("a call") };
+        assert_eq!((wnd_proc, owner, msg), (0x6000, f.cnr, CM_PAINTBACKGROUND));
+        assert_eq!(block, vec![f.cnr, hps, 0, 0, 300, 200, ID]);
+        // TRUE: the contents are drawn again over it, without the fill.
+        let s = {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let frame = wm.find_frame_for_hwnd(f.cnr);
+            wm.frame_surface(frame).unwrap()
+        };
+        s.lock_or_recover().record = Some(Vec::new());
+        f.loader.container_background_done(f.cnr, true);
+        let ops = s.lock_or_recover().record.take().unwrap();
+        assert!(!ops.is_empty() && !ops.iter().any(whole), "contents only: {ops:?}");
+        s.lock_or_recover().record = Some(Vec::new());
+        f.loader.container_background_done(f.cnr, false);
+        assert!(s.lock_or_recover().record.take().unwrap().is_empty(), "FALSE: the container's own stays");
     }
 
     #[test]

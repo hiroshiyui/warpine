@@ -131,6 +131,11 @@ pub enum OwnerCallKind {
     /// `OWNERITEM` whose `hItem` points to a `CNRDRAWITEMINFO` (`pRecord`,
     /// `pFieldInfo`) placed after it (`pm_container.rs`).
     ContainerDrawItem { rec: u32, fi: u32, part: u32 },
+    /// `CM_PAINTBACKGROUND` sent to a subclassed `CA_OWNERPAINTBACKGROUND`
+    /// container itself, mp1 = an `OWNERBACKGROUND` (hwnd, hps,
+    /// rclBackground, idWindow); TRUE: the program painted it, and the
+    /// container draws its contents over it (`pm_container.rs`).
+    ContainerBackground,
     /// A subclassed frame lays itself out (`pm_frame.rs`): `count` `None`
     /// asks `WM_QUERYFRAMECTLCOUNT`, `Some(n)` sends `WM_FORMATFRAME` with
     /// room for `n` `SWP`s, which are applied when it returns.
@@ -266,7 +271,7 @@ impl Loader {
     /// A presentation space for an owner call on control `hwnd`: on a
     /// canvas bitmap the size of the control holding a copy of its pels
     /// (see the module comment).
-    fn owner_ps(&self, hwnd: u32) -> u32 {
+    pub(super) fn owner_ps(&self, hwnd: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let frame = wm.find_frame_for_hwnd(hwnd);
         let (ax, ay, cx, cy) = wm.get_abs_rect_in_frame(hwnd);
@@ -325,6 +330,7 @@ impl Loader {
             OwnerCallKind::EraseBackground => return self.erase_background_setup(call.control),
             OwnerCallKind::SyncPaint => return self.sync_paint_setup(call.control),
             OwnerCallKind::FrameFormat { count } => return self.frame_format_setup(call.control, count),
+            OwnerCallKind::ContainerBackground => return self.container_background_setup(call.control),
             _ => {}
         }
         let (owner, wnd_proc, id, style, item) = {
@@ -441,7 +447,8 @@ impl Loader {
             }
             OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::EraseBackground | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
-            | OwnerCallKind::SyncPaint | OwnerCallKind::FrameFormat { .. } => OwnerSetup::Skip,
+            | OwnerCallKind::SyncPaint | OwnerCallKind::FrameFormat { .. }
+            | OwnerCallKind::ContainerBackground => OwnerSetup::Skip,
         }
     }
 
@@ -583,6 +590,8 @@ impl Loader {
             OwnerCallKind::ContainerDrawItem { rec, fi, part } if result != 0 => {
                 self.container_item_rect(call.control, rec, fi, part)
             }
+            OwnerCallKind::ContainerBackground if result != 0 => self.shared.window_mgr.lock_or_recover()
+                .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             _ => None,
         };
         if hps != 0 {
@@ -632,6 +641,7 @@ impl Loader {
                 self.paint_container_item(&p, call.control, rect, rec, fi, part);
             }
             OwnerCallKind::ContainerDrawItem { .. } => {}
+            OwnerCallKind::ContainerBackground => self.container_background_done(call.control, result != 0),
             OwnerCallKind::UserButton | OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::EraseBackground | OwnerCallKind::SyncPaint

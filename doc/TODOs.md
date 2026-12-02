@@ -9,7 +9,7 @@ The common object classes and the UI widgets come next: applications and the Wor
 1. **Menus** (Presentation Manager → Dialogs): `WM_UPDATEFRAME`'s other flags, after the frame controls become `FID_*` windows. The rest is done: `MIA_NODISMISS`, the pointer highlighting rows, menu bars in dialogs, a minimized frame's system menu on a click. Small, documented, used by almost every program.
 2. **Text controls and presentation parameters**: `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*` / `PP_DISABLED*`, row heights following `PP_FONTNAMESIZE`; `WinSetSysValue` beyond the cursor and scroll rates. How most dialogs look. Done, except `SV_MENUROLLUPDELAY` and the host-bound values (double clicks, swapped buttons) taking effect.
 3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views (`wpOpen`, `wpClose`, `wpViewObject`), icons, pop-up menus (on phase 1), `wpCopyObject` / `wpMoveObject`, file objects' handles (`wpQueryHandle`, `WinQueryObject` of a path). Every class inherits it.
-4. **Containers** (Controls): keep an edit when focus leaves the MLE, `CA_OWNERPAINTBACKGROUND`, grid squares; what `WPFolder`'s views stand on.
+4. **Containers** (Controls): grid squares; what `WPFolder`'s views stand on. (Edits kept on focus loss and `CA_OWNERPAINTBACKGROUND` done.)
 5. **`WPFolder`'s views and the classes a desktop needs**: icon, tree and details views on `WC_CONTAINER` (on phase 4), icon positions, sorting, system folder IDs; `WPProgram`, `WPDesktop`, shadows (an ADR-0129 addendum first).
 6. **Sliders and value sets** (Controls): `CSN_QUERYBACKGROUNDCOLOR`, `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`, a `wrc` dialog with `CTLDATA` in a sample.
 
@@ -47,7 +47,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 ## Presentation Manager
 
 **Controls**
-- [ ] **Containers** (ADR-0043–0046, 0065, 0067): keep an edit when focus leaves the MLE without a click; `CA_OWNERPAINTBACKGROUND`; grid squares (`GRIDINFO.pGrid`, `CN_GRIDRESIZED`); records shared between containers.
+- [ ] **Containers** (ADR-0043–0046, 0065, 0067): grid squares (`GRIDINFO.pGrid`, `CN_GRIDRESIZED`); records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068): `DrgAcceptDroppedFiles`, `DrgQueryFormat`; lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
 - [ ] **Sliders, value sets**: `CSN_QUERYBACKGROUNDCOLOR`; `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`; a `wrc` dialog with `CTLDATA` in a sample.

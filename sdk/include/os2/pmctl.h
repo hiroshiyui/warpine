@@ -21,6 +21,7 @@
 #define CA_DRAWICON                   0x00040000
 #define CA_TITLEREADONLY              0x00080000
 #define CA_ORDEREDTARGETEMPH          0x00010000
+#define CA_OWNERPAINTBACKGROUND       0x00100000
 #define CA_MIXEDTARGETEMPH            0x00200000
 #define CA_TREELINE                   0x00400000
 #define CFA_RIGHT                     0x0002
@@ -58,6 +59,7 @@
 #define CM_INSERTRECORD               0x0339
 #define CM_INVALIDATEDETAILFIELDINFO  0x033A
 #define CM_INVALIDATERECORD           0x033B
+#define CM_PAINTBACKGROUND            0x033C
 #define CM_QUERYCNRINFO               0x033D
 #define CM_QUERYDETAILFIELDINFO       0x033E
 #define CM_QUERYRECORD                0x0340
@@ -1145,6 +1147,15 @@ typedef struct _CNRDRAWITEMINFO {
     PRECORDCORE pRecord;
     PFIELDINFO  pFieldInfo;
 } CNRDRAWITEMINFO, *PCNRDRAWITEMINFO;
+
+/* CM_PAINTBACKGROUND's mp1: the background a CA_OWNERPAINTBACKGROUND
+   container asks its (subclassed) procedure to paint. */
+typedef struct _OWNERBACKGROUND {
+    HWND  hwnd;
+    HPS   hps;
+    RECTL rclBackground;
+    LONG  idWindow;
+} OWNERBACKGROUND, *POWNERBACKGROUND;
 
 /* What CN_DRAGOVER / CN_DROP / CN_DRAGLEAVE give (mp2). */
 typedef struct _CNRDRAGINFO {

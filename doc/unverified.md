@@ -31,6 +31,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `CM_SETRECORDEMPHASIS` sending `CN_EMPHASIS`;
   - `CM_QUERYRECORDEMPHASIS` matching all bits;
   - `RECORDCORE.cb` as the core size;
+  - an edit kept, not discarded, when the focus leaves its MLE without a click;
+  - `CM_PAINTBACKGROUND` asked once for the whole window (a split details view too, `idWindow` the container's id), and only of a subclassed container;
   - inserted records freed on destruction;
   - default `CNRINFO` values: icon view, no line spacing, indentation 16;
   - `lScrollInc` in pels;

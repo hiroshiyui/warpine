@@ -726,6 +726,10 @@
     P("CNRDRAWITEMINFO", sizeof(CNRDRAWITEMINFO));
     P("CNRDRAWITEMINFO.pRecord", offsetof(CNRDRAWITEMINFO, pRecord));
     P("CNRDRAWITEMINFO.pFieldInfo", offsetof(CNRDRAWITEMINFO, pFieldInfo));
+    P("OWNERBACKGROUND", sizeof(OWNERBACKGROUND));
+    P("OWNERBACKGROUND.hps", offsetof(OWNERBACKGROUND, hps));
+    P("OWNERBACKGROUND.rclBackground", offsetof(OWNERBACKGROUND, rclBackground));
+    P("OWNERBACKGROUND.idWindow", offsetof(OWNERBACKGROUND, idWindow));
     P("CNRDRAGINFO", sizeof(CNRDRAGINFO));
     P("CNRDRAGINFO.pDragInfo", offsetof(CNRDRAGINFO, pDragInfo));
     P("CNRDRAGINFO.pRecord", offsetof(CNRDRAGINFO, pRecord));

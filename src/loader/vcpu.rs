@@ -2337,11 +2337,14 @@ fn continue_owner_draw(
                 for (i, w) in block.iter().take(block_len as usize).enumerate() {
                     let _ = loader.guest_write::<u32>(block_at + 4 * i as u32, *w);
                 }
-                let mp2 = if block_len > 0 { block_at } else { mp2 };
+                // CM_PAINTBACKGROUND: mp1 → the OWNERBACKGROUND, mp2 0.
+                let background = matches!(call.kind, OwnerCallKind::ContainerBackground);
+                let mp2 = if block_len > 0 && !background { block_at } else { mp2 };
                 // WM_FORMATFRAME: mp2 → the client RECTL at the block's
                 // start, mp1 → the SWP array after it.
                 let mp1 = match call.kind {
                     OwnerCallKind::FrameFormat { count: Some(_) } => block_at + super::pm_frame::FORMAT_RECTL_BYTES,
+                    OwnerCallKind::ContainerBackground => block_at,
                     _ => mp1,
                 };
                 // A container's OWNERITEM: hItem → the CNRDRAWITEMINFO

@@ -5274,7 +5274,7 @@ const CNRGRID_STEPS: &str = "\
 #[test]
 fn gui_pm_cnrgrid_test_trees_grids_context_menus_and_the_wheel() {
     let steps = format!("{CNRGRID_STEPS}2300 key alt+f4\n4500 quit\n");
-    assert_scripted_checks_pass("samples/pm_cnrgrid_test/pm_cnrgrid_test.exe", "pm_cnrgrid_test", 24, &steps);
+    assert_scripted_checks_pass("samples/pm_cnrgrid_test/pm_cnrgrid_test.exe", "pm_cnrgrid_test", 32, &steps);
 }
 
 /// pm_cnrgrid_test's picture before the session: the tree with its lines,

@@ -14,7 +14,10 @@
  *     inserted at the bottom of the stacking (RECORDINSERT.zOrder
  *     CMA_BOTTOM), arranged on a 72 x 70 grid (CM_SETGRIDINFO,
  *     CM_ARRANGE CMA_ARRANGEGRID); CM_ERASERECORD and CM_INVALIDATERECORD;
- *     CM_QUERYVIEWPORTRECT(CMA_WORKSPACE).
+ *     CM_QUERYVIEWPORTRECT(CMA_WORKSPACE). It is subclassed and paints its
+ *     own background (CA_OWNERPAINTBACKGROUND: CM_PAINTBACKGROUND with an
+ *     OWNERBACKGROUND); a direct edit of "Two" (CM_OPENEDIT) is kept when
+ *     the focus moves to the tree without a click (CN_REALLOCPSZ).
  *
  * The program checks those, and that WM_CONTEXTMENU and WM_HELP sent to a
  * container give its owner CN_CONTEXTMENU / CN_HELP. The integration test
@@ -53,6 +56,15 @@ static USHORT ctx_id[MAX_LOG];
 static PRECORDCORE ctx_rec[MAX_LOG];
 static int  n_ctx = 0, n_help = 0, n_tree_scroll = 0;
 static PRECORDCORE help_rec = NULL;
+
+/* CM_PAINTBACKGROUND: how often, and the last OWNERBACKGROUND. */
+static PFNWP old_icons_proc;
+static int  n_background = 0;
+static HWND bg_hwnd = NULLHANDLE;
+static LONG bg_id = 0, bg_width = 0;
+/* The edit kept: CN_REALLOCPSZ / CN_ENDEDIT, the new text's room. */
+static int  n_realloc = 0, n_endedit = 0;
+static char renamed[32];
 
 static char *append_str( char *p, const char *s )
 {
@@ -170,6 +182,21 @@ static void build_tree( void )
     check( "CM_MOVETREE under its own child fails", (LONG)WinSendMsg( tree, CM_MOVETREE, MPFROMP( &tm ), 0 ), FALSE );
 }
 
+/* The icon container, subclassed: it paints its own background. */
+static MRESULT EXPENTRY IconsProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == CM_PAINTBACKGROUND ) {
+        POWNERBACKGROUND ob = (POWNERBACKGROUND)mp1;
+        n_background++;
+        bg_hwnd = ob->hwnd;
+        bg_id = ob->idWindow;
+        bg_width = ob->rclBackground.xRight - ob->rclBackground.xLeft;
+        WinFillRect( ob->hps, &ob->rclBackground, CLR_PALEGRAY );
+        return (MRESULT)TRUE;
+    }
+    return old_icons_proc( hwnd, msg, mp1, mp2 );
+}
+
 static void build_icons( void )
 {
     static PSZ names[6] = { "One", "Two", "Three", "Four", "Five", "Under" };
@@ -185,7 +212,8 @@ static void build_icons( void )
                              246, 8, 240, 300, client, HWND_TOP, ID_ICONS, NULL, NULL );
     memset( &ci, 0, sizeof( ci ) );
     ci.cb = sizeof( ci );
-    ci.flWindowAttr = CV_ICON;
+    ci.flWindowAttr = CV_ICON | CA_OWNERPAINTBACKGROUND;
+    old_icons_proc = WinSubclassWindow( icons, IconsProc );
     WinSendMsg( icons, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
     r = alloc_records( icons, 5 );
     for( i = 0; i < 5; i++ ) { icon_rec[i] = r; name( r, names[i], file ); r = r->preccNextRecord; }
@@ -231,6 +259,18 @@ static void build_icons( void )
     check( "WM_HELP: CN_HELP", n_help, 1 );
     check( "... with the cursored record", (LONG)help_rec, (LONG)icon_rec[4] );
     n_ctx = 0;
+
+    /* A direct edit of "Two", then the focus goes to the tree: kept. */
+    {
+        CNREDITDATA ed;
+        memset( &ed, 0, sizeof( ed ) );
+        ed.cb = sizeof( ed );
+        ed.hwndCnr = icons;
+        ed.pRecord = icon_rec[1];
+        check( "CM_OPENEDIT", (LONG)WinSendMsg( icons, CM_OPENEDIT, MPFROMP( &ed ), 0 ), TRUE );
+        WinSetWindowText( WinWindowFromID( icons, CID_MLE ), "Renamed" );
+        WinSetFocus( HWND_DESKTOP, tree );
+    }
 }
 
 static void final_checks( void )
@@ -241,6 +281,13 @@ static void final_checks( void )
     check( "Shift+F10 in the tree: the tree", n_ctx > 1 ? ctx_id[1] : 0, ID_TREE );
     check( "... and the cursored Beta", n_ctx > 1 ? (LONG)ctx_rec[1] : 0, (LONG)beta );
     check( "the wheel scrolled the tree", n_tree_scroll > 0, TRUE );
+    check( "CM_PAINTBACKGROUND asked", n_background > 0, TRUE );
+    check( "... for the icon container", (LONG)bg_hwnd, (LONG)icons );
+    check( "... idWindow", bg_id, ID_ICONS );
+    check( "... all of its width", bg_width, 240 );
+    check( "focus left the edit: CN_REALLOCPSZ", n_realloc, 1 );
+    check( "... CN_ENDEDIT", n_endedit, 1 );
+    check( "... the new text kept", strcmp( renamed, "Renamed" ) == 0, TRUE );
 }
 
 static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -269,6 +316,16 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             return 0;
         case CN_SCROLL:
             if( SHORT1FROMMP( mp1 ) == ID_TREE ) n_tree_scroll++;
+            return 0;
+        case CN_REALLOCPSZ: {
+            PCNREDITDATA ed = (PCNREDITDATA)mp2;
+            n_realloc++;
+            if( ed->cbText > sizeof( renamed ) ) return (MRESULT)FALSE;
+            *ed->ppszText = renamed;
+            return (MRESULT)TRUE;
+        }
+        case CN_ENDEDIT:
+            n_endedit++;
             return 0;
         }
         return 0;
