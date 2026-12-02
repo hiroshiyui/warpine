@@ -189,3 +189,11 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - **A frame sends `WM_CLOSE` to its client** (PM Reference, "WM_CLOSE (in Frame Controls)"): `WinDefWindowProc` on a frame always posted `WM_QUIT` before, so a view's client never heard `wpClose`.
 - Warpine's own (unverified): the `USAGE_*`, `VIEWSTATE_*` and `CCVIEW_*` values (the Reference names them without values); `CCVIEW_DEFAULT` behaving as off; `wpSwitchTo` as show, top and activate; the frame title "<object title> - <view title>"; `wpclsQueryIcon` giving the system's file icon; titles of open views not following a later `wpSetTitle`.
 
+## Addendum (2026-12-02): copying and moving
+
+`wpCopyObject` and `wpMoveObject` join `WPObject` (appended to the release order); `WPFileSystem` overrides both.
+
+- **A copy carries the state through the save calls**: the original's `wpSaveState` fills its saved values, which are serialized (the same format the storage classes write) into a new object of the class made by `wpclsNew`, then `wpRestoreState` applies them. Every class that saves its state is copied without a copy method of its own. The object ID is dropped (IDs are unique), and the copy is deletable and movable whatever the original's style, as the Reference says.
+- **File objects copy and move the file**: `DosCopy` into the target folder under the same name (the EAs, the saved state among them, go along) and `DosMove`; the awake objects under a moved directory follow it. Copying a folder (a recursive copy) and unique names for copies come later; both are refused for now.
+- Warpine's own (unverified): the copy's title being the original's, the refusals above, and a non-file object's move changing only its folder and the folders' content.
+

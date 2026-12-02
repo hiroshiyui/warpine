@@ -611,3 +611,85 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
     _wpAddToContent( Folder, obj );
     return( obj );
 }
+
+/* ---- WPFileSystem: copying and moving ---- */
+
+/* `dir`'s path with `name` after it, in `out` (MAX_PATH); FALSE when it
+ * does not fit. */
+static BOOL path_in( WPFolder *Folder, const char *name, char *out )
+{
+    char   dir[MAX_PATH];
+    ULONG  cb = sizeof( dir );
+    size_t len, n = strlen( name );
+    if( !Folder || !_somIsA( Folder, _WPFolder ) || !_wpQueryRealName( Folder, dir, &cb, TRUE ) ) return( FALSE );
+    len = strlen( dir );
+    if( len && dir[len - 1] == '\\' ) len--;
+    if( len + 1 + n >= MAX_PATH ) return( FALSE );
+    memcpy( out, dir, len );
+    out[len] = '\\';
+    memcpy( out + len + 1, name, n + 1 );
+    return( TRUE );
+}
+
+/* The file copied into Folder under its name (DosCopy: its EAs go with
+ * it), its object given this one's state. A folder is not copied yet
+ * (NULL), nor onto a name that is taken. */
+SOM_Scope WPObject *SOMLINK wpfs_wpCopyObject( WPFileSystem *somSelf, WPFolder *Folder, BOOL fLock )
+{
+    WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
+    char              dest[MAX_PATH];
+    FILESTATUS3       st;
+    WPObject         *copy;
+    if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOCOPY ) || !_realName || _somIsA( somSelf, _WPFolder ) ) return( 0 );
+    if( !path_in( Folder, last_part( _realName ), dest ) || query_status( dest, &st ) ) return( 0 );
+    if( DosCopy( _realName, dest, 0 ) != NO_ERROR ) return( 0 );
+    if( !( copy = _wpclsQueryObjectFromPath( _WPFileSystem, dest ) ) ) return( 0 );
+    if( !wrp_wps_copy_state( (WPObject *)somSelf, copy ) ) { _wpUnlockObject( copy ); return( 0 ); }
+    _wpAddToContent( Folder, copy );
+    if( !fLock ) _wpUnlockObject( copy );
+    return( copy );
+}
+
+/* `path` starts with directory `dir` and a backslash. */
+static BOOL under( const char *path, const char *dir )
+{
+    size_t n = strlen( dir );
+    char   head[MAX_PATH];
+    if( strlen( path ) <= n || path[n] != '\\' || n >= sizeof( head ) ) return( FALSE );
+    memcpy( head, path, n );
+    head[n] = '\0';
+    return( same_path( head, dir ) );
+}
+
+/* The file (or directory) moved into Folder under its name (DosMove); the
+ * awake objects in a moved directory follow it. */
+SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folder )
+{
+    WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
+    char              dest[MAX_PATH], old[MAX_PATH];
+    FILESTATUS3       st;
+    WPFolder         *parent;
+    WrpFsAwake       *a;
+    if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOMOVE ) || !_realName ) return( FALSE );
+    if( !path_in( Folder, last_part( _realName ), dest ) ) return( FALSE );
+    if( same_path( dest, _realName ) ) return( TRUE );
+    if( query_status( dest, &st ) || under( dest, _realName ) ) return( FALSE );
+    strcpy( old, _realName );
+    parent = awake_parent( old );
+    if( DosMove( old, dest ) != NO_ERROR ) return( FALSE );
+    for( a = awake_files; a; a = a->next ) {
+        WPFileSystemData *d = WPFileSystemGetData( a->obj );
+        if( d->realName && ( same_path( d->realName, old ) || under( d->realName, old ) ) ) {
+            size_t rest = strlen( d->realName ) - strlen( old ), n = strlen( dest );
+            char  *name = (char *)SOMMalloc( n + rest + 1 );
+            if( !name ) continue;
+            memcpy( name, dest, n );
+            memcpy( name + n, d->realName + strlen( old ), rest + 1 );
+            SOMFree( d->realName );
+            d->realName = name;
+        }
+    }
+    if( parent ) _wpDeleteFromContent( parent, (WPObject *)somSelf );
+    _wpAddToContent( Folder, (WPObject *)somSelf );
+    return( TRUE );
+}

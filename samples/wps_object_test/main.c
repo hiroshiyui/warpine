@@ -252,6 +252,51 @@ static void folder_checks( void )
     check( "wpDelete: the whole tree", _wpDelete( root, 0 ) == OK_DELETE && !exists( "WPSROOT" ) );
 }
 
+/* wpCopyObject / wpMoveObject: a Note copied with its state, a file
+ * copied and moved between folders, the styles that refuse. */
+static void copy_move_checks( void )
+{
+    char      full[CCHMAXPATH];
+    WPFolder *root, *a, *b;
+    WPObject *note, *copy, *file, *fcopy;
+    note = _wpclsNew( _Note, "Original", "TEXT=kept;NODELETE=YES;NOMOVE=YES;OBJECTID=<WP_ORIG>", NULL, FALSE );
+    copy = note ? _wpCopyObject( note, NULL, FALSE ) : NULL;
+    check( "wpCopyObject: the class's state copied", copy && _somIsA( copy, _Note ) && copy != note
+           && strcmp( _queryText( (Note *)copy ), "kept" ) == 0 && strcmp( _wpQueryTitle( copy ), "Original" ) == 0 );
+    check( "... deletable and movable, without the object ID", copy
+           && !( _wpQueryStyle( copy ) & ( OBJSTYLE_NODELETE | OBJSTYLE_NOMOVE ) ) && _wpQueryObjectID( copy ) == NULL );
+    if( copy ) _wpFree( copy );
+    _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NOCOPY );
+    check( "wpCopyObject: NULL for OBJSTYLE_NOCOPY", _wpCopyObject( note, NULL, FALSE ) == NULL );
+
+    DosCreateDir( "WPSCOPY", NULL );
+    DosCreateDir( "WPSCOPY\\A", NULL );
+    DosCreateDir( "WPSCOPY\\B", NULL );
+    make_file( "WPSCOPY\\A\\list.txt", "eggs" );
+    DosQueryPathInfo( "WPSCOPY", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    root = _wpclsQueryFolder( _WPObject, full, FALSE );
+    a = _wpclsQueryFolder( _WPObject, "WPSCOPY\\A", FALSE );
+    b = _wpclsQueryFolder( _WPObject, "WPSCOPY\\B", FALSE );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSCOPY\\A\\list.txt" );
+    check( "wpMoveObject: refused for OBJSTYLE_NOMOVE", !_wpMoveObject( note, a ) );
+    if( !root || !a || !b || !file ) { check( "copy / move folders", FALSE ); return; }
+    _wpSetObjectID( file, "<WP_LIST>" );
+    fcopy = _wpCopyObject( file, b, FALSE );
+    check( "wpCopyObject: a file copied into a folder", fcopy && exists( "WPSCOPY\\B\\list.txt" )
+           && exists( "WPSCOPY\\A\\list.txt" ) && _wpQueryFolder( fcopy ) == b && _wpQueryObjectID( fcopy ) == NULL );
+    check( "wpCopyObject: refused onto a name the folder has", _wpCopyObject( file, b, FALSE ) == NULL );
+    if( fcopy ) _wpFree( fcopy );
+    check( "wpMoveObject: a file moved", _wpMoveObject( file, b ) && exists( "WPSCOPY\\B\\list.txt" )
+           && !exists( "WPSCOPY\\A\\list.txt" ) && _wpQueryFolder( file ) == b
+           && _wpQueryContent( b, NULL, QC_FIRST ) == file );
+    check( "wpMoveObject: a folder moved, its objects with it", _wpMoveObject( b, a )
+           && exists( "WPSCOPY\\A\\B\\list.txt" ) && _wpQueryFolder( file ) == b && _wpQueryFolder( b ) == a );
+    _wpUnlockObject( file );
+    _wpSetStyle( note, _wpQueryStyle( note ) & ~OBJSTYLE_NODELETE );
+    _wpFree( note );
+    check( "wpDelete: the copies' tree", _wpDelete( root, 0 ) == OK_DELETE && !exists( "WPSCOPY" ) );
+}
+
 /* "save": a Card stored for a later process. */
 static int save_mode( void )
 {
@@ -436,6 +481,7 @@ int main( int argc, char **argv )
     file_checks();
     folder_checks();
     view_checks();
+    copy_move_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

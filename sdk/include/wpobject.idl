@@ -147,6 +147,14 @@ interface WPObject : SOMObject
     BOOL wpSetConcurrentView(in ULONG ulCCView);
     // CCVIEW_ON, CCVIEW_OFF or CCVIEW_DEFAULT (off).
 
+    // Copying and moving.
+    WPObject wpCopyObject(in WPFolder Folder, in BOOL fLock);
+    // A new object of the same class with this one's state (wpSaveState
+    // through wpRestoreState), in Folder; not its object ID, and deletable
+    // and movable whatever this one's style. NULL for OBJSTYLE_NOCOPY.
+    BOOL wpMoveObject(in WPFolder Folder);
+    // Into Folder's content; FALSE for OBJSTYLE_NOMOVE.
+
     // Icons.
     BOOL wpSetIcon(in HPOINTER hptrNewIcon);
     // The object's icon; with OBJSTYLE_NOTDEFAULTICON it is the object's
@@ -167,7 +175,8 @@ interface WPObject : SOMObject
                       wpQueryFolder, wpQueryHandle,
                       wpOpen, wpViewObject, wpSwitchTo, wpClose, wpRegisterView,
                       wpAddToObjUseList, wpDeleteFromObjUseList, wpFindUseItem,
-                      wpQueryConcurrentView, wpSetConcurrentView, wpSetIcon, wpQueryIcon;
+                      wpQueryConcurrentView, wpSetConcurrentView, wpSetIcon, wpQueryIcon,
+                      wpCopyObject, wpMoveObject;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;

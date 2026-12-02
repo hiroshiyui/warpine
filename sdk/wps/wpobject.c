@@ -891,3 +891,57 @@ SOM_Scope HPOINTER SOMLINK wpobjM_wpclsQueryIcon( M_WPObject *somSelf )
     (void)somSelf;
     return( WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) );
 }
+
+/* ---- WPObject: copying and moving ---- */
+
+/* Give `to` the state of `from` (wpSaveState, then wpRestoreState on the
+ * copy), without the object ID (IDs are unique) and deletable and movable
+ * (the Reference: a copy always is); then saved. */
+BOOL wrp_wps_copy_state( WPObject *from, WPObject *to )
+{
+    WPObjectData  *t = WPObjectGetData( to );
+    unsigned char *buf;
+    ULONG          n;
+    BOOL           ok;
+    WrpWpSaved   **id;
+    if( !_wpSaveState( from ) ) return( FALSE );
+    n = wrp_wps_store_write( from, 0, 0 );
+    if( !( buf = (unsigned char *)SOMMalloc( n ) ) ) return( FALSE );
+    wrp_wps_store_write( from, buf, n );
+    ok = wrp_wps_store_read( to, buf, n );
+    SOMFree( buf );
+    if( !ok ) return( FALSE );
+    if( *( id = find_saved( t, WPOBJ_CLASS, WPOBJ_KEY_OBJECTID ) ) ) {
+        WrpWpSaved *s = *id;
+        *id = s->next;
+        SOMFree( s->cls );
+        SOMFree( s );
+    }
+    if( t->objectID ) { SOMFree( t->objectID ); t->objectID = 0; }
+    if( !_wpRestoreState( to, 0 ) ) return( FALSE );
+    _wpSetStyle( to, _wpQueryStyle( to ) & ~( OBJSTYLE_NODELETE | OBJSTYLE_NOMOVE ) );
+    return( _wpSaveImmediate( to ) );
+}
+
+SOM_Scope WPObject *SOMLINK wpobj_wpCopyObject( WPObject *somSelf, WPFolder *Folder, BOOL fLock )
+{
+    WPObject *copy;
+    if( _wpQueryStyle( somSelf ) & OBJSTYLE_NOCOPY ) return( 0 );
+    copy = _wpclsNew( (M_WPObject *)_somGetClass( somSelf ), _wpQueryTitle( somSelf ), "", Folder, FALSE );
+    if( !copy ) return( 0 );
+    if( !wrp_wps_copy_state( somSelf, copy ) ) { _wpFree( copy ); return( 0 ); }
+    if( Folder ) _wpAddToContent( Folder, copy );
+    if( fLock ) _wpLockObject( copy );
+    return( copy );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    if( !Folder || ( _style & OBJSTYLE_NOMOVE ) ) return( FALSE );
+    if( _folder == Folder ) return( TRUE );
+    if( _folder ) _wpDeleteFromContent( _folder, somSelf );
+    _folder = Folder;
+    _wpAddToContent( Folder, somSelf );
+    return( TRUE );
+}

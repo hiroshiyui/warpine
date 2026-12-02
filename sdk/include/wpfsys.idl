@@ -63,6 +63,8 @@ interface WPFileSystem : WPObject
         wpSaveImmediate: override;
         wpFree: override;
         wpQueryFolder: override;
+        wpCopyObject: override;
+        wpMoveObject: override;
     };
 #endif
 };

@@ -39,6 +39,8 @@ WPObject *wrp_wps_lookup( HOBJECT h );
 /* Mark an object initialized (wpclsNew's last step; an awakened one). */
 void      wrp_wps_set_initialized( WPObject *obj );
 
+BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
+
 /* A stored object awakened from the user profile (wpabstract.c); NULL
  * when there is none, or its class is not registered. */
 WPObject *wrp_wps_awaken( HOBJECT h );
