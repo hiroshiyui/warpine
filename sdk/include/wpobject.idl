@@ -223,6 +223,11 @@ interface WPObject : SOMObject
     PMINIRECORDCORE wpQueryCoreRecord();
     // The object's record in the first container it is in, or NULL.
 
+    // Shadows.
+    WPObject wpCreateShadowObject(in WPFolder Folder, in BOOL fLock);
+    // A new WPShadow of the object in Folder; NULL for OBJSTYLE_NOLINK
+    // or an object without a persistent handle.
+
     // Pop-up menus.
     HWND wpDisplayMenu(in HWND hwndOwner, in HWND hwndClient, in PPOINTL ptlPopupPt,
                        in ULONG ulMenuType, in ULONG ulReserved);
@@ -263,7 +268,8 @@ interface WPObject : SOMObject
                       wpQueryConcurrentView, wpSetConcurrentView, wpSetIcon, wpQueryIcon,
                       wpCopyObject, wpMoveObject,
                       wpDisplayMenu, wpFilterPopupMenu, wpModifyPopupMenu, wpInsertPopupMenuItems,
-                      wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord;
+                      wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord,
+                      wpCreateShadowObject;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;

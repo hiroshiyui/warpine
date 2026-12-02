@@ -46,6 +46,8 @@
 #include <wpdataf.h>
 #include <wpfolder.h>
 #include <wppgm.h>
+#include <wpshadow.h>
+#include <wpdesk.h>
 #include "note.h"
 
 extern int note_inits, note_uninits, note_class_inits;
@@ -551,6 +553,67 @@ static void view_checks( void )
                a != NULLHANDLE && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
         _wpFree( prog );
     program_done:;
+    }
+
+    /* Shadows and the desktop: a shadow of a stored object (titles, icon,
+     * stored and awakened, SHADOWID, a shadow of a shadow), the refusals,
+     * <WP_DESKTOP> made on first request, a folder's shadow on the desktop
+     * opening the folder, Delete taking the shadow only. */
+    {
+        WPObject *card, *sh, *sh2, *sh3, *desk, *fold, *fsh;
+        HOBJECT   h;
+        HWND      view;
+        char      full[CCHMAXPATH];
+        WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
+        card = _wpclsNew( _Card, "Linked", "TEXT=x;OBJECTID=<WP_CARDLINK>", NULL, FALSE );
+        sh = card ? _wpCreateShadowObject( card, NULL, FALSE ) : NULL;
+        check( "wpCreateShadowObject: a WPShadow linked to the object", sh && _somIsA( sh, _WPShadow )
+               && _wpQueryShadowedObject( (WPShadow *)sh, FALSE ) == card && strcmp( _wpQueryTitle( sh ), "Linked" ) == 0 );
+        if( !sh ) goto shadow_done;
+        check( "wpSetTitle renames the object, wpSetShadowTitle the shadow only",
+               _wpSetTitle( sh, "Renamed" ) && strcmp( _wpQueryTitle( card ), "Renamed" ) == 0
+               && _wpSetShadowTitle( (WPShadow *)sh, "Mine" ) && strcmp( _wpQueryTitle( sh ), "Mine" ) == 0
+               && strcmp( _wpQueryTitle( card ), "Renamed" ) == 0 );
+        _wpSetIcon( card, WinQuerySysPointer( HWND_DESKTOP, SPTR_FOLDER, FALSE ) );
+        check( "wpQueryIcon: the object's", _wpQueryIcon( sh ) == _wpQueryIcon( card ) );
+        sh2 = _wpCreateShadowObject( sh, NULL, FALSE );
+        check( "a shadow of a shadow links to the original", sh2 && _wpQueryShadowedObject( (WPShadow *)sh2, FALSE ) == card );
+        if( sh2 ) _wpFree( sh2 );
+        h = _wpQueryHandle( sh );
+        _somFree( sh );
+        sh = _wpclsQueryObject( _WPObject, h );
+        check( "WPShadow: stored and awakened, still linked", sh && _somIsA( sh, _WPShadow )
+               && _wpQueryShadowedObject( (WPShadow *)sh, FALSE ) == card && strcmp( _wpQueryTitle( sh ), "Mine" ) == 0 );
+        if( sh ) _wpUnlockObject( sh );
+        sh3 = _wpclsNew( _WPShadow, "", "SHADOWID=<WP_CARDLINK>", NULL, FALSE );
+        check( "SHADOWID: linked by the object's ID, titled with its title",
+               sh3 && _wpQueryShadowedObject( (WPShadow *)sh3, FALSE ) == card && strcmp( _wpQueryTitle( sh3 ), "Renamed" ) == 0 );
+        if( sh3 ) _wpFree( sh3 );
+        check( "wpCreateShadowObject: NULL for an object without a handle", _wpCreateShadowObject( note, NULL, FALSE ) == NULL );
+        _wpSetStyle( card, _wpQueryStyle( card ) | OBJSTYLE_NOLINK );
+        check( "... and for OBJSTYLE_NOLINK", _wpCreateShadowObject( card, NULL, FALSE ) == NULL );
+        check( "the menu's Delete deletes the shadow, not the object",
+               sh && _wpMenuItemSelected( sh, NULLHANDLE, WPMENUID_DELETE ) && WinQueryObject( "<WP_CARDLINK>" ) != NULLHANDLE );
+
+        desk = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+        check( "<WP_DESKTOP>: the desktop, made on first request", desk && _somIsA( desk, _WPDesktop )
+               && _wpIsCurrentDesktop( (WPDesktop *)desk ) && exists( "C:\\Desktop" )
+               && WinQueryObject( "<WP_DESKTOP>" ) == _wpQueryHandle( desk ) );
+        check( "... the same object when asked again", desk && (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE ) == desk );
+        DosCreateDir( "WPSSHADOW", NULL );
+        DosQueryPathInfo( "WPSSHADOW", FIL_QUERYFULLNAME, full, sizeof( full ) );
+        fold = (WPObject *)_wpclsQueryFolder( _WPObject, full, FALSE );
+        fsh = ( desk && fold ) ? _wpCreateShadowObject( fold, (WPFolder *)desk, FALSE ) : NULL;
+        check( "a folder's shadow on the desktop", fsh && _wpQueryContent( (WPFolder *)desk, NULL, QC_FIRST ) == fsh );
+        view = fsh ? _wpViewObject( fsh, NULLHANDLE, OPEN_DEFAULT, 0 ) : NULLHANDLE;
+        check( "... opening the folder's view", view != NULLHANDLE && _wpFindUseItem( fold, USAGE_OPENVIEW, NULL ) != NULL );
+        if( fold ) _wpClose( fold );
+        if( fsh ) _wpFree( fsh );
+        if( fold ) _wpDelete( fold, 0 );
+        if( desk ) _wpDelete( desk, 0 );
+        _wpSetStyle( card, _wpQueryStyle( card ) & ~OBJSTYLE_NOLINK );
+        _wpFree( card );
+    shadow_done:;
     }
 
     /* Icons: the class's, then the object's own. */

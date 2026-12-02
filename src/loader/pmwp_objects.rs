@@ -31,6 +31,11 @@ pub const CO_UPDATEIFEXISTS: u32 = 2;
 
 /// How many taken handles the allocator steps over before it gives up.
 const MAX_HANDLE_PROBES: u32 = 4096;
+/// The system folders' object IDs and their directories (TODO(unverified):
+/// Warpine's own places; OS/2 puts the desktop in the root of the boot
+/// drive under its title).
+const SYSTEM_FOLDER_IDS: [(&str, &str); 1] = [("<WP_DESKTOP>", "C:\\Desktop")];
+
 /// The longest string these calls read.
 const MAX_STRING: usize = 4096;
 /// The longest setup string queued for one object.
@@ -151,7 +156,12 @@ impl Loader {
     pub fn win_query_object(&self, psz_id: u32) -> u32 {
         let Some(id) = self.wps_string(psz_id).filter(|i| !i.is_empty()) else { return 0 };
         if id.first() == Some(&b'<') {
-            return self.with_wps_store(|s| s.by_id(&id).unwrap_or(0));
+            if let Some(h) = self.with_wps_store(|s| s.by_id(&id)) { return h; }
+            // A system folder's ID names its directory once it exists
+            // (libwps makes the desktop when it is first asked for).
+            let Some(&(_, path)) = SYSTEM_FOLDER_IDS.iter().find(|(name, _)| name.as_bytes() == id.as_slice()) else { return 0 };
+            let exists = self.shared.drive_mgr.lock_or_recover().query_path_info(path, super::constants::FIL_STANDARD).is_ok();
+            return if exists { self.with_wps_store(|s| s.file_handle(path.as_bytes()).unwrap_or(0)) } else { 0 };
         }
         // A fully qualified name ("X:\..."), of something that exists.
         if !(id.len() >= 3 && id[0].is_ascii_alphabetic() && id[1] == b':' && id[2] == b'\\') { return 0; }
@@ -298,6 +308,19 @@ mod tests {
         assert_eq!(l.win_query_object_path(h, buf, 12), 0, "no room for the NUL");
         assert_eq!(l.win_query_object_path(FIRST_HANDLE, buf, 64), 0, "an abstract object has no path");
         assert_eq!(l.win_query_object_path(FIRST_FILE_HANDLE + 7, buf, 64), 0, "never given");
+    }
+
+    /// <WP_DESKTOP> names the desktop's directory once it exists.
+    #[test]
+    fn the_desktop_id_names_its_directory() {
+        let (l, tmp) = loader();
+        let id = put(&l, 0x0030_0000, "<WP_DESKTOP>");
+        assert_eq!(l.win_query_object(id), 0, "not made yet");
+        std::fs::create_dir(tmp.path().join("Desktop")).unwrap();
+        let h = l.win_query_object(id);
+        assert_eq!(h >> 16, FILE_HANDLE_CLASS, "a file handle");
+        assert_eq!(l.win_query_object(put(&l, 0x0030_0100, "C:\\Desktop")), h, "the same as its path's");
+        assert_eq!(l.win_query_object(put(&l, 0x0030_0200, "<WP_NOWHERE>")), 0);
     }
 
     /// WinCreateObject writes an empty record and queues the title and

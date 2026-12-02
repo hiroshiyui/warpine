@@ -223,3 +223,12 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - **Session types**: `PM`, `WINDOWABLEVIO` and `FULLSCREEN` map to `WinStartApp`'s categories; the DOS and WIN-OS/2 types are kept as the default category, which Warpine cannot start (no DOS or Windows support).
 - Later: the settings pages, using the associations (a data file opened with its program), `wpSetProgIcon`, `NOAUTOCLOSE` and the start state (`WinStartApp` does not apply `SAF_MINIMIZED` / `SAF_MAXIMIZED` yet).
 
+## Addendum (2026-12-02): WPShadow and WPDesktop
+
+`WPShadow` (`wpshadow.idl`, a `WPAbstract`) and `WPDesktop` (`wpdesk.idl`, a `WPFolder`) join `libwps`; `WPObject` gains `wpCreateShadowObject`.
+
+- **A shadow holds a handle, not a pointer.** The Reference's shadow stores "the location and identity of the object to which it is linked"; Warpine's stores the object's persistent handle (an abstract object's, or a file object's from `WinQueryObject`) and finds the object through `wpclsQueryObject` whenever it is needed, so it never holds a pointer to an object that may have been freed, and it survives either being made dormant. An object without a handle (a `WPTransient`, a plain `WPObject`) cannot be shadowed.
+- **Rerouting**: opening, the menu's actions and the icon are the linked object's, as the Reference describes; Delete deletes the shadow; `wpSetTitle` renames the object (once the shadow is made, so restoring a shadow never renames its object) and `wpSetShadowTitle` the shadow alone; a shadow of a shadow links to the original. Setup key `SHADOWID` (an object ID or a fully qualified name).
+- **The desktop** is `C:\Desktop` (the Reference: it "resides in the root directory of the drive containing the user profile", C: here). The host maps `<WP_DESKTOP>` to that directory's file handle once it exists; `libwps` makes it, a `WPDesktop`, the first time `wpclsQueryFolder` is asked for `<WP_DESKTOP>`. `wpIsCurrentDesktop` is TRUE for it. The lockup, archive and shut-down settings and the desktop's menu items come later, as do the other system folders.
+- Warpine's own (unverified): the handle as the link, the refusals, the rerouted items, the desktop's path and when it is made.
+

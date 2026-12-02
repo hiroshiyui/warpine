@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wpdesk.idl - WPDesktop, the desktop folder (ADR-0129 addendum): the
+// folder <WP_DESKTOP> names, C:\Desktop, made the first time it is asked
+// for. The methods are the Workplace Shell Programming Reference's; the
+// lockup and archive settings come later.
+#ifndef wpdesk_idl
+#define wpdesk_idl
+
+#include <wpfolder.idl>
+
+interface M_WPDesktop;
+
+interface WPDesktop : WPFolder
+{
+    BOOL wpIsCurrentDesktop();
+    // TRUE for the session's desktop (<WP_DESKTOP>); another desktop
+    // folder behaves as a plain folder.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: wpIsCurrentDesktop;
+        callstyle = oidl;
+        filestem = wpdesk;
+        functionprefix = wpdk_;
+        metaclass = M_WPDesktop;
+        majorversion = 1;
+        minorversion = 2;
+    };
+#endif
+};
+
+interface M_WPDesktop : M_WPFolder
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wpdesk;
+        functionprefix = wpdkM_;
+        majorversion = 1;
+        minorversion = 2;
+        wpclsQueryTitle: override;
+    };
+#endif
+};
+
+#endif

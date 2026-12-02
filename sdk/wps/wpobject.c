@@ -725,6 +725,8 @@ SOM_Scope WPFolder *SOMLINK wpobjM_wpclsQueryFolder( M_WPObject *somSelf, PSZ pL
     if( !pLocation || !*pLocation ) return( 0 );
     obj = pLocation[0] == '<' ? _wpclsQueryObject( somSelf, WinQueryObject( pLocation ) )
                               : _wpclsQueryObjectFromPath( _WPFileSystem, pLocation );
+    /* The desktop is made the first time it is asked for. */
+    if( !obj && strcmp( pLocation, "<WP_DESKTOP>" ) == 0 && ( obj = wrp_wps_make_desktop() ) ) _wpLockObject( obj );
     if( !obj ) return( 0 );
     if( !_somIsA( obj, _WPFolder ) ) { _wpUnlockObject( obj ); return( 0 ); }
     if( !fLock ) _wpUnlockObject( obj );
@@ -1157,4 +1159,11 @@ SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpQueryCoreRecord( WPObject *somSelf )
 {
     PUSEITEM u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL );
     return( u ? ( (PRECORDITEM)( u + 1 ) )->pRecord : NULL );
+}
+
+/* ---- WPObject: shadows ---- */
+
+SOM_Scope WPObject *SOMLINK wpobj_wpCreateShadowObject( WPObject *somSelf, WPFolder *Folder, BOOL fLock )
+{
+    return( wrp_wps_new_shadow( somSelf, (WPObject *)Folder, fLock ) );
 }

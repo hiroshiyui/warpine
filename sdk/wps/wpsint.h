@@ -43,6 +43,12 @@ void      wrp_wps_set_initialized( WPObject *obj );
 
 BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 
+/* The session's desktop folder: its path, and making it the first time
+ * <WP_DESKTOP> is asked for (wpdesk.c). */
+#define WRP_WPS_DESKTOP_PATH "C:\\Desktop"
+WPObject *wrp_wps_make_desktop( void );
+WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock );
+
 /* A stored object awakened from the user profile (wpabstract.c); NULL
  * when there is none, or its class is not registered. */
 WPObject *wrp_wps_awaken( HOBJECT h );

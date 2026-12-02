@@ -1,0 +1,46 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wpshadow.idl - WPShadow, a persistent link to another object (ADR-0129
+// addendum): a WPAbstract kept in the user profile that names its object
+// by handle and reroutes opening, menus and its icon to it. The methods
+// are the Workplace Shell Programming Reference's; the release order and
+// instance data are Warpine's own.
+#ifndef wpshadow_idl
+#define wpshadow_idl
+
+#include <wpabstract.idl>
+
+interface WPShadow : WPAbstract
+{
+    WPObject wpQueryShadowedObject(in BOOL fLock);
+    // The linked object (awakened if need be; locked when fLock), or NULL
+    // when it no longer exists.
+    BOOL wpSetLinkToObject(in WPObject FromObject);
+    // Link to FromObject: it must have a persistent handle (a stored or a
+    // file object).
+    BOOL wpSetShadowTitle(in PSZ pszNewTitle);
+    // The shadow's own title; wpSetTitle sets the linked object's.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: wpQueryShadowedObject, wpSetLinkToObject, wpSetShadowTitle;
+        callstyle = oidl;
+        filestem = wpshadow;
+        functionprefix = wpsh_;
+        majorversion = 1;
+        minorversion = 2;
+        HOBJECT link;
+        wpSetup: override;
+        wpSaveState: override;
+        wpRestoreState: override;
+        wpSetTitle: override;
+        wpQueryIcon: override;
+        wpOpen: override;
+        wpViewObject: override;
+        wpMenuItemSelected: override;
+        wpCreateShadowObject: override;
+    };
+#endif
+};
+
+#endif
