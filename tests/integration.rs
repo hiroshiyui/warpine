@@ -5585,7 +5585,7 @@ fn run_dropfiles_session(env: &[(&str, &str)]) {
     let steps = format!("{steps}3500 key alt+f4\n5500 quit\n");
     let mut env = env.to_vec();
     env.push(("XDG_DATA_HOME", home.path().to_str().unwrap()));
-    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 42,
+    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 53,
                                     &steps, &env);
 }
 

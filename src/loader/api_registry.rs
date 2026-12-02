@@ -1004,6 +1004,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.drg_verify_type_set(a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: PMDRAG_BASE + 65, module: "PMDRAG", name: "DrgDragFiles",               argc: 9,
                handler: |l,_v,i,a| l.drg_drag_files(i,&a) },
+    ApiEntry { ordinal: PMDRAG_BASE + 66, module: "PMDRAG", name: "DrgAcceptDroppedFiles",      argc: 5,
+               handler: |l,_v,i,a| l.drg_accept_dropped_files(i,a[0],a[1],a[2],a[3]) },
     ApiEntry { ordinal: PMDRAG_BASE + 70, module: "PMDRAG", name: "DrgQueryDraginfoPtr",        argc: 1,
                handler: |l,_v,_i,a| l.drg_query_draginfo_ptr(a[0]) },
     ApiEntry { ordinal: PMDRAG_BASE + 71, module: "PMDRAG", name: "DrgQueryDraginfoPtrFromHwnd", argc: 1,

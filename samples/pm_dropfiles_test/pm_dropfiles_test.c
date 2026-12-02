@@ -12,7 +12,11 @@
  * every message to WinDefWindowProc.
  *
  * Before the session the program checks DrgQueryDraginfoPtr,
- * DrgQueryDraginfoPtrFromHwnd and DrgReallocDraginfo. The integration test
+ * DrgQueryDraginfoPtrFromHwnd and DrgReallocDraginfo, and
+ * DrgAcceptDroppedFiles on an object window: DM_DRAGOVER and DM_DROP left
+ * to WinDefWindowProc copy C:\DROPME.TXT into C:\INBOX, with
+ * DM_DRAGFILECOMPLETE, a refused type, and DM_DRAGERROR for a missing
+ * file. The integration test
  * puts C:\DROPME.TXT ("dropped!") on drive C, then:
  *
  *   1. drops the host file C:\DROPME.TXT stands for on the right half: a
@@ -286,6 +290,81 @@ static MRESULT EXPENTRY ChildProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
+/* A window DrgAcceptDroppedFiles names: it leaves the drop messages to
+ * the default procedure and notes what it is told. */
+static LONG completed, completed_flags, drag_errors, drag_error_op;
+
+static MRESULT EXPENTRY TakerProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case DM_DRAGFILECOMPLETE:
+        completed++;
+        completed_flags = SHORT1FROMMP( mp2 );
+        return 0;
+    case DM_DRAGERROR:
+        drag_errors++;
+        drag_error_op = SHORT2FROMMP( mp1 );
+        return (MRESULT)DME_IGNORECONTINUE;
+    }
+    return WinDefWindowProc( hwnd, msg, mp1, mp2 );
+}
+
+/* One <DRM_OS2FILE,DRF_UNKNOWN> item of type `type`: dir\name as target. */
+static PDRAGINFO file_info( const char *type, const char *dir, const char *name, const char *target )
+{
+    PDRAGINFO pd = DrgAllocDraginfo( 1 );
+    DRAGITEM  di;
+    memset( &di, 0, sizeof( di ) );
+    di.hstrType = DrgAddStrHandle( type );
+    di.hstrRMF = DrgAddStrHandle( "<DRM_OS2FILE,DRF_UNKNOWN>" );
+    di.hstrContainerName = DrgAddStrHandle( dir );
+    di.hstrSourceName = DrgAddStrHandle( name );
+    di.hstrTargetName = DrgAddStrHandle( target );
+    DrgSetDragitem( pd, &di, sizeof( di ), 0 );
+    pd->usOperation = DO_DEFAULT;
+    return pd;
+}
+
+static void accept_checks( void )
+{
+    HWND        taker;
+    PDRAGINFO   pd;
+    MRESULT     mr;
+    FILESTATUS3 fs;
+    char        buf[16];
+
+    WinRegisterClass( hab, "Taker", TakerProc, 0, 0 );
+    taker = WinCreateWindow( HWND_OBJECT, "Taker", "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 7, NULL, NULL );
+    DosCreateDir( "C:\\INBOX", NULL );
+    check( "DrgAcceptDroppedFiles", DrgAcceptDroppedFiles( taker, "C:\\INBOX", "Plain Text", DO_COPY, 0 ), TRUE );
+    check( "... refuses another default operation", DrgAcceptDroppedFiles( taker, NULL, NULL, DO_LINK, 0 ), FALSE );
+    pd = file_info( "Plain Text", "C:\\", "DROPME.TXT", "COPY.TXT" );
+    mr = WinSendMsg( taker, DM_DRAGOVER, MPFROMP( pd ), 0 );
+    check( "DM_DRAGOVER: DOR_DROP", SHORT1FROMMR( mr ), DOR_DROP );
+    check( "... with the default operation, DO_COPY", SHORT2FROMMR( mr ), DO_COPY );
+    WinSendMsg( taker, DM_DROP, MPFROMP( pd ), 0 );
+    check( "DM_DROP copies the file into C:\\INBOX as its target name",
+           DosQueryPathInfo( "C:\\INBOX\\COPY.TXT", FIL_STANDARD, &fs, sizeof( fs ) ), 0 );
+    read_file( "C:\\INBOX\\COPY.TXT", buf, sizeof( buf ) );
+    check( "... its text", strcmp( buf, "dropped!" ), 0 );
+    check( "DM_DRAGFILECOMPLETE", completed, 1 );
+    check( "... DF_SUCCESSFUL, no DF_MOVE", completed_flags, DF_SUCCESSFUL );
+    DrgDeleteDraginfoStrHandles( pd );
+    DrgFreeDraginfo( pd );
+    pd = file_info( "Bitmap", "C:\\", "DROPME.TXT", "" );
+    check( "DM_DRAGOVER of another type: DOR_NEVERDROP",
+           SHORT1FROMMR( WinSendMsg( taker, DM_DRAGOVER, MPFROMP( pd ), 0 ) ), DOR_NEVERDROP );
+    DrgDeleteDraginfoStrHandles( pd );
+    DrgFreeDraginfo( pd );
+    pd = file_info( "Plain Text", "C:\\", "MISSING.TXT", "" );
+    WinSendMsg( taker, DM_DROP, MPFROMP( pd ), 0 );
+    check( "a file that is not there: DM_DRAGERROR", drag_errors, 1 );
+    check( "... DFF_COPY", drag_error_op, DFF_COPY );
+    DrgDeleteDraginfoStrHandles( pd );
+    DrgFreeDraginfo( pd );
+    WinDestroyWindow( taker );
+}
+
 static void data_checks( void )
 {
     PDRAGINFO a = DrgAllocDraginfo( 1 );
@@ -331,6 +410,7 @@ int main( void )
     WinSetWindowPos( frame, HWND_TOP, 100, 200, 400, 300, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
     child = WinCreateWindow( client, "Child", "", WS_VISIBLE, 20, 200, 100, 60, client, HWND_TOP, 1, NULL, NULL );
     data_checks();
+    accept_checks();
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
 

@@ -1309,6 +1309,7 @@ The title is edited with `CNREDITDATA.id` = `CID_CNRTITLEWND` (not with `CA_TITL
 **Files** (ADR-0068). A file item is a `DRAGITEM` with the RMF `<DRM_OS2FILE,DRF_UNKNOWN>`, the file's directory (with its trailing backslash) as the container name, its name as source and target name, type `Unknown` unless given, `fsSupportedOps` = `DO_COPYABLE | DO_MOVEABLE`, and `DC_CONTAINER` for a directory; a target reads the file itself by the two names.
 - `DrgDragFiles(hwnd, apszFiles, apszTypes, apszTargets, cFiles, hptrDrag, vkTerminate, fSourceRender, ulRsvd)` drags such items, one per fully qualified file name (types and target names may be NULL), from window `hwnd` as `DrgDrag` does, with pointer `hptrDrag` over a target that accepts; it frees the `DRAGINFO` and its string handles and returns TRUE when the files were dropped.
 - Host files dropped on the desktop (from a file manager; `drop X Y PATH` in a GUI script) reach the window under the pointer as the same items, with no source window (`hwndSource` NULLHANDLE): `DM_DRAGOVER`, then `DM_DROP` if it answers `DOR_DROP`, else `DM_DRAGLEAVE`. They run on the window's own thread, as messages sent from elsewhere. After `DM_DROP` the `DRAGINFO` is the target's to free (`DrgDeleteDraginfoStrHandles`, `DrgFreeDraginfo`). Only files inside the program's drives are named, by their OS/2 paths; others are left out (ADR-0066). On the session's desktop the server sends the drop to the program under the pointer.
+- `DrgAcceptDroppedFiles(hwnd, pszPath, pszTypes, ulDefaultOp, ulRsvd)` handles the file protocol for `hwnd` (PM Reference): `DM_DRAGOVER` (in a drag, or left to `WinDefWindowProc`) answers `DOR_DROP` with the operation (`DO_DEFAULT`: `ulDefaultOp`, `DO_COPY` or `DO_MOVE`) when an item is a `<DRM_OS2FILE,DRF_UNKNOWN>` file of the listed types (`pszTypes` NULL: any), `DOR_NODROPOP` for a link, else `DOR_NEVERDROP`; `DM_DROP` copies or moves each such file into `pszPath` (NULL: the current directory) under its target name (else its own), sending the window `DM_DRAGFILECOMPLETE` (the target file's string handle, `DF_SUCCESSFUL`, `DF_MOVE` for a move) or `DM_DRAGERROR` (the error, `DFF_COPY` / `DFF_MOVE`, the file's handle), and posting the source `DM_ENDCONVERSATION` for each item (`DMFL_TARGETFAIL` for one not taken). FALSE for a window that is not one, or an operation other than `DO_COPY` / `DO_MOVE`. `DrgQueryFormat` has no public description and is not there.
 - `DrgQueryDraginfoPtr(pdinfo)` walks the program's `DRAGINFO`s (NULL: the first; NULL after the last), `DrgQueryDraginfoPtrFromHwnd(hwnd)` finds the one whose source is `hwnd`, and `DrgReallocDraginfo(pdinfo, cditem)` returns a `DRAGINFO` for `cditem` items with the old header and the items that fit, freeing the old one (not while it is dragged).
 
 **Between programs** (on the session's desktop, ADR-0057), the window under the pointer may be another program's: it gets `DM_DRAGOVER` / `DM_DRAGLEAVE` / `DM_DROP` on its own thread, as a message sent from another program (`WinInSendMsg` TRUE), and a container there asks its owner with `CN_*`. `DrgDrag` waits for each reply and meanwhile runs the messages sent to its thread, so a target's `DM_RENDER` reaches the source during `DM_DROP`. `DrgAllocDraginfo` and `DrgAllocDragtransfer` then allocate in the session's shared memory: the source's `DRAGINFO` is given to the target's process before it is sent there (`DrgAccessDraginfo` succeeds in the target, whose `DrgFreeDraginfo` lets its access go), `DrgPushDraginfo` gives it to a window's process, and `DrgSendTransferMsg` / `DrgPostTransferMsg` to another program's window give it the `DRAGTRANSFER` array (`DrgFreeDragtransfer` lets it go). String handles are the session's: a handle one program adds names the same string in every program, and `DrgDeleteStrHandle` / `DrgDeleteDraginfoStrHandles` anywhere drop its count. Warpine's choices (unverified): handles outlive the program that added them; a string is at most 16 KB of text.
@@ -1360,19 +1361,19 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | VIOCALLS | sub-dispatcher | 45 | 0 | 45 |
 | KBDCALLS | sub-dispatcher | 20 | 0 | 20 |
 | MOUCALLS | sub-dispatcher | 27 | 0 | 27 |
-| PMSHAPI (profiles, applications, switch list) | registry | 20 | 6 | 26 |
+| PMSHAPI (profiles, applications, switch list) | registry | 23 | 6 | 29 |
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
 | WARPINE (Warpine's own extensions) | registry | 10 | 0 | 10 |
-| PMDRAG (drag and drop) | registry | 37 | 0 | 37 |
-| SOM (the SOM runtime kernel) | registry | 180 | 3 | 183 |
+| PMDRAG (drag and drop) | registry | 38 | 0 | 38 |
+| SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
 | PMWP (window positions, Workplace objects) | registry | 7 | 0 | 7 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1051** | **23** | **1074** |
+| **Total** | | **1056** | **23** | **1079** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

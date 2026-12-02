@@ -133,6 +133,22 @@ typedef LHANDLE HSTR, *PHSTR;
 #define DOR_NODROP     0
 #define DOR_DROP       1
 #define DOR_NODROPOP   2
+/* What DrgDragFiles / DrgAcceptDroppedFiles tell their caller. */
+#define DM_DRAGERROR        0x0324
+#define DM_DRAGFILECOMPLETE 0x0326
+#define DM_ENDCONVERSATION  0x032b
+#define DMFL_TARGETSUCCESSFUL 0x0001
+#define DMFL_TARGETFAIL       0x0002
+#define DF_MOVE       0x0001
+#define DF_SOURCE     0x0002
+#define DF_SUCCESSFUL 0x0004
+#define DFF_MOVE   1
+#define DFF_COPY   2
+#define DFF_DELETE 3
+#define DME_IGNOREABORT    1
+#define DME_IGNORECONTINUE 2
+#define DME_REPLACE        3
+#define DME_RETRY          4
 #define DOR_NEVERDROP  3
 
 typedef struct _DRAGITEM {
@@ -201,6 +217,7 @@ HWND          APIENTRY DrgDrag(HWND hwndSource, PDRAGINFO pdinfo, PDRAGIMAGE pdi
                                PVOID pRsvd);
 BOOL          APIENTRY DrgDragFiles(HWND hwnd, PCSZ *apszFiles, PCSZ *apszTypes, PCSZ *apszTargets, ULONG cFiles,
                                     HPOINTER hptrDrag, ULONG vkTerm, BOOL fSourceRender, ULONG ulRsvd);
+BOOL          APIENTRY DrgAcceptDroppedFiles(HWND hwnd, PCSZ pszPath, PCSZ pszTypes, ULONG ulDefaultOp, ULONG ulRsvd);
 HPS           APIENTRY DrgGetPS(HWND hwnd);
 BOOL          APIENTRY DrgReleasePS(HPS hps);
 BOOL          APIENTRY DrgPostTransferMsg(HWND hwnd, ULONG msg, PDRAGTRANSFER pdxfer, ULONG fl, ULONG ulRsvd,

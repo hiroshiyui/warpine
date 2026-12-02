@@ -588,6 +588,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             61 => "DrgVerifyType",
             62 => "DrgVerifyTypeSet",
             65 => "DrgDragFiles",
+            66 => "DrgAcceptDroppedFiles",
             70 => "DrgQueryDraginfoPtr",
             71 => "DrgQueryDraginfoPtrFromHwnd",
             72 => "DrgQueryDraginfoPtrFromDragitem",

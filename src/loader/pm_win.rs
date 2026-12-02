@@ -2351,6 +2351,12 @@ impl super::Loader {
     /// procedure of a standard frame, which has none of its own until it is
     /// subclassed (`WrpBuiltinWindowProc`, pm_window.rs).
     pub(crate) fn def_window_proc(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        // A window of DrgAcceptDroppedFiles leaving its drops to the
+        // default procedure: Warpine takes them (pm_drag.rs).
+        if matches!(msg, super::pm_drag::DM_DRAGOVER | super::pm_drag::DM_DROP)
+            && let Some(r) = self.accepted_files_message(vcpu_id, hwnd, msg, mp1) {
+            return r;
+        }
         // "The default window procedure sends the message to the owner
         // window if it exists" (WM_CHAR): a key a control does not use
         // reaches its dialog. The direct-manipulation messages go the same

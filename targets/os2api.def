@@ -914,6 +914,7 @@ PMDRAG.60     DrgVerifyTrueType
 PMDRAG.61     DrgVerifyType
 PMDRAG.62     DrgVerifyTypeSet
 PMDRAG.65     DrgDragFiles
+PMDRAG.66     DrgAcceptDroppedFiles
 PMDRAG.70     DrgQueryDraginfoPtr
 PMDRAG.71     DrgQueryDraginfoPtrFromHwnd
 PMDRAG.72     DrgQueryDraginfoPtrFromDragitem

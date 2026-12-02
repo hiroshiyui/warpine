@@ -122,6 +122,28 @@ pub const WM_ENDDRAG: u32 = 0x0421;
 pub const DOR_NODROP: u32 = 0x0000;
 pub const DOR_DROP: u32 = 0x0001;
 pub const DOR_NEVERDROP: u32 = 0x0003;
+pub const DOR_NODROPOP: u32 = 0x0002;
+/// The messages `DrgAcceptDroppedFiles` sends (`<pmstddlg.h>`).
+pub const DM_ENDCONVERSATION: u32 = 0x032b;
+pub const DM_DRAGFILECOMPLETE: u32 = 0x0326;
+pub const DM_DRAGERROR: u32 = 0x0324;
+pub const DMFL_TARGETSUCCESSFUL: u32 = 0x0001;
+pub const DMFL_TARGETFAIL: u32 = 0x0002;
+pub const DF_MOVE: u32 = 0x0001;
+pub const DF_SUCCESSFUL: u32 = 0x0004;
+pub const DFF_MOVE: u32 = 1;
+pub const DFF_COPY: u32 = 2;
+
+/// What a window `DrgAcceptDroppedFiles` named accepts (PM Reference):
+/// files (`<DRM_OS2FILE,DRF_UNKNOWN>`) of the listed types (`None`: any),
+/// placed in `path` (`None`: the current directory), by `op` unless the
+/// drag asks for another.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcceptFiles {
+    pub path: Option<String>,
+    pub types: Option<String>,
+    pub op: u16,
+}
 
 pub const DGS_DRAGINPROGRESS: u32 = 0x0001;
 pub const VK_ENDDRAG: u32 = 0x38;
@@ -260,6 +282,13 @@ pub struct DragInfoBlock {
 
 /// A running drag (`DrgDrag`): the source window and `DRAGINFO`, the
 /// button whose release drops, the window under the pointer with its last
+/// `dir` and `name` as one OS/2 path (`dir` with or without its `\\`).
+pub fn join_dir(dir: &str, name: &str) -> String {
+    if dir.is_empty() { name.to_string() }
+    else if dir.ends_with('\\') || dir.ends_with('/') { format!("{dir}{name}") }
+    else { format!("{dir}\\{name}") }
+}
+
 /// `DM_DRAGOVER` reply (`DOR_*`), whether it said `DOR_NEVERDROP`, the
 /// pointer shown over a target that accepts, and the dragging thread.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -309,6 +338,8 @@ struct DragRun {
 #[derive(Debug, Default)]
 pub struct DragTable {
     pub strings: StrHandles,
+    /// `DrgAcceptDroppedFiles`' windows and what they accept.
+    pub accept_files: HashMap<u32, AcceptFiles>,
     pub infos: HashMap<u32, DragInfoBlock>,
     /// `DRAGTRANSFER` arrays: address → count.
     pub transfers: HashMap<u32, u32>,
@@ -985,6 +1016,100 @@ impl Loader {
         ApiResult::Normal(1)
     }
 
+    /// `DrgAcceptDroppedFiles(hwnd, pszPath, pszTypes, ulDefaultOp,
+    /// ulRsvd)` → BOOL: from now on Warpine answers `DM_DRAGOVER` and
+    /// `DM_DROP` for `hwnd` (see [`Loader::accepted_files_message`]).
+    pub(crate) fn drg_accept_dropped_files(&self, vcpu: u32, hwnd: u32, path: u32, types: u32, op: u32) -> ApiResult {
+        if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
+        if op != DO_COPY as u32 && op != DO_MOVE as u32 { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
+        let text = |p: u32| (p != 0).then(|| self.drag_text(p)).flatten().filter(|s| !s.is_empty());
+        let accept = AcceptFiles { path: text(path), types: text(types), op: op as u16 };
+        self.shared.window_mgr.lock_or_recover().drag.accept_files.insert(hwnd, accept);
+        ApiResult::Normal(1)
+    }
+
+    /// Whether item `pditem` is a file of the types `accept` takes.
+    fn accepts_item(&self, accept: &AcceptFiles, pditem: u32) -> bool {
+        let file = self.item_rmf(pditem).is_some_and(|p| rmf_has(&p, Some("DRM_OS2FILE"), Some("DRF_UNKNOWN")));
+        let typed = match &accept.types {
+            None => true,
+            Some(want) => self.item_types(pditem).is_some_and(|have| types(want).iter().any(|w| have.iter().any(|h| h == w))),
+        };
+        file && typed
+    }
+
+    /// The operation a drop of `pdinfo` makes on `accept`'s window: the
+    /// drag's, or the window's default for `DO_DEFAULT`; `None` for one it
+    /// cannot do (a link).
+    fn accepted_op(&self, accept: &AcceptFiles, pdinfo: u32) -> Option<u16> {
+        match self.guest_read::<u16>(pdinfo + DI_OPERATION).unwrap_or(DO_DEFAULT) {
+            DO_DEFAULT => Some(accept.op),
+            op @ (DO_COPY | DO_MOVE) => Some(op),
+            _ => None,
+        }
+    }
+
+    /// `DM_DRAGOVER` / `DM_DROP` for a window of `DrgAcceptDroppedFiles`
+    /// (PM Reference): over it, `DOR_DROP` with the operation when one of
+    /// the items is an acceptable file (`DOR_NODROPOP` for an operation it
+    /// cannot do, else `DOR_NEVERDROP`); on the drop each acceptable file
+    /// is copied or moved into the window's directory, the window getting
+    /// `DM_DRAGFILECOMPLETE` (the target file's name, `DF_SUCCESSFUL`, and
+    /// `DF_MOVE` for a move) or `DM_DRAGERROR` (the error, `DFF_COPY` /
+    /// `DFF_MOVE`, the file's name), and the source `DM_ENDCONVERSATION`
+    /// for each item (`DMFL_TARGETFAIL` for one not taken).
+    pub(crate) fn accepted_files_message(&self, tid: u32, hwnd: u32, msg: u32, pdinfo: u32) -> Option<ApiResult> {
+        let accept = self.shared.window_mgr.lock_or_recover().drag.accept_files.get(&hwnd).cloned()?;
+        let n = self.guest_read::<u32>(pdinfo + DI_CDITEM).unwrap_or(0).min(MAX_DRAG_ITEMS);
+        let item = |i: u32| pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+        let op = self.accepted_op(&accept, pdinfo);
+        if msg == DM_DRAGOVER {
+            let any = (0..n).any(|i| self.accepts_item(&accept, item(i)));
+            return Some(ApiResult::Normal(match (any, op) {
+                (false, _) => DOR_NEVERDROP,
+                (true, None) => DOR_NODROPOP,
+                (true, Some(op)) => DOR_DROP | (op as u32) << 16,
+            }));
+        }
+        if msg != DM_DROP { return None; }
+        let source = self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0);
+        let mut steps = Vec::new();
+        for i in 0..n {
+            let it = item(i);
+            let id = self.guest_read::<u32>(it + DIT_ITEM_ID).unwrap_or(0);
+            let done = match op.filter(|_| self.accepts_item(&accept, it)) {
+                None => false,
+                Some(op) => {
+                    let dir = self.hstr_text(self.item_hstr(it, DIT_CONTAINER));
+                    let name = self.hstr_text(self.item_hstr(it, DIT_SOURCE));
+                    let target = self.hstr_text(self.item_hstr(it, DIT_TARGET));
+                    let target = if target.is_empty() { name.clone() } else { target };
+                    let src = join_dir(&dir, &name);
+                    let dst = match &accept.path { Some(p) => join_dir(p, &target), None => target };
+                    let rc = if op == DO_MOVE { self.move_named(&src, &dst) } else {
+                        let dm = self.shared.drive_mgr.lock_or_recover();
+                        dm.copy_file(&src, &dst).err().map_or(NO_ERROR, |e| e.0)
+                    };
+                    let hstr = self.hstr_add(tid, dst.as_bytes()).unwrap_or(0);
+                    if rc == NO_ERROR {
+                        let flags = DF_SUCCESSFUL | if op == DO_MOVE { DF_MOVE } else { 0 };
+                        steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGFILECOMPLETE, hstr, flags));
+                        true
+                    } else {
+                        let fop = if op == DO_MOVE { DFF_MOVE } else { DFF_COPY };
+                        steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGERROR, (rc & 0xFFFF) | fop << 16, hstr));
+                        false
+                    }
+                }
+            };
+            if source != 0 {
+                self.post_to_window(source, DM_ENDCONVERSATION, id, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
+            }
+        }
+        if steps.is_empty() { return Some(ApiResult::Normal(0)); }
+        Some(self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(0))))
+    }
+
     /// `DrgQueryDraginfoPtrFromDragitem(pditem)`.
     pub(crate) fn drg_info_from_item(&self, pditem: u32) -> ApiResult {
         ApiResult::Normal(self.shared.window_mgr.lock_or_recover().drag.info_of_item(pditem).map_or(0, |(b, _)| b))
@@ -1224,6 +1349,11 @@ impl Loader {
             (w.pfn_wp, w.class_name.clone(), wm.get_window(owner).map_or(0, |o| o.pfn_wp), owner, w.id)
         };
         let mp2 = if msg == DM_DRAGOVER { (pos.0 as u16 as u32) | ((pos.1 as u16 as u32) << 16) } else { 0 };
+        // A window of DrgAcceptDroppedFiles: Warpine answers for it.
+        if matches!(msg, DM_DRAGOVER | DM_DROP)
+            && self.shared.window_mgr.lock_or_recover().drag.accept_files.contains_key(&target) {
+            return Some(CallStep::Builtin { hwnd: target, msg, mp1: pdinfo, mp2 });
+        }
         if pfn != 0 {
             return Some(CallStep::send(pfn, target, msg, pdinfo, mp2));
         }
@@ -1729,6 +1859,40 @@ mod tests {
         assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
         assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0);
         assert_eq!(ok(l.drg_free_draginfo(0, pd)), 0);
+    }
+
+    /// DrgAcceptDroppedFiles: Warpine answers DM_DRAGOVER for the window
+    /// (DOR_DROP with the operation for an accepted file type,
+    /// DOR_NEVERDROP for another, DOR_NODROPOP for a link) and its drag
+    /// steps become built-in ones.
+    #[test]
+    fn accepted_files_are_answered_for_the_window() {
+        let l = Loader::new_mock();
+        let win = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            wm.create_window("W".into(), HWND_DESKTOP, hmq)
+        };
+        let text = |at: u32, s: &str| { l.guest_write_bytes(at, format!("{s}\0").as_bytes()).unwrap(); at };
+        let (path, types) = (text(0x0010_0000, "C:\\IN"), text(0x0010_0100, "Plain Text"));
+        assert_eq!(ok(l.drg_accept_dropped_files(0, win, path, types, DO_LINK as u32)), 0, "copy or move only");
+        assert_eq!(ok(l.drg_accept_dropped_files(0, win, path, types, DO_MOVE as u32)), 1);
+        let file = |kind: &str| FileItem { path: b"C:\\A.TXT".to_vec(), kind: Some(kind.as_bytes().to_vec()), target: None, dir: false };
+        let pd = l.file_draginfo(0, &[file("Plain Text")], 0).unwrap();
+        let over = |pd| match l.accepted_files_message(0, win, DM_DRAGOVER, pd) { Some(ApiResult::Normal(v)) => v, other => panic!("{other:?}") };
+        let _ = l.guest_write::<u16>(pd + DI_OPERATION, DO_DEFAULT);
+        assert_eq!(over(pd), DOR_DROP | (DO_MOVE as u32) << 16, "the window's default");
+        let _ = l.guest_write::<u16>(pd + DI_OPERATION, DO_COPY);
+        assert_eq!(over(pd), DOR_DROP | (DO_COPY as u32) << 16, "the drag's");
+        let _ = l.guest_write::<u16>(pd + DI_OPERATION, DO_LINK);
+        assert_eq!(over(pd), DOR_NODROPOP);
+        let other = l.file_draginfo(0, &[file("Bitmap")], 0).unwrap();
+        assert_eq!(over(other), DOR_NEVERDROP);
+        assert!(matches!(l.drag_step(win, DM_DRAGOVER, pd, (0, 0), (0, 0)), Some(CallStep::Builtin { .. })));
+        assert!(l.accepted_files_message(0, 0x4242, DM_DRAGOVER, pd).is_none(), "another window");
+        assert_eq!(join_dir("C:\\IN", "A"), "C:\\IN\\A");
+        assert_eq!(join_dir("C:\\", "A"), "C:\\A");
     }
 
     #[test]

@@ -691,12 +691,17 @@ impl super::Loader {
     pub fn dos_move(&self, psz_old_ptr: u32, psz_new_ptr: u32) -> u32 {
         let old_name = self.read_guest_string(psz_old_ptr);
         let new_name = self.read_guest_string(psz_new_ptr);
+        self.move_named(&old_name, &new_name)
+    }
+
+    /// `DosMove` of these names: 0 or the error.
+    pub(crate) fn move_named(&self, old_name: &str, new_name: &str) -> u32 {
         let names = {
             let mut dm = self.shared.drive_mgr.lock_or_recover();
             // The fully qualified names, taken before the move (the
             // current directory is the same either way).
-            let names = dm.qualified_name(&old_name).ok().zip(dm.qualified_name(&new_name).ok());
-            if let Err(e) = dm.rename_file(&old_name, &new_name) { return e.0; }
+            let names = dm.qualified_name(old_name).ok().zip(dm.qualified_name(new_name).ok());
+            if let Err(e) = dm.rename_file(old_name, new_name) { return e.0; }
             names
         };
         // The Workplace file handles of what moved follow it (ADR-0130

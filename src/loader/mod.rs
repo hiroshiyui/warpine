@@ -888,6 +888,11 @@ impl Loader {
         mp1: u32,
         mp2: u32,
     ) -> ApiResult {
+        // A window of DrgAcceptDroppedFiles: its file drops (pm_drag.rs).
+        if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DROP) {
+            let tid = interrupt::current_vcpu().unwrap_or(0);
+            if let Some(r) = self.accepted_files_message(tid, hwnd, msg, mp1) { return r; }
+        }
         // Collect window metadata (geometry, class, text, id, parent).
         let info = {
             let wm = self.shared.window_mgr.lock_or_recover();
