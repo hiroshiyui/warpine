@@ -194,10 +194,14 @@ impl super::Loader {
                 // before the window manager is locked).
                 let tasklist_title = (fl_create_flags & FCF_TASKLIST != 0)
                     .then(|| (super::codepage::cp_encode(&title, self.thread_codepage(vcpu_id)), title.clone()));
-                let (h_frame, h_client, pfn_wp_client) = {
+                // Taken before the window manager is locked (it locks it).
+                let thread_cp = self.thread_codepage(vcpu_id);
+                let (h_frame, h_client, pfn_wp_client, start) = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     let hmq = wm.tid_to_hmq.get(&vcpu_id).copied().unwrap_or(0);
                     let h_frame = wm.create_window(class_name.clone(), parent, hmq);
+                    // The first frame takes WinStartApp's options (pm_startapp.rs).
+                    let start = wm.start_options.take();
                     let h_client = wm.create_window(class_name.clone(), h_frame, hmq);
                     wm.frame_to_client.insert(h_frame, h_client);
                     // Initialise both windows to the default SDL window size so that
@@ -218,6 +222,9 @@ impl super::Loader {
                         win.style = style | super::pm_frame::border_style(fl_create_flags);
                         win.visible = style & WS_VISIBLE != 0;
                         win.text = title.clone();
+                        if let Some((_, x, y, cx, cy)) = start.as_ref().and_then(|s| s.swp).filter(|s| s.3 > 0 && s.4 > 0) {
+                            (win.x, win.y, win.cx, win.cy) = (x, y, cx, cy);
+                        }
                         // The frame runs the system frame procedure, not the
                         // client's (subclassing gives it one: pm_window.rs).
                         win.pfn_wp = 0;
@@ -251,10 +258,16 @@ impl super::Loader {
                     wm.layout_frame(h_frame);
                     // VDR-B1/E1: register in Z-order stack (top-most) and set focus.
                     wm.z_push_top(h_frame);
-                    wm.focused_hwnd = h_frame;
+                    let background = start.as_ref().is_some_and(|s| s.options & super::pm_startapp::SAF_BACKGROUND != 0);
+                    if !background { wm.focused_hwnd = h_frame; }
                     // FCF_TASKLIST: a switch-list entry with the frame's
-                    // title, removed with the frame (pm_switch.rs). A full
-                    // list leaves the frame without one.
+                    // title (WinStartApp's, if it gave one), removed with the
+                    // frame (pm_switch.rs). A full list leaves the frame
+                    // without one.
+                    let tasklist_title = match (tasklist_title, start.as_ref().and_then(|s| s.title.clone())) {
+                        (Some(_), Some(t)) => Some((t.clone(), super::codepage::cp_decode(&t, thread_cp))),
+                        (t, _) => t,
+                    };
                     if let Some((bytes, text)) = tasklist_title {
                         wm.add_frame_switch(h_frame, bytes, text);
                     }
@@ -268,9 +281,15 @@ impl super::Loader {
                     wm.queue_erase_background(h_client);
 
                     let pfn_wp = wm.get_window(h_client).map(|w| w.pfn_wp).unwrap_or(0);
-                    (h_frame, h_client, pfn_wp)
+                    (h_frame, h_client, pfn_wp, start)
                 };
                 if let Some(hptr) = fcf_icon { self.frame_icon_message(h_frame, WM_SETICON, hptr); }
+                // SAF_MAXIMIZED / SAF_MINIMIZED (maximized wins).
+                if let Some(o) = start.as_ref().map(|s| s.options) {
+                    let sc = if o & super::pm_startapp::SAF_MAXIMIZED != 0 { SC_MAXIMIZE }
+                             else if o & super::pm_startapp::SAF_MINIMIZED != 0 { SC_MINIMIZE } else { 0 };
+                    if sc != 0 { self.post_to_window(h_frame, WM_SYSCOMMAND, sc, 0); }
+                }
 
                 if phwnd_client_ptr != 0 {
                     self.guest_write::<u32>(phwnd_client_ptr, h_client);

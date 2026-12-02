@@ -769,6 +769,9 @@ pub struct WindowManager {
     pub switch_list: super::pm_switch::SwitchList,
     /// Applications started with `WinStartApp` (`pm_startapp.rs`).
     pub apps: super::pm_startapp::AppTable,
+    /// `WinStartApp`'s options for this process's first frame, until it
+    /// takes them (`pm_startapp.rs`).
+    pub start_options: Option<super::pm_startapp::StartOptions>,
 }
 
 /// The caret of a text control as last painted, in the surface coordinates
@@ -901,6 +904,7 @@ impl WindowManager {
             atoms: Default::default(),
             switch_list: Default::default(),
             apps: Default::default(),
+            start_options: super::pm_startapp::StartOptions::inherited(),
         }
     }
     pub fn register_class(&mut self, name: String, pfn_wp: u32, style: u32) {

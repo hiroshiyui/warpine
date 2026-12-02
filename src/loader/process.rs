@@ -433,6 +433,8 @@ impl super::Loader {
         let (arg0, args) = self.read_arg_block(p_arg);
         cmd.env(ARG0_ENV, escape(&arg0));
         cmd.env(ARGS_ENV, escape(&args));
+        // WinStartApp's options are for that program only.
+        cmd.env_remove(super::pm_startapp::START_ENV);
         let env_ptr = if p_env != 0 { p_env } else { self.guest_read::<u32>(PIB_BASE + 0x10).unwrap_or(0) };
         let env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
         let mut block = join_env(&env);

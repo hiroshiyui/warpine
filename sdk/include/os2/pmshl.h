@@ -78,6 +78,9 @@ HSWITCH APIENTRY WinQuerySwitchHandle(HWND hwnd, PID pid);
 ULONG   APIENTRY WinQuerySwitchList(HAB hab, PSWBLOCK pswblk, ULONG usDataLength);
 ULONG   APIENTRY WinRemoveSwitchEntry(HSWITCH hswitch);
 ULONG   APIENTRY WinSwitchToProgram(HSWITCH hswitch);
+ULONG   APIENTRY WinQuerySessionTitle(HAB hab, ULONG usSession, PSZ pszTitle, ULONG usTitlelen);
+ULONG   APIENTRY WinQueryTaskTitle(ULONG usSession, PSZ pszTitle, ULONG usTitlelen);
+BOOL    APIENTRY WinQueryTaskSizePos(HAB hab, ULONG usSession, PSWP pswp);
 
 /* ── Starting programs ──────────────────────────────────────────────── */
 typedef LHANDLE HAPP;

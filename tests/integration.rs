@@ -4876,14 +4876,15 @@ fn test_threads_limit_refuses_a_process_without_a_slot() {
 /// (string and integer atoms, usage counts, the system table), a DDE
 /// conversation between two frames of the process (initiate / respond,
 /// request → data, execute → ack, terminate), WinStartApp of a second copy
-/// of the program (parameters, environment, WM_APPTERMINATENOTIFY with its
+/// of the program (parameters, environment, swpInitial and pszTitle on its
+/// first frame, WM_APPTERMINATENOTIFY with its
 /// return code), WinTerminateApp of a sleeping copy, and the MSG.DLL calls
 /// (DosInsertMessage, DosPutMessage, DosGetMessage, DosQueryMessageCP) —
 /// checked by the guest itself.
 #[test]
 fn gui_pm_switch_dde_test_checks_switch_list_atoms_dde_and_start_app() {
     assert_scripted_checks_pass("samples/pm_switch_dde_test/pm_switch_dde_test.exe", "pm_switch_dde_test",
-                                90, "20000 quit\n");
+                                97, "20000 quit\n");
 }
 
 /// pm_window_test: WinIsWindowVisible (the window and all its parents),

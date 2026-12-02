@@ -25,7 +25,10 @@
  *     freed by their receivers; WinDdePostMsg rejects a non-DDE message
  *
  * Applications:
- *   - WinStartApp runs this program again ("child alpha", an added
+ *   - WinQuerySessionTitle / WinQueryTaskTitle / WinQueryTaskSizePos for
+ *     this session
+ *   - WinStartApp runs this program again ("child alpha", whose first
+ *     frame must take swpInitial and pszTitle; an added
  *     environment variable); WM_APPTERMINATENOTIFY brings its return code
  *   - a second copy that sleeps is ended by WinTerminateApp and still
  *     notifies; bad handles fail with PMERR_INVALID_HAPP
@@ -182,6 +185,23 @@ static int child_main( const char *args )
     }
     if( strcmp( args, "child alpha" ) != 0 ) return 8;
     if( DosScanEnv( "SWDDE", &value ) != NO_ERROR || strcmp( value, "yes" ) != 0 ) return 8;
+    /* The first frame takes WinStartApp's swpInitial and title. */
+    {
+        HAB   chab = WinInitialize( 0 );
+        HMQ   cmq = WinCreateMsgQueue( chab, 0 );
+        ULONG fl = FCF_TITLEBAR | FCF_TASKLIST;
+        HWND  cclient, cframe;
+        SWP   swp;
+        char  title[64];
+        WinRegisterClass( chab, "SwChild", WinDefWindowProc, 0, 0 );
+        cframe = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, "SwChild", "Child window", 0, NULLHANDLE, 1, &cclient );
+        WinQueryWindowPos( cframe, &swp );
+        if( swp.x != 40 || swp.y != 50 || swp.cx != 320 || swp.cy != 200 ) return 6;
+        if( WinQuerySessionTitle( chab, 0, title, sizeof( title ) ) != 0 || strcmp( title, "Started title" ) != 0 ) return 5;
+        WinDestroyWindow( cframe );
+        WinDestroyMsgQueue( cmq );
+        WinTerminate( chab );
+    }
     return CHILD_RC;
 }
 
@@ -214,7 +234,13 @@ static void start_child( void )
     pd.pszExecutable = exe_path;
     pd.pszParameters = "ignored";
     pd.pszEnvironment = "SWDDE=yes\0";
-    happ_child = WinStartApp( client, &pd, "child alpha", NULL, SAF_STARTCHILDAPP );
+    pd.pszTitle = "Started title";
+    pd.swpInitial.fl = SWP_SIZE | SWP_MOVE;
+    pd.swpInitial.x = 40;
+    pd.swpInitial.y = 50;
+    pd.swpInitial.cx = 320;
+    pd.swpInitial.cy = 200;
+    happ_child = WinStartApp( client, &pd, "child alpha", NULL, SAF_STARTCHILDAPP | SAF_BACKGROUND );
     check( "WinStartApp starts this program again", happ_child != NULLHANDLE, TRUE );
 }
 
@@ -352,6 +378,17 @@ static void switch_checks( HWND frame )
     check( "-> the frame", ctl.hwnd == frame, TRUE );
     check( "-> the title", strcmp( ctl.szSwtitle, TITLE ), 0 );
     check( "-> this process", ctl.idProcess, ppib->pib_ulpid );
+    {
+        char t[64];
+        SWP  swp;
+        check( "WinQuerySessionTitle(0): this program's", WinQuerySessionTitle( hab, 0, t, sizeof( t ) ), 0 );
+        check( "-> the entry's title", strcmp( t, TITLE ), 0 );
+        check( "WinQueryTaskTitle(0)", WinQueryTaskTitle( 0, t, 4 ), 0 );
+        check( "-> cut to the buffer", strlen( t ), 3 );
+        check( "WinQuerySessionTitle of no session fails", WinQuerySessionTitle( hab, 4711, t, sizeof( t ) ) != 0, TRUE );
+        check( "WinQueryTaskSizePos(0)", WinQueryTaskSizePos( hab, 0, &swp ), TRUE );
+        check( "-> a size and place", ( swp.fl & ( SWP_SIZE | SWP_MOVE ) ) == ( SWP_SIZE | SWP_MOVE ) && swp.cx > 0 && swp.cy > 0, TRUE );
+    }
 
     memset( &ctl, 0, sizeof( ctl ) );
     ctl.uchVisibility = SWL_VISIBLE;

@@ -531,6 +531,54 @@ impl super::Loader {
         }
     }
 
+    /// The task-list title of session `sid` (0: the caller's, its own
+    /// switch entry's; else the entry whose `idSession` it is).
+    fn session_title(&self, tid: u32, sid: u32) -> SwitchResult<Vec<u8>> {
+        let own = self.shared.window_mgr.lock_or_recover().switch_list.own_process;
+        let entries = self.switch_entries(tid)?;
+        entries.into_iter()
+            .find(|(_, c)| if sid == 0 { c.process == own } else { c.session == sid })
+            .map(|(_, c)| c.title).ok_or(PMERR_INVALID_SESSION_ID)
+    }
+
+    /// `WinQuerySessionTitle(hab, sid, pszTitle, cbTitle)` /
+    /// `WinQueryTaskTitle(sid, pszTitle, cbTitle)` → 0, or the error: the
+    /// title, cut to `cb - 1` bytes and a NUL.
+    pub fn win_query_session_title(&self, tid: u32, sid: u32, psz: u32, cb: u32) -> u32 {
+        let r = (|| {
+            if psz == 0 || cb == 0 { return Err(PMERR_INVALID_PARAMETERS); }
+            let mut title = self.session_title(tid, sid)?;
+            title.truncate(cb as usize - 1);
+            title.push(0);
+            self.guest_write_bytes(psz, &title).ok_or(PMERR_INVALID_PARAMETERS)
+        })();
+        self.switch_rc(tid, r)
+    }
+
+    /// `WinQueryTaskSizePos(hab, sid, pswp)` → BOOL: where the session's
+    /// next window goes — `WinStartApp`'s `swpInitial` while the first
+    /// frame has not taken it, else the next frame's default place and
+    /// size (`SWP_SIZE | SWP_MOVE`).
+    pub fn win_query_task_size_pos(&self, tid: u32, sid: u32, pswp: u32) -> u32 {
+        if pswp == 0 { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return 0; }
+        if sid != 0 && self.session_title(tid, sid).is_err() { self.pm_error(tid, PMERR_INVALID_SESSION_ID); return 0; }
+        let (x, y, cx, cy) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            match wm.start_options.as_ref().and_then(|s| s.swp).filter(|s| s.3 > 0 && s.4 > 0) {
+                Some((_, x, y, cx, cy)) => (x, y, cx, cy),
+                None => {
+                    let (x, y) = default_frame_pos(wm.frame_to_client.len(), FRAME_DEFAULT_CX, FRAME_DEFAULT_CY,
+                                                   desktop_size());
+                    (x, y, FRAME_DEFAULT_CX, FRAME_DEFAULT_CY)
+                }
+            }
+        };
+        let words = [SWP_SIZE | SWP_MOVE, cy as u32, cx as u32, y as u32, x as u32, HWND_TOP, 0, 0, 0];
+        let bytes: Vec<u8> = words.iter().flat_map(|w| w.to_le_bytes()).collect();
+        if self.guest_write_bytes(pswp, &bytes).is_none() { self.pm_error(tid, PMERR_INVALID_PARAMETERS); return 0; }
+        1
+    }
+
     /// `WinSwitchToProgram(hsw)` → 0 or the error. Another program's frame
     /// is shown and activated through the desktop server.
     pub fn win_switch_to_program(&self, tid: u32, h: u32) -> u32 {
@@ -679,6 +727,40 @@ mod tests {
     const TID: u32 = 1;
     const CTL: u32 = 0x0010_0000;
     const BLOCK: u32 = 0x0010_1000;
+
+    #[test]
+    fn session_titles_and_the_next_window_place() {
+        let l = Loader::new_mock();
+        let title = 0x0010_0800;
+        // The caller's session: its own entry's title, cut to the buffer.
+        assert_eq!(l.win_query_session_title(TID, 0, title, 16), PMERR_INVALID_SESSION_ID, "no entry yet");
+        l.guest_write_bytes(CTL, &ctl(0, "My program").to_bytes()).unwrap();
+        assert_ne!(l.win_add_switch_entry(TID, CTL), 0);
+        assert_eq!(l.win_query_session_title(TID, 0, title, 16), 0);
+        assert_eq!(l.guest_read_bytes(title, 11).unwrap(), b"My program\0");
+        assert_eq!(l.win_query_session_title(TID, 0, title, 3), 0);
+        assert_eq!(l.guest_read_bytes(title, 3).unwrap(), b"My\0");
+        assert_eq!(l.win_query_session_title(TID, 0, 0, 3), PMERR_INVALID_PARAMETERS);
+        // Another session by its id.
+        let mut other = ctl(0, "Other");
+        other.session = 9;
+        l.guest_write_bytes(CTL, &other.to_bytes()).unwrap();
+        assert_ne!(l.win_add_switch_entry(TID, CTL), 0);
+        assert_eq!(l.win_query_session_title(TID, 9, title, 16), 0);
+        assert_eq!(l.guest_read_bytes(title, 6).unwrap(), b"Other\0");
+        assert_eq!(l.win_query_session_title(TID, 8, title, 16), PMERR_INVALID_SESSION_ID);
+        // The next window's place: the default, or WinStartApp's swpInitial.
+        let swp = 0x0010_0900;
+        let word = |i: u32| l.guest_read::<u32>(swp + 4 * i).unwrap();
+        assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 1);
+        assert_eq!((word(0), word(2), word(1)), (SWP_SIZE | SWP_MOVE, FRAME_DEFAULT_CX as u32, FRAME_DEFAULT_CY as u32));
+        l.shared.window_mgr.lock_or_recover().start_options = Some(super::super::pm_startapp::StartOptions {
+            options: 0, swp: Some((SWP_SIZE | SWP_MOVE, 10, 20, 300, 200)), title: None });
+        assert_eq!(l.win_query_task_size_pos(TID, 0, swp), 1);
+        assert_eq!((word(4), word(3), word(2), word(1)), (10, 20, 300, 200));
+        assert_eq!(l.win_query_task_size_pos(TID, 8, swp), 0, "no such session");
+        assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_SESSION_ID);
+    }
 
     #[test]
     fn api_calls_read_and_write_guest_structures() {

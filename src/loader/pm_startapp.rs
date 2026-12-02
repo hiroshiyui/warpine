@@ -27,12 +27,21 @@
 // `PROGDETAILS` when `pszParams` is NULL; the `PROGDETAILS` environment is
 // merged into the inherited one; `Length` is not checked (the fields up
 // to `pszEnvironment` are read); `SAF_MAXIMIZED` / `SAF_MINIMIZED` /
-// `SAF_BACKGROUND`, the title, icon and `swpInitial` are not applied; a
+// the icon is not applied; a
 // program started with `SAF_STARTCHILDAPP` is not ended with this
 // process; a killed program's code is 1; the program categories other
 // than default, full screen, windowable VIO and PM fail with
 // `PMERR_INVALID_PROGRAM_CATEGORY`, a missing or non-OS/2 executable with
 // `PMERR_INVALID_APPL`, a host start failure with `PMERR_CANNOT_START`.
+//
+// The started program's first frame takes the start options (passed as
+// `WARPINE_STARTAPP`, Warpine's own): `swpInitial`'s position and size
+// (when it gives a size), `pszTitle` as its switch-list title,
+// `SAF_BACKGROUND` (not made active), and `SAF_MAXIMIZED` / `SAF_MINIMIZED`
+// (maximized wins, PM Reference) as `WM_SYSCOMMAND(SC_MAXIMIZE /
+// SC_MINIMIZE)` posted to it, which needs its min / max buttons.
+// Unverified: all of it applying to the first frame only, the title to
+// the switch list only, a size of 0 leaving the default.
 
 use std::collections::HashMap;
 use std::process::{Child, Command, Stdio};
@@ -52,6 +61,12 @@ pub const WM_APPTERMINATENOTIFY: u32 = 0x002E;
 // fbOptions (<pmwin.h>, INCL_WINPROGRAMLIST).
 pub const SAF_INSTALLEDCMDLINE: u32 = 0x0001;
 pub const SAF_STARTCHILDAPP: u32 = 0x0002;
+pub const SAF_MAXIMIZED: u32 = 0x0004;
+pub const SAF_MINIMIZED: u32 = 0x0008;
+pub const SAF_BACKGROUND: u32 = 0x0010;
+/// The start options a program started by `WinStartApp` gets (Warpine's
+/// own variable): `options;fl,x,y,cx,cy;title` (title escaped).
+pub const START_ENV: &str = "WARPINE_STARTAPP";
 pub const SAF_VALIDFLAGS: u32 = 0x001F;
 
 // PROGCATEGORY (<pmwin.h>).
@@ -71,13 +86,59 @@ pub const PMERR_INVALID_HAPP: u32 = 0x1533;
 // PROGDETAILS field offsets (<pmwin.h>): Length, PROGTYPE (progc,
 // fbVisible), then pointers.
 const PD_PROGC: u32 = 4;
+const PD_TITLE: u32 = 12;
 const PD_EXECUTABLE: u32 = 16;
 const PD_PARAMETERS: u32 = 20;
 const PD_STARTUP_DIR: u32 = 24;
 const PD_ENVIRONMENT: u32 = 32;
-/// Bytes of `PROGDETAILS` read: up to `pszEnvironment` (`swpInitial`,
-/// which follows, is not used).
+/// Bytes of `PROGDETAILS` read: up to `pszEnvironment`; `swpInitial`
+/// follows when `Length` covers it.
 const PD_READ: usize = 36;
+/// `swpInitial`: an `SWP` (fl, cy, cx, y, x, …) at 36.
+const PD_SWP: u32 = 36;
+const PD_WITH_SWP: u32 = 72;
+
+/// What a started program's first frame takes (see the module comment).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct StartOptions {
+    pub options: u32,
+    /// `swpInitial`'s fl, x, y, cx, cy.
+    pub swp: Option<(u32, i32, i32, i32, i32)>,
+    pub title: Option<Vec<u8>>,
+}
+
+impl StartOptions {
+    /// As `START_ENV` holds them.
+    pub fn encode(&self) -> std::ffi::OsString {
+        let mut s = std::ffi::OsString::from(format!("{};", self.options));
+        if let Some((fl, x, y, cx, cy)) = self.swp { s.push(format!("{fl},{x},{y},{cx},{cy}")); }
+        s.push(";");
+        if let Some(t) = &self.title { s.push(inherit::escape(t)); }
+        s
+    }
+
+    /// From `START_ENV`'s value; `None` when it is not well formed.
+    pub fn decode(v: &std::ffi::OsStr) -> Option<StartOptions> {
+        use std::os::unix::ffi::OsStrExt;
+        let bytes = v.as_bytes();
+        let mut parts = bytes.splitn(3, |&b| b == b';');
+        let options = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
+        let swp_text = std::str::from_utf8(parts.next()?).ok()?;
+        let swp = if swp_text.is_empty() { None } else {
+            let n: Vec<i64> = swp_text.split(',').map(|p| p.parse().ok()).collect::<Option<_>>()?;
+            let [fl, x, y, cx, cy] = n[..] else { return None };
+            Some((fl as u32, x as i32, y as i32, cx as i32, cy as i32))
+        };
+        let title = parts.next().filter(|t| !t.is_empty())
+            .map(|t| inherit::unescape(std::ffi::OsStr::from_bytes(t)));
+        Some(StartOptions { options, swp, title })
+    }
+
+    /// The options this process was started with, if any.
+    pub fn inherited() -> Option<StartOptions> {
+        std::env::var_os(START_ENV).and_then(|v| StartOptions::decode(&v))
+    }
+}
 
 /// `pib_pchenv`: offset of the environment pointer in the PIB.
 const PIB_ENV_OFFSET: u32 = 0x10;
@@ -233,6 +294,13 @@ impl super::Loader {
         let given = self.app_string(psz_params, inherit::MAX_ARGS)?;
         let params = app_parameters(options, installed, given);
         let start_dir = self.app_string(field(PD_STARTUP_DIR), MAX_APP_PATH)?;
+        let title = self.app_string(field(PD_TITLE), inherit::MAX_ARGS)?.filter(|t| !t.is_empty());
+        let length = field(0);
+        let swp = (length >= PD_WITH_SWP).then(|| self.guest_read_bytes(p_details + PD_SWP, 20)).flatten().map(|b| {
+            let w = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap_or([0; 4]));
+            (w(0), w(4) as i32, w(3) as i32, w(2) as i32, w(1) as i32)
+        });
+        let start = StartOptions { options: options & (SAF_MAXIMIZED | SAF_MINIMIZED | SAF_BACKGROUND), swp, title };
         let env_ptr = field(PD_ENVIRONMENT);
         let extra_env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
 
@@ -260,6 +328,7 @@ impl super::Loader {
         inherit::clear_parent_vars(&mut cmd);
         // A scripted session (tests) drives this process's desktop only.
         cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
+        cmd.env(START_ENV, start.encode());
         cmd.env(inherit::ARG0_ENV, inherit::escape(&exe));
         cmd.env(inherit::ARGS_ENV, inherit::escape(&params));
         let own_env_ptr = self.guest_read::<u32>(PIB_BASE + PIB_ENV_OFFSET).unwrap_or(0);
@@ -320,6 +389,17 @@ mod tests {
     use super::*;
 
     fn v(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
+
+    #[test]
+    fn start_options_round_trip_through_the_environment() {
+        let all = StartOptions { options: SAF_MAXIMIZED | SAF_BACKGROUND, swp: Some((3, -5, 10, 300, 200)),
+                                 title: Some(b"A; title\0".to_vec()) };
+        assert_eq!(StartOptions::decode(&all.encode()), Some(all));
+        let none = StartOptions::default();
+        assert_eq!(StartOptions::decode(&none.encode()), Some(none));
+        assert_eq!(StartOptions::decode(std::ffi::OsStr::new("x;;")), None);
+        assert_eq!(StartOptions::decode(std::ffi::OsStr::new("1;2,3;")), None);
+    }
 
     #[test]
     fn parameters_follow_the_options() {

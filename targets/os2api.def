@@ -826,10 +826,13 @@ PMSHAPI.118   PrfWriteProfileData
 PMSHAPI.119   WinStartApp
 PMSHAPI.120   WinAddSwitchEntry
 PMSHAPI.121   WinCreateSwitchEntry
+PMSHAPI.122   WinQuerySessionTitle
 PMSHAPI.123   WinChangeSwitchEntry
 PMSHAPI.124   WinQuerySwitchEntry
 PMSHAPI.125   WinQuerySwitchHandle
 PMSHAPI.126   WinQuerySwitchList
+PMSHAPI.127   WinQueryTaskSizePos
+PMSHAPI.128   WinQueryTaskTitle
 PMSHAPI.129   WinRemoveSwitchEntry
 PMSHAPI.130   WinTerminateApp
 PMSHAPI.131   WinSwitchToProgram
