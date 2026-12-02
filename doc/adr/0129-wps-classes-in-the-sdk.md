@@ -248,3 +248,12 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - **Sorting**: a folder's views set `CNRINFO.pSortRecord` to a comparison of the records' titles without regard to case, so records inserted later keep the order.
 - Warpine's own (unverified): the folders' places and titles, the Drives folder as a plain folder, the tree's one level ahead, the sort order.
 
+## Addendum (2026-12-02): icon positions
+
+The Reference's icon-position methods (`wpInitIconPosData`, `wpFreeIconPosData`, `wpStoreIconPosData`, `wpQueryIconPosition`, `wpQueryNextIconPos`, `wpSetNextIconPos`) join `WPFolder`, and `wpIdentify` `WPObject`, with `ICONPOS` as Open Watcom's `pmwp.h` declares it.
+
+- **Where positions live**: the Reference stores them in the folder directory's `.ICONPOS` EA without giving its layout. Warpine's value is `EAT_BINARY` holding the `ICONPOS` entries back to back (each a `POINTL`, then the identity and its NUL; no padding between entries).
+- **Identity**: the Reference's "CCCCIIII" — the class name, then the class's own part: `WPFileSystem`'s real file name (the Reference's example), `WPAbstract`'s handle in eight hexadecimal digits.
+- **When**: the icon view stores every record's position when it closes and places each record when it opens: its saved position, else the `ICONPOS=x,y` setup key's place (percent of the view, as the Reference says; kept in memory, not saved), else `CM_ARRANGE`'s.
+- Warpine's own (unverified): the EA's layout, `WPAbstract`'s identity part, storing on close only, `CCHMAXSTRING`'s value (256), `ICONPOS=` not saved, the next position kept but not used by the views.
+

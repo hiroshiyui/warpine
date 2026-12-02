@@ -10,6 +10,7 @@
 #define wptypes_idl
 
 typedef unsigned long ULONG;
+typedef long LONG;
 typedef unsigned long BOOL;
 typedef unsigned long PSZ;
 typedef unsigned long PULONG;
@@ -30,5 +31,6 @@ typedef unsigned long PRECORDINSERT;
 typedef unsigned long PPROGDETAILS;
 typedef unsigned long PPCLASSFIELDINFO;
 typedef unsigned long PPVOID;
+typedef unsigned long PICONPOS;
 
 #endif

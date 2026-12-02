@@ -35,6 +35,7 @@ interface WPAbstract : WPObject
         wpFree: override;
         wpQueryHandle: override;
         wpSetObjectID: override;
+        wpIdentify: override;
     };
 #endif
 };

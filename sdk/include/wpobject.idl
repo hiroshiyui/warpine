@@ -228,6 +228,10 @@ interface WPObject : SOMObject
     // subclass calls its parent first.
     void wpCnrRefreshDetails();
     // The details data of every record of the object written again.
+    BOOL wpIdentify(in PSZ pszIdentity);
+    // A string unique within the object's folder, "CCCCIIII": the class
+    // name, then the class's own part (WPFileSystem's real file name,
+    // WPAbstract's handle); at most CCHMAXSTRING bytes with the NUL.
 
     // Shadows.
     WPObject wpCreateShadowObject(in WPFolder Folder, in BOOL fLock);
@@ -275,7 +279,8 @@ interface WPObject : SOMObject
                       wpCopyObject, wpMoveObject,
                       wpDisplayMenu, wpFilterPopupMenu, wpModifyPopupMenu, wpInsertPopupMenuItems,
                       wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord,
-                      wpCreateShadowObject, wpQueryDetailsData, wpCnrRefreshDetails;
+                      wpCreateShadowObject, wpQueryDetailsData, wpCnrRefreshDetails,
+                      wpIdentify;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;
@@ -295,6 +300,9 @@ interface WPObject : SOMObject
         PUSEITEM useList;
         HPOINTER icon;
         ULONG concurrentView;
+        LONG iconPosX;
+        LONG iconPosY;
+        BOOL iconPosSet;
         somDefaultInit: override;
         somDestruct: override;
     };

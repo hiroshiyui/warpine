@@ -467,6 +467,7 @@ static void view_checks( void )
         HWND            icons, tree, details, client, cnr;
         PMINIRECORDCORE rec;
         CNRINFO         ci;
+        WPObject       *aobj = NULL;
         NOTIFYRECORDENTER ne;
         int             n = 0;
         DosCreateDir( "WPSVIEW", NULL );
@@ -559,8 +560,57 @@ static void view_checks( void )
         check( "CN_ENTER: the subfolder's own view opened",
                rec && _wpFindUseItem( (WPObject *)OBJECT_FROM_PREC( rec ), USAGE_OPENVIEW, NULL ) != NULL );
         if( rec ) _wpClose( (WPObject *)OBJECT_FROM_PREC( rec ) );
+        /* a.txt (the first record) moved, as by the user. */
+        rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+        aobj = rec ? (WPObject *)OBJECT_FROM_PREC( rec ) : NULL;
+        if( rec ) {
+            rec->ptlIcon.x = 300;
+            rec->ptlIcon.y = 150;
+        }
         check( "wpClose: the views gone, no record left", _wpClose( dir ) && !WinIsWindow( hab, icons )
                && !WinIsWindow( hab, tree ) && !WinIsWindow( hab, details ) && obj && _wpQueryCoreRecord( obj ) == NULL );
+        /* Icon positions: stored in the folder's .ICONPOS when the icon
+         * view closes, used when it opens again; ICONPOS= in percent. */
+        if( dir && aobj ) {
+            char            id[CCHMAXSTRING], want[CCHMAXSTRING];
+            POINTL          at = { 0, 0 }, nx = { 7, 9 };
+            PPOINTL         pn;
+            HWND            again, acnr;
+            PMINIRECORDCORE r;
+            WPObject       *bobj, *o;
+            RECTL           rc;
+            snprintf( want, sizeof( want ), "%sa.txt", _somGetClassName( aobj ) );
+            check( "wpIdentify: the class name, then the file name", _wpIdentify( aobj, id ) && strcmp( id, want ) == 0 );
+            check( "wpClose: the icon view's positions stored (.ICONPOS)",
+                   _wpQueryIconPosition( (WPFolder *)dir, id, &at, NULL ) && at.x == 300 && at.y == 150 );
+            _wpFreeIconPosData( (WPFolder *)dir );
+            again = _wpViewObject( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+            acnr = WinQueryWindow( WinWindowFromID( again, FID_CLIENT ), QW_TOP );
+            for( r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+                 r && r != (PMINIRECORDCORE)-1 && (WPObject *)OBJECT_FROM_PREC( r ) != aobj;
+                 r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {}
+            check( "... the icon back there when the view opens again",
+                   r && r != (PMINIRECORDCORE)-1 && r->ptlIcon.x == 300 && r->ptlIcon.y == 150 );
+            _wpClose( dir );
+            check( "wpStoreIconPosData: nothing stored, no position",
+                   _wpStoreIconPosData( (WPFolder *)dir, NULL, 0 ) && !_wpQueryIconPosition( (WPFolder *)dir, id, &at, NULL ) );
+            for( bobj = NULL, o = _wpQueryContent( (WPFolder *)dir, NULL, QC_FIRST ); o; o = _wpQueryContent( (WPFolder *)dir, o, QC_NEXT ) )
+                if( strcmp( _wpQueryTitle( o ), "b.txt" ) == 0 ) bobj = o;
+            if( bobj ) _wpSetup( bobj, "ICONPOS=50,25" );
+            again = _wpViewObject( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+            acnr = WinQueryWindow( WinWindowFromID( again, FID_CLIENT ), QW_TOP );
+            WinQueryWindowRect( acnr, &rc );
+            for( r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+                 r && r != (PMINIRECORDCORE)-1 && (WPObject *)OBJECT_FROM_PREC( r ) != bobj;
+                 r = (PMINIRECORDCORE)WinSendMsg( acnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {}
+            check( "ICONPOS=50,25: the icon at that part of the view, without a saved position",
+                   bobj && r && r != (PMINIRECORDCORE)-1 && r->ptlIcon.x == rc.xRight / 2 && r->ptlIcon.y == rc.yTop / 4 );
+            _wpClose( dir );
+            _wpSetNextIconPos( (WPFolder *)dir, &nx );
+            pn = _wpQueryNextIconPos( (WPFolder *)dir );
+            check( "wpSetNextIconPos / wpQueryNextIconPos", pn && pn->x == 7 && pn->y == 9
+                   && _wpSetNextIconPos( (WPFolder *)dir, NULL ) && _wpQueryNextIconPos( (WPFolder *)dir ) == NULL );
+        }
         if( dir ) _wpDelete( dir, 0 );
         check( "... and the tree deleted", !exists( "WPSVIEW" ) );
     }

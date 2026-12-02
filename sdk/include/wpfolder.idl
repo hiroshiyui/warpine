@@ -6,8 +6,8 @@
 // The content methods the Workplace Shell Programming Reference documents,
 // with its signatures (OIDL): a folder's content list holds the objects of
 // its directory's files and directories once wpPopulate has made them (it
-// locks each), and the objects added since. Views, icon positions,
-// sorting and the settings pages are still to come. The constants' values
+// locks each), and the objects added since. Its views, icon
+// positions and sorting are in wpfolder.c; the settings pages are still to come. The constants' values
 // and the release order are Warpine's own.
 #ifndef wpfolder_idl
 #define wpfolder_idl
@@ -41,10 +41,27 @@ interface WPFolder : WPFileSystem
     // is refused.
     ULONG wpQueryFldrFlags();
 
+    // Icon positions, kept in the directory's .ICONPOS EA: a block of
+    // ICONPOS entries (a POINTL, then the object's wpIdentify string).
+    BOOL wpInitIconPosData();
+    // The EA read into the folder (wpFreeIconPosData frees it).
+    void wpFreeIconPosData();
+    BOOL wpStoreIconPosData(in PICONPOS pIconPos, in ULONG cbSize);
+    // The block written to the EA (cbSize 0 removes it).
+    BOOL wpQueryIconPosition(in PSZ pszIdentity, in PPOINTL pptl, in PULONG pIndex);
+    // The saved position of the object identified (read first when the
+    // data is not loaded); FALSE when there is none.
+    PPOINTL wpQueryNextIconPos();
+    // Where the next object inserted goes; NULL when none is set.
+    BOOL wpSetNextIconPos(in PPOINTL pptl);
+    // NULL clears it.
+
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpPopulate, wpQueryContent, wpAddToContent, wpDeleteFromContent,
-                      wpContainsFolders, wpDeleteContents, wpQueryFldrFlags;
+                      wpContainsFolders, wpDeleteContents, wpQueryFldrFlags,
+                      wpInitIconPosData, wpFreeIconPosData, wpStoreIconPosData,
+                      wpQueryIconPosition, wpQueryNextIconPos, wpSetNextIconPos;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -54,6 +71,11 @@ interface WPFolder : WPFileSystem
         PVOID first;
         PVOID last;
         ULONG flags;
+        PVOID iconPos;
+        ULONG iconPosSize;
+        LONG nextX;
+        LONG nextY;
+        BOOL nextSet;
         wpUnInitData: override;
         wpFree: override;
         wpOpen: override;

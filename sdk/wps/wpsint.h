@@ -58,6 +58,15 @@ void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, 
  * desktop too) the first time its ID is asked for (wpdesk.c). */
 #define WRP_WPS_DESKTOP_PATH "C:\\Desktop"
 WPObject *wrp_wps_make_system_folder( const char *id );
+
+/* A file's EA value (SOMMalloc'd, its size at *len; NULL when it has none)
+ * and setting one (len 0 removes it); at most WRP_WPS_MAX_EA_VALUE bytes
+ * (wpfsys.c). */
+#define WRP_WPS_MAX_EA_VALUE 0xFFFF
+unsigned char *wrp_wps_read_ea( PSZ path, const char *name, ULONG *len );
+BOOL           wrp_wps_write_ea( PSZ path, const char *name, const void *value, ULONG len );
+/* The place an object's ICONPOS setup gave, in percent of a view. */
+BOOL           wrp_wps_initial_icon_pos( WPObject *obj, PLONG px, PLONG py );
 WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock );
 
 /* A stored object awakened from the user profile (wpabstract.c); NULL

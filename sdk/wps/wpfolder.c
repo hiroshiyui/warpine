@@ -15,6 +15,12 @@
  *   content's records (wpCnrInsertObject). Enter opens a record's object,
  *   the context menu is the object's (or the folder's) pop-up menu, Close
  *   takes the records out.
+ * - Icon positions (ADR-0129 addendum): the directory's .ICONPOS EA holds
+ *   an EAT_BINARY value of ICONPOS entries (each a POINTL, then the
+ *   object's wpIdentify string with its NUL). The icon view places each
+ *   record at its saved position, else where ICONPOS= set it up, else
+ *   where CM_ARRANGE put it, and stores every record's position when it
+ *   closes. The EA's layout is Warpine's own.
  */
 #define INCL_WINWORKPLACE
 #define INCL_DOSFILEMGR
@@ -202,6 +208,7 @@ SOM_Scope void SOMLINK wpfo_wpUnInitData( WPFolder *somSelf )
     WPFolderData *somThis = WPFolderGetData( somSelf );
     while( _first ) drop_item( somThis, (WrpFolderItem *)_first );
     _flags = 0;
+    _wpFreeIconPosData( somSelf );
     WPFolder_parent_WPFileSystem_wpUnInitData( somSelf );
 }
 
@@ -210,6 +217,107 @@ SOM_Scope BOOL SOMLINK wpfo_wpFree( WPFolder *somSelf )
 {
     if( _wpDeleteContents( somSelf, 0 ) != OK_DELETE ) return( FALSE );
     return( WPFolder_parent_WPFileSystem_wpFree( somSelf ) );
+}
+
+/* ---- WPFolder: icon positions ---- */
+
+#define ICONPOS_EA  ".ICONPOS"
+#define EAT_BINARY_ 0xFFFE
+/* An entry's size: the point, the identity and its NUL. */
+#define ICONPOS_ENTRY( id ) ( (ULONG)sizeof( POINTL ) + (ULONG)strlen( id ) + 1 )
+
+static BOOL folder_path( WPFolder *somSelf, char *path )
+{
+    ULONG cb = MAX_PATH;
+    return( _wpQueryRealName( somSelf, path, &cb, TRUE ) );
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpInitIconPosData( WPFolder *somSelf )
+{
+    WPFolderData  *somThis = WPFolderGetData( somSelf );
+    char           path[MAX_PATH];
+    unsigned char *v;
+    ULONG          len = 0;
+    USHORT         type, size;
+    _wpFreeIconPosData( somSelf );
+    if( !folder_path( somSelf, path ) ) return( FALSE );
+    /* No EA: no saved positions. */
+    if( !( v = wrp_wps_read_ea( path, ICONPOS_EA, &len ) ) ) return( TRUE );
+    if( len < 4 ) { SOMFree( v ); return( FALSE ); }
+    memcpy( &type, v, 2 );
+    memcpy( &size, v + 2, 2 );
+    if( type != EAT_BINARY_ || (ULONG)size + 4 > len || !size || !( _iconPos = SOMMalloc( size ) ) ) {
+        SOMFree( v );
+        return( FALSE );
+    }
+    memcpy( _iconPos, v + 4, size );
+    _iconPosSize = size;
+    SOMFree( v );
+    return( TRUE );
+}
+
+SOM_Scope void SOMLINK wpfo_wpFreeIconPosData( WPFolder *somSelf )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    if( _iconPos ) SOMFree( _iconPos );
+    _iconPos = NULL;
+    _iconPosSize = 0;
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpStoreIconPosData( WPFolder *somSelf, PICONPOS pIconPos, ULONG cbSize )
+{
+    char           path[MAX_PATH];
+    unsigned char *v;
+    USHORT         type = EAT_BINARY_, size = (USHORT)cbSize;
+    BOOL           ok;
+    if( !folder_path( somSelf, path ) || ( cbSize && !pIconPos ) || cbSize + 4 > WRP_WPS_MAX_EA_VALUE ) return( FALSE );
+    if( !cbSize ) return( wrp_wps_write_ea( path, ICONPOS_EA, NULL, 0 ) );
+    if( !( v = (unsigned char *)SOMMalloc( cbSize + 4 ) ) ) return( FALSE );
+    memcpy( v, &type, 2 );
+    memcpy( v + 2, &size, 2 );
+    memcpy( v + 4, pIconPos, cbSize );
+    ok = wrp_wps_write_ea( path, ICONPOS_EA, v, cbSize + 4 );
+    SOMFree( v );
+    return( ok );
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpQueryIconPosition( WPFolder *somSelf, PSZ pszIdentity, PPOINTL pptl, PULONG pIndex )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    ULONG         at = 0;
+    (void)pIndex;
+    if( !pszIdentity || !pptl ) return( FALSE );
+    if( !_iconPos && !_wpInitIconPosData( somSelf ) ) return( FALSE );
+    while( _iconPos && at + sizeof( POINTL ) < _iconPosSize ) {
+        PICONPOS e = (PICONPOS)( (PBYTE)_iconPos + at );
+        ULONG    room = _iconPosSize - at - (ULONG)sizeof( POINTL );
+        size_t   n = strnlen( e->szIdentity, room );
+        if( n == room ) break; /* no NUL: the rest is not an entry */
+        if( strcmp( e->szIdentity, pszIdentity ) == 0 ) {
+            memcpy( pptl, &e->ptlIcon, sizeof( POINTL ) );
+            return( TRUE );
+        }
+        at += (ULONG)sizeof( POINTL ) + (ULONG)n + 1;
+    }
+    return( FALSE );
+}
+
+SOM_Scope PPOINTL SOMLINK wpfo_wpQueryNextIconPos( WPFolder *somSelf )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    /* nextX and nextY are adjacent LONGs in the instance data: a POINTL. */
+    return( _nextSet ? (PPOINTL)&_nextX : NULL );
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpSetNextIconPos( WPFolder *somSelf, PPOINTL pptl )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    _nextSet = pptl != NULL;
+    if( pptl ) {
+        _nextX = pptl->x;
+        _nextY = pptl->y;
+    }
+    return( TRUE );
 }
 
 /* ---- WPFolder: views ---- */
@@ -250,6 +358,7 @@ static void empty_view( WPFolder *folder, HWND cnr )
 }
 
 static void tree_expanded( HWND cnr, PMINIRECORDCORE rec );
+static void store_icons( WPFolder *somSelf, HWND cnr );
 
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -288,6 +397,7 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
     case WM_CLOSE: {
         HWND     frame = WinQueryWindow( hwnd, QW_PARENT );
         PUSEITEM u = NULL;
+        if( folder && WinQueryWindowULong( hwnd, QW_VIEW ) == OPEN_CONTENTS ) store_icons( folder, view_cnr( hwnd ) );
         empty_view( folder, view_cnr( hwnd ) );
         while( folder && ( u = _wpFindUseItem( folder, USAGE_OPENVIEW, u ) ) != NULL ) {
             if( (HWND)( (PVIEWITEM)( u + 1 ) )->handle == frame ) {
@@ -353,6 +463,58 @@ static void details_columns( HWND cnr )
     WinSendMsg( cnr, CM_INSERTDETAILFIELDINFO, MPFROMP( fi ), MPFROMP( &fii ) );
 }
 
+/* The icon view's records moved to their saved positions (.ICONPOS), or
+ * to where their ICONPOS= setup put them (percent of the view). */
+static void place_icons( WPFolder *somSelf, HWND cnr )
+{
+    PMINIRECORDCORE rec;
+    RECTL           r;
+    char            id[CCHMAXSTRING];
+    _wpInitIconPosData( somSelf );
+    WinQueryWindowRect( cnr, &r );
+    for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+         rec && rec != (PMINIRECORDCORE)-1;
+         rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+        WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec );
+        POINTL    at;
+        LONG      px, py;
+        if( obj && _wpIdentify( obj, id ) && _wpQueryIconPosition( somSelf, id, &at, NULL ) ) rec->ptlIcon = at;
+        else if( obj && wrp_wps_initial_icon_pos( obj, &px, &py ) ) {
+            rec->ptlIcon.x = ( r.xRight - r.xLeft ) * px / 100;
+            rec->ptlIcon.y = ( r.yTop - r.yBottom ) * py / 100;
+        }
+    }
+    _wpFreeIconPosData( somSelf );
+    WinInvalidateRect( cnr, NULL, TRUE );
+}
+
+/* Every record's position in the icon view stored (.ICONPOS). */
+static void store_icons( WPFolder *somSelf, HWND cnr )
+{
+    PMINIRECORDCORE rec;
+    char            id[CCHMAXSTRING];
+    ULONG           size = 0, at = 0;
+    PBYTE           block;
+    int             pass;
+    /* Two passes: the size, then the entries. */
+    for( pass = 0; pass < 2; pass++ ) {
+        if( pass == 1 && ( !size || !( block = (PBYTE)SOMMalloc( size ) ) ) ) return;
+        for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+             rec && rec != (PMINIRECORDCORE)-1;
+             rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+            WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec );
+            if( !obj || !_wpIdentify( obj, id ) ) continue;
+            if( pass == 0 ) { size += ICONPOS_ENTRY( id ); continue; }
+            if( at + ICONPOS_ENTRY( id ) > size ) break;
+            memcpy( block + at, &rec->ptlIcon, sizeof( POINTL ) );
+            strcpy( (char *)block + at + sizeof( POINTL ), id );
+            at += ICONPOS_ENTRY( id );
+        }
+    }
+    _wpStoreIconPosData( somSelf, (PICONPOS)block, at );
+    SOMFree( block );
+}
+
 /* Records sorted by their text, case-insensitive (CNRINFO.pSortRecord, so
  * records inserted later keep the order). TODO(unverified): the order is
  * Warpine's own. */
@@ -407,7 +569,10 @@ static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
         rec = _wpCnrInsertObject( obj, cnr, NULL, NULL, NULL );
         if( tree && rec ) tree_children( cnr, rec );
     }
-    if( view == OPEN_CONTENTS ) WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
+    if( view == OPEN_CONTENTS ) {
+        WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
+        place_icons( somSelf, cnr );
+    }
 }
 
 SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )

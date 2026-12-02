@@ -657,6 +657,9 @@
     P("BOOKTEXT", sizeof(BOOKTEXT));
     P("BOOKTEXT.pString", offsetof(BOOKTEXT, pString));
     P("BOOKTEXT.textLen", offsetof(BOOKTEXT, textLen));
+    P("ICONPOS", sizeof(ICONPOS));
+    P("ICONPOS.ptlIcon", offsetof(ICONPOS, ptlIcon));
+    P("ICONPOS.szIdentity", offsetof(ICONPOS, szIdentity));
     P("BOOKPAGEINFO", sizeof(BOOKPAGEINFO));
     P("BOOKPAGEINFO.cb", offsetof(BOOKPAGEINFO, cb));
     P("BOOKPAGEINFO.fl", offsetof(BOOKPAGEINFO, fl));

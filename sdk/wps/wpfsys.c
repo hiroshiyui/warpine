@@ -100,7 +100,7 @@ static const char *last_part( const char *path )
 /* ---- Extended attributes, through the Dos calls ---- */
 
 /* EA name's value (SOMMalloc'd, at *len); NULL when the file has none. */
-static unsigned char *read_ea( PSZ path, const char *name, ULONG *len )
+unsigned char *wrp_wps_read_ea( PSZ path, const char *name, ULONG *len )
 {
     size_t         n = strlen( name );
     ULONG          cap = 4 + 8 + 256 + MAX_EA_VALUE + 8;
@@ -133,7 +133,7 @@ static unsigned char *read_ea( PSZ path, const char *name, ULONG *len )
 }
 
 /* EA name set to value (len bytes; 0 deletes it). */
-static BOOL write_ea( PSZ path, const char *name, const void *value, ULONG len )
+BOOL wrp_wps_write_ea( PSZ path, const char *name, const void *value, ULONG len )
 {
     size_t         n = strlen( name );
     ULONG          size = (ULONG)( 4 + 8 + n + 1 + len );
@@ -174,7 +174,7 @@ static void file_title( WPFileSystem *somSelf, char *title )
 {
     PSZ            path = WPFileSystemGetData( somSelf )->realName;
     ULONG          len = 0;
-    unsigned char *v = read_ea( path, LONGNAME_EA, &len );
+    unsigned char *v = wrp_wps_read_ea( path, LONGNAME_EA, &len );
     if( !v || !ascii_value( v, len, title, WP_MAX_TITLE ) ) {
         strncpy( title, last_part( path ), WP_MAX_TITLE - 1 );
         title[WP_MAX_TITLE - 1] = '\0';
@@ -300,7 +300,7 @@ SOM_Scope PSZ SOMLINK wpfs_wpQueryType( WPFileSystem *somSelf )
     unsigned char    *v;
     char             *out;
     if( _types ) return( _types );
-    if( !( v = read_ea( _realName, TYPE_EA, &len ) ) ) return( "" );
+    if( !( v = wrp_wps_read_ea( _realName, TYPE_EA, &len ) ) ) return( "" );
     if( !( out = (char *)SOMMalloc( len + 1 ) ) ) { SOMFree( v ); return( "" ); }
     out[0] = '\0';
     memcpy( &type, v, len >= 2 ? 2 : 0 );
@@ -349,7 +349,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetType( WPFileSystem *somSelf, PSZ pszTypes, PFEA
     word = EAT_MVMT; memcpy( v, &word, 2 );
     word = 0;        memcpy( v + 2, &word, 2 );
     memcpy( v + 4, &count, 2 );
-    ok = write_ea( _realName, TYPE_EA, v, count ? at : 0 );
+    ok = wrp_wps_write_ea( _realName, TYPE_EA, v, count ? at : 0 );
     SOMFree( v );
     if( _types ) { SOMFree( _types ); _types = 0; }
     if( ok && pfeal ) {
@@ -426,7 +426,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpSaveImmediate( WPFileSystem *somSelf )
     BOOL              ok;
     if( !_realName || !WPFileSystem_parent_WPObject_wpSaveImmediate( somSelf ) ) return( FALSE );
     if( !( rec = wrp_wps_record_make( somSelf, &size ) ) ) return( FALSE );
-    ok = size <= MAX_EA_VALUE && write_ea( _realName, STATE_EA, rec, size );
+    ok = size <= MAX_EA_VALUE && wrp_wps_write_ea( _realName, STATE_EA, rec, size );
     SOMFree( rec );
     title = _wpQueryTitle( somSelf );
     if( ok && strcmp( title, last_part( _realName ) ) != 0 ) {
@@ -436,9 +436,9 @@ SOM_Scope BOOL SOMLINK wpfs_wpSaveImmediate( WPFileSystem *somSelf )
         memcpy( v, &word, 2 );
         memcpy( v + 2, &len, 2 );
         memcpy( v + 4, title, n );
-        ok = write_ea( _realName, LONGNAME_EA, v, (ULONG)( 4 + n ) );
+        ok = wrp_wps_write_ea( _realName, LONGNAME_EA, v, (ULONG)( 4 + n ) );
     } else if( ok ) {
-        write_ea( _realName, LONGNAME_EA, 0, 0 );
+        wrp_wps_write_ea( _realName, LONGNAME_EA, 0, 0 );
     }
     return( ok );
 }
@@ -555,7 +555,7 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
     if( DosQueryPathInfo( pszFQPath, FIL_QUERYFULLNAME, path, sizeof( path ) ) != NO_ERROR ) return( 0 );
     if( ( obj = awake_for( path ) ) ) { _wpLockObject( obj ); return( obj ); }
     if( !query_status( path, &st ) ) return( 0 );
-    rec = read_ea( path, STATE_EA, &size );
+    rec = wrp_wps_read_ea( path, STATE_EA, &size );
     named = rec && wrp_wps_record_parse( rec, size, name, &part, &part_len );
     cls = class_for( named ? name : 0, ( st.attrFile & FILE_DIRECTORY ) != 0 );
     obj = cls ? make_object( cls, path ) : 0;
@@ -797,6 +797,18 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
 
 /* The file's persistent handle: the one WinQueryObject gives its fully
  * qualified name (kept in the user profile). */
+/* The class name, then the real file name (the Reference's form). */
+SOM_Scope BOOL SOMLINK wpfs_wpIdentify( WPFileSystem *somSelf, PSZ pszIdentity )
+{
+    const char *name = last_part( WPFileSystemGetData( somSelf )->realName ? WPFileSystemGetData( somSelf )->realName : "" );
+    size_t      n;
+    if( !WPFileSystem_parent_WPObject_wpIdentify( somSelf, pszIdentity ) ) return( FALSE );
+    n = strlen( pszIdentity );
+    if( n + strlen( name ) + 1 > CCHMAXSTRING ) return( FALSE );
+    strcpy( pszIdentity + n, name );
+    return( TRUE );
+}
+
 SOM_Scope HOBJECT SOMLINK wpfs_wpQueryHandle( WPFileSystem *somSelf )
 {
     PSZ path = WPFileSystemGetData( somSelf )->realName;

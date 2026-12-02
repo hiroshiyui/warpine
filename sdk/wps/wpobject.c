@@ -30,6 +30,7 @@
 #define INCL_WINWORKPLACE
 #include <os2.h>
 #include <stddef.h>
+#include <stdlib.h>
 #include <string.h>
 #include "wpobject.ih"
 #include "wpsint.h"
@@ -160,6 +161,18 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
         else if( same_key( value, "DEFAULT", 7 ) ) _wpSetDefaultView( somSelf, OPEN_DEFAULT );
         else if( value[0] >= '0' && value[0] <= '9' && value[1] == '\0' )
             _wpSetDefaultView( somSelf, OPEN_USER + (ULONG)( value[0] - '0' ) );
+    }
+    /* ICONPOS=x,y: the icon's first place in a folder's icon view, in
+     * percent of the view (wrp_wps_initial_icon_pos). */
+    if( setup_value( somSelf, pszSetupString, "ICONPOS", value ) ) {
+        WPObjectData *somThis = WPObjectGetData( somSelf );
+        char         *comma = strchr( value, ',' );
+        long          x = atol( value ), y = comma ? atol( comma + 1 ) : -1;
+        if( comma && x >= 0 && x <= 100 && y >= 0 && y <= 100 ) {
+            _iconPosX = x;
+            _iconPosY = y;
+            _iconPosSet = TRUE;
+        }
     }
     for( i = 0; i < sizeof( style_keys ) / sizeof( style_keys[0] ); i++ ) {
         ULONG style;
@@ -1251,4 +1264,24 @@ SOM_Scope void SOMLINK wpobj_wpCnrRefreshDetails( WPObject *somSelf )
         fill_details( somSelf, r->pRecord );
         WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, CMA_TEXTCHANGED ) );
     }
+}
+
+/* The class name: a subclass appends its own part. */
+SOM_Scope BOOL SOMLINK wpobj_wpIdentify( WPObject *somSelf, PSZ pszIdentity )
+{
+    const char *cls = _somGetClassName( somSelf );
+    size_t      n = cls ? strlen( cls ) : 0;
+    if( !pszIdentity || !n || n >= CCHMAXSTRING ) return( FALSE );
+    memcpy( pszIdentity, cls, n + 1 );
+    return( TRUE );
+}
+
+/* ICONPOS's place, when the object's setup gave one (percent of the view). */
+BOOL wrp_wps_initial_icon_pos( WPObject *obj, PLONG px, PLONG py )
+{
+    WPObjectData *somThis = WPObjectGetData( obj );
+    if( !_iconPosSet ) return( FALSE );
+    *px = _iconPosX;
+    *py = _iconPosY;
+    return( TRUE );
 }

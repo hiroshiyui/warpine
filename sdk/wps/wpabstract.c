@@ -134,6 +134,17 @@ SOM_Scope HOBJECT SOMLINK wpab_wpQueryHandle( WPAbstract *somSelf )
     return( WPAbstractGetData( somSelf )->handle );
 }
 
+/* The class name, then the handle in hexadecimal (Warpine's own part). */
+SOM_Scope BOOL SOMLINK wpab_wpIdentify( WPAbstract *somSelf, PSZ pszIdentity )
+{
+    size_t n;
+    if( !WPAbstract_parent_WPObject_wpIdentify( somSelf, pszIdentity ) ) return( FALSE );
+    n = strlen( pszIdentity );
+    if( n + 9 > CCHMAXSTRING ) return( FALSE );
+    sprintf( pszIdentity + n, "%08lX", (unsigned long)_wpQueryHandle( somSelf ) );
+    return( TRUE );
+}
+
 /* An object ID names one object: one another stored object has is
  * refused. */
 SOM_Scope BOOL SOMLINK wpab_wpSetObjectID( WPAbstract *somSelf, PSZ pszObjectID )

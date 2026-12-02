@@ -1372,6 +1372,16 @@ typedef LHANDLE HOBJECT;
 #define CO_UPDATEIFEXISTS  2
 HOBJECT APIENTRY WinQueryObject(PCSZ pszObjectID);
 BOOL    APIENTRY WinQueryObjectPath(HOBJECT hObject, PSZ pszPathname, ULONG ulSize);
+
+/* A folder's saved icon position (wpStoreIconPosData): the icon's place,
+ * then the object's identity string (wpIdentify), NUL-terminated. */
+/* Aligned on 4 as in Open Watcom's pmwp.h (12 bytes with its padding). */
+typedef struct __attribute__((__aligned__(4))) _ICONPOS {
+    POINTL ptlIcon;
+    CHAR   szIdentity[1];
+} ICONPOS, *PICONPOS;
+/* The room for an identity string, its NUL included (Warpine's value). */
+#define CCHMAXSTRING 256
 HOBJECT APIENTRY WinCreateObject(PCSZ pszClassName, PCSZ pszTitle, PCSZ pszSetupString, PCSZ pszLocation, ULONG ulFlags);
 BOOL    APIENTRY WinDestroyObject(HOBJECT hObject);
 BOOL    APIENTRY WinSetObjectData(HOBJECT hObject, PCSZ pszSetupString);
