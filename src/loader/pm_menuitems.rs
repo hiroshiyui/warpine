@@ -5,8 +5,11 @@
 //! `WinCheckMenuItem` / `WinEnableMenuItem` / `WinIsMenuItem*` macros),
 //! `MM_QUERYITEMTEXT` / `MM_QUERYITEMTEXTLENGTH` / `MM_SETITEMTEXT`,
 //! `MM_ITEMPOSITIONFROMID` / `MM_ITEMIDFROMPOSITION`, `MM_QUERYITEM`,
-//! `MM_INSERTITEM`, `MM_DELETEITEM` / `MM_REMOVEITEM` (PM Reference, the
-//! `MM_*` pages). The messages that take `fIncludeSubmenus` search the
+//! `MM_INSERTITEM`, `MM_DELETEITEM` / `MM_REMOVEITEM`, `MM_SETITEM`,
+//! `MM_SETITEMHANDLE`, `MM_SELECTITEM` / `MM_QUERYSELITEMID` (the keyboard
+//! menu mode's highlight), `MM_QUERYITEMRECT`, and a conditional cascade
+//! menu's `MM_SETDEFAULTITEMID` / `MM_QUERYDEFAULTITEMID` (PM Reference,
+//! the `MM_*` pages). The messages that take `fIncludeSubmenus` search the
 //! pull-downs too when it is TRUE.
 //!
 //! Warpine's pull-downs are not windows of their own: an item's submenu is
@@ -42,6 +45,12 @@ const MENUITEM_SIZE: usize = 16;
 const MIT_ERROR_REPLY: u32 = 0xFFFF_FFFF;
 /// `MIT_END`: insert at the end.
 const MIT_END: i16 = -1;
+/// `MIT_NONE`: no item (`MM_SELECTITEM` deselects).
+const MIT_NONE: i16 = -1;
+/// `MENUITEM.hItem`.
+const MENUITEM_HANDLE: usize = 12;
+/// A conditional cascade menu's default item, in its window words.
+pub const DEFAULT_ITEM_KEY: i32 = -5;
 
 /// Where item `id` is: the indices from the top level down; only the top
 /// level unless `deep`.
@@ -133,14 +142,14 @@ pub fn is_valid(items: &[MenuItem], id: u16, deep: bool) -> bool {
 pub fn system_menu_items(frame_flags: u32) -> Vec<MenuItem> {
     let children = crate::gui::system_menu::frame_system_menu_items(frame_flags, 0).into_iter().map(|p| {
         if p.separator {
-            MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![], image: None, row_h: 0 }
+            MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![], image: None, row_h: 0, handle: 0 }
         } else {
             MenuItem { id: p.id as u16, style: MIS_TEXT | MIS_SYSCOMMAND, attr: 0, text: p.text, children: vec![],
-                       image: None, row_h: 0 }
+                       image: None, row_h: 0, handle: 0 }
         }
     }).collect();
     vec![MenuItem { id: SC_SYSMENU as u16, style: MIS_SUBMENU | MIS_BITMAP, attr: 0, text: String::new(), children,
-                    image: None, row_h: 0 }]
+                    image: None, row_h: 0, handle: 0 }]
 }
 
 impl WindowManager {
@@ -261,17 +270,55 @@ impl Loader {
                     wm.get_window_mut(menu).and_then(|w| {
                         let path = item_path(&w.menu_items, id, deep)?;
                         let pos = *path.last()?;
-                        item_at(&mut w.menu_items, &path).map(|i| (pos, i.style, i.attr, i.id, !i.children.is_empty()))
+                        item_at(&mut w.menu_items, &path).map(|i| (pos, i.style, i.attr, i.id, !i.children.is_empty(), i.handle))
                     })
                 };
-                let Some((pos, style, attr, item_id, sub)) = found else { return ok(false) };
+                let Some((pos, style, attr, item_id, sub, handle)) = found else { return ok(false) };
                 let mut b = Vec::with_capacity(MENUITEM_SIZE);
                 for v in [pos as u16, style, attr, item_id] { b.extend_from_slice(&v.to_le_bytes()); }
                 b.extend_from_slice(&(if sub { menu } else { 0 }).to_le_bytes());
-                b.extend_from_slice(&0u32.to_le_bytes());
+                b.extend_from_slice(&handle.to_le_bytes());
                 self.guest_write_bytes(mp2, &b).is_some()
             }
             MM_INSERTITEM => return Some(ApiResult::Normal(self.menu_insert_item(menu, mp1, mp2, cp))),
+            MM_SETITEM => self.menu_set_item(menu, deep, mp2),
+            MM_SETITEMHANDLE => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                wm.get_window_mut(menu).is_some_and(|w| {
+                    let Some(path) = item_path(&w.menu_items, id, true) else { return false };
+                    item_at(&mut w.menu_items, &path).map(|i| i.handle = mp2).is_some()
+                })
+            }
+            MM_SELECTITEM => return ok(self.menu_select_item(menu, id, deep, (mp2 >> 16) as u16 != 0)),
+            MM_QUERYSELITEMID => {
+                let mode = self.menu_mode(menu);
+                let wm = self.shared.window_mgr.lock_or_recover();
+                let sel = mode.zip(wm.get_window(menu)).and_then(|(m, w)| {
+                    let bar = w.menu_items.get(m.item)?;
+                    if !deep { return Some(bar.id); }
+                    let mut item = match m.row { Some(r) => bar.children.get(r)?, None => bar };
+                    if m.row.is_some() {
+                        for s in m.sub.rows() { item = item.children.get(s)?; }
+                    }
+                    Some(item.id)
+                });
+                return Some(ApiResult::Normal(sel.map_or(MIT_NONE as u32, |i| i as u32)));
+            }
+            MM_QUERYITEMRECT => return ok(self.menu_item_rect(menu, id, deep, mp2)),
+            MM_SETDEFAULTITEMID => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let Some(w) = wm.get_window_mut(menu) else { return ok(false) };
+                let cascade = w.style & MS_CONDITIONALCASCADE != 0;
+                if !cascade || item_path(&w.menu_items, mp1 as u16, false).is_none() { return ok(false); }
+                w.window_ulong.insert(DEFAULT_ITEM_KEY, mp1 & 0xFFFF);
+                true
+            }
+            MM_QUERYDEFAULTITEMID => {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                let id = wm.get_window(menu).filter(|w| w.style & MS_CONDITIONALCASCADE != 0)
+                    .and_then(|w| w.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).unwrap_or(0);
+                return Some(ApiResult::Normal(id));
+            }
             MM_DELETEITEM | MM_REMOVEITEM => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let left = wm.get_window_mut(menu).map_or(0, |w| {
@@ -295,6 +342,95 @@ impl Loader {
         ok(result)
     }
 
+    /// `MM_SETITEM`: the item `MENUITEM` at `pitem` names by its id takes
+    /// its style, attributes, handle and submenu (`hwndSubMenu`, its items
+    /// copied as in `MM_INSERTITEM`); its position and text stay.
+    fn menu_set_item(&self, menu: u32, deep: bool, pitem: u32) -> bool {
+        let Some(raw) = self.guest_read_bytes(pitem, MENUITEM_SIZE) else { return false };
+        let word = |o: u32| u16::from_le_bytes([raw[o as usize], raw[o as usize + 1]]);
+        let long = |o: usize| u32::from_le_bytes(raw[o..o + 4].try_into().unwrap_or([0; 4]));
+        let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
+        let (sub, handle) = (long(MENUITEM_SUBMENU as usize), long(MENUITEM_HANDLE));
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let children = (sub != 0 && sub != menu)
+            .then(|| wm.get_window(sub).filter(|w| w.class_name == "#Menu").map(|w| w.menu_items.clone()))
+            .flatten();
+        let Some(w) = wm.get_window_mut(menu) else { return false };
+        let Some(path) = item_path(&w.menu_items, id, deep) else { return false };
+        let Some(item) = item_at(&mut w.menu_items, &path) else { return false };
+        (item.style, item.attr, item.handle) = (style, attr, handle);
+        if let Some(c) = children { item.children = c; }
+        true
+    }
+
+    /// `MM_SELECTITEM`: highlight item `id` as the keyboard menu mode does
+    /// (a bar item, or a pull-down row with its bar item); `MIT_NONE` leaves
+    /// menu mode. With `dismiss`, a chosen item's command is posted to the
+    /// owner and the menu dismissed. FALSE when there is no such item.
+    fn menu_select_item(&self, menu: u32, id: u16, deep: bool, dismiss: bool) -> bool {
+        use super::pm_menubar::{chosen_message, MenuItemRef, MenuMode, Path};
+        if id == MIT_NONE as u16 {
+            self.end_menu_mode(menu);
+            return true;
+        }
+        let found = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(menu).and_then(|w| {
+                let path = item_path(&w.menu_items, id, deep)?;
+                let mut item = w.menu_items.get(path[0])?;
+                for &i in &path[1..] { item = item.children.get(i)?; }
+                Some((path, item.style))
+            })
+        };
+        let Some((path, style)) = found else { return false };
+        if dismiss {
+            self.end_menu_mode(menu);
+            let (msg, mp1, _) = chosen_message(MenuItemRef { id, style });
+            self.post_menu_command(menu, msg, mp1, super::pm_dialog::command_mp2(CMDSRC_MENU, false));
+            return true;
+        }
+        let row = path.get(1).copied();
+        let sub = Path::of(path.get(2..).unwrap_or(&[]));
+        self.set_menu_mode(menu, Some(MenuMode { item: path[0], row, sub }));
+        true
+    }
+
+    /// `MM_QUERYITEMRECT`: item `id`'s rectangle, in the menu window's
+    /// coordinates, written to `prect`. A menu bar's items lie side by
+    /// side; a pull-down's rows (Warpine's pull-downs are not windows)
+    /// below the bar under their item; a pop-up menu's items one above the
+    /// next from its top. FALSE when there is no such item (or it is in a
+    /// cascade below a pull-down).
+    fn menu_item_rect(&self, menu: u32, id: u16, deep: bool, prect: u32) -> bool {
+        let rect = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(menu).and_then(|w| {
+                let path = item_path(&w.menu_items, id, deep)?;
+                // A frame's menu bar is one, whatever its style.
+                let bar = w.style & MS_ACTIONBAR != 0 || w.id == FID_MENU;
+                let top = if bar { MENU_BAR_HEIGHT as i32 } else { w.cy };
+                match (bar, path.as_slice()) {
+                    (true, &[i]) => {
+                        let x = self.pulldown_x(&w.menu_items, i, 0);
+                        let width = super::pm_types::menu_bar_item_width(&w.menu_items[i].text);
+                        Some([x, 0, x + width, top])
+                    }
+                    (true, &[i, r]) => {
+                        let parent = &w.menu_items[i];
+                        let (x, h) = (self.pulldown_x(&w.menu_items, i, 0), parent.row_h());
+                        let y = -(r as i32) * h;
+                        Some([x, y - h, x + MENU_DROPDOWN_W, y])
+                    }
+                    (false, &[r]) => Some([0, top - (r as i32 + 1) * MENU_DROPDOWN_ITEM_H, w.cx, top - r as i32 * MENU_DROPDOWN_ITEM_H]),
+                    _ => None,
+                }
+            })
+        };
+        let Some(r) = rect else { return false };
+        let bytes: Vec<u8> = r.iter().flat_map(|v| v.to_le_bytes()).collect();
+        self.guest_write_bytes(prect, &bytes).is_some()
+    }
+
     /// `MM_INSERTITEM`: the item `MENUITEM` at `pitem` describes, with text
     /// `ptext` for an `MIS_TEXT` item, at its `iPosition` (`MIT_END`: last).
     /// Returns its index, or `MIT_ERROR`.
@@ -313,7 +449,8 @@ impl Loader {
         } else { Vec::new() };
         let Some(w) = wm.get_window_mut(menu) else { return MIT_ERROR_REPLY };
         let at = if pos == MIT_END || pos < 0 { w.menu_items.len() } else { (pos as usize).min(w.menu_items.len()) };
-        w.menu_items.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0 });
+        let handle = u32::from_le_bytes(raw[MENUITEM_HANDLE..MENUITEM_HANDLE + 4].try_into().unwrap_or([0; 4]));
+        w.menu_items.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, handle });
         let frame = wm.find_frame_for_hwnd(menu);
         wm.mark_dirty(frame);
         at as u32
@@ -326,7 +463,7 @@ mod tests {
 
     fn item(id: u16, attr: u16, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr,
-                   text: format!("~Item {id}"), children, image: None, row_h: 0 }
+                   text: format!("~Item {id}"), children, image: None, row_h: 0, handle: 0 }
     }
 
     fn bar() -> Vec<MenuItem> {
@@ -459,5 +596,66 @@ mod tests {
         assert!(wm.close_disabled(frame));
         assert_eq!(wm.system_menu_attr(frame, SC_CLOSE) & MIA_DISABLED, MIA_DISABLED);
         assert!(!wm.get_window(sys).unwrap().visible);
+    }
+
+    /// MM_SETITEM, MM_SETITEMHANDLE (MM_QUERYITEM's hItem), MM_SELECTITEM /
+    /// MM_QUERYSELITEMID through the menu mode, MM_QUERYITEMRECT on the
+    /// bar and in a pull-down, a conditional cascade's default item.
+    #[test]
+    fn set_select_rect_and_default_items() {
+        let (l, _frame, menu) = fixture();
+        let deep = 1 << 16;
+        let pitem = 0x0010_0000;
+        let read = |at: u32, n: usize| l.guest_read_bytes(at, n).unwrap();
+        // MM_SETITEMHANDLE, read back by MM_QUERYITEM.
+        assert_eq!(send(&l, menu, MM_SETITEMHANDLE, 11, 0x1234), 1);
+        assert_eq!(send(&l, menu, MM_QUERYITEM, 11 | deep, pitem), 1);
+        assert_eq!(u32::from_le_bytes(read(pitem + 12, 4).try_into().unwrap()), 0x1234);
+        assert_eq!(send(&l, menu, MM_SETITEMHANDLE, 99, 1), 0, "no such item");
+        // MM_SETITEM: style, attributes and handle; position and text stay.
+        let mut mi = Vec::new();
+        for v in [7u16, MIS_TEXT | MIS_BREAK, MIA_CHECKED, 12] { mi.extend_from_slice(&v.to_le_bytes()); }
+        mi.extend_from_slice(&0u32.to_le_bytes());
+        mi.extend_from_slice(&0x55u32.to_le_bytes());
+        l.guest_write_bytes(pitem, &mi).unwrap();
+        assert_eq!(send(&l, menu, MM_SETITEM, deep, pitem), 1);
+        assert_eq!(send(&l, menu, MM_SETITEM, 0, pitem), 0, "not on the bar itself");
+        assert_eq!(send(&l, menu, MM_QUERYITEMATTR, 12 | deep, MIA_CHECKED as u32), MIA_CHECKED as u32);
+        assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 12 | deep, 0), 1, "its place");
+        assert_eq!(send(&l, menu, MM_QUERYITEMTEXTLENGTH, 12, 0), 8, "its text");
+        // MM_SELECTITEM / MM_QUERYSELITEMID.
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, 0, 0), MIT_NONE as u32, "nothing selected");
+        assert_eq!(send(&l, menu, MM_SELECTITEM, 12 | deep, 0), 1);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, deep, 0), 12, "the row");
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, 0, 0), 1, "its bar item");
+        assert_eq!(send(&l, menu, MM_SELECTITEM, 99, 0), 0, "no such item");
+        assert_eq!(send(&l, menu, MM_SELECTITEM, MIT_NONE as u16 as u32, 0), 1);
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, 0, 0), MIT_NONE as u32);
+        assert_eq!(send(&l, menu, MM_SELECTITEM, 2, 1 << 16), 1, "chosen: dismissed");
+        assert_eq!(send(&l, menu, MM_QUERYSELITEMID, 0, 0), MIT_NONE as u32);
+        // MM_QUERYITEMRECT: a bar's items side by side, a pull-down's rows below.
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(menu).unwrap();
+            (w.style, w.cy) = (MS_ACTIONBAR, MENU_BAR_HEIGHT as i32);
+        }
+        let rect = |id: u32| -> Option<[i32; 4]> {
+            (send(&l, menu, MM_QUERYITEMRECT, id, pitem) == 1)
+                .then(|| std::array::from_fn(|k| i32::from_le_bytes(read(pitem + 4 * k as u32, 4).try_into().unwrap())))
+        };
+        let first = rect(1).expect("bar item 1");
+        let second = rect(2).expect("bar item 2");
+        assert_eq!((first[0], first[1], first[3]), (MENU_BAR_ITEM_INSET, 0, MENU_BAR_HEIGHT as i32));
+        assert_eq!(second[0], first[2], "side by side");
+        let row = rect(12 | deep).expect("a pull-down row");
+        assert_eq!((row[0], row[2] - row[0], row[3]), (first[0], MENU_DROPDOWN_W, -MENU_DROPDOWN_ITEM_H), "the second row");
+        assert_eq!(rect(12), None, "not on the bar");
+        // The default item: only in a conditional cascade menu.
+        assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 2, 0), 0);
+        assert_eq!(send(&l, menu, MM_QUERYDEFAULTITEMID, 0, 0), 0);
+        l.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().style = MS_CONDITIONALCASCADE;
+        assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 2, 0), 1);
+        assert_eq!(send(&l, menu, MM_QUERYDEFAULTITEMID, 0, 0), 2);
+        assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 99, 0), 0, "no such item");
     }
 }

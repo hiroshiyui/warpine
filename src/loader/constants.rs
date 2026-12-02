@@ -1320,6 +1320,16 @@ pub const MM_ITEMIDFROMPOSITION:  u32 = 0x0190;
 pub const MM_QUERYITEMATTR:       u32 = 0x0191;
 pub const MM_SETITEMATTR:         u32 = 0x0192;
 pub const MM_ISITEMVALID:         u32 = 0x0193;
+pub const MM_SETITEM:             u32 = 0x0183;
+pub const MM_SELECTITEM:          u32 = 0x0189;
+pub const MM_QUERYSELITEMID:      u32 = 0x018a;
+pub const MM_SETITEMHANDLE:       u32 = 0x018d;
+pub const MM_QUERYITEMRECT:       u32 = 0x0194;
+pub const MM_QUERYDEFAULTITEMID:  u32 = 0x0431;
+pub const MM_SETDEFAULTITEMID:    u32 = 0x0432;
+/// A menu window's style: the menu bar, and a conditional cascade menu.
+pub const MS_ACTIONBAR:          u32 = 0x0001;
+pub const MS_CONDITIONALCASCADE: u32 = 0x0040;
 pub const MIS_TEXT:            u16 = 0x0001;
 pub const MIS_BITMAP:          u16 = 0x0002;
 pub const MIS_SEPARATOR:       u16 = 0x0004;

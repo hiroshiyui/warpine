@@ -672,6 +672,16 @@ typedef struct _MB2INFO {
 #define MM_QUERYITEMATTR       0x0191
 #define MM_SETITEMATTR         0x0192
 #define MM_ISITEMVALID         0x0193
+#define MM_SETITEM             0x0183
+#define MM_SELECTITEM          0x0189
+#define MM_QUERYSELITEMID      0x018a
+#define MM_SETITEMHANDLE       0x018d
+#define MM_QUERYITEMRECT       0x0194
+#define MM_QUERYDEFAULTITEMID  0x0431
+#define MM_SETDEFAULTITEMID    0x0432
+/* Menu window styles. */
+#define MS_ACTIONBAR           0x00000001L
+#define MS_CONDITIONALCASCADE  0x00000040L
 
 #define WinCheckMenuItem(hwndMenu, id, fcheck) \
     ((BOOL)WinSendMsg(hwndMenu, MM_SETITEMATTR, MPFROM2SHORT(id, TRUE), \

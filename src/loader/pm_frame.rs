@@ -284,7 +284,7 @@ fn border_flags_of_style(style: u32) -> u32 {
 /// minimize one; TODO(unverified): PM's menu also holds `SC_RESTORE`).
 pub fn minmax_items(fl: u32) -> Vec<MenuItem> {
     let item = |id: u32| MenuItem { id: id as u16, style: MIS_TEXT | MIS_SYSCOMMAND, attr: 0, text: String::new(),
-                                    children: vec![], image: None, row_h: 0 };
+                                    children: vec![], image: None, row_h: 0, handle: 0 };
     let mut v = Vec::new();
     if fl & FCF_HIDEBUTTON != 0 { v.push(item(SC_HIDE)); }
     if fl & FCF_MINBUTTON != 0 { v.push(item(SC_MINIMIZE)); }

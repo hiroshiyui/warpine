@@ -3289,10 +3289,10 @@ mod tests {
                 id: 200, style: MIS_TEXT | MIS_SUBMENU, attr: 0,
                 text: "~File".to_string(),
                 children: vec![
-                    MenuItem { id: 201, style: MIS_TEXT, attr: 0, text: "~About".to_string(), children: vec![], image: None, row_h: 0 },
-                    MenuItem { id: 202, style: exit_style, attr: exit_attr, text: "Exit".to_string(), children: vec![], image: None, row_h: 0 },
+                    MenuItem { id: 201, style: MIS_TEXT, attr: 0, text: "~About".to_string(), children: vec![], image: None, row_h: 0, handle: 0 },
+                    MenuItem { id: 202, style: exit_style, attr: exit_attr, text: "Exit".to_string(), children: vec![], image: None, row_h: 0, handle: 0 },
                 ],
-                image: None, row_h: 0,
+                image: None, row_h: 0, handle: 0,
             };
             wm.get_window_mut(menu).unwrap().menu_items = vec![file_item];
             (frame, menu, client, hmq)

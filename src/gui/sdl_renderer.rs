@@ -3458,7 +3458,7 @@ mod tests {
     use sdl3::keyboard::{Keycode, Mod as KeyMod, Scancode};
 
     fn menu_item(text: &str, style: u16, children: Vec<MenuItem>) -> MenuItem {
-        MenuItem { id: 0, style, attr: 0, text: text.to_string(), children, image: None, row_h: 0 }
+        MenuItem { id: 0, style, attr: 0, text: text.to_string(), children, image: None, row_h: 0, handle: 0 }
     }
 
     #[test]
@@ -4359,8 +4359,8 @@ mod compositor_tests {
     }
 
     fn items() -> Vec<MenuItem> {
-        let child = MenuItem { id: 11, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0 };
-        vec![MenuItem { id: 1, style: 0, attr: 0, text: "~File".into(), children: vec![child.clone(), child], image: None, row_h: 0 }]
+        let child = MenuItem { id: 11, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        vec![MenuItem { id: 1, style: 0, attr: 0, text: "~File".into(), children: vec![child.clone(), child], image: None, row_h: 0, handle: 0 }]
     }
 
     #[test]
@@ -4389,7 +4389,7 @@ mod compositor_tests {
     #[test]
     fn chrome_cache_follows_the_cjk_face() {
         let mut c = ChromeCache::new();
-        let items = vec![MenuItem { id: 1, style: 0, attr: 0, text: "直骨".into(), children: vec![], image: None, row_h: 0 }];
+        let items = vec![MenuItem { id: 1, style: 0, attr: 0, text: "直骨".into(), children: vec![], image: None, row_h: 0, handle: 0 }];
         assert!(!c.set_cjk(CjkRegion::Auto), "unchanged");
         c.set_cjk(CjkRegion::Japanese);
         c.sync("直骨", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
@@ -4448,7 +4448,7 @@ mod compositor_tests {
     #[test]
     fn chrome_cache_renders_an_open_cascade_beside_its_row() {
         let mut items = items();
-        let leaf = |id| MenuItem { id, style: crate::loader::constants::MIS_TEXT, attr: 0, text: "Leaf".into(), children: vec![], image: None, row_h: 0 };
+        let leaf = |id| MenuItem { id, style: crate::loader::constants::MIS_TEXT, attr: 0, text: "Leaf".into(), children: vec![], image: None, row_h: 0, handle: 0 };
         let row = items[0].children.len() - 1;
         items[0].children[row].style |= crate::loader::constants::MIS_SUBMENU;
         items[0].children[row].children = vec![leaf(901), leaf(902), leaf(903)];

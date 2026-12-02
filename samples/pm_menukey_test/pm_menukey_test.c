@@ -40,7 +40,9 @@
  * Before that, main() works on the menu with the MM_* item messages and
  * their macros: WinCheckMenuItem (Copy stays checked, so the golden
  * picture shows its mark), WinEnableMenuItem, WinIsMenuItem*, item text,
- * positions, MM_QUERYITEM, MM_INSERTITEM / MM_DELETEITEM; and on the system
+ * positions, MM_QUERYITEM, MM_INSERTITEM / MM_DELETEITEM, MM_SETITEMHANDLE,
+ * MM_SETITEM, MM_SELECTITEM / MM_QUERYSELITEMID, MM_QUERYITEMRECT and the
+ * default-item messages; and on the system
  * menu (WinWindowFromID FID_SYSMENU): with Close disabled, SC_CLOSE does
  * nothing. main() also sends MM_STARTMENUMODE / MM_ENDMENUMODE to the
  * FID_MENU window. Each check is written to stdout:
@@ -155,6 +157,30 @@ static void check_items( HWND frame, HWND client, HWND menu )
            MPFROMP( "~Extra" ) ) ), 3 );
     check( "MM_DELETEITEM leaves three", SHORT1FROMMR( WinSendMsg( menu, MM_DELETEITEM,
            MPFROM2SHORT( 300, FALSE ), 0 ) ), 3 );
+    /* MM_SETITEMHANDLE / MM_SETITEM, read back by MM_QUERYITEM. */
+    check( "MM_SETITEMHANDLE", (LONG)WinSendMsg( menu, MM_SETITEMHANDLE, MPFROMSHORT( IDM_COPY ), MPFROMLONG( 0x1234 ) ), TRUE );
+    WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( IDM_COPY, TRUE ), MPFROMP( &mi ) );
+    check( "  MM_QUERYITEM's hItem", (LONG)mi.hItem, 0x1234 );
+    mi.afAttribute |= MIA_CHECKED;
+    mi.hItem = 0;
+    check( "MM_SETITEM", (LONG)WinSendMsg( menu, MM_SETITEM, MPFROM2SHORT( 0, TRUE ), MPFROMP( &mi ) ), TRUE );
+    check( "  its attributes", WinIsMenuItemChecked( menu, IDM_COPY ) != FALSE, TRUE );
+    WinCheckMenuItem( menu, IDM_COPY, FALSE );
+    /* MM_SELECTITEM / MM_QUERYSELITEMID, then nothing selected again. */
+    check( "MM_SELECTITEM", (LONG)WinSendMsg( menu, MM_SELECTITEM, MPFROM2SHORT( IDM_EDIT, FALSE ), MPFROM2SHORT( 0, FALSE ) ), TRUE );
+    check( "  MM_QUERYSELITEMID", SHORT1FROMMR( WinSendMsg( menu, MM_QUERYSELITEMID, MPFROM2SHORT( 0, FALSE ), 0 ) ), IDM_EDIT );
+    check( "MM_SELECTITEM(MIT_NONE)", (LONG)WinSendMsg( menu, MM_SELECTITEM, MPFROM2SHORT( MIT_NONE, FALSE ), MPFROM2SHORT( 0, FALSE ) ), TRUE );
+    check( "  nothing selected", (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_QUERYSELITEMID, MPFROM2SHORT( 0, FALSE ), 0 ) ), MIT_NONE );
+    /* MM_QUERYITEMRECT: the bar's items side by side. */
+    {
+        RECTL first, second;
+        check( "MM_QUERYITEMRECT", (LONG)WinSendMsg( menu, MM_QUERYITEMRECT, MPFROM2SHORT( IDM_FILE, FALSE ), MPFROMP( &first ) ), TRUE );
+        WinSendMsg( menu, MM_QUERYITEMRECT, MPFROM2SHORT( IDM_EDIT, FALSE ), MPFROMP( &second ) );
+        check( "  the next item starts where it ends", second.xLeft == first.xRight && first.xRight > first.xLeft, TRUE );
+    }
+    check( "MM_SETDEFAULTITEMID: the bar is no conditional cascade",
+           (LONG)WinSendMsg( menu, MM_SETDEFAULTITEMID, MPFROMLONG( IDM_FILE ), 0 ), FALSE );
+    check( "  MM_QUERYDEFAULTITEMID 0", (LONG)WinSendMsg( menu, MM_QUERYDEFAULTITEMID, 0, 0 ), 0 );
 
     sys = WinWindowFromID( frame, FID_SYSMENU );
     check( "the frame has a system menu window", sys != NULLHANDLE, TRUE );

@@ -1160,7 +1160,7 @@ impl Loader {
                 self.button_message(hwnd, msg, mp1)
             }
 
-            MM_INSERTITEM..=MM_ISITEMVALID if class_name == "#Menu"
+            MM_INSERTITEM..=MM_QUERYITEMRECT | MM_QUERYDEFAULTITEMID | MM_SETDEFAULTITEMID if class_name == "#Menu"
                 && let Some(r) = self.menu_item_message(hwnd, msg, mp1, mp2) => r,
             MM_STARTMENUMODE if class_name == "#Menu" => {
                 ApiResult::Normal(self.start_menu_mode(hwnd, mp1 & 0xFFFF != 0) as u32)

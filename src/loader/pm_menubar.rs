@@ -798,7 +798,7 @@ impl Loader {
     }
 
     /// Whether `menu` is in keyboard menu mode.
-    fn menu_mode(&self, menu: u32) -> Option<MenuMode> {
+    pub(super) fn menu_mode(&self, menu: u32) -> Option<MenuMode> {
         let wm = self.shared.window_mgr.lock_or_recover();
         let w = wm.get_window(menu)?;
         let mode = w.window_ulong.get(&MENU_MODE_KEY).copied().and_then(MenuMode::decode)?;
@@ -807,7 +807,7 @@ impl Loader {
 
     /// Put `menu` into `mode` (`None`: out of menu mode), with the
     /// pull-down `mode` drops, and redraw it.
-    fn set_menu_mode(&self, menu: u32, mode: Option<MenuMode>) {
+    pub(super) fn set_menu_mode(&self, menu: u32, mode: Option<MenuMode>) {
         let old = self.menu_mode(menu);
         let calls = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -999,7 +999,7 @@ mod tests {
 
     fn item(id: u16, text: &str, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr: 0,
-                   text: text.into(), children, image: None, row_h: 0 }
+                   text: text.into(), children, image: None, row_h: 0, handle: 0 }
     }
 
     fn bar() -> Vec<MenuItem> {

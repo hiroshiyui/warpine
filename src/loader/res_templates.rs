@@ -310,6 +310,9 @@ pub struct MenuItem {
     /// the owner measured its `MIS_OWNERDRAW` items (`WM_MEASUREITEM`,
     /// `pm_owner.rs`); 0 = not measured, the default height.
     pub row_h: i32,
+    /// The item handle (`hItem`): a bitmap for `MIS_BITMAP`, the
+    /// program's own value for `MIS_OWNERDRAW` (`MM_SETITEMHANDLE`).
+    pub handle: u32,
 }
 
 /// The `MENUTEMPLATE` header (and a submenu's child-block header) as Open
@@ -375,7 +378,7 @@ fn parse_menu_items(data: &[u8], offset: &mut usize, count: usize, codepage: u32
             Vec::new()
         };
 
-        items.push(MenuItem { id, style, attr, text, children, image: None, row_h: 0 });
+        items.push(MenuItem { id, style, attr, text, children, image: None, row_h: 0, handle: 0 });
         if use_count { remaining -= 1; }
         if is_last { break; }
     }

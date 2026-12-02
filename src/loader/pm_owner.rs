@@ -877,7 +877,7 @@ mod tests {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
             let frame = wm.get_window(fx.client).unwrap().parent;
             let menu = wm.create_window("#Menu".into(), frame, 0);
-            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0 };
+            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0, handle: 0 };
             let mut file = item(10, MIS_SUBMENU);
             file.children = vec![item(11, MIS_OWNERDRAW), item(12, 0)];
             let m = wm.get_window_mut(menu).unwrap();
@@ -963,7 +963,7 @@ mod tests {
             let mut wm = fx.loader.shared.window_mgr.lock_or_recover();
             let frame = wm.get_window(fx.client).unwrap().parent;
             let menu = wm.create_window("#Menu".into(), frame, 0);
-            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0 };
+            let item = |id, style| MenuItem { id, style, attr: 0, text: "x".into(), children: vec![], image: None, row_h: 0, handle: 0 };
             let mut file = item(10, MIS_SUBMENU);
             file.children = vec![item(11, MIS_OWNERDRAW), item(12, 0)];
             let m = wm.get_window_mut(menu).unwrap();
