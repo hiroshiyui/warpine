@@ -4113,6 +4113,21 @@ fn gui_wps_drag_between_folder_views_moves_the_file() {
     assert!(text.contains("wps_object_test: dragview moved"), "{text}");
 }
 
+/// The pointer resting on a frame's sizing corner shows the diagonal
+/// sizing pointer (its mouse moves reach the client, whose default
+/// processing tests the frame's border): a `pdump` draws it in, its teal
+/// centre at the hot spot, where the arrow would be black and white.
+#[test]
+fn gui_the_sizing_pointer_shows_on_a_frame_corner() {
+    let sample = "samples/pm_shapes_test/pm_shapes_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let shot = run_gui_sample_dumps_env(sample,
+        "1200 move 400 300\n1500 move 668 508\n1600 move 669 509\n1900 pdump {dump}\n2000 quit\n", 1, &[]).remove(0);
+    let c = gui_pixel(&shot, 669, 509);
+    let (r, g, b) = (c >> 16, (c >> 8) & 0xFF, c & 0xFF);
+    assert!(b > 0xA0 && g > 0x80 && r < 0x80, "the sizing pointer's teal centre, got {c:06X}");
+}
+
 /// A conditional cascade (`c` makes View / Zoom one, Zoom in its default):
 /// Right still opens it, and its default shows a check mark.
 #[test]

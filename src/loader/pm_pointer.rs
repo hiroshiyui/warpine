@@ -83,6 +83,9 @@ pub fn control_sptr(class: &str) -> Option<u32> {
     }
 }
 
+/// The most parents walked from a window up to its frame.
+const MAX_PARENT_WALK: usize = 64;
+
 /// The sizing pointer over point `(x, y)` of a frame `cx` × `cy` with
 /// frame flags `fcf`: the arrow along the edge or corner a drag there would
 /// size (the renderer's own hit test), `None` off a sizing border.
@@ -364,15 +367,26 @@ impl super::Loader {
     }
 
     /// WinDefWindowProc's WM_MOUSEMOVE at `mp1` (relative to `hwnd`): the
-    /// sizing arrow of the edge or corner over a frame's sizing border
-    /// ([`sizing_sptr`]), else the arrow.
+    /// sizing arrow of the edge or corner over its frame's sizing border
+    /// ([`sizing_sptr`]), else the arrow. A frame's mouse messages over its
+    /// border reach its client, so the point is taken into the frame's
+    /// coordinates (each window's place in its parent added up to the
+    /// frame) and tested against the frame's flags and size, not the
+    /// client's own, which have no border.
     pub(super) fn default_mouse_pointer(&self, hwnd: u32, mp1: u32) {
         let sptr = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(hwnd).and_then(|w| {
-                let (x, y) = (mp1 as u16 as i16 as i32, (mp1 >> 16) as u16 as i16 as i32);
-                sizing_sptr(w.frame_flags, (w.cx, w.cy), (x, y))
-            })
+            let frame = wm.find_frame_for_hwnd(hwnd);
+            let (mut x, mut y) = (mp1 as u16 as i16 as i32, (mp1 >> 16) as u16 as i16 as i32);
+            let mut at = hwnd;
+            for _ in 0..MAX_PARENT_WALK {
+                if at == frame { break; }
+                let Some(w) = wm.get_window(at) else { break };
+                (x, y) = (x + w.x, y + w.y);
+                at = w.parent;
+            }
+            wm.get_window(frame).filter(|_| at == frame && wm.is_frame(frame))
+                .and_then(|f| sizing_sptr(f.frame_flags, (f.cx, f.cy), (x, y)))
         }.unwrap_or(SPTR_ARROW);
         let mut mgr = self.shared.pointers.lock_or_recover();
         if mgr.set(PointerManager::system_handle(sptr)) {
@@ -835,19 +849,33 @@ mod tests {
         assert_eq!(sizing_sptr(fcf, size, (100, 50)), None, "inside");
         assert_eq!(sizing_sptr(FCF_DLGBORDER, size, (1, 50)), None, "no sizing border");
 
-        // WinDefWindowProc's WM_MOUSEMOVE on a frame.
+        // WinDefWindowProc's WM_MOUSEMOVE: the frame's border at the
+        // pointer's desktop place, for the frame and for its client (a
+        // frame's mouse messages over its border reach its client).
         let l = Loader::new_mock();
-        let frame = {
+        let (frame, client) = {
             let mut wm = l.shared.window_mgr.lock_or_recover();
             let hmq = wm.create_mq(437);
             let f = wm.create_window("App".into(), HWND_DESKTOP, hmq);
             let w = wm.get_window_mut(f).unwrap();
-            (w.cx, w.cy, w.frame_flags) = (200, 100, fcf);
-            f
+            (w.x, w.y, w.cx, w.cy, w.frame_flags) = (300, 200, 200, 100, fcf);
+            let c = wm.create_window("App".into(), f, hmq);
+            wm.frame_to_client.insert(f, c);
+            (f, c)
         };
-        l.def_window_proc(1, frame, WM_MOUSEMOVE, 1 | (50 << 16), 0);
-        assert_eq!(l.shared.pointers.lock_or_recover().current(), PointerManager::system_handle(SPTR_SIZEWE));
-        l.def_window_proc(1, frame, WM_MOUSEMOVE, 100 | (50 << 16), 0);
-        assert_eq!(l.shared.pointers.lock_or_recover().current(), PointerManager::system_handle(SPTR_ARROW));
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let c = wm.get_window_mut(client).unwrap();
+            (c.x, c.y, c.cx, c.cy) = (4, 4, 192, 72);
+        }
+        let mp = |x: i32, y: i32| (x as u16 as u32) | ((y as u16 as u32) << 16);
+        let current = || l.shared.pointers.lock_or_recover().current();
+        l.def_window_proc(1, frame, WM_MOUSEMOVE, mp(1, 50), 0);
+        assert_eq!(current(), PointerManager::system_handle(SPTR_SIZEWE));
+        // The client's point (194, -3) is the frame's (198, 1): its corner.
+        l.def_window_proc(1, client, WM_MOUSEMOVE, mp(194, -3), 0);
+        assert_eq!(current(), PointerManager::system_handle(SPTR_SIZENWSE), "the client over its frame's corner");
+        l.def_window_proc(1, client, WM_MOUSEMOVE, mp(96, 46), 0);
+        assert_eq!(current(), PointerManager::system_handle(SPTR_ARROW), "inside");
     }
 }

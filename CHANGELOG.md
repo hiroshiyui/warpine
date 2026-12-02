@@ -61,6 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The sizing pointer never showed on a frame's border**: a frame's mouse moves over its border reach its client, and `WinDefWindowProc` tested the client's own flags and size (no border), so the arrow stayed. It now takes the point into the frame's coordinates and tests the frame's sizing border; found by an animated capture, checked by `gui_the_sizing_pointer_shows_on_a_frame_corner`.
 - **A conditional cascade forgot its default when a second-level cascade opened**: the default item was kept in the menu window's word -5, which the menu mode also uses for its second open cascade; it now has a word of its own. A golden picture (`pm_menukey_conditional`) shows the default's check mark, and a scripted button-2 drag between two folder views (`wps_object_test dragview`) moves a file.
 - **`WinCreateStdWindow`'s frame id**: the frame window's identifier is `idResources` (`ulFrameId`, PM Reference), as help tables and `WinWindowFromID` expect; it was 0.
 - **`somidl`'s C bindings**: a sequence of a struct declared later in the same file now names it by its tag (it named an unknown type), and the usage bindings include the headers of every included file whose interfaces name a `filestem`, so the types those files declare at file level are known.
