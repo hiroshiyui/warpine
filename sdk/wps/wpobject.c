@@ -952,3 +952,115 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
     _wpAddToContent( Folder, somSelf );
     return( TRUE );
 }
+
+/* ---- WPObject: pop-up menus ---- */
+
+/* The standard items WPObject's menu has, as far as their actions exist:
+ * Open, Delete and, while a view is open, Close. Settings, Copy, Move,
+ * Create shadow, Print and Help join when their dialogs do. */
+static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
+    { CTXT_OPEN,   WPMENUID_OPEN,   "~Open" },
+    { CTXT_DELETE, WPMENUID_DELETE, "~Delete" },
+    { CTXT_CLOSE,  WPMENUID_CLOSE,  "C~lose" },
+};
+
+static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub, const char *text )
+{
+    MENUITEM mi;
+    memset( &mi, 0, sizeof( mi ) );
+    mi.iPosition = pos;
+    mi.afStyle = style;
+    mi.id = (USHORT)id;
+    mi.hwndSubMenu = sub;
+    return( (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) ) ) != (SHORT)MIT_ERROR );
+}
+
+SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, HWND hwndClient, PPOINTL ptlPopupPt,
+                                            ULONG ulMenuType, ULONG ulReserved )
+{
+    ULONG  flags = CTXT_OPEN | CTXT_DELETE;
+    HWND   menu;
+    size_t i;
+    (void)ulReserved;
+    if( ( ulMenuType & ~MENU_NODISPLAY ) != MENU_OBJECTPOPUP ) return( NULLHANDLE );
+    if( !( menu = WinCreateMenu( HWND_DESKTOP, NULL ) ) ) return( NULLHANDLE );
+    if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
+    flags = _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE );
+    for( i = 0; i < sizeof( std_items ) / sizeof( std_items[0] ); i++ ) {
+        if( flags & std_items[i].ctxt ) insert_item( menu, MIT_END, std_items[i].id, MIS_TEXT, NULLHANDLE, std_items[i].text );
+    }
+    _wpModifyPopupMenu( somSelf, menu, NULLHANDLE, (ULONG)MIT_END );
+    if( !( ulMenuType & MENU_NODISPLAY ) ) {
+        LONG x = ptlPopupPt ? ptlPopupPt->x : 0, y = ptlPopupPt ? ptlPopupPt->y : 0;
+        if( !WinPopupMenu( hwndClient ? hwndClient : HWND_DESKTOP, hwndOwner, menu, x, y, 0, 0 ) ) {
+            WinDestroyWindow( menu );
+            return( NULLHANDLE );
+        }
+    }
+    return( menu );
+}
+
+/* The items the object's style rules out go. */
+SOM_Scope ULONG SOMLINK wpobj_wpFilterPopupMenu( WPObject *somSelf, ULONG ulFlags, HWND hwndCnr, BOOL fMultiSelect )
+{
+    ULONG style = _wpQueryStyle( somSelf );
+    (void)hwndCnr; (void)fMultiSelect;
+    if( style & OBJSTYLE_NOCOPY ) ulFlags &= ~CTXT_COPY;
+    if( style & OBJSTYLE_NOMOVE ) ulFlags &= ~CTXT_MOVE;
+    if( style & OBJSTYLE_NODELETE ) ulFlags &= ~CTXT_DELETE;
+    if( style & OBJSTYLE_NOSETTINGS ) ulFlags &= ~CTXT_SETTINGS;
+    if( style & OBJSTYLE_NOLINK ) ulFlags &= ~CTXT_LINK;
+    if( style & OBJSTYLE_NOPRINT ) ulFlags &= ~CTXT_PRINT;
+    return( ulFlags );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpModifyPopupMenu( WPObject *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
+{
+    (void)somSelf; (void)hwndMenu; (void)hwndCnr; (void)iPosition;
+    return( TRUE );
+}
+
+/* The longest item text copied from a menu resource. */
+#define MENU_TEXT_MAX 128
+
+SOM_Scope BOOL SOMLINK wpobj_wpInsertPopupMenuItems( WPObject *somSelf, HWND hwndMenu, ULONG iPosition, HMODULE hmod,
+                                                     ULONG MenuID, ULONG SubMenuId )
+{
+    HWND  from, into = hwndMenu;
+    SHORT n, i, pos = (SHORT)iPosition;
+    (void)somSelf;
+    if( !hwndMenu || !( from = WinLoadMenu( HWND_OBJECT, hmod, MenuID ) ) ) return( FALSE );
+    if( SubMenuId ) {
+        MENUITEM sub;
+        if( !WinSendMsg( hwndMenu, MM_QUERYITEM, MPFROM2SHORT( SubMenuId, TRUE ), MPFROMP( &sub ) ) || !sub.hwndSubMenu ) {
+            WinDestroyWindow( from );
+            return( FALSE );
+        }
+        into = sub.hwndSubMenu;
+    }
+    n = SHORT1FROMMR( WinSendMsg( from, MM_QUERYITEMCOUNT, 0, 0 ) );
+    for( i = 0; i < n; i++ ) {
+        MENUITEM mi;
+        char     text[MENU_TEXT_MAX];
+        USHORT   id = SHORT1FROMMR( WinSendMsg( from, MM_ITEMIDFROMPOSITION, MPFROMSHORT( i ), 0 ) );
+        text[0] = '\0';
+        if( !WinSendMsg( from, MM_QUERYITEM, MPFROM2SHORT( id, FALSE ), MPFROMP( &mi ) ) ) continue;
+        WinSendMsg( from, MM_QUERYITEMTEXT, MPFROM2SHORT( id, sizeof( text ) ), MPFROMP( text ) );
+        /* The item itself; a submenu of the resource is not carried. */
+        insert_item( into, pos, id, mi.afStyle, NULLHANDLE, text );
+        if( pos != (SHORT)MIT_END ) pos++;
+    }
+    WinDestroyWindow( from );
+    return( TRUE );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFrame, ULONG ulMenuId )
+{
+    (void)hwndFrame;
+    switch( ulMenuId ) {
+    case WPMENUID_OPEN:   return( _wpViewObject( somSelf, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE );
+    case WPMENUID_DELETE: return( _wpDelete( somSelf, 0 ) == OK_DELETE );
+    case WPMENUID_CLOSE:  return( _wpClose( somSelf ) );
+    default:              return( FALSE );
+    }
+}

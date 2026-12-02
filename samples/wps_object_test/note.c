@@ -8,12 +8,13 @@
 #include <os2.h>
 #include <string.h>
 #include "note.ih"
+#include "note_res.h"
 
 /* Note's own view. */
 #define OPEN_NOTE ( OPEN_USER + 1 )
 
 int note_inits, note_uninits, note_class_inits;
-int note_views_opened, note_views_closed;
+int note_views_opened, note_views_closed, note_read_aloud;
 
 #define NOTE_KEY_TEXT 1
 
@@ -117,6 +118,19 @@ SOM_Scope HWND SOMLINK note_wpOpen( Note *somSelf, HWND hwndCnr, ULONG ulView, U
     _wpRegisterView( somSelf, frame, "Text" );
     note_views_opened++;
     return( frame );
+}
+
+/* Note's own pop-up menu item, from its menu resource. */
+SOM_Scope BOOL SOMLINK note_wpModifyPopupMenu( Note *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
+{
+    if( !Note_parent_WPObject_wpModifyPopupMenu( somSelf, hwndMenu, hwndCnr, iPosition ) ) return( FALSE );
+    return( _wpInsertPopupMenuItems( somSelf, hwndMenu, iPosition, NULLHANDLE, NOTE_MENU, 0 ) );
+}
+
+SOM_Scope BOOL SOMLINK note_wpMenuItemSelected( Note *somSelf, HWND hwndFrame, ULONG ulMenuId )
+{
+    if( ulMenuId == NOTE_READ ) { note_read_aloud++; return( TRUE ); }
+    return( Note_parent_WPObject_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
 }
 
 SOM_Scope PSZ SOMLINK noteM_wpclsQueryTitle( M_Note *somSelf )

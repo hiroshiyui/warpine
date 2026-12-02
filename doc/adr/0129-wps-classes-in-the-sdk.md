@@ -197,3 +197,12 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - **File objects copy and move the file**: `DosCopy` into the target folder under the same name (the EAs, the saved state among them, go along) and `DosMove`; the awake objects under a moved directory follow it. Copying a folder (a recursive copy) and unique names for copies come later; both are refused for now.
 - Warpine's own (unverified): the copy's title being the original's, the refusals above, and a non-file object's move changing only its folder and the folders' content.
 
+## Addendum (2026-12-02): pop-up menus
+
+`wpDisplayMenu`, `wpFilterPopupMenu`, `wpModifyPopupMenu`, `wpInsertPopupMenuItems` and `wpMenuItemSelected` join `WPObject` (appended to the release order), with the `CTXT_*`, `MENU_*` and `WPMENUID_*` constants (Warpine's values; the Reference names them only).
+
+- **The Reference's order**: `wpDisplayMenu` starts from the standard items, lets `wpFilterPopupMenu` remove those the object rules out (a class calls its parent first, then removes more), then `wpModifyPopupMenu` adds the class's own, typically from a menu resource through `wpInsertPopupMenuItems`. The menu is a plain PM menu (`WinCreateMenu`) shown by `WinPopupMenu`; the owner gets `WM_COMMAND` and calls `wpMenuItemSelected`, which a class overrides for its own IDs (above `WPMENUID_USER`).
+- **Only items that act**: WPObject's menu has Open, Delete and, while a view is open, Close. Settings, Copy, Move, Create shadow, Print and Help come with their dialogs (settings notebook, folder picker, help viewer), rather than items that do nothing.
+- Only `MENU_OBJECTPOPUP` is made; `MENU_NODISPLAY` (a flag here) builds it without showing it. `wpInsertPopupMenuItems` copies a resource menu's items, not their submenus (PM's popup menus have none yet).
+- The SDK's `MPFROMSHORT`, `MPFROMCHAR` and `MRFROMSHORT` now cast through `ULONG`: a 16-bit value cast straight to a pointer is an error to clang (`-Wint-to-void-pointer-cast`), which `MPFROMSHORT` of a variable hit.
+

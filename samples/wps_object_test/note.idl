@@ -27,6 +27,8 @@ interface Note : WPObject
         wpSaveState: override;
         wpRestoreState: override;
         wpOpen: override;
+        wpModifyPopupMenu: override;
+        wpMenuItemSelected: override;
     };
 #endif
 };

@@ -2990,7 +2990,8 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
                     format!("BUILD={}", dir.path().display()),
                     format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
-                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
+                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
         let out = Command::new("make").args(["-s", "-C", "samples/wps_object_test"]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make ({compiler}):\n{}{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
@@ -3010,7 +3011,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 103/103"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 110/110"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {

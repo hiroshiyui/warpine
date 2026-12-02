@@ -66,6 +66,61 @@ const unsigned long OPEN_PROMPTDLG = 5;
 const unsigned long OPEN_PALETTE   = 121;
 const unsigned long OPEN_USER      = 0x6500;
 
+// Pop-up menus: the standard items an object's menu may have
+// (wpFilterPopupMenu), the menus wpDisplayMenu makes, and the items' IDs
+// (wpMenuItemSelected; a class's own are above WPMENUID_USER). The values
+// are Warpine's (the Reference names them without values).
+const unsigned long CTXT_OPEN     = 0x00000001;
+const unsigned long CTXT_SETTINGS = 0x00000002;
+const unsigned long CTXT_HELP     = 0x00000004;
+const unsigned long CTXT_COPY     = 0x00000008;
+const unsigned long CTXT_MOVE     = 0x00000010;
+const unsigned long CTXT_DELETE   = 0x00000020;
+const unsigned long CTXT_LINK     = 0x00000040;
+const unsigned long CTXT_PRINT    = 0x00000080;
+const unsigned long CTXT_CLOSE    = 0x00000100;
+const unsigned long CTXT_NEW      = 0x00000200;
+const unsigned long CTXT_WINDOW   = 0x00000400;
+const unsigned long CTXT_SWITCHTO = 0x00000800;
+const unsigned long CTXT_REFRESH  = 0x00001000;
+const unsigned long CTXT_ICON     = 0x00002000;
+const unsigned long CTXT_DETAILS  = 0x00004000;
+const unsigned long CTXT_TREE     = 0x00008000;
+const unsigned long CTXT_SORT     = 0x00010000;
+const unsigned long CTXT_ARRANGE  = 0x00020000;
+const unsigned long CTXT_FIND     = 0x00040000;
+const unsigned long CTXT_SELECT   = 0x00080000;
+const unsigned long CTXT_PALETTE  = 0x00100000;
+const unsigned long CTXT_PROGRAM  = 0x00200000;
+const unsigned long CTXT_LOCKUP   = 0x00400000;
+const unsigned long CTXT_SHUTDOWN = 0x00800000;
+
+const unsigned long MENU_OBJECTPOPUP         = 1;
+const unsigned long MENU_OPENVIEWPOPUP       = 2;
+const unsigned long MENU_TITLEBARPULLDOWN    = 3;
+const unsigned long MENU_TITLEBARPULLDOWNINT = 4;
+const unsigned long MENU_FOLDERMENUBAR       = 5;
+const unsigned long MENU_FOLDERPULLDOWN      = 6;
+const unsigned long MENU_VIEWPULLDOWN        = 7;
+const unsigned long MENU_SELECTEDPULLDOWN    = 8;
+const unsigned long MENU_EDITPULLDOWN        = 9;
+const unsigned long MENU_HELPPULLDOWN        = 10;
+const unsigned long MENU_USER                = 0x100;
+// Or'ed with a menu type: build the menu without showing it.
+const unsigned long MENU_NODISPLAY           = 0x40000000;
+
+const unsigned long WPMENUID_OPEN          = 0x0010;
+const unsigned long WPMENUID_PROPERTIES    = 0x0011;
+const unsigned long WPMENUID_HELP          = 0x0012;
+const unsigned long WPMENUID_COPY          = 0x0013;
+const unsigned long WPMENUID_MOVE          = 0x0014;
+const unsigned long WPMENUID_DELETE        = 0x0015;
+const unsigned long WPMENUID_CREATESHADOW  = 0x0016;
+const unsigned long WPMENUID_PRINT         = 0x0017;
+const unsigned long WPMENUID_CLOSE         = 0x0018;
+const unsigned long WPMENUID_CREATEANOTHER = 0x0019;
+const unsigned long WPMENUID_USER          = 0x6500;
+
 // wpDelete's and wpConfirmDelete's results.
 const unsigned long OK_DELETE     = 1;
 const unsigned long NO_DELETE     = 2;
@@ -155,6 +210,23 @@ interface WPObject : SOMObject
     BOOL wpMoveObject(in WPFolder Folder);
     // Into Folder's content; FALSE for OBJSTYLE_NOMOVE.
 
+    // Pop-up menus.
+    HWND wpDisplayMenu(in HWND hwndOwner, in HWND hwndClient, in PPOINTL ptlPopupPt,
+                       in ULONG ulMenuType, in ULONG ulReserved);
+    // MENU_OBJECTPOPUP: the standard items wpFilterPopupMenu leaves, then
+    // the class's (wpModifyPopupMenu), shown at ptlPopupPt in hwndClient
+    // (WinPopupMenu; not with MENU_NODISPLAY); the menu, or NULLHANDLE.
+    ULONG wpFilterPopupMenu(in ULONG ulFlags, in HWND hwndCnr, in BOOL fMultiSelect);
+    // ulFlags without the items the object's style rules out.
+    BOOL wpModifyPopupMenu(in HWND hwndMenu, in HWND hwndCnr, in ULONG iPosition);
+    // A class adds its items here (wpInsertPopupMenuItems).
+    BOOL wpInsertPopupMenuItems(in HWND hwndMenu, in ULONG iPosition, in HMODULE hmod,
+                                in ULONG MenuID, in ULONG SubMenuId);
+    // The items of menu resource MenuID of hmod, into hwndMenu (or its
+    // submenu SubMenuId) from iPosition (MIT_END: at the end).
+    BOOL wpMenuItemSelected(in HWND hwndFrame, in ULONG ulMenuId);
+    // The action of item ulMenuId: Open (the default view), Delete, Close.
+
     // Icons.
     BOOL wpSetIcon(in HPOINTER hptrNewIcon);
     // The object's icon; with OBJSTYLE_NOTDEFAULTICON it is the object's
@@ -176,7 +248,9 @@ interface WPObject : SOMObject
                       wpOpen, wpViewObject, wpSwitchTo, wpClose, wpRegisterView,
                       wpAddToObjUseList, wpDeleteFromObjUseList, wpFindUseItem,
                       wpQueryConcurrentView, wpSetConcurrentView, wpSetIcon, wpQueryIcon,
-                      wpCopyObject, wpMoveObject;
+                      wpCopyObject, wpMoveObject,
+                      wpDisplayMenu, wpFilterPopupMenu, wpModifyPopupMenu, wpInsertPopupMenuItems,
+                      wpMenuItemSelected;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;

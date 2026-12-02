@@ -345,7 +345,7 @@ static int load_mode( void )
  * second request switching to it, concurrent views, wpClose; the in-use
  * list and the object's record's in-use emphasis; icons. */
 #define OPEN_NOTE ( OPEN_USER + 1 )
-extern int note_views_opened, note_views_closed;
+extern int note_views_opened, note_views_closed, note_read_aloud;
 static void view_checks( void )
 {
     HAB         hab = WinInitialize( 0 );
@@ -395,6 +395,42 @@ static void view_checks( void )
            (LONG)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) == 0 );
     check( "wpDeleteFromObjUseList", _wpDeleteFromObjUseList( note, &in_cnr.u )
            && !_wpDeleteFromObjUseList( note, &in_cnr.u ) );
+
+    /* The pop-up menu: the standard items the style leaves, Note's own
+     * from its resource; Close while a view is open; the actions. */
+    {
+        HWND  menu;
+        char  text[40];
+        Note *scratch;
+        POINTL at = { 10, 10 };
+#define HAS( m, id ) ( (BOOL)WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, FALSE ), 0 ) )
+        menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        check( "wpDisplayMenu: Open and Delete, no Close without a view",
+               menu && HAS( menu, WPMENUID_OPEN ) && HAS( menu, WPMENUID_DELETE ) && !HAS( menu, WPMENUID_CLOSE ) );
+        text[0] = '\0';
+        WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x6501, sizeof( text ) ), MPFROMP( text ) );
+        check( "wpInsertPopupMenuItems: the class's item from its resource, last", strcmp( text, "Read ~aloud" ) == 0
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 2 ), 0 ) ) == 0x6501 );
+        WinDestroyWindow( menu );
+        _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NODELETE );
+        frame = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );
+        menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        check( "wpFilterPopupMenu: no Delete for OBJSTYLE_NODELETE; Close with a view open",
+               menu && !HAS( menu, WPMENUID_DELETE ) && HAS( menu, WPMENUID_CLOSE ) );
+        WinDestroyWindow( menu );
+        check( "wpMenuItemSelected: the class's item", _wpMenuItemSelected( note, NULLHANDLE, 0x6501 ) && note_read_aloud == 1 );
+        check( "wpMenuItemSelected: Close", _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_CLOSE ) && !WinIsWindow( hab, frame ) );
+        _wpSetStyle( note, _wpQueryStyle( note ) & ~OBJSTYLE_NODELETE );
+        /* Shown (WinPopupMenu) only with an owner; this test has no GUI to
+         * show it on. Other menu types are not made yet. */
+        check( "wpDisplayMenu: NULLHANDLE when it cannot be shown, or for another menu",
+               _wpDisplayMenu( note, NULLHANDLE, HWND_DESKTOP, &at, MENU_OBJECTPOPUP, 0 ) == NULLHANDLE
+               && _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_FOLDERPULLDOWN | MENU_NODISPLAY, 0 ) == NULLHANDLE );
+        scratch = (Note *)_wpclsNew( _Note, "Scratch", "", NULL, FALSE );
+        check( "wpMenuItemSelected: Delete", scratch && _wpMenuItemSelected( scratch, NULLHANDLE, WPMENUID_DELETE )
+               && note_uninits == 3 );
+#undef HAS
+    }
 
     /* Icons: the class's, then the object's own. */
     check( "wpQueryIcon: the class's icon",

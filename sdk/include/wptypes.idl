@@ -23,5 +23,7 @@ typedef unsigned long PBOOL;
 typedef unsigned long HWND;
 typedef unsigned long HPOINTER;
 typedef unsigned long PUSEITEM;
+typedef unsigned long PPOINTL;
+typedef unsigned long HMODULE;
 
 #endif

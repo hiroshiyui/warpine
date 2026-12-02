@@ -8,10 +8,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- **File objects' handles** (ADR-0130 addendum): `WinQueryObject` of a fully qualified name gives the file or directory a persistent handle, kept in the user profile; `WinQueryObjectPath` (PMWP.263) gives the name back; `WPFileSystem`'s `wpQueryHandle` and `wpclsQueryObject` use them. `wps_object_test`: 103 checks.
+- **Workplace object pop-up menus** (ADR-0129 addendum): `wpDisplayMenu` builds and shows an object's menu — the standard items `wpFilterPopupMenu` leaves (Open, Delete, Close while a view is open), then the class's from `wpModifyPopupMenu` / `wpInsertPopupMenuItems` (menu resources) — and `wpMenuItemSelected` acts on the chosen item. `wps_object_test` (with a menu resource, `note.rc`): 110 checks.
+- **File objects' handles** (ADR-0130 addendum): `WinQueryObject` of a fully qualified name gives the file or directory a persistent handle, kept in the user profile; `WinQueryObjectPath` (PMWP.263) gives the name back; `WPFileSystem`'s `wpQueryHandle` and `wpclsQueryObject` use them. 
 - **Copying and moving Workplace objects** (ADR-0129 addendum): `wpCopyObject` makes an object of the same class with the original's saved state (not its object ID; always deletable and movable), a file object copying its file (`DosCopy`); `wpMoveObject` moves an object into a folder, a file object its file or directory (`DosMove`) with the awake objects inside.
 - **Workplace object views and icons** (ADR-0129 addendum): `WPObject`'s `wpOpen`, `wpViewObject`, `wpSwitchTo`, `wpClose`, `wpRegisterView`, the in-use list (`wpAddToObjUseList`, `wpDeleteFromObjUseList`, `wpFindUseItem`; `USEITEM`, `VIEWITEM`, `RECORDITEM`, `MEMORYITEM` in `<os2.h>`), concurrent views, in-use emphasis on the object's records, `wpSetIcon` / `wpQueryIcon` / `wpclsQueryIcon`. `wps_object_test` opens, switches to and closes a view of its own class.
-
 - **Slider and value set notifications, control data from resources**: a value set sends `VN_HELP` (the cursor's row and column) when it receives `WM_HELP`; a circular slider asks its owner for the background (`CSN_QUERYBACKGROUNDCOLOR`) on each paint and paints a `CLR_*` / `SYSCLR_*` answer. New sample `pm_ctldata_test`: a `wrc` dialog whose slider and value set take `SLDCDATA` / `VSCDATA` from `CTLDATA` (8 checks); `VSERR_INVALID_PARAMETERS` in `pmctl.h`.
 - **Containers: background painting and kept edits**: a subclassed `CA_OWNERPAINTBACKGROUND` container sends itself `CM_PAINTBACKGROUND` with an `OWNERBACKGROUND` before its owner-drawn items, and draws its contents over the program's background when it answers TRUE (`OWNERBACKGROUND` in `pmctl.h`); a direct edit is kept (`CN_REALLOCPSZ`, `CN_ENDEDIT`) when the focus leaves its MLE without a click. `pm_cnrgrid_test` checks both (32 checks).
 - **More system values and disabled colours**: `WinSetSysValue` / `WinQuerySysValue` keep `SV_SWAPBUTTON`, `SV_DBLCLKTIME`, `SV_CXDBLCLK` / `SV_CYDBLCLK`, `SV_ALARM`, `SV_INSERTMODE`, `SV_ANIMATION` and the menu delays, and report `SV_CXICON` / `SV_CYICON` and `SV_CMOUSEBUTTONS`; `SV_MENUROLLDOWNDELAY` is the delay before a cascade opens under the resting pointer (0 by default: at once). A disabled control draws with `PP_DISABLEDFOREGROUNDCOLOR` / `PP_DISABLEDBACKGROUNDCOLOR` (index forms too), else the disabled grey — static text, entry fields, list boxes and the arrows of spin buttons, combination boxes and sliders as well as buttons. `pm_error_test` checks the values (137 checks).
@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **SDK: `MPFROMSHORT`, `MPFROMCHAR`, `MRFROMSHORT` of a variable** no longer fail to compile with clang (`-Wint-to-void-pointer-cast`): they cast through `ULONG`.
 - **A frame sends `WM_CLOSE` to its client** (PM Reference, "WM_CLOSE (in Frame Controls)"): `WinDefWindowProc` on a frame posted `WM_QUIT` even when it had a client.
 
 ### Changed
