@@ -26,3 +26,9 @@ ADR-0141's first pack drew its icons and pointers for Warpine (`assets/src/icons
 
 Icons are drawn with their alpha: the assets pack keeps each system icon as ARGB (`icon_argb`), and a new surface operation, `DrawOp::BlitAlpha`, blends it source over what is under it. Message boxes, static icons (`SS_ICON`, `SS_SYSICON`), value sets and containers (`paint_icon_handle`, a loaded pointer's own alpha too) draw through it, so Breeze's anti-aliased edges show. Warpine's own (unverified): the blend in sRGB values, without gamma.
 
+## Addendum (2026-12-03): the animated wait pointer and mini icons
+
+- **Wait pointer:** all 23 frames of Breeze's `wait` cursor are rendered (`pointers/wait.png`, `wait-02.png` … `wait-23.png`) and shown in turn every 30 ms, the delay its `metadata.json` gives: `HostPointer` makes their colour cursors at the first use and advances them from the GUI loop (`tick`), in the desktop server and on a local desktop alike, each loop waking for the next frame.
+- **Mini icons:** each system icon also has a 16 × 16 form (`icons/16/`): Breeze's own 16-pel dialog icons (`status/16/dialog-*`, links to `data-*`), and the file, several-files, folder and program icons rendered at 16 from their 32-pel SVGs, since Breeze's 16-pel ones are monochrome outlines. A system icon drawn into a place of 16 × 16 or less (a container's `CV_MINI` and tree views, small value-set items) takes it.
+- Warpine's own (unverified): those four mini icons from the 32-pel artwork; the 16-pel threshold.
+

@@ -61,6 +61,33 @@ pub fn icon(sptr: u32) -> Option<&'static [Option<u32>]> {
 
 static DECODED_ARGB: OnceLock<Vec<Option<Vec<u32>>>> = OnceLock::new();
 
+/// A mini icon's width and height in pels (`CV_MINI`, small views).
+pub const MINI_ICON_SIZE: u32 = 16;
+/// The 16 × 16 icons, in [`ICONS`]' order (ADR-0147 addendum).
+static MINI_ICONS: [(u32, &[u8]); 9] = [
+    (SPTR_ICONERROR, asset!("icons/16/error.png")),
+    (SPTR_ICONINFORMATION, asset!("icons/16/information.png")),
+    (SPTR_ICONQUESTION, asset!("icons/16/question.png")),
+    (SPTR_ICONWARNING, asset!("icons/16/warning.png")),
+    (SPTR_FILE, asset!("icons/16/file.png")),
+    (SPTR_MULTFILE, asset!("icons/16/multfile.png")),
+    (SPTR_FOLDER, asset!("icons/16/folder.png")),
+    (SPTR_PROGRAM, asset!("icons/16/program.png")),
+    (SPTR_APPICON, asset!("icons/16/program.png")),
+];
+static DECODED_MINI: OnceLock<Vec<Option<Vec<u32>>>> = OnceLock::new();
+
+/// System icon `sptr` at 16 × 16 with its alpha (ARGB, top row first), for
+/// small views; `None` when the pack has none.
+pub fn mini_icon_argb(sptr: u32) -> Option<&'static [u32]> {
+    let at = MINI_ICONS.iter().position(|&(s, _)| s == sptr)?;
+    let all = DECODED_MINI.get_or_init(|| MINI_ICONS.iter().map(|&(_, png)| {
+        let (w, h, rgba) = decode_rgba(png)?;
+        (w == MINI_ICON_SIZE && h == MINI_ICON_SIZE).then(|| rgba_to_argb(&rgba))
+    }).collect());
+    all[at].as_deref()
+}
+
 /// System icon `sptr` with its alpha (ADR-0147 addendum): `ICON_SIZE`²
 /// ARGB pels (alpha in the high byte, 0 transparent), top row first;
 /// `None` when the pack has no icon for it.
@@ -95,6 +122,50 @@ static POINTERS: [(SystemPointer, &[u8], (i32, i32)); 9] = [
 ];
 
 static DECODED_POINTERS: OnceLock<Vec<Option<Arc<PointerImage>>>> = OnceLock::new();
+
+/// The wait pointer's later frames (Breeze's `wait-02` … `wait-23`; the
+/// first is `pointers/wait.png`), shown in turn every [`WAIT_FRAME_MS`].
+static WAIT_FRAMES: [&[u8]; 22] = [
+    asset!("pointers/wait-02.png"),
+    asset!("pointers/wait-03.png"),
+    asset!("pointers/wait-04.png"),
+    asset!("pointers/wait-05.png"),
+    asset!("pointers/wait-06.png"),
+    asset!("pointers/wait-07.png"),
+    asset!("pointers/wait-08.png"),
+    asset!("pointers/wait-09.png"),
+    asset!("pointers/wait-10.png"),
+    asset!("pointers/wait-11.png"),
+    asset!("pointers/wait-12.png"),
+    asset!("pointers/wait-13.png"),
+    asset!("pointers/wait-14.png"),
+    asset!("pointers/wait-15.png"),
+    asset!("pointers/wait-16.png"),
+    asset!("pointers/wait-17.png"),
+    asset!("pointers/wait-18.png"),
+    asset!("pointers/wait-19.png"),
+    asset!("pointers/wait-20.png"),
+    asset!("pointers/wait-21.png"),
+    asset!("pointers/wait-22.png"),
+    asset!("pointers/wait-23.png"),
+];
+/// The delay between the wait pointer's frames (Breeze's metadata.json).
+pub const WAIT_FRAME_MS: u64 = 30;
+static DECODED_WAIT: OnceLock<Vec<Arc<PointerImage>>> = OnceLock::new();
+
+/// Every frame of the animated wait pointer, the first one first, with its
+/// hot spot; empty when a frame does not decode (the still pointer shows).
+pub fn wait_frames() -> &'static [Arc<PointerImage>] {
+    DECODED_WAIT.get_or_init(|| {
+        let Some(first) = pointer(SystemPointer::Wait) else { return Vec::new() };
+        let rest: Option<Vec<_>> = WAIT_FRAMES.iter().map(|png| {
+            let (width, height, rgba) = decode_rgba(png)?;
+            (width == ICON_SIZE && height == ICON_SIZE)
+                .then(|| Arc::new(PointerImage { width, height, hot_x: first.hot_x, hot_y: first.hot_y, rgba }))
+        }).collect();
+        rest.map_or_else(Vec::new, |r| std::iter::once(first).chain(r).collect())
+    })
+}
 
 /// The pack's image of system pointer `sp`, or `None` when it has none (or
 /// its file did not decode): the host's own cursor shows then.
@@ -160,6 +231,20 @@ fn decode_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Every system icon has a 16 × 16 form that decodes, with transparent
+    /// corners and soft edges, each its own.
+    #[test]
+    fn every_icon_has_a_mini_form() {
+        for &(sptr, _) in &ICONS {
+            let m = mini_icon_argb(sptr).unwrap_or_else(|| panic!("mini icon {sptr}"));
+            assert_eq!(m.len(), (MINI_ICON_SIZE * MINI_ICON_SIZE) as usize);
+            assert_eq!(m[0] >> 24, 0, "mini icon {sptr}: a transparent corner");
+            assert!(m.iter().any(|p| (1..0xFF).contains(&(p >> 24))), "mini icon {sptr}: soft edges");
+        }
+        assert_eq!(mini_icon_argb(SPTR_APPICON), mini_icon_argb(SPTR_PROGRAM));
+        assert_ne!(mini_icon_argb(SPTR_FILE), mini_icon_argb(SPTR_FOLDER));
+    }
 
     /// Every icon of the manifest decodes to 32 × 32 pels with transparent
     /// corners, and each looks different from the others.

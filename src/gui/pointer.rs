@@ -11,6 +11,7 @@
 // colour cursor built from its RGBA image.
 
 use std::collections::HashMap;
+use std::time::{Duration, Instant};
 use std::sync::Arc;
 
 use log::debug;
@@ -79,12 +80,18 @@ pub struct HostPointer {
     image: Option<Cursor>,
     /// The shape last applied; `None` = hidden.
     shown: Option<PointerShape>,
+    /// The animated wait pointer's cursors (ADR-0147 addendum), made at
+    /// its first use, the frame shown and when the next one is due.
+    wait: Vec<Cursor>,
+    frame: usize,
+    next_frame: Option<Instant>,
 }
 
 impl HostPointer {
     pub fn new(mouse: MouseUtil) -> Self {
         HostPointer { mouse, system: HashMap::new(), image: None,
-                      shown: Some(PointerShape::System(SystemPointer::Arrow)) }
+                      shown: Some(PointerShape::System(SystemPointer::Arrow)),
+                      wait: Vec::new(), frame: 0, next_frame: None }
     }
 
     /// Show `shape`, or hide the cursor for `None`. A cursor SDL cannot
@@ -92,6 +99,13 @@ impl HostPointer {
     /// program does not notice.
     pub fn apply(&mut self, shape: Option<PointerShape>) {
         if shape == self.shown { return; }
+        self.next_frame = None;
+        if shape == Some(PointerShape::System(SystemPointer::Wait)) && self.start_wait() {
+            self.image = None;
+            self.mouse.show_cursor(true);
+            self.shown = shape;
+            return;
+        }
         match &shape {
             None => self.mouse.show_cursor(false),
             Some(PointerShape::System(sp)) => {
@@ -119,6 +133,44 @@ impl HostPointer {
     }
 }
 
+impl HostPointer {
+    /// Show the animated wait pointer's first frame; false when its frames
+    /// cannot be made (the still pointer shows then).
+    fn start_wait(&mut self) -> bool {
+        if self.wait.is_empty() {
+            let made: Result<Vec<_>, _> = super::assets::wait_frames().iter().map(|f| color_cursor(f)).collect();
+            match made {
+                Ok(c) if !c.is_empty() => self.wait = c,
+                Ok(_) => return false,
+                Err(e) => { debug!("no animated wait cursor: {e}"); return false; }
+            }
+        }
+        self.frame = 0;
+        self.wait[0].set();
+        self.next_frame = Some(Instant::now() + Duration::from_millis(super::assets::WAIT_FRAME_MS));
+        true
+    }
+
+    /// Advance the animated wait pointer when its next frame is due at
+    /// `now`. Returns when the next frame is due (`None`: not animating),
+    /// for the GUI loop's wait.
+    pub fn tick(&mut self, now: Instant) -> Option<Instant> {
+        let due = self.next_frame?;
+        if now >= due && !self.wait.is_empty() {
+            self.frame = next_wait_frame(self.frame, self.wait.len());
+            self.wait[self.frame].set();
+            self.next_frame = Some(due.max(now - Duration::from_millis(super::assets::WAIT_FRAME_MS))
+                + Duration::from_millis(super::assets::WAIT_FRAME_MS));
+        }
+        self.next_frame
+    }
+}
+
+/// The frame after `frame` of `n`, round again.
+fn next_wait_frame(frame: usize, n: usize) -> usize {
+    (frame + 1) % n.max(1)
+}
+
 /// An SDL colour cursor of `img`.
 fn color_cursor(img: &PointerImage) -> Result<Cursor, sdl3::Error> {
     let mut surface = sdl3::surface::Surface::new(img.width, img.height, PixelFormat::RGBA32)?;
@@ -137,6 +189,17 @@ fn color_cursor(img: &PointerImage) -> Result<Cursor, sdl3::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The wait pointer's frames: every one decodes with the first one's
+    /// hot spot, and the frames go round.
+    #[test]
+    fn the_wait_pointer_is_animated() {
+        let frames = super::super::assets::wait_frames();
+        assert_eq!(frames.len(), 23, "Breeze's 23 frames");
+        assert!(frames.iter().all(|f| (f.hot_x, f.hot_y) == (frames[0].hot_x, frames[0].hot_y)));
+        assert!(frames.windows(2).all(|w| w[0].rgba != w[1].rgba), "each frame its own");
+        assert_eq!((next_wait_frame(0, 23), next_wait_frame(22, 23), next_wait_frame(0, 0)), (1, 0, 0));
+    }
 
     #[test]
     fn system_pointers_map_to_sdl_cursors_of_the_same_kind() {

@@ -40,9 +40,10 @@ its SHA-256, and listed below with their source.
 | `icons/multfile.png` | `SPTR_MULTFILE`: Breeze `actions/22/document-multiple` (`edit-copy`) | `src/breeze.sh` |
 | `icons/folder.png` | `SPTR_FOLDER`: Breeze `places/32/folder` | `src/breeze.sh` |
 | `icons/program.png` | `SPTR_PROGRAM`, `SPTR_APPICON`: Breeze `mimetypes/32/application-x-executable` | `src/breeze.sh` |
+| `icons/16/*.png` | The same icons at 16 × 16 (mini icons): Breeze `status/16/dialog-*` (`data-*`); file, several files, folder and program rendered from their 32-pel SVGs | `src/breeze.sh` |
 | `pointers/arrow.png` | `SPTR_ARROW`: Breeze cursor `default`, hot spot (4, 4) | `src/breeze.sh` |
 | `pointers/text.png` | `SPTR_TEXT`: Breeze cursor `text` | `src/breeze.sh` |
-| `pointers/wait.png` | `SPTR_WAIT`: Breeze cursor `wait`, its first frame | `src/breeze.sh` |
+| `pointers/wait.png`, `wait-02.png` … `wait-23.png` | `SPTR_WAIT`: Breeze cursor `wait`, its 23 frames, shown in turn every 30 ms | `src/breeze.sh` |
 | `pointers/move.png` | `SPTR_MOVE`, `SPTR_SIZE`: Breeze cursor `size_all` (`fleur`) | `src/breeze.sh` |
 | `pointers/sizewe.png`, `sizens.png`, `sizenwse.png`, `sizenesw.png` | `SPTR_SIZEWE`, `SPTR_SIZENS`, `SPTR_SIZENWSE`, `SPTR_SIZENESW`: Breeze cursors `size_hor`, `size_ver`, `size_fdiag`, `size_bdiag` | `src/breeze.sh` |
 | `pointers/illegal.png` | `SPTR_ILLEGAL`: Breeze cursor `not-allowed` | `src/breeze.sh` |

@@ -241,6 +241,10 @@ impl Server {
         if let Some(next) = self.script.as_ref().and_then(GuiScript::next_due) {
             timeout = timeout.min(next.saturating_duration_since(now));
         }
+        // The animated wait pointer's next frame.
+        if let Some(next) = self.pointer.tick(now) {
+            timeout = timeout.min(next.saturating_duration_since(now));
+        }
         if !self.script_backlog.is_empty() || self.dump.is_some() {
             timeout = timeout.min(Duration::from_millis(5));
         }

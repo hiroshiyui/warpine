@@ -50,6 +50,23 @@ icon multfile     actions/22/edit-copy.svg                    "$(sed -n 's/^mult
 icon folder       places/32/folder.svg                        "$(sed -n 's/^folder  //p' assets/src/breeze.sha256)"
 icon program      mimetypes/32/application-x-executable.svg   "$(sed -n 's/^program  //p' assets/src/breeze.sha256)"
 
+# The 16 x 16 icons (icons/16/), for small views (mini icons): Breeze's own
+# 16-pel dialog icons (links in the sources to data-*), and the file,
+# several files, folder and program icons from their 32-pel SVGs (Breeze's
+# 16-pel ones are monochrome outlines).
+icon16() {
+    fetch "$ICONS_URL/$2" "$SRC/icons/16-$1.svg" "$3"
+    mkdir -p assets/icons/16
+    inkscape -w 16 -h 16 "$SRC/icons/16-$1.svg" -o "assets/icons/16/$1.png" 2>/dev/null
+}
+icon16 error        status/16/data-error.svg                  "$(sed -n 's/^mini-error  //p' assets/src/breeze.sha256)"
+icon16 information  status/16/data-information.svg            "$(sed -n 's/^mini-information  //p' assets/src/breeze.sha256)"
+icon16 question     status/16/data-question.svg               "$(sed -n 's/^mini-question  //p' assets/src/breeze.sha256)"
+icon16 warning      status/16/data-warning.svg                "$(sed -n 's/^mini-warning  //p' assets/src/breeze.sha256)"
+for n in file multfile folder program; do
+    inkscape -w 16 -h 16 "$SRC/icons/$n.svg" -o "assets/icons/16/$n.png" 2>/dev/null
+done
+
 pointer arrow     default      default.svg      "$(sed -n 's/^arrow  //p' assets/src/breeze.sha256)"
 pointer text      text         text.svg         "$(sed -n 's/^text  //p' assets/src/breeze.sha256)"
 pointer wait      wait         wait-01.svg      "$(sed -n 's/^wait  //p' assets/src/breeze.sha256)"
@@ -60,8 +77,15 @@ pointer sizewe    size_hor     size_hor.svg     "$(sed -n 's/^sizewe  //p' asset
 pointer sizens    size_ver     size_ver.svg     "$(sed -n 's/^sizens  //p' assets/src/breeze.sha256)"
 pointer illegal   not-allowed  not-allowed.svg  "$(sed -n 's/^illegal  //p' assets/src/breeze.sha256)"
 
+# The wait pointer's other frames (the first is pointers/wait.png), drawn
+# in turn every 30 ms as wait/metadata.json says.
+for i in 02 03 04 05 06 07 08 09 10 11 12 13 14 15 16 17 18 19 20 21 22 23; do
+    fetch "$CURSORS_URL/wait/wait-$i.svg" "$SRC/cursors/wait-$i.svg" "$(sed -n "s/^wait-$i  //p" assets/src/breeze.sha256)"
+    inkscape -w $SIZE -h $SIZE "$SRC/cursors/wait-$i.svg" -o "assets/pointers/wait-$i.png" 2>/dev/null
+done
+
 # The hot spots, scaled to the PNGs' size.
-for j in "$SRC"/cursors/*.json; do
+for j in "$SRC"/cursors/[a-z]*[a-z].json; do
     n=$(basename "$j" .json)
     python3 -I -c "import json,re,sys,math; m=json.load(open(sys.argv[1]))[0]; w=float(re.search(r'width=\"([0-9.]+)',open(sys.argv[2]).read()).group(1)); s=$SIZE/w; print(sys.argv[3], math.floor(m['hotspot_x']*s), math.floor(m['hotspot_y']*s))" "$j" "${j%.json}.svg" "$n"
 done

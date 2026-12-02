@@ -700,8 +700,10 @@ impl Loader {
             Some(PointerShape::System(_)) => {
                 // The message box pictograms stand for the system icons.
                 let sptr = hptr.wrapping_sub(super::pm_pointer::PointerManager::system_handle(0));
-                let Some(pels) = crate::gui::assets::icon_argb(sptr) else { return false };
-                let n = super::pm_msgbox::MSGBOX_ICON_SIZE;
+                // A small place takes the 16 × 16 form (ADR-0147 addendum).
+                let mini = w <= crate::gui::assets::MINI_ICON_SIZE as i32 && h <= crate::gui::assets::MINI_ICON_SIZE as i32;
+                let found = if mini { crate::gui::assets::mini_icon_argb(sptr).map(|p| (p, crate::gui::assets::MINI_ICON_SIZE as i32)) } else { None };
+                let Some((pels, n)) = found.or_else(|| crate::gui::assets::icon_argb(sptr).map(|p| (p, super::pm_msgbox::MSGBOX_ICON_SIZE))) else { return false };
                 let pel = |sx: i32, sy: i32| pels.get(((n - 1 - sy) * n + sx) as usize).copied().unwrap_or(0);
                 blit_scaled(p, (x, y, w, h), (n, n), fit || n > w || n > h, pel);
                 true

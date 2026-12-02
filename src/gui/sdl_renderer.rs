@@ -2614,7 +2614,10 @@ impl PmRenderer for SdlRenderer {
         let busy = self.force_full || self.overlay_changed
             || !shared.window_mgr.lock_or_recover().dirty.is_empty();
         let script_next = self.script.as_ref().and_then(GuiScript::next_due);
-        let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).min();
+        // The animated wait pointer's next frame (on a local desktop; the
+        // desktop server animates its own).
+        let pointer_next = match &mut self.host { Host::Local(l) => l.pointer.tick(Instant::now()), Host::Remote(_) => None };
+        let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next).min();
         let mut timeout = wait_timeout(Instant::now(), self.last_composite, busy, timed_next);
         // Notice finished audio promptly (MCI_WAIT, MM_MCINOTIFY, DosBeep).
         if self.audio.busy() {
