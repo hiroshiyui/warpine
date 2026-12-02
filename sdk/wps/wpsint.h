@@ -47,6 +47,13 @@ void      wrp_wps_set_initialized( WPObject *obj );
 
 BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 
+/* A record of wpCnrInsertObject: the MINIRECORDCORE, the object, then up
+ * to WRP_WPS_DETAILS_MAX bytes of its details data (wpQueryDetailsData),
+ * which a details view's columns read. */
+#define WRP_WPS_DETAILS_OFFSET ( sizeof( MINIRECORDCORE ) + sizeof( PVOID ) )
+#define WRP_WPS_DETAILS_MAX    128
+void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last );
+
 /* The session's desktop folder: its path, and making it the first time
  * <WP_DESKTOP> is asked for (wpdesk.c). */
 #define WRP_WPS_DESKTOP_PATH "C:\\Desktop"

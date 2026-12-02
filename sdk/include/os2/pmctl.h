@@ -1410,6 +1410,36 @@ typedef struct _RECORDITEM {
     PMINIRECORDCORE  pRecord;
     ULONG            ulUser;
 } RECORDITEM, *PRECORDITEM;
+/* A Workplace class's details columns (wpclsQueryDetailsInfo; the Workplace
+ * Shell Programming Reference's structure): like FIELDINFO, with the
+ * field's place in the class's own details data. The owner-draw and
+ * comparison procedures are kept, not called. */
+typedef PFN PFNOWNDRW;
+typedef PFN PFNCOMPARE;
+typedef struct _CLASSFIELDINFO {
+    ULONG                    cb;
+    ULONG                    flData;
+    ULONG                    flTitle;
+    PVOID                    pTitleData;
+    ULONG                    ulReserved;
+    PVOID                    pUserData;
+    struct _CLASSFIELDINFO  *pNextFieldInfo;
+    ULONG                    cxWidth;
+    ULONG                    offFieldData;
+    ULONG                    ulLenFieldData;
+    PFNOWNDRW                pfnOwnerDraw;
+    ULONG                    flCompare;
+    PFNCOMPARE               pfnCompare;
+    ULONG                    DefaultComparison;
+    ULONG                    ulLenCompareValue;
+    PVOID                    pDefCompareValue;
+    PVOID                    pMinCompareValue;
+    PVOID                    pMaxCompareValue;
+    PSZ                      pszEditControlClass;
+    PFNCOMPARE               pfnSort;
+    PSZ                      pNewComp;
+} CLASSFIELDINFO, *PCLASSFIELDINFO, **PPCLASSFIELDINFO;
+
 /* The Workplace object a record of wpCnrInsertObject stands for: kept after
  * its MINIRECORDCORE (Warpine's layout). */
 #define OBJECT_FROM_PREC( prec ) ( *(PVOID *)( (PBYTE)( prec ) + sizeof( MINIRECORDCORE ) ) )

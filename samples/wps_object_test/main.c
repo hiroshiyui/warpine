@@ -498,7 +498,25 @@ static void view_checks( void )
         memset( &ci, 0, sizeof( ci ) );
         WinSendMsg( WinQueryWindow( WinWindowFromID( details, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
                     MPFROMSHORT( sizeof( ci ) ) );
-        check( "OPEN_DETAILS: icon and title columns", details && ( ci.flWindowAttr & CV_DETAIL ) && ci.cFields == 2 );
+        check( "OPEN_DETAILS: the class's details columns (WPObject's and WPFileSystem's)",
+               details && ( ci.flWindowAttr & CV_DETAIL ) && ci.cFields == 7 );
+        /* A file's record carries its details: its size where the Size
+         * column reads it. */
+        {
+            HWND       dcnr = WinQueryWindow( WinWindowFromID( details, FID_CLIENT ), QW_TOP );
+            PFIELDINFO f = (PFIELDINFO)WinSendMsg( dcnr, CM_QUERYDETAILFIELDINFO, 0, MPFROMSHORT( CMA_FIRST ) );
+            PMINIRECORDCORE r;
+            ULONG      size = 0;
+            while( f && f != (PFIELDINFO)-1 && strcmp( (PSZ)f->pTitleData, "Size" ) != 0 )
+                f = (PFIELDINFO)WinSendMsg( dcnr, CM_QUERYDETAILFIELDINFO, MPFROMP( f ), MPFROMSHORT( CMA_NEXT ) );
+            for( r = (PMINIRECORDCORE)WinSendMsg( dcnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+                 r && r != (PMINIRECORDCORE)-1;
+                 r = (PMINIRECORDCORE)WinSendMsg( dcnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+                if( strcmp( _wpQueryTitle( (WPObject *)OBJECT_FROM_PREC( r ) ), "a.txt" ) == 0 && f && f != (PFIELDINFO)-1 )
+                    memcpy( &size, (PBYTE)r + f->offStruct, sizeof( size ) );
+            }
+            check( "... a file's size in its Size column", size == 1 );
+        }
         /* Enter on the subfolder's record opens it. */
         for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
              rec && !_somIsA( (WPObject *)OBJECT_FROM_PREC( rec ), _WPFolder );

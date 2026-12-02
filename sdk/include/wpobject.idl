@@ -222,6 +222,12 @@ interface WPObject : SOMObject
     // Its record taken out of hwndCnr (and freed).
     PMINIRECORDCORE wpQueryCoreRecord();
     // The object's record in the first container it is in, or NULL.
+    BOOL wpQueryDetailsData(in PPVOID ppDetailsData, in PULONG pcp);
+    // The class's details data written at *ppDetailsData (NULL: none
+    // written), the pointer moved past it, its size added to *pcp; a
+    // subclass calls its parent first.
+    void wpCnrRefreshDetails();
+    // The details data of every record of the object written again.
 
     // Shadows.
     WPObject wpCreateShadowObject(in WPFolder Folder, in BOOL fLock);
@@ -269,7 +275,7 @@ interface WPObject : SOMObject
                       wpCopyObject, wpMoveObject,
                       wpDisplayMenu, wpFilterPopupMenu, wpModifyPopupMenu, wpInsertPopupMenuItems,
                       wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord,
-                      wpCreateShadowObject;
+                      wpCreateShadowObject, wpQueryDetailsData, wpCnrRefreshDetails;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;
@@ -316,6 +322,10 @@ interface M_WPObject : SOMClass
     // WPAbstract's) awakened from the user profile; NULL when there is
     // none or its class is not registered.
     WPFolder wpclsQueryFolder(in PSZ pLocation, in BOOL fLock);
+    ULONG wpclsQueryDetailsInfo(in PPCLASSFIELDINFO ppClassFieldInfo, in PULONG pSize);
+    // The details columns of the class and its parents: the class's
+    // CLASSFIELDINFOs appended to the chain at *ppClassFieldInfo (when not
+    // NULL), its data size added to *pSize; the number of columns.
     HPOINTER wpclsQueryIcon();
     // The default icon of the class's objects (the system's file icon).
     // The folder a location names: a path, or an object ID; NULL when it
@@ -325,7 +335,7 @@ interface M_WPObject : SOMClass
     implementation {
         releaseorder: wpclsNew, wpclsQueryTitle, wpclsQueryStyle, wpclsQueryDefaultView,
                       wpclsInitData, wpclsUnInitData, wpclsQueryObject, wpclsQueryFolder,
-                      wpclsQueryIcon;
+                      wpclsQueryIcon, wpclsQueryDetailsInfo;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobjM_;

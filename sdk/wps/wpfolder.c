@@ -297,27 +297,52 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
-/* The details view's columns: the icon and the title (a class's own
- * details, wpclsQueryDetailsInfo, come later). */
+/* The most classes a details class is below WPObject, its own included. */
+#define MAX_CLASS_DEPTH 16
+
+/* The details view's columns: those of the folder's details class (its
+ * files', WPFileSystem) and its parents (wpclsQueryDetailsInfo), each
+ * class's fields placed after its parents' data in the records' details
+ * data (WRP_WPS_DETAILS_OFFSET). */
 static void details_columns( HWND cnr )
 {
-    PFIELDINFO      fi = (PFIELDINFO)WinSendMsg( cnr, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT( 2 ), 0 );
-    PFIELDINFO      title;
+    SOMClass       *cls = _WPFileSystem, *chain[MAX_CLASS_DEPTH], *c;
+    ULONG           counts[MAX_CLASS_DEPTH], sizes[MAX_CLASS_DEPTH], total = 0, n, k;
+    PCLASSFIELDINFO head = NULL, cf;
+    PFIELDINFO      fi, f;
     FIELDINFOINSERT fii;
-    if( !fi ) return;
-    fi->flData = CFA_BITMAPORICON | CFA_HORZSEPARATOR | CFA_SEPARATOR;
-    fi->flTitle = CFA_CENTER;
-    fi->pTitleData = "Icon";
-    fi->offStruct = offsetof( MINIRECORDCORE, hptrIcon );
-    title = fi->pNextFieldInfo;
-    title->flData = CFA_STRING | CFA_HORZSEPARATOR;
-    title->flTitle = CFA_LEFT;
-    title->pTitleData = "Title";
-    title->offStruct = offsetof( MINIRECORDCORE, pszIcon );
+    int             depth = 0, i;
+    /* The classes from the details class up to WPObject; then, from
+     * WPObject down, how many columns and bytes each brings the total to. */
+    for( c = cls; c && depth < MAX_CLASS_DEPTH; c = _somGetParent( c ) ) {
+        chain[depth++] = c;
+        if( c == _WPObject ) break;
+    }
+    for( i = depth - 1; i >= 0; i-- ) {
+        sizes[i] = 0;
+        counts[i] = _wpclsQueryDetailsInfo( (M_WPObject *)chain[i], NULL, &sizes[i] );
+    }
+    n = _wpclsQueryDetailsInfo( (M_WPObject *)cls, &head, &total );
+    if( !n || total > WRP_WPS_DETAILS_MAX ) return;
+    if( !( fi = (PFIELDINFO)WinSendMsg( cnr, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT( n ), 0 ) ) ) return;
+    for( k = 0, cf = head, f = fi; k < n && cf && f; k++, cf = cf->pNextFieldInfo, f = f->pNextFieldInfo ) {
+        /* The class this column is of: the first (from WPObject) whose
+         * count passes it; its data starts after its parent's. */
+        ULONG base = 0;
+        for( i = depth - 1; i >= 0; i-- ) {
+            if( k < counts[i] ) break;
+            base = sizes[i];
+        }
+        f->flData = cf->flData;
+        f->flTitle = cf->flTitle;
+        f->pTitleData = cf->pTitleData;
+        f->cxWidth = cf->cxWidth;
+        f->offStruct = (ULONG)WRP_WPS_DETAILS_OFFSET + base + cf->offFieldData;
+    }
     memset( &fii, 0, sizeof( fii ) );
     fii.cb = sizeof( fii );
     fii.pFieldInfoOrder = (PFIELDINFO)CMA_END;
-    fii.cFieldInfoInsert = 2;
+    fii.cFieldInfoInsert = (USHORT)n;
     fii.fInvalidateFieldInfo = TRUE;
     WinSendMsg( cnr, CM_INSERTDETAILFIELDINFO, MPFROMP( fi ), MPFROMP( &fii ) );
 }

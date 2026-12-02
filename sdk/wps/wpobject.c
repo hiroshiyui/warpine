@@ -29,6 +29,7 @@
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stddef.h>
 #include <string.h>
 #include "wpobject.ih"
 #include "wpsint.h"
@@ -63,6 +64,7 @@ typedef struct WrpWpMem {
 #define WPOBJ_KEY_OBJECTID 4
 
 static void refresh_records( WPObject *somSelf, ULONG what );
+static void fill_details( WPObject *obj, PMINIRECORDCORE rec );
 
 /* A change worth saving: once the object is initialized (not while it is
  * set up or restored). */
@@ -1096,6 +1098,7 @@ static void refresh_records( WPObject *somSelf, ULONG what )
         PRECORDITEM r = (PRECORDITEM)( u + 1 );
         r->pRecord->pszIcon = _wpQueryTitle( somSelf );
         r->pRecord->hptrIcon = _wpQueryIcon( somSelf );
+        fill_details( somSelf, r->pRecord );
         WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, what ) );
     }
 }
@@ -1111,12 +1114,14 @@ SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpCnrInsertObject( WPObject *somSelf, HW
     WrpRecordUse   *use;
     if( !hwndCnr ) return( NULL );
     if( have ) return( ( (PRECORDITEM)( have + 1 ) )->pRecord );
-    rec = (PMINIRECORDCORE)WinSendMsg( hwndCnr, CM_ALLOCRECORD, MPFROMLONG( sizeof( PVOID ) ), MPFROMSHORT( 1 ) );
+    rec = (PMINIRECORDCORE)WinSendMsg( hwndCnr, CM_ALLOCRECORD, MPFROMLONG( sizeof( PVOID ) + WRP_WPS_DETAILS_MAX ),
+                                       MPFROMSHORT( 1 ) );
     if( !rec ) return( NULL );
     rec->pszIcon = _wpQueryTitle( somSelf );
     rec->hptrIcon = _wpQueryIcon( somSelf );
     if( pptlIcon ) rec->ptlIcon = *pptlIcon;
     OBJECT_FROM_PREC( rec ) = somSelf;
+    fill_details( somSelf, rec );
     if( !pRecInsert ) {
         memset( &ri, 0, sizeof( ri ) );
         ri.cb = sizeof( ri );
@@ -1166,4 +1171,84 @@ SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpQueryCoreRecord( WPObject *somSelf )
 SOM_Scope WPObject *SOMLINK wpobj_wpCreateShadowObject( WPObject *somSelf, WPFolder *Folder, BOOL fLock )
 {
     return( wrp_wps_new_shadow( somSelf, (WPObject *)Folder, fLock ) );
+}
+
+/* ---- WPObject: details ---- */
+
+/* WPObject's details data: its icon, title and class name. */
+typedef struct { HPOINTER icon; PSZ title; PSZ cls; } WrpObjectDetails;
+
+static CLASSFIELDINFO object_fields[3];
+
+/* `first` .. `last` (a class's own columns) appended to the chain at
+ * *chain, ending it there. */
+void wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last )
+{
+    PCLASSFIELDINFO f;
+    last->pNextFieldInfo = NULL;
+    if( !chain ) return;
+    if( !*chain ) { *chain = first; return; }
+    for( f = *chain; f->pNextFieldInfo; f = f->pNextFieldInfo ) {}
+    f->pNextFieldInfo = first;
+}
+
+static void field( PCLASSFIELDINFO f, ULONG flData, ULONG flTitle, PSZ title, ULONG off, ULONG len, PCLASSFIELDINFO next )
+{
+    memset( f, 0, sizeof( *f ) );
+    f->cb = sizeof( *f );
+    f->flData = flData | CFA_HORZSEPARATOR | CFA_SEPARATOR;
+    f->flTitle = flTitle;
+    f->pTitleData = title;
+    f->offFieldData = off;
+    f->ulLenFieldData = len;
+    f->pNextFieldInfo = next;
+}
+
+SOM_Scope ULONG SOMLINK wpobjM_wpclsQueryDetailsInfo( M_WPObject *somSelf, PCLASSFIELDINFO *ppClassFieldInfo, PULONG pSize )
+{
+    (void)somSelf;
+    field( &object_fields[0], CFA_BITMAPORICON, CFA_CENTER, "Icon", offsetof( WrpObjectDetails, icon ), sizeof( HPOINTER ),
+           &object_fields[1] );
+    field( &object_fields[1], CFA_STRING, CFA_LEFT, "Title", offsetof( WrpObjectDetails, title ), sizeof( PSZ ),
+           &object_fields[2] );
+    field( &object_fields[2], CFA_STRING, CFA_LEFT, "Class", offsetof( WrpObjectDetails, cls ), sizeof( PSZ ), NULL );
+    wrp_wps_append_fields( ppClassFieldInfo, &object_fields[0], &object_fields[2] );
+    if( pSize ) *pSize += sizeof( WrpObjectDetails );
+    return( 3 );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpQueryDetailsData( WPObject *somSelf, PVOID *ppDetailsData, PULONG pcp )
+{
+    if( ppDetailsData && *ppDetailsData ) {
+        WrpObjectDetails d;
+        d.icon = _wpQueryIcon( somSelf );
+        d.title = _wpQueryTitle( somSelf );
+        d.cls = _somGetClassName( somSelf );
+        memcpy( *ppDetailsData, &d, sizeof( d ) );
+        *ppDetailsData = (PBYTE)*ppDetailsData + sizeof( d );
+    }
+    if( pcp ) *pcp += sizeof( WrpObjectDetails );
+    return( TRUE );
+}
+
+/* The object's details data in record `rec` (after the object), when its
+ * class's data fits. */
+static void fill_details( WPObject *obj, PMINIRECORDCORE rec )
+{
+    PBYTE base = (PBYTE)rec + WRP_WPS_DETAILS_OFFSET;
+    ULONG size = 0, cb = 0;
+    PVOID at = base;
+    _wpclsQueryDetailsInfo( (M_WPObject *)_somGetClass( obj ), NULL, &size );
+    memset( base, 0, WRP_WPS_DETAILS_MAX );
+    if( size <= WRP_WPS_DETAILS_MAX ) _wpQueryDetailsData( obj, &at, &cb );
+}
+
+SOM_Scope void SOMLINK wpobj_wpCnrRefreshDetails( WPObject *somSelf )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, u ) ) != NULL ) {
+        PRECORDITEM r = (PRECORDITEM)( u + 1 );
+        fill_details( somSelf, r->pRecord );
+        WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, CMA_TEXTCHANGED ) );
+    }
 }

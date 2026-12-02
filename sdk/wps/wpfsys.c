@@ -21,6 +21,7 @@
 #define INCL_DOSFILEMGR
 #define INCL_DOSERRORS
 #include <os2.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <string.h>
 #include "wpfsys.ih"
@@ -473,6 +474,11 @@ SOM_Scope void SOMLINK wpfs_wpUnInitData( WPFileSystem *somSelf )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
     WPFolder         *parent = _realName ? awake_parent( _realName ) : 0;
+    PUSEITEM          u;
+    /* Out of the containers before the name their details point to goes. */
+    while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL ) ) != NULL ) {
+        if( !_wpCnrRemoveObject( somSelf, ( (PRECORDITEM)( u + 1 ) )->hwndCnr ) ) _wpDeleteFromObjUseList( somSelf, u );
+    }
     if( parent ) _wpDeleteFromContent( parent, somSelf );
     forget( somSelf );
     if( _realName ) SOMFree( _realName );
@@ -685,6 +691,8 @@ static void follow_move( const char *old_name, const char *new_ )
             memcpy( name + n, d->realName + strlen( old ), rest + 1 );
             SOMFree( d->realName );
             d->realName = name;
+            /* Its records show the name, which moved. */
+            _wpCnrRefreshDetails( a->obj );
         }
     }
     handles_follow( old, new_ );
@@ -793,4 +801,63 @@ SOM_Scope HOBJECT SOMLINK wpfs_wpQueryHandle( WPFileSystem *somSelf )
 {
     PSZ path = WPFileSystemGetData( somSelf )->realName;
     return( path ? WinQueryObject( path ) : NULLHANDLE );
+}
+
+/* ---- WPFileSystem: details ---- */
+
+/* WPFileSystem's details data, after WPObject's: the name, the size and
+ * the time of the last write. */
+typedef struct { PSZ name; ULONG size; CDATE date; CTIME time; } WrpFileDetails;
+
+static CLASSFIELDINFO file_fields[4];
+
+SOM_Scope ULONG SOMLINK wpfsM_wpclsQueryDetailsInfo( M_WPFileSystem *somSelf, PCLASSFIELDINFO *ppClassFieldInfo,
+                                                     PULONG pSize )
+{
+    ULONG n = M_WPFileSystem_parent_M_WPObject_wpclsQueryDetailsInfo( somSelf, ppClassFieldInfo, pSize );
+    static const struct { ULONG fl; PSZ title; ULONG off, len; } cols[4] = {
+        { CFA_STRING, "Name", offsetof( WrpFileDetails, name ), sizeof( PSZ ) },
+        { CFA_ULONG | CFA_RIGHT, "Size", offsetof( WrpFileDetails, size ), sizeof( ULONG ) },
+        { CFA_DATE, "Last write date", offsetof( WrpFileDetails, date ), sizeof( CDATE ) },
+        { CFA_TIME, "Last write time", offsetof( WrpFileDetails, time ), sizeof( CTIME ) },
+    };
+    int i;
+    for( i = 0; i < 4; i++ ) {
+        memset( &file_fields[i], 0, sizeof( file_fields[i] ) );
+        file_fields[i].cb = sizeof( CLASSFIELDINFO );
+        file_fields[i].flData = cols[i].fl | CFA_HORZSEPARATOR | CFA_SEPARATOR;
+        file_fields[i].flTitle = CFA_LEFT;
+        file_fields[i].pTitleData = cols[i].title;
+        file_fields[i].offFieldData = cols[i].off;
+        file_fields[i].ulLenFieldData = cols[i].len;
+        file_fields[i].pNextFieldInfo = i < 3 ? &file_fields[i + 1] : NULL;
+    }
+    wrp_wps_append_fields( ppClassFieldInfo, &file_fields[0], &file_fields[3] );
+    if( pSize ) *pSize += sizeof( WrpFileDetails );
+    return( n + 4 );
+}
+
+SOM_Scope BOOL SOMLINK wpfs_wpQueryDetailsData( WPFileSystem *somSelf, PVOID *ppDetailsData, PULONG pcp )
+{
+    WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
+    if( !WPFileSystem_parent_WPObject_wpQueryDetailsData( somSelf, ppDetailsData, pcp ) ) return( FALSE );
+    if( ppDetailsData && *ppDetailsData ) {
+        WrpFileDetails d;
+        FILESTATUS3    st;
+        memset( &d, 0, sizeof( d ) );
+        d.name = _realName ? (PSZ)last_part( _realName ) : NULL;
+        if( _realName && query_status( _realName, &st ) ) {
+            d.size = st.cbFile;
+            d.date.day = (UCHAR)st.fdateLastWrite.day;
+            d.date.month = (UCHAR)st.fdateLastWrite.month;
+            d.date.year = (USHORT)( st.fdateLastWrite.year + 1980 );
+            d.time.hours = (UCHAR)st.ftimeLastWrite.hours;
+            d.time.minutes = (UCHAR)st.ftimeLastWrite.minutes;
+            d.time.seconds = (UCHAR)( st.ftimeLastWrite.twosecs * 2 );
+        }
+        memcpy( *ppDetailsData, &d, sizeof( d ) );
+        *ppDetailsData = (PBYTE)*ppDetailsData + sizeof( d );
+    }
+    if( pcp ) *pcp += sizeof( WrpFileDetails );
+    return( TRUE );
 }

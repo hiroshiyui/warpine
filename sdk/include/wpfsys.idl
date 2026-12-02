@@ -66,6 +66,7 @@ interface WPFileSystem : WPObject
         wpCopyObject: override;
         wpMoveObject: override;
         wpQueryHandle: override;
+        wpQueryDetailsData: override;
     };
 #endif
 };
@@ -85,6 +86,7 @@ interface M_WPFileSystem : M_WPObject
         majorversion = 1;
         minorversion = 2;
         wpclsNew: override;
+        wpclsQueryDetailsInfo: override;
     };
 #endif
 };

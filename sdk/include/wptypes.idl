@@ -28,5 +28,7 @@ typedef unsigned long HMODULE;
 typedef unsigned long PMINIRECORDCORE;
 typedef unsigned long PRECORDINSERT;
 typedef unsigned long PPROGDETAILS;
+typedef unsigned long PPCLASSFIELDINFO;
+typedef unsigned long PPVOID;
 
 #endif
