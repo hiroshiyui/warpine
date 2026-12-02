@@ -7,7 +7,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 The common object classes and the UI widgets come next: applications and the Workplace Shell build on them. One phase at a time, each with its tests, samples and docs; the details are in the items below.
 
 1. **Menus** (Presentation Manager → Dialogs): `WM_UPDATEFRAME`'s other flags, after the frame controls become `FID_*` windows. The rest is done: `MIA_NODISMISS`, the pointer highlighting rows, menu bars in dialogs, a minimized frame's system menu on a click. Small, documented, used by almost every program.
-2. **Text controls and presentation parameters**: `SV_MENUROLLUPDELAY` and the host-bound system values (double clicks, swapped buttons) taking effect. Done (2026-12-02): `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*`, list rows following `PP_FONTNAMESIZE`, `PP_DISABLED*`, the settable `SV_*` values.
+2. **Text controls and presentation parameters**: done (2026-12-02): `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*`, list rows following `PP_FONTNAMESIZE`, `PP_DISABLED*`, the settable `SV_*` values, double clicks and swapped buttons from the system values, `SV_MENUROLLUPDELAY`.
 3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views, icons, copying and moving, file handles and the object pop-up menu done (ADR-0129 / 0130 addenda); left: unique names for copies, file handles following a program's own `DosMove`, the menu's Settings / Copy / Move / Help items (their dialogs), folder and title-bar menus. Every class inherits it.
 4. **Containers** (Controls): grid squares; what `WPFolder`'s views stand on. (Edits kept on focus loss and `CA_OWNERPAINTBACKGROUND` done.)
 5. **`WPFolder`'s views and the classes a desktop needs**: icon, tree and details views on `WC_CONTAINER` done (ADR-0129 addendum); done: the tree filling in on expansion, sorting by title, icon positions (`.ICONPOS`), the system folder IDs, `WPProgram`, `WPDesktop` and `WPShadow` (ADR-0129 addenda). Left for later (WPS classes item): drag and drop between views, sort settings.
@@ -51,7 +51,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068): `DrgAcceptDroppedFiles`, `DrgQueryFormat`; lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
-- [ ] **Text controls**: `SV_MENUROLLUPDELAY`, `SV_SWAPBUTTON` and the double-click values acting (kept, not applied); hide the cursor while a frame is tracked.
+- [ ] **Text controls**: hide the cursor while a frame is tracked.
 
 **Dialogs, menus, message boxes**
 - [ ] **Dialogs**: `WM_ACTIVATE` when the active window is destroyed; confirm `WinProcessDlg` leaves its dialog to the caller.

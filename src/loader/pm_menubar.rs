@@ -611,7 +611,8 @@ impl Loader {
     /// rested on it for `SV_MENUROLLDOWNDELAY` (0, the default: at once;
     /// otherwise the GUI loop replays the move when the delay is up,
     /// [`WindowManager::post_due_menu_hover`]), and levels below a row left
-    /// close. As the keyboard highlight does, a move to another item
+    /// close once the pointer has been off it for `SV_MENUROLLUPDELAY`
+    /// (both delays only while button 1 is down). As the keyboard highlight does, a move to another item
     /// redraws owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED` going
     /// and coming) and sends `WM_MENUSELECT` for it; an opening cascade
     /// sends `WM_INITMENU` first. Elsewhere, or over a separator or a
@@ -629,13 +630,27 @@ impl Loader {
         let drop_x = self.pulldown_x(&items, open as usize - 1, x);
         let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, (drop_x, y), (px, py)) else { return stop_waiting() };
         let Some(level_menu) = menu_at(parent, &chain, depth) else { return stop_waiting() };
-        let (delay, wait) = {
+        // The delays count only while button 1 is down (the PM Reference:
+        // "when the button is already down as the pointer moves").
+        let (delay, rollup, wait) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let delay = wm.sys_values.get(&SV_MENUROLLDOWNDELAY).copied().unwrap_or(0).max(0) as u32;
-            (delay, wm.menu_hover_wait)
+            let held = wm.key_state.key_state(VK_BUTTON1) & KEY_STATE_DOWN != 0;
+            let ms = |sv| if held { wm.sys_value(sv).max(0) as u32 } else { 0 };
+            (ms(SV_MENUROLLDOWNDELAY), ms(SV_MENUROLLUPDELAY), wm.menu_hover_wait)
         };
         let target = (menu, depth, row);
         let now = std::time::Instant::now();
+        let mp1 = (px as u16 as u32) | (py as u16 as u32) << 16;
+        // Roll-up: a cascade open from another row of this level stays, and
+        // nothing changes, until the pointer has been off its row for
+        // SV_MENUROLLUPDELAY (the move replayed then, post_due_menu_hover).
+        if rollup_waits(chain.get(depth).map(|c| c.row), rollup, wait.as_ref(), target, now) {
+            let keep = wait.filter(|w| w.target() == target).unwrap_or(HoverWait {
+                menu, depth, row, mp1, due: now + std::time::Duration::from_millis(rollup as u64), posted: false,
+            });
+            self.shared.window_mgr.lock_or_recover().menu_hover_wait = Some(keep);
+            return;
+        }
         let mut next_wait = None;
         // The new chain: levels down to this one, this level's highlight
         // (for a cascade), the next level kept if it opens from this row,
@@ -652,7 +667,7 @@ impl Loader {
                 } else {
                     // Keep waiting for this row, or start to.
                     next_wait = Some(wait.filter(|w| w.target() == target).unwrap_or(HoverWait {
-                        menu, depth, row, mp1: (px as u16 as u32) | (py as u16 as u32) << 16,
+                        menu, depth, row, mp1,
                         due: now + std::time::Duration::from_millis(delay as u64), posted: false,
                     }));
                 }
@@ -945,6 +960,15 @@ impl HoverWait {
 
 /// Whether the cascade of `target` (menu, depth, row) opens on this move:
 /// at once without a delay, else once the wait for that row is due.
+/// Whether a cascade open from row `open_row` of the pointer's level stays
+/// open now that the pointer rests on another row of it (`target`): until
+/// it has been there for `rollup_ms` (`SV_MENUROLLUPDELAY`; 0: it closes
+/// at once).
+fn rollup_waits(open_row: Option<usize>, rollup_ms: u32, wait: Option<&HoverWait>, target: (u32, usize, usize),
+                now: std::time::Instant) -> bool {
+    open_row.is_some_and(|r| r != target.2) && !hover_opens_now(rollup_ms, wait, target, now)
+}
+
 fn hover_opens_now(delay_ms: u32, wait: Option<&HoverWait>, target: (u32, usize, usize),
                    now: std::time::Instant) -> bool {
     delay_ms == 0 || wait.is_some_and(|w| w.target() == target && now >= w.due)
@@ -1093,6 +1117,19 @@ mod tests {
         assert!(!hover_opens_now(200, Some(&wait), (9, 0, 1), now), "nor before it is due");
         assert!(hover_opens_now(200, Some(&wait), (9, 0, 1), wait.due), "then it opens");
         assert!(!hover_opens_now(200, Some(&wait), (9, 0, 2), wait.due), "another row waits anew");
+    }
+
+    #[test]
+    fn an_open_cascade_waits_for_the_roll_up_delay() {
+        use std::time::Duration;
+        let now = std::time::Instant::now();
+        let wait = HoverWait { menu: 9, depth: 0, row: 2, mp1: 0, due: now + Duration::from_millis(300), posted: false };
+        assert!(!rollup_waits(Some(1), 0, None, (9, 0, 2), now), "no delay: it closes at once");
+        assert!(rollup_waits(Some(1), 300, None, (9, 0, 2), now), "a delay: it stays");
+        assert!(rollup_waits(Some(1), 300, Some(&wait), (9, 0, 2), now), "until the wait is due");
+        assert!(!rollup_waits(Some(1), 300, Some(&wait), (9, 0, 2), wait.due), "then it closes");
+        assert!(!rollup_waits(Some(2), 300, None, (9, 0, 2), now), "its own row keeps it anyway");
+        assert!(!rollup_waits(None, 300, None, (9, 0, 2), now), "nothing open");
     }
 
     #[test]

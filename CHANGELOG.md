@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **System values taking effect**: double clicks follow `SV_DBLCLKTIME` and the `SV_CXDBLCLK` × `SV_CYDBLCLK` area (now by default the system font's character width by half its height, as the PM Reference gives) instead of the host's settings; `SV_SWAPBUTTON` trades the left and right buttons; `SV_MENUROLLUPDELAY` keeps a cascade open after the pointer leaves its item, and both menu delays apply only while button 1 is down, as the Reference says (`samples/pm_swapbutton_test`).
 - **Alarm sounds** (ADR-0141): `WinAlarm` plays Warpine's own sounds for `WA_WARNING`, `WA_NOTE` and `WA_ERROR` (synthesized by `assets/src/sounds.py` into `assets/sounds/`, embedded) unless `SV_ALARM` is off; an unknown alarm fails with `PMERR_INVALID_FLAG`. `WA_*` join `<os2.h>`.
 - **The assets pack's pointers** (ADR-0141): the system pointers (arrow, I-beam, hourglass, move and sizing arrows, illegal) are Warpine's own PNGs in `assets/pointers/`, drawn by `assets/src/pointers.py`, shown as SDL colour cursors so they look the same on every host; SDL's system cursors remain the fallback.
 - **The assets pack's icons** (ADR-0141): Warpine's own system icons — the message-box icons (error, information, question, warning) and the file, files, folder and program icons — are PNGs in `assets/icons/`, drawn by `assets/src/icons.py` and embedded in the binary (CC-BY-SA 4.0, `assets/README.md`); they replace the pictograms drawn in code. `warpine --licenses` carries the pack's notice.

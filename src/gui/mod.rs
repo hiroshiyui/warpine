@@ -16,6 +16,7 @@ pub mod pointer;
 pub mod renderer;
 pub mod surface;
 pub mod assets;
+pub mod clicks;
 pub mod audio;
 pub mod headless;
 pub mod sdl_renderer;

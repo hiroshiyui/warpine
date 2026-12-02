@@ -958,6 +958,9 @@ pub struct SdlRenderer {
     wake: Option<Arc<GuiWake>>,
     /// Events received while waiting, handled on the next `poll_events`.
     pending_events: Vec<Event>,
+    /// Presses counted into PM's single and double clicks (`SV_DBLCLKTIME`,
+    /// `SV_CXDBLCLK` / `SV_CYDBLCLK`), not the host's.
+    clicks: super::clicks::ClickTracker,
     /// Host files of a drop not complete yet (`DropFile` … `DropComplete`).
     dropped: Vec<String>,
     /// Loop and composite timings, logged periodically at debug level.
@@ -1594,6 +1597,7 @@ impl SdlRenderer {
             wake_slot,
             wake: None,
             pending_events: Vec::new(),
+            clicks: Default::default(),
             dropped: Vec::new(),
             stats: FrameStats::new(now),
             drag_state: None,
@@ -1682,7 +1686,10 @@ impl SdlRenderer {
                         wm.input_tag_used = false;
                     }
                     let go_on = match super::desktop_events::to_event(&input) {
-                        Some(event) => self.handle_sdl_event(event, shared),
+                        Some(event) => {
+                            let event = self.pm_mouse(shared, event, true);
+                            self.handle_sdl_event(event, shared)
+                        }
                         None => {
                             if let crate::desktop::proto::Input::Drop { x, y, paths } = input {
                                 let dh = self.desktop_size().1 as i32;
@@ -1896,6 +1903,37 @@ impl SdlRenderer {
     /// Handle a single SDL event, posting OS/2 messages to `shared` as needed.
     /// Returns `false` when the loop should return: the application exits,
     /// or (Alt+Home) a VIO session switches to full screen.
+    /// A mouse button event as PM sees it: left and right traded under
+    /// `SV_SWAPBUTTON`, and, when `count`, a press's click count PM's own
+    /// (the system values' double-click time and area, not the host's).
+    /// Other events pass as they are.
+    fn pm_mouse(&mut self, shared: &SharedState, event: Event, count: bool) -> Event {
+        use super::clicks::{swapped, ClickSettings};
+        use crate::loader::constants::{SV_CXDBLCLK, SV_CYDBLCLK, SV_DBLCLKTIME, SV_SWAPBUTTON};
+        if !matches!(event, Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. }) {
+            return event;
+        }
+        let s = {
+            let wm = shared.window_mgr.lock_or_recover();
+            ClickSettings {
+                time_ms: wm.sys_value(SV_DBLCLKTIME).max(0) as u32,
+                cx: wm.sys_value(SV_CXDBLCLK),
+                cy: wm.sys_value(SV_CYDBLCLK),
+                swap: wm.sys_value(SV_SWAPBUTTON) != 0,
+            }
+        };
+        match event {
+            Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x, y } => {
+                let mouse_btn = swapped(mouse_btn, s.swap);
+                let clicks = if count { self.clicks.press(mouse_btn, Instant::now(), x as i32, y as i32, &s) } else { clicks };
+                Event::MouseButtonDown { timestamp, window_id, which, mouse_btn, clicks, x, y }
+            }
+            Event::MouseButtonUp { timestamp, window_id, which, mouse_btn, clicks, x, y } =>
+                Event::MouseButtonUp { timestamp, window_id, which, mouse_btn: swapped(mouse_btn, s.swap), clicks, x, y },
+            other => other,
+        }
+    }
+
     fn handle_sdl_event(&mut self, event: Event, shared: &Arc<SharedState>) -> bool {
         let dh = self.desktop_size().1;
         // The physical keyboard and the pointer position, whoever gets the
@@ -2432,10 +2470,11 @@ impl PmRenderer for SdlRenderer {
             Host::Local(l) => l.event_pump.poll_iter().collect(),
             Host::Remote(_) => Vec::new(),
         };
-        let mut events: Vec<_> = self.pending_events.drain(..)
+        let raw: Vec<_> = self.pending_events.drain(..)
             .chain(host_events)
             .filter(|e| !is_wake_event(e) && !(scripted_session && is_host_input(e)))
             .collect();
+        let mut events: Vec<_> = raw.into_iter().map(|e| self.pm_mouse(shared, e, true)).collect();
 
         // Scripted session: turn due steps into input events and captures.
         let scripted = self.script.as_mut().map(GuiScript::due).unwrap_or_default();
@@ -2469,7 +2508,12 @@ impl PmRenderer for SdlRenderer {
                     let dh = self.desktop_size().1 as i32;
                     host_drop(shared, x, (dh - 1) - y, vec![path]);
                 }
-                input => events.extend(script_input_to_event(&input)),
+                // A script's presses say themselves whether they are double
+                // clicks; swapped buttons apply to them too.
+                input => if let Some(e) = script_input_to_event(&input) {
+                    let e = self.pm_mouse(shared, e, false);
+                    events.push(e);
+                },
             }
         }
 

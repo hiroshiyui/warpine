@@ -52,7 +52,7 @@ pub(super) fn resolve_class_atom(ptr: u32, string: String) -> String {
     }
 }
 use super::mutex_ext::MutexExt;
-use super::pm_types::OS2Message;
+use super::pm_types::{OS2Message, WindowManager};
 use super::ApiResult;
 use crate::gui::GUIMessage;
 use crate::gui::surface::{DrawOp, Mix};
@@ -1836,7 +1836,7 @@ impl super::Loader {
             SV_CURSORRATE => wm.cursor_rate_ms as i32,
             SV_FIRSTSCROLLRATE => wm.first_scroll_rate_ms as i32,
             SV_SCROLLRATE => wm.scroll_rate_ms as i32,
-            _ => wm.sys_values.get(&index).copied().unwrap_or_else(|| sys_value(index)),
+            _ => wm.sys_value(index),
         }
     }
 
@@ -2273,7 +2273,13 @@ pub(super) const SETTABLE_SYS_VALUES: [(i32, std::ops::RangeInclusive<i32>); 9] 
 /// SDL's defaults, which decide the host's double clicks (TODO(unverified):
 /// PM's defaults are not public).
 const DEFAULT_DBLCLK_MS: i32 = 500;
-const DEFAULT_DBLCLK_BOX: i32 = 32;
+
+impl WindowManager {
+    /// System value `index`: the one `WinSetSysValue` set, else its default.
+    pub fn sys_value(&self, index: i32) -> i32 {
+        self.sys_values.get(&index).copied().unwrap_or_else(|| sys_value(index))
+    }
+}
 /// Side of the icons of the display (`SV_CXICON` / `SV_CYICON`).
 const ICON_SIDE: i32 = 32;
 /// Mouse buttons reported (`SV_CMOUSEBUTTONS`): SDL's left, right, middle.
@@ -2283,7 +2289,10 @@ pub(super) fn sys_value(index: i32) -> i32 {
     let (dw, dh) = desktop_size();
     match index {
         SV_DBLCLKTIME => DEFAULT_DBLCLK_MS,
-        SV_CXDBLCLK | SV_CYDBLCLK => DEFAULT_DBLCLK_BOX,
+        // The PM Reference: the system font's character width, and half
+        // its character height.
+        SV_CXDBLCLK => crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).avg_char_width,
+        SV_CYDBLCLK => crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).line_height / 2,
         // Booleans on by default (TODO(unverified): Warpine's defaults);
         // the menu delays are 0: a cascade opens as the pointer reaches
         // its row.

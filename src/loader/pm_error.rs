@@ -573,7 +573,11 @@ mod tests {
         let set = |i: i32, v: i32| call(&loader, 0, ORD_WIN_SET_SYS_VALUE, &[HWND_DESKTOP, i as u32, v as u32]);
         // The defaults.
         assert_eq!((query(SV_SWAPBUTTON), query(SV_ALARM), query(SV_INSERTMODE), query(SV_ANIMATION)), (0, 1, 1, 0));
-        assert_eq!((query(SV_DBLCLKTIME), query(SV_CXDBLCLK), query(SV_CYDBLCLK)), (500, 32, 32));
+        // The double-click area: the system font's character width by half
+        // its height (the PM Reference).
+        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
+        assert_eq!((query(SV_DBLCLKTIME), query(SV_CXDBLCLK), query(SV_CYDBLCLK)),
+                   (500, m.avg_char_width as u32, (m.line_height / 2) as u32));
         assert_eq!((query(SV_MENUROLLDOWNDELAY), query(SV_MENUROLLUPDELAY)), (0, 0));
         assert_eq!((query(SV_CXICON), query(SV_CYICON), query(SV_CMOUSEBUTTONS)), (32, 32, 3));
         // Each one set, then queried.

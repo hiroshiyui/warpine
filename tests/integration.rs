@@ -3903,6 +3903,15 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 49, &steps);
 }
 
+/// pm_swapbutton_test: with SV_SWAPBUTTON TRUE a left click arrives as
+/// WM_BUTTON2DOWN / UP; set FALSE again, the next is WM_BUTTON1DOWN (the
+/// frame at PM (32, 32), 400 × 300: desktop (200, 600) is in its client).
+#[test]
+fn gui_pm_swapbutton_test_trades_the_buttons() {
+    let steps = "1500 click 200 600\n2500 click 220 600\n6000 quit\n";
+    assert_scripted_checks_pass("samples/pm_swapbutton_test/pm_swapbutton_test.exe", "pm_swapbutton_test", 6, steps);
+}
+
 /// pm_cascade_test: cascades more than one level deep. By keyboard, Right
 /// opens Level 1, then Level 2, and Enter chooses Other; Left closes Level 2
 /// only, and Mid is chosen; by the pointer (the frame at (32, 32): Tools at
