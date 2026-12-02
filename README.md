@@ -40,7 +40,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 
 - **Containers and drag and drop** — drags work within a program, between programs and from the host's file manager; lazy drag and owner-painted container backgrounds are missing.
 - **Menus** — keyboard menus, the pointer highlighting pull-down rows, menu notifications, item changes, `MIA_NODISMISS` items, owner-drawn items measured with `WM_MEASUREITEM`, cascading submenus three levels deep (opened by keyboard, click or hover) and menu bars in dialogs work; `MM_SETITEM`, `MM_SELECTITEM` and default items are missing.
-- **Help** — F1 posts `WM_HELP`, but there is no full help viewer yet: `HM_DISPLAY_HELP` shows a panel's plain text in a first help window (ADR-0143), and Workplace objects' Help shows Warpine's own `WPHELP.HLP`; the INF / HLP reader is under way (headers, tables of contents, panel text and panel numbers, `warpine --inf-toc` / `--inf-panel`; ADR-0132).
+- **Help** — F1 shows the panel from the program's help tables, but there is no full help viewer yet: `HM_DISPLAY_HELP` shows a panel's plain text in a first help window (ADR-0143), as do the contents and the index, and Workplace objects' Help shows Warpine's own `WPHELP.HLP`; the INF / HLP reader is under way (headers, tables of contents, panel text, panel numbers and the index, `warpine --inf-toc` / `--inf-panel`; ADR-0132).
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
 
@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2691 unit tests (no KVM required)
+cargo test                        # 2692 unit tests (no KVM required)
 cargo test --test integration     # 266 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```
@@ -298,6 +298,7 @@ Warpine follows a near-clean-room policy: API behaviour is derived from public d
 ### Documentation
 
 - [IBM OS/2 Toolkit Documentation](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation) (EDM/2) — the *Control Program*, *Presentation Manager* and *Graphics Programming Interface* programming guides and references; the primary description of API semantics.
+- Open Watcom's IPF compiler, [`wipfc`'s `index.cpp` / `index.hpp`](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) — the layout of an INF / HLP file's index (ADR-0132).
 - [OS/2 Site — INF collection](https://www.os2site.com/sw/info/inf/index.html) — IBM's *OS/2 Warp Command Reference* (`cmdref.inf`, 1996), read with Warpine's own INF reader for the CONFIG.SYS statements `THREADS=` and `MAXWAIT=` (ADR-0132 addendum), and the *Control Program Guide and Reference* (`cpgref.zip`) for `DosSetSignalExceptionFocus` refusing PM programs; kept locally, cited only.
 - [IBM OS/2 Device Driver Development Kit](https://www.edm2.com/index.php/IBM_OS/2_Device_Driver_Development_Kit) (EDM/2) — lower-level system and driver documentation.
 - [List of OS/2 Software Development Related Books](https://www.edm2.com/index.php/List_of_OS/2_Software_Development_Related_Books) (EDM/2) — index of further published material.

@@ -6,6 +6,8 @@
 :userdoc.
 :title.Workplace Shell Help
 :h1 res=100 name=WPOBJECT.Objects
+:i1 id=objects.objects
+:i2 refid=objects.pop-up menu
 :p.Everything on the desktop is an object: a file, a folder, a program,
 or a shadow that stands for another object.
 :p.Open an object by double-clicking its icon. Click it with mouse button 2
@@ -14,30 +16,38 @@ create a shadow of it or delete it.
 :p.An object remembers its title, its style and where its icon stands in
 its folder.
 :h1 res=110 name=WPDATAFILE.Data files
+:i1.data files
 :p.A data file is a file on one of your drives that holds your work:
 a letter, a picture, a table.
 :p.Its title is the file's name. Copying or moving the object copies or
 moves the file, and deleting the object deletes the file.
 :h1 res=120 name=WPFOLDER.Folders
+:i1 id=folders.folders
+:i2 refid=folders.views
 :p.A folder holds other objects. It is a directory on one of your drives.
 :p.A folder opens in an icon view, a tree view or a details view. Click the
 background of an open folder with mouse button 2 to choose another view,
 refresh the view, arrange or sort its icons, or select every object in it.
 :h1 res=130 name=WPDESKTOP.Desktop
+:i1.desktop
 :p.The desktop is the folder that fills the screen. It holds the objects
 you use most.
 :p.Click the desktop's background with mouse button 2 to see its menu.
 :h1 res=140 name=WPPROGRAM.Programs
+:i1.programs
 :p.A program object starts a program. Double-click it to start the program;
 the object keeps the program's name, its parameters and the directory it
 starts in.
 :h1 res=200 name=WPSETTINGSGENERAL.General page
+:i1 id=settings.settings notebook
+:i2 refid=settings.General page
 :p.The General page of an object's Settings notebook holds its title and
 shows its icon. A new title is taken as you type it; an empty title is
 not taken.
 :p.Undo puts back the title the page started with; Default gives the
 object its class's title.
 :h1 res=210 name=WPSETTINGSWINDOW.Window page
+:i2 refid=settings.Window page
 :p.The Window page sets how the object's windows behave.
 :p.:hp2.Button appearance:ehp2. chooses a hide button or a minimize button
 for the object's windows opened from now on.
@@ -47,11 +57,13 @@ minimizes it to the desktop).
 :p.:hp2.Object open behavior:ehp2. chooses whether opening the object again
 shows the window that is already open or creates a new one.
 :h1 res=220 name=WPSETTINGSPROGRAM.Program page
+:i2 refid=settings.Program page
 :p.The Program page names the program the object starts: its path and
 file name, the parameters it is given and the directory it works in.
 Each change is taken as you type it.
 :p.Default clears the parameters and the working directory.
 :h1 res=230 name=WPSETTINGSSORT.Sort page
+:i2 refid=settings.Sort page
 :p.The Sort page chooses the field a folder's objects are sorted by. Its
 views are sorted by it when they open and when you choose Sort from the
 folder's menu.

@@ -161,7 +161,7 @@ static void run_checks( HAB hab, HWND frame, HWND client )
     check_title( "-> HM_QUERY_KEYS_HELP's panel", "Programs" );
     check( "HM_HELP_CONTENTS", (LONG)WinSendMsg( help, HM_HELP_CONTENTS, 0, 0 ), 0 );
     check_title( "-> the contents", "Contents" );
-    check( "HM_HELP_INDEX: no index", (LONG)WinSendMsg( help, HM_HELP_INDEX, 0, 0 ), HMERR_INDEX_NOT_FOUND );
+    check( "HM_HELP_INDEX", (LONG)WinSendMsg( help, HM_HELP_INDEX, 0, 0 ), 0 );
 
     /* A message box's Help: the hook with its id, then its subtable item
      * (the client is still the active window). */

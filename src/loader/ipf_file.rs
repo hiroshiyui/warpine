@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-//! INF / HLP help files (ADR-0132): the header, the table of contents and
-//! the panels' text.
+//! INF / HLP help files (ADR-0132): the header, the table of contents, the
+//! index and the panels' text.
 //!
 //! The layout is the one Open Watcom's IPF compiler `wipfc` writes (its
 //! `header.hpp`, `toc.hpp`, `page.cpp`), the public specification ADR-0132
@@ -21,6 +21,11 @@
 //! - The global dictionary (`gdict.cpp`, `gdword.cpp`): `dictCount` words
 //!   from `dictOffset`, `dictSize` bytes in all, each a length byte that
 //!   counts itself, then the word.
+//! - The index (`index.cpp`): `indexCount` entries from `indexOffset`,
+//!   back to back: the text's size (a sort key's length byte and bytes
+//!   included), flags (bit 0 `:i1.`, bit 1 `:i2.`, bit 6 global, bit 7 a
+//!   sort key), the synonym count, the panel's TOC index (`u16`), the sort
+//!   key, the text, then a `u32` per synonym. wipfc writes it sorted.
 //! - A cell (`cell.hpp`, `cell.cpp`), found through the `u32` file offset at
 //!   `cellOffsetOffset + 4 * i`: a zero byte, the `u32` file offset of its
 //!   local dictionary, that dictionary's entry count (a byte), the length of
@@ -66,6 +71,12 @@ const EXT_PARTS: [(u16, usize); 5] = [(EXT_SET_POS, 5), (EXT_SET_SIZE, 5), (EXT_
 /// count, the text's length.
 const CELL_FIXED: usize = 8;
 /// Encoded text's codes (`cell.hpp`); smaller bytes are words.
+const INDEX_FIXED: usize = 5;
+const INDEX_PRIMARY: u8 = 0x01;
+const INDEX_SECONDARY: u8 = 0x02;
+const INDEX_GLOBAL: u8 = 0x40;
+const INDEX_SORT_KEY: u8 = 0x80;
+
 const TEXT_PARAGRAPH: u8 = 0xFA;
 const TEXT_CENTER: u8 = 0xFB;
 const TEXT_TOGGLE_SPACING: u8 = 0xFC;
@@ -103,6 +114,9 @@ pub struct IpfHeader {
     /// The global dictionary: its file offset and size in bytes.
     pub dict_offset: u32,
     pub dict_size: u32,
+    /// The index (`:i1.` / `:i2.`): its entry count and file offset.
+    pub index_count: u16,
+    pub index_offset: u32,
     /// The database title, its bytes up to the first NUL (codepage text).
     pub title: Vec<u8>,
 }
@@ -154,6 +168,8 @@ pub fn parse_header(data: &[u8]) -> Result<IpfHeader, IpfError> {
         panel_offset: u32_at(data, 24).unwrap_or(0),
         name_count: u16_at(data, 28).unwrap_or(0),
         name_offset: u32_at(data, 30).unwrap_or(0),
+        index_count: u16_at(data, 34).unwrap_or(0),
+        index_offset: u32_at(data, 36).unwrap_or(0),
         cell_count: u16_at(data, 62).unwrap_or(0),
         cell_offset_offset: u32_at(data, 64).unwrap_or(0),
         dict_size: u32_at(data, 68).unwrap_or(0),
@@ -200,6 +216,62 @@ fn parse_toc_entry(data: &[u8], at: usize) -> Result<TocEntry, IpfError> {
         cells,
         title: entry[cells_end..].to_vec(),
     })
+}
+
+/// One index entry (`:i1.`, `:i2.`, or an `:icmd.` when neither level
+/// flag is set).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexEntry {
+    /// An `:i1.` entry.
+    pub primary: bool,
+    /// An `:i2.` entry: it belongs to the `:i1.` before it.
+    pub secondary: bool,
+    pub global: bool,
+    /// The TOC index of its panel.
+    pub toc: u16,
+    /// Its sort key (`sortkey=`), if any (codepage text).
+    pub sort_key: Option<Vec<u8>>,
+    /// Its text (codepage text).
+    pub text: Vec<u8>,
+    /// Its synonyms' `u32` references.
+    pub synonyms: Vec<u32>,
+}
+
+/// The index of the file in `data`: `index_count` entries from
+/// `index_offset`, back to back (wipfc's `index.cpp`): the text's size
+/// (with the sort key's), flags (bit 0 `:i1.`, bit 1 `:i2.`, bit 6 global,
+/// bit 7 a sort key), the synonym count, the TOC index (`u16`), then the
+/// sort key (its length byte and bytes), the text, the synonyms (`u32`).
+pub fn parse_index(data: &[u8], header: &IpfHeader) -> Result<Vec<IndexEntry>, IpfError> {
+    let mut at = header.index_offset as usize;
+    let mut out = Vec::with_capacity((header.index_count as usize).min(data.len() / INDEX_FIXED));
+    for _ in 0..header.index_count {
+        let fixed = data.get(at..at + INDEX_FIXED).ok_or(IpfError::Malformed("index entry"))?;
+        let (size, flags, synonyms) = (fixed[0] as usize, fixed[1], fixed[2] as usize);
+        let toc = u16::from_le_bytes([fixed[3], fixed[4]]);
+        at += INDEX_FIXED;
+        let body = data.get(at..at + size).ok_or(IpfError::Malformed("index entry size"))?;
+        at += size;
+        let (sort_key, text) = if flags & INDEX_SORT_KEY != 0 {
+            let len = *body.first().ok_or(IpfError::Malformed("index sort key"))? as usize;
+            let key = body.get(1..1 + len).ok_or(IpfError::Malformed("index sort key"))?;
+            (Some(key.to_vec()), &body[1 + len..])
+        } else {
+            (None, body)
+        };
+        let syn = data.get(at..at + 4 * synonyms).ok_or(IpfError::Malformed("index synonyms"))?;
+        at += 4 * synonyms;
+        out.push(IndexEntry {
+            primary: flags & INDEX_PRIMARY != 0,
+            secondary: flags & INDEX_SECONDARY != 0,
+            global: flags & INDEX_GLOBAL != 0,
+            toc,
+            sort_key,
+            text: text.to_vec(),
+            synonyms: syn.as_chunks::<4>().0.iter().map(|w| u32::from_le_bytes(*w)).collect(),
+        });
+    }
+    Ok(out)
 }
 
 /// The global dictionary of the file in `data`: its words, in order
@@ -364,6 +436,39 @@ mod tests {
         e.extend_from_slice(title);
         e[0] = e.len() as u8;
         e
+    }
+
+    /// Index entries as wipfc's `index.cpp` writes them: an `:i1.`, an
+    /// `:i2.` with a sort key and a synonym, a global `:i1.`.
+    #[test]
+    fn index_entries_parse() {
+        let mut f = file(FLAG_HLP, b"Idx", &[entry(1, &[], None, b"A")]);
+        let at = f.len() as u32;
+        f.extend_from_slice(&[6, INDEX_PRIMARY, 0, 0, 0]);
+        f.extend_from_slice(b"Folder");
+        f.extend_from_slice(&[7, INDEX_SECONDARY | INDEX_SORT_KEY, 1, 1, 0, 2]);
+        f.extend_from_slice(b"aaopen");
+        f.extend_from_slice(&7u32.to_le_bytes());
+        f.extend_from_slice(&[4, INDEX_PRIMARY | INDEX_GLOBAL, 0, 2, 0]);
+        f.extend_from_slice(b"Zoom");
+        f[34..36].copy_from_slice(&3u16.to_le_bytes());
+        f[36..40].copy_from_slice(&at.to_le_bytes());
+        let h = parse_header(&f).unwrap();
+        let idx = parse_index(&f, &h).unwrap();
+        assert_eq!(idx.len(), 3);
+        assert_eq!((idx[0].primary, idx[0].toc, idx[0].text.as_slice(), idx[0].sort_key.clone()), (true, 0, &b"Folder"[..], None));
+        assert_eq!((idx[1].secondary, idx[1].toc, idx[1].text.as_slice()), (true, 1, &b"open"[..]));
+        assert_eq!((idx[1].sort_key.as_deref(), idx[1].synonyms.as_slice()), (Some(&b"aa"[..]), &[7u32][..]));
+        assert!(idx[2].global && idx[2].primary);
+        // Truncated: an entry past the end, a sort key longer than its body.
+        f[34..36].copy_from_slice(&4u16.to_le_bytes());
+        assert!(parse_index(&f, &parse_header(&f).unwrap()).is_err());
+        let mut g = file(FLAG_HLP, b"", &[]);
+        let at = g.len() as u32;
+        g.extend_from_slice(&[2, INDEX_SORT_KEY, 0, 0, 0, 9, b'x']);
+        g[34..36].copy_from_slice(&1u16.to_le_bytes());
+        g[36..40].copy_from_slice(&at.to_le_bytes());
+        assert!(parse_index(&g, &parse_header(&g).unwrap()).is_err());
     }
 
     #[test]

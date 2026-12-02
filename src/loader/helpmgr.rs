@@ -53,6 +53,7 @@ const HELP_WINDOW_MARGIN: i32 = 4;
 const HELP_TEXT_ID: u32 = 1;
 /// The contents window's title (unverified: Warpine's own).
 const HELP_CONTENTS_TITLE: &[u8] = b"Contents";
+const HELP_INDEX_TITLE: &[u8] = b"Index";
 
 /// Which panel `HM_DISPLAY_HELP` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -339,7 +340,7 @@ impl super::Loader {
     /// an `HMERR_*` code), `HM_DISMISS_WINDOW` hides the help window,
     /// `HM_SET_ACTIVE_WINDOW` names the window help is for, `HM_EXT_HELP`
     /// / `HM_KEYS_HELP` / `HM_HELP_CONTENTS` show those panels,
-    /// `HM_HELP_INDEX` has no index to show; other messages return 0.
+    /// `HM_HELP_INDEX` shows the index; other messages return 0.
     pub(super) fn help_instance_message(&self, tid: u32, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
         let ok = ApiResult::Normal;
         match msg {
@@ -368,8 +369,10 @@ impl super::Loader {
                 Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
                 Err(code) => code,
             }),
-            // The index is not read yet (the help viewer's TODO).
-            HM_HELP_INDEX => ok(HMERR_INDEX_NOT_FOUND),
+            HM_HELP_INDEX => ok(match self.help_index(hwnd_help) {
+                Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
+                Err(code) => code,
+            }),
             _ => ok(self.help_instance_simple(tid, hwnd_help, msg, mp1, mp2)),
         }
     }
@@ -680,6 +683,42 @@ impl super::Loader {
         }
         Err(error)
     }
+
+    /// The index of instance `help`'s first library that has one, as a
+    /// panel: each entry with its panel's title, `:i2.` entries indented
+    /// under their `:i1.`, in the file's order (wipfc writes it sorted).
+    fn help_index(&self, help: u32) -> Result<Panel, u32> {
+        use super::ipf_file as ipf;
+        let library = self.shared.window_mgr.lock_or_recover().help.instance(help)
+            .map(|i| i.library.clone()).unwrap_or_default();
+        let mut error = HMERR_OPEN_LIB_FILE;
+        for name in library.split_whitespace() {
+            let Some(data) = self.help_library(name) else { continue };
+            let parsed = ipf::parse_header(&data)
+                .and_then(|h| Ok((ipf::parse_toc(&data, &h)?, ipf::parse_index(&data, &h)?)));
+            let Ok((toc, index)) = parsed else { error = HMERR_INVALID_LIB_FILE; continue };
+            let entries: Vec<_> = index.iter().filter(|e| e.primary || e.secondary).collect();
+            if entries.is_empty() { error = HMERR_INDEX_NOT_FOUND; continue; }
+            return Ok(Panel { title: HELP_INDEX_TITLE.to_vec(), text: index_text(&entries, &toc) });
+        }
+        Err(error)
+    }
+}
+
+/// The index's text: one line per entry, `:i2.` entries indented, each
+/// followed by its panel's title when that differs from the entry.
+fn index_text(entries: &[&super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry]) -> Vec<u8> {
+    let mut text = Vec::new();
+    for e in entries {
+        if e.secondary { text.extend_from_slice(b"  "); }
+        text.extend_from_slice(&e.text);
+        if let Some(t) = toc.get(e.toc as usize).filter(|t| !t.title.eq_ignore_ascii_case(&e.text)) {
+            text.extend_from_slice(b" - ");
+            text.extend_from_slice(&t.title);
+        }
+        text.extend_from_slice(b"\r\n");
+    }
+    text
 }
 
 /// A call's result as the end of a chain.
@@ -936,7 +975,13 @@ mod tests {
         assert_eq!(sent(l.dispatch_builtin_control(solo, HM_KEYS_HELP, 0, 0)), (third, HM_QUERY_KEYS_HELP, 0, 0));
         assert!(matches!(l.dispatch_builtin_control(solo, HM_HELP_CONTENTS, 0, 0), ApiResult::Normal(0)));
         assert_eq!(l.help_contents(solo).unwrap().text.split(|&b| b == b'\n').next().unwrap(), b"Objects\r");
-        assert!(matches!(l.dispatch_builtin_control(solo, HM_HELP_INDEX, 0, 0), ApiResult::Normal(HMERR_INDEX_NOT_FOUND)));
+        assert!(matches!(l.dispatch_builtin_control(solo, HM_HELP_INDEX, 0, 0), ApiResult::Normal(0)));
+        let index = l.help_index(solo).unwrap();
+        assert_eq!(index.title, HELP_INDEX_TITLE);
+        let lines: Vec<&[u8]> = index.text.split(|&b| b == b'\n').collect();
+        assert_eq!(lines[0], b"data files\r", "wipfc sorts it");
+        assert!(lines.contains(&&b"  views - Folders\r"[..]), ":i2 entries are indented");
+        assert!(lines.contains(&&b"objects\r"[..]), "a title equal to the entry is not repeated");
     }
 
     /// A library on a drive: as given, then on the HELP path; it comes

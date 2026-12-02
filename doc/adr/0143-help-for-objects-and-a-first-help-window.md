@@ -63,7 +63,7 @@ The help tables the instance holds now answer help requests. Sources:
 3. **Messages.**
    - `HM_SET_ACTIVE_WINDOW`, `HM_EXT_HELP`, and `HM_KEYS_HELP` (through `HM_QUERY_KEYS_HELP`) are handled as the Reference describes.
    - `HM_HELP_CONTENTS` shows the first library's table of contents as plain text.
-   - `HM_HELP_INDEX` answers `HMERR_INDEX_NOT_FOUND` until the reader reads the index.
+   - `HM_HELP_INDEX` answers `HMERR_INDEX_NOT_FOUND` until the reader reads the index. *(2026-12-03: the reader reads it — wipfc's `index.cpp` layout — and `HM_HELP_INDEX` shows it as plain text in the help window; `HMERR_INDEX_NOT_FOUND` only when no library has index entries.)*
 4. **The frame id.** `WinCreateStdWindow`'s `idResources` (`ulFrameId`, "for identification of the window by owner") is now the frame window's id, as the help tables' `HELPITEM` expects. It was 0.
 
 Unverified choices are in `doc/unverified.md`. Tests:
