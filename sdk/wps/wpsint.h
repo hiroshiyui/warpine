@@ -26,6 +26,8 @@
 #define WRP_WPS_APP_HANDLES  "WrpWPS:Handles"
 #define WRP_WPS_KEY_NEXT     "Next"
 #define WRP_WPS_FIRST_HANDLE 0x00020001UL
+/* File objects' handles (WinQueryObject of a path) have this high word. */
+#define WRP_WPS_FILE_HANDLE_CLASS 0x0003UL
 #define WRP_WPS_RECORD_MAGIC 0x4F505757UL   /* "WWPO" */
 #define WRP_WPS_RECORD_VERSION 1UL
 /* The largest record read back. */

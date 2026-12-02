@@ -25,6 +25,16 @@ pub const APP_PENDING: &[u8] = b"WrpWPS:Pending";
 /// The next handle to give.
 pub const APP_HANDLES: &[u8] = b"WrpWPS:Handles";
 pub const KEY_NEXT: &[u8] = b"Next";
+/// File objects' handles (`WinQueryObject` of a path): the path, upper
+/// case, to its handle, and the handle to the path as given.
+pub const APP_FILE_HANDLES: &[u8] = b"WrpWPS:FileHandles";
+pub const APP_FILE_PATHS: &[u8] = b"WrpWPS:FilePaths";
+/// The next file handle to give (in `APP_HANDLES`).
+pub const KEY_NEXT_FILE: &[u8] = b"NextFile";
+/// File objects' handles are `0x0003xxxx`, beside the abstract objects'
+/// `0x0002xxxx` (TODO(unverified): Warpine's own ranges).
+pub const FIRST_FILE_HANDLE: u32 = 0x0003_0001;
+pub const FILE_HANDLE_CLASS: u32 = 0x0003;
 /// The first handle.
 pub const FIRST_HANDLE: u32 = 0x0002_0001;
 /// A record's magic ("WWPO") and version.

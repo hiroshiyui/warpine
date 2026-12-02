@@ -280,6 +280,19 @@ static void copy_move_checks( void )
     file = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSCOPY\\A\\list.txt" );
     check( "wpMoveObject: refused for OBJSTYLE_NOMOVE", !_wpMoveObject( note, a ) );
     if( !root || !a || !b || !file ) { check( "copy / move folders", FALSE ); return; }
+    /* A file object's handle: WinQueryObject of its name, and back. */
+    {
+        char     fq[CCHMAXPATH], back[CCHMAXPATH];
+        HOBJECT  h = _wpQueryHandle( file );
+        WPObject *again;
+        DosQueryPathInfo( "WPSCOPY\\A\\list.txt", FIL_QUERYFULLNAME, fq, sizeof( fq ) );
+        check( "wpQueryHandle: a file's handle, WinQueryObject's for its name",
+               h != NULLHANDLE && ( h >> 16 ) == 3 && WinQueryObject( fq ) == h );
+        check( "WinQueryObjectPath: the name back", WinQueryObjectPath( h, back, sizeof( back ) ) && strcmp( back, fq ) == 0 );
+        again = _wpclsQueryObject( _WPObject, h );
+        check( "wpclsQueryObject: a file handle's object", again == file );
+        if( again ) _wpUnlockObject( again );
+    }
     _wpSetObjectID( file, "<WP_LIST>" );
     fcopy = _wpCopyObject( file, b, FALSE );
     check( "wpCopyObject: a file copied into a folder", fcopy && exists( "WPSCOPY\\B\\list.txt" )

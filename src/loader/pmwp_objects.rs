@@ -19,7 +19,8 @@ use super::constants::HINI_USERPROFILE;
 use super::mutex_ext::MutexExt;
 use super::pmshapi::ProfileTable;
 use super::vfs::DriveManager;
-use super::wps_setup::{self as setup, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS, APP_PENDING, FIRST_HANDLE, KEY_NEXT};
+use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
+                       APP_PENDING, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
 use super::Loader;
 
 /// `WinCreateObject`'s flags (Warpine's values: the Reference names them
@@ -71,6 +72,30 @@ impl Store<'_> {
         self.put(APP_HANDLES, KEY_NEXT, Some(&h.wrapping_add(1).to_le_bytes())).then_some(h)
     }
 
+    /// The handle of the file or directory at fully qualified `path`
+    /// (given at its first request, kept in the user profile).
+    fn file_handle(&self, path: &[u8]) -> Option<u32> {
+        let key = path.to_ascii_uppercase();
+        if let Some(h) = self.get(APP_FILE_HANDLES, &key).and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok()) {
+            return Some(u32::from_le_bytes(h));
+        }
+        let next = self.get(APP_HANDLES, KEY_NEXT_FILE)
+            .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
+            .map(u32::from_le_bytes)
+            .filter(|&n| n >> 16 == FILE_HANDLE_CLASS)
+            .unwrap_or(FIRST_FILE_HANDLE);
+        let h = (0..MAX_HANDLE_PROBES).map(|i| next.wrapping_add(i))
+            .find(|&h| h >> 16 == FILE_HANDLE_CLASS && self.file_path(h).is_none())?;
+        (self.put(APP_HANDLES, KEY_NEXT_FILE, Some(&h.wrapping_add(1).to_le_bytes()))
+            && self.put(APP_FILE_PATHS, setup::handle_key(h).as_bytes(), Some(path))
+            && self.put(APP_FILE_HANDLES, &key, Some(&h.to_le_bytes()))).then_some(h)
+    }
+
+    /// The path file handle `h` was given for.
+    fn file_path(&self, h: u32) -> Option<Vec<u8>> {
+        self.get(APP_FILE_PATHS, setup::handle_key(h).as_bytes()).filter(|p| !p.is_empty())
+    }
+
     /// `more` queued for object `h` (nothing to queue writes nothing).
     fn queue(&self, h: u32, more: &[u8]) -> bool {
         if more.is_empty() { return true; }
@@ -118,12 +143,35 @@ impl Loader {
     }
 
     /// WinQueryObject(PCSZ pszObjectID) -> HOBJECT: the handle of the
-    /// stored object an object ID names; NULLHANDLE when it names none, or
-    /// its object is no longer stored. A file-system path names no object
-    /// yet (there is no `WPFileSystem`).
+    /// stored object an object ID (`<NAME>`) names; or, for the fully
+    /// qualified name of a file or directory that exists, its file
+    /// object's handle, given at the first request and kept (the Reference:
+    /// "the fully qualified filename of any file or directory").
+    /// NULLHANDLE when it names nothing.
     pub fn win_query_object(&self, psz_id: u32) -> u32 {
         let Some(id) = self.wps_string(psz_id).filter(|i| !i.is_empty()) else { return 0 };
-        self.with_wps_store(|s| s.by_id(&id).unwrap_or(0))
+        if id.first() == Some(&b'<') {
+            return self.with_wps_store(|s| s.by_id(&id).unwrap_or(0));
+        }
+        // A fully qualified name ("X:\..."), of something that exists.
+        if !(id.len() >= 3 && id[0].is_ascii_alphabetic() && id[1] == b':' && id[2] == b'\\') { return 0; }
+        let name = super::codepage::cp_decode(&id, self.process_codepage());
+        let exists = self.shared.drive_mgr.lock_or_recover().query_path_info(&name, super::constants::FIL_STANDARD).is_ok();
+        if !exists { return 0; }
+        self.with_wps_store(|s| s.file_handle(&id).unwrap_or(0))
+    }
+
+    /// WinQueryObjectPath(HOBJECT, PSZ pszPathname, ULONG ulSize) -> BOOL:
+    /// the fully qualified name a file object's handle was given for,
+    /// NUL-terminated, into the caller's `ulSize` bytes. FALSE for a
+    /// handle of no file object (an abstract object has no path) or a
+    /// buffer too small (TODO(unverified): nothing is written then).
+    pub fn win_query_object_path(&self, h: u32, psz: u32, cb: u32) -> u32 {
+        if h >> 16 != FILE_HANDLE_CLASS || psz == 0 { return 0; }
+        let Some(mut path) = self.with_wps_store(|s| s.file_path(h)) else { return 0 };
+        if path.len() + 1 > cb as usize { return 0; }
+        path.push(0);
+        self.guest_write_bytes(psz, &path).is_some() as u32
     }
 
     /// WinCreateObject(pszClassName, pszTitle, pszSetupString, pszLocation,
@@ -225,6 +273,31 @@ mod tests {
         l.with_wps_store(|s| s.put(APP_OBJECT_IDS, b"<WP_CARD>", Some(b"bad")));
         assert_eq!(l.win_query_object(id), 0, "a mapping of the wrong size");
         assert_eq!(l.win_query_object(0), 0, "no ID");
+    }
+
+    /// WinQueryObject of a fully qualified name gives the file's object a
+    /// handle, kept; WinQueryObjectPath gives the name back.
+    #[test]
+    fn files_get_handles_and_their_paths_come_back() {
+        let (l, tmp) = loader();
+        std::fs::write(tmp.path().join("notes.txt"), b"x").unwrap();
+        std::fs::create_dir(tmp.path().join("DIR")).unwrap();
+        let file = put(&l, 0x0030_0000, "C:\\notes.txt");
+        let same = put(&l, 0x0030_0100, "C:\\NOTES.TXT");
+        let dir = put(&l, 0x0030_0200, "C:\\DIR");
+        let h = l.win_query_object(file);
+        assert_eq!(h, FIRST_FILE_HANDLE);
+        assert_eq!(l.win_query_object(same), h, "the same file, whatever the case");
+        assert_eq!(l.win_query_object(dir), FIRST_FILE_HANDLE + 1, "a directory too");
+        for missing in ["C:\\gone.txt", "notes.txt", "C:"] {
+            assert_eq!(l.win_query_object(put(&l, 0x0030_0300, missing)), 0, "{missing}");
+        }
+        let buf = 0x0030_0400;
+        assert_eq!(l.win_query_object_path(h, buf, 64), 1);
+        assert_eq!(l.guest_read_bytes(buf, 13).unwrap(), b"C:\\notes.txt\0");
+        assert_eq!(l.win_query_object_path(h, buf, 12), 0, "no room for the NUL");
+        assert_eq!(l.win_query_object_path(FIRST_HANDLE, buf, 64), 0, "an abstract object has no path");
+        assert_eq!(l.win_query_object_path(FIRST_FILE_HANDLE + 7, buf, 64), 0, "never given");
     }
 
     /// WinCreateObject writes an empty record and queues the title and

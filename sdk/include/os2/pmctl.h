@@ -1371,6 +1371,7 @@ typedef LHANDLE HOBJECT;
 #define CO_REPLACEIFEXISTS 1
 #define CO_UPDATEIFEXISTS  2
 HOBJECT APIENTRY WinQueryObject(PCSZ pszObjectID);
+BOOL    APIENTRY WinQueryObjectPath(HOBJECT hObject, PSZ pszPathname, ULONG ulSize);
 HOBJECT APIENTRY WinCreateObject(PCSZ pszClassName, PCSZ pszTitle, PCSZ pszSetupString, PCSZ pszLocation, ULONG ulFlags);
 BOOL    APIENTRY WinDestroyObject(HOBJECT hObject);
 BOOL    APIENTRY WinSetObjectData(HOBJECT hObject, PCSZ pszSetupString);

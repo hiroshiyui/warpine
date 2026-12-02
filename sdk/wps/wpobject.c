@@ -694,6 +694,13 @@ SOM_Scope WPObject *SOMLINK wpobjM_wpclsQueryObject( M_WPObject *somSelf, HOBJEC
     WPObject *obj;
     (void)somSelf;
     if( !hObject ) return( 0 );
+    /* A file object's handle: the object of the path it was given for
+     * (WinQueryObjectPath), locked by wpclsQueryObjectFromPath. */
+    if( ( hObject >> 16 ) == WRP_WPS_FILE_HANDLE_CLASS ) {
+        char path[CCHMAXPATH];
+        if( !WinQueryObjectPath( hObject, path, sizeof( path ) ) ) return( 0 );
+        return( _wpclsQueryObjectFromPath( _WPFileSystem, path ) );
+    }
     /* Locked, as the Reference says: the caller unlocks it. */
     obj = wrp_wps_lookup( hObject );
     if( obj ) wrp_wps_apply_pending( obj );

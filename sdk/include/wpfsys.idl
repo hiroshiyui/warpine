@@ -65,6 +65,7 @@ interface WPFileSystem : WPObject
         wpQueryFolder: override;
         wpCopyObject: override;
         wpMoveObject: override;
+        wpQueryHandle: override;
     };
 #endif
 };

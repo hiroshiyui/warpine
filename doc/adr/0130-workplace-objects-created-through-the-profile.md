@@ -63,3 +63,12 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - the class checked only when the object is made;
 - an object whose class is missing left recorded;
 - the location unused.
+
+## Addendum (2026-12-02): file objects' handles
+
+`WinQueryObject` also takes "the fully qualified filename of any file or directory" (the Reference) and gives that file's object a persistent handle; `WinQueryObjectPath` (PMWP.263, Warp 3 and later) gives the name back.
+
+- The host keeps the map in the user profile beside the abstract objects' (`WrpWPS:FileHandles`: the name, upper case, to its handle; `WrpWPS:FilePaths`: the handle to the name as given), so every process of the session sees the same handle, given at the first request for a name that exists.
+- File handles have the high word 3 (`0x0003xxxx`), abstract objects' 2, so `libwps`'s `wpclsQueryObject` knows a file handle and awakens its object from the path (`WinQueryObjectPath`, then `wpclsQueryObjectFromPath`); `WPFileSystem`'s `wpQueryHandle` is `WinQueryObject` of its name.
+- Warpine's own (unverified): the ranges and the order of handles; matching names without regard to case; a handle staying with its name — it does not follow a move or rename yet, which the Workplace Shell does for its own operations.
+

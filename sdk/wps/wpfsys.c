@@ -693,3 +693,11 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     _wpAddToContent( Folder, (WPObject *)somSelf );
     return( TRUE );
 }
+
+/* The file's persistent handle: the one WinQueryObject gives its fully
+ * qualified name (kept in the user profile). */
+SOM_Scope HOBJECT SOMLINK wpfs_wpQueryHandle( WPFileSystem *somSelf )
+{
+    PSZ path = WPFileSystemGetData( somSelf )->realName;
+    return( path ? WinQueryObject( path ) : NULLHANDLE );
+}

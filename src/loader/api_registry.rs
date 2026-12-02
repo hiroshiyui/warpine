@@ -1458,6 +1458,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.win_destroy_object(a[0])) },
     ApiEntry { ordinal: PMWP_BASE + 252, module: "PMWP", name: "WinQueryObject", argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.win_query_object(a[0])) },
+    ApiEntry { ordinal: PMWP_BASE + 263, module: "PMWP", name: "WinQueryObjectPath", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_query_object_path(a[0],a[1],a[2])) },
     ApiEntry { ordinal: PMWP_BASE + 281, module: "PMWP", name: "WinCreateObject", argc: 5,
                handler: |l,_v,_i,a| ApiResult::Normal(l.win_create_object(a[0],a[1],a[2],a[3],a[4])) },
 ];

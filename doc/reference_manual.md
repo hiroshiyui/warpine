@@ -1010,7 +1010,7 @@ Not yet available: SOM objects on the stack in C++, the initializer control bloc
 
 ### PMWP — the Workplace Shell (6 APIs, ADR-0086, ADR-0129, ADR-0130)
 
-WinQueryObject (252): the handle of the stored Workplace object an object ID (`"<NAME>"`) names, from the user profile where the SDK's `WPAbstract` maps it; NULLHANDLE when it names none or the object is no longer stored (a file-system path names no object yet).
+WinQueryObject (252): the handle of the stored Workplace object an object ID (`"<NAME>"`) names, from the user profile where the SDK's `WPAbstract` maps it; NULLHANDLE when it names none or the object is no longer stored. The fully qualified name of a file or directory that exists gives its file object's handle (`0x0003xxxx`), given at the first request and kept in the user profile; `WPFileSystem`'s `wpQueryHandle` is that handle, and `wpclsQueryObject` of it gives the file's object. WinQueryObjectPath (263): the fully qualified name a file handle was given for, NUL-terminated into the caller's buffer; FALSE for another handle or a buffer too small.
 
 WinCreateObject (281), WinSetObjectData (250), WinDestroyObject (251): the host keeps no Workplace objects (their classes are the programs' own, `libwps`), so `WinCreateObject(class, title, setup, location, flags)` gives a handle at once and records the class with the title and setup string queued; a program that has the class makes the object when it asks for it (`wpclsQueryObject`: `wpSetupOnce` with what was queued), in that process or a later one. An object ID in the setup string that a stored object has already: `CO_FAILIFEXISTS` (0, and any unknown flag) gives NULLHANDLE, `CO_UPDATEIFEXISTS` (2) queues for that object and gives its handle, `CO_REPLACEIFEXISTS` (1) destroys it first. The class name must be 1–255 characters; the location is not used yet; a title's trailing carets are dropped. `WinSetObjectData(h, setup)` queues the string for a stored object (FALSE for none), applied with `wpSetup` when the object is next asked for. `WinDestroyObject(h)` removes the object's record, queue and IDs (FALSE when there is none); a process holding it awake keeps its copy until it frees it.
 
@@ -1292,7 +1292,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 618 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 455 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 619 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 455 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1316,10 +1316,10 @@ Counts are taken from the static registry (`api_registry.rs`, 618 entries) and t
 | SOM (the SOM runtime kernel) | registry | 180 | 3 | 183 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
-| PMWP (window positions, Workplace objects) | registry | 6 | 0 | 6 |
+| PMWP (window positions, Workplace objects) | registry | 7 | 0 | 7 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1050** | **23** | **1073** |
+| **Total** | | **1051** | **23** | **1074** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

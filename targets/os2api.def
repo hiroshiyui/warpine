@@ -1147,4 +1147,5 @@ PMWP.208    WinRestoreWindowPos
 PMWP.250    WinSetObjectData
 PMWP.251    WinDestroyObject
 PMWP.252    WinQueryObject
+PMWP.263    WinQueryObjectPath
 PMWP.281    WinCreateObject
