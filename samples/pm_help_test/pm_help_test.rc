@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_help_test.rc - help tables (IPF Programming Guide): the frame's
+ * entry (window ID_MAIN) and the client's (FID_CLIENT, once the client is
+ * the active help window), each with its subtable and extended panel. */
+#include <os2.h>
+#include "pm_help_test.h"
+
+HELPTABLE HELP_TABLE
+BEGIN
+    HELPITEM ID_MAIN, SUB_FRAME, PANEL_DATA
+    HELPITEM FID_CLIENT, SUB_CLIENT, 0
+END
+
+HELPSUBTABLE SUB_FRAME
+BEGIN
+    HELPSUBITEM ID_ENTRY, PANEL_FOLDERS
+    HELPSUBITEM ID_MENU_ITEM, PANEL_PROGRAM
+END
+
+HELPSUBTABLE SUB_CLIENT
+SUBITEMSIZE 3
+BEGIN
+    HELPSUBITEM ID_ENTRY, PANEL_DESKTOP, 99
+END

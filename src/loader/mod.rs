@@ -148,6 +148,7 @@ pub mod profile;
 pub mod profile_text;
 mod pmshapi;
 pub mod helpmgr;
+pub mod help_table;
 mod pmspl;
 mod pm_stddlg;
 mod pm_filedlg;
@@ -905,7 +906,7 @@ impl Loader {
         // HM_DISMISS_WINDOW hides it; other messages return 0.
         if class_name == helpmgr::HELP_INSTANCE_CLASS {
             let tid = interrupt::current_vcpu().unwrap_or(0);
-            return ApiResult::Normal(self.help_instance_message(tid, hwnd, msg, mp1, mp2));
+            return self.help_instance_message(tid, hwnd, msg, mp1, mp2);
         }
         // A standard frame (of the application's class, without a procedure
         // of its own) runs the system frame procedure: WinDefWindowProc,

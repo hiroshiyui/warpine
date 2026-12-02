@@ -27,6 +27,8 @@
 use std::collections::{HashMap, HashSet};
 
 use super::constants::*;
+use super::help_table::{self, HelpItem};
+use super::pm_hook::{CallChain, ChainEnd, ChainThen};
 use super::mutex_ext::MutexExt;
 use super::ApiResult;
 use super::pm_types::WindowManager;
@@ -49,6 +51,8 @@ const HELP_WINDOW_CY: i32 = 320;
 const HELP_WINDOW_MARGIN: i32 = 4;
 /// The help window's MLE.
 const HELP_TEXT_ID: u32 = 1;
+/// The contents window's title (unverified: Warpine's own).
+const HELP_CONTENTS_TITLE: &[u8] = b"Contents";
 
 /// Which panel `HM_DISPLAY_HELP` asks for.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -113,8 +117,9 @@ const HELP_TABLE_RESOURCE_MARK: u32 = 0xFFFF;
 pub enum HelpTable {
     /// A `HELPTABLE` resource (`RT_HELPTABLE`) of module `hmod`.
     Resource { id: u32, hmod: u32 },
-    /// A `HELPTABLE` in the program's memory.
-    Memory(u32),
+    /// A `HELPTABLE` in the program's memory; subtables it names as
+    /// resources are in module `hmod`.
+    Memory { at: u32, hmod: u32 },
 }
 
 /// What `WinCreateHelpInstance` was given (the readable HELPINIT fields).
@@ -127,6 +132,10 @@ pub struct HelpInstance {
     pub id_accel_table: u32,
     pub id_action_bar: u32,
     pub show_panel_id: u32,
+    /// `HM_SET_ACTIVE_WINDOW`'s window (0: none given; the associated
+    /// window is the active one) and the one to place help next to.
+    pub active: u32,
+    pub relative: u32,
     /// Help tables in the order given: HELPINIT's, then `WinLoadHelpTable`
     /// / `WinCreateHelpTable`.
     pub tables: Vec<HelpTable>,
@@ -179,13 +188,19 @@ impl HelpRegistry {
 /// `WinQueryHelpInstance`: the instance associated with `hwnd`, its
 /// parent chain, then its owner chain (and the owners' parent chains).
 pub fn find_help_instance(wm: &WindowManager, hwnd: u32) -> u32 {
+    find_help_association(wm, hwnd).map_or(0, |(_, help)| help)
+}
+
+/// The window associated with a help instance that `hwnd` reaches as
+/// [`find_help_instance`] searches, and that instance.
+pub fn find_help_association(wm: &WindowManager, hwnd: u32) -> Option<(u32, u32)> {
     let mut seen = HashSet::new();
     let mut next = vec![hwnd];
     while let Some(start) = next.pop() {
         let mut h = start;
         while h != 0 && h != HWND_DESKTOP && seen.insert(h) {
             if let Some(help) = wm.help.associated(h) {
-                return help;
+                return Some((h, help));
             }
             let Some(w) = wm.get_window(h) else { break };
             if w.owner != 0 && w.owner != HWND_DESKTOP {
@@ -194,7 +209,7 @@ pub fn find_help_instance(wm: &WindowManager, hwnd: u32) -> u32 {
             h = w.parent;
         }
     }
-    0
+    None
 }
 
 impl super::Loader {
@@ -226,6 +241,8 @@ impl super::Loader {
             id_accel_table: self.helpinit_field(phinit, cb, HELPINIT_ID_ACCEL_TABLE),
             id_action_bar: self.helpinit_field(phinit, cb, HELPINIT_ID_ACTION_BAR),
             show_panel_id: self.helpinit_field(phinit, cb, HELPINIT_SHOW_PANEL_ID),
+            active: 0,
+            relative: 0,
             tables: Vec::new(),
         };
         let table = self.helpinit_field(phinit, cb, HELPINIT_HELP_TABLE);
@@ -233,7 +250,8 @@ impl super::Loader {
             let hmod = self.helpinit_field(phinit, cb, HELPINIT_HMOD_HELP_TABLE);
             inst.tables.push(HelpTable::Resource { id: table & 0xFFFF, hmod });
         } else if table != 0 {
-            inst.tables.push(HelpTable::Memory(table));
+            let hmod = self.helpinit_field(phinit, cb, HELPINIT_HMOD_HELP_TABLE);
+            inst.tables.push(HelpTable::Memory { at: table, hmod });
         }
         // Success: no error in the structure.
         if cb >= HELPINIT_RETURN_CODE + 4 {
@@ -312,15 +330,51 @@ impl super::Loader {
             self.pm_error(tid, PMERR_INVALID_PARM);
             return 0;
         }
-        self.add_help_table(tid, hwnd_help, HelpTable::Memory(pht))
+        self.add_help_table(tid, hwnd_help, HelpTable::Memory { at: pht, hmod: 0 })
     }
 }
 
 impl super::Loader {
     /// A help instance's procedure: `HM_DISPLAY_HELP` shows a panel (0, or
-    /// an `HMERR_*` code), `HM_DISMISS_WINDOW` hides the help window; other
-    /// messages return 0.
-    pub(super) fn help_instance_message(&self, tid: u32, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
+    /// an `HMERR_*` code), `HM_DISMISS_WINDOW` hides the help window,
+    /// `HM_SET_ACTIVE_WINDOW` names the window help is for, `HM_EXT_HELP`
+    /// / `HM_KEYS_HELP` / `HM_HELP_CONTENTS` show those panels,
+    /// `HM_HELP_INDEX` has no index to show; other messages return 0.
+    pub(super) fn help_instance_message(&self, tid: u32, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        let ok = ApiResult::Normal;
+        match msg {
+            HM_SET_ACTIVE_WINDOW => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                if let Some(inst) = wm.help.instances.get_mut(&hwnd_help) {
+                    inst.active = mp1;
+                    inst.relative = if mp1 == 0 { 0 } else { mp2 };
+                }
+                ok(0)
+            }
+            HM_EXT_HELP => {
+                let active = self.help_active(hwnd_help, 0);
+                match self.help_item(hwnd_help, active) {
+                    Ok((item, _)) => self.help_extended(tid, hwnd_help, active, item.extended),
+                    Err(code) => ok(code),
+                }
+            }
+            HM_KEYS_HELP => {
+                let active = self.help_active(hwnd_help, 0);
+                if active == 0 { return ok(HMERR_HELPITEM_NOT_FOUND); }
+                let steps = self.dde_send_steps(tid, active, HM_QUERY_KEYS_HELP, 0, 0);
+                self.start_chain(CallChain::new(tid, steps, false, ChainThen::HelpKeys { help: hwnd_help }))
+            }
+            HM_HELP_CONTENTS => ok(match self.help_contents(hwnd_help) {
+                Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
+                Err(code) => code,
+            }),
+            // The index is not read yet (the help viewer's TODO).
+            HM_HELP_INDEX => ok(HMERR_INDEX_NOT_FOUND),
+            _ => ok(self.help_instance_simple(tid, hwnd_help, msg, mp1, mp2)),
+        }
+    }
+
+    fn help_instance_simple(&self, tid: u32, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
         match msg {
             HM_DISPLAY_HELP => {
                 let key = if mp2 & 0xFFFF == HM_PANELNAME {
@@ -455,6 +509,185 @@ impl super::Loader {
         if !wm.help.is_help_window(hwnd) { return None; }
         hide_help_window(&mut wm, hwnd);
         Some(ApiResult::Normal(0))
+    }
+}
+
+impl super::Loader {
+    /// Resource `type_id` / `id` of module `hmod`, at most `max` bytes.
+    fn help_resource(&self, hmod: u32, type_id: u16, id: u16, max: usize) -> Option<Vec<u8>> {
+        let (at, size) = self.shared.resource_mgr.lock_or_recover().find(hmod, type_id, id)?;
+        self.guest_read_buffer(at, (size as usize).min(max))
+    }
+
+    /// The entries of instance `help`'s tables, in their order, each with
+    /// the module its resource subtables are in.
+    fn help_items(&self, help: u32) -> Vec<(HelpItem, u32)> {
+        let tables = self.shared.window_mgr.lock_or_recover().help.instance(help).map(|i| i.tables.clone()).unwrap_or_default();
+        let mut out = Vec::new();
+        for t in tables {
+            match t {
+                HelpTable::Resource { id, hmod } => {
+                    let max = help_table::MAX_HELP_ENTRIES * help_table::HELP_ENTRY_BYTES;
+                    if let Some(data) = self.help_resource(hmod, help_table::RT_HELPTABLE, id as u16, max) {
+                        out.extend(help_table::parse_table(&data).into_iter().map(|i| (i, hmod)));
+                    }
+                }
+                HelpTable::Memory { at, hmod } => {
+                    let mut data = Vec::new();
+                    for n in 0..help_table::MAX_HELP_ENTRIES as u32 {
+                        let Some(e) = at.checked_add(n * help_table::HELP_ENTRY_BYTES as u32)
+                            .and_then(|p| self.guest_read_buffer(p, help_table::HELP_ENTRY_BYTES)) else { break };
+                        let end = e[0] == 0 && e[1] == 0;
+                        data.extend_from_slice(&e);
+                        if end { break; }
+                    }
+                    out.extend(help_table::parse_table(&data).into_iter().map(|i| (i, hmod)));
+                }
+            }
+        }
+        out
+    }
+
+    /// An entry's subtable: its (field, panel) pairs, or an `HMERR_*` code.
+    fn help_subtable(&self, item: &HelpItem, hmod: u32) -> Result<Vec<(u16, u16)>, u32> {
+        let data = match item.subtable_resource() {
+            Some(id) => self.help_resource(hmod, help_table::RT_HELPSUBTABLE, id, help_table::MAX_SUBTABLE_BYTES),
+            None if item.subtable == 0 => None,
+            None => {
+                let at = item.subtable;
+                let word = |o: usize| at.checked_add(o as u32).and_then(|p| self.guest_read::<u16>(p));
+                word(0).and_then(|size| {
+                    let len = help_table::subtable_len(size, &word);
+                    self.guest_read_buffer(at, len)
+                })
+            }
+        };
+        let Some(data) = data else { return Ok(Vec::new()) };
+        help_table::parse_subtable(&data).map_err(|_| HMERR_INVALID_HELPSUBITEM_SIZE)
+    }
+
+    /// The window instance `help` serves: `HM_SET_ACTIVE_WINDOW`'s while
+    /// it exists, else `app` (the associated window help was asked from),
+    /// else the first window associated with it.
+    fn help_active(&self, help: u32, app: u32) -> u32 {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let set = wm.help.instance(help).map_or(0, |i| i.active);
+        if set != 0 && wm.is_window(set) { return set; }
+        if app != 0 { return app; }
+        wm.help.associations.iter().filter(|&(_, &h)| h == help).map(|(&a, _)| a).min().unwrap_or(0)
+    }
+
+    /// The help-table entry for window `active` (by its window id), with
+    /// its module; `HMERR_HELPTABLE_UNDEFINE` without tables,
+    /// `HMERR_HELPITEM_NOT_FOUND` without such an entry.
+    fn help_item(&self, help: u32, active: u32) -> Result<(HelpItem, u32), u32> {
+        let items = self.help_items(help);
+        if items.is_empty() { return Err(HMERR_HELPTABLE_UNDEFINE); }
+        let id = self.shared.window_mgr.lock_or_recover().get_window(active).map_or(0, |w| w.id) as u16;
+        items.into_iter().find(|(i, _)| i.window == id).ok_or(HMERR_HELPITEM_NOT_FOUND)
+    }
+
+    /// Show panel `panel` of instance `help`: 0, or the `HMERR_*` code.
+    fn help_show(&self, tid: u32, help: u32, panel: u16) -> u32 {
+        match self.help_panel(help, &PanelKey::Number(panel)) {
+            Ok(p) => { self.show_help_window(tid, help, &p); 0 }
+            Err(code) => code,
+        }
+    }
+
+    /// Send `msg` to `active` and return `ret` (the Help Manager's
+    /// notifications: their answers are not used).
+    fn help_notify(&self, tid: u32, active: u32, msg: u32, mp1: u32, mp2: u32, ret: u32) -> ApiResult {
+        if active == 0 { return ApiResult::Normal(ret); }
+        let steps = self.dde_send_steps(tid, active, msg, mp1, mp2);
+        self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(ret)))
+    }
+
+    /// Extended help for `active`: its entry's panel, or (none defined)
+    /// `HM_EXT_HELP_UNDEFINED` sent to it.
+    fn help_extended(&self, tid: u32, help: u32, active: u32, extended: u16) -> ApiResult {
+        if extended == 0 { return self.help_notify(tid, active, HM_EXT_HELP_UNDEFINED, 0, 0, 0); }
+        match self.help_show(tid, help, extended) {
+            0 => ApiResult::Normal(0),
+            code => self.help_notify(tid, active, HM_ERROR, code, 0, code),
+        }
+    }
+
+    /// A help request (F1, a Help item or button: `WM_HELP` reaching a
+    /// frame, after the `HK_HELP` hooks, ADR-0143 addendum): the help
+    /// instance `hwnd` reaches, its active window's help-table entry, the
+    /// subtable item of `sub` (the focus window's or menu item's id) and
+    /// its panel. An item not found is reported with
+    /// `HM_HELPSUBITEM_NOT_FOUND`; FALSE from it shows the extended help.
+    /// Problems go to the active window as `HM_ERROR`.
+    pub(crate) fn help_request(&self, tid: u32, hwnd: u32, mode: i32, topic: u32, sub: u32) -> ApiResult {
+        let found = find_help_association(&self.shared.window_mgr.lock_or_recover(), hwnd);
+        let Some((app, help)) = found else { return ApiResult::Normal(0) };
+        let active = self.help_active(help, app);
+        let (item, hmod) = match self.help_item(help, active) {
+            Ok(found) => found,
+            Err(code) => return self.help_notify(tid, active, HM_ERROR, code, 0, 0),
+        };
+        let items = match self.help_subtable(&item, hmod) {
+            Ok(items) => items,
+            Err(code) => return self.help_notify(tid, active, HM_ERROR, code, 0, 0),
+        };
+        if let Some(&(_, panel)) = items.iter().find(|&&(field, _)| field == sub as u16) {
+            return match self.help_show(tid, help, panel) {
+                0 => ApiResult::Normal(0),
+                code => self.help_notify(tid, active, HM_ERROR, code, 0, 0),
+            };
+        }
+        let mp2 = (topic & 0xFFFF) | (sub << 16);
+        let steps = self.dde_send_steps(tid, active, HM_HELPSUBITEM_NOT_FOUND, mode as u16 as u32, mp2);
+        self.start_chain(CallChain::new(tid, steps, false,
+                                        ChainThen::HelpSubitemNotFound { help, active, extended: item.extended }))
+    }
+
+    /// `HM_HELPSUBITEM_NOT_FOUND` was answered (the chain's result): FALSE
+    /// shows the extended help.
+    pub(crate) fn help_subitem_answered(&self, chain: &CallChain, help: u32, active: u32, extended: u16) -> ChainEnd {
+        if chain.last != 0 { return ChainEnd::Return(0); }
+        chain_end(self.help_extended(chain.tid, help, active, extended))
+    }
+
+    /// `HM_QUERY_KEYS_HELP` was answered with the keys-help panel (0: do
+    /// nothing).
+    pub(crate) fn help_keys_answered(&self, chain: &CallChain, help: u32) -> ChainEnd {
+        let panel = chain.last as u16;
+        ChainEnd::Return(if panel == 0 { 0 } else { self.help_show(chain.tid, help, panel) })
+    }
+
+    /// The contents of instance `help`'s first library that has one: its
+    /// visible headings, indented by level, as a panel.
+    fn help_contents(&self, help: u32) -> Result<Panel, u32> {
+        use super::ipf_file as ipf;
+        let library = self.shared.window_mgr.lock_or_recover().help.instance(help)
+            .map(|i| i.library.clone()).unwrap_or_default();
+        let mut error = HMERR_OPEN_LIB_FILE;
+        for name in library.split_whitespace() {
+            let Some(data) = self.help_library(name) else { continue };
+            let toc = ipf::parse_header(&data).and_then(|h| ipf::parse_toc(&data, &h));
+            let Ok(toc) = toc else { error = HMERR_INVALID_LIB_FILE; continue };
+            if toc.is_empty() { error = HMERR_CONTENT_NOT_FOUND; continue; }
+            let mut text = Vec::new();
+            for e in toc.iter().filter(|e| !e.hidden) {
+                text.extend(std::iter::repeat_n(b' ', 2 * e.level.saturating_sub(1) as usize));
+                text.extend_from_slice(&e.title);
+                text.extend_from_slice(b"\r\n");
+            }
+            return Ok(Panel { title: HELP_CONTENTS_TITLE.to_vec(), text });
+        }
+        Err(error)
+    }
+}
+
+/// A call's result as the end of a chain.
+pub(crate) fn chain_end(r: ApiResult) -> ChainEnd {
+    match r {
+        ApiResult::CallChain(c) => ChainEnd::Next(c),
+        ApiResult::Normal(v) => ChainEnd::Return(v),
+        other => { log::warn!("help: unexpected {other:?}"); ChainEnd::Return(0) }
     }
 }
 
@@ -630,6 +863,80 @@ mod tests {
         let none = instance_with(&l, b"MISSING.HLP");
         assert!(matches!(display(none, 100, HM_RESOURCEID), ApiResult::Normal(HMERR_OPEN_LIB_FILE)));
         assert!(matches!(l.dispatch_builtin_control(help, HM_DISMISS_WINDOW, 0, 0), ApiResult::Normal(0)));
+    }
+
+    /// Help requests (ADR-0143 addendum): the active window's help-table
+    /// entry (by its window id) in a table in memory or as resources,
+    /// the subtable item's panel, HM_HELPSUBITEM_NOT_FOUND then the
+    /// extended help, HM_EXT_HELP_UNDEFINED, HM_ERROR without tables.
+    #[test]
+    fn help_requests_follow_the_help_tables() {
+        use super::super::pm_hook::CallStep;
+        const TABLE_AT: u32 = 0x0010_3000;
+        const SUB_AT: u32 = 0x0010_3100;
+        let l = Loader::new_mock();
+        let help = instance_with(&l, b"WPHELP.HLP");
+        let (frame, other) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window("F".into(), HWND_DESKTOP, 0);
+            wm.get_window_mut(frame).unwrap().id = 7;
+            let other = wm.create_window("F".into(), HWND_DESKTOP, 0);
+            wm.get_window_mut(other).unwrap().id = 8;
+            (frame, other)
+        };
+        assert_eq!(l.win_associate_help_instance(TID, help, frame), 1);
+        assert_eq!(l.win_associate_help_instance(TID, help, other), 1);
+        // No table yet: HM_ERROR(HMERR_HELPTABLE_UNDEFINE) to the window.
+        let sent = |r: ApiResult| match r {
+            ApiResult::CallChain(c) => match c.steps.front() {
+                Some(CallStep::Builtin { hwnd, msg, mp1, mp2 }) => (*hwnd, *msg, *mp1, *mp2),
+                other => panic!("{other:?}"),
+            },
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(sent(l.help_request(TID, frame, -1, 7, 10)), (frame, HM_ERROR, HMERR_HELPTABLE_UNDEFINE, 0));
+        // A table in memory: window 7, its subtable, extended panel 101.
+        let words = |at: u32, w: &[u16]| for (i, v) in w.iter().enumerate() { l.guest_write::<u16>(at + 2 * i as u32, *v).unwrap(); };
+        words(SUB_AT, &[3, 10, 100, 99, 11, 120, 99, 0]);
+        words(TABLE_AT, &[7, (SUB_AT & 0xFFFF) as u16, (SUB_AT >> 16) as u16, 110, 0, 0, 0, 0]);
+        assert_eq!(l.win_create_help_table(TID, help, TABLE_AT), 1);
+        assert!(matches!(l.help_request(TID, frame, -1, 7, 10), ApiResult::Normal(0)), "field 10: panel 100");
+        // Field 12 is not in it: HM_HELPSUBITEM_NOT_FOUND(mode, topic | sub << 16).
+        let r = l.help_request(TID, frame, -1, 7, 12);
+        assert_eq!(sent(r), (frame, HM_HELPSUBITEM_NOT_FOUND, 0xFFFF, 7 | 12 << 16));
+        let ApiResult::CallChain(mut c) = l.help_request(TID, frame, -1, 7, 12) else { panic!() };
+        c.steps.clear();
+        c.returned(0, false);
+        assert!(matches!(l.finish_chain(&c), ChainEnd::Return(0)), "FALSE: the extended panel 110 shown");
+        c.returned(1, false);
+        assert!(matches!(l.finish_chain(&c), ChainEnd::Return(0)), "TRUE: handled");
+        // Window 8 has no entry; once active, HM_EXT_HELP reports it.
+        assert_eq!(sent(l.help_request(TID, other, -1, 8, 10)), (other, HM_ERROR, HMERR_HELPITEM_NOT_FOUND, 0));
+        let msg = |m, p1, p2| l.dispatch_builtin_control(help, m, p1, p2);
+        assert!(matches!(msg(HM_SET_ACTIVE_WINDOW, other, other), ApiResult::Normal(0)));
+        assert!(matches!(msg(HM_EXT_HELP, 0, 0), ApiResult::Normal(HMERR_HELPITEM_NOT_FOUND)));
+        assert!(matches!(msg(HM_SET_ACTIVE_WINDOW, frame, frame), ApiResult::Normal(0)));
+        assert!(matches!(msg(HM_EXT_HELP, 0, 0), ApiResult::Normal(0)), "frame's extended panel");
+        // Resource tables: window 7's extended panel is 0 there.
+        {
+            let mut res = l.shared.resource_mgr.lock_or_recover();
+            words(0x0010_3200, &[7, 30, 0xFFFF, 0, 0]);
+            words(0x0010_3300, &[2, 10, 130, 0]);
+            res.add(0, help_table::RT_HELPTABLE, 40, 0x0010_3200, 10);
+            res.add(0, help_table::RT_HELPSUBTABLE, 30, 0x0010_3300, 8);
+        }
+        let solo = instance_with(&l, b"WPHELP.HLP");
+        assert_eq!(l.win_load_help_table(TID, solo, 40, 0), 1);
+        let third = l.shared.window_mgr.lock_or_recover().create_window("F".into(), HWND_DESKTOP, 0);
+        l.shared.window_mgr.lock_or_recover().get_window_mut(third).unwrap().id = 7;
+        assert_eq!(l.win_associate_help_instance(TID, solo, third), 1);
+        assert!(matches!(l.help_request(TID, third, -1, 7, 10), ApiResult::Normal(0)));
+        assert_eq!(sent(l.dispatch_builtin_control(solo, HM_EXT_HELP, 0, 0)), (third, HM_EXT_HELP_UNDEFINED, 0, 0));
+        // Keys help asks the active window; contents and index.
+        assert_eq!(sent(l.dispatch_builtin_control(solo, HM_KEYS_HELP, 0, 0)), (third, HM_QUERY_KEYS_HELP, 0, 0));
+        assert!(matches!(l.dispatch_builtin_control(solo, HM_HELP_CONTENTS, 0, 0), ApiResult::Normal(0)));
+        assert_eq!(l.help_contents(solo).unwrap().text.split(|&b| b == b'\n').next().unwrap(), b"Objects\r");
+        assert!(matches!(l.dispatch_builtin_control(solo, HM_HELP_INDEX, 0, 0), ApiResult::Normal(HMERR_INDEX_NOT_FOUND)));
     }
 
     /// A library on a drive: as given, then on the HELP path; it comes

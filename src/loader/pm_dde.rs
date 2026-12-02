@@ -191,7 +191,7 @@ impl super::Loader {
     }
 
     /// Steps that send `msg` to `hwnd` (after its queue's send hooks).
-    fn dde_send_steps(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Vec<CallStep> {
+    pub(super) fn dde_send_steps(&self, tid: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Vec<CallStep> {
         let (pfn, hmq, caller) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let w = wm.get_window(hwnd);

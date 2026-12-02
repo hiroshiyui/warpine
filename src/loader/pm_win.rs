@@ -210,6 +210,9 @@ impl super::Loader {
                         win.x = def_x; win.y = def_y;
                         win.cx = FRAME_DEFAULT_CX; win.cy = FRAME_DEFAULT_CY;
                         win.frame_flags = fl_create_flags;
+                        // ulFrameId: the frame window's identifier, as well
+                        // as its resources' (PM Reference).
+                        win.id = id_resources & 0xFFFF;
                         // The frame's FS_* border style follows its flags,
                         // as WM_UPDATEFRAME reads it back (pm_frame.rs).
                         win.style = style | super::pm_frame::border_style(fl_create_flags);

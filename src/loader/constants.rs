@@ -2433,12 +2433,26 @@ pub const HINI_SYSTEMPROFILE: u32 = 0xFFFF_FFFE; // (HINI)-2
 pub const HM_MSG_BASE:          u32 = 0x0220;
 pub const HM_DISMISS_WINDOW:    u32 = HM_MSG_BASE + 0x0001;
 pub const HM_DISPLAY_HELP:      u32 = HM_MSG_BASE + 0x0002;
+pub const HM_EXT_HELP:          u32 = HM_MSG_BASE + 0x0003;
 pub const HM_SET_ACTIVE_WINDOW: u32 = HM_MSG_BASE + 0x0004;
+pub const HM_HELP_INDEX:        u32 = HM_MSG_BASE + 0x000A;
+pub const HM_HELP_CONTENTS:     u32 = HM_MSG_BASE + 0x000B;
+pub const HM_KEYS_HELP:         u32 = HM_MSG_BASE + 0x000C;
+// What the Help Manager sends the application's active window.
+pub const HM_ERROR:                 u32 = HM_MSG_BASE + 0x000E;
+pub const HM_HELPSUBITEM_NOT_FOUND: u32 = HM_MSG_BASE + 0x000F;
+pub const HM_QUERY_KEYS_HELP:       u32 = HM_MSG_BASE + 0x0010;
+pub const HM_EXT_HELP_UNDEFINED:    u32 = HM_MSG_BASE + 0x0012;
 pub const HM_CONTROL:           u32 = HM_MSG_BASE + 0x0024;
 // HM_DISPLAY_HELP's mp2: mp1 is a panel number, or a panel name.
 pub const HM_RESOURCEID: u32 = 0;
 pub const HM_PANELNAME:  u32 = 1;
 // What a help instance answers when it cannot show a panel (<pmhelp.h>).
+pub const HMERR_HELPTABLE_UNDEFINE:       u32 = 0x0000_1009;
+pub const HMERR_HELPITEM_NOT_FOUND:       u32 = 0x0000_100B;
+pub const HMERR_INVALID_HELPSUBITEM_SIZE: u32 = 0x0000_100C;
+pub const HMERR_INDEX_NOT_FOUND:          u32 = 0x0000_2001;
+pub const HMERR_CONTENT_NOT_FOUND:        u32 = 0x0000_2002;
 pub const HMERR_OPEN_LIB_FILE:    u32 = 0x0000_2003;
 pub const HMERR_INVALID_LIB_FILE: u32 = 0x0000_2006;
 pub const HMERR_PANEL_NOT_FOUND:  u32 = 0x0000_2010;

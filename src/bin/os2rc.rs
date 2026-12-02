@@ -51,6 +51,8 @@ mod consts {
     pub const RT_RCDATA: u16 = 9;
     pub const RT_MESSAGE: u16 = 10;
     pub const RT_DLGINCLUDE: u16 = 11;
+    pub const RT_HELPTABLE: u16 = 18;
+    pub const RT_HELPSUBTABLE: u16 = 19;
     pub const RT_DEFAULTICON: u16 = 22;
     /// The name the default-icon copy of pointer 1 (and DEFAULTICON) gets.
     pub const DEFAULTICON_NAME: u16 = 22;
@@ -63,6 +65,9 @@ mod consts {
     pub const MF_PRELOAD: u16 = 0x0040;
     pub const MF_DISCARDABLE: u16 = 0x1000;
     pub const DEFAULT_FLAGS: u16 = MF_DISCARDABLE | MF_PURE | MF_MOVEABLE;
+    /// The high word of a help table's subtable that names a
+    /// HELPSUBTABLE resource instead of pointing at one.
+    pub const HELP_RESOURCE_MARK: u16 = 0xFFFF;
     /// Accelerator tables and bitmaps are not discardable.
     pub const ACCEL_FLAGS: u16 = MF_PURE | MF_MOVEABLE;
     pub const BITMAP_FLAGS: u16 = MF_PURE | MF_MOVEABLE;
@@ -473,13 +478,70 @@ impl<'a> Parser<'a> {
                     let data = encode_dialog(&item, self.codepage, loc)?;
                     self.push(RT_DIALOG, name, flags, data);
                 }
-                "HELPTABLE" | "HELPSUBTABLE" | "ASSOCTABLE" | "FONTDIR" => {
+                "HELPTABLE" => {
+                    let name = self.word("a resource id")?;
+                    let flags = self.options(DEFAULT_FLAGS);
+                    let data = self.help_table()?;
+                    self.push(RT_HELPTABLE, name, flags, data);
+                }
+                "HELPSUBTABLE" => {
+                    let name = self.word("a resource id")?;
+                    let flags = self.options(DEFAULT_FLAGS);
+                    let data = self.help_subtable()?;
+                    self.push(RT_HELPSUBTABLE, name, flags, data);
+                }
+                "ASSOCTABLE" | "FONTDIR" => {
                     return err(loc, format!("{k} is not supported yet"));
                 }
                 other => return err(loc, format!("unknown statement {other}")),
             }
         }
         Ok(())
+    }
+
+    /// A HELPTABLE's body (IPF Programming Guide, "Defining Help Tables as
+    /// Resources"): `HELPITEM window, subtable, extended-panel` lines, each
+    /// written as the in-memory `HELPTABLE` entry with the subtable as a
+    /// resource (its id, then 0xFFFF), and a 0 word after the last (as
+    /// Open Watcom's wrc writes them).
+    fn help_table(&mut self) -> Result<Vec<u8>> {
+        self.begin()?;
+        let mut out = Vec::new();
+        while !self.at_end() {
+            if self.keyword()? != "HELPITEM" { return err(self.loc(), "expected HELPITEM"); }
+            let window = self.word("a window id")?;
+            self.eat(",");
+            let subtable = self.word("a help subtable id")?;
+            self.eat(",");
+            let extended = self.word("an extended help panel")?;
+            for w in [window, subtable, HELP_RESOURCE_MARK, extended] { out.extend_from_slice(&w.to_le_bytes()); }
+        }
+        self.end()?;
+        out.extend_from_slice(&0u16.to_le_bytes());
+        Ok(out)
+    }
+
+    /// A HELPSUBTABLE's body: an optional `SUBITEMSIZE n` (default 2),
+    /// then `HELPSUBITEM field, panel [, integer…]` lines; written as the
+    /// size, each item's words and a 0 word.
+    fn help_subtable(&mut self) -> Result<Vec<u8>> {
+        let size = if self.at_keyword("SUBITEMSIZE") {
+            self.pos += 1;
+            let n = self.word("a subitem size")?;
+            if n < 2 { return err(self.loc(), "SUBITEMSIZE must be at least 2"); }
+            n
+        } else { 2 };
+        self.begin()?;
+        let mut out = size.to_le_bytes().to_vec();
+        while !self.at_end() {
+            if self.keyword()? != "HELPSUBITEM" { return err(self.loc(), "expected HELPSUBITEM"); }
+            let mut words = vec![self.word("a field id")?];
+            while self.eat(",") { words.push(self.word("a help subitem value")?); }
+            for w in words { out.extend_from_slice(&w.to_le_bytes()); }
+        }
+        self.end()?;
+        out.extend_from_slice(&0u16.to_le_bytes());
+        Ok(out)
     }
 
     /// RCDATA and CTLDATA items, separated by commas: strings (with their
@@ -1021,6 +1083,20 @@ mod tests {
                               MESSAGETABLE\nBEGIN\n  1, \"msg\"\nEND\nRCDATA 9\nBEGIN\n  1, 2L, \"ab\", -1\nEND\n", &[])
             .expect("compile");
         assert_eq!(write_res(&r), hex(WRC_TABLES));
+    }
+
+    /// Help tables (IPF Programming Guide): the bytes Open Watcom's wrc
+    /// writes for this script.
+    #[test]
+    fn help_tables_match_wrc() {
+        let r = compile_text("HELPTABLE 100\nBEGIN\n  HELPITEM 1, 200, 300\n  HELPITEM 2, 201, 301\nEND\n\
+                              HELPSUBTABLE 200\nBEGIN\n  HELPSUBITEM 10, 1000\n  HELPSUBITEM 11, 1001\nEND\n\
+                              HELPSUBTABLE 201\nSUBITEMSIZE 3\nBEGIN\n  HELPSUBITEM 20, 2000, 7\nEND\n", &[]).expect("compile");
+        assert_eq!(write_res(&r), hex("ff1200ff64003010120000000100c800ffff2c010200c900ffff2d010000ff1300ffc80030100c00000002000a00e8030b00e9030000ff1300ffc90030100a00000003001400d00707000000"));
+        let e = compile_text("HELPSUBTABLE 1\nSUBITEMSIZE 1\nBEGIN\nEND\n", &[]).unwrap_err();
+        assert!(e.contains("at least 2"), "{e}");
+        let e = compile_text("HELPTABLE 1\nBEGIN\n  HELPSUBITEM 1, 2\nEND\n", &[]).unwrap_err();
+        assert!(e.contains("expected HELPITEM"), "{e}");
     }
 
     #[test]

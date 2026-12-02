@@ -384,6 +384,15 @@ pub(crate) enum ChainThen {
     /// The kernel made its own `Repository` to ask for class `id`'s
     /// `dllname` (`som.rs`, ADR-0145 addendum): now ask it.
     SomIrRepository { id: u32, why: super::som::DllNameFor },
+    /// The Help Manager sent `HM_HELPSUBITEM_NOT_FOUND` to `active`
+    /// (`helpmgr.rs`): FALSE shows the extended help panel.
+    HelpSubitemNotFound { help: u32, active: u32, extended: u16 },
+    /// The Help Manager sent `HM_QUERY_KEYS_HELP` (`helpmgr.rs`): show the
+    /// panel it gave.
+    HelpKeys { help: u32 },
+    /// The `HK_HELP` hooks ran (`pm_message.rs`): unless one returned
+    /// TRUE, the Help Manager answers the request.
+    HelpAfterHooks { hwnd: u32, mode: i32, topic: u32, sub: u32 },
     /// `somInterfaceRepository` loaded the `Repository` class from
     /// SOMIR.DLL (`som.rs`): free the strings at `block`, make one.
     SomIrClassLoaded { block: u32 },
@@ -524,6 +533,11 @@ impl Loader {
                 self.som_find_class_named(chain, id, major, minor, file),
             ChainThen::SomFindInFile { mgr, id, major, minor } => self.som_find_in_file(chain, mgr, id, major, minor),
             ChainThen::SomIrRepository { id, why } => self.som_ir_repository_made(chain, id, why),
+            ChainThen::HelpSubitemNotFound { help, active, extended } => self.help_subitem_answered(chain, help, active, extended),
+            ChainThen::HelpKeys { help } => self.help_keys_answered(chain, help),
+            ChainThen::HelpAfterHooks { hwnd, mode, topic, sub } => {
+                if chain.stopped { ChainEnd::Return(0) } else { super::helpmgr::chain_end(self.help_request(chain.tid, hwnd, mode, topic, sub)) }
+            }
             ChainThen::SomIrClassLoaded { block } => self.som_ir_class_loaded(chain, block),
             ChainThen::SomDllName { id, block, why } => self.som_dllname_done(chain, id, block, why),
             ChainThen::HitTest { hwnd, after } => self.hit_test_done(hwnd, after, chain),

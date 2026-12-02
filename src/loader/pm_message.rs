@@ -246,9 +246,6 @@ impl Loader {
             return ApiResult::Normal(0);
         }
         let procs = self.hooks_to_call(tid, hmq, HK_HELP);
-        if procs.is_empty() {
-            return ApiResult::Normal(0);
-        }
         let (args, rect) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let id = |h: u32| wm.get_window(h).map_or(0, |w| w.id);
@@ -265,10 +262,16 @@ impl Loader {
             let rect: [u32; RECTL_WORDS] = [x as u32, y as u32, x.saturating_add(cx) as u32, y.saturating_add(cy) as u32];
             ([MOCK_HAB, mode as u32, topic, sub, 0], rect)
         };
+        // Then the Help Manager (ADR-0143 addendum), unless a hook took
+        // the request (TRUE).
+        let (mode, topic, sub) = (args[1] as i32, args[2], args[3]);
+        if procs.is_empty() {
+            return self.help_request(tid, target, mode, topic, sub);
+        }
         let steps = procs.into_iter()
             .map(|p| CallStep::hook_with_block(p, args.to_vec(), rect.to_vec(), args.len() - 1, true))
             .collect();
-        self.start_chain(CallChain::new(tid, steps, true, ChainThen::Return(0)))
+        self.start_chain(CallChain::new(tid, steps, true, ChainThen::HelpAfterHooks { hwnd: target, mode, topic, sub }))
     }
 }
 
