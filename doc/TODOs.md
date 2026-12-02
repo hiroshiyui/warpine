@@ -11,7 +11,7 @@ The common object classes and the UI widgets come next: applications and the Wor
 3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views (`wpOpen`, `wpClose`, `wpViewObject`), icons, pop-up menus (on phase 1), `wpCopyObject` / `wpMoveObject`, file objects' handles (`wpQueryHandle`, `WinQueryObject` of a path). Every class inherits it.
 4. **Containers** (Controls): grid squares; what `WPFolder`'s views stand on. (Edits kept on focus loss and `CA_OWNERPAINTBACKGROUND` done.)
 5. **`WPFolder`'s views and the classes a desktop needs**: icon, tree and details views on `WC_CONTAINER` (on phase 4), icon positions, sorting, system folder IDs; `WPProgram`, `WPDesktop`, shadows (an ADR-0129 addendum first).
-6. **Sliders and value sets** (Controls): `CSN_QUERYBACKGROUNDCOLOR`, `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`, a `wrc` dialog with `CTLDATA` in a sample.
+6. **Sliders and value sets** (Controls): `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` (when they are sent and what they cover is not described publicly). The rest is done.
 
 ## Security
 
@@ -50,7 +50,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): grid squares (`GRIDINFO.pGrid`, `CN_GRIDRESIZED`); records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068): `DrgAcceptDroppedFiles`, `DrgQueryFormat`; lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
-- [ ] **Sliders, value sets**: `CSN_QUERYBACKGROUNDCOLOR`; `VN_HELP`, `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING`; a `wrc` dialog with `CTLDATA` in a sample.
+- [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 - [ ] **Text controls**: `SV_MENUROLLUPDELAY`, `SV_SWAPBUTTON` and the double-click values acting (kept, not applied); hide the cursor while a frame is tracked.
 
 **Dialogs, menus, message boxes**

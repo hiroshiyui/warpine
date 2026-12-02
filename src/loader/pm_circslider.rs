@@ -26,8 +26,11 @@
 //! the tick increment, Home / End go to the ends); the notifications'
 //! mp2 (the new value as a SHORT; `CSN_SETFOCUS`: TRUE or FALSE), sent
 //! after a change by the user or `CSM_SETVALUE`, `CSN_TRACKING` while the
-//! dial is dragged; held − / + buttons repeat. `CSN_QUERYBACKGROUNDCOLOR`
-//! is not sent. `CSM_SETBITMAPDATA`'s pictures replace the button glyphs,
+//! dial is dragged; held − / + buttons repeat. Each paint asks the owner
+//! for the background (`CSN_QUERYBACKGROUNDCOLOR`, mp2 NULL): a `CLR_*` /
+//! `SYSCLR_*` answer other than 0 paints it, and the slider repaints when
+//! the answer changes (TODO(unverified): 0 — `WinDefWindowProc`'s answer,
+//! also `CLR_BACKGROUND` — keeps the default background). `CSM_SETBITMAPDATA`'s pictures replace the button glyphs,
 //! stretched to the buttons.
 
 use super::constants::*;
@@ -68,12 +71,14 @@ pub struct CircState {
     pub held: Option<Held>,
     /// `CSBITMAPDATA` (left up, left down, right up, right down).
     pub bitmaps: [u32; 4],
+    /// The background the owner chose (`CSN_QUERYBACKGROUNDCOLOR`), RGB.
+    pub background: Option<u32>,
 }
 
 impl Default for CircState {
     fn default() -> Self {
         CircState { low: 0, high: DEFAULT_HIGH, value: 0, scroll: DEFAULT_SCROLL, tick: DEFAULT_TICK,
-                    held: None, bitmaps: [0; 4] }
+                    held: None, bitmaps: [0; 4], background: None }
     }
 }
 
@@ -406,13 +411,35 @@ impl Loader {
         true
     }
 
+    /// The owner answered `CSN_QUERYBACKGROUNDCOLOR` with `index` (a
+    /// `CLR_*` / `SYSCLR_*` value, 0 for none): a changed background
+    /// repaints the slider.
+    pub(super) fn circslider_background_answered(&self, hwnd: u32, index: u32) {
+        let rgb = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (index != 0).then(|| wm.index_rgb(index))
+        };
+        let changed = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window_mut(hwnd).and_then(|w| w.circslider.as_mut())
+                .is_some_and(|s| std::mem::replace(&mut s.background, rgb) != rgb)
+        };
+        if changed { self.repaint_control(hwnd); }
+    }
+
     /// WC_CIRCULARSLIDER: the dial with its ticks, knob and value, the − / +
     /// buttons and the window text under it.
     pub(super) fn paint_circslider(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32), text: &str) {
         let Some((style, _, _, s)) = self.circ_info(hwnd) else { return };
         let g = Geometry::new(style, cx, cy);
         let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd;
-        p.fill((x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd));
+        p.fill((x, y, x + cx - 1, y + cy - 1), s.background.unwrap_or_else(|| self.control_background(hwnd)));
+        {
+            use super::pm_owner::{OwnerCall, OwnerCallKind};
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let call = OwnerCall { control: hwnd, kind: OwnerCallKind::CircSliderBackground };
+            if !wm.owner_calls.contains(&call) { wm.queue_owner_call(call); }
+        }
         let at = |a: f32, d: f32| { let (px, py) = g.at(a, d); (x + px, y + py) };
         // The dial.
         // Anti-aliased (ADR-0140 addendum): the edge, then the face inside it.
@@ -509,6 +536,32 @@ mod tests {
         l.circslider_message(h, WM_BUTTON1UP, at(g.center), 0);
         l.circslider_message(h, WM_TIMER, TID_SCROLL, 0);
         assert_eq!(value(&l), 3, "released: no more steps");
+    }
+
+    #[test]
+    fn the_owner_chooses_the_background() {
+        use super::super::pm_owner::{OwnerCall, OwnerCallKind};
+        const CLR_RED: u32 = 2;
+        let l = Loader::new_mock();
+        let h = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let h = wm.create_window(CLASS_CIRCSLIDER.into(), 0, hmq);
+            let w = wm.get_window_mut(h).unwrap();
+            (w.cx, w.cy) = (120, 100 + CONTROL_LINE_H);
+            h
+        };
+        let call = OwnerCall { control: h, kind: OwnerCallKind::CircSliderBackground };
+        let p = Painter::new(&l, 0, h);
+        l.paint_circslider(&p, h, (0, 0, 120, 100 + CONTROL_LINE_H), "");
+        l.paint_circslider(&p, h, (0, 0, 120, 100 + CONTROL_LINE_H), "");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().owner_calls.iter().filter(|&&c| c == call).count(), 1,
+                   "each paint asks, one question at a time");
+        let bg = |l: &Loader| l.circ_info(h).unwrap().3.background;
+        l.circslider_background_answered(h, CLR_RED);
+        assert_eq!(bg(&l), Some(0x00FF_0000), "a colour index, as RGB");
+        l.circslider_background_answered(h, 0);
+        assert_eq!(bg(&l), None, "0: the default background");
     }
 
     #[test]

@@ -402,6 +402,12 @@ impl Loader {
                 ok(true)
             }
             WM_CHAR => ok(self.valueset_char(hwnd, style, &s, mp1, mp2)),
+            // Help (F1, WM_HELP): the owner hears VN_HELP with the
+            // selection cursor's row and column.
+            WM_HELP => {
+                self.shared.window_mgr.lock_or_recover().notify_owner(hwnd, VN_HELP, rc(s.cursor));
+                ok(true)
+            }
             super::pm_drag::WM_BEGINDRAG if style & WS_DISABLED == 0 => ok(self.valueset_init_drag(hwnd, &lay, &s, mp1)),
             // mp2 = the item: a handle, colour or index, or a text item's PSZ.
             VM_SETITEM => {
@@ -1009,6 +1015,8 @@ mod tests {
         // Enter: VN_ENTER, and the key goes on to the owner.
         assert_eq!(f.key(VK_NEWLINE, 0), 0);
         assert_eq!(f.notes(), vec![(VN_ENTER, rc((1, 4)))]);
+        f.send(WM_HELP, 0, 0);
+        assert_eq!(f.notes(), vec![(VN_HELP, rc((1, 4)))], "help names the cursor's item");
         f.key(VK_NEWLINE, 0);
         let wm = f.loader.shared.window_mgr.lock_or_recover();
         let mq = wm.get_mq(f.hmq).unwrap();

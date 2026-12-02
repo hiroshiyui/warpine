@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_ctldata_test.rc - a dialog whose slider and value set take their
+   control data from CTLDATA (SLDCDATA, VSCDATA), and a circular slider */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_ctldata_test.h"
+
+DLGTEMPLATE ID_DLG LOADONCALL MOVEABLE DISCARDABLE
+BEGIN
+    DIALOG "Control data", ID_DLG, 40, 60, 220, 130, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        /* SLDCDATA: cbSize (a ULONG: two words, as wrc writes every CTLDATA
+           number in two bytes), scale 1 = 6 increments 30 apart, scale 2 = 3. */
+        CONTROL "", ID_SLIDER, 8, 92, 200, 26, WC_SLIDER,
+                SLS_HORIZONTAL | SLS_BUTTONSLEFT | WS_VISIBLE | WS_TABSTOP
+                CTLDATA 12, 0, 6, 30, 3, 0
+        /* VSCDATA: cbSize (two words), 2 rows, 3 columns. */
+        CONTROL "", ID_VALUESET, 8, 10, 120, 70, WC_VALUESET,
+                VS_RGB | VS_BORDER | WS_VISIBLE | WS_TABSTOP
+                CTLDATA 8, 0, 2, 3
+        CONTROL "Dial", ID_DIAL, 140, 10, 70, 70, WC_CIRCULARSLIDER,
+                CSS_POINTSELECT | WS_VISIBLE | WS_TABSTOP
+    END
+END

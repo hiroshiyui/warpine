@@ -200,7 +200,7 @@ impl WindowManager {
     }
 
     /// A colour index (`CLR_*`, `SYSCLR_*`) as RGB.
-    fn index_rgb(&self, index: u32) -> u32 {
+    pub(super) fn index_rgb(&self, index: u32) -> u32 {
         self.sys_colors.get(index as i32).unwrap_or_else(|| default_color(index))
     }
 

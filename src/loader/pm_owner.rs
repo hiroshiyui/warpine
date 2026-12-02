@@ -136,6 +136,10 @@ pub enum OwnerCallKind {
     /// rclBackground, idWindow); TRUE: the program painted it, and the
     /// container draws its contents over it (`pm_container.rs`).
     ContainerBackground,
+    /// `WM_CONTROL(CSN_QUERYBACKGROUNDCOLOR)` from a circular slider, mp2
+    /// NULL: the owner returns the background's colour index
+    /// (`pm_circslider.rs`).
+    CircSliderBackground,
     /// A subclassed frame lays itself out (`pm_frame.rs`): `count` `None`
     /// asks `WM_QUERYFRAMECTLCOUNT`, `Some(n)` sends `WM_FORMATFRAME` with
     /// room for `n` `SWP`s, which are applied when it returns.
@@ -397,6 +401,10 @@ impl Loader {
             OwnerCallKind::ControlPointer { hptr } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROLPOINTER, mp1: id & 0xFFFF, mp2: hptr, block: Vec::new(), hps: 0,
             },
+            OwnerCallKind::CircSliderBackground => OwnerSetup::Call {
+                wnd_proc, owner, msg: WM_CONTROL,
+                mp1: (CSN_QUERYBACKGROUNDCOLOR << 16) | (id & 0xFFFF), mp2: 0, block: Vec::new(), hps: 0,
+            },
             OwnerCallKind::ContainerValue { code, mp2 } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROL,
                 mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2, block: Vec::new(), hps: 0,
@@ -642,6 +650,7 @@ impl Loader {
             }
             OwnerCallKind::ContainerDrawItem { .. } => {}
             OwnerCallKind::ContainerBackground => self.container_background_done(call.control, result != 0),
+            OwnerCallKind::CircSliderBackground => self.circslider_background_answered(call.control, result),
             OwnerCallKind::UserButton | OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::EraseBackground | OwnerCallKind::SyncPaint

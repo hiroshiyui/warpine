@@ -1137,6 +1137,7 @@ typedef struct _USERBUTTON {
 #define PS_NORESET                 0x8000
 #define QWL_MIN                    (-11)
 #define SLDERR_INVALID_PARAMETERS  (-1)
+#define VSERR_INVALID_PARAMETERS   (-1)
 #define PM_MODEL_1X                0
 #define PM_MODEL_2X                1
 #define NERR_BASE                  2100

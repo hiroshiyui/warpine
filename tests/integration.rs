@@ -5593,6 +5593,14 @@ fn gui_pm_presparam_test_matches_golden() {
                      "2000 dump {dump}\n2100 quit\n");
 }
 
+/// pm_ctldata_test: a wrc dialog whose slider and value set take SLDCDATA /
+/// VSCDATA from CTLDATA, VN_HELP from a value set, and a circular slider
+/// asking its owner for the background (CSN_QUERYBACKGROUNDCOLOR).
+#[test]
+fn gui_pm_ctldata_test_reads_control_data_and_asks_the_owner() {
+    assert_sample_checks_pass("samples/pm_ctldata_test/pm_ctldata_test.exe", "pm_ctldata_test", 8);
+}
+
 /// pm_slider_valueset_test (same frame placement as pm_scroll_test: client
 /// from screen (34, 52), PM y = 511 − screen y): slider 10 at client
 /// (20, 330) 300 × 60 has its shaft across client y 360, its two buttons at
