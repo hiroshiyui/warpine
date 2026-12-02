@@ -1,14 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The default assets pack (ADR-0141): Warpine's own system icons, embedded
-// in the binary from `assets/` (CC-BY-SA 4.0, `assets/README.md`).
+// The default assets pack (ADR-0141): Warpine's own system icons and
+// pointers, embedded in the binary from `assets/` (CC-BY-SA 4.0,
+// `assets/README.md`).
 //
 // Each icon is a 32 × 32 PNG whose pels are opaque or transparent, decoded
 // once, at its first use, into the icon pels the loader draws (`0xRRGGBB`,
-// `None` transparent, top row first). Only these embedded files reach the
-// decoder.
+// `None` transparent, top row first). Each pointer is a 32 × 32 PNG with
+// its alpha, decoded once into the image the host cursor shows, its hot
+// spot from the manifest. Only these embedded files reach the decoder.
 
-use std::sync::OnceLock;
+use std::sync::{Arc, OnceLock};
+
+use super::pointer::{PointerImage, SystemPointer};
 
 use crate::loader::constants::{
     SPTR_APPICON, SPTR_FILE, SPTR_FOLDER, SPTR_ICONERROR, SPTR_ICONINFORMATION, SPTR_ICONQUESTION,
@@ -51,6 +55,35 @@ pub fn icon(sptr: u32) -> Option<&'static [Option<u32>]> {
     let at = ICONS.iter().position(|&(s, _)| s == sptr)?;
     let all = DECODED.get_or_init(|| ICONS.iter().map(|&(_, png)| icon_from_png(png)).collect());
     all[at].as_deref()
+}
+
+/// The pointers' manifest: each system pointer, its file and its hot spot
+/// (pels from the top-left; `assets/src/pointers.py` lists the same).
+static POINTERS: [(SystemPointer, &[u8], (i32, i32)); 9] = [
+    (SystemPointer::Arrow, asset!("pointers/arrow.png"), (1, 1)),
+    (SystemPointer::Text, asset!("pointers/text.png"), (15, 15)),
+    (SystemPointer::Wait, asset!("pointers/wait.png"), (15, 15)),
+    (SystemPointer::Move, asset!("pointers/move.png"), (15, 15)),
+    (SystemPointer::SizeNwse, asset!("pointers/sizenwse.png"), (15, 15)),
+    (SystemPointer::SizeNesw, asset!("pointers/sizenesw.png"), (15, 15)),
+    (SystemPointer::SizeWe, asset!("pointers/sizewe.png"), (15, 15)),
+    (SystemPointer::SizeNs, asset!("pointers/sizens.png"), (15, 15)),
+    (SystemPointer::Illegal, asset!("pointers/illegal.png"), (15, 15)),
+];
+
+static DECODED_POINTERS: OnceLock<Vec<Option<Arc<PointerImage>>>> = OnceLock::new();
+
+/// The pack's image of system pointer `sp`, or `None` when it has none (or
+/// its file did not decode): the host's own cursor shows then.
+pub fn pointer(sp: SystemPointer) -> Option<Arc<PointerImage>> {
+    let at = POINTERS.iter().position(|&(p, _, _)| p == sp)?;
+    let all = DECODED_POINTERS.get_or_init(|| POINTERS.iter().map(|&(_, png, (hot_x, hot_y))| {
+        let (width, height, rgba) = decode_rgba(png)?;
+        let fits = width == ICON_SIZE && height == ICON_SIZE && (0..width as i32).contains(&hot_x)
+                   && (0..height as i32).contains(&hot_y);
+        fits.then(|| Arc::new(PointerImage { width, height, hot_x, hot_y, rgba }))
+    }).collect());
+    all[at].clone()
 }
 
 /// A 32 × 32 RGBA PNG as icon pels: transparent below half alpha.
@@ -104,6 +137,28 @@ mod tests {
         }
         assert_eq!(icon(SPTR_APPICON), icon(SPTR_PROGRAM), "the default application icon");
         assert_eq!(icon(0), None);
+    }
+
+    /// Every system pointer has an image in the pack, its hot spot on a
+    /// drawn pel or next to one, and each looks different.
+    #[test]
+    fn every_pointer_decodes() {
+        let all = [SystemPointer::Arrow, SystemPointer::Text, SystemPointer::Wait, SystemPointer::Move,
+                   SystemPointer::SizeNwse, SystemPointer::SizeNesw, SystemPointer::SizeWe, SystemPointer::SizeNs,
+                   SystemPointer::Illegal];
+        let mut seen: Vec<Arc<PointerImage>> = Vec::new();
+        for sp in all {
+            let img = pointer(sp).unwrap_or_else(|| panic!("{sp:?} decodes"));
+            assert_eq!((img.width, img.height, img.rgba.len()), (ICON_SIZE, ICON_SIZE, (ICON_SIZE * ICON_SIZE * 4) as usize));
+            let alpha = |x: i32, y: i32| img.rgba[((y * ICON_SIZE as i32 + x) * 4 + 3) as usize];
+            let near = (-1..=1).flat_map(|dy| (-1..=1).map(move |dx| (dx, dy)))
+                .any(|(dx, dy)| alpha(img.hot_x + dx, img.hot_y + dy) > 0);
+            assert!(near, "{sp:?}: the hot spot is on the drawing");
+            assert_eq!(alpha(0, ICON_SIZE as i32 - 1), 0, "{sp:?}: a transparent corner");
+            assert!(seen.iter().all(|s| s.rgba != img.rgba), "{sp:?} is its own");
+            seen.push(img);
+        }
+        assert_eq!(pointer(SystemPointer::Arrow).map(|i| (i.hot_x, i.hot_y)), Some((1, 1)), "the arrow's tip");
     }
 
     /// Only a 32 × 32 image is an icon; what does not decode gives none.

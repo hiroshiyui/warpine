@@ -33,3 +33,7 @@ IBM's own icons, pointers and sounds are proprietary and are not used, copied, t
 ## Addendum (2026-12-02): the icons
 
 The first step brings the icons: the message-box icons and the file, files, folder and program icons (`SPTR_APPICON` the program's), drawn by `assets/src/icons.py` (Pillow, shapes at eight times the size, scaled down) and committed with the script. They are 32 × 32 only: nothing shows a 16 × 16 system icon yet, so the small size comes with its first user. Pels stay opaque or transparent (alpha at least half), as the icon pels the loader draws are. `warpine --licenses` carries the pack's notice with the licence's address; the full text is in `assets/LICENSES/`.
+
+## Addendum (2026-12-02): the pointers
+
+The second step brings the pointers: the arrow, I-beam, hourglass (Warpine's own wait pointer), move and the four sizing arrows and the illegal pointer, drawn by `assets/src/pointers.py` as white shapes with black outlines and kept with their alpha. `HostPointer` makes a colour cursor of each the first time it is shown and keeps it; SDL's system cursor of the same kind shows only when the colour cursor cannot be made. The hot spots are in the manifest: the arrow's tip, the centre for the others.

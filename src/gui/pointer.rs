@@ -5,8 +5,10 @@
 // API threads decide which pointer PM shows (`loader::pm_pointer`) and send
 // its shape with `GUIMessage::SetPointer`; SDL cursors are not `Send`, so
 // they are created and kept here, on the GUI thread. A system pointer
-// (`SPTR_*`) becomes the nearest SDL system cursor; a pointer loaded from
-// a resource becomes an SDL colour cursor built from its RGBA image.
+// (`SPTR_*`) becomes an SDL colour cursor of its image in the assets pack
+// (ADR-0141), the same on every host; the nearest SDL system cursor only
+// when that cannot be made. A pointer loaded from a resource becomes an SDL
+// colour cursor built from its RGBA image.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -15,7 +17,8 @@ use log::debug;
 use sdl3::mouse::{Cursor, MouseUtil, SystemCursor};
 use sdl3::pixels::PixelFormat;
 
-/// The PM system pointers that have an SDL system cursor of the same kind.
+/// The PM system pointers: each has an image in the assets pack and an SDL
+/// system cursor of the same kind (the fallback).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SystemPointer {
     Arrow,
@@ -32,7 +35,7 @@ pub enum SystemPointer {
 }
 
 impl SystemPointer {
-    /// The SDL system cursor shown for it.
+    /// The SDL system cursor shown for it when the pack's image cannot be.
     pub fn sdl_cursor(self) -> SystemCursor {
         match self {
             SystemPointer::Arrow => SystemCursor::Arrow,
@@ -69,8 +72,8 @@ pub enum PointerShape {
 /// The host cursor, owned by the GUI thread.
 pub struct HostPointer {
     mouse: MouseUtil,
-    /// System cursors created so far (SDL keeps showing a cursor only while
-    /// it exists).
+    /// The system pointers' cursors created so far, the pack's images or
+    /// SDL's own (SDL keeps showing a cursor only while it exists).
     system: HashMap<SystemPointer, Cursor>,
     /// The colour cursor of the image shown now.
     image: Option<Cursor>,
@@ -93,9 +96,11 @@ impl HostPointer {
             None => self.mouse.show_cursor(false),
             Some(PointerShape::System(sp)) => {
                 if !self.system.contains_key(sp) {
-                    match Cursor::from_system(sp.sdl_cursor()) {
+                    let pack = super::assets::pointer(*sp).and_then(|img| color_cursor(&img)
+                        .inspect_err(|e| debug!("no colour cursor for {sp:?}: {e}")).ok());
+                    match pack.map_or_else(|| Cursor::from_system(sp.sdl_cursor()), Ok) {
                         Ok(c) => { self.system.insert(*sp, c); }
-                        Err(e) => debug!("no SDL system cursor for {sp:?}: {e}"),
+                        Err(e) => debug!("no SDL cursor for {sp:?}: {e}"),
                     }
                 }
                 if let Some(c) = self.system.get(sp) { c.set(); }
