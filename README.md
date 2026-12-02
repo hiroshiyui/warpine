@@ -35,8 +35,8 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 | **Container trees and grids.** `WC_CONTAINER` in the tree view with tree lines and expanders (`CA_TREELINE`), and in the icon view arranged on a grid (`CM_SETGRIDINFO`, `CMA_ARRANGEGRID`). Context menus (`WM_CONTEXTMENU`) and the mouse wheel reach containers too; the system icons are KDE's Breeze. | **Typography.** Presentation Manager text is drawn in the embedded IBM Plex families: fonts chosen with `GpiCreateLogFont` (face, bold, italic, size) and CJK text in four DBCS codepages. The red rules are the widths reported by `GpiQueryTextBox`. |
 | ![Animation: two Workplace Shell folder views side by side; the pointer rests on moveme.txt in "A - Icon View", becomes the file's icon while it is dragged across, and the file appears in "B - Icon View" where it was dropped](doc/screenshots/wps_folder_drag.webp) | ![The built-in CMD.EXE in a "Warpine — CMD.EXE" frame on the PM desktop: ver naming version 0.0.22, mkdir PROJECTS, echo … > HELLO.TXT, a dir listing showing PROJECTS and the 33-byte HELLO.TXT on drive C:, and type HELLO.TXT printing "Hello from the built-in CMD.EXE"](doc/screenshots/cmd_window.png) |
 | **Workplace Shell drag and drop** (animated). A button-2 drag moves `moveme.txt` from folder A's icon view into folder B's, the pointer showing the dragged object's icon: the folder views drag their records (`CN_INITDRAG`, `wpFormatDragItem`), and `wpDragOver` / `wpDrop` move the file and place its icon where it was dropped. | **Text-mode programs in a PM window.** Warpine's built-in `CMD.EXE` runs in a frame on the PM desktop, as in an OS/2 window session: `ver`, `mkdir`, an `echo` redirected into a file on drive C:, `dir` and `type`. `WARPINE_VIO=fullscreen` runs it full screen instead (the text window at the top of this page). |
-| ![Animation: the "Warpine GPI shapes test" window shrinking as its lower-right corner is dragged up and to the left with the mouse, its GPI drawing kept at the top left](doc/screenshots/pm_resize.webp) |   |
-| **Resizing a frame** (animated). Dragging the sizing border's corner resizes the frame live: the program gets `WM_SIZE` and repaints. |   |
+| ![Animation: the pointer rests on the "Warpine GPI shapes test" window's lower-right corner and becomes Breeze's diagonal sizing pointer, then the corner is dragged up and to the left and the window shrinks, its GPI drawing kept at the top left](doc/screenshots/pm_resize.webp) |   |
+| **Resizing a frame** (animated). Resting on the frame's corner shows the diagonal sizing pointer; dragging it resizes the frame live, the program getting `WM_SIZE` and repainting. |   |
 
 ### Work in progress
 
@@ -255,7 +255,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2703 unit tests (no KVM required)
+cargo test                        # 2705 unit tests (no KVM required)
 cargo test --test integration     # 266 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```

@@ -42,6 +42,11 @@
 //!   evenly spaced mouse moves ending at `(X2, Y2)`, button up there. The
 //!   events are [`DRAG_STEP_MS`] apart, so a drag takes
 //!   `(DRAG_MOVES + 1) * DRAG_STEP_MS` = 100 ms.
+//! * `drag X1 Y1 X2 Y2 MS`, `rdrag X1 Y1 X2 Y2 MS` — the same spread over
+//!   `MS` milliseconds, a move every [`DRAG_STEP_MS`] (smooth animated
+//!   screenshots).
+//! * `glide X1 Y1 X2 Y2 MS` — the pointer moves from `(X1, Y1)` to
+//!   `(X2, Y2)` over `MS` milliseconds, no button held.
 //! * `rdrag X1 Y1 X2 Y2` — the same with the right button, OS/2's drag
 //!   button; `[MOD+]...rdrag` holds modifier keys until the release (`ctrl+rdrag`
 //!   copies in a PM drag).
@@ -72,7 +77,9 @@
 //! * `quit` — end the session as if the desktop window had been closed.
 //!
 //! Steps never interleave: a step whose time falls inside a preceding `drag`
-//! or `text` starts when that one has finished.
+//! or `text` starts when that one has finished. Dumps are the exception:
+//! they change nothing and keep their own time, so an animation's frames
+//! fall among a drag's moves.
 
 use std::collections::VecDeque;
 use std::io::Write;
@@ -236,6 +243,12 @@ pub enum Action {
     /// A drag with the right button (`rdrag X1 Y1 X2 Y2`): the OS/2 drag
     /// button.
     RDrag { x1: i32, y1: i32, x2: i32, y2: i32 },
+    /// `drag` / `rdrag` with a duration (`drag X1 Y1 X2 Y2 MS`): the moves
+    /// spread over `ms`, one every [`DRAG_STEP_MS`] (smooth animations).
+    DragOver { button: Button, x1: i32, y1: i32, x2: i32, y2: i32, ms: u64 },
+    /// The pointer glides from `(x1, y1)` to `(x2, y2)` over `ms`, no
+    /// button held (`glide X1 Y1 X2 Y2 MS`).
+    Glide { x1: i32, y1: i32, x2: i32, y2: i32, ms: u64 },
     /// A button-2 drag with modifier keys held throughout (`ctrl+rdrag …`).
     ModRDrag { x1: i32, y1: i32, x2: i32, y2: i32, mods: Mods },
     /// A host file dropped on the desktop at `(x, y)` (`drop X Y PATH`),
@@ -318,9 +331,33 @@ fn push_with_mods_until(out: &mut Vec<(u64, Input)>, at: u64, end: u64, mods: Mo
 
 /// Append a drag with `button` from `(x1, y1)` to `(x2, y2)`: the press,
 /// `DRAG_MOVES` moves `DRAG_STEP_MS` apart, the release.
-fn push_drag(out: &mut Vec<(u64, Input)>, at: u64, button: Button, (x1, y1): (i32, i32), (x2, y2): (i32, i32)) {
+fn push_drag(out: &mut Vec<(u64, Input)>, at: u64, button: Button, from: (i32, i32), to: (i32, i32)) {
+    push_drag_moves(out, at, button, from, to, DRAG_MOVES);
+}
+
+/// The longest `drag` / `glide` duration taken (ms), so a script cannot ask
+/// for millions of moves.
+pub const MAX_GLIDE_MS: u64 = 60_000;
+
+/// The number of moves of a drag or glide lasting `ms`.
+fn glide_moves(ms: u64) -> u64 {
+    (ms.min(MAX_GLIDE_MS) / DRAG_STEP_MS).max(1)
+}
+
+/// The pointer's moves from `(x1, y1)` to `(x2, y2)`, `n` of them, one every
+/// [`DRAG_STEP_MS`] from `at`, with no button held.
+fn push_glide(out: &mut Vec<(u64, Input)>, at: u64, (x1, y1): (i32, i32), (x2, y2): (i32, i32), n: u64) {
+    let n = n.max(1) as i64;
+    let lerp = |a: i32, b: i32, i: i64| (a as i64 + (b as i64 - a as i64) * i / n) as i32;
+    for i in 0..=n {
+        out.push((at + i as u64 * DRAG_STEP_MS, Input::MouseMove { x: lerp(x1, x2, i), y: lerp(y1, y2, i) }));
+    }
+}
+
+fn push_drag_moves(out: &mut Vec<(u64, Input)>, at: u64, button: Button, (x1, y1): (i32, i32), (x2, y2): (i32, i32),
+                   moves: u64) {
     out.push((at, Input::MouseDown { button, x: x1, y: y1 }));
-    let n = DRAG_MOVES as i64;
+    let n = moves.max(1) as i64;
     // 64-bit so that extreme coordinates cannot overflow.
     let lerp = |a: i32, b: i32, i: i64| (a as i64 + (b as i64 - a as i64) * i / n) as i32;
     for i in 1..=n {
@@ -329,7 +366,7 @@ fn push_drag(out: &mut Vec<(u64, Input)>, at: u64, button: Button, (x1, y1): (i3
         out.push((at + i as u64 * DRAG_STEP_MS, Input::MouseDrag {
             button, x, y, dx: x.wrapping_sub(px), dy: y.wrapping_sub(py) }));
     }
-    out.push((at + (DRAG_MOVES + 1) * DRAG_STEP_MS, Input::MouseUp { button, x: x2, y: y2 }));
+    out.push((at + (n as u64 + 1) * DRAG_STEP_MS, Input::MouseUp { button, x: x2, y: y2 }));
 }
 
 impl Action {
@@ -359,6 +396,9 @@ impl Action {
             }
             &Action::Drag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Left, (x1, y1), (x2, y2)),
             &Action::RDrag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Right, (x1, y1), (x2, y2)),
+            &Action::DragOver { button, x1, y1, x2, y2, ms } =>
+                push_drag_moves(&mut out, at, button, (x1, y1), (x2, y2), glide_moves(ms)),
+            &Action::Glide { x1, y1, x2, y2, ms } => push_glide(&mut out, at, (x1, y1), (x2, y2), glide_moves(ms)),
             &Action::ModRDrag { x1, y1, x2, y2, mods } => {
                 // The keys stay down until the button comes up.
                 let end = at + (DRAG_MOVES + 1) * DRAG_STEP_MS;
@@ -449,10 +489,19 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 .ok_or_else(|| err("wheel needs X Y and notches from -64 to 64"))?,
             "dblclick" => coords(args).map(|[x, y]| Action::DblClick { x, y })
                 .ok_or_else(|| err("dblclick needs X and Y"))?,
+            "drag" | "rdrag" if args.split_whitespace().count() == 5 => {
+                let [x1, y1, x2, y2, ms] = coords(args).ok_or_else(|| err("drag needs X1 Y1 X2 Y2 [MS]"))?;
+                let button = if name == "drag" { Button::Left } else { Button::Right };
+                Action::DragOver { button, x1, y1, x2, y2, ms: u64::try_from(ms).map_err(|_| err("MS must not be negative"))? }
+            }
             "drag" => coords(args).map(|[x1, y1, x2, y2]| Action::Drag { x1, y1, x2, y2 })
-                .ok_or_else(|| err("drag needs X1 Y1 X2 Y2"))?,
+                .ok_or_else(|| err("drag needs X1 Y1 X2 Y2 [MS]"))?,
             "rdrag" => coords(args).map(|[x1, y1, x2, y2]| Action::RDrag { x1, y1, x2, y2 })
-                .ok_or_else(|| err("rdrag needs X1 Y1 X2 Y2"))?,
+                .ok_or_else(|| err("rdrag needs X1 Y1 X2 Y2 [MS]"))?,
+            "glide" => {
+                let [x1, y1, x2, y2, ms] = coords(args).ok_or_else(|| err("glide needs X1 Y1 X2 Y2 MS"))?;
+                Action::Glide { x1, y1, x2, y2, ms: u64::try_from(ms).map_err(|_| err("MS must not be negative"))? }
+            }
             _ if name.ends_with("+rdrag") => {
                 let mods = parse_mods(&name[..name.len() - "+rdrag".len()])
                     .ok_or_else(|| err("unknown modifier (expected shift, ctrl or alt)"))?;
@@ -510,20 +559,29 @@ impl GuiScript {
         let mut pending = VecDeque::new();
         // A multi-event step (drag, text) runs to completion before the next
         // step starts, so their events never interleave.
+        // A dump changes nothing, so it keeps its own time and lands among
+        // a drag's moves (the frames of an animation); the stable sort keeps
+        // everything else in order.
         let mut busy_until = 0;
         for step in steps {
+            if matches!(step.action, Action::Dump(..)) {
+                pending.extend(step.action.expand(step.at_ms));
+                continue;
+            }
             let events = step.action.expand(step.at_ms.max(busy_until));
             busy_until = events.last().map_or(busy_until, |e| e.0);
             pending.extend(events);
         }
-        // A pdump draws the pointer where the scripted pointer last was.
-        let mut at = (0, 0);
+        pending.make_contiguous().sort_by_key(|e| e.0);
+        // A pdump draws the pointer where the scripted pointer last was;
+        // before the script has placed it, none.
+        let mut at = None;
         for (_, input) in pending.iter_mut() {
             match input {
                 Input::MouseDown { x, y, .. } | Input::MouseDoubleDown { x, y, .. } | Input::MouseDrag { x, y, .. }
                 | Input::MouseMove { x, y } | Input::MouseUp { x, y, .. } | Input::Wheel { x, y, .. }
-                | Input::Drop { x, y, .. } => at = (*x, *y),
-                Input::Dump(_, Some(p)) => *p = at,
+                | Input::Drop { x, y, .. } => at = Some((*x, *y)),
+                Input::Dump(_, p @ Some(_)) => *p = at,
                 _ => {}
             }
         }
@@ -595,10 +653,40 @@ pub fn write_ppm(path: &Path, pixels: &[u32], width: u32, height: u32) -> std::i
 mod tests {
     use super::*;
 
+    /// A pdump due during a drag is taken then, with the pointer where the
+    /// drag has got to, not after the drag (an animation's frames).
+    #[test]
+    fn dumps_fall_among_a_drags_moves() {
+        let steps = parse("0 drag 0 0 200 0 400\n200 pdump /tmp/mid.ppm\n").unwrap();
+        let ev = GuiScript::new(steps).due_at(100_000);
+        let at = ev.iter().position(|e| matches!(e, Input::Dump(..))).unwrap();
+        let up = ev.iter().position(|e| matches!(e, Input::MouseUp { .. })).unwrap();
+        assert!(at < up, "before the button comes up");
+        assert_eq!(ev[at], Input::Dump(PathBuf::from("/tmp/mid.ppm"), Some((100, 0))), "halfway");
+    }
+
+    /// A drag or glide with a duration spreads its moves over it, one every
+    /// DRAG_STEP_MS, ending where asked; the plain drag keeps its 4 moves.
+    #[test]
+    fn drags_and_glides_take_their_time() {
+        let steps = parse("0 drag 0 0 100 0 400\n1000 glide 0 0 0 100 200\n2000 rdrag 0 0 10 10\n").unwrap();
+        let ev = GuiScript::new(steps).due_at(100_000);
+        let drags = ev.iter().filter(|e| matches!(e, Input::MouseDrag { button: Button::Left, .. })).count();
+        assert_eq!(drags, 20, "400 ms in 20-ms moves");
+        assert!(ev.contains(&Input::MouseUp { button: Button::Left, x: 100, y: 0 }));
+        let glides: Vec<_> = ev.iter().filter_map(|e| match e { Input::MouseMove { x, y } => Some((*x, *y)), _ => None }).collect();
+        assert_eq!((glides.len(), glides.first(), glides.last()), (11, Some(&(0, 0)), Some(&(0, 100))));
+        assert_eq!(ev.iter().filter(|e| matches!(e, Input::MouseDrag { button: Button::Right, .. })).count(), DRAG_MOVES as usize);
+        assert!(parse("0 glide 0 0 1 1\n").is_err() && parse("0 drag 0 0 1 1 -5\n").is_err());
+        assert_eq!(glide_moves(u64::MAX), MAX_GLIDE_MS / DRAG_STEP_MS, "bounded");
+    }
+
     /// pdump draws the pointer where the scripted pointer last was; dump
     /// does not.
     #[test]
     fn pdump_takes_the_pointers_last_place() {
+        let early = GuiScript::new(parse("50 pdump /tmp/z.ppm\n").unwrap()).due_at(1000);
+        assert_eq!(early, [Input::Dump(PathBuf::from("/tmp/z.ppm"), None)], "no pointer placed yet: none drawn");
         let steps = parse("100 move 10 20\n200 pdump /tmp/a.ppm\n300 click 50 60\n400 pdump /tmp/b.ppm\n500 dump /tmp/c.ppm\n").unwrap();
         let mut script = GuiScript::new(steps);
         let dumps: Vec<_> = script.due_at(10_000).into_iter().filter_map(|i| match i {
@@ -703,7 +791,7 @@ mod tests {
         for bad in ["soon click 1 2", "10 click 1", "10 click a b", "10 click 1 2 3", "10 move 1", "10 move a b",
                     "10 dump", "10 quit now", "10 drag 1 2", "10",
                     "10 rclick", "10 rclick 1", "10 rclick 1 2 3", "10 rclick x 2",
-                    "10 drag", "10 drag 1 2 3", "10 drag 1 2 3 4 5", "10 drag 1 2 3 x",
+                    "10 drag", "10 drag 1 2 3", "10 drag 1 2 3 4 5 6", "10 drag 1 2 3 x",
                     "10 key", "10 key nosuchkey", "10 key a b", "10 key super+a",
                     "10 key shift+", "10 key f0", "10 key f13", "10 key f01", "10 key é",
                     "10 key ab", "10 key shift+ctrl",
