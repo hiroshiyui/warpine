@@ -2,17 +2,6 @@
 
 Open work only, highest priority first. Finished work is in the [CHANGELOG](../CHANGELOG.md), the [Developer Guide](developer_guide.md), the [Reference Manual](reference_manual.md) and the [ADRs](adr/README.md); unconfirmed behaviour in [Unverified behaviour](unverified.md). Everything follows the near-clean-room policy (CLAUDE.md). Items marked 🚧 wait on a source: see [Blockers](#blockers).
 
-## Plan: the foundations (2026-11-27)
-
-The common object classes and the UI widgets come next: applications and the Workplace Shell build on them. One phase at a time, each with its tests, samples and docs; the details are in the items below.
-
-1. **Menus** (Presentation Manager → Dialogs): done (2026-12-02): the frame controls as `FID_*` windows with `WM_UPDATEFRAME` for all of them (ADR-0142), `MIA_NODISMISS`, the pointer highlighting rows, menu bars in dialogs, a minimized frame's system menu on a click. Small, documented, used by almost every program.
-2. **Text controls and presentation parameters**: done (2026-12-02): `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*`, list rows following `PP_FONTNAMESIZE`, `PP_DISABLED*`, the settable `SV_*` values, double clicks and swapped buttons from the system values, `SV_MENUROLLUPDELAY`.
-3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views, icons, copying and moving (unique names for copies), file handles (following any program's `DosMove`) and the object pop-up menu done (ADR-0129 / 0130 addenda); help and the Settings notebook with its General, Window, Program and Sort pages done (ADR-0143, ADR-0144); left: the folder menu bar and its pull-downs (Copy, Move and Create shadow done through a folder picker; the open-view and title-bar menus done). Every class inherits it.
-4. **Containers** (Controls): done (2026-12-02): grid squares (`GRIDINFO.pGrid`, `CMA_USER`, `CN_GRIDRESIZED`), edits kept on focus loss, `CA_OWNERPAINTBACKGROUND`.
-5. **`WPFolder`'s views and the classes a desktop needs**: icon, tree and details views on `WC_CONTAINER` done (ADR-0129 addendum); done: the tree filling in on expansion, sorting by title, icon positions (`.ICONPOS`), the system folder IDs, `WPProgram`, `WPDesktop` and `WPShadow` (ADR-0129 addenda). Left for later (WPS classes item): drag and drop between views, sort settings.
-6. **Sliders and value sets** (Controls): `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` (when they are sent and what they cover is not described publicly). The rest is done.
-
 ## Security
 
 - [ ] **Per-application permissions**: a manifest per program naming the drives, network and devices it gets (and whether it needs execute protection off, ADR-0131), narrowing Landlock / seccomp per process (ADR-0066, 0111, 0124); the desktop server asking the user when a program reaches for more.
