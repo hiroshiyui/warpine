@@ -51,7 +51,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Frames, input, messages**
 - [ ] **Frames**: a conditional cascade's default in pop-up menus (once `WinPopupMenu` has submenus); minimized frames as icons on the desktop (they are title strips, with their icon), min/max for dialogs; `WinSetActiveWindow` on minimized or disabled frames; `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`, `WinFlashWindow`'s alarm, `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
-- [ ] **System and pop-up menus**: the greyed Window list item; Alt+F11; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), pointer taking over keyboard tracking, `WinTrackRect` on the desktop; `WinPopupMenu` submenus and `PU_*` flags.
+- [ ] **System and pop-up menus**: the greyed Window list item; Alt+F11; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), pointer taking over keyboard tracking, `WinTrackRect` on the desktop; `WinPopupMenu` submenus (the pop-up is one overlay rectangle in the software, layered and desktop-server compositors and in the protocol: a cascade beside it needs several overlays, a protocol change and an ADR-0108 addendum) and the other `PU_*` flags.
 - [ ] **Input**: the horizontal wheel; `WM_HITTEST` for frame-chrome clicks.
 - [ ] **PM errors**: 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors; `PMERR_CANNOT_SET_FOCUS`; 🚧 `WinGetErrorInfo` / `WinFreeErrorInfo`.
 - [ ] **Hooks**: `MSGF_TRACK` and `HK_INPUT` in modal loops; journal and other hook types (stored, never called), hooks across processes; `WinSetMsgInterest`; `BMSG_FRAMEONLY` reaching the client with the frame's handle.
