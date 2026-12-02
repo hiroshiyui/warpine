@@ -2330,7 +2330,20 @@ impl super::Loader {
             // The window list and its items (pm_switch.rs).
             WM_SYSCOMMAND if mp1 & 0xFFFF == SC_TASKMANAGER => self.show_window_list(vcpu_id, hwnd),
             WM_SYSCOMMAND if self.window_list_pick(vcpu_id, mp1 & 0xFFFF) => {}
-            WM_CLOSE => { self.post_wm_quit(hwnd); }
+            // A frame sends WM_CLOSE on to its client when it has one
+            // (PM Reference, "WM_CLOSE (in Frame Controls)"); otherwise,
+            // and for any other window, WM_QUIT is posted.
+            WM_CLOSE => {
+                let client = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    if wm.is_frame(hwnd) { wm.frame_to_client.get(&hwnd).copied().filter(|&c| c != hwnd && wm.is_window(c)) }
+                    else { None }
+                };
+                if let Some(client) = client {
+                    return self.win_send_msg(vcpu_id, client, WM_CLOSE, mp1, mp2);
+                }
+                self.post_wm_quit(hwnd);
+            }
             // Help: the help hooks of a frame (pm_message.rs).
             WM_HELP => return self.help_hook(vcpu_id, hwnd, mp1, mp2),
             // The pointer the control proposed.
@@ -3622,6 +3635,27 @@ mod tests {
         call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[client, WM_SYSCOMMAND, SC_CLOSE, CMDSRC_ACCELERATOR]);
         let msgs: Vec<_> = mq.lock_or_recover().messages.drain(..).map(|m| (m.hwnd, m.msg)).collect();
         assert_eq!(msgs, vec![(client, WM_CLOSE)]);
+    }
+
+    /// A frame passes WM_CLOSE to its client (PM Reference, "WM_CLOSE (in
+    /// Frame Controls)"); a window without one posts WM_QUIT.
+    #[test]
+    fn test_a_frame_sends_wm_close_to_its_client() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (frame, client, _, _) = window_with_entry(&loader);
+        let hmq = loader.shared.window_mgr.lock_or_recover().find_hmq_for_hwnd(client).unwrap();
+        let mq = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap();
+        mq.lock_or_recover().messages.clear();
+        let mut vcpu = MockVcpu::new();
+        // The client's procedure is called with it; nothing is posted.
+        let r = call_pmwin_raw(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_CLOSE, 0, 0]);
+        assert!(matches!(r, ApiResult::Callback { wnd_proc: 0x1234, hwnd, msg: WM_CLOSE, .. } if hwnd == client), "{r:?}");
+        assert!(mq.lock_or_recover().messages.is_empty());
+        loader.shared.window_mgr.lock_or_recover().frame_to_client.remove(&frame);
+        call_pmwin(&loader, &mut vcpu, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_CLOSE, 0, 0]);
+        let msgs: Vec<_> = mq.lock_or_recover().messages.drain(..).map(|m| (m.hwnd, m.msg)).collect();
+        assert_eq!(msgs, vec![(frame, WM_QUIT)], "no client: WM_QUIT");
     }
 
     /// Call a PMWIN API with `args` on the stack and return its result as is.

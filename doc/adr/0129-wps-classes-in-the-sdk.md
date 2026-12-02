@@ -178,3 +178,14 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - `wpclsNew` naming a new file after its title and refusing a taken name (rather than making a name unique);
 - `wpQueryFolder` returning the folder unlocked;
 - `wpclsQueryFolder`'s lock rule.
+
+## Addendum (2026-12-02): views, the in-use list and icons
+
+`WPObject` gains the Reference's view and icon methods: `wpOpen`, `wpViewObject`, `wpSwitchTo`, `wpClose`, `wpRegisterView`, `wpAddToObjUseList`, `wpDeleteFromObjUseList`, `wpFindUseItem`, `wpQueryConcurrentView` / `wpSetConcurrentView`, `wpSetIcon` / `wpQueryIcon`, and `M_WPObject`'s `wpclsQueryIcon`, appended to the release orders.
+
+- **The in-use list** is the Reference's: a chain of the caller's `USEITEM`s, each followed by the structure of its type (`VIEWITEM`, `RECORDITEM`, `MEMORYITEM`, declared in `<os2.h>`'s Workplace section, since `somidl` does not emit `passthru` blocks). The list keeps no copies; the caller owns the memory (`wpAllocMem` serves well).
+- **Views stay the class's business.** `WPObject` opens none of its own yet (settings notebooks and help come later): a class overrides `wpOpen`, makes its frame, adds a `USAGE_OPENVIEW` item and calls `wpRegisterView`. `wpViewObject` — the Reference's recommended entry — switches to an open view of that kind unless concurrent views are on, else calls `wpOpen`; `wpClose` sends `WM_CLOSE` to each open view's frame, and the view takes itself off the list as it closes.
+- **In-use emphasis**: the first open view turns `CRA_INUSE` on for the object's records (its `USAGE_RECORD` items), the last one gone turns it off, as the Reference describes. The container keeps the bit; drawing it is later work.
+- **A frame sends `WM_CLOSE` to its client** (PM Reference, "WM_CLOSE (in Frame Controls)"): `WinDefWindowProc` on a frame always posted `WM_QUIT` before, so a view's client never heard `wpClose`.
+- Warpine's own (unverified): the `USAGE_*`, `VIEWSTATE_*` and `CCVIEW_*` values (the Reference names them without values); `CCVIEW_DEFAULT` behaving as off; `wpSwitchTo` as show, top and activate; the frame title "<object title> - <view title>"; `wpclsQueryIcon` giving the system's file icon; titles of open views not following a later `wpSetTitle`.
+

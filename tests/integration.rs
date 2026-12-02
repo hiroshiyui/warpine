@@ -3001,11 +3001,14 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .env("XDG_RUNTIME_DIR", dir.path())
             .envs(PINNED_ENV.iter().copied())
             .env("RUST_LOG", "error")
+            // The view checks open PM windows: SDL's dummy drivers.
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
             .stdin(Stdio::null())
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 76/76"), "{compiler}:\n{text}");
+        assert!(text.contains("wps_object_test: done 91/91"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
@@ -3016,6 +3019,8 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
                 .env("XDG_RUNTIME_DIR", dir.path())
                 .envs(PINNED_ENV.iter().copied())
                 .env("RUST_LOG", "error")
+                .env("SDL_VIDEODRIVER", "dummy")
+                .env("SDL_AUDIODRIVER", "dummy")
                 .stdin(Stdio::null())
                 .output().expect("run warpine");
             let text = String::from_utf8_lossy(&out.stdout);

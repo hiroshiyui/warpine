@@ -7,7 +7,8 @@
 // Programming Reference* documents, with its signatures (OIDL call style:
 // no Environment); this is the first part of the class: setup, title,
 // style, default view, object ID, errors, memory, the save / restore
-// calls, deletion, locking, and handles (wpQueryHandle, wpclsQueryObject). The release order, the constants' values
+// calls, deletion, locking, handles (wpQueryHandle, wpclsQueryObject),
+// views and the in-use list, icons. The release order, the constants' values
 // and the instance data are Warpine's own (the Toolkit's wpobject.idl is
 // not used). The class is built into the SDK's libwps.a (sdk/wps/).
 //
@@ -121,6 +122,38 @@ interface WPObject : SOMObject
     // The object's persistent handle: NULLHANDLE for a class without
     // storage; WPAbstract gives its own.
 
+    // Views (the in-use list: USEITEM, VIEWITEM, RECORDITEM in <os2.h>).
+    HWND wpOpen(in HWND hwndCnr, in ULONG ulView, in ULONG param);
+    // Open view ulView (OPEN_DEFAULT: wpQueryDefaultView's). A class
+    // opening a view overrides it, adds a USAGE_OPENVIEW item and
+    // registers the view; WPObject itself opens none (NULLHANDLE).
+    HWND wpViewObject(in HWND hwndCnr, in ULONG ulView, in ULONG param);
+    // Surface the open view ulView (wpSwitchTo) unless concurrent views
+    // are on, else open it (wpOpen).
+    BOOL wpSwitchTo(in ULONG View);
+    // Activate open view View; FALSE when it is not open.
+    BOOL wpClose();
+    // Send WM_CLOSE to every open view.
+    BOOL wpRegisterView(in HWND hwndFrame, in PSZ pszViewTitle);
+    // Title the view's frame "<object title> - <view title>".
+    BOOL wpAddToObjUseList(in PUSEITEM pUseItem);
+    // Add an item (kept by the caller) to the in-use list. A
+    // USAGE_OPENVIEW item gives the object's records in-use emphasis.
+    BOOL wpDeleteFromObjUseList(in PUSEITEM pUseItem);
+    // Remove it; the last open view going clears the in-use emphasis.
+    PUSEITEM wpFindUseItem(in ULONG type, in PUSEITEM pCurrentItem);
+    // The next item of type after pCurrentItem (NULL: from the start).
+    ULONG wpQueryConcurrentView();
+    BOOL wpSetConcurrentView(in ULONG ulCCView);
+    // CCVIEW_ON, CCVIEW_OFF or CCVIEW_DEFAULT (off).
+
+    // Icons.
+    BOOL wpSetIcon(in HPOINTER hptrNewIcon);
+    // The object's icon; with OBJSTYLE_NOTDEFAULTICON it is the object's
+    // own and destroyed with it.
+    HPOINTER wpQueryIcon();
+    // The object's icon, else its class's (wpclsQueryIcon).
+
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpInitData, wpUnInitData, wpSetup, wpSetupOnce, wpScanSetupString,
@@ -131,7 +164,10 @@ interface WPObject : SOMObject
                       wpSaveLong, wpRestoreLong, wpSaveData, wpRestoreData,
                       wpSaveImmediate, wpSaveDeferred, wpFree, wpDelete, wpConfirmDelete,
                       wpIsObjectInitialized, wpLockObject, wpUnlockObject, wpIsLocked,
-                      wpQueryFolder, wpQueryHandle;
+                      wpQueryFolder, wpQueryHandle,
+                      wpOpen, wpViewObject, wpSwitchTo, wpClose, wpRegisterView,
+                      wpAddToObjUseList, wpDeleteFromObjUseList, wpFindUseItem,
+                      wpQueryConcurrentView, wpSetConcurrentView, wpSetIcon, wpQueryIcon;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;
@@ -148,6 +184,9 @@ interface WPObject : SOMObject
         WPFolder folder;
         PVOID saved;
         PVOID memory;
+        PUSEITEM useList;
+        HPOINTER icon;
+        ULONG concurrentView;
         somDefaultInit: override;
         somDestruct: override;
     };
@@ -175,13 +214,16 @@ interface M_WPObject : SOMClass
     // WPAbstract's) awakened from the user profile; NULL when there is
     // none or its class is not registered.
     WPFolder wpclsQueryFolder(in PSZ pLocation, in BOOL fLock);
+    HPOINTER wpclsQueryIcon();
+    // The default icon of the class's objects (the system's file icon).
     // The folder a location names: a path, or an object ID; NULL when it
     // names no folder. Locked when fLock is TRUE.
 
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpclsNew, wpclsQueryTitle, wpclsQueryStyle, wpclsQueryDefaultView,
-                      wpclsInitData, wpclsUnInitData, wpclsQueryObject, wpclsQueryFolder;
+                      wpclsInitData, wpclsUnInitData, wpclsQueryObject, wpclsQueryFolder,
+                      wpclsQueryIcon;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobjM_;

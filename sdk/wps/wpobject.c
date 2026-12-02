@@ -18,6 +18,14 @@
  * - wpAllocMem's blocks are listed with the object and freed with it.
  * - wpDelete asks wpConfirmDelete, which refuses for OBJSTYLE_NODELETE;
  *   there is no confirmation dialog yet.
+ * - Views (ADR-0129 addendum): the in-use list holds the caller's USEITEMs
+ *   (a view's USAGE_OPENVIEW, a container's USAGE_RECORD); wpViewObject
+ *   switches to an open view unless concurrent views are on, wpClose sends
+ *   WM_CLOSE to each, and open views give the object's records in-use
+ *   emphasis (CRA_INUSE).
+ * - Icons: the object's own (wpSetIcon), else its class's (wpclsQueryIcon,
+ *   the system's file icon); with OBJSTYLE_NOTDEFAULTICON it is destroyed
+ *   with the object.
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
@@ -181,6 +189,9 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
     while( s ) { WrpWpSaved *next = s->next; SOMFree( s->cls ); SOMFree( s ); s = next; }
     while( m ) { WrpWpMem *next = m->next; SOMFree( m ); m = next; }
     _saved = _memory = 0;
+    _useList = 0;
+    if( _icon && ( _style & OBJSTYLE_NOTDEFAULTICON ) ) WinDestroyPointer( _icon );
+    _icon = 0;
     wrp_wps_unregister( somSelf );
     if( _title ) SOMFree( _title );
     if( _objectID ) SOMFree( _objectID );
@@ -710,4 +721,173 @@ SOM_Scope void SOMLINK wpobjM_somDefaultInit( M_WPObject *somSelf, somInitCtrl *
     SOM_InitBegin( ctrl, _M_WPObject );
     _wpclsInitData( somSelf );
     SOM_InitEnd();
+}
+
+/* ---- WPObject: views and the in-use list ---- */
+
+/* The VIEWITEM after a USAGE_OPENVIEW item. */
+#define VIEW_OF( u ) ( (PVIEWITEM)( (PUSEITEM)( u ) + 1 ) )
+
+/* The open view `view`, or NULL. */
+static PUSEITEM open_view( WPObject *somSelf, ULONG view )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        if( VIEW_OF( u )->view == view ) return( u );
+    }
+    return( NULL );
+}
+
+/* In-use emphasis on (or off) for every record of the object. */
+static void in_use( WPObject *somSelf, BOOL on )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, u ) ) != NULL ) {
+        PRECORDITEM r = (PRECORDITEM)( u + 1 );
+        WinSendMsg( r->hwndCnr, CM_SETRECORDEMPHASIS, MPFROMP( r->pRecord ), MPFROM2SHORT( on, CRA_INUSE ) );
+    }
+}
+
+/* A view to open: OPEN_DEFAULT is the object's default view. */
+static ULONG resolve_view( WPObject *somSelf, ULONG view )
+{
+    return( view == OPEN_DEFAULT ? _wpQueryDefaultView( somSelf ) : view );
+}
+
+SOM_Scope HWND SOMLINK wpobj_wpOpen( WPObject *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
+{
+    ULONG view = resolve_view( somSelf, ulView );
+    /* A class's own default view: ask the class's wpOpen for it. */
+    if( ulView == OPEN_DEFAULT && view != OPEN_DEFAULT ) return( _wpOpen( somSelf, hwndCnr, view, param ) );
+    /* WPObject's own views (settings, help) are not there yet. */
+    return( NULLHANDLE );
+}
+
+SOM_Scope HWND SOMLINK wpobj_wpViewObject( WPObject *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
+{
+    ULONG    view = resolve_view( somSelf, ulView );
+    PUSEITEM u = open_view( somSelf, view );
+    if( u && _wpQueryConcurrentView( somSelf ) != CCVIEW_ON && _wpSwitchTo( somSelf, view ) ) {
+        return( (HWND)VIEW_OF( u )->handle );
+    }
+    return( _wpOpen( somSelf, hwndCnr, view, param ) );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpSwitchTo( WPObject *somSelf, ULONG View )
+{
+    PUSEITEM u = open_view( somSelf, View );
+    HWND     frame;
+    if( !u ) return( FALSE );
+    frame = (HWND)VIEW_OF( u )->handle;
+    return( WinSetWindowPos( frame, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE ) );
+}
+
+/* The open views' frames first: a view removes itself as it closes. */
+#define MAX_CLOSE 64
+SOM_Scope BOOL SOMLINK wpobj_wpClose( WPObject *somSelf )
+{
+    HWND     frames[MAX_CLOSE];
+    int      n = 0, i;
+    PUSEITEM u = NULL;
+    while( n < MAX_CLOSE && ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        frames[n++] = (HWND)VIEW_OF( u )->handle;
+    }
+    for( i = 0; i < n; i++ ) WinSendMsg( frames[i], WM_CLOSE, 0, 0 );
+    return( TRUE );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpRegisterView( WPObject *somSelf, HWND hwndFrame, PSZ pszViewTitle )
+{
+    char  text[WP_MAX_TITLE * 2 + 4];
+    PSZ   title = _wpQueryTitle( somSelf );
+    size_t n = title ? strlen( title ) : 0;
+    if( !hwndFrame ) return( FALSE );
+    memcpy( text, title ? title : "", n );
+    if( pszViewTitle && *pszViewTitle ) {
+        size_t v = strlen( pszViewTitle );
+        if( v > WP_MAX_TITLE ) v = WP_MAX_TITLE;
+        memcpy( text + n, " - ", 3 );
+        memcpy( text + n + 3, pszViewTitle, v );
+        n += 3 + v;
+    }
+    text[n] = '\0';
+    return( WinSetWindowText( hwndFrame, text ) );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpAddToObjUseList( WPObject *somSelf, PUSEITEM pUseItem )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    PUSEITEM     *link = (PUSEITEM *)&_useList;
+    BOOL          first_view;
+    if( !pUseItem ) return( FALSE );
+    first_view = pUseItem->type == USAGE_OPENVIEW && !_wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL );
+    /* At the end, so the list keeps the order items came in. */
+    while( *link ) {
+        if( *link == pUseItem ) return( FALSE );
+        link = &( *link )->pNext;
+    }
+    pUseItem->pNext = NULL;
+    *link = pUseItem;
+    if( first_view ) in_use( somSelf, TRUE );
+    else if( pUseItem->type == USAGE_RECORD && _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) {
+        PRECORDITEM r = (PRECORDITEM)( pUseItem + 1 );
+        WinSendMsg( r->hwndCnr, CM_SETRECORDEMPHASIS, MPFROMP( r->pRecord ), MPFROM2SHORT( TRUE, CRA_INUSE ) );
+    }
+    return( TRUE );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpDeleteFromObjUseList( WPObject *somSelf, PUSEITEM pUseItem )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    PUSEITEM     *link = (PUSEITEM *)&_useList;
+    while( *link && *link != pUseItem ) link = &( *link )->pNext;
+    if( !*link ) return( FALSE );
+    *link = pUseItem->pNext;
+    pUseItem->pNext = NULL;
+    if( pUseItem->type == USAGE_OPENVIEW && !_wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) {
+        in_use( somSelf, FALSE );
+    }
+    return( TRUE );
+}
+
+SOM_Scope PUSEITEM SOMLINK wpobj_wpFindUseItem( WPObject *somSelf, ULONG type, PUSEITEM pCurrentItem )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    PUSEITEM      u = pCurrentItem ? pCurrentItem->pNext : (PUSEITEM)_useList;
+    while( u && u->type != type ) u = u->pNext;
+    return( u );
+}
+
+SOM_Scope ULONG SOMLINK wpobj_wpQueryConcurrentView( WPObject *somSelf )
+{
+    return( WPObjectGetData( somSelf )->concurrentView );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpSetConcurrentView( WPObject *somSelf, ULONG ulCCView )
+{
+    if( ulCCView != CCVIEW_DEFAULT && ulCCView != CCVIEW_ON && ulCCView != CCVIEW_OFF ) return( FALSE );
+    WPObjectGetData( somSelf )->concurrentView = ulCCView;
+    return( TRUE );
+}
+
+/* ---- WPObject: icons ---- */
+
+SOM_Scope BOOL SOMLINK wpobj_wpSetIcon( WPObject *somSelf, HPOINTER hptrNewIcon )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    if( _icon && _icon != hptrNewIcon && ( _style & OBJSTYLE_NOTDEFAULTICON ) ) WinDestroyPointer( _icon );
+    _icon = hptrNewIcon;
+    return( TRUE );
+}
+
+SOM_Scope HPOINTER SOMLINK wpobj_wpQueryIcon( WPObject *somSelf )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    return( _icon ? _icon : _wpclsQueryIcon( (M_WPObject *)_somGetClass( somSelf ) ) );
+}
+
+SOM_Scope HPOINTER SOMLINK wpobjM_wpclsQueryIcon( M_WPObject *somSelf )
+{
+    (void)somSelf;
+    return( WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) );
 }

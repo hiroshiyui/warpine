@@ -26,6 +26,7 @@ interface Note : WPObject
         wpSetup: override;
         wpSaveState: override;
         wpRestoreState: override;
+        wpOpen: override;
     };
 #endif
 };

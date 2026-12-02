@@ -8,11 +8,17 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Workplace object views and icons** (ADR-0129 addendum): `WPObject`'s `wpOpen`, `wpViewObject`, `wpSwitchTo`, `wpClose`, `wpRegisterView`, the in-use list (`wpAddToObjUseList`, `wpDeleteFromObjUseList`, `wpFindUseItem`; `USEITEM`, `VIEWITEM`, `RECORDITEM`, `MEMORYITEM` in `<os2.h>`), concurrent views, in-use emphasis on the object's records, `wpSetIcon` / `wpQueryIcon` / `wpclsQueryIcon`. `wps_object_test` opens, switches to and closes a view of its own class (91 checks).
+
 - **Slider and value set notifications, control data from resources**: a value set sends `VN_HELP` (the cursor's row and column) when it receives `WM_HELP`; a circular slider asks its owner for the background (`CSN_QUERYBACKGROUNDCOLOR`) on each paint and paints a `CLR_*` / `SYSCLR_*` answer. New sample `pm_ctldata_test`: a `wrc` dialog whose slider and value set take `SLDCDATA` / `VSCDATA` from `CTLDATA` (8 checks); `VSERR_INVALID_PARAMETERS` in `pmctl.h`.
 - **Containers: background painting and kept edits**: a subclassed `CA_OWNERPAINTBACKGROUND` container sends itself `CM_PAINTBACKGROUND` with an `OWNERBACKGROUND` before its owner-drawn items, and draws its contents over the program's background when it answers TRUE (`OWNERBACKGROUND` in `pmctl.h`); a direct edit is kept (`CN_REALLOCPSZ`, `CN_ENDEDIT`) when the focus leaves its MLE without a click. `pm_cnrgrid_test` checks both (32 checks).
 - **More system values and disabled colours**: `WinSetSysValue` / `WinQuerySysValue` keep `SV_SWAPBUTTON`, `SV_DBLCLKTIME`, `SV_CXDBLCLK` / `SV_CYDBLCLK`, `SV_ALARM`, `SV_INSERTMODE`, `SV_ANIMATION` and the menu delays, and report `SV_CXICON` / `SV_CYICON` and `SV_CMOUSEBUTTONS`; `SV_MENUROLLDOWNDELAY` is the delay before a cascade opens under the resting pointer (0 by default: at once). A disabled control draws with `PP_DISABLEDFOREGROUNDCOLOR` / `PP_DISABLEDBACKGROUNDCOLOR` (index forms too), else the disabled grey — static text, entry fields, list boxes and the arrows of spin buttons, combination boxes and sliders as well as buttons. `pm_error_test` checks the values (137 checks).
 - **More keyboard layouts** (ADR-0139 addendum): Spain (SP), Italy (IT 141), Sweden (SV) and Switzerland German (SG) for `KbdXlate`, `DEVINFO=KBD` and `KEYB`. `kbd_layout_test` checks SG after `KEYB SG`.
 - **Deeper menu cascades, opening on hover**: a cascade's own submenus open as further cascades, up to three levels below the pull-down, by keyboard (Right / Enter / mnemonic; Left or Esc closes one level), click or the pointer resting on the row, each with `WM_INITMENU` first; all three compositors draw them. New sample `pm_cascade_test`.
+
+### Fixed
+
+- **A frame sends `WM_CLOSE` to its client** (PM Reference, "WM_CLOSE (in Frame Controls)"): `WinDefWindowProc` on a frame posted `WM_QUIT` even when it had a client.
 
 ### Changed
 

@@ -283,6 +283,73 @@ static int load_mode( void )
     return( passed == total ? 0 : 1 );
 }
 
+/* Views (ADR-0129 addendum): Note's own view through wpViewObject, a
+ * second request switching to it, concurrent views, wpClose; the in-use
+ * list and the object's record's in-use emphasis; icons. */
+#define OPEN_NOTE ( OPEN_USER + 1 )
+extern int note_views_opened, note_views_closed;
+static void view_checks( void )
+{
+    HAB         hab = WinInitialize( 0 );
+    HMQ         hmq = WinCreateMsgQueue( hab, 0 );
+    Note       *note = (Note *)_wpclsNew( _Note, "Groceries", "", NULL, FALSE );
+    HWND        cnr, frame, again;
+    PMINIRECORDCORE rec;
+    RECORDINSERT ri;
+    struct { USEITEM u; RECORDITEM r; } in_cnr;
+    char        text[80];
+    HPOINTER    own;
+
+    /* The object shown in a container: a USAGE_RECORD item. */
+    cnr = WinCreateWindow( HWND_DESKTOP, WC_CONTAINER, "", 0, 0, 0, 200, 200, NULLHANDLE, HWND_TOP, 1, NULL, NULL );
+    rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_ALLOCRECORD, MPFROMLONG( 0 ), MPFROMSHORT( 1 ) );
+    memset( &ri, 0, sizeof( ri ) );
+    ri.cb = sizeof( ri );
+    ri.pRecordOrder = (PRECORDCORE)CMA_END;
+    ri.zOrder = CMA_TOP;
+    ri.cRecordsInsert = 1;
+    WinSendMsg( cnr, CM_INSERTRECORD, MPFROMP( rec ), MPFROMP( &ri ) );
+    memset( &in_cnr, 0, sizeof( in_cnr ) );
+    in_cnr.u.type = USAGE_RECORD;
+    in_cnr.r.hwndCnr = cnr;
+    in_cnr.r.pRecord = rec;
+    check( "wpAddToObjUseList: a record", _wpAddToObjUseList( note, &in_cnr.u ) );
+    check( "wpFindUseItem: it", _wpFindUseItem( note, USAGE_RECORD, NULL ) == &in_cnr.u
+           && !_wpFindUseItem( note, USAGE_OPENVIEW, NULL ) );
+
+    check( "wpOpen: WPObject opens no view of its own", _wpOpen( note, NULLHANDLE, OPEN_HELP, 0 ) == NULLHANDLE );
+    frame = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );
+    check( "wpViewObject: the class's view opened", frame != NULLHANDLE && note_views_opened == 1 );
+    WinQueryWindowText( frame, sizeof( text ), text );
+    check( "wpRegisterView: the frame titled", strcmp( text, "Groceries - Text" ) == 0 );
+    check( "USAGE_OPENVIEW: the record in use",
+           (LONG)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) == (LONG)rec );
+    again = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );
+    check( "wpViewObject again: switched to the open view", again == frame && note_views_opened == 1 );
+    check( "wpSwitchTo: a view that is not open", !_wpSwitchTo( note, OPEN_SETTINGS ) );
+    check( "wpSetConcurrentView", _wpQueryConcurrentView( note ) == CCVIEW_DEFAULT
+           && _wpSetConcurrentView( note, CCVIEW_ON ) && !_wpSetConcurrentView( note, 9 ) );
+    again = _wpViewObject( note, NULLHANDLE, OPEN_NOTE, 0 );
+    check( "concurrent views on: a second view", again != NULLHANDLE && again != frame && note_views_opened == 2 );
+    check( "wpClose: every view closed", _wpClose( note ) && note_views_closed == 2
+           && !WinIsWindow( hab, frame ) && !WinIsWindow( hab, again ) && !_wpFindUseItem( note, USAGE_OPENVIEW, NULL ) );
+    check( "the last view gone: the record no longer in use",
+           (LONG)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_INUSE ) ) == 0 );
+    check( "wpDeleteFromObjUseList", _wpDeleteFromObjUseList( note, &in_cnr.u )
+           && !_wpDeleteFromObjUseList( note, &in_cnr.u ) );
+
+    /* Icons: the class's, then the object's own. */
+    check( "wpQueryIcon: the class's icon",
+           _wpQueryIcon( note ) == WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) && _wpQueryIcon( note ) != NULLHANDLE );
+    own = WinQuerySysPointer( HWND_DESKTOP, SPTR_FOLDER, FALSE );
+    check( "wpSetIcon / wpQueryIcon", _wpSetIcon( note, own ) && _wpQueryIcon( note ) == own );
+
+    _wpFree( note );
+    WinDestroyWindow( cnr );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+}
+
 int main( int argc, char **argv )
 {
     Note  *note, *plain;
@@ -368,6 +435,7 @@ int main( int argc, char **argv )
     create_checks();
     file_checks();
     folder_checks();
+    view_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

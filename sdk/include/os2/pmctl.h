@@ -141,6 +141,7 @@
 #define CN_HELP                       0x0076
 #define CN_CONTEXTMENU                0x0077
 #define CRA_SELECTED                  0x0001
+#define CRA_INUSE                     0x0008
 #define CRA_TARGET                    0x0002
 #define CRA_CURSORED                  0x0004
 #define CRA_FILTERED                  0x0010
@@ -1373,6 +1374,44 @@ HOBJECT APIENTRY WinQueryObject(PCSZ pszObjectID);
 HOBJECT APIENTRY WinCreateObject(PCSZ pszClassName, PCSZ pszTitle, PCSZ pszSetupString, PCSZ pszLocation, ULONG ulFlags);
 BOOL    APIENTRY WinDestroyObject(HOBJECT hObject);
 BOOL    APIENTRY WinSetObjectData(HOBJECT hObject, PCSZ pszSetupString);
+
+/* A Workplace object's in-use list (wpAddToObjUseList; the Workplace Shell
+ * Programming Reference's structures): a USEITEM, then the structure of
+ * its type. The USAGE_, VIEWSTATE_ and CCVIEW_ values are Warpine's. */
+#define USAGE_MEMORY      1
+#define USAGE_LINK        2
+#define USAGE_OPENVIEW    5
+#define USAGE_RECORD      4
+#define USAGE_OPENFILE    6
+#define USAGE_NOTIFY      7
+#define VIEWSTATE_OPENING       0x0001
+#define VIEWSTATE_CLOSING       0x0002
+#define VIEWSTATE_POPULATING    0x0004
+#define VIEWSTATE_PAINTED       0x0008
+#define VIEWSTATE_DELETING      0x0010
+#define VIEWSTATE_OBJECTDELETED 0x0020
+#define CCVIEW_DEFAULT 0
+#define CCVIEW_ON      1
+#define CCVIEW_OFF     2
+typedef struct _USEITEM {
+    ULONG             type;
+    struct _USEITEM  *pNext;
+} USEITEM, *PUSEITEM;
+typedef struct _VIEWITEM {
+    ULONG            view;
+    LHANDLE          handle;
+    ULONG            ulViewState;
+    HWND             hwndCnr;
+    PMINIRECORDCORE  pRecord;
+} VIEWITEM, *PVIEWITEM;
+typedef struct _RECORDITEM {
+    HWND             hwndCnr;
+    PMINIRECORDCORE  pRecord;
+    ULONG            ulUser;
+} RECORDITEM, *PRECORDITEM;
+typedef struct _MEMORYITEM {
+    ULONG            cbBuffer;
+} MEMORYITEM, *PMEMORYITEM;
 
 #pragma pack(pop)
 

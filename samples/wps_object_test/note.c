@@ -9,7 +9,11 @@
 #include <string.h>
 #include "note.ih"
 
+/* Note's own view. */
+#define OPEN_NOTE ( OPEN_USER + 1 )
+
 int note_inits, note_uninits, note_class_inits;
+int note_views_opened, note_views_closed;
 
 #define NOTE_KEY_TEXT 1
 
@@ -67,6 +71,52 @@ SOM_Scope BOOL SOMLINK note_wpRestoreState( Note *somSelf, ULONG ulReserved )
     if( !_wpRestoreString( somSelf, "Note", NOTE_KEY_TEXT, text, &cb ) ) return( FALSE );
     set_text( somSelf, text );
     return( TRUE );
+}
+
+/* Note's own view (OPEN_NOTE): a frame whose client keeps the object;
+ * closing it takes the view off the in-use list. */
+static MRESULT EXPENTRY note_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_CLOSE ) {
+        Note    *note = (Note *)WinQueryWindowULong( hwnd, 0 );
+        HWND     frame = WinQueryWindow( hwnd, QW_PARENT );
+        PUSEITEM u = NULL;
+        while( ( u = _wpFindUseItem( note, USAGE_OPENVIEW, u ) ) != NULL ) {
+            if( (HWND)( (PVIEWITEM)( u + 1 ) )->handle == frame ) {
+                _wpDeleteFromObjUseList( note, u );
+                _wpFreeMem( note, (PBYTE)u );
+                break;
+            }
+        }
+        note_views_closed++;
+        WinDestroyWindow( frame );
+        return( 0 );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+SOM_Scope HWND SOMLINK note_wpOpen( Note *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
+{
+    ULONG     fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER;
+    HWND      frame, client;
+    PUSEITEM  u;
+    PVIEWITEM v;
+    if( ulView != OPEN_NOTE ) return( Note_parent_WPObject_wpOpen( somSelf, hwndCnr, ulView, param ) );
+    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), "NoteView", note_view_proc, 0, sizeof( ULONG ) );
+    frame = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &fl, "NoteView", "", 0, NULLHANDLE, 0, &client );
+    if( !frame ) return( NULLHANDLE );
+    WinSetWindowULong( client, 0, (ULONG)somSelf );
+    u = (PUSEITEM)_wpAllocMem( somSelf, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );
+    if( !u ) { WinDestroyWindow( frame ); return( NULLHANDLE ); }
+    memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
+    u->type = USAGE_OPENVIEW;
+    v = (PVIEWITEM)( u + 1 );
+    v->view = OPEN_NOTE;
+    v->handle = frame;
+    _wpAddToObjUseList( somSelf, u );
+    _wpRegisterView( somSelf, frame, "Text" );
+    note_views_opened++;
+    return( frame );
 }
 
 SOM_Scope PSZ SOMLINK noteM_wpclsQueryTitle( M_Note *somSelf )
