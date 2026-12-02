@@ -385,11 +385,15 @@ SOM_Scope MRESULT SOMLINK wpfo_wpDragOver( WPFolder *somSelf, HWND hwndCnr, PDRA
     if( n == 0 ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
     for( i = 0; i < n; i++ ) {
         PDRAGITEM it = DrgQueryDragitemPtr( pdrgInfo, i );
-        WPObject *obj = wrp_wps_drag_object( pdrgInfo, it );
+        BOOL      awoken;
+        WPObject *obj = wrp_wps_drag_object( pdrgInfo, it, &awoken );
+        USHORT    reply = DOR_DROP;
         if( !obj ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
-        if( obj == (WPObject *)somSelf ) return( MRFROM2SHORT( DOR_NODROP, op ) );
-        if( ( op == DO_MOVE && !( it->fsSupportedOps & DO_MOVEABLE ) )
-            || ( op == DO_COPY && !( it->fsSupportedOps & DO_COPYABLE ) ) ) return( MRFROM2SHORT( DOR_NODROPOP, op ) );
+        if( obj == (WPObject *)somSelf ) reply = DOR_NODROP;
+        else if( ( op == DO_MOVE && !( it->fsSupportedOps & DO_MOVEABLE ) )
+                 || ( op == DO_COPY && !( it->fsSupportedOps & DO_COPYABLE ) ) ) reply = DOR_NODROPOP;
+        if( awoken ) _wpUnlockObject( obj );
+        if( reply != DOR_DROP ) return( MRFROM2SHORT( reply, op ) );
     }
     return( MRFROM2SHORT( DOR_DROP, op ) );
 }
@@ -411,39 +415,74 @@ static BOOL view_shows( HWND cnr, WPFolder *folder, WPObject *obj )
  * (wpSetNextIconPos: where it was dropped). */
 SOM_Scope MRESULT SOMLINK wpfo_wpDrop( WPFolder *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
 {
-    WPObject *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem ), *result = NULL;
+    BOOL      awoken;
+    WPObject *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken ), *result = NULL;
     USHORT    op;
-    if( !obj || obj == (WPObject *)somSelf ) return( (MRESULT)RC_DROP_ERROR );
+    if( !obj ) return( (MRESULT)RC_DROP_ERROR );
+    if( obj == (WPObject *)somSelf ) {
+        if( awoken ) _wpUnlockObject( obj );
+        return( (MRESULT)RC_DROP_ERROR );
+    }
     op = drag_operation( pdrgInfo );
     switch( op ) {
     case DO_MOVE: result = _wpMoveObject( obj, somSelf ) ? obj : NULL; break;
     case DO_COPY: result = _wpCopyObject( obj, somSelf, FALSE ); break;
     case DO_LINK: result = _wpCreateShadowObject( obj, somSelf, FALSE ); break;
     }
-    if( !result ) return( (MRESULT)RC_DROP_ERROR );
-    if( op == DO_MOVE && pdrgItem->hwndItem ) _wpCnrRemoveObject( obj, pdrgItem->hwndItem );
-    if( view_shows( hwndCnr, somSelf, result ) ) _wpCnrInsertObject( result, hwndCnr, _wpQueryNextIconPos( somSelf ), NULL, NULL );
-    return( (MRESULT)RC_DROP_ITEMCOMPLETE );
+    if( result ) {
+        if( op == DO_MOVE && pdrgItem->hwndItem ) _wpCnrRemoveObject( obj, pdrgItem->hwndItem );
+        if( view_shows( hwndCnr, somSelf, result ) ) _wpCnrInsertObject( result, hwndCnr, _wpQueryNextIconPos( somSelf ), NULL, NULL );
+    }
+    if( awoken ) _wpUnlockObject( obj );
+    return( (MRESULT)( result ? RC_DROP_ITEMCOMPLETE : RC_DROP_ERROR ) );
 }
 
-/* A record dragged out of a view: its object, formatted by
- * wpFormatDragItem, dragged (DrgDrag waits for the drop). */
+/* The next selected record of cnr after `after` (NULL: the first). */
+static PMINIRECORDCORE next_selected( HWND cnr, PMINIRECORDCORE after )
+{
+    PMINIRECORDCORE r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMP( after ? after : (PMINIRECORDCORE)CMA_FIRST ),
+                                                     MPFROMSHORT( CRA_SELECTED ) );
+    return( r == (PMINIRECORDCORE)-1 ? NULL : r );
+}
+
+/* The records a drag from rec takes: the selection when rec is in it. */
+PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec )
+{
+    PMINIRECORDCORE r;
+    BOOL            in_sel = FALSE;
+    ULONG           n = 0, i = 0;
+    PDRAGINFO       pdi;
+    if( !rec ) return( NULL );
+    for( r = next_selected( cnr, NULL ); r; r = next_selected( cnr, r ) ) {
+        n++;
+        if( r == rec ) in_sel = TRUE;
+    }
+    if( !in_sel ) n = 1;
+    if( !( pdi = DrgAllocDraginfo( n ) ) ) return( NULL );
+    for( r = in_sel ? next_selected( cnr, NULL ) : rec; r && i < n; r = in_sel ? next_selected( cnr, r ) : NULL ) {
+        WPObject *obj = (WPObject *)OBJECT_FROM_PREC( r );
+        DRAGITEM  it;
+        memset( &it, 0, sizeof( it ) );
+        it.hwndItem = cnr;
+        if( obj && _wpFormatDragItem( obj, &it ) ) DrgSetDragitem( pdi, &it, sizeof( it ), i++ );
+    }
+    if( i == 0 ) { DrgFreeDraginfo( pdi ); return( NULL ); }
+    pdi->cditem = (USHORT)i;
+    return( pdi );
+}
+
+/* A record dragged out of a view: its objects (the selection with it),
+ * formatted by wpFormatDragItem, dragged (DrgDrag waits for the drop). */
 static void drag_record( HWND cnr, PMINIRECORDCORE rec )
 {
-    WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec );
-    PDRAGINFO pdi;
-    DRAGITEM  it;
+    PDRAGINFO pdi = wrp_wps_view_draginfo( cnr, rec );
     DRAGIMAGE img;
-    if( !obj || !( pdi = DrgAllocDraginfo( 1 ) ) ) return;
-    memset( &it, 0, sizeof( it ) );
-    it.hwndItem = cnr;
-    if( _wpFormatDragItem( obj, &it ) && DrgSetDragitem( pdi, &it, sizeof( it ), 0 ) ) {
-        memset( &img, 0, sizeof( img ) );
-        img.cb = sizeof( img );
-        img.hImage = _wpQueryIcon( obj );
-        img.fl = DRG_ICON;
-        DrgDrag( cnr, pdi, &img, 1, VK_ENDDRAG, NULL );
-    }
+    if( !pdi ) return;
+    memset( &img, 0, sizeof( img ) );
+    img.cb = sizeof( img );
+    img.hImage = _wpQueryIcon( (WPObject *)OBJECT_FROM_PREC( rec ) );
+    img.fl = DRG_ICON;
+    DrgDrag( cnr, pdi, &img, 1, VK_ENDDRAG, NULL );
     DrgDeleteDraginfoStrHandles( pdi );
     DrgFreeDraginfo( pdi );
 }

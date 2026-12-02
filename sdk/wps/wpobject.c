@@ -35,6 +35,7 @@
 #include "wpobject.ih"
 #include "wpsint.h"
 #include "wpfolder.h"
+#include "wpfsys.h"
 
 /* What wpSave* kept: a list per object. */
 typedef struct WrpWpSaved {
@@ -1098,20 +1099,38 @@ SOM_Scope BOOL SOMLINK wpobj_wpDroppedOnObject( WPObject *somSelf, WPObject *Dro
 }
 
 /* The object a dragged item stands for: a <DRM_OBJECT,DRF_OBJECT> item
- * whose drag started in this process (its ulItemID is an object here);
- * NULL for any other. */
-WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+ * whose drag started in this process (its ulItemID is an object here), or
+ * a <DRM_OS2FILE,...> item from anywhere (the file system object of its
+ * container and source names, awakened: *awoken set, the caller unlocks it
+ * when done); NULL for any other. */
+WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awoken )
 {
     PID   pid, mine;
     TID   tid;
     PPIB  ppib;
     PTIB  ptib;
-    if( !pdrgInfo || !pdrgItem || !pdrgItem->ulItemID ) return( NULL );
-    if( !DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" ) ) return( NULL );
-    if( DosGetInfoBlocks( &ptib, &ppib ) != NO_ERROR ) return( NULL );
-    mine = ppib->pib_ulpid;
-    if( !WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) || pid != mine ) return( NULL );
-    return( (WPObject *)pdrgItem->ulItemID );
+    char  dir[CCHMAXPATH], name[CCHMAXPATH], path[CCHMAXPATH];
+    ULONG n;
+    *awoken = FALSE;
+    if( !pdrgInfo || !pdrgItem ) return( NULL );
+    if( pdrgItem->ulItemID && DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" )
+        && DosGetInfoBlocks( &ptib, &ppib ) == NO_ERROR ) {
+        mine = ppib->pib_ulpid;
+        if( WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) && pid == mine ) return( (WPObject *)pdrgItem->ulItemID );
+    }
+    if( !DrgVerifyRMF( pdrgItem, "DRM_OS2FILE", NULL ) ) return( NULL );
+    if( !DrgQueryStrName( pdrgItem->hstrContainerName, sizeof( dir ), dir ) ) return( NULL );
+    if( !DrgQueryStrName( pdrgItem->hstrSourceName, sizeof( name ), name ) ) return( NULL );
+    n = (ULONG)strlen( dir );
+    if( n + strlen( name ) + 2 > sizeof( path ) ) return( NULL );
+    strcpy( path, dir );
+    if( n && path[n - 1] != '\\' ) strcat( path, "\\" );
+    strcat( path, name );
+    {
+        WPObject *obj = _wpclsQueryObjectFromPath( _WPFileSystem, path );
+        *awoken = obj != NULL;
+        return( obj );
+    }
 }
 
 /* ---- WPObject: pop-up menus ---- */

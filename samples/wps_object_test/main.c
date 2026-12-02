@@ -419,6 +419,9 @@ static PMINIRECORDCORE record_of( HWND cnr, WPObject *obj )
     return( NULL );
 }
 
+/* libwps's drag of a view's records (its wpsint.h). */
+PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec );
+
 /* Drag and drop: wpFormatDragItem, a folder's wpDragOver / wpDrop, and a
  * folder view's CN_DRAGOVER / CN_DROP placing the dropped object. */
 static void drag_checks( void )
@@ -475,7 +478,8 @@ static void drag_checks( void )
     check( "wpDragOver: an unknown operation", SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_NODROPOP );
     pdi->hwndSource = NULLHANDLE;
     pdi->usOperation = DO_MOVE;
-    check( "wpDragOver: no object without a source window of this process", SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_NEVERDROP );
+    check( "wpDragOver: from another program, the file taken by its path",
+           SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_DROP );
     pdi->hwndSource = cnra;
     check( "wpDrop: moved into the folder", (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
            && exists( "WPSDRAG\\B\\drag.txt" ) && !exists( "WPSDRAG\\A\\drag.txt" ) && _wpQueryFolder( file ) == b );
@@ -516,8 +520,52 @@ static void drag_checks( void )
         check( "... gone from the view it came from", record_of( cnra, two ) == NULL );
         check( "... the next icon position cleared, the DRAGINFO freed",
                _wpQueryNextIconPos( b ) == NULL && !DrgAccessDraginfo( pdi ) );
+        /* A file of another program: only <DRM_OS2FILE>, no object. */
+        make_file( "WPSDRAG\\three.txt", "three" );
+        pdi = DrgAllocDraginfo( 1 );
+        memset( &it, 0, sizeof( it ) );
+        DosQueryPathInfo( "WPSDRAG", FIL_QUERYFULLNAME, name, sizeof( name ) );
+        strcat( name, "\\" );
+        it.hstrType = DrgAddStrHandle( "Plain Text" );
+        it.hstrRMF = DrgAddStrHandle( "<DRM_OS2FILE,DRF_UNKNOWN>" );
+        it.hstrContainerName = DrgAddStrHandle( name );
+        it.hstrSourceName = DrgAddStrHandle( "three.txt" );
+        it.fsSupportedOps = DO_MOVEABLE | DO_COPYABLE;
+        DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+        pdi->usOperation = DO_COPY;
+        check( "a file dropped from another program: copied into the folder",
+               (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+               && exists( "WPSDRAG\\B\\three.txt" ) && exists( "WPSDRAG\\three.txt" ) );
+        DrgDeleteDraginfoStrHandles( pdi );
+        DrgFreeDraginfo( pdi );
     } else {
         check( "drag: two.txt", FALSE );
+    }
+    /* A drag from a selected record takes the selection; from another
+     * record, that record alone. */
+    _wpClose( (WPObject *)b );
+    fb = _wpViewObject( (WPObject *)b, NULLHANDLE, OPEN_CONTENTS, 0 );
+    cnrb = WinWindowFromID( WinWindowFromID( fb, FID_CLIENT ), 1 );
+    {
+        PMINIRECORDCORE r1 = (PMINIRECORDCORE)WinSendMsg( cnrb, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+        PMINIRECORDCORE r2 = r1 ? (PMINIRECORDCORE)WinSendMsg( cnrb, CM_QUERYRECORD, MPFROMP( r1 ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) : NULL;
+        PMINIRECORDCORE r3 = r2 ? (PMINIRECORDCORE)WinSendMsg( cnrb, CM_QUERYRECORD, MPFROMP( r2 ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) : NULL;
+        PDRAGINFO       sel;
+        if( r1 && r2 && r3 ) {
+            WinSendMsg( cnrb, CM_SETRECORDEMPHASIS, MPFROMP( r1 ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
+            WinSendMsg( cnrb, CM_SETRECORDEMPHASIS, MPFROMP( r2 ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
+            sel = wrp_wps_view_draginfo( cnrb, r2 );
+            check( "a drag of a selected record: the selection", sel && DrgQueryDragitemCount( sel ) == 2
+                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)*(WPObject **)( r1 + 1 )
+                   && DrgQueryDragitemPtr( sel, 1 )->ulItemID == (ULONG)*(WPObject **)( r2 + 1 ) );
+            if( sel ) { DrgDeleteDraginfoStrHandles( sel ); DrgFreeDraginfo( sel ); }
+            sel = wrp_wps_view_draginfo( cnrb, r3 );
+            check( "... of another record: that one", sel && DrgQueryDragitemCount( sel ) == 1
+                   && DrgQueryDragitemPtr( sel, 0 )->ulItemID == (ULONG)*(WPObject **)( r3 + 1 ) );
+            if( sel ) { DrgDeleteDraginfoStrHandles( sel ); DrgFreeDraginfo( sel ); }
+        } else {
+            check( "drag: three records in B's view", FALSE );
+        }
     }
     _wpClose( (WPObject *)a );
     _wpClose( (WPObject *)b );

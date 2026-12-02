@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Workplace Shell drag and drop, wider**: a folder view drags every selected record when the dragged one is selected, and a folder takes files dropped from other programs (`DRM_OS2FILE` items) as the objects of their paths. `wps_object_test`: 260 checks.
 - **A conditional cascade's default is drawn with a check mark** (PM Reference, `MS_CONDITIONALCASCADE`), without the item's attributes changing for the program.
 - **`DM_DRAGERROR`'s answers**: a file dropped on a `DrgAcceptDroppedFiles` window that cannot be copied or moved now waits for the window's answer (EDM/2, `DM_DRAGERROR`): `DME_IGNORECONTINUE` goes on with the next file, `DME_IGNOREABORT` stops, `DME_RETRY` tries again, `DME_REPLACE` replaces the file at the destination, and a string handle names a new target. `pm_dropfiles_test`: 57 checks.
 - **File dialog messages**: when a dialog procedure answers `FDM_ERROR` with 0, or there is none, the file dialog now shows its own message for the bad drive or name in a box over it (EDM/2, `FDM_ERROR`); OK in a Save As dialog over an existing file asks whether to replace it. `pm_stddlg_test`: 50 checks.
