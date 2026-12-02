@@ -33,3 +33,11 @@ Option **B** now, keeping a path to A:
 - A frame has two or three more windows: more handles, and window enumeration (`WinBeginEnumWindows`, `WinQueryWindow(QW_TOP)`) sees them, as on OS/2.
 - Unverified until the pages are read: the order of the controls among the frame's children, `WM_FORMATFRAME`'s order with them, what the min/max menu holds when the frame has only one of the two buttons, the title bar's answers to the window-text messages.
 - Decided on review: option B's limit (a subclassed control's own painting not shown) is accepted for now; `FID_MINMAX` is a `#Menu`, as PM's is.
+
+## Addendum (2026-12-02): the first step
+
+Option B is in (`pm_frame.rs`): `WinCreateStdWindow` and `WinCreateFrameControls` make `FID_TITLEBAR` (`WC_TITLEBAR`, visible, no size of its own: the compositor draws and hit-tests the title bar), `FID_SYSMENU` (made with the frame now, not first when asked for) and `FID_MINMAX` (a `#Menu` not shown, one item per button: `SC_HIDE`, `SC_MINIMIZE`, `SC_MAXIMIZE`). `frame_flags` stays what the chrome is drawn from; `WM_UPDATEFRAME`'s default processing takes the flags it names among `FCF_TITLEBAR`, `FCF_SYSMENU` and the three buttons again from the controls the frame has (`FID_MINMAX`'s items for the buttons) and lays the frame out again when they change. The title bar's text is the frame's in both directions (`WindowManager::text_window`); `TBM_SETHILITE` keeps the highlight it is given and `TBM_QUERYHILITE` returns it (the compositor's active look still follows activation).
+
+Not yet (TODOs): the new controls in `WM_FORMATFRAME` / `WM_QUERYFRAMECTLCOUNT`, `WM_UPDATEFRAME` for the scroll bars and the border, dialogs' title-bar controls, the highlight drawn from `TBM_SETHILITE`.
+
+- Warpine's own (unverified): the title bar without a size; `FID_MINMAX`'s items (no `SC_RESTORE`); a control counting while it is the frame's child, visible or not; `TBM_SETHILITE`'s highlight not drawn.

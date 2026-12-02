@@ -6,7 +6,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 
 The common object classes and the UI widgets come next: applications and the Workplace Shell build on them. One phase at a time, each with its tests, samples and docs; the details are in the items below.
 
-1. **Menus** (Presentation Manager → Dialogs): `WM_UPDATEFRAME`'s other flags, after the frame controls become `FID_*` windows. The rest is done: `MIA_NODISMISS`, the pointer highlighting rows, menu bars in dialogs, a minimized frame's system menu on a click. Small, documented, used by almost every program.
+1. **Menus** (Presentation Manager → Dialogs): `WM_UPDATEFRAME` for the scroll bars and the border (the title-bar controls are `FID_*` windows now, ADR-0142). The rest is done: `MIA_NODISMISS`, the pointer highlighting rows, menu bars in dialogs, a minimized frame's system menu on a click. Small, documented, used by almost every program.
 2. **Text controls and presentation parameters**: done (2026-12-02): `SS_TEXT` with `DT_WORDBREAK`, `WM_PRESPARAMCHANGED` sent, `PP_HILITE*`, list rows following `PP_FONTNAMESIZE`, `PP_DISABLED*`, the settable `SV_*` values, double clicks and swapped buttons from the system values, `SV_MENUROLLUPDELAY`.
 3. **The rest of `WPObject`** (SOM / Workplace Shell → WPS classes): views, icons, copying and moving (unique names for copies), file handles (following any program's `DosMove`) and the object pop-up menu done (ADR-0129 / 0130 addenda); left: the menu's Settings and Help items (their dialogs), folder and title-bar menus (Copy, Move and Create shadow done, through a folder picker). Every class inherits it.
 4. **Containers** (Controls): done (2026-12-02): grid squares (`GRIDINFO.pGrid`, `CMA_USER`, `CN_GRIDRESIZED`), edits kept on focus loss, `CA_OWNERPAINTBACKGROUND`.
@@ -55,7 +55,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Dialogs, menus, message boxes**
 - [ ] **Dialogs**: `WM_ACTIVATE` when the active window is destroyed; confirm `WinProcessDlg` leaves its dialog to the caller.
-- [ ] **Frame controls as windows**: `WM_UPDATEFRAME`'s flags other than `FCF_MENU` (the frame controls are drawn from the frame's flags, not `FID_*` windows a program can destroy and re-create).
+- [ ] **Frame controls as windows** (ADR-0142; the title bar, system menu and min / max control done): `WM_UPDATEFRAME` for the scroll bars and the border; the new controls in `WM_FORMATFRAME` / `WM_QUERYFRAMECTLCOUNT`; dialogs' title-bar controls; painting by a subclassed control (option A).
 - [ ] **Message boxes**: the `HK_HELP` hook; `MB_SYSTEMMODAL` as system modal.
 - [ ] **Standard dialogs**: a default error box when `FDM_ERROR` returns 0; style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`; the read-only check box, overwrite confirmation, sample emphasis; a PMCTLS section in `os2_ordinals.md`.
 - [ ] **Help viewer**: the rest of the INF / HLP reader (ADR-0132; header, table of contents and plain panel text read, `ipf_file.rs`): the text's formatting (escape sequences: margins, styles, fonts, colours, links), the NLS table's codepage, panel numbers and names, the index, images; then a viewer; `RT_HELPTABLE` / `RT_HELPSUBTABLE` and F1 panels; `HM_*` notifications, `Ddf*`.

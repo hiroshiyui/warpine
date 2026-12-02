@@ -924,6 +924,18 @@ impl Loader {
         }
         // What a dialog asks its controls: their kind, and whether a
         // mnemonic is theirs (pm_dialog.rs).
+        // A frame's title bar (ADR-0142): its highlight.
+        if class_name == "WC_TITLEBAR" && (msg == TBM_SETHILITE || msg == TBM_QUERYHILITE) {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let frame = wm.get_window(hwnd).map_or(0, |w| w.parent);
+            let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
+            if msg == TBM_QUERYHILITE {
+                return ApiResult::Normal(w.window_ulong.get(&pm_frame::TITLEBAR_HILITE_KEY).copied().unwrap_or(0));
+            }
+            w.window_ulong.insert(pm_frame::TITLEBAR_HILITE_KEY, u32::from(mp1 & 0xFFFF != 0));
+            wm.mark_dirty(frame);
+            return ApiResult::Normal(1);
+        }
         if msg == WM_QUERYDLGCODE {
             let style = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.style);
             return ApiResult::Normal(pm_dialog::dialog_code(&class_name, style));

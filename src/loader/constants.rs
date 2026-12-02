@@ -1392,6 +1392,11 @@ pub const PU_KEYBOARD:       u32 = 0x0200;
 pub const WM_MINMAXFRAME: u32 = 0x0046;
 /// Identity of a frame's minimize / maximize buttons (`<pmwin.h>`).
 pub const FID_MINMAX: u32 = 0x8004;
+/// The title bar frame control (`WC_TITLEBAR`, ADR-0142).
+pub const FID_TITLEBAR: u32 = 0x8003;
+/// The title bar's highlight (`WC_TITLEBAR`): set (mp1 = TRUE / FALSE), query.
+pub const TBM_SETHILITE: u32 = 0x01E3;
+pub const TBM_QUERYHILITE: u32 = 0x01E4;
 
 // WM_ACTIVATE (0x000D) — sent to a frame when it gains or loses activation.
 // mp1 = fActivate (TRUE = gaining focus, FALSE = losing); mp2 = other frame HWND.

@@ -203,6 +203,9 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define FID_SYSMENU     0x8002
 #define FID_TITLEBAR    0x8003
 #define FID_MINMAX      0x8004
+/* The title bar's highlight (WC_TITLEBAR). */
+#define TBM_SETHILITE   0x01E3
+#define TBM_QUERYHILITE 0x01E4
 #define FID_MENU        0x8005
 #define FID_VERTSCROLL  0x8006
 #define FID_HORZSCROLL  0x8007

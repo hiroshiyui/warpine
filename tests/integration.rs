@@ -3903,6 +3903,15 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 49, &steps);
 }
 
+/// pm_framectl_test: a standard frame's title bar, system menu and min /
+/// max control are FID_* windows (ADR-0142); destroyed and announced with
+/// WM_UPDATEFRAME, the client takes their room; WinCreateFrameControls
+/// brings the title bar back.
+#[test]
+fn gui_pm_framectl_test_frame_controls_are_windows() {
+    assert_scripted_checks_pass("samples/pm_framectl_test/pm_framectl_test.exe", "pm_framectl_test", 13, "6000 quit\n");
+}
+
 /// pm_swapbutton_test: with SV_SWAPBUTTON TRUE a left click arrives as
 /// WM_BUTTON2DOWN / UP; set FALSE again, the next is WM_BUTTON1DOWN (the
 /// frame at PM (32, 32), 400 × 300: desktop (200, 600) is in its client).

@@ -1,0 +1,163 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * pm_framectl_test.c - frame controls as windows (ADR-0142), under Warpine
+ *
+ * The PM Reference: a standard frame's title bar, system menu and
+ * minimize / maximize buttons are child windows with the identities
+ * FID_TITLEBAR (class WC_TITLEBAR), FID_SYSMENU and FID_MINMAX; a program
+ * may destroy one, or add one (WinCreateFrameControls), and send the frame
+ * WM_UPDATEFRAME with the flags of the controls that changed, and the frame
+ * lays itself out again. WinSetWindowText on the frame sets its title.
+ *
+ * The program checks the controls of a FCF_TITLEBAR | FCF_SYSMENU |
+ * FCF_MINMAX frame, the title bar's text and highlight (TBM_SETHILITE /
+ * TBM_QUERYHILITE), then destroys the title bar and the min / max control:
+ * after WM_UPDATEFRAME the client is taller and WinWindowFromID finds
+ * neither; WinCreateFrameControls brings the title bar back. Each check is
+ * written to stdout:
+ *
+ *   pm_framectl_test: <name>: ok
+ *   pm_framectl_test: <name>: FAIL got <value> want <value>
+ *
+ * followed by "pm_framectl_test: done <passed>/<total>".
+ */
+#define INCL_WIN
+#define INCL_GPI
+#define INCL_DOS
+#include <os2.h>
+#include <string.h>
+
+#define ID_MAIN 1
+
+static int n_checks = 0, n_passed = 0;
+
+static char *append_str( char *p, const char *s )
+{
+    while( *s ) *p++ = *s++;
+    *p = '\0';
+    return p;
+}
+
+static char *append_long( char *p, LONG n )
+{
+    char  tmp[12];
+    int   i = 0;
+    ULONG u = n < 0 ? (ULONG)-n : (ULONG)n;
+    if( n < 0 ) *p++ = '-';
+    do { tmp[i++] = (char)( '0' + u % 10 ); u /= 10; } while( u );
+    while( i ) *p++ = tmp[--i];
+    *p = '\0';
+    return p;
+}
+
+static void write_stdout( const char *s )
+{
+    ULONG written;
+    DosWrite( 1, (PVOID)s, strlen( s ), &written );
+}
+
+static void check( const char *what, LONG got, LONG want )
+{
+    char  line[200];
+    char *p = append_str( line, "pm_framectl_test: " );
+    p = append_str( p, what );
+    if( got == want ) {
+        append_str( p, ": ok\r\n" );
+        n_passed++;
+    } else {
+        p = append_str( p, ": FAIL got " );
+        p = append_long( p, got );
+        p = append_str( p, " want " );
+        p = append_long( p, want );
+        append_str( p, "\r\n" );
+    }
+    n_checks++;
+    write_stdout( line );
+}
+
+static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_PAINT ) {
+        RECTL r;
+        HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
+        WinFillRect( hps, &r, CLR_WHITE );
+        WinEndPaint( hps );
+        return( 0 );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+static LONG client_cy( HWND client )
+{
+    SWP swp;
+    WinQueryWindowPos( client, &swp );
+    return( swp.cy );
+}
+
+int main( void )
+{
+    HAB        hab;
+    HMQ        hmq;
+    QMSG       qmsg;
+    HWND       frame, client, title, minmax;
+    ULONG      flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINMAX | FCF_SIZEBORDER;
+    FRAMECDATA fcd;
+    char       text[64], line[64], *p;
+    LONG       cy;
+
+    hab = WinInitialize( 0 );
+    hmq = WinCreateMsgQueue( hab, 0 );
+    WinRegisterClass( hab, "FrameCtlTest", ClientWndProc, CS_SIZEREDRAW, 0 );
+    frame = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &flags, "FrameCtlTest",
+                                "Frame Controls", WS_VISIBLE, NULLHANDLE, ID_MAIN, &client );
+    WinSetWindowPos( frame, HWND_TOP, 32, 32, 400, 300, SWP_MOVE | SWP_SIZE | SWP_SHOW );
+
+    title = WinWindowFromID( frame, FID_TITLEBAR );
+    minmax = WinWindowFromID( frame, FID_MINMAX );
+    check( "FID_TITLEBAR exists", title != NULLHANDLE, TRUE );
+    check( "FID_SYSMENU exists", WinWindowFromID( frame, FID_SYSMENU ) != NULLHANDLE, TRUE );
+    check( "FID_MINMAX exists", minmax != NULLHANDLE, TRUE );
+    text[0] = '\0';
+    WinQueryWindowText( title, sizeof( text ), text );
+    check( "the title bar's text is the frame's", strcmp( text, "Frame Controls" ), 0 );
+    WinSetWindowText( title, "Renamed" );
+    text[0] = '\0';
+    WinQueryWindowText( frame, sizeof( text ), text );
+    check( "WinSetWindowText on the title bar titles the frame", strcmp( text, "Renamed" ), 0 );
+    check( "TBM_SETHILITE", (LONG)WinSendMsg( title, TBM_SETHILITE, MPFROMSHORT( TRUE ), 0 ), TRUE );
+    check( "TBM_QUERYHILITE", (LONG)WinSendMsg( title, TBM_QUERYHILITE, 0, 0 ), TRUE );
+
+    /* The title bar and the buttons go. */
+    cy = client_cy( client );
+    WinDestroyWindow( title );
+    WinDestroyWindow( minmax );
+    WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_TITLEBAR | FCF_MINMAX ), 0 );
+    check( "after WM_UPDATEFRAME: no FID_TITLEBAR", WinWindowFromID( frame, FID_TITLEBAR ), 0 );
+    check( "... no FID_MINMAX", WinWindowFromID( frame, FID_MINMAX ), 0 );
+    check( "... the client taller", client_cy( client ) > cy, TRUE );
+
+    /* WinCreateFrameControls brings the title bar back. */
+    memset( &fcd, 0, sizeof( fcd ) );
+    fcd.cb = sizeof( fcd );
+    fcd.flCreateFlags = FCF_TITLEBAR;
+    check( "WinCreateFrameControls(FCF_TITLEBAR)", WinCreateFrameControls( frame, &fcd, "Back" ), TRUE );
+    WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_TITLEBAR ), 0 );
+    check( "... FID_TITLEBAR again", WinWindowFromID( frame, FID_TITLEBAR ) != NULLHANDLE, TRUE );
+    check( "... the client as tall as before", client_cy( client ), cy );
+
+    WinPostMsg( frame, WM_QUIT, 0, 0 );
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
+        WinDispatchMsg( hab, &qmsg );
+
+    p = append_str( line, "pm_framectl_test: done " );
+    p = append_long( p, n_passed );
+    p = append_str( p, "/" );
+    p = append_long( p, n_checks );
+    append_str( p, "\r\n" );
+    write_stdout( line );
+
+    WinDestroyWindow( frame );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( n_passed == n_checks ? 0 : 1 );
+}

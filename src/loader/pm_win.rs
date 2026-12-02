@@ -240,6 +240,8 @@ impl super::Loader {
                     }
                     // FCF_VERTSCROLL / FCF_HORZSCROLL (pm_frame.rs).
                     Self::add_frame_scroll_bars(&mut wm, h_frame, fl_create_flags, hmq);
+                    // The title bar, system menu and min / max controls (ADR-0142).
+                    Self::add_frame_title_controls(&mut wm, h_frame, fl_create_flags, hmq);
                     // Client fills the frame below the title bar and menu bar.
                     wm.layout_frame(h_frame);
                     // VDR-B1/E1: register in Z-order stack (top-most) and set focus.
@@ -1986,6 +1988,7 @@ impl super::Loader {
             win.text = text;
         }
         wm.mark_dirty(hwnd); // VDR-B4: title bar text changed
+        if target != hwnd { wm.mark_dirty(target); }
         drop(wm);
         // The field of a combination box / spin button shows it.
         if target != hwnd {
@@ -2413,6 +2416,8 @@ impl super::Loader {
                 if is_frame && mp1 & FCF_MENU != 0 {
                     self.update_frame_menu(hwnd);
                 }
+                // The title bar, system menu and min / max controls (pm_frame.rs).
+                if is_frame { self.update_frame_title_controls(hwnd, mp1); }
                 return ApiResult::Normal(is_frame as u32);
             }
             // The system command Close (system menu, Alt+F4) asks the
