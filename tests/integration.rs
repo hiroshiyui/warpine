@@ -3011,7 +3011,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 179/179"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 196/196"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
@@ -4529,6 +4529,26 @@ fn test_extended_attributes_by_handle_and_path() {
     assert!(!out.contains("FAIL"), "{out}");
     assert!(out.contains("ea_test: done 40/40"), "{out}");
     assert_eq!(code, 0, "{out}");
+}
+
+/// Warpine's built-in help library (ADR-0143): `assets/help/wphelp.hlp` is
+/// what the pinned wipfc compiles from `assets/help/wphelp.ipf`, byte for
+/// byte, so the embedded file always matches its source.
+#[test]
+fn wphelp_hlp_matches_its_ipf_source() {
+    let watcom = Path::new("vendor/watcom").canonicalize();
+    let Ok(watcom) = watcom else { return };
+    let wipfc = watcom.join("binl64/wipfc");
+    if !wipfc.exists() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new("assets/help/wphelp.ipf").canonicalize().unwrap();
+    let ok = Command::new(&wipfc).arg("-q").arg(&source).args(["-o", "wphelp.hlp"])
+        .current_dir(dir.path()).env("WATCOM", &watcom).env("WIPFC", watcom.join("wipfc"))
+        .status().unwrap().success();
+    assert!(ok, "wipfc compiled the library");
+    let built = std::fs::read(dir.path().join("wphelp.hlp")).unwrap();
+    let committed = std::fs::read("assets/help/wphelp.hlp").unwrap();
+    assert!(built == committed, "assets/help/wphelp.hlp is stale: run assets/src/help.sh");
 }
 
 /// The INF reader (ADR-0132) on a book Open Watcom's wipfc compiles from

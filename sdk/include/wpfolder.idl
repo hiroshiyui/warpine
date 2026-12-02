@@ -94,6 +94,7 @@ interface M_WPFolder : M_WPFileSystem
         majorversion = 1;
         minorversion = 2;
         wpclsQueryTitle: override;
+        wpclsQueryDefaultHelp: override;
         wpclsQueryDefaultView: override;
     };
 #endif

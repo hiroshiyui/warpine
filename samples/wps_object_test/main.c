@@ -34,7 +34,11 @@
  *     everything in it; a name the folder has numbered ("Name (2)") for a
  *     new file or a copy;
  *   - a program's own DosMove of a file and of a directory: the file
- *     handles follow (WinQueryObjectPath, WinQueryObject).
+ *     handles follow (WinQueryObjectPath, WinQueryObject);
+ *   - help (ADR-0143): the classes' panels in WPHELP.HLP, an object's own
+ *     (wpSetDefaultHelp, HELPPANEL=, HELPLIBRARY=), wpDisplayHelp and the
+ *     menu's Help item showing a panel in a help window, HM_DISPLAY_HELP
+ *     by number and name, HM_DISMISS_WINDOW, HMERR_* answers.
  * "save" stores a Card and has another created by WinCreateObject without
  * making it, and ends; a later "load" (another process) finds both by
  * their IDs, makes or awakens them, checks them and frees them.
@@ -87,6 +91,8 @@ static void abstract_checks( void )
     /* A change is saved by itself; a dormant object comes back from the
      * user profile. */
     _wpSetTitle( card, "Pancakes" );
+    _wpSetDefaultHelp( card, 7, "MINE.HLP" );
+    _wpSetDefaultHelp( card, 130, NULL );
     _somFree( card );
     again = (Card *)_wpclsQueryObject( _WPObject, h );
     check( "wpclsQueryObject: awakened from the user profile",
@@ -94,6 +100,12 @@ static void abstract_checks( void )
     if( !again ) return;
     check( "wpRestoreState: the title changed before", strcmp( _wpQueryTitle( again ), "Pancakes" ) == 0 );
     check( "wpRestoreState: the class's own text", strcmp( _cardText( again ), "flour" ) == 0 );
+    {
+        ULONG panel;
+        char  lib[CCHMAXPATH];
+        check( "wpRestoreState: the object's help panel, its library the class's again",
+               _wpQueryDefaultHelp( again, &panel, lib ) && panel == 130 && strcmp( lib, "WPHELP.HLP" ) == 0 );
+    }
     check( "wpRestoreState: the object ID",
            _wpQueryObjectID( again ) && strcmp( _wpQueryObjectID( again ), CARD_ID ) == 0 );
     _wpFree( again );
@@ -588,7 +600,10 @@ static void view_checks( void )
         text[0] = '\0';
         WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x6501, sizeof( text ) ), MPFROMP( text ) );
         check( "wpInsertPopupMenuItems: the class's item from its resource, last", strcmp( text, "Read ~aloud" ) == 0
-               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 5 ), 0 ) ) == 0x6501 );
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 6 ), 0 ) ) == 0x6501 );
+        check( "wpDisplayMenu: Help, after Open",
+               HAS( menu, WPMENUID_HELP )
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_HELP );
         WinDestroyWindow( menu );
         _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NOCOPY | OBJSTYLE_NOMOVE );
         menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
@@ -962,6 +977,89 @@ static void view_checks( void )
     WinTerminate( hab );
 }
 
+/* The top-level window titled `title`, or NULLHANDLE. */
+static HWND find_top( HAB hab, const char *title )
+{
+    HENUM henum = WinBeginEnumWindows( HWND_DESKTOP );
+    HWND  w, found = NULLHANDLE;
+    char  text[80];
+    while( !found && ( w = WinGetNextWindow( henum ) ) != NULLHANDLE ) {
+        WinQueryWindowText( w, sizeof( text ), text );
+        if( WinIsWindowVisible( w ) && strcmp( text, title ) == 0 ) found = w;
+    }
+    WinEndEnumWindows( henum );
+    (void)hab;
+    return( found );
+}
+
+/* Help (ADR-0143): the classes' panels in Warpine's WPHELP.HLP, an object's
+ * own (wpSetDefaultHelp, HELPPANEL= / HELPLIBRARY=, kept with its state),
+ * wpDisplayHelp and the menu's Help item showing a panel, and the Help
+ * Manager's HM_DISPLAY_HELP on the program's own instance. */
+static void help_checks( void )
+{
+    HAB      hab = WinInitialize( 0 );
+    HMQ      hmq = WinCreateMsgQueue( hab, 0 );
+    char     lib[CCHMAXPATH], text[200];
+    ULONG    panel;
+    Note    *note;
+    HELPINIT hi;
+    HWND     help, win;
+    check( "wpclsQueryDefaultHelp: WPObject's panel in WPHELP.HLP",
+           _wpclsQueryDefaultHelp( _WPObject, &panel, lib ) && panel == 100 && strcmp( lib, "WPHELP.HLP" ) == 0 );
+    check( "wpclsQueryDefaultHelp: the data file, folder, desktop and program panels",
+           _wpclsQueryDefaultHelp( _WPDataFile, &panel, lib ) && panel == 110
+           && _wpclsQueryDefaultHelp( _WPFolder, &panel, lib ) && panel == 120
+           && _wpclsQueryDefaultHelp( _WPDesktop, &panel, lib ) && panel == 130
+           && _wpclsQueryDefaultHelp( _WPProgram, &panel, lib ) && panel == 140 );
+    note = (Note *)_wpclsNew( _Note, "Helpful", "HELPPANEL=120;HELPLIBRARY=MY.HLP", NULL, FALSE );
+    if( !note ) { check( "help: a Note", FALSE ); WinDestroyMsgQueue( hmq ); WinTerminate( hab ); return; }
+    check( "wpSetup: HELPPANEL and HELPLIBRARY",
+           _wpQueryDefaultHelp( note, &panel, lib ) && panel == 120 && strcmp( lib, "MY.HLP" ) == 0 );
+    check( "wpSetDefaultHelp: NULL keeps the class's library",
+           _wpSetDefaultHelp( note, 130, NULL ) && _wpQueryDefaultHelp( note, &panel, lib )
+           && panel == 130 && strcmp( lib, "WPHELP.HLP" ) == 0 );
+    _wpSetDefaultHelp( note, 0, NULL );
+    check( "wpQueryDefaultHelp: the class's panel again", _wpQueryDefaultHelp( note, &panel, lib ) && panel == 100 );
+    check( "wpDisplayHelp: a panel of WPHELP.HLP", _wpDisplayHelp( note, 140, "WPHELP.HLP" ) );
+    win = find_top( hab, "Programs" );
+    text[0] = '\0';
+    if( win ) WinQueryWindowText( WinWindowFromID( win, 1 ), sizeof( text ), text );
+    check( "wpDisplayHelp: the panel's title and text in a help window",
+           win && strncmp( text, "A program object starts a program.", 34 ) == 0 );
+    check( "wpDisplayHelp: no such panel, no such library",
+           !_wpDisplayHelp( note, 999, "WPHELP.HLP" ) && !_wpDisplayHelp( note, 100, "NONE.HLP" ) );
+    check( "wpMenuItemSelected: Help shows the default panel",
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP ) && find_top( hab, "Objects" ) );
+    check( "wpMenuItemHelpSelected: FALSE in WPObject", !_wpMenuItemHelpSelected( note, WPMENUID_OPEN ) );
+    _wpFree( note );
+
+    /* The program's own help instance. */
+    memset( &hi, 0, sizeof( hi ) );
+    hi.cb = sizeof( hi );
+    hi.pszHelpWindowTitle = (PSZ)"Test help";
+    hi.pszHelpLibraryName = (PSZ)"NONE.HLP WPHELP.HLP";
+    help = WinCreateHelpInstance( hab, &hi );
+    check( "HM_DISPLAY_HELP: by number, from the second library",
+           help && (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 110 ), MPFROMSHORT( HM_RESOURCEID ) ) == 0
+           && find_top( hab, "Data files" ) );
+    check( "HM_DISPLAY_HELP: by name",
+           (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMP( "WPFolder" ), MPFROMSHORT( HM_PANELNAME ) ) == 0
+           && find_top( hab, "Folders" ) );
+    check( "HM_DISPLAY_HELP: HMERR_PANEL_NOT_FOUND",
+           (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 999 ), MPFROMSHORT( HM_RESOURCEID ) ) == HMERR_PANEL_NOT_FOUND );
+    check( "HM_DISMISS_WINDOW: the help window hidden",
+           WinSendMsg( help, HM_DISMISS_WINDOW, 0, 0 ) == 0 && !find_top( hab, "Folders" ) );
+    WinDestroyHelpInstance( help );
+    hi.pszHelpLibraryName = (PSZ)"NONE.HLP";
+    help = WinCreateHelpInstance( hab, &hi );
+    check( "HM_DISPLAY_HELP: HMERR_OPEN_LIB_FILE",
+           (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 100 ), MPFROMSHORT( HM_RESOURCEID ) ) == HMERR_OPEN_LIB_FILE );
+    WinDestroyHelpInstance( help );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+}
+
 int main( int argc, char **argv )
 {
     Note  *note, *plain;
@@ -1055,6 +1153,7 @@ int main( int argc, char **argv )
     copy_move_checks();
     dos_move_checks();
     picker_checks();
+    help_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

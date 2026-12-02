@@ -263,7 +263,21 @@ interface WPObject : SOMObject
     // The items of menu resource MenuID of hmod, into hwndMenu (or its
     // submenu SubMenuId) from iPosition (MIT_END: at the end).
     BOOL wpMenuItemSelected(in HWND hwndFrame, in ULONG ulMenuId);
-    // The action of item ulMenuId: Open (the default view), Delete, Close.
+    // The action of item ulMenuId: Open (the default view), Delete, Close,
+    // Help (the default help panel).
+    BOOL wpMenuItemHelpSelected(in ULONG MenuId);
+    // Help for a menu item; FALSE in WPObject (the Reference).
+
+    // Help (ADR-0143).
+    BOOL wpDisplayHelp(in ULONG HelpPanelId, in PSZ HelpLibrary);
+    // Panel HelpPanelId of HelpLibrary, on the process's help instance for
+    // that library (made on first use).
+    BOOL wpQueryDefaultHelp(in PULONG pHelpPanelId, in PSZ HelpLibrary);
+    // The object's help panel (wpSetDefaultHelp, HELPPANEL=) and library
+    // (HELPLIBRARY=), else its class's (wpclsQueryDefaultHelp); HelpLibrary
+    // holds CCHMAXPATH bytes.
+    BOOL wpSetDefaultHelp(in ULONG HelpPanelID, in PSZ HelpLibrary);
+    // The object's own panel and library (NULL: the class's library).
 
     // Icons.
     BOOL wpSetIcon(in HPOINTER hptrNewIcon);
@@ -290,7 +304,8 @@ interface WPObject : SOMObject
                       wpDisplayMenu, wpFilterPopupMenu, wpModifyPopupMenu, wpInsertPopupMenuItems,
                       wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord,
                       wpCreateShadowObject, wpQueryDetailsData, wpCnrRefreshDetails,
-                      wpIdentify;
+                      wpIdentify, wpMenuItemHelpSelected, wpDisplayHelp,
+                      wpQueryDefaultHelp, wpSetDefaultHelp;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;
@@ -313,6 +328,8 @@ interface WPObject : SOMObject
         LONG iconPosX;
         LONG iconPosY;
         BOOL iconPosSet;
+        ULONG helpPanel;
+        PSZ helpLibrary;
         somDefaultInit: override;
         somDestruct: override;
     };
@@ -340,20 +357,23 @@ interface M_WPObject : SOMClass
     // WPAbstract's) awakened from the user profile; NULL when there is
     // none or its class is not registered.
     WPFolder wpclsQueryFolder(in PSZ pLocation, in BOOL fLock);
+    // The folder a location names: a path, or an object ID; NULL when it
+    // names no folder. Locked when fLock is TRUE.
     ULONG wpclsQueryDetailsInfo(in PPCLASSFIELDINFO ppClassFieldInfo, in PULONG pSize);
     // The details columns of the class and its parents: the class's
     // CLASSFIELDINFOs appended to the chain at *ppClassFieldInfo (when not
     // NULL), its data size added to *pSize; the number of columns.
     HPOINTER wpclsQueryIcon();
     // The default icon of the class's objects (the system's file icon).
-    // The folder a location names: a path, or an object ID; NULL when it
-    // names no folder. Locked when fLock is TRUE.
+    ULONG wpclsQueryDefaultHelp(in PULONG HelpPanelId, in PSZ HelpLibrary);
+    // The class's help panel in Warpine's WPHELP.HLP (ADR-0143; the panel
+    // numbers are Warpine's own); HelpLibrary holds CCHMAXPATH bytes.
 
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpclsNew, wpclsQueryTitle, wpclsQueryStyle, wpclsQueryDefaultView,
                       wpclsInitData, wpclsUnInitData, wpclsQueryObject, wpclsQueryFolder,
-                      wpclsQueryIcon, wpclsQueryDetailsInfo;
+                      wpclsQueryIcon, wpclsQueryDetailsInfo, wpclsQueryDefaultHelp;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobjM_;

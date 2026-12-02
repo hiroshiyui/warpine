@@ -372,7 +372,16 @@ Tests: `profile.rs` (model, format, round trip of all 256 byte values, VFS stora
 
 ### Help Manager (HELPMGR, src/loader/helpmgr.rs)
 
-There is no help viewer yet; the INF / HLP reader reads headers and tables of contents so far (`ipf_file.rs`, ADR-0132). `WinCreateHelpInstance` creates a hidden object window of class `#HelpInstance` (its procedure, in `dispatch_builtin_control`, returns 0 for every message, so `HM_*` messages are accepted and ignored), records the readable `HELPINIT` fields (title, library, tutorial, accelerator / action-bar ids, the help table — `MAKELONG(id, 0xFFFF)` is a resource id in `hmodHelpTableModule`) in `WindowManager::help` (`HelpRegistry`), clears `ulReturnCode`, and logs once that help is not available. `WinAssociateHelpInstance` maps an application window to an instance (NULLHANDLE removes it), `WinQueryHelpInstance` searches the window's parent chain and then its owner chains (`find_help_instance`), `WinLoadHelpTable` / `WinCreateHelpTable` append to the instance's tables, `WinDestroyHelpInstance` destroys the window; `WindowManager::destroy_window` forgets the instances and associations of destroyed windows. A viewer would need: an INF/HLP reader (the IPF compiled format is not publicly documented by IBM; the osFree / NewView descriptions would have to be checked for clean-room use), parsing of `RT_HELPTABLE` / `RT_HELPSUBTABLE` resources, F1 → `WM_HELP` routing through the help table to a panel, and the `HM_*` notifications (`HM_HELPSUBITEM_NOT_FOUND`, `HM_INFORM`, `HM_ERROR`) back to the application.
+There is no full help viewer yet (ADR-0132, ADR-0143). The INF / HLP reader (`ipf_file.rs`) reads the header, the table of contents, the dictionary, the panels' plain text and the panel-number and panel-name tables.
+
+`WinCreateHelpInstance` creates a hidden object window of class `#HelpInstance`. It records the readable `HELPINIT` fields (title, library, tutorial, accelerator / action-bar ids, the help table: `MAKELONG(id, 0xFFFF)` is a resource id in `hmodHelpTableModule`) in `WindowManager::help` (`HelpRegistry`) and clears `ulReturnCode`.
+
+The instance's procedure (`help_instance_message`, called from `dispatch_builtin_control`) handles two messages:
+
+- **`HM_DISPLAY_HELP`:** `help_panel` tries each library of the list; `help_library` reads a drive file (as given, then on `HELP`) or a built-in one (`BUILTIN_LIBRARIES`, `include_bytes!` of `assets/help/wphelp.hlp`); `find_panel` looks the panel up by number or name. `show_help_window` makes the instance's help window once: a procless dialog with an `MLS_READONLY | MLS_WORDWRAP` MLE (id 1). Later panels replace its caption and text.
+- **`HM_DISMISS_WINDOW`:** the window is hidden, and so is a `WM_CLOSE` of it (`help_window_message`, in the procless-dialog path).
+
+`assets/src/help.sh` recompiles the library with the pinned `wipfc`; `wphelp_hlp_matches_its_ipf_source` checks the committed bytes. `WinAssociateHelpInstance` maps an application window to an instance (NULLHANDLE removes it), `WinQueryHelpInstance` searches the window's parent chain and then its owner chains (`find_help_instance`), `WinLoadHelpTable` / `WinCreateHelpTable` append to the instance's tables, `WinDestroyHelpInstance` destroys the window; `WindowManager::destroy_window` forgets the instances and associations of destroyed windows. A viewer would need: an INF/HLP reader (the IPF compiled format is not publicly documented by IBM; the osFree / NewView descriptions would have to be checked for clean-room use), parsing of `RT_HELPTABLE` / `RT_HELPSUBTABLE` resources, F1 → `WM_HELP` routing through the help table to a panel, and the `HM_*` notifications (`HM_HELPSUBITEM_NOT_FOUND`, `HM_INFORM`, `HM_ERROR`) back to the application.
 
 ### Standard dialogs (PMCTLS, src/loader/pm_stddlg.rs, pm_filedlg.rs, pm_fontdlg.rs)
 
@@ -2036,7 +2045,7 @@ src/
     pm_cursor.rs       PM text cursor: WinCreateCursor / WinShowCursor / WinDestroyCursor / WinQueryCursorInfo
     pmshapi.rs         PMSHAPI Prf* calls, ProfileTable
     profile.rs         Profile model and Warpine's text profile format, VFS storage
-    helpmgr.rs         HELPMGR help instances (no viewer)
+    helpmgr.rs         HELPMGR help instances, HM_DISPLAY_HELP's help window
     pm_stddlg.rs       What the standard dialogs share: StdDialogs registry, in-memory dialog building, write-back hooks
     pm_filedlg.rs      PMCTLS WinFileDlg / WinDefFileDlgProc / WinFreeFileDlgList: Open / Save As over the VFS
     pm_fontdlg.rs      PMCTLS WinFontDlg / WinDefFontDlgProc: family / style / size / emphasis over IBM Plex, sample
@@ -2258,7 +2267,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2670: 2549 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2674: 2553 warpine + 23 `gen_api` + 39 `lx_link` + 12 `os2rc` + 20 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2615,7 +2624,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2670 unit tests (2549 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 266 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2674 unit tests (2553 warpine + 23 gen_api + 39 lx_link + 12 os2rc + 20 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 267 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

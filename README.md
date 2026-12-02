@@ -40,7 +40,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 
 - **Containers and drag and drop** — drags work within a program, between programs and from the host's file manager; lazy drag and owner-painted container backgrounds are missing.
 - **Menus** — keyboard menus, the pointer highlighting pull-down rows, menu notifications, item changes, `MIA_NODISMISS` items, owner-drawn items measured with `WM_MEASUREITEM`, cascading submenus three levels deep (opened by keyboard, click or hover) and menu bars in dialogs work; `MM_SETITEM`, `MM_SELECTITEM` and default items are missing.
-- **Help** — F1 posts `WM_HELP`, but there is no help viewer yet; the INF / HLP reader is under way (headers, tables of contents and panel text, `warpine --inf-toc` / `--inf-panel`; ADR-0132).
+- **Help** — F1 posts `WM_HELP`, but there is no full help viewer yet: `HM_DISPLAY_HELP` shows a panel's plain text in a first help window (ADR-0143), and Workplace objects' Help shows Warpine's own `WPHELP.HLP`; the INF / HLP reader is under way (headers, tables of contents, panel text and panel numbers, `warpine --inf-toc` / `--inf-panel`; ADR-0132).
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
 
@@ -64,7 +64,7 @@ _Screenshots captured from uncommitted changes on top of `cd3a05b` on 2026-12-02
 - **Memory Management:** `DosAllocMem`/`DosFreeMem`, shared memory between the processes of a session (a program reaches only the blocks it holds, in its code and through API calls), `DosSub*` suballocation (bookkeeping kept by Warpine), guest physical memory manager.
 - **IPC and threads:** Event / mutex / muxwait semaphores with their queries, critical sections, DOS timers posting semaphores, exit lists (`DosExitList`), per-thread exception handlers (`DosUnwindException` calling them with `EH_UNWINDING`; NULL pointers trap as on OS/2), anonymous and named pipes (also between Warpine processes), and named message queues.
 - **Process Management:** `DosExecPgm` and `WinStartApp` (the child gets its arguments, environment and inheritable pipe handles; a program cannot start Warpine processes more than 8 levels deep or keep more than 16 children, and `THREADS=` in `C:\CONFIG.SYS` bounds the threads of the whole session), DLLs found along `LIBPATH=` and BEGINLIBPATH / ENDLIBPATH, a starting environment from CONFIG.SYS's `SET` statements, `DosWaitChild`, `DosSearchPath`, `DosQueryModuleName`, directory tracking, system information queries.
-- **Profiles and help:** `Prf*` profile calls with OS2.INI / OS2SYS.INI on drive C: (in Warpine's own text format), and Help Manager instances so programs with online help start (no help viewer yet).
+- **Profiles and help:** `Prf*` profile calls with OS2.INI / OS2SYS.INI on drive C: (in Warpine's own text format), and Help Manager instances so programs with online help start; a panel asked for by number or name is shown as plain text (no full help viewer yet).
 - **NLS:** `DosQueryCtryInfo`, `DosQueryCp`, `DosMapCase`, `DosGetDateTime` — verified correct.
 - **Dates after 2038:** a session clock that `DosSetDateTime` moves (the host clock is never touched) and `WARPINE_CLOCK=2040-03-01` starts anywhere; file times in local time up to the `FDATE` limit 2107, set by `DosSetFileInfo` / `DosSetPathInfo`; `WARPINE.DLL` offers 64-bit time calls (`WrpTime64` …) to programs that can be recompiled.
 - **SOM runtime kernel:** `SOM.DLL` is built in: `SOMObject`, `SOMClass` and `SOMClassMgr` with metaclasses, multiple inheritance and the C and C++ bindings; classes loaded from DLLs by name (`somFindClass`); IBM's SOM 1.0 ordinals (from osFree's export list), IBM's `ClassData`, method-table and `CClassData` layouts for the root classes, and `somBuildClass` for classes built from IBM's static class information; dynamic dispatch (`somDispatch`, `somApply`, `somVaBuf_*`) through the apply stubs `somidl` writes ([ADR-0126](doc/adr/0126-som-dynamic-dispatch.md)); TypeCodes (`TypeCodeNew`, `TypeCode_*`, the `TC_*` constants) in Warpine's own layout ([ADR-0128](doc/adr/0128-som-typecodes.md)). IBM's ordinals above 47 and the initializer control blocks are still missing ([ADR-0059](doc/adr/0059-som-runtime-kernel.md) to 0063, 0070 to 0073).
@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2670 unit tests (no KVM required)
+cargo test                        # 2674 unit tests (no KVM required)
 cargo test --test integration     # 266 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```

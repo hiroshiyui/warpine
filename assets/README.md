@@ -1,6 +1,7 @@
 # Warpine's assets pack
 
-The default icons, pointers and sounds Warpine shows and plays (ADR-0141).
+The default icons, pointers and sounds Warpine shows and plays (ADR-0141),
+and its built-in help library (ADR-0143).
 Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
 `include_bytes!`); nothing is read from disk at run time.
 
@@ -37,6 +38,8 @@ their source.
 | `sounds/warning.wav` | `WA_WARNING`: two chimes falling a fourth | `src/sounds.py` |
 | `sounds/note.wav` | `WA_NOTE`: one bright chime | `src/sounds.py` |
 | `sounds/error.wav` | `WA_ERROR`: two low tones | `src/sounds.py` |
+| `help/wphelp.ipf` | `WPHELP.HLP`'s source: the Workplace classes' help panels (100–140), our own text | written by hand |
+| `help/wphelp.hlp` | `WPHELP.HLP`, the built-in help library | `src/help.sh` (Open Watcom's `wipfc`; a test checks it matches its source) |
 
 The icons are 32 × 32 RGBA PNGs whose pels are opaque or transparent. The
 pointers are 32 × 32 RGBA PNGs with their alpha; each one's hot spot is in

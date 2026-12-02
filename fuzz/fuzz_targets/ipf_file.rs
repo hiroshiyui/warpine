@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! INF / HLP help files (src/loader/ipf_file.rs, ADR-0132): parsing the
-//! header, the table of contents, the dictionary and the panels' text never
+//! header, the table of contents, the dictionary, the panel-number and
+//! panel-name tables and the panels' text never
 //! panics or reads past the data; every entry's level fits its four bits
 //! and its cells fit its size.
 #![no_main]
@@ -14,6 +15,9 @@ mod ipf_file;
 fuzz_target!(|data: &[u8]| {
     let Ok(header) = ipf_file::parse_header(data) else { return };
     assert!(data.len() >= ipf_file::HEADER_SIZE);
+    if let Ok(numbers) = ipf_file::parse_panel_numbers(data, &header) {
+        assert_eq!(numbers.len(), header.panel_count as usize);
+    }
     if let Ok(toc) = ipf_file::parse_toc(data, &header) {
         assert_eq!(toc.len(), header.toc_count as usize);
         for e in &toc {
@@ -25,6 +29,7 @@ fuzz_target!(|data: &[u8]| {
             for e in &toc {
                 let _ = ipf_file::panel_text(data, &header, &dict, e);
             }
+            let _ = ipf_file::find_panel_name(data, &header, &dict, b"NAME");
         }
     }
 });

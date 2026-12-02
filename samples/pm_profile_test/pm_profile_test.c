@@ -28,7 +28,8 @@
  *   - WinCreateHelpInstance returns a handle and clears ulReturnCode
  *   - WinAssociateHelpInstance / WinQueryHelpInstance (the client finds
  *     its frame's instance), WinLoadHelpTable, WinCreateHelpTable,
- *     HM_* messages sent to the instance, disassociation, and
+ *     HM_* messages sent to the instance (HM_DISPLAY_HELP answering
+ *     HMERR_OPEN_LIB_FILE for a missing library), disassociation, and
  *     WinDestroyHelpInstance
  *
  * The user profile is C:\OS2\OS2.INI, the private one C:\PRFTEST.INI;
@@ -255,8 +256,9 @@ static void help_checks( HAB hab, HWND frame, HWND client )
     table[0].idAppWindow = 1;
     table[0].phstHelpSubTable = subtable;
     check( "WinCreateHelpTable", WinCreateHelpTable( help, table ), TRUE );
-    check( "HM_DISPLAY_HELP is accepted",
-           (LONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 1 ), MPFROMSHORT( HM_RESOURCEID ) ), 0 );
+    /* PRFTEST.HLP does not exist (ADR-0143). */
+    check( "HM_DISPLAY_HELP: HMERR_OPEN_LIB_FILE without the library",
+           (LONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( 1 ), MPFROMSHORT( HM_RESOURCEID ) ), HMERR_OPEN_LIB_FILE );
     check( "-> no error", WinGetLastError( hab ), 0 );
     check( "HM_SET_ACTIVE_WINDOW is accepted",
            (LONG)WinSendMsg( help, HM_SET_ACTIVE_WINDOW, MPFROMHWND( frame ), MPFROMHWND( frame ) ), 0 );

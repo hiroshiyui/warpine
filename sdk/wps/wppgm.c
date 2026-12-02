@@ -18,6 +18,7 @@
 #include <os2.h>
 #include <string.h>
 #include "wppgm.ih"
+#include "wpsint.h"
 
 /* WPProgram's saved values: class "WPProgram", these keys. */
 #define PGM_CLASS        "WPProgram"
@@ -411,4 +412,11 @@ SOM_Scope HPOINTER SOMLINK wppgM_wpclsQueryIcon( M_WPProgram *somSelf )
 {
     (void)somSelf;
     return( WinQuerySysPointer( HWND_DESKTOP, SPTR_PROGRAM, FALSE ) );
+}
+
+/* The help panel of programs in Warpine's WPHELP.HLP (ADR-0143). */
+SOM_Scope ULONG SOMLINK wppgM_wpclsQueryDefaultHelp( M_WPProgram *somSelf, PULONG HelpPanelId, PSZ HelpLibrary )
+{
+    (void)somSelf;
+    return( wrp_wps_class_help( WRP_WPS_HELP_PROGRAM, HelpPanelId, HelpLibrary ) );
 }

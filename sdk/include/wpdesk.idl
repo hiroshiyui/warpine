@@ -40,6 +40,7 @@ interface M_WPDesktop : M_WPFolder
         majorversion = 1;
         minorversion = 2;
         wpclsQueryTitle: override;
+        wpclsQueryDefaultHelp: override;
     };
 #endif
 };

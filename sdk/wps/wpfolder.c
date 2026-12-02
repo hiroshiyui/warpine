@@ -704,3 +704,10 @@ SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultView( M_WPFolder *somSelf )
     (void)somSelf;
     return( OPEN_CONTENTS );
 }
+
+/* The help panel of folders in Warpine's WPHELP.HLP (ADR-0143). */
+SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultHelp( M_WPFolder *somSelf, PULONG HelpPanelId, PSZ HelpLibrary )
+{
+    (void)somSelf;
+    return( wrp_wps_class_help( WRP_WPS_HELP_FOLDER, HelpPanelId, HelpLibrary ) );
+}

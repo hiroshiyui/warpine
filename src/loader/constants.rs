@@ -2431,9 +2431,17 @@ pub const HINI_SYSTEMPROFILE: u32 = 0xFFFF_FFFE; // (HINI)-2
 
 // Help Manager (<pmhelp.h>): HM_* messages start at HM_MSG_BASE.
 pub const HM_MSG_BASE:          u32 = 0x0220;
+pub const HM_DISMISS_WINDOW:    u32 = HM_MSG_BASE + 0x0001;
 pub const HM_DISPLAY_HELP:      u32 = HM_MSG_BASE + 0x0002;
 pub const HM_SET_ACTIVE_WINDOW: u32 = HM_MSG_BASE + 0x0004;
 pub const HM_CONTROL:           u32 = HM_MSG_BASE + 0x0024;
+// HM_DISPLAY_HELP's mp2: mp1 is a panel number, or a panel name.
+pub const HM_RESOURCEID: u32 = 0;
+pub const HM_PANELNAME:  u32 = 1;
+// What a help instance answers when it cannot show a panel (<pmhelp.h>).
+pub const HMERR_OPEN_LIB_FILE:    u32 = 0x0000_2003;
+pub const HMERR_INVALID_LIB_FILE: u32 = 0x0000_2006;
+pub const HMERR_PANEL_NOT_FOUND:  u32 = 0x0000_2010;
 
 // ── Process ids (`pib_ulpid` / `pib_ulppid`, `inherit.rs`) ──────────────────
 

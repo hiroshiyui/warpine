@@ -1,14 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// HELPMGR: the Help Manager calls without a help viewer.
+// HELPMGR: the Help Manager calls and a first help window (ADR-0143).
 //
 // Programs create a help instance at start-up, associate it with their
 // main window and load a help table; many refuse to start when that
 // fails. Warpine accepts all of it and keeps the records — the HELPINIT
-// fields, help tables, associations — but shows no help: a help instance
-// is a hidden object window whose procedure accepts every message (`HM_*`)
-// and returns 0, and F1 opens nothing. That help is not available is
-// logged once.
+// fields, help tables, associations. A help instance is a hidden object
+// window. Its procedure shows a panel for `HM_DISPLAY_HELP` (by number or
+// name, from the instance's help libraries) as plain text in a read-only
+// window, and hides that window for `HM_DISMISS_WINDOW`; other `HM_*`
+// messages return 0, and F1 opens nothing yet (the help tables are not
+// read). Formatting, links, the index and contents wait for the help
+// viewer (TODOs).
+//
+// Help libraries (unverified order): each name of HELPINIT's blank-separated
+// list as given (a bare name in the current directory), then in each
+// directory of the process's `HELP` variable, then Warpine's built-in
+// libraries (`WPHELP.HLP`, compiled from `assets/help/wphelp.ipf`).
 //
 // Behaviour follows the IBM PM Reference: `WinCreateHelpInstance` returns
 // the instance's window handle (NULLHANDLE on error), `WinAssociateHelpInstance`
@@ -20,10 +28,66 @@ use std::collections::{HashMap, HashSet};
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
+use super::ApiResult;
 use super::pm_types::WindowManager;
 
 /// Window class of help instances.
 pub const HELP_INSTANCE_CLASS: &str = "#HelpInstance";
+
+/// Warpine's built-in help libraries: name, bytes (ADR-0143).
+const BUILTIN_LIBRARIES: [(&str, &[u8]); 1] = [("WPHELP.HLP", include_bytes!("../../assets/help/wphelp.hlp"))];
+/// The largest help library read from a drive.
+const MAX_LIBRARY_BYTES: u64 = 16 << 20;
+/// The longest panel name read from the program (`HM_PANELNAME`).
+const MAX_PANEL_NAME: usize = 256;
+/// The codepage panel text is read in until the NLS table is read
+/// (ADR-0132; unverified).
+const PANEL_CODEPAGE: u32 = 850;
+/// The help window's size (unverified: Warpine's own) and its text's margin.
+const HELP_WINDOW_CX: i32 = 440;
+const HELP_WINDOW_CY: i32 = 320;
+const HELP_WINDOW_MARGIN: i32 = 4;
+/// The help window's MLE.
+const HELP_TEXT_ID: u32 = 1;
+
+/// Which panel `HM_DISPLAY_HELP` asks for.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PanelKey {
+    /// `HM_RESOURCEID`: its `res=` number.
+    Number(u16),
+    /// `HM_PANELNAME`: its `name=` (or `id=`) name.
+    Name(Vec<u8>),
+}
+
+/// A panel found in a library: its title and plain text (codepage text).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Panel {
+    pub title: Vec<u8>,
+    pub text: Vec<u8>,
+}
+
+/// Panel `key` of the help library in `data`: `Ok(None)` when the library
+/// has no such panel, `Err(HMERR_INVALID_LIB_FILE)` when it is not one.
+pub fn find_panel(data: &[u8], key: &PanelKey) -> Result<Option<Panel>, u32> {
+    use super::ipf_file as ipf;
+    let bad = |_| HMERR_INVALID_LIB_FILE;
+    let header = ipf::parse_header(data).map_err(bad)?;
+    let dict = ipf::parse_dictionary(data, &header).map_err(bad)?;
+    let toc_index = match key {
+        PanelKey::Number(n) => ipf::find_panel_number(data, &header, *n),
+        PanelKey::Name(name) => ipf::find_panel_name(data, &header, &dict, name),
+    }.map_err(bad)?;
+    let Some(i) = toc_index else { return Ok(None) };
+    let toc = ipf::parse_toc(data, &header).map_err(bad)?;
+    let entry = toc.get(i as usize).ok_or(HMERR_INVALID_LIB_FILE)?;
+    let text = ipf::panel_text(data, &header, &dict, entry).map_err(bad)?;
+    Ok(Some(Panel { title: entry.title.clone(), text }))
+}
+
+/// Built-in help library `name` (compared without case), if Warpine has it.
+pub fn builtin_library(name: &str) -> Option<&'static [u8]> {
+    BUILTIN_LIBRARIES.iter().find(|(n, _)| n.eq_ignore_ascii_case(name)).map(|(_, b)| *b)
+}
 
 // HELPINIT field offsets (<pmhelp.h>, 2-byte packed; every field 4 bytes).
 const HELPINIT_CB: u32 = 0;
@@ -74,8 +138,8 @@ pub struct HelpRegistry {
     instances: HashMap<u32, HelpInstance>,
     /// Application window → help instance.
     associations: HashMap<u32, u32>,
-    /// Whether "help is not available" has been logged.
-    warned: bool,
+    /// Help instance → its help window (made on its first panel).
+    windows: HashMap<u32, u32>,
 }
 
 impl HelpRegistry {
@@ -92,17 +156,23 @@ impl HelpRegistry {
         self.associations.get(&hwnd).copied()
     }
 
-    /// Drop instances and associations of destroyed windows.
+    /// Whether `hwnd` is a help instance's help window.
+    pub fn is_help_window(&self, hwnd: u32) -> bool {
+        self.windows.values().any(|&w| w == hwnd)
+    }
+
+    /// Instance `hwnd_help`'s help window, if it has one.
+    pub fn help_window(&self, hwnd_help: u32) -> Option<u32> {
+        self.windows.get(&hwnd_help).copied()
+    }
+
+    /// Drop instances, associations and help windows of destroyed windows.
     pub fn forget_windows(&mut self, doomed: &[u32]) {
         for h in doomed {
             self.instances.remove(h);
         }
         self.associations.retain(|app, help| !doomed.contains(app) && !doomed.contains(help));
-    }
-
-    /// Whether the "no help" message is still to be logged (true once).
-    fn first_use(&mut self) -> bool {
-        !std::mem::replace(&mut self.warned, true)
+        self.windows.retain(|help, win| !doomed.contains(help) && !doomed.contains(win));
     }
 }
 
@@ -172,10 +242,6 @@ impl super::Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hmq = wm.thread_queue(tid).unwrap_or(0);
         let hwnd = wm.create_window(HELP_INSTANCE_CLASS.to_string(), HWND_OBJECT, hmq);
-        if wm.help.first_use() {
-            log::warn!("Help Manager: help instance for '{}' ({}) created, but Warpine has no help \
-                        viewer — help requests are ignored", inst.window_title, inst.library);
-        }
         wm.help.instances.insert(hwnd, inst);
         hwnd
     }
@@ -187,6 +253,9 @@ impl super::Loader {
             drop(wm);
             self.pm_error(tid, PMERR_INVALID_HWND);
             return 0;
+        }
+        if let Some(win) = wm.help.help_window(hwnd_help) {
+            wm.destroy_window(win);
         }
         wm.destroy_window(hwnd_help);
         wm.help.forget_windows(&[hwnd_help]);
@@ -245,6 +314,157 @@ impl super::Loader {
         }
         self.add_help_table(tid, hwnd_help, HelpTable::Memory(pht))
     }
+}
+
+impl super::Loader {
+    /// A help instance's procedure: `HM_DISPLAY_HELP` shows a panel (0, or
+    /// an `HMERR_*` code), `HM_DISMISS_WINDOW` hides the help window; other
+    /// messages return 0.
+    pub(super) fn help_instance_message(&self, tid: u32, hwnd_help: u32, msg: u32, mp1: u32, mp2: u32) -> u32 {
+        match msg {
+            HM_DISPLAY_HELP => {
+                let key = if mp2 & 0xFFFF == HM_PANELNAME {
+                    match self.guest_cstr(mp1, MAX_PANEL_NAME) {
+                        Some(name) if !name.is_empty() => PanelKey::Name(name),
+                        _ => return HMERR_PANEL_NOT_FOUND,
+                    }
+                } else {
+                    PanelKey::Number(mp1 as u16)
+                };
+                match self.help_panel(hwnd_help, &key) {
+                    Ok(panel) => { self.show_help_window(tid, hwnd_help, &panel); 0 }
+                    Err(code) => code,
+                }
+            }
+            HM_DISMISS_WINDOW => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                if let Some(win) = wm.help.help_window(hwnd_help) {
+                    hide_help_window(&mut wm, win);
+                }
+                0
+            }
+            _ => 0,
+        }
+    }
+
+    /// Panel `key` from instance `hwnd_help`'s libraries, in their order:
+    /// the first that has it; else `HMERR_PANEL_NOT_FOUND` when a library
+    /// was read, `HMERR_INVALID_LIB_FILE` when one was not a help library,
+    /// `HMERR_OPEN_LIB_FILE` when none was found.
+    pub(super) fn help_panel(&self, hwnd_help: u32, key: &PanelKey) -> Result<Panel, u32> {
+        let library = self.shared.window_mgr.lock_or_recover().help.instance(hwnd_help)
+            .map(|i| i.library.clone()).unwrap_or_default();
+        let mut error = HMERR_OPEN_LIB_FILE;
+        for name in library.split_whitespace() {
+            let Some(data) = self.help_library(name) else { continue };
+            match find_panel(&data, key) {
+                Ok(Some(panel)) => return Ok(panel),
+                Ok(None) => error = HMERR_PANEL_NOT_FOUND,
+                Err(e) => if error == HMERR_OPEN_LIB_FILE { error = e },
+            }
+        }
+        Err(error)
+    }
+
+    /// Help library `name`'s bytes: as given, on the `HELP` path, then
+    /// built in.
+    fn help_library(&self, name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+        let mut candidates = vec![name.to_string()];
+        if !name.contains(['\\', '/', ':']) {
+            let help = self.env_value("HELP").unwrap_or_default();
+            candidates.extend(help.split(';').map(str::trim).filter(|d| !d.is_empty())
+                .map(|d| format!("{}\\{name}", d.trim_end_matches(['\\', '/']))));
+        }
+        let on_drive = candidates.into_iter().find_map(|c| {
+            let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&c)?;
+            let meta = std::fs::metadata(&host).ok()?;
+            (meta.is_file() && meta.len() <= MAX_LIBRARY_BYTES).then(|| std::fs::read(&host).ok()).flatten()
+        });
+        match on_drive {
+            Some(data) => Some(data.into()),
+            None => {
+                let base = name.rsplit(['\\', '/', ':']).next().unwrap_or(name);
+                builtin_library(base).map(Into::into)
+            }
+        }
+    }
+
+    /// Show `panel` in instance `hwnd_help`'s help window, made on first
+    /// use: a window on the desktop with the panel's title as its caption
+    /// and its text in a read-only MLE (nothing without a PM desktop).
+    fn show_help_window(&self, tid: u32, hwnd_help: u32, panel: &Panel) {
+        let cp = PANEL_CODEPAGE;
+        let caption = super::codepage::cp_decode(&panel.title, cp);
+        let text = super::codepage::cp_decode(&panel.text, cp);
+        let (win, hmq, mle, new) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if wm.gui_tx.is_none() { return; }
+            let Some(hmq) = wm.thread_queue(tid) else { return };
+            let existing = wm.help.help_window(hwnd_help).filter(|&w| wm.is_window(w));
+            let (win, new) = match existing {
+                Some(w) => (w, false),
+                None => {
+                    let (dw, dh) = desktop_size();
+                    let w = wm.create_window(super::pm_types::WindowManager::DIALOG_CLASS.to_string(), HWND_DESKTOP, hmq);
+                    if let Some(f) = wm.get_window_mut(w) {
+                        f.frame_flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER;
+                        (f.cx, f.cy) = (HELP_WINDOW_CX, HELP_WINDOW_CY);
+                        f.x = (dw as i32 - HELP_WINDOW_CX) / 2;
+                        f.y = (dh as i32 - HELP_WINDOW_CY) / 2;
+                    }
+                    let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
+                    let m = wm.create_window(super::pm_controls::CLASS_MLE.to_string(), w, hmq);
+                    if let Some(c) = wm.get_window_mut(m) {
+                        (c.x, c.y) = (inset, inset);
+                        c.cx = HELP_WINDOW_CX - 2 * inset;
+                        c.cy = HELP_WINDOW_CY - 2 * inset - CHROME_TITLE_H;
+                        c.id = HELP_TEXT_ID;
+                        c.style = MLS_READONLY | MLS_WORDWRAP | WS_VISIBLE | WS_TABSTOP;
+                        c.visible = true;
+                        c.owner = w;
+                    }
+                    wm.help.windows.insert(hwnd_help, w);
+                    (w, true)
+                }
+            };
+            let mle = wm.find_child_by_id(win, HELP_TEXT_ID).unwrap_or(0);
+            if let Some(f) = wm.get_window_mut(win) {
+                f.text = caption;
+                f.visible = true;
+                f.style |= WS_VISIBLE;
+            }
+            if let Some(c) = wm.get_window_mut(mle) {
+                c.text = text;
+            }
+            wm.z_push_top(win);
+            wm.focused_hwnd = win;
+            wm.focus_hwnd = mle;
+            wm.mark_dirty(win);
+            (win, hmq, mle, new)
+        };
+        if new {
+            self.queue_dialog_start(win, hmq, mle, 0);
+        }
+    }
+
+    /// A message for a help window (a dialog without a procedure): closing
+    /// it hides it; `None` for other windows and messages.
+    pub(super) fn help_window_message(&self, hwnd: u32, msg: u32) -> Option<ApiResult> {
+        if msg != WM_CLOSE { return None; }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if !wm.help.is_help_window(hwnd) { return None; }
+        hide_help_window(&mut wm, hwnd);
+        Some(ApiResult::Normal(0))
+    }
+}
+
+/// Hide help window `win`.
+fn hide_help_window(wm: &mut WindowManager, win: u32) {
+    if let Some(w) = wm.get_window_mut(win) {
+        w.visible = false;
+        w.style &= !WS_VISIBLE;
+    }
+    wm.mark_dirty(win);
 }
 
 #[cfg(test)]
@@ -355,12 +575,89 @@ mod tests {
         assert_eq!(l.win_load_help_table(TID, help, 7, 0), 0);
     }
 
+    /// Warpine's WPHELP.HLP (compiled from assets/help/wphelp.ipf): panels
+    /// by number and by name, without case.
+    #[test]
+    fn the_builtin_library_finds_panels_by_number_and_name() {
+        let lib = builtin_library("wphelp.hlp").unwrap();
+        let folders = find_panel(lib, &PanelKey::Number(120)).unwrap().unwrap();
+        assert_eq!(folders.title, b"Folders");
+        assert!(String::from_utf8_lossy(&folders.text).starts_with("A folder holds other objects."));
+        let desk = find_panel(lib, &PanelKey::Name(b"wpdesktop".to_vec())).unwrap().unwrap();
+        assert_eq!(desk.title, b"Desktop");
+        for (n, title) in [(100, "Objects"), (110, "Data files"), (130, "Desktop"), (140, "Programs")] {
+            assert_eq!(find_panel(lib, &PanelKey::Number(n)).unwrap().unwrap().title, title.as_bytes());
+        }
+        assert_eq!(find_panel(lib, &PanelKey::Number(999)).unwrap(), None);
+        assert_eq!(find_panel(b"not a help file", &PanelKey::Number(1)), Err(HMERR_INVALID_LIB_FILE));
+        assert!(builtin_library("OTHER.HLP").is_none());
+    }
+
+    /// An instance with library list `libs`.
+    fn instance_with(l: &Loader, libs: &[u8]) -> u32 {
+        write_helpinit(l, HELPINIT_SIZE);
+        let mut name = libs.to_vec();
+        name.push(0);
+        l.guest_write_bytes(LIBRARY_AT, &name).unwrap();
+        l.win_create_help_instance(TID, MOCK_HAB, HELPINIT_AT)
+    }
+
+    /// HM_DISPLAY_HELP's answers: 0 for a panel found (no window without a
+    /// PM desktop), else the HMERR_* code; libraries in their order.
+    #[test]
+    fn display_help_finds_panels_in_the_instance_libraries() {
+        const NAME_AT: u32 = 0x0010_2000;
+        let l = Loader::new_mock();
+        let display = |help, mp1, mp2| l.dispatch_builtin_control(help, HM_DISPLAY_HELP, mp1, mp2);
+        let help = instance_with(&l, b"MISSING.HLP WPHELP.HLP");
+        assert!(matches!(display(help, 100, HM_RESOURCEID), ApiResult::Normal(0)));
+        assert!(matches!(display(help, 999, HM_RESOURCEID), ApiResult::Normal(HMERR_PANEL_NOT_FOUND)));
+        l.guest_write_bytes(NAME_AT, b"WPFolder\0").unwrap();
+        assert!(matches!(display(help, NAME_AT, HM_PANELNAME), ApiResult::Normal(0)));
+        assert_eq!(l.help_panel(help, &PanelKey::Name(b"WPFOLDER".to_vec())).unwrap().title, b"Folders");
+        assert!(matches!(display(help, 0, HM_PANELNAME), ApiResult::Normal(HMERR_PANEL_NOT_FOUND)));
+        let none = instance_with(&l, b"MISSING.HLP");
+        assert!(matches!(display(none, 100, HM_RESOURCEID), ApiResult::Normal(HMERR_OPEN_LIB_FILE)));
+        assert!(matches!(l.dispatch_builtin_control(help, HM_DISMISS_WINDOW, 0, 0), ApiResult::Normal(0)));
+    }
+
+    /// A library on a drive: as given, then on the HELP path; it comes
+    /// before a built-in one of the same name.
+    #[test]
+    fn libraries_are_found_on_the_drives_and_the_help_path() {
+        use crate::loader::vfs::DriveConfig;
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        const ENV: u32 = 0x0010_3000;
+        let tmp = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(tmp.path().join("HELP")).unwrap();
+        // A copy of the built-in library under another name, and a bad
+        // "WPHELP.HLP" that shadows the built-in one.
+        std::fs::write(tmp.path().join("HELP/MINE.HLP"), builtin_library("WPHELP.HLP").unwrap()).unwrap();
+        std::fs::write(tmp.path().join("HELP/WPHELP.HLP"), b"junk").unwrap();
+        let l = Loader::new_mock();
+        {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(2, DriveConfig { host_path: tmp.path().to_path_buf(), label: "T".into(), read_only: false });
+            dm.mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        }
+        let key = PanelKey::Number(140);
+        let as_given = instance_with(&l, b"C:\\HELP\\MINE.HLP");
+        assert_eq!(l.help_panel(as_given, &key).unwrap().title, b"Programs");
+        let bare = instance_with(&l, b"MINE.HLP");
+        assert_eq!(l.help_panel(bare, &key), Err(HMERR_OPEN_LIB_FILE), "not on a HELP path yet");
+        l.guest_write_bytes(ENV, b"HELP=C:\\NOPE;C:\\HELP\\\0\0").unwrap();
+        l.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, ENV).unwrap();
+        assert_eq!(l.help_panel(bare, &key).unwrap().title, b"Programs");
+        let shadowed = instance_with(&l, b"WPHELP.HLP");
+        assert_eq!(l.help_panel(shadowed, &key), Err(HMERR_INVALID_LIB_FILE), "the drive's file comes first");
+    }
+
     #[test]
     fn hm_messages_sent_to_an_instance_are_accepted() {
         let l = Loader::new_mock();
         write_helpinit(&l, HELPINIT_SIZE);
         let help = l.win_create_help_instance(TID, MOCK_HAB, HELPINIT_AT);
-        for msg in [HM_DISPLAY_HELP, HM_SET_ACTIVE_WINDOW, HM_CONTROL] {
+        for msg in [HM_DISMISS_WINDOW, HM_SET_ACTIVE_WINDOW, HM_CONTROL] {
             match l.dispatch_builtin_control(help, msg, 1, 2) {
                 ApiResult::Normal(0) => {}
                 other => panic!("{msg:#x}: {other:?}"),

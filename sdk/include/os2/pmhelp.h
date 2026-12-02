@@ -22,6 +22,11 @@ extern "C" {
 #define HM_KEYS_HELP           0x022C
 #define HM_CONTROL             0x0244
 
+/* What a help instance answers when it cannot show a panel. */
+#define HMERR_OPEN_LIB_FILE    0x00002003L
+#define HMERR_INVALID_LIB_FILE 0x00002006L
+#define HMERR_PANEL_NOT_FOUND  0x00002010L
+
 /* A help subtable is an array of USHORTs (its size, then pairs). */
 typedef USHORT HELPSUBTABLE, *PHELPSUBTABLE;
 

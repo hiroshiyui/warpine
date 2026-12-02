@@ -63,6 +63,8 @@ typedef struct WrpWpMem {
 #define WPOBJ_KEY_STYLE    2
 #define WPOBJ_KEY_VIEW     3
 #define WPOBJ_KEY_OBJECTID 4
+#define WPOBJ_KEY_HELPPANEL 5
+#define WPOBJ_KEY_HELPLIB   6
 
 static void refresh_records( WPObject *somSelf, ULONG what );
 static void fill_details( WPObject *obj, PMINIRECORDCORE rec );
@@ -146,9 +148,9 @@ static const struct { const char *key; ULONG style; } style_keys[] = {
     { "LOCKEDINPLACE", OBJSTYLE_LOCKEDINPLACE },
 };
 
-/* WPObject's keys: TITLE, OBJECTID, DEFAULTVIEW and the style ones; the
- * others the Reference lists (views, icons, help, menus) are accepted
- * and not used yet. */
+/* WPObject's keys: TITLE, OBJECTID, DEFAULTVIEW, ICONPOS, HELPLIBRARY,
+ * HELPPANEL and the style ones; the others the Reference lists (views,
+ * icons, menus) are accepted and not used yet. */
 SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
 {
     char   value[SETUP_VALUE_MAX];
@@ -173,6 +175,16 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
             _iconPosY = y;
             _iconPosSet = TRUE;
         }
+    }
+    /* HELPLIBRARY=file and HELPPANEL=id: the object's own help
+     * (wpSetDefaultHelp). */
+    if( setup_value( somSelf, pszSetupString, "HELPLIBRARY", value ) ) {
+        WPObjectData *somThis = WPObjectGetData( somSelf );
+        _wpSetDefaultHelp( somSelf, _helpPanel, value );
+    }
+    if( setup_value( somSelf, pszSetupString, "HELPPANEL", value ) ) {
+        WPObjectData *somThis = WPObjectGetData( somSelf );
+        _wpSetDefaultHelp( somSelf, (ULONG)atol( value ), _helpLibrary );
     }
     for( i = 0; i < sizeof( style_keys ) / sizeof( style_keys[0] ); i++ ) {
         ULONG style;
@@ -217,7 +229,9 @@ SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
     wrp_wps_unregister( somSelf );
     if( _title ) SOMFree( _title );
     if( _objectID ) SOMFree( _objectID );
-    _title = _objectID = 0;
+    if( _helpLibrary ) SOMFree( _helpLibrary );
+    _title = _objectID = _helpLibrary = 0;
+    _helpPanel = 0;
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpSetTitle( WPObject *somSelf, PSZ pszNewTitle )
@@ -414,7 +428,8 @@ SOM_Scope BOOL SOMLINK wpobj_wpRestoreData( WPObject *somSelf, PSZ pszClass, ULO
     return( restore( saved( somSelf, pszClass, ulKey, SAVED_DATA ), pValue, pcbValue ) );
 }
 
-/* WPObject's own state: title, style, default view and object ID. */
+/* WPObject's own state: title, style, default view, object ID and its own
+ * help panel and library. */
 SOM_Scope BOOL SOMLINK wpobj_wpSaveState( WPObject *somSelf )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
@@ -422,6 +437,10 @@ SOM_Scope BOOL SOMLINK wpobj_wpSaveState( WPObject *somSelf )
                        && _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_STYLE, _style )
                        && _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_VIEW, _defaultView );
     if( ok && _objectID ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_OBJECTID, _objectID );
+    /* Both always, so a value cleared since is not restored ("": the
+     * class's library). */
+    if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPPANEL, _helpPanel );
+    if( ok ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPLIB, _helpLibrary ? _helpLibrary : (PSZ)"" );
     return( ok );
 }
 
@@ -442,6 +461,14 @@ SOM_Scope BOOL SOMLINK wpobj_wpRestoreState( WPObject *somSelf, ULONG ulReserved
     if( _wpRestoreLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_VIEW, &value ) ) _wpSetDefaultView( somSelf, value );
     cb = sizeof( text );
     if( _wpRestoreString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_OBJECTID, text, &cb ) ) _wpSetObjectID( somSelf, text );
+    {
+        char  lib[CCHMAXPATH];
+        ULONG panel = 0;
+        BOOL  has_panel = _wpRestoreLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPPANEL, &panel );
+        cb = sizeof( lib );
+        if( !_wpRestoreString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPLIB, lib, &cb ) ) lib[0] = '\0';
+        if( has_panel || lib[0] ) _wpSetDefaultHelp( somSelf, panel, lib );
+    }
     _initialized = was;
     return( TRUE );
 }
@@ -682,6 +709,20 @@ SOM_Scope WPObject *SOMLINK wpobjM_wpclsNew( M_WPObject *somSelf, PSZ pszTitle, 
     if( !_wpSetupOnce( obj, pszSetupEnv ? pszSetupEnv : (PSZ)"" ) ) { _wpFree( obj ); return( 0 ); }
     WPObjectGetData( obj )->initialized = TRUE;
     return( obj );
+}
+
+ULONG wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library )
+{
+    if( !pid || !library ) return( FALSE );
+    *pid = panel;
+    strcpy( library, WRP_WPS_HELP_LIBRARY );
+    return( TRUE );
+}
+
+SOM_Scope ULONG SOMLINK wpobjM_wpclsQueryDefaultHelp( M_WPObject *somSelf, PULONG HelpPanelId, PSZ HelpLibrary )
+{
+    (void)somSelf;
+    return( wrp_wps_class_help( WRP_WPS_HELP_OBJECT, HelpPanelId, HelpLibrary ) );
 }
 
 /* The class's name. */
@@ -982,11 +1023,12 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
 /* ---- WPObject: pop-up menus ---- */
 
 /* The standard items WPObject's menu has, as far as their actions exist:
- * Open; Copy, Move and Create shadow (a folder picker, wppick.c); Delete;
- * and, while a view is open, Close. Settings, Print and Help join when
- * their dialogs do. */
+ * Open; Help (the object's default panel, ADR-0143); Copy, Move and Create
+ * shadow (a folder picker, wppick.c); Delete; and, while a view is open,
+ * Close. Settings and Print join when their dialogs do. */
 static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
     { CTXT_OPEN,   WPMENUID_OPEN,         "~Open" },
+    { CTXT_HELP,   WPMENUID_HELP,         "~Help" },
     { CTXT_COPY,   WPMENUID_COPY,         "~Copy..." },
     { CTXT_MOVE,   WPMENUID_MOVE,         "~Move..." },
     { CTXT_LINK,   WPMENUID_CREATESHADOW, "Create ~shadow..." },
@@ -1050,7 +1092,7 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         open_view_items( menu, _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE ) );
     } else {
-        flags = CTXT_OPEN | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
+        flags = CTXT_OPEN | CTXT_HELP | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         flags = _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE );
         for( i = 0; i < sizeof( std_items ) / sizeof( std_items[0] ); i++ ) {
@@ -1140,8 +1182,92 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     case WPMENUID_COPY:
     case WPMENUID_MOVE:
     case WPMENUID_CREATESHADOW: return( wrp_wps_pick_folder( somSelf, ulMenuId ) != NULLHANDLE );
+    case WPMENUID_HELP: {
+        ULONG panel;
+        char  lib[CCHMAXPATH];
+        return( _wpQueryDefaultHelp( somSelf, &panel, lib ) && _wpDisplayHelp( somSelf, panel, lib ) );
+    }
     default:              return( FALSE );
     }
+}
+
+/* WPObject has no help for its menu items (the Reference). */
+SOM_Scope BOOL SOMLINK wpobj_wpMenuItemHelpSelected( WPObject *somSelf, ULONG MenuId )
+{
+    (void)somSelf;
+    (void)MenuId;
+    return( FALSE );
+}
+
+/* ---- WPObject: help (ADR-0143) ---- */
+
+/* The process's help instances, one per library: the "shell's" instance
+ * the Reference shows help on. */
+#define HELP_INSTANCES_MAX 8
+static struct { char library[CCHMAXPATH]; HWND hwnd; } help_instances[HELP_INSTANCES_MAX];
+
+/* The help instance for `library`, made on first use; NULLHANDLE when none
+ * can be made. */
+static HWND help_instance( const char *library )
+{
+    HAB      hab = WinQueryAnchorBlock( HWND_DESKTOP );
+    HELPINIT hi;
+    int      i, slot = -1;
+    for( i = 0; i < HELP_INSTANCES_MAX; i++ ) {
+        if( help_instances[i].hwnd && !WinIsWindow( hab, help_instances[i].hwnd ) ) help_instances[i].hwnd = NULLHANDLE;
+        if( help_instances[i].hwnd && stricmp( help_instances[i].library, library ) == 0 ) return( help_instances[i].hwnd );
+        if( !help_instances[i].hwnd && slot < 0 ) slot = i;
+    }
+    if( slot < 0 || strlen( library ) >= CCHMAXPATH ) return( NULLHANDLE );
+    memset( &hi, 0, sizeof( hi ) );
+    hi.cb = sizeof( hi );
+    hi.pszHelpWindowTitle = (PSZ)"Help";
+    hi.pszHelpLibraryName = (PSZ)library;
+    help_instances[slot].hwnd = WinCreateHelpInstance( hab, &hi );
+    strcpy( help_instances[slot].library, library );
+    return( help_instances[slot].hwnd );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpDisplayHelp( WPObject *somSelf, ULONG HelpPanelId, PSZ HelpLibrary )
+{
+    char  lib[CCHMAXPATH];
+    ULONG panel;
+    HWND  help;
+    if( !HelpLibrary || !*HelpLibrary ) {
+        if( !_wpQueryDefaultHelp( somSelf, &panel, lib ) ) return( FALSE );
+        HelpLibrary = lib;
+    }
+    if( !( help = help_instance( HelpLibrary ) ) ) return( FALSE );
+    return( (ULONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMLONG( HelpPanelId ), MPFROMSHORT( HM_RESOURCEID ) ) == 0 );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpQueryDefaultHelp( WPObject *somSelf, PULONG pHelpPanelId, PSZ HelpLibrary )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    if( !pHelpPanelId || !HelpLibrary ) return( FALSE );
+    if( !_wpclsQueryDefaultHelp( (M_WPObject *)_somGetClass( somSelf ), pHelpPanelId, HelpLibrary ) ) {
+        *pHelpPanelId = 0;
+        HelpLibrary[0] = '\0';
+    }
+    if( _helpPanel ) *pHelpPanelId = _helpPanel;
+    if( _helpLibrary ) strcpy( HelpLibrary, _helpLibrary );
+    return( *pHelpPanelId != 0 && HelpLibrary[0] != '\0' );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpSetDefaultHelp( WPObject *somSelf, ULONG HelpPanelID, PSZ HelpLibrary )
+{
+    WPObjectData *somThis = WPObjectGetData( somSelf );
+    PSZ           lib = NULL;
+    if( HelpLibrary && *HelpLibrary ) {
+        if( strlen( HelpLibrary ) >= CCHMAXPATH || !( lib = (PSZ)SOMMalloc( strlen( HelpLibrary ) + 1 ) ) ) return( FALSE );
+        strcpy( lib, HelpLibrary );
+    }
+    /* HelpLibrary may be the object's own: copied before it is freed. */
+    if( _helpLibrary ) SOMFree( _helpLibrary );
+    _helpLibrary = lib;
+    _helpPanel = HelpPanelID;
+    CHANGED( somSelf );
+    return( TRUE );
 }
 
 /* ---- WPObject: containers ---- */

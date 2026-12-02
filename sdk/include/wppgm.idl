@@ -72,6 +72,7 @@ interface M_WPProgram : M_WPAbstract
         majorversion = 1;
         minorversion = 2;
         wpclsQueryTitle: override;
+        wpclsQueryDefaultHelp: override;
         wpclsQueryDefaultView: override;
         wpclsQueryIcon: override;
     };

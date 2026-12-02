@@ -146,7 +146,7 @@ impl super::Loader {
 
     /// The value of environment variable `name` (case-insensitive) in the
     /// process's environment block (at most `MAX_ENV_BLOCK` bytes read).
-    fn env_value(&self, name: &str) -> Option<String> {
+    pub(super) fn env_value(&self, name: &str) -> Option<String> {
         let start = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET)?;
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let prefix = format!("{}=", name.to_ascii_uppercase());

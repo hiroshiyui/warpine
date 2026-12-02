@@ -92,3 +92,10 @@ WPObject *wrp_wps_make_system_folder( const char *id )
     }
     return( _wpclsNew( _WPFolder, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
 }
+
+/* The help panel of the desktop in Warpine's WPHELP.HLP (ADR-0143). */
+SOM_Scope ULONG SOMLINK wpdkM_wpclsQueryDefaultHelp( M_WPDesktop *somSelf, PULONG HelpPanelId, PSZ HelpLibrary )
+{
+    (void)somSelf;
+    return( wrp_wps_class_help( WRP_WPS_HELP_DESKTOP, HelpPanelId, HelpLibrary ) );
+}

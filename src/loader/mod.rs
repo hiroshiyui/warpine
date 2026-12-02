@@ -901,10 +901,11 @@ impl Loader {
             None    => return ApiResult::Normal(0),
         };
 
-        // A help instance (helpmgr.rs) accepts every message (HM_*) and
-        // does nothing: Warpine has no help viewer.
+        // A help instance (helpmgr.rs): HM_DISPLAY_HELP shows a panel,
+        // HM_DISMISS_WINDOW hides it; other messages return 0.
         if class_name == helpmgr::HELP_INSTANCE_CLASS {
-            return ApiResult::Normal(0);
+            let tid = interrupt::current_vcpu().unwrap_or(0);
+            return ApiResult::Normal(self.help_instance_message(tid, hwnd, msg, mp1, mp2));
         }
         // A standard frame (of the application's class, without a procedure
         // of its own) runs the system frame procedure: WinDefWindowProc,
@@ -959,6 +960,10 @@ impl Loader {
             if procless {
                 // The standard file and font dialogs (pm_stddlg.rs).
                 if let Some(r) = self.std_dialog_procless(hwnd, msg, mp1, mp2) {
+                    return r;
+                }
+                // A help window (helpmgr.rs): closing it hides it.
+                if let Some(r) = self.help_window_message(hwnd, msg) {
                     return r;
                 }
                 return self.procless_dialog_message(hwnd, msg, mp1, mp2);

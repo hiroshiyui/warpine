@@ -90,6 +90,12 @@ pub struct IpfHeader {
     pub version: (u8, u8),
     pub toc_count: u16,
     pub toc_offset_offset: u32,
+    /// The panel-number table (`res=`): its entry count and file offset.
+    pub panel_count: u16,
+    pub panel_offset: u32,
+    /// The panel-name table (`name=`, `id=`): its entry count and offset.
+    pub name_count: u16,
+    pub name_offset: u32,
     pub cell_count: u16,
     /// The file offset of the cells' offset table (`u32` each).
     pub cell_offset_offset: u32,
@@ -144,6 +150,10 @@ pub fn parse_header(data: &[u8]) -> Result<IpfHeader, IpfError> {
         version: (data[6], data[7]),
         toc_count: u16_at(data, 8).unwrap_or(0),
         toc_offset_offset: u32_at(data, 18).unwrap_or(0),
+        panel_count: u16_at(data, 22).unwrap_or(0),
+        panel_offset: u32_at(data, 24).unwrap_or(0),
+        name_count: u16_at(data, 28).unwrap_or(0),
+        name_offset: u32_at(data, 30).unwrap_or(0),
         cell_count: u16_at(data, 62).unwrap_or(0),
         cell_offset_offset: u32_at(data, 64).unwrap_or(0),
         dict_size: u32_at(data, 68).unwrap_or(0),
@@ -205,6 +215,37 @@ pub fn parse_dictionary<'a>(data: &'a [u8], header: &IpfHeader) -> Result<Vec<&'
         pos += len;
         Ok(word)
     }).collect()
+}
+
+/// `count` pairs of `u16`s at `offset`, stored as two runs: every first,
+/// then every second.
+fn paired_table(data: &[u8], offset: u32, count: u16, what: &'static str) -> Result<Vec<(u16, u16)>, IpfError> {
+    let (at, n) = (offset as usize, count as usize);
+    let table = at.checked_add(4 * n).and_then(|end| data.get(at..end)).ok_or(IpfError::Malformed(what))?;
+    Ok((0..n).map(|i| (u16_at(table, 2 * i).unwrap_or(0), u16_at(table, 2 * (n + i)).unwrap_or(0))).collect())
+}
+
+/// The panel-number table: each `res=` number with its TOC index.
+pub fn parse_panel_numbers(data: &[u8], header: &IpfHeader) -> Result<Vec<(u16, u16)>, IpfError> {
+    paired_table(data, header.panel_offset, header.panel_count, "panel-number table")
+}
+
+/// The panel-name table: each name's global dictionary index with its TOC
+/// index (wipfc puts `name=` and `id=` names there, in capitals).
+pub fn parse_panel_names(data: &[u8], header: &IpfHeader) -> Result<Vec<(u16, u16)>, IpfError> {
+    paired_table(data, header.name_offset, header.name_count, "panel-name table")
+}
+
+/// The TOC index of the panel numbered `res`, if any.
+pub fn find_panel_number(data: &[u8], header: &IpfHeader, res: u16) -> Result<Option<u16>, IpfError> {
+    Ok(parse_panel_numbers(data, header)?.into_iter().find(|&(r, _)| r == res).map(|(_, toc)| toc))
+}
+
+/// The TOC index of the panel named `name` (compared without case), if any.
+pub fn find_panel_name(data: &[u8], header: &IpfHeader, dict: &[&[u8]], name: &[u8]) -> Result<Option<u16>, IpfError> {
+    Ok(parse_panel_names(data, header)?.into_iter()
+        .find(|&(w, _)| dict.get(w as usize).is_some_and(|word| word.eq_ignore_ascii_case(name)))
+        .map(|(_, toc)| toc))
 }
 
 /// A cell: its local dictionary (global word indices) and encoded text.
@@ -342,6 +383,33 @@ mod tests {
         assert!(toc[2].hidden && toc[2].extended, "the extended parts skipped");
         assert_eq!(toc[2].cells, vec![3]);
         assert!(parse_header(&file(FLAG_HLP, b"", &[])).unwrap().help_library);
+    }
+
+    /// The panel-number and panel-name tables, laid out as wipfc writes
+    /// them (two runs: the keys, then the TOC indices).
+    #[test]
+    fn panel_numbers_and_names_find_toc_entries() {
+        let mut f = file(FLAG_HLP, b"", &[]);
+        let panels_at = f.len() as u32;
+        for v in [7u16, 100, 2001, 2, 0, 1] { f.extend_from_slice(&v.to_le_bytes()); }
+        let names_at = f.len() as u32;
+        for v in [2u16, 5, 0, 2] { f.extend_from_slice(&v.to_le_bytes()); }
+        f[22..24].copy_from_slice(&3u16.to_le_bytes());
+        f[24..28].copy_from_slice(&panels_at.to_le_bytes());
+        f[28..30].copy_from_slice(&2u16.to_le_bytes());
+        f[30..34].copy_from_slice(&names_at.to_le_bytes());
+        let h = parse_header(&f).unwrap();
+        assert_eq!(parse_panel_numbers(&f, &h).unwrap(), vec![(7, 2), (100, 0), (2001, 1)]);
+        assert_eq!(find_panel_number(&f, &h, 2001).unwrap(), Some(1));
+        assert_eq!(find_panel_number(&f, &h, 5).unwrap(), None);
+        let dict: Vec<&[u8]> = vec![b".", b"Hello", b"INTRO", b"one", b"Second", b"THIRD"];
+        assert_eq!(find_panel_name(&f, &h, &dict, b"intro").unwrap(), Some(0));
+        assert_eq!(find_panel_name(&f, &h, &dict, b"Third").unwrap(), Some(2));
+        assert_eq!(find_panel_name(&f, &h, &dict, b"none").unwrap(), None);
+        // A table past the end of the file is malformed.
+        f[22..24].copy_from_slice(&900u16.to_le_bytes());
+        let h = parse_header(&f).unwrap();
+        assert!(parse_panel_numbers(&f, &h).is_err());
     }
 
     /// A file with a dictionary and one cell after a header: words,

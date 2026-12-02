@@ -37,6 +37,17 @@
 /* The largest record read back. */
 #define WRP_WPS_MAX_RECORD   ( 1UL << 20 )
 
+/* Warpine's own help library (ADR-0143: assets/help/wphelp.ipf, built into
+ * Warpine) and the classes' panels in it; the numbers are Warpine's own. */
+#define WRP_WPS_HELP_LIBRARY   "WPHELP.HLP"
+#define WRP_WPS_HELP_OBJECT    100UL
+#define WRP_WPS_HELP_DATAFILE  110UL
+#define WRP_WPS_HELP_FOLDER    120UL
+#define WRP_WPS_HELP_DESKTOP   130UL
+#define WRP_WPS_HELP_PROGRAM   140UL
+/* wpclsQueryDefaultHelp's answer: panel `panel` of Warpine's library. */
+ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
+
 /* The awake objects with a handle. */
 BOOL      wrp_wps_register( HOBJECT h, WPObject *obj );
 void      wrp_wps_unregister( WPObject *obj );
