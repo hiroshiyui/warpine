@@ -34,14 +34,19 @@ their source.
 | `pointers/move.png` | `SPTR_MOVE`, `SPTR_SIZE`: four-headed arrows | `src/pointers.py` |
 | `pointers/sizewe.png`, `sizens.png`, `sizenwse.png`, `sizenesw.png` | `SPTR_SIZEWE`, `SPTR_SIZENS`, `SPTR_SIZENWSE`, `SPTR_SIZENESW`: two-headed arrows | `src/pointers.py` |
 | `pointers/illegal.png` | `SPTR_ILLEGAL`: a red ring crossed by a bar | `src/pointers.py` |
+| `sounds/warning.wav` | `WA_WARNING`: two chimes falling a fourth | `src/sounds.py` |
+| `sounds/note.wav` | `WA_NOTE`: one bright chime | `src/sounds.py` |
+| `sounds/error.wav` | `WA_ERROR`: two low tones | `src/sounds.py` |
 
 The icons are 32 × 32 RGBA PNGs whose pels are opaque or transparent. The
 pointers are 32 × 32 RGBA PNGs with their alpha; each one's hot spot is in
 `src/gui/assets.rs`'s manifest (the centre, (15, 15), but the arrow's tip).
+The sounds are 16-bit mono PCM WAVs at 22 050 Hz, under half a second.
 
 ## Changing them
 
-Edit the drawing in `src/icons.py` or `src/pointers.py`, run it from the repository
-root (`python3 assets/src/icons.py`, `python3 assets/src/pointers.py`; needs Pillow), look at the results at their real size,
+Edit the drawing in `src/icons.py` or `src/pointers.py`, or a sound in
+`src/sounds.py`, run it from the repository root (`python3 assets/src/icons.py`,
+`python3 assets/src/pointers.py` — these need Pillow — or `python3 assets/src/sounds.py`), look at the results at their real size,
 and commit the script and the PNGs together. Golden GUI pictures that show
 an icon change with it: `WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_`.

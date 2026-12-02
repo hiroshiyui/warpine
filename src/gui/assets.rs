@@ -1,22 +1,24 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The default assets pack (ADR-0141): Warpine's own system icons and
-// pointers, embedded in the binary from `assets/` (CC-BY-SA 4.0,
+// The default assets pack (ADR-0141): Warpine's own system icons, pointers
+// and alarm sounds, embedded in the binary from `assets/` (CC-BY-SA 4.0,
 // `assets/README.md`).
 //
 // Each icon is a 32 × 32 PNG whose pels are opaque or transparent, decoded
 // once, at its first use, into the icon pels the loader draws (`0xRRGGBB`,
 // `None` transparent, top row first). Each pointer is a 32 × 32 PNG with
 // its alpha, decoded once into the image the host cursor shows, its hot
-// spot from the manifest. Only these embedded files reach the decoder.
+// spot from the manifest. Each alarm is a WAV read once by the WAV reader
+// MMPM/2 uses. Only these embedded files reach the decoders.
 
 use std::sync::{Arc, OnceLock};
 
+use super::audio::PcmSpec;
 use super::pointer::{PointerImage, SystemPointer};
 
 use crate::loader::constants::{
     SPTR_APPICON, SPTR_FILE, SPTR_FOLDER, SPTR_ICONERROR, SPTR_ICONINFORMATION, SPTR_ICONQUESTION,
-    SPTR_ICONWARNING, SPTR_MULTFILE, SPTR_PROGRAM,
+    SPTR_ICONWARNING, SPTR_MULTFILE, SPTR_PROGRAM, WA_ERROR, WA_NOTE, WA_WARNING,
 };
 
 /// An icon's width and height in pels.
@@ -84,6 +86,25 @@ pub fn pointer(sp: SystemPointer) -> Option<Arc<PointerImage>> {
         fits.then(|| Arc::new(PointerImage { width, height, hot_x, hot_y, rgba }))
     }).collect());
     all[at].clone()
+}
+
+/// The alarms' manifest: each `WA_*` and its WAV.
+static ALARMS: [(u32, &[u8]); 3] = [
+    (WA_WARNING, asset!("sounds/warning.wav")),
+    (WA_NOTE, asset!("sounds/note.wav")),
+    (WA_ERROR, asset!("sounds/error.wav")),
+];
+
+type Sound = (PcmSpec, Vec<u8>);
+static DECODED_ALARMS: OnceLock<Vec<Option<Sound>>> = OnceLock::new();
+
+/// The PCM of `WinAlarm`'s alarm `wa` (`WA_*`), or `None` for another
+/// value (or a file that did not decode).
+pub fn alarm(wa: u32) -> Option<&'static Sound> {
+    let at = ALARMS.iter().position(|&(w, _)| w == wa)?;
+    let all = DECODED_ALARMS.get_or_init(|| ALARMS.iter()
+        .map(|&(_, wav)| crate::loader::wav::parse_wav(wav).ok()).collect());
+    all[at].as_ref()
 }
 
 /// A 32 × 32 RGBA PNG as icon pels: transparent below half alpha.
@@ -159,6 +180,21 @@ mod tests {
             seen.push(img);
         }
         assert_eq!(pointer(SystemPointer::Arrow).map(|i| (i.hot_x, i.hot_y)), Some((1, 1)), "the arrow's tip");
+    }
+
+    /// Each alarm is short mono PCM of its own; other values have none.
+    #[test]
+    fn every_alarm_decodes() {
+        let mut seen: Vec<&[u8]> = Vec::new();
+        for wa in [WA_WARNING, WA_NOTE, WA_ERROR] {
+            let (spec, pcm) = alarm(wa).unwrap_or_else(|| panic!("alarm {wa} decodes"));
+            assert_eq!((spec.freq, spec.channels), (22050, 1));
+            let seconds = pcm.len() as f32 / spec.bytes_per_sec() as f32;
+            assert!((0.1..=1.0).contains(&seconds), "alarm {wa}: {seconds} s");
+            assert!(seen.iter().all(|s| *s != &pcm[..]), "alarm {wa} is its own");
+            seen.push(pcm);
+        }
+        assert!(alarm(WA_ERROR + 1).is_none());
     }
 
     /// Only a 32 × 32 image is an icon; what does not decode gives none.

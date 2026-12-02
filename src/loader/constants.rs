@@ -1569,6 +1569,10 @@ pub const SV_DBLCLKTIME:   i32 = 1;
 pub const SV_CXDBLCLK:     i32 = 2;
 pub const SV_CYDBLCLK:     i32 = 3;
 pub const SV_ALARM:        i32 = 6;
+/// `WinAlarm`'s alarms (Open Watcom's `pmwin.h`).
+pub const WA_WARNING: u32 = 0;
+pub const WA_NOTE:    u32 = 1;
+pub const WA_ERROR:   u32 = 2;
 pub const SV_CXSIZEBORDER: i32 = 4;
 pub const SV_CURSORRATE:   i32 = 9;
 pub const SV_FIRSTSCROLLRATE: i32 = 10;

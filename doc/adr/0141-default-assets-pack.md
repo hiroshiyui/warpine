@@ -37,3 +37,7 @@ The first step brings the icons: the message-box icons and the file, files, fold
 ## Addendum (2026-12-02): the pointers
 
 The second step brings the pointers: the arrow, I-beam, hourglass (Warpine's own wait pointer), move and the four sizing arrows and the illegal pointer, drawn by `assets/src/pointers.py` as white shapes with black outlines and kept with their alpha. `HostPointer` makes a colour cursor of each the first time it is shown and keeps it; SDL's system cursor of the same kind shows only when the colour cursor cannot be made. The hot spots are in the manifest: the arrow's tip, the centre for the others.
+
+## Addendum (2026-12-02): the alarm sounds
+
+The third step brings the sounds: `assets/src/sounds.py` synthesizes `WA_WARNING` (two chimes falling a fourth), `WA_NOTE` (one chime) and `WA_ERROR` (two low tones) — sine tones with two overtones, a soft attack and a fade, at 45 % of full scale — into 16-bit mono WAVs at 22 050 Hz, with the standard library alone, the same on every run. `WinAlarm` plays the alarm's sound through `AudioService` without waiting for it when `SV_ALARM` is on; it is silent, and still TRUE, without audio (headless, the dummy driver). An unknown alarm fails with `PMERR_INVALID_FLAG` (the Reference names no error; unverified). `WA_*` take Open Watcom's values.

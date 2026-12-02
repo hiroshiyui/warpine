@@ -590,4 +590,21 @@ mod tests {
         }
         assert_eq!((query(SV_SWAPBUTTON), query(SV_DBLCLKTIME), query(SV_CXICON)), (1, 350, 32));
     }
+
+    /// WinAlarm sounds each WA_* alarm (silently without audio, as here)
+    /// with SV_ALARM on or off; an unknown alarm is refused.
+    #[test]
+    fn win_alarm_takes_the_three_alarms() {
+        const ORD_WIN_ALARM: u32 = 701;
+        const ORD_WIN_SET_SYS_VALUE: u32 = 873;
+        let loader = Loader::new_mock();
+        for wa in [WA_WARNING, WA_NOTE, WA_ERROR] {
+            assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, wa]), 1, "alarm {wa}");
+        }
+        assert_eq!(last_error(&loader, 0), 0);
+        assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_ERROR + 1]), 0);
+        assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_FLAG));
+        call(&loader, 0, ORD_WIN_SET_SYS_VALUE, &[HWND_DESKTOP, SV_ALARM as u32, 0]);
+        assert_eq!(call(&loader, 0, ORD_WIN_ALARM, &[HWND_DESKTOP, WA_NOTE]), 1, "SV_ALARM off: silent, still TRUE");
+    }
 }

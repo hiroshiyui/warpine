@@ -292,6 +292,12 @@ int main( void )
     check( "-> SV_DBLCLKTIME reads 400", WinQuerySysValue( HWND_DESKTOP, SV_DBLCLKTIME ), 400 );
     check( "WinSetSysValue(SV_ALARM, FALSE)", WinSetSysValue( HWND_DESKTOP, SV_ALARM, FALSE ), TRUE );
     check( "-> SV_ALARM reads FALSE", WinQuerySysValue( HWND_DESKTOP, SV_ALARM ), FALSE );
+    /* WinAlarm: each alarm accepted (silent now, SV_ALARM off); an unknown
+     * one refused. */
+    check( "WinAlarm(WA_WARNING)", WinAlarm( HWND_DESKTOP, WA_WARNING ), TRUE );
+    check( "WinAlarm(WA_NOTE)", WinAlarm( HWND_DESKTOP, WA_NOTE ), TRUE );
+    check( "WinAlarm(WA_ERROR)", WinAlarm( HWND_DESKTOP, WA_ERROR ), TRUE );
+    check_fails( hab, "WinAlarm(3)", WinAlarm( HWND_DESKTOP, 3 ), PMERR_INVALID_FLAG );
     check_fails( hab, "WinSetSysValue(SV_SWAPBUTTON, 2)",
                  WinSetSysValue( HWND_DESKTOP, SV_SWAPBUTTON, 2 ), PMERR_PARAMETER_OUT_OF_RANGE );
     check_fails( hab, "WinSetSysValue(SV_CXICON, 16)",

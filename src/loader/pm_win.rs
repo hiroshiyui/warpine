@@ -701,8 +701,7 @@ impl super::Loader {
             }
             701 => {
                 // WinAlarm(HWND hwndDesktop, ULONG rgfType)
-                // Just a beep - stub it
-                ApiResult::Normal(1)
+                ApiResult::Normal(self.win_alarm(vcpu_id, read_stack(8)) as u32)
             }
             707 => {
                 // WinCloseClipbrd(HAB hab): a change since it was opened is posted
@@ -1815,6 +1814,22 @@ impl super::Loader {
     /// WinQuerySysValue: the fixed values of [`sys_value`] plus the ones
     /// `WinSetSysValue` can change (the rates, milliseconds, and
     /// [`SETTABLE_SYS_VALUES`]).
+    /// WinAlarm: play alarm `kind`'s sound from the assets pack (ADR-0141)
+    /// without waiting for it, when `SV_ALARM` is on and audio is there
+    /// (silent otherwise, as headless). An unknown kind is refused with
+    /// PMERR_INVALID_FLAG (TODO(unverified): the PM Reference gives no
+    /// error for it).
+    pub(super) fn win_alarm(&self, vcpu_id: u32, kind: u32) -> bool {
+        let Some((spec, pcm)) = crate::gui::assets::alarm(kind) else {
+            self.pm_error(vcpu_id, PMERR_INVALID_FLAG);
+            return false;
+        };
+        if self.query_sys_value(SV_ALARM) != 0 {
+            let _ = self.shared.audio.play(*spec, pcm.clone(), 1.0);
+        }
+        true
+    }
+
     pub(crate) fn query_sys_value(&self, index: i32) -> i32 {
         let wm = self.shared.window_mgr.lock_or_recover();
         match index {
@@ -2235,10 +2250,11 @@ fn msg_in_range(msg: u32, first: u32, last: u32) -> bool {
 /// values it accepts: booleans (`SV_SWAPBUTTON`, `SV_ALARM`,
 /// `SV_INSERTMODE`, `SV_ANIMATION`) 0 or 1, the double-click time and the
 /// menu delays milliseconds up to a minute, the double-click box pels up to
-/// a screen. Only `SV_MENUROLLDOWNDELAY` changes what Warpine does (the
-/// delay before a cascade opens under the resting pointer, pm_menubar.rs);
-/// the others are kept for `WinQuerySysValue`: double clicks follow the
-/// host's settings, `WinAlarm` is silent, entry fields start in insert mode
+/// a screen. `SV_MENUROLLDOWNDELAY` (the delay before a cascade opens
+/// under the resting pointer, pm_menubar.rs) and `SV_ALARM` (whether
+/// `WinAlarm` sounds) change what Warpine does; the others are kept for
+/// `WinQuerySysValue`: double clicks follow the host's settings, entry
+/// fields start in insert mode
 /// and frames do not animate (TODO(unverified): the ranges are Warpine's
 /// own; the PM Reference names the values, not their limits).
 pub(super) const SETTABLE_SYS_VALUES: [(i32, std::ops::RangeInclusive<i32>); 9] = [

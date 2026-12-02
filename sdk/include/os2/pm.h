@@ -1044,6 +1044,9 @@ BOOL    APIENTRY WinDestroyAccelTable(HACCEL haccel);
 LONG     APIENTRY WinQuerySysValue(HWND hwndDesktop, LONG iSysValue);
 BOOL     APIENTRY WinSetSysValue(HWND hwndDesktop, LONG iSysValue, LONG lValue);
 LONG     APIENTRY WinQuerySysColor(HWND hwndDesktop, LONG clr, LONG lReserved);
+#define WA_WARNING 0
+#define WA_NOTE    1
+#define WA_ERROR   2
 BOOL     APIENTRY WinAlarm(HWND hwndDesktop, ULONG rgfType);
 HPOINTER APIENTRY WinQuerySysPointer(HWND hwndDesktop, LONG iptr, BOOL fLoad);
 HPOINTER APIENTRY WinLoadPointer(HWND hwndDesktop, HMODULE hmod, ULONG idres);
