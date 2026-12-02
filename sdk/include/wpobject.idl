@@ -64,6 +64,8 @@ const unsigned long OPEN_HELP      = 3;
 const unsigned long OPEN_RUNNING   = 4;
 const unsigned long OPEN_PROMPTDLG = 5;
 const unsigned long OPEN_PALETTE   = 121;
+const unsigned long OPEN_TREE      = 101;
+const unsigned long OPEN_DETAILS   = 102;
 const unsigned long OPEN_USER      = 0x6500;
 
 // Pop-up menus: the standard items an object's menu may have
@@ -210,6 +212,17 @@ interface WPObject : SOMObject
     BOOL wpMoveObject(in WPFolder Folder);
     // Into Folder's content; FALSE for OBJSTYLE_NOMOVE.
 
+    // Containers.
+    PMINIRECORDCORE wpCnrInsertObject(in HWND hwndCnr, in PPOINTL pptlIcon, in PMINIRECORDCORE preccParent,
+                                      in PRECORDINSERT pRecInsert);
+    // The object as a record of container hwndCnr (once per container):
+    // its title and icon, the object after the MINIRECORDCORE
+    // (OBJECT_FROM_PREC), a USAGE_RECORD item. NULL on failure.
+    BOOL wpCnrRemoveObject(in HWND hwndCnr);
+    // Its record taken out of hwndCnr (and freed).
+    PMINIRECORDCORE wpQueryCoreRecord();
+    // The object's record in the first container it is in, or NULL.
+
     // Pop-up menus.
     HWND wpDisplayMenu(in HWND hwndOwner, in HWND hwndClient, in PPOINTL ptlPopupPt,
                        in ULONG ulMenuType, in ULONG ulReserved);
@@ -250,7 +263,7 @@ interface WPObject : SOMObject
                       wpQueryConcurrentView, wpSetConcurrentView, wpSetIcon, wpQueryIcon,
                       wpCopyObject, wpMoveObject,
                       wpDisplayMenu, wpFilterPopupMenu, wpModifyPopupMenu, wpInsertPopupMenuItems,
-                      wpMenuItemSelected;
+                      wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;

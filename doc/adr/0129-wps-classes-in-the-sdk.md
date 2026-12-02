@@ -206,3 +206,12 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - Only `MENU_OBJECTPOPUP` is made; `MENU_NODISPLAY` (a flag here) builds it without showing it. `wpInsertPopupMenuItems` copies a resource menu's items, not their submenus (PM's popup menus have none yet).
 - The SDK's `MPFROMSHORT`, `MPFROMCHAR` and `MRFROMSHORT` now cast through `ULONG`: a 16-bit value cast straight to a pointer is an error to clang (`-Wint-to-void-pointer-cast`), which `MPFROMSHORT` of a variable hit.
 
+## Addendum (2026-12-02): objects in containers and folder views
+
+`wpCnrInsertObject`, `wpCnrRemoveObject` and `wpQueryCoreRecord` join `WPObject`; `WPFolder` overrides `wpOpen` for its icon (`OPEN_CONTENTS`, its class's default view), tree (`OPEN_TREE`) and details (`OPEN_DETAILS`) views.
+
+- **A record per container.** The Reference has every object own one `MINIRECORDCORE` that goes into every container; Warpine's container accepts only records it allocated (`CM_ALLOCRECORD`), so an object gets a record from each container it enters, with the object pointer stored after the `MINIRECORDCORE` (`OBJECT_FROM_PREC`, `<os2.h>`). Each record is a `USAGE_RECORD` item on the object's in-use list, which already gives in-use emphasis; `wpSetTitle` / `wpSetIcon` refresh the records, and `wpUnInitData` takes the object out of every container. `wpQueryCoreRecord` gives the record of the first container.
+- **A view is a frame whose client holds the container** (`CCS_MINIRECORDCORE`), sized with the client: Warpine's frame lays out the client of `WinCreateStdWindow`, not a container put in its place, so the client is a small window of `libwps` (`WrpFolderView`) that also takes the container's notifications — Enter opens the record's object (`wpViewObject`), the context menu is the object's pop-up menu (the folder's off the records) and its command goes to `wpMenuItemSelected`, Close takes the records out and the view off the folder's in-use list.
+- **The views' content**: the icon view has every entry (`wpPopulate`), arranged; the tree view the folders, each with its own folders under it (two levels, filled at once); the details view an icon and a title column — a class's own details (`wpclsQueryDetailsInfo`, `wpQueryDetailsData`) come later.
+- Warpine's own (unverified): the per-container records and `OBJECT_FROM_PREC`'s layout, the `OPEN_TREE` / `OPEN_DETAILS` values, the client window, the tree's depth, the details columns and the views' titles.
+

@@ -25,5 +25,7 @@ typedef unsigned long HPOINTER;
 typedef unsigned long PUSEITEM;
 typedef unsigned long PPOINTL;
 typedef unsigned long HMODULE;
+typedef unsigned long PMINIRECORDCORE;
+typedef unsigned long PRECORDINSERT;
 
 #endif

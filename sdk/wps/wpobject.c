@@ -62,6 +62,8 @@ typedef struct WrpWpMem {
 #define WPOBJ_KEY_VIEW     3
 #define WPOBJ_KEY_OBJECTID 4
 
+static void refresh_records( WPObject *somSelf, ULONG what );
+
 /* A change worth saving: once the object is initialized (not while it is
  * set up or restored). */
 #define CHANGED( somSelf ) \
@@ -184,6 +186,11 @@ SOM_Scope void SOMLINK wpobj_wpInitData( WPObject *somSelf )
 SOM_Scope void SOMLINK wpobj_wpUnInitData( WPObject *somSelf )
 {
     WPObjectData *somThis = WPObjectGetData( somSelf );
+    PUSEITEM      u;
+    /* Out of every container first (its use items are wpAllocMem's). */
+    while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL ) ) != NULL ) {
+        if( !_wpCnrRemoveObject( somSelf, ( (PRECORDITEM)( u + 1 ) )->hwndCnr ) ) _wpDeleteFromObjUseList( somSelf, u );
+    }
     WrpWpSaved   *s = (WrpWpSaved *)_saved;
     WrpWpMem     *m = (WrpWpMem *)_memory;
     while( s ) { WrpWpSaved *next = s->next; SOMFree( s->cls ); SOMFree( s ); s = next; }
@@ -206,6 +213,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetTitle( WPObject *somSelf, PSZ pszNewTitle )
     if( !( copy = copy_string( pszNewTitle ) ) ) return( FALSE );
     if( _title ) SOMFree( _title );
     _title = copy;
+    refresh_records( somSelf, CMA_TEXTCHANGED );
     CHANGED( somSelf );
     return( TRUE );
 }
@@ -884,6 +892,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetIcon( WPObject *somSelf, HPOINTER hptrNewIcon 
     WPObjectData *somThis = WPObjectGetData( somSelf );
     if( _icon && _icon != hptrNewIcon && ( _style & OBJSTYLE_NOTDEFAULTICON ) ) WinDestroyPointer( _icon );
     _icon = hptrNewIcon;
+    refresh_records( somSelf, CMA_ERASE );
     return( TRUE );
 }
 
@@ -1063,4 +1072,89 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     case WPMENUID_CLOSE:  return( _wpClose( somSelf ) );
     default:              return( FALSE );
     }
+}
+
+/* ---- WPObject: containers ---- */
+
+/* The use item of the object's record in container cnr, or NULL. */
+static PUSEITEM record_item( WPObject *somSelf, HWND cnr )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, u ) ) != NULL ) {
+        if( ( (PRECORDITEM)( u + 1 ) )->hwndCnr == cnr ) return( u );
+    }
+    return( NULL );
+}
+
+/* The object's records show its current title and icon. */
+static void refresh_records( WPObject *somSelf, ULONG what )
+{
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_RECORD, u ) ) != NULL ) {
+        PRECORDITEM r = (PRECORDITEM)( u + 1 );
+        r->pRecord->pszIcon = _wpQueryTitle( somSelf );
+        r->pRecord->hptrIcon = _wpQueryIcon( somSelf );
+        WinSendMsg( r->hwndCnr, CM_INVALIDATERECORD, MPFROMP( &r->pRecord ), MPFROM2SHORT( 1, what ) );
+    }
+}
+
+typedef struct { USEITEM u; RECORDITEM r; } WrpRecordUse;
+
+SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpCnrInsertObject( WPObject *somSelf, HWND hwndCnr, PPOINTL pptlIcon,
+                                                          PMINIRECORDCORE preccParent, PRECORDINSERT pRecInsert )
+{
+    PUSEITEM        have = record_item( somSelf, hwndCnr );
+    PMINIRECORDCORE rec;
+    RECORDINSERT    ri;
+    WrpRecordUse   *use;
+    if( !hwndCnr ) return( NULL );
+    if( have ) return( ( (PRECORDITEM)( have + 1 ) )->pRecord );
+    rec = (PMINIRECORDCORE)WinSendMsg( hwndCnr, CM_ALLOCRECORD, MPFROMLONG( sizeof( PVOID ) ), MPFROMSHORT( 1 ) );
+    if( !rec ) return( NULL );
+    rec->pszIcon = _wpQueryTitle( somSelf );
+    rec->hptrIcon = _wpQueryIcon( somSelf );
+    if( pptlIcon ) rec->ptlIcon = *pptlIcon;
+    OBJECT_FROM_PREC( rec ) = somSelf;
+    if( !pRecInsert ) {
+        memset( &ri, 0, sizeof( ri ) );
+        ri.cb = sizeof( ri );
+        ri.pRecordOrder = (PRECORDCORE)CMA_END;
+        ri.pRecordParent = (PRECORDCORE)preccParent;
+        ri.zOrder = CMA_TOP;
+        ri.cRecordsInsert = 1;
+        ri.fInvalidateRecord = TRUE;
+        pRecInsert = &ri;
+    }
+    use = (WrpRecordUse *)_wpAllocMem( somSelf, sizeof( *use ), NULL );
+    if( !use || !WinSendMsg( hwndCnr, CM_INSERTRECORD, MPFROMP( rec ), MPFROMP( pRecInsert ) ) ) {
+        if( use ) _wpFreeMem( somSelf, (PBYTE)use );
+        WinSendMsg( hwndCnr, CM_FREERECORD, MPFROMP( &rec ), MPFROMSHORT( 1 ) );
+        return( NULL );
+    }
+    memset( use, 0, sizeof( *use ) );
+    use->u.type = USAGE_RECORD;
+    use->r.hwndCnr = hwndCnr;
+    use->r.pRecord = rec;
+    _wpAddToObjUseList( somSelf, &use->u );
+    return( rec );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpCnrRemoveObject( WPObject *somSelf, HWND hwndCnr )
+{
+    PUSEITEM        u = record_item( somSelf, hwndCnr );
+    PMINIRECORDCORE rec;
+    if( !u ) return( FALSE );
+    rec = ( (PRECORDITEM)( u + 1 ) )->pRecord;
+    _wpDeleteFromObjUseList( somSelf, u );
+    _wpFreeMem( somSelf, (PBYTE)u );
+    if( WinIsWindow( WinQueryAnchorBlock( hwndCnr ), hwndCnr ) ) {
+        WinSendMsg( hwndCnr, CM_REMOVERECORD, MPFROMP( &rec ), MPFROM2SHORT( 1, CMA_FREE | CMA_INVALIDATE ) );
+    }
+    return( TRUE );
+}
+
+SOM_Scope PMINIRECORDCORE SOMLINK wpobj_wpQueryCoreRecord( WPObject *somSelf )
+{
+    PUSEITEM u = _wpFindUseItem( somSelf, USAGE_RECORD, NULL );
+    return( u ? ( (PRECORDITEM)( u + 1 ) )->pRecord : NULL );
 }

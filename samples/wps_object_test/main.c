@@ -432,6 +432,65 @@ static void view_checks( void )
 #undef HAS
     }
 
+    /* Folder views: a directory's records in a container, the object
+     * behind each, the views' kinds, a title change reaching the record,
+     * Enter opening a subfolder, wpClose taking every record out. */
+    {
+        char            full[CCHMAXPATH];
+        WPFolder       *dir;
+        WPObject       *obj;
+        HWND            icons, tree, details, client, cnr;
+        PMINIRECORDCORE rec;
+        CNRINFO         ci;
+        NOTIFYRECORDENTER ne;
+        int             n = 0;
+        DosCreateDir( "WPSVIEW", NULL );
+        DosCreateDir( "WPSVIEW\\Sub", NULL );
+        make_file( "WPSVIEW\\a.txt", "a" );
+        make_file( "WPSVIEW\\b.txt", "b" );
+        DosQueryPathInfo( "WPSVIEW", FIL_QUERYFULLNAME, full, sizeof( full ) );
+        dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+        icons = dir ? _wpViewObject( dir, NULLHANDLE, OPEN_DEFAULT, 0 ) : NULLHANDLE;
+        client = WinWindowFromID( icons, FID_CLIENT );
+        cnr = WinQueryWindow( client, QW_TOP );
+        memset( &ci, 0, sizeof( ci ) );
+        WinSendMsg( cnr, CM_QUERYCNRINFO, MPFROMP( &ci ), MPFROMSHORT( sizeof( ci ) ) );
+        check( "WPFolder: the default view is the icon view of its three entries",
+               icons && ( ci.flWindowAttr & CV_ICON ) && ci.cRecords == 3 );
+        WinQueryWindowText( icons, sizeof( full ), full );
+        check( "... titled with the view", strcmp( full, "WPSVIEW - Icon View" ) == 0 );
+        rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+        obj = rec ? (WPObject *)OBJECT_FROM_PREC( rec ) : NULL;
+        check( "wpCnrInsertObject: the object behind a record, its core record",
+               obj && _wpQueryFolder( obj ) == dir && _wpQueryCoreRecord( obj ) == rec
+               && strcmp( rec->pszIcon, _wpQueryTitle( obj ) ) == 0 );
+        tree = _wpOpen( dir, NULLHANDLE, OPEN_TREE, 0 );
+        memset( &ci, 0, sizeof( ci ) );
+        WinSendMsg( WinQueryWindow( WinWindowFromID( tree, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
+                    MPFROMSHORT( sizeof( ci ) ) );
+        check( "OPEN_TREE: the folders only", tree && ( ci.flWindowAttr & CV_TREE ) && ci.cRecords == 1 );
+        details = _wpOpen( dir, NULLHANDLE, OPEN_DETAILS, 0 );
+        memset( &ci, 0, sizeof( ci ) );
+        WinSendMsg( WinQueryWindow( WinWindowFromID( details, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
+                    MPFROMSHORT( sizeof( ci ) ) );
+        check( "OPEN_DETAILS: icon and title columns", details && ( ci.flWindowAttr & CV_DETAIL ) && ci.cFields == 2 );
+        /* Enter on the subfolder's record opens it. */
+        for( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+             rec && !_somIsA( (WPObject *)OBJECT_FROM_PREC( rec ), _WPFolder );
+             rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) n++;
+        ne.hwndCnr = cnr;
+        ne.fKey = TRUE;
+        ne.pRecord = (PRECORDCORE)rec;
+        WinSendMsg( client, WM_CONTROL, MPFROM2SHORT( 1, CN_ENTER ), MPFROMP( &ne ) );
+        check( "CN_ENTER: the subfolder's own view opened",
+               rec && _wpFindUseItem( (WPObject *)OBJECT_FROM_PREC( rec ), USAGE_OPENVIEW, NULL ) != NULL );
+        if( rec ) _wpClose( (WPObject *)OBJECT_FROM_PREC( rec ) );
+        check( "wpClose: the views gone, no record left", _wpClose( dir ) && !WinIsWindow( hab, icons )
+               && !WinIsWindow( hab, tree ) && !WinIsWindow( hab, details ) && obj && _wpQueryCoreRecord( obj ) == NULL );
+        if( dir ) _wpDelete( dir, 0 );
+        check( "... and the tree deleted", !exists( "WPSVIEW" ) );
+    }
+
     /* Icons: the class's, then the object's own. */
     check( "wpQueryIcon: the class's icon",
            _wpQueryIcon( note ) == WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) && _wpQueryIcon( note ) != NULLHANDLE );

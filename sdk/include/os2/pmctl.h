@@ -1410,6 +1410,9 @@ typedef struct _RECORDITEM {
     PMINIRECORDCORE  pRecord;
     ULONG            ulUser;
 } RECORDITEM, *PRECORDITEM;
+/* The Workplace object a record of wpCnrInsertObject stands for: kept after
+ * its MINIRECORDCORE (Warpine's layout). */
+#define OBJECT_FROM_PREC( prec ) ( *(PVOID *)( (PBYTE)( prec ) + sizeof( MINIRECORDCORE ) ) )
 typedef struct _MEMORYITEM {
     ULONG            cbBuffer;
 } MEMORYITEM, *PMEMORYITEM;

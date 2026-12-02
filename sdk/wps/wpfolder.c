@@ -10,11 +10,17 @@
  *   unlocked then.
  * - wpFree deletes the contents first (wpDeleteContents, as the Reference
  *   says), then the directory.
+ * - Views (ADR-0129 addendum): the icon (OPEN_CONTENTS, the default), tree
+ *   and details views are frames whose client holds a WC_CONTAINER of the
+ *   content's records (wpCnrInsertObject). Enter opens a record's object,
+ *   the context menu is the object's (or the folder's) pop-up menu, Close
+ *   takes the records out.
  */
 #define INCL_WINWORKPLACE
 #define INCL_DOSFILEMGR
 #define INCL_DOSERRORS
 #include <os2.h>
+#include <stddef.h>
 #include <string.h>
 #include "wpfolder.ih"
 #include "wpsint.h"
@@ -206,6 +212,189 @@ SOM_Scope BOOL SOMLINK wpfo_wpFree( WPFolder *somSelf )
     return( WPFolder_parent_WPFileSystem_wpFree( somSelf ) );
 }
 
+/* ---- WPFolder: views ---- */
+
+#define FOLDER_VIEW_CLASS "WrpFolderView"
+/* The view client's window words: the folder, the view, the object whose
+ * pop-up menu is up. */
+#define QW_FOLDER   0
+#define QW_VIEW     4
+#define QW_MENU_OBJ 8
+#define FOLDER_VIEW_WORDS 12
+/* The container's identity in the client. */
+#define FOLDER_CNR_ID 1
+
+/* The view's container: the client's child. */
+static HWND view_cnr( HWND client )
+{
+    return( WinWindowFromID( client, FOLDER_CNR_ID ) );
+}
+
+/* Every object of the folder with a record in cnr takes it out. */
+static void empty_view( WPFolder *folder, HWND cnr )
+{
+    PMINIRECORDCORE rec;
+    while( ( rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) ) ) != NULL
+           && rec != (PMINIRECORDCORE)-1 ) {
+        WPObject       *obj = (WPObject *)OBJECT_FROM_PREC( rec );
+        PMINIRECORDCORE child;
+        /* A tree's children first (their own objects). */
+        while( ( child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ),
+                                                      MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) ) ) != NULL
+               && child != (PMINIRECORDCORE)-1 ) {
+            if( !_wpCnrRemoveObject( (WPObject *)OBJECT_FROM_PREC( child ), cnr ) ) break;
+        }
+        if( !obj || !_wpCnrRemoveObject( obj, cnr ) ) break;
+    }
+    (void)folder;
+}
+
+static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    WPFolder *folder = (WPFolder *)WinQueryWindowULong( hwnd, QW_FOLDER );
+    switch( msg ) {
+    case WM_SIZE:
+        WinSetWindowPos( view_cnr( hwnd ), HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
+        return( 0 );
+    case WM_CONTROL:
+        if( SHORT2FROMMP( mp1 ) == CN_ENTER ) {
+            PNOTIFYRECORDENTER ne = (PNOTIFYRECORDENTER)mp2;
+            if( ne && ne->pRecord ) _wpViewObject( (WPObject *)OBJECT_FROM_PREC( ne->pRecord ), ne->hwndCnr, OPEN_DEFAULT, 0 );
+            return( 0 );
+        }
+        if( SHORT2FROMMP( mp1 ) == CN_CONTEXTMENU ) {
+            PMINIRECORDCORE rec = (PMINIRECORDCORE)mp2;
+            WPObject       *obj = rec ? (WPObject *)OBJECT_FROM_PREC( rec ) : (WPObject *)folder;
+            POINTL          at;
+            WinQueryPointerPos( HWND_DESKTOP, &at );
+            WinMapWindowPoints( HWND_DESKTOP, hwnd, &at, 1 );
+            WinSetWindowULong( hwnd, QW_MENU_OBJ, (ULONG)obj );
+            if( obj ) _wpDisplayMenu( obj, hwnd, hwnd, &at, MENU_OBJECTPOPUP, 0 );
+            return( 0 );
+        }
+        break;
+    case WM_COMMAND: {
+        WPObject *obj = (WPObject *)WinQueryWindowULong( hwnd, QW_MENU_OBJ );
+        WinSetWindowULong( hwnd, QW_MENU_OBJ, 0 );
+        if( obj ) _wpMenuItemSelected( obj, WinQueryWindow( hwnd, QW_PARENT ), SHORT1FROMMP( mp1 ) );
+        return( 0 );
+    }
+    case WM_CLOSE: {
+        HWND     frame = WinQueryWindow( hwnd, QW_PARENT );
+        PUSEITEM u = NULL;
+        empty_view( folder, view_cnr( hwnd ) );
+        while( folder && ( u = _wpFindUseItem( folder, USAGE_OPENVIEW, u ) ) != NULL ) {
+            if( (HWND)( (PVIEWITEM)( u + 1 ) )->handle == frame ) {
+                _wpDeleteFromObjUseList( folder, u );
+                _wpFreeMem( folder, (PBYTE)u );
+                break;
+            }
+        }
+        WinDestroyWindow( frame );
+        return( 0 );
+    }
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* The details view's columns: the icon and the title (a class's own
+ * details, wpclsQueryDetailsInfo, come later). */
+static void details_columns( HWND cnr )
+{
+    PFIELDINFO      fi = (PFIELDINFO)WinSendMsg( cnr, CM_ALLOCDETAILFIELDINFO, MPFROMSHORT( 2 ), 0 );
+    PFIELDINFO      title;
+    FIELDINFOINSERT fii;
+    if( !fi ) return;
+    fi->flData = CFA_BITMAPORICON | CFA_HORZSEPARATOR | CFA_SEPARATOR;
+    fi->flTitle = CFA_CENTER;
+    fi->pTitleData = "Icon";
+    fi->offStruct = offsetof( MINIRECORDCORE, hptrIcon );
+    title = fi->pNextFieldInfo;
+    title->flData = CFA_STRING | CFA_HORZSEPARATOR;
+    title->flTitle = CFA_LEFT;
+    title->pTitleData = "Title";
+    title->offStruct = offsetof( MINIRECORDCORE, pszIcon );
+    memset( &fii, 0, sizeof( fii ) );
+    fii.cb = sizeof( fii );
+    fii.pFieldInfoOrder = (PFIELDINFO)CMA_END;
+    fii.cFieldInfoInsert = 2;
+    fii.fInvalidateFieldInfo = TRUE;
+    WinSendMsg( cnr, CM_INSERTDETAILFIELDINFO, MPFROMP( fi ), MPFROMP( &fii ) );
+}
+
+/* The records of the folder's content (folders only in the tree view,
+ * each with its own folders under it). */
+static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
+{
+    BOOL      tree = view == OPEN_TREE;
+    WPObject *obj;
+    _wpPopulate( somSelf, 0, NULL, tree );
+    for( obj = _wpQueryContent( somSelf, NULL, QC_FIRST ); obj; obj = _wpQueryContent( somSelf, obj, QC_NEXT ) ) {
+        PMINIRECORDCORE rec;
+        if( tree && !_somIsA( obj, _WPFolder ) ) continue;
+        rec = _wpCnrInsertObject( obj, cnr, NULL, NULL, NULL );
+        if( tree && rec ) {
+            WPObject *sub;
+            _wpPopulate( (WPFolder *)obj, 0, NULL, TRUE );
+            for( sub = _wpQueryContent( (WPFolder *)obj, NULL, QC_FIRST ); sub;
+                 sub = _wpQueryContent( (WPFolder *)obj, sub, QC_NEXT ) ) {
+                if( _somIsA( sub, _WPFolder ) ) _wpCnrInsertObject( sub, cnr, NULL, rec, NULL );
+            }
+        }
+    }
+    if( view == OPEN_CONTENTS ) WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
+}
+
+SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
+{
+    ULONG     fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX | FCF_SHELLPOSITION | FCF_TASKLIST;
+    ULONG     attr;
+    HWND      frame, client, cnr;
+    RECTL     r;
+    CNRINFO   ci;
+    PUSEITEM  u;
+    PVIEWITEM v;
+    PSZ       name;
+    if( ulView == OPEN_DEFAULT ) ulView = _wpQueryDefaultView( somSelf );
+    switch( ulView ) {
+    case OPEN_CONTENTS: attr = CV_ICON; name = "Icon View"; break;
+    case OPEN_TREE:     attr = CV_TREE | CV_ICON | CA_TREELINE; name = "Tree View"; break;
+    case OPEN_DETAILS:  attr = CV_DETAIL | CA_DETAILSVIEWTITLES; name = "Details View"; break;
+    default:            return( WPFolder_parent_WPFileSystem_wpOpen( somSelf, hwndCnr, ulView, param ) );
+    }
+    WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), FOLDER_VIEW_CLASS, folder_view_proc, CS_SIZEREDRAW,
+                      FOLDER_VIEW_WORDS );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, FOLDER_VIEW_CLASS, "", 0, NULLHANDLE, 0, &client );
+    if( !frame ) return( NULLHANDLE );
+    WinSetWindowULong( client, QW_FOLDER, (ULONG)somSelf );
+    WinSetWindowULong( client, QW_VIEW, ulView );
+    WinQueryWindowRect( client, &r );
+    cnr = WinCreateWindow( client, WC_CONTAINER, "", WS_VISIBLE | CCS_MINIRECORDCORE | CCS_EXTENDSEL,
+                           0, 0, r.xRight, r.yTop, client, HWND_TOP, FOLDER_CNR_ID, NULL, NULL );
+    u = (PUSEITEM)_wpAllocMem( somSelf, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );
+    if( !cnr || !u ) {
+        if( u ) _wpFreeMem( somSelf, (PBYTE)u );
+        WinDestroyWindow( frame );
+        return( NULLHANDLE );
+    }
+    memset( &ci, 0, sizeof( ci ) );
+    ci.cb = sizeof( ci );
+    ci.flWindowAttr = attr;
+    WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    if( ulView == OPEN_DETAILS ) details_columns( cnr );
+    fill_view( somSelf, cnr, ulView );
+    memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
+    u->type = USAGE_OPENVIEW;
+    v = (PVIEWITEM)( u + 1 );
+    v->view = ulView;
+    v->handle = frame;
+    v->hwndCnr = cnr;
+    _wpAddToObjUseList( somSelf, u );
+    _wpRegisterView( somSelf, frame, name );
+    WinShowWindow( frame, TRUE );
+    return( frame );
+}
+
 /* ---- M_WPFolder ---- */
 
 /* The title the Reference gives the class's template. */
@@ -213,4 +402,11 @@ SOM_Scope PSZ SOMLINK wpfoM_wpclsQueryTitle( M_WPFolder *somSelf )
 {
     (void)somSelf;
     return( "Folder" );
+}
+
+/* A folder opens on its contents (icon view). */
+SOM_Scope ULONG SOMLINK wpfoM_wpclsQueryDefaultView( M_WPFolder *somSelf )
+{
+    (void)somSelf;
+    return( OPEN_CONTENTS );
 }
