@@ -1797,9 +1797,13 @@ impl SdlRenderer {
                 // A minimized frame shows neither its own chrome nor its menu.
                 let state = w.style & (WS_MINIMIZED | WS_MAXIMIZED);
                 let frame_flags = display_flags(w.frame_flags, state);
-                let menu = wm.get_window(w.menu_hwnd).filter(|_| w.menu_hwnd != 0 && state & WS_MINIMIZED == 0).map(|m| {
+                let menu_win = wm.get_window(w.menu_hwnd).filter(|_| w.menu_hwnd != 0 && state & WS_MINIMIZED == 0);
+                // A conditional cascade's default drawn with its mark.
+                let marked = menu_win.and_then(|m| crate::loader::pm_menuitems::with_default_mark(
+                    &m.menu_items, m.style, m.window_ulong.get(&crate::loader::pm_menuitems::DEFAULT_ITEM_KEY).copied()));
+                let menu = menu_win.map(|m| {
                     let ul = |k| m.window_ulong.get(&k).copied().unwrap_or(0);
-                    (m.menu_items.as_slice(), menubar::draw_state(ul(menubar::OPEN_ITEM_KEY), ul(menubar::MENU_MODE_KEY), ul(menubar::HOVER_ROW_KEY)),
+                    (marked.as_deref().unwrap_or(m.menu_items.as_slice()), menubar::draw_state(ul(menubar::OPEN_ITEM_KEY), ul(menubar::MENU_MODE_KEY), ul(menubar::HOVER_ROW_KEY)),
                      menubar::CASCADE_KEYS.map(ul))
                 });
                 let bar_w = w.cx - 2 * frame_border_px(frame_flags);

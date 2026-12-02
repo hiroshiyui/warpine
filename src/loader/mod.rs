@@ -48,7 +48,7 @@ pub mod vio_frame;
 pub mod pm_minmax;
 mod pm_sysmenu;
 pub(crate) mod pm_menubar;
-mod pm_menuitems;
+pub(crate) mod pm_menuitems;
 mod pm_rect;
 mod pm_drawtext;
 mod pm_paint;

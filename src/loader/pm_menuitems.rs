@@ -64,6 +64,18 @@ pub fn conditional_choice(menu_style: u32, default: Option<u32>, row: &MenuItem)
         .map(|c| super::pm_menubar::MenuItemRef { id: c.id, style: c.style })
 }
 
+/// The items of a menu as drawn: a conditional cascade menu's default
+/// item (`MM_SETDEFAULTITEMID`) shows a check mark (PM Reference,
+/// `MS_CONDITIONALCASCADE`) without its attributes changing; `None` when
+/// nothing is marked.
+pub fn with_default_mark(items: &[MenuItem], menu_style: u32, default: Option<u32>) -> Option<Vec<MenuItem>> {
+    if menu_style & MS_CONDITIONALCASCADE == 0 { return None; }
+    let path = item_path(items, default? as u16, true)?;
+    let mut marked = items.to_vec();
+    item_at(&mut marked, &path)?.attr |= MIA_CHECKED;
+    Some(marked)
+}
+
 /// Where item `id` is: the indices from the top level down; only the top
 /// level unless `deep`.
 pub fn item_path(items: &[MenuItem], id: u16, deep: bool) -> Option<Vec<usize>> {
@@ -738,5 +750,20 @@ mod tests {
         let mut disabled = items[0].children[1].clone();
         disabled.children[1].attr = MIA_DISABLED;
         assert_eq!(conditional_choice(style, default, &disabled), None, "a disabled default");
+    }
+
+    /// The default of a conditional cascade menu is drawn with a check
+    /// mark; the menu's own items keep their attributes.
+    #[test]
+    fn a_conditional_default_is_drawn_marked() {
+        let mut items = bar();
+        items[0].children[1] = item(12, 0, vec![item(121, 0, vec![]), item(122, 0, vec![])]);
+        let marked = with_default_mark(&items, MS_CONDITIONALCASCADE, Some(122)).expect("marked");
+        assert_eq!(marked[0].children[1].children[1].attr & MIA_CHECKED, MIA_CHECKED);
+        assert_eq!(marked[0].children[1].children[0].attr & MIA_CHECKED, 0, "only the default");
+        assert_eq!(items[0].children[1].children[1].attr & MIA_CHECKED, 0, "the menu's items unchanged");
+        assert!(with_default_mark(&items, 0, Some(122)).is_none(), "not a conditional cascade");
+        assert!(with_default_mark(&items, MS_CONDITIONALCASCADE, None).is_none(), "no default");
+        assert!(with_default_mark(&items, MS_CONDITIONALCASCADE, Some(999)).is_none(), "no such item");
     }
 }
