@@ -7,34 +7,45 @@ Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
 
 ## Licence
 
-All files in this directory are Warpine's own work, licensed under the
-[Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
-licence (`LICENSES/CC-BY-SA-4.0.txt`), © the Warpine contributors. None is
-taken, traced or derived from IBM's artwork; the look follows the OS/2 Warp 4
-style only in spirit (ADR-0140).
+- **Icons and pointers** (`icons/`, `pointers/`, and their SVG sources in
+  `src/breeze/`): KDE's Breeze (ADR-0147) — the icons from
+  [Breeze Icons](https://github.com/KDE/breeze-icons) (commit
+  `af0eb77aee33c6a1b0f9ab18133e8085bc018868`, © Uri Herrera and others), the
+  pointers from [Breeze's cursors](https://github.com/KDE/breeze/tree/master/cursors)
+  (commit `5948fd752e312674712b985109cd902d4752d7ee`, © the KDE Visual Design
+  Group and others), both under the GNU Lesser General Public License,
+  version 3 or later (`LICENSES/LGPL-3.0-or-later.txt`; it adds to the GPL,
+  the repository's `LICENSE`). `src/breeze.sh` fetches the sources (checked
+  against `src/breeze.sha256`) and renders the PNGs with Inkscape, unchanged
+  but for the size.
+- **Everything else** (the sounds, the help library and the scripts' own
+  work): Warpine's own, under the
+  [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
+  licence (`LICENSES/CC-BY-SA-4.0.txt`), © the Warpine contributors.
 
-Third-party files may join only under CC0, CC-BY 4.0 or CC-BY-SA 4.0, pinned
-to a commit or a dated download with its SHA-256, and listed below with
-their source.
+Nothing here is taken, traced or derived from IBM's artwork. Third-party files
+join only under a licence the GPL-3.0-or-later binary can carry (CC0, CC-BY,
+CC-BY-SA 4.0, LGPL-3.0-or-later), pinned to a commit or a dated download with
+its SHA-256, and listed below with their source.
 
 ## Files
 
 | File | What it is | Made by |
 |---|---|---|
-| `icons/error.png` | `SPTR_ICONERROR`: a red disc with a white bar | `src/icons.py` |
-| `icons/information.png` | `SPTR_ICONINFORMATION`: a white "i" on a blue disc | `src/icons.py` |
-| `icons/question.png` | `SPTR_ICONQUESTION`: a white "?" on a blue disc | `src/icons.py` |
-| `icons/warning.png` | `SPTR_ICONWARNING`: a black "!" on a yellow triangle | `src/icons.py` |
-| `icons/file.png` | `SPTR_FILE`: a page with a folded corner | `src/icons.py` |
-| `icons/multfile.png` | `SPTR_MULTFILE`: two pages | `src/icons.py` |
-| `icons/folder.png` | `SPTR_FOLDER`: a tan folder with a tab | `src/icons.py` |
-| `icons/program.png` | `SPTR_PROGRAM`, `SPTR_APPICON`: a window with a navy title bar | `src/icons.py` |
-| `pointers/arrow.png` | `SPTR_ARROW`: a white arrow, hot spot (1, 1) | `src/pointers.py` |
-| `pointers/text.png` | `SPTR_TEXT`: an I-beam | `src/pointers.py` |
-| `pointers/wait.png` | `SPTR_WAIT`: an hourglass | `src/pointers.py` |
-| `pointers/move.png` | `SPTR_MOVE`, `SPTR_SIZE`: four-headed arrows | `src/pointers.py` |
-| `pointers/sizewe.png`, `sizens.png`, `sizenwse.png`, `sizenesw.png` | `SPTR_SIZEWE`, `SPTR_SIZENS`, `SPTR_SIZENWSE`, `SPTR_SIZENESW`: two-headed arrows | `src/pointers.py` |
-| `pointers/illegal.png` | `SPTR_ILLEGAL`: a red ring crossed by a bar | `src/pointers.py` |
+| `icons/error.png` | `SPTR_ICONERROR`: Breeze `status/64/dialog-error` | `src/breeze.sh` |
+| `icons/information.png` | `SPTR_ICONINFORMATION`: Breeze `status/64/dialog-information` | `src/breeze.sh` |
+| `icons/question.png` | `SPTR_ICONQUESTION`: Breeze `status/64/dialog-question` | `src/breeze.sh` |
+| `icons/warning.png` | `SPTR_ICONWARNING`: Breeze `status/64/dialog-warning` | `src/breeze.sh` |
+| `icons/file.png` | `SPTR_FILE`: Breeze `mimetypes/32/text-plain` (`text-x-generic`) | `src/breeze.sh` |
+| `icons/multfile.png` | `SPTR_MULTFILE`: Breeze `actions/22/document-multiple` (`edit-copy`) | `src/breeze.sh` |
+| `icons/folder.png` | `SPTR_FOLDER`: Breeze `places/32/folder` | `src/breeze.sh` |
+| `icons/program.png` | `SPTR_PROGRAM`, `SPTR_APPICON`: Breeze `mimetypes/32/application-x-executable` | `src/breeze.sh` |
+| `pointers/arrow.png` | `SPTR_ARROW`: Breeze cursor `default`, hot spot (4, 4) | `src/breeze.sh` |
+| `pointers/text.png` | `SPTR_TEXT`: Breeze cursor `text` | `src/breeze.sh` |
+| `pointers/wait.png` | `SPTR_WAIT`: Breeze cursor `wait`, its first frame | `src/breeze.sh` |
+| `pointers/move.png` | `SPTR_MOVE`, `SPTR_SIZE`: Breeze cursor `size_all` (`fleur`) | `src/breeze.sh` |
+| `pointers/sizewe.png`, `sizens.png`, `sizenwse.png`, `sizenesw.png` | `SPTR_SIZEWE`, `SPTR_SIZENS`, `SPTR_SIZENWSE`, `SPTR_SIZENESW`: Breeze cursors `size_hor`, `size_ver`, `size_fdiag`, `size_bdiag` | `src/breeze.sh` |
+| `pointers/illegal.png` | `SPTR_ILLEGAL`: Breeze cursor `not-allowed` | `src/breeze.sh` |
 | `sounds/warning.wav` | `WA_WARNING`: two chimes falling a fourth | `src/sounds.py` |
 | `sounds/note.wav` | `WA_NOTE`: one bright chime | `src/sounds.py` |
 | `sounds/error.wav` | `WA_ERROR`: two low tones | `src/sounds.py` |
@@ -48,8 +59,10 @@ The sounds are 16-bit mono PCM WAVs at 22 050 Hz, under half a second.
 
 ## Changing them
 
-Edit the drawing in `src/icons.py` or `src/pointers.py`, or a sound in
-`src/sounds.py`, run it from the repository root (`python3 assets/src/icons.py`,
-`python3 assets/src/pointers.py` — these need Pillow — or `python3 assets/src/sounds.py`), look at the results at their real size,
-and commit the script and the PNGs together. Golden GUI pictures that show
+Icons and pointers come from Breeze: to take another Breeze file or a newer
+commit, change `src/breeze.sh` (the commits, the paths) and its SHA-256s in
+`src/breeze.sha256`, run `sh assets/src/breeze.sh` from the repository root
+(it needs curl and Inkscape; it prints the pointers' hot spots for
+`src/gui/assets.rs`), look at the results at their real size, and commit the sources, the hashes and the PNGs together. A sound: edit
+`src/sounds.py` and run `python3 assets/src/sounds.py`. Golden GUI pictures that show
 an icon change with it: `WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_`.

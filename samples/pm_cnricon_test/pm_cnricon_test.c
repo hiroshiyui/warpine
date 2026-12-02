@@ -118,13 +118,13 @@ static void final_checks( void )
     check( "... cbText counts the NUL", (LONG)last_cb, 8 );
     check( "the discarded edit left Programs", strcmp( rec[2]->pszIcon, "Programs" ), 0 );
     check( "edits are in the container's window", (LONG)begin_id, 1 );
-    /* The folder pictogram's tan body, inside its icon at container
+    /* The folder pictogram's body (Breeze's folder blue, ADR-0147), inside its icon at container
      * (31, 151); read through the client's PS (container (8, 8)), as
      * Warpine does not offset a child window's PS yet. */
     hps = WinGetPS( client );
     {
         POINTL pt = { 8 + 47, 8 + 164 };
-        check( "the folder icon is drawn", GpiQueryPel( hps, &pt ), 0xE8C060 );
+        check( "the folder icon is drawn", GpiQueryPel( hps, &pt ), 0x3DAEE9 );
     }
     WinReleasePS( hps );
 }

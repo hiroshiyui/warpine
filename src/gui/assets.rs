@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
-// The default assets pack (ADR-0141): Warpine's own system icons, pointers
-// and alarm sounds, embedded in the binary from `assets/` (CC-BY-SA 4.0,
-// `assets/README.md`).
+// The default assets pack (ADR-0141, ADR-0147): KDE's Breeze icons and
+// pointers (LGPL-3.0-or-later) and Warpine's own alarm sounds (CC-BY-SA
+// 4.0), embedded in the binary from `assets/` (`assets/README.md`).
 //
 // Each icon is a 32 × 32 PNG whose pels are opaque or transparent, decoded
 // once, at its first use, into the icon pels the loader draws (`0xRRGGBB`,
@@ -60,17 +60,18 @@ pub fn icon(sptr: u32) -> Option<&'static [Option<u32>]> {
 }
 
 /// The pointers' manifest: each system pointer, its file and its hot spot
-/// (pels from the top-left; `assets/src/pointers.py` lists the same).
+/// (pels from the top-left; Breeze's `metadata.json`, as `assets/src/breeze.sh`
+/// prints it).
 static POINTERS: [(SystemPointer, &[u8], (i32, i32)); 9] = [
-    (SystemPointer::Arrow, asset!("pointers/arrow.png"), (1, 1)),
-    (SystemPointer::Text, asset!("pointers/text.png"), (15, 15)),
-    (SystemPointer::Wait, asset!("pointers/wait.png"), (15, 15)),
+    (SystemPointer::Arrow, asset!("pointers/arrow.png"), (4, 4)),
+    (SystemPointer::Text, asset!("pointers/text.png"), (16, 15)),
+    (SystemPointer::Wait, asset!("pointers/wait.png"), (16, 15)),
     (SystemPointer::Move, asset!("pointers/move.png"), (15, 15)),
-    (SystemPointer::SizeNwse, asset!("pointers/sizenwse.png"), (15, 15)),
-    (SystemPointer::SizeNesw, asset!("pointers/sizenesw.png"), (15, 15)),
-    (SystemPointer::SizeWe, asset!("pointers/sizewe.png"), (15, 15)),
-    (SystemPointer::SizeNs, asset!("pointers/sizens.png"), (15, 15)),
-    (SystemPointer::Illegal, asset!("pointers/illegal.png"), (15, 15)),
+    (SystemPointer::SizeNwse, asset!("pointers/sizenwse.png"), (16, 15)),
+    (SystemPointer::SizeNesw, asset!("pointers/sizenesw.png"), (16, 15)),
+    (SystemPointer::SizeWe, asset!("pointers/sizewe.png"), (16, 15)),
+    (SystemPointer::SizeNs, asset!("pointers/sizens.png"), (16, 15)),
+    (SystemPointer::Illegal, asset!("pointers/illegal.png"), (16, 15)),
 ];
 
 static DECODED_POINTERS: OnceLock<Vec<Option<Arc<PointerImage>>>> = OnceLock::new();
@@ -150,7 +151,9 @@ mod tests {
             let pels = icon(sptr).unwrap_or_else(|| panic!("icon {sptr} decodes"));
             assert_eq!(pels.len(), n * n);
             assert_eq!(pels[0], None, "icon {sptr}: a transparent corner");
-            assert!(pels.iter().filter(|p| p.is_some()).count() > n * n / 4, "icon {sptr}: drawn");
+            // Breeze's outline icons (SPTR_MULTFILE's edit-copy) fill less
+            // of their square than its coloured ones.
+            assert!(pels.iter().filter(|p| p.is_some()).count() > n * n / 16, "icon {sptr}: drawn");
             if sptr != SPTR_APPICON {
                 assert!(seen.iter().all(|s| *s != pels), "icon {sptr} is its own");
                 seen.push(pels);
@@ -179,7 +182,7 @@ mod tests {
             assert!(seen.iter().all(|s| s.rgba != img.rgba), "{sp:?} is its own");
             seen.push(img);
         }
-        assert_eq!(pointer(SystemPointer::Arrow).map(|i| (i.hot_x, i.hot_y)), Some((1, 1)), "the arrow's tip");
+        assert_eq!(pointer(SystemPointer::Arrow).map(|i| (i.hot_x, i.hot_y)), Some((4, 4)), "the arrow's tip (Breeze's)");
     }
 
     /// Each alarm is short mono PCM of its own; other values have none.

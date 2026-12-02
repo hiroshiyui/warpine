@@ -1,6 +1,6 @@
 # ADR-0141: A default assets pack (icons, pointers, sounds)
 
-- **Status:** Accepted
+- **Status:** Accepted; the icons and pointers and the third-party licence rule superseded by [ADR-0147](0147-breeze-icons-and-pointers.md)
 - **Date:** 2026-12-02
 - **Sources:** the PM Reference: `WinQuerySysPointer`'s `SPTR_*` system pointers and icons, `WinAlarm`'s `WA_WARNING` / `WA_NOTE` / `WA_ERROR` and the `SV_ALARM` system value; the Workplace Shell Programming Reference: `wpclsQueryIcon`, `SPTR_FOLDER` / `SPTR_FILE` / `SPTR_PROGRAM` as class icons
 

@@ -814,7 +814,7 @@ mod tests {
         let sx = ix - CHROME_BORDER_W;
         let pels = icon_pels(SPTR_ICONERROR).unwrap();
         let n = MSGBOX_ICON_SIZE;
-        for (x, y) in [(16, 16), (22, 10), (10, 22), (16, 2)] {
+        for (x, y) in [(16, 16), (22, 10), (10, 22), (16, 6)] {
             // Top-row-first pel (x, y) is PM y = iy + n - 1 - y.
             assert_eq!(s.pel(sx + x, iy + n - 1 - y), pels[(y * n + x) as usize], "pel ({x}, {y})");
         }
