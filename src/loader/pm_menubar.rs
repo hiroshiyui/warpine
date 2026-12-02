@@ -441,6 +441,21 @@ fn cascade_key(bar: &MenuItem, mode: MenuMode, row: usize, vk: u32, ch: Option<c
     }
 }
 
+/// Enter or a mnemonic on a pull-down row whose conditional cascade has a
+/// default (`choice`): that item is chosen instead of the cascade opening;
+/// Right still opens it. `None`: [`menu_key`] decides.
+pub fn conditional_key(items: &[MenuItem], mode: MenuMode, vk: u32, ch: Option<char>,
+                       choice: impl Fn(&MenuItem) -> Option<MenuItemRef>) -> Option<MenuKey> {
+    let (Some(row), true) = (mode.row, mode.sub.is_empty()) else { return None };
+    let bar = items.get(mode.item)?;
+    let target = match (vk, ch) {
+        (VK_ENTER | VK_NEWLINE, _) => row,
+        (_, Some(ch)) => mnemonic_of(&bar.children, ch)?,
+        _ => return None,
+    };
+    bar.children.get(target).and_then(choice).map(MenuKey::Choose)
+}
+
 /// The message a chosen menu item posts to the client: `(msg, mp1, mp2)`.
 pub fn chosen_message(item: MenuItemRef) -> (u32, u32, u32) {
     let msg = if item.style & MIS_SYSCOMMAND != 0 {
@@ -920,11 +935,14 @@ impl Loader {
             return swallow(msg);
         }
         let ch = if fs & KC_CHAR != 0 { char::from_u32(msg.mp2 & 0xFF) } else { None };
-        let items = {
+        let (items, style, default) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(menu).map(|w| w.menu_items.clone()).unwrap_or_default()
+            wm.get_window(menu).map(|w| (w.menu_items.clone(), w.style, w.window_ulong.get(&super::pm_menuitems::DEFAULT_ITEM_KEY).copied()))
+                .unwrap_or_default()
         };
-        match menu_key(&items, mode, vk, ch) {
+        let key = conditional_key(&items, mode, vk, ch, |row| super::pm_menuitems::conditional_choice(style, default, row))
+            .unwrap_or_else(|| menu_key(&items, mode, vk, ch));
+        match key {
             MenuKey::Stay(m) => self.set_menu_mode(menu, Some(m)),
             MenuKey::Leave => self.set_menu_mode(menu, None),
             MenuKey::Choose(item) => {

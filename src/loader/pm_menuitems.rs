@@ -52,6 +52,18 @@ const MENUITEM_HANDLE: usize = 12;
 /// A conditional cascade menu's default item, in its window words.
 pub const DEFAULT_ITEM_KEY: i32 = -5;
 
+/// A conditional cascade's choice: when `menu_style` has
+/// `MS_CONDITIONALCASCADE` and its default item (`default`, from
+/// `MM_SETDEFAULTITEMID`) is a selectable item of `row`'s cascade, choosing
+/// `row` (a click, Enter, its mnemonic) chooses that item instead of
+/// opening the cascade (PM Reference, `MS_CONDITIONALCASCADE`).
+pub fn conditional_choice(menu_style: u32, default: Option<u32>, row: &MenuItem) -> Option<super::pm_menubar::MenuItemRef> {
+    if menu_style & MS_CONDITIONALCASCADE == 0 { return None; }
+    let id = default? as u16;
+    row.children.iter().find(|c| c.id == id && c.attr & MIA_DISABLED == 0 && c.style & MIS_SEPARATOR == 0)
+        .map(|c| super::pm_menubar::MenuItemRef { id: c.id, style: c.style })
+}
+
 /// Where item `id` is: the indices from the top level down; only the top
 /// level unless `deep`.
 pub fn item_path(items: &[MenuItem], id: u16, deep: bool) -> Option<Vec<usize>> {
@@ -309,7 +321,9 @@ impl Loader {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 let Some(w) = wm.get_window_mut(menu) else { return ok(false) };
                 let cascade = w.style & MS_CONDITIONALCASCADE != 0;
-                if !cascade || item_path(&w.menu_items, mp1 as u16, false).is_none() { return ok(false); }
+                // Submenus are not windows (MM_QUERYITEM's hwndSubMenu is
+                // the menu itself): the default may be in any of them.
+                if !cascade || item_path(&w.menu_items, mp1 as u16, true).is_none() { return ok(false); }
                 w.window_ulong.insert(DEFAULT_ITEM_KEY, mp1 & 0xFFFF);
                 true
             }
@@ -398,9 +412,10 @@ impl Loader {
     /// `MM_QUERYITEMRECT`: item `id`'s rectangle, in the menu window's
     /// coordinates, written to `prect`. A menu bar's items lie side by
     /// side; a pull-down's rows (Warpine's pull-downs are not windows)
-    /// below the bar under their item; a pop-up menu's items one above the
-    /// next from its top. FALSE when there is no such item (or it is in a
-    /// cascade below a pull-down).
+    /// below the bar under their item, a cascade's where it opens
+    /// (`cascade_offset`); a pop-up menu's items one above the next from
+    /// its top. FALSE when there is no such item (or it is in a pop-up
+    /// menu's cascade).
     fn menu_item_rect(&self, menu: u32, id: u16, deep: bool, prect: u32) -> bool {
         let rect = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -422,6 +437,23 @@ impl Loader {
                         Some([x, y - h, x + MENU_DROPDOWN_W, y])
                     }
                     (false, &[r]) => Some([0, top - (r as i32 + 1) * MENU_DROPDOWN_ITEM_H, w.cx, top - r as i32 * MENU_DROPDOWN_ITEM_H]),
+                    (true, &[i, ref rows @ ..]) => {
+                        // A cascade's row: where the cascades along the path
+                        // open (pm_menubar's placement), from the pull-down's
+                        // corner below the bar.
+                        let frame = wm.get_window(w.parent).map_or((w.cx, w.cy), |f| (f.cx, f.cy));
+                        let x = self.pulldown_x(&w.menu_items, i, 0);
+                        let below_bar = frame.1 - (w.y + w.cy) + MENU_BAR_HEIGHT as i32;
+                        let (mut parent, mut corner) = (&w.menu_items[i], (w.x + x, below_bar));
+                        for &r in &rows[..rows.len() - 1] {
+                            let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame);
+                            corner = (corner.0 + dx, corner.1 + dy);
+                            parent = parent.children.get(r)?;
+                        }
+                        let (h, r) = (parent.row_h(), *rows.last()? as i32);
+                        let (left, top) = (corner.0 - w.x, -(corner.1 - below_bar) - r * h);
+                        Some([left, top - h, left + MENU_DROPDOWN_W, top])
+                    }
                     _ => None,
                 }
             })
@@ -657,5 +689,54 @@ mod tests {
         assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 2, 0), 1);
         assert_eq!(send(&l, menu, MM_QUERYDEFAULTITEMID, 0, 0), 2);
         assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 99, 0), 0, "no such item");
+    }
+
+    /// A cascade below a pull-down: MM_QUERYITEMRECT gives its rows where
+    /// the cascade opens; a conditional cascade's row chooses its default
+    /// (Enter, the mnemonic), Right still opens it.
+    #[test]
+    fn cascades_rects_and_conditional_defaults() {
+        use super::super::pm_menubar::{conditional_key, MenuItemRef, MenuKey, MenuMode, Path};
+        let (l, frame, menu) = fixture();
+        let deep = 1 << 16;
+        let pitem = 0x0010_0000;
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let f = wm.get_window_mut(frame).unwrap();
+            (f.cx, f.cy) = (640, 480);
+            let w = wm.get_window_mut(menu).unwrap();
+            (w.style, w.y, w.cx, w.cy) = (MS_ACTIONBAR, 440, 640, MENU_BAR_HEIGHT as i32);
+            w.menu_items[0].children[1] = item(12, 0, vec![item(121, 0, vec![]), item(122, 0, vec![])]);
+        }
+        let rect = |id: u32| -> Option<[i32; 4]> {
+            (send(&l, menu, MM_QUERYITEMRECT, id, pitem) == 1).then(|| std::array::from_fn(|k| {
+                i32::from_le_bytes(l.guest_read_bytes(pitem + 4 * k as u32, 4).unwrap().try_into().unwrap())
+            }))
+        };
+        let row = rect(12 | deep).expect("the pull-down row");
+        let first = rect(121 | deep).expect("the cascade's first row");
+        let second = rect(122 | deep).expect("its second row");
+        assert_eq!(first[0], row[0] + MENU_DROPDOWN_W - super::super::pm_menubar::CASCADE_OVERLAP, "to the right, overlapping");
+        assert_eq!(first[3], row[3], "level with its row");
+        assert_eq!((second[3], second[2] - second[0]), (first[1], MENU_DROPDOWN_W), "the next row below");
+        // Conditional cascades: the default may sit in a cascade.
+        assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 122, 0), 0, "not a conditional cascade");
+        l.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().style |= MS_CONDITIONALCASCADE;
+        assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 122, 0), 1);
+        let (items, style, default) = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window(menu).unwrap();
+            (w.menu_items.clone(), w.style, w.window_ulong.get(&DEFAULT_ITEM_KEY).copied())
+        };
+        let choice = |r: &MenuItem| conditional_choice(style, default, r);
+        let on_row = MenuMode { item: 0, row: Some(1), sub: Path::EMPTY };
+        let chose = Some(MenuKey::Choose(MenuItemRef { id: 122, style: MIS_TEXT }));
+        assert_eq!(conditional_key(&items, on_row, VK_ENTER, None, choice), chose, "Enter chooses the default");
+        assert_eq!(conditional_key(&items, MenuMode { row: Some(0), ..on_row }, 0, Some('i'), choice), None, "item 11's mnemonic: not a cascade");
+        assert_eq!(conditional_key(&items, on_row, VK_RIGHT, None, choice), None, "Right opens it");
+        assert_eq!(conditional_choice(0, default, &items[0].children[1]), None, "no MS_CONDITIONALCASCADE");
+        let mut disabled = items[0].children[1].clone();
+        disabled.children[1].attr = MIA_DISABLED;
+        assert_eq!(conditional_choice(style, default, &disabled), None, "a disabled default");
     }
 }

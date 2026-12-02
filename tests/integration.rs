@@ -3963,7 +3963,7 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     let steps = format!("{MENUKEY_STEPS}5300 click 110 62\n5400 move 110 85\n5500 move 110 114\n5600 click 110 62\n\
                          5800 key f10\n5900 key enter\n6000 key enter\n6200 key esc\n6300 key esc\n\
                          6600 key alt+f4\n9000 quit\n");
-    assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 61, &steps);
+    assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 66, &steps);
 }
 
 /// fs_ops_test: DosMove refuses an existing target, a directory below

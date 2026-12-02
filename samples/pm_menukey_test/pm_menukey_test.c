@@ -41,7 +41,8 @@
  * their macros: WinCheckMenuItem (Copy stays checked, so the golden
  * picture shows its mark), WinEnableMenuItem, WinIsMenuItem*, item text,
  * positions, MM_QUERYITEM, MM_INSERTITEM / MM_DELETEITEM, MM_SETITEMHANDLE,
- * MM_SETITEM, MM_SELECTITEM / MM_QUERYSELITEMID, MM_QUERYITEMRECT and the
+ * MM_SETITEM, MM_SELECTITEM / MM_QUERYSELITEMID, MM_QUERYITEMRECT (in a
+ * cascade too) and the
  * default-item messages; and on the system
  * menu (WinWindowFromID FID_SYSMENU): with Close disabled, SC_CLOSE does
  * nothing. main() also sends MM_STARTMENUMODE / MM_ENDMENUMODE to the
@@ -181,6 +182,23 @@ static void check_items( HWND frame, HWND client, HWND menu )
     check( "MM_SETDEFAULTITEMID: the bar is no conditional cascade",
            (LONG)WinSendMsg( menu, MM_SETDEFAULTITEMID, MPFROMLONG( IDM_FILE ), 0 ), FALSE );
     check( "  MM_QUERYDEFAULTITEMID 0", (LONG)WinSendMsg( menu, MM_QUERYDEFAULTITEMID, 0, 0 ), 0 );
+    /* A cascade below a pull-down: View / Zoom's rows lie to the right of
+     * Zoom's row. Then Zoom as a conditional cascade with Zoom in as its
+     * default (style and default reset after, for the scripted steps). */
+    {
+        RECTL zoom, zoomin;
+        WinSendMsg( menu, MM_QUERYITEMRECT, MPFROM2SHORT( IDM_ZOOM, TRUE ), MPFROMP( &zoom ) );
+        check( "MM_QUERYITEMRECT in a cascade", (LONG)WinSendMsg( menu, MM_QUERYITEMRECT,
+               MPFROM2SHORT( IDM_ZOOMIN, TRUE ), MPFROMP( &zoomin ) ), TRUE );
+        check( "  beside its row, level with it", zoomin.xLeft > zoom.xLeft && zoomin.yTop == zoom.yTop, TRUE );
+        WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( IDM_ZOOM, TRUE ), MPFROMP( &mi ) );
+        WinSetWindowBits( mi.hwndSubMenu, QWL_STYLE, MS_CONDITIONALCASCADE, MS_CONDITIONALCASCADE );
+        check( "MM_SETDEFAULTITEMID in a conditional cascade",
+               (LONG)WinSendMsg( mi.hwndSubMenu, MM_SETDEFAULTITEMID, MPFROMLONG( IDM_ZOOMIN ), 0 ), TRUE );
+        check( "  MM_QUERYDEFAULTITEMID", (LONG)WinSendMsg( mi.hwndSubMenu, MM_QUERYDEFAULTITEMID, 0, 0 ), IDM_ZOOMIN );
+        WinSetWindowBits( mi.hwndSubMenu, QWL_STYLE, 0, MS_CONDITIONALCASCADE );
+        check( "  none without the style", (LONG)WinSendMsg( mi.hwndSubMenu, MM_QUERYDEFAULTITEMID, 0, 0 ), 0 );
+    }
 
     sys = WinWindowFromID( frame, FID_SYSMENU );
     check( "the frame has a system menu window", sys != NULLHANDLE, TRUE );

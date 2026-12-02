@@ -1263,6 +1263,16 @@ impl Loader {
                         if let Some((depth, row)) = self.menu_row_at(hwnd, parent_item, &chain, (drop_x, y), (click_x, click_y)) {
                             let level = pm_menubar::menu_at(parent_item, &chain, depth);
                             let Some(child) = row.and_then(|r| level?.children.get(r)) else { return ApiResult::Normal(0) };
+                            // A conditional cascade's row chooses its default.
+                            let (style, default) = {
+                                let wm = self.shared.window_mgr.lock_or_recover();
+                                wm.get_window(hwnd).map_or((0, None), |w| (w.style, w.window_ulong.get(&pm_menuitems::DEFAULT_ITEM_KEY).copied()))
+                            };
+                            if let Some(c) = pm_menuitems::conditional_choice(style, default, child) {
+                                let keep = pm_menubar::keeps_open(&items, c.id);
+                                self.mouse_menu_chose(hwnd, c.id, c.style, keep);
+                                return ApiResult::Normal(0);
+                            }
                             if !child.children.is_empty() {
                                 self.mouse_cascade(hwnd, parent_item, depth, row.unwrap_or(0));
                                 return self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
