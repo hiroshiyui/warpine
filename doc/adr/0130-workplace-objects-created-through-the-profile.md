@@ -70,5 +70,13 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 
 - The host keeps the map in the user profile beside the abstract objects' (`WrpWPS:FileHandles`: the name, upper case, to its handle; `WrpWPS:FilePaths`: the handle to the name as given), so every process of the session sees the same handle, given at the first request for a name that exists.
 - File handles have the high word 3 (`0x0003xxxx`), abstract objects' 2, so `libwps`'s `wpclsQueryObject` knows a file handle and awakens its object from the path (`WinQueryObjectPath`, then `wpclsQueryObjectFromPath`); `WPFileSystem`'s `wpQueryHandle` is `WinQueryObject` of its name.
-- Warpine's own (unverified): the ranges and the order of handles; matching names without regard to case; a handle following its file only through `libwps`'s own moves and renames (`wpMoveObject`, `wpSetRealName`, which re-key the map in the user profile, the objects under a directory too) — not a program's `DosMove`.
+- Warpine's own (unverified): the ranges and the order of handles; matching names without regard to case; how a handle follows its file (the addendum below).
 
+## Addendum (2026-12-02): handles following any DosMove
+
+A file handle now follows its file through every `DosMove`, not only `libwps`'s own moves and renames: the host's `DosMove` (32-bit, and the 16-bit one over it) re-keys the user profile's map after a move that succeeds.
+
+- **Where**: `dos_move` takes both names fully qualified (`DriveManager::qualified_name`: the current directory, `.` and `..` resolved, the caller's case) under the drive manager's lock, moves, unlocks, then calls `wps_files_moved` (`pmwp_objects.rs`), which takes the profiles and then the drives (the lock order). `libwps`'s `wpMoveObject` and `wpSetRealName` call `DosMove` and so rely on it; they no longer re-key the map themselves, and move only their awake objects.
+- **What**: every `WrpWPS:FileHandles` key equal to the old name or under it (`OLD\…`, never a sibling whose name only starts the same) moves to the new name, upper case, and its `WrpWPS:FilePaths` entry becomes the new name followed by the rest as it was given. A handle the new name had before (a file deleted, or replaced by the move) is dropped from `WrpWPS:FilePaths`, so it names nothing.
+- **Cost**: with no file handle under the old name nothing is written; a move reads the user profile once.
+- Warpine's own (unverified): the host doing it in `DosMove`; the stale handle dropped; names not normalized when `WinQueryObject` is given them (a key spelled with `.` or `..` is not matched).

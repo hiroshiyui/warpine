@@ -691,11 +691,21 @@ impl super::Loader {
     pub fn dos_move(&self, psz_old_ptr: u32, psz_new_ptr: u32) -> u32 {
         let old_name = self.read_guest_string(psz_old_ptr);
         let new_name = self.read_guest_string(psz_new_ptr);
-        let mut dm = self.shared.drive_mgr.lock_or_recover();
-        match dm.rename_file(&old_name, &new_name) {
-            Ok(()) => 0,
-            Err(e) => e.0,
+        let names = {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
+            // The fully qualified names, taken before the move (the
+            // current directory is the same either way).
+            let names = dm.qualified_name(&old_name).ok().zip(dm.qualified_name(&new_name).ok());
+            if let Err(e) = dm.rename_file(&old_name, &new_name) { return e.0; }
+            names
+        };
+        // The Workplace file handles of what moved follow it (ADR-0130
+        // addendum); the drive manager is unlocked first (profiles before
+        // drives).
+        if let Some((old, new)) = names {
+            self.wps_files_moved(&old, &new);
         }
+        NO_ERROR
     }
 
     pub fn dos_create_dir(&self, psz_name_ptr: u32) -> u32 {
@@ -741,13 +751,11 @@ impl super::Loader {
             // drive's current directory makes it (the file need not exist;
             // the case is the caller's, unverified).
             FIL_QUERYFULLNAME => {
-                let (drive, rel) = match dm.resolve_path(&name) {
-                    Ok(r) => r,
+                // `.` and `..` resolved; above the root is no path.
+                let full = match dm.qualified_name(&name) {
+                    Ok(f) => f,
                     Err(e) => return e.0,
                 };
-                // `.` and `..` resolved; above the root is no path.
-                let Some(rel) = super::vfs::normalize_rel_path(&rel) else { return ERROR_PATH_NOT_FOUND };
-                let full = format!("{}:\\{}", (b'A' + drive) as char, rel.replace('/', "\\"));
                 let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
                 let mut bytes = super::codepage::cp_encode(&full, cp);
                 bytes.push(0);

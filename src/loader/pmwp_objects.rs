@@ -113,6 +113,38 @@ impl Store<'_> {
         self.get(APP_FILE_PATHS, setup::handle_key(h).as_bytes()).filter(|p| !p.is_empty())
     }
 
+    /// The file handles of `old` and of everything under it (a directory)
+    /// re-keyed to the same names under `new`, both fully qualified: the
+    /// file or directory moved there. A handle the new name had before (a
+    /// file deleted since) names nothing any more. Nothing is written when
+    /// no handle is at or under `old`.
+    fn follow_move(&self, old: &[u8], new: &[u8]) {
+        let Ok(keys) = self.profiles.query_names(self.dm, HINI_USERPROFILE, Some(APP_FILE_HANDLES)) else { return };
+        let old_key = old.to_ascii_uppercase();
+        let moved: Vec<(Vec<u8>, u32, Vec<u8>)> = keys.split(|&b| b == 0)
+            .filter(|k| k.starts_with(&old_key) && matches!(k.get(old_key.len()), None | Some(b'\\')))
+            .filter_map(|k| {
+                let h = u32::from_le_bytes(<[u8; 4]>::try_from(self.get(APP_FILE_HANDLES, k)?.as_slice()).ok()?);
+                // The rest of the name in the case it was given.
+                let path = self.file_path(h).filter(|p| p.len() == k.len()).unwrap_or_else(|| k.to_vec());
+                let mut to = new.to_vec();
+                to.extend_from_slice(&path[old_key.len()..]);
+                Some((k.to_vec(), h, to))
+            })
+            .collect();
+        for (key, _, _) in &moved {
+            self.put(APP_FILE_HANDLES, key, None);
+        }
+        for (_, h, to) in &moved {
+            let key = to.to_ascii_uppercase();
+            if let Some(stale) = self.get(APP_FILE_HANDLES, &key).and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok()) {
+                self.put(APP_FILE_PATHS, setup::handle_key(u32::from_le_bytes(stale)).as_bytes(), None);
+            }
+            self.put(APP_FILE_HANDLES, &key, Some(&h.to_le_bytes()));
+            self.put(APP_FILE_PATHS, setup::handle_key(*h).as_bytes(), Some(to));
+        }
+    }
+
     /// `more` queued for object `h` (nothing to queue writes nothing).
     fn queue(&self, h: u32, more: &[u8]) -> bool {
         if more.is_empty() { return true; }
@@ -157,6 +189,17 @@ impl Loader {
         let profiles = self.shared.profiles.lock_or_recover();
         let dm = self.shared.drive_mgr.lock_or_recover();
         f(&Store { profiles: &profiles, dm: &dm })
+    }
+
+    /// After `DosMove` of `old` to `new` (fully qualified): the file
+    /// handles at and under `old` name the same files under `new`, so a
+    /// program's own moves keep the Workplace objects' handles (shadows,
+    /// `WinQueryObjectPath`) right. Takes the profiles, then the drives:
+    /// the caller holds neither.
+    pub(crate) fn wps_files_moved(&self, old: &str, new: &str) {
+        let cp = self.process_codepage();
+        let (old, new) = (super::codepage::cp_encode(old, cp), super::codepage::cp_encode(new, cp));
+        self.with_wps_store(|s| s.follow_move(&old, &new));
     }
 
     /// WinQueryObject(PCSZ pszObjectID) -> HOBJECT: the handle of the
@@ -348,6 +391,79 @@ mod tests {
         let sys = l.win_query_object(put(&l, 0x0030_0200, "<WP_OS2SYS>"));
         assert!(sys != 0 && sys != start);
         assert_eq!(l.win_query_object(put(&l, 0x0030_0300, "<WP_CONFIG>")), 0, "not made yet");
+    }
+
+    /// The path file handle `h` names now (empty when none).
+    fn path_of(l: &Loader, h: u32) -> String {
+        let buf = 0x0031_0000;
+        if l.win_query_object_path(h, buf, 260) == 0 { return String::new(); }
+        let bytes = l.guest_read_bytes(buf, 260).unwrap();
+        String::from_utf8_lossy(&bytes[..bytes.iter().position(|&b| b == 0).unwrap()]).into_owned()
+    }
+
+    fn query(l: &Loader, name: &str) -> u32 {
+        l.win_query_object(put(l, 0x0030_0000, name))
+    }
+
+    fn dos_move(l: &Loader, old: &str, new: &str) -> u32 {
+        l.dos_move(put(l, 0x0030_1000, old), put(l, 0x0030_1100, new))
+    }
+
+    /// A program's own DosMove takes the file handles along: a file's, and
+    /// a directory's with every handle under it (not a sibling's whose
+    /// name only starts the same); the name's case is the caller's.
+    #[test]
+    fn a_programs_move_takes_the_file_handles_along() {
+        let (l, tmp) = loader();
+        std::fs::create_dir_all(tmp.path().join("DIR/sub")).unwrap();
+        std::fs::create_dir(tmp.path().join("DIRX")).unwrap();
+        for f in ["notes.txt", "DIR/inner.txt", "DIR/sub/deep.txt", "DIRX/x.txt"] {
+            std::fs::write(tmp.path().join(f), b"x").unwrap();
+        }
+        let notes = query(&l, "C:\\notes.txt");
+        let dir = query(&l, "C:\\DIR");
+        let inner = query(&l, "C:\\dir\\Inner.txt");
+        let deep = query(&l, "C:\\DIR\\sub\\deep.txt");
+        let sibling = query(&l, "C:\\DIRX\\x.txt");
+        assert!([notes, dir, inner, deep, sibling].iter().all(|&h| h >> 16 == FILE_HANDLE_CLASS));
+        // A file, into a directory with handles of its own.
+        assert_eq!(dos_move(&l, "C:\\notes.txt", "C:\\DIR\\Moved.txt"), 0);
+        assert_eq!(path_of(&l, notes), "C:\\DIR\\Moved.txt");
+        assert_eq!(query(&l, "C:\\dir\\moved.TXT"), notes, "found by its new name");
+        assert_eq!(query(&l, "C:\\notes.txt"), 0, "the old name is gone");
+        // The directory, everything under it with it.
+        assert_eq!(dos_move(&l, "C:\\DIR", "C:\\Renamed"), 0);
+        assert_eq!(path_of(&l, dir), "C:\\Renamed");
+        assert_eq!(path_of(&l, inner), "C:\\Renamed\\Inner.txt", "the rest in the case it was given");
+        assert_eq!(path_of(&l, deep), "C:\\Renamed\\sub\\deep.txt");
+        assert_eq!(path_of(&l, notes), "C:\\Renamed\\Moved.txt");
+        assert_eq!(query(&l, "C:\\RENAMED\\SUB\\DEEP.TXT"), deep);
+        assert_eq!(path_of(&l, sibling), "C:\\DIRX\\x.txt", "a name that only starts the same stays");
+        // `.` and `..` resolve to the same names.
+        assert_eq!(dos_move(&l, "C:\\Renamed\\sub\\..\\Inner.txt", "C:\\.\\Inner.txt"), 0);
+        assert_eq!(path_of(&l, inner), "C:\\Inner.txt");
+        // A move that fails changes nothing.
+        assert_ne!(dos_move(&l, "C:\\Missing.txt", "C:\\Inner.txt"), 0);
+        assert_ne!(dos_move(&l, "C:\\Inner.txt", "C:\\NoDir\\Inner.txt"), 0);
+        assert_eq!(path_of(&l, inner), "C:\\Inner.txt");
+        // A handle left for a deleted file names nothing once another file
+        // moves to its name.
+        std::fs::write(tmp.path().join("gone.txt"), b"x").unwrap();
+        let gone = query(&l, "C:\\gone.txt");
+        std::fs::remove_file(tmp.path().join("gone.txt")).unwrap();
+        assert_eq!(dos_move(&l, "C:\\Inner.txt", "C:\\gone.txt"), 0);
+        assert_eq!(path_of(&l, gone), "", "the stale handle");
+        assert_eq!(query(&l, "C:\\gone.txt"), inner);
+    }
+
+    /// Without file handles a move writes nothing to the user profile.
+    #[test]
+    fn a_move_without_file_handles_writes_no_profile() {
+        let (l, tmp) = loader();
+        std::fs::write(tmp.path().join("a.txt"), b"x").unwrap();
+        assert_eq!(dos_move(&l, "C:\\a.txt", "C:\\b.txt"), 0);
+        let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(names, ["b.txt"]);
     }
 
     /// WinCreateObject writes an empty record and queues the title and

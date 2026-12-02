@@ -31,7 +31,10 @@
  *     and files made in it by wpclsNew, its content (wpPopulate,
  *     wpQueryContent, wpAddToContent / wpDeleteFromContent,
  *     wpContainsFolders), wpQueryFolder, and wpFree deleting a folder with
- *     everything in it.
+ *     everything in it; a name the folder has numbered ("Name (2)") for a
+ *     new file or a copy;
+ *   - a program's own DosMove of a file and of a directory: the file
+ *     handles follow (WinQueryObjectPath, WinQueryObject).
  * "save" stores a Card and has another created by WinCreateObject without
  * making it, and ends; a later "load" (another process) finds both by
  * their IDs, makes or awakens them, checks them and frees them.
@@ -234,7 +237,17 @@ static void folder_checks( void )
     check( "wpclsNew: a new data file in it, named by its title",
            doc && _somIsA( doc, _WPDataFile ) && exists( "WPSROOT\\Projects\\Plan_ draft" )
            && strcmp( _wpQueryTitle( doc ), "Plan: draft" ) == 0 && _wpQueryFolder( doc ) == sub );
-    check( "wpclsNew: refused for a name the folder has", _wpclsNew( _WPDataFile, "Plan: draft", "", sub, FALSE ) == NULL );
+    /* A title the folder has a name for is numbered, the title with it. */
+    {
+        WPObject *dup = _wpclsNew( _WPDataFile, "Plan: draft", "", sub, FALSE );
+        WPObject *dupdir = _wpclsNew( _WPFolder, "Projects", "", root, FALSE );
+        check( "wpclsNew: a name the folder has, numbered",
+               dup && exists( "WPSROOT\\Projects\\Plan_ draft (2)" ) && strcmp( _wpQueryTitle( dup ), "Plan: draft (2)" ) == 0 );
+        check( "wpclsNew: a folder's name numbered",
+               dupdir && exists( "WPSROOT\\Projects (2)" ) && strcmp( _wpQueryTitle( dupdir ), "Projects (2)" ) == 0 );
+        if( dup ) _wpFree( dup );
+        if( dupdir ) _wpFree( dupdir );
+    }
     check( "wpclsNew: refused without a folder", _wpclsNew( _WPDataFile, "Loose", "", NULL, FALSE ) == NULL );
     check( "wpQueryContent: what wpclsNew added", _wpQueryContent( sub, NULL, QC_FIRST ) == doc
            && _wpQueryContent( sub, doc, QC_NEXT ) == NULL && _wpQueryContent( sub, NULL, QC_LAST ) == doc );
@@ -300,7 +313,15 @@ static void copy_move_checks( void )
     fcopy = _wpCopyObject( file, b, FALSE );
     check( "wpCopyObject: a file copied into a folder", fcopy && exists( "WPSCOPY\\B\\list.txt" )
            && exists( "WPSCOPY\\A\\list.txt" ) && _wpQueryFolder( fcopy ) == b && _wpQueryObjectID( fcopy ) == NULL );
-    check( "wpCopyObject: refused onto a name the folder has", _wpCopyObject( file, b, FALSE ) == NULL );
+    /* Onto a name the folder has: numbered, titled by the new name. */
+    {
+        WPObject *c2 = _wpCopyObject( file, b, FALSE ), *c3 = _wpCopyObject( file, b, FALSE );
+        check( "wpCopyObject: a name the folder has, numbered", c2 && exists( "WPSCOPY\\B\\list (2).txt" )
+               && strcmp( _wpQueryTitle( c2 ), "list (2).txt" ) == 0 && _wpQueryFolder( c2 ) == b );
+        check( "... the next free number", c3 && exists( "WPSCOPY\\B\\list (3).txt" ) );
+        if( c2 ) _wpFree( c2 );
+        if( c3 ) _wpFree( c3 );
+    }
     if( fcopy ) _wpFree( fcopy );
     check( "wpMoveObject: a file moved", _wpMoveObject( file, b ) && exists( "WPSCOPY\\B\\list.txt" )
            && !exists( "WPSCOPY\\A\\list.txt" ) && _wpQueryFolder( file ) == b
@@ -328,11 +349,43 @@ static void copy_move_checks( void )
         check( "wpCopyObject: a folder with its tree", ac && _somIsA( ac, _WPFolder )
                && exists( "WPSCOPY\\C\\A\\Bee\\list.txt" ) && exists( "WPSCOPY\\A\\Bee\\list.txt" ) );
         check( "wpCopyObject: not a folder into itself", _wpCopyObject( (WPObject *)a, a, FALSE ) == NULL );
+        check( "wpCopyObject: a folder beside its copy, numbered", c && _wpCopyObject( (WPObject *)a, c, FALSE )
+               && exists( "WPSCOPY\\C\\A (2)\\Bee\\list.txt" ) );
     }
     _wpUnlockObject( file );
     _wpSetStyle( note, _wpQueryStyle( note ) & ~OBJSTYLE_NODELETE );
     _wpFree( note );
     check( "wpDelete: the copies' tree", _wpDelete( root, 0 ) == OK_DELETE && !exists( "WPSCOPY" ) );
+}
+
+/* A program's own DosMove: the file handles follow the file, and a
+ * directory's the files in it (the host keeps the map). */
+static void dos_move_checks( void )
+{
+    char    fq[CCHMAXPATH], moved[CCHMAXPATH], back[CCHMAXPATH];
+    HOBJECT h, hd;
+    DosCreateDir( "WPSMOVE", NULL );
+    DosCreateDir( "WPSMOVE\\D", NULL );
+    make_file( "WPSMOVE\\one.txt", "1" );
+    make_file( "WPSMOVE\\D\\two.txt", "2" );
+    DosQueryPathInfo( "WPSMOVE\\one.txt", FIL_QUERYFULLNAME, fq, sizeof( fq ) );
+    h = WinQueryObject( fq );
+    DosQueryPathInfo( "WPSMOVE\\D\\two.txt", FIL_QUERYFULLNAME, fq, sizeof( fq ) );
+    hd = WinQueryObject( fq );
+    DosQueryPathInfo( "WPSMOVE\\Uno.txt", FIL_QUERYFULLNAME, moved, sizeof( moved ) );
+    back[0] = '\0';
+    check( "DosMove: a file's handle follows it", h != NULLHANDLE && DosMove( "WPSMOVE\\one.txt", "WPSMOVE\\Uno.txt" ) == NO_ERROR
+           && WinQueryObjectPath( h, back, sizeof( back ) ) && strcmp( back, moved ) == 0 );
+    check( "... the new name gives the same handle", WinQueryObject( moved ) == h );
+    DosQueryPathInfo( "WPSMOVE\\E\\two.txt", FIL_QUERYFULLNAME, moved, sizeof( moved ) );
+    back[0] = '\0';
+    check( "DosMove: a directory's files' handles follow it", hd != NULLHANDLE && DosMove( "WPSMOVE\\D", "WPSMOVE\\E" ) == NO_ERROR
+           && WinQueryObjectPath( hd, back, sizeof( back ) ) && strcmp( back, moved ) == 0 );
+    check( "... the new name gives the same handle", WinQueryObject( moved ) == hd );
+    DosDelete( "WPSMOVE\\E\\two.txt" );
+    DosDeleteDir( "WPSMOVE\\E" );
+    DosDelete( "WPSMOVE\\Uno.txt" );
+    DosDeleteDir( "WPSMOVE" );
 }
 
 /* "save": a Card stored for a later process. */
@@ -857,6 +910,7 @@ int main( int argc, char **argv )
     folder_checks();
     view_checks();
     copy_move_checks();
+    dos_move_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );

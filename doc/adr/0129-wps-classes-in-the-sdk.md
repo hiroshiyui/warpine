@@ -175,7 +175,7 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - the order of the content list;
 - what leaves it, and when;
 - `wpDeleteContents` going on after a refusal;
-- `wpclsNew` naming a new file after its title and refusing a taken name (rather than making a name unique);
+- `wpclsNew` naming a new file after its title (a taken name numbered: see the addendum on unique names);
 - `wpQueryFolder` returning the folder unlocked;
 - `wpclsQueryFolder`'s lock rule.
 
@@ -194,8 +194,8 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 `wpCopyObject` and `wpMoveObject` join `WPObject` (appended to the release order); `WPFileSystem` overrides both.
 
 - **A copy carries the state through the save calls**: the original's `wpSaveState` fills its saved values, which are serialized (the same format the storage classes write) into a new object of the class made by `wpclsNew`, then `wpRestoreState` applies them. Every class that saves its state is copied without a copy method of its own. The object ID is dropped (IDs are unique), and the copy is deletable and movable whatever the original's style, as the Reference says.
-- **File objects copy and move the file**: `DosCopy` into the target folder under the same name (the EAs, the saved state among them, go along) and `DosMove`; the awake objects under a moved directory follow it. Copying a folder (a recursive copy) and unique names for copies come later; both are refused for now.
-- Warpine's own (unverified): the copy's title being the original's, the refusals above, and a non-file object's move changing only its folder and the folders' content.
+- **File objects copy and move the file**: `DosCopy` into the target folder under the same name (the EAs, the saved state among them, go along) and `DosMove`; the awake objects under a moved directory follow it. A folder is copied with its tree (`copy_tree`); a name the target folder has is numbered (see the addendum on unique names).
+- Warpine's own (unverified): the copy's title being the original's (a numbered copy's being its name), the refusals above, and a non-file object's move changing only its folder and the folders' content.
 
 ## Addendum (2026-12-02): pop-up menus
 
@@ -257,3 +257,10 @@ The Reference's icon-position methods (`wpInitIconPosData`, `wpFreeIconPosData`,
 - **When**: the icon view stores every record's position when it closes and places each record when it opens: its saved position, else the `ICONPOS=x,y` setup key's place (percent of the view, as the Reference says; kept in memory, not saved), else `CM_ARRANGE`'s.
 - Warpine's own (unverified): the EA's layout, `WPAbstract`'s identity part, storing on close only, `CCHMAXSTRING`'s value (256), `ICONPOS=` not saved, the next position kept but not used by the views.
 
+## Addendum (2026-12-02): unique names
+
+A copy (`wpCopyObject`) into a folder that already has an entry of its name, and a new file or folder (`M_WPFileSystem`'s `wpclsNew`) whose title the folder has a name for, no longer fail: `libwps` takes the first free name of `Name (2).ext`, `Name (3).ext` … (`free_name_in` in `wpfsys.c`). The Workplace Shell Programming Reference does not say how a copy's name is made unique.
+
+- **The scheme**: the number goes before a file's extension (from the last `.` that does not start the name) and at the end of a directory's name; up to 9,999 is tried. It is valid for long names and on file systems that keep them; a short-name (8.3) drive is not considered.
+- **Titles**: a new object's title is numbered the same way (its name is the numbered title with unusable characters as `_`); a numbered copy is titled by its new name (the copied `.LONGNAME` is dropped), a copy under the original's name keeps the original's title.
+- Warpine's own (unverified): the `Name (n).ext` form, the number's place, the limit, and the titles.

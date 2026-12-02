@@ -768,6 +768,15 @@ impl DriveManager {
         Ok((drive, resolved))
     }
 
+    /// `os2_path`'s fully qualified name (`X:\dir\name`), as the drive's
+    /// current directory makes it, with `.` and `..` resolved and the
+    /// caller's case kept; `PATH_NOT_FOUND` above the root.
+    pub fn qualified_name(&self, os2_path: &str) -> VfsResult<String> {
+        let (drive, rel) = self.resolve_path(os2_path)?;
+        let rel = normalize_rel_path(&rel).ok_or(Os2Error::PATH_NOT_FOUND)?;
+        Ok(format!("{}:\\{}", (b'A' + drive) as char, rel.replace('/', "\\")))
+    }
+
     // ── File Handle Management ──
 
     /// Open a file and assign an OS/2 handle.

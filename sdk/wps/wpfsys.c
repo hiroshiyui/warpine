@@ -227,7 +227,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetRealName( WPFileSystem *somSelf, PSZ pszName )
     if( strcmp( path, _realName ) == 0 ) return( TRUE );
     if( !( copy = copy_string( _realName ) ) ) return( FALSE );
     if( DosMove( _realName, path ) != NO_ERROR ) { SOMFree( copy ); return( FALSE ); }
-    /* This object, the objects inside a renamed directory, the handles. */
+    /* This object and the objects inside a renamed directory. */
     follow_move( copy, path );
     SOMFree( copy );
     return( TRUE );
@@ -571,36 +571,67 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
     return( obj );
 }
 
+/* ---- Free names ---- */
+
+static BOOL path_in( WPFolder *Folder, const char *name, char *out );
+
+/* The most numbered names tried for one copy or new file. */
+#define MAX_NUMBERED 9999
+
+/* `name` numbered `n` into `out` (cap bytes): "Name (n).ext", the
+ * extension (from a last '.' that does not start the name) kept after
+ * the number for a file, the number at the end for a directory. FALSE
+ * when it does not fit. */
+static BOOL numbered_name( const char *name, ULONG n, BOOL dir, char *out, size_t cap )
+{
+    const char *dot = dir ? 0 : strrchr( name, '.' );
+    size_t      base = ( dot && dot != name ) ? (size_t)( dot - name ) : strlen( name );
+    int         w = snprintf( out, cap, "%.*s (%lu)%s", (int)base, name, (unsigned long)n, name + base );
+    return( w > 0 && (size_t)w < cap );
+}
+
+/* A name Folder has no entry for: `name` itself, else the first free of
+ * "Name (2).ext", "Name (3).ext" ... (numbered_name). The name chosen goes
+ * to `chosen` (MAX_PATH), its qualified path to `path` (MAX_PATH); with
+ * `sanitize`, the path has the name's unusable characters as '_' (a title
+ * made a name). FALSE without a folder, or when nothing free fits. */
+static BOOL free_name_in( WPFolder *Folder, const char *name, BOOL dir, BOOL sanitize, char *chosen, char *path )
+{
+    ULONG n;
+    for( n = 1; n <= MAX_NUMBERED; n++ ) {
+        char        file[MAX_PATH];
+        FILESTATUS3 st;
+        size_t      i;
+        if( n == 1 ) {
+            if( strlen( name ) >= MAX_PATH ) return( FALSE );
+            strcpy( chosen, name );
+        } else if( !numbered_name( name, n, dir, chosen, MAX_PATH ) ) return( FALSE );
+        strcpy( file, chosen );
+        for( i = 0; sanitize && file[i]; i++ )
+            if( file[i] < ' ' || strchr( "\\/:*?\"<>|", file[i] ) ) file[i] = '_';
+        if( !path_in( Folder, file, path ) ) return( FALSE );
+        if( !query_status( path, &st ) ) return( TRUE );
+    }
+    return( FALSE );
+}
+
 /* A new file (a directory, for a WPFolder class) in Folder, named by the
  * title (its unusable characters as '_'), made as the Reference's
  * wpclsNew makes an object, its state written to its EAs and the object
- * added to the folder's content. NULL without a folder, for a name taken,
- * or when the file cannot be made or its setup fails (the file goes). */
+ * added to the folder's content. A title the folder has a name for is
+ * numbered, "Title (2)" (free_name_in), the title with it. NULL without a
+ * folder, or when the file cannot be made or its setup fails (the file
+ * goes). */
 SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitle, PSZ pszSetupEnv,
                                             WPFolder *Folder, BOOL fLock )
 {
-    char          dir[MAX_PATH], path[MAX_PATH];
-    ULONG         cb = sizeof( dir );
-    size_t        n, len, i;
-    PSZ           title;
+    char          path[MAX_PATH], title[MAX_PATH];
+    PSZ           given;
     WPFileSystem *obj;
-    if( !Folder || !_somIsA( Folder, _WPFolder ) || !_wpQueryRealName( Folder, dir, &cb, TRUE ) ) return( 0 );
-    title = ( pszTitle && *pszTitle ) ? pszTitle : _wpclsQueryTitle( somSelf );
-    if( !title || !*title || ( n = strlen( title ) ) >= WP_MAX_TITLE ) return( 0 );
-    len = strlen( dir );
-    if( len && dir[len - 1] == '\\' ) len--;
-    if( len + 1 + n >= sizeof( path ) ) return( 0 );
-    memcpy( path, dir, len );
-    path[len] = '\\';
-    for( i = 0; i < n; i++ ) {
-        char c = title[i];
-        path[len + 1 + i] = ( c < ' ' || strchr( "\\/:*?\"<>|", c ) ) ? '_' : c;
-    }
-    path[len + 1 + n] = '\0';
-    {
-        FILESTATUS3 st;
-        if( query_status( path, &st ) ) return( 0 );
-    }
+    given = ( pszTitle && *pszTitle ) ? pszTitle : _wpclsQueryTitle( somSelf );
+    if( !given || !*given || strlen( given ) >= WP_MAX_TITLE ) return( 0 );
+    if( !free_name_in( Folder, given, _somDescendedFrom( somSelf, _WPFolder ), TRUE, title, path )
+        || strlen( title ) >= WP_MAX_TITLE ) return( 0 );
     if( _somDescendedFrom( somSelf, _WPFolder ) ) {
         if( DosCreateDir( path, NULL ) != NO_ERROR ) return( 0 );
     } else {
@@ -626,55 +657,9 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
 
 /* ---- WPFileSystem: copying and moving ---- */
 
-/* `path` upper case (ASCII), as the handle map keys names. */
-static void upper_name( char *out, const char *path, size_t cap )
-{
-    size_t i;
-    for( i = 0; path[i] && i + 1 < cap; i++ ) out[i] = ( path[i] >= 'a' && path[i] <= 'z' ) ? (char)( path[i] - 32 ) : path[i];
-    out[i] = '\0';
-}
-
-/* The longest list of names the handle map is read in. */
-#define HANDLE_KEYS_MAX 65536
-
-/* The handles of `old` and of everything under it now name the same
- * files under `new_`: the user profile's map (the host's WinQueryObject
- * reads it) re-keyed. */
-static void handles_follow( const char *old, const char *new_ )
-{
-    char   key[MAX_PATH], path[MAX_PATH], moved[MAX_PATH], hex[12];
-    char  *keys, *k;
-    ULONG  cb = 0, h, hcb;
-    size_t n = strlen( old );
-    upper_name( key, old, sizeof( key ) );
-    if( !PrfQueryProfileSize( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, NULL, &cb ) || !cb || cb > HANDLE_KEYS_MAX ) return;
-    if( !( keys = (char *)SOMMalloc( cb + 1 ) ) ) return;
-    if( PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, NULL, keys, &cb ) ) {
-        keys[cb] = '\0';
-        for( k = keys; *k; k += strlen( k ) + 1 ) {
-            ULONG pcb = sizeof( path ) - 1;
-            if( strncmp( k, key, n ) != 0 || ( k[n] && k[n] != '\\' ) ) continue;
-            hcb = sizeof( h );
-            if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, k, &h, &hcb ) || hcb != sizeof( h ) ) continue;
-            snprintf( hex, sizeof( hex ), "%08lX", (unsigned long)h );
-            /* The names are kept without a NUL (as the host writes them). */
-            if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_PATHS, hex, path, &pcb ) || pcb < n ) continue;
-            path[pcb] = '\0';
-            if( strlen( new_ ) + strlen( path + n ) >= sizeof( moved ) ) continue;
-            strcpy( moved, new_ );
-            strcat( moved, path + n );
-            PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, k, NULL, 0 );
-            upper_name( key, moved, sizeof( key ) );
-            PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, key, &h, sizeof( h ) );
-            PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_PATHS, hex, moved, (ULONG)strlen( moved ) );
-            upper_name( key, old, sizeof( key ) );
-        }
-    }
-    SOMFree( keys );
-}
-
 /* A file or directory moved or renamed from `old` to `new_`: the awake
- * objects at or under it, and the handles, follow it. */
+ * objects at or under it follow it (the host's DosMove has moved the
+ * file handles already). */
 static void follow_move( const char *old_name, const char *new_ )
 {
     char        old[MAX_PATH];
@@ -695,7 +680,6 @@ static void follow_move( const char *old_name, const char *new_ )
             _wpCnrRefreshDetails( a->obj );
         }
     }
-    handles_follow( old, new_ );
 }
 
 
@@ -743,19 +727,23 @@ static BOOL copy_tree( const char *src, const char *dst )
 
 /* The file copied into Folder under its name (DosCopy: its EAs go with
  * it), or a directory with everything in it (copy_tree), its object given
- * this one's state. Not onto a name that is taken, nor a folder into
- * itself. */
+ * this one's state. A name the folder has is numbered, "Name (2).ext"
+ * (free_name_in). Not a folder into itself. */
 SOM_Scope WPObject *SOMLINK wpfs_wpCopyObject( WPFileSystem *somSelf, WPFolder *Folder, BOOL fLock )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
-    char              dest[MAX_PATH];
-    FILESTATUS3       st;
+    char              dest[MAX_PATH], name[MAX_PATH];
     WPObject         *copy;
     if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOCOPY ) || !_realName ) return( 0 );
-    if( !path_in( Folder, last_part( _realName ), dest ) || query_status( dest, &st ) ) return( 0 );
-    if( _somIsA( somSelf, _WPFolder ) ) {
-        if( same_path( dest, _realName ) || under( dest, _realName ) || !copy_tree( _realName, dest ) ) return( 0 );
+    BOOL              dir = _somIsA( somSelf, _WPFolder );
+    if( !free_name_in( Folder, last_part( _realName ), dir, FALSE, name, dest ) ) return( 0 );
+    if( dir ) {
+        /* Not into itself: dest's folder is the directory or under it. */
+        if( under( dest, _realName ) || !copy_tree( _realName, dest ) ) return( 0 );
     } else if( DosCopy( _realName, dest, 0 ) != NO_ERROR ) return( 0 );
+    /* A numbered copy is titled by its name, not the original's
+     * .LONGNAME. */
+    if( strcmp( name, last_part( _realName ) ) != 0 ) wrp_wps_write_ea( dest, LONGNAME_EA, 0, 0 );
     if( !( copy = _wpclsQueryObjectFromPath( _WPFileSystem, dest ) ) ) return( 0 );
     if( !wrp_wps_copy_state( (WPObject *)somSelf, copy ) ) { _wpUnlockObject( copy ); return( 0 ); }
     _wpAddToContent( Folder, copy );
