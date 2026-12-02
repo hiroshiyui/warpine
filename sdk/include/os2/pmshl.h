@@ -87,6 +87,9 @@ typedef LHANDLE HAPP;
 #define PROG_PM             3
 #define SAF_INSTALLEDCMDLINE  0x0001
 #define SAF_STARTCHILDAPP     0x0002
+#define SAF_MAXIMIZED         0x0004
+#define SAF_MINIMIZED         0x0008
+#define SAF_BACKGROUND        0x0010
 
 typedef struct _PROGTYPE {
     ULONG progc;

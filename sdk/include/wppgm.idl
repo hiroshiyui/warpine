@@ -1,0 +1,81 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wppgm.idl - WPProgram, the program object (ADR-0129 addendum): a
+// WPAbstract kept in the user profile that names an executable, its
+// parameters, start-up directory, environment and session type; opening it
+// (OPEN_RUNNING, its default view) starts the program (WinStartApp).
+// The methods are the Workplace Shell Programming Reference's; the release
+// order and instance data are Warpine's own. The settings pages and
+// associations' use come later.
+#ifndef wppgm_idl
+#define wppgm_idl
+
+#include <wpabstract.idl>
+
+
+interface M_WPProgram;
+
+interface WPProgram : WPAbstract
+{
+    BOOL wpQueryProgDetails(in PPROGDETAILS pProgDetails, in PULONG pulSize);
+    // The details in the caller's buffer (the strings after the
+    // structure); with pProgDetails NULL, or a buffer too small (FALSE),
+    // the size needed in *pulSize.
+    BOOL wpSetProgDetails(in PPROGDETAILS pProgDetails);
+    // The details from a PROGDETAILS: type, executable, parameters,
+    // start-up directory, environment, and the title when one is given.
+    PSZ wpQueryAssociationFilter();
+    BOOL wpSetAssociationFilter(in PSZ pszFilter);
+    PSZ wpQueryAssociationType();
+    BOOL wpSetAssociationType(in PSZ pszType);
+    // The file-name filters and file types the program is associated
+    // with, comma-separated.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: wpQueryProgDetails, wpSetProgDetails, wpQueryAssociationFilter,
+                      wpSetAssociationFilter, wpQueryAssociationType, wpSetAssociationType;
+        callstyle = oidl;
+        filestem = wppgm;
+        functionprefix = wppg_;
+        metaclass = M_WPProgram;
+        majorversion = 1;
+        minorversion = 2;
+        ULONG progc;
+        ULONG startFlags;
+        PSZ exe;
+        PSZ params;
+        PSZ startDir;
+        PVOID env;
+        ULONG envSize;
+        PSZ assocFilter;
+        PSZ assocType;
+        HWND notify;
+        wpUnInitData: override;
+        wpSetup: override;
+        wpSaveState: override;
+        wpRestoreState: override;
+        wpOpen: override;
+        wpSwitchTo: override;
+        wpClose: override;
+    };
+#endif
+};
+
+interface M_WPProgram : M_WPAbstract
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wppgm;
+        functionprefix = wppgM_;
+        majorversion = 1;
+        minorversion = 2;
+        wpclsQueryTitle: override;
+        wpclsQueryDefaultView: override;
+        wpclsQueryIcon: override;
+    };
+#endif
+};
+
+#endif

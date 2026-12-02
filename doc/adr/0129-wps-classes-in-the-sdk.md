@@ -215,3 +215,11 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - **The views' content**: the icon view has every entry (`wpPopulate`), arranged; the tree view the folders, each with its own folders under it (two levels, filled at once); the details view an icon and a title column — a class's own details (`wpclsQueryDetailsInfo`, `wpQueryDetailsData`) come later.
 - Warpine's own (unverified): the per-container records and `OBJECT_FROM_PREC`'s layout, the `OPEN_TREE` / `OPEN_DETAILS` values, the client window, the tree's depth, the details columns and the views' titles.
 
+## Addendum (2026-12-02): WPProgram
+
+`WPProgram` (`wppgm.idl`, in `libwps`) is a `WPAbstract`, so its details are saved state in the user profile like any stored object's. Its methods are the Reference's `wpQueryProgDetails` / `wpSetProgDetails` and the association filter and type; its setup keys are the Reference's table.
+
+- **Running is a view.** Its default view is `OPEN_RUNNING`: `wpOpen` starts the program with `WinStartApp`, notifying an object window of the program object's, and adds a `USAGE_OPENVIEW` item whose handle is the `HAPP` (the Reference's `wpOpen` returns "a handle to either window created or program executed"). `WM_APPTERMINATENOTIFY` takes the item off; `wpClose` ends the running copies (`WinTerminateApp`), as the Reference says of `wpClose` ("running executables … are terminated"). A running program is no window to switch to, so `wpViewObject` starts another copy.
+- **Session types**: `PM`, `WINDOWABLEVIO` and `FULLSCREEN` map to `WinStartApp`'s categories; the DOS and WIN-OS/2 types are kept as the default category, which Warpine cannot start (no DOS or Windows support).
+- Later: the settings pages, using the associations (a data file opened with its program), `wpSetProgIcon`, `NOAUTOCLOSE` and the start state (`WinStartApp` does not apply `SAF_MINIMIZED` / `SAF_MAXIMIZED` yet).
+

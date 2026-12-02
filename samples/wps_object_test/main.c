@@ -45,6 +45,7 @@
 #include <wptrans.h>
 #include <wpdataf.h>
 #include <wpfolder.h>
+#include <wppgm.h>
 #include "note.h"
 
 extern int note_inits, note_uninits, note_class_inits;
@@ -491,6 +492,67 @@ static void view_checks( void )
         check( "... and the tree deleted", !exists( "WPSVIEW" ) );
     }
 
+    /* WPProgram: setup keys, details, stored and awakened; running this
+     * program (WinStartApp), a second copy, wpClose ending both, and the
+     * end of a run noticed (WM_APPTERMINATENOTIFY). */
+    {
+        PTIB         tib;
+        PPIB         pib;
+        char         self[CCHMAXPATH], buf[1024];
+        WPObject    *prog;
+        PPROGDETAILS pd = (PPROGDETAILS)buf;
+        ULONG        cb = 0;
+        HOBJECT      h;
+        HAPP         a, b;
+        PROGDETAILS  set;
+        QMSG         q;
+        int          i;
+        DosGetInfoBlocks( &tib, &pib );
+        DosQueryModuleName( pib->pib_hmte, sizeof( self ), self );
+        snprintf( buf, sizeof( buf ), "EXENAME=%s;PARAMETERS=noop;PROGTYPE=WINDOWABLEVIO;SET=A=1;SET=B=2;SET=A=3", self );
+        prog = _wpclsNew( _WPProgram, "Runner", buf, NULL, FALSE );
+        check( "WPProgram: made, its default view OPEN_RUNNING",
+               prog && _wpQueryDefaultView( prog ) == OPEN_RUNNING && strcmp( _wpQueryTitle( prog ), "Runner" ) == 0 );
+        if( !prog ) goto program_done;
+        check( "wpQueryProgDetails: the size alone",
+               _wpQueryProgDetails( (WPProgram *)prog, NULL, &cb ) && cb > sizeof( PROGDETAILS ) && cb <= sizeof( buf ) );
+        cb = sizeof( buf );
+        check( "wpQueryProgDetails: the setup keys' details", _wpQueryProgDetails( (WPProgram *)prog, pd, &cb )
+               && strcmp( pd->pszExecutable, self ) == 0 && strcmp( pd->pszParameters, "noop" ) == 0
+               && pd->progt.progc == PROG_WINDOWABLEVIO && memcmp( pd->pszEnvironment, "B=2\0A=3\0\0", 9 ) == 0 );
+        memset( &set, 0, sizeof( set ) );
+        set.Length = sizeof( set );
+        set.progt.progc = PROG_WINDOWABLEVIO;
+        set.pszExecutable = self;
+        set.pszParameters = "wait";
+        check( "wpSetProgDetails", _wpSetProgDetails( (WPProgram *)prog, &set ) );
+        h = _wpQueryHandle( prog );
+        _somFree( prog );
+        prog = _wpclsQueryObject( _WPObject, h );
+        cb = sizeof( buf );
+        check( "WPProgram: stored and awakened with its details", prog && _somIsA( prog, _WPProgram )
+               && _wpQueryProgDetails( (WPProgram *)prog, pd, &cb ) && strcmp( pd->pszParameters, "wait" ) == 0 );
+        if( !prog ) goto program_done;
+        _wpUnlockObject( prog );
+        a = (HAPP)_wpViewObject( prog, NULLHANDLE, OPEN_DEFAULT, 0 );
+        check( "wpViewObject: the program started, a running view", a != NULLHANDLE
+               && _wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) != NULL );
+        b = (HAPP)_wpViewObject( prog, NULLHANDLE, OPEN_DEFAULT, 0 );
+        check( "... opened again: another copy", b != NULLHANDLE && b != a );
+        check( "wpClose: both ended", _wpClose( prog ) && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
+        set.pszParameters = "noop";
+        _wpSetProgDetails( (WPProgram *)prog, &set );
+        a = (HAPP)_wpViewObject( prog, NULLHANDLE, OPEN_RUNNING, 0 );
+        for( i = 0; i < 100 && _wpFindUseItem( prog, USAGE_OPENVIEW, NULL ); i++ ) {
+            while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+            DosSleep( 100 );
+        }
+        check( "WM_APPTERMINATENOTIFY: a run that ended is no longer open",
+               a != NULLHANDLE && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
+        _wpFree( prog );
+    program_done:;
+    }
+
     /* Icons: the class's, then the object's own. */
     check( "wpQueryIcon: the class's icon",
            _wpQueryIcon( note ) == WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) && _wpQueryIcon( note ) != NULLHANDLE );
@@ -513,7 +575,11 @@ int main( int argc, char **argv )
     /* The classes first: a class method's token is read from its
      * introducer's ClassData, which the class's making fills (C leaves the
      * order of _wpclsNew( _Card, ... )'s parts open). */
+    /* The program objects' runs of this program: end at once, or wait. */
+    if( argc > 1 && strcmp( argv[1], "noop" ) == 0 ) return( 0 );
+    if( argc > 1 && strcmp( argv[1], "wait" ) == 0 ) { DosSleep( 10000 ); return( 0 ); }
     NoteNewClass( Note_MajorVersion, Note_MinorVersion );
+    WPProgramNewClass( WPProgram_MajorVersion, WPProgram_MinorVersion );
     CardNewClass( Card_MajorVersion, Card_MinorVersion );
     WPDataFileNewClass( WPDataFile_MajorVersion, WPDataFile_MinorVersion );
     WPTransientNewClass( WPTransient_MajorVersion, WPTransient_MinorVersion );
