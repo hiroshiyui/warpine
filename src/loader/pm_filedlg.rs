@@ -56,12 +56,14 @@
 //!   for a name it cannot use. Unverified: the parameters beyond the file
 //!   name, and the error ids (the reference calls them message ids).
 //!   `WinDefFileDlgProc` answers `FDM_FILTER` / `FDM_VALIDATE` TRUE and
-//!   `FDM_ERROR` 0 (show the default message — Warpine shows none yet).
+//!   `FDM_ERROR` 0: the dialog then shows its own message in a non-modal
+//!   box over it (as without a dialog procedure), and stays open.
+//! * Save As: OK over an existing file asks whether to replace it (Yes
+//!   ends the dialog with the file, No keeps it; `WM_MSGBOXDISMISS`).
 //! * Not supported: `FDS_INCLUDE_EAS` / `FDS_PRELOAD_VOLINFO` /
 //!   `FDS_FILTERUNION` / `FDS_NATIONAL_LANGUAGE` are accepted and ignored,
-//!   the Help button does nothing (no help viewer), there is no read-only
-//!   check box (`DID_READ_ONLY`), and Warpine does not ask before a
-//!   Save As over an existing file.
+//!   the Help button does nothing (no help viewer), and there is no
+//!   read-only check box (`DID_READ_ONLY`).
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
@@ -524,6 +526,9 @@ pub struct FileDlgState {
     /// The files OK (`false`) or Apply (`true`) took while the dialog
     /// procedure validates them (`FDM_VALIDATE`).
     pub validating: Option<(Vec<String>, bool)>,
+    /// The message box asking whether to replace an existing file (Save
+    /// As), while it is up.
+    pub confirm_box: u32,
 }
 
 impl Loader {
@@ -634,7 +639,7 @@ impl Loader {
         }
         let state = FileDlgState {
             pfiledlg: pfild, fl: fd.fl, cp, drive, dir, pattern, types, type_sel, drives,
-            accepted: Vec::new(), committed: false, modeless, validating: None,
+            accepted: Vec::new(), committed: false, modeless, validating: None, confirm_box: 0,
         };
         self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::File(Box::new(state)));
 
@@ -736,6 +741,10 @@ impl Loader {
         let state = self.shared.window_mgr.lock_or_recover().std_dialogs.file(hwnd).cloned();
         let Some(s) = state else { return self.def_dlg_proc(hwnd, msg, mp1, mp2) };
         match msg {
+            WM_MSGBOXDISMISS => {
+                self.file_dlg_box_dismissed(hwnd, mp1, mp2);
+                ApiResult::Normal(0)
+            }
             WM_CONTROL => {
                 let (id, code) = (mp1 & 0xFFFF, mp1 >> 16);
                 match (id, code) {
@@ -839,6 +848,15 @@ impl Loader {
             st.accepted = files;
             st.clone()
         };
+        // Save As over an existing file: the dialog asks first.
+        if !apply && s.fl & FDS_SAVEAS_DIALOG != 0 && let Some(path) = s.accepted.first().filter(|p| self.file_dlg_exists(p)) {
+            let text = format!("{path} already exists.\nDo you want to replace it?");
+            let boxed = self.file_dlg_box(hwnd, &text, MB_YESNO | MB_WARNING | MB_DEFBUTTON2);
+            if let Some(st) = self.shared.window_mgr.lock_or_recover().std_dialogs.file_mut(hwnd) {
+                st.confirm_box = boxed;
+            }
+            if boxed != 0 { return; }
+        }
         if apply {
             // TODO(unverified): what PM writes and sends for Apply.
             self.file_dlg_write(&s, DID_APPLY_PB, &s.accepted);
@@ -847,13 +865,73 @@ impl Loader {
         }
     }
 
-    /// Queue `FDM_ERROR(code)` for the dialog procedure, if there is one.
+    /// Queue `FDM_ERROR(code)` for the dialog procedure, if there is one;
+    /// without one (or when it answers 0) the dialog shows its own message.
     fn file_dlg_error(&self, hwnd: u32, code: u32) {
-        let mut wm = self.shared.window_mgr.lock_or_recover();
-        if wm.get_window(hwnd).is_some_and(|w| w.pfn_wp != 0) {
-            wm.std_dialogs.queue(hwnd, StdSend {
-                msg: FDM_ERROR, mp1: StdArg::Value(code), mp2: StdArg::Value(0), tag: StdTag::Notify,
-            });
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if wm.get_window(hwnd).is_some_and(|w| w.pfn_wp != 0) {
+                wm.std_dialogs.queue(hwnd, StdSend {
+                    msg: FDM_ERROR, mp1: StdArg::Value(code), mp2: StdArg::Value(0), tag: StdTag::FileError(code),
+                });
+                return;
+            }
+        }
+        self.file_dlg_error_box(hwnd, code);
+    }
+
+    /// The dialog's own message for error `code` (`FDM_ERROR` answered 0,
+    /// EDM/2 `FDM_ERROR`: "the file dialog presents the error message"),
+    /// in a box over it; the dialog stays.
+    pub(crate) fn file_dlg_error_box(&self, hwnd: u32, code: u32) {
+        let text = match code {
+            FDS_ERR_INVALID_DRIVE => "The drive is not valid.",
+            _ => "The path or file name is not valid.",
+        };
+        self.file_dlg_box(hwnd, text, MB_OK | MB_ERROR);
+    }
+
+    /// A non-modal, moveable message box of `style` over dialog `hwnd`,
+    /// which hears its end (`WM_MSGBOXDISMISS`); its handle, 0 if none.
+    fn file_dlg_box(&self, hwnd: u32, text: &str, style: u32) -> u32 {
+        // The dialog's thread (the key of its queue) and its title.
+        let (vcpu, caption) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window(hwnd) else { return 0 };
+            let Some(vcpu) = wm.tid_to_hmq.iter().find(|&(_, &q)| q == w.hmq && q != 0).map(|(&v, _)| v) else { return 0 };
+            (vcpu, w.text.clone())
+        };
+        let mut spec = super::pm_msgbox::BoxSpec::from_style(style | MB_MOVEABLE, 0);
+        spec.style |= MB_NONMODAL;
+        match self.message_box_spec(vcpu, hwnd, caption, text, spec) {
+            ApiResult::Normal(h) if h != MBID_ERROR => h,
+            _ => 0,
+        }
+    }
+
+    /// Whether `path` (a full path from [`full_path`]) names an existing file.
+    fn file_dlg_exists(&self, path: &str) -> bool {
+        let b = path.as_bytes();
+        if b.len() < 3 || b[1] != b':' { return false; }
+        let drive = b[0].to_ascii_uppercase().wrapping_sub(b'A');
+        let mut comps: Vec<String> = path[3..].split('\\').filter(|c| !c.is_empty()).map(str::to_string).collect();
+        let Some(name) = comps.pop() else { return false };
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        list_directory(&dm, drive, &comps, "*", None).is_some_and(|l| l.files.iter().any(|f| f.eq_ignore_ascii_case(&name)))
+    }
+
+    /// A message box over the dialog ended: the replace question's Yes
+    /// ends the dialog with the file; No leaves it open.
+    fn file_dlg_box_dismissed(&self, hwnd: u32, boxed: u32, id: u32) {
+        let asked = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(st) = wm.std_dialogs.file_mut(hwnd) else { return };
+            let asked = st.confirm_box == boxed && boxed != 0;
+            if asked { st.confirm_box = 0; }
+            asked
+        };
+        if asked && id == MBID_YES {
+            self.dismiss_dialog(hwnd, DID_OK);
         }
     }
 
@@ -1526,13 +1604,65 @@ mod tests {
             answer(&l, chain, &[0]);
             assert_eq!(dismissed(&l, dlg), None);
         }
-        // Without a dialog procedure nothing is sent.
+        assert_eq!(boxes_over(&l, dlg).len(), 3, "answered 0: the dialog's own message each time");
+        // FDM_ERROR answered 0: the dialog's own message; MBID_OK: none.
+        type_into(&l, dlg, "Q:\\x.txt");
+        let (chain, _) = chain_sends(l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0));
+        answer(&l, chain, &[MBID_OK]);
+        assert_eq!(boxes_over(&l, dlg).len(), 3, "MBID_OK: the procedure showed its own");
+        // Without a dialog procedure nothing is sent: the dialog's message.
         let dlg2 = {
             filedlg(&l, 0, "D:\\");
             open(&l, frame)
         };
         type_into(&l, dlg2, "Q:\\x.txt");
         assert!(matches!(l.file_dlg_message(dlg2, WM_COMMAND, DID_OK, 0), ApiResult::Normal(_)));
+        let shown = boxes_over(&l, dlg2);
+        assert_eq!(shown.len(), 1, "a message box over the dialog");
+        assert!(shown[0].1.iter().any(|t| t == "The drive is not valid."), "{:?}", shown[0].1);
+        assert_eq!(dismissed(&l, dlg2), None, "the dialog stays");
+    }
+
+    /// The message boxes over dialog `dlg` (non-modal, telling it their
+    /// end): each with its children's texts.
+    fn boxes_over(l: &Loader, dlg: u32) -> Vec<(u32, Vec<String>)> {
+        let wm = l.shared.window_mgr.lock_or_recover();
+        wm.window_handles().into_iter().filter_map(|h| wm.get_window(h).map(|w| (h, w)))
+            .filter(|(_, w)| w.owner == dlg && w.msgbox_notify == dlg && w.visible)
+            .map(|(h, w)| (h, w.children.iter().filter_map(|&c| wm.get_window(c)).map(|c| c.text.clone()).collect()))
+            .collect()
+    }
+
+    /// Save As over an existing file asks first: No keeps the dialog,
+    /// Yes ends it with the file; a new name ends it at once.
+    #[test]
+    fn save_as_over_an_existing_file_asks_first() {
+        let (l, frame, _tmp) = session();
+        filedlg(&l, FDS_SAVEAS_DIALOG, "D:\\");
+        let dlg = open(&l, frame);
+        type_into(&l, dlg, "alpha.txt");
+        l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        let shown = boxes_over(&l, dlg);
+        assert_eq!(shown.len(), 1, "asked");
+        assert!(shown[0].1.iter().any(|t| t.contains("D:\\alpha.txt already exists.")), "{:?}", shown[0].1);
+        assert_eq!(dismissed(&l, dlg), None);
+        l.file_dlg_message(dlg, WM_MSGBOXDISMISS, shown[0].0, MBID_NO);
+        assert_eq!(dismissed(&l, dlg), None, "No: the dialog stays");
+        l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        let again = boxes_over(&l, dlg);
+        let asked = again.iter().find(|b| b.0 != shown[0].0).or(again.first()).unwrap().0;
+        l.file_dlg_message(dlg, WM_MSGBOXDISMISS, 0x1234, MBID_YES);
+        assert_eq!(dismissed(&l, dlg), None, "another box's answer is not this one's");
+        l.file_dlg_message(dlg, WM_MSGBOXDISMISS, asked, MBID_YES);
+        assert_eq!(dismissed(&l, dlg), Some(DID_OK), "Yes: replaced");
+        assert_eq!(full_file(&l), "D:\\alpha.txt");
+        // A new name: no question.
+        filedlg(&l, FDS_SAVEAS_DIALOG, "D:\\");
+        let dlg = open(&l, frame);
+        type_into(&l, dlg, "new.txt");
+        l.file_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
+        assert!(boxes_over(&l, dlg).is_empty());
+        assert_eq!(dismissed(&l, dlg), Some(DID_OK));
     }
 
     /// The About dialog of `pm_dialog.rs`'s tests (Open Watcom `wrc`

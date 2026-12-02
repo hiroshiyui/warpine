@@ -5691,7 +5691,7 @@ const STDDLG_STEPS: &str = "\
 #[test]
 fn gui_pm_stddlg_test_picks_a_file_and_a_font() {
     let steps = format!("{STDDLG_STEPS}9000 quit\n");
-    assert_scripted_checks_pass("samples/pm_stddlg_test/pm_stddlg_test.exe", "pm_stddlg_test", 43, &steps);
+    assert_scripted_checks_pass("samples/pm_stddlg_test/pm_stddlg_test.exe", "pm_stddlg_test", 50, &steps);
 }
 
 /// pm_stddlg_test: the Open dialog, centred on the desktop over the

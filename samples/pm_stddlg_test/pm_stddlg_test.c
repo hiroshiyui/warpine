@@ -212,6 +212,73 @@ static void check_file_dialog( void )
     check( "WinFreeFileDlgList foreign list", WinFreeFileDlgList( (PAPSZ)&fd ), FALSE );
 }
 
+/* ---------- Save As: the dialog's own messages ---------- */
+
+static LONG save_error;
+
+/* Records FDM_ERROR's id and leaves the message to the dialog (0). */
+static MRESULT EXPENTRY SaveProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == FDM_ERROR ) save_error = SHORT1FROMMP( mp1 );
+    return WinDefFileDlgProc( hwnd, msg, mp1, mp2 );
+}
+
+/* The visible window `dlg` owns (a message box over it), if any. */
+static HWND box_over( HWND dlg )
+{
+    HENUM e = WinBeginEnumWindows( HWND_DESKTOP );
+    HWND  h, found = NULLHANDLE;
+    while( ( h = WinGetNextWindow( e ) ) != NULLHANDLE ) {
+        if( h != dlg && WinQueryWindow( h, QW_OWNER ) == dlg && WinIsWindowVisible( h ) ) found = h;
+    }
+    WinEndEnumWindows( e );
+    return( found );
+}
+
+/* Press button `id` of message box `box`, then run the messages it posts. */
+static void answer_box( HWND box, USHORT id )
+{
+    QMSG q;
+    WinSendMsg( box, WM_COMMAND, MPFROMSHORT( id ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) );
+    while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+}
+
+/* A modeless Save As dialog driven from here: a bad drive (FDM_ERROR
+ * answered 0: the dialog's own message), then OK over ALPHA.TXT (the
+ * dialog asks; No keeps it, Yes ends it with the file). */
+static void check_save_as( void )
+{
+    FILEDLG fd;
+    HWND    dlg, box;
+    MPARAM  ok = MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE );
+
+    memset( &fd, 0, sizeof( fd ) );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FDS_SAVEAS_DIALOG | FDS_MODELESS;
+    fd.pfnDlgProc = SaveProc;
+    strcpy( fd.szFullFile, "C:\\STDDLG\\ALPHA.TXT" );
+    dlg = WinFileDlg( HWND_DESKTOP, frame, &fd );
+    check( "modeless Save As", dlg != NULLHANDLE, TRUE );
+    if( !dlg ) return;
+    WinSetDlgItemText( dlg, DID_FILENAME_ED, "Q:\\x.txt" );
+    WinSendMsg( dlg, WM_COMMAND, MPFROMSHORT( DID_OK ), ok );
+    check( "FDM_ERROR: an invalid drive", save_error, FDS_ERR_INVALID_DRIVE );
+    box = box_over( dlg );
+    check( "  answered 0: the dialog's own message", box != NULLHANDLE, TRUE );
+    if( box ) answer_box( box, MBID_OK );
+    WinSetDlgItemText( dlg, DID_FILENAME_ED, "ALPHA.TXT" );
+    WinSendMsg( dlg, WM_COMMAND, MPFROMSHORT( DID_OK ), ok );
+    box = box_over( dlg );
+    check( "Save As over an existing file asks", box != NULLHANDLE, TRUE );
+    if( box ) answer_box( box, MBID_NO );
+    check( "  No: the dialog stays", WinIsWindowVisible( dlg ) != FALSE, TRUE );
+    WinSendMsg( dlg, WM_COMMAND, MPFROMSHORT( DID_OK ), ok );
+    box = box_over( dlg );
+    if( box ) answer_box( box, MBID_YES );
+    check( "  Yes: done with the file", fd.lReturn, DID_OK );
+    check_str( "  its name", fd.szFullFile, "C:\\STDDLG\\ALPHA.TXT" );
+}
+
 /* ---------- the font dialog ---------- */
 
 static void check_font_dialog( void )
@@ -284,6 +351,7 @@ int main( void )
     check( "sizeof(FONTDLG)", sizeof( FONTDLG ), 168 );
     check_printing();
     check_file_dialog();
+    check_save_as();
     check_font_dialog();
 
     p = append_str( line, "pm_stddlg_test: done " );

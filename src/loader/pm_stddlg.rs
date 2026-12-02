@@ -92,7 +92,9 @@ pub enum StdTag {
     FileValidate,
     /// `FNTM_FILTERLIST` for item `text` of list `id` (FALSE: not listed).
     FontFilter { id: u32, text: String },
-    /// A message whose answer the dialog does not use (`FDM_ERROR`, the
+    /// `FDM_ERROR(code)` (0: the dialog shows its own message).
+    FileError(u32),
+    /// A message whose answer the dialog does not use (the
     /// `FNTM_*CHANGED` notifications).
     Notify,
 }
@@ -361,6 +363,7 @@ impl Loader {
                 StdTag::FileFilter(name) if r == 0 => refused_files.push(name),
                 StdTag::FileValidate => validated = Some(validated.unwrap_or(true) && r != 0),
                 StdTag::FontFilter { id, text } if r == 0 => refused_items.push((id, text)),
+                StdTag::FileError(code) if r == 0 => self.file_dlg_error_box(hwnd, code),
                 _ => {}
             }
         }

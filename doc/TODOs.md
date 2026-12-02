@@ -46,7 +46,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Dialogs**: `WM_ACTIVATE` when the active window is destroyed; confirm `WinProcessDlg` leaves its dialog to the caller.
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Message boxes**: `MB_SYSTEMMODAL` over other programs' windows (today only this process's are disabled).
-- [ ] **Standard dialogs**: a default error box when `FDM_ERROR` returns 0; style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`; the read-only check box, overwrite confirmation, sample emphasis; a PMCTLS section in `os2_ordinals.md`.
+- [ ] **Standard dialogs**: style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`; the read-only check box, sample emphasis; a PMCTLS section in `os2_ordinals.md`.
 - [ ] **Help viewer**: the rest of the INF / HLP reader (ADR-0132; header, table of contents, plain panel text, panel numbers and names, the index read, `ipf_file.rs`): the text's formatting (escape sequences: margins, styles, fonts, colours, links), the NLS table's codepage, images, the index's synonyms and `:icmd.` entries; then a viewer in place of the first help window (ADR-0143: a panel's plain text in a read-only MLE; the contents and the index as plain text); `HM_TUTORIAL`, `Ddf*`.
 
 **Frames, input, messages**

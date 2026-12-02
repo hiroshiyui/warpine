@@ -190,7 +190,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - spin-button wrap at the limits;
   - case-insensitive array matching;
   - every slider and value-set size and colour.
-- **Standard dialogs**: the mp2 parameters, the `FDM_ERROR` ids, the `FNTI_*` bits, the `STYLECHANGE` layout.
+- **Standard dialogs**: the mp2 parameters, the `FDM_ERROR` ids, the `FNTI_*` bits, the `STYLECHANGE` layout. The file dialog's own messages (2026-12-03): Warpine's texts ("The drive is not valid.", "The path or file name is not valid.", "<file> already exists. Do you want to replace it?"), shown as non-modal, moveable message boxes over the dialog (`MB_ERROR` / `MB_WARNING`, No the default), the dialog staying open after an error whatever the box's answer; `FDM_ERROR` answers other than 0 not acted on; the replace question asked for the first file only and not for Apply; no question when the dialog procedure has validated the file.
 - **Codepages**: whether CP1004 lacks Windows-1252's ƒ (0x83).
 - **GPI**:
   - `LINETYPE_*` dashes and `PATSYM_*` bits (Warpine's own);
