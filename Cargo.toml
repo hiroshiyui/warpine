@@ -26,6 +26,8 @@ encoding_rs = "0.8"
 object = { version = "0.36", default-features = false, features = ["read_core", "elf", "archive", "std"] }
 ab_glyph_rasterizer = "0.1.10"
 skrifa = "0.50.0"
+# PNG decoding of the embedded assets pack (src/gui/assets.rs, ADR-0141).
+png = "0.18.1"
 
 [dev-dependencies]
 tempfile = "3"

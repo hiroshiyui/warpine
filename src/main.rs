@@ -173,8 +173,8 @@ fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
 /// yet; unverified).
 const INF_CODEPAGE: u32 = 850;
 
-/// Warpine's licence and the licences of the fonts built into the binary
-/// (ADR-0076). The SIL Open Font License asks that every copy of the fonts
+/// Warpine's licence and the licences of the fonts and the assets pack
+/// built into the binary (ADR-0076, ADR-0141). The SIL Open Font License asks that every copy of the fonts
 /// carry their copyright notice and the licence, readable by the user; a
 /// `warpine` binary passed on alone carries them here.
 fn license_notices() -> String {
@@ -188,7 +188,14 @@ fn license_notices() -> String {
             "any later version. It comes with NO WARRANTY. The licence text is in the\n",
             "LICENSE file of its source, or at <https://www.gnu.org/licenses/>.\n\n",
             "Built into this program: the IBM Plex fonts and GNU Unifont, under the\n",
-            "notices below.\n",
+            "notices below, and Warpine's assets pack.\n",
+        ),
+        concat!(
+            "Warpine's assets pack (icons, pointers, sounds)\n\n",
+            "(c) the Warpine contributors. Licensed under the Creative Commons\n",
+            "Attribution-ShareAlike 4.0 International licence:\n",
+            "<https://creativecommons.org/licenses/by-sa/4.0/>. The sources and the\n",
+            "licence text are in the assets directory of Warpine's source.\n",
         ),
         concat!("IBM Plex\n\n", include_str!("../vendor/ibm-plex/LICENSE.txt")),
         include_str!("../vendor/unifont/LICENSE.txt"),
@@ -209,7 +216,7 @@ fn main() {
     if args.len() < 2 {
         eprintln!("Usage: {} <os2_executable> [--gdb <port>]", args[0]);
         eprintln!("       {} --compat         Print API compatibility report", args[0]);
-        eprintln!("       {} {LICENSES_SWITCH}       Print the licences of Warpine and its built-in fonts", args[0]);
+        eprintln!("       {} {LICENSES_SWITCH}       Print the licences of Warpine, its built-in fonts and assets", args[0]);
         eprintln!("       {} {} <path>  Confine as a program would, then try to read <path>", args[0], sandbox::CHECK_SWITCH);
         eprintln!("       {} {} guest|desktop-server  Filter system calls as that role would, then report", args[0], syscall_filter::CHECK_SWITCH);
         std::process::exit(1);
@@ -724,6 +731,7 @@ mod tests {
         assert!(text.contains("Copyright © 2017 IBM Corp. with Reserved Font Name \"Plex\""));
         assert!(text.contains("Roman Czyborra created the original GNU Unifont"));
         assert!(text.contains("GNU font embedding exception"));
+        assert!(text.contains("Attribution-ShareAlike 4.0 International"), "the assets pack's notice");
         // The OFL in full, once for each font, to its last clause.
         assert_eq!(text.matches("SIL OPEN FONT LICENSE Version 1.1 - 26 February 2007").count(), 2);
         assert_eq!(text.matches("OTHER DEALINGS IN THE FONT SOFTWARE.").count(), 2);

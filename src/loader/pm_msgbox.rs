@@ -237,169 +237,14 @@ pub fn image_icon_pels(w: u32, h: u32, rgba: &[u8]) -> Vec<Option<u32>> {
     }).collect()
 }
 
-// Pictogram colours (Warpine's own).
-const ICON_RED: u32 = 0x00D0_1010;
-const ICON_RED_DARK: u32 = 0x0080_0000;
-const ICON_BLUE: u32 = 0x0020_50C0;
-const ICON_BLUE_DARK: u32 = 0x0010_2870;
-const ICON_YELLOW: u32 = 0x00F0_C820;
-const ICON_YELLOW_DARK: u32 = 0x0080_6000;
-const ICON_WHITE: u32 = 0x00FF_FFFF;
-const ICON_BLACK: u32 = 0x0000_0000;
-const ICON_GREY: u32 = 0x0080_8080;
-const ICON_TAN: u32 = 0x00E8_C060;
-const ICON_TAN_DARK: u32 = 0x0080_6010;
-
-/// The marks drawn on the information, warning and question pictograms
-/// (`#` = set), Warpine's own.
-const GLYPH_I: [&str; 17] = [
-    "....###...", "...#####..", "....###...", "..........", "..........",
-    "..#####...", "....###...", "....###...", "....###...", "....###...",
-    "....###...", "....###...", "....###...", "....###...", "....###...",
-    "..#######.", "..#######.",
-];
-const GLYPH_EXCLAMATION: [&str; 15] = [
-    "...####...", "...####...", "...####...", "...####...", "....##....",
-    "....##....", "....##....", "....##....", "....##....", "..........",
-    "..........", "...####...", "...####...", "...####...", "..........",
-];
-const GLYPH_QUESTION: [&str; 17] = [
-    "..######..", ".########.", "###....###", "##......##", "........##",
-    ".......###", "......###.", ".....###..", "....###...", "....##....",
-    "....##....", "....##....", "..........", "..........", "....##....",
-    "...####...", "....##....",
-];
-
-/// The `MSGBOX_ICON_SIZE`² pels of the pictogram for `sptr`
-/// (`SPTR_ICON*`, and the object icons `SPTR_APPICON`, `SPTR_FILE`,
-/// `SPTR_FOLDER`, `SPTR_MULTFILE`, `SPTR_PROGRAM`), top row first; `None`
-/// = transparent. `None` overall for anything else. Error: a red circle
-/// with a red line across it; information: a white "i" on a blue disc;
-/// warning: a black "!" on a yellow triangle; question: a white "?" on a
-/// blue disc; see [`object_pels`] for the others.
+/// The `MSGBOX_ICON_SIZE`² pels of system icon `sptr` (`SPTR_ICON*` and
+/// the object icons `SPTR_APPICON`, `SPTR_FILE`, `SPTR_FOLDER`,
+/// `SPTR_MULTFILE`, `SPTR_PROGRAM`), top row first; `None` = transparent.
+/// `None` overall for anything else. They are Warpine's own icons, from the
+/// assets pack (ADR-0141, `crate::gui::assets`).
 pub fn icon_pels(sptr: u32) -> Option<Vec<Option<u32>>> {
-    if let Some(pels) = object_pels(sptr) {
-        return Some(pels);
-    }
-    let n = MSGBOX_ICON_SIZE;
-    let mut pels = vec![None; (n * n) as usize];
-    let centre = n as f32 / 2.0;
-    // Distance of pel (x, y)'s centre from the icon's centre.
-    let dist = |x: i32, y: i32| ((x as f32 + 0.5 - centre).powi(2) + (y as f32 + 0.5 - centre).powi(2)).sqrt();
-    let outer = centre - 0.5;
-    let disc = |pels: &mut [Option<u32>], fill: u32, edge: u32| {
-        for y in 0..n {
-            for x in 0..n {
-                let d = dist(x, y);
-                if d <= outer {
-                    pels[(y * n + x) as usize] = Some(if d > outer - 1.5 { edge } else { fill });
-                }
-            }
-        }
-    };
-    let glyph = |pels: &mut [Option<u32>], rows: &[&str], top: i32, color: u32| {
-        let left = (n - rows[0].len() as i32) / 2;
-        for (dy, row) in rows.iter().enumerate() {
-            for (dx, c) in row.bytes().enumerate() {
-                if c == b'#' {
-                    pels[((top + dy as i32) * n + left + dx as i32) as usize] = Some(color);
-                }
-            }
-        }
-    };
-    match sptr {
-        SPTR_ICONERROR => {
-            // A red ring (white inside) crossed by a red bar from the top
-            // left to the bottom right.
-            disc(&mut pels, ICON_RED, ICON_RED_DARK);
-            let inner = outer - 5.0;
-            for y in 0..n {
-                for x in 0..n {
-                    let across = ((x - y) as f32).abs() / std::f32::consts::SQRT_2;
-                    if dist(x, y) <= inner && across > 2.5 {
-                        pels[(y * n + x) as usize] = Some(ICON_WHITE);
-                    }
-                }
-            }
-        }
-        SPTR_ICONINFORMATION => {
-            disc(&mut pels, ICON_BLUE, ICON_BLUE_DARK);
-            glyph(&mut pels, &GLYPH_I, 7, ICON_WHITE);
-        }
-        SPTR_ICONQUESTION => {
-            disc(&mut pels, ICON_BLUE, ICON_BLUE_DARK);
-            glyph(&mut pels, &GLYPH_QUESTION, 7, ICON_WHITE);
-        }
-        SPTR_ICONWARNING => {
-            // A triangle standing on the bottom row, apex in the top row.
-            for y in 0..n {
-                let half = (y as f32 + 0.5) / 2.0 + 0.5;
-                for x in 0..n {
-                    let off = (x as f32 + 0.5 - centre).abs();
-                    if off <= half {
-                        let edge = off > half - 1.5 || y == n - 1;
-                        pels[(y * n + x) as usize] = Some(if edge { ICON_YELLOW_DARK } else { ICON_YELLOW });
-                    }
-                }
-            }
-            glyph(&mut pels, &GLYPH_EXCLAMATION, 12, ICON_BLACK);
-        }
-        _ => return None,
-    }
-    Some(pels)
-}
-
-/// Warpine's own pictograms of the object icons, top row first: a file is
-/// a white page with a folded corner and grey lines, several files two
-/// pages, a folder a tan folder with a tab, a program (and the default
-/// application icon) a window with a blue title bar.
-fn object_pels(sptr: u32) -> Option<Vec<Option<u32>>> {
-    let n = MSGBOX_ICON_SIZE;
-    let mut pels = vec![None; (n * n) as usize];
-    // Fill the inclusive box (x1, y1)-(x2, y2), outlined in `edge`.
-    let boxed = |pels: &mut [Option<u32>], (x1, y1, x2, y2): (i32, i32, i32, i32), fill: u32, edge: u32| {
-        for y in y1..=y2 {
-            for x in x1..=x2 {
-                let on_edge = x == x1 || x == x2 || y == y1 || y == y2;
-                pels[(y * n + x) as usize] = Some(if on_edge { edge } else { fill });
-            }
-        }
-    };
-    // A page at (x1, y1)-(x2, y2) with its top-right corner folded.
-    let page = |pels: &mut [Option<u32>], (x1, y1, x2, y2): (i32, i32, i32, i32)| {
-        boxed(pels, (x1, y1, x2, y2), ICON_WHITE, ICON_BLACK);
-        let fold = 6;
-        for d in 0..fold {
-            for x in x2 - fold + 1 + d..=x2 {
-                pels[((y1 + d) * n + x) as usize] = None;
-            }
-            pels[((y1 + d) * n + x2 - fold + 1 + d) as usize] = Some(ICON_BLACK);
-            pels[((y1 + fold) * n + x2 - d) as usize] = Some(ICON_BLACK);
-            pels[((y1 + d) * n + x2 - fold + 1) as usize] = Some(ICON_BLACK);
-        }
-        for y in (y1 + fold + 3..y2 - 2).step_by(3) {
-            for x in x1 + 3..x2 - 2 {
-                pels[(y * n + x) as usize] = Some(ICON_GREY);
-            }
-        }
-    };
-    match sptr {
-        SPTR_FILE => page(&mut pels, (7, 2, 24, 29)),
-        SPTR_MULTFILE => {
-            page(&mut pels, (11, 1, 27, 24));
-            page(&mut pels, (4, 7, 20, 30));
-        }
-        SPTR_FOLDER => {
-            boxed(&mut pels, (3, 6, 13, 10), ICON_TAN, ICON_TAN_DARK);
-            boxed(&mut pels, (3, 9, 28, 26), ICON_TAN, ICON_TAN_DARK);
-        }
-        SPTR_PROGRAM | SPTR_APPICON => {
-            boxed(&mut pels, (3, 5, 28, 26), ICON_WHITE, ICON_BLACK);
-            boxed(&mut pels, (3, 5, 28, 10), ICON_BLUE, ICON_BLACK);
-        }
-        _ => return None,
-    }
-    Some(pels)
+    const _: () = assert!(crate::gui::assets::ICON_SIZE == MSGBOX_ICON_SIZE as u32);
+    crate::gui::assets::icon(sptr).map(<[Option<u32>]>::to_vec)
 }
 
 impl Loader {
@@ -752,61 +597,17 @@ mod tests {
         assert!(lay.rows.iter().all(|r| r.1 == border + MSGBOX_MARGIN + MSGBOX_ICON_SIZE + MSGBOX_ICON_GAP));
     }
 
+    /// The message-box and object icons come from the assets pack; other
+    /// pointers have none.
     #[test]
-    fn each_icon_has_its_own_pictogram() {
-        let n = MSGBOX_ICON_SIZE as usize;
-        let at = |p: &[Option<u32>], x: usize, y: usize| p[y * n + x];
-        let all: Vec<Vec<Option<u32>>> = [SPTR_ICONERROR, SPTR_ICONINFORMATION, SPTR_ICONWARNING, SPTR_ICONQUESTION]
-            .iter().map(|&s| icon_pels(s).expect("a pictogram")).collect();
-        for p in &all {
-            assert_eq!(p.len(), n * n);
-            assert_eq!(at(p, 0, 0), None, "transparent corners");
-            assert_eq!(at(p, n - 1, 0), None);
+    fn icons_come_from_the_assets_pack() {
+        for sptr in [SPTR_ICONERROR, SPTR_ICONINFORMATION, SPTR_ICONWARNING, SPTR_ICONQUESTION,
+                     SPTR_FILE, SPTR_FOLDER, SPTR_MULTFILE, SPTR_PROGRAM, SPTR_APPICON] {
+            let pels = icon_pels(sptr).expect("an icon");
+            assert_eq!(pels.len(), (MSGBOX_ICON_SIZE * MSGBOX_ICON_SIZE) as usize);
+            assert_eq!(Some(&pels[..]), crate::gui::assets::icon(sptr));
         }
-        for i in 0..all.len() {
-            for j in i + 1..all.len() {
-                assert_ne!(all[i], all[j], "pictograms {i} and {j} differ");
-            }
-        }
-        let [error, info, warning, question] = &all[..] else { unreachable!() };
-        // Error: red ring, red bar through the centre, white either side of it.
-        assert_eq!(at(error, 16, 16), Some(ICON_RED));
-        assert_eq!(at(error, 8, 8), Some(ICON_RED), "the bar runs top left to bottom right");
-        assert_eq!(at(error, 22, 10), Some(ICON_WHITE));
-        assert_eq!(at(error, 10, 22), Some(ICON_WHITE));
-        assert_eq!(at(error, 16, 2), Some(ICON_RED), "the ring");
-        // Information and question: white marks on a blue disc.
-        assert_eq!(at(info, 16, 7), Some(ICON_WHITE), "the dot of the i");
-        assert_eq!(at(info, 16, 18), Some(ICON_WHITE), "its stem");
-        assert_eq!(at(info, 8, 16), Some(ICON_BLUE));
-        assert_eq!(at(question, 16, 8), Some(ICON_WHITE));
-        assert_eq!(at(question, 8, 16), Some(ICON_BLUE));
-        // Warning: a yellow triangle (point at the top) with a black "!".
-        assert_eq!(at(warning, 16, 0), Some(ICON_YELLOW_DARK));
-        assert_eq!(at(warning, 2, 3), None, "outside the triangle");
-        assert_eq!(at(warning, 16, 14), Some(ICON_BLACK));
-        assert_eq!(at(warning, 9, 26), Some(ICON_YELLOW));
         assert_eq!(icon_pels(0), None);
-        assert_eq!(icon_pels(SPTR_ICONWARNING + 1), None);
-    }
-
-    #[test]
-    fn object_icons_have_pictograms() {
-        let n = MSGBOX_ICON_SIZE as usize;
-        let at = |p: &[Option<u32>], x: usize, y: usize| p[y * n + x];
-        let file = icon_pels(SPTR_FILE).expect("file");
-        let folder = icon_pels(SPTR_FOLDER).expect("folder");
-        let multi = icon_pels(SPTR_MULTFILE).expect("several files");
-        let program = icon_pels(SPTR_PROGRAM).expect("program");
-        assert_eq!(icon_pels(SPTR_APPICON), Some(program.clone()));
-        assert_eq!(at(&file, 10, 19), Some(ICON_WHITE), "a white page");
-        assert_eq!(at(&file, 24, 2), None, "its top-right corner folded away");
-        assert_eq!(at(&file, 0, 0), None);
-        assert_eq!(at(&folder, 16, 18), Some(ICON_TAN));
-        assert_eq!(at(&folder, 20, 7), None, "only the tab rises at the left");
-        assert_eq!(at(&program, 16, 7), Some(ICON_BLUE), "the title bar");
-        assert_eq!(at(&program, 16, 18), Some(ICON_WHITE));
-        assert_ne!(file, multi);
         assert_eq!(icon_pels(SPTR_ARROW), None);
     }
 

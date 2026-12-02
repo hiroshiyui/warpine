@@ -469,14 +469,14 @@ mod tests {
         let (ops, ctl) = static_ops(SS_SYSICON | SS_AUTOSIZE, &format!("#{SPTR_ICONINFORMATION}"), &[]);
         let n = super::super::pm_msgbox::MSGBOX_ICON_SIZE as u32;
         assert!(ops.iter().any(|o| matches!(o, DrawOp::Blit { w, h, .. } if *w == n && *h == n)), "{ops:?}");
-        // Upright: the warning triangle's apex is in the top row (the blit
+        // Upright: the warning triangle's apex is near the top (the blit
         // takes the bottom row first).
         let (ops, _) = static_ops(SS_SYSICON | SS_AUTOSIZE, &format!("#{SPTR_ICONWARNING}"), &[]);
         let src = ops.iter().find_map(|o| match o { DrawOp::Blit { src: Some(s), .. } => Some(s.clone()), _ => None })
             .expect("a blit");
         assert_eq!(src.len(), (n * n) as usize);
         let row = |r: usize| src[r * n as usize..][..n as usize].iter().filter(|p| p.is_some()).count();
-        assert!(row(0) > row(n as usize - 1), "base {} at the bottom, apex {} at the top", row(0), row(n as usize - 1));
+        assert!(row(4) > row(n as usize - 5), "base {} at the bottom, apex {} at the top", row(4), row(n as usize - 5));
         // A missing icon draws only the background.
         let (ops, _) = static_ops(SS_ICON, "#999", &[]);
         assert!(!ops.iter().any(|o| matches!(o, DrawOp::Blit { .. })));

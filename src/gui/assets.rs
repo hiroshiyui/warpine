@@ -1,0 +1,115 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The default assets pack (ADR-0141): Warpine's own system icons, embedded
+// in the binary from `assets/` (CC-BY-SA 4.0, `assets/README.md`).
+//
+// Each icon is a 32 × 32 PNG whose pels are opaque or transparent, decoded
+// once, at its first use, into the icon pels the loader draws (`0xRRGGBB`,
+// `None` transparent, top row first). Only these embedded files reach the
+// decoder.
+
+use std::sync::OnceLock;
+
+use crate::loader::constants::{
+    SPTR_APPICON, SPTR_FILE, SPTR_FOLDER, SPTR_ICONERROR, SPTR_ICONINFORMATION, SPTR_ICONQUESTION,
+    SPTR_ICONWARNING, SPTR_MULTFILE, SPTR_PROGRAM,
+};
+
+/// An icon's width and height in pels.
+pub const ICON_SIZE: u32 = 32;
+/// The lowest alpha drawn as opaque.
+const OPAQUE_ALPHA: u8 = 0x80;
+
+macro_rules! asset {
+    ($file:literal) => {
+        include_bytes!(concat!(env!("CARGO_MANIFEST_DIR"), "/assets/", $file))
+    };
+}
+
+/// The manifest: each system icon's `SPTR_*` and its file. The default
+/// application icon is the program's.
+static ICONS: [(u32, &[u8]); 9] = [
+    (SPTR_ICONERROR, asset!("icons/error.png")),
+    (SPTR_ICONINFORMATION, asset!("icons/information.png")),
+    (SPTR_ICONQUESTION, asset!("icons/question.png")),
+    (SPTR_ICONWARNING, asset!("icons/warning.png")),
+    (SPTR_FILE, asset!("icons/file.png")),
+    (SPTR_MULTFILE, asset!("icons/multfile.png")),
+    (SPTR_FOLDER, asset!("icons/folder.png")),
+    (SPTR_PROGRAM, asset!("icons/program.png")),
+    (SPTR_APPICON, asset!("icons/program.png")),
+];
+
+/// The decoded icons, in the manifest's order (`None`: a file that did
+/// not decode).
+type Pels = Vec<Option<u32>>;
+static DECODED: OnceLock<Vec<Option<Pels>>> = OnceLock::new();
+
+/// The pels of system icon `sptr` (`ICON_SIZE`², top row first), or `None`
+/// when the pack has no icon for it.
+pub fn icon(sptr: u32) -> Option<&'static [Option<u32>]> {
+    let at = ICONS.iter().position(|&(s, _)| s == sptr)?;
+    let all = DECODED.get_or_init(|| ICONS.iter().map(|&(_, png)| icon_from_png(png)).collect());
+    all[at].as_deref()
+}
+
+/// A 32 × 32 RGBA PNG as icon pels: transparent below half alpha.
+fn icon_from_png(png: &[u8]) -> Option<Pels> {
+    let (w, h, rgba) = decode_rgba(png)?;
+    if w != ICON_SIZE || h != ICON_SIZE { return None; }
+    Some(rgba.as_chunks::<4>().0.iter()
+        .map(|p| (p[3] >= OPAQUE_ALPHA).then(|| (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32))
+        .collect())
+}
+
+/// A PNG decoded to 8-bit RGBA, top row first.
+fn decode_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
+    // Palettes and grey become RGB(A), 16-bit samples 8-bit.
+    decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
+    let mut reader = decoder.read_info().ok()?;
+    let mut buf = vec![0; reader.output_buffer_size()?];
+    let frame = reader.next_frame(&mut buf).ok()?;
+    let (w, h) = (frame.width, frame.height);
+    let data = &buf[..frame.buffer_size()];
+    let rgba = match frame.color_type {
+        png::ColorType::Rgba => data.to_vec(),
+        png::ColorType::Rgb => data.as_chunks::<3>().0.iter().flat_map(|p| [p[0], p[1], p[2], 0xFF]).collect(),
+        png::ColorType::GrayscaleAlpha => data.as_chunks::<2>().0.iter().flat_map(|p| [p[0], p[0], p[0], p[1]]).collect(),
+        png::ColorType::Grayscale => data.iter().flat_map(|&g| [g, g, g, 0xFF]).collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((w, h, rgba))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Every icon of the manifest decodes to 32 × 32 pels with transparent
+    /// corners, and each looks different from the others.
+    #[test]
+    fn every_icon_decodes() {
+        let n = ICON_SIZE as usize;
+        let mut seen: Vec<&[Option<u32>]> = Vec::new();
+        for &(sptr, _) in &ICONS {
+            let pels = icon(sptr).unwrap_or_else(|| panic!("icon {sptr} decodes"));
+            assert_eq!(pels.len(), n * n);
+            assert_eq!(pels[0], None, "icon {sptr}: a transparent corner");
+            assert!(pels.iter().filter(|p| p.is_some()).count() > n * n / 4, "icon {sptr}: drawn");
+            if sptr != SPTR_APPICON {
+                assert!(seen.iter().all(|s| *s != pels), "icon {sptr} is its own");
+                seen.push(pels);
+            }
+        }
+        assert_eq!(icon(SPTR_APPICON), icon(SPTR_PROGRAM), "the default application icon");
+        assert_eq!(icon(0), None);
+    }
+
+    /// Only a 32 × 32 image is an icon; what does not decode gives none.
+    #[test]
+    fn wrong_images_are_not_icons() {
+        assert_eq!(icon_from_png(b"not a png"), None);
+        assert_eq!(icon_from_png(&[]), None);
+    }
+}

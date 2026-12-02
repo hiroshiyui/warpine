@@ -29,3 +29,7 @@ IBM's own icons, pointers and sounds are proprietary and are not used, copied, t
 - Golden GUI pictures that show system icons or pointers change once, when the pack lands (`WARPINE_UPDATE_GOLDEN=1`).
 - A new crate (`png`) and a few hundred kilobytes in the binary.
 - Artwork has to be made by the project: the first pack is small (the 4 message-box icons, folder, file, program, the 10 or so `SPTR_*` pointers, 3 sounds), and each later icon is a file and a manifest line.
+
+## Addendum (2026-12-02): the icons
+
+The first step brings the icons: the message-box icons and the file, files, folder and program icons (`SPTR_APPICON` the program's), drawn by `assets/src/icons.py` (Pillow, shapes at eight times the size, scaled down) and committed with the script. They are 32 × 32 only: nothing shows a 16 × 16 system icon yet, so the small size comes with its first user. Pels stay opaque or transparent (alpha at least half), as the icon pels the loader draws are. `warpine --licenses` carries the pack's notice with the licence's address; the full text is in `assets/LICENSES/`.
