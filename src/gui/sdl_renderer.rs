@@ -96,19 +96,11 @@ fn wait_timeout(now: Instant, last_composite: Instant, busy: bool,
 // ── VDR-C: Window chrome constants ────────────────────────────────────────
 
 use crate::loader::constants::{CHROME_BORDER_W, CHROME_TITLE_H, CHROME_TITLE_ACTIVE, CHROME_TITLE_INACTIVE,
-                               CHROME_TEXT_COLOR, CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR};
-
-/// Width of each title-bar button (close/min/max/sysmenu), in desktop pixels.
-const CHROME_BTN_W: i32   = 16;
-/// Offset of the system-menu icon from the frame's left edge.
-const SYSMENU_ICON_X: i32 = 3;
+                               CHROME_TEXT_COLOR, CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR,
+                               CHROME_BTN_W, SYSMENU_ICON_X, CHROME_BTN_GAP, CHROME_BTN_MARGIN};
 /// About half the VIO window list's width, to centre it (as
 /// `pm_switch.rs` centres a PM program's).
 const VIO_WINDOW_LIST_HALF_WIDTH: i32 = 100;
-/// Gap between adjacent title-bar buttons.
-const CHROME_BTN_GAP: i32 = 2;
-/// Right margin before the close button.
-const CHROME_BTN_MARGIN: i32 = 2;
 /// Resize-hit zone width at each window edge (VDR-C5).
 const RESIZE_HIT_W: i32 = 6;
 
@@ -1816,7 +1808,8 @@ impl SdlRenderer {
                 let cache = chrome.entry(hwnd).or_insert_with(ChromeCache::new);
                 let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(title_colors) | cache.set_icon(w.icon.1.as_ref());
                 // A flashing frame (WinFlashWindow) swaps active and inactive.
-                let active = wm.frame_flash.title_active(hwnd, hwnd == focused);
+                // TBM_SETHILITE's highlight while the activation stands.
+                let active = wm.frame_flash.title_active(hwnd, wm.title_hilite(hwnd, hwnd == focused));
                 if cache.sync(&w.text, w.cx, frame_flags, state, active, menu, bar_w) || cjk_changed {
                     dirty_frames.insert(hwnd);
                     chrome_changed.insert(hwnd);

@@ -40,4 +40,12 @@ Option B is in (`pm_frame.rs`): `WinCreateStdWindow` and `WinCreateFrameControls
 
 Not yet (TODOs): the new controls in `WM_FORMATFRAME` / `WM_QUERYFRAMECTLCOUNT`, `WM_UPDATEFRAME` for the scroll bars and the border, dialogs' title-bar controls, the highlight drawn from `TBM_SETHILITE`.
 
-- Warpine's own (unverified): the title bar without a size; `FID_MINMAX`'s items (no `SC_RESTORE`); a control counting while it is the frame's child, visible or not; `TBM_SETHILITE`'s highlight not drawn.
+- Warpine's own (unverified): `FID_MINMAX`'s items (no `SC_RESTORE`); a control counting while it is the frame's child, visible or not. (The title bar's size and the highlight: next addendum.)
+
+## Addendum (2026-12-02): the rest of option B
+
+- **Places**: `format_frame` gives the system menu, the title bar and the min / max control their rectangles in the title-bar row, from the compositor's own button geometry (`CHROME_BTN_*`, `SYSMENU_ICON_X`, now in `constants.rs`); the layout places the windows, `WM_QUERYFRAMECTLCOUNT` / `WM_FORMATFRAME` list them first (system menu, title bar, min / max, menu, scroll bars, client), and `WinWindowFromPoint` on the title bar finds `FID_TITLEBAR`. The close button stays the compositor's.
+- **`WM_UPDATEFRAME`** takes the scroll-bar flags again from `FID_VERTSCROLL` / `FID_HORZSCROLL` and the border flags from the frame's `FS_SIZEBORDER` / `FS_DLGBORDER` / `FS_BORDER` style, which `WinCreateStdWindow` now gives a frame from its `FCF_*` flags.
+- **Dialogs** get the title-bar controls their template's flags ask for, after the template's items; `WM_UPDATEFRAME` applies to them too.
+- **The highlight**: `TBM_SETHILITE`'s value is drawn, and answered by `TBM_QUERYHILITE`, while the frame's activation is what it was when it was set; a change of activation takes it back (PM's activation sets the highlight anew).
+- Warpine's own (unverified): the `WM_FORMATFRAME` order, the pairing of `FCF_*` border flags with `FS_*` styles, the highlight tied to the activation at the time it was set. Option A (painting by a subclassed control) remains a later ADR.

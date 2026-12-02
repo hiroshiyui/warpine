@@ -210,7 +210,9 @@ impl super::Loader {
                         win.x = def_x; win.y = def_y;
                         win.cx = FRAME_DEFAULT_CX; win.cy = FRAME_DEFAULT_CY;
                         win.frame_flags = fl_create_flags;
-                        win.style = style;
+                        // The frame's FS_* border style follows its flags,
+                        // as WM_UPDATEFRAME reads it back (pm_frame.rs).
+                        win.style = style | super::pm_frame::border_style(fl_create_flags);
                         win.visible = style & WS_VISIBLE != 0;
                         win.text = title.clone();
                         // The frame runs the system frame procedure, not the
@@ -2210,6 +2212,11 @@ impl super::Loader {
                 wm.build_notebook(ch);
                 wm.build_container(ch);
                 controls.push(ch);
+            }
+            // The title bar, system menu and min / max controls the
+            // template's flags ask for (ADR-0142), after the items.
+            if !embedded {
+                Self::add_frame_title_controls(&mut wm, h, t.frame_flags, hmq);
             }
         }
         if embedded {

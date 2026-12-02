@@ -826,6 +826,25 @@ pub(super) mod tests {
         Dlg { loader, hmq, dlg, entry, list, ok, cancel, check, focus_at_start }
     }
 
+    /// A dialog's title bar is an FID_TITLEBAR window after its items
+    /// (ADR-0142), showing the dialog's text; WM_UPDATEFRAME without it
+    /// drops the title bar's chrome.
+    #[test]
+    fn a_dialog_has_its_title_bar_window() {
+        let d = dialog();
+        let title = {
+            let wm = d.loader.shared.window_mgr.lock_or_recover();
+            let kids = &wm.get_window(d.dlg).unwrap().children;
+            let title = wm.find_child_by_id(d.dlg, FID_TITLEBAR).expect("a title bar window");
+            assert_eq!(kids.last(), Some(&title), "after the template's items");
+            assert_eq!(wm.text_window(title), d.dlg, "its text is the dialog's");
+            title
+        };
+        d.loader.shared.window_mgr.lock_or_recover().destroy_window(title);
+        d.loader.def_dlg_proc(d.dlg, WM_UPDATEFRAME, FCF_TITLEBAR, 0);
+        assert_eq!(d.loader.shared.window_mgr.lock_or_recover().get_window(d.dlg).unwrap().frame_flags & FCF_TITLEBAR, 0);
+    }
+
     /// Combination boxes and spin buttons in a template get their parts; the
     /// focus and the tab order go to their entry fields.
     #[test]

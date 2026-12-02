@@ -121,12 +121,23 @@ pub struct FrameShape {
     pub border: i32,
     pub vscroll: bool,
     pub hscroll: bool,
+    /// The title bar's controls: the system menu, and the buttons left of
+    /// the close button (the minimize or hide one, the maximize one).
+    pub sysmenu: bool,
+    pub min_slot: bool,
+    pub max: bool,
 }
 
 /// Where a frame's controls and client go, in frame coordinates
 /// (bottom-left origin).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct FrameLayout {
+    /// The title bar's controls, in the title bar (ADR-0142): the system
+    /// menu, the title, the minimize / maximize control, as the compositor
+    /// draws them.
+    pub sysmenu: Option<WinRect>,
+    pub title: Option<WinRect>,
+    pub minmax: Option<WinRect>,
     pub menu: Option<WinRect>,
     pub vscroll: Option<WinRect>,
     pub hscroll: Option<WinRect>,
@@ -168,7 +179,28 @@ pub fn format_frame(s: &FrameShape) -> FrameLayout {
         cx: if s.vscroll { (inner - bar).max(0) } else { s.cx.max(0) },
         cy: below - client_y,
     };
-    FrameLayout { menu, vscroll, hscroll, client, surface: (s.cx.max(0), below) }
+    let (sysmenu, title, minmax) = title_controls(s);
+    FrameLayout { sysmenu, title, minmax, menu, vscroll, hscroll, client, surface: (s.cx.max(0), below) }
+}
+
+/// The title bar's controls of a frame of `shape` (see [`FrameLayout`]),
+/// across from the first column inside the left border as the other
+/// controls are; none without a title bar. The close button right of the
+/// minimize / maximize control is the compositor's own.
+fn title_controls(s: &FrameShape) -> (Option<WinRect>, Option<WinRect>, Option<WinRect>) {
+    if s.title_h <= 0 { return (None, None, None); }
+    let y = s.cy - s.title_h;
+    let at = |x0: i32, x1: i32| WinRect { x: x0 - s.border, y, cx: (x1 - x0).max(0), cy: s.title_h };
+    let close_x0 = s.cx - CHROME_BTN_MARGIN - CHROME_BTN_W;
+    let buttons = i32::from(s.min_slot) + i32::from(s.max);
+    let mm_x1 = close_x0 - CHROME_BTN_GAP;
+    let mm_x0 = mm_x1 - buttons * CHROME_BTN_W - (buttons - 1).max(0) * CHROME_BTN_GAP;
+    let sys_x1 = SYSMENU_ICON_X + CHROME_BTN_W;
+    let sysmenu = s.sysmenu.then(|| at(SYSMENU_ICON_X, sys_x1));
+    let minmax = (buttons > 0).then(|| at(mm_x0, mm_x1));
+    let title_x0 = if s.sysmenu { sys_x1 } else { 0 };
+    let title_x1 = if buttons > 0 { mm_x0 } else { close_x0 };
+    (sysmenu, Some(at(title_x0, title_x1.max(title_x0))), minmax)
 }
 
 /// What a frame of `shape` adds around its client on each side:
@@ -207,8 +239,45 @@ pub struct FlashState {
 }
 
 /// A title bar's highlight (`TBM_SETHILITE`), in its window words
-/// (Warpine's private index).
+/// (Warpine's private index): `HILITE_SET` with the highlight, and
+/// whether the frame was active when it was set.
 pub const TITLEBAR_HILITE_KEY: i32 = -20;
+const HILITE_ON: u32 = 1;
+const HILITE_WHEN_ACTIVE: u32 = 2;
+
+impl WindowManager {
+    /// Whether `frame`'s title bar is highlighted, the frame being `active`:
+    /// the highlight `TBM_SETHILITE` gave its title bar while the frame's
+    /// activation has not changed since (PM's activation sets it anew),
+    /// else whether the frame is active.
+    pub fn title_hilite(&self, frame: u32, active: bool) -> bool {
+        let set = self.find_child_by_id(frame, FID_TITLEBAR).and_then(|t| self.get_window(t))
+            .and_then(|t| t.window_ulong.get(&TITLEBAR_HILITE_KEY).copied());
+        match set {
+            Some(v) if (v & HILITE_WHEN_ACTIVE != 0) == active => v & HILITE_ON != 0,
+            _ => active,
+        }
+    }
+
+    /// `TBM_SETHILITE` on title bar `title` of `frame`, the frame being `active`.
+    pub fn set_title_hilite(&mut self, title: u32, frame: u32, on: bool, active: bool) {
+        if let Some(w) = self.get_window_mut(title) {
+            w.window_ulong.insert(TITLEBAR_HILITE_KEY, (u32::from(on) * HILITE_ON) | (u32::from(active) * HILITE_WHEN_ACTIVE));
+        }
+        self.mark_dirty(frame);
+    }
+}
+
+/// The `FS_*` border style of `FCF_*` flags `fl`, and back.
+/// TODO(unverified): the pairing of the flags with the styles of the same name.
+pub fn border_style(fl: u32) -> u32 {
+    [(FCF_SIZEBORDER, FS_SIZEBORDER), (FCF_DLGBORDER, FS_DLGBORDER), (FCF_BORDER, FS_BORDER)]
+        .iter().filter(|&&(f, _)| fl & f != 0).fold(0, |s, &(_, st)| s | st)
+}
+fn border_flags_of_style(style: u32) -> u32 {
+    [(FCF_SIZEBORDER, FS_SIZEBORDER), (FCF_DLGBORDER, FS_DLGBORDER), (FCF_BORDER, FS_BORDER)]
+        .iter().filter(|&&(_, st)| style & st != 0).fold(0, |f, &(fl, _)| f | fl)
+}
 
 /// The items of a frame's `FID_MINMAX` menu for flags `fl`: one per
 /// button (`SC_HIDE` stands for the hide button, `SC_MINIMIZE` for the
@@ -264,12 +333,16 @@ impl WindowManager {
             border: frame_border_width(w.frame_flags),
             vscroll: self.frame_control(frame, FID_VERTSCROLL).is_some(),
             hscroll: self.frame_control(frame, FID_HORZSCROLL).is_some(),
+            sysmenu: w.frame_flags & FCF_SYSMENU != 0,
+            min_slot: w.frame_flags & (FCF_MINBUTTON | FCF_HIDEBUTTON) != 0,
+            max: w.frame_flags & FCF_MAXBUTTON != 0,
         })
     }
 
     /// The frame-control windows of `frame` and its client with where they
-    /// go, in `WM_FORMATFRAME` order: menu, vertical scroll bar, horizontal
-    /// scroll bar, client.
+    /// go, in `WM_FORMATFRAME` order: system menu, title bar, minimize /
+    /// maximize control, menu, vertical scroll bar, horizontal scroll bar,
+    /// client (TODO(unverified): the order).
     pub fn frame_control_places(&self, frame: u32) -> Vec<(u32, WinRect)> {
         let Some(shape) = self.frame_shape(frame) else { return Vec::new() };
         let layout = format_frame(&shape);
@@ -277,6 +350,9 @@ impl WindowManager {
         let client = self.frame_to_client.get(&frame).copied()
             .or_else(|| self.frame_control(frame, FID_CLIENT));
         [
+            (self.frame_control(frame, FID_SYSMENU), layout.sysmenu),
+            (self.frame_control(frame, FID_TITLEBAR), layout.title),
+            (self.frame_control(frame, FID_MINMAX), layout.minmax),
             (Some(menu).filter(|&h| h != 0), layout.menu),
             (self.frame_control(frame, FID_VERTSCROLL), layout.vscroll),
             (self.frame_control(frame, FID_HORZSCROLL), layout.hscroll),
@@ -284,10 +360,11 @@ impl WindowManager {
         ].into_iter().filter_map(|(h, r)| Some((h?, r?))).collect()
     }
 
-    /// Place the frame scroll bars of `frame` (its menu and client are
-    /// placed by `layout_frame`).
+    /// Place the frame scroll bars and title-bar controls of `frame` (its
+    /// menu and client are placed by `layout_frame`).
     pub(super) fn place_frame_scroll_bars(&mut self, frame: u32, layout: &FrameLayout) {
-        for (id, place) in [(FID_VERTSCROLL, layout.vscroll), (FID_HORZSCROLL, layout.hscroll)] {
+        for (id, place) in [(FID_VERTSCROLL, layout.vscroll), (FID_HORZSCROLL, layout.hscroll), (FID_SYSMENU, layout.sysmenu),
+                            (FID_TITLEBAR, layout.title), (FID_MINMAX, layout.minmax)] {
             let (Some(h), Some(r)) = (self.frame_control(frame, id), place) else { continue };
             if let Some(w) = self.get_window_mut(h) {
                 (w.x, w.y, w.cx, w.cy) = (r.x, r.y, r.cx, r.cy);
@@ -440,19 +517,24 @@ impl Loader {
         }
     }
 
-    /// WM_UPDATEFRAME's default processing for the title-bar controls: the
-    /// flags of `changed` that name them are taken again from the controls
-    /// `frame` has now (a control destroyed, or one made), and the frame is
-    /// laid out and drawn again when that changes them. `FID_MINMAX`'s
-    /// items say which of its buttons there are.
+    /// WM_UPDATEFRAME's default processing for the frame controls: the
+    /// flags of `changed` that name them are taken again from what `frame`
+    /// has now (a control destroyed, or one made; for the border, its
+    /// `FS_*` style), and the frame is laid out and drawn again when that
+    /// changes them. `FID_MINMAX`'s items say which of its buttons there
+    /// are. A standard frame's or a dialog's.
     pub(super) fn update_frame_title_controls(&self, frame: u32, changed: u32) {
-        const TITLE_FLAGS: u32 = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINBUTTON | FCF_MAXBUTTON | FCF_HIDEBUTTON;
-        let changed = changed & TITLE_FLAGS;
+        const CONTROL_FLAGS: u32 = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINBUTTON | FCF_MAXBUTTON | FCF_HIDEBUTTON
+            | FCF_VERTSCROLL | FCF_HORZSCROLL | FCF_SIZEBORDER | FCF_DLGBORDER | FCF_BORDER;
+        let changed = changed & CONTROL_FLAGS;
         if changed == 0 { return; }
         let moved = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            if !wm.frame_to_client.contains_key(&frame) { return; }
+            if !wm.frame_to_client.contains_key(&frame) && !wm.is_dialog(frame) { return; }
             let mut now = 0;
+            if wm.find_child_by_id(frame, FID_VERTSCROLL).is_some() { now |= FCF_VERTSCROLL; }
+            if wm.find_child_by_id(frame, FID_HORZSCROLL).is_some() { now |= FCF_HORZSCROLL; }
+            now |= wm.get_window(frame).map_or(0, |w| border_flags_of_style(w.style));
             if wm.find_child_by_id(frame, FID_TITLEBAR).is_some() { now |= FCF_TITLEBAR; }
             if wm.find_child_by_id(frame, FID_SYSMENU).is_some() { now |= FCF_SYSMENU; }
             if let Some(m) = wm.find_child_by_id(frame, FID_MINMAX).and_then(|h| wm.get_window(h)) {
@@ -838,7 +920,7 @@ mod tests {
     }
 
     fn shape(vscroll: bool, hscroll: bool) -> FrameShape {
-        FrameShape { cx: 300, cy: 200, title_h: CHROME_TITLE_H, menu_h: 20, border: 2, vscroll, hscroll }
+        FrameShape { sysmenu: false, min_slot: false, max: false, cx: 300, cy: 200, title_h: CHROME_TITLE_H, menu_h: 20, border: 2, vscroll, hscroll }
     }
 
     /// A standard frame (title bar, sizing border) with a client: (frame, client).
@@ -942,6 +1024,7 @@ mod tests {
             Loader::add_frame_title_controls(&mut wm, frame, fl, 0);
             wm.get_window_mut(frame).unwrap().text = "Title".into();
         }
+        loader.relayout_frame(frame);
         let from_id = |id: u32| call(&loader, 899, &[frame, id]);
         let (title, sys, minmax) = (from_id(FID_TITLEBAR), from_id(FID_SYSMENU), from_id(FID_MINMAX));
         assert!(title != 0 && sys != 0 && minmax != 0);
@@ -959,9 +1042,25 @@ mod tests {
             ApiResult::Normal(v) => v,
             other => panic!("{other:?}"),
         };
-        assert_eq!(send(title, TBM_QUERYHILITE, 0), 0);
+        assert_eq!(send(title, TBM_QUERYHILITE, 0), 0, "not active: not highlighted");
         assert_eq!(send(title, TBM_SETHILITE, 1), 1);
         assert_eq!(send(title, TBM_QUERYHILITE, 0), 1);
+        // A change of activation takes the highlight back, as PM's does.
+        loader.shared.window_mgr.lock_or_recover().focused_hwnd = frame;
+        assert_eq!(send(title, TBM_QUERYHILITE, 0), 1, "active: highlighted");
+        assert_eq!(send(title, TBM_SETHILITE, 0), 1);
+        assert_eq!(send(title, TBM_QUERYHILITE, 0), 0, "held while active");
+        loader.shared.window_mgr.lock_or_recover().focused_hwnd = 0;
+        assert_eq!(send(title, TBM_QUERYHILITE, 0), 0, "inactive again: activation decides");
+        // The title bar's place: between the system menu and the min / max control.
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let r = |h: u32| wm.get_window(h).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
+            let (t, s, m) = (r(title), r(sys), r(minmax));
+            assert_eq!((t.0, t.0 + t.2), (s.0 + s.2, m.0), "{t:?} {s:?} {m:?}");
+            assert!(t.2 > 0 && s.2 == CHROME_BTN_W && m.2 == 2 * CHROME_BTN_W + CHROME_BTN_GAP, "{t:?} {s:?} {m:?}");
+            assert!(t.3 == CHROME_TITLE_H && t.1 == s.1 && t.1 == m.1);
+        }
         // The title bar destroyed: WM_UPDATEFRAME(FCF_TITLEBAR) drops its chrome.
         let client_cy = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(client).unwrap().cy;
         let before = client_cy(&loader);
@@ -1022,13 +1121,16 @@ mod tests {
         }
 
         // WM_QUERYFRAMECTLCOUNT / WM_FORMATFRAME through WinDefWindowProc.
-        assert_eq!(call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_QUERYFRAMECTLCOUNT, 0, 0]), 3);
-        assert_eq!(call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_FORMATFRAME, BUF, BUF2]), 3);
+        // The system menu (FCF_SYSMENU's control) first, then the bars and the client.
+        assert_eq!(call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_QUERYFRAMECTLCOUNT, 0, 0]), 4);
+        assert_eq!(call(&loader, ORD_WIN_DEF_WINDOW_PROC, &[frame, WM_FORMATFRAME, BUF, BUF2]), 4);
         let swp = |i: u32| loader.read_swp(BUF, i).unwrap();
-        assert_eq!([swp(0).hwnd, swp(1).hwnd, swp(2).hwnd], [vbar, hbar, client]);
-        assert_eq!(swp(2).fl, SWP_SIZE | SWP_MOVE);
+        let sys = call(&loader, ORD_WIN_WINDOW_FROM_ID, &[frame, FID_SYSMENU]);
+        assert_eq!([swp(0).hwnd, swp(1).hwnd, swp(2).hwnd, swp(3).hwnd], [sys, vbar, hbar, client]);
+        assert_eq!((swp(0).cx, swp(0).cy), (CHROME_BTN_W, CHROME_TITLE_H), "the system menu's square in the title bar");
+        assert_eq!(swp(3).fl, SWP_SIZE | SWP_MOVE);
         let c = loader.shared.window_mgr.lock_or_recover().get_window(client).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
-        assert_eq!((swp(2).x, swp(2).y, swp(2).cx, swp(2).cy), c);
+        assert_eq!((swp(3).x, swp(3).y, swp(3).cx, swp(3).cy), c);
         assert_eq!(read_rect(&loader, BUF2), [c.0, c.1, c.0 + c.2, c.1 + c.3]);
         // WM_CALCFRAMERECT as WinCalcFrameRect.
         write_rect(&loader, BUF, [0, 0, 300, 200]);

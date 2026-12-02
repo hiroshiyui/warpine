@@ -105,14 +105,14 @@ int main( void )
     HWND   frame, client, vbar, wcframe, wcclient, hbar, field;
     ULONG  flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_VERTSCROLL;
     RECTL  r, rc;
-    SWP    swp[4], pos;
+    SWP    swp[8], pos;
     FRAMECDATA fcd;
     HACCEL haccel, hres;
     QMSG   qmsg;
     BYTE   copy[32];
     char   buf[32], line[64], *p;
     SHORT  s;
-    LONG   n, i, found;
+    LONG   n, i, found, titles;
     ULONG  ver;
 
     hab = WinInitialize( 0 );
@@ -146,13 +146,16 @@ int main( void )
     check( "the client is no frame", WinCalcFrameRect( client, &r, TRUE ), FALSE );
 
     /* Frame formatting messages. */
+    /* The title bar's controls are frame controls too (ADR-0142). */
+    titles = ( WinWindowFromID( frame, FID_SYSMENU ) != NULLHANDLE ) + ( WinWindowFromID( frame, FID_TITLEBAR ) != NULLHANDLE )
+             + ( WinWindowFromID( frame, FID_MINMAX ) != NULLHANDLE );
     n = (LONG)WinSendMsg( frame, WM_QUERYFRAMECTLCOUNT, 0, 0 );
-    check( "WM_QUERYFRAMECTLCOUNT counts scroll bar and client", n, 2 );
+    check( "WM_QUERYFRAMECTLCOUNT counts the title-bar controls, scroll bar and client", n, 2 + titles );
     memset( swp, 0, sizeof( swp ) );
     check( "WM_FORMATFRAME fills the SWPs",
-           (LONG)WinSendMsg( frame, WM_FORMATFRAME, MPFROMP( swp ), MPFROMP( &r ) ), 2 );
+           (LONG)WinSendMsg( frame, WM_FORMATFRAME, MPFROMP( swp ), MPFROMP( &r ) ), 2 + titles );
     found = 0;
-    for( i = 0; i < 2; i++ ) {
+    for( i = 0; i < 2 + titles && i < (LONG)( sizeof( swp ) / sizeof( swp[0] ) ); i++ ) {
         if( swp[i].hwnd == client && swp[i].cx == rc.xRight && swp[i].cy == rc.yTop ) found = 1;
     }
     check( "-> the client's SWP", found, 1 );

@@ -1382,7 +1382,7 @@ impl WindowManager {
         let w = self.windows.get(&hwnd);
         // A frame's title bar shows the frame's text (ADR-0142).
         if let Some(w) = w && w.id == super::constants::FID_TITLEBAR && w.class_name == "WC_TITLEBAR"
-            && self.frame_to_client.contains_key(&w.parent) {
+            && (self.frame_to_client.contains_key(&w.parent) || self.is_dialog(w.parent)) {
             return w.parent;
         }
         w.and_then(|w| w.combo.map(|c| c.entry).or_else(|| w.spin.as_ref().map(|s| s.entry)))

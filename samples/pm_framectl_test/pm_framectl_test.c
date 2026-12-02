@@ -13,7 +13,11 @@
  * FCF_MINMAX frame, the title bar's text and highlight (TBM_SETHILITE /
  * TBM_QUERYHILITE), then destroys the title bar and the min / max control:
  * after WM_UPDATEFRAME the client is taller and WinWindowFromID finds
- * neither; WinCreateFrameControls brings the title bar back. Each check is
+ * neither; WinCreateFrameControls brings the title bar back. The title
+ * bar's controls are formatted with the others (WM_QUERYFRAMECTLCOUNT,
+ * WM_FORMATFRAME), the title between the system menu and the min / max
+ * control; FS_SIZEBORDER taken from the style, then the vertical scroll
+ * bar destroyed, and WM_UPDATEFRAME sent each time, the client is wider. Each check is
  * written to stdout:
  *
  *   pm_framectl_test: <name>: ok
@@ -100,7 +104,9 @@ int main( void )
     HMQ        hmq;
     QMSG       qmsg;
     HWND       frame, client, title, minmax;
-    ULONG      flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINMAX | FCF_SIZEBORDER;
+    ULONG      flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINMAX | FCF_SIZEBORDER | FCF_VERTSCROLL;
+    SWP        swp[8], tpos, mpos;
+    LONG       n, cx;
     FRAMECDATA fcd;
     char       text[64], line[64], *p;
     LONG       cy;
@@ -126,6 +132,31 @@ int main( void )
     check( "WinSetWindowText on the title bar titles the frame", strcmp( text, "Renamed" ), 0 );
     check( "TBM_SETHILITE", (LONG)WinSendMsg( title, TBM_SETHILITE, MPFROMSHORT( TRUE ), 0 ), TRUE );
     check( "TBM_QUERYHILITE", (LONG)WinSendMsg( title, TBM_QUERYHILITE, 0, 0 ), TRUE );
+    WinSendMsg( title, TBM_SETHILITE, MPFROMSHORT( FALSE ), 0 );
+    check( "TBM_SETHILITE(FALSE) holds", (LONG)WinSendMsg( title, TBM_QUERYHILITE, 0, 0 ), FALSE );
+
+    /* The title bar's controls are formatted with the others: the title
+     * between the system menu and the min / max control. */
+    n = (LONG)WinSendMsg( frame, WM_QUERYFRAMECTLCOUNT, 0, 0 );
+    check( "WM_QUERYFRAMECTLCOUNT: system menu, title bar, min / max, scroll bar, client", n, 5 );
+    check( "WM_FORMATFRAME fills them", (LONG)WinSendMsg( frame, WM_FORMATFRAME, MPFROMP( swp ), 0 ), 5 );
+    WinQueryWindowPos( title, &tpos );
+    WinQueryWindowPos( minmax, &mpos );
+    check( "the title bar ends where the min / max control starts", tpos.x + tpos.cx, mpos.x );
+    check( "... both in the title bar row", tpos.y == mpos.y && tpos.cy == mpos.cy && tpos.cy > 0, TRUE );
+
+    /* The size border goes (the client, left of the scroll bar, takes its
+     * width), then the scroll bar. */
+    cx = WinQueryWindowPos( client, &tpos ) ? tpos.cx : 0;
+    WinSetWindowBits( frame, QWL_STYLE, 0, FS_SIZEBORDER );
+    WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_SIZEBORDER ), 0 );
+    WinQueryWindowPos( client, &tpos );
+    check( "no FS_SIZEBORDER after WM_UPDATEFRAME: the client wider", tpos.cx > cx, TRUE );
+    cx = tpos.cx;
+    WinDestroyWindow( WinWindowFromID( frame, FID_VERTSCROLL ) );
+    WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_VERTSCROLL ), 0 );
+    WinQueryWindowPos( client, &tpos );
+    check( "no scroll bar after WM_UPDATEFRAME: the client wider again", tpos.cx > cx, TRUE );
 
     /* The title bar and the buttons go. */
     cy = client_cy( client );

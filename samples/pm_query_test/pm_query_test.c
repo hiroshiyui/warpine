@@ -162,7 +162,8 @@ static void lookup_checks( void )
     pt.x = -5; pt.y = 5;
     check( "a point outside is NULLHANDLE", WinWindowFromPoint( hwndClient, &pt, TRUE ), 0 );
     pt.x = 300; pt.y = 100 + 400 - 10;
-    check( "the title bar is the frame's", WinWindowFromPoint( HWND_DESKTOP, &pt, TRUE ) == hwndFrame, TRUE );
+    check( "the title bar is the frame's FID_TITLEBAR",
+           WinWindowFromPoint( HWND_DESKTOP, &pt, TRUE ) == WinWindowFromID( hwndFrame, FID_TITLEBAR ), TRUE );
 
     /* WinIsChild. */
     check( "WinIsChild(button, frame)", WinIsChild( btn[0], hwndFrame ), TRUE );

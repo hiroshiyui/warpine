@@ -928,12 +928,11 @@ impl Loader {
         if class_name == "WC_TITLEBAR" && (msg == TBM_SETHILITE || msg == TBM_QUERYHILITE) {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let frame = wm.get_window(hwnd).map_or(0, |w| w.parent);
-            let Some(w) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
+            let active = frame != 0 && wm.focused_hwnd == frame;
             if msg == TBM_QUERYHILITE {
-                return ApiResult::Normal(w.window_ulong.get(&pm_frame::TITLEBAR_HILITE_KEY).copied().unwrap_or(0));
+                return ApiResult::Normal(u32::from(wm.title_hilite(frame, active)));
             }
-            w.window_ulong.insert(pm_frame::TITLEBAR_HILITE_KEY, u32::from(mp1 & 0xFFFF != 0));
-            wm.mark_dirty(frame);
+            wm.set_title_hilite(hwnd, frame, mp1 & 0xFFFF != 0, active);
             return ApiResult::Normal(1);
         }
         if msg == WM_QUERYDLGCODE {

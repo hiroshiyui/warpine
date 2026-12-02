@@ -3916,7 +3916,7 @@ fn fs_ops_test_dos_move_refusals() {
 /// brings the title bar back.
 #[test]
 fn gui_pm_framectl_test_frame_controls_are_windows() {
-    assert_scripted_checks_pass("samples/pm_framectl_test/pm_framectl_test.exe", "pm_framectl_test", 13, "6000 quit\n");
+    assert_scripted_checks_pass("samples/pm_framectl_test/pm_framectl_test.exe", "pm_framectl_test", 20, "6000 quit\n");
 }
 
 /// pm_swapbutton_test: with SV_SWAPBUTTON TRUE a left click arrives as
