@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# samples/som_ir_test/Makefile - the SOM Interface Repository (ADR-0145):
+# zoo.idl compiled into zoo.ir (somidl -s ir), read through the SDK's
+# Repository classes (libsomir) beside the SDK's som.ir; built by GCC or
+# clang. `make` (CC=gcc) or `make CC=clang`; BUILD is where everything goes.
+# Build the tools first: cargo build --bin lx_link --bin somidl.
+include ../../sdk/os2.mk
+
+BUILD  ?= build
+CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra
+
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
+all:
+	@echo "som_ir_test: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
+else
+all: $(BUILD)/som_ir_test.exe $(BUILD)/zoo.ir $(BUILD)/som.ir
+endif
+
+# The repository of zoo.idl (its included somobj.idl too).
+$(BUILD)/zoo.ir: zoo.idl $(SOMIDL)
+	mkdir -p $(BUILD)
+	rm -f $@
+	SOMIR=$@ $(SOMIDL) -I $(WARPINE_SDK)/include -s ir zoo.idl > /dev/null
+
+$(BUILD)/som.ir: $(OS2_SOM_IR)
+	mkdir -p $(BUILD)
+	cp $< $@
+
+# libsomir first: it generates <repostry.h>, which main.c includes.
+$(BUILD)/main.o: main.c $(OS2_LIBSOMIR)
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/som_ir_test.exe: $(BUILD)/main.o $(OS2_CRT0) $(OS2_LIBSOMIR) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/main.o $(OS2_LIBSOMIR) $(OS2_LIBC) -o $@
+
+clean:
+	rm -rf build
+
+.PHONY: all clean

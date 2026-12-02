@@ -1,0 +1,32 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// excptdef.idl - ExceptionDef, an exception
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef excptdef_idl
+#define excptdef_idl
+
+#include <containd.idl>
+
+interface ExceptionDef : Contained
+{
+    attribute TypeCode type;
+    // A struct of the exception's members.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: _get_type, _set_type;
+        filestem = excptdef;
+        functionprefix = excdf_;
+        majorversion = 2;
+        minorversion = 3;
+        type: noset;
+        describe: override;
+        somDestruct: override;
+    };
+#endif
+};
+
+struct ExceptionDescription { Identifier name; RepositoryId id; RepositoryId defined_in; TypeCode type; };
+
+#endif

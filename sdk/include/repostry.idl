@@ -1,0 +1,36 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// repostry.idl - Repository, the Interface Repository as a whole
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef repostry_idl
+#define repostry_idl
+
+#include <containr.idl>
+
+// The repository reads the files of SOMIR (";"-separated, left to right;
+// som.ir in the current directory when it is not set) as one: where two
+// define the same RepositoryId, the one further right wins.
+interface Repository : Container
+{
+    Contained lookup_id(in RepositoryId search_id);
+    // The object of that id (release it with somFree), or NULL.
+    string lookup_modifier(in RepositoryId id, in string modifier);
+    // The value of that SOM modifier of the object of that id (SOMFree
+    // it), "" for a modifier without one, NULL when there is none.
+    void release_cache();
+    // Frees the objects the repository made for descriptions (see
+    // describe_contents and describe_interface).
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: lookup_id, lookup_modifier, release_cache;
+        filestem = repostry;
+        functionprefix = repo_;
+        majorversion = 2;
+        minorversion = 3;
+    };
+#endif
+};
+
+#endif

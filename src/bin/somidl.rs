@@ -2,14 +2,18 @@
 //
 // somidl — the SOM IDL compiler of Warpine's C SDK (ADR-0122).
 //
-//   somidl [-I dir]... [-D name[=value]]... [-s emitters] [-o dir] [--dump] file.idl
+//   somidl [-I dir]... [-D name[=value]]... [-s emitters] [-o dir] [-u] [-p] [--dump] file.idl
 //
 // Reads a SOM IDL file (CORBA 2.0 IDL with SOM's implementation section)
 // through the SDK tools' C preprocessor, with __SOMIDL__ defined, and
 // writes bindings for the interfaces of that file (`-s`, default h,ih):
 // h / xh (C / C++ usage), ih / xih (implementation), c / xc (a template,
 // written only when the file does not exist yet) and def (a class
-// library's exports), into -o's directory (default: the current one).
+// library's exports), into -o's directory (default: the current one),
+// and ir, the Interface Repository (ADR-0145): `-u` adds it to the
+// emitters. It updates the last file of SOMIR's `;`-separated list, or
+// som.ir in the current directory, creating it when it is not there.
+// `-p` defines __PRIVATE__, so private sections are compiled too.
 // `--dump` prints the syntax tree instead.
 
 use std::path::PathBuf;
@@ -29,11 +33,13 @@ struct Args {
     emitters: Option<String>,
     out_dir: Option<PathBuf>,
     dump: bool,
+    /// `-u`: update the Interface Repository too.
+    update: bool,
     input: PathBuf,
 }
 
 fn usage() -> ! {
-    eprintln!("usage: somidl [-I dir]... [-D name[=value]]... [-s emitters] [-o dir] [--dump] file.idl");
+    eprintln!("usage: somidl [-I dir]... [-D name[=value]]... [-s emitters] [-o dir] [-u] [-p] [--dump] file.idl");
     process::exit(2);
 }
 
@@ -51,6 +57,9 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
         };
         match arg.as_str() {
             "--dump" => a.dump = true,
+            "-u" => a.update = true,
+            "-p" => a.defines.push(PRIVATE.into()),
+            "-up" | "-pu" => { a.update = true; a.defines.push(PRIVATE.into()); }
             s if s.starts_with("-I") => a.include_dirs.push(PathBuf::from(value("-I")?)),
             s if s.starts_with("-D") => a.defines.push(value("-D")?),
             s if s.starts_with("-s") => a.emitters = Some(value("-s")?),
@@ -69,6 +78,28 @@ fn parse_args(args: &[String]) -> Result<Args, String> {
 
 /// The emitters run when `-s` is not given.
 const DEFAULT_EMITTERS: &str = "h,ih";
+/// The Interface Repository's emitter, and what `-p` defines.
+const IR_EMITTER: &str = "ir";
+const PRIVATE: &str = "__PRIVATE__";
+/// The repository file when SOMIR is not set (the SOM Programming Guide).
+const DEFAULT_IR_FILE: &str = "som.ir";
+
+/// The file the `ir` emitter updates: the last of SOMIR's list.
+fn ir_file(somir: Option<&str>) -> PathBuf {
+    somir.and_then(|l| l.split(';').map(str::trim).rfind(|f| !f.is_empty()))
+        .map_or_else(|| PathBuf::from(DEFAULT_IR_FILE), PathBuf::from)
+}
+
+/// `file` updated with the definitions of `defs`.
+fn update_ir(file: &std::path::Path, defs: &[somidl::ast::Definition]) -> Result<(), String> {
+    let old = match std::fs::read(file) {
+        Ok(bytes) => somidl::ir::read(&bytes).map_err(|e| format!("{}: {e}", file.display()))?,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Vec::new(),
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    let records = somidl::ir::merge(old, somidl::ir::build(defs));
+    std::fs::write(file, somidl::ir::write(&records)).map_err(|e| format!("{}: {e}", file.display()))
+}
 
 /// Parse the input; `--dump` gives the tree as text, else the emitters
 /// write their files into the output directory (the current one by
@@ -80,11 +111,17 @@ fn run(args: &Args) -> Result<String, String> {
         return Ok(somidl::dump::dump(&defs));
     }
     let stem = args.input.file_stem().and_then(|s| s.to_str()).ok_or("the input has no file name")?;
-    let kinds: Vec<&str> = args.emitters.as_deref().unwrap_or(DEFAULT_EMITTERS).split(',')
+    let mut kinds: Vec<&str> = args.emitters.as_deref().unwrap_or(DEFAULT_EMITTERS).split(',')
         .map(str::trim).filter(|k| !k.is_empty()).collect();
+    let mut written = String::new();
+    if args.update || kinds.contains(&IR_EMITTER) {
+        kinds.retain(|k| *k != IR_EMITTER);
+        let file = ir_file(std::env::var("SOMIR").ok().as_deref());
+        update_ir(&file, &defs)?;
+        written.push_str(&format!("{}\n", file.display()));
+    }
     let outputs = somidl::emit_c::emit(&defs, stem, &kinds).map_err(|e| format!("{}: {e}", args.input.display()))?;
     let dir = args.out_dir.clone().unwrap_or_else(|| PathBuf::from("."));
-    let mut written = String::new();
     for o in outputs {
         let path = dir.join(&o.name);
         if (o.name.ends_with(".c") || o.name.ends_with(".xc")) && path.exists() {
@@ -228,12 +265,37 @@ mod tests {
         assert!(error(&deep_seq).contains("nested too deeply"));
     }
 
+    /// The `ir` emitter's file: the last of SOMIR's list, else som.ir;
+    /// a second file's definitions are added, a changed one replaced.
+    #[test]
+    fn the_interface_repository_file() {
+        assert_eq!(ir_file(None), PathBuf::from("som.ir"));
+        assert_eq!(ir_file(Some("a.ir;b.ir;")), PathBuf::from("b.ir"));
+        assert_eq!(ir_file(Some(" ")), PathBuf::from("som.ir"));
+        let dir = std::env::temp_dir().join(format!("somidl-ir-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("t.ir");
+        let _ = std::fs::remove_file(&file);
+        let parse = |t: &str| somidl::parse_in_memory(t.as_bytes()).unwrap();
+        update_ir(&file, &parse("interface A { void f(); };")).unwrap();
+        update_ir(&file, &parse("interface B { void g(); };")).unwrap();
+        update_ir(&file, &parse("interface A { void h(); };")).unwrap();
+        let ids: Vec<String> = somidl::ir::read(&std::fs::read(&file).unwrap()).unwrap().into_iter().map(|r| r.id).collect();
+        assert_eq!(ids, ["::A", "::B", "::B::g", "::A::h"]);
+        std::fs::write(&file, b"junk").unwrap();
+        assert!(update_ir(&file, &parse("interface C {};")).is_err(), "a file that is no repository is kept");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[test]
     fn the_command_line() {
         let argv: Vec<String> = ["-Iinc", "-D", "A=1", "-sh,ih", "-o", "out", "--dump", "x.idl"].map(String::from).to_vec();
         let a = parse_args(&argv).expect("parses");
         assert_eq!(a, Args { include_dirs: vec!["inc".into()], defines: vec!["A=1".into()], emitters: Some("h,ih".into()),
-                             out_dir: Some("out".into()), dump: true, input: "x.idl".into() });
+                             out_dir: Some("out".into()), dump: true, update: false, input: "x.idl".into() });
+        let a = parse_args(&["-up".into(), "x.idl".into()]).expect("parses");
+        assert!(a.update);
+        assert_eq!(a.defines, vec![PRIVATE.to_string()]);
         assert!(parse_args(&["-I".into()]).is_err());
         assert!(parse_args(&["a.idl".into(), "b.idl".into()]).is_err());
         assert!(parse_args(&["--what".into(), "a.idl".into()]).is_err());

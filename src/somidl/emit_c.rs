@@ -137,6 +137,9 @@ struct Emitter<'a> {
     sequences: RefCell<BTreeMap<String, String>>,
     /// Interfaces only declared forward: object types.
     forwards: BTreeSet<String>,
+    /// The struct tags this file defines (structs, unions, exceptions): a
+    /// sequence of one points to `struct tag`, so it may come first.
+    tags: RefCell<BTreeSet<String>>,
 }
 
 type Res<T> = Result<T, String>;
@@ -187,7 +190,7 @@ impl<'a> Emitter<'a> {
         forward_names(defs, &mut forwards);
         let known: HashMap<&str, Known> = known;
         forwards.retain(|n| !known.contains_key(n.as_str()) && !ROOT_CLASSES.contains(&n.as_str()));
-        Emitter { known, type_names, sequences: RefCell::new(BTreeMap::new()), forwards }
+        Emitter { known, type_names, sequences: RefCell::new(BTreeMap::new()), forwards, tags: RefCell::new(BTreeSet::new()) }
     }
 
     /// The C name of class `name` (a root class keeps its own).
@@ -293,6 +296,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             TypeDecl::Struct { name, members } => {
+                self.tags.borrow_mut().insert(format!("{prefix}{name}"));
                 let _ = writeln!(out, "typedef struct {prefix}{name} {{");
                 for m in members {
                     for n in &m.names {
@@ -316,6 +320,7 @@ impl<'a> Emitter<'a> {
                 // CORBA's C mapping: a struct of its members (the value
                 // somSetException carries) and ex_<name>, its id.
                 let _ = writeln!(out, "#define ex_{prefix}{name} \"{scope}{name}\"");
+                self.tags.borrow_mut().insert(format!("{prefix}{name}"));
                 let _ = writeln!(out, "typedef struct {prefix}{name} {{");
                 if members.is_empty() { let _ = writeln!(out, "    long somEmpty_;"); }
                 for m in members {
@@ -327,6 +332,7 @@ impl<'a> Emitter<'a> {
             }
             TypeDecl::Union { name, disc, cases } => {
                 // CORBA's C mapping: the discriminator _d, the arms in _u.
+                self.tags.borrow_mut().insert(format!("{prefix}{name}"));
                 let _ = writeln!(out, "typedef struct {prefix}{name} {{\n    {}_d;\n    union {{", spaced(&self.c_type(disc)?));
                 for c in cases {
                     for n in &c.member.names {
@@ -816,15 +822,14 @@ pub fn emit(defs: &[Definition], stem: &str, kinds: &[&str]) -> Result<Vec<Outpu
                 let cpp = kind == "xh";
                 let (base, objects) = if cpp { ("som.xh", "class") } else { ("som.h", "typedef") };
                 let _ = writeln!(out, "#ifndef SOM_{g}_{kind}\n#define SOM_{g}_{kind}\n\n#include <{base}>\n#include <somapi.h>");
-                // The usage bindings of parents and metaclasses from other
-                // files that name their filestem.
+                // The usage bindings of the included files' interfaces that
+                // name their filestem: parents, metaclasses, and the types
+                // those files declare.
                 let mut stems = BTreeSet::new();
-                for c in &classes {
-                    for other in c.parents.iter().chain(c.meta.iter()) {
-                        let Some(k) = e.known.get(other.as_str()).filter(|k| k.iface.file != 0) else { continue };
-                        if let Some(stem) = class_modifier(k.iface, "filestem").map(modifier_text) { stems.insert(stem); }
-                    }
+                for k in e.known.values().filter(|k| k.iface.file != 0) {
+                    if let Some(stem) = class_modifier(k.iface, "filestem").map(modifier_text) { stems.insert(stem); }
                 }
+                stems.remove(stem);
                 for stem in &stems { let _ = writeln!(out, "#include <{stem}.{kind}>"); }
                 out.push('\n');
                 // Every class's object type first: they name one another;
@@ -840,10 +845,12 @@ pub fn emit(defs: &[Definition], stem: &str, kinds: &[&str]) -> Result<Vec<Outpu
                 let mut body = String::new();
                 e.module_types(&mut body, defs, &mut Vec::new())?;
                 for c in &classes { e.usage(c, &mut body, cpp)?; }
-                // The sequence types the declarations use, before them.
+                // The sequence types the declarations use, before them (a
+                // struct of this file by its tag, as it comes later).
                 for (name, elem) in e.sequences.borrow().iter() {
+                    let elem = if e.tags.borrow().contains(elem.trim()) { format!("struct {elem}") } else { elem.clone() };
                     let _ = writeln!(out, "#ifndef {name}_defined\n#define {name}_defined\ntypedef struct {{\n    unsigned long _maximum;\n    unsigned long _length;\n    {}*_buffer;\n}} {name};\n#endif",
-                                     spaced(elem));
+                                     spaced(&elem));
                 }
                 out.push('\n');
                 out.push_str(&body);

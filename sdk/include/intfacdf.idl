@@ -1,0 +1,50 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// intfacdf.idl - InterfaceDef, an interface (a SOM class)
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef intfacdf_idl
+#define intfacdf_idl
+
+#include <containd.idl>
+#include <containr.idl>
+#include <attribdf.idl>
+#include <operatdf.idl>
+
+struct InterfaceDescription { Identifier name; RepositoryId id; RepositoryId defined_in; };
+struct FullInterfaceDescription {
+    Identifier name;
+    RepositoryId id;
+    RepositoryId defined_in;
+    sequence<OperationDescription> operation;
+    sequence<AttributeDescription> attributes;
+};
+
+interface InterfaceDef : Contained, Container
+{
+    attribute sequence<RepositoryId> base_interfaces;
+    attribute TypeCode instanceData;
+    // A struct of the class's instance variables.
+
+    FullInterfaceDescription describe_interface();
+    // Its operations and attributes, inherited ones too. SOMFree the two
+    // sequences' buffers when done; the rest stays the repository's until
+    // Repository's release_cache.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: _get_base_interfaces, _set_base_interfaces, _get_instanceData, _set_instanceData,
+                      describe_interface;
+        filestem = intfacdf;
+        functionprefix = intdf_;
+        majorversion = 2;
+        minorversion = 3;
+        base_interfaces: noset;
+        instanceData: noset;
+        describe: override;
+        somDestruct: override;
+    };
+#endif
+};
+
+#endif

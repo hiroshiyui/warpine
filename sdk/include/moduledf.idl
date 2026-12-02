@@ -1,0 +1,27 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// moduledf.idl - ModuleDef, an IDL module
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef moduledf_idl
+#define moduledf_idl
+
+#include <containd.idl>
+#include <containr.idl>
+
+struct ModuleDescription { Identifier name; RepositoryId id; RepositoryId defined_in; };
+
+interface ModuleDef : Contained, Container
+{
+#ifdef __SOMIDL__
+    implementation {
+        filestem = moduledf;
+        functionprefix = moddf_;
+        majorversion = 2;
+        minorversion = 3;
+        describe: override;
+    };
+#endif
+};
+
+#endif

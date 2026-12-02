@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// attribdf.idl - AttributeDef, an attribute of an interface
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef attribdf_idl
+#define attribdf_idl
+
+#include <containd.idl>
+
+interface AttributeDef : Contained
+{
+    enum AttributeMode { NORMAL, READONLY };
+    attribute TypeCode type;
+    attribute AttributeMode mode;
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: _get_type, _set_type, _get_mode, _set_mode;
+        filestem = attribdf;
+        functionprefix = attdf_;
+        majorversion = 2;
+        minorversion = 3;
+        type: noset;
+        describe: override;
+        somDestruct: override;
+    };
+#endif
+};
+
+struct AttributeDescription {
+    Identifier name;
+    RepositoryId id;
+    RepositoryId defined_in;
+    TypeCode type;
+    unsigned long mode;     // an AttributeDef::AttributeMode
+};
+
+#endif

@@ -377,6 +377,9 @@ static __inline__ any TypeCode_parameter( TypeCode tc, Environment *ev, long ind
     WrpTypeCode_parameter( &a, tc, ev, index );
     return a;
 }
+/* Warpine's: TypeCodeNew with its arguments in an array, the kind first
+ * (words[0]), each further argument one word, as TypeCodeNew takes them. */
+SOMEXTERN TypeCode SOMLINK WrpTypeCodeNewV( const unsigned long *words );
 /* Warpine's: the TC_ constant of a kind (the basic kinds, tk_objref for
  * TC_Object, tk_string for TC_string), NULL for another. */
 SOMEXTERN TypeCode SOMLINK WrpTypeCodeConstant( TCKind kind );

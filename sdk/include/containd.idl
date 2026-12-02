@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// containd.idl - Contained, every object of the Interface Repository
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef containd_idl
+#define containd_idl
+
+#include <somobj.idl>
+
+interface Container;
+
+typedef string Identifier;
+typedef string RepositoryId;
+// An operation's context strings (OperationDef).
+typedef Identifier ContextIdentifier;
+// A SOM modifier of the implementation section: its name and value.
+struct somModifier { string name; string value; };
+// What describe returns: the kind of description ("AttributeDescription"
+// …) and the description, in value._value.
+struct Description { Identifier name; any value; };
+
+interface Contained : SOMObject
+{
+    attribute Identifier name;
+    attribute RepositoryId id;
+    attribute RepositoryId defined_in;
+    attribute sequence<somModifier> somModifiers;
+
+    sequence<Container> within();
+    // The Containers that hold this object: the one defining it, or none
+    // for a global one. Release each with somFree, then SOMFree the buffer.
+    Description describe();
+    // SOMFree value._value when done; the strings in it are the object's.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: _get_name, _set_name, _get_id, _set_id, _get_defined_in, _set_defined_in,
+                      _get_somModifiers, _set_somModifiers, within, describe;
+        filestem = containd;
+        functionprefix = contd_;
+        majorversion = 2;
+        minorversion = 3;
+        name: noset;
+        id: noset;
+        defined_in: noset;
+        somModifiers: noset;
+        somDestruct: override;
+    };
+#endif
+};
+
+#endif

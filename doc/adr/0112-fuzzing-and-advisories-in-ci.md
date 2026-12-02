@@ -94,3 +94,5 @@ The INF / HLP reader (ADR-0132) parses files a program or a user supplies, so `s
 ## Addendum (2026-12-01): the shared suballocation table
 
 Shared suballocation pools (ADR-0133) keep their bookkeeping in a session file every process of the session writes, so the pure bookkeeping is its own module (`src/loader/suballoc_table.rs`, no I/O) with a `suballoc_table` target: a table that parses encodes back to itself, stays under `MAX_SHARED_TABLE_BYTES`, and still does after the allocator's calls. `seed.sh` writes a two-pool table as the seed. 20 million inputs in 90 seconds found nothing.
+
+The Interface Repository file (ADR-0145) is read back by `somidl -u` when it updates one, so its reader (`src/somidl/ir.rs`, no I/O) has a `somir_file` target: a file that reads writes back and reads again to the same records. Reading bounds the file (16 MB), every count by the words left and TypeCodes to 32 levels. `seed.sh` copies the `.ir` files of the SDK and the samples. The `somidl` target now also builds and writes the records of what it parses. 165,600 inputs in 60 seconds found nothing.

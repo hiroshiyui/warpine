@@ -1208,6 +1208,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| l.tc_call(i,3119,&a) },
     ApiEntry { ordinal: SOM_BASE + 3120, module: "SOM", name: "WrpTypeCodeConstant", argc: 1,
                handler: |l,_v,i,a| l.tc_call(i,3120,&a) },
+    ApiEntry { ordinal: SOM_BASE + 3121, module: "SOM", name: "WrpTypeCodeNewV", argc: 1,
+               handler: |l,_v,i,a| l.tc_call(i,3121,&a) },
     ApiEntry { ordinal: SOM_BASE + 3198, module: "SOM", name: "WrpSomMethodNotImplemented", argc: 0,
                handler: |l,_v,i,a| l.som_call(i,3198,&a) },
     ApiEntry { ordinal: SOM_BASE + 3199, module: "SOM", name: "WrpSomMethodError", argc: 0,

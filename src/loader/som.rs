@@ -412,6 +412,10 @@ const TOKEN_SOM_DEFAULT_INIT: u32 = root_token("somDefaultInit");
 const TOKEN_SOM_DESTRUCT: u32 = root_token("somDestruct");
 const TOKEN_SOM_GET_NAME: u32 = class_token("somGetName");
 const TOKEN_SOM_CLASS_READY: u32 = class_token("somClassReady");
+const TOKEN_SOM_NEW: u32 = class_token("somNew");
+/// The Interface Repository's class (ADR-0145): `somInterfaceRepository`
+/// makes one when the program has made the class.
+const REPOSITORY_CLASS: &str = "Repository";
 const TOKEN_SOM_LOCATE_CLASS_FILE: u32 = mgr_token("somLocateClassFile");
 const TOKEN_SOM_FIND_CLS_IN_FILE: u32 = mgr_token("somFindClsInFile");
 const TOKEN_SOM_LOAD_CLASS_FILE: u32 = mgr_token("somLoadClassFile");
@@ -573,6 +577,8 @@ pub struct SomRuntime {
     /// object → its own, in the order added. They have no token and no
     /// method-table slot; only lookups by name find them.
     pub dynamic: HashMap<u32, Vec<DynamicMethod>>,
+    /// `_set_somInterfaceRepository`'s object (ADR-0145); 0 for none.
+    pub interface_repository: u32,
     /// The buffers of the live `somVaBuf`s.
     pub va_buffers: HashMap<u32, u32>,
     /// `somSubstituteClass`: the class a lookup by an old class's name
@@ -2894,10 +2900,23 @@ impl Loader {
                 classes.sort_unstable();
                 ok(self.som_write_sequence(a[0], &classes, 1))
             }
-            // The interface repository: Warpine has none, so the attribute
-            // is NULL (as the Reference says when it is not available),
-            // and setting it does nothing.
-            3413 | 3414 => ok(0),
+            // The interface repository (ADR-0145): the object set, else a
+            // new `Repository` when the program has made that class (its
+            // own somNew), else NULL, "not available" in the Reference.
+            3413 => {
+                let (set, class) = {
+                    let rt = self.shared.som.lock_or_recover();
+                    (rt.interface_repository, rt.by_name.get(REPOSITORY_CLASS).copied())
+                };
+                match (set, class) {
+                    (0, Some(class)) => {
+                        let new = self.som_resolve(class, TOKEN_SOM_NEW);
+                        self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(new, vec![class], false)], false, ChainThen::ReturnLast))
+                    }
+                    (set, _) => ok(set),
+                }
+            }
+            3414 => { self.shared.som.lock_or_recover().interface_repository = a[1]; ok(0) }
             // somLocateClassFile: without an interface repository, the
             // class's name.
             3404 => ok(self.som_id_name(a[1]).map_or(0, |n| self.som_string(&n))),
@@ -3102,6 +3121,13 @@ mod tests {
         let listed: Vec<u32> = (0..len).map(|i| l.guest_read::<u32>(buf + 4 * i).unwrap()).collect();
         assert!([old, new, other, som_object, som_class, som_class_mgr].iter().all(|c| listed.contains(c)), "{listed:?}");
         assert_eq!(ok(call(&l, 3413, &[mgr])), 0, "no interface repository");
+        // A Repository class made: a new one through its somNew (a chain).
+        let repo = new_class(&l, som_class, "Repository", &[som_object], 4, &[]);
+        assert!(matches!(call(&l, 3413, &[mgr]), ApiResult::CallChain(_)));
+        // One set is the attribute's value.
+        ok(call(&l, 3414, &[mgr, repo]));
+        assert_eq!(ok(call(&l, 3413, &[mgr])), repo);
+        ok(call(&l, 3414, &[mgr, 0]));
         // The new class goes: so does its substitution.
         finish(&l, call(&l, 3406, &[mgr, new]));
         assert_eq!(ok(call(&l, 3401, &[mgr, id("Old")])), old);

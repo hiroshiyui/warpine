@@ -1,0 +1,201 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * som_ir_test - the SOM Interface Repository (ADR-0145): the descriptions
+ * of zoo.idl (zoo.ir) and of the SOM root classes (the SDK's som.ir),
+ * read through Repository as SOMIR lists them (CONFIG.SYS's SET SOMIR):
+ * lookups by id and by name, contents, inherited contents, descriptions,
+ * modifiers, constants, the class manager's somInterfaceRepository, and a
+ * definition both files hold seen once. Prints ok / FAIL lines.
+ */
+#include <os2.h>
+#include <stdio.h>
+#include <string.h>
+#include <som.h>
+#include <repostry.h>
+#include <moduledf.h>
+#include <intfacdf.h>
+#include <operatdf.h>
+#include <constdef.h>
+#include <typedef.h>
+
+static int passed, total;
+
+static void check( int ok, const char *what )
+{
+    total++;
+    if( ok ) passed++;
+    printf( "%s %s\n", ok ? "ok" : "FAIL", what );
+}
+
+static int is_named( SOMObject *o, const char *cls, const char *name, Environment *ev )
+{
+    return( o != NULL && strcmp( SOMObject_somGetClassName( o ), cls ) == 0
+            && strcmp( Contained__get_name( (Contained *)o, ev ), name ) == 0 );
+}
+
+static void free_all( _IDL_SEQUENCE_Contained *s )
+{
+    unsigned long i;
+    for( i = 0; i < s->_length; i++ ) SOMObject_somFree( s->_buffer[i] );
+    SOMFree( s->_buffer );
+}
+
+int main( void )
+{
+    Environment *ev = somGetGlobalEnvironment();
+    SOMClassMgr *mgr = somEnvironmentNew();
+    Repository *repo;
+    SOMObject *o, *other;
+    InterfaceDef *animal;
+    _IDL_SEQUENCE_Contained seq;
+    _IDL_SEQUENCE_RepositoryId bases;
+    _IDL_SEQUENCE_Container in;
+    _IDL_SEQUENCE_ContainerDescription cds;
+    Description d;
+    string mod;
+    unsigned long i;
+
+    /* No repository until the program has the class. */
+    check( __get_somInterfaceRepository( mgr ) == NULL, "somInterfaceRepository is NULL without the class" );
+    repo = RepositoryNew();
+    check( repo != NULL, "RepositoryNew" );
+    other = (SOMObject *)__get_somInterfaceRepository( mgr );
+    check( other != NULL && other != (SOMObject *)repo
+           && strcmp( SOMObject_somGetClassName( other ), "Repository" ) == 0,
+           "somInterfaceRepository makes a Repository once the class is made" );
+    if( other ) SOMObject_somFree( other );
+
+    /* An interface by its RepositoryId. */
+    animal = (InterfaceDef *)Repository_lookup_id( repo, ev, "::Zoo::Animal" );
+    check( is_named( animal, "InterfaceDef", "Animal", ev ), "lookup_id finds ::Zoo::Animal, an InterfaceDef" );
+    if( animal == NULL ) goto done;
+    check( strcmp( Contained__get_id( animal, ev ), "::Zoo::Animal" ) == 0
+           && strcmp( Contained__get_defined_in( animal, ev ), "::Zoo" ) == 0, "its id and defined_in" );
+    bases = InterfaceDef__get_base_interfaces( animal, ev );
+    check( bases._length == 1 && strcmp( bases._buffer[0], "::SOMObject" ) == 0, "its base interface is ::SOMObject" );
+    check( TypeCode_kind( InterfaceDef__get_instanceData( animal, ev ), ev ) == tk_struct
+           && TypeCode_param_count( InterfaceDef__get_instanceData( animal, ev ), ev ) == 3,
+           "its instance data: a struct of one member" );
+    check( Contained__get_somModifiers( animal, ev )._length >= 3, "its SOM modifiers" );
+    check( Repository_lookup_id( repo, ev, "::Zoo::Nowhere" ) == NULL, "lookup_id of an unknown id: NULL" );
+
+    /* Modifiers by id. */
+    mod = Repository_lookup_modifier( repo, ev, "::Zoo::Animal", "dllname" );
+    check( mod != NULL && strcmp( mod, "zoo.dll" ) == 0, "lookup_modifier: dllname = zoo.dll" );
+    SOMFree( mod );
+    mod = Repository_lookup_modifier( repo, ev, "::Zoo::Animal::feed", "method" );
+    check( mod != NULL && *mod == '\0', "lookup_modifier: a modifier without a value is \"\"" );
+    SOMFree( mod );
+    check( Repository_lookup_modifier( repo, ev, "::Zoo::Animal", "nothing" ) == NULL, "lookup_modifier of none: NULL" );
+
+    /* Contents: the operations (an attribute's accessors too). */
+    seq = Container_contents( animal, ev, "OperationDef", TRUE );
+    check( seq._length == 5, "Animal holds 5 operations (feed, sleep and the accessors)" );
+    free_all( &seq );
+    seq = Container_contents( animal, ev, "AttributeDef", TRUE );
+    check( seq._length == 2 && is_named( (SOMObject *)seq._buffer[0], "AttributeDef", "name", ev ), "and 2 attributes" );
+    if( seq._length == 2 ) {
+        check( AttributeDef__get_mode( seq._buffer[1], ev ) == AttributeDef_READONLY, "kind is readonly" );
+        check( TypeCode_kind( AttributeDef__get_type( seq._buffer[1], ev ), ev ) == tk_enum, "of an enum type" );
+    }
+    free_all( &seq );
+
+    /* Inherited contents: Bird's own, then Animal's and SOMObject's. */
+    o = (SOMObject *)Repository_lookup_id( repo, ev, "::Zoo::Bird" );
+    seq = Container_contents( (Container *)o, ev, "OperationDef", TRUE );
+    check( seq._length == 1 && is_named( (SOMObject *)seq._buffer[0], "OperationDef", "fly", ev ), "Bird's own operation: fly" );
+    free_all( &seq );
+    seq = Container_contents( (Container *)o, ev, "OperationDef", FALSE );
+    check( seq._length > 6, "with inherited ones: Animal's and SOMObject's (from som.ir)" );
+    free_all( &seq );
+    if( o ) SOMObject_somFree( o );
+
+    /* An operation's description. */
+    seq = Container_lookup_name( animal, ev, "feed", 1, "OperationDef", TRUE );
+    check( seq._length == 1, "lookup_name finds feed" );
+    if( seq._length == 1 ) {
+        OperationDescription *od;
+        d = Contained_describe( seq._buffer[0], ev );
+        od = (OperationDescription *)d.value._value;
+        check( strcmp( d.name, "OperationDescription" ) == 0 && od != NULL, "describe: an OperationDescription" );
+        if( od ) {
+            check( TypeCode_kind( od->result, ev ) == tk_long && od->mode == OperationDef_NORMAL, "a long result, normal" );
+            check( od->contexts._length == 1 && strcmp( od->contexts._buffer[0], "ZOO" ) == 0, "its context ZOO" );
+            check( od->parameter._length == 3
+                   && od->parameter._buffer[0].mode == ParameterDef_IN
+                   && od->parameter._buffer[1].mode == ParameterDef_INOUT
+                   && od->parameter._buffer[2].mode == ParameterDef_OUT, "three parameters: in, inout, out" );
+            check( od->parameter._length == 3 && TypeCode_kind( od->parameter._buffer[0].type, ev ) == tk_long
+                   && TypeCode_kind( od->parameter._buffer[1].type, ev ) == tk_struct
+                   && TypeCode_kind( od->parameter._buffer[2].type, ev ) == tk_string, "of long (Count), struct and string" );
+            check( od->exceptions._length == 1 && strcmp( od->exceptions._buffer[0].name, "Escaped" ) == 0
+                   && TypeCode_kind( od->exceptions._buffer[0].type, ev ) == tk_struct, "it raises Escaped" );
+            SOMFree( od->parameter._buffer );
+            SOMFree( od->exceptions._buffer );
+        }
+        SOMFree( d.value._value );
+        in = Contained_within( seq._buffer[0], ev );
+        check( in._length == 1 && is_named( (SOMObject *)in._buffer[0], "InterfaceDef", "Animal", ev ), "within: Animal" );
+        for( i = 0; i < in._length; i++ ) SOMObject_somFree( in._buffer[i] );
+        SOMFree( in._buffer );
+    }
+    free_all( &seq );
+    seq = Container_lookup_name( animal, ev, "sleep", 1, "OperationDef", TRUE );
+    check( seq._length == 1 && OperationDef__get_mode( seq._buffer[0], ev ) == OperationDef_ONEWAY, "sleep is oneway" );
+    free_all( &seq );
+
+    /* describe_interface: operations and attributes, inherited too. */
+    {
+        FullInterfaceDescription f = InterfaceDef_describe_interface( animal, ev );
+        check( strcmp( f.name, "Animal" ) == 0 && f.operation._length > 5 && f.attributes._length == 2,
+               "describe_interface: Animal's operations (with SOMObject's) and attributes" );
+        SOMFree( f.operation._buffer );
+        SOMFree( f.attributes._buffer );
+        Repository_release_cache( repo, ev );
+    }
+
+    /* Names searched from the repository, at every level. */
+    seq = Container_lookup_name( repo, ev, "Tag", -1, "TypeDef", FALSE );
+    check( seq._length == 1 && TypeCode_kind( TypeDef__get_type( seq._buffer[0], ev ), ev ) == tk_struct,
+           "lookup_name of Tag, at all levels: a struct TypeDef" );
+    free_all( &seq );
+    seq = Container_lookup_name( repo, ev, "Tag", 1, "all", FALSE );
+    check( seq._length == 0, "but not at the first level" );
+    free_all( &seq );
+    seq = Container_lookup_name( repo, ev, "SOMObject", 1, "InterfaceDef", TRUE );
+    check( seq._length == 1, "SOMObject, in both files, is found once" );
+    free_all( &seq );
+
+    /* Constants. */
+    o = (SOMObject *)Repository_lookup_id( repo, ev, "::Zoo::LEGS" );
+    check( is_named( o, "ConstantDef", "LEGS", ev ) && *(long *)ConstantDef__get_value( (ConstantDef *)o, ev )._value == 4,
+           "the constant LEGS is 4" );
+    if( o ) SOMObject_somFree( o );
+    o = (SOMObject *)Repository_lookup_id( repo, ev, "::Zoo::HOME" );
+    check( o != NULL && strcmp( *(string *)ConstantDef__get_value( (ConstantDef *)o, ev )._value, "Ark" ) == 0,
+           "the constant HOME is \"Ark\"" );
+    if( o ) SOMObject_somFree( o );
+
+    /* A module's described contents, limited in number. */
+    o = (SOMObject *)Repository_lookup_id( repo, ev, "::Zoo" );
+    check( is_named( o, "ModuleDef", "Zoo", ev ), "the module Zoo" );
+    cds = Container_describe_contents( (Container *)o, ev, "all", TRUE, 3 );
+    check( cds._length == 3 && strcmp( cds._buffer[0].name, "TypeDescription" ) == 0
+           && is_named( (SOMObject *)cds._buffer[0].contained_object, "TypeDef", "Count", ev ),
+           "describe_contents: three, the first the TypeDef Count" );
+    for( i = 0; i < cds._length; i++ ) {
+        SOMFree( cds._buffer[i].value._value );
+        SOMObject_somFree( cds._buffer[i].contained_object );
+    }
+    SOMFree( cds._buffer );
+    if( o ) SOMObject_somFree( o );
+    seq = Container_contents( repo, ev, "ModuleDef", TRUE );
+    check( seq._length == 1 && is_named( (SOMObject *)seq._buffer[0], "ModuleDef", "Zoo", ev ), "the repository's one module" );
+    free_all( &seq );
+
+    SOMObject_somFree( animal );
+done:
+    SOMObject_somFree( repo );
+    printf( "som_ir_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}

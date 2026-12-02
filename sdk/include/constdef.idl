@@ -1,0 +1,33 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// constdef.idl - ConstantDef, a constant
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef constdef_idl
+#define constdef_idl
+
+#include <containd.idl>
+
+interface ConstantDef : Contained
+{
+    attribute TypeCode type;
+    attribute any value;
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: _get_type, _set_type, _get_value, _set_value;
+        filestem = constdef;
+        functionprefix = cnstdf_;
+        majorversion = 2;
+        minorversion = 3;
+        type: noset;
+        value: noset;
+        describe: override;
+        somDestruct: override;
+    };
+#endif
+};
+
+struct ConstantDescription { Identifier name; RepositoryId id; RepositoryId defined_in; TypeCode type; any value; };
+
+#endif

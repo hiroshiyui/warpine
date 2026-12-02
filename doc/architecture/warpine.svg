@@ -658,12 +658,12 @@
 <text xml:space="preserve" text-anchor="start" x="2692.38" y="-96.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">preprocessor), gen_api, gen_arch,</text>
 <text xml:space="preserve" text-anchor="start" x="2689.75" y="-85.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">gen_compat (ADR&#45;0006, ADR&#45;0015,</text>
 <text xml:space="preserve" text-anchor="start" x="2696.5" y="-74.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0021, ADR&#45;0033, ADR&#45;0099,</text>
-<text xml:space="preserve" text-anchor="start" x="2725" y="-63.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0105, ADR&#45;0122)</text>
+<text xml:space="preserve" text-anchor="start" x="2696.12" y="-63.31" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">ADR&#45;0105, ADR&#45;0122, ADR&#45;0145)</text>
 <text xml:space="preserve" text-anchor="start" x="2710.75" y="-55.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/lx_link.rs, bin/os2rc.rs, bin/os2msg.rs</text>
 <text xml:space="preserve" text-anchor="start" x="2719.75" y="-47.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/somidl.rs, cpp.rs, somidl/mod.rs</text>
 <text xml:space="preserve" text-anchor="start" x="2700.25" y="-39.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/ast.rs, somidl/parser.rs, somidl/dump.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2696.12" y="-31.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/emit_c.rs, bin/gen_api.rs, bin/gen_arch.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2749" y="-23.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_compat.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2705.12" y="-31.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/emit_c.rs, somidl/ir.rs, bin/gen_api.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2719" y="-23.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_arch.rs, bin/gen_compat.rs</text>
 </g>
 </g>
 </svg>

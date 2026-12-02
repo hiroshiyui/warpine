@@ -6,7 +6,8 @@
 # a DLL), libos2c.a (link it last), and libos2cxx.a, the C++ runtime
 # (link it before libos2c.a; ADR-0103), with g++ or clang++; and, when
 # somidl is built, libwps.a, the Workplace Shell classes (ADR-0129), with
-# their bindings in include/ (`make wps` builds them alone).
+# their bindings in include/ (`make wps` builds them alone), and libsomir.a,
+# the Interface Repository classes (ADR-0145), with som.ir (`make somir`).
 
 WARPINE_SDK_BUILDING = 1
 include os2.mk
@@ -80,10 +81,43 @@ $(OS2_LIBWPS): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# The Interface Repository classes: IDL in include/, C in somir/;
+# implementation bindings into $(OS2_BUILD)/somir. som.ir describes the
+# SOM root classes and these, each file added in turn (somidl -s ir).
+SOMIR_CLASSES = containd containr moduledf attribdf paramdef excptdef typedef constdef operatdf intfacdf repostry
+SOMIR_IDLS    = $(SOMIR_CLASSES:%=include/%.idl) $(wildcard include/som*.idl)
+SOMIR_HEADERS = $(SOMIR_CLASSES:%=$(OS2_BUILD)/include/%.h)
+SOMIR_CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -Werror -I$(OS2_BUILD)/somir
+ifneq ($(wildcard $(SOMIDL)),)
+all: $(OS2_LIBSOMIR) $(OS2_SOM_IR)
+endif
+somir: $(OS2_LIBSOMIR) $(OS2_SOM_IR)
+
+$(SOMIR_HEADERS): $(OS2_BUILD)/include/%.h: include/%.idl $(SOMIR_IDLS) $(SOMIDL)
+	mkdir -p $(OS2_BUILD)/include
+	$(SOMIDL) -I include -s h -o $(OS2_BUILD)/include $<
+$(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.ih): $(OS2_BUILD)/somir/%.ih: include/%.idl $(SOMIR_IDLS) $(SOMIDL)
+	mkdir -p $(OS2_BUILD)/somir
+	$(SOMIDL) -I include -s ih -o $(OS2_BUILD)/somir $<
+
+$(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o): $(OS2_BUILD)/somir/%.o: somir/%.c $(OS2_BUILD)/somir/%.ih $(SOMIR_HEADERS) somir/irint.h $(HEADERS)
+	$(CC) $(SOMIR_CFLAGS) -c $< -o $@
+$(OS2_BUILD)/somir/irstore.o: somir/irstore.c $(SOMIR_HEADERS) somir/irint.h $(HEADERS)
+	mkdir -p $(OS2_BUILD)/somir
+	$(CC) $(SOMIR_CFLAGS) -c $< -o $@
+
+$(OS2_LIBSOMIR): $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/irstore.o
+	rm -f $@
+	$(AR) rcs $@ $^
+
+$(OS2_SOM_IR): $(SOMIR_IDLS) $(SOMIDL)
+	rm -f $@
+	for f in somobj somcls somcm $(SOMIR_CLASSES); do SOMIR=$@ $(SOMIDL) -I include -s ir include/$$f.idl > /dev/null || exit 1; done
+
 $(OS2_BUILD):
 	mkdir -p $@
 
 clean:
 	rm -rf build
 
-.PHONY: all clean wps
+.PHONY: all clean wps somir

@@ -64,6 +64,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "somir_file"
+path = "fuzz_targets/somir_file.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "lx_link"
 path = "fuzz_targets/lx_link.rs"
 test = false

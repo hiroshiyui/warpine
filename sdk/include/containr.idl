@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// containr.idl - Container, an Interface Repository object that holds others
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef containr_idl
+#define containr_idl
+
+#include <containd.idl>
+
+// The kinds contents and lookup_name may be limited to: a class name
+// ("AttributeDef", "ConstantDef", "ExceptionDef", "InterfaceDef",
+// "ModuleDef", "ParameterDef", "OperationDef", "TypeDef") or "all".
+typedef string InterfaceName;
+struct ContainerDescription { Contained contained_object; Identifier name; any value; };
+
+interface Container : SOMObject
+{
+    sequence<Contained> contents(in InterfaceName limit_type, in boolean exclude_inherited);
+    // The objects this one holds (an interface's inherited ones too unless
+    // exclude_inherited). Release each with somFree, SOMFree the buffer.
+    sequence<Contained> lookup_name(in Identifier search_name, in long levels_to_search,
+                                    in InterfaceName limit_type, in boolean exclude_inherited);
+    // The objects of that name held here (levels_to_search 1), or also in
+    // what they hold (-1: all levels).
+    sequence<ContainerDescription> describe_contents(in InterfaceName limit_type,
+                                                     in boolean exclude_inherited,
+                                                     in long max_returned_objs);
+    // contents and describe together (max_returned_objs -1: all).
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: contents, lookup_name, describe_contents;
+        filestem = containr;
+        functionprefix = contr_;
+        majorversion = 2;
+        minorversion = 3;
+    };
+#endif
+};
+
+#endif

@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// zoo.idl - the interfaces som_ir_test finds in the Interface Repository
+// (ADR-0145): somidl -s ir writes them into zoo.ir; the program only
+// reads their descriptions, so no class is implemented.
+#include <somobj.idl>
+
+module Zoo {
+    typedef long Count;
+    enum Kind { mammal, bird };
+    struct Tag { string label; Count n; };
+    const long LEGS = 4;
+    const string HOME = "Ark";
+    exception Escaped { string where; };
+
+    interface Animal : SOMObject
+    {
+        attribute string name;
+        readonly attribute Kind kind;
+        long feed(in Count portions, inout Tag tag, out string said) raises(Escaped) context("ZOO");
+        oneway void sleep();
+
+#ifdef __SOMIDL__
+        implementation {
+            releaseorder: _get_name, _set_name, _get_kind, feed, sleep;
+            majorversion = 1;
+            dllname = "zoo.dll";
+            long eaten;
+            feed: method;
+        };
+#endif
+    };
+
+    interface Bird : Animal
+    {
+        void fly(in long metres);
+    };
+};

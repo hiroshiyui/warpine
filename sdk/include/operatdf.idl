@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// operatdf.idl - OperationDef, an operation (a method, or an attribute's _get_ / _set_ method)
+// (ADR-0145; the SOMobjects Programmer's Reference, "Interface Repository
+// Framework Classes"). The implementation is Warpine's own (sdk/somir/).
+#ifndef operatdf_idl
+#define operatdf_idl
+
+#include <containd.idl>
+#include <containr.idl>
+#include <paramdef.idl>
+#include <excptdef.idl>
+
+interface OperationDef : Contained, Container
+{
+    enum OperationMode { NORMAL, ONEWAY };
+    attribute TypeCode result;
+    attribute OperationMode mode;
+    attribute sequence<ContextIdentifier> contexts;
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: _get_result, _set_result, _get_mode, _set_mode, _get_contexts, _set_contexts;
+        filestem = operatdf;
+        functionprefix = opdf_;
+        majorversion = 2;
+        minorversion = 3;
+        result: noset;
+        contexts: noset;
+        describe: override;
+        somDestruct: override;
+    };
+#endif
+};
+
+struct OperationDescription {
+    Identifier name;
+    RepositoryId id;
+    RepositoryId defined_in;
+    TypeCode result;
+    unsigned long mode;     // an OperationDef::OperationMode
+    sequence<ContextIdentifier> contexts;
+    sequence<ParameterDescription> parameter;
+    sequence<ExceptionDescription> exceptions;
+};
+
+#endif

@@ -18,5 +18,6 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(defs) = somidl::parse_in_memory(data) {
         let _ = somidl::dump::dump(&defs);
         let _ = somidl::emit_c::emit(&defs, "fuzz", &["h", "ih", "c", "def"]);
+        let _ = somidl::ir::write(&somidl::ir::build(&defs));
     }
 });

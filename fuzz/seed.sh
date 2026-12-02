@@ -16,7 +16,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi corpus/fileio16
+mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi corpus/fileio16
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -36,6 +36,10 @@ done < <(find ../samples ../sdk -type f -name '*.rc' -size -1024k -print0)
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/somidl/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples ../sdk ../vendor/watcom/samples -type f -name '*.idl' -size -1024k -print0 2>/dev/null)
+# somir_file: the Interface Repository files somidl -u wrote.
+while IFS= read -r -d '' f; do
+    cp -- "$f" "corpus/somir_file/$(sha256sum -- "$f" | cut -c1-16)"
+done < <(find ../samples ../sdk -type f -name '*.ir' -size -1024k -print0 2>/dev/null)
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/bitmap/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples ../sdk -type f -iname '*.bmp' -size -1024k -print0)

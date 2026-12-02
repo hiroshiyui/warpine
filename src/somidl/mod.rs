@@ -3,7 +3,8 @@
 // somidl, the SOM IDL compiler of Warpine's SDK (ADR-0122): the shared C
 // preprocessor (`src/cpp.rs`, with `__SOMIDL__` defined), the parser to a
 // syntax tree (`parser.rs`, `ast.rs`), `--dump` (`dump.rs`), and the C and
-// C++ emitters (`emit_c.rs`).
+// C++ emitters (`emit_c.rs`), and the
+// Interface Repository's file (`ir.rs`, ADR-0145).
 //
 // The including crate declares `mod cpp` (`#[path = "../cpp.rs"]`) at
 // its root, beside this module.
@@ -11,6 +12,7 @@
 pub mod ast;
 pub mod dump;
 pub mod emit_c;
+pub mod ir;
 pub mod parser;
 
 use crate::cpp::{Error, Preprocessor};

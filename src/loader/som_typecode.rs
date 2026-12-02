@@ -48,6 +48,10 @@ pub const TC_SET_ALIGNMENT: u32 = 3118;
 pub const TC_SIZE: u32 = 3119;
 /// `WrpTypeCodeConstant(kind)`: the `TC_*` constant of a kind.
 pub const TC_CONSTANT: u32 = 3120;
+/// `WrpTypeCodeNewV(words)`: `TypeCodeNew` with its arguments in an array
+/// (the kind first), for callers that build a struct's or union's
+/// members at run time (the Interface Repository, ADR-0145).
+pub const TC_NEW_V: u32 = 3121;
 
 /// A union member's flag in `TypeCodeNew`: a labelled case, or the
 /// default one (SOM Programming Reference).
@@ -358,6 +362,7 @@ impl Loader {
                 self.som_output(vcpu, out.into_bytes())
             }
             TC_CONSTANT => ok(self.tc_constant(a[0])),
+            TC_NEW_V => ok(self.tc_new(a[0])),
             _ => ok(0),
         }
     }
@@ -752,6 +757,14 @@ mod tests {
         assert_eq!(call(&l, TC_ALIGNMENT, &[tc_long]), 4);
         assert_eq!(printed(&l, call(&l, TC_CONSTANT, &[tk::OBJREF])), "TypeCodeNew (tk_objref, \"::SOMObject\")");
         assert_eq!(call(&l, TC_CONSTANT, &[tk::STRUCT]), 0);
+        // WrpTypeCodeNewV: the same arguments from an array.
+        let (name, field) = (g.string("pt"), g.string("x"));
+        let words = g.next;
+        for (i, w) in [tk::STRUCT, name, field, tc_long, 0].iter().enumerate() {
+            l.guest_write::<u32>(words + 4 * i as u32, *w).unwrap();
+        }
+        let st = call(&l, TC_NEW_V, &[words]);
+        assert_eq!(printed(&l, st), "TypeCodeNew (tk_struct, \"pt\", \"x\", TypeCodeNew (tk_long), NULL)");
     }
 
     /// TypeCode_parameter: an any naming the parameter's word, or the
