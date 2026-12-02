@@ -1005,23 +1005,69 @@ static BOOL insert_item( HWND menu, SHORT pos, ULONG id, USHORT style, HWND sub,
     return( (SHORT)SHORT1FROMMR( WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) ) ) != (SHORT)MIT_ERROR );
 }
 
+/* A submenu of `items` (id, text) for item `id` of `menu`. */
+static void insert_submenu( HWND menu, ULONG id, const char *text, const ULONG *ids, const char *const *texts, int n )
+{
+    HWND sub = WinCreateMenu( menu, NULL );
+    int  i;
+    if( !sub ) return;
+    for( i = 0; i < n; i++ ) insert_item( sub, MIT_END, ids[i], MIS_TEXT, NULLHANDLE, texts[i] );
+    insert_item( menu, MIT_END, id, MIS_TEXT | MIS_SUBMENU, sub, text );
+}
+
+/* A folder's open-view items (MENU_OPENVIEWPOPUP), as far as `flags` keeps
+ * them: Open (its views), Refresh, Arrange, Sort, Select (all or none),
+ * Close. The items and their order are Warpine's own. */
+static void open_view_items( HWND menu, ULONG flags )
+{
+    static const ULONG       view_ids[] = { WPMENUID_ICON, WPMENUID_TREE, WPMENUID_DETAILS };
+    static const char *const view_texts[] = { "~Icon view", "~Tree view", "~Details view" };
+    static const ULONG       sel_ids[] = { WPMENUID_SELALL, WPMENUID_DESELALL };
+    static const char *const sel_texts[] = { "Select ~all", "~Deselect all" };
+    if( flags & CTXT_OPEN ) insert_submenu( menu, WPMENUID_OPEN, "~Open", view_ids, view_texts, 3 );
+    if( flags & CTXT_REFRESH ) insert_item( menu, MIT_END, WPMENUID_REFRESH, MIS_TEXT, NULLHANDLE, "~Refresh" );
+    if( flags & CTXT_ARRANGE ) insert_item( menu, MIT_END, WPMENUID_ARRANGE, MIS_TEXT, NULLHANDLE, "~Arrange" );
+    if( flags & CTXT_SORT ) insert_item( menu, MIT_END, WPMENUID_SORT, MIS_TEXT, NULLHANDLE, "~Sort" );
+    if( flags & CTXT_SELECT ) insert_submenu( menu, WPMENUID_SELALL + 0x100, "Se~lect", sel_ids, sel_texts, 2 );
+    if( flags & CTXT_CLOSE ) insert_item( menu, MIT_END, WPMENUID_CLOSE, MIS_TEXT, NULLHANDLE, "C~lose" );
+}
+
 SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, HWND hwndClient, PPOINTL ptlPopupPt,
                                             ULONG ulMenuType, ULONG ulReserved )
 {
-    ULONG  flags = CTXT_OPEN | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
+    ULONG  type = ulMenuType & ~MENU_NODISPLAY;
+    ULONG  flags;
     HWND   menu;
     size_t i;
     (void)ulReserved;
-    if( ( ulMenuType & ~MENU_NODISPLAY ) != MENU_OBJECTPOPUP ) return( NULLHANDLE );
+    /* The object's pop-up menu, also as the title bar's pull-down; a
+     * folder's open-view menu. */
+    if( type != MENU_OBJECTPOPUP && type != MENU_TITLEBARPULLDOWN
+        && !( type == MENU_OPENVIEWPOPUP && _somIsA( somSelf, _WPFolder ) ) ) return( NULLHANDLE );
     if( !( menu = WinCreateMenu( HWND_DESKTOP, NULL ) ) ) return( NULLHANDLE );
-    if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
-    flags = _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE );
-    for( i = 0; i < sizeof( std_items ) / sizeof( std_items[0] ); i++ ) {
-        if( flags & std_items[i].ctxt ) insert_item( menu, MIT_END, std_items[i].id, MIS_TEXT, NULLHANDLE, std_items[i].text );
+    if( type == MENU_OPENVIEWPOPUP ) {
+        flags = CTXT_OPEN | CTXT_REFRESH | CTXT_ARRANGE | CTXT_SORT | CTXT_SELECT;
+        if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
+        open_view_items( menu, _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE ) );
+    } else {
+        flags = CTXT_OPEN | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
+        if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
+        flags = _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE );
+        for( i = 0; i < sizeof( std_items ) / sizeof( std_items[0] ); i++ ) {
+            if( flags & std_items[i].ctxt ) insert_item( menu, MIT_END, std_items[i].id, MIS_TEXT, NULLHANDLE, std_items[i].text );
+        }
+        _wpModifyPopupMenu( somSelf, menu, NULLHANDLE, (ULONG)MIT_END );
     }
-    _wpModifyPopupMenu( somSelf, menu, NULLHANDLE, (ULONG)MIT_END );
     if( !( ulMenuType & MENU_NODISPLAY ) ) {
         LONG x = ptlPopupPt ? ptlPopupPt->x : 0, y = ptlPopupPt ? ptlPopupPt->y : 0;
+        /* The title bar's pull-down drops from the top left (the
+         * Reference: the point is ignored for it). */
+        if( type == MENU_TITLEBARPULLDOWN && hwndClient ) {
+            RECTL r;
+            WinQueryWindowRect( hwndClient, &r );
+            x = 0;
+            y = r.yTop;
+        }
         if( !WinPopupMenu( hwndClient ? hwndClient : HWND_DESKTOP, hwndOwner, menu, x, y, 0, 0 ) ) {
             WinDestroyWindow( menu );
             return( NULLHANDLE );

@@ -719,6 +719,43 @@ static void view_checks( void )
         check( "CN_ENTER: the subfolder's own view opened",
                rec && _wpFindUseItem( (WPObject *)OBJECT_FROM_PREC( rec ), USAGE_OPENVIEW, NULL ) != NULL );
         if( rec ) _wpClose( (WPObject *)OBJECT_FROM_PREC( rec ) );
+        /* The open view's menu (MENU_OPENVIEWPOPUP): its views, Refresh,
+         * Arrange, Sort, Select; the title bar's pull-down is the object's
+         * menu. Select all / Deselect all, and Refresh bringing a new file in. */
+        {
+            HWND            m;
+            PMINIRECORDCORE r;
+            CNRINFO         info;
+            int             sel = 0, recs = 0;
+#define HAS_IN( m, id ) ( (BOOL)WinSendMsg( m, MM_ISITEMVALID, MPFROM2SHORT( id, TRUE ), 0 ) )
+            m = _wpDisplayMenu( dir, NULLHANDLE, NULLHANDLE, NULL, MENU_OPENVIEWPOPUP | MENU_NODISPLAY, 0 );
+            check( "MENU_OPENVIEWPOPUP: the views, Refresh, Arrange, Sort, Select all, Close",
+                   m && HAS_IN( m, WPMENUID_DETAILS ) && HAS_IN( m, WPMENUID_REFRESH ) && HAS_IN( m, WPMENUID_ARRANGE )
+                   && HAS_IN( m, WPMENUID_SORT ) && HAS_IN( m, WPMENUID_SELALL ) && HAS_IN( m, WPMENUID_CLOSE )
+                   && !HAS_IN( m, WPMENUID_DELETE ) );
+            if( m ) WinDestroyWindow( m );
+            check( "... none for an object that is no folder",
+                   obj && _wpDisplayMenu( obj, NULLHANDLE, NULLHANDLE, NULL, MENU_OPENVIEWPOPUP | MENU_NODISPLAY, 0 ) == NULLHANDLE );
+            m = _wpDisplayMenu( dir, NULLHANDLE, NULLHANDLE, NULL, MENU_TITLEBARPULLDOWN | MENU_NODISPLAY, 0 );
+            check( "MENU_TITLEBARPULLDOWN: the object's items", m && HAS_IN( m, WPMENUID_COPY ) && HAS_IN( m, WPMENUID_DELETE ) );
+            if( m ) WinDestroyWindow( m );
+            _wpMenuItemSelected( dir, icons, WPMENUID_SELALL );
+            for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+                 r && r != (PMINIRECORDCORE)-1;
+                 r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+                recs++;
+                if( r->flRecordAttr & CRA_SELECTED ) sel++;
+            }
+            check( "WPMENUID_SELALL: every record selected", recs > 0 && sel == recs );
+            _wpMenuItemSelected( dir, icons, WPMENUID_DESELALL );
+            check( "WPMENUID_DESELALL: none",
+                   WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_SELECTED ) ) == 0 );
+            make_file( "WPSVIEW\\c.txt", "c" );
+            check( "WPMENUID_REFRESH", _wpMenuItemSelected( dir, icons, WPMENUID_REFRESH ) );
+            memset( &info, 0, sizeof( info ) );
+            WinSendMsg( cnr, CM_QUERYCNRINFO, MPFROMP( &info ), MPFROMSHORT( sizeof( info ) ) );
+            check( "... the new file in the icon view", (int)info.cRecords == recs + 1 );
+        }
         /* a.txt (the first record) moved, as by the user. */
         rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
         aobj = rec ? (WPObject *)OBJECT_FROM_PREC( rec ) : NULL;

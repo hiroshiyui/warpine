@@ -79,6 +79,7 @@ interface WPFolder : WPFileSystem
         wpUnInitData: override;
         wpFree: override;
         wpOpen: override;
+        wpMenuItemSelected: override;
     };
 #endif
 };

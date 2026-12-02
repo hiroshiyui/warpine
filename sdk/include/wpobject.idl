@@ -121,6 +121,16 @@ const unsigned long WPMENUID_CREATESHADOW  = 0x0016;
 const unsigned long WPMENUID_PRINT         = 0x0017;
 const unsigned long WPMENUID_CLOSE         = 0x0018;
 const unsigned long WPMENUID_CREATEANOTHER = 0x0019;
+// A folder's open-view items (MENU_OPENVIEWPOPUP): its views, Refresh,
+// Arrange, Sort, Select all and Deselect all (Warpine's values).
+const unsigned long WPMENUID_ICON          = 0x001A;
+const unsigned long WPMENUID_TREE          = 0x001B;
+const unsigned long WPMENUID_DETAILS       = 0x001C;
+const unsigned long WPMENUID_REFRESH       = 0x001D;
+const unsigned long WPMENUID_ARRANGE       = 0x001E;
+const unsigned long WPMENUID_SORT          = 0x001F;
+const unsigned long WPMENUID_SELALL        = 0x0020;
+const unsigned long WPMENUID_DESELALL      = 0x0021;
 const unsigned long WPMENUID_USER          = 0x6500;
 
 // wpDelete's and wpConfirmDelete's results.

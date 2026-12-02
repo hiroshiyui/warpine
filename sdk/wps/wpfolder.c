@@ -383,7 +383,8 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
             WinQueryPointerPos( HWND_DESKTOP, &at );
             WinMapWindowPoints( HWND_DESKTOP, hwnd, &at, 1 );
             WinSetWindowULong( hwnd, QW_MENU_OBJ, (ULONG)obj );
-            if( obj ) _wpDisplayMenu( obj, hwnd, hwnd, &at, MENU_OBJECTPOPUP, 0 );
+            /* The view's background: the folder's open-view menu. */
+            if( obj ) _wpDisplayMenu( obj, hwnd, hwnd, &at, rec ? MENU_OBJECTPOPUP : MENU_OPENVIEWPOPUP, 0 );
             return( 0 );
         }
         break;
@@ -623,6 +624,69 @@ SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulVie
     _wpRegisterView( somSelf, frame, name );
     WinShowWindow( frame, TRUE );
     return( frame );
+}
+
+/* The container of `frame`'s folder view, or of the folder's first open
+ * view without one. */
+static HWND menu_cnr( WPFolder *somSelf, HWND frame )
+{
+    PUSEITEM u = NULL;
+    if( frame ) return( view_cnr( WinWindowFromID( frame, FID_CLIENT ) ) );
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        PVIEWITEM v = (PVIEWITEM)( u + 1 );
+        if( v->hwndCnr ) return( v->hwndCnr );
+    }
+    return( NULLHANDLE );
+}
+
+/* Every open view of the folder filled again from the directory: new
+ * entries come in (TODO(unverified): entries gone stay until their objects
+ * go). */
+static void refresh_views( WPFolder *somSelf )
+{
+    WPFolderData *somThis = WPFolderGetData( somSelf );
+    PUSEITEM      u = NULL;
+    _flags = 0;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        PVIEWITEM v = (PVIEWITEM)( u + 1 );
+        if( !v->hwndCnr ) continue;
+        empty_view( somSelf, v->hwndCnr );
+        fill_view( somSelf, v->hwndCnr, v->view );
+    }
+    if( !_flags ) _wpPopulate( somSelf, 0, NULL, FALSE );
+}
+
+/* A folder's open-view items (wpDisplayMenu's MENU_OPENVIEWPOPUP); the
+ * rest are WPObject's. `hwndFrame` is the view's frame (NULLHANDLE: the
+ * folder's first open view). */
+SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFrame, ULONG ulMenuId )
+{
+    HWND            cnr;
+    PMINIRECORDCORE r;
+    switch( ulMenuId ) {
+    case WPMENUID_ICON:    return( _wpViewObject( somSelf, NULLHANDLE, OPEN_CONTENTS, 0 ) != NULLHANDLE );
+    case WPMENUID_TREE:    return( _wpViewObject( somSelf, NULLHANDLE, OPEN_TREE, 0 ) != NULLHANDLE );
+    case WPMENUID_DETAILS: return( _wpViewObject( somSelf, NULLHANDLE, OPEN_DETAILS, 0 ) != NULLHANDLE );
+    case WPMENUID_REFRESH:
+        refresh_views( somSelf );
+        return( TRUE );
+    case WPMENUID_ARRANGE:
+    case WPMENUID_SORT:
+    case WPMENUID_SELALL:
+    case WPMENUID_DESELALL:
+        if( !( cnr = menu_cnr( somSelf, hwndFrame ) ) ) return( FALSE );
+        if( ulMenuId == WPMENUID_ARRANGE ) return( (BOOL)WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 ) );
+        if( ulMenuId == WPMENUID_SORT ) return( (BOOL)WinSendMsg( cnr, CM_SORTRECORD, MPFROMP( by_title ), 0 ) );
+        for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+             r && r != (PMINIRECORDCORE)-1;
+             r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( r ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) {
+            WinSendMsg( cnr, CM_SETRECORDEMPHASIS, MPFROMP( r ),
+                        MPFROM2SHORT( ulMenuId == WPMENUID_SELALL, CRA_SELECTED ) );
+        }
+        return( TRUE );
+    default:
+        return( WPFolder_parent_WPFileSystem_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
+    }
 }
 
 /* ---- M_WPFolder ---- */
