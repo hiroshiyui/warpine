@@ -31,6 +31,9 @@
 //!   local dictionary, that dictionary's entry count (a byte), the length of
 //!   its encoded text (`u16`), the text, then the local dictionary: a `u16`
 //!   global word index per entry. A panel's text is its cells' in order.
+//! - Formatted panels (ADR-0146): [`panel_lines`] follows the escape
+//!   sequences `cell.hpp` lists — margins, styles, examples, links, hidden
+//!   text — into [`Line`]s of styled [`Span`]s.
 //! - Encoded text (`cell.hpp`, `text.cpp`, `link.cpp`): a byte below `0xFA`
 //!   is a word (its local dictionary entry); `0xFA` ends a paragraph, `0xFB`
 //!   centres, `0xFC` toggles automatic spacing (on at each cell's start: a
@@ -400,6 +403,221 @@ fn decode_cell(cell: &Cell, dict: &[&[u8]], out: &mut Vec<u8>) -> Result<(), Ipf
     Ok(())
 }
 
+// ── Formatted panels (ADR-0146) ─────────────────────────────────────────
+
+/// Escape sequence types (wipfc's `cell.hpp`).
+const ESC_LEFT_MARGIN: u8 = 0x02;
+const ESC_RIGHT_MARGIN: u8 = 0x03;
+const ESC_STYLE: u8 = 0x04;
+const ESC_LINK: u8 = 0x05;
+const ESC_FOOTNOTE: u8 = 0x07;
+const ESC_END_LINK: u8 = 0x08;
+const ESC_BEGIN_MONO: u8 = 0x0B;
+const ESC_END_MONO: u8 = 0x0C;
+const ESC_LAUNCH: u8 = 0x10;
+const ESC_MARGIN_NEW_LINE: u8 = 0x11;
+const ESC_MARGIN_FIT: u8 = 0x12;
+const ESC_INFORM: u8 = 0x16;
+const ESC_HIDE: u8 = 0x17;
+const ESC_END_HIDE: u8 = 0x18;
+const ESC_BEGIN_LINES: u8 = 0x1A;
+const ESC_END_LINES: u8 = 0x1B;
+const ESC_NOTE_MARGIN: u8 = 0x1C;
+const ESC_EXTERNAL: u8 = 0x1D;
+
+/// Style bits of a [`Span`]: `ESC_STYLE`'s argument is italic (1), bold
+/// (2) and underscored (4) combined; monospace is Warpine's own bit.
+pub const STYLE_ITALIC: u8 = 0x01;
+pub const STYLE_BOLD: u8 = 0x02;
+pub const STYLE_UNDERLINE: u8 = 0x04;
+pub const STYLE_MONO: u8 = 0x08;
+const STYLE_HP_MASK: u8 = 0x07;
+
+/// Where a link leads.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Link {
+    /// A panel of this file, by TOC index (`:link reftype=hd`).
+    Panel(u16),
+    /// A footnote panel, by TOC index (`reftype=fn`).
+    Footnote(u16),
+    /// A program to start (`reftype=launch`): its command.
+    Launch(Vec<u8>),
+    /// A message to the application (`reftype=inform`): its number.
+    Inform(u16),
+    /// A panel of another file by resource id.
+    External(u16),
+}
+
+/// A run of text in one style, maybe a link.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Span {
+    pub text: Vec<u8>,
+    pub style: u8,
+    pub link: Option<Link>,
+}
+
+/// One line of a formatted panel: its left margin (in character cells)
+/// and its spans.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Line {
+    pub indent: u8,
+    pub spans: Vec<Span>,
+}
+
+/// The most lines decoded of one panel (a bound on hostile files).
+pub const MAX_PANEL_LINES: usize = 65_536;
+
+/// Builds a panel's lines while its cells are decoded.
+#[derive(Default)]
+struct LineBuilder {
+    lines: Vec<Line>,
+    cur: Line,
+    margin: u8,
+    /// `:nt.`'s margin, until the paragraph ends.
+    note_margin: Option<u8>,
+    style: u8,
+    link: Option<Link>,
+}
+
+impl LineBuilder {
+    fn column(&self) -> usize {
+        self.cur.indent as usize + self.cur.spans.iter().map(|s| s.text.len()).sum::<usize>()
+    }
+
+    fn push_text(&mut self, text: &[u8]) {
+        let same = self.cur.spans.last().is_some_and(|s| s.style == self.style && s.link == self.link);
+        if !same {
+            self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone() });
+        }
+        if let Some(s) = self.cur.spans.last_mut() { s.text.extend_from_slice(text); }
+    }
+
+    fn end_line(&mut self) {
+        if let Some(s) = self.cur.spans.last_mut() {
+            while s.text.last() == Some(&b' ') { s.text.pop(); }
+        }
+        self.cur.spans.retain(|s| !s.text.is_empty());
+        let next = Line { indent: self.note_margin.unwrap_or(self.margin), spans: Vec::new() };
+        let done = std::mem::replace(&mut self.cur, next);
+        if (!done.spans.is_empty() || self.lines.last().is_some_and(|l| !l.spans.is_empty())) && self.lines.len() < MAX_PANEL_LINES {
+            self.lines.push(done);
+        }
+    }
+
+    fn end_paragraph(&mut self) {
+        let had = !self.cur.spans.is_empty();
+        self.end_line();
+        self.note_margin = None;
+        self.cur.indent = self.margin;
+        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line { indent: 0, spans: Vec::new() }); }
+    }
+
+    fn set_margin(&mut self, m: u8, new_line: bool) {
+        if new_line && !self.cur.spans.is_empty() { self.end_line(); }
+        self.margin = m;
+        if self.cur.spans.is_empty() { self.cur.indent = m; }
+    }
+}
+
+/// The formatted lines of TOC entry `entry`'s panel (ADR-0146): margins
+/// (`:lm.`, list items, `:nt.`), styles (`:hp#.`), monospaced examples and
+/// `:lines.` blocks, links and their targets; hidden text (`:hide.`),
+/// images and colours are left out. A word index outside a dictionary is
+/// malformed.
+pub fn panel_lines(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocEntry) -> Result<Vec<Line>, IpfError> {
+    let mut b = LineBuilder::default();
+    for &index in &entry.cells {
+        let cell = parse_cell(data, header, index)?;
+        format_cell(&cell, dict, &mut b)?;
+    }
+    b.end_line();
+    while b.lines.last().is_some_and(|l| l.spans.is_empty()) { b.lines.pop(); }
+    Ok(b.lines)
+}
+
+/// The text of `lines`: each line's margin as spaces, its spans' text,
+/// CR LF after each.
+pub fn lines_text(lines: &[Line]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for l in lines {
+        out.extend(std::iter::repeat_n(b' ', l.indent as usize));
+        for s in &l.spans { out.extend_from_slice(&s.text); }
+        out.extend_from_slice(b"\r\n");
+    }
+    out
+}
+
+/// Decode cell `cell` into `b`.
+fn format_cell(cell: &Cell, dict: &[&[u8]], b: &mut LineBuilder) -> Result<(), IpfError> {
+    let mut spacing = true;
+    let mut hidden = false;
+    let mut i = 0;
+    while let Some(&c) = cell.text.get(i) {
+        i += 1;
+        if c == TEXT_ESCAPE {
+            let size = *cell.text.get(i).ok_or(IpfError::Malformed("escape sequence"))? as usize;
+            if size < 2 { return Err(IpfError::Malformed("escape sequence")); }
+            let ty = cell.text.get(i + 1).copied().unwrap_or(0);
+            let args = cell.text.get(i + 2..i + size).unwrap_or(&[]);
+            i += size;
+            if hidden { if ty == ESC_END_HIDE { hidden = false; } continue; }
+            escape(b, ty, args, &mut hidden);
+            continue;
+        }
+        if hidden { continue; }
+        match c {
+            TEXT_PARAGRAPH => b.end_paragraph(),
+            TEXT_LINE_BREAK => b.end_line(),
+            TEXT_CENTER => {}
+            TEXT_TOGGLE_SPACING => spacing = !spacing,
+            TEXT_SPACE => b.push_text(b" "),
+            w => {
+                let word = cell.local.get(w as usize).and_then(|&g| dict.get(g as usize))
+                    .ok_or(IpfError::Malformed("word index"))?;
+                b.push_text(word);
+                if spacing && b.style & STYLE_MONO == 0 { b.push_text(b" "); }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Apply escape sequence `ty` with `args` to `b`.
+fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
+    let byte = args.first().copied().unwrap_or(0);
+    let word = u16_at(args, 0).unwrap_or(0);
+    match ty {
+        // The margin counts columns from 1 (`:lm margin=1` is none; wipfc
+        // writes 0 for a list's none too).
+        ESC_LEFT_MARGIN | ESC_MARGIN_FIT => b.set_margin(byte.saturating_sub(1), false),
+        ESC_MARGIN_NEW_LINE => b.set_margin(byte.saturating_sub(1), true),
+        ESC_NOTE_MARGIN => {
+            let col = b.column().min(u8::MAX as usize) as u8;
+            b.note_margin = Some(col);
+        }
+        ESC_STYLE => b.style = (b.style & !STYLE_HP_MASK) | (byte & STYLE_HP_MASK),
+        // An example or a :lines. block starts a line of its own; in it the
+        // text's own spaces count (no automatic spacing).
+        ESC_BEGIN_MONO | ESC_BEGIN_LINES => {
+            if !b.cur.spans.is_empty() { b.end_line(); }
+            b.style |= STYLE_MONO;
+        }
+        ESC_END_MONO | ESC_END_LINES => {
+            if !b.cur.spans.is_empty() { b.end_line(); }
+            b.style &= !STYLE_MONO;
+        }
+        ESC_LINK => b.link = Some(Link::Panel(word)),
+        ESC_FOOTNOTE => b.link = Some(Link::Footnote(word)),
+        ESC_LAUNCH => b.link = Some(Link::Launch(args.get(1..).unwrap_or(&[]).to_vec())),
+        ESC_INFORM => b.link = Some(Link::Inform(word)),
+        ESC_EXTERNAL => b.link = Some(Link::External(word)),
+        ESC_END_LINK => b.link = None,
+        ESC_HIDE => *hidden = true,
+        ESC_RIGHT_MARGIN => {}
+        _ => {}
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -519,6 +737,42 @@ mod tests {
 
     /// A file with a dictionary and one cell after a header: words,
     /// spacing toggles, line ends and an escape sequence decode to text.
+    /// The escape sequences wipfc writes, decoded into lines (ADR-0146):
+    /// styles, margins (counted from 1), an example with its own spacing,
+    /// a link, hidden text, :nt.'s margin reset at the paragraph's end.
+    #[test]
+    fn formatted_lines_follow_the_escape_sequences() {
+        let dict: Vec<&[u8]> = vec![b"Plain", b"bold", b"two", b"  ", b"kept", b"See", b"it", b"Secret", b"Note:", b"more"];
+        let esc = |ty: u8, args: &[u8]| { let mut v = vec![TEXT_ESCAPE, args.len() as u8 + 2, ty]; v.extend_from_slice(args); v };
+        let mut text = vec![TEXT_PARAGRAPH, 0];
+        text.extend(esc(ESC_STYLE, &[2])); text.push(1); text.extend(esc(ESC_STYLE, &[0]));
+        text.extend(esc(ESC_LEFT_MARGIN, &[5])); text.push(TEXT_PARAGRAPH); text.push(0);
+        text.extend(esc(ESC_LEFT_MARGIN, &[1]));
+        text.extend(esc(ESC_BEGIN_MONO, &[])); text.extend([2, 3, 4, TEXT_LINE_BREAK]); text.extend(esc(ESC_END_MONO, &[]));
+        text.push(TEXT_PARAGRAPH); text.push(5);
+        text.extend(esc(ESC_LINK, &[1, 0])); text.push(6); text.extend(esc(ESC_END_LINK, &[]));
+        text.extend(esc(ESC_HIDE, b"x")); text.push(7); text.extend(esc(ESC_END_HIDE, &[]));
+        text.push(TEXT_PARAGRAPH); text.push(8); text.extend(esc(ESC_NOTE_MARGIN, &[])); text.extend([9, TEXT_LINE_BREAK, 9]);
+        text.push(TEXT_PARAGRAPH); text.push(9);
+        let cell = Cell { local: (0..dict.len() as u16).collect(), text: &text };
+        let mut b = LineBuilder::default();
+        format_cell(&cell, &dict, &mut b).unwrap();
+        b.end_line();
+        let shown = String::from_utf8(lines_text(&b.lines)).unwrap();
+        assert_eq!(shown, "Plain bold\r\n\r\n    Plain\r\ntwo  kept\r\n\r\nSee it\r\n\r\nNote: more\r\n      more\r\n\r\nmore\r\n");
+        let first = &b.lines[0].spans;
+        assert_eq!((first[0].style, first[1].style, first[1].text.as_slice()), (0, STYLE_BOLD, &b"bold"[..]));
+        assert_eq!(b.lines[3].spans[0].style, STYLE_MONO, "the example");
+        let see = &b.lines[5].spans;
+        assert_eq!((see[1].text.as_slice(), see[1].link.clone()), (&b"it"[..], Some(Link::Panel(1))));
+        assert!(!shown.contains("Secret"), "hidden text left out");
+        // Hostile: an escape running past the cell is malformed, not a panic.
+        let short = Cell { local: vec![], text: &[TEXT_ESCAPE, 1] };
+        assert!(format_cell(&short, &dict, &mut LineBuilder::default()).is_err());
+        let past = Cell { local: vec![], text: &[TEXT_ESCAPE, 40, ESC_LINK] };
+        assert!(format_cell(&past, &dict, &mut LineBuilder::default()).is_ok(), "arguments past the end read as zero");
+    }
+
     #[test]
     fn panel_text_decodes_words_spacing_and_escapes() {
         let mut f = vec![0u8; HEADER_SIZE];

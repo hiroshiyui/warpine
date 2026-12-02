@@ -85,7 +85,8 @@ pub fn find_panel(data: &[u8], key: &PanelKey) -> Result<Option<Panel>, u32> {
     let Some(i) = toc_index else { return Ok(None) };
     let toc = ipf::parse_toc(data, &header).map_err(bad)?;
     let entry = toc.get(i as usize).ok_or(HMERR_INVALID_LIB_FILE)?;
-    let text = ipf::panel_text(data, &header, &dict, entry).map_err(bad)?;
+    // Its formatted lines (ADR-0146), margins as indentation.
+    let text = ipf::lines_text(&ipf::panel_lines(data, &header, &dict, entry).map_err(bad)?);
     Ok(Some(Panel { title: entry.title.clone(), text }))
 }
 

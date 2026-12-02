@@ -126,13 +126,14 @@ fn print_inf_toc(path: Option<&str>) -> i32 {
     0
 }
 
-/// `warpine --inf-panel <file> <title or number>`: the plain text of the
+/// `warpine --inf-panel <file> <title or number>`: the text (formatted
+/// lines, ADR-0146: margins as indentation) of the
 /// panels whose title contains the text (case-insensitive), or of TOC
 /// entry `number`, as codepage 850 text converted to UTF-8.
 const INF_PANEL_SWITCH: &str = "--inf-panel";
 
 fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
-    use loader::ipf_file::{panel_text, parse_dictionary, parse_header, parse_toc};
+    use loader::ipf_file::{panel_lines, parse_dictionary, parse_header, parse_toc};
     let (Some(path), Some(which)) = (path, which) else {
         eprintln!("usage: warpine {INF_PANEL_SWITCH} <file.inf|file.hlp> <title text or TOC number>");
         return 1;
@@ -160,8 +161,12 @@ fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
     use std::io::Write;
     let mut out = std::io::stdout().lock();
     for i in picked {
-        let text = match panel_text(&data, &header, &dict, &toc[i]) {
-            Ok(t) => decode(&t),
+        let text = match panel_lines(&data, &header, &dict, &toc[i]) {
+            Ok(lines) => lines.iter().map(|l| {
+                let mut t: Vec<u8> = vec![b' '; l.indent as usize];
+                for s in &l.spans { t.extend_from_slice(&s.text); }
+                decode(&t) + "\n"
+            }).collect(),
             Err(e) => format!("(unreadable: {e:?})\n"),
         };
         if writeln!(out, "== {i}: {}\n{text}", decode(&toc[i].title)).is_err() { break; }

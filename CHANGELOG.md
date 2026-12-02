@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Formatted help panels** (ADR-0146): the INF / HLP reader decodes a panel's escape sequences (wipfc's `cell.hpp`) into lines of styled spans with their links — margins, list items, `:xmp.` examples with their own spacing, `:nt.` notes, `:hp#.` styles, `:link.` targets — leaving hidden text out. The help window and `warpine --inf-panel` show panels with their margins and examples laid out; every panel of the local corpus decodes.
 - **Workplace Shell drag and drop, wider**: a folder view drags every selected record when the dragged one is selected, and a folder takes files dropped from other programs (`DRM_OS2FILE` items) as the objects of their paths. `wps_object_test`: 260 checks.
 - **A conditional cascade's default is drawn with a check mark** (PM Reference, `MS_CONDITIONALCASCADE`), without the item's attributes changing for the program.
 - **`DM_DRAGERROR`'s answers**: a file dropped on a `DrgAcceptDroppedFiles` window that cannot be copied or moved now waits for the window's answer (EDM/2, `DM_DRAGERROR`): `DME_IGNORECONTINUE` goes on with the next file, `DME_IGNOREABORT` stops, `DME_RETRY` tries again, `DME_REPLACE` replaces the file at the destination, and a string handle names a new target. `pm_dropfiles_test`: 57 checks.

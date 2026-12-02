@@ -10,4 +10,15 @@
 :p.An extended entry: its origin and size are given.
 :h1 hide res=103.Hidden panel
 :p.Not in the contents.
+:h1 res=104.Formatting
+:p.Plain, :hp2.bold:ehp2. and :hp1.italic:ehp1. words.
+:lm margin=5.
+:p.An indented paragraph.
+:lm margin=1.
+:xmp.
+two  spaces kept
+:exmp.
+:p.See :link reftype=hd res=101.the details:elink..
+:hide key='x'.Secret text:ehide.
+:p.Done.
 :euserdoc.
