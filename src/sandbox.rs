@@ -130,7 +130,7 @@ pub fn policy(drives: &[Drive], program: Option<&Path>, env: &dyn Fn(&str) -> Op
         if let Ok(text) = std::fs::read_to_string(&script)
             && let Ok(steps) = crate::gui::gui_script::parse(&text) {
             for step in steps {
-                if let crate::gui::gui_script::Action::Dump(path) = step.action {
+                if let crate::gui::gui_script::Action::Dump(path, _) = step.action {
                     p.read_write.extend(path.parent().map(Path::to_path_buf));
                 }
             }

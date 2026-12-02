@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Animated screenshots**: the GUI script's new `pdump PATH` writes the desktop with the pointer drawn in (its current shape and frame, at the scripted pointer's place), and `snap-screenshots`' `snap.sh` takes a series of them (`SNAP_ANIMATE`, `SNAP_ARGS`) into a looping animated WebP or GIF; the README shows a Workplace Shell drag and a frame being resized.
 - **An animated wait pointer and mini icons** (ADR-0147 addendum): the wait pointer turns through Breeze's 23 frames every 30 ms (on the desktop server and a local desktop), and each system icon has a 16 × 16 form that containers' mini and tree views and small value-set items use instead of shrinking the 32 × 32 one.
 - **Icons with soft edges** (ADR-0147 addendum): system icons and loaded icons are blended with their alpha (`DrawOp::BlitAlpha`, source over) in message boxes, static controls, value sets and containers, so Breeze's anti-aliased edges are no longer cut to opaque or transparent.
 - **Help files in their own codepage**: the INF / HLP reader takes a file's codepage from its NLS table (the country record, ADR-0132 addendum); the help window and `warpine --inf-panel` decode titles and text in it, so a Japanese book (codepage 932) reads correctly. Files without one stay in 850.

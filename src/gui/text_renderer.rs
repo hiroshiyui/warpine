@@ -671,7 +671,7 @@ impl TextModeRenderer for SdlTextRenderer {
         let due = self.script.as_mut().map(super::gui_script::GuiScript::due).unwrap_or_default();
         for input in due {
             match input {
-                super::gui_script::Input::Dump(path) => dumps.push(path),
+                super::gui_script::Input::Dump(path, _) => dumps.push(path),
                 input => events.extend(crate::gui::sdl_renderer::script_input_to_event(&input)),
             }
         }

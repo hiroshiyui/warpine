@@ -65,6 +65,10 @@
 //!   `key space`).
 //! * `dump PATH` — write the desktop as a binary PPM (P6) image. The path is
 //!   the rest of the line.
+//! * `pdump PATH` — the same with the pointer drawn in (the host cursor is
+//!   not part of the desktop): its current shape, an animated pointer's
+//!   current frame, at the scripted pointer's last place. Animated
+//!   screenshots are a series of them (`snap.sh --animate`).
 //! * `quit` — end the session as if the desktop window had been closed.
 //!
 //! Steps never interleave: a step whose time falls inside a preceding `drag`
@@ -239,7 +243,8 @@ pub enum Action {
     Drop { x: i32, y: i32, path: PathBuf },
     Key { key: Key, mods: Mods },
     Text(String),
-    Dump(PathBuf),
+    /// `dump PATH` (`false`), or `pdump PATH` (`true`: the pointer drawn in).
+    Dump(PathBuf, bool),
     Quit,
 }
 
@@ -265,7 +270,9 @@ pub enum Input {
     Wheel { x: i32, y: i32, steps: i32 },
     /// Host file `path` dropped at `(x, y)`.
     Drop { x: i32, y: i32, path: String },
-    Dump(PathBuf),
+    /// Write the desktop to the path; with `Some((x, y))` the pointer is
+    /// drawn in at the scripted pointer's place (`pdump`).
+    Dump(PathBuf, Option<(i32, i32)>),
     Quit,
 }
 
@@ -378,7 +385,8 @@ impl Action {
                     }
                 }
             }
-            Action::Dump(path) => out.push((at, Input::Dump(path.clone()))),
+            // pdump's place is filled in from the moves before it (GuiScript::new).
+            Action::Dump(path, pointer) => out.push((at, Input::Dump(path.clone(), pointer.then_some((-1, -1))))),
             Action::Quit => out.push((at, Input::Quit)),
         }
         out
@@ -473,8 +481,9 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             // contain spaces.
             "text" if args.is_empty() => return Err(err("text needs a string")),
             "text" => Action::Text(args.to_string()),
-            "dump" if args.is_empty() => return Err(err("dump needs a file path")),
-            "dump" => Action::Dump(PathBuf::from(args)),
+            "dump" | "pdump" if args.is_empty() => return Err(err("dump needs a file path")),
+            "dump" => Action::Dump(PathBuf::from(args), false),
+            "pdump" => Action::Dump(PathBuf::from(args), true),
             "quit" if args.is_empty() => Action::Quit,
             "quit" => return Err(err("unexpected extra arguments")),
             _ => return Err(err(
@@ -506,6 +515,17 @@ impl GuiScript {
             let events = step.action.expand(step.at_ms.max(busy_until));
             busy_until = events.last().map_or(busy_until, |e| e.0);
             pending.extend(events);
+        }
+        // A pdump draws the pointer where the scripted pointer last was.
+        let mut at = (0, 0);
+        for (_, input) in pending.iter_mut() {
+            match input {
+                Input::MouseDown { x, y, .. } | Input::MouseDoubleDown { x, y, .. } | Input::MouseDrag { x, y, .. }
+                | Input::MouseMove { x, y } | Input::MouseUp { x, y, .. } | Input::Wheel { x, y, .. }
+                | Input::Drop { x, y, .. } => at = (*x, *y),
+                Input::Dump(_, Some(p)) => *p = at,
+                _ => {}
+            }
         }
         GuiScript { pending, started: None }
     }
@@ -575,6 +595,21 @@ pub fn write_ppm(path: &Path, pixels: &[u32], width: u32, height: u32) -> std::i
 mod tests {
     use super::*;
 
+    /// pdump draws the pointer where the scripted pointer last was; dump
+    /// does not.
+    #[test]
+    fn pdump_takes_the_pointers_last_place() {
+        let steps = parse("100 move 10 20\n200 pdump /tmp/a.ppm\n300 click 50 60\n400 pdump /tmp/b.ppm\n500 dump /tmp/c.ppm\n").unwrap();
+        let mut script = GuiScript::new(steps);
+        let dumps: Vec<_> = script.due_at(10_000).into_iter().filter_map(|i| match i {
+            Input::Dump(p, at) => Some((p, at)),
+            _ => None,
+        }).collect();
+        assert_eq!(dumps, [(PathBuf::from("/tmp/a.ppm"), Some((10, 20))), (PathBuf::from("/tmp/b.ppm"), Some((50, 60))),
+                           (PathBuf::from("/tmp/c.ppm"), None)]);
+        assert!(parse("100 pdump\n").is_err(), "a path is needed");
+    }
+
     fn mods(shift: bool, ctrl: bool, alt: bool) -> Mods { Mods { shift, ctrl, alt, ..Mods::default() } }
 
     /// `caps+` / `num+` are lock states: in every event's modifiers, no
@@ -634,7 +669,7 @@ mod tests {
         assert_eq!(steps, vec![
             Step { at_ms: 800, action: Action::Click { x: 52, y: 62 } },
             Step { at_ms: 800, action: Action::Click { x: 1, y: 2 } },
-            Step { at_ms: 2600, action: Action::Dump(PathBuf::from("/tmp/my shots/about.ppm")) },
+            Step { at_ms: 2600, action: Action::Dump(PathBuf::from("/tmp/my shots/about.ppm"), false) },
             Step { at_ms: 2700, action: Action::Quit },
         ]);
         assert_eq!(parse("").unwrap(), vec![]);
@@ -657,7 +692,7 @@ mod tests {
             Action::Key { key: Key::F(4), mods: mods(false, false, true) },
             Action::Text("Hello, wörld  日本".into()),
             // Runs of blanks before the action do not leak into its argument.
-            Action::Dump(PathBuf::from("/tmp/a b.ppm")),
+            Action::Dump(PathBuf::from("/tmp/a b.ppm"), false),
             Action::Move { x: 12, y: 34 },
         ]);
         assert_eq!(Action::Move { x: 12, y: 34 }.expand(5), vec![(5, Input::MouseMove { x: 12, y: 34 })]);

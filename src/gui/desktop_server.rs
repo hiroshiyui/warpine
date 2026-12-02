@@ -104,6 +104,8 @@ impl Client {
 /// A scripted `dump` in progress.
 struct Dump {
     path: PathBuf,
+    /// `pdump`: the pointer drawn in at this place.
+    pointer: Option<(i32, i32)>,
     deadline: Instant,
     /// The flush sent once input is drained: its token and the clients
     /// that have not answered.
@@ -324,8 +326,8 @@ impl Server {
         while self.dump.is_none() {
             let Some(step) = self.script_backlog.pop_front() else { break };
             match step {
-                gui_script::Input::Dump(path) => {
-                    self.dump = Some(Dump { path, deadline: Instant::now() + DUMP_TIMEOUT, flush: None });
+                gui_script::Input::Dump(path, pointer) => {
+                    self.dump = Some(Dump { path, pointer, deadline: Instant::now() + DUMP_TIMEOUT, flush: None });
                 }
                 gui_script::Input::Quit => self.begin_quit(),
                 gui_script::Input::Drop { x, y, path } => {
@@ -397,10 +399,13 @@ impl Server {
         if dump.flush.as_ref().is_some_and(|(_, w)| !w.is_empty()) && !late {
             return;
         }
-        let path = self.dump.take().map(|d| d.path).expect("dump in progress");
+        let (path, pointer) = self.dump.take().map(|d| (d.path, d.pointer)).expect("dump in progress");
         self.full = true;
         self.compose();
-        let (pixels, w, h) = self.comp.snapshot();
+        let (mut pixels, w, h) = self.comp.snapshot();
+        if let (Some(at), Some(img)) = (pointer, self.pointer.current_image()) {
+            super::pointer::draw_pointer_into(&mut pixels, w, h, &img, at);
+        }
         if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h) {
             eprintln!("warpine: cannot write {}: {e}", path.display());
         }

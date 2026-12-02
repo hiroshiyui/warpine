@@ -134,6 +134,18 @@ impl HostPointer {
 }
 
 impl HostPointer {
+    /// The image of the pointer shown now (a system pointer's from the
+    /// assets pack, the wait pointer's current frame), for a `pdump`;
+    /// `None` when hidden or without an image.
+    pub fn current_image(&self) -> Option<Arc<PointerImage>> {
+        match self.shown.as_ref()? {
+            PointerShape::Image(img) => Some(img.clone()),
+            PointerShape::System(SystemPointer::Wait) if self.next_frame.is_some() =>
+                super::assets::wait_frames().get(self.frame).cloned(),
+            PointerShape::System(sp) => super::assets::pointer(*sp),
+        }
+    }
+
     /// Show the animated wait pointer's first frame; false when its frames
     /// cannot be made (the still pointer shows then).
     fn start_wait(&mut self) -> bool {
@@ -171,6 +183,23 @@ fn next_wait_frame(frame: usize, n: usize) -> usize {
     (frame + 1) % n.max(1)
 }
 
+/// Draw pointer image `img` into `pixels` (`width` × `height`, 0x00RRGGBB,
+/// top row first) with its hot spot at `(x, y)`, blended by its alpha.
+pub fn draw_pointer_into(pixels: &mut [u32], width: u32, height: u32, img: &PointerImage, (x, y): (i32, i32)) {
+    let (ox, oy) = (x - img.hot_x, y - img.hot_y);
+    for row in 0..img.height as i32 {
+        for col in 0..img.width as i32 {
+            let (px, py) = (ox + col, oy + row);
+            if px < 0 || py < 0 || px >= width as i32 || py >= height as i32 { continue; }
+            let i = ((row as u32 * img.width + col as u32) * 4) as usize;
+            let Some(c) = img.rgba.get(i..i + 4) else { continue };
+            let argb = (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32;
+            let at = py as usize * width as usize + px as usize;
+            if let Some(d) = pixels.get_mut(at) { *d = super::surface::blend_over(argb, *d); }
+        }
+    }
+}
+
 /// An SDL colour cursor of `img`.
 fn color_cursor(img: &PointerImage) -> Result<Cursor, sdl3::Error> {
     let mut surface = sdl3::surface::Surface::new(img.width, img.height, PixelFormat::RGBA32)?;
@@ -189,6 +218,21 @@ fn color_cursor(img: &PointerImage) -> Result<Cursor, sdl3::Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A pointer drawn into a picture lands with its hot spot on the point
+    /// and is blended; what falls outside is clipped.
+    #[test]
+    fn a_pointer_is_drawn_into_a_picture() {
+        let img = PointerImage { width: 2, height: 2, hot_x: 1, hot_y: 1,
+                                 rgba: vec![255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 128] };
+        let mut px = vec![0x00FF_FFFF; 9];
+        draw_pointer_into(&mut px, 3, 3, &img, (1, 1));
+        assert_eq!(px[0], 0x00FF_0000, "the top-left pel, opaque red");
+        assert_eq!(px[1], 0x00FF_FFFF, "a transparent pel");
+        assert_eq!(px[4], 0x007F_FF7F, "half green over white");
+        draw_pointer_into(&mut px, 3, 3, &img, (0, 0));
+        assert_eq!(px[0], 0x007F_8000, "clipped at the edge: half green over the red pel");
+    }
 
     /// The wait pointer's frames: every one decodes with the first one's
     /// hot spot, and the frames go round.

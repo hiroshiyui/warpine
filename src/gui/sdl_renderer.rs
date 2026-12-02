@@ -2477,7 +2477,7 @@ impl PmRenderer for SdlRenderer {
         let scripted = self.script.as_mut().map(GuiScript::due).unwrap_or_default();
         for input in scripted {
             match input {
-                gui_script::Input::Dump(path) => {
+                gui_script::Input::Dump(path, pointer) => {
                     // Input scripted before the capture must have taken
                     // effect by the time the desktop is read.
                     for event in events.drain(..) {
@@ -2490,7 +2490,10 @@ impl PmRenderer for SdlRenderer {
                     shared.window_mgr.lock_or_recover().mark_all_dirty();
                     self.composite_and_present(shared);
                     let Host::Local(l) = &mut self.host else { continue };
-                    let (pixels, w, h) = l.desktop.snapshot();
+                    let (mut pixels, w, h) = l.desktop.snapshot();
+                    if let (Some(at), Some(img)) = (pointer, l.pointer.current_image()) {
+                        super::pointer::draw_pointer_into(&mut pixels, w, h, &img, at);
+                    }
                     if let Err(e) = gui_script::write_ppm(&path, &pixels, w, h) {
                         eprintln!("warpine: cannot write {}: {e}", path.display());
                     }
@@ -3387,7 +3390,7 @@ pub(crate) fn script_input_to_event(input: &gui_script::Input) -> Option<Event> 
             mouse_x: *x as f32, mouse_y: *y as f32, integer_x: 0, integer_y: *steps,
         },
         Input::Quit => Event::Quit { timestamp },
-        Input::Dump(_) => return None,
+        Input::Dump(..) => return None,
     })
 }
 
@@ -4329,7 +4332,7 @@ mod script_tests {
             Event::MouseButtonUp { mouse_btn: MouseButton::Left, .. },
         ]));
         assert!(matches!(script_events("0 quit")[..], [Event::Quit { .. }]));
-        assert!(script_input_to_event(&Input::Dump("x.ppm".into())).is_none());
+        assert!(script_input_to_event(&Input::Dump("x.ppm".into(), None)).is_none());
         assert!(script_events("0 dump x.ppm").is_empty());
     }
 }
