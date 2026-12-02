@@ -70,5 +70,5 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 
 - The host keeps the map in the user profile beside the abstract objects' (`WrpWPS:FileHandles`: the name, upper case, to its handle; `WrpWPS:FilePaths`: the handle to the name as given), so every process of the session sees the same handle, given at the first request for a name that exists.
 - File handles have the high word 3 (`0x0003xxxx`), abstract objects' 2, so `libwps`'s `wpclsQueryObject` knows a file handle and awakens its object from the path (`WinQueryObjectPath`, then `wpclsQueryObjectFromPath`); `WPFileSystem`'s `wpQueryHandle` is `WinQueryObject` of its name.
-- Warpine's own (unverified): the ranges and the order of handles; matching names without regard to case; a handle staying with its name — it does not follow a move or rename yet, which the Workplace Shell does for its own operations.
+- Warpine's own (unverified): the ranges and the order of handles; matching names without regard to case; a handle following its file only through `libwps`'s own moves and renames (`wpMoveObject`, `wpSetRealName`, which re-key the map in the user profile, the objects under a directory too) — not a program's `DosMove`.
 

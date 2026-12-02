@@ -25,6 +25,10 @@
 #define WRP_WPS_APP_PENDING  "WrpWPS:Pending"
 #define WRP_WPS_APP_HANDLES  "WrpWPS:Handles"
 #define WRP_WPS_KEY_NEXT     "Next"
+/* File objects' handles (the host's WinQueryObject of a path): the name,
+ * upper case, to its handle; the handle (%08X) to the name as given. */
+#define WRP_WPS_APP_FILE_HANDLES "WrpWPS:FileHandles"
+#define WRP_WPS_APP_FILE_PATHS   "WrpWPS:FilePaths"
 #define WRP_WPS_FIRST_HANDLE 0x00020001UL
 /* File objects' handles (WinQueryObject of a path) have this high word. */
 #define WRP_WPS_FILE_HANDLE_CLASS 0x0003UL

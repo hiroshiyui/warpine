@@ -307,6 +307,28 @@ static void copy_move_checks( void )
            && _wpQueryContent( b, NULL, QC_FIRST ) == file );
     check( "wpMoveObject: a folder moved, its objects with it", _wpMoveObject( b, a )
            && exists( "WPSCOPY\\A\\B\\list.txt" ) && _wpQueryFolder( file ) == b && _wpQueryFolder( b ) == a );
+    /* The file's handle follows it through the moves and a rename. */
+    {
+        char     back[CCHMAXPATH], want[CCHMAXPATH];
+        HOBJECT  hf = _wpQueryHandle( file );
+        WPFolder *c;
+        WPObject *ac;
+        DosQueryPathInfo( "WPSCOPY\\A\\B\\list.txt", FIL_QUERYFULLNAME, want, sizeof( want ) );
+        check( "a file handle follows the file and its directory's move",
+               WinQueryObjectPath( hf, back, sizeof( back ) ) && strcmp( back, want ) == 0 );
+        check( "wpSetRealName: a directory renamed", _wpSetRealName( b, "Bee" ) && exists( "WPSCOPY\\A\\Bee\\list.txt" ) );
+        check( "... the objects inside following", _wpQueryFolder( file ) == b );
+        back[0] = '\0';
+        WinQueryObjectPath( hf, back, sizeof( back ) );
+        check( "... and their handles", strstr( back, "\\A\\Bee\\list.txt" ) != NULL );
+        /* A folder copied with everything in it; not into itself. */
+        DosCreateDir( "WPSCOPY\\C", NULL );
+        c = _wpclsQueryFolder( _WPObject, "WPSCOPY\\C", FALSE );
+        ac = c ? _wpCopyObject( (WPObject *)a, c, FALSE ) : NULL;
+        check( "wpCopyObject: a folder with its tree", ac && _somIsA( ac, _WPFolder )
+               && exists( "WPSCOPY\\C\\A\\Bee\\list.txt" ) && exists( "WPSCOPY\\A\\Bee\\list.txt" ) );
+        check( "wpCopyObject: not a folder into itself", _wpCopyObject( (WPObject *)a, a, FALSE ) == NULL );
+    }
     _wpUnlockObject( file );
     _wpSetStyle( note, _wpQueryStyle( note ) & ~OBJSTYLE_NODELETE );
     _wpFree( note );

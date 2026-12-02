@@ -8,8 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Copying folders; file handles following moves**: `wpCopyObject` copies a folder with its whole tree; a file's handle (and the awake objects under a directory) follow `wpMoveObject` and `wpSetRealName`, so shadows and `WinQueryObjectPath` keep finding moved files. `wps_object_test`: 146 checks.
 - **Static text wrapping, highlight colours, font-sized list rows**: `SS_TEXT` with `DT_WORDBREAK` breaks its text into lines; selected list items, entry-field and MLE selections and container records use `PP_HILITEFOREGROUNDCOLOR` / `PP_HILITEBACKGROUNDCOLOR`; list box rows follow `PP_FONTNAMESIZE`. `pm_presparam_test`: 56 checks and a new golden picture.
-- **`WPShadow` and `WPDesktop`** (ADR-0129 addendum): `wpCreateShadowObject` makes shadows — persistent links by handle that open, act and look like their object, with the Reference's `wpQueryShadowedObject`, `wpSetLinkToObject`, `wpSetShadowTitle` and `SHADOWID`; the desktop folder `<WP_DESKTOP>` (`C:\Desktop`), made the first time it is asked for, with `wpIsCurrentDesktop`. `wps_object_test`: 140 checks.
+- **`WPShadow` and `WPDesktop`** (ADR-0129 addendum): `wpCreateShadowObject` makes shadows — persistent links by handle that open, act and look like their object, with the Reference's `wpQueryShadowedObject`, `wpSetLinkToObject`, `wpSetShadowTitle` and `SHADOWID`; the desktop folder `<WP_DESKTOP>` (`C:\Desktop`), made the first time it is asked for, with `wpIsCurrentDesktop`.
 - **`WPProgram`** (ADR-0129 addendum): program objects kept in the user profile — the Reference's setup keys (`EXENAME`, `PARAMETERS`, `STARTUPDIR`, `PROGTYPE`, `SET` …), `wpQueryProgDetails` / `wpSetProgDetails`, association filter and type; opening one starts its program (`WinStartApp`), `wpClose` ends it. `SAF_MAXIMIZED` / `SAF_MINIMIZED` / `SAF_BACKGROUND` in `pmshl.h`.
 - **Folder views and objects in containers** (ADR-0129 addendum): `wpCnrInsertObject` / `wpCnrRemoveObject` / `wpQueryCoreRecord` put Workplace objects into containers (`OBJECT_FROM_PREC` gives a record's object; titles and icons follow); a folder opens icon, tree and details views of its content, where Enter opens an object and the context menu is its pop-up menu.
 - **Workplace object pop-up menus** (ADR-0129 addendum): `wpDisplayMenu` builds and shows an object's menu — the standard items `wpFilterPopupMenu` leaves (Open, Delete, Close while a view is open), then the class's from `wpModifyPopupMenu` / `wpInsertPopupMenuItems` (menu resources) — and `wpMenuItemSelected` acts on the chosen item. `wps_object_test` gains a menu resource (`note.rc`).
@@ -24,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Renaming a directory** (`wpSetRealName`) now moves the awake objects inside it to the new path, as `wpMoveObject` did.
 - **`WM_PRESPARAMCHANGED` is sent**, as the PM Reference describes, before `WinSetPresParam` / `WinRemovePresParam` returns, to the calling thread's windows (it was posted).
 - **SDK: `MPFROMSHORT`, `MPFROMCHAR`, `MRFROMSHORT` of a variable** no longer fail to compile with clang (`-Wint-to-void-pointer-cast`): they cast through `ULONG`.
 - **A frame sends `WM_CLOSE` to its client** (PM Reference, "WM_CLOSE (in Frame Controls)"): `WinDefWindowProc` on a frame posted `WM_QUIT` even when it had a client.

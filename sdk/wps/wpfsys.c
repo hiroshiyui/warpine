@@ -21,6 +21,7 @@
 #define INCL_DOSFILEMGR
 #define INCL_DOSERRORS
 #include <os2.h>
+#include <stdio.h>
 #include <string.h>
 #include "wpfsys.ih"
 #include "wpdataf.h"
@@ -76,6 +77,9 @@ static void forget( WPFileSystem *obj )
         else link = &( *link )->next;
     }
 }
+
+static void follow_move( const char *old_name, const char *new_ );
+static BOOL under( const char *path, const char *dir );
 
 static char *copy_string( const char *s )
 {
@@ -220,9 +224,11 @@ SOM_Scope BOOL SOMLINK wpfs_wpSetRealName( WPFileSystem *somSelf, PSZ pszName )
     memcpy( path, _realName, dir );
     memcpy( path + dir, pszName, n + 1 );
     if( strcmp( path, _realName ) == 0 ) return( TRUE );
-    if( DosMove( _realName, path ) != NO_ERROR || !( copy = copy_string( path ) ) ) return( FALSE );
-    SOMFree( _realName );
-    _realName = copy;
+    if( !( copy = copy_string( _realName ) ) ) return( FALSE );
+    if( DosMove( _realName, path ) != NO_ERROR ) { SOMFree( copy ); return( FALSE ); }
+    /* This object, the objects inside a renamed directory, the handles. */
+    follow_move( copy, path );
+    SOMFree( copy );
     return( TRUE );
 }
 
@@ -614,6 +620,77 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsNew( M_WPFileSystem *somSelf, PSZ pszTitl
 
 /* ---- WPFileSystem: copying and moving ---- */
 
+/* `path` upper case (ASCII), as the handle map keys names. */
+static void upper_name( char *out, const char *path, size_t cap )
+{
+    size_t i;
+    for( i = 0; path[i] && i + 1 < cap; i++ ) out[i] = ( path[i] >= 'a' && path[i] <= 'z' ) ? (char)( path[i] - 32 ) : path[i];
+    out[i] = '\0';
+}
+
+/* The longest list of names the handle map is read in. */
+#define HANDLE_KEYS_MAX 65536
+
+/* The handles of `old` and of everything under it now name the same
+ * files under `new_`: the user profile's map (the host's WinQueryObject
+ * reads it) re-keyed. */
+static void handles_follow( const char *old, const char *new_ )
+{
+    char   key[MAX_PATH], path[MAX_PATH], moved[MAX_PATH], hex[12];
+    char  *keys, *k;
+    ULONG  cb = 0, h, hcb;
+    size_t n = strlen( old );
+    upper_name( key, old, sizeof( key ) );
+    if( !PrfQueryProfileSize( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, NULL, &cb ) || !cb || cb > HANDLE_KEYS_MAX ) return;
+    if( !( keys = (char *)SOMMalloc( cb + 1 ) ) ) return;
+    if( PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, NULL, keys, &cb ) ) {
+        keys[cb] = '\0';
+        for( k = keys; *k; k += strlen( k ) + 1 ) {
+            ULONG pcb = sizeof( path ) - 1;
+            if( strncmp( k, key, n ) != 0 || ( k[n] && k[n] != '\\' ) ) continue;
+            hcb = sizeof( h );
+            if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, k, &h, &hcb ) || hcb != sizeof( h ) ) continue;
+            snprintf( hex, sizeof( hex ), "%08lX", (unsigned long)h );
+            /* The names are kept without a NUL (as the host writes them). */
+            if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_PATHS, hex, path, &pcb ) || pcb < n ) continue;
+            path[pcb] = '\0';
+            if( strlen( new_ ) + strlen( path + n ) >= sizeof( moved ) ) continue;
+            strcpy( moved, new_ );
+            strcat( moved, path + n );
+            PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, k, NULL, 0 );
+            upper_name( key, moved, sizeof( key ) );
+            PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_HANDLES, key, &h, sizeof( h ) );
+            PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_FILE_PATHS, hex, moved, (ULONG)strlen( moved ) );
+            upper_name( key, old, sizeof( key ) );
+        }
+    }
+    SOMFree( keys );
+}
+
+/* A file or directory moved or renamed from `old` to `new_`: the awake
+ * objects at or under it, and the handles, follow it. */
+static void follow_move( const char *old_name, const char *new_ )
+{
+    char        old[MAX_PATH];
+    WrpFsAwake *a;
+    strncpy( old, old_name, sizeof( old ) - 1 );
+    old[sizeof( old ) - 1] = '\0';
+    for( a = awake_files; a; a = a->next ) {
+        WPFileSystemData *d = WPFileSystemGetData( a->obj );
+        if( d->realName && ( same_path( d->realName, old ) || under( d->realName, old ) ) ) {
+            size_t rest = strlen( d->realName ) - strlen( old ), n = strlen( new_ );
+            char  *name = (char *)SOMMalloc( n + rest + 1 );
+            if( !name ) continue;
+            memcpy( name, new_, n );
+            memcpy( name + n, d->realName + strlen( old ), rest + 1 );
+            SOMFree( d->realName );
+            d->realName = name;
+        }
+    }
+    handles_follow( old, new_ );
+}
+
+
 /* `dir`'s path with `name` after it, in `out` (MAX_PATH); FALSE when it
  * does not fit. */
 static BOOL path_in( WPFolder *Folder, const char *name, char *out )
@@ -631,18 +708,46 @@ static BOOL path_in( WPFolder *Folder, const char *name, char *out )
     return( TRUE );
 }
 
+/* Directory `src` copied to `dst` (which must not exist): its files with
+ * DosCopy (their EAs go with them), its directories the same way. */
+static BOOL copy_tree( const char *src, const char *dst )
+{
+    char         from[MAX_PATH], to[MAX_PATH];
+    HDIR         hd = HDIR_CREATE;
+    FILEFINDBUF3 f;
+    ULONG        n = 1;
+    BOOL         ok = TRUE;
+    if( DosCreateDir( (PSZ)dst, NULL ) != NO_ERROR ) return( FALSE );
+    if( snprintf( from, sizeof( from ), "%s\\*", src ) >= (int)sizeof( from ) ) return( FALSE );
+    if( DosFindFirst( from, &hd, FILE_DIRECTORY | FILE_HIDDEN | FILE_SYSTEM | FILE_READONLY | FILE_ARCHIVED,
+                      &f, sizeof( f ), &n, FIL_STANDARD ) != NO_ERROR ) return( TRUE );
+    do {
+        if( strcmp( f.achName, "." ) == 0 || strcmp( f.achName, ".." ) == 0 ) continue;
+        if( snprintf( from, sizeof( from ), "%s\\%s", src, f.achName ) >= (int)sizeof( from )
+            || snprintf( to, sizeof( to ), "%s\\%s", dst, f.achName ) >= (int)sizeof( to ) ) { ok = FALSE; continue; }
+        if( f.attrFile & FILE_DIRECTORY ) { if( !copy_tree( from, to ) ) ok = FALSE; }
+        else if( DosCopy( from, to, 0 ) != NO_ERROR ) ok = FALSE;
+        n = 1;
+    } while( DosFindNext( hd, &f, sizeof( f ), &n ) == NO_ERROR );
+    DosFindClose( hd );
+    return( ok );
+}
+
 /* The file copied into Folder under its name (DosCopy: its EAs go with
- * it), its object given this one's state. A folder is not copied yet
- * (NULL), nor onto a name that is taken. */
+ * it), or a directory with everything in it (copy_tree), its object given
+ * this one's state. Not onto a name that is taken, nor a folder into
+ * itself. */
 SOM_Scope WPObject *SOMLINK wpfs_wpCopyObject( WPFileSystem *somSelf, WPFolder *Folder, BOOL fLock )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
     char              dest[MAX_PATH];
     FILESTATUS3       st;
     WPObject         *copy;
-    if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOCOPY ) || !_realName || _somIsA( somSelf, _WPFolder ) ) return( 0 );
+    if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOCOPY ) || !_realName ) return( 0 );
     if( !path_in( Folder, last_part( _realName ), dest ) || query_status( dest, &st ) ) return( 0 );
-    if( DosCopy( _realName, dest, 0 ) != NO_ERROR ) return( 0 );
+    if( _somIsA( somSelf, _WPFolder ) ) {
+        if( same_path( dest, _realName ) || under( dest, _realName ) || !copy_tree( _realName, dest ) ) return( 0 );
+    } else if( DosCopy( _realName, dest, 0 ) != NO_ERROR ) return( 0 );
     if( !( copy = _wpclsQueryObjectFromPath( _WPFileSystem, dest ) ) ) return( 0 );
     if( !wrp_wps_copy_state( (WPObject *)somSelf, copy ) ) { _wpUnlockObject( copy ); return( 0 ); }
     _wpAddToContent( Folder, copy );
@@ -669,7 +774,6 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     char              dest[MAX_PATH], old[MAX_PATH];
     FILESTATUS3       st;
     WPFolder         *parent;
-    WrpFsAwake       *a;
     if( ( _wpQueryStyle( somSelf ) & OBJSTYLE_NOMOVE ) || !_realName ) return( FALSE );
     if( !path_in( Folder, last_part( _realName ), dest ) ) return( FALSE );
     if( same_path( dest, _realName ) ) return( TRUE );
@@ -677,18 +781,7 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     strcpy( old, _realName );
     parent = awake_parent( old );
     if( DosMove( old, dest ) != NO_ERROR ) return( FALSE );
-    for( a = awake_files; a; a = a->next ) {
-        WPFileSystemData *d = WPFileSystemGetData( a->obj );
-        if( d->realName && ( same_path( d->realName, old ) || under( d->realName, old ) ) ) {
-            size_t rest = strlen( d->realName ) - strlen( old ), n = strlen( dest );
-            char  *name = (char *)SOMMalloc( n + rest + 1 );
-            if( !name ) continue;
-            memcpy( name, dest, n );
-            memcpy( name + n, d->realName + strlen( old ), rest + 1 );
-            SOMFree( d->realName );
-            d->realName = name;
-        }
-    }
+    follow_move( old, dest );
     if( parent ) _wpDeleteFromContent( parent, (WPObject *)somSelf );
     _wpAddToContent( Folder, (WPObject *)somSelf );
     return( TRUE );
