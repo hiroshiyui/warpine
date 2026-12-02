@@ -22,7 +22,8 @@ Wait for the final CI run, then do the suggested moves one by one and commit and
 3. **Update the docs.**
    - `README.md`, `CHANGELOG.md`, `CLAUDE.md`, `doc/*.md` and `samples/README.md`;
    - remove finished items from `doc/TODOs.md`;
-   - update the test counts.
+   - update the test counts;
+   - when the move changes what users see (icons, pointers, controls, a new visible feature), recapture the affected README screenshots with `/snap-screenshots`, look at each, and embed them.
 4. **Verify.**
    - `cargo clippy --all-targets -- -D warnings`;
    - `make -C samples`;
