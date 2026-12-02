@@ -31,6 +31,9 @@
 //!   local dictionary, that dictionary's entry count (a byte), the length of
 //!   its encoded text (`u16`), the text, then the local dictionary: a `u16`
 //!   global word index per entry. A panel's text is its cells' in order.
+//! - The NLS table (`nls.cpp`, `cntrydef.hpp`): at `nlsOffset`, its
+//!   country record gives the codepage the text is written in
+//!   ([`nls_codepage`]).
 //! - Formatted panels (ADR-0146): [`panel_lines`] follows the escape
 //!   sequences `cell.hpp` lists — margins, styles, examples, links, hidden
 //!   text — into [`Line`]s of styled [`Span`]s.
@@ -180,6 +183,36 @@ pub fn parse_header(data: &[u8]) -> Result<IpfHeader, IpfError> {
         dict_offset: u32_at(data, 74).unwrap_or(0),
         title,
     })
+}
+
+/// The header's NLS table offset and size (wipfc's `header.hpp`: after the
+/// image offset and the highest local index).
+const NLS_OFFSET_AT: usize = 83;
+const NLS_SIZE_AT: usize = 87;
+/// The NLS table's first record, the country record (`cntrydef.hpp`): its
+/// size, type, format, value, country, then the codepage; 10 bytes at
+/// least (wipfc writes 12, IBM's compiler 10 or 12).
+const NLS_COUNTRY_MIN: usize = 10;
+const NLS_CODEPAGE_AT: usize = 8;
+/// The codepage of a file without one (IPF's default).
+pub const DEFAULT_CODEPAGE: u32 = 850;
+
+/// The codepage the file in `data` is written in, from its NLS table's
+/// country record; `None` when it has none (or names codepage 0).
+pub fn nls_codepage(data: &[u8]) -> Option<u32> {
+    let at = u32_at(data, NLS_OFFSET_AT)? as usize;
+    let size = u32_at(data, NLS_SIZE_AT)? as usize;
+    if size < NLS_COUNTRY_MIN { return None; }
+    let rec = data.get(at..at.checked_add(NLS_COUNTRY_MIN)?)?;
+    if (u16_at(rec, 0)? as usize) < NLS_COUNTRY_MIN { return None; }
+    let cp = u16_at(rec, NLS_CODEPAGE_AT)?;
+    (cp != 0).then_some(cp as u32)
+}
+
+/// The codepage to read the file in `data` in: its NLS table's, else
+/// [`DEFAULT_CODEPAGE`].
+pub fn text_codepage(data: &[u8]) -> u32 {
+    nls_codepage(data).unwrap_or(DEFAULT_CODEPAGE)
 }
 
 /// The table of contents of the file in `data`, whose header is `header`.
@@ -687,6 +720,29 @@ mod tests {
         g[34..36].copy_from_slice(&1u16.to_le_bytes());
         g[36..40].copy_from_slice(&at.to_le_bytes());
         assert!(parse_index(&g, &parse_header(&g).unwrap()).is_err());
+    }
+
+    /// The NLS table's country record names the codepage (wipfc's 12-byte
+    /// record and IBM's 10-byte one); none, a short table or codepage 0
+    /// leave the default.
+    #[test]
+    fn the_nls_table_names_the_codepage() {
+        let mut f = file(FLAG_INF, b"", &[]);
+        assert_eq!((nls_codepage(&f), text_codepage(&f)), (None, DEFAULT_CODEPAGE), "no NLS table");
+        let at = f.len() as u32;
+        for (rec, want) in [(vec![12u16, 0, 256, 1, 437, 0], Some(437)), (vec![10, 0, 256, 972, 862], Some(862)),
+                            (vec![10, 0, 256, 0, 0], None), (vec![4, 0, 256, 1, 437], None)] {
+            let mut g = f.clone();
+            let bytes: Vec<u8> = rec.iter().flat_map(|w| w.to_le_bytes()).collect();
+            g.extend_from_slice(&bytes);
+            g[NLS_OFFSET_AT..NLS_OFFSET_AT + 4].copy_from_slice(&at.to_le_bytes());
+            g[NLS_SIZE_AT..NLS_SIZE_AT + 4].copy_from_slice(&(bytes.len() as u32).to_le_bytes());
+            assert_eq!(nls_codepage(&g), want, "{rec:?}");
+        }
+        // A table past the end.
+        f[NLS_OFFSET_AT..NLS_OFFSET_AT + 4].copy_from_slice(&u32::MAX.to_le_bytes());
+        f[NLS_SIZE_AT..NLS_SIZE_AT + 4].copy_from_slice(&12u32.to_le_bytes());
+        assert_eq!(nls_codepage(&f), None);
     }
 
     #[test]

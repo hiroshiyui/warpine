@@ -4699,6 +4699,24 @@ fn inf_toc_reads_a_book_compiled_by_wipfc() {
     assert_eq!(Command::new(warpine()).arg("--inf-toc").arg(&junk).output().unwrap().status.code(), Some(1));
 }
 
+/// The INF reader takes a book's codepage from its NLS table (ADR-0132
+/// addendum): wipfc -l ja_JA compiles a Shift-JIS source into a book of
+/// codepage 932, whose title and text `--inf-panel` decodes as such.
+#[test]
+fn inf_panel_reads_the_books_codepage() {
+    let Ok(watcom) = Path::new("vendor/watcom").canonicalize() else { return };
+    let wipfc = watcom.join("binl64/wipfc");
+    if !wipfc.exists() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new("tests/ipf/japanese.ipf").canonicalize().unwrap();
+    let ok = Command::new(&wipfc).args(["-q", "-i", "-l", "ja_JA"]).arg(&source).args(["-o", "ja.inf"])
+        .current_dir(dir.path()).env("WATCOM", &watcom).env("WIPFC", watcom.join("wipfc"))
+        .status().unwrap().success();
+    assert!(ok, "wipfc compiled the book");
+    let out = Command::new(warpine()).arg("--inf-panel").arg(dir.path().join("ja.inf")).arg("0").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&out.stdout), "== 0: 日本語\n日本語のヘルプです。\n\n");
+}
+
 /// largefile_test: a sparse file grown past 4 GB, data written and read
 /// back past 4 GB, 64-bit sizes at levels 11 / 12 and in FILEFINDBUF3L,
 /// FILELOCKL ranges, the DosProtect*L forms (DOSCALLS 981–989), and

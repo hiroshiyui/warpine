@@ -36,3 +36,8 @@ Checked beyond the wipfc-built test book: every panel of the local corpus (ten I
 ## Addendum (2026-12-03): the index
 
 `ipf_file.rs` reads the index (`indexCount` entries at `indexOffset`, back to back, as Open Watcom's wipfc writes them in `index.cpp`): the text's size (with a sort key's length byte and bytes), flags (bit 0 `:i1.`, bit 1 `:i2.`, bit 6 global, bit 7 a sort key), the synonym count, the panel's TOC index, the sort key, the text and a `u32` per synonym. `HM_HELP_INDEX` shows it as plain text (ADR-0143 addendum). The `ipf_file` fuzz target parses it. Synonyms and `:icmd.` entries are read but not used yet. Checked on the local corpus: in all 18 INF / HLP files (IBM's `CMDREF.INF`, `CPGREF.INF`, the SOM and WPS references, wipfc-built ones; 5,230 entries) the entries end exactly at `indexOffset + indexSize`.
+
+## Addendum (2026-12-03): the codepage
+
+The text's codepage comes from the NLS table (`nlsOffset` / `nlsSize` at header bytes 83 / 87, wipfc's `header.hpp`): its first record, the country record (`cntrydef.hpp`: size, type, format, value, country, codepage), gives it at byte 8. The local corpus has 10- and 12-byte records, from IBM's compiler and wipfc, naming codepages 437, 850 and 862. The help window and `--inf-panel` decode titles and text in it; a file without a table, or naming codepage 0, is read in 850 (Warpine's own, unverified). A book wipfc compiles with `-l ja_JA` (codepage 932) is the integration test's.
+

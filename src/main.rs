@@ -129,7 +129,8 @@ fn print_inf_toc(path: Option<&str>) -> i32 {
 /// `warpine --inf-panel <file> <title or number>`: the text (formatted
 /// lines, ADR-0146: margins as indentation) of the
 /// panels whose title contains the text (case-insensitive), or of TOC
-/// entry `number`, as codepage 850 text converted to UTF-8.
+/// entry `number`, in the file's codepage (its NLS table's, else 850)
+/// converted to UTF-8.
 const INF_PANEL_SWITCH: &str = "--inf-panel";
 
 fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
@@ -151,7 +152,9 @@ fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
         Ok(p) => p,
         Err(e) => { eprintln!("{path}: not a readable INF / HLP file ({e:?})"); return 1 }
     };
-    let decode = |b: &[u8]| loader::codepage::cp_decode(b, INF_CODEPAGE);
+    // The text's codepage: the file's NLS table's (850 without one).
+    let cp = loader::ipf_file::text_codepage(&data);
+    let decode = |b: &[u8]| loader::codepage::cp_decode(b, cp);
     let wanted = which.to_lowercase();
     let picked: Vec<usize> = match which.parse::<usize>() {
         Ok(n) if n < toc.len() => vec![n],
@@ -174,9 +177,6 @@ fn print_inf_panel(path: Option<&str>, which: Option<&str>) -> i32 {
     0
 }
 
-/// The codepage `--inf-panel` reads text in (the NLS table is not read
-/// yet; unverified).
-const INF_CODEPAGE: u32 = 850;
 
 /// Warpine's licence and the licences of the fonts and the assets pack
 /// built into the binary (ADR-0076, ADR-0141). The SIL Open Font License asks that every copy of the fonts

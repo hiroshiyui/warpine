@@ -42,9 +42,6 @@ const BUILTIN_LIBRARIES: [(&str, &[u8]); 1] = [("WPHELP.HLP", include_bytes!("..
 const MAX_LIBRARY_BYTES: u64 = 16 << 20;
 /// The longest panel name read from the program (`HM_PANELNAME`).
 const MAX_PANEL_NAME: usize = 256;
-/// The codepage panel text is read in until the NLS table is read
-/// (ADR-0132; unverified).
-const PANEL_CODEPAGE: u32 = 850;
 /// The help window's size (unverified: Warpine's own) and its text's margin.
 const HELP_WINDOW_CX: i32 = 440;
 const HELP_WINDOW_CY: i32 = 320;
@@ -69,6 +66,8 @@ pub enum PanelKey {
 pub struct Panel {
     pub title: Vec<u8>,
     pub text: Vec<u8>,
+    /// The codepage title and text are in (the library's NLS table).
+    pub codepage: u32,
 }
 
 /// Panel `key` of the help library in `data`: `Ok(None)` when the library
@@ -87,7 +86,7 @@ pub fn find_panel(data: &[u8], key: &PanelKey) -> Result<Option<Panel>, u32> {
     let entry = toc.get(i as usize).ok_or(HMERR_INVALID_LIB_FILE)?;
     // Its formatted lines (ADR-0146), margins as indentation.
     let text = ipf::lines_text(&ipf::panel_lines(data, &header, &dict, entry).map_err(bad)?);
-    Ok(Some(Panel { title: entry.title.clone(), text }))
+    Ok(Some(Panel { title: entry.title.clone(), text, codepage: ipf::text_codepage(data) }))
 }
 
 /// Built-in help library `name` (compared without case), if Warpine has it.
@@ -451,7 +450,7 @@ impl super::Loader {
     /// use: a window on the desktop with the panel's title as its caption
     /// and its text in a read-only MLE (nothing without a PM desktop).
     fn show_help_window(&self, tid: u32, hwnd_help: u32, panel: &Panel) {
-        let cp = PANEL_CODEPAGE;
+        let cp = panel.codepage;
         let caption = super::codepage::cp_decode(&panel.title, cp);
         let text = super::codepage::cp_decode(&panel.text, cp);
         let (win, hmq, mle, new) = {
@@ -680,7 +679,7 @@ impl super::Loader {
                 text.extend_from_slice(&e.title);
                 text.extend_from_slice(b"\r\n");
             }
-            return Ok(Panel { title: HELP_CONTENTS_TITLE.to_vec(), text });
+            return Ok(Panel { title: HELP_CONTENTS_TITLE.to_vec(), text, codepage: ipf::text_codepage(&data) });
         }
         Err(error)
     }
@@ -700,7 +699,7 @@ impl super::Loader {
             let Ok((toc, index)) = parsed else { error = HMERR_INVALID_LIB_FILE; continue };
             let entries: Vec<_> = index.iter().filter(|e| e.primary || e.secondary).collect();
             if entries.is_empty() { error = HMERR_INDEX_NOT_FOUND; continue; }
-            return Ok(Panel { title: HELP_INDEX_TITLE.to_vec(), text: index_text(&entries, &toc) });
+            return Ok(Panel { title: HELP_INDEX_TITLE.to_vec(), text: index_text(&entries, &toc), codepage: ipf::text_codepage(&data) });
         }
         Err(error)
     }
