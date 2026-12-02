@@ -471,6 +471,8 @@ static void view_checks( void )
         int             n = 0;
         DosCreateDir( "WPSVIEW", NULL );
         DosCreateDir( "WPSVIEW\\Sub", NULL );
+        DosCreateDir( "WPSVIEW\\Sub\\Deep", NULL );
+        DosCreateDir( "WPSVIEW\\Sub\\Deep\\Deeper", NULL );
         make_file( "WPSVIEW\\a.txt", "a" );
         make_file( "WPSVIEW\\b.txt", "b" );
         DosQueryPathInfo( "WPSVIEW", FIL_QUERYFULLNAME, full, sizeof( full ) );
@@ -489,11 +491,40 @@ static void view_checks( void )
         check( "wpCnrInsertObject: the object behind a record, its core record",
                obj && _wpQueryFolder( obj ) == dir && _wpQueryCoreRecord( obj ) == rec
                && strcmp( rec->pszIcon, _wpQueryTitle( obj ) ) == 0 );
+        /* The records sorted by title, case-insensitive. */
+        {
+            PMINIRECORDCORE a = rec, b;
+            BOOL            sorted = a != NULL;
+            while( a && ( b = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( a ),
+                                                           MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) ) ) != NULL
+                   && b != (PMINIRECORDCORE)-1 ) {
+                if( stricmp( a->pszIcon, b->pszIcon ) > 0 ) sorted = FALSE;
+                a = b;
+            }
+            check( "... its records sorted by title", sorted && strcmp( rec->pszIcon, "a.txt" ) == 0 );
+        }
         tree = _wpOpen( dir, NULLHANDLE, OPEN_TREE, 0 );
         memset( &ci, 0, sizeof( ci ) );
         WinSendMsg( WinQueryWindow( WinWindowFromID( tree, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
                     MPFROMSHORT( sizeof( ci ) ) );
-        check( "OPEN_TREE: the folders only", tree && ( ci.flWindowAttr & CV_TREE ) && ci.cRecords == 1 );
+        check( "OPEN_TREE: the folders only, one level ahead of what is shown",
+               tree && ( ci.flWindowAttr & CV_TREE ) && ci.cRecords == 2 );
+        /* Expanding Sub brings in Deep's own folder (Deeper). */
+        {
+            HWND            tcnr = WinQueryWindow( WinWindowFromID( tree, FID_CLIENT ), QW_TOP );
+            PMINIRECORDCORE sub = (PMINIRECORDCORE)WinSendMsg( tcnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+            PMINIRECORDCORE deep = sub ? (PMINIRECORDCORE)WinSendMsg( tcnr, CM_QUERYRECORD, MPFROMP( sub ),
+                                                                      MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) ) : NULL;
+            PMINIRECORDCORE deeper;
+            BOOL            before = deep && deep != (PMINIRECORDCORE)-1
+                                     && WinSendMsg( tcnr, CM_QUERYRECORD, MPFROMP( deep ),
+                                                    MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) ) == NULL;
+            if( sub ) WinSendMsg( tcnr, CM_EXPANDTREE, MPFROMP( sub ), 0 );
+            deeper = before ? (PMINIRECORDCORE)WinSendMsg( tcnr, CM_QUERYRECORD, MPFROMP( deep ),
+                                                           MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) ) : NULL;
+            check( "CN_EXPANDTREE: the tree fills in as it is expanded",
+                   before && deeper && deeper != (PMINIRECORDCORE)-1 && strcmp( deeper->pszIcon, "Deeper" ) == 0 );
+        }
         details = _wpOpen( dir, NULLHANDLE, OPEN_DETAILS, 0 );
         memset( &ci, 0, sizeof( ci ) );
         WinSendMsg( WinQueryWindow( WinWindowFromID( details, FID_CLIENT ), QW_TOP ), CM_QUERYCNRINFO, MPFROMP( &ci ),
@@ -647,6 +678,23 @@ static void view_checks( void )
         check( "a folder's shadow on the desktop", fsh && _wpQueryContent( (WPFolder *)desk, NULL, QC_FIRST ) == fsh );
         view = fsh ? _wpViewObject( fsh, NULLHANDLE, OPEN_DEFAULT, 0 ) : NULLHANDLE;
         check( "... opening the folder's view", view != NULLHANDLE && _wpFindUseItem( fold, USAGE_OPENVIEW, NULL ) != NULL );
+        /* The other system folders: made on first request, their parents
+         * first, under the desktop (Warpine's own places). */
+        {
+            WPObject *start = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_START>", FALSE );
+            WPObject *sys = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_OS2SYS>", FALSE );
+            WPObject *nowhere = (WPObject *)_wpclsQueryFolder( _WPObject, "<WP_NOWHERE>", FALSE );
+            check( "<WP_START>: the Startup folder, made with the System folder it is in",
+                   start && sys && _wpQueryFolder( start ) == sys && _wpQueryFolder( sys ) == desk
+                   && exists( "C:\\Desktop\\System\\Startup" )
+                   && WinQueryObject( "<WP_START>" ) == _wpQueryHandle( start ) );
+            check( "<WP_NOWHERE>, <LOCATION_DESKTOP>: the hidden folder, the active desktop",
+                   nowhere && exists( "C:\\Nowhere" ) && desk
+                   && WinQueryObject( "<LOCATION_DESKTOP>" ) == _wpQueryHandle( desk )
+                   && _wpclsQueryFolder( _WPObject, "<WP_NOSUCH>", FALSE ) == NULL );
+            if( nowhere ) _wpDelete( nowhere, 0 );
+            if( sys ) _wpDelete( sys, 0 );
+        }
         if( fold ) _wpClose( fold );
         if( fsh ) _wpFree( fsh );
         if( fold ) _wpDelete( fold, 0 );

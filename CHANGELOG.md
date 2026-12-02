@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **System folders; a tree filling in as it opens; sorted folder views** (ADR-0129 addendum): the PM Reference's system folder IDs (`<WP_NOWHERE>`, `<WP_OS2SYS>`, `<WP_TEMPS>`, `<WP_CONFIG>`, `<WP_START>`, `<WP_INFO>`, `<WP_DRIVES>`, `<LOCATION_DESKTOP>`) name folders that `libwps` makes, their parents first, the first time they are asked for; a folder's tree view brings in each level's folders when its parent is expanded (`CN_EXPANDTREE`); a folder's views keep their records sorted by title.
 - **Workplace details columns** (ADR-0129 addendum): `wpclsQueryDetailsInfo` / `wpQueryDetailsData` / `wpCnrRefreshDetails`, with `CLASSFIELDINFO` in `<os2.h>`; a folder's details view shows the icon, title, class, name, size and last write date and time of its objects. `wps_object_test`: 147 checks.
 - **Copying folders; file handles following moves**: `wpCopyObject` copies a folder with its whole tree; a file's handle (and the awake objects under a directory) follow `wpMoveObject` and `wpSetRealName`, so shadows and `WinQueryObjectPath` keep finding moved files.
 - **Static text wrapping, highlight colours, font-sized list rows**: `SS_TEXT` with `DT_WORDBREAK` breaks its text into lines; selected list items, entry-field and MLE selections and container records use `PP_HILITEFOREGROUNDCOLOR` / `PP_HILITEBACKGROUNDCOLOR`; list box rows follow `PP_FONTNAMESIZE`. `pm_presparam_test`: 56 checks and a new golden picture.

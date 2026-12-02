@@ -241,3 +241,10 @@ The following are Warpine's own choices, not verified against IBM's Workplace Sh
 - **Columns**: `WPObject` the icon, title and class; `WPFileSystem` the name, size and last write date and time. A folder's details view shows its details class's columns (`WPFileSystem`; objects of other classes show their own part and blanks). The owner-draw, comparison and sort functions are kept in the structure, not called yet.
 - Warpine's own (unverified): the 128-byte room, the columns `WPObject` and `WPFileSystem` give, the folder's details class.
 
+## Addendum (2026-12-02): system folders, the tree, sorting
+
+- **System folders**: the PM Reference lists the predefined object IDs of system folders — `<WP_NOWHERE>` (the hidden folder), `<LOCATION_DESKTOP>` (the active desktop), `<WP_OS2SYS>`, `<WP_TEMPS>`, `<WP_CONFIG>`, `<WP_START>`, `<WP_INFO>`, `<WP_DRIVES>` — without their places. Warpine puts them under the desktop (`System` holding `System Setup`, `Startup` and `Drives`; `Templates`, `Information`) and the hidden folder in the root of C:. As with the desktop, the host maps each ID to its directory's file handle once it exists, and `libwps` makes the folder, its parents first, the first time `wpclsQueryFolder` is asked for it; the two keep the same table (`SYSTEM_FOLDER_IDS` in `pmwp_objects.rs`, `system_folders` in `wpdesk.c`). The folders are plain `WPFolder`s: the Drives folder lists no drives yet.
+- **The tree fills in as it opens**: a tree view holds the folder's folders and their folders, one level ahead of what is shown, so each shows whether it expands; `CN_EXPANDTREE` brings in the folders of the expanded record's children.
+- **Sorting**: a folder's views set `CNRINFO.pSortRecord` to a comparison of the records' titles without regard to case, so records inserted later keep the order.
+- Warpine's own (unverified): the folders' places and titles, the Drives folder as a plain folder, the tree's one level ahead, the sort order.
+

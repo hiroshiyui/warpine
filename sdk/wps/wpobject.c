@@ -727,8 +727,8 @@ SOM_Scope WPFolder *SOMLINK wpobjM_wpclsQueryFolder( M_WPObject *somSelf, PSZ pL
     if( !pLocation || !*pLocation ) return( 0 );
     obj = pLocation[0] == '<' ? _wpclsQueryObject( somSelf, WinQueryObject( pLocation ) )
                               : _wpclsQueryObjectFromPath( _WPFileSystem, pLocation );
-    /* The desktop is made the first time it is asked for. */
-    if( !obj && strcmp( pLocation, "<WP_DESKTOP>" ) == 0 && ( obj = wrp_wps_make_desktop() ) ) _wpLockObject( obj );
+    /* A system folder (the desktop too) is made the first time it is asked for. */
+    if( !obj && pLocation[0] == '<' && ( obj = wrp_wps_make_system_folder( pLocation ) ) ) _wpLockObject( obj );
     if( !obj ) return( 0 );
     if( !_somIsA( obj, _WPFolder ) ) { _wpUnlockObject( obj ); return( 0 ); }
     if( !fLock ) _wpUnlockObject( obj );

@@ -54,10 +54,10 @@ BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 #define WRP_WPS_DETAILS_MAX    128
 void      wrp_wps_append_fields( PCLASSFIELDINFO *chain, PCLASSFIELDINFO first, PCLASSFIELDINFO last );
 
-/* The session's desktop folder: its path, and making it the first time
- * <WP_DESKTOP> is asked for (wpdesk.c). */
+/* The session's desktop folder's path; making a system folder (the
+ * desktop too) the first time its ID is asked for (wpdesk.c). */
 #define WRP_WPS_DESKTOP_PATH "C:\\Desktop"
-WPObject *wrp_wps_make_desktop( void );
+WPObject *wrp_wps_make_system_folder( const char *id );
 WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock );
 
 /* A stored object awakened from the user profile (wpabstract.c); NULL

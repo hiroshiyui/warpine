@@ -249,6 +249,8 @@ static void empty_view( WPFolder *folder, HWND cnr )
     (void)folder;
 }
 
+static void tree_expanded( HWND cnr, PMINIRECORDCORE rec );
+
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowULong( hwnd, QW_FOLDER );
@@ -260,6 +262,10 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
         if( SHORT2FROMMP( mp1 ) == CN_ENTER ) {
             PNOTIFYRECORDENTER ne = (PNOTIFYRECORDENTER)mp2;
             if( ne && ne->pRecord ) _wpViewObject( (WPObject *)OBJECT_FROM_PREC( ne->pRecord ), ne->hwndCnr, OPEN_DEFAULT, 0 );
+            return( 0 );
+        }
+        if( SHORT2FROMMP( mp1 ) == CN_EXPANDTREE ) {
+            if( mp2 ) tree_expanded( view_cnr( hwnd ), (PMINIRECORDCORE)mp2 );
             return( 0 );
         }
         if( SHORT2FROMMP( mp1 ) == CN_CONTEXTMENU ) {
@@ -347,8 +353,49 @@ static void details_columns( HWND cnr )
     WinSendMsg( cnr, CM_INSERTDETAILFIELDINFO, MPFROMP( fi ), MPFROMP( &fii ) );
 }
 
-/* The records of the folder's content (folders only in the tree view,
- * each with its own folders under it). */
+/* Records sorted by their text, case-insensitive (CNRINFO.pSortRecord, so
+ * records inserted later keep the order). TODO(unverified): the order is
+ * Warpine's own. */
+static SHORT EXPENTRY by_title( PMINIRECORDCORE a, PMINIRECORDCORE b, PVOID storage )
+{
+    const char *x = a && a->pszIcon ? a->pszIcon : "", *y = b && b->pszIcon ? b->pszIcon : "";
+    (void)storage;
+    for( ;; x++, y++ ) {
+        char cx = *x, cy = *y;
+        if( cx >= 'a' && cx <= 'z' ) cx = (char)( cx - 32 );
+        if( cy >= 'a' && cy <= 'z' ) cy = (char)( cy - 32 );
+        if( cx != cy || !cx ) return( (SHORT)( (unsigned char)cx - (unsigned char)cy ) );
+    }
+}
+
+/* A tree record's folders as its children, unless it has some already. */
+static void tree_children( HWND cnr, PMINIRECORDCORE rec )
+{
+    WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec ), *sub;
+    PMINIRECORDCORE child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ),
+                                                         MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) );
+    if( !obj || !_somIsA( obj, _WPFolder ) || ( child && child != (PMINIRECORDCORE)-1 ) ) return;
+    _wpPopulate( (WPFolder *)obj, 0, NULL, TRUE );
+    for( sub = _wpQueryContent( (WPFolder *)obj, NULL, QC_FIRST ); sub; sub = _wpQueryContent( (WPFolder *)obj, sub, QC_NEXT ) ) {
+        if( _somIsA( sub, _WPFolder ) ) _wpCnrInsertObject( sub, cnr, NULL, rec, NULL );
+    }
+}
+
+/* A tree record expanded: its children's folders come in, so that each of
+ * them shows whether it can be expanded in turn (the tree fills in as it is
+ * opened, one level ahead of what is shown). */
+static void tree_expanded( HWND cnr, PMINIRECORDCORE rec )
+{
+    PMINIRECORDCORE child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ),
+                                                         MPFROM2SHORT( CMA_FIRSTCHILD, CMA_ITEMORDER ) );
+    while( child && child != (PMINIRECORDCORE)-1 ) {
+        tree_children( cnr, child );
+        child = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( child ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) );
+    }
+}
+
+/* The records of the folder's content (folders only in the tree view, each
+ * with its own folders under it; deeper levels come as it is expanded). */
 static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
 {
     BOOL      tree = view == OPEN_TREE;
@@ -358,14 +405,7 @@ static void fill_view( WPFolder *somSelf, HWND cnr, ULONG view )
         PMINIRECORDCORE rec;
         if( tree && !_somIsA( obj, _WPFolder ) ) continue;
         rec = _wpCnrInsertObject( obj, cnr, NULL, NULL, NULL );
-        if( tree && rec ) {
-            WPObject *sub;
-            _wpPopulate( (WPFolder *)obj, 0, NULL, TRUE );
-            for( sub = _wpQueryContent( (WPFolder *)obj, NULL, QC_FIRST ); sub;
-                 sub = _wpQueryContent( (WPFolder *)obj, sub, QC_NEXT ) ) {
-                if( _somIsA( sub, _WPFolder ) ) _wpCnrInsertObject( sub, cnr, NULL, rec, NULL );
-            }
-        }
+        if( tree && rec ) tree_children( cnr, rec );
     }
     if( view == OPEN_CONTENTS ) WinSendMsg( cnr, CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
 }
@@ -405,7 +445,8 @@ SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulVie
     memset( &ci, 0, sizeof( ci ) );
     ci.cb = sizeof( ci );
     ci.flWindowAttr = attr;
-    WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+    ci.pSortRecord = (PVOID)by_title;
+    WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR | CMA_PSORTRECORD ) );
     if( ulView == OPEN_DETAILS ) details_columns( cnr );
     fill_view( somSelf, cnr, ulView );
     memset( u, 0, sizeof( USEITEM ) + sizeof( VIEWITEM ) );
