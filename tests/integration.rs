@@ -3001,7 +3001,9 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .env("XDG_RUNTIME_DIR", dir.path())
             .envs(PINNED_ENV.iter().copied())
             .env("RUST_LOG", "error")
-            // The view checks open PM windows: SDL's dummy drivers.
+            // The view checks open PM windows: SDL's dummy drivers, and
+            // the desktop in-process, so no server outlives the test.
+            .env("WARPINE_DESKTOP", "local")
             .env("SDL_VIDEODRIVER", "dummy")
             .env("SDL_AUDIODRIVER", "dummy")
             .stdin(Stdio::null())
@@ -3019,6 +3021,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
                 .env("XDG_RUNTIME_DIR", dir.path())
                 .envs(PINNED_ENV.iter().copied())
                 .env("RUST_LOG", "error")
+                .env("WARPINE_DESKTOP", "local")
                 .env("SDL_VIDEODRIVER", "dummy")
                 .env("SDL_AUDIODRIVER", "dummy")
                 .stdin(Stdio::null())
