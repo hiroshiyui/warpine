@@ -408,6 +408,123 @@ static void dos_move_checks( void )
 }
 
 /* "save": a Card stored for a later process. */
+/* The record of `obj` in container `cnr`, if it has one there. */
+static PMINIRECORDCORE record_of( HWND cnr, WPObject *obj )
+{
+    PMINIRECORDCORE rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+    while( rec && rec != (PMINIRECORDCORE)-1 ) {
+        if( *(WPObject **)( rec + 1 ) == obj ) return( rec );
+        rec = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, MPFROMP( rec ), MPFROM2SHORT( CMA_NEXT, CMA_ITEMORDER ) );
+    }
+    return( NULL );
+}
+
+/* Drag and drop: wpFormatDragItem, a folder's wpDragOver / wpDrop, and a
+ * folder view's CN_DRAGOVER / CN_DROP placing the dropped object. */
+static void drag_checks( void )
+{
+    HAB       hab = WinInitialize( 0 );
+    HMQ       hmq = WinCreateMsgQueue( hab, 0 );
+    WPFolder *a, *b;
+    WPObject *file, *two;
+    HWND      fa, fb, ca, cb, cnra, cnrb;
+    PDRAGINFO pdi;
+    DRAGITEM  it;
+    char      name[CCHMAXPATH];
+    MRESULT   mr;
+
+    DosCreateDir( "WPSDRAG", NULL );
+    DosCreateDir( "WPSDRAG\\A", NULL );
+    DosCreateDir( "WPSDRAG\\B", NULL );
+    make_file( "WPSDRAG\\A\\drag.txt", "drag" );
+    make_file( "WPSDRAG\\A\\two.txt", "two" );
+    a = _wpclsQueryFolder( _WPObject, "WPSDRAG\\A", FALSE );
+    b = _wpclsQueryFolder( _WPObject, "WPSDRAG\\B", FALSE );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSDRAG\\A\\drag.txt" );
+    fa = a ? _wpViewObject( (WPObject *)a, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    fb = b ? _wpViewObject( (WPObject *)b, NULLHANDLE, OPEN_CONTENTS, 0 ) : NULLHANDLE;
+    ca = WinWindowFromID( fa, FID_CLIENT );
+    cb = WinWindowFromID( fb, FID_CLIENT );
+    cnra = WinWindowFromID( ca, 1 );
+    cnrb = WinWindowFromID( cb, 1 );
+    pdi = DrgAllocDraginfo( 1 );
+    if( !a || !b || !file || !cnra || !cnrb || !pdi ) {
+        check( "drag: folders, a file, views", FALSE );
+        WinDestroyMsgQueue( hmq );
+        WinTerminate( hab );
+        return;
+    }
+    memset( &it, 0, sizeof( it ) );
+    it.hwndItem = cnra;
+    check( "wpFormatDragItem: a file", _wpFormatDragItem( file, &it ) && it.ulItemID == (ULONG)file
+           && ( it.fsSupportedOps & ( DO_MOVEABLE | DO_COPYABLE ) ) == ( DO_MOVEABLE | DO_COPYABLE ) );
+    DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+    check( "... as an object and as a file", DrgVerifyRMF( DrgQueryDragitemPtr( pdi, 0 ), "DRM_OBJECT", "DRF_OBJECT" )
+           && DrgVerifyRMF( DrgQueryDragitemPtr( pdi, 0 ), "DRM_OS2FILE", NULL ) );
+    DrgQueryStrName( it.hstrSourceName, sizeof( name ), name );
+    check( "... its name the source name", strcmp( name, "drag.txt" ) == 0 );
+    DrgQueryStrName( it.hstrContainerName, sizeof( name ), name );
+    check( "... its directory the container name", strlen( name ) > 2 && strcmp( name + strlen( name ) - 2, "A\\" ) == 0 );
+    pdi->hwndSource = cnra;
+    pdi->usOperation = DO_DEFAULT;
+    mr = _wpDragOver( (WPObject *)b, cnrb, pdi );
+    check( "wpDragOver: a folder takes it, the default a move",
+           SHORT1FROMMR( mr ) == DOR_DROP && SHORT2FROMMR( mr ) == DO_MOVE );
+    check( "wpDragOver: a file never takes a drop", SHORT1FROMMR( _wpDragOver( file, cnrb, pdi ) ) == DOR_NEVERDROP );
+    pdi->usOperation = 0x0100;
+    check( "wpDragOver: an unknown operation", SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_NODROPOP );
+    pdi->hwndSource = NULLHANDLE;
+    pdi->usOperation = DO_MOVE;
+    check( "wpDragOver: no object without a source window of this process", SHORT1FROMMR( _wpDragOver( (WPObject *)b, cnrb, pdi ) ) == DOR_NEVERDROP );
+    pdi->hwndSource = cnra;
+    check( "wpDrop: moved into the folder", (LONG)_wpDrop( (WPObject *)b, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+           && exists( "WPSDRAG\\B\\drag.txt" ) && !exists( "WPSDRAG\\A\\drag.txt" ) && _wpQueryFolder( file ) == b );
+    pdi->usOperation = DO_COPY;
+    check( "wpDrop: copied back", (LONG)_wpDrop( (WPObject *)a, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE
+           && exists( "WPSDRAG\\A\\drag.txt" ) && exists( "WPSDRAG\\B\\drag.txt" ) );
+    check( "wpDrop: an object onto itself", (LONG)_wpDrop( file, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ERROR );
+    DrgDeleteDraginfoStrHandles( pdi );
+    DrgFreeDraginfo( pdi );
+
+    /* Through the views: two.txt from A's view dropped in B's. */
+    two = _wpclsQueryObjectFromPath( _WPFileSystem, "WPSDRAG\\A\\two.txt" );
+    pdi = DrgAllocDraginfo( 1 );
+    if( two && pdi ) {
+        CNRDRAGINFO cdi;
+        POINTL      at = { 40, 30 }, want;
+        PMINIRECORDCORE rec;
+        check( "the source view shows it", record_of( cnra, two ) != NULL );
+        memset( &it, 0, sizeof( it ) );
+        it.hwndItem = cnra;
+        _wpFormatDragItem( two, &it );
+        DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+        pdi->hwndSource = cnra;
+        pdi->usOperation = DO_DEFAULT;
+        WinMapWindowPoints( cnrb, HWND_DESKTOP, &at, 1 );
+        pdi->xDrop = (SHORT)at.x;
+        pdi->yDrop = (SHORT)at.y;
+        cdi.pDragInfo = pdi;
+        cdi.pRecord = NULL;
+        mr = WinSendMsg( cb, WM_CONTROL, MPFROM2SHORT( 1, CN_DRAGOVER ), MPFROMP( &cdi ) );
+        check( "CN_DRAGOVER: the view's folder takes it", SHORT1FROMMR( mr ) == DOR_DROP && SHORT2FROMMR( mr ) == DO_MOVE );
+        WinSendMsg( cb, WM_CONTROL, MPFROM2SHORT( 1, CN_DROP ), MPFROMP( &cdi ) );
+        rec = record_of( cnrb, two );
+        want.x = 40;
+        want.y = 30;
+        check( "CN_DROP: moved, shown where it was dropped", exists( "WPSDRAG\\B\\two.txt" ) && rec
+               && rec->ptlIcon.x == want.x && rec->ptlIcon.y == want.y );
+        check( "... gone from the view it came from", record_of( cnra, two ) == NULL );
+        check( "... the next icon position cleared, the DRAGINFO freed",
+               _wpQueryNextIconPos( b ) == NULL && !DrgAccessDraginfo( pdi ) );
+    } else {
+        check( "drag: two.txt", FALSE );
+    }
+    _wpClose( (WPObject *)a );
+    _wpClose( (WPObject *)b );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+}
+
 static int save_mode( void )
 {
     Card *card = (Card *)_wpclsNew( _Card, "Kept", "OBJECTID=" STORED_ID ";TEXT=from another process", NULL, FALSE );
@@ -1470,6 +1587,7 @@ int main( int argc, char **argv )
     folder_checks();
     view_checks();
     copy_move_checks();
+    drag_checks();
     dos_move_checks();
     picker_checks();
     help_checks();

@@ -79,6 +79,9 @@ WPObject *wrp_wps_make_system_folder( const char *id );
  * some; an expanded record: its children's folders, one level ahead
  * (wpfolder.c). */
 void wrp_wps_tree_children( HWND cnr, PMINIRECORDCORE rec );
+/* The object a dragged <DRM_OBJECT,DRF_OBJECT> item of this process
+ * stands for (wpobject.c); NULL for any other item. */
+WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem );
 void wrp_wps_tree_expanded( HWND cnr, PMINIRECORDCORE rec );
 /* The folder picker of the pop-up menu's Copy, Move and Create shadow
  * (wppick.c): a window that does `action` (WPMENUID_COPY / _MOVE /

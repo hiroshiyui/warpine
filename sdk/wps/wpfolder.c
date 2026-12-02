@@ -363,6 +363,133 @@ static void empty_view( WPFolder *folder, HWND cnr )
 
 static void store_icons( WPFolder *somSelf, HWND cnr );
 
+/* ---- WPFolder: drag and drop ---- */
+
+/* The operation a drag asks for: DO_DEFAULT is a move. */
+static USHORT drag_operation( PDRAGINFO pdrgInfo )
+{
+    return( pdrgInfo->usOperation == DO_DEFAULT ? DO_MOVE : pdrgInfo->usOperation );
+}
+
+/* Objects of this process dragged over the folder: each may be moved,
+ * copied or shadowed into it (not the folder onto itself, nor an object
+ * whose style refuses the operation). */
+SOM_Scope MRESULT SOMLINK wpfo_wpDragOver( WPFolder *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo )
+{
+    USHORT op, i, n;
+    (void)hwndCnr;
+    if( !pdrgInfo ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+    op = drag_operation( pdrgInfo );
+    if( op != DO_MOVE && op != DO_COPY && op != DO_LINK ) return( MRFROM2SHORT( DOR_NODROPOP, 0 ) );
+    n = (USHORT)DrgQueryDragitemCount( pdrgInfo );
+    if( n == 0 ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+    for( i = 0; i < n; i++ ) {
+        PDRAGITEM it = DrgQueryDragitemPtr( pdrgInfo, i );
+        WPObject *obj = wrp_wps_drag_object( pdrgInfo, it );
+        if( !obj ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+        if( obj == (WPObject *)somSelf ) return( MRFROM2SHORT( DOR_NODROP, op ) );
+        if( ( op == DO_MOVE && !( it->fsSupportedOps & DO_MOVEABLE ) )
+            || ( op == DO_COPY && !( it->fsSupportedOps & DO_COPYABLE ) ) ) return( MRFROM2SHORT( DOR_NODROPOP, op ) );
+    }
+    return( MRFROM2SHORT( DOR_DROP, op ) );
+}
+
+/* Container `cnr` is a view of `folder`'s content showing `obj` (the tree
+ * view shows only folders). */
+static BOOL view_shows( HWND cnr, WPFolder *folder, WPObject *obj )
+{
+    HWND client = WinQueryWindow( cnr, QW_PARENT );
+    char cls[32];
+    if( !cnr || !WinQueryClassName( client, sizeof( cls ), cls ) || strcmp( cls, FOLDER_VIEW_CLASS ) != 0 ) return( FALSE );
+    if( (WPFolder *)WinQueryWindowULong( client, QW_FOLDER ) != folder ) return( FALSE );
+    return( WinQueryWindowULong( client, QW_VIEW ) != OPEN_TREE || _somIsA( obj, _WPFolder ) );
+}
+
+/* An object dropped on the folder: moved, copied or shadowed into it. A
+ * moved object leaves the container it was dragged from; the result shows
+ * in hwndCnr when that is a view of this folder, at the next icon position
+ * (wpSetNextIconPos: where it was dropped). */
+SOM_Scope MRESULT SOMLINK wpfo_wpDrop( WPFolder *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+{
+    WPObject *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem ), *result = NULL;
+    USHORT    op;
+    if( !obj || obj == (WPObject *)somSelf ) return( (MRESULT)RC_DROP_ERROR );
+    op = drag_operation( pdrgInfo );
+    switch( op ) {
+    case DO_MOVE: result = _wpMoveObject( obj, somSelf ) ? obj : NULL; break;
+    case DO_COPY: result = _wpCopyObject( obj, somSelf, FALSE ); break;
+    case DO_LINK: result = _wpCreateShadowObject( obj, somSelf, FALSE ); break;
+    }
+    if( !result ) return( (MRESULT)RC_DROP_ERROR );
+    if( op == DO_MOVE && pdrgItem->hwndItem ) _wpCnrRemoveObject( obj, pdrgItem->hwndItem );
+    if( view_shows( hwndCnr, somSelf, result ) ) _wpCnrInsertObject( result, hwndCnr, _wpQueryNextIconPos( somSelf ), NULL, NULL );
+    return( (MRESULT)RC_DROP_ITEMCOMPLETE );
+}
+
+/* A record dragged out of a view: its object, formatted by
+ * wpFormatDragItem, dragged (DrgDrag waits for the drop). */
+static void drag_record( HWND cnr, PMINIRECORDCORE rec )
+{
+    WPObject *obj = (WPObject *)OBJECT_FROM_PREC( rec );
+    PDRAGINFO pdi;
+    DRAGITEM  it;
+    DRAGIMAGE img;
+    if( !obj || !( pdi = DrgAllocDraginfo( 1 ) ) ) return;
+    memset( &it, 0, sizeof( it ) );
+    it.hwndItem = cnr;
+    if( _wpFormatDragItem( obj, &it ) && DrgSetDragitem( pdi, &it, sizeof( it ), 0 ) ) {
+        memset( &img, 0, sizeof( img ) );
+        img.cb = sizeof( img );
+        img.hImage = _wpQueryIcon( obj );
+        img.fl = DRG_ICON;
+        DrgDrag( cnr, pdi, &img, 1, VK_ENDDRAG, NULL );
+    }
+    DrgDeleteDraginfoStrHandles( pdi );
+    DrgFreeDraginfo( pdi );
+}
+
+/* Where a drop lands in a view's container: the drop point (desktop
+ * coordinates) in the container's workspace. */
+static void drop_point( HWND cnr, PDRAGINFO pdi, PPOINTL pt )
+{
+    pt->x = pdi->xDrop;
+    pt->y = pdi->yDrop;
+    WinMapWindowPoints( HWND_DESKTOP, cnr, pt, 1 );
+}
+
+/* CN_DRAGOVER / CN_DROP in a view: the record under the pointer's object,
+ * else the folder, is asked (wpDragOver) and dropped on (wpDrop, item by
+ * item, until one completes the drop or fails). The target frees the
+ * DRAGINFO after a drop, not while it is dragged over (PM Reference,
+ * DM_DROP). */
+static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO cdi )
+{
+    WPObject *target;
+    PDRAGINFO pdi;
+    MRESULT   mr = MRFROM2SHORT( DOR_NEVERDROP, 0 );
+    if( !cdi || !( pdi = cdi->pDragInfo ) || !DrgAccessDraginfo( pdi ) ) return( mr );
+    target = cdi->pRecord ? (WPObject *)OBJECT_FROM_PREC( (PMINIRECORDCORE)cdi->pRecord ) : (WPObject *)folder;
+    if( !target ) return( mr );
+    if( code == CN_DRAGOVER ) {
+        mr = _wpDragOver( target, cnr, pdi );
+    } else {
+        USHORT i, n = (USHORT)DrgQueryDragitemCount( pdi );
+        POINTL at;
+        if( target == (WPObject *)folder ) {
+            drop_point( cnr, pdi, &at );
+            _wpSetNextIconPos( folder, &at );
+        }
+        for( i = 0; i < n; i++ ) {
+            LONG rc = (LONG)_wpDrop( target, cnr, pdi, DrgQueryDragitemPtr( pdi, i ) );
+            if( rc == RC_DROP_DROPCOMPLETE || rc == RC_DROP_ERROR ) break;
+        }
+        if( target == (WPObject *)folder ) _wpSetNextIconPos( folder, NULL );
+        DrgFreeDraginfo( pdi );
+        mr = 0;
+    }
+    return( mr );
+}
+
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowULong( hwnd, QW_FOLDER );
@@ -379,6 +506,14 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
         if( SHORT2FROMMP( mp1 ) == CN_EXPANDTREE ) {
             if( mp2 ) wrp_wps_tree_expanded( view_cnr( hwnd ), (PMINIRECORDCORE)mp2 );
             return( 0 );
+        }
+        if( SHORT2FROMMP( mp1 ) == CN_INITDRAG ) {
+            PCNRDRAGINIT di = (PCNRDRAGINIT)mp2;
+            if( di && di->pRecord ) drag_record( di->hwndCnr, (PMINIRECORDCORE)di->pRecord );
+            return( 0 );
+        }
+        if( SHORT2FROMMP( mp1 ) == CN_DRAGOVER || SHORT2FROMMP( mp1 ) == CN_DROP ) {
+            return( view_drag( folder, view_cnr( hwnd ), SHORT2FROMMP( mp1 ), (PCNRDRAGINFO)mp2 ) );
         }
         if( SHORT2FROMMP( mp1 ) == CN_CONTEXTMENU ) {
             PMINIRECORDCORE rec = (PMINIRECORDCORE)mp2;

@@ -155,6 +155,12 @@ const unsigned long OK_DELETE     = 1;
 const unsigned long NO_DELETE     = 2;
 const unsigned long CANCEL_DELETE = 3;
 
+// wpDrop's results (the Warp 4.5 Toolkit's wpobject.h).
+const long RC_DROP_RENDERING    = 0;
+const long RC_DROP_ITEMCOMPLETE = 1;
+const long RC_DROP_DROPCOMPLETE = 2;
+const long RC_DROP_ERROR        = -1;
+
 // The longest title wpSetTitle takes, its NUL included (the Reference:
 // CCHMAXPATHCOMP).
 const unsigned long WP_MAX_TITLE = 256;
@@ -239,6 +245,19 @@ interface WPObject : SOMObject
     // and movable whatever this one's style. NULL for OBJSTYLE_NOCOPY.
     BOOL wpMoveObject(in WPFolder Folder);
     // Into Folder's content; FALSE for OBJSTYLE_NOMOVE.
+
+    // Direct manipulation (drag and drop).
+    BOOL wpFormatDragItem(in PDRAGITEM pdrgItem);
+    // pdrgItem describes the object being dragged: ulItemID the object,
+    // <DRM_OBJECT,DRF_OBJECT> its rendering, its title the source name.
+    MRESULT wpDragOver(in HWND hwndCnr, in PDRAGINFO pdrgInfo);
+    // DM_DRAGOVER's answer for the objects dragged over this one:
+    // DOR_NEVERDROP (a folder overrides it).
+    MRESULT wpDrop(in HWND hwndCnr, in PDRAGINFO pdrgInfo, in PDRAGITEM pdrgItem);
+    // pdrgItem dropped on this object: RC_DROP_* (RC_DROP_ERROR here).
+    BOOL wpDraggedOverObject(in WPObject DraggedOverObject);
+    BOOL wpDroppedOnObject(in WPObject DroppedOnObject);
+    // A target that cannot handle the drop asks the source: FALSE here.
 
     // Containers.
     PMINIRECORDCORE wpCnrInsertObject(in HWND hwndCnr, in PPOINTL pptlIcon, in PMINIRECORDCORE preccParent,
@@ -348,7 +367,8 @@ interface WPObject : SOMObject
                       wpQueryDefaultHelp, wpSetDefaultHelp,
                       wpAddSettingsPages, wpInsertSettingsPage, wpAddObjectGeneralPage,
                       wpAddObjectWindowPage, wpQueryButtonAppearance, wpSetButtonAppearance,
-                      wpQueryMinWindow, wpSetMinWindow;
+                      wpQueryMinWindow, wpSetMinWindow,
+                      wpFormatDragItem, wpDragOver, wpDrop, wpDraggedOverObject, wpDroppedOnObject;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;

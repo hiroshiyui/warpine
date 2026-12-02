@@ -783,6 +783,30 @@ SOM_Scope BOOL SOMLINK wpfs_wpMoveObject( WPFileSystem *somSelf, WPFolder *Folde
     return( TRUE );
 }
 
+/* A file as a dragged item: also <DRM_OS2FILE,DRF_UNKNOWN>, its directory
+ * (with a trailing backslash) the container name, its name the source
+ * name, so that programs taking files (DrgAcceptDroppedFiles) take it. */
+SOM_Scope BOOL SOMLINK wpfs_wpFormatDragItem( WPFileSystem *somSelf, PDRAGITEM pdrgItem )
+{
+    WPFileSystemData *somThis = WPFileSystemGetData( somSelf );
+    char              dir[MAX_PATH];
+    const char       *name;
+    size_t            n;
+    if( !WPFileSystem_parent_WPObject_wpFormatDragItem( somSelf, pdrgItem ) ) return( FALSE );
+    if( !_realName ) return( TRUE );
+    name = last_part( _realName );
+    n = (size_t)( name - _realName );
+    if( n == 0 || n >= sizeof( dir ) ) return( TRUE );
+    memcpy( dir, _realName, n );
+    dir[n] = '\0';
+    DrgDeleteStrHandle( pdrgItem->hstrRMF );
+    DrgDeleteStrHandle( pdrgItem->hstrSourceName );
+    pdrgItem->hstrRMF = DrgAddStrHandle( "<DRM_OBJECT,DRF_OBJECT>,<DRM_OS2FILE,DRF_UNKNOWN>" );
+    pdrgItem->hstrContainerName = DrgAddStrHandle( dir );
+    pdrgItem->hstrSourceName = DrgAddStrHandle( (PSZ)name );
+    return( TRUE );
+}
+
 /* The file's persistent handle: the one WinQueryObject gives its fully
  * qualified name (kept in the user profile). */
 /* The class name, then the real file name (the Reference's form). */

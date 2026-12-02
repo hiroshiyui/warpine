@@ -35,5 +35,8 @@ typedef unsigned long PICONPOS;
 typedef unsigned long PPAGEINFO;
 typedef unsigned long PSIZEL;
 typedef unsigned long PFNCOMPARE;
+typedef unsigned long MRESULT;
+typedef unsigned long PDRAGINFO;
+typedef unsigned long PDRAGITEM;
 
 #endif

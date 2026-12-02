@@ -1050,6 +1050,70 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
     return( TRUE );
 }
 
+/* ---- WPObject: direct manipulation ---- */
+
+/* The DRAGITEM type of an object (the Reference's DRT_UNKNOWN). */
+static const char drag_type_unknown[] = "Unknown";
+
+/* The object as a dragged item: itself as ulItemID (the drag stays in this
+ * process: see wrp_wps_drag_object), rendered as <DRM_OBJECT,DRF_OBJECT>,
+ * titled by its title; movable and copyable as its style allows. */
+SOM_Scope BOOL SOMLINK wpobj_wpFormatDragItem( WPObject *somSelf, PDRAGITEM pdrgItem )
+{
+    ULONG style = _wpQueryStyle( somSelf );
+    if( !pdrgItem ) return( FALSE );
+    pdrgItem->ulItemID = (ULONG)somSelf;
+    pdrgItem->hstrType = DrgAddStrHandle( (PSZ)drag_type_unknown );
+    pdrgItem->hstrRMF = DrgAddStrHandle( "<DRM_OBJECT,DRF_OBJECT>" );
+    pdrgItem->hstrContainerName = NULLHANDLE;
+    pdrgItem->hstrSourceName = DrgAddStrHandle( _wpQueryTitle( somSelf ) );
+    pdrgItem->hstrTargetName = NULLHANDLE;
+    pdrgItem->fsSupportedOps = ( style & OBJSTYLE_NOMOVE ? 0 : DO_MOVEABLE ) | ( style & OBJSTYLE_NOCOPY ? 0 : DO_COPYABLE );
+    return( TRUE );
+}
+
+/* Nothing can be dropped on a plain object. */
+SOM_Scope MRESULT SOMLINK wpobj_wpDragOver( WPObject *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo )
+{
+    (void)somSelf; (void)hwndCnr; (void)pdrgInfo;
+    return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+}
+
+SOM_Scope MRESULT SOMLINK wpobj_wpDrop( WPObject *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+{
+    (void)somSelf; (void)hwndCnr; (void)pdrgInfo; (void)pdrgItem;
+    return( (MRESULT)RC_DROP_ERROR );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpDraggedOverObject( WPObject *somSelf, WPObject *DraggedOverObject )
+{
+    (void)somSelf; (void)DraggedOverObject;
+    return( FALSE );
+}
+
+SOM_Scope BOOL SOMLINK wpobj_wpDroppedOnObject( WPObject *somSelf, WPObject *DroppedOnObject )
+{
+    (void)somSelf; (void)DroppedOnObject;
+    return( FALSE );
+}
+
+/* The object a dragged item stands for: a <DRM_OBJECT,DRF_OBJECT> item
+ * whose drag started in this process (its ulItemID is an object here);
+ * NULL for any other. */
+WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+{
+    PID   pid, mine;
+    TID   tid;
+    PPIB  ppib;
+    PTIB  ptib;
+    if( !pdrgInfo || !pdrgItem || !pdrgItem->ulItemID ) return( NULL );
+    if( !DrgVerifyRMF( pdrgItem, "DRM_OBJECT", "DRF_OBJECT" ) ) return( NULL );
+    if( DosGetInfoBlocks( &ptib, &ppib ) != NO_ERROR ) return( NULL );
+    mine = ppib->pib_ulpid;
+    if( !WinQueryWindowProcess( pdrgInfo->hwndSource, &pid, &tid ) || pid != mine ) return( NULL );
+    return( (WPObject *)pdrgItem->ulItemID );
+}
+
 /* ---- WPObject: pop-up menus ---- */
 
 /* The standard items WPObject's menu has, as far as their actions exist:
