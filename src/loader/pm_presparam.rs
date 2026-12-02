@@ -36,7 +36,8 @@ use crate::gui::font::FontSpec;
 
 // ── <pmwin.h> ────────────────────────────────────────────────────────────────
 
-/// Sent (posted, in Warpine) when a presentation parameter changes; mp1 = id.
+/// Sent when a presentation parameter changes; mp1 = id (posted to the
+/// windows of other threads).
 pub const WM_PRESPARAMCHANGED: u32 = 0x002f;
 
 pub const PP_FOREGROUNDCOLOR: u32 = 1;
@@ -243,10 +244,11 @@ impl WindowManager {
     }
 
     /// Tell `hwnd` and the windows inheriting from it that attribute `id`
-    /// changed: post `WM_PRESPARAMCHANGED` to those with a window procedure
-    /// (not frames: their client hears of it), repaint built-in controls and
-    /// dialogs, recomposite frames.
-    pub fn announce_pres_param(&mut self, hwnd: u32, id: u32) {
+    /// changed: repaint built-in controls and dialogs, recomposite frames,
+    /// and return those with a window procedure (not frames: their client
+    /// hears of it) with their procedure, for `WM_PRESPARAMCHANGED`.
+    pub fn announce_pres_param(&mut self, hwnd: u32, id: u32) -> Vec<(u32, u32)> {
+        let mut told = Vec::new();
         for h in self.pres_param_audience(hwnd, id) {
             let Some(w) = self.get_window(h) else { continue };
             let (proc_, builtin_paint) = (w.pfn_wp != 0, w.pfn_wp == 0 || self.is_dialog(h));
@@ -255,12 +257,13 @@ impl WindowManager {
                 continue;
             }
             if proc_ {
-                self.post_msg(h, WM_PRESPARAMCHANGED, id, 0);
+                told.push((h, w.pfn_wp));
             }
             if builtin_paint {
                 self.invalidate(h, None, true);
             }
         }
+        told
     }
 }
 
@@ -286,8 +289,31 @@ impl Loader {
             drop(wm);
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         }
-        wm.announce_pres_param(hwnd, id);
-        ApiResult::Normal(1)
+        let told = wm.announce_pres_param(hwnd, id);
+        drop(wm);
+        self.pres_param_changed(tid, id, told, 1)
+    }
+
+    /// `WM_PRESPARAMCHANGED(id)` for the windows `told` (window, procedure):
+    /// sent to those of the calling thread's queue before the call returns
+    /// `ret`, as the Reference describes, and posted to other threads'
+    /// windows (TODO(unverified): Warpine's choice; a send across threads
+    /// would wait on them).
+    fn pres_param_changed(&self, tid: u32, id: u32, told: Vec<(u32, u32)>, ret: u32) -> ApiResult {
+        let mut steps = Vec::new();
+        {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let own = wm.tid_to_hmq.get(&tid).copied();
+            for (h, pfn) in told {
+                if own.is_some() && wm.find_hmq_for_hwnd(h) == own {
+                    steps.push(super::pm_hook::CallStep::send(pfn, h, WM_PRESPARAMCHANGED, id, 0));
+                } else {
+                    wm.post_msg(h, WM_PRESPARAMCHANGED, id, 0);
+                }
+            }
+        }
+        if steps.is_empty() { return ApiResult::Normal(ret); }
+        self.start_chain(super::pm_hook::CallChain::new(tid, steps, false, super::pm_hook::ChainThen::Return(ret)))
     }
 
     /// WinQueryPresParam(HWND hwnd, ULONG id1, ULONG id2, PULONG pulId,
@@ -315,10 +341,10 @@ impl Loader {
         if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let removed = wm.get_window_mut(hwnd).is_some_and(|w| w.pres_params.remove(id));
-        if removed {
-            wm.announce_pres_param(hwnd, id);
-        }
-        ApiResult::Normal(removed as u32)
+        if !removed { return ApiResult::Normal(0); }
+        let told = wm.announce_pres_param(hwnd, id);
+        drop(wm);
+        self.pres_param_changed(tid, id, told, 1)
     }
 
     /// Give `hwnd` the attributes of the `PRESPARAMS` block at guest `addr`
@@ -371,8 +397,26 @@ mod tests {
         }
         match loader.handle_pmwin_call(&mut vcpu, 0, ordinal) {
             ApiResult::Normal(v) => v,
+            // WM_PRESPARAMCHANGED sent: the calls are noted, the result is
+            // what the chain returns.
+            ApiResult::CallChain(chain) => {
+                SENT.with(|sent| sent.borrow_mut().extend(chain.steps.iter().filter_map(|st| match st {
+                    super::super::pm_hook::CallStep::Guest { args, .. } => Some((args[0], args[1], args[2])),
+                    _ => None,
+                })));
+                match chain.then { super::super::pm_hook::ChainThen::Return(v) => v, other => panic!("{other:?}") }
+            }
             other => panic!("PMWIN ordinal {} returned {:?}", ordinal, other),
         }
+    }
+
+    thread_local! {
+        /// The messages sent through call chains: (window, message, mp1).
+        static SENT: std::cell::RefCell<Vec<(u32, u32, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
+    }
+
+    fn sent() -> Vec<(u32, u32, u32)> {
+        SENT.with(|s| std::mem::take(&mut *s.borrow_mut()))
     }
 
     fn block(params: &[(u32, &[u8])]) -> Vec<u8> {
@@ -519,9 +563,11 @@ mod tests {
     #[test]
     fn changes_are_announced_to_the_inheriting_windows() {
         let (loader, hmq, dlg, ctl, other) = setup();
+        sent();
         set(&loader, dlg, PP_BACKGROUNDCOLOR, &[0, 0, 0xFF, 0]);
         let msgs = posted(&loader, hmq);
-        assert!(msgs.contains(&(dlg, WM_PRESPARAMCHANGED, PP_BACKGROUNDCOLOR)));
+        assert_eq!(sent(), vec![(dlg, WM_PRESPARAMCHANGED, PP_BACKGROUNDCOLOR)], "sent, not posted");
+        assert!(!msgs.iter().any(|m| m.1 == WM_PRESPARAMCHANGED));
         // The built-in control repaints; it has no procedure to be told.
         assert!(msgs.contains(&(ctl, WM_PAINT, 0)));
         assert!(!msgs.iter().any(|m| m.0 == other));

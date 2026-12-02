@@ -14,6 +14,9 @@
  *   SS_SYSICON | SS_AUTOSIZE "#11"     (370, 440,   0,  0)  information icon
  *   SS_BITMAP "#10"                    (420, 440,   0,  0)  16 x 16 green bitmap
  *   push button                        ( 10, 340,  80, 30)  yellow background
+ *   SS_TEXT | DT_WORDBREAK             ( 10, 200, 150, 60)  wrapped onto lines
+ *   list box, "14.Helv"                ( 10,  80, 200,100)  item 2 selected in
+ *                                                           yellow on green
  *   entry field                        (100, 340, 120, 24)  cyan background
  *   SS_GROUPBOX "Group"                (240, 300, 200, 80)  magenta border
  *   windows of three classes of its own: no class style, CS_SIZEREDRAW,
@@ -46,7 +49,7 @@
 static HAB  hab;
 static HWND frame, client;
 static HWND sText, sFgRect, sHalftone, sFgFrame, sSysIcon, sBitmap, btn, entry, group;
-static HWND plainKid, redrawKid, syncKid, dlg;
+static HWND plainKid, redrawKid, syncKid, dlg, sWrap, list;
 static int  n_checks = 0;
 static int  n_passed = 0;
 static int  step = 0;
@@ -199,6 +202,18 @@ static void create_controls( void )
     plainKid  = control( "PlainKid", "", 0, 450, 200, 50, 50, 10, NULL );
     redrawKid = control( "RedrawKid", "", 0, 520, 200, 50, 50, 11, NULL );
     syncKid   = control( "SyncKid", "", 0, 590, 200, 40, 40, 12, NULL );
+    /* Text broken into lines (DT_WORDBREAK); a list whose rows follow its
+     * font and whose selection takes its highlight colours. */
+    sWrap     = control( WC_STATIC, "These words wrap onto more than one line", SS_TEXT | DT_WORDBREAK,
+                         10, 200, 150, 60, 13, NULL );
+    list      = control( WC_LISTBOX, "", 0, 10, 80, 200, 100, 14, NULL );
+    WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "First" ) );
+    WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "Second" ) );
+    WinSendMsg( list, LM_INSERTITEM, MPFROMSHORT( LIT_END ), MPFROMP( "Third" ) );
+    WinSetPresParam( list, PP_FONTNAMESIZE, sizeof( "14.Helv" ), "14.Helv" );
+    set_rgb( list, PP_HILITEBACKGROUNDCOLOR, 0x00008000 );
+    set_rgb( list, PP_HILITEFOREGROUNDCOLOR, 0x00FFFF00 );
+    WinSendMsg( list, LM_SELECTITEM, MPFROMSHORT( 1 ), MPFROMSHORT( TRUE ) );
 }
 
 /* ---------- the checks ---------- */
@@ -230,6 +245,7 @@ static void check_presparams( void )
 
     /* Inherited from the owner unless QPF_NOINHERIT. */
     check( "WinSetPresParam on the client", WinSetPresParam( client, PP_USER, 4, "abc" ), TRUE );
+    check( "... WM_PRESPARAMCHANGED sent before it returns", n_ppchanged, 1 );
     buf[0] = 0;
     n = WinQueryPresParam( sText, PP_USER, 0, NULL, sizeof( buf ), buf, 0 );
     check( "inherited from the owner", n == 4 && strcmp( buf, "abc" ) == 0, TRUE );
@@ -355,7 +371,7 @@ static void run_step( void )
         check_dialog();
         break;
     case 1:
-        check( "WM_PRESPARAMCHANGED posted", n_ppchanged >= 1, TRUE );
+        check( "WM_PRESPARAMCHANGED once", n_ppchanged, 1 );
         check( "WM_PRESPARAMCHANGED mp1", last_ppchanged, PP_USER );
         WinStopTimer( hab, client, TID_STEP );
         p = append_str( line, PREFIX "done " );

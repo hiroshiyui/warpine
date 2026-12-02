@@ -282,8 +282,6 @@ const FIELD_COLOR: u32 = 0x00FF_FFFF;
 /// Target emphasis: its colour and the insertion line's width.
 const TARGET_COLOR: u32 = 0x0000_0000;
 const TARGET_LINE: i32 = 2;
-const SELECT_COLOR: u32 = 0x0000_0080;
-const SELECT_TEXT_COLOR: u32 = 0x00FF_FFFF;
 const DISABLED_TEXT_COLOR: u32 = 0x0080_8080;
 const SEPARATOR_COLOR: u32 = 0x0080_8080;
 /// Breadth of the vertical scroll bar.
@@ -3192,16 +3190,16 @@ impl Loader {
                 if only.is_some_and(|o| o.0 != rec) || snap.erased.contains(&rec) { continue; }
                 let a = self.rec_attr(rec);
                 let selected = a & CRA_SELECTED != 0;
-                let color = if selected { SELECT_TEXT_COLOR } else if a & CRA_DISABLED != 0 { DISABLED_TEXT_COLOR } else { fg };
+                let color = if selected { p.hilite_fg } else if a & CRA_DISABLED != 0 { DISABLED_TEXT_COLOR } else { fg };
                 let (l, b, r, t) = at(tr);
                 if owner_all {
-                    if selected { rp.fill((l, b, r, t), SELECT_COLOR); }
+                    if selected { rp.fill((l, b, r, t), p.hilite_bg); }
                     owner_items.extend([(rec, 0, CMA_ICON), (rec, 0, CMA_TEXT)]);
                     continue;
                 }
                 if want(rec, 0, CMA_ICON) { self.paint_record_picture(&rp, rec, &snap, surf(ir)); }
                 if !want(rec, 0, CMA_TEXT) { continue; }
-                if selected { rp.fill((l, b, r, t), SELECT_COLOR); }
+                if selected { rp.fill((l, b, r, t), p.hilite_bg); }
                 for (k, line) in snap.icons[i].1.iter().enumerate() {
                     let lw = crate::gui::font::text_width(line, font);
                     rp.text(l + (r - l + 1 - lw) / 2, t + 1 - ROW_PAD - (k as i32 + 1) * LINE_H, line, color);
@@ -3237,7 +3235,7 @@ impl Loader {
             let a = self.rec_attr(rec);
             let (l, b, rr, t) = at(r);
             let selected = a & CRA_SELECTED != 0;
-            let color = if selected { SELECT_TEXT_COLOR } else if a & CRA_DISABLED != 0 { DISABLED_TEXT_COLOR } else { fg };
+            let color = if selected { p.hilite_fg } else if a & CRA_DISABLED != 0 { DISABLED_TEXT_COLOR } else { fg };
             if view == View::Detail {
                 let mut right = l;
                 for c in &columns {
@@ -3245,7 +3243,7 @@ impl Loader {
                     let Some((vl, vr)) = in_pane(c, cl, cr) else { continue };
                     right = right.max(vr);
                     if !want(rec, c.fi, CMA_TEXT) { continue; }
-                    if selected { rp.fill((vl, b, vr, t), SELECT_COLOR); }
+                    if selected { rp.fill((vl, b, vr, t), p.hilite_bg); }
                     if full && (owner_all || c.fl_data & CFA_OWNER != 0) {
                         owner_items.push((rec, c.fi, CMA_TEXT));
                         continue;
@@ -3299,12 +3297,12 @@ impl Loader {
                 let w = crate::gui::font::text_width(&text, font) + 2 * CELL_PAD;
                 let right = (l + w - 1).min(rr);
                 if owner_all {
-                    if selected { rp.fill((l, b, rr, t), SELECT_COLOR); }
+                    if selected { rp.fill((l, b, rr, t), p.hilite_bg); }
                     owner_items.push((rec, 0, CMA_TEXT));
                     continue;
                 }
                 if !want(rec, 0, CMA_TEXT) { continue; }
-                if selected { rp.fill((l, b, right, t), SELECT_COLOR); }
+                if selected { rp.fill((l, b, right, t), p.hilite_bg); }
                 rp.text(l + CELL_PAD, ty, &text, color);
                 if focused && a & CRA_CURSORED != 0 { super::pm_button::focus_mark(&rp, (l, b, right, t), color); }
             }

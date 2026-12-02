@@ -1465,6 +1465,10 @@ const CONTROL_BORDER_COLOR: u32 = 0x0080_8080;
 const CONTROL_TEXT_COLOR: u32 = 0x0000_0000;
 /// The text of a disabled control: the grey of disabled menu items.
 const CONTROL_DISABLED_TEXT_COLOR: u32 = 0x0080_8080;
+/// Selected items and text (list boxes, entry fields, MLEs, containers)
+/// without `PP_HILITEBACKGROUNDCOLOR` / `PP_HILITEFOREGROUNDCOLOR`.
+const CONTROL_HILITE_COLOR: u32 = 0x0000_0080;
+const CONTROL_HILITE_TEXT_COLOR: u32 = 0x00FF_FFFF;
 /// Horizontal gap between a control's border and its text.
 const CONTROL_TEXT_INSET: i32 = 4;
 /// Height of one text row in a control (the system font's line height).
@@ -1492,6 +1496,10 @@ pub(crate) struct Painter<'a> {
     /// The face of the window's `PP_FONTNAMESIZE` (inherited); `None` = the
     /// system font.
     pub face: Option<FontSpec>,
+    /// Selected items' background and text: `PP_HILITEBACKGROUNDCOLOR` /
+    /// `PP_HILITEFOREGROUNDCOLOR` (inherited), else navy and white.
+    pub hilite_bg: u32,
+    pub hilite_fg: u32,
     /// Draw only inside this region of the surface (`None`: everywhere).
     pub clip: Option<crate::gui::region::Region>,
 }
@@ -1516,6 +1524,8 @@ impl<'a> Painter<'a> {
             bg: disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false)),
             own_bg: disabled_bg(true).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true)),
             face: wm.pres_font(hwnd),
+            hilite_bg: wm.pres_color(hwnd, pm_presparam::PP_HILITEBACKGROUNDCOLOR, false).unwrap_or(CONTROL_HILITE_COLOR),
+            hilite_fg: wm.pres_color(hwnd, pm_presparam::PP_HILITEFOREGROUNDCOLOR, false).unwrap_or(CONTROL_HILITE_TEXT_COLOR),
             clip: None,
         }
     }
@@ -1538,7 +1548,7 @@ impl<'a> Painter<'a> {
             Some(c) => Some(Region::combine(c, &cell, SetOp::And).unwrap_or_else(Region::empty)),
         };
         Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
-                  own_bg: self.own_bg, face: self.face, clip }
+                  own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg, clip }
     }
 
     pub fn op(&self, op: DrawOp) {

@@ -15,7 +15,7 @@
 use super::constants::*;
 use super::pm_edit::{self, EditBuffer, EditKey, CARET_W};
 use super::pm_list::{ListMode, ListSelection};
-use super::pm_types::OS2Message;
+use super::pm_types::{OS2Message, WindowManager};
 use super::{control_text, ApiResult, Loader, MutexExt, Painter,
             CONTROL_EMPHASIS_COLOR, CONTROL_FACE_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H,
             CONTROL_TEXT_INSET};
@@ -32,10 +32,12 @@ pub(super) const MAX_LIST_ITEMS: usize = 32767;
 
 /// Colour of the caret bar.
 const CONTROL_CARET_COLOR: u32 = 0x0000_0000;
-/// Background of the selected list box row.
-const CONTROL_SELECT_COLOR: u32 = 0x0000_0080;
-/// Text colour on the selected list box row.
-const CONTROL_SELECT_TEXT_COLOR: u32 = 0x00FF_FFFF;
+/// Background and text of a selected row or text by default
+/// (`Painter::hilite_bg` / `hilite_fg`: the `PP_HILITE*` colours).
+#[cfg(test)]
+const CONTROL_SELECT_COLOR: u32 = super::CONTROL_HILITE_COLOR;
+#[cfg(test)]
+const CONTROL_SELECT_TEXT_COLOR: u32 = super::CONTROL_HILITE_TEXT_COLOR;
 /// Gap between a control's top border and its first text row.
 const CONTROL_ROWS_TOP_INSET: i32 = 2;
 /// Gap between a button's border and the focus mark drawn inside it.
@@ -153,9 +155,11 @@ pub(super) fn search_items(items: &[String], needle: &str, flags: u32, start: Op
 }
 
 /// Height of one item row of list box `win`: the owner's
-/// (`WM_MEASUREITEM`, `LM_SETITEMHEIGHT`) or the system font's.
-pub(super) fn list_row_h(win: &super::pm_types::OS2Window) -> i32 {
-    if win.item_height > 0 { win.item_height } else { CONTROL_LINE_H }
+/// (`WM_MEASUREITEM`, `LM_SETITEMHEIGHT`), else its font's line — the
+/// `PP_FONTNAMESIZE` face (inherited), or the system font.
+pub(super) fn list_row_h(wm: &WindowManager, win: &super::pm_types::OS2Window) -> i32 {
+    if win.item_height > 0 { return win.item_height; }
+    wm.pres_font(win.handle).map_or(CONTROL_LINE_H, |f| (f.px as i32).max(1))
 }
 
 /// First visible item of a list box: the stored scroll position, pulled back
@@ -191,8 +195,8 @@ fn draw_edit_line(p: &Painter, (x, y): (i32, i32), view_w: i32, chars: &[char],
     let (s, e) = (selected.start.min(shown_n), selected.end.min(shown_n));
     if s < e && y1 <= y2 {
         let (x1, x2) = (x + prefix_w(s), x + prefix_w(e));
-        p.fill((x1, y1, x2 - 1, y2), CONTROL_SELECT_COLOR);
-        p.text(x1, y, &chars[s..e].iter().collect::<String>(), CONTROL_SELECT_TEXT_COLOR);
+        p.fill((x1, y1, x2 - 1, y2), p.hilite_bg);
+        p.text(x1, y, &chars[s..e].iter().collect::<String>(), p.hilite_fg);
     }
     let caret_x = x + prefix_w(caret?);
     if caret_on && y1 <= y2 {
@@ -543,7 +547,7 @@ impl Loader {
         let (count, top_row, row_h, owner_draw) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window(hwnd) else { return };
-            (win.listbox_items.len(), win.top_row, list_row_h(win), win.style & LS_OWNERDRAW != 0)
+            (win.listbox_items.len(), win.top_row, list_row_h(&wm, win), win.style & LS_OWNERDRAW != 0)
         };
         let rows = rows_of(cy, row_h);
         let top = listbox_top(top_row, count, rows);
@@ -568,7 +572,7 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window(hwnd) else { return };
             let Some(item) = win.listbox_items.get(index) else { return };
-            let row_h = list_row_h(win);
+            let row_h = list_row_h(&wm, win);
             let top = listbox_top(win.top_row, win.listbox_items.len(), rows_of(cy, row_h));
             (item.clone(), win.listbox_sel.is_selected(index), win.listbox_sel.cursor() == Some(index),
              wm.focus_hwnd == hwnd, row_h, top)
@@ -577,16 +581,16 @@ impl Loader {
         let row_y = y + row_y_of(cy, row, row_h);
         // Inside the sunken border's two rings (ADR-0140 addendum).
         let rect = (x + 2, row_y, x + cx - 2, row_y + row_h - 1);
-        p.fill(rect, if selected { CONTROL_SELECT_COLOR } else { p.own_bg.unwrap_or(CONTROL_FIELD_COLOR) });
+        p.fill(rect, if selected { p.hilite_bg } else { p.own_bg.unwrap_or(CONTROL_FIELD_COLOR) });
         // The focused list marks its cursor item, in white on a selected row.
         if focused && cursor {
-            let color = if selected { CONTROL_SELECT_TEXT_COLOR } else { CONTROL_EMPHASIS_COLOR };
+            let color = if selected { p.hilite_fg } else { CONTROL_EMPHASIS_COLOR };
             super::pm_button::focus_mark(p, (x + 2, row_y, x + cx - 3, row_y + row_h - 1), color);
         }
         let label = font::fit_text(&item, cx - 2 * CONTROL_TEXT_INSET, p.font());
         if !label.is_empty() {
             p.text(x + CONTROL_TEXT_INSET, row_y + (row_h - CONTROL_LINE_H).max(0) / 2, label,
-                   if selected { CONTROL_SELECT_TEXT_COLOR } else { p.fg });
+                   if selected { p.hilite_fg } else { p.fg });
         }
     }
 
@@ -596,7 +600,7 @@ impl Loader {
     pub(super) fn list_item_rect(&self, hwnd: u32, index: usize) -> Option<(i32, i32, i32, i32)> {
         let wm = self.shared.window_mgr.lock_or_recover();
         let win = wm.get_window(hwnd)?;
-        let row_h = list_row_h(win);
+        let row_h = list_row_h(&wm, win);
         let rows = rows_of(win.cy, row_h);
         let top = listbox_top(win.top_row, win.listbox_items.len(), rows);
         let row = index.checked_sub(top).filter(|&r| r < rows && index < win.listbox_items.len())?;
@@ -633,7 +637,7 @@ impl Loader {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     wm.get_window(hwnd).and_then(|w| {
                         let count = w.listbox_items.len();
-                        let h = list_row_h(w);
+                        let h = list_row_h(&wm, w);
                         let top = listbox_top(w.top_row, count, rows_of(cy, h));
                         row_at_of(cy, local_y, h).map(|row| top + row).filter(|&i| i < count)
                     })
@@ -679,7 +683,7 @@ impl Loader {
         let on_item = {
             let wm = self.shared.window_mgr.lock_or_recover();
             wm.get_window(hwnd).is_some_and(|w| {
-                let h = list_row_h(w);
+                let h = list_row_h(&wm, w);
                 let top = listbox_top(w.top_row, w.listbox_items.len(), rows_of(cy, h));
                 row_at_of(cy, mouse_pos(mp1).1, h)
                     .is_some_and(|row| top + row < w.listbox_items.len())
@@ -708,7 +712,7 @@ impl Loader {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 wm.get_window(hwnd).and_then(|w| {
                     let count = w.listbox_items.len();
-                    let h = list_row_h(w);
+                    let h = list_row_h(&wm, w);
                     let top = listbox_top(w.top_row, count, rows_of(cy, h));
                     let last = count.checked_sub(1)?;
                     Some(row_under_pointer_of(top, cy, local_y, h).unwrap_or(0).min(last))
@@ -1041,7 +1045,7 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window(hwnd) else { return false };
             let Some(last) = win.listbox_items.len().checked_sub(1) else { return true };
-            let page = rows_of(win.cy, list_row_h(win)).saturating_sub(1).max(1);
+            let page = rows_of(win.cy, list_row_h(&wm, win)).saturating_sub(1).max(1);
             match (key, win.listbox_sel.cursor()) {
                 (EditKey::End, _) => last,
                 (EditKey::Up, Some(sel)) => sel.saturating_sub(1),
@@ -1082,6 +1086,7 @@ impl Loader {
                                  change: impl FnOnce(&mut ListSelection, ListMode) -> bool) -> bool {
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
+            let row_h = match wm.get_window(hwnd) { Some(w) => list_row_h(&wm, w), None => return false };
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
             let count = win.listbox_items.len();
             if show.is_some_and(|i| i >= count) {
@@ -1089,7 +1094,7 @@ impl Loader {
             }
             if let Some(i) = show {
                 win.top_row = pm_edit::scroll_to_row(
-                    i, win.top_row, rows_of(win.cy, list_row_h(win)), count);
+                    i, win.top_row, rows_of(win.cy, row_h), count);
             }
             change(&mut win.listbox_sel, ListMode::from_style(win.style))
         };
@@ -1278,7 +1283,7 @@ impl Loader {
                 if w.listbox_items.is_empty() {
                     return ApiResult::Normal(LIT_NONE as u32);
                 }
-                ApiResult::Normal(listbox_top(w.top_row, w.listbox_items.len(), rows_of(w.cy, list_row_h(w))) as u32)
+                ApiResult::Normal(listbox_top(w.top_row, w.listbox_items.len(), rows_of(w.cy, list_row_h(&wm, w))) as u32)
             }
             LM_SETITEMHEIGHT => {
                 let h = (mp1 as i32).clamp(0, super::pm_owner::MAX_ITEM_HEIGHT);
@@ -1974,6 +1979,43 @@ mod tests {
         fx.click(list, 50, 0);
         assert_eq!(selection(&fx, list), 1);
         assert_eq!(fx.posted(), vec![]);
+    }
+
+    /// PP_HILITEBACKGROUNDCOLOR / PP_HILITEFOREGROUNDCOLOR colour the
+    /// selected row.
+    #[test]
+    fn the_selection_takes_the_highlight_colours() {
+        use super::super::pm_presparam::{PP_HILITEBACKGROUNDCOLOR, PP_HILITEFOREGROUNDCOLOR};
+        let fx = fixture();
+        let list = list_with(&fx, 2);
+        fx.with(list, |w| {
+            w.pres_params.set(PP_HILITEBACKGROUNDCOLOR, &0x0000_8000u32.to_le_bytes());
+            w.pres_params.set(PP_HILITEFOREGROUNDCOLOR, &0x00FF_FF00u32.to_le_bytes());
+        });
+        fx.click(list, 50, control_row_y(LIST_RECT.3, 1) + 5);
+        assert_eq!(fx.drawn_fills(list, 0x0000_8000).len(), 1, "the row in the highlight background");
+        assert!(fx.drawn_fills(list, CONTROL_SELECT_COLOR).is_empty());
+        assert!(fx.drawn_texts(list).iter().any(|t| t.2 == "Item 1" && t.3 == 0x00FF_FF00), "its text in the highlight colour");
+    }
+
+    /// Rows follow the list's PP_FONTNAMESIZE (an owner's item height still
+    /// wins); clicks map to the taller rows.
+    #[test]
+    fn list_rows_follow_the_font() {
+        use super::super::pm_presparam::PP_FONTNAMESIZE;
+        let fx = fixture();
+        let list = list_with(&fx, 3);
+        let row = || { let wm = fx.loader.shared.window_mgr.lock_or_recover(); list_row_h(&wm, wm.get_window(list).unwrap()) };
+        assert_eq!(row(), CONTROL_LINE_H, "the system font's line");
+        fx.with(list, |w| { w.pres_params.set(PP_FONTNAMESIZE, b"14.Helv\0"); });
+        let px = fx.loader.shared.window_mgr.lock_or_recover().pres_font(list).unwrap().px as i32;
+        assert!(px > CONTROL_LINE_H);
+        assert_eq!(row(), px, "the face's line");
+        fx.click(list, 50, row_y_of(LIST_RECT.3, 1, px) + 2);
+        assert_eq!(selection(&fx, list), 1, "a click on the second big row picks the second item");
+        assert_eq!(rows_of(LIST_RECT.3, px), 2, "two of the bigger rows fit where three did");
+        fx.with(list, |w| w.item_height = 20);
+        assert_eq!(row(), 20, "the owner's item height wins");
     }
 
     #[test]

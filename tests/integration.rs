@@ -5589,7 +5589,7 @@ fn gui_pm_stddlg_test_open_dialog_matches_golden() {
 /// CS_CLIPCHILDREN), WM_ERASEBACKGROUND and WinLockWindowUpdate.
 #[test]
 fn gui_pm_presparam_test_checks_presentation_parameters_and_painting() {
-    assert_sample_checks_pass("samples/pm_presparam_test/pm_presparam_test.exe", "pm_presparam_test", 55);
+    assert_sample_checks_pass("samples/pm_presparam_test/pm_presparam_test.exe", "pm_presparam_test", 56);
 }
 
 /// pm_presparam_test once checked: red Courier text, the rectangle,

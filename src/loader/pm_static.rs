@@ -6,8 +6,13 @@
 //!   again over itself would grow bolder), aligned by the `DT_*` bits of
 //!   the style — `DT_LEFT` / `DT_CENTER` / `DT_RIGHT`, `DT_TOP` /
 //!   `DT_VCENTER` / `DT_BOTTOM` — and drawn grey with `DT_HALFTONE`. A `~`
-//!   marks a mnemonic, as in dialogs. One line (`DT_WORDBREAK` is not
-//!   applied yet).
+//!   marks a mnemonic, as in dialogs. One line, cut to the control; with
+//!   `DT_WORDBREAK` the text is broken into lines at the spaces after the
+//!   last word that fits (a word wider than the control between its
+//!   characters; a line break in the text starts a new line), each line
+//!   aligned on its own and the block placed by `DT_TOP` / `DT_VCENTER` /
+//!   `DT_BOTTOM`; lines past the bottom are not drawn (TODO(unverified):
+//!   PM's breaking rules and the block's vertical placement).
 //! * `SS_GROUPBOX`: a frame round the control with the text in its top
 //!   edge; the inside is left alone (the controls in it show through).
 //! * `SS_FGNDRECT` / `SS_BKGNDRECT` / `SS_HALFTONERECT` fill the control
@@ -119,6 +124,21 @@ pub fn text_origin(style: u32, (x, y, cx, cy): (i32, i32, i32, i32), w: i32, lin
     (tx, ty)
 }
 
+/// `text` broken into lines no wider than `width` (as `measure` gives a
+/// line's width): at its line breaks (CR LF, CR or LF), then where the
+/// words no longer fit (`pm_edit::wrap_rows`), the spaces ending a line
+/// dropped.
+pub fn wrapped_rows(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in text.split("\r\n").flat_map(|l| l.split(['\r', '\n'])) {
+        let chars: Vec<char> = line.chars().collect();
+        for r in super::pm_edit::wrap_rows(&chars, 0..chars.len(), width.max(1), measure) {
+            out.push(chars[r].iter().collect::<String>().trim_end().to_string());
+        }
+    }
+    out
+}
+
 /// A picture's pels, top row first (`None` = transparent).
 struct Picture {
     w: u32,
@@ -135,14 +155,33 @@ impl Loader {
         match static_kind(style) {
             StaticKind::Text => {
                 p.fill((x, y, x + cx, y + cy), bg);
-                let (shown, _) = super::pm_dialog::mnemonic_label(text);
-                let w = crate::gui::font::text_width(crate::gui::font::fit_text(&shown, cx, p.font()), p.font());
-                let (tx, ty) = text_origin(style, rect, w, CONTROL_LINE_H);
-                if style & DT_HALFTONE != 0 {
-                    let grey = Painter { fg: HALFTONE_TEXT_COLOR, ..Painter::new(self, p.frame, hwnd) };
-                    control_label(&grey, tx, ty, text, cx);
-                } else {
+                let grey;
+                let p = if style & DT_HALFTONE != 0 {
+                    grey = Painter { fg: HALFTONE_TEXT_COLOR, ..Painter::new(self, p.frame, hwnd) };
+                    &grey
+                } else { p };
+                let font = p.font();
+                let shown_w = |s: &str| crate::gui::font::text_width(&super::pm_dialog::mnemonic_label(s).0, font);
+                if style & DT_WORDBREAK == 0 {
+                    let (shown, _) = super::pm_dialog::mnemonic_label(text);
+                    let w = crate::gui::font::text_width(crate::gui::font::fit_text(&shown, cx, font), font);
+                    let (tx, ty) = text_origin(style, rect, w, CONTROL_LINE_H);
                     control_label(p, tx, ty, text, cx);
+                    return;
+                }
+                let rows = wrapped_rows(text, cx, &shown_w);
+                // The block of lines placed as one line would be; one
+                // taller than the control starts at its top.
+                let block_h = rows.len() as i32 * CONTROL_LINE_H;
+                let top = if block_h > cy { y + cy } else {
+                    let (_, bottom) = text_origin(style & !(DT_LEFT | DT_CENTER | DT_RIGHT), rect, 0, block_h);
+                    bottom + block_h
+                };
+                for (i, row) in rows.iter().enumerate() {
+                    let ty = top - (i as i32 + 1) * CONTROL_LINE_H;
+                    if ty < y { break; }
+                    let (tx, _) = text_origin(style, rect, shown_w(row), CONTROL_LINE_H);
+                    control_label(p, tx, ty, row, cx);
                 }
             }
             StaticKind::GroupBox => self.paint_group_box(p, hwnd, rect, text, bg),
@@ -314,9 +353,20 @@ mod tests {
         assert_eq!(text_origin(DT_CENTER | DT_VCENTER, r, 30, 16), (45, 32));
         assert_eq!(text_origin(DT_RIGHT | DT_BOTTOM, r, 30, 16), (80, 20));
         assert_eq!(text_origin(DT_RIGHT, r, 300, 16), (10, 44), "too wide: from the left");
+        // DT_WORDBREAK: broken where the words stop fitting, at line
+        // breaks too, a long word between its characters.
+        let w = |s: &str| s.chars().count() as i32 * 10;
+        assert_eq!(wrapped_rows("one two three", 80, &w), vec!["one two", "three"]);
+        assert_eq!(wrapped_rows("a\r\nb\nc", 80, &w), vec!["a", "b", "c"]);
+        assert_eq!(wrapped_rows("abcdefghij", 50, &w), vec!["abcde", "fghij"]);
+        assert_eq!(wrapped_rows("", 50, &w), vec![""]);
     }
 
     fn static_ops(style: u32, text: &str, pres: &[(u32, u32)]) -> (Vec<DrawOp>, u32) {
+        static_ops_sized(style, text, pres, 30)
+    }
+
+    fn static_ops_sized(style: u32, text: &str, pres: &[(u32, u32)], cy: i32) -> (Vec<DrawOp>, u32) {
         let loader = Loader::new_mock();
         let (frame, ctl) = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
@@ -326,7 +376,7 @@ mod tests {
             let ctl = wm.create_window("WC_STATIC".into(), frame, 0);
             let w = wm.get_window_mut(ctl).unwrap();
             (w.x, w.y, w.cx, w.cy, w.style, w.text, w.owner, w.visible) =
-                (10, 10, 50, 30, style, text.into(), frame, true);
+                (10, 10, 50, cy, style, text.into(), frame, true);
             for &(id, v) in pres { w.pres_params.set(id, &v.to_le_bytes()); }
             (frame, ctl)
         };
@@ -335,6 +385,31 @@ mod tests {
         loader.dispatch_builtin_control(ctl, WM_PAINT, 0, 0);
         let ops = s.lock_or_recover().record.take().unwrap();
         (ops, ctl)
+    }
+
+    /// DT_WORDBREAK: a long text in the 50 × 30 control drawn as lines one
+    /// below the other from the top; without it, one line.
+    #[test]
+    fn word_break_draws_several_lines() {
+        let texts = |style| -> Vec<(i32, String)> {
+            static_ops(style, "aa bb cc dd ee ff", &[]).0.into_iter().filter_map(|o| match o {
+                DrawOp::Text { y, text, .. } => Some((y, text)), _ => None,
+            }).collect()
+        };
+        let wrapped = texts(SS_TEXT | DT_WORDBREAK);
+        assert!(!wrapped.is_empty(), "{wrapped:?}");
+        assert!(wrapped.windows(2).all(|w| w[1].0 == w[0].0 - CONTROL_LINE_H), "one below the other: {wrapped:?}");
+        assert!("aa bb cc dd ee ff".starts_with(&wrapped.iter().map(|t| t.1.as_str()).collect::<Vec<_>>().join(" ")),
+                "the words in order, broken at spaces: {wrapped:?}");
+        assert_eq!(texts(SS_TEXT).len(), 1, "without DT_WORDBREAK, one line");
+        // The control is 30 pels high at y 10 (frame 100 high, y up): the
+        // first line at its top, none above it or below its bottom.
+        assert!(wrapped.iter().all(|t| t.0 >= 10 && t.0 + CONTROL_LINE_H <= 40), "inside the control: {wrapped:?}");
+        let tall: Vec<(i32, String)> = static_ops_sized(SS_TEXT | DT_WORDBREAK, "aa bb cc dd ee ff", &[], 60).0
+            .into_iter().filter_map(|o| match o { DrawOp::Text { y, text, .. } => Some((y, text)), _ => None }).collect();
+        assert!(tall.len() >= 2, "a taller control: several lines {tall:?}");
+        assert!(tall.windows(2).all(|w| w[1].0 == w[0].0 - CONTROL_LINE_H), "one below the other: {tall:?}");
+        assert_eq!(tall[0].0, 10 + 60 - CONTROL_LINE_H, "the first at the top");
     }
 
     #[test]
