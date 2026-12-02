@@ -637,6 +637,13 @@ pub struct WindowManager {
     /// repeat interval (`SV_SCROLLRATE`), in milliseconds.
     pub first_scroll_rate_ms: u32,
     pub scroll_rate_ms: u32,
+    /// The other system values set with `WinSetSysValue`, by index
+    /// (`pm_win.rs`, `SETTABLE_SYS_VALUES`); an index not here has its
+    /// default.
+    pub sys_values: HashMap<i32, i32>,
+    /// A cascade waiting under the resting pointer to open
+    /// (`SV_MENUROLLDOWNDELAY`, `pm_menubar.rs`).
+    pub menu_hover_wait: Option<super::pm_menubar::HoverWait>,
     /// Alt is down with no other key pressed since: its release starts
     /// keyboard menu mode (`pm_menubar.rs`).
     pub alt_alone: bool,
@@ -845,6 +852,8 @@ impl WindowManager {
             cursor_rate_ms: super::constants::CARET_BLINK_MS as u32,
             first_scroll_rate_ms: super::constants::DRAG_SCROLL_MS as u32,
             scroll_rate_ms: super::constants::DRAG_SCROLL_MS as u32,
+            sys_values: HashMap::new(),
+            menu_hover_wait: None,
             alt_alone: false,
             cursors: HashMap::new(),
             cursor_blink_off: false,

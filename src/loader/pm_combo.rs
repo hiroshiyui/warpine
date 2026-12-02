@@ -443,7 +443,7 @@ impl Loader {
         }
         let r = (x + ax, y + ay, aw, ah);
         super::raised_box(p, (r.0, r.1, aw - 1, ah - 1), CONTROL_FACE_COLOR, false);
-        let color = if style & WS_DISABLED != 0 { super::CONTROL_BORDER_COLOR } else { CONTROL_TEXT_COLOR };
+        let color = if style & WS_DISABLED != 0 { p.fg } else { CONTROL_TEXT_COLOR };
         super::pm_scrollbar::draw_arrow(p, r, true, false, color);
     }
 }

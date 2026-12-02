@@ -1031,8 +1031,7 @@ impl Loader {
                     "WC_BUTTON" => {
                         let style = self.shared.window_mgr.lock_or_recover()
                             .get_window(hwnd).map_or(0, |w| w.style);
-                        // A disabled button's label is greyed.
-                        let p = if style & WS_DISABLED != 0 { p.greyed() } else { p };
+                        // A disabled button's label is greyed (Painter::new).
                         if pm_button::has_check_state(style) {
                             self.paint_check_button(&p, hwnd, (x, y, cx, cy), &text);
                         } else if style & BS_PRIMARYSTYLES == BS_USERBUTTON {
@@ -1502,11 +1501,20 @@ impl<'a> Painter<'a> {
     pub fn new(loader: &'a Loader, frame: u32, hwnd: u32) -> Self {
         let cjk = CjkRegion::from_codepage(loader.window_codepage(hwnd));
         let wm = loader.shared.window_mgr.lock_or_recover();
+        // A disabled window draws with its disabled colours
+        // (`PP_DISABLEDFOREGROUNDCOLOR`, else the disabled grey;
+        // `PP_DISABLEDBACKGROUNDCOLOR` where it has one).
+        let disabled = wm.get_window(hwnd).is_some_and(|w| w.style & WS_DISABLED != 0);
+        let fg = match disabled {
+            true => wm.pres_color(hwnd, pm_presparam::PP_DISABLEDFOREGROUNDCOLOR, false)
+                .unwrap_or(CONTROL_DISABLED_TEXT_COLOR),
+            false => wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).unwrap_or(CONTROL_TEXT_COLOR),
+        };
+        let disabled_bg = |own| disabled.then(|| wm.pres_color(hwnd, pm_presparam::PP_DISABLEDBACKGROUNDCOLOR, own)).flatten();
         Painter {
-            loader, frame, cjk,
-            fg: wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).unwrap_or(CONTROL_TEXT_COLOR),
-            bg: wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false),
-            own_bg: wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true),
+            loader, frame, cjk, fg,
+            bg: disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false)),
+            own_bg: disabled_bg(true).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true)),
             face: wm.pres_font(hwnd),
             clip: None,
         }
@@ -1531,12 +1539,6 @@ impl<'a> Painter<'a> {
         };
         Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, clip }
-    }
-
-    /// This painter writing text in the disabled grey.
-    pub fn greyed(mut self) -> Self {
-        self.fg = CONTROL_DISABLED_TEXT_COLOR;
-        self
     }
 
     pub fn op(&self, op: DrawOp) {

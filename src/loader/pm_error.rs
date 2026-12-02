@@ -563,4 +563,31 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!((wm.first_scroll_rate_ms, wm.scroll_rate_ms), (300, 40));
     }
+
+    #[test]
+    fn the_other_settable_sys_values_keep_their_ranges() {
+        const ORD_WIN_QUERY_SYS_VALUE: u32 = 829;
+        const ORD_WIN_SET_SYS_VALUE: u32 = 873;
+        let loader = Loader::new_mock();
+        let query = |i: i32| call(&loader, 0, ORD_WIN_QUERY_SYS_VALUE, &[HWND_DESKTOP, i as u32]);
+        let set = |i: i32, v: i32| call(&loader, 0, ORD_WIN_SET_SYS_VALUE, &[HWND_DESKTOP, i as u32, v as u32]);
+        // The defaults.
+        assert_eq!((query(SV_SWAPBUTTON), query(SV_ALARM), query(SV_INSERTMODE), query(SV_ANIMATION)), (0, 1, 1, 0));
+        assert_eq!((query(SV_DBLCLKTIME), query(SV_CXDBLCLK), query(SV_CYDBLCLK)), (500, 32, 32));
+        assert_eq!((query(SV_MENUROLLDOWNDELAY), query(SV_MENUROLLUPDELAY)), (0, 0));
+        assert_eq!((query(SV_CXICON), query(SV_CYICON), query(SV_CMOUSEBUTTONS)), (32, 32, 3));
+        // Each one set, then queried.
+        for (i, v) in [(SV_SWAPBUTTON, 1), (SV_DBLCLKTIME, 350), (SV_CXDBLCLK, 6), (SV_CYDBLCLK, 4), (SV_ALARM, 0),
+                       (SV_INSERTMODE, 0), (SV_MENUROLLDOWNDELAY, 250), (SV_MENUROLLUPDELAY, 0), (SV_ANIMATION, 1)] {
+            assert_eq!(set(i, v), 1, "SV {i}");
+            assert_eq!(query(i) as i32, v, "SV {i}");
+        }
+        // Out of range, or fixed: refused, nothing changes.
+        for (i, v) in [(SV_SWAPBUTTON, 2), (SV_DBLCLKTIME, 0), (SV_CXDBLCLK, -1), (SV_MENUROLLDOWNDELAY, 60_001),
+                       (SV_CXICON, 16), (SV_CMOUSEBUTTONS, 2)] {
+            assert_eq!(set(i, v), 0, "SV {i} = {v}");
+            assert_eq!(last_error(&loader, 0), err(PMERR_PARAMETER_OUT_OF_RANGE));
+        }
+        assert_eq!((query(SV_SWAPBUTTON), query(SV_DBLCLKTIME), query(SV_CXICON)), (1, 350, 32));
+    }
 }

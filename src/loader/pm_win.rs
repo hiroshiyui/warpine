@@ -1813,25 +1813,27 @@ impl super::Loader {
     }
 
     /// WinQuerySysValue: the fixed values of [`sys_value`] plus the ones
-    /// `WinSetSysValue` can change (`SV_CURSORRATE`, `SV_FIRSTSCROLLRATE`,
-    /// `SV_SCROLLRATE`, milliseconds).
+    /// `WinSetSysValue` can change (the rates, milliseconds, and
+    /// [`SETTABLE_SYS_VALUES`]).
     pub(crate) fn query_sys_value(&self, index: i32) -> i32 {
+        let wm = self.shared.window_mgr.lock_or_recover();
         match index {
-            SV_CURSORRATE => self.shared.window_mgr.lock_or_recover().cursor_rate_ms as i32,
-            SV_FIRSTSCROLLRATE => self.shared.window_mgr.lock_or_recover().first_scroll_rate_ms as i32,
-            SV_SCROLLRATE => self.shared.window_mgr.lock_or_recover().scroll_rate_ms as i32,
-            _ => sys_value(index),
+            SV_CURSORRATE => wm.cursor_rate_ms as i32,
+            SV_FIRSTSCROLLRATE => wm.first_scroll_rate_ms as i32,
+            SV_SCROLLRATE => wm.scroll_rate_ms as i32,
+            _ => wm.sys_values.get(&index).copied().unwrap_or_else(|| sys_value(index)),
         }
     }
 
     /// WinSetSysValue: set system value `index` for the desktop `hwnd`.
     /// Warpine keeps `SV_CURSORRATE` (the caret blink interval),
     /// `SV_FIRSTSCROLLRATE` and `SV_SCROLLRATE` (the delays of a held scroll
-    /// bar arrow), each a positive number of milliseconds; any other index,
-    /// or a rate below 1,
-    /// fails with `PMERR_PARAMETER_OUT_OF_RANGE` (TODO(unverified): which
-    /// rates PM accepts; Warpine's choice for the values it does not keep).
-    /// A handle other than `HWND_DESKTOP` fails with `PMERR_INVALID_HWND`.
+    /// bar arrow), each a positive number of milliseconds, and the values
+    /// of [`SETTABLE_SYS_VALUES`] within their ranges; any other index, or a
+    /// value outside its range, fails with `PMERR_PARAMETER_OUT_OF_RANGE`
+    /// (TODO(unverified): which values and ranges PM accepts; Warpine's
+    /// choice). A handle other than `HWND_DESKTOP` fails with
+    /// `PMERR_INVALID_HWND`. A failed call changes nothing.
     pub(crate) fn set_sys_value(&self, tid: u32, hwnd: u32, index: i32, value: i32) -> ApiResult {
         if hwnd != HWND_DESKTOP {
             return self.pm_fail(tid, PMERR_INVALID_HWND);
@@ -1844,6 +1846,10 @@ impl super::Loader {
                     SV_FIRSTSCROLLRATE => &mut wm.first_scroll_rate_ms,
                     _ => &mut wm.scroll_rate_ms,
                 } = value as u32;
+                ApiResult::Normal(1)
+            }
+            _ if SETTABLE_SYS_VALUES.iter().any(|&(i, ref r)| i == index && r.contains(&value)) => {
+                self.shared.window_mgr.lock_or_recover().sys_values.insert(index, value);
                 ApiResult::Normal(1)
             }
             _ => self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE),
@@ -2225,9 +2231,49 @@ fn msg_in_range(msg: u32, first: u32, last: u32) -> bool {
 
 /// WinQuerySysValue: the system value `index` (`SV_*`), describing the
 /// desktop and the chrome Warpine draws; 0 for values it does not keep.
+/// The system values `WinSetSysValue` keeps besides the rates, with the
+/// values it accepts: booleans (`SV_SWAPBUTTON`, `SV_ALARM`,
+/// `SV_INSERTMODE`, `SV_ANIMATION`) 0 or 1, the double-click time and the
+/// menu delays milliseconds up to a minute, the double-click box pels up to
+/// a screen. Only `SV_MENUROLLDOWNDELAY` changes what Warpine does (the
+/// delay before a cascade opens under the resting pointer, pm_menubar.rs);
+/// the others are kept for `WinQuerySysValue`: double clicks follow the
+/// host's settings, `WinAlarm` is silent, entry fields start in insert mode
+/// and frames do not animate (TODO(unverified): the ranges are Warpine's
+/// own; the PM Reference names the values, not their limits).
+pub(super) const SETTABLE_SYS_VALUES: [(i32, std::ops::RangeInclusive<i32>); 9] = [
+    (SV_SWAPBUTTON, 0..=1),
+    (SV_DBLCLKTIME, 1..=60_000),
+    (SV_CXDBLCLK, 0..=4096),
+    (SV_CYDBLCLK, 0..=4096),
+    (SV_ALARM, 0..=1),
+    (SV_INSERTMODE, 0..=1),
+    (SV_MENUROLLDOWNDELAY, 0..=60_000),
+    (SV_MENUROLLUPDELAY, 0..=60_000),
+    (SV_ANIMATION, 0..=1),
+];
+
+/// Initial `SV_DBLCLKTIME` (ms) and `SV_CXDBLCLK` / `SV_CYDBLCLK` (pels):
+/// SDL's defaults, which decide the host's double clicks (TODO(unverified):
+/// PM's defaults are not public).
+const DEFAULT_DBLCLK_MS: i32 = 500;
+const DEFAULT_DBLCLK_BOX: i32 = 32;
+/// Side of the icons of the display (`SV_CXICON` / `SV_CYICON`).
+const ICON_SIDE: i32 = 32;
+/// Mouse buttons reported (`SV_CMOUSEBUTTONS`): SDL's left, right, middle.
+const MOUSE_BUTTONS: i32 = 3;
+
 pub(super) fn sys_value(index: i32) -> i32 {
     let (dw, dh) = desktop_size();
     match index {
+        SV_DBLCLKTIME => DEFAULT_DBLCLK_MS,
+        SV_CXDBLCLK | SV_CYDBLCLK => DEFAULT_DBLCLK_BOX,
+        // Booleans on by default (TODO(unverified): Warpine's defaults);
+        // the menu delays are 0: a cascade opens as the pointer reaches
+        // its row.
+        SV_ALARM | SV_INSERTMODE => 1,
+        SV_CXICON | SV_CYICON => ICON_SIDE,
+        SV_CMOUSEBUTTONS => MOUSE_BUTTONS,
         SV_CXSCREEN | SV_CXFULLSCREEN => dw as i32,
         SV_CYSCREEN => dh as i32,
         // The full-screen client height leaves out the title bar.

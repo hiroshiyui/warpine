@@ -45,6 +45,10 @@ pub const PP_BACKGROUNDCOLOR: u32 = 3;
 pub const PP_BACKGROUNDCOLORINDEX: u32 = 4;
 pub const PP_HILITEFOREGROUNDCOLOR: u32 = 5;
 pub const PP_HILITEBACKGROUNDCOLOR: u32 = 7;
+pub const PP_DISABLEDFOREGROUNDCOLOR: u32 = 9;
+pub const PP_DISABLEDBACKGROUNDCOLOR: u32 = 11;
+#[cfg_attr(not(test), allow(dead_code))]
+pub const PP_DISABLEDBACKGROUNDCOLORINDEX: u32 = 12;
 pub const PP_BORDERCOLOR: u32 = 13;
 pub const PP_FONTNAMESIZE: u32 = 15;
 pub const PP_BUTTONBACKGROUNDCOLOR: u32 = 58;
@@ -148,7 +152,8 @@ fn index_attr(id: u32) -> Option<u32> {
         PP_FOREGROUNDCOLOR => Some(PP_FOREGROUNDCOLORINDEX),
         PP_BACKGROUNDCOLOR => Some(PP_BACKGROUNDCOLORINDEX),
         // Every other pair of <pmwin.h> has the index form right after.
-        PP_HILITEFOREGROUNDCOLOR | PP_HILITEBACKGROUNDCOLOR | PP_BORDERCOLOR => Some(id + 1),
+        PP_HILITEFOREGROUNDCOLOR | PP_HILITEBACKGROUNDCOLOR | PP_DISABLEDFOREGROUNDCOLOR
+        | PP_DISABLEDBACKGROUNDCOLOR | PP_BORDERCOLOR => Some(id + 1),
         // PP_BUTTONBACKGROUNDCOLOR and the other Warp 4 colours have no
         // index form.
         _ => None,
@@ -355,6 +360,7 @@ mod tests {
     const OUT_ID: u32 = 0x3100;
     const VALUE: u32 = 0x3200;
     const CLR_BLUE: i32 = 1;
+    const CLR_YELLOW: i32 = 6;
 
     fn call(loader: &Loader, ordinal: u32, args: &[u32]) -> u32 {
         let mut vcpu = MockVcpu::new();
@@ -485,6 +491,20 @@ mod tests {
         assert_eq!(call(&loader, ORD_WIN_REMOVE_PRES_PARAM, &[ctl, PP_FOREGROUNDCOLORINDEX]), 1);
         assert_eq!(call(&loader, ORD_WIN_REMOVE_PRES_PARAM, &[ctl, PP_FOREGROUNDCOLORINDEX]), 0);
         assert_eq!(loader.shared.window_mgr.lock_or_recover().pres_color(ctl, PP_FOREGROUNDCOLOR, false), Some(0x00FF_0000));
+    }
+
+    #[test]
+    fn a_disabled_window_paints_with_its_disabled_colours() {
+        use super::super::{Painter, CONTROL_DISABLED_TEXT_COLOR};
+        let (loader, _hmq, dlg, ctl, _) = setup();
+        set(&loader, dlg, PP_FOREGROUNDCOLOR, &0x00FF_0000u32.to_le_bytes());
+        let painter = |h| { let p = Painter::new(&loader, 0, h); (p.fg, p.own_bg) };
+        assert_eq!(painter(ctl), (0x00FF_0000, None), "enabled: the inherited foreground");
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(ctl).unwrap().style |= WS_DISABLED;
+        assert_eq!(painter(ctl), (CONTROL_DISABLED_TEXT_COLOR, None), "disabled: the disabled grey");
+        set(&loader, dlg, PP_DISABLEDFOREGROUNDCOLOR, &0x0000_8000u32.to_le_bytes());
+        set(&loader, ctl, PP_DISABLEDBACKGROUNDCOLORINDEX, &(CLR_YELLOW as u32).to_le_bytes());
+        assert_eq!(painter(ctl), (0x0000_8000, Some(0x00FF_FF00)), "or its disabled parameters, index forms too");
     }
 
     #[test]

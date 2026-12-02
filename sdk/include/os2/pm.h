@@ -428,8 +428,13 @@ typedef struct _MB2INFO {
 #define SYSCLR_CSYSCOLORS             41
 
 /* System values */
+#define SV_SWAPBUTTON    0
+#define SV_DBLCLKTIME    1
+#define SV_CXDBLCLK      2
+#define SV_CYDBLCLK      3
 #define SV_CXSIZEBORDER  4
 #define SV_CYSIZEBORDER  5
+#define SV_ALARM         6
 #define SV_CURSORRATE    9
 #define SV_FIRSTSCROLLRATE 10
 #define SV_SCROLLRATE    11
@@ -449,6 +454,14 @@ typedef struct _MB2INFO {
 #define SV_CYPOINTER     41
 #define SV_POINTERLEVEL  44
 #define SV_MOUSEPRESENT  48
+#define SV_CXICON        38
+#define SV_CYICON        39
+#define SV_CMOUSEBUTTONS 43
+#define SV_INSERTMODE    59
+#define SV_MENUROLLDOWNDELAY 64
+#define SV_MENUROLLUPDELAY 65
+#define SV_ANIMATION     93
+#define SV_CSYSVALUES    108
 
 /* System pointers */
 #define SPTR_ARROW            1
@@ -535,6 +548,8 @@ typedef struct _MB2INFO {
 #define PP_BACKGROUNDCOLORINDEX   0x0004
 #define PP_HILITEFOREGROUNDCOLOR  0x0005
 #define PP_HILITEBACKGROUNDCOLOR  0x0007
+#define PP_DISABLEDFOREGROUNDCOLOR 0x0009
+#define PP_DISABLEDBACKGROUNDCOLOR 0x000B
 #define PP_BORDERCOLOR            0x000D
 #define PP_FONTNAMESIZE           0x000F
 #define PP_BUTTONBACKGROUNDCOLOR  0x003A

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **More system values and disabled colours**: `WinSetSysValue` / `WinQuerySysValue` keep `SV_SWAPBUTTON`, `SV_DBLCLKTIME`, `SV_CXDBLCLK` / `SV_CYDBLCLK`, `SV_ALARM`, `SV_INSERTMODE`, `SV_ANIMATION` and the menu delays, and report `SV_CXICON` / `SV_CYICON` and `SV_CMOUSEBUTTONS`; `SV_MENUROLLDOWNDELAY` is the delay before a cascade opens under the resting pointer (0 by default: at once). A disabled control draws with `PP_DISABLEDFOREGROUNDCOLOR` / `PP_DISABLEDBACKGROUNDCOLOR` (index forms too), else the disabled grey — static text, entry fields, list boxes and the arrows of spin buttons, combination boxes and sliders as well as buttons. `pm_error_test` checks the values (137 checks).
 - **More keyboard layouts** (ADR-0139 addendum): Spain (SP), Italy (IT 141), Sweden (SV) and Switzerland German (SG) for `KbdXlate`, `DEVINFO=KBD` and `KEYB`. `kbd_layout_test` checks SG after `KEYB SG`.
 - **Deeper menu cascades, opening on hover**: a cascade's own submenus open as further cascades, up to three levels below the pull-down, by keyboard (Right / Enter / mnemonic; Left or Esc closes one level), click or the pointer resting on the row, each with `WM_INITMENU` first; all three compositors draw them. New sample `pm_cascade_test`.
 

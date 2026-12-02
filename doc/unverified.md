@@ -20,7 +20,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `DRAG_SCROLL_MS` 100 ms, also the default `SV_FIRSTSCROLLRATE` / `SV_SCROLLRATE`, and that timer serving text controls, spin buttons and sliders as well as scroll bars;
   - `SV_CURSORRATE` as the time between toggles;
   - the IME area spanning the caret's line;
-  - `WinSetSysValue` keeping only `SV_CURSORRATE`, `SV_FIRSTSCROLLRATE` and `SV_SCROLLRATE`;
+  - `WinSetSysValue` keeping only the rates and `SETTABLE_SYS_VALUES` (`pm_win.rs`), with Warpine's own ranges; their defaults (`SV_DBLCLKTIME` 500 ms and a 32-pel double-click box, SDL's; `SV_ALARM` and `SV_INSERTMODE` on; `SV_ANIMATION` off; both menu delays 0); only `SV_MENUROLLDOWNDELAY` acting (double clicks follow the host, `WinAlarm` is silent, `SV_MENUROLLUPDELAY` is not applied);
   - Enter passed on after `LN_ENTER`;
   - `MLM_SETWRAP` returning TRUE;
   - Space toggling the cursor item in `LS_EXTENDEDSEL`;

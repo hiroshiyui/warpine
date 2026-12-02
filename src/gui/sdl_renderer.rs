@@ -2510,6 +2510,10 @@ impl PmRenderer for SdlRenderer {
             }
         }
 
+        // A cascade waiting under the resting pointer opens when its delay
+        // (SV_MENUROLLDOWNDELAY) is up.
+        shared.window_mgr.lock_or_recover().post_due_menu_hover(Instant::now());
+
         // Host input method: its window goes where the focused text
         // control's caret is.
         let area = shared.window_mgr.lock_or_recover().text_input_area(self.desktop_size().1 as i32);

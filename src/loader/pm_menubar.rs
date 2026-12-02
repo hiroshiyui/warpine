@@ -51,7 +51,7 @@
 
 use super::constants::*;
 use super::pm_owner::{OwnerCall, OwnerCallKind, OwnerSetup};
-use super::pm_types::{MenuItem, OS2Message};
+use super::pm_types::{MenuItem, OS2Message, WindowManager};
 use super::{Loader, MutexExt};
 
 /// `window_ulong` key of the open pull-down (1-based item, 0 = none).
@@ -607,9 +607,11 @@ impl Loader {
     /// The pointer moved to `(px, py)` (frame coordinates, y up) over
     /// `menu`'s open pull-down or one of its open cascades: the selectable
     /// row under it is highlighted (the deepest menu there first). A row
-    /// with a submenu opens it at once, one level deeper (opening on
-    /// hover; TODO(unverified): PM's delay, if any), and levels below a row
-    /// left close. As the keyboard highlight does, a move to another item
+    /// with a submenu opens it one level deeper once the pointer has
+    /// rested on it for `SV_MENUROLLDOWNDELAY` (0, the default: at once;
+    /// otherwise the GUI loop replays the move when the delay is up,
+    /// [`WindowManager::post_due_menu_hover`]), and levels below a row left
+    /// close. As the keyboard highlight does, a move to another item
     /// redraws owner-drawn items (`WM_DRAWITEM` with `MIA_HILITED` going
     /// and coming) and sends `WM_MENUSELECT` for it; an opening cascade
     /// sends `WM_INITMENU` first. Elsewhere, or over a separator or a
@@ -622,10 +624,19 @@ impl Loader {
             let (ax, ay, _, _) = wm.get_abs_rect_in_frame(menu);
             (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.window_ulong), (ax, ay))
         };
-        let Some(parent) = (open as usize).checked_sub(1).and_then(|i| items.get(i)) else { return };
+        let stop_waiting = || { self.shared.window_mgr.lock_or_recover().menu_hover_wait = None; };
+        let Some(parent) = (open as usize).checked_sub(1).and_then(|i| items.get(i)) else { return stop_waiting() };
         let drop_x = self.pulldown_x(&items, open as usize - 1, x);
-        let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, (drop_x, y), (px, py)) else { return };
-        let Some(level_menu) = menu_at(parent, &chain, depth) else { return };
+        let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, (drop_x, y), (px, py)) else { return stop_waiting() };
+        let Some(level_menu) = menu_at(parent, &chain, depth) else { return stop_waiting() };
+        let (delay, wait) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let delay = wm.sys_values.get(&SV_MENUROLLDOWNDELAY).copied().unwrap_or(0).max(0) as u32;
+            (delay, wm.menu_hover_wait)
+        };
+        let target = (menu, depth, row);
+        let now = std::time::Instant::now();
+        let mut next_wait = None;
         // The new chain: levels down to this one, this level's highlight
         // (for a cascade), the next level kept if it opens from this row,
         // else opened if this row has a submenu.
@@ -635,11 +646,20 @@ impl Loader {
         match chain.get(depth) {
             Some(c) if c.row == row => new_chain.extend_from_slice(&chain[depth..]),
             _ if depth < MAX_CASCADE_DEPTH && level_menu.children.get(row).is_some_and(|c| !c.children.is_empty()) => {
-                new_chain.push(Cascade { row, hilite: None });
-                opening = level_menu.children.get(row);
+                if hover_opens_now(delay, wait.as_ref(), target, now) {
+                    new_chain.push(Cascade { row, hilite: None });
+                    opening = level_menu.children.get(row);
+                } else {
+                    // Keep waiting for this row, or start to.
+                    next_wait = Some(wait.filter(|w| w.target() == target).unwrap_or(HoverWait {
+                        menu, depth, row, mp1: (px as u16 as u32) | (py as u16 as u32) << 16,
+                        due: now + std::time::Duration::from_millis(delay as u64), posted: false,
+                    }));
+                }
             }
             _ => {}
         }
+        self.shared.window_mgr.lock_or_recover().menu_hover_wait = next_wait;
         let new_hover = if depth == 0 { Some(row) } else { (hover as usize).checked_sub(1) };
         // The highlighted item before and after: the deepest highlight.
         let lit = |chain: &[Cascade], hover: Option<usize>| -> Option<&MenuItem> {
@@ -905,6 +925,43 @@ impl Loader {
     }
 }
 
+/// A cascade waiting to open under the resting pointer
+/// (`SV_MENUROLLDOWNDELAY`): `menu`'s row `row` at depth `depth`, reached
+/// by a move with `mp1`, due at `due`; `posted` once the GUI loop has
+/// replayed the move.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct HoverWait {
+    pub menu: u32,
+    pub depth: usize,
+    pub row: usize,
+    pub mp1: u32,
+    pub due: std::time::Instant,
+    pub posted: bool,
+}
+
+impl HoverWait {
+    fn target(&self) -> (u32, usize, usize) { (self.menu, self.depth, self.row) }
+}
+
+/// Whether the cascade of `target` (menu, depth, row) opens on this move:
+/// at once without a delay, else once the wait for that row is due.
+fn hover_opens_now(delay_ms: u32, wait: Option<&HoverWait>, target: (u32, usize, usize),
+                   now: std::time::Instant) -> bool {
+    delay_ms == 0 || wait.is_some_and(|w| w.target() == target && now >= w.due)
+}
+
+impl WindowManager {
+    /// The GUI loop's tick: a cascade wait that is due replays its pointer
+    /// move to the menu (once), so the cascade opens without the pointer
+    /// moving again.
+    pub fn post_due_menu_hover(&mut self, now: std::time::Instant) {
+        let Some(w) = self.menu_hover_wait.as_mut().filter(|w| !w.posted && now >= w.due) else { return };
+        w.posted = true;
+        let (hwnd, mp1) = (w.menu, w.mp1);
+        self.post_input(super::pm_input::InputEvent::Window { hwnd, msg: WM_MOUSEMOVE, mp1, mp2: 0 });
+    }
+}
+
 /// Replace `msg` by `WM_NULL`: the menu took it.
 fn swallow(msg: &mut OS2Message) -> bool {
     msg.msg = WM_NULL;
@@ -1024,6 +1081,34 @@ mod tests {
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5)), (w, rh - 5),
                    "moved up to stay inside the frame");
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 41)), (w, 0), "but never above the pull-down");
+    }
+
+    #[test]
+    fn a_cascade_waits_for_the_roll_down_delay() {
+        use std::time::{Duration, Instant};
+        let now = Instant::now();
+        let wait = HoverWait { menu: 9, depth: 0, row: 1, mp1: 0, due: now + Duration::from_millis(200), posted: false };
+        assert!(hover_opens_now(0, None, (9, 0, 1), now), "no delay: at once");
+        assert!(!hover_opens_now(200, None, (9, 0, 1), now), "a delay: not before it is waited for");
+        assert!(!hover_opens_now(200, Some(&wait), (9, 0, 1), now), "nor before it is due");
+        assert!(hover_opens_now(200, Some(&wait), (9, 0, 1), wait.due), "then it opens");
+        assert!(!hover_opens_now(200, Some(&wait), (9, 0, 2), wait.due), "another row waits anew");
+    }
+
+    #[test]
+    fn a_due_wait_replays_its_move_once() {
+        use std::time::{Duration, Instant};
+        let mut wm = WindowManager::new();
+        let now = Instant::now();
+        wm.menu_hover_wait = Some(HoverWait { menu: 9, depth: 0, row: 1, mp1: 0x0020_0010,
+                                              due: now + Duration::from_millis(200), posted: false });
+        wm.post_due_menu_hover(now);
+        assert_eq!(wm.input.len(), 0, "not yet due");
+        wm.post_due_menu_hover(now + Duration::from_millis(200));
+        wm.post_due_menu_hover(now + Duration::from_millis(300));
+        assert_eq!(wm.input.len(), 1, "posted once");
+        assert!(matches!(wm.input.front().map(|q| &q.ev),
+                         Some(super::super::pm_input::InputEvent::Window { hwnd: 9, msg: WM_MOUSEMOVE, mp1: 0x0020_0010, .. })));
     }
 
     #[test]

@@ -25,7 +25,9 @@
  *   - WinCreateWindow on a thread without a queue -> PMERR_NO_MSG_QUEUE
  *   - WinSetSysValue(SV_CURSORRATE, 0)       -> PMERR_PARAMETER_OUT_OF_RANGE
  *     (and with a handle that is no desktop  -> PMERR_INVALID_HWND), after
- *     setting the caret blink rate and reading it back
+ *     setting the caret blink rate and reading it back; the cascade delay
+ *     (SV_MENUROLLDOWNDELAY), SV_DBLCLKTIME and SV_ALARM set and read back,
+ *     SV_SWAPBUTTON 2 and SV_CXICON refused
  *
  * and checks that the value carries SEVERITY_ERROR in its high word, that
  * reading resets it to zero, that a later successful call leaves it alone,
@@ -277,6 +279,24 @@ int main( void )
     check_fails( hab, "WinSetSysValue(bad hwnd)",
                  WinSetSysValue( BAD_HWND, SV_CURSORRATE, 300 ), PMERR_INVALID_HWND );
     check( "-> SV_CURSORRATE still 300", WinQuerySysValue( HWND_DESKTOP, SV_CURSORRATE ), 300 );
+
+    /* The other settable values: the cascade delay, double clicks, the
+       alarm; fixed values refuse a change. */
+    check( "SV_MENUROLLDOWNDELAY starts at 0", WinQuerySysValue( HWND_DESKTOP, SV_MENUROLLDOWNDELAY ), 0 );
+    check( "WinSetSysValue(SV_MENUROLLDOWNDELAY, 250)",
+           WinSetSysValue( HWND_DESKTOP, SV_MENUROLLDOWNDELAY, 250 ), TRUE );
+    check( "-> SV_MENUROLLDOWNDELAY reads 250", WinQuerySysValue( HWND_DESKTOP, SV_MENUROLLDOWNDELAY ), 250 );
+    check( "WinSetSysValue(SV_MENUROLLDOWNDELAY, 0)",
+           WinSetSysValue( HWND_DESKTOP, SV_MENUROLLDOWNDELAY, 0 ), TRUE );
+    check( "WinSetSysValue(SV_DBLCLKTIME, 400)", WinSetSysValue( HWND_DESKTOP, SV_DBLCLKTIME, 400 ), TRUE );
+    check( "-> SV_DBLCLKTIME reads 400", WinQuerySysValue( HWND_DESKTOP, SV_DBLCLKTIME ), 400 );
+    check( "WinSetSysValue(SV_ALARM, FALSE)", WinSetSysValue( HWND_DESKTOP, SV_ALARM, FALSE ), TRUE );
+    check( "-> SV_ALARM reads FALSE", WinQuerySysValue( HWND_DESKTOP, SV_ALARM ), FALSE );
+    check_fails( hab, "WinSetSysValue(SV_SWAPBUTTON, 2)",
+                 WinSetSysValue( HWND_DESKTOP, SV_SWAPBUTTON, 2 ), PMERR_PARAMETER_OUT_OF_RANGE );
+    check_fails( hab, "WinSetSysValue(SV_CXICON, 16)",
+                 WinSetSysValue( HWND_DESKTOP, SV_CXICON, 16 ), PMERR_PARAMETER_OUT_OF_RANGE );
+    check( "-> SV_CXICON still 32", WinQuerySysValue( HWND_DESKTOP, SV_CXICON ), 32 );
 
     /* An error survives a later successful call. */
     WinDestroyWindow( BAD_HWND );

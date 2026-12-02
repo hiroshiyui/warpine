@@ -1564,6 +1564,11 @@ pub const CURSOR_BIDI_LAST:  u32 = 0x0200;
 pub const CURSORINFO_SIZE: u32 = 40;
 
 // WinQuerySysValue indices (SV_*, <pmwin.h>)
+pub const SV_SWAPBUTTON:   i32 = 0;
+pub const SV_DBLCLKTIME:   i32 = 1;
+pub const SV_CXDBLCLK:     i32 = 2;
+pub const SV_CYDBLCLK:     i32 = 3;
+pub const SV_ALARM:        i32 = 6;
 pub const SV_CXSIZEBORDER: i32 = 4;
 pub const SV_CURSORRATE:   i32 = 9;
 pub const SV_FIRSTSCROLLRATE: i32 = 10;
@@ -1585,6 +1590,15 @@ pub const SV_CXPOINTER:    i32 = 40;
 pub const SV_CYPOINTER:    i32 = 41;
 pub const SV_POINTERLEVEL: i32 = 44;
 pub const SV_MOUSEPRESENT: i32 = 48;
+pub const SV_CXICON:       i32 = 38;
+pub const SV_CYICON:       i32 = 39;
+pub const SV_CMOUSEBUTTONS: i32 = 43;
+pub const SV_INSERTMODE:   i32 = 59;
+pub const SV_MENUROLLDOWNDELAY: i32 = 64;
+pub const SV_MENUROLLUPDELAY:   i32 = 65;
+pub const SV_ANIMATION:    i32 = 93;
+/// One past the last system value index.
+pub const SV_CSYSVALUES:   i32 = 108;
 
 // WinQueryWindow relationship codes (QW_*, <pmwin.h>)
 pub const QW_NEXT:   i32 = 0;
