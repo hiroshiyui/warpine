@@ -17,6 +17,7 @@ interface ConstantDef : Contained
     implementation {
         releaseorder: _get_type, _set_type, _get_value, _set_value;
         filestem = constdef;
+        dllname = "somir.dll";
         functionprefix = cnstdf_;
         majorversion = 2;
         minorversion = 3;

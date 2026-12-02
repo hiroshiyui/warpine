@@ -17,6 +17,7 @@ interface ExceptionDef : Contained
     implementation {
         releaseorder: _get_type, _set_type;
         filestem = excptdef;
+        dllname = "somir.dll";
         functionprefix = excdf_;
         majorversion = 2;
         minorversion = 3;

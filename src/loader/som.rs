@@ -431,6 +431,10 @@ const TOKEN_SOM_NEW: u32 = class_token("somNew");
 /// The Interface Repository's class (ADR-0145): `somInterfaceRepository`
 /// makes one when the program has made the class.
 const REPOSITORY_CLASS: &str = "Repository";
+/// The SDK's library of the Interface Repository classes (ADR-0145
+/// addendum), loaded for `somInterfaceRepository` when the program has not
+/// made the `Repository` class itself.
+const REPOSITORY_FILE: &str = "SOMIR";
 const TOKEN_SOM_LOCATE_CLASS_FILE: u32 = mgr_token("somLocateClassFile");
 const TOKEN_SOM_FIND_CLS_IN_FILE: u32 = mgr_token("somFindClsInFile");
 const TOKEN_SOM_LOAD_CLASS_FILE: u32 = mgr_token("somLoadClassFile");
@@ -2358,6 +2362,18 @@ impl Loader {
         self.som_dllname_found(chain.tid, id, chain.last, why)
     }
 
+    /// `somInterfaceRepository` loaded the `Repository` class from
+    /// SOMIR.DLL (the chain's result, 0 when it could not): free the
+    /// strings at `block`, then make one.
+    pub(crate) fn som_ir_class_loaded(&self, chain: &CallChain, block: u32) -> super::pm_hook::ChainEnd {
+        use super::pm_hook::ChainEnd;
+        self.som_free_mem(block);
+        let class = chain.last;
+        if class == 0 { return ChainEnd::Return(0); }
+        let step = CallStep::hook(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], false);
+        ChainEnd::Next(Box::new(CallChain::new(chain.tid, vec![step], false, ChainThen::ReturnLast)))
+    }
+
     /// Go on with the `dllname` `file` (0, or an empty string: none).
     fn som_dllname_found(&self, tid: u32, id: u32, file: u32, why: DllNameFor) -> super::pm_hook::ChainEnd {
         use super::pm_hook::ChainEnd;
@@ -3028,8 +3044,10 @@ impl Loader {
                 ok(self.som_write_sequence(a[0], &classes, 1))
             }
             // The interface repository (ADR-0145): the object set, else a
-            // new `Repository` when the program has made that class (its
-            // own somNew), else NULL, "not available" in the Reference.
+            // new `Repository` (its class's own somNew) — the class the
+            // program made, or else the one SOMIR.DLL holds, loaded
+            // through somFindClsInFile — else NULL, "not available" in the
+            // Reference.
             3413 => {
                 let (set, class) = {
                     let rt = self.shared.som.lock_or_recover();
@@ -3039,6 +3057,15 @@ impl Loader {
                     (0, Some(class)) => {
                         let new = self.som_resolve(class, TOKEN_SOM_NEW);
                         self.start_chain(CallChain::new(vcpu, vec![CallStep::hook(new, vec![class], false)], false, ChainThen::ReturnLast))
+                    }
+                    (0, None) => {
+                        let text = format!("{REPOSITORY_CLASS}\0{REPOSITORY_FILE}\0");
+                        let Some(block) = self.som_malloc(text.len() as u32) else { return ok(0) };
+                        let _ = self.guest_write_bytes(block, text.as_bytes());
+                        let id = self.som_id(REPOSITORY_CLASS);
+                        let file = block + REPOSITORY_CLASS.len() as u32 + 1;
+                        let step = CallStep::hook(thunk(3403), vec![a[0], id, 0, 0, file], false);
+                        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomIrClassLoaded { block }))
                     }
                     (set, _) => ok(set),
                 }
@@ -3248,7 +3275,15 @@ mod tests {
         let (len, buf) = (l.guest_read::<u32>(seq + 4).unwrap(), l.guest_read::<u32>(seq + 8).unwrap());
         let listed: Vec<u32> = (0..len).map(|i| l.guest_read::<u32>(buf + 4 * i).unwrap()).collect();
         assert!([old, new, other, som_object, som_class, som_class_mgr].iter().all(|c| listed.contains(c)), "{listed:?}");
-        assert_eq!(ok(call(&l, 3413, &[mgr])), 0, "no interface repository");
+        // No Repository class: it is loaded from SOMIR.DLL through
+        // somFindClsInFile, then made; nothing loaded: NULL.
+        let ApiResult::CallChain(mut c) = call(&l, 3413, &[mgr]) else { panic!("a chain") };
+        let Some(CallStep::Guest { proc_addr, args, .. }) = c.steps.pop_front() else { panic!("a call") };
+        assert_eq!(proc_addr, thunk(3403), "somFindClsInFile");
+        assert_eq!(l.som_id_name(args[1]).as_deref(), Some("Repository"));
+        assert_eq!(l.read_guest_string(args[4]), "SOMIR");
+        c.returned(0, false);
+        assert!(matches!(l.finish_chain(&c), super::super::pm_hook::ChainEnd::Return(0)), "not loaded: NULL");
         // A Repository class made: a new one through its somNew (a chain).
         let repo = new_class(&l, som_class, "Repository", &[som_object], 4, &[]);
         assert!(matches!(call(&l, 3413, &[mgr]), ApiResult::CallChain(_)));

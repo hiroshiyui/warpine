@@ -26,6 +26,7 @@ interface Repository : Container
     implementation {
         releaseorder: lookup_id, lookup_modifier, release_cache;
         filestem = repostry;
+        dllname = "somir.dll";
         functionprefix = repo_;
         majorversion = 2;
         minorversion = 3;

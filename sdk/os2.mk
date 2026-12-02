@@ -47,6 +47,10 @@ OS2_LIBWPS = $(OS2_BUILD)/libwps.a
 # $(OS2_BUILD)/include. $(OS2_SOM_IR) describes the SDK's own classes.
 OS2_LIBSOMIR = $(OS2_BUILD)/libsomir.a
 OS2_SOM_IR   = $(OS2_BUILD)/som.ir
+# The same classes as a DLL, SOMIR.DLL (ADR-0145 addendum): what
+# somInterfaceRepository and somFindClass load for a program that does not
+# link $(OS2_LIBSOMIR); put it on the LIBPATH.
+OS2_SOMIR_DLL = $(OS2_BUILD)/somir.dll
 
 # Freestanding i386 ELF that lx-link can link: no position-independent
 # code, no stack protector, a section per function so --gc-sections can
@@ -89,6 +93,6 @@ $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)
 $(OS2_LIBWPS): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) wps
-$(OS2_LIBSOMIR) $(OS2_SOM_IR): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
+$(OS2_LIBSOMIR) $(OS2_SOM_IR) $(OS2_SOMIR_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) somir
 endif

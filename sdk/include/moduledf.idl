@@ -16,6 +16,7 @@ interface ModuleDef : Contained, Container
 #ifdef __SOMIDL__
     implementation {
         filestem = moduledf;
+        dllname = "somir.dll";
         functionprefix = moddf_;
         majorversion = 2;
         minorversion = 3;

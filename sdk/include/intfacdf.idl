@@ -36,6 +36,7 @@ interface InterfaceDef : Contained, Container
         releaseorder: _get_base_interfaces, _set_base_interfaces, _get_instanceData, _set_instanceData,
                       describe_interface;
         filestem = intfacdf;
+        dllname = "somir.dll";
         functionprefix = intdf_;
         majorversion = 2;
         minorversion = 3;

@@ -3041,7 +3041,8 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
 /// SDK's som.ir through `SET SOMIR=` in CONFIG.SYS by the SDK's Repository
 /// classes (libsomir): lookups by id and name, contents with inherited
 /// ones, descriptions, modifiers, constants, `somInterfaceRepository`,
-/// `somLocateClassFile` reading the `dllname` modifier,
+/// `somLocateClassFile` reading the `dllname` modifier, and (som_ir_dyn,
+/// without libsomir) the classes from SOMIR.DLL on the LIBPATH,
 /// and a definition both files hold seen once.
 #[test]
 fn som_interface_repository_built_by_gcc_and_clang_runs() {
@@ -3077,6 +3078,21 @@ fn som_interface_repository_built_by_gcc_and_clang_runs() {
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
         assert!(text.contains("som_ir_test: done 38/38"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+        // Without libsomir: SOMIR.DLL on the LIBPATH.
+        std::fs::copy(dir.path().join("dll/somir.dll"), drive_c.join("SOMIR.DLL")).unwrap();
+        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\SOM.IR;C:\\ZOO.IR\r\nLIBPATH=C:\\\r\n").unwrap();
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_dyn.exe"))
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("som_ir_dyn: done 5/5"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

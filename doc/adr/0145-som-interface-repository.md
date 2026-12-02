@@ -1,6 +1,6 @@
 # ADR-0145: The SOM Interface Repository
 
-- **Status:** Accepted (addendum 2026-12-02: `somLocateClassFile` reads `dllname`)
+- **Status:** Accepted (addenda 2026-12-02: `somLocateClassFile` reads `dllname`; `SOMIR.DLL`)
 - **Date:** 2026-12-02
 - **Sources:**
   - IBM's *SOM Programming Guide* and *SOM Programming Reference* (Warp 4 Toolkit, `doc/references/os2toolkit/`, cited only): the Interface Repository Framework, the `SOMIR` environment variable, the `-u` option, `somInterfaceRepository`.
@@ -96,3 +96,19 @@ Unverified (`doc/unverified.md`):
 - the lookup made only with the default `SOMClassInitFuncName`.
 
 Tests: `locate_class_file_reads_dllname_from_the_repository`; `som_ir_test` (38 checks).
+
+## Addendum (2026-12-02): `SOMIR.DLL`
+
+A program that loads classes dynamically, without linking `libsomir.a`, can now reach the repository too:
+
+- **The DLL.** The SDK links the same objects into `SOMIR.DLL` (`$(OS2_SOMIR_DLL)`, `lx-link --dll`). It exports the eleven classes' `NewClass` procedures, so `somFindClass` makes a class through its `<Class>NewClass`. The program puts the DLL on the `LIBPATH`.
+- **`somInterfaceRepository`.** When the program has not made the `Repository` class, the kernel loads it with `somFindClsInFile("Repository", "SOMIR")` and makes one. If the load fails, the result is NULL.
+- **`dllname`.** Each class's IDL names `dllname = "somir.dll"`, and `som.ir` records it, so `somFindClass` of any of these classes loads it from the DLL.
+- **No libsomir.** Such a program calls the classes' methods by name (`somResolveByName`), because the C bindings refer to the classes' data, which a DLL does not export to C programs.
+
+Unverified (`doc/unverified.md`):
+- the library's name and exports;
+- the `dllname` value;
+- loading only when the class is not made.
+
+Tests: `som_ir_dyn` (5 checks) in `som_ir_test`'s integration test.

@@ -22,6 +22,7 @@ interface OperationDef : Contained, Container
     implementation {
         releaseorder: _get_result, _set_result, _get_mode, _set_mode, _get_contexts, _set_contexts;
         filestem = operatdf;
+        dllname = "somir.dll";
         functionprefix = opdf_;
         majorversion = 2;
         minorversion = 3;

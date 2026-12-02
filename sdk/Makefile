@@ -92,6 +92,10 @@ ifneq ($(wildcard $(SOMIDL)),)
 all: $(OS2_LIBSOMIR) $(OS2_SOM_IR)
 endif
 somir: $(OS2_LIBSOMIR) $(OS2_SOM_IR)
+ifneq ($(and $(wildcard $(SOMIDL)),$(wildcard $(LX_LINK))),)
+all: $(OS2_SOMIR_DLL)
+somir: $(OS2_SOMIR_DLL)
+endif
 
 $(SOMIR_HEADERS): $(OS2_BUILD)/include/%.h: include/%.idl $(SOMIR_IDLS) $(SOMIDL)
 	mkdir -p $(OS2_BUILD)/include
@@ -109,6 +113,13 @@ $(OS2_BUILD)/somir/irstore.o: somir/irstore.c $(SOMIR_HEADERS) somir/irint.h $(H
 $(OS2_LIBSOMIR): $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/irstore.o
 	rm -f $@
 	$(AR) rcs $@ $^
+
+# SOMIR.DLL: the classes' NewClass procedures exported, which somFindClass
+# calls; a program uses the classes through their methods.
+$(OS2_SOMIR_DLL): $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/irstore.o $(OS2_DLL0) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections --dll --initinstance --terminstance \
+		--export ContainedNewClass,ContainerNewClass,ModuleDefNewClass,InterfaceDefNewClass,AttributeDefNewClass,OperationDefNewClass,ParameterDefNewClass,TypeDefNewClass,ConstantDefNewClass,ExceptionDefNewClass,RepositoryNewClass \
+		$(OS2_DLL0) $(SOMIR_CLASSES:%=$(OS2_BUILD)/somir/%.o) $(OS2_BUILD)/somir/irstore.o $(OS2_LIBC) -o $@
 
 $(OS2_SOM_IR): $(SOMIR_IDLS) $(SOMIDL)
 	rm -f $@

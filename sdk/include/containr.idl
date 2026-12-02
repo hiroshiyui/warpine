@@ -32,6 +32,7 @@ interface Container : SOMObject
     implementation {
         releaseorder: contents, lookup_name, describe_contents;
         filestem = containr;
+        dllname = "somir.dll";
         functionprefix = contr_;
         majorversion = 2;
         minorversion = 3;

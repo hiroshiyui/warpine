@@ -18,6 +18,7 @@ interface AttributeDef : Contained
     implementation {
         releaseorder: _get_type, _set_type, _get_mode, _set_mode;
         filestem = attribdf;
+        dllname = "somir.dll";
         functionprefix = attdf_;
         majorversion = 2;
         minorversion = 3;

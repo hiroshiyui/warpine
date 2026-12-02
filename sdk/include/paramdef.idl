@@ -18,6 +18,7 @@ interface ParameterDef : Contained
     implementation {
         releaseorder: _get_type, _set_type, _get_mode, _set_mode;
         filestem = paramdef;
+        dllname = "somir.dll";
         functionprefix = parmdf_;
         majorversion = 2;
         minorversion = 3;

@@ -16,6 +16,7 @@ interface TypeDef : Contained
     implementation {
         releaseorder: _get_type, _set_type;
         filestem = typedef;
+        dllname = "somir.dll";
         functionprefix = typdf_;
         majorversion = 2;
         minorversion = 3;

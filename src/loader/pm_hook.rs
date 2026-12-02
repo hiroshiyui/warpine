@@ -384,6 +384,9 @@ pub(crate) enum ChainThen {
     /// The kernel made its own `Repository` to ask for class `id`'s
     /// `dllname` (`som.rs`, ADR-0145 addendum): now ask it.
     SomIrRepository { id: u32, why: super::som::DllNameFor },
+    /// `somInterfaceRepository` loaded the `Repository` class from
+    /// SOMIR.DLL (`som.rs`): free the strings at `block`, make one.
+    SomIrClassLoaded { block: u32 },
     /// The repository's `lookup_modifier` returned class `id`'s `dllname`
     /// (or NULL): free the strings at `block`, go on.
     SomDllName { id: u32, block: u32, why: super::som::DllNameFor },
@@ -521,6 +524,7 @@ impl Loader {
                 self.som_find_class_named(chain, id, major, minor, file),
             ChainThen::SomFindInFile { mgr, id, major, minor } => self.som_find_in_file(chain, mgr, id, major, minor),
             ChainThen::SomIrRepository { id, why } => self.som_ir_repository_made(chain, id, why),
+            ChainThen::SomIrClassLoaded { block } => self.som_ir_class_loaded(chain, block),
             ChainThen::SomDllName { id, block, why } => self.som_dllname_done(chain, id, block, why),
             ChainThen::HitTest { hwnd, after } => self.hit_test_done(hwnd, after, chain),
             ChainThen::AnswerSent { id, hwnd, after, finish, calls } =>
