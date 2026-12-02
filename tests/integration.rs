@@ -344,14 +344,16 @@ fn test_som_layouts_follow_ibm_s() {
 /// class information, as code from IBM's SOM compiler builds them —
 /// methods and their tokens, an override by descriptor, a public data
 /// token, a procedure entry, a class init function, CClassData, a subclass
-/// with a parent call, and a class in a DLL that somFindClass loads.
+/// with a parent call, a class in a DLL that somFindClass loads, and
+/// nonstatic (not overridden, reintroduced) and dynamic methods from a
+/// general method table.
 #[test]
 fn test_som_classes_built_from_static_class_info() {
     if !kvm_available() || !sample_exists("samples/som_build_test/somb.exe") { return; }
     let (out, code) = run_sample("samples/som_build_test/somb.exe", 15);
     let checks: Vec<&str> = out.lines()
         .filter(|l| l.starts_with("som_build_test: ") && !l.starts_with("som_build_test: done")).collect();
-    assert!(checks.len() >= 18, "every check reported:\n{out}");
+    assert!(checks.len() >= 28, "every check reported:\n{out}");
     let failed: Vec<&&str> = checks.iter().filter(|l| !l.ends_with(": ok")).collect();
     assert!(failed.is_empty(), "failed checks: {failed:#?}");
     assert!(out.contains(&format!("som_build_test: done {n}/{n}", n = checks.len())), "{out}");

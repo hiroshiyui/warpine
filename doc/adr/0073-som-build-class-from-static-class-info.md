@@ -1,6 +1,6 @@
 # ADR-0073: somBuildClass builds classes from IBM's static class information
 
-- **Status:** Accepted; extends ADR-0072 (IBM's layouts) and ADR-0060 (metaclasses, multiple inheritance)
+- **Status:** Accepted (addendum 2026-12-02: nonstatic and dynamic methods); extends ADR-0072 (IBM's layouts) and ADR-0060 (metaclasses, multiple inheritance)
 - **Date:** 2026-11-20
 - **Sources:**
   - The code: `src/loader/som.rs` (`som_build_class`, `som_read_sci`, `SciInfo`, the `SCI_*` field indices, `som_apply_sci`, `som_override_token`, `som_data_token`, `som_parent_mtab_struct`, `som_class_named`, `SomRuntime::data_tokens`, `som_data_resolve`); `src/loader/api_registry.rs`, `targets/os2api.def`, `src/loader/api_trace.rs`.
@@ -74,3 +74,22 @@ The structure has grown over layout versions 1 to 3, with `SOM_SCILEVEL` 4. Its 
 - **Tests:**
   - `som.rs`: `build_class_from_static_class_info` and `build_class_errors` (malformed, missing and oversized input);
   - `samples/som_build_test`: 18 checks, among them the DLL loaded by `somFindClass`.
+
+## Addendum (2026-12-02): nonstatic and dynamic methods
+
+The SOM Programming Guide ("Method kinds" in *Implementing Classes in SOM*; the SOMobjects 3.0 *Programmer's Guide*, "Nonstatic Methods" and "Dynamic Methods") describes the kinds of methods. `somBuildClass` now follows it for the general method table (`mt`, layout 3) instead of treating every method as static:
+
+- **Nonstatic methods** get a method-table slot and a token, like static ones, but cannot be overridden. `somOverrideSMethod`, an `omt` entry and an override by token (action 6) leave an inherited nonstatic method unchanged, with a warning in the log. A descendant that adds a method with the same name reintroduces it: the new method gets a token of its own. Resolving the old token gives the old procedure ("the interface that is used to access the method"), and name lookup in that class finds the new one.
+- **Dynamic methods** have no token. They are added as `somAddDynamicMethod` adds them (ADR-0126 addendum), so only name lookup and dispatch find them. Their `ClassData` entry is left alone.
+
+Still unused:
+- **`inheritVars`.** The Reference only calls it "a bit mask that determines inheritance from parent classes", with all ones the default, and does not say what each bit means.
+- **`somDynamicSCI`.** It is not in the public documentation.
+
+Unverified (`doc/unverified.md`):
+- the action codes 1 (dynamic) and 2 (nonstatic);
+- a refused override being only a warning;
+- which token name lookup prefers after a reintroduction;
+- the dynamic method's untouched `ClassData` entry.
+
+Tests: `build_class_nonstatic_and_dynamic_methods`; `samples/som_build_test` (28 checks).

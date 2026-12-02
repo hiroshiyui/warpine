@@ -9,7 +9,9 @@
  * Dog (parent Animal, found by name): talk overridden by descriptor
  * ("Animal::talk"), calling the parent's through somParentNumResolve.
  * Bird is in BIRD.DLL, which somFindClass loads (its SOMInitModule calls
- * BirdNewClass). Each check is written to stdout:
+ * BirdNewClass). Cat's general method table (layout 3) has a nonstatic
+ * method purr and a dynamic method hiss; Kitten (Cat) cannot override
+ * purr, and Lion (Cat) reintroduces it (SOM Programming Guide). Each check is written to stdout:
  *
  *   som_build_test: <name>: ok
  *   som_build_test: <name>: FAIL got <value> want <value>
@@ -123,6 +125,75 @@ SOMClass * SOMLINK DogNewClass( integer4 major, integer4 minor )
     return somBuildClass( -1, &dog_sci, major, minor );
 }
 
+/* ---- Cat, Kitten and Lion: nonstatic and dynamic methods ---- */
+SOMEXTERN struct CatClassDataStructure { SOMClass *classObject; somMToken purr, hiss; } SOMDLINK CatClassData;
+struct CatClassDataStructure SOMDLINK CatClassData;
+sciCClassData SOMDLINK CatCClassData;
+SOMEXTERN struct KittenClassDataStructure { SOMClass *classObject; } SOMDLINK KittenClassData;
+struct KittenClassDataStructure SOMDLINK KittenClassData;
+sciCClassData SOMDLINK KittenCClassData;
+SOMEXTERN struct LionClassDataStructure { SOMClass *classObject; somMToken purr; } SOMDLINK LionClassData;
+struct LionClassDataStructure SOMDLINK LionClassData;
+sciCClassData SOMDLINK LionCClassData;
+
+typedef long SOMLINK purr_proc( SOMObject * );
+static long SOMLINK cat_purr( SOMObject *somSelf ) { return 3; }
+static long SOMLINK cat_hiss( SOMObject *somSelf ) { return 4; }
+static long SOMLINK kitten_purr( SOMObject *somSelf ) { return 5; }
+static long SOMLINK lion_purr( SOMObject *somSelf ) { return 6; }
+
+static char *cat_name = "Cat", *kitten_name = "Kitten", *lion_name = "Lion";
+static char *purr_name = "purr", *hiss_name = "hiss";
+static somId cat_id = &cat_name, kitten_id = &kitten_name, lion_id = &lion_name;
+static somId purr_id = &purr_name, hiss_id = &hiss_name;
+static somId cat_parents[] = { &object_name };
+static somId cat_children_parents[] = { &cat_name };
+static sciMethod cat_methods[] = {
+    { SCI_MT_NONSTATIC, &CatClassData.purr, &purr_id, 0, (somMethodProc *)cat_purr, 0, 0 },
+    { SCI_MT_DYNAMIC,   &CatClassData.hiss, &hiss_id, 0, (somMethodProc *)cat_hiss, 0, 0 },
+};
+static sciOverrideMethod kitten_overrides[] = { { &purr_id, (somMethodProc *)kitten_purr } };
+static sciMethod lion_methods[] = {
+    { SCI_MT_STATIC, &LionClassData.purr, &purr_id, 0, (somMethodProc *)lion_purr, 0, 0 },
+};
+static sciStaticClassInfo cat_sci, kitten_sci, lion_sci;
+
+static SOMClass *build( sciStaticClassInfo *sci, somId id, somId *parents, void *cds, void *ccds )
+{
+    sci->layoutVersion = 3;
+    sci->majorVersion  = 1;
+    sci->numParents    = 1;
+    sci->classId       = id;
+    sci->parents       = parents;
+    sci->cds           = cds;
+    sci->ccds          = ccds;
+    return somBuildClass( -1, sci, 1, 0 );
+}
+
+static SOMClass *CatNewClass( void )
+{
+    if( CatClassData.classObject ) return( CatClassData.classObject );
+    cat_sci.numMethods = 2;
+    cat_sci.mt = cat_methods;
+    return build( &cat_sci, cat_id, cat_parents, &CatClassData, &CatCClassData );
+}
+
+static SOMClass *KittenNewClass( void )
+{
+    CatNewClass();
+    kitten_sci.numStaticOverrides = 1;
+    kitten_sci.omt = kitten_overrides;
+    return build( &kitten_sci, kitten_id, cat_children_parents, &KittenClassData, &KittenCClassData );
+}
+
+static SOMClass *LionNewClass( void )
+{
+    CatNewClass();
+    lion_sci.numMethods = 1;
+    lion_sci.mt = lion_methods;
+    return build( &lion_sci, lion_id, cat_children_parents, &LionClassData, &LionCClassData );
+}
+
 /* ---- the checks ---- */
 static int n_checks = 0;
 static int n_passed = 0;
@@ -172,8 +243,8 @@ typedef long SOMLINK sing_proc( SOMObject * );
 int main( void )
 {
     SOMClassMgr *mgr = somEnvironmentNew();
-    SOMClass    *animal, *dog, *bird;
-    SOMObject   *a, *d, *b;
+    SOMClass    *animal, *dog, *bird, *cat;
+    SOMObject   *a, *d, *b, *c, *k, *l;
     AnimalData  *data;
     char         line[48];
 
@@ -212,6 +283,22 @@ int main( void )
     b = _somNew( bird );
     check( "Bird sings through somResolveByName",
            ((sing_proc *)somResolveByName( b, "sing" ))( b ), 42 );
+
+    cat = CatNewClass();
+    check( "Cat built from its general method table", cat != NULL && CatClassData.purr != 0, 1 );
+    check( "a dynamic method has no token", CatClassData.hiss == 0, 1 );
+    c = _somNew( cat );
+    check( "purr, nonstatic", ((purr_proc *)somResolve( c, CatClassData.purr ))( c ), 3 );
+    check( "hiss, dynamic, by name", ((purr_proc *)somResolveByName( c, "hiss" ))( c ), 4 );
+    k = _somNew( KittenNewClass() );
+    check( "Kitten cannot override nonstatic purr", ((purr_proc *)somResolve( k, CatClassData.purr ))( k ), 3 );
+    l = _somNew( LionNewClass() );
+    check( "Lion reintroduces purr: a token of its own",
+           LionClassData.purr != 0 && LionClassData.purr != CatClassData.purr, 1 );
+    check( "Lion's purr through Lion's token", ((purr_proc *)somResolve( l, LionClassData.purr ))( l ), 6 );
+    check( "Cat's purr through Cat's token", ((purr_proc *)somResolve( l, CatClassData.purr ))( l ), 3 );
+    check( "by name: Lion's purr", ((purr_proc *)somResolveByName( l, "purr" ))( l ), 6 );
+    check( "Lion hisses as Cat", ((purr_proc *)somResolveByName( l, "hiss" ))( l ), 4 );
 
     append_str( append_long( append_str( append_long( append_str( line, "som_build_test: done " ),
                 n_passed ), "/" ), n_checks ), "\r\n" );

@@ -37,6 +37,21 @@ typedef struct {
     somMethodProc  *pEntry;
 } sciProcMethod;
 
+/* A general method (layout 3): its kind, where its token goes, its name,
+ * descriptor, procedure and stubs. */
+#define SCI_MT_STATIC    0
+#define SCI_MT_DYNAMIC   1
+#define SCI_MT_NONSTATIC 2
+typedef struct {
+    unsigned long  type;
+    somMToken     *classData;
+    somId         *methodId;
+    somId         *descriptor;
+    somMethodProc *method;
+    somMethodProc *redispatchStub;
+    void          *applyStub;
+} sciMethod;
+
 typedef void SOMLINK sciClassInitFunc( SOMClass * );
 
 typedef struct {

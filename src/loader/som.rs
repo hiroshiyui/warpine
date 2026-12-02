@@ -577,6 +577,10 @@ pub struct SomRuntime {
     /// object → its own, in the order added. They have no token and no
     /// method-table slot; only lookups by name find them.
     pub dynamic: HashMap<u32, Vec<DynamicMethod>>,
+    /// Nonstatic methods (SOM Programming Guide): their tokens. They
+    /// cannot be overridden; a descendant adding a method of the same
+    /// name reintroduces it, with a token of its own.
+    pub nonstatic: HashSet<u32>,
     /// `_set_somInterfaceRepository`'s object (ADR-0145); 0 for none.
     pub interface_repository: u32,
     /// The buffers of the live `somVaBuf`s.
@@ -647,9 +651,19 @@ impl SomRuntime {
     /// The token of method `name` as class `cls` supports it.
     pub fn token_of(&self, cls: u32, name: &str) -> Option<u32> {
         let c = self.classes.get(&cls)?;
-        c.slots.iter().map(|s| s.token).find(|&t| {
-            t.checked_sub(1).and_then(|i| self.methods.get(i as usize)).is_some_and(|m| m.1 == name)
-        })
+        let named = |t: &u32| t.checked_sub(1).and_then(|i| self.methods.get(i as usize)).is_some_and(|m| m.1 == name);
+        // A method the class reintroduced hides the one it inherited.
+        let own = |t: &u32| t.checked_sub(1).and_then(|i| self.methods.get(i as usize)).is_some_and(|m| m.0 == cls);
+        let mut tokens = c.slots.iter().map(|s| s.token).filter(named);
+        let first = tokens.next()?;
+        Some(if own(&first) { first } else { tokens.find(own).unwrap_or(first) })
+    }
+
+    /// Whether `token` is a nonstatic method another class than `cls`
+    /// introduced: `cls` may not override it.
+    pub fn inherited_nonstatic(&self, cls: u32, token: u32) -> bool {
+        self.nonstatic.contains(&token)
+            && token.checked_sub(1).and_then(|i| self.methods.get(i as usize)).is_some_and(|m| m.0 != cls)
     }
 
     /// The dynamic method `name` class `cls` supports: its own, else the
@@ -1556,12 +1570,13 @@ impl Loader {
         let Some(name) = self.som_id_name(id) else { return 0 };
         let mut rt = self.shared.som.lock_or_recover();
         if !rt.classes.get(&cls).is_some_and(|c| !c.ready && !c.name.is_empty()) { return 0; }
-        if let Some(t) = rt.token_of(cls, &name) {
+        if let Some(t) = rt.token_of(cls, &name).filter(|&t| !rt.inherited_nonstatic(cls, t)) {
             if let Some(s) = rt.classes.get_mut(&cls).and_then(|c| c.slots.iter_mut().find(|s| s.token == t)) {
                 s.proc = method;
             }
             return t;
         }
+        // A new method, or one reintroducing an inherited nonstatic one.
         if rt.classes.get(&cls).is_some_and(|c| c.slots.len() >= MAX_METHODS) { return 0; }
         let Some(token) = rt.new_token(cls, &name) else { return 0 };
         if let Some(c) = rt.classes.get_mut(&cls) {
@@ -1602,6 +1617,7 @@ impl Loader {
         let mut rt = self.shared.som.lock_or_recover();
         if !rt.classes.get(&cls).is_some_and(|c| !c.ready && !c.name.is_empty()) { return 0; }
         match rt.token_of(cls, &name) {
+            Some(t) if rt.inherited_nonstatic(cls, t) => log::warn!("SOM: {name} is nonstatic: not overridden"),
             Some(t) => {
                 if let Some(s) = rt.classes.get_mut(&cls).and_then(|c| c.slots.iter_mut().find(|s| s.token == t)) {
                     s.proc = method;
@@ -1899,16 +1915,23 @@ impl Loader {
             if slot != 0 && token != 0 { let _ = self.guest_write::<u32>(slot, token); }
         }
         // somMethods_t (layout 3): type, classData, methodId, descriptor,
-        // method, stubs. Static, dynamic and nonstatic methods are added
-        // as static ones; an override by token replaces that method.
+        // method, stubs. Static and nonstatic methods get a slot and a
+        // token (a nonstatic one is never overridden, SOM Programming
+        // Guide); a dynamic one is added as somAddDynamicMethod adds it,
+        // without a token; an override by token replaces that method.
         for i in 0..info.num_methods {
             let kind = entry(info.mt, 28, i, 0) & 0xFF;
             let (slot, id_ptr, method) = (entry(info.mt, 28, i, 1), entry(info.mt, 28, i, 2), entry(info.mt, 28, i, 4));
             match kind {
-                SCI_MT_STATIC | SCI_MT_DYNAMIC | SCI_MT_NONSTATIC => {
+                SCI_MT_STATIC | SCI_MT_NONSTATIC => {
                     let token = self.som_add_method(cls, word(id_ptr), method, entry(info.mt, 28, i, 6));
                     if slot != 0 && token != 0 { let _ = self.guest_write::<u32>(slot, token); }
+                    if kind == SCI_MT_NONSTATIC && token != 0 {
+                        let mut rt = self.shared.som.lock_or_recover();
+                        if rt.nonstatic.len() < MAX_TOKENS { rt.nonstatic.insert(token); }
+                    }
                 }
+                SCI_MT_DYNAMIC => self.som_add_dynamic(cls, word(id_ptr), method, entry(info.mt, 28, i, 6)),
                 SCI_MT_TOKEN_OVERRIDE => self.som_override_token(cls, word(id_ptr), method),
                 other => log::debug!("SOM: somBuildClass method action {other} not used"),
             }
@@ -1956,6 +1979,10 @@ impl Loader {
     /// Override the method that `token` names in class `cls` (not ready).
     fn som_override_token(&self, cls: u32, token: u32, method: u32) {
         let mut rt = self.shared.som.lock_or_recover();
+        if rt.inherited_nonstatic(cls, token) {
+            log::warn!("SOM: method {token} is nonstatic: not overridden");
+            return;
+        }
         match rt.classes.get_mut(&cls).and_then(|c| c.slots.iter_mut().find(|s| s.token == token)) {
             Some(s) => s.proc = method,
             None => log::warn!("SOM: no method {token} to override"),
@@ -4434,6 +4461,86 @@ mod tests {
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[rex, eat])), 0x7100, "Animal's eat, inherited");
         assert_eq!(ok(call(&l, SOM_PARENT_NUM_RESOLVE, &[word(dccds), 1, talk])), 0x7000, "the parent's talk");
         assert_eq!(ok(call(&l, 3206, &[rex, animal])), 1, "somIsA Animal");
+    }
+
+    /// somBuildClass's general method table (layout 3): a nonstatic
+    /// method has a token but is not overridden, and a descendant adding
+    /// one of its name reintroduces it (SOM Programming Guide); a dynamic
+    /// method is found by name only, with no token.
+    #[test]
+    fn build_class_nonstatic_and_dynamic_methods() {
+        let l = Loader::new_mock();
+        l.som_init();
+        let word = |at: u32| l.guest_read::<u32>(at).unwrap();
+        // somMethods_t entries: type, classData, methodId, descriptor,
+        // method, redispatch stub, apply stub.
+        let put_mt = |at: u32, entries: &[(u32, u32, u32, u32)]| {
+            for (i, &(kind, slot, cell, proc)) in entries.iter().enumerate() {
+                for (k, v) in [kind, slot, cell, 0, proc, 0, 0].iter().enumerate() {
+                    l.guest_write::<u32>(at + 28 * i as u32 + 4 * k as u32, *v).unwrap();
+                }
+            }
+        };
+        let with_mt = |sci: u32, mt: u32, n: u32| {
+            l.guest_write::<u32>(sci + 4 * SCI_NUM_METHODS, n).unwrap();
+            l.guest_write::<u32>(sci + 4 * SCI_MT, mt).unwrap();
+        };
+        let none = [(0, 0); 6];
+        // Base: walk (nonstatic), sing (dynamic), run (static).
+        let base_id = ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3000, "Base")]));
+        let cds = 0x5000;
+        put_mt(0x5200, &[(SCI_MT_NONSTATIC, cds + 4, id_cell(&l, 0x5800, 0x3100, "walk"), 0x7000),
+                         (SCI_MT_DYNAMIC, cds + 8, id_cell(&l, 0x5804, 0x3120, "sing"), 0x7100),
+                         (SCI_MT_STATIC, cds + 12, id_cell(&l, 0x5808, 0x3140, "run"), 0x7200)]);
+        let sci = put_sci(&l, 0x4000, base_id, &[], 0x5900, 0, cds, 0x5100, none, 0, 0, 0);
+        with_mt(sci, 0x5200, 3);
+        let base = ok(call(&l, SOM_BUILD_CLASS, &[u32::MAX, sci, 1, 0]));
+        let (walk, run) = (word(cds + 4), word(cds + 12));
+        assert!(walk != 0 && run != 0 && walk != run);
+        assert_eq!(word(cds + 8), 0, "a dynamic method has no token");
+        assert!(l.shared.som.lock_or_recover().nonstatic.contains(&walk));
+        assert_eq!(l.shared.som.lock_or_recover().dynamic_method(base, "sing").map(|m| m.proc), Some(0x7100));
+        let b = finish(&l, call(&l, 3300, &[base]));
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[b, walk])), 0x7000);
+
+        // Kid(Base) overrides walk and run: run is, walk is not.
+        let kid_id = ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3300, "Kid")]));
+        let omt = 0x5c00;
+        for (i, (name, proc)) in [("walk", 0x7400u32), ("run", 0x7500)].iter().enumerate() {
+            l.guest_write::<u32>(omt + 8 * i as u32, id_cell(&l, 0x5d00 + 4 * i as u32, 0x3400 + 0x20 * i as u32, name)).unwrap();
+            l.guest_write::<u32>(omt + 8 * i as u32 + 4, *proc).unwrap();
+        }
+        let ksci = put_sci(&l, 0x4400, kid_id, &[base_id], 0x5f00, 0, 0x5a00, 0x5b00,
+                           [(0, 0), (omt, 2), (0, 0), (0, 0), (0, 0), (0, 0)], 0, 0, 0);
+        let kid = ok(call(&l, SOM_BUILD_CLASS, &[u32::MAX, ksci, 1, 0]));
+        let k = finish(&l, call(&l, 3300, &[kid]));
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[k, run])), 0x7500, "a static method is overridden");
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[k, walk])), 0x7000, "a nonstatic one is not");
+        // An override by token is refused too.
+        let tsci = put_sci(&l, 0x4800, ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3600, "Tok")])), &[base_id], 0x6100, 0,
+                           0x6200, 0x6300, none, 0, 0, 0);
+        // Action 6's methodId field points to the token.
+        l.guest_write::<u32>(0x6500, walk).unwrap();
+        put_mt(0x6400, &[(SCI_MT_TOKEN_OVERRIDE, 0, 0x6500, 0x7600)]);
+        with_mt(tsci, 0x6400, 1);
+        let tok = ok(call(&l, SOM_BUILD_CLASS, &[u32::MAX, tsci, 1, 0]));
+        let t = finish(&l, call(&l, 3300, &[tok]));
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[t, walk])), 0x7000, "not overridden by token");
+
+        // Heir(Base) reintroduces walk: a token of its own, found by name;
+        // Base's walk, by its token, stays Base's.
+        let heir_id = ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3700, "Heir")]));
+        let hcds = 0x6600;
+        put_mt(0x6700, &[(SCI_MT_STATIC, hcds + 4, id_cell(&l, 0x6800, 0x3720, "walk"), 0x7700)]);
+        let hsci = put_sci(&l, 0x4c00, heir_id, &[base_id], 0x6900, 0, hcds, 0x6a00, none, 0, 0, 0);
+        with_mt(hsci, 0x6700, 1);
+        let heir = ok(call(&l, SOM_BUILD_CLASS, &[u32::MAX, hsci, 1, 0]));
+        let own = word(hcds + 4);
+        assert!(own != 0 && own != walk, "a new token");
+        let h = finish(&l, call(&l, 3300, &[heir]));
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[h, own])), 0x7700);
+        assert_eq!(ok(call(&l, SOM_RESOLVE, &[h, walk])), 0x7000, "Base's walk through Base's interface");
+        assert_eq!(l.shared.som.lock_or_recover().token_of(heir, "walk"), Some(own), "by name: the reintroduced one");
     }
 
     /// somBuildClass refuses what it cannot build: an unknown layout, a

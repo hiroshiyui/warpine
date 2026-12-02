@@ -434,7 +434,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `SOMERROR_BadArgument` (20199) as `somDataResolve`'s error for an object without the token's data; `somDataResolveChk` at ordinal 3079;
   - `ERROR_PROC_NOT_FOUND` from the default `SOMLoadModule` for a DLL with neither entry point, the DLL staying loaded;
   - an empty or unreadable name from a replaced `SOMClassInitFuncName` falling back to "SOMInitModule".
-- **`somBuildClass`** (ADR-0073): `inheritVars` unused; dynamic / nonstatic methods added as static; scoped override names by their last part; `imt` parents from 1; only the first parent's metaclass considered; the field data token's form; `dataAlignment` / `somDynamicSCI` unused; the class init function called last.
+- **`somBuildClass`** (ADR-0073): `inheritVars` unused; (addendum 2026-12-02) `mt`'s action codes for dynamic (1) and nonstatic (2) methods, a nonstatic method's override refused with a warning and no error, a method of an inherited nonstatic one's name reintroducing it (a new token, found first by name in the class that reintroduced it), a dynamic method's `ClassData` entry left alone; scoped override names by their last part; `imt` parents from 1; only the first parent's metaclass considered; the field data token's form; `dataAlignment` / `somDynamicSCI` unused; the class init function called last.
 - **`somidl` and its protocol** (ADR-0122):
   - the control-block structures (`somInitCtrl`, `somDestructCtrl`, `somAssignCtrl`), their per-class table, and the macro names beyond those the SOM Programming Guide shows;
   - the exact text and formatting of generated files, the implementation template's contents and the `def` emitter's output;
