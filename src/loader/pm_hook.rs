@@ -387,6 +387,11 @@ pub(crate) enum ChainThen {
     /// The Help Manager sent `HM_HELPSUBITEM_NOT_FOUND` to `active`
     /// (`helpmgr.rs`): FALSE shows the extended help panel.
     HelpSubitemNotFound { help: u32, active: u32, extended: u16 },
+    /// A file dropped on a `DrgAcceptDroppedFiles` window failed and the
+    /// window was sent `DM_DRAGERROR` (`pm_drag.rs`): its answer decides
+    /// whether item `item` is tried again (`tries` so far) and whether the
+    /// drop goes on.
+    DropFileError { hwnd: u32, pdinfo: u32, item: u32, tries: u32 },
     /// The Help Manager sent `HM_QUERY_KEYS_HELP` (`helpmgr.rs`): show the
     /// panel it gave.
     HelpKeys { help: u32 },
@@ -535,6 +540,7 @@ impl Loader {
             ChainThen::SomIrRepository { id, why } => self.som_ir_repository_made(chain, id, why),
             ChainThen::HelpSubitemNotFound { help, active, extended } => self.help_subitem_answered(chain, help, active, extended),
             ChainThen::HelpKeys { help } => self.help_keys_answered(chain, help),
+            ChainThen::DropFileError { hwnd, pdinfo, item, tries } => self.drop_file_answered(chain, hwnd, pdinfo, item, tries),
             ChainThen::HelpAfterHooks { hwnd, mode, topic, sub } => {
                 if chain.stopped { ChainEnd::Return(0) } else { super::helpmgr::chain_end(self.help_request(chain.tid, hwnd, mode, topic, sub)) }
             }

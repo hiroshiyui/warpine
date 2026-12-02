@@ -127,6 +127,26 @@ pub const DOR_NODROPOP: u32 = 0x0002;
 pub const DM_ENDCONVERSATION: u32 = 0x032b;
 pub const DM_DRAGFILECOMPLETE: u32 = 0x0326;
 pub const DM_DRAGERROR: u32 = 0x0324;
+/// `DM_DRAGERROR`'s answers (`<pmstddlg.h>`): any other value is the HSTR
+/// of a new name to retry with.
+pub const DME_IGNOREABORT: u32 = 1;
+pub const DME_IGNORECONTINUE: u32 = 2;
+pub const DME_REPLACE: u32 = 3;
+pub const DME_RETRY: u32 = 4;
+/// The most times one dropped file is tried again (Warpine's bound, so a
+/// window answering `DME_RETRY` for ever cannot hang the drop).
+pub const MAX_DROP_RETRIES: u32 = 16;
+
+/// How a dropped file that failed is tried again (`DM_DRAGERROR`'s answer).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DropRetry {
+    /// `DME_RETRY`: as before.
+    Again,
+    /// `DME_REPLACE`: the file at the destination deleted first.
+    Replace,
+    /// A new name (the answer's HSTR) for the target.
+    Name(String),
+}
 pub const DMFL_TARGETSUCCESSFUL: u32 = 0x0001;
 pub const DMFL_TARGETFAIL: u32 = 0x0002;
 pub const DF_MOVE: u32 = 0x0001;
@@ -1072,42 +1092,97 @@ impl Loader {
             }));
         }
         if msg != DM_DROP { return None; }
+        Some(self.drop_files_from(tid, hwnd, pdinfo, 0, None, 0))
+    }
+
+    /// The drop of `pdinfo` on `DrgAcceptDroppedFiles` window `hwnd`, from
+    /// item `first` on (`retry`: how to try `first` again, `tries` times so
+    /// far): each file copied or moved, `DM_DRAGFILECOMPLETE` or
+    /// `DM_DRAGERROR` to the window and `DM_ENDCONVERSATION` to the source.
+    /// A failure stops here until the window answers `DM_DRAGERROR`
+    /// ([`Self::drop_file_answered`]).
+    fn drop_files_from(&self, tid: u32, hwnd: u32, pdinfo: u32, first: u32, mut retry: Option<DropRetry>, mut tries: u32) -> ApiResult {
+        let Some(accept) = self.shared.window_mgr.lock_or_recover().drag.accept_files.get(&hwnd).cloned() else {
+            return ApiResult::Normal(0);
+        };
+        let n = self.guest_read::<u32>(pdinfo + DI_CDITEM).unwrap_or(0).min(MAX_DRAG_ITEMS);
+        let item = |i: u32| pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+        let op = self.accepted_op(&accept, pdinfo);
         let source = self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0);
+        let end = |id: u32, done: bool| if source != 0 {
+            self.post_to_window(source, DM_ENDCONVERSATION, id, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
+        };
         let mut steps = Vec::new();
-        for i in 0..n {
+        for i in first..n {
             let it = item(i);
             let id = self.guest_read::<u32>(it + DIT_ITEM_ID).unwrap_or(0);
-            let done = match op.filter(|_| self.accepts_item(&accept, it)) {
-                None => false,
-                Some(op) => {
-                    let dir = self.hstr_text(self.item_hstr(it, DIT_CONTAINER));
-                    let name = self.hstr_text(self.item_hstr(it, DIT_SOURCE));
-                    let target = self.hstr_text(self.item_hstr(it, DIT_TARGET));
-                    let target = if target.is_empty() { name.clone() } else { target };
-                    let src = join_dir(&dir, &name);
-                    let dst = match &accept.path { Some(p) => join_dir(p, &target), None => target };
-                    let rc = if op == DO_MOVE { self.move_named(&src, &dst) } else {
-                        let dm = self.shared.drive_mgr.lock_or_recover();
-                        dm.copy_file(&src, &dst).err().map_or(NO_ERROR, |e| e.0)
-                    };
-                    let hstr = self.hstr_add(tid, dst.as_bytes()).unwrap_or(0);
-                    if rc == NO_ERROR {
-                        let flags = DF_SUCCESSFUL | if op == DO_MOVE { DF_MOVE } else { 0 };
-                        steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGFILECOMPLETE, hstr, flags));
-                        true
-                    } else {
-                        let fop = if op == DO_MOVE { DFF_MOVE } else { DFF_COPY };
-                        steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGERROR, (rc & 0xFFFF) | fop << 16, hstr));
-                        false
-                    }
+            let Some(op) = op.filter(|_| self.accepts_item(&accept, it)) else { end(id, false); continue };
+            let dir = self.hstr_text(self.item_hstr(it, DIT_CONTAINER));
+            let name = self.hstr_text(self.item_hstr(it, DIT_SOURCE));
+            let target = self.hstr_text(self.item_hstr(it, DIT_TARGET));
+            let target = match retry.take() {
+                Some(DropRetry::Name(new)) => new,
+                other => {
+                    retry = other;
+                    if target.is_empty() { name.clone() } else { target }
                 }
             };
-            if source != 0 {
-                self.post_to_window(source, DM_ENDCONVERSATION, id, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
+            let src = join_dir(&dir, &name);
+            let dst = match &accept.path { Some(p) => join_dir(p, &target), None => target };
+            if retry.take() == Some(DropRetry::Replace) {
+                // DME_REPLACE: the file at the destination goes first.
+                let _ = self.shared.drive_mgr.lock_or_recover().delete_file(&dst);
             }
+            let rc = if op == DO_MOVE { self.move_named(&src, &dst) } else {
+                let dm = self.shared.drive_mgr.lock_or_recover();
+                dm.copy_file(&src, &dst).err().map_or(NO_ERROR, |e| e.0)
+            };
+            let hstr = self.hstr_add(tid, dst.as_bytes()).unwrap_or(0);
+            if rc == NO_ERROR {
+                let flags = DF_SUCCESSFUL | if op == DO_MOVE { DF_MOVE } else { 0 };
+                steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGFILECOMPLETE, hstr, flags));
+                end(id, true);
+                tries = 0;
+                continue;
+            }
+            let fop = if op == DO_MOVE { DFF_MOVE } else { DFF_COPY };
+            steps.extend(self.dde_send_steps(tid, hwnd, DM_DRAGERROR, (rc & 0xFFFF) | fop << 16, hstr));
+            return self.start_chain(CallChain::new(tid, steps, false, ChainThen::DropFileError { hwnd, pdinfo, item: i, tries }));
         }
-        if steps.is_empty() { return Some(ApiResult::Normal(0)); }
-        Some(self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(0))))
+        if steps.is_empty() { return ApiResult::Normal(0); }
+        self.start_chain(CallChain::new(tid, steps, false, ChainThen::Return(0)))
+    }
+
+    /// The window answered `DM_DRAGERROR` for item `item` (EDM/2,
+    /// `DM_DRAGERROR`): `DME_IGNORECONTINUE` (or FALSE) goes on with the
+    /// next file, `DME_IGNOREABORT` ends the drop, `DME_RETRY` tries it
+    /// again, `DME_REPLACE` replaces the file at the destination, and any
+    /// other value is the HSTR of a new name to try. A file that failed
+    /// [`MAX_DROP_RETRIES`] times is given up.
+    pub(crate) fn drop_file_answered(&self, chain: &CallChain, hwnd: u32, pdinfo: u32, item: u32, tries: u32) -> ChainEnd {
+        let id = self.guest_read::<u32>(pdinfo + DRAGINFO_SIZE + item * DRAGITEM_SIZE + DIT_ITEM_ID).unwrap_or(0);
+        let source = self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0);
+        let fail = |id: u32| if source != 0 { self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL); };
+        let answer = chain.last;
+        let retry = match answer {
+            _ if chain.stopped => None,
+            0 | DME_IGNORECONTINUE => None,
+            DME_IGNOREABORT => {
+                let n = self.guest_read::<u32>(pdinfo + DI_CDITEM).unwrap_or(0).min(MAX_DRAG_ITEMS);
+                for i in item..n {
+                    fail(self.guest_read::<u32>(pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE + DIT_ITEM_ID).unwrap_or(0));
+                }
+                return ChainEnd::Return(0);
+            }
+            DME_RETRY => Some(DropRetry::Again),
+            DME_REPLACE => Some(DropRetry::Replace),
+            h => Some(DropRetry::Name(self.hstr_text(h))).filter(|r| !matches!(r, DropRetry::Name(s) if s.is_empty())),
+        };
+        let (next, retry) = match retry {
+            Some(r) if tries < MAX_DROP_RETRIES => (item, Some(r)),
+            _ => { fail(id); (item + 1, None) }
+        };
+        super::helpmgr::chain_end(self.drop_files_from(chain.tid, hwnd, pdinfo, next, retry, tries + 1))
     }
 
     /// `DrgQueryDraginfoPtrFromDragitem(pditem)`.
@@ -1916,6 +1991,65 @@ mod tests {
         assert_eq!(wm.window_under(ox + 50, oy + 40), Some((cnr, 40, 30)));
         assert_eq!(wm.window_under(ox + 200, oy + 40), Some((client, 200, 40)));
         assert_eq!(wm.window_under(5, 5), None, "the desktop");
+    }
+
+    /// A dropped file that fails (a move onto an existing file) is reported
+    /// with DM_DRAGERROR; the window's answer decides what comes next:
+    /// DME_REPLACE replaces it, a new name's HSTR retries under it,
+    /// DME_IGNOREABORT ends the drop, DME_RETRY is bounded.
+    #[test]
+    fn dm_dragerror_answers_decide_what_comes_next() {
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        let tmp = tempfile::tempdir().unwrap();
+        let l = Loader::new_mock();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        let win = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let w = wm.create_window("W".into(), HWND_DESKTOP, hmq);
+            wm.get_window_mut(w).unwrap().pfn_wp = 0x0040_0000;
+            w
+        };
+        let text = |at: u32, s: &str| { l.guest_write_bytes(at, format!("{s}\0").as_bytes()).unwrap(); at };
+        assert_eq!(ok(l.drg_accept_dropped_files(0, win, text(0x0010_0000, "C:\\IN"), 0, DO_MOVE as u32)), 1);
+        let setup = |files: &[&str]| {
+            std::fs::create_dir_all(tmp.path().join("IN")).unwrap();
+            for f in files {
+                std::fs::write(tmp.path().join(f), b"new").unwrap();
+                std::fs::write(tmp.path().join("IN").join(f), b"old").unwrap();
+            }
+        };
+        let drop = |files: &[&str]| {
+            let items: Vec<FileItem> = files.iter().map(|f| FileItem {
+                path: format!("C:\\{f}").into_bytes(), kind: None, target: None, dir: false,
+            }).collect();
+            let pd = l.file_draginfo(0, &items, 0).unwrap();
+            l.accepted_files_message(0, win, DM_DROP, pd).unwrap()
+        };
+        let msgs = |calls: &[Vec<u32>]| calls.iter().map(|c| c[1]).collect::<Vec<_>>();
+        // DME_REPLACE: the old file goes, the move is tried again.
+        setup(&["A.TXT"]);
+        let (calls, _) = run(&l, drop(&["A.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_REPLACE } else { 0 });
+        assert_eq!(msgs(&calls), [DM_DRAGERROR, DM_DRAGFILECOMPLETE]);
+        assert_eq!(calls[0][2] >> 16, DFF_MOVE, "the operation that failed");
+        assert_eq!(std::fs::read(tmp.path().join("IN/A.TXT")).unwrap(), b"new");
+        // A new name: retried under it.
+        setup(&["B.TXT"]);
+        let other = l.hstr_add(0, b"C.TXT").unwrap();
+        let (calls, _) = run(&l, drop(&["B.TXT"]), &|c| if c[1] == DM_DRAGERROR { other } else { 0 });
+        assert_eq!(msgs(&calls), [DM_DRAGERROR, DM_DRAGFILECOMPLETE]);
+        assert_eq!(std::fs::read(tmp.path().join("IN/C.TXT")).unwrap(), b"new");
+        assert_eq!(std::fs::read(tmp.path().join("IN/B.TXT")).unwrap(), b"old", "kept");
+        // DME_IGNORECONTINUE goes on; DME_IGNOREABORT stops the rest.
+        setup(&["D.TXT", "E.TXT"]);
+        let (calls, _) = run(&l, drop(&["D.TXT", "E.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_IGNORECONTINUE } else { 0 });
+        assert_eq!(msgs(&calls), [DM_DRAGERROR, DM_DRAGERROR], "both tried");
+        let (calls, _) = run(&l, drop(&["D.TXT", "E.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_IGNOREABORT } else { 0 });
+        assert_eq!(msgs(&calls), [DM_DRAGERROR], "the rest not tried");
+        // DME_RETRY for ever: given up after MAX_DROP_RETRIES more tries.
+        let (calls, _) = run(&l, drop(&["D.TXT"]), &|c| if c[1] == DM_DRAGERROR { DME_RETRY } else { 0 });
+        assert_eq!(calls.len() as u32, MAX_DROP_RETRIES + 1);
     }
 
     /// Run drag chains, answering each guest call with `answer(msg)`; the

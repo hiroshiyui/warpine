@@ -38,7 +38,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Controls**
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
-- [ ] **Drag and drop** (ADR-0045, 0057, 0068): `DM_DRAGERROR`'s answers (`DME_RETRY`, `DME_REPLACE`, a new name) for `DrgAcceptDroppedFiles`; 🚧 `DrgQueryFormat` (marked undocumented); lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
+- [ ] **Drag and drop** (ADR-0045, 0057, 0068): 🚧 `DrgQueryFormat` (marked undocumented); lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 - [ ] **Text controls**: hide the cursor while a frame is tracked.
 

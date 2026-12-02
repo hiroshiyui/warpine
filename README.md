@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2694 unit tests (no KVM required)
+cargo test                        # 2695 unit tests (no KVM required)
 cargo test --test integration     # 266 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```
@@ -298,6 +298,7 @@ Warpine follows a near-clean-room policy: API behaviour is derived from public d
 ### Documentation
 
 - [IBM OS/2 Toolkit Documentation](https://www.edm2.com/index.php/IBM_OS/2_Toolkit_Documentation) (EDM/2) — the *Control Program*, *Presentation Manager* and *Graphics Programming Interface* programming guides and references; the primary description of API semantics.
+- EDM/2's [DM_DRAGERROR](https://www.edm2.com/index.php/DM_DRAGERROR) — the answers a `DrgAcceptDroppedFiles` window gives a failed file.
 - EDM/2's [FDM_ERROR](https://www.edm2.com/index.php/FDM_ERROR) — the file dialog presenting its own message when the reply is 0.
 - The Warp 4.5 Toolkit's [`wpobject.h`](https://github.com/bitwiseworks/os2tk45/blob/master/h/wpobject.h) — the `RC_DROP_*` values `wpDrop` returns (ADR-0129 addendum); the WPS Programming Reference (`doc/references`, cited only) for `wpFormatDragItem`, `wpDragOver` and `wpDrop`.
 - Open Watcom's IPF compiler, [`wipfc`'s `index.cpp` / `index.hpp`](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) — the layout of an INF / HLP file's index (ADR-0132).

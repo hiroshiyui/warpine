@@ -293,6 +293,8 @@ static MRESULT EXPENTRY ChildProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
 /* A window DrgAcceptDroppedFiles names: it leaves the drop messages to
  * the default procedure and notes what it is told. */
 static LONG completed, completed_flags, drag_errors, drag_error_op;
+/* What TakerProc answers DM_DRAGERROR: DME_IGNORECONTINUE, else this. */
+static ULONG error_answer = DME_IGNORECONTINUE;
 
 static MRESULT EXPENTRY TakerProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -304,7 +306,7 @@ static MRESULT EXPENTRY TakerProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     case DM_DRAGERROR:
         drag_errors++;
         drag_error_op = SHORT2FROMMP( mp1 );
-        return (MRESULT)DME_IGNORECONTINUE;
+        return (MRESULT)error_answer;
     }
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
@@ -323,6 +325,55 @@ static PDRAGINFO file_info( const char *type, const char *dir, const char *name,
     DrgSetDragitem( pd, &di, sizeof( di ), 0 );
     pd->usOperation = DO_DEFAULT;
     return pd;
+}
+
+/* `path` written with `text`. */
+static void write_file( const char *path, const char *text )
+{
+    HFILE f;
+    ULONG action, n;
+    if( DosOpen( (PSZ)path, &f, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == 0 ) {
+        DosWrite( f, (PVOID)text, strlen( text ), &n );
+        DosClose( f );
+    }
+}
+
+/* A move onto C:\INBOX\COPY.TXT, which is there: DM_DRAGERROR, then the
+ * window's answer: DME_REPLACE replaces it, a new name's HSTR moves the
+ * file there instead. */
+static void drag_error_checks( HWND taker )
+{
+    PDRAGINFO pd;
+    FILESTATUS3 fs;
+    char      buf[16];
+
+    write_file( "C:\\MOVEME.TXT", "moved!" );
+    pd = file_info( "Plain Text", "C:\\", "MOVEME.TXT", "COPY.TXT" );
+    pd->usOperation = DO_MOVE;
+    drag_errors = completed = 0;
+    error_answer = DME_REPLACE;
+    WinSendMsg( taker, DM_DROP, MPFROMP( pd ), 0 );
+    read_file( "C:\\INBOX\\COPY.TXT", buf, sizeof( buf ) );
+    check( "DM_DRAGERROR answered DME_REPLACE: replaced", drag_errors == 1 && drag_error_op == DFF_MOVE
+           && completed == 1 && strcmp( buf, "moved!" ) == 0, TRUE );
+    check( "... DF_MOVE", completed_flags, DF_SUCCESSFUL | DF_MOVE );
+    DrgDeleteDraginfoStrHandles( pd );
+    DrgFreeDraginfo( pd );
+    write_file( "C:\\MOVEME.TXT", "renamed!" );
+    pd = file_info( "Plain Text", "C:\\", "MOVEME.TXT", "COPY.TXT" );
+    pd->usOperation = DO_MOVE;
+    drag_errors = completed = 0;
+    error_answer = DrgAddStrHandle( "OTHER.TXT" );
+    WinSendMsg( taker, DM_DROP, MPFROMP( pd ), 0 );
+    read_file( "C:\\INBOX\\OTHER.TXT", buf, sizeof( buf ) );
+    check( "DM_DRAGERROR answered with a new name: moved there", drag_errors == 1 && completed == 1
+           && strcmp( buf, "renamed!" ) == 0, TRUE );
+    check( "... the source gone", DosQueryPathInfo( "C:\\MOVEME.TXT", FIL_STANDARD, &fs, sizeof( fs ) ) != 0, TRUE );
+    DrgDeleteStrHandle( (HSTR)error_answer );
+    error_answer = DME_IGNORECONTINUE;
+    DrgDeleteDraginfoStrHandles( pd );
+    DrgFreeDraginfo( pd );
 }
 
 static void accept_checks( void )
@@ -362,6 +413,7 @@ static void accept_checks( void )
     check( "... DFF_COPY", drag_error_op, DFF_COPY );
     DrgDeleteDraginfoStrHandles( pd );
     DrgFreeDraginfo( pd );
+    drag_error_checks( taker );
     WinDestroyWindow( taker );
 }
 
