@@ -65,6 +65,13 @@ typedef struct WrpWpMem {
 #define WPOBJ_KEY_OBJECTID 4
 #define WPOBJ_KEY_HELPPANEL 5
 #define WPOBJ_KEY_HELPLIB   6
+#define WPOBJ_KEY_BUTTON    7
+#define WPOBJ_KEY_MINWIN    8
+#define WPOBJ_KEY_CCVIEW    9
+/* The settings pages' size when the class sets none, in dialog units
+ * (Warpine's own). */
+#define SETTINGS_PAGE_CX    220
+#define SETTINGS_PAGE_CY    150
 
 static void refresh_records( WPObject *somSelf, ULONG what );
 static void fill_details( WPObject *obj, PMINIRECORDCORE rec );
@@ -149,8 +156,8 @@ static const struct { const char *key; ULONG style; } style_keys[] = {
 };
 
 /* WPObject's keys: TITLE, OBJECTID, DEFAULTVIEW, ICONPOS, HELPLIBRARY,
- * HELPPANEL and the style ones; the others the Reference lists (views,
- * icons, menus) are accepted and not used yet. */
+ * HELPPANEL, CCVIEW, HIDEBUTTON, MINWIN and the style ones; the others the
+ * Reference lists (icons, menus) are accepted and not used yet. */
 SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
 {
     char   value[SETUP_VALUE_MAX];
@@ -185,6 +192,21 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
     if( setup_value( somSelf, pszSetupString, "HELPPANEL", value ) ) {
         WPObjectData *somThis = WPObjectGetData( somSelf );
         _wpSetDefaultHelp( somSelf, (ULONG)atol( value ), _helpLibrary );
+    }
+    /* The Window page's settings (ADR-0144). */
+    if( setup_value( somSelf, pszSetupString, "CCVIEW", value ) ) {
+        if( same_key( value, "YES", 3 ) ) _wpSetConcurrentView( somSelf, CCVIEW_ON );
+        else if( same_key( value, "NO", 2 ) ) _wpSetConcurrentView( somSelf, CCVIEW_OFF );
+        else if( same_key( value, "DEFAULT", 7 ) ) _wpSetConcurrentView( somSelf, CCVIEW_DEFAULT );
+    }
+    if( setup_value( somSelf, pszSetupString, "HIDEBUTTON", value ) ) {
+        if( same_key( value, "YES", 3 ) ) _wpSetButtonAppearance( somSelf, HIDEBUTTON );
+        else if( same_key( value, "NO", 2 ) ) _wpSetButtonAppearance( somSelf, MINBUTTON );
+    }
+    if( setup_value( somSelf, pszSetupString, "MINWIN", value ) ) {
+        if( same_key( value, "HIDE", 4 ) ) _wpSetMinWindow( somSelf, MINWIN_HIDDEN );
+        else if( same_key( value, "VIEWER", 6 ) ) _wpSetMinWindow( somSelf, MINWIN_VIEWER );
+        else if( same_key( value, "DESKTOP", 7 ) ) _wpSetMinWindow( somSelf, MINWIN_DESKTOP );
     }
     for( i = 0; i < sizeof( style_keys ) / sizeof( style_keys[0] ); i++ ) {
         ULONG style;
@@ -441,6 +463,9 @@ SOM_Scope BOOL SOMLINK wpobj_wpSaveState( WPObject *somSelf )
      * class's library). */
     if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPPANEL, _helpPanel );
     if( ok ) ok = _wpSaveString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPLIB, _helpLibrary ? _helpLibrary : (PSZ)"" );
+    if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_BUTTON, _buttonAppearance );
+    if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_MINWIN, _minWindow );
+    if( ok ) ok = _wpSaveLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_CCVIEW, _concurrentView );
     return( ok );
 }
 
@@ -469,6 +494,9 @@ SOM_Scope BOOL SOMLINK wpobj_wpRestoreState( WPObject *somSelf, ULONG ulReserved
         if( !_wpRestoreString( somSelf, WPOBJ_CLASS, WPOBJ_KEY_HELPLIB, lib, &cb ) ) lib[0] = '\0';
         if( has_panel || lib[0] ) _wpSetDefaultHelp( somSelf, panel, lib );
     }
+    if( _wpRestoreLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_BUTTON, &value ) ) _wpSetButtonAppearance( somSelf, value );
+    if( _wpRestoreLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_MINWIN, &value ) ) _wpSetMinWindow( somSelf, value );
+    if( _wpRestoreLong( somSelf, WPOBJ_CLASS, WPOBJ_KEY_CCVIEW, &value ) ) _wpSetConcurrentView( somSelf, value );
     _initialized = was;
     return( TRUE );
 }
@@ -832,7 +860,8 @@ SOM_Scope HWND SOMLINK wpobj_wpOpen( WPObject *somSelf, HWND hwndCnr, ULONG ulVi
     ULONG view = resolve_view( somSelf, ulView );
     /* A class's own default view: ask the class's wpOpen for it. */
     if( ulView == OPEN_DEFAULT && view != OPEN_DEFAULT ) return( _wpOpen( somSelf, hwndCnr, view, param ) );
-    /* WPObject's own views (settings, help) are not there yet. */
+    /* WPObject's own view: the Settings notebook (ADR-0144). */
+    if( view == OPEN_SETTINGS ) return( wrp_wps_open_settings( somSelf ) );
     return( NULLHANDLE );
 }
 
@@ -940,6 +969,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetConcurrentView( WPObject *somSelf, ULONG ulCCV
 {
     if( ulCCView != CCVIEW_DEFAULT && ulCCView != CCVIEW_ON && ulCCView != CCVIEW_OFF ) return( FALSE );
     WPObjectGetData( somSelf )->concurrentView = ulCCView;
+    CHANGED( somSelf );
     return( TRUE );
 }
 
@@ -1028,6 +1058,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpMoveObject( WPObject *somSelf, WPFolder *Folder )
  * Close. Settings and Print join when their dialogs do. */
 static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
     { CTXT_OPEN,   WPMENUID_OPEN,         "~Open" },
+    { CTXT_SETTINGS, WPMENUID_PROPERTIES, "~Settings" },
     { CTXT_HELP,   WPMENUID_HELP,         "~Help" },
     { CTXT_COPY,   WPMENUID_COPY,         "~Copy..." },
     { CTXT_MOVE,   WPMENUID_MOVE,         "~Move..." },
@@ -1092,7 +1123,7 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         open_view_items( menu, _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE ) );
     } else {
-        flags = CTXT_OPEN | CTXT_HELP | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
+        flags = CTXT_OPEN | CTXT_SETTINGS | CTXT_HELP | CTXT_COPY | CTXT_MOVE | CTXT_LINK | CTXT_DELETE;
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         flags = _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE );
         for( i = 0; i < sizeof( std_items ) / sizeof( std_items[0] ); i++ ) {
@@ -1177,6 +1208,7 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     (void)hwndFrame;
     switch( ulMenuId ) {
     case WPMENUID_OPEN:   return( _wpViewObject( somSelf, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE );
+    case WPMENUID_PROPERTIES: return( _wpViewObject( somSelf, NULLHANDLE, OPEN_SETTINGS, 0 ) != NULLHANDLE );
     case WPMENUID_DELETE: return( _wpDelete( somSelf, 0 ) == OK_DELETE );
     case WPMENUID_CLOSE:  return( _wpClose( somSelf ) );
     case WPMENUID_COPY:
@@ -1463,4 +1495,78 @@ BOOL wrp_wps_initial_icon_pos( WPObject *obj, PLONG px, PLONG py )
     *px = _iconPosX;
     *py = _iconPosY;
     return( TRUE );
+}
+
+/* ---- WPObject: settings (ADR-0144, wpsettings.c) ---- */
+
+/* General, then Window: each goes in first, so Window is on top. */
+SOM_Scope BOOL SOMLINK wpobj_wpAddSettingsPages( WPObject *somSelf, HWND hwndNotebook )
+{
+    BOOL ok = _wpAddObjectGeneralPage( somSelf, hwndNotebook ) != 0;
+    return( _wpAddObjectWindowPage( somSelf, hwndNotebook ) != 0 && ok );
+}
+
+SOM_Scope ULONG SOMLINK wpobj_wpInsertSettingsPage( WPObject *somSelf, HWND hwndNotebook, PPAGEINFO ppageinfo )
+{
+    return( wrp_wps_insert_page( somSelf, hwndNotebook, ppageinfo ) );
+}
+
+SOM_Scope ULONG SOMLINK wpobj_wpAddObjectGeneralPage( WPObject *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_GENERAL ) );
+}
+
+SOM_Scope ULONG SOMLINK wpobj_wpAddObjectWindowPage( WPObject *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_WINDOW ) );
+}
+
+SOM_Scope ULONG SOMLINK wpobj_wpQueryButtonAppearance( WPObject *somSelf )
+{
+    return( WPObjectGetData( somSelf )->buttonAppearance );
+}
+
+/* An unknown value is ignored. */
+SOM_Scope void SOMLINK wpobj_wpSetButtonAppearance( WPObject *somSelf, ULONG ulButtonType )
+{
+    if( ulButtonType != DEFAULTBUTTON && ulButtonType != HIDEBUTTON && ulButtonType != MINBUTTON ) return;
+    WPObjectGetData( somSelf )->buttonAppearance = ulButtonType;
+    CHANGED( somSelf );
+}
+
+SOM_Scope ULONG SOMLINK wpobj_wpQueryMinWindow( WPObject *somSelf )
+{
+    return( WPObjectGetData( somSelf )->minWindow );
+}
+
+SOM_Scope void SOMLINK wpobj_wpSetMinWindow( WPObject *somSelf, ULONG ulMinWindow )
+{
+    if( ulMinWindow > MINWIN_DESKTOP ) return;
+    WPObjectGetData( somSelf )->minWindow = ulMinWindow;
+    CHANGED( somSelf );
+}
+
+SOM_Scope BOOL SOMLINK wpobjM_wpclsQuerySettingsPageSize( M_WPObject *somSelf, PSIZEL pSizl )
+{
+    M_WPObjectData *somThis = M_WPObjectGetData( somSelf );
+    if( !pSizl ) return( FALSE );
+    pSizl->cx = _pageCx > 0 ? _pageCx : SETTINGS_PAGE_CX;
+    pSizl->cy = _pageCy > 0 ? _pageCy : SETTINGS_PAGE_CY;
+    return( TRUE );
+}
+
+SOM_Scope BOOL SOMLINK wpobjM_wpclsSetSettingsPageSize( M_WPObject *somSelf, PSIZEL pSizel )
+{
+    M_WPObjectData *somThis = M_WPObjectGetData( somSelf );
+    if( !pSizel || pSizel->cx <= 0 || pSizel->cy <= 0 ) return( FALSE );
+    _pageCx = pSizel->cx;
+    _pageCy = pSizel->cy;
+    return( TRUE );
+}
+
+/* The system's button appearance (Warpine's choice: minimize buttons). */
+SOM_Scope ULONG SOMLINK wpobjM_wpclsQueryButtonAppearance( M_WPObject *somSelf )
+{
+    (void)somSelf;
+    return( MINBUTTON );
 }

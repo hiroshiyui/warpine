@@ -6,7 +6,8 @@
 // (OPEN_RUNNING, its default view) starts the program (WinStartApp).
 // The methods are the Workplace Shell Programming Reference's; the release
 // order and instance data are Warpine's own. The settings pages and
-// associations' use come later.
+// associations' use come later; the Program settings page is there
+// (ADR-0144).
 #ifndef wppgm_idl
 #define wppgm_idl
 
@@ -30,11 +31,15 @@ interface WPProgram : WPAbstract
     BOOL wpSetAssociationType(in PSZ pszType);
     // The file-name filters and file types the program is associated
     // with, comma-separated.
+    ULONG wpAddProgramPage(in HWND hwndNotebook);
+    // The Program page: the path and file name, the parameters and the
+    // working directory (wpSetProgDetails as they are typed).
 
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpQueryProgDetails, wpSetProgDetails, wpQueryAssociationFilter,
-                      wpSetAssociationFilter, wpQueryAssociationType, wpSetAssociationType;
+                      wpSetAssociationFilter, wpQueryAssociationType, wpSetAssociationType,
+                      wpAddProgramPage;
         callstyle = oidl;
         filestem = wppgm;
         functionprefix = wppg_;
@@ -58,6 +63,7 @@ interface WPProgram : WPAbstract
         wpOpen: override;
         wpSwitchTo: override;
         wpClose: override;
+        wpAddSettingsPages: override;
     };
 #endif
 };

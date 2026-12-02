@@ -1,8 +1,17 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* note.rc - the pop-up menu items Note adds (wpInsertPopupMenuItems) */
+/* note.rc - the pop-up menu items Note adds (wpInsertPopupMenuItems) and
+   its settings page (wpInsertSettingsPage, ADR-0144) */
 #include "note_res.h"
 
 MENU NOTE_MENU
 BEGIN
     MENUITEM "Read ~aloud", NOTE_READ
+END
+
+DLGTEMPLATE NOTE_PAGE
+BEGIN
+    DIALOG "", NOTE_PAGE, 0, 0, 200, 120, 0
+    BEGIN
+        LTEXT "A note's own page.", NOTE_PAGE_TEXT, 8, 100, 180, 10
+    END
 END

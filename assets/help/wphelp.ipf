@@ -31,4 +31,30 @@ you use most.
 :p.A program object starts a program. Double-click it to start the program;
 the object keeps the program's name, its parameters and the directory it
 starts in.
+:h1 res=200 name=WPSETTINGSGENERAL.General page
+:p.The General page of an object's Settings notebook holds its title and
+shows its icon. A new title is taken as you type it; an empty title is
+not taken.
+:p.Undo puts back the title the page started with; Default gives the
+object its class's title.
+:h1 res=210 name=WPSETTINGSWINDOW.Window page
+:p.The Window page sets how the object's windows behave.
+:p.:hp2.Button appearance:ehp2. chooses a hide button or a minimize button
+for the object's windows opened from now on.
+:p.:hp2.Minimize button behavior:ehp2. chooses what minimizing does: hide
+the window, or minimize it to the desktop (minimizing to the viewer also
+minimizes it to the desktop).
+:p.:hp2.Object open behavior:ehp2. chooses whether opening the object again
+shows the window that is already open or creates a new one.
+:h1 res=220 name=WPSETTINGSPROGRAM.Program page
+:p.The Program page names the program the object starts: its path and
+file name, the parameters it is given and the directory it works in.
+Each change is taken as you type it.
+:p.Default clears the parameters and the working directory.
+:h1 res=230 name=WPSETTINGSSORT.Sort page
+:p.The Sort page chooses the field a folder's objects are sorted by. Its
+views are sorted by it when they open and when you choose Sort from the
+folder's menu.
+:p.With :hp2.Always maintain sort order:ehp2. checked, objects added to an
+open view also take their place in that order.
 :euserdoc.

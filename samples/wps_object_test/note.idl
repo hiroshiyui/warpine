@@ -4,7 +4,8 @@
 // Note, derived from WPObject, with its own metaclass M_Note. It adds a
 // TEXT setup key, saves and restores its text, counts its
 // initializations, and gives its class a title, a style and a class
-// initializer of its own; and Card, kept in the user profile by
+// initializer of its own; its Settings notebook has a Text page of its own
+// (a dialog) and no Window page (ADR-0144); and Card, kept in the user profile by
 // WPAbstract, with a TEXT key and its text saved and restored.
 #include <wpabstract.idl>
 
@@ -29,6 +30,8 @@ interface Note : WPObject
         wpOpen: override;
         wpModifyPopupMenu: override;
         wpMenuItemSelected: override;
+        wpAddSettingsPages: override;
+        wpAddObjectWindowPage: override;
     };
 #endif
 };

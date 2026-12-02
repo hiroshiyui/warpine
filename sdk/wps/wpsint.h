@@ -45,6 +45,11 @@
 #define WRP_WPS_HELP_FOLDER    120UL
 #define WRP_WPS_HELP_DESKTOP   130UL
 #define WRP_WPS_HELP_PROGRAM   140UL
+/* The built-in settings pages' panels (ADR-0144). */
+#define WRP_WPS_HELP_PAGE_GENERAL 200UL
+#define WRP_WPS_HELP_PAGE_WINDOW  210UL
+#define WRP_WPS_HELP_PAGE_PROGRAM 220UL
+#define WRP_WPS_HELP_PAGE_SORT    230UL
 /* wpclsQueryDefaultHelp's answer: panel `panel` of Warpine's library. */
 ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 
@@ -80,6 +85,31 @@ void wrp_wps_tree_expanded( HWND cnr, PMINIRECORDCORE rec );
  * _CREATESHADOW) with obj into the folder chosen; its frame, or NULLHANDLE. */
 #define WRP_WPS_PICKER_CLASS "WrpFolderPicker"
 HWND wrp_wps_pick_folder( WPObject *obj, ULONG action );
+
+/* Settings notebooks (wpsettings.c, ADR-0144): the Settings view (its
+ * notebook is the client's child WRP_SETTINGS_NOTEBOOK); a page inserted
+ * (wpInsertSettingsPage's work); a built-in page added through
+ * wpInsertSettingsPage (its id, 0 on failure); the frame flag of the
+ * object's minimize or hide button; a view's frame following the object's
+ * minimize behaviour. */
+#define WRP_SETTINGS_NOTEBOOK 1
+#define WRP_PAGE_GENERAL 0UL
+#define WRP_PAGE_WINDOW  1UL
+#define WRP_PAGE_PROGRAM 2UL
+#define WRP_PAGE_SORT    3UL
+#define WRP_PAGE_KINDS   4
+HWND  wrp_wps_open_settings( WPObject *obj );
+ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
+ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
+ULONG wrp_wps_view_buttons( WPObject *obj );
+void  wrp_wps_view_frame( WPObject *obj, HWND frame );
+/* A folder's sort (wpfolder.c): the titles (and details-data offsets) of
+ * the fields it can sort by, at most `max`; its sort field's index among
+ * them and "always maintain"; a new sort, applied to its views and saved. */
+#define WRP_WPS_SORT_FIELDS_MAX 16
+ULONG wrp_wps_sort_fields( PSZ *titles, PULONG offsets, ULONG max );
+void  wrp_wps_folder_sort( void *folder, PULONG index, PBOOL always );
+BOOL  wrp_wps_set_folder_sort( void *folder, ULONG index, BOOL always );
 
 /* A file's EA value (SOMMalloc'd, its size at *len; NULL when it has none)
  * and setting one (len 0 removes it); at most WRP_WPS_MAX_EA_VALUE bytes

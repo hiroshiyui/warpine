@@ -15,6 +15,7 @@
 
 int note_inits, note_uninits, note_class_inits;
 int note_views_opened, note_views_closed, note_read_aloud;
+int note_page_inits, note_page_undos;
 
 #define NOTE_KEY_TEXT 1
 
@@ -192,4 +193,49 @@ SOM_Scope BOOL SOMLINK card_wpRestoreState( Card *somSelf, ULONG ulReserved )
     if( !Card_parent_WPAbstract_wpRestoreState( somSelf, ulReserved ) ) return( FALSE );
     if( _wpRestoreString( somSelf, "Card", CARD_KEY_TEXT, text, &cb ) ) card_set_text( somSelf, text );
     return( TRUE );
+}
+
+/* ---- Settings (ADR-0144) ---- */
+
+/* The Text page: a dialog of the program's resources, made with the Note as
+ * its creation parameters; Undo comes to it as a command. */
+static MRESULT EXPENTRY note_page_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_INITDLG:
+        if( mp2 && _somIsA( (SOMObject *)mp2, _Note ) ) note_page_inits++;
+        return( 0 );
+    case WM_COMMAND:
+        if( SHORT1FROMMP( mp1 ) == WPSETTINGS_UNDO ) note_page_undos++;
+        return( 0 );
+    }
+    return( WinDefDlgProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* WPObject's pages, then the Text page above them; its help is the
+ * programs' panel. */
+SOM_Scope BOOL SOMLINK note_wpAddSettingsPages( Note *somSelf, HWND hwndNotebook )
+{
+    PAGEINFO pi;
+    BOOL     ok = Note_parent_WPObject_wpAddSettingsPages( somSelf, hwndNotebook );
+    memset( &pi, 0, sizeof( pi ) );
+    pi.cb = sizeof( pi );
+    pi.pfnwp = note_page_proc;
+    pi.resid = NULLHANDLE;
+    pi.dlgid = NOTE_PAGE;
+    pi.pCreateParams = somSelf;
+    pi.usPageStyleFlags = BKA_MAJOR;
+    pi.usPageInsertFlags = BKA_FIRST;
+    pi.pszName = "Text";
+    pi.idDefaultHelpPanel = 140;
+    pi.pszHelpLibraryName = "WPHELP.HLP";
+    return( _wpInsertSettingsPage( somSelf, hwndNotebook, &pi ) != 0 && ok );
+}
+
+/* A Note has no Window page. */
+SOM_Scope ULONG SOMLINK note_wpAddObjectWindowPage( Note *somSelf, HWND hwndNotebook )
+{
+    (void)somSelf;
+    (void)hwndNotebook;
+    return( SETTINGS_PAGE_REMOVED );
 }

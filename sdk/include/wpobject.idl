@@ -8,7 +8,8 @@
 // no Environment); this is the first part of the class: setup, title,
 // style, default view, object ID, errors, memory, the save / restore
 // calls, deletion, locking, handles (wpQueryHandle, wpclsQueryObject),
-// views and the in-use list, icons. The release order, the constants' values
+// views and the in-use list, icons, menus, help, settings notebooks
+// (ADR-0144). The release order, the constants' values
 // and the instance data are Warpine's own (the Toolkit's wpobject.idl is
 // not used). The class is built into the SDK's libwps.a (sdk/wps/).
 //
@@ -133,6 +134,22 @@ const unsigned long WPMENUID_SELALL        = 0x0020;
 const unsigned long WPMENUID_DESELALL      = 0x0021;
 const unsigned long WPMENUID_USER          = 0x6500;
 
+// Settings notebooks (ADR-0144; Warpine's values, the Reference names them
+// without): a wpAdd...Page override's result for a page it leaves out; the
+// notebook buttons' commands to the top page; the frame-control button
+// (wpQueryButtonAppearance) and minimize behaviour (wpQueryMinWindow).
+const unsigned long SETTINGS_PAGE_REMOVED = 0xFFFFFFFF;
+const unsigned long WPSETTINGS_UNDO       = 0x1F01;
+const unsigned long WPSETTINGS_DEFAULT    = 0x1F02;
+const unsigned long WPSETTINGS_HELP       = 0x1F03;
+const unsigned long DEFAULTBUTTON  = 0;
+const unsigned long HIDEBUTTON     = 1;
+const unsigned long MINBUTTON      = 2;
+const unsigned long MINWIN_DEFAULT = 0;
+const unsigned long MINWIN_HIDDEN  = 1;
+const unsigned long MINWIN_VIEWER  = 2;
+const unsigned long MINWIN_DESKTOP = 3;
+
 // wpDelete's and wpConfirmDelete's results.
 const unsigned long OK_DELETE     = 1;
 const unsigned long NO_DELETE     = 2;
@@ -193,7 +210,8 @@ interface WPObject : SOMObject
     HWND wpOpen(in HWND hwndCnr, in ULONG ulView, in ULONG param);
     // Open view ulView (OPEN_DEFAULT: wpQueryDefaultView's). A class
     // opening a view overrides it, adds a USAGE_OPENVIEW item and
-    // registers the view; WPObject itself opens none (NULLHANDLE).
+    // registers the view; WPObject opens OPEN_SETTINGS (its Settings
+    // notebook, ADR-0144) and no other view (NULLHANDLE).
     HWND wpViewObject(in HWND hwndCnr, in ULONG ulView, in ULONG param);
     // Surface the open view ulView (wpSwitchTo) unless concurrent views
     // are on, else open it (wpOpen).
@@ -286,6 +304,28 @@ interface WPObject : SOMObject
     HPOINTER wpQueryIcon();
     // The object's icon, else its class's (wpclsQueryIcon).
 
+    // Settings (ADR-0144): OPEN_SETTINGS opens a notebook view.
+    BOOL wpAddSettingsPages(in HWND hwndNotebook);
+    // Called once the notebook is made; a class adds its pages
+    // (wpInsertSettingsPage), its parent's first to put its own above.
+    // WPObject adds General, then Window.
+    ULONG wpInsertSettingsPage(in HWND hwndNotebook, in PPAGEINFO ppageinfo);
+    // A page: ppageinfo's window, or its dialog (dlgid of module resid,
+    // pfnwp, pCreateParams); first unless usPageInsertFlags says BKA_LAST,
+    // or BKA_NEXT / BKA_PREV of ulPageInsertId. The page id, or 0.
+    ULONG wpAddObjectGeneralPage(in HWND hwndNotebook);
+    // The General page: the title and the icon.
+    ULONG wpAddObjectWindowPage(in HWND hwndNotebook);
+    // The Window page: button appearance, minimize and open behaviour.
+    ULONG wpQueryButtonAppearance();
+    void wpSetButtonAppearance(in ULONG ulButtonType);
+    // HIDEBUTTON, MINBUTTON or DEFAULTBUTTON (the system's,
+    // wpclsQueryButtonAppearance) on the object's views' frames.
+    ULONG wpQueryMinWindow();
+    void wpSetMinWindow(in ULONG ulMinWindow);
+    // MINWIN_HIDDEN (a view minimized hides), _VIEWER, _DESKTOP or
+    // _DEFAULT (the system's: the desktop).
+
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpInitData, wpUnInitData, wpSetup, wpSetupOnce, wpScanSetupString,
@@ -305,7 +345,10 @@ interface WPObject : SOMObject
                       wpMenuItemSelected, wpCnrInsertObject, wpCnrRemoveObject, wpQueryCoreRecord,
                       wpCreateShadowObject, wpQueryDetailsData, wpCnrRefreshDetails,
                       wpIdentify, wpMenuItemHelpSelected, wpDisplayHelp,
-                      wpQueryDefaultHelp, wpSetDefaultHelp;
+                      wpQueryDefaultHelp, wpSetDefaultHelp,
+                      wpAddSettingsPages, wpInsertSettingsPage, wpAddObjectGeneralPage,
+                      wpAddObjectWindowPage, wpQueryButtonAppearance, wpSetButtonAppearance,
+                      wpQueryMinWindow, wpSetMinWindow;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobj_;
@@ -330,6 +373,8 @@ interface WPObject : SOMObject
         BOOL iconPosSet;
         ULONG helpPanel;
         PSZ helpLibrary;
+        ULONG buttonAppearance;
+        ULONG minWindow;
         somDefaultInit: override;
         somDestruct: override;
     };
@@ -368,17 +413,27 @@ interface M_WPObject : SOMClass
     ULONG wpclsQueryDefaultHelp(in PULONG HelpPanelId, in PSZ HelpLibrary);
     // The class's help panel in Warpine's WPHELP.HLP (ADR-0143; the panel
     // numbers are Warpine's own); HelpLibrary holds CCHMAXPATH bytes.
+    BOOL wpclsQuerySettingsPageSize(in PSIZEL pSizl);
+    // The size of the class's settings pages, in dialog units.
+    BOOL wpclsSetSettingsPageSize(in PSIZEL pSizel);
+    // A new size for them (FALSE: none given, or one not positive).
+    ULONG wpclsQueryButtonAppearance();
+    // The system's button appearance: MINBUTTON (Warpine's choice).
 
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpclsNew, wpclsQueryTitle, wpclsQueryStyle, wpclsQueryDefaultView,
                       wpclsInitData, wpclsUnInitData, wpclsQueryObject, wpclsQueryFolder,
-                      wpclsQueryIcon, wpclsQueryDetailsInfo, wpclsQueryDefaultHelp;
+                      wpclsQueryIcon, wpclsQueryDetailsInfo, wpclsQueryDefaultHelp,
+                      wpclsQuerySettingsPageSize, wpclsSetSettingsPageSize,
+                      wpclsQueryButtonAppearance;
         callstyle = oidl;
         filestem = wpobject;
         functionprefix = wpobjM_;
         majorversion = 1;
         minorversion = 2;
+        LONG pageCx;
+        LONG pageCy;
         somDefaultInit: override;
     };
 #endif

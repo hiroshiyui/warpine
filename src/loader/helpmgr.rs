@@ -593,6 +593,17 @@ mod tests {
         assert!(builtin_library("OTHER.HLP").is_none());
     }
 
+    #[test]
+    fn the_builtin_library_has_the_settings_pages_panels() {
+        // ADR-0144: libwps's WRP_WPS_HELP_PAGE_* (sdk/wps/wpsint.h).
+        let lib = builtin_library("WPHELP.HLP").unwrap();
+        for (n, title) in [(200, "General page"), (210, "Window page"), (220, "Program page"), (230, "Sort page")] {
+            assert_eq!(find_panel(lib, &PanelKey::Number(n)).unwrap().unwrap().title, title.as_bytes());
+        }
+        let sort = find_panel(lib, &PanelKey::Name(b"WPSettingsSort".to_vec())).unwrap().unwrap();
+        assert!(String::from_utf8_lossy(&sort.text).starts_with("The Sort page chooses"));
+    }
+
     /// An instance with library list `libs`.
     fn instance_with(l: &Loader, libs: &[u8]) -> u32 {
         write_helpinit(l, HELPINIT_SIZE);

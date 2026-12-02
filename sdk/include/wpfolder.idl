@@ -7,7 +7,8 @@
 // with its signatures (OIDL): a folder's content list holds the objects of
 // its directory's files and directories once wpPopulate has made them (it
 // locks each), and the objects added since. Its views, icon
-// positions and sorting are in wpfolder.c; the settings pages are still to come. The constants' values
+// positions, sorting and the Sort settings page (ADR-0144) are in
+// wpfolder.c. The constants' values
 // and the release order are Warpine's own.
 #ifndef wpfolder_idl
 #define wpfolder_idl
@@ -56,12 +57,23 @@ interface WPFolder : WPFileSystem
     BOOL wpSetNextIconPos(in PPOINTL pptl);
     // NULL clears it.
 
+    // Sorting (ADR-0144): one sort for the folder's views (ulView and
+    // ulType are reserved), kept with its state (ALWAYSSORT=, DEFAULTSORT=).
+    PVOID wpQueryFldrSort(in ULONG ulView, in ULONG ulType);
+    // The folder's SORTFASTINFO: its comparison function (NULL: by the
+    // field), the details field's offset and the details class.
+    BOOL wpSetFldrSort(in PVOID pSortRecord, in ULONG ulView, in ULONG ulType);
+    // A new sort, applied to the open views at once.
+    ULONG wpAddFolderSortPage(in HWND hwndNotebook);
+    // The Sort page: the field to sort by and "Always maintain sort order".
+
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpPopulate, wpQueryContent, wpAddToContent, wpDeleteFromContent,
                       wpContainsFolders, wpDeleteContents, wpQueryFldrFlags,
                       wpInitIconPosData, wpFreeIconPosData, wpStoreIconPosData,
-                      wpQueryIconPosition, wpQueryNextIconPos, wpSetNextIconPos;
+                      wpQueryIconPosition, wpQueryNextIconPos, wpSetNextIconPos,
+                      wpQueryFldrSort, wpSetFldrSort, wpAddFolderSortPage;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -76,6 +88,14 @@ interface WPFolder : WPFileSystem
         LONG nextX;
         LONG nextY;
         BOOL nextSet;
+        PFNCOMPARE sortCompare;
+        ULONG sortField;
+        BOOL alwaysSort;
+        PVOID sortInfo;
+        wpSetup: override;
+        wpSaveState: override;
+        wpRestoreState: override;
+        wpAddSettingsPages: override;
         wpUnInitData: override;
         wpFree: override;
         wpOpen: override;

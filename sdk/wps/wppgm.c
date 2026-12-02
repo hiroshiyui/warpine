@@ -13,6 +13,8 @@
  *   handle is the HAPP, taken off when WM_APPTERMINATENOTIFY comes (to an
  *   object window of the program object's) or when wpClose ends it
  *   (WinTerminateApp). Opening it again starts another copy.
+ * - Its settings notebook has the Program page (ADR-0144, wpsettings.c)
+ *   above WPObject's.
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
@@ -392,6 +394,20 @@ SOM_Scope void SOMLINK wppg_wpUnInitData( WPProgram *somSelf )
     set_string( &_assocType, 0 );
     set_env( somThis, 0 );
     WPProgram_parent_WPAbstract_wpUnInitData( somSelf );
+}
+
+/* ---- Settings (ADR-0144) ---- */
+
+/* WPObject's pages, then the Program page above them. */
+SOM_Scope BOOL SOMLINK wppg_wpAddSettingsPages( WPProgram *somSelf, HWND hwndNotebook )
+{
+    BOOL ok = WPProgram_parent_WPAbstract_wpAddSettingsPages( somSelf, hwndNotebook );
+    return( _wpAddProgramPage( somSelf, hwndNotebook ) != 0 && ok );
+}
+
+SOM_Scope ULONG SOMLINK wppg_wpAddProgramPage( WPProgram *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_PROGRAM ) );
 }
 
 /* ---- M_WPProgram ---- */

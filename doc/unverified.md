@@ -400,6 +400,15 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - one help instance per library per process in `libwps`;
   - the Help item after Open showing the default panel, with no submenu (Help index, General help, Using help);
   - the help panel and library saved with the object's state.
+- **Settings notebooks** (ADR-0144, 2026-12-02):
+  - the pages' contents and layouts, their order (each inserted first) and the first page turned to;
+  - changes applied at once; what Undo (the page's first values) and Default (the class's; the Program page clearing parameters and directory) restore;
+  - the notebook buttons' commands going to the top page, and Help showing the page's panel;
+  - the system's button appearance (minimize) and minimize behaviour (the desktop); "viewer" meaning the desktop; a `MINWIN_HIDDEN` view hiding on `SC_MINIMIZE`;
+  - `DEFAULTSORT` counting only the sortable fields (0 the title); one sort per folder for all its views; views sorted when filled even with `ALWAYSSORT=NO`; equal records ordered by title;
+  - the values of `SETTINGS_PAGE_REMOVED`, `HIDEBUTTON` / `MINBUTTON` / `DEFAULTBUTTON`, `MINWIN_*` and `WPSETTINGS_*`;
+  - the default page size (220 × 150 dialog units);
+  - a page's `WM_INITDLG` arriving after the open returns.
 - **Folder and title-bar menus** (ADR-0129 addendum, 2026-12-02): the open-view menu's items, order and IDs; Refresh adding new entries but leaving gone ones; the title-bar pull-down dropped from the client's top left.
 - **`DosMove`** (2026-12-02): `ERROR_ACCESS_DENIED` for an existing target; `ERROR_DIRECTORY_IN_CDS` for the calling process's current directories only. (The profiles' own saves still replace their file.)
 - **Frame controls as windows** (ADR-0142 addenda, 2026-12-02): `FID_MINMAX` holding one `SC_HIDE` / `SC_MINIMIZE` / `SC_MAXIMIZE` item per button (no `SC_RESTORE`); a control counting while it is the frame's child, visible or not; `WM_FORMATFRAME`'s order (system menu, title bar, min / max, menu, scroll bars, client); `FCF_SIZEBORDER` / `FCF_DLGBORDER` / `FCF_BORDER` paired with `FS_SIZEBORDER` / `FS_DLGBORDER` / `FS_BORDER`; `TBM_SETHILITE`'s highlight holding until the frame's activation changes.
@@ -407,7 +416,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **Container grid squares** (2026-12-02): squares numbered from 1, row by row from the upper left; `CM_SETGRIDINFO`'s repaint not moving records; `CMA_USER` going on past the grid when the available squares run out; `CN_GRIDRESIZED` in every view, its first size not told; at most 4096 squares through `pGrid`.
 - **`WinAlarm`** (ADR-0141 addendum, 2026-12-02): Warpine's own sounds for `WA_WARNING`, `WA_NOTE` and `WA_ERROR`; playing without waiting; an unknown alarm refused with `PMERR_INVALID_FLAG`; TRUE with `SV_ALARM` off or without audio.
 - **Icon positions** (ADR-0129 addendum, 2026-12-02): the `.ICONPOS` EA's layout (`EAT_BINARY`, entries back to back); `WPAbstract`'s identity part (its handle in hexadecimal); positions stored when the icon view closes; `CCHMAXSTRING` 256; `ICONPOS=x,y` kept in memory only; the next icon position kept but unused by the views.
-- **System folders, the tree, sorting** (ADR-0129 addendum, 2026-12-02): the system folders' places and titles (`C:\Nowhere`; `System`, `System Setup`, `Startup`, `Drives`, `Templates`, `Information` under the desktop); the Drives folder a plain folder; a tree view one level ahead of what is shown; folder views sorted by title without regard to case.
+- **System folders, the tree, sorting** (ADR-0129 addendum, 2026-12-02): the system folders' places and titles (`C:\Nowhere`; `System`, `System Setup`, `Startup`, `Drives`, `Templates`, `Information` under the desktop); the Drives folder a plain folder; a tree view one level ahead of what is shown; folder views sorted by title without regard to case (now the default sort, ADR-0144).
 - **Copying folders** (ADR-0129 addendum, 2026-12-02): the tree copied file by file with `DosCopy`, the subfolders without their own saved state (it may hold object IDs); a copy into the folder itself refused.
 - **`WPObject`'s copying and moving** (ADR-0129 addendum, 2026-12-02): a copy taking the state through `wpSaveState` / `wpRestoreState`, dropping the object ID, made by `wpclsNew` with the original's title; a non-file object's move changing only its folder and the folders' content.
 - **`WPObject`'s views and icons** (ADR-0129 addendum, 2026-12-02): the `USAGE_*`, `VIEWSTATE_*` and `CCVIEW_*` values; `CCVIEW_DEFAULT` meaning off; the in-use list in insertion order, refusing an item already on it; `wpOpen` of `WPObject` opening nothing; `wpSwitchTo` as show, top and activate; `wpClose` sending `WM_CLOSE` to at most 64 views; the frame title "<title> - <view title>"; `wpclsQueryIcon` giving `SPTR_FILE`; a changed title not reaching open views' frames.

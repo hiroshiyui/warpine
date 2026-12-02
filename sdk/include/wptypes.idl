@@ -32,5 +32,8 @@ typedef unsigned long PPROGDETAILS;
 typedef unsigned long PPCLASSFIELDINFO;
 typedef unsigned long PPVOID;
 typedef unsigned long PICONPOS;
+typedef unsigned long PPAGEINFO;
+typedef unsigned long PSIZEL;
+typedef unsigned long PFNCOMPARE;
 
 #endif

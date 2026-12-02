@@ -1454,6 +1454,41 @@ typedef struct _CLASSFIELDINFO {
     PSZ                      pNewComp;
 } CLASSFIELDINFO, *PCLASSFIELDINFO, **PPCLASSFIELDINFO;
 
+/* A Settings notebook page (wpInsertSettingsPage, ADR-0144; the Workplace
+ * Shell Programming Reference's structure, Open Watcom's pmwp.h layout):
+ * the page window, or the dialog dlgid of module resid run by pfnwp with
+ * pCreateParams; its notebook style and insertion (BKA_*), its tab text,
+ * its help panel and library. */
+#define SETTINGS_PAGE_NUMBERS 1
+typedef struct _PAGEINFO {
+    ULONG   cb;
+    HWND    hwndPage;
+    PFNWP   pfnwp;
+    ULONG   resid;
+    PVOID   pCreateParams;
+    USHORT  dlgid;
+    USHORT  usPageStyleFlags;
+    USHORT  usPageInsertFlags;
+    USHORT  usSettingsFlags;
+    PSZ     pszName;
+    USHORT  idDefaultHelpPanel;
+    USHORT  usReserved2;
+    PSZ     pszHelpLibraryName;
+    PUSHORT pHelpSubtable;
+    HMODULE hmodHelpSubtable;
+    ULONG   ulPageInsertId;
+} PAGEINFO, *PPAGEINFO;
+
+/* A folder's sort (wpQueryFldrSort / wpSetFldrSort; the Reference's
+ * structure): a comparison of two records (a container's pSortRecord
+ * procedure), else the details field at FieldOffset of Class's details
+ * data (ADR-0144). */
+typedef struct _SORTFASTINFO {
+    PFNCOMPARE pfnCompare;
+    ULONG      FieldOffset;
+    PVOID      Class;
+} SORTFASTINFO, *PSORTFASTINFO;
+
 /* The Workplace object a record of wpCnrInsertObject stands for: kept after
  * its MINIRECORDCORE (Warpine's layout). */
 #define OBJECT_FROM_PREC( prec ) ( *(PVOID *)( (PBYTE)( prec ) + sizeof( MINIRECORDCORE ) ) )

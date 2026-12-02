@@ -38,7 +38,13 @@
  *   - help (ADR-0143): the classes' panels in WPHELP.HLP, an object's own
  *     (wpSetDefaultHelp, HELPPANEL=, HELPLIBRARY=), wpDisplayHelp and the
  *     menu's Help item showing a panel in a help window, HM_DISPLAY_HELP
- *     by number and name, HM_DISMISS_WINDOW, HMERR_* answers.
+ *     by number and name, HM_DISMISS_WINDOW, HMERR_* answers;
+ *   - Settings notebooks (ADR-0144): the page size, the Settings view and
+ *     its pages (Window, General; Program; Sort; Note's own dialog page
+ *     and no Window page), inserting first and last, the notebook buttons
+ *     (Undo, Default, Help), the Window page's settings (setup keys, the
+ *     hide button, a view minimized hiding, kept with the state), titles,
+ *     program details and a folder's sort changed through the pages.
  * "save" stores a Card and has another created by WinCreateObject without
  * making it, and ends; a later "load" (another process) finds both by
  * their IDs, makes or awakens them, checks them and frees them.
@@ -58,6 +64,7 @@
 #include "note.h"
 
 extern int note_inits, note_uninits, note_class_inits;
+extern int note_page_inits, note_page_undos;
 
 #define CARD_ID    "<WP_CARD_T>"
 #define STORED_ID  "<WP_CARD_P>"
@@ -600,10 +607,11 @@ static void view_checks( void )
         text[0] = '\0';
         WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x6501, sizeof( text ) ), MPFROMP( text ) );
         check( "wpInsertPopupMenuItems: the class's item from its resource, last", strcmp( text, "Read ~aloud" ) == 0
-               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 6 ), 0 ) ) == 0x6501 );
-        check( "wpDisplayMenu: Help, after Open",
-               HAS( menu, WPMENUID_HELP )
-               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_HELP );
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 7 ), 0 ) ) == 0x6501 );
+        check( "wpDisplayMenu: Settings after Open, then Help",
+               HAS( menu, WPMENUID_PROPERTIES ) && HAS( menu, WPMENUID_HELP )
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_PROPERTIES
+               && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 2 ), 0 ) ) == WPMENUID_HELP );
         WinDestroyWindow( menu );
         _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NOCOPY | OBJSTYLE_NOMOVE );
         menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
@@ -1060,6 +1068,317 @@ static void help_checks( void )
     WinTerminate( hab );
 }
 
+/* ---- Settings notebooks (ADR-0144) ---- */
+
+static void pump( HAB hab )
+{
+    QMSG q;
+    while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+}
+
+/* The notebook of a Settings view, its n-th page (from 0), a page's tab
+ * text and window. */
+static HWND notebook_of( HWND frame )
+{
+    return( WinWindowFromID( WinWindowFromID( frame, FID_CLIENT ), 1 ) );
+}
+
+static ULONG page_at( HWND nb, ULONG n )
+{
+    ULONG id = (ULONG)WinSendMsg( nb, BKM_QUERYPAGEID, 0, MPFROM2SHORT( BKA_FIRST, 0 ) );
+    while( n-- && id ) id = (ULONG)WinSendMsg( nb, BKM_QUERYPAGEID, MPFROMLONG( id ), MPFROM2SHORT( BKA_NEXT, 0 ) );
+    return( id );
+}
+
+static BOOL tab_is( HWND nb, ULONG n, const char *text )
+{
+    char     buf[40];
+    BOOKTEXT bt;
+    bt.pString = buf;
+    bt.textLen = sizeof( buf );
+    buf[0] = '\0';
+    WinSendMsg( nb, BKM_QUERYTABTEXT, MPFROMLONG( page_at( nb, n ) ), MPFROMP( &bt ) );
+    return( strcmp( buf, text ) == 0 );
+}
+
+static HWND page_window( HWND nb, ULONG n )
+{
+    return( (HWND)WinSendMsg( nb, BKM_QUERYPAGEWINDOWHWND, MPFROMLONG( page_at( nb, n ) ), 0 ) );
+}
+
+static ULONG pages( HWND nb )
+{
+    return( (ULONG)WinSendMsg( nb, BKM_QUERYPAGECOUNT, 0, 0 ) );
+}
+
+static BOOL checked( HWND page, ULONG id )
+{
+    return( (BOOL)WinSendDlgItemMsg( page, id, BM_QUERYCHECK, 0, 0 ) );
+}
+
+/* A notebook button clicked (its command goes to the top page). */
+static void press( HAB hab, HWND nb, ULONG id )
+{
+    WinSendMsg( WinWindowFromID( nb, id ), BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+    pump( hab );
+}
+
+/* Text put in a page's entry field, and its EN_CHANGE (which the entry
+ * field sends for typing). */
+static void type_text( HAB hab, HWND page, ULONG id, const char *text )
+{
+    WinSetDlgItemText( page, id, (PSZ)text );
+    WinSendMsg( page, WM_CONTROL, MPFROM2SHORT( id, EN_CHANGE ), MPFROMHWND( WinWindowFromID( page, id ) ) );
+    pump( hab );
+}
+
+static void command( HAB hab, HWND page, ULONG id )
+{
+    WinSendMsg( page, WM_COMMAND, MPFROMSHORT( id ), MPFROM2SHORT( CMDSRC_PUSHBUTTON, FALSE ) );
+    pump( hab );
+}
+
+/* The Window and General pages of a Card (WPAbstract, kept in the user
+ * profile); the setup keys, the view's hide button and minimizing. */
+static void window_page_checks( HAB hab )
+{
+    WPObject *card = _wpclsNew( _Card, "Settings card", "HIDEBUTTON=YES;MINWIN=HIDE;CCVIEW=YES", NULL, FALSE );
+    HWND      frame, nb, win, gen, minmax;
+    HOBJECT   h;
+    if( !card ) { check( "settings: a Card", FALSE ); return; }
+    check( "wpSetup: HIDEBUTTON, MINWIN and CCVIEW",
+           _wpQueryButtonAppearance( card ) == HIDEBUTTON && _wpQueryMinWindow( card ) == MINWIN_HIDDEN
+           && _wpQueryConcurrentView( card ) == CCVIEW_ON );
+    check( "wpclsQueryButtonAppearance: the system's minimize button", _wpclsQueryButtonAppearance( _WPObject ) == MINBUTTON );
+    frame = _wpViewObject( card, NULLHANDLE, OPEN_SETTINGS, 0 );
+    check( "OPEN_SETTINGS: the Settings view, titled", frame && find_top( hab, "Settings card - Settings" ) == frame );
+    if( !frame ) { _wpFree( card ); return; }
+    minmax = WinWindowFromID( frame, FID_MINMAX );
+    check( "Settings view: a hide button (HIDEBUTTON=YES)",
+           minmax && (BOOL)WinSendMsg( minmax, MM_ISITEMVALID, MPFROM2SHORT( SC_HIDE, FALSE ), 0 )
+           && !(BOOL)WinSendMsg( minmax, MM_ISITEMVALID, MPFROM2SHORT( SC_MINIMIZE, FALSE ), 0 ) );
+    nb = notebook_of( frame );
+    check( "Settings view: a tabbed notebook, Window above General",
+           nb && ( WinQueryWindowULong( nb, QWL_STYLE ) & BKS_TABBEDDIALOG ) && pages( nb ) == 2
+           && tab_is( nb, 0, "Window" ) && tab_is( nb, 1, "General" ) );
+    check( "Settings view: Undo, Default and Help notebook buttons",
+           WinWindowFromID( nb, WPSETTINGS_UNDO ) && WinWindowFromID( nb, WPSETTINGS_DEFAULT )
+           && WinWindowFromID( nb, WPSETTINGS_HELP ) );
+    win = page_window( nb, 0 );
+    /* The page's IDs: Warpine's (wpsettings.c). */
+    check( "Window page: the object's settings checked",
+           win && checked( win, 200 ) && !checked( win, 201 ) && checked( win, 202 ) && checked( win, 206 ) );
+    WinSendDlgItemMsg( win, 201, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+    pump( hab );
+    check( "Window page: Minimize button chosen", _wpQueryButtonAppearance( card ) == MINBUTTON && checked( win, 201 ) );
+    WinSendMsg( frame, WM_SYSCOMMAND, MPFROMSHORT( SC_MINIMIZE ), MPFROM2SHORT( CMDSRC_OTHER, FALSE ) );
+    pump( hab );
+    check( "MINWIN_HIDDEN: the minimized view hides", !WinIsWindowVisible( frame ) );
+    WinSetWindowPos( frame, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_RESTORE );
+    press( hab, nb, WPSETTINGS_UNDO );
+    check( "Undo: the Window page's values back", _wpQueryButtonAppearance( card ) == HIDEBUTTON && checked( win, 200 ) );
+    press( hab, nb, WPSETTINGS_DEFAULT );
+    check( "Default: the system's, checked as such",
+           _wpQueryButtonAppearance( card ) == DEFAULTBUTTON && _wpQueryMinWindow( card ) == MINWIN_DEFAULT
+           && _wpQueryConcurrentView( card ) == CCVIEW_DEFAULT && checked( win, 201 ) && checked( win, 204 )
+           && checked( win, 205 ) );
+    check( "wpViewObject: the open Settings view surfaces", _wpViewObject( card, NULLHANDLE, OPEN_SETTINGS, 0 ) == frame );
+    check( "wpMenuItemSelected: Settings", _wpMenuItemSelected( card, NULLHANDLE, WPMENUID_PROPERTIES ) );
+    /* The General page: the title as it is typed, never empty. */
+    WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 1 ) ), 0 );
+    gen = page_window( nb, 1 );
+    type_text( hab, gen, 100, "Renamed card" );
+    check( "General page: the title typed", strcmp( _wpQueryTitle( card ), "Renamed card" ) == 0 );
+    type_text( hab, gen, 100, "" );
+    check( "General page: an empty title is not taken", strcmp( _wpQueryTitle( card ), "Renamed card" ) == 0 );
+    press( hab, nb, WPSETTINGS_UNDO );
+    check( "General page: Undo", strcmp( _wpQueryTitle( card ), "Settings card" ) == 0 );
+    press( hab, nb, WPSETTINGS_DEFAULT );
+    check( "General page: Default, the class's title",
+           strcmp( _wpQueryTitle( card ), _wpclsQueryTitle( (M_WPObject *)_somGetClass( card ) ) ) == 0 );
+    _wpSetTitle( card, "Settings card" );
+    check( "wpClose: the Settings view closed", _wpClose( card ) && !WinIsWindow( hab, frame )
+           && !_wpFindUseItem( card, USAGE_OPENVIEW, NULL ) );
+    /* Kept with the object's state. */
+    _wpSetMinWindow( card, MINWIN_VIEWER );
+    _wpSetButtonAppearance( card, HIDEBUTTON );
+    h = _wpQueryHandle( card );
+    _somFree( card );
+    card = _wpclsQueryObject( _WPObject, h );
+    check( "wpRestoreState: button appearance and minimize behaviour kept",
+           card && _wpQueryMinWindow( card ) == MINWIN_VIEWER && _wpQueryButtonAppearance( card ) == HIDEBUTTON );
+    if( card ) _wpFree( card );
+}
+
+/* Note's own page from a dialog resource, no Window page, insertion first
+ * and last, Help and Undo on a program's page; NOSETTINGS. */
+static void own_page_checks( HAB hab )
+{
+    Note    *note = (Note *)_wpclsNew( _Note, "Settings note", "", NULL, FALSE );
+    PAGEINFO pi;
+    HWND     frame, nb, text, last;
+    if( !note ) { check( "settings: a Note", FALSE ); return; }
+    frame = _wpOpen( note, NULLHANDLE, OPEN_SETTINGS, 0 );
+    pump( hab );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    check( "wpAddSettingsPages: the class's dialog page above General, no Window page",
+           nb && pages( nb ) == 2 && tab_is( nb, 0, "Text" ) && tab_is( nb, 1, "General" ) && note_page_inits == 1 );
+    if( !nb ) { _wpFree( note ); return; }
+    text = page_window( nb, 0 );
+    memset( &pi, 0, sizeof( pi ) );
+    pi.cb = sizeof( pi );
+    check( "wpInsertSettingsPage: 0 without a window or a dialog",
+           _wpInsertSettingsPage( note, nb, &pi ) == 0 && pages( nb ) == 2 );
+    pi.hwndPage = last = WinCreateWindow( nb, WC_STATIC, "Last", SS_TEXT, 0, 0, 100, 40, nb, HWND_TOP, 0, NULL, NULL );
+    pi.usPageInsertFlags = BKA_LAST;
+    pi.pszName = "Last";
+    check( "wpInsertSettingsPage: BKA_LAST puts it at the end",
+           _wpInsertSettingsPage( note, nb, &pi ) != 0 && pages( nb ) == 3 && tab_is( nb, 2, "Last" ) );
+    _wpDisplayHelp( note, 100, "WPHELP.HLP" );
+    press( hab, nb, WPSETTINGS_HELP );
+    check( "Help: the top page's panel", find_top( hab, "Programs" ) != NULLHANDLE );
+    press( hab, nb, WPSETTINGS_UNDO );
+    check( "Undo: a command to the class's page, which stays", note_page_undos == 1 && WinIsWindow( hab, text ) );
+    command( hab, last, WPSETTINGS_HELP );
+    check( "Help: a page without a panel shows the object's", find_top( hab, "Objects" ) != NULLHANDLE );
+    WinSendMsg( frame, WM_CLOSE, 0, 0 );
+    check( "WM_CLOSE: the Settings view gone", !WinIsWindow( hab, frame ) && !_wpFindUseItem( note, USAGE_OPENVIEW, NULL ) );
+    _wpSetStyle( note, _wpQueryStyle( note ) | OBJSTYLE_NOSETTINGS );
+    {
+        HWND menu = _wpDisplayMenu( note, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        check( "OBJSTYLE_NOSETTINGS: no Settings item, no view",
+               menu && !(BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_PROPERTIES, FALSE ), 0 )
+               && _wpOpen( note, NULLHANDLE, OPEN_SETTINGS, 0 ) == NULLHANDLE );
+        if( menu ) WinDestroyWindow( menu );
+    }
+    _wpFree( note );
+}
+
+/* The Program page above WPObject's. */
+static void program_page_checks( HAB hab )
+{
+    WPProgram   *prog = (WPProgram *)_wpclsNew( _WPProgram, "Settings program",
+                                                "EXENAME=C:\\X.EXE;PARAMETERS=-a;STARTUPDIR=C:\\", NULL, FALSE );
+    HWND         frame, nb, page;
+    char         buf[300], exe[CCHMAXPATH];
+    PPROGDETAILS pd = (PPROGDETAILS)buf;
+    ULONG        cb = sizeof( buf );
+    if( !prog ) { check( "settings: a program", FALSE ); return; }
+    frame = _wpViewObject( prog, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    check( "WPProgram: Program, Window and General pages",
+           nb && pages( nb ) == 3 && tab_is( nb, 0, "Program" ) && tab_is( nb, 1, "Window" ) && tab_is( nb, 2, "General" ) );
+    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    exe[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 300, sizeof( exe ), exe );
+    check( "Program page: the program's path", strcmp( exe, "C:\\X.EXE" ) == 0 );
+    if( page ) type_text( hab, page, 301, "-b" );
+    check( "Program page: parameters as they are typed",
+           _wpQueryProgDetails( prog, pd, &cb ) && pd->pszParameters && strcmp( pd->pszParameters, "-b" ) == 0 );
+    if( nb ) press( hab, nb, WPSETTINGS_DEFAULT );
+    cb = sizeof( buf );
+    check( "Program page: Default clears the parameters and directory",
+           _wpQueryProgDetails( prog, pd, &cb ) && ( !pd->pszParameters || !pd->pszParameters[0] )
+           && ( !pd->pszStartupDir || !pd->pszStartupDir[0] ) && strcmp( pd->pszExecutable, "C:\\X.EXE" ) == 0 );
+    if( nb ) press( hab, nb, WPSETTINGS_UNDO );
+    cb = sizeof( buf );
+    check( "Program page: Undo",
+           _wpQueryProgDetails( prog, pd, &cb ) && pd->pszParameters && strcmp( pd->pszParameters, "-a" ) == 0
+           && pd->pszStartupDir && strcmp( pd->pszStartupDir, "C:\\" ) == 0 );
+    _wpClose( prog );
+    _wpFree( prog );
+}
+
+/* The first record of a view's container. */
+static const char *first_record( HWND frame )
+{
+    HWND            cnr = WinWindowFromID( WinWindowFromID( frame, FID_CLIENT ), 1 );
+    PMINIRECORDCORE r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) );
+    return( r && r != (PMINIRECORDCORE)-1 && r->pszIcon ? r->pszIcon : "" );
+}
+
+/* A folder's sort: its setup keys kept with its state, the Sort page, the
+ * views sorted, wpQueryFldrSort / wpSetFldrSort. */
+static void sort_page_checks( HAB hab )
+{
+    char          full[CCHMAXPATH], item[40];
+    WPFolder     *dir;
+    HWND          frame, view, nb, page;
+    PSORTFASTINFO info;
+    SORTFASTINFO  copy;
+    ULONG         by_title, by_size;
+    int           i, n;
+    DosCreateDir( "WPSSORT", NULL );
+    make_file( "WPSSORT\\a.txt", "the longest of the two files" );
+    make_file( "WPSSORT\\b.txt", "short" );
+    DosQueryPathInfo( "WPSSORT", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "settings: a folder", FALSE ); return; }
+    info = (PSORTFASTINFO)_wpQueryFldrSort( dir, 0, 0 );
+    by_title = info ? info->FieldOffset : 0;
+    check( "wpQueryFldrSort: by the title, no comparison function", info && !info->pfnCompare && info->Class == _WPFileSystem );
+    view = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    check( "a view sorted by title", view && strcmp( first_record( view ), "a.txt" ) == 0 );
+    frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    check( "WPFolder: Sort, Window and General pages",
+           nb && pages( nb ) == 3 && tab_is( nb, 0, "Sort" ) && tab_is( nb, 1, "Window" ) && tab_is( nb, 2, "General" ) );
+    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
+    item[0] = '\0';
+    if( page ) WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( 0, sizeof( item ) ), MPFROMP( item ) );
+    check( "Sort page: the sortable fields, Title first, Title chosen",
+           n >= 4 && strcmp( item, "Title" ) == 0
+           && (LONG)WinSendDlgItemMsg( page, 400, LM_QUERYSELECTION, MPFROMSHORT( LIT_FIRST ), 0 ) == 0
+           && !checked( page, 401 ) );
+    for( i = 0; i < n; i++ ) {
+        WinSendDlgItemMsg( page, 400, LM_QUERYITEMTEXT, MPFROM2SHORT( i, sizeof( item ) ), MPFROMP( item ) );
+        if( strcmp( item, "Size" ) == 0 ) break;
+    }
+    if( page && i < n ) WinSendDlgItemMsg( page, 400, LM_SELECTITEM, MPFROMSHORT( i ), MPFROMSHORT( TRUE ) );
+    pump( hab );
+    info = (PSORTFASTINFO)_wpQueryFldrSort( dir, 0, 0 );
+    by_size = info ? info->FieldOffset : 0;
+    check( "Sort page: by size, the open view sorted again",
+           i < n && by_size != by_title && view && strcmp( first_record( view ), "b.txt" ) == 0 );
+    if( page ) WinSendDlgItemMsg( page, 401, BM_CLICK, MPFROMSHORT( TRUE ), 0 );
+    pump( hab );
+    check( "Sort page: always maintain the order", page && checked( page, 401 ) );
+    if( nb ) press( hab, nb, WPSETTINGS_DEFAULT );
+    info = (PSORTFASTINFO)_wpQueryFldrSort( dir, 0, 0 );
+    check( "Sort page: Default, by title again", info && info->FieldOffset == by_title && !checked( page, 401 )
+           && strcmp( first_record( view ), "a.txt" ) == 0 );
+    copy.pfnCompare = NULL;
+    copy.FieldOffset = by_size;
+    copy.Class = _WPFileSystem;
+    check( "wpSetFldrSort: by a field's offset", _wpSetFldrSort( dir, &copy, 0, 0 ) && strcmp( first_record( view ), "b.txt" ) == 0 );
+    copy.FieldOffset = 0xFFFF;
+    check( "wpSetFldrSort: no field there", !_wpSetFldrSort( dir, &copy, 0, 0 ) );
+    check( "wpSetup: DEFAULTSORT=0 and ALWAYSSORT=YES",
+           _wpSetup( dir, "DEFAULTSORT=0;ALWAYSSORT=YES" ) && strcmp( first_record( view ), "a.txt" ) == 0 );
+    _wpClose( dir );
+    check( "wpDelete: the sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSSORT" ) );
+}
+
+static void settings_checks( void )
+{
+    HAB   hab = WinInitialize( 0 );
+    HMQ   hmq = WinCreateMsgQueue( hab, 0 );
+    SIZEL s, bad = { 0, 10 }, mine = { 240, 160 };
+    check( "wpclsQuerySettingsPageSize: Warpine's 220 x 150",
+           _wpclsQuerySettingsPageSize( _WPObject, &s ) && s.cx == 220 && s.cy == 150 );
+    check( "wpclsSetSettingsPageSize: one class's own size, a bad size refused",
+           !_wpclsSetSettingsPageSize( _Note, &bad ) && _wpclsSetSettingsPageSize( _Note, &mine )
+           && _wpclsQuerySettingsPageSize( _Note, &s ) && s.cx == 240 && s.cy == 160
+           && _wpclsQuerySettingsPageSize( _WPObject, &s ) && s.cx == 220 );
+    window_page_checks( hab );
+    own_page_checks( hab );
+    program_page_checks( hab );
+    sort_page_checks( hab );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+}
+
 int main( int argc, char **argv )
 {
     Note  *note, *plain;
@@ -1154,6 +1473,7 @@ int main( int argc, char **argv )
     dos_move_checks();
     picker_checks();
     help_checks();
+    settings_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );
