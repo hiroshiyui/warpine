@@ -259,6 +259,16 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     case WM_CHAR:
         if( ( SHORT1FROMMP( mp1 ) & ( KC_CHAR | KC_KEYUP ) ) == KC_CHAR && n_chars < MAX_LOG )
             chars[n_chars++] = (char)SHORT1FROMMP( mp2 );
+        /* 'c' (the conditional-cascade golden picture): View / Zoom becomes
+         * a conditional cascade with Zoom in its default. */
+        if( ( SHORT1FROMMP( mp1 ) & ( KC_CHAR | KC_KEYUP ) ) == KC_CHAR && SHORT1FROMMP( mp2 ) == 'c' ) {
+            HWND     bar = WinWindowFromID( WinQueryWindow( hwnd, QW_PARENT ), FID_MENU );
+            MENUITEM zi;
+            if( WinSendMsg( bar, MM_QUERYITEM, MPFROM2SHORT( IDM_ZOOM, TRUE ), MPFROMP( &zi ) ) ) {
+                WinSetWindowBits( zi.hwndSubMenu, QWL_STYLE, MS_CONDITIONALCASCADE, MS_CONDITIONALCASCADE );
+                WinSendMsg( zi.hwndSubMenu, MM_SETDEFAULTITEMID, MPFROMLONG( IDM_ZOOMIN ), 0 );
+            }
+        }
         break;
     case WM_PAINT: {
         RECTL r;

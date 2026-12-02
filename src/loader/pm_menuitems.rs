@@ -49,8 +49,9 @@ const MIT_END: i16 = -1;
 const MIT_NONE: i16 = -1;
 /// `MENUITEM.hItem`.
 const MENUITEM_HANDLE: usize = 12;
-/// A conditional cascade menu's default item, in its window words.
-pub const DEFAULT_ITEM_KEY: i32 = -5;
+/// A conditional cascade menu's default item, in its window words (after
+/// the menu mode's keys, `pm_menubar.rs`: -1 to -6).
+pub const DEFAULT_ITEM_KEY: i32 = -7;
 
 /// A conditional cascade's choice: when `menu_style` has
 /// `MS_CONDITIONALCASCADE` and its default item (`default`, from
@@ -701,6 +702,10 @@ mod tests {
         assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 2, 0), 1);
         assert_eq!(send(&l, menu, MM_QUERYDEFAULTITEMID, 0, 0), 2);
         assert_eq!(send(&l, menu, MM_SETDEFAULTITEMID, 99, 0), 0, "no such item");
+        // Its key is none of the menu mode's (an open cascade kept it).
+        assert!(!super::super::pm_menubar::CASCADE_KEYS.contains(&DEFAULT_ITEM_KEY)
+                && ![super::super::pm_menubar::OPEN_ITEM_KEY, super::super::pm_menubar::MENU_MODE_KEY,
+                     super::super::pm_menubar::HOVER_ROW_KEY].contains(&DEFAULT_ITEM_KEY));
     }
 
     /// A cascade below a pull-down: MM_QUERYITEMRECT gives its rows where

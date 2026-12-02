@@ -4087,6 +4087,40 @@ fn gui_menu_cascade_matches_golden() {
     check_gui_golden("pm_menukey_cascade", "samples/pm_menukey_test/pm_menukey_test.exe", CASCADE_STEPS);
 }
 
+/// Workplace Shell drag and drop with the mouse (ADR-0129 addendum):
+/// `wps_object_test dragview` opens folder A (moveme.txt) and folder B in
+/// icon views side by side; a button-2 drag from the file's icon into B's
+/// view starts CN_INITDRAG -> DrgDrag, and CN_DROP moves the file.
+#[test]
+fn gui_wps_drag_between_folder_views_moves_the_file() {
+    let exe = Path::new("samples/wps_object_test/build/wps_object_test.exe");
+    if !kvm_available() || !exe.exists() {
+        eprintln!("skipping: KVM or {} not available", exe.display());
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "1500 rdrag 88 412 470 470\n7000 quit\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(exe.canonicalize().unwrap()).arg("dragview")
+        .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .env("WARPINE_GUI_SCRIPT", &script).env_remove("WARPINE_HEADLESS")
+        .env_remove("WARPINE_DESKTOP_W").env_remove("WARPINE_DESKTOP_H").env("RUST_LOG", "error")
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("wps_object_test: dragview moved"), "{text}");
+}
+
+/// A conditional cascade (`c` makes View / Zoom one, Zoom in its default):
+/// Right still opens it, and its default shows a check mark.
+#[test]
+fn gui_conditional_cascade_marks_its_default() {
+    check_gui_golden("pm_menukey_conditional", "samples/pm_menukey_test/pm_menukey_test.exe",
+        &format!("800 text c\n{CASCADE_STEPS}"));
+}
+
 /// pm_bench: the self-benchmark runs every measurement, reports each with a
 /// non-zero count and duration, and runs again when R is pressed. Only the
 /// shape of the report is checked; the numbers depend on the machine.

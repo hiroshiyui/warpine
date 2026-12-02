@@ -57,6 +57,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A conditional cascade forgot its default when a second-level cascade opened**: the default item was kept in the menu window's word -5, which the menu mode also uses for its second open cascade; it now has a word of its own. A golden picture (`pm_menukey_conditional`) shows the default's check mark, and a scripted button-2 drag between two folder views (`wps_object_test dragview`) moves a file.
 - **`WinCreateStdWindow`'s frame id**: the frame window's identifier is `idResources` (`ulFrameId`, PM Reference), as help tables and `WinWindowFromID` expect; it was 0.
 - **`somidl`'s C bindings**: a sequence of a struct declared later in the same file now names it by its tag (it named an unknown type), and the usage bindings include the headers of every included file whose interfaces name a `filestem`, so the types those files declare at file level are known.
 - **`DosMove`** no longer replaces an existing target (`ERROR_ACCESS_DENIED`), refuses to move a directory below itself (`ERROR_CIRCULARITY_REQUESTED`) or while it, or a directory under it, is the current directory (`ERROR_DIRECTORY_IN_CDS`), as the Control Program Reference describes; a change of case alone now renames the file (it left the old spelling). CMD's `REN` and `MOVE` follow.

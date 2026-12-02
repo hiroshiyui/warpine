@@ -573,6 +573,45 @@ static void drag_checks( void )
     WinTerminate( hab );
 }
 
+/* `dragview`: folder A (one file) and folder B in icon views side by
+ * side, frames at (40, 200) and (340, 200), 260 x 200; for four seconds the
+ * user (the integration test's script) may drag the file from A to B;
+ * then whether it moved. */
+static int dragview_mode( void )
+{
+    HAB       hab = WinInitialize( 0 );
+    HMQ       hmq = WinCreateMsgQueue( hab, 0 );
+    WPFolder *a, *b;
+    HWND      fa, fb;
+    QMSG      q;
+    ULONG     start, now;
+    DosCreateDir( "WPSDV", NULL );
+    DosCreateDir( "WPSDV\\A", NULL );
+    DosCreateDir( "WPSDV\\B", NULL );
+    make_file( "WPSDV\\A\\moveme.txt", "moved" );
+    a = _wpclsQueryFolder( _WPObject, "WPSDV\\A", FALSE );
+    b = _wpclsQueryFolder( _WPObject, "WPSDV\\B", FALSE );
+    if( !a || !b ) return( 1 );
+    fa = _wpViewObject( (WPObject *)a, NULLHANDLE, OPEN_CONTENTS, 0 );
+    fb = _wpViewObject( (WPObject *)b, NULLHANDLE, OPEN_CONTENTS, 0 );
+    WinSetWindowPos( fa, HWND_TOP, 40, 200, 260, 200, SWP_MOVE | SWP_SIZE | SWP_SHOW );
+    WinSetWindowPos( fb, HWND_TOP, 340, 200, 260, 200, SWP_MOVE | SWP_SIZE | SWP_SHOW );
+    /* The icons arranged for the new size, once the views have it. */
+    while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+    WinSendMsg( WinWindowFromID( WinWindowFromID( fa, FID_CLIENT ), 1 ), CM_ARRANGE, MPFROMLONG( CMA_ARRANGESTANDARD ), 0 );
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &start, sizeof( start ) );
+    do {
+        while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+        DosSleep( 20 );
+        DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &now, sizeof( now ) );
+    } while( now - start < 4000 );
+    printf( "wps_object_test: dragview %s\n",
+            exists( "WPSDV\\B\\moveme.txt" ) && !exists( "WPSDV\\A\\moveme.txt" ) ? "moved" : "not moved" );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( 0 );
+}
+
 static int save_mode( void )
 {
     Card *card = (Card *)_wpclsNew( _Card, "Kept", "OBJECTID=" STORED_ID ";TEXT=from another process", NULL, FALSE );
@@ -1563,6 +1602,7 @@ int main( int argc, char **argv )
     WPDataFileNewClass( WPDataFile_MajorVersion, WPDataFile_MinorVersion );
     WPTransientNewClass( WPTransient_MajorVersion, WPTransient_MinorVersion );
     if( argc > 1 && strcmp( argv[1], "save" ) == 0 ) return( save_mode() );
+    if( argc > 1 && strcmp( argv[1], "dragview" ) == 0 ) return( dragview_mode() );
     if( argc > 1 && strcmp( argv[1], "load" ) == 0 ) return( load_mode() );
     check( "wpclsNew: no object of WPObject itself",
            _wpclsNew( _WPObject, "x", "", NULL, FALSE ) == NULL );
