@@ -380,6 +380,21 @@ pub const MAX_ALLOC: u32 = 64 << 20;
 pub const MAX_BLOCKS: usize = 1 << 20;
 /// Longest `somPrintf` output, in bytes.
 pub const MAX_PRINT: usize = 65536;
+/// Why the kernel asks the Interface Repository for a class's `dllname`
+/// modifier (ADR-0145 addendum): for `somLocateClassFile`, or to load the
+/// class in `somFindClass`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DllNameFor {
+    Locate,
+    Find { major: u32, minor: u32 },
+}
+
+/// The modifier naming a class's library (SOM Programming Reference,
+/// `somLocateClassFile`).
+const DLLNAME_MODIFIER: &str = "dllname";
+/// The Interface Repository method the kernel calls for it.
+const LOOKUP_MODIFIER: &str = "lookup_modifier";
+
 /// How a class's file was loaded, and so how to read the calls' results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SomLoad {
@@ -583,6 +598,9 @@ pub struct SomRuntime {
     pub nonstatic: HashSet<u32>,
     /// `_set_somInterfaceRepository`'s object (ADR-0145); 0 for none.
     pub interface_repository: u32,
+    /// The `Repository` the kernel made for itself to read `dllname`
+    /// modifiers (never handed out); 0 until then.
+    pub own_repository: u32,
     /// The buffers of the live `somVaBuf`s.
     pub va_buffers: HashMap<u32, u32>,
     /// `somSubstituteClass`: the class a lookup by an old class's name
@@ -2277,7 +2295,89 @@ impl Loader {
             return self.start_chain(CallChain::new(vcpu, vec![step], false,
                                                    ChainThen::SomFindClassNamed { id, major, minor, file }));
         }
+        if file == 0 && let Some(r) = self.som_ir_dllname(vcpu, id, DllNameFor::Find { major, minor }) {
+            return r;
+        }
         self.som_load_class(vcpu, id, &name, (major, minor), file, SOM_INIT_MODULE)
+    }
+
+    /// Class `id`'s `dllname` from the Interface Repository (SOM
+    /// Programming Reference, `somLocateClassFile`; ADR-0145 addendum):
+    /// the repository set with `_set_somInterfaceRepository`, else the
+    /// kernel's own, made once the program has made the `Repository`
+    /// class. `None` when there is none: the class's name is the file.
+    fn som_ir_dllname(&self, vcpu: u32, id: u32, why: DllNameFor) -> Option<ApiResult> {
+        let (set, own, class) = {
+            let rt = self.shared.som.lock_or_recover();
+            (rt.interface_repository, rt.own_repository, rt.by_name.get(REPOSITORY_CLASS).copied())
+        };
+        let repo = if set != 0 { set } else { own };
+        if repo != 0 {
+            return self.som_dllname_chain(vcpu, repo, id, why).map(|c| self.start_chain(*c));
+        }
+        let class = class?;
+        let step = CallStep::hook(self.som_resolve(class, TOKEN_SOM_NEW), vec![class], false);
+        Some(self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomIrRepository { id, why })))
+    }
+
+    /// A chain calling `repo`'s `lookup_modifier(id, "dllname")` for class
+    /// `id` (its RepositoryId `::Name`); `None` when `repo` has no such
+    /// method or the strings cannot be made.
+    fn som_dllname_chain(&self, vcpu: u32, repo: u32, id: u32, why: DllNameFor) -> Option<Box<CallChain>> {
+        let name = self.som_id_name(id)?;
+        let cls = self.som_class_of(repo)?;
+        let (method, env) = {
+            let rt = self.shared.som.lock_or_recover();
+            (rt.method_by_name(cls, LOOKUP_MODIFIER), rt.env)
+        };
+        let method = method?;
+        let rid = if name.starts_with("::") { name } else { format!("::{name}") };
+        let text = format!("{rid}\0{DLLNAME_MODIFIER}\0");
+        let block = self.som_malloc(text.len() as u32)?;
+        let _ = self.guest_write_bytes(block, text.as_bytes());
+        let modifier = block + rid.len() as u32 + 1;
+        let step = CallStep::hook(method, vec![repo, env, block, modifier], false);
+        Some(Box::new(CallChain::new(vcpu, vec![step], false, ChainThen::SomDllName { id, block, why })))
+    }
+
+    /// The kernel's own `Repository` was made (the chain's result): keep
+    /// it and ask it for the `dllname`.
+    pub(crate) fn som_ir_repository_made(&self, chain: &CallChain, id: u32, why: DllNameFor) -> super::pm_hook::ChainEnd {
+        let repo = chain.last;
+        if repo != 0 { self.shared.som.lock_or_recover().own_repository = repo; }
+        match (repo != 0).then(|| self.som_dllname_chain(chain.tid, repo, id, why)).flatten() {
+            Some(c) => super::pm_hook::ChainEnd::Next(c),
+            None => self.som_dllname_found(chain.tid, id, 0, why),
+        }
+    }
+
+    /// `lookup_modifier` returned the `dllname` (a string from SOMMalloc,
+    /// or NULL): free the argument strings and go on.
+    pub(crate) fn som_dllname_done(&self, chain: &CallChain, id: u32, block: u32, why: DllNameFor) -> super::pm_hook::ChainEnd {
+        self.som_free_mem(block);
+        self.som_dllname_found(chain.tid, id, chain.last, why)
+    }
+
+    /// Go on with the `dllname` `file` (0, or an empty string: none).
+    fn som_dllname_found(&self, tid: u32, id: u32, file: u32, why: DllNameFor) -> super::pm_hook::ChainEnd {
+        use super::pm_hook::ChainEnd;
+        let found = file != 0 && self.som_name(file).is_some_and(|f| !f.is_empty());
+        if !found && file != 0 { self.som_free_mem(file); }
+        let file = if found { file } else { 0 };
+        let Some(name) = self.som_id_name(id) else { return ChainEnd::Return(file) };
+        match why {
+            // The caller owns the string, as the class's name otherwise.
+            DllNameFor::Locate => ChainEnd::Return(if found { file } else { self.som_string(&name) }),
+            DllNameFor::Find { major, minor } => {
+                let r = self.som_load_class(tid, id, &name, (major, minor), file, SOM_INIT_MODULE);
+                if found { self.som_free_mem(file); }
+                match r {
+                    ApiResult::CallChain(c) => ChainEnd::Next(c),
+                    ApiResult::Normal(v) => ChainEnd::Return(v),
+                    other => { log::warn!("SOM: unexpected {other:?} loading {name}"); ChainEnd::Return(0) }
+                }
+            }
+        }
     }
 
     /// A class manager's own `somLocateClassFile` / `somFindClsInFile` /
@@ -2946,7 +3046,8 @@ impl Loader {
             3414 => { self.shared.som.lock_or_recover().interface_repository = a[1]; ok(0) }
             // somLocateClassFile: without an interface repository, the
             // class's name.
-            3404 => ok(self.som_id_name(a[1]).map_or(0, |n| self.som_string(&n))),
+            3404 => self.som_ir_dllname(vcpu, a[1], DllNameFor::Locate)
+                .unwrap_or_else(|| ok(self.som_id_name(a[1]).map_or(0, |n| self.som_string(&n)))),
             3405 => self.som_find_class(vcpu, a[1], a[2], a[3], Some(a[4]), true),
             3406 => self.som_unregister(vcpu, a[1]),
             3407 => self.som_unload_class_file(vcpu, a[1]),
@@ -4461,6 +4562,42 @@ mod tests {
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[rex, eat])), 0x7100, "Animal's eat, inherited");
         assert_eq!(ok(call(&l, SOM_PARENT_NUM_RESOLVE, &[word(dccds), 1, talk])), 0x7000, "the parent's talk");
         assert_eq!(ok(call(&l, 3206, &[rex, animal])), 1, "somIsA Animal");
+    }
+
+    /// somLocateClassFile reads the class's `dllname` modifier from the
+    /// Interface Repository (SOM Programming Reference; ADR-0145
+    /// addendum): its `lookup_modifier(repo, ev, "::Name", "dllname")`;
+    /// the value is the file, NULL (or "") leaves the class's name.
+    #[test]
+    fn locate_class_file_reads_dllname_from_the_repository() {
+        use super::super::pm_hook::ChainEnd;
+        let l = Loader::new_mock();
+        l.som_init();
+        let (som_object, som_class, mgr) = {
+            let rt = l.shared.som.lock_or_recover();
+            (rt.som_object, rt.som_class, rt.mgr)
+        };
+        let zoo = ok(call(&l, SOM_ID_FROM_STRING, &[put(&l, 0x3000, "Zoo::Animal")]));
+        let name = |r: u32| l.read_guest_string(r);
+        // No repository: the class's name.
+        assert_eq!(name(ok(call(&l, 3404, &[mgr, zoo, 0, 0]))), "Zoo::Animal");
+        // One set: its lookup_modifier is asked.
+        let repo_class = new_class(&l, som_class, "Repository", &[som_object], 4, &[("lookup_modifier", 0x8800)]);
+        let repo = finish(&l, call(&l, 3300, &[repo_class]));
+        ok(call(&l, 3414, &[mgr, repo]));
+        let ask = |answer: u32| {
+            let ApiResult::CallChain(mut c) = call(&l, 3404, &[mgr, zoo, 0, 0]) else { panic!("a chain") };
+            let Some(CallStep::Guest { proc_addr: 0x8800, args, .. }) = c.steps.pop_front() else { panic!("lookup_modifier") };
+            assert_eq!(args[0], repo);
+            assert_eq!((name(args[2]), name(args[3])), ("::Zoo::Animal".to_string(), "dllname".to_string()));
+            c.returned(answer, false);
+            match l.finish_chain(&c) { ChainEnd::Return(v) => v, other => panic!("{other:?}") }
+        };
+        let value = l.som_string("zoo.dll");
+        assert_eq!(ask(value), value, "the dllname");
+        assert_eq!(name(ask(0)), "Zoo::Animal", "none: the class's name");
+        assert_eq!(name(ask(l.som_string(""))), "Zoo::Animal", "an empty value: the class's name");
+        ok(call(&l, 3414, &[mgr, 0]));
     }
 
     /// somBuildClass's general method table (layout 3): a nonstatic

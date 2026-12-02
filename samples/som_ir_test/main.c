@@ -4,8 +4,9 @@
  * of zoo.idl (zoo.ir) and of the SOM root classes (the SDK's som.ir),
  * read through Repository as SOMIR lists them (CONFIG.SYS's SET SOMIR):
  * lookups by id and by name, contents, inherited contents, descriptions,
- * modifiers, constants, the class manager's somInterfaceRepository, and a
- * definition both files hold seen once. Prints ok / FAIL lines.
+ * modifiers, constants, the class manager's somInterfaceRepository and
+ * somLocateClassFile (the dllname modifier), and a definition both files
+ * hold seen once. Prints ok / FAIL lines.
  */
 #include <os2.h>
 #include <stdio.h>
@@ -64,6 +65,14 @@ int main( void )
            && strcmp( SOMObject_somGetClassName( other ), "Repository" ) == 0,
            "somInterfaceRepository makes a Repository once the class is made" );
     if( other ) SOMObject_somFree( other );
+
+    /* somLocateClassFile reads the class's dllname modifier. */
+    mod = _somLocateClassFile( mgr, somIdFromString( "Zoo::Animal" ), 0, 0 );
+    check( mod != NULL && strcmp( mod, "zoo.dll" ) == 0, "somLocateClassFile: Animal's dllname, zoo.dll" );
+    SOMFree( mod );
+    mod = _somLocateClassFile( mgr, somIdFromString( "Zoo::Bird" ), 0, 0 );
+    check( mod != NULL && strcmp( mod, "Zoo::Bird" ) == 0, "somLocateClassFile: without one, the class's name" );
+    SOMFree( mod );
 
     /* An interface by its RepositoryId. */
     animal = (InterfaceDef *)Repository_lookup_id( repo, ev, "::Zoo::Animal" );

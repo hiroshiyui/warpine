@@ -381,6 +381,12 @@ pub(crate) enum ChainThen {
     /// The program's `SOMClassInitFuncName` returned the initialization
     /// function's name: go on finding class `id` (`som.rs`).
     SomFindClassNamed { id: u32, major: u32, minor: u32, file: u32 },
+    /// The kernel made its own `Repository` to ask for class `id`'s
+    /// `dllname` (`som.rs`, ADR-0145 addendum): now ask it.
+    SomIrRepository { id: u32, why: super::som::DllNameFor },
+    /// The repository's `lookup_modifier` returned class `id`'s `dllname`
+    /// (or NULL): free the strings at `block`, go on.
+    SomDllName { id: u32, block: u32, why: super::som::DllNameFor },
     /// `WM_HITTEST` asked of `hwnd` for the pointer event at the head of
     /// the input queue (`pm_input.rs`): record the answer, then go on as
     /// `after` says.
@@ -514,6 +520,8 @@ impl Loader {
             ChainThen::SomFindClassNamed { id, major, minor, file } =>
                 self.som_find_class_named(chain, id, major, minor, file),
             ChainThen::SomFindInFile { mgr, id, major, minor } => self.som_find_in_file(chain, mgr, id, major, minor),
+            ChainThen::SomIrRepository { id, why } => self.som_ir_repository_made(chain, id, why),
+            ChainThen::SomDllName { id, block, why } => self.som_dllname_done(chain, id, block, why),
             ChainThen::HitTest { hwnd, after } => self.hit_test_done(hwnd, after, chain),
             ChainThen::AnswerSent { id, hwnd, after, finish, calls } =>
                 self.sent_done(id, hwnd, after, finish, calls, chain),

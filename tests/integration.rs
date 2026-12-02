@@ -3041,6 +3041,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
 /// SDK's som.ir through `SET SOMIR=` in CONFIG.SYS by the SDK's Repository
 /// classes (libsomir): lookups by id and name, contents with inherited
 /// ones, descriptions, modifiers, constants, `somInterfaceRepository`,
+/// `somLocateClassFile` reading the `dllname` modifier,
 /// and a definition both files hold seen once.
 #[test]
 fn som_interface_repository_built_by_gcc_and_clang_runs() {
@@ -3075,7 +3076,7 @@ fn som_interface_repository_built_by_gcc_and_clang_runs() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("som_ir_test: done 36/36"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("som_ir_test: done 38/38"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

@@ -1,6 +1,6 @@
 # ADR-0145: The SOM Interface Repository
 
-- **Status:** Accepted
+- **Status:** Accepted (addendum 2026-12-02: `somLocateClassFile` reads `dllname`)
 - **Date:** 2026-12-02
 - **Sources:**
   - IBM's *SOM Programming Guide* and *SOM Programming Reference* (Warp 4 Toolkit, `doc/references/os2toolkit/`, cited only): the Interface Repository Framework, the `SOMIR` environment variable, the `-u` option, `somInterfaceRepository`.
@@ -80,3 +80,19 @@ They do not document the format of an IR file.
   - the limits of 16 files and 16 MB per file.
 - Programs that only load classes dynamically, without linking `libsomir.a`, get NULL from `somInterfaceRepository`. A `SOMIR.DLL` loaded on demand is left for later.
 - IBM's `.ir` files are not read.
+
+## Addendum (2026-12-02): `somLocateClassFile` and the `dllname` modifier
+
+The Reference says that `somLocateClassFile` first looks in the Interface Repository for the class's `dllname` modifier and uses its value as the file name, and otherwise uses the class's name. `somFindClass` gets the file through `somLocateClassFile`. The kernel now does the same.
+
+- **Which repository.** It uses the one set with `_set_somInterfaceRepository`. If none is set and the program has made the `Repository` class, the kernel makes a `Repository` of its own once (through the class's `somNew`), keeps it and never hands it out. With neither, nothing changes.
+- **The call.** The kernel calls the repository's own `lookup_modifier` method, found by name, as a guest call, with the RepositoryId `::` + the class name and `"dllname"`. A NULL or empty value means none.
+- **`somFindClass`** does this when it loads a class that is not registered and no file was given. The value goes to `SOMLoadModule` as the file.
+
+Unverified (`doc/unverified.md`):
+- the RepositoryId form for a class;
+- the kernel's own repository;
+- an empty value taken as none;
+- the lookup made only with the default `SOMClassInitFuncName`.
+
+Tests: `locate_class_file_reads_dllname_from_the_repository`; `som_ir_test` (38 checks).
