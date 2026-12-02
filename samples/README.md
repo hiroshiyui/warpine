@@ -43,7 +43,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 | dir_test | Directory creation and enumeration | DosCreateDir, DosDeleteDir, DosFindFirst/Next |
 | find_test | Wildcard file search | DosFindFirst, DosFindNext |
 | findbuf_test | Multi-entry FILEFINDBUF3/4/4L packing | DosFindFirst buffer layout verification |
-| fs_ops_test | Filesystem operations: move, delete, attribs | DosCopy, DosMove, DosDelete, DosQueryPathInfo |
+| fs_ops_test | Filesystem operations: move, delete, attribs; DosMove refusing an existing target, a directory below itself and the current directory's ancestors, and renaming by a change of case (6 checks) | DosCopy, DosMove, DosDelete, DosQueryPathInfo, DosFindFirst |
 | vfs_test | Comprehensive VFS test: seeks, truncate, metadata | DosSetFilePtr, DosSetFileSize, DosQueryFileInfo |
 | thread_test | Basic threading | DosCreateThread, DosWaitThread |
 | thread_exit_test | Ending a thread ends only that thread (ok/FAIL lines, exit code 3); `thread_last_test.exe` from the same source: the last thread's `DosExit(EXIT_THREAD, 5)` ends the process | DosExit, DosCreateThread, DosWaitThread, DosGetInfoBlocks |

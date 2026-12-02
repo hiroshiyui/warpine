@@ -1157,7 +1157,17 @@ impl VfsBackend for HostDirBackend {
 
     fn rename(&self, old_path: &str, new_path: &str) -> VfsResult<()> {
         let old_host = self.resolve_existing(old_path)?;
-        let new_host = self.resolve_for_create(new_path)?;
+        // An existing target is replaced (the profiles' atomic save;
+        // DosMove refuses it first, `DriveManager::rename_file`); the same
+        // entry under another case is a rename that takes the caller's
+        // spelling of the name (the Reference: DosMove "can be used to
+        // change the case of a file").
+        let same = self.resolve_existing(new_path).is_ok_and(|existing| existing == old_host);
+        let new_host = match new_path.rsplit('/').next().filter(|n| same && !n.is_empty() && *n != "." && *n != "..") {
+            Some(name) => old_host.with_file_name(name),
+            None => self.resolve_for_create(new_path)?,
+        };
+        self.enforce_sandbox(&new_host)?;
         let result = fs::rename(&old_host, &new_host).map_err(|e| Self::map_io_error(&e));
         if result.is_ok() {
             // EAs and attributes go with it (extended attributes do anyway).

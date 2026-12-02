@@ -36,6 +36,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`DosMove`** no longer replaces an existing target (`ERROR_ACCESS_DENIED`), refuses to move a directory below itself (`ERROR_CIRCULARITY_REQUESTED`) or while it, or a directory under it, is the current directory (`ERROR_DIRECTORY_IN_CDS`), as the Control Program Reference describes; a change of case alone now renames the file (it left the old spelling). CMD's `REN` and `MOVE` follow.
 - **Renaming a directory** (`wpSetRealName`) now moves the awake objects inside it to the new path, as `wpMoveObject` did.
 - **`WM_PRESPARAMCHANGED` is sent**, as the PM Reference describes, before `WinSetPresParam` / `WinRemovePresParam` returns, to the calling thread's windows (it was posted).
 - **SDK: `MPFROMSHORT`, `MPFROMCHAR`, `MRFROMSHORT` of a variable** no longer fail to compile with clang (`-Wint-to-void-pointer-cast`): they cast through `ULONG`.

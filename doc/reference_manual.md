@@ -596,6 +596,9 @@ DosOpen (273), DosClose (257), DosRead (281), DosWrite (282), DosDelete (259), D
 **Directory Operations:**
 DosCreateDir (270), DosDeleteDir (226), DosQueryCurrentDir (274), DosSetCurrentDir (255), DosQueryCurrentDisk (275), DosSetDefaultDisk (220), DosFindFirst (264), DosFindNext (265), DosFindClose (263)
 
+Moving and renaming:
+- **`DosMove`** moves or renames a file or directory on one drive (`ERROR_NOT_SAME_DEVICE` across drives). An existing target is not replaced (`ERROR_ACCESS_DENIED`; unverified: the Reference lists the code without naming the case); a directory does not move into itself or below it (`ERROR_CIRCULARITY_REQUESTED`), nor while it, or one under it, is the calling process's current directory (`ERROR_DIRECTORY_IN_CDS`; other processes' current directories are not checked). A change of case alone renames the entry to the new spelling. Open files, and Workplace file handles, follow the move.
+
 Current directories:
 - **`DosSetCurrentDir`** collapses `.` and `..` and takes only an existing directory. A missing one, a file, or `..` above the root is `ERROR_PATH_NOT_FOUND`; the last two are unverified. `\` and `C:\` name the root; `C:` names the drive's current directory.
 - **`DosQueryCurrentDir`** returns the directory with `\` separators, without the drive or a leading `\`. A drive that is not mounted is `ERROR_INVALID_DRIVE`.

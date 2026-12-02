@@ -49,6 +49,8 @@ impl Os2Error {
     pub const INVALID_LEVEL: Self = Self(124);
     pub const DIRECTORY_NOT_EMPTY: Self = Self(145);
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
+    pub const CIRCULARITY_REQUESTED: Self = Self(250);
+    pub const DIRECTORY_IN_CDS: Self = Self(251);
     pub const EA_NOT_FOUND: Self = Self(254);
 }
 
@@ -80,6 +82,8 @@ impl fmt::Debug for Os2Error {
             124 => "INVALID_LEVEL",
             145 => "DIRECTORY_NOT_EMPTY",
             206 => "FILENAME_EXCED_RANGE",
+            250 => "CIRCULARITY_REQUESTED",
+            251 => "DIRECTORY_IN_CDS",
             254 => "EA_NOT_FOUND",
             _ => return write!(f, "Os2Error({})", self.0),
         };
@@ -1055,15 +1059,35 @@ impl DriveManager {
         self.backend(drive)?.delete(&rel_path)
     }
 
-    /// Rename or move a file within the same drive.
+    /// Rename or move a file within the same drive (DosMove).
     /// Files open under the old name (or inside a renamed directory) are
     /// reached by the new one afterwards, so the calls by handle on their
-    /// extended attributes follow them.
+    /// extended attributes follow them. As the Control Program Reference
+    /// says, a directory does not move into itself or one of its
+    /// descendants (`ERROR_CIRCULARITY_REQUESTED`), nor while it, or one
+    /// under it, is the drive's current directory (`ERROR_DIRECTORY_IN_CDS`;
+    /// TODO(unverified): this process's only, other processes' current
+    /// directories are not known here). An existing target is refused.
     pub fn rename_file(&mut self, old_path: &str, new_path: &str) -> VfsResult<()> {
         let (drive_old, rel_old) = self.resolve_path(old_path)?;
         let (drive_new, rel_new) = self.resolve_path(new_path)?;
         if drive_old != drive_new {
             return Err(Os2Error::NOT_SAME_DEVICE);
+        }
+        if let (Some(old), Some(new)) = (normalize_rel_path(&rel_old), normalize_rel_path(&rel_new)) && !old.is_empty() {
+            if renamed_rest(&new, &old).is_some_and(|rest| !rest.is_empty()) {
+                return Err(Os2Error::CIRCULARITY_REQUESTED);
+            }
+            if renamed_rest(&self.current_dirs[drive_old as usize], &old).is_some() {
+                return Err(Os2Error::DIRECTORY_IN_CDS);
+            }
+        }
+        // An existing target is not replaced (TODO(unverified): the Control
+        // Program Reference lists ERROR_ACCESS_DENIED without naming the
+        // case); the same entry under another case is a rename.
+        let backend = self.backend(drive_old)?;
+        if backend.query_path_info(&rel_new, 1).is_ok() && backend.to_host_path(&rel_new) != backend.to_host_path(&rel_old) {
+            return Err(Os2Error::ACCESS_DENIED);
         }
         self.backend(drive_old)?.rename(&rel_old, &rel_new)?;
         let (Some(old), Some(new)) = (normalize_rel_path(&rel_old), normalize_rel_path(&rel_new)) else { return Ok(()) };
@@ -1450,6 +1474,37 @@ mod tests {
         assert_eq!(dm.rename_file(r"C:\dir", r"C:\NEW"), Ok(()));
         assert_eq!(dm.file_path(hf).unwrap().1, "NEW/B.TXT", "its directory");
         assert_eq!(renamed_rest("DIRX/a", "DIR"), None, "a longer name is not inside");
+    }
+
+    /// DosMove refuses an existing target (a case change of the same name
+    /// is a rename), a directory into itself or below it, and the current
+    /// directory or a directory above it.
+    #[test]
+    fn a_move_refuses_targets_circles_and_the_current_directory() {
+        let c = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(c.path().join("dir/sub")).unwrap();
+        std::fs::write(c.path().join("a.txt"), b"a").unwrap();
+        std::fs::write(c.path().join("b.txt"), b"b").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        assert_eq!(dm.rename_file(r"C:\A.TXT", r"C:\B.TXT"), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(std::fs::read(c.path().join("b.txt")).unwrap(), b"b", "the target kept");
+        assert_eq!(std::fs::read(c.path().join("a.txt")).unwrap(), b"a", "the source too");
+        assert_eq!(dm.rename_file(r"C:\a.txt", r"C:\A.Txt"), Ok(()), "a case change");
+        assert!(c.path().join("A.Txt").exists());
+        std::fs::write(c.path().join("dir/x.txt"), b"x").unwrap();
+        assert_eq!(dm.rename_file(r"C:\DIR\x.txt", r"C:\dir\X.Txt"), Ok(()), "a case change in a directory");
+        let names: Vec<String> = std::fs::read_dir(c.path().join("dir")).unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        assert!(names.contains(&"X.Txt".to_string()), "{names:?}");
+        assert_eq!(dm.rename_file(r"C:\DIR", r"C:\dir\sub\x"), Err(Os2Error::CIRCULARITY_REQUESTED));
+        assert_eq!(dm.rename_file(r"C:\DIR", r"C:\DIR\x"), Err(Os2Error::CIRCULARITY_REQUESTED));
+        assert_eq!(dm.rename_file(r"C:\DIR", r"C:\DIR2"), Ok(()), "a sibling name is not inside");
+        dm.set_current_dir(r"C:\DIR2\SUB").unwrap();
+        assert_eq!(dm.rename_file(r"C:\DIR2", r"C:\DIR3"), Err(Os2Error::DIRECTORY_IN_CDS), "above the current directory");
+        assert_eq!(dm.rename_file(r"C:\DIR2\SUB", r"C:\SUB2"), Err(Os2Error::DIRECTORY_IN_CDS), "the current directory");
+        dm.set_current_dir(r"C:\").unwrap();
+        assert_eq!(dm.rename_file(r"C:\DIR2", r"C:\DIR3"), Ok(()));
     }
 
     #[test]
