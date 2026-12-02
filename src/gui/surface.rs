@@ -79,6 +79,20 @@ pub struct Pattern {
     pub origin: (i32, i32),
 }
 
+/// ARGB pel `s` over RGB pel `d`, source over: alpha 0 leaves `d`, 255
+/// replaces it.
+pub fn blend_over(s: u32, d: u32) -> u32 {
+    let a = s >> 24;
+    match a {
+        0 => d,
+        255 => s & 0x00FF_FFFF,
+        _ => {
+            let ch = |shift: u32| ((((s >> shift) & 0xFF) * a + ((d >> shift) & 0xFF) * (255 - a) + 127) / 255) << shift;
+            ch(16) | ch(8) | ch(0)
+        }
+    }
+}
+
 impl Pattern {
     /// Every pel set.
     pub const SOLID_ROWS: [u8; 8] = [0xFF; 8];
@@ -253,6 +267,10 @@ pub enum DrawOp {
     /// `None` pel (outside the source) leaves the destination unchanged.
     /// Without `src`, S is 0 (for operations that ignore the source).
     Blit { x: i32, y: i32, w: u32, h: u32, src: Option<Vec<Option<u32>>>, rop: u8, pattern: Pattern },
+    /// `w` × `h` ARGB pels (bottom row first, alpha in the high byte)
+    /// blended over the surface, source over (icons with soft edges,
+    /// ADR-0147 addendum).
+    BlitAlpha { x: i32, y: i32, w: u32, h: u32, argb: Vec<u32> },
     /// Fill the whole surface with [`SURFACE_BLANK`].
     Clear,
     /// An anti-aliased shape of the built-in controls and pictograms
@@ -392,6 +410,7 @@ impl DrawOp {
                 mv_xy(x, y);
                 mv(&mut pattern.origin);
             }
+            DrawOp::BlitAlpha { x, y, .. } => mv_xy(x, y),
             DrawOp::Clear => {}
             DrawOp::Smooth { shape, .. } => {
                 let (fx, fy) = (dx as f32, dy as f32);
@@ -513,7 +532,7 @@ impl Surface {
                 Some(_) => Rect::at(x, self.row(y), 1, 1),
                 None => Rect::EMPTY,
             },
-            DrawOp::Blit { x, y, w, h, .. } => {
+            DrawOp::Blit { x, y, w, h, .. } | DrawOp::BlitAlpha { x, y, w, h, .. } => {
                 // i64: the guest supplies all four; clamp to just outside.
                 let lim = |v: i64| v.clamp(-1, MAX_SURFACE_DIM as i64 + 1) as i32;
                 let (x, y, w, h) = (x as i64, y as i64, w as i64, h as i64);
@@ -787,6 +806,20 @@ impl Surface {
                     }
                 }
             }
+            DrawOp::BlitAlpha { x, y, w, h, ref argb } => {
+                if argb.len() != w as usize * h as usize { return; }
+                let cols = (-(x as i64)).max(0)..(w as i64).min(self.width as i64 - x as i64);
+                let rows = (-(y as i64)).max(0)..(h as i64).min(self.height as i64 - y as i64);
+                for r in rows {
+                    for c in cols.clone() {
+                        let s = argb[r as usize * w as usize + c as usize];
+                        let (px, py) = ((x as i64 + c) as i32, (y as i64 + r) as i32);
+                        if let Some(i) = self.index(px, py) {
+                            self.buffer[i] = blend_over(s, self.buffer[i]);
+                        }
+                    }
+                }
+            }
             DrawOp::Shape { ref points, closed, fill, stroke } => {
                 let rule = closed.then_some(FillRule::Alternate);
                 self.figures(&[(points, closed)], rule, region::Edges::Centres,
@@ -1013,6 +1046,22 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// BlitAlpha blends source over: alpha 0 keeps the surface, 255
+    /// replaces it, between mixes the two (icons' soft edges).
+    #[test]
+    fn alpha_blits_blend_source_over() {
+        assert_eq!(blend_over(0x00FF_0000, 0x0000_00FF), 0x0000_00FF);
+        assert_eq!(blend_over(0xFFFF_0000, 0x0000_00FF), 0x00FF_0000);
+        assert_eq!(blend_over(0x80FF_FFFF, 0x0000_0000), 0x0080_8080);
+        let mut s = Surface::new(2, 1);
+        s.buffer.fill(0x0000_0000);
+        s.apply(&DrawOp::BlitAlpha { x: 0, y: 0, w: 2, h: 1, argb: vec![0xFFFF_FFFF, 0x80FF_FFFF] });
+        assert_eq!((s.pel(0, 0), s.pel(1, 0)), (Some(0x00FF_FFFF), Some(0x0080_8080)));
+        // A short buffer draws nothing.
+        s.apply(&DrawOp::BlitAlpha { x: 0, y: 0, w: 2, h: 1, argb: vec![0xFF00_0000] });
+        assert_eq!(s.pel(0, 0), Some(0x00FF_FFFF));
+    }
 
     #[test]
     fn translated_operations_move_their_points_and_patterns() {

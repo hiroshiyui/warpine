@@ -44,7 +44,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
 
-_Screenshots captured from uncommitted changes on top of `cd3a05b` on 2026-12-02 (OS/2 Warp 4-style title bars and controls, ADR-0140) — the message box, containers and Workplace Shell folders recaptured from uncommitted changes on top of `5e972e2` on 2026-12-03 (Breeze icons and pointers, ADR-0147); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
+_Screenshots captured from uncommitted changes on top of `cd3a05b` on 2026-12-02 (OS/2 Warp 4-style title bars and controls, ADR-0140) — the message box, containers and Workplace Shell folders recaptured from uncommitted changes on top of `8271777` on 2026-12-03 (Breeze icons and pointers with their soft edges, ADR-0147); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
 <!-- screenshots:end -->
 
 ## Key Features
@@ -253,7 +253,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2698 unit tests (no KVM required)
+cargo test                        # 2699 unit tests (no KVM required)
 cargo test --test integration     # 266 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```

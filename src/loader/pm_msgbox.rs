@@ -50,7 +50,7 @@
 use super::constants::*;
 use super::pm_edit::EditBuffer;
 use super::{ApiResult, Loader, MutexExt, Painter};
-use crate::gui::surface::{DrawOp, Pattern};
+use crate::gui::surface::DrawOp;
 
 /// Margin around the text and the buttons inside the dialog border.
 const MSGBOX_MARGIN: i32 = 12;
@@ -233,6 +233,7 @@ pub fn layout_spec(text: &str, spec: &BoxSpec, measure: impl Fn(&str) -> i32 + C
 
 /// An RGBA image `w` × `h` (top row first) as `MSGBOX_ICON_SIZE`² icon
 /// pels: centred, cut to the square, transparent below half alpha.
+#[cfg(test)]
 pub fn image_icon_pels(w: u32, h: u32, rgba: &[u8]) -> Vec<Option<u32>> {
     let n = MSGBOX_ICON_SIZE;
     let (ox, oy) = ((w as i32 - n) / 2, (h as i32 - n) / 2);
@@ -431,22 +432,41 @@ impl Loader {
             let Some(w) = wm.get_window(dlg) else { return };
             (w.msgbox_icon, w.msgbox_hicon, w.cy, frame_border_width(w.frame_flags))
         };
-        let pels = if hicon != 0 { self.custom_icon_pels(hicon) } else { icon_pels(sptr) };
+        let pels = if hicon != 0 { self.custom_icon_argb(hicon) } else { crate::gui::assets::icon_argb(sptr).map(<[u32]>::to_vec) };
         let Some(pels) = pels else { return };
         let (x, y) = icon_origin(cy);
         let n = MSGBOX_ICON_SIZE as usize;
-        // The blit takes the bottom row first.
-        let src = pels.chunks(n).rev().flatten().copied().collect();
+        // The blit takes the bottom row first; the icon's alpha is kept.
+        let argb = pels.chunks(n).rev().flatten().copied().collect();
         // The surface starts inside the left border (as the controls do).
-        d.op(DrawOp::Blit {
-            x: x - border, y, w: n as u32, h: n as u32, src: Some(src),
-            rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0),
-        });
+        d.op(DrawOp::BlitAlpha { x: x - border, y, w: n as u32, h: n as u32, argb });
     }
 
     /// The `MSGBOX_ICON_SIZE`² pels of pointer `hptr` as a message-box
     /// icon: a system icon's pictogram, or a loaded pointer's image centred
     /// (cut to the square), transparent where its alpha is below half.
+    fn custom_icon_argb(&self, hptr: u32) -> Option<Vec<u32>> {
+        use crate::gui::pointer::PointerShape;
+        let shape = self.shared.pointers.lock_or_recover().shape(hptr)?;
+        let img = match shape {
+            PointerShape::System(_) => {
+                let sptr = hptr.checked_sub(super::pm_pointer::PointerManager::system_handle(0))?;
+                return crate::gui::assets::icon_argb(sptr).map(<[u32]>::to_vec);
+            }
+            PointerShape::Image(img) => img,
+        };
+        // Centred, cut to the square, with its alpha.
+        let n = MSGBOX_ICON_SIZE;
+        let (ox, oy) = ((img.width as i32 - n) / 2, (img.height as i32 - n) / 2);
+        Some((0..n * n).map(|i| {
+            let (x, y) = (i % n + ox, i / n + oy);
+            if x < 0 || y < 0 || x >= img.width as i32 || y >= img.height as i32 { return 0; }
+            let at = ((y as u32 * img.width + x as u32) * 4) as usize;
+            img.rgba.get(at..at + 4).map_or(0, |p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32)
+        }).collect())
+    }
+
+    #[cfg(test)]
     fn custom_icon_pels(&self, hptr: u32) -> Option<Vec<Option<u32>>> {
         use crate::gui::pointer::PointerShape;
         let shape = self.shared.pointers.lock_or_recover().shape(hptr)?;

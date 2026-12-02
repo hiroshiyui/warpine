@@ -59,6 +59,26 @@ pub fn icon(sptr: u32) -> Option<&'static [Option<u32>]> {
     all[at].as_deref()
 }
 
+static DECODED_ARGB: OnceLock<Vec<Option<Vec<u32>>>> = OnceLock::new();
+
+/// System icon `sptr` with its alpha (ADR-0147 addendum): `ICON_SIZE`²
+/// ARGB pels (alpha in the high byte, 0 transparent), top row first;
+/// `None` when the pack has no icon for it.
+pub fn icon_argb(sptr: u32) -> Option<&'static [u32]> {
+    let at = ICONS.iter().position(|&(s, _)| s == sptr)?;
+    let all = DECODED_ARGB.get_or_init(|| ICONS.iter().map(|&(_, png)| {
+        let (w, h, rgba) = decode_rgba(png)?;
+        (w == ICON_SIZE && h == ICON_SIZE).then(|| rgba_to_argb(&rgba))
+    }).collect());
+    all[at].as_deref()
+}
+
+/// RGBA bytes as ARGB pels.
+pub fn rgba_to_argb(rgba: &[u8]) -> Vec<u32> {
+    rgba.as_chunks::<4>().0.iter()
+        .map(|p| (p[3] as u32) << 24 | (p[0] as u32) << 16 | (p[1] as u32) << 8 | p[2] as u32).collect()
+}
+
 /// The pointers' manifest: each system pointer, its file and its hot spot
 /// (pels from the top-left; Breeze's `metadata.json`, as `assets/src/breeze.sh`
 /// prints it).

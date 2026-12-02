@@ -4057,7 +4057,8 @@ mod tests {
         }
         fn blits(&self) -> Vec<(i32, i32, u32, u32)> {
             self.paint_ops().into_iter().filter_map(|o| match o {
-                crate::gui::surface::DrawOp::Blit { x, y, w, h, src: Some(_), .. } => Some((x, y, w, h)),
+                crate::gui::surface::DrawOp::Blit { x, y, w, h, src: Some(_), .. }
+                | crate::gui::surface::DrawOp::BlitAlpha { x, y, w, h, .. } => Some((x, y, w, h)),
                 _ => None,
             }).collect()
         }

@@ -74,7 +74,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
-- [ ] **The assets pack** (ADR-0141, ADR-0147; Breeze icons and pointers, Warpine's alarm sounds): 16 × 16 icons once something shows them (Breeze has them); the animated wait pointer; icons with soft (alpha) edges; user-chosen themes and sound schemes (a later ADR).
+- [ ] **The assets pack** (ADR-0141, ADR-0147; Breeze icons and pointers, Warpine's alarm sounds): 16 × 16 icons once something shows them (Breeze has them); the animated wait pointer; user-chosen themes and sound schemes (a later ADR).
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
 - [ ] **Inline preedit**: draw the text being composed (SDL's `TextEditing`, ignored today) at the caret, underlined with the input method's cursor, in entry fields, MLEs, combo boxes and VIO windows, through the desktop server too; a GUI-script test simulating composition.

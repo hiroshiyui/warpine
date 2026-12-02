@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Icons with soft edges** (ADR-0147 addendum): system icons and loaded icons are blended with their alpha (`DrawOp::BlitAlpha`, source over) in message boxes, static controls, value sets and containers, so Breeze's anti-aliased edges are no longer cut to opaque or transparent.
 - **Help files in their own codepage**: the INF / HLP reader takes a file's codepage from its NLS table (the country record, ADR-0132 addendum); the help window and `warpine --inf-panel` decode titles and text in it, so a Japanese book (codepage 932) reads correctly. Files without one stay in 850.
 - **Formatted help panels** (ADR-0146): the INF / HLP reader decodes a panel's escape sequences (wipfc's `cell.hpp`) into lines of styled spans with their links — margins, list items, `:xmp.` examples with their own spacing, `:nt.` notes, `:hp#.` styles, `:link.` targets — leaving hidden text out. The help window and `warpine --inf-panel` show panels with their margins and examples laid out; every panel of the local corpus decodes.
 - **Workplace Shell drag and drop, wider**: a folder view drags every selected record when the dragged one is selected, and a folder takes files dropped from other programs (`DRM_OS2FILE` items) as the objects of their paths. `wps_object_test`: 260 checks.

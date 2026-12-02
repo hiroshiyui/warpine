@@ -143,7 +143,8 @@ pub fn wrapped_rows(text: &str, width: i32, measure: &dyn Fn(&str) -> i32) -> Ve
 struct Picture {
     w: u32,
     h: u32,
-    pels: Vec<Option<u32>>,
+    /// ARGB, top row first (alpha in the high byte; 0 transparent).
+    pels: Vec<u32>,
 }
 
 impl Loader {
@@ -221,13 +222,10 @@ impl Loader {
                 // Top-left corner, clipped to the control.
                 let (w, h) = (pic.w.min(cx.max(0) as u32), pic.h.min(cy.max(0) as u32));
                 if w == 0 || h == 0 { return; }
-                let src: Vec<Option<u32>> = (0..h).rev()
+                let argb: Vec<u32> = (0..h).rev()
                     .flat_map(|row| pic.pels[(row * pic.w) as usize..][..w as usize].iter().copied())
                     .collect();
-                p.op(DrawOp::Blit {
-                    x, y: y + cy - h as i32, w, h, src: Some(src),
-                    rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0),
-                });
+                p.op(DrawOp::BlitAlpha { x, y: y + cy - h as i32, w, h, argb });
             }
         }
     }
@@ -290,15 +288,12 @@ impl Loader {
                     .find(EXE_RESOURCE_MODULE, crate::lx::header::RT_POINTER, id)?;
                 let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
                 let img = super::pm_pointer::decode_pointer_resource(&bytes)?;
-                let pels = img.rgba.as_chunks::<4>().0.iter()
-                    .map(|c| (c[3] != 0).then(|| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32))
-                    .collect();
-                Some(Picture { w: img.width, h: img.height, pels })
+                Some(Picture { w: img.width, h: img.height, pels: crate::gui::assets::rgba_to_argb(&img.rgba) })
             }
             StaticKind::SysIcon => {
-                let pels = super::pm_msgbox::icon_pels(id as u32)?;
+                let pels = crate::gui::assets::icon_argb(id as u32)?.to_vec();
                 let n = super::pm_msgbox::MSGBOX_ICON_SIZE as u32;
-                // icon_pels is top row first, as a Picture.
+                // Top row first, as a Picture.
                 Some(Picture { w: n, h: n, pels })
             }
             StaticKind::Bitmap => {
@@ -310,7 +305,7 @@ impl Loader {
                 let mut pels = Vec::with_capacity((w * h) as usize);
                 for row in (0..h as i32).rev() {
                     let r = s.row_pels(row)?;
-                    pels.extend(r[..w as usize].iter().map(|&c| Some(c)));
+                    pels.extend(r[..w as usize].iter().map(|&c| 0xFF00_0000 | c));
                 }
                 Some(Picture { w, h, pels })
             }
@@ -468,18 +463,20 @@ mod tests {
     fn system_icons_are_drawn_and_size_the_control() {
         let (ops, ctl) = static_ops(SS_SYSICON | SS_AUTOSIZE, &format!("#{SPTR_ICONINFORMATION}"), &[]);
         let n = super::super::pm_msgbox::MSGBOX_ICON_SIZE as u32;
-        assert!(ops.iter().any(|o| matches!(o, DrawOp::Blit { w, h, .. } if *w == n && *h == n)), "{ops:?}");
+        assert!(ops.iter().any(|o| matches!(o, DrawOp::BlitAlpha { w, h, .. } if *w == n && *h == n)), "{ops:?}");
         // Upright: the warning triangle's apex is near the top (the blit
         // takes the bottom row first).
         let (ops, _) = static_ops(SS_SYSICON | SS_AUTOSIZE, &format!("#{SPTR_ICONWARNING}"), &[]);
-        let src = ops.iter().find_map(|o| match o { DrawOp::Blit { src: Some(s), .. } => Some(s.clone()), _ => None })
+        let src = ops.iter().find_map(|o| match o { DrawOp::BlitAlpha { argb, .. } => Some(argb.clone()), _ => None })
             .expect("a blit");
         assert_eq!(src.len(), (n * n) as usize);
-        let row = |r: usize| src[r * n as usize..][..n as usize].iter().filter(|p| p.is_some()).count();
+        // Its soft edges kept: alpha between transparent and opaque.
+        assert!(src.iter().any(|p| (1..0xFF).contains(&(p >> 24))), "partial alpha");
+        let row = |r: usize| src[r * n as usize..][..n as usize].iter().filter(|p| *p >> 24 >= 0x80).count();
         assert!(row(4) > row(n as usize - 5), "base {} at the bottom, apex {} at the top", row(4), row(n as usize - 5));
         // A missing icon draws only the background.
         let (ops, _) = static_ops(SS_ICON, "#999", &[]);
-        assert!(!ops.iter().any(|o| matches!(o, DrawOp::Blit { .. })));
+        assert!(!ops.iter().any(|o| matches!(o, DrawOp::Blit { .. } | DrawOp::BlitAlpha { .. })));
         let _ = ctl;
     }
 }

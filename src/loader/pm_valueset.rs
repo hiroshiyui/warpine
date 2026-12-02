@@ -676,7 +676,7 @@ impl Loader {
         let Some(surface) = surface else { return false };
         let s = surface.lock_or_recover();
         let (bw, bh) = (s.width as i32, s.height as i32);
-        blit_scaled(p, rect, (bw, bh), scale, |sx, sy| s.pel(sx, sy));
+        blit_scaled(p, rect, (bw, bh), scale, |sx, sy| s.pel(sx, sy).map_or(0, |c| 0xFF00_0000 | c));
         true
     }
 
@@ -689,11 +689,10 @@ impl Loader {
         match shape {
             Some(PointerShape::Image(img)) => {
                 let (iw, ih) = (img.width as i32, img.height as i32);
-                // RGBA rows from the top; transparent pels are None.
+                // RGBA rows from the top, as ARGB (alpha kept: soft edges).
                 let pel = |sx: i32, sy: i32| {
                     let i = ((ih - 1 - sy) * iw + sx) as usize * 4;
-                    img.rgba.get(i..i + 4).and_then(|c| (c[3] >= 0x80)
-                        .then(|| (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32))
+                    img.rgba.get(i..i + 4).map_or(0, |c| (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32)
                 };
                 blit_scaled(p, (x, y, w, h), (iw, ih), fit || iw > w || ih > h, pel);
                 true
@@ -701,9 +700,9 @@ impl Loader {
             Some(PointerShape::System(_)) => {
                 // The message box pictograms stand for the system icons.
                 let sptr = hptr.wrapping_sub(super::pm_pointer::PointerManager::system_handle(0));
-                let Some(pels) = super::pm_msgbox::icon_pels(sptr) else { return false };
+                let Some(pels) = crate::gui::assets::icon_argb(sptr) else { return false };
                 let n = super::pm_msgbox::MSGBOX_ICON_SIZE;
-                let pel = |sx: i32, sy: i32| pels.get(((n - 1 - sy) * n + sx) as usize).copied().flatten();
+                let pel = |sx: i32, sy: i32| pels.get(((n - 1 - sy) * n + sx) as usize).copied().unwrap_or(0);
                 blit_scaled(p, (x, y, w, h), (n, n), fit || n > w || n > h, pel);
                 true
             }
@@ -738,26 +737,23 @@ impl Loader {
 }
 
 /// Draw a `sw` × `sh` picture whose pel at `(sx, sy)` (bottom-left origin)
-/// is `pel(sx, sy)` into `(x, y, w, h)`: stretched to it (nearest pel) when
-/// `scale`, else centred and clipped. `None` pels leave the surface as is.
+/// is `pel(sx, sy)` (ARGB) into `(x, y, w, h)`: stretched to it (nearest
+/// pel) when `scale`, else centred and clipped, blended by its alpha.
 fn blit_scaled(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), (sw, sh): (i32, i32), scale: bool,
-               pel: impl Fn(i32, i32) -> Option<u32>) {
+               pel: impl Fn(i32, i32) -> u32) {
     if sw <= 0 || sh <= 0 || w <= 0 || h <= 0 {
         return;
     }
     let (dw, dh) = if scale { (w, h) } else { (sw.min(w), sh.min(h)) };
     let (ox, oy) = if scale { (0, 0) } else { ((sw - dw) / 2, (sh - dh) / 2) };
-    let src: Vec<Option<u32>> = (0..dh).flat_map(|r| (0..dw).map(move |c| (r, c))).map(|(r, c)| {
+    let argb: Vec<u32> = (0..dh).flat_map(|r| (0..dw).map(move |c| (r, c))).map(|(r, c)| {
         if scale {
             pel((c as i64 * sw as i64 / dw as i64) as i32, (r as i64 * sh as i64 / dh as i64) as i32)
         } else {
             pel(ox + c, oy + r)
         }
     }).collect();
-    p.op(DrawOp::Blit {
-        x: x + (w - dw) / 2, y: y + (h - dh) / 2, w: dw as u32, h: dh as u32, src: Some(src),
-        rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0),
-    });
+    p.op(DrawOp::BlitAlpha { x: x + (w - dw) / 2, y: y + (h - dh) / 2, w: dw as u32, h: dh as u32, argb });
 }
 
 #[cfg(test)]

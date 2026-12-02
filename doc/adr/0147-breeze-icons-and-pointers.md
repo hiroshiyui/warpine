@@ -18,6 +18,11 @@ ADR-0141's first pack drew its icons and pointers for Warpine (`assets/src/icons
 ## Consequences
 
 - Warpine looks like a current Linux desktop's Breeze theme rather than a hand-drawn set; golden pictures with icons changed once.
-- Icons keep their soft edges only as the icon loader allows (opaque or transparent pels, ADR-0141); pointers keep their alpha.
+- Icons first kept their soft edges only as the icon loader allowed (opaque or transparent pels, ADR-0141); the addendum below draws them with their alpha. Pointers keep their alpha.
 - Updating means a new commit pin, new hashes and a run of `breeze.sh`, which needs curl and Inkscape (not the build).
 - Warpine's own (unverified): which Breeze icon stands for each `SPTR_*` and which cursor for each system pointer; the wait pointer not animated; rendering at 32 × 32 from the nominal-24 canvas.
+
+## Addendum (2026-12-03): icons with their alpha
+
+Icons are drawn with their alpha: the assets pack keeps each system icon as ARGB (`icon_argb`), and a new surface operation, `DrawOp::BlitAlpha`, blends it source over what is under it. Message boxes, static icons (`SS_ICON`, `SS_SYSICON`), value sets and containers (`paint_icon_handle`, a loaded pointer's own alpha too) draw through it, so Breeze's anti-aliased edges show. Warpine's own (unverified): the blend in sRGB values, without gamma.
+
