@@ -1188,6 +1188,10 @@ pub const ERROR_NO_DATA: u32 = 232;
 pub const ERROR_PIPE_NOT_CONNECTED: u32 = 233;
 pub const ERROR_MORE_DATA: u32 = 234;
 pub const ERROR_INVALID_PROCID: u32 = 303;
+/// `DosWaitChild`: no child process to wait for (`<bseerr.h>`).
+pub const ERROR_WAIT_NO_CHILDREN: u32 = 128;
+/// `DosWaitChild` with `DCWW_NOWAIT`: a child is still running.
+pub const ERROR_CHILD_NOT_COMPLETE: u32 = 129;
 pub const ERROR_INVALID_ADDRESS: u32 = 487;
 
 /// `DosOpen` / `DosQueryFHState` access and flag bits.

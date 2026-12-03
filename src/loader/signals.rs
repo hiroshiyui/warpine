@@ -959,7 +959,7 @@ mod kill_tests {
         assert_eq!(loader.dos_wait_child(1, 0, 0x3000, 0x3010, 0), ERROR_INTERRUPT);
         interrupt::end_call();
         // The child is still there to be waited for (or killed).
-        assert_eq!(loader.dos_wait_child(0, 1, 0x3000, 0x3010, pid), 128);
+        assert_eq!(loader.dos_wait_child(0, 1, 0x3000, 0x3010, pid), ERROR_CHILD_NOT_COMPLETE);
         let mut child = loader.shared.process_mgr.lock_or_recover().take_child(pid).unwrap();
         child.kill().unwrap();
         child.wait().unwrap();

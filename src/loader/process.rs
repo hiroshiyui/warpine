@@ -289,7 +289,9 @@ impl super::Loader {
             loop {
                 let status = {
                     let mut procs = self.shared.process_mgr.lock_or_recover();
-                    let Some(child) = procs.children.get_mut(&target_pid) else { return ERROR_INVALID_HANDLE };
+                    // Not a child of this process (code review 2026-12-03:
+                    // the codes follow <bseerr.h>).
+                    let Some(child) = procs.children.get_mut(&target_pid) else { return ERROR_INVALID_PROCID };
                     let host = child.id();
                     match child.try_wait() {
                         Ok(Some(status)) => {
@@ -303,7 +305,7 @@ impl super::Loader {
                         }
                         Ok(None) => {
                             if option == 1 {
-                                return 128; // ERROR_CHILD_NOT_COMPLETE (DCWW_NOWAIT)
+                                return ERROR_CHILD_NOT_COMPLETE; // DCWW_NOWAIT
                             }
                             drop(procs);
                             if self.interrupted() { return ERROR_INTERRUPT; }
@@ -338,8 +340,10 @@ impl super::Loader {
                     }
                     self.guest_write::<u32>(p_pid, pid);
                     NO_ERROR
+                } else if self.shared.process_mgr.lock_or_recover().children.is_empty() {
+                    ERROR_WAIT_NO_CHILDREN
                 } else {
-                    128 // ERROR_CHILD_NOT_COMPLETE
+                    ERROR_CHILD_NOT_COMPLETE
                 }
             } else {
                 // WAIT: poll until a child finishes
@@ -361,7 +365,7 @@ impl super::Loader {
                     }
                     // Check if there are any children at all
                     if self.shared.process_mgr.lock_or_recover().children.is_empty() {
-                        return ERROR_INVALID_HANDLE; // no children to wait for
+                        return ERROR_WAIT_NO_CHILDREN;
                     }
                     std::thread::sleep(CHILD_WAIT_POLL);
                 }
@@ -497,6 +501,18 @@ mod tests {
     use super::super::managers::ProcessManager;
     use super::super::Loader;
     use super::super::mutex_ext::MutexExt;
+
+    /// DosWaitChild's codes (`<bseerr.h>`; code review 2026-12-03): no
+    /// child at all is ERROR_WAIT_NO_CHILDREN, a process that is no child
+    /// ERROR_INVALID_PROCID.
+    #[test]
+    fn dos_wait_child_codes_follow_bseerr() {
+        use super::super::constants::*;
+        let l = Loader::new_mock();
+        assert_eq!(l.dos_wait_child(1, 1, 0x3000, 0x3010, 0), ERROR_WAIT_NO_CHILDREN, "NOWAIT, no children");
+        assert_eq!(l.dos_wait_child(1, 0, 0x3000, 0x3010, 0), ERROR_WAIT_NO_CHILDREN, "WAIT, no children");
+        assert_eq!(l.dos_wait_child(0, 1, 0x3000, 0x3010, 4242), ERROR_INVALID_PROCID);
+    }
 
     /// An argument string at the top of the address space stops there
     /// instead of overflowing the address.
