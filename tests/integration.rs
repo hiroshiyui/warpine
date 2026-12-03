@@ -4597,11 +4597,14 @@ fn gui_pm_help_test_follows_the_help_tables() {
 /// WPHELP.HLP's Objects panel; Tab selects its first link and Enter shows
 /// Folders, Esc goes back, Tab Tab Enter shows Data files, and a click on
 /// that panel's link (at (372, 358)) shows Objects. A timer reads the help
-/// window's title once a second.
+/// window's title once a second. Then a second library's panel (bound as a
+/// resource, written to C:) has a launch link to the program itself, whose
+/// "launched" mode leaves C:\HVLAUNCH.TXT: Tab, Enter follows it.
 #[test]
 fn gui_pm_helpview_test_follows_links() {
-    assert_scripted_checks_pass("samples/pm_helpview_test/pm_helpview_test.exe", "pm_helpview_test", 8,
-        "1500 key tab\n1600 key enter\n2500 key esc\n3500 key tab\n3600 key tab\n3700 key enter\n4400 click 372 358\n9000 quit\n");
+    assert_scripted_checks_pass("samples/pm_helpview_test/pm_helpview_test.exe", "pm_helpview_test", 12,
+        "1500 key tab\n1600 key enter\n2500 key esc\n3500 key tab\n3600 key tab\n3700 key enter\n4400 click 372 358\n\
+         5500 key tab\n5700 key enter\n15000 quit\n");
 }
 
 /// The Objects panel in the viewer: paragraphs wrapped to the window, the

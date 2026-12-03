@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_helpview_test.rc - the second help library, as a resource */
+#include "pm_helpview_test.h"
+
+RESOURCE RT_HVTEST ID_HVTEST hvtest.hlp

@@ -303,7 +303,13 @@ impl super::Loader {
         let start = StartOptions { options: options & (SAF_MAXIMIZED | SAF_MINIMIZED | SAF_BACKGROUND), swp, title };
         let env_ptr = field(PD_ENVIRONMENT);
         let extra_env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
+        self.launch_app(AppLaunch { notify, category, exe, params, start_dir, start, extra_env })
+    }
 
+    /// Start the program `app` describes (the host part of `WinStartApp`):
+    /// its `HAPP`, or a `PMERR_*` code.
+    pub(super) fn launch_app(&self, app: AppLaunch) -> Result<u32, u32> {
+        let AppLaunch { notify, category, exe, params, start_dir, start, extra_env } = app;
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let exe_name = super::codepage::cp_decode(&exe, cp);
         let prog_path = self.resolve_program(&exe_name)
@@ -382,6 +388,21 @@ impl super::Loader {
             Err(code) => { self.pm_error(tid, code); 0 }
         }
     }
+}
+
+/// A program to start (`WinStartApp`'s `PROGDETAILS`, read).
+pub(super) struct AppLaunch {
+    /// The window told when it ends (`WM_APPTERMINATENOTIFY`; 0: none).
+    pub notify: u32,
+    /// `PROG_*`.
+    pub category: u32,
+    /// Its executable and parameters, start directory (codepage text).
+    pub exe: Vec<u8>,
+    pub params: Vec<u8>,
+    pub start_dir: Option<Vec<u8>>,
+    pub start: StartOptions,
+    /// Environment strings added to this process's.
+    pub extra_env: Vec<Vec<u8>>,
 }
 
 #[cfg(test)]

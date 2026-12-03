@@ -15,7 +15,12 @@
  *   Tab, Tab, Enter    -> the second link: Data files
  *   tick 4: Data files
  *   click on its link  -> Objects
- *   tick 5: Objects
+ *   tick 5: Objects; then a second instance shows its own library's
+ *           panel (HVTEST.HLP, a resource of this program written to
+ *           C:), whose link starts a program (reftype=launch): this
+ *           program, which in its "launched" mode writes C:\HVLAUNCH.TXT
+ *   Tab, Enter         -> the launch link followed
+ *   ticks 7-12: C:\HVLAUNCH.TXT appears
  *
  * then the program ends. Each check is written to stdout:
  *
@@ -26,13 +31,14 @@
  */
 #define INCL_WIN
 #define INCL_DOS
+#define INCL_DOSERRORS
 #include <os2.h>
 #include <string.h>
 #include "pm_helpview_test.h"
 
 static int   n_checks = 0, n_passed = 0;
 static int   ticks = 0;
-static HWND  frame = NULLHANDLE;
+static HWND  frame = NULLHANDLE, help2 = NULLHANDLE;
 
 static char *append_str( char *p, const char *s )
 {
@@ -89,6 +95,13 @@ static void check_title( const char *what, const char *want )
     check( what, strcmp( title, want ) == 0, TRUE );
 }
 
+/* Whether the launched copy has written C:\HVLAUNCH.TXT. */
+static BOOL launched( void )
+{
+    FILESTATUS3 fs;
+    return( DosQueryPathInfo( "C:\\HVLAUNCH.TXT", FIL_STANDARD, &fs, sizeof( fs ) ) == NO_ERROR );
+}
+
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
@@ -100,6 +113,11 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
         if( ticks == 4 ) check_title( "Tab, Tab, Enter: the second link, Data files", "Data files" );
         if( ticks == 5 ) {
             check_title( "a click on Data files' link: Objects", "Objects" );
+            check( "a second library's panel",
+                   (LONG)WinSendMsg( help2, HM_DISPLAY_HELP, MPFROMSHORT( 1 ), MPFROMSHORT( HM_RESOURCEID ) ), 0 );
+        }
+        if( ticks >= 7 && ( launched() || ticks == 12 ) ) {
+            check( "a launch link started its program", launched(), TRUE );
             WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, ID_TIMER );
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         }
@@ -115,7 +133,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
-int main( void )
+int main( int argc, char **argv )
 {
     HAB      hab;
     HMQ      hmq;
@@ -125,6 +143,15 @@ int main( void )
     ULONG    flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER;
     char     line[64], *p;
 
+    /* The copy a launch link starts: leave the file behind. */
+    if( argc > 1 && strcmp( argv[1], "launched" ) == 0 ) {
+        HFILE hf;
+        ULONG action;
+        if( DosOpen( "C:\\HVLAUNCH.TXT", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                     OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR )
+            DosClose( hf );
+        return 0;
+    }
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
     WinRegisterClass( hab, "HelpViewTest", ClientWndProc, CS_SIZEREDRAW, 0 );
@@ -141,6 +168,28 @@ int main( void )
     check( "WinAssociateHelpInstance", WinAssociateHelpInstance( help, frame ), TRUE );
     check( "HM_DISPLAY_HELP",
            (LONG)WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( PANEL_OBJECTS ), MPFROMSHORT( HM_RESOURCEID ) ), 0 );
+    /* The second library lies beside this program; the launch link names
+     * a copy of it on C:. */
+    {
+        PVOID res;
+        ULONG size = 0, written, action;
+        HFILE hf;
+        BOOL  wrote = FALSE;
+        DosDelete( "C:\\HVLAUNCH.TXT" );
+        if( DosGetResource( NULLHANDLE, RT_HVTEST, ID_HVTEST, &res ) == NO_ERROR ) {
+            DosQueryResourceSize( NULLHANDLE, RT_HVTEST, ID_HVTEST, &size );
+            if( DosOpen( "C:\\HVTEST.HLP", &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                         OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR ) {
+                wrote = DosWrite( hf, res, size, &written ) == NO_ERROR && written == size && size > 0;
+                DosClose( hf );
+            }
+            DosFreeResource( res );
+        }
+        check( "the second library written from its resource", wrote, TRUE );
+        hinit.pszHelpLibraryName = "C:\\HVTEST.HLP";
+        help2 = WinCreateHelpInstance( hab, &hinit );
+        check( "a second help instance", help2 != NULLHANDLE, TRUE );
+    }
     WinStartTimer( hab, client, ID_TIMER, 1000 );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
@@ -154,6 +203,9 @@ int main( void )
     write_stdout( line );
 
     WinDestroyHelpInstance( help );
+    WinDestroyHelpInstance( help2 );
+    DosDelete( "C:\\HVTEST.HLP" );
+    DosDelete( "C:\\HVLAUNCH.TXT" );
     WinDestroyWindow( frame );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

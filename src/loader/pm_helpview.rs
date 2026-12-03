@@ -19,8 +19,9 @@
 //! shows in the viewer, the panel shown before is kept, and Backspace (or
 //! Esc, which the help window takes as `DID_CANCEL`) goes back to it; an application message (`reftype=inform`)
 //! sends `HM_INFORM` with its number to the help instance's active window
-//! (PM Reference, `HM_INFORM`). Programs to start (`reftype=launch`) and
-//! panels of other libraries are not followed (`doc/TODOs.md`).
+//! (PM Reference, `HM_INFORM`); a program link (`reftype=launch`) starts
+//! its program (`WinStartApp`'s host part, with the data as parameters).
+//! Panels of other libraries are not followed (`doc/TODOs.md`).
 //!
 //! Up / Down scroll a row, Page Up / Page Down a page, Home / End to the
 //! top and bottom; the wheel's `WM_VSCROLL` scrolls rows.
@@ -280,6 +281,17 @@ fn sync_scroll_bar(wm: &mut super::pm_types::WindowManager, hwnd: u32, v: &HelpV
     }
 }
 
+/// A launch link's command (`:link reftype=launch object= data=`, as
+/// wipfc writes it: the object, a space, the data) as the program and its
+/// parameters.
+pub fn launch_command(command: &[u8]) -> (Vec<u8>, Vec<u8>) {
+    let command = command.split(|&b| b == 0).next().unwrap_or(&[]);
+    match command.iter().position(|&b| b == b' ') {
+        Some(at) => (command[..at].to_vec(), command[at + 1..].to_vec()),
+        None => (command.to_vec(), Vec::new()),
+    }
+}
+
 /// The viewers, by window handle.
 #[derive(Debug, Default)]
 pub struct HelpViews {
@@ -497,7 +509,18 @@ impl super::Loader {
                     self.shared.window_mgr.lock_or_recover().post_msg(active, HM_INFORM, res as u32, 0);
                 }
             }
-            Some(Link::Launch(_) | Link::External(_)) | None => {}
+            Some(Link::Launch(command)) => {
+                let (exe, params) = launch_command(&command);
+                if exe.is_empty() { return; }
+                let app = super::pm_startapp::AppLaunch {
+                    notify: 0, category: super::pm_startapp::PROG_DEFAULT, exe, params, start_dir: None,
+                    start: Default::default(), extra_env: Vec::new(),
+                };
+                if let Err(code) = self.launch_app(app) {
+                    log::warn!("help: a launch link's program did not start ({code:#x})");
+                }
+            }
+            Some(Link::External(_)) | None => {}
         }
     }
 
@@ -658,6 +681,14 @@ mod tests {
         l.help_view_message(view, WM_VSCROLL, 0, (SB_SLIDERPOSITION << 16) | 5);
         assert_eq!(l.shared.window_mgr.lock_or_recover().help_views.get(view).unwrap().page.top, 5);
         assert_eq!(bar().pos, 5);
+    }
+
+    #[test]
+    fn launch_links_name_a_program_and_its_parameters() {
+        assert_eq!(launch_command(b"e.exe x y"), (b"e.exe".to_vec(), b"x y".to_vec()));
+        assert_eq!(launch_command(b"VIEW.EXE"), (b"VIEW.EXE".to_vec(), Vec::new()));
+        assert_eq!(launch_command(b"a.exe\0junk"), (b"a.exe".to_vec(), Vec::new()));
+        assert_eq!(launch_command(b""), (Vec::new(), Vec::new()));
     }
 
     #[test]
