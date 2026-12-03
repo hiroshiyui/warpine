@@ -439,7 +439,8 @@ impl super::Loader {
     /// the answer, or None (with `SOCETIMEDOUT`).
     fn res_exchange(&self, msg: &[u8]) -> Option<Vec<u8>> {
         let (servers, _) = self.resolver_config();
-        let answer = super::resolver::exchange(msg, &servers, super::resolver::server_wait());
+        let stop = || self.interrupted() || self.shutting_down();
+        let answer = super::resolver::exchange(msg, &servers, super::resolver::server_wait(), &stop);
         if answer.is_none() { self.shared.socket_mgr.lock_or_recover().set_errno(super::tcpip::SOCE_TIMEDOUT); }
         answer
     }

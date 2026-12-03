@@ -202,25 +202,56 @@ pub fn is_truncated(a: &[u8]) -> bool {
     a.len() >= HEADER_LEN && a[2] & FLAG_TC_BYTE2 != 0
 }
 
+/// The longest one blocking wait lasts before the caller's `stop` is
+/// asked again, so a resolver call can be interrupted (code review
+/// 2026-12-03).
+const WAIT_SLICE: Duration = Duration::from_millis(100);
+
+/// What is left of `deadline`, at most one `WAIT_SLICE`; None once it has
+/// passed or `stop` says so.
+fn next_slice(deadline: std::time::Instant, stop: &dyn Fn() -> bool) -> Option<Duration> {
+    let left = deadline.saturating_duration_since(std::time::Instant::now());
+    (!left.is_zero() && !stop()).then(|| left.min(WAIT_SLICE))
+}
+
+/// Whether an I/O error is only a slice's timeout (wait again).
+fn timed_out(e: &std::io::Error) -> bool {
+    matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::TimedOut | std::io::ErrorKind::Interrupted)
+}
+
 /// `msg` sent to `server` over TCP (RFC 1035 §4.2.2: each message after
 /// its length in two bytes); the reply that answers it (same id), or None.
-/// The whole exchange takes at most `wait`.
-pub fn tcp_exchange(msg: &[u8], server: SocketAddr, wait: Duration) -> Option<Vec<u8>> {
+/// The whole exchange takes at most `wait`, waiting in slices so that
+/// `stop` can end it; a server that stalls or sends a byte at a time
+/// gives up at the deadline (code review 2026-12-03: an expired deadline
+/// once meant no timeout at all).
+pub fn tcp_exchange(msg: &[u8], server: SocketAddr, wait: Duration, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
     if msg.len() < HEADER_LEN || msg.len() > MAX_TCP_MESSAGE { return None; }
     let deadline = std::time::Instant::now() + wait;
-    let left = || Some(deadline.saturating_duration_since(std::time::Instant::now())).filter(|d| !d.is_zero());
-    let mut sock = TcpStream::connect_timeout(&server, left()?).ok()?;
-    sock.set_write_timeout(left()).ok()?;
+    // The connection takes what is left of the wait (bounded, not sliced).
+    next_slice(deadline, stop)?;
+    let mut sock = TcpStream::connect_timeout(&server, deadline.saturating_duration_since(std::time::Instant::now())).ok()?;
     let mut out = (msg.len() as u16).to_be_bytes().to_vec();
     out.extend_from_slice(msg);
-    sock.write_all(&out).ok()?;
+    let mut sent = 0;
+    while sent < out.len() {
+        sock.set_write_timeout(Some(next_slice(deadline, stop)?)).ok()?;
+        match sock.write(&out[sent..]) {
+            Ok(0) => return None,
+            Ok(n) => sent += n,
+            Err(e) if timed_out(&e) => {}
+            Err(_) => return None,
+        }
+    }
     let mut read = |buf: &mut [u8]| -> Option<()> {
         let mut got = 0;
         while got < buf.len() {
-            sock.set_read_timeout(left()).ok()?;
+            sock.set_read_timeout(Some(next_slice(deadline, stop)?)).ok()?;
             match sock.read(&mut buf[got..]) {
-                Ok(0) | Err(_) => return None,
+                Ok(0) => return None,
                 Ok(n) => got += n,
+                Err(e) if timed_out(&e) => {}
+                Err(_) => return None,
             }
         }
         Some(())
@@ -237,23 +268,27 @@ pub fn tcp_exchange(msg: &[u8], server: SocketAddr, wait: Duration) -> Option<Ve
 /// is asked for again over TCP from the same server, and kept as it is
 /// when that fails. Each server gets `wait` in all: stray packets do not
 /// extend it (security audit 2026-11-25: a timeout per receive let a
-/// flood keep a call waiting).
-pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration) -> Option<Vec<u8>> {
+/// flood keep a call waiting). `stop` ends the exchange early (None).
+pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration, stop: &dyn Fn() -> bool) -> Option<Vec<u8>> {
     if msg.len() < HEADER_LEN || msg.len() > MAX_UDP_MESSAGE { return None; }
     let id = u16::from_be_bytes([msg[0], msg[1]]);
     for _ in 0..ROUNDS {
         for server in servers {
+            if stop() { return None; }
             let Ok(sock) = UdpSocket::bind((Ipv4Addr::UNSPECIFIED, 0)) else { continue };
             if sock.send_to(msg, server).is_err() { continue; }
             let deadline = std::time::Instant::now() + wait;
             let mut buf = [0u8; MAX_UDP_MESSAGE];
-            loop {
-                let left = deadline.saturating_duration_since(std::time::Instant::now());
-                if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() { break; }
-                let Ok((n, from)) = sock.recv_from(&mut buf) else { break };
+            while let Some(slice) = next_slice(deadline, stop) {
+                if sock.set_read_timeout(Some(slice)).is_err() { break; }
+                let (n, from) = match sock.recv_from(&mut buf) {
+                    Ok(r) => r,
+                    Err(e) if timed_out(&e) => continue,
+                    Err(_) => break,
+                };
                 if from == *server && n >= HEADER_LEN && buf[0..2] == id.to_be_bytes() {
                     let reply = buf[..n].to_vec();
-                    if is_truncated(&reply) && let Some(full) = tcp_exchange(msg, *server, wait) {
+                    if is_truncated(&reply) && let Some(full) = tcp_exchange(msg, *server, wait, stop) {
                         return Some(full);
                     }
                     return Some(reply);
@@ -373,11 +408,42 @@ mod tests {
             conn.write_all(&out).unwrap();
         });
         let q = make_query(0x5151, b"big.test", 1, 1).unwrap();
-        let a = exchange(&q, &[addr], Duration::from_secs(2)).unwrap();
+        let a = exchange(&q, &[addr], Duration::from_secs(2), &|| false).unwrap();
         t.join().unwrap();
         assert_eq!(a.len(), 1000, "the answer over TCP, longer than a UDP message");
         assert!(!is_truncated(&a));
         assert_eq!(answer_status(&a, 0x5151), Some((0, 0)));
+    }
+
+    /// A TCP server that sends the length and then stalls, or sends a byte
+    /// at a time without end, is given up at the deadline (code review
+    /// 2026-12-03); `stop` ends the wait at once.
+    #[test]
+    fn a_stalling_tcp_server_is_given_up() {
+        for drip in [false, true] {
+            let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let addr = tcp.local_addr().unwrap();
+            let t = std::thread::spawn(move || {
+                let (mut conn, _) = tcp.accept().unwrap();
+                let mut q = [0u8; 64];
+                let _ = conn.read(&mut q);
+                let _ = conn.write_all(&[0x01, 0x00]);
+                for _ in 0..40 {
+                    std::thread::sleep(Duration::from_millis(50));
+                    if drip && conn.write_all(&[0xAA]).is_err() { break; }
+                }
+            });
+            let q = make_query(0x7171, b"slow.test", 1, 1).unwrap();
+            let started = std::time::Instant::now();
+            assert_eq!(tcp_exchange(&q, addr, Duration::from_millis(400), &|| false), None);
+            assert!(started.elapsed() < Duration::from_millis(1500), "drip {drip}: {:?}", started.elapsed());
+            t.join().unwrap();
+        }
+        let tcp = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let q = make_query(0x7272, b"slow.test", 1, 1).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(tcp_exchange(&q, tcp.local_addr().unwrap(), Duration::from_secs(10), &|| true), None);
+        assert!(started.elapsed() < Duration::from_millis(500), "stopped at once");
     }
 
     /// When the server takes no TCP, the cut answer is kept.
@@ -392,7 +458,7 @@ mod tests {
             udp.send_to(&buf[..n], from).unwrap();
         });
         let q = make_query(0x6161, b"big.test", 1, 1).unwrap();
-        let a = exchange(&q, &[addr], Duration::from_secs(2)).unwrap();
+        let a = exchange(&q, &[addr], Duration::from_secs(2), &|| false).unwrap();
         t.join().unwrap();
         assert!(is_truncated(&a));
     }
@@ -443,10 +509,10 @@ mod tests {
             server.send_to(&buf[..n], from).unwrap();
         });
         let q = make_query(0x4242, b"x.test", 1, 1).unwrap();
-        let a = exchange(&q, &[addr], Duration::from_secs(2)).unwrap();
+        let a = exchange(&q, &[addr], Duration::from_secs(2), &|| false).unwrap();
         assert_eq!(answer_status(&a, 0x4242), Some((0, 0)));
         t.join().unwrap();
-        assert_eq!(exchange(&q[..4], &[addr], Duration::from_millis(10)), None, "not a message");
+        assert_eq!(exchange(&q[..4], &[addr], Duration::from_millis(10), &|| false), None, "not a message");
     }
 
     /// Stray replies do not extend the wait (security audit 2026-11-25):
@@ -472,7 +538,7 @@ mod tests {
         });
         let q = make_query(random_query_id(), b"x.test", 1, 1).unwrap();
         let started = std::time::Instant::now();
-        assert_eq!(exchange(&q, &[addr], Duration::from_millis(300)), None);
+        assert_eq!(exchange(&q, &[addr], Duration::from_millis(300), &|| false), None);
         assert!(started.elapsed() < Duration::from_secs(3), "gave up after the wait ({:?})", started.elapsed());
         stop.store(true, std::sync::atomic::Ordering::Relaxed);
         t.join().unwrap();

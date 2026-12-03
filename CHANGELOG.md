@@ -10,6 +10,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Warpine's options end at the program's path**: arguments after it are the program's, so a guest that passes "--gdb 4444" to a child (`DosExecPgm`, CMD.EXE) no longer opens a debugger port on it. Usage: `warpine [--gdb <port>] <program> [arguments...]`.
 - **Pull-down handles are bounded** (ADR-0155 addendum): a menu cannot be copied into its own pull-down, menus stay within 16 levels and 4096 items, a handle whose item is deleted is destroyed, and `WinPopupMenu` shows a pull-down handle's items.
+- **DNS over TCP gives up at its deadline**: a server that stalls or sends a byte at a time no longer blocks the call for ever (an expired deadline meant no timeout); resolver calls wait in slices and stop when the thread is interrupted.
 
 ## [0.0.26] - 2026-12-03
 
