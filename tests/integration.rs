@@ -3192,6 +3192,71 @@ fn hostname_and_host_built_by_gcc_and_clang() {
     }
 }
 
+/// FIND.EXE, SORT.EXE and MORE.EXE (apps/find, apps/sort, apps/more;
+/// ADR-0152 addendum), built by GCC and clang and installed in
+/// C:\WARPINE\BIN: CMD.EXE runs them in pipes and with `<` redirection;
+/// SORT orders without case, in reverse and from a column; FIND's /I /C
+/// /V /N, its file header and exit code 1 when nothing is found; MORE
+/// passes text through to a pipe, and on the screen stops after a
+/// screenful at "-- More --" (here the piped keyboard then ends).
+#[test]
+fn find_sort_and_more_built_by_gcc_and_clang() {
+    use std::io::Write;
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let drive_c = home.join("warpine").join("drive_c");
+        for tool in ["find", "sort", "more"] {
+            let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                        format!("BUILD={}", dir.path().display()),
+                        format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                        format!("DRIVE_C={}", drive_c.display())];
+            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), "install"]).args(&vars)
+                .output().expect("make");
+            assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+        std::fs::write(drive_c.join("FRUIT.TXT"), "pear\r\nApple\r\nbanana\r\napple pie\r\nCherry\r\n")
+            .expect("write FRUIT.TXT");
+        let run = |line: &str| {
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)
+                .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+                .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+            String::from_utf8_lossy(&out.stdout).replace('\r', "")
+        };
+        let lines = |t: &str| t.lines().filter(|l| !l.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+        assert_eq!(lines(&run(r"SORT < C:\FRUIT.TXT")), ["Apple", "apple pie", "banana", "Cherry", "pear"],
+                   "{compiler}: SORT");
+        assert_eq!(lines(&run(r"SORT /R /+2 < C:\FRUIT.TXT")), ["apple pie", "Apple", "Cherry", "pear", "banana"],
+                   "{compiler}: SORT /R /+2");
+        assert_eq!(lines(&run(r#"FIND /I "apple" C:\FRUIT.TXT"#)),
+                   [r"---------- C:\FRUIT.TXT", "Apple", "apple pie"], "{compiler}: FIND /I");
+        assert_eq!(lines(&run(r#"FIND /C /V "an" < C:\FRUIT.TXT"#)), ["4"], "{compiler}: FIND /C /V");
+        assert_eq!(lines(&run(r#"TYPE C:\FRUIT.TXT | FIND /N "e""#)),
+                   ["[1]pear", "[2]Apple", "[4]apple pie", "[5]Cherry"], "{compiler}: FIND /N in a pipe");
+        assert_eq!(lines(&run(r"TYPE C:\FRUIT.TXT | SORT | MORE")), ["Apple", "apple pie", "banana", "Cherry", "pear"],
+                   "{compiler}: MORE into a pipe");
+        assert_eq!(lines(&run(r#"FIND "zzz" C:\FRUIT.TXT & IF ERRORLEVEL 1 ECHO none"#)),
+                   [r"---------- C:\FRUIT.TXT", "none"], "{compiler}: FIND finding nothing");
+        // On the screen (headless: the console), MORE stops after 24 rows of
+        // the 25; the piped keyboard is the same input, read to its end, so
+        // the wait for a key ends the program.
+        let numbers: String = (1..=30).map(|n| format!("{n}\n")).collect();
+        let mut child = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("more.exe"))
+            .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .envs(PINNED_ENV.iter().copied()).stdin(Stdio::piped()).stdout(Stdio::piped())
+            .spawn().expect("run warpine");
+        child.stdin.take().expect("stdin").write_all(numbers.as_bytes()).expect("feed MORE");
+        let out = child.wait_with_output().expect("MORE");
+        let text = String::from_utf8_lossy(&out.stdout);
+        let expected: String = (1..=24).map(|n| format!("{n}\n")).collect::<String>() + "-- More --";
+        assert!(text.starts_with(&expected) && !text.contains("25\n"), "{compiler}: MORE's pause:\n{text}");
+    }
+}
+
 /// Whether this host lets an unprivileged process send ICMP echo requests
 /// (a raw socket, or a ping socket within `net.ipv4.ping_group_range`).
 fn icmp_allowed() -> bool {

@@ -50,3 +50,11 @@ The user also asked for a `ping` command. OS/2's own was a program of IBM's TCP/
 - **Found on the way:** `gethostbyaddr` never resolved; it answered every address with itself. It now asks the host's resolver (`tcpip::reverse_name`).
 - **Warpine's own (unverified):** both programs' output and exit codes.
 
+## Addendum (2026-12-03): FIND.EXE, SORT.EXE and MORE.EXE
+
+- **Why:** on OS/2 these filters are separate programs, not CMD.EXE built-ins (IBM's *Command Reference*); CMD.EXE's pipes and `<` redirection need them for `type x | sort | more`.
+- **FIND.EXE** (`apps/find`): `FIND [/V] [/C] [/N] [/I] "string" [file ...]`, the lines that contain the string (`/V` that do not), their number only (`/C`), numbered `[n]` (`/N`), any case (`/I`); each file headed by `---------- NAME`; the standard input when no file is named.
+- **SORT.EXE** (`apps/sort`): `SORT [/R] [/+n]`, the standard input's lines in order, reversed (`/R`), compared from column n (`/+n`).
+- **MORE.EXE** (`apps/more`): the standard input a screenful at a time (the rows of `VioGetMode`, one kept for the prompt; long lines take the rows they wrap to), waiting at `-- More --` for a key read with `KbdCharIn`.
+- **All three** keep each line's own ending (CR LF or LF), stop at a Ctrl+Z, and share `apps/common/lines.h`; they install into `C:\WARPINE\BIN`.
+- **Warpine's own (unverified):** FIND's exit codes (0, 1 none found, 2 error) and its header and count layout; SORT ignoring case and keeping equal lines in order; MORE's prompt, any key showing the next screenful, and no pauses when the output is not the screen (`DosQueryHType`).

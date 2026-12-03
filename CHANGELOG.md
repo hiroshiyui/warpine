@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`FIND.EXE`, `SORT.EXE` and `MORE.EXE`** (ADR-0152 addendum): the Command Reference's filters as command-line tools in `C:\WARPINE\BIN` — `FIND [/V] [/C] [/N] [/I] "string" [file ...]`, `SORT [/R] [/+n]`, and `MORE`, which stops after each screenful at `-- More --` until a key is pressed — for CMD.EXE's pipes and `<` redirection (`type x | sort | more`).
+
 ## [0.0.25] - 2026-12-03
 
 ### Added
