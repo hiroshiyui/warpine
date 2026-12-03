@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.24] - 2026-12-03
+
 ### Added
 
 - **Text Editor** (ADR-0148): Warpine's first application of its own, `apps/textedit` (`TEXTEDIT.EXE`), built with the C SDK by GCC or clang (`make -C apps`). It is a plain text editor on an MLE: New, Open, Save and Save as through the standard file dialog, asking to save changes; Undo, Cut, Copy, Paste, Delete, Select all, Find and Find next (`MLM_SEARCH`); Word wrap and Font (the standard font dialog); the file's name in the title, starred while changed. The MLE gains Ctrl+Home / Ctrl+End (start and end of the text). Checked by `text_editor_built_by_gcc_and_clang_edits_and_saves`.
