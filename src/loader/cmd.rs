@@ -85,6 +85,21 @@ enum OutputSink {
     Vio,
     File(std::fs::File),
     Buffer(Vec<u8>),
+    /// `> NUL`: nothing is kept.
+    Discard,
+}
+
+/// Where error output goes (`2>`): programs' standard error and the
+/// shell's own error messages.
+enum ErrorSink {
+    /// As before any `2>`: the shell's messages with its output, programs'
+    /// to the shell's own standard error.
+    Screen,
+    File(std::fs::File),
+    /// `2> NUL`.
+    Discard,
+    /// `2>&1`: wherever the output goes.
+    Output,
 }
 
 enum InputSource {
@@ -129,6 +144,8 @@ struct CmdShell {
     /// The programs of the running pipelines that were started to feed
     /// the next command and are not waited for yet.
     running: RefCell<Vec<std::process::Child>>,
+    /// Where error output goes for the command running now (`2>`).
+    error_sink: RefCell<ErrorSink>,
 }
 
 /// The most groups `( … )` inside one another: each is a nested call on
@@ -181,6 +198,7 @@ impl CmdShell {
             feeds_next: Cell::new(false),
             piped_out: RefCell::new(None),
             running: RefCell::new(Vec::new()),
+            error_sink: RefCell::new(ErrorSink::Screen),
         }
     }
 
@@ -250,6 +268,7 @@ impl CmdShell {
                 let room = MAX_CAPTURED_OUTPUT.saturating_sub(v.len());
                 v.extend_from_slice(&bytes[..bytes.len().min(room)]);
             }
+            OutputSink::Discard => {}
         }
     }
 
@@ -281,8 +300,34 @@ impl CmdShell {
     /// Report an error of the command running now: its message, and a
     /// return code of `RC_BUILTIN_FAILED` for a built-in.
     fn error(&self, msg: &str) {
-        self.writeln_attr(msg, ATTR_ERROR);
+        match &mut *self.error_sink.borrow_mut() {
+            ErrorSink::Screen | ErrorSink::Output => self.writeln_attr(msg, ATTR_ERROR),
+            ErrorSink::File(f) => { let _ = f.write_all(format!("{msg}\r\n").as_bytes()); }
+            ErrorSink::Discard => {}
+        }
         self.failed.set(true);
+    }
+
+    /// The sink a `>` / `2>` redirection to `path` opens: the screen for
+    /// `CON`, nothing for `NUL` (code review 2026-12-03: `> NUL` made a
+    /// file), else the file inside a drive (never the guest's string as a
+    /// host path, ADR-0066). `Err` is the message to show.
+    fn open_redirect(&self, path: &str, append: bool) -> Result<OutputSink, String> {
+        match super::vfs::DriveManager::check_device_name(path) {
+            Some("NUL") => return Ok(OutputSink::Discard),
+            Some("CON") => return Ok(OutputSink::Vio),
+            _ => {}
+        }
+        let host_path = self.shared.drive_mgr.lock_or_recover().resolve_new_host_path(path)
+            .ok_or_else(|| format!("Cannot open '{path}': not on a drive"))?;
+        std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .append(append)
+            .truncate(!append)
+            .open(&host_path)
+            .map(OutputSink::File)
+            .map_err(|e| format!("Cannot open '{path}': {e}"))
     }
 
     // ── Prompt ────────────────────────────────────────────────────────────────
@@ -353,24 +398,10 @@ impl CmdShell {
 
         // Validate and prepare stdout sink (but keep errors going to Vio during setup).
         let final_sink = if let Some((ref path, append)) = parsed.stdout_redir {
-            // Inside a drive only: a path that does not map is an error,
-            // never the guest's string used as a host path (ADR-0066).
-            let host_path = self.shared.drive_mgr.lock_or_recover().resolve_new_host_path(path);
-            let Some(host_path) = host_path else {
-                self.writeln_attr(&format!("Cannot open '{path}': not on a drive"), ATTR_ERROR);
-                self.last_rc.set(RC_BUILTIN_FAILED);
-                return None;
-            };
-            match std::fs::OpenOptions::new()
-                .write(true)
-                .create(true)
-                .append(append)
-                .truncate(!append)
-                .open(&host_path)
-            {
-                Ok(f) => Some(OutputSink::File(f)),
-                Err(e) => {
-                    self.writeln_attr(&format!("Cannot open '{}': {e}", path), ATTR_ERROR);
+            match self.open_redirect(path, append) {
+                Ok(sink) => Some(sink),
+                Err(msg) => {
+                    self.writeln_attr(&msg, ATTR_ERROR);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -378,9 +409,26 @@ impl CmdShell {
         } else {
             None
         };
+        let error_sink = match parsed.stderr_redir {
+            None => None,
+            Some(parse::ErrRedir::Stdout) => Some(ErrorSink::Output),
+            Some(parse::ErrRedir::File(ref path, append)) => match self.open_redirect(path, append) {
+                Ok(OutputSink::File(f)) => Some(ErrorSink::File(f)),
+                Ok(OutputSink::Discard) => Some(ErrorSink::Discard),
+                Ok(_) => Some(ErrorSink::Screen),
+                Err(msg) => {
+                    self.writeln_attr(&msg, ATTR_ERROR);
+                    self.last_rc.set(RC_BUILTIN_FAILED);
+                    return None;
+                }
+            },
+        };
 
         // Prepare stdin source.
-        let initial_stdin = if let Some(ref path) = parsed.stdin_file {
+        let initial_stdin = if let Some(ref path) = parsed.stdin_file
+            && super::vfs::DriveManager::check_device_name(path) == Some("NUL") {
+            Some(InputSource::Data(VecDeque::new()))
+        } else if let Some(ref path) = parsed.stdin_file {
             let host_path = {
                 let dm = self.shared.drive_mgr.lock_or_recover();
                 dm.resolve_to_host_path(path)
@@ -408,6 +456,7 @@ impl CmdShell {
         // pipe) comes back after it.
         let mut saved_input = initial_stdin.map(|src| self.input_source.replace(src));
         let saved_output = final_sink.map(|sink| self.output_sink.replace(sink));
+        let saved_error = error_sink.map(|sink| self.error_sink.replace(sink));
 
         let n = segments.len();
         let mut result = None;
@@ -444,6 +493,7 @@ impl CmdShell {
         }
 
         if let Some(output) = saved_output { self.output_sink.replace(output); }
+        if let Some(error) = saved_error { self.error_sink.replace(error); }
         // Putting the input back closes a pipe nobody read to its end, so a
         // program still writing into it gets an error, not a wait.
         if let Some(input) = saved_input { self.input_source.replace(input); }
@@ -852,6 +902,30 @@ mod tests {
         let content = std::fs::read_to_string(&host).unwrap_or_default();
         assert!(content.contains("line1"), "file should contain 'line1'");
         assert!(content.contains("line2"), "file should contain 'line2' after append");
+    }
+
+    /// Code review 2026-12-03: `> NUL` is the null device, not a file, and
+    /// `2>` takes the error messages.
+    #[test]
+    fn nul_is_a_device_and_errors_follow_2_redirections() {
+        let (loader, drive) = loader_with_drive_c();
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        shell.execute_line("echo gone > NUL");
+        shell.execute_line("echo gone too > C:\\SUB\\nul.txt");
+        assert_eq!(std::fs::read_dir(drive.path()).unwrap().count(), 0, "no file made");
+        shell.execute_line("cd C:\\NOPE 2> errs.txt");
+        let errs = std::fs::read_to_string(drive.path().join("errs.txt")).unwrap_or_default();
+        assert!(!errs.is_empty(), "the error went to the file");
+        assert_ne!(shell.last_rc.get(), 0);
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line("cd C:\\NOPE 2> NUL");
+        assert!(buffered(&shell).is_empty(), "the error went nowhere");
+        shell.execute_line("cd C:\\NOPE > both.txt 2>&1");
+        let both = std::fs::read_to_string(drive.path().join("both.txt")).unwrap_or_default();
+        assert!(!both.is_empty(), "2>&1 follows the output");
+        shell.execute_line("echo x < NUL > in.txt");
+        let text = std::fs::read_to_string(drive.path().join("in.txt")).unwrap_or_default();
+        assert_eq!(text.trim(), "x", "< NUL opens: {text:?}");
     }
 
     /// A redirection never names a host file outside the drives: a host

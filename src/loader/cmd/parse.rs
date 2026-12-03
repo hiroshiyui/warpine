@@ -11,6 +11,28 @@ pub struct ParsedCommand {
     pub stdin_file: Option<String>,
     /// `> file` or `>> file` stdout redirect: (path, append)
     pub stdout_redir: Option<(String, bool)>,
+    /// `2> file`, `2>> file` or `2>&1`: where error output goes.
+    pub stderr_redir: Option<ErrRedir>,
+}
+
+/// Where `2>` sends a program's error output (standard error, handle 2).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ErrRedir {
+    /// `2> file` / `2>> file`: (path, append).
+    File(String, bool),
+    /// `2>&1`: where standard output goes.
+    Stdout,
+}
+
+/// The file name after a redirection operator at `*i` (spaces skipped).
+fn redirect_name(chars: &[char], i: &mut usize) -> String {
+    while *i < chars.len() && chars[*i] == ' ' { *i += 1; }
+    let mut fname = String::new();
+    while *i < chars.len() && !matches!(chars[*i], ' ' | '<' | '>' | '|') {
+        fname.push(chars[*i]);
+        *i += 1;
+    }
+    fname
 }
 
 /// Parse `/C` / `/K` flags and extract the optional initial command.
@@ -128,6 +150,7 @@ pub fn parse_command(line: &str) -> ParsedCommand {
     let mut segments: Vec<String> = Vec::new();
     let mut stdin_file: Option<String> = None;
     let mut stdout_redir: Option<(String, bool)> = None;
+    let mut stderr_redir: Option<ErrRedir> = None;
 
     let mut current = String::new();
     let mut in_quote = false;
@@ -165,27 +188,32 @@ pub fn parse_command(line: &str) -> ParsedCommand {
             i += 1;
             continue;
         }
+        // `2>`, `2>>`, `2>&1` at the start of a word: standard error
+        // (code review 2026-12-03: `2` became an argument).
+        if ch == '2' && chars.get(i + 1) == Some(&'>') && (i == 0 || chars[i - 1] == ' ') {
+            i += 2;
+            let append = chars.get(i) == Some(&'>');
+            if append { i += 1; }
+            if chars.get(i) == Some(&'&') && chars.get(i + 1) == Some(&'1') {
+                i += 2;
+                stderr_redir = Some(ErrRedir::Stdout);
+                continue;
+            }
+            let fname = redirect_name(&chars, &mut i);
+            if !fname.is_empty() { stderr_redir = Some(ErrRedir::File(fname, append)); }
+            continue;
+        }
         if ch == '>' {
             let append = i + 1 < chars.len() && chars[i + 1] == '>';
             if append { i += 1; }
             i += 1;
-            while i < chars.len() && chars[i] == ' ' { i += 1; }
-            let mut fname = String::new();
-            while i < chars.len() && !matches!(chars[i], ' ' | '<' | '>' | '|') {
-                fname.push(chars[i]);
-                i += 1;
-            }
+            let fname = redirect_name(&chars, &mut i);
             if !fname.is_empty() { stdout_redir = Some((fname, append)); }
             continue;
         }
         if ch == '<' {
             i += 1;
-            while i < chars.len() && chars[i] == ' ' { i += 1; }
-            let mut fname = String::new();
-            while i < chars.len() && !matches!(chars[i], ' ' | '<' | '>' | '|') {
-                fname.push(chars[i]);
-                i += 1;
-            }
+            let fname = redirect_name(&chars, &mut i);
             if !fname.is_empty() { stdin_file = Some(fname); }
             continue;
         }
@@ -197,7 +225,7 @@ pub fn parse_command(line: &str) -> ParsedCommand {
         segments.push(last);
     }
 
-    ParsedCommand { segments, stdin_file, stdout_redir }
+    ParsedCommand { segments, stdin_file, stdout_redir, stderr_redir }
 }
 
 /// The condition of an `IF` command.
@@ -461,6 +489,22 @@ mod tests {
         let p = parse_command("echo hello >> log.txt");
         assert_eq!(p.segments, vec!["echo hello"]);
         assert_eq!(p.stdout_redir, Some(("log.txt".to_string(), true)));
+    }
+
+    #[test]
+    fn test_parse_command_stderr_redirects() {
+        let p = parse_command("prog a2 2>err.txt");
+        assert_eq!(p.segments, vec!["prog a2"]);
+        assert_eq!(p.stderr_redir, Some(ErrRedir::File("err.txt".into(), false)));
+        let p = parse_command("prog > out 2>&1");
+        assert_eq!(p.stdout_redir, Some(("out".into(), false)));
+        assert_eq!(p.stderr_redir, Some(ErrRedir::Stdout));
+        let p = parse_command("prog 2>> log");
+        assert_eq!(p.stderr_redir, Some(ErrRedir::File("log".into(), true)));
+        let p = parse_command("echo 1+2>x");
+        assert_eq!(p.segments, vec!["echo 1+2"], "a 2 inside a word is no handle");
+        assert_eq!(p.stdout_redir, Some(("x".into(), false)));
+        assert_eq!(p.stderr_redir, None);
     }
 
     #[test]

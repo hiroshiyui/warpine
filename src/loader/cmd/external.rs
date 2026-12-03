@@ -261,6 +261,25 @@ impl CmdShell {
         let _ = self.start_in_background(cmd, slot, word);
     }
 
+    /// A program's standard error, as `2>` says: a file, nothing, the
+    /// output's file for `2>&1` (the shell's own standard error when the
+    /// output is the screen or a pipe), else the shell's own.
+    fn child_stderr(&self) -> std::process::Stdio {
+        use std::process::Stdio;
+        let file = |f: &std::fs::File| f.try_clone().map_or_else(|_| Stdio::inherit(), Stdio::from);
+        match &*self.error_sink.borrow() {
+            ErrorSink::Screen => Stdio::inherit(),
+            ErrorSink::File(f) => file(f),
+            ErrorSink::Discard => Stdio::null(),
+            ErrorSink::Output if self.feeds_next.get() => Stdio::inherit(),
+            ErrorSink::Output => match &*self.output_sink.borrow() {
+                OutputSink::File(f) => file(f),
+                OutputSink::Discard => Stdio::null(),
+                _ => Stdio::inherit(),
+            },
+        }
+    }
+
     /// Spawn `warpine <prog_path> [args...]` as a child process and relay its
     /// stdout through the current output sink. A pipe or `< file` before it
     /// is its standard input; else it shares the shell's. Returns its
@@ -269,7 +288,7 @@ impl CmdShell {
         let Some((mut cmd, slot)) = self.child_command(prog_path, args) else { return RC_BUILTIN_FAILED };
 
         cmd.stdout(std::process::Stdio::piped())
-           .stderr(std::process::Stdio::inherit());
+           .stderr(self.child_stderr());
 
         // The bytes of a pipe or `< file` go to the program's standard
         // input, which then ends; they are used up either way. The output
