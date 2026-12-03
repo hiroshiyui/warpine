@@ -18,6 +18,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **`FIND.EXE`, `SORT.EXE` and `MORE.EXE`** (ADR-0152 addendum): the Command Reference's filters as command-line tools in `C:\WARPINE\BIN` — `FIND [/V] [/C] [/N] [/I] "string" [file ...]`, `SORT [/R] [/+n]`, and `MORE`, which stops after each screenful at `-- More --` until a key is pressed — for CMD.EXE's pipes and `<` redirection (`type x | sort | more`).
 
+### Fixed
+
+- **Pull-down accelerators**: a menu-bar pull-down row's text after a tab ("~New\tCtrl+N") is drawn as its accelerator at the row's right, as pop-up menus already did, not as a tab glyph.
+
 ## [0.0.25] - 2026-12-03
 
 ### Added

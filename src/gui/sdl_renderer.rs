@@ -431,6 +431,15 @@ use super::popup_menu::{MENU_EDGE_COLOR, SUBMENU_ARROW_X, draw_submenu_arrow};
 use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_HILITE_COLOR, MENU_DISABLED_TEXT};
 /// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark.
 const PULLDOWN_CHECK_X: i32 = 14;
+/// Room between a pull-down row's accelerator text and the check mark's
+/// place.
+const PULLDOWN_ACCEL_GAP: i32 = 4;
+
+/// A pull-down item's text split at its first tab: the label, and the
+/// accelerator text shown at the row's right ("~New\tCtrl+N").
+fn pulldown_text(text: &str) -> (&str, &str) {
+    text.split_once('\t').unwrap_or((text, ""))
+}
 
 /// What a PM program says on stderr when its desktop server is gone.
 pub const DESKTOP_LOST_NOTICE: &str =
@@ -541,8 +550,15 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
             if !child.children.is_empty() {
                 draw_submenu_arrow(buf, buf_w, dx1 - SUBMENU_ARROW_X, row_top + row_h / 2, color);
             }
-            draw_text_screen(buf, buf_w, buf_h, drop_x + 4, row_top + text_dy, &menu_label(&child.text),
-                             color, FontSpec { cjk, ..FontSpec::SYSTEM });
+            // Text after a tab is the item's accelerator, right-aligned
+            // before the check mark's place (as in pop-up menus).
+            let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
+            let (label, accel) = pulldown_text(&child.text);
+            draw_text_screen(buf, buf_w, buf_h, drop_x + 4, row_top + text_dy, &menu_label(label), color, spec);
+            if !accel.is_empty() {
+                let ax = dx1 - PULLDOWN_CHECK_X - PULLDOWN_ACCEL_GAP - font::text_width(accel, spec);
+                draw_text_screen(buf, buf_w, buf_h, ax, row_top + text_dy, accel, color, spec);
+            }
         }
     }
 }
@@ -4670,6 +4686,13 @@ mod compositor_tests {
         assert_eq!(owning_frame(&wm, button), Some(frame));
         assert_eq!(owning_frame(&wm, loose), None, "not drawn by the compositor");
         assert_eq!(owning_frame(&wm, 0xDEAD), None, "unknown window");
+    }
+
+    #[test]
+    fn a_pulldown_rows_accelerator_follows_its_tab() {
+        assert_eq!(pulldown_text("~New\tCtrl+N"), ("~New", "Ctrl+N"));
+        assert_eq!(pulldown_text("Save ~as..."), ("Save ~as...", ""));
+        assert_eq!(pulldown_text("a\tb\tc"), ("a", "b\tc"));
     }
 
     #[test]
