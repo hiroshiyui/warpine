@@ -50,6 +50,20 @@ pub const HOST_NOT_FOUND: u32 = 1;
 pub const TRY_AGAIN: u32 = 2;
 pub const NO_RECOVERY: u32 = 3;
 pub const NO_DATA: u32 = 4;
+/// The program's own database files in `%ETC%`, as OS/2 TCP/IP names them.
+pub const ETC_HOSTS: &str = "HOSTS";
+pub const ETC_NETWORKS: &str = "NETWORKS";
+pub const ETC_SERVICES: &str = "SERVICES";
+/// File `name` in the directory `etc` (an `ETC` variable's value, an OS/2
+/// path) on the session's drives, its first `MAX_DB_FILE` bytes; None
+/// when it is not there.
+pub fn read_etc_file(shared: &super::SharedState, etc: &str, name: &str) -> Option<Vec<u8>> {
+    let etc = etc.trim().trim_end_matches(['\\', '/']);
+    if etc.is_empty() { return None; }
+    let host = shared.drive_mgr.lock_or_recover().resolve_to_host_path(&format!("{etc}\\{name}"))?;
+    std::fs::metadata(&host).ok()?.is_file().then(|| super::resolver::read_bounded(host))
+}
+
 /// The most services `getservent` lists.
 const MAX_SERVICES: usize = 4096;
 /// libc's services cursor is process-wide state: one reader at a time.
@@ -229,20 +243,59 @@ impl super::Loader {
         self.shared.socket_mgr.lock_or_recover().h_errno
     }
 
-    /// setservent: start the services database over, reading it from the
-    /// host the first time.
+    /// The program's own TCP/IP database file `%ETC%\<name>` (OS/2 TCP/IP
+    /// keeps `HOSTS`, `NETWORKS` and `SERVICES` in the directory `ETC`
+    /// names), its first `MAX_DB_FILE` bytes; None when `ETC` is unset or
+    /// the file is not on a drive.
+    pub(crate) fn etc_file(&self, name: &str) -> Option<Vec<u8>> {
+        read_etc_file(&self.shared, &self.environment_value("ETC")?, name)
+    }
+
+    /// The services database: `%ETC%\SERVICES` when the program has one,
+    /// else the host's (name, port in network order, protocol).
+    fn services_database(&self) -> Vec<(String, i32, String)> {
+        match self.etc_file(ETC_SERVICES) {
+            Some(text) => super::resolver::parse_services(&text).into_iter()
+                .map(|(name, _, port, proto)| (name, port, proto)).collect(),
+            None => host_services(),
+        }
+    }
+
+    /// A service from `%ETC%\SERVICES` by name or alias (and protocol,
+    /// when one is given); `Err(())` when the program has no such file, so
+    /// the host's database answers.
+    pub(crate) fn etc_service_by_name(&self, name: &str, proto: &str) -> Result<Option<(String, i32, String)>, ()> {
+        let text = self.etc_file(ETC_SERVICES).ok_or(())?;
+        Ok(super::resolver::parse_services(&text).into_iter()
+            .find(|(n, aliases, _, p)| (n == name || aliases.iter().any(|a| a == name)) && (proto.is_empty() || p == proto))
+            .map(|(n, _, port, p)| (n, port, p)))
+    }
+
+    /// A service from `%ETC%\SERVICES` by port (network order) and
+    /// protocol; `Err(())` when the program has no such file.
+    pub(crate) fn etc_service_by_port(&self, port: i32, proto: &str) -> Result<Option<(String, i32, String)>, ()> {
+        let text = self.etc_file(ETC_SERVICES).ok_or(())?;
+        Ok(super::resolver::parse_services(&text).into_iter()
+            .find(|(_, _, p, pr)| *p == port && (proto.is_empty() || pr == proto))
+            .map(|(n, _, port, p)| (n, port, p)))
+    }
+
+    /// setservent: start the services database over, reading it the first
+    /// time.
     pub fn net_setservent(&self) -> u32 {
+        let fresh = self.shared.socket_mgr.lock_or_recover().services.is_none().then(|| self.services_database());
         let mut sockets = self.shared.socket_mgr.lock_or_recover();
-        if sockets.services.is_none() { sockets.services = Some(host_services()); }
+        if let Some(db) = fresh { sockets.services = Some(db); }
         sockets.serv_cursor = 0;
         0
     }
 
     /// getservent: the next service, or 0 at the end of the database.
     pub fn net_getservent(&self) -> u32 {
+        let fresh = self.shared.socket_mgr.lock_or_recover().services.is_none().then(|| self.services_database());
         let next = {
             let mut sockets = self.shared.socket_mgr.lock_or_recover();
-            if sockets.services.is_none() { sockets.services = Some(host_services()); }
+            if let Some(db) = fresh { sockets.services = Some(db); }
             let i = sockets.serv_cursor;
             let entry = sockets.services.as_ref().and_then(|v| v.get(i).cloned());
             if entry.is_some() { sockets.serv_cursor += 1; }
@@ -261,10 +314,11 @@ impl super::Loader {
 
     // ── The host and network databases, the resolver (resolver.rs) ─────
 
-    /// sethostent(stayopen): read the host's `/etc/hosts` and start at its
-    /// first entry.
+    /// sethostent(stayopen): read `%ETC%\HOSTS`, else the host's
+    /// `/etc/hosts`, and start at its first entry.
     pub fn net_sethostent(&self) -> u32 {
-        let hosts = super::resolver::parse_hosts(&super::resolver::read_bounded("/etc/hosts"));
+        let text = self.etc_file(ETC_HOSTS).unwrap_or_else(|| super::resolver::read_bounded("/etc/hosts"));
+        let hosts = super::resolver::parse_hosts(&text);
         let mut sockets = self.shared.socket_mgr.lock_or_recover();
         sockets.hosts = Some(hosts);
         sockets.host_cursor = 0;
@@ -292,13 +346,15 @@ impl super::Loader {
         0
     }
 
-    fn host_networks() -> Vec<(String, u32)> {
-        super::resolver::parse_networks(&super::resolver::read_bounded("/etc/networks"))
+    /// `%ETC%\NETWORKS`, else the host's `/etc/networks`.
+    fn host_networks(&self) -> Vec<(String, u32)> {
+        let text = self.etc_file(ETC_NETWORKS).unwrap_or_else(|| super::resolver::read_bounded("/etc/networks"));
+        super::resolver::parse_networks(&text)
     }
 
-    /// setnetent(stayopen): read the host's `/etc/networks`.
+    /// setnetent(stayopen): read the networks database.
     pub fn net_setnetent(&self) -> u32 {
-        let nets = Self::host_networks();
+        let nets = self.host_networks();
         let mut sockets = self.shared.socket_mgr.lock_or_recover();
         sockets.networks = Some(nets);
         sockets.net_cursor = 0;
@@ -329,14 +385,14 @@ impl super::Loader {
     /// getnetbyname(name): the network of that name, or 0.
     pub fn net_getnetbyname(&self, p: u32) -> u32 {
         let name = self.read_guest_string(p);
-        Self::host_networks().into_iter().find(|(n, _)| *n == name)
+        self.host_networks().into_iter().find(|(n, _)| *n == name)
             .map_or(0, |(n, net)| self.write_netent_to_scratch(&n, net))
     }
 
     /// getnetbyaddr(net, type): the network of that number (AF_INET), or 0.
     pub fn net_getnetbyaddr(&self, net: u32, kind: u32) -> u32 {
         if kind != libc::AF_INET as u32 { return 0; }
-        Self::host_networks().into_iter().find(|&(_, n)| n == net)
+        self.host_networks().into_iter().find(|&(_, n)| n == net)
             .map_or(0, |(n, net)| self.write_netent_to_scratch(&n, net))
     }
 

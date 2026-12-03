@@ -8,6 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **TCP/IP's database files in `%ETC%`**: as OS/2 TCP/IP keeps them, a program's `%ETC%\HOSTS` answers `gethostbyname` / `gethostbyaddr` (names and aliases, any case) before the host's resolver, and is what `gethostent` walks; `%ETC%\NETWORKS` and `%ETC%\SERVICES` stand for the host's networks and services databases; rxSock's `SockGetHostByName` / `SockGetHostByAddr` read the same `HOSTS`. Without them the host's files answer, as before (`samples/etc_files_test`).
+- **DNS answers over TCP**: an answer cut short over UDP (TC, RFC 1035 §4.1.1) is asked for again over TCP (§4.2.2), so `res_send`, `res_query` and `res_search` return answers longer than 512 bytes.
+
 - **`FIND.EXE`, `SORT.EXE` and `MORE.EXE`** (ADR-0152 addendum): the Command Reference's filters as command-line tools in `C:\WARPINE\BIN` — `FIND [/V] [/C] [/N] [/I] "string" [file ...]`, `SORT [/R] [/+n]`, and `MORE`, which stops after each screenful at `-- More --` until a key is pressed — for CMD.EXE's pipes and `<` redirection (`type x | sort | more`).
 
 ## [0.0.25] - 2026-12-03

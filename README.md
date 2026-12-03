@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2764 unit tests and 294 integration tests (these need /dev/kvm)
+cargo test                                  # 2768 unit tests and 295 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -158,6 +158,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 - [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](doc/adr/0070-som-ordinals-from-osfree.md)); nothing else of it is used.
 - IBM's rxSock documentation, `RXSOCK.DOC` (1.0, in the [archive EDM/2 links](https://www.edm2.com/index.php/RxSock)) — REXX sockets (ADR-0153); only the documentation is read.
 - IBM's [*OS/2 Procedures Language 2/REXX* reference](https://www.os2.kr/komh/os2books/rexx/index.html) (os2.kr) — REXXUTIL's screen, keyboard, EA and INI functions (ADR-0084 addendum).
+- [RFC 1035](https://www.rfc-editor.org/rfc/rfc1035) — DNS messages, for the resolver (`res_*`): queries, the TC flag and messages over TCP with their two-byte length (§4.2.2).
 - [RFC 791](https://www.rfc-editor.org/rfc/rfc791), [RFC 792](https://www.rfc-editor.org/rfc/rfc792) and [RFC 1071](https://www.rfc-editor.org/rfc/rfc1071) — the IPv4 header, ICMP and the Internet checksum, for raw ICMP sockets and `PING.EXE` (ADR-0152).
 - The [Universal Declaration of Human Rights](https://www.un.org/en/about-us/universal-declaration-of-human-rights) (United Nations) — the long text that `samples/pm_mle_scroll_test` scrolls through.
 - A [screenshot of OS/2 Warp 3](https://en.wikipedia.org/wiki/File:Os2-warp-3.png) (Wikipedia) — the default colours, measured from it (ADR-0149).

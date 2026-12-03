@@ -7,11 +7,16 @@
 //! - `sethostent` / `gethostent` / `endhostent` walk the host's
 //!   `/etc/hosts`, `setnetent` / `getnetent` / `endnetent`,
 //!   `getnetbyname` / `getnetbyaddr` its `/etc/networks` — the host's
-//!   databases, as the services and `gethostbyname` already are (Warpine's
-//!   choice: OS/2 reads `%ETC%\HOSTS` and `%ETC%\NETWORKS`). IPv4 only.
+//!   databases, unless the program's `%ETC%` directory has its own
+//!   `HOSTS` / `NETWORKS` file, as OS/2 TCP/IP keeps them there; then that
+//!   file is read instead (`%ETC%\SERVICES` likewise for the services).
+//!   `gethostbyname` / `gethostbyaddr` look in `%ETC%\HOSTS` first, then
+//!   ask the host's resolver. IPv4 only.
 //! - `res_mkquery` builds a standard query (RFC 1035 §4.1); `res_send`
 //!   sends a message over UDP to the host's name servers (`/etc/resolv.conf`,
-//!   port 53, two rounds, five seconds each) and returns the answer;
+//!   port 53, two rounds, five seconds each) and returns the answer; an
+//!   answer cut short (TC, RFC 1035 §4.1.1) is asked again over TCP
+//!   (§4.2.2), up to 65535 bytes;
 //!   `res_query`, `res_search` (the search list for a name without a dot)
 //!   and `res_querydomain` build, send and check the answer, setting
 //!   `h_errno`. `res_init` reads nothing ahead of time: every call reads
@@ -20,7 +25,8 @@
 //! The parsers here are pure and bounded; everything read is treated as
 //! untrusted.
 
-use std::net::{Ipv4Addr, SocketAddr, UdpSocket};
+use std::io::{Read, Write};
+use std::net::{Ipv4Addr, SocketAddr, TcpStream, UdpSocket};
 use std::time::Duration;
 
 use super::inet_names::{pack_name, parse_inet_network};
@@ -33,6 +39,8 @@ pub const MAX_DB_ENTRIES: usize = 4096;
 pub const MAX_DB_NAME: usize = 255;
 /// Largest DNS message over UDP (RFC 1035 §2.3.4).
 pub const MAX_UDP_MESSAGE: usize = 512;
+/// Largest DNS message over TCP: its two-byte length prefix (§4.2.2).
+pub const MAX_TCP_MESSAGE: usize = u16::MAX as usize;
 /// The most name servers and search domains used.
 const MAX_SERVERS: usize = 3;
 const MAX_SEARCH: usize = 6;
@@ -43,6 +51,8 @@ const ROUNDS: usize = 2;
 /// Header fields (RFC 1035 §4.1.1).
 const HEADER_LEN: usize = 12;
 const FLAG_RD: u16 = 0x0100;
+/// TC, "truncated": in the header's third byte.
+const FLAG_TC_BYTE2: u8 = 0x02;
 const RCODE_MASK: u8 = 0x0F;
 pub const RCODE_NXDOMAIN: u8 = 3;
 /// `res_mkquery`'s only op Warpine builds.
@@ -68,6 +78,45 @@ pub fn parse_hosts(text: &[u8]) -> Vec<(String, [u8; 4])> {
     fields(text).filter_map(|f| {
         let ip: Ipv4Addr = std::str::from_utf8(f[0]).ok()?.parse().ok()?;
         Some((name_of(f.get(1)?)?, ip.octets()))
+    }).take(MAX_DB_ENTRIES).collect()
+}
+
+/// A hosts file's IPv4 entries with all their names: the official name
+/// first, then the aliases.
+pub fn parse_hosts_names(text: &[u8]) -> Vec<(Vec<String>, [u8; 4])> {
+    fields(text).filter_map(|f| {
+        let ip: Ipv4Addr = std::str::from_utf8(f[0]).ok()?.parse().ok()?;
+        let names: Vec<String> = f[1..].iter().filter_map(|n| name_of(n)).collect();
+        (!names.is_empty()).then(|| (names, ip.octets()))
+    }).take(MAX_DB_ENTRIES).collect()
+}
+
+/// The hosts file entry naming `name` (by its name or an alias, any case):
+/// its official name and address.
+pub fn hosts_by_name(text: &[u8], name: &str) -> Option<(String, [u8; 4])> {
+    let name = name.trim_end_matches('.');
+    parse_hosts_names(text).into_iter()
+        .find(|(names, _)| names.iter().any(|n| n.trim_end_matches('.').eq_ignore_ascii_case(name)))
+        .map(|(mut names, ip)| (names.swap_remove(0), ip))
+}
+
+/// The official name of the hosts file's first entry for address `ip`.
+pub fn hosts_by_addr(text: &[u8], ip: [u8; 4]) -> Option<String> {
+    parse_hosts_names(text).into_iter().find(|(_, a)| *a == ip).map(|(mut names, _)| names.swap_remove(0))
+}
+
+/// A services file (`name port/protocol aliases`): each service's name,
+/// aliases, port (network order, as `s_port` holds it) and protocol.
+pub type Service = (String, Vec<String>, i32, String);
+
+pub fn parse_services(text: &[u8]) -> Vec<Service> {
+    fields(text).filter_map(|f| {
+        let name = name_of(f[0])?;
+        let (port, proto) = std::str::from_utf8(f.get(1)?).ok()?.split_once('/')?;
+        let port: u16 = port.parse().ok()?;
+        let proto = name_of(proto.as_bytes()).filter(|p| !p.is_empty())?;
+        let aliases = f[2..].iter().filter_map(|a| name_of(a)).collect();
+        Some((name, aliases, i32::from(port.to_be()), proto))
     }).take(MAX_DB_ENTRIES).collect()
 }
 
@@ -131,10 +180,47 @@ pub fn search_names(name: &str, search: &[String]) -> Vec<String> {
     out
 }
 
+/// Whether answer `a` was cut to fit a UDP message (TC).
+pub fn is_truncated(a: &[u8]) -> bool {
+    a.len() >= HEADER_LEN && a[2] & FLAG_TC_BYTE2 != 0
+}
+
+/// `msg` sent to `server` over TCP (RFC 1035 §4.2.2: each message after
+/// its length in two bytes); the reply that answers it (same id), or None.
+/// The whole exchange takes at most `wait`.
+pub fn tcp_exchange(msg: &[u8], server: SocketAddr, wait: Duration) -> Option<Vec<u8>> {
+    if msg.len() < HEADER_LEN || msg.len() > MAX_TCP_MESSAGE { return None; }
+    let deadline = std::time::Instant::now() + wait;
+    let left = || Some(deadline.saturating_duration_since(std::time::Instant::now())).filter(|d| !d.is_zero());
+    let mut sock = TcpStream::connect_timeout(&server, left()?).ok()?;
+    sock.set_write_timeout(left()).ok()?;
+    let mut out = (msg.len() as u16).to_be_bytes().to_vec();
+    out.extend_from_slice(msg);
+    sock.write_all(&out).ok()?;
+    let mut read = |buf: &mut [u8]| -> Option<()> {
+        let mut got = 0;
+        while got < buf.len() {
+            sock.set_read_timeout(left()).ok()?;
+            match sock.read(&mut buf[got..]) {
+                Ok(0) | Err(_) => return None,
+                Ok(n) => got += n,
+            }
+        }
+        Some(())
+    };
+    let mut len = [0u8; 2];
+    read(&mut len)?;
+    let mut reply = vec![0u8; usize::from(u16::from_be_bytes(len))];
+    read(&mut reply)?;
+    (reply.len() >= HEADER_LEN && reply[0..2] == msg[0..2]).then_some(reply)
+}
+
 /// Send `msg` to each of `servers` in turn, `ROUNDS` times over, and
-/// return the first reply that answers it (same id). Each server gets
-/// `wait` in all: stray packets do not extend it (security audit
-/// 2026-11-25: a timeout per receive let a flood keep a call waiting).
+/// return the first reply that answers it (same id); one cut short (TC)
+/// is asked for again over TCP from the same server, and kept as it is
+/// when that fails. Each server gets `wait` in all: stray packets do not
+/// extend it (security audit 2026-11-25: a timeout per receive let a
+/// flood keep a call waiting).
 pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration) -> Option<Vec<u8>> {
     if msg.len() < HEADER_LEN || msg.len() > MAX_UDP_MESSAGE { return None; }
     let id = u16::from_be_bytes([msg[0], msg[1]]);
@@ -149,7 +235,11 @@ pub fn exchange(msg: &[u8], servers: &[SocketAddr], wait: Duration) -> Option<Ve
                 if left.is_zero() || sock.set_read_timeout(Some(left)).is_err() { break; }
                 let Ok((n, from)) = sock.recv_from(&mut buf) else { break };
                 if from == *server && n >= HEADER_LEN && buf[0..2] == id.to_be_bytes() {
-                    return Some(buf[..n].to_vec());
+                    let reply = buf[..n].to_vec();
+                    if is_truncated(&reply) && let Some(full) = tcp_exchange(msg, *server, wait) {
+                        return Some(full);
+                    }
+                    return Some(reply);
                 }
             }
         }
@@ -174,8 +264,7 @@ pub fn host_resolver() -> (Vec<SocketAddr>, Vec<String>) {
 }
 
 /// The first `MAX_DB_FILE` bytes of host file `path` (empty when unreadable).
-pub fn read_bounded(path: &str) -> Vec<u8> {
-    use std::io::Read;
+pub fn read_bounded(path: impl AsRef<std::path::Path>) -> Vec<u8> {
     let mut out = Vec::new();
     if let Ok(f) = std::fs::File::open(path) {
         let _ = f.take(MAX_DB_FILE as u64).read_to_end(&mut out);
@@ -199,6 +288,76 @@ mod tests {
         let many = "1.2.3.4 h\n".repeat(MAX_DB_ENTRIES + 10);
         assert_eq!(parse_hosts(many.as_bytes()).len(), MAX_DB_ENTRIES);
         assert!(parse_hosts(format!("1.2.3.4 {}\n", "x".repeat(MAX_DB_NAME + 1)).as_bytes()).is_empty());
+    }
+
+    #[test]
+    fn hosts_files_answer_by_name_alias_and_address() {
+        let text = b"127.0.0.1 localhost\r\n10.1.2.3 Server.Example srv files # main\r\n::1 six\r\n10.1.2.3 other\r\n";
+        assert_eq!(hosts_by_name(text, "srv"), Some(("Server.Example".to_string(), [10, 1, 2, 3])));
+        assert_eq!(hosts_by_name(text, "server.example."), Some(("Server.Example".to_string(), [10, 1, 2, 3])));
+        assert_eq!(hosts_by_name(text, "six"), None, "IPv6 entries are left out");
+        assert_eq!(hosts_by_name(b"10.0.0.1 abs.example.\n", "abs.example"), Some(("abs.example.".to_string(), [10, 0, 0, 1])),
+                   "a name written with its final dot");
+        assert_eq!(hosts_by_addr(text, [10, 1, 2, 3]), Some("Server.Example".to_string()), "the first entry");
+        assert_eq!(hosts_by_addr(text, [10, 9, 9, 9]), None);
+    }
+
+    #[test]
+    fn services_files_give_ports_in_network_order() {
+        let s = parse_services(b"# x\r\nftp 21/tcp\r\nwww 80/tcp http web\r\nbad 99999/tcp\r\nnoproto 7\r\nempty 7/\r\n");
+        assert_eq!(s, [("ftp".to_string(), vec![], i32::from(21u16.to_be()), "tcp".to_string()),
+                       ("www".to_string(), vec!["http".to_string(), "web".to_string()], i32::from(80u16.to_be()),
+                        "tcp".to_string())]);
+    }
+
+    /// A UDP answer with TC set is asked for again over TCP from the same
+    /// server (RFC 1035 §4.2.2), whose longer answer is returned.
+    #[test]
+    fn a_truncated_answer_is_asked_again_over_tcp() {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = udp.local_addr().unwrap();
+        let tcp = std::net::TcpListener::bind(addr).unwrap();
+        let t = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (n, from) = udp.recv_from(&mut buf).unwrap();
+            let mut cut = buf[..n].to_vec();
+            cut[2] |= 0x80 | FLAG_TC_BYTE2;
+            udp.send_to(&cut, from).unwrap();
+            let (mut conn, _) = tcp.accept().unwrap();
+            let mut len = [0u8; 2];
+            conn.read_exact(&mut len).unwrap();
+            let mut q = vec![0u8; usize::from(u16::from_be_bytes(len))];
+            conn.read_exact(&mut q).unwrap();
+            let mut full = q.clone();
+            full[2] |= 0x80;
+            full.resize(1000, 0xAA);
+            let mut out = (full.len() as u16).to_be_bytes().to_vec();
+            out.extend_from_slice(&full);
+            conn.write_all(&out).unwrap();
+        });
+        let q = make_query(0x5151, b"big.test", 1, 1).unwrap();
+        let a = exchange(&q, &[addr], Duration::from_secs(2)).unwrap();
+        t.join().unwrap();
+        assert_eq!(a.len(), 1000, "the answer over TCP, longer than a UDP message");
+        assert!(!is_truncated(&a));
+        assert_eq!(answer_status(&a, 0x5151), Some((0, 0)));
+    }
+
+    /// When the server takes no TCP, the cut answer is kept.
+    #[test]
+    fn a_truncated_answer_stays_when_tcp_fails() {
+        let udp = UdpSocket::bind("127.0.0.1:0").unwrap();
+        let addr = udp.local_addr().unwrap();
+        let t = std::thread::spawn(move || {
+            let mut buf = [0u8; 512];
+            let (n, from) = udp.recv_from(&mut buf).unwrap();
+            buf[2] |= 0x80 | FLAG_TC_BYTE2;
+            udp.send_to(&buf[..n], from).unwrap();
+        });
+        let q = make_query(0x6161, b"big.test", 1, 1).unwrap();
+        let a = exchange(&q, &[addr], Duration::from_secs(2)).unwrap();
+        t.join().unwrap();
+        assert!(is_truncated(&a));
     }
 
     #[test]

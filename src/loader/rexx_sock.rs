@@ -166,20 +166,28 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             if rc != 0 { return fail(errno()); }
             SockReply { rc: 0, addr: Some(from_sockaddr(&sa)), ..Default::default() }
         }
-        SockCall::HostByName { name } => {
+        SockCall::HostByName { name, etc } => {
             let text = String::from_utf8_lossy(&name).into_owned();
-            let found = format!("{text}:0").to_socket_addrs().ok()
-                .and_then(|mut a| a.find_map(|a| match a { std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()), _ => None }));
+            // %ETC%\HOSTS first, then the host's resolver, as gethostbyname.
+            let own = etc_hosts(shared, etc.as_deref()).and_then(|h| super::resolver::hosts_by_name(&h, &text));
+            let found = own.map(|(n, a)| (n.into_bytes(), a)).or_else(|| {
+                format!("{text}:0").to_socket_addrs().ok()
+                    .and_then(|mut a| a.find_map(|a| match a { std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()), _ => None }))
+                    .map(|a| (name.clone(), a))
+            });
             match found {
-                Some(addr) => SockReply { rc: 0, host: Some(HostEntry { name, aliases: Vec::new(), addr }), ..Default::default() },
+                Some((name, addr)) => SockReply { rc: 0, host: Some(HostEntry { name, aliases: Vec::new(), addr }), ..Default::default() },
                 None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
             }
         }
-        SockCall::HostByAddr { addr } => match super::tcpip::reverse_name(addr) {
-            // The host's own resolver names the address, as gethostbyaddr does.
-            Some(name) => SockReply { rc: 0, host: Some(HostEntry { name: name.into_bytes(), aliases: Vec::new(), addr }), ..Default::default() },
-            None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
-        },
+        SockCall::HostByAddr { addr, etc } => {
+            // %ETC%\HOSTS, then the host's own resolver, as gethostbyaddr.
+            let own = etc_hosts(shared, etc.as_deref()).and_then(|h| super::resolver::hosts_by_addr(&h, addr));
+            match own.or_else(|| super::tcpip::reverse_name(addr)) {
+                Some(name) => SockReply { rc: 0, host: Some(HostEntry { name: name.into_bytes(), aliases: Vec::new(), addr }), ..Default::default() },
+                None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
+            }
+        }
         SockCall::HostId => {
             // gethostid's value, in network order as OS/2's is.
             // SAFETY: plain gethostid(3).
@@ -187,4 +195,10 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             SockReply { rc: 0, addr: Some(SockAddr { addr: id.to_ne_bytes(), port: 0 }), ..Default::default() }
         }
     }
+}
+
+/// The `HOSTS` file in the directory an `ETC` value names, if any.
+fn etc_hosts(shared: &SharedState, etc: Option<&[u8]>) -> Option<Vec<u8>> {
+    let etc = String::from_utf8_lossy(etc?).into_owned();
+    super::tcpip_util::read_etc_file(shared, &etc, super::tcpip_util::ETC_HOSTS)
 }

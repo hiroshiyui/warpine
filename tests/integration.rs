@@ -1307,6 +1307,30 @@ fn test_tcpip_utility_routines_by_name() {
     assert!(out.contains("netutil_test: 39 passed, 0 failed"), "netutil_test did not run every check:\n{out}");
 }
 
+/// etc_files_test: TCP/IP's database files in %ETC% (CONFIG.SYS's
+/// `SET ETC=`): gethostbyname / gethostbyaddr / gethostent read HOSTS,
+/// getnetbyname / getnetent NETWORKS, getservbyname / getservbyport /
+/// getservent SERVICES; other names still reach the host's resolver.
+#[test]
+fn tcpip_database_files_in_etc() {
+    if !can_run("samples/etc_files_test/etc_files_test.exe") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine").join("drive_c");
+    let etc = drive_c.join("MPTN").join("ETC");
+    std::fs::create_dir_all(&etc).expect("mkdir");
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET ETC=C:\\MPTN\\ETC\r\n").expect("config.sys");
+    std::fs::write(etc.join("HOSTS"), "# test\r\n192.0.2.7 testbox.warpine.example tbox\r\n192.0.2.8 other\r\n")
+        .expect("HOSTS");
+    std::fs::write(etc.join("NETWORKS"), "warpine-net 198.51.100\r\n").expect("NETWORKS");
+    std::fs::write(etc.join("SERVICES"), "warpinesvc 4711/tcp wsvc\r\n").expect("SERVICES");
+    let data_home = dir.path().display().to_string();
+    let (out, code) = run_sample_env("samples/etc_files_test/etc_files_test.exe", 20,
+                                     &[("XDG_DATA_HOME", data_home.as_str())]);
+    let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
+    assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
+    assert!(out.contains("etc_files_test: 13 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
+}
+
 /// socket_test: SO32DLL loaded at run time, sockets over loopback, with
 /// `select` on the OS/2 TCP/IP `fd_set` (a count and socket numbers).
 #[test]

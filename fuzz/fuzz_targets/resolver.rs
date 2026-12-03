@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! The resolver's parsers (src/loader/resolver.rs, src/loader/inet_names.rs):
 //! a DNS answer comes from the network, the host's `/etc/hosts`,
-//! `/etc/networks` and `/etc/resolv.conf` are outside Warpine's control, and
+//! `/etc/networks` and `/etc/resolv.conf` are outside Warpine's control, the
+//! program's `%ETC%\HOSTS`, `NETWORKS` and `SERVICES` are its own, and
 //! the names and address strings come from the program. The first byte picks
 //! the input's kind: 0 a DNS message (every name in it expanded and skipped,
-//! the header checked), 1 the hosts file, 2 the networks file, 3
-//! `resolv.conf`, 4 a name or address string (packed and expanded back,
-//! parsed and printed back).
+//! the header checked), 1 a hosts file (with all its names, looked up), 2 a
+//! networks file, 3 `resolv.conf`, 4 a name or address string (packed and
+//! expanded back, parsed and printed back), 5 a services file.
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -67,6 +68,14 @@ fuzz_target!(|data: &[u8]| {
             let hosts = parse_hosts(rest);
             assert!(hosts.len() <= MAX_DB_ENTRIES);
             assert!(hosts.iter().all(|(n, _)| !n.is_empty() && n.len() <= MAX_DB_NAME));
+            let all = parse_hosts_names(rest);
+            assert!(all.len() <= MAX_DB_ENTRIES);
+            assert!(all.iter().all(|(names, _)| !names.is_empty() && names.iter().all(|n| n.len() <= MAX_DB_NAME)));
+            if let Some((names, ip)) = all.first() {
+                let (found, at) = hosts_by_name(rest, &names[names.len() - 1]).expect("a listed name is found");
+                assert!(!found.is_empty());
+                assert!(hosts_by_addr(rest, *ip).is_some() && hosts_by_addr(rest, at).is_some());
+            }
         }
         2 => {
             let nets = parse_networks(rest);
@@ -78,6 +87,12 @@ fuzz_target!(|data: &[u8]| {
             assert!(servers.len() <= 3 && search.len() <= 6);
         }
         4 => name(rest),
+        5 => {
+            let services = parse_services(rest);
+            assert!(services.len() <= MAX_DB_ENTRIES);
+            assert!(services.iter().all(|(n, aliases, _, p)| !n.is_empty() && n.len() <= MAX_DB_NAME
+                && !p.is_empty() && aliases.iter().all(|a| a.len() <= MAX_DB_NAME)));
+        }
         _ => {}
     }
 });

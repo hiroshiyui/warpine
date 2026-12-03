@@ -218,7 +218,7 @@ impl super::Loader {
     }
 
     /// The value of `name` in the process environment (`pib_pchenv`).
-    fn environment_value(&self, name: &str) -> Option<String> {
+    pub(crate) fn environment_value(&self, name: &str) -> Option<String> {
         /// Bound on the environment walked.
         const MAX_ENVIRONMENT: u32 = 64 * 1024;
         let start = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET)?;

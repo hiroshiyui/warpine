@@ -188,10 +188,10 @@ pub fn call(i: &mut Interp, entry: &[u8], a: Args) -> Option<R<Vec<u8>>> {
             b"SOCKGETHOSTBYNAME" | b"SOCKGETHOSTBYADDR" => {
                 count(n, a, 2, 2)?;
                 let call = if entry == b"SOCKGETHOSTBYNAME" {
-                    SockCall::HostByName { name: req(a, 0).trim_ascii().to_vec() }
+                    SockCall::HostByName { name: req(a, 0).trim_ascii().to_vec(), etc: i.host.get_env(b"ETC") }
                 } else {
                     match parse_dotted(req(a, 0)) {
-                        Some(addr) => SockCall::HostByAddr { addr },
+                        Some(addr) => SockCall::HostByAddr { addr, etc: i.host.get_env(b"ETC") },
                         None => return done(i, SockReply { rc: 1, h_errno: 1, ..Default::default() }).map(|_| b"1".to_vec()),
                     }
                 };

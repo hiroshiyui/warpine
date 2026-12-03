@@ -1291,6 +1291,12 @@ impl super::Loader {
         let hostname = self.read_guest_string(name_ptr);
         debug!("gethostbyname(\"{}\")", hostname);
 
+        // The program's own %ETC%\HOSTS first, as OS/2 TCP/IP reads it.
+        if let Some(text) = self.etc_file(super::tcpip_util::ETC_HOSTS)
+            && let Some((name, ip)) = super::resolver::hosts_by_name(&text, &hostname) {
+            return self.write_hostent_to_scratch(&name, ip);
+        }
+
         // Resolve via Rust's std::net (delegates to getaddrinfo on Linux).
         let addr = match format!("{}:0", hostname).to_socket_addrs() {
             Ok(mut addrs) => {
@@ -1334,9 +1340,12 @@ impl super::Loader {
             return 0;
         }
         let ip: [u8; 4] = [ip_bytes[0], ip_bytes[1], ip_bytes[2], ip_bytes[3]];
-        // The host's resolver names the address (/etc/hosts, then DNS); an
-        // address nothing names is not found, as BSD's gethostbyaddr says.
-        match reverse_name(ip) {
+        // %ETC%\HOSTS first, then the host's resolver (/etc/hosts, then
+        // DNS); an address nothing names is not found, as BSD's
+        // gethostbyaddr says.
+        let own = self.etc_file(super::tcpip_util::ETC_HOSTS)
+            .and_then(|text| super::resolver::hosts_by_addr(&text, ip));
+        match own.or_else(|| reverse_name(ip)) {
             Some(hostname) => self.write_hostent_to_scratch(&hostname, ip),
             None => {
                 let mut sockets = self.shared.socket_mgr.lock_or_recover();
@@ -1371,6 +1380,12 @@ impl super::Loader {
         debug!("getservbyname(\"{}\", \"{}\")", svc_name, proto_str);
 
         // Use libc's getservbyname (thread-unsafe but acceptable for single-threaded guest callers).
+        if let Ok(own) = self.etc_service_by_name(&svc_name, &proto_str) {
+            return match own {
+                Some((name, port, proto)) => self.write_servent_to_scratch(&name, port, &proto),
+                None => { self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL); 0 }
+            };
+        }
         let c_name  = std::ffi::CString::new(svc_name.as_str()).unwrap_or_default();
         let c_proto_owned = if proto_str.is_empty() {
             None
@@ -1395,6 +1410,12 @@ impl super::Loader {
     pub fn so_getservbyport(&self, port: u32, proto_ptr: u32) -> u32 {
         let proto_str = if proto_ptr != 0 { self.read_guest_string(proto_ptr) } else { String::new() };
         debug!("getservbyport(port={}, proto=\"{}\")", port, proto_str);
+        if let Ok(own) = self.etc_service_by_port(port as i32, &proto_str) {
+            return match own {
+                Some((name, port, proto)) => self.write_servent_to_scratch(&name, port, &proto),
+                None => { self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_INVAL); 0 }
+            };
+        }
 
         let c_proto_owned = if proto_str.is_empty() {
             None

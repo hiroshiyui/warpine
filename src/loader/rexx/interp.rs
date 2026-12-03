@@ -124,8 +124,9 @@ pub enum SockCall {
     Close { s: i64 },
     PeerName { s: i64 },
     SockName { s: i64 },
-    HostByName { name: Vec<u8> },
-    HostByAddr { addr: [u8; 4] },
+    /// `etc`: the environment's `ETC` value, whose `HOSTS` file answers first.
+    HostByName { name: Vec<u8>, etc: Option<Vec<u8>> },
+    HostByAddr { addr: [u8; 4], etc: Option<Vec<u8>> },
     HostId,
 }
 
