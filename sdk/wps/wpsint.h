@@ -83,6 +83,8 @@ void wrp_wps_tree_children( HWND cnr, PMINIRECORDCORE rec );
  * this process, or a DRM_OS2FILE item's file (awakened: *awoken, the caller
  * unlocks it); NULL for any other item. */
 WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awoken );
+/* A program's parameters with a dropped file's name (wppgm.c). */
+BOOL wrp_wps_drop_params( const char *params, const char *file, char *out, ULONG size );
 /* The DRAGINFO a view drags from record rec (wpfolder.c): every selected
  * record when rec is selected, else rec alone; NULL if none. */
 PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec );

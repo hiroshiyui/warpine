@@ -128,6 +128,7 @@ typedef LHANDLE HSTR, *PHSTR;
 #define DO_LINK       0x0018
 #define DO_MOVE       0x0020
 #define DO_DEFAULT    0xBFFE
+#define DO_UNKNOWN    0xBFFF
 #define DC_CONTAINER  0x0008
 
 #define DOR_NODROP     0

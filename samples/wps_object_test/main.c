@@ -165,6 +165,8 @@ static BOOL make_file( const char *name, const char *text )
     return( TRUE );
 }
 
+static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set );
+
 static BOOL exists( const char *name )
 {
     FILESTATUS3 st;
@@ -1095,6 +1097,7 @@ static void view_checks( void )
         }
         check( "WM_APPTERMINATENOTIFY: a run that ended is no longer open",
                a != NULLHANDLE && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
+        drop_on_program( hab, prog, &set );
         _wpFree( prog );
     program_done:;
     }
@@ -1583,6 +1586,67 @@ static void settings_checks( void )
     WinTerminate( hab );
 }
 
+/* Wait (up to 10 s) until `prog` runs no program. */
+static void wait_for_runs( HAB hab, WPObject *prog )
+{
+    QMSG q;
+    int  i;
+    for( i = 0; i < 100 && _wpFindUseItem( prog, USAGE_OPENVIEW, NULL ); i++ ) {
+        while( WinPeekMsg( hab, &q, NULLHANDLE, 0, 0, PM_REMOVE ) ) WinDispatchMsg( hab, &q );
+        DosSleep( 100 );
+    }
+}
+
+/* The size of file `name`, or -1. */
+static LONG file_size( const char *name )
+{
+    FILESTATUS3 fs;
+    return( DosQueryPathInfo( name, FIL_STANDARD, &fs, sizeof( fs ) ) ? -1 : (LONG)fs.cbFile );
+}
+
+/* A file dropped on the program object `prog` (details `set`), as from
+ * another program (its path), and on a shadow of it: each starts the
+ * program with the file's name in place of "%*" ("dropped" mode writes
+ * "dropped" into it); the name holds a space, so it is quoted. */
+static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set )
+{
+    WPObject *file, *sh;
+    PDRAGINFO pdi;
+    DRAGITEM  it;
+    MRESULT   mr;
+    set->pszParameters = "dropped %*";
+    _wpSetProgDetails( (WPProgram *)prog, set );
+    make_file( "DROP ME.TXT", "x" );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "DROP ME.TXT" );
+    pdi = DrgAllocDraginfo( 1 );
+    memset( &it, 0, sizeof( it ) );
+    if( !file || !pdi || !_wpFormatDragItem( file, &it ) ) {
+        check( "drop on a program: a file to drop", FALSE );
+        return;
+    }
+    DrgSetDragitem( pdi, &it, sizeof( it ), 0 );
+    pdi->hwndSource = NULLHANDLE;
+    pdi->usOperation = DO_DEFAULT;
+    mr = _wpDragOver( prog, NULLHANDLE, pdi );
+    check( "wpDragOver: a program object takes a file", SHORT1FROMMR( mr ) == DOR_DROP );
+    check( "wpDrop: the program started with the file's name",
+           (LONG)_wpDrop( prog, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+    wait_for_runs( hab, prog );
+    check( "... which it wrote into (the quoted name in place of %*)", file_size( "DROP ME.TXT" ) == 7 );
+    make_file( "DROP ME.TXT", "x" );
+    sh = _wpCreateShadowObject( prog, NULL, FALSE );
+    check( "wpDragOver: a shadow asks its program object",
+           sh && SHORT1FROMMR( _wpDragOver( sh, NULLHANDLE, pdi ) ) == DOR_DROP );
+    check( "wpDrop: dropped on the shadow, the program started",
+           sh && (LONG)_wpDrop( sh, NULLHANDLE, pdi, DrgQueryDragitemPtr( pdi, 0 ) ) == RC_DROP_ITEMCOMPLETE );
+    wait_for_runs( hab, prog );
+    check( "... and wrote into the file", file_size( "DROP ME.TXT" ) == 7 );
+    if( sh ) _wpDelete( sh, 0 );
+    DrgDeleteDraginfoStrHandles( pdi );
+    DrgFreeDraginfo( pdi );
+    _wpDelete( file, 0 );
+}
+
 int main( int argc, char **argv )
 {
     Note  *note, *plain;
@@ -1596,6 +1660,7 @@ int main( int argc, char **argv )
     /* The program objects' runs of this program: end at once, or wait. */
     if( argc > 1 && strcmp( argv[1], "noop" ) == 0 ) return( 0 );
     if( argc > 1 && strcmp( argv[1], "wait" ) == 0 ) { DosSleep( 10000 ); return( 0 ); }
+    if( argc > 2 && strcmp( argv[1], "dropped" ) == 0 ) return( make_file( argv[2], "dropped" ) ? 0 : 1 );
     NoteNewClass( Note_MajorVersion, Note_MinorVersion );
     WPProgramNewClass( WPProgram_MajorVersion, WPProgram_MinorVersion );
     CardNewClass( Card_MajorVersion, Card_MinorVersion );

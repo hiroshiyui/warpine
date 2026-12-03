@@ -39,6 +39,8 @@ interface WPShadow : WPAbstract
         wpViewObject: override;
         wpMenuItemSelected: override;
         wpCreateShadowObject: override;
+        wpDragOver: override;
+        wpDrop: override;
     };
 #endif
 };

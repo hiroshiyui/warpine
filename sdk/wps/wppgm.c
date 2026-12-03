@@ -15,11 +15,17 @@
  *   (WinTerminateApp). Opening it again starts another copy.
  * - Its settings notebook has the Program page (ADR-0144, wpsettings.c)
  *   above WPObject's.
+ * - A file system object dropped on it (wpDragOver / wpDrop) starts the
+ *   program with the file's fully qualified name: in place of each "%*"
+ *   of the parameters, else after them, quoted when it holds a space
+ *   (Warpine's reading of the OS/2 program settings' "%*"; unverified).
+ *   Each dropped file starts a copy of its own.
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
 #include <string.h>
 #include "wppgm.ih"
+#include "wpfsys.h"
 #include "wpsint.h"
 
 /* WPProgram's saved values: class "WPProgram", these keys. */
@@ -43,6 +49,9 @@
 #define PGM_ENV_MAX      8192
 
 #define PGM_NOTIFY_CLASS "WrpProgramNotify"
+
+/* The longest parameters a dropped file's name is put into. */
+#define PGM_PARAMS_MAX   ( 2 * CCHMAXPATH + PGM_VALUE_MAX )
 
 static char *dup_string( const char *s )
 {
@@ -325,15 +334,14 @@ static MRESULT EXPENTRY notify_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
-SOM_Scope HWND SOMLINK wppg_wpOpen( WPProgram *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
+/* Start the program with `params` (NULL: its own), a running view. */
+static HAPP start_program( WPProgram *somSelf, PSZ params )
 {
     WPProgramData *somThis = WPProgramGetData( somSelf );
     PROGDETAILS    pd;
     HAPP           happ;
     PUSEITEM       u;
     PVIEWITEM      v;
-    if( ulView == OPEN_DEFAULT ) ulView = _wpQueryDefaultView( somSelf );
-    if( ulView != OPEN_RUNNING ) return( WPProgram_parent_WPAbstract_wpOpen( somSelf, hwndCnr, ulView, param ) );
     if( !_exe ) return( NULLHANDLE );
     if( !_notify ) {
         WinRegisterClass( WinQueryAnchorBlock( HWND_DESKTOP ), PGM_NOTIFY_CLASS, notify_proc, 0, sizeof( ULONG ) );
@@ -347,7 +355,7 @@ SOM_Scope HWND SOMLINK wppg_wpOpen( WPProgram *somSelf, HWND hwndCnr, ULONG ulVi
     pd.progt.fbVisible = SHE_VISIBLE;
     pd.pszTitle = _wpQueryTitle( somSelf );
     pd.pszExecutable = _exe;
-    pd.pszParameters = _params;
+    pd.pszParameters = params ? params : _params;
     pd.pszStartupDir = _startDir;
     pd.pszEnvironment = (PSZ)_env;
     u = (PUSEITEM)_wpAllocMem( somSelf, sizeof( USEITEM ) + sizeof( VIEWITEM ), NULL );
@@ -361,7 +369,92 @@ SOM_Scope HWND SOMLINK wppg_wpOpen( WPProgram *somSelf, HWND hwndCnr, ULONG ulVi
     v->view = OPEN_RUNNING;
     v->handle = happ;
     _wpAddToObjUseList( somSelf, u );
-    return( (HWND)happ );
+    return( happ );
+}
+
+SOM_Scope HWND SOMLINK wppg_wpOpen( WPProgram *somSelf, HWND hwndCnr, ULONG ulView, ULONG param )
+{
+    if( ulView == OPEN_DEFAULT ) ulView = _wpQueryDefaultView( somSelf );
+    if( ulView != OPEN_RUNNING ) return( WPProgram_parent_WPAbstract_wpOpen( somSelf, hwndCnr, ulView, param ) );
+    return( (HWND)start_program( somSelf, NULL ) );
+}
+
+/* ---- Files dropped on it ---- */
+
+/* `params` with `file` in place of each "%*", else after them; `file`
+ * quoted when it holds a space. FALSE when it does not fit in `out`. */
+BOOL wrp_wps_drop_params( const char *params, const char *file, char *out, ULONG size )
+{
+    char        name[CCHMAXPATH + 2];
+    const char *p = params ? params : "";
+    ULONG       n = 0, len;
+    BOOL        put = FALSE;
+    if( strchr( file, ' ' ) ) {
+        if( strlen( file ) + 3 > sizeof( name ) ) return( FALSE );
+        name[0] = '"';
+        strcpy( name + 1, file );
+        strcat( name, "\"" );
+    } else {
+        if( strlen( file ) + 1 > sizeof( name ) ) return( FALSE );
+        strcpy( name, file );
+    }
+    len = (ULONG)strlen( name );
+    while( *p ) {
+        if( p[0] == '%' && p[1] == '*' ) {
+            if( n + len >= size ) return( FALSE );
+            memcpy( out + n, name, len );
+            n += len;
+            p += 2;
+            put = TRUE;
+        } else {
+            if( n + 1 >= size ) return( FALSE );
+            out[n++] = *p++;
+        }
+    }
+    if( !put ) {
+        if( n + len + 2 >= size ) return( FALSE );
+        if( n ) out[n++] = ' ';
+        memcpy( out + n, name, len );
+        n += len;
+    }
+    out[n] = '\0';
+    return( TRUE );
+}
+
+/* Every item must be a file system object (a file or a directory). */
+SOM_Scope MRESULT SOMLINK wppg_wpDragOver( WPProgram *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo )
+{
+    WPProgramData *somThis = WPProgramGetData( somSelf );
+    USHORT         i, n;
+    (void)hwndCnr;
+    if( !pdrgInfo || !_exe ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+    n = (USHORT)DrgQueryDragitemCount( pdrgInfo );
+    if( n == 0 ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+    for( i = 0; i < n; i++ ) {
+        BOOL      awoken;
+        WPObject *obj = wrp_wps_drag_object( pdrgInfo, DrgQueryDragitemPtr( pdrgInfo, i ), &awoken );
+        BOOL      file = obj && _somIsA( obj, _WPFileSystem );
+        if( obj && awoken ) _wpUnlockObject( obj );
+        if( !file ) return( MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+    }
+    return( MRFROM2SHORT( DOR_DROP, DO_UNKNOWN ) );
+}
+
+/* A dropped file: the program started with its name. */
+SOM_Scope MRESULT SOMLINK wppg_wpDrop( WPProgram *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+{
+    WPProgramData *somThis = WPProgramGetData( somSelf );
+    BOOL           awoken;
+    WPObject      *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken );
+    char           file[CCHMAXPATH], params[PGM_PARAMS_MAX];
+    HAPP           happ = NULLHANDLE;
+    (void)hwndCnr;
+    if( !obj ) return( (MRESULT)RC_DROP_ERROR );
+    if( _somIsA( obj, _WPFileSystem ) && _wpQueryFilename( (WPFileSystem *)obj, file, TRUE )
+        && wrp_wps_drop_params( _params, file, params, sizeof( params ) ) )
+        happ = start_program( somSelf, params );
+    if( awoken ) _wpUnlockObject( obj );
+    return( (MRESULT)( happ ? RC_DROP_ITEMCOMPLETE : RC_DROP_ERROR ) );
 }
 
 /* A running program is no window to switch to: another copy starts. */

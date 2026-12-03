@@ -64,6 +64,8 @@ interface WPProgram : WPAbstract
         wpSwitchTo: override;
         wpClose: override;
         wpAddSettingsPages: override;
+        wpDragOver: override;
+        wpDrop: override;
     };
 #endif
 };

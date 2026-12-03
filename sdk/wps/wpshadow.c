@@ -141,6 +141,19 @@ SOM_Scope BOOL SOMLINK wpsh_wpMenuItemSelected( WPShadow *somSelf, HWND hwndFram
     return( obj ? _wpMenuItemSelected( obj, hwndFrame, ulMenuId ) : FALSE );
 }
 
+/* What is dragged over or dropped on a shadow goes to its object. */
+SOM_Scope MRESULT SOMLINK wpsh_wpDragOver( WPShadow *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo )
+{
+    WPObject *obj = _wpQueryShadowedObject( somSelf, FALSE );
+    return( obj ? _wpDragOver( obj, hwndCnr, pdrgInfo ) : MRFROM2SHORT( DOR_NEVERDROP, 0 ) );
+}
+
+SOM_Scope MRESULT SOMLINK wpsh_wpDrop( WPShadow *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
+{
+    WPObject *obj = _wpQueryShadowedObject( somSelf, FALSE );
+    return( obj ? _wpDrop( obj, hwndCnr, pdrgInfo, pdrgItem ) : (MRESULT)RC_DROP_ERROR );
+}
+
 /* A shadow of a shadow is one of the original. */
 SOM_Scope WPObject *SOMLINK wpsh_wpCreateShadowObject( WPShadow *somSelf, WPFolder *Folder, BOOL fLock )
 {
