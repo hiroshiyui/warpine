@@ -225,6 +225,15 @@ The prompt shows the current drive and directory: `[C:\path] `.
 | `START` | `START ["title"] [/C\|/K\|/N] [/FS\|/WIN] [/I] [command]` | Start a session of its own and go on: no command or `/K` a new CMD.EXE that stays; `/C`, or a command that is not a program, CMD.EXE runs it and ends; a program (or `/N`) runs directly. `/FS` full screen, `/WIN` a window (each session opens its own window for now); `/I` the shell's environment, else the default. `/F` `/B` `/MAX` `/MIN` `/PM` and the title are accepted. |
 | `DETACH` | `DETACH <program> [args]` | Run a program in the background without a console (no input, output discarded) and write its process id; it counts as the shell's child until it ends. Not for scripts. |
 | `MOVE` | `MOVE <src> [dst]` | Move files (wildcards allowed) or one directory into a directory (the current one without `dst`), or one file to a new name, on one drive. An existing name is not replaced. |
+| `XCOPY` | `XCOPY src [dst] [/S] [/E] [/A] [/M] [/H] [/R] [/D:date]` | Copy a directory's files, or those a pattern names, into `dst` (the current directory without one; made when missing), extended attributes included. `/S` goes into the directories below, creating them on the target — without `/E` a directory nothing was copied into is not kept; `/A` only files with the archive bit, `/M` the same and clears it on the source; `/H` hidden and system files too; `/R` replaces read-only targets; `/D:date` (the country's order) files written on or after it; `/V`, `/P`, `/T`, `/O`, `/F` are accepted. Return codes 0, 1 (nothing found), 2 (some files failed), 4 (an error). |
+| `ATTRIB` | `ATTRIB [+R\|-R] [+A\|-A] [+S\|-S] [+H\|-H] [files] [/S]` | Show the attributes of files (all in the current directory without a name; `/S` the directories below too), as `A`, `S`, `H`, `R` columns before the path, or set and clear them. |
+| `TREE` | `TREE [d:][path] [/F]` | List every directory below the start (the current drive's root), each with its subdirectories, and with `/F` its files. |
+| `VOL` | `VOL [d: ...]` | The volume label and serial number of each drive named (the current one without any). |
+| `DATE` | `DATE [date]` | Show the date and ask for a new one (Enter keeps it), or set it, in the country's order (`mm-dd-yy` in the US; `/`, `.` or `-` between the parts; a two-digit year is 1980–2079). It moves the session clock (ADR-0039), never the host's. |
+| `TIME` | `TIME [hh[:mm[:ss[.cc]]]]` | Show the time and ask for a new one, or set it; the session clock, as DATE. |
+| `CHCP` | `CHCP [nnn]` | Show the process code page, or change it to any code page Warpine converts; the programs CMD starts afterwards take it. |
+| `VERIFY` | `VERIFY [ON\|OFF]` | Show or set the verify flag `DosQueryVerify` reports (writes are checked by the host's file system either way). |
+| `DPATH` | `DPATH [dirs \| ;]` | Show the data file search path (`No DPath.` when unset), set it, or clear it with `;`. |
 | `HELP` | `HELP` | List available commands. |
 | `EXIT` | `EXIT [code]` | Exit the shell with an optional numeric exit code (default 0), also from inside a script. |
 

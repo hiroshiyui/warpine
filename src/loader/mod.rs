@@ -542,6 +542,9 @@ pub struct SharedState {
     /// Whether the `GINFOSEG` refresher thread runs (`infoseg.rs`).
     pub infoseg_refresher: AtomicBool,
     pub exit_requested: AtomicBool,
+    /// The verify flag (`DosSetVerify`, CMD's `VERIFY`); writes are not
+    /// verified either way.
+    pub verify: AtomicBool,
     /// A VIO session may switch between its PM window and full screen with
     /// Alt+Home (the program is window-compatible); set by `run_vio_session`.
     pub vio_switchable: AtomicBool,
@@ -713,6 +716,7 @@ impl Loader {
             som: Default::default(),
             rexx_api: Default::default(),
             exit_requested: AtomicBool::new(false),
+            verify: AtomicBool::new(false),
             vio_switchable: AtomicBool::new(false),
             vio_switch_requested: AtomicBool::new(false),
             exit_code: AtomicI32::new(0),
@@ -845,6 +849,7 @@ impl Loader {
             som: Default::default(),
             rexx_api: Default::default(),
             exit_requested: AtomicBool::new(false),
+            verify: AtomicBool::new(false),
             vio_switchable: AtomicBool::new(false),
             vio_switch_requested: AtomicBool::new(false),
             exit_code:    AtomicI32::new(0),

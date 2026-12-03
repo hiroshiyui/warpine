@@ -1,0 +1,360 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The built-in CMD.EXE's file tools (IBM's Command Reference): ATTRIB,
+// TREE and XCOPY, all through the VFS so that they stay inside the drives.
+//
+// Unverified (Warpine's own): ATTRIB's and TREE's output layout; XCOPY's
+// messages, and /P, /T, /O and /F accepted without effect (it always copies
+// extended attributes, as COPY does).
+
+use super::*;
+use crate::loader::vfs::{FileAttribute, FileStatus};
+
+/// The most entries a tool walks (files and directories together).
+const MAX_ENTRIES: usize = 65536;
+/// How deep TREE and XCOPY /S go.
+const MAX_DEPTH: usize = 64;
+/// The attributes find_first should report everything with.
+const ALL: FileAttribute = FileAttribute(0x37);
+
+/// XCOPY's return codes.
+pub const XCOPY_OK: u32 = 0;
+pub const XCOPY_NONE_FOUND: u32 = 1;
+pub const XCOPY_SOME_FAILED: u32 = 2;
+pub const XCOPY_ERROR: u32 = 4;
+
+/// `dir` joined with `name`.
+fn join(dir: &str, name: &str) -> String {
+    if dir.is_empty() || dir.ends_with(['\\', '/', ':']) { format!("{dir}{name}") } else { format!("{dir}\\{name}") }
+}
+
+/// `path` split into its directory part (with the separator, or `X:`) and
+/// its last name.
+fn split_dir(path: &str) -> (&str, &str) {
+    match path.rfind(['\\', '/', ':']) {
+        Some(i) => (&path[..=i], &path[i + 1..]),
+        None => ("", path),
+    }
+}
+
+/// ATTRIB's changes: the attributes to set and to clear.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct AttribChange {
+    pub set: u32,
+    pub clear: u32,
+}
+
+/// An ATTRIB switch (`+R`, `-a` …): its change, or `None` for no switch.
+pub fn attrib_switch(arg: &str) -> Option<AttribChange> {
+    let b = arg.as_bytes();
+    if b.len() != 2 || !matches!(b[0], b'+' | b'-') { return None; }
+    let bit = match b[1].to_ascii_uppercase() {
+        b'R' => FileAttribute::READONLY.0,
+        b'H' => FileAttribute::HIDDEN.0,
+        b'S' => FileAttribute::SYSTEM.0,
+        b'A' => FileAttribute::ARCHIVE.0,
+        _ => return None,
+    };
+    Some(if b[0] == b'+' { AttribChange { set: bit, clear: 0 } } else { AttribChange { set: 0, clear: bit } })
+}
+
+/// How ATTRIB shows a file's attributes: A, S, H and R in their columns.
+pub fn attrib_columns(attrs: u32) -> String {
+    let on = |bit: FileAttribute, c: char| if attrs & bit.0 != 0 { c } else { ' ' };
+    format!("{}  {}{}{}", on(FileAttribute::ARCHIVE, 'A'), on(FileAttribute::SYSTEM, 'S'),
+            on(FileAttribute::HIDDEN, 'H'), on(FileAttribute::READONLY, 'R'))
+}
+
+/// XCOPY's switches.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct XcopyOptions {
+    pub subdirs: bool,
+    pub empty: bool,
+    pub archive_only: bool,
+    pub reset_archive: bool,
+    pub hidden: bool,
+    pub read_only: bool,
+    /// `/D:date`: files written on or after it, as a DOS date (`FDATE`).
+    pub since: Option<u16>,
+}
+
+/// A DOS `FDATE` (days since 1980) of a date.
+fn fdate(y: i32, m: u8, d: u8) -> u16 {
+    (((y - 1980).clamp(0, 127) as u16) << 9) | (u16::from(m) << 5) | u16::from(d)
+}
+
+/// XCOPY's arguments: the source, the target and the switches; `Err` with
+/// the message for a bad one. `fmt` is the country's date order.
+pub fn parse_xcopy(args: &[&str], fmt: u32) -> Result<(String, Option<String>, XcopyOptions), String> {
+    let mut o = XcopyOptions::default();
+    let mut paths = Vec::new();
+    for a in args {
+        if let Some(sw) = a.strip_prefix('/') {
+            let up = sw.to_ascii_uppercase();
+            match up.as_str() {
+                "S" => o.subdirs = true,
+                "E" => o.empty = true,
+                "A" => o.archive_only = true,
+                "M" => { o.archive_only = true; o.reset_archive = true; }
+                "H" => o.hidden = true,
+                "R" => o.read_only = true,
+                "V" | "P" | "T" | "O" | "F" => {}
+                _ if up.starts_with("D:") => {
+                    let (y, m, d) = super::system::parse_date(&sw[2..], fmt).ok_or_else(|| format!("Invalid date: {}", &sw[2..]))?;
+                    o.since = Some(fdate(y, m, d));
+                }
+                _ => return Err(format!("Invalid parameter: {a}")),
+            }
+        } else {
+            paths.push(a.to_string());
+        }
+    }
+    if o.empty && !o.subdirs { return Err("/E needs /S.".to_string()); }
+    match paths.len() {
+        1 => Ok((paths.remove(0), None, o)),
+        2 => { let t = paths.pop(); Ok((paths.remove(0), t, o)) }
+        _ => Err("The syntax of the command is incorrect.".to_string()),
+    }
+}
+
+impl CmdShell {
+    /// The entries of directory `dir` (files and directories, `.` and
+    /// `..` left out), with their status.
+    fn dir_entries(&self, dir: &str) -> Vec<(String, FileStatus)> {
+        let mut dm = self.shared.drive_mgr.lock_or_recover();
+        let Ok((handle, first)) = dm.find_first(&join(dir, "*"), ALL, 1) else { return Vec::new() };
+        let mut out = Vec::new();
+        let mut entry = Some(first);
+        while let Some(e) = entry {
+            if e.name != "." && e.name != ".." && out.len() < MAX_ENTRIES {
+                out.push((e.name.clone(), e.status.clone()));
+            }
+            entry = dm.find_next(handle).ok();
+        }
+        let _ = dm.find_close(handle);
+        out.sort_by_key(|(n, _)| n.to_uppercase());
+        out
+    }
+
+    /// The files under `dir` matching `pattern` (with `/S`, in its
+    /// subdirectories too), with their status.
+    fn files_matching(&self, dir: &str, pattern: &str, recurse: bool, depth: usize, out: &mut Vec<(String, FileStatus)>) {
+        let mut dm = self.shared.drive_mgr.lock_or_recover();
+        if let Ok((handle, first)) = dm.find_first(&join(dir, pattern), ALL, 1) {
+            let mut entry = Some(first);
+            while let Some(e) = entry {
+                if !e.status.attributes.contains(FileAttribute::DIRECTORY) && out.len() < MAX_ENTRIES {
+                    out.push((join(dir, &e.name), e.status.clone()));
+                }
+                entry = dm.find_next(handle).ok();
+            }
+            let _ = dm.find_close(handle);
+        }
+        drop(dm);
+        if recurse && depth < MAX_DEPTH {
+            for (name, st) in self.dir_entries(dir) {
+                if st.attributes.contains(FileAttribute::DIRECTORY) {
+                    self.files_matching(&join(dir, &name), pattern, true, depth + 1, out);
+                }
+            }
+        }
+    }
+
+    /// `ATTRIB [+-R] [+-A] [+-S] [+-H] [names] [/S]`: show the files'
+    /// attributes, or change them.
+    pub(super) fn cmd_attrib(&self, args: &[&str]) {
+        let mut change = AttribChange::default();
+        let (mut names, mut recurse) = (Vec::new(), false);
+        for a in args {
+            if let Some(c) = attrib_switch(a) {
+                change.set |= c.set;
+                change.clear |= c.clear;
+            } else if a.eq_ignore_ascii_case("/S") {
+                recurse = true;
+            } else if a.starts_with(['+', '-', '/']) {
+                self.error(&format!("Invalid parameter: {a}"));
+                return;
+            } else {
+                names.push(a.to_string());
+            }
+        }
+        if names.is_empty() { names.push("*".to_string()); }
+        for name in names {
+            let (dir, pattern) = split_dir(&name);
+            let dir = if dir.is_empty() { self.current_path() } else { dir.to_string() };
+            let mut files = Vec::new();
+            self.files_matching(&dir, if pattern.is_empty() { "*" } else { pattern }, recurse, 0, &mut files);
+            if files.is_empty() {
+                self.error(&format!("File not found: {name}"));
+                continue;
+            }
+            for (path, mut status) in files {
+                if change == AttribChange::default() {
+                    self.writeln(&format!("{}  {path}", attrib_columns(status.attributes.0)));
+                    continue;
+                }
+                status.attributes.0 = (status.attributes.0 | change.set) & !change.clear;
+                let r = self.shared.drive_mgr.lock_or_recover().set_path_info(&path, 1, &status);
+                if let Err(e) = r { self.error(&format!("Cannot change the attributes of {path}: {e:?}")); }
+            }
+        }
+    }
+
+    /// `TREE [d:][path] [/F]`: every directory below the start (the current
+    /// drive's root), with `/F` their files too.
+    pub(super) fn cmd_tree(&self, args: &[&str]) {
+        let files = args.iter().any(|a| a.eq_ignore_ascii_case("/F"));
+        let start = args.iter().find(|a| !a.starts_with('/')).map(|s| s.to_string());
+        let start = match start {
+            Some(s) if s.len() == 2 && s.ends_with(':') => format!("{s}\\"),
+            Some(s) => s,
+            None => format!("{}\\", &self.current_path()[..2]),
+        };
+        self.writeln("Directory PATH listing");
+        let mut seen = 0;
+        self.tree_level(&start, files, 0, &mut seen);
+    }
+
+    fn tree_level(&self, dir: &str, files: bool, depth: usize, seen: &mut usize) {
+        if depth > MAX_DEPTH || *seen >= MAX_ENTRIES { return; }
+        let entries = self.dir_entries(dir);
+        let (subdirs, plain): (Vec<_>, Vec<_>) = entries.into_iter()
+            .partition(|(_, s)| s.attributes.contains(FileAttribute::DIRECTORY));
+        *seen += subdirs.len() + plain.len();
+        self.writeln("");
+        self.writeln(&format!("Path: {dir}"));
+        self.writeln("");
+        let list = |label: &str, names: &[(String, FileStatus)]| {
+            if names.is_empty() {
+                self.writeln(&format!("{label:<18}None"));
+            }
+            for (i, (n, _)) in names.iter().enumerate() {
+                self.writeln(&format!("{:<18}{n}", if i == 0 { label } else { "" }));
+            }
+        };
+        list("Sub-directories:", &subdirs);
+        if files {
+            self.writeln("");
+            list("Files:", &plain);
+        }
+        for (name, _) in &subdirs {
+            self.tree_level(&join(dir, name), files, depth + 1, seen);
+        }
+    }
+
+    /// `XCOPY source [target] [/S] [/E] [/A] [/M] [/H] [/R] [/D:date]`:
+    /// copy files, with `/S` the directories below too (creating them on
+    /// the target; `/E` empty ones as well). Returns its return code.
+    pub(super) fn cmd_xcopy(&self, args: &[&str]) -> u32 {
+        let (source, target, o) = match parse_xcopy(args, self.shared.locale.date_fmt) {
+            Ok(p) => p,
+            Err(e) => { self.error(&e); return XCOPY_ERROR; }
+        };
+        // The source: a directory (all its files) or a pattern in one.
+        let (dir, pattern) = if self.is_dir_path(&source) {
+            (source.trim_end_matches(['\\', '/']).to_string(), "*".to_string())
+        } else {
+            let (d, p) = split_dir(&source);
+            (if d.is_empty() { self.current_path() } else { d.trim_end_matches(['\\', '/']).to_string() }, p.to_string())
+        };
+        let target = target.unwrap_or_else(|| self.current_path());
+        if !self.is_dir_path(&target) && let Err(e) = self.shared.drive_mgr.lock_or_recover().create_dir(&target) {
+            self.error(&format!("Cannot create {target}: {e:?}"));
+            return XCOPY_ERROR;
+        }
+        let (mut copied, mut failed) = (0usize, 0usize);
+        self.xcopy_dir(&dir, &pattern, &target, &o, 0, &mut copied, &mut failed);
+        self.writeln(&format!("{copied:>9} file(s) copied."));
+        match (copied, failed) {
+            (0, 0) => XCOPY_NONE_FOUND,
+            (_, 0) => XCOPY_OK,
+            _ => XCOPY_SOME_FAILED,
+        }
+    }
+
+    /// Whether `path` names an existing directory.
+    fn is_dir_path(&self, path: &str) -> bool {
+        let p = path.trim_end_matches(['\\', '/']);
+        let p = if p.len() == 2 && p.ends_with(':') { format!("{p}\\") } else { p.to_string() };
+        self.shared.drive_mgr.lock_or_recover().query_path_info(&p, 1)
+            .is_ok_and(|s| s.attributes.contains(FileAttribute::DIRECTORY))
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn xcopy_dir(&self, dir: &str, pattern: &str, target: &str, o: &XcopyOptions, depth: usize,
+                 copied: &mut usize, failed: &mut usize) {
+        let mut files = Vec::new();
+        self.files_matching(dir, pattern, false, 0, &mut files);
+        for (path, status) in files {
+            let a = status.attributes.0;
+            if !o.hidden && a & (FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0) != 0 { continue; }
+            if o.archive_only && a & FileAttribute::ARCHIVE.0 == 0 { continue; }
+            if o.since.is_some_and(|d| status.last_write_date < d) { continue; }
+            let dest = join(target, split_dir(&path).1);
+            if o.read_only {
+                let dm = self.shared.drive_mgr.lock_or_recover();
+                if let Ok(mut st) = dm.query_path_info(&dest, 1) && st.attributes.contains(FileAttribute::READONLY) {
+                    st.attributes.0 &= !FileAttribute::READONLY.0;
+                    let _ = dm.set_path_info(&dest, 1, &st);
+                }
+            }
+            self.writeln(&path);
+            let result = self.shared.drive_mgr.lock_or_recover().copy_file(&path, &dest);
+            match result {
+                Ok(()) => {
+                    *copied += 1;
+                    if o.reset_archive {
+                        let mut st = status.clone();
+                        st.attributes.0 &= !FileAttribute::ARCHIVE.0;
+                        let _ = self.shared.drive_mgr.lock_or_recover().set_path_info(&path, 1, &st);
+                    }
+                }
+                Err(e) => { *failed += 1; self.error(&format!("Cannot copy {path}: {e:?}")); }
+            }
+        }
+        if !o.subdirs || depth >= MAX_DEPTH { return; }
+        for (name, st) in self.dir_entries(dir) {
+            if !st.attributes.contains(FileAttribute::DIRECTORY) { continue; }
+            if !o.hidden && st.attributes.0 & FileAttribute::HIDDEN.0 != 0 { continue; }
+            let (from, to) = (join(dir, &name), join(target, &name));
+            let before = *copied;
+            if !self.is_dir_path(&to) && let Err(e) = self.shared.drive_mgr.lock_or_recover().create_dir(&to) {
+                *failed += 1;
+                self.error(&format!("Cannot create {to}: {e:?}"));
+                continue;
+            }
+            self.xcopy_dir(&from, pattern, &to, o, depth + 1, copied, failed);
+            // Without /E a directory nothing was copied into goes again.
+            if !o.empty && *copied == before {
+                let _ = self.shared.drive_mgr.lock_or_recover().delete_dir(&to);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attrib_switches_and_columns() {
+        assert_eq!(attrib_switch("+R"), Some(AttribChange { set: 1, clear: 0 }));
+        assert_eq!(attrib_switch("-a"), Some(AttribChange { set: 0, clear: 0x20 }));
+        assert_eq!(attrib_switch("+X"), None);
+        assert_eq!(attrib_switch("R"), None);
+        assert_eq!(attrib_columns(0x21), "A    R");
+        assert_eq!(attrib_columns(0x06), "   SH ");
+    }
+
+    #[test]
+    fn xcopy_takes_its_switches() {
+        let (s, t, o) = parse_xcopy(&["C:\\A", "C:\\B", "/S", "/e", "/M", "/D:12-01-26"], 0).unwrap();
+        assert_eq!((s.as_str(), t.as_deref()), ("C:\\A", Some("C:\\B")));
+        assert!(o.subdirs && o.empty && o.archive_only && o.reset_archive);
+        assert_eq!(o.since, Some(fdate(2026, 12, 1)));
+        assert!(parse_xcopy(&["A", "/E"], 0).is_err(), "/E needs /S");
+        assert!(parse_xcopy(&["A", "/Q"], 0).is_err());
+        assert!(parse_xcopy(&[], 0).is_err());
+        assert_eq!(parse_xcopy(&["A"], 0).unwrap().1, None);
+    }
+}

@@ -28,6 +28,8 @@ mod input;
 mod parse;
 mod prompt;
 mod rexx_host;
+mod system;
+mod filetools;
 
 use std::cell::{Cell, RefCell};
 use std::collections::VecDeque;
@@ -491,6 +493,9 @@ impl CmdShell {
             "ECHO" => { self.cmd_echo(raw); None }
             "PROMPT" => { self.cmd_prompt(raw); None }
             "PATH" => { self.cmd_path(raw); None }
+            "DPATH" => { self.cmd_dpath(raw); None }
+            "DATE" => { self.cmd_date(raw); None }
+            "TIME" => { self.cmd_time(raw); None }
             "DETACH" => { self.cmd_detach(&args); None }
             "START" => { self.cmd_start(rest); None }
             // `ECHO.` writes an empty line, `ECHO.text` the text.
@@ -518,6 +523,13 @@ impl CmdShell {
             "COPY" => { self.cmd_copy(&args); None }
             "REN" | "RENAME" => { self.cmd_ren(&args); None }
             "MOVE" => { self.cmd_move(&args); None }
+            "VOL" => { self.cmd_vol(&args); None }
+            "VERIFY" => { self.cmd_verify(&args); None }
+            "CHCP" => { self.cmd_chcp(&args); None }
+            "ATTRIB" => { self.cmd_attrib(&args); None }
+            "TREE" => { self.cmd_tree(&args); None }
+            // XCOPY leaves its own return codes (0, 1, 2, 4).
+            "XCOPY" => { let rc = self.cmd_xcopy(&args); self.last_rc.set(rc); return None; }
             "EXIT" => {
                 let code = args.first()
                     .and_then(|s| s.parse::<u32>().ok())
@@ -954,6 +966,127 @@ mod tests {
         assert!(text.starts_with("[C:\\] C:\\>"), "{text}");
         assert!(text.contains("rc=1\r\n[C:\\] "), "the failed CD's code, then the default again: {text}");
         assert!(!shell.env.borrow().iter().any(|(k, _)| k == "PROMPT"));
+    }
+
+    /// A shell over a drive C holding `files` (paths with `/`), writing
+    /// into a buffer.
+    fn shell_with(files: &[(&str, &str)]) -> (Loader, tempfile::TempDir, CmdShell) {
+        let (loader, drive) = loader_with_drive_c();
+        for (path, text) in files {
+            let host = drive.path().join(path);
+            if path.ends_with('/') {
+                std::fs::create_dir_all(&host).unwrap();
+            } else {
+                std::fs::create_dir_all(host.parent().unwrap()).unwrap();
+                std::fs::write(&host, text).unwrap();
+            }
+        }
+        let shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        (loader, drive, shell)
+    }
+
+    /// DATE and TIME set the session clock (never the host's) and show it;
+    /// without a value they ask for one, and an empty line keeps it.
+    #[test]
+    fn date_and_time_move_the_session_clock() {
+        use super::system::format_date;
+        let (loader, _d, mut shell) = shell_with(&[]);
+        // In the country's order (the host's locale chooses it).
+        let fmt = loader.shared.locale.date_fmt;
+        shell.execute_line(&format!("DATE {}", format_date(2030, 7, 4, fmt, '-')));
+        shell.execute_line("TIME 08:09:10");
+        let ms = loader.shared.clock.now_ms();
+        let lt = super::super::clock::unix_to_local(ms / 1000).unwrap();
+        assert_eq!((lt.year, lt.month, lt.day, lt.hours, lt.minutes), (2030, 7, 4, 8, 9));
+        let typed = format!("{}\r\n\r\n", format_date(2031, 12, 25, fmt, '-'));
+        *shell.input_source.borrow_mut() = InputSource::Data(typed.into_bytes().into());
+        shell.execute_line("DATE");
+        shell.execute_line("TIME");
+        let text = buffered(&shell);
+        let sep = loader.shared.locale.date_sep as char;
+        assert!(text.contains(&format!("The current date is: Thu {}", format_date(2030, 7, 4, fmt, sep))), "{text}");
+        assert!(text.contains("Enter the new date: ("), "{text}");
+        let tsep = loader.shared.locale.time_sep as char;
+        assert!(text.contains(&format!("The current time is:  8{tsep}09{tsep}")), "{text}");
+        let lt = super::super::clock::unix_to_local(loader.shared.clock.now_ms() / 1000).unwrap();
+        assert_eq!((lt.year, lt.month, lt.day, lt.hours), (2031, 12, 25, 8), "the date typed, the time kept");
+        shell.execute_line(&format!("DATE {}", format_date(2031, 2, 30, fmt, '-')));
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "no 30th of February");
+    }
+
+    /// VERIFY sets the flag DosQueryVerify reads; CHCP the process code
+    /// page; DPATH the data search path; VOL shows drive C's label.
+    #[test]
+    fn verify_chcp_dpath_and_vol() {
+        use std::sync::atomic::Ordering;
+        let (loader, _d, mut shell) = shell_with(&[]);
+        shell.execute_line("VERIFY ON");
+        assert!(loader.shared.verify.load(Ordering::Relaxed));
+        // DosQueryVerify reads the same flag; DosSetVerify takes 0 and 1 only.
+        const FLAG: u32 = 0x0002_0000;
+        assert_eq!(loader.dos_query_verify(FLAG), 0);
+        assert_eq!(loader.guest_read::<u32>(FLAG), Some(1));
+        assert_eq!(loader.dos_set_verify(2), super::super::constants::ERROR_INVALID_VERIFY_SWITCH);
+        assert_eq!(loader.dos_query_verify(0), super::super::constants::ERROR_INVALID_PARAMETER);
+        shell.execute_line("VERIFY");
+        shell.execute_line("VERIFY MAYBE");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED);
+        shell.execute_line("CHCP 850");
+        assert_eq!(loader.shared.active_codepage.load(Ordering::Relaxed), 850);
+        shell.execute_line("CHCP");
+        shell.execute_line("CHCP 12345");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED);
+        assert_eq!(loader.shared.active_codepage.load(Ordering::Relaxed), 850, "unchanged");
+        shell.execute_line("DPATH");
+        shell.execute_line("DPATH C:\\DATA");
+        shell.execute_line("DPATH");
+        shell.execute_line("VOL");
+        shell.execute_line("VOL Q:");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED, "no drive Q");
+        let text = buffered(&shell);
+        assert!(text.contains("VERIFY is on."), "{text}");
+        assert!(text.contains("Active code page: 850"), "{text}");
+        assert!(text.contains("No DPath.") && text.contains("DPATH=C:\\DATA"), "{text}");
+        assert!(text.contains("drive C") && text.contains("The Volume Serial Number is "), "{text}");
+    }
+
+    /// ATTRIB shows and changes the attributes, through subdirectories
+    /// with /S.
+    #[test]
+    fn attrib_shows_and_changes_attributes() {
+        let (loader, _d, mut shell) = shell_with(&[("A.TXT", "a"), ("SUB/B.TXT", "b")]);
+        shell.execute_line("ATTRIB +R +H A.TXT");
+        let st = loader.shared.drive_mgr.lock_or_recover().query_path_info("C:\\A.TXT", 1).unwrap();
+        assert_eq!(st.attributes.0 & 0x03, 0x03, "read-only and hidden");
+        shell.execute_line("ATTRIB -H A.TXT");
+        shell.execute_line("ATTRIB *.TXT /S");
+        let text = buffered(&shell);
+        assert!(text.contains("R  C:\\A.TXT") && !text.contains("H R  C:\\A.TXT"), "{text}");
+        assert!(text.contains("C:\\SUB\\B.TXT"), "/S reaches the subdirectory: {text}");
+        shell.execute_line("ATTRIB +Q A.TXT");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED);
+    }
+
+    /// TREE lists the directories (and with /F the files); XCOPY /S copies
+    /// a tree, leaving out empty directories unless /E, with its return
+    /// codes.
+    #[test]
+    fn tree_and_xcopy_walk_directories() {
+        let (_loader, drive, mut shell) = shell_with(&[("SRC/A.TXT", "a"), ("SRC/SUB/B.TXT", "b"), ("SRC/EMPTY/", "")]);
+        shell.execute_line("TREE C:\\SRC /F");
+        let text = buffered(&shell);
+        assert!(text.contains("Path: C:\\SRC\\SUB") && text.contains("Files:            B.TXT"), "{text}");
+        shell.execute_line("XCOPY C:\\SRC C:\\DST /S");
+        assert_eq!(shell.last_rc.get(), 0);
+        assert_eq!(std::fs::read_to_string(drive.path().join("DST/SUB/B.TXT")).unwrap(), "b");
+        assert!(!drive.path().join("DST/EMPTY").exists(), "no empty directory without /E");
+        shell.execute_line("XCOPY C:\\SRC C:\\DST2 /S /E");
+        assert!(drive.path().join("DST2/EMPTY").is_dir(), "/E keeps it");
+        shell.execute_line("XCOPY C:\\SRC\\*.NONE C:\\DST3");
+        assert_eq!(shell.last_rc.get(), 1, "no files found");
+        shell.execute_line("XCOPY C:\\SRC C:\\DST4 /E");
+        assert_eq!(shell.last_rc.get(), 4, "/E without /S");
     }
 
     /// PATH shows, sets and clears the search path.

@@ -19,6 +19,20 @@ pub(crate) fn is_supported_codepage(cp: u32) -> bool {
     SUPPORTED_CODEPAGES.contains(&cp)
 }
 
+/// Make `cp` the process codepage (`DosSetProcessCp`, CMD's `CHCP`); false
+/// for one Warpine does not convert.
+pub(crate) fn set_process_codepage(shared: &super::SharedState, cp: u32) -> bool {
+    if !is_supported_codepage(cp) { return false; }
+    shared.active_codepage.store(cp, std::sync::atomic::Ordering::Relaxed);
+    // PM text picks its CJK fallback face (JP/KR/TC/SC) from the codepage.
+    crate::gui::font::set_active_codepage(cp);
+    // The VIO screen follows it too: the text renderer pairs DBCS cells
+    // and VioCheckCharType classifies them with `VioManager::codepage`.
+    // (Every supported codepage fits in a u16.)
+    shared.console_mgr.lock_or_recover().set_codepage(cp as u16);
+    true
+}
+
 /// Codepages a PM message queue may use (`WinSetCp`, `WinQueryCpList`): the
 /// process codepages plus 1004, the PM-only "Windows Extended" codepage.
 pub(crate) fn pm_codepages() -> Vec<u32> {
@@ -264,17 +278,10 @@ impl super::Loader {
     /// Validates against `SUPPORTED_CODEPAGES`; returns `ERROR_INVALID_CODE_PAGE`
     /// otherwise (also for 1004, which only a PM message queue can use).
     pub fn dos_set_process_cp(&self, cp: u32) -> u32 {
-        if !is_supported_codepage(cp) {
+        if !set_process_codepage(&self.shared, cp) {
             debug!("  DosSetProcessCp({}) → ERROR_INVALID_CODE_PAGE", cp);
             return ERROR_INVALID_CODE_PAGE;
         }
-        self.shared.active_codepage.store(cp, std::sync::atomic::Ordering::Relaxed);
-        // PM text picks its CJK fallback face (JP/KR/TC/SC) from the codepage.
-        crate::gui::font::set_active_codepage(cp);
-        // The VIO screen follows it too: the text renderer pairs DBCS cells
-        // and VioCheckCharType classifies them with `VioManager::codepage`.
-        // (Every supported codepage fits in a u16.)
-        self.shared.console_mgr.lock_or_recover().set_codepage(cp as u16);
         debug!("  DosSetProcessCp({}) → NO_ERROR", cp);
         NO_ERROR
     }
@@ -1000,16 +1007,22 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// DosQueryVerify: check verify-after-write state.
+    /// DosQueryVerify: the verify flag `DosSetVerify` (or CMD's `VERIFY`)
+    /// set. `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer.
     pub fn dos_query_verify(&self, p_flag: u32) -> u32 {
-        if p_flag != 0 {
-            self.guest_write::<u32>(p_flag, 0); // verify off
+        let on = self.shared.verify.load(std::sync::atomic::Ordering::Relaxed);
+        if p_flag == 0 || self.guest_write::<u32>(p_flag, on as u32).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
     }
 
-    /// DosSetVerify: set verify-after-write mode.
-    pub fn dos_set_verify(&self, _flag: u32) -> u32 {
+    /// DosSetVerify: set the verify flag (1 on, 0 off; others
+    /// `ERROR_INVALID_VERIFY_SWITCH`). Warpine's writes are not read back
+    /// either way: the host's file system checks them.
+    pub fn dos_set_verify(&self, flag: u32) -> u32 {
+        if flag > 1 { return ERROR_INVALID_VERIFY_SWITCH; }
+        self.shared.verify.store(flag == 1, std::sync::atomic::Ordering::Relaxed);
         NO_ERROR
     }
 

@@ -1051,6 +1051,8 @@ pub const ERROR_INVALID_DRIVE: u32 = 15;
 pub const ERROR_INVALID_FUNCTION: u32 = 1;
 pub const ERROR_NEGATIVE_SEEK: u32 = 131;
 pub const ERROR_BUFFER_OVERFLOW: u32 = 111;
+/// DosSetVerify with a flag other than 0 or 1 (bseerr.h).
+pub const ERROR_INVALID_VERIFY_SWITCH: u32 = 118;
 /// An EA name or list a program passed is not well formed (Open Watcom's
 /// bseerr.h).
 pub const ERROR_INVALID_EA_NAME: u32 = 254;

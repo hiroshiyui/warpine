@@ -3039,6 +3039,36 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
     }
 }
 
+/// The built-in CMD.EXE's system and file tools (IBM's Command Reference):
+/// VER-style settings (VERIFY, CHCP, DPATH, VOL), ATTRIB, TREE and XCOPY /S
+/// on drive C, XCOPY's return code through IF ERRORLEVEL, and DATE / TIME
+/// moving the session clock only.
+#[test]
+fn cmd_system_and_file_tools() {
+    if !kvm_available() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine").join("drive_c");
+    std::fs::create_dir_all(drive_c.join("SRC/SUB")).unwrap();
+    std::fs::write(drive_c.join("SRC/A.TXT"), "a").unwrap();
+    std::fs::write(drive_c.join("SRC/SUB/B.TXT"), "b").unwrap();
+    let line = "VERIFY ON & VERIFY & CHCP 850 & CHCP & DPATH C:\\DATA & DPATH & VOL & \
+                ATTRIB +R C:\\SRC\\A.TXT & ATTRIB C:\\SRC\\*.* /S & TREE C:\\SRC & \
+                XCOPY C:\\SRC C:\\DST /S & IF ERRORLEVEL 1 ECHO xcopy failed & \
+                XCOPY C:\\SRC\\*.NONE C:\\DST3 & IF ERRORLEVEL 1 ECHO none found & TIME 12:34:56 & TIME";
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)
+        .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for want in ["VERIFY is on.", "Active code page: 850", "DPATH=C:\\DATA", " The Volume Serial Number is ",
+                 "A    R  C:\\SRC\\A.TXT", "A       C:\\SRC\\SUB\\B.TXT", "Path: C:\\SRC\\SUB",
+                 "2 file(s) copied.", "none found", "The current time is: 12:34:"] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    assert!(!text.contains("xcopy failed"), "{text}");
+    assert_eq!(std::fs::read_to_string(drive_c.join("DST/SUB/B.TXT")).unwrap(), "b");
+}
+
 /// Whether this host lets an unprivileged process send ICMP echo requests
 /// (a raw socket, or a ping socket within `net.ipv4.ping_group_range`).
 fn icmp_allowed() -> bool {

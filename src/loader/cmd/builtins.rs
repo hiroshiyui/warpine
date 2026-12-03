@@ -69,6 +69,15 @@ impl CmdShell {
         self.writeln("  COPY src[+src] [dst]  Copy (or join) files");
         self.writeln("  REN old new        Rename files in place");
         self.writeln("  MOVE src [dst]     Move files or a directory on one drive");
+        self.writeln("  XCOPY src [dst] [/S /E /A /M /H /R /D:date]  Copy files and directory trees");
+        self.writeln("  ATTRIB [+-R +-A +-S +-H] [files] [/S]  Show or change file attributes");
+        self.writeln("  TREE [d:][path] [/F]  Show the directories (and files)");
+        self.writeln("  VOL [d: ...]       Show the volume label and serial number");
+        self.writeln("  DATE [date]        Show or set the date (the session's clock)");
+        self.writeln("  TIME [time]        Show or set the time (the session's clock)");
+        self.writeln("  CHCP [nnn]         Show or change the code page");
+        self.writeln("  VERIFY [ON|OFF]    Show or set the verify flag");
+        self.writeln("  DPATH [dirs | ;]   Show, set or clear the data file search path");
         self.writeln("  CLS                Clear screen");
         self.writeln("  VER                Show version");
         self.writeln("  KEYB [layout [sub]]  Show or switch the keyboard layout (US UK GR FR SP IT SV SG)");
@@ -99,17 +108,23 @@ impl CmdShell {
     /// `PATH` shows the search path, `PATH ;` clears it, `PATH dirs` sets
     /// it (directories separated by `;`, searched for programs).
     pub(super) fn cmd_path(&self, text: &str) {
+        self.search_path_var("PATH", "No Path.", text);
+    }
+
+    /// A search path variable `var` (PATH, DPATH): shown (`none` when it
+    /// is not set), cleared by `;`, or set to `text`.
+    pub(super) fn search_path_var(&self, var: &str, none: &str, text: &str) {
         let text = text.trim();
         if text.is_empty() {
-            let path = self.env.borrow().iter().find(|(k, _)| k.eq_ignore_ascii_case("PATH")).map(|(_, v)| v.clone());
+            let path = self.env.borrow().iter().find(|(k, _)| k.eq_ignore_ascii_case(var)).map(|(_, v)| v.clone());
             match path {
-                Some(p) => self.writeln(&format!("PATH={p}")),
-                None => self.writeln("No Path."),
+                Some(p) => self.writeln(&format!("{var}={p}")),
+                None => self.writeln(none),
             }
             return;
         }
         let value = if text == ";" { "" } else { text };
-        if env_set(&mut self.env.borrow_mut(), "PATH", value).is_err() { self.error("Out of environment space."); }
+        if env_set(&mut self.env.borrow_mut(), var, value).is_err() { self.error("Out of environment space."); }
     }
 
     pub(super) fn cmd_set(&self, args: &[&str]) {

@@ -100,7 +100,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Console and multimedia
 
-- [ ] **CMD.EXE** (ADR-0075–0080, 0082): START's sessions on the shared desktop; further OS/2 commands case by case.
+- [ ] **CMD.EXE** (ADR-0075–0080, 0082): START's sessions on the shared desktop; `XCOPY /P`, `/T` and `/O`; LABEL; further OS/2 commands case by case (MORE, FIND, SORT are separate programs on OS/2).
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123): `_res` state and options, TCP for answers over 512 bytes, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `%ETC%` files; `sendmsg` / `recvmsg`, `so_cancel`, `addsockettolist` / `removesocketfromlist`, `rexec`, SOCKS (`Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`); 🚧 `select`, `bsdselect`, `os2_select` ordinals and layouts (ADR-0041).
 - [ ] **KBD**: the other layouts of the Command Reference's table (ADR-0139); 🚧 alternate subcountries (FR 120, UK 168, IT 142 …) and dead keys as an interim state: no public description of either; reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**: fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda); printing the screen (PrtSc, Ctrl+PrtSc) once there is a spooler, several VIO sessions on one desktop; Advanced VIO (`VioCreatePS`, `VioAssociate`).
