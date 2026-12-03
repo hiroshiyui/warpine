@@ -4,7 +4,7 @@ Applications that come with Warpine (ADR-0148): OS/2 programs of our own, built 
 
 | Application | What it is |
 |---|---|
-| [`textedit`](textedit/) | **Text Editor** (`TEXTEDIT.EXE`): a plain text editor on an MLE — New, Open, Save, Save as (the standard file dialog), asking to save changes; Undo, Cut, Copy, Paste, Delete, Select all, Find and Find next; Word wrap and Font (the standard font dialog); help panels (`TEXTEDIT.HLP`, from `textedit.ipf`: General help, Keys help, Help index, and F1). A file named on the command line opens at start. |
+| [`textedit`](textedit/) | **Text Editor** (`TEXTEDIT.EXE`): a plain text editor on an MLE — New, Open, Save, Save as (the standard file dialog), asking to save changes; Undo, Cut, Copy, Paste, Delete, Select all, Find and Find next; Word wrap, Font (the standard font dialog) and Encoding (the process codepage, UTF-8, IBM-850 or Windows-1252, through UCONV); the last four files in the File menu; help panels (`TEXTEDIT.HLP`, from `textedit.ipf`: General help, Keys help, Help index, and F1). A file named on the command line opens at start. |
 
 Build them with `make -C apps` (after `cargo build --bin lx_link --bin os2rc`; `make -C apps CC=clang` for clang), then run one with `warpine apps/textedit/textedit.exe [file]`.
 

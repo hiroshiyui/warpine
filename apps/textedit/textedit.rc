@@ -13,6 +13,11 @@ BEGIN
         MENUITEM "~Save\tCtrl+S", IDM_SAVE
         MENUITEM "Save ~as...", IDM_SAVEAS
         MENUITEM SEPARATOR
+        MENUITEM "~1", IDM_RECENT, , MIA_DISABLED
+        MENUITEM "~2", IDM_RECENT + 1, , MIA_DISABLED
+        MENUITEM "~3", IDM_RECENT + 2, , MIA_DISABLED
+        MENUITEM "~4", IDM_RECENT + 3, , MIA_DISABLED
+        MENUITEM SEPARATOR
         MENUITEM "E~xit", IDM_EXIT
     END
     SUBMENU "~Edit", IDM_EDIT
@@ -32,6 +37,13 @@ BEGIN
     BEGIN
         MENUITEM "~Word wrap", IDM_WRAP
         MENUITEM "~Font...", IDM_FONT
+        SUBMENU "~Encoding", IDM_ENCODING
+        BEGIN
+            MENUITEM "~Process codepage", IDM_ENC_PROCESS, , MIA_CHECKED
+            MENUITEM "~UTF-8", IDM_ENC_UTF8
+            MENUITEM "IBM-~850 (Western Europe)", IDM_ENC_850
+            MENUITEM "~Windows-1252", IDM_ENC_1252
+        END
     END
     SUBMENU "~Help", IDM_HELP
     BEGIN

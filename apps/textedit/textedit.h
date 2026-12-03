@@ -9,6 +9,9 @@
 #define IDM_SAVE       103
 #define IDM_SAVEAS     104
 #define IDM_EXIT       105
+/* The recent files, after Save as (at most RECENT_MAX). */
+#define IDM_RECENT     110
+#define RECENT_MAX     4
 
 #define IDM_EDIT       200
 #define IDM_UNDO       201
@@ -23,6 +26,14 @@
 #define IDM_OPTIONS    300
 #define IDM_WRAP       301
 #define IDM_FONT       302
+#define IDM_ENCODING   310
+/* Options > Encoding: one item per entry of the editor's encodings. */
+#define IDM_ENC_FIRST  311
+#define IDM_ENC_PROCESS 311
+#define IDM_ENC_UTF8   312
+#define IDM_ENC_850    313
+#define IDM_ENC_1252   314
+#define IDM_ENC_LAST   314
 
 #define IDM_HELP       400
 #define IDM_ABOUT      401

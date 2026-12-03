@@ -3028,11 +3028,11 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         let drive_c = home.join("warpine").join("drive_c");
         std::fs::create_dir_all(&drive_c).unwrap();
         std::fs::write(drive_c.join("NOTE.TXT"), b"First line\r\nSecond line\r\n").unwrap();
-        let run = |steps: &str| {
+        let run_with = |args: &[&str], steps: &str| {
             let script = dir.path().join("session.script");
             std::fs::write(&script, steps).unwrap();
             let status = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("textedit.exe"))
-                .arg("C:\\NOTE.TXT")
+                .args(args)
                 .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
                 .envs(PINNED_ENV.iter().copied())
                 .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
@@ -3042,6 +3042,7 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
                 .status().expect("run warpine");
             assert_eq!(status.code(), Some(0), "{compiler}: the editor ended by itself");
         };
+        let run = |steps: &str| run_with(&["C:\\NOTE.TXT"], steps);
         run("1200 key ctrl+end\n1400 text Third line\n1800 key ctrl+s\n2200 key ctrl+home\n2400 key ctrl+f\n\
              3000 text second\n3300 key enter\n3900 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap(), b"First line\r\nSecond line\r\nThird line",
@@ -3049,6 +3050,21 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         run("1200 text Zero\n1600 key alt+f4\n2400 key enter\n20000 quit\n");
         assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
                 "{compiler}: saved through the prompt");
+        // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8
+        // file opens through UCONV into the process codepage (437) and is
+        // saved back as UTF-8. Then the File menu's first recent file (~1)
+        // opens it again, and saved in the process codepage its ü and ß
+        // are 437's bytes: the text was decoded from UTF-8.
+        std::fs::write(drive_c.join("UTF8.TXT"), "Grüße\r\n").unwrap();
+        run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text u\n2400 key alt+f4\n20000 quit\n");
+        run_with(&["C:\\UTF8.TXT"], "1200 key ctrl+end\n1400 text !\n1800 key ctrl+s\n2400 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read_to_string(drive_c.join("UTF8.TXT")).unwrap(), "Grüße\r\n!",
+                   "{compiler}: read and written as UTF-8");
+        run_with(&[], "1200 key f10\n1400 text f\n1600 text 1\n2200 key ctrl+end\n2400 text ?\n\
+                       2600 key f10\n2800 text o\n3000 text e\n3200 text p\n3600 key ctrl+s\n\
+                       4000 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("UTF8.TXT")).unwrap(), b"Gr\x81\xE1e\r\n!?",
+                   "{compiler}: opened from the recent files, saved in codepage 437");
         // ADR-0150: installed on drive C with its help library, F1 on the
         // text shows the help table's panel for it (Editing text).
         let out = Command::new("make").args(["-s", "-C", "apps/textedit", "install"]).args(&vars)

@@ -12,8 +12,12 @@
  *
  * The title is the file's name and the program's, with an asterisk while
  * the text is changed (MLM_QUERYCHANGED, followed through MLN_CHANGE).
- * Files are read and written as they are, in the process codepage; a
- * file named on the command line is opened at start.
+ * Files are read and written in the encoding chosen under Options >
+ * Encoding: the process codepage (as they are), UTF-8, IBM-850 or
+ * Windows-1252, converted to and from the process codepage with UCONV's
+ * UniUconvToUcs / UniUconvFromUcs. The File menu lists the last files
+ * opened or saved. Both are kept in the user profile (application
+ * "TextEditor"). A file named on the command line is opened at start.
  */
 #define INCL_WIN
 #define INCL_DOS
@@ -31,11 +35,27 @@
 #define HELP_FILE   "TEXTEDIT.HLP"
 /* The largest file opened (bytes). */
 #define MAX_FILE    ( 4 * 1024 * 1024 )
+/* The user profile's entries: the recent files (one per line) and the
+ * encoding (its index in `encodings`). */
+#define PRF_APP      "TextEditor"
+#define PRF_RECENT   "Recent"
+#define PRF_ENCODING "Encoding"
+/* A UTF-8 character of the Basic Multilingual Plane takes 3 bytes. */
+#define MAX_BYTES_PER_CHAR 3
 
 static HWND frame = NULLHANDLE, client = NULLHANDLE, mle = NULLHANDLE;
 static char file_name[CCHMAXPATH] = "";
 static char find_text[256] = "";
 static BOOL find_case = FALSE;
+
+/* The encodings of Options > Encoding (IDM_ENC_FIRST on): UCONV's names,
+ * "" for the process codepage (files as they are). */
+static const char *const encodings[] = { "", "UTF-8", "IBM-850", "IBM-1252" };
+#define N_ENCODINGS ( sizeof( encodings ) / sizeof( encodings[0] ) )
+static ULONG encoding = 0;
+
+static char recent[RECENT_MAX][CCHMAXPATH];
+static int  n_recent = 0;
 
 /* ---- Small helpers ---- */
 
@@ -114,6 +134,151 @@ static void show_help( ULONG msg, USHORT panel )
     }
 }
 
+/* ---- Encodings ---- */
+
+/* The process codepage's UCONV name, "IBM-<cp>". */
+static void process_cp_name( char *out, size_t size )
+{
+    ULONG cp[1] = { 0 }, n = 0;
+    DosQueryCp( sizeof( cp ), cp, &n );
+    snprintf( out, size, "IBM-%lu", n ? cp[0] : 437UL );
+}
+
+/* A conversion object for codepage `name`; NULL when UCONV has none. */
+static UconvObject uconv_object( const char *name )
+{
+    UniChar     ucs[32];
+    UconvObject obj = NULL;
+    size_t      i;
+    for( i = 0; i + 1 < sizeof( ucs ) / sizeof( ucs[0] ) && name[i]; i++ ) ucs[i] = (unsigned char)name[i];
+    ucs[i] = 0;
+    return( UniCreateUconvObject( ucs, &obj ) == ULS_SUCCESS ? obj : NULL );
+}
+
+/* `len` bytes of `in`, from codepage `from` to codepage `to`: a new,
+ * NUL-terminated buffer the caller frees, its length in `*out_len`; NULL
+ * when the text is not in `from` or a codepage is unknown. */
+static char *convert( const char *from, const char *to, const char *in, size_t len, size_t *out_len )
+{
+    UconvObject src = uconv_object( from ), dst = uconv_object( to );
+    UniChar    *ucs = malloc( ( len + 1 ) * sizeof( UniChar ) );
+    char       *out = malloc( len * MAX_BYTES_PER_CHAR + 1 );
+    char       *result = NULL;
+    if( src && dst && ucs && out ) {
+        void    *ip = (void *)in;
+        size_t   il = len, ul = len + 1, subs = 0, n_ucs, ol = len * MAX_BYTES_PER_CHAR;
+        UniChar *up = ucs;
+        if( UniUconvToUcs( src, &ip, &il, &up, &ul, &subs ) == ULS_SUCCESS && il == 0 ) {
+            void *op = out;
+            n_ucs = (size_t)( up - ucs );
+            up = ucs;
+            if( UniUconvFromUcs( dst, &up, &n_ucs, &op, &ol, &subs ) == ULS_SUCCESS ) {
+                *out_len = (size_t)( (char *)op - out );
+                out[*out_len] = '\0';
+                result = out;
+                out = NULL;
+            }
+        }
+    }
+    if( src ) UniFreeUconvObject( src );
+    if( dst ) UniFreeUconvObject( dst );
+    free( ucs );
+    free( out );
+    return( result );
+}
+
+/* `*text` (`*len` bytes) from the file's encoding to the process codepage
+ * (`to_file` FALSE) or back; FALSE when it cannot be converted. */
+static BOOL recode( char **text, size_t *len, BOOL to_file )
+{
+    char   process[16];
+    char  *done;
+    size_t n = 0;
+    if( !*encodings[encoding] ) return( TRUE );
+    process_cp_name( process, sizeof( process ) );
+    done = to_file ? convert( process, encodings[encoding], *text, *len, &n )
+                   : convert( encodings[encoding], process, *text, *len, &n );
+    if( !done ) return( FALSE );
+    free( *text );
+    *text = done;
+    *len = n;
+    return( TRUE );
+}
+
+static void check_encoding( void )
+{
+    HWND  menu = WinWindowFromID( frame, FID_MENU );
+    ULONG i;
+    for( i = 0; i < N_ENCODINGS; i++ )
+        WinSendMsg( menu, MM_SETITEMATTR, MPFROM2SHORT( IDM_ENC_FIRST + i, TRUE ),
+                    MPFROM2SHORT( MIA_CHECKED, i == encoding ? MIA_CHECKED : 0 ) );
+}
+
+static void choose_encoding( ULONG index )
+{
+    encoding = index;
+    PrfWriteProfileData( HINI_USERPROFILE, PRF_APP, PRF_ENCODING, &encoding, sizeof( encoding ) );
+    check_encoding();
+}
+
+/* ---- Recent files ---- */
+
+/* The File menu's recent items (IDM_RECENT on, in textedit.rc): "~1 name"
+ * … for each recent file, the rest disabled. (Warpine's pull-downs take no
+ * MM_INSERTITEM through their hwndSubMenu yet, so the items are fixed.) */
+static void show_recent( void )
+{
+    HWND menu = WinWindowFromID( frame, FID_MENU );
+    char text[CCHMAXPATH + 8];
+    int  i;
+    for( i = 0; i < RECENT_MAX; i++ ) {
+        if( i < n_recent ) snprintf( text, sizeof( text ), "~%d %s", i + 1, recent[i] );
+        else snprintf( text, sizeof( text ), "~%d", i + 1 );
+        WinSendMsg( menu, MM_SETITEMTEXT, MPFROMSHORT( IDM_RECENT + i ), text );
+        WinSendMsg( menu, MM_SETITEMATTR, MPFROM2SHORT( IDM_RECENT + i, TRUE ),
+                    MPFROM2SHORT( MIA_DISABLED, i < n_recent ? 0 : MIA_DISABLED ) );
+    }
+}
+
+/* Read the recent files from the user profile. */
+static void load_recent( void )
+{
+    char  buf[RECENT_MAX * CCHMAXPATH];
+    char *line, *next;
+    ULONG len = sizeof( buf ) - 1;
+    n_recent = 0;
+    if( !PrfQueryProfileData( HINI_USERPROFILE, PRF_APP, PRF_RECENT, buf, &len ) ) return;
+    buf[len] = '\0';
+    for( line = buf; *line && n_recent < RECENT_MAX; line = next ) {
+        next = strchr( line, '\n' );
+        if( next ) *next++ = '\0'; else next = line + strlen( line );
+        if( *line ) {
+            strncpy( recent[n_recent], line, CCHMAXPATH - 1 );
+            recent[n_recent++][CCHMAXPATH - 1] = '\0';
+        }
+    }
+}
+
+/* `name` first in the recent files (once), kept in the user profile. */
+static void add_recent( const char *name )
+{
+    char buf[RECENT_MAX * CCHMAXPATH];
+    int  i, at = n_recent < RECENT_MAX ? n_recent : RECENT_MAX - 1;
+    for( i = 0; i < n_recent; i++ )
+        if( stricmp( recent[i], name ) == 0 ) { at = i; break; }
+    if( at == n_recent ) n_recent++;
+    for( i = at; i > 0; i-- ) strcpy( recent[i], recent[i - 1] );
+    strncpy( recent[0], name, CCHMAXPATH - 1 );
+    recent[0][CCHMAXPATH - 1] = '\0';
+    buf[0] = '\0';
+    for( i = 0; i < n_recent; i++ ) {
+        if( i ) strcat( buf, "\n" );
+        strcat( buf, recent[i] );
+    }
+    PrfWriteProfileData( HINI_USERPROFILE, PRF_APP, PRF_RECENT, buf, strlen( buf ) );
+    show_recent();
+}
+
 /* ---- Files ---- */
 
 /* Read `name` into the MLE; FALSE (and a message) when it cannot. */
@@ -137,6 +302,14 @@ static BOOL load_file( const char *name )
     DosRead( hf, text, fs.cbFile, &got );
     DosClose( hf );
     text[got] = '\0';
+    {
+        size_t len = got;
+        if( !recode( &text, &len, FALSE ) ) {
+            free( text );
+            message( "The file is not in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
+            return( FALSE );
+        }
+    }
     WinSetWindowText( mle, text );
     free( text );
     WinSendMsg( mle, MLM_SETSEL, 0, 0 );
@@ -144,6 +317,7 @@ static BOOL load_file( const char *name )
     WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
     strncpy( file_name, name, sizeof( file_name ) - 1 );
     update_title();
+    add_recent( file_name );
     return( TRUE );
 }
 
@@ -155,8 +329,16 @@ static BOOL save_file( const char *name )
     LONG  len = WinQueryWindowTextLength( mle );
     char *text = malloc( len + 1 );
     BOOL  ok;
+    size_t size;
     if( !text ) return( FALSE );
     WinQueryWindowText( mle, len + 1, text );
+    size = (size_t)len;
+    if( !recode( &text, &size, TRUE ) ) {
+        free( text );
+        message( "The text cannot be written in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
+        return( FALSE );
+    }
+    len = (LONG)size;
     ok = DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
                   OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, NULL ) == NO_ERROR;
     if( ok ) {
@@ -171,6 +353,7 @@ static BOOL save_file( const char *name )
     strncpy( file_name, name, sizeof( file_name ) - 1 );
     WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
     update_title();
+    add_recent( file_name );
     return( TRUE );
 }
 
@@ -317,6 +500,15 @@ static void command( USHORT id )
     case IDM_HELPGENERAL: show_help( HM_DISPLAY_HELP, PANEL_GENERAL ); break;
     case IDM_HELPKEYS:    show_help( HM_DISPLAY_HELP, PANEL_KEYS ); break;
     case IDM_HELPINDEX:   show_help( HM_HELP_INDEX, 0 ); break;
+    case IDM_RECENT: case IDM_RECENT + 1: case IDM_RECENT + 2: case IDM_RECENT + 3:
+        if( id - IDM_RECENT < n_recent && may_discard() ) {
+            strcpy( name, recent[id - IDM_RECENT] );
+            load_file( name );
+        }
+        break;
+    case IDM_ENC_PROCESS: case IDM_ENC_UTF8: case IDM_ENC_850: case IDM_ENC_1252:
+        choose_encoding( id - IDM_ENC_FIRST );
+        break;
     case IDM_ABOUT:
         message( APP_TITLE "\n\nWarpine's plain text editor.\nFree Software under the GNU GPL, version 3 or later.",
                  MB_OK | MB_INFORMATION );
@@ -369,6 +561,14 @@ int main( int argc, char **argv )
                            client, HWND_TOP, ID_MLE, NULL, NULL );
     WinSendMsg( mle, MLM_SETTEXTLIMIT, MPFROMLONG( 0 ), 0 );
     create_help( hab );
+    {
+        ULONG len = sizeof( encoding );
+        if( !PrfQueryProfileData( HINI_USERPROFILE, PRF_APP, PRF_ENCODING, &encoding, &len )
+            || len != sizeof( encoding ) || encoding >= N_ENCODINGS ) encoding = 0;
+    }
+    check_encoding();
+    load_recent();
+    show_recent();
     if( argc > 1 ) load_file( argv[1] );
     else update_title();
     WinSetWindowPos( frame, HWND_TOP, 60, 60, 560, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
