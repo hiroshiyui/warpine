@@ -4745,8 +4745,8 @@ fn gui_pm_helpview_test_follows_links() {
 }
 
 /// The second library's panel: a :font. line in a large Courier, a launch
-/// link selected, and a link into WPHELP.HLP; the rows as tall as the
-/// tallest face.
+/// link selected, and a link into WPHELP.HLP; each row as tall as its own
+/// tallest face, its runs on one baseline.
 #[test]
 fn gui_help_viewer_fonts_match_golden() {
     check_gui_golden("pm_helpview_fonts", "samples/pm_helpview_test/pm_helpview_test.exe",

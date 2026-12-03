@@ -71,10 +71,15 @@ pub struct Run {
     pub font: u8,
 }
 
-/// One row of the laid-out panel.
+/// One row of the laid-out panel. A row is as tall as its tallest face
+/// (at least the system font's line), and its runs share one baseline,
+/// `descent` above its bottom; both 0 until [`HelpView::relayout`] measures
+/// them.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
     pub runs: Vec<Run>,
+    pub h: i32,
+    pub descent: i32,
 }
 
 /// A run's text colour: its `:color fc=`, else a link's or the text's.
@@ -224,9 +229,12 @@ pub struct HelpView {
     pub rows: Vec<Row>,
     pub links: Vec<Link>,
     pub width: i32,
-    /// The height of every row: the tallest face the page uses, at least
-    /// the system font's (Warpine's simplification, unverified).
-    pub row_h: i32,
+    /// Where each row starts, in pels from the page's top (one more entry
+    /// than rows: the last is the page's height).
+    pub tops: Vec<i32>,
+    /// The height the text area had at the last paint or message (0: not
+    /// known yet), for scrolling by pels.
+    pub avail: i32,
 }
 
 impl HelpView {
@@ -259,24 +267,62 @@ impl HelpView {
         let measure = |t: &str, style: u8, f: u8| font::text_width(t, run_font(style, f, &fonts));
         (self.rows, self.links) = layout(&self.page.lines, width, cell_width(), &decode, &measure);
         self.width = width;
-        self.row_h = self.rows.iter().flat_map(|r| &r.runs)
-            .map(|r| font::metrics(run_font(r.style, r.font, &fonts)).line_height)
-            .fold(row_height(), i32::max);
+        let system = font::metrics(FontSpec::SYSTEM);
+        let mut y = 0;
+        self.tops = vec![0];
+        for row in &mut self.rows {
+            // The tallest ascent over the deepest descent of its faces.
+            let (ascent, descent) = row.runs.iter()
+                .map(|r| font::metrics(run_font(r.style, r.font, &fonts)))
+                .fold((system.line_height - system.descent, system.descent),
+                      |(a, d), m| (a.max(m.line_height - m.descent), d.max(m.descent)));
+            (row.h, row.descent) = ((ascent + descent).max(row_height()), descent);
+            y += row.h;
+            self.tops.push(y);
+        }
     }
 
-    /// The height of a row as laid out (the system font's before).
-    pub fn line_height(&self) -> i32 {
-        if self.row_h > 0 { self.row_h } else { row_height() }
+    /// The height of row `i` (the system font's line before the layout).
+    pub fn row_h(&self, i: usize) -> i32 {
+        self.rows.get(i).map_or(row_height(), |r| if r.h > 0 { r.h } else { row_height() })
     }
 
-    /// How many rows a view `cy` pels high shows.
+    /// Where row `i` starts, in pels from the page's top.
+    fn row_y(&self, i: usize) -> i32 {
+        match self.tops.get(i) {
+            Some(&y) => y,
+            None => (0..i).map(|r| self.row_h(r)).sum(),
+        }
+    }
+
+    /// The text area's height of a view `cy` pels high.
+    pub fn text_height(cy: i32) -> i32 {
+        (cy - 2 * HELP_VIEW_PAD).max(0)
+    }
+
+    /// How many whole rows from the top one a view `cy` pels high shows
+    /// (at least one).
     pub fn visible_rows(&self, cy: i32) -> usize {
-        ((cy - 2 * HELP_VIEW_PAD) / self.line_height()).max(1) as usize
+        let avail = Self::text_height(cy);
+        let top = self.page.top;
+        let start = self.row_y(top);
+        let fits = (top..self.rows.len()).take_while(|&i| self.row_y(i) + self.row_h(i) - start <= avail).count();
+        fits.max(1)
+    }
+
+    /// The furthest top row: the first of the rows at the end that fill
+    /// the text area (`avail` pels; the last `visible` rows when unknown).
+    fn last_top(&self, visible: usize) -> usize {
+        let n = self.rows.len();
+        if self.avail <= 0 { return n.saturating_sub(visible.max(1)); }
+        let end = self.row_y(n);
+        (0..n).find(|&i| end - self.row_y(i) <= self.avail).unwrap_or(n.saturating_sub(1))
+            .min(n.saturating_sub(1))
     }
 
     /// Scroll by `delta` rows within a view `visible` rows high.
     pub fn scroll(&mut self, delta: i32, visible: usize) {
-        let last = self.rows.len().saturating_sub(visible.max(1));
+        let last = self.last_top(visible);
         self.page.top = (self.page.top as i64 + delta as i64).clamp(0, last as i64) as usize;
     }
 
@@ -284,7 +330,8 @@ impl HelpView {
     /// corner of the text).
     pub fn link_at(&self, x: i32, y: i32) -> Option<usize> {
         if y < 0 { return None; }
-        let row = self.page.top + (y / self.line_height()) as usize;
+        let target = self.row_y(self.page.top) + y;
+        let row = (self.page.top..self.rows.len()).find(|&i| target < self.row_y(i) + self.row_h(i))?;
         self.rows.get(row)?.runs.iter().find(|r| x >= r.x && x < r.x + r.w).and_then(|r| r.link)
     }
 
@@ -303,7 +350,15 @@ impl HelpView {
         if let Some(row) = self.rows.iter().position(|r| r.runs.iter().any(|x| x.link == Some(next))) {
             let visible = visible.max(1);
             if row < self.page.top { self.page.top = row; }
-            if row >= self.page.top + visible { self.page.top = row + 1 - visible; }
+            if row >= self.page.top + visible {
+                // The row at the bottom: the first top from which it fits.
+                let bottom = self.row_y(row) + self.row_h(row);
+                self.page.top = if self.avail > 0 {
+                    (0..=row).find(|&t| bottom - self.row_y(t) <= self.avail).unwrap_or(row)
+                } else {
+                    row + 1 - visible
+                };
+            }
         }
     }
 }
@@ -316,7 +371,7 @@ fn sync_scroll_bar(wm: &mut super::pm_types::WindowManager, hwnd: u32, v: &HelpV
     let parent = wm.get_window(hwnd).map_or(0, |w| w.parent);
     let Some(sb) = wm.find_child_by_id(parent, super::helpmgr::HELP_SCROLL_ID) else { return };
     let rows = v.rows.len().min(i16::MAX as usize);
-    let last = rows.saturating_sub(visible) as i16;
+    let last = v.last_top(visible).min(i16::MAX as usize) as i16;
     let Some(w) = wm.get_window_mut(sb) else { return };
     let before = w.scrollbar.clone();
     w.scrollbar.set_range(v.page.top.min(i16::MAX as usize) as i16, 0, last);
@@ -392,17 +447,19 @@ impl super::Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(v) = wm.help_views.get_mut(hwnd) else { return };
             v.relayout(width);
+            v.avail = HelpView::text_height(cy);
             let visible = v.visible_rows(cy);
             v.scroll(0, visible);
             let v = v.clone();
             sync_scroll_bar(&mut wm, hwnd, &v, visible);
             v
         };
-        let row_h = view.line_height();
         let left = x + HELP_VIEW_PAD;
         let top = y + cy - HELP_VIEW_PAD;
-        for (i, row) in view.rows.iter().skip(view.page.top).enumerate() {
-            let row_top = top - i as i32 * row_h;
+        let start = view.row_y(view.page.top);
+        for (i, row) in view.rows.iter().enumerate().skip(view.page.top) {
+            let row_h = view.row_h(i);
+            let row_top = top - (view.row_y(i) - start);
             let bottom = row_top - row_h;
             if bottom < y + HELP_VIEW_PAD - row_h / 2 { break; }
             for run in &row.runs {
@@ -413,7 +470,8 @@ impl super::Loader {
                 if run.bg != 0 {
                     p.fill((rx, bottom, (rx + run.w - 1).min(x + cx - 1), row_top - 1), default_color(run.bg as u32));
                 }
-                let baseline = bottom + font::metrics(font).descent;
+                // The row's baseline, shared by its faces.
+                let baseline = bottom + if row.descent > 0 { row.descent } else { font::metrics(font).descent };
                 p.op(DrawOp::TextFont { x: rx, y: baseline, text: run.text.clone(), color, font, mix: Mix::Overpaint });
                 // Underlines and the selection's box leave out the spaces
                 // ending the run.
@@ -424,7 +482,8 @@ impl super::Loader {
                     p.fill((rx, uy, (rx + w - 1).min(x + cx - 1), uy), color);
                 }
                 if run.link.is_some() && run.link == view.selected {
-                    let top = (bottom + font::metrics(font).line_height).min(row_top) - 1;
+                    let m = font::metrics(font);
+                    let top = (baseline - m.descent + m.line_height).min(row_top) - 1;
                     let r = (rx - 1, bottom, (rx + w).min(x + cx - 1), top);
                     for edge in [(r.0, r.1, r.2, r.1), (r.0, r.3, r.2, r.3), (r.0, r.1, r.0, r.3), (r.2, r.1, r.2, r.3)] {
                         p.fill(edge, FOCUS_COLOR);
@@ -438,9 +497,11 @@ impl super::Loader {
     /// default processing.
     pub(super) fn help_view_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
         let (cy, visible) = {
-            let wm = self.shared.window_mgr.lock_or_recover();
+            let mut wm = self.shared.window_mgr.lock_or_recover();
             let cy = wm.get_window(hwnd).map_or(0, |w| w.cy);
-            (cy, wm.help_views.get(hwnd)?.visible_rows(cy))
+            let v = wm.help_views.get_mut(hwnd)?;
+            v.avail = HelpView::text_height(cy);
+            (cy, v.visible_rows(cy))
         };
         match msg {
             WM_BUTTON1DOWN => {
@@ -780,8 +841,8 @@ mod tests {
     }
 
     /// A library's fonts become faces (points at 96 dpi); a run takes its
-    /// font with its style's bold and italic, and the page's rows the
-    /// tallest face.
+    /// font with its style's bold and italic, and each row its own tallest
+    /// face.
     #[test]
     fn fonts_choose_faces_and_the_row_height() {
         use super::super::ipf_file::IpfFont;
@@ -796,12 +857,45 @@ mod tests {
         assert_eq!(run_font(0, 0, &fonts), style_font(0), "index 0: the style's face");
         assert_eq!(run_font(0, 9, &fonts), style_font(0), "an unknown index too");
         let lines = vec![Line { indent: 0, spans: vec![span("small ", 0, None),
-                                                        Span { text: b"BIG".to_vec(), font: 2, ..Default::default() }] }];
+                                                        Span { text: b"BIG".to_vec(), font: 2, ..Default::default() }] },
+                         Line { indent: 0, spans: vec![span("small again", 0, None)] }];
+        let mut v = HelpView::default();
+        v.show(ViewPage { lines, codepage: 850, fonts: fonts.clone(), ..Default::default() }, false);
+        v.relayout(400);
+        assert_eq!(v.rows[0].runs[1].font, 2);
+        let big = font::metrics(fonts[2]);
+        assert!(v.row_h(0) >= big.line_height && v.row_h(0) > row_height(), "the tall face sets its row's height");
+        assert_eq!(v.row_h(1), row_height(), "a row of the system face keeps its height");
+        assert_eq!(v.rows[0].descent, big.descent.max(font::metrics(FontSpec::SYSTEM).descent), "one baseline");
+        assert_eq!(v.tops, vec![0, v.row_h(0), v.row_h(0) + row_height()]);
+    }
+
+    /// Rows of different heights: the view scrolls, hits and selects by
+    /// pels, and its last page is the rows that fill it from the end.
+    #[test]
+    fn rows_of_different_heights_scroll_and_hit_by_pels() {
+        use super::super::ipf_file::IpfFont;
+        let fonts = library_fonts(&[IpfFont { face: b"System Proportional".to_vec(), height: 0, width: 0, codepage: 850 },
+                                    IpfFont { face: b"Tms Rmn".to_vec(), height: 36, width: 0, codepage: 850 }], 850);
+        let tall = |t: &str, link| Line { indent: 0, spans: vec![Span { text: t.as_bytes().to_vec(), font: 1, link, ..Default::default() }] };
+        let small = |t: &str| Line { indent: 0, spans: vec![span(t, 0, None)] };
+        let lines = vec![tall("Title", None), small("a"), small("b"), tall("Big link", Some(Link::Panel(7))), small("c")];
         let mut v = HelpView::default();
         v.show(ViewPage { lines, codepage: 850, fonts, ..Default::default() }, false);
         v.relayout(400);
-        assert_eq!(v.rows[0].runs[1].font, 2);
-        assert!(v.line_height() > row_height(), "the tall face sets the rows' height");
+        let (t, s) = (v.row_h(0), row_height());
+        assert!(t > 2 * s, "a tall row");
+        // A view as high as a tall row and two small ones.
+        let cy = 2 * HELP_VIEW_PAD + t + 2 * s;
+        v.avail = HelpView::text_height(cy);
+        assert_eq!(v.visible_rows(cy), 3, "Title, a and b");
+        assert_eq!(v.link_at(2, t + 2 * s + 1), Some(0), "the big link below them");
+        v.scroll(100, 3);
+        assert_eq!(v.page.top, 2, "the last page: b, Big link, c");
+        assert_eq!(v.visible_rows(cy), 3);
+        v.scroll(-100, 3);
+        v.select_next(true, v.visible_rows(cy));
+        assert_eq!((v.selected, v.page.top), (Some(0), 1), "scrolled until the link's row fits");
     }
 
     #[test]

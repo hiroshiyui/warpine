@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Help panels' rows** (ADR-0146 addendum): each row of a help panel is as tall as its own faces, rather than every row as tall as the page's tallest, and the faces of a row share one baseline; the viewer scrolls, hit-tests and selects by pels. Golden picture `pm_helpview_fonts` regenerated.
 - A program whose executable lies on a drive reports its path there as its module name and `argv[0]` (`C:\WARPINE\APPS\TEXTEDIT\TEXTEDIT.EXE`), so it can find its files beside it; DLLs beside it report its directory. An executable outside the drives is still `C:\NAME.EXE` (ADR-0150).
 
 ### Fixed

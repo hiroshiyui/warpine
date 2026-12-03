@@ -56,7 +56,14 @@ All of this is checked by compiling test sources with the pinned wipfc and readi
 - **Where the tables are.** The header keeps the extended header's offset at `0x5B`. The extended header starts with the font table's count and offset, then the database table's count, offset and size.
 - **Fonts.** A font entry is a 33-byte face name, then the height and width in points and the codepage. Index 0 is the default font. `:font.` is escape 0x19 with a font index.
 - **Links into other libraries.** The database table is a list of names, each with a size byte that counts itself. A link into another library is escape 0x1F: the database's index, then the `refid=`'s length and text. The reader had wrongly read 0x1D as such a link.
-- **Drawing.** The viewer draws a font in its face (`FontSpec::from_facename`) at its point size at 96 dpi. Every row of a page is as tall as the page's tallest face.
+- **Drawing.** The viewer draws a font in its face (`FontSpec::from_facename`) at its point size at 96 dpi. Every row of a page is as tall as the page's tallest face (until the addendum below: each row as tall as its own).
 - **Following.** A link into another library opens the named library's panel of that name, the library found as the instance's libraries are (as given, on `HELP`, then built in).
 - **wipfc crash.** The pinned wipfc crashes (SIGSEGV) on `:link reftype=hd res=N database=…`. Warpine's sources use `refid=` for such links, and a link into another library by panel number is not decoded.
 - **Unverified:** the uniform row height, the point-to-pel conversion, and the library search.
+
+## Addendum (2026-12-03): rows of their own heights
+
+- **Rows.** Each row is as tall as its own faces: the tallest ascent over the deepest descent of its runs, at least the system font's line. The runs of a row share one baseline, so small text beside a large `:font.` sits on its line.
+- **Scrolling.** The viewer scrolls, hit-tests and selects by pels: the view shows the whole rows that fit from the top one, and its last page is the rows that fill it from the end of the panel. The scroll bar still counts rows.
+- **Not yet: images.** `:artwork.` stays open. wipfc stores the bitmaps in LZW-compressed blocks, so drawing them needs a decompressor of file data, with a fuzz target of its own (ADR-0112).
+
