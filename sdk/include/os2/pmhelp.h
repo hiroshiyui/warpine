@@ -27,6 +27,7 @@ extern "C" {
 #define HM_HELPSUBITEM_NOT_FOUND 0x022F
 #define HM_QUERY_KEYS_HELP       0x0230
 #define HM_EXT_HELP_UNDEFINED    0x0232
+#define HM_INFORM                0x0234
 
 /* HM_HELPSUBITEM_NOT_FOUND's context (mp1) and the HK_HELP modes. */
 #define HLPM_FRAME   (-1)

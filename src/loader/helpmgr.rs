@@ -8,10 +8,9 @@
 // fields, help tables, associations. A help instance is a hidden object
 // window. Its procedure shows a panel for `HM_DISPLAY_HELP` (by number or
 // name, from the instance's help libraries) as plain text in a read-only
-// window, and hides that window for `HM_DISMISS_WINDOW`; other `HM_*`
-// messages return 0, and F1 opens nothing yet (the help tables are not
-// read). Formatting, links, the index and contents wait for the help
-// viewer (TODOs).
+// window, and hides that window for `HM_DISMISS_WINDOW`. The window's
+// viewer (`pm_helpview.rs`, ADR-0146 phase 2) draws the panel's styles and
+// follows its links; the contents and the index link to their panels.
 //
 // Help libraries (unverified order): each name of HELPINIT's blank-separated
 // list as given (a bare name in the current directory), then in each
@@ -46,7 +45,7 @@ const MAX_PANEL_NAME: usize = 256;
 const HELP_WINDOW_CX: i32 = 440;
 const HELP_WINDOW_CY: i32 = 320;
 const HELP_WINDOW_MARGIN: i32 = 4;
-/// The help window's MLE.
+/// The help window's viewer.
 const HELP_TEXT_ID: u32 = 1;
 /// The contents window's title (unverified: Warpine's own).
 const HELP_CONTENTS_TITLE: &[u8] = b"Contents";
@@ -61,13 +60,25 @@ pub enum PanelKey {
     Name(Vec<u8>),
 }
 
-/// A panel found in a library: its title and plain text (codepage text).
+/// A panel found in a library: its title, formatted lines and their plain
+/// text (codepage text).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Panel {
     pub title: Vec<u8>,
+    pub lines: Vec<super::ipf_file::Line>,
     pub text: Vec<u8>,
     /// The codepage title and text are in (the library's NLS table).
     pub codepage: u32,
+    /// The library it came from, whose panels its links name.
+    pub library: Option<String>,
+}
+
+impl Panel {
+    /// A panel of `lines`, its text taken from them.
+    fn new(title: Vec<u8>, lines: Vec<super::ipf_file::Line>, codepage: u32) -> Panel {
+        let text = super::ipf_file::lines_text(&lines);
+        Panel { title, lines, text, codepage, library: None }
+    }
 }
 
 /// Panel `key` of the help library in `data`: `Ok(None)` when the library
@@ -84,9 +95,9 @@ pub fn find_panel(data: &[u8], key: &PanelKey) -> Result<Option<Panel>, u32> {
     let Some(i) = toc_index else { return Ok(None) };
     let toc = ipf::parse_toc(data, &header).map_err(bad)?;
     let entry = toc.get(i as usize).ok_or(HMERR_INVALID_LIB_FILE)?;
-    // Its formatted lines (ADR-0146), margins as indentation.
-    let text = ipf::lines_text(&ipf::panel_lines(data, &header, &dict, entry).map_err(bad)?);
-    Ok(Some(Panel { title: entry.title.clone(), text, codepage: ipf::text_codepage(data) }))
+    // Its formatted lines (ADR-0146).
+    let lines = ipf::panel_lines(data, &header, &dict, entry).map_err(bad)?;
+    Ok(Some(Panel::new(entry.title.clone(), lines, ipf::text_codepage(data))))
 }
 
 /// Built-in help library `name` (compared without case), if Warpine has it.
@@ -164,6 +175,11 @@ impl HelpRegistry {
     /// The instance associated with `hwnd` itself.
     pub fn associated(&self, hwnd: u32) -> Option<u32> {
         self.associations.get(&hwnd).copied()
+    }
+
+    /// The first application window associated with instance `hwnd_help`.
+    pub fn associated_window(&self, hwnd_help: u32) -> Option<u32> {
+        self.associations.iter().filter(|&(_, &h)| h == hwnd_help).map(|(&app, _)| app).min()
     }
 
     /// Whether `hwnd` is a help instance's help window.
@@ -415,7 +431,7 @@ impl super::Loader {
         for name in library.split_whitespace() {
             let Some(data) = self.help_library(name) else { continue };
             match find_panel(&data, key) {
-                Ok(Some(panel)) => return Ok(panel),
+                Ok(Some(panel)) => return Ok(Panel { library: Some(name.to_string()), ..panel }),
                 Ok(None) => error = HMERR_PANEL_NOT_FOUND,
                 Err(e) => if error == HMERR_OPEN_LIB_FILE { error = e },
             }
@@ -425,7 +441,7 @@ impl super::Loader {
 
     /// Help library `name`'s bytes: as given, on the `HELP` path, then
     /// built in.
-    fn help_library(&self, name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
+    pub(super) fn help_library(&self, name: &str) -> Option<std::borrow::Cow<'static, [u8]>> {
         let mut candidates = vec![name.to_string()];
         if !name.contains(['\\', '/', ':']) {
             let help = self.env_value("HELP").unwrap_or_default();
@@ -448,11 +464,14 @@ impl super::Loader {
 
     /// Show `panel` in instance `hwnd_help`'s help window, made on first
     /// use: a window on the desktop with the panel's title as its caption
-    /// and its text in a read-only MLE (nothing without a PM desktop).
+    /// and the panel in its viewer (`pm_helpview.rs`; nothing without a PM
+    /// desktop). A panel shown over another keeps that one to go back to.
     fn show_help_window(&self, tid: u32, hwnd_help: u32, panel: &Panel) {
         let cp = panel.codepage;
         let caption = super::codepage::cp_decode(&panel.title, cp);
-        let text = super::codepage::cp_decode(&panel.text, cp);
+        let page = super::pm_helpview::ViewPage {
+            title: panel.title.clone(), lines: panel.lines.clone(), codepage: cp, library: panel.library.clone(), top: 0,
+        };
         let (win, hmq, mle, new) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if wm.gui_tx.is_none() { return; }
@@ -470,16 +489,17 @@ impl super::Loader {
                         f.y = (dh as i32 - HELP_WINDOW_CY) / 2;
                     }
                     let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
-                    let m = wm.create_window(super::pm_controls::CLASS_MLE.to_string(), w, hmq);
+                    let m = wm.create_window(super::pm_helpview::HELP_VIEW_CLASS.to_string(), w, hmq);
                     if let Some(c) = wm.get_window_mut(m) {
                         (c.x, c.y) = (inset, inset);
                         c.cx = HELP_WINDOW_CX - 2 * inset;
                         c.cy = HELP_WINDOW_CY - 2 * inset - CHROME_TITLE_H;
                         c.id = HELP_TEXT_ID;
-                        c.style = MLS_READONLY | MLS_WORDWRAP | WS_VISIBLE | WS_TABSTOP;
+                        c.style = WS_VISIBLE | WS_TABSTOP;
                         c.visible = true;
                         c.owner = w;
                     }
+                    wm.help_views.insert(m, super::pm_helpview::HelpView { instance: hwnd_help, ..Default::default() });
                     wm.help.windows.insert(hwnd_help, w);
                     (w, true)
                 }
@@ -490,9 +510,14 @@ impl super::Loader {
                 f.visible = true;
                 f.style |= WS_VISIBLE;
             }
+            // The panel's plain text stays the viewer's window text.
             if let Some(c) = wm.get_window_mut(mle) {
-                c.text = text;
+                c.text = super::codepage::cp_decode(&panel.text, cp);
             }
+            if let Some(v) = wm.help_views.get_mut(mle) {
+                v.show(page, true);
+            }
+            wm.invalidate(mle, None, false);
             wm.z_push_top(win);
             wm.focused_hwnd = win;
             wm.focus_hwnd = mle;
@@ -505,11 +530,28 @@ impl super::Loader {
     }
 
     /// A message for a help window (a dialog without a procedure): closing
-    /// it hides it; `None` for other windows and messages.
-    pub(super) fn help_window_message(&self, hwnd: u32, msg: u32) -> Option<ApiResult> {
-        if msg != WM_CLOSE { return None; }
+    /// it hides it; Esc (`WM_COMMAND(DID_CANCEL)`) goes back to the page
+    /// shown before, or hides it when there is none (unverified: IPF's
+    /// viewer has a Previous action on Esc). `None` for other windows and
+    /// messages.
+    pub(super) fn help_window_message(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<ApiResult> {
+        let cancel = msg == WM_COMMAND && mp1 & 0xFFFF == DID_CANCEL;
+        if msg != WM_CLOSE && !cancel { return None; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.help.is_help_window(hwnd) { return None; }
+        if cancel {
+            let view = wm.find_child_by_id(hwnd, HELP_TEXT_ID).unwrap_or(0);
+            let back = wm.help_views.get_mut(view).map(|v| {
+                let ok = v.back();
+                (ok, super::codepage::cp_decode(&v.page.title, v.page.codepage))
+            });
+            if let Some((true, caption)) = back {
+                if let Some(w) = wm.get_window_mut(hwnd) { w.text = caption; }
+                wm.invalidate(view, None, false);
+                wm.mark_dirty(hwnd);
+                return Some(ApiResult::Normal(0));
+            }
+        }
         hide_help_window(&mut wm, hwnd);
         Some(ApiResult::Normal(0))
     }
@@ -673,13 +715,13 @@ impl super::Loader {
             let toc = ipf::parse_header(&data).and_then(|h| ipf::parse_toc(&data, &h));
             let Ok(toc) = toc else { error = HMERR_INVALID_LIB_FILE; continue };
             if toc.is_empty() { error = HMERR_CONTENT_NOT_FOUND; continue; }
-            let mut text = Vec::new();
-            for e in toc.iter().filter(|e| !e.hidden) {
-                text.extend(std::iter::repeat_n(b' ', 2 * e.level.saturating_sub(1) as usize));
-                text.extend_from_slice(&e.title);
-                text.extend_from_slice(b"\r\n");
-            }
-            return Ok(Panel { title: HELP_CONTENTS_TITLE.to_vec(), text, codepage: ipf::text_codepage(&data) });
+            // Each heading links to its panel.
+            let lines = toc.iter().enumerate().filter(|(_, e)| !e.hidden).map(|(i, e)| ipf::Line {
+                indent: e.level.saturating_sub(1).saturating_mul(2),
+                spans: vec![ipf::Span { text: e.title.clone(), style: 0, link: Some(ipf::Link::Panel(i as u16)) }],
+            }).collect();
+            let panel = Panel::new(HELP_CONTENTS_TITLE.to_vec(), lines, ipf::text_codepage(&data));
+            return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
         Err(error)
     }
@@ -699,26 +741,25 @@ impl super::Loader {
             let Ok((toc, index)) = parsed else { error = HMERR_INVALID_LIB_FILE; continue };
             let entries: Vec<_> = index.iter().filter(|e| e.primary || e.secondary).collect();
             if entries.is_empty() { error = HMERR_INDEX_NOT_FOUND; continue; }
-            return Ok(Panel { title: HELP_INDEX_TITLE.to_vec(), text: index_text(&entries, &toc), codepage: ipf::text_codepage(&data) });
+            let panel = Panel::new(HELP_INDEX_TITLE.to_vec(), index_lines(&entries, &toc), ipf::text_codepage(&data));
+            return Ok(Panel { library: Some(name.to_string()), ..panel });
         }
         Err(error)
     }
 }
 
-/// The index's text: one line per entry, `:i2.` entries indented, each
-/// followed by its panel's title when that differs from the entry.
-fn index_text(entries: &[&super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry]) -> Vec<u8> {
-    let mut text = Vec::new();
-    for e in entries {
-        if e.secondary { text.extend_from_slice(b"  "); }
-        text.extend_from_slice(&e.text);
+/// The index's lines: one per entry, `:i2.` entries indented, each a link
+/// to its panel and followed by the panel's title when that differs from
+/// the entry.
+fn index_lines(entries: &[&super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry]) -> Vec<super::ipf_file::Line> {
+    use super::ipf_file::{Line, Link, Span};
+    entries.iter().map(|e| {
+        let mut spans = vec![Span { text: e.text.clone(), style: 0, link: Some(Link::Panel(e.toc)) }];
         if let Some(t) = toc.get(e.toc as usize).filter(|t| !t.title.eq_ignore_ascii_case(&e.text)) {
-            text.extend_from_slice(b" - ");
-            text.extend_from_slice(&t.title);
+            spans.push(Span { text: [b" - ".as_slice(), &t.title].concat(), style: 0, link: None });
         }
-        text.extend_from_slice(b"\r\n");
-    }
-    text
+        Line { indent: if e.secondary { 2 } else { 0 }, spans }
+    }).collect()
 }
 
 /// A call's result as the end of a chain.
@@ -887,6 +928,57 @@ mod tests {
 
     /// HM_DISPLAY_HELP's answers: 0 for a panel found (no window without a
     /// PM desktop), else the HMERR_* code; libraries in their order.
+    /// The help window's viewer shows the panel's lines; its links (Tab,
+    /// Enter) show the panel they name, the window's title following, and
+    /// Esc goes back. The contents and the index link to their panels.
+    #[test]
+    fn the_viewer_follows_links_and_goes_back() {
+        use super::super::ipf_file::Link;
+        use super::super::pm_helpview::HELP_VIEW_CLASS;
+        let l = Loader::new_mock();
+        let (tx, _rx) = crate::gui::create_gui_channel();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.gui_tx = Some(tx);
+            let hmq = wm.create_mq(437);
+            // dispatch_builtin_control runs as the vCPU-less thread 0.
+            wm.tid_to_hmq.insert(0, hmq);
+        }
+        let help = instance_with(&l, b"WPHELP.HLP");
+        let objects = l.help_panel(help, &PanelKey::Number(100)).unwrap();
+        assert_eq!(objects.library.as_deref(), Some("WPHELP.HLP"));
+        let links: Vec<Link> = objects.lines.iter().flat_map(|x| &x.spans).filter_map(|s| s.link.clone()).collect();
+        assert_eq!(links, vec![Link::Panel(2), Link::Panel(1)], "Folders and Data files, by TOC index");
+        assert!(matches!(l.dispatch_builtin_control(help, HM_DISPLAY_HELP, 100, HM_RESOURCEID), ApiResult::Normal(0)));
+        let (win, view) = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let win = wm.help.help_window(help).unwrap();
+            (win, wm.find_child_by_id(win, HELP_TEXT_ID).unwrap())
+        };
+        let title = || l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().text.clone();
+        assert_eq!(l.shared.window_mgr.lock_or_recover().get_window(view).unwrap().class_name, HELP_VIEW_CLASS);
+        assert_eq!(title(), "Objects");
+        let key = |vk: u32| l.dispatch_builtin_control(view, WM_CHAR, KC_VIRTUALKEY, vk << 16);
+        // Laid out at the first paint; here directly.
+        l.shared.window_mgr.lock_or_recover().help_views.get_mut(view).unwrap().relayout(400);
+        key(VK_TAB);
+        key(VK_ENTER);
+        assert_eq!(title(), "Folders");
+        // Esc reaches the help window as DID_CANCEL.
+        l.dispatch_builtin_control(win, WM_COMMAND, DID_CANCEL, 0);
+        assert_eq!(title(), "Objects");
+        let page_title = l.shared.window_mgr.lock_or_recover().help_views.get(view).unwrap().page.title.clone();
+        assert_eq!(page_title, b"Objects", "back to the first panel");
+        l.dispatch_builtin_control(win, WM_COMMAND, DID_CANCEL, 0);
+        assert!(!l.shared.window_mgr.lock_or_recover().get_window(win).unwrap().visible, "nothing to go back to: hidden");
+        // The contents: each heading a link to its panel.
+        let contents = l.help_contents(help).unwrap();
+        assert_eq!(contents.lines[2].spans[0].link, Some(Link::Panel(2)));
+        assert_eq!(contents.library.as_deref(), Some("WPHELP.HLP"));
+        let index = l.help_index(help).unwrap();
+        assert!(index.lines.iter().all(|x| matches!(x.spans[0].link, Some(Link::Panel(_)))));
+    }
+
     #[test]
     fn display_help_finds_panels_in_the_instance_libraries() {
         const NAME_AT: u32 = 0x0010_2000;

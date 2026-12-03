@@ -740,6 +740,8 @@ pub struct WindowManager {
     /// Help Manager instances and the windows associated with them
     /// (`helpmgr.rs`).
     pub help: super::helpmgr::HelpRegistry,
+    /// The help windows' viewers (`pm_helpview.rs`).
+    pub help_views: super::pm_helpview::HelpViews,
     /// The system colours (`WinQuerySysColor` / `WinSetSysColors`,
     /// `pm_syscolor.rs`); presentation spaces share it.
     pub sys_colors: Arc<super::pm_syscolor::SysColorTable>,
@@ -895,6 +897,7 @@ impl WindowManager {
             vio_screen: (0, 0),
             vio_cell: super::vio_frame::VIO_DEFAULT_CELL,
             help: Default::default(),
+            help_views: Default::default(),
             sys_colors: Default::default(),
             key_state: Default::default(),
             owner_calls: Vec::new(),
@@ -2154,6 +2157,7 @@ impl WindowManager {
             }
         }
         self.help.forget_windows(&doomed);
+        self.help_views.forget_windows(&doomed);
         self.std_dialogs.forget_windows(&doomed);
         self.forget_switch_windows(&doomed);
         // Presentation spaces and window device contexts of the windows.

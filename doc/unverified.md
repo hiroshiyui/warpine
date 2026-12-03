@@ -394,7 +394,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **`WPObject`'s pop-up menu** (ADR-0129 addendum, 2026-12-02): the `CTXT_*`, `MENU_*` and `WPMENUID_*` values; `MENU_NODISPLAY` as a flag or'ed with the type; only the items whose actions exist (Open, Delete, Close while a view is open); the items' texts and order; the class's items after the standard ones; `wpInsertPopupMenuItems` leaving a resource item's submenu out; `wpDelete` without confirmation from the menu.
 - **Help for objects and the help window** (ADR-0143, 2026-12-02):
   - the help libraries' search order: as given, `HELP`, then built in; the first library with the panel wins;
-  - the help window: its look (the panel's title as caption, plain text in a read-only MLE, 440 × 320, centred) and one window per instance, hidden rather than destroyed;
+  - the help window: its look (the panel's title as caption, 440 × 320, centred) and one window per instance, hidden rather than destroyed;
+  - the help viewer (ADR-0146 addendum): the link colour and selection box, the keys (Tab between links, Backspace and Esc back, Esc hiding the window with no page to go back to), a history of 64 pages, a margin cell as wide as the system face's `0`, and `HM_INFORM` going to the active window, else the associated one;
   - `HM_PANELNAME` also finding `id=` names;
   - panel text read as codepage 850;
   - the panel numbers in `WPHELP.HLP` (100 to 140) and its text;

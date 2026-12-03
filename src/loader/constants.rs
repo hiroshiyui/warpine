@@ -2454,6 +2454,8 @@ pub const HM_ERROR:                 u32 = HM_MSG_BASE + 0x000E;
 pub const HM_HELPSUBITEM_NOT_FOUND: u32 = HM_MSG_BASE + 0x000F;
 pub const HM_QUERY_KEYS_HELP:       u32 = HM_MSG_BASE + 0x0010;
 pub const HM_EXT_HELP_UNDEFINED:    u32 = HM_MSG_BASE + 0x0012;
+/// A help link's `reftype=inform` (mp1: its `res=` number).
+pub const HM_INFORM:                u32 = HM_MSG_BASE + 0x0014;
 pub const HM_CONTROL:           u32 = HM_MSG_BASE + 0x0024;
 // HM_DISPLAY_HELP's mp2: mp1 is a panel number, or a panel name.
 pub const HM_RESOURCEID: u32 = 0;

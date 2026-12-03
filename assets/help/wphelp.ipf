@@ -15,12 +15,15 @@ to see its pop-up menu: from there you can open it, copy it, move it,
 create a shadow of it or delete it.
 :p.An object remembers its title, its style and where its icon stands in
 its folder.
+:p.See also :link reftype=hd res=120.Folders:elink. and
+:link reftype=hd res=110.Data files:elink..
 :h1 res=110 name=WPDATAFILE.Data files
 :i1.data files
 :p.A data file is a file on one of your drives that holds your work:
 a letter, a picture, a table.
 :p.Its title is the file's name. Copying or moving the object copies or
 moves the file, and deleting the object deletes the file.
+:p.See also :link reftype=hd res=100.Objects:elink..
 :h1 res=120 name=WPFOLDER.Folders
 :i1 id=folders.folders
 :i2 refid=folders.views

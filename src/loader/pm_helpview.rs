@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The help viewer (ADR-0146 phase 2): the child of a help window that
+//! shows a formatted panel. Warpine's own window class (`WC_HELPVIEW`), not a
+//! PM control (not in `<pmwin.h>`): programs never make one. Its name
+//! starts with `WC_` so that dialogs paint, hit-test and focus it as they
+//! do their controls.
+//!
+//! A panel's lines (`ipf_file::panel_lines`: margins in character cells,
+//! spans of text in a style, maybe a link) are laid out to the viewer's
+//! width: words wrap at the right edge and continue at the line's margin;
+//! a monospaced line (`:xmp.`, `:lines.`) is not wrapped, but cut. Italic
+//! and bold spans use the system face's italic and bold forms, monospaced
+//! ones IBM Plex Mono, underscored ones and links are underlined, and links
+//! are drawn in their own colour.
+//!
+//! A click on a link, or Enter on the selected one (Tab and Shift+Tab move
+//! between links), follows it: a panel or a footnote of the same library
+//! shows in the viewer, the panel shown before is kept, and Backspace (or
+//! Esc, which the help window takes as `DID_CANCEL`) goes back to it; an application message (`reftype=inform`)
+//! sends `HM_INFORM` with its number to the help instance's active window
+//! (PM Reference, `HM_INFORM`). Programs to start (`reftype=launch`) and
+//! panels of other libraries are not followed (`doc/TODOs.md`).
+//!
+//! Up / Down scroll a row, Page Up / Page Down a page, Home / End to the
+//! top and bottom; the wheel's `WM_VSCROLL` scrolls rows.
+//!
+//! Unverified (Warpine's own, ADR-0146 addendum): the link colour, the
+//! keys, the margin cell's width (the system face's `0`), and the history.
+
+use std::collections::HashMap;
+
+use super::constants::*;
+use super::mutex_ext::MutexExt;
+use super::ipf_file::{Line, Link, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
+use crate::gui::font::{self, FontFamily, FontSpec};
+
+/// The viewer's window class.
+pub const HELP_VIEW_CLASS: &str = "WC_HELPVIEW";
+/// Space between the viewer's edge and its text (pels).
+pub const HELP_VIEW_PAD: i32 = 4;
+/// Colours: the page, text, links, the selected link's box.
+const PAGE_COLOR: u32 = 0x00FF_FFFF;
+const TEXT_COLOR: u32 = 0x0000_0000;
+const LINK_COLOR: u32 = 0x0000_0080;
+const FOCUS_COLOR: u32 = 0x0080_8080;
+/// How far below a row's top its underline lies.
+const UNDERLINE_GAP: i32 = 2;
+/// The most panels kept to go back to.
+pub const MAX_HISTORY: usize = 64;
+
+/// One piece of a laid-out row: text in one style at `x` (pels from the
+/// text's left edge), maybe a link (an index into the view's links).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Run {
+    pub x: i32,
+    pub w: i32,
+    pub text: String,
+    pub style: u8,
+    pub link: Option<usize>,
+}
+
+/// One row of the laid-out panel.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Row {
+    pub runs: Vec<Run>,
+}
+
+/// The face a span's style is drawn in.
+pub fn style_font(style: u8) -> FontSpec {
+    FontSpec {
+        family: if style & STYLE_MONO != 0 { FontFamily::Mono } else { FontFamily::Sans },
+        bold: style & STYLE_BOLD != 0,
+        italic: style & STYLE_ITALIC != 0,
+        ..FontSpec::SYSTEM
+    }
+}
+
+/// The width of one margin cell: the system face's digit zero.
+pub fn cell_width() -> i32 {
+    font::text_width("0", FontSpec::SYSTEM).max(1)
+}
+
+/// The height of a row.
+pub fn row_height() -> i32 {
+    font::metrics(FontSpec::SYSTEM).line_height
+}
+
+/// Lay `lines` out to `width` pels: rows of runs, and the links they name
+/// (each span with a link gets its own index, kept across the rows it
+/// wraps over). `decode` turns a span's bytes into text, `measure` gives
+/// text's width in a style.
+pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> String,
+              measure: &dyn Fn(&str, u8) -> i32) -> (Vec<Row>, Vec<Link>) {
+    let mut rows = Vec::new();
+    let mut links = Vec::new();
+    for line in lines {
+        let margin = line.indent as i32 * cell;
+        let mono = !line.spans.is_empty() && line.spans.iter().all(|s| s.style & STYLE_MONO != 0);
+        let mut row = Row::default();
+        let mut x = margin;
+        for span in &line.spans {
+            let link = span.link.clone().map(|l| {
+                links.push(l);
+                links.len() - 1
+            });
+            let text = decode(&span.text);
+            // Words with the spaces after them; a monospaced line is one piece.
+            let pieces: Vec<&str> = if mono { vec![text.as_str()] } else { text.split_inclusive(' ').collect() };
+            for piece in pieces {
+                let word = piece.trim_end_matches(' ');
+                let w = measure(piece, span.style);
+                let word_w = measure(word, span.style);
+                if !mono && !row.runs.is_empty() && x + word_w > width {
+                    rows.push(finish_row(std::mem::take(&mut row), measure));
+                    x = margin;
+                    if word.is_empty() { continue; }
+                }
+                if !mono && x == margin && word.is_empty() { continue; }
+                match row.runs.last_mut() {
+                    Some(r) if r.style == span.style && r.link == link && r.x + r.w == x => {
+                        r.text.push_str(piece);
+                        r.w += w;
+                    }
+                    _ => row.runs.push(Run { x, w, text: piece.to_string(), style: span.style, link }),
+                }
+                x += w;
+            }
+        }
+        rows.push(finish_row(row, measure));
+    }
+    (rows, links)
+}
+
+/// `row` without the spaces at its end (not drawn, nor underlined).
+fn finish_row(mut row: Row, measure: &dyn Fn(&str, u8) -> i32) -> Row {
+    while let Some(r) = row.runs.last_mut() {
+        let kept = r.text.trim_end_matches(' ');
+        if kept.is_empty() {
+            row.runs.pop();
+            continue;
+        }
+        if kept.len() != r.text.len() {
+            r.text.truncate(kept.len());
+            r.w = measure(&r.text, r.style);
+        }
+        break;
+    }
+    row
+}
+
+/// What a viewer shows: a panel of a library and where it is scrolled.
+#[derive(Debug, Clone, Default)]
+pub struct ViewPage {
+    pub title: Vec<u8>,
+    pub lines: Vec<Line>,
+    pub codepage: u32,
+    /// The library the panel came from (its links name its panels); `None`
+    /// for a page Warpine made (none: the contents and index name theirs).
+    pub library: Option<String>,
+    /// The first row shown.
+    pub top: usize,
+}
+
+/// A viewer's state.
+#[derive(Debug, Clone, Default)]
+pub struct HelpView {
+    /// The help instance it belongs to.
+    pub instance: u32,
+    pub page: ViewPage,
+    /// Pages to go back to, newest last.
+    pub history: Vec<ViewPage>,
+    /// The selected link (Tab), by index.
+    pub selected: Option<usize>,
+    /// The layout of the last paint, for hit tests: rows, links, and the
+    /// width it was made for.
+    pub rows: Vec<Row>,
+    pub links: Vec<Link>,
+    pub width: i32,
+}
+
+impl HelpView {
+    /// Show `page`, keeping the page shown now to go back to when `keep`.
+    pub fn show(&mut self, page: ViewPage, keep: bool) {
+        let old = std::mem::replace(&mut self.page, page);
+        if keep && !old.lines.is_empty() {
+            if self.history.len() == MAX_HISTORY { self.history.remove(0); }
+            self.history.push(old);
+        }
+        self.selected = None;
+        self.width = 0;
+    }
+
+    /// Go back to the page shown before; false when there is none.
+    pub fn back(&mut self) -> bool {
+        let Some(page) = self.history.pop() else { return false };
+        self.page = page;
+        self.selected = None;
+        self.width = 0;
+        true
+    }
+
+    /// Lay the page out for a text area `width` pels wide, unless it is.
+    pub fn relayout(&mut self, width: i32) {
+        if self.width == width && !self.rows.is_empty() { return; }
+        let cp = self.page.codepage;
+        let decode = |b: &[u8]| super::codepage::cp_decode(b, cp);
+        let measure = |t: &str, style: u8| font::text_width(t, style_font(style));
+        (self.rows, self.links) = layout(&self.page.lines, width, cell_width(), &decode, &measure);
+        self.width = width;
+    }
+
+    /// Scroll by `delta` rows within a view `visible` rows high.
+    pub fn scroll(&mut self, delta: i32, visible: usize) {
+        let last = self.rows.len().saturating_sub(visible.max(1));
+        self.page.top = (self.page.top as i64 + delta as i64).clamp(0, last as i64) as usize;
+    }
+
+    /// The link at text-area point `(x, y)` (pels from the top-left
+    /// corner of the text).
+    pub fn link_at(&self, x: i32, y: i32) -> Option<usize> {
+        if y < 0 { return None; }
+        let row = self.page.top + (y / row_height()) as usize;
+        self.rows.get(row)?.runs.iter().find(|r| x >= r.x && x < r.x + r.w).and_then(|r| r.link)
+    }
+
+    /// Move the selection to the next (`forward`) or previous link,
+    /// wrapping around, and scroll it into a view `visible` rows high.
+    pub fn select_next(&mut self, forward: bool, visible: usize) {
+        let n = self.links.len();
+        if n == 0 { return; }
+        let next = match self.selected {
+            None if forward => 0,
+            None => n - 1,
+            Some(i) if forward => (i + 1) % n,
+            Some(i) => (i + n - 1) % n,
+        };
+        self.selected = Some(next);
+        if let Some(row) = self.rows.iter().position(|r| r.runs.iter().any(|x| x.link == Some(next))) {
+            let visible = visible.max(1);
+            if row < self.page.top { self.page.top = row; }
+            if row >= self.page.top + visible { self.page.top = row + 1 - visible; }
+        }
+    }
+}
+
+/// The viewers, by window handle.
+#[derive(Debug, Default)]
+pub struct HelpViews {
+    views: HashMap<u32, HelpView>,
+}
+
+impl HelpViews {
+    pub fn get(&self, hwnd: u32) -> Option<&HelpView> {
+        self.views.get(&hwnd)
+    }
+
+    pub fn get_mut(&mut self, hwnd: u32) -> Option<&mut HelpView> {
+        self.views.get_mut(&hwnd)
+    }
+
+    pub fn insert(&mut self, hwnd: u32, view: HelpView) {
+        self.views.insert(hwnd, view);
+    }
+
+    pub fn forget_windows(&mut self, doomed: &[u32]) {
+        self.views.retain(|h, _| !doomed.contains(h));
+    }
+}
+
+/// What a key does in a viewer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ViewKey { LineUp, LineDown, PageUp, PageDown, Top, Bottom, NextLink, PrevLink, Follow, Back }
+
+/// The viewer key of a `WM_CHAR`'s virtual key (`VK_*`, with Shift).
+pub fn view_key(vk: u32, shift: bool) -> Option<ViewKey> {
+    Some(match vk {
+        VK_UP => ViewKey::LineUp,
+        VK_DOWN => ViewKey::LineDown,
+        VK_PAGEUP => ViewKey::PageUp,
+        VK_PAGEDOWN => ViewKey::PageDown,
+        VK_HOME => ViewKey::Top,
+        VK_END => ViewKey::Bottom,
+        VK_TAB if !shift => ViewKey::NextLink,
+        VK_TAB | VK_BACKTAB => ViewKey::PrevLink,
+        VK_ENTER | VK_NEWLINE => ViewKey::Follow,
+        VK_BACKSPACE => ViewKey::Back,
+        _ => return None,
+    })
+}
+
+impl super::Loader {
+    /// Paint viewer `hwnd` at `(x, y, cx, cy)` in its frame's surface.
+    pub(super) fn paint_help_view(&self, p: &super::Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32)) {
+        use crate::gui::surface::{DrawOp, Mix};
+        p.fill((x, y, x + cx - 1, y + cy - 1), PAGE_COLOR);
+        let width = cx - 2 * HELP_VIEW_PAD;
+        let view = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(v) = wm.help_views.get_mut(hwnd) else { return };
+            v.relayout(width);
+            let visible = ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize;
+            v.scroll(0, visible);
+            v.clone()
+        };
+        let row_h = row_height();
+        let left = x + HELP_VIEW_PAD;
+        let top = y + cy - HELP_VIEW_PAD;
+        for (i, row) in view.rows.iter().skip(view.page.top).enumerate() {
+            let row_top = top - i as i32 * row_h;
+            let bottom = row_top - row_h;
+            if bottom < y + HELP_VIEW_PAD - row_h / 2 { break; }
+            for run in &row.runs {
+                let font = FontSpec { cjk: p.cjk, ..style_font(run.style) };
+                let color = if run.link.is_some() { LINK_COLOR } else { TEXT_COLOR };
+                let rx = left + run.x;
+                if rx >= x + cx { continue; }
+                let baseline = bottom + font::metrics(font).descent;
+                p.op(DrawOp::TextFont { x: rx, y: baseline, text: run.text.clone(), color, font, mix: Mix::Overpaint });
+                // Underlines and the selection's box leave out the spaces
+                // ending the run.
+                let shown = run.text.trim_end_matches(' ');
+                let w = if shown.len() == run.text.len() { run.w } else { font::text_width(shown, font) };
+                if run.style & STYLE_UNDERLINE != 0 || run.link.is_some() {
+                    let uy = baseline - UNDERLINE_GAP;
+                    p.fill((rx, uy, (rx + w - 1).min(x + cx - 1), uy), color);
+                }
+                if run.link.is_some() && run.link == view.selected {
+                    let r = (rx - 1, bottom, (rx + w).min(x + cx - 1), row_top - 1);
+                    for edge in [(r.0, r.1, r.2, r.1), (r.0, r.3, r.2, r.3), (r.0, r.1, r.0, r.3), (r.2, r.1, r.2, r.3)] {
+                        p.fill(edge, FOCUS_COLOR);
+                    }
+                }
+            }
+        }
+    }
+
+    /// A message for viewer `hwnd`; `None` for messages it leaves to the
+    /// default processing.
+    pub(super) fn help_view_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
+        let (cy, ok) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.get_window(hwnd).map_or(0, |w| w.cy), wm.help_views.get(hwnd).is_some())
+        };
+        if !ok { return None; }
+        let visible = ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize;
+        match msg {
+            WM_BUTTON1DOWN => {
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                wm.focus_hwnd = hwnd;
+                drop(wm);
+                // Window coordinates, bottom-left origin: the text's top-left
+                // corner is HELP_VIEW_PAD in from the top-left.
+                let (px, py) = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
+                let link = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    wm.help_views.get(hwnd).and_then(|v| v.link_at(px - HELP_VIEW_PAD, cy - HELP_VIEW_PAD - 1 - py))
+                };
+                if let Some(i) = link { self.follow_help_link(hwnd, i); }
+                Some(1)
+            }
+            WM_VSCROLL => {
+                let delta = match (mp2 >> 16) as u16 as u32 {
+                    SB_LINEUP => -1,
+                    SB_LINEDOWN => 1,
+                    SB_PAGEUP => -(visible as i32),
+                    SB_PAGEDOWN => visible as i32,
+                    _ => return Some(0),
+                };
+                self.with_help_view(hwnd, |v| v.scroll(delta, visible));
+                Some(0)
+            }
+            WM_CHAR => {
+                let flags = mp1 & 0xFFFF;
+                let key = (flags & KC_KEYUP == 0 && flags & KC_VIRTUALKEY != 0)
+                    .then(|| view_key(mp2 >> 16, flags & KC_SHIFT != 0)).flatten();
+                let Some(key) = key else {
+                    // Other keys go on to the help window (Esc, the system
+                    // keys), as a button passes them to its owner.
+                    let owner = self.shared.window_mgr.lock_or_recover().notify_target(hwnd);
+                    if owner != 0 && owner != hwnd {
+                        self.post_control_message(owner, WM_CHAR, mp1, mp2);
+                    }
+                    return Some(0);
+                };
+                match key {
+                    ViewKey::Follow => {
+                        let sel = self.shared.window_mgr.lock_or_recover().help_views.get(hwnd).and_then(|v| v.selected);
+                        if let Some(i) = sel { self.follow_help_link(hwnd, i); }
+                    }
+                    ViewKey::Back => self.with_help_view(hwnd, |v| { v.back(); }),
+                    key => self.with_help_view(hwnd, |v| match key {
+                        ViewKey::LineUp => v.scroll(-1, visible),
+                        ViewKey::LineDown => v.scroll(1, visible),
+                        ViewKey::PageUp => v.scroll(-(visible as i32), visible),
+                        ViewKey::PageDown => v.scroll(visible as i32, visible),
+                        ViewKey::Top => v.scroll(i32::MIN / 2, visible),
+                        ViewKey::Bottom => v.scroll(i32::MAX / 2, visible),
+                        ViewKey::NextLink => v.select_next(true, visible),
+                        ViewKey::PrevLink => v.select_next(false, visible),
+                        ViewKey::Follow | ViewKey::Back => {}
+                    }),
+                }
+                Some(1)
+            }
+            _ => None,
+        }
+    }
+
+    /// Change viewer `hwnd` with `f` and repaint it.
+    fn with_help_view(&self, hwnd: u32, f: impl FnOnce(&mut HelpView)) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(v) = wm.help_views.get_mut(hwnd) else { return };
+        f(v);
+        let frame = wm.find_frame_for_hwnd(hwnd);
+        wm.invalidate(hwnd, None, false);
+        wm.mark_dirty(frame);
+    }
+
+    /// Follow link `index` of viewer `hwnd`.
+    fn follow_help_link(&self, hwnd: u32, index: usize) {
+        let (link, library, instance) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(v) = wm.help_views.get(hwnd) else { return };
+            (v.links.get(index).cloned(), v.page.library.clone(), v.instance)
+        };
+        match link {
+            Some(Link::Panel(toc) | Link::Footnote(toc)) => {
+                let Some(library) = library else { return };
+                let Some(page) = self.help_page_by_toc(&library, toc) else { return };
+                let caption = super::codepage::cp_decode(&page.title, page.codepage);
+                self.with_help_view(hwnd, |v| v.show(page, true));
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let win = wm.get_window(hwnd).map_or(0, |w| w.parent);
+                if let Some(w) = wm.get_window_mut(win) { w.text = caption; }
+                wm.mark_dirty(win);
+            }
+            Some(Link::Inform(res)) => {
+                // The active window HM_SET_ACTIVE_WINDOW set, else the
+                // associated one.
+                let active = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    let set = wm.help.instance(instance).map_or(0, |i| i.active);
+                    if set != 0 { set } else { wm.help.associated_window(instance).unwrap_or(0) }
+                };
+                if active != 0 {
+                    self.shared.window_mgr.lock_or_recover().post_msg(active, HM_INFORM, res as u32, 0);
+                }
+            }
+            Some(Link::Launch(_) | Link::External(_)) | None => {}
+        }
+    }
+
+    /// The panel at TOC index `toc` of library `name`, as a page.
+    pub(super) fn help_page_by_toc(&self, name: &str, toc: u16) -> Option<ViewPage> {
+        use super::ipf_file as ipf;
+        let data = self.help_library(name)?;
+        let header = ipf::parse_header(&data).ok()?;
+        let dict = ipf::parse_dictionary(&data, &header).ok()?;
+        let entries = ipf::parse_toc(&data, &header).ok()?;
+        let entry = entries.get(toc as usize)?;
+        let lines = ipf::panel_lines(&data, &header, &dict, entry).ok()?;
+        Some(ViewPage { title: entry.title.clone(), lines, codepage: ipf::text_codepage(&data),
+                        library: Some(name.to_string()), top: 0 })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::ipf_file::Span;
+
+    fn span(text: &str, style: u8, link: Option<Link>) -> Span {
+        Span { text: text.as_bytes().to_vec(), style, link }
+    }
+
+    /// Each character is 10 pels wide; decoding is Latin-1.
+    fn lay(lines: &[Line], width: i32) -> (Vec<Row>, Vec<Link>) {
+        let decode = |b: &[u8]| b.iter().map(|&c| c as char).collect::<String>();
+        let measure = |t: &str, _| 10 * t.chars().count() as i32;
+        layout(lines, width, 10, &decode, &measure)
+    }
+
+    fn texts(rows: &[Row]) -> Vec<String> {
+        rows.iter().map(|r| r.runs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("|")).collect()
+    }
+
+    #[test]
+    fn words_wrap_at_the_width_and_keep_the_margin() {
+        let line = Line { indent: 2, spans: vec![span("one two three four", 0, None)] };
+        let (rows, links) = lay(&[line], 120);
+        assert_eq!(texts(&rows), vec!["one two", "three four"]);
+        assert!(links.is_empty());
+        assert_eq!(rows[0].runs[0].x, 20, "two cells of margin");
+        assert_eq!(rows[1].runs[0].x, 20, "a wrapped row keeps the margin");
+        assert_eq!(rows[0].runs[0].w, 70, "no trailing space");
+    }
+
+    #[test]
+    fn styles_and_links_are_runs_of_their_own() {
+        let line = Line { indent: 0, spans: vec![
+            span("See ", 0, None), span("the other panel", STYLE_BOLD, Some(Link::Panel(3))), span(" now.", 0, None),
+        ] };
+        let (rows, links) = lay(&[line], 140);
+        assert_eq!(links, vec![Link::Panel(3)]);
+        assert_eq!(texts(&rows), vec!["See |the other", "panel| now."]);
+        assert_eq!(rows[0].runs[1].link, Some(0));
+        assert_eq!(rows[1].runs[0].link, Some(0), "the link goes on over the wrap");
+        assert_eq!(rows[1].runs[0].style, STYLE_BOLD);
+        assert_eq!(rows[1].runs[1].x, 50, "after 'panel'");
+    }
+
+    #[test]
+    fn monospaced_lines_keep_their_spaces_and_do_not_wrap() {
+        let lines = [Line { indent: 1, spans: vec![span("a   b    c  d e f g", STYLE_MONO, None)] }, Line::default()];
+        let (rows, _) = lay(&lines, 60);
+        assert_eq!(texts(&rows), vec!["a   b    c  d e f g", ""], "one row, cut when drawn; then a blank row");
+    }
+
+    #[test]
+    fn links_are_hit_and_selected_in_turn() {
+        let lines = [
+            Line { indent: 0, spans: vec![span("First", 0, Some(Link::Panel(1)))] },
+            Line { indent: 0, spans: vec![span("plain", 0, None)] },
+            Line { indent: 0, spans: vec![span("Second", 0, Some(Link::Footnote(2)))] },
+        ];
+        let mut v = HelpView::default();
+        v.show(ViewPage { lines: lines.to_vec(), codepage: 850, ..Default::default() }, false);
+        v.relayout(400);
+        assert_eq!(v.links, vec![Link::Panel(1), Link::Footnote(2)]);
+        let h = row_height();
+        assert_eq!(v.link_at(2, 1), Some(0));
+        assert_eq!(v.link_at(2, h + 1), None, "plain text");
+        assert_eq!(v.link_at(2, 2 * h + 1), Some(1));
+        assert_eq!(v.link_at(390, 1), None, "past the text");
+        v.select_next(true, 1);
+        assert_eq!(v.selected, Some(0));
+        v.select_next(true, 1);
+        assert_eq!((v.selected, v.page.top), (Some(1), 2), "scrolled to the selected link");
+        v.select_next(true, 1);
+        assert_eq!(v.selected, Some(0), "wrapped around");
+        v.select_next(false, 3);
+        assert_eq!(v.selected, Some(1));
+    }
+
+    #[test]
+    fn scrolling_stays_in_the_panel_and_history_goes_back() {
+        let many: Vec<Line> = (0..10).map(|i| Line { indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
+        let mut v = HelpView::default();
+        v.show(ViewPage { title: b"A".to_vec(), lines: many.clone(), codepage: 850, ..Default::default() }, true);
+        assert!(v.history.is_empty(), "nothing was shown before");
+        v.relayout(300);
+        v.scroll(3, 4);
+        assert_eq!(v.page.top, 3);
+        v.scroll(100, 4);
+        assert_eq!(v.page.top, 6, "the last page");
+        v.scroll(-100, 4);
+        assert_eq!(v.page.top, 0);
+        v.scroll(2, 4);
+        v.show(ViewPage { title: b"B".to_vec(), lines: many, codepage: 850, ..Default::default() }, true);
+        assert_eq!(v.page.title, b"B");
+        assert!(v.back());
+        assert_eq!((v.page.title.as_slice(), v.page.top), (&b"A"[..], 2), "back where it was");
+        assert!(!v.back(), "no older page");
+    }
+
+    #[test]
+    fn keys_map_to_viewer_actions() {
+        assert_eq!(view_key(VK_DOWN, false), Some(ViewKey::LineDown));
+        assert_eq!(view_key(VK_TAB, false), Some(ViewKey::NextLink));
+        assert_eq!(view_key(VK_TAB, true), Some(ViewKey::PrevLink));
+        assert_eq!(view_key(VK_BACKTAB, false), Some(ViewKey::PrevLink));
+        assert_eq!(view_key(VK_BACKSPACE, false), Some(ViewKey::Back));
+        assert_eq!(view_key(VK_ESC, false), None, "the help window's Esc (DID_CANCEL) goes back");
+        assert_eq!(view_key(VK_ENTER, false), Some(ViewKey::Follow));
+        assert_eq!(view_key(VK_F1, false), None);
+    }
+}

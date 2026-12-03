@@ -4593,6 +4593,25 @@ fn gui_pm_help_test_follows_the_help_tables() {
     assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 22, "8000 quit\n", &[]);
 }
 
+/// pm_helpview_test (ADR-0146 phase 2): the help window's viewer shows
+/// WPHELP.HLP's Objects panel; Tab selects its first link and Enter shows
+/// Folders, Esc goes back, Tab Tab Enter shows Data files, and a click on
+/// that panel's link (at (372, 358)) shows Objects. A timer reads the help
+/// window's title once a second.
+#[test]
+fn gui_pm_helpview_test_follows_links() {
+    assert_scripted_checks_pass("samples/pm_helpview_test/pm_helpview_test.exe", "pm_helpview_test", 8,
+        "1500 key tab\n1600 key enter\n2500 key esc\n3500 key tab\n3600 key tab\n3700 key enter\n4400 click 372 358\n9000 quit\n");
+}
+
+/// The Objects panel in the viewer: paragraphs wrapped to the window, the
+/// "See also" links underlined in their colour, the first one selected.
+#[test]
+fn gui_help_viewer_matches_golden() {
+    check_gui_golden("pm_helpview", "samples/pm_helpview_test/pm_helpview_test.exe",
+        "700 key tab\n900 dump {dump}\n1000 quit\n");
+}
+
 /// pm_profile_test: PMSHAPI profiles — PrfWriteProfileString / Data,
 /// PrfQueryProfileString / Int / Size / Data with defaults, truncation,
 /// enumeration and deletion, PrfOpenProfile / PrfCloseProfile and their

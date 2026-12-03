@@ -55,6 +55,7 @@ mod pm_paint;
 mod pm_presparam;
 mod pm_paint_style;
 mod pm_static;
+mod pm_helpview;
 mod pm_query;
 mod pm_remote;
 mod pm_enum;
@@ -913,6 +914,11 @@ impl Loader {
             let tid = interrupt::current_vcpu().unwrap_or(0);
             return self.help_instance_message(tid, hwnd, msg, mp1, mp2);
         }
+        // A help window's viewer (pm_helpview.rs): links, scrolling.
+        if class_name == pm_helpview::HELP_VIEW_CLASS
+            && let Some(r) = self.help_view_message(hwnd, msg, mp1, mp2) {
+            return ApiResult::Normal(r);
+        }
         // A standard frame (of the application's class, without a procedure
         // of its own) runs the system frame procedure: WinDefWindowProc,
         // with the frame formatting messages (pm_frame.rs).
@@ -968,8 +974,9 @@ impl Loader {
                 if let Some(r) = self.std_dialog_procless(hwnd, msg, mp1, mp2) {
                     return r;
                 }
-                // A help window (helpmgr.rs): closing it hides it.
-                if let Some(r) = self.help_window_message(hwnd, msg) {
+                // A help window (helpmgr.rs): closing it hides it; Esc goes
+                // back a page.
+                if let Some(r) = self.help_window_message(hwnd, msg, mp1) {
                     return r;
                 }
                 return self.procless_dialog_message(hwnd, msg, mp1, mp2);
@@ -1070,6 +1077,10 @@ impl Loader {
                     // Text, group box, icon, bitmap, rectangle or frame
                     // (pm_static.rs).
                     "WC_STATIC" => self.paint_static(&p, hwnd, (x, y, cx, cy), &text),
+                    pm_helpview::HELP_VIEW_CLASS => {
+                        let p = Painter::new(self, frame_hwnd, hwnd).clipped_to((x, y, cx, cy));
+                        self.paint_help_view(&p, hwnd, (x, y, cx, cy));
+                    }
                     pm_scrollbar::CLASS_SCROLLBAR => {
                         self.paint_scrollbar(&p, hwnd, (x, y, cx, cy));
                     }

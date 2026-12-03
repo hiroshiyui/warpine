@@ -378,7 +378,7 @@ There is no full help viewer yet (ADR-0132, ADR-0143). The INF / HLP reader (`ip
 
 The instance's procedure (`help_instance_message`, called from `dispatch_builtin_control`) handles two messages:
 
-- **`HM_DISPLAY_HELP`:** `help_panel` tries each library of the list; `help_library` reads a drive file (as given, then on `HELP`) or a built-in one (`BUILTIN_LIBRARIES`, `include_bytes!` of `assets/help/wphelp.hlp`); `find_panel` looks the panel up by number or name. `show_help_window` makes the instance's help window once: a procless dialog with an `MLS_READONLY | MLS_WORDWRAP` MLE (id 1). Later panels replace its caption and text.
+- **`HM_DISPLAY_HELP`:** `help_panel` tries each library of the list; `help_library` reads a drive file (as given, then on `HELP`) or a built-in one (`BUILTIN_LIBRARIES`, `include_bytes!` of `assets/help/wphelp.hlp`); `find_panel` looks the panel up by number or name. `show_help_window` makes the instance's help window once: a procless dialog with a viewer (id 1, class `WC_HELPVIEW`, `pm_helpview.rs`). Later panels replace its caption and the viewer's page, the page before kept in the viewer's history. The viewer's state is `WindowManager::help_views`: the page (a `Panel`'s `ipf_file::Line`s, its codepage and library), the history, the selected link and the layout of the last paint. `layout` wraps the lines' spans into rows of runs at the viewer's width, giving each link an index. `paint_help_view` draws the runs (`style_font` picks the face), and `help_view_message` takes clicks (`link_at`), keys (`view_key`) and `WM_VSCROLL`; keys it does not use are posted to the help window, whose `WM_COMMAND(DID_CANCEL)` (Esc) goes back or hides it (`help_window_message`). `follow_help_link` reads a panel or footnote link's panel from the same library (`help_page_by_toc`) or posts `HM_INFORM`. The contents and index are `Panel`s whose lines link to their panels.
 - **`HM_DISMISS_WINDOW`:** the window is hidden, and so is a `WM_CLOSE` of it (`help_window_message`, in the procless-dialog path).
 
 `assets/src/help.sh` recompiles the library with the pinned `wipfc`; `wphelp_hlp_matches_its_ipf_source` checks the committed bytes. `WinAssociateHelpInstance` maps an application window to an instance (NULLHANDLE removes it), `WinQueryHelpInstance` searches the window's parent chain and then its owner chains (`find_help_instance`), `WinLoadHelpTable` / `WinCreateHelpTable` append to the instance's tables, `WinDestroyHelpInstance` destroys the window; `WindowManager::destroy_window` forgets the instances and associations of destroyed windows. A viewer would need: an INF/HLP reader (the IPF compiled format is not publicly documented by IBM; the osFree / NewView descriptions would have to be checked for clean-room use), parsing of `RT_HELPTABLE` / `RT_HELPSUBTABLE` resources, F1 → `WM_HELP` routing through the help table to a panel, and the `HM_*` notifications (`HM_HELPSUBITEM_NOT_FOUND`, `HM_INFORM`, `HM_ERROR`) back to the application.
@@ -2046,6 +2046,7 @@ src/
     pmshapi.rs         PMSHAPI Prf* calls, ProfileTable
     profile.rs         Profile model and Warpine's text profile format, VFS storage
     helpmgr.rs         HELPMGR help instances, HM_DISPLAY_HELP's help window
+    pm_helpview.rs     The help window's viewer (WC_HELPVIEW): layout, links, history
     pm_stddlg.rs       What the standard dialogs share: StdDialogs registry, in-memory dialog building, write-back hooks
     pm_filedlg.rs      PMCTLS WinFileDlg / WinDefFileDlgProc / WinFreeFileDlgList: Open / Save As over the VFS
     pm_fontdlg.rs      PMCTLS WinFontDlg / WinDefFontDlgProc: family / style / size / emphasis over IBM Plex, sample
@@ -2267,7 +2268,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2711: 2584 warpine + 23 `gen_api` + 39 `lx_link` + 13 `os2rc` + 25 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2718: 2591 warpine + 23 `gen_api` + 39 `lx_link` + 13 `os2rc` + 25 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2627,7 +2628,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2711 unit tests (2584 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 276 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2718 unit tests (2591 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 278 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
