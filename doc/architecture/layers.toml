@@ -217,8 +217,8 @@ modules = ["gui/text_renderer.rs", "gui/vio_window.rs", "gui/vio_view.rs", "gui/
 [[layer]]
 id = "debug"
 zone = "host"
-label = "Debugging: GDB stub, crash dumps"
-modules = ["loader/gdb_stub.rs", "loader/crash_dump.rs"]
+label = "Debugging: GDB stub, crash dumps and the crash box (ADR-0151)"
+modules = ["loader/gdb_stub.rs", "loader/crash_dump.rs", "loader/crash_box.rs"]
 
 [[layer]]
 id = "tools"

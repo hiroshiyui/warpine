@@ -88,7 +88,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 **Host and session**
 - [ ] **Launching from the host**: a MIME type for LX executables, so the file manager starts them; optionally a `binfmt_misc` registration; `.desktop` menu entries with the program's icon taken from its LX resources.
 - [ ] **A configuration program**: a PM program for drive mappings, codepage and country, theme, sound, the desktop window size and per-application permissions, in place of environment variables and text files; needs an ADR for where the settings live.
-- [ ] **A crash dialog**: when a program traps, a dialog naming the program and the exception, with *Close*, *Show details* and the crash dump's path (`$XDG_STATE_HOME/warpine`).
+- [ ] **The crash box** (ADR-0151): also for traps a program's own handlers pass on, and for a crashed desktop server.
 - [ ] **Host drag and drop and portals**: host files dropped onto PM programs and the desktop; host documents and URLs opened, and notifications shown, through XDG desktop portals, each with the user's consent (ADR-0066).
 - [ ] **Host fonts**: fontconfig's fonts offered to PM programs, read-only through the sandbox policy (ADR-0012, 0111, 0119).
 - [ ] **Translations**: Warpine's own text (system menus, CMD messages, standard dialogs, error boxes) in other languages, following the country setting.

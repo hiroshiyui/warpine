@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Applications on drive C** (ADR-0150): `make -C apps install` puts each of Warpine's applications, with its help library, in `C:\WARPINE\APPS\<NAME>\` on Warpine's drive C. The Text Editor has help panels of its own (`textedit.ipf`, compiled by the pinned `wipfc` into the committed `textedit.hlp`): General help, Keys help, Help index, and F1 through a help table; run from the build directory, its Help items say help is not installed. Golden picture `textedit_help`; `textedit_hlp_matches_its_ipf_source` keeps the library in step with its source.
 
+- **The crash box** (ADR-0151): a PM program that ends on a CPU exception without a handler no longer just vanishes: Warpine shows "Program ended" with the program, the error and its address and the crash report's path, and Show details with the registers; the process ends when it is closed. Only with a PM desktop; `WARPINE_CRASH_DIALOG=off` turns it off (the tests pin it off). New sample `pm_crash_test`.
+
 ### Changed
 
 - **Help panels' rows** (ADR-0146 addendum): each row of a help panel is as tall as its own faces, rather than every row as tall as the page's tallest, and the faces of a row share one baseline; the viewer scrolls, hit-tests and selects by pels. Golden picture `pm_helpview_fonts` regenerated.

@@ -291,7 +291,7 @@ fn hex_dump(out: &mut String, base_addr: u32, bytes: &[u8]) {
     }
 }
 
-fn exception_name(vector: u32) -> &'static str {
+pub(super) fn exception_name(vector: u32) -> &'static str {
     match vector {
         0  => "Divide Error (#DE)",
         1  => "Debug (#DB)",

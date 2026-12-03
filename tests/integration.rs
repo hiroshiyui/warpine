@@ -16,7 +16,10 @@ use std::time::Duration;
 /// CARGO_BIN_EXE_warpine automatically when building integration tests.
 /// Country and codepage for every run: Warpine takes them from the host
 /// locale, so tests pin the US defaults to stay reproducible on any machine.
-const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437")];
+/// Pinned for every GUI run: the US country and codepage, and no crash box
+/// (ADR-0151), so a program that traps on purpose does not wait for a click.
+const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437"),
+                                       ("WARPINE_CRASH_DIALOG", "off")];
 
 fn warpine() -> &'static str {
     env!("CARGO_BIN_EXE_warpine")
@@ -4684,6 +4687,41 @@ fn gui_pm_help_test_follows_the_help_tables() {
 fn gui_pm_mle_test_edits_searches_and_undoes() {
     assert_scripted_checks_pass("samples/pm_mle_test/pm_mle_test.exe", "pm_mle_test", 28,
         "1200 click 200 380\n1500 text xyz\n6000 quit\n");
+}
+
+/// The crash box (ADR-0151): pm_crash_test writes through NULL a second
+/// after it starts. With the box on, Warpine shows "Program ended" over
+/// the desktop (its face at the desktop's centre), Tab and Enter open the
+/// details, and the process ends only when Enter closes them; with
+/// `WARPINE_CRASH_DIALOG=off` (the tests' default) it ends at once.
+#[test]
+fn gui_crash_box_holds_the_ended_program_until_closed() {
+    let sample = "samples/pm_crash_test/pm_crash_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let run = |on: bool| {
+        let dump = dir.path().join(format!("crash-{on}.ppm"));
+        let script = dir.path().join("session.script");
+        std::fs::write(&script, format!("3000 dump {}\n3500 key tab\n3800 key enter\n4500 key enter\n9000 quit\n",
+                                        dump.display())).unwrap();
+        let env: &[(&str, &str)] = if on { &[("WARPINE_CRASH_DIALOG", "on")] } else { &[] };
+        let start = std::time::Instant::now();
+        let out = run_gui_script_env(sample, &script, true, env);
+        (start.elapsed(), out, dump)
+    };
+    let (quick, out, _) = run(false);
+    assert!(out.contains("pm_crash_test: about to trap") && !out.contains("FAIL"), "{out}");
+    assert!(quick < std::time::Duration::from_millis(2800), "without the box it ends at once: {quick:?}");
+    let (held, out, dump) = run(true);
+    assert!(out.contains("pm_crash_test: about to trap") && !out.contains("FAIL"), "{out}");
+    assert!(held > std::time::Duration::from_millis(4300) && held < std::time::Duration::from_millis(8500),
+            "it waits until the details box is closed: {held:?}");
+    let (w, h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the dump while the box is up"));
+    let at = |x: usize, y: usize| { let i = (y * w + x) * 3; (rgb[i] as u32) << 16 | (rgb[i + 1] as u32) << 8 | rgb[i + 2] as u32 };
+    let square: Vec<u32> = (0..40).flat_map(|dy| (0..40).map(move |dx| (w / 2 - 20 + dx, h / 2 - 20 + dy)))
+        .map(|(x, y)| at(x, y)).collect();
+    let face = square.iter().filter(|&&p| p == 0x00CC_CCCC).count();
+    assert!(face > square.len() / 2, "the box's face over the desktop's centre ({face} of {})", square.len());
 }
 
 /// pm_syscolor_test (ADR-0149 addendum): after WinSetSysColors the built-in

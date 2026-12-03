@@ -1042,7 +1042,8 @@ impl super::Loader {
                                     let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::GuestException {
                                         vector, error_code, fault_eip, fault_cs, fault_eflags,
                                     });
-                                    self.dump_crash_report(&report);
+                                    let path = self.dump_crash_report(&report);
+                                    self.show_crash_box(&report, &path);
                                     match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
                                         Some(end) => return end,
                                         None => continue,
@@ -1093,7 +1094,8 @@ impl super::Loader {
                                         fault_eflags,
                                     },
                                 );
-                                self.dump_crash_report(&report);
+                                let path = self.dump_crash_report(&report);
+                                self.show_crash_box(&report, &path);
                                 match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, TC_EXCEPTION) {
                                     Some(end) => return end,
                                     None => continue,
