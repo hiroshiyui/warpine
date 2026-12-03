@@ -523,6 +523,16 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
     }
 }
 
+/// A mouse button as a pop-up menu's button bit (bit 0: button 1).
+fn popup_button_bit(button: sdl3::mouse::MouseButton) -> u8 {
+    match button {
+        sdl3::mouse::MouseButton::Left => 1,
+        sdl3::mouse::MouseButton::Right => 2,
+        sdl3::mouse::MouseButton::Middle => 4,
+        _ => 0,
+    }
+}
+
 /// The message choosing item `id` of a pop-up menu posts: `WM_SYSCOMMAND`
 /// for `MIS_SYSCOMMAND`, `WM_HELP` for `MIS_HELP`, else `WM_COMMAND`.
 fn menu_command_msg(styles: &HashMap<u32, u16>, id: u32) -> u32 {
@@ -944,6 +954,10 @@ pub struct SdlRenderer {
     popup_owner: PopupOwner,
     /// The highlighted item of the pop-up menu last reported to its owner.
     popup_selected: Option<u32>,
+    /// The items whose cascades were open at the last report.
+    popup_cascades: Vec<u32>,
+    /// The mouse buttons that work the pop-up menu (bit 0: button 1).
+    popup_buttons: u8,
     /// The windows of the VIO window's window list, by item
     /// (`SC_WINDOWLIST_FIRST + n`).
     vio_window_list: Vec<u32>,
@@ -1164,6 +1178,8 @@ impl SdlRenderer {
     fn show_popup(&mut self, menu: PopupMenu, owner: PopupOwner) {
         self.popup = Some(menu);
         self.popup_owner = owner;
+        self.popup_buttons = 1;
+        self.popup_cascades.clear();
         self.overlay_changed = true;
     }
 
@@ -1215,8 +1231,10 @@ impl SdlRenderer {
         if let Some(id) = req.item {
             menu.highlight(id);
         }
+        if req.button1_down { menu.set_pressed(); }
         self.popup_selected = menu.selected_id();
         self.show_popup(menu, PopupOwner::Menu { owner: req.owner, menu: req.menu, styles });
+        self.popup_buttons = req.buttons;
     }
 
     /// Close the pop-up menu, if one is open; a `WinPopupMenu` menu's owner
@@ -1235,6 +1253,17 @@ impl SdlRenderer {
     /// The pop-up menu's highlight moved: a `WinPopupMenu` menu's owner
     /// gets `WM_MENUSELECT(MPFROM2SHORT(id, FALSE), menu)`.
     fn popup_selection(&mut self, shared: &SharedState) {
+        // A cascade that opened: WM_INITMENU(item, menu) to the owner (its
+        // items show as they were; what the owner changes shows next time).
+        let cascades = self.popup.as_ref().map(PopupMenu::open_cascade_ids).unwrap_or_default();
+        if cascades != self.popup_cascades {
+            if let PopupOwner::Menu { menu, .. } = &self.popup_owner {
+                for id in cascades.iter().filter(|id| !self.popup_cascades.contains(id)) {
+                    menu_owner_call(shared, *menu, OwnerCallKind::MenuInit { id: *id as u16 });
+                }
+            }
+            self.popup_cascades = cascades;
+        }
         let now = self.popup.as_ref().and_then(PopupMenu::selected_id);
         if now == self.popup_selected { return; }
         self.popup_selected = now;
@@ -1387,8 +1416,9 @@ impl SdlRenderer {
             self.close_popup(shared);
             return None;
         }
+        let works = self.popup_buttons & popup_button_bit(button) != 0;
         let popup = self.popup.as_mut()?;
-        if left && popup.contains(x, y) {
+        if works && popup.contains(x, y) {
             let action = popup.press(x, y);
             return Some(self.popup_action(shared, action, true));
         }
@@ -1669,6 +1699,8 @@ impl SdlRenderer {
             popup: None,
             popup_owner: PopupOwner::Vio,
             popup_selected: None,
+            popup_cascades: Vec::new(),
+            popup_buttons: 1,
             vio_window_list: Vec::new(),
             frame_track: None,
             overlay_placed: Rect::EMPTY,
@@ -2388,7 +2420,8 @@ impl SdlRenderer {
                     return true;
                 }
                 // A pop-up menu chooses the item the button comes up over.
-                if left && let Some(p) = self.popup.as_mut() && p.is_pressed() {
+                if (1..=3).contains(&number) && self.popup_buttons & (1 << (number - 1)) != 0
+                    && let Some(p) = self.popup.as_mut() && p.is_pressed() {
                     let action = p.release(x, y);
                     return self.popup_action(shared, action, true);
                 }

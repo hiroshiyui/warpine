@@ -425,6 +425,17 @@ impl PopupMenu {
         self.pressed
     }
 
+    /// The menu opened with its button already down (`PU_MOUSEBUTTON1DOWN`):
+    /// its release chooses the item under the pointer.
+    pub fn set_pressed(&mut self) {
+        self.pressed = true;
+    }
+
+    /// The ids of the items whose cascades are open, outermost first.
+    pub fn open_cascade_ids(&self) -> Vec<u32> {
+        self.levels.windows(2).map(|w| w[0].items[w[1].from].id).collect()
+    }
+
     /// The menu's and its cascades' pixels (`rect`-sized, rows from the
     /// top; only the [`parts`](Self::parts) are meant to show), redrawn if
     /// their look changed since the last call.
@@ -723,6 +734,24 @@ mod tests {
             (top.x1 - SUBMENU_ARROW_X - 2..top.x1 - 1).any(|x| px[y as usize * w + x as usize] == MENU_HILITE_TEXT)
         });
         assert!(arrow, "the highlighted More row has its white arrow");
+    }
+
+    /// The open cascades' items, outermost first (their owner hears
+    /// `WM_INITMENU` for each); a menu opened with its button down chooses
+    /// on the release.
+    #[test]
+    fn open_cascades_are_named_and_a_held_button_chooses() {
+        let mut m = cascading();
+        assert!(m.open_cascade_ids().is_empty());
+        m.key(PopupKey::Down);
+        m.key(PopupKey::Right);
+        m.key(PopupKey::End);
+        m.key(PopupKey::Right);
+        assert_eq!(m.open_cascade_ids(), vec![13, 40], "More, then Deeper");
+        let mut m = PopupMenu::new(cascading().items().to_vec(), 100, 100, (1024, 768), false);
+        m.set_pressed();
+        let (x, y) = row_point(&m, 0, 0);
+        assert_eq!(m.release(x, y), PopupAction::Choose(10), "Open, on the release alone");
     }
 
     #[test]

@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Pop-up menus: cascades' `WM_INITMENU` and the mouse-button flags**: the owner of a `WinPopupMenu` menu also gets `WM_INITMENU` as each cascade opens, and `PU_MOUSEBUTTON1`–`3` choose the buttons that work the menu (button 1 when none is given); `PU_MOUSEBUTTON1DOWN` opens it with button 1 taken as down, so its release chooses. `pm_popupcascade_test`: 17 checks.
 - **Help panels' fonts and links into other libraries**: the INF / HLP reader reads the extended header's font and database tables (as Open Watcom's wipfc writes them; a fuzz target covers both), and the help viewer draws `:font.` in its face and size and follows `:link reftype=hd database= refid=` into the other library. Such a link is escape 0x1F, not 0x1D as the reader had assumed. `pm_helpview_test`: 13 checks and a golden picture.
 - **Help links that start programs**: the help viewer follows `:link reftype=launch` links, starting the `object=` program with the `data=` as its parameters (the host part of `WinStartApp`, now shared). `pm_helpview_test`: 12 checks.
 - **Open as for data files**: a data file's pop-up menu has an Open as submenu after Open, listing the programs associated with the file by type or name filter; choosing one starts that program with the file. `wps_object_test`: 281 checks.

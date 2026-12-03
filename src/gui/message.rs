@@ -53,6 +53,12 @@ pub struct PopupRequest {
     /// `MM_SETDEFAULTITEMID`): choosing the row whose cascade holds it
     /// chooses it.
     pub default: Option<u32>,
+    /// The mouse buttons that work it (bit 0: button 1 … bit 2: button 3;
+    /// `PU_MOUSEBUTTON1`–`3`, button 1 when none is given).
+    pub buttons: u8,
+    /// `PU_MOUSEBUTTON1DOWN`: button 1 is down as it opens, so its release
+    /// chooses the item under the pointer.
+    pub button1_down: bool,
 }
 
 /// Hook a renderer installs so other threads can interrupt its wait.

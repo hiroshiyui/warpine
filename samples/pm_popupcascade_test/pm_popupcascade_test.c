@@ -19,9 +19,12 @@
  *   p, pointer over Sort, then over By size, click
  *                         -> the cascade opens under the pointer:
  *                            By size (202), by the pointer
+ *   q, a button-2 click on Open
+ *                         -> a menu worked with button 2 (PU_MOUSEBUTTON2):
+ *                            Open (100), by the pointer
  *
  * The owner gets WM_INITMENU before each opening (and checks By name
- * there), WM_MENUSELECT as the highlight moves and for each choice, and
+ * there) and as each cascade opens, WM_MENUSELECT as the highlight moves and for each choice, and
  * WM_MENUEND as the menu closes.
  *
  * Each check is written to stdout:
@@ -42,7 +45,7 @@
 static int   n_checks = 0, n_passed = 0;
 static ULONG commands[MAX_LOG];
 static int   n_commands = 0, pointer_sources = 0;
-static int   n_init = 0, n_end = 0, n_select = 0, n_chosen = 0, init_menu_ok = 1;
+static int   n_init = 0, n_cascade_init = 0, n_end = 0, n_select = 0, n_chosen = 0, init_menu_ok = 1;
 static HWND  popup = NULLHANDLE;
 
 static char *append_str( char *p, const char *s )
@@ -102,6 +105,8 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
      * TRUE, so the command is posted), WM_MENUEND when it closes. */
     case WM_INITMENU:
         n_init++;
+        if( SHORT1FROMMP( mp1 ) == IDM_SORT || SHORT1FROMMP( mp1 ) == IDM_MORE || SHORT1FROMMP( mp1 ) == IDM_VIEW )
+            n_cascade_init++;
         if( (HWND)mp2 != popup ) init_menu_ok = 0;
         WinSendMsg( popup, MM_SETITEMATTR, MPFROM2SHORT( IDM_NAME, TRUE ), MPFROM2SHORT( MIA_CHECKED, MIA_CHECKED ) );
         return 0;
@@ -116,6 +121,12 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             && SHORT1FROMMP( mp2 ) == 'p' ) {
             WinPopupMenu( hwnd, hwnd, popup, 20, 150, IDM_OPEN,
                           PU_SELECTITEM | PU_KEYBOARD | PU_MOUSEBUTTON1 );
+            return (MRESULT)TRUE;
+        }
+        /* q: the same menu, worked with mouse button 2 (PU_MOUSEBUTTON2). */
+        if( !( SHORT1FROMMP( mp1 ) & KC_KEYUP ) && ( SHORT1FROMMP( mp1 ) & KC_CHAR )
+            && SHORT1FROMMP( mp2 ) == 'q' ) {
+            WinPopupMenu( hwnd, hwnd, popup, 20, 150, IDM_OPEN, PU_SELECTITEM | PU_KEYBOARD | PU_MOUSEBUTTON2 );
             return (MRESULT)TRUE;
         }
         break;
@@ -157,18 +168,20 @@ int main( void )
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
 
-    check( "five commands chosen", n_commands, 5 );
+    check( "six commands chosen", n_commands, 6 );
     check( "  By date, two cascades deep, by keyboard", commands[0], IDM_DATE );
     check( "  View chose its default, Tree", commands[1], IDM_TREE );
     check( "  Right opened View: Icon", commands[2], IDM_ICON );
     check( "  Open, after Esc closed the cascade and the menu", commands[3], IDM_OPEN );
     check( "  By size, opened by the pointer, clicked", commands[4], IDM_SIZE );
-    check( "  one by the pointer", pointer_sources, 1 );
-    check( "WM_INITMENU before each of the six openings", n_init, 6 );
+    check( "  Open, by mouse button 2 (PU_MOUSEBUTTON2)", commands[5], IDM_OPEN );
+    check( "  two by the pointer", pointer_sources, 2 );
+    check( "WM_INITMENU before each of the seven openings", n_init - n_cascade_init, 7 );
+    check( "WM_INITMENU as each of five cascades opened", n_cascade_init, 5 );
     check( "  with the menu's handle", init_menu_ok, 1 );
-    check( "WM_MENUSELECT with TRUE for each choice", n_chosen, 5 );
+    check( "WM_MENUSELECT with TRUE for each choice", n_chosen, 6 );
     check( "WM_MENUSELECT as the highlight moved", n_select > 5, TRUE );
-    check( "WM_MENUEND when each closed", n_end, 6 );
+    check( "WM_MENUEND when each closed", n_end, 7 );
 
     p = append_str( line, "pm_popupcascade_test: done " );
     p = append_long( p, n_passed );

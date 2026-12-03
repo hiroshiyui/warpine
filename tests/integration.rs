@@ -4025,11 +4025,12 @@ const POPUP_CASCADE_STEPS: &str = "1000 text p\n1200 key down\n1400 key right\n1
     2600 text p\n2800 key down\n3000 key down\n3200 key enter\n\
     3600 text p\n3800 key down\n4000 key down\n4200 key right\n4400 key enter\n\
     4800 text p\n5000 key down\n5200 key right\n5400 key esc\n5600 key esc\n5800 text p\n6000 key enter\n\
-    6400 text p\n6600 move 80 337\n6900 move 160 353\n7200 click 160 353\n7800 key alt+f4\n10000 quit\n";
+    6400 text p\n6600 move 80 337\n6900 move 160 353\n7200 click 160 353\n\
+    7800 text q\n8100 rclick 80 321\n8800 key alt+f4\n11000 quit\n";
 
 #[test]
 fn gui_pm_popupcascade_test_opens_cascades_in_a_popup_menu() {
-    assert_scripted_checks_pass("samples/pm_popupcascade_test/pm_popupcascade_test.exe", "pm_popupcascade_test", 15,
+    assert_scripted_checks_pass("samples/pm_popupcascade_test/pm_popupcascade_test.exe", "pm_popupcascade_test", 17,
                                 POPUP_CASCADE_STEPS);
 }
 

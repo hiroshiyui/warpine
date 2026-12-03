@@ -28,7 +28,8 @@
 //! client); `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` are not sent.
 
 use super::constants::{
-    FCF_SYSMENU, HWND_DESKTOP, MS_CONDITIONALCASCADE, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
+    FCF_SYSMENU, HWND_DESKTOP, MS_CONDITIONALCASCADE, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,
+    PU_MOUSEBUTTON3, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
     SC_SYSMENU, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
 };
 use super::mutex_ext::MutexExt;
@@ -38,6 +39,14 @@ use super::pm_owner::{OwnerCall, OwnerCallKind};
 use crate::gui::message::PopupRequest;
 use crate::gui::system_menu::can_track;
 use crate::gui::GUIMessage;
+
+/// The mouse buttons `PU_MOUSEBUTTON1`–`3` in `fs` let work a pop-up menu,
+/// as bits (button 1 is bit 0); button 1 alone when `fs` names none.
+pub fn popup_buttons(fs: u32) -> u8 {
+    let bits = [(PU_MOUSEBUTTON1, 1), (PU_MOUSEBUTTON2, 2), (PU_MOUSEBUTTON3, 4)].iter()
+        .filter(|(flag, _)| fs & flag != 0).fold(0u8, |acc, (_, bit)| acc | bit);
+    if bits == 0 { 1 } else { bits }
+}
 
 impl Loader {
     /// The part of `WM_SYSCOMMAND` default processing that needs the GUI
@@ -112,6 +121,7 @@ impl Loader {
         let request = PopupRequest {
             owner, menu: hwnd_menu, items, x: ox + x as i32, y: oy + y as i32,
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
+            buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0,
         };
         let id = wm.get_window(hwnd_menu).map_or(0, |m| m.id) as u16;
         drop(wm);
@@ -290,6 +300,16 @@ mod tests {
         // Not a menu (no items): FALSE.
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[client, client, client, 0, 0, 0, 0]), 0);
         assert!(messages(&rx).is_empty());
+    }
+
+    /// `PU_MOUSEBUTTON1`–`3` choose the buttons that work a pop-up menu,
+    /// button 1 when none is given; `PU_MOUSEBUTTON1DOWN` travels too.
+    #[test]
+    fn popup_mouse_button_flags() {
+        assert_eq!(super::popup_buttons(PU_NONE), 1);
+        assert_eq!(super::popup_buttons(PU_MOUSEBUTTON2), 2);
+        assert_eq!(super::popup_buttons(PU_MOUSEBUTTON1 | PU_MOUSEBUTTON3), 5);
+        assert_eq!(super::popup_buttons(PU_KEYBOARD | PU_SELECTITEM), 1);
     }
 
     /// A conditional cascade menu's pop-up carries its submenus, its

@@ -1395,6 +1395,10 @@ pub const PU_NONE:           u32 = 0x0000;
 pub const PU_MOUSEBUTTON1DOWN: u32 = 0x0008;
 pub const PU_SELECTITEM:     u32 = 0x0020;
 pub const PU_KEYBOARD:       u32 = 0x0200;
+/// `WinPopupMenu`: the mouse buttons that work the menu.
+pub const PU_MOUSEBUTTON1:   u32 = 0x0040;
+pub const PU_MOUSEBUTTON2:   u32 = 0x0080;
+pub const PU_MOUSEBUTTON3:   u32 = 0x0100;
 
 // WM_MINMAXFRAME — sent to a frame (passed on to its client) before it is
 // minimized, maximized or restored. mp1 = PSWP; a TRUE reply skips the
