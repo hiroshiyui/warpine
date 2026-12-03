@@ -370,6 +370,10 @@ Names and values are quoted byte strings (`\\`, `\"`, `\0`, `\t`, `\n`, `\r`, `\
 
 Tests: `profile.rs` (model, format, round trip of all 256 byte values, VFS storage on a temporary drive), `pmshapi.rs` (the calls on a mock loader whose C: is a temporary directory), `samples/pm_profile_test` + `gui_pm_profile_test_reads_and_writes_profiles` (runs with `XDG_DATA_HOME` in a temporary directory and checks the files left on C:).
 
+### Warpine's own applications (apps/, ADR-0148)
+
+Applications live in `apps/<name>/`, each with a Makefile over `sdk/os2.mk` like `samples/c_pm_test`'s (`BUILD`, `CC`, `LX_LINK`, `OS2_RC`); `apps/Makefile` builds them all. The Text Editor (`apps/textedit/textedit.c`) is a frame whose client holds an MLE: its menu, accelerators and Find dialog come from `textedit.rc`; it follows `MLN_CHANGE` to star its title, asks before dropping changed text (`may_discard`), reads and writes whole files with `DosRead` / `DosWrite`, and finds with `MLM_SEARCH`. Its test builds it into a temporary directory, as the WPS test builds `wps_object_test`, and drives it with a GUI script on a prepared drive C:.
+
 ### Help Manager (HELPMGR, src/loader/helpmgr.rs)
 
 There is no full help viewer yet (ADR-0132, ADR-0143). The INF / HLP reader (`ipf_file.rs`) reads the header, the table of contents, the dictionary, the panels' plain text and the panel-number and panel-name tables.
@@ -2269,7 +2273,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2731: 2604 warpine + 23 `gen_api` + 39 `lx_link` + 13 `os2rc` + 25 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2732: 2605 warpine + 23 `gen_api` + 39 `lx_link` + 13 `os2rc` + 25 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2629,7 +2633,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2731 unit tests (2604 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 281 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2732 unit tests (2605 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 282 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

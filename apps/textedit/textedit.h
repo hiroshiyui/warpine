@@ -1,0 +1,33 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* textedit.h - Text Editor's resource ids (ADR-0148) */
+#define ID_MAIN        1
+#define ID_FIND        2
+
+#define IDM_FILE       100
+#define IDM_NEW        101
+#define IDM_OPEN       102
+#define IDM_SAVE       103
+#define IDM_SAVEAS     104
+#define IDM_EXIT       105
+
+#define IDM_EDIT       200
+#define IDM_UNDO       201
+#define IDM_CUT        202
+#define IDM_COPY       203
+#define IDM_PASTE      204
+#define IDM_DELETE     205
+#define IDM_SELECTALL  206
+#define IDM_FIND       207
+#define IDM_FINDNEXT   208
+
+#define IDM_OPTIONS    300
+#define IDM_WRAP       301
+#define IDM_FONT       302
+
+#define IDM_HELP       400
+#define IDM_ABOUT      401
+
+/* The Find dialog. */
+#define IDD_FIND_TEXT  20
+#define IDD_FIND_CASE  21
+#define IDD_FIND_LABEL 22

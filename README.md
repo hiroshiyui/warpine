@@ -37,6 +37,8 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 | **Workplace Shell drag and drop** (animated). A button-2 drag moves `moveme.txt` from folder A's icon view into folder B's, the pointer showing the dragged object's icon: the folder views drag their records (`CN_INITDRAG`, `wpFormatDragItem`), and `wpDragOver` / `wpDrop` move the file and place its icon where it was dropped. | **Text-mode programs in a PM window.** Warpine's built-in `CMD.EXE` runs in a frame on the PM desktop, as in an OS/2 window session: `ver`, `mkdir`, an `echo` redirected into a file on drive C:, `dir` and `type`. `WARPINE_VIO=fullscreen` runs it full screen instead (the text window at the top of this page). |
 | ![Animation: the pointer rests on the "Warpine GPI shapes test" window's lower-right corner and becomes Breeze's diagonal sizing pointer, then the corner is dragged up and to the left and the window shrinks, its GPI drawing kept at the top left](doc/screenshots/pm_resize.webp) | ![The help window titled "Objects" showing Warpine's own help panel: three wrapped paragraphs about objects, then "See also Folders and Data files", the two links underlined in navy and Folders boxed as the selected link, a vertical scroll bar at the right](doc/screenshots/pm_helpview.png) |
 | **Resizing a frame** (animated). Resting on the frame's corner shows the diagonal sizing pointer; dragging it resizes the frame live, the program getting `WM_SIZE` and repainting. | **The help viewer** (`pm_helpview_test`). Warpine's own help panel with its paragraphs wrapped and its "See also" links underlined; Tab selects a link, Enter or a click follows it, Esc goes back. |
+| ![Text Editor, Warpine's own plain text editor, titled "NOTE.TXT - Text Editor" with its File, Edit, Options and Help menus; three lines of text, "Second" selected by Find](doc/screenshots/textedit.png) |   |
+| **Text Editor** (`apps/textedit`, ADR-0148): Warpine's own plain text editor on an MLE, here after Find selected a word. |   |
 
 ### Work in progress
 
@@ -46,7 +48,7 @@ Warpine runs 32-bit OS/2 (LX format) and 16-bit OS/2 1.x (NE format) programs na
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, rotated glyphs and images under transforms, palettes, and drawing through a child window's presentation space are not implemented.
 - **Games and video** — DIVE (direct framebuffer blitting) and OpenGL are not implemented yet; the spooler reports no printers.
 
-_Screenshots captured from uncommitted changes on top of `cd3a05b` on 2026-12-02 (OS/2 Warp 4-style title bars and controls, ADR-0140) — the message box, containers and Workplace Shell folders recaptured from uncommitted changes on top of `8271777` on 2026-12-03 (Breeze icons and pointers with their soft edges, ADR-0147), the animations (folder drag, resize) from uncommitted changes on top of `bed4eee` on 2026-12-03; the help viewer from uncommitted changes on top of `ad14dd6` on 2026-12-03; the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
+_Screenshots captured from uncommitted changes on top of `cd3a05b` on 2026-12-02 (OS/2 Warp 4-style title bars and controls, ADR-0140) — the message box, containers and Workplace Shell folders recaptured from uncommitted changes on top of `8271777` on 2026-12-03 (Breeze icons and pointers with their soft edges, ADR-0147), the animations (folder drag, resize) from uncommitted changes on top of `bed4eee` on 2026-12-03; the help viewer from uncommitted changes on top of `ad14dd6` on 2026-12-03; the Text Editor from uncommitted changes on top of `0e753d6` on 2026-12-03; the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
 <!-- screenshots:end -->
 
 ## Key Features
@@ -255,7 +257,7 @@ gdb -ex 'symbol-file samples/c_gdb_test/c_gdb_test.dbg' -ex 'target remote :1234
 
 ### 10. Run tests and lint
 ```bash
-cargo test                        # 2731 unit tests (no KVM required)
+cargo test                        # 2732 unit tests (no KVM required)
 cargo test --test integration     # 266 end-to-end tests (requires /dev/kvm)
 cargo clippy --all-targets -- -D warnings  # Lint, test code included — must pass with zero warnings
 ```

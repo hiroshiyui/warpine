@@ -1,6 +1,6 @@
 # ADR-0148: Warpine's own applications, starting with a text editor
 
-- **Status:** Accepted (step 5, the MLE, done; the editor next)
+- **Status:** Accepted (the MLE and the editor done; the editor's help panels wait for shipping)
 - **Date:** 2026-12-03
 
 ## Context
@@ -49,3 +49,9 @@ Each is checked by an Open Watcom sample. This step is a commit of its own, befo
 - The MLE work helps every OS/2 program that uses an MLE, not only the editor.
 - A new top-level directory and build target. CI builds `apps/` with GCC and clang, as it builds the SDK samples.
 - **Warpine's own (unverified):** the editor's menus, keys, title format and line-end handling; the undo depth (one level, as the PM Reference describes `MLM_UNDO`'s single undo, until an ADR says otherwise).
+
+## Addendum (2026-12-03): the first Text Editor
+
+- **What it has.** `apps/textedit` has the menus, keys, dialogs and title described above, except Help. Its Help menu has only About for now: its own `.HLP` needs to sit where the help manager finds it (beside the program on drive C:, or on `HELP`), which waits for shipping.
+- **Keys.** The MLE gains Ctrl+Home / Ctrl+End, the start and end of the text, from the PM Reference's MLE keys.
+- **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` builds the editor with GCC and clang, edits, saves, finds, and answers the save prompt.

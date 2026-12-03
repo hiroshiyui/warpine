@@ -2974,6 +2974,55 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
     }
 }
 
+/// Text Editor (apps/textedit, ADR-0148), built by GCC and clang: opened
+/// on C:\NOTE.TXT, Ctrl+End and typing append a line, Ctrl+S saves it,
+/// Ctrl+F finds a word ignoring case, and Alt+F4 closes the unchanged text
+/// at once; a second run types at the start, and Alt+F4's "save the
+/// changes?" box saves on Enter (Yes).
+#[test]
+fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping textedit with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+        let out = Command::new("make").args(["-s", "-C", "apps/textedit"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let home = dir.path().join("home");
+        let drive_c = home.join("warpine").join("drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        std::fs::write(drive_c.join("NOTE.TXT"), b"First line\r\nSecond line\r\n").unwrap();
+        let run = |steps: &str| {
+            let script = dir.path().join("session.script");
+            std::fs::write(&script, steps).unwrap();
+            let status = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("textedit.exe"))
+                .arg("C:\\NOTE.TXT")
+                .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+                .envs(PINNED_ENV.iter().copied())
+                .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+                .env("WARPINE_DESKTOP", "local").env("WARPINE_GUI_SCRIPT", &script).env("RUST_LOG", "error")
+                .env_remove("WARPINE_HEADLESS")
+                .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+                .status().expect("run warpine");
+            assert_eq!(status.code(), Some(0), "{compiler}: the editor ended by itself");
+        };
+        run("1200 key ctrl+end\n1400 text Third line\n1800 key ctrl+s\n2200 key ctrl+home\n2400 key ctrl+f\n\
+             3000 text second\n3300 key enter\n3900 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap(), b"First line\r\nSecond line\r\nThird line",
+                   "{compiler}: appended and saved");
+        run("1200 text Zero\n1600 key alt+f4\n2400 key enter\n20000 quit\n");
+        assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
+                "{compiler}: saved through the prompt");
+    }
+}
+
 /// wps_object_test (ADR-0129): the SDK's WPObject (libwps, built with
 /// somidl) under a class of the program's own, built by GCC and clang:
 /// wpclsNew with a setup string, class and object initialization, titles,

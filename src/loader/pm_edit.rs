@@ -47,6 +47,9 @@ pub enum EditKey {
     PageUp,
     PageDown,
     Enter,
+    /// Ctrl+Home / Ctrl+End: the start / end of the whole text.
+    TextStart,
+    TextEnd,
 }
 
 /// Decode a WM_CHAR message (`mp1` = flags/repeat/scan code, `mp2` =
@@ -60,6 +63,15 @@ pub enum EditKey {
 pub fn key_from_wm_char(mp1: u32, mp2: u32, codepage: u32) -> Option<(EditKey, bool)> {
     let flags = mp1 & WORD_MASK;
     let key_up = flags & KC_KEYUP != 0;
+    // Ctrl+Home / Ctrl+End go to the start / end of the text (the PM
+    // Reference's MLE keys); other Ctrl and Alt chords are not editing keys.
+    if flags & KC_CTRL != 0 && flags & KC_ALT == 0 && flags & KC_VIRTUALKEY != 0 {
+        match mp2 >> WM_CHAR_VKEY_SHIFT {
+            VK_HOME => return Some((EditKey::TextStart, key_up)),
+            VK_END => return Some((EditKey::TextEnd, key_up)),
+            _ => {}
+        }
+    }
     if flags & (KC_CTRL | KC_ALT) != 0 {
         return None;
     }
@@ -482,6 +494,8 @@ impl EditBuffer {
             EditKey::Right => { self.move_right(); false }
             EditKey::Home => { self.move_home(); false }
             EditKey::End => { self.move_end(); false }
+            EditKey::TextStart => { self.caret = 0; false }
+            EditKey::TextEnd => { self.caret = self.chars.len(); false }
             EditKey::Up => { self.move_vertical(-1, width); false }
             EditKey::Down => { self.move_vertical(1, width); false }
             EditKey::PageUp => { self.move_vertical(-(self.page_lines as i32), width); false }
@@ -931,6 +945,23 @@ mod tests {
     }
 
     // ── key_from_wm_char ─────────────────────────────────────────────────────
+
+    /// Ctrl+Home / Ctrl+End reach the start and end of the whole text,
+    /// Shift extending the selection; other Ctrl chords are no edit keys.
+    #[test]
+    fn ctrl_home_and_end_go_to_the_text_ends() {
+        let (mp1, mp2) = wm_char(KC_VIRTUALKEY | KC_CTRL, 0, VK_END);
+        assert_eq!(key_from_wm_char(mp1, mp2, 437), Some((EditKey::TextEnd, false)));
+        let (mp1, mp2) = wm_char(KC_VIRTUALKEY | KC_CTRL, 0, VK_HOME);
+        assert_eq!(key_from_wm_char(mp1, mp2, 437), Some((EditKey::TextStart, false)));
+        let (mp1, mp2) = wm_char(KC_VIRTUALKEY | KC_CTRL | KC_ALT, 0, VK_END);
+        assert_eq!(key_from_wm_char(mp1, mp2, 437), None);
+        let mut b = EditBuffer::new("one\ntwo", 1, true);
+        b.apply(EditKey::TextEnd, false, &|_: &str| 0);
+        assert_eq!((b.caret(), b.anchor()), (7, 7));
+        b.apply(EditKey::TextStart, true, &|_: &str| 0);
+        assert_eq!((b.caret(), b.anchor()), (0, 7), "Shift extends the selection");
+    }
 
     #[test]
     fn wm_char_virtual_keys_map_to_edit_keys() {

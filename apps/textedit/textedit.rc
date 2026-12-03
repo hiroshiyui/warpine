@@ -1,0 +1,63 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* textedit.rc - Text Editor's menu, keys and Find dialog (ADR-0148) */
+#define INCL_WIN
+#include <os2.h>
+#include "textedit.h"
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~File", IDM_FILE
+    BEGIN
+        MENUITEM "~New\tCtrl+N", IDM_NEW
+        MENUITEM "~Open...\tCtrl+O", IDM_OPEN
+        MENUITEM "~Save\tCtrl+S", IDM_SAVE
+        MENUITEM "Save ~as...", IDM_SAVEAS
+        MENUITEM SEPARATOR
+        MENUITEM "E~xit", IDM_EXIT
+    END
+    SUBMENU "~Edit", IDM_EDIT
+    BEGIN
+        MENUITEM "~Undo\tCtrl+Z", IDM_UNDO
+        MENUITEM SEPARATOR
+        MENUITEM "Cu~t\tShift+Del", IDM_CUT
+        MENUITEM "~Copy\tCtrl+Ins", IDM_COPY
+        MENUITEM "~Paste\tShift+Ins", IDM_PASTE
+        MENUITEM "~Delete\tDel", IDM_DELETE
+        MENUITEM "Select ~all\tCtrl+A", IDM_SELECTALL
+        MENUITEM SEPARATOR
+        MENUITEM "~Find...\tCtrl+F", IDM_FIND
+        MENUITEM "Find ~next\tF3", IDM_FINDNEXT
+    END
+    SUBMENU "~Options", IDM_OPTIONS
+    BEGIN
+        MENUITEM "~Word wrap", IDM_WRAP
+        MENUITEM "~Font...", IDM_FONT
+    END
+    SUBMENU "~Help", IDM_HELP
+    BEGIN
+        MENUITEM "~About Text Editor", IDM_ABOUT
+    END
+END
+
+ACCELTABLE ID_MAIN
+BEGIN
+    "n", IDM_NEW, CONTROL
+    "o", IDM_OPEN, CONTROL
+    "s", IDM_SAVE, CONTROL
+    "z", IDM_UNDO, CONTROL
+    "a", IDM_SELECTALL, CONTROL
+    "f", IDM_FIND, CONTROL
+    VK_F3, IDM_FINDNEXT, VIRTUALKEY
+END
+
+DLGTEMPLATE ID_FIND
+BEGIN
+    DIALOG "Find", ID_FIND, 40, 40, 200, 64, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        LTEXT         "Find ~what:", IDD_FIND_LABEL, 8, 46, 60, 10
+        ENTRYFIELD    "",               IDD_FIND_TEXT, 70, 46, 120, 10, ES_MARGIN | WS_TABSTOP
+        AUTOCHECKBOX  "~Match case",     IDD_FIND_CASE, 8, 28, 100, 10, WS_TABSTOP
+        DEFPUSHBUTTON "~Find",           DID_OK,        8,  6,  50, 14, WS_TABSTOP
+        PUSHBUTTON    "Cancel",          DID_CANCEL,   64,  6,  50, 14, WS_TABSTOP
+    END
+END

@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 2731 unit tests (2604 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat) + 281 integration tests
+cargo test                                 # 2732 unit tests (2605 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat) + 282 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -37,6 +37,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
   - Messages (ADR-0105): `os2msg x.txt -o x.msg`, Warpine's own format (`src/loader/msgfile.rs`, shared with `lx-link` via `#[path]`), bound by `lx-link` (`samples/c_msg_test`). IBM `MKMSGF` files are not read.
   - Every declared call is in `targets/os2api.def` (PMWIN / PMGPI sub-dispatcher calls too); VIO / KBD / MOU use `OS2_PASCAL_API`; every integer `#define` equals Warpine's constant of that name. Structure layouts match Open Watcom's (`tests/sdk_layout`, ADR-0101): a new shared structure goes into `fields.inc`.
   - DLLs: `lx-link --dll --export A,B.2 [--initinstance --terminstance] $(OS2_DLL0) objs libos2c.a -o x.dll`; a `.dll` input links its exports as imports.
+- **Warpine's own applications** (ADR-0148): `apps/` (`apps/textedit`, the Text Editor), guest code on the C SDK; `make -C apps` (after `cargo build --bin lx_link --bin os2rc`); `text_editor_built_by_gcc_and_clang_edits_and_saves` builds and drives it. The Workplace Shell is the file manager.
 - **Every C sample from GCC / clang** (ADR-0101): `samples/build_sdk.sh gcc|clang [sample...]` → `samples/build/<cc>/`; `WARPINE_SAMPLES=gcc cargo test --test integration` tests them (Open Watcom's are the default); tests name samples via `sample_path` / `sample_exists`.
   - CI (ADR-0106): `ci/run.sh [watcom|gcc|clang]` runs `.github/workflows/ci.yml`'s matrix locally in the pinned image of `vendor/setup_ci_image.sh` (cargo into `target/ci`, samples into `samples/build/ci-<cc>`; a package-list change bumps `IMAGE_REVISION`; older images are removed). GitHub's jobs pull the image `ci-image.yml` publishes, by the digest in `ci/image.digest` (addendum): after a pin change, add the line its summary prints. After pushing, check the Actions run; never release on a red CI.
   - Pinned compilers: `./vendor/setup_compilers.sh` (Podman, Debian base by digest, dated snapshot), then `CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc`; the container sees only the repository.

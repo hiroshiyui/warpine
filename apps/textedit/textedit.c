@@ -1,0 +1,323 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * textedit.c - Text Editor, Warpine's plain text editor (ADR-0148).
+ *
+ * A standard frame whose client holds an MLE. File: New, Open..., Save,
+ * Save as... (the standard file dialog), Exit, each asking to save
+ * changed text first; Edit: Undo, Cut, Copy, Paste, Delete, Select all,
+ * Find... and Find next (MLM_SEARCH); Options: Word wrap, Font... (the
+ * standard font dialog, applied as PP_FONTNAMESIZE); Help: About.
+ *
+ * The title is the file's name and the program's, with an asterisk while
+ * the text is changed (MLM_QUERYCHANGED, followed through MLN_CHANGE).
+ * Files are read and written as they are, in the process codepage; a
+ * file named on the command line is opened at start.
+ */
+#define INCL_WIN
+#define INCL_DOS
+#define INCL_DOSERRORS
+#define INCL_GPI
+#include <os2.h>
+#include <string.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include "textedit.h"
+
+#define APP_TITLE   "Text Editor"
+#define CLIENT_CLASS "TextEditClient"
+#define ID_MLE      10
+/* The largest file opened (bytes). */
+#define MAX_FILE    ( 4 * 1024 * 1024 )
+
+static HWND frame = NULLHANDLE, client = NULLHANDLE, mle = NULLHANDLE;
+static char file_name[CCHMAXPATH] = "";
+static char find_text[256] = "";
+static BOOL find_case = FALSE;
+
+/* ---- Small helpers ---- */
+
+static BOOL changed( void )
+{
+    return( (BOOL)WinSendMsg( mle, MLM_QUERYCHANGED, 0, 0 ) );
+}
+
+/* The title: "name - Text Editor", "*" before it while changed. */
+static void update_title( void )
+{
+    char        title[CCHMAXPATH + 32];
+    const char *base = file_name;
+    const char *slash = strrchr( file_name, '\\' );
+    if( slash ) base = slash + 1;
+    snprintf( title, sizeof( title ), "%s%s - " APP_TITLE, changed() ? "*" : "", *base ? base : "Untitled" );
+    WinSetWindowText( frame, title );
+}
+
+static void message( const char *text, ULONG style )
+{
+    WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)APP_TITLE, 0, style | MB_MOVEABLE );
+}
+
+/* ---- Files ---- */
+
+/* Read `name` into the MLE; FALSE (and a message) when it cannot. */
+static BOOL load_file( const char *name )
+{
+    HFILE       hf;
+    ULONG       action, got = 0;
+    FILESTATUS3 fs;
+    char       *text;
+    if( DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                 OPEN_ACCESS_READONLY | OPEN_SHARE_DENYWRITE, NULL ) != NO_ERROR ) {
+        message( "The file could not be opened.", MB_OK | MB_ERROR );
+        return( FALSE );
+    }
+    if( DosQueryFileInfo( hf, FIL_STANDARD, &fs, sizeof( fs ) ) != NO_ERROR || fs.cbFile > MAX_FILE
+        || !( text = malloc( fs.cbFile + 1 ) ) ) {
+        DosClose( hf );
+        message( "The file is too large to open.", MB_OK | MB_ERROR );
+        return( FALSE );
+    }
+    DosRead( hf, text, fs.cbFile, &got );
+    DosClose( hf );
+    text[got] = '\0';
+    WinSetWindowText( mle, text );
+    free( text );
+    WinSendMsg( mle, MLM_SETSEL, 0, 0 );
+    WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
+    WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
+    strncpy( file_name, name, sizeof( file_name ) - 1 );
+    update_title();
+    return( TRUE );
+}
+
+/* Write the MLE's text to `name`; FALSE (and a message) when it cannot. */
+static BOOL save_file( const char *name )
+{
+    HFILE hf;
+    ULONG action, written = 0;
+    LONG  len = WinQueryWindowTextLength( mle );
+    char *text = malloc( len + 1 );
+    BOOL  ok;
+    if( !text ) return( FALSE );
+    WinQueryWindowText( mle, len + 1, text );
+    ok = DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                  OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYWRITE, NULL ) == NO_ERROR;
+    if( ok ) {
+        ok = DosWrite( hf, text, len, &written ) == NO_ERROR && written == (ULONG)len;
+        DosClose( hf );
+    }
+    free( text );
+    if( !ok ) {
+        message( "The file could not be saved.", MB_OK | MB_ERROR );
+        return( FALSE );
+    }
+    strncpy( file_name, name, sizeof( file_name ) - 1 );
+    WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
+    update_title();
+    return( TRUE );
+}
+
+/* The standard file dialog: an Open or Save as dialog; the name chosen
+ * into `name`, FALSE when cancelled. */
+static BOOL ask_file( BOOL save, char *name )
+{
+    FILEDLG fd;
+    memset( &fd, 0, sizeof( fd ) );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FDS_CENTER | ( save ? FDS_SAVEAS_DIALOG : FDS_OPEN_DIALOG );
+    fd.pszTitle = save ? "Save as" : "Open";
+    strcpy( fd.szFullFile, *file_name ? file_name : "*.TXT" );
+    if( !WinFileDlg( HWND_DESKTOP, frame, &fd ) || fd.lReturn != DID_OK ) return( FALSE );
+    strncpy( name, fd.szFullFile, CCHMAXPATH - 1 );
+    name[CCHMAXPATH - 1] = '\0';
+    return( TRUE );
+}
+
+static BOOL save( BOOL ask )
+{
+    char name[CCHMAXPATH];
+    if( !ask && *file_name ) return( save_file( file_name ) );
+    return( ask_file( TRUE, name ) && save_file( name ) );
+}
+
+/* Changed text is saved, dropped or kept: FALSE when the user cancels. */
+static BOOL may_discard( void )
+{
+    ULONG answer;
+    if( !changed() ) return( TRUE );
+    answer = WinMessageBox( HWND_DESKTOP, frame, "The text has changed. Save the changes?", (PSZ)APP_TITLE, 0,
+                            MB_YESNOCANCEL | MB_QUERY | MB_MOVEABLE );
+    if( answer == MBID_YES ) return( save( FALSE ) );
+    return( answer == MBID_NO );
+}
+
+/* ---- Find ---- */
+
+/* Look for the find text after the selection; select it when found. */
+static void find_next( void )
+{
+    MLE_SEARCHDATA sd;
+    LONG           from;
+    if( !*find_text ) return;
+    from = (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 );
+    memset( &sd, 0, sizeof( sd ) );
+    sd.cb = sizeof( sd );
+    sd.pchFind = find_text;
+    sd.cchFind = -1;
+    sd.iptStart = from;
+    sd.iptStop = -1;
+    if( !WinSendMsg( mle, MLM_SEARCH, MPFROMLONG( MLFSEARCH_SELECTMATCH | ( find_case ? MLFSEARCH_CASESENSITIVE : 0 ) ),
+                     MPFROMP( &sd ) ) ) {
+        message( "The text was not found.", MB_OK | MB_INFORMATION );
+    }
+    WinSetFocus( HWND_DESKTOP, mle );
+}
+
+static MRESULT EXPENTRY FindDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_INITDLG:
+        WinSetDlgItemText( hwnd, IDD_FIND_TEXT, find_text );
+        WinSendDlgItemMsg( hwnd, IDD_FIND_CASE, BM_SETCHECK, MPFROMSHORT( find_case ), 0 );
+        WinSetFocus( HWND_DESKTOP, WinWindowFromID( hwnd, IDD_FIND_TEXT ) );
+        return( (MRESULT)TRUE );
+    case WM_COMMAND:
+        if( SHORT1FROMMP( mp1 ) == DID_OK ) {
+            WinQueryDlgItemText( hwnd, IDD_FIND_TEXT, sizeof( find_text ), find_text );
+            find_case = (BOOL)WinSendDlgItemMsg( hwnd, IDD_FIND_CASE, BM_QUERYCHECK, 0, 0 );
+        }
+        WinDismissDlg( hwnd, SHORT1FROMMP( mp1 ) );
+        return( 0 );
+    }
+    return( WinDefDlgProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* ---- Options ---- */
+
+static void toggle_wrap( void )
+{
+    HWND menu = WinWindowFromID( frame, FID_MENU );
+    BOOL wrap = !(BOOL)WinSendMsg( mle, MLM_QUERYWRAP, 0, 0 );
+    WinSendMsg( mle, MLM_SETWRAP, MPFROMSHORT( wrap ), 0 );
+    WinCheckMenuItem( menu, IDM_WRAP, wrap );
+}
+
+static void choose_font( void )
+{
+    FONTDLG fd;
+    char    family[FACESIZE] = "IBM Plex Mono";
+    char    pres[FACESIZE + 16];
+    memset( &fd, 0, sizeof( fd ) );
+    fd.cbSize = sizeof( fd );
+    fd.hpsScreen = WinGetPS( mle );
+    fd.pszFamilyname = family;
+    fd.usFamilyBufLen = sizeof( family );
+    fd.fxPointSize = MAKEFIXED( 10, 0 );
+    fd.fl = FNTS_CENTER;
+    fd.clrFore = CLR_BLACK;
+    fd.clrBack = CLR_WHITE;
+    WinFontDlg( HWND_DESKTOP, frame, &fd );
+    WinReleasePS( fd.hpsScreen );
+    if( fd.lReturn != DID_OK ) return;
+    snprintf( pres, sizeof( pres ), "%d.%s", (int)FIXEDINT( fd.fxPointSize ), fd.fAttrs.szFacename );
+    WinSetPresParam( mle, PP_FONTNAMESIZE, strlen( pres ) + 1, pres );
+}
+
+/* ---- The client ---- */
+
+static void command( USHORT id )
+{
+    char name[CCHMAXPATH];
+    switch( id ) {
+    case IDM_NEW:
+        if( !may_discard() ) return;
+        WinSetWindowText( mle, "" );
+        WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
+        WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
+        file_name[0] = '\0';
+        update_title();
+        break;
+    case IDM_OPEN:
+        if( may_discard() && ask_file( FALSE, name ) ) load_file( name );
+        break;
+    case IDM_SAVE:   save( FALSE ); break;
+    case IDM_SAVEAS: save( TRUE ); break;
+    case IDM_EXIT:   WinPostMsg( frame, WM_CLOSE, 0, 0 ); break;
+    case IDM_UNDO:   WinSendMsg( mle, MLM_UNDO, 0, 0 ); break;
+    case IDM_CUT:    WinSendMsg( mle, MLM_CUT, 0, 0 ); break;
+    case IDM_COPY:   WinSendMsg( mle, MLM_COPY, 0, 0 ); break;
+    case IDM_PASTE:  WinSendMsg( mle, MLM_PASTE, 0, 0 ); break;
+    case IDM_DELETE: WinSendMsg( mle, MLM_CLEAR, 0, 0 ); break;
+    case IDM_SELECTALL:
+        WinSendMsg( mle, MLM_SETSEL, 0, MPFROMLONG( (LONG)WinSendMsg( mle, MLM_QUERYTEXTLENGTH, 0, 0 ) ) );
+        break;
+    case IDM_FIND:
+        if( WinDlgBox( HWND_DESKTOP, frame, FindDlgProc, NULLHANDLE, ID_FIND, NULL ) == DID_OK ) find_next();
+        break;
+    case IDM_FINDNEXT: find_next(); break;
+    case IDM_WRAP:   toggle_wrap(); break;
+    case IDM_FONT:   choose_font(); break;
+    case IDM_ABOUT:
+        message( APP_TITLE "\n\nWarpine's plain text editor.\nFree Software under the GNU GPL, version 3 or later.",
+                 MB_OK | MB_INFORMATION );
+        break;
+    }
+}
+
+static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_SIZE:
+        WinSetWindowPos( mle, HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
+        return( 0 );
+    case WM_SETFOCUS:
+        if( SHORT1FROMMP( mp2 ) ) WinPostMsg( hwnd, WM_USER, 0, 0 );
+        return( 0 );
+    case WM_USER:
+        WinSetFocus( HWND_DESKTOP, mle );
+        return( 0 );
+    case WM_CONTROL:
+        if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_CHANGE ) update_title();
+        return( 0 );
+    case WM_COMMAND:
+        command( SHORT1FROMMP( mp1 ) );
+        return( 0 );
+    case WM_CLOSE:
+        if( may_discard() ) WinPostMsg( hwnd, WM_QUIT, 0, 0 );
+        return( 0 );
+    case WM_ERASEBACKGROUND:
+        return( (MRESULT)TRUE );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+int main( int argc, char **argv )
+{
+    HAB   hab;
+    HMQ   hmq;
+    QMSG  qmsg;
+    ULONG flags = FCF_STANDARD & ~FCF_ICON;
+    RECTL r;
+
+    hab = WinInitialize( 0 );
+    hmq = WinCreateMsgQueue( hab, 0 );
+    WinRegisterClass( hab, CLIENT_CLASS, ClientWndProc, CS_SIZEREDRAW, 0 );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, APP_TITLE, 0, NULLHANDLE, ID_MAIN, &client );
+    if( !frame ) return( 1 );
+    WinQueryWindowRect( client, &r );
+    mle = WinCreateWindow( client, WC_MLE, "", WS_VISIBLE | MLS_VSCROLL | MLS_HSCROLL, 0, 0, r.xRight, r.yTop,
+                           client, HWND_TOP, ID_MLE, NULL, NULL );
+    WinSendMsg( mle, MLM_SETTEXTLIMIT, MPFROMLONG( 0 ), 0 );
+    if( argc > 1 ) load_file( argv[1] );
+    else update_title();
+    WinSetWindowPos( frame, HWND_TOP, 60, 60, 560, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
+    WinSetFocus( HWND_DESKTOP, mle );
+
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
+        WinDispatchMsg( hab, &qmsg );
+
+    WinDestroyWindow( frame );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( 0 );
+}
