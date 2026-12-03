@@ -120,6 +120,23 @@ pub fn parse_services(text: &[u8]) -> Vec<Service> {
     }).take(MAX_DB_ENTRIES).collect()
 }
 
+/// The longest protocol name or alias kept: a `protoent` and its strings
+/// share one small per-process buffer.
+pub const MAX_PROTO_NAME: usize = 20;
+
+/// A protocols file (`%ETC%\PROTOCOL`: `name number aliases`, as BSD's
+/// `/etc/protocols`): each protocol's name, first alias ("" for none) and
+/// number. Names longer than [`MAX_PROTO_NAME`] are left out.
+pub fn parse_protocols(text: &[u8]) -> Vec<(String, String, u32)> {
+    let short = |f: &[u8]| name_of(f).filter(|n| !n.is_empty() && n.len() <= MAX_PROTO_NAME);
+    fields(text).filter_map(|f| {
+        let name = short(f[0])?;
+        let number: u8 = std::str::from_utf8(f.get(1)?).ok()?.parse().ok()?;
+        let alias = f.get(2).and_then(|a| short(a)).unwrap_or_default();
+        Some((name, alias, u32::from(number)))
+    }).take(MAX_DB_ENTRIES).collect()
+}
+
 /// `/etc/networks`: each network's name and number (host order, as
 /// `inet_network` gives it).
 pub fn parse_networks(text: &[u8]) -> Vec<(String, u32)> {
@@ -258,8 +275,13 @@ pub fn random_query_id() -> u16 {
 
 /// The host's name servers (port 53) and search list.
 pub fn host_resolver() -> (Vec<SocketAddr>, Vec<String>) {
-    let text = read_bounded("/etc/resolv.conf");
-    let (servers, search) = parse_resolv_conf(&text);
+    resolver_of(&read_bounded("/etc/resolv.conf"))
+}
+
+/// The name servers (port 53) and search list a resolver file gives: the
+/// host's `/etc/resolv.conf`, or a program's `%ETC%\RESOLV2` in its format.
+pub fn resolver_of(text: &[u8]) -> (Vec<SocketAddr>, Vec<String>) {
+    let (servers, search) = parse_resolv_conf(text);
     (servers.into_iter().map(|ip| SocketAddr::from((ip, DNS_PORT))).collect(), search)
 }
 
@@ -300,6 +322,21 @@ mod tests {
                    "a name written with its final dot");
         assert_eq!(hosts_by_addr(text, [10, 1, 2, 3]), Some("Server.Example".to_string()), "the first entry");
         assert_eq!(hosts_by_addr(text, [10, 9, 9, 9]), None);
+    }
+
+    #[test]
+    fn protocol_files_give_names_aliases_and_numbers() {
+        let p = parse_protocols(b"# x\r\nip 0 IP\r\nicmp 1 ICMP\r\nxns-idp 22\r\nbig 300 X\r\n\
+                                  averyveryverylongprotocolname 9\r\nnonum\r\n");
+        assert_eq!(p, [("ip".to_string(), "IP".to_string(), 0), ("icmp".to_string(), "ICMP".to_string(), 1),
+                       ("xns-idp".to_string(), String::new(), 22)]);
+    }
+
+    #[test]
+    fn a_resolver_file_gives_servers_on_port_53() {
+        let (s, d) = resolver_of(b"domain warpine.example\r\nnameserver 192.0.2.53\r\n");
+        assert_eq!(s, [SocketAddr::from((Ipv4Addr::new(192, 0, 2, 53), 53))]);
+        assert_eq!(d, ["warpine.example"]);
     }
 
     #[test]

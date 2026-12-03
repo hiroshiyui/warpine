@@ -7,7 +7,8 @@
 //! the input's kind: 0 a DNS message (every name in it expanded and skipped,
 //! the header checked), 1 a hosts file (with all its names, looked up), 2 a
 //! networks file, 3 `resolv.conf`, 4 a name or address string (packed and
-//! expanded back, parsed and printed back), 5 a services file.
+//! expanded back, parsed and printed back), 5 a services file, 6 a protocols
+//! file (`%ETC%\PROTOCOL`), 7 a resolver file (`%ETC%\RESOLV2`).
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
@@ -92,6 +93,16 @@ fuzz_target!(|data: &[u8]| {
             assert!(services.len() <= MAX_DB_ENTRIES);
             assert!(services.iter().all(|(n, aliases, _, p)| !n.is_empty() && n.len() <= MAX_DB_NAME
                 && !p.is_empty() && aliases.iter().all(|a| a.len() <= MAX_DB_NAME)));
+        }
+        6 => {
+            let protocols = parse_protocols(rest);
+            assert!(protocols.len() <= MAX_DB_ENTRIES);
+            assert!(protocols.iter().all(|(n, a, p)| !n.is_empty() && n.len() <= MAX_PROTO_NAME
+                && a.len() <= MAX_PROTO_NAME && *p <= 255));
+        }
+        7 => {
+            let (servers, search) = resolver_of(rest);
+            assert!(servers.len() <= 3 && search.len() <= 6 && servers.iter().all(|s| s.port() == 53));
         }
         _ => {}
     }

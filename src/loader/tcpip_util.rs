@@ -31,16 +31,6 @@ pub const PROTOCOLS: &[(&str, &str, u32)] = &[
     ("udp", "UDP", 17),
 ];
 
-/// The database index of a protocol by name or alias.
-pub fn protocol_by_name(name: &[u8]) -> Option<usize> {
-    PROTOCOLS.iter().position(|(n, a, _)| n.as_bytes() == name || a.as_bytes() == name)
-}
-
-/// The database index of a protocol by number.
-pub fn protocol_by_number(number: u32) -> Option<usize> {
-    PROTOCOLS.iter().position(|&(_, _, p)| p == number)
-}
-
 // ── Services and the resolver's error ────────────────────────────────────────
 
 /// `h_errno` values (<netdb.h>).
@@ -54,6 +44,9 @@ pub const NO_DATA: u32 = 4;
 pub const ETC_HOSTS: &str = "HOSTS";
 pub const ETC_NETWORKS: &str = "NETWORKS";
 pub const ETC_SERVICES: &str = "SERVICES";
+pub const ETC_PROTOCOL: &str = "PROTOCOL";
+/// The resolver's file (name servers, domain), as OS/2 TCP/IP 4.x reads it.
+pub const ETC_RESOLV2: &str = "RESOLV2";
 /// File `name` in the directory `etc` (an `ETC` variable's value, an OS/2
 /// path) on the session's drives, its first `MAX_DB_FILE` bytes; None
 /// when it is not there.
@@ -194,14 +187,27 @@ impl super::Loader {
         buf
     }
 
-    /// The `protoent` of database entry `i` in the process's buffer.
-    fn net_protoent(&self, i: Option<usize>) -> u32 {
-        let Some(&(name, alias, number)) = i.and_then(|i| PROTOCOLS.get(i)) else { return 0 };
+    /// The protocol database: `%ETC%\PROTOCOL` when the program has one,
+    /// else Warpine's own (`PROTOCOLS`); each entry's name, first alias
+    /// ("" for none) and number.
+    fn protocols(&self) -> Vec<(String, String, u32)> {
+        match self.etc_file(ETC_PROTOCOL) {
+            Some(text) => super::resolver::parse_protocols(&text),
+            None => PROTOCOLS.iter().map(|&(n, a, p)| (n.to_string(), a.to_string(), p)).collect(),
+        }
+    }
+
+    /// The `protoent` of `entry` in the process's buffer (its names at most
+    /// `MAX_PROTO_NAME` bytes each, so they fit), or 0.
+    fn net_protoent(&self, entry: Option<(String, String, u32)>) -> u32 {
+        let Some((name, alias, number)) = entry else { return 0 };
         let Some(buf) = self.net_buffer(|s| &mut s.protoent_addr, PROTOENT_BUF) else { return 0 };
         let aliases = buf + 12;
         let name_at = aliases + 8;
         let alias_at = name_at + name.len() as u32 + 1;
-        let ok = [(buf, name_at), (buf + 4, aliases), (buf + 8, number), (aliases, alias_at), (aliases + 4, 0)]
+        // No alias: the list holds only its NULL.
+        let first = if alias.is_empty() { 0 } else { alias_at };
+        let ok = [(buf, name_at), (buf + 4, aliases), (buf + 8, number), (aliases, first), (aliases + 4, 0)]
             .iter().all(|&(at, v)| self.guest_write::<u32>(at, v).is_some())
             && self.guest_write_bytes(name_at, &[name.as_bytes(), b"\0"].concat()).is_some()
             && self.guest_write_bytes(alias_at, &[alias.as_bytes(), b"\0"].concat()).is_some();
@@ -210,13 +216,15 @@ impl super::Loader {
 
     /// getprotobyname: the protocol of a name or alias, or 0.
     pub fn net_getprotobyname(&self, p: u32) -> u32 {
-        let i = self.net_string(p).and_then(|s| protocol_by_name(&s));
-        self.net_protoent(i)
+        let Some(name) = self.net_string(p) else { return 0 };
+        let entry = self.protocols().into_iter()
+            .find(|(n, a, _)| n.as_bytes() == name.as_slice() || (!a.is_empty() && a.as_bytes() == name.as_slice()));
+        self.net_protoent(entry)
     }
 
     /// getprotobynumber: the protocol of a number, or 0.
     pub fn net_getprotobynumber(&self, number: u32) -> u32 {
-        self.net_protoent(protocol_by_number(number))
+        self.net_protoent(self.protocols().into_iter().find(|&(_, _, p)| p == number))
     }
 
     /// setprotoent: start the database over (`stayopen` has nothing to
@@ -228,13 +236,14 @@ impl super::Loader {
 
     /// getprotoent: the next protocol of the database, or 0 at its end.
     pub fn net_getprotoent(&self) -> u32 {
+        let db = self.protocols();
         let i = {
             let mut sockets = self.shared.socket_mgr.lock_or_recover();
             let i = sockets.proto_cursor;
-            sockets.proto_cursor = (i + 1).min(PROTOCOLS.len());
+            sockets.proto_cursor = (i + 1).min(db.len());
             i
         };
-        self.net_protoent((i < PROTOCOLS.len()).then_some(i))
+        self.net_protoent(db.into_iter().nth(i))
     }
 
     /// tcp_h_errno: the resolver's last error (`HOST_NOT_FOUND` after a
@@ -396,8 +405,20 @@ impl super::Loader {
             .map_or(0, |(n, net)| self.write_netent_to_scratch(&n, net))
     }
 
+    /// The resolver's name servers and search list: `%ETC%\RESOLV2` when the
+    /// program has one (as OS/2 TCP/IP 4.x reads it, the format of
+    /// `resolv.conf`) and it names a server, else the host's
+    /// `/etc/resolv.conf`.
+    fn resolver_config(&self) -> (Vec<std::net::SocketAddr>, Vec<String>) {
+        if let Some(text) = self.etc_file(ETC_RESOLV2) {
+            let own = super::resolver::resolver_of(&text);
+            if !own.0.is_empty() { return own; }
+        }
+        super::resolver::host_resolver()
+    }
+
     /// res_init: nothing to read ahead (every resolver call reads
-    /// `/etc/resolv.conf`); 0.
+    /// `/etc/resolv.conf`, or `%ETC%\RESOLV2`); 0.
     pub fn net_res_init(&self) -> u32 { 0 }
 
     /// res_mkquery(op, dname, class, type, data, datalen, newrr, buf,
@@ -417,7 +438,7 @@ impl super::Loader {
     /// The message at `msg` (`len` bytes) sent to the host's name servers;
     /// the answer, or None (with `SOCETIMEDOUT`).
     fn res_exchange(&self, msg: &[u8]) -> Option<Vec<u8>> {
-        let (servers, _) = super::resolver::host_resolver();
+        let (servers, _) = self.resolver_config();
         let answer = super::resolver::exchange(msg, &servers, super::resolver::server_wait());
         if answer.is_none() { self.shared.socket_mgr.lock_or_recover().set_errno(super::tcpip::SOCE_TIMEDOUT); }
         answer
@@ -463,7 +484,7 @@ impl super::Loader {
     /// name of the search list (`resolver::search_names`); the first answer.
     pub fn net_res_search(&self, dname: u32, class: u32, qtype: u32, answer: u32, anslen: u32) -> u32 {
         let name = self.read_guest_string(dname);
-        let (_, search) = super::resolver::host_resolver();
+        let (_, search) = self.resolver_config();
         for candidate in super::resolver::search_names(&name, &search) {
             let r = self.res_query_name(&candidate, class, qtype, answer, anslen);
             if r != u32::MAX { return r; }
@@ -666,10 +687,18 @@ mod tests {
 
     #[test]
     fn protocols_and_ioctl_requests() {
-        assert_eq!(protocol_by_name(b"tcp").map(|i| PROTOCOLS[i].2), Some(6));
-        assert_eq!(protocol_by_name(b"UDP").map(|i| PROTOCOLS[i].2), Some(17));
-        assert_eq!(protocol_by_name(b"xns"), None);
-        assert_eq!(protocol_by_number(1).map(|i| PROTOCOLS[i].0), Some("icmp"));
+        // Without %ETC%\PROTOCOL, Warpine's own table answers.
+        let l = super::super::Loader::new_mock();
+        let names = |p: u32| l.guest_read::<u32>(p).map(|n| l.guest_cstr(n, 32).unwrap());
+        let name_at = 0x0020_0000u32;
+        l.guest_write_bytes(name_at, b"UDP\0").unwrap();
+        let p = l.net_getprotobyname(name_at);
+        assert_eq!((l.guest_read::<u32>(p + 8), names(p)), (Some(17), Some(b"udp".to_vec())), "by alias");
+        l.guest_write_bytes(name_at, b"xns\0").unwrap();
+        assert_eq!(l.net_getprotobyname(name_at), 0);
+        let p = l.net_getprotobynumber(1);
+        assert_eq!(names(p), Some(b"icmp".to_vec()));
+        assert_eq!(PROTOCOLS.len(), 4);
         // The BSD 4.4 header's values, and a BSD 4.3-style form.
         assert_eq!(socket_ioctl(0x8004_667E), Some(SocketIoctl::NonBlocking));
         assert_eq!(socket_ioctl(0x4004_667F), Some(SocketIoctl::BytesWaiting));

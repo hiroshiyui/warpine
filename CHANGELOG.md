@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`%ETC%\PROTOCOL` and `%ETC%\RESOLV2`**: a program's `PROTOCOL` file is its protocol database (`getprotobyname`, `getprotobynumber`, `getprotoent`), and its `RESOLV2` (`nameserver`, `domain`) names the servers and search list the resolver calls (`res_send`, `res_query`, `res_search`) use, else the host's `/etc/resolv.conf`. `etc_files_test` has 18 checks.
 - **Pull-down menus have handles of their own** (ADR-0155): `MM_QUERYITEM`'s `hwndSubMenu` now names the pull-down, so `MM_INSERTITEM`, `MM_DELETEITEM`, the counts, attributes and texts sent to it act on that pull-down's items instead of the menu bar's. The Text Editor inserts its recent files into the File menu.
 
 - **Text Editor: recent files and encodings** (ADR-0148 addendum): the File menu lists the last four files opened or saved; Options > Encoding reads and writes files as UTF-8, IBM-850 or Windows-1252, converted through UCONV, besides the process codepage; both kept in the user profile. The SDK gains `os2/uconv.h` (and `uconv.h`): `UniCreateUconvObject`, `UniUconvToUcs`, `UniUconvFromUcs`, `UniFreeUconvObject`.

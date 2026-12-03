@@ -1310,7 +1310,8 @@ fn test_tcpip_utility_routines_by_name() {
 /// etc_files_test: TCP/IP's database files in %ETC% (CONFIG.SYS's
 /// `SET ETC=`): gethostbyname / gethostbyaddr / gethostent read HOSTS,
 /// getnetbyname / getnetent NETWORKS, getservbyname / getservbyport /
-/// getservent SERVICES; other names still reach the host's resolver.
+/// getservent SERVICES, getprotobyname / getprotobynumber / getprotoent
+/// PROTOCOL; other names still reach the host's resolver.
 #[test]
 fn tcpip_database_files_in_etc() {
     if !can_run("samples/etc_files_test/etc_files_test.exe") { return; }
@@ -1323,12 +1324,13 @@ fn tcpip_database_files_in_etc() {
         .expect("HOSTS");
     std::fs::write(etc.join("NETWORKS"), "warpine-net 198.51.100\r\n").expect("NETWORKS");
     std::fs::write(etc.join("SERVICES"), "warpinesvc 4711/tcp wsvc\r\n").expect("SERVICES");
+    std::fs::write(etc.join("PROTOCOL"), "ip 0 IP\r\nwarpproto 99 WP\r\n").expect("PROTOCOL");
     let data_home = dir.path().display().to_string();
     let (out, code) = run_sample_env("samples/etc_files_test/etc_files_test.exe", 20,
                                      &[("XDG_DATA_HOME", data_home.as_str())]);
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
     assert!(failures.is_empty(), "failures {failures:?} (exit {code}):\n{out}");
-    assert!(out.contains("etc_files_test: 13 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
+    assert!(out.contains("etc_files_test: 18 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
 }
 
 /// socket_test: SO32DLL loaded at run time, sockets over loopback, with

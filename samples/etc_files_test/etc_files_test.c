@@ -3,13 +3,14 @@
  * etc_files_test.c - TCP/IP's database files in %ETC% (OS/2 TCP/IP keeps
  * HOSTS, NETWORKS and SERVICES in the directory the ETC variable names).
  *
- * The integration test writes C:\MPTN\ETC\HOSTS, NETWORKS and SERVICES
+ * The integration test writes C:\MPTN\ETC\HOSTS, NETWORKS, SERVICES and PROTOCOL
  * with names no host knows, and CONFIG.SYS's SET ETC=C:\MPTN\ETC. Then:
  * gethostbyname finds a name and an alias there, in any case;
  * gethostbyaddr names its address; gethostent walks that file;
  * getnetbyname and getnetent read NETWORKS; getservbyname (by name or
  * alias, with and without a protocol), getservbyport and getservent read
- * SERVICES; a name in none of them still reaches the host's resolver
+ * SERVICES; getprotobyname (by name or alias), getprotobynumber and
+ * getprotoent read PROTOCOL; a name in none of them still reaches the host's resolver
  * (localhost). Every call is found by name (DosQueryProcAddr), as
  * TCP32DLL's ordinals are Warpine's own (ADR-0123).
  *
@@ -38,6 +39,11 @@ struct netent {
     int    n_addrtype;
     u_long n_net;
 };
+struct protoent {
+    char  *p_name;
+    char **p_aliases;
+    int    p_proto;
+};
 struct servent {
     char  *s_name;
     char **s_aliases;
@@ -57,6 +63,9 @@ typedef struct servent *(_System *PFN_SPORT)(int, const char *);
 typedef struct servent *(_System *PFN_SENT)(void);
 typedef void (_System *PFN_SET)(int);
 typedef unsigned short (_System *PFN_HTONS)(unsigned short);
+typedef struct protoent *(_System *PFN_PNAME)(const char *);
+typedef struct protoent *(_System *PFN_PNUM)(int);
+typedef struct protoent *(_System *PFN_PENT)(void);
 
 static int passed, failed;
 static HMODULE tcp;
@@ -146,6 +155,28 @@ static void service_checks(void)
     check("getservent: %ETC%\\SERVICES's first entry", s != NULL && strcmp(s->s_name, "warpinesvc") == 0);
 }
 
+static void protocol_checks(void)
+{
+    PFN_PNAME getprotobyname = (PFN_PNAME)find("getprotobyname");
+    PFN_PNUM  getprotobynumber = (PFN_PNUM)find("getprotobynumber");
+    PFN_SET   setprotoent = (PFN_SET)find("setprotoent");
+    PFN_PENT  getprotoent = (PFN_PENT)find("getprotoent");
+    struct protoent *p;
+    if (!getprotobyname || !getprotobynumber || !setprotoent || !getprotoent) return;
+
+    p = getprotobyname("warpproto");
+    check("getprotobyname: a protocol in %ETC%\\PROTOCOL", p != NULL && p->p_proto == 99);
+    p = getprotobyname("WP");
+    check("getprotobyname: its alias", p != NULL && strcmp(p->p_name, "warpproto") == 0
+          && p->p_aliases[0] != NULL && strcmp(p->p_aliases[0], "WP") == 0);
+    check("getprotobyname: only %ETC%\\PROTOCOL answers", getprotobyname("tcp") == NULL);
+    p = getprotobynumber(99);
+    check("getprotobynumber: a number in %ETC%\\PROTOCOL", p != NULL && strcmp(p->p_name, "warpproto") == 0);
+    setprotoent(0);
+    p = getprotoent();
+    check("getprotoent: %ETC%\\PROTOCOL's first entry", p != NULL && strcmp(p->p_name, "ip") == 0);
+}
+
 int main(void)
 {
     char fail[64];
@@ -156,6 +187,7 @@ int main(void)
     host_checks();
     network_checks();
     service_checks();
+    protocol_checks();
     printf("etc_files_test: %d passed, %d failed\n", passed, failed);
     return failed != 0;
 }
