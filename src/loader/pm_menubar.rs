@@ -937,7 +937,7 @@ impl Loader {
         let ch = if fs & KC_CHAR != 0 { char::from_u32(msg.mp2 & 0xFF) } else { None };
         let (items, style, default) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.get_window(menu).map(|w| (w.menu_items.clone(), w.style, w.window_ulong.get(&super::pm_menuitems::DEFAULT_ITEM_KEY).copied()))
+            wm.get_window(menu).map(|w| (w.menu_items.clone(), wm.menu_cascade_style(menu), w.window_ulong.get(&super::pm_menuitems::DEFAULT_ITEM_KEY).copied()))
                 .unwrap_or_default()
         };
         let key = conditional_key(&items, mode, vk, ch, |row| super::pm_menuitems::conditional_choice(style, default, row))

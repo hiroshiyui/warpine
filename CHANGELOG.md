@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Pull-down menus have handles of their own** (ADR-0155): `MM_QUERYITEM`'s `hwndSubMenu` now names the pull-down, so `MM_INSERTITEM`, `MM_DELETEITEM`, the counts, attributes and texts sent to it act on that pull-down's items instead of the menu bar's. The Text Editor inserts its recent files into the File menu.
+
 - **Text Editor: recent files and encodings** (ADR-0148 addendum): the File menu lists the last four files opened or saved; Options > Encoding reads and writes files as UTF-8, IBM-850 or Windows-1252, converted through UCONV, besides the process codepage; both kept in the user profile. The SDK gains `os2/uconv.h` (and `uconv.h`): `UniCreateUconvObject`, `UniUconvToUcs`, `UniUconvFromUcs`, `UniFreeUconvObject`.
 - **The system colours are the session's** (ADR-0154): the desktop server keeps one table for the session, so one program's `WinSetSysColors` reaches every other program (`WM_SYSCOLORCHANGE`, its windows repainted) and programs started later, and the desktop is drawn in `SYSCLR_BACKGROUND`. Desktop protocol 13. New sample `pm_session_colors_test`.
 - **The crash box for traps passed on** (ADR-0151 addendum): an exception that every handler of a program's chain passes on (`XCPT_CONTINUE_SEARCH` to the end) now writes a crash report, with the registers of its context record, and shows "Program ended" as a trap without handlers does; a signal still ends the program without them. A PM program whose desktop server dies says so on stderr as it ends. `pm_crash_test handler` registers a handler that passes the trap on.

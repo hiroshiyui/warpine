@@ -12,12 +12,12 @@
 //! the `MM_*` pages). The messages that take `fIncludeSubmenus` search the
 //! pull-downs too when it is TRUE.
 //!
-//! Warpine's pull-downs are not windows of their own: an item's submenu is
-//! its `children`. So `MM_QUERYITEM` gives the menu's own handle as
-//! `hwndSubMenu` of an item with a submenu — messages sent to it with
-//! `fIncludeSubmenus` reach the submenu's items — and `MM_INSERTITEM` with
-//! a `hwndSubMenu` copies that menu's items as the new item's submenu.
-//! TODO(unverified): both are Warpine's choices.
+//! Warpine's pull-downs are not drawn as windows of their own: an item's
+//! submenu is its `children`. `MM_QUERYITEM` gives as `hwndSubMenu` a
+//! pull-down's handle (ADR-0155): an invisible `#Menu` child of the menu,
+//! made on demand, whose item messages act on the item's children; and
+//! `MM_INSERTITEM` with a `hwndSubMenu` copies that menu's or pull-down's
+//! items as the new item's submenu. TODO(unverified): Warpine's choices.
 //!
 //! **The system menu** (`FID_SYSMENU`). The renderer draws a frame's system
 //! menu (`gui/system_menu.rs`); the `FID_SYSMENU` window exists so that a
@@ -178,6 +178,73 @@ pub fn system_menu_items(frame_flags: u32) -> Vec<MenuItem> {
 }
 
 impl WindowManager {
+    /// The menu window `menu` belongs to: itself, or for a pull-down's
+    /// handle (ADR-0155) the menu window whose item it stands for.
+    pub fn menu_root(&self, menu: u32) -> u32 {
+        self.get_window(menu).and_then(|w| w.pulldown_of).map_or(menu, |(root, _)| root)
+    }
+
+    /// The items menu window `menu` holds: its own, or a pull-down handle's
+    /// item's children; `None` when its item is gone.
+    pub fn menu_list(&self, menu: u32) -> Option<&Vec<MenuItem>> {
+        let w = self.get_window(menu)?;
+        let Some((root, id)) = w.pulldown_of else { return Some(&w.menu_items) };
+        let items = &self.get_window(root)?.menu_items;
+        let path = item_path(items, id, true)?;
+        let mut item = items.get(path[0])?;
+        for &i in &path[1..] { item = item.children.get(i)?; }
+        Some(&item.children)
+    }
+
+    /// [`menu_list`](Self::menu_list), to change.
+    pub fn menu_list_mut(&mut self, menu: u32) -> Option<&mut Vec<MenuItem>> {
+        let Some((root, id)) = self.get_window(menu)?.pulldown_of else {
+            return Some(&mut self.get_window_mut(menu)?.menu_items);
+        };
+        let items = &mut self.get_window_mut(root)?.menu_items;
+        let path = item_path(items, id, true)?;
+        Some(&mut item_at(items, &path)?.children)
+    }
+
+    /// The handle of the pull-down of item `id` of menu window `root`
+    /// (ADR-0155): an invisible `#Menu` child of the menu, made the first
+    /// time it is asked for, standing for the item's children. Destroyed
+    /// with the menu.
+    pub fn pulldown_handle(&mut self, root: u32, id: u16) -> Option<u32> {
+        let root = self.menu_root(root);
+        let existing = self.get_window(root)?.children.iter().copied()
+            .find(|&c| self.get_window(c).is_some_and(|w| w.pulldown_of == Some((root, id))));
+        if existing.is_some() { return existing; }
+        let hmq = self.get_window(root)?.hmq;
+        let h = self.create_window("#Menu".to_string(), root, hmq);
+        let w = self.get_window_mut(h)?;
+        w.id = u32::from(id);
+        w.owner = root;
+        w.visible = false;
+        w.pulldown_of = Some((root, id));
+        Some(h)
+    }
+
+    /// The style a menu's conditional cascades follow: menu `root`'s own,
+    /// with `MS_CONDITIONALCASCADE` also when one of its pull-down handles
+    /// has it (ADR-0155: programs set it on `hwndSubMenu`). The menu keeps
+    /// one default item for all of them, as before.
+    pub fn menu_cascade_style(&self, root: u32) -> u32 {
+        let Some(w) = self.get_window(root) else { return 0 };
+        let sub = w.children.iter().filter_map(|&c| self.get_window(c))
+            .filter(|c| c.pulldown_of.is_some()).fold(0, |acc, c| acc | c.style);
+        w.style | (sub & MS_CONDITIONALCASCADE)
+    }
+
+    /// The items `MM_INSERTITEM` / `MM_SETITEM` copy as a new item's
+    /// submenu from `hwndSubMenu` `sub`: a menu window's or a pull-down
+    /// handle's items; `None` for no submenu, or for `menu` itself (the
+    /// item would hold its own menu).
+    pub fn submenu_items(&self, sub: u32, menu: u32) -> Option<Vec<MenuItem>> {
+        if sub == 0 || sub == menu || self.get_window(sub).is_none_or(|w| w.class_name != "#Menu") { return None; }
+        self.menu_list(sub).cloned()
+    }
+
     /// The `FID_SYSMENU` window of frame `frame` (made now if the frame has
     /// a system menu and no such window yet).
     pub fn system_menu_window(&mut self, frame: u32) -> Option<u32> {
@@ -220,39 +287,49 @@ impl WindowManager {
 
 impl Loader {
     /// An `MM_*` item message to menu `menu` (see the module documentation);
-    /// `None` for other messages.
+    /// `None` for other messages. `menu` may be a pull-down's handle
+    /// (ADR-0155): the messages on a list of items act on the pull-down's
+    /// items; selection, rectangles and a cascade's default act on its
+    /// menu, finding the item at any depth.
     pub(super) fn menu_item_message(&self, menu: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
         let id = mp1 as u16;
-        let deep = (mp1 >> 16) as u16 != 0;
         let ok = |b: bool| Some(ApiResult::Normal(b as u32));
         let cp = self.window_codepage(menu);
+        let (root, pulldown) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.menu_root(menu), wm.get_window(menu).is_some_and(|w| w.pulldown_of.is_some()))
+        };
+        let deep = (mp1 >> 16) as u16 != 0;
+        // Through a pull-down's handle, an item is found in its menu at any
+        // depth (ids are unique in a menu).
+        let root_deep = deep || pulldown;
         let result = match msg {
             MM_QUERYITEMCOUNT => {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                return Some(ApiResult::Normal(wm.get_window(menu).map_or(0, |w| w.menu_items.len() as u32)));
+                return Some(ApiResult::Normal(wm.menu_list(menu).map_or(0, |l| l.len() as u32)));
             }
             MM_ISITEMVALID => {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                return ok(wm.get_window(menu).is_some_and(|w| is_valid(&w.menu_items, id, deep)));
+                return ok(wm.menu_list(menu).is_some_and(|l| is_valid(l, id, deep)));
             }
             MM_QUERYITEMATTR => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let attr = wm.get_window_mut(menu).and_then(|w| {
-                    let path = item_path(&w.menu_items, id, deep)?;
-                    item_at(&mut w.menu_items, &path).map(|i| i.attr)
+                let attr = wm.menu_list_mut(menu).and_then(|l| {
+                    let path = item_path(l, id, deep)?;
+                    item_at(l, &path).map(|i| i.attr)
                 }).unwrap_or(0);
                 return Some(ApiResult::Normal((attr & mp2 as u16) as u32));
             }
             MM_SETITEMATTR => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.get_window_mut(menu).is_some_and(|w| set_attr(&mut w.menu_items, id, deep, mp2 as u16, (mp2 >> 16) as u16))
+                wm.menu_list_mut(menu).is_some_and(|l| set_attr(l, id, deep, mp2 as u16, (mp2 >> 16) as u16))
             }
             MM_QUERYITEMTEXTLENGTH | MM_QUERYITEMTEXT => {
                 let text = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
-                    wm.get_window_mut(menu).and_then(|w| {
-                        let path = item_path(&w.menu_items, id, true)?;
-                        item_at(&mut w.menu_items, &path).filter(|i| i.style & (MIS_BITMAP | MIS_SEPARATOR | MIS_OWNERDRAW) == 0)
+                    wm.menu_list_mut(menu).and_then(|l| {
+                        let path = item_path(l, id, true)?;
+                        item_at(l, &path).filter(|i| i.style & (MIS_BITMAP | MIS_SEPARATOR | MIS_OWNERDRAW) == 0)
                             .map(|i| i.text.clone())
                     })
                 };
@@ -273,35 +350,40 @@ impl Loader {
                 if mp2 == 0 { return ok(false); }
                 let text = self.read_guest_string_cp(mp2, cp);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.get_window_mut(menu).is_some_and(|w| {
-                    let Some(path) = item_path(&w.menu_items, id, true) else { return false };
-                    item_at(&mut w.menu_items, &path).map(|i| i.text = text).is_some()
+                wm.menu_list_mut(menu).is_some_and(|l| {
+                    let Some(path) = item_path(l, id, true) else { return false };
+                    item_at(l, &path).map(|i| i.text = text).is_some()
                 })
             }
             MM_ITEMPOSITIONFROMID => {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                let pos = wm.get_window(menu).and_then(|w| item_path(&w.menu_items, id, deep)).and_then(|p| p.last().copied());
+                let pos = wm.menu_list(menu).and_then(|l| item_path(l, id, deep)).and_then(|p| p.last().copied());
                 return Some(ApiResult::Normal(pos.map_or(MIT_ERROR_REPLY, |p| p as u32)));
             }
             MM_ITEMIDFROMPOSITION => {
                 let wm = self.shared.window_mgr.lock_or_recover();
                 let at = mp1 as u16 as i16;
-                let item = wm.get_window(menu).and_then(|w| usize::try_from(at).ok().and_then(|i| w.menu_items.get(i)));
+                let item = wm.menu_list(menu).and_then(|l| usize::try_from(at).ok().and_then(|i| l.get(i)));
                 return Some(ApiResult::Normal(item.map_or(MIT_ERROR_REPLY, |i| i.id as u32)));
             }
             MM_QUERYITEM => {
                 let found = {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
-                    wm.get_window_mut(menu).and_then(|w| {
-                        let path = item_path(&w.menu_items, id, deep)?;
+                    let found = wm.menu_list_mut(menu).and_then(|l| {
+                        let path = item_path(l, id, deep)?;
                         let pos = *path.last()?;
-                        item_at(&mut w.menu_items, &path).map(|i| (pos, i.style, i.attr, i.id, !i.children.is_empty(), i.handle))
+                        item_at(l, &path).map(|i| (pos, i.style, i.attr, i.id, !i.children.is_empty(), i.handle))
+                    });
+                    // An item with a submenu gives its pull-down's handle.
+                    found.map(|(pos, style, attr, item_id, sub, handle)| {
+                        let sub = if sub { wm.pulldown_handle(root, item_id).unwrap_or(0) } else { 0 };
+                        (pos, style, attr, item_id, sub, handle)
                     })
                 };
                 let Some((pos, style, attr, item_id, sub, handle)) = found else { return ok(false) };
                 let mut b = Vec::with_capacity(MENUITEM_SIZE);
                 for v in [pos as u16, style, attr, item_id] { b.extend_from_slice(&v.to_le_bytes()); }
-                b.extend_from_slice(&(if sub { menu } else { 0 }).to_le_bytes());
+                b.extend_from_slice(&sub.to_le_bytes());
                 b.extend_from_slice(&handle.to_le_bytes());
                 self.guest_write_bytes(mp2, &b).is_some()
             }
@@ -309,18 +391,18 @@ impl Loader {
             MM_SETITEM => self.menu_set_item(menu, deep, mp2),
             MM_SETITEMHANDLE => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                wm.get_window_mut(menu).is_some_and(|w| {
-                    let Some(path) = item_path(&w.menu_items, id, true) else { return false };
-                    item_at(&mut w.menu_items, &path).map(|i| i.handle = mp2).is_some()
+                wm.menu_list_mut(menu).is_some_and(|l| {
+                    let Some(path) = item_path(l, id, true) else { return false };
+                    item_at(l, &path).map(|i| i.handle = mp2).is_some()
                 })
             }
-            MM_SELECTITEM => return ok(self.menu_select_item(menu, id, deep, (mp2 >> 16) as u16 != 0)),
+            MM_SELECTITEM => return ok(self.menu_select_item(root, id, root_deep, (mp2 >> 16) as u16 != 0)),
             MM_QUERYSELITEMID => {
-                let mode = self.menu_mode(menu);
+                let mode = self.menu_mode(root);
                 let wm = self.shared.window_mgr.lock_or_recover();
-                let sel = mode.zip(wm.get_window(menu)).and_then(|(m, w)| {
+                let sel = mode.zip(wm.get_window(root)).and_then(|(m, w)| {
                     let bar = w.menu_items.get(m.item)?;
-                    if !deep { return Some(bar.id); }
+                    if !root_deep { return Some(bar.id); }
                     let mut item = match m.row { Some(r) => bar.children.get(r)?, None => bar };
                     if m.row.is_some() {
                         for s in m.sub.rows() { item = item.children.get(s)?; }
@@ -329,33 +411,34 @@ impl Loader {
                 });
                 return Some(ApiResult::Normal(sel.map_or(MIT_NONE as u32, |i| i as u32)));
             }
-            MM_QUERYITEMRECT => return ok(self.menu_item_rect(menu, id, deep, mp2)),
+            MM_QUERYITEMRECT => return ok(self.menu_item_rect(root, id, root_deep, mp2)),
+            // The style of the window it is sent to; the default kept by its
+            // menu, which may be in any of the menu's pull-downs.
             MM_SETDEFAULTITEMID => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let Some(w) = wm.get_window_mut(menu) else { return ok(false) };
-                let cascade = w.style & MS_CONDITIONALCASCADE != 0;
-                // Submenus are not windows (MM_QUERYITEM's hwndSubMenu is
-                // the menu itself): the default may be in any of them.
+                let cascade = wm.get_window(menu).is_some_and(|w| w.style & MS_CONDITIONALCASCADE != 0);
+                let Some(w) = wm.get_window_mut(root) else { return ok(false) };
                 if !cascade || item_path(&w.menu_items, mp1 as u16, true).is_none() { return ok(false); }
                 w.window_ulong.insert(DEFAULT_ITEM_KEY, mp1 & 0xFFFF);
                 true
             }
             MM_QUERYDEFAULTITEMID => {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                let id = wm.get_window(menu).filter(|w| w.style & MS_CONDITIONALCASCADE != 0)
+                let cascade = wm.get_window(menu).is_some_and(|w| w.style & MS_CONDITIONALCASCADE != 0);
+                let id = wm.get_window(root).filter(|_| cascade)
                     .and_then(|w| w.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).unwrap_or(0);
                 return Some(ApiResult::Normal(id));
             }
             MM_DELETEITEM | MM_REMOVEITEM => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                let left = wm.get_window_mut(menu).map_or(0, |w| {
-                    if let Some(path) = item_path(&w.menu_items, id, deep)
-                        && let Some((list, i)) = list_of(&mut w.menu_items, &path) {
+                let left = wm.menu_list_mut(menu).map_or(0, |l| {
+                    if let Some(path) = item_path(l, id, deep)
+                        && let Some((list, i)) = list_of(l, &path) {
                         list.remove(i);
                     }
-                    w.menu_items.len() as u32
+                    l.len() as u32
                 });
-                let frame = wm.find_frame_for_hwnd(menu);
+                let frame = wm.find_frame_for_hwnd(root);
                 wm.mark_dirty(frame);
                 return Some(ApiResult::Normal(left));
             }
@@ -363,7 +446,7 @@ impl Loader {
         };
         if result {
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let frame = wm.find_frame_for_hwnd(menu);
+            let frame = wm.find_frame_for_hwnd(root);
             wm.mark_dirty(frame);
         }
         ok(result)
@@ -379,12 +462,10 @@ impl Loader {
         let (style, attr, id) = (word(MENUITEM_STYLE), word(MENUITEM_ATTR), word(MENUITEM_ID));
         let (sub, handle) = (long(MENUITEM_SUBMENU as usize), long(MENUITEM_HANDLE));
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let children = (sub != 0 && sub != menu)
-            .then(|| wm.get_window(sub).filter(|w| w.class_name == "#Menu").map(|w| w.menu_items.clone()))
-            .flatten();
-        let Some(w) = wm.get_window_mut(menu) else { return false };
-        let Some(path) = item_path(&w.menu_items, id, deep) else { return false };
-        let Some(item) = item_at(&mut w.menu_items, &path) else { return false };
+        let children = wm.submenu_items(sub, menu);
+        let Some(l) = wm.menu_list_mut(menu) else { return false };
+        let Some(path) = item_path(l, id, deep) else { return false };
+        let Some(item) = item_at(l, &path) else { return false };
         (item.style, item.attr, item.handle) = (style, attr, handle);
         if let Some(c) = children { item.children = c; }
         true
@@ -489,14 +570,13 @@ impl Loader {
             if ptext == 0 { String::new() } else { self.read_guest_string_cp(ptext, cp) }
         } else { String::new() };
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let children = if sub != 0 && sub != menu {
-            wm.get_window(sub).filter(|w| w.class_name == "#Menu").map(|w| w.menu_items.clone()).unwrap_or_default()
-        } else { Vec::new() };
-        let Some(w) = wm.get_window_mut(menu) else { return MIT_ERROR_REPLY };
-        let at = if pos == MIT_END || pos < 0 { w.menu_items.len() } else { (pos as usize).min(w.menu_items.len()) };
+        let children = wm.submenu_items(sub, menu).unwrap_or_default();
+        let root = wm.menu_root(menu);
+        let Some(l) = wm.menu_list_mut(menu) else { return MIT_ERROR_REPLY };
+        let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
         let handle = u32::from_le_bytes(raw[MENUITEM_HANDLE..MENUITEM_HANDLE + 4].try_into().unwrap_or([0; 4]));
-        w.menu_items.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, handle });
-        let frame = wm.find_frame_for_hwnd(menu);
+        l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, handle });
+        let frame = wm.find_frame_for_hwnd(root);
         wm.mark_dirty(frame);
         at as u32
     }
@@ -604,10 +684,46 @@ mod tests {
         l.guest_write_bytes(buf, b"~Renamed\0").unwrap();
         assert_eq!(send(&l, menu, MM_SETITEMTEXT, 11, buf), 1);
         assert_eq!(send(&l, menu, MM_QUERYITEMTEXTLENGTH, 11, 0), 8);
-        // MM_QUERYITEM: an item with a submenu names the menu itself.
+        // MM_QUERYITEM: an item with a submenu names its pull-down's
+        // handle (ADR-0155), the same one each time.
         assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
         let mi = l.guest_read_bytes(buf, MENUITEM_SIZE).unwrap();
-        assert_eq!((u16::from_le_bytes([mi[6], mi[7]]), u32::from_le_bytes(mi[8..12].try_into().unwrap())), (1, menu));
+        let sub = u32::from_le_bytes(mi[8..12].try_into().unwrap());
+        assert_eq!(u16::from_le_bytes([mi[6], mi[7]]), 1);
+        assert!(sub != 0 && sub != menu, "a handle of its own");
+        assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
+        assert_eq!(u32::from_le_bytes(l.guest_read_bytes(buf + 8, 4).unwrap().try_into().unwrap()), sub);
+    }
+
+    /// A pull-down's handle (ADR-0155): MM_INSERTITEM, MM_DELETEITEM and
+    /// the counts sent to it act on the pull-down's items; the menu bar is
+    /// left as it was; a cascade inside has a handle of its own.
+    #[test]
+    fn a_pulldowns_handle_holds_its_items() {
+        let (l, _, menu) = fixture();
+        let buf = 0x0010_0000;
+        assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
+        let sub = u32::from_le_bytes(l.guest_read_bytes(buf + 8, 4).unwrap().try_into().unwrap());
+        let bar = send(&l, menu, MM_QUERYITEMCOUNT, 0, 0);
+        assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 2, "item 1's two rows");
+        let (pitem, ptext) = (0x0010_0200, 0x0010_0300);
+        let mut mi = Vec::new();
+        for v in [1u16, MIS_TEXT, 0, 15] { mi.extend_from_slice(&v.to_le_bytes()); }
+        mi.extend_from_slice(&[0; 8]);
+        l.guest_write_bytes(pitem, &mi).unwrap();
+        l.guest_write_bytes(ptext, b"~Recent\0").unwrap();
+        assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, ptext), 1, "between the rows");
+        assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 3);
+        assert_eq!(send(&l, menu, MM_QUERYITEMCOUNT, 0, 0), bar, "the bar is unchanged");
+        assert_eq!(send(&l, sub, MM_ITEMIDFROMPOSITION, 1, 0), 15);
+        assert_eq!(send(&l, menu, MM_ITEMPOSITIONFROMID, 15 | 1 << 16, 0), 1, "found from the bar, at any depth");
+        assert_eq!(send(&l, sub, MM_QUERYITEMTEXTLENGTH, 15, 0), 7);
+        assert_eq!(send(&l, sub, MM_DELETEITEM, 15, 0), 2, "rows left");
+        assert_eq!(send(&l, sub, MM_ITEMPOSITIONFROMID, 15, 0), MIT_ERROR_REPLY);
+        // Once its item is gone, the handle holds nothing.
+        assert_eq!(send(&l, menu, MM_DELETEITEM, 1, 0), bar - 1);
+        assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 0);
+        assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, ptext), MIT_ERROR_REPLY);
     }
 
     #[test]

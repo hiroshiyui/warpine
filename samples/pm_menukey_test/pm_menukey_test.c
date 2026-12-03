@@ -150,6 +150,24 @@ static void check_items( HWND frame, HWND client, HWND menu )
            MPFROMP( &mi ) ), TRUE );
     check( "  its id and submenu style", mi.id == IDM_EDIT && ( mi.afStyle & MIS_SUBMENU ), TRUE );
     check( "  a submenu handle", mi.hwndSubMenu != NULLHANDLE, TRUE );
+    {
+        /* The pull-down's own handle (ADR-0155): items go into Edit. */
+        HWND     edit = mi.hwndSubMenu;
+        MENUITEM ni;
+        check( "  not the bar's own handle", edit != menu, TRUE );
+        check( "MM_QUERYITEMCOUNT on the pull-down", SHORT1FROMMR( WinSendMsg( edit, MM_QUERYITEMCOUNT, 0, 0 ) ), 2 );
+        memset( &ni, 0, sizeof( ni ) );
+        ni.iPosition = MIT_END;
+        ni.afStyle = MIS_TEXT;
+        ni.id = 301;
+        check( "MM_INSERTITEM into the pull-down", SHORT1FROMMR( WinSendMsg( edit, MM_INSERTITEM, MPFROMP( &ni ),
+               MPFROMP( "~Into Edit" ) ) ), 2 );
+        check( "  found in the bar's Edit", SHORT1FROMMR( WinSendMsg( menu, MM_ITEMPOSITIONFROMID,
+               MPFROM2SHORT( 301, TRUE ), 0 ) ), 2 );
+        check( "  the bar keeps its items", SHORT1FROMMR( WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) ), 3 );
+        check( "MM_DELETEITEM from the pull-down", SHORT1FROMMR( WinSendMsg( edit, MM_DELETEITEM,
+               MPFROM2SHORT( 301, FALSE ), 0 ) ), 2 );
+    }
     memset( &mi, 0, sizeof( mi ) );
     mi.iPosition = MIT_END;
     mi.afStyle = MIS_TEXT;

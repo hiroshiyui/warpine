@@ -223,20 +223,33 @@ static void choose_encoding( ULONG index )
 
 /* ---- Recent files ---- */
 
-/* The File menu's recent items (IDM_RECENT on, in textedit.rc): "~1 name"
- * … for each recent file, the rest disabled. (Warpine's pull-downs take no
- * MM_INSERTITEM through their hwndSubMenu yet, so the items are fixed.) */
+/* The File menu's recent items, inserted after Save as through the
+ * pull-down's handle: a separator, then "~1 name" … for each recent file. */
 static void show_recent( void )
 {
-    HWND menu = WinWindowFromID( frame, FID_MENU );
-    char text[CCHMAXPATH + 8];
-    int  i;
-    for( i = 0; i < RECENT_MAX; i++ ) {
-        if( i < n_recent ) snprintf( text, sizeof( text ), "~%d %s", i + 1, recent[i] );
-        else snprintf( text, sizeof( text ), "~%d", i + 1 );
-        WinSendMsg( menu, MM_SETITEMTEXT, MPFROMSHORT( IDM_RECENT + i ), text );
-        WinSendMsg( menu, MM_SETITEMATTR, MPFROM2SHORT( IDM_RECENT + i, TRUE ),
-                    MPFROM2SHORT( MIA_DISABLED, i < n_recent ? 0 : MIA_DISABLED ) );
+    HWND     menu = WinWindowFromID( frame, FID_MENU ), file;
+    MENUITEM mi;
+    SHORT    at;
+    char     text[CCHMAXPATH + 8];
+    int      i;
+    if( !WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( IDM_FILE, FALSE ), MPFROMP( &mi ) ) || !mi.hwndSubMenu ) return;
+    file = mi.hwndSubMenu;
+    for( i = 0; i < RECENT_MAX; i++ )
+        WinSendMsg( file, MM_DELETEITEM, MPFROM2SHORT( IDM_RECENT + i, FALSE ), 0 );
+    WinSendMsg( file, MM_DELETEITEM, MPFROM2SHORT( IDM_RECENT_SEP, FALSE ), 0 );
+    if( n_recent == 0 ) return;
+    at = (SHORT)SHORT1FROMMR( WinSendMsg( file, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( IDM_SAVEAS, FALSE ), 0 ) ) + 1;
+    memset( &mi, 0, sizeof( mi ) );
+    mi.iPosition = at++;
+    mi.afStyle = MIS_SEPARATOR;
+    mi.id = IDM_RECENT_SEP;
+    WinSendMsg( file, MM_INSERTITEM, MPFROMP( &mi ), NULL );
+    for( i = 0; i < n_recent; i++ ) {
+        snprintf( text, sizeof( text ), "~%d %s", i + 1, recent[i] );
+        mi.iPosition = at++;
+        mi.afStyle = MIS_TEXT;
+        mi.id = IDM_RECENT + i;
+        WinSendMsg( file, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) );
     }
 }
 

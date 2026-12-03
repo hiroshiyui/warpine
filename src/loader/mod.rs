@@ -1287,7 +1287,7 @@ impl Loader {
                             // A conditional cascade's row chooses its default.
                             let (style, default) = {
                                 let wm = self.shared.window_mgr.lock_or_recover();
-                                wm.get_window(hwnd).map_or((0, None), |w| (w.style, w.window_ulong.get(&pm_menuitems::DEFAULT_ITEM_KEY).copied()))
+                                wm.get_window(hwnd).map_or((0, None), |w| (wm.menu_cascade_style(hwnd), w.window_ulong.get(&pm_menuitems::DEFAULT_ITEM_KEY).copied()))
                             };
                             if let Some(c) = pm_menuitems::conditional_choice(style, default, child) {
                                 let keep = pm_menubar::keeps_open(&items, c.id);

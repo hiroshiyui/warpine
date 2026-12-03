@@ -68,7 +68,7 @@ Each is checked by an Open Watcom sample. This step is a commit of its own, befo
 ## Addendum (2026-12-03): recent files and encodings
 
 - **Recent files.** The File menu lists the last four files opened or saved (`~1` … `~4`, the rest disabled). Choosing one opens it again, after asking to save changes. The list is kept in the user profile (`PrfWriteProfileData`, application `TextEditor`, key `Recent`, one path per line).
-  - The four items are fixed in `textedit.rc` and renamed with `MM_SETITEMTEXT`. Warpine's pull-downs are not windows of their own, so `MM_INSERTITEM` through an item's `hwndSubMenu` reaches the menu bar (`pm_menuitems.rs`); `doc/TODOs.md` records the gap.
+  - The items are inserted after Save as through the File pull-down's handle (`MM_QUERYITEM`'s `hwndSubMenu`, ADR-0155), with a separator before them. (At first they were four fixed items renamed with `MM_SETITEMTEXT`, until pull-downs had handles of their own.)
 - **Encodings.** Options > Encoding sets how files are read and written:
   - the process codepage, as they are (the default);
   - UTF-8, IBM-850 or Windows-1252, converted to and from the process codepage with UCONV's `UniUconvToUcs` / `UniUconvFromUcs`. Characters the target lacks are substituted.
@@ -76,5 +76,5 @@ Each is checked by an Open Watcom sample. This step is a commit of its own, befo
   A file that is not valid in the chosen encoding is refused with a message. The choice is kept in the profile (key `Encoding`).
 - **The SDK** gains `os2/uconv.h` (`UniChar`, `UconvObject`, `UniCreateUconvObject`, `UniFreeUconvObject`, `UniUconvToUcs`, `UniUconvFromUcs`, the `ULS_*` codes), which `os2.h` includes, and `uconv.h` beside it, after IBM's public ULS reference.
 - **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` chooses UTF-8, edits a UTF-8 file, reopens it from the recent files and saves it in codepage 437.
-- **Warpine's own (unverified):** the four entries, the profile keys, the encodings offered, the fixed menu items.
+- **Warpine's own (unverified):** the four entries, the profile keys, the encodings offered.
 

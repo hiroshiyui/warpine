@@ -9,9 +9,11 @@
 #define IDM_SAVE       103
 #define IDM_SAVEAS     104
 #define IDM_EXIT       105
-/* The recent files, after Save as (at most RECENT_MAX). */
+/* The recent files, inserted after Save as (at most RECENT_MAX), and the
+ * separator before them. */
 #define IDM_RECENT     110
 #define RECENT_MAX     4
+#define IDM_RECENT_SEP ( IDM_RECENT + RECENT_MAX )
 
 #define IDM_EDIT       200
 #define IDM_UNDO       201

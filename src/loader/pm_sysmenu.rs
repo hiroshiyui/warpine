@@ -109,9 +109,10 @@ impl Loader {
             Some(m) if !m.menu_items.is_empty() => {
                 // A conditional cascade menu's default: marked, and chosen
                 // by its row (MS_CONDITIONALCASCADE, MM_SETDEFAULTITEMID).
-                let default = (m.style & MS_CONDITIONALCASCADE != 0)
+                let style = wm.menu_cascade_style(hwnd_menu);
+                let default = (style & MS_CONDITIONALCASCADE != 0)
                     .then(|| m.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).flatten();
-                let items = with_default_mark(&m.menu_items, m.style, default).unwrap_or_else(|| m.menu_items.clone());
+                let items = with_default_mark(&m.menu_items, style, default).unwrap_or_else(|| m.menu_items.clone());
                 (items, default)
             }
             _ => return ApiResult::Normal(0),
@@ -140,9 +141,10 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(mut request) = wm.pending_popups.remove(&menu) else { return };
         if let Some(m) = wm.get_window(menu).filter(|m| !m.menu_items.is_empty()) {
-            let default = (m.style & MS_CONDITIONALCASCADE != 0)
+            let style = wm.menu_cascade_style(menu);
+            let default = (style & MS_CONDITIONALCASCADE != 0)
                 .then(|| m.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).flatten();
-            request.items = with_default_mark(&m.menu_items, m.style, default).unwrap_or_else(|| m.menu_items.clone());
+            request.items = with_default_mark(&m.menu_items, style, default).unwrap_or_else(|| m.menu_items.clone());
             request.default = default;
         }
         if let Some(tx) = wm.gui_tx.as_ref() {

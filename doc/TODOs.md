@@ -42,7 +42,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 
 - [ ] **MLE**: `MLM_IMPORT` / `MLM_EXPORT` / `MLM_FORMAT`, `MLM_SETFORMATRECT`, tab stops, `MLM_DISABLEREFRESH`, more than one level of undo; the lines are measured again at each paint (slow for very large texts).
-- [ ] **Text Editor** (ADR-0148, 0150): Workplace Shell program objects for the installed applications (they wait for the Workplace Shell process), printing; the recent files as items inserted into the File menu once pull-downs take `MM_INSERTITEM` (below).
+- [ ] **Text Editor** (ADR-0148, 0150): Workplace Shell program objects for the installed applications (they wait for the Workplace Shell process), printing.
 
 **Dialogs, menus, message boxes**
 - [ ] **Dialogs**: `WM_ACTIVATE` when the active window is destroyed; confirm `WinProcessDlg` leaves its dialog to the caller.
@@ -53,7 +53,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Frames, input, messages**
 - [ ] **Frames**: minimized frames as icons on the desktop (they are title strips, with their icon), min/max for dialogs; `WinSetActiveWindow` on minimized or disabled frames; `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`, `WinFlashWindow`'s alarm, `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
-- [ ] **System and pop-up menus**: `MM_INSERTITEM` / `MM_DELETEITEM` sent to a pull-down through its `hwndSubMenu` (pull-downs are not windows of their own, so `MM_QUERYITEM` gives the menu's handle and the item lands in the bar; a design of their handles first); the greyed Window list item; Alt+F11; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), pointer taking over keyboard tracking, `WinTrackRect` on the desktop; a cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
+- [ ] **System and pop-up menus**: the greyed Window list item; Alt+F11; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), pointer taking over keyboard tracking, `WinTrackRect` on the desktop; a cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
 - [ ] **Input**: the horizontal wheel; `WM_HITTEST` for frame-chrome clicks. This needs an ADR first: the GUI thread handles clicks on a frame's chrome at once and never queues them (ADR-0058), so asking the frame's procedure would route those clicks through the input queue and wait for its answer.
 - [ ] **PM errors**: 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors; `PMERR_CANNOT_SET_FOCUS`; 🚧 `WinGetErrorInfo` / `WinFreeErrorInfo`.
 - [ ] **Hooks**: `MSGF_TRACK` and `HK_INPUT` in modal loops; journal and other hook types (stored, never called), hooks across processes; `WinSetMsgInterest`; `BMSG_FRAMEONLY` reaching the client with the frame's handle.

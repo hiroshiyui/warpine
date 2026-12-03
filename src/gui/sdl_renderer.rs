@@ -1947,7 +1947,7 @@ impl SdlRenderer {
                 let menu_win = wm.get_window(w.menu_hwnd).filter(|_| w.menu_hwnd != 0 && state & WS_MINIMIZED == 0);
                 // A conditional cascade's default drawn with its mark.
                 let marked = menu_win.and_then(|m| crate::loader::pm_menuitems::with_default_mark(
-                    &m.menu_items, m.style, m.window_ulong.get(&crate::loader::pm_menuitems::DEFAULT_ITEM_KEY).copied()));
+                    &m.menu_items, wm.menu_cascade_style(w.menu_hwnd), m.window_ulong.get(&crate::loader::pm_menuitems::DEFAULT_ITEM_KEY).copied()));
                 let menu = menu_win.map(|m| {
                     let ul = |k| m.window_ulong.get(&k).copied().unwrap_or(0);
                     (marked.as_deref().unwrap_or(m.menu_items.as_slice()), menubar::draw_state(ul(menubar::OPEN_ITEM_KEY), ul(menubar::MENU_MODE_KEY), ul(menubar::HOVER_ROW_KEY)),

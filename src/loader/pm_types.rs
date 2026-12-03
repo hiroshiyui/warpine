@@ -132,6 +132,10 @@ pub struct OS2Window {
     pub menu_items: Vec<MenuItem>,
     /// HWND of the menu attached to this frame window (WinLoadMenu / FCF_MENU).
     pub menu_hwnd: u32,
+    /// A pull-down's handle (ADR-0155): `(menu, item id)` when this `#Menu`
+    /// window stands for the submenu of item `id` of menu window `menu`;
+    /// its item messages act on that item's children.
+    pub pulldown_of: Option<(u32, u16)>,
     /// A frame's icon (`FCF_ICON`, `WM_SETICON`; `WM_QUERYICON`): its
     /// `HPOINTER` (0: none) and the picture the title bar shows, taken
     /// when it was set (`pm_frame.rs`).
@@ -956,6 +960,7 @@ impl WindowManager {
             edit_scroll: 0,
             top_row: 0,
             menu_items: Vec::new(),
+            pulldown_of: None,
             menu_hwnd: 0,
             icon: (0, None),
             dialog_dismissed: false,
