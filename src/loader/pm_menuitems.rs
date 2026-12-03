@@ -136,6 +136,21 @@ pub fn measured(items: &mut [MenuItem], id: u16, h: i32) {
     }
 }
 
+/// The most items one menu window holds, its pull-downs counted
+/// (code review 2026-12-03: copying a menu into its own pull-down through
+/// `hwndSubMenu` doubled it on each call).
+pub const MAX_MENU_ITEMS: usize = 4096;
+
+/// How deep `items` nest: 0 for none, 1 for a list without submenus.
+pub fn tree_depth(items: &[MenuItem]) -> usize {
+    items.iter().map(|i| 1 + tree_depth(&i.children)).max().unwrap_or(0).max(usize::from(!items.is_empty()))
+}
+
+/// How many items `items` hold, their submenus' too.
+pub fn tree_count(items: &[MenuItem]) -> usize {
+    items.iter().map(|i| 1 + tree_count(&i.children)).sum()
+}
+
 /// The tallest pull-down row an owner can ask for, in pels.
 pub const MAX_MENU_ROW_H: i32 = 256;
 
@@ -238,11 +253,65 @@ impl WindowManager {
 
     /// The items `MM_INSERTITEM` / `MM_SETITEM` copy as a new item's
     /// submenu from `hwndSubMenu` `sub`: a menu window's or a pull-down
-    /// handle's items; `None` for no submenu, or for `menu` itself (the
-    /// item would hold its own menu).
+    /// handle's items; `None` for no submenu, or for one of `menu`'s own
+    /// menu (the item would hold its own menu).
     pub fn submenu_items(&self, sub: u32, menu: u32) -> Option<Vec<MenuItem>> {
-        if sub == 0 || sub == menu || self.get_window(sub).is_none_or(|w| w.class_name != "#Menu") { return None; }
+        if sub == 0 || self.menu_root(sub) == self.menu_root(menu)
+            || self.get_window(sub).is_none_or(|w| w.class_name != "#Menu") { return None; }
         self.menu_list(sub).cloned()
+    }
+
+    /// How deep the list `menu` stands for lies in its menu: 0 for the
+    /// menu's own items, else its item's depth.
+    fn menu_list_depth(&self, menu: u32) -> usize {
+        let Some((root, id)) = self.get_window(menu).and_then(|w| w.pulldown_of) else { return 0 };
+        self.get_window(root).and_then(|w| item_path(&w.menu_items, id, true)).map_or(0, |p| p.len())
+    }
+
+    /// Whether `children` (an item's new submenu) and the item itself fit
+    /// in the list `menu` stands for: the menu stays within
+    /// `MAX_MENU_DEPTH` levels and `MAX_MENU_ITEMS` items (`added` of them
+    /// new besides the children; `removed` those the item replaces).
+    pub fn menu_has_room(&self, menu: u32, children: &[MenuItem], added: usize, removed: usize) -> bool {
+        let root = self.menu_root(menu);
+        let total = self.get_window(root).map_or(0, |w| tree_count(&w.menu_items));
+        self.menu_list_depth(menu) + 1 + tree_depth(children) <= super::res_templates::MAX_MENU_DEPTH
+            && total - removed.min(total) + added + tree_count(children) <= MAX_MENU_ITEMS
+    }
+
+    /// The items a pop-up of menu window `menu` shows (its own, or a
+    /// pull-down handle's, ADR-0155), a conditional cascade's default
+    /// marked, and that default; `None` for a menu without items.
+    pub fn popup_items(&self, menu: u32) -> Option<(Vec<MenuItem>, Option<u32>)> {
+        let items = self.menu_list(menu).filter(|l| !l.is_empty())?;
+        // A conditional cascade menu's default: marked, and chosen by its
+        // row (MS_CONDITIONALCASCADE, MM_SETDEFAULTITEMID).
+        let root = self.menu_root(menu);
+        let style = self.menu_cascade_style(root);
+        let default = (style & MS_CONDITIONALCASCADE != 0)
+            .then(|| self.get_window(root).and_then(|w| w.window_ulong.get(&DEFAULT_ITEM_KEY).copied())).flatten();
+        let marked = with_default_mark(items, style, default).unwrap_or_else(|| items.clone());
+        Some((marked, default))
+    }
+
+    /// Destroy the pull-down handles of menu `root` whose item is gone or
+    /// has no submenu any more (ADR-0155).
+    pub fn prune_pulldown_handles(&mut self, root: u32) {
+        let root = self.menu_root(root);
+        let Some(w) = self.get_window(root) else { return };
+        let stale: Vec<u32> = w.children.iter().copied().filter(|&c| {
+            self.get_window(c).and_then(|h| h.pulldown_of).is_some_and(|(_, id)| {
+                let items = &w.menu_items;
+                item_path(items, id, true).is_none_or(|p| {
+                    let mut it = &items[p[0]];
+                    for &i in &p[1..] { it = &it.children[i]; }
+                    it.children.is_empty()
+                })
+            })
+        }).collect();
+        for h in stale {
+            self.destroy_window(h);
+        }
     }
 
     /// The `FID_SYSMENU` window of frame `frame` (made now if the frame has
@@ -438,6 +507,7 @@ impl Loader {
                     }
                     l.len() as u32
                 });
+                wm.prune_pulldown_handles(root);
                 let frame = wm.find_frame_for_hwnd(root);
                 wm.mark_dirty(frame);
                 return Some(ApiResult::Normal(left));
@@ -463,11 +533,22 @@ impl Loader {
         let (sub, handle) = (long(MENUITEM_SUBMENU as usize), long(MENUITEM_HANDLE));
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let children = wm.submenu_items(sub, menu);
+        if let Some(c) = &children {
+            let replaced = wm.menu_list(menu).and_then(|l| {
+                let path = item_path(l, id, deep)?;
+                let mut it = l.get(path[0])?;
+                for &i in &path[1..] { it = it.children.get(i)?; }
+                Some(tree_count(&it.children))
+            }).unwrap_or(0);
+            if !wm.menu_has_room(menu, c, 0, replaced) { return false; }
+        }
         let Some(l) = wm.menu_list_mut(menu) else { return false };
         let Some(path) = item_path(l, id, deep) else { return false };
         let Some(item) = item_at(l, &path) else { return false };
         (item.style, item.attr, item.handle) = (style, attr, handle);
         if let Some(c) = children { item.children = c; }
+        let root = wm.menu_root(menu);
+        wm.prune_pulldown_handles(root);
         true
     }
 
@@ -571,6 +652,7 @@ impl Loader {
         } else { String::new() };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let children = wm.submenu_items(sub, menu).unwrap_or_default();
+        if !wm.menu_has_room(menu, &children, 1, 0) { return MIT_ERROR_REPLY; }
         let root = wm.menu_root(menu);
         let Some(l) = wm.menu_list_mut(menu) else { return MIT_ERROR_REPLY };
         let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
@@ -724,6 +806,41 @@ mod tests {
         assert_eq!(send(&l, menu, MM_DELETEITEM, 1, 0), bar - 1);
         assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 0);
         assert_eq!(send(&l, sub, MM_INSERTITEM, pitem, ptext), MIT_ERROR_REPLY);
+    }
+
+    /// A pull-down's handle (code review 2026-12-03): the menu cannot be
+    /// copied into its own pull-down, nesting stops at MAX_MENU_DEPTH, a
+    /// handle whose item is deleted is destroyed, and a pop-up of the
+    /// handle shows the pull-down's items.
+    #[test]
+    fn pulldown_handles_are_bounded_and_pruned() {
+        let (l, _, menu) = fixture();
+        let buf = 0x0010_0000;
+        assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
+        let sub = u32::from_le_bytes(l.guest_read_bytes(buf + 8, 4).unwrap().try_into().unwrap());
+        let total = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(menu).map(|w| tree_count(&w.menu_items)).unwrap();
+        let before = total(&l);
+        // MM_INSERTITEM into the pull-down with the menu itself as hwndSubMenu.
+        let pitem = 0x0010_0200;
+        let mut mi = Vec::new();
+        for v in [MIT_END as u16, MIS_TEXT | MIS_SUBMENU, 0, 40] { mi.extend_from_slice(&v.to_le_bytes()); }
+        mi.extend_from_slice(&menu.to_le_bytes());
+        mi.extend_from_slice(&[0; 4]);
+        l.guest_write_bytes(pitem, &mi).unwrap();
+        send(&l, sub, MM_INSERTITEM, pitem, 0);
+        assert_eq!(total(&l), before + 1, "the item, but not a copy of its own menu");
+        // A chain of nested items stops at MAX_MENU_DEPTH.
+        let deep = (0..40u16).fold(Vec::new(), |inner, i| vec![MenuItem { id: 500 + i, style: MIS_TEXT, attr: 0,
+            text: String::new(), children: inner, image: None, row_h: 0, handle: 0 }]);
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            assert!(!wm.menu_has_room(sub, &deep, 1, 0), "too deep");
+            assert!(wm.menu_has_room(sub, &[], 1, 0));
+            assert_eq!(wm.popup_items(sub).map(|(i, _)| i.len()), Some(3), "the pull-down's own rows");
+        }
+        // Deleting item 1 destroys its handle.
+        send(&l, menu, MM_DELETEITEM, 1, 0);
+        assert!(l.shared.window_mgr.lock_or_recover().get_window(sub).is_none(), "the handle is gone");
     }
 
     #[test]

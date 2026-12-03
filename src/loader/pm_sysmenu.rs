@@ -28,13 +28,12 @@
 //! client); `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` are not sent.
 
 use super::constants::{
-    FCF_SYSMENU, HWND_DESKTOP, MS_CONDITIONALCASCADE, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,
+    FCF_SYSMENU, HWND_DESKTOP, PU_MOUSEBUTTON1, PU_MOUSEBUTTON1DOWN, PU_MOUSEBUTTON2,
     PU_MOUSEBUTTON3, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
     SC_SYSMENU, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
 };
 use super::mutex_ext::MutexExt;
 use super::{ApiResult, Loader};
-use super::pm_menuitems::{with_default_mark, DEFAULT_ITEM_KEY};
 use super::pm_owner::{OwnerCall, OwnerCallKind};
 use crate::gui::message::PopupRequest;
 use crate::gui::system_menu::can_track;
@@ -105,18 +104,7 @@ impl Loader {
             drop(wm);
             return self.pm_fail(vcpu_id, PMERR_INVALID_HWND);
         };
-        let (items, default) = match wm.get_window(hwnd_menu) {
-            Some(m) if !m.menu_items.is_empty() => {
-                // A conditional cascade menu's default: marked, and chosen
-                // by its row (MS_CONDITIONALCASCADE, MM_SETDEFAULTITEMID).
-                let style = wm.menu_cascade_style(hwnd_menu);
-                let default = (style & MS_CONDITIONALCASCADE != 0)
-                    .then(|| m.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).flatten();
-                let items = with_default_mark(&m.menu_items, style, default).unwrap_or_else(|| m.menu_items.clone());
-                (items, default)
-            }
-            _ => return ApiResult::Normal(0),
-        };
+        let Some((items, default)) = wm.popup_items(hwnd_menu) else { return ApiResult::Normal(0) };
         let item = (fs & (PU_POSITIONONITEM | PU_SELECTITEM) != 0).then_some(id_item & 0xFFFF);
         if wm.gui_tx.is_none() { return ApiResult::Normal(0); }
         let request = PopupRequest {
@@ -140,11 +128,8 @@ impl Loader {
     pub(super) fn show_pending_popup(&self, menu: u32) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(mut request) = wm.pending_popups.remove(&menu) else { return };
-        if let Some(m) = wm.get_window(menu).filter(|m| !m.menu_items.is_empty()) {
-            let style = wm.menu_cascade_style(menu);
-            let default = (style & MS_CONDITIONALCASCADE != 0)
-                .then(|| m.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).flatten();
-            request.items = with_default_mark(&m.menu_items, style, default).unwrap_or_else(|| m.menu_items.clone());
+        if let Some((items, default)) = wm.popup_items(menu) {
+            request.items = items;
             request.default = default;
         }
         if let Some(tx) = wm.gui_tx.as_ref() {

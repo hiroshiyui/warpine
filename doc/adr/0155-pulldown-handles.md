@@ -29,3 +29,18 @@ Making pull-downs real windows would change how menus are drawn and how they tak
 - `samples/pm_menukey_test` inserts and deletes an item through the Edit pull-down's handle. Unit tests cover the counts, insertion, deletion and a deleted item.
 - A handle is a window record of the process, at most one per submenu item that was asked about.
 - **Warpine's own (unverified):** handles made on demand as children of the menu, never drawn; a handle answering for its item at any depth of its menu; one conditional-cascade default per menu; an empty handle after its item is deleted.
+
+## Addendum (2026-12-03): bounds
+
+The code review of 2026-12-03 found two ways to misuse the handles:
+- copying a menu into its own pull-down (`MM_INSERTITEM` to a handle, with the menu as `hwndSubMenu`) doubled the menu on each call;
+- copying small menus into ever deeper pull-downs nested without end.
+
+Now:
+- `hwndSubMenu` may not be the menu itself or one of its handles.
+- An insert or set that would make the menu deeper than 16 levels (`MAX_MENU_DEPTH`, the resource limit) or larger than 4096 items (`MAX_MENU_ITEMS`) fails (`MIT_ERROR`, FALSE).
+- A handle whose item is deleted, or loses its submenu, is destroyed (`prune_pulldown_handles`).
+- `WinPopupMenu` given a handle pops up that pull-down's items.
+
+**Unverified:** the limits.
+
