@@ -57,6 +57,7 @@ mod pm_presparam;
 mod pm_paint_style;
 mod pm_static;
 mod pm_helpview;
+mod pm_mle;
 mod pm_query;
 mod pm_remote;
 mod pm_enum;
@@ -1402,6 +1403,13 @@ impl Loader {
                 self.control_drag_scroll(hwnd, &class_name, cy)
             }
 
+            // The MLE's text messages (pm_mle.rs).
+            MLM_QUERYCHANGED | MLM_SETCHANGED | MLM_QUERYUNDO | MLM_UNDO | MLM_RESETUNDO | MLM_QUERYTEXTLENGTH
+            | MLM_SETTEXTLIMIT | MLM_QUERYTEXTLIMIT | MLM_INSERT | MLM_DELETE | MLM_SEARCH
+                if class_name == pm_controls::CLASS_MLE =>
+            {
+                ApiResult::Normal(self.mle_message(hwnd, msg, mp1, mp2).unwrap_or(0))
+            }
             MLM_SETWRAP if class_name == pm_controls::CLASS_MLE => {
                 self.mle_set_wrap(hwnd, mp1 & 0xFFFF != 0)
             }

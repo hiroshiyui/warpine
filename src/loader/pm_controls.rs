@@ -906,6 +906,7 @@ impl Loader {
             let mut buf = edit_buffer(win, multiline, face);
             let copied = matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy)
                 .then(|| buf.selected_text()).filter(|t| !t.is_empty());
+            let before = super::pm_mle::Snapshot::of(win);
             let changed = match cmd {
                 ClipboardCmd::Cut | ClipboardCmd::Clear => buf.delete_selection(),
                 ClipboardCmd::Paste => buf.replace_selection(&paste),
@@ -913,6 +914,7 @@ impl Loader {
             };
             if changed {
                 win.text = buf.text();
+                win.mle.changed(before, false);
             }
             store_selection(win, &buf);
             if let Some(text) = &copied {
@@ -986,7 +988,9 @@ impl Loader {
                 return true;
             }
             if changed {
+                let before = super::pm_mle::Snapshot::of(win);
                 win.text = buf.text();
+                win.mle.changed(before, matches!(key, EditKey::Char(_)));
             }
             store_selection(win, &buf);
             let (line_after, _) = buf.caret_line();

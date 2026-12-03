@@ -1191,3 +1191,11 @@
     P("linger", sizeof(struct linger));
     P("linger.l_onoff", offsetof(struct linger, l_onoff));
     P("linger.l_linger", offsetof(struct linger, l_linger));
+    P("MLE_SEARCHDATA", sizeof(MLE_SEARCHDATA));
+    P("MLE_SEARCHDATA.pchFind", offsetof(MLE_SEARCHDATA, pchFind));
+    P("MLE_SEARCHDATA.pchReplace", offsetof(MLE_SEARCHDATA, pchReplace));
+    P("MLE_SEARCHDATA.cchFind", offsetof(MLE_SEARCHDATA, cchFind));
+    P("MLE_SEARCHDATA.cchReplace", offsetof(MLE_SEARCHDATA, cchReplace));
+    P("MLE_SEARCHDATA.iptStart", offsetof(MLE_SEARCHDATA, iptStart));
+    P("MLE_SEARCHDATA.iptStop", offsetof(MLE_SEARCHDATA, iptStop));
+    P("MLE_SEARCHDATA.cchFound", offsetof(MLE_SEARCHDATA, cchFound));

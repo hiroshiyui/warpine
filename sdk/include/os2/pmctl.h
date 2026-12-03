@@ -349,6 +349,40 @@
 #define MLM_COPY           0x01D9
 #define MLM_PASTE          0x01DA
 #define MLM_CLEAR          0x01DB
+#define MLM_SETTEXTLIMIT   0x01B0
+#define MLM_QUERYTEXTLIMIT 0x01B1
+#define MLM_QUERYCHANGED   0x01BA
+#define MLM_SETCHANGED     0x01BB
+#define MLM_QUERYTEXTLENGTH 0x01C0
+#define MLM_DELETE         0x01C6
+#define MLM_INSERT         0x01C9
+#define MLM_QUERYUNDO      0x01CD
+#define MLM_UNDO           0x01CE
+#define MLM_RESETUNDO      0x01CF
+#define MLM_SEARCH         0x01DE
+#define MLFQS_MINMAXSEL    0
+#define MLFQS_MINSEL       1
+#define MLFQS_MAXSEL       2
+#define MLFQS_ANCHORSEL    3
+#define MLFQS_CURSORSEL    4
+#define MLFSEARCH_CASESENSITIVE 0x1
+#define MLFSEARCH_SELECTMATCH   0x2
+#define MLFSEARCH_CHANGEALL     0x4
+typedef LONG IPT;
+typedef PLONG PIPT;
+/* MLM_SEARCH's data, naturally aligned as in the Toolkit's pmwin.h. */
+#pragma pack(push, 4)
+typedef struct _SEARCH {
+    USHORT cb;
+    PCHAR  pchFind;
+    PCHAR  pchReplace;
+    SHORT  cchFind;
+    SHORT  cchReplace;
+    IPT    iptStart;
+    IPT    iptStop;
+    USHORT cchFound;
+} MLE_SEARCHDATA, *PMLE_SEARCHDATA;
+#pragma pack(pop)
 #define MLN_CHANGE         0x0007
 #define MLN_SETFOCUS       0x0008
 #define MLN_KILLFOCUS      0x0009

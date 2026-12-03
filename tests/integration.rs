@@ -4594,6 +4594,17 @@ fn gui_pm_help_test_follows_the_help_tables() {
     assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 22, "8000 quit\n", &[]);
 }
 
+/// pm_mle_test (ADR-0148): the MLE's text messages — the changed flag,
+/// MLM_INSERT / MLM_DELETE, MLM_QUERYTEXTLENGTH, the text limit,
+/// MLM_SEARCH (find, select, change all), one level of undo (undone twice:
+/// redone) and MLN_CHANGE — then "xyz" typed into it (at (200, 380)) undone
+/// in one step.
+#[test]
+fn gui_pm_mle_test_edits_searches_and_undoes() {
+    assert_scripted_checks_pass("samples/pm_mle_test/pm_mle_test.exe", "pm_mle_test", 28,
+        "1200 click 200 380\n1500 text xyz\n6000 quit\n");
+}
+
 /// pm_helpview_test (ADR-0146 phase 2): the help window's viewer shows
 /// WPHELP.HLP's Objects panel; Tab selects its first link and Enter shows
 /// Folders, Esc goes back, Tab Tab Enter shows Data files, and a click on

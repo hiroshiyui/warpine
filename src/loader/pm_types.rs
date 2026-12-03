@@ -183,6 +183,8 @@ pub struct OS2Window {
     pub item_handles: Vec<u32>,
     /// Entry field text limit in characters (`EM_SETTEXTLIMIT`); 0 = none.
     pub text_limit: usize,
+    /// An MLE's changed flag and undo state (`pm_mle.rs`).
+    pub mle: super::pm_mle::MleState,
     /// The `BDS_*` state a user button was last painted in (`fsStateOld`).
     pub drawn_state: u32,
     /// A combination box's parts and state (`pm_combo.rs`).
@@ -973,6 +975,7 @@ impl WindowManager {
             item_height: 0,
             item_handles: Vec::new(),
             text_limit: 0,
+            mle: Default::default(),
             drawn_state: 0,
             combo: None,
             spin: None,

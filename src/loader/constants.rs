@@ -598,6 +598,21 @@ pub const MLM_PASTE:    u32 = 0x01da;
 pub const MLM_CLEAR:    u32 = 0x01db;
 /// mp1 = TRUE for read-only; returns the previous state.
 pub const MLM_SETREADONLY:   u32 = 0x01b8;
+pub const MLM_SETTEXTLIMIT:  u32 = 0x01b0;
+pub const MLM_QUERYTEXTLIMIT: u32 = 0x01b1;
+pub const MLM_QUERYCHANGED: u32 = 0x01ba;
+pub const MLM_SETCHANGED:   u32 = 0x01bb;
+pub const MLM_QUERYTEXTLENGTH: u32 = 0x01c0;
+pub const MLM_DELETE:       u32 = 0x01c6;
+pub const MLM_INSERT:       u32 = 0x01c9;
+pub const MLM_QUERYUNDO:    u32 = 0x01cd;
+pub const MLM_UNDO:         u32 = 0x01ce;
+pub const MLM_RESETUNDO:    u32 = 0x01cf;
+pub const MLM_SEARCH:       u32 = 0x01de;
+/// `MLM_SEARCH`'s flags.
+pub const MLFSEARCH_CASESENSITIVE: u32 = 0x1;
+pub const MLFSEARCH_SELECTMATCH:   u32 = 0x2;
+pub const MLFSEARCH_CHANGEALL:     u32 = 0x4;
 /// Returns TRUE when the MLE is read-only.
 pub const MLM_QUERYREADONLY: u32 = 0x01b9;
 pub const MLFQS_MINMAXSEL: u32 = 0;
