@@ -501,6 +501,18 @@ static void choose_font( void )
 static void command( USHORT id )
 {
     char name[CCHMAXPATH];
+    /* The recent files and the encodings, by their ranges of IDs. */
+    if( id >= IDM_RECENT && id < IDM_RECENT + RECENT_MAX ) {
+        if( id - IDM_RECENT < n_recent && may_discard() ) {
+            strcpy( name, recent[id - IDM_RECENT] );
+            load_file( name );
+        }
+        return;
+    }
+    if( id >= IDM_ENC_FIRST && id <= IDM_ENC_LAST ) {
+        choose_encoding( id - IDM_ENC_FIRST );
+        return;
+    }
     switch( id ) {
     case IDM_NEW:
         if( !may_discard() ) return;
@@ -533,15 +545,6 @@ static void command( USHORT id )
     case IDM_HELPGENERAL: show_help( HM_DISPLAY_HELP, PANEL_GENERAL ); break;
     case IDM_HELPKEYS:    show_help( HM_DISPLAY_HELP, PANEL_KEYS ); break;
     case IDM_HELPINDEX:   show_help( HM_HELP_INDEX, 0 ); break;
-    case IDM_RECENT: case IDM_RECENT + 1: case IDM_RECENT + 2: case IDM_RECENT + 3:
-        if( id - IDM_RECENT < n_recent && may_discard() ) {
-            strcpy( name, recent[id - IDM_RECENT] );
-            load_file( name );
-        }
-        break;
-    case IDM_ENC_PROCESS: case IDM_ENC_UTF8: case IDM_ENC_850: case IDM_ENC_1252:
-        choose_encoding( id - IDM_ENC_FIRST );
-        break;
     case IDM_ABOUT:
         message( APP_TITLE "\n\nWarpine's plain text editor.\nFree Software under the GNU GPL, version 3 or later.",
                  MB_OK | MB_INFORMATION );

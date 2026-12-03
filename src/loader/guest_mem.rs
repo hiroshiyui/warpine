@@ -176,7 +176,13 @@ fn covered(holds: &[HeldBlock], start: u64, end: u64, write: bool) -> bool {
     true
 }
 
+// SAFETY: `GuestMemory` owns its mapping for its whole life; the raw
+// pointer is only a base address. Every access copies through `ptr_at`'s
+// bounds check (or a `GuestSlice` pinned against unmapping), so sharing it
+// between the vCPU threads is no more than sharing the guest's RAM, which
+// the guest itself already does; the arena guard is behind an RwLock.
 unsafe impl Send for GuestMemory {}
+// SAFETY: as for `Send`.
 unsafe impl Sync for GuestMemory {}
 
 impl GuestMemory {
