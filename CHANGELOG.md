@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.25] - 2026-12-03
+
 ### Added
 
 - **`HOSTNAME.EXE` and `HOST.EXE`** (ADR-0152 addendum): the host's name, and name or address lookups (`host localhost`, `host 127.0.0.1`), as command-line tools in `C:\WARPINE\BIN` beside `PING.EXE`. The SDK's `<netdb.h>` gains `NO_ADDRESS`.
