@@ -617,11 +617,11 @@ impl super::Loader {
     /// OS/2 signature: DosSetFileLocks(hFile, pUnlock, pLock, timeout, flags)
     /// - pUnlock/pLock: pointer to FILELOCK struct { offset(4), range(4) }, or 0 if none
     /// - flags: bit 0 = atomic (unlock+lock in one operation), bit 1 = shared lock
-    pub fn dos_set_file_locks(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, _flags: u32) -> u32 {
+    pub fn dos_set_file_locks(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32) -> u32 {
         debug!("  DosSetFileLocks(hf={}, timeout={})", hf, timeout);
         let read = |p: u32| self.read_lock_range(p, false);
         match (read(p_unlock), read(p_lock)) {
-            (Ok(unlock), Ok(lock)) => self.set_lock_ranges(hf, unlock, lock, timeout),
+            (Ok(unlock), Ok(lock)) => self.set_lock_ranges(hf, unlock, lock, timeout, flags),
             (Err(e), _) | (_, Err(e)) => e,
         }
     }
@@ -629,11 +629,11 @@ impl super::Loader {
     /// DosSetFileLocksL (ordinal 986): DosSetFileLocks with `FILELOCKL`
     /// ranges (64-bit offset and length; a negative one is
     /// `ERROR_INVALID_PARAMETER`, unverified).
-    pub fn dos_set_file_locks_l(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, _flags: u32) -> u32 {
+    pub fn dos_set_file_locks_l(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32) -> u32 {
         debug!("  DosSetFileLocksL(hf={}, timeout={})", hf, timeout);
         let read = |p: u32| self.read_lock_range(p, true);
         match (read(p_unlock), read(p_lock)) {
-            (Ok(unlock), Ok(lock)) => self.set_lock_ranges(hf, unlock, lock, timeout),
+            (Ok(unlock), Ok(lock)) => self.set_lock_ranges(hf, unlock, lock, timeout, flags),
             (Err(e), _) | (_, Err(e)) => e,
         }
     }
@@ -653,28 +653,44 @@ impl super::Loader {
         Ok((length > 0).then_some(FileLockRange { offset, length }))
     }
 
-    fn set_lock_ranges(&self, hf: u32, unlock: Option<FileLockRange>, lock: Option<FileLockRange>, timeout: u32) -> u32 {
+    /// Apply the ranges; a range another handle holds is retried until
+    /// `timeout` ms have passed (OS/2's wait; code review 2026-12-03: it
+    /// was ignored), with the drive manager's lock released between tries
+    /// and a signal ending the wait. `flags` bit 1: a shared lock.
+    fn set_lock_ranges(&self, hf: u32, unlock: Option<FileLockRange>, lock: Option<FileLockRange>, timeout: u32, flags: u32) -> u32 {
+        /// `DosSetFileLocks`' flags: the lock may be shared.
+        const LOCK_SHARED: u32 = 0x0002;
+        /// How often a held range is tried again.
+        const LOCK_RETRY: std::time::Duration = std::time::Duration::from_millis(10);
         if unlock.is_none() && lock.is_none() { return NO_ERROR; }
         let (unlock, lock): (Vec<_>, Vec<_>) = (unlock.into_iter().collect(), lock.into_iter().collect());
-        match self.shared.drive_mgr.lock_or_recover().set_file_locks(hf, &unlock, &lock, timeout) {
-            Ok(()) => NO_ERROR,
-            Err(e) => e.0,
+        let deadline = std::time::Instant::now() + std::time::Duration::from_millis(u64::from(timeout));
+        loop {
+            let r = self.shared.drive_mgr.lock_or_recover().set_file_locks(hf, &unlock, &lock, flags & LOCK_SHARED != 0);
+            match r {
+                Ok(()) => return NO_ERROR,
+                Err(e) if e == super::vfs::Os2Error::LOCK_VIOLATION && std::time::Instant::now() < deadline => {
+                    if self.interrupted() { return ERROR_INTERRUPT; }
+                    if self.shutting_down() { return super::vfs::Os2Error::LOCK_VIOLATION.0; }
+                    std::thread::sleep(LOCK_RETRY);
+                }
+                Err(e) => return e.0,
+            }
         }
     }
 
-    /// DosProtectSetFileLocks (ordinal 639): lock/unlock with file lock ID.
-    ///
-    /// Same as DosSetFileLocks but with an additional fhFileHandleLockID parameter
-    /// for protected file handle operations. We ignore the lock ID.
-    pub fn dos_protect_set_file_locks(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32, _lock_id: u32) -> u32 {
+    /// DosProtectSetFileLocks (ordinal 639): DosSetFileLocks on a protected
+    /// handle, its file lock ID checked as every DosProtect* call checks it
+    /// (code review 2026-12-03: it was ignored).
+    pub fn dos_protect_set_file_locks(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32, lock_id: u32) -> u32 {
         debug!("  DosProtectSetFileLocks(hf={})", hf);
-        self.dos_set_file_locks(hf, p_unlock, p_lock, timeout, flags)
+        self.dos_protect(hf, lock_id, || self.dos_set_file_locks(hf, p_unlock, p_lock, timeout, flags))
     }
 
-    /// DosProtectSetFileLocksL (ordinal 983): DosSetFileLocksL, the lock ID
-    /// ignored as for DosProtectSetFileLocks.
-    pub fn dos_protect_set_file_locks_l(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32, _lock_id: u32) -> u32 {
-        self.dos_set_file_locks_l(hf, p_unlock, p_lock, timeout, flags)
+    /// DosProtectSetFileLocksL (ordinal 983): DosSetFileLocksL on a protected
+    /// handle, its lock ID checked.
+    pub fn dos_protect_set_file_locks_l(&self, hf: u32, p_unlock: u32, p_lock: u32, timeout: u32, flags: u32, lock_id: u32) -> u32 {
+        self.dos_protect(hf, lock_id, || self.dos_set_file_locks_l(hf, p_unlock, p_lock, timeout, flags))
     }
 
     // ── Path operations (via DriveManager) ──
@@ -1024,10 +1040,13 @@ impl super::Loader {
 
     pub fn dos_set_default_disk(&self, disk_num: u32) -> u32 {
         debug!("  DosSetDefaultDisk({})", disk_num);
-        let mut dm = self.shared.drive_mgr.lock_or_recover();
-        match dm.set_current_disk(disk_num as u8) {
+        // Not truncated (0x103 was C:), and the drive manager released
+        // before the process manager is taken (code review 2026-12-03).
+        let Ok(disk) = u8::try_from(disk_num) else { return ERROR_INVALID_DRIVE };
+        let r = self.shared.drive_mgr.lock_or_recover().set_current_disk(disk);
+        match r {
             Ok(()) => {
-                self.shared.process_mgr.lock_or_recover().current_disk = disk_num as u8;
+                self.shared.process_mgr.lock_or_recover().current_disk = disk;
                 NO_ERROR
             }
             Err(e) => e.0,
@@ -2061,11 +2080,11 @@ impl super::Loader {
     pub fn dos_set_rel_max_fh(&self, p_req_count: u32, p_cur_max_fh: u32) -> u32 {
         let req_count = self.guest_read::<i32>(p_req_count).unwrap_or(0);
         debug!("DosSetRelMaxFH(reqCount={}, pCurMaxFH=0x{:08X})", req_count, p_cur_max_fh);
-        let cur_max: u32 = 256;
+        let cur_max = self.shared.drive_mgr.lock_or_recover().add_max_file_handles(req_count);
         if p_cur_max_fh != 0 {
             let _ = self.guest_write::<u32>(p_cur_max_fh, cur_max);
         }
-        0
+        NO_ERROR
     }
 
     /// DosDupHandle (ordinal 260): duplicate `old_hf` into the handle at

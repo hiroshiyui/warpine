@@ -441,13 +441,15 @@ pub trait VfsBackend: Send + Sync {
 
     // ── File Locking ──
 
-    /// Apply byte-range locks and unlocks.
+    /// Apply byte-range unlocks, then locks (`shared`: read locks other
+    /// handles may share), once, without waiting: a range another handle
+    /// holds is `LOCK_VIOLATION` (the caller retries until its timeout).
     fn set_file_locks(
         &self,
         handle: VfsFileHandle,
         unlock: &[FileLockRange],
         lock: &[FileLockRange],
-        timeout_ms: u32,
+        shared: bool,
     ) -> VfsResult<()>;
 
     /// Resolve a relative VFS path to an absolute host filesystem path.
@@ -539,9 +541,20 @@ pub struct DriveManager {
     pipe_handles: HashSet<u32>,
     next_file_handle: u32,
     next_find_handle: u32,
+    /// The most file handles the process may have (`DosSetMaxFH`,
+    /// `DosSetRelMaxFH`); opening more is `TOO_MANY_OPEN_FILES`.
+    max_file_handles: u32,
     current_disk: u8,          // 0=A, 1=B, 2=C (internal), default 2
     current_dirs: [String; 26],
 }
+
+/// File handles a process may have at first (Warpine's choice, unverified:
+/// what it always reported) and at most (`DosSetMaxFH`'s limit).
+pub const DEFAULT_MAX_FILE_HANDLES: u32 = 256;
+pub const MAX_FILE_HANDLES: u32 = 32768;
+/// The most directory searches open at once (`NO_MORE_SEARCH_HANDLES`
+/// beyond; each holds its listing; code review 2026-12-03).
+pub const MAX_SEARCHES: usize = 1024;
 
 impl Default for DriveManager {
     fn default() -> Self { Self::new() }
@@ -564,6 +577,7 @@ impl DriveManager {
             pipe_handles: HashSet::new(),
             next_file_handle: 3,
             next_find_handle: 10,
+            max_file_handles: DEFAULT_MAX_FILE_HANDLES,
             current_disk: 2, // C:
             current_dirs: [EMPTY_STRING; 26],
         }
@@ -806,12 +820,47 @@ impl DriveManager {
         }
 
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        // The process's limit (code review 2026-12-03: it was reported but
+        // not kept).
+        if self.open_handle_count() >= self.max_file_handles {
+            return Err(Os2Error::TOO_MANY_OPEN_FILES);
+        }
         let backend = self.drives[drive as usize].as_ref().ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, action) = backend.open(&rel_path, mode, sharing, flags, attributes)?;
         let os2_handle = self.alloc_handle();
         self.file_handles.insert(os2_handle, FileEntry { drive, vfs_handle, rel_path: rel_path.into() });
         self.file_refs.insert((drive, vfs_handle), 1);
         Ok((os2_handle, action))
+    }
+
+    /// The file handles the process has open: the standard three and its
+    /// files, pipes and devices.
+    pub fn open_handle_count(&self) -> u32 {
+        (STD_HANDLES as usize + self.file_handles.len() + self.pipe_handles.len() + self.console_handles.len())
+            .min(u32::MAX as usize) as u32
+    }
+
+    /// The most file handles the process may have.
+    pub fn max_file_handles(&self) -> u32 { self.max_file_handles }
+
+    /// `DosSetMaxFH(count)`: the limit becomes `count`, which may not be
+    /// below the handles open nor above `MAX_FILE_HANDLES`
+    /// (`INVALID_PARAMETER`; unverified where OS/2 draws the lower line).
+    pub fn set_max_file_handles(&mut self, count: u32) -> VfsResult<()> {
+        if count < self.open_handle_count() || count > MAX_FILE_HANDLES {
+            return Err(Os2Error::INVALID_PARAMETER);
+        }
+        self.max_file_handles = count;
+        Ok(())
+    }
+
+    /// `DosSetRelMaxFH(delta)`: the limit moved by `delta`, never below the
+    /// handles open nor above `MAX_FILE_HANDLES`; the new limit.
+    pub fn add_max_file_handles(&mut self, delta: i32) -> u32 {
+        let wanted = i64::from(self.max_file_handles) + i64::from(delta);
+        let floor = i64::from(self.open_handle_count());
+        self.max_file_handles = wanted.clamp(floor, i64::from(MAX_FILE_HANDLES)) as u32;
+        self.max_file_handles
     }
 
     /// The lowest free handle number from 3 on (closed numbers are used
@@ -975,10 +1024,10 @@ impl DriveManager {
     }
 
     /// Apply byte-range locks and unlocks on an open file handle.
-    pub fn set_file_locks(&self, handle: u32, unlock: &[FileLockRange], lock: &[FileLockRange], timeout_ms: u32) -> VfsResult<()> {
+    pub fn set_file_locks(&self, handle: u32, unlock: &[FileLockRange], lock: &[FileLockRange], shared: bool) -> VfsResult<()> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
         let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
-        backend.set_file_locks(entry.vfs_handle, unlock, lock, timeout_ms)
+        backend.set_file_locks(entry.vfs_handle, unlock, lock, shared)
     }
 
     /// Flush all open file handles.
@@ -1001,6 +1050,9 @@ impl DriveManager {
         level: u32,
     ) -> VfsResult<(u32, DirEntry)> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        if self.find_handles.len() >= MAX_SEARCHES {
+            return Err(Os2Error::NO_MORE_SEARCH_HANDLES);
+        }
         let backend = self.drives[drive as usize].as_ref().ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, entry) = backend.find_first(&rel_path, attributes)?;
         let os2_handle = self.next_find_handle;
@@ -1403,7 +1455,7 @@ mod tests {
         fn set_fs_info_volume(&self, _label: &str) -> VfsResult<()> { Ok(()) }
         fn fs_name(&self) -> &str { "HPFS" }
         fn set_file_locks(&self, _handle: VfsFileHandle, _unlock: &[FileLockRange],
-                          _lock: &[FileLockRange], _timeout_ms: u32) -> VfsResult<()> { Ok(()) }
+                          _lock: &[FileLockRange], _shared: bool) -> VfsResult<()> { Ok(()) }
     }
 
     #[test]
@@ -1641,6 +1693,20 @@ mod tests {
         let dm = DriveManager::new();
         let result = dm.resolve_path("D:\\FILE.TXT");
         assert_eq!(result.unwrap_err(), Os2Error::INVALID_DRIVE);
+    }
+
+    /// Code review 2026-12-03: the file handle limit is kept, moved by
+    /// DosSetMaxFH / DosSetRelMaxFH within its bounds.
+    #[test]
+    fn the_file_handle_limit_is_kept() {
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(MockBackend));
+        assert_eq!(dm.max_file_handles(), DEFAULT_MAX_FILE_HANDLES);
+        assert_eq!(dm.set_max_file_handles(2), Err(Os2Error::INVALID_PARAMETER), "below the three standard handles");
+        dm.set_max_file_handles(4).unwrap();
+        assert_eq!(dm.add_max_file_handles(-10), 3, "not below the handles open");
+        assert_eq!(dm.add_max_file_handles(i32::MAX), MAX_FILE_HANDLES);
+        assert_eq!(dm.set_max_file_handles(MAX_FILE_HANDLES + 1), Err(Os2Error::INVALID_PARAMETER));
     }
 
     #[test]

@@ -278,6 +278,12 @@ fn sidecar_write_eas(host_path: &Path, eas: &[EaEntry]) -> VfsResult<()> {
         let _ = fs::create_dir_all(ea_dir);
     }
 
+    // A name's length is one byte in the file: a name longer than 255
+    // bytes (code-page characters grow in UTF-8) would garble every entry
+    // after it (code review 2026-12-03).
+    if eas.iter().any(|ea| ea.name.len() > usize::from(u8::MAX)) {
+        return Err(Os2Error(super::constants::ERROR_EA_LIST_INCONSISTENT));
+    }
     let mut data = Vec::new();
     for ea in eas {
         data.push(ea.flags);
@@ -556,8 +562,12 @@ impl HostDirBackend {
     /// Resolve a relative path using the directory cache.
     fn resolve_ci(&self, rel_path: &str) -> Option<PathBuf> {
         if self.kernel_casefold.load(Ordering::Relaxed) {
-            // Kernel handles case-insensitivity — just join and check existence
-            let candidate = self.root.join(rel_path);
+            // Kernel handles case-insensitivity — just join and check
+            // existence; `.` and `..` resolved first, so the host is never
+            // asked about a path above the drive's root (code review
+            // 2026-12-03: whether it existed answered for host files).
+            let rel = super::vfs::normalize_rel_path(rel_path)?;
+            let candidate = self.root.join(rel);
             if candidate.exists() { Some(candidate) } else { None }
         } else {
             resolve_path_case_insensitive_cached(&self.root, rel_path, &self.dir_cache)
@@ -617,6 +627,12 @@ impl HostDirBackend {
     /// - Symlinks pointing outside the volume
     /// - Any other path manipulation that escapes isolation
     fn enforce_sandbox(&self, path: &Path) -> VfsResult<()> {
+        self.sandboxed_path(path).map(|_| ())
+    }
+
+    /// The canonical host path `path` stands for (symbolic links followed),
+    /// checked to lie inside the drive and outside its sidecar folder.
+    fn sandboxed_path(&self, path: &Path) -> VfsResult<PathBuf> {
         // For existing paths, canonicalize (follows symlinks) and check prefix
         let check_path = if path.exists() {
             path.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)?
@@ -653,7 +669,7 @@ impl HostDirBackend {
         if inside.components().any(|c| c.as_os_str().eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR)) {
             return Err(Os2Error::ACCESS_DENIED);
         }
-        Ok(())
+        Ok(check_path)
     }
 
     /// The status of `host` (with metadata `meta`): the host's, with the
@@ -912,7 +928,10 @@ impl VfsBackend for HostDirBackend {
                 self.enforce_sandbox(p)?;
                 (p.clone(), OpenAction::Replaced)
             }
-            (Some(_), ExistAction::Fail, _) => {
+            // Checked first: "exists" must not answer for a path outside
+            // the drive (code review 2026-12-03: an existence oracle).
+            (Some(p), ExistAction::Fail, _) => {
+                self.enforce_sandbox(p)?;
                 return Err(Os2Error::FILE_EXISTS);
             }
             // File does not exist
@@ -950,7 +969,16 @@ impl VfsBackend for HostDirBackend {
             opts.write(true);
         }
 
-        let file = opts.open(&host_path).map_err(|e| {
+        // The checked canonical path, its last part not followed if it is
+        // a link: a link swapped in after the check cannot lead outside
+        // the drive (code review 2026-12-03). A link the check already
+        // followed is opened at its target.
+        let open_path = self.sandboxed_path(&host_path).unwrap_or_else(|_| host_path.clone());
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.custom_flags(libc::O_NOFOLLOW);
+        }
+        let file = opts.open(&open_path).map_err(|e| {
             // Clean up sharing table on failure
             let mut sharing_table = self.sharing.lock().unwrap();
             sharing_table.remove(&host_path, handle_id);
@@ -1058,14 +1086,17 @@ impl VfsBackend for HostDirBackend {
 
         // Also check for "." and ".." if pattern matches
         // "." and ".." are directories, so they require DIRECTORY in the attr filter
-        if wildcard_match(file_pattern, ".") && attr_filter.contains(FileAttribute::DIRECTORY)
+        // A drive's root has no "." or ".." entries, as on OS/2 (code
+        // review 2026-12-03: ".." there read the host directory above).
+        let at_root = dir_path == self.root;
+        if !at_root && wildcard_match(file_pattern, ".") && attr_filter.contains(FileAttribute::DIRECTORY)
             && let Ok(meta) = fs::metadata(&dir_path) {
                 entries.insert(0, DirEntry {
                     name: ".".to_string(),
                     status: self.status_at(&dir_path, &meta),
                 });
         }
-        if wildcard_match(file_pattern, "..") && attr_filter.contains(FileAttribute::DIRECTORY) {
+        if !at_root && wildcard_match(file_pattern, "..") && attr_filter.contains(FileAttribute::DIRECTORY) {
             let parent = dir_path.parent().unwrap_or(&dir_path);
             if let Ok(meta) = fs::metadata(parent) {
                 let insert_pos = if entries.first().is_some_and(|e| e.name == ".") { 1 } else { 0 };
@@ -1318,45 +1349,46 @@ impl VfsBackend for HostDirBackend {
         "HPFS"
     }
 
+    /// Open-file-description locks (`F_OFD_SETLK`): they belong to the
+    /// handle, as OS/2's do, not to the process (code review 2026-12-03:
+    /// POSIX locks let two handles of one process overlap, and closing any
+    /// handle of the file dropped all of them). A shared lock, or any lock
+    /// through a handle opened read-only (which cannot hold a write lock
+    /// on Linux; unverified), is a read lock.
     fn set_file_locks(
         &self,
         handle: VfsFileHandle,
         unlock: &[FileLockRange],
         lock: &[FileLockRange],
-        _timeout_ms: u32,
+        shared: bool,
     ) -> VfsResult<()> {
         use std::os::unix::io::AsRawFd;
 
         let files = self.files.lock().unwrap();
         let entry = files.get(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
         let fd = entry.file.as_raw_fd();
-
-        // Process unlocks first
-        for range in unlock {
+        // SAFETY: F_GETFL on our own open descriptor.
+        let writable = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_ACCMODE != libc::O_RDONLY;
+        let set = |kind: i32, range: &FileLockRange| {
             let flock = libc::flock {
-                l_type: libc::F_UNLCK as i16,
+                l_type: kind as i16,
                 l_whence: libc::SEEK_SET as i16,
                 l_start: off_t_of(range.offset),
                 l_len: off_t_of(range.length),
                 l_pid: 0,
             };
-            let rc = unsafe { libc::fcntl(fd, libc::F_SETLK, &flock) };
-            if rc < 0 {
+            // SAFETY: a live flock for the call; OFD locks need l_pid 0.
+            unsafe { libc::fcntl(fd, libc::F_OFD_SETLK, &flock) }
+        };
+
+        for range in unlock {
+            if set(libc::F_UNLCK, range) < 0 {
                 return Err(Os2Error::LOCK_VIOLATION);
             }
         }
-
-        // Process locks
+        let kind = if shared || !writable { libc::F_RDLCK } else { libc::F_WRLCK };
         for range in lock {
-            let flock = libc::flock {
-                l_type: libc::F_WRLCK as i16,
-                l_whence: libc::SEEK_SET as i16,
-                l_start: off_t_of(range.offset),
-                l_len: off_t_of(range.length),
-                l_pid: 0,
-            };
-            let rc = unsafe { libc::fcntl(fd, libc::F_SETLK, &flock) };
-            if rc < 0 {
+            if set(kind, range) < 0 {
                 let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
                 if errno == libc::EACCES || errno == libc::EAGAIN {
                     return Err(Os2Error::LOCK_VIOLATION);
@@ -1976,6 +2008,14 @@ mod tests {
         backend.find_close(fh2).unwrap();
         assert!(names2.contains(&"file.txt".to_string()));
         assert!(names2.contains(&"subdir".to_string()));
+        // A drive's root has no "." or "..", a directory below it has both
+        // (code review 2026-12-03).
+        assert!(!names2.contains(&"..".to_string()) && !names2.contains(&".".to_string()));
+        let (fh3, first3) = backend.find_first("subdir/*", attr_with_dir).unwrap();
+        let mut names3 = vec![first3.name];
+        while let Ok(entry) = backend.find_next(fh3) { names3.push(entry.name); }
+        backend.find_close(fh3).unwrap();
+        assert!(names3.contains(&"..".to_string()));
     }
 
     // ── Sharing compatibility ──
@@ -2177,12 +2217,39 @@ mod tests {
 
         // Lock bytes 0-10
         let lock_range = FileLockRange { offset: 0, length: 10 };
-        backend.set_file_locks(h, &[], &[lock_range], 0).unwrap();
+        backend.set_file_locks(h, &[], &[lock_range], false).unwrap();
 
         // Unlock
-        backend.set_file_locks(h, &[lock_range], &[], 0).unwrap();
+        backend.set_file_locks(h, &[lock_range], &[], false).unwrap();
 
         backend.close(h).unwrap();
+    }
+
+    /// Code review 2026-12-03: locks belong to the handle (two handles of
+    /// one process exclude each other, closing one leaves the other's
+    /// lock), shared locks share, and a read-only handle can lock.
+    #[test]
+    fn file_locks_belong_to_the_handle() {
+        let (_tmp, backend) = create_temp_backend();
+        let open = |mode| backend.open("locks.txt", mode, SharingMode::DenyNone,
+            OpenFlags::from_raw(0x0011), FileAttribute::NORMAL).unwrap().0;
+        let a = open(OpenMode::ReadWrite);
+        backend.write(a, b"0123456789").unwrap();
+        let b = open(OpenMode::ReadWrite);
+        let r = open(OpenMode::ReadOnly);
+        let range = FileLockRange { offset: 0, length: 4 };
+        backend.set_file_locks(a, &[], &[range], false).unwrap();
+        assert_eq!(backend.set_file_locks(b, &[], &[range], false), Err(Os2Error::LOCK_VIOLATION), "another handle");
+        backend.close(r).unwrap();
+        assert_eq!(backend.set_file_locks(b, &[], &[range], false), Err(Os2Error::LOCK_VIOLATION),
+                   "closing another handle leaves the lock");
+        backend.set_file_locks(a, &[range], &[], false).unwrap();
+        let other = FileLockRange { offset: 6, length: 2 };
+        backend.set_file_locks(a, &[], &[other], true).unwrap();
+        backend.set_file_locks(b, &[], &[other], true).unwrap();
+        let r = open(OpenMode::ReadOnly);
+        backend.set_file_locks(r, &[], &[range], false).expect("a read-only handle locks");
+        for h in [a, b, r] { backend.close(h).unwrap(); }
     }
 
     #[test]
@@ -2190,7 +2257,7 @@ mod tests {
         let (_tmp, backend) = create_temp_backend();
 
         let lock_range = FileLockRange { offset: 0, length: 10 };
-        let result = backend.set_file_locks(VfsFileHandle(999), &[], &[lock_range], 0);
+        let result = backend.set_file_locks(VfsFileHandle(999), &[], &[lock_range], false);
         assert_eq!(result.unwrap_err(), Os2Error::INVALID_HANDLE);
     }
 

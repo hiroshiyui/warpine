@@ -59,7 +59,10 @@ impl super::Loader {
     /// DosSetMaxFH (ordinal 209): set maximum file handles.
     pub fn dos_set_max_fh(&self, count: u32) -> u32 {
         debug!("  DosSetMaxFH({})", count);
-        NO_ERROR
+        match self.shared.drive_mgr.lock_or_recover().set_max_file_handles(count) {
+            Ok(()) => NO_ERROR,
+            Err(e) => e.0,
+        }
     }
 
     /// DosBeep (ordinal 286): play a tone through the audio service.
