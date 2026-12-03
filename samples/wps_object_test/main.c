@@ -62,6 +62,7 @@
 #include <wpshadow.h>
 #include <wpdesk.h>
 #include "note.h"
+#include "note_res.h"
 
 extern int note_inits, note_uninits, note_class_inits;
 extern int note_page_inits, note_page_undos;
@@ -814,6 +815,21 @@ static void view_checks( void )
         WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x6501, sizeof( text ) ), MPFROMP( text ) );
         check( "wpInsertPopupMenuItems: the class's item from its resource, last", strcmp( text, "Read ~aloud" ) == 0
                && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 7 ), 0 ) ) == 0x6501 );
+        text[0] = '\0';
+        WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( NOTE_HIGH, sizeof( text ) ), MPFROMP( text ) );
+        check( "wpInsertPopupMenuItems: the resource's submenu carried as a cascade",
+               HAS( menu, NOTE_VOICE ) && (BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( NOTE_HIGH, TRUE ), 0 )
+               && !HAS( menu, NOTE_HIGH ) && strcmp( text, "~High" ) == 0
+               && ( SHORT1FROMMR( WinSendMsg( menu, MM_QUERYITEMATTR, MPFROM2SHORT( NOTE_HIGH, TRUE ), MPFROMSHORT( MIA_CHECKED ) ) )
+                    & MIA_CHECKED ) );
+        {
+            MENUITEM mi;
+            check( "wpDisplayMenu: Help, a conditional cascade of Help index and General help, its default",
+                   WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( WPMENUID_HELP, FALSE ), MPFROMP( &mi ) )
+                   && ( mi.afStyle & MIS_SUBMENU ) && mi.hwndSubMenu
+                   && (BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_HELPINDEX, TRUE ), 0 )
+                   && (ULONG)WinSendMsg( mi.hwndSubMenu, MM_QUERYDEFAULTITEMID, 0, 0 ) == WPMENUID_EXTENDEDHELP );
+        }
         check( "wpDisplayMenu: Settings after Open, then Help",
                HAS( menu, WPMENUID_PROPERTIES ) && HAS( menu, WPMENUID_HELP )
                && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_PROPERTIES
@@ -1246,6 +1262,10 @@ static void help_checks( void )
            !_wpDisplayHelp( note, 999, "WPHELP.HLP" ) && !_wpDisplayHelp( note, 100, "NONE.HLP" ) );
     check( "wpMenuItemSelected: Help shows the default panel",
            _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELP ) && find_top( hab, "Objects" ) );
+    check( "wpMenuItemSelected: Help index shows the library's index",
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_HELPINDEX ) && find_top( hab, "Index" ) );
+    check( "wpMenuItemSelected: General help, the default panel again",
+           _wpMenuItemSelected( note, NULLHANDLE, WPMENUID_EXTENDEDHELP ) && find_top( hab, "Objects" ) );
     check( "wpMenuItemHelpSelected: FALSE in WPObject", !_wpMenuItemHelpSelected( note, WPMENUID_OPEN ) );
     _wpFree( note );
 

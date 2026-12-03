@@ -132,6 +132,12 @@ const unsigned long WPMENUID_ARRANGE       = 0x001E;
 const unsigned long WPMENUID_SORT          = 0x001F;
 const unsigned long WPMENUID_SELALL        = 0x0020;
 const unsigned long WPMENUID_DESELALL      = 0x0021;
+// The Help submenu's items (named by the Reference's menu ID lists;
+// Warpine's values).
+const unsigned long WPMENUID_HELPINDEX     = 0x0022;
+const unsigned long WPMENUID_EXTENDEDHELP  = 0x0023;
+const unsigned long WPMENUID_HELPKEYS      = 0x0024;
+const unsigned long WPMENUID_HELP_FOR_HELP = 0x0025;
 const unsigned long WPMENUID_USER          = 0x6500;
 
 // Settings notebooks (ADR-0144; Warpine's values, the Reference names them

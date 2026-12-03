@@ -1136,7 +1136,8 @@ WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awo
 /* ---- WPObject: pop-up menus ---- */
 
 /* The standard items WPObject's menu has, as far as their actions exist:
- * Open; Help (the object's default panel, ADR-0143); Copy, Move and Create
+ * Open; Help (a conditional cascade: Help index, and General help, its
+ * default, the object's default panel, ADR-0143); Copy, Move and Create
  * shadow (a folder picker, wppick.c); Delete; and, while a view is open,
  * Close. Settings and Print join when their dialogs do. */
 static const struct { ULONG ctxt; ULONG id; const char *text; } std_items[] = {
@@ -1169,6 +1170,21 @@ static void insert_submenu( HWND menu, ULONG id, const char *text, const ULONG *
     if( !sub ) return;
     for( i = 0; i < n; i++ ) insert_item( sub, MIT_END, ids[i], MIS_TEXT, NULLHANDLE, texts[i] );
     insert_item( menu, MIT_END, id, MIS_TEXT | MIS_SUBMENU, sub, text );
+}
+
+/* The Help item: a conditional cascade of Help index and General help, the
+ * default (the Reference's menu ID lists name the items; Using help and
+ * Keys help have no panels yet). Choosing the row chooses General help. */
+static void help_items( HWND menu )
+{
+    static const ULONG       ids[] = { WPMENUID_HELPINDEX, WPMENUID_EXTENDEDHELP };
+    static const char *const texts[] = { "Help ~index", "~General help" };
+    MENUITEM mi;
+    insert_submenu( menu, WPMENUID_HELP, "~Help", ids, texts, 2 );
+    if( WinSendMsg( menu, MM_QUERYITEM, MPFROM2SHORT( WPMENUID_HELP, FALSE ), MPFROMP( &mi ) ) && mi.hwndSubMenu ) {
+        WinSetWindowBits( mi.hwndSubMenu, QWL_STYLE, MS_CONDITIONALCASCADE, MS_CONDITIONALCASCADE );
+        WinSendMsg( mi.hwndSubMenu, MM_SETDEFAULTITEMID, MPFROMLONG( WPMENUID_EXTENDEDHELP ), 0 );
+    }
 }
 
 /* A folder's open-view items (MENU_OPENVIEWPOPUP), as far as `flags` keeps
@@ -1210,7 +1226,9 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         flags = _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE );
         for( i = 0; i < sizeof( std_items ) / sizeof( std_items[0] ); i++ ) {
-            if( flags & std_items[i].ctxt ) insert_item( menu, MIT_END, std_items[i].id, MIS_TEXT, NULLHANDLE, std_items[i].text );
+            if( !( flags & std_items[i].ctxt ) ) continue;
+            if( std_items[i].id == WPMENUID_HELP ) help_items( menu );
+            else insert_item( menu, MIT_END, std_items[i].id, MIS_TEXT, NULLHANDLE, std_items[i].text );
         }
         _wpModifyPopupMenu( somSelf, menu, NULLHANDLE, (ULONG)MIT_END );
     }
@@ -1252,38 +1270,93 @@ SOM_Scope BOOL SOMLINK wpobj_wpModifyPopupMenu( WPObject *somSelf, HWND hwndMenu
     return( TRUE );
 }
 
-/* The longest item text copied from a menu resource. */
-#define MENU_TEXT_MAX 128
+static HWND help_instance( const char *library );
 
+/* MENUTEMPLATE as Open Watcom's wrc writes it: a block is ULONG cb, USHORT
+ * codepage, USHORT reserved, USHORT count; an item is afStyle,
+ * afAttribute, id, then its text (none for MIS_SEPARATOR); a MIS_SUBMENU
+ * item is followed by its children's block. A count of 0 runs to the item
+ * marked MIS_END (bit 15 of afStyle), as in hand-built templates. */
+#define MENU_BLOCK_HEADER 10
+#define MENU_BLOCK_COUNT  8
+#define MENU_ITEM_FIXED   6
+#define MENU_ITEM_END     0x8000
+/* The deepest submenu read; deeper ones stay empty. */
+#define MENU_DEPTH_MAX    8
+
+static USHORT u16_at( const BYTE *p ) { return( (USHORT)( p[0] | p[1] << 8 ) ); }
+
+/* Insert the items of the block at `p` (before `end`) into `menu` at `*pos`
+ * (MIT_END: at the end), with their submenus; returns the block's end, or
+ * NULL when the template is malformed. */
+static const BYTE *insert_template_items( HWND menu, SHORT *pos, const BYTE *p, const BYTE *end, int depth )
+{
+    USHORT count, left;
+    if( end - p < MENU_BLOCK_HEADER ) return( NULL );
+    count = u16_at( p + MENU_BLOCK_COUNT );
+    p += MENU_BLOCK_HEADER;
+    for( left = count; count == 0 || left > 0; left-- ) {
+        USHORT      style, attr, id;
+        const char *text = "";
+        HWND        sub = NULLHANDLE;
+        BOOL        last;
+        if( end - p < MENU_ITEM_FIXED ) return( NULL );
+        style = u16_at( p );
+        attr = u16_at( p + 2 );
+        id = u16_at( p + 4 );
+        p += MENU_ITEM_FIXED;
+        last = count == 0 && ( style & MENU_ITEM_END );
+        style &= (USHORT)~MENU_ITEM_END;
+        if( !( style & MIS_SEPARATOR ) ) {
+            const BYTE *nul = memchr( p, 0, (size_t)( end - p ) );
+            if( !nul ) return( NULL );
+            text = (const char *)p;
+            p = nul + 1;
+        }
+        if( style & MIS_SUBMENU ) {
+            SHORT at = (SHORT)MIT_END;
+            if( depth + 1 < MENU_DEPTH_MAX && ( sub = WinCreateMenu( menu, NULL ) ) ) {
+                if( !( p = insert_template_items( sub, &at, p, end, depth + 1 ) ) ) return( NULL );
+            } else {
+                return( NULL );
+            }
+        }
+        if( insert_item( menu, *pos, id, style, sub, text ) ) {
+            if( attr ) WinSendMsg( menu, MM_SETITEMATTR, MPFROM2SHORT( id, FALSE ), MPFROM2SHORT( attr, attr ) );
+            if( *pos != (SHORT)MIT_END ) ( *pos )++;
+        }
+        if( last ) break;
+    }
+    return( p );
+}
+
+/* The items of menu resource MenuID of hmod, with their submenus (as
+ * cascades), go into hwndMenu, or into its item SubMenuId's submenu. */
 SOM_Scope BOOL SOMLINK wpobj_wpInsertPopupMenuItems( WPObject *somSelf, HWND hwndMenu, ULONG iPosition, HMODULE hmod,
                                                      ULONG MenuID, ULONG SubMenuId )
 {
-    HWND  from, into = hwndMenu;
-    SHORT n, i, pos = (SHORT)iPosition;
+    HWND        into = hwndMenu;
+    SHORT       pos = (SHORT)iPosition;
+    PVOID       res;
+    const BYTE *data;
+    ULONG       size;
+    BOOL        ok;
     (void)somSelf;
-    if( !hwndMenu || !( from = WinLoadMenu( HWND_OBJECT, hmod, MenuID ) ) ) return( FALSE );
+    if( !hwndMenu || DosGetResource( hmod, RT_MENU, MenuID, &res ) != NO_ERROR ) return( FALSE );
     if( SubMenuId ) {
         MENUITEM sub;
         if( !WinSendMsg( hwndMenu, MM_QUERYITEM, MPFROM2SHORT( SubMenuId, TRUE ), MPFROMP( &sub ) ) || !sub.hwndSubMenu ) {
-            WinDestroyWindow( from );
+            DosFreeResource( res );
             return( FALSE );
         }
         into = sub.hwndSubMenu;
     }
-    n = SHORT1FROMMR( WinSendMsg( from, MM_QUERYITEMCOUNT, 0, 0 ) );
-    for( i = 0; i < n; i++ ) {
-        MENUITEM mi;
-        char     text[MENU_TEXT_MAX];
-        USHORT   id = SHORT1FROMMR( WinSendMsg( from, MM_ITEMIDFROMPOSITION, MPFROMSHORT( i ), 0 ) );
-        text[0] = '\0';
-        if( !WinSendMsg( from, MM_QUERYITEM, MPFROM2SHORT( id, FALSE ), MPFROMP( &mi ) ) ) continue;
-        WinSendMsg( from, MM_QUERYITEMTEXT, MPFROM2SHORT( id, sizeof( text ) ), MPFROMP( text ) );
-        /* The item itself; a submenu of the resource is not carried. */
-        insert_item( into, pos, id, mi.afStyle, NULLHANDLE, text );
-        if( pos != (SHORT)MIT_END ) pos++;
-    }
-    WinDestroyWindow( from );
-    return( TRUE );
+    data = (const BYTE *)res;
+    /* The resource's size bounds what is read. */
+    ok = DosQueryResourceSize( hmod, RT_MENU, MenuID, &size ) == NO_ERROR
+         && insert_template_items( into, &pos, data, data + size, 0 ) != NULL;
+    DosFreeResource( res );
+    return( ok );
 }
 
 SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFrame, ULONG ulMenuId )
@@ -1297,10 +1370,18 @@ SOM_Scope BOOL SOMLINK wpobj_wpMenuItemSelected( WPObject *somSelf, HWND hwndFra
     case WPMENUID_COPY:
     case WPMENUID_MOVE:
     case WPMENUID_CREATESHADOW: return( wrp_wps_pick_folder( somSelf, ulMenuId ) != NULLHANDLE );
-    case WPMENUID_HELP: {
+    case WPMENUID_HELP:
+    case WPMENUID_EXTENDEDHELP: {
         ULONG panel;
         char  lib[CCHMAXPATH];
         return( _wpQueryDefaultHelp( somSelf, &panel, lib ) && _wpDisplayHelp( somSelf, panel, lib ) );
+    }
+    case WPMENUID_HELPINDEX: {
+        ULONG panel;
+        char  lib[CCHMAXPATH];
+        HWND  help;
+        return( _wpQueryDefaultHelp( somSelf, &panel, lib ) && ( help = help_instance( lib ) ) != NULLHANDLE
+                && (ULONG)WinSendMsg( help, HM_HELP_INDEX, 0, 0 ) == 0 );
     }
     default:              return( FALSE );
     }

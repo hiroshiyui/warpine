@@ -288,3 +288,10 @@ Copy..., Move... and Create shadow... join `WPObject`'s pop-up menu (`CTXT_COPY`
 - **`WPProgram`** overrides `wpDragOver` and `wpDrop`. It takes only file system objects (`DOR_DROP` with `DO_UNKNOWN`). Each dropped file starts the program (`WinStartApp`, a running view like an open) with the file's fully qualified name in place of every `%*` of its parameters, or after them when there is none. The name is quoted when it holds a space. This is Warpine's reading of the program settings' `%*`, unverified; the `%**P`-style forms are not read.
 - **`WPShadow`** passes `wpDragOver` and `wpDrop` to the object it links to, as it does `wpOpen` and the menu.
 - Warpine's own (unverified): one copy started per file; `DO_UNKNOWN` as the operation; the quoting. Opening a data file with its associated program (`wpQueryAssociationFilter`) is still open (`doc/TODOs.md`).
+
+## Addendum (2026-12-03): submenus and the Help submenu
+
+Pop-up menus can now open cascades (ADR-0052 addendum), so:
+
+- **`wpInsertPopupMenuItems`** carries a menu resource's submenus as cascades. A submenu in Warpine is not a window of its own (`pm_menuitems.rs`), so the resource cannot be copied through `MM_QUERYITEM`. libwps therefore reads the `MENUTEMPLATE` itself (`DosGetResource`, bounded by `DosQueryResourceSize`, at most 8 levels deep) and inserts each submenu as a menu made with `WinCreateMenu`, keeping the items' attributes.
+- **The Help item** is a conditional cascade: Help index (`WPMENUID_HELPINDEX`, `HM_HELP_INDEX` to the object's help library) and General help (`WPMENUID_EXTENDEDHELP`, its default: the object's default panel). The Reference's menu ID lists name these items, and the other two it names, Keys help and Using help, but give no values. Warpine's values are `0x22`–`0x25`. Keys help and Using help are not offered, since there are no panels for them. All of this is unverified.
