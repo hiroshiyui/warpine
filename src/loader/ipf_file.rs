@@ -215,6 +215,80 @@ pub fn text_codepage(data: &[u8]) -> u32 {
     nls_codepage(data).unwrap_or(DEFAULT_CODEPAGE)
 }
 
+// ── The extended header: fonts and other databases (ADR-0146 addendum) ──
+
+/// Where the header keeps the extended header's file offset (as wipfc
+/// writes it, checked by compiling `:font.` and `database=` sources).
+const EXT_OFFSET_AT: usize = 0x5B;
+/// The extended header's fields: the font table's entry count and offset,
+/// the database table's entry count, offset and size.
+const EXT_FONT_COUNT: usize = 0;
+const EXT_FONT_OFFSET: usize = 2;
+const EXT_DB_COUNT: usize = 6;
+const EXT_DB_OFFSET: usize = 8;
+const EXT_DB_SIZE: usize = 12;
+const EXT_FIXED: usize = 16;
+/// A font entry: a NUL-padded face name, then height, width and codepage.
+const FONT_FACE_SIZE: usize = 33;
+const FONT_ENTRY_SIZE: usize = FONT_FACE_SIZE + 6;
+
+/// A font of the file's font table (`:font facename= size=HxW`); index 0
+/// is the default.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IpfFont {
+    /// Its face name (codepage text).
+    pub face: Vec<u8>,
+    /// Its size in points (0: the default).
+    pub height: u16,
+    pub width: u16,
+    pub codepage: u16,
+}
+
+/// The extended header of the file in `data`, if it has one.
+fn extended_header(data: &[u8]) -> Option<&[u8]> {
+    let at = u32_at(data, EXT_OFFSET_AT)? as usize;
+    if at == 0 { return None; }
+    data.get(at..at.checked_add(EXT_FIXED)?)
+}
+
+/// The font table of the file in `data`: empty when it has none.
+pub fn parse_fonts(data: &[u8]) -> Result<Vec<IpfFont>, IpfError> {
+    let Some(ext) = extended_header(data) else { return Ok(Vec::new()) };
+    let count = u16_at(ext, EXT_FONT_COUNT).unwrap_or(0) as usize;
+    let at = u32_at(ext, EXT_FONT_OFFSET).unwrap_or(0) as usize;
+    let table = at.checked_add(count * FONT_ENTRY_SIZE).and_then(|end| data.get(at..end))
+        .ok_or(IpfError::Malformed("font table"))?;
+    Ok(table.as_chunks::<FONT_ENTRY_SIZE>().0.iter().map(|e| {
+        let face = &e[..FONT_FACE_SIZE];
+        IpfFont {
+            face: face[..face.iter().position(|&c| c == 0).unwrap_or(FONT_FACE_SIZE)].to_vec(),
+            height: u16_at(e, FONT_FACE_SIZE).unwrap_or(0),
+            width: u16_at(e, FONT_FACE_SIZE + 2).unwrap_or(0),
+            codepage: u16_at(e, FONT_FACE_SIZE + 4).unwrap_or(0),
+        }
+    }).collect())
+}
+
+/// The other help libraries the file's links name (`database=`), by
+/// index: empty when it names none. Each entry is a size byte counting
+/// itself, then the name.
+pub fn parse_databases(data: &[u8]) -> Result<Vec<Vec<u8>>, IpfError> {
+    let Some(ext) = extended_header(data) else { return Ok(Vec::new()) };
+    let count = u16_at(ext, EXT_DB_COUNT).unwrap_or(0) as usize;
+    if count == 0 { return Ok(Vec::new()); }
+    let at = u32_at(ext, EXT_DB_OFFSET).unwrap_or(0) as usize;
+    let size = u32_at(ext, EXT_DB_SIZE).unwrap_or(0) as usize;
+    let mut table = at.checked_add(size).and_then(|end| data.get(at..end)).ok_or(IpfError::Malformed("database table"))?;
+    let mut names = Vec::with_capacity(count.min(table.len()));
+    for _ in 0..count {
+        let n = *table.first().ok_or(IpfError::Malformed("database entry"))? as usize;
+        let entry = table.get(1..n).filter(|_| n >= 1).ok_or(IpfError::Malformed("database entry"))?;
+        names.push(entry.to_vec());
+        table = &table[n.max(1)..];
+    }
+    Ok(names)
+}
+
 /// The table of contents of the file in `data`, whose header is `header`.
 pub fn parse_toc(data: &[u8], header: &IpfHeader) -> Result<Vec<TocEntry>, IpfError> {
     let count = header.toc_count as usize;
@@ -456,7 +530,11 @@ const ESC_END_HIDE: u8 = 0x18;
 const ESC_BEGIN_LINES: u8 = 0x1A;
 const ESC_END_LINES: u8 = 0x1B;
 const ESC_NOTE_MARGIN: u8 = 0x1C;
-const ESC_EXTERNAL: u8 = 0x1D;
+/// `:font.`: an index into the font table (0: the default).
+const ESC_FONT: u8 = 0x19;
+/// A link into another library (`database=`): the database's index, the
+/// target's `refid=` length and text.
+const ESC_EXTERNAL: u8 = 0x1F;
 /// `:color fc=` / `bc=`: a colour index (wipfc writes PM's `CLR_*`
 /// indices, 0 for `default`).
 const ESC_FOREGROUND: u8 = 0x13;
@@ -484,8 +562,9 @@ pub enum Link {
     Launch(Vec<u8>),
     /// A message to the application (`reftype=inform`): its number.
     Inform(u16),
-    /// A panel of another file by resource id.
-    External(u16),
+    /// A panel of another library: the database table's entry and the
+    /// panel's name (`refid=`).
+    External { database: u8, id: Vec<u8> },
 }
 
 /// A run of text in one style, maybe a link.
@@ -498,6 +577,8 @@ pub struct Span {
     /// default.
     pub fg: u8,
     pub bg: u8,
+    /// `:font.`'s font table index, 0 the default.
+    pub font: u8,
 }
 
 /// One line of a formatted panel: its left margin (in character cells)
@@ -523,6 +604,7 @@ struct LineBuilder {
     link: Option<Link>,
     fg: u8,
     bg: u8,
+    font: u8,
 }
 
 impl LineBuilder {
@@ -532,9 +614,11 @@ impl LineBuilder {
 
     fn push_text(&mut self, text: &[u8]) {
         let same = self.cur.spans.last()
-            .is_some_and(|s| s.style == self.style && s.link == self.link && s.fg == self.fg && s.bg == self.bg);
+            .is_some_and(|s| s.style == self.style && s.link == self.link && s.fg == self.fg && s.bg == self.bg
+                && s.font == self.font);
         if !same {
-            self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone(), fg: self.fg, bg: self.bg });
+            self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone(), fg: self.fg,
+                                       bg: self.bg, font: self.font });
         }
         if let Some(s) = self.cur.spans.last_mut() { s.text.extend_from_slice(text); }
     }
@@ -657,7 +741,12 @@ fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
         ESC_FOOTNOTE => b.link = Some(Link::Footnote(word)),
         ESC_LAUNCH => b.link = Some(Link::Launch(args.get(1..).unwrap_or(&[]).to_vec())),
         ESC_INFORM => b.link = Some(Link::Inform(word)),
-        ESC_EXTERNAL => b.link = Some(Link::External(word)),
+        ESC_EXTERNAL => {
+            let len = args.get(1).copied().unwrap_or(0) as usize;
+            let id = args.get(2..2 + len).unwrap_or(&[]).to_vec();
+            b.link = Some(Link::External { database: byte, id });
+        }
+        ESC_FONT => b.font = byte,
         ESC_END_LINK => b.link = None,
         ESC_HIDE => *hidden = true,
         ESC_FOREGROUND => b.fg = if byte <= MAX_COLOR_INDEX { byte } else { 0 },
@@ -843,6 +932,65 @@ mod tests {
         assert!(format_cell(&short, &dict, &mut LineBuilder::default()).is_err());
         let past = Cell { local: vec![], text: &[TEXT_ESCAPE, 40, ESC_LINK] };
         assert!(format_cell(&past, &dict, &mut LineBuilder::default()).is_ok(), "arguments past the end read as zero");
+    }
+
+    /// The extended header's font and database tables, as wipfc writes
+    /// them; a table past the end of the file is malformed.
+    #[test]
+    fn fonts_and_databases_come_from_the_extended_header() {
+        let mut f = vec![0u8; HEADER_SIZE];
+        let ext = f.len();
+        f[EXT_OFFSET_AT..EXT_OFFSET_AT + 4].copy_from_slice(&(ext as u32).to_le_bytes());
+        f.extend([0u8; EXT_FIXED]);
+        let fonts_at = f.len();
+        for (face, h, w) in [(&b"System Proportional"[..], 0u16, 0u16), (b"Courier", 12, 8)] {
+            let mut e = [0u8; FONT_ENTRY_SIZE];
+            e[..face.len()].copy_from_slice(face);
+            e[FONT_FACE_SIZE..FONT_FACE_SIZE + 2].copy_from_slice(&h.to_le_bytes());
+            e[FONT_FACE_SIZE + 2..FONT_FACE_SIZE + 4].copy_from_slice(&w.to_le_bytes());
+            e[FONT_FACE_SIZE + 4..].copy_from_slice(&850u16.to_le_bytes());
+            f.extend(e);
+        }
+        let db_at = f.len();
+        f.extend(b"\nOTHER.HLP\x05A.HL");
+        let db_size = f.len() - db_at;
+        f[ext + EXT_FONT_COUNT..ext + EXT_FONT_COUNT + 2].copy_from_slice(&2u16.to_le_bytes());
+        f[ext + EXT_FONT_OFFSET..ext + EXT_FONT_OFFSET + 4].copy_from_slice(&(fonts_at as u32).to_le_bytes());
+        f[ext + EXT_DB_COUNT..ext + EXT_DB_COUNT + 2].copy_from_slice(&2u16.to_le_bytes());
+        f[ext + EXT_DB_OFFSET..ext + EXT_DB_OFFSET + 4].copy_from_slice(&(db_at as u32).to_le_bytes());
+        f[ext + EXT_DB_SIZE..ext + EXT_DB_SIZE + 4].copy_from_slice(&(db_size as u32).to_le_bytes());
+        let fonts = parse_fonts(&f).unwrap();
+        assert_eq!(fonts.len(), 2);
+        assert_eq!((fonts[1].face.as_slice(), fonts[1].height, fonts[1].width, fonts[1].codepage), (&b"Courier"[..], 12, 8, 850));
+        assert_eq!(parse_databases(&f).unwrap(), vec![b"OTHER.HLP".to_vec(), b"A.HL".to_vec()]);
+        // Without an extended header: no tables.
+        let mut plain = f.clone();
+        plain[EXT_OFFSET_AT..EXT_OFFSET_AT + 4].copy_from_slice(&0u32.to_le_bytes());
+        assert!(parse_fonts(&plain).unwrap().is_empty() && parse_databases(&plain).unwrap().is_empty());
+        // Hostile: a count past the file, an entry past its table.
+        f[ext + EXT_FONT_COUNT..ext + EXT_FONT_COUNT + 2].copy_from_slice(&900u16.to_le_bytes());
+        assert!(parse_fonts(&f).is_err());
+        f[ext + EXT_DB_COUNT..ext + EXT_DB_COUNT + 2].copy_from_slice(&3u16.to_le_bytes());
+        assert!(parse_databases(&f).is_err());
+    }
+
+    /// `:font.` (0x19) and a link into another library (0x1F: the
+    /// database's index, the refid's length and text), as wipfc writes them.
+    #[test]
+    fn font_and_external_link_escapes() {
+        let dict: Vec<&[u8]> = vec![b"aa", b"bb", b"go"];
+        let esc = |ty: u8, args: &[u8]| { let mut v = vec![TEXT_ESCAPE, args.len() as u8 + 2, ty]; v.extend_from_slice(args); v };
+        let mut text = vec![0];
+        text.extend(esc(ESC_FONT, &[2])); text.push(1); text.extend(esc(ESC_FONT, &[0]));
+        text.extend(esc(ESC_EXTERNAL, &[0, 3, b'F', b'A', b'R'])); text.push(2); text.extend(esc(ESC_END_LINK, &[]));
+        let cell = Cell { local: (0..dict.len() as u16).collect(), text: &text };
+        let mut b = LineBuilder::default();
+        format_cell(&cell, &dict, &mut b).unwrap();
+        b.end_line();
+        let spans = &b.lines[0].spans;
+        assert_eq!((spans[1].text.as_slice(), spans[1].font), (&b"bb "[..], 2));
+        assert_eq!(spans[2].link, Some(Link::External { database: 0, id: b"FAR".to_vec() }));
+        assert_eq!(spans[2].font, 0);
     }
 
     /// `:color.` as wipfc writes it (escapes 0x13 / 0x14 with PM's colour

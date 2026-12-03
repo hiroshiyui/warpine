@@ -67,6 +67,8 @@ pub struct Run {
     /// `:color.`'s colour indices (0: the default).
     pub fg: u8,
     pub bg: u8,
+    /// `:font.`'s font table index (0: the default).
+    pub font: u8,
 }
 
 /// One row of the laid-out panel.
@@ -94,6 +96,29 @@ pub fn style_font(style: u8) -> FontSpec {
     }
 }
 
+/// The face of a run: its `:font.` (from the page's `fonts`, index 0 the
+/// default) with its style's bold and italic, else its style's face.
+pub fn run_font(style: u8, font: u8, fonts: &[FontSpec]) -> FontSpec {
+    match fonts.get(font as usize).filter(|_| font != 0) {
+        Some(f) => FontSpec { bold: f.bold || style & STYLE_BOLD != 0, italic: f.italic || style & STYLE_ITALIC != 0, ..*f },
+        None => style_font(style),
+    }
+}
+
+/// A help library's font table as faces (index 0, the default, is the
+/// system font): `:font size=` gives points, drawn at 96 dpi.
+pub fn library_fonts(fonts: &[super::ipf_file::IpfFont], codepage: u32) -> Vec<FontSpec> {
+    fonts.iter().map(|f| {
+        let face = super::codepage::cp_decode(&f.face, codepage);
+        let px = (f.height as u32 * POINTS_TO_PX_NUM).div_ceil(POINTS_TO_PX_DEN);
+        FontSpec::from_facename(&face, false, false, px)
+    }).collect()
+}
+
+/// Pels per point at 96 dpi: 4 / 3.
+const POINTS_TO_PX_NUM: u32 = 4;
+const POINTS_TO_PX_DEN: u32 = 3;
+
 /// The width of one margin cell: the system face's digit zero.
 pub fn cell_width() -> i32 {
     font::text_width("0", FontSpec::SYSTEM).max(1)
@@ -109,7 +134,7 @@ pub fn row_height() -> i32 {
 /// wraps over). `decode` turns a span's bytes into text, `measure` gives
 /// text's width in a style.
 pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> String,
-              measure: &dyn Fn(&str, u8) -> i32) -> (Vec<Row>, Vec<Link>) {
+              measure: &dyn Fn(&str, u8, u8) -> i32) -> (Vec<Row>, Vec<Link>) {
     let mut rows = Vec::new();
     let mut links = Vec::new();
     for line in lines {
@@ -127,8 +152,8 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
             let pieces: Vec<&str> = if mono { vec![text.as_str()] } else { text.split_inclusive(' ').collect() };
             for piece in pieces {
                 let word = piece.trim_end_matches(' ');
-                let w = measure(piece, span.style);
-                let word_w = measure(word, span.style);
+                let w = measure(piece, span.style, span.font);
+                let word_w = measure(word, span.style, span.font);
                 if !mono && !row.runs.is_empty() && x + word_w > width {
                     rows.push(finish_row(std::mem::take(&mut row), measure));
                     x = margin;
@@ -137,11 +162,12 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
                 if !mono && x == margin && word.is_empty() { continue; }
                 match row.runs.last_mut() {
                     Some(r) if r.style == span.style && r.link == link && r.fg == span.fg && r.bg == span.bg
-                        && r.x + r.w == x => {
+                        && r.font == span.font && r.x + r.w == x => {
                         r.text.push_str(piece);
                         r.w += w;
                     }
-                    _ => row.runs.push(Run { x, w, text: piece.to_string(), style: span.style, link, fg: span.fg, bg: span.bg }),
+                    _ => row.runs.push(Run { x, w, text: piece.to_string(), style: span.style, link, fg: span.fg,
+                                             bg: span.bg, font: span.font }),
                 }
                 x += w;
             }
@@ -152,7 +178,7 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
 }
 
 /// `row` without the spaces at its end (not drawn, nor underlined).
-fn finish_row(mut row: Row, measure: &dyn Fn(&str, u8) -> i32) -> Row {
+fn finish_row(mut row: Row, measure: &dyn Fn(&str, u8, u8) -> i32) -> Row {
     while let Some(r) = row.runs.last_mut() {
         let kept = r.text.trim_end_matches(' ');
         if kept.is_empty() {
@@ -161,7 +187,7 @@ fn finish_row(mut row: Row, measure: &dyn Fn(&str, u8) -> i32) -> Row {
         }
         if kept.len() != r.text.len() {
             r.text.truncate(kept.len());
-            r.w = measure(&r.text, r.style);
+            r.w = measure(&r.text, r.style, r.font);
         }
         break;
     }
@@ -179,6 +205,8 @@ pub struct ViewPage {
     pub library: Option<String>,
     /// The first row shown.
     pub top: usize,
+    /// The library's fonts (`library_fonts`), by `:font.` index.
+    pub fonts: Vec<FontSpec>,
 }
 
 /// A viewer's state.
@@ -196,6 +224,9 @@ pub struct HelpView {
     pub rows: Vec<Row>,
     pub links: Vec<Link>,
     pub width: i32,
+    /// The height of every row: the tallest face the page uses, at least
+    /// the system font's (Warpine's simplification, unverified).
+    pub row_h: i32,
 }
 
 impl HelpView {
@@ -224,9 +255,23 @@ impl HelpView {
         if self.width == width && !self.rows.is_empty() { return; }
         let cp = self.page.codepage;
         let decode = |b: &[u8]| super::codepage::cp_decode(b, cp);
-        let measure = |t: &str, style: u8| font::text_width(t, style_font(style));
+        let fonts = self.page.fonts.clone();
+        let measure = |t: &str, style: u8, f: u8| font::text_width(t, run_font(style, f, &fonts));
         (self.rows, self.links) = layout(&self.page.lines, width, cell_width(), &decode, &measure);
         self.width = width;
+        self.row_h = self.rows.iter().flat_map(|r| &r.runs)
+            .map(|r| font::metrics(run_font(r.style, r.font, &fonts)).line_height)
+            .fold(row_height(), i32::max);
+    }
+
+    /// The height of a row as laid out (the system font's before).
+    pub fn line_height(&self) -> i32 {
+        if self.row_h > 0 { self.row_h } else { row_height() }
+    }
+
+    /// How many rows a view `cy` pels high shows.
+    pub fn visible_rows(&self, cy: i32) -> usize {
+        ((cy - 2 * HELP_VIEW_PAD) / self.line_height()).max(1) as usize
     }
 
     /// Scroll by `delta` rows within a view `visible` rows high.
@@ -239,7 +284,7 @@ impl HelpView {
     /// corner of the text).
     pub fn link_at(&self, x: i32, y: i32) -> Option<usize> {
         if y < 0 { return None; }
-        let row = self.page.top + (y / row_height()) as usize;
+        let row = self.page.top + (y / self.line_height()) as usize;
         self.rows.get(row)?.runs.iter().find(|r| x >= r.x && x < r.x + r.w).and_then(|r| r.link)
     }
 
@@ -347,13 +392,13 @@ impl super::Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(v) = wm.help_views.get_mut(hwnd) else { return };
             v.relayout(width);
-            let visible = ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize;
+            let visible = v.visible_rows(cy);
             v.scroll(0, visible);
             let v = v.clone();
             sync_scroll_bar(&mut wm, hwnd, &v, visible);
             v
         };
-        let row_h = row_height();
+        let row_h = view.line_height();
         let left = x + HELP_VIEW_PAD;
         let top = y + cy - HELP_VIEW_PAD;
         for (i, row) in view.rows.iter().skip(view.page.top).enumerate() {
@@ -361,7 +406,7 @@ impl super::Loader {
             let bottom = row_top - row_h;
             if bottom < y + HELP_VIEW_PAD - row_h / 2 { break; }
             for run in &row.runs {
-                let font = FontSpec { cjk: p.cjk, ..style_font(run.style) };
+                let font = FontSpec { cjk: p.cjk, ..run_font(run.style, run.font, &view.page.fonts) };
                 let color = run_color(run);
                 let rx = left + run.x;
                 if rx >= x + cx { continue; }
@@ -379,7 +424,8 @@ impl super::Loader {
                     p.fill((rx, uy, (rx + w - 1).min(x + cx - 1), uy), color);
                 }
                 if run.link.is_some() && run.link == view.selected {
-                    let r = (rx - 1, bottom, (rx + w).min(x + cx - 1), row_top - 1);
+                    let top = (bottom + font::metrics(font).line_height).min(row_top) - 1;
+                    let r = (rx - 1, bottom, (rx + w).min(x + cx - 1), top);
                     for edge in [(r.0, r.1, r.2, r.1), (r.0, r.3, r.2, r.3), (r.0, r.1, r.0, r.3), (r.2, r.1, r.2, r.3)] {
                         p.fill(edge, FOCUS_COLOR);
                     }
@@ -391,12 +437,11 @@ impl super::Loader {
     /// A message for viewer `hwnd`; `None` for messages it leaves to the
     /// default processing.
     pub(super) fn help_view_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<u32> {
-        let (cy, ok) = {
+        let (cy, visible) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            (wm.get_window(hwnd).map_or(0, |w| w.cy), wm.help_views.get(hwnd).is_some())
+            let cy = wm.get_window(hwnd).map_or(0, |w| w.cy);
+            (cy, wm.help_views.get(hwnd)?.visible_rows(cy))
         };
-        if !ok { return None; }
-        let visible = ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize;
         match msg {
             WM_BUTTON1DOWN => {
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -473,7 +518,8 @@ impl super::Loader {
         let Some(v) = wm.help_views.get_mut(hwnd) else { return };
         f(v);
         let v = v.clone();
-        sync_scroll_bar(&mut wm, hwnd, &v, ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize);
+        let visible = v.visible_rows(cy);
+        sync_scroll_bar(&mut wm, hwnd, &v, visible);
         let frame = wm.find_frame_for_hwnd(hwnd);
         wm.invalidate(hwnd, None, false);
         wm.mark_dirty(frame);
@@ -520,7 +566,20 @@ impl super::Loader {
                     log::warn!("help: a launch link's program did not start ({code:#x})");
                 }
             }
-            Some(Link::External(_)) | None => {}
+            Some(Link::External { database, id }) => {
+                // The other library is named in this one's database table;
+                // the panel there by its name (refid=).
+                let Some(library) = library else { return };
+                let Some(other) = self.help_database_name(&library, database) else { return };
+                let Some(page) = self.help_page_by_name(&other, &id) else { return };
+                let caption = super::codepage::cp_decode(&page.title, page.codepage);
+                self.with_help_view(hwnd, |v| v.show(page, true));
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let win = wm.get_window(hwnd).map_or(0, |w| w.parent);
+                if let Some(w) = wm.get_window_mut(win) { w.text = caption; }
+                wm.mark_dirty(win);
+            }
+            None => {}
         }
     }
 
@@ -533,8 +592,37 @@ impl super::Loader {
         let entries = ipf::parse_toc(&data, &header).ok()?;
         let entry = entries.get(toc as usize)?;
         let lines = ipf::panel_lines(&data, &header, &dict, entry).ok()?;
-        Some(ViewPage { title: entry.title.clone(), lines, codepage: ipf::text_codepage(&data),
-                        library: Some(name.to_string()), top: 0 })
+        let codepage = ipf::text_codepage(&data);
+        let fonts = library_fonts(&ipf::parse_fonts(&data).unwrap_or_default(), codepage);
+        Some(ViewPage { title: entry.title.clone(), lines, codepage, library: Some(name.to_string()), top: 0, fonts })
+    }
+
+    /// The panel named `id` (`name=` / `id=`) of library `name`, as a page.
+    pub(super) fn help_page_by_name(&self, name: &str, id: &[u8]) -> Option<ViewPage> {
+        use super::ipf_file as ipf;
+        let data = self.help_library(name)?;
+        let header = ipf::parse_header(&data).ok()?;
+        let dict = ipf::parse_dictionary(&data, &header).ok()?;
+        let toc = ipf::find_panel_name(&data, &header, &dict, id).ok()??;
+        drop(dict);
+        self.help_page_by_toc(name, toc)
+    }
+
+    /// Entry `index` of library `name`'s database table: another library's
+    /// name.
+    fn help_database_name(&self, name: &str, index: u8) -> Option<String> {
+        let data = self.help_library(name)?;
+        let names = super::ipf_file::parse_databases(&data).ok()?;
+        let cp = super::ipf_file::text_codepage(&data);
+        names.get(index as usize).map(|n| super::codepage::cp_decode(n, cp))
+    }
+
+    /// Library `name`'s fonts as faces (none when it cannot be read).
+    pub(super) fn help_library_fonts(&self, name: &str) -> Vec<FontSpec> {
+        use super::ipf_file as ipf;
+        self.help_library(name).map(|data| {
+            library_fonts(&ipf::parse_fonts(&data).unwrap_or_default(), ipf::text_codepage(&data))
+        }).unwrap_or_default()
     }
 }
 
@@ -550,7 +638,7 @@ mod tests {
     /// Each character is 10 pels wide; decoding is Latin-1.
     fn lay(lines: &[Line], width: i32) -> (Vec<Row>, Vec<Link>) {
         let decode = |b: &[u8]| b.iter().map(|&c| c as char).collect::<String>();
-        let measure = |t: &str, _| 10 * t.chars().count() as i32;
+        let measure = |t: &str, _, _| 10 * t.chars().count() as i32;
         layout(lines, width, 10, &decode, &measure)
     }
 
@@ -689,6 +777,31 @@ mod tests {
         assert_eq!(launch_command(b"VIEW.EXE"), (b"VIEW.EXE".to_vec(), Vec::new()));
         assert_eq!(launch_command(b"a.exe\0junk"), (b"a.exe".to_vec(), Vec::new()));
         assert_eq!(launch_command(b""), (Vec::new(), Vec::new()));
+    }
+
+    /// A library's fonts become faces (points at 96 dpi); a run takes its
+    /// font with its style's bold and italic, and the page's rows the
+    /// tallest face.
+    #[test]
+    fn fonts_choose_faces_and_the_row_height() {
+        use super::super::ipf_file::IpfFont;
+        let table = [IpfFont { face: b"System Proportional".to_vec(), height: 0, width: 0, codepage: 850 },
+                     IpfFont { face: b"Courier".to_vec(), height: 12, width: 8, codepage: 850 },
+                     IpfFont { face: b"Tms Rmn".to_vec(), height: 24, width: 12, codepage: 850 }];
+        let fonts = library_fonts(&table, 850);
+        assert_eq!((fonts[1].family, fonts[1].px), (FontFamily::Mono, 16));
+        assert_eq!((fonts[2].family, fonts[2].px), (FontFamily::Serif, 32));
+        let bold = run_font(STYLE_BOLD, 2, &fonts);
+        assert!(bold.bold && bold.family == FontFamily::Serif);
+        assert_eq!(run_font(0, 0, &fonts), style_font(0), "index 0: the style's face");
+        assert_eq!(run_font(0, 9, &fonts), style_font(0), "an unknown index too");
+        let lines = vec![Line { indent: 0, spans: vec![span("small ", 0, None),
+                                                        Span { text: b"BIG".to_vec(), font: 2, ..Default::default() }] }];
+        let mut v = HelpView::default();
+        v.show(ViewPage { lines, codepage: 850, fonts, ..Default::default() }, false);
+        v.relayout(400);
+        assert_eq!(v.rows[0].runs[1].font, 2);
+        assert!(v.line_height() > row_height(), "the tall face sets the rows' height");
     }
 
     #[test]

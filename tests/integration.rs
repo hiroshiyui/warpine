@@ -4599,12 +4599,22 @@ fn gui_pm_help_test_follows_the_help_tables() {
 /// that panel's link (at (372, 358)) shows Objects. A timer reads the help
 /// window's title once a second. Then a second library's panel (bound as a
 /// resource, written to C:) has a launch link to the program itself, whose
-/// "launched" mode leaves C:\HVLAUNCH.TXT: Tab, Enter follows it.
+/// "launched" mode leaves C:\HVLAUNCH.TXT: Tab, Enter follows it; then
+/// Tab, Enter follows its link into WPHELP.HLP (database=, refid=).
 #[test]
 fn gui_pm_helpview_test_follows_links() {
-    assert_scripted_checks_pass("samples/pm_helpview_test/pm_helpview_test.exe", "pm_helpview_test", 12,
+    assert_scripted_checks_pass("samples/pm_helpview_test/pm_helpview_test.exe", "pm_helpview_test", 13,
         "1500 key tab\n1600 key enter\n2500 key esc\n3500 key tab\n3600 key tab\n3700 key enter\n4400 click 372 358\n\
-         5500 key tab\n5700 key enter\n15000 quit\n");
+         5500 key tab\n5700 key enter\n7500 key tab\n7700 key enter\n15000 quit\n");
+}
+
+/// The second library's panel: a :font. line in a large Courier, a launch
+/// link selected, and a link into WPHELP.HLP; the rows as tall as the
+/// tallest face.
+#[test]
+fn gui_help_viewer_fonts_match_golden() {
+    check_gui_golden("pm_helpview_fonts", "samples/pm_helpview_test/pm_helpview_test.exe",
+        "5500 key tab\n6200 dump {dump}\n6300 quit\n");
 }
 
 /// The Objects panel in the viewer: paragraphs wrapped to the window, the

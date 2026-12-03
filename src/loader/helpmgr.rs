@@ -470,8 +470,10 @@ impl super::Loader {
     fn show_help_window(&self, tid: u32, hwnd_help: u32, panel: &Panel) {
         let cp = panel.codepage;
         let caption = super::codepage::cp_decode(&panel.title, cp);
+        let fonts = panel.library.as_deref().map(|l| self.help_library_fonts(l)).unwrap_or_default();
         let page = super::pm_helpview::ViewPage {
             title: panel.title.clone(), lines: panel.lines.clone(), codepage: cp, library: panel.library.clone(), top: 0,
+            fonts,
         };
         let (win, hmq, mle, new) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();

@@ -20,7 +20,9 @@
  *           C:), whose link starts a program (reftype=launch): this
  *           program, which in its "launched" mode writes C:\HVLAUNCH.TXT
  *   Tab, Enter         -> the launch link followed
- *   ticks 7-12: C:\HVLAUNCH.TXT appears
+ *   Tab, Enter         -> the next link: WPHELP.HLP's Folders panel (a
+ *                         link into another library, database=)
+ *   ticks 9-12: C:\HVLAUNCH.TXT appears, the title is Folders
  *
  * then the program ends. Each check is written to stdout:
  *
@@ -116,8 +118,9 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             check( "a second library's panel",
                    (LONG)WinSendMsg( help2, HM_DISPLAY_HELP, MPFROMSHORT( 1 ), MPFROMSHORT( HM_RESOURCEID ) ), 0 );
         }
-        if( ticks >= 7 && ( launched() || ticks == 12 ) ) {
+        if( ticks >= 9 && ( launched() || ticks == 12 ) ) {
             check( "a launch link started its program", launched(), TRUE );
+            check_title( "Tab, Enter: a link into another library, Folders", "Folders" );
             WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, ID_TIMER );
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         }

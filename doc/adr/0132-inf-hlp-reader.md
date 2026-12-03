@@ -41,3 +41,7 @@ Checked beyond the wipfc-built test book: every panel of the local corpus (ten I
 
 The text's codepage comes from the NLS table (`nlsOffset` / `nlsSize` at header bytes 83 / 87, wipfc's `header.hpp`): its first record, the country record (`cntrydef.hpp`: size, type, format, value, country, codepage), gives it at byte 8. The local corpus has 10- and 12-byte records, from IBM's compiler and wipfc, naming codepages 437, 850 and 862. The help window and `--inf-panel` decode titles and text in it; a file without a table, or naming codepage 0, is read in 850 (Warpine's own, unverified). A book wipfc compiles with `-l ja_JA` (codepage 932) is the integration test's.
 
+
+## Addendum (2026-12-03): the extended header
+
+The reader also reads the extended header (its offset in the header at `0x5B`): the font table (`parse_fonts`) and the database table of other libraries (`parse_databases`). Both are bounded by the file, and the `ipf_file` fuzz target covers them. The layouts are those wipfc writes; ADR-0146's addendum gives them.
