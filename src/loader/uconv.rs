@@ -36,6 +36,8 @@ pub const ULS_BADATTR:      u32 = ULS_API_ERROR_BASE | 21;
 
 /// Internal sentinel: conversion object created for UTF-8 (no OS/2 codepage number).
 const CP_UTF8: u32 = 0xFFFF_FFFE;
+/// UTF-8's OS/2 codepage number, as a process codepage.
+const CP_UTF8_NUMBER: u32 = 1208;
 
 // ── UconvManager ─────────────────────────────────────────────────────────────
 
@@ -137,6 +139,14 @@ impl super::Loader {
         let name = self.read_guest_ucs2(ucs_name_ptr);
         debug!("UniCreateUconvObject name={:?}", name);
 
+        // An empty name is the process codepage (IBM's ULS reference:
+        // "a null string" for UniCreateUconvObject's code_set).
+        let name = if name.trim().is_empty() {
+            match self.process_codepage() {
+                CP_UTF8_NUMBER => "UTF-8".to_string(),
+                cp => format!("IBM-{cp}"),
+            }
+        } else { name };
         let cp = match parse_uconv_name(&name) {
             Some(cp) => cp,
             None => {
@@ -634,6 +644,23 @@ mod tests {
 
         let cp = loader.shared.uconv_mgr.lock_or_recover().lookup(handle);
         assert_eq!(cp, Some(850));
+    }
+
+    /// An empty name is the process codepage (437 in the mock, then 850).
+    #[test]
+    fn an_empty_name_is_the_process_codepage() {
+        let loader = Loader::new_mock();
+        let name_buf = alloc(&loader, 32);
+        write_ucs2(&loader, name_buf, "");
+        let h_buf = alloc(&loader, 4);
+        let cp_now = loader.process_codepage();
+        assert_eq!(loader.uni_create_uconv_object(name_buf, h_buf), ULS_SUCCESS);
+        let handle = loader.guest_read::<u32>(h_buf).unwrap();
+        assert_eq!(loader.shared.uconv_mgr.lock_or_recover().lookup(handle), Some(cp_now));
+        loader.shared.active_codepage.store(850, std::sync::atomic::Ordering::Relaxed);
+        assert_eq!(loader.uni_create_uconv_object(name_buf, h_buf), ULS_SUCCESS);
+        let handle = loader.guest_read::<u32>(h_buf).unwrap();
+        assert_eq!(loader.shared.uconv_mgr.lock_or_recover().lookup(handle), Some(850));
     }
 
     #[test]

@@ -136,15 +136,8 @@ static void show_help( ULONG msg, USHORT panel )
 
 /* ---- Encodings ---- */
 
-/* The process codepage's UCONV name, "IBM-<cp>". */
-static void process_cp_name( char *out, size_t size )
-{
-    ULONG cp[1] = { 0 }, n = 0;
-    DosQueryCp( sizeof( cp ), cp, &n );
-    snprintf( out, size, "IBM-%lu", n ? cp[0] : 437UL );
-}
-
-/* A conversion object for codepage `name`; NULL when UCONV has none. */
+/* A conversion object for codepage `name` ("" is the process codepage);
+ * NULL when UCONV has none. */
 static UconvObject uconv_object( const char *name )
 {
     UniChar     ucs[32];
@@ -191,13 +184,11 @@ static char *convert( const char *from, const char *to, const char *in, size_t l
  * (`to_file` FALSE) or back; FALSE when it cannot be converted. */
 static BOOL recode( char **text, size_t *len, BOOL to_file )
 {
-    char   process[16];
     char  *done;
     size_t n = 0;
     if( !*encodings[encoding] ) return( TRUE );
-    process_cp_name( process, sizeof( process ) );
-    done = to_file ? convert( process, encodings[encoding], *text, *len, &n )
-                   : convert( encodings[encoding], process, *text, *len, &n );
+    done = to_file ? convert( "", encodings[encoding], *text, *len, &n )
+                   : convert( encodings[encoding], "", *text, *len, &n );
     if( !done ) return( FALSE );
     free( *text );
     *text = done;

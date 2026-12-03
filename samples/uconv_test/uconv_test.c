@@ -150,6 +150,28 @@ int main(void) {
     check("UniCreateUconvObject(IBM-437) returns 0", rc == 0, &passed, &failed);
     check("obj437 handle is non-NULL", obj437 != NULL, &passed, &failed);
 
+    /* ── Test 3b: UniCreateUconvObject("") — the process codepage (437 in
+     *    the tests): its 0x81 is U+00FC ── */
+    print("\r\nTest 3b: UniCreateUconvObject(\"\") — the process codepage\r\n");
+    {
+        UCONV_OBJECT objProc = NULL;
+        char inBuf[] = "\x81";
+        UniChar outBuf[4];
+        void *inPtr = inBuf;
+        UniChar *outPtr = outBuf;
+        ULONG inLeft = 1;
+        ULONG outLeft = 4;
+        ULONG nonIdent = 0;
+        ucsName[0] = 0;
+        rc = pUniCreate(ucsName, &objProc);
+        check("UniCreateUconvObject(\"\") returns 0", rc == 0 && objProc != NULL, &passed, &failed);
+        if (objProc) {
+            rc = pUniToUcs(objProc, &inPtr, &inLeft, &outPtr, &outLeft, &nonIdent);
+            check("the process codepage's 0x81 is U+00FC", rc == 0 && outBuf[0] == 0x00FC, &passed, &failed);
+            pUniFree(objProc);
+        }
+    }
+
     /* ── Test 4: UniUconvToUcs — ASCII "Hello" → UCS-2 ── */
     print("\r\nTest 4: UniUconvToUcs — \"Hello\" (CP437) → UCS-2\r\n");
     if (obj437) {

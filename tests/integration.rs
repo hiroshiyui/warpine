@@ -1281,14 +1281,15 @@ fn test_vio_text_and_keyboard_calls() {
 
 /// uconv_test: UCONV loaded at run time, its calls resolved at the ordinals
 /// of Open Watcom's `libconv.lib` (2 `UniUconvToUcs`, 3 `UniUconvFromUcs`,
-/// 4 `UniFreeUconvObject`, 10 `UniMapCpToUcsCp`), and a codepage round trip.
+/// 4 `UniFreeUconvObject`, 10 `UniMapCpToUcsCp`), a codepage round trip, and
+/// an empty codepage name meaning the process codepage.
 #[test]
 fn test_uconv_ordinals_and_round_trip() {
     if !kvm_available() || !sample_exists("samples/uconv_test/uconv_test.exe") { return; }
     let (out, code) = run_sample("samples/uconv_test/uconv_test.exe", 15);
     for line in ["Ordinal 2 (UniUconvToUcs) resolved OK", "Ordinal 10 (UniMapCpToUcsCp) resolved OK",
                  "Ordinals 7, 8, 11, 12 resolved OK", "the substitution character is kept OK",
-                 "UniFreeUconvObject(obj437) returns 0 OK"] {
+                 "UniFreeUconvObject(obj437) returns 0 OK", "the process codepage's 0x81 is U+00FC OK"] {
         assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
     }
     assert!(out.contains("Failed: 0"), "uconv_test failed (exit {code}):\n{out}");

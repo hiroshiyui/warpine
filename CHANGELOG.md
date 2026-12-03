@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **UCONV: an empty codepage name** is the process codepage: `UniCreateUconvObject(L"")` converts the process's text, as IBM's ULS reference describes; the Text Editor uses it. `uconv_test` checks it.
 - **`%ETC%\PROTOCOL` and `%ETC%\RESOLV2`**: a program's `PROTOCOL` file is its protocol database (`getprotobyname`, `getprotobynumber`, `getprotoent`), and its `RESOLV2` (`nameserver`, `domain`) names the servers and search list the resolver calls (`res_send`, `res_query`, `res_search`) use, else the host's `/etc/resolv.conf`. `etc_files_test` has 18 checks.
 - **Pull-down menus have handles of their own** (ADR-0155): `MM_QUERYITEM`'s `hwndSubMenu` now names the pull-down, so `MM_INSERTITEM`, `MM_DELETEITEM`, the counts, attributes and texts sent to it act on that pull-down's items instead of the menu bar's. The Text Editor inserts its recent files into the File menu.
 
