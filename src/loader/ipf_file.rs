@@ -457,6 +457,13 @@ const ESC_BEGIN_LINES: u8 = 0x1A;
 const ESC_END_LINES: u8 = 0x1B;
 const ESC_NOTE_MARGIN: u8 = 0x1C;
 const ESC_EXTERNAL: u8 = 0x1D;
+/// `:color fc=` / `bc=`: a colour index (wipfc writes PM's `CLR_*`
+/// indices, 0 for `default`).
+const ESC_FOREGROUND: u8 = 0x13;
+const ESC_BACKGROUND: u8 = 0x14;
+/// The highest colour index (`CLR_PALEGRAY`); larger ones are read as the
+/// default.
+pub const MAX_COLOR_INDEX: u8 = 15;
 
 /// Style bits of a [`Span`]: `ESC_STYLE`'s argument is italic (1), bold
 /// (2) and underscored (4) combined; monospace is Warpine's own bit.
@@ -487,6 +494,10 @@ pub struct Span {
     pub text: Vec<u8>,
     pub style: u8,
     pub link: Option<Link>,
+    /// `:color.`'s foreground and background: PM colour indices, 0 the
+    /// default.
+    pub fg: u8,
+    pub bg: u8,
 }
 
 /// One line of a formatted panel: its left margin (in character cells)
@@ -510,6 +521,8 @@ struct LineBuilder {
     note_margin: Option<u8>,
     style: u8,
     link: Option<Link>,
+    fg: u8,
+    bg: u8,
 }
 
 impl LineBuilder {
@@ -518,9 +531,10 @@ impl LineBuilder {
     }
 
     fn push_text(&mut self, text: &[u8]) {
-        let same = self.cur.spans.last().is_some_and(|s| s.style == self.style && s.link == self.link);
+        let same = self.cur.spans.last()
+            .is_some_and(|s| s.style == self.style && s.link == self.link && s.fg == self.fg && s.bg == self.bg);
         if !same {
-            self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone() });
+            self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone(), fg: self.fg, bg: self.bg });
         }
         if let Some(s) = self.cur.spans.last_mut() { s.text.extend_from_slice(text); }
     }
@@ -646,6 +660,8 @@ fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
         ESC_EXTERNAL => b.link = Some(Link::External(word)),
         ESC_END_LINK => b.link = None,
         ESC_HIDE => *hidden = true,
+        ESC_FOREGROUND => b.fg = if byte <= MAX_COLOR_INDEX { byte } else { 0 },
+        ESC_BACKGROUND => b.bg = if byte <= MAX_COLOR_INDEX { byte } else { 0 },
         ESC_RIGHT_MARGIN => {}
         _ => {}
     }
@@ -827,6 +843,25 @@ mod tests {
         assert!(format_cell(&short, &dict, &mut LineBuilder::default()).is_err());
         let past = Cell { local: vec![], text: &[TEXT_ESCAPE, 40, ESC_LINK] };
         assert!(format_cell(&past, &dict, &mut LineBuilder::default()).is_ok(), "arguments past the end read as zero");
+    }
+
+    /// `:color.` as wipfc writes it (escapes 0x13 / 0x14 with PM's colour
+    /// indices): spans of their own; an index past `CLR_PALEGRAY` reads as
+    /// the default.
+    #[test]
+    fn colour_escapes_colour_the_spans() {
+        let dict: Vec<&[u8]> = vec![b"aa", b"bb", b"cc"];
+        let esc = |ty: u8, args: &[u8]| { let mut v = vec![TEXT_ESCAPE, args.len() as u8 + 2, ty]; v.extend_from_slice(args); v };
+        let mut text = vec![0];
+        text.extend(esc(ESC_FOREGROUND, &[2])); text.extend(esc(ESC_BACKGROUND, &[6])); text.push(1);
+        text.extend(esc(ESC_FOREGROUND, &[0])); text.extend(esc(ESC_BACKGROUND, &[200])); text.push(2);
+        let cell = Cell { local: (0..dict.len() as u16).collect(), text: &text };
+        let mut b = LineBuilder::default();
+        format_cell(&cell, &dict, &mut b).unwrap();
+        b.end_line();
+        let spans = &b.lines[0].spans;
+        let colours: Vec<(&[u8], u8, u8)> = spans.iter().map(|s| (s.text.as_slice(), s.fg, s.bg)).collect();
+        assert_eq!(colours, vec![(&b"aa "[..], 0, 0), (&b"bb "[..], 2, 6), (&b"cc"[..], 0, 0)]);
     }
 
     #[test]

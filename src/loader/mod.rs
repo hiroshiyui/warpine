@@ -976,7 +976,7 @@ impl Loader {
                 }
                 // A help window (helpmgr.rs): closing it hides it; Esc goes
                 // back a page.
-                if let Some(r) = self.help_window_message(hwnd, msg, mp1) {
+                if let Some(r) = self.help_window_message(hwnd, msg, mp1, mp2) {
                     return r;
                 }
                 return self.procless_dialog_message(hwnd, msg, mp1, mp2);

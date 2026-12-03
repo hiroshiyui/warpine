@@ -25,6 +25,10 @@
 //! Up / Down scroll a row, Page Up / Page Down a page, Home / End to the
 //! top and bottom; the wheel's `WM_VSCROLL` scrolls rows.
 //!
+//! `:color.`'s colours (PM's `CLR_*` indices, as wipfc writes them) are
+//! drawn in the default colour table's colours: a foreground over a link's
+//! or the text's colour, a background filled behind the run.
+//!
 //! Unverified (Warpine's own, ADR-0146 addendum): the link colour, the
 //! keys, the margin cell's width (the system face's `0`), and the history.
 
@@ -33,6 +37,7 @@ use std::collections::HashMap;
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::ipf_file::{Line, Link, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
+use super::pm_types::default_color;
 use crate::gui::font::{self, FontFamily, FontSpec};
 
 /// The viewer's window class.
@@ -58,12 +63,24 @@ pub struct Run {
     pub text: String,
     pub style: u8,
     pub link: Option<usize>,
+    /// `:color.`'s colour indices (0: the default).
+    pub fg: u8,
+    pub bg: u8,
 }
 
 /// One row of the laid-out panel.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Row {
     pub runs: Vec<Run>,
+}
+
+/// A run's text colour: its `:color fc=`, else a link's or the text's.
+pub fn run_color(run: &Run) -> u32 {
+    match run.fg {
+        0 if run.link.is_some() => LINK_COLOR,
+        0 => TEXT_COLOR,
+        fg => default_color(fg as u32),
+    }
 }
 
 /// The face a span's style is drawn in.
@@ -118,11 +135,12 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
                 }
                 if !mono && x == margin && word.is_empty() { continue; }
                 match row.runs.last_mut() {
-                    Some(r) if r.style == span.style && r.link == link && r.x + r.w == x => {
+                    Some(r) if r.style == span.style && r.link == link && r.fg == span.fg && r.bg == span.bg
+                        && r.x + r.w == x => {
                         r.text.push_str(piece);
                         r.w += w;
                     }
-                    _ => row.runs.push(Run { x, w, text: piece.to_string(), style: span.style, link }),
+                    _ => row.runs.push(Run { x, w, text: piece.to_string(), style: span.style, link, fg: span.fg, bg: span.bg }),
                 }
                 x += w;
             }
@@ -244,6 +262,24 @@ impl HelpView {
     }
 }
 
+/// Bring the help window's scroll bar (`helpmgr::HELP_SCROLL_ID`, beside
+/// viewer `hwnd`) to the viewer's page: the top row its position, the rows
+/// past the last page's top its range, the visible rows of all its thumb;
+/// repainted when that changed.
+fn sync_scroll_bar(wm: &mut super::pm_types::WindowManager, hwnd: u32, v: &HelpView, visible: usize) {
+    let parent = wm.get_window(hwnd).map_or(0, |w| w.parent);
+    let Some(sb) = wm.find_child_by_id(parent, super::helpmgr::HELP_SCROLL_ID) else { return };
+    let rows = v.rows.len().min(i16::MAX as usize);
+    let last = rows.saturating_sub(visible) as i16;
+    let Some(w) = wm.get_window_mut(sb) else { return };
+    let before = w.scrollbar.clone();
+    w.scrollbar.set_range(v.page.top.min(i16::MAX as usize) as i16, 0, last);
+    w.scrollbar.thumb_size = Some((visible.min(u16::MAX as usize) as u16, rows.max(1) as u16));
+    if w.scrollbar != before {
+        wm.invalidate(sb, None, false);
+    }
+}
+
 /// The viewers, by window handle.
 #[derive(Debug, Default)]
 pub struct HelpViews {
@@ -301,7 +337,9 @@ impl super::Loader {
             v.relayout(width);
             let visible = ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize;
             v.scroll(0, visible);
-            v.clone()
+            let v = v.clone();
+            sync_scroll_bar(&mut wm, hwnd, &v, visible);
+            v
         };
         let row_h = row_height();
         let left = x + HELP_VIEW_PAD;
@@ -312,9 +350,12 @@ impl super::Loader {
             if bottom < y + HELP_VIEW_PAD - row_h / 2 { break; }
             for run in &row.runs {
                 let font = FontSpec { cjk: p.cjk, ..style_font(run.style) };
-                let color = if run.link.is_some() { LINK_COLOR } else { TEXT_COLOR };
+                let color = run_color(run);
                 let rx = left + run.x;
                 if rx >= x + cx { continue; }
+                if run.bg != 0 {
+                    p.fill((rx, bottom, (rx + run.w - 1).min(x + cx - 1), row_top - 1), default_color(run.bg as u32));
+                }
                 let baseline = bottom + font::metrics(font).descent;
                 p.op(DrawOp::TextFont { x: rx, y: baseline, text: run.text.clone(), color, font, mix: Mix::Overpaint });
                 // Underlines and the selection's box leave out the spaces
@@ -365,6 +406,12 @@ impl super::Loader {
                     SB_LINEDOWN => 1,
                     SB_PAGEUP => -(visible as i32),
                     SB_PAGEDOWN => visible as i32,
+                    // The scroll bar's slider: its position is the top row.
+                    SB_SLIDERTRACK | SB_SLIDERPOSITION => {
+                        let row = (mp2 & 0xFFFF) as u16 as i16 as i32;
+                        self.with_help_view(hwnd, |v| v.scroll(row - v.page.top as i32, visible));
+                        return Some(0);
+                    }
                     _ => return Some(0),
                 };
                 self.with_help_view(hwnd, |v| v.scroll(delta, visible));
@@ -410,8 +457,11 @@ impl super::Loader {
     /// Change viewer `hwnd` with `f` and repaint it.
     fn with_help_view(&self, hwnd: u32, f: impl FnOnce(&mut HelpView)) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
+        let cy = wm.get_window(hwnd).map_or(0, |w| w.cy);
         let Some(v) = wm.help_views.get_mut(hwnd) else { return };
         f(v);
+        let v = v.clone();
+        sync_scroll_bar(&mut wm, hwnd, &v, ((cy - 2 * HELP_VIEW_PAD) / row_height()).max(1) as usize);
         let frame = wm.find_frame_for_hwnd(hwnd);
         wm.invalidate(hwnd, None, false);
         wm.mark_dirty(frame);
@@ -471,7 +521,7 @@ mod tests {
     use super::super::ipf_file::Span;
 
     fn span(text: &str, style: u8, link: Option<Link>) -> Span {
-        Span { text: text.as_bytes().to_vec(), style, link }
+        Span { text: text.as_bytes().to_vec(), style, link, ..Default::default() }
     }
 
     /// Each character is 10 pels wide; decoding is Latin-1.
@@ -562,6 +612,52 @@ mod tests {
         assert!(v.back());
         assert_eq!((v.page.title.as_slice(), v.page.top), (&b"A"[..], 2), "back where it was");
         assert!(!v.back(), "no older page");
+    }
+
+    #[test]
+    fn colours_split_runs_and_choose_the_text_colour() {
+        let lines = [Line { indent: 0, spans: vec![
+            span("plain ", 0, None),
+            Span { text: b"red".to_vec(), fg: 2, bg: 6, ..Default::default() },
+            span(" link", 0, Some(Link::Panel(1))),
+        ] }];
+        let (rows, _) = lay(&lines, 400);
+        assert_eq!(texts(&rows), vec!["plain |red| link"]);
+        let red = &rows[0].runs[1];
+        assert_eq!((red.fg, red.bg), (2, 6));
+        assert_eq!(run_color(red), 0x00FF_0000, "CLR_RED");
+        assert_eq!(run_color(&rows[0].runs[0]), TEXT_COLOR);
+        assert_eq!(run_color(&rows[0].runs[2]), LINK_COLOR);
+    }
+
+    /// The help window's scroll bar follows the viewer: its range the rows
+    /// past the last page's top, its position the top row, its thumb the
+    /// visible part; its slider scrolls the viewer.
+    #[test]
+    fn the_scroll_bar_follows_the_viewer() {
+        use super::super::mutex_ext::MutexExt;
+        let l = super::super::Loader::new_mock();
+        let (view, sb) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let win = wm.create_window("F".into(), HWND_DESKTOP, 0);
+            let sb = wm.create_window(super::super::pm_scrollbar::CLASS_SCROLLBAR.into(), win, 0);
+            wm.get_window_mut(sb).unwrap().id = super::super::helpmgr::HELP_SCROLL_ID;
+            let view = wm.create_window(HELP_VIEW_CLASS.into(), win, 0);
+            wm.get_window_mut(view).unwrap().cy = 2 * HELP_VIEW_PAD + 4 * row_height();
+            let many: Vec<Line> = (0..10).map(|i| Line { indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
+            let mut v = HelpView::default();
+            v.show(ViewPage { lines: many, codepage: 850, ..Default::default() }, false);
+            v.relayout(300);
+            wm.help_views.insert(view, v);
+            (view, sb)
+        };
+        let bar = || l.shared.window_mgr.lock_or_recover().get_window(sb).unwrap().scrollbar.clone();
+        l.help_view_message(view, WM_VSCROLL, 0, SB_LINEDOWN << 16);
+        let s = bar();
+        assert_eq!((s.pos, s.first, s.last, s.thumb_size), (1, 0, 6, Some((4, 10))));
+        l.help_view_message(view, WM_VSCROLL, 0, (SB_SLIDERPOSITION << 16) | 5);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().help_views.get(view).unwrap().page.top, 5);
+        assert_eq!(bar().pos, 5);
     }
 
     #[test]

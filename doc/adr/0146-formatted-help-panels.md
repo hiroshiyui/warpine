@@ -35,3 +35,9 @@ The help window now shows a panel through a viewer, `WC_HELPVIEW` (`pm_helpview.
 - **Keys passed on.** Keys the viewer does not use go to the help window, as a button passes them to its owner.
 - **Warpine's own (unverified):** the link colour and the selection box; the keys; the history and its size; Esc going back; the margin cell's width.
 - **Tests.** `pm_helpview.rs`'s layout, hit-test, selection and history tests; `helpmgr.rs`'s `the_viewer_follows_links_and_goes_back`; the new sample `pm_helpview_test` (8 checks) with a golden picture. `WPHELP.HLP` gains "See also" links between its Objects, Folders and Data files panels.
+
+## Addendum (2026-12-03): colours and a scroll bar
+
+- **Colours.** Open Watcom's wipfc writes `:color fc= bc=` as escapes 0x13 and 0x14, each with one byte: PM's colour index (`CLR_BLUE` 1 … `CLR_PALEGRAY` 15, 0 for `default`), checked by compiling every colour name. A `Span` keeps both indices; an index above 15 reads as the default. The viewer draws a foreground colour in place of the text's (or a link's) colour and fills a background behind the run, in the default colour table's colours.
+- **Scroll bar.** The help window has a vertical `WC_SCROLLBAR` beside the viewer, owned by the window. The viewer sets its range, position and thumb size whenever it lays out or scrolls. The window passes the bar's `WM_VSCROLL` to the viewer: lines, pages, and the slider's position as the top row.
+- **Not yet:** `:font.` (escape 0x19, an index into the font table of the file's extended header, which the reader does not read yet), images, and `reftype=launch`.

@@ -45,8 +45,9 @@ const MAX_PANEL_NAME: usize = 256;
 const HELP_WINDOW_CX: i32 = 440;
 const HELP_WINDOW_CY: i32 = 320;
 const HELP_WINDOW_MARGIN: i32 = 4;
-/// The help window's viewer.
+/// The help window's viewer, and its scroll bar.
 const HELP_TEXT_ID: u32 = 1;
+pub const HELP_SCROLL_ID: u32 = 2;
 /// The contents window's title (unverified: Warpine's own).
 const HELP_CONTENTS_TITLE: &[u8] = b"Contents";
 const HELP_INDEX_TITLE: &[u8] = b"Index";
@@ -489,11 +490,24 @@ impl super::Loader {
                         f.y = (dh as i32 - HELP_WINDOW_CY) / 2;
                     }
                     let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
+                    // The viewer, and a vertical scroll bar at its right
+                    // whose notifications reach it through the window.
+                    let text_cy = HELP_WINDOW_CY - 2 * inset - CHROME_TITLE_H;
+                    let bar_w = super::pm_frame::FRAME_SCROLLBAR_W;
+                    let sb = wm.create_window(super::pm_scrollbar::CLASS_SCROLLBAR.to_string(), w, hmq);
+                    if let Some(c) = wm.get_window_mut(sb) {
+                        (c.x, c.y) = (HELP_WINDOW_CX - inset - bar_w, inset);
+                        (c.cx, c.cy) = (bar_w, text_cy);
+                        c.id = HELP_SCROLL_ID;
+                        c.style = SBS_VERT | WS_VISIBLE;
+                        c.visible = true;
+                        c.owner = w;
+                    }
                     let m = wm.create_window(super::pm_helpview::HELP_VIEW_CLASS.to_string(), w, hmq);
                     if let Some(c) = wm.get_window_mut(m) {
                         (c.x, c.y) = (inset, inset);
-                        c.cx = HELP_WINDOW_CX - 2 * inset;
-                        c.cy = HELP_WINDOW_CY - 2 * inset - CHROME_TITLE_H;
+                        c.cx = HELP_WINDOW_CX - 2 * inset - bar_w;
+                        c.cy = text_cy;
                         c.id = HELP_TEXT_ID;
                         c.style = WS_VISIBLE | WS_TABSTOP;
                         c.visible = true;
@@ -534,8 +548,18 @@ impl super::Loader {
     /// shown before, or hides it when there is none (unverified: IPF's
     /// viewer has a Previous action on Esc). `None` for other windows and
     /// messages.
-    pub(super) fn help_window_message(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<ApiResult> {
+    pub(super) fn help_window_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
         let cancel = msg == WM_COMMAND && mp1 & 0xFFFF == DID_CANCEL;
+        // The scroll bar's notifications scroll the viewer.
+        if msg == WM_VSCROLL && mp1 & 0xFFFF == HELP_SCROLL_ID {
+            let view = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                if !wm.help.is_help_window(hwnd) { return None; }
+                wm.find_child_by_id(hwnd, HELP_TEXT_ID).unwrap_or(0)
+            };
+            self.help_view_message(view, WM_VSCROLL, mp1, mp2);
+            return Some(ApiResult::Normal(0));
+        }
         if msg != WM_CLOSE && !cancel { return None; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if !wm.help.is_help_window(hwnd) { return None; }
@@ -718,7 +742,7 @@ impl super::Loader {
             // Each heading links to its panel.
             let lines = toc.iter().enumerate().filter(|(_, e)| !e.hidden).map(|(i, e)| ipf::Line {
                 indent: e.level.saturating_sub(1).saturating_mul(2),
-                spans: vec![ipf::Span { text: e.title.clone(), style: 0, link: Some(ipf::Link::Panel(i as u16)) }],
+                spans: vec![ipf::Span { text: e.title.clone(), link: Some(ipf::Link::Panel(i as u16)), ..Default::default() }],
             }).collect();
             let panel = Panel::new(HELP_CONTENTS_TITLE.to_vec(), lines, ipf::text_codepage(&data));
             return Ok(Panel { library: Some(name.to_string()), ..panel });
@@ -754,9 +778,9 @@ impl super::Loader {
 fn index_lines(entries: &[&super::ipf_file::IndexEntry], toc: &[super::ipf_file::TocEntry]) -> Vec<super::ipf_file::Line> {
     use super::ipf_file::{Line, Link, Span};
     entries.iter().map(|e| {
-        let mut spans = vec![Span { text: e.text.clone(), style: 0, link: Some(Link::Panel(e.toc)) }];
+        let mut spans = vec![Span { text: e.text.clone(), link: Some(Link::Panel(e.toc)), ..Default::default() }];
         if let Some(t) = toc.get(e.toc as usize).filter(|t| !t.title.eq_ignore_ascii_case(&e.text)) {
-            spans.push(Span { text: [b" - ".as_slice(), &t.title].concat(), style: 0, link: None });
+            spans.push(Span { text: [b" - ".as_slice(), &t.title].concat(), ..Default::default() });
         }
         Line { indent: if e.secondary { 2 } else { 0 }, spans }
     }).collect()
