@@ -57,7 +57,7 @@ _Screenshots captured from uncommitted changes on top of `53092fc` on 2026-12-03
 - **Multimedia and files:** `DosBeep` and MCI `waveaudio` through SDL3 audio; an HPFS-like VFS on host directories (case-insensitive names, extended attributes, locking), drive C: in `$XDG_DATA_HOME/warpine/drive_c`.
 - **Security:** a systemd scope per session, Landlock confinement and a seccomp filter per process, no-execute memory, supervisor-only system structures, read-only API thunks ([ADR-0111](doc/adr/0111-landlock-sandbox.md), 0113, 0116, 0124, 0131).
 - **Toolchains:** Open Watcom builds the test programs; GCC and clang build OS/2 programs through Warpine's SDK (`<os2.h>`, a C and C++ runtime, `os2rc`, `os2msg`, `somidl`, `lx-link`, GDB debugging at the source level); Rust guests through the `crates/`.
-- **Applications of its own:** the [Text Editor](apps/README.md) (`apps/textedit`, ADR-0148), with help panels, installed on drive C by `make -C apps install` (ADR-0150).
+- **Applications of its own:** the [Text Editor](apps/README.md) (`apps/textedit`, ADR-0148), with help panels, and `PING.EXE` (ADR-0152), installed on drive C by `make -C apps install` (ADR-0150).
 
 The [reference manual](doc/reference_manual.md) describes what each API does; the [compatibility chart](doc/compat/SOURCES.md) shows how much is there.
 
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2747 unit tests and 288 integration tests (these need /dev/kvm)
+cargo test                                  # 2751 unit tests and 289 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -156,6 +156,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 **Other sources**
 - [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](doc/os2_ordinals.md)); its compiler builds the test programs; its IPF compiler's [`wipfc` sources](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) and output give the INF / HLP layouts (ADR-0132, ADR-0146).
 - [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](doc/adr/0070-som-ordinals-from-osfree.md)); nothing else of it is used.
+- [RFC 791](https://www.rfc-editor.org/rfc/rfc791), [RFC 792](https://www.rfc-editor.org/rfc/rfc792) and [RFC 1071](https://www.rfc-editor.org/rfc/rfc1071) — the IPv4 header, ICMP and the Internet checksum, for raw ICMP sockets and `PING.EXE` (ADR-0152).
 - The [Universal Declaration of Human Rights](https://www.un.org/en/about-us/universal-declaration-of-human-rights) (United Nations) — the long text that `samples/pm_mle_scroll_test` scrolls through.
 - A [screenshot of OS/2 Warp 3](https://en.wikipedia.org/wiki/File:Os2-warp-3.png) (Wikipedia) — the default colours, measured from it (ADR-0149).
 - KDE's Breeze icons and cursors with their [SVG cursor format](https://github.com/KDE/breeze/blob/master/cursors/svg-cursor-format.md) (ADR-0147).

@@ -12,4 +12,10 @@ Build them with `make -C apps` (after `cargo build --bin lx_link --bin os2rc`; `
 
 The help library `textedit.hlp` is committed; after editing `textedit.ipf`, rebuild it with `make -C apps/textedit help` (the pinned Open Watcom `wipfc`, `./vendor/setup_watcom.sh`).
 
+| Tool | What it is |
+|---|---|
+| [`ping`](ping/) | **PING.EXE** (ADR-0152): `ping [-c count] [-s size] [-w seconds] host` sends ICMP echo requests through a raw ICMP socket (a Linux ping socket stands for it, no privileges needed) and prints each reply's time and TTL, then the statistics. |
+
+Command-line tools install into `C:\WARPINE\BIN`, which Warpine's default `PATH` names, so `ping 127.0.0.1` works in CMD.EXE after `make -C apps install`.
+
 The file manager is the Workplace Shell itself: its folders.

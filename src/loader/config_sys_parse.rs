@@ -36,7 +36,7 @@ pub const MAX_LIBPATH_DIR: usize = 260;
 /// `LIBPATH` without a `LIBPATH=` statement: the system DLL directory.
 pub const DEFAULT_LIBPATH: &[u8] = b"C:\\OS2\\DLL";
 /// The environment before CONFIG.SYS's `SET` statements (Warpine's).
-pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\", b"COMSPEC=C:\\CMD.EXE", b"OS=OS2", b"TMP=C:\\TMP"];
+pub const BASE_ENVIRONMENT: &[&[u8]] = &[b"PATH=C:\\;C:\\WARPINE\\BIN", b"COMSPEC=C:\\CMD.EXE", b"OS=OS2", b"TMP=C:\\TMP"];
 
 /// What Warpine takes from CONFIG.SYS.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]

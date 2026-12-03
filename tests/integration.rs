@@ -3039,6 +3039,62 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
     }
 }
 
+/// Whether this host lets an unprivileged process send ICMP echo requests
+/// (a raw socket, or a ping socket within `net.ipv4.ping_group_range`).
+fn icmp_allowed() -> bool {
+    for (ty, proto) in [(libc::SOCK_RAW, libc::IPPROTO_ICMP), (libc::SOCK_DGRAM, libc::IPPROTO_ICMP)] {
+        // SAFETY: plain socket(2); the descriptor is closed at once.
+        let fd = unsafe { libc::socket(libc::AF_INET, ty, proto) };
+        if fd >= 0 {
+            unsafe { libc::close(fd) };
+            return true;
+        }
+    }
+    false
+}
+
+/// PING.EXE (apps/ping, ADR-0152), built by GCC and clang and installed in
+/// C:\WARPINE\BIN: CMD.EXE finds it on the default PATH, and it pings the
+/// loopback address through a raw ICMP socket (a Linux ping socket stands
+/// for it) — three replies with their TTL and the statistics; an unknown
+/// host ends it with 2. Skipped where the host allows no ICMP sockets.
+#[test]
+fn ping_built_by_gcc_and_clang_pings_the_loopback_address() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    if !icmp_allowed() {
+        eprintln!("skipping ping: this host allows no ICMP sockets (net.ipv4.ping_group_range)");
+        return;
+    }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let drive_c = home.join("warpine").join("drive_c");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("DRIVE_C={}", drive_c.display())];
+        let out = Command::new("make").args(["-s", "-C", "apps/ping", "install"]).args(&vars).output().expect("make");
+        assert!(out.status.success(), "make ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(drive_c.join("WARPINE/BIN/PING.EXE").is_file());
+        let cmd = |line: &str| Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)
+            .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+        let out = cmd("ping -c 3 127.0.0.1");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("PING 127.0.0.1 (127.0.0.1): 56 data bytes"), "{compiler}:\n{text}");
+        for seq in 0..3 {
+            assert!(text.contains(&format!("64 bytes from 127.0.0.1: icmp_seq={seq} ttl=")), "{compiler}:\n{text}");
+        }
+        assert!(text.contains("3 packets transmitted, 3 packets received, 0% packet loss"), "{compiler}:\n{text}");
+        assert!(text.contains("round-trip min/avg/max = "), "{compiler}:\n{text}");
+        let out = cmd("ping -c 1 no-such-host.invalid");
+        assert!(String::from_utf8_lossy(&out.stdout).contains("ping: unknown host no-such-host.invalid"),
+                "{compiler}: {}", String::from_utf8_lossy(&out.stdout));
+    }
+}
+
 /// The Text Editor's help library (ADR-0150): `apps/textedit/textedit.hlp`
 /// is what the pinned wipfc compiles from `textedit.ipf`, byte for byte.
 #[test]

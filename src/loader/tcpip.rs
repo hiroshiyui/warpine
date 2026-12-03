@@ -241,6 +241,9 @@ pub struct SocketManager {
     pub host_cursor: usize,
     pub networks: Option<Vec<(String, u32)>>,
     pub net_cursor: usize,
+    /// Handles whose raw ICMP socket is a Linux ping socket
+    /// (`tcpip_icmp.rs`, ADR-0152).
+    pub ping: HashMap<u32, super::tcpip_icmp::PingSocket>,
 }
 
 impl Default for SocketManager {
@@ -264,6 +267,7 @@ impl SocketManager {
             host_cursor: 0,
             networks: None,
             net_cursor: 0,
+            ping: HashMap::new(),
         }
     }
 
@@ -282,7 +286,13 @@ impl SocketManager {
 
     /// Remove the handle mapping (does NOT close the fd; caller must do that).
     pub fn remove(&mut self, h: u32) -> Option<i32> {
+        self.ping.remove(&h);
         self.sockets.remove(&h)
+    }
+
+    /// Whether handle `h` is a raw ICMP socket kept as a ping socket.
+    pub fn is_ping(&self, h: u32) -> bool {
+        self.ping.contains_key(&h)
     }
 
     /// Set the last socket error code.
@@ -459,6 +469,18 @@ impl super::Loader {
         // Close-on-exec: a child process (DosExecPgm) must not keep the
         // socket open.
         let fd = unsafe { libc::socket(domain as i32, sock_type as i32 | libc::SOCK_CLOEXEC, protocol as i32) };
+        // A raw ICMP socket the kernel refuses (no CAP_NET_RAW): a ping
+        // socket stands for it (tcpip_icmp.rs, ADR-0152).
+        let refused = fd < 0 && matches!(last_errno(), libc::EPERM | libc::EACCES);
+        if refused && sock_type == libc::SOCK_RAW as u32 && protocol == super::tcpip_icmp::IPPROTO_ICMP
+            && let Ok(fd) = super::tcpip_icmp::open_ping_socket() {
+            let mut mgr = self.shared.socket_mgr.lock_or_recover();
+            mgr.clear_errno();
+            let h = mgr.alloc(fd);
+            mgr.ping.insert(h, Default::default());
+            debug!("  → handle 0x{:X} (fd {}, a ping socket for raw ICMP)", h, fd);
+            return h;
+        }
         if fd < 0 {
             let e = errno_to_soce(last_errno());
             self.shared.socket_mgr.lock_or_recover().set_errno(e);
@@ -738,6 +760,7 @@ impl super::Loader {
         debug!("send(s=0x{:X}, len={}, flags={})", s, len, flags);
         let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
         let data = self.read_guest_bytes(buf_ptr, len as usize);
+        self.note_ping_ident(s, &data);
         if self.so_waits_here(fd, libc::POLLOUT, flags) {
             return self.so_send_in_slices(fd, &data, flags);
         }
@@ -793,6 +816,7 @@ impl super::Loader {
         let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
         if let Err(e) = self.so_wait(fd, libc::POLLOUT, flags) { return self.so_fail(e); }
         let data = self.read_guest_bytes(buf_ptr, len as usize);
+        self.note_ping_ident(s, &data);
         let sent = if to_ptr != 0 && tolen > 0 {
             let addr = match self.read_sockaddr_in(to_ptr, tolen) {
                 Ok(a) => a,
@@ -832,6 +856,9 @@ impl super::Loader {
         let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
         let Some(mut buf) = self.so_recv_buffer(buf_ptr, len) else { return SOCK_ERROR; };
         if let Err(e) = self.so_wait(fd, libc::POLLIN, flags) { return self.so_fail(e); }
+        if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
+            return self.ping_recv(s, fd, buf_ptr, buf.len(), flags, 0, 0);
+        }
         // SAFETY: `buf` is a live host buffer of `buf.len()` bytes.
         let received = unsafe {
             libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags as i32)
@@ -883,6 +910,9 @@ impl super::Loader {
         let mut from_len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
 
         if let Err(e) = self.so_wait(fd, libc::POLLIN, flags) { return self.so_fail(e); }
+        if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
+            return self.ping_recv(s, fd, buf_ptr, buf.len(), flags, from_ptr, fromlen_ptr);
+        }
         let received = unsafe {
             libc::recvfrom(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(),
                 flags as i32,
@@ -907,6 +937,44 @@ impl super::Loader {
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         received as u32
+    }
+
+    /// A raw ICMP socket kept as a ping socket: note the identifier of an
+    /// echo request the program sends, to give it back in the replies.
+    fn note_ping_ident(&self, s: u32, data: &[u8]) {
+        let mut mgr = self.shared.socket_mgr.lock_or_recover();
+        if let (Some(p), Some(id)) = (mgr.ping.get_mut(&s), super::tcpip_icmp::echo_ident(data)) {
+            p.ident = Some(id);
+        }
+    }
+
+    /// `recv` / `recvfrom` on a raw ICMP socket kept as a ping socket: the
+    /// message as a raw socket gives it, an IP header first, cut to the
+    /// guest's `len` bytes; the sender to `from_ptr` when given.
+    #[allow(clippy::too_many_arguments)]
+    fn ping_recv(&self, s: u32, fd: i32, buf_ptr: u32, len: usize, flags: u32, from_ptr: u32, fromlen_ptr: u32) -> u32 {
+        use super::tcpip_icmp as icmp;
+        let (msg, from, ttl) = match icmp::receive(fd, MAX_SOCKET_BUF, flags as i32) {
+            Ok(r) => r,
+            Err(e) => {
+                self.shared.socket_mgr.lock_or_recover().set_errno(errno_to_soce(e));
+                return SOCK_ERROR;
+            }
+        };
+        let ident = self.shared.socket_mgr.lock_or_recover().ping.get(&s).and_then(|p| p.ident);
+        let mut datagram = icmp::raw_datagram(&msg, from, icmp::local_address(fd), ttl, ident);
+        datagram.truncate(len);
+        if !self.so_recv_deliver(buf_ptr, &datagram) { return SOCK_ERROR; }
+        if from_ptr != 0 && fromlen_ptr != 0 {
+            let mut addr = [0u8; SOCKADDR_IN_LEN];
+            addr[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+            addr[4..8].copy_from_slice(&from);
+            let guest_len = (self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize).min(SOCKADDR_IN_LEN);
+            self.guest_write_bytes(from_ptr, &addr[..guest_len]);
+            let _ = self.guest_write::<u32>(fromlen_ptr, SOCKADDR_IN_LEN as u32);
+        }
+        self.shared.socket_mgr.lock_or_recover().clear_errno();
+        datagram.len() as u32
     }
 
     // ── shutdown (ordinal 17) ─────────────────────────────────────────────────
