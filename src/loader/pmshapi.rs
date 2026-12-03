@@ -142,7 +142,7 @@ impl ProfileTable {
     }
 
     /// The profiles `hini` reads, loaded.
-    fn load_all(&self, dm: &DriveManager, hini: u32) -> PrfResult<Vec<Profile>> {
+    pub(crate) fn load_all(&self, dm: &DriveManager, hini: u32) -> PrfResult<Vec<Profile>> {
         self.read_paths(hini)?.iter()
             .map(|p| profile::load(dm, p).map_err(store_error))
             .collect()
@@ -233,11 +233,10 @@ impl super::Loader {
         if ptr == 0 {
             return Ok(None);
         }
-        let avail = self.shared.guest_mem.size().saturating_sub(ptr as usize);
-        let len = avail.min(MAX_PROFILE_VALUE + 1);
-        let bytes = self.guest_read_bytes(ptr, len).ok_or(PMERR_INVALID_PARM)?;
-        let n = bytes.iter().position(|&b| b == 0).ok_or(PMERR_INVALID_PARM)?;
-        Ok(Some(bytes[..n].to_vec()))
+        // A page at a time: one read of the whole bound failed for a short
+        // string just below memory the guest cannot read (code review
+        // 2026-12-03).
+        self.guest_cstr(ptr, MAX_PROFILE_VALUE).map(Some).ok_or(PMERR_INVALID_PARM)
     }
 
     /// The process's profile table, locked, with the session's user profile
@@ -274,12 +273,12 @@ impl super::Loader {
             for (off, name) in [(0, user.as_str()), (8, SYSTEM_PROFILE_PATH)] {
                 let mut bytes = super::codepage::cp_encode(name, cp);
                 bytes.push(0);
-                let cch = self.guest_read::<u32>(p_profile + off).ok_or(PMERR_INVALID_PARM)?;
+                let cch = self.guest_read::<u32>(p_profile.wrapping_add(off)).ok_or(PMERR_INVALID_PARM)?;
                 if cch == 0 {
-                    self.guest_write::<u32>(p_profile + off, bytes.len() as u32);
+                    self.guest_write::<u32>(p_profile.wrapping_add(off), bytes.len() as u32);
                     continue;
                 }
-                let psz = self.guest_read::<u32>(p_profile + off + 4).ok_or(PMERR_INVALID_PARM)?;
+                let psz = self.guest_read::<u32>(p_profile.wrapping_add(off).wrapping_add(4)).ok_or(PMERR_INVALID_PARM)?;
                 if bytes.len() > cch as usize {
                     fits = false;
                     bytes.truncate(cch as usize - 1);
@@ -316,7 +315,7 @@ impl super::Loader {
             if p_profile == 0 { return Err(PMERR_INVALID_PARM); }
             let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
             let name_at = |off: u32| -> PrfResult<String> {
-                let psz = self.guest_read::<u32>(p_profile + off + 4).ok_or(PMERR_INVALID_PARM)?;
+                let psz = self.guest_read::<u32>(p_profile.wrapping_add(off).wrapping_add(4)).ok_or(PMERR_INVALID_PARM)?;
                 let raw = self.prf_string(psz)?.filter(|n| !n.is_empty()).ok_or(PMERR_INVALID_PARM)?;
                 Ok(super::codepage::cp_decode(&raw, cp))
             };

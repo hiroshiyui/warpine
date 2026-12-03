@@ -57,15 +57,45 @@ const MAX_QUEUED: usize = 64 * 1024;
 struct Store<'a> {
     profiles: &'a ProfileTable,
     dm: &'a DriveManager,
+    /// The process codepage: file names' keys upper-case only its
+    /// single-byte characters.
+    cp: u32,
+    /// The user profile as last read, until the next write (code review
+    /// 2026-12-03: every probe of a handle read the whole file again).
+    cache: std::cell::RefCell<Option<Vec<super::profile::Profile>>>,
 }
 
 impl Store<'_> {
     fn get(&self, app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
-        self.profiles.query_value(self.dm, HINI_USERPROFILE, app, key).ok()
+        let mut cache = self.cache.borrow_mut();
+        if cache.is_none() {
+            *cache = Some(self.profiles.load_all(self.dm, HINI_USERPROFILE).ok()?);
+        }
+        cache.as_ref()?.iter().find_map(|p| p.get(app, key).map(<[u8]>::to_vec))
     }
 
     fn put(&self, app: &[u8], key: &[u8], value: Option<&[u8]>) -> bool {
+        *self.cache.borrow_mut() = None;
         self.profiles.write(self.dm, HINI_USERPROFILE, app, Some(key), value).is_ok()
+    }
+
+    /// The key of a file name: its single-byte letters in upper case, a
+    /// double-byte character's bytes as they are (code review 2026-12-03:
+    /// upper-casing a trail byte made two names one key).
+    fn file_key(&self, path: &[u8]) -> Vec<u8> {
+        let mut out = Vec::with_capacity(path.len());
+        let mut i = 0;
+        while i < path.len() {
+            let b = path[i];
+            if super::locale::is_dbcs_lead_byte(b, self.cp) && i + 1 < path.len() {
+                out.extend_from_slice(&path[i..i + 2]);
+                i += 2;
+            } else {
+                out.push(b.to_ascii_uppercase());
+                i += 1;
+            }
+        }
+        out
     }
 
     fn stored(&self, h: u32) -> bool {
@@ -92,7 +122,7 @@ impl Store<'_> {
     /// The handle of the file or directory at fully qualified `path`
     /// (given at its first request, kept in the user profile).
     fn file_handle(&self, path: &[u8]) -> Option<u32> {
-        let key = path.to_ascii_uppercase();
+        let key = self.file_key(path);
         if let Some(h) = self.get(APP_FILE_HANDLES, &key).and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok()) {
             return Some(u32::from_le_bytes(h));
         }
@@ -120,7 +150,7 @@ impl Store<'_> {
     /// no handle is at or under `old`.
     fn follow_move(&self, old: &[u8], new: &[u8]) {
         let Ok(keys) = self.profiles.query_names(self.dm, HINI_USERPROFILE, Some(APP_FILE_HANDLES)) else { return };
-        let old_key = old.to_ascii_uppercase();
+        let old_key = self.file_key(old);
         let moved: Vec<(Vec<u8>, u32, Vec<u8>)> = keys.split(|&b| b == 0)
             .filter(|k| k.starts_with(&old_key) && matches!(k.get(old_key.len()), None | Some(b'\\')))
             .filter_map(|k| {
@@ -136,7 +166,7 @@ impl Store<'_> {
             self.put(APP_FILE_HANDLES, key, None);
         }
         for (_, h, to) in &moved {
-            let key = to.to_ascii_uppercase();
+            let key = self.file_key(to);
             if let Some(stale) = self.get(APP_FILE_HANDLES, &key).and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok()) {
                 self.put(APP_FILE_PATHS, setup::handle_key(u32::from_le_bytes(stale)).as_bytes(), None);
             }
@@ -188,7 +218,8 @@ impl Loader {
     fn with_wps_store<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
         let profiles = self.shared.profiles.lock_or_recover();
         let dm = self.shared.drive_mgr.lock_or_recover();
-        f(&Store { profiles: &profiles, dm: &dm })
+        let cp = self.process_codepage();
+        f(&Store { profiles: &profiles, dm: &dm, cp, cache: Default::default() })
     }
 
     /// After `DosMove` of `old` to `new` (fully qualified): the file
