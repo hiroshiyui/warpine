@@ -26,7 +26,7 @@ use crate::gui::damage::Rect;
 use crate::loader::MutexExt;
 
 use super::{copy_rect, cursor_clip, painted_parts, partial_upload, Scene, SceneFrame};
-use super::super::{draw_placed_frame, DESKTOP_BG, MENU_DROPDOWN_W};
+use super::super::{draw_placed_frame, desktop_bg, MENU_DROPDOWN_W};
 
 /// A pixmap this process shares with the server, by id.
 struct Shared {
@@ -162,7 +162,7 @@ impl RemoteDesktop {
             // The whole picture at the origin, without the pull-down.
             let local = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
             self.scratch.clear();
-            self.scratch.resize(w as usize * h as usize, DESKTOP_BG);
+            self.scratch.resize(w as usize * h as usize, desktop_bg());
             draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h));
             if let Some(c) = &f.cursor {
                 c.apply(&mut self.scratch, w as usize, (local.client.x0, local.client.y0), fb.height,

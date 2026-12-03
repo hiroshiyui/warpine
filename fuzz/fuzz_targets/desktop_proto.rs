@@ -26,6 +26,7 @@ mod loader {
         pub const SWP_MINIMIZE: u32 = 0x0400;
         pub const SWP_MAXIMIZE: u32 = 0x0800;
         pub const SWP_RESTORE: u32 = 0x1000;
+        pub const SYSCLR_CSYSCOLORS: u32 = 41;
     }
 }
 

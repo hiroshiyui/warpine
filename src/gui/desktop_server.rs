@@ -156,6 +156,9 @@ struct Server {
     full: bool,
     last_compose: Instant,
     clipboard: String,
+    /// The session's system colours (ADR-0154): what programs set with
+    /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
+    sys_colors: crate::loader::pm_syscolor::SysColorTable,
     script: Option<GuiScript>,
     /// Scripted input due while a dump waits.
     script_backlog: VecDeque<gui_script::Input>,
@@ -200,7 +203,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), outstanding: None,
             next_token: 1, damage: Vec::new(), full: true,
             last_compose: now.checked_sub(FRAME_INTERVAL).unwrap_or(now),
-            clipboard: String::new(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), sys_colors: Default::default(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -416,6 +419,9 @@ impl Server {
             Incoming::Connected { slot, conn } => {
                 let c = Client { conn, pixmaps: HashMap::new(), unresponsive: false };
                 c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
+                if !self.sys_colors.is_default() {
+                    c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
+                }
                 // The desktop window may have been resized since Welcome.
                 let (w, h) = self.comp.size();
                 if (w, h) != crate::loader::constants::desktop_size() {
@@ -476,6 +482,24 @@ impl Server {
                 self.clipboard = text.clone();
                 for (s, c) in &self.clients {
                     if *s != slot { c.send(&ServerMsg::Clipboard(text.clone())); }
+                }
+            }
+            ClientMsg::SysColors { options, pairs } => {
+                use crate::loader::constants::{LCOL_RESET, SYSCLR_BACKGROUND};
+                use crate::loader::pm_syscolor::sys_color_slot;
+                if pairs.iter().any(|&(clr, _)| sys_color_slot(clr).is_none()) {
+                    return Err("a system colour index out of range".into());
+                }
+                if options & LCOL_RESET != 0 { self.sys_colors.reset(); }
+                for (clr, rgb) in pairs {
+                    self.sys_colors.set(clr, rgb);
+                }
+                if self.sys_colors.get(SYSCLR_BACKGROUND).is_some_and(super::sdl_renderer::set_desktop_bg) {
+                    self.full = true;
+                }
+                let colors = self.sys_colors.snapshot();
+                for (s, c) in &self.clients {
+                    if *s != slot { c.send(&ServerMsg::SysColors { options, colors: colors.clone() }); }
                 }
             }
             ClientMsg::Capture(on) => {

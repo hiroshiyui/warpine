@@ -12,7 +12,7 @@
 
 /// Protocol version, checked in `Hello` / `Welcome` (11 was the
 /// experimental modern theme's, with `Item::rounded`).
-pub const PROTOCOL_VERSION: u32 = 12;
+pub const PROTOCOL_VERSION: u32 = 13;
 /// Largest packet either side sends or accepts.
 pub const MAX_MESSAGE: usize = 128 * 1024;
 /// Most items (frame pictures and pull-downs) in one `Update`.
@@ -38,6 +38,9 @@ pub fn slot_address(slot: u32) -> u32 {
 
 /// Most switch-list entries in one reply (the session's whole list).
 pub const MAX_SWITCHES: usize = 256;
+/// The session's system colour table (ADR-0154): its `SYSCLR_CSYSCOLORS`
+/// entries, the most index–colour pairs a change carries.
+pub const SYS_COLORS: usize = crate::loader::constants::SYSCLR_CSYSCOLORS as usize;
 
 /// Longest window class name, in bytes.
 pub const MAX_NAME: usize = 256;
@@ -327,6 +330,10 @@ pub enum ClientMsg {
     Call { id: u32, hwnd: u32, call: WinCall },
     /// The answer to `Called { id }`.
     Answer { id: u64, reply: WinReply },
+    /// `WinSetSysColors` changed this program's system colours
+    /// (ADR-0154): `options` as it gave them (`LCOL_RESET` first), then
+    /// each changed `(SYSCLR_* index, RGB)`, at most [`SYS_COLORS`].
+    SysColors { options: u32, pairs: Vec<(i32, u32)> },
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -379,6 +386,10 @@ pub enum ServerMsg {
     Answered { id: u32, reply: WinReply },
     /// The session's active frame is now `frame` (0: none).
     Active { frame: u32 },
+    /// The session's system colours (ADR-0154): all [`SYS_COLORS`] of
+    /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
+    /// change, for `WM_SYSCOLORCHANGE`.
+    SysColors { options: u32, colors: Vec<u32> },
 }
 
 /// Why a packet was refused.
@@ -713,6 +724,7 @@ mod tag {
     pub const FLUSH_DONE: u16 = 11;
     pub const CALL: u16 = 12;
     pub const ANSWER: u16 = 13;
+    pub const SYS_COLORS: u16 = 14;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -724,6 +736,7 @@ mod tag {
     pub const CALLED: u16 = 107;
     pub const ANSWERED: u16 = 108;
     pub const ACTIVE: u16 = 109;
+    pub const S_SYS_COLORS: u16 = 110;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -828,6 +841,13 @@ impl ClientMsg {
             ClientMsg::FlushDone { token } => { w = Writer::new(tag::FLUSH_DONE); w.u64(*token); }
             ClientMsg::Call { id, hwnd, call } => { w = Writer::new(tag::CALL); w.u32(*id); w.u32(*hwnd); w.call(call); }
             ClientMsg::Answer { id, reply } => { w = Writer::new(tag::ANSWER); w.u64(*id); w.reply(reply); }
+            ClientMsg::SysColors { options, pairs } => {
+                w = Writer::new(tag::SYS_COLORS);
+                w.u32(*options);
+                let pairs = &pairs[..pairs.len().min(SYS_COLORS)];
+                w.u16(pairs.len() as u16);
+                for &(clr, rgb) in pairs { w.i32(clr); w.u32(rgb); }
+            }
         }
         finish(w)
     }
@@ -871,6 +891,12 @@ impl ClientMsg {
             tag::FLUSH_DONE => ClientMsg::FlushDone { token: r.u64()? },
             tag::CALL => ClientMsg::Call { id: r.u32()?, hwnd: r.u32()?, call: r.call()? },
             tag::ANSWER => ClientMsg::Answer { id: r.u64()?, reply: r.reply()? },
+            tag::SYS_COLORS => {
+                let options = r.u32()?;
+                let n = r.count(SYS_COLORS)?;
+                let pairs = (0..n).map(|_| Ok((r.i32()?, r.u32()?))).collect::<Result<_, _>>()?;
+                ClientMsg::SysColors { options, pairs }
+            }
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -920,6 +946,13 @@ impl ServerMsg {
             ServerMsg::Called { id, hwnd, call } => { w = Writer::new(tag::CALLED); w.u64(*id); w.u32(*hwnd); w.call(call); }
             ServerMsg::Answered { id, reply } => { w = Writer::new(tag::ANSWERED); w.u32(*id); w.reply(reply); }
             ServerMsg::Active { frame } => { w = Writer::new(tag::ACTIVE); w.u32(*frame); }
+            ServerMsg::SysColors { options, colors } => {
+                w = Writer::new(tag::S_SYS_COLORS);
+                w.u32(*options);
+                let colors = &colors[..colors.len().min(SYS_COLORS)];
+                w.u16(colors.len() as u16);
+                for &rgb in colors { w.u32(rgb); }
+            }
         }
         finish(w)
     }
@@ -962,6 +995,12 @@ impl ServerMsg {
             tag::CALLED => ServerMsg::Called { id: r.u64()?, hwnd: r.u32()?, call: r.call()? },
             tag::ANSWERED => ServerMsg::Answered { id: r.u32()?, reply: r.reply()? },
             tag::ACTIVE => ServerMsg::Active { frame: r.u32()? },
+            tag::S_SYS_COLORS => {
+                let options = r.u32()?;
+                if r.count(SYS_COLORS)? != SYS_COLORS { return Err(DecodeError::BadValue); }
+                let colors = (0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?;
+                ServerMsg::SysColors { options, colors }
+            }
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1035,6 +1074,8 @@ mod tests {
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
             ClientMsg::Answer { id: 7, reply: WinReply::Failed },
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
+            ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
+            ClientMsg::SysColors { options: 1, pairs: Vec::new() },
             ClientMsg::Answer { id: 9, reply: WinReply::Info(Box::new(info())) },
             ClientMsg::Answer { id: 10, reply: WinReply::Handles(vec![0x20_1000, 0x20_1001]) },
             ClientMsg::Answer { id: 11, reply: WinReply::Handles(Vec::new()) },
@@ -1064,6 +1105,7 @@ mod tests {
             ServerMsg::Answered { id: 3, reply: WinReply::Info(Box::new(info())) },
             ServerMsg::Answered { id: 4, reply: WinReply::Value(0) },
             ServerMsg::Active { frame: 0x30_1000 },
+            ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
         ]
     }
 
@@ -1215,6 +1257,20 @@ mod tests {
 
     fn handle_slot_of(h: u32) -> Option<u32> {
         crate::loader::pm_types::handle_slot(h)
+    }
+
+    /// A system colour change carries at most the table's entries; the
+    /// session's table exactly them (ADR-0154).
+    #[test]
+    fn system_colours_are_bounded() {
+        let many = ClientMsg::SysColors { options: 0, pairs: vec![(1, 2); SYS_COLORS + 5] };
+        let ClientMsg::SysColors { pairs, .. } = ClientMsg::decode(&many.encode()).unwrap() else { panic!() };
+        assert_eq!(pairs.len(), SYS_COLORS, "cut to the table's size");
+        let mut short = ServerMsg::SysColors { options: 0, colors: vec![0; SYS_COLORS] }.encode();
+        let n = short.len();
+        short[6] = (SYS_COLORS - 1) as u8; // the count, after the tag and the options
+        short.truncate(n - 4);
+        assert_eq!(ServerMsg::decode(&short), Err(DecodeError::BadValue), "a table with an entry missing");
     }
 
     #[test]

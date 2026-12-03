@@ -143,6 +143,25 @@ impl SysColorTable {
         }
     }
 
+    /// Every colour, from `SYSCLR_SHADOWHILITEBGND` on (the session's
+    /// table as the desktop server sends it, ADR-0154).
+    pub fn snapshot(&self) -> Vec<u32> {
+        self.colors.iter().map(|c| c.load(Ordering::Relaxed)).collect()
+    }
+
+    /// Take every colour from `colors` (a [`snapshot`](Self::snapshot));
+    /// extra or missing entries are left alone.
+    pub fn set_all(&self, colors: &[u32]) {
+        for (slot, &rgb) in self.colors.iter().zip(colors) {
+            slot.store(rgb & 0x00FF_FFFF, Ordering::Relaxed);
+        }
+    }
+
+    /// Whether every colour has its default value.
+    pub fn is_default(&self) -> bool {
+        self.colors.iter().zip(DEFAULT_SYS_COLORS.iter()).all(|(c, &(_, rgb))| c.load(Ordering::Relaxed) == rgb)
+    }
+
     /// The default value of `clr`.
     pub fn default_of(clr: i32) -> Option<u32> {
         sys_color_slot(clr).map(|i| DEFAULT_SYS_COLORS[i].1)
@@ -240,10 +259,20 @@ impl super::Loader {
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if options & LCOL_RESET != 0 { wm.sys_colors.reset(); }
-        for (clr, rgb) in pairs {
+        for &(clr, rgb) in &pairs {
             wm.sys_colors.set(clr, rgb);
         }
         wm.broadcast_sys_color_change(options);
+        // The session's other programs and the desktop follow (ADR-0154):
+        // through the GUI thread to the desktop server, each index once
+        // with its value now.
+        if let Some(tx) = &wm.gui_tx {
+            let mut changed: Vec<i32> = pairs.iter().map(|&(clr, _)| clr).collect();
+            changed.sort_unstable();
+            changed.dedup();
+            let pairs = changed.into_iter().filter_map(|clr| Some((clr, wm.sys_colors.get(clr)?))).collect();
+            let _ = tx.send(crate::gui::GUIMessage::SysColors { options, pairs });
+        }
         ApiResult::Normal(1)
     }
 
@@ -294,6 +323,24 @@ mod tests {
         for (i, &v) in values.iter().enumerate() {
             loader.guest_write::<u32>(DATA + 4 * i as u32, v).unwrap();
         }
+    }
+
+    /// The table as the desktop server sends it and a program takes it
+    /// (ADR-0154).
+    #[test]
+    fn the_table_travels_whole() {
+        let a = SysColorTable::default();
+        assert!(a.is_default());
+        a.set(SYSCLR_BACKGROUND, 0x0040_5060);
+        assert!(!a.is_default());
+        let b = SysColorTable::default();
+        b.set_all(&a.snapshot());
+        assert_eq!(b.get(SYSCLR_BACKGROUND), Some(0x0040_5060));
+        assert_eq!(b.snapshot(), a.snapshot());
+        b.set_all(&[0xFF12_3456]);
+        assert_eq!(b.get(SYSCLR_SHADOWHILITEBGND), Some(0x0012_3456), "masked to 24 bits");
+        b.reset();
+        assert!(b.is_default());
     }
 
     #[test]

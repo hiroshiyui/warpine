@@ -13,6 +13,10 @@ use std::time::Duration;
 pub enum GUIMessage {
     /// Copy `text` to the host system clipboard.
     SetClipboardText(String),
+    /// `WinSetSysColors` changed the system colours (ADR-0154): `options`
+    /// and each changed `(SYSCLR_* index, RGB)`, for the desktop server, or
+    /// the desktop's background when this process draws it.
+    SysColors { options: u32, pairs: Vec<(i32, u32)> },
     /// Ask the SDL backend to capture the mouse (`MouseUtil::capture`).
     /// `hwnd` is the capturing window (0 = release capture).
     SetMouseCapture(u32),

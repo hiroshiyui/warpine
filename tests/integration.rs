@@ -5117,6 +5117,22 @@ fn gui_pm_syscolor_test_controls_follow_the_system_colours() {
         "14000 quit\n");
 }
 
+/// The session's system colours (ADR-0154): pm_session_colors_test starts
+/// itself again as a second program that calls WinSetSysColors; the first,
+/// which never does, gets WM_SYSCOLORCHANGE and reads the new colours, and
+/// the desktop server draws the desktop in the new SYSCLR_BACKGROUND.
+#[test]
+fn gui_system_colours_are_the_sessions() {
+    let sample = "samples/pm_session_colors_test/pm_session_colors_test.exe";
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("desktop.ppm");
+    let steps = format!("8000 dump {}\n8500 quit\n", dump.display());
+    if !assert_scripted_checks_pass_env(sample, "pm_session_colors_test", 5, &steps, &[]) { return; }
+    let (w, _h, rgb) = parse_ppm(&std::fs::read(&dump).expect("the desktop dump"));
+    let at = |x: usize, y: usize| { let i = (y * w + x) * 3; (rgb[i] as u32) << 16 | (rgb[i + 1] as u32) << 8 | rgb[i + 2] as u32 };
+    assert_eq!(at(w - 5, 5), 0x0040_5060, "the desktop in the setter's SYSCLR_BACKGROUND");
+}
+
 /// pm_syscolor_test's window after the change: the menu bar in SYSCLR_MENU
 /// as well as the controls in their new colours.
 #[test]

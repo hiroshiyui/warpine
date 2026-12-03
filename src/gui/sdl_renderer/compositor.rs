@@ -33,7 +33,7 @@ use crate::gui::cursor::CursorMark;
 use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
 use crate::gui::surface::{MAX_SURFACE_DIM, SharedSurface};
 use crate::loader::MutexExt;
-use super::{ChromeCache, FramePlacement, DESKTOP_BG, MENU_DROPDOWN_W, draw_placed_frame};
+use super::{ChromeCache, FramePlacement, desktop_bg, MENU_DROPDOWN_W, draw_placed_frame};
 
 mod remote;
 pub(super) use remote::RemoteDesktop;
@@ -221,7 +221,8 @@ fn frect(r: Rect) -> FRect {
 }
 
 fn bg_color() -> Color {
-    Color::RGB((DESKTOP_BG >> 16) as u8, (DESKTOP_BG >> 8) as u8, DESKTOP_BG as u8)
+    let bg = desktop_bg();
+    Color::RGB((bg >> 16) as u8, (bg >> 8) as u8, bg as u8)
 }
 
 // ── Software ──────────────────────────────────────────────────────────────
@@ -249,7 +250,7 @@ impl SoftwareCompositor {
             Box::leak(Box::new(canvas.texture_creator()));
         let texture = xrgb_texture(creator, w, h).expect("Failed to create desktop texture");
         let n = (w as usize).saturating_mul(h as usize);
-        SoftwareCompositor { canvas, creator, texture, buffer: vec![DESKTOP_BG; n], width: w, height: h }
+        SoftwareCompositor { canvas, creator, texture, buffer: vec![desktop_bg(); n], width: w, height: h }
     }
 
     /// Upload the `damaged` parts of `buffer` to the texture and present.
@@ -282,7 +283,7 @@ impl Compositor for SoftwareCompositor {
         self.width  = w;
         self.height = h;
         self.texture = xrgb_texture(self.creator, w, h).expect("Failed to create desktop texture");
-        self.buffer = vec![DESKTOP_BG; (w as usize).saturating_mul(h as usize)];
+        self.buffer = vec![desktop_bg(); (w as usize).saturating_mul(h as usize)];
     }
 
     /// Each damaged rectangle is filled with the desktop background and the
@@ -291,7 +292,7 @@ impl Compositor for SoftwareCompositor {
     fn compose(&mut self, scene: &Scene) -> Duration {
         let dw = self.width as usize;
         for &r in scene.damage.rects() {
-            fill_clipped(&mut self.buffer, dw, r, r, DESKTOP_BG);
+            fill_clipped(&mut self.buffer, dw, r, r, desktop_bg());
             for (i, f) in scene.frames.iter().enumerate() {
                 let p = f.placement;
                 let visible = p.extent().intersect(&r);
@@ -358,7 +359,7 @@ impl PixmapCompositor {
         let dw = sw.width as usize;
         let mut row = Vec::new();
         for &r in damage.rects() {
-            fill_clipped(&mut sw.buffer, dw, r, r, DESKTOP_BG);
+            fill_clipped(&mut sw.buffer, dw, r, r, desktop_bg());
             for it in items {
                 let bounds = Rect::at(0, 0, it.pixmap.width() as i32, it.pixmap.height() as i32);
                 for part in it.parts {
@@ -574,7 +575,7 @@ impl LayeredCompositor {
             // has its own texture), and upload all of it.
             let local = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
             self.scratch.clear();
-            self.scratch.resize(w as usize * h as usize, DESKTOP_BG);
+            self.scratch.resize(w as usize * h as usize, desktop_bg());
             draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h));
             if let Some(c) = &f.cursor {
                 c.apply(&mut self.scratch, w as usize, (local.client.x0, local.client.y0), fb.height,
@@ -716,7 +717,7 @@ impl Compositor for LayeredCompositor {
             Ok(s) => s,
             Err(e) => {
                 warn!("[GUI] cannot read the desktop back: {e}");
-                return (vec![DESKTOP_BG; self.width as usize * self.height as usize],
+                return (vec![desktop_bg(); self.width as usize * self.height as usize],
                         self.width, self.height);
             }
         };

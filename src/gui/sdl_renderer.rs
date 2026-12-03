@@ -48,8 +48,21 @@ use super::surface::{SharedSurface, Surface};
 
 // ── VDR-A: Single-surface desktop renderer ────────────────────────────────
 
-/// Desktop background colour (Warp 3's teal, ADR-0149).
-const DESKTOP_BG: u32 = crate::loader::constants::WARP3_DESKTOP;
+/// The desktop background's colour, `SYSCLR_BACKGROUND` of the session's
+/// system colours (ADR-0154; Warp 3's teal by default, ADR-0149). One per
+/// process: the process that draws the desktop (the desktop server, or a
+/// program with its own desktop) sets it when the colours change.
+static DESKTOP_BG: std::sync::atomic::AtomicU32 =
+    std::sync::atomic::AtomicU32::new(crate::loader::constants::WARP3_DESKTOP);
+
+/// The desktop background's colour now.
+pub(super) fn desktop_bg() -> u32 { DESKTOP_BG.load(std::sync::atomic::Ordering::Relaxed) }
+
+/// Set the desktop background's colour; whether it changed (the desktop
+/// is then to be drawn again).
+pub(super) fn set_desktop_bg(rgb: u32) -> bool {
+    DESKTOP_BG.swap(rgb & 0x00FF_FFFF, std::sync::atomic::Ordering::Relaxed) != rgb & 0x00FF_FFFF
+}
 
 // ── Event loop pacing ─────────────────────────────────────────────────────
 
@@ -1824,6 +1837,13 @@ impl SdlRenderer {
                 ServerMsg::Active { frame } => {
                     shared.window_mgr.lock_or_recover().session_active = frame;
                 }
+                // Another program changed the session's system colours
+                // (ADR-0154): this program's windows follow.
+                ServerMsg::SysColors { options, colors } => {
+                    let mut wm = shared.window_mgr.lock_or_recover();
+                    wm.sys_colors.set_all(&colors);
+                    wm.broadcast_sys_color_change(options);
+                }
                 ServerMsg::Quit => return false,
                 // Calls and answers are handled by the link's reader thread.
                 ServerMsg::Welcome { .. } | ServerMsg::Called { .. } | ServerMsg::Answered { .. } => {}
@@ -2537,6 +2557,15 @@ impl PmRenderer for SdlRenderer {
                 let _ = self.set_host_clipboard(&text);
                 self.cached_clipboard = text;
             }
+            GUIMessage::SysColors { options, pairs } => match &self.host {
+                Host::Remote(r) => {
+                    r.link().send(&crate::desktop::proto::ClientMsg::SysColors { options, pairs }, None);
+                }
+                Host::Local(_) => {
+                    let bg = shared.window_mgr.lock_or_recover().sys_colors.get(crate::loader::constants::SYSCLR_BACKGROUND);
+                    if bg.is_some_and(set_desktop_bg) { self.force_full = true; }
+                }
+            },
             GUIMessage::SetMouseCapture(hwnd) => {
                 // hwnd == 0 releases capture; any other value acquires it.
                 match &self.host {
@@ -4646,7 +4675,7 @@ mod compositor_tests {
     #[test]
     fn placed_frame_is_drawn_only_inside_the_clip() {
         let (dw, dh) = (64usize, 48usize);
-        let mut buf = vec![DESKTOP_BG; dw * dh];
+        let mut buf = vec![desktop_bg(); dw * dh];
         let mut fb = Surface::new(40, 20);
         fb.buffer.fill(0x00_1234);
         let mut chrome = ChromeCache::new();
@@ -4659,7 +4688,7 @@ mod compositor_tests {
         // Frame top is 48 - 4 - 42 = 2; (22, 5) is title bar right of the text.
         assert_eq!(px(22, 5), CHROME_TITLE_ACTIVE, "title bar inside the clip");
         assert_eq!(px(10, 25), 0x00_1234, "client inside the clip");
-        assert_eq!(px(40, 25), DESKTOP_BG, "client outside the clip is untouched");
-        assert_eq!(px(10, 35), DESKTOP_BG, "below the clip is untouched");
+        assert_eq!(px(40, 25), desktop_bg(), "client outside the clip is untouched");
+        assert_eq!(px(10, 35), desktop_bg(), "below the clip is untouched");
     }
 }
