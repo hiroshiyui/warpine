@@ -175,20 +175,11 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
                 None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
             }
         }
-        SockCall::HostByAddr { addr } => {
-            // The host's own resolver (getnameinfo) names the address.
-            let sa = sockaddr(SockAddr { addr, port: 0 });
-            let mut host = [0 as libc::c_char; 256];
-            // SAFETY: `sa` and `host` are live buffers whose sizes are passed.
-            let rc = unsafe {
-                libc::getnameinfo(&sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
-                                  host.as_mut_ptr(), host.len() as libc::socklen_t, std::ptr::null_mut(), 0, libc::NI_NAMEREQD)
-            };
-            if rc != 0 { return SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() }; }
-            // SAFETY: getnameinfo wrote a NUL-terminated name into `host`.
-            let name = unsafe { std::ffi::CStr::from_ptr(host.as_ptr()) }.to_bytes().to_vec();
-            SockReply { rc: 0, host: Some(HostEntry { name, aliases: Vec::new(), addr }), ..Default::default() }
-        }
+        SockCall::HostByAddr { addr } => match super::tcpip::reverse_name(addr) {
+            // The host's own resolver names the address, as gethostbyaddr does.
+            Some(name) => SockReply { rc: 0, host: Some(HostEntry { name: name.into_bytes(), aliases: Vec::new(), addr }), ..Default::default() },
+            None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
+        },
         SockCall::HostId => {
             // gethostid's value, in network order as OS/2's is.
             // SAFETY: plain gethostid(3).

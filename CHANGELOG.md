@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- `gethostbyaddr` never resolved: it answered every address with the address itself as the host name. It now asks the host's resolver (`/etc/hosts`, then DNS) and gives NULL with `HOST_NOT_FOUND` when nothing names the address; rxSock's `SockGetHostByAddr` shares the lookup.
+
 - The help window took the focus without telling the window that had it, which went on showing its caret; the focus now moves as `WinSetFocus` moves it.
 - `WinSetWindowText`, `WinSetDlgItemText` and `WinCreateWindow`'s text read at most 4096 bytes, so a longer text (an MLE's file) was cut; they now read up to 1 MB. Reading a C string for `MLM_INSERT` / `MLM_SEARCH` failed when the string ended less than its limit before memory the guest cannot read; it is now read a page at a time.
 

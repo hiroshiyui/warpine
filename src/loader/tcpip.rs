@@ -308,6 +308,25 @@ impl SocketManager {
 
 // ── Free-standing helpers ─────────────────────────────────────────────────────
 
+/// The name the host's resolver gives address `ip` (`getnameinfo` with
+/// `NI_NAMEREQD`: /etc/hosts, then DNS); `None` when nothing names it.
+pub fn reverse_name(ip: [u8; 4]) -> Option<String> {
+    // SAFETY: an all-zero sockaddr_in is valid.
+    let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
+    sa.sin_family = libc::AF_INET as libc::sa_family_t;
+    sa.sin_addr.s_addr = u32::from_ne_bytes(ip);
+    let mut host = [0 as libc::c_char; 256];
+    // SAFETY: `sa` and `host` are live buffers whose sizes are passed.
+    let rc = unsafe {
+        libc::getnameinfo(&sa as *const _ as *const libc::sockaddr, std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t,
+                          host.as_mut_ptr(), host.len() as libc::socklen_t, std::ptr::null_mut(), 0, libc::NI_NAMEREQD)
+    };
+    if rc != 0 { return None; }
+    // SAFETY: getnameinfo wrote a NUL-terminated name into `host`.
+    let name = unsafe { std::ffi::CStr::from_ptr(host.as_ptr()) };
+    Some(name.to_string_lossy().into_owned())
+}
+
 /// Convert a Linux `errno` value to the corresponding OS/2 SOCE* code.
 ///
 /// Many low values (≤ 34) are identical between Linux and OS/2.  The BSD
@@ -1315,9 +1334,16 @@ impl super::Loader {
             return 0;
         }
         let ip: [u8; 4] = [ip_bytes[0], ip_bytes[1], ip_bytes[2], ip_bytes[3]];
-        let hostname = format!("{}.{}.{}.{}", ip[0], ip[1], ip[2], ip[3]);
-        // Write the hostent directly using the resolved dotted-quad as the name.
-        self.write_hostent_to_scratch(&hostname, ip)
+        // The host's resolver names the address (/etc/hosts, then DNS); an
+        // address nothing names is not found, as BSD's gethostbyaddr says.
+        match reverse_name(ip) {
+            Some(hostname) => self.write_hostent_to_scratch(&hostname, ip),
+            None => {
+                let mut sockets = self.shared.socket_mgr.lock_or_recover();
+                sockets.h_errno = super::tcpip_util::HOST_NOT_FOUND;
+                0
+            }
+        }
     }
 
     // ── getservbyname (ordinal 42) ────────────────────────────────────────────
@@ -1587,6 +1613,15 @@ impl super::Loader {
 
 #[cfg(test)]
 mod tests {
+
+    /// gethostbyaddr's name comes from the host's resolver: the loopback
+    /// address is named (every host's /etc/hosts names it).
+    #[test]
+    fn the_loopback_address_has_a_name() {
+        let name = reverse_name([127, 0, 0, 1]).expect("/etc/hosts names 127.0.0.1");
+        assert!(!name.is_empty() && name != "127.0.0.1", "{name}");
+    }
+
     use super::*;
 
     /// Each database record has its own region of the scratch buffer, and a
