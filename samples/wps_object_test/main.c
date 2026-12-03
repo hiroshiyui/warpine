@@ -1697,6 +1697,26 @@ static void open_with_association( HAB hab, WPObject *prog )
            _wpViewObject( file, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE );
     wait_for_runs( hab, prog );
     check( "... which wrote into it", file_size( "ASSOC.ASC" ) == 7 );
+    {
+        HWND menu = _wpDisplayMenu( file, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        HWND none = _wpDisplayMenu( other, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+        char title[40];
+        title[0] = '\0';
+        if( menu ) WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( WPMENUID_OPENAS_FIRST, sizeof( title ) ), MPFROMP( title ) );
+        check( "wpModifyPopupMenu: Open as after Open, its program by title",
+               menu && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_OPENAS
+               && strcmp( title, "Runner" ) == 0
+               && !(BOOL)WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_OPENAS_FIRST + 1, TRUE ), 0 ) );
+        check( "... no Open as for a file no program claims",
+               none && !(BOOL)WinSendMsg( none, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_OPENAS, FALSE ), 0 ) );
+        if( menu ) WinDestroyWindow( menu );
+        if( none ) WinDestroyWindow( none );
+        make_file( "ASSOC.ASC", "x" );
+        check( "wpMenuItemSelected: an Open as item starts its program with the file",
+               _wpMenuItemSelected( file, NULLHANDLE, WPMENUID_OPENAS_FIRST ) );
+        wait_for_runs( hab, prog );
+        check( "... which wrote into it", file_size( "ASSOC.ASC" ) == 7 );
+    }
     _wpSetAssociationFilter( (WPProgram *)prog, "" );
     _wpSetAssociationType( (WPProgram *)prog, "Warpine Note,Plain Text" );
     _wpSetType( (WPFileSystem *)other, "Warpine Note", NULL );

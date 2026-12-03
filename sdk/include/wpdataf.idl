@@ -28,6 +28,8 @@ interface WPDataFile : WPFileSystem
         majorversion = 1;
         minorversion = 2;
         wpOpen: override;
+        wpModifyPopupMenu: override;
+        wpMenuItemSelected: override;
     };
 #endif
 };

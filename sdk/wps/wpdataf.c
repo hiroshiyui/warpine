@@ -16,6 +16,10 @@
  *   the file's name is matched by name (1). Types before filters, the
  *   lowest handle first among equals, are Warpine's order (unverified).
  *   The program is returned awake and unlocked.
+ * - Its pop-up menu has an "Open as" submenu after Open listing every
+ *   associated program by title (types' matches first, then filters'; at
+ *   most WPMENUID_OPENAS_MAX); choosing one starts it with the file. The
+ *   submenu and its IDs are Warpine's own (unverified).
  */
 #define INCL_WINWORKPLACE
 #include <os2.h>
@@ -134,6 +138,84 @@ static BOOL program_by_filter( WPObject *prog, void *arg )
     struct assoc_search *s = (struct assoc_search *)arg;
     PSZ filter = _wpQueryAssociationFilter( (WPProgram *)prog );
     return( filter && list_find( filter, ',', wild_match, s->name, s->match, s->cb ) );
+}
+
+/* The programs associated with a file, collected in order. */
+struct assoc_list {
+    struct assoc_search s;
+    BOOL ( *match )( WPObject *, void * );
+    WPObject *progs[WPMENUID_OPENAS_MAX];
+    ULONG     n;
+};
+
+static BOOL collect( WPObject *prog, void *arg )
+{
+    struct assoc_list *l = (struct assoc_list *)arg;
+    ULONG              i;
+    if( l->n >= WPMENUID_OPENAS_MAX || !l->match( prog, &l->s ) ) return( FALSE );
+    for( i = 0; i < l->n; i++ ) if( l->progs[i] == prog ) return( FALSE );
+    l->progs[l->n++] = prog;
+    return( FALSE );
+}
+
+/* Every program associated with the file (awake, unlocked): by type,
+ * then by name filter; their count. */
+static ULONG associated_programs( WPDataFile *somSelf, WPObject **out )
+{
+    struct assoc_list l;
+    char              name[CCHMAXPATH], match[CCHMAXPATH];
+    PSZ               types = _wpQueryType( (WPFileSystem *)somSelf );
+    ULONG             i;
+    if( !_wpQueryFilename( (WPFileSystem *)somSelf, name, FALSE ) ) return( 0 );
+    memset( &l, 0, sizeof( l ) );
+    l.s.types = types && *types ? types : (PSZ)DEFAULT_TYPE;
+    l.s.name = name;
+    l.s.match = match;
+    l.s.cb = sizeof( match );
+    l.match = program_by_type;
+    each_program( collect, &l );
+    l.match = program_by_filter;
+    each_program( collect, &l );
+    for( i = 0; i < l.n; i++ ) out[i] = l.progs[i];
+    return( l.n );
+}
+
+/* The Open as submenu after Open: the associated programs by title. */
+SOM_Scope BOOL SOMLINK wpdf_wpModifyPopupMenu( WPDataFile *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
+{
+    WPObject *progs[WPMENUID_OPENAS_MAX];
+    ULONG     n, i;
+    HWND      sub;
+    MENUITEM  mi;
+    if( !WPDataFile_parent_WPFileSystem_wpModifyPopupMenu( somSelf, hwndMenu, hwndCnr, iPosition ) ) return( FALSE );
+    if( !( n = associated_programs( somSelf, progs ) ) || !( sub = WinCreateMenu( hwndMenu, NULL ) ) ) return( TRUE );
+    for( i = 0; i < n; i++ ) {
+        memset( &mi, 0, sizeof( mi ) );
+        mi.iPosition = MIT_END;
+        mi.afStyle = MIS_TEXT;
+        mi.id = (USHORT)( WPMENUID_OPENAS_FIRST + i );
+        WinSendMsg( sub, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( _wpQueryTitle( progs[i] ) ) );
+    }
+    memset( &mi, 0, sizeof( mi ) );
+    mi.iPosition = (SHORT)SHORT1FROMMR( WinSendMsg( hwndMenu, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( WPMENUID_OPEN, FALSE ), 0 ) ) + 1;
+    mi.afStyle = MIS_TEXT | MIS_SUBMENU;
+    mi.id = WPMENUID_OPENAS;
+    mi.hwndSubMenu = sub;
+    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "Open ~as" ) );
+    return( TRUE );
+}
+
+/* An Open as item: its program started with the file. */
+SOM_Scope BOOL SOMLINK wpdf_wpMenuItemSelected( WPDataFile *somSelf, HWND hwndFrame, ULONG ulMenuId )
+{
+    WPObject *progs[WPMENUID_OPENAS_MAX];
+    char      file[CCHMAXPATH];
+    ULONG     n;
+    if( ulMenuId < WPMENUID_OPENAS_FIRST || ulMenuId >= WPMENUID_OPENAS_FIRST + WPMENUID_OPENAS_MAX )
+        return( WPDataFile_parent_WPFileSystem_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
+    n = associated_programs( somSelf, progs );
+    if( ulMenuId - WPMENUID_OPENAS_FIRST >= n || !_wpQueryFilename( (WPFileSystem *)somSelf, file, TRUE ) ) return( FALSE );
+    return( wrp_wps_start_with_file( progs[ulMenuId - WPMENUID_OPENAS_FIRST], file ) != NULLHANDLE );
 }
 
 SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, ULONG ulView, PULONG pulHowMatched,

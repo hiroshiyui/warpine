@@ -305,3 +305,11 @@ Pop-up menus can now open cascades (ADR-0052 addendum), so:
 - **Opening.** The class's default view is `OPEN_RUNNING`. Opening a data file starts the associated program with the file's name, through the code a file dropped on the program uses. A file with no associated program opens its Settings notebook.
 - **Not yet:** the Associations menu page (`*pulHowMatched` 0) and `WPProgramFile`.
 - **Warpine's own (unverified):** the order of the search, the default type's name, and the Settings fallback (`doc/unverified.md`).
+
+## Addendum (2026-12-03): Open as
+
+`WPDataFile` overrides `wpModifyPopupMenu` and `wpMenuItemSelected`.
+
+- **The submenu.** An Open as submenu (`WPMENUID_OPENAS`) goes right after Open. It lists every associated program, by title: matches by type first, then by name filter, at most 16 (`WPMENUID_OPENAS_FIRST` onwards). Choosing one starts that program with the file.
+- **Open stays as it was.** Open is still the default view, not a conditional cascade. In Warpine a pop-up menu has one conditional-cascade default, and the Help cascade already uses it.
+- **Warpine's own (unverified):** the IDs, the order and the place of the submenu.

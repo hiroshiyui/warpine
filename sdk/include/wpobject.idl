@@ -138,6 +138,11 @@ const unsigned long WPMENUID_HELPINDEX     = 0x0022;
 const unsigned long WPMENUID_EXTENDEDHELP  = 0x0023;
 const unsigned long WPMENUID_HELPKEYS      = 0x0024;
 const unsigned long WPMENUID_HELP_FOR_HELP = 0x0025;
+// A data file's Open as submenu (Warpine's values): the submenu, then its
+// associated programs, WPMENUID_OPENAS_FIRST onwards.
+const unsigned long WPMENUID_OPENAS        = 0x0026;
+const unsigned long WPMENUID_OPENAS_FIRST  = 0x0030;
+const unsigned long WPMENUID_OPENAS_MAX    = 16;
 const unsigned long WPMENUID_USER          = 0x6500;
 
 // Settings notebooks (ADR-0144; Warpine's values, the Reference names them
