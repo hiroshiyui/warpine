@@ -41,7 +41,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068): 🚧 `DrgQueryFormat` (marked undocumented); lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 
-- [ ] **MLE**: scroll bars (`MLS_VSCROLL` / `MLS_HSCROLL` are not drawn), `MLM_IMPORT` / `MLM_EXPORT`, `MLM_QUERYLINECOUNT` and the other line messages, more than one level of undo.
+- [ ] **MLE**: `MLM_IMPORT` / `MLM_EXPORT` / `MLM_FORMAT`, `MLM_SETFORMATRECT`, tab stops, `MLM_DISABLEREFRESH`, more than one level of undo; the lines are measured again at each paint (slow for very large texts).
 - [ ] **Text Editor** (ADR-0148): help panels of its own (its `.HLP` beside it once applications are on drive C:), recent files, printing, encodings other than the process codepage.
 
 **Dialogs, menus, message boxes**

@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **MLE scroll bars and line messages** (ADR-0148 addendum): an MLE with `MLS_VSCROLL` / `MLS_HSCROLL` has scroll bars of its own, which scroll its view (`WM_VSCROLL` / `WM_HSCROLL`, also from the wheel) without moving the caret and tell the owner `MLN_VSCROLL` / `MLN_HSCROLL`; the view follows the caret again once the selection or text changes. The whole view now scrolls sideways together, by pixels. The last line can scroll up to the top unless `MLS_LIMITVSCROLL`. New messages: `MLM_QUERYLINECOUNT`, `MLM_CHARFROMLINE`, `MLM_LINEFROMCHAR`, `MLM_QUERYLINELENGTH`, `MLM_QUERYFIRSTCHAR` / `MLM_SETFIRSTCHAR`, counting lines as shown (a wrapped paragraph is several). The Text Editor shows its scroll bars. New sample `pm_mle_scroll_test` (23 checks), with the Universal Declaration of Human Rights as its long text, and the golden picture `pm_mle_scroll_bars`.
+
+### Fixed
+
+- `WinSetWindowText`, `WinSetDlgItemText` and `WinCreateWindow`'s text read at most 4096 bytes, so a longer text (an MLE's file) was cut; they now read up to 1 MB. Reading a C string for `MLM_INSERT` / `MLM_SEARCH` failed when the string ended less than its limit before memory the guest cannot read; it is now read a page at a time.
+
 ## [0.0.24] - 2026-12-03
 
 ### Added

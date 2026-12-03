@@ -360,6 +360,12 @@
 #define MLM_UNDO           0x01CE
 #define MLM_RESETUNDO      0x01CF
 #define MLM_SEARCH         0x01DE
+#define MLM_QUERYLINECOUNT 0x01BC
+#define MLM_CHARFROMLINE   0x01BD
+#define MLM_LINEFROMCHAR   0x01BE
+#define MLM_QUERYLINELENGTH 0x01BF
+#define MLM_QUERYFIRSTCHAR 0x01D6
+#define MLM_SETFIRSTCHAR   0x01D7
 #define MLFQS_MINMAXSEL    0
 #define MLFQS_MINSEL       1
 #define MLFQS_MAXSEL       2
@@ -383,6 +389,8 @@ typedef struct _SEARCH {
     USHORT cchFound;
 } MLE_SEARCHDATA, *PMLE_SEARCHDATA;
 #pragma pack(pop)
+#define MLN_VSCROLL        0x0005
+#define MLN_HSCROLL        0x0006
 #define MLN_CHANGE         0x0007
 #define MLN_SETFOCUS       0x0008
 #define MLN_KILLFOCUS      0x0009

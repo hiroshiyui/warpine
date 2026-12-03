@@ -1410,6 +1410,15 @@ impl Loader {
             {
                 ApiResult::Normal(self.mle_message(hwnd, msg, mp1, mp2).unwrap_or(0))
             }
+            MLM_QUERYLINECOUNT | MLM_CHARFROMLINE | MLM_LINEFROMCHAR | MLM_QUERYLINELENGTH | MLM_QUERYFIRSTCHAR
+            | MLM_SETFIRSTCHAR if class_name == pm_controls::CLASS_MLE =>
+            {
+                ApiResult::Normal(self.mle_line_message(hwnd, msg, mp1).unwrap_or(0))
+            }
+            // Its scroll bars and the wheel (pm_mle.rs).
+            WM_VSCROLL | WM_HSCROLL if class_name == pm_controls::CLASS_MLE => {
+                ApiResult::Normal(self.mle_scroll(hwnd, msg, mp2))
+            }
             MLM_SETWRAP if class_name == pm_controls::CLASS_MLE => {
                 self.mle_set_wrap(hwnd, mp1 & 0xFFFF != 0)
             }
@@ -1588,6 +1597,22 @@ impl<'a> Painter<'a> {
         use crate::gui::region::{Region, RRect};
         self.clip = Some(Region::rect(RRect::new(x, y, x.saturating_add(cx), y.saturating_add(cy))));
         self
+    }
+
+    /// A copy of this painter drawing everywhere it does except in `rects`
+    /// (`(x, y, cx, cy)` each; empty ones are ignored): a control's area
+    /// without the child windows that paint themselves.
+    pub fn excluding(&self, rects: &[(i32, i32, i32, i32)]) -> Painter<'a> {
+        use crate::gui::region::{Region, RRect, SetOp};
+        let mut clip = self.clip.clone()
+            .unwrap_or_else(|| Region::rect(RRect::new(i32::MIN / 2, i32::MIN / 2, i32::MAX / 2, i32::MAX / 2)));
+        for &(x, y, cx, cy) in rects.iter().filter(|r| r.2 > 0 && r.3 > 0) {
+            let hole = Region::rect(RRect::new(x, y, x.saturating_add(cx), y.saturating_add(cy)));
+            clip = Region::combine(&clip, &hole, SetOp::Diff).unwrap_or(clip);
+        }
+        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
+                  own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg,
+                  clip: Some(clip) }
     }
 
     /// A copy of this painter drawing only inside `(x, y, cx, cy)` and its

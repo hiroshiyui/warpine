@@ -429,6 +429,9 @@ impl Drop for GuestMemory {
 
 // ── Loader helper methods (thin wrappers over GuestMemory) ───────────────────
 
+/// The longest window text read from a guest (an MLE's whole text; 1 MB).
+pub const MAX_WINDOW_TEXT_LEN: usize = 1 << 20;
+
 impl super::Loader {
     /// Returns a checked raw pointer into guest memory, or `None` if OOB.
     pub fn guest_ptr(&self, offset: u32, len: usize) -> Option<*mut u8> {
@@ -530,10 +533,23 @@ impl super::Loader {
     /// `cp` (PM text uses the codepage of its message queue).
     pub fn read_guest_string_cp(&self, ptr: u32, cp: u32) -> String {
         const MAX_GUEST_STRING_LEN: usize = 4096;
+        self.read_guest_text(ptr, cp, MAX_GUEST_STRING_LEN)
+    }
+
+    /// A window's text (`WinSetWindowText`, `WinCreateWindow`'s
+    /// `pszName`): as [`read_guest_string_cp`](Self::read_guest_string_cp)
+    /// but up to [`MAX_WINDOW_TEXT_LEN`] bytes, the whole text of an MLE.
+    pub fn read_window_text(&self, ptr: u32, cp: u32) -> String {
+        self.read_guest_text(ptr, cp, MAX_WINDOW_TEXT_LEN)
+    }
+
+    /// The NUL-terminated string at `ptr`, at most `max` bytes, decoded
+    /// with codepage `cp`.
+    fn read_guest_text(&self, ptr: u32, cp: u32, max: usize) -> String {
         let base = ptr as usize;
         let mem_size = self.shared.guest_mem.size();
         if base >= mem_size { return String::new(); }
-        let max_len = MAX_GUEST_STRING_LEN.min(mem_size - base);
+        let max_len = max.min(mem_size - base);
         let mut bytes = Vec::with_capacity(64);
         for i in 0..max_len {
             // A string ends where Warpine's protected memory begins: the
@@ -719,6 +735,29 @@ mod tests {
         let loader = Loader::new_mock();
         loader.guest_write_bytes(0x500, b"OS/2 Warp\0extra").unwrap();
         assert_eq!(loader.read_guest_string(0x500), "OS/2 Warp");
+    }
+
+    #[test]
+    fn window_text_is_read_past_4096_bytes() {
+        let loader = Loader::new_mock();
+        let long = "x".repeat(10_000);
+        loader.guest_write_bytes(0x10000, format!("{long}\0").as_bytes()).unwrap();
+        assert_eq!(loader.read_guest_string(0x10000).len(), 4096, "other strings stop at 4 KB");
+        assert_eq!(loader.read_window_text(0x10000, 437), long);
+    }
+
+    #[test]
+    fn a_c_string_next_to_protected_memory_is_found() {
+        use super::super::constants::PDPT_AREA_BASE;
+        let loader = Loader::new_mock();
+        let at = PDPT_AREA_BASE - 6;
+        loader.guest_write_bytes(at, b"hello\0").unwrap();
+        assert_eq!(loader.guest_cstr(at, 1 << 20).as_deref(), Some(&b"hello"[..]));
+        loader.guest_write_bytes(at, b"hellos").unwrap();
+        assert_eq!(loader.guest_cstr(at, 1 << 20), None, "no NUL before it");
+        loader.guest_write_bytes(0x500, b"abcdef\0").unwrap();
+        assert_eq!(loader.guest_cstr(0x500, 5), None, "longer than the limit");
+        assert_eq!(loader.guest_cstr(0x500, 6).as_deref(), Some(&b"abcdef"[..]));
     }
 
     #[test]

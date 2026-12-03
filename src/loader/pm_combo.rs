@@ -142,12 +142,13 @@ impl WindowManager {
         self.layout_combo(hwnd);
     }
 
-    /// Create the parts of a new combination box or spin button `hwnd`
-    /// (nothing for other windows).
+    /// Create the parts of a new combination box, spin button or MLE
+    /// `hwnd` (nothing for other windows).
     pub fn build_combo_or_spin(&mut self, hwnd: u32) {
         match self.get_window(hwnd).map(|w| w.class_name.as_str()) {
             Some(CLASS_COMBOBOX) => self.build_combo(hwnd),
             Some(super::pm_spin::CLASS_SPINBUTTON) => self.build_spin(hwnd),
+            Some(super::pm_controls::CLASS_MLE) => self.build_mle_bars(hwnd),
             _ => {}
         }
     }

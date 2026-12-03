@@ -750,6 +750,7 @@ typedef struct _MB2INFO {
 #define MLS_HSCROLL    0x0008
 #define MLS_READONLY   0x0010
 #define MLS_IGNORETAB  0x0020
+#define MLS_LIMITVSCROLL 0x0080
 
 /* Spin buttons */
 #define SPBS_NUMERICONLY   0x0001

@@ -4654,6 +4654,29 @@ fn gui_pm_mle_test_edits_searches_and_undoes() {
         "1200 click 200 380\n1500 text xyz\n6000 quit\n");
 }
 
+/// pm_mle_scroll_test (ADR-0148 addendum): an MLE with scroll bars holding
+/// the Universal Declaration of Human Rights — the line messages
+/// (MLM_QUERYLINECOUNT, MLM_CHARFROMLINE, MLM_LINEFROMCHAR,
+/// MLM_QUERYLINELENGTH, MLM_SETFIRSTCHAR / MLM_QUERYFIRSTCHAR) without and
+/// with word wrap, WM_VSCROLL to it and MLN_VSCROLL to its owner; then a
+/// click on the vertical scroll bar's down arrow (at (540, 583)) moves the
+/// view a line and the wheel over the text (at (280, 440)) further, the
+/// caret left where it was.
+#[test]
+fn gui_pm_mle_scroll_test_scrolls_a_long_text() {
+    assert_scripted_checks_pass("samples/pm_mle_scroll_test/pm_mle_scroll_test.exe", "pm_mle_scroll_test", 23,
+        "1800 click 540 583\n3800 wheel 280 440 -1\n10000 quit\n");
+}
+
+/// pm_mle_scroll_test's window at Article 1: the MLE's text area beside its
+/// vertical and above its horizontal scroll bar, which meet at a face-
+/// coloured corner.
+#[test]
+fn gui_mle_scroll_bars_match_golden() {
+    check_gui_golden("pm_mle_scroll_bars", "samples/pm_mle_scroll_test/pm_mle_scroll_test.exe",
+        "1800 dump {dump}\n1900 quit\n");
+}
+
 /// pm_helpview_test (ADR-0146 phase 2): the help window's viewer shows
 /// WPHELP.HLP's Objects panel; Tab selects its first link and Enter shows
 /// Folders, Esc goes back, Tab Tab Enter shows Data files, and a click on

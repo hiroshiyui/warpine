@@ -821,6 +821,7 @@ impl Loader {
         if fl & SWP_SIZE != 0 {
             wm.layout_combo(hwnd);
             wm.layout_spin(hwnd);
+            wm.layout_mle_bars(hwnd);
         }
 
         // VDR-B2: SWP_ZORDER — update the Z-order stack.

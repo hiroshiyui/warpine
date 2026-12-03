@@ -1185,7 +1185,7 @@ impl super::Loader {
                 let id_item = read_stack(8);
                 let psz_text = read_stack(12);
                 if !self.pm_check_hwnd(vcpu_id, hwnd_dlg, false) { return ApiResult::Normal(0); }
-                let text = self.read_guest_string_cp(psz_text, self.window_codepage(hwnd_dlg));
+                let text = self.read_window_text(psz_text, self.window_codepage(hwnd_dlg));
                 // An item the dialog does not have is an invalid window
                 // (PM Reference: PMERR_INVALID_HWND, FALSE).
                 if !self.set_dlg_item_text(hwnd_dlg, id_item, text) {
@@ -1257,7 +1257,7 @@ impl super::Loader {
                 let hwnd = read_stack(4);
                 let psz_text = read_stack(8);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return ApiResult::Normal(0); }
-                let text = self.read_guest_string_cp(psz_text, self.window_codepage(hwnd));
+                let text = self.read_window_text(psz_text, self.window_codepage(hwnd));
                 self.set_window_text(hwnd, text);
                 ApiResult::Normal(1)
             }
@@ -1399,7 +1399,7 @@ impl super::Loader {
                 } else {
                     resolve_class_atom(psz_class, self.read_guest_string(psz_class))
                 };
-                let text = if psz_name != 0 { self.read_guest_string_cp(psz_name, self.thread_codepage(vcpu_id)) } else { String::new() };
+                let text = if psz_name != 0 { self.read_window_text(psz_name, self.thread_codepage(vcpu_id)) } else { String::new() };
                 debug!("  [VCPU {}] WinCreateWindow class='{}' text='{}' parent={} ({},{}) {}x{} id={} style=0x{:08X}",
                        vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
 

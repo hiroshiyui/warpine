@@ -258,11 +258,24 @@ impl super::Loader {
     /// the NUL; `None` when it is out of guest memory or longer.
     pub(crate) fn guest_cstr(&self, ptr: u32, max: usize) -> Option<Vec<u8>> {
         if ptr == 0 { return None; }
-        let avail = self.shared.guest_mem.size().saturating_sub(ptr as usize);
-        if avail == 0 { return None; }
-        let bytes = self.guest_read_bytes(ptr, avail.min(max + 1))?;
-        let n = bytes.iter().position(|&b| b == 0)?;
-        Some(bytes[..n].to_vec())
+        // A page at a time, so that a short string next to memory the guest
+        // cannot read (or the end of guest memory) is still found.
+        const PAGE: usize = 4096;
+        let mut out = Vec::new();
+        let mut at = ptr as usize;
+        while out.len() <= max {
+            let chunk = (PAGE - at % PAGE).min(max + 1 - out.len());
+            let avail = self.shared.guest_mem.size().saturating_sub(at);
+            if avail == 0 { return None; }
+            let bytes = self.guest_read_bytes(at as u32, chunk.min(avail))?;
+            if let Some(n) = bytes.iter().position(|&b| b == 0) {
+                out.extend_from_slice(&bytes[..n]);
+                return Some(out);
+            }
+            out.extend_from_slice(&bytes);
+            at += bytes.len();
+        }
+        None
     }
 
     /// The atom name a program passes at `psz`.

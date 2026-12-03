@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_mle_scroll_test.rc - the long text, as a resource */
+#include "pm_mle_scroll_test.h"
+
+RESOURCE RT_UDHR ID_UDHR udhr.txt

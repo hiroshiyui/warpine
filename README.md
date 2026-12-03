@@ -33,17 +33,17 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 | **Workplace Shell drag and drop** (animated). A button-2 drag moves `moveme.txt` from folder A's icon view into folder B's, the pointer showing the dragged object's icon: the folder views drag their records (`CN_INITDRAG`, `wpFormatDragItem`), and `wpDragOver` / `wpDrop` move the file and place its icon where it was dropped. | **Text-mode programs in a PM window.** Warpine's built-in `CMD.EXE` runs in a frame on the PM desktop, as in an OS/2 window session: `ver`, `mkdir`, an `echo` redirected into a file on drive C:, `dir` and `type`. `WARPINE_VIO=fullscreen` runs it full screen instead (the text window at the top of this page). |
 | ![Animation: the pointer rests on the "Warpine GPI shapes test" window's lower-right corner and becomes Breeze's diagonal sizing pointer, then the corner is dragged up and to the left and the window shrinks, its GPI drawing kept at the top left](doc/screenshots/pm_resize.webp) | ![The help window titled "Objects" showing Warpine's own help panel: three wrapped paragraphs about objects, then "See also Folders and Data files", the two links underlined in navy and Folders boxed as the selected link, a vertical scroll bar at the right](doc/screenshots/pm_helpview.png) |
 | **Resizing a frame** (animated). Resting on the frame's corner shows the diagonal sizing pointer; dragging it resizes the frame live, the program getting `WM_SIZE` and repainting. | **The help viewer** (`pm_helpview_test`). Warpine's own help panel with its paragraphs wrapped and its "See also" links underlined; Tab selects a link, Enter or a click follows it, Esc goes back. |
-| ![Text Editor, Warpine's own plain text editor, titled "*Untitled - Text Editor" (changed, not yet saved) with its File, Edit, Options and Help menus; three typed lines, "Second" selected by Find](doc/screenshots/textedit.png) |   |
-| **Text Editor** (`apps/textedit`, ADR-0148): Warpine's own plain text editor on an MLE, here after Find selected a word. |   |
+| ![Text Editor, Warpine's own plain text editor, titled "UDHR.TXT - Text Editor" with its File, Edit, Options and Help menus, showing the Universal Declaration of Human Rights scrolled down to its preamble's end and Articles 1 and 2, with vertical and horizontal scroll bars](doc/screenshots/textedit.png) |   |
+| **Text Editor** (`apps/textedit`, ADR-0148): Warpine's own plain text editor on an MLE, here with the Universal Declaration of Human Rights open and scrolled by the wheel. |   |
 
 ### Work in progress
 
-- **Multi-line fields** — the MLE has no scroll bars yet, and the Text Editor no help panels.
+- **Text Editor** — no help panels of its own yet (they wait for applications to be installed on drive C:).
 - **Help** — panels with their styles, colours, fonts and links; images are not shown yet.
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, palettes and transformed glyphs and images are missing.
 - **Games and video** — DIVE and OpenGL are not implemented; the spooler reports no printers.
 
-_Screenshots captured from uncommitted changes on top of `53092fc` on 2026-12-03 (OS/2 Warp 3's default colours, ADR-0149); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
+_Screenshots captured from uncommitted changes on top of `53092fc` on 2026-12-03 (OS/2 Warp 3's default colours, ADR-0149), the Text Editor from uncommitted changes on top of `5776331` on 2026-12-03 (MLE scroll bars); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
 <!-- screenshots:end -->
 
 ## Key features
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2732 unit tests and 282 integration tests (these need /dev/kvm)
+cargo test                                  # 2741 unit tests and 284 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -156,6 +156,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 **Other sources**
 - [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](doc/os2_ordinals.md)); its compiler builds the test programs; its IPF compiler's [`wipfc` sources](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) and output give the INF / HLP layouts (ADR-0132, ADR-0146).
 - [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](doc/adr/0070-som-ordinals-from-osfree.md)); nothing else of it is used.
+- The [Universal Declaration of Human Rights](https://www.un.org/en/about-us/universal-declaration-of-human-rights) (United Nations) — the long text that `samples/pm_mle_scroll_test` scrolls through.
 - A [screenshot of OS/2 Warp 3](https://en.wikipedia.org/wiki/File:Os2-warp-3.png) (Wikipedia) — the default colours, measured from it (ADR-0149).
 - KDE's Breeze icons and cursors with their [SVG cursor format](https://github.com/KDE/breeze/blob/master/cursors/svg-cursor-format.md) (ADR-0147).
 - [ICU's conversion tables](https://github.com/unicode-org/icu-data/tree/main/charset/data/ucm) (Unicode License) — the DBCS lead-byte ranges of code pages 942, 943, 1381 and 1386.

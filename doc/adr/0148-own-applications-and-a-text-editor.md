@@ -55,3 +55,12 @@ Each is checked by an Open Watcom sample. This step is a commit of its own, befo
 - **What it has.** `apps/textedit` has the menus, keys, dialogs and title described above, except Help. Its Help menu has only About for now: its own `.HLP` needs to sit where the help manager finds it (beside the program on drive C:, or on `HELP`), which waits for shipping.
 - **Keys.** The MLE gains Ctrl+Home / Ctrl+End, the start and end of the text, from the PM Reference's MLE keys.
 - **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` builds the editor with GCC and clang, edits, saves, finds, and answers the save prompt.
+
+## Addendum (2026-12-03): the MLE's scroll bars and lines
+
+- **Scroll bars.** An MLE with `MLS_VSCROLL` / `MLS_HSCROLL` creates `WC_SCROLLBAR` children it owns, inside its border beside and below the text, as the PM Reference shows them. Their notifications, and the wheel's `WM_VSCROLL`, come to the MLE and move its view; the owner gets `MLN_VSCROLL` / `MLN_HSCROLL`.
+- **The view and the caret.** Until now the view was put round the caret at every paint, so nothing else could move it. Now the MLE remembers the selection and text length it last followed: the view follows the caret when they change, and otherwise stays where the scroll bars, the wheel or `MLM_SETFIRSTCHAR` put it. Only the caret's line used to scroll sideways; now the whole view does, by pels, as a scroll bar needs.
+- **Lines.** `MLM_QUERYLINECOUNT`, `MLM_CHARFROMLINE`, `MLM_LINEFROMCHAR`, `MLM_QUERYLINELENGTH`, `MLM_QUERYFIRSTCHAR` and `MLM_SETFIRSTCHAR` count lines as rows shown, so with word wrap a paragraph is several lines. `MLS_LIMITVSCROLL`'s name implies that by default the view scrolls further than the last line at its bottom: the last line can reach the top.
+- **Long texts.** Window texts were read up to 4096 bytes; an MLE's text (and so every window's) is now read up to 1 MB, the size `MLM_INSERT` already took.
+- **Test.** `samples/pm_mle_scroll_test` scrolls through the Universal Declaration of Human Rights (from the United Nations' site, bound as a resource), with and without word wrap, by messages, a click on a scroll bar and the wheel; `gui_mle_scroll_bars_match_golden` holds its picture.
+- **Warpine's own (unverified):** see `doc/unverified.md` (the ids and width of the bars, the steps, the follow rule, the answers out of range).

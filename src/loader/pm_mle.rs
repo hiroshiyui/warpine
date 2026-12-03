@@ -63,14 +63,26 @@ impl Snapshot {
     }
 }
 
-/// An MLE's changed flag and undo state.
+/// An MLE's changed flag, undo state and view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MleState {
     pub changed: bool,
     undo: Option<Snapshot>,
     /// The last change was a typed character (the next one joins it).
     typing: bool,
+    /// Its scroll bars (`MLS_VSCROLL`, `MLS_HSCROLL`; 0: none).
+    pub vbar: u32,
+    pub hbar: u32,
+    /// Pixels the whole view is scrolled to the right.
+    pub h_offset: i32,
+    /// The selection and text length the view last followed: the view
+    /// scrolls to the caret only when they change, and otherwise stays
+    /// where the scroll bars, the wheel or `MLM_SETFIRSTCHAR` put it.
+    pub followed: Option<ViewKey>,
 }
+
+/// What the view follows: anchor, caret and text length.
+pub type ViewKey = (usize, usize, usize);
 
 impl MleState {
     /// The text changed from `before`; `typed` for a typed character, which
@@ -105,6 +117,68 @@ pub fn undo(win: &mut OS2Window) -> bool {
     win.mle.typing = false;
     win.mle.changed = true;
     true
+}
+
+/// Width of an MLE's scroll bars: the frame's.
+pub const MLE_SCROLLBAR_W: i32 = super::pm_frame::FRAME_SCROLLBAR_W;
+/// Inside the sunken border's two rings, where the scroll bars lie.
+const MLE_BORDER: i32 = 2;
+/// Pixels a horizontal `SB_LINELEFT` / `SB_LINERIGHT` scrolls (Warpine's
+/// own: about a character of the system font).
+pub const MLE_HSCROLL_STEP: i32 = 8;
+
+/// The rectangles `(x, y, cx, cy)` inside an MLE `cx` × `cy` of `style`:
+/// its text area (left of a vertical scroll bar, above a horizontal one,
+/// the border included) and its vertical and horizontal scroll bars.
+pub fn mle_layout(style: u32, cx: i32, cy: i32) -> [(i32, i32, i32, i32); 3] {
+    let vw = if style & MLS_VSCROLL != 0 { MLE_SCROLLBAR_W } else { 0 };
+    let hh = if style & MLS_HSCROLL != 0 { MLE_SCROLLBAR_W } else { 0 };
+    let inner_h = (cy - 2 * MLE_BORDER - hh).max(0);
+    [
+        (0, hh, (cx - vw).max(0), (cy - hh).max(0)),
+        (cx - MLE_BORDER - vw, MLE_BORDER + hh, vw, inner_h),
+        (MLE_BORDER, MLE_BORDER, (cx - 2 * MLE_BORDER - vw).max(0), hh),
+    ]
+}
+
+/// The part of an MLE's text area that its text is drawn in: inside the
+/// border.
+pub fn mle_text_clip((x, y, cx, cy): (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    (x + MLE_BORDER, y + MLE_BORDER, (cx - 2 * MLE_BORDER).max(0), (cy - 2 * MLE_BORDER).max(0))
+}
+
+/// The horizontal scroll that shows a caret at `caret_x` (pixels from the
+/// start of its line) in a view `view_w` wide scrolled `offset` pixels:
+/// unchanged when it is in view; moved left to it with a quarter of the
+/// view as context, or right just far enough.
+pub fn scroll_x_to(caret_x: i32, offset: i32, view_w: i32) -> i32 {
+    if caret_x < offset {
+        (caret_x - view_w / 4).max(0)
+    } else if caret_x > offset + view_w {
+        caret_x - view_w
+    } else {
+        offset
+    }
+}
+
+/// The furthest top line of `lines` lines `rows` at a time: the last line
+/// at the top, or at the bottom with `MLS_LIMITVSCROLL`.
+pub fn max_top(style: u32, lines: usize, rows: usize) -> usize {
+    if style & MLS_LIMITVSCROLL != 0 { lines.saturating_sub(rows) } else { lines.saturating_sub(1) }
+}
+
+/// The line of `lines` (character ranges without their breaks, as
+/// [`super::pm_edit::EditBuffer::lines`] gives them) that insertion point
+/// `ipt` is in: the last one starting at or before it.
+pub fn line_of(lines: &[std::ops::Range<usize>], ipt: usize) -> usize {
+    lines.partition_point(|l| l.start <= ipt).saturating_sub(1)
+}
+
+/// The characters of line `line`, its break included: up to the next
+/// line's start, or the end of the text `len`.
+pub fn line_len(lines: &[std::ops::Range<usize>], line: usize, len: usize) -> usize {
+    let start = lines.get(line).map_or(len, |l| l.start);
+    lines.get(line + 1).map_or(len, |n| n.start) - start
 }
 
 /// `chars[at..]` starts with `pat`, case ignored unless `case`.
@@ -266,6 +340,191 @@ impl super::Loader {
     }
 }
 
+/// The selection and length a view follows (see [`MleState::followed`]).
+pub fn view_key(buf: &super::pm_edit::EditBuffer) -> ViewKey {
+    (buf.anchor(), buf.caret(), buf.chars().len())
+}
+
+/// An MLE's lines as it shows them, and its view.
+pub struct MleLines {
+    /// Character ranges of the lines (display rows with word wrap), their
+    /// breaks left out.
+    pub lines: Vec<std::ops::Range<usize>>,
+    /// The text's length in characters.
+    pub len: usize,
+    pub caret: usize,
+    /// The first line in view, and how many fit.
+    pub top: usize,
+    pub rows: usize,
+}
+
+impl super::pm_types::WindowManager {
+    /// Create the scroll bars of new MLE `hwnd` that its style asks for
+    /// (`MLS_VSCROLL`, `MLS_HSCROLL`): `WC_SCROLLBAR` children it owns, so
+    /// their `WM_VSCROLL` / `WM_HSCROLL` come to it.
+    pub fn build_mle_bars(&mut self, hwnd: u32) {
+        let Some((style, hmq)) = self.get_window(hwnd)
+            .filter(|w| w.class_name == super::pm_controls::CLASS_MLE && w.mle.vbar == 0 && w.mle.hbar == 0)
+            .map(|w| (w.style, w.hmq)) else { return };
+        for (flag, id, sbs) in [(MLS_VSCROLL, FID_VERTSCROLL, SBS_VERT), (MLS_HSCROLL, FID_HORZSCROLL, SBS_HORZ)] {
+            if style & flag == 0 { continue; }
+            let sb = self.create_window(super::pm_scrollbar::CLASS_SCROLLBAR.to_string(), hwnd, hmq);
+            if let Some(c) = self.get_window_mut(sb) {
+                (c.id, c.style, c.owner, c.visible) = (id, sbs | WS_VISIBLE, hwnd, true);
+            }
+            if let Some(w) = self.get_window_mut(hwnd) {
+                if flag == MLS_VSCROLL { w.mle.vbar = sb } else { w.mle.hbar = sb }
+            }
+        }
+        self.layout_mle_bars(hwnd);
+    }
+
+    /// Place the scroll bars of MLE `hwnd` for its size.
+    pub fn layout_mle_bars(&mut self, hwnd: u32) {
+        let Some((style, cx, cy, vbar, hbar)) = self.get_window(hwnd)
+            .map(|w| (w.style, w.cx, w.cy, w.mle.vbar, w.mle.hbar)) else { return };
+        let [_, v, h] = mle_layout(style, cx, cy);
+        for (bar, (x, y, bcx, bcy)) in [(vbar, v), (hbar, h)] {
+            if bar == 0 { continue; }
+            if let Some(w) = self.get_window_mut(bar) {
+                (w.x, w.y, w.cx, w.cy) = (x, y, bcx, bcy);
+            }
+        }
+    }
+
+    /// Bring scroll bar `bar` of an MLE to `pos` in `0..=last`, its thumb
+    /// `visible` of `total`; repainted when that changed.
+    pub fn sync_mle_bar(&mut self, bar: u32, pos: i32, last: i32, (visible, total): (i32, i32)) {
+        let clamp = |v: i32| v.clamp(0, i16::MAX as i32);
+        let Some(w) = self.get_window_mut(bar) else { return };
+        let before = w.scrollbar.clone();
+        w.scrollbar.set_range(clamp(pos) as i16, 0, clamp(last) as i16);
+        w.scrollbar.thumb_size = Some((clamp(visible).max(1) as u16, clamp(total).max(1) as u16));
+        if w.scrollbar != before {
+            self.invalidate(bar, None, false);
+        }
+    }
+}
+
+impl super::Loader {
+    /// MLE `hwnd`'s lines and view, measured as it is painted.
+    pub(super) fn mle_lines(&self, hwnd: u32) -> Option<MleLines> {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let face = self.control_face(&wm, hwnd);
+        let w = wm.get_window(hwnd)?;
+        let buf = super::pm_controls::edit_buffer(w, true, face);
+        let [text, ..] = mle_layout(w.style, w.cx, w.cy);
+        let rows = super::pm_controls::control_visible_rows(text.3);
+        let lines = buf.lines();
+        let top = w.top_row.min(max_top(w.style, lines.len(), rows));
+        Some(MleLines { lines, len: buf.chars().len(), caret: buf.caret(), top, rows })
+    }
+
+    /// The MLE's line and view messages; `None` for other messages:
+    ///
+    /// * `MLM_QUERYLINECOUNT`: the number of lines;
+    /// * `MLM_CHARFROMLINE`: mp1 a line (-1: the cursor's), the insertion
+    ///   point of its first character;
+    /// * `MLM_LINEFROMCHAR`: mp1 an insertion point (-1: the cursor), its line;
+    /// * `MLM_QUERYLINELENGTH`: mp1 an insertion point (-1: the cursor), the
+    ///   characters of its line, the line break included;
+    /// * `MLM_QUERYFIRSTCHAR`: the insertion point of the first character
+    ///   in view;
+    /// * `MLM_SETFIRSTCHAR`: mp1 an insertion point, whose line scrolls to
+    ///   the top of the view.
+    ///
+    /// A line is a row as shown: with word wrap, a wrapped paragraph is
+    /// several lines.
+    pub(super) fn mle_line_message(&self, hwnd: u32, msg: u32, mp1: u32) -> Option<u32> {
+        let v = self.mle_lines(hwnd)?;
+        let ipt = || if mp1 as i32 == -1 { v.caret } else { (mp1 as usize).min(v.len) };
+        let last = v.lines.len() - 1;
+        Some(match msg {
+            MLM_QUERYLINECOUNT => v.lines.len() as u32,
+            MLM_CHARFROMLINE => {
+                let line = if mp1 as i32 == -1 { line_of(&v.lines, v.caret) } else { (mp1 as usize).min(last) };
+                v.lines[line].start as u32
+            }
+            MLM_LINEFROMCHAR => line_of(&v.lines, ipt()) as u32,
+            MLM_QUERYLINELENGTH => line_len(&v.lines, line_of(&v.lines, ipt()), v.len) as u32,
+            MLM_QUERYFIRSTCHAR => v.lines[v.top].start as u32,
+            MLM_SETFIRSTCHAR => {
+                let line = line_of(&v.lines, (mp1 as usize).min(v.len));
+                self.mle_set_view(hwnd, |w, max, _| { w.top_row = line.min(max); });
+                1
+            }
+            _ => return None,
+        })
+    }
+
+    /// Change the view of MLE `hwnd` with `f` (given the window, the
+    /// furthest top line and the widest scroll), keeping it there until the
+    /// selection or text changes; repainted and `MLN_VSCROLL` /
+    /// `MLN_HSCROLL` to the owner when it moved. Returns whether it did.
+    fn mle_set_view(&self, hwnd: u32, f: impl FnOnce(&mut OS2Window, usize, i32)) -> bool {
+        let (vmoved, hmoved) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let face = self.control_face(&wm, hwnd);
+            let Some(w) = wm.get_window_mut(hwnd) else { return false };
+            let buf = super::pm_controls::edit_buffer(w, true, face);
+            let [text, ..] = mle_layout(w.style, w.cx, w.cy);
+            let rows = super::pm_controls::control_visible_rows(text.3);
+            let max = max_top(w.style, buf.lines().len(), rows);
+            let widest = (super::pm_controls::mle_widest(&buf, face) - mle_view_w(text.2)).max(0);
+            let before = (w.top_row.min(max), w.mle.h_offset.clamp(0, widest));
+            (w.top_row, w.mle.h_offset) = before;
+            f(w, max, widest);
+            w.top_row = w.top_row.min(max);
+            w.mle.h_offset = w.mle.h_offset.clamp(0, widest);
+            w.mle.followed = Some(view_key(&buf));
+            (w.top_row != before.0, w.mle.h_offset != before.1)
+        };
+        if vmoved || hmoved {
+            self.repaint_control(hwnd);
+            let wm = self.shared.window_mgr.lock_or_recover();
+            if vmoved { wm.notify_owner(hwnd, MLN_VSCROLL, 0); }
+            if hmoved { wm.notify_owner(hwnd, MLN_HSCROLL, 0); }
+        }
+        vmoved || hmoved
+    }
+
+    /// `WM_VSCROLL` / `WM_HSCROLL` to MLE `hwnd`, from its scroll bars or
+    /// the wheel: lines and pages (the rows in view; the view's width), or
+    /// the slider's position (the top line; pixels).
+    pub(super) fn mle_scroll(&self, hwnd: u32, msg: u32, mp2: u32) -> u32 {
+        let cmd = mp2 >> 16;
+        let pos = (mp2 & 0xFFFF) as u16 as i16 as i32;
+        let rows = self.mle_lines(hwnd).map_or(1, |v| v.rows.max(1)) as i32;
+        let view_w = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.get_window(hwnd).map_or(0, |w| mle_view_w(mle_layout(w.style, w.cx, w.cy)[0].2))
+        };
+        let vertical = msg == WM_VSCROLL;
+        let (line, page) = if vertical { (1, rows) } else { (MLE_HSCROLL_STEP, view_w.max(1)) };
+        let to = |now: i32| match cmd {
+            SB_LINEUP => Some(now - line),
+            SB_LINEDOWN => Some(now + line),
+            SB_PAGEUP => Some(now - page),
+            SB_PAGEDOWN => Some(now + page),
+            SB_SLIDERTRACK | SB_SLIDERPOSITION => Some(pos),
+            _ => None,
+        };
+        self.mle_set_view(hwnd, |w, _, _| {
+            if vertical {
+                if let Some(t) = to(w.top_row as i32) { w.top_row = t.max(0) as usize; }
+            } else if let Some(x) = to(w.mle.h_offset) {
+                w.mle.h_offset = x;
+            }
+        });
+        0
+    }
+}
+
+/// The width an MLE's text area `cx` wide shows its text in.
+pub fn mle_view_w(cx: i32) -> i32 {
+    cx - 2 * super::CONTROL_TEXT_INSET
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -311,4 +570,37 @@ mod tests {
         w.mle.reset_undo();
         assert!(!undo(w));
     }
+
+    #[test]
+    fn lines_found_by_insertion_point() {
+        let lines = [0..2, 4..8, 10..10, 12..13];
+        assert_eq!(line_of(&lines, 0), 0);
+        assert_eq!(line_of(&lines, 3), 0, "a line break belongs to its line");
+        assert_eq!(line_of(&lines, 4), 1);
+        assert_eq!(line_of(&lines, 13), 3);
+        assert_eq!(line_len(&lines, 1, 13), 6);
+        assert_eq!(line_len(&lines, 3, 13), 1);
+    }
+
+    #[test]
+    fn the_view_scrolls_sideways_only_to_show_the_caret() {
+        assert_eq!(scroll_x_to(50, 0, 100), 0, "in view");
+        assert_eq!(scroll_x_to(150, 0, 100), 50, "just far enough right");
+        assert_eq!(scroll_x_to(60, 80, 100), 35, "left with a quarter as context");
+        assert_eq!(scroll_x_to(10, 80, 100), 0);
+    }
+
+    #[test]
+    fn layout_leaves_room_for_the_scroll_bars() {
+        let w = MLE_SCROLLBAR_W;
+        assert_eq!(mle_layout(0, 200, 100)[0], (0, 0, 200, 100));
+        let [text, v, h] = mle_layout(MLS_VSCROLL | MLS_HSCROLL, 200, 100);
+        assert_eq!(text, (0, w, 200 - w, 100 - w));
+        assert_eq!(v, (200 - 2 - w, 2 + w, w, 100 - 4 - w));
+        assert_eq!(h, (2, 2, 200 - 4 - w, w));
+        assert_eq!(max_top(0, 10, 3), 9);
+        assert_eq!(max_top(MLS_LIMITVSCROLL, 10, 3), 7);
+        assert_eq!(max_top(MLS_LIMITVSCROLL, 2, 3), 0);
+    }
+
 }

@@ -216,13 +216,28 @@ fn relative(range: std::ops::Range<usize>, origin: usize) -> std::ops::Range<usi
 /// `MLS_WORDWRAP` wraps its lines to the width of its text area (less the
 /// caret, so a caret after the last character of a full row stays inside),
 /// measured in `face`, the face the window's text is drawn in.
-fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec) -> EditBuffer {
+/// An MLE measures its text area: left of a vertical scroll bar, above a
+/// horizontal one.
+pub(super) fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec) -> EditBuffer {
     let mut buf = EditBuffer::with_selection(&win.text, win.edit_anchor, win.edit_caret, multiline);
-    buf.set_page_rows(control_visible_rows(win.cy));
+    let (cx, cy) = if multiline {
+        let [(_, _, cx, cy), ..] = super::pm_mle::mle_layout(win.style, win.cx, win.cy);
+        (cx, cy)
+    } else {
+        (win.cx, win.cy)
+    };
+    buf.set_page_rows(control_visible_rows(cy));
     if multiline && win.style & MLS_WORDWRAP != 0 {
-        buf.set_wrap(win.cx - 2 * CONTROL_TEXT_INSET - CARET_W, measure_in(face));
+        buf.set_wrap(cx - 2 * CONTROL_TEXT_INSET - CARET_W, measure_in(face));
     }
     buf
+}
+
+/// The width of an MLE's widest line in `face`, with room for the caret
+/// after it: how far its view can scroll right.
+pub(super) fn mle_widest(buf: &EditBuffer, face: FontSpec) -> i32 {
+    let width = measure_in(face);
+    buf.lines().into_iter().map(|l| width(&buf.slice(l))).max().unwrap_or(0) + CARET_W
 }
 
 /// Whether an entry field (`ES_READONLY`) / MLE (`MLS_READONLY`) is
@@ -294,26 +309,27 @@ fn edit_pos_at(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec
                (local_x, local_y): (i32, i32)) -> usize {
     let buf = edit_buffer(win, multiline, face);
     let lines = buf.lines();
-    let (caret_line, _) = buf.caret_line();
-    let line = if multiline {
+    if multiline {
+        // Rows of the text area, the whole view scrolled sideways.
+        let [(_, ty, _, tcy), ..] = super::pm_mle::mle_layout(win.style, win.cx, cy);
         let top = win.top_row.min(lines.len() - 1);
-        row_under_pointer(top, cy, local_y).unwrap_or(0).min(lines.len() - 1)
-    } else {
-        0
-    };
-    let chars = &buf.chars()[lines[line].clone()];
-    // Only the caret's line is scrolled horizontally.
-    let first = if line == caret_line { win.edit_scroll.min(chars.len()) } else { 0 };
-    let shift = if multiline { 0 } else { align_offset(win, face, win.cx - 2 * CONTROL_TEXT_INSET) };
+        let line = row_under_pointer(top, tcy, local_y - ty).unwrap_or(0).min(lines.len() - 1);
+        let chars = &buf.chars()[lines[line].clone()];
+        let x = local_x - CONTROL_TEXT_INSET + win.mle.h_offset;
+        return buf.pos_in_line(line, pm_edit::caret_from_x(chars, x, &measure_in(face)));
+    }
+    let chars = &buf.chars()[lines[0].clone()];
+    let first = win.edit_scroll.min(chars.len());
+    let shift = align_offset(win, face, win.cx - 2 * CONTROL_TEXT_INSET);
     let col = first + pm_edit::caret_from_x(&chars[first..], local_x - CONTROL_TEXT_INSET - shift, &measure_in(face));
-    buf.pos_in_line(line, col)
+    buf.pos_in_line(0, col)
 }
 
 impl Loader {
     /// The face the text of control `hwnd` is drawn in (the CJK face of its
     /// queue's codepage, else the process codepage's), for callers that
     /// already hold the window manager lock.
-    fn control_face(&self, wm: &super::pm_types::WindowManager, hwnd: u32) -> FontSpec {
+    pub(super) fn control_face(&self, wm: &super::pm_types::WindowManager, hwnd: u32) -> FontSpec {
         let system = system_font(wm.queue_codepage(hwnd).unwrap_or_else(|| self.process_codepage()));
         // A PP_FONTNAMESIZE face, as `Painter::font` draws it.
         wm.pres_font(hwnd).map_or(system, |f| FontSpec { cjk: system.cjk, ..f })
@@ -492,31 +508,57 @@ impl Loader {
     }
 
     /// WC_MLE: white field, one row per line from the top (per wrapped row
-    /// with `MLS_WORDWRAP`). Scrolled vertically so the caret's row is
-    /// visible; only the caret's row scrolls horizontally (with word wrap
-    /// only when spaces hanging past the edge push the caret out of view).
+    /// with `MLS_WORDWRAP`), in the text area beside its scroll bars. The
+    /// view follows the caret when the selection or text changed since the
+    /// last paint (see `MleState::followed`); otherwise it stays where the
+    /// scroll bars, the wheel or `MLM_SETFIRSTCHAR` put it. The whole view
+    /// scrolls sideways by pixels. The scroll bars are brought to the view.
     pub(super) fn paint_mle(&self, p: &Painter, hwnd: u32,
                             (x, y, cx, cy): (i32, i32, i32, i32)) {
-        let view_w = cx - 2 * CONTROL_TEXT_INSET;
-        let rows = control_visible_rows(cy);
-        let (buf, top, first, focused, caret_on) = {
+        let face = p.font();
+        let width = measure_in(face);
+        let (style, buf, top, h, focused, caret_on, bars) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let focused = wm.focus_hwnd == hwnd;
+            let in_track = wm.in_tracked_frame(hwnd);
             let Some(win) = wm.get_window_mut(hwnd) else { return };
-            let buf = edit_buffer(win, true, p.font());
+            let style = win.style;
+            let [(_, _, tcx, tcy), ..] = super::pm_mle::mle_layout(style, cx, cy);
+            let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), control_visible_rows(tcy));
+            let buf = edit_buffer(win, true, face);
             let lines = buf.lines();
-            let (caret_line, col) = buf.caret_line();
-            let top = pm_edit::scroll_to_row(caret_line, win.top_row, rows, lines.len());
-            let first = pm_edit::scroll_to_caret(
-                &buf.chars()[lines[caret_line].clone()], col, win.edit_scroll,
-                view_w - CARET_W, &measure_in(p.font()));
+            let max = super::pm_mle::max_top(style, lines.len(), rows);
+            let (mut top, mut h) = (win.top_row, win.mle.h_offset);
+            let key = super::pm_mle::view_key(&buf);
+            if win.mle.followed != Some(key) {
+                let (caret_line, col) = buf.caret_line();
+                top = pm_edit::scroll_to_row(caret_line, top, rows, lines.len());
+                let caret_x = width(&buf.chars()[lines[caret_line].start..lines[caret_line].start + col]
+                    .iter().collect::<String>());
+                h = super::pm_mle::scroll_x_to(caret_x, h, view_w - CARET_W);
+                win.mle.followed = Some(key);
+            }
+            // Measured only when it can matter: a scrolled view or a bar.
+            let widest = if h > 0 || win.mle.hbar != 0 { mle_widest(&buf, face) } else { 0 };
+            top = top.min(max);
+            h = h.clamp(0, (widest - view_w).max(0));
+            (win.top_row, win.mle.h_offset) = (top, h);
             store_selection(win, &buf);
-            win.edit_scroll = first;
-            win.top_row = top;
-            let caret_on = focused && !win.caret_off;
-            (buf, top, first, focused, caret_on && !wm.in_tracked_frame(hwnd))
+            let bars = (win.mle.vbar, win.mle.hbar, max, widest);
+            let caret_on = focused && !win.caret_off && !in_track;
+            (style, buf, top, h, focused, caret_on, bars)
         };
-        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        let [(_, ty, tcx, tcy), vrect, hrect] = super::pm_mle::mle_layout(style, cx, cy);
+        let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), control_visible_rows(tcy));
+        // The scroll bars paint themselves: the field leaves them alone.
+        let field = p.excluding(&[vrect, hrect].map(|(bx, by, bcx, bcy)| (x + bx, y + by, bcx, bcy)));
+        super::sunken_box(&field, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        // Where the two bars meet: the face, as beside a frame's.
+        if vrect.2 > 0 && hrect.3 > 0 {
+            let (bx, by) = (x + vrect.0, y + hrect.1);
+            field.fill((bx, by, bx + vrect.2 - 1, by + hrect.3 - 1), CONTROL_FACE_COLOR);
+        }
+        let text = p.clone_clipped(super::pm_mle::mle_text_clip((x, y + ty, tcx, tcy)));
         let (caret_line, col) = buf.caret_line();
         let sel = if focused { buf.selection() } else { 0..0 };
         let mut caret_at = None;
@@ -524,20 +566,23 @@ impl Loader {
             // The part of the selection in this line, relative to its start.
             let in_line = relative(sel.start.max(line.start)..sel.end.min(line.end), line.start);
             let in_line = if in_line.start < in_line.end { in_line } else { 0..0 };
-            let chars = &buf.chars()[line];
-            let (chars, caret, selected) = if i == caret_line {
-                (&chars[first..], focused.then_some(col - first), relative(in_line, first))
-            } else {
-                (chars, None, in_line)
-            };
-            let line_y = y + control_row_y(cy, i - top);
-            if let Some(caret_x) = draw_edit_line(p, (x + CONTROL_TEXT_INSET, line_y),
-                                                  view_w, chars, selected, caret, caret_on,
-                                                  (y + 1, y + cy - 1)) {
+            let caret = (i == caret_line && focused).then_some(col);
+            let line_y = y + ty + control_row_y(tcy, i - top);
+            if let Some(caret_x) = draw_edit_line(&text, (x + CONTROL_TEXT_INSET - h, line_y),
+                                                  view_w + h, &buf.chars()[line], in_line, caret, caret_on,
+                                                  (y + ty + 1, y + ty + tcy - 1)) {
                 caret_at = Some((line_y, caret_x));
             }
         }
         self.note_text_caret(p, hwnd, (x, caret_at.map_or(y, |c| c.0), cx), caret_at.map(|c| c.1));
+        let (vbar, hbar, max, widest) = bars;
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if vbar != 0 {
+            wm.sync_mle_bar(vbar, top as i32, max as i32, (rows as i32, (max + rows) as i32));
+        }
+        if hbar != 0 {
+            wm.sync_mle_bar(hbar, h, (widest - view_w).max(0), (view_w, widest.max(view_w)));
+        }
     }
 
     /// WC_LISTBOX: white field, one row per item from the first visible item;
@@ -1876,22 +1921,139 @@ mod tests {
     }
 
     #[test]
-    fn mle_scrolls_only_the_caret_line_horizontally() {
+    fn mle_scrolls_its_whole_view_sideways_with_the_caret() {
         let fx = fixture();
         let (mx, _, mcx, _) = MLE_RECT;
         let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "short\n");
         fx.click(mle, 0, 0);
         let long = "a line that is much wider than the multi-line entry field";
         fx.type_text(mle, long);
+        let h = fx.with(mle, |w| w.mle.h_offset);
+        assert!(h > 0, "the view scrolled right");
         let texts = fx.drawn_texts(mle);
-        assert_eq!(texts[0].2, "short", "other lines stay at column 0");
-        assert!(long.ends_with(&texts[1].2) && texts[1].2.len() < long.len());
+        assert_eq!(texts[0].2, "short");
+        assert!(long.starts_with(&texts[1].2));
+        assert_eq!(texts[0].0, texts[1].0, "every line moves together");
+        assert_eq!(texts[0].0, mx + CONTROL_TEXT_INSET - h);
         let (x1, _, x2, _) = fx.caret_bars(mle)[0];
         assert!(x1 >= mx + CONTROL_TEXT_INSET && x2 < mx + mcx - CONTROL_TEXT_INSET);
-        // Leaving the line resets its scroll.
-        fx.vkey(mle, VK_UP);
-        assert_eq!(fx.with(mle, |w| w.edit_scroll), 0);
-        assert!(long.starts_with(&fx.drawn_texts(mle)[1].2));
+        // A click maps through the scroll.
+        fx.click(mle, CONTROL_TEXT_INSET, control_row_y(MLE_RECT.3, 1) + 1);
+        assert!(fx.caret(mle) > 6, "a character scrolled out at the left is not hit");
+        // Home brings the start back into view.
+        fx.vkey(mle, VK_HOME);
+        assert_eq!(fx.with(mle, |w| w.mle.h_offset), 0);
+    }
+
+    /// An MLE of `style` (scroll bars built as `WinCreateWindow` builds them).
+    fn add_mle(fx: &Fixture, style: u32, text: &str) -> u32 {
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, text);
+        fx.with(mle, |w| w.style |= style);
+        fx.loader.shared.window_mgr.lock_or_recover().build_mle_bars(mle);
+        mle
+    }
+
+    #[test]
+    fn mle_scroll_bars_are_children_beside_the_text() {
+        let fx = fixture();
+        let (_, _, mcx, mcy) = MLE_RECT;
+        let mle = add_mle(&fx, MLS_VSCROLL | MLS_HSCROLL, "");
+        let (v, h) = fx.with(mle, |w| (w.mle.vbar, w.mle.hbar));
+        assert!(v != 0 && h != 0);
+        let w = super::super::pm_mle::MLE_SCROLLBAR_W;
+        let wm = fx.loader.shared.window_mgr.lock_or_recover();
+        let (vw, hw) = (wm.get_window(v).unwrap(), wm.get_window(h).unwrap());
+        assert_eq!((vw.parent, vw.owner, vw.id, vw.style & SBS_VERT), (mle, mle, FID_VERTSCROLL, SBS_VERT));
+        assert_eq!((hw.parent, hw.owner, hw.id, hw.style & SBS_VERT), (mle, mle, FID_HORZSCROLL, 0));
+        assert_eq!((vw.x + vw.cx, vw.y + vw.cy), (mcx - 2, mcy - 2), "inside the border, top right");
+        assert_eq!((hw.x, hw.y, hw.cy), (2, 2, w));
+        assert_eq!(hw.x + hw.cx, vw.x, "the bars meet at the corner");
+        drop(wm);
+        // A plain MLE has none.
+        let plain = add_mle(&fx, 0, "");
+        assert_eq!(fx.with(plain, |w| (w.mle.vbar, w.mle.hbar)), (0, 0));
+    }
+
+    #[test]
+    fn mle_scroll_bars_scroll_the_view_and_follow_it() {
+        let fx = fixture();
+        let text = (0..10).map(|i| format!("L{i}")).collect::<Vec<_>>().join("\r\n");
+        let mle = add_mle(&fx, MLS_VSCROLL, &text);
+        let shown = |fx: &Fixture| fx.drawn_texts(mle).into_iter().map(|t| t.2).collect::<Vec<_>>();
+        assert_eq!(shown(&fx), ["L0", "L1", "L2"]);
+        let vbar = fx.with(mle, |w| w.mle.vbar);
+        let bar = |fx: &Fixture| fx.with(vbar, |w| (w.scrollbar.pos, w.scrollbar.first, w.scrollbar.last));
+        assert_eq!(bar(&fx), (0, 0, 9), "the last line can scroll to the top");
+        fx.posted();
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, SB_LINEDOWN << 16);
+        assert_eq!(shown(&fx), ["L1", "L2", "L3"], "one line down, the caret left where it was");
+        assert_eq!(fx.caret(mle), 0);
+        assert_eq!(bar(&fx).0, 1);
+        let notes: Vec<u32> = fx.posted().into_iter().filter(|m| m.1 == WM_CONTROL).map(|m| m.2 >> 16).collect();
+        assert_eq!(notes, [MLN_VSCROLL]);
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, SB_PAGEDOWN << 16);
+        assert_eq!(shown(&fx)[0], "L4");
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, (SB_SLIDERPOSITION << 16) | 7);
+        assert_eq!(shown(&fx), ["L7", "L8", "L9"]);
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, SB_PAGEUP << 16);
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, SB_PAGEUP << 16);
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, SB_PAGEUP << 16);
+        assert_eq!(shown(&fx)[0], "L0", "not above the first line");
+        // With MLS_LIMITVSCROLL the last line stops at the bottom.
+        fx.with(mle, |w| w.style |= MLS_LIMITVSCROLL);
+        fx.send(mle, WM_VSCROLL, FID_VERTSCROLL, (SB_SLIDERPOSITION << 16) | 9);
+        assert_eq!(shown(&fx), ["L7", "L8", "L9"]);
+        // Typing brings the caret's line back into view.
+        fx.type_text(mle, "x");
+        assert_eq!(shown(&fx)[0], "xL0");
+    }
+
+    #[test]
+    fn mle_horizontal_bar_scrolls_by_pixels_up_to_the_widest_line() {
+        let fx = fixture();
+        let long = "a line that is much wider than the multi-line entry field";
+        let mle = add_mle(&fx, MLS_HSCROLL, &format!("short\r\n{long}"));
+        fx.paint(mle);
+        let hbar = fx.with(mle, |w| w.mle.hbar);
+        let last = fx.with(hbar, |w| w.scrollbar.last);
+        assert!(last > 0);
+        fx.send(mle, WM_HSCROLL, FID_HORZSCROLL, SB_LINERIGHT << 16);
+        assert_eq!(fx.with(mle, |w| w.mle.h_offset), super::super::pm_mle::MLE_HSCROLL_STEP);
+        fx.send(mle, WM_HSCROLL, FID_HORZSCROLL, SB_PAGERIGHT << 16);
+        fx.send(mle, WM_HSCROLL, FID_HORZSCROLL, SB_PAGERIGHT << 16);
+        fx.send(mle, WM_HSCROLL, FID_HORZSCROLL, SB_PAGERIGHT << 16);
+        assert_eq!(fx.with(mle, |w| w.mle.h_offset), last as i32, "no further than the widest line");
+        fx.paint(mle);
+        assert_eq!(fx.with(hbar, |w| w.scrollbar.pos), last);
+        fx.send(mle, WM_HSCROLL, FID_HORZSCROLL, SB_SLIDERTRACK << 16);
+        assert_eq!(fx.with(mle, |w| w.mle.h_offset), 0);
+    }
+
+    #[test]
+    fn mle_line_messages_count_rows_as_shown() {
+        let fx = fixture();
+        let mle = add_mle(&fx, 0, "ab\r\ncdef\r\n\r\ng");
+        assert_eq!(fx.send(mle, MLM_QUERYLINECOUNT, 0, 0), 4);
+        assert_eq!(fx.send(mle, MLM_CHARFROMLINE, 1, 0), 4);
+        assert_eq!(fx.send(mle, MLM_CHARFROMLINE, 3, 0), 12);
+        assert_eq!(fx.send(mle, MLM_CHARFROMLINE, 99, 0), 12, "past the last line: the last");
+        assert_eq!(fx.send(mle, MLM_LINEFROMCHAR, 5, 0), 1);
+        assert_eq!(fx.send(mle, MLM_LINEFROMCHAR, 13, 0), 3);
+        assert_eq!(fx.send(mle, MLM_QUERYLINELENGTH, 5, 0), 6, "cdef and its CR LF");
+        assert_eq!(fx.send(mle, MLM_QUERYLINELENGTH, 12, 0), 1, "the last line has no break");
+        fx.send(mle, MLM_SETSEL, 7, 7);
+        assert_eq!(fx.send(mle, MLM_LINEFROMCHAR, u32::MAX, 0), 1, "-1: the cursor");
+        assert_eq!(fx.send(mle, MLM_CHARFROMLINE, u32::MAX, 0), 4);
+        assert_eq!(fx.send(mle, MLM_QUERYFIRSTCHAR, 0, 0), 0);
+        assert_eq!(fx.send(mle, MLM_SETFIRSTCHAR, 5, 0), 1);
+        assert_eq!(fx.send(mle, MLM_QUERYFIRSTCHAR, 0, 0), 4, "the start of its line");
+        assert_eq!(fx.drawn_texts(mle)[0].2, "cdef", "and the paint keeps it");
+        // Word wrap makes one long paragraph several lines.
+        let wrapped = add_mle(&fx, MLS_WORDWRAP, "aaaa bbbb cccc dddd eeee ffff gggg hhhh iiii jjjj");
+        let n = fx.send(wrapped, MLM_QUERYLINECOUNT, 0, 0);
+        assert!(n > 1);
+        let second = fx.send(wrapped, MLM_CHARFROMLINE, 1, 0);
+        assert!(second > 0 && fx.send(wrapped, MLM_LINEFROMCHAR, second, 0) == 1);
     }
 
     // ── List box ─────────────────────────────────────────────────────────────
@@ -2674,7 +2836,7 @@ mod tests {
         fx.type_text(mle, "aaaa bbbb cccc dddd eeee ffff gggg hhhh");
         let lines = fx.with(mle, |w| edit_buffer(w, true, system_font(FIXTURE_CP)).lines().len());
         assert!(lines > 1, "typing past the edge starts a new row");
-        assert_eq!(fx.with(mle, |w| w.edit_scroll), 0, "no horizontal scroll while wrapping");
+        assert_eq!(fx.with(mle, |w| w.mle.h_offset), 0, "no horizontal scroll while wrapping");
         assert_eq!(fx.text(mle), "aaaa bbbb cccc dddd eeee ffff gggg hhhh", "no line breaks are inserted");
     }
 

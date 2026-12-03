@@ -324,6 +324,13 @@ pub const ES_READONLY: u32 = 0x0000_0020;
 pub const MLS_READONLY: u32 = 0x0000_0010;
 /// MLE style: lines wider than the control wrap at word boundaries.
 pub const MLS_WORDWRAP: u32 = 0x0000_0001;
+/// MLE style: a vertical scroll bar at the right.
+pub const MLS_VSCROLL: u32 = 0x0000_0004;
+/// MLE style: a horizontal scroll bar at the bottom.
+pub const MLS_HSCROLL: u32 = 0x0000_0008;
+/// MLE style: the view scrolls no further than the last line at its
+/// bottom; without it the last line can scroll up to the top.
+pub const MLS_LIMITVSCROLL: u32 = 0x0000_0080;
 
 // WC_ENTRYFIELD messages (EM_*, <pmwin.h>)
 pub const EM_QUERYSEL: u32 = 0x0141;
@@ -609,6 +616,18 @@ pub const MLM_QUERYUNDO:    u32 = 0x01cd;
 pub const MLM_UNDO:         u32 = 0x01ce;
 pub const MLM_RESETUNDO:    u32 = 0x01cf;
 pub const MLM_SEARCH:       u32 = 0x01de;
+/// The number of lines (display rows with word wrap).
+pub const MLM_QUERYLINECOUNT: u32 = 0x01bc;
+/// mp1 the line (-1: the cursor's); its first character's insertion point.
+pub const MLM_CHARFROMLINE:   u32 = 0x01bd;
+/// mp1 an insertion point (-1: the cursor); the line it is in.
+pub const MLM_LINEFROMCHAR:   u32 = 0x01be;
+/// mp1 an insertion point (-1: the cursor); the length of its line.
+pub const MLM_QUERYLINELENGTH: u32 = 0x01bf;
+/// The insertion point of the first character in view.
+pub const MLM_QUERYFIRSTCHAR: u32 = 0x01d6;
+/// mp1 an insertion point: its line scrolls to the top of the view.
+pub const MLM_SETFIRSTCHAR:   u32 = 0x01d7;
 /// `MLM_SEARCH`'s flags.
 pub const MLFSEARCH_CASESENSITIVE: u32 = 0x1;
 pub const MLFSEARCH_SELECTMATCH:   u32 = 0x2;
@@ -622,6 +641,8 @@ pub const MLFQS_ANCHORSEL: u32 = 3;
 pub const MLFQS_CURSORSEL: u32 = 4;
 
 // MLE notification codes (high word of WM_CONTROL mp1).
+pub const MLN_VSCROLL:   u32 = 0x0005;
+pub const MLN_HSCROLL:   u32 = 0x0006;
 pub const MLN_CHANGE:    u32 = 0x0007;
 pub const MLN_SETFOCUS:  u32 = 0x0008;
 pub const MLN_KILLFOCUS: u32 = 0x0009;
