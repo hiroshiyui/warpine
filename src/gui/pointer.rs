@@ -186,7 +186,7 @@ fn next_wait_frame(frame: usize, n: usize) -> usize {
 /// Draw pointer image `img` into `pixels` (`width` × `height`, 0x00RRGGBB,
 /// top row first) with its hot spot at `(x, y)`, blended by its alpha.
 pub fn draw_pointer_into(pixels: &mut [u32], width: u32, height: u32, img: &PointerImage, (x, y): (i32, i32)) {
-    let (ox, oy) = (x - img.hot_x, y - img.hot_y);
+    let (ox, oy) = (x.saturating_sub(img.hot_x), y.saturating_sub(img.hot_y));
     for row in 0..img.height as i32 {
         for col in 0..img.width as i32 {
             let (px, py) = (ox + col, oy + row);

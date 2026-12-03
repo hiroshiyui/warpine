@@ -305,11 +305,13 @@ impl Server {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
         }
         let now = Instant::now();
+        let mut model = DesktopModel::new();
+        model.set_screen(w, h);
         Ok(Server {
             dir: dir.to_path_buf(), listener, rx, slots, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()),
             video, pump, comp,
-            clients: HashMap::new(), model: DesktopModel::new(), calls: CallRouter::new(), services: Services::new(), announced_active: 0,
+            clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), outstanding: None,
             next_token: 1, damage: Vec::new(), full: true,
             last_compose: now.checked_sub(FRAME_INTERVAL).unwrap_or(now),
@@ -392,6 +394,7 @@ impl Server {
                 WindowEvent::Resized(w, h) => {
                     let (w, h) = (w.max(1) as u32, h.max(1) as u32);
                     self.comp.resize(w, h);
+                    self.model.set_screen(w, h);
                     self.full = true;
                     self.broadcast(&ServerMsg::Resized { width: w, height: h });
                 }

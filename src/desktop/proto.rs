@@ -881,6 +881,11 @@ impl ClientMsg {
                     if width == 0 || height == 0 || width > MAX_POINTER_SIDE || height > MAX_POINTER_SIDE {
                         return Err(DecodeError::BadValue);
                     }
+                    // The hot spot lies in the image (code review
+                    // 2026-12-03: `x - hot_x` overflowed).
+                    if !(0..width as i64).contains(&i64::from(hot_x)) || !(0..height as i64).contains(&i64::from(hot_y)) {
+                        return Err(DecodeError::BadValue);
+                    }
                     let n = r.u32()? as usize;
                     if n != width as usize * height as usize * 4 { return Err(DecodeError::BadValue); }
                     Pointer::Image { width, height, hot_x, hot_y, rgba: r.take(n)?.to_vec() }
@@ -1160,6 +1165,10 @@ mod tests {
         let mut p = ClientMsg::TextArea { area: Area::new(0, 0, 1, 1), cursor: 0 }.encode();
         p[10..14].copy_from_slice(&(-1i32).to_le_bytes());
         assert_eq!(ClientMsg::decode(&p), Err(DecodeError::BadValue));
+        for (hx, hy) in [(2, 0), (0, 1), (-1, 0), (i32::MIN, i32::MAX)] {
+            let bad = ClientMsg::Pointer(Pointer::Image { width: 2, height: 1, hot_x: hx, hot_y: hy, rgba: vec![1; 8] });
+            assert!(ClientMsg::decode(&bad.encode()).is_err(), "hot spot ({hx}, {hy}) outside the image");
+        }
         let big = ClientMsg::Pointer(Pointer::Image { width: MAX_POINTER_SIDE + 1, height: 1, hot_x: 0, hot_y: 0,
                                                        rgba: vec![0; (MAX_POINTER_SIDE as usize + 1) * 4] });
         assert_eq!(ClientMsg::decode(&big.encode()), Err(DecodeError::BadValue));

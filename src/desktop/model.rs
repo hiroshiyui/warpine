@@ -67,6 +67,9 @@ pub struct DesktopModel {
     stack: Vec<Stacked>,
     items: HashMap<ClientId, Vec<Item>>,
     overlay: Option<(ClientId, Item)>,
+    /// The desktop's size, once the server set it: an overlay must show on
+    /// it to take the session's input.
+    screen: Option<(i32, i32)>,
     active: Option<(ClientId, u32)>,
     /// Each client's newest report of its active frame.
     reported: HashMap<ClientId, Activation>,
@@ -163,7 +166,14 @@ impl DesktopModel {
             self.stack[*slot] = Stacked { client: c, frame: f };
         }
         self.items.insert(c, items);
-        self.overlay = match (self.overlay.take(), &u.overlay) {
+        // An overlay takes all input, so it counts only while some of it
+        // shows on the desktop (code review 2026-12-03: an invisible one
+        // took every key typed in the session).
+        let shows = |o: &Item| item_extent(o).iter().any(|a| self.screen.is_none_or(|(w, h)| {
+            a.x < w && a.y < h && a.x.saturating_add(a.w) > 0 && a.y.saturating_add(a.h) > 0
+        }));
+        let overlay = u.overlay.as_ref().filter(|o| shows(o));
+        self.overlay = match (self.overlay.take(), overlay) {
             (_, Some(o)) if owns(o.frame) || o.frame == 0 => Some((c, o.clone())),
             (Some((oc, _)), _) if oc == c => None,
             (other, _) => other,
@@ -305,10 +315,15 @@ impl DesktopModel {
         self.overlay.as_ref().map(|(c, _)| *c).or(self.active.map(|(c, _)| c))
     }
 
-    /// Client `c` asks to keep (or let go of) the pointer.
+    /// The desktop is `w` × `h` pels.
+    pub fn set_screen(&mut self, w: u32, h: u32) {
+        self.screen = Some((w.min(i32::MAX as u32) as i32, h.min(i32::MAX as u32) as i32));
+    }
+
     /// The client holding the pointer capture.
     pub fn capture(&self) -> Option<ClientId> { self.capture }
 
+    /// Client `c` asks to keep (or let go of) the pointer.
     pub fn set_capture(&mut self, c: ClientId, on: bool) {
         if on { self.capture = Some(c); } else if self.capture == Some(c) { self.capture = None; }
     }
@@ -537,6 +552,26 @@ mod tests {
         assert_eq!(order(&m).last(), Some(&0), "drawn last");
         m.update(2, &upd(B1, &[], vec![item(B1, 50)]), owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(1));
+    }
+
+    #[test]
+    fn an_overlay_that_does_not_show_takes_no_input() {
+        let mut m = DesktopModel::new();
+        m.set_screen(640, 480);
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        for parts in [vec![], vec![Area::new(0, 0, 0, 10)]] {
+            let mut u = upd(B1, &[], vec![item(B1, 50)]);
+            u.overlay = Some(Item { frame: 0, pixmap: 9, x: 300, y: 300, parts });
+            m.update(2, &u, owner(2));
+            assert_eq!(m.route_pointer(10, 10, None, None), Some(1), "no part to show");
+        }
+        let mut u = upd(B1, &[], vec![item(B1, 50)]);
+        u.overlay = Some(Item { frame: 0, pixmap: 9, x: 5000, y: -5000, parts: vec![Area::new(0, 0, 10, 10)] });
+        m.update(2, &u, owner(2));
+        assert_eq!(m.route_pointer(10, 10, None, None), Some(1), "off the desktop");
+        u.overlay = Some(Item { frame: 0, pixmap: 9, x: 630, y: 470, parts: vec![Area::new(0, 0, 100, 100)] });
+        m.update(2, &u, owner(2));
+        assert_eq!(m.route_pointer(10, 10, None, None), Some(2), "partly on the desktop");
     }
 
     #[test]

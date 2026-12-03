@@ -27,11 +27,13 @@ The server never blocks on one client, and every per-client queue has a bound.
 6. **The frame stack has a bound.** A client's frames hold at most `MAX_CLIENT_FRAMES` (1024) places in the stack.
 7. **Compositing culls.** For each damaged rectangle the pixmap compositor starts at the topmost part that covers the rectangle, drawing no background below it, and skips any part a later part covers entirely.
 8. **Leaving ends a capture.** A client that leaves while holding the pointer capture releases the host capture.
+9. **Only a visible overlay takes input.** An overlay (a pop-up menu) takes the session's pointer and keys only while one of its parts shows on the desktop (`DesktopModel::set_screen`). An empty or off-screen overlay is ignored.
+10. **Pointer hot spots lie in their image.** The server refuses a `Pointer` image whose hot spot is outside it, and clients clamp the hot spot before they send.
 
 ## Consequences
 
 - One program can no longer freeze the session's desktop or keep other programs from connecting. A program that stops reading loses its connection, as it would by sending a bad packet.
 - Memory per client is bounded: the outbox, 256 queued messages (with their descriptors), 1024 pixmaps (ADR-0052) and 1024 frame places.
 - Every connection costs one thread. Handshakes cap only the connections not yet admitted; admitted ones are limited by the handle slots (`MAX_HANDLE_SLOTS`).
-- Tests: a silent connection timing out, the lowest free slot, a client that stops reading being disconnected without the server waiting, a slow reader getting its messages in order, a reader waiting for credit (`gui::desktop_server`), `try_send` and receive timeouts (`desktop::transport`), the frame bound (`desktop::model`), and culling (`compositor::culling_tests`).
+- Tests: a silent connection timing out, the lowest free slot, a client that stops reading being disconnected without the server waiting, a slow reader getting its messages in order, a reader waiting for credit (`gui::desktop_server`), `try_send` and receive timeouts (`desktop::transport`), the frame bound and invisible overlays (`desktop::model`), hot spots (`desktop::proto`), and culling (`compositor::culling_tests`).
 - **Warpine's own (unverified):** all the limits above, and disconnecting a client that leaves its messages unread.

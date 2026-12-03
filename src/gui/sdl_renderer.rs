@@ -2835,7 +2835,10 @@ fn remote_pointer(shape: Option<super::pointer::PointerShape>) -> crate::desktop
         Some(PointerShape::System(p)) => Pointer::System(super::desktop_events::pointer_index(p)),
         Some(PointerShape::Image(img)) if img.width <= MAX_POINTER_SIDE && img.height <= MAX_POINTER_SIDE
             && img.rgba.len() == (img.width * img.height * 4) as usize => Pointer::Image {
-            width: img.width, height: img.height, hot_x: img.hot_x, hot_y: img.hot_y, rgba: img.rgba.clone(),
+            // The server takes only a hot spot inside the image.
+            width: img.width, height: img.height,
+            hot_x: img.hot_x.clamp(0, img.width as i32 - 1), hot_y: img.hot_y.clamp(0, img.height as i32 - 1),
+            rgba: img.rgba.clone(),
         },
         Some(PointerShape::Image(_)) => Pointer::System(0),
     }
