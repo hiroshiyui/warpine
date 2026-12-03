@@ -59,6 +59,30 @@ fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
     (target_addr, if obj.flags & super::vmem::LX_OBJECT_EXEC != 0 { flat_code } else { flat_data })
 }
 
+/// Whether a page of the page map is read from the file (`Ok(true)`), or
+/// left zero (`Ok(false)`: a zero-filled or invalid page); an iterated
+/// or compressed (EXEPACK) page is refused, as Warpine has no decompressor
+/// yet (code review 2026-12-03: they loaded as garbage).
+fn page_from_file(flags: u16) -> Result<bool, String> {
+    use crate::lx::header::{PAGE_COMPRESSED, PAGE_INVALID, PAGE_ITERATED, PAGE_LEGAL, PAGE_ZEROED};
+    match flags {
+        PAGE_LEGAL => Ok(true),
+        PAGE_ZEROED | PAGE_INVALID => Ok(false),
+        PAGE_ITERATED | PAGE_COMPRESSED => Err("packed (EXEPACK) pages are not supported".to_string()),
+        other => Err(format!("unknown page flags {other}")),
+    }
+}
+
+/// The bytes an LX fixup of source type `src_type` writes.
+fn fixup_source_width(src_type: u8) -> u64 {
+    match src_type {
+        0x02 | 0x05 => 2,
+        0x03 | 0x07 | 0x08 => 4,
+        0x06 => 6,
+        _ => 1,
+    }
+}
+
 impl super::Loader {
     pub fn is_pm_app(&self, lx_file: &LxFile) -> bool {
         lx_file.imported_modules.iter().any(|m| m == "PMWIN" || m == "PMGPI")
@@ -122,9 +146,11 @@ impl super::Loader {
             for p in 0..obj.page_count as usize {
                 let page_idx = obj_page_start + p;
                 if page_idx >= lx_file.page_map.len() { break; }
-                let page_off = data_pages_base + ((lx_file.page_map[page_idx].data_offset as u64) << lx_file.header.page_offset_shift);
+                let pm = &lx_file.page_map[page_idx];
+                if !page_from_file(pm.flags).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))? { continue; }
+                let page_off = data_pages_base + ((pm.data_offset as u64) << lx_file.header.page_offset_shift);
                 let target = base as usize + p * 4096;
-                let data_size = (lx_file.page_map[page_idx].data_size as usize).min(PAGE_SIZE as usize);
+                let data_size = (pm.data_size as usize).min(PAGE_SIZE as usize);
                 if data_size > 0 {
                     file.seek(SeekFrom::Start(page_off))?;
                     let mut slice = self.guest_slice_mut(target as u32, data_size).ok_or_else(|| io::Error::new(
@@ -237,37 +263,50 @@ impl super::Loader {
                                        m, proc_ordinal, target_addr, record.source_type & 0x0F);
                         }
                     }
+                    let object_end = u64::from(base) + u64::from(obj.size);
                     for &off in &record.source_offsets {
-                        let source_phys = base as usize + p * 4096 + off as usize;
                         let src_type = record.source_type & 0x0F;
+                        // The source lies in its object: a fixup crossing
+                        // into this page has a negative offset; one outside
+                        // the object is a broken file (code review
+                        // 2026-12-03: it wrote 64 KB away, or panicked).
+                        let source = i64::from(base) + (p as i64) * 4096 + i64::from(off);
+                        let width = fixup_source_width(src_type);
+                        if source < i64::from(base) || source as u64 + width > object_end.max(u64::from(base) + (p as u64 + 1) * 4096) {
+                            return Err(io::Error::new(io::ErrorKind::InvalidData,
+                                format!("a fixup at offset {off} of page {} lies outside object {}", p + 1, obj_idx + 1)));
+                        }
+                        let source_phys = source as usize;
+                        let oob = || io::Error::new(io::ErrorKind::InvalidData,
+                            format!("a fixup at 0x{source_phys:08X} cannot be written"));
                         match src_type {
                             0x07 => {
-                                self.guest_write::<u32>(source_phys as u32, target_addr as u32).expect("fixup: write OOB");
+                                self.guest_write::<u32>(source_phys as u32, target_addr as u32).ok_or_else(oob)?;
                             }
                             0x08 => {
-                                self.guest_write::<i32>(source_phys as u32, (target_addr as isize - (source_phys as isize + 4)) as i32).expect("fixup: write OOB");
+                                self.guest_write::<i32>(source_phys as u32, (target_addr as isize - (source_phys as isize + 4)) as i32).ok_or_else(oob)?;
                             }
                             0x02 | 0x03 => {
                                 // A 16:16 pointer (0x03) or its selector alone
                                 // (0x02), by what it reaches (ADR-0134 addendum).
                                 let (offset16, selector) = far16_target(lx_file, &record.target, target_addr as u32);
                                 if src_type == 0x03 {
-                                    self.guest_write::<u16>(source_phys as u32, offset16).expect("fixup: 16:16 offset OOB");
-                                    self.guest_write::<u16>(source_phys as u32 + 2, selector).expect("fixup: 16:16 sel OOB");
+                                    self.guest_write::<u16>(source_phys as u32, offset16).ok_or_else(oob)?;
+                                    self.guest_write::<u16>(source_phys as u32 + 2, selector).ok_or_else(oob)?;
                                 } else {
-                                    self.guest_write::<u16>(source_phys as u32, selector).expect("fixup: selector OOB");
+                                    self.guest_write::<u16>(source_phys as u32, selector).ok_or_else(oob)?;
                                 }
                             }
                             0x05 => {
-                                self.guest_write::<u16>(source_phys as u32, (target_addr & 0xFFFF) as u16).expect("fixup: 16-bit offset OOB");
+                                self.guest_write::<u16>(source_phys as u32, (target_addr & 0xFFFF) as u16).ok_or_else(oob)?;
                             }
                             0x06 => {
                                 // A 16:32 pointer (ADR-0138): into a 16-bit
                                 // object, its tiled selector and offset; else
                                 // the flat code or data selector.
                                 let (offset, selector) = far32_target(lx_file, &record.target, target_addr as u32);
-                                self.guest_write::<u32>(source_phys as u32, offset).expect("fixup: 16:32 offset OOB");
-                                self.guest_write::<u16>(source_phys as u32 + 4, selector).expect("fixup: 16:32 selector OOB");
+                                self.guest_write::<u32>(source_phys as u32, offset).ok_or_else(oob)?;
+                                self.guest_write::<u16>(source_phys as u32 + 4, selector).ok_or_else(oob)?;
                             }
                             _ => {
                                 log::warn!("Unhandled fixup source type 0x{:02X} at 0x{:08X}", src_type, source_phys);
@@ -362,12 +401,14 @@ impl super::Loader {
                     let page_idx = obj_page_start + p;
                     if page_idx >= lx_file.page_map.len() { break; }
                     let pm = &lx_file.page_map[page_idx];
-                    if pm.data_size == 0 { continue; }
+                    if pm.data_size == 0 || !page_from_file(pm.flags).map_err(|e| format!("{dll_path}: {e}"))? { continue; }
                     let page_off = data_pages_base + ((pm.data_offset as u64) << lx_file.header.page_offset_shift);
                     let target = base + (p as u32 * 4096);
                     file.seek(SeekFrom::Start(page_off))
                         .map_err(|e| format!("DLL page seek error: {}", e))?;
-                    let mut slice = self.guest_slice_mut(target, pm.data_size as usize)
+                    // At most a page (code review 2026-12-03: a DLL's
+                    // 16-bit size overwrote what followed its object).
+                    let mut slice = self.guest_slice_mut(target, usize::from(pm.data_size).min(PAGE_SIZE as usize))
                         .ok_or_else(|| format!("DLL page 0x{:08X} out of guest memory bounds", target))?;
                     file.read_exact(&mut slice)
                         .map_err(|e| format!("DLL page read error: {}", e))?;
@@ -395,7 +436,7 @@ impl super::Loader {
         for exp in &lx_file.exports {
             let obj_idx = (exp.object_num as usize).wrapping_sub(1);
             if obj_idx < object_bases.len() {
-                let guest_addr = object_bases[obj_idx] + exp.offset;
+                let guest_addr = object_bases[obj_idx].wrapping_add(exp.offset);
                 exports_by_ordinal.insert(exp.ordinal, guest_addr);
             }
         }
@@ -414,7 +455,7 @@ impl super::Loader {
         let initterm_addr = if lx_file.header.eip_object != 0 {
             let obj_idx = (lx_file.header.eip_object as usize).wrapping_sub(1);
             if obj_idx < object_bases.len() {
-                let addr = object_bases[obj_idx] + lx_file.header.eip;
+                let addr = object_bases[obj_idx].wrapping_add(lx_file.header.eip);
                 debug!("DLL '{}': has INITTERM entry at 0x{:08X}", dll_name_upper, addr);
                 Some(addr)
             } else {
@@ -458,7 +499,7 @@ impl super::Loader {
             for res in &lx_file.resources {
                 let obj_idx = (res.object_num as usize).wrapping_sub(1);
                 if let Some(&base) = object_bases_for_res.get(obj_idx) {
-                    res_mgr.add(handle, res.type_id, res.name_id, base + res.offset, res.size);
+                    res_mgr.add(handle, res.type_id, res.name_id, base.wrapping_add(res.offset), res.size);
                 }
             }
         }
@@ -593,6 +634,21 @@ fn exe_dir(exe: &str) -> Option<String> {
 mod tests {
     use super::super::Loader;
     use super::super::MutexExt;
+
+    /// Code review 2026-12-03: zero-filled and invalid pages stay zero,
+    /// packed (EXEPACK) pages are refused rather than loaded as garbage,
+    /// and fixup widths bound the check that keeps a source in its object.
+    #[test]
+    fn page_flags_and_fixup_widths() {
+        use crate::lx::header::{PAGE_COMPRESSED, PAGE_INVALID, PAGE_ITERATED, PAGE_LEGAL, PAGE_ZEROED};
+        assert_eq!(super::page_from_file(PAGE_LEGAL), Ok(true));
+        assert_eq!(super::page_from_file(PAGE_ZEROED), Ok(false));
+        assert_eq!(super::page_from_file(PAGE_INVALID), Ok(false));
+        assert!(super::page_from_file(PAGE_ITERATED).is_err());
+        assert!(super::page_from_file(PAGE_COMPRESSED).is_err());
+        assert!(super::page_from_file(9).is_err());
+        assert_eq!((super::fixup_source_width(0x07), super::fixup_source_width(0x06), super::fixup_source_width(0x05)), (4, 6, 2));
+    }
 
     /// A 16:16 fixup's selector by what it reaches (ADR-0134 addendum): a
     /// built-in 16-bit entry point → the thunk tile; an executable object →

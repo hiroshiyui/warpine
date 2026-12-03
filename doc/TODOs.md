@@ -7,6 +7,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 - [ ] **Per-application permissions**: a manifest per program naming the drives, network and devices it gets (and whether it needs execute protection off, ADR-0131), narrowing Landlock / seccomp per process (ADR-0066, 0111, 0124); the desktop server asking the user when a program reaches for more.
 - [ ] **Host confinement** (Landlock ADR-0111, seccomp ADR-0124): `ci/check_desktop.sh` passed on Wayland with PipeWire and NVIDIA (2026-11-25: PM and VIO windows and sound, the desktop server; the shader cache and `/proc` thread naming stay refused, ADR-0111 addendum); still to run on X11, native PulseAudio and other GPU drivers, widening the policy where it reports a difference; namespaces only if those leave gaps. Close the runtime directory's Unix sockets to an escaped process (the user's D-Bus can start an unconfined unit; ADR-0111 addendum 2026-12-03): Landlock socket scoping, a narrower read-write rule, or a seccomp `connect` rule after the display and audio sockets are open.
 - [ ] **Fuzzing** (ADR-0112): font readers once Warpine reads guest-supplied ones (none today); the `ipf_file` target grows with the INF / HLP reader (ADR-0132).
+- [ ] **Fuzzing** (ADR-0112): font readers once Warpine reads guest-supplied ones (none today); the `ipf_file` target grows with the INF / HLP reader (ADR-0132); a target that loads hostile LX / NE files into a mock loader and applies their fixups (the parse targets stop before the loaders; code review 2026-12-03).
 - [ ] **Guest ASLR**, opt-in (`WARPINE_ASLR`): a random start of each process's allocator region, when Warpine hosts network servers (ADR-0125's revisit condition).
 
 ## SOM / Workplace Shell
@@ -118,6 +119,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
 - [ ] **CI and C++** (ADR-0101–0110): cache the crates in CI; C++ exceptions through Warpine's callbacks; clang ignores `-fnon-call-exceptions` (ADR-0110); a C++ standard library.
 - [ ] **Rust as a first-class SDK language**: complete the guest crates (`warpine-os2-sys` / `-rt` / `warpine-os2`) to the C SDK's coverage, PM included, for memory safety inside the guest.
 - [ ] **A declarative UI layer**: guest-side library code over PM (like `libwps`, ADR-0129): a view tree diffed into real PM windows (`WinCreateWindow`, `WinSetWindowText`, `LM_*`, `WinDestroyWindow`), notifications turned into callbacks that update the state, and a layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`. Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes. Warpine's own names and API; needs an ADR.
+- [ ] **Packed executables**: EXEPACK (iterated) and EXEPACK2 (compressed) LX pages are refused; a decompressor from the LX description would load them.
 - [ ] **Ported software**: 🚧 bitwiseworks GCC / LIBCn / LIBCx as regression inputs (licences first); the DOSCALLS ordinals they import; their current versions and debug formats.
 
 ## Blockers

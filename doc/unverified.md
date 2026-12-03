@@ -440,6 +440,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **REXXUTIL's screen, keyboard, EA and INI functions** (ADR-0084 addendum, 2026-12-03): a missing EA read as an empty value; `SysCurPos` clamped to the screen; `SysGetKey` giving `''` under RexxStart; deleting a missing key or application answering `'ERROR:'`.
 - **CMD.EXE's system and file tools** (2026-12-03): the messages of DATE, TIME, VOL, VERIFY and CHCP; ATTRIB's and TREE's output layout; a two-digit year as 1980–2079; CHCP accepting every code page Warpine converts (OS/2 takes the two `CODEPAGE=` prepares); XCOPY's messages and `/P`, `/T`, `/O`, `/F` accepted without effect; the verify flag changing nothing.
 - **HOSTNAME.EXE and HOST.EXE** (ADR-0152 addendum, 2026-12-03): their output and exit codes.
+- **Loader and VIO checks** (code review 2026-12-03): packed (EXEPACK) LX pages refused (no decompressor); a looping NE relocation chain `ERROR_BAD_EXE_FORMAT`; VIO N-writes and attributed string writes wrapping to the next row like `VioWrtCellStr`.
 - **UCONV's strictness** (code review 2026-12-03): `ULS_ILLEGALSEQUENCE` for input not valid in the codepage (Warpine's CP950 decoder: a sequence it replaces); `?` as the substitution byte, counted in `*nonidentical`; at most 16 MB per call (`ULS_INVALID` beyond).
 - **Menu limits** (ADR-0155 addendum): 16 levels, 4096 items per menu window.
 - **UCONV's empty name** (2026-12-03): `ULS_INVALID` when the process codepage is one UCONV cannot convert; a UTF-8 process codepage (1208) as `UTF-8`.

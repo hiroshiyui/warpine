@@ -102,6 +102,15 @@ impl ObjectTableEntry {
     }
 }
 
+/// Page-map flags (IBM's LX description): a page as it is in the file, an
+/// iterated (EXEPACK) page, an invalid page, a page of zeros, and a
+/// compressed (EXEPACK2) page.
+pub const PAGE_LEGAL: u16 = 0;
+pub const PAGE_ITERATED: u16 = 1;
+pub const PAGE_INVALID: u16 = 2;
+pub const PAGE_ZEROED: u16 = 3;
+pub const PAGE_COMPRESSED: u16 = 5;
+
 #[derive(Debug, Default, Clone)]
 #[repr(C)]
 pub struct ObjectPageMapEntry {
@@ -177,7 +186,10 @@ pub enum FixupTarget {
 pub struct LxFixupRecord {
     pub source_type: u8,
     pub target_flags: u8,
-    pub source_offsets: Vec<u16>,
+    /// Each source's offset in its page. Signed: a fixup that crosses into
+    /// the next page has a record there too, at a negative offset (IBM's
+    /// LX description, SRCOFF; code review 2026-12-03).
+    pub source_offsets: Vec<i16>,
     pub target: FixupTarget,
     pub additive: Option<u32>,
 }
@@ -197,11 +209,11 @@ impl LxFixupRecord {
             let count = b1[0];
             for _ in 0..count {
                 reader.read_exact(&mut b2)?;
-                source_offsets.push(u16::from_le_bytes(b2));
+                source_offsets.push(i16::from_le_bytes(b2));
             }
         } else {
             reader.read_exact(&mut b2)?;
-            source_offsets.push(u16::from_le_bytes(b2));
+            source_offsets.push(i16::from_le_bytes(b2));
         }
 
         let target_type = target_flags & 0x03;
