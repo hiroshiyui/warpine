@@ -3068,6 +3068,14 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
                        4000 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("UTF8.TXT")).unwrap(), b"Gr\x81\xE1e\r\n!?",
                    "{compiler}: opened from the recent files, saved in codepage 437");
+        // Windows-1252: its é (0xE9) is 437's 0x82 once saved in the
+        // process codepage.
+        std::fs::write(drive_c.join("W1252.TXT"), b"caf\xE9\r\n").unwrap();
+        run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text w\n2400 key alt+f4\n20000 quit\n");
+        run_with(&["C:\\W1252.TXT"], "1200 key f10\n1400 text o\n1600 text e\n1800 text p\n2200 key ctrl+s\n\
+                                       2800 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n",
+                   "{compiler}: read as Windows-1252, saved in codepage 437");
         // ADR-0150: installed on drive C with its help library, F1 on the
         // text shows the help table's panel for it (Editing text).
         let out = Command::new("make").args(["-s", "-C", "apps/textedit", "install"]).args(&vars)
@@ -3155,14 +3163,17 @@ fn rexxutil_screen_eas_and_ini_files_through_cmd() {
 /// RxFuncAdd and SockLoadFuncs, a listening socket on the loopback address
 /// (SockBind with port 0, SockGetSockName), a client connecting to it,
 /// SockAccept with the peer's address, SockSend / SockRecv, SockGetHostByName
-/// of localhost, H_ERRNO for a name that does not resolve, and ERRNO's
-/// ECONNREFUSED once the listener is closed.
+/// of localhost, H_ERRNO for a name that does not resolve, ERRNO's
+/// ECONNREFUSED once the listener is closed, and SockGetHostByName /
+/// SockGetHostByAddr answered from %ETC%\HOSTS (CONFIG.SYS's SET ETC=).
 #[test]
 fn rxsock_talks_over_the_loopback_address_through_cmd() {
     if !kvm_available() { return; }
     let dir = tempfile::tempdir().expect("tempdir");
     let drive_c = dir.path().join("warpine").join("drive_c");
-    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::create_dir_all(drive_c.join("ETC")).unwrap();
+    std::fs::write(drive_c.join("CONFIG.SYS"), "SET ETC=C:\\ETC\r\n").unwrap();
+    std::fs::write(drive_c.join("ETC").join("HOSTS"), "192.0.2.7 testbox.warpine.example tbox\r\n").unwrap();
     std::fs::write(drive_c.join("S.CMD"), "/* rxSock */\r\n\
         call RxFuncAdd 'SockLoadFuncs', 'rxSock', 'SockLoadFuncs'\r\n\
         call SockLoadFuncs 'quiet'\r\n\
@@ -3181,7 +3192,9 @@ fn rxsock_talks_over_the_loopback_address_through_cmd() {
         say 'nohost:' SockGetHostByName('no-such-host.invalid', 'x.!') h_errno\r\n\
         call SockSoClose new; call SockSoClose cli; call SockSoClose srv\r\n\
         c2 = SockSocket('AF_INET', 'SOCK_STREAM', '0')\r\n\
-        say 'refused:' SockConnect(c2, 'me.!') errno\r\n").unwrap();
+        say 'refused:' SockConnect(c2, 'me.!') errno\r\n\
+        say 'own:' SockGetHostByName('TBOX', 't.!') t.!addr t.!name\r\n\
+        say 'ownaddr:' SockGetHostByAddr('192.0.2.7', 'r.!') r.!name\r\n").unwrap();
     let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg("C:\\S.CMD")
         .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
         .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
@@ -3189,7 +3202,8 @@ fn rxsock_talks_over_the_loopback_address_through_cmd() {
     let text = String::from_utf8_lossy(&out.stdout);
     for want in ["bind: 0 listen: 0", "name: AF_INET 127.0.0.1 1", "connect: 0", "accepted: 1 127.0.0.1",
                  "send: 10", "recv: 10 hello rexx", "host: 0 127.0.0.1 AF_INET", "nohost: 1 HOST_NOT_FOUND",
-                 "refused: -1 ECONNREFUSED"] {
+                 "refused: -1 ECONNREFUSED", "own: 0 192.0.2.7 testbox.warpine.example",
+                 "ownaddr: 0 testbox.warpine.example"] {
         assert!(text.contains(want), "missing {want:?} in:\n{text}");
     }
 }
