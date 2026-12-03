@@ -14,8 +14,10 @@ The help library `textedit.hlp` is committed; after editing `textedit.ipf`, rebu
 
 | Tool | What it is |
 |---|---|
+| [`hostname`](hostname/) | **HOSTNAME.EXE**: the host's name. |
+| [`host`](host/) | **HOST.EXE**: `host name` gives its addresses and aliases, `host a.b.c.d` its name; exit code 1 when not found. |
 | [`ping`](ping/) | **PING.EXE** (ADR-0152): `ping [-c count] [-s size] [-w seconds] host` sends ICMP echo requests through a raw ICMP socket (a Linux ping socket stands for it, no privileges needed) and prints each reply's time and TTL, then the statistics. |
 
-Command-line tools install into `C:\WARPINE\BIN`, which Warpine's default `PATH` names, so `ping 127.0.0.1` works in CMD.EXE after `make -C apps install`.
+Command-line tools install into `C:\WARPINE\BIN`, which Warpine's default `PATH` names, so `ping 127.0.0.1`, `hostname` and `host` work in CMD.EXE after `make -C apps install`.
 
 The file manager is the Workplace Shell itself: its folders.

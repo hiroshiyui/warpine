@@ -69,6 +69,7 @@ int APIENTRY tcp_h_errno(void);
 #define TRY_AGAIN      2
 #define NO_RECOVERY    3
 #define NO_DATA        4
+#define NO_ADDRESS     NO_DATA   /* 4.3BSD's name for it */
 
 #ifdef __cplusplus
 }

@@ -3151,6 +3151,47 @@ fn rxsock_talks_over_the_loopback_address_through_cmd() {
     }
 }
 
+/// HOSTNAME.EXE and HOST.EXE (apps/hostname, apps/host; ADR-0152
+/// addendum), built by GCC and clang and installed in C:\WARPINE\BIN:
+/// CMD.EXE runs them by name; HOSTNAME prints the host's name, HOST
+/// resolves localhost forwards and 127.0.0.1 backwards (gethostbyaddr),
+/// and an unknown name ends with 1.
+#[test]
+fn hostname_and_host_built_by_gcc_and_clang() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    let mut buf = [0u8; 256];
+    // SAFETY: `buf` is a live buffer whose length is passed.
+    assert_eq!(unsafe { libc::gethostname(buf.as_mut_ptr() as *mut libc::c_char, buf.len()) }, 0);
+    let me = String::from_utf8_lossy(&buf[..buf.iter().position(|&b| b == 0).unwrap_or(0)]).into_owned();
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) { continue; }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let home = dir.path().join("home");
+        let drive_c = home.join("warpine").join("drive_c");
+        for tool in ["hostname", "host"] {
+            let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                        format!("BUILD={}", dir.path().display()),
+                        format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                        format!("DRIVE_C={}", drive_c.display())];
+            let out = Command::new("make").args(["-s", "-C", &format!("apps/{tool}"), "install"]).args(&vars)
+                .output().expect("make");
+            assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        }
+        let line = "hostname & host localhost & host 127.0.0.1 & \
+                    host no-such-host.invalid & IF ERRORLEVEL 1 ECHO lookup failed";
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)
+            .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.lines().next().is_some_and(|l| l.trim() == me), "{compiler}: the host's name {me:?}:\n{text}");
+        assert!(text.contains("localhost has address 127.0.0.1"), "{compiler}:\n{text}");
+        assert!(text.contains("127.0.0.1 is ") && !text.contains("127.0.0.1 is 127.0.0.1"), "{compiler}:\n{text}");
+        assert!(text.contains("host: no-such-host.invalid: not found") && text.contains("lookup failed"),
+                "{compiler}:\n{text}");
+    }
+}
+
 /// Whether this host lets an unprivileged process send ICMP echo requests
 /// (a raw socket, or a ping socket within `net.ipv4.ping_group_range`).
 fn icmp_allowed() -> bool {

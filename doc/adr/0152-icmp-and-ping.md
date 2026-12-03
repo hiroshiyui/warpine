@@ -40,3 +40,13 @@ The user also asked for a `ping` command. OS/2's own was a program of IBM's TCP/
   - falling back only on `EPERM` / `EACCES`;
   - `PING.EXE`'s options, output and exit codes;
   - `C:\WARPINE\BIN` and the default `PATH`.
+
+## Addendum (2026-12-03): HOSTNAME.EXE and HOST.EXE
+
+- **HOSTNAME.EXE** (`apps/hostname`) prints the host's name (`gethostname`).
+- **HOST.EXE** (`apps/host`) looks a name up and prints its addresses and aliases (`name has address a.b.c.d`), or looks an address up and prints its name (`a.b.c.d is name`). It ends with 0 when found, 1 when not (the resolver's error named), and 2 for a wrong command line.
+- **Both** are command-line tools, installed into `C:\WARPINE\BIN` like `PING.EXE`.
+- **The SDK** gains 4.3BSD's `NO_ADDRESS`, a name for `NO_DATA`.
+- **Found on the way:** `gethostbyaddr` never resolved; it answered every address with itself. It now asks the host's resolver (`tcpip::reverse_name`).
+- **Warpine's own (unverified):** both programs' output and exit codes.
+

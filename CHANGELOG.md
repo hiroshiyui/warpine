@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`HOSTNAME.EXE` and `HOST.EXE`** (ADR-0152 addendum): the host's name, and name or address lookups (`host localhost`, `host 127.0.0.1`), as command-line tools in `C:\WARPINE\BIN` beside `PING.EXE`. The SDK's `<netdb.h>` gains `NO_ADDRESS`.
+
 - **REXX sockets** (ADR-0153): rxSock's functions as IBM's RXSOCK.DOC documents them — `SockSocket`, `SockBind`, `SockConnect`, `SockListen`, `SockAccept`, `SockSend`, `SockRecv`, `SockShutDown`, `SockSoClose`, `SockGetHostByName` / `ByAddr`, `SockGetHostId`, `SockGetPeerName` / `SockName`, `SockInit`, `SockLoadFuncs` / `SockDropFuncs` — with address and host stems and the `ERRNO` / `H_ERRNO` variables, on the process's own sockets, in CMD.EXE's scripts and under RexxStart.
 
 - **REXXUTIL's screen, keyboard, EA and INI functions** (ADR-0084 addendum): `SysCurPos`, `SysCurState`, `SysTextScreenSize`, `SysTextScreenRead`, `SysGetKey` (extended keys as `'00'x` / `'E0'x` then the scan code), `SysGetEA` / `SysPutEA` and `SysIni` in IBM's six modes, over the text screen, the VFS and the PMSHAPI profiles (the same `C:\OS2\OS2.INI` as `PrfWriteProfileData`), in CMD.EXE's scripts and under RexxStart.
