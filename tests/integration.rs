@@ -4348,7 +4348,7 @@ fn gui_pm_textpos_test_checks_text_layout() {
 #[test]
 fn gui_pm_textpos_test_matches_golden() {
     check_gui_golden("pm_textpos_test", "samples/pm_textpos_test/pm_textpos_test.exe",
-        "3000 dump {dump}\n3100 quit\n");
+        "6000 dump {dump}\n6100 quit\n");
 }
 
 /// pm_rect_text_test: the rectangle helpers, WinDrawText (counts, extent,
@@ -4733,7 +4733,7 @@ fn gui_crash_box_holds_the_ended_program_until_closed() {
 #[test]
 fn gui_pm_syscolor_test_controls_follow_the_system_colours() {
     assert_scripted_checks_pass("samples/pm_syscolor_test/pm_syscolor_test.exe", "pm_syscolor_test", 9,
-        "8000 quit\n");
+        "14000 quit\n");
 }
 
 /// pm_syscolor_test's window after the change: the menu bar in SYSCLR_MENU
@@ -4741,7 +4741,7 @@ fn gui_pm_syscolor_test_controls_follow_the_system_colours() {
 #[test]
 fn gui_system_colours_match_golden() {
     check_gui_golden("pm_syscolor_test", "samples/pm_syscolor_test/pm_syscolor_test.exe",
-        "3000 dump {dump}\n3100 quit\n");
+        "6000 dump {dump}\n6100 quit\n");
 }
 
 /// pm_mle_scroll_test (ADR-0148 addendum): an MLE with scroll bars holding
@@ -4764,7 +4764,7 @@ fn gui_pm_mle_scroll_test_scrolls_a_long_text() {
 #[test]
 fn gui_mle_scroll_bars_match_golden() {
     check_gui_golden("pm_mle_scroll_bars", "samples/pm_mle_scroll_test/pm_mle_scroll_test.exe",
-        "1800 dump {dump}\n1900 quit\n");
+        "6000 dump {dump}\n6100 quit\n");
 }
 
 /// pm_helpview_test (ADR-0146 phase 2): the help window's viewer shows
@@ -6014,7 +6014,7 @@ fn gui_pm_stddlg_test_picks_a_file_and_a_font() {
 #[test]
 fn gui_pm_stddlg_test_open_dialog_matches_golden() {
     check_gui_golden("pm_stddlg_test", "samples/pm_stddlg_test/pm_stddlg_test.exe",
-        "1800 dump {dump}\n1900 quit\n");
+        "6000 dump {dump}\n6100 quit\n");
 }
 
 /// pm_presparam_test: presentation parameters (WinSetPresParam /

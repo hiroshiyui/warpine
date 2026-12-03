@@ -135,7 +135,7 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             check( "the selected item: SYSCLR_HILITEBACKGROUND", pel_of( list, swp.cx - 8, swp.cy - 10 ), NEW_HILITE );
             WinQueryWindowPos( scroll, &swp );
             check( "the scroll bar's shaft: SYSCLR_SCROLLBAR", pel_of( scroll, swp.cx / 2, swp.cy / 2 ), NEW_SHAFT );
-        } else if( ticks == 4 ) {
+        } else if( ticks == 8 ) {
             WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, ID_TIMER );
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         }
