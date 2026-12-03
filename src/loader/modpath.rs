@@ -50,8 +50,6 @@ use log::debug;
 
 /// Directory of the system DLLs that built-in modules report.
 const SYSTEM_DLL_DIR: &str = "C:\\OS2\\DLL\\";
-/// Longest environment block `DosSearchPath` reads for `SEARCH_ENVIRONMENT`.
-const MAX_ENV_BLOCK: u32 = 64 * 1024;
 /// Most path elements `DosSearchPath` tries.
 const MAX_PATH_ELEMENTS: usize = 256;
 /// Files `DosSearchPath` matches: any but directories.
@@ -154,28 +152,9 @@ impl super::Loader {
     }
 
     /// The value of environment variable `name` (case-insensitive) in the
-    /// process's environment block (at most `MAX_ENV_BLOCK` bytes read).
+    /// process's environment block.
     pub(super) fn env_value(&self, name: &str) -> Option<String> {
-        let start = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET)?;
-        let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
-        let prefix = format!("{}=", name.to_ascii_uppercase());
-        let mut entry: Vec<u8> = Vec::new();
-        for i in 0..MAX_ENV_BLOCK {
-            let b = self.guest_read::<u8>(start.checked_add(i)?)?;
-            if b != 0 {
-                entry.push(b);
-                continue;
-            }
-            if entry.is_empty() {
-                break; // the NUL that ends the block
-            }
-            let text = super::codepage::cp_decode(&entry, cp);
-            if text.to_ascii_uppercase().starts_with(&prefix) {
-                return Some(text[prefix.len()..].to_string());
-            }
-            entry.clear();
-        }
-        None
+        self.environment_value(name)
     }
 
     /// The full name of `name` in directory `dir`, if a file matches there.

@@ -217,18 +217,21 @@ impl super::Loader {
         })
     }
 
-    /// The value of `name` in the process environment (`pib_pchenv`).
+    /// The value of `name` (case-insensitive) in the process environment
+    /// (`pib_pchenv`), decoded in the process codepage (code review
+    /// 2026-12-03: `ETC` and `DPATH` were read as UTF-8).
     pub(crate) fn environment_value(&self, name: &str) -> Option<String> {
         /// Bound on the environment walked.
         const MAX_ENVIRONMENT: u32 = 64 * 1024;
         let start = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET)?;
-        let prefix = format!("{}=", name.to_ascii_uppercase());
+        let prefix = format!("{}=", name.to_ascii_uppercase()).into_bytes();
         let mut at = start;
         while at.checked_sub(start)? < MAX_ENVIRONMENT {
             let entry = self.guest_cstr(at, MAX_ENVIRONMENT as usize)?;
             if entry.is_empty() { return None; }
-            let text = String::from_utf8_lossy(&entry);
-            if text.to_ascii_uppercase().starts_with(&prefix) { return Some(text[prefix.len()..].to_string()); }
+            if entry.len() >= prefix.len() && entry[..prefix.len()].eq_ignore_ascii_case(&prefix) {
+                return Some(super::codepage::cp_decode(&entry[prefix.len()..], self.process_codepage()));
+            }
             at = at.checked_add(entry.len() as u32 + 1)?;
         }
         None
@@ -290,6 +293,20 @@ mod tests {
     use crate::loader::Loader;
 
     fn v(s: &str) -> Vec<u8> { s.as_bytes().to_vec() }
+
+    /// Code review 2026-12-03: environment values are in the process
+    /// codepage, names case-insensitive.
+    #[test]
+    fn environment_values_are_decoded_in_the_process_codepage() {
+        let l = Loader::new_mock();
+        l.shared.active_codepage.store(437, std::sync::atomic::Ordering::Relaxed);
+        let env = l.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
+        l.guest_write_bytes(env, b"PATH=C:\\\0etc=C:\\\x84\0\0").unwrap();
+        l.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, env).unwrap();
+        assert_eq!(l.environment_value("ETC").as_deref(), Some("C:\\\u{e4}"));
+        assert_eq!(l.environment_value("path").as_deref(), Some("C:\\"));
+        assert_eq!(l.environment_value("DPATH"), None);
+    }
 
     #[test]
     fn insertion_replaces_numbered_markers() {
