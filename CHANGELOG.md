@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **Warpine's options end at the program's path**: arguments after it are the program's, so a guest that passes "--gdb 4444" to a child (`DosExecPgm`, CMD.EXE) no longer opens a debugger port on it. Usage: `warpine [--gdb <port>] <program> [arguments...]`.
+
 ## [0.0.26] - 2026-12-03
 
 ### Added

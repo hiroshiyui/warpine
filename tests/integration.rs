@@ -5445,6 +5445,20 @@ fn test_dates_after_2038() {
     assert!(out.contains("datetime_test: done ") && !out.contains("FAIL"), "{out}");
 }
 
+/// Warpine's own options end at the program's path (code review
+/// 2026-12-03): "--gdb 4444" after it are the program's arguments, not a
+/// request for a debugger port, so the program runs at once and sees them.
+#[test]
+fn options_after_the_program_are_its_arguments() {
+    const SAMPLE: &str = "samples/argv_test/argv_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) || built_with_shifted_ow_startup(SAMPLE) { return; }
+    let (out, code) = run_sample_args(SAMPLE, &["alpha", "--gdb", "4444"], 120, &[]);
+    assert_eq!(code, 0, "exit code\n{out}");
+    for line in ["argv_test: parent argv[2]=--gdb", "argv_test: parent argv[3]=4444"] {
+        assert!(out.contains(line), "missing {line:?}\n{out}");
+    }
+}
+
 /// argv_test, started with arguments: the C runtime's argc / argv and
 /// environment come from the entry stack ([esp+12] environment, [esp+16]
 /// command line) in the first process and in its DosExecPgm children; every

@@ -219,7 +219,7 @@ fn main() {
     loader::exit_report::adopt_from_env();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: {} <os2_executable> [--gdb <port>]", args[0]);
+        eprintln!("Usage: {} [--gdb <port>] <os2_executable> [arguments...]", args[0]);
         eprintln!("       {} --compat         Print API compatibility report", args[0]);
         eprintln!("       {} {LICENSES_SWITCH}       Print the licences of Warpine, its built-in fonts and assets", args[0]);
         eprintln!("       {} {} <path>  Confine as a program would, then try to read <path>", args[0], sandbox::CHECK_SWITCH);
@@ -295,12 +295,17 @@ fn main() {
         std::process::exit(loader::inherit::EXIT_NESTING_LIMIT);
     }
 
-    // Parse optional --gdb <port> flag (position-independent).
+    // Parse the optional --gdb <port> flag. Warpine's own options come
+    // before the program; everything from the program's path on is the
+    // guest's (a guest argument "--gdb 4444", passed on by DosExecPgm or
+    // CMD.EXE, must not open a debugger port; code review 2026-12-03).
     let mut gdb_port: Option<u16> = None;
     let mut remaining_args: Vec<&str> = Vec::new();
     let mut i = 1;
     while i < args.len() {
-        if args[i] == "--gdb" {
+        if !remaining_args.is_empty() {
+            remaining_args.push(&args[i]);
+        } else if args[i] == "--gdb" {
             i += 1;
             if i >= args.len() {
                 eprintln!("--gdb requires a port number");
@@ -317,7 +322,7 @@ fn main() {
     }
 
     if remaining_args.is_empty() {
-        eprintln!("Usage: {} <os2_executable> [--gdb <port>]", args[0]);
+        eprintln!("Usage: {} [--gdb <port>] <os2_executable> [arguments...]", args[0]);
         std::process::exit(1);
     }
 
