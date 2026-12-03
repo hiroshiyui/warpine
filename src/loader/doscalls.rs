@@ -1910,22 +1910,31 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// DosCreateQueue: a queue of this process, read in the order `attr`
+    /// asks (QUE_FIFO / QUE_LIFO / QUE_PRIORITY). Queues are the process's
+    /// own: another process cannot open them yet (doc/TODOs.md).
     pub fn dos_create_queue(&self, phq_ptr: u32, attr: u32, psz_name_ptr: u32) -> u32 {
+        if !self.guest_output_ok(phq_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         let name = self.read_guest_string(psz_name_ptr);
-        let mut queue_mgr = self.shared.queue_mgr.lock_or_recover();
-        let h = queue_mgr.create(name, attr);
+        let h = match self.shared.queue_mgr.lock_or_recover().create_named(&name, attr) {
+            Ok(h) => h,
+            Err(e) => return e,
+        };
         self.guest_write::<u32>(phq_ptr, h);
-        0
+        NO_ERROR
     }
 
-    pub fn dos_open_queue(&self, _ppid_ptr: u32, phq_ptr: u32, psz_name_ptr: u32) -> u32 {
+    /// DosOpenQueue: the queue of that name, and its owner's process id at
+    /// `ppid` (this process: queues are its own).
+    pub fn dos_open_queue(&self, ppid_ptr: u32, phq_ptr: u32, psz_name_ptr: u32) -> u32 {
         let name = self.read_guest_string(psz_name_ptr);
-        let queue_mgr = self.shared.queue_mgr.lock_or_recover();
-        if let Some(h) = queue_mgr.find_by_name(&name) {
-            self.guest_write::<u32>(phq_ptr, h);
-            return 0;
+        let found = self.shared.queue_mgr.lock_or_recover().find_by_name(&name);
+        let Some(h) = found else { return ERROR_QUE_NAME_NOT_EXIST };
+        if self.guest_write::<u32>(phq_ptr, h).is_none()
+            || (ppid_ptr != 0 && self.guest_write::<u32>(ppid_ptr, self.shared.process_id()).is_none()) {
+            return ERROR_INVALID_PARAMETER;
         }
-        343
+        NO_ERROR
     }
 
     pub fn dos_write_queue(&self, hq: u32, event: u32, len: u32, buf_ptr: u32, priority: u32) -> u32 {
@@ -1941,13 +1950,14 @@ impl super::Loader {
                 return ERROR_QUE_NO_MEMORY;
             }
             let data = self.guest_read_buffer(buf_ptr, len as usize).unwrap_or_else(|| vec![0u8; len as usize]);
+            if q.attr & 0x3 == QUE_PRIORITY && priority > 15 { return ERROR_QUE_INVALID_PRIORITY; }
             let id = q.next_id;
             q.next_id = q.next_id.wrapping_add(1).max(1);
-            q.items.push_back(QueueEntry { data, event, priority, id });
+            q.insert(QueueEntry { data, event, priority, id, buffer: None });
             q.cond.notify_one();
-            return 0;
+            return NO_ERROR;
         }
-        337
+        ERROR_QUE_INVALID_HANDLE
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1963,26 +1973,30 @@ impl super::Loader {
                 let cond_lock = Arc::clone(&q.cond_lock);
                 drop(q);
                 (q_arc, cond, cond_lock)
-            } else { return 337; }
+            } else { return ERROR_QUE_INVALID_HANDLE; }
         };
 
         loop {
-            if self.stop_or_restart() { return 342; }
+            if self.stop_or_restart() { return ERROR_INTERRUPT; }
             {
                 let mut q = q_arc.lock_or_recover();
                 let at = match elem {
                     0 => Some(0),
                     code => match q.items.iter().position(|e| e.id == code) {
                         Some(p) => Some(p),
-                        None => return 333, // ERROR_QUE_ELEMENT_NOT_EXIST
+                        None => return ERROR_QUE_ELEMENT_NOT_EXIST,
                     },
                 };
                 if let Some(entry) = at.and_then(|p| q.items.remove(p)) {
                     let len = entry.data.len() as u32;
                     drop(q);
-                    let mut mem_mgr = self.shared.mem_mgr.lock_or_recover();
-                    if let Some(guest_addr) = mem_mgr.alloc(len) {
-                        self.guest_write_bytes(guest_addr, &entry.data);
+                    // The copy a peek made, or a new one.
+                    let copy = entry.buffer.or_else(|| {
+                        let b = self.shared.mem_mgr.lock_or_recover().alloc(len)?;
+                        self.guest_write_bytes(b, &entry.data);
+                        Some(b)
+                    });
+                    if let Some(guest_addr) = copy {
                         self.guest_write::<u32>(ppbuf_ptr, guest_addr);
                         self.guest_write::<u32>(pcb_ptr, len);
                         if preq_ptr != 0 {
@@ -1993,7 +2007,7 @@ impl super::Loader {
                         }
                         return 0;
                     }
-                    return 8;
+                    return ERROR_NOT_ENOUGH_MEMORY;
                 }
             }
             // DCWW_NOWAIT (1): no waiting.

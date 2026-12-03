@@ -1064,6 +1064,21 @@ pub const ERROR_ENVVAR_NOT_FOUND: u32 = 203;
 pub const ERROR_INIT_ROUTINE_FAILED: u32 = 295;
 /// `DosWriteQueue`: the queue holds as much as it may (bseerr.h).
 pub const ERROR_QUE_NO_MEMORY: u32 = 334;
+/// The queue errors of `<bseerr.h>`.
+pub const ERROR_QUE_DUPLICATE: u32 = 332;
+pub const ERROR_QUE_ELEMENT_NOT_EXIST: u32 = 333;
+pub const ERROR_QUE_INVALID_NAME: u32 = 335;
+pub const ERROR_QUE_INVALID_PRIORITY: u32 = 336;
+pub const ERROR_QUE_INVALID_HANDLE: u32 = 337;
+pub const ERROR_QUE_EMPTY: u32 = 342;
+pub const ERROR_QUE_NAME_NOT_EXIST: u32 = 343;
+/// `DosCreateQueue`'s orders (`<bsedos.h>`): first in first out, last in
+/// first out, by priority (0-15, highest first).
+pub const QUE_FIFO: u32 = 0;
+pub const QUE_LIFO: u32 = 1;
+pub const QUE_PRIORITY: u32 = 2;
+/// The prefix a queue's name has.
+pub const QUEUE_NAME_PREFIX: &str = "\\QUEUES\\";
 pub const ERROR_INVALID_PARAMETER:    u32 = 87;
 /// `DosSetDateTime`: a date or time field out of range (`<bseerr.h>`).
 pub const ERROR_TS_DATETIME:          u32 = 327;

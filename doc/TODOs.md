@@ -23,6 +23,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
+- [ ] **Queues between processes**: a queue is its creating process's own, so `DosOpenQueue` from another process never finds it (OS/2's main use of queues); a session table like the shared arena's (ADR-0049), with the elements' memory given to the reader, needs an ADR.
 - [ ] **Host file access beneath the drive's root**: rename, copy, delete and open of directories still use paths checked before use; `openat2(RESOLVE_BENEATH)` from a root descriptor would close the remaining race against links the host user placed in a drive (code review 2026-12-03).
 - [ ] **Signals** (ADR-0035, 0093): interrupting anonymous-pipe writes and host I/O on FIFOs and devices; signal focus across the session (today a process's own count).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).

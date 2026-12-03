@@ -36,9 +36,6 @@ const ERRLOC_DISK: u32 = 2;
 const ERRLOC_MEM: u32 = 5;
 /// `<bseerr.h>`: errors these calls return.
 const ERROR_INVALID_THREADID: u32 = 309;
-const ERROR_QUE_ELEMENT_NOT_EXIST: u32 = 333;
-const ERROR_QUE_INVALID_HANDLE: u32 = 337;
-const ERROR_QUE_EMPTY: u32 = 342;
 const ERROR_INVALID_ADDRESS: u32 = 487;
 /// `DCWW_WAIT` (0) / `DCWW_NOWAIT` (1).
 pub const DCWW_WAIT: u32 = 0;
@@ -238,12 +235,24 @@ impl super::Loader {
                 };
                 match start {
                     None => return ERROR_QUE_ELEMENT_NOT_EXIST,
-                    Some(i) => q.items.get(i).map(|e| (e.id, e.data.clone(), e.event, e.priority)),
+                    Some(i) => q.items.get(i).map(|e| (e.id, e.data.clone(), e.event, e.priority, e.buffer)),
                 }
             };
-            if let Some((id, data, event, priority)) = found {
-                let Some(buf) = self.alloc_zeroed((data.len() as u32).max(1)) else { return ERROR_NOT_ENOUGH_MEMORY };
-                self.guest_write_bytes(buf, &data);
+            if let Some((id, data, event, priority, buffer)) = found {
+                // One copy per element: made at its first peek, given again
+                // by later peeks and by DosReadQueue (code review
+                // 2026-12-03: every peek allocated a block nobody freed).
+                let buf = match buffer {
+                    Some(b) => b,
+                    None => {
+                        let Some(b) = self.alloc_zeroed((data.len() as u32).max(1)) else { return ERROR_NOT_ENOUGH_MEMORY };
+                        self.guest_write_bytes(b, &data);
+                        if let Some(e) = q_arc.lock_or_recover().items.iter_mut().find(|e| e.id == id) {
+                            e.buffer = Some(b);
+                        }
+                        b
+                    }
+                };
                 self.guest_write::<u32>(ppbuf, buf);
                 self.guest_write::<u32>(pcb, data.len() as u32);
                 self.guest_write::<u32>(pelem, id);

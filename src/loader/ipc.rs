@@ -727,6 +727,25 @@ pub struct QueueEntry {
     pub priority: u32,
     /// Its element code (DosPeekQueue, DosReadQueue), unique in its queue.
     pub id: u32,
+    /// The guest copy DosPeekQueue made of it, which DosReadQueue gives
+    /// too (one per element).
+    pub buffer: Option<u32>,
+}
+
+impl OS2Queue {
+    /// Put `entry` in its place by the queue's order: last (FIFO), first
+    /// (LIFO), or after every element of its priority or higher
+    /// (`QUE_PRIORITY`: 15 first, equal priorities first in first out).
+    pub fn insert(&mut self, entry: QueueEntry) {
+        match self.attr & 0x3 {
+            QUE_LIFO => self.items.push_front(entry),
+            QUE_PRIORITY => {
+                let at = self.items.iter().position(|e| e.priority < entry.priority).unwrap_or(self.items.len());
+                self.items.insert(at, entry);
+            }
+            _ => self.items.push_back(entry),
+        }
+    }
 }
 
 /// The largest element `DosWriteQueue` copies.
@@ -759,6 +778,21 @@ impl QueueManager {
     pub fn new() -> Self {
         QueueManager { queues: HashMap::new(), next_handle: 1 }
     }
+    /// A new queue named `name` (canonical: upper case), its handle;
+    /// `ERROR_QUE_INVALID_NAME` for a name without the `\QUEUES\`
+    /// prefix, `ERROR_QUE_DUPLICATE` for one in use (Control Program
+    /// Reference; code review 2026-12-03).
+    pub fn create_named(&mut self, name: &str, attr: u32) -> Result<u32, u32> {
+        let name = name.to_ascii_uppercase();
+        if !name.starts_with(QUEUE_NAME_PREFIX) || name.len() == QUEUE_NAME_PREFIX.len() {
+            return Err(ERROR_QUE_INVALID_NAME);
+        }
+        if self.find_by_name(&name).is_some() {
+            return Err(ERROR_QUE_DUPLICATE);
+        }
+        Ok(self.create(name, attr))
+    }
+
     pub fn create(&mut self, name: String, attr: u32) -> u32 {
         let h = self.next_handle;
         self.queues.insert(h, Arc::new(Mutex::new(OS2Queue {
@@ -776,7 +810,7 @@ impl QueueManager {
     }
     pub fn find_by_name(&self, name: &str) -> Option<u32> {
         for (&h, q_arc) in &self.queues {
-            if q_arc.lock_or_recover().name == name {
+            if q_arc.lock_or_recover().name.eq_ignore_ascii_case(name) {
                 return Some(h);
             }
         }
@@ -788,6 +822,31 @@ impl QueueManager {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// Code review 2026-12-03: names need the \QUEUES\ prefix and are
+    /// unique (any case), and elements leave in the queue's order.
+    #[test]
+    fn queues_check_names_and_keep_their_order() {
+        let mut qm = QueueManager::new();
+        assert_eq!(qm.create_named("NOPREFIX", QUE_FIFO), Err(ERROR_QUE_INVALID_NAME));
+        assert_eq!(qm.create_named("\\QUEUES\\", QUE_FIFO), Err(ERROR_QUE_INVALID_NAME));
+        let fifo = qm.create_named("\\queues\\a", QUE_FIFO).unwrap();
+        assert_eq!(qm.create_named("\\QUEUES\\A", QUE_LIFO), Err(ERROR_QUE_DUPLICATE));
+        assert_eq!(qm.find_by_name("\\Queues\\a"), Some(fifo));
+        let lifo = qm.create_named("\\QUEUES\\L", QUE_LIFO).unwrap();
+        let prio = qm.create_named("\\QUEUES\\P", QUE_PRIORITY).unwrap();
+        let order = |h: u32, prios: &[u32]| {
+            let q = qm.get(h).unwrap();
+            let mut q = q.lock().unwrap();
+            for (i, &p) in prios.iter().enumerate() {
+                q.insert(QueueEntry { data: vec![], event: i as u32, priority: p, id: i as u32 + 1, buffer: None });
+            }
+            q.items.iter().map(|e| e.event).collect::<Vec<_>>()
+        };
+        assert_eq!(order(fifo, &[0, 0, 0]), [0, 1, 2]);
+        assert_eq!(order(lifo, &[0, 0, 0]), [2, 1, 0]);
+        assert_eq!(order(prio, &[1, 5, 1, 15]), [3, 1, 0, 2], "highest first, equal ones in order");
+    }
 
     /// A process has up to 64K private semaphores (Control Program Guide);
     /// one more is ERROR_TOO_MANY_SEMAPHORES, and closing one makes room.
