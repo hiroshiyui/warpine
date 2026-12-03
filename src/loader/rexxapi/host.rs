@@ -410,6 +410,9 @@ impl Host for ApiHost {
     fn ini(&mut self, req: crate::loader::rexx::interp::IniRequest) -> Option<crate::loader::rexx::interp::IniAnswer> {
         self.files().ini(req)
     }
+    fn sock(&mut self, call: crate::loader::rexx::interp::SockCall) -> crate::loader::rexx::interp::SockReply {
+        crate::loader::rexx_sock::perform(&self.loader.shared, &|| self.interrupted(), call)
+    }
 
     fn initial_environment(&self) -> Vec<u8> { self.setup.environment.clone() }
 

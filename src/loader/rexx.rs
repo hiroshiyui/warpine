@@ -15,6 +15,7 @@ pub mod lexer;
 pub mod number;
 pub mod program;
 pub mod rexxutil;
+pub mod rxsock;
 pub mod stream;
 pub mod template;
 pub mod trace;
@@ -25,7 +26,7 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
 
     use super::embed::*;
-    use super::interp::{run_program, CallType, Host, IniAnswer, IniRequest, IniTarget, RexxError};
+    use super::interp::{run_program, CallType, Host, HostEntry, IniAnswer, IniRequest, IniTarget, RexxError, SockAddr, SockCall, SockReply};
     use crate::loader::clock::LocalTime;
 
     /// A host that records SAY's lines and the commands, gives input
@@ -57,6 +58,9 @@ mod tests {
         keys: VecDeque<(u8, u8)>,
         cursor: (u16, u16),
         cursor_on: Option<bool>,
+        /// rxSock: the calls made and the replies to give, in turn.
+        sock_calls: Vec<SockCall>,
+        sock_replies: VecDeque<SockReply>,
     }
 
     impl Host for TestHost {
@@ -112,6 +116,10 @@ mod tests {
             Some(format!("{row},{col},{len:?}").into_bytes())
         }
         fn get_key(&mut self) -> Option<(u8, u8)> { self.keys.pop_front() }
+        fn sock(&mut self, call: SockCall) -> SockReply {
+            self.sock_calls.push(call);
+            self.sock_replies.pop_front().unwrap_or_default()
+        }
         fn ea_get(&mut self, name: &[u8], ea: &[u8]) -> Result<Vec<u8>, u32> {
             if name == b"C:\\NONE" { return Err(2); }
             Ok(self.eas.get(&(name.to_vec(), ea.to_vec())).cloned().unwrap_or_default())
@@ -477,5 +485,47 @@ mod tests {
         assert_eq!(error("call SysCurState 'maybe'").0, 40);
         assert_eq!(error("x = SysCurPos(1)").0, 40, "a row needs a column");
         assert_eq!(error("x = SysGetKey('LOUD')").0, 40);
+    }
+
+    /// rxSock: registered through RxFuncAdd of SockLoadFuncs in RXSOCK,
+    /// arguments and address stems turned into socket calls, replies into
+    /// results, stems, and the ERRNO / H_ERRNO variables.
+    #[test]
+    fn rxsock_turns_stems_into_socket_calls() {
+        let mut h = TestHost::default();
+        h.sock_replies.extend([
+            SockReply { rc: 40960, ..Default::default() },
+            SockReply { rc: -1, errno: 61, ..Default::default() },
+            SockReply { rc: 40961, addr: Some(SockAddr { addr: [10, 0, 0, 2], port: 1234 }), ..Default::default() },
+            SockReply { rc: 5, data: b"hello".to_vec(), ..Default::default() },
+            SockReply { rc: 0, host: Some(HostEntry { name: b"warp.example".to_vec(), aliases: vec![b"w".to_vec()], addr: [9, 23, 19, 63] }), ..Default::default() },
+            SockReply { rc: 1, h_errno: 1, ..Default::default() },
+        ]);
+        let src = "say SockSocket('AF_INET', 'SOCK_STREAM', '0')\n\
+                   say RxFuncAdd('SockLoadFuncs', 'rxSock', 'SockLoadFuncs') RxFuncAdd('X', 'rxSock', 'Nope')\n\
+                   call SockLoadFuncs\n\
+                   say SockSocket('AF_INET', 'SOCK_STREAM', '0') errno\n\
+                   a.!family = 'AF_INET'; a.!port = 80; a.!addr = '9.23.19.63'\n\
+                   say SockConnect(40960, 'a.!') errno\n\
+                   say SockAccept(40960, 'p.!') p.!family p.!addr p.!port errno\n\
+                   say SockRecv(40961, 'data', 100, 'MSG_PEEK') data\n\
+                   say SockGetHostByName('warp', 'h.!') h.!name h.!alias.0 h.!alias.1 h.!addr h.!addrtype\n\
+                   say SockGetHostByName('none', 'n.!') h_errno\n\
+                   b.!port = 1\n\
+                   say SockBind(40960, 'b.!') errno\n\
+                   call SockDropFuncs\n\
+                   say RxFuncQuery('SockSocket')";
+        let r = run_with(&mut h, src, "");
+        assert!(r.is_err(), "SockSocket is unknown before SockLoadFuncs: {:?}", h.out);
+        let mut h2 = TestHost { sock_replies: h.sock_replies.clone(), ..Default::default() };
+        let src2 = src.split_once('\n').unwrap().1;
+        if let Err(e) = run_with(&mut h2, src2, "") { panic!("{e:?}"); }
+        assert_eq!(h2.out, ["0 1", "40960 0", "-1 ECONNREFUSED", "40961 AF_INET 10.0.0.2 1234 0", "5 hello",
+                            "0 warp.example 1 w 9.23.19.63 AF_INET", "1 HOST_NOT_FOUND", "-1 22", "1"]);
+        assert_eq!(h2.sock_calls[0], SockCall::Socket { ty: 1, protocol: 0 });
+        assert_eq!(h2.sock_calls[1], SockCall::Connect { s: 40960, addr: SockAddr { addr: [9, 23, 19, 63], port: 80 } });
+        assert_eq!(h2.sock_calls[3], SockCall::Recv { s: 40961, len: 100, flags: 2 });
+        assert_eq!(h2.sock_calls.len(), 6, "the stem without an address made no call");
+        assert_eq!(error("call RxFuncAdd 'SockLoadFuncs', 'rxSock', 'SockLoadFuncs'; call SockLoadFuncs; x = SockSocket('AF_UNIX', 'SOCK_STREAM', 0)").0, 40);
     }
 }

@@ -3108,6 +3108,49 @@ fn rexxutil_screen_eas_and_ini_files_through_cmd() {
     assert!(drive_c.join("OS2/OS2.INI").is_file() && drive_c.join("MY.INI").is_file(), "the profiles were written");
 }
 
+/// rxSock (ADR-0153) in a REXX script CMD.EXE runs: registered through
+/// RxFuncAdd and SockLoadFuncs, a listening socket on the loopback address
+/// (SockBind with port 0, SockGetSockName), a client connecting to it,
+/// SockAccept with the peer's address, SockSend / SockRecv, SockGetHostByName
+/// of localhost, H_ERRNO for a name that does not resolve, and ERRNO's
+/// ECONNREFUSED once the listener is closed.
+#[test]
+fn rxsock_talks_over_the_loopback_address_through_cmd() {
+    if !kvm_available() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine").join("drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::write(drive_c.join("S.CMD"), "/* rxSock */\r\n\
+        call RxFuncAdd 'SockLoadFuncs', 'rxSock', 'SockLoadFuncs'\r\n\
+        call SockLoadFuncs 'quiet'\r\n\
+        srv = SockSocket('AF_INET', 'SOCK_STREAM', '0')\r\n\
+        a.!family = 'AF_INET'; a.!port = 0; a.!addr = '127.0.0.1'\r\n\
+        say 'bind:' SockBind(srv, 'a.!') 'listen:' SockListen(srv, 5)\r\n\
+        call SockGetSockName srv, 'me.!'\r\n\
+        say 'name:' me.!family me.!addr (me.!port > 0)\r\n\
+        cli = SockSocket('AF_INET', 'SOCK_STREAM', 'IPPROTO_TCP')\r\n\
+        say 'connect:' SockConnect(cli, 'me.!')\r\n\
+        new = SockAccept(srv, 'peer.!')\r\n\
+        say 'accepted:' (new > 0) peer.!addr\r\n\
+        say 'send:' SockSend(cli, 'hello rexx')\r\n\
+        say 'recv:' SockRecv(new, 'got', 100) got\r\n\
+        say 'host:' SockGetHostByName('localhost', 'h.!') h.!addr h.!addrtype\r\n\
+        say 'nohost:' SockGetHostByName('no-such-host.invalid', 'x.!') h_errno\r\n\
+        call SockSoClose new; call SockSoClose cli; call SockSoClose srv\r\n\
+        c2 = SockSocket('AF_INET', 'SOCK_STREAM', '0')\r\n\
+        say 'refused:' SockConnect(c2, 'me.!') errno\r\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg("C:\\S.CMD")
+        .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for want in ["bind: 0 listen: 0", "name: AF_INET 127.0.0.1 1", "connect: 0", "accepted: 1 127.0.0.1",
+                 "send: 10", "recv: 10 hello rexx", "host: 0 127.0.0.1 AF_INET", "nohost: 1 HOST_NOT_FOUND",
+                 "refused: -1 ECONNREFUSED"] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+}
+
 /// Whether this host lets an unprivileged process send ICMP echo requests
 /// (a raw socket, or a ping socket within `net.ipv4.ping_group_range`).
 fn icmp_allowed() -> bool {

@@ -98,7 +98,9 @@ pub fn call(interp: &mut Interp, entry: &[u8], args: Args) -> Option<R<Vec<u8>>>
 pub(super) fn rx_func_add(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
     count(n, a, 3, 3)?;
     let entry = req(a, 2).to_ascii_uppercase();
-    if !req(a, 1).eq_ignore_ascii_case(MODULE) || !FUNCTIONS.iter().any(|f| f.as_bytes() == entry) {
+    let known = (req(a, 1).eq_ignore_ascii_case(MODULE) && FUNCTIONS.iter().any(|f| f.as_bytes() == entry))
+        || (req(a, 1).eq_ignore_ascii_case(super::rxsock::MODULE) && super::rxsock::is_function(&entry));
+    if !known {
         return Ok(b"1".to_vec());
     }
     i.functions.insert(req(a, 0).to_ascii_uppercase(), entry);

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **REXX sockets** (ADR-0153): rxSock's functions as IBM's RXSOCK.DOC documents them — `SockSocket`, `SockBind`, `SockConnect`, `SockListen`, `SockAccept`, `SockSend`, `SockRecv`, `SockShutDown`, `SockSoClose`, `SockGetHostByName` / `ByAddr`, `SockGetHostId`, `SockGetPeerName` / `SockName`, `SockInit`, `SockLoadFuncs` / `SockDropFuncs` — with address and host stems and the `ERRNO` / `H_ERRNO` variables, on the process's own sockets, in CMD.EXE's scripts and under RexxStart.
+
 - **REXXUTIL's screen, keyboard, EA and INI functions** (ADR-0084 addendum): `SysCurPos`, `SysCurState`, `SysTextScreenSize`, `SysTextScreenRead`, `SysGetKey` (extended keys as `'00'x` / `'E0'x` then the scan code), `SysGetEA` / `SysPutEA` and `SysIni` in IBM's six modes, over the text screen, the VFS and the PMSHAPI profiles (the same `C:\OS2\OS2.INI` as `PrfWriteProfileData`), in CMD.EXE's scripts and under RexxStart.
 
 - **More CMD.EXE commands** (IBM's *Command Reference*): `XCOPY` (`/S`, `/E`, `/A`, `/M`, `/H`, `/R`, `/D:date`; return codes 0, 1, 2, 4), `ATTRIB` (show, `+`/`-` `R`, `A`, `S`, `H`, `/S`), `TREE` (`/F`), `VOL`, `DATE` and `TIME` (the session clock, in the country's date order; they ask for a value when none is given), `CHCP`, `VERIFY` and `DPATH`. `DosSetVerify` / `DosQueryVerify` (and the 16-bit `DosSetVerify` / `DosQVerify`) now keep a real verify flag, the one `VERIFY` shows (`ERROR_INVALID_VERIFY_SWITCH` for a flag other than 0 or 1).

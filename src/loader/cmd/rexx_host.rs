@@ -124,6 +124,10 @@ impl Host for ShellHost<'_> {
     fn ini(&mut self, req: crate::loader::rexx::interp::IniRequest) -> Option<crate::loader::rexx::interp::IniAnswer> {
         self.files().ini(req)
     }
+    fn sock(&mut self, call: crate::loader::rexx::interp::SockCall) -> crate::loader::rexx::interp::SockReply {
+        let shared = std::sync::Arc::clone(&self.shell.shared);
+        crate::loader::rexx_sock::perform(&shared, &|| self.interrupted(), call)
+    }
 }
 
 impl ShellHost<'_> {

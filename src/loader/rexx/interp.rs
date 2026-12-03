@@ -94,6 +94,54 @@ pub enum IniAnswer {
     Names(Vec<Vec<u8>>),
 }
 
+/// An Internet address and port (rxSock's `address` stem).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct SockAddr {
+    pub addr: [u8; 4],
+    pub port: u16,
+}
+
+/// A host's names and address (rxSock's `host` stem).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct HostEntry {
+    pub name: Vec<u8>,
+    pub aliases: Vec<Vec<u8>>,
+    pub addr: [u8; 4],
+}
+
+/// One socket call of the rxSock functions (ADR-0153); sockets are the
+/// process's socket numbers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SockCall {
+    Socket { ty: i32, protocol: i32 },
+    Bind { s: i64, addr: SockAddr },
+    Connect { s: i64, addr: SockAddr },
+    Listen { s: i64, backlog: i32 },
+    Accept { s: i64 },
+    Send { s: i64, data: Vec<u8>, flags: i32 },
+    Recv { s: i64, len: usize, flags: i32 },
+    Shutdown { s: i64, how: i32 },
+    Close { s: i64 },
+    PeerName { s: i64 },
+    SockName { s: i64 },
+    HostByName { name: Vec<u8> },
+    HostByAddr { addr: [u8; 4] },
+    HostId,
+}
+
+/// What a socket call gave: its C return value, the data received, an
+/// address, a host; the socket error (`errno`, the BSD number, 0 none) and
+/// the resolver's (`h_errno`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct SockReply {
+    pub rc: i64,
+    pub data: Vec<u8>,
+    pub addr: Option<SockAddr>,
+    pub host: Option<HostEntry>,
+    pub errno: u32,
+    pub h_errno: u32,
+}
+
 /// What the interpreter needs from the shell around it.
 pub trait Host {
     /// Write a line (SAY), without its line end.
@@ -175,6 +223,11 @@ pub trait Host {
     fn ea_put(&mut self, _name: &[u8], _ea: &[u8], _value: &[u8]) -> u32 { ERROR_FILE_NOT_FOUND }
     /// A SysIni request; `None` for its 'ERROR:'.
     fn ini(&mut self, _req: IniRequest) -> Option<IniAnswer> { None }
+    /// An rxSock socket call (ADR-0153); a host without sockets answers
+    /// `ENETDOWN`.
+    fn sock(&mut self, _call: SockCall) -> SockReply {
+        SockReply { rc: -1, errno: 50, ..Default::default() }
+    }
 
     // ── Handlers of a program that embeds the interpreter (ADR-0085) ──
     // A host without handlers (the shell) keeps these defaults.
@@ -924,7 +977,8 @@ impl Interp<'_> {
             return result.map(Some);
         }
         if let Some(entry) = self.functions.get(&upper).cloned()
-            && let Some(result) = super::rexxutil::call(self, &entry, &args) {
+            && let Some(result) = super::rexxutil::call(self, &entry, &args)
+                .or_else(|| super::rxsock::call(self, &entry, &args)) {
             return result.map(Some);
         }
         // A function the embedding program registered.
