@@ -66,3 +66,15 @@ The "Security Facilities" TODOs proposed confining the process. The user chose L
 - **Naming another thread** (`/proc/self/task/<tid>/comm`, written by a library for threads it starts). Allowing it means writing under `/proc/self/task/`, which holds more than names (each thread's `mem` among them); the threads keep their default names, which only debuggers show.
 
 `ci/check_desktop.sh` reports these two as expected refusals rather than differences. X11, native PulseAudio and other GPU drivers are still to be checked.
+
+## Addendum (2026-12-03): the runtime directory's sockets
+
+The code review of 2026-12-03 named a consequence this record left unstated.
+
+- **What is reachable.** Landlock does not restrict connecting to Unix sockets, and `XDG_RUNTIME_DIR` is read-write (the session directory, the display and sound sockets live there). So code that had already escaped into a Warpine process could connect to the user's D-Bus (`$XDG_RUNTIME_DIR/bus`) and ask the systemd user manager to start a transient unit, as `cgroup.rs` itself does. That would run a process outside Landlock, the seccomp filter (ADR-0124) and the session's cgroup.
+- **Why it stays for now.** A guest cannot do this by itself: guests have no host sockets (ADR-0066), and the guest's own sockets are refused `AF_UNIX`. Only an escape into the host process could. Closing it means one of:
+  - Landlock's socket scoping (ABI 6: abstract sockets and signals only, not path sockets);
+  - narrowing the read-write rule to the session's own subdirectory, once the display and audio libraries' sockets are opened before the ruleset applies;
+  - a seccomp rule refusing `connect` on `AF_UNIX` after those sockets are open.
+
+  All three need care with SDL3's Wayland, X11 and PipeWire paths. They are recorded in `doc/TODOs.md` under Host confinement.

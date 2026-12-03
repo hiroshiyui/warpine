@@ -34,8 +34,11 @@
 //! `SYSCLR_DIALOGBACKGROUND` dialogs, `SYSCLR_WINDOW` behind controls in a
 //! client), and wherever a `SYSCLR_*` value is used as a colour
 //! (`WinFillRect`, `GpiSetColor` / `GpiSetBackColor`, `WinDrawText`). The
-//! table is the process's own: the desktop background, drawn by the
-//! session's desktop server, keeps Warp 3's colour.
+//! table is the session's (ADR-0154): each process keeps a copy, which the
+//! desktop server keeps in step (a change goes to the server, which sends
+//! the whole table to the other programs and draws the desktop in
+//! `SYSCLR_BACKGROUND`); headless, or with `WARPINE_DESKTOP=local`, the
+//! copy is the process's own.
 //!
 //! Unverified (no source): which index each part of a control is drawn in
 //! (the PM Reference names the indices, not the parts); a failing call changes nothing (Warpine checks
