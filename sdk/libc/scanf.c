@@ -81,10 +81,11 @@ int vsscanf(const char *str, const char *fmt, va_list args)
         /* Numbers: copy at most `width` characters, then convert. */
         size_t limit = width ? (size_t)width : sizeof tmp - 1;
         if (limit > sizeof tmp - 1) limit = sizeof tmp - 1;
-        memcpy(tmp, s, limit);
-        tmp[limit] = '\0';
-        size_t avail = strlen(s);
-        if (avail < limit) tmp[avail] = '\0';
+        /* Up to the string's end: no read past it (code review
+         * 2026-12-03: memcpy read `limit` bytes of a short string). */
+        size_t k = 0;
+        while (k < limit && s[k]) { tmp[k] = s[k]; k++; }
+        tmp[k] = '\0';
         char *end;
         if (conv == 'e' || conv == 'f' || conv == 'g' || conv == 'E' || conv == 'G') {
             double d = strtod(tmp, &end);

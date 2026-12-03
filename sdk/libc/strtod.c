@@ -13,8 +13,11 @@
 #include <ctype.h>
 #include <errno.h>
 
-/* Room for 800 digits (2658 bits) times 2^60, or 10^400. */
-#define WORDS 96
+/* Room for the largest numbers: 800 digits whose value is at least
+ * 10^-330 put the divisor at 10^1130 (3754 bits) at most, and the
+ * dividend is shifted to 56 bits more than that (code review 2026-12-03:
+ * 96 words cut 600-digit inputs short). */
+#define WORDS 128
 #define MAX_DIGITS 800
 #define DBL_MANT_BITS 53
 #define DBL_MIN_EXP2 (-1022)

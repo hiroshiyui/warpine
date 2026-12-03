@@ -190,6 +190,22 @@ static void test_strtod(void)
           "infinity, nan and atof");
     strtod("e5", &end);
     check(!strcmp(end, "e5"), "no digits: nothing read");
+
+    /* Long inputs (code review 2026-12-03): 700 digits scaled back to
+     * 0.1, and 600 digits far below 1 (a divisor of 10^930). */
+    static char long_text[1100];
+    char *t = long_text;
+    *t++ = '1';
+    for (int i = 0; i < 699; i++) *t++ = '0';
+    strcpy(t, "e-700");
+    int long_ok = strtod(long_text, NULL) == 0.1;
+    t = long_text;
+    *t++ = '0'; *t++ = '.';
+    for (int i = 0; i < 330; i++) *t++ = '0';
+    for (int i = 0; i < 600; i++) *t++ = '1';
+    *t = 0;
+    long_ok = long_ok && strtod(long_text, NULL) == strtod("1.1111111111111111111111e-331", NULL);
+    check(long_ok, "strtod reads 600 and 700 digits whole");
 }
 
 /* Within one unit in the last place of the correctly rounded value. */
@@ -257,6 +273,12 @@ static void test_numbers(void)
           "strtol bases 0 and 36");
     errno = 0;
     check(strtol("99999999999", NULL, 10) == LONG_MAX && errno == ERANGE, "strtol clamps with ERANGE");
+    errno = 0;
+    check(strtoul("-99999999999", NULL, 10) == ULONG_MAX && errno == ERANGE
+          && strtoul("-1", NULL, 10) == ULONG_MAX && strtoull("-99999999999999999999", NULL, 10) == ULLONG_MAX,
+          "strtoul out of range is ULONG_MAX whatever the sign");
+    int sv = 0;
+    check(sscanf("42", "%d", &sv) == 1 && sv == 42, "sscanf reads a short number");
     check(atoi("  77") == 77 && abs(-5) == 5 && strtoull("18446744073709551615", NULL, 10) == ULLONG_MAX,
           "atoi, abs, strtoull");
     volatile unsigned long long big = 1000000000000000007ULL;
@@ -352,6 +374,23 @@ static void test_files(void)
           "DosProtectOpen / Read / Close, and a wrong lock ID is refused");
     check(remove(path) == 0 && fopen(path, "r") == NULL && errno == ENOENT,
           "remove; a missing file sets ENOENT");
+
+    /* At most FOPEN_MAX streams (code review 2026-12-03): one more is
+     * refused with EMFILE, and a closed one makes room again. */
+    static FILE *many[FOPEN_MAX + 1];
+    int opened = 0;
+    FILE *w = fopen(path, "w");
+    if (w) fclose(w);
+    for (int i = 0; i <= FOPEN_MAX; i++) {
+        many[i] = fopen(path, "rb");
+        if (many[i]) opened++;
+    }
+    int refused = many[FOPEN_MAX] == NULL && errno == EMFILE && opened == FOPEN_MAX;
+    fclose(many[0]);
+    many[0] = fopen(path, "rb");
+    for (int i = 0; i < FOPEN_MAX; i++) if (many[i]) fclose(many[i]);
+    remove(path);
+    check(refused && many[0] != NULL, "fopen past FOPEN_MAX fails with EMFILE");
 }
 
 /* ── Threads, semaphores and callbacks ──────────────────────────────── */

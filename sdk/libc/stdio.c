@@ -80,21 +80,33 @@ FILE *fopen(const char *path, const char *mode)
     }
     FILE *f = malloc(sizeof *f);
     if (!f) return NULL;
+    f->flags = 0;
+    /* A slot first: a stream past FOPEN_MAX would be one nothing tracks,
+     * left unflushed at exit (code review 2026-12-03). */
+    int slot = -1;
+    __libc_lock(&files_lock);
+    for (int i = 0; i < FOPEN_MAX; i++)
+        if (!open_files[i]) { open_files[i] = f; slot = i; break; }
+    __libc_unlock(&files_lock);
+    if (slot < 0) {
+        free(f);
+        errno = EMFILE;
+        return NULL;
+    }
     ULONG action;
     APIRET rc = DosOpen(path, &f->handle, &action, 0, FILE_NORMAL, action_flags,
                         access | OPEN_SHARE_DENYNONE | OPEN_FLAGS_NOINHERIT, NULL);
     if (rc != NO_ERROR) {
+        __libc_lock(&files_lock);
+        open_files[slot] = NULL;
+        __libc_unlock(&files_lock);
         free(f);
         errno = __libc_errno_of(rc);
         return NULL;
     }
-    f->flags = flags;
     f->unget = EOF;
     f->pos = f->len = 0;
-    __libc_lock(&files_lock);
-    for (int i = 0; i < FOPEN_MAX; i++)
-        if (!open_files[i]) { open_files[i] = f; break; }
-    __libc_unlock(&files_lock);
+    f->flags = flags;
     return f;
 }
 

@@ -210,9 +210,9 @@ static int digit_value(int c)
 }
 
 /* The common part of the strto* functions: the magnitude, clamped to
- * `limit`, the sign, and where the number ended. */
+ * `limit` (`*overflow` set then), the sign, and where the number ended. */
 static unsigned long long parse_number(const char *s, char **end, int base,
-                                       unsigned long long limit, int *negative)
+                                       unsigned long long limit, int *negative, int *overflow_out)
 {
     const char *p = s;
     while (isspace((unsigned char)*p)) p++;
@@ -235,37 +235,42 @@ static unsigned long long parse_number(const char *s, char **end, int base,
         else value = value * (unsigned)base + (unsigned)d;
     }
     if (end) *end = (char *)(any ? p : s);
+    *overflow_out = overflow;
     if (overflow) { errno = ERANGE; return limit; }
     return value;
 }
 
 long strtol(const char *s, char **end, int base)
 {
-    int neg;
-    unsigned long long v = parse_number(s, end, base, (unsigned long long)LONG_MAX + 1, &neg);
+    int neg, over;
+    unsigned long long v = parse_number(s, end, base, (unsigned long long)LONG_MAX + 1, &neg, &over);
     if (!neg && v > LONG_MAX) { errno = ERANGE; return LONG_MAX; }
     return neg ? (long)(0 - v) : (long)v;
 }
 
 unsigned long strtoul(const char *s, char **end, int base)
 {
-    int neg;
-    unsigned long long v = parse_number(s, end, base, ULONG_MAX, &neg);
+    int neg, over;
+    unsigned long long v = parse_number(s, end, base, ULONG_MAX, &neg, &over);
+    /* Out of range is ULONG_MAX whatever the sign (C99 7.20.1.4; code
+     * review 2026-12-03: "-99999999999" gave 1). */
+    if (over) return ULONG_MAX;
     return neg ? (unsigned long)(0 - v) : (unsigned long)v;
 }
 
 long long strtoll(const char *s, char **end, int base)
 {
-    int neg;
-    unsigned long long v = parse_number(s, end, base, (unsigned long long)LLONG_MAX + 1, &neg);
+    int neg, over;
+    unsigned long long v = parse_number(s, end, base, (unsigned long long)LLONG_MAX + 1, &neg, &over);
     if (!neg && v > LLONG_MAX) { errno = ERANGE; return LLONG_MAX; }
     return neg ? (long long)(0 - v) : (long long)v;
 }
 
 unsigned long long strtoull(const char *s, char **end, int base)
 {
-    int neg;
-    unsigned long long v = parse_number(s, end, base, ULLONG_MAX, &neg);
+    int neg, over;
+    unsigned long long v = parse_number(s, end, base, ULLONG_MAX, &neg, &over);
+    if (over) return ULLONG_MAX;
     return neg ? 0 - v : v;
 }
 
