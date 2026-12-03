@@ -50,8 +50,8 @@ const MIT_NONE: i16 = -1;
 /// `MENUITEM.hItem`.
 const MENUITEM_HANDLE: usize = 12;
 /// A conditional cascade menu's default item, in its window words (after
-/// the menu mode's keys, `pm_menubar.rs`: -1 to -6).
-pub const DEFAULT_ITEM_KEY: i32 = -7;
+/// the menu mode's private keys, `pm_menubar.rs`).
+pub const DEFAULT_ITEM_KEY: i32 = super::pm_menubar::PRIVATE_KEY_BASE - 7;
 
 /// A conditional cascade's choice: when `menu_style` has
 /// `MS_CONDITIONALCASCADE` and its default item (`default`, from

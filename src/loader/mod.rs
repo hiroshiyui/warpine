@@ -1217,7 +1217,7 @@ impl Loader {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     let win = wm.get_window(hwnd);
                     let it = win.map(|w| w.menu_items.clone()).unwrap_or_default();
-                    let oi = win.and_then(|w| w.window_ulong.get(&-1)).copied().unwrap_or(0);
+                    let oi = win.and_then(|w| w.window_ulong.get(&pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0);
                     (it, oi)
                 };
 
@@ -1249,8 +1249,8 @@ impl Loader {
                             if let Some(win) = wm.get_window_mut(hwnd) {
                                 pm_menubar::set_cascade_chain(&mut win.window_ulong, &[]);
                                 win.window_ulong.remove(&pm_menubar::HOVER_ROW_KEY);
-                                if new_open == 0 { win.window_ulong.remove(&-1); }
-                                else { win.window_ulong.insert(-1, new_open); }
+                                if new_open == 0 { win.window_ulong.remove(&pm_menubar::OPEN_ITEM_KEY); }
+                                else { win.window_ulong.insert(pm_menubar::OPEN_ITEM_KEY, new_open); }
                             }
                             // Owner-drawn items of the opening pull-down are
                             // drawn by the owner (pm_owner.rs).

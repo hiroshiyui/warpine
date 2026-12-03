@@ -2458,7 +2458,7 @@ impl super::Loader {
                     let frame = wm.client_to_frame(hwnd);
                     let menu = wm.get_window(hwnd).map(|w| w.menu_hwnd).filter(|&m| m != 0)
                         .or_else(|| wm.get_window(frame).map(|w| w.menu_hwnd)).unwrap_or(0);
-                    wm.get_window(menu).filter(|m| m.window_ulong.get(&-1).is_some_and(|&o| o != 0)).map(|_| menu)
+                    wm.get_window(menu).filter(|m| m.window_ulong.get(&super::pm_menubar::OPEN_ITEM_KEY).is_some_and(|&o| o != 0)).map(|_| menu)
                 };
                 if let Some(menu) = open_menu {
                     self.dispatch_builtin_control(menu, WM_MOUSEMOVE, mp1, 0);
@@ -2556,7 +2556,7 @@ impl super::Loader {
                     let open_item = {
                         let wm = self.shared.window_mgr.lock_or_recover();
                         wm.get_window(menu_hwnd)
-                            .and_then(|w| w.window_ulong.get(&-1)).copied().unwrap_or(0)
+                            .and_then(|w| w.window_ulong.get(&super::pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0)
                     };
                     if click_y >= menu_y1 || open_item > 0 {
                         return self.dispatch_builtin_control(menu_hwnd, WM_BUTTON1DOWN, mp1, 0);
@@ -3375,7 +3375,7 @@ mod tests {
         // open_item should now be 1 (1-based index 0)
         let open_item = loader.shared.window_mgr.lock_or_recover()
             .get_window(menu_hwnd).unwrap()
-            .window_ulong.get(&-1).copied().unwrap_or(0);
+            .window_ulong.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
         assert_eq!(open_item, 1, "open_item should be 1 after clicking File");
 
         // --- Step 2: click on "Exit" (child index 1) in the dropdown ---
@@ -3388,7 +3388,7 @@ mod tests {
         // Dropdown should be closed
         let open_item = loader.shared.window_mgr.lock_or_recover()
             .get_window(menu_hwnd).unwrap()
-            .window_ulong.get(&-1).copied().unwrap_or(0);
+            .window_ulong.get(&super::super::pm_menubar::OPEN_ITEM_KEY).copied().unwrap_or(0);
         let keeps = exit_attr & super::super::constants::MIA_NODISMISS != 0;
         assert_eq!(open_item, u32::from(keeps), "the pull-down closes after Exit unless MIA_NODISMISS");
         // WM_MENUSELECT(TRUE) decides; without a window procedure the

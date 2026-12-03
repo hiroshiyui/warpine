@@ -54,20 +54,26 @@ use super::pm_owner::{OwnerCall, OwnerCallKind, OwnerSetup};
 use super::pm_types::{MenuItem, OS2Message, WindowManager};
 use super::{Loader, MutexExt};
 
+/// Where Warpine keeps a window's private state among its `window_ulong`
+/// words: far below `QWL_MIN`, where no guest index reaches (code review
+/// 2026-12-03: the menu's keys were -1 to -7, which WinSetWindowULong
+/// could write and another program read).
+pub const PRIVATE_KEY_BASE: i32 = -0x1000;
+
 /// `window_ulong` key of the open pull-down (1-based item, 0 = none).
-pub const OPEN_ITEM_KEY: i32 = -1;
+pub const OPEN_ITEM_KEY: i32 = PRIVATE_KEY_BASE - 1;
 /// `window_ulong` key of the keyboard menu mode ([`MenuMode::encode`]).
-pub const MENU_MODE_KEY: i32 = -2;
+pub const MENU_MODE_KEY: i32 = PRIVATE_KEY_BASE - 2;
 
 /// `window_ulong` key of the open cascade ([`Cascade::encode`]): the
 /// first level; deeper levels in [`CASCADE_KEYS`].
-pub const CASCADE_KEY: i32 = -3;
+pub const CASCADE_KEY: i32 = PRIVATE_KEY_BASE - 3;
 /// Cascade levels below a pull-down (TODO(unverified): PM's limit, if any;
 /// Warpine's own).
 pub const MAX_CASCADE_DEPTH: usize = 3;
 /// `window_ulong` keys of the open cascades, level by level: level `k + 1`
 /// opens from a row of level `k` (level 0 is the pull-down).
-pub const CASCADE_KEYS: [i32; MAX_CASCADE_DEPTH] = [CASCADE_KEY, -5, -6];
+pub const CASCADE_KEYS: [i32; MAX_CASCADE_DEPTH] = [CASCADE_KEY, PRIVATE_KEY_BASE - 5, PRIVATE_KEY_BASE - 6];
 
 /// The open cascades of a menu, from the pull-down down.
 pub fn cascade_chain(ulong: &std::collections::HashMap<i32, u32>) -> Vec<Cascade> {
@@ -153,7 +159,7 @@ impl Path {
 }
 /// `window_ulong` key of the pull-down row the pointer highlights
 /// (1-based; [`Loader::mouse_menu_hover`]).
-pub const HOVER_ROW_KEY: i32 = -4;
+pub const HOVER_ROW_KEY: i32 = PRIVATE_KEY_BASE - 4;
 
 /// How far a cascade overlaps the pull-down it opens from (pels).
 pub const CASCADE_OVERLAP: i32 = 2;

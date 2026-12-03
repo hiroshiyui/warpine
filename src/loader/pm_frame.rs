@@ -241,7 +241,7 @@ pub struct FlashState {
 /// A title bar's highlight (`TBM_SETHILITE`), in its window words
 /// (Warpine's private index): `HILITE_SET` with the highlight, and
 /// whether the frame was active when it was set.
-pub const TITLEBAR_HILITE_KEY: i32 = -20;
+pub const TITLEBAR_HILITE_KEY: i32 = super::pm_menubar::PRIVATE_KEY_BASE - 20;
 const HILITE_ON: u32 = 1;
 const HILITE_WHEN_ACTIVE: u32 = 2;
 

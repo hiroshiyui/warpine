@@ -136,6 +136,9 @@ impl WindowManager {
         match index {
             QWL_STYLE => (w.style & !WS_VISIBLE) | if w.visible { WS_VISIBLE } else { 0 },
             QWL_HMQ => w.hmq,
+            // The window procedure, as WinQueryWindowPtr gives it (code
+            // review 2026-12-03: an unset word was read).
+            QWP_PFNWP => w.pfn_wp,
             _ => w.window_ulong.get(&index).copied().unwrap_or(0),
         }
     }

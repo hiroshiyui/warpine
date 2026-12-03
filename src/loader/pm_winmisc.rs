@@ -63,6 +63,9 @@ impl WindowManager {
     /// Set the `mask` bits of ULONG window word `index` of `hwnd` to those
     /// of `data`; `QWL_STYLE` is the window style (`WS_VISIBLE` included).
     pub fn set_window_bits(&mut self, hwnd: u32, index: i32, data: u32, mask: u32) -> bool {
+        // QWL_HMQ is the queue's handle, not the program's to change (PM
+        // Reference; code review 2026-12-03).
+        if index == QWL_HMQ { return false; }
         let Some(w) = self.get_window_mut(hwnd) else { return false };
         if index == QWL_STYLE {
             let current = (w.style & !WS_VISIBLE) | if w.visible { WS_VISIBLE } else { 0 };
