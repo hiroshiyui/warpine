@@ -3588,7 +3588,7 @@ fn text_mode_window_replays_a_gui_script_and_dumps_the_screen() {
 }
 
 /// By default a window-compatible VIO program runs in a window on the PM
-/// desktop: the dump is the whole desktop, with the active frame's navy
+/// desktop: the dump is the whole desktop, with the active frame's purple
 /// title bar and the shell's text in it.
 #[test]
 fn vio_program_runs_in_a_pm_window_by_default() {
@@ -3596,9 +3596,9 @@ fn vio_program_runs_in_a_pm_window_by_default() {
     assert!((w, h) != (640, 400), "the PM desktop, not the text window");
     let lit = light_grey_pels(&rgb);
     assert!(lit > MIN_TEXT_PELS, "only {lit} light-grey pels: no text in the window");
-    const NAVY: [u8; 3] = [0x00, 0x00, 0x80];
-    let title = rgb.chunks(3).filter(|p| *p == NAVY).count();
-    assert!(title > 1000, "only {title} navy pels: no active title bar");
+    const PURPLE: [u8; 3] = [0x40, 0x00, 0x80];
+    let title = rgb.chunks(3).filter(|p| *p == PURPLE).count();
+    assert!(title > 1000, "only {title} purple pels: no active title bar");
 }
 
 /// Alt+Home switches a running VIO program from its PM window to full
@@ -3620,9 +3620,9 @@ fn alt_home_switches_a_vio_program_between_window_and_full_screen() {
     // `ver` typed full screen adds its output to what was there.
     assert!(full_lit > before, "full screen shows the screen and the new output: {full_lit} <= {before}");
     assert!(after >= full_lit, "the window shows the same screen again: {after} < {full_lit}");
-    const NAVY: [u8; 3] = [0x00, 0x00, 0x80];
-    let title = back.chunks(3).filter(|p| *p == NAVY).count();
-    assert!(title > 1000, "only {title} navy pels: the VIO window is not active again");
+    const PURPLE: [u8; 3] = [0x40, 0x00, 0x80];
+    let title = back.chunks(3).filter(|p| *p == PURPLE).count();
+    assert!(title > 1000, "only {title} purple pels: the VIO window is not active again");
 }
 
 /// WARPINE_VIO=fullscreen starts full screen; Alt+Home then opens the PM
@@ -3717,9 +3717,9 @@ fn has_dir(drive_c: &Path, name: &str) -> bool {
     })).unwrap_or(false)
 }
 
-/// Pels of the active title bar's navy in desktop row `y`.
-fn navy_in_row(shot: &(usize, usize, Vec<u8>), y: usize) -> usize {
-    (0..shot.0).filter(|&x| gui_pixel(shot, x, y) == 0x00_0080).count()
+/// Pels of the active title bar's colour in desktop row `y`.
+fn title_in_row(shot: &(usize, usize, Vec<u8>), y: usize) -> usize {
+    (0..shot.0).filter(|&x| gui_pixel(shot, x, y) == GUI_TITLE_ACTIVE).count()
 }
 
 /// Geometry of the VIO window on the default 1024 × 768 desktop: the frame
@@ -3763,26 +3763,26 @@ fn vio_window_resizes_maximizes_restores_and_minimizes() {
         4300 quit\n",
         cx = corner.0, cy = corner.1, sx = corner.0 - 275, sy = corner.1 - 150, ty = VIO_FRAME_TOP + 10);
     let Some((shots, _, _dir)) = run_cmd_windowed(&steps, 5) else { return };
-    let full = navy_in_row(&shots[1], VIO_TITLE_Y);
-    let small = navy_in_row(&shots[0], VIO_TITLE_Y);
-    assert!(small + 200 < full, "shrunk: {small} navy title pels, {full} at full size");
+    let full = title_in_row(&shots[1], VIO_TITLE_Y);
+    let small = title_in_row(&shots[0], VIO_TITLE_Y);
+    assert!(small + 200 < full, "shrunk: {small} title-bar pels, {full} at full size");
     // Scroll bars: the grey track and the light-grey buttons inside the frame.
     let track = |s: &(usize, usize, Vec<u8>)| (VIO_FRAME_X..small_right).flat_map(|x| {
         (VIO_CELLS_Y..VIO_FRAME_TOP + VIO_FRAME_CY - 150).map(move |y| (x, y))
     }).filter(|&(x, y)| gui_pixel(s, x, y) == 0xA0_A0A0).count();
     assert!(track(&shots[0]) > 300, "scroll bars in the smaller window: {}", track(&shots[0]));
     // Dragged past the screen: the whole screen, no larger.
-    assert_eq!(gui_pixel(&shots[1], VIO_FRAME_X + VIO_FRAME_CX + 4, VIO_TITLE_Y), 0x40_8040,
+    assert_eq!(gui_pixel(&shots[1], VIO_FRAME_X + VIO_FRAME_CX + 4, VIO_TITLE_Y), GUI_DESKTOP_BG,
                "the desktop right of the full-size frame");
     assert_eq!(track(&shots[1]), 0, "no scroll bars at full size");
     // Maximized: the whole screen again; restored: the smaller window.
-    let maxed = navy_in_row(&shots[2], VIO_TITLE_Y);
-    assert!(maxed + 50 > full, "maximized: {maxed} navy pels, full size {full}");
-    assert_eq!(navy_in_row(&shots[3], VIO_TITLE_Y), small, "restored to the smaller size");
+    let maxed = title_in_row(&shots[2], VIO_TITLE_Y);
+    assert!(maxed + 50 > full, "maximized: {maxed} title-bar pels, full size {full}");
+    assert_eq!(title_in_row(&shots[3], VIO_TITLE_Y), small, "restored to the smaller size");
     // Minimized: no title bar at the top any more, one along the bottom.
-    assert_eq!(navy_in_row(&shots[4], VIO_TITLE_Y), 0, "minimized");
-    let bottom = (shots[4].1 - 40..shots[4].1).map(|y| navy_in_row(&shots[4], y)).sum::<usize>();
-    assert!(bottom > 500, "a minimized title bar at the bottom: {bottom} navy pels");
+    assert_eq!(title_in_row(&shots[4], VIO_TITLE_Y), 0, "minimized");
+    let bottom = (shots[4].1 - 40..shots[4].1).map(|y| title_in_row(&shots[4], y)).sum::<usize>();
+    assert!(bottom > 500, "a minimized title bar at the bottom: {bottom} title-bar pels");
 }
 
 /// The system menu's Copy All copies the screen and Paste types it back:
@@ -3890,12 +3890,12 @@ fn vio_window_keyboard_mark_font_size_hide_and_window_list() {
     assert!(has_dir(&drive_c, "Kb7"), "the keyboard-marked, pasted `md Kb7` ran");
     // 8 × 8 cells: the 25 rows take 200 pels, so below them is the desktop.
     let below = VIO_CELLS_Y + 25 * 8 + 40;
-    assert_eq!(gui_pixel(&shots[0], VIO_CELLS_X + 100, below), 0x40_8040, "the desktop below the smaller frame");
-    let full = navy_in_row(&shots[0], VIO_TITLE_Y);
+    assert_eq!(gui_pixel(&shots[0], VIO_CELLS_X + 100, below), GUI_DESKTOP_BG, "the desktop below the smaller frame");
+    let full = title_in_row(&shots[0], VIO_TITLE_Y);
     assert!(full > 400, "the title bar keeps the 80 columns' width: {full}");
     // Hidden: no title bar; back from the window list: the same frame.
-    assert_eq!(navy_in_row(&shots[1], VIO_TITLE_Y), 0, "hidden");
-    assert_eq!(navy_in_row(&shots[2], VIO_TITLE_Y), full, "shown and active again");
+    assert_eq!(title_in_row(&shots[1], VIO_TITLE_Y), 0, "hidden");
+    assert_eq!(title_in_row(&shots[2], VIO_TITLE_Y), full, "shown and active again");
 }
 
 /// The tile comparison itself: identical signatures match, a visible change
@@ -5180,7 +5180,7 @@ fn gui_pm_twoproc_test_shares_one_desktop_with_input_in_order() {
 }
 
 /// pm_twoproc_test's desktop with both programs' frames: A active (its
-/// title bar navy), B inactive.
+/// title bar purple), B inactive.
 #[test]
 fn gui_pm_twoproc_test_matches_golden() {
     check_gui_golden("pm_twoproc_test", "samples/pm_twoproc_test/pm_twoproc_test.exe",
@@ -5994,8 +5994,8 @@ fn gui_pm_audio_test_plays_through_the_audio_service() {
 }
 
 // Colours the compositor draws with (`src/gui/sdl_renderer.rs`).
-const GUI_DESKTOP_BG: u32 = 0x40_8040;
-const GUI_TITLE_ACTIVE: u32 = 0x00_0080;
+const GUI_DESKTOP_BG: u32 = 0x00_8080;
+const GUI_TITLE_ACTIVE: u32 = 0x40_0080;
 const GUI_WHITE: u32 = 0xFF_FFFF;
 
 /// `drag` on the title bar moves the frame: the default 640×480 frame sits at

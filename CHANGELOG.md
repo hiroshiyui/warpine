@@ -87,6 +87,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **OS/2 Warp 3's colours by default** (ADR-0149): a teal desktop, purple active and grey inactive title bars (grey text) and `#CCCCCC` dialog, button and menu faces, measured from a public screenshot of Warp 3, in place of Warpine's green desktop, navy title bars and beige faces. The system colour table's defaults follow. The golden pictures and README screenshots are regenerated.
 - **Breeze icons and pointers** (ADR-0147): the assets pack's system icons and pointers are now KDE's Breeze Icons and Breeze cursors (LGPL-3.0-or-later) in place of Warpine's own drawings, rendered at 32 × 32 from their pinned SVG sources (`assets/src/breeze.sh`).
 - **Anti-aliased control pictograms** (ADR-0140 addendum): the circular slider's dial, knob and ticks, radio buttons, check-box ticks, arrow triangles, the title bar's close X and menu check marks and cascade arrows are anti-aliased (`DrawOp::Smooth`); a program's own GPI drawing stays pel-exact.
 - **OS/2 Warp 4-style controls** (ADR-0140 addendum): push buttons and the arrow buttons of scroll bars, spin buttons, combination boxes and sliders are raised 3D buttons; entry fields, multi-line fields and list boxes are sunken. Sizes and hit tests are unchanged; the golden pictures were regenerated.

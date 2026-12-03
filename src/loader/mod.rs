@@ -1505,10 +1505,10 @@ impl Loader {
 
 // ── Built-in control painting helpers ────────────────────────────────────────
 
-/// Face colour of push buttons and dialogs.
-const CONTROL_FACE_COLOR: u32 = 0x00D4_D0C8;
+/// Face colour of push buttons and dialogs (Warp 3's, ADR-0149).
+const CONTROL_FACE_COLOR: u32 = WARP3_FACE;
 /// Face colour of a push button while it is held down.
-const CONTROL_PRESSED_COLOR: u32 = 0x00B0_ACA4;
+const CONTROL_PRESSED_COLOR: u32 = WARP3_FACE_PRESSED;
 /// Outline of the default push button and the focus mark on a button.
 const CONTROL_EMPHASIS_COLOR: u32 = 0x0000_0000;
 /// Background of text-holding controls (entry field, MLE, list box).

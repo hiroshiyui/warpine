@@ -19,9 +19,10 @@
 //! - `WM_SYSCOLORCHANGE`: mp1 is `flOptions` "copied from the parameter of
 //!   the WinSetSysColors function", mp2 reserved (0).
 //!
-//! The defaults are the colours Warpine draws with where they correspond
-//! (title bars, the desktop, dialog and control faces, selections, the
-//! menus); the other indices take the defaults the PM Reference lists.
+//! The defaults are OS/2 Warp 3's colour scheme where it shows (the
+//! desktop, title bars, dialog, control and menu faces; ADR-0149), Warpine's
+//! own colours elsewhere (selections), and the PM Reference's defaults for
+//! the other indices.
 //! Warpine re-reads the table for title bars (`SYSCLR_ACTIVETITLE`,
 //! `SYSCLR_INACTIVETITLE`, `SYSCLR_ACTIVETITLETEXT`,
 //! `SYSCLR_INACTIVETITLETEXT`) and wherever a `SYSCLR_*` value is used as a
@@ -58,26 +59,26 @@ const DEFAULT_SYS_COLORS: [(i32, u32); SYSCLR_CSYSCOLORS as usize] = [
     (SYSCLR_PAGEBACKGROUND,        0x00FF_FFFF),
     (SYSCLR_FIELDBACKGROUND,       0x00CC_CCCC),
     (SYSCLR_BUTTONLIGHT,           0x00FF_FFFF),
-    (SYSCLR_BUTTONMIDDLE,          0x00D4_D0C8), // Warpine's control face
+    (SYSCLR_BUTTONMIDDLE,          WARP3_FACE),
     (SYSCLR_BUTTONDARK,            0x0080_8080),
     (SYSCLR_BUTTONDEFAULT,         0x0000_0000),
     (SYSCLR_TITLEBOTTOM,           0x0080_8080),
     (SYSCLR_SHADOW,                0x0080_8080),
     (SYSCLR_ICONTEXT,              0x0000_0000),
-    (SYSCLR_DIALOGBACKGROUND,      0x00D4_D0C8), // Warpine's dialog face
+    (SYSCLR_DIALOGBACKGROUND,      WARP3_FACE),
     (SYSCLR_HILITEFOREGROUND,      0x00FF_FFFF),
     (SYSCLR_HILITEBACKGROUND,      0x0000_0080), // Warpine's selection colour
-    (SYSCLR_INACTIVETITLETEXTBGND, 0x0040_4040), // Warpine's inactive title bar
-    (SYSCLR_ACTIVETITLETEXTBGND,   0x0000_0080), // Warpine's active title bar
-    (SYSCLR_INACTIVETITLETEXT,     0x00FF_FFFF), // Warpine: white on both
+    (SYSCLR_INACTIVETITLETEXTBGND, WARP3_INACTIVE_TITLE),
+    (SYSCLR_ACTIVETITLETEXTBGND,   WARP3_ACTIVE_TITLE),
+    (SYSCLR_INACTIVETITLETEXT,     WARP3_INACTIVE_TITLE_TEXT),
     (SYSCLR_ACTIVETITLETEXT,       0x00FF_FFFF),
     (SYSCLR_OUTPUTTEXT,            0x0000_0000),
     (SYSCLR_WINDOWSTATICTEXT,      0x0000_0080),
     (SYSCLR_SCROLLBAR,             0x00A0_A0A0), // Warpine's scroll-bar track
-    (SYSCLR_BACKGROUND,            0x0040_8040), // Warpine's desktop
-    (SYSCLR_ACTIVETITLE,           0x0000_0080),
-    (SYSCLR_INACTIVETITLE,         0x0040_4040),
-    (SYSCLR_MENU,                  0x00D4_D0C8), // Warpine's menu face
+    (SYSCLR_BACKGROUND,            WARP3_DESKTOP),
+    (SYSCLR_ACTIVETITLE,           WARP3_ACTIVE_TITLE),
+    (SYSCLR_INACTIVETITLE,         WARP3_INACTIVE_TITLE),
+    (SYSCLR_MENU,                  WARP3_FACE),
     (SYSCLR_WINDOW,                0x00FF_FFFF),
     (SYSCLR_WINDOWFRAME,           0x0080_8080),
     (SYSCLR_MENUTEXT,              0x0000_0000),
@@ -291,12 +292,14 @@ mod tests {
     }
 
     #[test]
-    fn defaults_follow_warpine_drawing_and_the_reference() {
+    fn defaults_follow_warp3_and_the_reference() {
         let loader = Loader::new_mock();
-        assert_eq!(query(&loader, SYSCLR_ACTIVETITLE), 0x0000_0080, "Warpine's navy title bar");
-        assert_eq!(query(&loader, SYSCLR_INACTIVETITLE), 0x0040_4040);
+        assert_eq!(query(&loader, SYSCLR_ACTIVETITLE), 0x0040_0080, "Warp 3's purple title bar");
+        assert_eq!(query(&loader, SYSCLR_INACTIVETITLE), 0x00CC_CCCC);
+        assert_eq!(query(&loader, SYSCLR_INACTIVETITLETEXT), 0x0080_8080);
+        assert_eq!(query(&loader, SYSCLR_DIALOGBACKGROUND), 0x00CC_CCCC);
         assert_eq!(query(&loader, SYSCLR_WINDOW), 0x00FF_FFFF);
-        assert_eq!(query(&loader, SYSCLR_BACKGROUND), 0x0040_8040, "Warpine's desktop");
+        assert_eq!(query(&loader, SYSCLR_BACKGROUND), 0x0000_8080, "Warp 3's teal desktop");
         assert_eq!(query(&loader, SYSCLR_HELPHILITE), 0x0000_8080, "the reference's default");
         assert_eq!(query(&loader, SYSCLR_APPWORKSPACE), 0x00FF_FFE0);
         assert_eq!(last_error(&loader), 0);
@@ -338,7 +341,7 @@ mod tests {
         assert_eq!(query(&loader, SYSCLR_MENU), 0x0000_00FF, "set after the reset");
         // A reset alone needs no data.
         assert_eq!(call(&loader, ORD_WIN_SET_SYS_COLORS, &[HWND_DESKTOP, LCOL_RESET, LCOLF_INDRGB, 0, 0, 0]), 1);
-        assert_eq!(query(&loader, SYSCLR_MENU), 0x00D4_D0C8);
+        assert_eq!(query(&loader, SYSCLR_MENU), WARP3_FACE);
     }
 
     #[test]

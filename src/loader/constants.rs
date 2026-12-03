@@ -1509,12 +1509,29 @@ pub const CHROME_BTN_MARGIN: i32 = 2;
 pub const FRAME_MIN_VISIBLE_W: i32 = 32;
 /// Width of the frame border in desktop pixels (each side).
 pub const CHROME_BORDER_W: i32 = 2;
-/// Active (focused) title bar colour — OS/2 navy blue.
-pub const CHROME_TITLE_ACTIVE: u32   = 0x0000_0080;
-/// Inactive title bar colour — dark gray.
-pub const CHROME_TITLE_INACTIVE: u32 = 0x0040_4040;
-/// Title bar text colour.
+// ── OS/2 Warp 3's colour scheme: the default system colours (ADR-0149) ──
+// Measured from a screenshot of OS/2 Warp 3 (Wikipedia's File:Os2-warp-3.png)
+// and rounded where the capture is noisy; unverified.
+/// The desktop: teal (measured #007E7E).
+pub const WARP3_DESKTOP: u32 = 0x0000_8080;
+/// The active title bar: dark purple (measured #3E007E), white text.
+pub const WARP3_ACTIVE_TITLE: u32 = 0x0040_0080;
+/// The inactive title bar: the face grey, its text mid grey.
+pub const WARP3_INACTIVE_TITLE: u32 = 0x00CC_CCCC;
+pub const WARP3_INACTIVE_TITLE_TEXT: u32 = 0x0080_8080;
+/// Dialogs, buttons, menus and other faces (measured #CCCCCC).
+pub const WARP3_FACE: u32 = 0x00CC_CCCC;
+/// A face while it is pressed.
+pub const WARP3_FACE_PRESSED: u32 = 0x00B4_B4B4;
+
+/// Active (focused) title bar colour (Warp 3's purple).
+pub const CHROME_TITLE_ACTIVE: u32   = WARP3_ACTIVE_TITLE;
+/// Inactive title bar colour (Warp 3's grey).
+pub const CHROME_TITLE_INACTIVE: u32 = WARP3_INACTIVE_TITLE;
+/// Active title bar text colour.
 pub const CHROME_TEXT_COLOR: u32     = 0x00FF_FFFF;
+/// Inactive title bar text colour.
+pub const CHROME_TEXT_INACTIVE: u32  = WARP3_INACTIVE_TITLE_TEXT;
 /// Face colour of raised chrome elements (buttons, sizing border).
 pub const CHROME_FACE_COLOR: u32     = 0x00CC_CCCC;
 /// Lit (top/left) edge of a raised bevel.

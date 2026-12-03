@@ -21,7 +21,7 @@ use crate::loader::pm_types::menu_label;
 
 /// Menu background, edge, text and highlight colours (shared with the menu
 /// bar and its pull-downs).
-pub(super) const MENU_BG_COLOR: u32 = 0x00D4_D0C8;
+pub(super) const MENU_BG_COLOR: u32 = crate::loader::constants::WARP3_FACE;
 pub(super) const MENU_EDGE_COLOR: u32 = 0x0080_8080;
 pub(super) const MENU_TEXT_COLOR: u32 = 0x0000_0000;
 pub(super) const MENU_HILITE_COLOR: u32 = 0x0000_0080;

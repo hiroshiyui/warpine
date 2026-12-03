@@ -48,8 +48,8 @@ use super::surface::{SharedSurface, Surface};
 
 // ── VDR-A: Single-surface desktop renderer ────────────────────────────────
 
-/// Desktop background colour (OS/2-style teal).
-const DESKTOP_BG: u32 = 0x00408040;
+/// Desktop background colour (Warp 3's teal, ADR-0149).
+const DESKTOP_BG: u32 = crate::loader::constants::WARP3_DESKTOP;
 
 // ── Event loop pacing ─────────────────────────────────────────────────────
 
@@ -161,7 +161,7 @@ struct TitleColors {
 impl Default for TitleColors {
     fn default() -> Self {
         TitleColors { active: CHROME_TITLE_ACTIVE, inactive: CHROME_TITLE_INACTIVE,
-                      active_text: CHROME_TEXT_COLOR, inactive_text: CHROME_TEXT_COLOR }
+                      active_text: CHROME_TEXT_COLOR, inactive_text: crate::loader::constants::CHROME_TEXT_INACTIVE }
     }
 }
 
