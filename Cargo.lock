@@ -718,7 +718,7 @@ dependencies = [
 
 [[package]]
 name = "warpine"
-version = "0.0.25"
+version = "0.0.26"
 dependencies = [
  "ab_glyph_rasterizer",
  "bytemuck",

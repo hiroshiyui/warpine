@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.26] - 2026-12-03
+
 ### Added
 
 - **UCONV: an empty codepage name** is the process codepage: `UniCreateUconvObject(L"")` converts the process's text, as IBM's ULS reference describes; the Text Editor uses it. `uconv_test` checks it.
