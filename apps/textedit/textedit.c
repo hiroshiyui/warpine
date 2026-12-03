@@ -136,6 +136,16 @@ static void show_help( ULONG msg, USHORT panel )
 
 /* ---- Encodings ---- */
 
+/* Asks whether to go on although `n` characters would be lost, `what`
+ * saying where; TRUE for Yes. */
+static BOOL may_lose( size_t n, const char *what )
+{
+    char text[320];
+    snprintf( text, sizeof( text ), "%lu character%s %s", (unsigned long)n, n == 1 ? "" : "s", what );
+    return( WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)APP_TITLE, 0,
+                           MB_YESNO | MB_WARNING | MB_DEFBUTTON2 | MB_MOVEABLE ) == MBID_YES );
+}
+
 /* A conversion object for codepage `name` ("" is the process codepage);
  * NULL when UCONV has none. */
 static UconvObject uconv_object( const char *name )
@@ -149,9 +159,11 @@ static UconvObject uconv_object( const char *name )
 }
 
 /* `len` bytes of `in`, from codepage `from` to codepage `to`: a new,
- * NUL-terminated buffer the caller frees, its length in `*out_len`; NULL
- * when the text is not in `from` or a codepage is unknown. */
-static char *convert( const char *from, const char *to, const char *in, size_t len, size_t *out_len )
+ * NUL-terminated buffer the caller frees, its length in `*out_len` and the
+ * characters `to` lacks (written as its substitution character) in
+ * `*lost`; NULL when the text is not valid in `from` or a codepage is
+ * unknown. */
+static char *convert( const char *from, const char *to, const char *in, size_t len, size_t *out_len, size_t *lost )
 {
     UconvObject src = uconv_object( from ), dst = uconv_object( to );
     UniChar    *ucs = malloc( ( len + 1 ) * sizeof( UniChar ) );
@@ -165,7 +177,9 @@ static char *convert( const char *from, const char *to, const char *in, size_t l
             void *op = out;
             n_ucs = (size_t)( up - ucs );
             up = ucs;
+            subs = 0;
             if( UniUconvFromUcs( dst, &up, &n_ucs, &op, &ol, &subs ) == ULS_SUCCESS ) {
+                *lost = subs;
                 *out_len = (size_t)( (char *)op - out );
                 out[*out_len] = '\0';
                 result = out;
@@ -181,14 +195,16 @@ static char *convert( const char *from, const char *to, const char *in, size_t l
 }
 
 /* `*text` (`*len` bytes) from the file's encoding to the process codepage
- * (`to_file` FALSE) or back; FALSE when it cannot be converted. */
-static BOOL recode( char **text, size_t *len, BOOL to_file )
+ * (`to_file` FALSE) or back; FALSE when it cannot be converted. `*lost`:
+ * the characters the target codepage lacks, now its substitution character. */
+static BOOL recode( char **text, size_t *len, BOOL to_file, size_t *lost )
 {
     char  *done;
     size_t n = 0;
+    *lost = 0;
     if( !*encodings[encoding] ) return( TRUE );
-    done = to_file ? convert( "", encodings[encoding], *text, *len, &n )
-                   : convert( encodings[encoding], "", *text, *len, &n );
+    done = to_file ? convert( "", encodings[encoding], *text, *len, &n, lost )
+                   : convert( encodings[encoding], "", *text, *len, &n, lost );
     if( !done ) return( FALSE );
     free( *text );
     *text = done;
@@ -307,10 +323,15 @@ static BOOL load_file( const char *name )
     DosClose( hf );
     text[got] = '\0';
     {
-        size_t len = got;
-        if( !recode( &text, &len, FALSE ) ) {
+        size_t len = got, lost;
+        if( !recode( &text, &len, FALSE, &lost ) ) {
             free( text );
             message( "The file is not in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
+            return( FALSE );
+        }
+        if( lost && !may_lose( lost, "of the file cannot be shown in the system's code page and would show as '?'"
+                                     ";\nsaving it would lose them. Open it anyway?" ) ) {
+            free( text );
             return( FALSE );
         }
     }
@@ -337,10 +358,18 @@ static BOOL save_file( const char *name )
     if( !text ) return( FALSE );
     WinQueryWindowText( mle, len + 1, text );
     size = (size_t)len;
-    if( !recode( &text, &size, TRUE ) ) {
-        free( text );
-        message( "The text cannot be written in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
-        return( FALSE );
+    {
+        size_t lost;
+        if( !recode( &text, &size, TRUE, &lost ) ) {
+            free( text );
+            message( "The text cannot be written in the encoding chosen under Options > Encoding.", MB_OK | MB_ERROR );
+            return( FALSE );
+        }
+        if( lost && !may_lose( lost, "of the text are not in the encoding chosen under Options > Encoding"
+                                     " and would be saved as '?'. Save anyway?" ) ) {
+            free( text );
+            return( FALSE );
+        }
     }
     len = (LONG)size;
     ok = DosOpen( (PSZ)name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,

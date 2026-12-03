@@ -21,7 +21,7 @@
 
 use std::collections::HashMap;
 use tracing::debug;
-use super::codepage::{cp_decode, cp_encode};
+use super::codepage::{cp_decode, cp_decode_strict, cp_encode, cp_encode_counted};
 use super::MutexExt;
 
 // ── Return codes ──────────────────────────────────────────────────────────────
@@ -36,6 +36,9 @@ pub const ULS_BADATTR:      u32 = ULS_API_ERROR_BASE | 21;
 
 /// Internal sentinel: conversion object created for UTF-8 (no OS/2 codepage number).
 const CP_UTF8: u32 = 0xFFFF_FFFE;
+/// The most input bytes one `UniUconvToUcs` / `UniUconvFromUcs` call takes
+/// (the editor's largest file, 4 MB, and then some).
+const MAX_CONVERSION: u32 = 16 * 1024 * 1024;
 /// UTF-8's OS/2 codepage number, as a process codepage.
 const CP_UTF8_NUMBER: u32 = 1208;
 
@@ -212,17 +215,19 @@ impl super::Loader {
 
         if in_ptr == 0 || out_ptr == 0 { return ULS_INVALID; }
 
-        // Read input bytes from guest memory.
-        let bytes: Vec<u8> = (0..in_left)
-            .map_while(|i| self.guest_read::<u8>(in_ptr.checked_add(i)?))
-            .collect();
+        // Read input bytes from guest memory, as many as the call may take
+        // (code review 2026-12-03: the count is the guest's).
+        if in_left > MAX_CONVERSION { return ULS_INVALID; }
+        let Some(bytes) = self.guest_read_buffer(in_ptr, in_left as usize) else { return ULS_INVALID };
 
-        // Decode to internal UTF-8.
-        let text = if cp == CP_UTF8 {
-            String::from_utf8_lossy(&bytes).into_owned()
+        // Decode to internal UTF-8; input not valid in the codepage is
+        // ULS_ILLEGALSEQUENCE, not replaced.
+        let decoded = if cp == CP_UTF8 {
+            String::from_utf8(bytes.clone()).ok()
         } else {
-            cp_decode(&bytes, cp)
+            cp_decode_strict(&bytes, cp)
         };
+        let Some(text) = decoded else { return ULS_ILLEGALSEQUENCE };
 
         // Encode as UCS-2 (UTF-16LE, UniChar = u16).
         let ucs2: Vec<u16> = text.encode_utf16().collect();
@@ -287,19 +292,21 @@ impl super::Loader {
 
         if in_ptr == 0 || out_ptr == 0 { return ULS_INVALID; }
 
-        // Read UCS-2 (u16 LE) input from guest memory.
-        let wchars: Vec<u16> = (0..in_left)
-            .filter_map(|i| self.guest_read::<u16>(in_ptr + i * 2))
-            .collect();
+        // Read UCS-2 (u16 LE) input from guest memory, bounded (code
+        // review 2026-12-03: the count is the guest's).
+        if in_left > MAX_CONVERSION / 2 { return ULS_INVALID; }
+        let Some(raw) = self.guest_read_buffer(in_ptr, in_left as usize * 2) else { return ULS_INVALID };
+        let wchars: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
 
-        // Decode UCS-2 to internal UTF-8.
-        let text = String::from_utf16_lossy(&wchars);
+        // Decode UCS-2 to internal UTF-8; a lone surrogate is invalid.
+        let Ok(text) = String::from_utf16(&wchars) else { return ULS_ILLEGALSEQUENCE };
 
-        // Encode to codepage bytes.
-        let bytes = if cp == CP_UTF8 {
-            text.into_bytes()
+        // Encode to codepage bytes; characters the codepage lacks become
+        // its substitution byte, counted in *pNumSubs.
+        let (bytes, subs) = if cp == CP_UTF8 {
+            (text.into_bytes(), 0)
         } else {
-            cp_encode(&text, cp)
+            cp_encode_counted(&text, cp)
         };
 
         if bytes.len() > out_left as usize {
@@ -314,7 +321,7 @@ impl super::Loader {
         let _ = self.guest_write::<u32>(p_in_left, 0);
         let _ = self.guest_write::<u32>(pp_out,  out_ptr + produced);
         let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
-        if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, 0); }
+        if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, subs as u32); }
 
         ULS_SUCCESS
     }
@@ -816,6 +823,36 @@ mod tests {
         assert_eq!(loader.guest_read::<u8>(out_data + 1), Some(0x61)); // 'a'
         assert_eq!(loader.guest_read::<u8>(out_data + 2), Some(0x66)); // 'f'
         assert_eq!(loader.guest_read::<u8>(out_data + 3), Some(0x82)); // 'é' in CP850
+    }
+
+    /// Invalid input is ULS_ILLEGALSEQUENCE, not replaced; characters a
+    /// codepage lacks become '?' and are counted (code review 2026-12-03).
+    #[test]
+    fn invalid_input_is_refused_and_substitutions_counted() {
+        let loader = Loader::new_mock();
+        let obj = |name: &str| {
+            let n = alloc(&loader, 32);
+            write_ucs2(&loader, n, name);
+            let h = alloc(&loader, 4);
+            assert_eq!(loader.uni_create_uconv_object(n, h), ULS_SUCCESS);
+            loader.guest_read::<u32>(h).unwrap()
+        };
+        let (utf8, w1252) = (obj("UTF-8"), obj("IBM-1252"));
+        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v); p };
+        // "caf\xE9" is not UTF-8.
+        let input = alloc(&loader, 8);
+        loader.guest_write_bytes(input, b"caf\xE9").unwrap();
+        let out = alloc(&loader, 32);
+        assert_eq!(loader.uni_uconv_to_ucs(utf8, cell(input), cell(4), cell(out), cell(16), 0), ULS_ILLEGALSEQUENCE);
+        // U+2500 (a box-drawing line) is not in Windows-1252: '?', counted.
+        let ucs = alloc(&loader, 8);
+        for (i, wc) in [0x61u16, 0x2500, 0x62].iter().enumerate() { loader.guest_write::<u16>(ucs + i as u32 * 2, *wc); }
+        let subs = cell(99);
+        assert_eq!(loader.uni_uconv_from_ucs(w1252, cell(ucs), cell(3), cell(out), cell(16), subs), ULS_SUCCESS);
+        assert_eq!(loader.guest_read_bytes(out, 3).unwrap(), b"a?b");
+        assert_eq!(loader.guest_read::<u32>(subs), Some(1));
+        // A count beyond what a call may take is refused.
+        assert_eq!(loader.uni_uconv_to_ucs(utf8, cell(input), cell(u32::MAX), cell(out), cell(16), 0), ULS_INVALID);
     }
 
     #[test]

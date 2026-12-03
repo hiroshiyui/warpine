@@ -324,6 +324,47 @@ pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
     }
 }
 
+/// `bytes` decoded from codepage `cp` (not UTF-8) without replacing
+/// anything: `None` when they are not valid in it (UCONV's
+/// `ULS_ILLEGALSEQUENCE`; code review 2026-12-03). The single-byte tables
+/// give every byte a character; a sequence `encoding_rs` cannot decode, or
+/// one Warpine's own CP950 decoder replaces, is invalid.
+pub fn cp_decode_strict(bytes: &[u8], cp: u32) -> Option<String> {
+    match cp {
+        437 | 850 | 852 | CP1004 => Some(cp_decode(bytes, cp)),
+        950 => Some(decode_cp950(bytes)).filter(|s| !s.contains('\u{FFFD}')),
+        _ => match cp_to_encoding(cp) {
+            Some(enc) => enc.decode_without_bom_handling_and_without_replacement(bytes).map(|s| s.into_owned()),
+            None => Some(cp_decode(bytes, cp)),
+        },
+    }
+}
+
+/// The substitution byte for a character a codepage lacks (UCONV's default
+/// `subchar`, as `UniQueryUconvObject` reports it).
+pub const SUBSTITUTE_BYTE: u8 = b'?';
+
+/// `s` encoded in codepage `cp` (not UTF-8), each character the codepage
+/// lacks replaced by [`SUBSTITUTE_BYTE`]; with the number replaced. Unlike
+/// [`cp_encode`] never writes HTML character references (code review
+/// 2026-12-03).
+pub fn cp_encode_counted(s: &str, cp: u32) -> (Vec<u8>, usize) {
+    let whole = cp_encode(s, cp);
+    if cp_decode(&whole, cp) == s { return (whole, 0); }
+    let (mut out, mut subs) = (Vec::with_capacity(s.len()), 0);
+    let mut one = [0u8; 4];
+    for c in s.chars() {
+        let bytes = cp_encode(c.encode_utf8(&mut one), cp);
+        if cp_decode(&bytes, cp).chars().eq(std::iter::once(c)) {
+            out.extend_from_slice(&bytes);
+        } else {
+            out.push(SUBSTITUTE_BYTE);
+            subs += 1;
+        }
+    }
+    (out, subs)
+}
+
 // ── CP950 ─────────────────────────────────────────────────────────────────────
 //
 // Big5 as `encoding_rs` decodes it (WHATWG's, with the ETEN extensions), but
@@ -491,6 +532,20 @@ pub fn decode_dbcs(lead: u8, trail: u8, cp: u32) -> char {
 
 #[cfg(test)]
 mod tests {
+    /// Strict decoding refuses invalid input; counted encoding substitutes
+    /// '?' for what a codepage lacks and never writes "&#...;".
+    #[test]
+    fn strict_decoding_and_counted_encoding() {
+        use super::{cp_decode_strict, cp_encode_counted};
+        assert_eq!(cp_decode_strict(b"caf\xE9", 1252).as_deref(), Some("café"));
+        assert_eq!(cp_decode_strict(b"\x82\xA0", 932).as_deref(), Some("あ"));
+        assert_eq!(cp_decode_strict(b"\x82", 932), None, "a lead byte without its trail");
+        assert_eq!(cp_decode_strict(b"\x81", 437).as_deref(), Some("ü"));
+        assert_eq!(cp_encode_counted("a─b", 1252), (b"a?b".to_vec(), 1));
+        assert_eq!(cp_encode_counted("ü€", 437), (vec![0x81, b'?'], 1));
+        assert_eq!(cp_encode_counted("plain", 850), (b"plain".to_vec(), 0));
+    }
+
     #[test]
     fn collate_table_sorts_letters_without_case() {
         let t = super::collate_table(437);

@@ -3076,6 +3076,12 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
                                        2800 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n",
                    "{compiler}: read as Windows-1252, saved in codepage 437");
+        // A file that is not UTF-8, opened as UTF-8, is refused with a
+        // message (Enter closes it) rather than opened with '?'s; the
+        // untouched editor then closes at once.
+        run_with(&[], "1200 key f10\n1400 text o\n1600 text e\n1800 text u\n2400 key alt+f4\n20000 quit\n");
+        run_with(&["C:\\W1252.TXT"], "1500 key enter\n2200 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("W1252.TXT")).unwrap(), b"caf\x82\r\n", "{compiler}: left as it was");
         // ADR-0150: installed on drive C with its help library, F1 on the
         // text shows the help table's panel for it (Editing text).
         let out = Command::new("make").args(["-s", "-C", "apps/textedit", "install"]).args(&vars)
