@@ -28,11 +28,12 @@
 //! client); `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` are not sent.
 
 use super::constants::{
-    FCF_SYSMENU, HWND_DESKTOP, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
+    FCF_SYSMENU, HWND_DESKTOP, MS_CONDITIONALCASCADE, PMERR_INVALID_HWND, PU_POSITIONONITEM, PU_SELECTITEM, SC_MOVE, SC_SIZE,
     SC_SYSMENU, WS_MAXIMIZED, WS_MINIMIZED, frame_border_width,
 };
 use super::mutex_ext::MutexExt;
 use super::{ApiResult, Loader};
+use super::pm_menuitems::{with_default_mark, DEFAULT_ITEM_KEY};
 use crate::gui::message::PopupRequest;
 use crate::gui::system_menu::can_track;
 use crate::gui::GUIMessage;
@@ -89,15 +90,22 @@ impl Loader {
             drop(wm);
             return self.pm_fail(vcpu_id, PMERR_INVALID_HWND);
         };
-        let items = match wm.get_window(hwnd_menu) {
-            Some(m) if !m.menu_items.is_empty() => m.menu_items.clone(),
+        let (items, default) = match wm.get_window(hwnd_menu) {
+            Some(m) if !m.menu_items.is_empty() => {
+                // A conditional cascade menu's default: marked, and chosen
+                // by its row (MS_CONDITIONALCASCADE, MM_SETDEFAULTITEMID).
+                let default = (m.style & MS_CONDITIONALCASCADE != 0)
+                    .then(|| m.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).flatten();
+                let items = with_default_mark(&m.menu_items, m.style, default).unwrap_or_else(|| m.menu_items.clone());
+                (items, default)
+            }
             _ => return ApiResult::Normal(0),
         };
         let Some(tx) = wm.gui_tx.as_ref() else { return ApiResult::Normal(0) };
         let item = (fs & (PU_POSITIONONITEM | PU_SELECTITEM) != 0).then_some(id_item & 0xFFFF);
         let request = PopupRequest {
             owner, items, x: ox + x as i32, y: oy + y as i32,
-            position_on_item: fs & PU_POSITIONONITEM != 0, item,
+            position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
         };
         ApiResult::Normal(tx.send(GUIMessage::PopupMenu(request)).is_ok() as u32)
     }
@@ -236,5 +244,36 @@ mod tests {
         // Not a menu (no items): FALSE.
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[client, client, client, 0, 0, 0, 0]), 0);
         assert!(messages(&rx).is_empty());
+    }
+
+    /// A conditional cascade menu's pop-up carries its submenus, its
+    /// default item (marked) and the default for the renderer to choose.
+    #[test]
+    fn popup_menu_carries_cascades_and_the_conditional_default() {
+        let loader = Loader::new_mock();
+        let (_frame, client, rx) = frame(&loader, STD);
+        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        let menu = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
+            let w = wm.get_window_mut(menu).unwrap();
+            w.menu_items = vec![MenuItem { style: MIS_SUBMENU, children: vec![item(30, "~Icon"), item(31, "~Tree")], ..item(14, "~View") }];
+            w.style |= MS_CONDITIONALCASCADE;
+            menu
+        };
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap()
+            .window_ulong.insert(super::super::pm_menuitems::DEFAULT_ITEM_KEY, 31);
+        assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, 5, 5, 0, PU_NONE]), 1);
+        let req = rx.try_iter().find_map(|m| match m { GUIMessage::PopupMenu(r) => Some(r), _ => None }).unwrap();
+        assert_eq!(req.default, Some(31));
+        let tree = &req.items[0].children[1];
+        assert_ne!(tree.attr & MIA_CHECKED, 0, "the default shows its check mark");
+        assert_eq!(req.items[0].children[0].attr & MIA_CHECKED, 0);
+        // Without MS_CONDITIONALCASCADE there is no default.
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().style &= !MS_CONDITIONALCASCADE;
+        call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, 5, 5, 0, PU_NONE]);
+        let req = rx.try_iter().find_map(|m| match m { GUIMessage::PopupMenu(r) => Some(r), _ => None }).unwrap();
+        assert_eq!((req.default, req.items[0].children[1].attr & MIA_CHECKED), (None, 0));
     }
 }

@@ -140,3 +140,15 @@ The desktop of a session belongs to a separate process: the same binary run as `
 
 - **Input stalls on OS/2.** How OS/2 itself handled a program that stopped reading input: later fix packs are said to have added a timeout; no public source was found.
 - **Handle format.** The format of PM window handles is not known from public sources; Warpine's slot scheme is its own.
+
+## Addendum (2026-12-03): pop-up menu cascades in the overlay
+
+`WinPopupMenu` now opens cascades (`MIS_SUBMENU`), up to three levels below the pop-up menu, as under a menu bar's pull-downs.
+
+- **One overlay, several parts.** The renderer's pop-up menu (`gui/popup_menu.rs`) keeps the pop-up and each open cascade as levels. It draws them into one picture, the size of the rectangle holding them all, and names each level's rectangle as a part of that picture (`PopupMenu::parts`). The compositors draw only the parts: the software compositor blits each part, the layered one copies each part of the texture, and the desktop server gets the overlay `Item` with those parts.
+- **No protocol change.** An `Item` already carried several parts for frames, and the server already drew and hit-tested an item by its parts (`item_extent`). So `PROTOCOL_VERSION` stays as it was. Earlier notes in `doc/TODOs.md` assumed that several overlays would need a protocol change.
+- **Unverified** (Warpine's choices, in `doc/unverified.md`):
+  - a cascade opens on the right of its row, or on the left when the desktop has no room;
+  - resting the pointer on a row opens its cascade at once, as `SV_MENUROLLDOWNDELAY`'s default (0) does under a menu bar;
+  - Esc and Left close one level, and Esc closes the pop-up menu once no cascade is open;
+  - a conditional cascade's default (`MS_CONDITIONALCASCADE`, `MM_SETDEFAULTITEMID`) applies to any row of the pop-up whose cascade holds it, because a submenu is not a window of its own in Warpine (`pm_menuitems.rs`).

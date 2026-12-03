@@ -66,8 +66,11 @@ pub(super) struct SceneFrame<'a> {
 
 /// Something drawn over all frames: an open pop-up menu.
 pub(super) struct Overlay<'a> {
-    /// Where it goes on the desktop.
+    /// Where it goes on the desktop: the rectangle holding its parts.
     pub rect: Rect,
+    /// What of `rect` shows (`rect`-relative): a pop-up menu and its open
+    /// cascades.
+    pub parts: Vec<Rect>,
     /// Its pixels, `rect`-sized, top row first.
     pub pixels: &'a [u32],
     /// Changes whenever `pixels` or `rect` do.
@@ -383,7 +386,10 @@ impl PixmapCompositor {
 fn draw_overlay(buf: &mut [u32], buf_w: usize, o: &Overlay, clip: Rect) {
     let (w, h) = (o.rect.width(), o.rect.height());
     if w == 0 || o.pixels.len() < w as usize * h as usize { return; }
-    blit_clipped(buf, buf_w, o.pixels, w as usize, o.rect.x0, o.rect.y0, w, h, clip);
+    for part in &o.parts {
+        let on_desktop = part.offset(o.rect.x0, o.rect.y0);
+        blit_clipped(buf, buf_w, o.pixels, w as usize, o.rect.x0, o.rect.y0, w, h, clip.intersect(&on_desktop));
+    }
 }
 
 /// Where a frame's cursor may show on the desktop: its client area inside
@@ -432,8 +438,9 @@ pub(super) struct LayeredCompositor {
     draw_list: Vec<DrawItem>,
     /// Frame pixels being rendered, reused between frames.
     scratch: Vec<u32>,
-    /// The overlay's texture, where it goes and the generation it holds.
-    overlay: Option<(Texture<'static>, Rect, u64)>,
+    /// The overlay's texture, where it goes, its parts and the generation
+    /// it holds.
+    overlay: Option<(Texture<'static>, Rect, Vec<Rect>, u64)>,
     width:   u32,
     height:  u32,
 }
@@ -630,9 +637,12 @@ impl LayeredCompositor {
                 }
             }
         }
-        if let Some((t, rect, _)) = &self.overlay
-            && let Err(e) = self.canvas.copy(t, None::<FRect>, frect(*rect)) {
-            warn!("[GUI] drawing a pop-up menu failed: {e}");
+        if let Some((t, rect, parts, _)) = &self.overlay {
+            for part in parts {
+                if let Err(e) = self.canvas.copy(t, frect(*part), frect(part.offset(rect.x0, rect.y0))) {
+                    warn!("[GUI] drawing a pop-up menu failed: {e}");
+                }
+            }
         }
     }
 
@@ -642,7 +652,7 @@ impl LayeredCompositor {
             self.overlay = None;
             return;
         };
-        if !full && self.overlay.as_ref().is_some_and(|(_, _, g)| *g == o.generation) {
+        if !full && self.overlay.as_ref().is_some_and(|(_, _, _, g)| *g == o.generation) {
             return;
         }
         let (w, h) = (o.rect.width(), o.rect.height());
@@ -652,7 +662,7 @@ impl LayeredCompositor {
                 upload(&mut t, (0, 0), o.pixels, w as usize, Rect::at(0, 0, w, h))
                     .map_err(|e| warn!("[GUI] pop-up menu upload failed: {e}"))
                     .ok()?;
-                Some((t, o.rect, o.generation))
+                Some((t, o.rect, o.parts.clone(), o.generation))
             });
     }
 }
@@ -728,6 +738,22 @@ mod tests {
     use super::*;
     use super::super::place_frame;
     use crate::loader::{FCF_BORDER, FCF_TITLEBAR};
+
+    /// Only the overlay's parts (a pop-up menu and its cascades) are drawn,
+    /// not the rest of the rectangle holding them.
+    #[test]
+    fn the_overlay_draws_only_its_parts() {
+        let pixels = vec![7u32; 6 * 4];
+        let o = Overlay { rect: Rect::at(2, 1, 6, 4), parts: vec![Rect::at(0, 0, 2, 4), Rect::at(2, 1, 4, 2)],
+                          pixels: &pixels, generation: 1 };
+        let mut buf = vec![0u32; 10 * 6];
+        draw_overlay(&mut buf, 10, &o, Rect::at(0, 0, 10, 6));
+        let at = |x: usize, y: usize| buf[y * 10 + x];
+        assert_eq!((at(2, 1), at(3, 4)), (7, 7), "the first part");
+        assert_eq!((at(4, 2), at(7, 3)), (7, 7), "the second part");
+        assert_eq!((at(4, 1), at(7, 4)), (0, 0), "between the parts");
+        assert_eq!(at(1, 1), 0, "outside the rectangle");
+    }
 
     #[test]
     fn compositor_kind_from_the_environment_or_the_display() {

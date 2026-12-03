@@ -112,6 +112,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - the 8-pel step;
   - `WM_SIZE` once at the end;
   - `WinPopupMenu`'s `(x, y)` as the bottom-left corner, and `PU_POSITIONONITEM` centring;
+  - a pop-up menu's cascades: one on the right of its row (or on the left without room), opened as soon as the pointer rests on the row, Esc and Left closing one level, and a conditional cascade's default applying to any row of the pop-up whose cascade holds it (ADR-0052 addendum);
   - menus kept on the desktop.
 - **Input**:
   - Shift+F10 replacing its `WM_CHAR`;

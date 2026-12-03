@@ -4013,6 +4013,42 @@ fn gui_deep_cascades_match_golden() {
         "1000 key f10\n1200 key down\n1400 key right\n1600 key right\n2200 dump {dump}\n2300 quit\n");
 }
 
+/// pm_popupcascade_test: cascades in a pop-up menu (WinPopupMenu). The
+/// letter p opens it at the client's (20, 150): Open, Sort and View at
+/// screen x 54-120, rows from y 313, 16 pels each; Sort's cascade beside it
+/// at x 120-204. By keyboard Right opens Sort, then More, and Enter
+/// chooses By date; View, a conditional cascade, chooses its default Tree
+/// on Enter, and Right opens it for Icon; Esc closes the cascade, then the
+/// menu. By the pointer, resting on Sort opens its cascade and a click
+/// chooses By size.
+const POPUP_CASCADE_STEPS: &str = "1000 text p\n1200 key down\n1400 key right\n1600 key down\n1800 key down\n2000 key right\n2200 key enter\n\
+    2600 text p\n2800 key down\n3000 key down\n3200 key enter\n\
+    3600 text p\n3800 key down\n4000 key down\n4200 key right\n4400 key enter\n\
+    4800 text p\n5000 key down\n5200 key right\n5400 key esc\n5600 key esc\n5800 text p\n6000 key enter\n\
+    6400 text p\n6600 move 80 337\n6900 move 160 353\n7200 click 160 353\n7800 key alt+f4\n10000 quit\n";
+
+#[test]
+fn gui_pm_popupcascade_test_opens_cascades_in_a_popup_menu() {
+    assert_scripted_checks_pass("samples/pm_popupcascade_test/pm_popupcascade_test.exe", "pm_popupcascade_test", 10,
+                                POPUP_CASCADE_STEPS);
+}
+
+/// Sort / More open from the keyboard: the pop-up menu and two cascades
+/// side by side, each level's highlighted row with its arrow.
+#[test]
+fn gui_popup_cascades_match_golden() {
+    check_gui_golden("pm_popup_cascade", "samples/pm_popupcascade_test/pm_popupcascade_test.exe",
+        "1000 text p\n1200 key down\n1400 key right\n1600 key down\n1800 key down\n2000 key right\n2400 dump {dump}\n2500 quit\n");
+}
+
+/// View, a conditional cascade, opened with Right: its default Tree has a
+/// check mark.
+#[test]
+fn gui_popup_conditional_default_matches_golden() {
+    check_gui_golden("pm_popup_conditional", "samples/pm_popupcascade_test/pm_popupcascade_test.exe",
+        "1000 text p\n1200 key down\n1400 key down\n1600 key right\n2000 dump {dump}\n2100 quit\n");
+}
+
 /// pm_dlgmenu_test: a dialog given a menu bar in WM_INITDLG (WinLoadMenu
 /// with the dialog as frame, WinSetOwner, WM_UPDATEFRAME(FCF_MENU)); its
 /// items are chosen: Choose by click, then by F10 Enter Enter (keyboard

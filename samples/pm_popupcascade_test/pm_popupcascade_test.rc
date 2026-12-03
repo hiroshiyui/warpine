@@ -1,0 +1,24 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_popupcascade_test.rc - a pop-up menu with cascades */
+#define INCL_WIN
+#include <os2.h>
+#include "pm_popupcascade_test.h"
+
+MENU ID_POPUP
+BEGIN
+    MENUITEM "~Open", IDM_OPEN
+    SUBMENU "~Sort", IDM_SORT
+    BEGIN
+        MENUITEM "By ~name", IDM_NAME
+        MENUITEM "By ~size", IDM_SIZE
+        SUBMENU "~More", IDM_MORE
+        BEGIN
+            MENUITEM "By ~date", IDM_DATE
+        END
+    END
+    SUBMENU "~View", IDM_VIEW
+    BEGIN
+        MENUITEM "~Icon", IDM_ICON
+        MENUITEM "~Tree", IDM_TREE
+    END
+END

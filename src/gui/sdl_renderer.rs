@@ -409,7 +409,7 @@ fn draw_frame_border(buf: &mut [u32], buf_w: usize, c: &FrameChrome, clip: Rect)
 /// Line height of the PM system font (pixels).
 const GLYPH_H: i32 = font::SYSTEM_FONT_PX as i32;
 use super::popup_menu::{MENU_BG_COLOR, MENU_EDGE_COLOR, MENU_TEXT_COLOR, MENU_HILITE_COLOR,
-                         MENU_HILITE_TEXT, MENU_DISABLED_TEXT};
+                         MENU_HILITE_TEXT, MENU_DISABLED_TEXT, SUBMENU_ARROW_X, draw_submenu_arrow};
 /// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark.
 const PULLDOWN_CHECK_X: i32 = 14;
 
@@ -522,17 +522,14 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
     }
 }
 
-/// Room at the right of a pull-down row for a submenu's arrow, and the
-/// arrow's half height.
-const SUBMENU_ARROW_X: i32 = 10;
-const SUBMENU_ARROW_HALF: i32 = 3;
-
-/// A small triangle pointing right, its tip's row at `mid_y`, its base at
-/// `x`: the row's item opens a cascade.
-fn draw_submenu_arrow(buf: &mut [u32], buf_w: usize, x: i32, mid_y: i32, color: u32) {
-    // Anti-aliased (ADR-0140 addendum), over the stepped triangle's pels.
-    let (x, y, h) = (x as f32, mid_y as f32 + 0.5, SUBMENU_ARROW_HALF as f32 + 0.5);
-    super::surface::smooth_into(buf, buf_w, &super::surface::SmoothShape::Polygon(vec![(x, y - h), (x, y + h), (x + h, y)]), color);
+/// The `MIS_*` styles of `items` and of their submenus' items, by id.
+fn collect_styles(items: &[MenuItem], styles: &mut HashMap<u32, u16>) {
+    for m in items {
+        if m.children.is_empty() {
+            styles.insert(m.id as u32, m.style);
+        }
+        collect_styles(&m.children, styles);
+    }
 }
 
 /// Draw a filled axis-aligned rectangle into a desktop-space pixel buffer.
@@ -1177,8 +1174,9 @@ impl SdlRenderer {
     fn open_popup_request(&mut self, req: super::message::PopupRequest) {
         let (dw, dh) = self.desktop_size();
         let (dw, dh) = (dw as i32, dh as i32);
-        let items = menu_popup_items(&req.items);
-        let styles = req.items.iter().map(|m| (m.id as u32, m.style)).collect();
+        let items = menu_popup_items(&req.items, req.default);
+        let mut styles = HashMap::new();
+        collect_styles(&req.items, &mut styles);
         // The menu's height, then where its top goes (screen rows from the top).
         let probe = PopupMenu::new(items.clone(), 0, 0, (dw, dh), false);
         let screen_y = dh - 1 - req.y;
@@ -1242,6 +1240,8 @@ impl SdlRenderer {
             _ if is_system_menu_key(kc, keymod) => Some(PopupKey::Esc),
             Keycode::Up => Some(PopupKey::Up),
             Keycode::Down => Some(PopupKey::Down),
+            Keycode::Left => Some(PopupKey::Left),
+            Keycode::Right => Some(PopupKey::Right),
             Keycode::Home => Some(PopupKey::Home),
             Keycode::End => Some(PopupKey::End),
             Keycode::Return | Keycode::KpEnter => Some(PopupKey::Enter),
@@ -1879,7 +1879,7 @@ impl SdlRenderer {
             cursor: cursor_marks.get(&p.hwnd).copied(),
         }).collect();
         let overlay = self.popup.as_mut().map(|p| Overlay {
-            rect: overlay_rect, pixels: p.pixels(), generation: self.overlay_generation,
+            rect: overlay_rect, parts: p.parts(), pixels: p.pixels(), generation: self.overlay_generation,
         });
         let scene = Scene { frames, damage: &damage, chrome_changed: &chrome_changed, full, overlay };
         let present = match &mut self.host {

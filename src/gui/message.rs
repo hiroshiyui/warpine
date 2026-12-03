@@ -45,6 +45,10 @@ pub struct PopupRequest {
     pub position_on_item: bool,
     /// The item to highlight (`PU_POSITIONONITEM` / `PU_SELECTITEM`).
     pub item: Option<u32>,
+    /// A conditional cascade menu's default item (`MS_CONDITIONALCASCADE`,
+    /// `MM_SETDEFAULTITEMID`): choosing the row whose cascade holds it
+    /// chooses it.
+    pub default: Option<u32>,
 }
 
 /// Hook a renderer installs so other threads can interrupt its wait.

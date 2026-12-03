@@ -24,7 +24,7 @@
 use super::popup_menu::PopupItem;
 use crate::loader::constants::{
     FCF_HIDEBUTTON, FCF_MAXBUTTON, FCF_MINBUTTON, FCF_SIZEBORDER, MIA_CHECKED, MIA_DISABLED,
-    MIS_SEPARATOR, MIS_SUBMENU, SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
+    MIS_SEPARATOR, SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE,
     SC_SIZE, SC_TASKMANAGER, WS_MAXIMIZED, WS_MINIMIZED,
 };
 use crate::loader::pm_types::MenuItem;
@@ -67,26 +67,32 @@ pub fn frame_system_menu_items(frame_flags: u32, state: u32) -> Vec<PopupItem> {
     items
 }
 
-/// The top-level items of a menu (`WinPopupMenu`): separators, greyed
-/// (`MIA_DISABLED`) and checked (`MIA_CHECKED`) items as the template says.
-/// The accelerator text is what follows a tab in the item text. Submenus
-/// cannot be opened yet: their items are greyed (Warpine's
-/// simplification).
-pub fn menu_popup_items(items: &[MenuItem]) -> Vec<PopupItem> {
+/// The items of a menu (`WinPopupMenu`): separators, greyed
+/// (`MIA_DISABLED`) and checked (`MIA_CHECKED`) items as the template says,
+/// and an item's submenu as the cascade it opens. The accelerator text is
+/// what follows a tab in the item text. `default` is a conditional cascade
+/// menu's default item: a row whose cascade holds it, enabled, chooses it
+/// (as `pm_menuitems::conditional_choice` does in a menu bar's pull-downs).
+pub fn menu_popup_items(items: &[MenuItem], default: Option<u32>) -> Vec<PopupItem> {
     items.iter().map(|m| {
         if m.style & MIS_SEPARATOR != 0 {
             return PopupItem::separator();
         }
         let (text, accel) = m.text.split_once('\t').unwrap_or((&m.text, ""));
-        let enabled = m.attr & MIA_DISABLED == 0 && m.style & MIS_SUBMENU == 0;
-        PopupItem::new(m.id as u32, text, accel, enabled).checked(m.attr & MIA_CHECKED != 0)
+        let item = PopupItem::new(m.id as u32, text, accel, m.attr & MIA_DISABLED == 0)
+            .checked(m.attr & MIA_CHECKED != 0);
+        if m.children.is_empty() { return item; }
+        let choice = default.filter(|&d| m.children.iter().any(|c| {
+            c.id as u32 == d && c.attr & MIA_DISABLED == 0 && c.style & MIS_SEPARATOR == 0
+        }));
+        item.with_submenu(menu_popup_items(&m.children, default), choice)
     }).collect()
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::constants::{FCF_SYSMENU, FCF_TITLEBAR};
+    use crate::loader::constants::{FCF_SYSMENU, FCF_TITLEBAR, MIS_SUBMENU};
 
     const STD: u32 = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINBUTTON | FCF_MAXBUTTON;
 
@@ -151,20 +157,35 @@ mod tests {
         assert_eq!(letters.len(), n);
     }
 
+    fn cond_disabled() -> MenuItem {
+        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        MenuItem { children: vec![item(30, "~Icon"), item(31, "~Tree")], style: MIS_SUBMENU, ..item(14, "~View") }
+    }
+
     #[test]
     fn menu_templates_become_popup_items() {
         let item = |id, style, attr, text: &str| MenuItem { id, style, attr, text: text.into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        let mut more = item(13, MIS_SUBMENU, 0, "~More");
+        more.children = vec![item(20, 0, 0, "~First"), item(21, 0, MIA_DISABLED, "~Second")];
+        let mut cond = item(14, MIS_SUBMENU, 0, "~View");
+        cond.children = vec![item(30, 0, 0, "~Icon"), item(31, 0, 0, "~Tree")];
         let items = menu_popup_items(&[
             item(10, 0, 0, "~Open\tCtrl+O"),
             item(0, MIS_SEPARATOR, 0, ""),
             item(11, 0, MIA_DISABLED, "~Save"),
             item(12, 0, MIA_CHECKED, "~Wrap"),
-            item(13, MIS_SUBMENU, 0, "~More"),
-        ]);
+            more,
+            cond,
+        ], Some(31));
         assert_eq!(items[0], PopupItem::new(10, "~Open", "Ctrl+O", true));
         assert!(items[1].separator);
         assert!(!items[2].enabled);
         assert!(items[3].checked && items[3].enabled);
-        assert!(!items[4].enabled, "submenus are not opened yet");
+        assert!(items[4].enabled, "a submenu's row opens its cascade");
+        assert_eq!(items[4].submenu.iter().map(|i| (i.id, i.enabled)).collect::<Vec<_>>(), vec![(20, true), (21, false)]);
+        assert_eq!(items[4].default, None, "the default is not in this cascade");
+        assert_eq!(items[5].default, Some(31), "the conditional cascade's default");
+        let disabled = menu_popup_items(&[{ let mut c = cond_disabled(); c.children[1].attr = MIA_DISABLED; c }], Some(31));
+        assert_eq!(disabled[0].default, None, "a disabled default is not chosen");
     }
 }

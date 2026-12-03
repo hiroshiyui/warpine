@@ -260,7 +260,7 @@ impl RemoteDesktop {
             self.overlay = Some((s, o.generation));
         }
         let (s, _) = self.overlay.as_ref()?;
-        Some(Item { frame: 0, pixmap: s.id, x: o.rect.x0, y: o.rect.y0, parts: vec![Area::new(0, 0, w, h)] })
+        Some(Item { frame: 0, pixmap: s.id, x: o.rect.x0, y: o.rect.y0, parts: o.parts.iter().map(|&p| area(p)).collect() })
     }
 }
 
