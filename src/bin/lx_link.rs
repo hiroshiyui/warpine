@@ -1311,8 +1311,12 @@ mod lx_writer {
                 let (_, obj_base) = state.object_of(section_va);
                 let is_code = section_va < state.data_va;
                 for reloc in &sec.relocs {
-                    let source_va = section_va.wrapping_add(reloc.offset as u32);
-                    let buf_off = (source_va - obj_base) as usize;
+                    // A relocation's offset is the object file's: checked,
+                    // never wrapped (code review 2026-12-03).
+                    let outside = || format!("{}: relocation at {:#x} outside its section", obj.name, reloc.offset);
+                    let source_va = u32::try_from(reloc.offset).ok()
+                        .and_then(|o| section_va.checked_add(o)).ok_or_else(outside)?;
+                    let buf_off = source_va.checked_sub(obj_base).ok_or_else(outside)? as usize;
                     let resolved = match resolve(&reloc.target, obj_idx, state, obj, def_map, spec) {
                         Ok(r) => r,
                         Err(name) => { if !undefined.contains(&name) { undefined.push(name); } continue; }
@@ -1326,8 +1330,8 @@ mod lx_writer {
                         RelocKind::Pc32 => target_va.wrapping_add(reloc.addend as u32).wrapping_sub(source_va),
                     };
                     let buf = if is_code { &mut code_data } else { &mut data_data };
-                    let Some(slot) = buf.get_mut(buf_off..buf_off + 4) else {
-                        return Err(format!("{}: relocation at {:#x} outside its section", obj.name, reloc.offset));
+                    let Some(slot) = buf_off.checked_add(4).and_then(|end| buf.get_mut(buf_off..end)) else {
+                        return Err(outside());
                     };
                     slot.copy_from_slice(&value.to_le_bytes());
                     // The loader writes T for an offset fixup and T - (P + 4)
@@ -2243,6 +2247,17 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_ne!(a_data, b_data);
         assert_eq!(word(&img, state.section_va[0][0].unwrap()), a_data + 6, "a's .data + 4 + addend 2");
         assert_eq!(word(&img, state.section_va[1][0].unwrap() + 4), b_data, "b's own .data");
+    }
+
+    /// Code review 2026-12-03: a relocation's offset far past its section
+    /// is an error, never a wrapped address.
+    #[test]
+    fn relocations_outside_their_section_are_refused() {
+        for offset in [0xFFFF_FFF0, u64::MAX - 1, 1 << 40] {
+            let a = start_object(vec![reloc(offset, RelocKind::Abs32, 0, RelocTarget::Local { section: 1, offset: 0 })]);
+            let Err(e) = link(&[a], &HashMap::new()) else { panic!("{offset:#x}: linked") };
+            assert!(e.contains("outside its section"), "{offset:#x}: {e}");
+        }
     }
 
     /// PC-relative: S + A − P, the addend (−4 for a call) as given.

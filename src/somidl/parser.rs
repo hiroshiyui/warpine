@@ -423,7 +423,7 @@ impl<'a> Parser<'a> {
             }
             i += 1;
         }
-        let mut ev = Eval { toks: &slice, pos: 0, unknown_is_zero: false };
+        let mut ev = Eval { toks: &slice, pos: 0, unknown_is_zero: false, nesting: 0 };
         let v = ev.ternary()?;
         if ev.pos != slice.len() { return err(slice[ev.pos].loc, "bad constant expression"); }
         Ok(v.0)

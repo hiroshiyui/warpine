@@ -198,6 +198,11 @@ pub const MAX_INPUT: usize = 16 << 20;
 
 pub const MAX_INCLUDE_DEPTH: usize = 32;
 pub const MAX_EXPANSION_DEPTH: usize = 64;
+/// Most tokens one expansion may give (code review 2026-12-03: macros
+/// doubling at each level reached 2^41 tokens).
+pub const MAX_EXPANDED_TOKENS: usize = 1 << 20;
+/// Deepest nesting of an expression's parentheses and unary operators.
+pub const MAX_EXPR_DEPTH: usize = 64;
 
 /// Logical lines of a file: comments removed (inside strings they stay),
 /// backslash-newline joined; each with the number of its first line.
@@ -437,7 +442,7 @@ impl Preprocessor {
             }
         }
         let expanded = self.expand(&resolved, 0)?;
-        let mut ev = Eval { toks: &expanded, pos: 0, unknown_is_zero: true };
+        let mut ev = Eval { toks: &expanded, pos: 0, unknown_is_zero: true, nesting: 0 };
         let v = ev.ternary()?;
         if ev.pos != expanded.len() {
             return err(loc, "bad #if expression");
@@ -476,6 +481,11 @@ impl Preprocessor {
                     }
                     let (args, next) = collect_args(toks, i + 2, t.loc)?;
                     i = next;
+                    // Arguments are expanded before they are put in (C99
+                    // 6.10.3.1; code review 2026-12-03: ID(ID(5)) stayed
+                    // ID(5)): this preprocessor has no # or ##.
+                    let args = args.iter().map(|a| self.expand_hiding(a, depth + 1, hidden))
+                        .collect::<Result<Vec<_>>>()?;
                     let mut body = Vec::new();
                     for b in &m.body {
                         match b.ident().and_then(|n| params.iter().position(|p| p == n)) {
@@ -492,6 +502,9 @@ impl Preprocessor {
             hidden.pop();
             let mut expanded = expanded?;
             if let Some(first) = expanded.first_mut() { first.space_before = t.space_before; }
+            if out.len() + expanded.len() > MAX_EXPANDED_TOKENS {
+                return err(t.loc, "macro expansion too large");
+            }
             out.extend(expanded);
         }
         Ok(out)
@@ -535,6 +548,8 @@ pub struct Eval<'a> {
     pub pos: usize,
     /// #if: a name left after expansion is 0; in resources it is an error.
     pub unknown_is_zero: bool,
+    /// How deep in parentheses and unary operators (≤ `MAX_EXPR_DEPTH`).
+    pub nesting: usize,
 }
 
 pub type Val = (i64, bool);
@@ -548,10 +563,15 @@ impl Eval<'_> {
         let c = self.binary(0)?;
         if !self.at("?") { return Ok(c); }
         self.pos += 1;
-        let a = self.ternary()?;
-        if !self.at(":") { return err(self.loc(), "expected :"); }
-        self.pos += 1;
-        let b = self.ternary()?;
+        self.deeper()?;
+        let a = self.ternary();
+        let b = a.and_then(|a| {
+            if !self.at(":") { return err(self.loc(), "expected :"); }
+            self.pos += 1;
+            self.ternary().map(|b| (a, b))
+        });
+        self.nesting -= 1;
+        let (a, b) = b?;
         Ok(if c.0 != 0 { a } else { b })
     }
 
@@ -595,11 +615,22 @@ impl Eval<'_> {
         Ok(lhs)
     }
 
+    /// One level deeper, or an error past `MAX_EXPR_DEPTH` (code review
+    /// 2026-12-03: a long run of "(" or "-" overflowed the stack).
+    fn deeper(&mut self) -> Result<()> {
+        self.nesting += 1;
+        if self.nesting > MAX_EXPR_DEPTH { return err(self.loc(), "expression nested too deeply"); }
+        Ok(())
+    }
+
     pub fn unary(&mut self) -> Result<Val> {
         for op in ["-", "+", "~", "!"] {
             if self.at(op) {
                 self.pos += 1;
-                let (v, l) = self.unary()?;
+                self.deeper()?;
+                let r = self.unary();
+                self.nesting -= 1;
+                let (v, l) = r?;
                 return Ok((match op { "-" => v.wrapping_neg(), "+" => v, "~" => !v, _ => i64::from(v == 0) }, l));
             }
         }
@@ -621,7 +652,10 @@ impl Eval<'_> {
                     self.pos += 2;
                     return self.unary();
                 }
-                let v = self.ternary()?;
+                self.deeper()?;
+                let v = self.ternary();
+                self.nesting -= 1;
+                let v = v?;
                 if !self.at(")") { return err(self.loc(), "expected )"); }
                 self.pos += 1;
                 Ok(v)
@@ -668,5 +702,28 @@ mod tests {
         assert!(pre.run_text(b"x\n", Path::new("t"), true, None).is_err());
         let mut pre = Preprocessor::new(Vec::new(), &[]);
         assert!(pre.run_text(b"#define A A B\n#define B A\nA\n", Path::new("t"), true, None).is_ok(), "no self-expansion");
+        // Doubling macros stop at MAX_EXPANDED_TOKENS.
+        let mut text = String::from("#define M0 x x\n");
+        for i in 1..=40 { text += &format!("#define M{i} M{} M{}\n", i - 1, i - 1); }
+        text += "M40\n";
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        assert!(pre.run_text(text.as_bytes(), Path::new("t"), true, None).is_err(), "too large");
+        // Deep expressions are errors, not stack overflows.
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        let deep = format!("#if {}1{}\n#endif\n", "(".repeat(100_000), ")".repeat(100_000));
+        assert!(pre.run_text(deep.as_bytes(), Path::new("t"), true, None).is_err(), "too deep");
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        let deep = format!("#if {}1\n#endif\n", "-".repeat(100_000));
+        assert!(pre.run_text(deep.as_bytes(), Path::new("t"), true, None).is_err(), "too deep");
+    }
+
+    /// Code review 2026-12-03: a macro's arguments are expanded first.
+    #[test]
+    fn arguments_are_expanded_before_substitution() {
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        let text = b"#define ID(x) x\n#define FIVE 5\nID(ID(5)) ID(FIVE)\n#if ID(ID(2)) != 2\n#error bad\n#endif\n";
+        pre.run_text(text, Path::new("t"), true, None).unwrap();
+        let words: Vec<&str> = pre.out.iter().map(|t| t.text.as_str()).collect();
+        assert_eq!(words, ["5", "5"]);
     }
 }

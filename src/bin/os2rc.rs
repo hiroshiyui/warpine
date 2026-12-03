@@ -287,7 +287,7 @@ impl<'a> Parser<'a> {
 
     /// An integer expression.
     fn expr(&mut self) -> Result<Val> {
-        let mut ev = Eval { toks: self.toks, pos: self.pos, unknown_is_zero: false };
+        let mut ev = Eval { toks: self.toks, pos: self.pos, unknown_is_zero: false, nesting: 0 };
         let v = ev.ternary()?;
         self.pos = ev.pos;
         Ok(v)
@@ -317,14 +317,14 @@ impl<'a> Parser<'a> {
             if self.at_keyword("NOT") {
                 self.pos += 1;
                 let loc = self.loc();
-                let mut ev = Eval { toks: self.toks, pos: self.pos, unknown_is_zero: false };
+                let mut ev = Eval { toks: self.toks, pos: self.pos, unknown_is_zero: false, nesting: 0 };
                 let v = ev.binary(3)?; // above |, so NOT binds to one alternative
                 self.pos = ev.pos;
                 let v = u32::try_from(v.0 & 0xFFFF_FFFF).map_err(|_| RcError { loc: Some(loc), msg: "bad style".into() })?;
                 set &= !v;
             } else {
                 let loc = self.loc();
-                let mut ev = Eval { toks: self.toks, pos: self.pos, unknown_is_zero: false };
+                let mut ev = Eval { toks: self.toks, pos: self.pos, unknown_is_zero: false, nesting: 0 };
                 let v = ev.binary(3)?;
                 self.pos = ev.pos;
                 if v.0 < -0x8000_0000 || v.0 > 0xFFFF_FFFF { return err(loc, "style out of range"); }
@@ -451,7 +451,7 @@ impl<'a> Parser<'a> {
                 "MENU" => {
                     let name = self.word("a resource id")?;
                     let flags = self.options(DEFAULT_FLAGS);
-                    let items = self.menu_items()?;
+                    let items = self.menu_items(0)?;
                     let data = encode_menu(&items, self.codepage);
                     self.push(RT_MENU, name, flags, data);
                 }
@@ -571,7 +571,10 @@ impl<'a> Parser<'a> {
         Ok(out)
     }
 
-    fn menu_items(&mut self) -> Result<Vec<MenuItem>> {
+    /// A menu's items; `depth` submenus deep (at most `MAX_MENU_DEPTH`,
+    /// as PM loads them; code review 2026-12-03: nesting had no bound).
+    fn menu_items(&mut self, depth: usize) -> Result<Vec<MenuItem>> {
+        if depth >= MAX_MENU_DEPTH { return err(self.loc(), "submenus nested too deeply"); }
         self.begin()?;
         let mut items = Vec::new();
         while !self.at_end() {
@@ -596,7 +599,7 @@ impl<'a> Parser<'a> {
                     let mut style = style.unwrap_or(MIS_TEXT);
                     let children = if k == "SUBMENU" {
                         style |= MIS_SUBMENU;
-                        self.menu_items()?
+                        self.menu_items(depth + 1)?
                     } else {
                         Vec::new()
                     };
@@ -792,6 +795,10 @@ impl<'a> Parser<'a> {
         self.out
     }
 }
+
+/// The deepest submenu nesting a menu template may have: Warpine's PM
+/// loads no deeper (`pm_menuitems::MAX_MENU_DEPTH`, ADR-0155 addendum).
+const MAX_MENU_DEPTH: usize = 16;
 
 // ─── Encoders ─────────────────────────────────────────────────────────────────
 
@@ -1057,6 +1064,21 @@ mod tests {
         100010001000100010001000100010001000100ff0500ff020030102f000000b50101000e7365636f6e642062756e646c6500\
         01000100010001000100010001000100010001000100010001000100ff0a00ff0100301025000000b5010100046d73670001\
         000100010001000100010001000100010001000100010001000100";
+
+    /// Code review 2026-12-03: submenus nest at most MAX_MENU_DEPTH deep.
+    #[test]
+    fn deeply_nested_submenus_are_refused() {
+        let nest = |n: usize| {
+            let mut t = String::from("MENU 1\nBEGIN\n");
+            for i in 0..n { t += &format!("SUBMENU \"s\", {}\nBEGIN\n", i + 10); }
+            t += "MENUITEM \"x\", 2\n";
+            for _ in 0..=n { t += "END\n"; }
+            t
+        };
+        assert!(compile_text(&nest(MAX_MENU_DEPTH - 1), &[]).is_ok());
+        let e = compile_text(&nest(10_000), &[]).expect_err("too deep");
+        assert!(e.contains("nested too deeply"), "{e}");
+    }
 
     #[test]
     fn menus_match_wrc() {
