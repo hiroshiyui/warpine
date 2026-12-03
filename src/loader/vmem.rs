@@ -750,7 +750,7 @@ impl super::Loader {
         };
         let Some(state) = flags_at(first) else {
             let shared = if super::shared_arena::in_arena(pb) { PAG_SHARED } else { 0 };
-            return (PAGE_SIZE.min(limit * PAGE_SIZE), PAG_COMMIT | PAG_READ | PAG_WRITE | shared);
+            return (PAGE_SIZE.min(limit.saturating_mul(PAGE_SIZE)), PAG_COMMIT | PAG_READ | PAG_WRITE | shared);
         };
         let mem = self.shared.mem_mgr.lock_or_recover();
         // A run ends at the limit, at another state, or where the next
@@ -954,6 +954,28 @@ mod tests {
         assert_eq!(query(a, PAGE_SIZE), (PAGE_SIZE, PAG_FREE), "freed: no PAG_EXECUTE left");
         // Without a session the arena holds no block (ADR-0049 addendum).
         assert_eq!(query(SHARED_ARENA_BASE, PAGE_SIZE), (PAGE_SIZE, PAG_FREE));
+    }
+
+    /// Code review 2026-12-03: host writes for the guest respect its page
+    /// protection (a read-only object refuses them, an output pointer
+    /// there is no place for a handle), and DosQueryMem's size at an
+    /// untracked page does not overflow.
+    #[test]
+    fn host_writes_respect_read_only_pages_and_query_mem_does_not_overflow() {
+        let l = super::super::Loader::new_mock();
+        l.ensure_process_tables();
+        let a = l.shared.mem_mgr.lock().unwrap().alloc(2 * PAGE_SIZE).unwrap();
+        assert!(l.guest_write::<u32>(a, 1).is_some() && l.guest_output_ok(a, 4));
+        l.protect_objects(&[(a, PAGE_SIZE, 0x0001)]);
+        assert_eq!(l.guest_write::<u32>(a, 2), None, "a read-only page");
+        assert_eq!(l.guest_write_bytes(a + PAGE_SIZE - 2, &[1, 2, 3, 4]), None, "one byte of it is enough");
+        assert!(!l.guest_output_ok(a, 4));
+        assert!(l.guest_write::<u32>(a + PAGE_SIZE, 3).is_some(), "the next page is writable");
+        assert!(!l.guest_output_ok(GDT_BASE, 4), "Warpine's protected memory");
+        let (pcb, pflag) = (0x3000, 0x3004);
+        l.guest_write::<u32>(pcb, u32::MAX).unwrap();
+        assert_eq!(l.dos_query_mem(MAGIC_API_BASE as u32, pcb, pflag), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(pcb), Some(PAGE_SIZE), "no overflow from a huge size");
     }
 
     /// A sparse stack: its top page committed, a guard below, the rest

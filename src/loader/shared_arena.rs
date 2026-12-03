@@ -651,7 +651,7 @@ impl super::Loader {
     /// `DosAllocSharedMem` in the arena; `None` when the session's table
     /// cannot be used (the caller then allocates within the process).
     pub(super) fn arena_alloc(&self, ppb: u32, name: Option<String>, cb: u32, flag: u32) -> Option<u32> {
-        if self.guest_ptr(ppb, 4).is_none() { return Some(ERROR_INVALID_PARAMETER); }
+        if !self.guest_output_ok(ppb, 4) { return Some(ERROR_INVALID_PARAMETER); }
         // OBJ_TILE: a block 16-bit code reaches through a tiled selector
         // starts a tile (ADR-0134).
         let align = if flag & OBJ_TILE != 0 { TILE_SIZE } else { PAGE };
@@ -688,7 +688,7 @@ impl super::Loader {
     /// `DosGetNamedSharedMem` in the arena (`name` canonical); the caller
     /// may write the block only when `flag` has `PAG_WRITE`.
     pub(super) fn arena_get_named(&self, ppb: u32, name: &str, flag: u32) -> Option<u32> {
-        if self.guest_ptr(ppb, 4).is_none() { return Some(ERROR_INVALID_PARAMETER); }
+        if !self.guest_output_ok(ppb, 4) { return Some(ERROR_INVALID_PARAMETER); }
         Some(match self.arena_get_named_at(name, flag)? {
             Ok(addr) => { self.guest_write::<u32>(ppb, addr); NO_ERROR }
             Err(e) => e,

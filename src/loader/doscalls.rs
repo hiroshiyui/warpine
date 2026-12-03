@@ -1533,7 +1533,7 @@ impl super::Loader {
         if name.as_ref().is_some_and(|n| self.shared.sem_mgr.lock_or_recover().local_name_exists(n)) {
             return ERROR_DUPLICATE_NAME;
         }
-        if self.guest_ptr(ph, 4).is_none() { return ERROR_INVALID_PARAMETER; }
+        if !self.guest_output_ok(ph, 4) { return ERROR_INVALID_PARAMETER; }
         self.store_sem_handle(create(name), ph)
     }
 

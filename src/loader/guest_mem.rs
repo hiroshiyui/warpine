@@ -217,8 +217,10 @@ impl GuestMemory {
             if head > 0 { libc::munmap(raw, head); }
             if tail > 0 { libc::munmap((start + head + size) as *mut libc::c_void, tail); }
         }
+        // A new anonymous mapping is zero already: no memset, which would
+        // make all of guest memory resident in every process (code review
+        // 2026-12-03).
         let p = (start + head) as *mut u8;
-        unsafe { ptr::write_bytes(p, 0, size); }
         GuestMemory { ptr: p, size, arena: std::sync::RwLock::new(None) }
     }
 
@@ -303,6 +305,8 @@ impl GuestMemory {
         if off.checked_add(len).is_none_or(|end| end > self.size) {
             return None;
         }
+        // SAFETY: `off + len <= self.size` was checked just above, so the
+        // pointer stays inside the mapping `self.ptr` heads.
         Some(unsafe { self.ptr.add(off) })
     }
 
@@ -344,6 +348,8 @@ impl GuestMemory {
     pub fn read<T: Copy>(&self, offset: u32) -> Option<T> {
         let _pin = self.arena_access(offset, std::mem::size_of::<T>(), false)?;
         let p = self.ptr_at(offset, std::mem::size_of::<T>())?;
+        // SAFETY: `ptr_at` checked that the whole value lies inside the
+        // mapping; the read is unaligned-safe and `T` is plain data.
         Some(unsafe { ptr::read_unaligned(p as *const T) })
     }
 
@@ -423,6 +429,8 @@ impl GuestMemory {
 
 impl Drop for GuestMemory {
     fn drop(&mut self) {
+        // SAFETY: `ptr` / `size` are the mapping `new` kept; it is unmapped
+        // once, here, when nothing borrows guest memory any more.
         unsafe { libc::munmap(self.ptr as *mut libc::c_void, self.size); }
     }
 }
@@ -433,6 +441,18 @@ impl Drop for GuestMemory {
 pub const MAX_WINDOW_TEXT_LEN: usize = 1 << 20;
 
 impl super::Loader {
+    /// Whether an API call may write its output (`len` bytes) at `offset`:
+    /// inside guest memory, not Warpine's protected memory, in a shared
+    /// block the process holds writable, and not on a page the guest sees
+    /// read-only. Checked before a call makes something (a shared block, a
+    /// semaphore) whose handle it then writes there, so that nothing is
+    /// made and lost (code review 2026-12-03: `guest_ptr` checked neither
+    /// protection nor write access).
+    pub fn guest_output_ok(&self, offset: u32, len: usize) -> bool {
+        !protected(offset, len) && self.shared.guest_mem.ptr_at(offset, len).is_some()
+            && self.shared.guest_mem.arena_allows(offset, len, true) && self.guest_pages_writable(offset, len)
+    }
+
     /// Returns a checked raw pointer into guest memory, or `None` if OOB.
     pub fn guest_ptr(&self, offset: u32, len: usize) -> Option<*mut u8> {
         if !self.shared.guest_mem.arena_allows(offset, len, false) {
@@ -459,13 +479,36 @@ impl super::Loader {
         self.shared.guest_mem.read::<T>(offset)
     }
 
-    /// Write a value to guest memory with bounds check.
+    /// Whether the guest's own pages let `len` bytes at `offset` be
+    /// written: none of them is present read-only in the process's page
+    /// tables (a read-only or code object of a module, memory `DosSetMem`
+    /// took write access from). A page that is not present (not yet
+    /// committed, a guard page) is left to the call, as before. Code
+    /// review 2026-12-03: a host write for the guest (`DosRead` into its
+    /// own code) bypassed the protection the guest itself has.
+    fn guest_pages_writable(&self, offset: u32, len: usize) -> bool {
+        use super::paging::{process_pte_at, pte_access};
+        let page = super::constants::PAGE_SIZE as u64;
+        let (first, end) = (u64::from(offset) & !(page - 1), u64::from(offset) + len.max(1) as u64);
+        (first..end).step_by(page as usize).all(|p| {
+            let Ok(p) = u32::try_from(p) else { return true };
+            let Some(entry) = process_pte_at(p).and_then(|at| self.system_read::<u64>(at)) else { return true };
+            let access = pte_access(entry);
+            access == super::paging::PageAccess::None || access.writable()
+        })
+    }
+
+    /// Write a value to guest memory with bounds check; `None` on a page
+    /// the guest may not write (see `guest_pages_writable`).
     pub fn guest_write<T: Copy>(&self, offset: u32, val: T) -> Option<()> {
+        if !self.guest_pages_writable(offset, std::mem::size_of::<T>()) { return None; }
         self.shared.guest_mem.write::<T>(offset, val)
     }
 
-    /// Copy bytes into guest memory with bounds check.
+    /// Copy bytes into guest memory with bounds check; `None` on a page
+    /// the guest may not write.
     pub fn guest_write_bytes(&self, offset: u32, data: &[u8]) -> Option<()> {
+        if !self.guest_pages_writable(offset, data.len()) { return None; }
         self.shared.guest_mem.write_bytes(offset, data)
     }
 
@@ -501,8 +544,10 @@ impl super::Loader {
         self.shared.guest_mem.write_bytes_system(offset, data)
     }
 
-    /// Get a mutable slice of guest memory with bounds check.
+    /// Get a mutable slice of guest memory with bounds check; `None` on a
+    /// page the guest may not write.
     pub fn guest_slice_mut(&self, offset: u32, len: usize) -> Option<GuestSlice<'_>> {
+        if !self.guest_pages_writable(offset, len) { return None; }
         self.shared.guest_mem.slice_mut(offset, len)
     }
 
