@@ -906,19 +906,31 @@ impl SharedSems {
         ALL_KINDS.into_iter().find_map(|k| self.with_mine(h, k, |s| s.attr).ok())
     }
 
-    /// Thread `tid` of this process ended: its mutexes are owner-died.
+    /// Thread `tid` of this process ended: its mutexes are owner-died, and
+    /// so are the 16-bit system semaphores it held exclusively, which are
+    /// cleared (code review 2026-12-03: they stayed set until the process
+    /// ended, and every DosSemRequest waited).
     pub fn owner_ended(&self, tid: u32) {
         let me = self.me;
         self.with_lock(|l| {
             for i in l.used() {
                 let Some(mut s) = l.slot(i) else { continue };
-                if let State::Mutex { owner, count, died } = &mut s.state
-                    && owner.is_some_and(|o| o.proc.os2pid == me.os2pid && o.tid == tid) {
-                    *died = Some((me.os2pid, tid));
-                    *owner = None;
-                    *count = 0;
-                    l.put(i, &s);
+                let mine = |o: &Option<_>| o.is_some_and(|o: Owner| o.proc.os2pid == me.os2pid && o.tid == tid);
+                match &mut s.state {
+                    State::Mutex { owner, count, died } if mine(owner) => {
+                        *died = Some((me.os2pid, tid));
+                        *owner = None;
+                        *count = 0;
+                    }
+                    State::Sys16 { set, owner, count, died } if mine(owner) => {
+                        *died = Some((me.os2pid, tid));
+                        *owner = None;
+                        *count = 0;
+                        *set = false;
+                    }
+                    _ => continue,
                 }
+                l.put(i, &s);
             }
         });
     }

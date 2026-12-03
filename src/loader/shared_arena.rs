@@ -731,6 +731,12 @@ impl super::Loader {
             if block.flags & OBJ_GIVEABLE == 0 || perm & !block.flags != 0 {
                 return Err(ERROR_ACCESS_DENIED);
             }
+            // No more than the giver has: a holder that may only read the
+            // block cannot give write access (code review 2026-12-03;
+            // unverified, the reference does not say).
+            if perm & PAG_WRITE != 0 && block.read_only.binary_search(&me).is_ok() {
+                return Err(ERROR_ACCESS_DENIED);
+            }
             if pid == me { return Ok(()); }
             if pid == 0 || !live.contains(&pid) { return Err(ERROR_INVALID_PROCID); }
             t.hold_as(offset, pid, perm & PAG_WRITE != 0).map_err(|_| ERROR_NOT_ENOUGH_MEMORY)
