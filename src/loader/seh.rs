@@ -173,7 +173,9 @@ impl super::Loader {
 
     /// Allocate guest memory for an EXCEPTIONREPORTRECORD and CONTEXTRECORD,
     /// populate them from the fault context, and return their addresses along
-    /// with the allocation list (for later freeing).
+    /// with the allocation list (for later freeing). `None` when the
+    /// allocator is full: the guest controls that (code review 2026-12-03:
+    /// it was a host panic), so no handler can run.
     pub(crate) fn alloc_exception_records(
         &self,
         fault: &FaultContext,
@@ -181,14 +183,27 @@ impl super::Loader {
         flags: u32,
         exc_addr: u32,
         params: &[u32],
-    ) -> (u32, u32, Vec<u32>) {
+    ) -> Option<(u32, u32, Vec<u32>)> {
         let mut mem = self.shared.mem_mgr.lock_or_recover();
-        let exc_report = mem.alloc(EXCEPTION_REPORT_SIZE).expect("SEH: alloc exc_report OOB");
-        let ctx_record = mem.alloc(CONTEXT_RECORD_SIZE).expect("SEH: alloc ctx_record OOB");
+        let exc_report = mem.alloc(EXCEPTION_REPORT_SIZE)?;
+        let Some(ctx_record) = mem.alloc(CONTEXT_RECORD_SIZE) else {
+            mem.free(exc_report);
+            return None;
+        };
         drop(mem);
         self.write_exception_report(exc_report, xcpt_code, flags, exc_addr, params);
         self.write_context_record(ctx_record, fault);
-        (exc_report, ctx_record, vec![exc_report, ctx_record])
+        Some((exc_report, ctx_record, vec![exc_report, ctx_record]))
+    }
+
+    /// Whether `rec` may be an exception registration record of the guest:
+    /// its two words lie in guest memory it can read (not Warpine's
+    /// protected memory). The chain's head and every `prev` link are
+    /// checked before use (code review 2026-12-03: a fixed 128 MB bound
+    /// ignored the handlers of threads whose stacks lie higher).
+    pub(crate) fn plausible_registration(&self, rec: u32) -> bool {
+        rec != 0 && rec != XCPT_CHAIN_END && rec.checked_add(8).is_some()
+            && self.guest_read::<u32>(rec).is_some() && self.guest_read::<u32>(rec + 4).is_some()
     }
 
     /// Free the guest allocations used during exception dispatch.
@@ -254,9 +269,8 @@ impl super::Loader {
         if chain_head == XCPT_CHAIN_END {
             return None; // No handlers registered
         }
-        // Validate that chain_head is a plausible guest address (within 128 MB window).
-        if chain_head == 0 || chain_head >= 0x0800_0000 {
-            warn!("SEH: chain_head=0x{:08X} is outside guest address space; ignoring", chain_head);
+        if !self.plausible_registration(chain_head) {
+            warn!("SEH: chain_head=0x{:08X} is not a readable record; ignoring", chain_head);
             return None;
         }
 
@@ -271,7 +285,7 @@ impl super::Loader {
             .unwrap_or(XCPT_CHAIN_END);
 
         let (exc_report, ctx_record, guest_allocs) =
-            self.alloc_exception_records(&fault, xcpt_code, flags, fault.eip, params);
+            self.alloc_exception_records(&fault, xcpt_code, flags, fault.eip, params)?;
 
         debug!("SEH: dispatching xcpt=0x{:08X} to handler=0x{:08X} (reg=0x{:08X})",
                xcpt_code, handler_fn, chain_head);
@@ -317,8 +331,8 @@ impl super::Loader {
             warn!("  DosRaiseException: no handlers registered, xcpt=0x{:08X}", xcpt_code);
             return ApiResult::Normal(ERROR_NESTING_NOT_ALLOWED); // no handlers
         }
-        if chain_head == 0 || chain_head >= 0x0800_0000 {
-            warn!("SEH: chain_head=0x{:08X} outside guest window; no handlers", chain_head);
+        if !self.plausible_registration(chain_head) {
+            warn!("SEH: chain_head=0x{:08X} is not a readable record; no handlers", chain_head);
             return ApiResult::Normal(ERROR_NESTING_NOT_ALLOWED);
         }
 
@@ -341,8 +355,9 @@ impl super::Loader {
         };
 
         // Allocate CONTEXTRECORD (using zeroed fault); pass caller's exc_rec directly.
-        let ctx_record = self.shared.mem_mgr.lock_or_recover()
-            .alloc(CONTEXT_RECORD_SIZE).expect("SEH: alloc ctx_record OOB");
+        let Some(ctx_record) = self.shared.mem_mgr.lock_or_recover().alloc(CONTEXT_RECORD_SIZE) else {
+            return ApiResult::Normal(ERROR_NOT_ENOUGH_MEMORY);
+        };
         self.write_context_record(ctx_record, &fault);
 
         debug!("  DosRaiseException: xcpt=0x{:08X} handler=0x{:08X}", xcpt_code, handler_fn);
@@ -474,6 +489,24 @@ mod tests {
     use super::super::constants::*;
     use super::super::mutex_ext::MutexExt;
     use super::{breakpoint_length, xcpt_code_for_vector};
+
+    /// Code review 2026-12-03: a full allocator gives no handler (and no
+    /// panic); a registration record high in guest memory is accepted, one
+    /// in protected memory or unreadable is not.
+    #[test]
+    fn exception_records_fail_softly_and_records_are_checked() {
+        let l = Loader::new_mock();
+        let fault = super::super::FaultContext::flat();
+        assert!(l.alloc_exception_records(&fault, XCPT_ACCESS_VIOLATION, 0, 0, &[]).is_some());
+        while l.shared.mem_mgr.lock_or_recover().alloc(0x10_0000).is_some() {}
+        while l.shared.mem_mgr.lock_or_recover().alloc(PAGE_SIZE).is_some() {}
+        assert!(l.alloc_exception_records(&fault, XCPT_ACCESS_VIOLATION, 0, 0, &[]).is_none());
+        assert!(l.plausible_registration(0x0C00_0000), "above 128 MB, inside guest memory");
+        assert!(!l.plausible_registration(0));
+        assert!(!l.plausible_registration(XCPT_CHAIN_END));
+        assert!(!l.plausible_registration(GDT_BASE), "protected memory");
+        assert!(!l.plausible_registration(0xFFFF_FFFC), "past the end");
+    }
 
     // ── xcpt_code_for_vector ─────────────────────────────────────────────────
 

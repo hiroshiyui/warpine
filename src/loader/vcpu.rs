@@ -1375,8 +1375,12 @@ impl super::Loader {
                                                     None => continue,
                                                 }
                                             }
-                                            let handler_fn = self.guest_read::<u32>(next_handler + XERREC_HANDLER).unwrap_or(0);
-                                            let next_next  = self.guest_read::<u32>(next_handler + XERREC_PREV).unwrap_or(XCPT_CHAIN_END);
+                                            // A guest-written link: checked as the head is.
+                                            let plausible = self.plausible_registration(next_handler);
+                                            let handler_fn = if plausible {
+                                                self.guest_read::<u32>(next_handler.wrapping_add(XERREC_HANDLER)).unwrap_or(0)
+                                            } else { 0 };
+                                            let next_next  = self.guest_read::<u32>(next_handler.wrapping_add(XERREC_PREV)).unwrap_or(XCPT_CHAIN_END);
                                             if handler_fn == 0 {
                                                 warn!("  [VCPU {}] SEH: null handler at 0x{:08X}, giving up", vcpu_id, next_handler);
                                                 self.free_exception_records(guest_allocs);
