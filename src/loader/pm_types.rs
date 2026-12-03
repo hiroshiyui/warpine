@@ -833,6 +833,10 @@ fn note_frame(list: &mut Vec<u32>, frame: u32) {
     list.push(frame);
 }
 
+/// How deep embedded dialogs are followed when hit-testing (deeper ones
+/// are not reached; Warpine's limit).
+pub const MAX_DIALOG_NESTING: usize = 64;
+
 impl WindowManager {
     pub fn new() -> Self {
         WindowManager {
@@ -1363,8 +1367,9 @@ impl WindowManager {
     }
 
     fn collect_hit_controls(&self, hwnd: u32, out: &mut Vec<u32>, depth: usize) {
-        // Nesting is bounded by the number of windows.
-        if depth > self.windows.len() { return; }
+        // Nesting is bounded (code review 2026-12-03: by the number of
+        // windows, tens of thousands of nested dialogs overflowed the stack).
+        if depth > MAX_DIALOG_NESTING { return; }
         let mut placed = self.builtin_control_descendants(hwnd);
         for d in self.embedded_dialogs(hwnd) {
             let mut inner = Vec::new();
@@ -1395,11 +1400,16 @@ impl WindowManager {
     /// The topmost visible embedded dialog under `root` (of frame `frame`)
     /// containing surface point `(x, y)`, with the point in its coordinates.
     pub fn embedded_dialog_at(&self, root: u32, x: i32, y: i32) -> Option<(u32, i32, i32)> {
+        self.embedded_dialog_at_depth(root, x, y, 0)
+    }
+
+    fn embedded_dialog_at_depth(&self, root: u32, x: i32, y: i32, depth: usize) -> Option<(u32, i32, i32)> {
+        if depth > MAX_DIALOG_NESTING { return None; }
         self.embedded_dialogs(root).into_iter().rev().find_map(|d| {
             let (ax, ay, cx, cy) = self.get_abs_rect_in_frame(d);
             if !(x >= ax && x < ax + cx && y >= ay && y < ay + cy) { return None; }
             // A dialog inside it lies on top.
-            Some(self.embedded_dialog_at(d, x, y).unwrap_or((d, x - ax, y - ay)))
+            Some(self.embedded_dialog_at_depth(d, x, y, depth + 1).unwrap_or((d, x - ax, y - ay)))
         })
     }
 

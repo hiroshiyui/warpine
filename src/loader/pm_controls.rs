@@ -1195,6 +1195,9 @@ impl Loader {
                 return ApiResult::Normal(win.listbox_items.len() as u32);
             }
             win.listbox_items.remove(index);
+            // The items' handles move with them (code review 2026-12-03:
+            // a later item answered with the deleted one's handle).
+            if index < win.item_handles.len() { win.item_handles.remove(index); }
             win.listbox_sel.removed(index);
             win.listbox_items.len()
         };
@@ -1208,6 +1211,7 @@ impl Loader {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
             win.listbox_items.clear();
+            win.item_handles.clear();
             win.listbox_sel = ListSelection::default();
             win.top_row = 0;
         }

@@ -48,6 +48,10 @@ const SEARCH_STOP: u32 = 20;
 const SEARCH_CCH_FOUND: u32 = 24;
 /// The longest text read for `MLM_INSERT` and `MLM_SEARCH`.
 const MAX_MLE_TEXT: usize = 1 << 20;
+/// The most characters an MLE holds whatever its text limit (code review
+/// 2026-12-03: MLFSEARCH_CHANGEALL with a long replacement grew a text
+/// without bound).
+pub const MAX_MLE_CHARS: usize = 16 << 20;
 
 /// The text and selection before a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -197,15 +201,17 @@ pub fn find(chars: &[char], pat: &[char], start: usize, stop: usize, case: bool)
 }
 
 /// `chars` with every match of `pat` in `start..stop` replaced by `with`;
-/// how many were replaced.
-pub fn replace_all(chars: &[char], pat: &[char], with: &[char], start: usize, stop: usize, case: bool)
-                   -> (Vec<char>, usize) {
+/// how many were replaced. `None` when the result would pass `limit`
+/// characters.
+pub fn replace_all(chars: &[char], pat: &[char], with: &[char], start: usize, stop: usize, case: bool,
+                   limit: usize) -> Option<(Vec<char>, usize)> {
     let stop = stop.min(chars.len());
     let mut out = chars[..start.min(stop)].to_vec();
     let mut i = start.min(stop);
     let mut n = 0;
     while i < stop {
         if !pat.is_empty() && i + pat.len() <= stop && matches_at(chars, i, pat, case) {
+            if out.len() + with.len() + (chars.len() - i - pat.len()) > limit { return None; }
             out.extend_from_slice(with);
             i += pat.len();
             n += 1;
@@ -215,7 +221,7 @@ pub fn replace_all(chars: &[char], pat: &[char], with: &[char], start: usize, st
         }
     }
     out.extend_from_slice(&chars[stop..]);
-    (out, n)
+    Some((out, n))
 }
 
 impl super::Loader {
@@ -269,6 +275,7 @@ impl super::Loader {
             new.extend_from_slice(with);
             new.extend_from_slice(&chars[to.max(from)..]);
             if w.text_limit > 0 && new.len() > w.text_limit && new.len() > chars.len() { return 0; }
+            if new.len() > MAX_MLE_CHARS && new.len() > chars.len() { return 0; }
             let before = Snapshot::of(w);
             w.text = new.into_iter().collect();
             let len = w.text.chars().count();
@@ -307,7 +314,7 @@ impl super::Loader {
 
     /// `MLM_SEARCH`: see the module comment.
     fn mle_search(&self, hwnd: u32, flags: u32, pdata: u32) -> u32 {
-        let read = |off: u32| self.guest_read_bytes(pdata + off, 4);
+        let read = |off: u32| self.guest_read_bytes(pdata.wrapping_add(off), 4);
         let (Some(find_p), Some(cch)) = (read(SEARCH_FIND), read(SEARCH_CCH_FIND)) else { return 0 };
         let find_p = u32::from_le_bytes(find_p.try_into().unwrap_or([0; 4]));
         let cch_find = i16::from_le_bytes([cch[0], cch[1]]);
@@ -325,14 +332,19 @@ impl super::Loader {
         if flags & MLFSEARCH_CHANGEALL != 0 {
             let replace_p = word(SEARCH_REPLACE) as u32;
             let Some(with) = self.search_string(replace_p, cch_replace, cp) else { return 0 };
-            let (new, n) = replace_all(&chars, &pat, &with, start, stop, case);
+            let limit = {
+                let wm = self.shared.window_mgr.lock_or_recover();
+                wm.get_window(hwnd).map_or(0, |w| w.text_limit)
+            };
+            let limit = if limit == 0 { MAX_MLE_CHARS } else { limit.min(MAX_MLE_CHARS) };
+            let Some((new, n)) = replace_all(&chars, &pat, &with, start, stop, case, limit) else { return 0 };
             if n == 0 { return 0; }
             let len = new.len();
             return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start))) as u32;
         }
         let Some(at) = find(&chars, &pat, start, stop, case) else { return 0 };
-        let _ = self.guest_write_bytes(pdata + SEARCH_START, &(at as i32).to_le_bytes());
-        let _ = self.guest_write_bytes(pdata + SEARCH_CCH_FOUND, &(pat.len() as u16).to_le_bytes());
+        let _ = self.guest_write_bytes(pdata.wrapping_add(SEARCH_START), &(at as i32).to_le_bytes());
+        let _ = self.guest_write_bytes(pdata.wrapping_add(SEARCH_CCH_FOUND), &(pat.len() as u16).to_le_bytes());
         if flags & MLFSEARCH_SELECTMATCH != 0 {
             self.edit_set_selection(hwnd, true, at, at + pat.len());
         }
@@ -543,9 +555,10 @@ mod tests {
 
     #[test]
     fn replace_all_counts_and_keeps_the_rest() {
-        let (new, n) = replace_all(&c("a-b-a-b"), &c("a"), &c("xy"), 1, 7, false);
+        let (new, n) = replace_all(&c("a-b-a-b"), &c("a"), &c("xy"), 1, 7, false, usize::MAX).unwrap();
         assert_eq!((new.iter().collect::<String>(), n), ("a-b-xy-b".to_string(), 1));
-        let (new, n) = replace_all(&c("AaA"), &c("a"), &c("."), 0, 3, false);
+        let (new, n) = replace_all(&c("AaA"), &c("a"), &c("."), 0, 3, false, usize::MAX).unwrap();
+        assert!(replace_all(&c("aaaa"), &c("a"), &c("xyz"), 0, 4, false, 10).is_none(), "past the limit");
         assert_eq!((new.iter().collect::<String>(), n), ("...".to_string(), 3));
     }
 
