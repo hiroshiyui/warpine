@@ -64,8 +64,14 @@ impl super::Loader {
                     self.handle_moucalls(vcpu, vcpu_id, o - MOUCALLS_BASE)
                 }
                 _ => {
-                    warn!("Unknown API ordinal {} ({}) on VCPU {}", ordinal, api_name, vcpu_id);
-                    ApiResult::Normal(0)
+                    // An entry point Warpine does not implement: the
+                    // Control Program's modules return APIRET, so a clear
+                    // error rather than NO_ERROR with outputs never written
+                    // (code review 2026-12-03); the others return a BOOL or
+                    // handle, where 0 is the failure.
+                    warn!("[STUB] unimplemented API ordinal {} ({}) on VCPU {}", ordinal, api_name, vcpu_id);
+                    let apiret = matches!(api_mod, "DOSCALLS" | "QUECALLS" | "NLS" | "MSG" | "SESMGR" | "MDM");
+                    ApiResult::Normal(if apiret { ERROR_INVALID_FUNCTION } else { 0 })
                 }
             }
         };
