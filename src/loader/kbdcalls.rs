@@ -122,11 +122,11 @@ impl super::Loader {
                     // IO_NOWAIT: return immediately with status 0 (no char)
                     if p_key_info != 0 {
                         self.guest_write::<u8>(p_key_info, 0);
-                        self.guest_write::<u8>(p_key_info + 1, 0);
-                        self.guest_write::<u8>(p_key_info + 2, 0);
-                        self.guest_write::<u8>(p_key_info + 3, 0);
-                        self.guest_write::<u16>(p_key_info + 4, 0);
-                        self.guest_write::<u32>(p_key_info + 6, 0);
+                        self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
+                        self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
+                        self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
+                        self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
+                        self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
                     }
                     return NO_ERROR;
                 }
@@ -144,11 +144,11 @@ impl super::Loader {
                 // recognised.  Regular printable keys and backspace keep 0x40.
                 let fb_status: u8 = if ki.ch == 0 { 0x02 } else { 0x40 };
                 self.guest_write::<u8>(p_key_info,     ki.ch);
-                self.guest_write::<u8>(p_key_info + 1, ki.scan);
-                self.guest_write::<u8>(p_key_info + 2, fb_status);
-                self.guest_write::<u8>(p_key_info + 3, 0);
-                self.guest_write::<u16>(p_key_info + 4, ki.state);
-                self.guest_write::<u32>(p_key_info + 6, 0);
+                self.guest_write::<u8>(p_key_info.wrapping_add(1), ki.scan);
+                self.guest_write::<u8>(p_key_info.wrapping_add(2), fb_status);
+                self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
+                self.guest_write::<u16>(p_key_info.wrapping_add(4), ki.state);
+                self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
             }
             return NO_ERROR;
         }
@@ -208,11 +208,11 @@ impl super::Loader {
             if wait == IO_NOWAIT {
                 if p_key_info != 0 {
                     self.guest_write::<u8>(p_key_info, 0);
-                    self.guest_write::<u8>(p_key_info + 1, 0);
-                    self.guest_write::<u8>(p_key_info + 2, 0);
-                    self.guest_write::<u8>(p_key_info + 3, 0);
-                    self.guest_write::<u16>(p_key_info + 4, 0);
-                    self.guest_write::<u32>(p_key_info + 6, 0);
+                    self.guest_write::<u8>(p_key_info.wrapping_add(1), 0);
+                    self.guest_write::<u8>(p_key_info.wrapping_add(2), 0);
+                    self.guest_write::<u8>(p_key_info.wrapping_add(3), 0);
+                    self.guest_write::<u16>(p_key_info.wrapping_add(4), 0);
+                    self.guest_write::<u32>(p_key_info.wrapping_add(6), 0);
                 }
                 return NO_ERROR;
             }
@@ -228,7 +228,7 @@ impl super::Loader {
         if p_status != 0 {
             let k = self.shared.console_mgr.lock_or_recover().kbd.clone();
             for (off, v) in [(0, KBDINFO_SIZE), (2, k.mask), (4, k.turnaround), (6, k.interim), (8, k.shift)] {
-                self.guest_write::<u16>(p_status + off, v);
+                self.guest_write::<u16>(p_status.wrapping_add(off), v);
             }
         }
         NO_ERROR
@@ -316,7 +316,7 @@ impl super::Loader {
         const MODIFY_INTERIM: u16 = 0x0020;
         const MODIFY_TURNAROUND: u16 = 0x0040;
         const TWO_BYTE_TURNAROUND: u16 = 0x0080;
-        let field = |off: u32| self.guest_read::<u16>(p_info + off);
+        let field = |off: u32| self.guest_read::<u16>(p_info.wrapping_add(off));
         let (Some(cb), Some(mask), Some(turn), Some(interim), Some(shift)) =
             (field(0), field(2), field(4), field(6), field(8)) else { return ERROR_KBD_PARAMETER };
         debug!("  KbdSetStatus(mask=0x{mask:04X})");
@@ -385,7 +385,7 @@ impl super::Loader {
         let cb = cb.min(KBDHWID_SIZE);
         let fields = [cb, id, second, 0];
         for (off, v) in (0u32..).step_by(2).zip(fields).take(usize::from(cb / 2)) {
-            self.guest_write::<u16>(p_hwid + off, v);
+            self.guest_write::<u16>(p_hwid.wrapping_add(off), v);
         }
         NO_ERROR
     }
@@ -397,8 +397,8 @@ impl super::Loader {
     fn kbd_set_hwid(&self, p_hwid: u32, hkbd: u32) -> u32 {
         let Some(cb) = self.guest_read::<u16>(p_hwid) else { return ERROR_KBD_PARAMETER };
         if cb < KBDHWID_MIN { return ERROR_KBD_PARAMETER; }
-        let Some(id) = self.guest_read::<u16>(p_hwid + 2) else { return ERROR_KBD_PARAMETER };
-        let second = if cb >= 6 { self.guest_read::<u16>(p_hwid + 4).unwrap_or(0) } else { 0 };
+        let Some(id) = self.guest_read::<u16>(p_hwid.wrapping_add(2)) else { return ERROR_KBD_PARAMETER };
+        let second = if cb >= 6 { self.guest_read::<u16>(p_hwid.wrapping_add(4)).unwrap_or(0) } else { 0 };
         debug!("  KbdSetHWID(id=0x{id:04X}, second=0x{second:04X})");
         let mut console = self.shared.console_mgr.lock_or_recover();
         if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
@@ -564,7 +564,7 @@ impl super::Loader {
         };
         let max_len = max_len.min(MAX_STRING_IN) as usize;
         // The template: the buffer's first cchIn bytes (0: no recall).
-        let template_len = (self.guest_read::<u16>(p_length + 2).unwrap_or(0) as usize).min(max_len);
+        let template_len = (self.guest_read::<u16>(p_length.wrapping_add(2)).unwrap_or(0) as usize).min(max_len);
         let template = if binary || template_len == 0 { Vec::new() } else {
             self.guest_read_bytes(p_buf, template_len).unwrap_or_default()
         };
@@ -603,7 +603,7 @@ impl super::Loader {
         }
         if self.guest_write_bytes(p_buf, &line.line).is_none() { return ERROR_KBD_PARAMETER; }
         if p_length != 0 {
-            self.guest_write::<u16>(p_length + 2, line.line.len() as u16); // cchIn (actual count read)
+            self.guest_write::<u16>(p_length.wrapping_add(2), line.line.len() as u16); // cchIn (actual count read)
         }
         NO_ERROR
     }
@@ -660,10 +660,10 @@ mod tests {
         let result = loader.handle_kbdcalls(&mut vcpu, 0, 10);
         assert!(matches!(result, ApiResult::Normal(0)));
         assert_eq!(loader.guest_read::<u16>(p_status),     Some(10));   // cb = struct size
-        assert_eq!(loader.guest_read::<u16>(p_status + 2), Some(0x09)); // fsMask: ASCII, echo on
-        assert_eq!(loader.guest_read::<u16>(p_status + 4), Some(0x0D)); // turn-around: CR
-        assert_eq!(loader.guest_read::<u16>(p_status + 6), Some(0));    // fsInterim
-        assert_eq!(loader.guest_read::<u16>(p_status + 8), Some(0));    // fsState
+        assert_eq!(loader.guest_read::<u16>(p_status.wrapping_add(2)), Some(0x09)); // fsMask: ASCII, echo on
+        assert_eq!(loader.guest_read::<u16>(p_status.wrapping_add(4)), Some(0x0D)); // turn-around: CR
+        assert_eq!(loader.guest_read::<u16>(p_status.wrapping_add(6)), Some(0));    // fsInterim
+        assert_eq!(loader.guest_read::<u16>(p_status.wrapping_add(8)), Some(0));    // fsState
     }
 
     #[test]
@@ -693,9 +693,9 @@ mod tests {
         assert!(matches!(result, ApiResult::Normal(0)));
         // All fields zeroed (no char available)
         assert_eq!(loader.guest_read::<u8>(p_key_info),     Some(0)); // ch
-        assert_eq!(loader.guest_read::<u8>(p_key_info + 1), Some(0)); // scan
-        assert_eq!(loader.guest_read::<u8>(p_key_info + 2), Some(0)); // fbStatus
-        assert_eq!(loader.guest_read::<u16>(p_key_info + 4), Some(0)); // state
+        assert_eq!(loader.guest_read::<u8>(p_key_info.wrapping_add(1)), Some(0)); // scan
+        assert_eq!(loader.guest_read::<u8>(p_key_info.wrapping_add(2)), Some(0)); // fbStatus
+        assert_eq!(loader.guest_read::<u16>(p_key_info.wrapping_add(4)), Some(0)); // state
     }
 
     /// KbdStringIn in an SDL window reads the keys the window queued (it
@@ -739,9 +739,9 @@ mod tests {
         let result = loader.handle_kbdcalls(&mut vcpu, 0, 4);
         assert!(matches!(result, ApiResult::Normal(0)));
         assert_eq!(loader.guest_read::<u8>(p_key_info),     Some(b'A')); // ch
-        assert_eq!(loader.guest_read::<u8>(p_key_info + 1), Some(0x1E)); // scan
-        assert_eq!(loader.guest_read::<u8>(p_key_info + 2), Some(0x40)); // fbStatus = final char
-        assert_eq!(loader.guest_read::<u16>(p_key_info + 4), Some(0x0020)); // shift state
+        assert_eq!(loader.guest_read::<u8>(p_key_info.wrapping_add(1)), Some(0x1E)); // scan
+        assert_eq!(loader.guest_read::<u8>(p_key_info.wrapping_add(2)), Some(0x40)); // fbStatus = final char
+        assert_eq!(loader.guest_read::<u16>(p_key_info.wrapping_add(4)), Some(0x0020)); // shift state
     }
 
     #[test]
@@ -765,8 +765,8 @@ mod tests {
         let result = loader.handle_kbdcalls(&mut vcpu, 0, 4);
         assert!(matches!(result, ApiResult::Normal(0)));
         assert_eq!(loader.guest_read::<u8>(p_key_info),     Some(0));    // ch = 0
-        assert_eq!(loader.guest_read::<u8>(p_key_info + 1), Some(0x48)); // scan = Up
-        assert_eq!(loader.guest_read::<u8>(p_key_info + 2), Some(0x02)); // fbStatus = extended
+        assert_eq!(loader.guest_read::<u8>(p_key_info.wrapping_add(1)), Some(0x48)); // scan = Up
+        assert_eq!(loader.guest_read::<u8>(p_key_info.wrapping_add(2)), Some(0x02)); // fbStatus = extended
     }
 
     // ── KbdStringIn (ordinal 9) ──────────────────────────────────────────────

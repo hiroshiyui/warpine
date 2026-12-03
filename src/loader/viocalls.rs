@@ -147,7 +147,9 @@ impl super::Loader {
     fn vio_wrt_tty(&self, psz: u32, cb: u32, _hvio: u32) -> u32 {
         debug!("  VioWrtTTY(psz=0x{:08X}, cb={})", psz, cb);
         if cb == 0 || psz == 0 { return NO_ERROR; }
-        let data: Vec<u8> = (0..cb).map_while(|i| self.guest_read::<u8>(psz.checked_add(i)?)).collect();
+        // cb is a USHORT (code review 2026-12-03: the whole stack word let
+        // a call copy 256 MB).
+        let data = self.vio_bytes(psz, cb);
         let cp = self.vio_codepage();
         let mut console = self.shared.console_mgr.lock_or_recover();
         console.write_tty(&data, cp);
@@ -181,12 +183,12 @@ impl super::Loader {
         if p_mode != 0 {
             // VIOMODEINFO struct (minimal): length=12, type=1, color=4, col, row, hres, vres
             self.guest_write::<u16>(p_mode, 12);         // cb (struct size)
-            self.guest_write::<u8>(p_mode + 2, 1);       // fbType: text mode
-            self.guest_write::<u8>(p_mode + 3, 4);       // color: 16 colors
-            self.guest_write::<u16>(p_mode + 4, console.cols);
-            self.guest_write::<u16>(p_mode + 6, console.rows);
-            self.guest_write::<u16>(p_mode + 8, console.cols * 8);  // hres
-            self.guest_write::<u16>(p_mode + 10, console.rows * 16); // vres
+            self.guest_write::<u8>(p_mode.wrapping_add(2), 1);       // fbType: text mode
+            self.guest_write::<u8>(p_mode.wrapping_add(3), 4);       // color: 16 colors
+            self.guest_write::<u16>(p_mode.wrapping_add(4), console.cols);
+            self.guest_write::<u16>(p_mode.wrapping_add(6), console.rows);
+            self.guest_write::<u16>(p_mode.wrapping_add(8), console.cols * 8);  // hres
+            self.guest_write::<u16>(p_mode.wrapping_add(10), console.rows * 16); // vres
         }
         NO_ERROR
     }
@@ -206,14 +208,14 @@ impl super::Loader {
         let cb = self.guest_read::<u16>(p_mode).unwrap_or(0);
         if cb < 8 { return ERROR_INVALID_LEVEL; }
 
-        let fb_type = self.guest_read::<u8>(p_mode + 2).unwrap_or(0);
+        let fb_type = self.guest_read::<u8>(p_mode.wrapping_add(2)).unwrap_or(0);
         if fb_type != 1 {
             // Only text mode (fbType=1) is supported.
             return ERROR_INVALID_FUNCTION;
         }
 
-        let new_cols = self.guest_read::<u16>(p_mode + 4).unwrap_or(80);
-        let new_rows = self.guest_read::<u16>(p_mode + 6).unwrap_or(25);
+        let new_cols = self.guest_read::<u16>(p_mode.wrapping_add(4)).unwrap_or(80);
+        let new_rows = self.guest_read::<u16>(p_mode.wrapping_add(6)).unwrap_or(25);
 
         if new_cols < 1 || new_rows < 1 || new_cols > 255 || new_rows > 255 {
             return ERROR_INVALID_LEVEL;
@@ -237,8 +239,11 @@ impl super::Loader {
     /// VioSetCurPos (ordinal 15): set cursor position.
     fn vio_set_cur_pos(&self, row: u32, col: u32, _hvio: u32) -> u32 {
         debug!("  VioSetCurPos({}, {})", row, col);
+        // Outside the screen is ERROR_VIO_ROW / ERROR_VIO_COL (code review
+        // 2026-12-03: it was clamped and answered NO_ERROR).
+        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
         let mut console = self.shared.console_mgr.lock_or_recover();
-        console.set_cursor_pos(row as u16, col as u16);
+        console.set_cursor_pos(row, col);
         NO_ERROR
     }
 
@@ -262,7 +267,7 @@ impl super::Loader {
         debug!("  VioScroll{dir:?}(top={top}, left={left}, bottom={bottom}, right={right}, lines={lines}, p_cell=0x{p_cell:08X})");
         let (fill_cell, fill_raw) = if p_cell != 0 {
             let ch_byte = self.guest_read::<u8>(p_cell).unwrap_or(b' ');
-            let attr    = self.guest_read::<u8>(p_cell + 1).unwrap_or(0x07);
+            let attr    = self.guest_read::<u8>(p_cell.wrapping_add(1)).unwrap_or(0x07);
             let cp = self.vio_codepage();
             ((super::console::VioManager::decode_vio_byte(ch_byte, cp), attr), ch_byte)
         } else {
@@ -278,31 +283,34 @@ impl super::Loader {
     fn vio_wrt_char_str_att(&self, psz: u32, cb: u32, row: u32, col: u32, p_attr: u32) -> u32 {
         debug!("  VioWrtCharStrAtt(cb={}, row={}, col={})", cb, row, col);
         let attr = if p_attr != 0 { self.guest_read::<u8>(p_attr).unwrap_or(0x07) } else { 0x07 };
-        let data: Vec<u8> = (0..cb).map_while(|i| self.guest_read::<u8>(psz.checked_add(i)?)).collect();
+        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let data = self.vio_bytes(psz, cb);
         let cp = self.vio_codepage();
         let mut console = self.shared.console_mgr.lock_or_recover();
-        console.write_char_str_att(row as u16, col as u16, &data, attr, cp);
+        console.write_char_str_att(row, col, &data, attr, cp);
         NO_ERROR
     }
 
     /// VioWrtNCell (ordinal 52): write a cell (char+attr) N times.
     fn vio_wrt_n_cell(&self, p_cell: u32, count: u32, row: u32, col: u32, _hvio: u32) -> u32 {
         debug!("  VioWrtNCell(count={}, row={}, col={})", count, row, col);
+        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
         let ch_byte = self.guest_read::<u8>(p_cell).unwrap_or(b' ');
-        let attr = self.guest_read::<u8>(p_cell + 1).unwrap_or(0x07);
+        let attr = self.guest_read::<u8>(p_cell.wrapping_add(1)).unwrap_or(0x07);
         let cp = self.vio_codepage();
         let ch = super::console::VioManager::decode_vio_byte(ch_byte, cp);
         let mut console = self.shared.console_mgr.lock_or_recover();
-        console.write_n_cell(row as u16, col as u16, ch_byte, (ch, attr), count as u16);
+        console.write_n_cell(row, col, ch_byte, (ch, attr), count as u16);
         NO_ERROR
     }
 
     /// VioWrtNAttr (ordinal 26): write an attribute N times.
     fn vio_wrt_n_attr(&self, p_attr: u32, count: u32, row: u32, col: u32, _hvio: u32) -> u32 {
         debug!("  VioWrtNAttr(count={}, row={}, col={})", count, row, col);
+        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
         let attr = self.guest_read::<u8>(p_attr).unwrap_or(0x07);
         let mut console = self.shared.console_mgr.lock_or_recover();
-        console.write_n_attr(row as u16, col as u16, attr, count as u16);
+        console.write_n_attr(row, col, attr, count as u16);
         NO_ERROR
     }
 
@@ -347,8 +355,8 @@ impl super::Loader {
                 let s: String = std::iter::once(*ch).collect();
                 *super::codepage::cp_encode(&s, cp).first().unwrap_or(&b'?')
             };
-            self.guest_write::<u8>(p_buf + offset, byte);
-            self.guest_write::<u8>(p_buf + offset + 1, *attr);
+            self.guest_write::<u8>(p_buf.wrapping_add(offset), byte);
+            self.guest_write::<u8>(p_buf.wrapping_add(offset + 1), *attr);
             offset += 2;
         }
         self.guest_write::<u16>(pcb, offset as u16);
@@ -363,8 +371,8 @@ impl super::Loader {
         debug!("  VioSetCurType");
         if p_cur_data != 0 {
             let y_start = self.guest_read::<u16>(p_cur_data).unwrap_or(14);
-            let c_end   = self.guest_read::<u16>(p_cur_data + 2).unwrap_or(15);
-            let attr    = self.guest_read::<u16>(p_cur_data + 6).unwrap_or(0);
+            let c_end   = self.guest_read::<u16>(p_cur_data.wrapping_add(2)).unwrap_or(15);
+            let attr    = self.guest_read::<u16>(p_cur_data.wrapping_add(6)).unwrap_or(0);
             let visible = attr != 0xFFFF;
             let mut console = self.shared.console_mgr.lock_or_recover();
             console.set_cursor_type(visible);
@@ -383,9 +391,9 @@ impl super::Loader {
             let console = self.shared.console_mgr.lock_or_recover();
             let attr: u16 = if console.cursor_visible { 0 } else { 0xFFFF };
             self.guest_write::<u16>(p_cur_data,     console.cursor_start as u16);
-            self.guest_write::<u16>(p_cur_data + 2, console.cursor_end   as u16);
-            self.guest_write::<u16>(p_cur_data + 4, 0); // cx: default width
-            self.guest_write::<u16>(p_cur_data + 6, attr);
+            self.guest_write::<u16>(p_cur_data.wrapping_add(2), console.cursor_end   as u16);
+            self.guest_write::<u16>(p_cur_data.wrapping_add(4), 0); // cx: default width
+            self.guest_write::<u16>(p_cur_data.wrapping_add(6), attr);
         }
         NO_ERROR
     }
@@ -598,7 +606,7 @@ impl super::Loader {
         let Some((cb, kind)) = self.vio_state_header(p_state) else { return ERROR_VIO_INVALID_PARMS };
         debug!("  VioGetState(cb={cb}, type={kind})");
         let state = self.shared.console_mgr.lock_or_recover().vio_state.clone();
-        let w = |off: u32, v: u16| self.guest_write::<u16>(p_state + off, v);
+        let w = |off: u32, v: u16| self.guest_write::<u16>(p_state.wrapping_add(off), v);
         let done = match kind {
             VS_PALETTE => {
                 let (first, count) = match self.vio_palette_range(p_state, cb) { Ok(r) => r, Err(e) => return e };
@@ -619,7 +627,7 @@ impl super::Loader {
     fn vio_set_state(&self, p_state: u32) -> u32 {
         let Some((cb, kind)) = self.vio_state_header(p_state) else { return ERROR_VIO_INVALID_PARMS };
         debug!("  VioSetState(cb={cb}, type={kind})");
-        let r = |off: u32| self.guest_read::<u16>(p_state + off);
+        let r = |off: u32| self.guest_read::<u16>(p_state.wrapping_add(off));
         match kind {
             VS_PALETTE => {
                 let (first, count) = match self.vio_palette_range(p_state, cb) { Ok(r) => r, Err(e) => return e };
@@ -650,7 +658,7 @@ impl super::Loader {
     fn vio_palette_range(&self, p_state: u32, cb: u16) -> Result<(usize, usize), u32> {
         const PALETTE_REGISTERS: usize = 16;
         if cb < STATE_HEADER + 2 || !cb.is_multiple_of(2) { return Err(ERROR_VIO_INVALID_LENGTH); }
-        let first = usize::from(self.guest_read::<u16>(p_state + 4).ok_or(ERROR_VIO_INVALID_PARMS)?);
+        let first = usize::from(self.guest_read::<u16>(p_state.wrapping_add(4)).ok_or(ERROR_VIO_INVALID_PARMS)?);
         let count = usize::from((cb - STATE_HEADER) / 2);
         if first + count > PALETTE_REGISTERS { return Err(ERROR_VIO_INVALID_PARMS); }
         Ok((first, count))
@@ -662,9 +670,9 @@ impl super::Loader {
         if p_config != 0 {
             // VIOCONFIGINFO struct (minimal)
             self.guest_write::<u16>(p_config, 10);    // cb
-            self.guest_write::<u16>(p_config + 2, 3); // adapter type: VGA
-            self.guest_write::<u16>(p_config + 4, 3); // display type: VGA color
-            self.guest_write::<u32>(p_config + 6, 0x10000); // adapter memory: 64KB
+            self.guest_write::<u16>(p_config.wrapping_add(2), 3); // adapter type: VGA
+            self.guest_write::<u16>(p_config.wrapping_add(4), 3); // display type: VGA color
+            self.guest_write::<u32>(p_config.wrapping_add(6), 0x10000); // adapter memory: 64KB
         }
         NO_ERROR
     }
@@ -675,7 +683,7 @@ mod tests {
     use super::super::{Loader, ApiResult};
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::mutex_ext::MutexExt;
-    use super::super::constants::{ANSI_OFF, ERROR_VIO_INVALID_PARMS};
+    use super::super::constants::{ANSI_OFF, ERROR_VIO_COL, ERROR_VIO_INVALID_PARMS, ERROR_VIO_ROW, NO_ERROR};
 
     /// A string running off the top of the address space is cut there: no
     /// address overflow, and no billions of failing reads for a huge count.
@@ -709,16 +717,16 @@ mod tests {
 
         // VIOMODEINFO: cb=12, fbType=1 (text), color=4 (16-colour)
         assert_eq!(loader.guest_read::<u16>(p_mode).unwrap(),     12);  // cb
-        assert_eq!(loader.guest_read::<u8>(p_mode + 2).unwrap(),   1);  // fbType
-        assert_eq!(loader.guest_read::<u8>(p_mode + 3).unwrap(),   4);  // color
+        assert_eq!(loader.guest_read::<u8>(p_mode.wrapping_add(2)).unwrap(),   1);  // fbType
+        assert_eq!(loader.guest_read::<u8>(p_mode.wrapping_add(3)).unwrap(),   4);  // color
         // cols/rows are terminal-dependent; just check they are sane values
-        let cols = loader.guest_read::<u16>(p_mode + 4).unwrap();
-        let rows = loader.guest_read::<u16>(p_mode + 6).unwrap();
+        let cols = loader.guest_read::<u16>(p_mode.wrapping_add(4)).unwrap();
+        let rows = loader.guest_read::<u16>(p_mode.wrapping_add(6)).unwrap();
         assert!(cols >= 80, "cols={cols}");
         assert!(rows >= 25, "rows={rows}");
         // hres = cols*8, vres = rows*16
-        assert_eq!(loader.guest_read::<u16>(p_mode + 8).unwrap(),  cols * 8);
-        assert_eq!(loader.guest_read::<u16>(p_mode + 10).unwrap(), rows * 16);
+        assert_eq!(loader.guest_read::<u16>(p_mode.wrapping_add(8)).unwrap(),  cols * 8);
+        assert_eq!(loader.guest_read::<u16>(p_mode.wrapping_add(10)).unwrap(), rows * 16);
     }
 
     #[test]
@@ -755,6 +763,30 @@ mod tests {
         assert_eq!(loader.guest_read::<u16>(p_col).unwrap(), 10);
     }
 
+    /// Code review 2026-12-03: positions outside the screen are
+    /// ERROR_VIO_ROW / ERROR_VIO_COL, N-cell writes continue on the next
+    /// row and stop at the screen's end, and VioWrtTTY's count is a USHORT.
+    #[test]
+    fn vio_rows_and_columns_are_checked_and_writes_wrap() {
+        let loader = Loader::new_mock();
+        assert_eq!(loader.vio_set_cur_pos(25, 0, 0), ERROR_VIO_ROW);
+        assert_eq!(loader.vio_set_cur_pos(0, 80, 0), ERROR_VIO_COL);
+        assert_eq!(loader.vio_set_cur_pos(24, 79, 0), NO_ERROR);
+        let p_cell = 0x2000;
+        loader.guest_write_bytes(p_cell, b"X\x1F").unwrap();
+        assert_eq!(loader.vio_wrt_n_cell(p_cell, 4, 0, 78, 0), NO_ERROR);
+        assert_eq!(loader.vio_wrt_n_cell(p_cell, 4, 0, 80, 0), ERROR_VIO_COL);
+        {
+            let c = loader.shared.console_mgr.lock_or_recover();
+            assert_eq!((c.buffer[78].0, c.buffer[79].0, c.buffer[80].0, c.buffer[81].0), ('X', 'X', 'X', 'X'), "wrapped");
+            assert_eq!(c.buffer[82].0, ' ');
+        }
+        assert_eq!(loader.vio_wrt_n_attr(p_cell + 1, 1000, 24, 79, 0), NO_ERROR, "stops at the screen's end");
+        // 0x10003: three bytes, not 64 K more.
+        loader.guest_write_bytes(0x3000, b"abc").unwrap();
+        assert_eq!(loader.vio_wrt_tty(0x3000, 0x1_0003, 0), NO_ERROR);
+    }
+
     #[test]
     fn test_vio_wrt_tty_null_or_zero_len_is_noop() {
         // Both null pointer and zero length should return NO_ERROR without panic
@@ -782,8 +814,8 @@ mod tests {
         assert!(matches!(result, ApiResult::Normal(0)));
 
         assert_eq!(loader.guest_read::<u16>(p_config).unwrap(),     10); // cb
-        assert_eq!(loader.guest_read::<u16>(p_config + 2).unwrap(),  3); // VGA adapter
-        assert_eq!(loader.guest_read::<u16>(p_config + 4).unwrap(),  3); // VGA color display
+        assert_eq!(loader.guest_read::<u16>(p_config.wrapping_add(2)).unwrap(),  3); // VGA adapter
+        assert_eq!(loader.guest_read::<u16>(p_config.wrapping_add(4)).unwrap(),  3); // VGA color display
     }
 
     /// VioScrollDn (ordinal 47): dispatch must call the real implementation, not a stub.
@@ -819,7 +851,7 @@ mod tests {
 
         // Write a custom fill cell: '.' (0x2E) with attr 0x4F (white on red)
         loader.guest_write::<u8>(p_cell,     b'.').unwrap();
-        loader.guest_write::<u8>(p_cell + 1, 0x4F).unwrap();
+        loader.guest_write::<u8>(p_cell.wrapping_add(1), 0x4F).unwrap();
 
         // Seed row 1 with some content, then scroll it up so row 0 gets it
         // and the bottom (row 24) should be filled with '.' / 0x4F.
@@ -854,7 +886,7 @@ mod tests {
         vcpu.regs.rsp = esp as u64;
 
         loader.guest_write::<u8>(p_cell,     b'*').unwrap();
-        loader.guest_write::<u8>(p_cell + 1, 0x1A).unwrap(); // green on blue
+        loader.guest_write::<u8>(p_cell.wrapping_add(1), 0x1A).unwrap(); // green on blue
 
         {
             let mut con = loader.shared.console_mgr.lock_or_recover();
@@ -883,9 +915,9 @@ mod tests {
 
         // Set cursor to yStart=6, cEnd=7, attr=0 (visible block)
         loader.guest_write::<u16>(p_cur_data,     6).unwrap();   // yStart
-        loader.guest_write::<u16>(p_cur_data + 2, 7).unwrap();   // cEnd
-        loader.guest_write::<u16>(p_cur_data + 4, 0).unwrap();   // cx
-        loader.guest_write::<u16>(p_cur_data + 6, 0).unwrap();   // attr = visible
+        loader.guest_write::<u16>(p_cur_data.wrapping_add(2), 7).unwrap();   // cEnd
+        loader.guest_write::<u16>(p_cur_data.wrapping_add(4), 0).unwrap();   // cx
+        loader.guest_write::<u16>(p_cur_data.wrapping_add(6), 0).unwrap();   // attr = visible
         write_stack(&loader, esp, &[0, p_cur_data]); // hvio=0, pCurInfo=p_cur_data
         loader.handle_viocalls(&mut vcpu, 0, 32);  // VioSetCurType
 
@@ -896,18 +928,18 @@ mod tests {
         assert!(matches!(result, ApiResult::Normal(0)));
 
         assert_eq!(loader.guest_read::<u16>(p_out).unwrap(),     6,      "yStart");
-        assert_eq!(loader.guest_read::<u16>(p_out + 2).unwrap(), 7,      "cEnd");
-        assert_eq!(loader.guest_read::<u16>(p_out + 6).unwrap(), 0,      "attr (visible)");
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(2)).unwrap(), 7,      "cEnd");
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(6)).unwrap(), 0,      "attr (visible)");
 
         // Hide cursor via VioSetCurType (attr = 0xFFFF)
-        loader.guest_write::<u16>(p_cur_data + 6, 0xFFFF).unwrap();
+        loader.guest_write::<u16>(p_cur_data.wrapping_add(6), 0xFFFF).unwrap();
         write_stack(&loader, esp, &[0, p_cur_data]);
         loader.handle_viocalls(&mut vcpu, 0, 32);
 
         // VioGetCurType should now report hidden
         write_stack(&loader, esp, &[0, p_out]);
         loader.handle_viocalls(&mut vcpu, 0, 27);
-        assert_eq!(loader.guest_read::<u16>(p_out + 6).unwrap(), 0xFFFF, "attr (hidden)");
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(6)).unwrap(), 0xFFFF, "attr (hidden)");
     }
 
     #[test]
@@ -920,10 +952,10 @@ mod tests {
 
         // Build a VIOMODEINFO: cb=12, fbType=1 (text), color=4, cols=132, rows=50
         loader.guest_write::<u16>(p_mode,      12).unwrap(); // cb
-        loader.guest_write::<u8>(p_mode + 2,    1).unwrap(); // fbType = text
-        loader.guest_write::<u8>(p_mode + 3,    4).unwrap(); // color = 16
-        loader.guest_write::<u16>(p_mode + 4, 132).unwrap(); // cols
-        loader.guest_write::<u16>(p_mode + 6,  50).unwrap(); // rows
+        loader.guest_write::<u8>(p_mode.wrapping_add(2),    1).unwrap(); // fbType = text
+        loader.guest_write::<u8>(p_mode.wrapping_add(3),    4).unwrap(); // color = 16
+        loader.guest_write::<u16>(p_mode.wrapping_add(4), 132).unwrap(); // cols
+        loader.guest_write::<u16>(p_mode.wrapping_add(6),  50).unwrap(); // rows
 
         // VioSetMode(pMode, hvio) → ESP+4=hvio, +8=pMode
         write_stack(&loader, esp, &[/*hvio*/0, /*pMode*/p_mode]);
@@ -946,10 +978,10 @@ mod tests {
 
         // fbType = 0 (graphics mode) — not supported
         loader.guest_write::<u16>(p_mode,     12).unwrap();
-        loader.guest_write::<u8>(p_mode + 2,   0).unwrap(); // graphics
-        loader.guest_write::<u8>(p_mode + 3,   4).unwrap();
-        loader.guest_write::<u16>(p_mode + 4, 80).unwrap();
-        loader.guest_write::<u16>(p_mode + 6, 25).unwrap();
+        loader.guest_write::<u8>(p_mode.wrapping_add(2),   0).unwrap(); // graphics
+        loader.guest_write::<u8>(p_mode.wrapping_add(3),   4).unwrap();
+        loader.guest_write::<u16>(p_mode.wrapping_add(4), 80).unwrap();
+        loader.guest_write::<u16>(p_mode.wrapping_add(6), 25).unwrap();
         write_stack(&loader, esp, &[0, p_mode]);
         let result = loader.handle_viocalls(&mut vcpu, 0, 22);
         assert!(!matches!(result, super::super::ApiResult::Normal(0)),
@@ -966,10 +998,10 @@ mod tests {
 
         // Set 40×12
         loader.guest_write::<u16>(p_mode,     12).unwrap();
-        loader.guest_write::<u8>(p_mode + 2,   1).unwrap();
-        loader.guest_write::<u8>(p_mode + 3,   4).unwrap();
-        loader.guest_write::<u16>(p_mode + 4, 40).unwrap();
-        loader.guest_write::<u16>(p_mode + 6, 12).unwrap();
+        loader.guest_write::<u8>(p_mode.wrapping_add(2),   1).unwrap();
+        loader.guest_write::<u8>(p_mode.wrapping_add(3),   4).unwrap();
+        loader.guest_write::<u16>(p_mode.wrapping_add(4), 40).unwrap();
+        loader.guest_write::<u16>(p_mode.wrapping_add(6), 12).unwrap();
         write_stack(&loader, esp, &[0, p_mode]);
         loader.handle_viocalls(&mut vcpu, 0, 22);
 
@@ -978,10 +1010,10 @@ mod tests {
         write_stack(&loader, esp, &[0, p_out]);
         let result = loader.handle_viocalls(&mut vcpu, 0, 21);
         assert!(matches!(result, super::super::ApiResult::Normal(0)));
-        assert_eq!(loader.guest_read::<u16>(p_out + 4).unwrap(), 40);
-        assert_eq!(loader.guest_read::<u16>(p_out + 6).unwrap(), 12);
-        assert_eq!(loader.guest_read::<u16>(p_out + 8).unwrap(),  40 * 8);
-        assert_eq!(loader.guest_read::<u16>(p_out + 10).unwrap(), 12 * 16);
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(4)).unwrap(), 40);
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(6)).unwrap(), 12);
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(8)).unwrap(),  40 * 8);
+        assert_eq!(loader.guest_read::<u16>(p_out.wrapping_add(10)).unwrap(), 12 * 16);
     }
 
     #[test]

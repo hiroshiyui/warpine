@@ -575,33 +575,45 @@ impl VioManager {
     /// Write an attributed string at a specific position.
     /// `cp` is the active OS/2 codepage used to decode non-ASCII bytes.
     pub fn write_char_str_att(&mut self, row: u16, col: u16, text: &[u8], attr: u8, cp: u32) {
-        let mut end = col;
-        for (c, &ch) in (col..self.cols).zip(text.iter()) {
-            let decoded = Self::decode_vio_byte(ch, cp);
-            let idx = row as usize * self.cols as usize + c as usize;
-            if idx < self.buffer.len() {
-                self.buffer[idx] = (decoded, attr);
-                self.raw_bytes[idx] = ch;
-            }
-            end = c + 1;
+        let span = self.cells_from(row, col, text.len());
+        for (idx, &ch) in span.clone().zip(text) {
+            self.buffer[idx] = (Self::decode_vio_byte(ch, cp), attr);
+            self.raw_bytes[idx] = ch;
         }
-        self.echo_span(row, col, end);
+        self.echo_cells(span);
+    }
+
+    /// The cells `n` writes from (row, col) on cover: on to the next rows,
+    /// stopping at the end of the screen, as the CP Reference says of the
+    /// VioWrt* calls ("continues at the beginning of the next line"; code
+    /// review 2026-12-03: some stopped at the row's end).
+    fn cells_from(&self, row: u16, col: u16, n: usize) -> std::ops::Range<usize> {
+        let start = (row as usize * self.cols as usize + col as usize).min(self.buffer.len());
+        start..start.saturating_add(n).min(self.buffer.len())
+    }
+
+    /// Show the cells of `span`, row by row.
+    fn echo_cells(&mut self, span: std::ops::Range<usize>) {
+        let cols = self.cols.max(1) as usize;
+        let mut idx = span.start;
+        while idx < span.end {
+            let (row, col) = (idx / cols, idx % cols);
+            let end = (cols - col).min(span.end - idx) + col;
+            self.echo_span(row as u16, col as u16, end as u16);
+            idx += end - col;
+        }
     }
 
     /// Fill N cells starting at (row, col) with a character+attribute pair.
     /// `cell.0` is already a decoded Unicode char (caller decodes via active codepage).
     /// `raw_byte` is the original guest byte, stored for the DBCS annotation pass.
     pub fn write_n_cell(&mut self, row: u16, col: u16, raw_byte: u8, cell: (char, u8), count: u16) {
-        let mut end = col;
-        for c in (col..self.cols).take(count as usize) {
-            let idx = row as usize * self.cols as usize + c as usize;
-            if idx < self.buffer.len() {
-                self.buffer[idx] = cell;
-                self.raw_bytes[idx] = raw_byte;
-            }
-            end = c + 1;
+        let span = self.cells_from(row, col, usize::from(count));
+        for idx in span.clone() {
+            self.buffer[idx] = cell;
+            self.raw_bytes[idx] = raw_byte;
         }
-        self.echo_span(row, col, end);
+        self.echo_cells(span);
     }
 
     /// Write (byte, attribute) cells from (row, col) onwards, continuing at the
@@ -609,22 +621,12 @@ impl VioManager {
     /// (`VioWrtCellStr`). Bytes are decoded in codepage `cp`; the raw bytes are
     /// kept for DBCS annotation.
     pub fn write_cell_str(&mut self, row: u16, col: u16, cells: &[(u8, u8)], cp: u32) {
-        let start = row as usize * self.cols as usize + col as usize;
-        let room = self.buffer.len().saturating_sub(start);
-        let cols = self.cols.max(1) as usize;
-        let n = cells.len().min(room);
-        for (i, &(raw, attr)) in cells[..n].iter().enumerate() {
-            self.buffer[start + i] = (Self::decode_vio_byte(raw, cp), attr);
-            self.raw_bytes[start + i] = raw;
+        let span = self.cells_from(row, col, cells.len());
+        for (idx, &(raw, attr)) in span.clone().zip(cells) {
+            self.buffer[idx] = (Self::decode_vio_byte(raw, cp), attr);
+            self.raw_bytes[idx] = raw;
         }
-        // Shown row by row.
-        let mut idx = start;
-        while idx < start + n {
-            let (row, col) = (idx / cols, idx % cols);
-            let end = (cols - col).min(start + n - idx) + col;
-            self.echo_span(row as u16, col as u16, end as u16);
-            idx += end - col;
-        }
+        self.echo_cells(span);
     }
 
     /// Show the screen in code page `cp` (`VioSetCp`, `DosSetProcessCp`):
@@ -697,15 +699,11 @@ impl VioManager {
 
     /// Fill N attribute bytes starting at (row, col), preserving characters.
     pub fn write_n_attr(&mut self, row: u16, col: u16, attr: u8, count: u16) {
-        let mut end = col;
-        for c in (col..self.cols).take(count as usize) {
-            let idx = row as usize * self.cols as usize + c as usize;
-            if idx < self.buffer.len() {
-                self.buffer[idx].1 = attr;
-                end = c + 1;
-            }
+        let span = self.cells_from(row, col, usize::from(count));
+        for idx in span.clone() {
+            self.buffer[idx].1 = attr;
         }
-        self.echo_span(row, col, end);
+        self.echo_cells(span);
     }
 
     /// Read cell string from the screen buffer.
