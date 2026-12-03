@@ -25,7 +25,7 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
 
     use super::embed::*;
-    use super::interp::{run_program, CallType, Host, RexxError};
+    use super::interp::{run_program, CallType, Host, IniAnswer, IniRequest, IniTarget, RexxError};
     use crate::loader::clock::LocalTime;
 
     /// A host that records SAY's lines and the commands, gives input
@@ -49,6 +49,14 @@ mod tests {
         answers: Vec<Vec<PoolAnswer>>,
         /// The session queue.
         session_queue: VecDeque<Vec<u8>>,
+        /// REXXUTIL's world: SysIni's requests and profile, EAs by
+        /// (file, name), keys to give, the cursor.
+        ini_log: Vec<IniRequest>,
+        ini: HashMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
+        eas: HashMap<(Vec<u8>, Vec<u8>), Vec<u8>>,
+        keys: VecDeque<(u8, u8)>,
+        cursor: (u16, u16),
+        cursor_on: Option<bool>,
     }
 
     impl Host for TestHost {
@@ -93,6 +101,50 @@ mod tests {
         fn pool_answer(&mut self, answers: Vec<PoolAnswer>) { self.answers.push(answers); }
         fn queue_to_host(&mut self, queue: VecDeque<Vec<u8>>) { self.session_queue = queue; }
         fn queue_from_host(&mut self) -> VecDeque<Vec<u8>> { std::mem::take(&mut self.session_queue) }
+        fn cursor_pos(&mut self, to: Option<(u16, u16)>) -> Option<(u16, u16)> {
+            let before = self.cursor;
+            if let Some(t) = to { self.cursor = t; }
+            Some(before)
+        }
+        fn cursor_state(&mut self, visible: bool) { self.cursor_on = Some(visible); }
+        fn screen_size(&mut self) -> Option<(u16, u16)> { Some((25, 80)) }
+        fn screen_read(&mut self, row: u16, col: u16, len: Option<usize>) -> Option<Vec<u8>> {
+            Some(format!("{row},{col},{len:?}").into_bytes())
+        }
+        fn get_key(&mut self) -> Option<(u8, u8)> { self.keys.pop_front() }
+        fn ea_get(&mut self, name: &[u8], ea: &[u8]) -> Result<Vec<u8>, u32> {
+            if name == b"C:\\NONE" { return Err(2); }
+            Ok(self.eas.get(&(name.to_vec(), ea.to_vec())).cloned().unwrap_or_default())
+        }
+        fn ea_put(&mut self, name: &[u8], ea: &[u8], value: &[u8]) -> u32 {
+            if name == b"C:\\NONE" { return 2; }
+            self.eas.insert((name.to_vec(), ea.to_vec()), value.to_vec());
+            0
+        }
+        fn ini(&mut self, req: IniRequest) -> Option<IniAnswer> {
+            self.ini_log.push(req.clone());
+            match req {
+                IniRequest::Set { app, key, value, .. } => { self.ini.insert((app, key), value); Some(IniAnswer::Done) }
+                IniRequest::Query { app, key, .. } => self.ini.get(&(app, key)).cloned().map(IniAnswer::Value),
+                IniRequest::DeleteKey { app, key, .. } => self.ini.remove(&(app, key)).map(|_| IniAnswer::Done),
+                IniRequest::DeleteApp { app, .. } => {
+                    let had = self.ini.keys().any(|(a, _)| *a == app);
+                    self.ini.retain(|(a, _), _| *a != app);
+                    had.then_some(IniAnswer::Done)
+                }
+                IniRequest::Keys { app, .. } => {
+                    let mut k: Vec<Vec<u8>> = self.ini.keys().filter(|(a, _)| *a == app).map(|(_, k)| k.clone()).collect();
+                    k.sort();
+                    Some(IniAnswer::Names(k))
+                }
+                IniRequest::Apps { .. } => {
+                    let mut a: Vec<Vec<u8>> = self.ini.keys().map(|(a, _)| a.clone()).collect();
+                    a.sort();
+                    a.dedup();
+                    Some(IniAnswer::Names(a))
+                }
+            }
+        }
         fn set_env(&mut self, name: &[u8], value: Option<&[u8]>) {
             match value {
                 Some(v) => { self.env.insert(name.to_ascii_uppercase(), v.to_vec()); }
@@ -373,5 +425,57 @@ mod tests {
         assert_eq!(error("x = r()\nexit\nr: return"), (44, 1));
         assert_eq!(error("call r\nexit\nr: call r").0, 11, "recursion is bounded");
         assert_eq!(error("x = copies('x', 99999999)").0, 5, "strings are bounded");
+    }
+
+    /// SysIni's six modes become their requests: set (''), query (the
+    /// value), delete a key, delete an application, its keys into a stem,
+    /// every application into a stem; 'ERROR:' when the host refuses; the
+    /// INI file argument chooses the profile (USER when omitted).
+    #[test]
+    fn sysini_takes_ibms_six_modes() {
+        let mut h = TestHost::default();
+        let src = "say '['SysIni(, 'APP', 'K1', 'v1')']'\n\
+                   call SysIni 'SYSTEM', 'APP', 'K2', 'v2'\n\
+                   say SysIni('BOTH', 'APP', 'K1')\n\
+                   call SysIni , 'APP', 'ALL:', 'keys'\n\
+                   say keys.0 keys.1 keys.2\n\
+                   call SysIni 'C:\\MY.INI', 'ALL:', 'apps.'\n\
+                   say apps.0 apps.1\n\
+                   say '['SysIni(, 'APP', 'K1', 'DELETE:')']' SysIni(, 'APP', 'K1')\n\
+                   say '['SysIni(, 'APP')']' SysIni(, 'APP')";
+        if let Err(e) = run_with(&mut h, src, "") { panic!("{e:?}"); }
+        assert_eq!(h.out, ["[]", "v1", "2 K1 K2", "1 APP", "[] ERROR:", "[] ERROR:"]);
+        let b = |s: &str| s.as_bytes().to_vec();
+        assert_eq!(h.ini_log[0], IniRequest::Set { target: IniTarget::User, app: b("APP"), key: b("K1"), value: b("v1") });
+        assert!(matches!(&h.ini_log[1], IniRequest::Set { target: IniTarget::System, .. }));
+        assert!(matches!(&h.ini_log[2], IniRequest::Query { target: IniTarget::Both, .. }));
+        assert!(matches!(&h.ini_log[3], IniRequest::Keys { .. }));
+        assert_eq!(h.ini_log[4], IniRequest::Apps { target: IniTarget::File(b("C:\\MY.INI")) });
+        assert!(matches!(&h.ini_log[5], IniRequest::DeleteKey { .. }));
+        assert!(matches!(&h.ini_log[7], IniRequest::DeleteApp { .. }));
+        assert_eq!(error("x = SysIni()").0, 40, "an application is needed");
+    }
+
+    /// The screen, keyboard and EA functions go to the host.
+    #[test]
+    fn rexxutil_screen_keys_and_eas() {
+        let mut h = TestHost::default();
+        h.keys.extend([(b'a', 0x1E), (0, 0x48), (b'z', 0x2C)]);
+        let src = "say SysTextScreenSize()\n\
+                   say SysCurPos(3, 4) '/' SysCurPos()\n\
+                   call SysCurState 'off'\n\
+                   say SysTextScreenRead(1, 2) '/' SysTextScreenRead(1, 2, 10)\n\
+                   k = SysGetKey('NOECHO'); say c2x(k)\n\
+                   k = SysGetKey('NOECHO'); s = SysGetKey('NOECHO'); say c2x(k) c2x(s)\n\
+                   k = SysGetKey()\n\
+                   say SysPutEA('C:\\F', 'NOTE', 'hi') SysGetEA('C:\\F', 'NOTE', 'v.1') v.1\n\
+                   say SysGetEA('C:\\NONE', 'NOTE', 'w') SysPutEA('C:\\NONE', 'X', 'y')";
+        if let Err(e) = run_with(&mut h, src, "") { panic!("{e:?}"); }
+        assert_eq!(h.out, ["25 80", "0 0 / 3 4", "1,2,None / 1,2,Some(10)", "61", "00 48", "z", "0 0 hi", "2 2"],
+                   "an extended key: '00'x, then its scan code; ECHO writes the character");
+        assert_eq!(h.cursor_on, Some(false));
+        assert_eq!(error("call SysCurState 'maybe'").0, 40);
+        assert_eq!(error("x = SysCurPos(1)").0, 40, "a row needs a column");
+        assert_eq!(error("x = SysGetKey('LOUD')").0, 40);
     }
 }

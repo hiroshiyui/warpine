@@ -3069,6 +3069,45 @@ fn cmd_system_and_file_tools() {
     assert_eq!(std::fs::read_to_string(drive_c.join("DST/SUB/B.TXT")).unwrap(), "b");
 }
 
+/// REXXUTIL's screen, EA and INI functions (ADR-0084 addendum) in a REXX
+/// script CMD.EXE runs: SysPutEA / SysGetEA on a file of drive C,
+/// SysIni writing and reading the user profile (C:\OS2\OS2.INI) and a
+/// profile of its own, its 'ALL:' and 'DELETE:' modes and 'ERROR:',
+/// SysTextScreenSize and SysTextScreenRead of what SAY wrote, SysCurPos.
+#[test]
+fn rexxutil_screen_eas_and_ini_files_through_cmd() {
+    if !kvm_available() { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let drive_c = dir.path().join("warpine").join("drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::write(drive_c.join("F.TXT"), "data").unwrap();
+    std::fs::write(drive_c.join("T.CMD"), "/* REXXUTIL */\r\n\
+        say 'size:' SysTextScreenSize()\r\n\
+        say 'ea:' SysPutEA('C:\\F.TXT', 'NOTE', 'hello ea') SysGetEA('C:\\F.TXT', 'NOTE', 'v') v\r\n\
+        call SysIni , 'MYAPP', 'NAME', 'Warp'\r\n\
+        say 'query:' SysIni('USER', 'MYAPP', 'NAME')\r\n\
+        call SysIni 'USER', 'MYAPP', 'ALL:', 'keys.'\r\n\
+        say 'keys:' keys.0 keys.1\r\n\
+        call SysIni 'C:\\MY.INI', 'A', 'K', 'V'\r\n\
+        say 'file:' SysIni('C:\\MY.INI', 'A', 'K')\r\n\
+        say 'deleted:' '['SysIni(, 'MYAPP', 'NAME', 'DELETE:')']' SysIni(, 'MYAPP', 'NAME')\r\n\
+        call SysCls\r\n\
+        say 'abcdefghijklmnop'\r\n\
+        say 'read:' SysTextScreenRead(0, 0, 12)\r\n\
+        call SysCurPos 5, 7\r\n\
+        say 'moved:' SysCurPos()\r\n").unwrap();
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg("C:\\T.CMD")
+        .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied()).stdin(Stdio::null()).output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    for want in ["size: 25 80", "ea: 0 0 hello ea", "query: Warp", "keys: 1 NAME", "file: V",
+                 "deleted: [] ERROR:", "read: abcdefghijkl", "moved: 5 7"] {
+        assert!(text.contains(want), "missing {want:?} in:\n{text}");
+    }
+    assert!(drive_c.join("OS2/OS2.INI").is_file() && drive_c.join("MY.INI").is_file(), "the profiles were written");
+}
+
 /// Whether this host lets an unprivileged process send ICMP echo requests
 /// (a raw socket, or a ping socket within `net.ipv4.ping_group_range`).
 fn icmp_allowed() -> bool {

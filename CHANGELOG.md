@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **REXXUTIL's screen, keyboard, EA and INI functions** (ADR-0084 addendum): `SysCurPos`, `SysCurState`, `SysTextScreenSize`, `SysTextScreenRead`, `SysGetKey` (extended keys as `'00'x` / `'E0'x` then the scan code), `SysGetEA` / `SysPutEA` and `SysIni` in IBM's six modes, over the text screen, the VFS and the PMSHAPI profiles (the same `C:\OS2\OS2.INI` as `PrfWriteProfileData`), in CMD.EXE's scripts and under RexxStart.
+
 - **More CMD.EXE commands** (IBM's *Command Reference*): `XCOPY` (`/S`, `/E`, `/A`, `/M`, `/H`, `/R`, `/D:date`; return codes 0, 1, 2, 4), `ATTRIB` (show, `+`/`-` `R`, `A`, `S`, `H`, `/S`), `TREE` (`/F`), `VOL`, `DATE` and `TIME` (the session clock, in the country's date order; they ask for a value when none is given), `CHCP`, `VERIFY` and `DPATH`. `DosSetVerify` / `DosQueryVerify` (and the 16-bit `DosSetVerify` / `DosQVerify`) now keep a real verify flag, the one `VERIFY` shows (`ERROR_INVALID_VERIFY_SWITCH` for a flag other than 0 or 1).
 
 - **`ping`** (ADR-0152): raw ICMP sockets (`socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)`) work without privileges: when the kernel refuses a raw socket, a Linux ping socket stands for it, each reply arriving as a raw socket gives it (an IPv4 header first, the program's echo identifier put back). The SDK gains `<netinet/ip.h>`, `<netinet/ip_icmp.h>` and `<netinet/in_systm.h>`. Warpine's own `PING.EXE` (`apps/ping`: `ping [-c count] [-s size] [-w seconds] host`) installs into `C:\WARPINE\BIN`, now on the default `PATH`, so CMD.EXE runs `ping` by name.

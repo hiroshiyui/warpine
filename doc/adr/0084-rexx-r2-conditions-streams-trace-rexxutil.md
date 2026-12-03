@@ -107,3 +107,27 @@ R2 adds these.
   - `rexx.rs`, through a test host: `conditions_are_trapped`, `halt_is_raised_once`, `trace_writes_clauses_and_values`, `engineering_notation`, `rexxutil_functions_are_registered`, `default_streams`;
   - `rexx_host.rs`, with a temporary drive C: `streams_read_and_write_files_on_the_drives`, `rexxutil_works_with_files_on_the_drives`;
   - `tests/integration.rs`: `test_rexx_conditions_streams_and_rexxutil`, 14 checks in `rexxr2.cmd`, with TRACE R's output.
+
+## Addendum (2026-12-03): REXXUTIL's screen, keyboard, EA and INI functions
+
+- **What.** `SysCurPos`, `SysCurState`, `SysTextScreenSize`, `SysTextScreenRead`, `SysGetKey`, `SysGetEA`, `SysPutEA` and `SysIni`, as IBM's *REXX Reference* describes them (the os2.kr copy of *OS/2 Procedures Language 2/REXX*).
+- **How.**
+  - **Host methods.** The interpreter stays free of Warpine's state; it asks its host through new `Host` methods (`cursor_pos`, `cursor_state`, `screen_size`, `screen_read`, `get_key`, `ea_get`, `ea_put`, `ini`), whose defaults say there is no screen or drive.
+  - **Both hosts** (the built-in CMD.EXE and a program's RexxStart) answer them through `rexx_vfs.rs`:
+    - the screen is the text screen (`VioManager`);
+    - EAs go through the VFS;
+    - SysIni goes through the PMSHAPI profile table, so it writes the same `C:\OS2\OS2.INI` that `PrfWriteProfileData` does.
+  - **Keys.** Only the shell's host reads keys; under RexxStart, `SysGetKey` gives `''`.
+- **SysIni's modes.** They are decided by the arguments, as IBM lists them:
+  - an `app` of `'ALL:'` lists the applications;
+  - a `key` of `'ALL:'` lists the application's keys;
+  - no `key`, or a `key` of `'DELETE:'`, deletes the application;
+  - a `val` of `'DELETE:'` deletes the key;
+  - a `val` sets the key, and no `val` queries it.
+- **Not here:** the Workplace Shell functions (`SysCreateObject` …), `SysWaitNamedPipe`, `SysGetMessage`, `SysQueryClassList`.
+- **Unverified (Warpine's own):**
+  - a missing EA reading as an empty value;
+  - `SysCurPos` clamping to the screen;
+  - `SysGetKey` under RexxStart giving `''`;
+  - deleting what is not there being `'ERROR:'`.
+

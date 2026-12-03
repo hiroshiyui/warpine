@@ -65,6 +65,35 @@ pub struct FileInfo {
     pub attributes: u32,
 }
 
+/// The profiles SysIni works on: the user's, the system's, both (queries
+/// search the user's first; writes go to it), or a file by name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IniTarget {
+    User,
+    System,
+    Both,
+    File(Vec<u8>),
+}
+
+/// One SysIni request.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IniRequest {
+    Set { target: IniTarget, app: Vec<u8>, key: Vec<u8>, value: Vec<u8> },
+    Query { target: IniTarget, app: Vec<u8>, key: Vec<u8> },
+    DeleteKey { target: IniTarget, app: Vec<u8>, key: Vec<u8> },
+    DeleteApp { target: IniTarget, app: Vec<u8> },
+    Keys { target: IniTarget, app: Vec<u8> },
+    Apps { target: IniTarget },
+}
+
+/// What a SysIni request gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IniAnswer {
+    Done,
+    Value(Vec<u8>),
+    Names(Vec<Vec<u8>>),
+}
+
 /// What the interpreter needs from the shell around it.
 pub trait Host {
     /// Write a line (SAY), without its line end.
@@ -123,6 +152,29 @@ pub trait Host {
     fn dir_remove(&mut self, _name: &[u8]) -> u32 { ERROR_PATH_NOT_FOUND }
     /// The drive letters in use, in order.
     fn drives(&mut self) -> Vec<u8> { Vec::new() }
+
+    // ── REXXUTIL's screen, keyboard, EAs and INI files (ADR-0084 addendum) ──
+    // A host without a text screen or drives keeps these defaults.
+
+    /// The cursor's row and column, moved to `to` when given; the position
+    /// before. `None`: no screen.
+    fn cursor_pos(&mut self, _to: Option<(u16, u16)>) -> Option<(u16, u16)> { None }
+    /// Show or hide the cursor.
+    fn cursor_state(&mut self, _visible: bool) {}
+    /// The screen's rows and columns.
+    fn screen_size(&mut self) -> Option<(u16, u16)> { None }
+    /// `len` characters from `row`, `col` (to the end without one), a CR LF
+    /// at each line's end crossed.
+    fn screen_read(&mut self, _row: u16, _col: u16, _len: Option<usize>) -> Option<Vec<u8>> { None }
+    /// The next key, waiting for one: its character and scan code; `None`
+    /// at the end of input.
+    fn get_key(&mut self) -> Option<(u8, u8)> { None }
+    /// Extended attribute `ea` of file `name`; an OS/2 error code.
+    fn ea_get(&mut self, _name: &[u8], _ea: &[u8]) -> Result<Vec<u8>, u32> { Err(ERROR_FILE_NOT_FOUND) }
+    /// Set extended attribute `ea` of file `name`: 0 or an OS/2 error code.
+    fn ea_put(&mut self, _name: &[u8], _ea: &[u8], _value: &[u8]) -> u32 { ERROR_FILE_NOT_FOUND }
+    /// A SysIni request; `None` for its 'ERROR:'.
+    fn ini(&mut self, _req: IniRequest) -> Option<IniAnswer> { None }
 
     // ── Handlers of a program that embeds the interpreter (ADR-0085) ──
     // A host without handlers (the shell) keeps these defaults.
@@ -315,6 +367,9 @@ pub struct Interp<'h> {
     /// The elapsed-time clock of TIME('E') / TIME('R').
     pub timer_start: Option<std::time::Instant>,
     pub random_state: u64,
+    /// The scan code SysGetKey gives on the call after an extended key's
+    /// `'00'x` / `'E0'x`.
+    pub key_stash: Option<u8>,
     stem_entries: usize,
     /// The arguments of each active routine, the running one last (ARG()).
     pub args_stack: Vec<Vec<Option<Vec<u8>>>>,
@@ -358,6 +413,7 @@ pub fn run_program(host: &mut dyn Host, source: &[u8], name: &[u8], args: Vec<Op
         source_lines: Rc::new(source.split(|&b| b == b'\n').map(|l| l.strip_suffix(b"\r").unwrap_or(l).to_vec()).collect()),
         timer_start: None,
         random_state: 0,
+        key_stash: None,
         stem_entries: 0,
         args_stack: Vec::new(),
         pending: Vec::new(),

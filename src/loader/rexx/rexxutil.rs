@@ -7,16 +7,18 @@
 // (unverified); RxFuncAdd, RxFuncQuery and RxFuncDrop (built-in
 // functions) manage the registrations, and SysDropFuncs removes them.
 //
-// Files go through the host, so they stay inside the drives. Functions
-// REXXUTIL has that are not here (screen and keyboard ones, EAs, INI
-// files, Workplace Shell objects) are Error 43, as unregistered ones are.
+// Files go through the host, so they stay inside the drives. The screen and
+// keyboard functions, EAs and INI files (ADR-0084 addendum) go through the
+// host too: the text screen, the VFS and the PMSHAPI profiles. Functions
+// REXXUTIL has that are not here (Workplace Shell objects, named pipes,
+// messages) are Error 43, as unregistered ones are.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::builtins::{bad, count, next_random, opt, req, whole_out, Args};
+use super::builtins::{bad, count, next_random, opt, req, set_named, whole_arg, whole_out, Args};
 use super::expr::is_valid_symbol;
-use super::interp::{Interp, OpenFor, MAX_STEM_ENTRIES, MAX_STRING, R};
+use super::interp::{IniAnswer, IniRequest, IniTarget, Interp, OpenFor, MAX_STEM_ENTRIES, MAX_STRING, R};
 use super::number::Num;
 use super::program::Program;
 use crate::loader::constants::{OS2_VERSION_MAJOR, OS2_VERSION_MINOR};
@@ -25,10 +27,16 @@ use crate::loader::constants::{OS2_VERSION_MAJOR, OS2_VERSION_MINOR};
 const MODULE: &[u8] = b"REXXUTIL";
 
 /// The REXXUTIL functions there are.
-const FUNCTIONS: [&str; 14] = [
-    "SYSBOOTDRIVE", "SYSCLS", "SYSDRIVEMAP", "SYSDROPFUNCS", "SYSFILEDELETE", "SYSFILESEARCH", "SYSFILETREE",
-    "SYSLOADFUNCS", "SYSMKDIR", "SYSOS2VER", "SYSRMDIR", "SYSSEARCHPATH", "SYSSLEEP", "SYSTEMPFILENAME",
+const FUNCTIONS: [&str; 22] = [
+    "SYSBOOTDRIVE", "SYSCLS", "SYSCURPOS", "SYSCURSTATE", "SYSDRIVEMAP", "SYSDROPFUNCS", "SYSFILEDELETE",
+    "SYSFILESEARCH", "SYSFILETREE", "SYSGETEA", "SYSGETKEY", "SYSINI", "SYSLOADFUNCS", "SYSMKDIR", "SYSOS2VER",
+    "SYSPUTEA", "SYSRMDIR", "SYSSEARCHPATH", "SYSSLEEP", "SYSTEMPFILENAME", "SYSTEXTSCREENREAD",
+    "SYSTEXTSCREENSIZE",
 ];
+/// SysIni's markers and its error result.
+const INI_ALL: &[u8] = b"ALL:";
+const INI_DELETE: &[u8] = b"DELETE:";
+const INI_ERROR: &[u8] = b"ERROR:";
 
 /// The most entries SysFileTree and SysFileSearch give.
 const MAX_FOUND: usize = 65536;
@@ -58,6 +66,14 @@ pub fn call(interp: &mut Interp, entry: &[u8], args: Args) -> Option<R<Vec<u8>>>
     let f: fn(&mut Interp, &[u8], Args) -> R<Vec<u8>> = match entry {
         b"SYSBOOTDRIVE" => sys_boot_drive,
         b"SYSCLS" => sys_cls,
+        b"SYSCURPOS" => sys_cur_pos,
+        b"SYSCURSTATE" => sys_cur_state,
+        b"SYSGETEA" => sys_get_ea,
+        b"SYSGETKEY" => sys_get_key,
+        b"SYSINI" => sys_ini,
+        b"SYSPUTEA" => sys_put_ea,
+        b"SYSTEXTSCREENREAD" => sys_text_screen_read,
+        b"SYSTEXTSCREENSIZE" => sys_text_screen_size,
         b"SYSDRIVEMAP" => sys_drive_map,
         b"SYSDROPFUNCS" => sys_drop_funcs,
         b"SYSFILEDELETE" => |i, n, a| path_op(i, n, a, |h, p| h.file_delete(p)),
@@ -131,6 +147,140 @@ fn sys_cls(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
     count(n, a, 0, 0)?;
     i.host.clear_screen();
     Ok(Vec::new())
+}
+
+/// SysCurPos([row, col]): the cursor's position before, as 'row col'
+/// (0 0 the top left), moved to row, col when they are given.
+fn sys_cur_pos(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 0, 2)?;
+    let to = match (opt(a, 0), opt(a, 1)) {
+        (None, None) => None,
+        (Some(_), Some(_)) => Some((whole_arg(i, n, a, 0, 0, 0)?.min(u16::MAX as i64) as u16,
+                                    whole_arg(i, n, a, 1, 0, 0)?.min(u16::MAX as i64) as u16)),
+        _ => return Err(bad(n, "both a row and a column were needed")),
+    };
+    let (r, c) = i.host.cursor_pos(to).unwrap_or((0, 0));
+    Ok(format!("{r} {c}").into_bytes())
+}
+
+/// SysCurState('ON' | 'OFF'): show or hide the cursor.
+fn sys_cur_state(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 1, 1)?;
+    let visible = match req(a, 0).trim_ascii().to_ascii_uppercase().as_slice() {
+        b"ON" => true,
+        b"OFF" => false,
+        _ => return Err(bad(n, "ON or OFF was needed")),
+    };
+    i.host.cursor_state(visible);
+    Ok(Vec::new())
+}
+
+/// SysTextScreenSize(): 'rows cols'.
+fn sys_text_screen_size(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 0, 0)?;
+    let (r, c) = i.host.screen_size().unwrap_or((0, 0));
+    Ok(format!("{r} {c}").into_bytes())
+}
+
+/// SysTextScreenRead(row, col[, len]): the characters there (to the
+/// screen's end without len), a CR LF at each line end crossed.
+fn sys_text_screen_read(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 2, 3)?;
+    let row = whole_arg(i, n, a, 0, 0, 0)?.min(u16::MAX as i64) as u16;
+    let col = whole_arg(i, n, a, 1, 0, 0)?.min(u16::MAX as i64) as u16;
+    let len = match opt(a, 2) {
+        Some(_) => Some(whole_arg(i, n, a, 2, 0, 0)?.min(MAX_STRING as i64) as usize),
+        None => None,
+    };
+    Ok(i.host.screen_read(row, col, len).unwrap_or_default())
+}
+
+/// SysGetKey(['ECHO' | 'NOECHO']): the next key, waiting for one; an
+/// extended key gives '00'x or 'E0'x, then its scan code on the next call.
+fn sys_get_key(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 0, 1)?;
+    let echo = match opt(a, 0).map(|o| o.trim_ascii().to_ascii_uppercase()) {
+        None => true,
+        Some(o) if o == b"ECHO" => true,
+        Some(o) if o == b"NOECHO" => false,
+        Some(_) => return Err(bad(n, "ECHO or NOECHO was needed")),
+    };
+    if let Some(scan) = i.key_stash.take() { return Ok(vec![scan]); }
+    let Some((ch, scan)) = i.host.get_key() else { return Ok(Vec::new()) };
+    if ch == 0 || ch == 0xE0 {
+        i.key_stash = Some(scan);
+    } else if echo {
+        i.host.write_out(&[ch]);
+    }
+    Ok(vec![ch])
+}
+
+/// SysGetEA(file, name, variable): the extended attribute into the
+/// variable; 0, or the OS/2 error code.
+fn sys_get_ea(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 3, 3)?;
+    match i.host.ea_get(req(a, 0).trim_ascii(), req(a, 1)) {
+        Ok(value) => { set_named(i, n, req(a, 2).trim_ascii(), value)?; Ok(RC_OK.to_vec()) }
+        Err(rc) => Ok(whole_out(rc as i64)),
+    }
+}
+
+/// SysPutEA(file, name, value): 0, or the OS/2 error code.
+fn sys_put_ea(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 3, 3)?;
+    Ok(whole_out(i.host.ea_put(req(a, 0).trim_ascii(), req(a, 1), req(a, 2)) as i64))
+}
+
+/// SysIni's first argument: 'USER' (also when omitted), 'SYSTEM', 'BOTH'
+/// or a file name.
+fn ini_target(arg: Option<&[u8]>) -> IniTarget {
+    match arg.map(|a| a.trim_ascii()) {
+        None | Some(b"") => IniTarget::User,
+        Some(a) if a.eq_ignore_ascii_case(b"USER") => IniTarget::User,
+        Some(a) if a.eq_ignore_ascii_case(b"SYSTEM") => IniTarget::System,
+        Some(a) if a.eq_ignore_ascii_case(b"BOTH") => IniTarget::Both,
+        Some(a) => IniTarget::File(a.to_vec()),
+    }
+}
+
+/// SysIni([inifile], app[, key][, val][, stem]), in IBM's six modes: set a
+/// key (''), query it (its value), delete it with 'DELETE:', delete the
+/// whole application (no key, or 'DELETE:'), the keys of an application
+/// ('ALL:' and a stem) or every application (app 'ALL:' and a stem).
+/// 'ERROR:' when it cannot.
+fn sys_ini(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    // The INI file may be omitted; the application may not.
+    count(n, a, 0, 4)?;
+    if opt(a, 1).is_none() { return Err(bad(n, "an application name was needed")); }
+    let target = ini_target(opt(a, 0));
+    let app = req(a, 1).to_vec();
+    let is = |k: usize, m: &[u8]| opt(a, k).is_some_and(|v| v.eq_ignore_ascii_case(m));
+    if app.eq_ignore_ascii_case(INI_ALL) {
+        let stem = stem_arg(n, a, 2)?;
+        return Ok(match i.host.ini(IniRequest::Apps { target }) {
+            Some(IniAnswer::Names(names)) => { fill_stem(i, &stem, names)?; Vec::new() }
+            _ => INI_ERROR.to_vec(),
+        });
+    }
+    if is(2, INI_ALL) {
+        let stem = stem_arg(n, a, 3)?;
+        return Ok(match i.host.ini(IniRequest::Keys { target, app }) {
+            Some(IniAnswer::Names(names)) => { fill_stem(i, &stem, names)?; Vec::new() }
+            _ => INI_ERROR.to_vec(),
+        });
+    }
+    let req_ = match (opt(a, 2), opt(a, 3)) {
+        (None, _) => IniRequest::DeleteApp { target, app },
+        (Some(_), None) if is(2, INI_DELETE) => IniRequest::DeleteApp { target, app },
+        (Some(k), None) => IniRequest::Query { target, app, key: k.to_vec() },
+        (Some(k), Some(_)) if is(3, INI_DELETE) => IniRequest::DeleteKey { target, app, key: k.to_vec() },
+        (Some(k), Some(v)) => IniRequest::Set { target, app, key: k.to_vec(), value: v.to_vec() },
+    };
+    Ok(match i.host.ini(req_) {
+        Some(IniAnswer::Value(v)) => v,
+        Some(_) => Vec::new(),
+        None => INI_ERROR.to_vec(),
+    })
 }
 
 /// SysSleep(seconds): wait, waking early when the program must stop.

@@ -111,6 +111,19 @@ impl Host for ShellHost<'_> {
     fn dir_make(&mut self, name: &[u8]) -> u32 { self.files().dir_make(name) }
     fn dir_remove(&mut self, name: &[u8]) -> u32 { self.files().dir_remove(name) }
     fn drives(&mut self) -> Vec<u8> { self.files().drives() }
+
+    fn cursor_pos(&mut self, to: Option<(u16, u16)>) -> Option<(u16, u16)> { Some(self.files().cursor_pos(to)) }
+    fn cursor_state(&mut self, visible: bool) { self.files().cursor_state(visible) }
+    fn screen_size(&mut self) -> Option<(u16, u16)> { Some(self.files().screen_size()) }
+    fn screen_read(&mut self, row: u16, col: u16, len: Option<usize>) -> Option<Vec<u8>> {
+        Some(self.files().screen_read(row, col, len))
+    }
+    fn get_key(&mut self) -> Option<(u8, u8)> { self.shell.read_key().map(|k| (k.ch, k.scan)) }
+    fn ea_get(&mut self, name: &[u8], ea: &[u8]) -> Result<Vec<u8>, u32> { self.files().ea_get(name, ea) }
+    fn ea_put(&mut self, name: &[u8], ea: &[u8], value: &[u8]) -> u32 { self.files().ea_put(name, ea, value) }
+    fn ini(&mut self, req: crate::loader::rexx::interp::IniRequest) -> Option<crate::loader::rexx::interp::IniAnswer> {
+        self.files().ini(req)
+    }
 }
 
 impl ShellHost<'_> {

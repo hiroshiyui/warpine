@@ -807,14 +807,21 @@ fn value(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
     let e = symbol_expr(&name.to_ascii_uppercase());
     let old = i.symbol_value(&e)?;
     if let Some(new) = opt(a, 1) {
-        let target = match e {
-            Expr::Var(v) => Target::Var(v),
-            c @ Expr::Compound { .. } => Target::Compound(c),
-            _ => return Err(bad(n, "a constant cannot be set")),
-        };
-        i.assign(&target, new.to_vec())?;
+        set_named(i, n, name, new.to_vec())?;
     }
     Ok(old)
+}
+
+/// Set the variable named `name` (a simple or compound symbol, as VALUE()
+/// takes it) to `value`; Error 40 for a name that is no variable.
+pub(super) fn set_named(i: &mut Interp, n: &[u8], name: &[u8], value: Vec<u8>) -> R<()> {
+    if !is_valid_symbol(name) { return Err(bad(n, "not a symbol")); }
+    let target = match symbol_expr(&name.to_ascii_uppercase()) {
+        Expr::Var(v) => Target::Var(v),
+        c @ Expr::Compound { .. } => Target::Compound(c),
+        _ => return Err(bad(n, "a constant cannot be set")),
+    };
+    i.assign(&target, value)
 }
 
 // ── Date and time ────────────────────────────────────────────────────────
