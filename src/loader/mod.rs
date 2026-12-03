@@ -571,9 +571,9 @@ pub struct SharedState {
     pub pm_app: AtomicBool,
     /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
     pub seg16: Mutex<seg16::Seg16Table>,
-    /// The scratch block of the 16-bit file calls (`ne_file16.rs`), 0
-    /// until first used; its lock serialises them.
-    pub ne_scratch: Mutex<u32>,
+    /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
+    /// a call takes one for its run and gives it back.
+    pub ne_scratch: Mutex<Vec<u32>>,
     /// The program is a 16-bit (NE) one: OS/2 1.x's signals apply
     /// (`ne_signal16.rs`), not a 32-bit program's in 16-bit code.
     pub ne_program: AtomicBool,
@@ -728,7 +728,7 @@ impl Loader {
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             seg16: Mutex::new(seg16::Seg16Table::default()),
-            ne_scratch: Mutex::new(0),
+            ne_scratch: Mutex::new(Vec::new()),
             ne_program: AtomicBool::new(false),
             ne_find_levels: Default::default(),
             ne_vectors: Default::default(),
@@ -867,7 +867,7 @@ impl Loader {
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
             seg16: Mutex::new(seg16::Seg16Table::default()),
-            ne_scratch: Mutex::new(0),
+            ne_scratch: Mutex::new(Vec::new()),
             ne_program: AtomicBool::new(false),
             ne_find_levels: Default::default(),
             ne_vectors: Default::default(),

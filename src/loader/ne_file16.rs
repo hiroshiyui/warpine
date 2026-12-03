@@ -12,7 +12,8 @@
 //! call of the same job (`doscalls.rs`) with 16-bit arguments — USHORT
 //! handles, counts and attributes, 16:16 pointers (the dispatcher makes
 //! them flat). The 32-bit calls write ULONGs, so they write into a scratch
-//! block Warpine allocates in the process's memory (`ne_scratch`), and the
+//! block Warpine allocates in the process's memory (one per call running,
+//! from `ne_scratch`), and the
 //! results are copied to the caller's USHORTs; `FILESTATUS` and
 //! `FILEFINDBUF` lose their ULONG `attrFile` (and the find buffer its
 //! `oNextEntryOffset`).
@@ -63,14 +64,21 @@ impl NeArgs<'_> {
 }
 
 impl super::Loader {
-    /// The scratch block for 32-bit outputs, allocated once; held under
-    /// its lock while a call uses it.
+    /// A scratch block for 32-bit outputs, the call's own while it runs:
+    /// taken from the process's free blocks (allocated when none is free)
+    /// and given back after. No lock is held during the call, which may
+    /// wait (DosRead on a pipe, DosReadQueue): code review 2026-12-03 found
+    /// one shared block's lock held across such a wait, stopping every
+    /// other 16-bit file call and deadlocking a reader and its writer.
     pub(crate) fn with_scratch<R>(&self, f: impl FnOnce(u32) -> R) -> Option<R> {
-        let mut s = self.shared.ne_scratch.lock_or_recover();
-        if *s == 0 {
-            *s = self.shared.mem_mgr.lock_or_recover().alloc(SCRATCH_BYTES)?;
-        }
-        Some(f(*s))
+        let free = self.shared.ne_scratch.lock_or_recover().pop();
+        let block = match free {
+            Some(b) => b,
+            None => self.shared.mem_mgr.lock_or_recover().alloc(SCRATCH_BYTES)?,
+        };
+        let r = f(block);
+        self.shared.ne_scratch.lock_or_recover().push(block);
+        Some(r)
     }
 
     pub(crate) fn put16(&self, p: u32, v: u32) {

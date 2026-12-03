@@ -245,18 +245,32 @@ impl super::Loader {
 
     /// `DosTimerAsync` / `DosTimerStart`: clear `s` after `ms` (`repeat`:
     /// every `ms`); the timer's handle at `ph`.
+    /// As the 32-bit timers (`dostimer.rs`, code review 2026-12-03): at
+    /// most `MAX_DOS_TIMERS` at once (`ERROR_TS_NOTIMER`), an interval of
+    /// at least one clock tick, a handle not in use, and a thread that
+    /// cannot be started an error rather than a panic.
     fn timer16(&self, ms: u32, s: Sem, ph: u32, repeat: bool) -> u32 {
-        let id = self.shared.sem16.next_timer.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
         let stop = Arc::new(AtomicBool::new(false));
-        self.shared.sem16.timers.lock_or_recover().insert(id, stop.clone());
+        let id = {
+            let mut timers = self.shared.sem16.timers.lock_or_recover();
+            if timers.len() >= super::dostimer::MAX_DOS_TIMERS { return ERROR_TS_NOTIMER; }
+            let id = loop {
+                let id = self.shared.sem16.next_timer.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
+                if id != 0 && !timers.contains_key(&id) { break id; }
+            };
+            timers.insert(id, stop.clone());
+            id
+        };
         if ph != 0 && self.guest_write::<u16>(ph, id).is_none() {
             self.shared.sem16.timers.lock_or_recover().remove(&id);
             return ERROR_INVALID_PARAMETER;
         }
         let (vm, shared) = (Arc::clone(&self.vm), Arc::clone(&self.shared));
-        std::thread::spawn(move || {
+        let thread_stop = stop.clone();
+        let spawned = std::thread::Builder::new().name("dostimer16".into()).spawn(move || {
+            let stop = thread_stop;
             let loader = super::Loader { vm, shared };
-            let interval = Duration::from_millis(u64::from(ms));
+            let interval = super::dostimer::rounded_interval(ms);
             loop {
                 let due = Instant::now() + interval;
                 while Instant::now() < due {
@@ -269,6 +283,10 @@ impl super::Loader {
             }
             loader.shared.sem16.timers.lock_or_recover().remove(&id);
         });
+        if spawned.is_err() {
+            self.shared.sem16.timers.lock_or_recover().remove(&id);
+            return ERROR_TS_NOTIMER;
+        }
         NO_ERROR
     }
 
