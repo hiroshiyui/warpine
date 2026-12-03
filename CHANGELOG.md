@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The crash box for traps passed on** (ADR-0151 addendum): an exception that every handler of a program's chain passes on (`XCPT_CONTINUE_SEARCH` to the end) now writes a crash report, with the registers of its context record, and shows "Program ended" as a trap without handlers does; a signal still ends the program without them. A PM program whose desktop server dies says so on stderr as it ends. `pm_crash_test handler` registers a handler that passes the trap on.
 - **TCP/IP's database files in `%ETC%`**: as OS/2 TCP/IP keeps them, a program's `%ETC%\HOSTS` answers `gethostbyname` / `gethostbyaddr` (names and aliases, any case) before the host's resolver, and is what `gethostent` walks; `%ETC%\NETWORKS` and `%ETC%\SERVICES` stand for the host's networks and services databases; rxSock's `SockGetHostByName` / `SockGetHostByAddr` read the same `HOSTS`. Without them the host's files answer, as before (`samples/etc_files_test`).
 - **DNS answers over TCP**: an answer cut short over UDP (TC, RFC 1035 §4.1.1) is asked for again over TCP (§4.2.2), so `res_send`, `res_query` and `res_search` return answers longer than 512 bytes.
 

@@ -1367,6 +1367,7 @@ impl super::Loader {
                                                     continue;
                                                 }
                                                 warn!("  [VCPU {}] SEH: unhandled exception (chain exhausted)", vcpu_id);
+                                                self.report_passed_on(&*vcpu, vcpu_id, exc_report, ctx_record);
                                                 self.free_exception_records(guest_allocs);
                                                 let tc = self.termination_code(exc_report);
                                                 match self.end_by_exception(&mut *vcpu, vcpu_id, initial_esp, &mut callback_stack, tc) {

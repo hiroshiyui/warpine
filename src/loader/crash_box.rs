@@ -52,6 +52,9 @@ pub fn crash_summary(exe: &str, context: &CrashContext, dump_path: &str) -> Stri
         CrashContext::TripleFault => "a triple fault".to_string(),
         CrashContext::UnhandledVmexit { description } | CrashContext::KvmRunError { description } => description.clone(),
         CrashContext::UnexpectedBreakpoint => "an unexpected breakpoint".to_string(),
+        CrashContext::PassedOn { exception, address } => format!(
+            "{} (0x{exception:08X}) at {address:08X}, which its exception handlers passed on",
+            super::crash_dump::xcpt_name(*exception)),
     };
     format!("{} has ended because of an error it did not handle:\n{what}.\n\nThe crash report is in\n{dump_path}",
             program_name(exe))
@@ -78,6 +81,30 @@ fn turned_off(value: Option<std::ffi::OsString>) -> bool {
 }
 
 impl super::Loader {
+    /// An exception every handler of the chain passed on (ADR-0151
+    /// addendum): its crash report, with the registers of its context
+    /// record, written as a CPU exception's is, and the crash box shown.
+    /// A signal (`XCPT_SIGNAL`) ends the program as asked, not on an
+    /// error: no report. Called before the exception's records are freed.
+    pub(crate) fn report_passed_on(&self, vcpu: &dyn super::vm_backend::VcpuBackend, vcpu_id: u32,
+                                   exc_report: u32, ctx_record: u32) {
+        /// The stack words a report shows.
+        const STACK_WORDS: u32 = 32;
+        let Some(exception) = self.guest_read::<u32>(exc_report.wrapping_add(ERR_NUM)) else { return };
+        if exception == XCPT_SIGNAL { return; }
+        let address = self.guest_read::<u32>(exc_report.wrapping_add(ERR_ADDR)).unwrap_or(0);
+        let ctx = self.read_context_record(ctx_record);
+        let mut report = self.collect_crash_report(vcpu, vcpu_id, CrashContext::PassedOn { exception, address });
+        let r = &mut report.regs;
+        (r.rax, r.rbx, r.rcx, r.rdx) = (ctx.eax.into(), ctx.ebx.into(), ctx.ecx.into(), ctx.edx.into());
+        (r.rsi, r.rdi, r.rbp, r.rsp) = (ctx.esi.into(), ctx.edi.into(), ctx.ebp.into(), ctx.esp.into());
+        (r.rip, r.rflags) = (ctx.eip.into(), ctx.eflags.into());
+        report.stack_words = (0..STACK_WORDS)
+            .map(|i| self.system_read::<u32>(ctx.esp.wrapping_add(i * 4)).unwrap_or(0xDEAD_C0DE)).collect();
+        let path = self.dump_crash_report(&report);
+        self.show_crash_box(&report, &path);
+    }
+
     /// Show the crash box for `report` (written to `dump_path`), when the
     /// process has a PM desktop and the box is not turned off; returns when
     /// the user closed it.
@@ -156,6 +183,9 @@ mod tests {
         assert!(s.contains(super::super::crash_dump::exception_name(14)), "{s}");
         assert!(s.ends_with("warpine-crash-7.txt"), "{s}");
         assert_eq!(program_name("C:\\APPS\\X.EXE"), "X.EXE");
+        let passed = CrashContext::PassedOn { exception: XCPT_ACCESS_VIOLATION, address: 0x0001_0040 };
+        let s = crash_summary("x.exe", &passed, "r.txt");
+        assert!(s.contains("XCPT_ACCESS_VIOLATION (0xC0000005) at 00010040, which its exception handlers passed on"), "{s}");
         assert_eq!(program_name(""), "The program");
     }
 

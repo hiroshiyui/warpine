@@ -7,9 +7,15 @@
  * a second later, writes through a NULL pointer without an exception
  * handler. Warpine then shows its crash box over the desktop and ends the
  * process once the box is closed (or at once with WARPINE_CRASH_DIALOG=off).
+ *
+ * "pm_crash_test handler" first registers an exception handler that
+ * prints "pm_crash_test: handler passed it on" and answers
+ * XCPT_CONTINUE_SEARCH: the trap reaches the end of the chain, and the box
+ * shows all the same (ADR-0151 addendum).
  */
 #define INCL_WIN
 #define INCL_DOS
+#define INCL_DOSEXCEPTIONS
 #include <os2.h>
 #include <string.h>
 
@@ -20,6 +26,27 @@ static void write_stdout( const char *s )
 {
     ULONG written;
     DosWrite( 1, (PVOID)s, strlen( s ), &written );
+}
+
+/* Passes every exception on, once said. */
+static ULONG _System PassOn( PEXCEPTIONREPORTRECORD rep, PEXCEPTIONREGISTRATIONRECORD reg,
+                             PCONTEXTRECORD ctx, PVOID dispatch )
+{
+    (void)reg; (void)ctx; (void)dispatch;
+    if( rep->ExceptionNum == XCPT_ACCESS_VIOLATION )
+        write_stdout( "pm_crash_test: handler passed it on\r\n" );
+    return XCPT_CONTINUE_SEARCH;
+}
+
+/* Whether the command line's arguments say "handler". */
+static int wants_handler( void )
+{
+    PTIB  tib;
+    PPIB  pib;
+    char *args;
+    DosGetInfoBlocks( &tib, &pib );
+    args = pib->pib_pchcmd + strlen( pib->pib_pchcmd ) + 1;
+    return strstr( args, "handler" ) != NULL;
 }
 
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -51,6 +78,12 @@ int main( void )
     QMSG  qmsg;
     HWND  frame, client;
     ULONG flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER;
+    EXCEPTIONREGISTRATIONRECORD reg = { NULL, NULL };
+
+    if( wants_handler() ) {
+        reg.ExceptionHandler = (ERR)PassOn;
+        DosSetExceptionHandler( &reg );
+    }
 
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
@@ -62,6 +95,8 @@ int main( void )
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
 
+    if( reg.ExceptionHandler != NULL )
+        DosUnsetExceptionHandler( &reg );
     WinDestroyWindow( frame );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

@@ -34,6 +34,11 @@ pub enum CrashContext {
     KvmRunError { description: String },
     /// A software breakpoint at an address Warpine did not install.
     UnexpectedBreakpoint,
+    /// An exception every handler of the program's chain passed on
+    /// (`XCPT_CONTINUE_SEARCH` to its end; ADR-0151 addendum): its
+    /// `XCPT_*` number and the address it was raised at. The report's
+    /// registers are those of its context record.
+    PassedOn { exception: u32, address: u32 },
 }
 
 // ── Report struct ─────────────────────────────────────────────────────────────
@@ -82,6 +87,7 @@ impl Loader {
                     *fault_eip
                 }
             }
+            CrashContext::PassedOn { address, .. } => *address,
             _ => regs.rip as u32,
         };
 
@@ -209,6 +215,11 @@ fn format_crash_report(r: &CrashReport) -> String {
         CrashContext::UnexpectedBreakpoint => {
             let _ = writeln!(out, "Context : Unexpected breakpoint at EIP=0x{:08X}", regs.rip);
         }
+        CrashContext::PassedOn { exception, address } => {
+            let _ = writeln!(out, "Context : Exception 0x{:08X} — {}, passed on by every handler",
+                             exception, xcpt_name(*exception));
+            let _ = writeln!(out, "Fault   : address 0x{:08X} (registers from its context record)", address);
+        }
     }
     let _ = writeln!(out);
 
@@ -312,6 +323,35 @@ pub(super) fn exception_name(vector: u32) -> &'static str {
         18 => "Machine Check (#MC)",
         19 => "SIMD FP Exception (#XM)",
         _  => "Unknown",
+    }
+}
+
+/// The `XCPT_*` name of OS/2 exception `number` (`<bsexcpt.h>`), or
+/// "an exception of the program's own".
+pub(super) fn xcpt_name(number: u32) -> &'static str {
+    use super::constants::*;
+    match number {
+        XCPT_GUARD_PAGE_VIOLATION => "XCPT_GUARD_PAGE_VIOLATION",
+        XCPT_UNABLE_TO_GROW_STACK => "XCPT_UNABLE_TO_GROW_STACK",
+        XCPT_ACCESS_VIOLATION => "XCPT_ACCESS_VIOLATION",
+        XCPT_IN_PAGE_ERROR => "XCPT_IN_PAGE_ERROR",
+        XCPT_ILLEGAL_INSTRUCTION => "XCPT_ILLEGAL_INSTRUCTION",
+        XCPT_INVALID_LOCK_SEQUENCE => "XCPT_INVALID_LOCK_SEQUENCE",
+        XCPT_FLOAT_DENORMAL_OPERAND => "XCPT_FLOAT_DENORMAL_OPERAND",
+        XCPT_FLOAT_DIVIDE_BY_ZERO => "XCPT_FLOAT_DIVIDE_BY_ZERO",
+        XCPT_FLOAT_INEXACT_RESULT => "XCPT_FLOAT_INEXACT_RESULT",
+        XCPT_FLOAT_INVALID_OPERATION => "XCPT_FLOAT_INVALID_OPERATION",
+        XCPT_FLOAT_OVERFLOW => "XCPT_FLOAT_OVERFLOW",
+        XCPT_FLOAT_STACK_CHECK => "XCPT_FLOAT_STACK_CHECK",
+        XCPT_FLOAT_UNDERFLOW => "XCPT_FLOAT_UNDERFLOW",
+        XCPT_INTEGER_DIVIDE_BY_ZERO => "XCPT_INTEGER_DIVIDE_BY_ZERO",
+        XCPT_INTEGER_OVERFLOW => "XCPT_INTEGER_OVERFLOW",
+        XCPT_PRIVILEGED_INSTRUCTION => "XCPT_PRIVILEGED_INSTRUCTION",
+        XCPT_DATATYPE_MISALIGNMENT => "XCPT_DATATYPE_MISALIGNMENT",
+        XCPT_BREAKPOINT => "XCPT_BREAKPOINT",
+        XCPT_SINGLE_STEP => "XCPT_SINGLE_STEP",
+        XCPT_SIGNAL => "XCPT_SIGNAL",
+        _ => "an exception of the program's own",
     }
 }
 

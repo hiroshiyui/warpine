@@ -3592,10 +3592,16 @@ fn run_gui_script(sample: &str, script: &Path, capture: bool) -> String {
 
 /// [`run_gui_script`] with extra environment variables for warpine.
 fn run_gui_script_env(sample: &str, script: &Path, capture: bool, env: &[(&str, &str)]) -> String {
+    run_gui_script_args(sample, &[], script, capture, env)
+}
+
+/// [`run_gui_script_env`] with command-line arguments for the program.
+fn run_gui_script_args(sample: &str, args: &[&str], script: &Path, capture: bool, env: &[(&str, &str)]) -> String {
     // A fresh drive C: per run, never the user's own (`env` may name another).
     let data_home = tempfile::tempdir().expect("tempdir");
     let mut child = Command::new(warpine())
         .arg(sample_path(sample))
+        .args(args)
         .env_remove("WARPINE_COMPOSITOR")
         .env_remove("WARPINE_DESKTOP")
         .env("XDG_DATA_HOME", data_home.path())
@@ -5020,6 +5026,83 @@ fn gui_crash_box_holds_the_ended_program_until_closed() {
         .map(|(x, y)| at(x, y)).collect();
     let face = square.iter().filter(|&&p| p == 0x00CC_CCCC).count();
     assert!(face > square.len() / 2, "the box's face over the desktop's centre ({face} of {})", square.len());
+}
+
+/// The crash box (ADR-0151 addendum) also for a trap the program's own
+/// exception handler passes on: `pm_crash_test handler` registers one that
+/// answers XCPT_CONTINUE_SEARCH; with the box on the process waits for it
+/// (closed by Enter), and the crash report names the exception, passed on.
+#[test]
+fn gui_crash_box_for_a_trap_the_handlers_pass_on() {
+    let sample = "samples/pm_crash_test/pm_crash_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "3500 key enter\n9000 quit\n").unwrap();
+    let state = dir.path().display().to_string();
+    let run = |on: &str| {
+        let start = std::time::Instant::now();
+        let out = run_gui_script_args(sample, &["handler"], &script, true,
+                                      &[("WARPINE_CRASH_DIALOG", on), ("XDG_STATE_HOME", state.as_str())]);
+        (start.elapsed(), out)
+    };
+    let (quick, out) = run("off");
+    assert!(out.contains("pm_crash_test: handler passed it on") && !out.contains("FAIL"), "{out}");
+    assert!(quick < std::time::Duration::from_millis(3300), "without the box it ends at once: {quick:?}");
+    let (held, out) = run("on");
+    assert!(out.contains("pm_crash_test: handler passed it on") && !out.contains("FAIL"), "{out}");
+    assert!(held > std::time::Duration::from_millis(3300) && held < std::time::Duration::from_millis(8500),
+            "it waits until the box is closed: {held:?}");
+    let report = std::fs::read_dir(dir.path().join("warpine")).expect("the crash reports")
+        .filter_map(Result::ok).find(|e| e.file_name().to_string_lossy().starts_with("warpine-crash-"))
+        .map(|e| std::fs::read_to_string(e.path()).unwrap()).expect("a crash report");
+    assert!(report.contains("XCPT_ACCESS_VIOLATION") && report.contains("passed on"), "{report}");
+}
+
+/// A desktop server that dies (ADR-0151 addendum) ends the session's PM
+/// programs: pm_bitmap_test runs until closed; its server is killed; the
+/// program ends within seconds with exit code 1 and says why on stderr.
+#[test]
+fn gui_a_killed_desktop_server_ends_its_programs() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = Command::new(warpine()).arg(sample_path(sample))
+        .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
+        .spawn().expect("run warpine");
+    // The session's server: `warpine --desktop-server <dir>/warpine-threads-…`.
+    let marker = dir.path().display().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    let server = loop {
+        let found = std::fs::read_dir("/proc").expect("/proc").filter_map(Result::ok).find_map(|e| {
+            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+            let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            (cmd.contains("--desktop-server") && cmd.contains(&marker)).then_some(pid)
+        });
+        if let Some(pid) = found { break pid; }
+        assert!(std::time::Instant::now() < deadline, "no desktop server started");
+        std::thread::sleep(Duration::from_millis(100));
+    };
+    std::thread::sleep(Duration::from_secs(2));
+    // SAFETY: kill(2) on the server this test's program started.
+    assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0);
+    let killed = std::time::Instant::now();
+    while child.try_wait().expect("try_wait").is_none() {
+        if killed.elapsed() > Duration::from_secs(10) {
+            let _ = child.kill();
+            panic!("the program outlived its desktop server");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let out = child.wait_with_output().expect("output");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "stderr:\n{err}");
+    assert!(err.contains("the desktop server has ended"), "stderr:\n{err}");
 }
 
 /// pm_syscolor_test (ADR-0149 addendum): after WinSetSysColors the built-in

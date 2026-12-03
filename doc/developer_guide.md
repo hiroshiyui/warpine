@@ -1184,7 +1184,7 @@ Handler calling convention is cdecl (caller-cleanup, 4 args).
 When the handler returns via `CALLBACK_RET_TRAP`:
 
 - **`XCPT_CONTINUE_EXECUTION` (0xFFFFFFFF):** calls `read_context_record(ctx_record)` to restore all GP registers and segment selectors to the saved state, then frees `guest_allocs` and resumes execution at `saved.eip`.
-- **`XCPT_CONTINUE_SEARCH` (0), or any other value:** reads `reg_rec->prev` (next handler in chain). If not `XCPT_CHAIN_END`, calls `setup_exception_dispatch()` again with the next handler address. If chain exhausted, falls through to crash dump.
+- **`XCPT_CONTINUE_SEARCH` (0), or any other value:** reads `reg_rec->prev` (next handler in chain). If not `XCPT_CHAIN_END`, calls `setup_exception_dispatch()` again with the next handler address. If the chain is exhausted, `report_passed_on` (`crash_box.rs`, ADR-0151 addendum) writes the crash report with the context record's registers and, with a PM desktop, shows the crash box; then the process ends. A signal (`XCPT_SIGNAL`) ends it without either.
 
 ### DosRaiseException (ordinal 356)
 
@@ -2633,7 +2633,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2768 unit tests (2641 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 295 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2768 unit tests (2641 warpine + 23 gen_api + 39 lx_link + 13 os2rc + 25 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 297 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

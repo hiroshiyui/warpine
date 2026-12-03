@@ -419,6 +419,10 @@ use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_HILITE_COLOR, MENU_
 /// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark.
 const PULLDOWN_CHECK_X: i32 = 14;
 
+/// What a PM program says on stderr when its desktop server is gone.
+pub const DESKTOP_LOST_NOTICE: &str =
+    "warpine: the desktop server has ended; this program's windows are gone, so it ends too";
+
 /// Draw a frame's menu bar and, when `open_item` (1-based) is non-zero, the
 /// pull-down of that top-level item, into a desktop-space pixel buffer.
 ///
@@ -1825,7 +1829,14 @@ impl SdlRenderer {
                 ServerMsg::Welcome { .. } | ServerMsg::Called { .. } | ServerMsg::Answered { .. } => {}
             }
         }
-        !link.lost()
+        if link.lost() {
+            // The server crashed or was killed: the program's windows are
+            // gone with it, so the program ends (exit code 1), saying why
+            // (ADR-0151 addendum).
+            eprintln!("{DESKTOP_LOST_NOTICE}");
+            return false;
+        }
+        true
     }
 
     /// Copy the host clipboard into `SharedState` so `WinQueryClipbrdData`

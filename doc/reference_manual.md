@@ -546,6 +546,7 @@ DLLs need nothing more (ADR-0104):
 - Unhandled VMEXIT reason
 - KVM hypervisor error
 - Unexpected breakpoint (INT 3 at non-API address)
+- An exception every handler of the program's chain passed on (`XCPT_CONTINUE_SEARCH` to its end), except `XCPT_SIGNAL`: the `XCPT_*` number and address, with the registers of its context record (ADR-0151 addendum)
 
 ### Output
 
