@@ -21,7 +21,9 @@ const STATE_HEADER: u16 = 6;
 impl super::Loader {
     pub(crate) fn handle_viocalls(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> super::ApiResult {
         let esp = vcpu.get_regs().unwrap().rsp;
-        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp + off) as u32).expect("Stack read OOB") };
+        // An argument past the end of guest memory reads 0, never a host
+        // panic (code review 2026-12-03).
+        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
         super::ApiResult::Normal(self.viocalls_with(vcpu_id, ordinal, &read_stack))
     }
 

@@ -146,7 +146,9 @@ impl super::Loader {
     pub(crate) fn handle_pmgpi_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let regs = vcpu.get_regs().unwrap();
         let esp = regs.rsp;
-        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp + off) as u32).expect("Stack read OOB") };
+        // An argument past the end of guest memory reads 0, never a host
+        // panic (code review 2026-12-03).
+        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
 
         let arg = |off: u64| read_stack(off);
         if let Some(r) = self.handle_region_call(vcpu_id, ordinal, &arg)

@@ -91,6 +91,10 @@ fn state_style(op: u32) -> u32 {
     }
 }
 
+/// The most messages one queue holds waiting (Warpine's limit, unverified:
+/// OS/2's default queue size is smaller, but Warpine posts some of its own).
+pub const MAX_POSTED_MESSAGES: usize = 4096;
+
 impl WindowManager {
     /// Whether `frame` has minimize, maximize or hide buttons (`FID_MINMAX`),
     /// so that the system commands minimize, maximize and restore apply to
@@ -244,13 +248,24 @@ impl WindowManager {
         }
     }
 
-    /// Post `msg` to `hwnd` on the queue of its thread.
-    pub fn post_msg(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) {
-        if let Some(mq_arc) = self.find_hmq_for_hwnd(hwnd).and_then(|h| self.get_mq(h)) {
-            let mut mq = mq_arc.lock_or_recover();
-            mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
-            mq.cond.notify_one();
-        }
+    /// Post `msg` to `hwnd` on the queue of its thread; whether it was
+    /// queued (see [`Self::post_to_queue`]).
+    pub fn post_msg(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> bool {
+        self.find_hmq_for_hwnd(hwnd).is_some_and(|h| self.post_to_queue(h, hwnd, msg, mp1, mp2))
+    }
+
+    /// Post `msg` for `hwnd` (0: the queue itself) to queue `hmq`; false
+    /// for no such queue or a full one: at most `MAX_POSTED_MESSAGES`
+    /// wait, as PM's queue has a size (`WinCreateMsgQueue`'s `cmsg`; code
+    /// review 2026-12-03: another program could grow a busy program's
+    /// queue without end).
+    pub fn post_to_queue(&self, hmq: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> bool {
+        let Some(mq_arc) = self.get_mq(hmq) else { return false };
+        let mut mq = mq_arc.lock_or_recover();
+        if mq.messages.len() >= MAX_POSTED_MESSAGES { return false; }
+        mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
+        mq.cond.notify_one();
+        true
     }
 
     /// Tell `hwnd` it changed size from `old` to `new` (`WM_SIZE`: mp1 the
@@ -756,3 +771,26 @@ mod tests {
         assert_eq!(minmax_swp(7, 0, t).len() as u32 * 4, SWP_STRUCT_SIZE);
     }
 }
+
+#[cfg(test)]
+mod post_tests {
+    use super::super::Loader;
+    use super::super::mutex_ext::MutexExt;
+    use super::MAX_POSTED_MESSAGES;
+
+    /// Code review 2026-12-03: a queue takes at most MAX_POSTED_MESSAGES
+    /// posted messages, then posting fails.
+    #[test]
+    fn a_full_queue_refuses_posts() {
+        let l = Loader::new_mock();
+        let wm = l.shared.window_mgr.lock_or_recover();
+        let mut wm = wm;
+        let hmq = wm.create_mq(437);
+        for _ in 0..MAX_POSTED_MESSAGES {
+            assert!(wm.post_to_queue(hmq, 0, 0x1000, 0, 0));
+        }
+        assert!(!wm.post_to_queue(hmq, 0, 0x1000, 0, 0), "full");
+        assert!(!wm.post_to_queue(0xDEAD, 0, 0x1000, 0, 0), "no such queue");
+    }
+}
+

@@ -12,7 +12,7 @@ impl super::Loader {
     pub(crate) fn handle_api_call_ex(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let regs = vcpu.get_regs().unwrap();
         let esp = regs.rsp;
-        let ret_addr = self.guest_read::<u32>(esp as u32).expect("Stack read OOB");
+        let ret_addr = self.guest_read::<u32>(esp as u32).unwrap_or(0);
 
         let api_name = api_trace::ordinal_to_name(ordinal);
         let api_mod  = api_trace::module_for_ordinal(ordinal);

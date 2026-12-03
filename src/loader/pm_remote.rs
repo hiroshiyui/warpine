@@ -950,9 +950,7 @@ impl Loader {
         match *call {
             WinCall::Post { msg, mp1, mp2 } => {
                 let wm = self.shared.window_mgr.lock_or_recover();
-                let queued = wm.find_hmq_for_hwnd(hwnd).and_then(|q| wm.get_mq(q)).is_some();
-                wm.post_msg(hwnd, msg, mp1, mp2);
-                value(queued)
+                value(wm.post_msg(hwnd, msg, mp1, mp2))
             }
             WinCall::Describe => self.describe_window(hwnd).map_or(WinReply::Failed, |i| WinReply::Info(Box::new(i))),
             WinCall::Word { index, size } => {

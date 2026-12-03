@@ -81,11 +81,20 @@ pub(super) enum Got {
     HitTest(super::pm_input::HitAsk),
 }
 
+/// The most PM timers a process has at once (Warpine's limit; code
+/// review 2026-12-03).
+const MAX_PM_TIMERS: usize = 1024;
+/// The first id a NULLHANDLE timer gets (above the ids programs use for
+/// their windows' timers; Warpine's choice, unverified).
+const NULL_TIMER_ID_BASE: u32 = 0x8000;
+
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let regs = vcpu.get_regs().unwrap();
         let esp = regs.rsp;
-        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp + off) as u32).expect("Stack read OOB") };
+        // An argument past the end of guest memory reads 0, never a host
+        // panic (code review 2026-12-03).
+        let read_stack = |off: u64| -> u32 { self.guest_read::<u32>((esp.wrapping_add(off)) as u32).unwrap_or(0) };
         // The five arguments after `hab` of the rectangle calls; ones a call
         // does not take are read without failing (and ignored).
         let rect_args = || -> [u32; 5] {
@@ -392,18 +401,12 @@ impl super::Loader {
                 let mp2 = read_stack(16);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
                 let wm = self.shared.window_mgr.lock_or_recover();
-                let hmq = wm.find_hmq_for_hwnd(hwnd);
-                // FALSE when there is no queue to post to (e.g. destroyed).
-                let Some(mq_arc) = hmq.and_then(|hmq| wm.get_mq(hmq)) else {
-                    return ApiResult::Normal(0);
-                };
-                let mut mq = mq_arc.lock_or_recover();
-                mq.messages.push_back(OS2Message {
-                    hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0,
-                });
-                // Wake WinGetMsg if it's waiting on the condvar
-                mq.cond.notify_one();
-                ApiResult::Normal(1)
+                // NULLHANDLE posts to the calling thread's queue (PM
+                // Reference; code review 2026-12-03: it went to any queue).
+                let hmq = if hwnd == 0 { wm.thread_queue(vcpu_id) } else { wm.find_hmq_for_hwnd(hwnd) };
+                // FALSE when there is no queue to post to (e.g. destroyed)
+                // or it is full.
+                ApiResult::Normal(hmq.is_some_and(|hmq| wm.post_to_queue(hmq, hwnd, msg, mp1, mp2)) as u32)
             }
             920 => {
                 // WinSendMsg(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2):
@@ -674,6 +677,31 @@ impl super::Loader {
                 let id_timer = read_stack(12);
                 let dt_timeout = read_stack(16);
                 debug!("  [VCPU {}] WinStartTimer: hwnd={}, id={}, timeout={}ms", vcpu_id, hwnd, id_timer, dt_timeout);
+                // A window of the session, or NULLHANDLE: a timer of the
+                // calling thread's queue, which gets a unique id (PM
+                // Reference). At most MAX_PM_TIMERS at once, the interval
+                // at least a clock tick, and at most one WM_TIMER of a timer
+                // waiting in its queue (code review 2026-12-03: a thread
+                // per call, without limit, spinning at 0 ms).
+                if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
+                let (target_hmq, id_timer) = {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    if hwnd == 0 {
+                        let Some(hmq) = wm.thread_queue(vcpu_id) else { return ApiResult::Normal(0) };
+                        let id = (NULL_TIMER_ID_BASE..=u32::from(u16::MAX))
+                            .find(|id| !wm.timers.contains_key(&(0, *id))).unwrap_or(NULL_TIMER_ID_BASE);
+                        (Some(hmq), id)
+                    } else {
+                        (None, id_timer)
+                    }
+                };
+                {
+                    let wm = self.shared.window_mgr.lock_or_recover();
+                    if wm.timers.len() >= MAX_PM_TIMERS && !wm.timers.contains_key(&(hwnd, id_timer)) {
+                        drop(wm);
+                        return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
+                    }
+                }
 
                 let stop = Arc::new(TimerStop::default());
                 let stop_clone = stop.clone();
@@ -687,24 +715,29 @@ impl super::Loader {
                     if let Some(h) = old_handle { let _ = h.join(); }
                 }
 
-                let timeout = std::time::Duration::from_millis(dt_timeout as u64);
-                let join_handle = thread::spawn(move || {
+                let timeout = super::dostimer::rounded_interval(dt_timeout);
+                let spawned = thread::Builder::new().name("pm-timer".into()).spawn(move || {
                     while !stop_clone.is_stopped()
                         && !shared.exit_requested.load(std::sync::atomic::Ordering::Relaxed) {
                         if stop_clone.sleep(timeout) { break; }
                         let wm = shared.window_mgr.lock_or_recover();
-                        let hmq = wm.find_hmq_for_hwnd(hwnd);
+                        let hmq = target_hmq.or_else(|| wm.find_hmq_for_hwnd(hwnd));
                         if let Some(hmq) = hmq
                             && let Some(mq_arc) = wm.get_mq(hmq) {
                                 let mut mq = mq_arc.lock_or_recover();
-                                mq.messages.push_back(OS2Message {
-                                    hwnd, msg: WM_TIMER, mp1: id_timer, mp2: 0,
-                                    time: 0, x: 0, y: 0,
-                                });
-                                mq.cond.notify_one();
+                                let waiting = mq.messages.iter()
+                                    .any(|m| m.msg == WM_TIMER && m.hwnd == hwnd && m.mp1 == id_timer);
+                                if !waiting {
+                                    mq.messages.push_back(OS2Message {
+                                        hwnd, msg: WM_TIMER, mp1: id_timer, mp2: 0,
+                                        time: 0, x: 0, y: 0,
+                                    });
+                                    mq.cond.notify_one();
+                                }
                         }
                     }
                 });
+                let Ok(join_handle) = spawned else { return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY) };
                 {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.timers.insert((hwnd, id_timer), (stop, Some(join_handle)));

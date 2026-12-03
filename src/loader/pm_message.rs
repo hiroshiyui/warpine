@@ -130,12 +130,12 @@ impl Loader {
     /// window (`QMSG.hwnd` NULLHANDLE) to queue `hmq`. FALSE with
     /// `PMERR_INVALID_HMQ` for a handle that is no queue.
     pub(crate) fn win_post_queue_msg(&self, tid: u32, hmq: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
-        let mq = self.shared.window_mgr.lock_or_recover().get_mq(hmq);
-        let Some(mq) = mq else { return self.pm_fail(tid, PMERR_INVALID_HMQ) };
-        let mut q = mq.lock_or_recover();
-        q.messages.push_back(OS2Message { hwnd: 0, msg, mp1, mp2, time: 0, x: 0, y: 0 });
-        q.cond.notify_one();
-        ApiResult::Normal(1)
+        let wm = self.shared.window_mgr.lock_or_recover();
+        if wm.get_mq(hmq).is_none() {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_INVALID_HMQ);
+        }
+        ApiResult::Normal(wm.post_to_queue(hmq, 0, msg, mp1, mp2) as u32)
     }
 
     /// `WinBroadcastMsg(hwnd, msg, mp1, mp2, fl)` (901): post or send the
