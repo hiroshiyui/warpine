@@ -49,6 +49,15 @@ pub(crate) fn ne_segment_size(h: &NeHeader, segments: &[NeSegmentEntry], seg_num
     size.clamp(1, TILE_SIZE)
 }
 
+/// The most segments an NE program has: its tiles from `NE_SEGMENT_BASE`
+/// must end below the 16-bit thunk tile (code review 2026-12-03: a 255-
+/// segment file reached the thunks and `MAGIC_API_BASE`).
+pub const MAX_NE_SEGMENTS: usize = ((NE_THUNK_BASE - NE_SEGMENT_BASE) / TILE_SIZE) as usize;
+
+/// The most links one NE relocation chain follows: one per word of a
+/// 64 KB segment (a longer chain loops).
+const MAX_CHAIN_LINKS: usize = 0x8000;
+
 /// The LDT tile selector of NE segment `seg_num` (1-based): each segment
 /// has a tile of its own from `NE_SEGMENT_BASE` (ADR-0134).
 fn ne_segment_selector(seg_num: u32) -> u16 {
@@ -62,6 +71,16 @@ impl super::Loader {
     pub fn load_ne<P: AsRef<Path>>(&mut self, ne_file: &NeFile, path: P) -> io::Result<()> {
         let mut file = File::open(path)?;
         let shift = ne_file.header.alignment_shift_count;
+        let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
+        let count = ne_file.segment_table.len();
+        if count > MAX_NE_SEGMENTS {
+            return Err(bad("too many NE segments"));
+        }
+        // The entry point and the stack name segments of the program.
+        let in_range = |seg: u16| seg == 0 || usize::from(seg) <= count;
+        if !in_range(ne_file.header.entry_cs()) || !in_range(ne_file.header.stack_ss()) {
+            return Err(bad("NE entry point or stack outside the segments"));
+        }
 
         for (i, seg) in ne_file.segment_table.iter().enumerate() {
             let guest_addr = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
@@ -71,7 +90,7 @@ impl super::Loader {
             if data_len > 0 && seg.data_offset != 0 {
                 file.seek(SeekFrom::Start(file_off))?;
                 let mut buf = self.guest_slice_mut(guest_addr, data_len as usize)
-                    .expect("load_ne: segment target OOB");
+                    .ok_or_else(|| bad("NE segment outside the program area"))?;
                 file.read_exact(&mut buf)?;
             }
             debug!("  NE Segment {}: {} bytes at 0x{:08X} ({})",
@@ -116,6 +135,17 @@ impl super::Loader {
             for reloc in relocs {
                 // Resolve the target value
                 let (target_offset, target_selector) = match &reloc.target {
+                    // A movable segment's reference (segment byte 0xFF)
+                    // names an entry-table ordinal in its offset field.
+                    NeRelocationTarget::InternalRef { segment_num: ENTRY_MOVABLE, offset } => {
+                        let Some((segment, offset)) = ne_file.entries.iter()
+                            .find(|e| e.ordinal == *offset).map(|e| (e.segment_num, e.offset)) else {
+                            warn!("NE fixup to movable entry {} not in the entry table", offset);
+                            continue;
+                        };
+                        let Some(base) = seg_base(segment) else { continue };
+                        (offset, ldt_selector(base))
+                    }
                     NeRelocationTarget::InternalRef { segment_num, offset } => {
                         let Some(base) = seg_base(*segment_num) else {
                             warn!("NE fixup to segment {} past the table", segment_num);
@@ -140,9 +170,16 @@ impl super::Loader {
 
                 let is_additive = reloc.flags & RELFLAG_ADDITIVE != 0;
 
-                // Apply the fixup, following the chain for non-additive fixups
+                // Apply the fixup, following the chain for non-additive
+                // fixups; a chain that loops is a broken file (code review
+                // 2026-12-03: it hung the loader).
                 let mut offset = reloc.source_offset;
+                let mut links = 0;
                 loop {
+                    links += 1;
+                    if links > MAX_CHAIN_LINKS {
+                        return Err((super::ne_dll16::ERROR_BAD_EXE_FORMAT, "a relocation chain that loops".to_string()));
+                    }
                     let patch_addr = seg_guest_base + offset as u32;
                     // Read the next chain offset BEFORE writing (non-additive fixups store chain pointers)
                     let next_offset = if !is_additive {
@@ -819,6 +856,31 @@ mod tests {
     use super::super::{Loader, MutexExt};
     use super::ne_segment_size;
     use super::super::constants::*;
+
+    /// Code review 2026-12-03: a relocation chain that loops is refused
+    /// rather than followed for ever, and a reference to a movable
+    /// segment (0xFF) is resolved through the entry table.
+    #[test]
+    fn ne_relocation_chains_end_and_movable_references_resolve() {
+        use crate::ne::{NeFile, header::*};
+        let loader = Loader::new_mock();
+        let base = NE_SEGMENT_BASE;
+        let reloc = |offset_field: u16, segment_num: u8, source: u16| NeRelocationEntry {
+            source_type: RELOC_OFFSET, flags: 0, source_offset: source,
+            target: NeRelocationTarget::InternalRef { segment_num, offset: offset_field },
+        };
+        // The word at 0x10 points back at 0x10.
+        loader.guest_write::<u16>(base + 0x10, 0x0010).unwrap();
+        let looping = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(0x10, 1, 0x10)]], vec![]);
+        assert!(loader.apply_ne_fixups(&looping, &[base], true).is_err());
+        // Movable entry ordinal 3 is segment 1, offset 0x1234.
+        loader.guest_write::<u16>(base + 0x20, 0xFFFF).unwrap();
+        let entries = vec![NeEntry { ordinal: 3, flags: 0, segment_num: 1, offset: 0x1234 }];
+        let movable = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(3, ENTRY_MOVABLE, 0x20)]], entries);
+        assert!(loader.apply_ne_fixups(&movable, &[base], true).is_ok());
+        assert_eq!(loader.guest_read::<u16>(base + 0x20), Some(0x1234));
+        assert!(super::MAX_NE_SEGMENTS * TILE_SIZE as usize <= (NE_THUNK_BASE - NE_SEGMENT_BASE) as usize);
+    }
 
     /// ne_api_arg_bytes must return the correct Pascal callee-cleanup byte counts
     /// for all ordinals exercised by ne_hello.exe.

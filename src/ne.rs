@@ -53,6 +53,18 @@ pub struct NeResource {
 const MAX_ALIGNMENT_SHIFT: u16 = 32;
 
 impl NeFile {
+    /// A file made in a test: `segments` (count only matters), its
+    /// relocations by segment and its entry table.
+    #[cfg(test)]
+    pub fn synthetic(header: NeHeader, segments: usize, relocations_by_segment: Vec<Vec<NeRelocationEntry>>,
+                     entries: Vec<NeEntry>) -> NeFile {
+        NeFile {
+            header, segment_table: vec![NeSegmentEntry::default(); segments], relocations_by_segment,
+            imported_modules: Vec::new(), entries, resident_names: Vec::new(), non_resident_names: Vec::new(),
+            imported_names_data: Vec::new(), resources: Vec::new(), ne_offset: 0,
+        }
+    }
+
     pub fn open<P: AsRef<Path>>(path: P) -> io::Result<Self> {
         let file = File::open(path)?;
         Self::parse(file)

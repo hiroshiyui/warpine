@@ -199,10 +199,10 @@ impl super::Loader {
                 return Err((ERROR_BAD_EXE_FORMAT, stem));
             }
         }
-        let selector = |seg: u8| module.segments.get(usize::from(seg).wrapping_sub(1)).map(|s| ldt_selector(s.0));
+        let selector = |seg: u16| module.segments.get(usize::from(seg).wrapping_sub(1)).map(|s| ldt_selector(s.0));
         for e in &ne.entries {
             if e.segment_num == ENTRY_CONSTANT_SEGMENT { continue; }
-            if let Some(sel) = selector(e.segment_num) {
+            if let Some(sel) = selector(u16::from(e.segment_num)) {
                 module.entries.insert(e.ordinal, (sel, e.offset));
             }
         }
@@ -213,9 +213,11 @@ impl super::Loader {
         let init = {
             let (cs, ip) = (ne.header.entry_cs(), ne.header.entry_ip());
             let ds = ne.header.auto_data_segment;
-            selector(cs as u8).filter(|_| cs != 0).map(|cs_sel| Init16 {
+            // The header's words, not truncated to bytes (code review
+            // 2026-12-03: entry_cs 0x101 ran segment 1).
+            selector(cs).filter(|_| cs != 0).map(|cs_sel| Init16 {
                 entry: (cs_sel, ip),
-                ds: if ds == 0 { 0 } else { selector(ds as u8).unwrap_or(0) },
+                ds: if ds == 0 { 0 } else { selector(ds).unwrap_or(0) },
                 heap: ne.header.initial_heap_size,
                 hmod: 0,
                 flat: None,
