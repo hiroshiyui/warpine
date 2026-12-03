@@ -167,6 +167,7 @@ static BOOL make_file( const char *name, const char *text )
 }
 
 static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set );
+static void open_with_association( HAB hab, WPObject *prog );
 
 static BOOL exists( const char *name )
 {
@@ -1114,6 +1115,7 @@ static void view_checks( void )
         check( "WM_APPTERMINATENOTIFY: a run that ended is no longer open",
                a != NULLHANDLE && !_wpFindUseItem( prog, USAGE_OPENVIEW, NULL ) );
         drop_on_program( hab, prog, &set );
+        open_with_association( hab, prog );
         _wpFree( prog );
     program_done:;
     }
@@ -1665,6 +1667,49 @@ static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set )
     DrgDeleteDraginfoStrHandles( pdi );
     DrgFreeDraginfo( pdi );
     _wpDelete( file, 0 );
+}
+
+/* Data files opened with their associated program `prog` (its parameters
+ * "dropped %*"): by a name filter, by a type; a file with neither has no
+ * program. */
+static void open_with_association( HAB hab, WPObject *prog )
+{
+    WPObject *file, *other;
+    ULONG     how = 0;
+    char      match[64];
+    make_file( "ASSOC.ASC", "x" );
+    make_file( "ASSOC.ZZZ", "x" );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, "ASSOC.ASC" );
+    other = _wpclsQueryObjectFromPath( _WPFileSystem, "ASSOC.ZZZ" );
+    if( !file || !other || !_somIsA( file, _WPDataFile ) ) {
+        check( "associations: data files", FALSE );
+        return;
+    }
+    _wpSetAssociationFilter( (WPProgram *)prog, "*.TXT, *.asc" );
+    match[0] = '\0';
+    check( "wpQueryAssociatedProgram: by a name filter",
+           _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), (PSZ)-1 ) == prog
+           && how == 1 && strcmp( match, "*.asc" ) == 0 );
+    check( "wpQueryAssociatedProgram: none for a file nothing names",
+           _wpQueryAssociatedProgram( (WPDataFile *)other, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == NULL );
+    check( "WPDataFile: its default view OPEN_RUNNING", _wpQueryDefaultView( file ) == OPEN_RUNNING );
+    check( "wpViewObject: the file opened with its program",
+           _wpViewObject( file, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE );
+    wait_for_runs( hab, prog );
+    check( "... which wrote into it", file_size( "ASSOC.ASC" ) == 7 );
+    _wpSetAssociationFilter( (WPProgram *)prog, "" );
+    _wpSetAssociationType( (WPProgram *)prog, "Warpine Note,Plain Text" );
+    _wpSetType( (WPFileSystem *)other, "Warpine Note", NULL );
+    check( "wpQueryAssociatedProgram: by the file's type",
+           _wpQueryAssociatedProgram( (WPDataFile *)other, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == prog
+           && how == 2 && strcmp( match, "Warpine Note" ) == 0 );
+    check( "wpQueryAssociatedProgram: a file without a type takes the default type (-1)",
+           _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), (PSZ)-1 ) == prog
+           && how == 2 && strcmp( match, "Plain Text" ) == 0
+           && _wpQueryAssociatedProgram( (WPDataFile *)file, OPEN_RUNNING, &how, match, sizeof( match ), NULL ) == NULL );
+    _wpSetAssociationType( (WPProgram *)prog, "" );
+    _wpDelete( file, 0 );
+    _wpDelete( other, 0 );
 }
 
 int main( int argc, char **argv )

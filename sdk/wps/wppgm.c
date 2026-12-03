@@ -440,19 +440,27 @@ SOM_Scope MRESULT SOMLINK wppg_wpDragOver( WPProgram *somSelf, HWND hwndCnr, PDR
     return( MRFROM2SHORT( DOR_DROP, DO_UNKNOWN ) );
 }
 
+HAPP wrp_wps_start_with_file( WPObject *prog, const char *file )
+{
+    WPProgramData *somThis;
+    char           params[PGM_PARAMS_MAX];
+    if( !prog || !_somIsA( prog, _WPProgram ) ) return( NULLHANDLE );
+    somThis = WPProgramGetData( (WPProgram *)prog );
+    if( !wrp_wps_drop_params( _params, file, params, sizeof( params ) ) ) return( NULLHANDLE );
+    return( start_program( (WPProgram *)prog, params ) );
+}
+
 /* A dropped file: the program started with its name. */
 SOM_Scope MRESULT SOMLINK wppg_wpDrop( WPProgram *somSelf, HWND hwndCnr, PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem )
 {
-    WPProgramData *somThis = WPProgramGetData( somSelf );
     BOOL           awoken;
     WPObject      *obj = wrp_wps_drag_object( pdrgInfo, pdrgItem, &awoken );
-    char           file[CCHMAXPATH], params[PGM_PARAMS_MAX];
+    char           file[CCHMAXPATH];
     HAPP           happ = NULLHANDLE;
     (void)hwndCnr;
     if( !obj ) return( (MRESULT)RC_DROP_ERROR );
-    if( _somIsA( obj, _WPFileSystem ) && _wpQueryFilename( (WPFileSystem *)obj, file, TRUE )
-        && wrp_wps_drop_params( _params, file, params, sizeof( params ) ) )
-        happ = start_program( somSelf, params );
+    if( _somIsA( obj, _WPFileSystem ) && _wpQueryFilename( (WPFileSystem *)obj, file, TRUE ) )
+        happ = wrp_wps_start_with_file( (WPObject *)somSelf, file );
     if( awoken ) _wpUnlockObject( obj );
     return( (MRESULT)( happ ? RC_DROP_ITEMCOMPLETE : RC_DROP_ERROR ) );
 }

@@ -85,6 +85,9 @@ void wrp_wps_tree_children( HWND cnr, PMINIRECORDCORE rec );
 WPObject *wrp_wps_drag_object( PDRAGINFO pdrgInfo, PDRAGITEM pdrgItem, BOOL *awoken );
 /* A program's parameters with a dropped file's name (wppgm.c). */
 BOOL wrp_wps_drop_params( const char *params, const char *file, char *out, ULONG size );
+/* Start program object `prog` with `file` (as if dropped on it); the
+ * running program's HAPP, or NULLHANDLE (wppgm.c). */
+HAPP wrp_wps_start_with_file( WPObject *prog, const char *file );
 /* The DRAGINFO a view drags from record rec (wpfolder.c): every selected
  * record when rec is selected, else rec alone; NULL if none. */
 PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec );

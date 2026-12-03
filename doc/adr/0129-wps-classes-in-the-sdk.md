@@ -295,3 +295,13 @@ Pop-up menus can now open cascades (ADR-0052 addendum), so:
 
 - **`wpInsertPopupMenuItems`** carries a menu resource's submenus as cascades. A submenu in Warpine is not a window of its own (`pm_menuitems.rs`), so the resource cannot be copied through `MM_QUERYITEM`. libwps therefore reads the `MENUTEMPLATE` itself (`DosGetResource`, bounded by `DosQueryResourceSize`, at most 8 levels deep) and inserts each submenu as a menu made with `WinCreateMenu`, keeping the items' attributes.
 - **The Help item** is a conditional cascade: Help index (`WPMENUID_HELPINDEX`, `HM_HELP_INDEX` to the object's help library) and General help (`WPMENUID_EXTENDEDHELP`, its default: the object's default panel). The Reference's menu ID lists name these items, and the other two it names, Keys help and Using help, but give no values. Warpine's values are `0x22`–`0x25`. Keys help and Using help are not offered, since there are no panels for them. All of this is unverified.
+
+## Addendum (2026-12-03): associations
+
+- **`WPDataFile`** introduces `wpQueryAssociatedProgram` (WPS Programming Reference). It searches the program objects stored in the user profile:
+  - first by type: a program whose `ASSOCTYPE` list holds one of the file's `.TYPE` types, or the default type `pszDefaultType` names (`-1`: "Plain Text"), sets `*pulHowMatched` 2;
+  - then by name: a program whose `ASSOCFILTER` list matches the file's name, sets `*pulHowMatched` 1.
+  The matching type or filter goes into `pszMatchString`.
+- **Opening.** The class's default view is `OPEN_RUNNING`. Opening a data file starts the associated program with the file's name, through the code a file dropped on the program uses. A file with no associated program opens its Settings notebook.
+- **Not yet:** the Associations menu page (`*pulHowMatched` 0) and `WPProgramFile`.
+- **Warpine's own (unverified):** the order of the search, the default type's name, and the Settings fallback (`doc/unverified.md`).

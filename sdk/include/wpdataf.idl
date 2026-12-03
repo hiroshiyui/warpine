@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // wpdataf.idl - WPDataFile, the class of data files, and its metaclass
-// (ADR-0129): a file's object when nothing names another class. Its own
-// methods (associations, clipboard, printing) are still to come.
+// (ADR-0129): a file's object when nothing names another class. Opening it
+// starts its associated program (wpQueryAssociatedProgram); its other own
+// methods (clipboard, printing) are still to come.
 #ifndef wpdataf_idl
 #define wpdataf_idl
 
@@ -12,14 +13,21 @@ interface M_WPDataFile;
 
 interface WPDataFile : WPFileSystem
 {
+    // The program object (WPProgram) associated with the file for view
+    // ulView: by its type, else by a name filter (*pulHowMatched 2 or 1,
+    // the matching type or filter in pszMatchString); NULL when none.
+    WPObject wpQueryAssociatedProgram(in ULONG ulView, in PULONG pulHowMatched, in PSZ pszMatchString,
+                                      in ULONG cbMatchString, in PSZ pszDefaultType);
 #ifdef __SOMIDL__
     implementation {
+        releaseorder: wpQueryAssociatedProgram;
         callstyle = oidl;
         filestem = wpdataf;
         functionprefix = wpdf_;
         metaclass = M_WPDataFile;
         majorversion = 1;
         minorversion = 2;
+        wpOpen: override;
     };
 #endif
 };
@@ -35,6 +43,7 @@ interface M_WPDataFile : M_WPFileSystem
         minorversion = 2;
         wpclsQueryTitle: override;
         wpclsQueryDefaultHelp: override;
+        wpclsQueryDefaultView: override;
     };
 #endif
 };
