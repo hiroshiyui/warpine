@@ -432,7 +432,8 @@ impl Loader {
         if mode != MPATH_STROKE { return self.gpi_fail(tid, PMERR_INV_MODIFY_PATH_MODE); }
         let width = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            geom_width(wm.ps_map[&hps].line_width_geom)
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
+            geom_width(ps.line_width_geom)
         };
         match self.take_path(hps, id) {
             Ok(PathState::Defined(f)) => {
@@ -488,7 +489,8 @@ impl Loader {
                 };
                 let Some(region) = Self::path_region(path, options & SCP_WINDING != 0, options & SCP_EXCL != 0)
                     else { return self.gpi_fail(tid, PMERR_INSUFFICIENT_MEMORY) };
-                let current = self.shared.window_mgr.lock_or_recover().ps_map[&hps].clip_path.clone();
+                let current = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.clip_path.clone());
+                let Some(current) = current else { return self.gpi_fail(tid, PMERR_INV_HPS) };
                 let region = match current {
                     Some(c) => match Region::combine(&c, &region, SetOp::And) {
                         Some(r) => r,
@@ -531,7 +533,7 @@ impl Loader {
         }
         {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let ps = &wm.ps_map[&hps];
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
             let err = if ps.area.is_some() { Some(PMERR_ALREADY_IN_AREA) }
                 else if matches!(ps.path, Some(PathState::Open(_))) { Some(PMERR_INV_IN_PATH) }
                 else { None };
@@ -584,7 +586,7 @@ impl Loader {
         // mapped control points.
         let (xform, from) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let ps = &wm.ps_map[&hps];
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
             (ps.coords.world_to_device(), ps.current_pos)
         };
         let (pts, from) = (xform.pts(&world_pts), xform.pt(from));

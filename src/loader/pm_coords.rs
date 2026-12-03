@@ -241,7 +241,7 @@ impl Loader {
         if let Which::DefaultView = which {
             // "cannot be called inside a path or area bracket".
             let wm = self.shared.window_mgr.lock_or_recover();
-            let ps = &wm.ps_map[&hps];
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.coords_fail(tid, PMERR_INV_HPS) };
             let err = if ps.area.is_some() { Some(PMERR_INV_IN_AREA) }
                 else if matches!(ps.path, Some(super::pm_area::PathState::Open(_))) { Some(PMERR_INV_IN_PATH) }
                 else { None };

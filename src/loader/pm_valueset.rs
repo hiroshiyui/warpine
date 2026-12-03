@@ -674,9 +674,16 @@ impl Loader {
     pub(super) fn paint_bitmap_handle(&self, p: &Painter, rect: (i32, i32, i32, i32), hbm: u32, scale: bool) -> bool {
         let surface = self.shared.window_mgr.lock_or_recover().bitmaps.get(&hbm).map(|b| b.surface.clone());
         let Some(surface) = surface else { return false };
-        let s = surface.lock_or_recover();
-        let (bw, bh) = (s.width as i32, s.height as i32);
-        blit_scaled(p, rect, (bw, bh), scale, |sx, sy| s.pel(sx, sy).map_or(0, |c| 0xFF00_0000 | c));
+        // The pels copied out under the bitmap's lock, drawn after it is
+        // released: drawing takes the window manager, which must come
+        // before a surface (code review 2026-12-03: a deadlock with
+        // GpiQueryBitmapParameters).
+        let op = {
+            let s = surface.lock_or_recover();
+            let (bw, bh) = (s.width as i32, s.height as i32);
+            scaled_blit(rect, (bw, bh), scale, |sx, sy| s.pel(sx, sy).map_or(0, |c| 0xFF00_0000 | c))
+        };
+        if let Some(op) = op { p.op(op); }
         true
     }
 
@@ -741,10 +748,17 @@ impl Loader {
 /// Draw a `sw` × `sh` picture whose pel at `(sx, sy)` (bottom-left origin)
 /// is `pel(sx, sy)` (ARGB) into `(x, y, w, h)`: stretched to it (nearest
 /// pel) when `scale`, else centred and clipped, blended by its alpha.
-fn blit_scaled(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), (sw, sh): (i32, i32), scale: bool,
+fn blit_scaled(p: &Painter, rect: (i32, i32, i32, i32), size: (i32, i32), scale: bool,
                pel: impl Fn(i32, i32) -> u32) {
+    if let Some(op) = scaled_blit(rect, size, scale, pel) { p.op(op); }
+}
+
+/// The blit [`blit_scaled`] draws, made without drawing (so that the
+/// source's lock can be released first); `None` for nothing to draw.
+fn scaled_blit((x, y, w, h): (i32, i32, i32, i32), (sw, sh): (i32, i32), scale: bool,
+               pel: impl Fn(i32, i32) -> u32) -> Option<DrawOp> {
     if sw <= 0 || sh <= 0 || w <= 0 || h <= 0 {
-        return;
+        return None;
     }
     let (dw, dh) = if scale { (w, h) } else { (sw.min(w), sh.min(h)) };
     let (ox, oy) = if scale { (0, 0) } else { ((sw - dw) / 2, (sh - dh) / 2) };
@@ -755,7 +769,7 @@ fn blit_scaled(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), (sw, sh): (i32, 
             pel(ox + c, oy + r)
         }
     }).collect();
-    p.op(DrawOp::BlitAlpha { x: x + (w - dw) / 2, y: y + (h - dh) / 2, w: dw as u32, h: dh as u32, argb });
+    Some(DrawOp::BlitAlpha { x: x + (w - dw) / 2, y: y + (h - dh) / 2, w: dw as u32, h: dh as u32, argb })
 }
 
 #[cfg(test)]

@@ -561,7 +561,7 @@ impl Loader {
         };
         let (fore, back) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let ps = &wm.ps_map[&hps];
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.pm_fail(tid, PMERR_INV_HPS) };
             (ps.resolve_color(fore), ps.resolve_color(back))
         };
         let solid = |fg: u32, bg: u32| Pattern { fg, bg, ..Pattern::solid(fg) };

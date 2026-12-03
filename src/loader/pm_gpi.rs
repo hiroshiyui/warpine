@@ -219,9 +219,18 @@ impl super::Loader {
                 ApiResult::Normal(if known { self.ps_codepage(hps) } else { GPI_ERROR })
             }
             379 => {
-                // GpiDestroyPS(HPS hps)
+                // GpiDestroyPS(HPS hps): only a PS GpiCreatePS made; FALSE
+                // and PMERR_INV_HPS for another or no PS (PM Reference;
+                // code review 2026-12-03: it destroyed WinGetPS and
+                // WinBeginPaint presentation spaces and always said TRUE).
                 let hps = read_stack(4);
-                self.shared.window_mgr.lock_or_recover().remove_ps(hps);
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let created = wm.ps_map.get(&hps).is_some_and(|ps| ps.origin == super::pm_types::PsOrigin::Created);
+                if !created {
+                    drop(wm);
+                    return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+                }
+                wm.remove_ps(hps);
                 ApiResult::Normal(1)
             }
             517 => {
@@ -237,10 +246,9 @@ impl super::Loader {
                 // GpiMove(HPS hps, PPOINTL pptl)
                 let hps = read_stack(4);
                 let pptl = read_stack(8);
-                let (x, y) = (
-                    self.guest_read::<i32>(pptl).unwrap_or(0),
-                    self.guest_read::<i32>(pptl + 4).unwrap_or(0),
-                );
+                // An unreadable point is GPI_ERROR, not (0, 0) (PM Reference;
+                // code review 2026-12-03).
+                let Some((x, y)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
                 // In an area or path bracket a move starts a new figure.
                 self.figure_part(vcpu_id, hps, super::pm_area::Part::Move);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -256,10 +264,7 @@ impl super::Loader {
                 let pptl = read_stack(12);
                 let _h_round = read_stack(16);
                 let _v_round = read_stack(20);
-                let (x2, y2) = (
-                    self.guest_read::<i32>(pptl).unwrap_or(0),
-                    self.guest_read::<i32>(pptl + 4).unwrap_or(0),
-                );
+                let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
                 let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let (x1, y1) = t.pos;
                 // Corners in device pels: a rotated or sheared box is a
@@ -280,10 +285,7 @@ impl super::Loader {
                 // GpiLine(HPS hps, PPOINTL pptl)
                 let hps = read_stack(4);
                 let pptl = read_stack(8);
-                let (x2, y2) = (
-                    self.guest_read::<i32>(pptl).unwrap_or(0),
-                    self.guest_read::<i32>(pptl + 4).unwrap_or(0),
-                );
+                let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
                 let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::To(vec![t.dev((x2, y2))])) {
                     if r == GPI_OK { self.set_current_pos(hps, (x2, y2)); }
@@ -402,7 +404,7 @@ impl super::Loader {
                 // Sets one pel to the current colour with the current mix.
                 let hps = read_stack(4);
                 let pptl = read_stack(8);
-                let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl + 4))
+                let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4)))
                     else { return ApiResult::Normal(GPI_ERROR) };
                 let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let (x, y) = t.dev((x, y)); // world coordinates
@@ -415,7 +417,7 @@ impl super::Loader {
                 // PS's colour table (`PresentationSpace::value_of_pel`).
                 let hps = read_stack(4);
                 let pptl = read_stack(8);
-                let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl + 4))
+                let (Some(x), Some(y)) = (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4)))
                     else { return ApiResult::Normal(CLR_NOINDEX as u32) };
                 // The point is in world coordinates.
                 let pel = self.ps_target(hps)
@@ -444,7 +446,7 @@ impl super::Loader {
                     .ps_map.get(&hps).map(|ps| ps.current_pos).unwrap_or((0, 0));
                 if pptl != 0 {
                     self.guest_write::<i32>(pptl,     pos.0);
-                    self.guest_write::<i32>(pptl + 4, pos.1);
+                    self.guest_write::<i32>(pptl.wrapping_add(4), pos.1);
                 }
                 ApiResult::Normal(1) // TRUE
             }

@@ -532,7 +532,9 @@ impl Loader {
             Err(e) => { self.pm_error(tid, e); return RGN_ERROR; }
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let current = wm.ps_map[&hps].clip_region;
+        // Destroyed by another thread since it was checked: no panic
+        // (code review 2026-12-03).
+        let Some(current) = wm.ps_map.get(&hps).map(|ps| ps.clip_region) else { return RGN_ERROR };
         let base = wm.regions.get(current).cloned().unwrap_or_else(|| Arc::new(Region::infinite()));
         let Some(next) = Region::combine(&base, &rect, op) else {
             drop(wm);
@@ -566,7 +568,9 @@ impl Loader {
             (super::pm_xform::device_coord(vx), super::pm_xform::device_coord(vy))
         };
         let mut wm = self.shared.window_mgr.lock_or_recover();
-        let current = wm.ps_map[&hps].clip_region;
+        // Destroyed by another thread since it was checked: no panic
+        // (code review 2026-12-03).
+        let Some(current) = wm.ps_map.get(&hps).map(|ps| ps.clip_region) else { return RGN_ERROR };
         if let Some(r) = wm.regions.get(current) {
             let mut moved = (**r).clone();
             moved.offset(dx, dy);
@@ -652,7 +656,9 @@ impl Loader {
         if !self.check_hps(tid, hps) { return ApiResult::Normal(RGN_ERROR); }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let update = wm.update_region(hwnd);
-        let current = wm.ps_map[&hps].clip_region;
+        // Destroyed by another thread since it was checked: no panic
+        // (code review 2026-12-03).
+        let Some(current) = wm.ps_map.get(&hps).map(|ps| ps.clip_region) else { return ApiResult::Normal(RGN_ERROR) };
         if update.is_empty() {
             return ApiResult::Normal(rgn_value(wm.effective_clip(hps).complexity()));
         }

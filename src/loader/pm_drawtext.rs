@@ -105,24 +105,29 @@ fn halftone(a: u32, b: u32) -> u32 {
 }
 
 /// Where the text goes in `rc` (boundary inside): the left end and baseline.
+/// Computed in i64 and clamped: the rectangle is the guest's (code review
+/// 2026-12-03: i32::MIN..i32::MAX overflowed).
 fn place(rc: &Rectl, flags: u32, text_w: i32, ascent: i32, descent: i32) -> (i32, i32) {
-    let avail_w = rc.x_right - rc.x_left + 1;
-    let avail_h = rc.y_top - rc.y_bottom + 1;
+    let (l, r, b, t) = (i64::from(rc.x_left), i64::from(rc.x_right), i64::from(rc.y_bottom), i64::from(rc.y_top));
+    let (text_w, ascent, descent) = (i64::from(text_w), i64::from(ascent), i64::from(descent));
+    let avail_w = r - l + 1;
+    let avail_h = t - b + 1;
     let x = if flags & DT_RIGHT != 0 {
-        rc.x_right + 1 - text_w
+        r + 1 - text_w
     } else if flags & DT_CENTER != 0 {
-        rc.x_left + (avail_w - text_w) / 2
+        l + (avail_w - text_w) / 2
     } else {
-        rc.x_left
+        l
     };
     let y = if flags & DT_BOTTOM != 0 {
-        rc.y_bottom + descent
+        b + descent
     } else if flags & DT_VCENTER != 0 {
-        rc.y_bottom + (avail_h - (ascent + descent)) / 2 + descent
+        b + (avail_h - (ascent + descent)) / 2 + descent
     } else {
-        rc.y_top + 1 - ascent
+        t + 1 - ascent
     };
-    (x, y)
+    let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    (clamp(x), clamp(y))
 }
 
 impl super::Loader {
@@ -147,7 +152,8 @@ impl super::Loader {
         };
         let measure = |b: &[u8]| font::text_width(&shown(b).0, font);
 
-        let layout = layout_line(&bytes, flags & DT_WORDBREAK != 0, rc.x_right - rc.x_left + 1, measure);
+        let layout = layout_line(&bytes, flags & DT_WORDBREAK != 0,
+                                 rc.x_right.saturating_sub(rc.x_left).saturating_add(1), measure);
         let (text, mark) = shown(&bytes[..layout.drawn]);
         let m = font::metrics(font);
         let text_w = font::text_width(&text, font);
@@ -164,7 +170,9 @@ impl super::Loader {
             (t.color, t.back_color)
         } else {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let ps = &wm.ps_map[&hps];
+            // The PS may have been destroyed by another thread since it was
+            // checked (code review 2026-12-03: indexing panicked).
+            let Some(ps) = wm.ps_map.get(&hps) else { return ApiResult::Normal(0) };
             (ps.resolve_color(fore), ps.resolve_color(back))
         };
         let fg = if flags & DT_HALFTONE != 0 { halftone(fg, bg) } else { fg };
@@ -266,6 +274,10 @@ mod tests {
         assert_eq!(place(&rc, DT_LEFT | DT_TOP, 30, 12, 4), (10, 48));
         assert_eq!(place(&rc, DT_RIGHT | DT_BOTTOM, 30, 12, 4), (80, 24));
         assert_eq!(place(&rc, DT_CENTER | DT_VCENTER, 30, 12, 4), (45, 36));
+        // The widest rectangle a guest can give: no overflow.
+        let all = Rectl::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
+        let _ = place(&all, DT_RIGHT | DT_VCENTER, 30, 12, 4);
+        let _ = place(&all, DT_CENTER | DT_BOTTOM, i32::MAX, i32::MAX, i32::MAX);
     }
 
     #[test]
