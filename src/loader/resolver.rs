@@ -54,6 +54,7 @@ const FLAG_RD: u16 = 0x0100;
 /// TC, "truncated": in the header's third byte.
 const FLAG_TC_BYTE2: u8 = 0x02;
 const RCODE_MASK: u8 = 0x0F;
+pub const RCODE_SERVFAIL: u8 = 2;
 pub const RCODE_NXDOMAIN: u8 = 3;
 /// `res_mkquery`'s only op Warpine builds.
 pub const QUERY: u32 = 0;
@@ -261,6 +262,52 @@ pub fn tcp_exchange(msg: &[u8], server: SocketAddr, wait: Duration, stop: &dyn F
     let mut reply = vec![0u8; usize::from(u16::from_be_bytes(len))];
     read(&mut reply)?;
     (reply.len() >= HEADER_LEN && reply[0..2] == msg[0..2]).then_some(reply)
+}
+
+/// Most host resolver calls left running after their caller gave up
+/// (code review 2026-12-03); more fail at once.
+const MAX_ABANDONED_LOOKUPS: usize = 8;
+/// How often a waiting resolver call checks `stop`.
+const LOOKUP_SLICE: Duration = Duration::from_millis(50);
+
+static RUNNING_LOOKUPS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// Run `lookup`, a call into the host's resolver (`getaddrinfo`,
+/// `getnameinfo`), which can take minutes and no signal stops, on a thread
+/// of its own; `None` when `stop` says so first (the thread finishes by
+/// itself) or too many such threads run already (code review 2026-12-03:
+/// gethostbyname could not be interrupted).
+pub fn interruptible<T: Send + 'static>(lookup: impl FnOnce() -> T + Send + 'static, stop: &dyn Fn() -> bool) -> Option<T> {
+    use std::sync::atomic::Ordering;
+    if RUNNING_LOOKUPS.fetch_add(1, Ordering::AcqRel) >= MAX_ABANDONED_LOOKUPS {
+        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+        return None;
+    }
+    let (tx, rx) = std::sync::mpsc::channel();
+    let spawned = std::thread::Builder::new().name("resolver".into()).spawn(move || {
+        let _ = tx.send(lookup());
+        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+    });
+    if spawned.is_err() {
+        RUNNING_LOOKUPS.fetch_sub(1, Ordering::AcqRel);
+        return None;
+    }
+    loop {
+        match rx.recv_timeout(LOOKUP_SLICE) {
+            Ok(v) => return Some(v),
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => return None,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) if stop() => return None,
+            Err(_) => {}
+        }
+    }
+}
+
+/// The first IPv4 address the host's resolver gives `name` (/etc/hosts,
+/// then DNS, as `getaddrinfo` reads them).
+pub fn host_address(name: &str) -> Option<[u8; 4]> {
+    use std::net::ToSocketAddrs;
+    format!("{name}:0").to_socket_addrs().ok()?
+        .find_map(|a| match a { SocketAddr::V4(v4) => Some(v4.ip().octets()), _ => None })
 }
 
 /// Send `msg` to each of `servers` in turn, `ROUNDS` times over, and
@@ -492,6 +539,16 @@ mod tests {
         assert_eq!(search_names("host", &s), ["host.a.example", "host.b.example", "host"]);
         assert_eq!(search_names("w.org", &s), ["w.org", "w.org.a.example", "w.org.b.example"]);
         assert_eq!(search_names("abs.", &s), ["abs"]);
+    }
+
+    #[test]
+    fn an_interrupted_lookup_gives_up_at_once() {
+        let t = std::time::Instant::now();
+        let r = interruptible(|| { std::thread::sleep(Duration::from_secs(2)); 1 }, &|| true);
+        assert_eq!(r, None);
+        assert!(t.elapsed() < Duration::from_secs(1));
+        assert_eq!(interruptible(|| 7, &|| false), Some(7));
+        assert_eq!(host_address("127.0.0.1"), Some([127, 0, 0, 1]));
     }
 
     /// A reply from a local server answers; one with another id does not.

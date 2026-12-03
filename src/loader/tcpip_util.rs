@@ -140,6 +140,19 @@ const PROTOENT_BUF: u32 = 64;
 /// few dozen).
 const MAX_DNPTRS: u32 = 1024;
 
+/// The `h_errno` an answer's status (rcode, answer count) gives; `None`
+/// for answers. SERVFAIL may pass; FORMERR, NOTIMP and REFUSED will not
+/// (code review 2026-12-03: they said `TRY_AGAIN`).
+fn answer_error(status: Option<(u8, u16)>) -> Option<u32> {
+    match status {
+        None | Some((super::resolver::RCODE_SERVFAIL, _)) => Some(TRY_AGAIN),
+        Some((super::resolver::RCODE_NXDOMAIN, _)) => Some(HOST_NOT_FOUND),
+        Some((0, 0)) => Some(NO_DATA),
+        Some((0, _)) => None,
+        Some(_) => Some(NO_RECOVERY),
+    }
+}
+
 impl super::Loader {
     /// A NUL-terminated guest string's bytes (at most `MAX_DNAME * 4`).
     fn net_string(&self, p: u32) -> Option<Vec<u8>> {
@@ -466,12 +479,9 @@ impl super::Loader {
         let Some(a) = self.res_exchange(&q) else { return set(TRY_AGAIN) };
         let n = a.len().min(anslen as usize);
         if self.guest_write_bytes(answer, &a[..n]).is_none() { return set(NO_RECOVERY); }
-        match super::resolver::answer_status(&a, id) {
-            None => set(TRY_AGAIN),
-            Some((super::resolver::RCODE_NXDOMAIN, _)) => set(HOST_NOT_FOUND),
-            Some((0, 0)) => set(NO_DATA),
-            Some((0, _)) => a.len() as u32,
-            Some(_) => set(TRY_AGAIN),
+        match answer_error(super::resolver::answer_status(&a, id)) {
+            None => a.len() as u32,
+            Some(e) => set(e),
         }
     }
 
@@ -573,7 +583,8 @@ impl super::Loader {
     pub fn net_ioctl(&self, s: u32, cmd: u32, data: u32) -> u32 {
         use super::tcpip::{SOCE_FAULT, SOCE_INVAL};
         debug!("ioctl(s=0x{s:X}, cmd=0x{cmd:08X})");
-        let Some(fd) = self.socket_fd(s) else { return u32::MAX };
+        let Some(sock) = self.socket_fd(s) else { return u32::MAX };
+        let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
         let Some(req) = socket_ioctl(cmd) else { return self.socket_failure(SOCE_INVAL) };
         let result = match req {
             SocketIoctl::NonBlocking => {
@@ -710,6 +721,18 @@ mod tests {
 
     /// tcp_h_errno reports a failed lookup; setservent starts the services
     /// walk over (the host's database may be empty).
+    #[test]
+    fn answer_codes_give_their_h_errno() {
+        assert_eq!(answer_error(Some((0, 2))), None);
+        assert_eq!(answer_error(Some((0, 0))), Some(NO_DATA));
+        assert_eq!(answer_error(None), Some(TRY_AGAIN));
+        assert_eq!(answer_error(Some((2, 0))), Some(TRY_AGAIN), "SERVFAIL");
+        assert_eq!(answer_error(Some((3, 0))), Some(HOST_NOT_FOUND), "NXDOMAIN");
+        for rcode in [1, 4, 5] {
+            assert_eq!(answer_error(Some((rcode, 0))), Some(NO_RECOVERY), "FORMERR, NOTIMP, REFUSED");
+        }
+    }
+
     #[test]
     fn resolver_error_and_service_walk() {
         let loader = super::super::Loader::new_mock();

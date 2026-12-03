@@ -9,7 +9,6 @@
 // A call that waits (accept, connect, recv, send) polls in slices and gives
 // up with EINTR when the program is asked to stop (Ctrl+C, HALT).
 
-use std::net::ToSocketAddrs;
 use std::time::Duration;
 
 use super::mutex_ext::MutexExt;
@@ -66,6 +65,33 @@ fn wait(fd: i32, events: i16, stop: &dyn Fn() -> bool) -> Result<(), u32> {
     }
 }
 
+/// `SockSend`: `data` in pieces that do not wait, waiting for room
+/// between them, so that HALT stops a send to a peer that reads nothing
+/// (code review 2026-12-03). A socket set non-blocking sends what fits
+/// once. A failure after some bytes went gives their count.
+fn send_all(fd: i32, data: &[u8], flags: i32, stop: &dyn Fn() -> bool) -> SockReply {
+    // SAFETY: F_GETFL only reads the descriptor's flags.
+    let nonblocking = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
+    let mut done = 0usize;
+    loop {
+        if let Err(e) = wait(fd, libc::POLLOUT, stop) {
+            return if done > 0 { ok(done as i64) } else { fail(e) };
+        }
+        let rest = &data[done..];
+        // SAFETY: `rest` is a live buffer of its own length.
+        let n = unsafe {
+            libc::send(fd, rest.as_ptr() as *const libc::c_void, rest.len(), flags | libc::MSG_NOSIGNAL | libc::MSG_DONTWAIT)
+        };
+        if n < 0 {
+            let again = std::io::Error::last_os_error().kind() == std::io::ErrorKind::WouldBlock;
+            if again && !nonblocking { continue; }
+            return if done > 0 { ok(done as i64) } else { fail(errno()) };
+        }
+        done += n as usize;
+        if done >= data.len() || nonblocking { return ok(done as i64); }
+    }
+}
+
 /// Run `call` on the process's sockets.
 pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) -> SockReply {
     let fd_of = |s: i64| u32::try_from(s).ok().and_then(|h| shared.socket_mgr.lock_or_recover().lookup(h));
@@ -78,7 +104,8 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             ok(i64::from(shared.socket_mgr.lock_or_recover().alloc(fd)))
         }
         SockCall::Bind { s, addr } | SockCall::Connect { s, addr } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             let sa = sockaddr(addr);
             let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
             let ptr = &sa as *const _ as *const libc::sockaddr;
@@ -109,12 +136,14 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             result.map_or_else(fail, |()| ok(0))
         }
         SockCall::Listen { s, backlog } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             // SAFETY: listen on our own descriptor.
             if unsafe { libc::listen(fd, backlog) } == 0 { ok(0) } else { fail(errno()) }
         }
         SockCall::Accept { s } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             if let Err(e) = wait(fd, libc::POLLIN, stop) { return fail(e); }
             // SAFETY: an all-zero sockaddr_in is valid; its size is passed.
             let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
@@ -125,14 +154,13 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             SockReply { rc: i64::from(h), addr: Some(from_sockaddr(&sa)), ..Default::default() }
         }
         SockCall::Send { s, data, flags } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
-            if let Err(e) = wait(fd, libc::POLLOUT, stop) { return fail(e); }
-            // SAFETY: `data` is a live buffer of its own length.
-            let n = unsafe { libc::send(fd, data.as_ptr() as *const libc::c_void, data.len(), flags | libc::MSG_NOSIGNAL) };
-            if n < 0 { fail(errno()) } else { ok(n as i64) }
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
+            send_all(fd, &data, flags, stop)
         }
         SockCall::Recv { s, len, flags } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             if let Err(e) = wait(fd, libc::POLLIN, stop) { return fail(e); }
             let mut buf = vec![0u8; len.min(MAX_RECV)];
             // SAFETY: `buf` is a live buffer of its own length.
@@ -142,18 +170,19 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             SockReply { rc: n as i64, data: buf, ..Default::default() }
         }
         SockCall::Shutdown { s, how } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             // SAFETY: shutdown on our own descriptor.
             if unsafe { libc::shutdown(fd, how) } == 0 { ok(0) } else { fail(errno()) }
         }
         SockCall::Close { s } => {
             let fd = u32::try_from(s).ok().and_then(|h| shared.socket_mgr.lock_or_recover().remove(h));
             let Some(fd) = fd else { return fail(EBADF) };
-            // SAFETY: the descriptor was ours and is forgotten now.
-            if unsafe { libc::close(fd) } == 0 { ok(0) } else { fail(errno()) }
+            match super::tcpip::close_socket(fd) { Ok(()) => ok(0), Err(e) => fail(errno_to_soce(e).max(0) as u32) }
         }
         SockCall::PeerName { s } | SockCall::SockName { s } => {
-            let Some(fd) = fd_of(s) else { return fail(EBADF) };
+            let Some(sock) = fd_of(s) else { return fail(EBADF) };
+            let fd = std::os::fd::AsRawFd::as_raw_fd(&*sock);
             // SAFETY: an all-zero sockaddr_in is valid; its size is passed.
             let mut sa: libc::sockaddr_in = unsafe { std::mem::zeroed() };
             let mut len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
@@ -171,8 +200,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             // %ETC%\HOSTS first, then the host's resolver, as gethostbyname.
             let own = etc_hosts(shared, etc.as_deref()).and_then(|h| super::resolver::hosts_by_name(&h, &text));
             let found = own.map(|(n, a)| (n.into_bytes(), a)).or_else(|| {
-                format!("{text}:0").to_socket_addrs().ok()
-                    .and_then(|mut a| a.find_map(|a| match a { std::net::SocketAddr::V4(v4) => Some(v4.ip().octets()), _ => None }))
+                super::resolver::interruptible(move || super::resolver::host_address(&text), stop).flatten()
                     .map(|a| (name.clone(), a))
             });
             match found {
@@ -183,7 +211,7 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
         SockCall::HostByAddr { addr, etc } => {
             // %ETC%\HOSTS, then the host's own resolver, as gethostbyaddr.
             let own = etc_hosts(shared, etc.as_deref()).and_then(|h| super::resolver::hosts_by_addr(&h, addr));
-            match own.or_else(|| super::tcpip::reverse_name(addr)) {
+            match own.or_else(|| super::resolver::interruptible(move || super::tcpip::reverse_name(addr), stop).flatten()) {
                 Some(name) => SockReply { rc: 0, host: Some(HostEntry { name: name.into_bytes(), aliases: Vec::new(), addr }), ..Default::default() },
                 None => SockReply { rc: 1, h_errno: HOST_NOT_FOUND, ..Default::default() },
             }
@@ -201,4 +229,36 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
 fn etc_hosts(shared: &SharedState, etc: Option<&[u8]>) -> Option<Vec<u8>> {
     let etc = String::from_utf8_lossy(etc?).into_owned();
     super::tcpip_util::read_etc_file(shared, &etc, super::tcpip_util::ETC_HOSTS)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Code review 2026-12-03: a SockSend to a peer that reads nothing
+    /// stops at HALT with the bytes sent so far.
+    #[test]
+    fn a_send_to_a_peer_that_reads_nothing_stops_at_halt() {
+        let mut fds = [0; 2];
+        // SAFETY: socketpair writes two new descriptors into `fds`.
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) }, 0);
+        let start = std::time::Instant::now();
+        let stop = || start.elapsed() > std::time::Duration::from_millis(200);
+        let r = send_all(fds[0], &vec![0u8; 64 << 20], 0, &stop);
+        assert!(start.elapsed() < std::time::Duration::from_secs(10), "stopped");
+        assert!(r.rc > 0 && (r.rc as usize) < 64 << 20, "the bytes sent before HALT: {}", r.rc);
+        // SAFETY: closing our own descriptors.
+        unsafe { libc::close(fds[0]); libc::close(fds[1]); }
+    }
+
+    #[test]
+    fn a_send_the_peer_takes_goes_whole() {
+        let mut fds = [0; 2];
+        // SAFETY: as above.
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) }, 0);
+        let r = send_all(fds[0], b"hello", 0, &|| false);
+        assert_eq!(r.rc, 5);
+        // SAFETY: as above.
+        unsafe { libc::close(fds[0]); libc::close(fds[1]); }
+    }
 }

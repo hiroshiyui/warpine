@@ -37,8 +37,9 @@
 //   These mirror BSD errno values but diverge at EWOULDBLOCK and above.
 
 use std::collections::HashMap;
-use std::net::ToSocketAddrs;
 use std::sync::atomic::{AtomicI32, Ordering};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd};
+use std::sync::Arc;
 
 use tracing::{debug, warn};
 
@@ -214,8 +215,12 @@ const SCRATCH_SIZE: u32 = 3 * SCRATCH_REGION;
 
 /// Tracks live OS/2 socket handles → Linux fd mappings and per-process state.
 pub struct SocketManager {
-    /// OS/2 socket handle → Linux file descriptor.
-    sockets: HashMap<u32, i32>,
+    /// OS/2 socket handle → Linux file descriptor, shared with the calls
+    /// using it: `soclose` only forgets the handle, and the descriptor
+    /// closes when the last call using it is done (code review 2026-12-03:
+    /// a number used after the lock was dropped could meanwhile name a
+    /// descriptor opened elsewhere).
+    sockets: HashMap<u32, Arc<OwnedFd>>,
     next_handle: u32,
     /// Error code from the last failed socket call (returned by sock_errno).
     pub last_sock_errno: AtomicI32,
@@ -271,21 +276,25 @@ impl SocketManager {
         }
     }
 
-    /// Allocate a new OS/2 socket handle wrapping `fd`. Returns the handle.
+    /// Allocate a new OS/2 socket handle owning `fd`, a descriptor nothing
+    /// else owns. Returns the handle.
     pub fn alloc(&mut self, fd: i32) -> u32 {
         let h = self.next_handle;
         self.next_handle += 1;
-        self.sockets.insert(h, fd);
+        // SAFETY: the caller hands over a new descriptor nothing else owns.
+        self.sockets.insert(h, Arc::new(unsafe { OwnedFd::from_raw_fd(fd) }));
         h
     }
 
-    /// Look up the Linux fd for an OS/2 socket handle.
-    pub fn lookup(&self, h: u32) -> Option<i32> {
-        self.sockets.get(&h).copied()
+    /// The descriptor of an OS/2 socket handle; it stays open while the
+    /// returned reference lives.
+    pub fn lookup(&self, h: u32) -> Option<Arc<OwnedFd>> {
+        self.sockets.get(&h).cloned()
     }
 
-    /// Remove the handle mapping (does NOT close the fd; caller must do that).
-    pub fn remove(&mut self, h: u32) -> Option<i32> {
+    /// Forget handle `h`; its descriptor closes with the last reference
+    /// (see [`close_socket`]).
+    pub fn remove(&mut self, h: u32) -> Option<Arc<OwnedFd>> {
         self.ping.remove(&h);
         self.sockets.remove(&h)
     }
@@ -396,6 +405,26 @@ pub fn errno_to_soce(errno: i32) -> i32 {
     }
 }
 
+/// The `MSG_*` flags OS/2's `<sys/socket.h>` defines (TCP/IP 4.0), which
+/// have the same values on Linux. Other bits are dropped (code review
+/// 2026-12-03): Linux gives them other meanings — OS/2 programs' 0x40
+/// would be Linux's `MSG_DONTWAIT`, 0x100 its `MSG_WAITALL`, a wait no
+/// signal stops.
+const GUEST_MSG_FLAGS: u32 = (libc::MSG_OOB | libc::MSG_PEEK | libc::MSG_DONTROUTE) as u32;
+
+fn guest_msg_flags(flags: u32) -> u32 {
+    flags & GUEST_MSG_FLAGS
+}
+
+/// Close a socket `remove` took out of the table: at once, reporting
+/// `close`'s error, when no call uses it any more; else when the last one
+/// is done.
+pub(crate) fn close_socket(fd: Arc<OwnedFd>) -> Result<(), i32> {
+    let Ok(fd) = Arc::try_unwrap(fd) else { return Ok(()) };
+    // SAFETY: closing a descriptor we own and give up here.
+    if unsafe { libc::close(fd.into_raw_fd()) } == 0 { Ok(()) } else { Err(last_errno()) }
+}
+
 /// Read the last Linux errno (after a failed syscall).
 fn last_errno() -> i32 {
     std::io::Error::last_os_error().raw_os_error().unwrap_or(SOCE_INVAL)
@@ -415,7 +444,7 @@ impl super::Loader {
     /// The MutexGuard from `lock_or_recover()` used for the lookup is **dropped
     /// before this function returns**, so callers are free to call
     /// `lock_or_recover()` again with no risk of self-deadlock.
-    fn so_fd(&self, s: u32) -> Option<i32> {
+    fn so_fd(&self, s: u32) -> Option<Arc<OwnedFd>> {
         let fd_opt = self.shared.socket_mgr.lock_or_recover().lookup(s);
         // ^^^ MutexGuard dropped at the semicolon (Option<i32> is an owned value).
         if fd_opt.is_none() {
@@ -531,10 +560,8 @@ impl super::Loader {
                 return SOCK_ERROR;
             }
         };
-        let rc = unsafe { libc::close(fd) };
-        if rc != 0 {
-            let e = errno_to_soce(last_errno());
-            self.shared.socket_mgr.lock_or_recover().set_errno(e);
+        if let Err(e) = close_socket(fd) {
+            self.shared.socket_mgr.lock_or_recover().set_errno(errno_to_soce(e));
             return SOCK_ERROR;
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
@@ -562,7 +589,8 @@ impl super::Loader {
 
     pub fn so_bind(&self, s: u32, name_ptr: u32, namelen: u32) -> u32 {
         debug!("bind(s=0x{:X}, name=0x{:X}, namelen={})", s, name_ptr, namelen);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let addr_bytes = match self.read_sockaddr_in(name_ptr, namelen) {
             Ok(a) => a,
             Err(e) => {
@@ -586,7 +614,8 @@ impl super::Loader {
 
     pub fn so_connect(&self, s: u32, name_ptr: u32, namelen: u32) -> u32 {
         debug!("connect(s=0x{:X}, name=0x{:X}, namelen={})", s, name_ptr, namelen);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let addr_bytes = match self.read_sockaddr_in(name_ptr, namelen) {
             Ok(a) => a,
             Err(e) => {
@@ -638,7 +667,8 @@ impl super::Loader {
 
     pub fn so_listen(&self, s: u32, backlog: u32) -> u32 {
         debug!("listen(s=0x{:X}, backlog={})", s, backlog);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let rc = unsafe { libc::listen(fd, backlog as i32) };
         self.translate_rc(rc, SOCK_SUCCESS)
     }
@@ -703,7 +733,7 @@ impl super::Loader {
     }
 
     /// The Linux fd of socket `s` for `tcpip_util.rs` (`SOCEBADF` when none).
-    pub(crate) fn socket_fd(&self, s: u32) -> Option<i32> { self.so_fd(s) }
+    pub(crate) fn socket_fd(&self, s: u32) -> Option<Arc<OwnedFd>> { self.so_fd(s) }
 
     /// Record socket error `e` and return -1 (`tcpip_util.rs`).
     pub(crate) fn socket_failure(&self, e: i32) -> u32 { self.so_fail(e) }
@@ -714,14 +744,16 @@ impl super::Loader {
     /// `send` of host bytes on socket `s`, blocking as `send` does
     /// (`writev`).
     pub(crate) fn socket_send_bytes(&self, s: u32, data: &[u8]) -> u32 {
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         self.so_send_in_slices(fd, data, 0)
     }
 
     /// `recv` of up to `len` bytes on socket `s` into a host buffer,
     /// blocking as `recv` does (`readv`); `Err` holds the call's result.
     pub(crate) fn socket_recv_bytes(&self, s: u32, len: usize) -> Result<Vec<u8>, u32> {
-        let Some(fd) = self.so_fd(s) else { return Err(SOCK_ERROR); };
+        let Some(sock) = self.so_fd(s) else { return Err(SOCK_ERROR); };
+        let fd = sock.as_raw_fd();
         if let Err(e) = self.so_wait(fd, libc::POLLIN, 0) { return Err(self.so_fail(e)); }
         let mut buf = vec![0u8; len.min(MAX_SOCKET_BUF)];
         // SAFETY: `buf` is a host buffer whose own length is passed.
@@ -734,7 +766,8 @@ impl super::Loader {
 
     pub fn so_accept(&self, s: u32, addr_ptr: u32, addrlen_ptr: u32) -> u32 {
         debug!("accept(s=0x{:X}, addr=0x{:X}, addrlen_ptr=0x{:X})", s, addr_ptr, addrlen_ptr);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         if let Err(e) = self.so_wait(fd, libc::POLLIN, 0) { return self.so_fail(e); }
 
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
@@ -777,8 +810,13 @@ impl super::Loader {
 
     pub fn so_send(&self, s: u32, buf_ptr: u32, len: u32, flags: u32) -> u32 {
         debug!("send(s=0x{:X}, len={}, flags={})", s, len, flags);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let flags = guest_msg_flags(flags);
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let data = self.read_guest_bytes(buf_ptr, len as usize);
+        // A buffer the guest cannot read is SOCEFAULT, not a short send
+        // (code review 2026-12-03: it reported success).
+        if data.len() < (len as usize).min(MAX_SOCKET_BUF) { return self.so_fail(SOCE_FAULT); }
         self.note_ping_ident(s, &data);
         if self.so_waits_here(fd, libc::POLLOUT, flags) {
             return self.so_send_in_slices(fd, &data, flags);
@@ -832,9 +870,14 @@ impl super::Loader {
     pub fn so_sendto(&self, s: u32, buf_ptr: u32, len: u32, flags: u32,
                      to_ptr: u32, tolen: u32) -> u32 {
         debug!("sendto(s=0x{:X}, len={}, flags={}, tolen={})", s, len, flags, tolen);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let flags = guest_msg_flags(flags);
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         if let Err(e) = self.so_wait(fd, libc::POLLOUT, flags) { return self.so_fail(e); }
         let data = self.read_guest_bytes(buf_ptr, len as usize);
+        // A buffer the guest cannot read is SOCEFAULT, not a short send
+        // (code review 2026-12-03: it reported success).
+        if data.len() < (len as usize).min(MAX_SOCKET_BUF) { return self.so_fail(SOCE_FAULT); }
         self.note_ping_ident(s, &data);
         let sent = if to_ptr != 0 && tolen > 0 {
             let addr = match self.read_sockaddr_in(to_ptr, tolen) {
@@ -872,7 +915,9 @@ impl super::Loader {
 
     pub fn so_recv(&self, s: u32, buf_ptr: u32, len: u32, flags: u32) -> u32 {
         debug!("recv(s=0x{:X}, len={}, flags={})", s, len, flags);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let flags = guest_msg_flags(flags);
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let Some(mut buf) = self.so_recv_buffer(buf_ptr, len) else { return SOCK_ERROR; };
         if let Err(e) = self.so_wait(fd, libc::POLLIN, flags) { return self.so_fail(e); }
         if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
@@ -922,7 +967,9 @@ impl super::Loader {
     pub fn so_recvfrom(&self, s: u32, buf_ptr: u32, len: u32, flags: u32,
                        from_ptr: u32, fromlen_ptr: u32) -> u32 {
         debug!("recvfrom(s=0x{:X}, len={}, flags={})", s, len, flags);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let flags = guest_msg_flags(flags);
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let Some(mut buf) = self.so_recv_buffer(buf_ptr, len) else { return SOCK_ERROR; };
 
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
@@ -1004,7 +1051,8 @@ impl super::Loader {
 
     pub fn so_shutdown(&self, s: u32, how: u32) -> u32 {
         debug!("shutdown(s=0x{:X}, how={})", s, how);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let rc = unsafe { libc::shutdown(fd, how as i32) };
         self.translate_rc(rc, SOCK_SUCCESS)
     }
@@ -1015,7 +1063,8 @@ impl super::Loader {
 
     pub fn so_getsockname(&self, s: u32, name_ptr: u32, namelen_ptr: u32) -> u32 {
         debug!("getsockname(s=0x{:X})", s);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
         let rc = unsafe {
@@ -1044,7 +1093,8 @@ impl super::Loader {
 
     pub fn so_getpeername(&self, s: u32, name_ptr: u32, namelen_ptr: u32) -> u32 {
         debug!("getpeername(s=0x{:X})", s);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
         let rc = unsafe {
@@ -1074,7 +1124,8 @@ impl super::Loader {
     pub fn so_setsockopt(&self, s: u32, level: u32, optname: u32,
                          optval_ptr: u32, optlen: u32) -> u32 {
         debug!("setsockopt(s=0x{:X}, level={}, optname={}, optlen={})", s, level, optname, optlen);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let Some((level, optname)) = linux_sockopt(level, optname) else {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOPROTOOPT);
             return SOCK_ERROR;
@@ -1101,7 +1152,8 @@ impl super::Loader {
     pub fn so_getsockopt(&self, s: u32, level: u32, optname: u32,
                          optval_ptr: u32, optlen_ptr: u32) -> u32 {
         debug!("getsockopt(s=0x{:X}, level={}, optname={})", s, level, optname);
-        let Some(fd) = self.so_fd(s) else { return SOCK_ERROR; };
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
         let Some((level, optname)) = linux_sockopt(level, optname) else {
             self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_NOPROTOOPT);
             return SOCK_ERROR;
@@ -1186,12 +1238,15 @@ impl super::Loader {
         // One pollfd per socket and kind; every number must be an open socket.
         const EVENTS: [libc::c_short; 3] = [libc::POLLIN, libc::POLLOUT, libc::POLLPRI];
         let mut polls: Vec<libc::pollfd> = Vec::new();
+        // The descriptors stay open while they are polled.
+        let mut held: Vec<Arc<OwnedFd>> = Vec::new();
         {
             let mgr = self.shared.socket_mgr.lock_or_recover();
             for (list, events) in lists.iter().zip(EVENTS) {
                 for &s in list.iter().flatten() {
-                    let fd = *mgr.sockets.get(&s).ok_or(SOCE_NOTSOCK)?;
-                    polls.push(libc::pollfd { fd, events, revents: 0 });
+                    let sock = mgr.sockets.get(&s).ok_or(SOCE_NOTSOCK)?.clone();
+                    polls.push(libc::pollfd { fd: sock.as_raw_fd(), events, revents: 0 });
+                    held.push(sock);
                 }
             }
         }
@@ -1297,19 +1352,11 @@ impl super::Loader {
             return self.write_hostent_to_scratch(&name, ip);
         }
 
-        // Resolve via Rust's std::net (delegates to getaddrinfo on Linux).
-        let addr = match format!("{}:0", hostname).to_socket_addrs() {
-            Ok(mut addrs) => {
-                addrs.find_map(|a| match a { std::net::SocketAddr::V4(v4) => Some(*v4.ip()), _ => None })
-            }
-            Err(e) => {
-                warn!("gethostbyname(\"{}\") failed: {}", hostname, e);
-                None
-            }
-        };
-
-        let ip = match addr {
-            Some(ip) => ip.octets(),
+        // The host's resolver (getaddrinfo), which a signal interrupts.
+        let name = hostname.clone();
+        let stop = || self.interrupted() || self.shutting_down();
+        let ip = match super::resolver::interruptible(move || super::resolver::host_address(&name), &stop).flatten() {
+            Some(ip) => ip,
             None => {
                 let mut sockets = self.shared.socket_mgr.lock_or_recover();
                 sockets.set_errno(SOCE_HOSTUNREACH);
@@ -1345,7 +1392,8 @@ impl super::Loader {
         // gethostbyaddr says.
         let own = self.etc_file(super::tcpip_util::ETC_HOSTS)
             .and_then(|text| super::resolver::hosts_by_addr(&text, ip));
-        match own.or_else(|| reverse_name(ip)) {
+        let stop = || self.interrupted() || self.shutting_down();
+        match own.or_else(|| super::resolver::interruptible(move || reverse_name(ip), &stop).flatten()) {
             Some(hostname) => self.write_hostent_to_scratch(&hostname, ip),
             None => {
                 let mut sockets = self.shared.socket_mgr.lock_or_recover();
@@ -1709,24 +1757,50 @@ mod tests {
 
     // ── SocketManager ─────────────────────────────────────────────────────────
 
+    /// A new descriptor of this test process, for the table to own.
+    fn test_fd() -> i32 {
+        // SAFETY: plain socket(2); the table takes ownership.
+        let fd = unsafe { libc::socket(libc::AF_UNIX, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, 0) };
+        assert!(fd >= 0);
+        fd
+    }
+
     #[test]
     fn test_socket_manager_alloc_lookup_remove() {
         let mut mgr = SocketManager::new();
-        let h1 = mgr.alloc(5);
-        let h2 = mgr.alloc(7);
-        assert_eq!(mgr.lookup(h1), Some(5));
-        assert_eq!(mgr.lookup(h2), Some(7));
-        assert_eq!(mgr.remove(h1), Some(5));
-        assert_eq!(mgr.lookup(h1), None);
-        assert_eq!(mgr.lookup(h2), Some(7));
+        let (f1, f2) = (test_fd(), test_fd());
+        let h1 = mgr.alloc(f1);
+        let h2 = mgr.alloc(f2);
+        assert_eq!(mgr.lookup(h1).map(|f| f.as_raw_fd()), Some(f1));
+        assert_eq!(mgr.lookup(h2).map(|f| f.as_raw_fd()), Some(f2));
+        assert_eq!(mgr.remove(h1).map(|f| f.as_raw_fd()), Some(f1));
+        assert!(mgr.lookup(h1).is_none());
+        assert_eq!(mgr.lookup(h2).map(|f| f.as_raw_fd()), Some(f2));
+    }
+
+    /// Code review 2026-12-03: a socket closed while another call uses it
+    /// stays open until that call is done, so its number cannot meanwhile
+    /// name a descriptor opened elsewhere.
+    #[test]
+    fn a_socket_in_use_closes_when_its_last_user_is_done() {
+        let mut mgr = SocketManager::new();
+        let fd = test_fd();
+        let h = mgr.alloc(fd);
+        let in_use = mgr.lookup(h).unwrap();
+        let removed = mgr.remove(h).unwrap();
+        assert_eq!(close_socket(removed), Ok(()));
+        // SAFETY: fcntl(F_GETFD) only asks whether `fd` is open.
+        assert!(unsafe { libc::fcntl(fd, libc::F_GETFD) } >= 0, "still open while in use");
+        assert_eq!(Arc::strong_count(&in_use), 1, "the last user");
+        assert_eq!(close_socket(in_use), Ok(()), "closed by its last user");
     }
 
     #[test]
     fn test_socket_manager_handle_starts_at_0xa000() {
         let mut mgr = SocketManager::new();
-        let h = mgr.alloc(3);
+        let h = mgr.alloc(test_fd());
         assert_eq!(h, 0xA000);
-        let h2 = mgr.alloc(4);
+        let h2 = mgr.alloc(test_fd());
         assert_eq!(h2, 0xA001);
     }
 
@@ -1743,7 +1817,7 @@ mod tests {
     #[test]
     fn test_socket_manager_remove_unknown_returns_none() {
         let mut mgr = SocketManager::new();
-        assert_eq!(mgr.remove(0xDEAD), None);
+        assert!(mgr.remove(0xDEAD).is_none());
     }
 
     // ── sock_init / sock_errno via Loader::new_mock ───────────────────────────
@@ -1777,7 +1851,7 @@ mod tests {
         assert_ne!(h, SOCK_ERROR);
         let fd = loader.shared.socket_mgr.lock_or_recover().lookup(h).unwrap();
         // SAFETY: fcntl F_GETFD on an open descriptor.
-        let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+        let flags = unsafe { libc::fcntl(fd.as_raw_fd(), libc::F_GETFD) };
         assert_eq!(flags & libc::FD_CLOEXEC, libc::FD_CLOEXEC);
         loader.so_close(h);
     }
