@@ -4,8 +4,12 @@ Applications that come with Warpine (ADR-0148): OS/2 programs of our own, built 
 
 | Application | What it is |
 |---|---|
-| [`textedit`](textedit/) | **Text Editor** (`TEXTEDIT.EXE`): a plain text editor on an MLE — New, Open, Save, Save as (the standard file dialog), asking to save changes; Undo, Cut, Copy, Paste, Delete, Select all, Find and Find next; Word wrap and Font (the standard font dialog). A file named on the command line opens at start. |
+| [`textedit`](textedit/) | **Text Editor** (`TEXTEDIT.EXE`): a plain text editor on an MLE — New, Open, Save, Save as (the standard file dialog), asking to save changes; Undo, Cut, Copy, Paste, Delete, Select all, Find and Find next; Word wrap and Font (the standard font dialog); help panels (`TEXTEDIT.HLP`, from `textedit.ipf`: General help, Keys help, Help index, and F1). A file named on the command line opens at start. |
 
-Build them with `make -C apps` (after `cargo build --bin lx_link --bin os2rc`; `make -C apps CC=clang` for clang), then run one with `warpine apps/textedit/textedit.exe [file]`. Putting them onto drive C: and into the Workplace Shell waits for its Workplace Shell process (`doc/TODOs.md`).
+Build them with `make -C apps` (after `cargo build --bin lx_link --bin os2rc`; `make -C apps CC=clang` for clang), then run one with `warpine apps/textedit/textedit.exe [file]`.
+
+**Installing** (ADR-0150): `make -C apps install` copies each application with its help library to `C:\WARPINE\APPS\<NAME>\` on Warpine's drive C (`$XDG_DATA_HOME/warpine/drive_c`; `DRIVE_C=...` names another). Run it from there to have its help: `warpine ~/.local/share/warpine/drive_c/WARPINE/APPS/TEXTEDIT/TEXTEDIT.EXE`. Run from the build directory, its Help items say help is not installed. Workplace Shell objects for the applications wait for the Workplace Shell process (`doc/TODOs.md`).
+
+The help library `textedit.hlp` is committed; after editing `textedit.ipf`, rebuild it with `make -C apps/textedit help` (the pinned Open Watcom `wipfc`, `./vendor/setup_watcom.sh`).
 
 The file manager is the Workplace Shell itself: its folders.

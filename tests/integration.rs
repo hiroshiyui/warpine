@@ -2978,7 +2978,9 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
 /// on C:\NOTE.TXT, Ctrl+End and typing append a line, Ctrl+S saves it,
 /// Ctrl+F finds a word ignoring case, and Alt+F4 closes the unchanged text
 /// at once; a second run types at the start, and Alt+F4's "save the
-/// changes?" box saves on Enter (Yes).
+/// changes?" box saves on Enter (Yes). Then `make install` puts it on
+/// drive C with its help library, and F1 shows a help panel (golden
+/// picture `textedit_help`).
 #[test]
 fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
@@ -3020,7 +3022,37 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         run("1200 text Zero\n1600 key alt+f4\n2400 key enter\n20000 quit\n");
         assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
                 "{compiler}: saved through the prompt");
+        // ADR-0150: installed on drive C with its help library, F1 on the
+        // text shows the help table's panel for it (Editing text).
+        let out = Command::new("make").args(["-s", "-C", "apps/textedit", "install"]).args(&vars)
+            .arg(format!("DRIVE_C={}", drive_c.display())).output().expect("run make install");
+        assert!(out.status.success(), "make install ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        let installed = drive_c.join("WARPINE/APPS/TEXTEDIT");
+        assert!(installed.join("TEXTEDIT.HLP").is_file(), "{compiler}: the help library beside the program");
+        let exe = installed.join("TEXTEDIT.EXE");
+        let home = home.to_str().unwrap();
+        check_gui_golden_with("textedit_help", exe.to_str().unwrap(), "1500 key f1\n3000 dump {dump}\n3100 quit\n",
+                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], compiler == "gcc");
     }
+}
+
+/// The Text Editor's help library (ADR-0150): `apps/textedit/textedit.hlp`
+/// is what the pinned wipfc compiles from `textedit.ipf`, byte for byte.
+#[test]
+fn textedit_hlp_matches_its_ipf_source() {
+    let watcom = Path::new("vendor/watcom").canonicalize();
+    let Ok(watcom) = watcom else { return };
+    let wipfc = watcom.join("binl64/wipfc");
+    if !wipfc.exists() { return; }
+    let dir = tempfile::tempdir().unwrap();
+    let source = Path::new("apps/textedit/textedit.ipf").canonicalize().unwrap();
+    let ok = Command::new(&wipfc).arg("-q").arg(&source).args(["-o", "textedit.hlp"])
+        .current_dir(dir.path()).env("WATCOM", &watcom).env("WIPFC", watcom.join("wipfc"))
+        .status().unwrap().success();
+    assert!(ok, "wipfc compiled the library");
+    let built = std::fs::read(dir.path().join("textedit.hlp")).unwrap();
+    let committed = std::fs::read("apps/textedit/textedit.hlp").unwrap();
+    assert!(built == committed, "apps/textedit/textedit.hlp is stale: run make -C apps/textedit help");
 }
 
 /// wps_object_test (ADR-0129): the SDK's WPObject (libwps, built with

@@ -21,7 +21,7 @@ The editor needs a home in the tree, a build and, later, a way onto users' drive
 
 **2. How they are tested.** Each application has a scripted integration test, which drives it under a GUI script as the samples are driven: the steps a user takes, then checks on the files it wrote and on golden pictures. An application has no ok/FAIL lines of its own. The API calls it relies on get their own Open Watcom sample, as any API change does.
 
-**3. Shipping is not decided yet.** Putting the applications onto drive C: (for example `C:\WARPINE\APPS`) and showing them as Workplace program objects waits for the Workplace Shell process and self-contained application bundles (`doc/TODOs.md`). Until then they are run from the build directory.
+**3. Shipping is not decided yet** (decided by ADR-0150: `C:\WARPINE\APPS\<NAME>`, `make -C apps install`). Putting the applications onto drive C: (for example `C:\WARPINE\APPS`) and showing them as Workplace program objects waits for the Workplace Shell process and self-contained application bundles (`doc/TODOs.md`). Until then they are run from the build directory.
 
 **4. The text editor** (`apps/textedit`, `TEXTEDIT.EXE`, titled "Text Editor").
 - **Look and name:** its own; it does not copy IBM's System Editor (`E.EXE`) or the Enhanced Editor, in name, look or keys beyond the PM conventions.

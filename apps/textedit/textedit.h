@@ -26,6 +26,22 @@
 
 #define IDM_HELP       400
 #define IDM_ABOUT      401
+#define IDM_HELPGENERAL 402
+#define IDM_HELPKEYS   403
+#define IDM_HELPINDEX  404
+
+/* The help table, and the panels of textedit.ipf (ADR-0150). */
+#define HELP_TABLE     500
+#define HELP_SUBTABLE  501
+#define PANEL_GENERAL  1
+#define PANEL_KEYS     2
+#define PANEL_FILES    10
+#define PANEL_EDITING  11
+#define PANEL_FINDING  12
+#define PANEL_OPTIONS  13
+
+/* The text's window. */
+#define ID_MLE         10
 
 /* The Find dialog. */
 #define IDD_FIND_TEXT  20

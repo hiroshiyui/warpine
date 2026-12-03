@@ -12,8 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **Controls and menus follow the system colours** (ADR-0149 addendum): the built-in controls (faces, fields, scroll-bar shafts, selections, dialogs) and menu bars, pull-downs and pop-up menus draw in the system colour table, so `WinSetSysColors` changes them, and every visible built-in control repaints. The desktop background and a session-wide table are left for an ADR. New sample `pm_syscolor_test` (9 checks) and the golden picture `pm_syscolor_test`.
 
+- **Applications on drive C** (ADR-0150): `make -C apps install` puts each of Warpine's applications, with its help library, in `C:\WARPINE\APPS\<NAME>\` on Warpine's drive C. The Text Editor has help panels of its own (`textedit.ipf`, compiled by the pinned `wipfc` into the committed `textedit.hlp`): General help, Keys help, Help index, and F1 through a help table; run from the build directory, its Help items say help is not installed. Golden picture `textedit_help`; `textedit_hlp_matches_its_ipf_source` keeps the library in step with its source.
+
+### Changed
+
+- A program whose executable lies on a drive reports its path there as its module name and `argv[0]` (`C:\WARPINE\APPS\TEXTEDIT\TEXTEDIT.EXE`), so it can find its files beside it; DLLs beside it report its directory. An executable outside the drives is still `C:\NAME.EXE` (ADR-0150).
+
 ### Fixed
 
+- The help window took the focus without telling the window that had it, which went on showing its caret; the focus now moves as `WinSetFocus` moves it.
 - `WinSetWindowText`, `WinSetDlgItemText` and `WinCreateWindow`'s text read at most 4096 bytes, so a longer text (an MLE's file) was cut; they now read up to 1 MB. Reading a C string for `MLM_INSERT` / `MLM_SEARCH` failed when the string ended less than its limit before memory the guest cannot read; it is now read a page at a time.
 
 ## [0.0.24] - 2026-12-03

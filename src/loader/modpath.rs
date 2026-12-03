@@ -109,11 +109,17 @@ fn has_wildcards(name: &str) -> bool {
 }
 
 impl super::Loader {
-    /// The executable's OS/2 name, as in its command line (`C:\NAME.EXE`).
+    /// The executable's OS/2 name, as in its command line: its path on the
+    /// drive it lies on (`C:\WARPINE\APPS\TEXTEDIT\TEXTEDIT.EXE`, ADR-0150),
+    /// else `C:\NAME.EXE`.
     pub(crate) fn os2_exe_path(&self) -> String {
         let exe_name = self.shared.exe_name.lock_or_recover().clone();
         if exe_name.is_empty() {
             return String::from("C:\\APP.EXE");
+        }
+        let on_drive = self.shared.drive_mgr.lock_or_recover().host_to_os2_path(Path::new(&exe_name));
+        if let Some(path) = on_drive.filter(|p| !p.ends_with('\\')) {
+            return path;
         }
         let basename = Path::new(&exe_name).file_name()
             .map(|f| f.to_string_lossy().to_uppercase())
@@ -127,7 +133,8 @@ impl super::Loader {
         let file = host.file_name()
             .map(|f| f.to_string_lossy().to_uppercase())
             .unwrap_or_else(|| format!("{name}.DLL"));
-        // Next to the executable: the executable's own directory (C:\).
+        // Next to the executable: the executable's own directory (C:\ for
+        // one outside the drives).
         let exe_name = self.shared.exe_name.lock_or_recover().clone();
         let exe_dir = Path::new(&exe_name).parent()
             .map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p })
@@ -136,7 +143,9 @@ impl super::Loader {
             .map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p })
             .and_then(|p| p.canonicalize().ok());
         if !exe_name.is_empty() && exe_dir.is_some() && exe_dir == dll_dir {
-            return format!("C:\\{file}");
+            let exe = self.os2_exe_path();
+            let dir = exe.rsplit_once('\\').map_or("C:", |(d, _)| d);
+            return format!("{dir}\\{file}");
         }
         if let Some(p) = self.shared.drive_mgr.lock_or_recover().host_to_os2_path(host) {
             return p;
@@ -413,10 +422,18 @@ mod tests {
         let (l, tmp) = loader();
         let exe = tmp.path().join("BIN/TOOL.EXE");
         *l.shared.exe_name.lock_or_recover() = exe.to_string_lossy().into_owned();
-        // Next to the executable: the executable's directory, C:\.
+        // Next to the executable: the executable's directory, C:\BIN.
         let beside = tmp.path().join("BIN/near.dll");
         std::fs::write(&beside, b"x").unwrap();
-        assert_eq!(l.dll_os2_path("NEAR", &beside.to_string_lossy()), "C:\\NEAR.DLL");
+        assert_eq!(l.dll_os2_path("NEAR", &beside.to_string_lossy()), "C:\\BIN\\NEAR.DLL");
+        // Next to an executable outside the drives: C:\.
+        let away = tempfile::TempDir::new().unwrap();
+        std::fs::write(away.path().join("APP.EXE"), b"x").unwrap();
+        std::fs::write(away.path().join("own.dll"), b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = away.path().join("APP.EXE").to_string_lossy().into_owned();
+        assert_eq!(l.os2_exe_path(), "C:\\APP.EXE");
+        assert_eq!(l.dll_os2_path("OWN", &away.path().join("own.dll").to_string_lossy()), "C:\\OWN.DLL");
+        *l.shared.exe_name.lock_or_recover() = exe.to_string_lossy().into_owned();
         // Elsewhere on drive C: its OS/2 path.
         let on_c = tmp.path().join("LIB/A.DLL");
         assert_eq!(l.dll_os2_path("A", &on_c.to_string_lossy()), "C:\\LIB\\A.DLL");
@@ -425,6 +442,25 @@ mod tests {
         let far = outside.path().join("far.dll");
         std::fs::write(&far, b"x").unwrap();
         assert_eq!(l.dll_os2_path("FAR", &far.to_string_lossy()), "C:\\OS2\\DLL\\FAR.DLL");
+    }
+
+    /// ADR-0150: a program on a drive knows where it is, and so do the
+    /// DLLs beside it.
+    #[test]
+    fn a_program_on_a_drive_reports_its_path_there() {
+        let (l, tmp) = loader();
+        std::fs::create_dir_all(tmp.path().join("WARPINE/APPS/TEXTEDIT")).unwrap();
+        let exe = tmp.path().join("WARPINE/APPS/TEXTEDIT/TEXTEDIT.EXE");
+        std::fs::write(&exe, b"x").unwrap();
+        *l.shared.exe_name.lock_or_recover() = exe.to_string_lossy().into_owned();
+        assert_eq!(l.os2_exe_path(), "C:\\WARPINE\\APPS\\TEXTEDIT\\TEXTEDIT.EXE");
+        assert_eq!(module_name(&l, EXE_MODULE_HANDLE, 260), Ok("C:\\WARPINE\\APPS\\TEXTEDIT\\TEXTEDIT.EXE".into()));
+        let beside = tmp.path().join("WARPINE/APPS/TEXTEDIT/near.dll");
+        std::fs::write(&beside, b"x").unwrap();
+        assert_eq!(l.dll_os2_path("NEAR", &beside.to_string_lossy()), "C:\\WARPINE\\APPS\\TEXTEDIT\\NEAR.DLL");
+        // Its own name starts it again.
+        assert_eq!(l.resolve_program("C:\\WARPINE\\APPS\\TEXTEDIT\\TEXTEDIT.EXE").map(|p| p.canonicalize().unwrap()),
+                   Some(exe.canonicalize().unwrap()));
     }
 
     #[test]

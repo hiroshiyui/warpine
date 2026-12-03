@@ -6,7 +6,9 @@
  * Save as... (the standard file dialog), Exit, each asking to save
  * changed text first; Edit: Undo, Cut, Copy, Paste, Delete, Select all,
  * Find... and Find next (MLM_SEARCH); Options: Word wrap, Font... (the
- * standard font dialog, applied as PP_FONTNAMESIZE); Help: About.
+ * standard font dialog, applied as PP_FONTNAMESIZE); Help: General help,
+ * Keys help, Help index and About, from TEXTEDIT.HLP beside the program
+ * (ADR-0150; F1 too, through the help table).
  *
  * The title is the file's name and the program's, with an asterisk while
  * the text is changed (MLM_QUERYCHANGED, followed through MLN_CHANGE).
@@ -25,7 +27,8 @@
 
 #define APP_TITLE   "Text Editor"
 #define CLIENT_CLASS "TextEditClient"
-#define ID_MLE      10
+/* The help library, beside the program. */
+#define HELP_FILE   "TEXTEDIT.HLP"
 /* The largest file opened (bytes). */
 #define MAX_FILE    ( 4 * 1024 * 1024 )
 
@@ -55,6 +58,60 @@ static void update_title( void )
 static void message( const char *text, ULONG style )
 {
     WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)APP_TITLE, 0, style | MB_MOVEABLE );
+}
+
+/* ---- Help (ADR-0150) ---- */
+
+static HWND help = NULLHANDLE;
+static char help_path[CCHMAXPATH] = "";
+
+/* The help library's path beside the program (its module name's
+ * directory); FALSE when it is not there. */
+static BOOL find_help_library( void )
+{
+    PTIB        tib;
+    PPIB        pib;
+    FILESTATUS3 fs;
+    char       *slash;
+
+    DosGetInfoBlocks( &tib, &pib );
+    if( DosQueryModuleName( pib->pib_hmte, sizeof( help_path ), help_path ) != NO_ERROR ) return( FALSE );
+    slash = strrchr( help_path, '\\' );
+    if( !slash || (size_t)( slash + 1 - help_path ) + sizeof( HELP_FILE ) > sizeof( help_path ) ) return( FALSE );
+    strcpy( slash + 1, HELP_FILE );
+    return( DosQueryPathInfo( help_path, FIL_STANDARD, &fs, sizeof( fs ) ) == NO_ERROR );
+}
+
+/* A help instance for the library and the help table, for the frame. */
+static void create_help( HAB hab )
+{
+    HELPINIT hinit;
+
+    if( !find_help_library() ) return;
+    memset( &hinit, 0, sizeof( hinit ) );
+    hinit.cb = sizeof( hinit );
+    hinit.phtHelpTable = (PHELPTABLE)MAKELONG( HELP_TABLE, 0xFFFF );
+    hinit.pszHelpWindowTitle = (PSZ)APP_TITLE " Help";
+    hinit.pszHelpLibraryName = help_path;
+    help = WinCreateHelpInstance( hab, &hinit );
+    if( help && !WinAssociateHelpInstance( help, frame ) ) {
+        WinDestroyHelpInstance( help );
+        help = NULLHANDLE;
+    }
+}
+
+/* `msg` to the help instance: HM_DISPLAY_HELP shows `panel`. */
+static void show_help( ULONG msg, USHORT panel )
+{
+    if( !help ) {
+        message( "Help is not installed: " HELP_FILE " is not beside the program.", MB_OK | MB_INFORMATION );
+        return;
+    }
+    if( msg == HM_DISPLAY_HELP ) {
+        WinSendMsg( help, HM_DISPLAY_HELP, MPFROMSHORT( panel ), MPFROMSHORT( HM_RESOURCEID ) );
+    } else {
+        WinSendMsg( help, msg, 0, 0 );
+    }
 }
 
 /* ---- Files ---- */
@@ -257,6 +314,9 @@ static void command( USHORT id )
     case IDM_FINDNEXT: find_next(); break;
     case IDM_WRAP:   toggle_wrap(); break;
     case IDM_FONT:   choose_font(); break;
+    case IDM_HELPGENERAL: show_help( HM_DISPLAY_HELP, PANEL_GENERAL ); break;
+    case IDM_HELPKEYS:    show_help( HM_DISPLAY_HELP, PANEL_KEYS ); break;
+    case IDM_HELPINDEX:   show_help( HM_HELP_INDEX, 0 ); break;
     case IDM_ABOUT:
         message( APP_TITLE "\n\nWarpine's plain text editor.\nFree Software under the GNU GPL, version 3 or later.",
                  MB_OK | MB_INFORMATION );
@@ -308,6 +368,7 @@ int main( int argc, char **argv )
     mle = WinCreateWindow( client, WC_MLE, "", WS_VISIBLE | MLS_VSCROLL | MLS_HSCROLL, 0, 0, r.xRight, r.yTop,
                            client, HWND_TOP, ID_MLE, NULL, NULL );
     WinSendMsg( mle, MLM_SETTEXTLIMIT, MPFROMLONG( 0 ), 0 );
+    create_help( hab );
     if( argc > 1 ) load_file( argv[1] );
     else update_title();
     WinSetWindowPos( frame, HWND_TOP, 60, 60, 560, 400, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
@@ -316,6 +377,7 @@ int main( int argc, char **argv )
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
 
+    if( help ) WinDestroyHelpInstance( help );
     WinDestroyWindow( frame );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

@@ -475,7 +475,7 @@ impl super::Loader {
             title: panel.title.clone(), lines: panel.lines.clone(), codepage: cp, library: panel.library.clone(), top: 0,
             fonts,
         };
-        let (win, hmq, mle, new) = {
+        let shown = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if wm.gui_tx.is_none() { return; }
             let Some(hmq) = wm.thread_queue(tid) else { return };
@@ -536,10 +536,16 @@ impl super::Loader {
             wm.invalidate(mle, None, false);
             wm.z_push_top(win);
             wm.focused_hwnd = win;
-            wm.focus_hwnd = mle;
+            // The window that had the focus hears it lost it, and repaints
+            // without its caret.
+            let old_focus = wm.set_focus(mle);
             wm.mark_dirty(win);
-            (win, hmq, mle, new)
+            (win, hmq, mle, new, old_focus)
         };
+        let (win, hmq, mle, new, old_focus) = shown;
+        if old_focus != mle {
+            self.repaint_control(old_focus);
+        }
         if new {
             self.queue_dialog_start(win, hmq, mle, 0);
         }

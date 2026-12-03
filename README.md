@@ -38,7 +38,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ### Work in progress
 
-- **Text Editor** — no help panels of its own yet (they wait for applications to be installed on drive C:).
+- **Applications** — `make -C apps install` puts them on drive C (ADR-0150); Workplace Shell objects for them wait for the Workplace Shell process.
 - **Help** — panels with their styles, colours, fonts and links; images are not shown yet.
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, palettes and transformed glyphs and images are missing.
 - **Games and video** — DIVE and OpenGL are not implemented; the spooler reports no printers.
@@ -57,7 +57,7 @@ _Screenshots captured from uncommitted changes on top of `53092fc` on 2026-12-03
 - **Multimedia and files:** `DosBeep` and MCI `waveaudio` through SDL3 audio; an HPFS-like VFS on host directories (case-insensitive names, extended attributes, locking), drive C: in `$XDG_DATA_HOME/warpine/drive_c`.
 - **Security:** a systemd scope per session, Landlock confinement and a seccomp filter per process, no-execute memory, supervisor-only system structures, read-only API thunks ([ADR-0111](doc/adr/0111-landlock-sandbox.md), 0113, 0116, 0124, 0131).
 - **Toolchains:** Open Watcom builds the test programs; GCC and clang build OS/2 programs through Warpine's SDK (`<os2.h>`, a C and C++ runtime, `os2rc`, `os2msg`, `somidl`, `lx-link`, GDB debugging at the source level); Rust guests through the `crates/`.
-- **Applications of its own:** the [Text Editor](apps/README.md) (`apps/textedit`, ADR-0148).
+- **Applications of its own:** the [Text Editor](apps/README.md) (`apps/textedit`, ADR-0148), with help panels, installed on drive C by `make -C apps install` (ADR-0150).
 
 The [reference manual](doc/reference_manual.md) describes what each API does; the [compatibility chart](doc/compat/SOURCES.md) shows how much is there.
 
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2742 unit tests and 286 integration tests (these need /dev/kvm)
+cargo test                                  # 2743 unit tests and 287 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
