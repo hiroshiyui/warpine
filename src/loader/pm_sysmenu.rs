@@ -34,6 +34,7 @@ use super::constants::{
 use super::mutex_ext::MutexExt;
 use super::{ApiResult, Loader};
 use super::pm_menuitems::{with_default_mark, DEFAULT_ITEM_KEY};
+use super::pm_owner::{OwnerCall, OwnerCallKind};
 use crate::gui::message::PopupRequest;
 use crate::gui::system_menu::can_track;
 use crate::gui::GUIMessage;
@@ -69,6 +70,11 @@ impl Loader {
     /// show the menu window `hwnd_menu` (`WinLoadMenu` / `WinCreateMenu`)
     /// with `(x, y)` in `parent`'s coordinates. FALSE for a window that is
     /// not a menu or has no items, or without a PM desktop.
+    ///
+    /// The menu's owner becomes `owner`, which gets `WM_INITMENU(id, menu)`
+    /// first (an owner call, when the call returns), so it can change the
+    /// items; the menu is shown after that, with the items as they are then
+    /// ([`show_pending_popup`](Self::show_pending_popup)).
     pub(super) fn win_popup_menu(&self, vcpu_id: u32, args: [u32; 7]) -> ApiResult {
         let [parent, owner, hwnd_menu, x, y, id_item, fs] = args;
         for h in [owner, hwnd_menu] {
@@ -101,13 +107,37 @@ impl Loader {
             }
             _ => return ApiResult::Normal(0),
         };
-        let Some(tx) = wm.gui_tx.as_ref() else { return ApiResult::Normal(0) };
         let item = (fs & (PU_POSITIONONITEM | PU_SELECTITEM) != 0).then_some(id_item & 0xFFFF);
+        if wm.gui_tx.is_none() { return ApiResult::Normal(0); }
         let request = PopupRequest {
-            owner, items, x: ox + x as i32, y: oy + y as i32,
+            owner, menu: hwnd_menu, items, x: ox + x as i32, y: oy + y as i32,
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
         };
-        ApiResult::Normal(tx.send(GUIMessage::PopupMenu(request)).is_ok() as u32)
+        let id = wm.get_window(hwnd_menu).map_or(0, |m| m.id) as u16;
+        drop(wm);
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(m) = wm.get_window_mut(hwnd_menu) { m.owner = owner; }
+        wm.pending_popups.insert(hwnd_menu, request);
+        wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::MenuInit { id } });
+        wm.queue_owner_call(OwnerCall { control: hwnd_menu, kind: OwnerCallKind::ShowPopup });
+        ApiResult::Normal(1)
+    }
+
+    /// Show the pop-up menu `WinPopupMenu` left waiting for menu `menu`,
+    /// its items read again (its owner's `WM_INITMENU` may have changed
+    /// them).
+    pub(super) fn show_pending_popup(&self, menu: u32) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(mut request) = wm.pending_popups.remove(&menu) else { return };
+        if let Some(m) = wm.get_window(menu).filter(|m| !m.menu_items.is_empty()) {
+            let default = (m.style & MS_CONDITIONALCASCADE != 0)
+                .then(|| m.window_ulong.get(&DEFAULT_ITEM_KEY).copied()).flatten();
+            request.items = with_default_mark(&m.menu_items, m.style, default).unwrap_or_else(|| m.menu_items.clone());
+            request.default = default;
+        }
+        if let Some(tx) = wm.gui_tx.as_ref() {
+            let _ = tx.send(GUIMessage::PopupMenu(request));
+        }
     }
 }
 
@@ -152,6 +182,14 @@ mod tests {
         let f = wm.get_window_mut(frame).unwrap();
         (f.x, f.y, f.cx, f.cy, f.frame_flags) = (100, 50, 300, 200, flags);
         (frame, client, rx)
+    }
+
+    /// Make the owner calls waiting (the owners here have no procedure, so
+    /// only the pop-up menu's showing does anything); their kinds in order.
+    fn run_owner_calls(loader: &Loader) -> Vec<super::super::pm_owner::OwnerCallKind> {
+        let calls = std::mem::take(&mut loader.shared.window_mgr.lock_or_recover().owner_calls);
+        for c in &calls { loader.owner_call_setup(c); }
+        calls.into_iter().map(|c| c.kind).collect()
     }
 
     fn messages(rx: &GUIReceiver) -> Vec<String> {
@@ -234,13 +272,21 @@ mod tests {
             menu
         };
         let border = frame_border_width(STD) as u32;
+        use super::super::pm_owner::OwnerCallKind;
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[client, client, menu, 10, 20, 8, PU_SELECTITEM | PU_KEYBOARD]), 1);
+        assert!(messages(&rx).is_empty(), "shown only after WM_INITMENU");
+        assert_eq!(run_owner_calls(&loader), vec![OwnerCallKind::MenuInit { id: 0 }, OwnerCallKind::ShowPopup]);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().get_window(menu).unwrap().owner, client, "the owner set");
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, 500, 400, 0, PU_NONE]), 1);
+        // What the owner changes in WM_INITMENU shows.
+        loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().menu_items[0].attr = MIA_DISABLED;
+        run_owner_calls(&loader);
         assert_eq!(messages(&rx), vec![
             format!("popup {client} {} 70 Some(8)", 110 + border),
             format!("popup {client} 500 400 None"),
         ]);
         let _ = frame;
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().pending_popups.len(), 0);
         // Not a menu (no items): FALSE.
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[client, client, client, 0, 0, 0, 0]), 0);
         assert!(messages(&rx).is_empty());
@@ -265,6 +311,7 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap()
             .window_ulong.insert(super::super::pm_menuitems::DEFAULT_ITEM_KEY, 31);
         assert_eq!(call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, 5, 5, 0, PU_NONE]), 1);
+        run_owner_calls(&loader);
         let req = rx.try_iter().find_map(|m| match m { GUIMessage::PopupMenu(r) => Some(r), _ => None }).unwrap();
         assert_eq!(req.default, Some(31));
         let tree = &req.items[0].children[1];
@@ -273,6 +320,7 @@ mod tests {
         // Without MS_CONDITIONALCASCADE there is no default.
         loader.shared.window_mgr.lock_or_recover().get_window_mut(menu).unwrap().style &= !MS_CONDITIONALCASCADE;
         call(&loader, ORD_WIN_POPUP_MENU, &[HWND_DESKTOP, client, menu, 5, 5, 0, PU_NONE]);
+        run_owner_calls(&loader);
         let req = rx.try_iter().find_map(|m| match m { GUIMessage::PopupMenu(r) => Some(r), _ => None }).unwrap();
         assert_eq!((req.default, req.items[0].children[1].attr & MIA_CHECKED), (None, 0));
     }

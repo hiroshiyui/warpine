@@ -91,6 +91,9 @@ pub enum OwnerCallKind {
     MenuSelect { id: u16, post: Option<(u32, u32, u32)> },
     /// `WM_MENUEND(id, menu)`.
     MenuEnd { id: u16 },
+    /// Show the pop-up menu `WinPopupMenu` asked for (`pm_sysmenu.rs`),
+    /// once its owner had `WM_INITMENU`: no call to the owner.
+    ShowPopup,
     /// `WM_ERASEBACKGROUND` from a frame to its client `control`
     /// (`pm_paint_style.rs`).
     EraseBackground,
@@ -331,6 +334,10 @@ impl Loader {
             OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. } => {
                 return self.menu_notify_setup(call);
             }
+            OwnerCallKind::ShowPopup => {
+                self.show_pending_popup(call.control);
+                return OwnerSetup::Skip;
+            }
             OwnerCallKind::EraseBackground => return self.erase_background_setup(call.control),
             OwnerCallKind::SyncPaint => return self.sync_paint_setup(call.control),
             OwnerCallKind::FrameFormat { count } => return self.frame_format_setup(call.control, count),
@@ -455,6 +462,7 @@ impl Loader {
             }
             OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::EraseBackground | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
+            | OwnerCallKind::ShowPopup
             | OwnerCallKind::SyncPaint | OwnerCallKind::FrameFormat { .. }
             | OwnerCallKind::ContainerBackground => OwnerSetup::Skip,
         }
@@ -566,7 +574,8 @@ impl Loader {
                 if result != 0 { self.post_menu_command(call.control, msg, mp1, mp2); }
                 return;
             }
-            OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. } => return,
+            OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
+            | OwnerCallKind::ShowPopup => return,
             OwnerCallKind::EraseBackground => {
                 return self.erase_background_finish(call.control, hps, result, block);
             }
@@ -653,6 +662,7 @@ impl Loader {
             OwnerCallKind::CircSliderBackground => self.circslider_background_answered(call.control, result),
             OwnerCallKind::UserButton | OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
+            | OwnerCallKind::ShowPopup
             | OwnerCallKind::EraseBackground | OwnerCallKind::SyncPaint
             | OwnerCallKind::NotebookSelected { .. } | OwnerCallKind::NotebookDeleted { .. }
             | OwnerCallKind::NotebookPending { .. }

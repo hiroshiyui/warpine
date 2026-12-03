@@ -230,6 +230,12 @@ impl PopupMenu {
         self.deepest().selected
     }
 
+    /// The id of the highlighted item of the innermost open menu.
+    pub fn selected_id(&self) -> Option<u32> {
+        let l = self.deepest();
+        l.selected.and_then(|i| l.items.get(i)).filter(|i| !i.separator).map(|i| i.id)
+    }
+
     fn deepest(&self) -> &Level {
         self.levels.last().expect("a pop-up menu has a level")
     }

@@ -20,6 +20,10 @@
  *                         -> the cascade opens under the pointer:
  *                            By size (202), by the pointer
  *
+ * The owner gets WM_INITMENU before each opening (and checks By name
+ * there), WM_MENUSELECT as the highlight moves and for each choice, and
+ * WM_MENUEND as the menu closes.
+ *
  * Each check is written to stdout:
  *
  *   pm_popupcascade_test: <name>: ok
@@ -38,6 +42,7 @@
 static int   n_checks = 0, n_passed = 0;
 static ULONG commands[MAX_LOG];
 static int   n_commands = 0, pointer_sources = 0;
+static int   n_init = 0, n_end = 0, n_select = 0, n_chosen = 0, init_menu_ok = 1;
 static HWND  popup = NULLHANDLE;
 
 static char *append_str( char *p, const char *s )
@@ -90,6 +95,21 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     case WM_COMMAND:
         if( n_commands < MAX_LOG ) commands[n_commands++] = SHORT1FROMMP( mp1 );
         if( SHORT1FROMMP( mp2 ) == CMDSRC_MENU && SHORT2FROMMP( mp2 ) == TRUE ) pointer_sources++;
+        return 0;
+    /* The pop-up menu's notifications: WM_INITMENU before it shows (it
+     * checks By name, which the menu then shows), WM_MENUSELECT as the
+     * highlight moves (TRUE for the choice: WinDefWindowProc answers
+     * TRUE, so the command is posted), WM_MENUEND when it closes. */
+    case WM_INITMENU:
+        n_init++;
+        if( (HWND)mp2 != popup ) init_menu_ok = 0;
+        WinSendMsg( popup, MM_SETITEMATTR, MPFROM2SHORT( IDM_NAME, TRUE ), MPFROM2SHORT( MIA_CHECKED, MIA_CHECKED ) );
+        return 0;
+    case WM_MENUSELECT:
+        if( SHORT2FROMMP( mp1 ) ) n_chosen++; else n_select++;
+        break;
+    case WM_MENUEND:
+        n_end++;
         return 0;
     case WM_CHAR:
         if( !( SHORT1FROMMP( mp1 ) & KC_KEYUP ) && ( SHORT1FROMMP( mp1 ) & KC_CHAR )
@@ -144,6 +164,11 @@ int main( void )
     check( "  Open, after Esc closed the cascade and the menu", commands[3], IDM_OPEN );
     check( "  By size, opened by the pointer, clicked", commands[4], IDM_SIZE );
     check( "  one by the pointer", pointer_sources, 1 );
+    check( "WM_INITMENU before each of the six openings", n_init, 6 );
+    check( "  with the menu's handle", init_menu_ok, 1 );
+    check( "WM_MENUSELECT with TRUE for each choice", n_chosen, 5 );
+    check( "WM_MENUSELECT as the highlight moved", n_select > 5, TRUE );
+    check( "WM_MENUEND when each closed", n_end, 6 );
 
     p = append_str( line, "pm_popupcascade_test: done " );
     p = append_long( p, n_passed );

@@ -36,6 +36,10 @@ pub enum GUIMessage {
 pub struct PopupRequest {
     /// The window its notifications (`WM_COMMAND` …) go to.
     pub owner: u32,
+    /// The menu window (`WinPopupMenu`'s `hwndMenu`): `WM_MENUSELECT` /
+    /// `WM_MENUEND` go to its owner as owner calls; 0 for Warpine's own
+    /// menus, whose choices are posted.
+    pub menu: u32,
     /// The menu's top-level items.
     pub items: Vec<crate::loader::pm_types::MenuItem>,
     /// Where it opens: desktop point, bottom-left origin (PM coordinates).

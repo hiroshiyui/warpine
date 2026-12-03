@@ -754,6 +754,9 @@ pub struct WindowManager {
     /// Owner-draw requests waiting to be sent to the owners of controls
     /// (`pm_owner.rs`): `WM_MEASUREITEM`, `WM_DRAWITEM`, `BN_PAINT`.
     pub owner_calls: Vec<super::pm_owner::OwnerCall>,
+    /// `WinPopupMenu` requests waiting for their owner's `WM_INITMENU`
+    /// (`pm_sysmenu.rs`), by menu window.
+    pub pending_popups: HashMap<u32, crate::gui::message::PopupRequest>,
     /// Drag and drop: string handles, `DRAGINFO`s, the running drag
     /// (`pm_drag.rs`).
     pub drag: super::pm_drag::DragTable,
@@ -905,6 +908,7 @@ impl WindowManager {
             sys_colors: Default::default(),
             key_state: Default::default(),
             owner_calls: Vec::new(),
+            pending_popups: HashMap::new(),
             drag: Default::default(),
             pending_guest_frees: Vec::new(),
             owner_drawing: HashSet::new(),

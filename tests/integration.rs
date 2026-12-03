@@ -4029,7 +4029,7 @@ const POPUP_CASCADE_STEPS: &str = "1000 text p\n1200 key down\n1400 key right\n1
 
 #[test]
 fn gui_pm_popupcascade_test_opens_cascades_in_a_popup_menu() {
-    assert_scripted_checks_pass("samples/pm_popupcascade_test/pm_popupcascade_test.exe", "pm_popupcascade_test", 10,
+    assert_scripted_checks_pass("samples/pm_popupcascade_test/pm_popupcascade_test.exe", "pm_popupcascade_test", 15,
                                 POPUP_CASCADE_STEPS);
 }
 

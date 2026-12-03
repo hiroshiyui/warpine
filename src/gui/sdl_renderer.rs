@@ -28,6 +28,7 @@ use super::frame_track::{KeyTrack, TrackKey, TrackOutcome};
 use super::system_menu::{can_track, frame_system_menu_items, menu_popup_items};
 use crate::loader::pm_minmax::WinRect;
 use super::popup_menu::{PopupAction, PopupKey, PopupMenu};
+use crate::loader::{OwnerCall, OwnerCallKind};
 use super::vio_window::system_menu_items;
 use crate::loader::pm_types::{MenuItem, WindowManager, menu_label, menu_bar_item_width, owner_menu_item_w};
 use crate::loader::pm_input::InputEvent;
@@ -522,6 +523,25 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
     }
 }
 
+/// The message choosing item `id` of a pop-up menu posts: `WM_SYSCOMMAND`
+/// for `MIS_SYSCOMMAND`, `WM_HELP` for `MIS_HELP`, else `WM_COMMAND`.
+fn menu_command_msg(styles: &HashMap<u32, u16>, id: u32) -> u32 {
+    let style = styles.get(&id).copied().unwrap_or(0);
+    if style & MIS_SYSCOMMAND != 0 { WM_SYSCOMMAND } else if style & MIS_HELP != 0 { WM_HELP } else { WM_COMMAND }
+}
+
+/// Queue owner call `kind` for menu window `menu` (none for 0) and wake
+/// the owner's thread with `WM_NULL` to the menu: the call runs when that
+/// thread has dispatched it (`pm_owner.rs`).
+fn menu_owner_call(shared: &SharedState, menu: u32, kind: OwnerCallKind) {
+    if menu == 0 { return; }
+    let queued = {
+        let mut wm = shared.window_mgr.lock_or_recover();
+        wm.is_window(menu) && wm.queue_owner_call(OwnerCall { control: menu, kind })
+    };
+    if queued { push_msg(shared, menu, crate::loader::WM_NULL, 0, 0); }
+}
+
 /// The `MIS_*` styles of `items` and of their submenus' items, by id.
 fn collect_styles(items: &[MenuItem], styles: &mut HashMap<u32, u16>) {
     for m in items {
@@ -861,8 +881,10 @@ enum PopupOwner {
     /// A PM frame's system menu: `WM_SYSCOMMAND(SC_*)` to the frame.
     Frame(u32),
     /// A `WinPopupMenu` menu: notifications go to `owner`; `styles` holds
-    /// the items' `MIS_*` styles by id (`MIS_SYSCOMMAND` / `MIS_HELP`).
-    Menu { owner: u32, styles: HashMap<u32, u16> },
+    /// the items' `MIS_*` styles by id (`MIS_SYSCOMMAND` / `MIS_HELP`);
+    /// `menu` is the menu window (0: Warpine's own, the window list), whose
+    /// owner gets `WM_MENUSELECT` / `WM_MENUEND` as owner calls.
+    Menu { owner: u32, menu: u32, styles: HashMap<u32, u16> },
 }
 
 /// A keyboard move or size of a PM frame in progress (`frame_track.rs`).
@@ -920,6 +942,8 @@ pub struct SdlRenderer {
     popup: Option<PopupMenu>,
     /// What the open pop-up menu belongs to.
     popup_owner: PopupOwner,
+    /// The highlighted item of the pop-up menu last reported to its owner.
+    popup_selected: Option<u32>,
     /// The windows of the VIO window's window list, by item
     /// (`SC_WINDOWLIST_FIRST + n`).
     vio_window_list: Vec<u32>,
@@ -1191,13 +1215,31 @@ impl SdlRenderer {
         if let Some(id) = req.item {
             menu.highlight(id);
         }
-        self.show_popup(menu, PopupOwner::Menu { owner: req.owner, styles });
+        self.popup_selected = menu.selected_id();
+        self.show_popup(menu, PopupOwner::Menu { owner: req.owner, menu: req.menu, styles });
     }
 
-    /// Close the pop-up menu, if one is open.
-    fn close_popup(&mut self) {
+    /// Close the pop-up menu, if one is open; a `WinPopupMenu` menu's owner
+    /// gets `WM_MENUEND`.
+    fn close_popup(&mut self, shared: &SharedState) {
         if self.popup.take().is_some() {
             self.overlay_changed = true;
+            self.popup_selected = None;
+            if let PopupOwner::Menu { menu, .. } = self.popup_owner {
+                let id = shared.window_mgr.lock_or_recover().get_window(menu).map_or(0, |m| m.id) as u16;
+                menu_owner_call(shared, menu, OwnerCallKind::MenuEnd { id });
+            }
+        }
+    }
+
+    /// The pop-up menu's highlight moved: a `WinPopupMenu` menu's owner
+    /// gets `WM_MENUSELECT(MPFROM2SHORT(id, FALSE), menu)`.
+    fn popup_selection(&mut self, shared: &SharedState) {
+        let now = self.popup.as_ref().and_then(PopupMenu::selected_id);
+        if now == self.popup_selected { return; }
+        self.popup_selected = now;
+        if let (Some(id), PopupOwner::Menu { menu, .. }) = (now, &self.popup_owner) {
+            menu_owner_call(shared, *menu, OwnerCallKind::MenuSelect { id: id as u16, post: None });
         }
     }
 
@@ -1208,27 +1250,34 @@ impl SdlRenderer {
         match action {
             PopupAction::Stay => {
                 self.overlay_changed = true;
+                self.popup_selection(shared);
                 true
             }
             PopupAction::Close => {
-                self.close_popup();
+                self.close_popup(shared);
                 true
             }
             PopupAction::Choose(id) => {
-                self.close_popup();
                 // mp2 = MPFROM2SHORT(CMDSRC_MENU, fPointer).
                 let mp2 = CMDSRC_MENU | (pointer as u32) << 16;
+                // A WinPopupMenu menu's owner hears the choice first
+                // (WM_MENUSELECT with TRUE: the command is posted when it
+                // answers TRUE), then WM_MENUEND.
+                if let PopupOwner::Menu { menu, styles, .. } = &self.popup_owner
+                    && *menu != 0 && shared.window_mgr.lock_or_recover().is_window(*menu) {
+                    let msg = menu_command_msg(styles, id);
+                    menu_owner_call(shared, *menu, OwnerCallKind::MenuSelect { id: id as u16, post: Some((msg, id, mp2)) });
+                    self.close_popup(shared);
+                    self.popup_owner = PopupOwner::Vio;
+                    return true;
+                }
+                self.close_popup(shared);
                 match std::mem::replace(&mut self.popup_owner, PopupOwner::Vio) {
                     PopupOwner::Vio => return self.vio_command(shared, id),
                     // The frame's client (or the dialog) may handle the
                     // command itself; WinDefWindowProc carries it out.
                     PopupOwner::Frame(frame) => push_msg(shared, frame, WM_SYSCOMMAND, id, mp2),
-                    PopupOwner::Menu { owner, styles } => {
-                        let style = styles.get(&id).copied().unwrap_or(0);
-                        let msg = if style & MIS_SYSCOMMAND != 0 { WM_SYSCOMMAND }
-                            else if style & MIS_HELP != 0 { WM_HELP } else { WM_COMMAND };
-                        push_msg(shared, owner, msg, id, mp2);
-                    }
+                    PopupOwner::Menu { owner, styles, .. } => push_msg(shared, owner, menu_command_msg(&styles, id), id, mp2),
                 }
                 true
             }
@@ -1335,7 +1384,7 @@ impl SdlRenderer {
                 .is_some_and(|f| f.style & WS_MINIMIZED != 0)
         };
         if on_minimized {
-            self.close_popup();
+            self.close_popup(shared);
             return None;
         }
         let popup = self.popup.as_mut()?;
@@ -1343,7 +1392,7 @@ impl SdlRenderer {
             let action = popup.press(x, y);
             return Some(self.popup_action(shared, action, true));
         }
-        self.close_popup();
+        self.close_popup(shared);
         let on_icon = {
             let wm = shared.window_mgr.lock_or_recover();
             wm.z_hit_test(x, dh - 1 - y).and_then(|h| wm.get_window(h)).is_some_and(|f| {
@@ -1619,6 +1668,7 @@ impl SdlRenderer {
             vio: None,
             popup: None,
             popup_owner: PopupOwner::Vio,
+            popup_selected: None,
             vio_window_list: Vec::new(),
             frame_track: None,
             overlay_placed: Rect::EMPTY,
@@ -2104,6 +2154,7 @@ impl SdlRenderer {
                 // A pop-up menu takes the pointer: the item under it lights up.
                 if let Some(p) = self.popup.as_mut() {
                     self.overlay_changed |= p.hover(x, y);
+                    self.popup_selection(shared);
                     return true;
                 }
                 // The VIO window's own drags (marking, a scroll-bar thumb).
@@ -2419,11 +2470,12 @@ impl PmRenderer for SdlRenderer {
         match msg {
             GUIMessage::SystemMenu { frame, keyboard } => self.open_frame_menu(shared, frame, keyboard),
             GUIMessage::TrackFrame { frame, size } => {
-                self.close_popup();
+                self.close_popup(shared);
                 self.start_frame_track(shared, frame, size);
             }
             GUIMessage::PopupMenu(req) => {
                 self.end_frame_track(shared);
+                self.close_popup(shared);
                 self.open_popup_request(req);
             }
             GUIMessage::SetClipboardText(text) => {
