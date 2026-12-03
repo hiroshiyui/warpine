@@ -20,7 +20,11 @@
 //! The server runs no guest code and treats every client message as
 //! hostile: packets are decoded strictly (`desktop::proto`), pixmaps must be
 //! sealed memfds of the announced size, a client names only its own frames,
-//! and anything malformed ends that client's connection only.
+//! and anything malformed ends that client's connection only. No client can
+//! stall it (ADR-0156): it never waits to send (a client that leaves more
+//! than `MAX_OUTBOX_BYTES` unread is disconnected), a connection has
+//! `HANDSHAKE_TIMEOUT` to say `Hello` on a thread of its own, and a client's
+//! reader stops reading while `MAX_QUEUED_MESSAGES` of its messages wait.
 //!
 //! Programs make calls on each other's windows through the server (phase
 //! B): `Call` names a window, the server forwards it to the program the
@@ -35,8 +39,10 @@
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
+use std::cell::RefCell;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use log::{info, warn};
@@ -48,7 +54,7 @@ use crate::desktop::model::{DesktopModel, Effects};
 use crate::desktop::services::Services;
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::proto::{Area, ClientMsg, Input, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
-use crate::desktop::transport::{Conn, Listener, SOCKET_NAME};
+use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
 use crate::loader::pm_types::{handle_in_slot, MAX_HANDLE_SLOTS};
 use crate::loader::MutexExt;
 
@@ -78,12 +84,55 @@ const MAX_CLIENT_PIXMAPS: usize = 1024;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// Longest wait without anything to do.
 const IDLE_WAIT: Duration = Duration::from_millis(100);
+/// How long a new connection has to send `Hello` (ADR-0156).
+const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(5);
+/// Most connections in their handshake at once (ADR-0156).
+const MAX_HANDSHAKES: usize = 16;
+/// Most bytes of messages a client may leave unread before it is
+/// disconnected (ADR-0156).
+const MAX_OUTBOX_BYTES: usize = 8 << 20;
+/// Most messages of one client waiting for the main thread; its reader
+/// stops reading until they are handled (ADR-0156).
+const MAX_QUEUED_MESSAGES: usize = 256;
+/// How often to retry sending to a client whose queue was full.
+const OUTBOX_RETRY: Duration = Duration::from_millis(5);
+/// How long the acceptor pauses after `accept` ran out of resources.
+const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
 
 /// What the connection threads tell the main thread.
 enum Incoming {
     Connected { slot: u32, conn: Arc<Conn> },
-    Message { slot: u32, msg: ClientMsg, fd: Option<OwnedFd> },
+    /// A message; `credit` goes back to the reader once it is handled.
+    Message { slot: u32, msg: ClientMsg, fd: Option<OwnedFd>, credit: Arc<Credit> },
+    /// The reader ended. Its slot is free again only after this, so a new
+    /// client never takes a slot an old reader still reports for.
     Gone { slot: u32 },
+}
+
+/// How many of one client's messages wait for the main thread: its reader
+/// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
+#[derive(Default)]
+struct Credit {
+    queued: Mutex<usize>,
+    freed: Condvar,
+}
+
+impl Credit {
+    /// Wait for room for one more message.
+    fn take(&self) {
+        let mut n = self.queued.lock_or_recover();
+        while *n >= MAX_QUEUED_MESSAGES {
+            n = self.freed.wait(n).unwrap_or_else(|e| e.into_inner());
+        }
+        *n += 1;
+    }
+
+    /// One message was handled.
+    fn give(&self) {
+        let mut n = self.queued.lock_or_recover();
+        *n = n.saturating_sub(1);
+        self.freed.notify_one();
+    }
 }
 
 struct Client {
@@ -91,13 +140,74 @@ struct Client {
     pixmaps: HashMap<u32, SharedPixmap>,
     /// Did not read an input event within `INPUT_STALL`.
     unresponsive: bool,
+    /// Messages the client's queue had no room for yet, oldest first.
+    outbox: RefCell<Outbox>,
+}
+
+#[derive(Default)]
+struct Outbox {
+    packets: VecDeque<Vec<u8>>,
+    bytes: usize,
+    /// Left more than `MAX_OUTBOX_BYTES` unread, or the connection failed.
+    dead: bool,
 }
 
 impl Client {
+    fn new(conn: Arc<Conn>) -> Client {
+        Client { conn, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default() }
+    }
+
+    /// Send `m` without waiting (ADR-0156): what the client's queue has no
+    /// room for waits in the outbox; a client that leaves too much unread
+    /// is disconnected.
     fn send(&self, m: &ServerMsg) {
-        if self.conn.send(&m.encode(), None).is_err() {
-            self.conn.shutdown();
+        let packet = m.encode();
+        let mut ob = self.outbox.borrow_mut();
+        if ob.dead { return; }
+        if ob.packets.is_empty() {
+            match self.conn.try_send(&packet) {
+                Ok(true) => return,
+                Ok(false) => {}
+                Err(_) => { drop(ob); self.kill(); return; }
+            }
         }
+        ob.bytes += packet.len();
+        ob.packets.push_back(packet);
+        if ob.bytes > MAX_OUTBOX_BYTES {
+            warn!("[desktop] a client left {} bytes unread; disconnecting it", ob.bytes);
+            drop(ob);
+            self.kill();
+        }
+    }
+
+    /// Send what waits in the outbox, as far as the client's queue takes it.
+    fn flush(&self) {
+        let mut ob = self.outbox.borrow_mut();
+        while let Some(p) = ob.packets.front() {
+            match self.conn.try_send(p) {
+                Ok(true) => {
+                    let n = p.len();
+                    ob.packets.pop_front();
+                    ob.bytes -= n;
+                }
+                Ok(false) => return,
+                Err(_) => { drop(ob); self.kill(); return; }
+            }
+        }
+    }
+
+    fn pending(&self) -> bool {
+        let ob = self.outbox.borrow();
+        !ob.dead && !ob.packets.is_empty()
+    }
+
+    /// End the connection: its reader sees the end and reports `Gone`.
+    fn kill(&self) {
+        let mut ob = self.outbox.borrow_mut();
+        ob.dead = true;
+        ob.packets.clear();
+        ob.bytes = 0;
+        self.conn.shutdown();
     }
 }
 
@@ -222,6 +332,7 @@ impl Server {
             while let Ok(m) = self.rx.try_recv() {
                 self.on_incoming(m);
             }
+            for c in self.clients.values() { c.flush(); }
             self.run_script();
             self.dispatch_input();
             self.check_stall();
@@ -252,6 +363,9 @@ impl Server {
         }
         if !self.script_backlog.is_empty() || self.dump.is_some() {
             timeout = timeout.min(Duration::from_millis(5));
+        }
+        if self.clients.values().any(Client::pending) {
+            timeout = timeout.min(OUTBOX_RETRY);
         }
         if timeout.is_zero() { return; }
         if self.native_wait {
@@ -417,7 +531,7 @@ impl Server {
     fn on_incoming(&mut self, m: Incoming) {
         match m {
             Incoming::Connected { slot, conn } => {
-                let c = Client { conn, pixmaps: HashMap::new(), unresponsive: false };
+                let c = Client::new(conn);
                 c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
@@ -433,12 +547,16 @@ impl Server {
                 self.ever_connected = true;
                 self.last_gone = None;
             }
-            Incoming::Gone { slot } => self.remove_client(slot),
-            Incoming::Message { slot, msg, fd } => {
+            Incoming::Gone { slot } => {
+                self.remove_client(slot);
+                self.slots.lock_or_recover().remove(&slot);
+            }
+            Incoming::Message { slot, msg, fd, credit } => {
+                credit.give();
                 if !self.clients.contains_key(&slot) { return; }
                 if let Err(why) = self.on_message(slot, msg, fd) {
                     warn!("[desktop] client {slot}: {why}; disconnecting it");
-                    if let Some(c) = self.clients.get(&slot) { c.conn.shutdown(); }
+                    if let Some(c) = self.clients.get(&slot) { c.kill(); }
                     self.remove_client(slot);
                 }
             }
@@ -597,8 +715,14 @@ impl Server {
         }
     }
 
+    /// Forget client `slot` (its slot is freed when its reader reports
+    /// `Gone`).
     fn remove_client(&mut self, slot: u32) {
-        if self.clients.remove(&slot).is_none() { return; }
+        let Some(c) = self.clients.remove(&slot) else { return };
+        c.kill();
+        // A capture it held ends with it (code review 2026-12-03: the host
+        // pointer stayed captured).
+        if self.model.capture() == Some(slot) { self.mouse.capture(false); }
         let fx = self.model.remove_client(slot);
         self.apply(fx);
         self.services.client_gone(slot);
@@ -610,7 +734,6 @@ impl Server {
         if let Some(Dump { flush: Some((_, waiting)), .. }) = self.dump.as_mut() {
             waiting.remove(&slot);
         }
-        self.slots.lock_or_recover().remove(&slot);
         if self.clients.is_empty() {
             self.last_gone = Some(Instant::now());
         }
@@ -687,50 +810,86 @@ impl Server {
     }
 }
 
-/// Accept connections: check the peer, do the handshake, give a slot and
-/// read the client's messages on a thread of its own.
+/// Accept connections; each gets a thread of its own that checks the peer,
+/// does the handshake (at most `HANDSHAKE_TIMEOUT`) and reads the client's
+/// messages. The acceptor itself never waits for a client (ADR-0156).
 fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mutex<BTreeSet<u32>>>,
                   wake: Arc<GuiWake>) -> std::io::Result<()> {
     std::thread::Builder::new().name("desktop-accept".into()).spawn(move || {
         let me = own_uid();
-        while let Ok(conn) = listener.accept() {
+        let handshakes = Arc::new(AtomicUsize::new(0));
+        loop {
+            let conn = match listener.accept() {
+                Ok(c) => c,
+                // Out of descriptors or memory: try again later (code review
+                // 2026-12-03: one EMFILE ended accepting for good).
+                Err(e) if matches!(e.raw_os_error(), Some(libc::EMFILE | libc::ENFILE | libc::ENOBUFS
+                                                         | libc::ENOMEM | libc::ECONNABORTED)) => {
+                    warn!("[desktop] accept: {e}");
+                    std::thread::sleep(ACCEPT_BACKOFF);
+                    continue;
+                }
+                Err(_) => return, // the listener was shut down
+            };
             if conn.peer_uid().ok() != Some(me) {
                 warn!("[desktop] refused a connection from another user");
                 continue;
             }
-            let Some(slot) = handshake(&conn, &slots) else { continue };
-            let conn = Arc::new(conn);
-            if tx.send(Incoming::Connected { slot, conn: conn.clone() }).is_err() { return; }
-            wake.wake();
-            let (tx, wake) = (tx.clone(), wake.clone());
-            let _ = std::thread::Builder::new().name(format!("desktop-client-{slot}")).spawn(move || {
-                loop {
-                    let msg = match conn.recv() {
-                        Ok(Some((packet, fd))) => ClientMsg::decode(&packet).map(|m| (m, fd)).ok(),
-                        _ => None,
-                    };
-                    let Some((msg, fd)) = msg else {
-                        let _ = tx.send(Incoming::Gone { slot });
-                        wake.wake();
-                        return;
-                    };
-                    if tx.send(Incoming::Message { slot, msg, fd }).is_err() { return; }
-                    wake.wake();
-                }
+            if handshakes.fetch_add(1, Ordering::AcqRel) >= MAX_HANDSHAKES {
+                handshakes.fetch_sub(1, Ordering::AcqRel);
+                warn!("[desktop] too many connections in their handshake; refused one");
+                continue;
+            }
+            let (tx, wake, slots, handshakes) = (tx.clone(), wake.clone(), slots.clone(), handshakes.clone());
+            let spawned = std::thread::Builder::new().name("desktop-client".into()).spawn(move || {
+                let slot = handshake(&conn, &slots, HANDSHAKE_TIMEOUT);
+                handshakes.fetch_sub(1, Ordering::AcqRel);
+                let Some(slot) = slot else { return };
+                serve_client(Arc::new(conn), slot, &tx, &wake);
+                // Free the slot only now: `Gone` is in the channel before
+                // any `Connected` of a client that takes it again.
+                slots.lock_or_recover().remove(&slot);
             });
+            if spawned.is_err() {
+                warn!("[desktop] cannot start a client thread");
+            }
         }
     })?;
     Ok(())
 }
 
-/// Read `Hello`, give the lowest free slot and send `Welcome`.
-fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>) -> Option<u32> {
+/// Read client `slot`'s messages until its connection ends, then report
+/// `Gone`. Stops reading while `MAX_QUEUED_MESSAGES` of them wait.
+fn serve_client(conn: Arc<Conn>, slot: u32, tx: &Sender<Incoming>, wake: &GuiWake) {
+    let _ = tx.send(Incoming::Connected { slot, conn: conn.clone() });
+    wake.wake();
+    let credit = Arc::new(Credit::default());
+    loop {
+        let msg = match conn.recv() {
+            Ok(Some((packet, fd))) => ClientMsg::decode(&packet).map(|m| (m, fd)).ok(),
+            _ => None,
+        };
+        let Some((msg, fd)) = msg else { break };
+        credit.take();
+        if tx.send(Incoming::Message { slot, msg, fd, credit: credit.clone() }).is_err() { break; }
+        wake.wake();
+    }
+    conn.shutdown();
+    let _ = tx.send(Incoming::Gone { slot });
+    wake.wake();
+}
+
+/// Read `Hello` (waiting at most `timeout`), give the lowest free slot and
+/// send `Welcome`.
+fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Option<u32> {
+    conn.set_recv_timeout(Some(timeout)).ok()?;
     let (packet, fd) = conn.recv().ok()??;
+    conn.set_recv_timeout(None).ok()?;
     if fd.is_some() { return None; }
     let ClientMsg::Hello { version } = ClientMsg::decode(&packet).ok()? else { return None };
     let (w, h) = crate::loader::constants::desktop_size();
     if version != PROTOCOL_VERSION {
-        let _ = conn.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h }.encode(), None);
+        let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h }.encode());
         return None;
     }
     let slot = {
@@ -739,15 +898,86 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>) -> Option<u32> {
         used.insert(slot);
         slot
     };
-    if conn.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h }.encode(), None).is_err() {
+    if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h }.encode()), Ok(true)) {
         slots.lock_or_recover().remove(&slot);
         return None;
     }
     Some(slot)
 }
 
-/// This process's user id, as the owner of its `/proc` entry.
-fn own_uid() -> u32 {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::metadata("/proc/self").map_or(u32::MAX, |m| m.uid())
+#[cfg(test)]
+mod tests {
+    //! Hostile peers (ADR-0156): none of them can stall the server.
+    use super::*;
+
+    #[test]
+    fn a_silent_connection_times_out_in_its_handshake() {
+        let (server, _client) = Conn::pair().unwrap();
+        let slots = Mutex::new(BTreeSet::new());
+        let t = Instant::now();
+        assert_eq!(handshake(&server, &slots, Duration::from_millis(100)), None);
+        assert!(t.elapsed() < Duration::from_secs(5), "gave up");
+        assert!(slots.lock_or_recover().is_empty(), "no slot taken");
+    }
+
+    #[test]
+    fn a_hello_gets_the_lowest_free_slot() {
+        let (server, client) = Conn::pair().unwrap();
+        let slots = Mutex::new(BTreeSet::from([0]));
+        client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some(1));
+        let (p, _) = client.recv().unwrap().unwrap();
+        assert!(matches!(ServerMsg::decode(&p), Ok(ServerMsg::Welcome { slot: 1, .. })));
+    }
+
+    #[test]
+    fn a_client_that_stops_reading_is_disconnected_not_waited_for() {
+        let (server, client) = Conn::pair().unwrap();
+        let c = Client::new(Arc::new(server));
+        let msg = ServerMsg::Clipboard("x".repeat(60_000));
+        let t = Instant::now();
+        let mut sent = 0;
+        while !c.outbox.borrow().dead {
+            c.send(&msg);
+            sent += 1;
+            assert!(sent < 10_000, "never disconnected");
+        }
+        assert!(t.elapsed() < Duration::from_secs(5), "never waited");
+        assert!(!c.pending(), "the outbox is dropped");
+        // The client sees the end of the connection after what it was sent.
+        let mut n = 0;
+        while let Ok(Some(_)) = client.recv() { n += 1; }
+        assert!(n > 0);
+    }
+
+    #[test]
+    fn a_client_slow_to_read_gets_its_messages_in_order() {
+        let (server, client) = Conn::pair().unwrap();
+        let c = Client::new(Arc::new(server));
+        let count = 200u32;
+        for i in 0..count { c.send(&ServerMsg::Clipboard(format!("{i:05}{}", "y".repeat(20_000)))); }
+        assert!(!c.outbox.borrow().dead);
+        let mut got = 0;
+        while got < count {
+            c.flush();
+            while let Some((p, _)) = { client.set_recv_timeout(Some(Duration::from_millis(10))).unwrap(); client.recv().ok().flatten() } {
+                let Ok(ServerMsg::Clipboard(text)) = ServerMsg::decode(&p) else { panic!("clipboard") };
+                assert_eq!(text[..5].parse::<u32>().unwrap(), got);
+                got += 1;
+            }
+        }
+        assert!(!c.pending());
+    }
+
+    #[test]
+    fn a_flooding_reader_waits_for_credit() {
+        let credit = Arc::new(Credit::default());
+        for _ in 0..MAX_QUEUED_MESSAGES { credit.take(); }
+        let c2 = credit.clone();
+        let t = std::thread::spawn(move || { c2.take(); });
+        std::thread::sleep(Duration::from_millis(50));
+        assert!(!t.is_finished(), "the reader waits at the limit");
+        credit.give();
+        t.join().unwrap();
+    }
 }

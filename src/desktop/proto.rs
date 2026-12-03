@@ -7,7 +7,8 @@
 //! little-endian fields. Decoding is strict and bounded — a short packet,
 //! trailing bytes, an unknown tag, a count or length over its limit or text
 //! that is not UTF-8 is an error, and the receiver drops the connection.
-//! The server treats every client packet as hostile; the client checks the
+//! The server treats every client packet as hostile and never waits on a
+//! client (ADR-0156); the client checks the
 //! server's packets the same way.
 
 /// Protocol version, checked in `Hello` / `Welcome` (11 was the

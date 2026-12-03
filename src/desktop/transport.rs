@@ -109,6 +109,12 @@ impl Listener {
     }
 }
 
+/// This process's effective user id: the one its peers must have.
+pub fn own_uid() -> u32 {
+    // SAFETY: geteuid cannot fail and has no side effects.
+    unsafe { libc::geteuid() }
+}
+
 /// One end of a desktop connection.
 pub struct Conn {
     fd: OwnedFd,
@@ -153,8 +159,42 @@ impl Conn {
         Ok(cred.uid)
     }
 
-    /// Send one packet, with descriptor `fd` if given.
+    /// Send one packet, with descriptor `fd` if given; waits while the
+    /// peer's queue is full.
     pub fn send(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>) -> std::io::Result<()> {
+        self.send_flags(packet, fd, 0).map(|_| ())
+    }
+
+    /// Send one packet without waiting: `Ok(false)` when the peer's queue
+    /// is full and nothing was sent (ADR-0156: the desktop server never
+    /// blocks on a client).
+    pub fn try_send(&self, packet: &[u8]) -> std::io::Result<bool> {
+        match self.send_flags(packet, None, libc::MSG_DONTWAIT) {
+            Ok(()) => Ok(true),
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => Ok(false),
+            Err(e) => Err(e),
+        }
+    }
+
+    /// How long `recv` waits before failing with `WouldBlock`; `None`
+    /// waits for ever.
+    pub fn set_recv_timeout(&self, timeout: Option<std::time::Duration>) -> std::io::Result<()> {
+        let tv = timeout.map_or(libc::timeval { tv_sec: 0, tv_usec: 0 }, |t| libc::timeval {
+            tv_sec: t.as_secs().min(i32::MAX as u64) as libc::time_t,
+            // A zero timeval means "for ever": round a tiny timeout up.
+            tv_usec: if t.is_zero() { 1 } else { t.subsec_micros() as libc::suseconds_t },
+        });
+        // SAFETY: setsockopt reads `size_of::<timeval>()` bytes from `tv`.
+        let r = unsafe {
+            libc::setsockopt(self.fd.as_raw_fd(), libc::SOL_SOCKET, libc::SO_RCVTIMEO,
+                             &tv as *const _ as *const libc::c_void,
+                             std::mem::size_of::<libc::timeval>() as libc::socklen_t)
+        };
+        if r != 0 { return Err(last_err()); }
+        Ok(())
+    }
+
+    fn send_flags(&self, packet: &[u8], fd: Option<BorrowedFd<'_>>, flags: libc::c_int) -> std::io::Result<()> {
         if packet.len() > MAX_MESSAGE {
             return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
         }
@@ -183,7 +223,7 @@ impl Conn {
         }
         loop {
             // SAFETY: `msg` points at `iov` and `cbuf`, both alive here.
-            let n = unsafe { libc::sendmsg(self.fd.as_raw_fd(), &msg, libc::MSG_NOSIGNAL) };
+            let n = unsafe { libc::sendmsg(self.fd.as_raw_fd(), &msg, libc::MSG_NOSIGNAL | flags) };
             if n >= 0 {
                 return Ok(());
             }
@@ -277,6 +317,25 @@ mod tests {
     }
 
     #[test]
+    fn a_full_peer_queue_does_not_block_try_send() {
+        let (a, _b) = Conn::pair().unwrap();
+        let packet = vec![0; 4096];
+        // Nobody reads `_b`: try_send says "full" instead of waiting.
+        let full = (0..100_000).any(|_| !a.try_send(&packet).unwrap());
+        assert!(full, "the queue filled up");
+    }
+
+    #[test]
+    fn recv_gives_up_after_its_timeout() {
+        let (a, _b) = Conn::pair().unwrap();
+        a.set_recv_timeout(Some(std::time::Duration::from_millis(50))).unwrap();
+        let t = std::time::Instant::now();
+        let e = a.recv().expect_err("timed out");
+        assert_eq!(e.kind(), std::io::ErrorKind::WouldBlock);
+        assert!(t.elapsed() < std::time::Duration::from_secs(5));
+    }
+
+    #[test]
     fn oversized_packets_are_not_sent() {
         let (a, _b) = Conn::pair().unwrap();
         assert!(a.send(&vec![0; MAX_MESSAGE + 1], None).is_err());
@@ -285,7 +344,7 @@ mod tests {
     #[test]
     fn the_peer_is_this_user() {
         let (a, _b) = Conn::pair().unwrap();
-        assert_eq!(a.peer_uid().unwrap(), unsafe { libc::getuid() });
+        assert_eq!(a.peer_uid().unwrap(), own_uid());
     }
 
     #[test]

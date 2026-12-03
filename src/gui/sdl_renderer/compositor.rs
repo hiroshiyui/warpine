@@ -357,29 +357,77 @@ impl PixmapCompositor {
     pub fn compose(&mut self, items: &[Placed], damage: &Damage) {
         let sw = &mut self.0;
         let dw = sw.width as usize;
+        let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
         let mut row = Vec::new();
         for &r in damage.rects() {
-            fill_clipped(&mut sw.buffer, dw, r, r, desktop_bg());
-            for it in items {
-                let bounds = Rect::at(0, 0, it.pixmap.width() as i32, it.pixmap.height() as i32);
-                for part in it.parts {
-                    // The part, inside the pixmap, on the desktop, inside `r`.
-                    let src = Rect::at(part.x, part.y, part.w, part.h).intersect(&bounds);
-                    let dst = src.offset(it.x, it.y).intersect(&r)
-                        .intersect(&Rect::at(0, 0, sw.width as i32, sw.height as i32));
-                    if dst.is_empty() { continue; }
-                    let n = dst.width() as usize;
-                    row.resize(n, 0);
-                    for y in dst.y0..dst.y1 {
-                        if it.pixmap.read_row((dst.x0 - it.x) as i64, (y - it.y) as i64, &mut row) {
-                            let at = y as usize * dw + dst.x0 as usize;
-                            sw.buffer[at..at + n].copy_from_slice(&row);
-                        }
+            let (covered, blits) = visible_parts(items, r, screen);
+            if !covered { fill_clipped(&mut sw.buffer, dw, r, r, desktop_bg()); }
+            for (i, dst) in blits {
+                let it = &items[i];
+                let n = dst.width() as usize;
+                row.resize(n, 0);
+                for y in dst.y0..dst.y1 {
+                    if it.pixmap.read_row((dst.x0 - it.x) as i64, (y - it.y) as i64, &mut row) {
+                        let at = y as usize * dw + dst.x0 as usize;
+                        sw.buffer[at..at + n].copy_from_slice(&row);
                     }
                 }
             }
         }
         sw.present(damage.rects());
+    }
+}
+
+/// What to copy into damaged rectangle `r`, back to front: each item's
+/// parts inside its pixmap, on the desktop, inside `r` and the screen,
+/// leaving out the parts a later one covers entirely (code review
+/// 2026-12-03: hundreds of full-screen parts were all copied). `true` when
+/// one part covers all of `r`, so the background need not be drawn.
+fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, Rect)>) {
+    let mut all: Vec<(usize, Rect)> = Vec::new();
+    for (i, it) in items.iter().enumerate() {
+        let bounds = Rect::at(0, 0, it.pixmap.width() as i32, it.pixmap.height() as i32);
+        for part in it.parts {
+            let dst = Rect::at(part.x, part.y, part.w, part.h).intersect(&bounds)
+                .offset(it.x, it.y).intersect(&r).intersect(&screen);
+            if !dst.is_empty() { all.push((i, dst)); }
+        }
+    }
+    parts_left_visible(all, r)
+}
+
+/// `parts` (back to front) without those a later one contains, starting at
+/// the last one that covers `r`.
+fn parts_left_visible(parts: Vec<(usize, Rect)>, r: Rect) -> (bool, Vec<(usize, Rect)>) {
+    let start = parts.iter().rposition(|(_, d)| d.contains(&r));
+    let parts = &parts[start.unwrap_or(0)..];
+    let out = parts.iter().enumerate()
+        .filter(|&(k, (_, d))| !parts[k + 1..].iter().any(|(_, later)| later.contains(d)))
+        .map(|(_, &p)| p)
+        .collect();
+    (start.is_some(), out)
+}
+
+#[cfg(test)]
+mod culling_tests {
+    use super::*;
+
+    #[test]
+    fn covered_parts_are_not_drawn() {
+        let r = Rect::at(0, 0, 100, 100);
+        let small = Rect::at(10, 10, 20, 20);
+        let full = r;
+        // A full part on top of a small one: only the full one, no background.
+        assert_eq!(parts_left_visible(vec![(0, small), (1, full)], r), (true, vec![(1, full)]));
+        // A small part on top of a full one: both.
+        assert_eq!(parts_left_visible(vec![(0, full), (1, small)], r), (true, vec![(0, full), (1, small)]));
+        // Many full-screen parts: only the topmost.
+        let many: Vec<(usize, Rect)> = (0..4096).map(|i| (i, full)).collect();
+        assert_eq!(parts_left_visible(many, r), (true, vec![(4095, full)]));
+        // Nothing covers r: the background is drawn, partial overlaps kept.
+        let a = Rect::at(0, 0, 60, 60);
+        let b = Rect::at(40, 40, 60, 60);
+        assert_eq!(parts_left_visible(vec![(0, a), (1, b)], r), (false, vec![(0, a), (1, b)]));
     }
 }
 

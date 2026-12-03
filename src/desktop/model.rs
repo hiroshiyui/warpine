@@ -26,6 +26,10 @@
 
 use std::collections::HashMap;
 
+/// Most places one client's frames take in the stack (ADR-0156): the
+/// frames of its updates (at most `MAX_ITEMS`) and those reports announce.
+pub const MAX_CLIENT_FRAMES: usize = 1024;
+
 use super::proto::{Activation, Area, Item, Update};
 
 /// A client, by its slot.
@@ -190,10 +194,14 @@ impl DesktopModel {
         for &f in raised.iter().filter(|&&f| owns(f)) {
             match self.stack.iter().position(|s| s.client == c && s.frame == f) {
                 Some(i) => { let s = self.stack.remove(i); self.stack.push(s); }
-                None => {
+                // At most MAX_CLIENT_FRAMES places per client (ADR-0156;
+                // code review 2026-12-03: reports of ever new frames grew
+                // the stack without end).
+                None if self.stack.iter().filter(|s| s.client == c).count() < MAX_CLIENT_FRAMES => {
                     self.stack.push(Stacked { client: c, frame: f });
                     self.announced.insert((c, f));
                 }
+                None => {}
             }
         }
         for &f in lowered.iter().filter(|&&f| owns(f)) {
@@ -298,6 +306,9 @@ impl DesktopModel {
     }
 
     /// Client `c` asks to keep (or let go of) the pointer.
+    /// The client holding the pointer capture.
+    pub fn capture(&self) -> Option<ClientId> { self.capture }
+
     pub fn set_capture(&mut self, c: ClientId, on: bool) {
         if on { self.capture = Some(c); } else if self.capture == Some(c) { self.capture = None; }
     }
@@ -425,6 +436,21 @@ mod tests {
     /// before it has seen the server's Deactivate, takes activation back
     /// with a newer report; the Deactivate it then reads names the older
     /// report, so the client can tell that it is stale.
+    /// ADR-0156: reports announcing ever new frames stop at
+    /// MAX_CLIENT_FRAMES places for the client.
+    #[test]
+    fn reported_frames_are_bounded_per_client() {
+        let mut m = DesktopModel::new();
+        let frames: Vec<u32> = (1..=(MAX_CLIENT_FRAMES as u32 + 100)).map(|i| 1 << 20 | i).collect();
+        for chunk in frames.chunks(64) {
+            m.reported(1, act(0, 0), chunk, &[], owner(1));
+        }
+        assert_eq!(m.stack.iter().filter(|s| s.client == 1).count(), MAX_CLIENT_FRAMES);
+        assert!(m.announced.len() <= MAX_CLIENT_FRAMES);
+        m.remove_client(1);
+        assert!(m.stack.is_empty() && m.announced.is_empty());
+    }
+
     #[test]
     fn activating_the_same_frame_again_is_a_newer_report() {
         let mut m = DesktopModel::new();
