@@ -38,8 +38,7 @@
 
 use super::constants::*;
 use super::pm_types::WindowManager;
-use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_FACE_COLOR,
-            CONTROL_TEXT_COLOR};
+use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_TEXT_COLOR};
 
 pub(super) const CLASS_SPINBUTTON: &str = "WC_SPINBUTTON";
 
@@ -586,7 +585,7 @@ impl Loader {
         let color = if style & WS_DISABLED != 0 { p.fg } else { CONTROL_TEXT_COLOR };
         for (arrow, (ax, ay, aw, ah)) in [(Arrow::Up, up), (Arrow::Down, down)] {
             if aw <= 0 || ah <= 0 { continue; }
-            super::raised_box(p, (x + ax, y + ay, aw - 1, ah - 1), CONTROL_FACE_COLOR, held == Some(arrow));
+            super::raised_box(p, (x + ax, y + ay, aw - 1, ah - 1), p.face_color(), held == Some(arrow));
             super::pm_scrollbar::draw_arrow(p, (x + ax, y + ay, aw, ah), true, arrow == Arrow::Up, color);
         }
     }

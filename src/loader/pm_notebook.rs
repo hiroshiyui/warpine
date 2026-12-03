@@ -1077,7 +1077,7 @@ impl Loader {
             return;
         }
         let lay = self.notebook_layout(hwnd, &s, style, cx, cy);
-        let face = p.bg.unwrap_or(super::CONTROL_FACE_COLOR);
+        let face = p.bg.unwrap_or_else(|| p.face_color());
         let page_bg = s.colors[0].unwrap_or(PAGE_COLOR);
         let at = |(rx, ry, rcx, rcy): (i32, i32, i32, i32)| (x + rx, y + ry, x + rx + rcx - 1, y + ry + rcy - 1);
         let outline = |r: (i32, i32, i32, i32), light: u32, dark: u32| {

@@ -53,7 +53,7 @@
 use super::constants::*;
 use super::pm_types::WindowManager;
 use super::{control_box, control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
-            CONTROL_FACE_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
+            CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
             CONTROL_TEXT_COLOR};
 use crate::gui::font;
 
@@ -864,7 +864,7 @@ impl Loader {
             }
             SDA_SLIDERSHAFT => {
                 let r = g.rect(g.shaft_t, g.shaft_len, g.shaft_c, g.shaft_b);
-                boxed(r, CONTROL_FIELD_COLOR);
+                boxed(r, p.field_color());
             }
             SDA_RIBBONSTRIP if style & SLS_RIBBONSTRIP != 0 => {
                 let (t0, t1) = ribbon_span(&g, s.arm);
@@ -873,7 +873,7 @@ impl Loader {
             }
             SDA_SLIDERARM => {
                 let (t, c) = g.arm_at(s.arm);
-                let face = if matches!(s.held, Some(Held::Arm { .. })) { CONTROL_PRESSED_COLOR } else { CONTROL_FACE_COLOR };
+                let face = if matches!(s.held, Some(Held::Arm { .. })) { CONTROL_PRESSED_COLOR } else { p.face_color() };
                 boxed(g.rect(t, g.arm_len, c, g.arm_b), face);
                 if focused {
                     let (mt, mc) = (t + (g.arm_len - FOCUS_MARK) / 2, g.mid_c - FOCUS_MARK / 2);
@@ -920,7 +920,7 @@ impl Loader {
             let Some((t, c)) = g.button(dir) else { continue };
             let pressed = held == Some(Held::Button { dir, over: true });
             let (bx, by, bw, bh) = g.rect(t, BUTTON_SIZE, c, BUTTON_SIZE);
-            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), CONTROL_FACE_COLOR, pressed);
+            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), p.face_color(), pressed);
             super::pm_scrollbar::draw_arrow(p, (x + bx, y + by, bw, bh), g.vertical,
                                             // The low button points to the low end: left / down.
                                             (dir == Dir::Low) != g.vertical, glyph);
@@ -968,6 +968,7 @@ pub(super) fn truncate_utf8(s: &mut String, max: usize) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{CONTROL_FACE_COLOR, CONTROL_FIELD_COLOR};
     use crate::loader::pm_types::OS2Message;
 
     fn sldcdata(inc1: u16, sp1: u16, inc2: u16, sp2: u16) -> Vec<u8> {

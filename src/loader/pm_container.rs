@@ -3479,7 +3479,7 @@ impl Loader {
         // The split bar between the panes.
         if let Some(sr) = snap.split_rect() {
             let (l, b, r, t) = at(sr);
-            p.fill((l, b, r, t), super::CONTROL_FACE_COLOR);
+            p.fill((l, b, r, t), p.face_color());
             p.fill((l, b, l, t), SEPARATOR_COLOR);
             p.fill((r, b, r, t), SEPARATOR_COLOR);
         }

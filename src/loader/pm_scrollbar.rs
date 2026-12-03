@@ -32,8 +32,7 @@
 //! between them, in which the slider sits in proportion to its position.
 
 use super::constants::*;
-use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_FACE_COLOR,
-            CONTROL_SCROLLBAR_COLOR, CONTROL_TEXT_COLOR};
+use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_TEXT_COLOR};
 
 pub(super) const CLASS_SCROLLBAR: &str = "WC_SCROLLBAR";
 
@@ -451,10 +450,10 @@ impl Loader {
         // inclusive.
         let button = |(rx, ry, w, h): (i32, i32, i32, i32), pressed: bool| {
             if w > 0 && h > 0 {
-                super::raised_box(p, (rx, ry, w - 1, h - 1), CONTROL_FACE_COLOR, pressed);
+                super::raised_box(p, (rx, ry, w - 1, h - 1), p.face_color(), pressed);
             }
         };
-        p.fill((x, y, x + cx - 1, y + cy - 1), CONTROL_SCROLLBAR_COLOR);
+        p.fill((x, y, x + cx - 1, y + cy - 1), p.sys_color(SYSCLR_SCROLLBAR));
         let pressed = |part: Part| s.held.is_some_and(|h| h.part == part && h.over);
         let glyph = if s.enabled() { CONTROL_TEXT_COLOR } else { DISABLED_ARROW_COLOR };
         for (part, t0) in [(Part::LineUp, 0), (Part::LineDown, len - g.arrow)] {
@@ -511,6 +510,7 @@ pub(super) fn draw_arrow(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), vertic
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::{CONTROL_FACE_COLOR, CONTROL_SCROLLBAR_COLOR};
     use super::super::pm_types::OS2Message;
 
     fn state(pos: i16, first: i16, last: i16) -> ScrollBarState {

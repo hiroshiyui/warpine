@@ -1,0 +1,13 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_syscolor_test.rc - a menu bar, to show SYSCLR_MENU */
+#include <os2.h>
+#include "pm_syscolor_test.h"
+
+MENU ID_MAIN
+BEGIN
+    SUBMENU "~File", ID_FILE
+    BEGIN
+        MENUITEM "E~xit", ID_EXIT
+    END
+    MENUITEM "~Help", 12
+END

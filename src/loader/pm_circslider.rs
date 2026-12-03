@@ -36,7 +36,7 @@
 use super::constants::*;
 use super::pm_types::WindowManager;
 use super::{control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
-            CONTROL_EMPHASIS_COLOR, CONTROL_FACE_COLOR, CONTROL_LINE_H,
+            CONTROL_EMPHASIS_COLOR, CONTROL_LINE_H,
             CONTROL_TEXT_COLOR};
 use crate::gui::font;
 
@@ -447,7 +447,7 @@ impl Loader {
         let edge_w = if focused { 2.0 } else { 1.0 };
         let (ccx, ccy) = (x + g.center.0, y + g.center.1);
         super::smooth_disc(p, (ccx, ccy), g.radius as f32, edge);
-        super::smooth_disc(p, (ccx, ccy), g.radius as f32 - edge_w, CONTROL_FACE_COLOR);
+        super::smooth_disc(p, (ccx, ccy), g.radius as f32 - edge_w, p.face_color());
         // Tick marks every `tick` values (the first and last always).
         if style & CSS_NOTICKS == 0 && s.tick > 0 {
             let span = s.high as i32 - s.low as i32;
@@ -479,7 +479,7 @@ impl Loader {
             let (bx, by, bw, bh) = rect;
             if bw <= 0 { continue; }
             let pressed = s.held == Some(Held::Button { up, over: true });
-            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), CONTROL_FACE_COLOR, pressed);
+            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), p.face_color(), pressed);
             // CSM_SETBITMAPDATA's picture for this button and state,
             // stretched to it (the reference: "other bit maps are
             // stretched"), else the − / + glyph.

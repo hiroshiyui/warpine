@@ -138,7 +138,7 @@ struct FrameChrome<'a> {
     /// codepage).
     cjk: CjkRegion,
     /// Title-bar colours (the system colours).
-    colors: TitleColors,
+    colors: ChromeColors,
     /// `WS_MINIMIZED` / `WS_MAXIMIZED` of the frame: a minimized frame's
     /// title bar has no buttons, a maximized frame's maximize button is a
     /// restore button.
@@ -148,34 +148,38 @@ struct FrameChrome<'a> {
     icon: Option<&'a super::pointer::PointerImage>,
 }
 
-/// The colours of a title bar: `SYSCLR_ACTIVETITLE` / `SYSCLR_INACTIVETITLE`
-/// and their text colours, which `WinSetSysColors` changes.
+/// The colours of a frame's chrome: its title bar's (`SYSCLR_ACTIVETITLE` /
+/// `SYSCLR_INACTIVETITLE` and their text colours) and its menus', which
+/// `WinSetSysColors` changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-struct TitleColors {
+struct ChromeColors {
     active: u32,
     inactive: u32,
     active_text: u32,
     inactive_text: u32,
+    menu: super::popup_menu::MenuColors,
 }
 
-impl Default for TitleColors {
+impl Default for ChromeColors {
     fn default() -> Self {
-        TitleColors { active: CHROME_TITLE_ACTIVE, inactive: CHROME_TITLE_INACTIVE,
-                      active_text: CHROME_TEXT_COLOR, inactive_text: crate::loader::constants::CHROME_TEXT_INACTIVE }
+        ChromeColors { active: CHROME_TITLE_ACTIVE, inactive: CHROME_TITLE_INACTIVE,
+                      active_text: CHROME_TEXT_COLOR, inactive_text: crate::loader::constants::CHROME_TEXT_INACTIVE,
+                      menu: Default::default() }
     }
 }
 
-impl TitleColors {
+impl ChromeColors {
     /// The title-bar colours of the system colour table.
     fn of(table: &crate::loader::pm_syscolor::SysColorTable) -> Self {
         use crate::loader::constants::{SYSCLR_ACTIVETITLE, SYSCLR_ACTIVETITLETEXT, SYSCLR_INACTIVETITLE,
                                        SYSCLR_INACTIVETITLETEXT};
-        let d = TitleColors::default();
-        TitleColors {
+        let d = ChromeColors::default();
+        ChromeColors {
             active: table.get(SYSCLR_ACTIVETITLE).unwrap_or(d.active),
             inactive: table.get(SYSCLR_INACTIVETITLE).unwrap_or(d.inactive),
             active_text: table.get(SYSCLR_ACTIVETITLETEXT).unwrap_or(d.active_text),
             inactive_text: table.get(SYSCLR_INACTIVETITLETEXT).unwrap_or(d.inactive_text),
+            menu: super::popup_menu::MenuColors::of(table),
         }
     }
 }
@@ -409,8 +413,9 @@ fn draw_frame_border(buf: &mut [u32], buf_w: usize, c: &FrameChrome, clip: Rect)
 
 /// Line height of the PM system font (pixels).
 const GLYPH_H: i32 = font::SYSTEM_FONT_PX as i32;
-use super::popup_menu::{MENU_BG_COLOR, MENU_EDGE_COLOR, MENU_TEXT_COLOR, MENU_HILITE_COLOR,
-                         MENU_HILITE_TEXT, MENU_DISABLED_TEXT, SUBMENU_ARROW_X, draw_submenu_arrow};
+use super::popup_menu::{MENU_EDGE_COLOR, SUBMENU_ARROW_X, draw_submenu_arrow};
+#[cfg(test)]
+use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_HILITE_COLOR, MENU_DISABLED_TEXT};
 /// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark.
 const PULLDOWN_CHECK_X: i32 = 14;
 
@@ -423,10 +428,11 @@ const PULLDOWN_CHECK_X: i32 = 14;
 #[cfg(test)]
 fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i32,
                     items: &[MenuItem], open_item: u32) {
-    let open_x = draw_menu_bar(buf, buf_w, x0, bar_top, bar_w, items, open_item, CjkRegion::Auto);
+    let colors = super::popup_menu::MenuColors::default();
+    let open_x = draw_menu_bar(buf, buf_w, x0, bar_top, bar_w, items, open_item, CjkRegion::Auto, &colors);
     if let (Some(drop_x), Some(parent)) = (open_x, menubar::drawn_pulldown(open_item).and_then(|i| items.get(i))) {
         draw_menu_pulldown(buf, buf_w, drop_x, bar_top + MENU_BAR_HEIGHT as i32, parent,
-                           menubar::drawn_row(open_item), CjkRegion::Auto);
+                           menubar::drawn_row(open_item), CjkRegion::Auto, &colors);
     }
 }
 
@@ -435,11 +441,11 @@ fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w:
 /// whose pull-down shows, where the pull-down belongs.
 #[allow(clippy::too_many_arguments)]
 fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i32,
-                 items: &[MenuItem], open_item: u32, cjk: CjkRegion) -> Option<i32> {
+                 items: &[MenuItem], open_item: u32, cjk: CjkRegion, colors: &super::popup_menu::MenuColors) -> Option<i32> {
     let buf_h = buf.len() / buf_w.max(1);
     let bar_h = MENU_BAR_HEIGHT as i32;
     let bar_bot = bar_top + bar_h;
-    draw_filled_rect(buf, buf_w, x0, bar_top, x0 + bar_w, bar_bot, MENU_BG_COLOR);
+    draw_filled_rect(buf, buf_w, x0, bar_top, x0 + bar_w, bar_bot, colors.bg);
     draw_filled_rect(buf, buf_w, x0, bar_bot - 1, x0 + bar_w, bar_bot, MENU_EDGE_COLOR);
 
     let text_y = bar_top + (bar_h - GLYPH_H) / 2;
@@ -450,13 +456,13 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
         let label_w = menu_bar_item_width(&item.text);
         let is_open = menubar::drawn_item(open_item) == Some(i);
         if is_open {
-            draw_filled_rect(buf, buf_w, item_x, bar_top, item_x + label_w, bar_bot, MENU_HILITE_COLOR);
+            draw_filled_rect(buf, buf_w, item_x, bar_top, item_x + label_w, bar_bot, colors.hilite);
             if menubar::drawn_pulldown(open_item).is_some() {
                 open_x = Some(item_x);
             }
         }
-        let color = if is_open { MENU_HILITE_TEXT }
-            else if item.attr & MIA_DISABLED != 0 { MENU_DISABLED_TEXT } else { MENU_TEXT_COLOR };
+        let color = if is_open { colors.hilite_text }
+            else if item.attr & MIA_DISABLED != 0 { colors.disabled } else { colors.text };
         draw_text_screen(buf, buf_w, buf_h, item_x + MENU_BAR_ITEM_PAD / 2, text_y,
                          &menu_label(&item.text), color,
                          FontSpec { cjk, ..FontSpec::SYSTEM });
@@ -473,13 +479,14 @@ fn pulldown_h(parent: &MenuItem) -> i32 {
 /// Draw the pull-down of `parent` with its top-left corner at
 /// `(drop_x, bar_bot)`, row `hilite` highlighted (keyboard menu mode); it
 /// is `MENU_DROPDOWN_W` × `pulldown_h(parent)`.
+#[allow(clippy::too_many_arguments)]
 fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, parent: &MenuItem,
-                      hilite: Option<usize>, cjk: CjkRegion) {
+                      hilite: Option<usize>, cjk: CjkRegion, colors: &super::popup_menu::MenuColors) {
     let buf_h = buf.len() / buf_w.max(1);
     let drop_h = pulldown_h(parent);
     let (dx1, dy1) = (drop_x + MENU_DROPDOWN_W, bar_bot + drop_h);
     draw_filled_rect(buf, buf_w, drop_x, bar_bot, dx1, dy1, MENU_EDGE_COLOR);
-    draw_filled_rect(buf, buf_w, drop_x + 1, bar_bot, dx1 - 1, dy1 - 1, MENU_BG_COLOR);
+    draw_filled_rect(buf, buf_w, drop_x + 1, bar_bot, dx1 - 1, dy1 - 1, colors.bg);
     // Rows are the owner's measured height when it measured them
     // (WM_MEASUREITEM, pm_owner.rs); text is centred in its row.
     let row_h = parent.row_h();
@@ -505,12 +512,12 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
         } else {
             let lit = hilite == Some(ci);
             if lit {
-                draw_filled_rect(buf, buf_w, drop_x + 1, row_top, dx1 - 1, row_top + row_h, MENU_HILITE_COLOR);
+                draw_filled_rect(buf, buf_w, drop_x + 1, row_top, dx1 - 1, row_top + row_h, colors.hilite);
             }
             // A disabled item is greyed; a checked one has a mark at the
             // right (MM_SETITEMATTR, pm_menuitems.rs).
-            let color = if child.attr & MIA_DISABLED != 0 { MENU_DISABLED_TEXT }
-                else if lit { MENU_HILITE_TEXT } else { MENU_TEXT_COLOR };
+            let color = if child.attr & MIA_DISABLED != 0 { colors.disabled }
+                else if lit { colors.hilite_text } else { colors.text };
             if child.attr & MIA_CHECKED != 0 {
                 super::popup_menu::draw_check(buf, buf_w, dx1 - PULLDOWN_CHECK_X, row_top + row_h / 2, color);
             }
@@ -617,7 +624,7 @@ struct ChromeCache {
     /// Regional face of CJK text in the title and menus.
     cjk: CjkRegion,
     /// Title-bar colours.
-    colors: TitleColors,
+    colors: ChromeColors,
     /// The frame's icon picture (`WM_SETICON`).
     icon: Option<Arc<super::pointer::PointerImage>>,
     /// `cx` × `title_bar_h(frame_flags)`.
@@ -630,7 +637,7 @@ struct ChromeCache {
 impl ChromeCache {
     fn new() -> Self {
         ChromeCache { title: String::new(), cx: 0, frame_flags: 0, state: 0, focused: false, cjk: CjkRegion::Auto,
-                      colors: TitleColors::default(), icon: None, title_px: Vec::new(), menu: None, stale: true }
+                      colors: ChromeColors::default(), icon: None, title_px: Vec::new(), menu: None, stale: true }
     }
 
     /// Bring the cached state up to date; returns whether it changed (or
@@ -688,7 +695,7 @@ impl ChromeCache {
 
     /// Draw the title bar in `colors` from now on; returns whether they
     /// changed (the chrome must then be redrawn).
-    fn set_colors(&mut self, colors: TitleColors) -> bool {
+    fn set_colors(&mut self, colors: ChromeColors) -> bool {
         let changed = self.colors != colors;
         self.colors = colors;
         self.stale |= changed;
@@ -710,14 +717,14 @@ impl ChromeCache {
         let bw = m.bar_w.max(0) as usize;
         m.bar_px = vec![0; bw * MENU_BAR_HEIGHT as usize];
         let open_x = if bw > 0 {
-            draw_menu_bar(&mut m.bar_px, bw, 0, 0, m.bar_w, &m.items, m.open_item, self.cjk)
+            draw_menu_bar(&mut m.bar_px, bw, 0, 0, m.bar_w, &m.items, m.open_item, self.cjk, &self.colors.menu)
         } else { None };
         m.pulldown = match (open_x, menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i))) {
             (Some(dx), Some(parent)) if pulldown_h(parent) > 0 => {
                 let h = pulldown_h(parent);
                 let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
                 draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, parent,
-                                   menubar::drawn_row(m.open_item), self.cjk);
+                                   menubar::drawn_row(m.open_item), self.cjk, &self.colors.menu);
                 Some(Pulldown { dx, h, pixels })
             }
             _ => None,
@@ -729,7 +736,7 @@ impl ChromeCache {
             let Some(sub) = parent.and_then(|p| p.children.get(c.row)).filter(|s| pulldown_h(s) > 0) else { break };
             let h = pulldown_h(sub);
             let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
-            draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, sub, c.hilite, self.cjk);
+            draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, sub, c.hilite, self.cjk, &self.colors.menu);
             m.cascade_pd.push((c.row, Pulldown { dx: 0, h, pixels }));
             parent = Some(sub);
         }
@@ -1893,7 +1900,11 @@ impl SdlRenderer {
             active = wm.activation_report();
             raised = std::mem::take(&mut wm.raised_frames);
             lowered = std::mem::take(&mut wm.lowered_frames);
-            let title_colors = TitleColors::of(&wm.sys_colors);
+            let title_colors = ChromeColors::of(&wm.sys_colors);
+            // An open pop-up menu follows the system colours too.
+            if let Some(menu) = &mut self.popup {
+                menu.set_colors(title_colors.menu);
+            }
             let chrome = &mut self.chrome;
             wm.z_order.iter().filter_map(|&hwnd| {
                 let w = wm.get_window(hwnd)?;
@@ -4526,20 +4537,29 @@ mod compositor_tests {
         use crate::loader::constants::{SYSCLR_ACTIVETITLE, SYSCLR_INACTIVETITLE};
         use crate::loader::pm_syscolor::SysColorTable;
         let table = SysColorTable::default();
-        assert_eq!(TitleColors::of(&table), TitleColors::default(), "defaults match the drawing");
+        assert_eq!(ChromeColors::of(&table), ChromeColors::default(), "defaults match the drawing");
         let mut c = ChromeCache::new();
         c.sync("App", 200, FCF_TITLEBAR, 0, true, None, 196);
-        assert!(!c.set_colors(TitleColors::of(&table)), "unchanged");
+        assert!(!c.set_colors(ChromeColors::of(&table)), "unchanged");
         c.render();
         assert_eq!(c.title_px[200 * 5 + 100], CHROME_TITLE_ACTIVE);
         table.set(SYSCLR_ACTIVETITLE, 0x00_80_00_00);
         table.set(SYSCLR_INACTIVETITLE, 0x00_00_80_00);
-        assert!(c.set_colors(TitleColors::of(&table)), "changed: redraw");
+        assert!(c.set_colors(ChromeColors::of(&table)), "changed: redraw");
         c.render();
         assert_eq!(c.title_px[200 * 5 + 100], 0x00_80_00_00, "active title in the new colour");
         c.sync("App", 200, FCF_TITLEBAR, 0, false, None, 196);
         c.render();
         assert_eq!(c.title_px[200 * 5 + 100], 0x00_00_80_00, "inactive title in the new colour");
+        // The menu bar follows SYSCLR_MENU.
+        let items = items();
+        c.sync("App", 200, FCF_TITLEBAR, 0, false, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
+        c.render();
+        assert_eq!(c.menu.as_ref().unwrap().bar_px[150], MENU_BG_COLOR);
+        table.set(crate::loader::constants::SYSCLR_MENU, 0x00_12_34_56);
+        assert!(c.set_colors(ChromeColors::of(&table)), "a new menu colour: redraw");
+        c.render();
+        assert_eq!(c.menu.as_ref().unwrap().bar_px[150], 0x00_12_34_56, "the menu bar in SYSCLR_MENU");
     }
 
     #[test]

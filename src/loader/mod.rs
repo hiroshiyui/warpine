@@ -1068,7 +1068,7 @@ impl Loader {
                         } else if style & BS_PRIMARYSTYLES == BS_USERBUTTON {
                             // The owner paints it (BN_PAINT, pm_owner.rs) on
                             // the button face.
-                            p.fill((x, y, x + cx - 1, y + cy - 1), CONTROL_FACE_COLOR);
+                            p.fill((x, y, x + cx - 1, y + cy - 1), p.face_color());
                             self.shared.window_mgr.lock_or_recover().queue_owner_call(pm_owner::OwnerCall {
                                 control: hwnd, kind: pm_owner::OwnerCallKind::UserButton,
                             });
@@ -1139,7 +1139,7 @@ impl Loader {
                         } else {
                             Painter::new(self, frame_hwnd, hwnd).clipped_to((x, y, cx, cy))
                         };
-                        d.fill((x, y, x + cx, y + cy), d.bg.unwrap_or(CONTROL_FACE_COLOR));
+                        d.fill((x, y, x + cx, y + cy), d.bg.unwrap_or_else(|| d.sys_color(SYSCLR_DIALOGBACKGROUND)));
                         // An embedded dialog draws its own chrome (ADR-0069).
                         if frame_hwnd != hwnd {
                             self.paint_embedded_dialog_chrome(&d, hwnd, (x, y, cx, cy));
@@ -1535,7 +1535,8 @@ const CONTROL_TEXT_INSET: i32 = 4;
 /// Height of one text row in a control (the system font's line height).
 const CONTROL_LINE_H: i32 = font::SYSTEM_FONT_PX as i32;
 
-/// Shaft of scroll bars.
+/// Shaft of scroll bars (`SYSCLR_SCROLLBAR`'s default; tests).
+#[cfg(test)]
 const CONTROL_SCROLLBAR_COLOR: u32 = 0x00A0_A0A0;
 
 /// Draws into one frame's surface (see [`Loader::draw`]).
@@ -1563,6 +1564,8 @@ pub(crate) struct Painter<'a> {
     pub hilite_fg: u32,
     /// Draw only inside this region of the surface (`None`: everywhere).
     pub clip: Option<crate::gui::region::Region>,
+    /// The system colours (`SYSCLR_*`), which `WinSetSysColors` changes.
+    pub sys: std::sync::Arc<pm_syscolor::SysColorTable>,
 }
 
 impl<'a> Painter<'a> {
@@ -1585,9 +1588,12 @@ impl<'a> Painter<'a> {
             bg: disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false)),
             own_bg: disabled_bg(true).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true)),
             face: wm.pres_font(hwnd),
-            hilite_bg: wm.pres_color(hwnd, pm_presparam::PP_HILITEBACKGROUNDCOLOR, false).unwrap_or(CONTROL_HILITE_COLOR),
-            hilite_fg: wm.pres_color(hwnd, pm_presparam::PP_HILITEFOREGROUNDCOLOR, false).unwrap_or(CONTROL_HILITE_TEXT_COLOR),
+            hilite_bg: wm.pres_color(hwnd, pm_presparam::PP_HILITEBACKGROUNDCOLOR, false)
+                .or_else(|| wm.sys_colors.get(SYSCLR_HILITEBACKGROUND)).unwrap_or(CONTROL_HILITE_COLOR),
+            hilite_fg: wm.pres_color(hwnd, pm_presparam::PP_HILITEFOREGROUNDCOLOR, false)
+                .or_else(|| wm.sys_colors.get(SYSCLR_HILITEFOREGROUND)).unwrap_or(CONTROL_HILITE_TEXT_COLOR),
             clip: None,
+            sys: std::sync::Arc::clone(&wm.sys_colors),
         }
     }
 
@@ -1612,7 +1618,7 @@ impl<'a> Painter<'a> {
         }
         Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg,
-                  clip: Some(clip) }
+                  clip: Some(clip), sys: std::sync::Arc::clone(&self.sys) }
     }
 
     /// A copy of this painter drawing only inside `(x, y, cx, cy)` and its
@@ -1625,7 +1631,8 @@ impl<'a> Painter<'a> {
             Some(c) => Some(Region::combine(c, &cell, SetOp::And).unwrap_or_else(Region::empty)),
         };
         Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
-                  own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg, clip }
+                  own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg, clip,
+                  sys: std::sync::Arc::clone(&self.sys) }
     }
 
     pub fn op(&self, op: DrawOp) {
@@ -1633,6 +1640,22 @@ impl<'a> Painter<'a> {
             None => self.loader.draw(self.frame, op),
             Some(clip) => self.loader.draw_clipped(pm_types::DrawTarget::Frame(self.frame), op, Some(clip)),
         }
+    }
+
+    /// System colour `clr` (`SYSCLR_*`) as it is now.
+    pub fn sys_color(&self, clr: i32) -> u32 {
+        self.sys.get(clr).or_else(|| pm_syscolor::SysColorTable::default_of(clr)).unwrap_or(0)
+    }
+
+    /// The face of buttons, arrows and sliders: `SYSCLR_BUTTONMIDDLE`.
+    pub fn face_color(&self) -> u32 {
+        self.sys_color(SYSCLR_BUTTONMIDDLE)
+    }
+
+    /// The field of entry fields, MLEs, list boxes and check boxes:
+    /// `SYSCLR_ENTRYFIELD`.
+    pub fn field_color(&self) -> u32 {
+        self.sys_color(SYSCLR_ENTRYFIELD)
     }
 
     /// The font control text is drawn in: the presentation-parameter face,
@@ -1777,7 +1800,7 @@ fn smooth_disc(p: &Painter, (cx, cy): (i32, i32), radius: f32, color: u32) {
 /// A sunken field (entry field, MLE, list box; OS/2 Warp 4 style): grey
 /// top and left over a dark inner edge, light bottom and right.
 fn sunken_box(p: &Painter, rect: (i32, i32, i32, i32), fill: u32) {
-    bevel_box(p, rect, fill, [(CONTROL_BORDER_COLOR, BEVEL_LIGHT_COLOR), (BEVEL_DARK_COLOR, CONTROL_FACE_COLOR)]);
+    bevel_box(p, rect, fill, [(CONTROL_BORDER_COLOR, BEVEL_LIGHT_COLOR), (BEVEL_DARK_COLOR, p.face_color())]);
 }
 
 /// Gap between the bottom of a text line box and a mnemonic underline.

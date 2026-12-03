@@ -25,10 +25,20 @@
 //! the other indices.
 //! Warpine re-reads the table for title bars (`SYSCLR_ACTIVETITLE`,
 //! `SYSCLR_INACTIVETITLE`, `SYSCLR_ACTIVETITLETEXT`,
-//! `SYSCLR_INACTIVETITLETEXT`) and wherever a `SYSCLR_*` value is used as a
-//! colour (`WinFillRect`, `GpiSetColor` / `GpiSetBackColor`, `WinDrawText`).
+//! `SYSCLR_INACTIVETITLETEXT`), menu bars, pull-downs and pop-up menus
+//! (`SYSCLR_MENU`, `SYSCLR_MENUTEXT`, `SYSCLR_MENUHILITEBGND`,
+//! `SYSCLR_MENUHILITE`, `SYSCLR_MENUDISABLEDTEXT`), the built-in controls
+//! (`SYSCLR_BUTTONMIDDLE` faces, `SYSCLR_ENTRYFIELD` fields,
+//! `SYSCLR_SCROLLBAR` shafts, `SYSCLR_HILITEBACKGROUND` /
+//! `SYSCLR_HILITEFOREGROUND` selections without presentation parameters,
+//! `SYSCLR_DIALOGBACKGROUND` dialogs, `SYSCLR_WINDOW` behind controls in a
+//! client), and wherever a `SYSCLR_*` value is used as a colour
+//! (`WinFillRect`, `GpiSetColor` / `GpiSetBackColor`, `WinDrawText`). The
+//! table is the process's own: the desktop background, drawn by the
+//! session's desktop server, keeps Warp 3's colour.
 //!
-//! Unverified (no source): a failing call changes nothing (Warpine checks
+//! Unverified (no source): which index each part of a control is drawn in
+//! (the PM Reference names the indices, not the parts); a failing call changes nothing (Warpine checks
 //! every index before it sets any); RGB values are masked to 24 bits;
 //! `lReserved` other than 0 is `PMERR_PARAMETER_OUT_OF_RANGE`; the
 //! `hwndDesktop` argument may be any valid window or NULLHANDLE (as in
@@ -167,7 +177,8 @@ pub fn parse_sys_colors(options: u32, format: u32, start: i32, data: &[u32]) -> 
 impl WindowManager {
     /// After a system colour change: post `WM_SYSCOLORCHANGE(options, 0)` to
     /// every main window (a frame's goes to its client), then have every
-    /// frame and dialog repaint (`WM_PAINT` to the window that paints it).
+    /// frame and dialog repaint (`WM_PAINT` to the window that paints it),
+    /// and every visible built-in control (they draw in the system colours).
     pub fn broadcast_sys_color_change(&mut self, options: u32) {
         let mut main: Vec<u32> = self.windows()
             .filter(|w| w.parent == 0 || w.parent == HWND_DESKTOP)
@@ -180,6 +191,13 @@ impl WindowManager {
         frames.sort_unstable();
         for h in frames {
             self.post_msg(self.frame_msg_target(h), WM_PAINT, 0, 0);
+        }
+        // The built-in controls draw in the system colours: they repaint.
+        let mut controls: Vec<u32> = self.windows()
+            .filter(|w| w.visible && w.class_name.starts_with("WC_")).map(|w| w.handle).collect();
+        controls.sort_unstable();
+        for h in controls {
+            self.invalidate(h, None, false);
         }
         self.mark_all_dirty();
     }

@@ -17,7 +17,7 @@ use super::pm_edit::{self, EditBuffer, EditKey, CARET_W};
 use super::pm_list::{ListMode, ListSelection};
 use super::pm_types::{OS2Message, WindowManager};
 use super::{control_text, ApiResult, Loader, MutexExt, Painter,
-            CONTROL_EMPHASIS_COLOR, CONTROL_FACE_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H,
+            CONTROL_EMPHASIS_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H,
             CONTROL_TEXT_INSET};
 use crate::gui::font::{self, CjkRegion, FontSpec};
 use crate::gui::surface::DrawOp;
@@ -392,7 +392,8 @@ impl Loader {
         if let Some(rgb) = wm.pres_color(hwnd, super::pm_presparam::PP_BACKGROUNDCOLOR, false) {
             return rgb;
         }
-        if wm.in_dialog(hwnd) { CONTROL_FACE_COLOR } else { CONTROL_FIELD_COLOR }
+        let clr = if wm.in_dialog(hwnd) { SYSCLR_DIALOGBACKGROUND } else { SYSCLR_WINDOW };
+        wm.sys_colors.get(clr).unwrap_or(CONTROL_FIELD_COLOR)
     }
 
     /// The face of push button `hwnd` set by presentation parameters:
@@ -428,7 +429,7 @@ impl Loader {
              style & BS_DEFAULT != 0, wm.focus_hwnd == hwnd)
         };
         let push = |flag: bool| push && flag;
-        let face = self.button_face(hwnd).unwrap_or(CONTROL_FACE_COLOR);
+        let face = self.button_face(hwnd).unwrap_or_else(|| p.face_color());
         super::raised_box(p, (x, y, cx, cy), face, push(pressed));
         if push(default) {
             p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx, y2: y + cy, color: CONTROL_EMPHASIS_COLOR,
@@ -481,7 +482,7 @@ impl Loader {
         let selected = if hilite {
             0..buf.chars().len()
         } else if focused { relative(buf.selection(), first) } else { 0..0 };
-        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         let line_y = y + (cy - CONTROL_LINE_H) / 2;
         let caret_x = draw_edit_line(p, (x + CONTROL_TEXT_INSET + shift, line_y),
                                      view_w, &buf.chars()[first..], selected,
@@ -552,11 +553,11 @@ impl Loader {
         let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), control_visible_rows(tcy));
         // The scroll bars paint themselves: the field leaves them alone.
         let field = p.excluding(&[vrect, hrect].map(|(bx, by, bcx, bcy)| (x + bx, y + by, bcx, bcy)));
-        super::sunken_box(&field, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        super::sunken_box(&field, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         // Where the two bars meet: the face, as beside a frame's.
         if vrect.2 > 0 && hrect.3 > 0 {
             let (bx, by) = (x + vrect.0, y + hrect.1);
-            field.fill((bx, by, bx + vrect.2 - 1, by + hrect.3 - 1), CONTROL_FACE_COLOR);
+            field.fill((bx, by, bx + vrect.2 - 1, by + hrect.3 - 1), p.face_color());
         }
         let text = p.clone_clipped(super::pm_mle::mle_text_clip((x, y + ty, tcx, tcy)));
         let (caret_line, col) = buf.caret_line();
@@ -599,7 +600,7 @@ impl Loader {
         };
         let rows = rows_of(cy, row_h);
         let top = listbox_top(top_row, count, rows);
-        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
+        super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
         let visible = top..(top + rows).min(count);
         if owner_draw {
             self.queue_list_item_draws(hwnd, visible);
@@ -629,7 +630,7 @@ impl Loader {
         let row_y = y + row_y_of(cy, row, row_h);
         // Inside the sunken border's two rings (ADR-0140 addendum).
         let rect = (x + 2, row_y, x + cx - 2, row_y + row_h - 1);
-        p.fill(rect, if selected { p.hilite_bg } else { p.own_bg.unwrap_or(CONTROL_FIELD_COLOR) });
+        p.fill(rect, if selected { p.hilite_bg } else { p.own_bg.unwrap_or_else(|| p.field_color()) });
         // The focused list marks its cursor item, in white on a selected row.
         if focused && cursor {
             let color = if selected { p.hilite_fg } else { CONTROL_EMPHASIS_COLOR };

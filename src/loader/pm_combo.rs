@@ -44,8 +44,7 @@
 
 use super::constants::*;
 use super::pm_types::WindowManager;
-use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_FACE_COLOR,
-            CONTROL_LINE_H, CONTROL_TEXT_COLOR};
+use super::{ApiResult, Loader, MutexExt, Painter, CONTROL_LINE_H, CONTROL_TEXT_COLOR};
 
 pub(super) const CLASS_COMBOBOX: &str = "WC_COMBOBOX";
 
@@ -443,7 +442,7 @@ impl Loader {
             return;
         }
         let r = (x + ax, y + ay, aw, ah);
-        super::raised_box(p, (r.0, r.1, aw - 1, ah - 1), CONTROL_FACE_COLOR, false);
+        super::raised_box(p, (r.0, r.1, aw - 1, ah - 1), p.face_color(), false);
         let color = if style & WS_DISABLED != 0 { p.fg } else { CONTROL_TEXT_COLOR };
         super::pm_scrollbar::draw_arrow(p, r, true, false, color);
     }

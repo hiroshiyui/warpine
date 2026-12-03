@@ -29,6 +29,41 @@ pub(super) const MENU_HILITE_TEXT: u32 = 0x00FF_FFFF;
 /// Text of a disabled (greyed) item.
 pub(super) const MENU_DISABLED_TEXT: u32 = 0x0080_8080;
 
+/// The colours menus are drawn in: the system colours `SYSCLR_MENU`,
+/// `SYSCLR_MENUTEXT`, `SYSCLR_MENUHILITEBGND`, `SYSCLR_MENUHILITE` and
+/// `SYSCLR_MENUDISABLEDTEXT`, which `WinSetSysColors` changes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct MenuColors {
+    pub bg: u32,
+    pub text: u32,
+    pub hilite: u32,
+    pub hilite_text: u32,
+    pub disabled: u32,
+}
+
+impl Default for MenuColors {
+    fn default() -> Self {
+        MenuColors { bg: MENU_BG_COLOR, text: MENU_TEXT_COLOR, hilite: MENU_HILITE_COLOR,
+                     hilite_text: MENU_HILITE_TEXT, disabled: MENU_DISABLED_TEXT }
+    }
+}
+
+impl MenuColors {
+    /// The menu colours of the system colour table.
+    pub fn of(table: &crate::loader::pm_syscolor::SysColorTable) -> Self {
+        use crate::loader::constants::{SYSCLR_MENU, SYSCLR_MENUDISABLEDTEXT, SYSCLR_MENUHILITE,
+                                       SYSCLR_MENUHILITEBGND, SYSCLR_MENUTEXT};
+        let d = MenuColors::default();
+        MenuColors {
+            bg: table.get(SYSCLR_MENU).unwrap_or(d.bg),
+            text: table.get(SYSCLR_MENUTEXT).unwrap_or(d.text),
+            hilite: table.get(SYSCLR_MENUHILITEBGND).unwrap_or(d.hilite),
+            hilite_text: table.get(SYSCLR_MENUHILITE).unwrap_or(d.hilite_text),
+            disabled: table.get(SYSCLR_MENUDISABLEDTEXT).unwrap_or(d.disabled),
+        }
+    }
+}
+
 /// Height of an item row and of a separator row.
 pub const POPUP_ITEM_H: i32 = MENU_DROPDOWN_ITEM_H;
 pub const POPUP_SEPARATOR_H: i32 = 8;
@@ -186,6 +221,7 @@ pub struct PopupMenu {
     /// The menu as last drawn (`rect`-sized), and whether it is out of date.
     pixels: Vec<u32>,
     stale: bool,
+    colors: MenuColors,
 }
 
 impl PopupMenu {
@@ -199,7 +235,16 @@ impl PopupMenu {
         let y = y.min(desktop.1 - h).max(0);
         let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
         let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0 };
-        PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true }
+        PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true,
+                    colors: MenuColors::default() }
+    }
+
+    /// Draw the menu in `colors` from now on (redrawn when they changed).
+    pub fn set_colors(&mut self, colors: MenuColors) {
+        if self.colors != colors {
+            self.colors = colors;
+            self.stale = true;
+        }
     }
 
     /// Where the menu and its open cascades are on the desktop: the
@@ -451,14 +496,14 @@ impl PopupMenu {
         let (bw, bh) = (bounds.width() as usize, bounds.height() as usize);
         let mut px = vec![MENU_EDGE_COLOR; bw * bh];
         for level in &self.levels {
-            render_level(&mut px, bw, bh, level, (level.rect.x0 - bounds.x0, level.rect.y0 - bounds.y0));
+            render_level(&mut px, bw, bh, level, (level.rect.x0 - bounds.x0, level.rect.y0 - bounds.y0), &self.colors);
         }
         self.pixels = px;
     }
 }
 
 /// Draw `level` into `px` (`bw` × `bh`) with its top-left corner at `at`.
-fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i32)) {
+fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i32), colors: &MenuColors) {
     let (ox, oy) = at;
     let (w, h) = (level.rect.width(), level.rect.height());
     let fill = |px: &mut [u32], r: Rect, c: u32| {
@@ -466,7 +511,7 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
         fill_clipped(px, bw, r, r, c)
     };
     fill(px, Rect::new(0, 0, w, h), MENU_EDGE_COLOR);
-    fill(px, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), MENU_BG_COLOR);
+    fill(px, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), colors.bg);
     let spec = FontSpec::SYSTEM;
     let ascent = font::metrics(spec).ascent;
     for (i, item) in level.items.iter().enumerate() {
@@ -478,10 +523,10 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
         }
         let hilite = level.selected == Some(i);
         if hilite {
-            fill(px, Rect::new(POPUP_EDGE, top, w - POPUP_EDGE, top + POPUP_ITEM_H), MENU_HILITE_COLOR);
+            fill(px, Rect::new(POPUP_EDGE, top, w - POPUP_EDGE, top + POPUP_ITEM_H), colors.hilite);
         }
-        let color = if !item.enabled { MENU_DISABLED_TEXT }
-            else if hilite { MENU_HILITE_TEXT } else { MENU_TEXT_COLOR };
+        let color = if !item.enabled { colors.disabled }
+            else if hilite { colors.hilite_text } else { colors.text };
         if item.checked {
             draw_check(px, bw, ox + POPUP_EDGE + 4, oy + top + POPUP_ITEM_H / 2, color);
         }
@@ -752,6 +797,26 @@ mod tests {
         m.set_pressed();
         let (x, y) = row_point(&m, 0, 0);
         assert_eq!(m.release(x, y), PopupAction::Choose(10), "Open, on the release alone");
+    }
+
+    #[test]
+    fn the_menu_follows_the_system_menu_colours() {
+        use crate::loader::constants::{SYSCLR_MENU, SYSCLR_MENUHILITEBGND};
+        use crate::loader::pm_syscolor::SysColorTable;
+        let table = SysColorTable::default();
+        assert_eq!(MenuColors::of(&table), MenuColors::default(), "defaults match the drawing");
+        let mut m = menu();
+        let w = m.rect().width() as usize;
+        let at = |px: &[u32], x: i32, y: i32| px[y as usize * w + x as usize];
+        let row_y = |i: usize| m.levels[0].item_top(i);
+        let (y0, y1) = (row_y(0) + 1, row_y(1) + 1);
+        assert_eq!(at(m.pixels(), w as i32 - 3, y0), MENU_BG_COLOR);
+        table.set(SYSCLR_MENU, 0x0011_2233);
+        table.set(SYSCLR_MENUHILITEBGND, 0x0044_0000);
+        m.set_colors(MenuColors::of(&table));
+        let px = m.pixels().to_vec();
+        assert_eq!(at(&px, w as i32 - 3, y0), 0x0011_2233, "the background in SYSCLR_MENU");
+        assert_eq!(at(&px, w as i32 - 3, y1), 0x0044_0000, "the highlight in SYSCLR_MENUHILITEBGND");
     }
 
     #[test]

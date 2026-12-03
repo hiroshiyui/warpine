@@ -15,7 +15,7 @@
 use super::constants::*;
 use super::pm_types::WindowManager;
 use super::{control_label, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
-            CONTROL_EMPHASIS_COLOR, CONTROL_FIELD_COLOR, CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
+            CONTROL_EMPHASIS_COLOR, CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
             CONTROL_TEXT_COLOR};
 use crate::gui::surface::{DrawOp, Mix};
 
@@ -313,7 +313,7 @@ impl Loader {
             (w.style, w.check_state, wm.button_highlighted(hwnd), wm.focus_hwnd == hwnd)
         };
         p.fill((x, y, x + cx, y + cy), self.control_background(hwnd));
-        let face = if pressed { CONTROL_PRESSED_COLOR } else { CONTROL_FIELD_COLOR };
+        let face = if pressed { CONTROL_PRESSED_COLOR } else { p.field_color() };
         let (ix, iy) = (x, y + (cy - INDICATOR_SIZE) / 2);
         if is_radio(style) {
             let r = INDICATOR_SIZE / 2;

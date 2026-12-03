@@ -4654,6 +4654,26 @@ fn gui_pm_mle_test_edits_searches_and_undoes() {
         "1200 click 200 380\n1500 text xyz\n6000 quit\n");
 }
 
+/// pm_syscolor_test (ADR-0149 addendum): after WinSetSysColors the built-in
+/// controls draw in the new system colours — a push button's face
+/// (SYSCLR_BUTTONMIDDLE), an entry field (SYSCLR_ENTRYFIELD), a list box's
+/// selection (SYSCLR_HILITEBACKGROUND) and a scroll bar's shaft
+/// (SYSCLR_SCROLLBAR), read back with GpiQueryPel — and the client gets
+/// WM_SYSCOLORCHANGE.
+#[test]
+fn gui_pm_syscolor_test_controls_follow_the_system_colours() {
+    assert_scripted_checks_pass("samples/pm_syscolor_test/pm_syscolor_test.exe", "pm_syscolor_test", 9,
+        "8000 quit\n");
+}
+
+/// pm_syscolor_test's window after the change: the menu bar in SYSCLR_MENU
+/// as well as the controls in their new colours.
+#[test]
+fn gui_system_colours_match_golden() {
+    check_gui_golden("pm_syscolor_test", "samples/pm_syscolor_test/pm_syscolor_test.exe",
+        "3000 dump {dump}\n3100 quit\n");
+}
+
 /// pm_mle_scroll_test (ADR-0148 addendum): an MLE with scroll bars holding
 /// the Universal Declaration of Human Rights — the line messages
 /// (MLM_QUERYLINECOUNT, MLM_CHARFROMLINE, MLM_LINEFROMCHAR,
