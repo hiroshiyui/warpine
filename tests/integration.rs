@@ -3303,6 +3303,12 @@ fn find_sort_and_more_built_by_gcc_and_clang() {
                    "{compiler}: MORE into a pipe");
         assert_eq!(lines(&run(r#"FIND "zzz" C:\FRUIT.TXT & IF ERRORLEVEL 1 ECHO none"#)),
                    [r"---------- C:\FRUIT.TXT", "none"], "{compiler}: FIND finding nothing");
+        // Code review 2026-12-03: a quoted "/V" is the string, not the
+        // option, and a Ctrl+Z ends the input for good.
+        std::fs::write(drive_c.join("SLASH.TXT"), "a /V b\r\nplain\r\n\x1Ahidden /V\r\n").expect("write SLASH.TXT");
+        assert_eq!(lines(&run(r#"FIND "/V" C:\SLASH.TXT"#)), [r"---------- C:\SLASH.TXT", "a /V b"],
+                   "{compiler}: FIND \"/V\"");
+        assert_eq!(lines(&run(r"SORT < C:\SLASH.TXT")), ["a /V b", "plain"], "{compiler}: Ctrl+Z ends SORT's input");
         // On the screen (headless: the console), MORE stops after 24 rows of
         // the 25; the piped keyboard is the same input, read to its end, so
         // the wait for a key ends the program.

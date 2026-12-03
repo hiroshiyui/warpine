@@ -75,7 +75,9 @@ int main(int argc, char **argv)
             return usage();
         }
     }
-    while ((text = read_line(stdin, &had_cr)) != NULL) {
+    LINE_READER in;
+    line_reader_init(&in, stdin);
+    while ((text = read_line(&in, &had_cr)) != NULL) {
         if (count == cap) {
             size_t want = cap ? cap * 2 : 256;
             LINE *more = realloc(lines, want * sizeof(LINE));
@@ -90,6 +92,10 @@ int main(int argc, char **argv)
         lines[count].index = count;
         lines[count].had_cr = had_cr;
         count++;
+    }
+    if (in.failed) {
+        printf("SORT: not enough memory\r\n");
+        return EXIT_ERROR;
     }
     qsort(lines, count, sizeof(LINE), compare);
     for (i = 0; i < count; i++) write_line(lines[i].text, lines[i].had_cr);

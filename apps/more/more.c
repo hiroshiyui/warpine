@@ -67,7 +67,9 @@ int main(int argc, char **argv)
         rows = mode.row;
         columns = mode.col;
     }
-    while ((line = read_line(stdin, &had_cr)) != NULL) {
+    LINE_READER in;
+    line_reader_init(&in, stdin);
+    while ((line = read_line(&in, &had_cr)) != NULL) {
         if (screen) {
             size_t len = strlen(line);
             unsigned need = len == 0 ? 1 : (unsigned)((len + columns - 1) / columns);
@@ -80,6 +82,10 @@ int main(int argc, char **argv)
         }
         write_line(line, had_cr);
         free(line);
+    }
+    if (in.failed) {
+        printf("MORE: not enough memory\r\n");
+        return EXIT_ERROR;
     }
     return EXIT_OK;
 }

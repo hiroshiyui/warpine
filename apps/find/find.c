@@ -38,15 +38,19 @@ static int contains(const char *hay, const char *needle)
     return n == 0;
 }
 
+static int out_of_memory;
+
 /* Searches one input; returns how many lines matched. */
 static unsigned long search(FILE *f, const char *name, const char *needle)
 {
     unsigned long number = 0, matched = 0;
     int had_cr;
     char *line;
+    LINE_READER in;
 
+    line_reader_init(&in, f);
     if (name && !opt_count) printf("\r\n---------- %s\r\n", name);
-    while ((line = read_line(f, &had_cr)) != NULL) {
+    while ((line = read_line(&in, &had_cr)) != NULL) {
         number++;
         if (contains(line, needle) != opt_invert) {
             matched++;
@@ -57,11 +61,37 @@ static unsigned long search(FILE *f, const char *name, const char *needle)
         }
         free(line);
     }
+    if (in.failed) {
+        printf("FIND: not enough memory\r\n");
+        out_of_memory = 1;
+    }
     if (opt_count) {
         if (name) printf("---------- %s: %lu\r\n", name, matched);
         else printf("%lu\r\n", matched);
     }
     return matched;
+}
+
+/* How many leading arguments are options: the words starting with '/'
+ * before the string, read from the command line as typed, where quotes
+ * still show (code review 2026-12-03: FIND "/V" took the string for the
+ * option); -1 when it cannot be read. */
+static int leading_options(void)
+{
+    PTIB tib;
+    PPIB pib;
+    const char *p;
+    int n = 0;
+
+    if (DosGetInfoBlocks(&tib, &pib) != 0 || !pib || !pib->pib_pchcmd) return -1;
+    p = pib->pib_pchcmd;
+    p += strlen(p) + 1;                /* past the program's name */
+    for (;;) {
+        while (*p == ' ' || *p == '\t') p++;
+        if (*p != '/') return n;
+        while (*p && *p != ' ' && *p != '\t') p++;
+        n++;
+    }
 }
 
 static int usage(void)
@@ -75,8 +105,9 @@ int main(int argc, char **argv)
     const char *needle = NULL;
     unsigned long matched = 0;
     int i, files = 0, failed = 0;
+    int options = leading_options();
 
-    for (i = 1; i < argc && argv[i][0] == '/'; i++) {
+    for (i = 1; i < argc && argv[i][0] == '/' && (options < 0 || i <= options); i++) {
         if (strlen(argv[i]) != 2) return usage();
         switch (toupper((unsigned char)argv[i][1])) {
         case 'V': opt_invert = 1; break;
@@ -100,6 +131,6 @@ int main(int argc, char **argv)
         fclose(f);
     }
     if (files == 0) matched = search(stdin, NULL, needle);
-    if (failed) return EXIT_ERROR;
+    if (failed || out_of_memory) return EXIT_ERROR;
     return matched ? EXIT_FOUND : EXIT_NOT_FOUND;
 }
