@@ -457,7 +457,9 @@ impl Loader {
             store_selection(win, &buf);
             win.edit_scroll = first;
             let shift = align_offset(win, p.font(), view_w);
-            (buf, first, focused, focused && !win.caret_off, hilite, shift)
+            let caret_on = focused && !win.caret_off;
+            let caret_on = caret_on && !wm.in_tracked_frame(hwnd);
+            (buf, first, focused, caret_on, hilite, shift)
         };
         // The selection shows while the field has the focus.
         let selected = if hilite {
@@ -511,7 +513,8 @@ impl Loader {
             store_selection(win, &buf);
             win.edit_scroll = first;
             win.top_row = top;
-            (buf, top, first, focused, focused && !win.caret_off)
+            let caret_on = focused && !win.caret_off;
+            (buf, top, first, focused, caret_on && !wm.in_tracked_frame(hwnd))
         };
         super::sunken_box(p, (x, y, cx, cy), p.own_bg.unwrap_or(CONTROL_FIELD_COLOR));
         let (caret_line, col) = buf.caret_line();
@@ -2548,6 +2551,23 @@ mod tests {
     }
 
     // ── caret blink ──────────────────────────────────────────────────────
+
+    /// While the GUI thread moves or sizes the frame, its text controls
+    /// draw no caret; afterwards they do again.
+    #[test]
+    fn a_tracked_frame_hides_the_caret() {
+        let fx = fixture();
+        let entry = fx.add(CLASS_ENTRYFIELD, ID_ENTRY, ENTRY_RECT, "abc");
+        fx.click(entry, 2, 5);
+        assert_eq!(fx.caret_bars(entry).len(), 1);
+        let frame = fx.loader.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(entry);
+        fx.loader.shared.window_mgr.lock_or_recover().set_tracked_frame(Some(frame));
+        assert!(fx.caret_bars(entry).is_empty(), "hidden while tracked");
+        fx.loader.shared.window_mgr.lock_or_recover().set_tracked_frame(Some(frame + 1));
+        assert_eq!(fx.caret_bars(entry).len(), 1, "another frame's tracking leaves it");
+        fx.loader.shared.window_mgr.lock_or_recover().set_tracked_frame(None);
+        assert_eq!(fx.caret_bars(entry).len(), 1);
+    }
 
     #[test]
     fn tid_cursor_timers_blink_the_caret_and_input_shows_it() {

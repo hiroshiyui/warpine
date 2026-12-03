@@ -109,6 +109,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - which items are enabled when;
   - no `WM_INITMENU` / `WM_MENUSELECT` / `WM_MENUEND` for the system menu or to a pop-up's owner;
   - the first arrow of a keyboard size picking the edge;
+  - a frame's carets and text cursor hidden while it is moved or sized;
   - the 8-pel step;
   - `WM_SIZE` once at the end;
   - `WinPopupMenu`'s `(x, y)` as the bottom-left corner, and `PU_POSITIONONITEM` centring;

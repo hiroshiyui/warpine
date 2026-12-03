@@ -934,6 +934,9 @@ pub struct SdlRenderer {
     overlay_generation: u64,
     /// The PM text cursor shown on each frame at the last composite.
     cursor_marks: HashMap<u32, CursorMark>,
+    /// The frame whose cursor was hidden at the last composite, being
+    /// moved or sized (`tracked_frame`).
+    cursor_hidden_for: Option<u32>,
     /// Ignore the next button release: its press closed a pop-up menu.
     swallow_release: bool,
     /// Shift / Ctrl / Alt as `KC_*` flags, from the last key event; mouse
@@ -1253,15 +1256,25 @@ impl SdlRenderer {
         self.popup_action(shared, action, false)
     }
 
+    /// The frame being moved or sized: by a title-bar drag that has moved,
+    /// a sizing-border drag, or the keyboard (Alt+F7 / Alt+F8).
+    fn tracked_frame(&self) -> Option<u32> {
+        self.drag_state.as_ref().filter(|d| d.moved).map(|d| d.hwnd)
+            .or(self.resize_state.as_ref().map(|r| r.hwnd))
+            .or(self.frame_track.as_ref().map(|f| f.frame))
+    }
+
     /// Start a keyboard move (`size` false) or size of PM frame `frame`
     /// (`GUIMessage::TrackFrame`), if its state and sizing border allow it.
     fn start_frame_track(&mut self, shared: &SharedState, frame: u32, size: bool) {
         self.end_frame_track(shared);
-        let wm = shared.window_mgr.lock_or_recover();
+        let mut wm = shared.window_mgr.lock_or_recover();
         let Some(f) = wm.get_window(frame) else { return };
         if !can_track(f.frame_flags, f.style & (WS_MINIMIZED | WS_MAXIMIZED), size) { return; }
         let orig = WinRect { x: f.x, y: f.y, cx: f.cx, cy: f.cy };
         let client = wm.get_window(wm.frame_msg_target(frame)).map_or((0, 0), |c| (c.cx, c.cy));
+        // Composited again: its text cursor hides while it is tracked.
+        wm.mark_dirty(frame);
         let step = super::frame_track::FRAME_TRACK_STEP;
         self.frame_track = Some(FrameTrack { frame, track: KeyTrack::new(orig, size, (step, step)), client });
     }
@@ -1297,6 +1310,7 @@ impl SdlRenderer {
     fn end_frame_track(&mut self, shared: &SharedState) {
         let Some(ft) = self.frame_track.take() else { return };
         let mut wm = shared.window_mgr.lock_or_recover();
+        wm.mark_dirty(ft.frame);
         let client = wm.frame_msg_target(ft.frame);
         let now = wm.get_window(client).map_or(ft.client, |c| (c.cx, c.cy));
         if now != ft.client { wm.post_size(client, ft.client, now); }
@@ -1611,6 +1625,7 @@ impl SdlRenderer {
             overlay_changed: false,
             overlay_generation: 0,
             cursor_marks: HashMap::new(),
+            cursor_hidden_for: None,
             swallow_release: false,
             ime_area: None,
         };
@@ -1769,15 +1784,23 @@ impl SdlRenderer {
         let (active, raised, lowered): (crate::desktop::proto::Activation, Vec<u32>, Vec<u32>);
         let snaps: Vec<Snap> = {
             let mut wm = shared.window_mgr.lock_or_recover();
-            if wm.dirty.is_empty() && !self.force_full && !self.overlay_changed {
+            let tracked = self.tracked_frame();
+            if wm.dirty.is_empty() && !self.force_full && !self.overlay_changed && tracked == self.cursor_hidden_for {
                 return;
             }
+            self.cursor_hidden_for = tracked;
+            wm.set_tracked_frame(tracked);
             let dirty = std::mem::take(&mut wm.dirty);
             dirty_frames.extend(dirty.into_iter().filter_map(|h| owning_frame(&wm, h)));
             // PM text cursors: a frame whose cursor appeared, moved, changed
             // or went is redrawn.
             for (frame, mark) in wm.cursor_marks() {
                 cursor_marks.entry(frame).or_insert(mark);
+            }
+            // A frame being moved or sized shows no text cursor until it
+            // is let go (Warpine's choice, as the TODOs asked; unverified).
+            if let Some(frame) = tracked {
+                cursor_marks.remove(&frame);
             }
             for frame in cursor_marks.keys().chain(self.cursor_marks.keys()) {
                 if cursor_marks.get(frame) != self.cursor_marks.get(frame) {

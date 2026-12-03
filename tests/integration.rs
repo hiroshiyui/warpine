@@ -6001,6 +6001,25 @@ fn gui_typing_into_controls_matches_golden() {
          1600 click 200 470\n1800 key enter\n1900 text three\n2500 dump {dump}\n2600 quit\n");
 }
 
+/// A frame being moved from the keyboard (Alt+F7) shows no text cursor:
+/// after typing into pm_controls_test's multi-line field, the desktop
+/// before Alt+F7 and while the move runs differ only in a few pels (the
+/// caret), and Enter, which keeps the frame where it is, brings the caret
+/// back.
+#[test]
+fn gui_a_tracked_frame_hides_its_cursor() {
+    let sample = "samples/pm_controls_test/pm_controls_test.exe";
+    if !can_run(sample) { return; }
+    let dumps = run_gui_sample_dumps_env(sample,
+        "700 click 200 470\n900 text three\n1300 dump {dump0}\n1400 key alt+f7\n1700 dump {dump1}\n\
+         1800 key enter\n2100 dump {dump2}\n2200 quit\n", 3, &[]);
+    let differing = |a: &[u8], b: &[u8]| a.chunks(3).zip(b.chunks(3)).filter(|(x, y)| x != y).count();
+    let (before, tracking, after) = (&dumps[0].2, &dumps[1].2, &dumps[2].2);
+    let hidden = differing(before, tracking);
+    assert!(hidden > 0 && hidden < 64, "only the caret's pels differ while tracking: {hidden}");
+    assert_eq!(differing(before, after), 0, "the caret is back once the move ends");
+}
+
 /// A selection in an entry field: text typed after a click, then Shift+Home
 /// selects back to the start and Shift+Right gives one character back; the
 /// selected characters are drawn highlighted.

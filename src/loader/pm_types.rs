@@ -742,6 +742,9 @@ pub struct WindowManager {
     pub help: super::helpmgr::HelpRegistry,
     /// The help windows' viewers (`pm_helpview.rs`).
     pub help_views: super::pm_helpview::HelpViews,
+    /// The frame the GUI thread is moving or sizing (by the pointer or the
+    /// keyboard): its text controls draw no caret meanwhile.
+    pub tracked_frame: Option<u32>,
     /// The system colours (`WinQuerySysColor` / `WinSetSysColors`,
     /// `pm_syscolor.rs`); presentation spaces share it.
     pub sys_colors: Arc<super::pm_syscolor::SysColorTable>,
@@ -898,6 +901,7 @@ impl WindowManager {
             vio_cell: super::vio_frame::VIO_DEFAULT_CELL,
             help: Default::default(),
             help_views: Default::default(),
+            tracked_frame: None,
             sys_colors: Default::default(),
             key_state: Default::default(),
             owner_calls: Vec::new(),
@@ -1685,6 +1689,24 @@ impl WindowManager {
     /// window when it is an enabled entry field or MLE, unless one is still
     /// waiting in its queue (timer messages do not pile up behind a busy
     /// application). Returns the window posted to.
+    /// Set the frame being tracked (`None`: none); the focused control is
+    /// repainted when its frame starts or stops being tracked, its caret
+    /// hidden or shown again.
+    pub fn set_tracked_frame(&mut self, frame: Option<u32>) {
+        let before = std::mem::replace(&mut self.tracked_frame, frame);
+        if before == frame { return; }
+        let focus = self.focus_hwnd;
+        let focus_frame = self.find_frame_for_hwnd(focus);
+        if focus != 0 && (before == Some(focus_frame) || frame == Some(focus_frame)) {
+            self.invalidate(focus, None, false);
+        }
+    }
+
+    /// Whether `hwnd`'s frame is being tracked (its caret hidden).
+    pub fn in_tracked_frame(&self, hwnd: u32) -> bool {
+        self.tracked_frame.is_some_and(|f| f == self.find_frame_for_hwnd(hwnd))
+    }
+
     pub fn post_caret_blink(&self) -> Option<u32> {
         use super::constants::{TID_CURSOR, WM_TIMER, WS_DISABLED};
         let hwnd = self.focus_hwnd;
