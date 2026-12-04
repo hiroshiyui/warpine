@@ -19,7 +19,7 @@ $(BUILD)/%.o: %.cc cxxdll.h $(wildcard $(WARPINE_SDK)/include/c++/* $(WARPINE_SD
 
 # The DLL links its own copy of the C++ and C runtimes.
 $(BUILD)/cxxdll.dll: $(BUILD)/cxxdll.o $(OS2_DLL0) $(OS2_LIBCXX) $(OS2_LIBC)
-	$(LX_LINK) --gc-sections --dll --export dll_throw,dll_catch,dll_pass,dll_rethrow,dll_uncaught \
+	$(LX_LINK) --gc-sections --dll --export dll_throw,dll_catch,dll_pass,dll_rethrow,dll_uncaught,dll_getenv \
 	    --initinstance --terminstance $(OS2_DLL0) $< $(OS2_LIBCXX) $(OS2_LIBC) -o $@
 
 $(BUILD)/cxx_test.exe: $(BUILD)/cxx_test.o $(BUILD)/cxxdll.dll $(OS2_CRT0) $(OS2_LIBCXX) $(OS2_LIBC)

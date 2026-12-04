@@ -30,6 +30,7 @@
 #include <os2.h>
 #include <cstdio>
 #include <cstring>
+#include <cstdlib>
 #include <new>
 #include <typeinfo>
 #include <stdexcept>
@@ -369,6 +370,12 @@ int main(int argc, char **argv)
     }
     check("200 exceptions from the DLL, each freed by its runtime", many == 200);
     check("both runtimes count no uncaught exception", std::uncaught_exceptions() == 0 && dll_uncaught() == 0);
+    // The DLL's runtime finds the process's environment (code review
+    // 2026-12-04: its getenv always returned NULL).
+    {
+        const char *mine = std::getenv("PATH"), *dlls = dll_getenv("PATH");
+        check("getenv in a DLL", mine && dlls && std::strcmp(mine, dlls) == 0);
+    }
 
     std::printf("cxx_test: built by %s\n",
 #ifdef __clang__

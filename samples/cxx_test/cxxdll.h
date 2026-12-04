@@ -29,5 +29,7 @@ int dll_pass(void (*fn)(void), int *cleanups);
 int dll_rethrow(void (*fn)(void));
 // std::uncaught_exceptions() as the DLL's runtime counts it.
 int dll_uncaught(void);
+// getenv(name) as the DLL's own copy of the C runtime finds it.
+const char *dll_getenv(const char *name);
 }
 #endif

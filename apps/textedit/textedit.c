@@ -319,7 +319,14 @@ static BOOL load_file( const char *name )
         message( "The file is too large to open.", MB_OK | MB_ERROR );
         return( FALSE );
     }
-    DosRead( hf, text, fs.cbFile, &got );
+    /* A failed or short read opens nothing: saving the part read would
+       overwrite the whole file (code review 2026-12-04). */
+    if( DosRead( hf, text, fs.cbFile, &got ) != NO_ERROR || got != fs.cbFile ) {
+        DosClose( hf );
+        free( text );
+        message( "The file could not be read.", MB_OK | MB_ERROR );
+        return( FALSE );
+    }
     DosClose( hf );
     text[got] = '\0';
     {

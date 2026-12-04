@@ -177,10 +177,23 @@ void __assert_fail(const char *expr, const char *file, int line)
 }
 
 /* ── The environment ────────────────────────────────────────────────── */
+/* A DLL's copy of the runtime has no crt0 to set __libc_env (and a DLL may
+ * define its own _DLL_InitTerm): there the process's environment comes from
+ * its PIB (code review 2026-12-04: getenv always returned NULL in DLLs). */
+static char *environment(void)
+{
+    if (!__libc_env) {
+        PTIB tib;
+        PPIB pib;
+        if (DosGetInfoBlocks(&tib, &pib) == NO_ERROR && pib) __libc_env = pib->pib_pchenv;
+    }
+    return __libc_env;
+}
+
 char *getenv(const char *name)
 {
     size_t n = strlen(name);
-    for (char *p = __libc_env; p && *p; p += strlen(p) + 1)
+    for (char *p = environment(); p && *p; p += strlen(p) + 1)
         if (!strnicmp(p, name, n) && p[n] == '=') return p + n + 1;
     return NULL;
 }

@@ -9,6 +9,8 @@
  */
 #include <exception>
 #include "cxxdll.h"
+#include <cstdlib>
+#include <cstdlib>
 
 namespace {
 struct Cleanup {
@@ -54,4 +56,9 @@ extern "C" int dll_rethrow(void (*fn)(void))
 extern "C" int dll_uncaught(void)
 {
     return std::uncaught_exceptions();
+}
+
+extern "C" const char *dll_getenv(const char *name)
+{
+    return std::getenv(name);
 }

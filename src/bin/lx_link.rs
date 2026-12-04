@@ -107,10 +107,12 @@ mod args {
         pub no_debug_file: bool,
     }
 
-    /// `NAME` or `NAME.ORDINAL`.
+    /// `NAME` or `NAME.ORDINAL`. An ordinal too large for a number stays,
+    /// as `u32::MAX`, for the link to refuse as out of range (code review
+    /// 2026-12-04: the export was dropped without a word).
     pub fn parse_export(s: &str) -> Option<(String, Option<u32>)> {
         let (name, ordinal) = match s.rsplit_once('.') {
-            Some((n, o)) if !o.is_empty() && o.bytes().all(|b| b.is_ascii_digit()) => (n, Some(o.parse().ok()?)),
+            Some((n, o)) if !o.is_empty() && o.bytes().all(|b| b.is_ascii_digit()) => (n, Some(o.parse().unwrap_or(u32::MAX))),
             _ => (s, None),
         };
         (!name.is_empty()).then(|| (name.to_string(), ordinal))
@@ -1126,6 +1128,12 @@ mod linker_state {
             for (oi, o) in objects.iter().enumerate() {
                 for s in &o.symbols {
                     let Some(base) = section_va[oi][s.section_idx] else { continue };
+                    // Inside its section, or at its end (code review
+                    // 2026-12-04: a malformed object's symbol pointed
+                    // anywhere, into other sections and objects).
+                    if o.sections.get(s.section_idx).is_none_or(|sec| s.offset > sec.size) {
+                        return Err(format!("{}: symbol {} lies outside its section", o.name, s.name).into());
+                    }
                     let va = base.wrapping_add(s.offset as u32);
                     match weak.get(&s.name) {
                         None => { symbol_table.insert(s.name.clone(), va); weak.insert(s.name.clone(), s.weak); }
@@ -1630,7 +1638,12 @@ mod lx_writer {
         let mut taken: std::collections::BTreeMap<u32, (&str, u8, u32)> = std::collections::BTreeMap::new();
         let mut next = 1u32;
         let mut missing = Vec::new();
-        for (name, ordinal) in &d.exports {
+        // The explicit ordinals first, then the automatic ones in the gaps,
+        // so the order of the arguments does not matter (code review
+        // 2026-12-04: `A,B.1` gave A ordinal 1, then refused B.1).
+        let explicit = d.exports.iter().filter(|(_, o)| o.is_some());
+        let automatic = d.exports.iter().filter(|(_, o)| o.is_none());
+        for (name, ordinal) in explicit.chain(automatic) {
             let Some(&va) = state.symbol_table.get(name) else { missing.push(name.clone()); continue };
             if name.is_empty() || name.len() > 127 { return Err(format!("export name {name:?} is too long")); }
             let ord = match ordinal { Some(o) => *o, None => { while taken.contains_key(&next) { next += 1; } next } };
@@ -2693,10 +2706,37 @@ VIOCALLS.19   VioWrtTTY\n";
         let e = write(vec![("A".into(), Some(1)), ("B".into(), Some(1))]).unwrap_err();
         assert!(e.contains("ordinal 1 is exported twice"), "{e}");
         assert!(write(vec![("A".into(), Some(1)), ("B".into(), Some(2))]).is_ok());
+        // Code review 2026-12-04: an automatic ordinal never takes one named
+        // later, and an ordinal too large to read is refused, not dropped.
+        assert!(write(vec![("A".into(), None), ("B".into(), Some(1))]).is_ok(), "A gets 2");
+        assert_eq!(args::parse_export("B.99999999999"), Some(("B".into(), Some(u32::MAX))));
+        let e = write(vec![args::parse_export("A.99999999999").unwrap()]).unwrap_err();
+        assert!(e.contains("out of range"), "{e}");
         // With no entry routine the DLL has no entry point (eip_object 0).
         let lx = write(vec![]).unwrap();
         let hdr = LX_HEADER_OFFSET as usize;
         assert_eq!(u32::from_le_bytes(lx[hdr + 0x18..hdr + 0x1C].try_into().unwrap()), 0);
+    }
+
+    /// Code review 2026-12-04: a symbol past the end of its section is a
+    /// malformed object, not an address somewhere else.
+    #[test]
+    fn symbols_outside_their_section_are_refused() {
+        let objects = vec![ElfObject {
+            name: "d.o".into(),
+            sections: vec![section(".text", SecClass::Code, vec![0x90; 4], vec![])],
+            symbols: vec![sym("End", 0, 4), sym("Far", 0, 100)],
+            ..Default::default()
+        }];
+        let e = LinkerState::build_dll(&objects, None).err().expect("refused").to_string();
+        assert!(e.contains("Far lies outside its section"), "{e}");
+        let ok = vec![ElfObject {
+            name: "d.o".into(),
+            sections: vec![section(".text", SecClass::Code, vec![0x90; 4], vec![])],
+            symbols: vec![sym("End", 0, 4)],
+            ..Default::default()
+        }];
+        assert!(LinkerState::build_dll(&ok, None).is_ok(), "at the end is fine");
     }
 
     /// A program importing from a DLL given as an input: the DLL's module
