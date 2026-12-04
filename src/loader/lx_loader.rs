@@ -12,13 +12,12 @@ use std::path::Path;
 use std::sync::Arc;
 use log::{debug, info, warn};
 
-/// Built-in (emulated) module names — handled entirely by the API thunk mechanism.
-/// These are never loaded from the host filesystem; imports to them resolve to thunk stubs.
-const BUILTIN_MODULES: &[&str] = &[
-    "DOSCALLS", "QUECALLS", "PMWIN", "PMGPI", "KBDCALLS",
-    "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV", "SO32DLL", "TCP32DLL", "MOUCALLS",
-    "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM",
-];
+/// Whether `module` (upper case) is built in: handled by the API thunks,
+/// never loaded from a drive. The modules with an ordinal base are exactly
+/// these, so `module_base` is the one list.
+fn is_builtin_module(module: &str) -> bool {
+    module_base(module).is_some()
+}
 
 /// The 16:16 address of a fixup's target (ADR-0134 addendum): a built-in
 /// module's 16-bit entry point is its INT 3 in the 16-bit thunk tile (a
@@ -190,7 +189,7 @@ impl super::Loader {
         for dep_name in imported {
             let dep_upper = dep_name.to_ascii_uppercase();
             // Built-in emulated modules are handled by the thunk mechanism.
-            if BUILTIN_MODULES.contains(&dep_upper.as_str()) { continue; }
+            if is_builtin_module(&dep_upper) { continue; }
             // Already loaded — no further action needed (fixups will resolve via dll_mgr).
             {
                 let dll_mgr = self.shared.dll_mgr.lock_or_recover();
@@ -908,18 +907,19 @@ mod tests {
         assert_eq!(l.find_module_file("Q:\\X.DLL"), None, "no such drive");
     }
 
-    /// Verify BUILTIN_MODULES covers all modules handled by the thunk mechanism.
+    /// Every module with an ordinal base is built in, so no import of one
+    /// is looked for on a drive (PMWP, REXX and REXXAPI once were, and
+    /// warned "not found on host").
     #[test]
     fn test_builtin_modules_are_complete() {
-        use super::BUILTIN_MODULES;
-        // Every module base defined in descriptors.rs must appear in BUILTIN_MODULES.
-        let required = ["DOSCALLS", "QUECALLS", "PMWIN", "PMGPI",
-                        "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV",
-                        "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR",
-                        "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM"];
-        for m in &required {
-            assert!(BUILTIN_MODULES.contains(m),
-                    "BUILTIN_MODULES is missing '{}'", m);
+        use super::is_builtin_module;
+        for m in ["DOSCALLS", "QUECALLS", "PMWIN", "PMGPI", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG",
+                  "MDM", "UCONV", "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS",
+                  "WARPINE", "PMDRAG", "SOM", "REXX", "REXXAPI", "PMWP"] {
+            assert!(is_builtin_module(m), "{m} is not built in");
+        }
+        for m in ["WPSCLS", "SOMIR", "MYDLL"] {
+            assert!(!is_builtin_module(m), "{m} is a DLL on a drive");
         }
     }
 

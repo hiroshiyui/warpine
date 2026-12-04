@@ -15,6 +15,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`WPSCLS.DLL`, the SDK's Workplace classes as a DLL** (ADR-0162): `$(OS2_WPS_DLL)` exports the classes' NewClass procedures and class data. A program that links it instead of `libwps.a`, and the Workplace class DLLs it loads, share one `WPObject`, so a class derived from `WPAbstract` can live in a DLL of its own and be loaded through the class registry. Sample `wps_dll_test`.
 - **The Workplace class registry** (ADR-0130 addendum): `WinRegisterObjectClass`, `WinDeregisterObjectClass` and `WinEnumObjectClasses` keep the session's classes and their DLLs in the user profile. When a program asks for a stored object of a class it has not got, the SDK's `libwps` loads the class from its registered DLL (`somFindClsInFile`). `WinEnumObjectClasses` lists the SDK's own classes first, with the module `PMWP`. The SDK's `som.h` gains `_somClassFromId`.
 
+### Fixed
+
+- **A warning for every import from PMWP, REXX or REXXAPI**: the loader's list of built-in modules lacked these three, so it looked for them on the drives and warned "dependency 'PMWP' not found on host". (The imports themselves resolved.) The list is now derived from the modules' ordinal bases (`module_base`), so the two can no longer differ. Found by the new `wps-shell` desktop check.
+
 ## [0.0.27] - 2026-12-04
 
 Version 0.0.26 (below) was prepared on 2026-12-03 but never tagged or published; its changes are first released here.
