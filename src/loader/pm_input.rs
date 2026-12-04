@@ -311,8 +311,8 @@ impl WindowManager {
             return;
         }
         let pos = self.key_state.pointer;
-        // Input from the desktop server (ADR-0052) carries its token: the
-        // server waits for it to be read before routing the next event.
+        // Input from the desktop server (ADR-0052) carries its token, which
+        // is acknowledged once the program has read the event (ADR-0160).
         let token = self.input_tag;
         if token.is_some() { self.input_tag_used = true; }
         let time = super::stubs::ms_count();

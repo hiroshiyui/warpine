@@ -323,6 +323,13 @@ impl Server {
             let sender = event.event_sender();
             wake.set_hook(Box::new(move || { let _ = sender.push_custom_event(WakeEvent); }));
         }
+        // The desktop mode of the window's display (a window not in full
+        // screen has no mode of its own). Stored before any client is
+        // welcomed, as `Welcome` carries it (code review 2026-12-04).
+        let refresh = comp.window().get_display().and_then(|d| d.get_mode()).ok().map(|m| m.refresh_rate);
+        let frame_period = crate::gui::pacing::frame_period(refresh);
+        FRAME_NS.store(crate::gui::pacing::period_ns(frame_period), Ordering::Relaxed);
+        info!("desktop server: display refresh {refresh:?} Hz, a composite every {frame_period:?}");
         let (tx, rx) = std::sync::mpsc::channel();
         let slots = Arc::new(Mutex::new(BTreeSet::new()));
         spawn_acceptor(listener.clone(), tx, slots, wake.clone())?;
@@ -332,12 +339,6 @@ impl Server {
         }
         let now = Instant::now();
         let mut stats = crate::gui::frame_stats::FrameStats::new(now);
-        // The desktop mode of the window's display (a window not in full
-        // screen has no mode of its own).
-        let refresh = comp.window().get_display().and_then(|d| d.get_mode()).ok().map(|m| m.refresh_rate);
-        let frame_period = crate::gui::pacing::frame_period(refresh);
-        FRAME_NS.store(crate::gui::pacing::period_ns(frame_period), Ordering::Relaxed);
-        info!("desktop server: display refresh {refresh:?} Hz, a composite every {frame_period:?}");
         stats.set_refresh_rate(refresh);
         let mut model = DesktopModel::new();
         model.set_screen(w, h);
@@ -510,20 +511,7 @@ impl Server {
     /// Hand out queued input, in order, as far as ADR-0160's rule lets it
     /// go: the first event that must wait holds back those behind it.
     fn dispatch_input(&mut self) {
-        while let Some(input) = self.queue.front() {
-            let target = match input {
-                Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
-                | Input::Button { x, y, .. } => self.model.pointer_target(*x, *y),
-                Input::Key { .. } | Input::Text(_) => self.model.key_target(),
-            };
-            if let Some(slot) = target && !self.in_flight.may_send(slot) {
-                return;
-            }
-            let input = self.queue.pop_front().expect("looked at");
-            // Routed for real only now: a button changes who holds the pointer.
-            if let Input::Button { down, button, x, y, .. } = &input {
-                self.model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
-            }
+        while let Some((input, target)) = next_input(&mut self.queue, &mut self.model, &self.in_flight) {
             let Some(slot) = target else { continue };
             let Some(client) = self.clients.get(&slot) else { continue };
             let token = self.next_token;
@@ -960,19 +948,19 @@ fn serve_client(conn: Arc<Conn>, slot: u32, tx: &Sender<Incoming>, wake: &GuiWak
 }
 
 /// The desktop's frame period in nanoseconds, which `Welcome` tells each
-/// client: set once by the server when it knows its display's refresh rate
-/// (one server per process); the default until then.
+/// client: set once by the server from its display's refresh rate before
+/// it accepts connections (one server per process).
 static FRAME_NS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16_666_667);
 
 /// Read `Hello` (waiting at most `timeout`), give the lowest free slot and
 /// send `Welcome`.
 fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Option<u32> {
-    let frame_ns = FRAME_NS.load(Ordering::Relaxed);
     conn.set_recv_timeout(Some(timeout)).ok()?;
     let (packet, fd) = conn.recv().ok()??;
     conn.set_recv_timeout(None).ok()?;
     if fd.is_some() { return None; }
     let ClientMsg::Hello { version } = ClientMsg::decode(&packet).ok()? else { return None };
+    let frame_ns = FRAME_NS.load(Ordering::Relaxed);
     let (w, h) = crate::loader::constants::desktop_size();
     if version != PROTOCOL_VERSION {
         let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h, frame_ns }.encode());
@@ -996,6 +984,28 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
 /// Pointer moves and wheel turns cannot (ADR-0160).
 fn moves_input(input: &Input) -> bool {
     !matches!(input, Input::Motion { .. } | Input::Wheel { .. })
+}
+
+/// The next input event to hand out, and the client it goes to (`None`:
+/// no client takes it, and it is dropped), taken off `queue`; `None` when
+/// the queue is empty or its first event must wait (ADR-0160), which holds
+/// back those behind it. The target is looked up without routing first; a
+/// button is routed (who holds the pointer) only once it goes.
+fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: &InFlight)
+    -> Option<(Input, Option<u32>)> {
+    let target = match queue.front()? {
+        Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
+        | Input::Button { x, y, .. } => model.pointer_target(*x, *y),
+        Input::Key { .. } | Input::Text(_) => model.key_target(),
+    };
+    if let Some(slot) = target && !in_flight.may_send(slot) {
+        return None;
+    }
+    let input = queue.pop_front()?;
+    if let Input::Button { down, button, x, y, .. } = &input {
+        model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
+    }
+    Some((input, target))
 }
 
 /// One input event sent and not read yet.
@@ -1119,7 +1129,57 @@ mod tests {
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
         assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some(1));
         let (p, _) = client.recv().unwrap().unwrap();
-        assert!(matches!(ServerMsg::decode(&p), Ok(ServerMsg::Welcome { slot: 1, .. })));
+        let Ok(ServerMsg::Welcome { slot: 1, frame_ns, .. }) = ServerMsg::decode(&p) else { panic!("no Welcome") };
+        assert_eq!(frame_ns, FRAME_NS.load(Ordering::Relaxed), "the desktop's frame period");
+    }
+
+    /// `dispatch_input`'s order (ADR-0160): events for a client reading
+    /// slowly go ahead, a key for another client waits behind an unread
+    /// click and holds back what follows it, and a button held is routed
+    /// only once it goes.
+    #[test]
+    fn input_is_handed_out_in_order_and_held_behind_an_unread_click() {
+        use crate::desktop::proto::{Activation, Area, Item, Update};
+        let frame = |c: u32| c << 20 | 1;
+        let update = |c: u32, x: i32, active: u32| Update {
+            active: Activation { frame: active, seq: 1 }, raised: vec![], lowered: vec![], damage: vec![], overlay: None,
+            items: vec![Item { frame: frame(c), pixmap: 1, x, y: 0, parts: vec![Area::new(0, 0, 100, 100)] }],
+        };
+        let mut model = DesktopModel::new();
+        model.update(1, &update(1, 0, frame(1)), |f| f >> 20 == 1);
+        model.update(2, &update(2, 200, 0), |f| f >> 20 == 2);
+        assert_eq!(model.key_target(), Some(1));
+        let motion = |x| Input::Motion { x, y: 10, dx: 1, dy: 0, buttons: 0 };
+        let press = |down, x| Input::Button { down, button: 1, clicks: 1, x, y: 10 };
+        let key = Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false };
+        let mut queue = VecDeque::from([motion(10), motion(250), press(true, 250), key.clone(), motion(20)]);
+        let mut flight = InFlight::default();
+        let t0 = Instant::now();
+        let mut token = 0;
+        let mut send = |q: &mut VecDeque<Input>, m: &mut DesktopModel, f: &mut InFlight| {
+            let (input, target) = next_input(q, m, f)?;
+            token += 1;
+            if let Some(slot) = target { f.sent(token, slot, moves_input(&input), t0); }
+            Some((token, input, target))
+        };
+        // Client 1 has not read its move: client 2's move and click go anyway.
+        assert_eq!(send(&mut queue, &mut model, &mut flight), Some((1, motion(10), Some(1))));
+        assert_eq!(send(&mut queue, &mut model, &mut flight), Some((2, motion(250), Some(2))));
+        assert_eq!(model.pointer_target(10, 10), Some(1), "no button routed yet");
+        assert_eq!(send(&mut queue, &mut model, &mut flight), Some((3, press(true, 250), Some(2))));
+        assert_eq!(model.pointer_target(10, 10), Some(2), "client 2 holds the pointer");
+        // The key is client 1's (its frame is active) but waits for the
+        // click to be read; the move behind it waits too.
+        assert_eq!(send(&mut queue, &mut model, &mut flight), None);
+        assert_eq!(queue.len(), 2);
+        flight.read(3, 2);
+        assert_eq!(send(&mut queue, &mut model, &mut flight), Some((4, key, Some(1))));
+        // The move goes to client 2, which holds the pointer (its button is
+        // down), so it waits until client 1 has read the key.
+        assert_eq!(send(&mut queue, &mut model, &mut flight), None);
+        flight.read(4, 1);
+        assert_eq!(send(&mut queue, &mut model, &mut flight), Some((5, motion(20), Some(2))));
+        assert_eq!(send(&mut queue, &mut model, &mut flight), None, "empty");
     }
 
     #[test]

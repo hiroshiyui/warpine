@@ -970,6 +970,52 @@ const RESIZE_SYNC_TIMEOUT: Duration = Duration::from_millis(50);
 /// again (the program's drawing also wakes it).
 const RESIZE_SYNC_POLL: Duration = Duration::from_millis(2);
 
+/// Whether a composite still waits for a frame given a new size to be
+/// repainted (`pending`) since `since`: at most [`RESIZE_SYNC_TIMEOUT`].
+fn resize_holds(pending: bool, since: Instant, now: Instant) -> bool {
+    pending && now.saturating_duration_since(since) < RESIZE_SYNC_TIMEOUT
+}
+
+/// A paint in progress: its presentation space and when it began.
+type Paint = (u32, Instant);
+
+/// Holds composites back while a changed frame is being painted, so a
+/// half-drawn window is never shown (ADR-0052 addendum), for at most
+/// [`RESIZE_SYNC_TIMEOUT`] per paint: a paint that outlasts it (a program
+/// that opens a message box in `WM_PAINT`) is not waited for again, so it
+/// cannot slow the program's other windows to one composite per timeout.
+#[derive(Debug, Default)]
+struct PaintGate {
+    /// Since when composites wait.
+    since: Option<Instant>,
+    /// Paints already waited for in full.
+    overdue: Vec<Paint>,
+}
+
+impl PaintGate {
+    /// Whether the composite due at `now` waits: `painting` are the paints
+    /// of changed frames, `all` every paint in progress.
+    fn holds(&mut self, painting: &[Paint], all: &[Paint], now: Instant) -> bool {
+        // Paints that ended are forgotten (a later one is a new paint).
+        self.overdue.retain(|p| all.contains(p));
+        let fresh: Vec<Paint> = painting.iter().copied().filter(|p| !self.overdue.contains(p)).collect();
+        if fresh.is_empty() {
+            self.since = None;
+            return false;
+        }
+        let since = *self.since.get_or_insert(now);
+        if now.saturating_duration_since(since) < RESIZE_SYNC_TIMEOUT {
+            return true;
+        }
+        self.overdue.extend(fresh);
+        self.since = None;
+        false
+    }
+
+    /// Whether composites are waiting now.
+    fn waiting(&self) -> bool { self.since.is_some() }
+}
+
 /// What an open pop-up menu belongs to: where its choice goes.
 enum PopupOwner {
     /// The VIO window's system menu (`vio_command`).
@@ -1093,10 +1139,8 @@ pub struct SdlRenderer {
     /// A frame given a new size, waiting for its repaint since then
     /// (`apply_resize`).
     resize_sync: Option<(u32, Instant)>,
-    /// Since when a composite waits for a paint in progress to end.
-    paint_wait: Option<Instant>,
-    /// When the compositor last actually composited (frame pacing).
-    last_composite: Instant,
+    /// Composites held back while a paint is in progress.
+    paint_gate: PaintGate,
     /// When the next composite is due, and the frame period pacing them:
     /// the desktop server's (`Welcome`) or this display's.
     next_frame: Instant,
@@ -1784,10 +1828,9 @@ impl SdlRenderer {
             drag_press: None,
             resize_state: None,
             resize_sync: None,
-            paint_wait: None,
+            paint_gate: PaintGate::default(),
             key_mods: 0,
             // The first frame is composited at once.
-            last_composite: now,
             next_frame: now,
             frame_period: super::pacing::DEFAULT_FRAME_PERIOD,
             script,
@@ -1963,19 +2006,6 @@ impl SdlRenderer {
         }
     }
 
-    /// Redraw the damaged parts of the desktop and present them.
-    ///
-    /// The desktop buffer keeps its pixels between composites. Damage is
-    /// worked out from the windows marked dirty since the last composite
-    /// (`WindowManager::dirty`, mapped to their frames) and from frames whose
-    /// on-screen extent or chrome changed; each damaged rectangle is filled
-    /// with the desktop background and the frames that reach into it are
-    /// drawn back-to-front, skipping frames an opaque frame above hides
-    /// there. Only the damaged rectangles are uploaded to the texture.
-    ///
-    /// Frames are placed at their OS/2 screen position converted to SDL
-    /// coordinates (`top = desktop_height - win.y - win.cy`), with the client
-    /// frame buffer below the title bar and menu bar (VDR-C1, C2, E3).
     /// Apply the size a live resize asks for, unless the last one is still
     /// waiting for its repaint (ADR-0052 addendum).
     fn apply_live_resize(&mut self, shared: &Arc<SharedState>) {
@@ -2009,6 +2039,19 @@ impl SdlRenderer {
         self.resize_sync = Some((hwnd, Instant::now()));
     }
 
+    /// Redraw the damaged parts of the desktop and present them.
+    ///
+    /// The desktop buffer keeps its pixels between composites. Damage is
+    /// worked out from the windows marked dirty since the last composite
+    /// (`WindowManager::dirty`, mapped to their frames) and from frames whose
+    /// on-screen extent or chrome changed; each damaged rectangle is filled
+    /// with the desktop background and the frames that reach into it are
+    /// drawn back-to-front, skipping frames an opaque frame above hides
+    /// there. Only the damaged rectangles are uploaded to the texture.
+    ///
+    /// Frames are placed at their OS/2 screen position converted to SDL
+    /// coordinates (`top = desktop_height - win.y - win.cy`), with the client
+    /// frame buffer below the title bar and menu bar (VDR-C1, C2, E3).
     fn composite_and_present(&mut self, shared: &Arc<SharedState>) {
         // A resized frame waiting for its repaint: the screen keeps its last
         // consistent picture meanwhile (a short wait; the program's drawing
@@ -2017,7 +2060,7 @@ impl SdlRenderer {
             let pending = shared.window_mgr.lock_or_recover().paint_pending(frame);
             // The frame deadline is left alone (the loop polls instead,
             // `wait_for_work`), so the display's rhythm holds.
-            if pending && since.elapsed() < RESIZE_SYNC_TIMEOUT {
+            if resize_holds(pending, since, Instant::now()) {
                 return;
             }
             self.resize_sync = None;
@@ -2025,17 +2068,14 @@ impl SdlRenderer {
         // A frame being painted (between WinBeginPaint and WinEndPaint):
         // its last whole picture stays on screen until the paint ends, so a
         // half-drawn window is never shown.
-        let painting = {
+        let (painting, all) = {
             let wm = shared.window_mgr.lock_or_recover();
-            wm.dirty.iter().any(|&f| wm.paint_in_progress(f))
+            let painting: Vec<_> = wm.dirty.iter().flat_map(|&f| wm.paints_in_progress(Some(f))).collect();
+            (painting, wm.paints_in_progress(None))
         };
-        if painting {
-            let since = *self.paint_wait.get_or_insert_with(Instant::now);
-            if since.elapsed() < RESIZE_SYNC_TIMEOUT {
-                return;
-            }
+        if self.paint_gate.holds(&painting, &all, Instant::now()) {
+            return;
         }
-        self.paint_wait = None;
         let started = Instant::now();
         let (dw, dh) = self.desktop_size();
         let (dw, dh) = (dw as i32, dh as i32);
@@ -2189,7 +2229,6 @@ impl SdlRenderer {
         self.stats.record_composite(finished - started, present,
                                     damaged as f64 / (dw as f64 * dh as f64).max(1.0));
         self.stats.record_present(finished);
-        self.last_composite = finished;
         self.next_frame = super::pacing::next_deadline(self.next_frame, finished, self.frame_period);
         // A live resize: the next size goes to the program now, so it
         // repaints while this frame is on screen and the next one is ready
@@ -2935,11 +2974,11 @@ impl PmRenderer for SdlRenderer {
         // A composite is owed only for dirty windows (drags and resizes mark
         // theirs on every mouse move) or a pending full redraw. A drag with
         // the mouse at rest owes nothing: the compositor would return early
-        // without advancing `last_composite`, and the zero timeout that
-        // follows would spin the loop.
+        // without advancing `next_frame`, and the zero timeout that follows
+        // would spin the loop.
         // A resize waiting for its repaint is not owed a composite yet: the
         // loop looks again shortly (the program's drawing also wakes it).
-        let resize_wait = self.resize_sync.is_some() || self.paint_wait.is_some();
+        let resize_wait = self.resize_sync.is_some() || self.paint_gate.waiting();
         let busy = !resize_wait && (self.force_full || self.overlay_changed
             || !shared.window_mgr.lock_or_recover().dirty.is_empty());
         let script_next = self.script.as_ref().and_then(GuiScript::next_due);
@@ -3774,7 +3813,42 @@ mod tests {
     use super::{sdl_keycode_to_char, sdl_keycode_to_vk, sdl_scancode_to_os2, build_wm_char,
         kc_modifiers, mouse_mp2};
     use super::{wait_timeout, is_wake_event, driver_can_wait, Event, Duration, Instant,
-        IDLE_WAIT};
+        IDLE_WAIT, resize_holds, PaintGate, RESIZE_SYNC_TIMEOUT};
+
+    #[test]
+    fn a_resized_frame_waits_for_its_repaint_at_most_the_timeout() {
+        let t0 = Instant::now();
+        assert!(resize_holds(true, t0, t0 + Duration::from_millis(10)));
+        assert!(!resize_holds(true, t0, t0 + RESIZE_SYNC_TIMEOUT), "waited long enough");
+        assert!(!resize_holds(false, t0, t0), "repainted");
+    }
+
+    /// No half-drawn window, but no paint waited for twice: a program stuck
+    /// in one paint does not slow its other windows (code review 2026-12-04).
+    #[test]
+    fn composites_wait_once_for_each_paint() {
+        let t0 = Instant::now();
+        let ms = Duration::from_millis;
+        let mut gate = PaintGate::default();
+        assert!(!gate.holds(&[], &[], t0) && !gate.waiting(), "nothing painted");
+        let p = (7, t0);
+        assert!(gate.holds(&[p], &[p], t0));
+        assert!(gate.waiting());
+        assert!(gate.holds(&[p], &[p], t0 + ms(30)));
+        assert!(!gate.holds(&[p], &[p], t0 + RESIZE_SYNC_TIMEOUT), "shown after the timeout");
+        // The same paint, still going: not waited for again.
+        assert!(!gate.holds(&[p], &[p], t0 + ms(70)) && !gate.waiting());
+        assert!(!gate.holds(&[p], &[p], t0 + ms(200)));
+        // Another paint is waited for, the overdue one aside.
+        let q = (8, t0 + ms(200));
+        assert!(gate.holds(&[p, q], &[p, q], t0 + ms(200)));
+        assert!(!gate.holds(&[p], &[p], t0 + ms(210)), "q ended");
+        // The overdue paint ends; a new paint on the same presentation
+        // space is a paint of its own.
+        assert!(!gate.holds(&[], &[], t0 + ms(220)));
+        let p2 = (7, t0 + ms(230));
+        assert!(gate.holds(&[p2], &[p2], t0 + ms(230)));
+    }
 
     #[test]
     fn headless_video_drivers_do_not_use_the_sdl_wait() {

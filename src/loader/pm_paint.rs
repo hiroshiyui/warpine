@@ -209,7 +209,17 @@ impl WindowManager {
     /// not yet ended by `WinEndPaint`. The renderer shows a frame's last
     /// whole picture meanwhile (ADR-0052 addendum), never a half-drawn one.
     pub fn paint_in_progress(&self, frame: u32) -> bool {
-        self.ps_map.values().any(|ps| ps.painting && (ps.hwnd == frame || self.find_frame_for_hwnd(ps.hwnd) == frame))
+        !self.paints_in_progress(Some(frame)).is_empty()
+    }
+
+    /// The paints in progress (`WinBeginPaint` not yet ended), each as its
+    /// presentation space and when it began: of windows of `frame`, or of
+    /// every window (`None`).
+    pub fn paints_in_progress(&self, frame: Option<u32>) -> Vec<(u32, std::time::Instant)> {
+        self.ps_map.iter()
+            .filter(|(_, ps)| frame.is_none_or(|f| ps.hwnd == f || self.find_frame_for_hwnd(ps.hwnd) == f))
+            .filter_map(|(&hps, ps)| ps.painting.map(|t| (hps, t)))
+            .collect()
     }
 
     /// WinInvalidateRect: add `rect` (window coordinates; `None` = the whole
@@ -926,10 +936,16 @@ mod tests {
         {
             let wm = loader.shared.window_mgr.lock_or_recover();
             assert!(wm.paint_in_progress(frame) && wm.paint_pending(frame), "being painted");
+            let paints = wm.paints_in_progress(Some(frame));
+            assert_eq!(paints.len(), 1);
+            assert_eq!(paints[0].0, hps);
+            assert_eq!(wm.paints_in_progress(None), paints, "every window's paints");
+            assert!(wm.paints_in_progress(Some(frame + 1000)).is_empty());
         }
         call(&loader, ORD_WIN_END_PAINT, &[hps]);
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert!(!wm.paint_in_progress(frame) && !wm.paint_pending(frame), "the paint has ended");
+        assert!(wm.paints_in_progress(None).is_empty());
     }
 
     #[test]

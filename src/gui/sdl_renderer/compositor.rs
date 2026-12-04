@@ -371,7 +371,6 @@ impl PixmapCompositor {
         PixmapCompositor(SoftwareCompositor::new(desktop_window(video, w, h)))
     }
 
-
     pub fn window(&self) -> &Window { self.0.window() }
     pub fn size(&self) -> (u32, u32) { self.0.size() }
     pub fn resize(&mut self, w: u32, h: u32) { self.0.resize(w, h) }

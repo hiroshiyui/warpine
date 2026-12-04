@@ -359,10 +359,10 @@ pub struct PresentationSpace {
     pub bitmap: u32,
     /// Who created it, and so who frees it.
     pub origin: PsOrigin,
-    /// Between `WinBeginPaint` and `WinEndPaint`: the window is being
-    /// painted (its update region already emptied). A live resize waits
-    /// for this too (`paint_pending`).
-    pub painting: bool,
+    /// Between `WinBeginPaint` and `WinEndPaint`: when the paint began (the
+    /// window's update region is already emptied). A live resize waits for
+    /// this too (`paint_pending`); the renderer tells paints apart by it.
+    pub painting: Option<std::time::Instant>,
     /// Foreground mix mode (`FM_*`, set by `GpiSetMix`).
     pub mix_mode: u32,
     /// Background mix mode (`BM_*`, set by `GpiSetBackMix`).
@@ -430,7 +430,7 @@ impl PresentationSpace {
             hdc: 0,
             bitmap: 0,
             origin: PsOrigin::Created,
-            painting: false,
+            painting: None,
             mix_mode: super::constants::FM_OVERPAINT,
             back_mix: super::constants::BM_LEAVEALONE,
             char_set: 0,
