@@ -446,14 +446,14 @@ impl super::Loader {
     /// standard handles (the null device), and it is in no child table:
     /// `DosWaitChild` does not see it and `DosKillProcess(DKP_PROCESSTREE)`
     /// does not reach it, so it outlives the program that caused its start.
-    /// A thread here reaps it when it ends. False when the program is not
-    /// on a drive or cannot start.
-    pub(crate) fn start_session_program(&self, os2_path: &str) -> bool {
-        let Some(prog_path) = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path)
-            .filter(|p| p.is_file()) else { return false };
-        let Ok(warpine_exe) = std::env::current_exe() else { return false };
+    /// A thread here reaps it when it ends, and clears the flag returned,
+    /// which says whether it still runs. `None` when the program is not on
+    /// a drive or cannot start.
+    pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        let prog_path = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path).filter(|p| p.is_file())?;
+        let warpine_exe = std::env::current_exe().ok()?;
         let mut cmd = Command::new(&warpine_exe);
-        let Ok(slot) = self.admit_child(&mut cmd) else { return false };
+        let slot = self.admit_child(&mut cmd).ok()?;
         cmd.arg(&prog_path);
         self.set_child_startup(&mut cmd, 0, 0);
         cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));
@@ -462,16 +462,19 @@ impl super::Loader {
         self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
         let Ok(mut child) = spawned else {
             warn!("  cannot start {os2_path}");
-            return false;
+            return None;
         };
         let shared = Arc::clone(&self.shared);
         let host = child.id();
+        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+        let running = Arc::clone(&alive);
         let reaper = std::thread::Builder::new().name("session-reaper".into()).spawn(move || {
             if let Ok(status) = child.wait() { let _ = shared.child_exit_code(host, status); }
+            running.store(false, std::sync::atomic::Ordering::SeqCst);
         });
         if reaper.is_err() { warn!("  {os2_path} started; nothing reaps it here"); }
         debug!("  started {os2_path} as a session process (host pid {host})");
-        true
+        Some(alive)
     }
 
     /// Give the child of `DosExecPgm` its command line (`pArg`'s two

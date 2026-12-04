@@ -270,16 +270,22 @@ static ULONG app_objects( void )
     ULONG        found = 1, n = 0, i;
     if( DosFindFirst( APPS_DIR "\\*", &dir, MUST_HAVE_DIRECTORY | FILE_DIRECTORY, &ff, sizeof( ff ), &found, FIL_STANDARD ) ) return( 0 );
     do {
-        char        exe[2 * CCHMAXPATH], setup[5 * CCHMAXPATH], id[CCHMAXPATH + 16];
+        /* A program whose path does not fit CCHMAXPATH cannot be started:
+         * its directory is skipped, never written past a buffer. */
+        char        exe[CCHMAXPATH], setup[3 * CCHMAXPATH], id[CCHMAXPATHCOMP + 16];
         const char *title = ff.achName;
         FILESTATUS3 st;
+        int         len;
         if( ff.achName[0] == '.' ) continue;
-        sprintf( exe, APPS_DIR "\\%s\\%s.EXE", ff.achName, ff.achName );
+        len = snprintf( exe, sizeof( exe ), APPS_DIR "\\%s\\%s.EXE", ff.achName, ff.achName );
+        if( len < 0 || (size_t)len >= sizeof( exe ) ) continue;
         if( DosQueryPathInfo( exe, FIL_STANDARD, &st, sizeof( st ) ) ) continue;
         for( i = 0; i < sizeof( app_titles ) / sizeof( app_titles[0] ); i++ )
             if( same_name( app_titles[i].dir, ff.achName ) ) title = app_titles[i].title;
-        sprintf( id, "<WARPINE_APP_%s>", ff.achName );
-        sprintf( setup, "EXENAME=%s;STARTUPDIR=" APPS_DIR "\\%s;OBJECTID=%s", exe, ff.achName, id );
+        len = snprintf( id, sizeof( id ), "<WARPINE_APP_%s>", ff.achName );
+        if( len < 0 || (size_t)len >= sizeof( id ) ) continue;
+        len = snprintf( setup, sizeof( setup ), "EXENAME=%s;STARTUPDIR=" APPS_DIR "\\%s;OBJECTID=%s", exe, ff.achName, id );
+        if( len < 0 || (size_t)len >= sizeof( setup ) ) continue;
         if( WinCreateObject( "WPProgram", (PSZ)title, setup, "<WP_TOOLS>", CO_UPDATEIFEXISTS ) ) n++;
     } while( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) );
     DosFindClose( dir );

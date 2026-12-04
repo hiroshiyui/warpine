@@ -3556,6 +3556,9 @@ fn workplace_shell_process_carries_out_object_calls() {
     let app = home.join("warpine/drive_c/WARPINE/APPS/TEXTEDIT");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), app.join("TEXTEDIT.EXE")).unwrap();
+    // A directory whose program's path cannot fit CCHMAXPATH: skipped, not
+    // written past the shell's buffer (code review 2026-12-05).
+    std::fs::create_dir(home.join("warpine/drive_c/WARPINE/APPS").join("L".repeat(255))).unwrap();
     // The shell, stopped whatever happens.
     struct Stop(std::process::Child);
     impl Drop for Stop { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
@@ -3595,6 +3598,35 @@ fn workplace_shell_process_carries_out_object_calls() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "ondemand:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "the started shell outlived the program");
+
+    // A broken shell installed (never serving its pipe): waited for once,
+    // never started again while it runs (code review 2026-12-05). Its own
+    // drive C and pipes.
+    let home2 = dir.path().join("home2");
+    std::fs::create_dir(&home2).unwrap();
+    std::fs::set_permissions(&home2, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let drive_c = home2.join("warpine/drive_c");
+    std::fs::create_dir_all(drive_c.join("WARPINE/SHELL")).unwrap();
+    std::fs::copy(dir.path().join("wps_shell_test.exe"), drive_c.join("WARPINE/SHELL/WPSHELL.EXE")).unwrap();
+    // The broken shell ends once the stop file exists, whatever happens.
+    struct StopFile(std::path::PathBuf);
+    impl Drop for StopFile { fn drop(&mut self) { let _ = std::fs::write(&self.0, b"stop"); } }
+    let _stop_broken = StopFile(drive_c.join("FAKESHELL.STP"));
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wps_shell_test.exe")).arg("noserve")
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home2).env("XDG_STATE_HOME", &home2).env("XDG_RUNTIME_DIR", &home2)
+        .env("WARPINE_PIPE_DIR", home2.join("pipes"))
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .env("WARPINE_DESKTOP", "local")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .stdin(Stdio::null())
+        .output().expect("run noserve");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "noserve:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    let log = std::fs::read_to_string(drive_c.join("FAKESHELL.LOG")).unwrap_or_default();
+    assert_eq!(log.matches("started").count(), 1, "one broken shell started, not one per call:\n{log}");
 }
 
 /// som_ir_test (ADR-0145): the SOM Interface Repository, built by GCC and

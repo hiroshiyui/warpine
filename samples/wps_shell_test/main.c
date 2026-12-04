@@ -16,6 +16,15 @@
  *                          no shell running, but one installed in
  *                          C:\WARPINE\SHELL: WinOpenObject starts it
  *                          (ADR-0162 addendum), and it stays running
+ *   wps_shell_test noserve
+ *                          a broken shell installed (this program as
+ *                          WPSHELL.EXE): the first WinOpenObject waits
+ *                          for it and fails, the second fails at once,
+ *                          and no second one is started
+ *
+ * Started as WPSHELL.EXE, it is that broken shell: it notes its start in
+ * C:\FAKESHELL.LOG, never serves the pipe, and ends once C:\FAKESHELL.STP
+ * exists (or after 60 s).
  */
 #include <os2.h>
 #include <stdio.h>
@@ -54,10 +63,61 @@ static void check( const char *what, int ok )
     printf( "%s: %s\n", ok ? "ok" : "FAIL", what );
 }
 
+#define FAKE_LOG  "C:\\FAKESHELL.LOG"
+#define FAKE_STOP "C:\\FAKESHELL.STP"
+
+/* Whether `name` ends with `tail`, without regard to case. */
+static int ends_with( const char *name, const char *tail )
+{
+    size_t n = strlen( name ), t = strlen( tail ), i;
+    if( n < t ) return( 0 );
+    for( i = 0; i < t; i++ ) {
+        char a = name[n - t + i], b = tail[i];
+        if( a >= 'a' && a <= 'z' ) a = (char)( a - 32 );
+        if( a != b ) return( 0 );
+    }
+    return( 1 );
+}
+
+/* The broken shell: noted, never serving, waiting for the stop file. */
+static int broken_shell( void )
+{
+    HFILE hf;
+    ULONG action, written, i;
+    if( !DosOpen( FAKE_LOG, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                  OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) ) {
+        DosSetFilePtr( hf, 0, FILE_END, &action );
+        DosWrite( hf, "started\r\n", 9, &written );
+        DosClose( hf );
+    }
+    for( i = 0; i < 600 && !exists( FAKE_STOP ); i++ ) DosSleep( 100 );
+    return( 0 );
+}
+
+static ULONG ms_now( void )
+{
+    ULONG ms = 0;
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &ms, sizeof( ms ) );
+    return( ms );
+}
+
 int main( int argc, char **argv )
 {
     HOBJECT h;
+    if( ends_with( argv[0], "WPSHELL.EXE" ) ) return( broken_shell() );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );
+    if( argc > 1 && strcmp( argv[1], "noserve" ) == 0 ) {
+        ULONG t;
+        h = WinCreateObject( "Memo", "Lost", "TEXT=lost", "<WP_DESKTOP>", CO_REPLACEIFEXISTS );
+        t = ms_now();
+        check( "WinOpenObject: a shell that never serves, waited for, then FALSE", h && !WinOpenObject( h, OPEN_SETTINGS, FALSE ) );
+        check( "... after waiting for it", ms_now() - t >= 10000 );
+        t = ms_now();
+        check( "WinOpenObject again: FALSE at once, no other shell started", !WinOpenObject( h, OPEN_SETTINGS, FALSE )
+               && ms_now() - t < 3000 );
+        printf( "wps_shell_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[1], "early" ) == 0 ) {
         check( "WinCreateObject without a shell: recorded",
                WinCreateObject( "Memo", "Early", "TEXT=early;OBJECTID=" EARLY_ID, "<WP_DESKTOP>", CO_REPLACEIFEXISTS ) != NULLHANDLE );

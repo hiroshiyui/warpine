@@ -67,8 +67,36 @@ pub const SHELL_PROGRAM: &str = "C:\\WARPINE\\SHELL\\WPSHELL.EXE";
 /// (TODO(unverified): Warpine's bound; starting a PM program and making the
 /// recorded objects takes longer than answering one request).
 const SHELL_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
-/// One start at a time in a process: a second thread asking waits for it.
-static SHELL_STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
+/// The shell this process started last, if any; held while a start is
+/// made, so one start at a time in a process (a second thread asking waits).
+static SHELL_STARTED: std::sync::Mutex<Option<StartedShell>> = std::sync::Mutex::new(None);
+
+/// A Workplace Shell process this process started (ADR-0162 addendum).
+struct StartedShell {
+    /// Whether it still runs (cleared by its reaper).
+    alive: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// Until when it may take to serve its pipe.
+    deadline: std::time::Instant,
+    /// The pipe's socket before it started (one a shell that ended left
+    /// behind), by device and inode.
+    left_behind: Option<(u64, u64)>,
+}
+
+/// What a call needing a shell does when none serves.
+#[derive(Debug, PartialEq)]
+enum ShellStart {
+    /// Start one.
+    Start,
+    /// Wait for the one started before, which still runs, until its
+    /// deadline (code review 2026-12-05: a shell that never served was
+    /// started again at every call, piling up).
+    Wait,
+}
+
+/// Whether to start a shell, given the one started before (`alive`, if any).
+fn shell_start(started_alive: Option<bool>) -> ShellStart {
+    if started_alive == Some(true) { ShellStart::Wait } else { ShellStart::Start }
+}
 
 /// A request to the shell in its message format.
 fn shell_request(op: u32, a: u32, b: u32, strings: [&[u8]; 4]) -> Vec<u8> {
@@ -437,19 +465,26 @@ impl Loader {
     /// Make `call` to a Workplace Shell process started for it (ADR-0162
     /// addendum): one start at a time in a process, so a thread that waited
     /// first tries `call` again (another thread's shell may serve now);
-    /// then [`SHELL_PROGRAM`] starts, and once it serves its pipe — a new
-    /// socket, not one a shell that ended left behind — `call` is made.
-    /// `None` when the shell is not installed, does not start, or does not
-    /// serve within [`SHELL_START_TIMEOUT`].
+    /// then [`SHELL_PROGRAM`] starts — unless the one this process started
+    /// before still runs: then no other starts, and the call waits for that
+    /// one until its deadline, so a shell that never serves is not started
+    /// again and again — and once it serves its pipe (a new socket, not one
+    /// a shell that ended left behind) `call` is made. `None` when the shell
+    /// is not installed, does not start, or does not serve within
+    /// [`SHELL_START_TIMEOUT`] of its start.
     fn with_started_shell(&self, call: impl Fn() -> Option<u32>) -> Option<u32> {
         use std::os::unix::fs::MetadataExt;
-        let _one = SHELL_STARTING.lock_or_recover();
+        let mut started = SHELL_STARTED.lock_or_recover();
         if let Some(r) = call() { return Some(r); }
         let path = self.shared.npipes.lock_or_recover().socket_path(WPS_PIPE).ok()?;
         let socket = || std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
-        let left_behind = socket();
-        if !self.start_session_program(SHELL_PROGRAM) { return None; }
-        let deadline = std::time::Instant::now() + SHELL_START_TIMEOUT;
+        let alive = started.as_ref().map(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst));
+        if shell_start(alive) == ShellStart::Start {
+            let left_behind = socket();
+            let alive = self.start_session_program(SHELL_PROGRAM)?;
+            *started = Some(StartedShell { alive, deadline: std::time::Instant::now() + SHELL_START_TIMEOUT, left_behind });
+        }
+        let (deadline, left_behind) = started.as_ref().map(|s| (s.deadline, s.left_behind))?;
         while socket().is_none() || socket() == left_behind {
             if std::time::Instant::now() >= deadline || self.shutting_down() {
                 log::warn!("the Workplace Shell did not serve {WPS_PIPE} in time");
@@ -715,6 +750,16 @@ mod tests {
         assert_eq!(in_folder("", 0x0030_0500).1, None, "no location");
         assert_eq!(l.win_destroy_object(on_desktop), 1);
         assert_eq!(get(&l, APP_LOCATIONS, setup::handle_key(on_desktop).as_bytes()), None, "gone with the object");
+    }
+
+    /// A shell is started only when the one started before has ended (or
+    /// none was): one that still runs without serving is waited for, never
+    /// started again (code review 2026-12-05).
+    #[test]
+    fn a_shell_is_not_started_again_while_the_last_one_runs() {
+        assert_eq!(shell_start(None), ShellStart::Start, "none started yet");
+        assert_eq!(shell_start(Some(true)), ShellStart::Wait, "the last one still runs");
+        assert_eq!(shell_start(Some(false)), ShellStart::Start, "the last one ended");
     }
 
     /// A shell that takes the request and never answers fails the call
