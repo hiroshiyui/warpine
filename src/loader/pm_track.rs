@@ -9,7 +9,10 @@
 //!   usual routing (`pm_input.rs`), and loops on that queue
 //!   ([`super::Loader::take_message`]), taking only pointer and keyboard
 //!   messages (`WM_MOUSEMOVE` .. `WM_CHAR`); other messages wait.
-//!   - Pointer moves move the edges.
+//!   - Pointer moves move the edges, counted from where the pointer was
+//!     at the message the thread read last (`WinQueryMsgPos`), with the
+//!     buttons as they were then (`WinGetKeyState`): a drag already
+//!     queued still counts from its press.
 //!   - Releasing the button that was down when the call began accepts (any
 //!     release when none was), and so does Enter.
 //!   - Esc cancels.
@@ -154,15 +157,22 @@ impl super::Loader {
         };
         // The pointer goes to the tracking window; for the desktop to the
         // thread's focus window, when it has it.
-        let (capture, prev_capture, origin, pointer, end_on) = {
+        // The pointer and the buttons as of the message the thread read
+        // last (WinQueryMsgPos, WinGetKeyState), not as they are now: the
+        // moves and the release that followed the press starting the
+        // tracking may already wait in the queue, and they count from the
+        // press.
+        let (capture, prev_capture, origin, end_on, hmq) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let own = |h: u32| wm.get_window(h).is_some_and(|w| wm.queue_thread(w.hmq) == Some(vcpu));
             let capture = if desktop { Some(wm.focus_hwnd).filter(|&f| own(f)) } else { Some(hwnd) };
             let origin = wm.window_origin(hwnd).unwrap_or((0, 0));
+            let hmq = wm.thread_queue(vcpu);
             let held = [(VK_BUTTON1, WM_BUTTON1UP), (VK_BUTTON2, WM_BUTTON2UP), (VK_BUTTON3, WM_BUTTON3UP)]
-                .into_iter().find(|&(vk, _)| wm.key_state.key_state(vk) & KEY_STATE_DOWN != 0).map_or(0, |(_, up)| up);
-            (capture, wm.capture_hwnd, origin, wm.key_state.pointer, held)
+                .into_iter().find(|&(vk, _)| wm.key_state.key_state_for(hmq, vk) & KEY_STATE_DOWN != 0).map_or(0, |(_, up)| up);
+            (capture, wm.capture_hwnd, origin, held, hmq)
         };
+        let pointer = self.track_start_pointer(hmq);
         let Some(capture) = capture else { return self.pm_fail(vcpu, PMERR_INVALID_HWND) };
         let mut tracker = Tracker::new(info, (pointer.0 - origin.0, pointer.1 - origin.1));
         if info.fs & TF_SETPOINTERPOS != 0 {
@@ -184,6 +194,19 @@ impl super::Loader {
         self.set_track_capture(capture);
         self.shared.window_mgr.lock_or_recover().tracks.insert(vcpu, s);
         self.track_loop(vcpu, ordinal)
+    }
+
+    /// Where the pointer was at the message queue `hmq` read last (its
+    /// `WinQueryMsgPos`); the pointer now when the queue has read nothing.
+    fn track_start_pointer(&self, hmq: Option<u32>) -> (i32, i32) {
+        let (mq, now) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (hmq.and_then(|h| wm.get_mq(h)), wm.key_state.pointer)
+        };
+        mq.map(|mq| {
+            let q = mq.lock_or_recover();
+            if q.last_msg_time == 0 { now } else { q.last_msg_pos }
+        }).unwrap_or(now)
     }
 
     /// Take the tracking's input until it ends, or until the thread is
@@ -379,6 +402,25 @@ mod tests {
         let wm = l.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.capture_hwnd, 0, "the capture went back");
         assert!(wm.tracks.is_empty());
+    }
+
+    /// The tracking starts where the pointer was at the message read last
+    /// (the press), not where it is now: a program slow to call
+    /// WinTrackRect, with the drag's moves and release already queued,
+    /// still moves the rectangle by the drag's offset.
+    #[test]
+    fn the_pointer_counts_from_the_message_read_last() {
+        let (l, hwnd) = setup(TF_MOVE, &[mouse(7, 3), mouse(20, 5), (WM_BUTTON1UP, 0, 0)]);
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.key_state.pointer = (20, 5);   // the drag is over
+            let mq = wm.get_mq(wm.thread_queue(0).unwrap()).unwrap();
+            let mut q = mq.lock_or_recover();
+            q.last_msg_time = 1;
+            q.last_msg_pos = (0, 0);      // the press
+        }
+        assert_eq!(val(l.win_track_rect(0, 890, RET, hwnd, 0, PTI)), 1);
+        assert_eq!(rect(&l), [30, 15, 80, 45], "moved by the drag's offset");
     }
 
     /// Arrows step one edge; Enter accepts; other messages stay queued.

@@ -21,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`WinTrackRect` lost a drag when a program was slow to call it**: the tracking started from where the pointer was at the call, not at the press that started it. When the drag's moves and release were already waiting in the queue (a busy machine, a slow window procedure), they counted from the drag's end, and the rectangle stayed where it began. It now starts from the pointer position and buttons of the message the thread read last, as `WinQueryMsgPos` and `WinGetKeyState` give them. This made `gui_pm_track_test_tracks_with_the_pointer_and_the_keyboard` fail now and then under the full test suite.
 - **A warning for every import from PMWP, REXX or REXXAPI**: the loader's list of built-in modules lacked these three, so it looked for them on the drives and warned "dependency 'PMWP' not found on host". (The imports themselves resolved.) The list is now derived from the modules' ordinal bases (`module_base`), so the two can no longer differ. Found by the new `wps-shell` desktop check.
 
 ## [0.0.27] - 2026-12-04

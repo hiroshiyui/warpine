@@ -1132,7 +1132,7 @@ Ordinals 7–10 serve the SDK's run-time libraries, which import them directly (
 ### PMWIN (218 APIs)
 
 **Tracking (ADR-0089, `pm_track.rs`):** WinTrackRect (890), WinShowTrackRect (882). `WinTrackRect` tracks the `TRACKINFO` rectangle on the calling thread until the user accepts (TRUE) or cancels (FALSE), and leaves the rectangle in `rclTrack`:
-- **Pointer:** the call captures the pointer for `hwnd`; pointer moves move the edges `fs` names (`TF_LEFT` / `TF_TOP` / `TF_RIGHT` / `TF_BOTTOM`, `TF_MOVE` all four), and releasing the button that was down accepts.
+- **Pointer:** the call captures the pointer for `hwnd`; pointer moves move the edges `fs` names (`TF_LEFT` / `TF_TOP` / `TF_RIGHT` / `TF_BOTTOM`, `TF_MOVE` all four), and releasing the button that was down accepts. Moves count from where the pointer was at the message the thread read last (`WinQueryMsgPos`), and the button held is the one down then (`WinGetKeyState`), so a drag already queued when the program calls `WinTrackRect` still counts from its press.
 - **Keyboard:** the arrows step the edges by `cxKeyboard` / `cyKeyboard`; Enter accepts and Esc cancels.
 - **Limits:** the rectangle keeps the minimum and maximum size, snaps to the grid with `TF_GRID`, and stays inside `rclBoundary` with `TF_ALLINBOUNDARY` (one pel inside with `TF_PARTINBOUNDARY`). `TF_SETPOINTERPOS` puts the pointer on what moves.
 - **Outline:** the border (`cxBorder` / `cyBorder` wide) is inverted on `hps`, or on a PS of `hwnd`; `WinShowTrackRect` hides and shows it, counted.
