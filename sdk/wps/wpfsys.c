@@ -395,6 +395,33 @@ SOM_Scope ULONG SOMLINK wpfs_wpQueryEASupport( WPFileSystem *somSelf )
     return( NO_ERROR );
 }
 
+/* ---- Settings: the File pages (wpsettings.c) ---- */
+
+/* The parent's pages, then File's three: each goes in first, so File's
+ * first page is on top, before Window and General. */
+SOM_Scope BOOL SOMLINK wpfs_wpAddSettingsPages( WPFileSystem *somSelf, HWND hwndNotebook )
+{
+    BOOL ok = WPFileSystem_parent_WPObject_wpAddSettingsPages( somSelf, hwndNotebook );
+    ok = _wpAddFile3Page( somSelf, hwndNotebook ) != 0 && ok;
+    ok = _wpAddFile2Page( somSelf, hwndNotebook ) != 0 && ok;
+    return( _wpAddFile1Page( somSelf, hwndNotebook ) != 0 && ok );
+}
+
+SOM_Scope ULONG SOMLINK wpfs_wpAddFile1Page( WPFileSystem *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_FILE1 ) );
+}
+
+SOM_Scope ULONG SOMLINK wpfs_wpAddFile2Page( WPFileSystem *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_FILE2 ) );
+}
+
+SOM_Scope ULONG SOMLINK wpfs_wpAddFile3Page( WPFileSystem *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_FILE3 ) );
+}
+
 SOM_Scope BOOL SOMLINK wpfs_wpRefresh( WPFileSystem *somSelf, ULONG ulView, PVOID pReserved )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );

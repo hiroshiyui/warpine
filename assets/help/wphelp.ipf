@@ -47,8 +47,10 @@ starts in.
 :p.The General page of an object's Settings notebook holds its title and
 shows its icon. A new title is taken as you type it; an empty title is
 not taken.
-:p.Undo puts back the title the page started with; Default gives the
-object its class's title.
+:p.:hp2.Template:ehp2. marks the object a template, from which new
+objects like it are made.
+:p.Undo puts back the title and template mark the page started with;
+Default gives the object its class's title and clears the mark.
 :h1 res=210 name=WPSETTINGSWINDOW.Window page
 :i2 refid=settings.Window page
 :p.The Window page sets how the object's windows behave.
@@ -72,4 +74,16 @@ views are sorted by it when they open and when you choose Sort from the
 folder's menu.
 :p.With :hp2.Always maintain sort order:ehp2. checked, objects added to an
 open view also take their place in that order.
+:h1 res=240 name=WPSETTINGSFILE.File pages
+:i2 refid=settings.File pages
+:p.The File pages of a file's or folder's Settings notebook describe the
+file itself.
+:p.The first page shows its physical name, the name it has on its drive,
+and holds a :hp2.Subject:ehp2. of up to 40 characters. The second shows
+when the file was last written, last accessed and created, and its size
+with its extended attributes. The third holds :hp2.Comments:ehp2. and the
+file's flags: archived, read only, hidden and system.
+:p.The subject and comments are kept with the file, in its extended
+attributes named .SUBJECT and .COMMENTS, and are taken as you type them.
+Default clears them; the flags stay as they are.
 :euserdoc.

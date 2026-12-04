@@ -10,7 +10,8 @@
  *   has the class's settings page size (wpclsQuerySettingsPageSize).
  * - Every page inserted is subclassed so that Help shows its help panel
  *   (PAGEINFO's idDefaultHelpPanel, else the object's default help).
- * - The built-in pages (General, Window, Program, Sort) are windows of
+ * - The built-in pages (General, Window, Program, Sort, and File's three)
+ *   are windows of
  *   class WRP_PAGE_CLASS with Warpine's own layouts; each change is applied
  *   at once; Undo puts back the values the page had when it was made,
  *   Default the class's.
@@ -21,6 +22,7 @@
 #define INCL_WIN
 #define INCL_WINWORKPLACE
 #include <os2.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wpobject.h>
@@ -54,6 +56,7 @@
 
 /* The controls' IDs. */
 #define ID_GEN_TITLE      100
+#define ID_GEN_TEMPLATE   101
 #define ID_WIN_HIDEBTN    200
 #define ID_WIN_MINBTN     201
 #define ID_WIN_MINHIDE    202
@@ -66,6 +69,20 @@
 #define ID_PGM_DIR        302
 #define ID_SORT_LIST      400
 #define ID_SORT_ALWAYS    401
+#define ID_FILE_NAME      500
+#define ID_FILE_SUBJECT   501
+#define ID_FILE_WRITTEN   510
+#define ID_FILE_ACCESSED  511
+#define ID_FILE_CREATED   512
+#define ID_FILE_SIZE      513
+#define ID_FILE_EASIZE    514
+#define ID_FILE_COMMENTS  520
+#define ID_FILE_ARCHIVED  521
+#define ID_FILE_READONLY  522
+#define ID_FILE_HIDDEN    523
+#define ID_FILE_SYSTEM    524
+/* The longest subject (TODO(unverified): Warpine's bound). */
+#define SUBJECT_MAX       40
 
 /* WinDrawPointer's plain drawing (DP_NORMAL). */
 #define DRAW_NORMAL       0
@@ -82,6 +99,9 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     { "Window",  WRP_WPS_HELP_PAGE_WINDOW },
     { "Program", WRP_WPS_HELP_PAGE_PROGRAM },
     { "Sort",    WRP_WPS_HELP_PAGE_SORT },
+    { "File",    WRP_WPS_HELP_PAGE_FILE },
+    { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* File's pages 2 and 3: */
+    { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* minor, under its tab */
 };
 
 /* ---- The views' frames: button appearance and minimize behaviour ---- */
@@ -317,6 +337,86 @@ static void fill_sort( HWND page, WPFolder *folder )
     check( page, ID_SORT_ALWAYS, always );
 }
 
+/* ---- File pages: the .SUBJECT and .COMMENTS EAs ---- */
+
+/* The object's file name, fully qualified, into `path` (CCHMAXPATH). */
+static BOOL file_path( WPObject *obj, char *path )
+{
+    ULONG cb = CCHMAXPATH;
+    return( _wpQueryRealName( (WPFileSystem *)obj, path, &cb, TRUE ) );
+}
+
+/* The text of an EAT_ASCII value, or of an EAT_MVMT's first EAT_ASCII
+ * entry, into `out` (cap bytes); "" when there is none. */
+static void ea_text( WPObject *obj, const char *name, char *out, ULONG cap )
+{
+    char           path[CCHMAXPATH];
+    ULONG          len = 0, at = 0, n;
+    USHORT         type;
+    unsigned char *v;
+    out[0] = '\0';
+    if( !file_path( obj, path ) || !( v = wrp_wps_read_ea( path, name, &len ) ) ) return;
+    if( len >= 2 ) {
+        memcpy( &type, v, 2 );
+        if( type == EAT_MVMT && len >= 6 ) at = 6, memcpy( &type, v + 6, 2 );
+        if( type == EAT_ASCII && at + 4 <= len ) {
+            USHORT l;
+            memcpy( &l, v + at + 2, 2 );
+            n = l < len - at - 4 ? l : len - at - 4;
+            if( n >= cap ) n = cap - 1;
+            memcpy( out, v + at + 4, n );
+            out[n] = '\0';
+        }
+    }
+    SOMFree( v );
+}
+
+/* `text` as the EA `name`: an EAT_ASCII value, or with `multi` an EAT_MVMT
+ * of one EAT_ASCII entry (as .COMMENTS is kept); "" removes it. */
+static BOOL set_ea_text( WPObject *obj, const char *name, const char *text, BOOL multi )
+{
+    char          path[CCHMAXPATH];
+    unsigned char v[6 + 4 + PAGE_TEXT_MAX];
+    USHORT        n = (USHORT)strlen( text ), at = 0, w;
+    if( !file_path( obj, path ) || n >= PAGE_TEXT_MAX ) return( FALSE );
+    if( !n ) return( wrp_wps_write_ea( path, name, NULL, 0 ) );
+    if( multi ) {
+        w = EAT_MVMT; memcpy( v, &w, 2 );
+        w = 0;        memcpy( v + 2, &w, 2 );   /* the codepage: the default */
+        w = 1;        memcpy( v + 4, &w, 2 );   /* one entry */
+        at = 6;
+    }
+    w = EAT_ASCII; memcpy( v + at, &w, 2 );
+    memcpy( v + at + 2, &n, 2 );
+    memcpy( v + at + 4, text, n );
+    return( wrp_wps_write_ea( path, name, v, at + 4u + n ) );
+}
+
+/* A file date and time as "YYYY-MM-DD HH:MM:SS" (TODO(unverified): the
+ * country's format is not followed). */
+static void date_text( char *out, size_t cap, PSZ label, FDATE d, FTIME t )
+{
+    snprintf( out, cap, "%s %04u-%02u-%02u %02u:%02u:%02u", label, 1980u + d.year, (unsigned)d.month, (unsigned)d.day,
+              (unsigned)t.hours, (unsigned)t.minutes, 2u * t.twosecs );
+}
+
+/* File 3's check boxes from the file's attributes. */
+static void attr_checks( HWND page, WPObject *obj )
+{
+    ULONG a = _wpQueryAttr( (WPFileSystem *)obj );
+    check( page, ID_FILE_ARCHIVED, ( a & FILE_ARCHIVED ) != 0 );
+    check( page, ID_FILE_READONLY, ( a & FILE_READONLY ) != 0 );
+    check( page, ID_FILE_HIDDEN, ( a & FILE_HIDDEN ) != 0 );
+    check( page, ID_FILE_SYSTEM, ( a & FILE_SYSTEM ) != 0 );
+}
+
+/* A read-only line of text. */
+static void text_line( HWND page, LONG *y, LONG cx, PSZ text, ULONG id )
+{
+    *y -= LABEL_CY;
+    control( page, WC_STATIC, text, SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, *y, cx - 2 * MARGIN, LABEL_CY, id );
+}
+
 /* The page's controls, and the values Undo puts back. */
 static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
 {
@@ -331,6 +431,61 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         WinSetDlgItemText( page, ID_GEN_TITLE, p->text[0] );
         y -= LABEL_CY;
         control( page, WC_STATIC, "Icon:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        /* Below the icon (drawn in WM_PAINT). */
+        y -= GROUP_GAP + ICON_CX + GROUP_GAP + ROW_CY;
+        control( page, WC_BUTTON, "Template", BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY, ID_GEN_TEMPLATE );
+        p->value[0] = ( _wpQueryStyle( obj ) & OBJSTYLE_TEMPLATE ) != 0;
+        check( page, ID_GEN_TEMPLATE, p->value[0] );
+        break;
+    case WRP_PAGE_FILE1: {
+        char path[CCHMAXPATH];
+        y -= LABEL_CY;
+        control( page, WC_STATIC, "Physical name:", SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, y, cx - 2 * MARGIN, LABEL_CY, 0 );
+        text_line( page, &y, cx, file_path( obj, path ) ? path : "", ID_FILE_NAME );
+        y -= GROUP_GAP;
+        entry( page, &y, cx, "Subject:", ID_FILE_SUBJECT, SUBJECT_MAX );
+        ea_text( obj, ".SUBJECT", p->text[0], SUBJECT_MAX + 1 );
+        WinSetDlgItemText( page, ID_FILE_SUBJECT, p->text[0] );
+        break;
+    }
+    case WRP_PAGE_FILE2: {
+        WPFileSystem *f = (WPFileSystem *)obj;
+        FDATE d;
+        FTIME t;
+        char  line[64];
+        _wpQueryLastWrite( f, &d, &t );
+        date_text( line, sizeof( line ), "Last write:", d, t );
+        text_line( page, &y, cx, line, ID_FILE_WRITTEN );
+        _wpQueryLastAccess( f, &d, &t );
+        date_text( line, sizeof( line ), "Last access:", d, t );
+        text_line( page, &y, cx, line, ID_FILE_ACCESSED );
+        _wpQueryCreation( f, &d, &t );
+        date_text( line, sizeof( line ), "Creation:", d, t );
+        text_line( page, &y, cx, line, ID_FILE_CREATED );
+        y -= GROUP_GAP;
+        snprintf( line, sizeof( line ), "File size: %lu bytes", (unsigned long)_wpQueryFileSize( f ) );
+        text_line( page, &y, cx, line, ID_FILE_SIZE );
+        snprintf( line, sizeof( line ), "Extended attributes: %lu bytes", (unsigned long)_wpQueryEASize( f ) );
+        text_line( page, &y, cx, line, ID_FILE_EASIZE );
+        break;
+    }
+    case WRP_PAGE_FILE3:
+        entry( page, &y, cx, "Comments:", ID_FILE_COMMENTS, PAGE_TEXT_MAX - 1 );
+        ea_text( obj, ".COMMENTS", p->text[0], PAGE_TEXT_MAX );
+        WinSetDlgItemText( page, ID_FILE_COMMENTS, p->text[0] );
+        y -= GROUP_GAP;
+        top = y;
+        y -= ROW_CY;
+        control( page, WC_BUTTON, "Archived", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_ARCHIVED );
+        y -= ROW_CY;
+        control( page, WC_BUTTON, "Read only", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_READONLY );
+        y -= ROW_CY;
+        control( page, WC_BUTTON, "Hidden", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_HIDDEN );
+        y -= ROW_CY;
+        control( page, WC_BUTTON, "System", BS_CHECKBOX, 2 * MARGIN, y, cx - 4 * MARGIN, ROW_CY, ID_FILE_SYSTEM );
+        group( page, top, &y, cx, "Flags" );
+        p->value[0] = _wpQueryAttr( (WPFileSystem *)obj );
+        attr_checks( page, obj );
         break;
     case WRP_PAGE_WINDOW:
         top = y;
@@ -397,10 +552,26 @@ static void reset_page( HWND page, WrpPage *p, BOOL undo )
     switch( p->kind ) {
     case WRP_PAGE_GENERAL: {
         PSZ title = undo ? (PSZ)p->text[0] : _wpclsQueryTitle( (M_WPObject *)_somGetClass( obj ) );
+        ULONG style = _wpQueryStyle( obj ) & ~OBJSTYLE_TEMPLATE;
         if( title && title[0] ) _wpSetTitle( obj, title );
         WinSetDlgItemText( page, ID_GEN_TITLE, _wpQueryTitle( obj ) );
+        _wpSetStyle( obj, undo && p->value[0] ? style | OBJSTYLE_TEMPLATE : style );
+        check( page, ID_GEN_TEMPLATE, undo && p->value[0] );
         break;
     }
+    case WRP_PAGE_FILE1:
+        set_ea_text( obj, ".SUBJECT", undo ? p->text[0] : "", FALSE );
+        WinSetDlgItemText( page, ID_FILE_SUBJECT, undo ? p->text[0] : "" );
+        break;
+    case WRP_PAGE_FILE2:
+        break;
+    case WRP_PAGE_FILE3:
+        /* Default clears the comments; the flags stay as they are. */
+        set_ea_text( obj, ".COMMENTS", undo ? p->text[0] : "", TRUE );
+        WinSetDlgItemText( page, ID_FILE_COMMENTS, undo ? p->text[0] : "" );
+        if( undo ) _wpSetAttr( (WPFileSystem *)obj, p->value[0] );
+        attr_checks( page, obj );
+        break;
     case WRP_PAGE_WINDOW:
         _wpSetButtonAppearance( obj, undo ? p->value[0] : DEFAULTBUTTON );
         _wpSetMinWindow( obj, undo ? p->value[1] : MINWIN_DEFAULT );
@@ -430,10 +601,30 @@ static void page_control( HWND page, WrpPage *p, ULONG id, ULONG code )
     char      text[PAGE_TEXT_MAX];
     switch( p->kind ) {
     case WRP_PAGE_GENERAL:
-        /* The title as it is typed; an empty one is not taken. */
+        /* The template flag as it is clicked; the title as it is typed
+         * (an empty one is not taken). */
+        if( id == ID_GEN_TEMPLATE && code == BN_CLICKED ) {
+            ULONG style = _wpQueryStyle( obj ) ^ OBJSTYLE_TEMPLATE;
+            _wpSetStyle( obj, style );
+            check( page, ID_GEN_TEMPLATE, ( style & OBJSTYLE_TEMPLATE ) != 0 );
+            return;
+        }
         if( id != ID_GEN_TITLE || code != EN_CHANGE ) return;
         WinQueryDlgItemText( page, ID_GEN_TITLE, sizeof( text ), text );
         if( text[0] && strcmp( text, _wpQueryTitle( obj ) ? _wpQueryTitle( obj ) : "" ) ) _wpSetTitle( obj, text );
+        break;
+    case WRP_PAGE_FILE1:
+    case WRP_PAGE_FILE3:
+        /* The subject and comments as they are typed; the flags as they
+         * are clicked. */
+        if( ( id == ID_FILE_SUBJECT || id == ID_FILE_COMMENTS ) && code == EN_CHANGE ) {
+            WinQueryDlgItemText( page, id, sizeof( text ), text );
+            set_ea_text( obj, id == ID_FILE_SUBJECT ? ".SUBJECT" : ".COMMENTS", text, id == ID_FILE_COMMENTS );
+        } else if( id >= ID_FILE_ARCHIVED && id <= ID_FILE_SYSTEM && code == BN_CLICKED ) {
+            static const ULONG bits[] = { FILE_ARCHIVED, FILE_READONLY, FILE_HIDDEN, FILE_SYSTEM };
+            _wpSetAttr( (WPFileSystem *)obj, _wpQueryAttr( (WPFileSystem *)obj ) ^ bits[id - ID_FILE_ARCHIVED] );
+            attr_checks( page, obj );
+        }
         break;
     case WRP_PAGE_WINDOW:
         if( code != BN_CLICKED ) return;
@@ -540,7 +731,8 @@ ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind )
     memset( &pi, 0, sizeof( pi ) );
     pi.cb = sizeof( pi );
     pi.hwndPage = page;
-    pi.usPageStyleFlags = BKA_MAJOR | BKA_AUTOPAGESIZE;
+    /* File's pages 2 and 3 go under its tab. */
+    pi.usPageStyleFlags = ( kind == WRP_PAGE_FILE2 || kind == WRP_PAGE_FILE3 ? BKA_MINOR : BKA_MAJOR ) | BKA_AUTOPAGESIZE;
     pi.usPageInsertFlags = BKA_FIRST;
     pi.pszName = kinds[kind].name;
     pi.idDefaultHelpPanel = (USHORT)kinds[kind].help;

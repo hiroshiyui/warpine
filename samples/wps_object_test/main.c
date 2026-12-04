@@ -1653,8 +1653,9 @@ static void sort_page_checks( HAB hab )
     check( "a view sorted by title", view && strcmp( first_record( view ), "a.txt" ) == 0 );
     frame = _wpOpen( dir, NULLHANDLE, OPEN_SETTINGS, 0 );
     nb = frame ? notebook_of( frame ) : NULLHANDLE;
-    check( "WPFolder: Sort, Window and General pages",
-           nb && pages( nb ) == 3 && tab_is( nb, 0, "Sort" ) && tab_is( nb, 1, "Window" ) && tab_is( nb, 2, "General" ) );
+    check( "WPFolder: Sort, File (three pages), Window and General pages",
+           nb && pages( nb ) == 6 && tab_is( nb, 0, "Sort" ) && tab_is( nb, 1, "File" ) && tab_is( nb, 4, "Window" )
+           && tab_is( nb, 5, "General" ) );
     page = nb ? page_window( nb, 0 ) : NULLHANDLE;
     n = page ? (int)(LONG)WinSendDlgItemMsg( page, 400, LM_QUERYITEMCOUNT, 0, 0 ) : 0;
     item[0] = '\0';
@@ -1692,6 +1693,62 @@ static void sort_page_checks( HAB hab )
     check( "wpDelete: the sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSSORT" ) );
 }
 
+/* A data file's File pages (physical name and subject; dates and sizes;
+ * comments and flags, kept in .SUBJECT, .COMMENTS and the attributes) and
+ * the General page's Template box. */
+static void file_page_checks( HAB hab )
+{
+    char      full[CCHMAXPATH], text[80];
+    WPObject *file;
+    HWND      frame, nb, page;
+    FILESTATUS3 st;
+    make_file( "WPSFILE.TXT", "twelve bytes" );
+    DosQueryPathInfo( "WPSFILE.TXT", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    file = _wpclsQueryObjectFromPath( _WPFileSystem, full );
+    if( !file ) { check( "settings: a data file", FALSE ); return; }
+    frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    check( "WPDataFile: File (three pages), Window and General pages",
+           nb && pages( nb ) == 5 && tab_is( nb, 0, "File" ) && tab_is( nb, 3, "Window" ) && tab_is( nb, 4, "General" ) );
+    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    text[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 500, sizeof( text ), text );
+    check( "File page 1: the physical name", strcmp( text, full ) == 0 );
+    if( page ) type_text( hab, page, 501, "Lunch notes" );
+    page = nb ? page_window( nb, 1 ) : NULLHANDLE;
+    text[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 513, sizeof( text ), text );
+    check( "File page 2: the file size", strcmp( text, "File size: 12 bytes" ) == 0 );
+    page = nb ? page_window( nb, 2 ) : NULLHANDLE;
+    if( page ) type_text( hab, page, 520, "for Friday" );
+    if( page ) { WinSendDlgItemMsg( page, 522, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
+    check( "File page 3: Read only sets the attribute",
+           page && checked( page, 522 ) && !DosQueryPathInfo( full, FIL_STANDARD, &st, sizeof( st ) )
+           && ( st.attrFile & FILE_READONLY ) );
+    if( page ) { WinSendDlgItemMsg( page, 522, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
+    page = nb ? page_window( nb, 4 ) : NULLHANDLE;
+    if( page ) { WinSendDlgItemMsg( page, 101, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
+    check( "General page: Template marks the object a template",
+           page && checked( page, 101 ) && ( _wpQueryStyle( file ) & OBJSTYLE_TEMPLATE ) );
+    if( page ) { WinSendDlgItemMsg( page, 101, BM_CLICK, MPFROMSHORT( TRUE ), 0 ); pump( hab ); }
+    _wpClose( file );
+    /* Opened again: what the pages wrote is read back from the EAs. */
+    frame = _wpOpen( file, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    text[0] = '\0';
+    if( nb && ( page = page_window( nb, 0 ) ) ) WinQueryDlgItemText( page, 501, sizeof( text ), text );
+    check( "the subject kept in .SUBJECT", strcmp( text, "Lunch notes" ) == 0 );
+    text[0] = '\0';
+    if( nb && ( page = page_window( nb, 2 ) ) ) WinQueryDlgItemText( page, 520, sizeof( text ), text );
+    check( "the comments kept in .COMMENTS", strcmp( text, "for Friday" ) == 0 );
+    if( nb && ( page = page_window( nb, 0 ) ) ) press( hab, nb, WPSETTINGS_DEFAULT );
+    text[0] = 'x';
+    if( page ) WinQueryDlgItemText( page, 501, sizeof( text ), text );
+    check( "File page 1: Default clears the subject", text[0] == '\0' && !( _wpQueryStyle( file ) & OBJSTYLE_TEMPLATE ) );
+    _wpClose( file );
+    check( "wpDelete: the data file", _wpDelete( file, 0 ) == OK_DELETE && !exists( "WPSFILE.TXT" ) );
+}
+
 static void settings_checks( void )
 {
     HAB   hab = WinInitialize( 0 );
@@ -1707,6 +1764,7 @@ static void settings_checks( void )
     own_page_checks( hab );
     program_page_checks( hab );
     sort_page_checks( hab );
+    file_page_checks( hab );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
 }

@@ -42,13 +42,19 @@ interface WPFileSystem : WPObject
     ULONG wpQueryEASupport();
     BOOL wpRefresh(in ULONG ulView, in PVOID pReserved);
     // The title read again from the file.
+    ULONG wpAddFile1Page(in HWND hwndNotebook);
+    ULONG wpAddFile2Page(in HWND hwndNotebook);
+    ULONG wpAddFile3Page(in HWND hwndNotebook);
+    // The File pages of the Settings notebook (their page ids; 0 when
+    // not added): 1, the physical name and the subject (.SUBJECT); 2, the
+    // dates and sizes; 3, the comments (.COMMENTS) and the file's flags.
 
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpQueryRealName, wpSetRealName, wpQueryFilename, wpQueryAttr, wpSetAttr,
                       wpQueryFileSize, wpQueryEASize, wpQueryCreation, wpQueryLastAccess,
                       wpQueryLastWrite, wpQueryType, wpSetType, wpSetTitleAndRenameFile,
-                      wpQueryEASupport, wpRefresh;
+                      wpQueryEASupport, wpRefresh, wpAddFile1Page, wpAddFile2Page, wpAddFile3Page;
         callstyle = oidl;
         filestem = wpfsys;
         functionprefix = wpfs_;
@@ -69,6 +75,7 @@ interface WPFileSystem : WPObject
         wpQueryDetailsData: override;
         wpIdentify: override;
         wpFormatDragItem: override;
+        wpAddSettingsPages: override;
     };
 #endif
 };

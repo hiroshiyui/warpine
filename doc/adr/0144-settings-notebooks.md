@@ -80,3 +80,13 @@ The Reference documents the methods, the setup keys and `PAGEINFO`. It does not 
   - the constants' values;
   - the default page size.
 - Left for later: the other pages (Icon, File, Menu, Session, Association, Include, Background, View), page numbers on the status line (the tabbed look has none), and the Undo / Default buttons of programs' own pages beyond forwarding the command.
+
+## Addendum (2026-12-04): the File pages and Template
+
+- **File pages** (`WPFileSystem`'s `wpAddFile1Page`, `wpAddFile2Page`, `wpAddFile3Page`, the *Workplace Shell Programming Reference*'s methods, added by its `wpAddSettingsPages` after its parent's, so they come before Window and General): one "File" tab with three pages, the second and third minor pages under it.
+  - **Page 1**: the physical name (read only) and a subject, kept in the `.SUBJECT` EA as `EAT_ASCII`.
+  - **Page 2**: last write, last access and creation (`wpQueryLastWrite` …), the file size and the EA size; nothing to change.
+  - **Page 3**: comments, kept in `.COMMENTS` as an `EAT_MVMT` of one `EAT_ASCII` entry, and the archived, read-only, hidden and system flags (`wpSetAttr`).
+  - Changes are taken as typed or clicked, like the other pages. Undo puts back what the page started with; Default clears the subject and the comments and leaves the flags.
+- **Template**: the General page has a Template check box over `OBJSTYLE_TEMPLATE`; Default clears it.
+- **Warpine's own (unverified)**: the pages' layouts and what goes on which page; the subject's 40-character limit; the dates shown as `YYYY-MM-DD HH:MM:SS`, not in the country's format; `.COMMENTS` written as a one-entry `EAT_MVMT`. Not yet: key phrases and history (`.KEYPHRASES`, `.HISTORY`), the General page's icon editing, and "Page n of m".
