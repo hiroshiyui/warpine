@@ -3513,6 +3513,8 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// destroys a Memo (WPSMEMO.DLL, registered) through it. An object recorded
 /// before the shell started is made at its start; a second shell is
 /// refused; `WPSHELL /Q` stops it. The shell's log says what it did.
+/// Installed in `C:\\WARPINE\\SHELL`, the shell is started on demand by
+/// `WinOpenObject` (ADR-0162 addendum) and outlives the program.
 #[test]
 fn workplace_shell_process_carries_out_object_calls() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
@@ -3568,6 +3570,24 @@ fn workplace_shell_process_carries_out_object_calls() {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+
+    // Started on demand (ADR-0162 addendum): installed in C:\WARPINE\SHELL
+    // with its class DLLs, no shell running, WinOpenObject starts one,
+    // which outlives the program and WPSHELL /Q stops.
+    let shell_dir = home.join("warpine/drive_c/WARPINE/SHELL");
+    std::fs::create_dir_all(&shell_dir).unwrap();
+    for (from, to) in [("wpshell.exe", "WPSHELL.EXE"), ("wpscls.dll", "WPSCLS.DLL"), ("wpsmemo.dll", "WPSMEMO.DLL")] {
+        std::fs::copy(dir.path().join(from), shell_dir.join(to)).unwrap();
+    }
+    // The shell it starts, stopped whatever happens.
+    struct StopShell<'a>(&'a dyn Fn() -> std::process::Output);
+    impl Drop for StopShell<'_> { fn drop(&mut self) { let _ = (self.0)(); } }
+    let stop = || run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
+    let _stop = StopShell(&stop);
+    let out = run("wps_shell_test.exe", Some("ondemand")).output().expect("run ondemand");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "ondemand:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "the started shell outlived the program");
 }
 
 /// som_ir_test (ADR-0145): the SOM Interface Repository, built by GCC and

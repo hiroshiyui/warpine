@@ -56,6 +56,15 @@ const SHELL_CREATE: u32 = 1;
 const SHELL_SET_DATA: u32 = 2;
 const SHELL_DESTROY: u32 = 3;
 const SHELL_OPEN: u32 = 4;
+/// The Workplace Shell program a call that needs a shell starts when none
+/// runs (ADR-0162 addendum; where `make -C apps install` puts it).
+pub const SHELL_PROGRAM: &str = "C:\\WARPINE\\SHELL\\WPSHELL.EXE";
+/// How long a call waits for a shell it started to serve its pipe
+/// (TODO(unverified): Warpine's bound; starting a PM program and making the
+/// recorded objects takes longer than answering one request).
+const SHELL_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(15);
+/// One start at a time in a process: a second thread asking waits for it.
+static SHELL_STARTING: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// A request to the shell in its message format.
 fn shell_request(op: u32, a: u32, b: u32, strings: [&[u8]; 4]) -> Vec<u8> {
@@ -374,12 +383,39 @@ impl Loader {
     /// WinOpenObject(HOBJECT, ulView, fFlags) -> BOOL: a view of the object
     /// opened (or surfaced) by the Workplace Shell process (ADR-0162):
     /// `wpViewObject` with `fFlags`, else `wpOpen`, as the Reference says.
-    /// FALSE when no shell runs (TODO(unverified): the shell is not started
-    /// on demand yet) or in the shell itself, whose program opens views
-    /// through `libwps` directly.
+    /// When no shell runs, the call starts one ([`Self::with_started_shell`]);
+    /// FALSE when none can start, and in the shell itself, whose program
+    /// opens views through `libwps` directly.
     pub fn win_open_object(&self, h: u32, view: u32, flags: u32) -> u32 {
-        if h == 0 { return 0; }
-        self.shell_call(SHELL_OPEN, h, view | if flags != 0 { 1 << 31 } else { 0 }, [b"", b"", b"", b""]).unwrap_or(0)
+        if h == 0 || self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
+        let open = || self.shell_call(SHELL_OPEN, h, view | if flags != 0 { 1 << 31 } else { 0 }, [b"", b"", b"", b""]);
+        open().or_else(|| self.with_started_shell(open)).unwrap_or(0)
+    }
+
+    /// Make `call` to a Workplace Shell process started for it (ADR-0162
+    /// addendum): one start at a time in a process, so a thread that waited
+    /// first tries `call` again (another thread's shell may serve now);
+    /// then [`SHELL_PROGRAM`] starts, and once it serves its pipe — a new
+    /// socket, not one a shell that ended left behind — `call` is made.
+    /// `None` when the shell is not installed, does not start, or does not
+    /// serve within [`SHELL_START_TIMEOUT`].
+    fn with_started_shell(&self, call: impl Fn() -> Option<u32>) -> Option<u32> {
+        use std::os::unix::fs::MetadataExt;
+        let _one = SHELL_STARTING.lock_or_recover();
+        if let Some(r) = call() { return Some(r); }
+        let path = self.shared.npipes.lock_or_recover().socket_path(WPS_PIPE).ok()?;
+        let socket = || std::fs::metadata(&path).ok().map(|m| (m.dev(), m.ino()));
+        let left_behind = socket();
+        if !self.start_session_program(SHELL_PROGRAM) { return None; }
+        let deadline = std::time::Instant::now() + SHELL_START_TIMEOUT;
+        while socket().is_none() || socket() == left_behind {
+            if std::time::Instant::now() >= deadline || self.shutting_down() {
+                log::warn!("the Workplace Shell did not serve {WPS_PIPE} in time");
+                return None;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+        call()
     }
 
     /// WinCreateObject(pszClassName, pszTitle, pszSetupString, pszLocation,
@@ -575,7 +611,9 @@ mod tests {
     fn without_a_shell_the_calls_stay_here() {
         let (l, _tmp) = loader();
         assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None);
-        assert_eq!(l.win_open_object(0x0002_0001, 0, 0), 0);
+        let t = std::time::Instant::now();
+        assert_eq!(l.win_open_object(0x0002_0001, 0, 0), 0, "no shell installed to start");
+        assert!(t.elapsed() < SHELL_START_TIMEOUT, "it fails at once, without waiting");
         l.shared.wps_shell.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
         let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
