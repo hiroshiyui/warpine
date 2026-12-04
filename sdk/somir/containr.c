@@ -10,12 +10,50 @@
 #include "irint.h"
 
 #define MAX_BASES 64    /* interfaces visited for inherited objects */
+/* How deep lookup_name searches nested containers at most: a well-formed
+ * repository nests far less, and a file whose records contain each other
+ * (A in B, B in A) would otherwise recurse without end. */
+#define MAX_NESTING 32
 
-/* A growing list of records. */
+/* A container searched, with the levels left below it then. */
+typedef struct Visit {
+    const char *id;
+    long levels;
+} Visit;
+
+/* A growing list of records, and the containers searched for them. */
 typedef struct Found {
     const IrRec **r;
     unsigned long n, max;
+    Visit *v;
+    unsigned long nv, maxv;
 } Found;
+
+/* Whether container `id` needs searching `levels` deep (-1: all): not when
+ * this lookup searched it as deep already, which a cycle of containers or
+ * a base interface reached twice would repeat. Remembered if so. */
+static int first_visit( Found *f, const char *id, long levels )
+{
+    unsigned long i;
+    for( i = 0; i < f->nv; i++ ) {
+        if( strcmp( f->v[i].id, id ) == 0 ) {
+            if( f->v[i].levels < 0 || ( levels >= 0 && f->v[i].levels >= levels ) ) return( 0 );
+            f->v[i].levels = levels;
+            return( 1 );
+        }
+    }
+    if( f->nv == f->maxv ) {
+        unsigned long max = f->maxv ? 2 * f->maxv : 16;
+        Visit *grown = (Visit *)SOMRealloc( (void *)f->v, max * sizeof( *grown ) );
+        if( grown == NULL ) return( 0 );
+        f->v = grown;
+        f->maxv = max;
+    }
+    f->v[f->nv].id = id;
+    f->v[f->nv].levels = levels;
+    f->nv++;
+    return( 1 );
+}
 
 static void found_add( Found *f, const IrRec *r )
 {
@@ -65,12 +103,15 @@ static unsigned long scopes( const char *id, boolean exclude_inherited, const ch
 }
 
 /* The records held by `id` (inherited ones too unless excluded) whose kind
- * and name match, searched `levels` deep (-1: all levels). */
+ * and name match, searched `levels` deep (-1: all levels), `depth` the
+ * nesting reached. */
 static void collect( Found *f, const char *id, const char *name, long levels, const char *limit,
-                     boolean exclude_inherited )
+                     boolean exclude_inherited, int depth )
 {
     const char *ids[MAX_BASES];
-    unsigned long n = scopes( id, exclude_inherited, ids ), s, i, k;
+    unsigned long n, s, i, k;
+    if( depth > MAX_NESTING || !first_visit( f, id, levels ) ) return;
+    n = scopes( id, exclude_inherited, ids );
     for( s = 0; s < n; s++ ) {
         const IrRec **kids;
         k = wrp_ir_children( ids[s], &kids );
@@ -78,7 +119,7 @@ static void collect( Found *f, const char *id, const char *name, long levels, co
             const IrRec *r = kids[i];
             if( kind_matches( r, limit ) && ( name == NULL || strcmp( r->name, name ) == 0 ) ) found_add( f, r );
             if( name != NULL && levels != 1 && is_container( r ) ) {
-                collect( f, r->id, name, levels < 0 ? -1 : levels - 1, limit, exclude_inherited );
+                collect( f, r->id, name, levels < 0 ? -1 : levels - 1, limit, exclude_inherited, depth + 1 );
             }
         }
         SOMFree( (void *)kids );
@@ -98,14 +139,15 @@ static _IDL_SEQUENCE_Contained objects( Found *f )
         seq._maximum = seq._length;
     }
     SOMFree( (void *)f->r );
+    SOMFree( (void *)f->v );
     return( seq );
 }
 
 SOM_Scope _IDL_SEQUENCE_Contained SOMLINK contr_contents( Container *somSelf, Environment *ev,
                                                           InterfaceName limit_type, boolean exclude_inherited )
 {
-    Found f = { NULL, 0, 0 };
-    collect( &f, wrp_ir_container_id( somSelf, ev ), NULL, 1, limit_type, exclude_inherited );
+    Found f = { NULL, 0, 0, NULL, 0, 0 };
+    collect( &f, wrp_ir_container_id( somSelf, ev ), NULL, 1, limit_type, exclude_inherited, 0 );
     return( objects( &f ) );
 }
 
@@ -113,9 +155,10 @@ SOM_Scope _IDL_SEQUENCE_Contained SOMLINK contr_lookup_name( Container *somSelf,
                                                              Identifier search_name, long levels_to_search,
                                                              InterfaceName limit_type, boolean exclude_inherited )
 {
-    Found f = { NULL, 0, 0 };
+    Found f = { NULL, 0, 0, NULL, 0, 0 };
     if( search_name != NULL && levels_to_search != 0 ) {
-        collect( &f, wrp_ir_container_id( somSelf, ev ), search_name, levels_to_search, limit_type, exclude_inherited );
+        collect( &f, wrp_ir_container_id( somSelf, ev ), search_name, levels_to_search, limit_type, exclude_inherited,
+                 0 );
     }
     return( objects( &f ) );
 }

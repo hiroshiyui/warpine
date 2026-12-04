@@ -41,7 +41,66 @@ static void free_all( _IDL_SEQUENCE_Contained *s )
     SOMFree( s->_buffer );
 }
 
-int main( void )
+/* A repository file (Warpine's format, src/somidl/ir.rs) of module
+ * records: each { name, id, defined_in } as offsets into `strings`. */
+static void write_modules( const char *path, const unsigned long (*mods)[3], unsigned long n, const char *strings,
+                           unsigned long nstrings )
+{
+    unsigned long head[6], rec[6], i;
+    FILE *f = fopen( path, "wb" );
+    if( f == NULL ) return;
+    memcpy( head, "WRPIR\x1a\0\0", 8 );
+    head[2] = 1;                       /* version */
+    head[3] = n;                       /* records */
+    head[4] = 6 * 4 + n * 6 * 4;       /* where the strings start */
+    head[5] = nstrings;
+    fwrite( head, 4, 6, f );
+    for( i = 0; i < n; i++ ) {
+        rec[0] = 6;                    /* words */
+        rec[1] = 1;                    /* a module */
+        rec[2] = mods[i][0];
+        rec[3] = mods[i][1];
+        rec[4] = mods[i][2];
+        rec[5] = 0;                    /* modifiers */
+        fwrite( rec, 4, 6, f );
+    }
+    fwrite( strings, 1, nstrings, f );
+    fclose( f );
+}
+
+/* Code review 2026-12-04: malformed files whose modules contain each
+ * other (C:\LOOP.IR) or themselves (C:\SELF.IR) made lookup_name recurse
+ * without end. CONFIG.SYS lists both; the program writes them first. */
+static int loops_mode( void )
+{
+    static const char loop_strings[] = "\0A\0::A\0B\0::B";        /* A 1, ::A 3, B 7, ::B 9 */
+    static const unsigned long loop[2][3] = { { 1, 3, 9 }, { 7, 9, 3 } };
+    static const char self_strings[] = "\0S\0::S";                /* S 1, ::S 3 */
+    static const unsigned long self[1][3] = { { 1, 3, 3 } };
+    Environment *ev = somGetGlobalEnvironment();
+    Repository *repo;
+    SOMObject *a;
+    _IDL_SEQUENCE_Contained seq;
+    write_modules( "C:\\LOOP.IR", loop, 2, loop_strings, sizeof( loop_strings ) );
+    write_modules( "C:\\SELF.IR", self, 1, self_strings, sizeof( self_strings ) );
+    repo = RepositoryNew();
+    a = (SOMObject *)Repository_lookup_id( repo, ev, "::A" );
+    check( is_named( a, "ModuleDef", "A", ev ), "loops: module A of a file whose modules hold each other" );
+    if( a ) {
+        seq = Container_lookup_name( (Container *)a, ev, "A", -1, "all", FALSE );
+        check( seq._length == 1, "loops: lookup_name through the cycle ends, A found once" );
+        free_all( &seq );
+        seq = Container_lookup_name( (Container *)a, ev, "nothing", 1000000, "all", FALSE );
+        check( seq._length == 0, "loops: lookup_name a million levels deep ends" );
+        free_all( &seq );
+        SOMObject_somFree( a );
+    }
+    check( Repository_lookup_id( repo, ev, "::S" ) == NULL, "loops: a file with a module holding itself refused" );
+    printf( "som_ir_test: loops done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
+int main( int argc, char **argv )
 {
     Environment *ev = somGetGlobalEnvironment();
     SOMClassMgr *mgr = somEnvironmentNew();
@@ -55,6 +114,8 @@ int main( void )
     Description d;
     string mod;
     unsigned long i;
+
+    if( argc > 1 && strcmp( argv[1], "loops" ) == 0 ) return( loops_mode() );
 
     /* No repository until the program has the class. */
     check( __get_somInterfaceRepository( mgr ) == NULL, "somInterfaceRepository is NULL without the class" );

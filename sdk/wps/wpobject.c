@@ -94,6 +94,14 @@ static int same_key( const char *a, const char *b, size_t n )
     return( b[n] == '\0' );
 }
 
+/* A setup value equal to word (case-insensitive): the whole value, so
+ * "NOPE" or "YESTERDAY" is neither NO nor YES. */
+static int same_value( const char *value, const char *word )
+{
+    size_t n = strlen( word );
+    return( same_key( value, word, n ) && value[n] == '\0' );
+}
+
 static char *copy_string( const char *s )
 {
     size_t n = strlen( s ) + 1;
@@ -167,8 +175,8 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
     if( setup_value( somSelf, pszSetupString, "TITLE", value ) && !_wpSetTitle( somSelf, value ) ) return( FALSE );
     if( setup_value( somSelf, pszSetupString, "OBJECTID", value ) && !_wpSetObjectID( somSelf, value ) ) return( FALSE );
     if( setup_value( somSelf, pszSetupString, "DEFAULTVIEW", value ) ) {
-        if( same_key( value, "SETTINGS", 8 ) ) _wpSetDefaultView( somSelf, OPEN_SETTINGS );
-        else if( same_key( value, "DEFAULT", 7 ) ) _wpSetDefaultView( somSelf, OPEN_DEFAULT );
+        if( same_value( value, "SETTINGS" ) ) _wpSetDefaultView( somSelf, OPEN_SETTINGS );
+        else if( same_value( value, "DEFAULT" ) ) _wpSetDefaultView( somSelf, OPEN_DEFAULT );
         else if( value[0] >= '0' && value[0] <= '9' && value[1] == '\0' )
             _wpSetDefaultView( somSelf, OPEN_USER + (ULONG)( value[0] - '0' ) );
     }
@@ -196,25 +204,25 @@ SOM_Scope BOOL SOMLINK wpobj_wpSetup( WPObject *somSelf, PSZ pszSetupString )
     }
     /* The Window page's settings (ADR-0144). */
     if( setup_value( somSelf, pszSetupString, "CCVIEW", value ) ) {
-        if( same_key( value, "YES", 3 ) ) _wpSetConcurrentView( somSelf, CCVIEW_ON );
-        else if( same_key( value, "NO", 2 ) ) _wpSetConcurrentView( somSelf, CCVIEW_OFF );
-        else if( same_key( value, "DEFAULT", 7 ) ) _wpSetConcurrentView( somSelf, CCVIEW_DEFAULT );
+        if( same_value( value, "YES" ) ) _wpSetConcurrentView( somSelf, CCVIEW_ON );
+        else if( same_value( value, "NO" ) ) _wpSetConcurrentView( somSelf, CCVIEW_OFF );
+        else if( same_value( value, "DEFAULT" ) ) _wpSetConcurrentView( somSelf, CCVIEW_DEFAULT );
     }
     if( setup_value( somSelf, pszSetupString, "HIDEBUTTON", value ) ) {
-        if( same_key( value, "YES", 3 ) ) _wpSetButtonAppearance( somSelf, HIDEBUTTON );
-        else if( same_key( value, "NO", 2 ) ) _wpSetButtonAppearance( somSelf, MINBUTTON );
+        if( same_value( value, "YES" ) ) _wpSetButtonAppearance( somSelf, HIDEBUTTON );
+        else if( same_value( value, "NO" ) ) _wpSetButtonAppearance( somSelf, MINBUTTON );
     }
     if( setup_value( somSelf, pszSetupString, "MINWIN", value ) ) {
-        if( same_key( value, "HIDE", 4 ) ) _wpSetMinWindow( somSelf, MINWIN_HIDDEN );
-        else if( same_key( value, "VIEWER", 6 ) ) _wpSetMinWindow( somSelf, MINWIN_VIEWER );
-        else if( same_key( value, "DESKTOP", 7 ) ) _wpSetMinWindow( somSelf, MINWIN_DESKTOP );
+        if( same_value( value, "HIDE" ) ) _wpSetMinWindow( somSelf, MINWIN_HIDDEN );
+        else if( same_value( value, "VIEWER" ) ) _wpSetMinWindow( somSelf, MINWIN_VIEWER );
+        else if( same_value( value, "DESKTOP" ) ) _wpSetMinWindow( somSelf, MINWIN_DESKTOP );
     }
     for( i = 0; i < sizeof( style_keys ) / sizeof( style_keys[0] ); i++ ) {
         ULONG style;
         if( !setup_value( somSelf, pszSetupString, style_keys[i].key, value ) ) continue;
         style = _wpQueryStyle( somSelf );
-        if( same_key( value, "YES", 3 ) ) _wpSetStyle( somSelf, style | style_keys[i].style );
-        else if( same_key( value, "NO", 2 ) ) _wpSetStyle( somSelf, style & ~style_keys[i].style );
+        if( same_value( value, "YES" ) ) _wpSetStyle( somSelf, style | style_keys[i].style );
+        else if( same_value( value, "NO" ) ) _wpSetStyle( somSelf, style & ~style_keys[i].style );
     }
     return( TRUE );
 }
@@ -603,8 +611,16 @@ SOM_Scope BOOL SOMLINK wpobj_wpSaveDeferred( WPObject *somSelf )
 
 /* ---- WPObject: lifetime ---- */
 
+static void close_views( WPObject *somSelf, BOOL keep_running );
+
+/* Its views and folder pickers closed first: each keeps the object in its
+ * window words, which would then point at freed memory. A running program
+ * (WPProgram's OPEN_RUNNING item) is not a window: deleting its program
+ * object does not end it. */
 SOM_Scope BOOL SOMLINK wpobj_wpFree( WPObject *somSelf )
 {
+    close_views( somSelf, TRUE );
+    wrp_wps_close_pickers( somSelf );
     _somFree( somSelf );
     return( TRUE );
 }
@@ -885,17 +901,39 @@ SOM_Scope BOOL SOMLINK wpobj_wpSwitchTo( WPObject *somSelf, ULONG View )
     return( WinSetWindowPos( frame, HWND_TOP, 0, 0, 0, 0, SWP_SHOW | SWP_ZORDER | SWP_ACTIVATE ) );
 }
 
-/* The open views' frames first: a view removes itself as it closes. */
+/* The open views (but WPProgram's running programs, whose handles are
+ * HAPPs, when keep_running), counted; their frames in frames[], at most
+ * MAX_CLOSE. */
 #define MAX_CLOSE 64
+static int list_views( WPObject *somSelf, BOOL keep_running, HWND frames[MAX_CLOSE] )
+{
+    int      n = 0, count = 0;
+    PUSEITEM u = NULL;
+    while( ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
+        if( keep_running && VIEW_OF( u )->view == OPEN_RUNNING ) continue;
+        if( n < MAX_CLOSE ) frames[n++] = (HWND)VIEW_OF( u )->handle;
+        count++;
+    }
+    return( count );
+}
+
+/* The open views' frames first: a view removes itself as it closes. Again
+ * while that closes some (more than MAX_CLOSE views); a view that will not
+ * close stays open. */
+static void close_views( WPObject *somSelf, BOOL keep_running )
+{
+    HWND frames[MAX_CLOSE];
+    int  count = list_views( somSelf, keep_running, frames ), before, i;
+    do {
+        for( i = 0; i < count && i < MAX_CLOSE; i++ ) WinSendMsg( frames[i], WM_CLOSE, 0, 0 );
+        before = count;
+        count = list_views( somSelf, keep_running, frames );
+    } while( count > 0 && count < before );
+}
+
 SOM_Scope BOOL SOMLINK wpobj_wpClose( WPObject *somSelf )
 {
-    HWND     frames[MAX_CLOSE];
-    int      n = 0, i;
-    PUSEITEM u = NULL;
-    while( n < MAX_CLOSE && ( u = _wpFindUseItem( somSelf, USAGE_OPENVIEW, u ) ) != NULL ) {
-        frames[n++] = (HWND)VIEW_OF( u )->handle;
-    }
-    for( i = 0; i < n; i++ ) WinSendMsg( frames[i], WM_CLOSE, 0, 0 );
+    close_views( somSelf, FALSE );
     return( TRUE );
 }
 

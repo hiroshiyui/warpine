@@ -97,6 +97,8 @@ void wrp_wps_tree_expanded( HWND cnr, PMINIRECORDCORE rec );
  * _CREATESHADOW) with obj into the folder chosen; its frame, or NULLHANDLE. */
 #define WRP_WPS_PICKER_CLASS "WrpFolderPicker"
 HWND wrp_wps_pick_folder( WPObject *obj, ULONG action );
+/* Every open folder picker of obj closed, as by Cancel (before wpFree). */
+void wrp_wps_close_pickers( WPObject *obj );
 
 /* Settings notebooks (wpsettings.c, ADR-0144): the Settings view (its
  * notebook is the client's child WRP_SETTINGS_NOTEBOOK); a page inserted

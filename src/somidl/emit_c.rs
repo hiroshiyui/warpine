@@ -89,6 +89,50 @@ fn modifier_text(v: &ModValue) -> String {
     }
 }
 
+/// Whether `s` is a C identifier (ASCII letters, digits and `_`, not
+/// starting with a digit).
+fn is_c_identifier(s: &str) -> bool {
+    s.bytes().next().is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+/// A class modifier pasted into the C as a name, or as a file name in an
+/// `#include`: `functionprefix` (it starts every function's name) and
+/// `filestem`. Only identifier characters, so a value cannot close the name
+/// or the `#include` and add code of its own.
+fn name_modifier(i: &Interface, modifier: &str) -> Result<Option<String>, String> {
+    let Some(text) = class_modifier(i, modifier).map(modifier_text) else { return Ok(None) };
+    // A file stem may start with a digit; a function prefix may not (an
+    // empty one is none).
+    let ok = if modifier == "filestem" { text.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') && !text.is_empty() }
+             else { text.is_empty() || is_c_identifier(&text) };
+    if !ok { return Err(format!("interface {}: {modifier} {text:?} is not made of C identifier characters", i.name)); }
+    Ok(Some(text))
+}
+
+/// `s` as a C string literal: `\\`, `"` and the C escapes written out, any
+/// other control or non-ASCII byte in octal (three digits, so the next
+/// character cannot extend it as it would a hex escape).
+fn c_string_literal(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for b in s.bytes() {
+        match b {
+            b'\\' => out.push_str("\\\\"),
+            b'"' => out.push_str("\\\""),
+            b'\n' => out.push_str("\\n"),
+            b'\r' => out.push_str("\\r"),
+            b'\t' => out.push_str("\\t"),
+            // `?` too: `??/` and its kind are trigraphs to an old compiler.
+            b'?' => out.push_str("\\?"),
+            0x20..=0x7E => out.push(b as char),
+            _ => { let _ = write!(out, "\\{b:03o}"); }
+        }
+    }
+    out.push('"');
+    out
+}
+
 /// The member modifiers given for `member`.
 fn member_modifiers<'a>(i: &'a Interface, member: &str) -> Vec<&'a str> {
     impl_items(i).filter_map(|it| match it {
@@ -313,7 +357,7 @@ impl<'a> Emitter<'a> {
                 }
             }
             TypeDecl::Const { ty, name, value } => {
-                let v = match value { ConstValue::Int(i) => format!("(({}){i})", self.c_type(ty)?), ConstValue::Str(s) => format!("{s:?}") };
+                let v = match value { ConstValue::Int(i) => format!("(({}){i})", self.c_type(ty)?), ConstValue::Str(s) => c_string_literal(s) };
                 let _ = writeln!(out, "#define {prefix}{name} {v}");
             }
             TypeDecl::Exception { name, members } => {
@@ -474,7 +518,7 @@ impl<'a> Emitter<'a> {
         }
         Ok(Class {
             i, name: known.cname.clone(), parent, parents, direct_init, inits, meta, oidl: known.oidl,
-            prefix: class_modifier(i, "functionprefix").map(modifier_text).unwrap_or_default(),
+            prefix: name_modifier(i, "functionprefix")?.unwrap_or_default(),
             major: int("majorversion"), minor: int("minorversion"),
             methods, overrides, data, auto,
         })
@@ -827,7 +871,7 @@ pub fn emit(defs: &[Definition], stem: &str, kinds: &[&str]) -> Result<Vec<Outpu
                 // those files declare.
                 let mut stems = BTreeSet::new();
                 for k in e.known.values().filter(|k| k.iface.file != 0) {
-                    if let Some(stem) = class_modifier(k.iface, "filestem").map(modifier_text) { stems.insert(stem); }
+                    if let Some(stem) = name_modifier(k.iface, "filestem")? { stems.insert(stem); }
                 }
                 stems.remove(stem);
                 for stem in &stems { let _ = writeln!(out, "#include <{stem}.{kind}>"); }

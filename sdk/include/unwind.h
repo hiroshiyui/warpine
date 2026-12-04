@@ -38,12 +38,15 @@ typedef uintptr_t _Unwind_Ptr;
 struct _Unwind_Exception;
 typedef void (*_Unwind_Exception_Cleanup_Fn)(_Unwind_Reason_Code, struct _Unwind_Exception *);
 
+/* Aligned to the target's largest alignment (16 on i386), as the ABI's
+ * header is: it ends the C++ runtime's header before a thrown object,
+ * which the compilers expect so aligned (clang may store it with movaps). */
 struct _Unwind_Exception {
     _Unwind_Exception_Class exception_class;
     _Unwind_Exception_Cleanup_Fn exception_cleanup;
     _Unwind_Word private_1;        /* 0 (no forced unwinding) */
     _Unwind_Word private_2;        /* the handler frame's CFA, phase 1 -> 2 */
-};
+} __attribute__((__aligned__));
 
 struct _Unwind_Context;
 

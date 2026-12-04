@@ -3443,7 +3443,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 281/281"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 283/283"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
@@ -3523,6 +3523,21 @@ fn som_interface_repository_built_by_gcc_and_clang_runs() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("som_ir_dyn: done 5/5"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+        // Malformed files (the program writes them): modules holding each
+        // other, or themselves (code review 2026-12-04).
+        std::fs::write(drive_c.join("CONFIG.SYS"), "SET SOMIR=C:\\LOOP.IR;C:\\SELF.IR\r\n").unwrap();
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("som_ir_test.exe")).arg("loops")
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("som_ir_test: loops done 4/4"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

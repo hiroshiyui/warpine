@@ -31,7 +31,9 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <cstdint>
 #include <new>
+#include <unwind.h>
 #include <typeinfo>
 #include <stdexcept>
 #include <utility>
@@ -55,6 +57,24 @@ struct Global {
     ~Global() { std::printf("cxx_test: the global's destructor ran at exit\n"); }
 };
 static Global global;
+
+// ── A foreign exception (another runtime's, raised here from scratch) ──
+static int foreign_cleanups;
+static void foreign_cleanup(_Unwind_Reason_Code, _Unwind_Exception *) { foreign_cleanups++; }
+static _Unwind_Exception foreign_exception;
+
+__attribute__((noinline)) static void raise_foreign()
+{
+    foreign_exception.exception_class = 0x0000'5453'4554'5358ull;   // "XSTEST"
+    foreign_exception.exception_cleanup = foreign_cleanup;
+    _Unwind_RaiseException(&foreign_exception);
+    std::printf("cxx_test: a foreign exception found no handler\n");
+}
+
+// A type as aligned as the ABI's exception header promises.
+struct alignas(16) Aligned16 {
+    int value;
+};
 
 // ── Classes ────────────────────────────────────────────────────────────
 static int live_objects;
@@ -277,6 +297,39 @@ int main(int argc, char **argv)
         check("catch (...)", true);
     }
 
+    // Code review 2026-12-04: a thrown object was only 4-aligned after its
+    // header; a foreign exception was never entered by catch (...) (the
+    // second phase found no handler) nor deleted after it.
+    try {
+        throw Aligned16{7};
+    } catch (const Aligned16 &a) {
+        check("a thrown object 16-aligned", (reinterpret_cast<uintptr_t>(&a) & 15) == 0 && a.value == 7);
+    }
+    {
+        bool typed = false, any = false;
+        try {
+            try {
+                raise_foreign();
+            } catch (int) {
+                typed = true;
+            }
+        } catch (...) {
+            any = true;
+        }
+        check("a foreign exception: caught by catch (...) alone, then deleted", !typed && any && foreign_cleanups == 1);
+        any = false;
+        try {
+            try {
+                raise_foreign();
+            } catch (...) {
+                throw;
+            }
+        } catch (...) {
+            any = true;
+        }
+        check("a foreign exception rethrown: caught again, deleted once", any && foreign_cleanups == 2);
+    }
+
     Square sq;
     try {
         throw &sq;
@@ -298,6 +351,31 @@ int main(int argc, char **argv)
         check("operator new throws std::bad_alloc", false);
     } catch (const std::bad_alloc &e) {
         check("operator new throws std::bad_alloc", std::strcmp(e.what(), "std::bad_alloc") == 0);
+    }
+    // Code review 2026-12-04: the aligned form's padding wrapped a size
+    // near SIZE_MAX into a tiny block, and took any alignment.
+    {
+        void *aligned = ::operator new(100, std::align_val_t(64));
+        check("aligned operator new", (reinterpret_cast<uintptr_t>(aligned) & 63) == 0);
+        ::operator delete(aligned, std::align_val_t(64));
+        bool wrapped = false, odd = false;
+        // Volatile: the compilers would warn about these constants.
+        volatile std::size_t near_max = SIZE_MAX - 8;
+        volatile std::size_t odd_align = 24;
+        try {
+            void *volatile p = ::operator new(near_max, std::align_val_t(64));
+            ::operator delete(p, std::align_val_t(64));
+        } catch (const std::bad_alloc &) {
+            wrapped = true;
+        }
+        try {
+            void *volatile p = ::operator new(16, std::align_val_t(odd_align));
+            ::operator delete(p, std::align_val_t(odd_align));
+        } catch (const std::bad_alloc &) {
+            odd = true;
+        }
+        check("aligned operator new: a size the padding wraps throws std::bad_alloc", wrapped);
+        check("aligned operator new: an alignment not a power of two throws std::bad_alloc", odd);
     }
     // Kept in a volatile pointer: an unused allocation may be left out.
     char *volatile nothrow_block = new (std::nothrow) char[0x7FFFFFF0u];

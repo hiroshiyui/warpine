@@ -87,13 +87,47 @@ static void empty_tree( HWND tree )
     }
 }
 
+/* The pickers open in this process: wrp_wps_close_pickers looks for them
+ * among the desktop's windows only when there are any (a program that
+ * frees objects need not be a PM one). */
+static ULONG pickers_open;
+
 static void close_picker( HWND client )
 {
     WPObject *obj = (WPObject *)WinQueryWindowULong( client, QW_PICK_OBJ );
     empty_tree( WinWindowFromID( client, ID_PICK_TREE ) );
     WinSetWindowULong( client, QW_PICK_OBJ, 0 );
-    if( obj ) _wpUnlockObject( obj );
+    if( obj ) {
+        _wpUnlockObject( obj );
+        pickers_open--;
+    }
     WinDestroyWindow( WinQueryWindow( client, QW_PARENT ) );
+}
+
+/* The object goes (wpFree): its pickers would keep a dangling pointer. The
+ * frames are collected first, as closing one changes the enumeration. */
+#define MAX_PICKERS_CLOSED 64
+void wrp_wps_close_pickers( WPObject *obj )
+{
+    HWND  clients[MAX_PICKERS_CLOSED];
+    HENUM e;
+    HWND  w;
+    char  cls[sizeof( WRP_WPS_PICKER_CLASS ) + 1];
+    int   n, i;
+    do {
+        if( pickers_open == 0 ) return;
+        n = 0;
+        e = WinBeginEnumWindows( HWND_DESKTOP );
+        while( n < MAX_PICKERS_CLOSED && ( w = WinGetNextWindow( e ) ) != NULLHANDLE ) {
+            HWND client = WinWindowFromID( w, FID_CLIENT );
+            if( client && WinQueryClassName( client, sizeof( cls ), cls ) && strcmp( cls, WRP_WPS_PICKER_CLASS ) == 0
+                && (WPObject *)WinQueryWindowULong( client, QW_PICK_OBJ ) == obj ) {
+                clients[n++] = client;
+            }
+        }
+        WinEndEnumWindows( e );
+        for( i = 0; i < n; i++ ) close_picker( clients[i] );
+    } while( n == MAX_PICKERS_CLOSED );
 }
 
 static MRESULT EXPENTRY picker_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -198,6 +232,7 @@ HWND wrp_wps_pick_folder( WPObject *obj, ULONG action )
     wrp_wps_tree_children( tree, rec );
     WinSendMsg( tree, CM_SETRECORDEMPHASIS, MPFROMP( rec ), MPFROM2SHORT( TRUE, CRA_SELECTED | CRA_CURSORED ) );
     _wpLockObject( obj );
+    pickers_open++;
     WinSetWindowULong( client, QW_PICK_OBJ, (ULONG)obj );
     WinSetWindowULong( client, QW_PICK_ACTION, action );
     WinShowWindow( frame, TRUE );

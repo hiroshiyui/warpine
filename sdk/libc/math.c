@@ -185,24 +185,53 @@ double pow(double x, double y)
     return negate ? -r : r;
 }
 
+/* fsin, fcos and fptan take |x| < 2^63 only: beyond it they set C2 and
+ * leave x as it was, which sin(1e300) would return. Such an x is first
+ * reduced by 2*pi with fprem1 (a partial remainder, repeated while C2 says
+ * it is not done). The x87's 2*pi has a 64-bit mantissa, so the result for
+ * a huge x is in range but not the correctly rounded one. */
+#define TRIG_ARG_LIMIT 0x1p63
+#define FPU_SW_C2      0x0400
+
+static long double trig_arg(double x)
+{
+    long double r = x;
+    if (fabs(x) < TRIG_ARG_LIMIT) return r;
+    __asm__("fldpi\n\t"
+            "fadd %%st(0), %%st(0)\n\t"
+            "fxch %%st(1)\n"
+            "1:\n\t"
+            "fprem1\n\t"
+            "fnstsw %%ax\n\t"
+            "testw %[c2], %%ax\n\t"
+            "jnz 1b\n\t"
+            "fstp %%st(1)"
+            : "+t"(r) : [c2] "i"(FPU_SW_C2) : "ax", "cc");
+    return r;
+}
+
+/* An infinite x is a domain error; a NaN comes back as it is. */
 double sin(double x)
 {
     long double r;
-    __asm__("fsin" : "=t"(r) : "0"((long double)x));
+    if (isinf(x)) { errno = EDOM; return NAN; }
+    __asm__("fsin" : "=t"(r) : "0"(trig_arg(x)));
     return (double)r;
 }
 
 double cos(double x)
 {
     long double r;
-    __asm__("fcos" : "=t"(r) : "0"((long double)x));
+    if (isinf(x)) { errno = EDOM; return NAN; }
+    __asm__("fcos" : "=t"(r) : "0"(trig_arg(x)));
     return (double)r;
 }
 
 double tan(double x)
 {
     long double r, one;
-    __asm__("fptan" : "=t"(one), "=u"(r) : "0"((long double)x));
+    if (isinf(x)) { errno = EDOM; return NAN; }
+    __asm__("fptan" : "=t"(one), "=u"(r) : "0"(trig_arg(x)));
     (void)one;
     return (double)r;
 }

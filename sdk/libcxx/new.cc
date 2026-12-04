@@ -44,11 +44,15 @@ void *operator new[](std::size_t size, const std::nothrow_t &) noexcept
 }
 
 // Over-aligned objects: a larger block, the pointer malloc gave kept just
-// before the aligned one.
+// before the aligned one. An alignment that is not a power of two (the
+// standard leaves it undefined), or a size the padding would wrap past
+// SIZE_MAX, fails as bad_alloc, rather than giving a block too small.
 void *operator new(std::size_t size, std::align_val_t align)
 {
     std::size_t a = static_cast<std::size_t>(align);
+    if (a == 0 || (a & (a - 1)) != 0) throw std::bad_alloc();
     if (a < sizeof(void *)) a = sizeof(void *);
+    if (size > SIZE_MAX - a - sizeof(void *)) throw std::bad_alloc();
     char *raw = static_cast<char *>(::operator new(size + a + sizeof(void *)));
     uintptr_t at = (reinterpret_cast<uintptr_t>(raw) + sizeof(void *) + a - 1) & ~(uintptr_t)(a - 1);
     reinterpret_cast<void **>(at)[-1] = raw;

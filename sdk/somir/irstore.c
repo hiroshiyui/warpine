@@ -269,6 +269,8 @@ static void add_file( unsigned char *bytes, unsigned long len )
         r->defined_in = string_at( r, words[at + 4] );
         r->nmods = words[at + 5];
         if( r->name == NULL || r->id == NULL || r->defined_in == NULL || r->nmods > ( size - 6 ) / 2 ) goto bad;
+        /* A record that contains itself: no well-formed file has one. */
+        if( strcmp( r->id, r->defined_in ) == 0 ) goto bad;
         r->mods = words + at + 6;
         r->data = r->mods + 2 * r->nmods;
         r->ndata = size - 6 - 2 * r->nmods;

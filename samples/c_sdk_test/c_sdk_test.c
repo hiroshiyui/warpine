@@ -256,6 +256,13 @@ static void test_math(void)
     errno = 0;
     check(frac == -0.25 && ip == -3 && isnan(sqrt(-1)) && errno == EDOM && fabs(-0.0) == 0 && !signbit(fabs(-0.0)),
           "modf, sqrt of a negative, fabs");
+    /* Code review 2026-12-04: past 2^63 the x87 leaves the argument as it
+     * is, so sin(1e300) was 1e300; it is reduced first now. */
+    double s = sin(1e300), c = cos(1e300), t = tan(0x1p70);
+    errno = 0;
+    check(fabs(s) <= 1 && fabs(c) <= 1 && fabs(s * s + c * c - 1) < 1e-9 && isfinite(t) && t != 0x1p70
+          && isnan(sin(INFINITY)) && errno == EDOM,
+          "sin, cos and tan past 2^63 reduced; of infinity a domain error");
 }
 
 /* ── Numbers ────────────────────────────────────────────────────────── */

@@ -33,6 +33,9 @@ struct __cxa_exception {
     void *adjustedPtr;
     _Unwind_Exception unwindHeader;
 };
+// The thrown object follows the header in a malloc block (16-aligned):
+// the header's size keeps it as aligned as the compilers assume.
+static_assert(sizeof(__cxa_exception) % __BIGGEST_ALIGNMENT__ == 0, "a thrown object follows the header aligned");
 
 struct __cxa_eh_globals {
     __cxa_exception *caughtExceptions;
@@ -58,6 +61,10 @@ static __cxa_exception *header_of_object(void *obj)
 }
 
 static void *object_of(__cxa_exception *h) { return h + 1; }
+
+// Whether this runtime threw it (only then is more of h than its unwind
+// header there).
+static bool is_native(const __cxa_exception *h) { return h->unwindHeader.exception_class == warpine_class; }
 
 } // namespace __cxxabiv1
 
@@ -154,12 +161,16 @@ void *__cxa_begin_catch(void *exc) noexcept
 {
     _Unwind_Exception *ue = static_cast<_Unwind_Exception *>(exc);
     __cxa_eh_globals *g = globals();
-    if (ue->exception_class != warpine_class) {
-        // Not ours: it can only be caught by catch (...) and not rethrown.
+    __cxa_exception *h = header_of(ue);
+    if (!is_native(h)) {
+        // Not ours (another runtime's, or a C program's): caught only by
+        // catch (...), alone. It is listed through its unwind header alone
+        // (the rest of h is not there), so that __cxa_end_catch deletes it
+        // and a rethrow passes it on.
         if (g->caughtExceptions) std::terminate();
+        g->caughtExceptions = h;
         return nullptr;
     }
-    __cxa_exception *h = header_of(ue);
     h->handlerCount = h->handlerCount < 0 ? -h->handlerCount + 1 : h->handlerCount + 1;
     if (h != g->caughtExceptions) {
         h->nextException = g->caughtExceptions;
@@ -174,6 +185,12 @@ void __cxa_end_catch() noexcept
     __cxa_eh_globals *g = globals();
     __cxa_exception *h = g->caughtExceptions;
     if (!h) return;
+    if (!is_native(h)) {
+        // A foreign exception's handler ended: its own cleanup frees it.
+        g->caughtExceptions = nullptr;
+        _Unwind_DeleteException(&h->unwindHeader);
+        return;
+    }
     if (h->handlerCount < 0) {
         // Rethrown: it leaves the caught list when its last handler ends.
         if (++h->handlerCount == 0) g->caughtExceptions = h->nextException;
@@ -190,6 +207,13 @@ void __cxa_end_catch() noexcept
     __cxa_eh_globals *g = globals();
     __cxa_exception *h = g->caughtExceptions;
     if (!h) std::terminate();
+    if (!is_native(h)) {
+        // Passed on as it is: it leaves the caught list, not deleted.
+        g->caughtExceptions = nullptr;
+        _Unwind_Resume_or_Rethrow(&h->unwindHeader);
+        __cxa_begin_catch(&h->unwindHeader);
+        std::terminate();
+    }
     h->handlerCount = -h->handlerCount;
     g->uncaughtExceptions++;
     _Unwind_Resume_or_Rethrow(&h->unwindHeader);
@@ -200,7 +224,7 @@ void __cxa_end_catch() noexcept
 std::type_info *__cxa_current_exception_type() noexcept
 {
     __cxa_exception *h = globals()->caughtExceptions;
-    return h ? const_cast<std::type_info *>(h->exceptionType) : nullptr;
+    return h && is_native(h) ? const_cast<std::type_info *>(h->exceptionType) : nullptr;
 }
 
 [[noreturn]] void __cxa_call_unexpected(void *exc)
@@ -453,6 +477,15 @@ extern "C" _Unwind_Reason_Code __gxx_personality_v0(int version, _Unwind_Action 
             h->adjustedPtr = adjusted;
         }
         return _URC_HANDLER_FOUND;
+    }
+
+    // Phase 2 at the handler frame of a foreign exception (which has no
+    // header to carry phase 1's choice): the handler found again, entered.
+    if ((actions & _UA_HANDLER_FRAME) && handler_action) {
+        _Unwind_SetGR(ctx, __builtin_eh_return_data_regno(0), reinterpret_cast<uintptr_t>(ue));
+        _Unwind_SetGR(ctx, __builtin_eh_return_data_regno(1), static_cast<uintptr_t>(handler_filter));
+        _Unwind_SetIP(ctx, landing);
+        return _URC_INSTALL_CONTEXT;
     }
 
     // Phase 2, a frame that does not handle it: run its cleanups.

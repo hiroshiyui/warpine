@@ -743,6 +743,16 @@ static void picker_checks( void )
         if( !_somIsA( o, _WPShadow ) ) break;
         _wpFree( o );
     }
+    /* Code review 2026-12-04: wpFree left an open picker and view holding
+     * the freed object; now it closes them first. */
+    {
+        HWND settings;
+        picker = _wpMenuItemSelected( file, NULLHANDLE, WPMENUID_COPY ) ? find_picker() : NULLHANDLE;
+        settings = _wpViewObject( file, NULLHANDLE, OPEN_SETTINGS, 0 );
+        check( "wpFree: its picker and views closed first",
+               picker && settings && _wpFree( file ) && find_picker() == NULLHANDLE
+               && !WinIsWindow( hab, settings ) && !exists( "C:\\WPSPICK\\moved.txt" ) );
+    }
     _wpDelete( to, 0 );
     DosDeleteDir( "WPSPSRC" );
     check( "... and the picker's folder deleted", !exists( "C:\\WPSPICK" ) );
@@ -1769,6 +1779,12 @@ int main( int argc, char **argv )
            _wpQueryStyle( note ) == ( OBJSTYLE_NODELETE | OBJSTYLE_NOPRINT ) );
     check( "wpSetup: OBJECTID", _wpQueryObjectID( note ) && strcmp( _wpQueryObjectID( note ), "<WP_NOTE1>" ) == 0 );
     check( "wpSetup: DEFAULTVIEW=SETTINGS", _wpQueryDefaultView( note ) == OPEN_SETTINGS );
+    /* Code review 2026-12-04: values matched as prefixes, so NOPE was NO
+     * and YESTERDAY was YES; whole values now, any case. */
+    check( "wpSetup: a value is the whole word, NOPE and YESTERDAY nothing",
+           _wpSetup( note, "NODELETE=NOPE;NOPRINT=no;NOMOVE=YESTERDAY;DEFAULTVIEW=SETTINGSX" )
+           && _wpQueryStyle( note ) == OBJSTYLE_NODELETE && _wpQueryDefaultView( note ) == OPEN_SETTINGS );
+    _wpSetStyle( note, OBJSTYLE_NODELETE | OBJSTYLE_NOPRINT );
     check( "wpclsNew: locked, initialized", _wpIsLocked( note ) && _wpIsObjectInitialized( note ) );
 
     /* wpScanSetupString: the size alone, a buffer too small, a key that

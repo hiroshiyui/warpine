@@ -434,6 +434,41 @@ mod tests {
         assert!(emit("interface A { };", &["xyz"]).err().unwrap_or_default().contains("unknown emitter"));
     }
 
+    /// Code review 2026-12-04: `functionprefix` and an included file's
+    /// `filestem` went into the C as they were, so a value could end the
+    /// name or the `#include` and add code; now only identifier characters.
+    #[test]
+    fn name_modifiers_must_be_identifiers() {
+        let err = |text: &str| emit(text, &["ih"]).err().unwrap_or_default();
+        let base = "#include <somobj.idl>\n";
+        for bad in ["\"x( void ); int evil\"", "1", "\"a b\""] {
+            let e = err(&format!("{base}interface A : SOMObject {{ void f(); implementation {{ functionprefix = {bad}; }}; }};"));
+            assert!(e.contains("functionprefix") && e.contains("C identifier"), "{bad}: {e}");
+        }
+        assert!(emitted(&format!("{base}interface A : SOMObject {{ void f(); implementation {{ functionprefix = \"a_1\"; }}; }};"), "ih")
+                    .contains("SOM_Scope void SOMLINK a_1f( A *somSelf, Environment *ev );"));
+        // An included interface's filestem names its usage bindings.
+        let dir = tempfile::tempdir().unwrap();
+        let sdk = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("sdk/include");
+        let include = |stem: &str| {
+            std::fs::write(dir.path().join("p.idl"), format!("{base}interface P : SOMObject {{ implementation {{ filestem = {stem}; }}; }};\n")).unwrap();
+            let defs = somidl::parse_source(b"#include <p.idl>\ninterface Q : P { };\n", std::path::Path::new("t.idl"),
+                                            &[sdk.clone(), dir.path().to_path_buf()], &[], true).unwrap();
+            somidl::emit_c::emit(&defs, "t", &["h"]).map(|mut o| o.remove(0).text)
+        };
+        assert!(include("\"p.h>\\n#include <evil\"").err().unwrap_or_default().contains("filestem"));
+        assert!(include("\"../p\"").err().unwrap_or_default().contains("filestem"));
+        assert!(include("p2").unwrap().contains("#include <p2.h>\n"));
+    }
+
+    /// Code review 2026-12-04: a string constant was written with Rust's
+    /// escapes (`\u{e9}`, `\0`), which C reads otherwise or not at all.
+    #[test]
+    fn string_constants_are_c_literals() {
+        let h = emitted("const string S = \"q\\\"b\\\\s\\n\\001\\x7f?\u{e9}\";\n", "h");
+        assert!(h.contains(r#"#define S "q\"b\\s\n\001\177\?\303\251""#), "{h}");
+    }
+
     /// Batch 5b: module-scoped names, attributes (accessors, their data,
     /// implementations unless noget / noset, none with nodata), sequences
     /// and an explicit metaclass, made before the class.
