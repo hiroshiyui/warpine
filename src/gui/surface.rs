@@ -930,14 +930,20 @@ impl Surface {
             let mut n = 0u32;
             for (pts, closed) in &figs {
                 for seg in region::outline_segments(pts, *closed) {
+                    let start = n;
                     region::walk_segment(seg, bounds, |x, y| {
                         if style & (0x8000 >> (n % 16)) != 0 {
                             for oy in lo..=hi { for ox in lo..=hi { mark(x + ox, y + oy, value); } }
                         }
-                        n += 1;
+                        n = n.wrapping_add(1);
                     });
-                    // The next segment starts on this end point; do not count it twice.
-                    n = n.wrapping_sub(1);
+                    // The next segment starts on this end point; do not count
+                    // it twice. A segment wholly outside the bounds walked no
+                    // pel, and has none to give back (taking one wrapped the
+                    // count, and the next pel overflowed it).
+                    if n != start {
+                        n = n.wrapping_sub(1);
+                    }
                 }
             }
         }
@@ -1611,6 +1617,21 @@ mod tests {
         s.draw(DrawOp::Shape { points: vec![(0, 5), (6, 5), (13, 5)], closed: false, fill: None, stroke: dashed });
         let on: Vec<i32> = (0..14).filter(|&x| s.pel(x, 5) == Some(RED)).collect();
         assert_eq!(on, vec![0, 1, 2, 3, 8, 9, 10, 11], "one continuous dash pattern");
+    }
+
+    /// A shape whose first segment lies wholly outside the surface: that
+    /// segment walks no pel. Giving one back anyway wrapped the style count,
+    /// and the next pel overflowed it, a panic that ended the desktop server
+    /// (an ellipse's outline after its window was made smaller).
+    #[test]
+    fn a_segment_wholly_outside_the_surface_keeps_the_style_count() {
+        let mut s = Surface::new(40, 10);
+        let dashed = Some(Stroke { color: RED, mix: Mix::Overpaint, style: 0xF0F0, width: 1 });
+        s.draw(DrawOp::Shape { points: vec![(-500, -500), (-400, -500), (0, 5), (13, 5)], closed: false,
+                               fill: None, stroke: dashed });
+        assert!((0..14).any(|x| s.pel(x, 5) == Some(RED)), "the visible segment is drawn");
+        s.draw(DrawOp::Shape { points: vec![(-500, -500), (-400, -500), (-300, -500), (5, 5), (20, 5)],
+                               closed: true, fill: solid_fill(RED, Mix::Overpaint), stroke: stroke(RED, 1) });
     }
 
     #[test]
