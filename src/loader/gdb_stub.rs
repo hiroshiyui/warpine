@@ -119,6 +119,10 @@ pub struct GdbState {
 
     /// Written by the GDB thread to command a resume; the vCPU reads it.
     pub resume_cmd:  Mutex<Option<GdbResumeCmd>>,
+    /// Registers the client wrote while the vCPU was stopped, set on it
+    /// before it resumes (code review 2026-12-04: they were kept only in
+    /// the stub's cache, so `set $eax` and `jump` did nothing).
+    pub pending_regs: Mutex<Option<GuestRegs>>,
     pub resume_cond: Condvar,
 
     /// Software breakpoints: guest flat address → original byte saved before
@@ -147,6 +151,7 @@ impl GdbState {
             stopped:        Mutex::new(None),
             stop_cond:      Condvar::new(),
             resume_cmd:     Mutex::new(None),
+            pending_regs:   Mutex::new(None),
             resume_cond:    Condvar::new(),
             sw_breakpoints: Mutex::new(HashMap::new()),
             hw_breakpoints: Mutex::new([None; 4]),
@@ -354,7 +359,8 @@ impl SingleThreadBase for WarpineTarget {
         Ok(())
     }
 
-    /// Update the cached register state (applied on next resume).
+    /// Update the cached register state, which the vCPU takes before it
+    /// resumes (`GdbState::pending_regs`).
     fn write_registers(&mut self, regs: &X86CoreRegs) -> TargetResult<(), Self> {
         self.cached_regs.rax    = regs.eax as u64;
         self.cached_regs.rcx    = regs.ecx as u64;
@@ -366,6 +372,7 @@ impl SingleThreadBase for WarpineTarget {
         self.cached_regs.rdi    = regs.edi as u64;
         self.cached_regs.rip    = regs.eip as u64;
         self.cached_regs.rflags = regs.eflags as u64;
+        *self.gdb_state.pending_regs.lock().unwrap() = Some(self.cached_regs.clone());
         Ok(())
     }
 

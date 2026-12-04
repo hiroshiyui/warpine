@@ -8,7 +8,7 @@ use crate::lx::LxFile;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::thread;
-use super::vm_backend::{GuestSegment, VcpuBackend, VmExit};
+use super::vm_backend::{GuestSegment, VcpuBackend, VmExit, DB_VECTOR};
 use super::threads::{tid_of_vcpu, EndOutcome, ThreadEnd, MAIN_TID, MAIN_VCPU_ID};
 use super::exitlist::ExitListStart;
 use super::signals::{SignalAction, SIGNAL_EXIT_CODE};
@@ -114,7 +114,7 @@ impl super::Loader {
         self.guest_write::<u32>(TIB_BASE + 0x30, PIB_BASE).expect("setup_guest: TIB->PIB OOB");
         // TIB2 fields
         self.guest_write::<u32>(tib2_addr, 1).expect("setup_guest: TIB2.tid OOB"); // tib2_ultid = thread 1
-        self.guest_write::<u32>(tib2_addr + 0x04, 0).expect("setup_guest: TIB2.pri OOB"); // tib2_ulpri = normal
+        self.guest_write::<u32>(tib2_addr.wrapping_add(0x04), 0).expect("setup_guest: TIB2.pri OOB"); // tib2_ulpri = normal
         self.write_pib_process_ids();
         self.guest_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, cmdline_addr).expect("setup_guest: PIB pchcmd OOB");
         self.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, env_addr).expect("setup_guest: PIB pchenv OOB");
@@ -318,6 +318,17 @@ impl super::Loader {
     /// free what Warpine allocated for it, keep its vCPU for reuse, wake
     /// `DosWaitThread`, and end the process when it was the last thread
     /// (or thread 1 returning from the program's entry point).
+    /// Wait for the debugger's resume command, first setting the registers
+    /// it wrote meanwhile on `vcpu`.
+    fn gdb_wait_for_resume(&self, gdb: &super::gdb_stub::GdbState, vcpu: &mut dyn VcpuBackend) -> GdbResumeCmd {
+        let cmd = gdb.wait_for_resume();
+        if let Some(regs) = gdb.pending_regs.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Err(e) = vcpu.set_regs(&regs) {
+            warn!("  GDB: the registers written could not be set: {e}");
+        }
+        cmd
+    }
+
     pub(crate) fn run_vcpu(&self, mut vcpu: Box<dyn VcpuBackend>, vcpu_id: u32, tib_base: u64) {
         // Exit-list routines start from the thread's initial stack.
         let initial_esp = vcpu.get_regs().map_or(0, |r| r.rsp as u32);
@@ -546,7 +557,7 @@ impl super::Loader {
                 regs,
                 sregs,
             });
-            match gdb.wait_for_resume() {
+            match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                 GdbResumeCmd::Kill => return ThreadEnd::Process,
                 GdbResumeCmd::Step => {
                     vcpu.set_single_step(true).unwrap();
@@ -648,7 +659,7 @@ impl super::Loader {
                     regs,
                     sregs,
                 });
-                match gdb.wait_for_resume() {
+                match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                     GdbResumeCmd::Kill => return ThreadEnd::Process,
                     GdbResumeCmd::Step => {
                         vcpu.set_single_step(true).unwrap();
@@ -716,70 +727,47 @@ impl super::Loader {
                 mmio_run = 0;
             }
             match exit {
-                VmExit::Debug => {
+                VmExit::Debug(vector) => {
                     // ── GDB single-step or software breakpoint ────────────────
                     if let Some(gdb) = self.shared.gdb_state.as_ref() {
                         let regs  = vcpu.get_regs().unwrap();
-                        let rip32 = regs.rip as u32;
+                        let flat_pc = (vcpu.get_sregs().unwrap().cs.base + regs.rip) as u32;
 
-                        // Check if this is a GDB software breakpoint (INT 3 we
-                        // wrote into guest memory).  RIP points *after* the 0xCC,
-                        // so the breakpoint address is RIP-1.
-                        let is_gdb_bp = {
-                            let bps = gdb.sw_breakpoints.lock().unwrap();
-                            bps.contains_key(&(rip32.wrapping_sub(1)))
-                        };
-
-                        // If single-step was active this is a step stop, not a BP.
-                        // We detect by checking whether the matching slot exists AND
-                        // single-step flag is off (gdbstub will have turned it off
-                        // before any resume, but we recheck via KVM here — instead
-                        // we just use the presence in the sw_bp map as the criterion).
+                        // One of GDB's software breakpoints (an INT 3 it had
+                        // written): KVM stops with RIP *at* the INT 3, as the
+                        // API thunks rely on (code review 2026-12-04: RIP − 1
+                        // was looked up, so they were taken for single steps).
+                        // The client removes and reinserts its breakpoints
+                        // around the step past it, so memory is left alone.
+                        let is_gdb_bp = vector != DB_VECTOR
+                            && gdb.sw_breakpoints.lock().unwrap().contains_key(&flat_pc);
                         if is_gdb_bp {
-                            // Restore the original byte and rewind RIP to the
-                            // breakpoint address so GDB sees the correct PC.
-                            let bp_addr = rip32.wrapping_sub(1);
-                            let orig = {
-                                let bps = gdb.sw_breakpoints.lock().unwrap();
-                                *bps.get(&bp_addr).unwrap()
-                            };
-                            self.shared.guest_mem.write::<u8>(bp_addr, orig);
-                            let mut regs_w = regs.clone();
-                            regs_w.rip = bp_addr as u64;
-                            vcpu.set_regs(&regs_w).unwrap();
-                            // Disable single-step (it may have been on from a prior step).
                             vcpu.set_single_step(false).unwrap();
-
                             let sregs = vcpu.get_sregs().unwrap();
                             gdb.notify_stopped(GdbStopInfo {
                                 reason: GdbVcpuStopReason::SwBreakpoint,
-                                regs:   regs_w,
+                                regs,
                                 sregs,
                             });
-                            match gdb.wait_for_resume() {
+                            match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                                 GdbResumeCmd::Kill => return ThreadEnd::Process,
                                 GdbResumeCmd::Step => {
                                     vcpu.set_single_step(true).unwrap();
                                 }
-                                GdbResumeCmd::Continue => {
-                                    // Re-install the INT3 so the breakpoint persists,
-                                    // and single-step over the real instruction first.
-                                    self.shared.guest_mem.write::<u8>(bp_addr, 0xCC);
-                                    vcpu.set_single_step(true).unwrap();
-                                }
+                                GdbResumeCmd::Continue => {}
                             }
                             continue;
                         }
 
-                        // Is this a single-step stop (not a GDB SW breakpoint)?
-                        // Single-step stops happen at addresses that are NOT in our
-                        // API thunk range and NOT in the IDT handler range.
+                        // A single step (#DB) stops outside Warpine's API
+                        // thunks and exception stubs; an INT 3 of the
+                        // program's own (#BP) goes on as without a debugger.
                         let rip = regs.rip;
-                        let flat_rip_ss = vcpu.get_sregs().unwrap().cs.base + rip;
+                        let flat_rip_ss = u64::from(flat_pc);
                         let in_api_range = rip >= MAGIC_API_BASE && rip < MAGIC_API_BASE + STUB_AREA_SIZE as u64;
                         let in_idt_range = rip >= IDT_HANDLER_BASE as u64 && rip < IDT_HANDLER_BASE as u64 + 32 * 16;
                         let in_ne_range  = flat_rip_ss >= NE_THUNK_BASE as u64 && flat_rip_ss < (NE_THUNK_BASE + TILE_SIZE) as u64;
-                        if !in_api_range && !in_idt_range && !in_ne_range {
+                        if vector == DB_VECTOR && !in_api_range && !in_idt_range && !in_ne_range {
                             // Single-step stop.
                             vcpu.set_single_step(false).unwrap();
                             let sregs = vcpu.get_sregs().unwrap();
@@ -788,7 +776,7 @@ impl super::Loader {
                                 regs,
                                 sregs,
                             });
-                            match gdb.wait_for_resume() {
+                            match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                                 GdbResumeCmd::Kill => return ThreadEnd::Process,
                                 GdbResumeCmd::Step => {
                                     vcpu.set_single_step(true).unwrap();
@@ -891,7 +879,7 @@ impl super::Loader {
                                     // For the LSS variant the JMP FAR follows at +5.
                                     let jmp_base = if is_jmp_far { fault_eip + 2 } else { fault_eip + 7 };
                                     let target_off = self.guest_read::<u16>(jmp_base).unwrap_or(0);
-                                    let target_sel = self.guest_read::<u16>(jmp_base + 2).unwrap_or(0);
+                                    let target_sel = self.guest_read::<u16>(jmp_base.wrapping_add(2)).unwrap_or(0);
 
                                     // Scan the 32-bit stack for the self-referential
                                     // PUSH EBP pattern: val == addr+8, [addr+4]==0x10.
@@ -903,7 +891,7 @@ impl super::Loader {
                                     while addr >= scan_end + 8 {
                                         let val = self.guest_read::<u32>(addr).unwrap_or(0);
                                         if val == addr + 8 {
-                                            let ss_val = self.guest_read::<u16>(addr + 4).unwrap_or(0);
+                                            let ss_val = self.guest_read::<u16>(addr.wrapping_add(4)).unwrap_or(0);
                                             if ss_val & !3 == 0x10 {
                                                 saved_ebp = Some(val);
                                                 break;
@@ -915,12 +903,12 @@ impl super::Loader {
                                     if let Some(ebp) = saved_ebp {
                                         // Read saved registers from [EBP+0..EBP+24]
                                         let _s_ds = self.guest_read::<u32>(ebp).unwrap_or(0x10);
-                                        let _s_es = self.guest_read::<u32>(ebp + 4).unwrap_or(0x10);
-                                        let s_edx = self.guest_read::<u32>(ebp + 8).unwrap_or(0);
-                                        let s_ebx = self.guest_read::<u32>(ebp + 12).unwrap_or(0);
-                                        let s_edi = self.guest_read::<u32>(ebp + 16).unwrap_or(0);
-                                        let s_ebp = self.guest_read::<u32>(ebp + 20).unwrap_or(0);
-                                        let ret_addr = self.guest_read::<u32>(ebp + 24).unwrap_or(0);
+                                        let _s_es = self.guest_read::<u32>(ebp.wrapping_add(4)).unwrap_or(0x10);
+                                        let s_edx = self.guest_read::<u32>(ebp.wrapping_add(8)).unwrap_or(0);
+                                        let s_ebx = self.guest_read::<u32>(ebp.wrapping_add(12)).unwrap_or(0);
+                                        let s_edi = self.guest_read::<u32>(ebp.wrapping_add(16)).unwrap_or(0);
+                                        let s_ebp = self.guest_read::<u32>(ebp.wrapping_add(20)).unwrap_or(0);
+                                        let ret_addr = self.guest_read::<u32>(ebp.wrapping_add(24)).unwrap_or(0);
                                         log::warn!("[VCPU {}] Bypassing Far16 thunk ({}): \
                                                    JMP FAR 0x{:04X}:0x{:04X} \
                                                    at EIP=0x{:08X} → return to 0x{:08X}",
@@ -1112,7 +1100,7 @@ impl super::Loader {
                             let sregs_dbg = vcpu.get_sregs().unwrap();
                             let ss_base_dbg = sregs_dbg.ss.base as u32;
                             let sp_dbg = regs_dbg.rsp as u16;
-                            let ret_ip_dbg = self.guest_read::<u16>(ss_base_dbg + sp_dbg as u32).unwrap_or(0);
+                            let ret_ip_dbg = self.guest_read::<u16>(ss_base_dbg.wrapping_add(sp_dbg as u32)).unwrap_or(0);
                             let ret_cs_dbg = self.guest_read::<u16>(ss_base_dbg + sp_dbg as u32 + 2).unwrap_or(0);
                             debug!("  [VCPU {}] 16-bit API call: ordinal {} at flat=0x{:08X}, ret=0x{:04X}:0x{:04X}, SP=0x{:04X}",
                                 vcpu_id, ordinal, flat_rip, ret_cs_dbg, ret_ip_dbg, sp_dbg);
@@ -1157,7 +1145,7 @@ impl super::Loader {
                         // DosExit(EXIT_PROCESS) runs the exit list first.
                         if ordinal == super::ne_thread16::DOS16_EXIT {
                             let code = self.guest_read::<u16>(args).unwrap_or(0);
-                            let terminate = self.guest_read::<u16>(args + 2).unwrap_or(1);
+                            let terminate = self.guest_read::<u16>(args.wrapping_add(2)).unwrap_or(1);
                             if terminate == super::ne_thread16::EXIT_THREAD_16 {
                                 return ThreadEnd::Thread(u32::from(code));
                             }
@@ -1525,10 +1513,10 @@ impl super::Loader {
                                 regs.rsp -= 20;
                                 let sp = regs.rsp as u32;
                                 let _ = self.guest_write::<u32>(sp, CALLBACK_RET_TRAP);
-                                let _ = self.guest_write::<u32>(sp + 4, hwnd);
-                                let _ = self.guest_write::<u32>(sp + 8, msg);
-                                let _ = self.guest_write::<u32>(sp + 12, mp1);
-                                let _ = self.guest_write::<u32>(sp + 16, mp2);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(4), hwnd);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(8), msg);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(12), mp1);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(16), mp2);
                                 regs.rip = wnd_proc as u64;
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1552,7 +1540,7 @@ impl super::Loader {
                                     let _ = self.guest_write::<u32>(pswp + 4 * i as u32, v);
                                 }
                                 for (o, v) in [(0, CALLBACK_RET_TRAP), (4, client), (8, WM_MINMAXFRAME), (12, pswp), (16, 0)] {
-                                    let _ = self.guest_write::<u32>(sp + o, v);
+                                    let _ = self.guest_write::<u32>(sp.wrapping_add(o), v);
                                 }
                                 regs.rip = wnd_proc as u64;
                                 vcpu.set_regs(&regs).unwrap();
@@ -1574,8 +1562,8 @@ impl super::Loader {
                                 let _ = self.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
                                 let _ = self.guest_write::<u32>(sp +  4, hwnd);
                                 let _ = self.guest_write::<u32>(sp +  8, WM_CREATE);
-                                let _ = self.guest_write::<u32>(sp + 12, 0); // mp1 (CREATESTRUCT*)
-                                let _ = self.guest_write::<u32>(sp + 16, 0); // mp2 (CTLDATA*)
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(12), 0); // mp1 (CREATESTRUCT*)
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(16), 0); // mp2 (CTLDATA*)
                                 regs.rip = wnd_proc as u64;
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -1704,8 +1692,8 @@ impl super::Loader {
                                 regs.rsp -= 12;
                                 let sp = regs.rsp as u32;
                                 let _ = self.guest_write::<u32>(sp,     CALLBACK_RET_TRAP);
-                                let _ = self.guest_write::<u32>(sp + 4, hmod);
-                                let _ = self.guest_write::<u32>(sp + 8, flag);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(4), hmod);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(8), flag);
                                 regs.rip = addr as u64;
                                 vcpu.set_regs(&regs).unwrap();
                             }
@@ -2584,6 +2572,24 @@ mod tests {
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::vm_backend::VcpuBackend;
 
+    /// Code review 2026-12-04: registers the debugger wrote while the vCPU
+    /// was stopped are set on it before it resumes.
+    #[test]
+    fn registers_written_by_the_debugger_are_set_on_resume() {
+        let loader = super::super::Loader::new_mock();
+        let gdb = super::super::gdb_stub::GdbState::new();
+        let mut vcpu = MockVcpu::new();
+        let mut regs = vcpu.get_regs().unwrap();
+        regs.rax = 0x1234;
+        regs.rip = 0x10_0000;
+        *gdb.pending_regs.lock().unwrap() = Some(regs);
+        gdb.send_resume(super::super::gdb_stub::GdbResumeCmd::Continue);
+        assert!(matches!(loader.gdb_wait_for_resume(&gdb, &mut vcpu), super::super::gdb_stub::GdbResumeCmd::Continue));
+        let now = vcpu.get_regs().unwrap();
+        assert_eq!((now.rax, now.rip), (0x1234, 0x10_0000));
+        assert!(gdb.pending_regs.lock().unwrap().is_none(), "taken");
+    }
+
     /// A thread runs paged on its own block (paging.rs), with CR0.WP and
     /// its TSS (ADR-0113).
     #[test]
@@ -2943,7 +2949,7 @@ mod tests {
         vcpu.regs.rip = rip as u64;
         vcpu.regs.rax = rax as u64;
         vcpu.regs.rsp = STACK_TOP as u64;
-        vcpu.push_exit(VmExit::Debug);
+        vcpu.push_exit(VmExit::Debug(crate::loader::vm_backend::BP_VECTOR));
         Box::new(vcpu)
     }
 
@@ -3227,8 +3233,8 @@ mod tests {
         add_routine(&loader, 1, EXIT_TRAP_ADDR);
         add_routine(&loader, 2, DOS_EXIT_API);
         let mut vcpu = vcpu_calling_dos_exit(&loader, EXIT_PROCESS, 4);
-        vcpu.push_exit(VmExit::Debug);
-        vcpu.push_exit(VmExit::Debug);
+        vcpu.push_exit(VmExit::Debug(crate::loader::vm_backend::BP_VECTOR));
+        vcpu.push_exit(VmExit::Debug(crate::loader::vm_backend::BP_VECTOR));
         loader.run_vcpu(vcpu, MAIN_VCPU_ID, 0);
         assert!(loader.shutting_down());
         assert_eq!(loader.shared.exit_code.load(Ordering::Relaxed), 4,
@@ -3256,7 +3262,7 @@ mod tests {
         let loader = super::super::Loader::new_mock();
         add_routine(&loader, 0, EXIT_TRAP_ADDR);
         let mut vcpu = vcpu_calling_dos_exit(&loader, EXIT_THREAD, 6);
-        vcpu.push_exit(VmExit::Debug);
+        vcpu.push_exit(VmExit::Debug(crate::loader::vm_backend::BP_VECTOR));
         loader.run_vcpu(vcpu, MAIN_VCPU_ID, 0);
         assert!(loader.shutting_down());
         assert_eq!(loader.shared.exit_code.load(Ordering::Relaxed), 6);
@@ -3268,7 +3274,7 @@ mod tests {
         let loader = super::super::Loader::new_mock();
         add_routine(&loader, 0, EXIT_TRAP_ADDR);
         let mut vcpu = vcpu_at(EXIT_TRAP_ADDR, 5);
-        vcpu.push_exit(VmExit::Debug);
+        vcpu.push_exit(VmExit::Debug(crate::loader::vm_backend::BP_VECTOR));
         loader.run_vcpu(vcpu, MAIN_VCPU_ID, 0);
         assert!(loader.shutting_down());
         assert_eq!(loader.shared.exit_code.load(Ordering::Relaxed), 0);
@@ -3315,7 +3321,7 @@ mod tests {
         vcpu.regs.rsp = STACK_TOP as u64;
         vcpu.push_exit(VmExit::Interrupted);
         vcpu.push_exit(VmExit::Interrupted);
-        vcpu.push_exit(VmExit::Debug);
+        vcpu.push_exit(VmExit::Debug(crate::loader::vm_backend::BP_VECTOR));
         loader.run_vcpu(Box::new(vcpu), FIRST_CREATED_TID, 0);
         // The thread went on to its own end with its registers intact.
         let mut table = loader.shared.threads.table.lock_or_recover();

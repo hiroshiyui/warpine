@@ -131,6 +131,7 @@ impl super::Loader {
 
         for (seg_idx, relocs) in ne_file.relocations_by_segment.iter().enumerate() {
             let Some(&seg_guest_base) = bases.get(seg_idx) else { continue };
+            let seg_size = ne_segment_size(&ne_file.header, &ne_file.segment_table, seg_idx + 1);
 
             for reloc in relocs {
                 // Resolve the target value
@@ -180,6 +181,16 @@ impl super::Loader {
                     if links > MAX_CHAIN_LINKS {
                         return Err((super::ne_dll16::ERROR_BAD_EXE_FORMAT, "a relocation chain that loops".to_string()));
                     }
+                    // The patched bytes lie inside the segment (code review
+                    // 2026-12-04: a source at 0xFFFD wrote into the next tile).
+                    let width = match reloc.source_type {
+                        RELOC_FAR_POINTER => 4,
+                        RELOC_LOBYTE => 1,
+                        _ => 2,
+                    };
+                    if u32::from(offset) + width > seg_size {
+                        return Err((super::ne_dll16::ERROR_BAD_EXE_FORMAT, "a relocation past its segment".to_string()));
+                    }
                     let patch_addr = seg_guest_base + offset as u32;
                     // Read the next chain offset BEFORE writing (non-additive fixups store chain pointers)
                     let next_offset = if !is_additive {
@@ -187,12 +198,18 @@ impl super::Loader {
                     } else {
                         0xFFFF
                     };
+                    // An additive fixup adds the target's offset to what is
+                    // there (code review 2026-12-04: it was overwritten, so
+                    // `&data + 4` lost its displacement); a selector is
+                    // written either way.
+                    let old_offset = if is_additive { self.guest_read::<u16>(patch_addr).unwrap_or(0) } else { 0 };
+                    let offset_value = old_offset.wrapping_add(target_offset);
 
                     match reloc.source_type {
                         RELOC_FAR_POINTER => {
                             // Write offset:selector (4 bytes)
-                            self.guest_write::<u16>(patch_addr, target_offset);
-                            self.guest_write::<u16>(patch_addr + 2, target_selector);
+                            self.guest_write::<u16>(patch_addr, offset_value);
+                            self.guest_write::<u16>(patch_addr.wrapping_add(2), target_selector);
                         }
                         RELOC_SELECTOR => {
                             // Write just the selector (2 bytes)
@@ -200,11 +217,11 @@ impl super::Loader {
                         }
                         RELOC_OFFSET => {
                             // Write just the offset (2 bytes)
-                            self.guest_write::<u16>(patch_addr, target_offset);
+                            self.guest_write::<u16>(patch_addr, offset_value);
                         }
                         RELOC_LOBYTE => {
                             // Write low byte of offset
-                            self.guest_write::<u8>(patch_addr, target_offset as u8);
+                            self.guest_write::<u8>(patch_addr, offset_value as u8);
                         }
                         _ => {
                             warn!("Unknown NE relocation source type: {}", reloc.source_type);
@@ -244,7 +261,7 @@ impl super::Loader {
         self.guest_write::<u32>(TIB_BASE + 0x18, TIB_BASE).unwrap();
         self.guest_write::<u32>(TIB_BASE + 0x30, PIB_BASE).unwrap();
         self.guest_write::<u32>(tib2_addr, 1).unwrap();
-        self.guest_write::<u32>(tib2_addr + 0x04, 0).unwrap();
+        self.guest_write::<u32>(tib2_addr.wrapping_add(0x04), 0).unwrap();
         self.write_pib_process_ids();
         self.guest_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, cmdline_addr).unwrap();
         self.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, env_addr).unwrap();
@@ -298,7 +315,7 @@ impl super::Loader {
             // runtime grows its DGROUP with DosReallocSeg (within the tile).
             if !seg.is_code() {
                 self.shared.seg16.lock_or_recover().insert(guest_base / TILE_SIZE, super::seg16::Seg16 {
-                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1,
+                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1, loaded: true,
                 });
             }
             debug!("  NE seg {} ({}) at 0x{:08X}, limit=0x{:04X}, selector=0x{:04X}",
@@ -880,6 +897,31 @@ mod tests {
         assert!(loader.apply_ne_fixups(&movable, &[base], true).is_ok());
         assert_eq!(loader.guest_read::<u16>(base + 0x20), Some(0x1234));
         assert!(super::MAX_NE_SEGMENTS * TILE_SIZE as usize <= (NE_THUNK_BASE - NE_SEGMENT_BASE) as usize);
+    }
+
+    /// Code review 2026-12-04: an additive fixup adds the target's offset
+    /// to the word there, and a patch that would reach past its segment is
+    /// a broken file.
+    #[test]
+    fn ne_additive_fixups_add_and_patches_stay_in_their_segment() {
+        use crate::ne::{NeFile, header::*};
+        let loader = Loader::new_mock();
+        let base = NE_SEGMENT_BASE;
+        let reloc = |source_type: u8, flags: u8, source: u16| NeRelocationEntry {
+            source_type, flags, source_offset: source,
+            target: NeRelocationTarget::InternalRef { segment_num: 1, offset: 0x0100 },
+        };
+        loader.guest_write::<u16>(base + 0x10, 0x0004).unwrap();
+        loader.guest_write::<u32>(base + 0x20, 0x0000_000A).unwrap();
+        let additive = NeFile::synthetic(NeHeader::default(), 1, vec![vec![
+            reloc(RELOC_OFFSET, RELFLAG_ADDITIVE, 0x10), reloc(RELOC_FAR_POINTER, RELFLAG_ADDITIVE, 0x20),
+        ]], vec![]);
+        assert!(loader.apply_ne_fixups(&additive, &[base], true).is_ok());
+        assert_eq!(loader.guest_read::<u16>(base + 0x10), Some(0x0104), "0x100 + 4");
+        assert_eq!(loader.guest_read::<u16>(base + 0x20), Some(0x010A), "0x100 + 10");
+        assert_eq!(loader.guest_read::<u16>(base + 0x22), Some(ldt_selector(base)));
+        let past = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(RELOC_FAR_POINTER, 0, 0xFFFD)]], vec![]);
+        assert!(loader.apply_ne_fixups(&past, &[base], true).is_err(), "4 bytes at 0xFFFD");
     }
 
     /// ne_api_arg_bytes must return the correct Pascal callee-cleanup byte counts

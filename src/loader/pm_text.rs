@@ -686,7 +686,10 @@ impl super::Loader {
                 let (x, y) = start;
                 if advance > 0 {
                     draw(DrawOp::Box {
-                        x1: x, y1: y - fb.descent as i32, x2: x + advance - 1, y2: y + fb.ascent as i32 - 1,
+                        // Saturating: the point is the program's (code
+                        // review 2026-12-04: near i32::MAX it overflowed).
+                        x1: x, y1: y.saturating_sub(fb.descent as i32), x2: x.saturating_add(advance - 1),
+                        y2: y.saturating_add(fb.ascent as i32 - 1),
                         color: t.back_color, fill: true, mix,
                     });
                 }

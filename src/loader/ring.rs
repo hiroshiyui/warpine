@@ -93,6 +93,17 @@ const RING3_FRAME_DWORDS: u32 = 7;
 /// as an exception at ring 0 leaves them.
 const RING0_FRAME_DWORDS: u32 = 5;
 
+/// Descriptor type bit 3: a code segment.
+const SEG_TYPE_CODE: u8 = 0x8;
+/// Descriptor type bit 1: a readable code or writable data segment.
+const SEG_TYPE_READ_WRITE: u8 = 0x2;
+
+/// A segment of the guest's ring: a code or data descriptor (not a system
+/// one) of DPL 3, named by an RPL-3 selector.
+fn is_user(s: &GuestSegment) -> bool {
+    s.s == 1 && s.dpl == USER_RING && (s.selector & 3) as u8 == USER_RING
+}
+
 impl super::Loader {
     /// The segment the descriptor of `selector` describes (GDT, or LDT
     /// for a selector with its TI bit, ADR-0134), as the processor would
@@ -122,6 +133,25 @@ impl super::Loader {
             unusable: 0,
         };
         (segment.present == 1).then_some(segment)
+    }
+
+    /// [`Self::gdt_segment`] for a selector a guest chose for CS: a ring-3
+    /// code segment (RPL 3, DPL 3, a code descriptor), else `None` (code
+    /// review 2026-12-04: Warpine's ring-0 and system descriptors were
+    /// accepted, so a 16-bit thread could be started at ring 0).
+    pub(crate) fn user_code_segment(&self, selector: u16) -> Option<GuestSegment> {
+        self.gdt_segment(selector).filter(|s| is_user(s) && s.type_ & SEG_TYPE_CODE != 0)
+    }
+
+    /// [`Self::gdt_segment`] for a selector a guest chose for a data
+    /// segment register: a ring-3 data segment, or a readable code
+    /// segment; for SS (`stack`) a writable data segment.
+    pub(crate) fn user_data_segment(&self, selector: u16, stack: bool) -> Option<GuestSegment> {
+        self.gdt_segment(selector).filter(|s| is_user(s) && if s.type_ & SEG_TYPE_CODE != 0 {
+            !stack && s.type_ & SEG_TYPE_READ_WRITE != 0
+        } else {
+            !stack || s.type_ & SEG_TYPE_READ_WRITE != 0
+        })
     }
 
     /// At an exception stub (ring 0), move the frame of an exception from
@@ -240,6 +270,29 @@ mod tests {
         assert_eq!((code.limit, code.type_, code.dpl), (0x1FF, 0xB, 3));
         assert!(loader.gdt_segment(0).is_none(), "the null selector");
         assert!(loader.gdt_segment((GDT_ENTRY_COUNT * 8) as u16).is_none(), "past the GDT");
+    }
+
+    /// Code review 2026-12-04: a selector a guest chooses must name a
+    /// ring-3 code (CS) or data (SS, DS) segment; Warpine's ring-0 and
+    /// system descriptors are refused.
+    #[test]
+    fn guest_chosen_selectors_are_ring3_segments() {
+        let loader = super::super::Loader::new_mock();
+        loader.setup_idt();
+        for sel in [KERNEL_CODE_SEL, KERNEL_DATA_SEL, TSS_SEL, LDT_SEL, user_selector(KERNEL_DATA_SEL)] {
+            assert!(loader.user_code_segment(sel).is_none(), "CS {sel:#x}");
+            assert!(loader.user_data_segment(sel, true).is_none(), "SS {sel:#x}");
+            assert!(loader.user_data_segment(sel, false).is_none(), "DS {sel:#x}");
+        }
+        loader.set_ldt_tile(0x0030_0000, 0x1FF, true);
+        let code = ldt_selector(0x0030_0000);
+        let data = ldt_selector(0x0040_0000);
+        assert!(loader.user_code_segment(code).is_some());
+        assert!(loader.user_code_segment(data).is_none(), "data is no code");
+        assert!(loader.user_data_segment(data, true).is_some());
+        assert!(loader.user_data_segment(code, true).is_none(), "code is no stack");
+        assert!(loader.user_data_segment(code, false).is_some(), "readable code as DS");
+        assert!(loader.user_code_segment(code & !3).is_none(), "RPL 0");
     }
 
     /// An exception from ring 3: the frame on the ring-0 stack moves to

@@ -164,9 +164,15 @@ pub fn parse(bytes: &[u8]) -> Result<MsgFile, FormatError> {
     let index_end = index.checked_add(count as usize * INDEX_ENTRY).filter(|&e| e <= bytes.len())
         .ok_or_else(|| FormatError("the index lies outside the file".into()))?;
     let mut messages = Vec::with_capacity(count as usize);
+    // Records do not share bytes (`write` lays each out once), so all of
+    // them fit the file (code review 2026-12-04: index entries all naming
+    // one 16 MB record made the reader copy it 10,000 times).
+    let mut copied = 0usize;
     for at in (index..index_end).step_by(INDEX_ENTRY) {
         let (off, len) = (field(at)? as usize, field(at + 4)? as usize);
         if len == 0 { messages.push(None); continue; }
+        copied = copied.saturating_add(len);
+        if copied > bytes.len() { return err("its messages overlap"); }
         let record = off.checked_add(len).and_then(|end| bytes.get(off..end))
             .ok_or_else(|| FormatError("a message lies outside the file".into()))?;
         let kind = MsgType::from_letter(record[0]).ok_or_else(|| FormatError("a message has no type".into()))?;
@@ -375,9 +381,23 @@ mod tests {
         wild[32..36].copy_from_slice(&(len - 2).to_le_bytes());
         wild[36..40].copy_from_slice(&100u32.to_le_bytes());
         assert!(parse(&wild).unwrap_err().0.contains("outside"), "an index entry past the end");
-        let mut many = bytes;
+        let mut many = bytes.clone();
         many[20..24].copy_from_slice(&u32::MAX.to_le_bytes());
         assert!(parse(&many).is_err());
+        // Code review 2026-12-04: every index entry naming the same record
+        // (their copies would be far larger than the file).
+        let mut aliased = bytes;
+        let count = u32::from_le_bytes(aliased[20..24].try_into().unwrap()) as usize;
+        let (index, entry) = (u32::from_le_bytes(aliased[24..28].try_into().unwrap()) as usize, 8);
+        let first: [u8; 8] = aliased[index..index + entry].try_into().unwrap();
+        assert!(count >= 2 && first[4..] != [0; 4]);
+        let big = aliased.len() as u32 / 2 + 1;
+        let mut named = first;
+        named[4..].copy_from_slice(&big.to_le_bytes());
+        named[..4].copy_from_slice(&0u32.to_le_bytes());
+        for i in 0..count { aliased[index + i * entry..index + (i + 1) * entry].copy_from_slice(&named); }
+        aliased[0] = FILE_MAGIC[0];
+        assert!(parse(&aliased).unwrap_err().0.contains("overlap"), "{:?}", parse(&aliased));
     }
 
     #[test]

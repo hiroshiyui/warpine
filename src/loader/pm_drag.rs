@@ -771,7 +771,7 @@ impl Loader {
                         }
                     },
                 };
-                let _ = self.guest_write::<u32>(item + off, h);
+                let _ = self.guest_write::<u32>(item.wrapping_add(off), h);
             }
             let _ = self.guest_write::<u32>(item + DIT_HWND_ITEM, hwnd_item);
             let _ = self.guest_write::<u32>(item + DIT_ITEM_ID, i as u32);
@@ -834,8 +834,8 @@ impl Loader {
             Err(code) => return self.pm_fail(vcpu, code),
         };
         for off in [DI_OPERATION, DI_X_DROP, DI_Y_DROP] {
-            let v = self.guest_read::<u16>(pdinfo + off).unwrap_or(0);
-            let _ = self.guest_write::<u16>(new + off, v);
+            let v = self.guest_read::<u16>(pdinfo.wrapping_add(off)).unwrap_or(0);
+            let _ = self.guest_write::<u16>(new.wrapping_add(off), v);
         }
         let _ = self.guest_write::<u32>(new + DI_HWND_SOURCE, self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0));
         let keep = (old_n.min(n) * DRAGITEM_SIZE) as usize;
@@ -1266,12 +1266,8 @@ impl Loader {
     /// `DRAGTRANSFER`, mp2 = the flags.
     pub(crate) fn drg_post(&self, vcpu: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
         if !self.pm_check_hwnd(vcpu, hwnd, false) { return ApiResult::Normal(0); }
-        let wm = self.shared.window_mgr.lock_or_recover();
-        let Some(mq) = wm.find_hmq_for_hwnd(hwnd).and_then(|h| wm.get_mq(h)) else { return ApiResult::Normal(0) };
-        let mut q = mq.lock_or_recover();
-        q.messages.push_back(super::pm_types::OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
-        q.cond.notify_one();
-        ApiResult::Normal(1)
+        // Within the queue's bound (code review 2026-12-04).
+        ApiResult::Normal(u32::from(self.shared.window_mgr.lock_or_recover().post_msg(hwnd, msg, mp1, mp2)))
     }
 
     /// `DrgGetPS(hwnd)`: a presentation space for drawing target emphasis,

@@ -234,7 +234,7 @@ impl super::Loader {
     /// HELPINIT field `offset`, or 0 when the structure is shorter.
     fn helpinit_field(&self, phinit: u32, cb: u32, offset: u32) -> u32 {
         if offset + 4 > cb { return 0; }
-        self.guest_read::<u32>(phinit + offset).unwrap_or(0)
+        self.guest_read::<u32>(phinit.wrapping_add(offset)).unwrap_or(0)
     }
 
     fn helpinit_string(&self, phinit: u32, cb: u32, offset: u32) -> String {
@@ -451,8 +451,14 @@ impl super::Loader {
         }
         let on_drive = candidates.into_iter().find_map(|c| {
             let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&c)?;
-            let meta = std::fs::metadata(&host).ok()?;
-            (meta.is_file() && meta.len() <= MAX_LIBRARY_BYTES).then(|| std::fs::read(&host).ok()).flatten()
+            let file = std::fs::File::open(&host).ok()?;
+            if !file.metadata().ok()?.is_file() { return None; }
+            // Read at most one byte past the limit, from the file checked:
+            // one that grew since is refused, not read whole (code review
+            // 2026-12-04).
+            let mut data = Vec::new();
+            std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_LIBRARY_BYTES + 1), &mut data).ok()?;
+            (data.len() as u64 <= MAX_LIBRARY_BYTES).then_some(data)
         });
         match on_drive {
             Some(data) => Some(data.into()),

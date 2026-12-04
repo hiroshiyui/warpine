@@ -112,12 +112,14 @@ pub type Corners = (i32, i32, i32, i32);
 pub fn border_parts(rc: &Rectl, cx: i32, cy: i32) -> (Vec<Corners>, Option<Corners>) {
     if rc.is_empty() { return (Vec::new(), None); }
     let (l, b, r, t) = (rc.x_left, rc.y_bottom, rc.x_right - 1, rc.y_top - 1);
-    let (w, h) = (r - l + 1, t - b + 1);
+    // In i64: the rectangle is the program's (code review 2026-12-04: one
+    // from i32::MIN to i32::MAX overflowed).
+    let (w, h) = (i64::from(r) - i64::from(l) + 1, i64::from(t) - i64::from(b) + 1);
     let (cx, cy) = (cx.max(0), cy.max(0));
     if cx == 0 && cy == 0 {
         return (Vec::new(), Some((l, b, r, t)));
     }
-    if 2 * cx as i64 >= w as i64 || 2 * cy as i64 >= h as i64 {
+    if 2 * i64::from(cx) >= w || 2 * i64::from(cy) >= h {
         return (vec![(l, b, r, t)], None);
     }
     let mut parts = Vec::new();
@@ -878,6 +880,9 @@ mod tests {
         assert_eq!(border_parts(&rc, 10, 1), (vec![(10, 20, 29, 39)], None));
         // Only horizontal sides.
         assert_eq!(border_parts(&rc, 0, 1).0.len(), 2);
+        // The widest rectangle a program can give (code review 2026-12-04).
+        let all = Rectl::new(i32::MIN, 0, i32::MAX, 10);
+        assert_eq!(border_parts(&all, 1, 1).0.len(), 4);
         assert_eq!(border_parts(&Rectl::new(5, 5, 5, 9), 1, 1), (vec![], None));
     }
 

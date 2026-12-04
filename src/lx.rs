@@ -256,6 +256,16 @@ impl LxFile {
                             ordinal += 1;
                         }
                     }
+                    4 => {
+                        // FORWARDER — a reserved word, then count×(flags:u8
+                        // + module ordinal:u16 + offset or ordinal:u32).
+                        // Not resolved (their ordinals have no export), but
+                        // the entries after them are read (code review
+                        // 2026-12-04: the table stopped here).
+                        let mut skip = [0u8; 2 + 7 * 255];
+                        reader.read_exact(&mut skip[..2 + 7 * usize::from(count)])?;
+                        ordinal += u32::from(count);
+                    }
                     _ => {
                         // Unknown bundle type — stop parsing
                         break;
@@ -410,6 +420,28 @@ mod tests {
         let lx = LxFile::parse(Cursor::new(data)).expect("parse");
         let got: Vec<(u32, u16, u32)> = lx.exports.iter().map(|e| (e.ordinal, e.object_num, e.offset)).collect();
         assert_eq!(got, vec![(1, 3, 0x10), (2, 3, 0x20), (3, 2, 0x30), (4, 1, 0x40)]);
+    }
+
+    /// Code review 2026-12-04: a forwarder bundle's ordinals are skipped
+    /// and the entries after it still read.
+    #[test]
+    fn entries_after_a_forwarder_bundle_are_read() {
+        let mut data = vec![0u8; 1024];
+        data[0] = b'M'; data[1] = b'Z';
+        data[0x3C] = 0x80;
+        data[0x80] = b'L'; data[0x81] = b'X';
+        data[0x80 + 0x5C..0x80 + 0x60].copy_from_slice(&0x100u32.to_le_bytes());
+        let table: &[u8] = &[
+            2, 4, 0, 0,                                      // FORWARDER, reserved word
+            0, 1, 0, 0x10, 0, 0, 0,                          //   module 1, offset 0x10
+            0, 1, 0, 0x20, 0, 0, 0,                          //   module 1, offset 0x20
+            1, 3, 1, 0, 0x01, 0x40, 0x00, 0x00, 0x00,        // ENTRY32: object 1, offset 0x40
+            0,
+        ];
+        data[0x180..0x180 + table.len()].copy_from_slice(table);
+        let lx = LxFile::parse(Cursor::new(data)).expect("parse");
+        let got: Vec<(u32, u16, u32)> = lx.exports.iter().map(|e| (e.ordinal, e.object_num, e.offset)).collect();
+        assert_eq!(got, vec![(3, 1, 0x40)]);
     }
 
     #[test]

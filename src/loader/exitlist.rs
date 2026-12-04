@@ -307,7 +307,7 @@ impl super::Loader {
         let Some(sp) = run.initial_esp.checked_sub(ROUTINE_FRAME) else { return false };
         let (Ok(mut regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
         let framed = self.guest_write::<u32>(sp, EXIT_TRAP_ADDR).is_some()
-            && self.guest_write::<u32>(sp + 4, run.tc).is_some();
+            && self.guest_write::<u32>(sp.wrapping_add(4), run.tc).is_some();
         if !framed {
             return false;
         }

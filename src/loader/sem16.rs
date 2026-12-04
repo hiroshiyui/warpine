@@ -189,10 +189,10 @@ impl super::Loader {
         let pid = self.shared.process_id() as u16;
         self.sem16_wait(timeout, || {
             let _g = self.shared.sem16.lock.lock_or_recover();
-            let r = |o| self.guest_read::<u16>(p + o).ok_or(ERROR_INVALID_PARAMETER);
+            let r = |o| self.guest_read::<u16>(p.wrapping_add(o)).ok_or(ERROR_INVALID_PARAMETER);
             let (owner_pid, owner_tid, usage) = (r(FS_PID)?, r(FS_TID)?, r(FS_USAGE)?);
             let sem = self.guest_read::<u32>(p + FS_SEM).ok_or(ERROR_INVALID_PARAMETER)?;
-            let w = |o, v: u16| self.guest_write::<u16>(p + o, v).ok_or(ERROR_INVALID_PARAMETER);
+            let w = |o, v: u16| self.guest_write::<u16>(p.wrapping_add(o), v).ok_or(ERROR_INVALID_PARAMETER);
             if sem != 0 && owner_pid == pid && u32::from(owner_tid) == tid {
                 w(FS_USAGE, usage.wrapping_add(1))?;
                 return Ok(Some(NO_ERROR));

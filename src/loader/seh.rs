@@ -125,7 +125,7 @@ impl super::Loader {
     pub(crate) fn write_context_record(&self, addr: u32, ctx: &FaultContext) {
         // Zero the floating-point environment and register stack.
         for off in (CTX_FPU_ENV..CTX_GS).step_by(4) {
-            self.guest_write::<u32>(addr + off, 0).unwrap();
+            self.guest_write::<u32>(addr.wrapping_add(off), 0).unwrap();
         }
         self.guest_write::<u32>(addr + CTX_FLAGS,  CONTEXT_FULL).unwrap();
         self.guest_write::<u32>(addr + CTX_GS,     ctx.gs as u32).unwrap();
@@ -203,7 +203,7 @@ impl super::Loader {
     /// ignored the handlers of threads whose stacks lie higher).
     pub(crate) fn plausible_registration(&self, rec: u32) -> bool {
         rec != 0 && rec != XCPT_CHAIN_END && rec.checked_add(8).is_some()
-            && self.guest_read::<u32>(rec).is_some() && self.guest_read::<u32>(rec + 4).is_some()
+            && self.guest_read::<u32>(rec).is_some() && self.guest_read::<u32>(rec.wrapping_add(4)).is_some()
     }
 
     /// Free the guest allocations used during exception dispatch.

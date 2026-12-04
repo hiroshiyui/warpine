@@ -274,12 +274,11 @@ impl WindowManager {
         true
     }
 
-    /// Post `msg` for no window to queue `hmq` (`WinPostQueueMsg`).
-    pub fn post_queue_msg(&self, hmq: u32, msg: u32, mp1: u32, mp2: u32) {
-        let Some(mq) = self.get_mq(hmq) else { return };
-        let mut q = mq.lock_or_recover();
-        q.messages.push_back(super::pm_types::OS2Message { hwnd: 0, msg, mp1, mp2, time: 0, x: 0, y: 0 });
-        q.cond.notify_one();
+    /// Post `msg` for no window to queue `hmq` (`WinPostQueueMsg`), within
+    /// the queue's bound (code review 2026-12-04: another program's
+    /// `BMSG_POSTQUEUE` broadcasts grew it without end).
+    pub fn post_queue_msg(&self, hmq: u32, msg: u32, mp1: u32, mp2: u32) -> bool {
+        self.post_to_queue(hmq, 0, msg, mp1, mp2)
     }
 
     /// The first message from another program waiting in queue `hmq`.
@@ -351,7 +350,7 @@ impl Loader {
         let n = bytes.len().min(cch_max.saturating_sub(1));
         if cch_max == 0 || buf == 0 { return 0; }
         self.guest_write_bytes(buf, &bytes[..n]);
-        self.guest_write::<u8>(buf + n as u32, 0);
+        self.guest_write::<u8>(buf.wrapping_add(n as u32), 0);
         n as u32
     }
 

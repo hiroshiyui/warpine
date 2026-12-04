@@ -18,6 +18,7 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use super::mutex_ext::MutexExt;
 use log::{debug, warn};
 
 use crate::gui::audio::{AudioService, PcmSpec, SampleFormat, WaitEnd};
@@ -215,6 +216,8 @@ fn device_mode(dev: &MciDevice, audio: &AudioService) -> MciMode {
 pub struct MmpmManager {
     pub devices: HashMap<u16, MciDevice>,
     pub next_device_id: u16,
+    /// The device the last successful open made.
+    pub last_opened: u16,
     /// The system values of `mciSetSysValue` / `mciQuerySysValue`.
     pub sys: MciSysValues,
 }
@@ -252,6 +255,10 @@ pub const MSV_WORKPATH: u32 = 4;
 pub const MSV_SYSQOSVALUE: u32 = 5;
 pub const MSV_SYSQOSERRORFLAG: u32 = 6;
 const MAX_MASTER_VOLUME: u32 = 100;
+/// The most MCI devices one process has open (Warpine's limit).
+const MAX_MCI_DEVICES: usize = 1024;
+/// The largest WAV file an MCI device opens (Warpine's limit).
+const MAX_WAV_FILE: u64 = 256 << 20;
 /// `CCHMAXPATH`: the room `MSV_WORKPATH`'s buffer has, its NUL included.
 const CCHMAXPATH: usize = 260;
 /// The work path before a program sets one (Warpine's choice: drive C:'s
@@ -267,6 +274,7 @@ impl MmpmManager {
         Self {
             devices: HashMap::new(),
             next_device_id: 1,
+            last_opened: 0,
             sys: MciSysValues::default(),
         }
     }
@@ -341,7 +349,6 @@ fn post_pm_msg(
     mp1: u32,
     mp2: u32,
 ) {
-    use super::mutex_ext::MutexExt as _;
     use super::pm_types::OS2Message;
 
     let wm = shared.window_mgr.lock_or_recover();
@@ -400,6 +407,11 @@ impl super::Loader {
             device_id, message, param1, param2
         );
 
+        // Device ids are USHORTs: a larger one names no device (code
+        // review 2026-12-04: 0x10001 closed device 1).
+        if msg != MCI_OPEN && device_id > u32::from(u16::MAX) {
+            return MCIERR_INVALID_DEVICE_ID;
+        }
         match msg {
             MCI_OPEN   => self.mci_open(param1, param2),
             MCI_CLOSE  => self.mci_close(device_id),
@@ -446,7 +458,7 @@ impl super::Loader {
                 let bytes = s.as_bytes();
                 let n = bytes.len().min(cb_ret as usize - 1);
                 self.guest_write_bytes(psz_ret, &bytes[..n]);
-                self.guest_write::<u8>(psz_ret + n as u32, 0);
+                self.guest_write::<u8>(psz_ret.wrapping_add(n as u32), 0);
             }
         };
 
@@ -495,7 +507,7 @@ impl super::Loader {
                 }
                 let rc = self.mci_open_internal(&device_type, &element_name, &alias);
                 if rc == MCIERR_SUCCESS {
-                    let id = self.shared.mmpm_mgr.lock().unwrap().next_device_id - 1;
+                    let id = self.shared.mmpm_mgr.lock_or_recover().last_opened;
                     write_ret(&id.to_string());
                 }
                 rc
@@ -550,7 +562,7 @@ impl super::Loader {
             "status" => {
                 let dev_id = self.mci_resolve_alias(tokens.get(1).copied().unwrap_or(""));
                 let item_str = tokens.get(2).copied().unwrap_or("");
-                let mode = self.shared.mmpm_mgr.lock().unwrap()
+                let mode = self.shared.mmpm_mgr.lock_or_recover()
                     .devices.get(&dev_id).map(|d| device_mode(d, &self.shared.audio));
                 let result = match (item_str, mode) {
                     ("mode", Some(MciMode::Playing))  => "playing",
@@ -580,7 +592,7 @@ impl super::Loader {
         let code = ul_error & 0xFFFF;
         let device = (ul_error >> 16) as u16;
         debug!("  mciGetErrorString({code}, device {device})");
-        if device != 0 && !self.shared.mmpm_mgr.lock().unwrap().devices.contains_key(&device) {
+        if device != 0 && !self.shared.mmpm_mgr.lock_or_recover().devices.contains_key(&device) {
             return MCIERR_INVALID_DEVICE_ID;
         }
         let Some(text) = mci_error_text(code) else { return MCIERR_OUTOFRANGE };
@@ -600,7 +612,7 @@ impl super::Loader {
     /// the alias `pszName` (case does not matter), 0 when there is none.
     pub fn mci_get_device_id(&self, psz_name: u32) -> u32 {
         let Some(name) = self.mci_guest_string(psz_name) else { return 0 };
-        let mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mgr = self.shared.mmpm_mgr.lock_or_recover();
         mgr.devices.iter().find(|(_, d)| !d.alias.is_empty() && d.alias.eq_ignore_ascii_case(&name))
             .map_or(0, |(&id, _)| u32::from(id))
     }
@@ -610,7 +622,7 @@ impl super::Loader {
     /// `MCIERR_SUCCESS`, or `MCIERR_INVALID_FLAG` for an unknown value or
     /// a bad pointer.
     pub fn mci_query_sys_value(&self, which: u32, p_value: u32) -> u32 {
-        let sys = self.shared.mmpm_mgr.lock().unwrap().sys.clone();
+        let sys = self.shared.mmpm_mgr.lock_or_recover().sys.clone();
         let written = match which & 0xFFFF {
             MSV_WORKPATH => {
                 let mut path = sys.work_path.clone();
@@ -644,11 +656,11 @@ impl super::Loader {
         if which & 0xFFFF == MSV_WORKPATH {
             let Some(path) = self.mci_guest_bytes(p_value, CCHMAXPATH) else { return FALSE };
             if path.is_empty() { return FALSE; }
-            self.shared.mmpm_mgr.lock().unwrap().sys.work_path = path;
+            self.shared.mmpm_mgr.lock_or_recover().sys.work_path = path;
             return TRUE;
         }
         let Some(value) = self.guest_read::<u32>(p_value) else { return FALSE };
-        let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         let sys = &mut mgr.sys;
         match which & 0xFFFF {
             MSV_CLOSEDCAPTION => sys.closed_caption = value != 0,
@@ -713,8 +725,8 @@ impl super::Loader {
 
         let rc = self.mci_open_internal(&device_type, &element_name, &alias);
         if rc == MCIERR_SUCCESS {
-            let id = self.shared.mmpm_mgr.lock().unwrap().next_device_id - 1;
-            self.guest_write::<u16>(param2 + OPEN_PARMS_DEVICE_ID, id);
+            let id = self.shared.mmpm_mgr.lock_or_recover().last_opened;
+            self.guest_write::<u16>(param2.wrapping_add(OPEN_PARMS_DEVICE_ID), id);
         }
         rc
     }
@@ -738,9 +750,18 @@ impl super::Loader {
             (DEFAULT_SPEC, Vec::new())
         };
 
-        let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
-        let id = mgr.next_device_id;
-        mgr.next_device_id = mgr.next_device_id.wrapping_add(1).max(1);
+        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
+        // A free id (code review 2026-12-04: the counter wrapped and an
+        // open replaced a playing device), at most MAX_MCI_DEVICES.
+        if mgr.devices.len() >= MAX_MCI_DEVICES {
+            return MCIERR_CANNOT_LOAD_DRIVER;
+        }
+        let mut id = mgr.next_device_id;
+        while mgr.devices.contains_key(&id) {
+            id = id.wrapping_add(1).max(1);
+        }
+        mgr.next_device_id = id.wrapping_add(1).max(1);
+        mgr.last_opened = id;
         mgr.devices.insert(id, MciDevice {
             device_type: device_type.to_string(),
             element_name: element_name.to_string(),
@@ -759,7 +780,7 @@ impl super::Loader {
     }
 
     fn mci_close(&self, device_id: u32) -> u32 {
-        let removed = self.shared.mmpm_mgr.lock().unwrap().devices.remove(&(device_id as u16));
+        let removed = self.shared.mmpm_mgr.lock_or_recover().devices.remove(&(device_id as u16));
         if let Some(dev) = removed {
             if let Some(v) = dev.voice { self.shared.audio.stop(v); }
             debug!("mciClose: closed device {}", device_id);
@@ -782,7 +803,7 @@ impl super::Loader {
         };
         // If MCI_FROM is set, seek to that position before playing.
         if param1 & MCI_FROM != 0 && param2 != 0 {
-            let from_ms = self.guest_read::<u32>(param2 + 4).unwrap_or(0);
+            let from_ms = self.guest_read::<u32>(param2.wrapping_add(4)).unwrap_or(0);
             let _ = self.mci_seek_to(device_id, from_ms);
         }
         self.mci_play_with_notify(device_id, param1, user_parm, hwnd_callback)
@@ -804,7 +825,7 @@ impl super::Loader {
         let audio = &self.shared.audio;
         // Take what to play, and replace any earlier playback, under the lock.
         let (pcm, spec, volume, old_voice) = {
-            let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+            let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
             let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else {
                 return MCIERR_INVALID_DEVICE_ID;
             };
@@ -828,7 +849,7 @@ impl super::Loader {
             return MCIERR_CANNOT_LOAD_DRIVER;
         };
         {
-            let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+            let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
             if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
                 dev.voice = Some(voice);
                 dev.mode = MciMode::Playing;
@@ -856,7 +877,7 @@ impl super::Loader {
             let cancel = Arc::new(AtomicBool::new(false));
             let cancel_clone = Arc::clone(&cancel);
             {
-                let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+                let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
                 if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
                     dev.notify_cancel = Some(cancel);
                 }
@@ -867,7 +888,7 @@ impl super::Loader {
                     WaitEnd::Cancelled => MCI_NOTIFY_SUPERSEDED,
                     WaitEnd::Finished | WaitEnd::TimedOut => {
                         shared.audio.stop(voice);
-                        let mut mgr = shared.mmpm_mgr.lock().unwrap();
+                        let mut mgr = shared.mmpm_mgr.lock_or_recover();
                         if let Some(dev) = mgr.devices.get_mut(&(device_id as u16))
                             && dev.voice == Some(voice) {
                             dev.voice = None;
@@ -886,7 +907,7 @@ impl super::Loader {
     }
 
     fn mci_stop(&self, device_id: u32) -> u32 {
-        let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
             // Cancel any in-flight notify watcher.
             if let Some(ref cancel) = dev.notify_cancel {
@@ -906,7 +927,7 @@ impl super::Loader {
 
     /// Set the volume (0–100) of a device, and of its playing voice.
     fn mci_set_volume(&self, device_id: u32, level: u32) -> u32 {
-        let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else {
             return MCIERR_INVALID_DEVICE_ID;
         };
@@ -925,7 +946,7 @@ impl super::Loader {
     ///   +4  ulTo         (u32) — position in milliseconds (default time format)
     fn mci_seek(&self, device_id: u32, _param1: u32, param2: u32) -> u32 {
         let pos_ms = if param2 != 0 {
-            self.guest_read::<u32>(param2 + 4).unwrap_or(0)
+            self.guest_read::<u32>(param2.wrapping_add(4)).unwrap_or(0)
         } else {
             0
         };
@@ -934,7 +955,7 @@ impl super::Loader {
 
     /// Set `current_position` (in bytes) for the given device to `pos_ms` milliseconds.
     fn mci_seek_to(&self, device_id: u32, pos_ms: u32) -> u32 {
-        let mut mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
             let byte_offset = ms_to_byte_offset(pos_ms, dev.spec);
             dev.current_position = byte_offset.min(dev.pcm.len() as u32);
@@ -969,7 +990,7 @@ impl super::Loader {
             return MCIERR_SUCCESS;
         }
 
-        if !self.shared.mmpm_mgr.lock().unwrap().devices.contains_key(&(device_id as u16)) {
+        if !self.shared.mmpm_mgr.lock_or_recover().devices.contains_key(&(device_id as u16)) {
             return MCIERR_INVALID_DEVICE_ID;
         }
 
@@ -983,13 +1004,13 @@ impl super::Loader {
     }
 
     fn mci_status(&self, device_id: u32, _param1: u32, param2: u32) -> u32 {
-        let mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mgr = self.shared.mmpm_mgr.lock_or_recover();
         if let Some(dev) = mgr.devices.get(&(device_id as u16)) {
             if param2 == 0 {
                 return MCIERR_SUCCESS;
             }
             // MCI_STATUS_PARMS: +0 hwndCallback, +4 ulReturn (out), +8 ulItem
-            let item = self.guest_read::<u32>(param2 + 8).unwrap_or(0);
+            let item = self.guest_read::<u32>(param2.wrapping_add(8)).unwrap_or(0);
             let val: u32 = match item {
                 MCI_STATUS_MODE => match device_mode(dev, &self.shared.audio) {
                     MciMode::Playing  => MCI_MODE_PLAY,
@@ -1000,7 +1021,7 @@ impl super::Loader {
                 MCI_STATUS_POSITION => byte_offset_to_ms(dev.current_position, dev.spec),
                 _ => 0,
             };
-            self.guest_write::<u32>(param2 + 4, val);
+            self.guest_write::<u32>(param2.wrapping_add(4), val);
             MCIERR_SUCCESS
         } else {
             MCIERR_INVALID_DEVICE_ID
@@ -1012,7 +1033,7 @@ impl super::Loader {
         if let Ok(n) = alias.parse::<u16>() {
             return n;
         }
-        let mgr = self.shared.mmpm_mgr.lock().unwrap();
+        let mgr = self.shared.mmpm_mgr.lock_or_recover();
         for (&id, dev) in &mgr.devices {
             if dev.alias.eq_ignore_ascii_case(alias) || dev.element_name.eq_ignore_ascii_case(alias) {
                 return id;
@@ -1025,9 +1046,13 @@ impl super::Loader {
     fn load_wav_via_vfs(&self, os2_path: &str) -> Result<(PcmSpec, Vec<u8>), String> {
         use super::vfs::{ExistAction, FileAttribute, NewAction, OpenFlags, OpenMode, SharingMode};
 
-        // Read file bytes through the VFS
-        let file_bytes = {
-            let mut dm = self.shared.drive_mgr.lock().unwrap();
+        // Read file bytes through the VFS: the drive manager's lock only to
+        // open and close it, the size checked first, and the handle closed
+        // on every path (code review 2026-12-04: a multi-GB file was read
+        // whole with every file call of the process waiting, and a read
+        // error left the handle open).
+        let host = {
+            let mut dm = self.shared.drive_mgr.lock_or_recover();
             let open_flags = OpenFlags {
                 exist_action: ExistAction::Open,
                 new_action:   NewAction::Fail,
@@ -1039,16 +1064,17 @@ impl super::Loader {
                 open_flags,
                 FileAttribute::NORMAL,
             ).map_err(|e| format!("{:?}", e))?;
-            let mut buf = Vec::new();
-            let mut chunk = [0u8; 4096];
-            loop {
-                let n = dm.read_file(hf, &mut chunk).map_err(|e| format!("{:?}", e))?;
-                if n == 0 { break; }
-                buf.extend_from_slice(&chunk[..n]);
-            }
+            let host = dm.clone_host_file(hf);
             let _ = dm.close_file(hf);
-            buf
+            host.ok_or_else(|| "not a file".to_string())?
         };
+        let size = host.metadata().map_err(|e| e.to_string())?.len();
+        if size > MAX_WAV_FILE {
+            return Err(format!("WAV file of {size} bytes, more than {MAX_WAV_FILE}"));
+        }
+        let mut file_bytes = Vec::with_capacity(size as usize);
+        std::io::Read::read_to_end(&mut std::io::Read::take(host, MAX_WAV_FILE), &mut file_bytes)
+            .map_err(|e| e.to_string())?;
 
         if file_bytes.is_empty() {
             return Err("empty WAV file".to_string());
@@ -1069,6 +1095,23 @@ mod tests {
         let mgr = MmpmManager::new();
         assert!(mgr.devices.is_empty());
         assert_eq!(mgr.next_device_id, 1);
+    }
+
+    /// Code review 2026-12-04: ids that wrap skip open devices, and an id
+    /// past 0xFFFF names none.
+    #[test]
+    fn device_ids_are_never_shared() {
+        let loader = super::super::Loader::new_mock();
+        assert_eq!(loader.mci_open_internal("waveaudio", "", ""), MCIERR_SUCCESS);
+        let first = loader.shared.mmpm_mgr.lock_or_recover().last_opened;
+        assert_eq!(first, 1);
+        loader.shared.mmpm_mgr.lock_or_recover().next_device_id = u16::MAX;
+        assert_eq!(loader.mci_open_internal("waveaudio", "", ""), MCIERR_SUCCESS);
+        assert_eq!(loader.shared.mmpm_mgr.lock_or_recover().last_opened, u16::MAX);
+        assert_eq!(loader.mci_open_internal("waveaudio", "", ""), MCIERR_SUCCESS);
+        assert_eq!(loader.shared.mmpm_mgr.lock_or_recover().last_opened, 2, "1 is in use");
+        assert_eq!(loader.mci_send_command(0x1_0001, u32::from(MCI_CLOSE), 0, 0, 0), MCIERR_INVALID_DEVICE_ID);
+        assert!(loader.shared.mmpm_mgr.lock_or_recover().devices.contains_key(&1), "device 1 stays open");
     }
 
     #[test]
@@ -1317,7 +1360,7 @@ mod tests {
         let audio = &loader.shared.audio;
         audio.attach(Box::new(|| {}));
         let id = {
-            let mut mgr = loader.shared.mmpm_mgr.lock().unwrap();
+            let mut mgr = loader.shared.mmpm_mgr.lock_or_recover();
             mgr.devices.insert(7, MciDevice {
                 device_type: "waveaudio".into(), element_name: "t.wav".into(), alias: "t".into(),
                 mode: MciMode::Stopped, voice: None,
@@ -1335,7 +1378,7 @@ mod tests {
         assert_eq!((data.len(), data[0], *gain), (156, 100, 1.0));
         let voice = *voice;
         let mode = |l: &super::super::Loader| {
-            let mgr = l.shared.mmpm_mgr.lock().unwrap();
+            let mgr = l.shared.mmpm_mgr.lock_or_recover();
             device_mode(&mgr.devices[&7], &l.shared.audio)
         };
         assert_eq!(mode(&loader), MciMode::Playing);
@@ -1348,7 +1391,7 @@ mod tests {
         assert_eq!(loader.mci_close(id), MCIERR_INVALID_DEVICE_ID);
         // Without a backend, play fails cleanly.
         audio.detach();
-        loader.shared.mmpm_mgr.lock().unwrap().devices.insert(8, MciDevice {
+        loader.shared.mmpm_mgr.lock_or_recover().devices.insert(8, MciDevice {
             device_type: "waveaudio".into(), element_name: String::new(), alias: String::new(),
             mode: MciMode::Stopped,
             voice: None, pcm: vec![0; 4], spec: DEFAULT_SPEC, current_position: 0, volume: 100,
@@ -1398,7 +1441,7 @@ mod tests {
         loader.guest_write::<u32>(set + SET_PARMS_AUDIO, MCI_SET_AUDIO_ALL).unwrap();
         loader.guest_write::<u32>(set + SET_PARMS_LEVEL, 40).unwrap();
         assert_eq!(loader.mci_send_command(id, MCI_SET as u32, MCI_SET_AUDIO | MCI_SET_VOLUME, set, 0), MCIERR_SUCCESS);
-        assert_eq!(loader.shared.mmpm_mgr.lock().unwrap().devices[&(id as u16)].volume, 40);
+        assert_eq!(loader.shared.mmpm_mgr.lock_or_recover().devices[&(id as u16)].volume, 40);
 
         loader.guest_write::<u32>(status + 8, MCI_STATUS_MODE).unwrap();
         assert_eq!(loader.mci_send_command(id, MCI_STATUS as u32, 0, status, 0), MCIERR_SUCCESS);
@@ -1460,7 +1503,7 @@ mod tests {
         assert_eq!(loader.mci_get_error_string(MCIERR_FILE_NOT_FOUND, 0, 128), MCIERR_INVALID_BUFFER);
         // The high word names a device: one that is not open is refused.
         assert_eq!(loader.mci_get_error_string((9 << 16) | MCIERR_FILE_NOT_FOUND, buf, 128), MCIERR_INVALID_DEVICE_ID);
-        loader.shared.mmpm_mgr.lock().unwrap().devices.insert(9, MciDevice {
+        loader.shared.mmpm_mgr.lock_or_recover().devices.insert(9, MciDevice {
             device_type: "waveaudio".into(), element_name: String::new(), alias: String::new(),
             mode: MciMode::Stopped, voice: None, pcm: Vec::new(),
             spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
@@ -1474,7 +1517,7 @@ mod tests {
     fn test_mci_device_ids_and_system_values() {
         let loader = super::super::Loader::new_mock();
         let p = 0x0020_0000;
-        loader.shared.mmpm_mgr.lock().unwrap().devices.insert(5, MciDevice {
+        loader.shared.mmpm_mgr.lock_or_recover().devices.insert(5, MciDevice {
             device_type: "waveaudio".into(), element_name: "x.wav".into(), alias: "Tune".into(),
             mode: MciMode::Stopped, voice: None, pcm: Vec::new(),
             spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },

@@ -986,6 +986,23 @@ mod tests {
         l
     }
 
+    /// Code review 2026-12-04: a DDEINIT another program gave, which the
+    /// window procedure leaves to WinDefWindowProc, is let go.
+    #[test]
+    fn an_unanswered_ddeinit_is_let_go() {
+        let d = tempfile::tempdir().unwrap();
+        let l = loader_in_session(d.path());
+        let ppb = DYNAMIC_ALLOC_BASE;
+        assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE), Some(NO_ERROR));
+        let a = l.guest_read::<u32>(ppb).unwrap();
+        l.dde_default(super::super::pm_dde::WM_DDE_INITIATE, a);
+        assert_eq!(l.arena_give(a, l.shared.process_id(), PAG_READ), Some(ERROR_INVALID_ADDRESS), "gone");
+        assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE), Some(NO_ERROR));
+        let b = l.guest_read::<u32>(ppb).unwrap();
+        l.dde_default(0x1000, b);
+        assert_eq!(l.arena_give(b, l.shared.process_id(), PAG_READ), Some(NO_ERROR), "other messages keep it");
+    }
+
     #[test]
     fn api_calls_keep_the_session_table() {
         let d = tempfile::tempdir().unwrap();

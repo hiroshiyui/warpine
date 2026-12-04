@@ -562,6 +562,10 @@ pub const HWND_SLOT_MASK: u32 = !((1 << HWND_SLOT_SHIFT) - 1);
 pub const HWND_LOCAL_MASK: u32 = (1 << HWND_SLOT_SHIFT) - 1;
 /// The first local window number (below it: `HWND_DESKTOP`, `HWND_OBJECT` …).
 pub const FIRST_LOCAL_HWND: u32 = 0x1000;
+/// The most windows one program has: the API calls that make them fail
+/// past this (`PMERR_INSUFFICIENT_MEMORY`), far below the 2^20 − 4096
+/// handles of a slot, so a handle is never given twice (Warpine's limit).
+pub const MAX_WINDOWS: usize = 65_536;
 /// Desktop slots, so that handles stay below `0x4000_0000`.
 pub const MAX_HANDLE_SLOTS: u32 = 1023;
 
@@ -591,6 +595,9 @@ pub struct WindowManager {
     pub tid_to_hmq: HashMap<u32, u32>,
     pub gui_tx: Option<crate::gui::GUISender>,
     pub timers: TimerMap,
+    /// The queue each NULLHANDLE timer (key `(0, id)`) posts to: only its
+    /// thread stops it, and it ends with the queue (code review 2026-12-04).
+    pub null_timer_queues: HashMap<u32, u32>,
     pub clipboard: HashMap<u32, u32>,
     /// The `CFI_*` flags each format was set with.
     pub clipboard_info: HashMap<u32, u32>,
@@ -848,6 +855,7 @@ impl WindowManager {
             tid_to_hmq: HashMap::new(),
             gui_tx: None,
             timers: HashMap::new(),
+            null_timer_queues: HashMap::new(),
             clipboard: HashMap::new(),
             clipboard_info: HashMap::new(),
             clipboard_owner: 0,
@@ -1048,6 +1056,10 @@ impl WindowManager {
     pub fn get_window(&self, h: u32) -> Option<&OS2Window> {
         self.windows.get(&h)
     }
+    /// How many windows the program has.
+    pub fn window_count(&self) -> usize {
+        self.windows.len()
+    }
     pub fn get_window_mut(&mut self, h: u32) -> Option<&mut OS2Window> {
         self.windows.get_mut(&h)
     }
@@ -1104,6 +1116,13 @@ impl WindowManager {
         self.tid_to_hmq.remove(&tid);
         self.msg_queues.remove(&hmq);
         self.key_state.drop_queue(hmq);
+        // Its NULLHANDLE timers end with it; their threads end on their own
+        // (joining here could wait on this lock).
+        let ids: Vec<u32> = self.null_timer_queues.iter().filter(|&(_, &q)| q == hmq).map(|(&id, _)| id).collect();
+        for id in ids {
+            self.null_timer_queues.remove(&id);
+            if let Some((stop, _)) = self.timers.remove(&(0, id)) { stop.stop(); }
+        }
         // Hooks set on the queue go with it.
         self.hooks.drop_queue(hmq);
         // The queue's cursor goes with it.
@@ -1121,8 +1140,15 @@ impl WindowManager {
             && win.hmq != 0 {
                 return Some(win.hmq);
         }
-        // Search through tid_to_hmq for a match
-        self.tid_to_hmq.values().find(|&&hmq| self.msg_queues.contains_key(&hmq)).copied()
+        // A window of no queue (HWND_DESKTOP, HWND_OBJECT, one made before
+        // any queue): the queue of the lowest-numbered thread that has one,
+        // the main thread's as a rule (code review 2026-12-04: whichever
+        // the hash order gave, so a two-thread program's desktop timer
+        // went to either thread; unverified).
+        self.tid_to_hmq.iter()
+            .filter(|(_, hmq)| self.msg_queues.contains_key(hmq))
+            .min_by_key(|(tid, _)| **tid)
+            .map(|(_, &hmq)| hmq)
     }
     /// Whether windows of class `class_name` are built-in ones run by the
     /// host (`WC_*`, frames, dialogs, menus).
@@ -1141,6 +1167,7 @@ impl WindowManager {
 
     /// Stop all running timers and join their threads.
     pub fn stop_all_timers(&mut self) {
+        self.null_timer_queues.clear();
         for (_, (stop, handle)) in self.timers.drain() {
             stop.stop();
             if let Some(h) = handle {

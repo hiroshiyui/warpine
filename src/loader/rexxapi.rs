@@ -235,7 +235,7 @@ impl Loader {
     /// `MAX_STRING` bytes.
     pub(crate) fn rx_string(&self, at: u32) -> Option<Vec<u8>> {
         let len = self.guest_read::<u32>(at)? as usize;
-        let ptr = self.guest_read::<u32>(at + 4)?;
+        let ptr = self.guest_read::<u32>(at.wrapping_add(4))?;
         if ptr == 0 { return None; }
         self.guest_read_bytes(ptr, len.min(MAX_STRING))
     }
@@ -244,7 +244,7 @@ impl Loader {
     /// buffer when it has one large enough (its length as given), else
     /// into new memory the program frees with DosFreeMem.
     fn rx_string_out(&self, at: u32, value: &[u8]) -> bool {
-        let (len, ptr) = (self.guest_read::<u32>(at).unwrap_or(0), self.guest_read::<u32>(at + 4).unwrap_or(0));
+        let (len, ptr) = (self.guest_read::<u32>(at).unwrap_or(0), self.guest_read::<u32>(at.wrapping_add(4)).unwrap_or(0));
         let ptr = if ptr != 0 && len as usize >= value.len() {
             ptr
         } else {
@@ -255,7 +255,7 @@ impl Loader {
         };
         self.guest_write_bytes(ptr, value).is_some()
             && self.guest_write::<u32>(at, value.len() as u32).is_some()
-            && self.guest_write::<u32>(at + 4, ptr).is_some()
+            && self.guest_write::<u32>(at.wrapping_add(4), ptr).is_some()
     }
 
     // ── RexxStart ───────────────────────────────────────────────────────
@@ -277,7 +277,7 @@ impl Loader {
         if argc > MAX_ARGS || (call_type == CallType::Command && argc > 1) || (argc > 0 && argv == 0) {
             return ApiResult::Normal(ERROR_INVALID_PARAMETER);
         }
-        let args: Vec<Option<Vec<u8>>> = (0..argc).map(|k| self.rx_string(argv + k * 8)).collect();
+        let args: Vec<Option<Vec<u8>>> = (0..argc).map(|k| self.rx_string(argv.wrapping_add(k * 8))).collect();
         if args.iter().flatten().map(Vec::len).sum::<usize>() > MAX_CALL_BYTES {
             return ApiResult::Normal(ERROR_INVALID_PARAMETER);
         }
@@ -299,7 +299,7 @@ impl Loader {
         if exits != 0 {
             for k in 0..MAX_EXITS as u32 {
                 let at = exits + k * 8;
-                let code = self.guest_read::<u32>(at + 4).unwrap_or(0) as i32;
+                let code = self.guest_read::<u32>(at.wrapping_add(4)).unwrap_or(0) as i32;
                 if code == RXENDLST { break; }
                 if !(1..RXNOOFEXITS).contains(&code) { return ApiResult::Normal(RXEXIT_BADTYPE); }
                 let exit_name = self.rx_cstr(self.guest_read::<u32>(at).unwrap_or(0)).to_ascii_uppercase();
@@ -468,11 +468,13 @@ impl Loader {
         let mut at = pshv;
         let mut bytes = 0usize;
         while at != 0 && blocks.len() < MAX_SHV_BLOCKS && bytes <= MAX_CALL_BYTES {
-            let code = self.guest_read::<u8>(at + 28).unwrap_or(u8::MAX);
-            let name = self.rx_string(at + 4).unwrap_or_default();
+            // Field addresses wrap rather than overflow (code review
+            // 2026-12-04); a wrapped one does not read.
+            let code = self.guest_read::<u8>(at.wrapping_add(28)).unwrap_or(u8::MAX);
+            let name = self.rx_string(at.wrapping_add(4)).unwrap_or_default();
             // Only a set's value is read.
             let value = if matches!(code, super::rexx::embed::RXSHV_SET | super::rexx::embed::RXSHV_SYSET) {
-                self.rx_string(at + 12).unwrap_or_default()
+                self.rx_string(at.wrapping_add(12)).unwrap_or_default()
             } else {
                 Vec::new()
             };
@@ -493,11 +495,12 @@ impl Loader {
         let mut all = 0u32;
         for (block, answer) in blocks.into_iter().zip(answers) {
             let mut ret = answer.ret;
-            if let Some(v) = &answer.value { ret |= self.shv_out(block + 12, block + 24, v); }
-            if let Some(n) = &answer.name && self.guest_read::<u8>(block + 28) == Some(RXSHV_NEXTV) {
-                ret |= self.shv_out(block + 4, block + 20, n);
+            let field = |off: u32| block.wrapping_add(off);
+            if let Some(v) = &answer.value { ret |= self.shv_out(field(12), field(24), v); }
+            if let Some(n) = &answer.name && self.guest_read::<u8>(field(28)) == Some(RXSHV_NEXTV) {
+                ret |= self.shv_out(field(4), field(20), n);
             }
-            self.guest_write::<u8>(block + 29, ret);
+            self.guest_write::<u8>(field(29), ret);
             all |= ret as u32;
         }
         all
@@ -507,12 +510,12 @@ impl Loader {
     /// is `*len_at` long: new memory when it has none (unverified),
     /// truncated (RXSHV_TRUNC) when it is too short.
     fn shv_out(&self, at: u32, len_at: u32, value: &[u8]) -> u8 {
-        let ptr = self.guest_read::<u32>(at + 4).unwrap_or(0);
+        let ptr = self.guest_read::<u32>(at.wrapping_add(4)).unwrap_or(0);
         if ptr == 0 {
             let Some(p) = self.alloc_zeroed((value.len() as u32).max(1)) else { return super::rexx::embed::RXSHV_MEMFL };
             self.guest_write_bytes(p, value);
             self.guest_write::<u32>(at, value.len() as u32);
-            self.guest_write::<u32>(at + 4, p);
+            self.guest_write::<u32>(at.wrapping_add(4), p);
             self.guest_write::<u32>(len_at, value.len() as u32);
             return 0;
         }
@@ -641,8 +644,9 @@ impl Loader {
         if (name.len() + 1) as u32 > buflen { return RXQUEUE_SIZE; }
         api.queues.insert(name.clone(), VecDeque::new());
         drop(api);
-        self.guest_write_bytes(buffer, &name);
-        self.guest_write::<u8>(buffer + name.len() as u32, 0);
+        let mut out = name.clone();
+        out.push(0);
+        self.guest_write_bytes(buffer, &out);
         if dupflag != 0 { self.guest_write::<u32>(dupflag, u32::from(dup)); }
         if dup { RXQUEUE_DUP } else { RXQUEUE_OK }
     }

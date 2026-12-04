@@ -1272,7 +1272,7 @@ impl Loader {
         // SOMClassMgr, none for SOMObject), its class object and instance
         // size (ADR-0072).
         let _ = self.guest_write::<u32>(parent_list, obj_mtab);
-        let _ = self.guest_write::<u32>(parent_list + 4, 0);
+        let _ = self.guest_write::<u32>(parent_list.wrapping_add(4), 0);
         for (i, (ord, own_mtab, parents, cls)) in [(SOM_OBJECT_CCLASS_DATA, obj_mtab, 0, o),
                                                   (SOM_CLASS_CCLASS_DATA, cls_mtab, parent_list, c),
                                                   (SOM_CLASS_MGR_CCLASS_DATA, mgr_mtab, parent_list, m)]
@@ -1287,7 +1287,7 @@ impl Loader {
             }
             let base = data + data_offset(ord);
             let _ = self.guest_write::<u32>(base, pm);
-            let _ = self.guest_write::<u32>(base + 4, token);
+            let _ = self.guest_write::<u32>(base.wrapping_add(4), token);
         }
         // SOMObjectCClassData's somDispatch* procedures.
         for k in 0..6u32 {
@@ -1399,17 +1399,17 @@ impl Loader {
         if ev == 0 { return; }
         self.som_exception_free(ev);
         for (field, v) in [(ENV_MAJOR, major), (ENV_EXCEPTION_NAME, name), (ENV_EXCEPTION_PARAMS, params)] {
-            let _ = self.guest_write::<u32>(ev + field, v);
+            let _ = self.guest_write::<u32>(ev.wrapping_add(field), v);
         }
     }
 
     /// Clear the exception in Environment `ev`: free its value (a block of
     /// SOMMalloc's; anything else is left alone) and reset `_major`.
     fn som_exception_free(&self, ev: u32) {
-        let params = self.guest_read::<u32>(ev + ENV_EXCEPTION_PARAMS).unwrap_or(0);
+        let params = self.guest_read::<u32>(ev.wrapping_add(ENV_EXCEPTION_PARAMS)).unwrap_or(0);
         if params != 0 { self.som_free_mem(params); }
         for field in [ENV_MAJOR, ENV_EXCEPTION_NAME, ENV_EXCEPTION_PARAMS] {
-            let _ = self.guest_write::<u32>(ev + field, 0);
+            let _ = self.guest_write::<u32>(ev.wrapping_add(field), 0);
         }
     }
 
@@ -1426,8 +1426,8 @@ impl Loader {
             rt.classes.get(&tc).map_or(0, |c| c.instance_size)
         };
         let Some(len) = size.checked_sub(4).filter(|&n| n > 0 && n <= MAX_INSTANCE_DATA + 4) else { return };
-        if let Some(bytes) = self.guest_read_bytes(from + 4, len as usize) {
-            let _ = self.guest_write_bytes(to + 4, &bytes);
+        if let Some(bytes) = self.guest_read_bytes(from.wrapping_add(4), len as usize) {
+            let _ = self.guest_write_bytes(to.wrapping_add(4), &bytes);
         }
     }
 
@@ -1508,7 +1508,7 @@ impl Loader {
         if self.shared.som.lock_or_recover().ids.len() >= MAX_IDS { return 0; }
         let Some(id) = self.som_malloc(4 + name.len() as u32 + 1) else { return 0 };
         let _ = self.guest_write::<u32>(id, id + 4);
-        let _ = self.guest_write_bytes(id + 4, name.as_bytes());
+        let _ = self.guest_write_bytes(id.wrapping_add(4), name.as_bytes());
         self.shared.som.lock_or_recover().ids.insert(name.to_string(), id);
         id
     }
@@ -1579,7 +1579,7 @@ impl Loader {
         let token = self.som_add_method_only(cls, id, method);
         if token != 0 && apply_info != 0
             && self.guest_read::<u32>(apply_info) == Some(super::som_dispatch::SOM_APPLY_INFO_MAGIC)
-            && let Some(stub) = self.guest_read::<u32>(apply_info + 4).filter(|&s| s != 0)
+            && let Some(stub) = self.guest_read::<u32>(apply_info.wrapping_add(4)).filter(|&s| s != 0)
         {
             let mut rt = self.shared.som.lock_or_recover();
             let introduced = rt.methods.get(token as usize - 1).is_some_and(|m| m.0 == cls);
@@ -2016,7 +2016,7 @@ impl Loader {
         if self.shared.som.lock_or_recover().data_tokens.len() >= MAX_TOKENS { return 0; }
         let Some(token) = self.som_malloc(8) else { return 0 };
         let _ = self.guest_write::<u32>(token, cls);
-        let _ = self.guest_write::<u32>(token + 4, offset);
+        let _ = self.guest_write::<u32>(token.wrapping_add(4), offset);
         self.shared.som.lock_or_recover().data_tokens.insert(token, (cls, offset));
         token
     }
@@ -2036,7 +2036,7 @@ impl Loader {
         for &m in mtabs[1..].iter().rev() {
             let Some(node) = self.som_malloc(SOM_METHOD_TAB_LIST_SIZE) else { return 0 };
             let _ = self.guest_write::<u32>(node, m);
-            let _ = self.guest_write::<u32>(node + 4, next);
+            let _ = self.guest_write::<u32>(node.wrapping_add(4), next);
             next = node;
         }
         for (j, v) in [mtabs[0], next, cls, 0, size].into_iter().enumerate() {
@@ -3139,7 +3139,7 @@ impl Loader {
             for (i, w) in words.iter().enumerate() { let _ = self.guest_write::<u32>(b + 4 * i as u32, *w); }
             b
         };
-        for (off, v) in [(0, n), (4, n), (8, buffer)] { let _ = self.guest_write::<u32>(seq + off, v); }
+        for (off, v) in [(0, n), (4, n), (8, buffer)] { let _ = self.guest_write::<u32>(seq.wrapping_add(off), v); }
         seq
     }
 

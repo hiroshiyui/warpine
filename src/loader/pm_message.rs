@@ -28,7 +28,7 @@
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_hook::{CallChain, CallStep, ChainThen, HK_HELP, HLPM_FRAME, HLPM_MENU, HLPM_WINDOW};
-use super::pm_types::{OS2Message, WindowManager};
+use super::pm_types::WindowManager;
 use super::{ApiResult, Loader};
 
 /// `WinBroadcastMsg` `fl`: post the message (no `BMSG_SEND`).
@@ -159,14 +159,11 @@ impl Loader {
             self.broadcast_to_others(msg, mp1, mp2, fl);
         }
         if fl & BMSG_POSTQUEUE != 0 {
-            let queues: Vec<_> = {
-                let wm = self.shared.window_mgr.lock_or_recover();
-                wm.msg_queues.values().cloned().collect()
-            };
-            for mq in queues {
-                let mut q = mq.lock_or_recover();
-                q.messages.push_back(OS2Message { hwnd: 0, msg, mp1, mp2, time: 0, x: 0, y: 0 });
-                q.cond.notify_one();
+            // Within each queue's bound (code review 2026-12-04).
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let queues: Vec<u32> = wm.msg_queues.keys().copied().collect();
+            for hmq in queues {
+                wm.post_to_queue(hmq, 0, msg, mp1, mp2);
             }
             return ApiResult::Normal(1);
         }
@@ -299,6 +296,7 @@ impl Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::pm_types::OS2Message;
     use super::super::pm_hook::{ChainEnd, HK_INPUT, HK_MSGFILTER, HK_SENDMSG, HMQ_CURRENT, PM_MODEL_2X};
     use super::super::vm_backend::mock::MockVcpu;
     use super::super::vm_backend::VcpuBackend;

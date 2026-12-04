@@ -165,6 +165,9 @@ impl super::Loader {
             Ok(m) => m,
             Err(e) => return e.0,
         };
+        if let Some(device) = super::vfs::DriveManager::check_device_name(&name) {
+            return self.open_device(device, mode, fs_open_mode, phf_ptr, pul_action_ptr);
+        }
         let sharing = SharingMode::from_raw(fs_open_mode);
         let flags = OpenFlags::from_raw(fs_open_flags);
 
@@ -186,6 +189,44 @@ impl super::Loader {
         // EAs that could not be set: the program gets no handle.
         if rc != NO_ERROR { self.dos_close(handle); }
         rc
+    }
+
+    /// `DosOpen` of a device name (code review 2026-12-04: they all failed
+    /// with `ERROR_INVALID_PARAMETER`): NUL discards what is written and
+    /// reads as the end of data; CON, KBD$ and SCREEN$ are the console
+    /// (CON read-only is the keyboard, else the screen; reads of a console
+    /// handle read the keyboard either way). CLOCK$ is not provided.
+    fn open_device(&self, device: &str, mode: OpenMode, fs_open_mode: u32, phf_ptr: u32, pul_action_ptr: u32) -> u32 {
+        use super::managers::{PipeHandle, PipeObject};
+        if self.guest_slice_mut(phf_ptr, 4).is_none() { return ERROR_INVALID_PARAMETER; }
+        let handle = match device {
+            "NUL" => {
+                let Ok(null) = std::fs::OpenOptions::new().read(true).write(true).open("/dev/null") else {
+                    return ERROR_OPEN_FAILED;
+                };
+                let fh_state = fs_open_mode & (OPEN_ACCESS_MASK | OPEN_FLAGS_NOINHERIT);
+                self.add_pipe_handle(PipeHandle { obj: PipeObject::Host(std::sync::Arc::new(null)), fh_state })
+            }
+            "CON" | "KBD$" | "SCREEN$" => {
+                let stream = match (device, mode) {
+                    ("KBD$", _) | ("CON", OpenMode::ReadOnly) => 0,
+                    _ => STDOUT_HANDLE,
+                };
+                self.shared.drive_mgr.lock_or_recover().dup_console(stream, None)
+            }
+            _ => return ERROR_ACCESS_DENIED,
+        };
+        self.guest_write::<u32>(phf_ptr, handle);
+        if pul_action_ptr != 0 { self.guest_write::<u32>(pul_action_ptr, FILE_EXISTED); }
+        NO_ERROR
+    }
+
+    /// Whether pipe-table handle `hf` is the NUL device (`/dev/null`).
+    fn is_nul_handle(&self, hf: u32) -> bool {
+        use std::os::unix::fs::FileTypeExt;
+        self.shared.handle_mgr.lock_or_recover().host_file(hf)
+            .and_then(|f| f.metadata().ok())
+            .is_some_and(|m| m.file_type().is_char_device())
     }
 
     pub fn dos_close(&self, hf: u32) -> u32 {
@@ -827,7 +868,7 @@ impl super::Loader {
         let size = if large { self.write_filestatus3l_from_vfs(status, buf); FILESTATUS3L_SIZE }
                    else { self.write_filestatus3_from_vfs(status, buf); FILESTATUS3_SIZE };
         if level == FIL_QUERYEASIZE || level == FIL_QUERYEASIZEL {
-            self.guest_write::<u32>(buf + size, self.ea_list_size(dm, target));
+            self.guest_write::<u32>(buf.wrapping_add(size), self.ea_list_size(dm, target));
         }
     }
 
@@ -938,10 +979,10 @@ impl super::Loader {
             self.guest_read::<u32>(pc_found_ptr).unwrap_or(1).max(1)
         } else { 1 };
 
+        let Some(hdir_in) = self.guest_read::<u32>(phdir_ptr) else { return ERROR_INVALID_PARAMETER };
         let mut dm = self.shared.drive_mgr.lock_or_recover();
-        match dm.find_first(&spec, FileAttribute(attr), level) {
+        match dm.find_first_at(&spec, FileAttribute(attr), level, hdir_in) {
             Ok((hdir, first_entry)) => {
-                self.guest_write::<u32>(phdir_ptr, hdir);
                 let mut entries = vec![first_entry];
                 for _ in 1..requested {
                     match dm.find_next(hdir) {
@@ -951,7 +992,15 @@ impl super::Loader {
                 }
                 debug!("  DosFindFirst -> {} entries, first='{}'", entries.len(),
                        entries.first().map(|e| e.name.as_str()).unwrap_or("?"));
-                self.write_filefindbuf3_multi(&dm, hdir, &entries, buf_ptr, buf_len, pc_found_ptr, level)
+                let (rc, written) = self.write_filefindbuf3_multi(&dm, hdir, &entries, buf_ptr, buf_len, pc_found_ptr, level);
+                // A search that returns nothing is not left open (code
+                // review 2026-12-04: each one leaked a search handle).
+                if rc != NO_ERROR || self.guest_write::<u32>(phdir_ptr, hdir).is_none() {
+                    let _ = dm.find_close(hdir);
+                    return if rc != NO_ERROR { rc } else { ERROR_INVALID_PARAMETER };
+                }
+                let _ = dm.find_unread(hdir, entries.len() - written);
+                NO_ERROR
             }
             Err(e) => { debug!("  DosFindFirst -> error {}", e.0); e.0 },
         }
@@ -973,7 +1022,11 @@ impl super::Loader {
         if entries.is_empty() {
             return 18; // ERROR_NO_MORE_FILES
         }
-        self.write_filefindbuf3_multi(&dm, hdir, &entries, buf_ptr, buf_len, pc_found_ptr, dm.find_level(hdir))
+        let (rc, written) = self.write_filefindbuf3_multi(&dm, hdir, &entries, buf_ptr, buf_len, pc_found_ptr, dm.find_level(hdir));
+        // What did not fit comes with the next call (code review
+        // 2026-12-04: it was lost).
+        let _ = dm.find_unread(hdir, entries.len() - written);
+        rc
     }
 
     pub fn dos_find_close(&self, hdir: u32) -> u32 {
@@ -1020,8 +1073,11 @@ impl super::Loader {
         }
 
         if p_buf != 0 {
-            self.guest_write_bytes(p_buf, &dir_bytes);
-            self.guest_write::<u8>(p_buf + dir_bytes.len() as u32, 0);
+            // With its NUL, in one write (code review 2026-12-04: the NUL's
+            // address overflowed near 4 GB).
+            let mut out = dir_bytes;
+            out.push(0);
+            if self.guest_write_bytes(p_buf, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         }
         NO_ERROR
     }
@@ -1134,15 +1190,15 @@ impl super::Loader {
     /// Write a VFS FileStatus to guest memory as FILESTATUS3 (24 bytes).
     fn write_filestatus3_from_vfs(&self, status: &FileStatus, offset: u32) {
         self.guest_write::<u16>(offset, status.creation_date);
-        self.guest_write::<u16>(offset + 2, status.creation_time);
-        self.guest_write::<u16>(offset + 4, status.last_access_date);
-        self.guest_write::<u16>(offset + 6, status.last_access_time);
-        self.guest_write::<u16>(offset + 8, status.last_write_date);
-        self.guest_write::<u16>(offset + 10, status.last_write_time);
+        self.guest_write::<u16>(offset.wrapping_add(2), status.creation_time);
+        self.guest_write::<u16>(offset.wrapping_add(4), status.last_access_date);
+        self.guest_write::<u16>(offset.wrapping_add(6), status.last_access_time);
+        self.guest_write::<u16>(offset.wrapping_add(8), status.last_write_date);
+        self.guest_write::<u16>(offset.wrapping_add(10), status.last_write_time);
         let (size, alloc) = status.size32();
-        self.guest_write::<u32>(offset + 12, size);
-        self.guest_write::<u32>(offset + 16, alloc);
-        self.guest_write::<u32>(offset + 20, status.attributes.0);
+        self.guest_write::<u32>(offset.wrapping_add(12), size);
+        self.guest_write::<u32>(offset.wrapping_add(16), alloc);
+        self.guest_write::<u32>(offset.wrapping_add(20), status.attributes.0);
     }
 
     /// Write a VFS FileStatus as FILESTATUS3L (32 bytes: the dates and
@@ -1152,9 +1208,9 @@ impl super::Loader {
                        status.last_access_time, status.last_write_date, status.last_write_time].into_iter().enumerate() {
             self.guest_write::<u16>(offset + 2 * i as u32, v);
         }
-        self.guest_write::<u64>(offset + 12, status.file_size);
-        self.guest_write::<u64>(offset + 20, status.file_alloc);
-        self.guest_write::<u32>(offset + 28, status.attributes.0);
+        self.guest_write::<u64>(offset.wrapping_add(12), status.file_size);
+        self.guest_write::<u64>(offset.wrapping_add(20), status.file_alloc);
+        self.guest_write::<u32>(offset.wrapping_add(28), status.attributes.0);
     }
 
     /// Write multiple VFS DirEntry items to guest memory as packed FILEFINDBUF3 structs.
@@ -1169,11 +1225,15 @@ impl super::Loader {
     /// `cbList` is the size of the entry's EA list (`ea_list_size`), found
     /// through search `hdir`'s directory.
     ///
-    /// Returns 0 on success, or an OS/2 error code.
+    /// Returns 0 on success, or an OS/2 error code, and how many of
+    /// `entries` were written (the rest did not fit).
     #[allow(clippy::too_many_arguments)]
     fn write_filefindbuf3_multi(&self, dm: &super::vfs::DriveManager, hdir: u32, entries: &[DirEntry],
-                                buf_ptr: u32, buf_len: u32, pc_found_ptr: u32, level: u32) -> u32 {
-        let Some(layout) = FindLayout::of(level) else { return ERROR_INVALID_LEVEL };
+                                buf_ptr: u32, buf_len: u32, pc_found_ptr: u32, level: u32) -> (u32, usize) {
+        let Some(layout) = FindLayout::of(level) else { return (ERROR_INVALID_LEVEL, 0) };
+        // Every entry lies inside the buffer, so its fields' addresses
+        // cannot wrap (code review 2026-12-04).
+        if buf_ptr.checked_add(buf_len).is_none() { return (ERROR_INVALID_PARAMETER, 0); }
         let mut offset = 0u32;
         let mut count = 0u32;
         let mut prev_offset_field: Option<u32> = None;
@@ -1203,7 +1263,7 @@ impl super::Loader {
                 let target = dm.find_entry_path(hdir, &entry.name);
                 self.guest_write::<u32>(entry_ptr + 4 + status_size, self.ea_list_size(dm, target.as_ref()));
             }
-            self.guest_write::<u8>(entry_ptr + name_offset, name_len as u8);
+            self.guest_write::<u8>(entry_ptr.wrapping_add(name_offset), name_len as u8);
             self.guest_write_bytes(entry_ptr + name_offset + 1, &name_bytes[..name_len]);
             self.guest_write::<u8>(entry_ptr + name_offset + 1 + name_len as u32, 0);
 
@@ -1219,7 +1279,7 @@ impl super::Loader {
         if pc_found_ptr != 0 {
             self.guest_write::<u32>(pc_found_ptr, count);
         }
-        if count == 0 { 111 } else { 0 }
+        (if count == 0 { ERROR_BUFFER_OVERFLOW } else { NO_ERROR }, count as usize)
     }
 
     // ── Non-filesystem APIs (unchanged) ──
@@ -1358,7 +1418,7 @@ impl super::Loader {
             && self.guest_write::<u32>(tib2_addr + TIB2_PRI_OFFSET, 0).is_some();
         let sp_addr = stack_top - INITIAL_FRAME;
         let stack_ok = self.guest_write::<u32>(sp_addr, EXIT_TRAP_ADDR).is_some()
-            && self.guest_write::<u32>(sp_addr + 4, param).is_some();
+            && self.guest_write::<u32>(sp_addr.wrapping_add(4), param).is_some();
         if !tib_ok || !stack_ok {
             self.shared.threads.table.lock_or_recover().put_vcpu(vcpu);
             free_memory();
@@ -1428,6 +1488,8 @@ impl super::Loader {
     pub fn handle_type(&self, hfile: u32) -> Option<(u32, u32)> {
         Some(match self.handle_target(hfile)? {
             HandleTarget::Console(_) => (HANDTYPE_DEVICE, CONSOLE_DEVICE_ATTR),
+            // The NUL device is a host character device in the pipe table.
+            HandleTarget::Pipe if self.is_nul_handle(hfile) => (HANDTYPE_DEVICE, NUL_DEVICE_ATTR),
             HandleTarget::Pipe => (HANDTYPE_PIPE, 0),
             HandleTarget::File => (HANDTYPE_FILE, 0),
         })
@@ -1941,23 +2003,36 @@ impl super::Loader {
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
         if let Some(q_arc) = queue_mgr.get(hq) {
             let mut q = q_arc.lock_or_recover();
-            // Cap len to prevent OOM from untrusted guest-supplied sizes,
-            // and what one queue holds (security audit 2026-11-25: a
-            // writer looping on a queue nobody reads filled the session).
-            let len = len.min(MAX_QUEUE_ELEMENT);
-            let held: usize = q.items.iter().map(|e| e.data.len()).sum();
-            if q.items.len() >= MAX_QUEUE_ITEMS || held + len as usize > MAX_QUEUE_BYTES {
+            // What one queue holds is bounded (security audit 2026-11-25: a
+            // writer looping on a queue nobody reads filled the session);
+            // the data stays the writer's, so only its record counts.
+            if q.items.len() >= MAX_QUEUE_ITEMS {
                 return ERROR_QUE_NO_MEMORY;
             }
-            let data = self.guest_read_buffer(buf_ptr, len as usize).unwrap_or_else(|| vec![0u8; len as usize]);
             if q.attr & 0x3 == QUE_PRIORITY && priority > 15 { return ERROR_QUE_INVALID_PRIORITY; }
             let id = q.next_id;
             q.next_id = q.next_id.wrapping_add(1).max(1);
-            q.insert(QueueEntry { data, event, priority, id, buffer: None });
+            let pid = self.shared.process_id();
+            q.insert(QueueEntry { addr: buf_ptr, len, event, priority, id, pid });
             q.cond.notify_one();
             return NO_ERROR;
         }
         ERROR_QUE_INVALID_HANDLE
+    }
+
+    /// Write queue element `entry` out as DosReadQueue and DosPeekQueue
+    /// return it: the writer's address and count, `REQUESTDATA` (the
+    /// writer's process id, the event code) and the priority.
+    pub(crate) fn give_queue_element(&self, entry: &QueueEntry, preq: u32, pcb: u32, ppbuf: u32, pprio: u32) {
+        self.guest_write::<u32>(ppbuf, entry.addr);
+        self.guest_write::<u32>(pcb, entry.len);
+        if preq != 0 {
+            self.guest_write::<u32>(preq, entry.pid);
+            self.guest_write::<u32>(preq.wrapping_add(4), entry.event);
+        }
+        if pprio != 0 {
+            self.guest_write::<u8>(pprio, entry.priority as u8);
+        }
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1988,26 +2063,9 @@ impl super::Loader {
                     },
                 };
                 if let Some(entry) = at.and_then(|p| q.items.remove(p)) {
-                    let len = entry.data.len() as u32;
                     drop(q);
-                    // The copy a peek made, or a new one.
-                    let copy = entry.buffer.or_else(|| {
-                        let b = self.shared.mem_mgr.lock_or_recover().alloc(len)?;
-                        self.guest_write_bytes(b, &entry.data);
-                        Some(b)
-                    });
-                    if let Some(guest_addr) = copy {
-                        self.guest_write::<u32>(ppbuf_ptr, guest_addr);
-                        self.guest_write::<u32>(pcb_ptr, len);
-                        if preq_ptr != 0 {
-                            self.guest_write::<u32>(preq_ptr + 4, entry.event);
-                        }
-                        if pprio_ptr != 0 {
-                            self.guest_write::<u8>(pprio_ptr, entry.priority as u8);
-                        }
-                        return 0;
-                    }
-                    return ERROR_NOT_ENOUGH_MEMORY;
+                    self.give_queue_element(&entry, preq_ptr, pcb_ptr, ppbuf_ptr, pprio_ptr);
+                    return NO_ERROR;
                 }
             }
             // DCWW_NOWAIT (1): no waiting.

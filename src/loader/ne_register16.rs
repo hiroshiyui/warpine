@@ -330,7 +330,7 @@ impl super::Loader {
         let sp = regs.rsp as u16;
         let caller_ds = self.guest_read::<u16>((sregs.ss.base as u32).wrapping_add(u32::from(sp))).unwrap_or(0);
         regs.rsp = u64::from(sp.wrapping_add(6));
-        if let Some(ds) = self.gdt_segment(caller_ds) { sregs.ds = ds; }
+        if let Some(ds) = self.user_data_segment(caller_ds, false) { sregs.ds = ds; }
         let ax = regs.rax as u16;
         if ax == PASS_ON {
             // Back at the call's thunk, which runs the base subsystem.
@@ -460,7 +460,7 @@ impl super::Loader {
         // CPU); the data segment registers come back reloaded, as OS/2's
         // call path restores them (DosReallocSeg on DGROUP).
         let Ok(mut sregs) = vcpu.get_sregs() else { return };
-        if let Some(cs) = self.gdt_segment(ret_cs_sel) { sregs.cs = cs; }
+        if let Some(cs) = self.user_code_segment(ret_cs_sel) { sregs.cs = cs; }
         for seg in [&mut sregs.ds, &mut sregs.es, &mut sregs.ss] {
             if let Some(fresh) = self.gdt_segment(seg.selector) { *seg = fresh; }
         }

@@ -493,6 +493,32 @@ struct OpenFileState {
     host_path: PathBuf,
 }
 
+/// Whether `len` bytes from `file`'s position may be read (`write`: written)
+/// through it: no other handle holds a lock there that forbids it, as
+/// `DosRead` / `DosWrite` refuse with `ERROR_LOCK_VIOLATION` (code review
+/// 2026-12-04: the host's locks are advisory, so they stopped nothing). A
+/// shared lock of another handle forbids writing, an exclusive one both;
+/// the handle's own locks never stand in its way.
+fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
+    use std::os::unix::io::AsRawFd;
+    if len == 0 { return true; }
+    let fd = file.as_raw_fd();
+    // SAFETY: lseek on our own open descriptor; it only reports the offset.
+    let pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    if pos < 0 { return true; }
+    let mut probe = libc::flock {
+        l_type: if write { libc::F_WRLCK } else { libc::F_RDLCK } as i16,
+        l_whence: libc::SEEK_SET as i16,
+        l_start: pos,
+        l_len: libc::off_t::try_from(len).unwrap_or(libc::off_t::MAX),
+        l_pid: 0,
+    };
+    // SAFETY: a live flock for the call; OFD locks need l_pid 0. F_OFD_GETLK
+    // only reports, and ignores this descriptor's own locks.
+    let rc = unsafe { libc::fcntl(fd, libc::F_OFD_GETLK, &mut probe) };
+    rc < 0 || probe.l_type == libc::F_UNLCK as i16
+}
+
 // ── HostDirBackend ──
 
 /// VfsBackend implementation using a host directory as the volume root.
@@ -566,7 +592,14 @@ impl HostDirBackend {
             // existence; `.` and `..` resolved first, so the host is never
             // asked about a path above the drive's root (code review
             // 2026-12-03: whether it existed answered for host files).
+            // The entries' own spelling where it can be found, so that one
+            // file has one path (code review 2026-12-04: "A.TXT" and
+            // "a.txt" were two keys, so DosCopy of one onto the other
+            // emptied it and sharing modes could be passed by case).
             let rel = super::vfs::normalize_rel_path(rel_path)?;
+            if let Some(found) = resolve_path_case_insensitive_cached(&self.root, &rel, &self.dir_cache) {
+                return Some(found);
+            }
             let candidate = self.root.join(rel);
             if candidate.exists() { Some(candidate) } else { None }
         } else {
@@ -1008,12 +1041,18 @@ impl VfsBackend for HostDirBackend {
     fn read(&self, handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
         let mut files = self.files.lock().unwrap();
         let entry = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        if !range_free_of_others_locks(&entry.file, buf.len(), false) {
+            return Err(Os2Error::LOCK_VIOLATION);
+        }
         entry.file.read(buf).map_err(|e| Self::map_io_error(&e))
     }
 
     fn write(&self, handle: VfsFileHandle, buf: &[u8]) -> VfsResult<usize> {
         let mut files = self.files.lock().unwrap();
         let entry = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        if !range_free_of_others_locks(&entry.file, buf.len(), true) {
+            return Err(Os2Error::LOCK_VIOLATION);
+        }
         entry.file.write(buf).map_err(|e| Self::map_io_error(&e))
     }
 
@@ -1132,6 +1171,13 @@ impl VfsBackend for HostDirBackend {
         let entry = state.entries[state.position].clone();
         state.position += 1;
         Ok(entry)
+    }
+
+    fn find_unread(&self, handle: VfsFindHandle, count: usize) -> VfsResult<()> {
+        let mut finds = self.finds.lock().unwrap();
+        let state = finds.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        state.position = state.position.saturating_sub(count);
+        Ok(())
     }
 
     fn find_close(&self, handle: VfsFindHandle) -> VfsResult<()> {
@@ -1443,6 +1489,18 @@ mod tests {
         backend.kernel_casefold.store(true, Ordering::Relaxed);
         assert_eq!(backend.to_host_path(&up), None, "with the kernel's case folding");
         assert!(backend.to_host_path("in.dll").is_some());
+    }
+
+    /// With the kernel's case folding a path still resolves to the entry's
+    /// own spelling, so one file has one key (code review 2026-12-04).
+    #[test]
+    fn a_casefolded_drive_keys_files_by_their_own_spelling() {
+        let (tmp, backend) = create_temp_backend();
+        std::fs::write(tmp.path().join("a.txt"), b"x").unwrap();
+        backend.kernel_casefold.store(true, Ordering::Relaxed);
+        let upper = backend.to_host_path("A.TXT").expect("found without regard to case");
+        assert_eq!(upper, backend.to_host_path("a.txt").unwrap());
+        assert!(upper.ends_with("a.txt"), "{}", upper.display());
     }
 
     // ── Setting file information ──
@@ -2250,6 +2308,34 @@ mod tests {
         let r = open(OpenMode::ReadOnly);
         backend.set_file_locks(r, &[], &[range], false).expect("a read-only handle locks");
         for h in [a, b, r] { backend.close(h).unwrap(); }
+    }
+
+    /// Code review 2026-12-04: another handle's lock stops reads and
+    /// writes in its range (`ERROR_LOCK_VIOLATION`); a shared lock only
+    /// writes; the holder's own I/O and I/O outside the range go on.
+    #[test]
+    fn locked_ranges_refuse_other_handles_io() {
+        let (_tmp, backend) = create_temp_backend();
+        let open = |mode| backend.open("io.txt", mode, SharingMode::DenyNone,
+            OpenFlags::from_raw(0x0011), FileAttribute::NORMAL).unwrap().0;
+        let a = open(OpenMode::ReadWrite);
+        backend.write(a, b"0123456789").unwrap();
+        let b = open(OpenMode::ReadWrite);
+        let range = FileLockRange { offset: 0, length: 4 };
+        backend.set_file_locks(a, &[], &[range], false).unwrap();
+        let mut buf = [0u8; 2];
+        assert_eq!(backend.read(b, &mut buf), Err(Os2Error::LOCK_VIOLATION), "read in an exclusive lock");
+        assert_eq!(backend.write(b, b"xx"), Err(Os2Error::LOCK_VIOLATION), "write in an exclusive lock");
+        backend.seek(a, 0, SeekMode::Begin).unwrap();
+        assert_eq!(backend.read(a, &mut buf), Ok(2), "the holder reads");
+        backend.seek(b, 6, SeekMode::Begin).unwrap();
+        assert_eq!(backend.write(b, b"xx"), Ok(2), "outside the range");
+        backend.set_file_locks(a, &[range], &[range], true).unwrap();
+        backend.seek(b, 0, SeekMode::Begin).unwrap();
+        assert_eq!(backend.read(b, &mut buf), Ok(2), "a shared lock lets others read");
+        backend.seek(b, 0, SeekMode::Begin).unwrap();
+        assert_eq!(backend.write(b, b"xx"), Err(Os2Error::LOCK_VIOLATION), "but not write");
+        for h in [a, b] { backend.close(h).unwrap(); }
     }
 
     #[test]

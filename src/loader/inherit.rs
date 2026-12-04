@@ -230,9 +230,13 @@ pub fn set_child_depth(cmd: &mut std::process::Command, depth: u32, live: usize)
 }
 
 /// Children the process of `shared` keeps track of now (`DosExecPgm`
-/// asynchronous children, `WinStartApp` applications).
+/// asynchronous children still running, `WinStartApp` applications).
+/// Ended children whose result is discarded are reaped first.
 pub(crate) fn live_children(shared: &super::SharedState) -> usize {
-    let execs = shared.process_mgr.lock_or_recover().children.len();
+    let (ended, execs) = shared.process_mgr.lock_or_recover().reap_discarded();
+    for (host, status) in ended {
+        let _ = shared.child_exit_code(host, status);
+    }
     execs + shared.window_mgr.lock_or_recover().apps.len()
 }
 

@@ -96,8 +96,8 @@ impl super::Loader {
 
     /// `PRFPROFILE` (far pointers) at `p` as the 32-bit one at `to`.
     fn prfprofile32_at(&self, p: u32, to: u32) {
-        let far = |o: u32| { let v = self.guest_read::<u32>(p + o).unwrap_or(0); if v == 0 { 0 } else { self.gdt_entry_base((v >> 16) as u16).wrapping_add(v & 0xFFFF) } };
-        let w = [self.guest_read::<u32>(p).unwrap_or(0), far(4), self.guest_read::<u32>(p + 8).unwrap_or(0), far(12)];
+        let far = |o: u32| { let v = self.guest_read::<u32>(p.wrapping_add(o)).unwrap_or(0); if v == 0 { 0 } else { self.gdt_entry_base((v >> 16) as u16).wrapping_add(v & 0xFFFF) } };
+        let w = [self.guest_read::<u32>(p).unwrap_or(0), far(4), self.guest_read::<u32>(p.wrapping_add(8)).unwrap_or(0), far(12)];
         let _ = self.guest_write_bytes(to, &w.iter().flat_map(|v| v.to_le_bytes()).collect::<Vec<u8>>());
     }
 
@@ -139,7 +139,7 @@ impl super::Loader {
                     let r = if ord == 42 { self.prf_reset(tid, a.d(4), s + S_BUF) } else { self.prf_query_profile(tid, a.d(4), s + S_BUF) };
                     // The lengths come back.
                     let _ = self.guest_write::<u32>(p, self.guest_read::<u32>(s + S_BUF).unwrap_or(0));
-                    let _ = self.guest_write::<u32>(p + 8, self.guest_read::<u32>(s + S_BUF + 8).unwrap_or(0));
+                    let _ = self.guest_write::<u32>(p.wrapping_add(8), self.guest_read::<u32>(s + S_BUF + 8).unwrap_or(0));
                     r
                 })?
             }
@@ -176,7 +176,7 @@ impl super::Loader {
                     for i in 0..n {
                         let e = s + S_BUF + 4 + i * SWENTRY32 as u32;
                         out.extend(self.guest_read::<u32>(e).unwrap_or(0).to_le_bytes());
-                        let b = self.guest_read_bytes(e + 4, SWCNTRL_SIZE).unwrap_or_else(|| vec![0; SWCNTRL_SIZE]);
+                        let b = self.guest_read_bytes(e.wrapping_add(4), SWCNTRL_SIZE).unwrap_or_else(|| vec![0; SWCNTRL_SIZE]);
                         let arr: [u8; SWCNTRL_SIZE] = b.try_into().unwrap_or([0; SWCNTRL_SIZE]);
                         out.extend(swcntrl_to16(&SwControl::from_bytes(&arr)));
                     }

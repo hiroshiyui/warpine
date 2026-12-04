@@ -314,10 +314,9 @@ impl super::Loader {
                 let pptl = read_stack(8);
                 let count = read_stack(12) as i32;
                 let pch = read_stack(16);
-                let (x, y) = (
-                    self.guest_read::<i32>(pptl).unwrap_or(0),
-                    self.guest_read::<i32>(pptl.wrapping_add(4)).unwrap_or(0),
-                );
+                // An unreadable point fails, as in GpiMove (code review
+                // 2026-12-04: it drew at (0, 0) and reported success).
+                let Some((x, y)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
                 let Some(text) = self.gpi_string_bytes(count, pch) else { return ApiResult::Normal(GPI_ERROR) };
                 ApiResult::Normal(self.char_string(hps, Some((x, y)), &text))
             }
@@ -466,7 +465,7 @@ impl super::Loader {
                 let psizf = read_stack(8);
                 if psizf != 0 {
                     let cx_fixed = self.guest_read::<i32>(psizf).unwrap_or(0);
-                    let cy_fixed = self.guest_read::<i32>(psizf + 4).unwrap_or(0);
+                    let cy_fixed = self.guest_read::<i32>(psizf.wrapping_add(4)).unwrap_or(0);
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     if let Some(ps) = wm.ps_map.get_mut(&hps) {
                         // Convert 16.16 fixed-point to integer world units.
@@ -1089,10 +1088,10 @@ impl super::Loader {
 
         // Helper: only write if the field's end fits within `cb`.
         let write_i32 = |off: u32, val: i32| {
-            if off + 4 <= cb { self.guest_write::<i32>(addr + off, val); }
+            if off + 4 <= cb { self.guest_write::<i32>(addr.wrapping_add(off), val); }
         };
         let write_i16 = |off: u32, val: i16| {
-            if off + 2 <= cb { self.guest_write::<i16>(addr + off, val); }
+            if off + 2 <= cb { self.guest_write::<i16>(addr.wrapping_add(off), val); }
         };
         let write_str = |off: u32, s: &[u8], max: usize| {
             if off < cb {

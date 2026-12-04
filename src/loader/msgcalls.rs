@@ -221,16 +221,30 @@ impl super::Loader {
     /// (`pib_pchenv`), decoded in the process codepage (code review
     /// 2026-12-03: `ETC` and `DPATH` were read as UTF-8).
     pub(crate) fn environment_value(&self, name: &str) -> Option<String> {
+        let name = super::codepage::cp_encode(name, self.process_codepage());
+        let (_, value) = self.environment_entry(&name)?;
+        Some(super::codepage::cp_decode(&value, self.process_codepage()))
+    }
+
+    /// Variable `name` (bytes in the process codepage, matched without
+    /// regard to ASCII case) in the process's environment: the guest
+    /// address of its value and the value's bytes. The one walk of the
+    /// environment block, in bytes (code review 2026-12-04: DosScanEnv
+    /// stepped by decoded lengths and lost its place after a non-ASCII
+    /// value).
+    pub(crate) fn environment_entry(&self, name: &[u8]) -> Option<(u32, Vec<u8>)> {
         /// Bound on the environment walked.
         const MAX_ENVIRONMENT: u32 = 64 * 1024;
         let start = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET)?;
-        let prefix = format!("{}=", name.to_ascii_uppercase()).into_bytes();
+        let mut prefix = name.to_vec();
+        prefix.push(b'=');
         let mut at = start;
         while at.checked_sub(start)? < MAX_ENVIRONMENT {
             let entry = self.guest_cstr(at, MAX_ENVIRONMENT as usize)?;
             if entry.is_empty() { return None; }
             if entry.len() >= prefix.len() && entry[..prefix.len()].eq_ignore_ascii_case(&prefix) {
-                return Some(super::codepage::cp_decode(&entry[prefix.len()..], self.process_codepage()));
+                let value_at = at.checked_add(prefix.len() as u32)?;
+                return Some((value_at, entry[prefix.len()..].to_vec()));
             }
             at = at.checked_add(entry.len() as u32 + 1)?;
         }
@@ -306,6 +320,23 @@ mod tests {
         assert_eq!(l.environment_value("ETC").as_deref(), Some("C:\\\u{e4}"));
         assert_eq!(l.environment_value("path").as_deref(), Some("C:\\"));
         assert_eq!(l.environment_value("DPATH"), None);
+    }
+
+    /// Code review 2026-12-04: DosScanEnv finds a variable after one whose
+    /// value is not ASCII, and points at its value's bytes.
+    #[test]
+    fn scan_env_walks_the_environment_in_bytes() {
+        let l = Loader::new_mock();
+        l.shared.active_codepage.store(437, std::sync::atomic::Ordering::Relaxed);
+        let env = l.shared.mem_mgr.lock_or_recover().alloc(64).unwrap();
+        l.guest_write_bytes(env, b"A=\x84\x94\x81\0PATH=C:\\BIN\0\0").unwrap();
+        l.guest_write::<u32>(PIB_BASE + PIB_PCHENV_OFFSET, env).unwrap();
+        let name = env + 40;
+        l.guest_write_bytes(name, b"path\0").unwrap();
+        assert_eq!(l.dos_scan_env(name, name + 8), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(name + 8), Some(env + 6 + 5), "PATH's value");
+        l.guest_write_bytes(name, b"NONE\0").unwrap();
+        assert_eq!(l.dos_scan_env(name, name + 8), ERROR_ENVVAR_NOT_FOUND);
     }
 
     #[test]

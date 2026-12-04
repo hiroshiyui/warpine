@@ -446,11 +446,13 @@ Backslashes are translated to forward slashes. Paths cannot escape the volume ro
 
 | Name | Behaviour |
 |------|-----------|
-| `NUL` | Discards writes; reads return EOF |
-| `CON` | Console I/O |
-| `CLOCK$` | Real-time clock (via `DosGetDateTime`) |
+| `NUL` | Discards writes; reads return EOF; `DosQueryHType`: a device, attribute 4 |
+| `CON` | Console I/O (opened read-only: the keyboard; otherwise the screen, and reads still read the keyboard) |
+| `CLOCK$` | Not opened by `DosOpen` (`ERROR_ACCESS_DENIED`); the time comes from `DosGetDateTime` |
 | `KBD$` | Keyboard input |
 | `SCREEN$` | Screen output |
+
+Device names match with any extension and directory (`C:\NUL.TXT` is `NUL`).
 
 ---
 
@@ -610,6 +612,8 @@ DosOpen (273), DosClose (257), DosRead (281), DosWrite (282), DosDelete (259), D
 **Directory Operations:**
 DosCreateDir (270), DosDeleteDir (226), DosQueryCurrentDir (274), DosSetCurrentDir (255), DosQueryCurrentDisk (275), DosSetDefaultDisk (220), DosFindFirst (264), DosFindNext (265), DosFindClose (263)
 
+`DosFindFirst` honours `*phdir`: `HDIR_SYSTEM` (1) is the process's one system search, reused without closing; a search still open is reused, its old search ended; `HDIR_CREATE` starts a new one, the lowest free number from 2 (at most 1024 open). `DosFindFirst` and `DosFindNext` return as many entries as fit the buffer, at most the count asked for; the rest come with the next `DosFindNext`. A search that returns nothing (`ERROR_NO_MORE_FILES`, `ERROR_BUFFER_OVERFLOW`) keeps no handle. `DosDeleteDir` refuses a drive's root (`ERROR_ACCESS_DENIED`) and the current directory (`ERROR_CURRENT_DIRECTORY`). A range another handle has locked (`DosSetFileLocks`) refuses `DosRead` and `DosWrite` through other handles with `ERROR_LOCK_VIOLATION`: an exclusive lock both, a shared lock writes.
+
 Moving and renaming:
 - **`DosMove`** moves or renames a file or directory on one drive (`ERROR_NOT_SAME_DEVICE` across drives). An existing target is not replaced (`ERROR_ACCESS_DENIED`; unverified: the Reference lists the code without naming the case); a directory does not move into itself or below it (`ERROR_CIRCULARITY_REQUESTED`), nor while it, or one under it, is the calling process's current directory (`ERROR_DIRECTORY_IN_CDS`; other processes' current directories are not checked). A change of case alone renames the entry to the new spelling. Open files, and Workplace file handles, follow the move.
 
@@ -757,7 +761,7 @@ DosDebug (317), DosShutdown (415), DOS16REQUESTVDD (267), DosFSCtl (285)
 
 DosCreateQueue (1040), DosOpenQueue (1039), DosCloseQueue (1035), DosReadQueue (1033), DosWriteQueue (1038), DosPurgeQueue (1034), DosQueryQueue (1036), DosPeekQueue (1037)
 
-Each element has an element code. `DosPeekQueue` copies the first element (`*pElement` 0), or the one after the code given, without removing it, and returns its code. `DosReadQueue` takes the first element, or the one a code names (`ERROR_QUE_ELEMENT_NOT_EXIST` when it is gone). With `DCWW_WAIT` both wait for an element; with `DCWW_NOWAIT` they return `ERROR_QUE_EMPTY` at once.
+Each element is the writer's address and count, given to the reader as they are (nothing is copied; a value passed with a count of 0 comes back unchanged), with `REQUESTDATA` holding the writer's process id and event code. Each element has an element code. `DosPeekQueue` returns the first element (`*pElement` 0), or the one after the code given, without removing it, and returns its code. `DosReadQueue` takes the first element, or the one a code names (`ERROR_QUE_ELEMENT_NOT_EXIST` when it is gone). With `DCWW_WAIT` both wait for an element; with `DCWW_NOWAIT` they return `ERROR_QUE_EMPTY` at once.
 
 ### NLS (4 APIs)
 

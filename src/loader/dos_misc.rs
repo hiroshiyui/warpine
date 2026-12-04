@@ -235,29 +235,13 @@ impl super::Loader {
                 };
                 match start {
                     None => return ERROR_QUE_ELEMENT_NOT_EXIST,
-                    Some(i) => q.items.get(i).map(|e| (e.id, e.data.clone(), e.event, e.priority, e.buffer)),
+                    Some(i) => q.items.get(i).cloned(),
                 }
             };
-            if let Some((id, data, event, priority, buffer)) = found {
-                // One copy per element: made at its first peek, given again
-                // by later peeks and by DosReadQueue (code review
-                // 2026-12-03: every peek allocated a block nobody freed).
-                let buf = match buffer {
-                    Some(b) => b,
-                    None => {
-                        let Some(b) = self.alloc_zeroed((data.len() as u32).max(1)) else { return ERROR_NOT_ENOUGH_MEMORY };
-                        self.guest_write_bytes(b, &data);
-                        if let Some(e) = q_arc.lock_or_recover().items.iter_mut().find(|e| e.id == id) {
-                            e.buffer = Some(b);
-                        }
-                        b
-                    }
-                };
-                self.guest_write::<u32>(ppbuf, buf);
-                self.guest_write::<u32>(pcb, data.len() as u32);
-                self.guest_write::<u32>(pelem, id);
-                if preq != 0 { self.guest_write::<u32>(preq + 4, event); }
-                if pprio != 0 { self.guest_write::<u8>(pprio, priority as u8); }
+            if let Some(entry) = found {
+                // The writer's address, as DosReadQueue gives it.
+                self.give_queue_element(&entry, preq, pcb, ppbuf, pprio);
+                self.guest_write::<u32>(pelem, entry.id);
                 return NO_ERROR;
             }
             if wait != DCWW_WAIT { return ERROR_QUE_EMPTY; }

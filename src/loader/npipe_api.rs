@@ -182,6 +182,9 @@ impl super::Loader {
         let message = mode.read_message && end.spec().message_type();
         let _blocked = BlockedGuard::new(end.blocked());
         let len = len.min(NP_MAX_READ) as usize;
+        // The buffer first: a read into one the program may not write must
+        // not take the data (code review 2026-12-04, as for anonymous pipes).
+        if len > 0 && self.guest_slice_mut(buf_ptr, len).is_none() { return ERROR_INVALID_PARAMETER; }
         match conn.read(len, message, mode.nowait, &|| self.stop_or_restart()) {
             Ok(ReadOut { data, more }) => {
                 if self.guest_write_bytes(buf_ptr, &data).is_none() {
@@ -375,7 +378,9 @@ impl super::Loader {
             return ERROR_PIPE_NOT_CONNECTED;
         }
         let _blocked = BlockedGuard::new(end.blocked());
-        match conn.read_raw(cb.min(NP_MAX_READ) as usize, end.mode().nowait, &|| self.stop_or_restart()) {
+        let len = cb.min(NP_MAX_READ) as usize;
+        if len > 0 && self.guest_slice_mut(buf, len).is_none() { return ERROR_INVALID_PARAMETER; }
+        match conn.read_raw(len, end.mode().nowait, &|| self.stop_or_restart()) {
             Ok(ReadOut { data, more }) => {
                 if self.guest_write_bytes(buf, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
@@ -441,6 +446,9 @@ impl super::Loader {
         let Some(msg) = self.guest_read_bytes(out, cb_out.min(npipe::MAX_MESSAGE as u32 + 1) as usize) else {
             return ERROR_INVALID_PARAMETER;
         };
+        // The reply's buffer is checked before the message goes out.
+        let reply_len = cb_in.min(NP_MAX_READ) as usize;
+        if reply_len > 0 && self.guest_slice_mut(inb, reply_len).is_none() { return ERROR_INVALID_PARAMETER; }
         let _blocked = BlockedGuard::new(end.blocked());
         // Non-blocking mode has no effect on a transaction.
         if let Err(e) = conn.write(&msg, true, false, &|| self.np_stop(), &|fresh| self.np_interrupt(fresh)) {
@@ -449,7 +457,7 @@ impl super::Loader {
         // The message is out, so the transaction cannot be made again: an
         // interrupted wait for the reply fails with ERROR_INTERRUPT
         // (unverified; ADR-0093).
-        match conn.read(cb_in.min(NP_MAX_READ) as usize, true, false, &|| self.np_stop() || self.interrupted()) {
+        match conn.read(reply_len, true, false, &|| self.np_stop() || self.interrupted()) {
             Ok(ReadOut { data, more }) => {
                 if self.guest_write_bytes(inb, &data).is_none() {
                     return ERROR_INVALID_PARAMETER;
@@ -834,6 +842,17 @@ mod tests {
             got.extend(d);
         }
         assert_eq!(got, b"abcd");
+        // Code review 2026-12-04: a read into a buffer the program may not
+        // write fails without taking the data.
+        assert_eq!(write(&l, hc, b"ef"), NO_ERROR);
+        assert_eq!(l.dos_read(hs, 0xFFFF_F000, 64, PCB), ERROR_INVALID_PARAMETER);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            assert!(Instant::now() < deadline);
+            got.extend(read(&l, hs, 64).1);
+        }
+        assert_eq!(got, b"ef", "still there");
         assert_eq!(write(&l, hs, b"x"), ERROR_ACCESS_DENIED, "inbound: server only reads");
         assert_eq!(read(&l, hc, 4).0, ERROR_ACCESS_DENIED, "inbound: client only writes");
         assert_eq!(l.dos_set_nph_state(hs, NP_READMODE_MESSAGE), ERROR_INVALID_PARAMETER, "byte pipe");

@@ -236,16 +236,21 @@ impl super::Loader {
             return ULS_BUFFERFULL;
         }
 
-        for (i, &wc) in ucs2.iter().enumerate() {
-            let _ = self.guest_write::<u16>(out_ptr + (i as u32 * 2), wc);
-        }
-
-        // Update caller's pointers and counts.
+        // The output in one write, which must succeed before anything is
+        // reported consumed; pointers advance without wrapping (code review
+        // 2026-12-04: a failed write still returned ULS_SUCCESS).
+        let out: Vec<u8> = ucs2.iter().flat_map(|w| w.to_le_bytes()).collect();
         let consumed = bytes.len() as u32;
         let produced = ucs2.len() as u32;
-        let _ = self.guest_write::<u32>(pp_in,   in_ptr  + consumed);
+        let (Some(in_end), Some(out_end)) = (in_ptr.checked_add(consumed), out_ptr.checked_add(produced * 2)) else {
+            return ULS_INVALID;
+        };
+        if !out.is_empty() && self.guest_write_bytes(out_ptr, &out).is_none() { return ULS_INVALID; }
+
+        // Update caller's pointers and counts.
+        let _ = self.guest_write::<u32>(pp_in,   in_end);
         let _ = self.guest_write::<u32>(p_in_left, 0);
-        let _ = self.guest_write::<u32>(pp_out,  out_ptr + produced * 2);
+        let _ = self.guest_write::<u32>(pp_out,  out_end);
         let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
         if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, 0); }
 
@@ -313,13 +318,16 @@ impl super::Loader {
             return ULS_BUFFERFULL;
         }
 
-        self.guest_write_bytes(out_ptr, &bytes);
-
         let consumed = wchars.len() as u32;
         let produced = bytes.len() as u32;
-        let _ = self.guest_write::<u32>(pp_in,   in_ptr  + consumed * 2);
+        let (Some(in_end), Some(out_end)) = (in_ptr.checked_add(consumed * 2), out_ptr.checked_add(produced)) else {
+            return ULS_INVALID;
+        };
+        if !bytes.is_empty() && self.guest_write_bytes(out_ptr, &bytes).is_none() { return ULS_INVALID; }
+
+        let _ = self.guest_write::<u32>(pp_in,   in_end);
         let _ = self.guest_write::<u32>(p_in_left, 0);
-        let _ = self.guest_write::<u32>(pp_out,  out_ptr + produced);
+        let _ = self.guest_write::<u32>(pp_out,  out_end);
         let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
         if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, subs as u32); }
 
@@ -342,10 +350,8 @@ impl super::Loader {
 
         if (ucs2.len() + 1) as u32 > max_chars { return ULS_BUFFERFULL; }
 
-        for (i, &wc) in ucs2.iter().enumerate() {
-            let _ = self.guest_write::<u16>(out_ptr + (i as u32 * 2), wc);
-        }
-        let _ = self.guest_write::<u16>(out_ptr + (ucs2.len() as u32 * 2), 0);
+        let out: Vec<u8> = ucs2.iter().chain(&[0]).flat_map(|w| w.to_le_bytes()).collect();
+        if self.guest_write_bytes(out_ptr, &out).is_none() { return ULS_INVALID; }
         ULS_SUCCESS
     }
 
@@ -893,6 +899,28 @@ mod tests {
     fn test_uni_map_cp_to_ucs_cp_null_buf() {
         let loader = Loader::new_mock();
         assert_eq!(loader.uni_map_cp_to_ucs_cp(437, 0, 16), ULS_INVALID);
+        assert_eq!(loader.uni_map_cp_to_ucs_cp(437, 0xFFFF_FFF0, 16), ULS_INVALID, "unwritable");
+    }
+
+    /// Code review 2026-12-04: output that cannot be written fails, and
+    /// nothing is reported consumed.
+    #[test]
+    fn unwritable_output_fails_and_consumes_nothing() {
+        let loader = Loader::new_mock();
+        let name_buf = alloc(&loader, 32);
+        write_ucs2(&loader, name_buf, "IBM-437");
+        let h_buf = alloc(&loader, 4);
+        loader.uni_create_uconv_object(name_buf, h_buf);
+        let uobj = loader.guest_read::<u32>(h_buf).unwrap();
+        let in_data = alloc(&loader, 8);
+        loader.guest_write_bytes(in_data, b"Hi");
+        let pp_in   = alloc(&loader, 4); loader.guest_write::<u32>(pp_in,   in_data);
+        let in_left = alloc(&loader, 4); loader.guest_write::<u32>(in_left,  2);
+        let pp_out  = alloc(&loader, 4); loader.guest_write::<u32>(pp_out,  0xFFFF_FFFE);
+        let out_left = alloc(&loader, 4); loader.guest_write::<u32>(out_left, 4);
+        assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_INVALID);
+        assert_eq!(loader.guest_read::<u32>(in_left), Some(2), "nothing consumed");
+        assert_eq!(loader.guest_read::<u32>(pp_in), Some(in_data));
     }
 
     // ── parse_uconv_name ─────────────────────────────────────────────────────

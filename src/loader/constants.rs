@@ -1184,6 +1184,9 @@ pub const HANDTYPE_PIPE: u32 = 0x0002;
 /// Device attribute word of the console reported by `DosQueryHType`:
 /// bit 0 = standard input device, bit 1 = standard output device.
 pub const CONSOLE_DEVICE_ATTR: u32 = 0x0003;
+/// Device attribute word of the NUL device: bit 2 (`DEV_NUL` in the
+/// physical device driver header's attribute word).
+pub const NUL_DEVICE_ATTR: u32 = 0x0004;
 /// The standard output handle.
 pub const STDOUT_HANDLE: u32 = 1;
 pub const STDERR_HANDLE: u32 = 2;
@@ -1208,11 +1211,15 @@ pub const ERROR_WAIT_NO_CHILDREN: u32 = 128;
 /// `DosWaitChild` with `DCWW_NOWAIT`: a child is still running.
 pub const ERROR_CHILD_NOT_COMPLETE: u32 = 129;
 pub const ERROR_INVALID_ADDRESS: u32 = 487;
+/// A device or file could not be opened.
+pub const ERROR_OPEN_FAILED: u32 = 110;
 
 /// `DosOpen` / `DosQueryFHState` access and flag bits.
 pub const OPEN_ACCESS_READONLY: u32 = 0x0000;
 pub const OPEN_ACCESS_WRITEONLY: u32 = 0x0001;
 pub const OPEN_ACCESS_READWRITE: u32 = 0x0002;
+/// The access-mode bits of an open mode (bits 0–2).
+pub const OPEN_ACCESS_MASK: u32 = 0x0007;
 pub const OPEN_FLAGS_NOINHERIT: u32 = 0x0080;
 pub const OPEN_FLAGS_NO_CACHE: u32 = 0x1000;
 pub const OPEN_FLAGS_FAIL_ON_ERROR: u32 = 0x2000;
@@ -1890,6 +1897,9 @@ pub const QSV_MAXPRMEM: u32 = 20;
 pub const QSV_MAXSHMEM: u32 = 21;
 pub const QSV_TIMER_INTERVAL: u32 = 22;
 pub const QSV_MAX_COMP_LENGTH: u32 = 23;
+/// The last `DosQuerySysInfo` index (`QSV_INT10ENABLED`, Open Watcom's
+/// `bsedos.h`); the ones past 23 read as 0.
+pub const QSV_MAX: u32 = 31;
 
 // WinMessageBox style flags (flStyle) — low 4 bits select the button set
 pub const MB_OK:               u32 = 0x0000;

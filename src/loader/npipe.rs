@@ -81,7 +81,9 @@ pub fn poll_revents(fd: RawFd, events: i16, ms: i32) -> i16 {
 /// Whether `name` is a local pipe name (`\PIPE\` followed by something).
 pub fn is_pipe_name(name: &str) -> bool {
     let n = name.replace('/', "\\");
-    n.len() > 6 && n[..6].eq_ignore_ascii_case("\\PIPE\\") && n.len() <= MAX_PIPE_NAME
+    // `get`, not slicing: byte 6 may lie inside a character decoded from
+    // the codepage (code review 2026-12-04: "C:\\äöü.txt" panicked DosOpen).
+    n.len() > 6 && n.get(..6).is_some_and(|p| p.eq_ignore_ascii_case("\\PIPE\\")) && n.len() <= MAX_PIPE_NAME
 }
 
 /// The registry key of a pipe name: upper case, backslashes.
@@ -1050,6 +1052,7 @@ mod tests {
         assert!(!is_pipe_name("\\PIPE\\"));
         assert!(!is_pipe_name("\\SEM32\\X"));
         assert!(!is_pipe_name(&format!("\\PIPE\\{}", "x".repeat(300))));
+        assert!(!is_pipe_name("C:\\äöü.txt"), "byte 6 inside a character");
         assert_eq!(pipe_key("\\pipe\\Ab"), "\\PIPE\\AB");
         assert_ne!(name_hash("\\PIPE\\A"), name_hash("\\PIPE\\B"));
     }

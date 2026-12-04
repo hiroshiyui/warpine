@@ -304,7 +304,7 @@ impl super::Loader {
             self.set_ldt_tile(base, limit, code);
             if !code {
                 seg16.insert(base / TILE_SIZE, super::seg16::Seg16 {
-                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1,
+                    reserved: 1, full: 0, last: u32::from(limit) + 1, flags: 0, huge: false, shared: false, uses: 1, loaded: true,
                 });
             }
         }

@@ -1366,14 +1366,18 @@ impl Snapshot {
     fn icon_scroll(&self) -> (i32, i32) {
         let (lo, hi) = self.extent();
         let h = self.frame().rows.3;
-        (hi - (self.origin().1 + h), (hi - lo - h).max(0))
+        // In i64: the origin and the icons' places are the program's (code
+        // review 2026-12-04: an origin near i32::MAX overflowed).
+        let (lo, hi, h, oy) = (i64::from(lo), i64::from(hi), i64::from(h), i64::from(self.origin().1));
+        (sat32(hi - (oy + h)), sat32((hi - lo - h).max(0)))
     }
 
     /// Icon view: the pels of workspace left of the work area, and the most.
     fn icon_xscroll(&self) -> (i32, i32) {
         let w = self.frame().rows.2;
         let (lo, hi) = icon_extent(self.xspan, w);
-        (self.origin().0 - lo, (hi - lo - w).max(0))
+        let (lo, hi, w, ox) = (i64::from(lo), i64::from(hi), i64::from(w), i64::from(self.origin().0));
+        (sat32(ox - lo), sat32((hi - lo - w).max(0)))
     }
 
     /// Details view: the panes of rows at `x`, `w` wide.
@@ -1618,12 +1622,12 @@ impl Loader {
         } else if fl_data & CFA_ULONG != 0 {
             self.guest_read::<u32>(at).map_or(String::new(), |v| v.to_string())
         } else if fl_data & CFA_DATE != 0 {
-            let (d, m, y) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at + 1).unwrap_or(0),
-                             self.guest_read::<u16>(at + 2).unwrap_or(0));
+            let (d, m, y) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at.wrapping_add(1)).unwrap_or(0),
+                             self.guest_read::<u16>(at.wrapping_add(2)).unwrap_or(0));
             format_date(d, m, y, loc.date_fmt, loc.date_sep as char)
         } else if fl_data & CFA_TIME != 0 {
-            let (h, m, s) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at + 1).unwrap_or(0),
-                             self.guest_read::<u8>(at + 2).unwrap_or(0));
+            let (h, m, s) = (self.guest_read::<u8>(at).unwrap_or(0), self.guest_read::<u8>(at.wrapping_add(1)).unwrap_or(0),
+                             self.guest_read::<u8>(at.wrapping_add(2)).unwrap_or(0));
             format_time(h, m, s, loc.time_fmt, loc.time_sep as char)
         } else {
             String::new()
@@ -1773,7 +1777,7 @@ impl Loader {
         for (i, &a) in addrs.iter().enumerate() {
             if let Some(mut m) = self.guest_slice_mut(a, size as usize) { m.fill(0); }
             let _ = self.guest_write::<u32>(a, cb);
-            let _ = self.guest_write::<u32>(a + next, addrs.get(i + 1).copied().unwrap_or(0));
+            let _ = self.guest_write::<u32>(a.wrapping_add(next), addrs.get(i + 1).copied().unwrap_or(0));
         }
         addrs[0]
     }
@@ -1908,9 +1912,19 @@ impl Loader {
                 let recs = if all { self.with_cnr(hwnd, |s, _| s.records.iter().map(|&(r, _)| r).collect::<Vec<_>>()) }
                            else { self.read_ptr_array(mp1, lo) };
                 let Some(recs) = recs else { return Some(minus1) };
+                // A direct edit of a record that goes ends first, discarded,
+                // so nothing is written through it once it is freed; target
+                // emphasis on it goes too (code review 2026-12-04).
+                let editing = self.with_cnr(hwnd, |s, _| s.edit.as_ref().map(|e| e.rec)).flatten();
+                if editing.is_some_and(|r| all || recs.contains(&r)) {
+                    self.cnr_close_edit(hwnd, false);
+                }
                 let Some(Ok(gone)) = self.with_cnr(hwnd, |s, _| {
                     let gone = s.removal(&recs)?;
                     s.remove(&gone);
+                    if matches!(s.target, Some(TargetEmph::Record(r) | TargetEmph::After(r)) if gone.contains(&r)) {
+                        s.target = None;
+                    }
                     Ok::<_, CnrError>(gone)
                 }) else { return Some(minus1) };
                 for &r in &gone {
@@ -2540,7 +2554,9 @@ impl Loader {
         if pgrid != 0 {
             // One GRIDSQUARE for each square of the grid: their marks.
             let Some(g) = self.cnr_grid(hwnd) else { return false };
-            let count = ((g.rows * g.cols) as usize).min(MAX_GRID_SQUARES);
+            // In i64: a window 2^20 wide with one-pel squares has 2^40
+            // (code review 2026-12-04: the i32 product overflowed).
+            let count = usize::try_from(i64::from(g.rows) * i64::from(g.cols)).unwrap_or(0).min(MAX_GRID_SQUARES);
             let mut unavail = HashSet::new();
             for k in 0..count as u32 {
                 let at = pgrid.wrapping_add(k * GRIDSQUARE_SIZE);
@@ -2569,10 +2585,10 @@ impl Loader {
     /// square (number, mark, rectangle in the container window).
     fn cnr_query_grid(&self, hwnd: u32, gi: u32) -> bool {
         let Some(g) = self.cnr_grid(hwnd) else { return false };
-        let count = g.rows * g.cols;
+        let count = u32::try_from(i64::from(g.rows) * i64::from(g.cols)).unwrap_or(u32::MAX);
         let w16 = |o: u32, v: i32| self.guest_write::<i16>(gi.wrapping_add(o), v.clamp(0, i32::from(i16::MAX)) as i16);
         if w16(GI_CX, g.square.0).and(w16(GI_CY, g.square.1)).and(w16(GI_ROWS, g.rows)).and(w16(GI_COLS, g.cols))
-            .and(self.guest_write::<u32>(gi.wrapping_add(GI_SQUARES), count as u32)).is_none() {
+            .and(self.guest_write::<u32>(gi.wrapping_add(GI_SQUARES), count)).is_none() {
             return false;
         }
         let Some(pgrid) = self.guest_read::<u32>(gi.wrapping_add(GI_PGRID)) else { return false };
@@ -3534,6 +3550,11 @@ impl Loader {
     pub(crate) fn container_record_attr(&self, rec: u32) -> u32 { self.rec_attr(rec) }
 }
 
+
+/// `v` within i32 (saturated).
+fn sat32(v: i64) -> i32 {
+    v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32
+}
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -4355,6 +4376,21 @@ mod tests {
         let esc = f.loader.dispatch_builtin_control(mle, WM_CHAR, KC_VIRTUALKEY, VK_ESC << WM_CHAR_VKEY_SHIFT);
         assert!(matches!(esc, ApiResult::Normal(1)));
         assert_eq!(f.notes().iter().map(|n| n.0).collect::<Vec<_>>(), vec![CN_ENDEDIT]);
+    }
+
+    /// Code review 2026-12-04: removing (and freeing) the record being
+    /// edited ends the edit at once, discarded, so the text is never
+    /// written through the freed record afterwards.
+    #[test]
+    fn removing_the_edited_record_ends_the_edit() {
+        let f = fixture(0);
+        f.set_view(CV_TEXT);
+        let r = f.named(&["old", "other"], 0);
+        assert_eq!(f.send(WM_BUTTON1DOWN, Fx::at(20, 1 + 198 - 9), KC_ALT << 16), 1);
+        f.notes();
+        assert_eq!(f.send(CM_REMOVERECORD, f.array(&[r[0]]), 1 | (u32::from(CMA_FREE) << 16)), 1, "one left");
+        assert_eq!(f.notes().iter().map(|n| n.0).collect::<Vec<_>>(), vec![CN_ENDEDIT], "discarded, not CN_REALLOCPSZ");
+        assert_eq!(f.send(CM_CLOSEEDIT, 0, 0), 0, "nothing open");
     }
 
     #[test]

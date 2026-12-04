@@ -249,11 +249,11 @@ impl super::Loader {
     fn write_key_info(&self, p: u32, ch: u8, scan: u8, status: u8, shift: u16) {
         if p == 0 { return; }
         self.guest_write::<u8>(p, ch);
-        self.guest_write::<u8>(p + 1, scan);
-        self.guest_write::<u8>(p + 2, status);
-        self.guest_write::<u8>(p + 3, 0);
-        self.guest_write::<u16>(p + 4, shift);
-        self.guest_write::<u32>(p + 6, 0);
+        self.guest_write::<u8>(p.wrapping_add(1), scan);
+        self.guest_write::<u8>(p.wrapping_add(2), status);
+        self.guest_write::<u8>(p.wrapping_add(3), 0);
+        self.guest_write::<u16>(p.wrapping_add(4), shift);
+        self.guest_write::<u32>(p.wrapping_add(6), 0);
     }
 
     /// KbdPeek (ordinal 22): the next key without taking it; a record of

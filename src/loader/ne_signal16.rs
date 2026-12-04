@@ -132,7 +132,7 @@ impl super::Loader {
     /// Push `words` (lowest address first) below SS:SP and jump to `to`.
     pub(crate) fn call16(&self, vcpu: &mut dyn VcpuBackend, to: Far, words: &[u16]) -> bool {
         let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
-        let Some(cs) = self.gdt_segment(to.0) else { return false };
+        let Some(cs) = self.user_code_segment(to.0) else { return false };
         let bytes = 2 * words.len() as u16;
         let sp = regs.rsp as u16;
         if sp < bytes { return false; }

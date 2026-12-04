@@ -109,7 +109,7 @@ impl super::Loader {
                         let bytes = prog_name.as_bytes();
                         let n = bytes.len().min(cb_objname as usize - 1);
                         self.guest_write_bytes(p_objname, &bytes[..n]);
-                        self.guest_write::<u8>(p_objname + n as u32, 0);
+                        self.guest_write::<u8>(p_objname.wrapping_add(n as u32), 0);
                     }
                     return ERROR_FILE_NOT_FOUND;
                 }
@@ -188,8 +188,10 @@ impl super::Loader {
                             Ok(status) => {
                                 let exit_code = self.shared.child_exit_code(host, status).unwrap_or(1);
                                 if p_res != 0 {
-                                    self.guest_write::<u32>(p_res, 0);
-                                    self.guest_write::<u32>(p_res + 4, exit_code);
+                                    // How it ended, as DosWaitChild reports
+                                    // it (code review 2026-12-04: always 0).
+                                    self.guest_write::<u32>(p_res, self.child_termination_code(child_pid, exit_code));
+                                    self.guest_write::<u32>(p_res.wrapping_add(4), exit_code);
                                 }
                                 NO_ERROR
                             }
@@ -205,7 +207,7 @@ impl super::Loader {
                             let bytes = prog_name.as_bytes();
                             let n = bytes.len().min(cb_objname as usize - 1);
                             self.guest_write_bytes(p_objname, &bytes[..n]);
-                            self.guest_write::<u8>(p_objname + n as u32, 0);
+                            self.guest_write::<u8>(p_objname.wrapping_add(n as u32), 0);
                         }
                         ERROR_FILE_NOT_FOUND
                     }
@@ -229,7 +231,14 @@ impl super::Loader {
                         let shared_out = self.shared.clone();
                         let mut proc_mgr = self.shared.process_mgr.lock_or_recover();
                         let pid = child_pid;
-                        proc_mgr.insert_child(pid, child);
+                        // EXEC_ASYNC / EXEC_BACKGROUND discard the result:
+                        // the child is forgotten once it ends (code review
+                        // 2026-12-04: such children filled the 16 slots).
+                        if exec_flag == EXEC_ASYNCRESULT {
+                            proc_mgr.insert_child(pid, child);
+                        } else {
+                            proc_mgr.insert_child_discarding(pid, child);
+                        }
                         if let Some(pipe) = stdout_pipe {
                             let relay = std::thread::spawn(move || relay_pipe_to_vio(pipe, shared_out));
                             proc_mgr.add_relay_thread(pid, relay);
@@ -239,7 +248,7 @@ impl super::Loader {
                         // (CP Reference, EXEC_ASYNC / EXEC_ASYNCRESULT).
                         if p_res != 0 {
                             self.guest_write::<u32>(p_res, pid);
-                            self.guest_write::<u32>(p_res + 4, 0);
+                            self.guest_write::<u32>(p_res.wrapping_add(4), 0);
                         }
                         NO_ERROR
                     }
@@ -319,7 +328,7 @@ impl super::Loader {
                 let code = status;
                 if p_res != 0 {
                     self.guest_write::<u32>(p_res, self.child_termination_code(target_pid, code));
-                    self.guest_write::<u32>(p_res + 4, code);
+                    self.guest_write::<u32>(p_res.wrapping_add(4), code);
                 }
                 self.guest_write::<u32>(p_pid, target_pid);
                 return NO_ERROR;
@@ -336,7 +345,7 @@ impl super::Loader {
                     drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
                     if p_res != 0 {
                         self.guest_write::<u32>(p_res, self.child_termination_code(pid, code as u32));
-                        self.guest_write::<u32>(p_res + 4, code as u32);
+                        self.guest_write::<u32>(p_res.wrapping_add(4), code as u32);
                     }
                     self.guest_write::<u32>(p_pid, pid);
                     NO_ERROR
@@ -358,7 +367,7 @@ impl super::Loader {
                         drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
                         if p_res != 0 {
                             self.guest_write::<u32>(p_res, self.child_termination_code(pid, code as u32));
-                            self.guest_write::<u32>(p_res + 4, code as u32);
+                            self.guest_write::<u32>(p_res.wrapping_add(4), code as u32);
                         }
                         self.guest_write::<u32>(p_pid, pid);
                         return NO_ERROR;
@@ -568,6 +577,31 @@ mod tests {
         let pid = mgr.add_child(child);
         assert!(pid >= 100);
         assert!(mgr.children.contains_key(&pid));
+    }
+
+    /// Code review 2026-12-04: an ended child whose result is discarded
+    /// (EXEC_ASYNC, EXEC_BACKGROUND) is forgotten and no longer counts; one
+    /// whose result is kept (EXEC_ASYNCRESULT) stays for DosWaitChild but
+    /// does not count as running either.
+    #[test]
+    fn ended_children_with_discarded_results_are_reaped() {
+        let mut mgr = ProcessManager::new();
+        mgr.insert_child_discarding(200, std::process::Command::new("true").spawn().unwrap());
+        mgr.insert_child(201, std::process::Command::new("true").spawn().unwrap());
+        mgr.insert_child(202, std::process::Command::new("sleep").arg("5").spawn().unwrap());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut ended = Vec::new();
+        let running = loop {
+            let (e, running) = mgr.reap_discarded();
+            ended.extend(e);
+            if (ended.len() == 1 && running == 1) || std::time::Instant::now() > deadline { break running; }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        };
+        assert_eq!(ended.len(), 1);
+        assert!(!mgr.children.contains_key(&200), "forgotten");
+        assert!(mgr.children.contains_key(&201), "kept for DosWaitChild");
+        assert_eq!(running, 1, "only the sleeping one runs");
+        let _ = mgr.take_child(202).map(|mut c| { let _ = c.kill(); c.wait() });
     }
 
     #[test]

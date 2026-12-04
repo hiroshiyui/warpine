@@ -721,15 +721,21 @@ pub fn check_mux_attr(attr: u32) -> Result<bool, u32> {
     }
 }
 
+#[derive(Debug, Clone)]
 pub struct QueueEntry {
-    pub data: Vec<u8>,
+    /// The writer's `pbData` and `cbData`, given to the reader as they are
+    /// (code review 2026-12-04: each read copied the data into a block
+    /// nobody freed, and a pointer passed with a count of 0 came back as
+    /// another address). A queue belongs to its process, so the address
+    /// is the reader's too.
+    pub addr: u32,
+    pub len: u32,
     pub event: u32,
     pub priority: u32,
     /// Its element code (DosPeekQueue, DosReadQueue), unique in its queue.
     pub id: u32,
-    /// The guest copy DosPeekQueue made of it, which DosReadQueue gives
-    /// too (one per element).
-    pub buffer: Option<u32>,
+    /// The writer's process id (`REQUESTDATA.pid`).
+    pub pid: u32,
 }
 
 impl OS2Queue {
@@ -748,12 +754,9 @@ impl OS2Queue {
     }
 }
 
-/// The largest element `DosWriteQueue` copies.
-pub const MAX_QUEUE_ELEMENT: u32 = 64 * 1024 * 1024;
-/// The most elements, and bytes, one queue holds (Warpine's limits; OS/2
-/// bounds a queue by the memory its writers share).
+/// The most elements one queue holds (Warpine's limit; OS/2 bounds a queue
+/// by the memory of its elements' records).
 pub const MAX_QUEUE_ITEMS: usize = 1 << 16;
-pub const MAX_QUEUE_BYTES: usize = 256 * 1024 * 1024;
 
 pub struct OS2Queue {
     pub name: String,
@@ -839,7 +842,7 @@ mod tests {
             let q = qm.get(h).unwrap();
             let mut q = q.lock().unwrap();
             for (i, &p) in prios.iter().enumerate() {
-                q.insert(QueueEntry { data: vec![], event: i as u32, priority: p, id: i as u32 + 1, buffer: None });
+                q.insert(QueueEntry { addr: 0, len: 0, event: i as u32, priority: p, id: i as u32 + 1, pid: 1 });
             }
             q.items.iter().map(|e| e.event).collect::<Vec<_>>()
         };

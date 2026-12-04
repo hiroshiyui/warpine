@@ -176,7 +176,7 @@ impl VcpuBackend for KvmVcpu {
             Err(e) => return Err(e.to_string()),
         };
         match exit {
-            VcpuExit::Debug(_) => Ok(VmExit::Debug),
+            VcpuExit::Debug(d) => Ok(VmExit::Debug(d.exception)),
             VcpuExit::Hlt     => Ok(VmExit::Hlt),
             VcpuExit::MmioRead(addr, data) => {
                 // Fill the KVM-owned read buffer with zeros before returning;

@@ -460,6 +460,9 @@ impl super::Loader {
     }
 
     /// Returns a checked raw pointer into guest memory, or `None` if OOB.
+    /// Tests only: it skips the protected-memory and page checks every
+    /// other accessor makes (code review 2026-12-04).
+    #[cfg(test)]
     pub fn guest_ptr(&self, offset: u32, len: usize) -> Option<*mut u8> {
         if !self.shared.guest_mem.arena_allows(offset, len, false) {
             return None;

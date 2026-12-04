@@ -597,7 +597,7 @@ impl super::Loader {
 
     /// The `cb` and `type` of a `VioGetState` / `VioSetState` request.
     fn vio_state_header(&self, p: u32) -> Option<(u16, u16)> {
-        Some((self.guest_read::<u16>(p)?, self.guest_read::<u16>(p + 2)?))
+        Some((self.guest_read::<u16>(p)?, self.guest_read::<u16>(p.wrapping_add(2))?))
     }
 
     /// VioGetState (ordinal 49): the request at `p_state` (`cb`, `type`, …):

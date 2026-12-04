@@ -2164,6 +2164,9 @@ fn test_queue() {
     assert!(out.contains("DosCreateQueue rc=0"), "queue create:\n{out}");
     assert!(out.contains("DosReadQueue rc=0"),   "queue read:\n{out}");
     assert!(out.contains("msg='Queue Message'"), "queue message:\n{out}");
+    assert!(out.contains("same pointer: yes"), "the writer's pointer:\n{out}");
+    assert!(out.contains("writer pid: yes"), "REQUESTDATA.pid:\n{out}");
+    assert!(out.contains("value passed: yes"), "a count of 0:\n{out}");
 }
 
 /// ne_ring_test (ADR-0113): a 16-bit program runs at ring 3, its data and
@@ -5414,6 +5417,35 @@ fn inf_panel_reads_the_books_codepage() {
     assert!(ok, "wipfc compiled the book");
     let out = Command::new(warpine()).arg("--inf-panel").arg(dir.path().join("ja.inf")).arg("0").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&out.stdout), "== 0: 日本語\n日本語のヘルプです。\n\n");
+}
+
+/// device_test: DosOpen of NUL (also C:\NUL.TXT), CON and KBD$, and of a
+/// file name whose seventh byte lies inside a codepage character (code
+/// review 2026-12-04: device names failed with ERROR_INVALID_PARAMETER and
+/// such a name ended the process).
+#[test]
+fn test_dos_open_of_devices_and_non_ascii_names() {
+    const SAMPLE: &str = "samples/device_test/device_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 30);
+    assert!(!out.contains("FAIL"), "{out}");
+    assert!(out.contains("device_test: done 17/17"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
+/// search_test: DosFindFirst / DosFindNext return what did not fit the
+/// buffer in later calls, honour *phdir (HDIR_SYSTEM reused, numbers reused
+/// once closed, no handle kept by a failed search), DosDeleteDir refuses
+/// the root and the current directory, and another handle's locked range
+/// refuses DosRead / DosWrite (code review 2026-12-04).
+#[test]
+fn test_searches_directory_removal_and_locked_ranges() {
+    const SAMPLE: &str = "samples/search_test/search_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 60);
+    assert!(!out.contains("FAIL"), "{out}");
+    assert!(out.contains("search_test: done 21/21"), "{out}");
+    assert_eq!(code, 0, "{out}");
 }
 
 /// largefile_test: a sparse file grown past 4 GB, data written and read

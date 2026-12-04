@@ -313,21 +313,21 @@ impl super::Loader {
         if p_ctry_info != 0 && write_size > 0 {
             // Zero-fill only the bytes we're allowed to write
             for i in 0..write_size {
-                self.guest_write::<u8>(p_ctry_info + i, 0);
+                self.guest_write::<u8>(p_ctry_info.wrapping_add(i), 0);
             }
             // Write fields from host locale, only if they fit within cb
             if write_size >= 4 { self.guest_write::<u32>(p_ctry_info, locale.country); }
-            if write_size >= 8 { self.guest_write::<u32>(p_ctry_info + 4, locale.codepage); }
-            if write_size >= 12 { self.guest_write::<u32>(p_ctry_info + 8, locale.date_fmt); }
-            if write_size >= 17 { self.guest_write_bytes(p_ctry_info + 12, &locale.currency); }
-            if write_size >= 19 { self.guest_write_bytes(p_ctry_info + 17, &[locale.thousands_sep, 0]); }
-            if write_size >= 21 { self.guest_write_bytes(p_ctry_info + 19, &[locale.decimal_sep, 0]); }
-            if write_size >= 23 { self.guest_write_bytes(p_ctry_info + 21, &[locale.date_sep, 0]); }
-            if write_size >= 25 { self.guest_write_bytes(p_ctry_info + 23, &[locale.time_sep, 0]); }
-            if write_size >= 26 { self.guest_write::<u8>(p_ctry_info + 25, locale.currency_fmt); }
-            if write_size >= 27 { self.guest_write::<u8>(p_ctry_info + 26, locale.decimal_places); }
-            if write_size >= 28 { self.guest_write::<u8>(p_ctry_info + 27, locale.time_fmt); }
-            if write_size >= 34 { self.guest_write_bytes(p_ctry_info + 32, &[locale.data_sep, 0]); }
+            if write_size >= 8 { self.guest_write::<u32>(p_ctry_info.wrapping_add(4), locale.codepage); }
+            if write_size >= 12 { self.guest_write::<u32>(p_ctry_info.wrapping_add(8), locale.date_fmt); }
+            if write_size >= 17 { self.guest_write_bytes(p_ctry_info.wrapping_add(12), &locale.currency); }
+            if write_size >= 19 { self.guest_write_bytes(p_ctry_info.wrapping_add(17), &[locale.thousands_sep, 0]); }
+            if write_size >= 21 { self.guest_write_bytes(p_ctry_info.wrapping_add(19), &[locale.decimal_sep, 0]); }
+            if write_size >= 23 { self.guest_write_bytes(p_ctry_info.wrapping_add(21), &[locale.date_sep, 0]); }
+            if write_size >= 25 { self.guest_write_bytes(p_ctry_info.wrapping_add(23), &[locale.time_sep, 0]); }
+            if write_size >= 26 { self.guest_write::<u8>(p_ctry_info.wrapping_add(25), locale.currency_fmt); }
+            if write_size >= 27 { self.guest_write::<u8>(p_ctry_info.wrapping_add(26), locale.decimal_places); }
+            if write_size >= 28 { self.guest_write::<u8>(p_ctry_info.wrapping_add(27), locale.time_fmt); }
+            if write_size >= 34 { self.guest_write_bytes(p_ctry_info.wrapping_add(32), &[locale.data_sep, 0]); }
         }
         if pcb_actual != 0 {
             self.guest_write::<u32>(pcb_actual, info_size);
@@ -368,7 +368,7 @@ impl super::Loader {
         let cb = cb.min(u32::MAX - p_str);
         let mut i = 0u32;
         while i < cb {
-            let Some(b) = self.guest_read::<u8>(p_str + i) else { break };
+            let Some(b) = self.guest_read::<u8>(p_str.wrapping_add(i)) else { break };
 
             if is_dbcs_lead_byte(b, cp) && i + 1 < cb {
                 // DBCS pair: read trail byte and attempt Unicode case mapping.
@@ -381,7 +381,7 @@ impl super::Loader {
                         if is_single && upper_ch != ch {
                             let encoded = super::codepage::cp_encode(&upper_ch.to_string(), cp);
                             if encoded.len() == 2 {
-                                let _ = self.guest_write::<u8>(p_str + i, encoded[0]);
+                                let _ = self.guest_write::<u8>(p_str.wrapping_add(i), encoded[0]);
                                 let _ = self.guest_write::<u8>(p_str + i + 1, encoded[1]);
                             }
                         }
@@ -394,7 +394,7 @@ impl super::Loader {
             // SBCS byte (or orphaned DBCS lead at end of buffer).
             let upper = cp_map_case_upper(b, cp);
             if upper != b {
-                let _ = self.guest_write::<u8>(p_str + i, upper);
+                let _ = self.guest_write::<u8>(p_str.wrapping_add(i), upper);
             }
             i += 1;
         }
@@ -487,7 +487,7 @@ impl super::Loader {
                     let bytes = name.as_bytes();
                     let copy_len = bytes.len().min(cb_fail_name as usize - 1);
                     self.guest_write_bytes(psz_fail_name, &bytes[..copy_len]);
-                    self.guest_write::<u8>(psz_fail_name + copy_len as u32, 0);
+                    self.guest_write::<u8>(psz_fail_name.wrapping_add(copy_len as u32), 0);
                 }
                 if phmod != 0 { self.guest_write::<u32>(phmod, 0); }
                 ApiResult::Normal(ERROR_MOD_NOT_FOUND)
@@ -652,8 +652,9 @@ impl super::Loader {
         let bytes = super::codepage::cp_encode(&Self::apply_edit_name(&source, &edit), cp);
         if psz_target == 0 { return ERROR_INVALID_PARAMETER; }
         if bytes.len() + 1 > cb_target as usize { return ERROR_BUFFER_OVERFLOW; }
-        self.guest_write_bytes(psz_target, &bytes);
-        self.guest_write::<u8>(psz_target + bytes.len() as u32, 0);
+        let mut out = bytes;
+        out.push(0);
+        if self.guest_write_bytes(psz_target, &out).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -904,10 +905,14 @@ impl super::Loader {
         if p_buf == 0 { return ERROR_INVALID_FUNCTION; }
 
         // Resolve drive index (0 = current default)
+        // 1 = A: … 26 = Z: (code review 2026-12-04: 259 was cut to C:).
         let drive_idx = if drive == 0 {
             self.shared.drive_mgr.lock_or_recover().current_disk()
         } else {
-            (drive - 1) as u8
+            match u8::try_from(drive - 1) {
+                Ok(d) if d < 26 => d,
+                _ => return ERROR_INVALID_DRIVE,
+            }
         };
 
         let dm = self.shared.drive_mgr.lock_or_recover();
@@ -926,8 +931,8 @@ impl super::Loader {
                 self.guest_write::<u32>(p_buf,      info.id_filesystem);
                 self.guest_write::<u32>(p_buf +  4, info.sectors_per_unit);
                 self.guest_write::<u32>(p_buf +  8, info.total_units);
-                self.guest_write::<u32>(p_buf + 12, info.available_units);
-                self.guest_write::<u16>(p_buf + 16, info.bytes_per_sector);
+                self.guest_write::<u32>(p_buf.wrapping_add(12), info.available_units);
+                self.guest_write::<u16>(p_buf.wrapping_add(16), info.bytes_per_sector);
                 NO_ERROR
             }
             2 => {
@@ -943,8 +948,8 @@ impl super::Loader {
                 self.guest_write::<u32>(p_buf, info.serial_number);
                 let label = info.label.as_bytes();
                 let label_len = label.len().min(11) as u8;
-                self.guest_write::<u8>(p_buf + 4, label_len);
-                self.guest_write_bytes(p_buf + 5, &label[..label_len as usize]);
+                self.guest_write::<u8>(p_buf.wrapping_add(4), label_len);
+                self.guest_write_bytes(p_buf.wrapping_add(5), &label[..label_len as usize]);
                 // NUL-terminate
                 self.guest_write::<u8>(p_buf + 5 + label_len as u32, 0);
                 NO_ERROR
@@ -968,6 +973,8 @@ impl super::Loader {
         } else {
             b'A' + dm.current_disk()
         };
+        // A letter, not "1:" (code review 2026-12-04: it underflowed).
+        if !drive_letter.is_ascii_uppercase() { return ERROR_INVALID_DRIVE; }
         let drive_idx = drive_letter - b'A';
 
         // Get filesystem name from the backend
@@ -995,11 +1002,11 @@ impl super::Loader {
         if p_buf != 0 {
             // FSQBUFFER2 layout: lengths first, then variable-length strings
             self.guest_write::<u16>(p_buf, 3);  // +0: iType = 3 (local drive)
-            self.guest_write::<u16>(p_buf + 2, dev_name_bytes.len() as u16); // +2: cbName
-            self.guest_write::<u16>(p_buf + 4, fsd_name_bytes.len() as u16); // +4: cbFSDName
-            self.guest_write::<u16>(p_buf + 6, 0); // +6: cbFSAData = 0
+            self.guest_write::<u16>(p_buf.wrapping_add(2), dev_name_bytes.len() as u16); // +2: cbName
+            self.guest_write::<u16>(p_buf.wrapping_add(4), fsd_name_bytes.len() as u16); // +4: cbFSDName
+            self.guest_write::<u16>(p_buf.wrapping_add(6), 0); // +6: cbFSAData = 0
             // +8: szName (null-terminated)
-            self.guest_write_bytes(p_buf + 8, dev_name_bytes);
+            self.guest_write_bytes(p_buf.wrapping_add(8), dev_name_bytes);
             self.guest_write::<u8>(p_buf + 8 + dev_name_bytes.len() as u32, 0);
             // +8+cbName+1: szFSDName (null-terminated)
             let fsd_off = p_buf + 8 + dev_name_bytes.len() as u32 + 1;
@@ -1096,9 +1103,17 @@ impl super::Loader {
         if i_start == 0 || i_last < i_start {
             return ERROR_INVALID_LEVEL;
         }
-        let count = (i_last - i_start + 1) as usize;
-        if cb_buf < (count * 4) as u32 {
+        // Past the last index (code review 2026-12-04: 0xFFFFFFFF looped
+        // four billion times).
+        if i_last > QSV_MAX {
+            return ERROR_INVALID_PARAMETER;
+        }
+        let count = i_last - i_start + 1;
+        if cb_buf < count * 4 {
             return ERROR_BUFFER_OVERFLOW;
+        }
+        if p_buf.checked_add(count * 4).is_none() {
+            return ERROR_INVALID_PARAMETER;
         }
         // One reading for both halves, so they cannot straddle a carry.
         let time = self.shared.clock.now_secs().max(0) as u64;
@@ -1133,7 +1148,7 @@ impl super::Loader {
                 _ => 0, // unknown index
             };
             let offset = (idx - i_start) * 4;
-            self.guest_write::<u32>(p_buf + offset, val);
+            self.guest_write::<u32>(p_buf.wrapping_add(offset), val);
         }
         NO_ERROR
     }
@@ -1255,34 +1270,16 @@ impl super::Loader {
     /// `\0`.  On success, writes the guest pointer to the value substring
     /// into *ppszValue and returns NO_ERROR.
     pub fn dos_scan_env(&self, psz_name: u32, pp_value: u32) -> u32 {
-        let name = self.read_guest_string(psz_name);
-        debug!("  DosScanEnv('{}')", name);
+        /// Longest variable name looked for.
+        const MAX_ENV_NAME: usize = 1024;
+        let Some(name) = self.guest_cstr(psz_name, MAX_ENV_NAME) else { return ERROR_INVALID_PARAMETER };
+        debug!("  DosScanEnv('{}')", String::from_utf8_lossy(&name));
         if name.is_empty() { return ERROR_ENVVAR_NOT_FOUND; }
-
-        // PIB.pib_pchenv is at PIB_BASE + 0x10
-        let env_addr = match self.guest_read::<u32>(super::constants::PIB_BASE + 0x10) {
-            Some(a) => a,
-            None => return ERROR_ENVVAR_NOT_FOUND,
-        };
-
-        // Scan the double-null–terminated environment block.
-        let mut cursor = env_addr;
-        loop {
-            let entry = self.read_guest_string(cursor);
-            if entry.is_empty() { break; } // double-null: end of block
-
-            // Find `NAME=VALUE` — compare the prefix including the '='
-            let prefix = format!("{}=", name);
-            if entry.to_ascii_uppercase().starts_with(&prefix.to_ascii_uppercase()) {
-                // Write the guest pointer to the value part into *ppszValue
-                let value_offset = cursor + prefix.len() as u32;
-                self.guest_write::<u32>(pp_value, value_offset);
-                return NO_ERROR;
-            }
-            cursor += entry.len() as u32 + 1; // skip past the NUL terminator
+        match self.environment_entry(&name) {
+            Some((value_at, _)) if self.guest_write::<u32>(pp_value, value_at).is_some() => NO_ERROR,
+            Some(_) => ERROR_INVALID_PARAMETER,
+            None => ERROR_ENVVAR_NOT_FOUND,
         }
-
-        ERROR_ENVVAR_NOT_FOUND
     }
 
     /// DosSetPriority (ordinal 236): set thread/process priority.
@@ -1775,6 +1772,21 @@ mod tests {
         assert_eq!(loader.dos_query_sys_info(first, last, buf, n * 4),
                    super::super::constants::NO_ERROR);
         (0..n).map(|i| loader.guest_read::<u32>(buf + i * 4).unwrap()).collect()
+    }
+
+    /// Code review 2026-12-04: indexes past QSV_MAX are refused at once,
+    /// and a drive number past Z: is no drive.
+    #[test]
+    fn sys_info_and_fs_info_bound_their_arguments() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let buf = loader.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
+        assert_eq!(loader.dos_query_sys_info(1, u32::MAX, buf, u32::MAX), ERROR_INVALID_PARAMETER);
+        assert_eq!(query_sys_info(&loader, QSV_MAX, QSV_MAX), [0], "the last index");
+        assert_eq!(loader.dos_query_fs_info(259, 1, buf, 64), ERROR_INVALID_DRIVE, "not C:");
+        assert_eq!(loader.dos_query_fs_info(27, 1, buf, 64), ERROR_INVALID_DRIVE);
+        loader.guest_write_bytes(buf + 0x100, b"1:\0").unwrap();
+        assert_eq!(loader.dos_query_fs_attach(buf + 0x100, 0, 1, buf, buf + 0x200), ERROR_INVALID_DRIVE);
     }
 
     #[test]

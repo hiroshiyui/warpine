@@ -13,10 +13,17 @@
 /// Covers only the cases that `run_vcpu` actually handles.  Unrecognised
 /// exits are reported as [`VmExit::Other`] so the loop can log and terminate
 /// without knowing every possible hypervisor-specific exit code.
+/// `VmExit::Debug`'s vector of a single step or debug-register stop.
+pub const DB_VECTOR: u32 = 1;
+/// `VmExit::Debug`'s vector of an INT 3.
+pub const BP_VECTOR: u32 = 3;
+
 #[derive(Debug)]
 pub enum VmExit {
-    /// Software breakpoint (INT 3) or hardware debug event.
-    Debug,
+    /// Software breakpoint (INT 3) or hardware debug event, with its
+    /// exception vector: `BP_VECTOR` for an INT 3 (RIP at the INT 3),
+    /// `DB_VECTOR` for a single step or a debug register.
+    Debug(u32),
     /// Guest executed HLT.
     Hlt,
     /// Guest read from an unmapped MMIO address.
@@ -304,12 +311,12 @@ pub mod mock {
     #[test]
     fn a_kick_interrupts_the_next_run_once() {
         let mut vcpu = MockVcpu::new();
-        vcpu.push_exit(VmExit::Debug);
+        vcpu.push_exit(VmExit::Debug(BP_VECTOR));
         let kicker = vcpu.kicker();
         kicker.kick();
         kicker.kick();
         assert!(matches!(vcpu.run(), Ok(VmExit::Interrupted)));
-        assert!(matches!(vcpu.run(), Ok(VmExit::Debug)), "kicks before the exit count once");
+        assert!(matches!(vcpu.run(), Ok(VmExit::Debug(_))), "kicks before the exit count once");
         assert_eq!(vcpu.kick.kicks.load(Ordering::SeqCst), 2);
     }
 }

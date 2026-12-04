@@ -6,8 +6,8 @@
 //!
 //! Prototypes and structures from Open Watcom's 16-bit `bsedos.h`; the
 //! 32-bit calls do the work. Queue handles fit a USHORT; a writer's element
-//! is its far pointer made flat (the 32-bit queue copies it), and a reader
-//! gets the element in a 16-bit segment of its own (`DosAllocSeg`'s), as a
+//! is its far pointer made flat (the 32-bit queue passes it on), and a reader
+//! gets a copy of the element in a 16-bit segment of its own (`DosAllocSeg`'s), as a
 //! far pointer; `QUEUERESULT` is two USHORTs (process, event code).
 //! `COUNTRYCODE` is two USHORTs, and the 16-bit `COUNTRYINFO` has USHORT
 //! `country`, `codepage` and `fsDateFmt` before the 32-bit layout's rest.
@@ -17,7 +17,6 @@
 //! as `DosSetProcCp` does.
 
 use super::constants::*;
-use super::mutex_ext::MutexExt;
 use super::ne_file16::{NeArgs, S_BUF, S_OUT1, S_OUT2};
 
 /// The 16-bit `COUNTRYINFO` (38 bytes) and the 32-bit one (44).
@@ -30,9 +29,9 @@ impl super::Loader {
     /// A 16-bit `COUNTRYCODE` at `p` as a 32-bit one at `to` (0 stays 0).
     fn country_code32(&self, p: u32, to: u32) -> u32 {
         if p == 0 { return 0; }
-        let (c, cp) = (self.guest_read::<u16>(p).unwrap_or(0), self.guest_read::<u16>(p + 2).unwrap_or(0));
+        let (c, cp) = (self.guest_read::<u16>(p).unwrap_or(0), self.guest_read::<u16>(p.wrapping_add(2)).unwrap_or(0));
         let _ = self.guest_write::<u32>(to, u32::from(c));
-        let _ = self.guest_write::<u32>(to + 4, u32::from(cp));
+        let _ = self.guest_write::<u32>(to.wrapping_add(4), u32::from(cp));
         to
     }
 
@@ -42,9 +41,14 @@ impl super::Loader {
     /// the 16-bit results.
     fn queue_result16(&self, s: u32, p_req: u32, p_cb: u32, pp_buf: u32, p_pri: u32) -> u32 {
         let flat = self.guest_read::<u32>(s + S_OUT1).unwrap_or(0);
-        let len = self.guest_read::<u32>(s + S_OUT2).unwrap_or(0);
+        // A 16-bit program sees at most 65535 bytes of an element (its
+        // count is a USHORT and the copy one segment; code review
+        // 2026-12-04: a longer one, from a 32-bit writer, was copied whole
+        // into a segment of its length modulo 64 KB; unverified).
+        let len = self.guest_read::<u32>(s + S_OUT2).unwrap_or(0).min(u32::from(u16::MAX));
+        // The data stays the writer's (a queue passes its pointer): copied,
+        // never freed here.
         let data = self.guest_read_bytes(flat, len as usize).unwrap_or_default();
-        self.shared.mem_mgr.lock_or_recover().free(flat);
         // The segment for the element (at least one byte).
         let rc = self.dos_alloc_seg16(len.max(1) as u16, s + S_BUF + 12, 0);
         if rc != NO_ERROR { return rc; }
@@ -56,7 +60,7 @@ impl super::Loader {
             let pid = self.guest_read::<u32>(s + S_BUF).unwrap_or(0);
             let event = self.guest_read::<u32>(s + S_BUF + 4).unwrap_or(0);
             let _ = self.guest_write::<u16>(p_req, pid as u16);
-            let _ = self.guest_write::<u16>(p_req + 2, event as u16);
+            let _ = self.guest_write::<u16>(p_req.wrapping_add(2), event as u16);
         }
         if p_pri != 0 { let _ = self.guest_write::<u8>(p_pri, self.guest_read::<u8>(s + S_BUF + 8).unwrap_or(0)); }
         NO_ERROR
@@ -177,6 +181,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::mutex_ext::MutexExt;
 
     #[test]
     fn country_info_narrows_its_first_three_fields() {
@@ -190,5 +195,25 @@ mod tests {
         assert_eq!(l.ne_nls_call(3, &NeArgs { loader: &l, base: 0x5000 }), Some(NO_ERROR));
         assert_eq!(l.guest_read::<u16>(0x0003_0200), Some(COUNTRYINFO16 as u16));
         assert_eq!(l.guest_read::<u16>(0x0003_0100), Some(l.shared.locale.country as u16), "country, a USHORT");
+    }
+
+    /// Code review 2026-12-04: an element longer than 64 KB (from a 32-bit
+    /// writer) is cut to 65535 bytes, never copied past its segment.
+    #[test]
+    fn a_long_element_stays_inside_its_segment() {
+        let l = super::super::Loader::new_mock();
+        let s = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
+        let flat = l.shared.mem_mgr.lock_or_recover().alloc(100_000).unwrap();
+        l.guest_write_bytes(flat, &vec![0xAB; 100_000]).unwrap();
+        l.guest_write::<u32>(s + S_OUT1, flat).unwrap();
+        l.guest_write::<u32>(s + S_OUT2, 100_000).unwrap();
+        let (p_cb, pp_buf) = (s + 0x800, s + 0x804);
+        assert_eq!(l.queue_result16(s, 0, p_cb, pp_buf, 0), NO_ERROR);
+        assert_eq!(l.guest_read::<u16>(p_cb), Some(u16::MAX));
+        let sel = (l.guest_read::<u32>(pp_buf).unwrap() >> 16) as u16;
+        let seg = l.gdt_segment(sel).expect("its segment");
+        assert_eq!(seg.limit, 0xFFFE, "65535 bytes");
+        assert_eq!(l.guest_read::<u8>(seg.base as u32 + 0xFFFE), Some(0xAB));
+        assert_eq!(l.guest_read::<u8>(seg.base as u32 + 0xFFFF), Some(0), "nothing past it");
     }
 }

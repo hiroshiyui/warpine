@@ -6,6 +6,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Presentation Manager
 
+- **Queues, windows and DDE** (code review 2026-12-04): a post or timer for `HWND_DESKTOP` / `HWND_OBJECT` (or a window made before any queue) goes to the queue of the lowest-numbered thread that has one; a program has at most 65,536 windows (`PMERR_INSUFFICIENT_MEMORY`); `WinDefWindowProc` lets go of a `DDEINIT` another program gave with `WM_DDE_INITIATE` / `WM_DDE_INITIATEACK` (a program's own are left alone); a `WinCreateMenu` template whose size field is below 10 reads 4096 bytes.
 - **Scroll bars**: the keys a focused bar takes (the arrows along its axis, Page Up / Page Down on both kinds, no Home / End), `SB_ENDSCROLL` on the key's release; the tracking outline's look without `SBS_AUTOTRACK`.
 - **Pointers**: which controls send `WM_CONTROLPOINTER` (every built-in control class but frames, menus and title bars), the I-beam only for entry fields and MLEs; the sizing border's hit width (the renderer's 6 pels) for the sizing arrows.
 - **Keyboard menus** (ADR-0117): F10 highlighting without dropping, Alt's release as the toggle, the keys and the items they skip, F1's `WM_HELP` mp1 = 0 and that F1 is a system accelerator; `WM_INITMENU` / `WM_MENUEND` with `FID_MENU` for the bar and the bar item's id for a pull-down, the menu bar's handle in mp2 for pull-downs (which are no windows in Warpine), and `WM_MENUSELECT(FALSE)` on every highlight change.
@@ -207,8 +208,11 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Kernel and processes
 
+- **16-bit queue elements over 64 KB** (code review 2026-12-04): a 16-bit reader gets the first 65535 bytes of an element a 32-bit writer made longer, and that count.
+- **Searches and directory removal** (code review 2026-12-04): a `*phdir` that is neither `HDIR_SYSTEM` nor an open search starts a new handle (not `ERROR_INVALID_HANDLE`); a reused search is ended before the new one starts, also when that fails; new handles are the lowest free number from 2; `DosDeleteDir` of a drive's root is `ERROR_ACCESS_DENIED`; a lock taken through a read-only handle is a shared lock, so it does not stop other handles' reads.
+- **Devices opened by `DosOpen`** (code review 2026-12-04): `CON` opened read-only is the keyboard, otherwise the screen; `CLOCK$` is refused with `ERROR_ACCESS_DENIED`; the action reported is `FILE_EXISTED`; `NUL`'s device attribute word is 4 (`DEV_NUL`) without the character-device bit, like the console's 3.
 - **Session clock** (ADR-0039 addendum): one offset per session in the shared semaphore segment, seeded by the process that creates the segment; a process without the segment keeps a clock of its own.
-- **Queue limits**: a queue holds at most 65,536 elements and 256 MB of copied data, and `DosWriteQueue` answers `ERROR_QUE_NO_MEMORY` past either (OS/2 bounds a queue by the shared memory its writers allocate; Warpine copies elements, so it sets limits of its own).
+- **Queue limits**: a queue holds at most 65,536 elements, and `DosWriteQueue` answers `ERROR_QUE_NO_MEMORY` past that (OS/2 bounds a queue by the memory of its element records). The reader gets the writer's own address and count, as on OS/2 (a queue belongs to its process, so the address is the reader's too).
 - **Exit lists**:
   - the 5 s grace even when a handler continues;
   - a routine that returns, calls `DosExit` or faults counting as `EXLST_EXIT`;

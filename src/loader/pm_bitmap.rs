@@ -108,15 +108,15 @@ impl super::Loader {
     fn write_header(&self, addr: u32, len: u32, (cx, cy): (u32, u32), planes: u16, bits: u16) -> Option<()> {
         self.guest_write_bytes(addr.checked_add(4)?, &vec![0; len as usize - 4])?;
         if len == OLD_HEADER_LEN {
-            self.guest_write::<u16>(addr + 4, cx as u16)?;
-            self.guest_write::<u16>(addr + 6, cy as u16)?;
-            self.guest_write::<u16>(addr + 8, planes)?;
-            self.guest_write::<u16>(addr + 10, bits)
+            self.guest_write::<u16>(addr.wrapping_add(4), cx as u16)?;
+            self.guest_write::<u16>(addr.wrapping_add(6), cy as u16)?;
+            self.guest_write::<u16>(addr.wrapping_add(8), planes)?;
+            self.guest_write::<u16>(addr.wrapping_add(10), bits)
         } else {
-            self.guest_write::<u32>(addr + 4, cx)?;
-            self.guest_write::<u32>(addr + 8, cy)?;
-            self.guest_write::<u16>(addr + 12, planes)?;
-            self.guest_write::<u16>(addr + 14, bits)
+            self.guest_write::<u32>(addr.wrapping_add(4), cx)?;
+            self.guest_write::<u32>(addr.wrapping_add(8), cy)?;
+            self.guest_write::<u16>(addr.wrapping_add(12), planes)?;
+            self.guest_write::<u16>(addr.wrapping_add(14), bits)
         }
     }
 

@@ -87,7 +87,17 @@ const MAX_PM_TIMERS: usize = 1024;
 /// The first id a NULLHANDLE timer gets (above the ids programs use for
 /// their windows' timers; Warpine's choice, unverified).
 const NULL_TIMER_ID_BASE: u32 = 0x8000;
+/// A `WinCreateMenu` template's size field below a header (10 bytes)
+/// reads 4096 bytes; no template is read past 64 KB.
+const MENU_TEMPLATE_MIN: u32 = 10;
+const MENU_TEMPLATE_GUESS: u32 = 4096;
+const MAX_MENU_TEMPLATE: u32 = 64 * 1024;
 
+/// PMWIN calls that make windows: WinLoadMenu (778), WinMessageBox (789),
+/// WinCreateMenu (907), WinCreateStdWindow (908), WinCreateWindow (909),
+/// WinCreateDlg (922), WinDlgBox (923), WinLoadDlg (924), WinMessageBox2
+/// (1015).
+const WINDOW_MAKING_CALLS: [u32; 9] = [778, 789, 907, 908, 909, 922, 923, 924, 1015];
 impl super::Loader {
     pub(crate) fn handle_pmwin_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let regs = vcpu.get_regs().unwrap();
@@ -105,6 +115,14 @@ impl super::Loader {
         // server (pm_remote.rs).
         if let Some(r) = self.remote_pmwin(vcpu_id, ordinal, &read_stack) {
             return r;
+        }
+
+        // The calls that make windows stop at MAX_WINDOWS (code review
+        // 2026-12-04: past the handle space, new windows took the handles
+        // of live ones or of another program's range).
+        if WINDOW_MAKING_CALLS.contains(&ordinal)
+            && self.shared.window_mgr.lock_or_recover().window_count() >= super::pm_types::MAX_WINDOWS {
+            return self.pm_fail(vcpu_id, PMERR_INSUFFICIENT_MEMORY);
         }
 
         match ordinal {
@@ -371,9 +389,9 @@ impl super::Loader {
 
                 let (hwnd, msg, mp1, mp2) = (
                     self.guest_read::<u32>(pqmsg_ptr).unwrap_or(0),
-                    self.guest_read::<u32>(pqmsg_ptr + 4).unwrap_or(0),
-                    self.guest_read::<u32>(pqmsg_ptr + 8).unwrap_or(0),
-                    self.guest_read::<u32>(pqmsg_ptr + 12).unwrap_or(0),
+                    self.guest_read::<u32>(pqmsg_ptr.wrapping_add(4)).unwrap_or(0),
+                    self.guest_read::<u32>(pqmsg_ptr.wrapping_add(8)).unwrap_or(0),
+                    self.guest_read::<u32>(pqmsg_ptr.wrapping_add(12)).unwrap_or(0),
                 );
 
                 let pfn_wp = {
@@ -655,9 +673,9 @@ impl super::Loader {
                         .map(|w| (w.cx, w.cy))
                         .unwrap_or((640, 480));
                     self.guest_write::<i32>(prcl_ptr, 0);       // xLeft
-                    self.guest_write::<i32>(prcl_ptr + 4, 0);   // yBottom
-                    self.guest_write::<i32>(prcl_ptr + 8, cx);  // xRight
-                    self.guest_write::<i32>(prcl_ptr + 12, cy); // yTop
+                    self.guest_write::<i32>(prcl_ptr.wrapping_add(4), 0);   // yBottom
+                    self.guest_write::<i32>(prcl_ptr.wrapping_add(8), cx);  // xRight
+                    self.guest_write::<i32>(prcl_ptr.wrapping_add(12), cy); // yTop
                 }
                 ApiResult::Normal(1) // TRUE
             }
@@ -741,6 +759,7 @@ impl super::Loader {
                 {
                     let mut wm = self.shared.window_mgr.lock_or_recover();
                     wm.timers.insert((hwnd, id_timer), (stop, Some(join_handle)));
+                    if let Some(hmq) = target_hmq { wm.null_timer_queues.insert(id_timer, hmq); }
                 }
                 ApiResult::Normal(id_timer) // Return the timer ID
             }
@@ -751,6 +770,14 @@ impl super::Loader {
                 let id_timer = read_stack(12);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, true) { return ApiResult::Normal(0); }
                 let mut wm = self.shared.window_mgr.lock_or_recover();
+                // A NULLHANDLE timer is its queue's thread's to stop.
+                if hwnd == 0 {
+                    if let Some(&q) = wm.null_timer_queues.get(&id_timer)
+                        && Some(q) != wm.thread_queue(vcpu_id) {
+                        return ApiResult::Normal(0);
+                    }
+                    wm.null_timer_queues.remove(&id_timer);
+                }
                 if let Some((stop, handle)) = wm.timers.remove(&(hwnd, id_timer)) {
                     stop.stop();
                     drop(wm); // Release lock before joining
@@ -809,9 +836,13 @@ impl super::Loader {
                 let hwnd_parent = read_stack(4);
                 let pvmt        = read_stack(8);
                 let items = if pvmt != 0 {
-                    // pvmt points to an inline MENUTEMPLATE — parse it.
-                    // We don't know the exact size; use a generous bound.
-                    let items = self.parse_menu_template(pvmt, 4096);
+                    // pvmt points to an inline MENUTEMPLATE, whose first
+                    // ULONG is its size (code review 2026-12-04: a fixed
+                    // 4096 bytes cut longer ones); bounded, and a size
+                    // smaller than the header reads as the old 4096.
+                    let cb = self.guest_read::<u32>(pvmt).unwrap_or(0);
+                    let size = if cb < MENU_TEMPLATE_MIN { MENU_TEMPLATE_GUESS } else { cb.min(MAX_MENU_TEMPLATE) };
+                    let items = self.parse_menu_template(pvmt, size);
                     debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt=0x{:08X}",
                            vcpu_id, items.len(), pvmt);
                     items
@@ -870,9 +901,9 @@ impl super::Loader {
                 let color = resolved.unwrap_or_else(|| self.map_color(color_idx));
                 let (x_left, y_bottom, x_right, y_top) = (
                     self.guest_read::<i32>(prcl).unwrap_or(0),
-                    self.guest_read::<i32>(prcl + 4).unwrap_or(0),
-                    self.guest_read::<i32>(prcl + 8).unwrap_or(0),
-                    self.guest_read::<i32>(prcl + 12).unwrap_or(0),
+                    self.guest_read::<i32>(prcl.wrapping_add(4)).unwrap_or(0),
+                    self.guest_read::<i32>(prcl.wrapping_add(8)).unwrap_or(0),
+                    self.guest_read::<i32>(prcl.wrapping_add(12)).unwrap_or(0),
                 );
                 // Into whatever the PS draws into (its window or a bitmap),
                 // through its clip region.
@@ -1063,7 +1094,7 @@ impl super::Loader {
                 let bytes = super::codepage::cp_encode(&text, cp);
                 let copy_len = bytes.len().min(cch_max.saturating_sub(1));
                 self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
-                self.guest_write::<u8>(buffer_ptr + copy_len as u32, 0);
+                self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
                 ApiResult::Normal(copy_len as u32)
             }
             828 => {
@@ -1106,7 +1137,7 @@ impl super::Loader {
                 let bytes = super::codepage::cp_encode(&text, cp);
                 let copy_len = bytes.len().min(cch_max.saturating_sub(1));
                 self.guest_write_bytes(buffer_ptr, &bytes[..copy_len]);
-                self.guest_write::<u8>(buffer_ptr + copy_len as u32, 0);
+                self.guest_write::<u8>(buffer_ptr.wrapping_add(copy_len as u32), 0);
                 ApiResult::Normal(copy_len as u32)
             }
             834 => {
@@ -1359,17 +1390,17 @@ impl super::Loader {
                 let haccel = read_stack(12);
                 let pqmsg = read_stack(16);
                 if pqmsg == 0 { return ApiResult::Normal(0); }
-                if self.guest_read::<u32>(pqmsg + 4) != Some(WM_CHAR) { return ApiResult::Normal(0); }
-                let mp1 = self.guest_read::<u32>(pqmsg + 8).unwrap_or(0);
-                let mp2 = self.guest_read::<u32>(pqmsg + 12).unwrap_or(0);
+                if self.guest_read::<u32>(pqmsg.wrapping_add(4)) != Some(WM_CHAR) { return ApiResult::Normal(0); }
+                let mp1 = self.guest_read::<u32>(pqmsg.wrapping_add(8)).unwrap_or(0);
+                let mp2 = self.guest_read::<u32>(pqmsg.wrapping_add(12)).unwrap_or(0);
                 let entry = self.shared.window_mgr.lock_or_recover().accel_table(haccel)
                     .and_then(|t| t.iter().find(|e| super::pm_dialog::accel_matches(e, mp1, mp2)).cloned());
                 let Some(entry) = entry else { return ApiResult::Normal(0) };
                 let (msg, mp1, mp2) = super::pm_dialog::accel_message(&entry);
                 self.guest_write::<u32>(pqmsg, hwnd);
-                self.guest_write::<u32>(pqmsg + 4, msg);
-                self.guest_write::<u32>(pqmsg + 8, mp1);
-                self.guest_write::<u32>(pqmsg + 12, mp2);
+                self.guest_write::<u32>(pqmsg.wrapping_add(4), msg);
+                self.guest_write::<u32>(pqmsg.wrapping_add(8), mp1);
+                self.guest_write::<u32>(pqmsg.wrapping_add(12), mp2);
                 ApiResult::Normal(1)
             }
             892 => {
@@ -1545,21 +1576,7 @@ impl super::Loader {
                 }
 
                 // Notify the window proc of the state change via WM_ENABLE.
-                {
-                    let wm = self.shared.window_mgr.lock_or_recover();
-                    if let Some(hmq) = wm.find_hmq_for_hwnd(hwnd)
-                        && let Some(mq_arc) = wm.get_mq(hmq) {
-                            let mut mq = mq_arc.lock_or_recover();
-                            mq.messages.push_back(OS2Message {
-                                hwnd,
-                                msg: WM_ENABLE,
-                                mp1: enable as u32,
-                                mp2: 0,
-                                time: 0, x: 0, y: 0,
-                            });
-                            mq.cond.notify_one();
-                    }
-                }
+                self.shared.window_mgr.lock_or_recover().post_msg(hwnd, WM_ENABLE, enable as u32, 0);
                 ApiResult::Normal(1)
             }
             // ── Presentation parameters (pm_presparam.rs) ──
@@ -1629,12 +1646,12 @@ impl super::Loader {
                 self.guest_write::<u32>(pswp_ptr,      fl);                  // fl
                 self.guest_write::<i32>(pswp_ptr +  4, cy);                  // cy
                 self.guest_write::<i32>(pswp_ptr +  8, cx);                  // cx
-                self.guest_write::<i32>(pswp_ptr + 12, y);                   // y
-                self.guest_write::<i32>(pswp_ptr + 16, x);                   // x
-                self.guest_write::<u32>(pswp_ptr + 20, 0);                   // hwndInsertBehind
-                self.guest_write::<u32>(pswp_ptr + 24, hwnd);                // hwnd
-                self.guest_write::<u32>(pswp_ptr + 28, 0);                   // ulReserved1
-                self.guest_write::<u32>(pswp_ptr + 32, 0);                   // ulReserved2
+                self.guest_write::<i32>(pswp_ptr.wrapping_add(12), y);                   // y
+                self.guest_write::<i32>(pswp_ptr.wrapping_add(16), x);                   // x
+                self.guest_write::<u32>(pswp_ptr.wrapping_add(20), 0);                   // hwndInsertBehind
+                self.guest_write::<u32>(pswp_ptr.wrapping_add(24), hwnd);                // hwnd
+                self.guest_write::<u32>(pswp_ptr.wrapping_add(28), 0);                   // ulReserved1
+                self.guest_write::<u32>(pswp_ptr.wrapping_add(32), 0);                   // ulReserved2
                 ApiResult::Normal(1) // TRUE
             }
             913 => {
@@ -1836,7 +1853,11 @@ impl super::Loader {
     /// when memory ends first; `res_templates::parse_menu_template`), texts
     /// in the template's codepage or the process's.
     fn parse_menu_template(&self, guest_addr: u32, size: u32) -> Vec<MenuItem> {
-        let data: Vec<u8> = (0..size).map_while(|i| self.guest_read::<u8>(guest_addr.checked_add(i)?)).collect();
+        // In one read; byte by byte up to an unreadable byte only when the
+        // whole does not read.
+        let data: Vec<u8> = self.guest_read_bytes(guest_addr, size as usize).unwrap_or_else(|| {
+            (0..size).map_while(|i| self.guest_read::<u8>(guest_addr.checked_add(i)?)).collect()
+        });
         super::res_templates::parse_menu_template(&data, self.process_codepage(), &super::codepage::cp_decode)
     }
 
@@ -2072,14 +2093,14 @@ impl super::Loader {
             Taken::Message(msg) => {
                 if pqmsg != 0 {
                     self.guest_write::<u32>(pqmsg, msg.hwnd);
-                    self.guest_write::<u32>(pqmsg + 4, msg.msg);
-                    self.guest_write::<u32>(pqmsg + 8, msg.mp1);
-                    self.guest_write::<u32>(pqmsg + 12, msg.mp2);
-                    self.guest_write::<u32>(pqmsg + 16, msg.time);
+                    self.guest_write::<u32>(pqmsg.wrapping_add(4), msg.msg);
+                    self.guest_write::<u32>(pqmsg.wrapping_add(8), msg.mp1);
+                    self.guest_write::<u32>(pqmsg.wrapping_add(12), msg.mp2);
+                    self.guest_write::<u32>(pqmsg.wrapping_add(16), msg.time);
                     // ptl is a POINTL (two LONGs), then ulReserved.
-                    self.guest_write::<i32>(pqmsg + 20, msg.x);
-                    self.guest_write::<i32>(pqmsg + 24, msg.y);
-                    self.guest_write::<u32>(pqmsg + 28, 0);
+                    self.guest_write::<i32>(pqmsg.wrapping_add(20), msg.x);
+                    self.guest_write::<i32>(pqmsg.wrapping_add(24), msg.y);
+                    self.guest_write::<u32>(pqmsg.wrapping_add(28), 0);
                 }
                 Got::Message(msg.msg)
             }
@@ -2384,6 +2405,8 @@ impl super::Loader {
     /// procedure of a standard frame, which has none of its own until it is
     /// subclassed (`WrpBuiltinWindowProc`, pm_window.rs).
     pub(crate) fn def_window_proc(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
+        // A DDEINIT from another program nobody takes up (pm_dde.rs).
+        self.dde_default(msg, mp2);
         // A window of DrgAcceptDroppedFiles leaving its drops to the
         // default procedure: Warpine takes them (pm_drag.rs).
         if matches!(msg, super::pm_drag::DM_DRAGOVER | super::pm_drag::DM_DROP)
@@ -2823,6 +2846,35 @@ mod tests {
         call(911, &[frame, WM_UPDATEFRAME, FCF_TITLEBAR, 0]);
         assert_eq!(shown(), loaded);
         assert_eq!(call(911, &[client, WM_UPDATEFRAME, FCF_MENU, 0]), 0);
+    }
+
+    /// Code review 2026-12-04: WinCreateMenu reads its template's own size,
+    /// so items past 4096 bytes are kept.
+    #[test]
+    fn win_create_menu_reads_its_templates_size() {
+        let loader = Loader::new_mock();
+        let (frame, _, _, _) = window_with_entry(&loader);
+        let count = 600u16;
+        let mut items = Vec::new();
+        for i in 0..count {
+            items.extend_from_slice(&[0, 0, 0, 0]);
+            items.extend_from_slice(&(100 + i).to_le_bytes());
+            items.extend_from_slice(format!("Item{i:03}\0").as_bytes());
+        }
+        let mut t = Vec::new();
+        t.extend_from_slice(&((10 + items.len()) as u32).to_le_bytes());
+        t.extend_from_slice(&[0x52, 0x03, 0, 0]);
+        t.extend_from_slice(&count.to_le_bytes());
+        t.extend_from_slice(&items);
+        assert!(t.len() > 4096);
+        let base = loader.shared.mem_mgr.lock_or_recover().alloc(t.len() as u32).unwrap();
+        loader.guest_write_bytes(base, &t).unwrap();
+        let mut vcpu = MockVcpu::new();
+        let menu = call_pmwin(&loader, &mut vcpu, 907, &[frame, base]);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let items = &wm.get_window(menu).unwrap().menu_items;
+        assert_eq!(items.len(), count as usize);
+        assert_eq!(items.last().unwrap().text, "Item599");
     }
 
     /// parse_menu_template with a SUBMENU item must recurse into the child
@@ -3530,6 +3582,56 @@ mod tests {
             _ => panic!("WinCreateWindow should return a handle"),
         };
         (frame, client, owner, entry)
+    }
+
+    /// Code review 2026-12-04: a program at MAX_WINDOWS gets no more
+    /// windows (PMERR_INSUFFICIENT_MEMORY), so handles are never reused
+    /// while live.
+    #[test]
+    fn window_creation_stops_at_max_windows() {
+        let loader = Loader::new_mock();
+        let (frame, client, owner, entry) = window_with_entry(&loader);
+        assert_ne!(entry, 0);
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.thread_queue(0).unwrap();
+            while wm.window_count() < super::super::pm_types::MAX_WINDOWS {
+                wm.create_window("App".into(), 0, hmq);
+            }
+        }
+        let mut vcpu = MockVcpu::new();
+        let esp: u32 = 0x1000;
+        vcpu.regs.rsp = esp as u64;
+        write_stack(&loader, esp, &[client, super::super::constants::WC_ENTRYFIELD_ATOM, 0, 0, 0, 0, 10, 10,
+                                    owner, 0, 8, 0, 0]);
+        assert!(matches!(loader.handle_pmwin_call(&mut vcpu, 0, 909), ApiResult::Normal(0)));
+        assert!(loader.shared.window_mgr.lock_or_recover().is_window(frame), "the others stay");
+    }
+
+    /// Code review 2026-12-04: a NULLHANDLE timer is stopped only by its
+    /// queue's thread, and ends with its queue.
+    #[test]
+    fn null_timers_belong_to_their_queue() {
+        let loader = Loader::new_mock();
+        let (q0, q1) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let (q0, q1) = (wm.create_mq(TEST_CODEPAGE), wm.create_mq(TEST_CODEPAGE));
+            wm.tid_to_hmq.insert(0, q0);
+            wm.tid_to_hmq.insert(1, q1);
+            (q0, q1)
+        };
+        let mut vcpu = MockVcpu::new();
+        let esp: u32 = 0x1000;
+        vcpu.regs.rsp = esp as u64;
+        write_stack(&loader, esp, &[0, 0, 0, 1000]);
+        let ApiResult::Normal(id) = loader.handle_pmwin_call(&mut vcpu, 0, 884) else { panic!("WinStartTimer") };
+        assert_ne!(id, 0);
+        write_stack(&loader, esp, &[0, 0, id]);
+        assert!(matches!(loader.handle_pmwin_call(&mut vcpu, 1, 885), ApiResult::Normal(0)), "another thread");
+        assert!(loader.shared.window_mgr.lock_or_recover().timers.contains_key(&(0, id)));
+        assert!(loader.shared.window_mgr.lock_or_recover().destroy_mq(0, q0));
+        assert!(!loader.shared.window_mgr.lock_or_recover().timers.contains_key(&(0, id)), "gone with its queue");
+        let _ = q1;
     }
 
     const ORD_WIN_DEF_WINDOW_PROC: u32 = 911;

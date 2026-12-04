@@ -328,6 +328,9 @@ pub struct ProcessManager {
     /// Keyed by the same PID used in `children`.  Must be joined after the child
     /// exits so no output is lost and the thread is properly reaped.
     relay_threads: HashMap<u32, std::thread::JoinHandle<()>>,
+    /// Children whose result is discarded (`EXEC_ASYNC`, `EXEC_BACKGROUND`):
+    /// forgotten by [`Self::reap_discarded`] once they end.
+    discarded: std::collections::HashSet<u32>,
     next_pid: u32,
 }
 
@@ -341,6 +344,7 @@ impl ProcessManager {
             current_disk: 3, // C:
             children: HashMap::new(),
             relay_threads: HashMap::new(),
+            discarded: std::collections::HashSet::new(),
             next_pid: super::constants::FIRST_CHILD_PROCESS_ID,
         }
     }
@@ -358,6 +362,38 @@ impl ProcessManager {
         self.children.insert(pid, child);
     }
 
+    /// Track child process `pid` whose result nobody waits for.
+    pub fn insert_child_discarding(&mut self, pid: u32, child: std::process::Child) {
+        self.discarded.insert(pid);
+        self.children.insert(pid, child);
+    }
+
+    /// Forget the children whose result is discarded and that have ended
+    /// (reaping them), returning their host ids and statuses; then the
+    /// number of children still running.
+    pub fn reap_discarded(&mut self) -> (Vec<(u32, std::process::ExitStatus)>, usize) {
+        let mut ended = Vec::new();
+        let mut running = 0;
+        let mut gone = Vec::new();
+        for (&pid, child) in self.children.iter_mut() {
+            match child.try_wait() {
+                Ok(Some(status)) if self.discarded.contains(&pid) => {
+                    ended.push((child.id(), status));
+                    gone.push(pid);
+                }
+                Ok(Some(_)) => {}
+                _ => running += 1,
+            }
+        }
+        for pid in gone {
+            self.children.remove(&pid);
+            self.discarded.remove(&pid);
+            // Its relay ends at the end of the child's output.
+            drop(self.relay_threads.remove(&pid));
+        }
+        (ended, running)
+    }
+
     /// The next id of this process's own numbering that is none of `avoid`
     /// and no child's (the fallback when the session cannot number
     /// processes, `inherit.rs`).
@@ -373,6 +409,7 @@ impl ProcessManager {
 
     /// Remove and return a child process by PID.
     pub fn take_child(&mut self, pid: u32) -> Option<std::process::Child> {
+        self.discarded.remove(&pid);
         self.children.remove(&pid)
     }
 
@@ -400,6 +437,7 @@ impl ProcessManager {
         }
         let (pid, host, status) = finished?;
         self.children.remove(&pid);
+        self.discarded.remove(&pid);
         Some((pid, host, status))
     }
 }

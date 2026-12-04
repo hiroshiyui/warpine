@@ -613,7 +613,7 @@ impl super::Loader {
         let mut total = 0u64;
         for i in 0..count {
             let at = iov.checked_add(i * IOVEC_SIZE)?;
-            let (base, len) = (self.guest_read::<u32>(at)?, self.guest_read::<u32>(at + 4)?);
+            let (base, len) = (self.guest_read::<u32>(at)?, self.guest_read::<u32>(at.wrapping_add(4))?);
             total += u64::from(len);
             if total > super::tcpip::MAX_SOCKET_BUF as u64 { return None; }
             out.push((base, len));

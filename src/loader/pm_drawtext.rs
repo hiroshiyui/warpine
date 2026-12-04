@@ -126,7 +126,11 @@ fn place(rc: &Rectl, flags: u32, text_w: i32, ascent: i32, descent: i32) -> (i32
     } else {
         t + 1 - ascent
     };
-    let clamp = |v: i64| v.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    // To the device coordinate limit, so that the extent and the boxes
+    // drawn from it (x + width, y ± ascent) cannot overflow (code review
+    // 2026-12-04: clamped to i32 only, they still did).
+    let limit = i64::from(super::pm_xform::COORD_LIMIT);
+    let clamp = |v: i64| v.clamp(-limit, limit) as i32;
     (clamp(x), clamp(y))
 }
 
@@ -278,6 +282,8 @@ mod tests {
         let all = Rectl::new(i32::MIN, i32::MIN, i32::MAX, i32::MAX);
         let _ = place(&all, DT_RIGHT | DT_VCENTER, 30, 12, 4);
         let _ = place(&all, DT_CENTER | DT_BOTTOM, i32::MAX, i32::MAX, i32::MAX);
+        let (x, y) = place(&all, DT_LEFT | DT_TOP, 30, 12, 4);
+        assert!(x.checked_add(30).is_some() && y.checked_sub(4).is_some() && y.checked_add(12).is_some());
     }
 
     #[test]

@@ -741,20 +741,25 @@ impl super::Loader {
     /// A Linux call's 0 / -1 as a socket call's result (`tcpip_util.rs`).
     pub(crate) fn socket_result(&self, rc: i32) -> u32 { self.translate_rc(rc, SOCK_SUCCESS) }
 
-    /// `send` of host bytes on socket `s`, blocking as `send` does
-    /// (`writev`).
+    /// `send` of host bytes on socket `s`, as `send` does it (`writev`):
+    /// waiting only on a blocking socket, a ping socket's echo identifier
+    /// noted (code review 2026-12-04: `writev` always waited, so it blocked
+    /// on a non-blocking socket instead of failing with `SOCEWOULDBLOCK`).
     pub(crate) fn socket_send_bytes(&self, s: u32, data: &[u8]) -> u32 {
         let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
-        let fd = sock.as_raw_fd();
-        self.so_send_in_slices(fd, data, 0)
+        self.so_send_data(s, sock.as_raw_fd(), data, 0)
     }
 
-    /// `recv` of up to `len` bytes on socket `s` into a host buffer,
-    /// blocking as `recv` does (`readv`); `Err` holds the call's result.
+    /// `recv` of up to `len` bytes on socket `s` into a host buffer, as
+    /// `recv` does it (`readv`; a ping socket's datagram with its IP
+    /// header); `Err` holds the call's result.
     pub(crate) fn socket_recv_bytes(&self, s: u32, len: usize) -> Result<Vec<u8>, u32> {
         let Some(sock) = self.so_fd(s) else { return Err(SOCK_ERROR); };
         let fd = sock.as_raw_fd();
         if let Err(e) = self.so_wait(fd, libc::POLLIN, 0) { return Err(self.so_fail(e)); }
+        if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
+            return self.ping_datagram(s, fd, len.min(MAX_SOCKET_BUF), 0).map(|(d, _)| d);
+        }
         let mut buf = vec![0u8; len.min(MAX_SOCKET_BUF)];
         // SAFETY: `buf` is a host buffer whose own length is passed.
         let n = unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
@@ -817,9 +822,15 @@ impl super::Loader {
         // A buffer the guest cannot read is SOCEFAULT, not a short send
         // (code review 2026-12-03: it reported success).
         if data.len() < (len as usize).min(MAX_SOCKET_BUF) { return self.so_fail(SOCE_FAULT); }
-        self.note_ping_ident(s, &data);
+        self.so_send_data(s, fd, &data, flags)
+    }
+
+    /// Send host bytes `data` on socket `s` (descriptor `fd`): `send`'s and
+    /// `writev`'s one path.
+    fn so_send_data(&self, s: u32, fd: i32, data: &[u8], flags: u32) -> u32 {
+        self.note_ping_ident(s, data);
         if self.so_waits_here(fd, libc::POLLOUT, flags) {
-            return self.so_send_in_slices(fd, &data, flags);
+            return self.so_send_in_slices(fd, data, flags);
         }
         // SAFETY: `data` is a host buffer whose own length is passed.
         let sent = unsafe {
@@ -1019,17 +1030,10 @@ impl super::Loader {
     /// guest's `len` bytes; the sender to `from_ptr` when given.
     #[allow(clippy::too_many_arguments)]
     fn ping_recv(&self, s: u32, fd: i32, buf_ptr: u32, len: usize, flags: u32, from_ptr: u32, fromlen_ptr: u32) -> u32 {
-        use super::tcpip_icmp as icmp;
-        let (msg, from, ttl) = match icmp::receive(fd, MAX_SOCKET_BUF, flags as i32) {
+        let (datagram, from) = match self.ping_datagram(s, fd, len, flags) {
             Ok(r) => r,
-            Err(e) => {
-                self.shared.socket_mgr.lock_or_recover().set_errno(errno_to_soce(e));
-                return SOCK_ERROR;
-            }
+            Err(rc) => return rc,
         };
-        let ident = self.shared.socket_mgr.lock_or_recover().ping.get(&s).and_then(|p| p.ident);
-        let mut datagram = icmp::raw_datagram(&msg, from, icmp::local_address(fd), ttl, ident);
-        datagram.truncate(len);
         if !self.so_recv_deliver(buf_ptr, &datagram) { return SOCK_ERROR; }
         if from_ptr != 0 && fromlen_ptr != 0 {
             let mut addr = [0u8; SOCKADDR_IN_LEN];
@@ -1041,6 +1045,25 @@ impl super::Loader {
         }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         datagram.len() as u32
+    }
+
+    /// A ping socket's next datagram as a raw socket gives it (its IP
+    /// header first), at most `len` bytes, and the sender's address; `Err`
+    /// holds the call's result.
+    fn ping_datagram(&self, s: u32, fd: i32, len: usize, flags: u32) -> Result<(Vec<u8>, [u8; 4]), u32> {
+        use super::tcpip_icmp as icmp;
+        let (msg, from, ttl) = match icmp::receive(fd, MAX_SOCKET_BUF, flags as i32) {
+            Ok(r) => r,
+            Err(e) => {
+                self.shared.socket_mgr.lock_or_recover().set_errno(errno_to_soce(e));
+                return Err(SOCK_ERROR);
+            }
+        };
+        let ident = self.shared.socket_mgr.lock_or_recover().ping.get(&s).and_then(|p| p.ident);
+        let mut datagram = icmp::raw_datagram(&msg, from, icmp::local_address(fd), ttl, ident);
+        datagram.truncate(len);
+        self.shared.socket_mgr.lock_or_recover().clear_errno();
+        Ok((datagram, from))
     }
 
     // ── shutdown (ordinal 17) ─────────────────────────────────────────────────
@@ -1228,7 +1251,7 @@ impl super::Loader {
             None
         } else {
             let sec = self.guest_read::<i32>(timeout_ptr).ok_or(SOCE_FAULT)?;
-            let usec = self.guest_read::<i32>(timeout_ptr + 4).ok_or(SOCE_FAULT)?;
+            let usec = self.guest_read::<i32>(timeout_ptr.wrapping_add(4)).ok_or(SOCE_FAULT)?;
             if sec < 0 || !(0..1_000_000).contains(&usec) {
                 return Err(SOCE_INVAL);
             }
@@ -1537,14 +1560,14 @@ impl super::Loader {
 
         // Write addr list: [&ip, null].
         let _ = self.guest_write::<u32>(addrlist_base,     ip_base);
-        let _ = self.guest_write::<u32>(addrlist_base + 4, 0);
+        let _ = self.guest_write::<u32>(addrlist_base.wrapping_add(4), 0);
 
         // Write hostent struct.
         let _ = self.guest_write::<u32>(hostent_base,        name_base);    // h_name
-        let _ = self.guest_write::<u32>(hostent_base + 0x04, alias_base);   // h_aliases
-        let _ = self.guest_write::<i32>(hostent_base + 0x08, libc::AF_INET);// h_addrtype
-        let _ = self.guest_write::<i32>(hostent_base + 0x0C, 4);            // h_length
-        let _ = self.guest_write::<u32>(hostent_base + 0x10, addrlist_base);// h_addr_list
+        let _ = self.guest_write::<u32>(hostent_base.wrapping_add(0x04), alias_base);   // h_aliases
+        let _ = self.guest_write::<i32>(hostent_base.wrapping_add(0x08), libc::AF_INET);// h_addrtype
+        let _ = self.guest_write::<i32>(hostent_base.wrapping_add(0x0C), 4);            // h_length
+        let _ = self.guest_write::<u32>(hostent_base.wrapping_add(0x10), addrlist_base);// h_addr_list
 
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         debug!("  → hostent at 0x{:X}, ip={}.{}.{}.{}", hostent_base, ip[0], ip[1], ip[2], ip[3]);
@@ -1600,9 +1623,9 @@ impl super::Loader {
 
         // Write servent struct.
         let _ = self.guest_write::<u32>(servent_base,        sname_base);  // s_name
-        let _ = self.guest_write::<u32>(servent_base + 0x04, alias_base);  // s_aliases
-        let _ = self.guest_write::<i32>(servent_base + 0x08, port);         // s_port
-        let _ = self.guest_write::<u32>(servent_base + 0x0C, sproto_base); // s_proto
+        let _ = self.guest_write::<u32>(servent_base.wrapping_add(0x04), alias_base);  // s_aliases
+        let _ = self.guest_write::<i32>(servent_base.wrapping_add(0x08), port);         // s_port
+        let _ = self.guest_write::<u32>(servent_base.wrapping_add(0x0C), sproto_base); // s_proto
 
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         debug!("  → servent at 0x{:X}, port={}", servent_base, i16::from_be(port as i16));
@@ -1652,9 +1675,9 @@ impl super::Loader {
         self.guest_write_bytes(name_base, &name_bytes);
         let _ = self.guest_write::<u32>(alias_base, 0);
         let _ = self.guest_write::<u32>(base, name_base);
-        let _ = self.guest_write::<u32>(base + 0x04, alias_base);
-        let _ = self.guest_write::<i32>(base + 0x08, libc::AF_INET);
-        let _ = self.guest_write::<u32>(base + 0x0C, net);
+        let _ = self.guest_write::<u32>(base.wrapping_add(0x04), alias_base);
+        let _ = self.guest_write::<i32>(base.wrapping_add(0x08), libc::AF_INET);
+        let _ = self.guest_write::<u32>(base.wrapping_add(0x0C), net);
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         base
     }
@@ -2199,6 +2222,31 @@ mod tests {
         assert_eq!(loader.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed), SOCE_INTR);
         assert!(start.elapsed() < std::time::Duration::from_secs(2));
         end_call();
+        // SAFETY: closing the peer created above.
+        unsafe { libc::close(fds[1]) };
+    }
+
+    /// Code review 2026-12-04: `writev`'s send on a non-blocking socket
+    /// with no room fails with SOCEWOULDBLOCK at once, as `send` does.
+    #[test]
+    fn a_non_blocking_writev_send_does_not_wait() {
+        let loader = Loader::new_mock();
+        let mut fds = [0i32; 2];
+        // SAFETY: socketpair fills the two-element array.
+        assert_eq!(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM | libc::SOCK_CLOEXEC, 0, fds.as_mut_ptr()) }, 0);
+        // SAFETY: F_SETFL on the descriptor just made.
+        unsafe { libc::fcntl(fds[0], libc::F_SETFL, libc::O_NONBLOCK) };
+        let h = loader.shared.socket_mgr.lock_or_recover().alloc(fds[0]);
+        let chunk = vec![0u8; 64 * 1024];
+        let start = std::time::Instant::now();
+        let mut rc = 0;
+        for _ in 0..1024 {
+            rc = loader.socket_send_bytes(h, &chunk);
+            if rc == SOCK_ERROR { break; }
+        }
+        assert_eq!(rc, SOCK_ERROR, "the buffer filled");
+        assert_eq!(loader.shared.socket_mgr.lock_or_recover().last_sock_errno.load(Ordering::Relaxed), SOCE_WOULDBLOCK);
+        assert!(start.elapsed() < std::time::Duration::from_secs(5), "never waited");
         // SAFETY: closing the peer created above.
         unsafe { libc::close(fds[1]) };
     }

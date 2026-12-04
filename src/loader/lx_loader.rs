@@ -333,6 +333,35 @@ impl super::Loader {
 
     /// Internal recursive implementation — `loading` is the set of module names
     /// currently on the call stack, used to break import cycles.
+    /// Read DLL `dll_path`'s pages from its file into its objects at
+    /// `object_bases`.
+    fn load_dll_pages(&self, lx_file: &LxFile, object_bases: &[u32], dll_path: &str) -> Result<(), String> {
+        let mut file = File::open(dll_path)
+            .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
+        let data_pages_base = lx_file.header.data_pages_offset as u64;
+        for (i, obj) in lx_file.object_table.iter().enumerate() {
+            let base = object_bases[i];
+            let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
+            for p in 0..obj.page_count as usize {
+                let page_idx = obj_page_start + p;
+                if page_idx >= lx_file.page_map.len() { break; }
+                let pm = &lx_file.page_map[page_idx];
+                if pm.data_size == 0 || !page_from_file(pm.flags).map_err(|e| format!("{dll_path}: {e}"))? { continue; }
+                let page_off = data_pages_base + ((pm.data_offset as u64) << lx_file.header.page_offset_shift);
+                let target = base + (p as u32 * 4096);
+                file.seek(SeekFrom::Start(page_off))
+                    .map_err(|e| format!("DLL page seek error: {}", e))?;
+                // At most a page (code review 2026-12-03: a DLL's
+                // 16-bit size overwrote what followed its object).
+                let mut slice = self.guest_slice_mut(target, usize::from(pm.data_size).min(PAGE_SIZE as usize))
+                    .ok_or_else(|| format!("DLL page 0x{:08X} out of guest memory bounds", target))?;
+                file.read_exact(&mut slice)
+                    .map_err(|e| format!("DLL page read error: {}", e))?;
+            }
+        }
+        Ok(())
+    }
+
     fn load_dll_impl(
         &self,
         dll_name: &str,
@@ -389,31 +418,11 @@ impl super::Loader {
             debug!("  DLL object: size=0x{:X} → guest 0x{:08X}", size, addr);
         }
 
-        // 3. Load pages into guest memory
-        {
-            let mut file = File::open(dll_path)
-                .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
-            let data_pages_base = lx_file.header.data_pages_offset as u64;
-            for (i, obj) in lx_file.object_table.iter().enumerate() {
-                let base = object_bases[i];
-                let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
-                for p in 0..obj.page_count as usize {
-                    let page_idx = obj_page_start + p;
-                    if page_idx >= lx_file.page_map.len() { break; }
-                    let pm = &lx_file.page_map[page_idx];
-                    if pm.data_size == 0 || !page_from_file(pm.flags).map_err(|e| format!("{dll_path}: {e}"))? { continue; }
-                    let page_off = data_pages_base + ((pm.data_offset as u64) << lx_file.header.page_offset_shift);
-                    let target = base + (p as u32 * 4096);
-                    file.seek(SeekFrom::Start(page_off))
-                        .map_err(|e| format!("DLL page seek error: {}", e))?;
-                    // At most a page (code review 2026-12-03: a DLL's
-                    // 16-bit size overwrote what followed its object).
-                    let mut slice = self.guest_slice_mut(target, usize::from(pm.data_size).min(PAGE_SIZE as usize))
-                        .ok_or_else(|| format!("DLL page 0x{:08X} out of guest memory bounds", target))?;
-                    file.read_exact(&mut slice)
-                        .map_err(|e| format!("DLL page read error: {}", e))?;
-                }
-            }
+        // 3. Load pages into guest memory; on an error the objects go back
+        //    (code review 2026-12-04: each failed attempt lost them).
+        if let Err(e) = self.load_dll_pages(&lx_file, &object_bases, dll_path) {
+            self.free_module_objects(object_bases);
+            return Err(e);
         }
 
         // 3.5. Recursively load imported user-DLL dependencies before applying
@@ -423,8 +432,11 @@ impl super::Loader {
 
         // 4. Apply fixups using the allocated (rebased) object addresses.
         //    Dependencies are now in `dll_mgr`, so `resolve_import` can find them.
-        self.apply_fixups(&lx_file, &object_bases)
-            .map_err(|e| format!("DLL fixup error for '{}': {}", dll_name_upper, e))?;
+        if let Err(e) = self.apply_fixups(&lx_file, &object_bases) {
+            loading.remove(&dll_name_upper);
+            self.free_module_objects(object_bases);
+            return Err(format!("DLL fixup error for '{}': {}", dll_name_upper, e));
+        }
         // Objects without the write flag are read-only from now on (ADR-0114).
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().enumerate()
             .map(|(i, o)| (object_bases[i], object_bytes[i], o.flags)).collect();
@@ -634,6 +646,32 @@ fn exe_dir(exe: &str) -> Option<String> {
 mod tests {
     use super::super::Loader;
     use super::super::MutexExt;
+
+    /// Code review 2026-12-04: a DLL whose pages cannot be read gives its
+    /// objects back (each failed DosLoadModule lost them). Uses the
+    /// dll_noinit sample's DLL with its first page cut off the file.
+    #[test]
+    fn a_dll_that_fails_to_load_frees_its_objects() {
+        let src = "samples/dll_noinit/noinit.dll";
+        let Ok(mut bytes) = std::fs::read(src) else { return };
+        let lx = u32::from_le_bytes(bytes[0x3C..0x40].try_into().unwrap()) as usize;
+        let map = lx + u32::from_le_bytes(bytes[lx + 0x48..lx + 0x4C].try_into().unwrap()) as usize;
+        // The first page's data starts past the end of the file.
+        bytes[map..map + 4].copy_from_slice(&0x0FFF_0000u32.to_le_bytes());
+        let dir = tempfile::TempDir::new().unwrap();
+        let path = dir.path().join("BROKEN.DLL");
+        std::fs::write(&path, &bytes).unwrap();
+        let l = Loader::new_mock();
+        let probe = || {
+            let mut m = l.shared.mem_mgr.lock_or_recover();
+            let a = m.alloc(0x1000).unwrap();
+            m.free(a);
+            a
+        };
+        let before = probe();
+        assert!(l.load_dll("BROKEN", path.to_str().unwrap()).is_err());
+        assert_eq!(probe(), before, "the objects were given back");
+    }
 
     /// Code review 2026-12-03: zero-filled and invalid pages stay zero,
     /// packed (EXEPACK) pages are refused rather than loaded as garbage,

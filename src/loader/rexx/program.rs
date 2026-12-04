@@ -231,25 +231,33 @@ pub fn build(clauses: Vec<Clause>, source: &[u8]) -> Result<Program, SyntaxError
         p.spans.push((c.tokens.first().map_or(0, |t| t.start), c.tokens.last().map_or(0, |t| t.end)));
     }
     let mut i = 0;
-    while i < p.instrs.len() { i = scan(&mut p, i)?; }
+    while i < p.instrs.len() { i = scan(&mut p, i, 0)?; }
     Ok(p)
 }
 
-/// Fill the jump tables for the instruction at `i`; returns the index
-/// after it (after a whole IF, DO … END or SELECT … END).
-fn scan(p: &mut Program, i: usize) -> Result<usize, SyntaxError> {
+/// How deeply IF, DO and SELECT may nest: deeper is Error 11, "Control
+/// stack full" (code review 2026-12-04: the parser recursed once per level
+/// and a source of millions of DOs overflowed the host's stack).
+pub const MAX_BLOCK_NESTING: usize = 1000;
+
+/// Fill the jump tables for the instruction at `i`, nested `depth` blocks
+/// deep; returns the index after it (after a whole IF, DO … END or
+/// SELECT … END).
+fn scan(p: &mut Program, i: usize, depth: usize) -> Result<usize, SyntaxError> {
     let err = |p: &Program, code: u32, at: usize| SyntaxError { code, line: p.lines.get(at).or(p.lines.last()).copied().unwrap_or(0) };
     let len = p.instrs.len();
+    if depth >= MAX_BLOCK_NESTING { return Err(err(p, 11, i)); }
+    let depth = depth + 1;
     match &p.instrs[i] {
         Instr::If(_) => {
             if !matches!(p.instrs.get(i + 1), Some(Instr::Then)) { return Err(err(p, 18, i)); }
             let then_start = i + 2;
             if then_start >= len { return Err(err(p, 14, i)); }
-            let then_end = instruction(p, then_start)?;
+            let then_end = instruction(p, then_start, depth)?;
             if matches!(p.instrs.get(then_end), Some(Instr::Else)) {
                 let else_start = then_end + 1;
                 if else_start >= len { return Err(err(p, 14, then_end)); }
-                let else_end = instruction(p, else_start)?;
+                let else_end = instruction(p, else_start, depth)?;
                 p.if_jumps.insert(i, (then_start, Some(else_start), else_end));
                 p.else_skip.insert(then_end, else_end);
                 Ok(else_end)
@@ -260,7 +268,7 @@ fn scan(p: &mut Program, i: usize) -> Result<usize, SyntaxError> {
         }
         Instr::Do(_) => {
             let mut j = i + 1;
-            while j < len && !matches!(p.instrs[j], Instr::End(_)) { j = scan(p, j)?; }
+            while j < len && !matches!(p.instrs[j], Instr::End(_)) { j = scan(p, j, depth)?; }
             if j >= len { return Err(err(p, 14, i)); }
             p.end_of.insert(i, j);
             p.owner_of_end.insert(j, i);
@@ -272,13 +280,13 @@ fn scan(p: &mut Program, i: usize) -> Result<usize, SyntaxError> {
             while matches!(p.instrs.get(j), Some(Instr::When(_))) {
                 if !matches!(p.instrs.get(j + 1), Some(Instr::Then)) { return Err(err(p, 18, j)); }
                 if j + 2 >= len { return Err(err(p, 14, j)); }
-                let next = instruction(p, j + 2)?;
+                let next = instruction(p, j + 2, depth)?;
                 p.when_jumps.insert(j, (j + 2, next));
                 j = next;
             }
             if matches!(p.instrs.get(j), Some(Instr::Otherwise)) {
                 j += 1;
-                while j < len && !matches!(p.instrs[j], Instr::End(_)) { j = scan(p, j)?; }
+                while j < len && !matches!(p.instrs[j], Instr::End(_)) { j = scan(p, j, depth)?; }
             }
             if !matches!(p.instrs.get(j), Some(Instr::End(_))) { return Err(err(p, if j >= len { 14 } else { 7 }, i)); }
             p.end_of.insert(i, j);
@@ -295,11 +303,11 @@ fn scan(p: &mut Program, i: usize) -> Result<usize, SyntaxError> {
 
 /// The instruction starting at `i` as the subject of THEN / ELSE / WHEN:
 /// one instruction (a label is none).
-fn instruction(p: &mut Program, i: usize) -> Result<usize, SyntaxError> {
+fn instruction(p: &mut Program, i: usize, depth: usize) -> Result<usize, SyntaxError> {
     if matches!(p.instrs[i], Instr::Label(_)) {
         return Err(SyntaxError { code: 20, line: p.lines[i] });
     }
-    scan(p, i)
+    scan(p, i, depth)
 }
 
 fn expr_of(tokens: &[Token]) -> Result<Expr, u32> {
@@ -630,6 +638,18 @@ mod tests {
         assert_eq!(p.labels[b"START".as_slice()], 0);
         assert!(matches!(program("say = 3").instrs[0], Instr::Assign(..)), "a keyword with = assigns");
         assert!(matches!(program("'dir' arg").instrs[0], Instr::Command(_)));
+    }
+
+    /// Code review 2026-12-04: nesting past MAX_BLOCK_NESTING is Error
+    /// 11, not a host stack overflow; up to it, blocks still match.
+    #[test]
+    fn deep_nesting_is_error_11() {
+        let deep = |n: usize| format!("{}{}", "do;".repeat(n), "end;".repeat(n));
+        assert!(build(tokenize(deep(MAX_BLOCK_NESTING - 1).as_bytes()).unwrap(), b"").is_ok());
+        assert_eq!(error(&deep(MAX_BLOCK_NESTING + 1)), 11);
+        assert_eq!(error(&deep(200_000)), 11);
+        let ifs = format!("{}nop", "if 1 then ".repeat(MAX_BLOCK_NESTING + 1));
+        assert_eq!(error(&ifs), 11);
     }
 
     #[test]

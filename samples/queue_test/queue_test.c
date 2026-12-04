@@ -27,6 +27,20 @@ int main(void) {
                         ULONG element, BOOL32 wait, PBYTE ppriority, HEV hsem) */
         rc = DosReadQueue(hq, &req, &len, &ptr, 0, DCWW_WAIT, &priority, 0);
         printf("DosReadQueue rc=%lu, len=%lu, msg='%s'\n", rc, len, (char*)ptr);
+        /* The reader gets the writer's own pointer and the writer's
+           process id (code review 2026-12-04: a copy, never freed, and
+           no pid). */
+        {
+            PTIB ptib;
+            PPIB ppib;
+            DosGetInfoBlocks(&ptib, &ppib);
+            printf("same pointer: %s\n", ptr == msg ? "yes" : "no");
+            printf("writer pid: %s\n", req.pid == ppib->pib_ulpid ? "yes" : "no");
+        }
+        /* A value passed with a count of 0 comes back as it was. */
+        DosWriteQueue(hq, 7, 0, (PVOID)0x12345678, 0);
+        rc = DosReadQueue(hq, &req, &len, &ptr, 0, DCWW_WAIT, &priority, 0);
+        printf("value passed: %s\n", rc == 0 && len == 0 && ptr == (PVOID)0x12345678 && req.ulData == 7 ? "yes" : "no");
 
         DosCloseQueue(hq);
     }

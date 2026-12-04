@@ -70,6 +70,10 @@ pub struct Seg16 {
     /// This process's uses of it (`DosGetShrSeg` adds one, `DosFreeSeg`
     /// takes one; at 0 it is freed).
     pub uses: u32,
+    /// A data segment of a loaded program or DLL: `DosReallocSeg` grows it,
+    /// but `DosFreeSeg` refuses it (code review 2026-12-04: a freed DLL
+    /// DGROUP was handed out again and freed a second time at unload).
+    pub loaded: bool,
 }
 
 impl Seg16 {
@@ -173,7 +177,7 @@ impl super::Loader {
     pub fn dos_alloc_seg16(&self, size: u16, p_sel: u32, flags: u16) -> u32 {
         if flags & !SEG16_FLAGS != 0 || p_sel == 0 { return ERROR_INVALID_PARAMETER; }
         let Some((base, shared)) = self.alloc_seg_tiles(1, flags) else { return ERROR_NOT_ENOUGH_MEMORY };
-        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags, huge: false, shared, uses: 1 };
+        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags, huge: false, shared, uses: 1, loaded: false };
         self.write_seg_tiles(base, 1, &seg.limits());
         let sel = ldt_selector(base);
         if self.guest_write::<u16>(p_sel, sel).is_none() {
@@ -197,7 +201,7 @@ impl super::Loader {
         let reserved = in_use.max(if max_num_seg > 0 { u32::from(max_num_seg) + 1 } else { 0 });
         if reserved > MAX_HUGE_TILES { return ERROR_NOT_ENOUGH_MEMORY; }
         let Some((base, shared)) = self.alloc_seg_tiles(reserved, flags) else { return ERROR_NOT_ENOUGH_MEMORY };
-        let seg = Seg16 { reserved, full, last, flags, huge: true, shared, uses: 1 };
+        let seg = Seg16 { reserved, full, last, flags, huge: true, shared, uses: 1, loaded: false };
         self.write_seg_tiles(base, reserved, &seg.limits());
         let sel = ldt_selector(base);
         if self.guest_write::<u16>(p_sel, sel).is_none() {
@@ -251,6 +255,7 @@ impl super::Loader {
             let mut table = self.shared.seg16.lock_or_recover();
             match table.get_mut(sel) {
                 None => return ERROR_ACCESS_DENIED,
+                Some(s) if s.loaded => return ERROR_ACCESS_DENIED,
                 Some(s) if s.uses > 1 => { s.uses -= 1; return NO_ERROR; }
                 Some(_) => {}
             }
@@ -274,7 +279,7 @@ impl super::Loader {
             Some(Err(e)) => return e,
             None => return ERROR_NOT_ENOUGH_MEMORY, // no session: nothing to share with
         };
-        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags: 0, huge: false, shared: true, uses: 1 };
+        let seg = Seg16 { reserved: 1, full: 0, last: size16(size), flags: 0, huge: false, shared: true, uses: 1, loaded: false };
         self.write_seg_tiles(base, 1, &seg.limits());
         self.shared.seg16.lock_or_recover().insert(base / TILE_SIZE, seg);
         self.put_sel(p_sel, ldt_selector(base))
@@ -331,7 +336,7 @@ impl super::Loader {
             s.uses += 1;
             return;
         }
-        let seg = Seg16 { reserved: 1, full: 0, last: TILE_SIZE, flags: 0, huge: false, shared: true, uses: 1 };
+        let seg = Seg16 { reserved: 1, full: 0, last: TILE_SIZE, flags: 0, huge: false, shared: true, uses: 1, loaded: false };
         self.write_seg_tiles(base, 1, &seg.limits());
         self.shared.seg16.lock_or_recover().insert(base / TILE_SIZE, seg);
     }
@@ -387,6 +392,20 @@ mod tests {
         assert_eq!(l.dos_lock_seg16(sel), ERROR_ACCESS_DENIED);
         assert_eq!(l.dos_size_seg16(sel, size), ERROR_ACCESS_DENIED);
         assert_eq!(l.dos_realloc_seg16(10, 0x0007), ERROR_ACCESS_DENIED, "not a segment");
+    }
+
+    /// Code review 2026-12-04: a loaded module's data segment grows with
+    /// DosReallocSeg but DosFreeSeg refuses it.
+    #[test]
+    fn a_loaded_data_segment_cannot_be_freed() {
+        let l = Loader::new_mock();
+        l.setup_idt();
+        let base = 0x0050_0000;
+        l.set_ne_descriptors(&[(base, 0xFF, false)]);
+        let sel = ldt_selector(base);
+        assert_eq!(l.dos_free_seg16(sel), ERROR_ACCESS_DENIED);
+        assert_eq!(l.dos_realloc_seg16(0x200, sel), NO_ERROR, "it still grows");
+        assert_eq!(l.gdt_segment(sel).unwrap().limit, 0x1FF);
     }
 
     /// A shared segment shrinks only with the sizeable flag.

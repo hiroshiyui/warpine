@@ -66,8 +66,10 @@ impl super::Loader {
     /// Read the `VIOFONTINFO` at `p`; its 16:16 `pbData` as a flat address
     /// (0 stays 0; a selector that is no LDT tile is `None`).
     fn read_font_info(&self, p: u32) -> Option<(u16, FontInfo)> {
-        let r = |off: u32| self.guest_read::<u16>(p + off);
-        let far = self.guest_read::<u32>(p + 8)?;
+        // Fields' addresses wrap rather than overflow (code review
+        // 2026-12-04); a wrapped one is refused as unreadable.
+        let r = |off: u32| self.guest_read::<u16>(p.wrapping_add(off));
+        let far = self.guest_read::<u32>(p.wrapping_add(8))?;
         let data = if far == 0 { 0 } else { ldt_flat((far >> 16) as u16, far as u16)? };
         Some((r(0)?, FontInfo { kind: r(2)?, cell: (r(4)?, r(6)?), data, cb_data: r(12)? }))
     }
@@ -85,7 +87,7 @@ impl super::Loader {
         // The current font's cell size is the only one; the ROM request names it.
         if cb < FONT_INFO_BYTES { return ERROR_VIO_INVALID_LENGTH; }
         if !current && let Err(e) = check_request(cb, info.cell) { return e; }
-        let w = |off: u32, v: u16| self.guest_write::<u16>(p_info + off, v);
+        let w = |off: u32, v: u16| self.guest_write::<u16>(p_info.wrapping_add(off), v);
         if w(4, FONT_CELL.0).is_none() || w(6, FONT_CELL.1).is_none() { return ERROR_VIO_INVALID_PARMS; }
         if info.data != 0 {
             if (info.cb_data as usize) < FONT_BYTES { return ERROR_VIO_INVALID_LENGTH; }

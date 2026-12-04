@@ -628,10 +628,13 @@ impl Loader {
             outline(1, CONTROL_BORDER_COLOR, crate::gui::surface::SOLID_LINE);
         }
         if disabled && item.kind() != VIA_TEXT {
-            // Unavailable-state emphasis: every other pel in the background.
-            let (w, h) = (iw.max(0) as u32, ih.max(0) as u32);
-            let src = (0..h).flat_map(|r| (0..w).map(move |c| ((r + c) % 2 == 0).then_some(bg))).collect();
-            p.op(DrawOp::Blit { x: ix, y: iy, w, h, src: Some(src), rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0) });
+            // Unavailable-state emphasis: every other pel in the background,
+            // only where it lies on a surface (code review 2026-12-04).
+            if let (Some((c0, c1)), Some((r0, r1))) = (on_surface(ix, iw), on_surface(iy, ih)) {
+                let src = (r0..r1).flat_map(|r| (c0..c1).map(move |c| ((r + c) % 2 == 0).then_some(bg))).collect();
+                p.op(DrawOp::Blit { x: ix + c0, y: iy + r0, w: (c1 - c0) as u32, h: (r1 - r0) as u32, src: Some(src),
+                                    rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0) });
+            }
         }
         if s.selected == at {
             for i in 1..=SELECT_BOX_W {
@@ -762,19 +765,53 @@ fn scaled_blit((x, y, w, h): (i32, i32, i32, i32), (sw, sh): (i32, i32), scale: 
     }
     let (dw, dh) = if scale { (w, h) } else { (sw.min(w), sh.min(h)) };
     let (ox, oy) = if scale { (0, 0) } else { ((sw - dw) / 2, (sh - dh) / 2) };
-    let argb: Vec<u32> = (0..dh).flat_map(|r| (0..dw).map(move |c| (r, c))).map(|(r, c)| {
+    let (bx, by) = (x.saturating_add((w - dw) / 2), y.saturating_add((h - dh) / 2));
+    // Only the part on a surface is made (code review 2026-12-04: an item
+    // 10^6 pels square asked for 10^12 pels): columns c0..c1, rows r0..r1.
+    let (c0, c1) = on_surface(bx, dw)?;
+    let (r0, r1) = on_surface(by, dh)?;
+    let argb: Vec<u32> = (r0..r1).flat_map(|r| (c0..c1).map(move |c| (r, c))).map(|(r, c)| {
         if scale {
             pel((c as i64 * sw as i64 / dw as i64) as i32, (r as i64 * sh as i64 / dh as i64) as i32)
         } else {
             pel(ox + c, oy + r)
         }
     }).collect();
-    Some(DrawOp::BlitAlpha { x: x + (w - dw) / 2, y: y + (h - dh) / 2, w: dw as u32, h: dh as u32, argb })
+    Some(DrawOp::BlitAlpha { x: bx + c0, y: by + r0, w: (c1 - c0) as u32, h: (r1 - r0) as u32, argb })
+}
+
+/// The offsets `lo..hi` (within `0..len`) of a run of `len` pels starting
+/// at frame-surface coordinate `at` that lie on a surface (`0` to
+/// `MAX_SURFACE_DIM`); `None` when none do.
+pub(super) fn on_surface(at: i32, len: i32) -> Option<(i32, i32)> {
+    let max = crate::gui::surface::MAX_SURFACE_DIM as i64;
+    let (at, len) = (i64::from(at), i64::from(len));
+    let lo = (-at).clamp(0, len.max(0));
+    let hi = (max - at).clamp(0, len.max(0));
+    (lo < hi).then_some((lo as i32, hi as i32))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code review 2026-12-04: a huge item's picture is made only where it
+    /// lies on a surface, never one pel per pel of the item.
+    #[test]
+    fn scaled_pictures_are_made_only_on_the_surface() {
+        let max = crate::gui::surface::MAX_SURFACE_DIM;
+        let Some(DrawOp::BlitAlpha { x, y, w, h, argb }) =
+            scaled_blit((0, 0, 1_000_000, 1_000_000), (2, 2), true, |sx, sy| (sx + 2 * sy) as u32) else { panic!("a blit") };
+        assert_eq!((x, y, w, h), (0, 0, max, max));
+        assert_eq!(argb.len(), (max * max) as usize);
+        let Some(DrawOp::BlitAlpha { x, w, argb, .. }) =
+            scaled_blit((-100, 0, 200, 4), (200, 4), true, |sx, _| sx as u32) else { panic!("a blit") };
+        assert_eq!((x, w), (0, 100), "the part left of 0 is not made");
+        assert_eq!(argb[0], 100, "scaled from the picture's column 100");
+        assert!(scaled_blit((-500, 0, 100, 4), (2, 2), true, |_, _| 0).is_none(), "wholly off");
+        assert_eq!(on_surface(i32::MAX - 1, 10), None);
+        assert_eq!(on_surface(-5, 10), Some((5, 10)));
+    }
     use crate::loader::pm_types::OS2Message;
 
     fn vscdata(rows: u16, cols: u16) -> Vec<u8> {

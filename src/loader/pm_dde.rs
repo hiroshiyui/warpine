@@ -33,8 +33,9 @@
 // Warpine the frame shares its client's window procedure).
 //
 // Unverified (the Reference is silent or the behaviour concerns other
-// processes): the receivers free the `DDEINIT` they get (Warpine never
-// frees it); `WM_DDE_INITIATE` also reaching the client's own frame;
+// processes): the receivers free the `DDEINIT` they get (Warpine frees
+// one another program gave only when the window procedure leaves the
+// message to `WinDefWindowProc`); `WM_DDE_INITIATE` also reaching the client's own frame;
 // `DDEINIT.cb` = `sizeof(DDEINIT)` and `offConvContext` 0 without a
 // context; NULL names taken as empty; `WinDdePostMsg` not freeing the
 // sender's `DDESTRUCT` (the receiver is in the same address space;
@@ -160,6 +161,19 @@ impl super::Loader {
             }
         }
         calls
+    }
+
+    /// `WinDefWindowProc` for `WM_DDE_INITIATE` / `WM_DDE_INITIATEACK`: a
+    /// window procedure that leaves the message to it takes no part, so
+    /// the `DDEINIT` another program gave this process is let go (code
+    /// review 2026-12-04: every program that ignores DDE kept one block of
+    /// the session's shared arena per `WinDdeInitiate`, until the arena's
+    /// table was full; unverified). This process's own `DDEINIT`s are its
+    /// memory and left alone.
+    pub(crate) fn dde_default(&self, msg: u32, mp2: u32) {
+        if matches!(msg, WM_DDE_INITIATE | WM_DDE_INITIATEACK) && super::shared_arena::in_arena(mp2) {
+            let _ = self.arena_free(mp2);
+        }
     }
 
     /// A DDE name (NULL: empty), bounded.
@@ -288,16 +302,12 @@ impl super::Loader {
             return self.post_to_other_program(tid, to, from, msg, pddes, fl);
         }
         let wm = self.shared.window_mgr.lock_or_recover();
-        let Some(mq) = wm.find_hmq_for_hwnd(to).and_then(|h| wm.get_mq(h)) else {
+        let Some(hmq) = wm.find_hmq_for_hwnd(to) else {
             drop(wm);
             return self.pm_fail(tid, PMERR_INVALID_HWND);
         };
-        drop(wm);
-        let mut q = mq.lock_or_recover();
-        q.messages.push_back(super::pm_types::OS2Message { hwnd: to, msg, mp1: from, mp2: pddes,
-                                                           time: 0, x: 0, y: 0 });
-        q.cond.notify_one();
-        ApiResult::Normal(1)
+        // Within the queue's bound (code review 2026-12-04).
+        ApiResult::Normal(u32::from(wm.post_to_queue(hmq, to, msg, from, pddes)))
     }
 }
 
@@ -342,6 +352,14 @@ impl super::Loader {
         let posted = matches!(self.shared.desktop_link.get().and_then(|l| l.call(to, WinCall::Post { msg, mp1: from, mp2: pddes })),
                               Some(WinReply::Value(1)));
         if !posted {
+            // The receiver never learns of the block: its hold goes again
+            // (code review 2026-12-04: each failed post left one).
+            if pddes != 0 {
+                let offset = pddes - SHARED_ARENA_BASE;
+                let _ = self.shared.with_arena_table(|t, _, freed| {
+                    if let Some(Some(range)) = t.release(offset, info.pid) { freed.push(range); }
+                });
+            }
             return self.pm_fail(tid, PMERR_INVALID_HWND);
         }
         if pddes != 0 && fl & DDEPM_NOFREE == 0 {

@@ -6,6 +6,10 @@
 use super::*;
 use crate::loader::vfs::FileAttribute;
 
+
+/// How much of a file TYPE reads at a time.
+const TYPE_CHUNK: usize = 64 * 1024;
+
 impl CmdShell {
     // ── Built-in commands ─────────────────────────────────────────────────────
 
@@ -281,16 +285,26 @@ impl CmdShell {
             dm.resolve_to_host_path(path_arg)
         };
 
-        match host_path {
-            None => self.error("The system cannot find the file specified."),
-            Some(p) => match std::fs::read(&p) {
-                Err(e) => self.error(&format!("Error reading file: {e}")),
-                Ok(bytes) => {
-                    self.write_out(&bytes);
-                    self.write_out(b"\r\n");
-                }
-            },
+        // In pieces, not read whole (code review 2026-12-04: a file of
+        // several GB on a drive was read into memory at once).
+        let Some(p) = host_path else {
+            self.error("The system cannot find the file specified.");
+            return;
+        };
+        let mut file = match std::fs::File::open(&p) {
+            Ok(f) => f,
+            Err(e) => { self.error(&format!("Error reading file: {e}")); return; }
+        };
+        let mut chunk = vec![0u8; TYPE_CHUNK];
+        loop {
+            match std::io::Read::read(&mut file, &mut chunk) {
+                Ok(0) => break,
+                Ok(n) => self.write_out(&chunk[..n]),
+                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+                Err(e) => { self.error(&format!("Error reading file: {e}")); return; }
+            }
         }
+        self.write_out(b"\r\n");
     }
 
     pub(super) fn cmd_md(&self, args: &[&str]) {

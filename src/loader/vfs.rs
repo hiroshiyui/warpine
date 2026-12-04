@@ -373,6 +373,10 @@ pub trait VfsBackend: Send + Sync {
     /// Get the next matching entry. Returns `NO_MORE_FILES` when exhausted.
     fn find_next(&self, handle: VfsFindHandle) -> VfsResult<DirEntry>;
 
+    /// Give back the last `count` entries `find_next` returned (they did
+    /// not fit the caller's buffer), so that the next call returns them.
+    fn find_unread(&self, handle: VfsFindHandle, count: usize) -> VfsResult<()>;
+
     /// Close a directory search handle.
     fn find_close(&self, handle: VfsFindHandle) -> VfsResult<()>;
 
@@ -540,7 +544,6 @@ pub struct DriveManager {
     /// for files and pipes, as in OS/2.
     pipe_handles: HashSet<u32>,
     next_file_handle: u32,
-    next_find_handle: u32,
     /// The most file handles the process may have (`DosSetMaxFH`,
     /// `DosSetRelMaxFH`); opening more is `TOO_MANY_OPEN_FILES`.
     max_file_handles: u32,
@@ -555,6 +558,12 @@ pub const MAX_FILE_HANDLES: u32 = 32768;
 /// The most directory searches open at once (`NO_MORE_SEARCH_HANDLES`
 /// beyond; each holds its listing; code review 2026-12-03).
 pub const MAX_SEARCHES: usize = 1024;
+/// `DosFindFirst`'s `*phdir`: the process's one system search handle.
+pub const HDIR_SYSTEM: u32 = 1;
+/// `DosFindFirst`'s `*phdir`: a new search handle.
+pub const HDIR_CREATE: u32 = 0xFFFF_FFFF;
+/// The lowest number a new search handle gets.
+const FIRST_FIND_HANDLE: u32 = 2;
 
 impl Default for DriveManager {
     fn default() -> Self { Self::new() }
@@ -576,7 +585,6 @@ impl DriveManager {
             find_handles: HashMap::new(),
             pipe_handles: HashSet::new(),
             next_file_handle: 3,
-            next_find_handle: 10,
             max_file_handles: DEFAULT_MAX_FILE_HANDLES,
             current_disk: 2, // C:
             current_dirs: [EMPTY_STRING; 26],
@@ -1049,14 +1057,36 @@ impl DriveManager {
         attributes: FileAttribute,
         level: u32,
     ) -> VfsResult<(u32, DirEntry)> {
+        self.find_first_at(os2_path, attributes, level, HDIR_CREATE)
+    }
+
+    /// [`Self::find_first`] with the caller's `*phdir` (code review
+    /// 2026-12-04: it was ignored, so searches restarted on one handle
+    /// leaked): `HDIR_SYSTEM` or a search still open is reused, its old
+    /// search ended first; `HDIR_CREATE` (or any other value) is a new
+    /// handle, the lowest free number past `HDIR_SYSTEM`.
+    pub fn find_first_at(
+        &mut self,
+        os2_path: &str,
+        attributes: FileAttribute,
+        level: u32,
+        hdir: u32,
+    ) -> VfsResult<(u32, DirEntry)> {
+        let reuse = hdir == HDIR_SYSTEM || self.find_handles.contains_key(&hdir);
+        if reuse && self.find_handles.contains_key(&hdir) {
+            let _ = self.find_close(hdir);
+        }
         let (drive, rel_path) = self.resolve_path(os2_path)?;
-        if self.find_handles.len() >= MAX_SEARCHES {
+        if !reuse && self.find_handles.len() >= MAX_SEARCHES {
             return Err(Os2Error::NO_MORE_SEARCH_HANDLES);
         }
         let backend = self.drives[drive as usize].as_ref().ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, entry) = backend.find_first(&rel_path, attributes)?;
-        let os2_handle = self.next_find_handle;
-        self.next_find_handle += 1;
+        let os2_handle = if reuse {
+            hdir
+        } else {
+            (FIRST_FIND_HANDLE..).find(|h| !self.find_handles.contains_key(h)).unwrap_or(FIRST_FIND_HANDLE)
+        };
         self.find_handles.insert(
             os2_handle,
             FindEntry { drive, vfs_handle, level, dir: parent_dir(&rel_path), pattern: os2_path.to_string() },
@@ -1084,6 +1114,15 @@ impl DriveManager {
         backend.find_next(entry.vfs_handle)
     }
 
+    /// Give back the last `count` entries of search `handle` (they did not
+    /// fit the caller's buffer).
+    pub fn find_unread(&self, handle: u32, count: usize) -> VfsResult<()> {
+        if count == 0 { return Ok(()); }
+        let entry = self.find_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.drives[entry.drive as usize].as_ref().ok_or(Os2Error::INVALID_HANDLE)?;
+        backend.find_unread(entry.vfs_handle, count)
+    }
+
     /// Close a directory search handle.
     pub fn find_close(&mut self, handle: u32) -> VfsResult<()> {
         let entry = self.find_handles.remove(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
@@ -1100,8 +1139,18 @@ impl DriveManager {
     }
 
     /// Remove an empty directory.
+    /// The drive's root is refused (`ERROR_ACCESS_DENIED`, unverified) and
+    /// so is the current directory (`ERROR_CURRENT_DIRECTORY`); code review
+    /// 2026-12-04: an empty drive's host directory itself was removed.
     pub fn delete_dir(&self, os2_path: &str) -> VfsResult<()> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        let rel = normalize_rel_path(&rel_path).ok_or(Os2Error::PATH_NOT_FOUND)?;
+        if rel.is_empty() {
+            return Err(Os2Error::ACCESS_DENIED);
+        }
+        if self.current_dirs[drive as usize].eq_ignore_ascii_case(&rel) {
+            return Err(Os2Error::CURRENT_DIRECTORY);
+        }
         self.backend(drive)?.delete_dir(&rel_path)
     }
 
@@ -1420,6 +1469,7 @@ mod tests {
             Err(Os2Error::NO_MORE_FILES)
         }
         fn find_next(&self, _handle: VfsFindHandle) -> VfsResult<DirEntry> { Err(Os2Error::NO_MORE_FILES) }
+        fn find_unread(&self, _handle: VfsFindHandle, _count: usize) -> VfsResult<()> { Ok(()) }
         fn find_close(&self, _handle: VfsFindHandle) -> VfsResult<()> { Ok(()) }
         fn create_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn delete_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }

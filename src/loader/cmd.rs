@@ -102,6 +102,9 @@ enum ErrorSink {
     Output,
 }
 
+/// The largest file a `< file` redirection reads.
+const MAX_INPUT_FILE: u64 = 64 << 20;
+
 enum InputSource {
     Kbd,
     /// The bytes of a pipe or of a `< file` redirection, unread.
@@ -433,7 +436,15 @@ impl CmdShell {
                 let dm = self.shared.drive_mgr.lock_or_recover();
                 dm.resolve_to_host_path(path)
             };
-            let content = host_path.map(std::fs::read);
+            // Bounded: the program reads it from memory (code review
+            // 2026-12-04: `< big.dat` was read whole, however large).
+            let content = host_path.map(|p| {
+                let len = std::fs::metadata(&p)?.len();
+                if len > MAX_INPUT_FILE {
+                    return Err(std::io::Error::other(format!("larger than {} MB", MAX_INPUT_FILE >> 20)));
+                }
+                std::fs::read(&p)
+            });
             match content {
                 Some(Ok(bytes)) => Some(InputSource::Data(bytes.into())),
                 Some(Err(e)) => {
@@ -638,7 +649,7 @@ impl super::Loader {
 
         if p_res != 0 {
             self.guest_write::<u32>(p_res, 0);
-            self.guest_write::<u32>(p_res + 4, exit_code);
+            self.guest_write::<u32>(p_res.wrapping_add(4), exit_code);
         }
         NO_ERROR
     }

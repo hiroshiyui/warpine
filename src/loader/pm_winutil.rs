@@ -132,7 +132,7 @@ impl super::Loader {
                 let metrics = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
                 for k in 0..n {
                     let at = pts + k * 8;
-                    let (Some(x), Some(y)) = (self.guest_read::<i32>(at), self.guest_read::<i32>(at + 4)) else {
+                    let (Some(x), Some(y)) = (self.guest_read::<i32>(at), self.guest_read::<i32>(at.wrapping_add(4))) else {
                         return Some(ApiResult::Normal(0));
                     };
                     let (x, y) = if to_window {
@@ -143,7 +143,7 @@ impl super::Loader {
                          px_to_dlg_units(y, metrics.line_height, DLG_UNITS_PER_CHAR_H))
                     };
                     self.guest_write::<i32>(at, x);
-                    self.guest_write::<i32>(at + 4, y);
+                    self.guest_write::<i32>(at.wrapping_add(4), y);
                 }
                 ApiResult::Normal(1)
             }
@@ -460,7 +460,7 @@ impl super::Loader {
                     (Some(x), Some(y)) if (x, y) != (-1, -1) => Some((x, y)),
                     _ => None,
                 };
-                let given = (pptl != 0).then(|| (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl + 4)));
+                let given = (pptl != 0).then(|| (self.guest_read::<i32>(pptl), self.guest_read::<i32>(pptl.wrapping_add(4))));
                 let (x, y) = match given {
                     Some((Some(x), Some(y))) => (x, y),
                     Some(_) => return Some(ApiResult::Normal(0)),

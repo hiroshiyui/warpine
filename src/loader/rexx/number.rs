@@ -274,6 +274,15 @@ impl Num {
         if b.is_zero() { return Err(ArithError::DivideByZero); }
         let a = self.clone().round(digits);
         let b = b.clone().round(digits);
+        // Settled before aligning, which pads by the exponents' difference
+        // (code review 2026-12-04: `1E+999999999 // 3` built a billion
+        // digits): a quotient of more than `digits` digits is Error 26,
+        // and `|a| < |b|` when `a` ends higher up is a quotient of 0.
+        let top = |n: &Num| n.exp + n.coef.len() as i64;
+        if !a.is_zero() && top(&a) - top(&b) > digits as i64 { return Err(ArithError::NotWhole); }
+        if a.is_zero() || top(&a) < top(&b) {
+            return Ok((Num::zero(), a.round(digits).check()?));
+        }
         let (x, y, exp) = Num::aligned(&a, &b);
         let (q, r) = divmod_mag(&x, &y);
         let q = Num { neg: a.neg != b.neg, coef: q, exp: 0 }.normalized();
@@ -495,6 +504,18 @@ mod tests {
         assert_eq!(f(n("-7").int_div(&n("2"), 9)), "-3");
         assert_eq!(f(n("7").rem(&n("2"), 9)), "1");
         assert_eq!(f(n("-7").rem(&n("2"), 9)), "-1");
+        // Code review 2026-12-04: far-apart exponents are settled before
+        // any alignment (it built a billion digits).
+        let t = std::time::Instant::now();
+        assert_eq!(n("1E+999999999").rem(&n("3"), 9), Err(ArithError::NotWhole));
+        assert_eq!(n("1E+999999999").int_div(&n("3"), 9), Err(ArithError::NotWhole));
+        assert_eq!(f(n("1").int_div(&n("1E+99999999"), 9)), "0");
+        assert_eq!(f(n("1E-99999999").rem(&n("1"), 9)), "1E-99999999");
+        assert_eq!(f(n("1").rem(&n("1E-3"), 9)), "0");
+        assert_eq!(n("1").rem(&n("1E-9"), 9), Err(ArithError::NotWhole), "a ten-digit quotient");
+        assert_eq!(f(n("10").rem(&n("3"), 9)), "1");
+        assert_eq!(f(n("0").rem(&n("3"), 9)), "0");
+        assert!(t.elapsed() < std::time::Duration::from_secs(1));
         assert_eq!(f(n("2").pow(&n("10"), 9)), "1024");
         assert_eq!(f(n("2").pow(&n("-2"), 9)), "0.25");
         assert_eq!(f(n("1.1").pow(&n("2"), 9)), "1.21");

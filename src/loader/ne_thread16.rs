@@ -43,7 +43,8 @@ impl super::Loader {
     pub(crate) fn dos_create_thread16(&self, vcpu_id: u32, ds_sel: u16, (pfn_sel, pfn_off): (u16, u16),
                                       p_tid: u32, (ss_sel, sp): (u16, u16)) -> u32 {
         use super::threads::ThreadMemory;
-        let (Some(cs), Some(ss), Some(ds)) = (self.gdt_segment(pfn_sel), self.gdt_segment(ss_sel), self.gdt_segment(ds_sel)) else {
+        let (Some(cs), Some(ss), Some(ds)) = (self.user_code_segment(pfn_sel), self.user_data_segment(ss_sel, true),
+                                              self.user_data_segment(ds_sel, false)) else {
             return ERROR_INVALID_PARAMETER;
         };
         if sp < EXIT_FRAME { return ERROR_INVALID_PARAMETER; }

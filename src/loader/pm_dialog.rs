@@ -254,13 +254,9 @@ impl Loader {
     }
 
     /// Queue `msg` for `hwnd` on its message queue.
-    pub(super) fn post_to_window(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) {
-        let wm = self.shared.window_mgr.lock_or_recover();
-        if let Some(mq_arc) = wm.find_hmq_for_hwnd(hwnd).and_then(|hmq| wm.get_mq(hmq)) {
-            let mut mq = mq_arc.lock_or_recover();
-            mq.messages.push_back(OS2Message { hwnd, msg, mp1, mp2, time: 0, x: 0, y: 0 });
-            mq.cond.notify_one();
-        }
+    /// Within the queue's bound (code review 2026-12-04).
+    pub(super) fn post_to_window(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> bool {
+        self.shared.window_mgr.lock_or_recover().post_msg(hwnd, msg, mp1, mp2)
     }
 
     /// Translate a `WM_CHAR` for `hwnd` through the accelerator tables of
