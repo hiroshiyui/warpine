@@ -11,8 +11,8 @@
 //! client (ADR-0156); the client checks the
 //! server's packets the same way.
 
-/// Protocol version, checked in `Hello` / `Welcome` (11 was the
-/// experimental modern theme's, with `Item::rounded`).
+/// Protocol version, checked in `Hello` / `Welcome` (11, with
+/// `Item::rounded`, was the dropped modern theme's; ADR-0157).
 pub const PROTOCOL_VERSION: u32 = 13;
 /// Largest packet either side sends or accepts.
 pub const MAX_MESSAGE: usize = 128 * 1024;

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Removed
+
+- **The modern theme idea** (ADR-0157, superseding ADR-0121): Warpine keeps its one Warp 3 / Warp 4 look; the branch `feature/modern-theme` is deleted (its code stays in the history at `703782d`), and the TODOs no longer plan to bring it back.
+
 ### Fixed
 
 - **The GDB stub** (code review 2026-12-04): register writes (`set $eax = …`, `jump`) are set on the vCPU before it resumes (they stayed in the stub); software breakpoints are recognised where KVM stops, at the INT 3 itself (RIP − 1 was looked up, so each hit passed as a single step), memory is left to the client's own removal and reinsertion, and the breakpoint table is read under one lock; a program's own INT 3 goes on as without a debugger instead of stopping at the same place for ever. `Loader::guest_ptr`, an unchecked raw pointer into guest memory, is test-only.

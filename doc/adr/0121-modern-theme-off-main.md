@@ -1,6 +1,6 @@
 # ADR-0121: The modern theme leaves `main` for a feature branch
 
-- **Status:** Accepted
+- **Status:** Superseded (2026-12-04, ADR-0157): the theme is dropped and the branch deleted
 - **Date:** 2026-11-23
 - **Withdraws:** ADR-0118
 

@@ -72,7 +72,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] Idle CPU and input latency on real X11 / Wayland; damage smaller than a window; a moved window's old and new rectangles damaged apart; present a `WinBeginPaint` PS only at `WinEndPaint`; HiDPI (agree the approach first); a shared glyph atlas if profiling asks for it.
-- [ ] **Modern rendering**: alpha (translucent windows and bitmaps) and anti-aliased text in every control; GPU composition through SDL3's renderer; then bring back the modern theme from `feature/modern-theme` (ADR-0118, 0121) once the PM widgets are done.
+- [ ] **GPU composition** through SDL3's renderer. (The modern theme is dropped: one look, ADR-0157.)
 
 ## Desktop integration
 
