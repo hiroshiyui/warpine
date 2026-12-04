@@ -20,10 +20,23 @@ interface WPDisk : WPAbstract
     WPRootFolder wpQueryRootFolder();
     // The drive's root folder (X:\); NULL when the drive is not there.
     // Not locked.
+    ULONG wpAddDiskDetailsPage(in HWND hwndNotebook);
+    // The Details page of the Settings notebook (its page id; 0 when not
+    // added): the drive, its file system, label, size and free space.
+    ULONG wpEjectDisk();
+    ULONG wpLockDrive(in BOOL fLock);
+    ULONG wpQueryDriveLockStatus(in PULONG pulLockStatus, in PULONG pulLockCount);
+    // Warpine's drives are directories of the host, never removable media:
+    // eject and lock give NO_ERROR, which the Reference reads as "the drive
+    // does not support lock and eject"; the status is media present,
+    // unlocked, no locks.
+    BOOL wpSetCorrectDiskIcon();
+    // The class's drive icon set again.
 
 #ifdef __SOMIDL__
     implementation {
-        releaseorder: wpQueryLogicalDrive, wpQueryRootFolder;
+        releaseorder: wpQueryLogicalDrive, wpQueryRootFolder, wpAddDiskDetailsPage, wpEjectDisk,
+                      wpLockDrive, wpQueryDriveLockStatus, wpSetCorrectDiskIcon;
         callstyle = oidl;
         filestem = wpdisk;
         functionprefix = wpds_;
@@ -33,6 +46,7 @@ interface WPDisk : WPAbstract
         wpSaveState: override;
         wpRestoreState: override;
         wpOpen: override;
+        wpAddSettingsPages: override;
     };
 #endif
 };

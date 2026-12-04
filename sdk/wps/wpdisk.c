@@ -5,7 +5,10 @@
  * title is "Drive X" and the object ID <WRP_DRIVE_X> (Warpine's own), so
  * the Drives folder finds each drive's object again. Opening it opens the
  * drive's root folder in the view asked for (the Settings view stays the
- * disk's own). The code is Warpine's own.
+ * disk's own). Its Settings notebook has a Details page (wpsettings.c).
+ * Warpine's drives are directories of the host, never removable media, so
+ * lock and eject do nothing (the Reference's NO_ERROR for a drive that
+ * does not support them). The code is Warpine's own.
  */
 #define INCL_WINWORKPLACE
 #define INCL_DOSFILEMGR
@@ -86,6 +89,49 @@ SOM_Scope HWND SOMLINK wpds_wpOpen( WPDisk *somSelf, HWND hwndCnr, ULONG ulView,
     if( ulView == OPEN_SETTINGS || !( root = _wpQueryRootFolder( somSelf ) ) )
         return( WPDisk_parent_WPAbstract_wpOpen( somSelf, hwndCnr, ulView, param ) );
     return( _wpViewObject( root, hwndCnr, ulView == OPEN_DEFAULT ? OPEN_CONTENTS : ulView, param ) );
+}
+
+/* The parent's pages, then Details on top. */
+SOM_Scope BOOL SOMLINK wpds_wpAddSettingsPages( WPDisk *somSelf, HWND hwndNotebook )
+{
+    BOOL ok = WPDisk_parent_WPAbstract_wpAddSettingsPages( somSelf, hwndNotebook );
+    return( _wpAddDiskDetailsPage( somSelf, hwndNotebook ) != 0 && ok );
+}
+
+SOM_Scope ULONG SOMLINK wpds_wpAddDiskDetailsPage( WPDisk *somSelf, HWND hwndNotebook )
+{
+    return( wrp_wps_add_page( (WPObject *)somSelf, hwndNotebook, WRP_PAGE_DISK ) );
+}
+
+SOM_Scope ULONG SOMLINK wpds_wpEjectDisk( WPDisk *somSelf )
+{
+    (void)somSelf;
+    return( NO_ERROR );
+}
+
+SOM_Scope ULONG SOMLINK wpds_wpLockDrive( WPDisk *somSelf, BOOL fLock )
+{
+    (void)somSelf;
+    (void)fLock;
+    return( NO_ERROR );
+}
+
+/* Media present, unlocked, no locks (the Reference's status 1). */
+#define LOCK_STATUS_MEDIA 1UL
+
+SOM_Scope ULONG SOMLINK wpds_wpQueryDriveLockStatus( WPDisk *somSelf, PULONG pulLockStatus, PULONG pulLockCount )
+{
+    (void)somSelf;
+    if( !pulLockStatus || !pulLockCount ) return( ERROR_INVALID_PARAMETER );
+    *pulLockStatus = LOCK_STATUS_MEDIA;
+    *pulLockCount = 0;
+    return( NO_ERROR );
+}
+
+SOM_Scope BOOL SOMLINK wpds_wpSetCorrectDiskIcon( WPDisk *somSelf )
+{
+    HPOINTER icon = _wpclsQueryIcon( (M_WPObject *)_somGetClass( somSelf ) );
+    return( icon != NULLHANDLE && _wpSetIcon( somSelf, icon ) );
 }
 
 SOM_Scope PSZ SOMLINK wpdsM_wpclsQueryTitle( M_WPDisk *somSelf )

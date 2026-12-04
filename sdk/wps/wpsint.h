@@ -59,6 +59,7 @@
 #define WRP_WPS_HELP_PAGE_PROGRAM 220UL
 #define WRP_WPS_HELP_PAGE_SORT    230UL
 #define WRP_WPS_HELP_PAGE_FILE    240UL
+#define WRP_WPS_HELP_PAGE_DISK    250UL
 /* wpclsQueryDefaultHelp's answer: panel `panel` of Warpine's library. */
 ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 
@@ -125,7 +126,8 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_FILE1   4UL
 #define WRP_PAGE_FILE2   5UL
 #define WRP_PAGE_FILE3   6UL
-#define WRP_PAGE_KINDS   7
+#define WRP_PAGE_DISK    7UL
+#define WRP_PAGE_KINDS   8
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );

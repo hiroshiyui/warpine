@@ -422,6 +422,24 @@ SOM_Scope ULONG SOMLINK wpfs_wpAddFile3Page( WPFileSystem *somSelf, HWND hwndNot
     return( wrp_wps_add_page( somSelf, hwndNotebook, WRP_PAGE_FILE3 ) );
 }
 
+/* The disk object of the drive its real name is on, found or made in the
+ * Drives folder. */
+SOM_Scope WPFileSystem *SOMLINK wpfs_wpQueryDisk( WPFileSystem *somSelf )
+{
+    PSZ       path = WPFileSystemGetData( somSelf )->realName;
+    char      letter;
+    WPFolder *drives;
+    WPObject *disk;
+    if( !path || !path[0] || path[1] != ':' ) return( 0 );
+    letter = path[0];
+    if( letter >= 'a' && letter <= 'z' ) letter = (char)( letter - 32 );
+    if( letter < 'A' || letter > 'Z' ) return( 0 );
+    drives = _wpclsQueryFolder( _WPObject, "<WP_DRIVES>", FALSE );
+    if( !( disk = wrp_wps_disk_object( (ULONG)( letter - 'A' + 1 ), drives ) ) ) return( 0 );
+    _wpUnlockObject( disk );
+    return( (WPFileSystem *)disk );
+}
+
 SOM_Scope BOOL SOMLINK wpfs_wpRefresh( WPFileSystem *somSelf, ULONG ulView, PVOID pReserved )
 {
     WPFileSystemData *somThis = WPFileSystemGetData( somSelf );

@@ -290,6 +290,12 @@ APIRET APIENTRY DosDevIOCtl(HFILE hDevice, ULONG category, ULONG function,
 #define SEARCH_ENVIRONMENT     0x0002
 #define SEARCH_IGNORENETERRS   0x0004
 
+/* DosQueryFSAttach levels: the attachment by name, by device or drive
+ * number. */
+#define FSAIL_QUERYNAME 1
+#define FSAIL_DEVNUMBER 2
+#define FSAIL_DRVNUMBER 3
+
 /* DosQueryFSInfo levels. */
 #define FSIL_ALLOC  1
 #define FSIL_VOLSER 2

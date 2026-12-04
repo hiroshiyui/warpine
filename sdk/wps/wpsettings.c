@@ -10,8 +10,8 @@
  *   has the class's settings page size (wpclsQuerySettingsPageSize).
  * - Every page inserted is subclassed so that Help shows its help panel
  *   (PAGEINFO's idDefaultHelpPanel, else the object's default help).
- * - The built-in pages (General, Window, Program, Sort, and File's three)
- *   are windows of
+ * - The built-in pages (General, Window, Program, Sort, File's three, and
+ *   a disk's Details) are windows of
  *   class WRP_PAGE_CLASS with Warpine's own layouts; each change is applied
  *   at once; Undo puts back the values the page had when it was made,
  *   Default the class's.
@@ -30,6 +30,7 @@
 #include <wpfolder.h>
 #include <wpabstract.h>
 #include <wppgm.h>
+#include <wpdisk.h>
 #include "wpsint.h"
 
 /* The view's client: its window words hold the object. */
@@ -78,6 +79,11 @@
 #define ID_FILE_EASIZE    514
 #define ID_FILE_COMMENTS  520
 #define ID_FILE_ARCHIVED  521
+#define ID_DISK_DRIVE     600
+#define ID_DISK_FS        601
+#define ID_DISK_LABEL     602
+#define ID_DISK_TOTAL     603
+#define ID_DISK_FREE      604
 #define ID_FILE_READONLY  522
 #define ID_FILE_HIDDEN    523
 #define ID_FILE_SYSTEM    524
@@ -102,6 +108,7 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     { "File",    WRP_WPS_HELP_PAGE_FILE },
     { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* File's pages 2 and 3: */
     { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* minor, under its tab */
+    { "Details", WRP_WPS_HELP_PAGE_DISK },
 };
 
 /* ---- The views' frames: button appearance and minimize behaviour ---- */
@@ -417,6 +424,13 @@ static void text_line( HWND page, LONG *y, LONG cx, PSZ text, ULONG id )
     control( page, WC_STATIC, text, SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, *y, cx - 2 * MARGIN, LABEL_CY, id );
 }
 
+/* `units` allocation units of `unit` bytes in kilobytes, in 32 bits (no
+ * 64-bit division in the SDK's runtime): exact below 4 TB. */
+static ULONG kilobytes( ULONG units, ULONG unit )
+{
+    return( ( units / 1024 ) * unit + ( units % 1024 ) * unit / 1024 );
+}
+
 /* The page's controls, and the values Undo puts back. */
 static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
 {
@@ -467,6 +481,39 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         text_line( page, &y, cx, line, ID_FILE_SIZE );
         snprintf( line, sizeof( line ), "Extended attributes: %lu bytes", (unsigned long)_wpQueryEASize( f ) );
         text_line( page, &y, cx, line, ID_FILE_EASIZE );
+        break;
+    }
+    case WRP_PAGE_DISK: {
+        ULONG      drive = _wpQueryLogicalDrive( (WPDisk *)obj );
+        char       line[96], device[3] = { (char)( 'A' + drive - 1 ), ':', '\0' };
+        BYTE       buf[300];
+        ULONG      cb = sizeof( buf );
+        FSALLOCATE a;
+        snprintf( line, sizeof( line ), "Drive: %s", device );
+        text_line( page, &y, cx, line, ID_DISK_DRIVE );
+        /* FSQBUFFER2: iType, cbName, cbFSDName, cbFSAData (USHORTs), then
+         * the device name and the file system's, each with its NUL. */
+        strcpy( line, "File system: " );
+        if( DosQueryFSAttach( device, 0, FSAIL_QUERYNAME, buf, &cb ) == NO_ERROR && cb > 8 ) {
+            USHORT name = *(PUSHORT)( buf + 2 ), fsd = *(PUSHORT)( buf + 4 );
+            if( 8UL + name + 1 + fsd < cb ) strncat( line, (char *)buf + 8 + name + 1, sizeof( line ) - strlen( line ) - 1 );
+        }
+        text_line( page, &y, cx, line, ID_DISK_FS );
+        /* FSIL_VOLSER: the serial number (ULONG), then the label's length
+         * (BYTE) and the label. */
+        strcpy( line, "Label: " );
+        memset( buf, 0, sizeof( buf ) );
+        if( DosQueryFSInfo( drive, FSIL_VOLSER, buf, 64 ) == NO_ERROR && buf[4] <= 11 )
+            strncat( line, (char *)buf + 5, buf[4] );
+        text_line( page, &y, cx, line, ID_DISK_LABEL );
+        y -= GROUP_GAP;
+        if( DosQueryFSInfo( drive, FSIL_ALLOC, &a, sizeof( a ) ) == NO_ERROR ) {
+            ULONG unit = a.cSectorUnit * a.cbSector;
+            snprintf( line, sizeof( line ), "Total size: %lu KB", (unsigned long)kilobytes( a.cUnit, unit ) );
+            text_line( page, &y, cx, line, ID_DISK_TOTAL );
+            snprintf( line, sizeof( line ), "Free space: %lu KB", (unsigned long)kilobytes( a.cUnitAvail, unit ) );
+            text_line( page, &y, cx, line, ID_DISK_FREE );
+        }
         break;
     }
     case WRP_PAGE_FILE3:

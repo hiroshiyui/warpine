@@ -48,13 +48,18 @@ interface WPFileSystem : WPObject
     // The File pages of the Settings notebook (their page ids; 0 when
     // not added): 1, the physical name and the subject (.SUBJECT); 2, the
     // dates and sizes; 3, the comments (.COMMENTS) and the file's flags.
+    WPFileSystem wpQueryDisk();
+    // The disk object (a WPDisk, in the Drives folder) of the drive the
+    // object is on; NULL when there is none. Not locked. The Reference
+    // types it WPFileSystem *.
 
 #ifdef __SOMIDL__
     implementation {
         releaseorder: wpQueryRealName, wpSetRealName, wpQueryFilename, wpQueryAttr, wpSetAttr,
                       wpQueryFileSize, wpQueryEASize, wpQueryCreation, wpQueryLastAccess,
                       wpQueryLastWrite, wpQueryType, wpSetType, wpSetTitleAndRenameFile,
-                      wpQueryEASupport, wpRefresh, wpAddFile1Page, wpAddFile2Page, wpAddFile3Page;
+                      wpQueryEASupport, wpRefresh, wpAddFile1Page, wpAddFile2Page, wpAddFile3Page,
+                      wpQueryDisk;
         callstyle = oidl;
         filestem = wpfsys;
         functionprefix = wpfs_;

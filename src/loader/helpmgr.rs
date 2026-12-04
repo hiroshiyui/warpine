@@ -948,7 +948,7 @@ mod tests {
     fn the_builtin_library_has_the_settings_pages_panels() {
         // ADR-0144: libwps's WRP_WPS_HELP_PAGE_* (sdk/wps/wpsint.h).
         let lib = builtin_library("WPHELP.HLP").unwrap();
-        for (n, title) in [(200, "General page"), (210, "Window page"), (220, "Program page"), (230, "Sort page")] {
+        for (n, title) in [(200, "General page"), (210, "Window page"), (220, "Program page"), (230, "Sort page"), (240, "File pages"), (250, "Details page (drives)")] {
             assert_eq!(find_panel(lib, &PanelKey::Number(n)).unwrap().unwrap().title, title.as_bytes());
         }
         let sort = find_panel(lib, &PanelKey::Name(b"WPSettingsSort".to_vec())).unwrap().unwrap();

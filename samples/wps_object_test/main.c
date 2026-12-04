@@ -184,6 +184,16 @@ static void drives_checks( void )
     o = _wpclsQueryObject( _WPObject, WinQueryObject( "<WRP_DRIVE_C>" ) );
     check( "the disk found again by its object ID", o == disk_c );
     if( o ) _wpUnlockObject( o );
+    check( "wpQueryDisk: the root folder's disk, drive C's", root && (WPObject *)_wpQueryDisk( (WPFileSystem *)root ) == disk_c );
+    {
+        ULONG status = 7, count = 7;
+        check( "wpQueryDriveLockStatus: media present, unlocked, no locks",
+               _wpQueryDriveLockStatus( (WPDisk *)disk_c, &status, &count ) == NO_ERROR && status == 1 && count == 0
+               && _wpQueryDriveLockStatus( (WPDisk *)disk_c, NULL, &count ) == ERROR_INVALID_PARAMETER );
+    }
+    check( "wpLockDrive / wpEjectDisk: NO_ERROR, no lock or eject on a host directory",
+           _wpLockDrive( (WPDisk *)disk_c, TRUE ) == NO_ERROR && _wpEjectDisk( (WPDisk *)disk_c ) == NO_ERROR );
+    check( "wpSetCorrectDiskIcon", _wpSetCorrectDiskIcon( (WPDisk *)disk_c ) );
 done:
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
@@ -1754,6 +1764,34 @@ static void sort_page_checks( HAB hab )
  * on, its views show Folder, Edit, View, Selected and Help, Edit's Select
  * all selects every record, and the Selected pull-down's Settings opens
  * the selected object's Settings view. */
+/* A disk's Settings notebook: its Details page on top (the drive, its
+ * file system and its space), then the abstract object's pages. */
+static void disk_page_checks( HAB hab )
+{
+    WPObject *disk = _wpclsQueryObject( _WPObject, WinQueryObject( "<WRP_DRIVE_C>" ) );
+    HWND      frame, nb, page;
+    char      drive[32], fs[64], total[64], free_[64];
+    (void)hab;
+    if( !disk ) { check( "disk settings: drive C's disk", FALSE ); return; }
+    frame = _wpOpen( disk, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    check( "WPDisk: the Details page on top", nb && tab_is( nb, 0, "Details" ) );
+    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    drive[0] = fs[0] = total[0] = free_[0] = '\0';
+    if( page ) {
+        WinQueryDlgItemText( page, 600, sizeof( drive ), drive );
+        WinQueryDlgItemText( page, 601, sizeof( fs ), fs );
+        WinQueryDlgItemText( page, 603, sizeof( total ), total );
+        WinQueryDlgItemText( page, 604, sizeof( free_ ), free_ );
+    }
+    check( "Details: the drive and its file system", strcmp( drive, "Drive: C:" ) == 0
+           && strncmp( fs, "File system: ", 13 ) == 0 && strlen( fs ) > 13 );
+    check( "Details: its total size and free space", strncmp( total, "Total size: ", 12 ) == 0
+           && strncmp( free_, "Free space: ", 12 ) == 0 && strstr( total, " KB" ) != NULL );
+    _wpClose( disk );
+    _wpUnlockObject( disk );
+}
+
 static void menu_bar_checks( HAB hab )
 {
     char            full[CCHMAXPATH], text[32];
@@ -1880,6 +1918,7 @@ static void settings_checks( void )
     program_page_checks( hab );
     sort_page_checks( hab );
     file_page_checks( hab );
+    disk_page_checks( hab );
     menu_bar_checks( hab );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

@@ -86,4 +86,11 @@ file's flags: archived, read only, hidden and system.
 :p.The subject and comments are kept with the file, in its extended
 attributes named .SUBJECT and .COMMENTS, and are taken as you type them.
 Default clears them; the flags stay as they are.
+:h1 res=250 name=WPSETTINGSDISK.Details page (drives)
+:i2 refid=settings.Details page
+:p.The Details page of a drive's Settings notebook shows the drive's
+letter, the file system it holds, its label, and how large it is and how
+much of it is free, in kilobytes.
+:p.Nothing on this page can be changed; the drive's own settings are made
+where the drive is set up.
 :euserdoc.
