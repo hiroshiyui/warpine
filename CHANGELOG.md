@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Sunken menu selection** (ADR-0149 addendum): the selected item of a menu bar, pull-down, cascade or pop-up menu keeps the menu's grey and black text inside a one-pel sunken frame, as OS/2 Warp 3 draws it, instead of white on navy; `SYSCLR_MENUHILITEBGND` and `SYSCLR_MENUHILITE` default to the menu's own colours. Menu-bar items and pull-down text get the padding Warp 3 leaves around the frame, and pull-downs, cascades and pop-up menus end with two pels of the menu's colour and a bottom edge below their last row (a pull-down's last row used to cover its bottom edge).
 - **Crisp, evenly spaced small text** (ADR-0158): upright Latin text up to 32 px has its vertical stems snapped to whole pixels by the autohinter's normal mode, and advances by the hinter's whole-pixel advances. A stem such as an "l" or "i" was one crisp column in one place and two half-grey, heavier columns in another, depending on where its quarter-pixel position fell. Such text is about 6% wider at 16 px (a fixed-pitch cell becomes a whole number of pixels), and measured widths, `FONTMETRICS` and dialog units follow it. Italic and larger text keep the light hinting and quarter-pixel placement of ADR-0047. Golden pictures and screenshots are regenerated.
 
 ### Removed

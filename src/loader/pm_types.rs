@@ -2731,7 +2731,7 @@ mod tests {
         assert_eq!(menu_bar_item_width("~File"), menu_bar_item_width("File"));
         // Label width in the proportional system font, plus the fixed padding.
         let label_w = crate::gui::font::text_width("File", crate::gui::font::FontSpec::SYSTEM);
-        assert_eq!(menu_bar_item_width("File"), label_w + 8);
+        assert_eq!(menu_bar_item_width("File"), label_w + crate::loader::constants::MENU_BAR_ITEM_PAD);
         assert!(menu_bar_item_width("WWWW") > menu_bar_item_width("iiii"));
     }
 

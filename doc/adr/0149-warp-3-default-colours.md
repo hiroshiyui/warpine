@@ -44,3 +44,15 @@ The default colours are those measured from the screenshot, averaged over region
 - **Test.** `samples/pm_syscolor_test` changes five colours and reads four controls back with `GpiQueryPel`; `gui_system_colours_match_golden` holds the picture with the menu bar.
 - **Unverified:** which index each part of a control uses; the PM Reference names the indices but not which part of which control draws in them.
 
+## Addendum (2026-12-04): the menu selection is sunken
+
+- **Source.** Screenshots of OS/2 Warp 3 installing the NetWare Client for OS/2 2.12 (<https://www.zx.net.nz/netware/client/os2-3-212/>, `ins-04.png`, `ins-21.png`, `img-14.png`). In each, the selected item of a menu bar, a pull-down or a pop-up menu keeps the menu's grey background and black text. Instead it gets a one-pel sunken frame: shadowed (128, 128, 128) at the top and left, lit (white) at the bottom and right.
+  - In a pull-down or pop-up menu, the frame is one pel in from the menu's border, the row's full height. Below the last row come two pels of the menu's grey, then the bottom border; the side borders run down to it.
+  - On the menu bar it is the item's full width and height, with about 7 pels from the frame to the text.
+- **Decision.**
+  - `SYSCLR_MENUHILITEBGND` now defaults to the menu face (`#CCCCCC`) and `SYSCLR_MENUHILITE` to black (they were navy and white, Warpine's own).
+  - A selected item is filled with `SYSCLR_MENUHILITEBGND` and framed in `SYSCLR_BUTTONDARK` and `SYSCLR_BUTTONLIGHT` (`popup_menu::selection_parts`), in menu bars, pull-downs, cascades and pop-up menus.
+  - A program that sets the highlight colours still gets them, inside the frame.
+  - For the room, menu-bar items have 7 pels of padding on each side (`MENU_BAR_ITEM_PAD` 14, the first item 2 pels in), and pull-down text starts 9 pels in (`PULLDOWN_TEXT_X`).
+  - Pull-downs, cascades and pop-up menus end with `MENU_BOTTOM_PAD` (2) pels below their last row and a bottom edge. Before, the last row painted over the pull-down's bottom edge, so a selected last row lost its lit edge into whatever lay below. The loader's cascade placement counts the same height.
+- **Unverified:** that the frame is drawn in `SYSCLR_BUTTONDARK` / `SYSCLR_BUTTONLIGHT`, and that it stays when a program changes the highlight colours. The screenshots show only the default scheme.

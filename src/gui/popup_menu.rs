@@ -25,14 +25,22 @@ use crate::loader::pm_types::menu_label;
 pub(super) const MENU_BG_COLOR: u32 = crate::loader::constants::WARP3_FACE;
 pub(super) const MENU_EDGE_COLOR: u32 = 0x0080_8080;
 pub(super) const MENU_TEXT_COLOR: u32 = 0x0000_0000;
-pub(super) const MENU_HILITE_COLOR: u32 = 0x0000_0080;
-pub(super) const MENU_HILITE_TEXT: u32 = 0x00FF_FFFF;
+/// The selected item's background and text: the menu's own, as in OS/2
+/// Warp 3, which shows the selection by a sunken frame around the item
+/// ([`selection_parts`]).
+pub(super) const MENU_HILITE_COLOR: u32 = MENU_BG_COLOR;
+pub(super) const MENU_HILITE_TEXT: u32 = MENU_TEXT_COLOR;
+/// The selection frame's shadowed (top and left) and lit (bottom and
+/// right) edges.
+pub(super) const MENU_SUNKEN_DARK: u32 = 0x0080_8080;
+pub(super) const MENU_SUNKEN_LIGHT: u32 = 0x00FF_FFFF;
 /// Text of a disabled (greyed) item.
 pub(super) const MENU_DISABLED_TEXT: u32 = 0x0080_8080;
 
 /// The colours menus are drawn in: the system colours `SYSCLR_MENU`,
 /// `SYSCLR_MENUTEXT`, `SYSCLR_MENUHILITEBGND`, `SYSCLR_MENUHILITE` and
-/// `SYSCLR_MENUDISABLEDTEXT`, which `WinSetSysColors` changes.
+/// `SYSCLR_MENUDISABLEDTEXT`, and the selection frame's `SYSCLR_BUTTONDARK`
+/// and `SYSCLR_BUTTONLIGHT`, which `WinSetSysColors` changes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct MenuColors {
     pub bg: u32,
@@ -40,20 +48,24 @@ pub struct MenuColors {
     pub hilite: u32,
     pub hilite_text: u32,
     pub disabled: u32,
+    pub sunken_dark: u32,
+    pub sunken_light: u32,
 }
 
 impl Default for MenuColors {
     fn default() -> Self {
         MenuColors { bg: MENU_BG_COLOR, text: MENU_TEXT_COLOR, hilite: MENU_HILITE_COLOR,
-                     hilite_text: MENU_HILITE_TEXT, disabled: MENU_DISABLED_TEXT }
+                     hilite_text: MENU_HILITE_TEXT, disabled: MENU_DISABLED_TEXT,
+                     sunken_dark: MENU_SUNKEN_DARK, sunken_light: MENU_SUNKEN_LIGHT }
     }
 }
 
 impl MenuColors {
     /// The menu colours of the system colour table.
     pub fn of(table: &crate::loader::pm_syscolor::SysColorTable) -> Self {
-        use crate::loader::constants::{SYSCLR_MENU, SYSCLR_MENUDISABLEDTEXT, SYSCLR_MENUHILITE,
-                                       SYSCLR_MENUHILITEBGND, SYSCLR_MENUTEXT};
+        use crate::loader::constants::{SYSCLR_BUTTONDARK, SYSCLR_BUTTONLIGHT, SYSCLR_MENU,
+                                       SYSCLR_MENUDISABLEDTEXT, SYSCLR_MENUHILITE, SYSCLR_MENUHILITEBGND,
+                                       SYSCLR_MENUTEXT};
         let d = MenuColors::default();
         MenuColors {
             bg: table.get(SYSCLR_MENU).unwrap_or(d.bg),
@@ -61,13 +73,30 @@ impl MenuColors {
             hilite: table.get(SYSCLR_MENUHILITEBGND).unwrap_or(d.hilite),
             hilite_text: table.get(SYSCLR_MENUHILITE).unwrap_or(d.hilite_text),
             disabled: table.get(SYSCLR_MENUDISABLEDTEXT).unwrap_or(d.disabled),
+            sunken_dark: table.get(SYSCLR_BUTTONDARK).unwrap_or(d.sunken_dark),
+            sunken_light: table.get(SYSCLR_BUTTONLIGHT).unwrap_or(d.sunken_light),
         }
     }
+}
+
+/// How a selected menu item `r` is drawn, in order: its background in
+/// `SYSCLR_MENUHILITEBGND`, then a one-pel sunken frame, shadowed at the
+/// top and left and lit at the bottom and right, as OS/2 Warp 3 draws the
+/// selection in menu bars, pull-downs and pop-up menus.
+pub(super) fn selection_parts(r: Rect, colors: &MenuColors) -> [(Rect, u32); 5] {
+    [
+        (r, colors.hilite),
+        (Rect::new(r.x0, r.y0, r.x1, r.y0 + 1), colors.sunken_dark),
+        (Rect::new(r.x0, r.y0, r.x0 + 1, r.y1), colors.sunken_dark),
+        (Rect::new(r.x0, r.y1 - 1, r.x1, r.y1), colors.sunken_light),
+        (Rect::new(r.x1 - 1, r.y0, r.x1, r.y1), colors.sunken_light),
+    ]
 }
 
 /// Height of an item row and of a separator row.
 pub const POPUP_ITEM_H: i32 = MENU_DROPDOWN_ITEM_H;
 pub const POPUP_SEPARATOR_H: i32 = 8;
+pub use crate::loader::constants::MENU_BOTTOM_PAD;
 /// Left margin, holding the check mark of a checked item.
 pub const POPUP_CHECK_W: i32 = 16;
 /// Right margin, and the gap between an item's text and its accelerator.
@@ -210,7 +239,7 @@ fn menu_size(items: &[PopupItem], desktop: (i32, i32)) -> (i32, i32) {
     let arrow_w = if items.iter().any(|i| !i.submenu.is_empty()) { SUBMENU_ARROW_X } else { 0 };
     let w = 2 * POPUP_EDGE + POPUP_CHECK_W + text_w
         + if accel_w > 0 { POPUP_ACCEL_GAP + accel_w } else { 0 } + POPUP_RIGHT_PAD + arrow_w;
-    let h = items.iter().fold(2 * POPUP_EDGE, |h, i| h.saturating_add(i.height()));
+    let h = items.iter().fold(2 * POPUP_EDGE + MENU_BOTTOM_PAD, |h, i| h.saturating_add(i.height()));
     let (max_w, max_h) = menu_limit(desktop);
     (w.min(max_w), h.min(max_h))
 }
@@ -543,7 +572,11 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
         }
         let hilite = level.selected == Some(i);
         if hilite {
-            fill(px, Rect::new(POPUP_EDGE, top, w - POPUP_EDGE, top + POPUP_ITEM_H), colors.hilite);
+            // One pel of the menu's colour between the edge and the
+            // selection's frame, as in OS/2 Warp 3.
+            for (r, c) in selection_parts(Rect::new(POPUP_EDGE + 1, top, w - POPUP_EDGE - 1, top + POPUP_ITEM_H), colors) {
+                fill(px, r, c);
+            }
         }
         let color = if !item.enabled { colors.disabled }
             else if hilite { colors.hilite_text } else { colors.text };
@@ -611,7 +644,7 @@ mod tests {
         let m = menu();
         let r = m.rect();
         assert_eq!((r.x0, r.y0), (100, 50));
-        assert_eq!(r.height(), 2 + 4 * POPUP_ITEM_H + POPUP_SEPARATOR_H);
+        assert_eq!(r.height(), 2 + 4 * POPUP_ITEM_H + POPUP_SEPARATOR_H + MENU_BOTTOM_PAD);
         assert!(r.width() > POPUP_CHECK_W + POPUP_ACCEL_GAP);
         // Opened near the bottom-right corner: moved onto the desktop.
         let m = PopupMenu::new(items(), 1020, 760, (1024, 768), false);
@@ -856,13 +889,13 @@ mod tests {
         let at = |px: &[u32], x: i32, y: i32| px[y as usize * w + x as usize];
         let row_y = |i: usize| m.levels[0].item_top(i);
         let (y0, y1) = (row_y(0) + 1, row_y(1) + 1);
-        assert_eq!(at(m.pixels(), w as i32 - 3, y0), MENU_BG_COLOR);
+        assert_eq!(at(m.pixels(), w as i32 - 5, y0), MENU_BG_COLOR);
         table.set(SYSCLR_MENU, 0x0011_2233);
         table.set(SYSCLR_MENUHILITEBGND, 0x0044_0000);
         m.set_colors(MenuColors::of(&table));
         let px = m.pixels().to_vec();
-        assert_eq!(at(&px, w as i32 - 3, y0), 0x0011_2233, "the background in SYSCLR_MENU");
-        assert_eq!(at(&px, w as i32 - 3, y1), 0x0044_0000, "the highlight in SYSCLR_MENUHILITEBGND");
+        assert_eq!(at(&px, w as i32 - 5, y0), 0x0011_2233, "the background in SYSCLR_MENU");
+        assert_eq!(at(&px, w as i32 - 5, y1), 0x0044_0000, "the highlight in SYSCLR_MENUHILITEBGND");
     }
 
     #[test]
@@ -875,12 +908,23 @@ mod tests {
         let at = |x: i32, y: i32| px[y as usize * w + x as usize];
         assert_eq!(at(0, 0), MENU_EDGE_COLOR);
         let row_y = |i: i32| 1 + i * POPUP_ITEM_H;
-        assert_eq!(at(w as i32 - 3, row_y(1) + 1), MENU_HILITE_COLOR, "Move is highlighted");
-        assert_eq!(at(w as i32 - 3, row_y(0) + 1), MENU_BG_COLOR);
+        assert_eq!(at(w as i32 - 5, row_y(1) + 1), MENU_HILITE_COLOR, "Move is highlighted");
+        assert_eq!(at(w as i32 - 5, row_y(0) + 1), MENU_BG_COLOR);
         let row = |i: i32| (row_y(i)..row_y(i) + POPUP_ITEM_H)
             .flat_map(|y| (0..w as i32).map(move |x| (x, y))).map(|(x, y)| at(x, y)).collect::<Vec<_>>();
         assert!(row(0).contains(&MENU_DISABLED_TEXT), "Restore is greyed");
-        assert!(!row(1).contains(&MENU_TEXT_COLOR), "highlighted text is white");
+        // The selection is sunken, as in OS/2 Warp 3: shadowed at the top
+        // and left, lit at the bottom and right, around the menu's own
+        // background and text.
+        let (top, bottom) = (row_y(1), row_y(1) + POPUP_ITEM_H - 1);
+        assert_eq!(at(POPUP_EDGE + 4, top), MENU_SUNKEN_DARK, "the top edge is shadowed");
+        assert_eq!(at(POPUP_EDGE + 1, top + 4), MENU_SUNKEN_DARK, "the left edge is shadowed, a pel in");
+        assert_eq!(at(POPUP_EDGE, top + 4), MENU_BG_COLOR, "the menu's colour between edge and frame");
+        assert_eq!(at(POPUP_EDGE + 4, bottom), MENU_SUNKEN_LIGHT, "the bottom edge is lit");
+        assert_eq!(at(w as i32 - POPUP_EDGE - 2, top + 4), MENU_SUNKEN_LIGHT, "the right edge is lit");
+        assert_eq!(at(w as i32 - POPUP_EDGE - 1, top + 4), MENU_BG_COLOR);
+        assert!(row(1).contains(&MENU_HILITE_TEXT), "highlighted text in SYSCLR_MENUHILITE");
+        assert!(!row(0).contains(&MENU_SUNKEN_LIGHT), "only the selection is framed");
         // Mark (row 4, after the separator) has a check mark in its margin.
         let mark_top = row_y(3) + POPUP_SEPARATOR_H;
         let check = (mark_top..mark_top + POPUP_ITEM_H)

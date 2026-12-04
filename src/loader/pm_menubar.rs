@@ -249,7 +249,9 @@ pub fn cascade_offset(at: (i32, i32), parent: &MenuItem, row: usize, frame: (i32
     let Some(sub) = parent.children.get(row) else { return (0, 0) };
     let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
     let dx = if at.0 + w + MENU_DROPDOWN_W <= frame.0 || at.0 < w { w } else { -w };
-    let h = sub.children.len() as i32 * sub.row_h();
+    // Its rows, the pad below them and the bottom edge (the renderer's
+    // pull-down height).
+    let h = sub.children.len() as i32 * sub.row_h() + MENU_BOTTOM_PAD + 1;
     let top = at.1 + row as i32 * parent.row_h();
     let dy = top.min(frame.1 - h).max(at.1) - at.1;
     (dx, dy)
@@ -1125,7 +1127,8 @@ mod tests {
         let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, view.row_h());
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 480)), (w, rh), "right, level with its row");
         assert_eq!(cascade_offset((500, 40), view, 1, (640, 480)), (-w, rh), "left without room on the right");
-        let h = 2 * view.children[1].row_h();
+        // Its height: two rows, the pad below them and the bottom edge.
+        let h = 2 * view.children[1].row_h() + MENU_BOTTOM_PAD + 1;
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5)), (w, rh - 5),
                    "moved up to stay inside the frame");
         assert_eq!(cascade_offset((50, 40), view, 1, (640, 41)), (w, 0), "but never above the pull-down");

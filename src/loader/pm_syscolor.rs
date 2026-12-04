@@ -67,8 +67,8 @@ const DEFAULT_SYS_COLORS: [(i32, u32); SYSCLR_CSYSCOLORS as usize] = [
     (SYSCLR_SHADOWTEXT,            0x0080_8080),
     (SYSCLR_ENTRYFIELD,            0x00FF_FFFF), // Warpine's entry fields are white
     (SYSCLR_MENUDISABLEDTEXT,      0x0080_8080),
-    (SYSCLR_MENUHILITE,            0x00FF_FFFF), // Warpine: white on navy
-    (SYSCLR_MENUHILITEBGND,        0x0000_0080),
+    (SYSCLR_MENUHILITE,            0x0000_0000), // Warp 3: the menu's own text and
+    (SYSCLR_MENUHILITEBGND,        WARP3_FACE),  // background, in a sunken frame
     (SYSCLR_PAGEBACKGROUND,        0x00FF_FFFF),
     (SYSCLR_FIELDBACKGROUND,       0x00CC_CCCC),
     (SYSCLR_BUTTONLIGHT,           0x00FF_FFFF),

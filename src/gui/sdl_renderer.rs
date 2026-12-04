@@ -428,9 +428,13 @@ fn draw_frame_border(buf: &mut [u32], buf_w: usize, c: &FrameChrome, clip: Rect)
 const GLYPH_H: i32 = font::SYSTEM_FONT_PX as i32;
 use super::popup_menu::{MENU_EDGE_COLOR, SUBMENU_ARROW_X, draw_submenu_arrow};
 #[cfg(test)]
-use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_HILITE_COLOR, MENU_DISABLED_TEXT};
+use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_DISABLED_TEXT};
 /// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark.
 const PULLDOWN_CHECK_X: i32 = 14;
+/// Where a pull-down item's text starts, from the pull-down's left edge:
+/// about 6 pels inside the selection's sunken frame (which starts 2 pels
+/// in), as OS/2 Warp 3 leaves room around the selected item's text.
+const PULLDOWN_TEXT_X: i32 = 9;
 /// Room between a pull-down row's accelerator text and the check mark's
 /// place.
 const PULLDOWN_ACCEL_GAP: i32 = 4;
@@ -482,7 +486,10 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
         let label_w = menu_bar_item_width(&item.text);
         let is_open = menubar::drawn_item(open_item) == Some(i);
         if is_open {
-            draw_filled_rect(buf, buf_w, item_x, bar_top, item_x + label_w, bar_bot, colors.hilite);
+            let item = Rect::new(item_x, bar_top, item_x + label_w, bar_bot - 1);
+            for (r, c) in super::popup_menu::selection_parts(item, colors) {
+                draw_filled_rect(buf, buf_w, r.x0, r.y0, r.x1, r.y1, c);
+            }
             if menubar::drawn_pulldown(open_item).is_some() {
                 open_x = Some(item_x);
             }
@@ -504,9 +511,13 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
 const MAX_CHROME_DIM: i32 = super::surface::MAX_SURFACE_DIM as i32;
 
 /// Height of the pull-down listing `parent`'s children, at most
-/// [`MAX_CHROME_DIM`].
+/// [`MAX_CHROME_DIM`]: its rows, then [`MENU_BOTTOM_PAD`] pels of the
+/// menu's colour and the bottom edge, as OS/2 Warp 3 closes a pull-down
+/// (an empty one has none).
 fn pulldown_h(parent: &MenuItem) -> i32 {
-    (parent.children.len() as i64 * i64::from(parent.row_h())).min(i64::from(MAX_CHROME_DIM)) as i32
+    if parent.children.is_empty() { return 0; }
+    let rows = parent.children.len() as i64 * i64::from(parent.row_h());
+    (rows + i64::from(super::popup_menu::MENU_BOTTOM_PAD) + 1).min(i64::from(MAX_CHROME_DIM)) as i32
 }
 
 /// Draw the pull-down of `parent` with its top-left corner at
@@ -550,7 +561,12 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
         } else {
             let lit = hilite == Some(ci);
             if lit {
-                draw_filled_rect(buf, buf_w, drop_x + 1, row_top, dx1 - 1, row_top.saturating_add(row_h), colors.hilite);
+                // One pel of the menu's colour between the border and the
+                // selection's frame, as in OS/2 Warp 3.
+                let row = Rect::new(drop_x + 2, row_top, dx1 - 2, row_top.saturating_add(row_h));
+                for (r, c) in super::popup_menu::selection_parts(row, colors) {
+                    draw_filled_rect(buf, buf_w, r.x0, r.y0, r.x1, r.y1, c);
+                }
             }
             // A disabled item is greyed; a checked one has a mark at the
             // right (MM_SETITEMATTR, pm_menuitems.rs).
@@ -566,7 +582,7 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
             // before the check mark's place (as in pop-up menus).
             let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
             let (label, accel) = pulldown_text(&child.text);
-            draw_text_screen(buf, buf_w, buf_h, drop_x + 4, row_top + text_dy, &menu_label(label), color, spec);
+            draw_text_screen(buf, buf_w, buf_h, drop_x + PULLDOWN_TEXT_X, row_top + text_dy, &menu_label(label), color, spec);
             if !accel.is_empty() {
                 let ax = dx1 - PULLDOWN_CHECK_X - PULLDOWN_ACCEL_GAP - font::text_width(accel, spec);
                 draw_text_screen(buf, buf_w, buf_h, ax, row_top + text_dy, accel, color, spec);
@@ -3656,8 +3672,9 @@ mod tests {
     use crate::loader::constants::{FCF_BORDER, WS_MINIMIZED, WS_MAXIMIZED};
     use super::{display_flags, frame_chrome_hit, ChromeHit, CHROME_TEXT_COLOR};
     use super::{draw_menu_chrome, menu_bar_item_width, MenuItem,
-                MENU_BG_COLOR, MENU_EDGE_COLOR, MENU_HILITE_COLOR,
+                MENU_BG_COLOR, MENU_EDGE_COLOR,
                 MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_DROPDOWN_W, MENU_DROPDOWN_ITEM_H, MIS_SEPARATOR};
+    use crate::gui::popup_menu::{MENU_SUNKEN_DARK, MENU_SUNKEN_LIGHT};
     use crate::loader::constants::{MIS_TEXT, MIS_SUBMENU};
     use sdl3::keyboard::{Keycode, Mod as KeyMod, Scancode};
 
@@ -3771,11 +3788,25 @@ mod tests {
         draw_menu_chrome(&mut buf, W, 0, 10, W as i32, &items, 1);
         let px = |x: i32, y: i32| buf[y as usize * W + x as usize];
         let bar_bot = 10 + MENU_BAR_HEIGHT as i32;
-        // Highlight spans the item's width at the bar's top row.
-        assert_eq!(px(MENU_BAR_ITEM_INSET, 10), MENU_HILITE_COLOR);
+        // The open item is sunken: shadowed at the top and left, lit at the
+        // bottom (above the bar's edge line) and right, across its width.
+        let item_r = MENU_BAR_ITEM_INSET + menu_bar_item_width("File") - 1;
+        assert_eq!(px(MENU_BAR_ITEM_INSET + 2, 10), MENU_SUNKEN_DARK);
+        assert_eq!(px(MENU_BAR_ITEM_INSET, 12), MENU_SUNKEN_DARK);
+        assert_eq!(px(MENU_BAR_ITEM_INSET + 2, bar_bot - 2), MENU_SUNKEN_LIGHT);
+        assert_eq!(px(item_r, 12), MENU_SUNKEN_LIGHT);
+        assert_eq!(px(MENU_BAR_ITEM_INSET + 2, bar_bot - 1), MENU_EDGE_COLOR, "the bar's edge line stays");
         assert_eq!(px(MENU_BAR_ITEM_INSET + menu_bar_item_width("File"), 10), MENU_BG_COLOR);
-        // Pull-down: 3 rows, left edge is the border, interior is menu background.
-        let drop_bot = bar_bot + 3 * MENU_DROPDOWN_ITEM_H;
+        // Pull-down: 3 rows, left edge is the border, interior is menu
+        // background; below the rows the menu's colour, then the bottom
+        // edge, as OS/2 Warp 3 closes a pull-down.
+        let rows_bot = bar_bot + 3 * MENU_DROPDOWN_ITEM_H;
+        for y in rows_bot..rows_bot + crate::gui::popup_menu::MENU_BOTTOM_PAD {
+            assert_eq!(px(MENU_BAR_ITEM_INSET + 10, y), MENU_BG_COLOR, "the pad below the rows");
+        }
+        assert_eq!(px(MENU_BAR_ITEM_INSET + 10, rows_bot + crate::gui::popup_menu::MENU_BOTTOM_PAD), MENU_EDGE_COLOR,
+                   "the bottom edge");
+        let drop_bot = rows_bot + crate::gui::popup_menu::MENU_BOTTOM_PAD + 1;
         assert_eq!(px(MENU_BAR_ITEM_INSET, bar_bot + 1), MENU_EDGE_COLOR);
         assert_eq!(px(MENU_BAR_ITEM_INSET + MENU_DROPDOWN_W - 2, bar_bot + 1), MENU_BG_COLOR);
         assert_eq!(px(MENU_BAR_ITEM_INSET + MENU_DROPDOWN_W, bar_bot + 1), 0xFFFF_FFFF, "right of pull-down");
@@ -4534,6 +4565,8 @@ mod script_tests {
 #[cfg(test)]
 mod compositor_tests {
     use super::*;
+    /// What closes a pull-down below its rows: the pad and the bottom edge.
+    const PULLDOWN_CLOSE: i32 = crate::gui::popup_menu::MENU_BOTTOM_PAD + 1;
 
     #[test]
     fn place_frame_lays_out_chrome_and_client() {
@@ -4648,7 +4681,7 @@ mod compositor_tests {
         let m = c.menu.as_ref().unwrap();
         assert_eq!(m.bar_px.len(), 196 * MENU_BAR_HEIGHT as usize);
         let pd = m.pulldown.as_ref().expect("item 1 is open");
-        assert_eq!((pd.dx, pd.h), (MENU_BAR_ITEM_INSET, 2 * MENU_DROPDOWN_ITEM_H));
+        assert_eq!((pd.dx, pd.h), (MENU_BAR_ITEM_INSET, 2 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE));
         assert_eq!(pd.pixels.len(), (MENU_DROPDOWN_W * pd.h) as usize);
         // Closing the menu drops the pull-down.
         c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
@@ -4704,7 +4737,8 @@ mod compositor_tests {
         c.render();
         let m = c.menu.as_ref().unwrap();
         assert_eq!(m.cascade_pd.iter().map(|(r, cd)| (*r, cd.h)).collect::<Vec<_>>(),
-                   vec![(row, 3 * MENU_DROPDOWN_ITEM_H), (1, 2 * MENU_DROPDOWN_ITEM_H)], "both levels drawn");
+                   vec![(row, 3 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE), (1, 2 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE)],
+                   "both levels drawn");
         let p = place_frame(1, 0, 0, 400, 300, FCF_TITLEBAR, true, Some((m.pulldown.as_ref().unwrap().dx, m.pulldown.as_ref().unwrap().h)), (400, 300), 300);
         let r = cascade_rects(&p, c.menu.as_ref());
         assert_eq!((r[0].x0, r[0].y0), (p.pulldown.x0 + MENU_DROPDOWN_W - menubar::CASCADE_OVERLAP,

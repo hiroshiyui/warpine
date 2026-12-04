@@ -1343,9 +1343,15 @@ pub const WC_CIRCULARSLIDER_ATOM: u32 = 0xFFFF_0041;
 /// Height of the PM menu bar in pixels (OS/2-space units).
 pub const MENU_BAR_HEIGHT: i16 = 20;
 /// Left inset of the first top-level menu item inside the menu bar (pixels).
-pub const MENU_BAR_ITEM_INSET: i32 = 4;
-/// Horizontal padding added to a top-level item's label width (pixels).
-pub const MENU_BAR_ITEM_PAD: i32 = 8;
+pub const MENU_BAR_ITEM_INSET: i32 = 2;
+/// Horizontal padding added to a top-level item's label width (pixels),
+/// half on each side: room inside the selection's sunken frame, as in OS/2
+/// Warp 3 (text about 7 pels in from the frame).
+pub const MENU_BAR_ITEM_PAD: i32 = 14;
+/// Pels of the menu's colour below a pull-down's or pop-up menu's last
+/// row, above its bottom edge, as OS/2 Warp 3 leaves them, so a selected
+/// last row keeps its lit frame edge clear of the border.
+pub const MENU_BOTTOM_PAD: i32 = 2;
 /// Width of a pull-down menu (pixels).
 pub const MENU_DROPDOWN_W: i32 = 120;
 /// Height of one pull-down menu row (pixels).
