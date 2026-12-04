@@ -27,6 +27,7 @@
 #include "wpfsys.ih"
 #include "wpdataf.h"
 #include "wpfolder.h"
+#include "wprootf.h"
 #include "wpsint.h"
 
 /* Warpine's EA for the rest of an object's state. */
@@ -530,12 +531,15 @@ static WPFileSystem *make_object( SOMClass *cls, const char *path )
 }
 
 /* The class a file's object is of: the one its state names (registered, a
- * WPFileSystem), else WPFolder for a directory, WPDataFile for a file. */
-static SOMClass *class_for( const char *name, BOOL directory )
+ * WPFileSystem), else WPRootFolder for a drive's root (`path` "X:\"),
+ * WPFolder for another directory, WPDataFile for a file. */
+static SOMClass *class_for( const char *name, BOOL directory, const char *path )
 {
     SOMClass *cls = 0;
     if( name ) cls = wrp_wps_find_class( name );
     if( cls && _somDescendedFrom( cls, _WPFileSystem ) ) return( cls );
+    if( directory && path[0] && path[1] == ':' && path[2] == '\\' && !path[3] )
+        return( WPRootFolderNewClass( WPRootFolder_MajorVersion, WPRootFolder_MinorVersion ) );
     return( directory ? _WPFolder : _WPDataFile );
 }
 
@@ -557,7 +561,7 @@ SOM_Scope WPObject *SOMLINK wpfsM_wpclsQueryObjectFromPath( M_WPFileSystem *somS
     if( !query_status( path, &st ) ) return( 0 );
     rec = wrp_wps_read_ea( path, STATE_EA, &size );
     named = rec && wrp_wps_record_parse( rec, size, name, &part, &part_len );
-    cls = class_for( named ? name : 0, ( st.attrFile & FILE_DIRECTORY ) != 0 );
+    cls = class_for( named ? name : 0, ( st.attrFile & FILE_DIRECTORY ) != 0, path );
     obj = cls ? make_object( cls, path ) : 0;
     if( obj && ( ( named && !wrp_wps_store_read( obj, part, part_len ) ) || !_wpRestoreState( obj, 0 ) ) ) {
         _somFree( obj );

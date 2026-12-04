@@ -143,6 +143,11 @@ WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock );
  * NULL when neither has it (wpabstract.c). */
 SOMClass *wrp_wps_find_class( const char *name );
 
+/* The WPDisk of drive `drive` (1 for A:), found by its object ID
+ * <WRP_DRIVE_X> or made in `drives`, locked (wpdisk.c); NULL for a drive
+ * number out of range. */
+WPObject *wrp_wps_disk_object( ULONG drive, WPFolder *drives );
+
 /* A stored object awakened from the user profile (wpabstract.c); NULL
  * when there is none, or its class is not registered. */
 WPObject *wrp_wps_awaken( HOBJECT h );

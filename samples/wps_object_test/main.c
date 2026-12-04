@@ -61,6 +61,7 @@
 #include <wppgm.h>
 #include <wpshadow.h>
 #include <wpdesk.h>
+#include <wpdrives.h>
 #include "note.h"
 #include "note_res.h"
 
@@ -143,6 +144,49 @@ static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_firs
         }
     }
     return( module ? found && right : !found );
+}
+
+/* The Drives folder (<WP_DRIVES>, WPDrives): a WPDisk per drive, each
+ * opening its root folder (WPRootFolder). */
+static void drives_checks( void )
+{
+    WPObject     *drives, *o, *disk_c = 0;
+    WPRootFolder *root = 0;
+    ULONG         current = 0, map = 0, n = 0, disks = 0, d, cb;
+    char          path[CCHMAXPATH];
+    HWND          view;
+    HAB           hab = WinInitialize( 0 );
+    HMQ           hmq = WinCreateMsgQueue( hab, 0 );
+    WPDrivesNewClass( WPDrives_MajorVersion, WPDrives_MinorVersion );
+    drives = _wpclsQueryFolder( _WPObject, "<WP_DRIVES>", FALSE );
+    check( "<WP_DRIVES>: the Drives folder, a WPDrives", drives && _somIsA( drives, _WPDrives )
+           && strcmp( _wpQueryTitle( drives ), "Drives" ) == 0 );
+    if( !drives ) goto done;
+    DosQueryCurrentDisk( &current, &map );
+    for( d = 0; d < 26; d++ ) if( map & ( 1UL << d ) ) n++;
+    _wpPopulate( (WPFolder *)drives, 0, NULL, FALSE );
+    for( o = _wpQueryContent( (WPFolder *)drives, 0, QC_FIRST ); o; o = _wpQueryContent( (WPFolder *)drives, o, QC_NEXT ) ) {
+        if( !_somIsA( o, _WPDisk ) ) continue;
+        disks++;
+        if( _wpQueryLogicalDrive( (WPDisk *)o ) == 3 ) disk_c = o;
+    }
+    check( "wpPopulate: a WPDisk for every drive", n > 0 && disks == n );
+    check( "WPDisk: drive C, its title and object ID", disk_c && strcmp( _wpQueryTitle( disk_c ), "Drive C" ) == 0
+           && WinQueryObject( "<WRP_DRIVE_C>" ) == _wpQueryHandle( disk_c ) );
+    if( !disk_c ) goto done;
+    root = _wpQueryRootFolder( (WPDisk *)disk_c );
+    cb = sizeof( path );
+    check( "wpQueryRootFolder: C:\\, a WPRootFolder", root && _somIsA( root, _WPRootFolder )
+           && _wpQueryRealName( root, path, &cb, TRUE ) && strcmp( path, "C:\\" ) == 0 );
+    view = _wpOpen( disk_c, NULLHANDLE, OPEN_DEFAULT, 0 );
+    check( "WPDisk wpOpen: the root folder's contents view", view != NULLHANDLE );
+    check( "... a view of the root folder", root && _wpFindUseItem( (WPObject *)root, USAGE_OPENVIEW, NULL ) != NULL && _wpClose( (WPObject *)root ) );
+    o = _wpclsQueryObject( _WPObject, WinQueryObject( "<WRP_DRIVE_C>" ) );
+    check( "the disk found again by its object ID", o == disk_c );
+    if( o ) _wpUnlockObject( o );
+done:
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
 }
 
 /* WinRegisterObjectClass, WinEnumObjectClasses, WinDeregisterObjectClass,
@@ -1895,6 +1939,7 @@ int main( int argc, char **argv )
     dos_move_checks();
     picker_checks();
     help_checks();
+    drives_checks();
     settings_checks();
 
     printf( "wps_object_test: done %d/%d\n", passed, total );

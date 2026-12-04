@@ -314,3 +314,12 @@ Pop-up menus can now open cascades (ADR-0052 addendum), so:
 - **The submenu.** An Open as submenu (`WPMENUID_OPENAS`) goes right after Open. It lists every associated program, by title: matches by type first, then by name filter, at most 16 (`WPMENUID_OPENAS_FIRST` onwards). Choosing one starts that program with the file.
 - **Open stays as it was.** Open is still the default view, not a conditional cascade. In Warpine a pop-up menu has one conditional-cascade default, and the Help cascade already uses it.
 - **Warpine's own (unverified):** the IDs, the order and the place of the submenu.
+
+## Addendum (2026-12-04): the Drives folder
+
+`WPDrives`, `WPDisk` and `WPRootFolder`, from the *Workplace Shell Programming Reference*: the Drives folder holds a `WPDisk` (a `WPAbstract`) for every file-system device, and each disk is paired with the `WPRootFolder` of its root directory.
+
+- `<WP_DRIVES>` (the System folder's "Drives", made on first request) is made a `WPDrives`. Its `wpPopulate` adds, to what its directory holds, a `WPDisk` for every drive in `DosQueryCurrentDisk`'s map.
+- A `WPDisk` takes `DRIVENUM=n` (the Reference's key), keeps its drive in its saved state, and answers `wpQueryLogicalDrive` and `wpQueryRootFolder`. Opening it opens its root folder in the view asked for (`OPEN_DEFAULT` as `OPEN_CONTENTS`); its Settings view stays its own.
+- `wpclsQueryObjectFromPath` gives a drive's root directory (`X:\`) the class `WPRootFolder` unless its saved state names another.
+- **Warpine's own (unverified)**: the disks' object IDs `<WRP_DRIVE_X>`, by which the Drives folder finds a drive's disk again; the titles "Drive X"; the class title "Disk"; a disk's default view `OPEN_CONTENTS`; a disk listed in the folder staying locked while listed. Not yet: the disks' own pages and menu items (Check disk, Format, Eject, Lock), `wpQueryDisk`, a disk on the desktop for a removable drive, and a Drives folder made before this class existed (a plain `WPFolder`) staying one.

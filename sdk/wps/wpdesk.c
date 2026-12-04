@@ -12,6 +12,7 @@
 #include <os2.h>
 #include <string.h>
 #include "wpdesk.ih"
+#include <wpdrives.h>
 #include "wpsint.h"
 
 static int same_name( const char *a, const char *b )
@@ -89,6 +90,10 @@ WPObject *wrp_wps_make_system_folder( const char *id )
     if( strcmp( system_folders[i].title, "Desktop" ) == 0 ) {
         WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
         return( _wpclsNew( _WPDesktop, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
+    }
+    if( strcmp( id, "<WP_DRIVES>" ) == 0 ) {
+        WPDrivesNewClass( WPDrives_MajorVersion, WPDrives_MinorVersion );
+        return( _wpclsNew( _WPDrives, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
     }
     return( _wpclsNew( _WPFolder, (PSZ)system_folders[i].title, "", (WPFolder *)parent, FALSE ) );
 }

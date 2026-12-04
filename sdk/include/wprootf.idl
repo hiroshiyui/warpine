@@ -1,0 +1,22 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wprootf.idl - WPRootFolder, the root folder (X:\) of a drive: the class
+// of a root directory's object, paired with the drive's WPDisk. The
+// Workplace Shell Programming Reference gives it no methods of its own.
+#ifndef wprootf_idl
+#define wprootf_idl
+
+#include <wpfolder.idl>
+
+interface WPRootFolder : WPFolder
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wprootf;
+        functionprefix = wprf_;
+    };
+#endif
+};
+
+#endif

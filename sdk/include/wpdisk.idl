@@ -1,0 +1,53 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wpdisk.idl - WPDisk, a file-system device: one per drive, kept in the
+// Drives folder (<WP_DRIVES>, WPDrives). Its DRIVENUM setup key names the
+// drive (1 for A:, 3 for C:); opening it opens the drive's root folder
+// (WPRootFolder). The methods and the key are the Workplace Shell
+// Programming Reference's; the release order is Warpine's own.
+#ifndef wpdisk_idl
+#define wpdisk_idl
+
+#include <wpabstract.idl>
+#include <wprootf.idl>
+
+interface M_WPDisk;
+
+interface WPDisk : WPAbstract
+{
+    ULONG wpQueryLogicalDrive();
+    // The drive's number: 1 for A:, 3 for C:; 0 before DRIVENUM is set.
+    WPRootFolder wpQueryRootFolder();
+    // The drive's root folder (X:\); NULL when the drive is not there.
+    // Not locked.
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: wpQueryLogicalDrive, wpQueryRootFolder;
+        callstyle = oidl;
+        filestem = wpdisk;
+        functionprefix = wpds_;
+        metaclass = M_WPDisk;
+        ULONG drive;
+        wpSetup: override;
+        wpSaveState: override;
+        wpRestoreState: override;
+        wpOpen: override;
+    };
+#endif
+};
+
+interface M_WPDisk : M_WPAbstract
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wpdisk;
+        functionprefix = wpdsM_;
+        wpclsQueryTitle: override;
+        wpclsQueryDefaultView: override;
+    };
+#endif
+};
+
+#endif

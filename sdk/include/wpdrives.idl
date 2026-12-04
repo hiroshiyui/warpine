@@ -1,0 +1,39 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wpdrives.idl - WPDrives, the Drives folder (<WP_DRIVES>, "Drives" in the
+// System folder): populated, it holds a WPDisk for every drive the
+// process has. The class is the Workplace Shell Programming Reference's.
+#ifndef wpdrives_idl
+#define wpdrives_idl
+
+#include <wpfolder.idl>
+#include <wpdisk.idl>
+
+interface M_WPDrives;
+
+interface WPDrives : WPFolder
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wpdrives;
+        functionprefix = wpdr_;
+        metaclass = M_WPDrives;
+        wpPopulate: override;
+    };
+#endif
+};
+
+interface M_WPDrives : M_WPFolder
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        filestem = wpdrives;
+        functionprefix = wpdrM_;
+        wpclsQueryTitle: override;
+    };
+#endif
+};
+
+#endif
