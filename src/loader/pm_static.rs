@@ -153,6 +153,18 @@ impl Loader {
         let style = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.style);
         let (x, y, cx, cy) = rect;
         let bg = self.control_background(hwnd);
+        // Text and group-box labels without a foreground of their own are in
+        // SYSCLR_WINDOWSTATICTEXT (dark blue by default, as OS/2 Warp 3
+        // draws dialog labels); disabled, they keep it and are stippled over
+        // the control's background (unless PP_DISABLEDFOREGROUNDCOLOR gives
+        // them a colour of their own).
+        let own_fg = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            wm.pres_color(hwnd, PP_FOREGROUNDCOLOR, false).is_some()
+        };
+        let fg = if !own_fg && (style & WS_DISABLED == 0 || p.stipple) { p.sys_color(SYSCLR_WINDOWSTATICTEXT) } else { p.fg };
+        let labelled = Painter { fg, text_bg: Some(bg), ..Painter::new(self, p.frame, hwnd) };
+        let p = &labelled;
         match static_kind(style) {
             StaticKind::Text => {
                 p.fill((x, y, x + cx, y + cy), bg);
@@ -242,18 +254,32 @@ impl Loader {
     /// text line, the text over it at the left.
     fn paint_group_box(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32), text: &str, bg: u32) {
         if cx <= 0 || cy <= 0 { return; }
-        let frame_color = {
+        let own_border = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            wm.pres_color(hwnd, super::pm_presparam::PP_BORDERCOLOR, false).unwrap_or(CONTROL_BORDER_COLOR)
+            wm.pres_color(hwnd, super::pm_presparam::PP_BORDERCOLOR, false)
         };
+        let frame_color = own_border.unwrap_or(CONTROL_BORDER_COLOR);
         let line_y = y + (cy - CONTROL_LINE_H).max(0);
         let top = (line_y + CONTROL_LINE_H / 2).min(y + cy - 1);
         let (x2, y2) = (x + cx - 1, y);
         // The text band is erased; the inside is left to what is in it.
         p.fill((x, line_y, x2, y + cy - 1), bg);
-        for (a, b) in [((x, y2), (x2, y2)), ((x, y2), (x, top)), ((x2, y2), (x2, top)), ((x, top), (x2, top))] {
-            p.op(DrawOp::Line { x1: a.0, y1: a.1, x2: b.0, y2: b.1, color: frame_color, mix: Mix::Overpaint,
-                                style: crate::gui::surface::SOLID_LINE });
+        // Etched, as OS/2 Warp 3 draws it (ADR-0149 addendum): a white frame
+        // one pel right of and below the dark one, so every edge shows a
+        // dark line beside a light one (y grows upwards). A frame given a
+        // colour of its own (PP_BORDERCOLOR) is that one line, all round.
+        let light = p.sys_color(SYSCLR_BUTTONLIGHT);
+        let frame = |(l, b, r, t): (i32, i32, i32, i32), color: u32| {
+            for (a, z) in [((l, b), (r, b)), ((l, b), (l, t)), ((r, b), (r, t)), ((l, t), (r, t))] {
+                p.op(DrawOp::Line { x1: a.0, y1: a.1, x2: z.0, y2: z.1, color, mix: Mix::Overpaint,
+                                    style: crate::gui::surface::SOLID_LINE });
+            }
+        };
+        if own_border.is_some() {
+            frame((x, y2, x2, top), frame_color);
+        } else if x2 > x && top > y2 {
+            frame((x + 1, y2, x2, top - 1), light);
+            frame((x, y2 + 1, x2 - 1, top), frame_color);
         }
         let (shown, _) = super::pm_dialog::mnemonic_label(text);
         if shown.is_empty() { return; }
@@ -453,8 +479,10 @@ mod tests {
     #[test]
     fn a_group_box_leaves_its_inside_alone() {
         let (ops, _) = static_ops(SS_GROUPBOX, "Group", &[]);
-        let lines = ops.iter().filter(|o| matches!(o, DrawOp::Line { .. })).count();
-        assert_eq!(lines, 4);
+        // Etched, as in OS/2 Warp 3: a light frame and a dark one.
+        let lines = |c: u32| ops.iter().filter(|o| matches!(o, DrawOp::Line { color, .. } if *color == c)).count();
+        assert_eq!(lines(0x00FF_FFFF), 4, "the light frame");
+        assert_eq!(lines(0x0080_8080), 4, "the dark frame");
         // No fill reaches below the text band.
         assert!(!ops.iter().any(|o| matches!(o, DrawOp::Box { fill: true, y1, .. } if *y1 < 10 + 30 - CONTROL_LINE_H)));
     }

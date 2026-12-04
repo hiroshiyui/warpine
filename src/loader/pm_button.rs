@@ -14,7 +14,7 @@
 
 use super::constants::*;
 use super::pm_types::WindowManager;
-use super::{control_label, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
+use super::{control_label, ApiResult, Loader, MutexExt, Painter,
             CONTROL_EMPHASIS_COLOR, CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
             CONTROL_TEXT_COLOR};
 use crate::gui::surface::{DrawOp, Mix};
@@ -313,14 +313,25 @@ impl Loader {
             (w.style, w.check_state, wm.button_highlighted(hwnd), wm.focus_hwnd == hwnd)
         };
         p.fill((x, y, x + cx, y + cy), self.control_background(hwnd));
-        let face = if pressed { CONTROL_PRESSED_COLOR } else { p.field_color() };
+        // Raised in the button face, as OS/2 Warp 3 draws them (ADR-0149
+        // addendum): a dark outline, lit at the top left inside it and
+        // shadowed at the bottom right.
+        let face = if pressed { CONTROL_PRESSED_COLOR } else { p.face_color() };
+        let (dark, light) = (p.sys_color(SYSCLR_BUTTONDARK), p.sys_color(SYSCLR_BUTTONLIGHT));
         let (ix, iy) = (x, y + (cy - INDICATOR_SIZE) / 2);
         if is_radio(style) {
             let r = INDICATOR_SIZE / 2;
             let (ox, oy) = (ix + r, iy + r);
-            // Anti-aliased discs (ADR-0140 addendum).
-            super::smooth_disc(p, (ox, oy), r as f32, CONTROL_BORDER_COLOR);
-            super::smooth_disc(p, (ox, oy), (r - 1) as f32, face);
+            // Anti-aliased discs (ADR-0140 addendum): the outline, the
+            // light moved up and left, the face moved down and right, so a
+            // lit arc shows at the top left and a two-pel shadow at the
+            // bottom right (y grows upwards).
+            super::smooth_disc(p, (ox, oy), r as f32, dark);
+            let (fx, fy) = (ox as f32 + 0.5, oy as f32 + 0.5);
+            let disc = |dx: f32, dy: f32, rr: f32, color| super::smooth(p,
+                crate::gui::surface::SmoothShape::Disc { cx: fx + dx, cy: fy + dy, r: rr }, color);
+            disc(-0.5, 0.5, r as f32 - 0.5, light);
+            disc(0.5, -0.5, r as f32 - 1.5, face);
             if state != CHECK_OFF {
                 super::smooth_disc(p, (ox, oy), RADIO_DOT_RADIUS as f32, CONTROL_TEXT_COLOR);
             }
@@ -328,7 +339,14 @@ impl Loader {
             let last = INDICATOR_SIZE - 1;
             p.fill((ix, iy, ix + last, iy + last), face);
             p.op(DrawOp::Box { x1: ix, y1: iy, x2: ix + last, y2: iy + last,
-                               color: CONTROL_BORDER_COLOR, fill: false, mix: Mix::Overpaint });
+                               color: dark, fill: false, mix: Mix::Overpaint });
+            // The inner ring; its top-right and bottom-left corners stay
+            // in the face, as in Warp 3.
+            let (l, r, b, t) = (ix + 1, ix + last - 1, iy + 1, iy + last - 1);
+            line(p, (l, t), (r - 1, t), light, crate::gui::surface::SOLID_LINE);
+            line(p, (l, b + 1), (l, t), light, crate::gui::surface::SOLID_LINE);
+            line(p, (l + 1, b), (r, b), dark, crate::gui::surface::SOLID_LINE);
+            line(p, (r, b), (r, t - 1), dark, crate::gui::surface::SOLID_LINE);
             match state {
                 CHECK_OFF => {}
                 CHECK_ON => {
@@ -349,7 +367,9 @@ impl Loader {
         }
         let lx = ix + INDICATOR_SIZE + INDICATOR_GAP;
         let ly = y + (cy - CONTROL_LINE_H) / 2;
-        let w = control_label(p, lx, ly, text, x + cx - lx);
+        // A disabled label is stippled over what lies behind the button.
+        let label = Painter { text_bg: Some(self.control_background(hwnd)), ..Painter::new(self, p.frame, hwnd) };
+        let w = control_label(&label, lx, ly, text, x + cx - lx);
         if focused {
             let g = FOCUS_MARK_GAP;
             focus_mark(p, (lx - g, ly, lx + w + g - 1, ly + CONTROL_LINE_H - 1), CONTROL_EMPHASIS_COLOR);
@@ -658,7 +678,11 @@ mod tests {
             DrawOp::Smooth { shape: Disc { .. }, color } if *color == c)).count();
         let off = paint_ops(&b, b.radio_a);
         assert_eq!(discs(&off, CONTROL_TEXT_COLOR), 0);
-        assert_eq!(discs(&off, CONTROL_BORDER_COLOR), 1, "the circle's edge");
+        // Raised, as in OS/2 Warp 3: the dark outline (SYSCLR_BUTTONDARK),
+        // the light top left (SYSCLR_BUTTONLIGHT), the face over them.
+        assert_eq!(discs(&off, 0x0080_8080), 1, "the circle's edge");
+        assert_eq!(discs(&off, 0x00FF_FFFF), 1, "the lit top left");
+        assert_eq!(discs(&off, crate::loader::constants::WARP3_FACE), 1, "the face");
         b.send(b.radio_a, BM_SETCHECK, 1);
         let on = paint_ops(&b, b.radio_a);
         assert_eq!(discs(&on, CONTROL_TEXT_COLOR), 1, "the dot: {on:?}");
@@ -666,6 +690,41 @@ mod tests {
         b.loader.shared.window_mgr.lock_or_recover().focus_hwnd = b.radio_a;
         let focused = paint_ops(&b, b.radio_a);
         assert_eq!(focused.iter().filter(|o| matches!(o, DrawOp::Line { style: FOCUS_MARK_STYLE, .. })).count(), 4);
+    }
+
+    /// Push buttons and check boxes as OS/2 Warp 3 draws them (ADR-0149
+    /// addendum): a push button's corner pels show what lies behind it;
+    /// a check box is raised in the face, its inner ring's top-right and
+    /// bottom-left corners left in the face.
+    #[test]
+    fn push_buttons_cut_their_corners_and_check_boxes_are_raised() {
+        let b = buttons();
+        let ops = paint_ops(&b, b.push);
+        let bg = b.loader.control_background(b.push);
+        let corner = |x: i32, y: i32| ops.iter().any(|o| matches!(o,
+            DrawOp::Box { x1, y1, x2, y2, color, fill: true, .. } if (*x1, *y1, *x2, *y2) == (x, y, x, y) && *color == bg));
+        for (x, y) in [(10, 10), (130, 10), (10, 30), (130, 30)] {
+            assert!(corner(x, y), "corner ({x}, {y}) cut: {ops:?}");
+        }
+        let ops = paint_ops(&b, b.auto_check);
+        let face = crate::loader::constants::WARP3_FACE;
+        assert!(ops.iter().any(|o| matches!(o, DrawOp::Box { color, fill: true, .. } if *color == face)),
+                "the indicator is in the face, not white");
+        let lit = ops.iter().filter(|o| matches!(o, DrawOp::Line { color: 0x00FF_FFFF, .. })).count();
+        let shaded = ops.iter().filter(|o| matches!(o, DrawOp::Line { color: 0x0080_8080, .. })).count();
+        assert_eq!((lit, shaded), (2, 2), "the inner ring: lit top and left, shaded bottom and right");
+    }
+
+    /// A disabled button's label is stippled in its own colour, not grey:
+    /// every other pel of its box goes back to the background.
+    #[test]
+    fn a_disabled_label_is_stippled() {
+        let b = buttons();
+        b.loader.shared.window_mgr.lock_or_recover().get_window_mut(b.auto_check).unwrap().style |= WS_DISABLED;
+        let ops = paint_ops(&b, b.auto_check);
+        assert!(ops.iter().any(|o| matches!(o, DrawOp::Shape { fill: Some(f), .. } if f.back_mix.is_none())),
+                "the checkerboard over the label: {ops:?}");
+        assert!(!ops.iter().any(|o| matches!(o, DrawOp::Text { color, .. } if *color == 0x0080_8080)), "not grey");
     }
 
     /// The `WM_COMMAND`s posted, as (target, id, mp2).
@@ -763,8 +822,10 @@ mod tests {
     #[test]
     fn bm_setdefault_sets_and_clears_bs_default_on_push_buttons_only() {
         let b = buttons();
+        // The default button's black outer ring (SYSCLR_BUTTONDEFAULT), as
+        // OS/2 Warp 3 draws it: solid lines along the button's edge.
         let outline = |ops: &[DrawOp]| ops.iter().any(|o| matches!(o,
-            DrawOp::Box { color: CONTROL_EMPHASIS_COLOR, fill: false, x1: 10, y1: 10, .. }));
+            DrawOp::Line { color: CONTROL_EMPHASIS_COLOR, style: crate::gui::surface::SOLID_LINE, x1: 10, .. }));
         assert!(!outline(&paint_ops(&b, b.push)));
         assert_eq!(b.send(b.push, BM_SETDEFAULT, 1), 1);
         assert_ne!(b.style(b.push) & BS_DEFAULT, 0);

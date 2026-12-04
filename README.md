@@ -43,7 +43,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, palettes and transformed glyphs and images are missing.
 - **Games and video** — DIVE and OpenGL are not implemented; the spooler reports no printers.
 
-_Screenshots captured from uncommitted changes on top of `7f905b6` on 2026-12-04 (stems snapped to whole pixels, ADR-0158); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
+_Screenshots captured from uncommitted changes on top of `b931378` on 2026-12-04 (the controls drawn as OS/2 Warp 3 draws them, ADR-0149 addendum); the text window at the top from uncommitted changes on top of `8f820e1` on 2026-11-20._
 <!-- screenshots:end -->
 
 ## Key features
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2874 unit tests and 301 integration tests (these need /dev/kvm)
+cargo test                                  # 2878 unit tests and 301 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

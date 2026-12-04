@@ -443,8 +443,28 @@ impl Loader {
         }
         let r = (x + ax, y + ay, aw, ah);
         super::raised_box(p, (r.0, r.1, aw - 1, ah - 1), p.face_color(), false);
-        let color = if style & WS_DISABLED != 0 { p.fg } else { CONTROL_TEXT_COLOR };
-        super::pm_scrollbar::draw_arrow(p, r, true, false, color);
+        let color = if style & WS_DISABLED != 0 { p.disabled_fg } else { CONTROL_TEXT_COLOR };
+        draw_dropdown_glyph(p, r, color);
+    }
+}
+
+/// OS/2 Warp 3's drop-down symbol (ADR-0149 addendum, measured from its
+/// screenshots): a small down chevron over two short bars, top row first,
+/// one pel per mark.
+const DROPDOWN_GLYPH: [&str; 7] = ["##.##", ".###.", "..#..", ".....", ".###.", ".....", ".###."];
+
+/// The drop-down symbol centred in the button `(x, y, w, h)` (y grows
+/// upwards).
+fn draw_dropdown_glyph(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), color: u32) {
+    let (gw, gh) = (DROPDOWN_GLYPH[0].len() as i32, DROPDOWN_GLYPH.len() as i32);
+    let (left, top) = (x + (w - gw) / 2, y + (h + gh) / 2 - 1);
+    for (row, marks) in DROPDOWN_GLYPH.iter().enumerate() {
+        for (col, m) in marks.bytes().enumerate() {
+            if m == b'#' {
+                let (px, py) = (left + col as i32, top - row as i32);
+                p.fill((px, py, px, py), color);
+            }
+        }
     }
 }
 

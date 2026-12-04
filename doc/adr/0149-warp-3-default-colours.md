@@ -56,3 +56,24 @@ The default colours are those measured from the screenshot, averaged over region
   - For the room, menu-bar items have 7 pels of padding on each side (`MENU_BAR_ITEM_PAD` 14, the first item 2 pels in), and pull-down text starts 9 pels in (`PULLDOWN_TEXT_X`).
   - Pull-downs, cascades and pop-up menus end with `MENU_BOTTOM_PAD` (2) pels below their last row and a bottom edge. Before, the last row painted over the pull-down's bottom edge, so a selected last row lost its lit edge into whatever lay below. The loader's cascade placement counts the same height.
 - **Unverified:** that the frame is drawn in `SYSCLR_BUTTONDARK` / `SYSCLR_BUTTONLIGHT`, and that it stays when a program changes the highlight colours. The screenshots show only the default scheme.
+
+## Addendum (2026-12-04): the controls drawn as Warp 3 draws them
+
+- **Source.** The same zxnet screenshots (`ins-05`, `ins-09`, `ins-13`, `ins-24`, `img-14`, `img-17`, `img-21`, `img-41`), measured pel by pel and compared with Warpine's samples. The plan, with what was found per widget: `~/.claude/plans/warp3-widget-look-2026-12-04.md`. The face grey stays `#CCCCCC` (the user's decision; the zxnet screenshots show (215,215,215)).
+- **Decision:**
+  - **Window titles** start at the left, 11 pels after the system-menu button (`TITLE_TEXT_GAP`), instead of centred. This supersedes ADR-0140's centring, which followed Warp 4.
+  - **Push buttons** (`warp3_push_button`): a dark-grey ring with its corner pels cut (they show what lies behind the button), and inside it a ring lit at the top and left and shadowed at the bottom and right. The lit top edge keeps the top-right corner and the shadowed bottom edge the bottom-left one. A default button adds a black ring (`SYSCLR_BUTTONDEFAULT`) outside, with its corners cut; held down, the inner ring is shadowed at the top and left and the face darkens.
+  - **Check boxes and radio buttons** are raised in the face, not flat and white: a dark outline, lit top-left and shadowed bottom-right inside it. A check box's inner ring leaves its top-right and bottom-left corners in the face; a radio button is three offset anti-aliased discs (ADR-0140).
+  - **Fields** (entry fields, MLEs, list boxes): a one-pel dark-grey ring, and outside it at the bottom and right a white line that keeps the outer corners. Before, they had a two-pel bevel with a darker inner ring.
+  - **Group boxes** are etched: a white frame one pel right of and below the dark one. A group box given `PP_BORDERCOLOR` keeps one line of that colour.
+  - **Scroll bars:** chevron arrows, two strokes two pels thick (`draw_chevron`), and a shaft checkered in `SYSCLR_SCROLLBAR` and `SYSCLR_BUTTONLIGHT`, whose default becomes dark grey. Spin buttons and sliders keep their triangles: the screenshots show none.
+  - **Drop-down buttons** (combination boxes) show Warp 3's symbol, a 5 × 3 chevron over two short bars (`DROPDOWN_GLYPH`).
+  - **Disabled text** keeps its colour and is stippled: every other pel, in a checkerboard fixed to the surface, goes back to the background (`stipple`). A window with `PP_DISABLEDFOREGROUNDCOLOR` is drawn in that colour, unstippled. Glyphs (arrows) keep the disabled grey; disabled menu items stay grey, as the screenshots show them.
+  - **Static text and group-box labels** use `SYSCLR_WINDOWSTATICTEXT` (dark blue) when they have no `PP_FOREGROUNDCOLOR`. The colour existed but was not used, so message-box text is dark blue too.
+  - **Selections** default to white on dark grey (`SYSCLR_HILITEBACKGROUND` (128,128,128)), as Warp 3's list boxes show them, instead of Warpine's navy.
+- **Unverified:**
+  - the pressed look of push buttons, check boxes and radio buttons (no pressed control in the screenshots);
+  - whether a coloured group-box border stays etched;
+  - the selection colour of containers, entry fields and MLEs (only a list box's is shown);
+  - the stipple's phase;
+  - the arrows of spin buttons and sliders (kept as triangles).

@@ -307,6 +307,11 @@ fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, gly
     }
 }
 
+/// Pels between the system-menu button and the title text: OS/2 Warp 3
+/// starts the title there (measured from its screenshots, ADR-0149
+/// addendum).
+const TITLE_TEXT_GAP: i32 = 11;
+
 /// The button left of the maximize button: the hide button for
 /// `FCF_HIDEBUTTON` (`FCF_HIDEMAX` pairs it with the maximize button as
 /// `FCF_MINMAX` pairs the minimize button), else the minimize button for
@@ -371,7 +376,7 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         }
         if c.frame_flags & FCF_SYSMENU != 0 {
             draw_chrome_button(buf, buf_w, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, c.icon);
-            text_left = c.x + SYSMENU_ICON_X + CHROME_BTN_W + 4;
+            text_left = c.x + SYSMENU_ICON_X + CHROME_BTN_W + TITLE_TEXT_GAP;
         }
 
         // Right-side buttons: close, then maximise and minimise when present.
@@ -387,15 +392,14 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
             draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph, None);
         }
 
-        // Title text, centred between the controls as OS/2 draws it
-        // (ADR-0140), clipped so it never runs under the buttons.
+        // Title text at the left, after the system-menu button, as OS/2
+        // Warp 3 draws it (ADR-0149 addendum; ADR-0140 had centred it),
+        // clipped so it never runs under the buttons.
         let text_y = c.top + (title_h - GLYPH_H) / 2;
         let avail = btn_x - 4 - text_left;
         let face = FontSpec { cjk: c.cjk, ..FontSpec::SYSTEM_BOLD };
         let title = font::fit_text(c.title, avail.max(0), face);
-        let text_w = font::text_width(title, face);
-        let text_x = text_left + ((avail - text_w) / 2).max(0);
-        draw_text_screen(buf, buf_w, buf_h, text_x, text_y, title, text_color, face);
+        draw_text_screen(buf, buf_w, buf_h, text_left, text_y, title, text_color, face);
     }
 }
 
@@ -3885,6 +3889,24 @@ mod tests {
         // Inactive frames use the inactive title colour.
         let buf = chrome_buf(flags, false);
         assert_eq!(buf[12 * 240 + (10 + 3 + CHROME_BTN_W + 1) as usize], CHROME_TITLE_INACTIVE);
+    }
+
+    /// The title starts at the left, `TITLE_TEXT_GAP` pels after the
+    /// system-menu button, as OS/2 Warp 3 draws it (ADR-0149 addendum); it
+    /// is not centred.
+    #[test]
+    fn the_title_is_left_aligned_after_the_system_menu() {
+        let mut buf = vec![0x00FF_00FFu32; 240 * 140];
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+            x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR | FCF_SYSMENU, title: "Title",
+            focused: true, cjk: super::CjkRegion::Auto, state: 0 });
+        let text_left = 10 + super::SYSMENU_ICON_X + CHROME_BTN_W + super::TITLE_TEXT_GAP;
+        // The title's ink: its white text (anti-aliased edges blend toward
+        // the bar's colour; the brightest pels are the text).
+        let ink = |x: i32| (10..10 + CHROME_TITLE_H).any(|y| buf[y as usize * 240 + x as usize] == 0x00FF_FFFF);
+        // From two pels past the button (its own edge comes first).
+        let first = (10 + super::SYSMENU_ICON_X + CHROME_BTN_W + 2..200).find(|&x| ink(x)).unwrap();
+        assert!((text_left..text_left + 3).contains(&first), "the title's ink starts at {first}, not near {text_left}");
     }
 
     /// A frame's icon (WM_SETICON) is its system menu, scaled into the

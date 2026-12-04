@@ -453,13 +453,23 @@ impl Loader {
                 super::raised_box(p, (rx, ry, w - 1, h - 1), p.face_color(), pressed);
             }
         };
-        p.fill((x, y, x + cx - 1, y + cy - 1), p.sys_color(SYSCLR_SCROLLBAR));
+        // The shaft: a checkerboard of SYSCLR_SCROLLBAR and
+        // SYSCLR_BUTTONLIGHT, as OS/2 Warp 3 draws it (ADR-0149 addendum).
+        if cx > 0 && cy > 0 {
+            use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
+            let (x2, y2) = (x + cx - 1, y + cy - 1);
+            let pattern = Pattern { rows: SHAFT_HALFTONE, fg: p.sys_color(SYSCLR_SCROLLBAR),
+                                    bg: p.sys_color(SYSCLR_BUTTONLIGHT), origin: (x, y) };
+            p.op(DrawOp::Shape { points: vec![(x, y), (x2, y), (x2, y2), (x, y2)], closed: true,
+                                 fill: Some(AreaFill { pattern, mix: Mix::Overpaint, back_mix: Some(Mix::Overpaint) }),
+                                 stroke: None });
+        }
         let pressed = |part: Part| s.held.is_some_and(|h| h.part == part && h.over);
         let glyph = if s.enabled() { CONTROL_TEXT_COLOR } else { DISABLED_ARROW_COLOR };
         for (part, t0) in [(Part::LineUp, 0), (Part::LineDown, len - g.arrow)] {
             let r = span(t0, t0 + g.arrow);
             button(r, pressed(part));
-            draw_arrow(p, r, vertical, part == Part::LineUp, glyph);
+            draw_chevron(p, r, vertical, part == Part::LineUp, glyph);
         }
         if g.thumb > 0 {
             button(span(g.thumb_at, g.thumb_at + g.thumb), false);
@@ -484,6 +494,29 @@ pub fn key_command(vertical: bool, vk: u32) -> Option<u32> {
         (VK_PAGEUP, _) => Some(SB_PAGEUP),
         (VK_PAGEDOWN, _) => Some(SB_PAGEDOWN),
         _ => None,
+    }
+}
+
+/// The shaft's checkerboard: every other pel, alternating by row.
+const SHAFT_HALFTONE: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
+
+/// The longest arm of a scroll arrow's chevron, in pels from its tip.
+const CHEVRON_HALF_W: i32 = 4;
+
+/// A chevron in the button `(x, y, w, h)` pointing to the bar's first end
+/// (`first`: up / left) or its last end, as OS/2 Warp 3 draws scroll arrows
+/// (ADR-0149 addendum): two strokes two pels thick, as wide as twice their
+/// height, anti-aliased (ADR-0140 addendum). y grows upwards.
+pub(super) fn draw_chevron(p: &Painter, (x, y, w, h): (i32, i32, i32, i32), vertical: bool, first: bool, color: u32) {
+    let half = ((w.min(h) - 2 * ARROW_GLYPH_INSET) / 2).clamp(1, CHEVRON_HALF_W) as f32;
+    let (cx, cy) = (x as f32 + w as f32 / 2.0, y as f32 + h as f32 / 2.0);
+    // The tip and the two arm ends, along the bar's axis and across it.
+    let (tip, base) = if vertical == first { (half / 2.0, -half / 2.0) } else { (-half / 2.0, half / 2.0) };
+    let pt = |along: f32, across: f32| if vertical { (cx + across, cy + along) } else { (cx + along, cy + across) };
+    let (t, l, r) = (pt(tip, 0.0), pt(base, -half), pt(base, half));
+    for end in [l, r] {
+        super::smooth(p, crate::gui::surface::SmoothShape::Stroke { x1: end.0, y1: end.1, x2: t.0, y2: t.1, width: 2.0 },
+                      color);
     }
 }
 
@@ -789,7 +822,11 @@ mod tests {
         f.send(f.vbar, WM_PAINT, 0, 0);
         // Bar at (300, 50) 16 x 200: slider right below the top arrow.
         assert_eq!(pel(300 + 8, 50 + 200 - 24), CONTROL_FACE_COLOR, "slider face");
+        // The shaft is a checkerboard of SYSCLR_SCROLLBAR and white, as
+        // in OS/2 Warp 3: neighbouring pels alternate.
         assert_eq!(pel(300 + 8, 50 + 100), CONTROL_SCROLLBAR_COLOR, "shaft");
+        assert_eq!(pel(300 + 9, 50 + 100), 0x00FF_FFFF, "shaft checkerboard");
+        assert_eq!(pel(300 + 8, 50 + 101), 0x00FF_FFFF, "shaft checkerboard");
         f.send(f.vbar, WM_BUTTON1DOWN, Fixture::at(8, 176), 0);
         f.send(f.vbar, WM_MOUSEMOVE, Fixture::at(8, 100), 0);
         assert_eq!(pel(300 + 8, 50 + 200 - 24), CONTROL_SCROLLBAR_COLOR, "the slider left");

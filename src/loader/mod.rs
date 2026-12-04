@@ -1536,7 +1536,9 @@ const CONTROL_TEXT_COLOR: u32 = 0x0000_0000;
 const CONTROL_DISABLED_TEXT_COLOR: u32 = 0x0080_8080;
 /// Selected items and text (list boxes, entry fields, MLEs, containers)
 /// without `PP_HILITEBACKGROUNDCOLOR` / `PP_HILITEFOREGROUNDCOLOR`.
-const CONTROL_HILITE_COLOR: u32 = 0x0000_0080;
+/// Selected items' background when no system colour says otherwise: OS/2
+/// Warp 3's dark grey (its list boxes, ADR-0149 addendum).
+const CONTROL_HILITE_COLOR: u32 = 0x0080_8080;
 const CONTROL_HILITE_TEXT_COLOR: u32 = 0x00FF_FFFF;
 /// Horizontal gap between a control's border and its text.
 const CONTROL_TEXT_INSET: i32 = 4;
@@ -1545,7 +1547,7 @@ const CONTROL_LINE_H: i32 = font::SYSTEM_FONT_PX as i32;
 
 /// Shaft of scroll bars (`SYSCLR_SCROLLBAR`'s default; tests).
 #[cfg(test)]
-const CONTROL_SCROLLBAR_COLOR: u32 = 0x00A0_A0A0;
+const CONTROL_SCROLLBAR_COLOR: u32 = 0x0080_8080;
 
 /// Draws into one frame's surface (see [`Loader::draw`]).
 pub(crate) struct Painter<'a> {
@@ -1556,8 +1558,18 @@ pub(crate) struct Painter<'a> {
     /// Hangul and hanja in the Korean face whatever the process codepage.
     pub cjk: CjkRegion,
     /// Text colour: the window's `PP_FOREGROUNDCOLOR` (inherited), else
-    /// black (`pm_presparam.rs`).
+    /// black (`pm_presparam.rs`); a disabled window's
+    /// `PP_DISABLEDFOREGROUNDCOLOR` when it has one.
     pub fg: u32,
+    /// A disabled window's glyphs (arrows): `PP_DISABLEDFOREGROUNDCOLOR`,
+    /// else the disabled grey.
+    pub disabled_fg: u32,
+    /// Labels are stippled, as OS/2 Warp 3 draws a disabled window's text
+    /// (ADR-0149 addendum): in the text colour, every other pel left to
+    /// the background `text_bg` (else the button face). Set for a disabled
+    /// window without `PP_DISABLEDFOREGROUNDCOLOR`.
+    pub stipple: bool,
+    pub text_bg: Option<u32>,
     /// The window's `PP_BACKGROUNDCOLOR`, inherited.
     pub bg: Option<u32>,
     /// The window's own `PP_BACKGROUNDCOLOR` (not inherited): the field of
@@ -1567,7 +1579,8 @@ pub(crate) struct Painter<'a> {
     /// system font.
     pub face: Option<FontSpec>,
     /// Selected items' background and text: `PP_HILITEBACKGROUNDCOLOR` /
-    /// `PP_HILITEFOREGROUNDCOLOR` (inherited), else navy and white.
+    /// `PP_HILITEFOREGROUNDCOLOR` (inherited), else the system colours
+    /// (white on dark grey by default).
     pub hilite_bg: u32,
     pub hilite_fg: u32,
     /// Draw only inside this region of the surface (`None`: everywhere).
@@ -1585,14 +1598,16 @@ impl<'a> Painter<'a> {
         // (`PP_DISABLEDFOREGROUNDCOLOR`, else the disabled grey;
         // `PP_DISABLEDBACKGROUNDCOLOR` where it has one).
         let disabled = wm.get_window(hwnd).is_some_and(|w| w.style & WS_DISABLED != 0);
-        let fg = match disabled {
-            true => wm.pres_color(hwnd, pm_presparam::PP_DISABLEDFOREGROUNDCOLOR, false)
-                .unwrap_or(CONTROL_DISABLED_TEXT_COLOR),
-            false => wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).unwrap_or(CONTROL_TEXT_COLOR),
+        let own_disabled = wm.pres_color(hwnd, pm_presparam::PP_DISABLEDFOREGROUNDCOLOR, false);
+        let disabled_fg = own_disabled.unwrap_or(CONTROL_DISABLED_TEXT_COLOR);
+        let stipple = disabled && own_disabled.is_none();
+        let fg = match (disabled, own_disabled) {
+            (true, Some(c)) => c,
+            _ => wm.pres_color(hwnd, pm_presparam::PP_FOREGROUNDCOLOR, false).unwrap_or(CONTROL_TEXT_COLOR),
         };
         let disabled_bg = |own| disabled.then(|| wm.pres_color(hwnd, pm_presparam::PP_DISABLEDBACKGROUNDCOLOR, own)).flatten();
         Painter {
-            loader, frame, cjk, fg,
+            loader, frame, cjk, fg, disabled_fg, stipple, text_bg: None,
             bg: disabled_bg(false).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, false)),
             own_bg: disabled_bg(true).or_else(|| wm.pres_color(hwnd, pm_presparam::PP_BACKGROUNDCOLOR, true)),
             face: wm.pres_font(hwnd),
@@ -1624,7 +1639,8 @@ impl<'a> Painter<'a> {
             let hole = Region::rect(RRect::new(x, y, x.saturating_add(cx), y.saturating_add(cy)));
             clip = Region::combine(&clip, &hole, SetOp::Diff).unwrap_or(clip);
         }
-        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
+        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
+                  stipple: self.stipple, text_bg: self.text_bg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg,
                   clip: Some(clip), sys: std::sync::Arc::clone(&self.sys) }
     }
@@ -1638,7 +1654,8 @@ impl<'a> Painter<'a> {
             None => Some(cell),
             Some(c) => Some(Region::combine(c, &cell, SetOp::And).unwrap_or_else(Region::empty)),
         };
-        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, bg: self.bg,
+        Painter { loader: self.loader, frame: self.frame, cjk: self.cjk, fg: self.fg, disabled_fg: self.disabled_fg,
+                  stipple: self.stipple, text_bg: self.text_bg, bg: self.bg,
                   own_bg: self.own_bg, face: self.face, hilite_bg: self.hilite_bg, hilite_fg: self.hilite_fg, clip,
                   sys: std::sync::Arc::clone(&self.sys) }
     }
@@ -1794,6 +1811,45 @@ fn raised_box(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool)
     bevel_box(p, rect, fill, rings);
 }
 
+/// A push button as OS/2 Warp 3 draws it (ADR-0149 addendum), in the
+/// inclusive box `(x, y)`–`(x + cx, y + cy)` (y grows upwards):
+/// - a default button's black outer ring (`SYSCLR_BUTTONDEFAULT`), its
+///   corner pels cut;
+/// - a dark-grey ring (`SYSCLR_BUTTONDARK`), its corners cut when it is the
+///   outermost;
+/// - a ring lit at the top and left (`SYSCLR_BUTTONLIGHT`) and shadowed at
+///   the bottom and right; pressed, shadowed at the top and left instead
+///   (unverified: the screenshots show no pressed button);
+/// - the face. Cut corners show `outside`, what lies behind the button.
+fn warp3_push_button(p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), face: u32, default: bool,
+                     pressed: bool, outside: u32) {
+    let (l, r, b, t) = (x, x + cx, y, y + cy);
+    // Held down, the face darkens as well.
+    let face = if pressed { CONTROL_PRESSED_COLOR } else { face };
+    p.op(DrawOp::Box { x1: l, y1: b, x2: r, y2: t, color: face, fill: true, mix: Mix::Overpaint });
+    let (dark, light) = (p.sys_color(SYSCLR_BUTTONDARK), p.sys_color(SYSCLR_BUTTONLIGHT));
+    let mut rings = Vec::with_capacity(3);
+    if default { rings.push((p.sys_color(SYSCLR_BUTTONDEFAULT), p.sys_color(SYSCLR_BUTTONDEFAULT))); }
+    rings.push((dark, dark));
+    rings.push(if pressed { (dark, face) } else { (light, dark) });
+    for (k, (tl, br)) in rings.into_iter().enumerate() {
+        let k = k as i32;
+        let (l, r, b, t) = (l + k, r - k, b + k, t - k);
+        if l >= r || b >= t { break; }
+        let line = |x1, y1, x2, y2, color| p.op(DrawOp::Line { x1, y1, x2, y2, color, mix: Mix::Overpaint,
+                                                              style: crate::gui::surface::SOLID_LINE });
+        // As Warp 3 does: the lit top edge keeps the top-right corner, the
+        // shadowed bottom edge the bottom-left one.
+        line(l, t, r, t, tl);
+        line(l, b, l, t, tl);
+        line(l, b, r, b, br);
+        line(r, b, r, t - 1, br);
+    }
+    for (cx, cy) in [(l, b), (r, b), (l, t), (r, t)] {
+        p.op(DrawOp::Box { x1: cx, y1: cy, x2: cx, y2: cy, color: outside, fill: true, mix: Mix::Overpaint });
+    }
+}
+
 /// An anti-aliased shape of a built-in control (ADR-0140 addendum).
 fn smooth(p: &Painter, shape: crate::gui::surface::SmoothShape, color: u32) {
     p.op(DrawOp::Smooth { shape, color });
@@ -1805,10 +1861,26 @@ fn smooth_disc(p: &Painter, (cx, cy): (i32, i32), radius: f32, color: u32) {
     smooth(p, crate::gui::surface::SmoothShape::Disc { cx: cx as f32 + 0.5, cy: cy as f32 + 0.5, r: radius + 0.5 }, color);
 }
 
-/// A sunken field (entry field, MLE, list box; OS/2 Warp 4 style): grey
-/// top and left over a dark inner edge, light bottom and right.
-fn sunken_box(p: &Painter, rect: (i32, i32, i32, i32), fill: u32) {
-    bevel_box(p, rect, fill, [(CONTROL_BORDER_COLOR, BEVEL_LIGHT_COLOR), (BEVEL_DARK_COLOR, p.face_color())]);
+/// A sunken field (entry field, MLE, list box) as OS/2 Warp 3 draws it
+/// (ADR-0149 addendum), in the inclusive box `(x, y)`–`(x + cx, y + cy)`
+/// (y grows upwards): a one-pel ring in `SYSCLR_BUTTONDARK` around the
+/// field, and outside it, at the bottom and right, a line in
+/// `SYSCLR_BUTTONLIGHT`, which keeps the outer corners.
+fn sunken_box(p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), fill: u32) {
+    let (l, r, b, t) = (x, x + cx, y, y + cy);
+    p.op(DrawOp::Box { x1: l, y1: b, x2: r, y2: t, color: fill, fill: true, mix: Mix::Overpaint });
+    if l + 1 >= r || b + 1 >= t { return; }
+    let (dark, light) = (p.sys_color(SYSCLR_BUTTONDARK), p.sys_color(SYSCLR_BUTTONLIGHT));
+    let line = |x1, y1, x2, y2, color| p.op(DrawOp::Line { x1, y1, x2, y2, color, mix: Mix::Overpaint,
+                                                          style: crate::gui::surface::SOLID_LINE });
+    // The dark ring: the outer top and left, the inner bottom and right.
+    line(l, t, r, t, dark);
+    line(l, b, l, t, dark);
+    line(l + 1, b + 1, r - 1, b + 1, dark);
+    line(r - 1, b + 1, r - 1, t, dark);
+    // The light line outside it.
+    line(l, b, r, b, light);
+    line(r, b, r, t, light);
 }
 
 /// Gap between the bottom of a text line box and a mnemonic underline.
@@ -1832,7 +1904,24 @@ pub(crate) fn control_label(p: &Painter, x: i32, y: i32, text: &str, max_w: i32)
         let uy = y + MNEMONIC_UNDERLINE_Y;
         p.fill((x1, uy, x1 + w - 1, uy), p.fg);
     }
-    font::text_width(label, p.font())
+    let width = font::text_width(label, p.font());
+    if p.stipple && width > 0 {
+        stipple(p, (x, y, x + width - 1, y + CONTROL_LINE_H - 1), p.text_bg.unwrap_or_else(|| p.face_color()));
+    }
+    width
+}
+
+/// Every other pel of the inclusive box `(x1, y1, x2, y2)`, in a
+/// checkerboard fixed to the surface, set to `bg`: what OS/2 Warp 3 does to
+/// a disabled window's text (ADR-0149 addendum).
+fn stipple(p: &Painter, (x1, y1, x2, y2): (i32, i32, i32, i32), bg: u32) {
+    use crate::gui::surface::{AreaFill, Pattern};
+    const CHECKERBOARD: [u8; 8] = [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55];
+    let pattern = Pattern { rows: CHECKERBOARD, fg: bg, bg, origin: (0, 0) };
+    // Only the pattern's set pels are drawn (no back mix): the others keep
+    // the text.
+    p.op(DrawOp::Shape { points: vec![(x1, y1), (x2, y1), (x2, y2), (x1, y2)], closed: true,
+                         fill: Some(AreaFill { pattern, mix: Mix::Overpaint, back_mix: None }), stroke: None });
 }
 
 /// Draw one line of system-font text whose line box has its bottom at `y`.

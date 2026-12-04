@@ -430,11 +430,7 @@ impl Loader {
         };
         let push = |flag: bool| push && flag;
         let face = self.button_face(hwnd).unwrap_or_else(|| p.face_color());
-        super::raised_box(p, (x, y, cx, cy), face, push(pressed));
-        if push(default) {
-            p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx, y2: y + cy, color: CONTROL_EMPHASIS_COLOR,
-                               fill: false, mix: crate::gui::surface::Mix::Overpaint });
-        }
+        super::warp3_push_button(p, (x, y, cx, cy), face, push(default), push(pressed), self.control_background(hwnd));
         let shift = if push(pressed) { BUTTON_PRESSED_SHIFT } else { 0 };
         // A notebook button's picture (NOTEBOOKBUTTON.hImage, pm_notebook.rs):
         // a square at its left, the text in the rest.
@@ -1507,6 +1503,20 @@ mod tests {
     const ID_ENTRY: u32 = 103;
     const ID_LIST: u32 = 105;
     const ID_MLE: u32 = 106;
+
+    /// Fields are bordered as OS/2 Warp 3 draws them (ADR-0149 addendum):
+    /// a one-pel dark-grey ring and, outside it at the bottom and right, a
+    /// white line; no darker inner ring.
+    #[test]
+    fn fields_have_warp_3_borders() {
+        let fx = fixture();
+        let entry = fx.add(CLASS_ENTRYFIELD, ID_ENTRY, ENTRY_RECT, "");
+        let ops = fx.paint(entry);
+        let lines = |c: u32| ops.iter().filter(|o| matches!(o, DrawOp::Line { color, .. } if *color == c)).count();
+        assert_eq!(lines(0x0080_8080), 4, "the dark ring: {ops:?}");
+        assert_eq!(lines(0x00FF_FFFF), 2, "the light line at the bottom and right");
+        assert_eq!(lines(0x0040_4040), 0, "no darker inner ring");
+    }
 
     /// Control text takes its CJK face from the codepage of its window's
     /// queue (WinSetCp), not from the process codepage.

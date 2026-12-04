@@ -915,7 +915,7 @@ impl Loader {
             fill(g.rect(g.mark_t(px) - 1, 3, dc, DETENT_MARK_LEN), CONTROL_BORDER_COLOR);
         }
         let held = s.held;
-        let glyph = if style & WS_DISABLED != 0 { p.fg } else { CONTROL_TEXT_COLOR };
+        let glyph = if style & WS_DISABLED != 0 { p.disabled_fg } else { CONTROL_TEXT_COLOR };
         for dir in [Dir::Low, Dir::High] {
             let Some((t, c)) = g.button(dir) else { continue };
             let pressed = held == Some(Held::Button { dir, over: true });

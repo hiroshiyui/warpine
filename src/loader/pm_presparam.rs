@@ -545,10 +545,16 @@ mod tests {
         let painter = |h| { let p = Painter::new(&loader, 0, h); (p.fg, p.own_bg) };
         assert_eq!(painter(ctl), (0x00FF_0000, None), "enabled: the inherited foreground");
         loader.shared.window_mgr.lock_or_recover().get_window_mut(ctl).unwrap().style |= WS_DISABLED;
-        assert_eq!(painter(ctl), (CONTROL_DISABLED_TEXT_COLOR, None), "disabled: the disabled grey");
+        // Disabled, its text keeps the foreground and is stippled, as OS/2
+        // Warp 3 draws it; glyphs take the disabled grey.
+        assert_eq!(painter(ctl), (0x00FF_0000, None), "disabled: the same colour…");
+        let p = Painter::new(&loader, 0, ctl);
+        assert!(p.stipple, "…stippled");
+        assert_eq!(p.disabled_fg, CONTROL_DISABLED_TEXT_COLOR);
         set(&loader, dlg, PP_DISABLEDFOREGROUNDCOLOR, &0x0000_8000u32.to_le_bytes());
         set(&loader, ctl, PP_DISABLEDBACKGROUNDCOLORINDEX, &(CLR_YELLOW as u32).to_le_bytes());
         assert_eq!(painter(ctl), (0x0000_8000, Some(0x00FF_FF00)), "or its disabled parameters, index forms too");
+        assert!(!Painter::new(&loader, 0, ctl).stipple, "a disabled colour of its own is not stippled");
     }
 
     #[test]

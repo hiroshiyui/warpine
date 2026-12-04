@@ -582,7 +582,7 @@ impl Loader {
         let Some((style, held)) = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
             .and_then(|w| Some((w.style, w.spin.as_ref()?.held))) else { return };
         let [_, up, down] = spin_layout(style, cx, cy);
-        let color = if style & WS_DISABLED != 0 { p.fg } else { CONTROL_TEXT_COLOR };
+        let color = if style & WS_DISABLED != 0 { p.disabled_fg } else { CONTROL_TEXT_COLOR };
         for (arrow, (ax, ay, aw, ah)) in [(Arrow::Up, up), (Arrow::Down, down)] {
             if aw <= 0 || ah <= 0 { continue; }
             super::raised_box(p, (x + ax, y + ay, aw - 1, ah - 1), p.face_color(), held == Some(arrow));
