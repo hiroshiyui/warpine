@@ -396,15 +396,31 @@ fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, 
     parts_left_visible(all, r)
 }
 
-/// `parts` (back to front) without those a later one contains, starting at
-/// the last one that covers `r`.
+/// How many of the largest parts in front are checked for covering a part
+/// behind them (code review 2026-12-04: checking against every later part
+/// cost the square of the part count, which one client can make 4096).
+const MAX_COVERS: usize = 16;
+
+/// `parts` (back to front) without those one of the `MAX_COVERS` largest
+/// later ones contains, starting at the last one that covers `r`. Linear
+/// in the number of parts; a part left in is only drawn over.
 fn parts_left_visible(parts: Vec<(usize, Rect)>, r: Rect) -> (bool, Vec<(usize, Rect)>) {
     let start = parts.iter().rposition(|(_, d)| d.contains(&r));
     let parts = &parts[start.unwrap_or(0)..];
-    let out = parts.iter().enumerate()
-        .filter(|&(k, (_, d))| !parts[k + 1..].iter().any(|(_, later)| later.contains(d)))
-        .map(|(_, &p)| p)
-        .collect();
+    let area = |d: &Rect| i64::from(d.width()) * i64::from(d.height());
+    // The largest parts seen so far (front to back), largest first.
+    let mut covers: Vec<Rect> = Vec::with_capacity(MAX_COVERS + 1);
+    let mut out = Vec::new();
+    for &(i, d) in parts.iter().rev() {
+        if covers.iter().any(|c| c.contains(&d)) { continue; }
+        out.push((i, d));
+        let at = covers.partition_point(|c| area(c) >= area(&d));
+        if at < MAX_COVERS {
+            covers.insert(at, d);
+            covers.truncate(MAX_COVERS);
+        }
+    }
+    out.reverse();
     (start.is_some(), out)
 }
 
@@ -428,6 +444,12 @@ mod culling_tests {
         let a = Rect::at(0, 0, 60, 60);
         let b = Rect::at(40, 40, 60, 60);
         assert_eq!(parts_left_visible(vec![(0, a), (1, b)], r), (false, vec![(0, a), (1, b)]));
+        // Many parts none of which contains another: all kept, quickly.
+        let wide = Rect::at(0, 0, 5000, 100);
+        let strips: Vec<(usize, Rect)> = (0..4096).map(|i| (i, Rect::at(i as i32, 0, 1, 100))).collect();
+        let t = std::time::Instant::now();
+        assert_eq!(parts_left_visible(strips, wide), (false, (0..4096).map(|i| (i, Rect::at(i as i32, 0, 1, 100))).collect()));
+        assert!(t.elapsed() < std::time::Duration::from_millis(500));
     }
 }
 

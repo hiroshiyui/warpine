@@ -26,7 +26,10 @@ const PIXMAP_SEALS: libc::c_int = libc::F_SEAL_SHRINK | libc::F_SEAL_GROW | libc
 
 /// A pixel buffer in a sealed memfd, mapped into this process.
 pub struct SharedPixmap {
-    fd: OwnedFd,
+    /// The memfd, kept only by the process that created the pixmap (to
+    /// pass on): the reader closes it once mapped, so a client's pixmaps
+    /// cost the server no descriptors (code review 2026-12-04).
+    fd: Option<OwnedFd>,
     ptr: *mut u32,
     width: u32,
     height: u32,
@@ -110,15 +113,17 @@ impl SharedPixmap {
         if raw == libc::MAP_FAILED {
             return Err(std::io::Error::last_os_error());
         }
+        let fd = writable.then_some(fd);
         Ok(SharedPixmap { fd, ptr: raw as *mut u32, width, height, len, writable })
     }
 
     pub fn width(&self) -> u32 { self.width }
     pub fn height(&self) -> u32 { self.height }
 
-    /// The memfd, to pass to the other process.
-    pub fn fd(&self) -> BorrowedFd<'_> {
-        self.fd.as_fd()
+    /// The memfd, to pass to the other process; `None` for a pixmap
+    /// opened from another process's.
+    pub fn fd(&self) -> Option<BorrowedFd<'_>> {
+        self.fd.as_ref().map(|fd| fd.as_fd())
     }
 
     /// The index of pel `(x, y)` if a run of `n` pels starting there lies
@@ -176,7 +181,7 @@ mod tests {
     fn a_pixmap_is_shared_with_a_read_only_mapping_of_its_descriptor() {
         let p = SharedPixmap::create(4, 3).unwrap();
         assert!(p.write_row(1, 2, &[7, 8, 9]));
-        let fd = p.fd().try_clone_to_owned().unwrap();
+        let fd = p.fd().expect("the creator keeps its descriptor").try_clone_to_owned().unwrap();
         let q = SharedPixmap::open(fd, 4, 3).unwrap();
         let mut row = [0u32; 4];
         assert!(q.read_row(0, 2, &mut row));
@@ -188,6 +193,8 @@ mod tests {
         assert_eq!(one, [5]);
         // The read-only side cannot write.
         assert!(!q.write_row(0, 0, &[1]));
+        // The reader keeps no descriptor once mapped.
+        assert!(q.fd().is_none());
     }
 
     #[test]
@@ -211,7 +218,7 @@ mod tests {
     #[test]
     fn only_a_sealed_memfd_of_the_announced_size_is_opened() {
         let p = SharedPixmap::create(4, 3).unwrap();
-        let fd = || p.fd().try_clone_to_owned().unwrap();
+        let fd = || p.fd().expect("the creator keeps its descriptor").try_clone_to_owned().unwrap();
         assert!(SharedPixmap::open(fd(), 4, 4).is_err(), "wrong size");
         assert!(SharedPixmap::open(fd(), 4, 3).is_ok());
         // Not a memfd at all: no seals.

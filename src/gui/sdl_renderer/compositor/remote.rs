@@ -82,7 +82,7 @@ impl RemoteDesktop {
             .map_err(|e| warn!("[GUI] no {w}x{h} shared pixmap: {e}")).ok()?;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.link.send(&ClientMsg::NewPixmap { id, width: w as u32, height: h as u32 }, Some(pix.fd()));
+        self.link.send(&ClientMsg::NewPixmap { id, width: w as u32, height: h as u32 }, pix.fd());
         Some(Shared { id, pix })
     }
 

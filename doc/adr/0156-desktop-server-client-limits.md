@@ -37,3 +37,15 @@ The server never blocks on one client, and every per-client queue has a bound.
 - Every connection costs one thread. Handshakes cap only the connections not yet admitted; admitted ones are limited by the handle slots (`MAX_HANDLE_SLOTS`).
 - Tests: a silent connection timing out, the lowest free slot, a client that stops reading being disconnected without the server waiting, a slow reader getting its messages in order, a reader waiting for credit (`gui::desktop_server`), `try_send` and receive timeouts (`desktop::transport`), the frame bound and invisible overlays (`desktop::model`), hot spots (`desktop::proto`), and culling (`compositor::culling_tests`).
 - **Warpine's own (unverified):** all the limits above, and disconnecting a client that leaves its messages unread.
+
+## Addendum (2026-12-04, code review)
+
+A second review found ways round the decision; these points complete it.
+
+- **Point 5:** the main thread no longer frees a slot when it handles `Gone`. Freeing it there as well took the slot from a client that had got it from the reader meanwhile, so two programs shared one slot (`client_thread`).
+- **Messages per pass:** the main loop handles at most `MAX_MESSAGES_PER_PASS` (512) client messages, then runs input, outboxes and compositing; with messages left over, the next pass comes without sleeping. Each client's credit (point 4) bounds its share of the channel.
+- **Damage:** an update's damaged areas are placed with one walk of the stacking order; past `MAX_PENDING_DAMAGE` (256) areas the whole desktop is redrawn instead.
+- **Point 7, culling:** a part is checked against the `MAX_COVERS` (16) largest parts in front of it, not against every later part, so the cost is linear in the parts (a client's 4096 thin parts cost 16 million checks per rectangle). A part left in is only drawn over.
+- **Pixmaps:** the server closes a pixmap's memfd once it is mapped, so a client's pixmaps cost it no descriptors, and maps at most `MAX_CLIENT_PIXMAP_BYTES` (4 GB) of one client's pixmaps.
+- **Point 8, capture:** a client releasing a capture it does not hold leaves the host capture as it is.
+- Tests: a slot freed once after `Gone` (`gui::desktop_server`), linear culling (`compositor::culling_tests`), a reader keeping no descriptor (`desktop::pixmap`).

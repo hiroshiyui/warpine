@@ -180,10 +180,16 @@ impl DesktopModel {
         };
         let mut fx = self.report_active(c, u.active, &owns);
         fx.damage = changed_extents(&before, &self.drawn());
-        // Damaged pels of the client's pixmaps, wherever they are shown.
-        for (pixmap, area) in &u.damage {
-            for (_, it) in self.draw_list().into_iter().filter(|(cl, it)| *cl == c && it.pixmap == *pixmap) {
-                fx.damage.push(Area::new(it.x.saturating_add(area.x), it.y.saturating_add(area.y), area.w, area.h));
+        // Damaged pels of the client's pixmaps, wherever they are shown;
+        // the draw list made once per update (code review 2026-12-04: once
+        // per damaged area let one client stall the server).
+        if !u.damage.is_empty() {
+            let shown: Vec<(u32, i32, i32)> = self.draw_list().into_iter()
+                .filter(|(cl, _)| *cl == c).map(|(_, it)| (it.pixmap, it.x, it.y)).collect();
+            for (pixmap, area) in &u.damage {
+                for &(_, x, y) in shown.iter().filter(|(p, _, _)| p == pixmap) {
+                    fx.damage.push(Area::new(x.saturating_add(area.x), y.saturating_add(area.y), area.w, area.h));
+                }
             }
         }
         fx

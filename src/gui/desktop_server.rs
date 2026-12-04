@@ -80,6 +80,9 @@ const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(3);
 /// Most pixmaps one client may hold.
 const MAX_CLIENT_PIXMAPS: usize = 1024;
+/// Most bytes of pixmaps one client may have mapped in the server (code
+/// review 2026-12-04: 1024 of the largest were 256 GB of address space).
+const MAX_CLIENT_PIXMAP_BYTES: u64 = 4 << 30;
 /// Composites at most this often.
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// Longest wait without anything to do.
@@ -98,6 +101,13 @@ const MAX_QUEUED_MESSAGES: usize = 256;
 const OUTBOX_RETRY: Duration = Duration::from_millis(5);
 /// How long the acceptor pauses after `accept` ran out of resources.
 const ACCEPT_BACKOFF: Duration = Duration::from_millis(100);
+/// Most client messages handled in one pass of the main loop, so that
+/// clients keeping their queues full cannot stop input, compositing and
+/// the other clients' outboxes (code review 2026-12-04).
+const MAX_MESSAGES_PER_PASS: usize = 512;
+/// Most damaged areas kept for the next composite; past this the whole
+/// desktop is redrawn instead.
+const MAX_PENDING_DAMAGE: usize = 256;
 
 /// What the connection threads tell the main thread.
 enum Incoming {
@@ -237,7 +247,6 @@ struct Server {
     dir: PathBuf,
     listener: Arc<Listener>,
     rx: Receiver<Incoming>,
-    slots: Arc<Mutex<BTreeSet<u32>>>,
     wake: Arc<GuiWake>,
     native_wait: bool,
     video: sdl3::VideoSubsystem,
@@ -264,6 +273,8 @@ struct Server {
     next_token: u64,
     damage: Vec<Area>,
     full: bool,
+    /// Client messages were left for the next pass.
+    backlog: bool,
     last_compose: Instant,
     clipboard: String,
     /// The session's system colours (ADR-0154): what programs set with
@@ -299,7 +310,7 @@ impl Server {
         }
         let (tx, rx) = std::sync::mpsc::channel();
         let slots = Arc::new(Mutex::new(BTreeSet::new()));
-        spawn_acceptor(listener.clone(), tx, slots.clone(), wake.clone())?;
+        spawn_acceptor(listener.clone(), tx, slots, wake.clone())?;
         let script = GuiScript::from_env();
         if script.is_some() {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
@@ -308,12 +319,12 @@ impl Server {
         let mut model = DesktopModel::new();
         model.set_screen(w, h);
         Ok(Server {
-            dir: dir.to_path_buf(), listener, rx, slots, wake, native_wait,
+            dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()),
             video, pump, comp,
             clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), outstanding: None,
-            next_token: 1, damage: Vec::new(), full: true,
+            next_token: 1, damage: Vec::new(), full: true, backlog: false,
             last_compose: now.checked_sub(FRAME_INTERVAL).unwrap_or(now),
             clipboard: String::new(), sys_colors: Default::default(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
@@ -331,8 +342,15 @@ impl Server {
                 if is_wake_event(&e) || (scripted && is_host_input(&e)) { continue; }
                 self.on_sdl(e);
             }
-            while let Ok(m) = self.rx.try_recv() {
+            self.backlog = false;
+            for _ in 0..MAX_MESSAGES_PER_PASS {
+                let Ok(m) = self.rx.try_recv() else { break };
                 self.on_incoming(m);
+            }
+            // More waiting: the next pass comes without sleeping.
+            if let Ok(m) = self.rx.try_recv() {
+                self.on_incoming(m);
+                self.backlog = true;
             }
             for c in self.clients.values() { c.flush(); }
             self.run_script();
@@ -369,7 +387,7 @@ impl Server {
         if self.clients.values().any(Client::pending) {
             timeout = timeout.min(OUTBOX_RETRY);
         }
-        if timeout.is_zero() { return; }
+        if timeout.is_zero() || self.backlog { return; }
         if self.native_wait {
             if let Some(e) = self.pump.wait_event_timeout(timeout.max(Duration::from_millis(1))) {
                 self.pump_back(e);
@@ -550,10 +568,10 @@ impl Server {
                 self.ever_connected = true;
                 self.last_gone = None;
             }
-            Incoming::Gone { slot } => {
-                self.remove_client(slot);
-                self.slots.lock_or_recover().remove(&slot);
-            }
+            // The reader frees the slot itself, after sending this (code
+            // review 2026-12-04: freeing it here again took it from a new
+            // client that had got it meanwhile).
+            Incoming::Gone { slot } => self.remove_client(slot),
             Incoming::Message { slot, msg, fd, credit } => {
                 credit.give();
                 if !self.clients.contains_key(&slot) { return; }
@@ -576,6 +594,11 @@ impl Server {
                 let c = self.clients.get_mut(&slot).expect("checked");
                 if c.pixmaps.len() >= MAX_CLIENT_PIXMAPS && !c.pixmaps.contains_key(&id) {
                     return Err("too many pixmaps".into());
+                }
+                let bytes = |p: &SharedPixmap| u64::from(p.width()) * u64::from(p.height()) * 4;
+                let held: u64 = c.pixmaps.iter().filter(|(k, _)| **k != id).map(|(_, p)| bytes(p)).sum();
+                if held + bytes(&pix) > MAX_CLIENT_PIXMAP_BYTES {
+                    return Err("too many bytes of pixmaps".into());
                 }
                 c.pixmaps.insert(id, pix);
                 return Ok(());
@@ -624,8 +647,10 @@ impl Server {
                 }
             }
             ClientMsg::Capture(on) => {
+                // Only the holder's release ends the host capture (code
+                // review 2026-12-04).
                 self.model.set_capture(slot, on);
-                self.mouse.capture(on);
+                self.mouse.capture(self.model.capture().is_some());
             }
             ClientMsg::Pointer(p) => {
                 let shape = match p {
@@ -701,7 +726,13 @@ impl Server {
             && let Some(c) = self.clients.get(&client) {
             c.send(&ServerMsg::Deactivate { frame, new_active, seq });
         }
-        self.damage.extend(fx.damage);
+        if !self.full {
+            self.damage.extend(fx.damage);
+            if self.damage.len() > MAX_PENDING_DAMAGE {
+                self.damage.clear();
+                self.full = true;
+            }
+        }
         let active = self.model.active().map_or(0, |(_, f)| f);
         if active != self.announced_active {
             self.announced_active = active;
@@ -797,7 +828,8 @@ impl Server {
     /// until its handshake is done, so none can be left connecting.
     fn try_exit(&mut self) -> bool {
         let lock = DesktopLock::take(&self.dir).ok();
-        while let Ok(m) = self.rx.try_recv() {
+        for _ in 0..MAX_MESSAGES_PER_PASS {
+            let Ok(m) = self.rx.try_recv() else { break };
             self.on_incoming(m);
         }
         if self.quitting.is_none() && !self.clients.is_empty() {
@@ -845,13 +877,9 @@ fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mute
             }
             let (tx, wake, slots, handshakes) = (tx.clone(), wake.clone(), slots.clone(), handshakes.clone());
             let spawned = std::thread::Builder::new().name("desktop-client".into()).spawn(move || {
-                let slot = handshake(&conn, &slots, HANDSHAKE_TIMEOUT);
-                handshakes.fetch_sub(1, Ordering::AcqRel);
-                let Some(slot) = slot else { return };
-                serve_client(Arc::new(conn), slot, &tx, &wake);
-                // Free the slot only now: `Gone` is in the channel before
-                // any `Connected` of a client that takes it again.
-                slots.lock_or_recover().remove(&slot);
+                client_thread(conn, &slots, HANDSHAKE_TIMEOUT, &tx, &wake, || {
+                    handshakes.fetch_sub(1, Ordering::AcqRel);
+                });
             });
             if spawned.is_err() {
                 warn!("[desktop] cannot start a client thread");
@@ -859,6 +887,20 @@ fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mute
         }
     })?;
     Ok(())
+}
+
+/// One connection: its handshake (`handshake_done` runs after it), its
+/// messages, then its slot freed. Only here: `Gone` is in the channel before
+/// any `Connected` of a client that takes the slot again, and the main
+/// thread never frees slots itself (code review 2026-12-04: it freed them
+/// a second time, taking one from the client that had it next).
+fn client_thread(conn: Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration, tx: &Sender<Incoming>,
+                 wake: &GuiWake, handshake_done: impl FnOnce()) {
+    let slot = handshake(&conn, slots, timeout);
+    handshake_done();
+    let Some(slot) = slot else { return };
+    serve_client(Arc::new(conn), slot, tx, wake);
+    slots.lock_or_recover().remove(&slot);
 }
 
 /// Read client `slot`'s messages until its connection ends, then report
@@ -970,6 +1012,27 @@ mod tests {
             }
         }
         assert!(!c.pending());
+    }
+
+    #[test]
+    fn a_slot_is_freed_once_after_its_reader_reports_gone() {
+        let slots = Arc::new(Mutex::new(BTreeSet::new()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        let wake = GuiWake::default();
+        let (server, client) = Conn::pair().unwrap();
+        client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
+        let s2 = slots.clone();
+        let t = std::thread::spawn(move || client_thread(server, &s2, Duration::from_secs(5), &tx, &wake, || {}));
+        assert!(matches!(rx.recv().unwrap(), Incoming::Connected { slot: 0, .. }));
+        assert!(slots.lock_or_recover().contains(&0), "held while connected");
+        drop(client);
+        assert!(matches!(rx.recv().unwrap(), Incoming::Gone { slot: 0 }));
+        t.join().unwrap();
+        assert!(slots.lock_or_recover().is_empty(), "the reader freed it");
+        // A new client now takes slot 0; nothing else frees it again.
+        let (server, client) = Conn::pair().unwrap();
+        client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some(0));
     }
 
     #[test]

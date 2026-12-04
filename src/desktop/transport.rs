@@ -303,7 +303,7 @@ mod tests {
         a.send(b"two!", None).unwrap();
         let pix = crate::desktop::pixmap::SharedPixmap::create(2, 2).unwrap();
         pix.write_row(0, 1, &[42, 43]);
-        a.send(b"fd", Some(pix.fd())).unwrap();
+        a.send(b"fd", pix.fd()).unwrap();
         assert_eq!(b.recv().unwrap().map(|(p, f)| (p, f.is_some())), Some((b"one".to_vec(), false)));
         assert_eq!(b.recv().unwrap().map(|(p, _)| p), Some(b"two!".to_vec()));
         let (p, fd) = b.recv().unwrap().unwrap();
