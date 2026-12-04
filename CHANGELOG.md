@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Changed
+
+- **Crisp, evenly spaced small text** (ADR-0158): upright Latin text up to 32 px has its vertical stems snapped to whole pixels by the autohinter's normal mode, and advances by the hinter's whole-pixel advances. A stem such as an "l" or "i" was one crisp column in one place and two half-grey, heavier columns in another, depending on where its quarter-pixel position fell. Such text is about 6% wider at 16 px (a fixed-pitch cell becomes a whole number of pixels), and measured widths, `FONTMETRICS` and dialog units follow it. Italic and larger text keep the light hinting and quarter-pixel placement of ADR-0047. Golden pictures and screenshots are regenerated.
+
 ### Removed
 
 - **The modern theme idea** (ADR-0157, superseding ADR-0121): Warpine keeps its one Warp 3 / Warp 4 look; the branch `feature/modern-theme` is deleted (its code stays in the history at `703782d`), and the TODOs no longer plan to bring it back.

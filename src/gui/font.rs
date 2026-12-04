@@ -319,6 +319,19 @@ pub fn pen_phase(pen: f32) -> (i32, u8) {
     if phase >= SUBPIXEL_STEPS { (base as i32 + 1, 0) } else { (base as i32, phase) }
 }
 
+/// The largest font height (pixels) drawn with stems snapped to whole
+/// pixels (ADR-0158); larger text keeps quarter-pixel placement.
+pub const STEM_SNAP_MAX_PX: u16 = 32;
+
+/// Whether text in `spec` is drawn with its vertical stems snapped to whole
+/// pixels (ADR-0158): upright text up to [`STEM_SNAP_MAX_PX`]. Its Latin
+/// glyphs get the autohinter's horizontal hinting and are placed at whole
+/// pixels (the pen rounded, its advances still linear); italic and larger
+/// text keeps light hinting at quarter-pixel phases (ADR-0047).
+pub fn snaps_stems(spec: FontSpec) -> bool {
+    !spec.italic && spec.px <= STEM_SNAP_MAX_PX
+}
+
 /// The contrast curve applied to outline coverage: `c^(1 / TEXT_CONTRAST)`
 /// darkens the anti-aliased edges, so thin stems read as ink instead of
 /// grey (ADR-0047).
@@ -353,8 +366,9 @@ fn hint_face(id: usize) -> Option<&'static (skrifa::FontRef<'static>, skrifa::ou
 }
 
 thread_local! {
-    /// Light-hinting instances per face and size (ppem bits), per thread.
-    static HINTERS: RefCell<HashMap<(usize, u32), Option<skrifa::outline::HintingInstance>>> =
+    /// Hinting instances per face, size (ppem bits) and whether stems are
+    /// snapped horizontally, per thread.
+    static HINTERS: RefCell<HashMap<(usize, u32, bool), Option<skrifa::outline::HintingInstance>>> =
         RefCell::new(HashMap::new());
 }
 
@@ -394,11 +408,15 @@ impl skrifa::outline::OutlinePen for PathPen {
 }
 
 /// Rasterise glyph `gid` of Latin face `face_id` at ab_glyph scale `scale`
-/// with light (vertical-only) autohinting (ADR-0047): the outline from
-/// `skrifa`, hinted for `FT_LOAD_TARGET_LIGHT`-like output keeping the
-/// linear advances, then filled by `ab_glyph_rasterizer` at subpixel
-/// `phase`. `None` when hinting is not available for it.
-fn rasterize_hinted(face_id: usize, gid: GlyphId, scale: f32, phase: u8, advance: f32) -> Option<Raster> {
+/// with the autohinter: light (vertical-only) hinting (ADR-0047), the
+/// outline hinted for `FT_LOAD_TARGET_LIGHT`-like output; or, with
+/// `snap_stems`, normal hinting, which also moves vertical stems to whole
+/// pixels and widens them to whole pixels (`FT_LOAD_TARGET_NORMAL`,
+/// ADR-0158; drawn at phase 0 and a whole-pixel pen). Either way the outline
+/// is filled by `ab_glyph_rasterizer` at subpixel `phase`, and the advance
+/// stays the linear `advance`. `None` when hinting is not available for it.
+fn rasterize_hinted(face_id: usize, gid: GlyphId, scale: f32, phase: u8, advance: f32, snap_stems: bool)
+                    -> Option<Raster> {
     use skrifa::MetadataProvider;
     use skrifa::outline::{DrawSettings, Engine, HintingInstance, HintingOptions, SmoothMode, Target};
     if !hinted_face(face_id) { return None; }
@@ -409,19 +427,31 @@ fn rasterize_hinted(face_id: usize, gid: GlyphId, scale: f32, phase: u8, advance
     let outlines = sk.outline_glyphs();
     let glyph = outlines.get(skrifa::GlyphId::new(u32::from(gid.0)))?;
     let mut pen = PathPen::default();
-    HINTERS.with(|h| {
+    let hinted_metrics = HINTERS.with(|h| {
         let mut h = h.borrow_mut();
-        if h.len() >= HINTERS_MAX && !h.contains_key(&(face_id, ppem.to_bits())) { h.clear(); }
-        let inst = h.entry((face_id, ppem.to_bits())).or_insert_with(|| {
-            let options = HintingOptions {
-                engine: Engine::Auto(Some(styles.clone())),
-                target: Target::Smooth { mode: SmoothMode::Light, symmetric_rendering: false, preserve_linear_metrics: true },
+        let key = (face_id, ppem.to_bits(), snap_stems);
+        if h.len() >= HINTERS_MAX && !h.contains_key(&key) { h.clear(); }
+        let inst = h.entry(key).or_insert_with(|| {
+            // Light keeps horizontal positions; Normal (without linear
+            // metrics, which would turn it back into Light) snaps stems.
+            let target = if snap_stems {
+                Target::Smooth { mode: SmoothMode::Normal, symmetric_rendering: false, preserve_linear_metrics: false }
+            } else {
+                Target::Smooth { mode: SmoothMode::Light, symmetric_rendering: false, preserve_linear_metrics: true }
             };
+            let options = HintingOptions { engine: Engine::Auto(Some(styles.clone())), target };
             HintingInstance::new(&outlines, skrifa::instance::Size::new(ppem), skrifa::instance::LocationRef::default(), options).ok()
         });
         let inst = inst.as_ref()?;
         glyph.draw(DrawSettings::hinted(inst, false), &mut pen).ok()
     })?;
+    // Snapped stems come with the hinter's whole-pixel advance, which
+    // grows with the stems it widened (ADR-0158); light hinting keeps the
+    // linear one.
+    let advance = match hinted_metrics.advance_width {
+        Some(hinted) if snap_stems && hinted.is_finite() && hinted >= 0.0 => hinted,
+        _ => advance,
+    };
     skrifa::outline::OutlinePen::close(&mut pen);
     if pen.segs.is_empty() {
         return Some(Raster { left: 0, top: 0, width: 0, height: 0, coverage: Vec::new(), advance });
@@ -455,9 +485,9 @@ fn rasterize_hinted(face_id: usize, gid: GlyphId, scale: f32, phase: u8, advance
     Some(Raster { left: left as i32, top: top as i32, width, height, coverage, advance })
 }
 
-fn rasterize(face_id: usize, gid: GlyphId, scale: f32, phase: u8) -> Option<Raster> {
+fn rasterize(face_id: usize, gid: GlyphId, scale: f32, phase: u8, snap_stems: bool) -> Option<Raster> {
     let f = face(face_id)?;
-    if let Some(r) = rasterize_hinted(face_id, gid, scale, phase, f.h_advance(gid, scale)) {
+    if let Some(r) = rasterize_hinted(face_id, gid, scale, phase, f.h_advance(gid, scale), snap_stems) {
         return Some(r);
     }
     let advance = f.h_advance(gid, scale);
@@ -489,11 +519,13 @@ struct Glyph {
 }
 
 impl Glyph {
-    /// The glyph rasterised at subpixel `phase` (see [`SUBPIXEL_STEPS`]).
+    /// The glyph rasterised at subpixel `phase` (see [`SUBPIXEL_STEPS`]),
+    /// its stems snapped when `spec` [`snaps_stems`].
     fn load_at(ch: char, spec: FontSpec, phase: u8) -> Glyph {
         let src = resolve(ch, spec);
         let raster = match src {
-            GlyphSource::Outline { face: id, id: gid } => rasterize(id, gid, scale_for(id, spec), phase),
+            GlyphSource::Outline { face: id, id: gid } =>
+                rasterize(id, gid, scale_for(id, spec), phase, snaps_stems(spec)),
             _ => None,
         };
         let advance = raster.as_ref().map_or_else(|| advance_of(src, spec), |r| r.advance);
@@ -665,7 +697,10 @@ pub fn metrics(spec: FontSpec) -> FontMetricsPx {
             let ascent = f.ascent(px_f).round() as i32;
             // Keep ascent + descent equal to the requested line height.
             let descent = (px - ascent).max(0);
-            let adv = |ch: char| f.h_advance(f.glyph_id(ch), px_f);
+            // The advances text is drawn and measured with (hinted ones
+            // when stems are snapped, ADR-0158), so dialog units and
+            // `FONTMETRICS` follow the text.
+            let adv = |ch: char| char_advance(ch, spec);
             let avg = ('a'..='z').map(adv).sum::<f32>() / 26.0;
             let max = (' '..='~').map(adv).fold(0.0f32, f32::max);
             let x_height = f
@@ -697,8 +732,14 @@ pub fn metrics(spec: FontSpec) -> FontMetricsPx {
 /// Advance of one character in `spec`, in (fractional) pixels: the amounts
 /// [`text_width`] adds up. Uses the glyph cache when the glyph is there and
 /// otherwise reads the advance from the font without rasterising the glyph,
-/// so measuring many characters (GPI width tables) stays cheap.
+/// so measuring many characters (GPI width tables) stays cheap; text with
+/// snapped stems is hinted first, its advances being the hinter's.
 pub fn char_advance(ch: char, spec: FontSpec) -> f32 {
+    // Snapped text advances by the hinter's widths, known once the glyph
+    // is hinted (ADR-0158).
+    if snaps_stems(spec) {
+        return with_glyph(ch, spec, |g| g.advance);
+    }
     let key = (ch, spec, cjk_order(spec.cjk), 0);
     GLYPH_CACHE.with(|cache| cache.borrow().get(&key).map(|g| g.advance))
         .unwrap_or_else(|| advance_of(resolve(ch, spec), spec))
@@ -776,11 +817,14 @@ pub fn draw_text_with(
         }
     };
     let mut pen = 0.0f32;
+    let snap = snaps_stems(spec);
     for ch in text.chars() {
-        // Outline glyphs at the pen's quarter pixel; bitmap glyphs (Unifont)
-        // at the rounded pen, as they have whole-pixel advances.
+        // Outline glyphs at the pen's quarter pixel, or, with their stems
+        // snapped, at the rounded pen (their advances are whole pixels,
+        // ADR-0158); bitmap glyphs (Unifont) at the rounded pen, as they
+        // have whole-pixel advances.
         let gx = x + pen.round() as i32;
-        let (whole, phase) = pen_phase(pen);
+        let (whole, phase) = if snap { (pen.round() as i32, 0) } else { pen_phase(pen) };
         let ox = x + whole;
         pen += with_glyph_at(ch, spec, phase, |g| {
             match (&g.raster, g.src) {
@@ -920,7 +964,7 @@ mod tests {
         let f = face(spec.latin_face()).unwrap();
         let gid = f.glyph_id('z');
         let scale = scale_for(spec.latin_face(), spec);
-        let r = rasterize_hinted(spec.latin_face(), gid, scale, 0, 1.0).expect("a hinted raster");
+        let r = rasterize_hinted(spec.latin_face(), gid, scale, 0, 1.0, false).expect("a hinted raster");
         // The bar's rows: hinted, its edge is on a pixel boundary, so the
         // first row is (almost) solid instead of two half-covered rows.
         let row = |k: usize| r.coverage[k * r.width..][..r.width].iter().map(|&c| u32::from(c)).max().unwrap_or(0);
@@ -928,12 +972,12 @@ mod tests {
         assert_eq!(r.advance, 1.0, "the advance passed in is kept");
         // Each quarter-pixel phase gives a raster.
         for phase in 1..SUBPIXEL_STEPS {
-            assert!(rasterize_hinted(spec.latin_face(), gid, scale, phase, 1.0).is_some());
+            assert!(rasterize_hinted(spec.latin_face(), gid, scale, phase, 1.0, false).is_some());
         }
         let cjk = face(FACE_JP).unwrap().glyph_id('日');
-        assert!(rasterize_hinted(FACE_JP, cjk, scale, 0, 1.0).is_none(), "CJK stays unhinted");
+        assert!(rasterize_hinted(FACE_JP, cjk, scale, 0, 1.0, true).is_none(), "CJK stays unhinted");
         // A space has no outline: an empty raster.
-        let space = rasterize_hinted(spec.latin_face(), f.glyph_id(' '), scale, 0, 4.0).unwrap();
+        let space = rasterize_hinted(spec.latin_face(), f.glyph_id(' '), scale, 0, 4.0, false).unwrap();
         assert_eq!((space.width, space.coverage.len()), (0, 0));
     }
 
@@ -952,13 +996,15 @@ mod tests {
     /// pixel off as when each glyph sat at the rounded pen.
     #[test]
     fn glyphs_follow_fractional_advances() {
-        let spec = FontSpec::SYSTEM_BOLD;
+        // Larger than STEM_SNAP_MAX_PX: placed at quarter pixels (ADR-0158).
+        let spec = FontSpec { px: STEM_SNAP_MAX_PX + 1, ..FontSpec::SYSTEM_BOLD };
+        assert!(!snaps_stems(spec));
         let space = char_advance(' ', spec);
         assert!(space.fract() != 0.0, "the test needs a fractional advance ({space})");
-        let (w, h) = (200usize, 24usize);
+        let (w, h) = (300usize, 48usize);
         let centroid = |text: &str| {
             let mut buf = vec![0u32; w * h];
-            draw_text(&mut buf, w, h, 2, 18, text, 0x00FF_FFFF, spec);
+            draw_text(&mut buf, w, h, 2, 36, text, 0x00FF_FFFF, spec);
             let (mut sum, mut weight) = (0.0f64, 0.0f64);
             for (i, &p) in buf.iter().enumerate() {
                 let c = f64::from(p & 0xFF);
@@ -973,6 +1019,86 @@ mod tests {
             let want = f64::from(space) * k as f64;
             assert!((got - want).abs() <= 0.2, "{k} spaces: ink moved {got:.2}, the pen {want:.2}");
         }
+    }
+
+    /// ADR-0158: upright text up to `STEM_SNAP_MAX_PX` has its vertical
+    /// stems on whole pixels wherever it falls in a line. An "l" after any
+    /// text is the same columns of full ink, never split over two partly
+    /// covered columns as at quarter-pixel phases (the Text Editor's
+    /// screenshot showed both side by side).
+    #[test]
+    fn small_upright_text_has_its_stems_snapped() {
+        let (w, h) = (300usize, 48usize);
+        // The stem's columns on a row through the "l"'s middle: (offset from
+        // its first inked column, coverage) of each inked pel.
+        let stem = |spec: FontSpec, before: &str| {
+            let mut buf = vec![0u32; w * h];
+            let baseline = 36;
+            let x = 2 + text_width(before, spec) + 4;
+            draw_text(&mut buf, w, h, 2, baseline, &format!("{before}    l"), 0x00FF_FFFF, spec);
+            let y = (baseline - metrics(spec).ascent / 3) as usize;
+            let inked: Vec<(i32, u32)> = (x as usize..w).filter(|&x| buf[y * w + x] & 0xFF != 0)
+                .map(|x| (x as i32, buf[y * w + x] & 0xFF)).collect();
+            let first = inked.first().map_or(0, |&(x, _)| x);
+            inked.iter().map(|&(x, c)| (x - first, c)).collect::<Vec<_>>()
+        };
+        let befores = ["", "a", "ab", "Wh", "The", "Assembly", "rights", "iiii", "mmm"];
+        for spec in [FontSpec::SYSTEM, FontSpec::SYSTEM_BOLD, FontSpec::from_facename("Courier", false, false, 16),
+                     FontSpec { px: STEM_SNAP_MAX_PX, ..FontSpec::SYSTEM }] {
+            assert!(snaps_stems(spec));
+            let first = stem(spec, "");
+            // One column of (almost) full ink; at most a faint edge beside it
+            // (the smooth autohinter keeps a sliver of a stem's width), and
+            // never two half-covered columns.
+            assert!(first.iter().any(|&(_, c)| c >= 230), "{spec:?}: a full column: {first:?}");
+            assert!(first.iter().all(|&(_, c)| c >= 200 || c <= 96), "{spec:?}: no half-covered column: {first:?}");
+            for before in befores {
+                assert_eq!(stem(spec, before), first, "{spec:?} after {before:?}: the same stem, on whole pixels");
+            }
+        }
+        // Italic and larger text keep quarter-pixel phases: their stems
+        // change with the pen's phase.
+        for spec in [FontSpec { italic: true, ..FontSpec::SYSTEM }, FontSpec { px: 40, ..FontSpec::SYSTEM }] {
+            assert!(!snaps_stems(spec));
+            let stems: Vec<Vec<u32>> = befores.iter().map(|b| stem(spec, b).iter().map(|&(_, c)| c).collect()).collect();
+            assert!(stems.windows(2).any(|p| p[0] != p[1]), "{spec:?}: rasters follow the phase");
+        }
+    }
+
+    /// ADR-0158: text with snapped stems advances by the hinter's whole
+    /// pixels, which grow with the stems it widened (an "s" no longer runs
+    /// into the "e" after it); measuring, drawing and the font's metrics
+    /// all use those advances.
+    #[test]
+    fn snapped_text_advances_by_whole_pixels() {
+        const TEXT: &str = "The General Assembly, 0123456789 ilIl1|mwMW";
+        for spec in [FontSpec::SYSTEM, FontSpec::SYSTEM_BOLD, FontSpec::from_facename("Courier", false, false, 16)] {
+            let f = face(spec.latin_face()).unwrap();
+            let scale = scale_for(spec.latin_face(), spec);
+            let (mut hinted, mut linear) = (0.0f32, 0.0f32);
+            for ch in TEXT.chars() {
+                let a = char_advance(ch, spec);
+                assert_eq!(a.fract(), 0.0, "{spec:?}: {ch:?} advances {a}");
+                hinted += a;
+                linear += f.h_advance(f.glyph_id(ch), scale);
+            }
+            // Within some percent of the font's own widths (a fixed-pitch
+            // cell of 7.38 px becomes 7).
+            assert!(hinted >= linear * 0.92 && hinted <= linear * 1.12, "{spec:?}: {hinted} for {linear}");
+            let mut buf = vec![BG; W * H];
+            let drawn = draw_text(&mut buf, W, H, 0, 30, TEXT, 0, spec);
+            assert_eq!((text_width(TEXT, spec), drawn), (hinted as i32, hinted as i32));
+            let avg = ('a'..='z').map(|c| char_advance(c, spec)).sum::<f32>() / 26.0;
+            assert_eq!(metrics(spec).avg_char_width, avg.round() as i32, "dialog units follow the text");
+        }
+        // Fixed pitch stays fixed: every cell the same whole width.
+        let mono = FontSpec::from_facename("Courier", false, false, 16);
+        let cell = char_advance('i', mono);
+        assert!("WMil0 .".chars().all(|c| char_advance(c, mono) == cell));
+        // Larger text keeps the linear advances.
+        let big = FontSpec { px: 40, ..FontSpec::SYSTEM };
+        let f = face(big.latin_face()).unwrap();
+        assert_eq!(char_advance('e', big), f.h_advance(f.glyph_id('e'), scale_for(big.latin_face(), big)));
     }
 
     #[test]
@@ -1031,7 +1157,10 @@ mod tests {
                                fresh.raster.as_ref().map(|r| &r.coverage), "{ch:?}");
                 });
             }
-            assert_eq!(fresh.advance, advance_of(fresh.src, spec), "{ch:?}: raster and font advance agree");
+            assert_eq!(fresh.advance, char_advance(ch, spec), "{ch:?}: measured as drawn");
+            if !snaps_stems(spec) {
+                assert_eq!(fresh.advance, advance_of(fresh.src, spec), "{ch:?}: raster and font advance agree");
+            }
         }
         let sum: f32 = MIXED.chars().map(|ch| Glyph::load_at(ch, spec, 0).advance).sum();
         assert_eq!(text_width(MIXED, spec), sum.round() as i32);

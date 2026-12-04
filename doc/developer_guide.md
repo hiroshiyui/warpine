@@ -643,11 +643,18 @@ binary. The VIO text-mode console is separate and keeps its 8×16 bitmap font.
   keyed by phase), so letter spacing follows the font's advances. Widths
   (`text_width`) sum the unrounded advances. Unifont bitmaps keep the
   rounded pen. GPOS kerning is not applied.
+- **Stem snapping (ADR-0158).** Text that `snaps_stems` (upright, at most
+  `STEM_SNAP_MAX_PX` = 32 px high) is drawn instead at phase 0 and the
+  rounded pen, its Latin glyphs hinted in the autohinter's normal mode,
+  which also moves vertical stems to whole pixels and rounds their widths.
+  Such glyphs advance by the hinter's whole-pixel advance (the raster's
+  `advance`), and measuring uses it too: `char_advance` hints the glyph
+  first, and `metrics` averages those advances, so dialog units follow.
 - **Hinting and contrast (ADR-0047).** `rasterize_hinted` draws the Latin
   faces' glyphs through `skrifa`'s autohinter in light mode (vertical
   snapping only, linear advances kept): `hint_face` holds each face's
-  `GlyphStyles`, `HINTERS` the per-thread hinting instances by face and
-  ppem, `PathPen` collects the hinted outline, and `ab_glyph_rasterizer`
+  `GlyphStyles`, `HINTERS` the per-thread hinting instances by face,
+  ppem and mode (light, or normal for snapped stems), `PathPen` collects the hinted outline, and `ab_glyph_rasterizer`
   fills it at the quarter-pixel phase. CJK faces, transformed glyphs and any
   glyph `skrifa` cannot hint use the unhinted raster (`face::Outlined`: `ab_glyph`'s placement and `ab_glyph_rasterizer`, ADR-0119). All outline
   coverage goes through `contrast_coverage` (`c^(1/TEXT_CONTRAST)`).
@@ -2636,7 +2643,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2871 unit tests (2737 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 301 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2873 unit tests (2739 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 301 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

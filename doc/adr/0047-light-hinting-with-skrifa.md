@@ -1,6 +1,6 @@
 # ADR-0047: Light hinting of Latin text with skrifa, and a contrast curve
 
-- **Status:** Accepted
+- **Status:** Accepted; amended by ADR-0158 (upright text up to 32 px has its stems snapped horizontally and advances by the hinted, whole-pixel advances)
 - **Date:** 2026-11-18
 - **Sources:** `src/gui/font.rs` (`rasterize_hinted`, `hint_face`, `PathPen`, `contrast_coverage`, `pen_phase`), `src/gui/glyph_transform.rs`; `Cargo.toml` (`skrifa`, `ab_glyph_rasterizer`); FreeType's `FT_LOAD_TARGET_LIGHT` as the model; the comparison renderings made with FreeType when this was decided
 
