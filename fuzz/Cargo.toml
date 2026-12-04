@@ -161,3 +161,9 @@ name = "fileio16"
 path = "fuzz_targets/fileio16.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "rexx_compile"
+path = "fuzz_targets/rexx_compile.rs"
+test = false
+doc = false

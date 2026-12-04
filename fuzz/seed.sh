@@ -11,12 +11,12 @@
 # profile written here for config_sys and profile, the resolver's
 # inputs, setup strings for wps_setup, an EA list for fea2_list, and
 # console output with escape sequences for ansi, and a DosFileIO command
-# list for fileio16.
+# list for fileio16, and the samples' REXX scripts for rexx_compile.
 # desktop_proto starts from nothing;
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi corpus/fileio16
+mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -102,4 +102,10 @@ fi
 printf 'warpine-suballoc 1\n234881024 4096 0 1:1,2:3 234881152:3968\n234889216 72 1 5:1 -\n' > corpus/suballoc_table/seed
 printf '\033[2J\033[1;31mred\033[0m\033[0;68;"dir";13p\033["k";"OK"p\033[=7l\033[6n' > corpus/ansi/seed
 printf '\002\000\000\000\005\000\000\000\000\000\000\000\003\000\020\000\207\000\003\000\000\000' > corpus/fileio16/seed
+# rexx_compile: the samples' and the SDK's REXX scripts (.CMD), and a
+# few structures.
+while IFS= read -r -d '' f; do
+    cp -- "$f" "corpus/rexx_compile/$(sha256sum -- "$f" | cut -c1-16)"
+done < <(find ../samples ../sdk ../apps -type f \( -iname '*.cmd' -o -iname '*.rex' \) -size -1024k -print0 2>/dev/null)
+printf '/* */\ndo i = 1 to 3\n  if i // 2 then say i; else nop\nend\nselect\n when x then nop\n otherwise nop\nend\n' > corpus/rexx_compile/seed
 echo "fuzz/seed.sh: $n programs and DLLs, $m lx-link inputs as seeds"
