@@ -121,6 +121,55 @@ static void abstract_checks( void )
            WinQueryObject( CARD_ID ) == NULLHANDLE && _wpclsQueryObject( _WPObject, h ) == NULL );
 }
 
+/* Whether WinEnumObjectClasses lists `name` with `module` (NULL: lists
+ * it not at all); also checks that the SDK's own come first, as PMWP. */
+static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_first )
+{
+    ULONG     size = 0, small = 4;
+    char      buf[16384];
+    POBJCLASS c;
+    BOOL      found = FALSE, right = TRUE;
+    if( !WinEnumObjectClasses( NULL, &size ) || size == 0 || size > sizeof( buf ) ) return( FALSE );
+    /* Too small a buffer: FALSE, and the size needed. */
+    if( WinEnumObjectClasses( (POBJCLASS)buf, &small ) || small != size ) return( FALSE );
+    if( !WinEnumObjectClasses( (POBJCLASS)buf, &size ) ) return( FALSE );
+    c = (POBJCLASS)buf;
+    *builtin_first = strcmp( c->pszClassName, "WPObject" ) == 0 && strcmp( c->pszModName, "PMWP" ) == 0;
+    for( ; c; c = c->pNext ) {
+        if( (char *)c < buf || (char *)c >= buf + size ) return( FALSE );
+        if( strcmp( c->pszClassName, name ) == 0 ) {
+            found = TRUE;
+            right = module && strcmp( c->pszModName, module ) == 0;
+        }
+    }
+    return( module ? found && right : !found );
+}
+
+/* WinRegisterObjectClass, WinEnumObjectClasses, WinDeregisterObjectClass,
+ * and a stored object's class loaded from its registered DLL. */
+static void class_registry_checks( void )
+{
+    HOBJECT h;
+    BOOL    first = FALSE;
+    somId   plain = somIdFromString( "Plain" );
+    WinDeregisterObjectClass( "Plain" );
+    check( "WinRegisterObjectClass: not the SDK's own classes, nor an empty name",
+           !WinRegisterObjectClass( "WPObject", "MINE" ) && !WinRegisterObjectClass( "", "MINE" )
+           && !WinRegisterObjectClass( "Plain", "" ) );
+    check( "WinRegisterObjectClass", WinRegisterObjectClass( "Plain", "WPSPLAIN" ) );
+    check( "WinEnumObjectClasses: the SDK's classes first, then the registered one with its DLL",
+           enum_lists( "Plain", "WPSPLAIN", &first ) && first && enum_lists( "WPFolder", "PMWP", &first ) );
+    check( "WinEnumObjectClasses: a NULL size", !WinEnumObjectClasses( NULL, NULL ) );
+    check( "the class is not loaded yet", _somClassFromId( SOMClassMgrObject, plain ) == NULL );
+    h = WinCreateObject( "Plain", "p", "", "<WP_DESKTOP>", 0 );
+    check( "wpclsQueryObject: the class loaded from its registered DLL (not a WPAbstract: no object)",
+           h != NULLHANDLE && _wpclsQueryObject( _WPObject, h ) == NULL
+           && _somClassFromId( SOMClassMgrObject, plain ) != NULL );
+    WinDestroyObject( h );
+    check( "WinDeregisterObjectClass", WinDeregisterObjectClass( "Plain" ) && !WinDeregisterObjectClass( "Plain" )
+           && !WinDeregisterObjectClass( "WPObject" ) && enum_lists( "Plain", NULL, &first ) );
+}
+
 /* WinCreateObject, WinSetObjectData and WinDestroyObject. */
 static void create_checks( void )
 {
@@ -1837,6 +1886,7 @@ int main( int argc, char **argv )
 
     abstract_checks();
     create_checks();
+    class_registry_checks();
     file_checks();
     folder_checks();
     view_checks();

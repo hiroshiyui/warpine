@@ -203,6 +203,19 @@ void wrp_wps_apply_pending( WPObject *obj )
     _wpSaveImmediate( obj );
 }
 
+SOMClass *wrp_wps_find_class( const char *name )
+{
+    char      module[CCHMAXPATH];
+    somId     id;
+    SOMClass *cls;
+    if( !name || !*name ) return( 0 );
+    id = somIdFromString( (char *)name );
+    cls = _somFindClass( SOMClassMgrObject, id, 0, 0 );
+    if( !cls && PrfQueryProfileString( HINI_USERPROFILE, WRP_WPS_APP_CLASSES, (PSZ)name, 0, module, sizeof( module ) ) > 1 )
+        cls = _somFindClsInFile( SOMClassMgrObject, id, 0, 0, module );
+    return( cls );
+}
+
 WPObject *wrp_wps_awaken( HOBJECT h )
 {
     char           key[9], name[WP_MAX_TITLE], *pending = 0;
@@ -219,8 +232,9 @@ WPObject *wrp_wps_awaken( HOBJECT h )
     if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_OBJECTS, key, rec, &size )
         || !wrp_wps_record_parse( rec, size, name, &part, &part_len ) )
         goto done;
-    /* Only a registered class that stores its objects here. */
-    cls = _somFindClass( SOMClassMgrObject, somIdFromString( name ), 0, 0 );
+    /* Only a class the process has, or can load from its registered DLL,
+     * that stores its objects here. */
+    cls = wrp_wps_find_class( name );
     if( !cls || !_somDescendedFrom( cls, _WPAbstract ) ) goto done;
     /* No saved values: WinCreateObject's, not made by any process yet. */
     if( part_len >= 4 ) memcpy( &count, part, 4 );

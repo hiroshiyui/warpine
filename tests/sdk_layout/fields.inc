@@ -657,6 +657,10 @@
     P("BOOKTEXT", sizeof(BOOKTEXT));
     P("BOOKTEXT.pString", offsetof(BOOKTEXT, pString));
     P("BOOKTEXT.textLen", offsetof(BOOKTEXT, textLen));
+    P("OBJCLASS", sizeof(OBJCLASS));
+    P("OBJCLASS.pNext", offsetof(OBJCLASS, pNext));
+    P("OBJCLASS.pszClassName", offsetof(OBJCLASS, pszClassName));
+    P("OBJCLASS.pszModName", offsetof(OBJCLASS, pszModName));
     P("ICONPOS", sizeof(ICONPOS));
     P("ICONPOS.ptlIcon", offsetof(ICONPOS, ptlIcon));
     P("ICONPOS.szIdentity", offsetof(ICONPOS, szIdentity));

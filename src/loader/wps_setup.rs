@@ -29,6 +29,9 @@ pub const KEY_NEXT: &[u8] = b"Next";
 /// case, to its handle, and the handle to the path as given.
 pub const APP_FILE_HANDLES: &[u8] = b"WrpWPS:FileHandles";
 pub const APP_FILE_PATHS: &[u8] = b"WrpWPS:FilePaths";
+/// Workplace classes registered with `WinRegisterObjectClass`: the class
+/// name to the module (DLL) holding it, a NUL-terminated string.
+pub const APP_CLASSES: &[u8] = b"WrpWPS:Classes";
 /// The next file handle to give (in `APP_HANDLES`).
 pub const KEY_NEXT_FILE: &[u8] = b"NextFile";
 /// File objects' handles are `0x0003xxxx`, beside the abstract objects'

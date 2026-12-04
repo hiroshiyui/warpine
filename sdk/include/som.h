@@ -286,6 +286,9 @@ typedef SOMClass *SOMLINK somTP_SOMClassMgr_somFindClsInFile( SOMClassMgr *, som
 typedef zString   SOMLINK somTP_SOMClassMgr_somLocateClassFile( SOMClassMgr *, somId, long, long );
 typedef SOMClass *SOMLINK somTP_SOMClassMgr_somLoadClassFile( SOMClassMgr *, somId, long, long, zString );
 typedef somTP_SOMClassMgr_somFindClass       *somTD_SOMClassMgr_somFindClass;
+/* The class registered under an id, never loading one; NULL for none. */
+typedef SOMClass *SOMLINK somTP_SOMClassMgr_somClassFromId( SOMClassMgr *, somId );
+typedef somTP_SOMClassMgr_somClassFromId     *somTD_SOMClassMgr_somClassFromId;
 typedef somTP_SOMClassMgr_somFindClsInFile   *somTD_SOMClassMgr_somFindClsInFile;
 typedef somTP_SOMClassMgr_somLocateClassFile *somTD_SOMClassMgr_somLocateClassFile;
 typedef somTP_SOMClassMgr_somLoadClassFile   *somTD_SOMClassMgr_somLoadClassFile;
@@ -347,6 +350,8 @@ typedef somTP_SOMClassMgr__get_somRegisteredClasses *somTD_SOMClassMgr__get_somR
         SOM_Resolve( m, SOMClassMgr, _get_somRegisteredClasses )( &__somr, (SOMClassMgr *)(m) ); __somr; })
 #define _somFindClass( m, id, ma, mi ) \
     SOM_Resolve( m, SOMClassMgr, somFindClass )( (SOMClassMgr *)(m), (id), (ma), (mi) )
+#define _somClassFromId( m, id ) \
+    SOM_Resolve( m, SOMClassMgr, somClassFromId )( (SOMClassMgr *)(m), (id) )
 #define _somFindClsInFile( m, id, ma, mi, f ) \
     SOM_Resolve( m, SOMClassMgr, somFindClsInFile )( (SOMClassMgr *)(m), (id), (ma), (mi), (f) )
 #define _somLocateClassFile( m, id, ma, mi ) \

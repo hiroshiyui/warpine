@@ -13,13 +13,22 @@ ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
 all:
 	@echo "wps_object_test: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
 else
-all: $(BUILD)/wps_object_test.exe
+all: $(BUILD)/wps_object_test.exe $(BUILD)/wpsplain.dll
 endif
 
 # libwps first: it generates <wpobject.h>, which note.h includes.
 $(BUILD)/note.h $(BUILD)/note.ih &: note.idl $(SOMIDL) $(OS2_LIBWPS) $(wildcard $(WARPINE_SDK)/include/*.idl)
 	mkdir -p $(BUILD)
 	$(SOMIDL) -I $(WARPINE_SDK)/include -s h,ih -o $(BUILD) note.idl
+
+# WPSPLAIN.DLL: a plain SOM class the program registers and never links.
+$(BUILD)/plain.h $(BUILD)/plain.ih &: plain.idl $(SOMIDL) $(wildcard $(WARPINE_SDK)/include/*.idl)
+	mkdir -p $(BUILD)
+	$(SOMIDL) -I $(WARPINE_SDK)/include -s h,ih -o $(BUILD) plain.idl
+$(BUILD)/plain.o: plain.c $(BUILD)/plain.ih
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/wpsplain.dll: $(BUILD)/plain.o $(OS2_DLL0) $(OS2_LIBC)
+	$(LX_LINK) --dll --export SOMInitModule $(OS2_DLL0) $(BUILD)/plain.o $(OS2_LIBC) -o $@
 
 $(BUILD)/note.o: note.c note_res.h $(BUILD)/note.ih
 	$(CC) $(CFLAGS) -c $< -o $@

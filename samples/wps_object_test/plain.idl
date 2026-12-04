@@ -1,0 +1,19 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// plain.idl - Plain, a SOM class (not a Workplace one) in WPSPLAIN.DLL,
+// for the class registry: WinRegisterObjectClass records the DLL, and
+// libwps loads the class from it (somFindClsInFile) when a stored object
+// of the class is asked for.
+#include <somobj.idl>
+
+interface Plain : SOMObject
+{
+    long seven();
+
+#ifdef __SOMIDL__
+    implementation {
+        releaseorder: seven;
+        functionprefix = plain_;
+    };
+#endif
+};

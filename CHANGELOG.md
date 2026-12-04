@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **The Workplace class registry** (ADR-0130 addendum): `WinRegisterObjectClass`, `WinDeregisterObjectClass` and `WinEnumObjectClasses` keep the session's classes and their DLLs in the user profile. When a program asks for a stored object of a class it has not got, the SDK's `libwps` loads the class from its registered DLL (`somFindClsInFile`). `WinEnumObjectClasses` lists the SDK's own classes first, with the module `PMWP`. A class DLL derived from a Workplace class cannot load yet, as each program links its own `libwps`. The SDK's `som.h` gains `_somClassFromId`.
+
 ## [0.0.27] - 2026-12-04
 
 Version 0.0.26 (below) was prepared on 2026-12-03 but never tagged or published; its changes are first released here.

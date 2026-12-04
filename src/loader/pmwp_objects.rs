@@ -1,8 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 //! PMWP's Workplace object calls (ADR-0129, ADR-0130): `WinQueryObject`,
-//! `WinCreateObject`, `WinDestroyObject` and `WinSetObjectData`, over the
-//! user profile where the SDK's `WPAbstract` keeps its objects
+//! `WinCreateObject`, `WinDestroyObject` and `WinSetObjectData`, and the
+//! class registry (`WinRegisterObjectClass`, `WinDeregisterObjectClass`,
+//! `WinEnumObjectClasses`), over the user profile where the SDK's `WPAbstract` keeps its objects
 //! (`wps_setup.rs` names the format).
 //!
 //! The Workplace classes are guest code (`libwps`), and there is no
@@ -20,8 +21,26 @@ use super::mutex_ext::MutexExt;
 use super::pmshapi::ProfileTable;
 use super::vfs::DriveManager;
 use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
-                       APP_PENDING, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
+                       APP_PENDING, APP_CLASSES, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
 use super::Loader;
+
+/// The SDK's Workplace classes (`libwps`, ADR-0129), registered from the
+/// start in every process that links them: `WinEnumObjectClasses` lists
+/// them with [`BUILTIN_MODULE`], and they cannot be registered or
+/// deregistered (TODO(unverified): OS/2 lists its own classes from OS2.INI).
+const BUILTIN_CLASSES: [&str; 9] = ["WPObject", "WPAbstract", "WPTransient", "WPFileSystem", "WPDataFile",
+                                    "WPFolder", "WPDesktop", "WPProgram", "WPShadow"];
+/// The module `WinEnumObjectClasses` names for the built-in classes, as
+/// OS/2 keeps them in PMWP.DLL.
+const BUILTIN_MODULE: &str = "PMWP";
+/// The longest class or module name `WinRegisterObjectClass` takes
+/// (TODO(unverified): Warpine's bound; CCHMAXPATH less its NUL).
+const MAX_CLASS_NAME: usize = 259;
+/// The most classes registered at once (TODO(unverified): Warpine's bound,
+/// so `WinEnumObjectClasses`' list stays small).
+const MAX_CLASSES: usize = 1024;
+/// `OBJCLASS`: `pNext`, `pszClassName`, `pszModName`.
+const OBJCLASS_SIZE: u32 = 12;
 
 /// `WinCreateObject`'s flags (Warpine's values: the Reference names them
 /// without values).
@@ -190,6 +209,19 @@ impl Store<'_> {
         }
     }
 
+    /// The classes registered with `WinRegisterObjectClass`, with their
+    /// modules, in the profile's order.
+    fn registered_classes(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
+        let names = self.profiles.query_names(self.dm, HINI_USERPROFILE, Some(APP_CLASSES)).unwrap_or_default();
+        names.split(|&b| b == 0).filter(|n| !n.is_empty())
+            .filter_map(|n| {
+                let mut module = self.get(APP_CLASSES, n)?;
+                if module.last() == Some(&0) { module.pop(); }
+                Some((n.to_vec(), module))
+            })
+            .collect()
+    }
+
     /// `more` queued for object `h` (nothing to queue writes nothing).
     fn queue(&self, h: u32, more: &[u8]) -> bool {
         if more.is_empty() { return true; }
@@ -340,6 +372,74 @@ impl Loader {
         let Some(setup_string) = self.wps_string(p_setup) else { return 0 };
         self.with_wps_store(|s| s.stored(h) && s.queue(h, &setup_string)) as u32
     }
+
+    /// WinRegisterObjectClass(pszClassName, pszModName) -> BOOL: the class
+    /// recorded as held by the module (the DLL), for `libwps` to load
+    /// (`somFindClsInFile`) when a process needs it and has not got it. The
+    /// Reference: the DLL need not be present yet. A class registered
+    /// again takes the new module. FALSE for an empty or overlong name, a
+    /// control character, one of the SDK's own classes, or more than
+    /// [`MAX_CLASSES`] (TODO(unverified): Warpine's choices).
+    pub fn win_register_object_class(&self, p_class: u32, p_module: u32) -> u32 {
+        let (Some(class), Some(module)) = (self.wps_string(p_class), self.wps_string(p_module)) else { return 0 };
+        let valid = |n: &[u8]| !n.is_empty() && n.len() <= MAX_CLASS_NAME && !n.iter().any(|b| b.is_ascii_control());
+        if !valid(&class) || !valid(&module) || BUILTIN_CLASSES.iter().any(|b| b.as_bytes() == class.as_slice()) {
+            return 0;
+        }
+        self.with_wps_store(|s| {
+            let known = s.registered_classes();
+            if known.len() >= MAX_CLASSES && !known.iter().any(|(c, _)| *c == class) { return false; }
+            let mut value = module.clone();
+            value.push(0);
+            s.put(APP_CLASSES, &class, Some(&value))
+        }) as u32
+    }
+
+    /// WinDeregisterObjectClass(pszClassName) -> BOOL: the class no longer
+    /// registered. Objects of it stay recorded (a process that has the class
+    /// still makes them). FALSE when it is not registered (the SDK's own
+    /// classes never are: they cannot be removed).
+    pub fn win_deregister_object_class(&self, p_class: u32) -> u32 {
+        let Some(class) = self.wps_string(p_class).filter(|c| !c.is_empty()) else { return 0 };
+        self.with_wps_store(|s| s.get(APP_CLASSES, &class).is_some() && s.put(APP_CLASSES, &class, None)) as u32
+    }
+
+    /// WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pSize) -> BOOL: the
+    /// registered classes, the SDK's first, as a chain of `OBJCLASS` (the
+    /// last `pNext` NULL) followed by their names, all inside the caller's
+    /// buffer. A NULL buffer gives the size needed in `*pSize`; a buffer
+    /// smaller than that gives FALSE with the size needed in `*pSize`
+    /// (TODO(unverified): the Reference says only that a NULL buffer
+    /// returns the size).
+    pub fn win_enum_object_classes(&self, p_buf: u32, p_size: u32) -> u32 {
+        if p_size == 0 { return 0; }
+        let mut list: Vec<(Vec<u8>, Vec<u8>)> = BUILTIN_CLASSES.iter()
+            .map(|c| (c.as_bytes().to_vec(), BUILTIN_MODULE.as_bytes().to_vec())).collect();
+        list.extend(self.with_wps_store(|s| s.registered_classes()));
+        let strings: u32 = list.iter().map(|(c, m)| (c.len() + m.len() + 2) as u32).sum();
+        let needed = list.len() as u32 * OBJCLASS_SIZE + strings;
+        if p_buf == 0 {
+            return self.guest_write::<u32>(p_size, needed).is_some() as u32;
+        }
+        let Some(have) = self.guest_read::<u32>(p_size) else { return 0 };
+        if have < needed || p_buf.checked_add(needed).is_none() {
+            self.guest_write::<u32>(p_size, needed);
+            return 0;
+        }
+        let mut out = vec![0u8; needed as usize];
+        let mut text = list.len() * OBJCLASS_SIZE as usize;
+        for (i, (class, module)) in list.iter().enumerate() {
+            let at = i * OBJCLASS_SIZE as usize;
+            let next = if i + 1 < list.len() { p_buf + (at as u32 + OBJCLASS_SIZE) } else { 0 };
+            out[at..at + 4].copy_from_slice(&next.to_le_bytes());
+            for (field, name) in [(4, class), (8, module)] {
+                out[at + field..at + field + 4].copy_from_slice(&(p_buf + text as u32).to_le_bytes());
+                out[text..text + name.len()].copy_from_slice(name);
+                text += name.len() + 1;
+            }
+        }
+        self.guest_write_bytes(p_buf, &out).is_some() as u32
+    }
 }
 
 #[cfg(test)]
@@ -368,6 +468,64 @@ mod tests {
 
     fn get(l: &Loader, app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
         l.with_wps_store(|s| s.get(app, key))
+    }
+
+    /// The `OBJCLASS` chain `WinEnumObjectClasses` wrote at `at`: each
+    /// class with its module.
+    fn read_chain(l: &Loader, at: u32) -> Vec<(String, String)> {
+        let s = |p: u32| {
+            let mut out = Vec::new();
+            while let Some(b) = l.guest_read::<u8>(p + out.len() as u32).filter(|&b| b != 0) { out.push(b); }
+            String::from_utf8(out).unwrap()
+        };
+        let mut list = Vec::new();
+        let mut c = at;
+        while c != 0 && list.len() < 64 {
+            list.push((s(l.guest_read::<u32>(c + 4).unwrap()), s(l.guest_read::<u32>(c + 8).unwrap())));
+            c = l.guest_read::<u32>(c).unwrap();
+        }
+        list
+    }
+
+    /// WinRegisterObjectClass records a class and its DLL in the user
+    /// profile; WinEnumObjectClasses lists the SDK's classes, then the
+    /// registered ones, inside the caller's buffer; WinDeregisterObjectClass
+    /// removes one.
+    #[test]
+    fn classes_are_registered_listed_and_removed() {
+        let (l, _tmp) = loader();
+        let (class, module, size, buf) = (put(&l, 0x0030_0000, "Plain"), put(&l, 0x0030_0100, "WPSPLAIN"), 0x0030_0200, 0x0030_1000);
+        let builtin = put(&l, 0x0030_0300, "WPFolder");
+        let empty = put(&l, 0x0030_0400, "");
+        assert_eq!(l.win_register_object_class(builtin, module), 0, "the SDK's own");
+        assert_eq!(l.win_register_object_class(empty, module), 0);
+        assert_eq!(l.win_register_object_class(class, empty), 0);
+        assert_eq!(l.win_deregister_object_class(class), 0, "not registered");
+        assert_eq!(l.win_register_object_class(class, module), 1);
+        assert_eq!(get(&l, APP_CLASSES, b"Plain").as_deref(), Some(&b"WPSPLAIN\0"[..]));
+        // The size first, then too small a buffer, then the list.
+        assert_eq!(l.win_enum_object_classes(0, size), 1);
+        let needed = l.guest_read::<u32>(size).unwrap();
+        let names: u32 = BUILTIN_CLASSES.iter().map(|c| c.len() as u32 + 6).sum::<u32>() + 6 + 9;
+        assert_eq!(needed, 10 * OBJCLASS_SIZE + names);
+        l.guest_write::<u32>(size, needed - 1).unwrap();
+        assert_eq!(l.win_enum_object_classes(buf, size), 0, "too small");
+        assert_eq!(l.guest_read::<u32>(size), Some(needed), "the size needed");
+        assert_eq!(l.win_enum_object_classes(buf, size), 1);
+        let list = read_chain(&l, buf);
+        assert_eq!(list.len(), 10);
+        assert_eq!(list[0], ("WPObject".into(), "PMWP".into()));
+        assert_eq!(list[9], ("Plain".into(), "WPSPLAIN".into()));
+        assert_eq!(l.win_enum_object_classes(buf, 0), 0, "no size");
+        // Registered again: the new module.
+        let other = put(&l, 0x0030_0500, "OTHER");
+        assert_eq!(l.win_register_object_class(class, other), 1);
+        assert_eq!(get(&l, APP_CLASSES, b"Plain").as_deref(), Some(&b"OTHER\0"[..]));
+        assert_eq!(l.win_deregister_object_class(class), 1);
+        assert_eq!(l.win_deregister_object_class(class), 0);
+        assert_eq!(l.win_deregister_object_class(builtin), 0, "the SDK's own stay");
+        assert_eq!(l.win_enum_object_classes(buf, size), 1);
+        assert_eq!(read_chain(&l, buf).len(), 9);
     }
 
     /// WinQueryObject reads the object-ID map WPAbstract writes, and gives

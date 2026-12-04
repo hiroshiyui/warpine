@@ -1419,6 +1419,21 @@ typedef LHANDLE HOBJECT;
 HOBJECT APIENTRY WinQueryObject(PCSZ pszObjectID);
 BOOL    APIENTRY WinQueryObjectPath(HOBJECT hObject, PSZ pszPathname, ULONG ulSize);
 
+/* Workplace classes (PMWP): WinRegisterObjectClass records the DLL that
+ * holds a class, for a process to load when it needs the class and has
+ * not got it (the DLL need not be present yet); the SDK's own classes
+ * (WPObject ...) are always registered, with the module "PMWP".
+ * WinEnumObjectClasses fills a chain of OBJCLASS, its names inside the
+ * buffer; a NULL buffer gives the size needed in *pulSize. */
+typedef struct _OBJCLASS {
+    struct _OBJCLASS *pNext;
+    PSZ pszClassName;
+    PSZ pszModName;
+} OBJCLASS, *POBJCLASS;
+BOOL    APIENTRY WinRegisterObjectClass(PCSZ pszClassName, PCSZ pszModName);
+BOOL    APIENTRY WinDeregisterObjectClass(PCSZ pszClassName);
+BOOL    APIENTRY WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pulSize);
+
 /* A folder's saved icon position (wpStoreIconPosData): the icon's place,
  * then the object's identity string (wpIdentify), NUL-terminated. */
 /* Aligned on 4 as in Open Watcom's pmwp.h (12 bytes with its padding). */

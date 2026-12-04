@@ -534,7 +534,7 @@ static WPFileSystem *make_object( SOMClass *cls, const char *path )
 static SOMClass *class_for( const char *name, BOOL directory )
 {
     SOMClass *cls = 0;
-    if( name ) cls = _somFindClass( SOMClassMgrObject, somIdFromString( (char *)name ), 0, 0 );
+    if( name ) cls = wrp_wps_find_class( name );
     if( cls && _somDescendedFrom( cls, _WPFileSystem ) ) return( cls );
     return( directory ? _WPFolder : _WPDataFile );
 }

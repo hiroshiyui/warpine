@@ -80,3 +80,15 @@ A file handle now follows its file through every `DosMove`, not only `libwps`'s 
 - **What**: every `WrpWPS:FileHandles` key equal to the old name or under it (`OLD\…`, never a sibling whose name only starts the same) moves to the new name, upper case, and its `WrpWPS:FilePaths` entry becomes the new name followed by the rest as it was given. A handle the new name had before (a file deleted, or replaced by the move) is dropped from `WrpWPS:FilePaths`, so it names nothing.
 - **Cost**: with no file handle under the old name nothing is written; a move reads the user profile once.
 - Warpine's own (unverified): the host doing it in `DosMove`; the stale handle dropped; names not normalized when `WinQueryObject` is given them (a key spelled with `.` or `..` is not matched).
+
+## Addendum (2026-12-04): the class registry
+
+`WinRegisterObjectClass` (PMWP 200), `WinDeregisterObjectClass` (201) and `WinEnumObjectClasses` (205), from the *Workplace Shell Programming Reference* (`OBJCLASS` as in Open Watcom's `pmwp.h`).
+
+- **Where**: the user profile, as the objects are: `WrpWPS:Classes`, the class name to its DLL's name (a string). OS/2 keeps the list in `OS2.INI`; Warpine's session has one user profile, which every process already reads.
+- **Registering** records the DLL. The Reference says it need not be present yet, so nothing is loaded or checked then; a class registered again takes the new DLL.
+- **Loading**: `libwps` finds a class by name in the process first, else loads it from its registered DLL (`wrp_wps_find_class`, through `somFindClsInFile`). Awakening a stored object and choosing a file object's class both use it.
+- **The SDK's classes** (`WPObject` … `WPShadow`) are always registered: `WinEnumObjectClasses` lists them first with the module `PMWP`, as OS/2 keeps them in PMWP.DLL, and they cannot be registered or removed.
+- **The list** is a chain of `OBJCLASS` followed by the names, all inside the caller's buffer. A NULL buffer gives the size needed (the Reference); too small a buffer gives FALSE and the size needed.
+- **Not yet**: a class DLL derived from a Workplace class. `libwps` is linked into each program (ADR-0129), so the DLL's own copy would build a second `WPObject` / `WPAbstract`, and the SOM kernel's lookup by name would then give the DLL's. A shared copy of `libwps` is for the Workplace Shell process's ADR to decide. A plain SOM class loads (`samples/wps_object_test`, `WPSPLAIN.DLL`). `WinReplaceObjectClass` (219) is not implemented.
+- **Warpine's own (unverified)**: the store and its key; the SDK's classes listed first, as `PMWP`, and refused for registering and removal; a class registered again taking the new DLL; too small a buffer giving FALSE with the size needed; at most 1024 classes, names of at most 259 bytes without control characters.

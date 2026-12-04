@@ -1147,6 +1147,9 @@ REXXAPI.27  RexxReorderMacro
 REXXAPI.28  RexxSaveMacroSpace
 
 # ── PMWP ─────────────────────────────────────────────────────────────────────
+PMWP.200    WinRegisterObjectClass
+PMWP.201    WinDeregisterObjectClass
+PMWP.205    WinEnumObjectClasses
 PMWP.207    WinStoreWindowPos
 PMWP.208    WinRestoreWindowPos
 PMWP.250    WinSetObjectData

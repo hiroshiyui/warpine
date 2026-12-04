@@ -827,6 +827,9 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
 
         // ── PMWP (the Workplace Shell; pm_winutil.rs) ───────────────────
         o if (PMWP_BASE..STUB_AREA_SIZE).contains(&o) => match o - PMWP_BASE {
+            200 => "WinRegisterObjectClass",
+            201 => "WinDeregisterObjectClass",
+            205 => "WinEnumObjectClasses",
             207 => "WinStoreWindowPos",
             208 => "WinRestoreWindowPos",
             250 => "WinSetObjectData",

@@ -1458,6 +1458,12 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,_a| ApiResult::Normal(l.rexx_macro_space("RexxSaveMacroSpace")) },
 
     // ── PMWP — the Workplace Shell (window positions, pm_winutil.rs; objects, pmwp_objects.rs) ──
+    ApiEntry { ordinal: PMWP_BASE + 200, module: "PMWP", name: "WinRegisterObjectClass", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_register_object_class(a[0],a[1])) },
+    ApiEntry { ordinal: PMWP_BASE + 201, module: "PMWP", name: "WinDeregisterObjectClass", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_deregister_object_class(a[0])) },
+    ApiEntry { ordinal: PMWP_BASE + 205, module: "PMWP", name: "WinEnumObjectClasses", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_enum_object_classes(a[0],a[1])) },
     ApiEntry { ordinal: PMWP_BASE + 207, module: "PMWP", name: "WinStoreWindowPos", argc: 3,
                handler: |l,_v,i,a| ApiResult::Normal(l.win_store_window_pos(i,a[0],a[1],a[2])) },
     ApiEntry { ordinal: PMWP_BASE + 208, module: "PMWP", name: "WinRestoreWindowPos", argc: 3,

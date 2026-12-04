@@ -29,6 +29,9 @@
  * upper case, to its handle; the handle (%08X) to the name as given. */
 #define WRP_WPS_APP_FILE_HANDLES "WrpWPS:FileHandles"
 #define WRP_WPS_APP_FILE_PATHS   "WrpWPS:FilePaths"
+/* Classes registered with WinRegisterObjectClass: the class name to its
+ * DLL's name (a string). */
+#define WRP_WPS_APP_CLASSES      "WrpWPS:Classes"
 #define WRP_WPS_FIRST_HANDLE 0x00020001UL
 /* File objects' handles (WinQueryObject of a path) have this high word. */
 #define WRP_WPS_FILE_HANDLE_CLASS 0x0003UL
@@ -134,6 +137,11 @@ BOOL           wrp_wps_write_ea( PSZ path, const char *name, const void *value, 
 /* The place an object's ICONPOS setup gave, in percent of a view. */
 BOOL           wrp_wps_initial_icon_pos( WPObject *obj, PLONG px, PLONG py );
 WPObject *wrp_wps_new_shadow( WPObject *of, WPObject *folder, BOOL fLock );
+
+/* The class named `name`: registered in the process already, else loaded
+ * from the DLL WinRegisterObjectClass recorded for it (somFindClsInFile);
+ * NULL when neither has it (wpabstract.c). */
+SOMClass *wrp_wps_find_class( const char *name );
 
 /* A stored object awakened from the user profile (wpabstract.c); NULL
  * when there is none, or its class is not registered. */
