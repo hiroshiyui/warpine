@@ -1346,21 +1346,17 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn query_fs_info_alloc(&self) -> VfsResult<FsAllocate> {
+        // SAFETY: statvfs is plain old data; all-zero bytes are a valid value.
         let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
         let c_path = std::ffi::CString::new(self.root.to_string_lossy().as_bytes())
             .map_err(|_| Os2Error::PATH_NOT_FOUND)?;
+        // SAFETY: c_path is a NUL-terminated string that outlives the call,
+        // and stat is a valid, writable statvfs.
         let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
         if rc != 0 {
             return Err(Os2Error::ACCESS_DENIED);
         }
-
-        Ok(FsAllocate {
-            id_filesystem: 0,
-            sectors_per_unit: (stat.f_frsize / 512).max(1) as u32,
-            total_units: stat.f_blocks as u32,
-            available_units: stat.f_bavail as u32,
-            bytes_per_sector: 512,
-        })
+        Ok(fs_allocation(stat.f_frsize as u64, stat.f_blocks as u64, stat.f_bavail as u64))
     }
 
     fn query_fs_info_volume(&self) -> VfsResult<FsVolumeInfo> {
@@ -1460,6 +1456,32 @@ impl VfsBackend for HostDirBackend {
 
 // ── Tests ──
 
+/// `FSALLOCATE`'s counts for a host file system of `blocks` blocks of
+/// `frsize` bytes, `available` of them free, in 512-byte sectors. OS/2's
+/// counts are 32-bit: a larger file system (more than 2^32 units, 16 TB in
+/// 4-KB blocks) gets larger units instead, so units × sectors × bytes still
+/// gives its size; the sectors per unit stop at `u32::MAX`, and the counts
+/// then at `u32::MAX` (code review 2026-12-05: they were cut to their low
+/// 32 bits, giving a small, wrong size).
+fn fs_allocation(frsize: u64, blocks: u64, available: u64) -> FsAllocate {
+    const SECTOR: u64 = 512;
+    let mut per_unit = (frsize / SECTOR).max(1);
+    let (mut total, mut free) = (blocks, available.min(blocks));
+    while total > u32::MAX as u64 && per_unit <= (u32::MAX as u64) / 2 {
+        total = total.div_ceil(2);
+        free /= 2;
+        per_unit *= 2;
+    }
+    let cap = |n: u64| n.min(u32::MAX as u64) as u32;
+    FsAllocate {
+        id_filesystem: 0,
+        sectors_per_unit: cap(per_unit),
+        total_units: cap(total),
+        available_units: cap(free),
+        bytes_per_sector: SECTOR as u16,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1472,6 +1494,26 @@ mod tests {
 
     /// to_host_path stays inside the drive: not through `..` (with the
     /// kernel's case folding too) nor through a symbolic link.
+    /// FSALLOCATE's counts fit 32 bits: a small disk keeps its blocks as
+    /// units; one of more than 2^32 blocks gets larger units, its size in
+    /// bytes kept (code review 2026-12-05: the counts were truncated).
+    #[test]
+    fn fs_allocation_scales_units_to_fit_32_bits() {
+        let small = fs_allocation(4096, 1_000_000, 250_000);
+        assert_eq!((small.sectors_per_unit, small.total_units, small.available_units), (8, 1_000_000, 250_000));
+        let bytes = |a: &FsAllocate, n: u32| n as u64 * a.sectors_per_unit as u64 * a.bytes_per_sector as u64;
+        // 20 TB in 4-KB blocks, a quarter free.
+        let blocks = 20u64 << 40 >> 12;
+        let big = fs_allocation(4096, blocks, blocks / 4);
+        assert!(big.total_units as u64 <= u32::MAX as u64 && big.sectors_per_unit > 8);
+        assert_eq!(bytes(&big, big.total_units), 20u64 << 40, "the size kept");
+        assert_eq!(bytes(&big, big.available_units), 5u64 << 40, "the free space kept");
+        // Beyond what any unit size can express: capped, not wrapped.
+        let huge = fs_allocation(512, u64::MAX, u64::MAX);
+        assert_eq!((huge.sectors_per_unit as u64 * 2 > u32::MAX as u64, huge.total_units), (true, u32::MAX));
+        assert_eq!(fs_allocation(0, 10, 20).available_units, 10, "free never above total; a zero block size taken as a sector");
+    }
+
     #[test]
     fn host_paths_stay_inside_the_drive() {
         let outside = tempfile::TempDir::new().unwrap();

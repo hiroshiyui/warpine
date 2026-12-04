@@ -26,6 +26,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`DosQueryFSInfo` on a host disk of more than 2^32 blocks** (16 TB in 4-KB blocks): the counts were cut to their low 32 bits, giving a small, wrong size. The allocation unit now grows until the counts fit, so units × sectors × bytes still gives the disk's size. A drive's Details page also computes its sizes in 64 bits (found by a code review).
 - **`WinTrackRect` lost a drag when a program was slow to call it**: the tracking started from where the pointer was at the call, not at the press that started it. When the drag's moves and release were already waiting in the queue (a busy machine, a slow window procedure), they counted from the drag's end, and the rectangle stayed where it began. It now starts from the pointer position and buttons of the message the thread read last, as `WinQueryMsgPos` and `WinGetKeyState` give them. This made `gui_pm_track_test_tracks_with_the_pointer_and_the_keyboard` fail now and then under the full test suite.
 - **A warning for every import from PMWP, REXX or REXXAPI**: the loader's list of built-in modules lacked these three, so it looked for them on the drives and warned "dependency 'PMWP' not found on host". (The imports themselves resolved.) The list is now derived from the modules' ordinal bases (`module_base`), so the two can no longer differ. Found by the new `wps-shell` desktop check.
 

@@ -424,11 +424,12 @@ static void text_line( HWND page, LONG *y, LONG cx, PSZ text, ULONG id )
     control( page, WC_STATIC, text, SS_TEXT | DT_LEFT | DT_VCENTER, MARGIN, *y, cx - 2 * MARGIN, LABEL_CY, id );
 }
 
-/* `units` allocation units of `unit` bytes in kilobytes, in 32 bits (no
- * 64-bit division in the SDK's runtime): exact below 4 TB. */
-static ULONG kilobytes( ULONG units, ULONG unit )
+/* `units` allocation units of `sectors` sectors of `bytes` bytes, in
+ * kilobytes: 64-bit, so a disk of more than 4 TB is not cut short (code
+ * review 2026-12-05: the 32-bit sum wrapped). */
+static unsigned long long kilobytes( ULONG units, ULONG sectors, USHORT bytes )
 {
-    return( ( units / 1024 ) * unit + ( units % 1024 ) * unit / 1024 );
+    return( (unsigned long long)units * sectors * bytes / 1024 );
 }
 
 /* The page's controls, and the values Undo puts back. */
@@ -508,10 +509,9 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         text_line( page, &y, cx, line, ID_DISK_LABEL );
         y -= GROUP_GAP;
         if( DosQueryFSInfo( drive, FSIL_ALLOC, &a, sizeof( a ) ) == NO_ERROR ) {
-            ULONG unit = a.cSectorUnit * a.cbSector;
-            snprintf( line, sizeof( line ), "Total size: %lu KB", (unsigned long)kilobytes( a.cUnit, unit ) );
+            snprintf( line, sizeof( line ), "Total size: %llu KB", kilobytes( a.cUnit, a.cSectorUnit, a.cbSector ) );
             text_line( page, &y, cx, line, ID_DISK_TOTAL );
-            snprintf( line, sizeof( line ), "Free space: %lu KB", (unsigned long)kilobytes( a.cUnitAvail, unit ) );
+            snprintf( line, sizeof( line ), "Free space: %llu KB", kilobytes( a.cUnitAvail, a.cSectorUnit, a.cbSector ) );
             text_line( page, &y, cx, line, ID_DISK_FREE );
         }
         break;
