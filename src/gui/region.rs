@@ -177,20 +177,35 @@ impl Region {
     /// The union of `rects` (they may overlap); `None` when the result has
     /// more than [`MAX_REGION_RECTS`] rectangles.
     pub fn from_rects(rects: &[RRect]) -> Option<Region> {
-        let rects: Vec<RRect> = rects.iter().map(|r| r.bounded()).filter(|r| !r.is_empty()).collect();
+        let mut rects: Vec<RRect> = rects.iter().map(|r| r.bounded()).filter(|r| !r.is_empty()).collect();
         let mut ys: Vec<i32> = rects.iter().flat_map(|r| [r.y0, r.y1]).collect();
         ys.sort_unstable();
         ys.dedup();
+        // A sweep up the bands: the rectangles are taken in order of their
+        // bottom edge into the set covering the band and leave it past
+        // their top, so each band looks only at the rectangles crossing it
+        // (not at every rectangle, quadratic in them).
+        rects.sort_unstable_by_key(|r| r.y0);
+        let mut next = 0;
+        let mut active: Vec<RRect> = Vec::new();
         let mut region = Region::empty();
+        let mut count = 0;
         let mut spans = Vec::new();
         for w in ys.windows(2) {
             let (y0, y1) = (w[0], w[1]);
+            active.retain(|r| r.y1 > y0);
+            while next < rects.len() && rects[next].y0 <= y0 {
+                active.push(rects[next]);
+                next += 1;
+            }
+            // Bands are cut at every edge, so an active rectangle covers
+            // the whole band.
             spans.clear();
-            spans.extend(rects.iter().filter(|r| r.y0 <= y0 && y1 <= r.y1).map(|r| (r.x0, r.x1)));
+            spans.extend(active.iter().map(|r| (r.x0, r.x1)));
             spans.sort_unstable();
             merge_sorted(&mut spans);
-            region.push_band(y0, y1, &spans);
-            if region.rect_count() > MAX_REGION_RECTS { return None; }
+            count += region.push_band(y0, y1, &spans);
+            if count > MAX_REGION_RECTS { return None; }
         }
         Some(region)
     }
@@ -199,27 +214,31 @@ impl Region {
     /// of PM row `y0 + i`. `None` when too complex.
     pub fn from_rows(y0: i32, rows: Vec<Vec<(i32, i32)>>) -> Option<Region> {
         let mut region = Region::empty();
+        let mut count = 0;
         for (i, mut spans) in rows.into_iter().enumerate() {
             spans.sort_unstable();
             merge_sorted(&mut spans);
             let y = y0 + i as i32;
-            region.push_band(y, y + 1, &spans);
-            if region.rect_count() > MAX_REGION_RECTS { return None; }
+            count += region.push_band(y, y + 1, &spans);
+            if count > MAX_REGION_RECTS { return None; }
         }
         Some(region)
     }
 
     /// Append a band above every existing one, merging it into the top band
-    /// when it touches it with the same spans.
-    fn push_band(&mut self, y0: i32, y1: i32, spans: &[(i32, i32)]) {
-        if spans.is_empty() || y0 >= y1 { return; }
+    /// when it touches it with the same spans. Returns how many rectangles
+    /// it added (none when merged), so builders keep a running count instead
+    /// of recounting every band each time (quadratic in the bands).
+    fn push_band(&mut self, y0: i32, y1: i32, spans: &[(i32, i32)]) -> usize {
+        if spans.is_empty() || y0 >= y1 { return 0; }
         if let Some(last) = self.bands.last_mut()
             && last.y1 == y0 && last.spans == spans
         {
             last.y1 = y1;
-            return;
+            return 0;
         }
         self.bands.push(Band { y0, y1, spans: spans.to_vec() });
+        spans.len()
     }
 
     pub fn is_empty(&self) -> bool {
@@ -317,6 +336,7 @@ impl Region {
         ys.dedup();
         let (mut ia, mut ib) = (0, 0);
         let mut out = Region::empty();
+        let mut count = 0;
         for w in ys.windows(2) {
             let (y0, y1) = (w[0], w[1]);
             while ia < a.bands.len() && a.bands[ia].y1 <= y0 { ia += 1; }
@@ -325,8 +345,8 @@ impl Region {
             let sb: &[(i32, i32)] = match b.bands.get(ib) { Some(x) if x.y0 <= y0 => &x.spans, _ => &[] };
             if sa.is_empty() && sb.is_empty() { continue; }
             let spans = combine_spans(sa, sb, op);
-            out.push_band(y0, y1, &spans);
-            if out.rect_count() > MAX_REGION_RECTS { return None; }
+            count += out.push_band(y0, y1, &spans);
+            if count > MAX_REGION_RECTS { return None; }
         }
         Some(out)
     }
@@ -660,6 +680,40 @@ mod tests {
     fn too_many_rectangles_fail() {
         let rects: Vec<RRect> = (0..(MAX_REGION_RECTS as i32 + 1)).map(|i| r(2 * i, 0, 2 * i + 1, 1)).collect();
         assert!(Region::from_rects(&rects).is_none());
+    }
+
+    #[test]
+    fn the_band_sweep_matches_the_union_pel_for_pel() {
+        // Code review 2026-12-04: the builders recounted every rectangle
+        // after each band and `from_rects` filtered every rectangle for
+        // each band (both quadratic); `from_rects` is now a sweep with a
+        // running count. It must still give the plain union.
+        let mut seed = 0x2545_F491_u32;
+        let mut rnd = |n: i32| {
+            seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5;
+            (seed % n as u32) as i32
+        };
+        for _ in 0..200 {
+            let rects: Vec<RRect> = (0..rnd(12)).map(|_| {
+                let (x, y) = (rnd(20), rnd(20));
+                r(x, y, x + rnd(8), y + rnd(8))
+            }).collect();
+            let reg = Region::from_rects(&rects).unwrap();
+            for y in -1..30 {
+                for x in -1..30 {
+                    let inside = rects.iter().any(|q| q.x0 <= x && x < q.x1 && q.y0 <= y && y < q.y1);
+                    assert_eq!(reg.contains(x, y), inside, "({x}, {y}) of {rects:?}");
+                }
+            }
+            // The canonical form: as if built rectangle by rectangle.
+            let folded = rects.iter().fold(Region::empty(), |acc, q| Region::combine(&acc, &Region::rect(*q), SetOp::Or).unwrap());
+            assert_eq!(reg, folded);
+        }
+        // As many bands as allowed, each its own rectangle (a staircase).
+        let stairs: Vec<RRect> = (0..MAX_REGION_RECTS as i32).map(|i| r(i, i, i + 2, i + 1)).collect();
+        assert_eq!(Region::from_rects(&stairs).unwrap().rect_count(), MAX_REGION_RECTS);
+        let rows: Vec<Vec<(i32, i32)>> = (0..MAX_REGION_RECTS as i32 + 1).map(|i| vec![(i, i + 2)]).collect();
+        assert!(Region::from_rows(0, rows).is_none());
     }
 
     #[test]

@@ -509,11 +509,91 @@ type GlyphKey = (char, FontSpec, [usize; 4], u8);
 /// Upper bound on cached glyphs per thread; the cache is cleared when full.
 const GLYPH_CACHE_MAX: usize = 4096;
 
+/// Upper bound on the bytes the cached glyphs of one thread hold (their
+/// rasters and entries); the cache is cleared when it would grow past it.
+/// Every thread that draws or measures text has its own cache, so the
+/// entry count alone (4096 glyphs of up to 200 px) let each hold hundreds
+/// of megabytes.
+pub(super) const GLYPH_CACHE_BYTES: usize = 8 << 20;
+
+/// Largest raster (bytes) kept in a glyph cache: a larger one is drawn and
+/// dropped, so a few huge glyphs cannot flush the many small ones.
+pub(super) const MAX_CACHED_RASTER_BYTES: usize = 64 << 10;
+
+/// A per-thread cache of rasters bounded both by entries and by bytes
+/// (`font.rs`'s glyphs, `glyph_transform.rs`'s transformed glyphs). When a
+/// new entry would pass either bound the cache is cleared (cheaper than an
+/// LRU, and text reuses few glyphs at a time); an entry larger than
+/// `max_item` bytes is never cached.
+pub(super) struct BoundedCache<K, V> {
+    map: HashMap<K, V>,
+    /// What the cached entries hold, by their `size` plus each entry's own.
+    bytes: usize,
+    max_entries: usize,
+    max_bytes: usize,
+    max_item: usize,
+}
+
+/// A value from a [`BoundedCache`]: in the cache, or made for this use only.
+pub(super) enum Cached<'a, V> {
+    Kept(&'a V),
+    Once(V),
+}
+
+impl<V> std::ops::Deref for Cached<'_, V> {
+    type Target = V;
+    fn deref(&self) -> &V {
+        match self { Cached::Kept(v) => v, Cached::Once(v) => v }
+    }
+}
+
+impl<K: std::hash::Hash + Eq, V> BoundedCache<K, V> {
+    pub(super) fn new(max_entries: usize, max_bytes: usize, max_item: usize) -> Self {
+        BoundedCache { map: HashMap::new(), bytes: 0, max_entries, max_bytes, max_item }
+    }
+
+    /// The value cached for `key`, else `make`'s, cached when its `size`
+    /// (heap bytes) allows.
+    pub(super) fn get_or_make(&mut self, key: K, make: impl FnOnce() -> V, size: impl FnOnce(&V) -> usize)
+                              -> Cached<'_, V> {
+        if self.map.contains_key(&key) {
+            return Cached::Kept(&self.map[&key]);
+        }
+        let v = make();
+        let bytes = size(&v).saturating_add(std::mem::size_of::<(K, V)>());
+        if bytes > self.max_item {
+            return Cached::Once(v);
+        }
+        if self.map.len() >= self.max_entries || self.bytes.saturating_add(bytes) > self.max_bytes {
+            self.clear();
+        }
+        self.bytes += bytes;
+        Cached::Kept(self.map.entry(key).or_insert(v))
+    }
+
+    /// The value cached for `key`, if any.
+    pub(super) fn get(&self, key: &K) -> Option<&V> {
+        self.map.get(key)
+    }
+
+    pub(super) fn clear(&mut self) {
+        self.map.clear();
+        self.bytes = 0;
+    }
+
+    /// How many entries and bytes are cached.
+    #[cfg(test)]
+    pub(super) fn usage(&self) -> (usize, usize) {
+        (self.map.len(), self.bytes)
+    }
+}
+
 thread_local! {
     /// Per-thread glyph cache. Text is drawn almost only on the GUI thread,
     /// so a thread-local cache costs no lock and no reference counting per
     /// glyph; the API threads only measure text and fill their own.
-    static GLYPH_CACHE: RefCell<HashMap<GlyphKey, Glyph>> = RefCell::new(HashMap::new());
+    static GLYPH_CACHE: RefCell<BoundedCache<GlyphKey, Glyph>> =
+        RefCell::new(BoundedCache::new(GLYPH_CACHE_MAX, GLYPH_CACHE_BYTES, MAX_CACHED_RASTER_BYTES));
 }
 
 /// Run `f` on the cached glyph for `ch` in `spec`, loading it on first use.
@@ -527,11 +607,16 @@ fn with_glyph_at<R>(ch: char, spec: FontSpec, phase: u8, f: impl FnOnce(&Glyph) 
     let key = (ch, spec, cjk_order(spec.cjk), phase);
     GLYPH_CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= GLYPH_CACHE_MAX && !cache.contains_key(&key) {
-            cache.clear();
-        }
-        f(cache.entry(key).or_insert_with(|| Glyph::load_at(ch, spec, phase)))
+        let glyph = cache.get_or_make(key, || Glyph::load_at(ch, spec, phase),
+                                      |g| g.raster.as_ref().map_or(0, |r| r.coverage.capacity()));
+        f(&glyph)
     })
+}
+
+/// How many glyphs and bytes this thread's glyph cache holds.
+#[cfg(test)]
+fn glyph_cache_usage() -> (usize, usize) {
+    GLYPH_CACHE.with(|c| c.borrow().usage())
 }
 
 /// Horizontal advance of `src` in pixels.
@@ -950,6 +1035,27 @@ mod tests {
         }
         let sum: f32 = MIXED.chars().map(|ch| Glyph::load_at(ch, spec, 0).advance).sum();
         assert_eq!(text_width(MIXED, spec), sum.round() as i32);
+    }
+
+    #[test]
+    fn the_glyph_cache_is_bounded_in_bytes() {
+        // Code review 2026-12-04: the per-thread glyph cache was bounded
+        // only by its entry count, 4096 glyphs of up to 200 px (about 200 MB
+        // per thread); it is now bounded in bytes too.
+        let big = FontSpec { px: MAX_FONT_PX, ..mixed_spec() };
+        for (i, ch) in ('\u{4E00}'..).take(2_000).enumerate() {
+            with_glyph_at(ch, big, (i % 4) as u8, |g| assert!(g.advance > 0.0));
+            let (_, bytes) = glyph_cache_usage();
+            assert!(bytes <= GLYPH_CACHE_BYTES, "{bytes}");
+        }
+        // A bounded cache keeps nothing larger than its item limit, and
+        // still hands the value out once.
+        let mut c: BoundedCache<u32, Vec<u8>> = BoundedCache::new(8, 1 << 20, 1 << 10);
+        assert_eq!(c.get_or_make(1, || vec![7; 4096], Vec::len)[0], 7);
+        assert_eq!(c.usage().0, 0);
+        assert_eq!(c.get_or_make(2, || vec![1; 16], Vec::len).len(), 16);
+        assert_eq!(c.usage().0, 1);
+        assert_eq!(c.get(&2).map(Vec::len), Some(16));
     }
 
     #[test]

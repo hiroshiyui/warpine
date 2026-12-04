@@ -342,6 +342,19 @@ impl VioWindow {
                 return false;
             }
             let Some(surface) = wm.frame_surface(self.frame) else { return false };
+            // The client is composed in a buffer of its size and copied
+            // into the surface right of the left border: no larger than
+            // the surface (itself at most `MAX_SURFACE_DIM`), whatever size
+            // the frame was given.
+            let client = {
+                let s = surface.lock_or_recover();
+                (client.0.min((s.width as i32 - border).max(0)), client.1.min(s.height as i32))
+            };
+            if client.0 == 0 || client.1 == 0 {
+                self.layout = None;
+                self.shown = None;
+                return false;
+            }
             (surface, border, client, wm.vio_cell)
         };
         let layout = VioLayout::new(client.0, client.1, buf.cols, buf.rows, cell);
@@ -1042,6 +1055,32 @@ mod tests {
         assert_eq!(vio.mode(), VioMode::Mark, "leaving a mode not in force changes nothing");
         vio.set_marking(&shared, false);
         assert_eq!((vio.mode(), title(&shared).as_str()), (VioMode::Normal, "t"));
+    }
+
+    #[test]
+    fn a_huge_frame_size_composes_no_more_than_the_surface() {
+        // Code review 2026-12-04: the client buffer was sized from the
+        // frame's size alone, so a frame given a huge size made `update`
+        // allocate gigabytes; it is now no larger than the surface.
+        let (shared, mut vio) = setup();
+        assert!(vio.update(&shared));
+        let frame = vio.frame();
+        let (sw, sh) = {
+            let mut wm = shared.window_mgr.lock_or_recover();
+            let s = wm.frame_surface(frame).unwrap();
+            let s = s.lock_or_recover();
+            let size = (s.width as usize, s.height as usize);
+            drop(s);
+            let w = wm.get_window_mut(frame).unwrap();
+            (w.cx, w.cy) = (1 << 20, 1 << 20);
+            size
+        };
+        {
+            let mut con = shared.console_mgr.lock_or_recover();
+            con.buffer[0] = ('Y', 0x07);
+        }
+        vio.update(&shared);
+        assert!(vio.client_px.len() <= sw * sh, "{} pels for a {sw} × {sh} surface", vio.client_px.len());
     }
 
     #[test]

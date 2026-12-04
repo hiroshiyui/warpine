@@ -16,6 +16,7 @@
 
 use super::damage::{fill_clipped, Rect};
 use super::font::{self, FontSpec};
+use super::surface::MAX_SURFACE_DIM;
 use crate::loader::constants::MENU_DROPDOWN_ITEM_H;
 use crate::loader::pm_types::menu_label;
 
@@ -196,8 +197,12 @@ impl Level {
     }
 }
 
-/// The size of a menu listing `items`.
-fn menu_size(items: &[PopupItem]) -> (i32, i32) {
+/// The size of a menu listing `items`, at most the `desktop`'s (see
+/// [`menu_limit`]): the menu is rendered into a pixmap of this size, so a
+/// menu of very many or very long items must not make it gigabytes large.
+/// What lies beyond the desktop would not show anyway (the menu is moved
+/// onto it); a menu that fits keeps its natural size.
+fn menu_size(items: &[PopupItem], desktop: (i32, i32)) -> (i32, i32) {
     let spec = FontSpec::SYSTEM;
     let text_w = items.iter().filter(|i| !i.separator)
         .map(|i| font::text_width(&menu_label(&i.text), spec)).max().unwrap_or(0);
@@ -205,8 +210,17 @@ fn menu_size(items: &[PopupItem]) -> (i32, i32) {
     let arrow_w = if items.iter().any(|i| !i.submenu.is_empty()) { SUBMENU_ARROW_X } else { 0 };
     let w = 2 * POPUP_EDGE + POPUP_CHECK_W + text_w
         + if accel_w > 0 { POPUP_ACCEL_GAP + accel_w } else { 0 } + POPUP_RIGHT_PAD + arrow_w;
-    let h = 2 * POPUP_EDGE + items.iter().map(PopupItem::height).sum::<i32>();
-    (w, h)
+    let h = items.iter().fold(2 * POPUP_EDGE, |h, i| h.saturating_add(i.height()));
+    let (max_w, max_h) = menu_limit(desktop);
+    (w.min(max_w), h.min(max_h))
+}
+
+/// The largest menu level on a `desktop` (width, height): the desktop,
+/// itself bounded by [`MAX_SURFACE_DIM`] as every surface is, and at least
+/// one pel.
+fn menu_limit(desktop: (i32, i32)) -> (i32, i32) {
+    let cap = |v: i32| v.clamp(1, MAX_SURFACE_DIM as i32);
+    (cap(desktop.0), cap(desktop.1))
 }
 
 /// An open pop-up menu and its open cascades, placed on the desktop
@@ -230,7 +244,7 @@ impl PopupMenu {
     /// `select_first` (opened from the keyboard) the first item that can be
     /// chosen is highlighted.
     pub fn new(items: Vec<PopupItem>, x: i32, y: i32, desktop: (i32, i32), select_first: bool) -> PopupMenu {
-        let (w, h) = menu_size(&items);
+        let (w, h) = menu_size(&items, desktop);
         let x = x.min(desktop.0 - w).max(0);
         let y = y.min(desktop.1 - h).max(0);
         let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
@@ -345,7 +359,7 @@ impl PopupMenu {
         let parent = &self.levels[level];
         let items = parent.items[index].submenu.clone();
         if items.is_empty() || level >= POPUP_MAX_CASCADES { return; }
-        let (w, h) = menu_size(&items);
+        let (w, h) = menu_size(&items, self.desktop);
         let mut x = parent.rect.x1;
         if x + w > self.desktop.0 { x = parent.rect.x0 - w; }
         let x = x.min(self.desktop.0 - w).max(0);
@@ -514,8 +528,14 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
     fill(px, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), colors.bg);
     let spec = FontSpec::SYSTEM;
     let ascent = font::metrics(spec).ascent;
+    // A running top (not `item_top` per item, quadratic in the items), and
+    // nothing drawn below the level's bottom edge: a menu clipped to the
+    // desktop (`menu_size`) may list far more items than show.
+    let mut next_top = POPUP_EDGE;
     for (i, item) in level.items.iter().enumerate() {
-        let top = level.item_top(i);
+        let top = next_top;
+        next_top = next_top.saturating_add(item.height());
+        if top >= h { break; }
         if item.separator {
             let y = top + POPUP_SEPARATOR_H / 2;
             fill(px, Rect::new(POPUP_EDGE + 2, y, w - POPUP_EDGE - 2, y + 1), MENU_EDGE_COLOR);
@@ -597,6 +617,32 @@ mod tests {
         let m = PopupMenu::new(items(), 1020, 760, (1024, 768), false);
         assert_eq!((m.rect().x1, m.rect().y1), (1024, 768));
         assert_eq!(m.selected(), None, "opened with the mouse: nothing highlighted");
+    }
+
+    #[test]
+    fn a_huge_menu_and_its_cascade_are_clipped_to_the_desktop() {
+        // Code review 2026-12-04: `menu_size` had no limit, so a menu of
+        // many or very long items (a guest's `WinPopupMenu`) sized a pixmap
+        // of many gigabytes; each level is now clipped to the desktop.
+        const N: usize = 50_000;
+        let long = "W".repeat(20_000);
+        let sub: Vec<PopupItem> = (0..N).map(|i| PopupItem::new(i as u32 + 10, "~Sub", "", true)).collect();
+        let mut many: Vec<PopupItem> = (0..N).map(|i| PopupItem::new(i as u32 + 1, "~Item", "", true)).collect();
+        many[0] = PopupItem::new(1, &long, "", true).with_submenu(sub, None);
+        let desktop = (1024, 768);
+        let mut m = PopupMenu::new(many, 0, 0, desktop, true);
+        assert_eq!((m.rect().width(), m.rect().height()), desktop);
+        assert_eq!(m.pixels().len(), 1024 * 768);
+        assert_eq!(m.key(PopupKey::Right), PopupAction::Stay);
+        assert_eq!(m.cascades(), 1);
+        for r in m.parts() {
+            assert!(r.width() <= desktop.0 && r.height() <= desktop.1, "{r:?}");
+        }
+        assert!(m.pixels().len() <= (2 * 1024 * 768) as usize);
+        // A desktop larger than any surface still bounds the menu.
+        let m = PopupMenu::new((0..N).map(|i| PopupItem::new(i as u32, "x", "", true)).collect(),
+                               0, 0, (i32::MAX, i32::MAX), false);
+        assert_eq!(m.rect().height(), MAX_SURFACE_DIM as i32);
     }
 
     #[test]

@@ -10,16 +10,15 @@
 //! rasters of `font.rs`.
 //!
 //! Transformed rasters are cached per thread like the upright ones, keyed by
-//! the character, the font and the matrix, and the cache is bounded
-//! ([`TRANSFORMED_CACHE_MAX`]).
+//! the character, the font and the matrix, and the cache is bounded in
+//! entries ([`TRANSFORMED_CACHE_MAX`]) and bytes; a large raster is not kept.
 
 use std::cell::RefCell;
-use std::collections::HashMap;
 
 use super::face::{point, OutlineCurve, Outlined, Point, Rect};
 
 use super::font::{
-    glyph_shape, FontSpec, GlyphShape, UNIFONT_CELL_H, UNIFONT_DESCENT, UNIFONT_NARROW_W, UNIFONT_WIDE_W,
+    glyph_shape, BoundedCache, FontSpec, GlyphShape, MAX_CACHED_RASTER_BYTES, UNIFONT_CELL_H, UNIFONT_DESCENT, UNIFONT_NARROW_W, UNIFONT_WIDE_W,
 };
 
 /// A 2×2 linear map `[a, b, c, d]`: glyph-local `(u, v)` (u along the
@@ -39,6 +38,11 @@ const MAX_RASTER_PELS: usize = 1 << 20;
 /// Upper bound on cached transformed glyphs per thread; cleared when full.
 pub const TRANSFORMED_CACHE_MAX: usize = 1024;
 
+/// Upper bound on the bytes one thread's transformed glyphs hold; cleared
+/// when a new one would pass it. By entry count alone (1024 rasters of up
+/// to [`MAX_RASTER_PELS`]) each thread could hold about a gigabyte.
+const TRANSFORMED_CACHE_BYTES: usize = super::font::GLYPH_CACHE_BYTES;
+
 /// A coverage bitmap placed relative to the glyph origin on the baseline
 /// (screen orientation: `top` is the offset of the first row, negative =
 /// above the baseline).
@@ -54,7 +58,9 @@ struct Coverage {
 type Key = (char, FontSpec, [u32; 4]);
 
 thread_local! {
-    static CACHE: RefCell<HashMap<Key, Option<Coverage>>> = RefCell::new(HashMap::new());
+    /// Rasters larger than [`MAX_CACHED_RASTER_BYTES`] are drawn, not kept.
+    static CACHE: RefCell<BoundedCache<Key, Option<Coverage>>> =
+        RefCell::new(BoundedCache::new(TRANSFORMED_CACHE_MAX, TRANSFORMED_CACHE_BYTES, MAX_CACHED_RASTER_BYTES));
 }
 
 /// Whether `m` can be drawn: finite, entries within ±[`MAX_MATRIX_ENTRY`]
@@ -81,10 +87,9 @@ pub fn draw_glyph(buf: &mut [u32], buf_w: usize, buf_h: usize, x: i32, baseline:
     let key = (ch, spec, m.map(f32::to_bits));
     CACHE.with(|cache| {
         let mut cache = cache.borrow_mut();
-        if cache.len() >= TRANSFORMED_CACHE_MAX && !cache.contains_key(&key) {
-            cache.clear();
-        }
-        let Some(c) = cache.entry(key).or_insert_with(|| rasterize(ch, spec, m)) else { return };
+        let raster = cache.get_or_make(key, || rasterize(ch, spec, m),
+                                       |c| c.as_ref().map_or(0, |c| c.coverage.capacity()));
+        let Some(c) = raster.as_ref() else { return };
         for row in 0..c.height {
             let py = baseline as i64 + c.top as i64 + row as i64;
             if py < 0 || py >= buf_h as i64 { continue; }
@@ -99,10 +104,10 @@ pub fn draw_glyph(buf: &mut [u32], buf_w: usize, buf_h: usize, x: i32, baseline:
     });
 }
 
-/// Number of entries in this thread's transformed-glyph cache.
+/// Number of entries and bytes in this thread's transformed-glyph cache.
 #[cfg(test)]
-fn cache_len() -> usize {
-    CACHE.with(|c| c.borrow().len())
+fn cache_usage() -> (usize, usize) {
+    CACHE.with(|c| c.borrow().usage())
 }
 
 fn rasterize(ch: char, spec: FontSpec, m: Matrix) -> Option<Coverage> {
@@ -276,7 +281,34 @@ mod tests {
         for i in 0..(TRANSFORMED_CACHE_MAX + 10) {
             let a = 1.0 + i as f32 / 4096.0;
             draw_glyph(&mut buf, 4, 4, 0, 0, '.', spec, [a, 0.0, 0.0, 1.0], |_, _| {});
-            assert!(cache_len() <= TRANSFORMED_CACHE_MAX);
+            assert!(cache_usage().0 <= TRANSFORMED_CACHE_MAX);
         }
+    }
+
+    #[test]
+    fn cache_is_bounded_in_bytes_and_keeps_no_huge_raster() {
+        // Code review 2026-12-04: the cache was bounded only by its entry
+        // count, so 1024 rasters of up to a mebipel each (large, sheared
+        // glyphs) held about a gigabyte per thread. It is now bounded in
+        // bytes, and a raster too large to keep is drawn without caching.
+        let spec = FontSpec { px: 200, ..FontSpec::SYSTEM };
+        const BIG: usize = 1024;
+        let mut big = vec![BG; BIG * BIG];
+        let mut buf = vec![BG; 16];
+        for i in 0..64 {
+            // Scaled up 4–5×: rasters of several hundred kilobytes, drawn.
+            let a = 4.0 + i as f32 / 64.0;
+            let mut painted = false;
+            // The baseline near the buffer's bottom: the glyph lies above it.
+            draw_glyph(&mut big, BIG, BIG, 0, BIG as i32 - 1, 'W', spec, [a, 0.0, 0.0, a], |_, _| painted = true);
+            assert!(painted, "a huge glyph is still drawn");
+            assert_eq!(cache_usage().0, 0, "but not kept");
+        }
+        for i in 0..TRANSFORMED_CACHE_MAX {
+            let a = 1.0 + i as f32 / 4096.0;
+            draw_glyph(&mut buf, 4, 4, 0, 0, 'W', spec, [a, 0.0, 0.0, 1.0], |_, _| {});
+            assert!(cache_usage().1 <= TRANSFORMED_CACHE_BYTES, "{:?}", cache_usage());
+        }
+        assert!(cache_usage().0 > 0, "small rasters are kept");
     }
 }

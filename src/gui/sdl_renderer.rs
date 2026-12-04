@@ -497,9 +497,16 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
     open_x
 }
 
-/// Height of the pull-down listing `parent`'s children.
+/// The largest side of a pre-rendered chrome pixmap (title bar, menu bar,
+/// pull-down): as any surface's. The guest sets a frame's width and a
+/// menu's items (and owner-drawn row heights), so the pixmaps must not grow
+/// with them without bound; what lies past this would not fit on a desktop.
+const MAX_CHROME_DIM: i32 = super::surface::MAX_SURFACE_DIM as i32;
+
+/// Height of the pull-down listing `parent`'s children, at most
+/// [`MAX_CHROME_DIM`].
 fn pulldown_h(parent: &MenuItem) -> i32 {
-    parent.children.len() as i32 * parent.row_h()
+    (parent.children.len() as i64 * i64::from(parent.row_h())).min(i64::from(MAX_CHROME_DIM)) as i32
 }
 
 /// Draw the pull-down of `parent` with its top-left corner at
@@ -518,7 +525,12 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
     let row_h = parent.row_h();
     let text_dy = (row_h - MENU_DROPDOWN_ITEM_H) / 2;
     for (ci, child) in parent.children.iter().enumerate() {
-        let row_top = bar_bot + ci as i32 * row_h;
+        // Rows below the buffer do not show (a pull-down taller than
+        // `MAX_CHROME_DIM` is cut off there); stop before the row's top
+        // could overflow.
+        let row_top = i64::from(bar_bot) + ci as i64 * i64::from(row_h);
+        if row_top >= buf_h as i64 { break; }
+        let row_top = row_top as i32;
         if child.style & MIS_SEPARATOR != 0 {
             let sep_y = row_top + row_h / 2;
             draw_filled_rect(buf, buf_w, drop_x + 2, sep_y, dx1 - 2, sep_y + 1, MENU_EDGE_COLOR);
@@ -538,7 +550,7 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
         } else {
             let lit = hilite == Some(ci);
             if lit {
-                draw_filled_rect(buf, buf_w, drop_x + 1, row_top, dx1 - 1, row_top + row_h, colors.hilite);
+                draw_filled_rect(buf, buf_w, drop_x + 1, row_top, dx1 - 1, row_top.saturating_add(row_h), colors.hilite);
             }
             // A disabled item is greyed; a checked one has a mark at the
             // right (MM_SETITEMATTR, pm_menuitems.rs).
@@ -679,6 +691,10 @@ impl ChromeCache {
     fn sync(&mut self, title: &str, cx: i32, frame_flags: u32, state: u32, focused: bool,
             menu: Option<(&[MenuItem], u32, [u32; menubar::MAX_CASCADE_DEPTH])>, bar_w: i32) -> bool {
         let mut changed = self.stale;
+        // The pixmaps are `cx` and `bar_w` wide: bounded, whatever width
+        // the guest gave its frame (a wider frame's chrome is cut off at
+        // `MAX_CHROME_DIM`; `blit_clipped` copies no more than there is).
+        let (cx, bar_w) = (cx.clamp(0, MAX_CHROME_DIM), bar_w.clamp(0, MAX_CHROME_DIM));
         if self.title != title {
             self.title.clear();
             self.title.push_str(title);
@@ -4638,6 +4654,34 @@ mod compositor_tests {
         c.sync("App", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
         c.render();
         assert!(c.menu.as_ref().unwrap().pulldown.is_none());
+    }
+
+    #[test]
+    fn chrome_cache_pixmaps_are_bounded_whatever_the_frame_and_menu_size() {
+        // Code review 2026-12-04: the title, menu-bar and pull-down pixmaps
+        // grew with the guest's frame width and menu (100 000 rows of an
+        // owner-measured height asked for gigabytes, and the row tops
+        // overflowed); each side is now at most `MAX_CHROME_DIM`.
+        let mut items = items();
+        let child = items[0].children[0].clone();
+        items[0].children = vec![child; 100_000];
+        for row_h in [MENU_DROPDOWN_ITEM_H, i32::MAX] {
+            items[0].row_h = row_h;
+            let mut c = ChromeCache::new();
+            c.sync("App", i32::MAX, FCF_TITLEBAR, 0, true, Some((&items, 1, [0; menubar::MAX_CASCADE_DEPTH])), i32::MAX - 8);
+            c.render();
+            assert_eq!(c.title_px.len(), MAX_CHROME_DIM as usize * CHROME_TITLE_H as usize);
+            let m = c.menu.as_ref().unwrap();
+            assert_eq!(m.bar_px.len(), MAX_CHROME_DIM as usize * MENU_BAR_HEIGHT as usize);
+            let pd = m.pulldown.as_ref().expect("item 1 is open");
+            assert_eq!(pd.h, MAX_CHROME_DIM);
+            assert_eq!(pd.pixels.len(), (MENU_DROPDOWN_W * MAX_CHROME_DIM) as usize);
+        }
+        // A frame of normal size keeps its natural chrome.
+        let mut c = ChromeCache::new();
+        c.sync("App", 200, FCF_TITLEBAR, 0, true, None, 196);
+        c.render();
+        assert_eq!(c.title_px.len(), 200 * CHROME_TITLE_H as usize);
     }
 
     /// A pull-down row with a submenu: its cascade is rendered beside the

@@ -63,6 +63,18 @@ pub enum AudioCommand {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum WaitEnd { Finished, Cancelled, TimedOut }
 
+/// Most voices playing at once. Each opens an SDL playback device, and a
+/// guest can start voices in a loop (`WinAlarm`, `DosBeep` from many
+/// threads, `mciPlay`); a voice beyond this is refused (`play` returns
+/// `None`, as without audio). Warpine's choice.
+pub const MAX_VOICES: usize = 32;
+
+/// Most commands waiting for the backend; `play` is refused beyond it, so
+/// a backend that does not pump (a stalled main loop) cannot let the
+/// queue, and the PCM data it holds, grow without bound. Room for each
+/// voice's start, a volume change and its stop. Warpine's choice.
+pub const MAX_QUEUED_COMMANDS: usize = 4 * MAX_VOICES;
+
 /// How often a waiter re-checks its cancel flag.
 const CANCEL_POLL: Duration = Duration::from_millis(50);
 
@@ -102,34 +114,71 @@ impl AudioService {
         self.attached.load(Ordering::Acquire)
     }
 
-    fn send(&self, cmd: AudioCommand) {
-        self.commands.lock_or_recover().push_back(cmd);
+    /// Interrupt the backend's loop: commands are waiting.
+    fn wake(&self) {
         if let Some(wake) = &*self.wake.lock_or_recover() {
             wake();
         }
     }
 
     /// Queue `data` for playback; the voice that plays it, or `None` when
-    /// there is no backend or no data.
+    /// there is no backend or no data, or when [`MAX_VOICES`] play or
+    /// [`MAX_QUEUED_COMMANDS`] wait already.
     pub fn play(&self, spec: PcmSpec, data: Vec<u8>, gain: f32) -> Option<u32> {
         if !self.available() || data.is_empty() { return None; }
+        // Lock order: voices, then commands (as in `stop`).
+        let mut voices = self.voices.lock_or_recover();
+        let mut commands = self.commands.lock_or_recover();
+        if voices.len() >= MAX_VOICES || commands.len() >= MAX_QUEUED_COMMANDS {
+            warn!("[audio] {} voices playing, {} commands queued: a new voice is refused",
+                  voices.len(), commands.len());
+            return None;
+        }
         let voice = self.next_voice.fetch_add(1, Ordering::Relaxed).wrapping_add(1);
-        self.voices.lock_or_recover().insert(voice, data.len() as u32);
-        self.send(AudioCommand::Play { voice, spec, data, gain });
+        voices.insert(voice, data.len() as u32);
+        commands.push_back(AudioCommand::Play { voice, spec, data, gain });
+        drop((commands, voices));
+        self.wake();
         Some(voice)
     }
 
-    /// Stop `voice` at once.
+    /// Stop `voice` at once. A voice the backend has not started yet is
+    /// taken out of the queue instead, and one that is no longer playing
+    /// needs no command (the backend drops the streams of voices that have
+    /// ended): stopping voices in a loop does not grow the queue.
     pub fn stop(&self, voice: u32) {
-        self.voices.lock_or_recover().remove(&voice);
+        let mut voices = self.voices.lock_or_recover();
+        let was_playing = voices.remove(&voice).is_some();
+        let mut commands = self.commands.lock_or_recover();
+        let before = commands.len();
+        commands.retain(|c| !matches!(c, AudioCommand::Play { voice: v, .. } | AudioCommand::SetGain { voice: v, .. }
+                                      if *v == voice));
+        let started = commands.len() == before;
+        let send = was_playing && started;
+        if send {
+            commands.push_back(AudioCommand::Stop { voice });
+        }
+        drop((commands, voices));
         self.finished.notify_all();
-        self.send(AudioCommand::Stop { voice });
+        if send { self.wake(); }
     }
 
-    /// Change the volume of a playing voice (1.0 = as recorded).
+    /// Change the volume of a playing voice (1.0 = as recorded). A change
+    /// still queued for the voice is updated instead of another queued.
     pub fn set_gain(&self, voice: u32, gain: f32) {
-        if self.is_playing(voice) {
-            self.send(AudioCommand::SetGain { voice, gain });
+        if !self.is_playing(voice) { return; }
+        let mut commands = self.commands.lock_or_recover();
+        let pending = commands.iter_mut().find_map(|c| match c {
+            AudioCommand::SetGain { voice: v, gain: g } if *v == voice => Some(g),
+            _ => None,
+        });
+        match pending {
+            Some(g) => *g = gain,
+            None => {
+                commands.push_back(AudioCommand::SetGain { voice, gain });
+                drop(commands);
+                self.wake();
+            }
         }
     }
 
@@ -312,6 +361,38 @@ mod tests {
         assert!(!s.is_playing(v));
         s.set_gain(v, 1.0);
         assert!(s.take_commands().is_empty(), "no commands for finished voices");
+    }
+
+    #[test]
+    fn voices_and_queued_commands_are_bounded() {
+        // Code review 2026-12-04: nothing limited the voices or the queued
+        // commands, so a WinAlarm / DosBeep loop opened SDL playback
+        // devices (and queued PCM data) without bound.
+        let s = AudioService::default();
+        s.attach(Box::new(|| {}));
+        let voices: Vec<u32> = (0..MAX_VOICES).map(|_| s.play(SPEC, vec![0; 8], 1.0).expect("a voice")).collect();
+        assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None, "voice {} is refused", MAX_VOICES + 1);
+        // Volume changes coalesce; stopping a voice not started yet takes
+        // it out of the queue; stopping it again adds nothing.
+        for g in 0..1000 { s.set_gain(voices[0], g as f32 / 1000.0); }
+        for _ in 0..1000 { s.stop(voices[1]); }
+        let cmds = s.take_commands();
+        assert_eq!(cmds.len(), MAX_VOICES - 1 + 1, "the other plays and one volume change: {cmds:?}");
+        assert_eq!(cmds.last(), Some(&AudioCommand::SetGain { voice: voices[0], gain: 0.999 }));
+        // Started voices (taken by the backend) get one Stop each.
+        for _ in 0..3 { s.stop(voices[2]); }
+        assert_eq!(s.take_commands(), vec![AudioCommand::Stop { voice: voices[2] }]);
+        // Freed slots can be used again.
+        assert!(s.play(SPEC, vec![0; 8], 1.0).is_some());
+        assert!(s.play(SPEC, vec![0; 8], 1.0).is_some());
+        assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None);
+        // A backend that never pumps: the queue stays bounded too.
+        let playing: Vec<u32> = s.voices.lock_or_recover().keys().copied().collect();
+        for v in playing { s.finish(v); }
+        for _ in 0..10 * MAX_QUEUED_COMMANDS {
+            if let Some(v) = s.play(SPEC, vec![0; 8], 1.0) { s.finish(v); }
+        }
+        assert!(s.commands.lock_or_recover().len() <= MAX_QUEUED_COMMANDS);
     }
 
     #[test]
