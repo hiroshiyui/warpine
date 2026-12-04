@@ -3,6 +3,7 @@
 # ci/check_desktop.sh - check Warpine's confinement on a real desktop.
 #
 #   ci/check_desktop.sh            # from the repository, in a desktop session
+#   ci/check_desktop.sh wps-shell  # only the checks named
 #
 # CI tests the Landlock sandbox (ADR-0111) and the seccomp deny lists
 # (ADR-0124) only with SDL's dummy drivers. This runs a few samples on the
@@ -37,18 +38,77 @@ STRACE=$(command -v strace || true)
 # writes to the host's): the vio-* runs get one through util-linux's
 # script(1). Their output goes to the window, so their markers are the
 # window and the sound device opening; every check also wants the same
-# exit code confined as open.
+# exit code confined as open. wps-shell (ADR-0162) is a session of three
+# processes built by GCC, run by run_wps below: WPSHELL.EXE serving
+# \PIPE\WARPINE\WPS, wps_shell_test's object calls carried out by it (a
+# Settings view opening on the display), and WPSHELL /Q stopping it.
+WPS="$OUT/wps"
 CHECKS=(
     "pm-window|samples/pm_bench/pm_bench.exe|5000 quit|pm_bench: done"
     "pm-audio|samples/pm_audio_test/pm_audio_test.exe|15000 quit|pm_audio_test: done"
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
+    "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 7/7"
 )
+
+# The wps-shell programs, built by GCC (as the integration test builds them).
+build_wps() {
+    command -v gcc >/dev/null || { echo "check_desktop.sh: no gcc, wps-shell skipped" >&2; return; }
+    cargo build -q --bin lx_link --bin somidl --bin os2rc || return
+    local d
+    for d in samples/wps_dll_test apps/wpshell samples/wps_shell_test; do
+        make -s -C "$d" CC=gcc BUILD="$WPS" OS2_BUILD="$WPS/sdk" \
+            LX_LINK="$ROOT/target/debug/lx_link" SOMIDL="$ROOT/target/debug/somidl" \
+            OS2_RC="$ROOT/target/debug/os2rc" > "$OUT/wps-build.log" 2>&1 \
+            || { echo "check_desktop.sh: building $d failed (see $OUT/wps-build.log)" >&2; rm -f "$WPS/wps_shell_test.exe"; return; }
+    done
+}
+rm -rf "$WPS"
+build_wps
 command -v script >/dev/null || { echo "check_desktop.sh: script(1) (util-linux) is needed for the VIO checks" >&2; exit 1; }
+
+# The wps-shell session: drive C and the pipes in a directory of their own
+# (the user's profile untouched), the display and sound the session's.
+# Its log is the program's output, then the shell's; its exit code the
+# program's and the shell's; its strace log every process's.
+run_wps() {
+    local name=$1 mode=$2
+    local log="$OUT/$name.$mode.log" home="$OUT/$name.$mode.home" i
+    rm -rf "$home" "$OUT/$name.$mode".*strace*
+    mkdir -m 700 -p "$home/pipes"
+    rm -f "$OUT/$name.$mode.server.log"
+    local -a env=(RUST_LOG=info NO_COLOR=1 XDG_DATA_HOME="$home" XDG_STATE_HOME="$home"
+                  WARPINE_PIPE_DIR="$home/pipes" WARPINE_DESKTOP_LOG="$OUT/$name.$mode.server.log")
+    [ "$mode" = open ] && env+=(WARPINE_SANDBOX=off)
+    wps() {  # wps <strace tag> <program> [argument]
+        local -a cmd=("$WARPINE" "$WPS/$2" "${@:3}")
+        [ -n "$STRACE" ] && cmd=("$STRACE" -f -qq -Z -e trace=%file,%network,%desc,%ipc -o "$OUT/$name.$mode.$1.strace" "${cmd[@]}")
+        env "${env[@]}" timeout -k 10 90 "${cmd[@]}" < /dev/null
+    }
+    # A Memo recorded before any shell runs, which the shell makes at its start.
+    wps early wps_shell_test.exe early > "$log" 2>&1
+    wps shell wpshell.exe > "$OUT/$name.$mode.shell.log" 2>&1 &
+    local shell=$!
+    for i in $(seq 300); do
+        grep -q 'wpshell: serving' "$OUT/$name.$mode.shell.log" && break
+        kill -0 "$shell" 2>/dev/null || break
+        sleep 0.1
+    done
+    wps program wps_shell_test.exe >> "$log" 2>&1
+    local rc=$?
+    sleep 3   # the Settings view the shell opened, on the display
+    wps stop wpshell.exe /Q >> "$log" 2>&1
+    wait "$shell"
+    local shell_rc=$?
+    cat "$OUT/$name.$mode.shell.log" >> "$log"
+    echo "$rc/$shell_rc" > "$OUT/$name.$mode.rc"
+    [ -n "$STRACE" ] && cat "$OUT/$name.$mode".*.strace > "$OUT/$name.$mode.strace" 2>/dev/null
+}
 
 # One run of a check: its log, and (with strace) its refused calls.
 run() {
     local name=$1 sample=$2 steps=$3 mode=$4
+    [ "$name" = wps-shell ] && { run_wps "$name" "$mode"; return; }
     local log="$OUT/$name.$mode.log" script="$OUT/$name.script"
     printf '%s\n' "$steps" > "$script"
     # The desktop server (its own process, its own seccomp role) logs to
@@ -97,8 +157,13 @@ refusals() {
 failed=0
 for check in "${CHECKS[@]}"; do
     IFS='|' read -r name sample steps marker <<< "$check"
+    if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
     if [ ! -f "$sample" ]; then
-        echo "$name: SKIPPED ($sample not built: make -C samples)" | tee -a "$SUMMARY"
+        if [ "$name" = wps-shell ]; then
+            echo "$name: SKIPPED (not built: needs gcc; see $OUT/wps-build.log)" | tee -a "$SUMMARY"
+        else
+            echo "$name: SKIPPED ($sample not built: make -C samples)" | tee -a "$SUMMARY"
+        fi
         continue
     fi
     echo "== $name ($sample)"
@@ -122,6 +187,11 @@ for check in "${CHECKS[@]}"; do
     logs "$name" confined | grep -- "$marker" > /dev/null || flag "no '$marker'"
     [ "$(cat "$OUT/$name.open.rc")" = "$(cat "$OUT/$name.confined.rc")" ] || flag "another exit code"
     grep -E '\bFAIL' "$OUT/$name.confined.log" > /dev/null && flag "FAIL lines"
+    if [ "$name" = wps-shell ]; then
+        for want in "open -> 1" "wpshell: stopped"; do
+            grep -F -- "$want" "$OUT/$name.confined.log" > /dev/null || flag "no '$want' from the shell"
+        done
+    fi
     # Warnings only the confined run had.
     diff <(logs "$name" open | grep -E '\b(WARN|ERROR)\b' | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9T:.Z-]+ +//' | sort -u) \
          <(logs "$name" confined | grep -E '\b(WARN|ERROR)\b' | sed -E 's/\x1b\[[0-9;]*m//g; s/^[0-9T:.Z-]+ +//' | sort -u) \
