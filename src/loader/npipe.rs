@@ -756,6 +756,13 @@ impl ServerInstance {
         }
     }
 
+    /// Listen for a client, as `DosConnectNPipe` makes a disconnected
+    /// instance do (for other modules' tests).
+    #[cfg(test)]
+    pub(crate) fn listen(&self) {
+        self.st.lock_or_recover().state = NP_STATE_LISTENING;
+    }
+
     pub fn conn(&self) -> Option<Arc<Conn>> {
         self.st.lock_or_recover().conn.clone()
     }

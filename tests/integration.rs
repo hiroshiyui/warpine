@@ -3510,7 +3510,8 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// wps_shell_test (ADR-0162): the Workplace Shell process. WPSHELL.EXE
 /// (apps/wpshell, linked with WPSCLS.DLL) serves \\PIPE\\WARPINE\\WPS; a
 /// program that links no Workplace classes creates, changes, opens and
-/// destroys a Memo (WPSMEMO.DLL, registered) through it. An object recorded
+/// destroys a Memo (WPSMEMO.DLL, registered) through it, and moves, copies
+/// and shadows a file into folders there. An object recorded
 /// before the shell started is made at its start; a second shell is
 /// refused; `WPSHELL /Q` stops it. The shell's log says what it did.
 /// Installed in `C:\\WARPINE\\SHELL`, the shell is started on demand by
@@ -3561,12 +3562,12 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 12/12"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
     std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
-    for want in ["create Memo -> ", "'Memo: tea'", "set -> 1 'Memo: coffee'", "open -> 1 'Memo: coffee'", "destroy -> 1", "wpshell: stopped"] {
+    for want in ["create Memo -> ", "'Memo: tea'", "set -> 1 'Memo: coffee'", "open -> 1 'Memo: coffee'", "destroy -> 1", "move -> ", "copy -> ", "shadow -> ", "wpshell: stopped"] {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));

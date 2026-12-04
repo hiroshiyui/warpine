@@ -4,11 +4,12 @@
  *
  * It holds the session's Workplace objects: it serves the pipe
  * \PIPE\WARPINE\WPS, and every other program's WinCreateObject,
- * WinSetObjectData, WinDestroyObject and WinOpenObject come to it there.
+ * WinSetObjectData, WinDestroyObject, WinOpenObject, WinMoveObject,
+ * WinCopyObject and WinCreateShadow come to it there.
  * Creating the pipe is the claim on the session: a second shell finds it
  * taken and ends. In this process the host carries those calls out itself
- * (the profile records of ADR-0130); the shell then makes, updates, frees
- * or opens the object with libwps, here linked as WPSCLS.DLL, so class DLLs
+ * (the profile records of ADR-0130); the shell then makes, updates, frees,
+ * opens, moves, copies or shadows the object with libwps, here linked as WPSCLS.DLL, so class DLLs
  * share its WPObject.
  *
  * The pipe's thread posts each request to the main thread's object window
@@ -39,6 +40,9 @@
 #define OP_DESTROY    3
 #define OP_OPEN       4
 #define OP_QUIT       5
+#define OP_MOVE       6
+#define OP_COPY       7
+#define OP_SHADOW     8
 #define OPEN_CONCURRENT 0x80000000UL
 #define WM_WPS_REQUEST  ( WM_USER + 1 )
 #define SHELL_CLASS     "WrpWorkplaceShell"
@@ -81,6 +85,43 @@ static WPObject *object( HOBJECT h )
     return( h ? _wpclsQueryObject( _WPObject, h ) : 0 );
 }
 
+/* The folder of handle `h`, made or awakened and locked; 0 for none or an
+ * object that is no folder. */
+static WPFolder *folder( HOBJECT h )
+{
+    WPObject *obj = object( h );
+    if( obj && !_somIsA( obj, _WPFolder ) ) { _wpUnlockObject( obj ); obj = 0; }
+    return( (WPFolder *)obj );
+}
+
+/* Move, copy or shadow the object of handle `h` into the folder of handle
+ * `dest` (WinMoveObject / WinCopyObject / WinCreateShadow): the handle of
+ * the object moved (it may change: a file's handle follows its path), of
+ * the copy or of the shadow; 0 when it cannot be done. */
+static HOBJECT place( ULONG op, HOBJECT h, HOBJECT dest )
+{
+    WPObject *obj = object( h ), *made = 0;
+    WPFolder *to = folder( dest );
+    HOBJECT   answer = 0;
+    if( obj && to ) {
+        switch( op ) {
+        case OP_MOVE:
+            if( _wpMoveObject( obj, to ) ) answer = _wpQueryHandle( obj );
+            break;
+        case OP_COPY:
+            made = _wpCopyObject( obj, to, FALSE );
+            break;
+        case OP_SHADOW:
+            made = _wpCreateShadowObject( obj, to, FALSE );
+            break;
+        }
+        if( made ) answer = _wpQueryHandle( made );
+    }
+    if( to ) _wpUnlockObject( to );
+    if( obj ) _wpUnlockObject( obj );
+    return( answer );
+}
+
 /* Carry out request `r` with libwps; its answer. */
 static ULONG carry_out( REQUEST *r )
 {
@@ -108,6 +149,10 @@ static ULONG carry_out( REQUEST *r )
                                       : _wpOpen( obj, NULLHANDLE, r->b & ~OPEN_CONCURRENT, 0 ) ) != NULLHANDLE;
         _wpUnlockObject( obj );
         return( ok );
+    case OP_MOVE:
+    case OP_COPY:
+    case OP_SHADOW:
+        return( place( r->op, r->a, r->b ) );
     }
     return( 0 );
 }
@@ -115,10 +160,10 @@ static ULONG carry_out( REQUEST *r )
 /* One line per request: what it was, its answer and the object's title. */
 static void report( const REQUEST *r, ULONG answer )
 {
-    static const char *const names[] = { "?", "create", "set", "destroy", "open" };
-    HOBJECT   h = r->op == OP_CREATE ? answer : r->a;
+    static const char *const names[] = { "?", "create", "set", "destroy", "open", "?", "move", "copy", "shadow" };
+    HOBJECT   h = r->op == OP_CREATE || r->op >= OP_MOVE ? answer : r->a;
     WPObject *obj = r->op != OP_DESTROY && h ? object( h ) : 0;
-    printf( "wpshell: %s%s%s -> %lu%s%s%s\n", names[r->op <= OP_OPEN ? r->op : 0],
+    printf( "wpshell: %s%s%s -> %lu%s%s%s\n", names[r->op <= OP_SHADOW ? r->op : 0],
             r->op == OP_CREATE ? " " : "", r->op == OP_CREATE ? r->s[0] : "", answer, obj ? " '" : "", obj ? _wpQueryTitle( obj ) : "", obj ? "'" : "" );
     if( obj ) _wpUnlockObject( obj );
     fflush( stdout );

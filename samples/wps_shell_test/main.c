@@ -5,7 +5,8 @@
  * Workplace classes: its WinCreateObject, WinSetObjectData, WinOpenObject
  * and WinDestroyObject go to WPSHELL.EXE over \PIPE\WARPINE\WPS, which
  * loads Memo from WPSMEMO.DLL (registered here), makes the object, applies
- * the change, opens its Settings view and frees it. The test that runs it
+ * the change, opens its Settings view and frees it; it also moves, copies
+ * and shadows a file into folders there. The test that runs it
  * reads the shell's log for what the shell did.
  *
  *   wps_shell_test early   before any shell runs: a Memo only recorded
@@ -26,6 +27,25 @@
 #define OPEN_SETTINGS 2
 
 static int passed, total;
+
+/* A file of `text`, created. */
+static BOOL make_file( const char *name, const char *text )
+{
+    HFILE hf;
+    ULONG action, written;
+    if( DosOpen( name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) != NO_ERROR )
+        return( FALSE );
+    DosWrite( hf, text, strlen( text ), &written );
+    DosClose( hf );
+    return( TRUE );
+}
+
+static BOOL exists( const char *name )
+{
+    FILESTATUS3 st;
+    return( DosQueryPathInfo( name, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR );
+}
 
 static void check( const char *what, int ok )
 {
@@ -59,6 +79,28 @@ int main( int argc, char **argv )
     check( "WinOpenObject: the shell opens the Settings view", WinOpenObject( h, OPEN_SETTINGS, FALSE ) );
     check( "WinDestroyObject through the shell", WinDestroyObject( h ) && WinQueryObject( MEMO_ID ) == NULLHANDLE );
     check( "WinOpenObject: no object", !WinOpenObject( h, OPEN_SETTINGS, FALSE ) );
+    /* A file moved, copied and shadowed into folders by the shell. */
+    {
+        HOBJECT file, a, b, moved, copy, shadow;
+        DosCreateDir( "C:\\WPSPLACE", NULL );
+        DosCreateDir( "C:\\WPSPLACE\\A", NULL );
+        DosCreateDir( "C:\\WPSPLACE\\B", NULL );
+        make_file( "C:\\WPSPLACE\\A\\note.txt", "tea" );
+        file = WinQueryObject( "C:\\WPSPLACE\\A\\note.txt" );
+        a = WinQueryObject( "C:\\WPSPLACE\\A" );
+        b = WinQueryObject( "C:\\WPSPLACE\\B" );
+        check( "WinMoveObject: not into an object that is no folder", WinMoveObject( file, file, 0 ) == NULLHANDLE );
+        moved = WinMoveObject( file, b, 0 );
+        check( "WinMoveObject through the shell: the file moved, its handle its new path's",
+               moved != NULLHANDLE && exists( "C:\\WPSPLACE\\B\\note.txt" ) && !exists( "C:\\WPSPLACE\\A\\note.txt" )
+               && WinQueryObject( "C:\\WPSPLACE\\B\\note.txt" ) == moved );
+        copy = WinCopyObject( moved, a, 0 );
+        check( "WinCopyObject through the shell: a copy in the folder",
+               copy != NULLHANDLE && copy != moved && exists( "C:\\WPSPLACE\\A\\note.txt" ) && exists( "C:\\WPSPLACE\\B\\note.txt" ) );
+        shadow = WinCreateShadow( moved, a, 0 );
+        check( "WinCreateShadow through the shell: a shadow's handle", shadow != NULLHANDLE && shadow != moved && shadow != copy );
+        check( "WinDestroyObject: the shadow, the file kept", WinDestroyObject( shadow ) && exists( "C:\\WPSPLACE\\B\\note.txt" ) );
+    }
     check( "WinDestroyObject: the object recorded before the shell started",
            WinDestroyObject( WinQueryObject( EARLY_ID ) ) && WinQueryObject( EARLY_ID ) == NULLHANDLE );
     printf( "wps_shell_test: done %d/%d\n", passed, total );

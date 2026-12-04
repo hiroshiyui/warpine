@@ -1,6 +1,6 @@
 # ADR-0162: A Workplace Shell process holds the session's Workplace objects
 
-- **Status:** Accepted (implemented 2026-12-04; started on demand since 2026-12-05; addenda below)
+- **Status:** Accepted (implemented 2026-12-04; started on demand, and moving, copying and shadowing, since 2026-12-05; addenda below)
 - **Date:** 2026-12-04
 - **Amends:** ADR-0129 (the classes linked into each program), ADR-0130 (objects created through the user profile)
 - **Sources:** IBM's OS/2 Warp 4 Toolkit *Workplace Shell Programming Guide* and *Reference* (kept in `doc/references/`, cited only): `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject`, `WinOpenObject`, `WinMoveObject`, `WinCopyObject`, `WinCreateShadow`, `WinRegisterObjectClass` ("the Workplace Shell process"; handles "valid in every process"); ADR-0022 (named pipes); ADR-0145 addendum (`SOMIR.DLL`, a library also shipped as a DLL); `doc/TODOs.md` (WPS classes; Text Editor program objects; login session level 2)
@@ -46,7 +46,7 @@ Warpine has no such process yet:
 - **Threads**: the pipe's thread posts each request to the main thread's object window and waits on an event semaphore for the answer, so objects and their views live on the thread that reads the shell's messages. (Warpine runs a `WinSendMsg` to another thread's window on the sender's thread, which would have given the views to the pipe's thread.) An instance is disconnected only after the client closed its end, as `DosDisConnectNPipe` throws away an answer not yet read.
 - **The session** is the pipes' directory (ADR-0022): a program's children share it, and independent processes only when given the same `WARPINE_PIPE_DIR`. A program outside the shell's session works without it.
 - **Classes** (decision 7) need no message: `libwps` loads a registered class when an object of it is first asked for (`wrp_wps_find_class`).
-- **Not yet**: starting the shell on demand (decision 6; done 2026-12-05, addendum below). `WinMoveObject`, `WinCopyObject` and `WinCreateShadow` are not implemented. A test with a shell that never answers is missing (the 5-s timeout is untested).
+- **Not yet**: starting the shell on demand (decision 6; done 2026-12-05, addendum below). `WinMoveObject`, `WinCopyObject` and `WinCreateShadow`, and a test with a shell that never answers (done 2026-12-05, addendum below).
 - **Tests**: `samples/wps_dll_test` (a `WPAbstract` subclass in its own DLL over `WPSCLS.DLL`) and `samples/wps_shell_test` with `workplace_shell_process_carries_out_object_calls` (create, change, open, destroy through the shell; an object recorded before it started; a second shell refused; `/Q`).
 
 ## Addendum (2026-12-05): the shell started on demand
@@ -59,3 +59,12 @@ Decision 6 needed a start that makes the shell no program's child: a `DosExecPgm
 - **Not here**: a session that starts its shell with itself belongs with the login session (TODO "A Warpine login session, level 2"); a shell's log (its output goes nowhere).
 - **Warpine's choices (unverified)**: only `WinOpenObject` starts the shell; the path `C:\WARPINE\SHELL\WPSHELL.EXE`; the 15-s bound; the shell's output discarded.
 - **Tests**: `wps_shell_test ondemand` in `workplace_shell_process_carries_out_object_calls` (the shell installed on drive C, none running: `WinOpenObject` starts it and opens the view, `WinDestroyObject` reaches it, and it outlives the program until `WPSHELL /Q`); `without_a_shell_the_calls_stay_here` (none installed: FALSE at once).
+
+## Addendum (2026-12-05): moving, copying and shadowing through the shell
+
+- **The calls**: `WinMoveObject`, `WinCopyObject` and `WinCreateShadow` (PMWP 287–289, Open Watcom's import library; `(HOBJECT hObjectofObject, HOBJECT hObjectofDest, ULONG ulReserved) -> HOBJECT`, the *PM Reference*) go to the shell as requests 6, 7 and 8, the object's handle and the destination's in the two numbers. Like `WinOpenObject` they need the shell, which they start when none runs (addendum above); in the shell's own process they give NULLHANDLE, as its program calls the methods itself.
+- **In the shell**: the object and the destination are made or awakened by handle; the destination must be a folder. `wpMoveObject`, `wpCopyObject(…, FALSE)` and `wpCreateShadowObject(…, FALSE)` do the work (`libwps`: a file moves or is copied on disk; an abstract object's folder is recorded, ADR-0130 addendum). The answer is the handle of the object moved — a file's handle is its path's, so it changes — of the copy, or of the shadow; NULLHANDLE when the method refuses (`OBJSTYLE_NOMOVE`, a name in use …) or the destination is no folder.
+- **The timeout** is tested: a pipe that takes the request and never answers makes the call fail after 5 s, without starting another shell (`a_shell_that_does_not_answer_fails_the_call_in_time`).
+- **Warpine's choices (unverified)**: the request numbers; the moved object's handle as the answer (the Reference gives the new handle without saying when it changes); `ulReserved` ignored.
+- **Tests**: `wps_shell_test` (a file moved, copied and shadowed into folders through the shell; a destination that is no folder refused) in `workplace_shell_process_carries_out_object_calls`, which reads the shell's log.
+

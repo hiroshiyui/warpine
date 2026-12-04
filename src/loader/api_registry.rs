@@ -1480,6 +1480,12 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.win_create_object(a[0],a[1],a[2],a[3],a[4])) },
     ApiEntry { ordinal: PMWP_BASE + 286, module: "PMWP", name: "WinOpenObject", argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.win_open_object(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: PMWP_BASE + 287, module: "PMWP", name: "WinMoveObject", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_move_object(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: PMWP_BASE + 288, module: "PMWP", name: "WinCopyObject", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_copy_object(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: PMWP_BASE + 289, module: "PMWP", name: "WinCreateShadow", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.win_create_shadow(a[0],a[1],a[2])) },
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

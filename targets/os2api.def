@@ -1158,3 +1158,6 @@ PMWP.252    WinQueryObject
 PMWP.263    WinQueryObjectPath
 PMWP.281    WinCreateObject
 PMWP.286    WinOpenObject
+PMWP.287    WinMoveObject
+PMWP.288    WinCopyObject
+PMWP.289    WinCreateShadow

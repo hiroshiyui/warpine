@@ -838,6 +838,9 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             263 => "WinQueryObjectPath",
             281 => "WinCreateObject",
             286 => "WinOpenObject",
+            287 => "WinMoveObject",
+            288 => "WinCopyObject",
+            289 => "WinCreateShadow",
             _ => "?",
         },
 

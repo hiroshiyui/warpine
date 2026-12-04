@@ -1063,6 +1063,8 @@ The Workplace Shell process (ADR-0162): `WPSHELL.EXE` (`apps/wpshell`) serves th
 
 WinOpenObject (286): a view of the object opened by the Workplace Shell process: `wpViewObject` when `fFlags` is TRUE, else `wpOpen` (the Reference). Without a shell, the call starts one (ADR-0162 addendum): `C:\WARPINE\SHELL\WPSHELL.EXE`, as a process of the session that is no program's child (no standard handles; `DosWaitChild` and `DosKillProcess` of the caller do not reach it), and waits up to 15 s for it to serve its pipe. FALSE when no shell is installed or none serves in time, and for a handle of no object.
 
+WinMoveObject (287), WinCopyObject (288), WinCreateShadow (289): the object moved into, copied into, or shadowed in the folder `hObjectofDest` by the Workplace Shell process (`wpMoveObject`, `wpCopyObject`, `wpCreateShadowObject`), started as for `WinOpenObject` when none runs. They give the handle of the object moved (a file's changes with its path), of the copy, or of the shadow; NULLHANDLE when the destination is no folder, the object's style forbids it, the object cannot be found, or no shell serves. `ulReserved` is ignored.
+
 WinRegisterObjectClass (200), WinDeregisterObjectClass (201), WinEnumObjectClasses (205): the session's class registry, in the user profile (`WrpWPS:Classes`, the class name to its DLL's name). Registering records the DLL, which need not be present yet (the Reference); a class registered again takes the new DLL. When a stored object of a class the process has not got is asked for (`wpclsQueryObject`, a file object's class), `libwps` loads the class from its registered DLL (`somFindClsInFile`). The SDK's twelve classes are always registered and listed first with the module `PMWP`; they cannot be registered or removed. `WinEnumObjectClasses(pObjClass, pulSize)` fills a chain of `OBJCLASS` (the last `pNext` NULL) and the names after it, all inside the buffer; a NULL buffer gives the size needed in `*pulSize`, and too small a buffer gives FALSE with the size needed. Names are at most 259 bytes without control characters, and at most 1024 classes are registered. A class DLL derived from a Workplace class loads when it and the program both link `WPSCLS.DLL`, the SDK's classes as a DLL (ADR-0162; `samples/wps_dll_test`): a program linked with `libwps.a` must not load one, as the DLL would bring a second `WPObject`. A plain SOM class loads either way (`samples/wps_object_test`, `WPSPLAIN.DLL`).
 
 WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size and state (and a frame's normal and icon positions) are kept in the user profile under an application and key name, in Warpine's own record. Restoring a minimized or maximized frame sets its normal position, then the state. Presentation parameters are not kept. The rest of PMWP (Workplace Shell objects) is not built in.
@@ -1401,10 +1403,10 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
 | REXXAPI (registrations, queues; no macro space) | registry | 17 | 7 | 24 |
-| PMWP (window positions, Workplace objects and classes) | registry | 11 | 0 | 11 |
+| PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1060** | **23** | **1083** |
+| **Total** | | **1063** | **23** | **1086** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

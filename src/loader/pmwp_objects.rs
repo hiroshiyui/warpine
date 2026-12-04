@@ -56,6 +56,10 @@ const SHELL_CREATE: u32 = 1;
 const SHELL_SET_DATA: u32 = 2;
 const SHELL_DESTROY: u32 = 3;
 const SHELL_OPEN: u32 = 4;
+// 5 is the shell's own stop request (`WPSHELL /Q`).
+const SHELL_MOVE: u32 = 6;
+const SHELL_COPY: u32 = 7;
+const SHELL_SHADOW: u32 = 8;
 /// The Workplace Shell program a call that needs a shell starts when none
 /// runs (ADR-0162 addendum; where `make -C apps install` puts it).
 pub const SHELL_PROGRAM: &str = "C:\\WARPINE\\SHELL\\WPSHELL.EXE";
@@ -387,9 +391,45 @@ impl Loader {
     /// FALSE when none can start, and in the shell itself, whose program
     /// opens views through `libwps` directly.
     pub fn win_open_object(&self, h: u32, view: u32, flags: u32) -> u32 {
-        if h == 0 || self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
-        let open = || self.shell_call(SHELL_OPEN, h, view | if flags != 0 { 1 << 31 } else { 0 }, [b"", b"", b"", b""]);
-        open().or_else(|| self.with_started_shell(open)).unwrap_or(0)
+        if h == 0 { return 0; }
+        self.shell_needed(SHELL_OPEN, h, view | if flags != 0 { 1 << 31 } else { 0 })
+    }
+
+    /// WinMoveObject(hObjectofObject, hObjectofDest, ulReserved) ->
+    /// HOBJECT: the object moved into the folder `dest` by the Workplace
+    /// Shell process (`wpMoveObject`), started when none runs. Its handle
+    /// afterwards, which changes for a file (its path's handle); NULLHANDLE
+    /// when it cannot move, `dest` is no folder, or no shell serves — and
+    /// in the shell itself, whose program calls `wpMoveObject` directly.
+    pub fn win_move_object(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+        if h == 0 || dest == 0 { return 0; }
+        self.shell_needed(SHELL_MOVE, h, dest)
+    }
+
+    /// WinCopyObject(hObjectofObject, hObjectofDest, ulReserved) ->
+    /// HOBJECT: a copy of the object made in the folder `dest` by the
+    /// Workplace Shell process (`wpCopyObject`); as [`Self::win_move_object`].
+    pub fn win_copy_object(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+        if h == 0 || dest == 0 { return 0; }
+        self.shell_needed(SHELL_COPY, h, dest)
+    }
+
+    /// WinCreateShadow(hObjectofObject, hObjectofDest, ulReserved) ->
+    /// HOBJECT: a shadow of the object made in the folder `dest` by the
+    /// Workplace Shell process (`wpCreateShadowObject`); as
+    /// [`Self::win_move_object`].
+    pub fn win_create_shadow(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+        if h == 0 || dest == 0 { return 0; }
+        self.shell_needed(SHELL_SHADOW, h, dest)
+    }
+
+    /// A request only the Workplace Shell process can carry out: sent to
+    /// it, started first when none runs ([`Self::with_started_shell`]); 0
+    /// when none serves, and in the shell's own process.
+    fn shell_needed(&self, op: u32, a: u32, b: u32) -> u32 {
+        if self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
+        let call = || self.shell_call(op, a, b, [b"", b"", b"", b""]);
+        call().or_else(|| self.with_started_shell(call)).unwrap_or(0)
     }
 
     /// Make `call` to a Workplace Shell process started for it (ADR-0162
@@ -613,11 +653,40 @@ mod tests {
         assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None);
         let t = std::time::Instant::now();
         assert_eq!(l.win_open_object(0x0002_0001, 0, 0), 0, "no shell installed to start");
-        assert!(t.elapsed() < SHELL_START_TIMEOUT, "it fails at once, without waiting");
+        for call in [Loader::win_move_object, Loader::win_copy_object, Loader::win_create_shadow] {
+            assert_eq!(call(&l, 0x0002_0001, 0x0003_0001, 0), 0, "nor for the calls that place an object");
+            assert_eq!(call(&l, 0, 0x0003_0001, 0), 0, "no object");
+            assert_eq!(call(&l, 0x0002_0001, 0, 0), 0, "no folder");
+        }
+        assert!(t.elapsed() < SHELL_START_TIMEOUT, "they fail at once, without waiting");
         l.shared.wps_shell.store(true, std::sync::atomic::Ordering::SeqCst);
         assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
         let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
         assert_ne!(l.win_create_object(class, 0, id, 0, CO_FAILIFEXISTS), 0, "recorded here");
+    }
+
+    /// A shell that takes the request and never answers fails the call
+    /// after SHELL_TIMEOUT (ADR-0162), without blocking the caller for
+    /// ever and without starting a second shell.
+    #[test]
+    fn a_shell_that_does_not_answer_fails_the_call_in_time() {
+        use super::super::npipe::{EndMode, NamedPipes, PipeDir, PipeSpec};
+        use super::super::constants::{NP_ACCESS_DUPLEX, NP_READMODE_MESSAGE, NP_TYPE_MESSAGE};
+        let (l, tmp) = loader();
+        let pipes = tmp.path().join("pipes");
+        *l.shared.npipes.lock_or_recover() = NamedPipes::new(PipeDir::at(pipes.clone()));
+        // The silent shell: another process's pipe in the same session.
+        let mut shell = NamedPipes::new(PipeDir::at(pipes));
+        let spec = PipeSpec { name: WPS_PIPE.into(), open_mode: NP_ACCESS_DUPLEX,
+                              pipe_mode: NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1, cb_out: 4096, cb_in: 4096, timeout: 0 };
+        let inst = shell.create(spec, EndMode::default()).expect("the silent shell's pipe");
+        inst.listen();
+        let t = std::time::Instant::now();
+        assert_eq!(l.win_move_object(0x0002_0001, 0x0003_0001, 0), 0, "no answer: failure");
+        let took = t.elapsed();
+        assert!(took >= SHELL_TIMEOUT, "it waited for the answer ({took:?})");
+        assert!(took < SHELL_TIMEOUT + std::time::Duration::from_secs(3), "then gave up ({took:?})");
+        drop(inst);
     }
 
     /// WinRegisterObjectClass records a class and its DLL in the user
