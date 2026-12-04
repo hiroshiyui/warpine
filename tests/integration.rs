@@ -3516,7 +3516,8 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// before the shell started is made at its start; a second shell is
 /// refused; `WPSHELL /Q` stops it. The shell's log says what it did.
 /// Installed in `C:\\WARPINE\\SHELL`, the shell is started on demand by
-/// `WinOpenObject` (ADR-0162 addendum) and outlives the program.
+/// `WinOpenObject` (ADR-0162 addendum) and outlives the program; a REXX
+/// script in the built-in CMD.EXE (`rexxwps.cmd`) starts it as well.
 #[test]
 fn workplace_shell_process_carries_out_object_calls() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
@@ -3598,6 +3599,27 @@ fn workplace_shell_process_carries_out_object_calls() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "ondemand:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "the started shell outlived the program");
+
+    // REXXUTIL's object functions in the built-in CMD.EXE (ADR-0084
+    // addendum): the records without a shell, then SysOpenObject starts
+    // one, as a program's WinOpenObject does, and it moves, copies and
+    // shadows the object.
+    std::fs::copy("samples/rexx_scripts/rexxwps.cmd", home.join("warpine/drive_c/REXXWPS.CMD")).unwrap();
+    let out = Command::new("timeout").arg("60").arg(warpine()).args(["CMD.EXE", "/C", "REXXWPS.CMD"])
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+        .env("WARPINE_PIPE_DIR", home.join("pipes"))
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .env("WARPINE_DESKTOP", "local")
+        .env("SDL_VIDEODRIVER", "dummy")
+        .env("SDL_AUDIODRIVER", "dummy")
+        .env_remove("WARPINE_VIO")
+        .stdin(Stdio::null())
+        .output().expect("run REXXWPS.CMD");
+    let text = strip_ansi(&String::from_utf8_lossy(&out.stdout));
+    assert!(!text.contains("FAIL") && text.contains("rexxwps: done 14/14"), "rexxwps:\n{text}");
+    assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "the script started a shell");
 
     // A broken shell installed (never serving its pipe): waited for once,
     // never started again while it runs (code review 2026-12-05). Its own

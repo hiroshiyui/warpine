@@ -124,6 +124,11 @@ impl Host for ShellHost<'_> {
     fn ini(&mut self, req: crate::loader::rexx::interp::IniRequest) -> Option<crate::loader::rexx::interp::IniAnswer> {
         self.files().ini(req)
     }
+    fn wps(&mut self, req: crate::loader::rexx::interp::WpsRequest) -> Option<crate::loader::rexx::interp::WpsAnswer> {
+        let shell = &*self.shell;
+        let start = |p: &str| shell.start_session_program(p);
+        Some(crate::loader::pmwp_objects::Workplace { shared: &shell.shared, cp: self.codepage, start }.rexx(req))
+    }
     fn sock(&mut self, call: crate::loader::rexx::interp::SockCall) -> crate::loader::rexx::interp::SockReply {
         let shared = std::sync::Arc::clone(&self.shell.shared);
         crate::loader::rexx_sock::perform(&shared, &|| self.interrupted(), call)

@@ -94,6 +94,36 @@ pub enum IniAnswer {
     Names(Vec<Vec<u8>>),
 }
 
+/// What SysCreateObject does when the object exists already (its
+/// `option`: "fail", "replace" or "update", by the first letter).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IfExists { Fail, Replace, Update }
+
+/// One request of REXXUTIL's Workplace Shell functions (ADR-0084 addendum).
+/// An object's name is its object ID (`<WP_DESKTOP>`) or a fully qualified
+/// file name, as the REXX reference says.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WpsRequest {
+    Create { class: Vec<u8>, title: Vec<u8>, location: Vec<u8>, setup: Vec<u8>, if_exists: IfExists },
+    SetData { name: Vec<u8>, setup: Vec<u8> },
+    Destroy { name: Vec<u8> },
+    Open { name: Vec<u8>, view: u32, resurface: bool },
+    Move { name: Vec<u8>, dest: Vec<u8> },
+    Copy { name: Vec<u8>, dest: Vec<u8> },
+    Shadow { name: Vec<u8>, dest: Vec<u8> },
+    Register { class: Vec<u8>, module: Vec<u8> },
+    Deregister { class: Vec<u8> },
+    /// The classes, with their modules.
+    Classes,
+}
+
+/// What a Workplace Shell request gave.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WpsAnswer {
+    Done(bool),
+    Classes(Vec<(Vec<u8>, Vec<u8>)>),
+}
+
 /// An Internet address and port (rxSock's `address` stem).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct SockAddr {
@@ -224,6 +254,9 @@ pub trait Host {
     fn ea_put(&mut self, _name: &[u8], _ea: &[u8], _value: &[u8]) -> u32 { ERROR_FILE_NOT_FOUND }
     /// A SysIni request; `None` for its 'ERROR:'.
     fn ini(&mut self, _req: IniRequest) -> Option<IniAnswer> { None }
+    /// A Workplace Shell request (REXXUTIL's object functions); a host
+    /// without Workplace objects answers `None`.
+    fn wps(&mut self, _req: WpsRequest) -> Option<WpsAnswer> { None }
     /// An rxSock socket call (ADR-0153); a host without sockets answers
     /// `ENETDOWN`.
     fn sock(&mut self, _call: SockCall) -> SockReply {

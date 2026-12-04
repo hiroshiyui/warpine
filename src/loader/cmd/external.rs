@@ -119,6 +119,25 @@ impl CmdShell {
         Some((cmd, slot))
     }
 
+    /// Start the OS/2 program at `os2_path` as a process of the session that
+    /// is no child of the shell (the Workplace Shell, started on demand by a
+    /// script's REXXUTIL object functions; ADR-0162 addendum), with the
+    /// shell's environment and current directories and the session's pipe
+    /// directory; as `Loader::start_session_program` does for a program.
+    pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+        let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
+        crate::loader::process::start_session_process(&self.shared, os2_path, |cmd| {
+            crate::loader::inherit::clear_parent_vars(cmd);
+            cmd.env(crate::loader::inherit::ENV_ENV, crate::loader::inherit::escape(&env_block(&self.env.borrow(), codepage)));
+            let cwd = crate::loader::inherit::cwd_strings(&self.shared.drive_mgr.lock_or_recover(), None);
+            cmd.env(crate::loader::inherit::CWD_ENV, crate::loader::inherit::escape(&cwd));
+            match self.shared.npipes.lock_or_recover().dir.path() {
+                Some(dir) => { cmd.env(crate::loader::npipe::PIPE_DIR_ENV, dir); }
+                None => { cmd.env_remove(crate::loader::npipe::PIPE_DIR_ENV); }
+            }
+        })
+    }
+
     /// `DETACH program [args]`: run a program in the background, without
     /// a console (no standard input or output), and go on at once. It
     /// counts as a child of the shell until it ends, so the session's

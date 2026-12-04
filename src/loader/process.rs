@@ -439,42 +439,11 @@ impl super::Loader {
 
     /// Start the OS/2 program at `os2_path` (a drive path) as a process of
     /// this session that is no program's child (ADR-0162 addendum: the
-    /// Workplace Shell started on demand). It gets what a `DosExecPgm`
-    /// child gets — the session's pipe directory, shared arena and
-    /// semaphores, an OS/2 process id and a slot of the session's threads,
-    /// this process's environment and current directories — but no
-    /// standard handles (the null device), and it is in no child table:
-    /// `DosWaitChild` does not see it and `DosKillProcess(DKP_PROCESSTREE)`
-    /// does not reach it, so it outlives the program that caused its start.
-    /// A thread here reaps it when it ends, and clears the flag returned,
-    /// which says whether it still runs. `None` when the program is not on
-    /// a drive or cannot start.
+    /// Workplace Shell started on demand), as [`start_session_process`]
+    /// does, with what a `DosExecPgm` child gets from this program: its
+    /// environment, current directories and the session's pipe directory.
     pub(crate) fn start_session_program(&self, os2_path: &str) -> Option<Arc<std::sync::atomic::AtomicBool>> {
-        let prog_path = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path).filter(|p| p.is_file())?;
-        let warpine_exe = std::env::current_exe().ok()?;
-        let mut cmd = Command::new(&warpine_exe);
-        let slot = self.admit_child(&mut cmd).ok()?;
-        cmd.arg(&prog_path);
-        self.set_child_startup(&mut cmd, 0, 0);
-        cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));
-        cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
-        let spawned = cmd.spawn();
-        self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
-        let Ok(mut child) = spawned else {
-            warn!("  cannot start {os2_path}");
-            return None;
-        };
-        let shared = Arc::clone(&self.shared);
-        let host = child.id();
-        let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
-        let running = Arc::clone(&alive);
-        let reaper = std::thread::Builder::new().name("session-reaper".into()).spawn(move || {
-            if let Ok(status) = child.wait() { let _ = shared.child_exit_code(host, status); }
-            running.store(false, std::sync::atomic::Ordering::SeqCst);
-        });
-        if reaper.is_err() { warn!("  {os2_path} started; nothing reaps it here"); }
-        debug!("  started {os2_path} as a session process (host pid {host})");
-        Some(alive)
+        start_session_process(&self.shared, os2_path, |cmd| self.set_child_startup(cmd, 0, 0))
     }
 
     /// Give the child of `DosExecPgm` its command line (`pArg`'s two
@@ -542,6 +511,47 @@ fn relay_pipe_to_vio<R: Read>(mut pipe: R, shared: Arc<super::SharedState>) {
             }
         }
     }
+}
+
+
+/// Start the OS/2 program at `os2_path` (a drive path) as a process of the
+/// session that is no program's child (ADR-0162 addendum). It gets what a
+/// child gets — the session's shared arena and semaphores, an OS/2 process
+/// id and a slot of the session's threads, and what `startup` sets (its
+/// environment, current directories and the session's pipe directory) —
+/// but no standard handles (the null device), and it is in no child table:
+/// `DosWaitChild` does not see it and `DosKillProcess(DKP_PROCESSTREE)`
+/// does not reach it, so it outlives the program that caused its start. A
+/// thread reaps it when it ends, and clears the flag returned, which says
+/// whether it still runs. `None` when the program is not on a drive or
+/// cannot start.
+pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: &str,
+                                    startup: impl FnOnce(&mut Command)) -> Option<Arc<std::sync::atomic::AtomicBool>> {
+    let prog_path = shared.drive_mgr.lock_or_recover().resolve_to_host_path(os2_path).filter(|p| p.is_file())?;
+    let warpine_exe = std::env::current_exe().ok()?;
+    let mut cmd = Command::new(&warpine_exe);
+    let slot = super::inherit::admit_child(shared, &mut cmd).ok()?;
+    cmd.arg(&prog_path);
+    startup(&mut cmd);
+    cmd.env(super::inherit::ARG0_ENV, super::inherit::escape(os2_path.as_bytes()));
+    cmd.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    let spawned = cmd.spawn();
+    super::inherit::child_started(shared, slot, spawned.as_ref().ok().map(std::process::Child::id));
+    let Ok(mut child) = spawned else {
+        warn!("  cannot start {os2_path}");
+        return None;
+    };
+    let reaped = Arc::clone(shared);
+    let host = child.id();
+    let alive = Arc::new(std::sync::atomic::AtomicBool::new(true));
+    let running = Arc::clone(&alive);
+    let reaper = std::thread::Builder::new().name("session-reaper".into()).spawn(move || {
+        if let Ok(status) = child.wait() { let _ = reaped.child_exit_code(host, status); }
+        running.store(false, std::sync::atomic::Ordering::SeqCst);
+    });
+    if reaper.is_err() { warn!("  {os2_path} started; nothing reaps it here"); }
+    debug!("  started {os2_path} as a session process (host pid {host})");
+    Some(alive)
 }
 
 #[cfg(test)]

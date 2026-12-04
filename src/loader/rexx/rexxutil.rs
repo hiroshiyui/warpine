@@ -9,16 +9,17 @@
 //
 // Files go through the host, so they stay inside the drives. The screen and
 // keyboard functions, EAs and INI files (ADR-0084 addendum) go through the
-// host too: the text screen, the VFS and the PMSHAPI profiles. Functions
-// REXXUTIL has that are not here (Workplace Shell objects, named pipes,
-// messages) are Error 43, as unregistered ones are.
+// host too: the text screen, the VFS and the PMSHAPI profiles. So do the
+// Workplace Shell object functions (the PMWP calls of the same purpose).
+// Functions REXXUTIL has that are not here (SysSaveObject, SysSetIcon,
+// named pipes, messages) are Error 43, as unregistered ones are.
 
 use std::collections::HashMap;
 use std::rc::Rc;
 
-use super::builtins::{bad, count, next_random, opt, req, set_named, whole_arg, whole_out, Args};
+use super::builtins::{bad, bool_out, count, next_random, opt, req, set_named, whole_arg, whole_out, Args};
 use super::expr::is_valid_symbol;
-use super::interp::{IniAnswer, IniRequest, IniTarget, Interp, OpenFor, MAX_STEM_ENTRIES, MAX_STRING, R};
+use super::interp::{IfExists, IniAnswer, IniRequest, IniTarget, Interp, OpenFor, WpsAnswer, WpsRequest, MAX_STEM_ENTRIES, MAX_STRING, R};
 use super::number::Num;
 use super::program::Program;
 use crate::loader::constants::{OS2_VERSION_MAJOR, OS2_VERSION_MINOR};
@@ -27,11 +28,19 @@ use crate::loader::constants::{OS2_VERSION_MAJOR, OS2_VERSION_MINOR};
 const MODULE: &[u8] = b"REXXUTIL";
 
 /// The REXXUTIL functions there are.
-const FUNCTIONS: [&str; 22] = [
-    "SYSBOOTDRIVE", "SYSCLS", "SYSCURPOS", "SYSCURSTATE", "SYSDRIVEMAP", "SYSDROPFUNCS", "SYSFILEDELETE",
-    "SYSFILESEARCH", "SYSFILETREE", "SYSGETEA", "SYSGETKEY", "SYSINI", "SYSLOADFUNCS", "SYSMKDIR", "SYSOS2VER",
-    "SYSPUTEA", "SYSRMDIR", "SYSSEARCHPATH", "SYSSLEEP", "SYSTEMPFILENAME", "SYSTEXTSCREENREAD",
-    "SYSTEXTSCREENSIZE",
+const FUNCTIONS: [&str; 32] = [
+    "SYSBOOTDRIVE", "SYSCLS", "SYSCOPYOBJECT", "SYSCREATEOBJECT", "SYSCREATESHADOW", "SYSCURPOS", "SYSCURSTATE",
+    "SYSDEREGISTEROBJECTCLASS", "SYSDESTROYOBJECT", "SYSDRIVEMAP", "SYSDROPFUNCS", "SYSFILEDELETE",
+    "SYSFILESEARCH", "SYSFILETREE", "SYSGETEA", "SYSGETKEY", "SYSINI", "SYSLOADFUNCS", "SYSMKDIR", "SYSMOVEOBJECT",
+    "SYSOPENOBJECT", "SYSOS2VER", "SYSPUTEA", "SYSQUERYCLASSLIST", "SYSREGISTEROBJECTCLASS", "SYSRMDIR",
+    "SYSSEARCHPATH", "SYSSETOBJECTDATA", "SYSSLEEP", "SYSTEMPFILENAME", "SYSTEXTSCREENREAD", "SYSTEXTSCREENSIZE",
+];
+/// SysOpenObject's view names (TODO(unverified): the REXX reference
+/// documents only "the view of an object"; the names are the `OPEN_*`
+/// constants' without the prefix, ICON for `OPEN_CONTENTS`).
+const VIEW_NAMES: [(&str, u32); 9] = [
+    ("DEFAULT", 0), ("ICON", 1), ("SETTINGS", 2), ("HELP", 3), ("RUNNING", 4), ("PROMPTDLG", 5),
+    ("TREE", 101), ("DETAILS", 102), ("PALETTE", 121),
 ];
 /// SysIni's markers and its error result.
 const INI_ALL: &[u8] = b"ALL:";
@@ -66,6 +75,16 @@ pub fn call(interp: &mut Interp, entry: &[u8], args: Args) -> Option<R<Vec<u8>>>
     let f: fn(&mut Interp, &[u8], Args) -> R<Vec<u8>> = match entry {
         b"SYSBOOTDRIVE" => sys_boot_drive,
         b"SYSCLS" => sys_cls,
+        b"SYSCOPYOBJECT" => |i, n, a| object_to_folder(i, n, a, |name, dest| WpsRequest::Copy { name, dest }),
+        b"SYSCREATEOBJECT" => sys_create_object,
+        b"SYSCREATESHADOW" => |i, n, a| object_to_folder(i, n, a, |name, dest| WpsRequest::Shadow { name, dest }),
+        b"SYSDEREGISTEROBJECTCLASS" => sys_deregister_object_class,
+        b"SYSDESTROYOBJECT" => sys_destroy_object,
+        b"SYSMOVEOBJECT" => |i, n, a| object_to_folder(i, n, a, |name, dest| WpsRequest::Move { name, dest }),
+        b"SYSOPENOBJECT" => sys_open_object,
+        b"SYSQUERYCLASSLIST" => sys_query_class_list,
+        b"SYSREGISTEROBJECTCLASS" => sys_register_object_class,
+        b"SYSSETOBJECTDATA" => sys_set_object_data,
         b"SYSCURPOS" => sys_cur_pos,
         b"SYSCURSTATE" => sys_cur_state,
         b"SYSGETEA" => sys_get_ea,
@@ -548,6 +567,100 @@ fn sys_temp_file_name(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
         }
         if i.host.file_info(&name).is_none() { return Ok(name); }
     }
+    Ok(Vec::new())
+}
+
+// ── Workplace Shell objects (ADR-0084 addendum) ──────────────────────────
+// Each is the PMWP call of the same purpose, its TRUE / FALSE as 1 / 0
+// (the REXX reference); an object is named by its object ID or its fully
+// qualified file name. A host without Workplace objects gives 0.
+
+/// A request's yes or no, 0 from a host without objects.
+fn wps_done(i: &mut Interp, req: WpsRequest) -> Vec<u8> {
+    bool_out(matches!(i.host.wps(req), Some(WpsAnswer::Done(true))))
+}
+
+/// SysCreateObject(classname, title, location[, setup][, option]): 1 when
+/// the object was created. `option` is what is done when its object ID
+/// is taken: "fail" (the default), "replace" or "update", by the first
+/// letter only (the REXX reference).
+fn sys_create_object(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 3, 5)?;
+    let if_exists = match opt(a, 4).and_then(|o| o.trim_ascii().first()).map(u8::to_ascii_uppercase) {
+        None | Some(b'F') => IfExists::Fail,
+        Some(b'R') => IfExists::Replace,
+        Some(b'U') => IfExists::Update,
+        Some(_) => return Err(bad(n, "the option must be fail, replace or update")),
+    };
+    let req_ = WpsRequest::Create {
+        class: req(a, 0).to_vec(), title: req(a, 1).to_vec(), location: req(a, 2).to_vec(),
+        setup: req(a, 3).to_vec(), if_exists,
+    };
+    Ok(wps_done(i, req_))
+}
+
+/// SysDestroyObject(name): 1 when the object was destroyed.
+fn sys_destroy_object(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 1, 1)?;
+    Ok(wps_done(i, WpsRequest::Destroy { name: req(a, 0).to_vec() }))
+}
+
+/// SysSetObjectData(name, setup): 1 when the object was updated.
+fn sys_set_object_data(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 2, 2)?;
+    Ok(wps_done(i, WpsRequest::SetData { name: req(a, 0).to_vec(), setup: req(a, 1).to_vec() }))
+}
+
+/// SysOpenObject(name, view, flag): 1 when a view was opened — by
+/// `_wpViewObject` (surfacing one that is open) when `flag` is TRUE, by
+/// `_wpOpen` when FALSE. The view is a number or a name of [`VIEW_NAMES`];
+/// the flag 1 / 0 or TRUE / FALSE (TODO(unverified): the words).
+fn sys_open_object(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 3, 3)?;
+    let view_arg = req(a, 1).trim_ascii();
+    let view = match VIEW_NAMES.iter().find(|(name, _)| name.as_bytes().eq_ignore_ascii_case(view_arg)) {
+        Some(&(_, v)) => v,
+        None => u32::try_from(whole_arg(i, n, a, 1, 0, 0)?).map_err(|_| bad(n, "a view was needed"))?,
+    };
+    let flag = req(a, 2).trim_ascii();
+    let resurface = if flag.eq_ignore_ascii_case(b"TRUE") || flag == b"1" { true }
+        else if flag.eq_ignore_ascii_case(b"FALSE") || flag == b"0" { false }
+        else { return Err(bad(n, "the flag must be TRUE or FALSE")) };
+    Ok(wps_done(i, WpsRequest::Open { name: req(a, 0).to_vec(), view, resurface }))
+}
+
+/// SysMoveObject, SysCopyObject, SysCreateShadow(nameofObject,
+/// nameofDest): 1 when the object was moved, copied or shadowed into the
+/// folder.
+fn object_to_folder(i: &mut Interp, n: &[u8], a: Args, make: fn(Vec<u8>, Vec<u8>) -> WpsRequest) -> R<Vec<u8>> {
+    count(n, a, 2, 2)?;
+    Ok(wps_done(i, make(req(a, 0).to_vec(), req(a, 1).to_vec())))
+}
+
+/// SysRegisterObjectClass(classname, modulename): 1 when registered.
+fn sys_register_object_class(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 2, 2)?;
+    Ok(wps_done(i, WpsRequest::Register { class: req(a, 0).to_vec(), module: req(a, 1).to_vec() }))
+}
+
+/// SysDeregisterObjectClass(classname): 1 when deregistered.
+fn sys_deregister_object_class(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 1, 1)?;
+    Ok(wps_done(i, WpsRequest::Deregister { class: req(a, 0).to_vec() }))
+}
+
+/// SysQueryClassList(stem): the registered classes into the stem, each
+/// entry the class's name, a blank and its module's (TODO(unverified):
+/// the reference's example shows only the entries' count and names).
+fn sys_query_class_list(i: &mut Interp, n: &[u8], a: Args) -> R<Vec<u8>> {
+    count(n, a, 1, 1)?;
+    let stem = stem_arg(n, a, 0)?;
+    let classes = match i.host.wps(WpsRequest::Classes) {
+        Some(WpsAnswer::Classes(list)) => list,
+        _ => Vec::new(),
+    };
+    let items = classes.into_iter().map(|(class, module)| [class.as_slice(), b" ", module.as_slice()].concat()).collect();
+    fill_stem(i, &stem, items)?;
     Ok(Vec::new())
 }
 

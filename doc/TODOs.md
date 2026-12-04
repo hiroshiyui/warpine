@@ -112,7 +112,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 ## Application compatibility
 
-- [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153); REXXUTIL's WPS object functions, `SysWaitNamedPipe`, `SysGetMessage`, `SysGetKey` under RexxStart; `TRACE ?`; a separate error output.
+- [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153); REXXUTIL's `SysSaveObject` (with `WinSaveObject`) and `SysSetIcon`, `SysWaitNamedPipe`, `SysGetMessage`, `SysGetKey` under RexxStart; `TRACE ?`; a separate error output.
 
 ## Development toolchain
 

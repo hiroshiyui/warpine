@@ -124,10 +124,23 @@ R2 adds these.
   - no `key`, or a `key` of `'DELETE:'`, deletes the application;
   - a `val` of `'DELETE:'` deletes the key;
   - a `val` sets the key, and no `val` queries it.
-- **Not here:** the Workplace Shell functions (`SysCreateObject` …), `SysWaitNamedPipe`, `SysGetMessage`, `SysQueryClassList`.
+- **Not here:** the Workplace Shell functions (`SysCreateObject` …, since added: addendum 2026-12-05), `SysWaitNamedPipe`, `SysGetMessage`, `SysQueryClassList`.
 - **Unverified (Warpine's own):**
   - a missing EA reading as an empty value;
   - `SysCurPos` clamping to the screen;
   - `SysGetKey` under RexxStart giving `''`;
   - deleting what is not there being `'ERROR:'`.
 
+## Addendum (2026-12-05): REXXUTIL's Workplace Shell functions
+
+- **What.** `SysCreateObject`, `SysDestroyObject`, `SysSetObjectData`, `SysOpenObject`, `SysMoveObject`, `SysCopyObject`, `SysCreateShadow`, `SysRegisterObjectClass`, `SysDeregisterObjectClass` and `SysQueryClassList`, as the *REXX Reference* (os2.kr) describes them: each is the PMWP call of the same purpose (ADR-0130, ADR-0162), its TRUE / FALSE given as 1 / 0. An object or a destination folder is named by its object ID or its fully qualified file name, resolved as `WinQueryObject` resolves it. `SysCreateObject`'s `option` is "fail" (the default), "replace" or "update", by the first letter.
+- **How.**
+  - **One host method.** `Host::wps` takes a `WpsRequest`; its default (a host without objects) makes every function give 0 and `SysQueryClassList` an empty stem.
+  - **One implementation.** `pmwp_objects.rs`'s `Workplace` holds the object calls by name rather than by guest pointer: the session's state, the codepage and how to start the shell. The PM calls read their strings and call it; so do both REXX hosts (`Workplace::rexx`).
+  - **Starting the shell from CMD.EXE.** The built-in CMD.EXE has no guest program, so it starts `WPSHELL.EXE` with its own environment, current directories and the session's pipe directory (`CmdShell::start_session_program`). It shares `process::start_session_process` with the program's start.
+- **Not here:** `SysSaveObject` (no `WinSaveObject` yet) and `SysSetIcon`.
+- **Unverified (Warpine's own):**
+  - `SysOpenObject`'s view names (`DEFAULT`, `ICON`, `SETTINGS`, `HELP`, `RUNNING`, `PROMPTDLG`, `TREE`, `DETAILS`, `PALETTE`; the reference documents only "the view of an object") and its flag's words `TRUE` / `FALSE` beside 1 / 0;
+  - `SysQueryClassList`'s entries as the class's name, a blank and its module's (the reference's example shows only the names);
+  - an option other than fail / replace / update, or a flag other than these, being Error 40.
+- **Tests:** `rexx.rs`'s `rexxutil_workplace_objects` (through a test host), `pmwp_objects.rs`'s `rexx_requests_work_on_the_records`, and `rexxwps.cmd` in `workplace_shell_process_carries_out_object_calls` (14 checks: the records without a shell, then `SysOpenObject` starting the shell from CMD.EXE, which moves, copies and shadows).

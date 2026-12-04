@@ -26,7 +26,7 @@ mod tests {
     use std::collections::{HashMap, VecDeque};
 
     use super::embed::*;
-    use super::interp::{run_program, CallType, Host, HostEntry, IniAnswer, IniRequest, IniTarget, RexxError, SockAddr, SockCall, SockReply};
+    use super::interp::{run_program, CallType, Host, HostEntry, IfExists, IniAnswer, IniRequest, IniTarget, RexxError, WpsAnswer, WpsRequest, SockAddr, SockCall, SockReply};
     use crate::loader::clock::LocalTime;
 
     /// A host that records SAY's lines and the commands, gives input
@@ -58,6 +58,10 @@ mod tests {
         keys: VecDeque<(u8, u8)>,
         cursor: (u16, u16),
         cursor_on: Option<bool>,
+        /// Workplace Shell requests made; `None` answers as a host
+        /// without objects (the default), else every request succeeds.
+        wps_log: Vec<WpsRequest>,
+        wps_objects: bool,
         /// rxSock: the calls made and the replies to give, in turn.
         sock_calls: Vec<SockCall>,
         sock_replies: VecDeque<SockReply>,
@@ -128,6 +132,14 @@ mod tests {
             if name == b"C:\\NONE" { return 2; }
             self.eas.insert((name.to_vec(), ea.to_vec()), value.to_vec());
             0
+        }
+        fn wps(&mut self, req: WpsRequest) -> Option<WpsAnswer> {
+            self.wps_log.push(req.clone());
+            if !self.wps_objects { return None; }
+            Some(match req {
+                WpsRequest::Classes => WpsAnswer::Classes(vec![(b"WPObject".to_vec(), b"PMWP".to_vec()), (b"MyClass".to_vec(), b"MYDLL".to_vec())]),
+                _ => WpsAnswer::Done(true),
+            })
         }
         fn ini(&mut self, req: IniRequest) -> Option<IniAnswer> {
             self.ini_log.push(req.clone());
@@ -472,6 +484,36 @@ mod tests {
         assert!(matches!(&h.ini_log[5], IniRequest::DeleteKey { .. }));
         assert!(matches!(&h.ini_log[7], IniRequest::DeleteApp { .. }));
         assert_eq!(error("x = SysIni()").0, 40, "an application is needed");
+    }
+
+    /// The Workplace Shell object functions go to the host as requests,
+    /// their TRUE / FALSE as 1 / 0; a host without objects gives 0.
+    #[test]
+    fn rexxutil_workplace_objects() {
+        let src = "say SysCreateObject('WPFolder', 'Box', '<WP_DESKTOP>', 'OBJECTID=<BOX>', 'Update') \
+                   SysCreateObject('WPProgram', 'P', 'C:\\') SysCreateObject('WPProgram', 'P', 'C:\\', , 'r')\n\
+                   say SysSetObjectData('<BOX>', 'NOMOVE=YES') SysOpenObject('<BOX>', 'settings', 'TRUE') \
+                   SysOpenObject('<BOX>', 102, 0) SysMoveObject('<BOX>', '<WP_TOOLS>') SysCopyObject('<A>', '<B>') \
+                   SysCreateShadow('<A>', 'C:\\DIR') SysDestroyObject('<BOX>')\n\
+                   say SysRegisterObjectClass('MyClass', 'MYDLL') SysDeregisterObjectClass('MyClass')\n\
+                   call SysQueryClassList 'list.'; say list.0 list.2";
+        let mut h = TestHost { wps_objects: true, ..Default::default() };
+        if let Err(e) = run_with(&mut h, src, "") { panic!("{e:?}"); }
+        assert_eq!(h.out, ["1 1 1", "1 1 1 1 1 1 1", "1 1", "2 MyClass MYDLL"]);
+        let b = |s: &str| s.as_bytes().to_vec();
+        assert_eq!(h.wps_log[0], WpsRequest::Create { class: b("WPFolder"), title: b("Box"), location: b("<WP_DESKTOP>"),
+                                                       setup: b("OBJECTID=<BOX>"), if_exists: IfExists::Update });
+        assert!(matches!(&h.wps_log[1], WpsRequest::Create { if_exists: IfExists::Fail, setup, .. } if setup.is_empty()));
+        assert!(matches!(&h.wps_log[2], WpsRequest::Create { if_exists: IfExists::Replace, .. }));
+        assert_eq!(h.wps_log[4], WpsRequest::Open { name: b("<BOX>"), view: 2, resurface: true });
+        assert_eq!(h.wps_log[5], WpsRequest::Open { name: b("<BOX>"), view: 102, resurface: false });
+        assert_eq!(h.wps_log[6], WpsRequest::Move { name: b("<BOX>"), dest: b("<WP_TOOLS>") });
+        assert_eq!(h.wps_log[8], WpsRequest::Shadow { name: b("<A>"), dest: b("C:\\DIR") });
+        assert_eq!(say("say SysCreateObject('WPFolder', 'Box', '<WP_DESKTOP>') SysDestroyObject('<BOX>'); \
+                        call SysQueryClassList 'l'; say l.0"), ["0 0", "0"], "a host without objects");
+        assert_eq!(error("x = SysCreateObject('WPFolder', 'Box', '<WP_DESKTOP>', '', 'keep')").0, 40);
+        assert_eq!(error("x = SysOpenObject('<BOX>', 'ICON', 'maybe')").0, 40);
+        assert_eq!(error("x = SysMoveObject('<BOX>')").0, 40);
     }
 
     /// The screen, keyboard and EA functions go to the host.

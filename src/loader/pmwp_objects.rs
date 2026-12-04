@@ -23,6 +23,7 @@ use super::vfs::DriveManager;
 use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_LOCATIONS, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
                        APP_PENDING, APP_CLASSES, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
 use super::Loader;
+use super::rexx::interp::{IfExists, WpsAnswer, WpsRequest};
 
 /// The SDK's Workplace classes (`libwps`, ADR-0129), registered from the
 /// start in every process that links them: `WinEnumObjectClasses` lists
@@ -315,6 +316,25 @@ impl Store<'_> {
     }
 }
 
+/// What starts the Workplace Shell program for a call that needs one:
+/// the program's OS/2 path in, the flag saying whether it still runs out
+/// ([`super::process::start_session_process`]).
+pub(crate) trait ShellStarter: Fn(&str) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>> {}
+impl<F: Fn(&str) -> Option<std::sync::Arc<std::sync::atomic::AtomicBool>>> ShellStarter for F {}
+
+/// The Workplace objects of a process's session, by name rather than by
+/// guest pointers: the `Win*Object` calls read their strings and come
+/// here, and so does REXXUTIL (`SysCreateObject` …, ADR-0084 addendum),
+/// which has no guest memory to read from when CMD.EXE runs it.
+pub(crate) struct Workplace<'a, S: ShellStarter> {
+    pub shared: &'a super::SharedState,
+    /// The process codepage: file names' keys upper-case only its
+    /// single-byte characters.
+    pub cp: u32,
+    /// How this process starts a shell ([`SHELL_PROGRAM`]).
+    pub start: S,
+}
+
 impl Loader {
     /// A guest string (at most `MAX_STRING` bytes), never from Warpine's
     /// protected memory; empty for NULL.
@@ -331,12 +351,10 @@ impl Loader {
         None
     }
 
-    /// Run `f` over the user profile, locked (profiles before drives).
-    fn with_wps_store<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
-        let profiles = self.shared.profiles.lock_or_recover();
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        let cp = self.process_codepage();
-        f(&Store { profiles: &profiles, dm: &dm, cp, cache: Default::default() })
+    /// This process's Workplace objects: its codepage, and a shell started
+    /// as a session process with this program's environment.
+    pub(crate) fn workplace(&self) -> Workplace<'_, impl ShellStarter + '_> {
+        Workplace { shared: &self.shared, cp: self.process_codepage(), start: move |p: &str| self.start_session_program(p) }
     }
 
     /// After `DosMove` of `old` to `new` (fully qualified): the file
@@ -347,31 +365,13 @@ impl Loader {
     pub(crate) fn wps_files_moved(&self, old: &str, new: &str) {
         let cp = self.process_codepage();
         let (old, new) = (super::codepage::cp_encode(old, cp), super::codepage::cp_encode(new, cp));
-        self.with_wps_store(|s| s.follow_move(&old, &new));
+        self.workplace().with_store(|s| s.follow_move(&old, &new));
     }
 
-    /// WinQueryObject(PCSZ pszObjectID) -> HOBJECT: the handle of the
-    /// stored object an object ID (`<NAME>`) names; or, for the fully
-    /// qualified name of a file or directory that exists, its file
-    /// object's handle, given at the first request and kept (the Reference:
-    /// "the fully qualified filename of any file or directory").
-    /// NULLHANDLE when it names nothing.
+    /// WinQueryObject(PCSZ pszObjectID) -> HOBJECT: as [`Workplace::query_object`].
     pub fn win_query_object(&self, psz_id: u32) -> u32 {
-        let Some(id) = self.wps_string(psz_id).filter(|i| !i.is_empty()) else { return 0 };
-        if id.first() == Some(&b'<') {
-            if let Some(h) = self.with_wps_store(|s| s.by_id(&id)) { return h; }
-            // A system folder's ID names its directory once it exists
-            // (libwps makes the desktop when it is first asked for).
-            let Some(&(_, path)) = SYSTEM_FOLDER_IDS.iter().find(|(name, _)| name.as_bytes() == id.as_slice()) else { return 0 };
-            let exists = self.shared.drive_mgr.lock_or_recover().query_path_info(path, super::constants::FIL_STANDARD).is_ok();
-            return if exists { self.with_wps_store(|s| s.file_handle(path.as_bytes()).unwrap_or(0)) } else { 0 };
-        }
-        // A fully qualified name ("X:\..."), of something that exists.
-        if !(id.len() >= 3 && id[0].is_ascii_alphabetic() && id[1] == b':' && id[2] == b'\\') { return 0; }
-        let name = super::codepage::cp_decode(&id, self.process_codepage());
-        let exists = self.shared.drive_mgr.lock_or_recover().query_path_info(&name, super::constants::FIL_STANDARD).is_ok();
-        if !exists { return 0; }
-        self.with_wps_store(|s| s.file_handle(&id).unwrap_or(0))
+        let Some(id) = self.wps_string(psz_id) else { return 0 };
+        self.workplace().query_object(&id)
     }
 
     /// WinQueryObjectPath(HOBJECT, PSZ pszPathname, ULONG ulSize) -> BOOL:
@@ -381,10 +381,145 @@ impl Loader {
     /// buffer too small (TODO(unverified): nothing is written then).
     pub fn win_query_object_path(&self, h: u32, psz: u32, cb: u32) -> u32 {
         if h >> 16 != FILE_HANDLE_CLASS || psz == 0 { return 0; }
-        let Some(mut path) = self.with_wps_store(|s| s.file_path(h)) else { return 0 };
+        let Some(mut path) = self.workplace().with_store(|s| s.file_path(h)) else { return 0 };
         if path.len() + 1 > cb as usize { return 0; }
         path.push(0);
         self.guest_write_bytes(psz, &path).is_some() as u32
+    }
+
+    /// WinOpenObject(HOBJECT, ulView, fFlags) -> BOOL: as [`Workplace::open_object`].
+    pub fn win_open_object(&self, h: u32, view: u32, flags: u32) -> u32 {
+        self.workplace().open_object(h, view, flags != 0) as u32
+    }
+
+    /// WinMoveObject(hObjectofObject, hObjectofDest, ulReserved) ->
+    /// HOBJECT: as [`Workplace::move_object`]; `ulReserved` is ignored.
+    pub fn win_move_object(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+        self.workplace().move_object(h, dest)
+    }
+
+    /// WinCopyObject(hObjectofObject, hObjectofDest, ulReserved) ->
+    /// HOBJECT: as [`Workplace::copy_object`].
+    pub fn win_copy_object(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+        self.workplace().copy_object(h, dest)
+    }
+
+    /// WinCreateShadow(hObjectofObject, hObjectofDest, ulReserved) ->
+    /// HOBJECT: as [`Workplace::create_shadow`].
+    pub fn win_create_shadow(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+        self.workplace().create_shadow(h, dest)
+    }
+
+    /// WinCreateObject(pszClassName, pszTitle, pszSetupString, pszLocation,
+    /// ulFlags) -> HOBJECT: as [`Workplace::create_object`].
+    pub fn win_create_object(&self, p_class: u32, p_title: u32, p_setup: u32, p_location: u32, flags: u32) -> u32 {
+        let (Some(class), Some(title), Some(setup_string), Some(location)) =
+            (self.wps_string(p_class), self.wps_string(p_title), self.wps_string(p_setup), self.wps_string(p_location))
+            else { return 0 };
+        self.workplace().create_object(&class, &title, &setup_string, &location, flags)
+    }
+
+    /// WinDestroyObject(HOBJECT) -> BOOL: as [`Workplace::destroy_object`].
+    pub fn win_destroy_object(&self, h: u32) -> u32 {
+        self.workplace().destroy_object(h) as u32
+    }
+
+    /// WinSetObjectData(HOBJECT, pszSetupString) -> BOOL: as
+    /// [`Workplace::set_object_data`].
+    pub fn win_set_object_data(&self, h: u32, p_setup: u32) -> u32 {
+        let Some(setup_string) = self.wps_string(p_setup) else { return 0 };
+        self.workplace().set_object_data(h, &setup_string) as u32
+    }
+
+    /// WinRegisterObjectClass(pszClassName, pszModName) -> BOOL: as
+    /// [`Workplace::register_class`].
+    pub fn win_register_object_class(&self, p_class: u32, p_module: u32) -> u32 {
+        let (Some(class), Some(module)) = (self.wps_string(p_class), self.wps_string(p_module)) else { return 0 };
+        self.workplace().register_class(&class, &module) as u32
+    }
+
+    /// WinDeregisterObjectClass(pszClassName) -> BOOL: as
+    /// [`Workplace::deregister_class`].
+    pub fn win_deregister_object_class(&self, p_class: u32) -> u32 {
+        let Some(class) = self.wps_string(p_class) else { return 0 };
+        self.workplace().deregister_class(&class) as u32
+    }
+
+    /// WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pSize) -> BOOL: the
+    /// registered classes, the SDK's first, as a chain of `OBJCLASS` (the
+    /// last `pNext` NULL) followed by their names, all inside the caller's
+    /// buffer. A NULL buffer gives the size needed in `*pSize`; a buffer
+    /// smaller than that gives FALSE with the size needed in `*pSize`
+    /// (TODO(unverified): the Reference says only that a NULL buffer
+    /// returns the size).
+    pub fn win_enum_object_classes(&self, p_buf: u32, p_size: u32) -> u32 {
+        if p_size == 0 { return 0; }
+        let list = self.workplace().classes();
+        let strings: u32 = list.iter().map(|(c, m)| (c.len() + m.len() + 2) as u32).sum();
+        let needed = list.len() as u32 * OBJCLASS_SIZE + strings;
+        if p_buf == 0 {
+            return self.guest_write::<u32>(p_size, needed).is_some() as u32;
+        }
+        let Some(have) = self.guest_read::<u32>(p_size) else { return 0 };
+        if have < needed || p_buf.checked_add(needed).is_none() {
+            self.guest_write::<u32>(p_size, needed);
+            return 0;
+        }
+        let mut out = vec![0u8; needed as usize];
+        let mut text = list.len() * OBJCLASS_SIZE as usize;
+        for (i, (class, module)) in list.iter().enumerate() {
+            let at = i * OBJCLASS_SIZE as usize;
+            let next = if i + 1 < list.len() { p_buf + (at as u32 + OBJCLASS_SIZE) } else { 0 };
+            out[at..at + 4].copy_from_slice(&next.to_le_bytes());
+            for (field, name) in [(4, class), (8, module)] {
+                out[at + field..at + field + 4].copy_from_slice(&(p_buf + text as u32).to_le_bytes());
+                out[text..text + name.len()].copy_from_slice(name);
+                text += name.len() + 1;
+            }
+        }
+        self.guest_write_bytes(p_buf, &out).is_some() as u32
+    }
+}
+
+impl<S: ShellStarter> Workplace<'_, S> {
+    /// Run `f` over the user profile, locked (profiles before drives).
+    fn with_store<T>(&self, f: impl FnOnce(&Store) -> T) -> T {
+        let profiles = self.shared.profiles.lock_or_recover();
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        f(&Store { profiles: &profiles, dm: &dm, cp: self.cp, cache: Default::default() })
+    }
+
+    /// Whether the process is ending (its calls stop waiting).
+    fn stopping(&self) -> bool {
+        self.shared.exit_requested.load(std::sync::atomic::Ordering::Relaxed) || self.shared.threads.exit_list_stops_caller()
+    }
+
+    /// Whether this process is the Workplace Shell (ADR-0162).
+    fn is_shell(&self) -> bool { self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) }
+
+    /// Whether the fully qualified `name` exists on a drive; a directory
+    /// when `directory`.
+    fn exists(&self, name: &[u8], directory: bool) -> bool {
+        let name = super::codepage::cp_decode(name, self.cp);
+        self.shared.drive_mgr.lock_or_recover().query_path_info(&name, super::constants::FIL_STANDARD)
+            .is_ok_and(|st| !directory || st.attributes.contains(super::vfs::FileAttribute::DIRECTORY))
+    }
+
+    /// The handle an object ID (`<NAME>`) of a stored object names; or, for
+    /// the fully qualified name of a file or directory that exists, its
+    /// file object's handle, given at the first request and kept (the
+    /// Reference: "the fully qualified filename of any file or
+    /// directory"). NULLHANDLE when it names nothing.
+    pub fn query_object(&self, id: &[u8]) -> u32 {
+        if id.first() == Some(&b'<') {
+            if let Some(h) = self.with_store(|s| s.by_id(id)) { return h; }
+            // A system folder's ID names its directory once it exists
+            // (libwps makes the desktop when it is first asked for).
+            let Some(&(_, path)) = SYSTEM_FOLDER_IDS.iter().find(|(name, _)| name.as_bytes() == id) else { return 0 };
+            return if self.exists(path.as_bytes(), false) { self.with_store(|s| s.file_handle(path.as_bytes()).unwrap_or(0)) } else { 0 };
+        }
+        if !is_fully_qualified(id) || !self.exists(id, false) { return 0; }
+        self.with_store(|s| s.file_handle(id).unwrap_or(0))
     }
 
     /// Send a request to the Workplace Shell process and give its answer
@@ -392,10 +527,10 @@ impl Loader {
     /// so the call is carried out here (ADR-0130). A shell that does not
     /// answer within [`SHELL_TIMEOUT`] makes the call fail (`Some(0)`).
     fn shell_call(&self, op: u32, a: u32, b: u32, strings: [&[u8]; 4]) -> Option<u32> {
-        if self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) { return None; }
+        if self.is_shell() { return None; }
         let path = self.shared.npipes.lock_or_recover().socket_path(WPS_PIPE).ok()?;
         let deadline = std::time::Instant::now() + SHELL_TIMEOUT;
-        let late = || std::time::Instant::now() >= deadline || self.shutting_down();
+        let late = || std::time::Instant::now() >= deadline || self.stopping();
         let end = loop {
             match super::npipe::open_client(&path, WPS_PIPE) {
                 Ok(c) => break c,
@@ -414,41 +549,37 @@ impl Loader {
         }
     }
 
-    /// WinOpenObject(HOBJECT, ulView, fFlags) -> BOOL: a view of the object
-    /// opened (or surfaced) by the Workplace Shell process (ADR-0162):
-    /// `wpViewObject` with `fFlags`, else `wpOpen`, as the Reference says.
-    /// When no shell runs, the call starts one ([`Self::with_started_shell`]);
-    /// FALSE when none can start, and in the shell itself, whose program
-    /// opens views through `libwps` directly.
-    pub fn win_open_object(&self, h: u32, view: u32, flags: u32) -> u32 {
-        if h == 0 { return 0; }
-        self.shell_needed(SHELL_OPEN, h, view | if flags != 0 { 1 << 31 } else { 0 })
+    /// A view of the object opened (or surfaced) by the Workplace Shell
+    /// process (ADR-0162): `wpViewObject` when `resurface`, else `wpOpen`,
+    /// as the Reference says. When no shell runs, the call starts one
+    /// ([`Self::with_started_shell`]); false when none can start, and in
+    /// the shell itself, whose program opens views through `libwps`
+    /// directly.
+    pub fn open_object(&self, h: u32, view: u32, resurface: bool) -> bool {
+        if h == 0 { return false; }
+        self.shell_needed(SHELL_OPEN, h, view | if resurface { 1 << 31 } else { 0 }) != 0
     }
 
-    /// WinMoveObject(hObjectofObject, hObjectofDest, ulReserved) ->
-    /// HOBJECT: the object moved into the folder `dest` by the Workplace
-    /// Shell process (`wpMoveObject`), started when none runs. Its handle
+    /// The object moved into the folder `dest` by the Workplace Shell
+    /// process (`wpMoveObject`), started when none runs. Its handle
     /// afterwards, which changes for a file (its path's handle); NULLHANDLE
     /// when it cannot move, `dest` is no folder, or no shell serves — and
     /// in the shell itself, whose program calls `wpMoveObject` directly.
-    pub fn win_move_object(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+    pub fn move_object(&self, h: u32, dest: u32) -> u32 {
         if h == 0 || dest == 0 { return 0; }
         self.shell_needed(SHELL_MOVE, h, dest)
     }
 
-    /// WinCopyObject(hObjectofObject, hObjectofDest, ulReserved) ->
-    /// HOBJECT: a copy of the object made in the folder `dest` by the
-    /// Workplace Shell process (`wpCopyObject`); as [`Self::win_move_object`].
-    pub fn win_copy_object(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+    /// A copy of the object made in the folder `dest` by the Workplace
+    /// Shell process (`wpCopyObject`); as [`Self::move_object`].
+    pub fn copy_object(&self, h: u32, dest: u32) -> u32 {
         if h == 0 || dest == 0 { return 0; }
         self.shell_needed(SHELL_COPY, h, dest)
     }
 
-    /// WinCreateShadow(hObjectofObject, hObjectofDest, ulReserved) ->
-    /// HOBJECT: a shadow of the object made in the folder `dest` by the
-    /// Workplace Shell process (`wpCreateShadowObject`); as
-    /// [`Self::win_move_object`].
-    pub fn win_create_shadow(&self, h: u32, dest: u32, _reserved: u32) -> u32 {
+    /// A shadow of the object made in the folder `dest` by the Workplace
+    /// Shell process (`wpCreateShadowObject`); as [`Self::move_object`].
+    pub fn create_shadow(&self, h: u32, dest: u32) -> u32 {
         if h == 0 || dest == 0 { return 0; }
         self.shell_needed(SHELL_SHADOW, h, dest)
     }
@@ -457,7 +588,7 @@ impl Loader {
     /// it, started first when none runs ([`Self::with_started_shell`]); 0
     /// when none serves, and in the shell's own process.
     fn shell_needed(&self, op: u32, a: u32, b: u32) -> u32 {
-        if self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) { return 0; }
+        if self.is_shell() { return 0; }
         let call = || self.shell_call(op, a, b, [b"", b"", b"", b""]);
         call().or_else(|| self.with_started_shell(call)).unwrap_or(0)
     }
@@ -481,12 +612,12 @@ impl Loader {
         let alive = started.as_ref().map(|s| s.alive.load(std::sync::atomic::Ordering::SeqCst));
         if shell_start(alive) == ShellStart::Start {
             let left_behind = socket();
-            let alive = self.start_session_program(SHELL_PROGRAM)?;
+            let alive = (self.start)(SHELL_PROGRAM)?;
             *started = Some(StartedShell { alive, deadline: std::time::Instant::now() + SHELL_START_TIMEOUT, left_behind });
         }
         let (deadline, left_behind) = started.as_ref().map(|s| (s.deadline, s.left_behind))?;
         while socket().is_none() || socket() == left_behind {
-            if std::time::Instant::now() >= deadline || self.shutting_down() {
+            if std::time::Instant::now() >= deadline || self.stopping() {
                 log::warn!("the Workplace Shell did not serve {WPS_PIPE} in time");
                 return None;
             }
@@ -495,31 +626,28 @@ impl Loader {
         call()
     }
 
-    /// WinCreateObject(pszClassName, pszTitle, pszSetupString, pszLocation,
-    /// ulFlags) -> HOBJECT: a new object of the class, made when a process
-    /// first asks for it (ADR-0130). An object ID in the setup string that
-    /// a stored object has already: `CO_FAILIFEXISTS` (and an unknown
-    /// flag) gives NULLHANDLE, `CO_UPDATEIFEXISTS` queues the title and
-    /// setup for that object and gives its handle, `CO_REPLACEIFEXISTS`
-    /// destroys it first. The location, when it names a folder, is recorded
-    /// as the object's (ADR-0130 addendum). Carets at the end of the title are dropped (the
-    /// setup-string format cannot follow them with another item).
-    pub fn win_create_object(&self, p_class: u32, p_title: u32, p_setup: u32, p_location: u32, flags: u32) -> u32 {
-        let (Some(class), Some(title), Some(setup_string)) =
-            (self.wps_string(p_class), self.wps_string(p_title), self.wps_string(p_setup)) else { return 0 };
-        let Some(location) = self.wps_string(p_location) else { return 0 };
-        if let Some(h) = self.shell_call(SHELL_CREATE, flags, 0, [&class, &title, &setup_string, &location]) { return h; }
-        let Some(record) = setup::new_record(&class) else { return 0 };
+    /// A new object of the class, made when a process first asks for it
+    /// (ADR-0130). An object ID in the setup string that a stored object
+    /// has already: `CO_FAILIFEXISTS` (and an unknown flag) gives
+    /// NULLHANDLE, `CO_UPDATEIFEXISTS` queues the title and setup for that
+    /// object and gives its handle, `CO_REPLACEIFEXISTS` destroys it
+    /// first. The location, when it names a folder, is recorded as the
+    /// object's (ADR-0130 addendum). Carets at the end of the title are
+    /// dropped (the setup-string format cannot follow them with another
+    /// item).
+    pub fn create_object(&self, class: &[u8], title: &[u8], setup_string: &[u8], location: &[u8], flags: u32) -> u32 {
+        if let Some(h) = self.shell_call(SHELL_CREATE, flags, 0, [class, title, setup_string, location]) { return h; }
+        let Some(record) = setup::new_record(class) else { return 0 };
         // The title first, so the setup string's own TITLE (later) wins.
         let mut queued = Vec::new();
         if !title.is_empty() {
             queued.extend_from_slice(b"TITLE=");
-            queued.extend(setup::title_value(&title));
+            queued.extend(setup::title_value(title));
         }
-        let queued = setup::append(&queued, &setup_string);
-        let id = setup::scan(&setup_string, b"OBJECTID").filter(|i| !i.is_empty());
-        let folder = self.folder_handle(&location);
-        self.with_wps_store(|s| {
+        let queued = setup::append(&queued, setup_string);
+        let id = setup::scan(setup_string, b"OBJECTID").filter(|i| !i.is_empty());
+        let folder = self.folder_handle(location);
+        self.with_store(|s| {
             if let Some(old) = id.as_deref().and_then(|i| s.by_id(i)) {
                 match flags {
                     CO_UPDATEIFEXISTS => return if s.queue(old, &queued) { old } else { 0 },
@@ -548,104 +676,104 @@ impl Loader {
     /// fully qualified name of a directory; `None` for anything else.
     fn folder_handle(&self, location: &[u8]) -> Option<u32> {
         if location.first() == Some(&b'<') {
-            if let Some(h) = self.with_wps_store(|s| s.by_id(location)) {
+            if let Some(h) = self.with_store(|s| s.by_id(location)) {
                 return (h >> 16 == setup::FILE_HANDLE_CLASS).then_some(h);
             }
             let &(_, path) = SYSTEM_FOLDER_IDS.iter().find(|(name, _)| name.as_bytes() == location)?;
-            return self.with_wps_store(|s| s.file_handle(path.as_bytes()));
+            return self.with_store(|s| s.file_handle(path.as_bytes()));
         }
-        if !(location.len() >= 3 && location[0].is_ascii_alphabetic() && location[1] == b':' && location[2] == b'\\') { return None; }
-        let name = super::codepage::cp_decode(location, self.process_codepage());
-        let directory = self.shared.drive_mgr.lock_or_recover().query_path_info(&name, super::constants::FIL_STANDARD)
-            .is_ok_and(|st| st.attributes.contains(super::vfs::FileAttribute::DIRECTORY));
-        if !directory { return None; }
-        self.with_wps_store(|s| s.file_handle(location))
+        if !is_fully_qualified(location) || !self.exists(location, true) { return None; }
+        self.with_store(|s| s.file_handle(location))
     }
 
-    /// WinDestroyObject(HOBJECT) -> BOOL: the stored object removed, with
-    /// what was queued for it and its IDs; FALSE when there is none. A
-    /// process that has it awake keeps its copy until it frees it.
-    pub fn win_destroy_object(&self, h: u32) -> u32 {
-        if let Some(ok) = self.shell_call(SHELL_DESTROY, h, 0, [b"", b"", b"", b""]) { return ok; }
-        self.with_wps_store(|s| s.destroy(h)) as u32
+    /// The stored object removed, with what was queued for it and its IDs;
+    /// false when there is none. A process that has it awake keeps its copy
+    /// until it frees it.
+    pub fn destroy_object(&self, h: u32) -> bool {
+        if let Some(ok) = self.shell_call(SHELL_DESTROY, h, 0, [b"", b"", b"", b""]) { return ok != 0; }
+        self.with_store(|s| s.destroy(h))
     }
 
-    /// WinSetObjectData(HOBJECT, pszSetupString) -> BOOL: the setup string
-    /// queued for the stored object; `libwps` applies it (`wpSetup`) when a
-    /// process next asks for the object. FALSE when there is no object.
-    pub fn win_set_object_data(&self, h: u32, p_setup: u32) -> u32 {
-        let Some(setup_string) = self.wps_string(p_setup) else { return 0 };
-        if let Some(ok) = self.shell_call(SHELL_SET_DATA, h, 0, [&setup_string, b"", b"", b""]) { return ok; }
-        self.with_wps_store(|s| s.stored(h) && s.queue(h, &setup_string)) as u32
+    /// The setup string queued for the stored object; `libwps` applies it
+    /// (`wpSetup`) when a process next asks for the object. False when
+    /// there is no object.
+    pub fn set_object_data(&self, h: u32, setup_string: &[u8]) -> bool {
+        if let Some(ok) = self.shell_call(SHELL_SET_DATA, h, 0, [setup_string, b"", b"", b""]) { return ok != 0; }
+        self.with_store(|s| s.stored(h) && s.queue(h, setup_string))
     }
 
-    /// WinRegisterObjectClass(pszClassName, pszModName) -> BOOL: the class
-    /// recorded as held by the module (the DLL), for `libwps` to load
-    /// (`somFindClsInFile`) when a process needs it and has not got it. The
-    /// Reference: the DLL need not be present yet. A class registered
-    /// again takes the new module. FALSE for an empty or overlong name, a
-    /// control character, one of the SDK's own classes, or more than
-    /// [`MAX_CLASSES`] (TODO(unverified): Warpine's choices).
-    pub fn win_register_object_class(&self, p_class: u32, p_module: u32) -> u32 {
-        let (Some(class), Some(module)) = (self.wps_string(p_class), self.wps_string(p_module)) else { return 0 };
+    /// The class recorded as held by the module (the DLL), for `libwps` to
+    /// load (`somFindClsInFile`) when a process needs it and has not got
+    /// it. The Reference: the DLL need not be present yet. A class
+    /// registered again takes the new module. False for an empty or
+    /// overlong name, a control character, one of the SDK's own classes,
+    /// or more than [`MAX_CLASSES`] (TODO(unverified): Warpine's choices).
+    pub fn register_class(&self, class: &[u8], module: &[u8]) -> bool {
         let valid = |n: &[u8]| !n.is_empty() && n.len() <= MAX_CLASS_NAME && !n.iter().any(|b| b.is_ascii_control());
-        if !valid(&class) || !valid(&module) || BUILTIN_CLASSES.iter().any(|b| b.as_bytes() == class.as_slice()) {
-            return 0;
+        if !valid(class) || !valid(module) || BUILTIN_CLASSES.iter().any(|b| b.as_bytes() == class) {
+            return false;
         }
-        self.with_wps_store(|s| {
+        self.with_store(|s| {
             let known = s.registered_classes();
-            if known.len() >= MAX_CLASSES && !known.iter().any(|(c, _)| *c == class) { return false; }
-            let mut value = module.clone();
+            if known.len() >= MAX_CLASSES && !known.iter().any(|(c, _)| c == class) { return false; }
+            let mut value = module.to_vec();
             value.push(0);
-            s.put(APP_CLASSES, &class, Some(&value))
-        }) as u32
+            s.put(APP_CLASSES, class, Some(&value))
+        })
     }
 
-    /// WinDeregisterObjectClass(pszClassName) -> BOOL: the class no longer
-    /// registered. Objects of it stay recorded (a process that has the class
-    /// still makes them). FALSE when it is not registered (the SDK's own
-    /// classes never are: they cannot be removed).
-    pub fn win_deregister_object_class(&self, p_class: u32) -> u32 {
-        let Some(class) = self.wps_string(p_class).filter(|c| !c.is_empty()) else { return 0 };
-        self.with_wps_store(|s| s.get(APP_CLASSES, &class).is_some() && s.put(APP_CLASSES, &class, None)) as u32
+    /// The class no longer registered. Objects of it stay recorded (a
+    /// process that has the class still makes them). False when it is not
+    /// registered (the SDK's own classes never are: they cannot be
+    /// removed).
+    pub fn deregister_class(&self, class: &[u8]) -> bool {
+        if class.is_empty() { return false; }
+        self.with_store(|s| s.get(APP_CLASSES, class).is_some() && s.put(APP_CLASSES, class, None))
     }
 
-    /// WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pSize) -> BOOL: the
-    /// registered classes, the SDK's first, as a chain of `OBJCLASS` (the
-    /// last `pNext` NULL) followed by their names, all inside the caller's
-    /// buffer. A NULL buffer gives the size needed in `*pSize`; a buffer
-    /// smaller than that gives FALSE with the size needed in `*pSize`
-    /// (TODO(unverified): the Reference says only that a NULL buffer
-    /// returns the size).
-    pub fn win_enum_object_classes(&self, p_buf: u32, p_size: u32) -> u32 {
-        if p_size == 0 { return 0; }
+    /// The classes there are, with their modules: the SDK's first, then
+    /// those registered, in the profile's order.
+    pub fn classes(&self) -> Vec<(Vec<u8>, Vec<u8>)> {
         let mut list: Vec<(Vec<u8>, Vec<u8>)> = BUILTIN_CLASSES.iter()
             .map(|c| (c.as_bytes().to_vec(), BUILTIN_MODULE.as_bytes().to_vec())).collect();
-        list.extend(self.with_wps_store(|s| s.registered_classes()));
-        let strings: u32 = list.iter().map(|(c, m)| (c.len() + m.len() + 2) as u32).sum();
-        let needed = list.len() as u32 * OBJCLASS_SIZE + strings;
-        if p_buf == 0 {
-            return self.guest_write::<u32>(p_size, needed).is_some() as u32;
-        }
-        let Some(have) = self.guest_read::<u32>(p_size) else { return 0 };
-        if have < needed || p_buf.checked_add(needed).is_none() {
-            self.guest_write::<u32>(p_size, needed);
-            return 0;
-        }
-        let mut out = vec![0u8; needed as usize];
-        let mut text = list.len() * OBJCLASS_SIZE as usize;
-        for (i, (class, module)) in list.iter().enumerate() {
-            let at = i * OBJCLASS_SIZE as usize;
-            let next = if i + 1 < list.len() { p_buf + (at as u32 + OBJCLASS_SIZE) } else { 0 };
-            out[at..at + 4].copy_from_slice(&next.to_le_bytes());
-            for (field, name) in [(4, class), (8, module)] {
-                out[at + field..at + field + 4].copy_from_slice(&(p_buf + text as u32).to_le_bytes());
-                out[text..text + name.len()].copy_from_slice(name);
-                text += name.len() + 1;
-            }
-        }
-        self.guest_write_bytes(p_buf, &out).is_some() as u32
+        list.extend(self.with_store(|s| s.registered_classes()));
+        list
     }
+}
+
+impl<S: ShellStarter> Workplace<'_, S> {
+    /// A request of REXXUTIL's Workplace Shell functions (ADR-0084
+    /// addendum), carried out as the PMWP call of the same purpose; objects
+    /// and destination folders are named as `WinQueryObject` takes them.
+    pub fn rexx(&self, req: WpsRequest) -> WpsAnswer {
+        let done = WpsAnswer::Done;
+        let named = |name: &[u8]| Some(self.query_object(name)).filter(|&h| h != 0);
+        let two = |name: &[u8], dest: &[u8]| named(name).zip(named(dest));
+        match req {
+            WpsRequest::Create { class, title, location, setup, if_exists } => {
+                let flags = match if_exists {
+                    IfExists::Fail => CO_FAILIFEXISTS,
+                    IfExists::Replace => CO_REPLACEIFEXISTS,
+                    IfExists::Update => CO_UPDATEIFEXISTS,
+                };
+                done(self.create_object(&class, &title, &setup, &location, flags) != 0)
+            }
+            WpsRequest::SetData { name, setup } => done(named(&name).is_some_and(|h| self.set_object_data(h, &setup))),
+            WpsRequest::Destroy { name } => done(named(&name).is_some_and(|h| self.destroy_object(h))),
+            WpsRequest::Open { name, view, resurface } => done(named(&name).is_some_and(|h| self.open_object(h, view, resurface))),
+            WpsRequest::Move { name, dest } => done(two(&name, &dest).is_some_and(|(h, d)| self.move_object(h, d) != 0)),
+            WpsRequest::Copy { name, dest } => done(two(&name, &dest).is_some_and(|(h, d)| self.copy_object(h, d) != 0)),
+            WpsRequest::Shadow { name, dest } => done(two(&name, &dest).is_some_and(|(h, d)| self.create_shadow(h, d) != 0)),
+            WpsRequest::Register { class, module } => done(self.register_class(&class, &module)),
+            WpsRequest::Deregister { class } => done(self.deregister_class(&class)),
+            WpsRequest::Classes => WpsAnswer::Classes(self.classes()),
+        }
+    }
+}
+
+/// Whether `name` is a fully qualified OS/2 name (`X:\...`).
+fn is_fully_qualified(name: &[u8]) -> bool {
+    name.len() >= 3 && name[0].is_ascii_alphabetic() && name[1] == b':' && name[2] == b'\\'
 }
 
 #[cfg(test)]
@@ -673,7 +801,7 @@ mod tests {
     }
 
     fn get(l: &Loader, app: &[u8], key: &[u8]) -> Option<Vec<u8>> {
-        l.with_wps_store(|s| s.get(app, key))
+        l.workplace().with_store(|s| s.get(app, key))
     }
 
     /// The `OBJCLASS` chain `WinEnumObjectClasses` wrote at `at`: each
@@ -711,7 +839,7 @@ mod tests {
     #[test]
     fn without_a_shell_the_calls_stay_here() {
         let (l, _tmp) = loader();
-        assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None);
+        assert_eq!(l.workplace().shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None);
         let t = std::time::Instant::now();
         assert_eq!(l.win_open_object(0x0002_0001, 0, 0), 0, "no shell installed to start");
         for call in [Loader::win_move_object, Loader::win_copy_object, Loader::win_create_shadow] {
@@ -721,7 +849,7 @@ mod tests {
         }
         assert!(t.elapsed() < SHELL_START_TIMEOUT, "they fail at once, without waiting");
         l.shared.wps_shell.store(true, std::sync::atomic::Ordering::SeqCst);
-        assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
+        assert_eq!(l.workplace().shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
         let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
         assert_ne!(l.win_create_object(class, 0, id, 0, CO_FAILIFEXISTS), 0, "recorded here");
     }
@@ -741,10 +869,10 @@ mod tests {
             (h, get(&l, APP_LOCATIONS, setup::handle_key(h).as_bytes()))
         };
         let (on_desktop, f) = in_folder("<WP_DESKTOP>", 0x0030_0100);
-        let desktop = l.with_wps_store(|s| s.file_handle(b"C:\\Desktop"));
+        let desktop = l.workplace().with_store(|s| s.file_handle(b"C:\\Desktop"));
         assert_eq!(f, desktop.map(|d| d.to_le_bytes().to_vec()), "the desktop's handle, before it exists");
         let (_, f) = in_folder("C:\\Box", 0x0030_0200);
-        assert_eq!(f, l.with_wps_store(|s| s.file_handle(b"C:\\Box")).map(|d| d.to_le_bytes().to_vec()), "a directory");
+        assert_eq!(f, l.workplace().with_store(|s| s.file_handle(b"C:\\Box")).map(|d| d.to_le_bytes().to_vec()), "a directory");
         assert_eq!(in_folder("C:\\note.txt", 0x0030_0300).1, None, "a file is no folder");
         assert_eq!(in_folder("<WP_NONE>", 0x0030_0400).1, None, "an ID of nothing");
         assert_eq!(in_folder("", 0x0030_0500).1, None, "no location");
@@ -834,11 +962,11 @@ mod tests {
         let (l, _tmp) = loader();
         let id = put(&l, 0x0030_0000, "<WP_CARD>");
         assert_eq!(l.win_query_object(id), 0, "nothing mapped");
-        l.with_wps_store(|s| s.put(APP_OBJECT_IDS, b"<WP_CARD>", Some(&0x0002_0005u32.to_le_bytes())));
+        l.workplace().with_store(|s| s.put(APP_OBJECT_IDS, b"<WP_CARD>", Some(&0x0002_0005u32.to_le_bytes())));
         assert_eq!(l.win_query_object(id), 0, "mapped, but no record");
-        l.with_wps_store(|s| s.put(APP_OBJECTS, b"00020005", Some(b"record")));
+        l.workplace().with_store(|s| s.put(APP_OBJECTS, b"00020005", Some(b"record")));
         assert_eq!(l.win_query_object(id), 0x0002_0005);
-        l.with_wps_store(|s| s.put(APP_OBJECT_IDS, b"<WP_CARD>", Some(b"bad")));
+        l.workplace().with_store(|s| s.put(APP_OBJECT_IDS, b"<WP_CARD>", Some(b"bad")));
         assert_eq!(l.win_query_object(id), 0, "a mapping of the wrong size");
         assert_eq!(l.win_query_object(0), 0, "no ID");
     }
@@ -985,7 +1113,7 @@ mod tests {
         // Through the API: a counter at the end of the class gives its
         // last handle, then the first again.
         let (l, _tmp) = loader();
-        l.with_wps_store(|s| s.put(APP_HANDLES, KEY_NEXT, Some(&LAST_HANDLE.to_le_bytes())));
+        l.workplace().with_store(|s| s.put(APP_HANDLES, KEY_NEXT, Some(&LAST_HANDLE.to_le_bytes())));
         let class = put(&l, 0x0030_0000, "Card");
         assert_eq!(l.win_create_object(class, 0, 0, 0, 0), LAST_HANDLE);
         assert_eq!(l.win_create_object(class, 0, 0, 0, 0), FIRST_HANDLE);
@@ -1033,5 +1161,43 @@ mod tests {
         assert_eq!(get(&l, APP_PENDING, setup::handle_key(plain).as_bytes()), None, "nothing queued");
         // A string in Warpine's protected memory is not read.
         assert_eq!(l.win_create_object(super::super::constants::SYSTEM_AREA_BASE, 0, 0, 0, 0), 0);
+    }
+
+    /// REXXUTIL's requests (ADR-0084 addendum) name objects by ID or path
+    /// and come to the same records as the PM calls; without a shell, the
+    /// requests that need one fail.
+    #[test]
+    fn rexx_requests_work_on_the_records() {
+        let (l, tmp) = loader();
+        let w = Workplace { shared: &l.shared, cp: 437, start: |_: &str| None };
+        let b = |s: &str| s.as_bytes().to_vec();
+        let create = |id: &str, if_exists| WpsRequest::Create {
+            class: b("Card"), title: b("Lunch"), location: b("<WP_DESKTOP>"), setup: b(&format!("OBJECTID={id}")), if_exists,
+        };
+        assert_eq!(w.rexx(create("<R>", IfExists::Fail)), WpsAnswer::Done(true));
+        let h = w.query_object(b"<R>");
+        assert_ne!(h, 0);
+        assert_eq!(w.rexx(create("<R>", IfExists::Fail)), WpsAnswer::Done(false), "the ID is taken");
+        assert_eq!(w.rexx(create("<R>", IfExists::Update)), WpsAnswer::Done(true));
+        assert_eq!(w.query_object(b"<R>"), h, "updated, not replaced");
+        assert_eq!(w.rexx(create("<R>", IfExists::Replace)), WpsAnswer::Done(true));
+        let h2 = w.query_object(b"<R>");
+        assert!(h2 != 0 && h2 != h, "replaced");
+        assert_eq!(w.rexx(WpsRequest::SetData { name: b("<R>"), setup: b("TEXT=pie") }), WpsAnswer::Done(true));
+        assert!(get(&l, APP_PENDING, setup::handle_key(h2).as_bytes()).unwrap().ends_with(b";TEXT=pie"));
+        assert_eq!(w.rexx(WpsRequest::SetData { name: b("<NONE>"), setup: b("TEXT=pie") }), WpsAnswer::Done(false));
+        // Moving needs a shell; none can start here.
+        std::fs::create_dir(tmp.path().join("Box")).unwrap();
+        assert_eq!(w.rexx(WpsRequest::Move { name: b("<R>"), dest: b("C:\\Box") }), WpsAnswer::Done(false));
+        assert_eq!(w.rexx(WpsRequest::Open { name: b("<R>"), view: 0, resurface: false }), WpsAnswer::Done(false));
+        assert_eq!(w.rexx(WpsRequest::Destroy { name: b("<R>") }), WpsAnswer::Done(true));
+        assert_eq!(w.rexx(WpsRequest::Destroy { name: b("<R>") }), WpsAnswer::Done(false), "already gone");
+        // Classes.
+        assert_eq!(w.rexx(WpsRequest::Register { class: b("MyClass"), module: b("MYDLL") }), WpsAnswer::Done(true));
+        let WpsAnswer::Classes(list) = w.rexx(WpsRequest::Classes) else { panic!("no class list") };
+        assert_eq!(list.first(), Some(&(b("WPObject"), b("PMWP"))));
+        assert_eq!(list.last(), Some(&(b("MyClass"), b("MYDLL"))));
+        assert_eq!(w.rexx(WpsRequest::Deregister { class: b("MyClass") }), WpsAnswer::Done(true));
+        assert_eq!(w.rexx(WpsRequest::Deregister { class: b("WPObject") }), WpsAnswer::Done(false));
     }
 }
