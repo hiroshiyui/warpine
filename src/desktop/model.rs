@@ -301,10 +301,7 @@ impl DesktopModel {
     /// button number) makes that client hold the pointer until every
     /// button is up again (`release`).
     pub fn route_pointer(&mut self, x: i32, y: i32, press: Option<u8>, release: Option<u8>) -> Option<ClientId> {
-        let target = self.overlay.as_ref().map(|(c, _)| *c)
-            .or(self.capture)
-            .or(self.held_by)
-            .or_else(|| self.client_at(x, y));
+        let target = self.pointer_target(x, y);
         if let Some(b) = press {
             self.buttons |= 1 << (b & 31);
             if self.held_by.is_none() { self.held_by = target; }
@@ -314,6 +311,16 @@ impl DesktopModel {
             if self.buttons == 0 { self.held_by = None; }
         }
         target
+    }
+
+    /// Where a pointer event at `(x, y)` would go now, without routing it:
+    /// the overlay's client, the capture, the client a held button belongs
+    /// to, or the one under the pointer.
+    pub fn pointer_target(&self, x: i32, y: i32) -> Option<ClientId> {
+        self.overlay.as_ref().map(|(c, _)| *c)
+            .or(self.capture)
+            .or(self.held_by)
+            .or_else(|| self.client_at(x, y))
     }
 
     /// Where a key or typed text goes.
@@ -524,7 +531,10 @@ mod tests {
         assert_eq!(m.route_pointer(60, 10, None, None), Some(2), "B1 lies over A1 there");
         assert_eq!(m.route_pointer(500, 10, None, None), None);
         // A press on A holds the pointer for A until the button is up.
+        assert_eq!(m.pointer_target(10, 10), Some(1));
+        assert_eq!(m.pointer_target(60, 10), Some(2), "looking routes nothing");
         assert_eq!(m.route_pointer(10, 10, Some(1), None), Some(1));
+        assert_eq!(m.pointer_target(60, 10), Some(1), "the held button's client");
         assert_eq!(m.route_pointer(60, 10, None, None), Some(1));
         assert_eq!(m.route_pointer(60, 10, None, Some(1)), Some(1));
         assert_eq!(m.route_pointer(60, 10, None, None), Some(2));

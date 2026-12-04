@@ -75,6 +75,7 @@ The desktop of a session belongs to a separate process: the same binary run as `
 - **Moves.** Pointer moves waiting in the server are merged.
 - **Drags.** A drag (`DrgDrag`) takes over the pointer input still queued, as its loop is fed by the drag channel.
 - **Stalled programs.** A client that does not read an event within `INPUT_STALL` (5 s, Warpine's choice) is marked unresponsive, and input goes past it until it answers again.
+- **Amended by ADR-0160:** events for a program go to it while earlier ones are unread (up to 64), and an event for another program waits only behind an unread button, key, text or drop.
 
 ### Activation and stacking
 
@@ -173,5 +174,7 @@ The desktop of a session belongs to a separate process: the same binary run as `
   | resize (content in step) | 20.0 / 22.0 / 52 ms (content at release) | 16.68 / 18.4 / 18.7 ms | 1 → 0 |
   | typing (latency) | — | p50 1.4 ms, p95 1.7 ms | — |
 
-  Scrolling an MLE by the wheel stays at about 25 ms frames: the program handles fewer wheel notches than arrive, and input goes to a program one event at a time (the plan's move 5, with its own ADR).
+  | wheel scroll (release build) | — | 16.70 / 19.2 / 43 ms | 1 |
+
+  These figures are from a debug build except where noted. A debug build scrolls an MLE by the wheel at about 25-ms frames (the program's own speed); a release build keeps every refresh but one in 5.4 s.
 - **Unverified (Warpine's choices):** the 50-ms wait for a repaint; the 30–240 Hz bounds of the frame period; a session's period fixed by the display the server starts on.

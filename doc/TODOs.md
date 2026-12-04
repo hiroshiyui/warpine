@@ -62,7 +62,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Windows and colours**: the session's system colours saved between sessions (with the configuration program; ADR-0154); direct messages to subclassed controls passing their subclass; `WM_SETFOCUS` sent, not posted; dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**: parameters for title bars, menus, sliders, value sets; `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows; row heights following `PP_FONTNAMESIZE` in MLEs and containers; `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window, `WinEnableWindowUpdate` (stub); `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`, `CS_MOVENOTIFY` / `WM_MOVE`; 🚧 `DB_RAISED` / `DB_DEPRESSED`.
 - [ ] **Applications, switch list**: `WinStartApp`'s `pszIcon`; `SAF_STARTCHILDAPP` children ending with the parent; `WinSwitchToProgram` restoring minimized frames, titles following `WinSetWindowText`; 🚧 `WinSwitchProgramRegister` (no public description); real `.MSG` files; a real Window List window.
-- [ ] **Desktop server** (ADR-0052–0057): text-mode programs keep their own window; composited on the CPU (presented with vsync on a real display); a program not reading input stalls everyone for 5 s; pointers over 128 × 128 show as the arrow; the clipboard between programs is asynchronous (the race ADR-0108 fixed for activation).
+- [ ] **Desktop server** (ADR-0052–0057): text-mode programs keep their own window; composited on the CPU (presented with vsync on a real display); a program that stops reading its input stalls the others for 5 s once a button, key or text went to it (ADR-0160); pointers over 128 × 128 show as the arrow; the clipboard between programs is asynchronous (the race ADR-0108 fixed for activation).
 
 **Graphics**
 - [ ] **GPI**: `GpiSetPatternSet`, rounded box corners; `GpiSetDefArcParams` / `DefAttrs` / `DefViewingLimits`; palettes (`GpiCreatePalette`, `LCOLF_PALETTE`); 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`; `GpiSetLineEnd` / `LineJoin`; elliptic, rounded and polygon regions; segments; `GpiTabbedCharStringAt`, `GpiQueryCharBox`, char-box width scaling; outline text in paths and areas; transforms for geometric line widths, glyphs, the char box and blits; per-primitive colour and mix; window origins for child-window PSs; GPOS pair kerning.
@@ -71,7 +71,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] 🚧 **OpenGL / PGL**: GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
-- [ ] Smoothness (ADR-0052 addendum; `ci/measure_smoothness.sh`): wheel scrolling still misses refreshes (input reaches a program one event at a time, and the program repaints per notch); idle CPU; damage smaller than a window; a moved window's old and new rectangles damaged apart; a shared glyph atlas if profiling asks for it. HiDPI: ADR-0159.
+- [ ] Smoothness (ADR-0052 addendum; `ci/measure_smoothness.sh`): a debug build scrolls an MLE by the wheel at about 25-ms frames (a release build keeps up); idle CPU; damage smaller than a window; a moved window's old and new rectangles damaged apart; a shared glyph atlas if profiling asks for it. HiDPI: ADR-0159.
 - [ ] **GPU composition** through SDL3's renderer. (The modern theme is dropped: one look, ADR-0157.)
 
 ## Desktop integration

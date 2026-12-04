@@ -10,7 +10,8 @@
 # - the refreshes they missed (an interval over 1.5 display frames);
 # - input-to-present latency.
 # Scenarios: drag (a window dragged by its title bar), resize (a corner
-# dragged back and forth), scroll (the mouse wheel over a long MLE), type
+# dragged back and forth), scroll (the mouse wheel over a long MLE, down and
+# up by turns), type
 # (letters typed into a dialog's entry field: a key that changes nothing
 # on screen, such as a space at a field's end, would wait for the next
 # key's present and count as latency). Each lasts about 7 s so one 5-s report
@@ -41,8 +42,11 @@ scenario() {
         # Moves every 4 ms (`step`), as often as a real mouse reports.
         drag)   echo "samples/pm_shapes_test/pm_shapes_test.exe|0 step 4;1000 move 300 42;1200 drag 300 42 600 300 2500;3900 drag 600 300 300 42 2500" ;;
         resize) echo "samples/pm_shapes_test/pm_shapes_test.exe|0 step 4;1000 move 669 509;1200 drag 669 509 450 350 2500;3900 drag 450 350 669 509 2500" ;;
+        # Down and up by turns every 1.4 s, so the text never runs out.
         scroll) local s="" t
-                for t in $(seq 1200 16 7000); do s="$s;$t wheel 280 440 -1"; done
+                for t in $(seq 1200 16 7000); do
+                    if [ $(( (t - 1200) / 1400 % 2 )) -eq 0 ]; then s="$s;$t wheel 280 440 -1"; else s="$s;$t wheel 280 440 1"; fi
+                done
                 echo "samples/pm_mle_scroll_test/pm_mle_scroll_test.exe|1000 move 280 440$s" ;;
         type)   local s="" t c i=0 text="thequickbrownfoxjumpsoverthelazydog"
                 for t in $(seq 1200 80 7000); do

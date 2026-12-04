@@ -322,6 +322,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - the help calls' error codes and the `WinQueryHelpInstance` owner walk.
 - **Request limits** (code review 2026-12-04): the owner's limit of 65535 requests (`ERROR_TOO_MANY_SEM_REQUESTS`) also applies to exclusive OS/2 1.x system semaphores (`DosSemRequest`) and to `DOSFSRSEM` use counts (`DosFSRamSemRequest`); `DosWaitMuxWaitSem` returns it when a mutex it would take is at the limit, waiting for all then takes none, and waiting for any fails on the first ready mutex rather than trying the next.
 - **Smooth frames** (ADR-0052 addendum, 2026-12-04): a frame being painted or resized waits at most 50 ms for its repaint before it is shown; frame periods are bounded to 30–240 Hz; a session's period is that of the display the desktop server starts on.
+- **Input sent ahead** (ADR-0160, 2026-12-04): buttons, keys, typed text and drops are the events that can move where later input goes (pointer moves and wheel turns are taken not to); a program may have at most 64 input events unread before more for it wait.
 
 ## Console
 

@@ -9,13 +9,18 @@
 //! shows; the server stacks the pictures of all clients (`desktop::model`)
 //! and composites them (`PixmapCompositor`).
 //!
-//! Input is handed out one event at a time, in order: a pointer event to the
-//! client whose picture is under the pointer (or that holds it), a key to
-//! the client of the active frame. The next event waits until the client
-//! has *read* the last one (`Ack`), so a key typed after a click goes to the
-//! program that click activated, as PM's strictly ordered input requires.
-//! A client that does not read its input within `INPUT_STALL` is marked
-//! unresponsive and input goes past it until it answers again.
+//! Input is handed out in order: a pointer event to the client whose
+//! picture is under the pointer (or that holds it), a key to the client of
+//! the active frame. Events for a client that is still reading earlier ones
+//! go to it at once, up to `MAX_IN_FLIGHT` (its own queue keeps their
+//! order); an event for another client waits only while an event that can
+//! move the input elsewhere — a button, a key, typed text, a drop — has not
+//! been *read* (`Ack`), so a key typed after a click goes to the program
+//! that click activated, as PM's strictly ordered input requires, while a
+//! program that is slow to read its pointer moves and wheel turns holds up
+//! no one (ADR-0160). A client that does not read its input within
+//! `INPUT_STALL` is marked unresponsive and input goes past it until it
+//! answers again.
 //!
 //! The server runs no guest code and treats every client message as
 //! hostile: packets are decoded strictly (`desktop::proto`), pixmaps must be
@@ -74,6 +79,9 @@ pub const FIRST_CLIENT_TIMEOUT: Duration = Duration::from_secs(10);
 /// How long a client may take to read an input event before input goes
 /// past it (Warpine's choice, ADR-0052).
 pub const INPUT_STALL: Duration = Duration::from_secs(5);
+/// Most input events one client may have unread before more for it wait
+/// (ADR-0160).
+const MAX_IN_FLIGHT: usize = 64;
 /// How long clients have to end after `Quit`.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
 /// How long a scripted `dump` waits for input to be read and pictures sent.
@@ -268,8 +276,8 @@ struct Server {
     last_pointer: (i32, i32),
     /// Host files of a drop not complete yet (`DropFile` … `DropComplete`).
     dropped: Vec<String>,
-    /// The event a client has not read yet: token, client, when sent.
-    outstanding: Option<(u64, u32, Instant)>,
+    /// Input events sent and not read yet (ADR-0160).
+    in_flight: InFlight,
     next_token: u64,
     damage: Vec<Area>,
     full: bool,
@@ -338,7 +346,7 @@ impl Server {
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()),
             video, pump, comp, stats,
             clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0,
-            queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), outstanding: None,
+            queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
             clipboard: String::new(), sys_colors: Default::default(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
@@ -499,24 +507,31 @@ impl Server {
         }
     }
 
-    /// Hand out queued input while no event waits to be read.
+    /// Hand out queued input, in order, as far as ADR-0160's rule lets it
+    /// go: the first event that must wait holds back those behind it.
     fn dispatch_input(&mut self) {
-        while self.outstanding.is_none() {
-            let Some(input) = self.queue.pop_front() else { return };
-            let target = match &input {
-                Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. } =>
-                    self.model.route_pointer(*x, *y, None, None),
-                Input::Button { down, button, x, y, .. } => self.model.route_pointer(
-                    *x, *y, down.then_some(*button), (!down).then_some(*button)),
+        while let Some(input) = self.queue.front() {
+            let target = match input {
+                Input::Motion { x, y, .. } | Input::Wheel { x, y, .. } | Input::Drop { x, y, .. }
+                | Input::Button { x, y, .. } => self.model.pointer_target(*x, *y),
                 Input::Key { .. } | Input::Text(_) => self.model.key_target(),
             };
+            if let Some(slot) = target && !self.in_flight.may_send(slot) {
+                return;
+            }
+            let input = self.queue.pop_front().expect("looked at");
+            // Routed for real only now: a button changes who holds the pointer.
+            if let Input::Button { down, button, x, y, .. } = &input {
+                self.model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
+            }
             let Some(slot) = target else { continue };
             let Some(client) = self.clients.get(&slot) else { continue };
             let token = self.next_token;
             self.next_token += 1;
+            let moves_focus = moves_input(&input);
             client.send(&ServerMsg::Input { token, input });
             if !client.unresponsive {
-                self.outstanding = Some((token, slot, Instant::now()));
+                self.in_flight.sent(token, slot, moves_focus, Instant::now());
             }
         }
     }
@@ -524,11 +539,10 @@ impl Server {
     fn check_stall(&mut self) {
         let late = self.calls.expire(Instant::now());
         self.refuse(late);
-        if let Some((_, slot, since)) = self.outstanding
-            && since.elapsed() >= INPUT_STALL {
+        while let Some(slot) = self.in_flight.stalled(Instant::now(), INPUT_STALL) {
             warn!("[desktop] client {slot} does not read its input: input goes past it");
             if let Some(c) = self.clients.get_mut(&slot) { c.unresponsive = true; }
-            self.outstanding = None;
+            self.in_flight.forget(slot);
         }
     }
 
@@ -538,7 +552,7 @@ impl Server {
         let Some(dump) = self.dump.as_mut() else { return };
         let late = Instant::now() >= dump.deadline;
         if dump.flush.is_none() {
-            if (!self.queue.is_empty() || self.outstanding.is_some()) && !late {
+            if (!self.queue.is_empty() || !self.in_flight.is_empty()) && !late {
                 return;
             }
             let token = self.next_token;
@@ -629,9 +643,7 @@ impl Server {
             }
             ClientMsg::Ack { token, active } => {
                 if let Some(c) = self.clients.get_mut(&slot) { c.unresponsive = false; }
-                if self.outstanding.is_some_and(|(t, s, _)| t == token && s == slot) {
-                    self.outstanding = None;
-                }
+                self.in_flight.read(token, slot);
                 let fx = self.model.acknowledged(slot, active, owns);
                 self.apply(fx);
             }
@@ -778,9 +790,7 @@ impl Server {
         self.services.client_gone(slot);
         let refused = self.calls.client_gone(slot);
         self.refuse(refused);
-        if self.outstanding.is_some_and(|(_, s, _)| s == slot) {
-            self.outstanding = None;
-        }
+        self.in_flight.forget(slot);
         if let Some(Dump { flush: Some((_, waiting)), .. }) = self.dump.as_mut() {
             waiting.remove(&slot);
         }
@@ -981,10 +991,116 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
     Some(slot)
 }
 
+/// Whether `input` can move where later input goes (another active frame,
+/// a capture, a focus change): a button, a key, typed text or a drop.
+/// Pointer moves and wheel turns cannot (ADR-0160).
+fn moves_input(input: &Input) -> bool {
+    !matches!(input, Input::Motion { .. } | Input::Wheel { .. })
+}
+
+/// One input event sent and not read yet.
+#[derive(Debug, Clone, Copy)]
+struct Sent {
+    token: u64,
+    slot: u32,
+    moves_input: bool,
+    at: Instant,
+}
+
+/// Input events sent to clients and not read yet, oldest first (ADR-0160).
+#[derive(Debug, Default)]
+struct InFlight(VecDeque<Sent>);
+
+impl InFlight {
+    /// Whether an event for client `slot` may go now: the client has fewer
+    /// than `MAX_IN_FLIGHT` unread, and no other client has an unread
+    /// event that may move where input goes.
+    fn may_send(&self, slot: u32) -> bool {
+        let mine = self.0.iter().filter(|s| s.slot == slot).count();
+        mine < MAX_IN_FLIGHT && !self.0.iter().any(|s| s.slot != slot && s.moves_input)
+    }
+
+    fn sent(&mut self, token: u64, slot: u32, moves_input: bool, at: Instant) {
+        self.0.push_back(Sent { token, slot, moves_input, at });
+    }
+
+    /// Client `slot` read event `token`. Only that one: a client takes an
+    /// event that queued nothing (a frame drag its renderer handles) at
+    /// once, before earlier ones its program has not read yet.
+    fn read(&mut self, token: u64, slot: u32) {
+        self.0.retain(|s| s.token != token || s.slot != slot);
+    }
+
+    /// Client `slot` is gone or unresponsive: its unread events no longer count.
+    fn forget(&mut self, slot: u32) {
+        self.0.retain(|s| s.slot != slot);
+    }
+
+    /// A client with an event unread for `limit` or longer.
+    fn stalled(&self, now: Instant, limit: Duration) -> Option<u32> {
+        self.0.iter().find(|s| now.saturating_duration_since(s.at) >= limit).map(|s| s.slot)
+    }
+
+    fn is_empty(&self) -> bool { self.0.is_empty() }
+}
+
 #[cfg(test)]
 mod tests {
     //! Hostile peers (ADR-0156): none of them can stall the server.
     use super::*;
+
+    #[test]
+    fn input_goes_ahead_to_a_slow_reader_and_waits_only_behind_focus_moves() {
+        let t0 = Instant::now();
+        let mut f = InFlight::default();
+        assert!(f.may_send(1) && f.may_send(2) && f.is_empty());
+        // Pointer moves and wheel turns unread by client 1 hold up no one.
+        f.sent(1, 1, false, t0);
+        f.sent(2, 1, false, t0);
+        assert!(f.may_send(1) && f.may_send(2));
+        // A click unread by client 1: more for client 1 goes ahead, input
+        // for client 2 waits (the click may make client 1 active).
+        f.sent(3, 1, true, t0);
+        assert!(f.may_send(1));
+        assert!(!f.may_send(2));
+        // Read out of order: only the event named counts as read.
+        f.read(1, 1);
+        assert!(!f.may_send(2));
+        f.read(3, 1);
+        assert!(f.may_send(2), "the click was read");
+        // A token of another client is not this one's.
+        f.read(2, 9);
+        assert!(!f.is_empty());
+        f.read(2, 1);
+        assert!(f.is_empty());
+        // At most MAX_IN_FLIGHT unread for one client.
+        for t in 0..MAX_IN_FLIGHT as u64 { f.sent(100 + t, 1, false, t0); }
+        assert!(!f.may_send(1) && f.may_send(2));
+    }
+
+    #[test]
+    fn a_client_that_does_not_read_is_found_and_forgotten() {
+        let t0 = Instant::now();
+        let mut f = InFlight::default();
+        f.sent(1, 1, true, t0);
+        f.sent(2, 2, false, t0 + Duration::from_secs(1));
+        assert_eq!(f.stalled(t0 + Duration::from_millis(4999), INPUT_STALL), None);
+        assert_eq!(f.stalled(t0 + INPUT_STALL, INPUT_STALL), Some(1));
+        f.forget(1);
+        assert!(f.may_send(2) && f.may_send(3), "its click no longer holds input up");
+        assert_eq!(f.stalled(t0 + INPUT_STALL, INPUT_STALL), None);
+        assert_eq!(f.stalled(t0 + Duration::from_secs(6), INPUT_STALL), Some(2));
+    }
+
+    #[test]
+    fn only_pointer_moves_and_wheel_turns_leave_the_input_where_it_is() {
+        assert!(!moves_input(&Input::Motion { x: 0, y: 0, dx: 1, dy: 1, buttons: 0 }));
+        assert!(!moves_input(&Input::Wheel { x: 0, y: 0, steps: 1 }));
+        assert!(moves_input(&Input::Button { down: true, button: 1, clicks: 1, x: 0, y: 0 }));
+        assert!(moves_input(&Input::Key { down: true, scancode: 4, keycode: 97, mods: 0, repeat: false }));
+        assert!(moves_input(&Input::Text("a".into())));
+        assert!(moves_input(&Input::Drop { x: 0, y: 0, paths: vec![] }));
+    }
 
     #[test]
     fn a_silent_connection_times_out_in_its_handshake() {
