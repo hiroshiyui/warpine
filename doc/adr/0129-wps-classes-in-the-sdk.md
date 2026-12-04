@@ -1,6 +1,7 @@
 # ADR-0129: The Workplace Shell classes are guest code in the SDK, built with somidl
 
 - **Status:** Accepted; follows ADR-0127 (the WPS on SOM); extends ADR-0122 (somidl) and ADR-0072 (`somBuildClass`)
+- **Amended by ADR-0162:** a Workplace Shell process (`WPSHELL.EXE`) holds the session's objects, and `libwps` also ships as `WPSCLS.DLL` (not yet implemented).
 - **Date:** 2026-11-25
 - **Sources:**
   - IBM's OS/2 Warp 4 Toolkit *Workplace Shell Programming Reference* (kept in `doc/references/`, cited only): the `WPObject` class (its description, method groups, setup keys and menu IDs) and the entries for the methods listed below; the `M_WPObject` class methods `wpclsNew`, `wpclsQueryTitle`, `wpclsQueryStyle`, `wpclsQueryDefaultView`, `wpclsInitData` and `wpclsUnInitData`.

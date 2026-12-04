@@ -1,6 +1,7 @@
 # ADR-0130: Workplace objects are created through the user profile until a shell holds them
 
 - **Status:** Accepted; extends ADR-0129 (the WPS classes in the SDK, `WPAbstract`)
+- **Amended by ADR-0162:** while a Workplace Shell process runs, the `Win*Object` calls go to it; these records stay the path without one (not yet implemented).
 - **Date:** 2026-11-26
 - **Sources:** IBM's OS/2 Warp 4 Toolkit *Workplace Shell Programming Reference* (kept in `doc/references/`, cited only): `WinCreateObject`, `WinDestroyObject`, `WinSetObjectData` and `WinQueryObject`. The PMWP ordinals 250, 251, 252 and 281 are from Open Watcom's import library.
 

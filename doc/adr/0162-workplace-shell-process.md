@@ -1,0 +1,41 @@
+# ADR-0162: A Workplace Shell process holds the session's Workplace objects
+
+- **Status:** Accepted (not yet implemented)
+- **Date:** 2026-12-04
+- **Amends:** ADR-0129 (the classes linked into each program), ADR-0130 (objects created through the user profile)
+- **Sources:** IBM's OS/2 Warp 4 Toolkit *Workplace Shell Programming Guide* and *Reference* (kept in `doc/references/`, cited only): `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject`, `WinOpenObject`, `WinMoveObject`, `WinCopyObject`, `WinCreateShadow`, `WinRegisterObjectClass` ("the Workplace Shell process"; handles "valid in every process"); ADR-0022 (named pipes); ADR-0145 addendum (`SOMIR.DLL`, a library also shipped as a DLL); `doc/TODOs.md` (WPS classes; Text Editor program objects; login session level 2)
+
+## Context
+
+On OS/2 one Workplace Shell process holds every Workplace object of the session. A program's `WinCreateObject`, `WinSetObjectData`, `WinOpenObject` or `WinDestroyObject` is carried out there, so an object exists once, a change shows at once in its open views, and the desktop and its folders are that process's windows.
+
+Warpine has no such process yet:
+- the Workplace classes are guest code, `libwps`, linked into each program (ADR-0129);
+- the `Win*Object` calls only record and queue in the user profile, and a program that has the class makes the object when it asks for it (ADR-0130);
+- so an object can be awake in several programs at once, a change reaches another program only when it next asks for the object, and two programs creating objects together can race on the profile's handle counter;
+- a class DLL derived from a Workplace class cannot load, because it would carry its own copy of `libwps` and rebuild `WPObject` / `WPAbstract` (ADR-0130 addendum, 2026-12-04);
+- open TODOs wait for it: program objects for the installed applications, `WinOpenObject`, the desktop as the session's shell (login session level 2).
+
+## Decision
+
+1. **The shell is a guest program built on the SDK.** `apps/wpshell` builds `WPSHELL.EXE`, installed in `C:\WARPINE\SHELL`. It is an ordinary OS/2 program on `libwps`, confined like every other (ADR-0111, 0124); the host gains no Workplace code.
+2. **`libwps` also ships as a DLL, `WPSCLS.DLL`** (as the Interface Repository ships `SOMIR.DLL`), exporting the SDK classes' `<Class>NewClass` functions and class data. The shell and every class DLL derived from a Workplace class link against it, so a process has one `WPObject`. Programs may still link `libwps.a` statically; such a program must not load Workplace class DLLs (it would hold two copies), and it is told so in the SDK's documentation.
+3. **One shell per session, found by its pipe.** The shell serves the message pipe `\PIPE\WARPINE\WPS` (ADR-0022). Creating the pipe is the claim: a second shell finds it taken and ends. No other registry is needed, and a shell that dies frees the name.
+4. **The `Win*Object` calls go to the shell when it runs.** The host's `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject`, `WinOpenObject` (new), and later `WinMoveObject`, `WinCopyObject` and `WinCreateShadow`, open the pipe and send one request; the shell carries it out with `libwps` (`wpclsNew`, `wpSetup`, `wpFree`, `wpViewObject`) and answers with the handle or the result. Requests and answers are Warpine's own message format, one message each, with every string bounded and checked by the host before it is sent and by the shell when it is read.
+   - **A timeout** (5 s, as an unresponsive program's input, ADR-0052) ends a call with failure; the call does not block the caller for ever.
+   - **Without a shell**, the calls work as now: ADR-0130's records and queues. The records keep one format, so a shell started later finds everything recorded before it.
+   - `WinQueryObject` and `WinQueryObjectPath` stay in the host, reading the profile: they need no object.
+5. **The shell is the only writer of Workplace records while it runs.** Every create, change and destroy passes through it, so the handle counter is no longer raced between programs. A program's own `libwps` objects (a program linked with `libwps.a` that makes objects itself) still write the profile as now; that remaining race stays recorded in the TODOs.
+6. **Start.** The shell starts on demand: a `Win*Object` call that needs it (`WinOpenObject`) and finds no pipe starts `WPSHELL.EXE` as a detached process (`DosExecPgm`'s `EXEC_BACKGROUND` path) and waits for the pipe, up to the timeout. A session can also start it at once (the configuration program, and later the login session's shell). At its start the shell makes every recorded object that no process has made yet (ADR-0130's records without saved values) and applies what is queued.
+7. **Registered classes.** At its start, and after each `WinRegisterObjectClass` / `WinDeregisterObjectClass` (the host tells it with a request), the shell loads the registered class DLLs through `WPSCLS.DLL` (`wrp_wps_find_class`).
+8. **Not decided here:** the desktop folder as a full-screen window behind every other (the session's shell, login session level 2); objects other than files crossing between programs in drag and drop; replacing classes (`WinReplaceObjectClass`). Each comes with its own ADR or addendum.
+
+## Consequences
+
+- An object exists once, in the shell, and a change through `WinSetObjectData` shows at once in its open views; `WinOpenObject` opens a view from any program.
+- Workplace class DLLs work, through `WPSCLS.DLL`; the class-DLL gap of ADR-0130's addendum closes for programs and DLLs that use it.
+- The handle counter's race between programs is gone while the shell runs.
+- A call to the shell costs a pipe round trip, and a hung shell makes the calls fail after 5 s instead of hanging the caller.
+- Two paths stay: with the shell and without (ADR-0130's). Both keep the same records, and the tests run both.
+- Tests: a scripted session where one program creates an object and the shell's open view shows it; a class DLL derived from `WPAbstract` loaded in the shell; a second shell refused; the timeout with a shell that does not answer; the calls without a shell, as today.
+- **Warpine's choices (unverified):** the program's name and place (`WPSHELL.EXE`, `C:\WARPINE\SHELL`); `WPSCLS.DLL`; the pipe `\PIPE\WARPINE\WPS` and its message format; the 5-s timeout; starting on demand; making every unmade recorded object at the start.
