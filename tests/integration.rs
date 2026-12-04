@@ -5215,7 +5215,10 @@ fn gui_system_colours_match_golden() {
 #[test]
 fn gui_pm_mle_scroll_test_scrolls_a_long_text() {
     assert_scripted_checks_pass("samples/pm_mle_scroll_test/pm_mle_scroll_test.exe", "pm_mle_scroll_test", 23,
-        "1800 click 540 583\n3800 wheel 280 440 -1\n10000 quit\n");
+        // The sample posts WM_QUIT itself after its 7th one-second tick,
+        // counted from the end of its set-up; the script's quit is only a
+        // safety net, late enough for a slow runner's set-up.
+        "1800 click 540 583\n3800 wheel 280 440 -1\n30000 quit\n");
 }
 
 /// pm_mle_scroll_test's window at Article 1: the MLE's text area beside its
