@@ -84,7 +84,7 @@ impl CmdShell {
 
     /// A line typed after `prompt`; `None` at the end of input.
     fn ask(&mut self, prompt: &str) -> Option<String> {
-        self.write_out(prompt.as_bytes());
+        self.write_text(prompt, ATTR_NORMAL);
         match self.read_line() {
             ReadResult::Line(l) => { self.write_out(b"\r\n"); Some(l) }
             ReadResult::Eof => { self.write_out(b"\r\n"); None }

@@ -321,6 +321,16 @@ impl HDirManager {
     }
 }
 
+/// A child [`ProcessManager::reap_discarded`] forgot.
+#[derive(Debug)]
+pub struct ReapedChild {
+    /// Its OS/2 process id.
+    pub pid: u32,
+    /// Its host process id.
+    pub host: u32,
+    pub status: std::process::ExitStatus,
+}
+
 pub struct ProcessManager {
     pub current_disk: u8,     // 1=A, 2=B, 3=C (default)
     pub children: HashMap<u32, std::process::Child>,
@@ -369,16 +379,16 @@ impl ProcessManager {
     }
 
     /// Forget the children whose result is discarded and that have ended
-    /// (reaping them), returning their host ids and statuses; then the
-    /// number of children still running.
-    pub fn reap_discarded(&mut self) -> (Vec<(u32, std::process::ExitStatus)>, usize) {
+    /// (reaping them), returning them; then the number of children still
+    /// running.
+    pub fn reap_discarded(&mut self) -> (Vec<ReapedChild>, usize) {
         let mut ended = Vec::new();
         let mut running = 0;
         let mut gone = Vec::new();
         for (&pid, child) in self.children.iter_mut() {
             match child.try_wait() {
                 Ok(Some(status)) if self.discarded.contains(&pid) => {
-                    ended.push((child.id(), status));
+                    ended.push(ReapedChild { pid, host: child.id(), status });
                     gone.push(pid);
                 }
                 Ok(Some(_)) => {}

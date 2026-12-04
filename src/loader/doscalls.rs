@@ -1760,7 +1760,11 @@ impl super::Loader {
         let Some(sem_arc) = self.shared.sem_mgr.lock_or_recover().get_mutex(hmtx) else { return ERROR_INVALID_HANDLE };
         let (lock, cvar) = &*sem_arc;
         match self.wait_sem(cvar, lock.lock_or_recover(), msec, |s| s.available_to(vcpu_id)) {
-            Ok(mut sem) => if sem.acquire(vcpu_id) { ERROR_SEM_OWNER_DIED } else { NO_ERROR },
+            Ok(mut sem) => match sem.acquire(vcpu_id) {
+                Ok(true) => ERROR_SEM_OWNER_DIED,
+                Ok(false) => NO_ERROR,
+                Err(e) => e,
+            },
             Err(e) => e,
         }
     }

@@ -19,6 +19,10 @@
 
 /* How many taken handles the allocator steps over before it gives up. */
 #define MAX_HANDLE_PROBES 4096
+/* The last abstract handle: they stay in 0x0002xxxx, below the file
+ * objects' class, as in pmwp_objects.rs (code review 2026-12-04: the
+ * counter ran on into 0x0003xxxx). */
+#define LAST_HANDLE ( WRP_WPS_FIRST_HANDLE | 0xFFFFUL )
 
 static void handle_key( HOBJECT h, char key[9] )
 {
@@ -49,12 +53,13 @@ static HOBJECT new_handle( void )
     HOBJECT next = WRP_WPS_FIRST_HANDLE;
     ULONG   cb = sizeof( next ), i;
     if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_HANDLES, WRP_WPS_KEY_NEXT, &next, &cb )
-        || cb != sizeof( next ) || next < WRP_WPS_FIRST_HANDLE )
+        || cb != sizeof( next ) || next < WRP_WPS_FIRST_HANDLE || next > LAST_HANDLE )
         next = WRP_WPS_FIRST_HANDLE;
-    for( i = 0; i < MAX_HANDLE_PROBES && stored( next ); i++ ) next++;
+    for( i = 0; i < MAX_HANDLE_PROBES && stored( next ); i++ )
+        next = ( next == LAST_HANDLE ) ? WRP_WPS_FIRST_HANDLE : next + 1;
     if( i == MAX_HANDLE_PROBES ) return( NULLHANDLE );
     {
-        HOBJECT after = next + 1;
+        HOBJECT after = ( next == LAST_HANDLE ) ? WRP_WPS_FIRST_HANDLE : next + 1;
         if( !PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_HANDLES, WRP_WPS_KEY_NEXT, &after, sizeof( after ) ) )
             return( NULLHANDLE );
     }

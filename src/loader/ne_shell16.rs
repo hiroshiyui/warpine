@@ -22,7 +22,7 @@
 //! points are not served.
 
 use super::constants::*;
-use super::ne_file16::{NeArgs, S_BUF, S_OUT1};
+use super::ne_file16::{NeArgs, SCRATCH_BYTES, S_BUF, S_OUT1};
 use super::pm_switch::{SwControl, SWCNTRL_SIZE};
 
 /// The 1.x `SWCNTRL`: hwnd, hwndIcon, hprog (ULONGs), idProcess,
@@ -34,6 +34,9 @@ const SW16_TITLE_BYTES: usize = 61;
 const SWENTRY16: usize = 4 + SWCNTRL16;
 /// The 32-bit `SWENTRY`.
 const SWENTRY32: usize = 4 + SWCNTRL_SIZE;
+/// The 32-bit `SWENTRY`s that fit in the scratch block after `S_BUF` and
+/// the `SWBLOCK` count.
+const SCRATCH_ROOM: usize = (SCRATCH_BYTES - S_BUF - 4) as usize / SWENTRY32;
 
 /// The PMSHAPI ordinal of OS/2 1.x's `OS2SM` entry point `o` (Open
 /// Watcom's 16-bit `os2.lib` imports the switch list from `OS2SM`).
@@ -169,7 +172,11 @@ impl super::Loader {
                 let (cb, p) = (usize::from(a.w(0)), a.far(2));
                 // No buffer: the number of entries, as the 32-bit call.
                 if p == 0 || cb == 0 { return Some(self.win_query_switch_list(tid, 0, 0)); }
-                let room = cb.saturating_sub(2) / SWENTRY16;
+                // The 32-bit list is built in the scratch block first, so
+                // no more entries than fit there: a 64 KB buffer would
+                // otherwise let 78 KB of entries overrun the 4 KB block
+                // (code review 2026-12-04).
+                let room = (cb.saturating_sub(2) / SWENTRY16).min(SCRATCH_ROOM);
                 self.with_scratch(|s| {
                     let n = self.win_query_switch_list(tid, s + S_BUF, (4 + room * SWENTRY32) as u32).min(room as u32);
                     let mut out = (n as u16).to_le_bytes().to_vec();
@@ -207,6 +214,36 @@ mod tests {
         assert_eq!(SWENTRY16, 84);
         assert_eq!(os2sm_ordinal(9), Some(48), "OS2SM's WinAddSwitchEntry");
         assert_eq!(os2sm_ordinal(1), None, "WinInitSessionMgr: internal");
+    }
+
+    /// Code review 2026-12-04: the 16-bit WinQuerySwitchList sized the
+    /// 32-bit list it builds in the 4 KB scratch block by the caller's
+    /// buffer, so a 64 KB buffer and a long switch list wrote far past the
+    /// block. It now returns at most what the block holds.
+    #[test]
+    fn the_16_bit_switch_list_stays_in_the_scratch_block() {
+        use super::super::mutex_ext::MutexExt;
+        use super::super::pm_switch::SWL_VISIBLE;
+        const ARGS: u32 = 0x5000;
+        const OUT: u32 = 0x6000;
+        const GUARD: usize = 256;
+        let l = super::super::Loader::new_mock();
+        for i in 0..SCRATCH_ROOM + 20 {
+            let ctl = SwControl { title: format!("P{i}").into_bytes(), visibility: SWL_VISIBLE, ..Default::default() };
+            l.shared.window_mgr.lock_or_recover().switch_list.add(ctl, false).unwrap();
+        }
+        let block = l.with_scratch(|s| s).unwrap();
+        let after = block + SCRATCH_BYTES;
+        l.guest_write_bytes(after, &[0xA5; GUARD]).unwrap();
+        // WinQuerySwitchList(hab, PSWBLOCK 0000:OUT, cb 0xFFFF): Pascal, so
+        // cb is at +0, the far pointer at +2.
+        l.guest_write::<u16>(ARGS, 0xFFFF).unwrap();
+        l.guest_write::<u32>(ARGS + 2, OUT).unwrap();
+        let n = l.ne_shell_call(0, 67, &NeArgs { loader: &l, base: ARGS }).unwrap();
+        assert_eq!(n as usize, SCRATCH_ROOM);
+        assert_eq!(l.guest_read::<u16>(OUT), Some(SCRATCH_ROOM as u16));
+        assert_eq!(l.guest_read_bytes(after, GUARD).unwrap(), [0xA5; GUARD], "nothing past the block");
+        assert_eq!(l.with_scratch(|s| s), Some(block), "the same block came back");
     }
 
     #[test]

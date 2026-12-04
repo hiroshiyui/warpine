@@ -18,7 +18,9 @@
 //! with `PMERR_PARAMETER_OUT_OF_RANGE`; `WinCopyAccelTable` copies the
 //! first `cbCopyMax` bytes of the table as it would be laid out (a partial
 //! entry is cut, `cAccel` stays the full count); destroying a table that is
-//! set for windows takes it from them.
+//! set for windows takes it from them; a process holds at most
+//! `MAX_ACCEL_TABLES` tables (`PMERR_HEAP_OUT_OF_MEMORY` beyond), whose
+//! handles wrap and skip the ones in use.
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
@@ -40,10 +42,11 @@ pub fn serialize_accel_table(entries: &[AccelEntry], codepage: u16) -> Vec<u8> {
 }
 
 impl WindowManager {
-    /// Register a table of `codepage` and return its handle.
+    /// Register a table of `codepage` and return its handle; 0 when the
+    /// process holds `MAX_ACCEL_TABLES` already.
     pub fn create_accel_table(&mut self, entries: Vec<AccelEntry>, codepage: u16) -> u32 {
         let h = self.add_accel_table(entries);
-        self.accel_codepages.insert(h, codepage);
+        if h != 0 { self.accel_codepages.insert(h, codepage); }
         h
     }
 
@@ -84,7 +87,9 @@ impl Loader {
         let Some((entries, codepage)) = self.read_accel_table(pacct) else {
             return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
         };
-        ApiResult::Normal(self.shared.window_mgr.lock_or_recover().create_accel_table(entries, codepage))
+        let h = self.shared.window_mgr.lock_or_recover().create_accel_table(entries, codepage);
+        if h == 0 { return self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY); }
+        ApiResult::Normal(h)
     }
 
     /// `WinDestroyAccelTable(haccel)` → BOOL.
@@ -182,6 +187,29 @@ mod tests {
         assert_eq!(call(&loader, ORD_WIN_DESTROY_ACCEL_TABLE, &[h]), 0);
         assert_eq!(call(&loader, ORD_WIN_GET_LAST_ERROR, &[MOCK_HAB]), error_id(SEVERITY_ERROR, PMERR_INVALID_HACCEL));
         assert_eq!(call(&loader, ORD_WIN_COPY_ACCEL_TABLE, &[h, 0, 0]), 0);
+    }
+
+    /// Code review 2026-12-04: tables were never bounded and their handle
+    /// counter overflowed. A process now holds at most MAX_ACCEL_TABLES;
+    /// handles wrap past u32::MAX and skip the ones in use.
+    #[test]
+    fn tables_are_bounded_and_handles_wrap_past_those_in_use() {
+        use super::super::pm_types::MAX_ACCEL_TABLES;
+        let loader = Loader::new_mock();
+        loader.guest_write_bytes(BUF, &serialize_accel_table(&table(), 437)).unwrap();
+        let first = call(&loader, ORD_WIN_CREATE_ACCEL_TABLE, &[MOCK_HAB, BUF]);
+        for _ in 1..MAX_ACCEL_TABLES {
+            assert_ne!(call(&loader, ORD_WIN_CREATE_ACCEL_TABLE, &[MOCK_HAB, BUF]), 0);
+        }
+        assert_eq!(call(&loader, ORD_WIN_CREATE_ACCEL_TABLE, &[MOCK_HAB, BUF]), 0, "full");
+        assert_eq!(call(&loader, ORD_WIN_GET_LAST_ERROR, &[MOCK_HAB]), error_id(SEVERITY_ERROR, PMERR_HEAP_OUT_OF_MEMORY));
+        assert_eq!(call(&loader, ORD_WIN_DESTROY_ACCEL_TABLE, &[first + 1]), 1);
+        // The counter at the top: the next handle is u32::MAX, then it
+        // wraps and skips `first`, still in use.
+        loader.shared.window_mgr.lock_or_recover().next_haccel = u32::MAX;
+        assert_eq!(call(&loader, ORD_WIN_CREATE_ACCEL_TABLE, &[MOCK_HAB, BUF]), u32::MAX);
+        assert_eq!(call(&loader, ORD_WIN_DESTROY_ACCEL_TABLE, &[first + 2]), 1);
+        assert_eq!(call(&loader, ORD_WIN_CREATE_ACCEL_TABLE, &[MOCK_HAB, BUF]), first + 1, "wrapped past `first`");
     }
 
     #[test]

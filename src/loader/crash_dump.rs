@@ -49,10 +49,12 @@ pub struct CrashReport {
     pub context:     CrashContext,
     pub regs:        GuestRegs,
     pub sregs:       GuestSregs,
-    /// Top 32 dwords from the effective guest stack (ESP / SS.base+SP).
-    pub stack_words: Vec<u32>,
-    /// Up to 32 bytes at the fault/current instruction pointer (flat address).
-    pub code_bytes:  Vec<u8>,
+    /// Top 32 dwords from the effective guest stack (ESP / SS.base+SP);
+    /// `None` where the guest could not read them either (shown `????????`).
+    pub stack_words: Vec<Option<u32>>,
+    /// Up to 32 bytes at the fault/current instruction pointer (flat
+    /// address); `None` where the guest could not read them (shown `??`).
+    pub code_bytes:  Vec<Option<u8>>,
     /// Flat guest address `code_bytes` were read from.
     pub code_addr:   u32,
     pub exe_name:    String,
@@ -62,6 +64,11 @@ pub struct CrashReport {
     /// Paging: off, intact, damaged by the guest, or a CR3 the guest loaded.
     pub paging: super::paging::PagingStatus,
 }
+
+/// The code bytes a report shows at the instruction pointer.
+const CRASH_CODE_BYTES: u32 = 32;
+/// The stack dwords a report shows from ESP.
+const CRASH_STACK_WORDS: u32 = 32;
 
 // ── Loader methods ────────────────────────────────────────────────────────────
 
@@ -91,11 +98,7 @@ impl Loader {
             _ => regs.rip as u32,
         };
 
-        let mut code_bytes = vec![0u8; 32];
-        for (i, b) in code_bytes.iter_mut().enumerate() {
-            *b = self.system_read::<u8>(flat_code_addr.wrapping_add(i as u32))
-                     .unwrap_or(0xCC);
-        }
+        let code_bytes = self.crash_code_bytes(flat_code_addr);
 
         // Effective ESP: for a 16-bit SS (D/B=0) the CPU addresses SS.base+SP.
         let flat_esp: u32 = if sregs.ss.db == 0 {
@@ -104,13 +107,7 @@ impl Loader {
             regs.rsp as u32
         };
 
-        let mut stack_words = Vec::with_capacity(32);
-        for i in 0..32u32 {
-            stack_words.push(
-                self.system_read::<u32>(flat_esp.wrapping_add(i * 4))
-                    .unwrap_or(0xDEADC0DE),
-            );
-        }
+        let stack_words = self.crash_stack_words(flat_esp);
 
         let exe_name    = self.shared.exe_name.lock_or_recover().clone();
         let api_history = self.shared.api_ring.lock_or_recover().snapshot();
@@ -129,6 +126,21 @@ impl Loader {
             api_history,
             paging,
         }
+    }
+
+    /// The code bytes a report shows at `addr`. The address is the guest's
+    /// (its EIP, or one its exception record names), so it is read as the
+    /// guest would read it: `None` in Warpine's protected memory. Code
+    /// review 2026-12-04: `system_read` here printed descriptor and page
+    /// tables to stderr and the report file for a guest jumping there.
+    pub(crate) fn crash_code_bytes(&self, addr: u32) -> Vec<Option<u8>> {
+        (0..CRASH_CODE_BYTES).map(|i| self.guest_read::<u8>(addr.wrapping_add(i))).collect()
+    }
+
+    /// The stack words a report shows from `esp`, a guest-chosen address
+    /// read as the guest would (see [`Self::crash_code_bytes`]).
+    pub(crate) fn crash_stack_words(&self, esp: u32) -> Vec<Option<u32>> {
+        (0..CRASH_STACK_WORDS).map(|i| self.guest_read::<u32>(esp.wrapping_add(i * 4))).collect()
     }
 
     /// Format `report`, print it to stderr, and write it to
@@ -260,7 +272,10 @@ fn format_crash_report(r: &CrashReport) -> String {
         let addr = flat_esp.wrapping_add(row as u32 * 16);
         let _ = write!(out, "  0x{:08X}: ", addr);
         for w in chunk {
-            let _ = write!(out, "{:08X} ", w);
+            match w {
+                Some(w) => { let _ = write!(out, "{:08X} ", w); }
+                None => out.push_str("???????? "),
+            }
         }
         let _ = writeln!(out);
     }
@@ -283,19 +298,24 @@ fn format_crash_report(r: &CrashReport) -> String {
     out
 }
 
-fn hex_dump(out: &mut String, base_addr: u32, bytes: &[u8]) {
+/// A hex dump of `bytes` from `base_addr`; an unreadable byte (`None`)
+/// shows as `??` and `.`.
+fn hex_dump(out: &mut String, base_addr: u32, bytes: &[Option<u8>]) {
     for (row, chunk) in bytes.chunks(16).enumerate() {
         let addr = base_addr.wrapping_add(row as u32 * 16);
         let _ = write!(out, "  0x{:08X}: ", addr);
         for b in chunk {
-            let _ = write!(out, "{:02X} ", b);
+            match b {
+                Some(b) => { let _ = write!(out, "{:02X} ", b); }
+                None => out.push_str("?? "),
+            }
         }
         for _ in chunk.len()..16 {
             let _ = write!(out, "   ");
         }
         let _ = write!(out, " |");
         for &b in chunk {
-            let c = if b.is_ascii_graphic() || b == b' ' { b as char } else { '.' };
+            let c = match b { Some(b) if b.is_ascii_graphic() || b == b' ' => b as char, _ => '.' };
             let _ = write!(out, "{}", c);
         }
         let _ = writeln!(out, "|");
@@ -419,8 +439,8 @@ mod tests {
                 rflags: 0x00000246,
             },
             sregs: GuestSregs::default(),
-            stack_words: vec![0xDEADBEEFu32; 32],
-            code_bytes: (0u8..32).collect(),
+            stack_words: vec![Some(0xDEADBEEFu32); 32],
+            code_bytes: (0u8..32).map(Some).collect(),
             code_addr: 0x12345678,
             exe_name: "TEST.EXE".to_string(),
             timestamp: std::time::SystemTime::UNIX_EPOCH,
@@ -496,8 +516,8 @@ mod tests {
     #[test]
     fn test_hex_dump_ascii_printable() {
         let mut out = String::new();
-        let bytes = b"Hello, World!   "; // exactly 16 bytes
-        hex_dump(&mut out, 0x1000, bytes);
+        let bytes: Vec<_> = b"Hello, World!   ".iter().copied().map(Some).collect(); // exactly 16 bytes
+        hex_dump(&mut out, 0x1000, &bytes);
         assert!(out.contains("0x00001000"));
         assert!(out.contains("48 65 6C 6C 6F")); // "Hello"
         assert!(out.contains("|Hello, World!   |"));
@@ -506,7 +526,7 @@ mod tests {
     #[test]
     fn test_hex_dump_non_printable_replaced() {
         let mut out = String::new();
-        hex_dump(&mut out, 0, &[0x00, 0x01, 0x1F, 0x7F, 0x80, 0xFF]);
+        hex_dump(&mut out, 0, &[0x00, 0x01, 0x1F, 0x7F, 0x80, 0xFF].map(Some));
         // Non-printable bytes should appear as '.' in the ASCII column
         assert!(out.contains("|......|"));
     }
@@ -516,6 +536,37 @@ mod tests {
         for &v in &[0u32, 1, 2, 3, 4, 5, 6, 7, 8, 10, 11, 12, 13, 14, 16, 17, 18, 19] {
             assert_ne!(exception_name(v), "Unknown", "vector {} should be named", v);
         }
+    }
+
+    /// Code review 2026-12-04: the report read the code and stack at
+    /// guest-chosen addresses with `system_read`, so a guest that jumped
+    /// into (or pointed ESP at) the GDT or its page tables had Warpine print
+    /// that protected memory; now those words are unreadable, as to the guest.
+    #[test]
+    fn crash_reads_never_show_protected_memory() {
+        use crate::loader::constants::SYSTEM_AREA_BASE;
+        let loader = Loader::new_mock();
+        loader.system_write::<u32>(SYSTEM_AREA_BASE, 0x1234_5678).unwrap();
+        let code = loader.crash_code_bytes(SYSTEM_AREA_BASE);
+        assert!(code.iter().all(Option::is_none), "{code:?}");
+        let stack = loader.crash_stack_words(SYSTEM_AREA_BASE);
+        assert!(stack.iter().all(Option::is_none), "{stack:?}");
+        // A program address reads as it is.
+        let program = crate::loader::constants::EXE_AREA_START;
+        loader.guest_write::<u32>(program, 0xCAFE_F00D).unwrap();
+        assert_eq!(loader.crash_stack_words(program)[0], Some(0xCAFE_F00D));
+        assert_eq!(loader.crash_code_bytes(program)[0], Some(0x0D));
+        // The stack reads on where protected memory ends (the TIB is the guest's).
+        let words = loader.crash_stack_words(crate::loader::constants::TIB_BASE - 8);
+        assert!(words[0].is_none() && words[1].is_none() && words[2].is_some(), "{words:?}");
+
+        let mut report = make_report(CrashContext::TripleFault);
+        report.code_bytes = code;
+        report.stack_words = stack;
+        let text = format_crash_report(&report);
+        assert!(text.contains("?? ?? ??"), "{text}");
+        assert!(text.contains("???????? ????????"), "{text}");
+        assert!(!text.contains("78 56 34 12"), "{text}");
     }
 
     #[test]

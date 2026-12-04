@@ -133,12 +133,15 @@ impl Loader {
         Some(DragImage { accepted: shape(false)?, refused: shape(true)? })
     }
 
-    /// The layer of the `DRAGIMAGE` at `at`, if it is a picture.
+    /// The layer of the `DRAGIMAGE` at `at`, if it is a picture. The
+    /// field addresses wrap: `at` is the program's, and near the top of
+    /// the address space `at + offset` overflowed (code review 2026-12-04).
     fn drag_image_layer(&self, at: u32) -> Option<ImageLayer> {
-        let h = self.guest_read::<u32>(at + DIM_HIMAGE)?;
-        let fl = self.guest_read::<u32>(at + DIM_FL)?;
-        let dx = self.guest_read::<i16>(at + DIM_CX_OFFSET)? as i32;
-        let dy = self.guest_read::<i16>(at + DIM_CY_OFFSET)? as i32;
+        let field = |off: u32| at.wrapping_add(off);
+        let h = self.guest_read::<u32>(field(DIM_HIMAGE))?;
+        let fl = self.guest_read::<u32>(field(DIM_FL))?;
+        let dx = self.guest_read::<i16>(field(DIM_CX_OFFSET))? as i32;
+        let dy = self.guest_read::<i16>(field(DIM_CY_OFFSET))? as i32;
         let (w, ht, pels) = if fl & DRG_POLYGON != 0 {
             return None;
         } else if fl & DRG_BITMAP != 0 {
@@ -150,8 +153,8 @@ impl Loader {
         };
         let layer = ImageLayer { w, h: ht, pels, dx, dy };
         if fl & DRG_STRETCH != 0 {
-            let cx = self.guest_read::<i32>(at + DIM_CX_STRETCH)?;
-            let cy = self.guest_read::<i32>(at + DIM_CY_STRETCH)?;
+            let cx = self.guest_read::<i32>(field(DIM_CX_STRETCH))?;
+            let cy = self.guest_read::<i32>(field(DIM_CY_STRETCH))?;
             if cx > 0 && cy > 0 { return Some(layer.stretched(cx, cy)); }
         }
         Some(layer)
@@ -244,5 +247,16 @@ mod tests {
         let s = solid(2, 2, 7, 3, 4).stretched(6, 4);
         assert_eq!((s.w, s.h, s.dx, s.dy, s.pels.len()), (6, 4, 3, 4, 24));
         assert!(compose(&[], false).is_none());
+    }
+
+    /// Code review 2026-12-04: a DRAGIMAGE array at the top of the address
+    /// space overflowed `at + DIM_*` (a panic in debug builds). It now just
+    /// has no picture.
+    #[test]
+    fn a_drag_image_array_at_the_top_of_memory_has_no_picture() {
+        let l = Loader::new_mock();
+        for pdimg in [u32::MAX - 3, u32::MAX - DRAGIMAGE_SIZE + 1] {
+            assert!(l.drag_image(pdimg, 2).is_none());
+        }
     }
 }

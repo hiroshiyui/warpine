@@ -18,6 +18,9 @@ use super::pm_xform::Xform;
 // ── GpiCreateLogFont return values ────────────────────────────────────────────
 const FONT_DEFAULT: u32 = 1; // no FATTRS given: the system default font was used
 const FONT_MATCH:   u32 = 2; // a font matching the FATTRS was selected
+/// The local identifiers a logical font may take (`GpiCreateLogFont`).
+const LCID_FIRST: u32 = 1;
+const LCID_LAST:  u32 = 254;
 
 // FATTRS byte offsets (OS/2 Warp 4 pmgpi.h)
 const FATTRS_OFF_SELECTION:      u32 = 2;  // USHORT fsSelection
@@ -482,6 +485,13 @@ impl super::Loader {
                 let hps = read_stack(4);
                 let lcid = read_stack(12);
                 let pfat = read_stack(16);
+                // Only local identifiers 1–254 exist (the *GPI Reference*);
+                // any other would let a program grow the font table without
+                // bound, and every GpiSavePS level copies it.
+                if !(LCID_FIRST..=LCID_LAST).contains(&lcid) {
+                    self.pm_error(vcpu_id, PMERR_INV_SETID);
+                    return ApiResult::Normal(GPI_ERROR);
+                }
                 let (spec, ret) = if pfat != 0 {
                     let selection = self.guest_read::<u16>(pfat + FATTRS_OFF_SELECTION).unwrap_or(0);
                     let face_bytes: Vec<u8> = (0..FACESIZE as u32)
@@ -761,7 +771,7 @@ impl super::Loader {
                 //                        LONG lStart, LONG lCount, PLONG alTable) → BOOL
                 let (hps, opts, format) = (read_stack(4), read_stack(8), read_stack(12));
                 let (start, count, table) = (read_stack(16), read_stack(20), read_stack(24));
-                ApiResult::Normal(self.create_log_color_table(hps, opts, format, start, count, table))
+                ApiResult::Normal(self.create_log_color_table(vcpu_id, hps, opts, format, start, count, table))
             }
             593 => {
                 // GpiQueryLogColorTable(HPS hps, ULONG flOptions, LONG lStart,
@@ -937,8 +947,12 @@ impl super::Loader {
     /// `LCOLF_CONSECRGB` loads `count` consecutive entries from `start`,
     /// `LCOLF_INDRGB` loads (index, RGB) pairs, `LCOLF_DEFAULT` or
     /// `LCOL_RESET` restore the default table. `LCOLF_PALETTE` (palette
-    /// manager) is not supported.
-    fn create_log_color_table(&self, hps: u32, opts: u32, format: u32, start: u32, count: u32, table: u32) -> u32 {
+    /// manager) is not supported. A table may hold at most
+    /// `MAX_LOG_COLOR_ENTRIES` entries in all (Warpine's bound: each
+    /// `GpiSavePS` level copies it); a call that would grow it past that
+    /// fails with `PMERR_INSUFFICIENT_MEMORY` and changes nothing.
+    #[allow(clippy::too_many_arguments)]
+    fn create_log_color_table(&self, tid: u32, hps: u32, opts: u32, format: u32, start: u32, count: u32, table: u32) -> u32 {
         let read = |i: u32| self.guest_read::<u32>(table.wrapping_add(4 * i));
         let count = count.min(MAX_LOG_COLOR_ENTRIES);
         let entries: Option<Vec<(u32, u32)>> = match format {
@@ -950,7 +964,16 @@ impl super::Loader {
         let Some(entries) = entries else { return GPI_ERROR };
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let Some(ps) = wm.ps_map.get_mut(&hps) else { return GPI_ERROR };
-        if opts & LCOL_RESET != 0 || matches!(format, LCOLF_DEFAULT | LCOLF_RGB) {
+        let reset = opts & LCOL_RESET != 0 || matches!(format, LCOLF_DEFAULT | LCOLF_RGB);
+        let kept = if reset { 0 } else { ps.color_table.len() };
+        let added = entries.iter().map(|&(i, _)| i).collect::<std::collections::BTreeSet<u32>>()
+            .into_iter().filter(|i| reset || !ps.color_table.contains_key(i)).count();
+        if kept + added > MAX_LOG_COLOR_ENTRIES as usize {
+            drop(wm);
+            self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY);
+            return GPI_ERROR;
+        }
+        if reset {
             ps.color_table.clear();
         }
         ps.rgb_mode = format == LCOLF_RGB;
@@ -1791,6 +1814,51 @@ mod tests {
             checked += 1;
         }
         assert!(checked >= 25, "only {checked} {prefix}* arms were recognised");
+    }
+
+    /// Code review 2026-12-04: GpiCreateLogColorTable let a program add
+    /// 4096 new indices per call without end, and every GpiSavePS level
+    /// copied the table. The table now holds at most MAX_LOG_COLOR_ENTRIES
+    /// entries; a call past that fails and changes nothing.
+    #[test]
+    fn test_gpi_log_color_table_is_bounded_in_all() {
+        use super::super::pm_region::testing::{gpi, last_error, setup};
+        use super::super::constants::*;
+        use super::super::mutex_ext::MutexExt;
+        const CREATE_LOG_COLOR_TABLE: u32 = 592;
+        const TABLE: u32 = 0x8000;
+        let (loader, _, hps) = setup();
+        for i in 0..MAX_LOG_COLOR_ENTRIES {
+            loader.guest_write::<u32>(TABLE + 4 * i, 0x0010_2030).unwrap();
+        }
+        let n = MAX_LOG_COLOR_ENTRIES;
+        assert_eq!(gpi(&loader, CREATE_LOG_COLOR_TABLE, &[hps, 0, LCOLF_CONSECRGB, 0, n, TABLE]), GPI_OK);
+        // Reloading the same indices is fine; new ones past the bound are not.
+        assert_eq!(gpi(&loader, CREATE_LOG_COLOR_TABLE, &[hps, 0, LCOLF_CONSECRGB, 0, n, TABLE]), GPI_OK);
+        assert_eq!(gpi(&loader, CREATE_LOG_COLOR_TABLE, &[hps, 0, LCOLF_CONSECRGB, n, 1, TABLE]), GPI_ERROR);
+        assert_eq!(last_error(&loader), PMERR_INSUFFICIENT_MEMORY);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().ps_map[&hps].color_table.len(), n as usize);
+        // LCOL_RESET starts the table over, so a full new one fits.
+        assert_eq!(gpi(&loader, CREATE_LOG_COLOR_TABLE, &[hps, LCOL_RESET, LCOLF_CONSECRGB, n, n, TABLE]), GPI_OK);
+    }
+
+    /// Code review 2026-12-04: GpiCreateLogFont accepted any local
+    /// identifier, so a program could grow the logical-font table without
+    /// bound. Only 1–254 are accepted now (PMERR_INV_SETID).
+    #[test]
+    fn test_gpi_create_log_font_takes_lcids_1_to_254() {
+        use super::super::pm_region::testing::{gpi, last_error, setup};
+        use super::super::constants::*;
+        use super::super::mutex_ext::MutexExt;
+        const CREATE_LOG_FONT: u32 = 368;
+        let (loader, _, hps) = setup();
+        for lcid in [0, 255, 0x1000, u32::MAX] {
+            assert_eq!(gpi(&loader, CREATE_LOG_FONT, &[hps, 0, lcid, 0]), GPI_ERROR, "lcid {lcid}");
+            assert_eq!(last_error(&loader), PMERR_INV_SETID);
+        }
+        assert_eq!(gpi(&loader, CREATE_LOG_FONT, &[hps, 0, 1, 0]), super::FONT_DEFAULT);
+        assert_eq!(gpi(&loader, CREATE_LOG_FONT, &[hps, 0, 254, 0]), super::FONT_DEFAULT);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().ps_map[&hps].log_fonts.len(), 2);
     }
 
     #[test]

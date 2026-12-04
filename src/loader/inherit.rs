@@ -231,11 +231,15 @@ pub fn set_child_depth(cmd: &mut std::process::Command, depth: u32, live: usize)
 
 /// Children the process of `shared` keeps track of now (`DosExecPgm`
 /// asynchronous children still running, `WinStartApp` applications).
-/// Ended children whose result is discarded are reaped first.
+/// Ended children whose result is discarded are reaped first, and
+/// forgotten by the kill table too (code review 2026-12-04: a killed one
+/// stayed there, and a later child given its id would have been reported
+/// killed to `DosWaitChild`).
 pub(crate) fn live_children(shared: &super::SharedState) -> usize {
     let (ended, execs) = shared.process_mgr.lock_or_recover().reap_discarded();
-    for (host, status) in ended {
-        let _ = shared.child_exit_code(host, status);
+    for child in ended {
+        let _ = shared.child_exit_code(child.host, child.status);
+        shared.kills.lock_or_recover().reaped(child.pid);
     }
     execs + shared.window_mgr.lock_or_recover().apps.len()
 }
@@ -882,6 +886,25 @@ mod tests {
         assert_eq!(l.shared.allocate_process_id(), FIRST_CHILD_PROCESS_ID + 4);
         let mut child = l.shared.process_mgr.lock_or_recover().take_child(FIRST_CHILD_PROCESS_ID + 2).unwrap();
         let _ = child.wait();
+    }
+
+    /// Code review 2026-12-04: a killed child whose result is discarded
+    /// (EXEC_ASYNC) was reaped by `live_children` but stayed in the kill
+    /// table, so a later child under its id was reported TC_KILLPROCESS.
+    #[test]
+    fn reaped_discarded_children_leave_the_kill_table() {
+        let l = Loader::new_mock();
+        let pid = FIRST_CHILD_PROCESS_ID + 7;
+        let child = std::process::Command::new("true").spawn().unwrap();
+        l.shared.process_mgr.lock_or_recover().insert_child_discarding(pid, child);
+        l.shared.kills.lock_or_recover().mark_killed(pid);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while l.shared.process_mgr.lock_or_recover().children.contains_key(&pid) {
+            assert!(std::time::Instant::now() < deadline, "the child did not end");
+            live_children(&l.shared);
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(!l.shared.kills.lock_or_recover().reaped(pid), "forgotten with the child");
     }
 
     #[test]

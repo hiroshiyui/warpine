@@ -22,6 +22,9 @@ use super::program::Program;
 
 /// The most file streams a program has open at once.
 pub const MAX_STREAMS: usize = 64;
+/// The last 0-based position a stream may be moved to: its 1-based
+/// number still fits a whole number (`i64`).
+const MAX_POSITION: u64 = i64::MAX as u64 - 1;
 /// How much is read from a file at a time.
 const CHUNK: usize = 4096;
 const CRLF: &[u8] = b"\r\n";
@@ -130,13 +133,22 @@ impl Interp<'_> {
         let full = self.host.full_name(name.trim_ascii()).ok_or(ERROR_PATH_NOT_FOUND)?;
         let key = full.to_ascii_uppercase();
         let existing = self.streams.files.get(&key).map(|s| (s.handle, s.writable));
+        // Only open streams count toward the limit (code review
+        // 2026-12-04: names that failed to open counted, so 64 missing
+        // files left a program unable to open any).
+        let open = self.streams.files.values().filter(|s| s.handle.is_some()).count();
         match existing {
             Some((Some(_), writable)) if writable || !write => return Ok(key),
-            None if self.streams.files.len() >= MAX_STREAMS => return Err(ERROR_TOO_MANY_OPEN_FILES),
+            Some((None, _)) | None if open >= MAX_STREAMS => return Err(ERROR_TOO_MANY_OPEN_FILES),
             _ => {}
         }
         if let Some((Some(h), _)) = existing { self.host.file_close(h); }
         let opened = self.host.file_open(&full, if write { OpenFor::Write } else { OpenFor::Read });
+        // A failed name is kept only for STREAM's state; at most
+        // MAX_STREAMS of them, the older ones forgotten together.
+        if opened.is_err() && existing.is_none() && self.streams.files.len() - open >= MAX_STREAMS {
+            self.streams.files.retain(|_, s| s.handle.is_some());
+        }
         let stream = self.streams.files.entry(key.clone()).or_insert_with(|| Stream {
             handle: None, writable: false, read_pos: 0, write_pos: None, state: State::Ready, reason: Vec::new(),
         });
@@ -517,11 +529,16 @@ impl Interp<'_> {
             (b'+', false) => current.saturating_add(n),
             _ => current.saturating_sub(n),
         };
+        // Code review 2026-12-04: a position past the largest whole number
+        // overflowed when its number was written.
+        if target > MAX_POSITION {
+            return Err(RexxError::with(26, "a stream position too large"));
+        }
         if let Some(s) = self.streams.files.get_mut(&key) {
             if read { s.read_pos = target; }
             if write { s.write_pos = Some(target); }
         }
-        Ok(whole_out(target as i64 + 1))
+        Ok(position_out(target))
     }
 
     /// `QUERY EXISTS | SIZE | DATETIME | TIMESTAMP | HANDLE | STREAMTYPE
@@ -556,9 +573,9 @@ impl Interp<'_> {
                 let pos = self.streams.files.get(&key).map_or(0, |s| if write { s.write_pos.unwrap_or(size) } else { s.read_pos });
                 if lines {
                     let h = self.handle_of(&key);
-                    whole_out(self.count_lines(h, 0, pos) as i64 + 1)
+                    position_out(self.count_lines(h, 0, pos))
                 } else {
-                    whole_out(pos as i64 + 1)
+                    position_out(pos)
                 }
             }
             _ => return Err(bad(fname, "an unknown QUERY")),
@@ -569,6 +586,11 @@ impl Interp<'_> {
 // ── The built-in functions ───────────────────────────────────────────────
 
 /// A position argument (from 1), when given.
+/// A 0-based position as REXX's 1-based number.
+fn position_out(pos: u64) -> Vec<u8> {
+    whole_out(i64::try_from(pos).unwrap_or(i64::MAX).saturating_add(1))
+}
+
 fn position_arg(i: &Interp, n: &[u8], a: Args, k: usize) -> R<Option<u64>> {
     Ok(match opt(a, k) { Some(_) => Some(whole_arg(i, n, a, k, 1, 1)? as u64), None => None })
 }

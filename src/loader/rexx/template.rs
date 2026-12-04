@@ -43,8 +43,11 @@ pub fn parse(interp: &mut Interp, s: &[u8], template: &[TemplateItem]) -> R<()> 
                         if n < 1 { return Err(RexxError::with(26, "a position below 1")); }
                         n - 1
                     }
-                    TemplateItem::Relative(true, _) => last_match as i64 - n,
-                    _ => last_match as i64 + n,
+                    // Saturating: a position past either end of the string
+                    // is its end, however far (code review 2026-12-04: at
+                    // NUMERIC DIGITS 19 or more, `+n` overflowed).
+                    TemplateItem::Relative(true, _) => (last_match as i64).saturating_sub(n),
+                    _ => (last_match as i64).saturating_add(n),
                 };
                 let t = target.clamp(0, s.len() as i64) as usize;
                 let piece = if t > start { &s[start..t] } else { &s[start..] };

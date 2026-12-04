@@ -305,9 +305,11 @@ impl Loader {
     }
 }
 
-/// Whether every coordinate of `r` is within ±2²⁷.
+/// Whether every coordinate of `r` is within ±2²⁷. `unsigned_abs`, as
+/// `i32::MIN.abs()` overflows (a panic in debug builds, and in release a
+/// negative value that passed the check).
 fn rect_in_range(r: Rectl) -> bool {
-    [r.x_left, r.y_bottom, r.x_right, r.y_top].iter().all(|v| v.abs() <= pm_xform::COORD_LIMIT)
+    [r.x_left, r.y_bottom, r.x_right, r.y_top].iter().all(|v| v.unsigned_abs() <= pm_xform::COORD_LIMIT.unsigned_abs())
 }
 
 #[cfg(test)]
@@ -479,6 +481,22 @@ mod tests {
         assert_eq!(gpi(&l, CONVERT_WITH_MATRIX, &[hps, 1, PTS, 9, MAT]), 1);
         assert_eq!(get_points(&l, 1), [(7, 40)]);
         assert_eq!(gpi(&l, CONVERT_WITH_MATRIX, &[hps, 1, PTS, 12, MAT]), 0);
+    }
+
+    /// Code review 2026-12-04: a rectangle coordinate of `i32::MIN` made
+    /// the range check overflow (`abs`): a panic in debug builds, and in
+    /// release a pass. It is now out of range like any other.
+    #[test]
+    fn rectangles_with_i32_min_are_out_of_range() {
+        let (l, _, hps) = setup();
+        put_rects(&l, RC, &[(i32::MIN, 0, 10, 10)]);
+        assert_eq!(gpi(&l, SET_PAGE_VIEWPORT, &[hps, RC]), 0);
+        assert_eq!(last_error(&l), PMERR_INV_COORDINATE);
+        put_rects(&l, RC, &[(0, i32::MIN, 10, 10)]);
+        assert_eq!(gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]), 0);
+        assert_eq!(last_error(&l), PMERR_INV_VIEWING_LIMITS);
+        assert_eq!(gpi(&l, SET_GRAPHICS_FIELD, &[hps, RC]), 0);
+        assert_eq!(last_error(&l), PMERR_INV_GRAPHICS_FIELD);
     }
 
     #[test]

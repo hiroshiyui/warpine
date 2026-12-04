@@ -88,8 +88,6 @@ impl super::Loader {
     /// error: no report. Called before the exception's records are freed.
     pub(crate) fn report_passed_on(&self, vcpu: &dyn super::vm_backend::VcpuBackend, vcpu_id: u32,
                                    exc_report: u32, ctx_record: u32) {
-        /// The stack words a report shows.
-        const STACK_WORDS: u32 = 32;
         let Some(exception) = self.guest_read::<u32>(exc_report.wrapping_add(ERR_NUM)) else { return };
         if exception == XCPT_SIGNAL { return; }
         let address = self.guest_read::<u32>(exc_report.wrapping_add(ERR_ADDR)).unwrap_or(0);
@@ -99,8 +97,9 @@ impl super::Loader {
         (r.rax, r.rbx, r.rcx, r.rdx) = (ctx.eax.into(), ctx.ebx.into(), ctx.ecx.into(), ctx.edx.into());
         (r.rsi, r.rdi, r.rbp, r.rsp) = (ctx.esi.into(), ctx.edi.into(), ctx.ebp.into(), ctx.esp.into());
         (r.rip, r.rflags) = (ctx.eip.into(), ctx.eflags.into());
-        report.stack_words = (0..STACK_WORDS)
-            .map(|i| self.system_read::<u32>(ctx.esp.wrapping_add(i * 4)).unwrap_or(0xDEAD_C0DE)).collect();
+        // The context record's ESP is the guest's: read as it would
+        // (code review 2026-12-04).
+        report.stack_words = self.crash_stack_words(ctx.esp);
         let path = self.dump_crash_report(&report);
         self.show_crash_box(&report, &path);
     }

@@ -249,6 +249,16 @@ mod tests {
         assert_eq!(say("parse source s; say s; parse version v; say word(v, 2)"), ["OS/2 COMMAND C:\\TEST.CMD", "4.00"]);
     }
 
+    /// Code review 2026-12-04: at NUMERIC DIGITS 19 or more a relative
+    /// position near the largest whole number overflowed; a position past
+    /// either end of the string is its end.
+    #[test]
+    fn parse_template_positions_saturate() {
+        assert_eq!(say("numeric digits 20; parse value 'abcdef' with x 'c' +9223372036854775807 y; say x'|'y'|'"), ["ab||"]);
+        assert_eq!(say("numeric digits 20; v = -9223372036854775807; parse value 'abcdef' with 'c' -(v) y; say y'|'"), ["|"]);
+        assert_eq!(say("numeric digits 20; parse value 'abcdef' with 3 -9223372036854775807 y; say y"), ["abcdef"]);
+    }
+
     #[test]
     fn commands_go_to_the_environment() {
         let mut h = TestHost::default();

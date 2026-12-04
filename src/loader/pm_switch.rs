@@ -515,7 +515,9 @@ impl super::Loader {
     }
 
     /// `WinQuerySwitchList(hab, pswblk, cbDataLength)` → the number of
-    /// entries; with a buffer, the number written to its `SWBLOCK`.
+    /// entries; with a buffer, the number written to its `SWBLOCK`. A
+    /// buffer smaller than the `SWBLOCK` header (1–3 bytes) fails with
+    /// `PMERR_INVALID_PARM`: the header alone would overrun it.
     pub fn win_query_switch_list(&self, tid: u32, p: u32, cb: u32) -> u32 {
         let entries = match self.switch_entries(tid) {
             Ok(e) => e,
@@ -523,6 +525,10 @@ impl super::Loader {
         };
         if p == 0 || cb == 0 {
             return entries.len() as u32;
+        }
+        if (cb as usize) < SWBLOCK_HEADER {
+            self.pm_error(tid, PMERR_INVALID_PARM);
+            return 0;
         }
         let (bytes, n) = switch_block(entries.iter().map(|(h, c)| (*h, c)), cb as usize);
         match self.guest_write_bytes(p, &bytes) {
@@ -789,6 +795,23 @@ mod tests {
         assert_eq!(l.win_remove_switch_entry(TID, h), PMERR_INVALID_SWITCH_HANDLE);
         assert_eq!(l.win_query_switch_handle(TID, 0, 0), 0);
         assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_NO_HANDLE);
+    }
+
+    /// Code review 2026-12-04: a buffer of 1–3 bytes still got the 4-byte
+    /// SWBLOCK header, writing past its end. It now fails untouched.
+    #[test]
+    fn a_switch_list_buffer_smaller_than_its_header_is_refused() {
+        let l = Loader::new_mock();
+        l.guest_write_bytes(CTL, &ctl(0, "Mine").to_bytes()).unwrap();
+        assert_ne!(l.win_add_switch_entry(TID, CTL), 0);
+        for cb in 1..SWBLOCK_HEADER as u32 {
+            l.guest_write_bytes(BLOCK, &[0xEE; 8]).unwrap();
+            assert_eq!(l.win_query_switch_list(TID, BLOCK, cb), 0, "cb {cb}");
+            assert_eq!(l.shared.pm_errors.take(TID) & 0xFFFF, PMERR_INVALID_PARM);
+            assert_eq!(l.guest_read_bytes(BLOCK, 8).unwrap(), [0xEE; 8], "nothing written");
+        }
+        assert_eq!(l.win_query_switch_list(TID, BLOCK, SWBLOCK_HEADER as u32), 0, "room for no entry");
+        assert_eq!(l.guest_read::<u32>(BLOCK), Some(0));
     }
 
     #[test]

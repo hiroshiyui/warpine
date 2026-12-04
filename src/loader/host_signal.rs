@@ -242,15 +242,27 @@ static WAKE_FD: AtomicI32 = AtomicI32::new(-1);
 extern "C" fn on_request(sig: libc::c_int) {
     if let Some(r) = request_for(sig) {
         RECEIVED.fetch_or(request_bit(r), Ordering::SeqCst);
-        let fd = WAKE_FD.load(Ordering::SeqCst);
-        if fd >= 0 {
-            let byte = 1u8;
-            // SAFETY: `byte` lives on this stack frame for the call; `write`
-            // is async-signal-safe; a full pipe (non-blocking) just fails,
-            // and the listener reads `RECEIVED` anyway.
-            unsafe { libc::write(fd, (&byte as *const u8).cast(), 1); }
-        }
+        wake_listener(WAKE_FD.load(Ordering::SeqCst));
     }
+}
+
+/// Write the listener's wake-up byte to `fd` (none when negative), from a
+/// signal handler: async-signal-safe, and `errno` is left as the
+/// interrupted code had it. Code review 2026-12-04: a failed `write` (a
+/// full pipe, `EAGAIN`) changed `errno` under whatever thread the signal
+/// interrupted, between its call and its look at `errno`.
+fn wake_listener(fd: libc::c_int) {
+    if fd < 0 { return; }
+    // SAFETY: `__errno_location` returns this thread's `errno`, valid for
+    // the thread's life; reading and writing it is async-signal-safe.
+    let saved = unsafe { *libc::__errno_location() };
+    let byte = 1u8;
+    // SAFETY: `byte` lives on this stack frame for the call; `write` is
+    // async-signal-safe; a full pipe (non-blocking) just fails, and the
+    // listener reads `RECEIVED` anyway.
+    unsafe { libc::write(fd, (&byte as *const u8).cast(), 1); }
+    // SAFETY: as above.
+    unsafe { *libc::__errno_location() = saved; }
 }
 
 /// The host signals the listener takes.
@@ -300,6 +312,24 @@ pub fn listen(deliver: impl Fn(HostRequest) + Send + 'static) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code review 2026-12-04: the handler's `write` left its `errno`
+    /// (here `EBADF`) for the code the signal interrupted.
+    #[test]
+    fn waking_the_listener_keeps_errno() {
+        const MARK: libc::c_int = libc::EINTR;
+        // SAFETY: this thread's errno, as in `wake_listener`.
+        unsafe { *libc::__errno_location() = MARK; }
+        wake_listener(i32::MAX); // no such descriptor: the write fails
+        // SAFETY: as above.
+        assert_eq!(unsafe { *libc::__errno_location() }, MARK);
+        let (reader, writer) = UnixStream::pair().unwrap();
+        writer.set_nonblocking(true).unwrap();
+        wake_listener(writer.as_raw_fd());
+        let mut byte = [0u8; 1];
+        (&reader).read_exact(&mut byte).unwrap();
+        assert_eq!(byte, [1], "the byte still arrives");
+    }
 
     #[test]
     fn signal_numbers_are_distinct_real_time_signals() {

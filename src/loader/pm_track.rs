@@ -294,26 +294,34 @@ impl super::Loader {
     /// show again the outline of the tracking in `hwnd`; FALSE when none
     /// runs there.
     pub(super) fn win_show_track_rect(&self, vcpu: u32, hwnd: u32, show: bool) -> ApiResult {
-        let found = {
-            let wm = self.shared.window_mgr.lock_or_recover();
-            wm.tracks.iter().find(|(_, s)| s.hwnd == hwnd).map(|(&v, &s)| (v, s))
+        // The count changes in place under one lock, and the outline is
+        // drawn after it (drawing takes the window manager again). Code
+        // review 2026-12-04: a copy taken under one lock and put back
+        // under another brought back a tracking that had ended meanwhile
+        // and undid changes made in between.
+        let invert = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(s) = wm.tracks.values_mut().find(|s| s.hwnd == hwnd) else {
+                drop(wm);
+                return self.pm_fail(vcpu, PMERR_INVALID_HWND);
+            };
+            if show {
+                if s.hidden > 0 {
+                    s.hidden -= 1;
+                    if s.hidden == 0 {
+                        s.shown = Some(s.current);
+                        Some((s.hps, s.current, s.border))
+                    } else { None }
+                } else { None }
+            } else {
+                let old = if s.hidden == 0 { s.shown.take() } else { None };
+                s.hidden = s.hidden.saturating_add(1);
+                old.map(|r| (s.hps, r, s.border))
+            }
         };
-        let Some((owner, mut s)) = found else { return self.pm_fail(vcpu, PMERR_INVALID_HWND) };
-        if show {
-            if s.hidden > 0 {
-                s.hidden -= 1;
-                if s.hidden == 0 {
-                    self.invert_outline(s.hps, s.current, s.border);
-                    s.shown = Some(s.current);
-                }
-            }
-        } else {
-            if s.hidden == 0 && let Some(old) = s.shown.take() {
-                self.invert_outline(s.hps, old, s.border);
-            }
-            s.hidden = s.hidden.saturating_add(1);
+        if let Some((hps, r, border)) = invert {
+            self.invert_outline(hps, r, border);
         }
-        self.shared.window_mgr.lock_or_recover().tracks.insert(owner, s);
         ApiResult::Normal(1)
     }
 }
@@ -452,6 +460,37 @@ mod tests {
         assert_eq!(hidden(&l), (0, true), "shown again");
         assert_eq!(val(l.win_show_track_rect(0, hwnd, true)), 1, "an extra show does nothing");
         assert_eq!(hidden(&l), (0, true));
+    }
+
+    /// Code review 2026-12-04: WinShowTrackRect copied the session under
+    /// one lock and put it back under another, so a tracking that ended in
+    /// between came back, and changes made in between were undone. It now
+    /// changes the session in place, draws after the lock, and never adds
+    /// one: a session gone meanwhile stays gone.
+    #[test]
+    fn show_track_rect_changes_the_session_in_place_and_draws_after_the_lock() {
+        let (l, hwnd) = setup(TF_MOVE, &[]);
+        let hps = l.shared.window_mgr.lock_or_recover().create_ps(hwnd);
+        let r = Rectl { left: 1, bottom: 1, right: 9, top: 9 };
+        let s = TrackSession {
+            hwnd, call: (RET, PTI), tracker: Tracker::new(TrackInfo::default(), (0, 0)), current: r,
+            hps, own_ps: false, border: (1, 1), shown: Some(r), hidden: 0, capture: hwnd,
+            prev_capture: 0, end_on: 0, resuming: true,
+        };
+        l.shared.window_mgr.lock_or_recover().tracks.insert(3, s);
+        // Drawing on `hps` takes the window manager: this would deadlock if
+        // it ran under the lock.
+        assert_eq!(val(l.win_show_track_rect(0, hwnd, false)), 1);
+        assert_eq!(val(l.win_show_track_rect(0, hwnd, false)), 1);
+        assert_eq!(val(l.win_show_track_rect(0, hwnd, true)), 1);
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let t = &wm.tracks[&3];
+            assert_eq!((t.hidden, t.shown, t.resuming, t.current), (1, None, true, r), "the rest untouched");
+        }
+        l.shared.window_mgr.lock_or_recover().tracks.remove(&3);
+        assert_eq!(val(l.win_show_track_rect(0, hwnd, true)), 0, "ended: FALSE");
+        assert!(l.shared.window_mgr.lock_or_recover().tracks.is_empty(), "and not brought back");
     }
 
     /// A bad TRACKINFO pointer fails; no session is left.

@@ -11,6 +11,7 @@
 //! visible cursor fails. Its rectangle is in window coordinates, a zero
 //! width or height is the nominal border (`SV_CXBORDER` / `SV_CYBORDER`), and
 //! it is clipped to the window and to the clip rectangle if one is given.
+//! Coordinates beyond ±2²⁷ (`COORD_LIMIT`) are cut to it (Warpine's bound).
 //! `CURSOR_SETPOS` moves the existing cursor and ignores everything else.
 //!
 //! The cursor is not drawn into the window's surface: the compositors lay
@@ -21,6 +22,7 @@
 
 use super::constants::*;
 use super::pm_types::WindowManager;
+use super::pm_xform::COORD_LIMIT;
 use super::{ApiResult, Loader, MutexExt};
 use crate::gui::cursor::{CursorKind, CursorMark};
 
@@ -31,6 +33,12 @@ const CURSOR_FLAGS: u32 = CURSOR_HALFTONE | CURSOR_FRAME | CURSOR_FLASH | CURSOR
 const NOMINAL_BORDER: i32 = 1;
 /// Largest cursor side accepted, in pels; larger values are cut to it.
 const MAX_CURSOR_DIM: i32 = 1 << 15;
+
+/// A cursor or clip coordinate cut to ±`COORD_LIMIT` (2²⁷), so the corner
+/// sums below and on the GUI thread cannot overflow.
+fn cursor_coord(v: i32) -> i32 {
+    v.clamp(-COORD_LIMIT, COORD_LIMIT)
+}
 
 /// One queue's cursor.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -75,12 +83,15 @@ impl WindowManager {
                 if !self.surfaces.contains_key(&frame) {
                     return None;
                 }
+                // Saturating: the window's place is the program's to choose
+                // too (code review 2026-12-04).
                 let (ax, ay, wcx, wcy) = self.get_abs_rect_in_frame(c.hwnd);
-                let rect = (ax + c.x, ay + c.y, ax + c.x + c.cx, ay + c.y + c.cy);
-                let window = (ax, ay, ax + wcx, ay + wcy);
+                let (x, y) = (ax.saturating_add(c.x), ay.saturating_add(c.y));
+                let rect = (x, y, x.saturating_add(c.cx), y.saturating_add(c.cy));
+                let window = (ax, ay, ax.saturating_add(wcx), ay.saturating_add(wcy));
                 let clip = match c.clip {
-                    Some((l, b, r, t)) => (window.0.max(ax + l), window.1.max(ay + b),
-                                           window.2.min(ax + r), window.3.min(ay + t)),
+                    Some((l, b, r, t)) => (window.0.max(ax.saturating_add(l)), window.1.max(ay.saturating_add(b)),
+                                           window.2.min(ax.saturating_add(r)), window.3.min(ay.saturating_add(t))),
                     None => window,
                 };
                 Some((frame, CursorMark { rect, clip, kind: c.kind() }))
@@ -128,7 +139,7 @@ impl Loader {
             let Some(c) = wm.cursors.get_mut(&hmq).filter(|c| c.hwnd == hwnd) else {
                 return ApiResult::Normal(0);
             };
-            (c.x, c.y) = (x, y);
+            (c.x, c.y) = (cursor_coord(x), cursor_coord(y));
             wm.mark_dirty(hwnd);
             return ApiResult::Normal(1);
         }
@@ -137,12 +148,17 @@ impl Loader {
         } else {
             let read = |i: u32| self.guest_read::<i32>(prcl_clip.wrapping_add(i * 4));
             match (read(0), read(1), read(2), read(3)) {
-                (Some(l), Some(b), Some(r), Some(t)) => Some((l, b, r, t)),
+                (Some(l), Some(b), Some(r), Some(t)) =>
+                    Some((cursor_coord(l), cursor_coord(b), cursor_coord(r), cursor_coord(t))),
                 _ => return ApiResult::Normal(0),
             }
         };
         let side = |v: i32| if v == 0 { NOMINAL_BORDER } else { v.clamp(-MAX_CURSOR_DIM, MAX_CURSOR_DIM) };
         let (cx, cy) = (side(cx), side(cy));
+        // Coordinates past ±2²⁷ are cut to it: `x + cx` below and the
+        // compositor's sums overflowed with ones near `i32::MAX` (code
+        // review 2026-12-04).
+        let (x, y) = (cursor_coord(x), cursor_coord(y));
         // A negative extent runs left / down from the point.
         let (x, cx) = if cx < 0 { (x + cx, -cx) } else { (x, cx) };
         let (y, cy) = if cy < 0 { (y + cy, -cy) } else { (y, cy) };
@@ -348,6 +364,31 @@ mod tests {
         // A hidden window hides its cursor.
         l.shared.window_mgr.lock_or_recover().get_window_mut(child).unwrap().visible = false;
         assert!(l.shared.window_mgr.lock_or_recover().cursor_marks().is_empty());
+    }
+
+    /// Code review 2026-12-04: coordinates near `i32::MAX` overflowed in
+    /// `x + cx` here and in the corner sums of `cursor_marks` (on the GUI
+    /// thread). They are now cut to ±2²⁷ and the sums saturate.
+    #[test]
+    fn extreme_cursor_coordinates_are_cut_and_never_overflow() {
+        let (l, hmq, _, child) = setup();
+        for (i, v) in [i32::MIN, i32::MIN, i32::MAX, i32::MAX].into_iter().enumerate() {
+            l.guest_write::<i32>(BUF + i as u32 * 4, v).unwrap();
+        }
+        assert_eq!(create(&l, child, (i32::MAX, i32::MIN, -MAX_CURSOR_DIM, i32::MAX), CURSOR_SOLID, BUF), 1);
+        {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let c = &wm.cursors[&hmq];
+            assert_eq!((c.x, c.y, c.cx, c.cy), (COORD_LIMIT - MAX_CURSOR_DIM, -COORD_LIMIT, MAX_CURSOR_DIM, MAX_CURSOR_DIM));
+            assert_eq!(c.clip, Some((-COORD_LIMIT, -COORD_LIMIT, COORD_LIMIT, COORD_LIMIT)));
+        }
+        call(&l, 0, ORD_WIN_SHOW_CURSOR, &[child, 1]);
+        // The window itself far out: the sums saturate rather than wrap.
+        l.shared.window_mgr.lock_or_recover().get_window_mut(child).unwrap().x = i32::MAX - 10;
+        let _ = l.shared.window_mgr.lock_or_recover().cursor_marks();
+        assert_eq!(create(&l, child, (i32::MAX, i32::MAX, 0, 0), CURSOR_SETPOS, 0), 1);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().cursors[&hmq].x, COORD_LIMIT);
+        let _ = l.shared.window_mgr.lock_or_recover().cursor_marks();
     }
 
     #[test]

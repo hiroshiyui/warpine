@@ -205,6 +205,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - whether `WinDrawText` / `WinFillRect` follow the transforms.
 - **Desktop server**: the handling of a stalled client (later fix packs are said to time out). Stacking changes of API calls sent in the `Report` after the call, and a frame announced there placed before it is drawn (ADR-0108, item 7). Activation reports (ADR-0108): which activations are claims (`WinSetActiveWindow`, a switch, a click, `SWP_ACTIVATE`, the VIO window again), a click on the active frame counted as one, a round trip to the server after an API call that changed the active frame.
 - **Disabled buttons** (`pm_controls.rs`, `pm_win.rs`): the label in the grey of disabled menu items (`0x808080`), the box or face as when enabled; `WinEnableWindow` repaints built-in controls whose state changes.
+- **PM limits** (code review 2026-12-04): a logical colour table holds at most 4096 entries in all (`GpiCreateLogColorTable` past that: `PMERR_INSUFFICIENT_MEMORY`, nothing changed); a process holds at most 4096 accelerator tables (`WinCreateAccelTable`: `PMERR_HEAP_OUT_OF_MEMORY`; `WinLoadAccelTable` / `FCF_ACCELTABLE`: NULLHANDLE) and 16384 pointers it made (`PMERR_HEAP_OUT_OF_MEMORY`); their handles wrap past `u32::MAX`, skipping those in use; `WinCreateCursor` cuts coordinates and the clip to ±2²⁷; `WinQuerySwitchList` with a 1–3-byte buffer fails with `PMERR_INVALID_PARM`, and the 16-bit call returns at most 40 entries; `GpiRestorePS` restores the saved clip into a new region when the old one is selected into another PS.
 - **GUI limits** (code review 2026-12-04): a pop-up menu level, a pull-down and a title or menu bar are cut at the desktop's size (at most `MAX_SURFACE_DIM`), the items past it not shown; each thread's upright and transformed glyph caches hold at most 8 MB each and keep no raster over 64 KB, and are cleared, not trimmed, when full; at most 32 sounds play at once and 128 audio commands wait, a sound past them is not played (as without audio).
 
 ## Kernel and processes
@@ -316,6 +317,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `PrfOpenProfile` creating files and reusing handles;
   - `PrfCloseProfile` of the system profiles failing;
   - the help calls' error codes and the `WinQueryHelpInstance` owner walk.
+- **Request limits** (code review 2026-12-04): the owner's limit of 65535 requests (`ERROR_TOO_MANY_SEM_REQUESTS`) also applies to exclusive OS/2 1.x system semaphores (`DosSemRequest`) and to `DOSFSRSEM` use counts (`DosFSRamSemRequest`); `DosWaitMuxWaitSem` returns it when a mutex it would take is at the limit, waiting for all then takes none, and waiting for any fails on the first ready mutex rather than trying the next.
 
 ## Console
 
@@ -375,6 +377,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - waiting `KbdCharIn` / `KbdStringIn` calls end the process with 0;
   - a partial line returned first;
   - `IO_NOWAIT` reporting no character.
+- **REXX streams, PARSE, WPS handles, NLS, codepages** (code review 2026-12-04): names that failed to open are remembered for `STREAM` state, at most 64 (older ones forgotten together); a SEEK past 9223372036854775807 is Error 26; PARSE relative positions clamp to the string's ends at any magnitude; abstract handles are `0x00020001`–`0x0002FFFF` and file handles `0x00030001`–`0x0003FFFF`, wrapping within their range with up to 4096 probes; `cp_encode` substitutes one `?` per unmappable character for every codepage; `DosQueryCtryInfo` returns `NO_ERROR` for a short buffer with `*pcbActual` the bytes written (the 16-bit `DosGetCtryInfo` still returns `ERROR_NLS_TABLE_TRUNCATED`).
 
 ## Other
 

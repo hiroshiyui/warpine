@@ -83,6 +83,9 @@ pub fn control_sptr(class: &str) -> Option<u32> {
     }
 }
 
+/// The most pointers a process creates and holds (Warpine's bound).
+pub const MAX_CREATED_POINTERS: usize = 16384;
+
 /// The most parents walked from a window up to its frame.
 const MAX_PARENT_WALK: usize = 64;
 
@@ -188,12 +191,17 @@ impl PointerManager {
         valid_sptr(sptr).then(|| system_shape(sptr))
     }
 
-    /// Register a new pointer of `shape` made by thread `owner`.
-    pub fn create(&mut self, shape: PointerShape, owner: u32) -> u32 {
-        let h = self.next;
-        self.next += 1;
+    /// Register a new pointer of `shape` made by thread `owner`; `None`
+    /// when the process holds `MAX_CREATED_POINTERS` already. Handles
+    /// count up from `FIRST_CREATED_HPOINTER`, wrap, and skip the ones in
+    /// use (code review 2026-12-04: the count was unbounded and the handle
+    /// overflowed).
+    pub fn create(&mut self, shape: PointerShape, owner: u32) -> Option<u32> {
+        if self.created.len() >= MAX_CREATED_POINTERS { return None; }
+        let created = &self.created;
+        let h = super::pm_types::next_free_handle(&mut self.next, FIRST_CREATED_HPOINTER, |h| created.contains_key(&h));
         self.created.insert(h, Created { shape, owner });
-        h
+        Some(h)
     }
 
     /// Destroy `hptr` for thread `tid`: only a created pointer, by its own
@@ -280,7 +288,11 @@ impl super::Loader {
         if !valid_sptr(iptr) { return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE); }
         let h = PointerManager::system_handle(iptr);
         if !copy { return ApiResult::Normal(h); }
-        ApiResult::Normal(self.shared.pointers.lock_or_recover().create(system_shape(iptr), tid))
+        let h = self.shared.pointers.lock_or_recover().create(system_shape(iptr), tid);
+        match h {
+            Some(h) => ApiResult::Normal(h),
+            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
     }
 
     /// WinSetPointer(hwndDesktop, hptrNew).
@@ -322,7 +334,10 @@ impl super::Loader {
         // A resource that is not a pointer counts as missing (unverified).
         let Some(image) = image else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
         let h = self.shared.pointers.lock_or_recover().create(PointerShape::Image(Arc::new(image)), tid);
-        ApiResult::Normal(h)
+        match h {
+            Some(h) => ApiResult::Normal(h),
+            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
     }
 
     /// WinDestroyPointer(hptr).
@@ -551,6 +566,26 @@ mod tests {
     const BLACK: [u8; 4] = [0, 0, 0, 0xFF];
     const WHITE: [u8; 4] = [0xFF, 0xFF, 0xFF, 0xFF];
     const CLEAR: [u8; 4] = [0, 0, 0, 0];
+
+    /// Code review 2026-12-04: created pointers were never bounded and
+    /// their handle counter overflowed. A process now holds at most
+    /// MAX_CREATED_POINTERS (WinQuerySysPointer copies fail beyond with
+    /// PMERR_HEAP_OUT_OF_MEMORY); handles wrap and skip those in use.
+    #[test]
+    fn created_pointers_are_bounded_and_handles_wrap_past_those_in_use() {
+        let l = Loader::new_mock();
+        let copy = |l: &Loader| call(l, 0, ORD_WIN_QUERY_SYS_POINTER, &[HWND_DESKTOP, SPTR_ARROW, 1]);
+        let first = copy(&l);
+        assert_eq!(first, FIRST_CREATED_HPOINTER);
+        for _ in 1..MAX_CREATED_POINTERS { assert_ne!(copy(&l), 0); }
+        assert_eq!(copy(&l), 0, "full");
+        assert_eq!(call(&l, 0, ORD_WIN_GET_LAST_ERROR, &[0]) & 0xFFFF, PMERR_HEAP_OUT_OF_MEMORY);
+        assert_eq!(call(&l, 0, ORD_WIN_DESTROY_POINTER, &[first + 1]), 1);
+        l.shared.pointers.lock_or_recover().next = u32::MAX;
+        assert_eq!(copy(&l), u32::MAX);
+        assert_eq!(call(&l, 0, ORD_WIN_DESTROY_POINTER, &[first + 2]), 1);
+        assert_eq!(copy(&l), first + 1, "wrapped, past `first` still in use");
+    }
 
     #[test]
     fn black_and_white_pointer_combines_and_and_xor_masks() {

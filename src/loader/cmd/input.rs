@@ -83,18 +83,27 @@ impl CmdShell {
                 if data.is_empty() { return ReadResult::Eof; }
                 let end = data.iter().position(|&b| b == b'\n').map_or(data.len(), |i| i + 1);
                 let line: Vec<u8> = data.drain(..end).collect();
-                let line = String::from_utf8_lossy(&line);
+                // Piped and redirected input is in the process codepage, as
+                // the programs and files that wrote it (code review
+                // 2026-12-04: it was read as UTF-8, `é` of CP850 becoming
+                // U+FFFD).
+                let line = super::super::codepage::cp_decode(&line, self.codepage());
                 return ReadResult::Line(line.trim_end_matches(['\r', '\n']).to_string());
             }
         }
 
         let mut line = String::new();
+        // A DBCS lead byte waiting for its trail byte (the keyboard sends a
+        // double-byte character as two keys).
+        let mut lead: Option<u8> = None;
         let mut hist_idx = self.history.len(); // past-end = "no history entry"
 
         loop {
             let Some(ki) = self.read_key() else {
                 return ReadResult::Eof;
             };
+            // A lead byte followed by anything but a character is dropped.
+            if ki.ch < 0x20 { lead = None; }
 
             // Enter
             if ki.ch == 0x0D || ki.scan == SCAN_ENTER {
@@ -104,20 +113,15 @@ impl CmdShell {
 
             // Backspace
             if ki.ch == 0x08 || ki.scan == SCAN_BACKSPACE {
-                if !line.is_empty() {
-                    line.pop();
-                    // Erase last visible char: BS, space, BS
-                    self.write_out(b"\x08 \x08");
+                if let Some(c) = line.pop() {
+                    self.erase_input(c.encode_utf8(&mut [0; 4]));
                 }
                 continue;
             }
 
             // Escape — clear current line
             if ki.ch == 0x1B || ki.scan == SCAN_ESCAPE {
-                // Erase everything typed so far
-                for _ in 0..line.len() {
-                    self.write_out(b"\x08 \x08");
-                }
+                self.erase_input(&line);
                 line.clear();
                 hist_idx = self.history.len();
                 continue;
@@ -146,21 +150,35 @@ impl CmdShell {
                 continue;
             }
 
-            // Printable ASCII
+            // A character: a byte of the console's codepage (code review
+            // 2026-12-04: it was taken as Latin-1, so CP850's `é`, 0x82,
+            // became U+0082).
             if ki.ch >= 0x20 {
-                line.push(ki.ch as char);
-                self.write_out(&[ki.ch]);
+                let cp = self.codepage();
+                let bytes = match lead.take() {
+                    Some(l) => vec![l, ki.ch],
+                    None if super::super::locale::is_dbcs_lead_byte(ki.ch, cp) => { lead = Some(ki.ch); continue; }
+                    None => vec![ki.ch],
+                };
+                line.push_str(&super::super::codepage::cp_decode(&bytes, cp));
+                self.write_out(&bytes);
             }
+        }
+    }
+
+    /// Erase `text` from the display: one cell per byte it takes in the
+    /// console's codepage (a double-byte character takes two).
+    fn erase_input(&self, text: &str) {
+        for _ in 0..super::super::codepage::cp_encode(text, self.codepage()).len() {
+            self.write_out(b"\x08 \x08");
         }
     }
 
     /// Erase `current` from the display and replace it with `new_text`.
     pub(super) fn replace_input(&self, current: &mut String, new_text: &str) {
-        for _ in 0..current.len() {
-            self.write_out(b"\x08 \x08");
-        }
+        self.erase_input(current);
         *current = new_text.to_string();
-        self.write_out(current.as_bytes());
+        self.write_text(current, ATTR_NORMAL);
     }
 
     // ── History ───────────────────────────────────────────────────────────────

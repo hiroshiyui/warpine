@@ -182,8 +182,7 @@ fn encode_cp1004(s: &str) -> Vec<u8> {
             Some(&(b, _)) => out.push(b),
             None => {
                 let mut buf = [0u8; 4];
-                let (encoded, _, _) = encoding_rs::WINDOWS_1252.encode(ch.encode_utf8(&mut buf));
-                out.extend_from_slice(&encoded);
+                out.extend_from_slice(&encode_substituting(encoding_rs::WINDOWS_1252, ch.encode_utf8(&mut buf)));
             }
         }
     }
@@ -300,9 +299,10 @@ pub fn cp_decode(bytes: &[u8], cp: u32) -> String {
 
 /// Encode a Rust `&str` (UTF-8) to a byte vector in the given OS/2 codepage.
 ///
-/// For DOS codepages a reverse lookup is built from the table on first call.
 /// Codepoints that have no representation in the target codepage are replaced
-/// with `b'?'`.
+/// with [`SUBSTITUTE_BYTE`] (`?`), one byte per character; callers that encode
+/// one character and test for `?` (`kbd_layout::encode`, `char_message`)
+/// rely on it.
 pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
     match cp {
         437 => encode_single_byte(s, &CP437_UPPER),
@@ -312,8 +312,7 @@ pub fn cp_encode(s: &str, cp: u32) -> Vec<u8> {
         950 => encode_cp950(s),
         _ => {
             if let Some(enc) = cp_to_encoding(cp) {
-                let (encoded, _, _) = enc.encode(s);
-                encoded.into_owned()
+                encode_substituting(enc, s)
             } else {
                 // Unknown codepage: strip non-ASCII, replace with '?'
                 s.chars()
@@ -451,7 +450,7 @@ fn encode_cp950(s: &str) -> Vec<u8> {
             Some(pair) => out.extend_from_slice(&pair),
             None => {
                 let mut buf = [0u8; 4];
-                out.extend_from_slice(&encoding_rs::BIG5.encode(ch.encode_utf8(&mut buf)).0);
+                out.extend_from_slice(&encode_substituting(encoding_rs::BIG5, ch.encode_utf8(&mut buf)));
             }
         }
     }
@@ -488,6 +487,24 @@ pub fn cp_to_encoding(cp: u32) -> Option<&'static encoding_rs::Encoding> {
         1258 => Some(encoding_rs::WINDOWS_1258),
         _    => None,
     }
+}
+
+/// `s` encoded by `enc`, each character it lacks as [`SUBSTITUTE_BYTE`].
+/// `encoding_rs` itself writes an HTML character reference (`&#26085;`) for
+/// such a character, as the WHATWG standard does for web forms; in a file
+/// name, a window's text or a typed key that is eight wrong characters
+/// (code review 2026-12-04). None of the encodings `cp_to_encoding`
+/// returns is stateful, so encoding character by character is exact.
+fn encode_substituting(enc: &'static encoding_rs::Encoding, s: &str) -> Vec<u8> {
+    let (whole, _, had_errors) = enc.encode(s);
+    if !had_errors { return whole.into_owned(); }
+    let mut out = Vec::with_capacity(s.len());
+    let mut buf = [0u8; 4];
+    for ch in s.chars() {
+        let (bytes, _, unmappable) = enc.encode(ch.encode_utf8(&mut buf));
+        if unmappable { out.push(SUBSTITUTE_BYTE) } else { out.extend_from_slice(&bytes) }
+    }
+    out
 }
 
 /// Decode using an upper-half table for single-byte (DOS) codepages.
@@ -544,6 +561,21 @@ mod tests {
         assert_eq!(cp_encode_counted("a─b", 1252), (b"a?b".to_vec(), 1));
         assert_eq!(cp_encode_counted("ü€", 437), (vec![0x81, b'?'], 1));
         assert_eq!(cp_encode_counted("plain", 850), (b"plain".to_vec(), 0));
+    }
+
+    /// Code review 2026-12-04: a character the codepage lacks was written
+    /// as an HTML character reference ("&#26085;") for every codepage
+    /// `encoding_rs` encodes, although the comment promised '?' and callers
+    /// testing one encoded character for '?' relied on it.
+    #[test]
+    fn unmappable_characters_become_one_question_mark() {
+        use super::cp_encode;
+        assert_eq!(cp_encode("a日b", 1252), b"a?b");
+        assert_eq!(cp_encode("x€y", 866), b"x?y");
+        assert_eq!(cp_encode("é", 932), b"?");
+        assert_eq!(cp_encode("é", 950), b"?");
+        assert_eq!(cp_encode("あé", 932), vec![0x82, 0xA0, b'?']);
+        assert_eq!(super::super::kbd_layout::encode('日', 1252), None);
     }
 
     #[test]
@@ -844,7 +876,7 @@ mod tests {
         assert_eq!(cp_decode(b"caf\xE9 \x80 \x93x\x94", CP1004), "café € “x”");
         assert_eq!(cp_encode("ˉ˘˙˚˝˛ˇ", CP1004), vec![0x04, 0x05, 0x06, 0x08, 0x0A, 0x0B, 0x0C]);
         assert_eq!(cp_encode("café €", CP1004), b"caf\xE9 \x80");
-        assert_eq!(cp_encode("日", CP1004), b"&#26085;", "as Windows-1252 does for unmappable text");
+        assert_eq!(cp_encode("日", CP1004), b"?", "a character Windows-1252 lacks");
         for b in 0u8..=0xFF {
             let s = cp_decode(&[b], CP1004);
             if !s.contains('\u{FFFD}') && ![0x81, 0x8D, 0x8F, 0x90, 0x9D].contains(&b) {

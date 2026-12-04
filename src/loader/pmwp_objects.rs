@@ -31,6 +31,26 @@ pub const CO_UPDATEIFEXISTS: u32 = 2;
 
 /// How many taken handles the allocator steps over before it gives up.
 const MAX_HANDLE_PROBES: u32 = 4096;
+/// The low word of a handle: its index within its class.
+const HANDLE_INDEX_MASK: u32 = 0xFFFF;
+/// The last abstract object's handle: abstract handles stay in
+/// `0x0002xxxx`, below the file objects' class.
+const LAST_HANDLE: u32 = FIRST_HANDLE | HANDLE_INDEX_MASK;
+/// The last file object's handle.
+const LAST_FILE_HANDLE: u32 = FIRST_FILE_HANDLE | HANDLE_INDEX_MASK;
+
+/// The first handle of `first..=last` from `next` on (wrapping to `first`
+/// after `last`) that `taken` refuses, probing at most
+/// [`MAX_HANDLE_PROBES`]; and the counter's next value. Code review
+/// 2026-12-04: the counters only grew, so abstract handles ran into the
+/// file objects' `0x0003xxxx` and file handles, at the end of their
+/// class, found none although the first ones were free.
+fn probe_handle(first: u32, last: u32, next: u32, taken: impl Fn(u32) -> bool) -> Option<(u32, u32)> {
+    let span = last - first + 1;
+    let start = if (first..=last).contains(&next) { next - first } else { 0 };
+    let h = (0..MAX_HANDLE_PROBES.min(span)).map(|i| first + (start + i) % span).find(|&h| !taken(h))?;
+    Some((h, if h == last { first } else { h + 1 }))
+}
 /// The system folders' object IDs (the PM Reference's predefined IDs,
 /// `<LOCATION_DESKTOP>` the active desktop) and their directories
 /// (TODO(unverified): Warpine's own places; libwps makes each folder,
@@ -112,11 +132,9 @@ impl Store<'_> {
     fn new_handle(&self) -> Option<u32> {
         let next = self.get(APP_HANDLES, KEY_NEXT)
             .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
-            .map(u32::from_le_bytes)
-            .filter(|&n| n >= FIRST_HANDLE)
-            .unwrap_or(FIRST_HANDLE);
-        let h = (0..MAX_HANDLE_PROBES).map(|i| next.wrapping_add(i)).find(|&h| h >= FIRST_HANDLE && !self.stored(h))?;
-        self.put(APP_HANDLES, KEY_NEXT, Some(&h.wrapping_add(1).to_le_bytes())).then_some(h)
+            .map_or(FIRST_HANDLE, u32::from_le_bytes);
+        let (h, after) = probe_handle(FIRST_HANDLE, LAST_HANDLE, next, |h| self.stored(h))?;
+        self.put(APP_HANDLES, KEY_NEXT, Some(&after.to_le_bytes())).then_some(h)
     }
 
     /// The handle of the file or directory at fully qualified `path`
@@ -128,12 +146,9 @@ impl Store<'_> {
         }
         let next = self.get(APP_HANDLES, KEY_NEXT_FILE)
             .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
-            .map(u32::from_le_bytes)
-            .filter(|&n| n >> 16 == FILE_HANDLE_CLASS)
-            .unwrap_or(FIRST_FILE_HANDLE);
-        let h = (0..MAX_HANDLE_PROBES).map(|i| next.wrapping_add(i))
-            .find(|&h| h >> 16 == FILE_HANDLE_CLASS && self.file_path(h).is_none())?;
-        (self.put(APP_HANDLES, KEY_NEXT_FILE, Some(&h.wrapping_add(1).to_le_bytes()))
+            .map_or(FIRST_FILE_HANDLE, u32::from_le_bytes);
+        let (h, after) = probe_handle(FIRST_FILE_HANDLE, LAST_FILE_HANDLE, next, |h| self.file_path(h).is_some())?;
+        (self.put(APP_HANDLES, KEY_NEXT_FILE, Some(&after.to_le_bytes()))
             && self.put(APP_FILE_PATHS, setup::handle_key(h).as_bytes(), Some(path))
             && self.put(APP_FILE_HANDLES, &key, Some(&h.to_le_bytes()))).then_some(h)
     }
@@ -495,6 +510,28 @@ mod tests {
         assert_eq!(dos_move(&l, "C:\\a.txt", "C:\\b.txt"), 0);
         let names: Vec<_> = std::fs::read_dir(tmp.path()).unwrap().map(|e| e.unwrap().file_name()).collect();
         assert_eq!(names, ["b.txt"]);
+    }
+
+    #[test]
+    fn handle_counters_wrap_within_their_class() {
+        // Code review 2026-12-04: the abstract counter ran on into
+        // 0x0003xxxx, the file objects' class.
+        assert_eq!(probe_handle(FIRST_HANDLE, LAST_HANDLE, LAST_HANDLE, |_| false), Some((LAST_HANDLE, FIRST_HANDLE)));
+        assert_eq!(probe_handle(FIRST_HANDLE, LAST_HANDLE, LAST_HANDLE, |h| h == LAST_HANDLE),
+                   Some((FIRST_HANDLE, FIRST_HANDLE + 1)), "wraps past the last to a free first");
+        assert_eq!(probe_handle(FIRST_HANDLE, LAST_HANDLE, 0x0003_0005, |_| false).map(|r| r.0), Some(FIRST_HANDLE),
+                   "a counter outside the class starts again");
+        assert_eq!(probe_handle(FIRST_HANDLE, LAST_HANDLE, 0, |_| false).map(|r| r.0), Some(FIRST_HANDLE));
+        assert_eq!(probe_handle(FIRST_HANDLE, LAST_HANDLE, FIRST_HANDLE, |_| true), None, "all probed handles taken");
+        assert_eq!(probe_handle(FIRST_FILE_HANDLE, LAST_FILE_HANDLE, LAST_FILE_HANDLE, |_| false),
+                   Some((LAST_FILE_HANDLE, FIRST_FILE_HANDLE)));
+        // Through the API: a counter at the end of the class gives its
+        // last handle, then the first again.
+        let (l, _tmp) = loader();
+        l.with_wps_store(|s| s.put(APP_HANDLES, KEY_NEXT, Some(&LAST_HANDLE.to_le_bytes())));
+        let class = put(&l, 0x0030_0000, "Card");
+        assert_eq!(l.win_create_object(class, 0, 0, 0, 0), LAST_HANDLE);
+        assert_eq!(l.win_create_object(class, 0, 0, 0, 0), FIRST_HANDLE);
     }
 
     /// WinCreateObject writes an empty record and queues the title and

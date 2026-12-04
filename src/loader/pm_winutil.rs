@@ -17,6 +17,8 @@ use crate::gui::surface::{DrawOp, Mix};
 const MAX_HELPER_STRING: u32 = 64 * 1024;
 /// The most points one WinMapDlgPoints call converts.
 const MAX_DLG_POINTS: u32 = 64 * 1024;
+/// `sizeof(POINTL)`.
+const POINTL_SIZE: u32 = 8;
 /// The largest pointer WinCreatePointer makes, in pels each way.
 const MAX_POINTER_SIZE: u32 = 256;
 /// The most user messages and user data types registered.
@@ -131,7 +133,8 @@ impl super::Loader {
                 if n > MAX_DLG_POINTS || (n > 0 && pts == 0) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
                 let metrics = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
                 for k in 0..n {
-                    let at = pts + k * 8;
+                    // Wrapping: `pts` is the program's (code review 2026-12-04).
+                    let at = pts.wrapping_add(k * POINTL_SIZE);
                     let (Some(x), Some(y)) = (self.guest_read::<i32>(at), self.guest_read::<i32>(at.wrapping_add(4))) else {
                         return Some(ApiResult::Normal(0));
                     };
@@ -344,7 +347,11 @@ impl super::Loader {
                             if px[3] == 0 { continue; }
                             let mut color = (px[0] as u32) << 16 | (px[1] as u32) << 8 | px[2] as u32;
                             if fs & DP_INVERTED != 0 { color ^= 0x00FF_FFFF; }
-                            self.draw_ps(&t, DrawOp::Pel { x: x + col, y: y + (h - 1 - row), color, mix: Mix::Overpaint });
+                            // Saturating: (x, y) are the program's; a pel
+                            // pushed to the edge of the range is clipped
+                            // away (code review 2026-12-04).
+                            let (px, py) = (x.saturating_add(col), y.saturating_add(h - 1 - row));
+                            self.draw_ps(&t, DrawOp::Pel { x: px, y: py, color, mix: Mix::Overpaint });
                         }
                     }
                 }
@@ -590,10 +597,13 @@ impl super::Loader {
         }
         // The hot spot counts from the bottom-left pel, the image from the top.
         let hot_x = (info[1] as i32).clamp(0, w as i32 - 1);
-        let hot_y = (h as i32 - 1 - info[2] as i32).clamp(0, h as i32 - 1);
+        let hot_y = (h as i32 - 1).saturating_sub(info[2] as i32).clamp(0, h as i32 - 1);
         let image = crate::gui::pointer::PointerImage { width: w, height: h, hot_x, hot_y, rgba };
         let mut mgr = self.shared.pointers.lock_or_recover();
-        let hptr = mgr.create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), vcpu_id);
+        let Some(hptr) = mgr.create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), vcpu_id) else {
+            drop(mgr);
+            return self.pm_fail(vcpu_id, PMERR_HEAP_OUT_OF_MEMORY);
+        };
         mgr.set_info(hptr, info);
         ApiResult::Normal(hptr)
     }
@@ -717,13 +727,18 @@ fn upper_char(c: u32, cp: u32) -> u32 {
 
 /// Dialog units to pels: `units` × `per_char_px` / `units_per_char`, rounded.
 fn dlg_units_to_px(units: i32, per_char_px: i32, units_per_char: i32) -> i32 {
-    ((units as i64 * per_char_px as i64 + units_per_char as i64 / 2).div_euclid(units_per_char as i64)) as i32
+    saturate_i32((units as i64 * per_char_px as i64 + units_per_char as i64 / 2).div_euclid(units_per_char as i64))
+}
+
+/// `v` cut to the `i32` range (rather than its low 32 bits).
+fn saturate_i32(v: i64) -> i32 {
+    v.clamp(i32::MIN as i64, i32::MAX as i64) as i32
 }
 
 /// Pels to dialog units, rounded.
 fn px_to_dlg_units(px: i32, per_char_px: i32, units_per_char: i32) -> i32 {
     if per_char_px <= 0 { return 0; }
-    ((px as i64 * units_per_char as i64 + per_char_px as i64 / 2).div_euclid(per_char_px as i64)) as i32
+    saturate_i32((px as i64 * units_per_char as i64 + per_char_px as i64 / 2).div_euclid(per_char_px as i64))
 }
 
 #[cfg(test)]
@@ -736,6 +751,48 @@ mod tests {
         assert_eq!(px_to_dlg_units(14, 7, 4), 8);
         assert_eq!(dlg_units_to_px(-4, 16, 8), -8);
         assert_eq!(px_to_dlg_units(5, 0, 4), 0, "no metrics, no units");
+    }
+
+    /// Code review 2026-12-04: dialog units of a large value were cut to
+    /// their low 32 bits (a sign flip); they saturate now.
+    #[test]
+    fn dialog_unit_conversions_saturate() {
+        assert_eq!(dlg_units_to_px(i32::MAX, 16, 8), i32::MAX);
+        assert_eq!(dlg_units_to_px(i32::MIN, 16, 8), i32::MIN);
+        assert_eq!(px_to_dlg_units(i32::MAX, 1, 8), i32::MAX);
+    }
+
+    fn call(l: &super::super::Loader, ordinal: u32, args: &[u32]) -> u32 {
+        use super::super::vm_backend::mock::MockVcpu;
+        let mut vcpu = MockVcpu::new();
+        vcpu.regs.rsp = 0x1000;
+        for (i, &a) in args.iter().enumerate() {
+            l.guest_write::<u32>(0x1004 + i as u32 * 4, a).unwrap();
+        }
+        match l.handle_pmwin_call(&mut vcpu, 0, ordinal) {
+            ApiResult::Normal(v) => v,
+            other => panic!("PMWIN ordinal {ordinal} returned {other:?}"),
+        }
+    }
+
+    /// Code review 2026-12-04: WinDrawPointer added the program's (x, y)
+    /// to each pel's place and WinCreatePointer subtracted its hot spot
+    /// from the height, both overflowing (a panic in debug builds) near
+    /// the ends of the range; WinMapDlgPoints added to its array address.
+    /// They saturate or wrap now.
+    #[test]
+    fn pointer_and_dialog_point_arithmetic_does_not_overflow() {
+        use super::super::pm_region::testing::setup;
+        let (l, hwnd, hps) = setup();
+        // A 2×4 mask bitmap (a 2×2 pointer).
+        let hbm = l.shared.window_mgr.lock_or_recover()
+            .create_bitmap(crate::gui::surface::Surface::new(2, 4), 1, 1);
+        let hptr = call(&l, 717, &[HWND_DESKTOP, hbm, 1, 0, i32::MIN as u32]);
+        assert_ne!(hptr, 0, "WinCreatePointer with a hot spot at i32::MIN");
+        assert_eq!(call(&l, 732, &[hps, i32::MAX as u32, i32::MAX as u32, hptr, 0]), 1, "WinDrawPointer at the edge");
+        assert_eq!(call(&l, 732, &[hps, i32::MIN as u32, i32::MIN as u32, hptr, 0]), 1);
+        // WinMapDlgPoints over the end of the address space fails cleanly.
+        assert_eq!(call(&l, 787, &[hwnd, u32::MAX - 3, 2, 1]), 0);
     }
 
     #[test]

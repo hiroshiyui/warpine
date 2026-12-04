@@ -179,7 +179,8 @@ impl Slot {
                     proc: Proc { os2pid: pid, host: Identity { pid: host_pid, start } }, tid,
                 });
                 let died = (get_u32(b, 40) != 0).then(|| (get_u32(b, 40), get_u32(b, 44)));
-                if owner.is_some() != (count > 0) || (owner.is_some() && died.is_some()) { return None; }
+                if owner.is_some() != (count > 0) || (owner.is_some() && died.is_some())
+                    || count > MAX_SEM_REQUESTS { return None; }
                 State::Mutex { owner, count, died }
             }
             KIND_SYS16 => {
@@ -190,7 +191,7 @@ impl Slot {
                 });
                 let died = (get_u32(b, 40) != 0).then(|| (get_u32(b, 40), get_u32(b, 44)));
                 let set = match get_u32(b, 12) { 0 => false, 1 => true, _ => return None };
-                if owner.is_some() != (count > 0) || count > MAX_SEM_OPENS { return None; }
+                if owner.is_some() != (count > 0) || count > MAX_SEM_REQUESTS { return None; }
                 State::Sys16 { set, owner, count, died }
             }
             KIND_MUXWAIT => {
@@ -359,22 +360,32 @@ impl Slot {
         }
     }
 
+    /// Whether `who` owns the mutex with `MAX_SEM_REQUESTS` requests: one
+    /// more is refused.
+    pub fn mutex_requests_full(&self, who: Owner) -> bool {
+        matches!(&self.state, State::Mutex { owner: Some(o), count, died: None }
+                 if *o == who && *count >= MAX_SEM_REQUESTS)
+    }
+
     /// Take (or take again) the mutex for `who`, which must be available.
-    /// True when its last owner had died.
-    pub fn mutex_acquire(&mut self, who: Owner) -> bool {
-        let State::Mutex { owner, count, died } = &mut self.state else { return false };
+    /// True when its last owner had died; `ERROR_TOO_MANY_SEM_REQUESTS`
+    /// when `who` holds the most requests (code review 2026-12-04: the
+    /// count grew without bound).
+    pub fn mutex_acquire(&mut self, who: Owner) -> Result<bool, u32> {
+        if self.mutex_requests_full(who) { return Err(ERROR_TOO_MANY_SEM_REQUESTS); }
+        let State::Mutex { owner, count, died } = &mut self.state else { return Ok(false) };
         if died.take().is_some() {
             *owner = Some(who);
             *count = 1;
-            return true;
+            return Ok(true);
         }
         if *owner != Some(who) {
             *owner = Some(who);
             *count = 1;
-            return false;
+            return Ok(false);
         }
         *count += 1;
-        false
+        Ok(false)
     }
 }
 
@@ -828,7 +839,8 @@ impl SharedSems {
     /// took it.
     pub fn try_mutex(&self, h: u32, tid: u32) -> Result<Option<bool>, u32> {
         let who = Owner { proc: self.me, tid };
-        self.with_mine(h, SemKind::Mutex, |s| s.mutex_available(who).then(|| s.mutex_acquire(who)))
+        self.with_mine(h, SemKind::Mutex, |s| s.mutex_available(who).then(|| s.mutex_acquire(who)).transpose())
+            .and_then(|r| r)
     }
 
     pub fn release(&self, h: u32, tid: u32) -> u32 {
@@ -888,7 +900,13 @@ impl SharedSems {
         self.with_mine(h, SemKind::Sys16, |s| {
             let exclusive = s.attr == 0;
             let State::Sys16 { set, owner, count, died } = &mut s.state else { return None };
-            if exclusive && *set && *owner == Some(who) { *count += 1; return Some(NO_ERROR); }
+            if exclusive && *set && *owner == Some(who) {
+                // Code review 2026-12-04: the count grew past what a slot
+                // decodes (`MAX_SEM_REQUESTS`), and the semaphore vanished.
+                if *count >= MAX_SEM_REQUESTS { return Some(ERROR_TOO_MANY_SEM_REQUESTS); }
+                *count += 1;
+                return Some(NO_ERROR);
+            }
             if *set { return None; }
             *set = true;
             if exclusive { *owner = Some(who); *count = 1; }
@@ -1037,7 +1055,7 @@ impl SharedSems {
                 _ => s.mutex_available(who),
             };
             let take = |s: &mut Slot| match s.state {
-                State::Event { .. } => { s.with_event(|e| e.consume()); false }
+                State::Event { .. } => { s.with_event(|e| e.consume()); Ok(false) }
                 _ => s.mutex_acquire(who),
             };
             let chosen: Vec<usize> = if wait_all {
@@ -1049,7 +1067,11 @@ impl SharedSems {
                     None => return Ok(None),
                 }
             };
-            let died = chosen.iter().fold(false, |d, &k| take(&mut members[k].2) | d);
+            // All or none: a full mutex refuses before any member is taken.
+            if chosen.iter().any(|&k| members[k].2.mutex_requests_full(who)) {
+                return Err(ERROR_TOO_MANY_SEM_REQUESTS);
+            }
+            let died = chosen.iter().try_fold(false, |d, &k| Ok::<_, u32>(take(&mut members[k].2)? | d))?;
             for (i, before, after) in &members {
                 if after != before { l.put(*i, after); }
             }
@@ -1104,12 +1126,18 @@ impl Many<'_, '_> {
         Some(s.mutex_available(Owner { proc: self.me, tid }))
     }
 
-    /// Take mutex `h` for `tid`; true when its owner had died.
-    pub fn mutex_acquire(&mut self, h: u32, tid: u32) -> bool {
-        let Some((i, mut s)) = self.get(h, SemKind::Mutex) else { return false };
-        let died = s.mutex_acquire(Owner { proc: self.me, tid });
+    /// Whether `tid` holds the most requests of mutex `h`.
+    pub fn mutex_requests_full(&self, h: u32, tid: u32) -> bool {
+        self.get(h, SemKind::Mutex).is_some_and(|(_, s)| s.mutex_requests_full(Owner { proc: self.me, tid }))
+    }
+
+    /// Take mutex `h` for `tid`; true when its owner had died,
+    /// `ERROR_TOO_MANY_SEM_REQUESTS` when `tid` holds the most requests.
+    pub fn mutex_acquire(&mut self, h: u32, tid: u32) -> Result<bool, u32> {
+        let Some((i, mut s)) = self.get(h, SemKind::Mutex) else { return Ok(false) };
+        let died = s.mutex_acquire(Owner { proc: self.me, tid })?;
         self.l.put(i, &s);
-        died
+        Ok(died)
     }
 }
 
@@ -1639,5 +1667,33 @@ mod tests {
         first.set_now_ms(4_102_444_800_000); // 2100-01-01 UTC
         assert!((second.now_ms() - 4_102_444_800_000).abs() < 1_000, "seen by the other process");
         assert_eq!(first.offset_ms(), second.offset_ms());
+    }
+
+    /// Code review 2026-12-04: an exclusive 1.x system semaphore's owner
+    /// could request it past 65535 times, and the slot then failed to
+    /// decode, so the semaphore vanished; a shared mutex's nested requests
+    /// were unbounded. Both now stop with ERROR_TOO_MANY_SEM_REQUESTS.
+    #[test]
+    fn nested_requests_stop_at_the_limit() {
+        let (a, b) = pair();
+        let who = Owner { proc: a.me(), tid: 1 };
+        let sys = a.create_sem(Some("\\SEM\\DEEP".into()), 0,
+            State::Sys16 { set: true, owner: Some(who), count: MAX_SEM_REQUESTS - 1, died: None }).unwrap();
+        assert_eq!(a.sys16_try_request(sys, 1), Ok(Some(NO_ERROR)));
+        assert_eq!(a.sys16_try_request(sys, 1), Ok(Some(ERROR_TOO_MANY_SEM_REQUESTS)));
+        let hb = b.open(SemKind::Sys16, Some("\\SEM\\DEEP"), 0).unwrap();
+        assert_eq!(b.sys16_clear_now(hb), Ok(false), "still there, still set");
+        assert_eq!(a.sys16_clear(sys, 1), NO_ERROR);
+        assert_eq!(a.sys16_try_request(sys, 1), Ok(Some(NO_ERROR)), "room again");
+
+        let mtx = a.create_sem(None, DC_SEM_SHARED,
+            State::Mutex { owner: Some(who), count: MAX_SEM_REQUESTS - 1, died: None }).unwrap();
+        assert_eq!(a.try_mutex(mtx, 1), Ok(Some(false)));
+        assert_eq!(a.try_mutex(mtx, 1), Err(ERROR_TOO_MANY_SEM_REQUESTS));
+        assert_eq!(a.query_mutex(mtx), Ok((1, 1, MAX_SEM_REQUESTS, NO_ERROR)), "unchanged");
+        assert!(a.with_many(|m| m.mutex_requests_full(mtx, 1)));
+        assert_eq!(a.with_many(|m| m.mutex_acquire(mtx, 1)), Err(ERROR_TOO_MANY_SEM_REQUESTS));
+        assert_eq!(a.release(mtx, 1), NO_ERROR);
+        assert_eq!(a.try_mutex(mtx, 1), Ok(Some(false)), "room again");
     }
 }

@@ -107,17 +107,17 @@ impl super::Loader {
         params: &[u32],
     ) {
         let n = params.len().min(9) as u32;
-        self.guest_write::<u32>(addr + ERR_NUM,    xcpt_code).unwrap();
-        self.guest_write::<u32>(addr + ERR_FLAGS,  flags).unwrap();
-        self.guest_write::<u32>(addr + ERR_NESTED, 0).unwrap();
-        self.guest_write::<u32>(addr + ERR_ADDR,   exc_addr).unwrap();
-        self.guest_write::<u32>(addr + ERR_CPARMS, n).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(ERR_NUM),    xcpt_code).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(ERR_FLAGS),  flags).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(ERR_NESTED), 0).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(ERR_ADDR),   exc_addr).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(ERR_CPARMS), n).unwrap();
         for (i, &p) in params.iter().take(9).enumerate() {
-            self.guest_write::<u32>(addr + ERR_PARAMS + i as u32 * 4, p).unwrap();
+            self.guest_write::<u32>(addr.wrapping_add(ERR_PARAMS) + i as u32 * 4, p).unwrap();
         }
         // Zero remaining parameter slots
         for i in params.len()..9 {
-            self.guest_write::<u32>(addr + ERR_PARAMS + i as u32 * 4, 0).unwrap();
+            self.guest_write::<u32>(addr.wrapping_add(ERR_PARAMS) + i as u32 * 4, 0).unwrap();
         }
     }
 
@@ -127,23 +127,23 @@ impl super::Loader {
         for off in (CTX_FPU_ENV..CTX_GS).step_by(4) {
             self.guest_write::<u32>(addr.wrapping_add(off), 0).unwrap();
         }
-        self.guest_write::<u32>(addr + CTX_FLAGS,  CONTEXT_FULL).unwrap();
-        self.guest_write::<u32>(addr + CTX_GS,     ctx.gs as u32).unwrap();
-        self.guest_write::<u32>(addr + CTX_FS,     ctx.fs as u32).unwrap();
-        self.guest_write::<u32>(addr + CTX_ES,     ctx.es as u32).unwrap();
-        self.guest_write::<u32>(addr + CTX_DS,     ctx.ds as u32).unwrap();
-        self.guest_write::<u32>(addr + CTX_EDI,    ctx.edi).unwrap();
-        self.guest_write::<u32>(addr + CTX_ESI,    ctx.esi).unwrap();
-        self.guest_write::<u32>(addr + CTX_EAX,    ctx.eax).unwrap();
-        self.guest_write::<u32>(addr + CTX_EBX,    ctx.ebx).unwrap();
-        self.guest_write::<u32>(addr + CTX_ECX,    ctx.ecx).unwrap();
-        self.guest_write::<u32>(addr + CTX_EDX,    ctx.edx).unwrap();
-        self.guest_write::<u32>(addr + CTX_EBP,    ctx.ebp).unwrap();
-        self.guest_write::<u32>(addr + CTX_EIP,    ctx.eip).unwrap();
-        self.guest_write::<u32>(addr + CTX_CS,     ctx.cs as u32).unwrap();
-        self.guest_write::<u32>(addr + CTX_EFLAGS, ctx.eflags).unwrap();
-        self.guest_write::<u32>(addr + CTX_ESP,    ctx.esp).unwrap();
-        self.guest_write::<u32>(addr + CTX_SS,     ctx.ss as u32).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_FLAGS),  CONTEXT_FULL).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_GS),     ctx.gs as u32).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_FS),     ctx.fs as u32).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_ES),     ctx.es as u32).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_DS),     ctx.ds as u32).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EDI),    ctx.edi).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_ESI),    ctx.esi).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EAX),    ctx.eax).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EBX),    ctx.ebx).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_ECX),    ctx.ecx).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EDX),    ctx.edx).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EBP),    ctx.ebp).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EIP),    ctx.eip).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_CS),     ctx.cs as u32).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_EFLAGS), ctx.eflags).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_ESP),    ctx.esp).unwrap();
+        self.guest_write::<u32>(addr.wrapping_add(CTX_SS),     ctx.ss as u32).unwrap();
     }
 
     /// Restore guest registers from a `CONTEXTRECORD` in guest memory.
@@ -152,22 +152,22 @@ impl super::Loader {
     /// resume execution at the fault context rather than at the handler call site.
     pub(crate) fn read_context_record(&self, addr: u32) -> FaultContext {
         FaultContext {
-            eax:    self.guest_read::<u32>(addr + CTX_EAX).unwrap_or(0),
-            ebx:    self.guest_read::<u32>(addr + CTX_EBX).unwrap_or(0),
-            ecx:    self.guest_read::<u32>(addr + CTX_ECX).unwrap_or(0),
-            edx:    self.guest_read::<u32>(addr + CTX_EDX).unwrap_or(0),
-            esi:    self.guest_read::<u32>(addr + CTX_ESI).unwrap_or(0),
-            edi:    self.guest_read::<u32>(addr + CTX_EDI).unwrap_or(0),
-            ebp:    self.guest_read::<u32>(addr + CTX_EBP).unwrap_or(0),
-            esp:    self.guest_read::<u32>(addr + CTX_ESP).unwrap_or(0),
-            eip:    self.guest_read::<u32>(addr + CTX_EIP).unwrap_or(0),
-            eflags: self.guest_read::<u32>(addr + CTX_EFLAGS).unwrap_or(2),
-            cs:     self.guest_read::<u32>(addr + CTX_CS).unwrap_or(0x08) as u16,
-            ds:     self.guest_read::<u32>(addr + CTX_DS).unwrap_or(0x10) as u16,
-            es:     self.guest_read::<u32>(addr + CTX_ES).unwrap_or(0x10) as u16,
-            fs:     self.guest_read::<u32>(addr + CTX_FS).unwrap_or(0x18) as u16,
-            gs:     self.guest_read::<u32>(addr + CTX_GS).unwrap_or(0x10) as u16,
-            ss:     self.guest_read::<u32>(addr + CTX_SS).unwrap_or(0x10) as u16,
+            eax:    self.guest_read::<u32>(addr.wrapping_add(CTX_EAX)).unwrap_or(0),
+            ebx:    self.guest_read::<u32>(addr.wrapping_add(CTX_EBX)).unwrap_or(0),
+            ecx:    self.guest_read::<u32>(addr.wrapping_add(CTX_ECX)).unwrap_or(0),
+            edx:    self.guest_read::<u32>(addr.wrapping_add(CTX_EDX)).unwrap_or(0),
+            esi:    self.guest_read::<u32>(addr.wrapping_add(CTX_ESI)).unwrap_or(0),
+            edi:    self.guest_read::<u32>(addr.wrapping_add(CTX_EDI)).unwrap_or(0),
+            ebp:    self.guest_read::<u32>(addr.wrapping_add(CTX_EBP)).unwrap_or(0),
+            esp:    self.guest_read::<u32>(addr.wrapping_add(CTX_ESP)).unwrap_or(0),
+            eip:    self.guest_read::<u32>(addr.wrapping_add(CTX_EIP)).unwrap_or(0),
+            eflags: self.guest_read::<u32>(addr.wrapping_add(CTX_EFLAGS)).unwrap_or(2),
+            cs:     self.guest_read::<u32>(addr.wrapping_add(CTX_CS)).unwrap_or(0x08) as u16,
+            ds:     self.guest_read::<u32>(addr.wrapping_add(CTX_DS)).unwrap_or(0x10) as u16,
+            es:     self.guest_read::<u32>(addr.wrapping_add(CTX_ES)).unwrap_or(0x10) as u16,
+            fs:     self.guest_read::<u32>(addr.wrapping_add(CTX_FS)).unwrap_or(0x18) as u16,
+            gs:     self.guest_read::<u32>(addr.wrapping_add(CTX_GS)).unwrap_or(0x10) as u16,
+            ss:     self.guest_read::<u32>(addr.wrapping_add(CTX_SS)).unwrap_or(0x10) as u16,
         }
     }
 
@@ -550,8 +550,8 @@ mod tests {
 
     /// Helper: write a minimal EXCEPTIONREGISTRATIONRECORD at `addr`.
     fn write_reg_rec(loader: &Loader, addr: u32, prev: u32, handler: u32) {
-        loader.guest_write::<u32>(addr + XERREC_PREV, prev).unwrap();
-        loader.guest_write::<u32>(addr + XERREC_HANDLER, handler).unwrap();
+        loader.guest_write::<u32>(addr.wrapping_add(XERREC_PREV), prev).unwrap();
+        loader.guest_write::<u32>(addr.wrapping_add(XERREC_HANDLER), handler).unwrap();
     }
 
     /// Initialise TIB_EXCHAIN_OFFSET (not done by new_mock, only by setup_guest).

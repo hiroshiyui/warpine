@@ -194,7 +194,10 @@ impl super::Loader {
             let sem = self.guest_read::<u32>(p + FS_SEM).ok_or(ERROR_INVALID_PARAMETER)?;
             let w = |o, v: u16| self.guest_write::<u16>(p.wrapping_add(o), v).ok_or(ERROR_INVALID_PARAMETER);
             if sem != 0 && owner_pid == pid && u32::from(owner_tid) == tid {
-                w(FS_USAGE, usage.wrapping_add(1))?;
+                // Code review 2026-12-04: the 16-bit use count wrapped to
+                // 0, and the owner could no longer clear it.
+                let Some(usage) = usage.checked_add(1) else { return Ok(Some(ERROR_TOO_MANY_SEM_REQUESTS)) };
+                w(FS_USAGE, usage)?;
                 return Ok(Some(NO_ERROR));
             }
             if sem != 0 { return Ok(None); }
@@ -394,6 +397,11 @@ mod tests {
         assert_eq!(call(&l, 162, &[far(s)]), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(s + FS_SEM), Some(0));
         assert_eq!(call(&l, 162, &[far(s)]), ERROR_EXCL_SEM_ALREADY_OWNED, "not owned");
+        // Code review 2026-12-04: the use count wrapped from 65535 to 0.
+        assert_eq!(call(&l, 161, &[0, far(s)]), NO_ERROR);
+        l.guest_write::<u16>(s + FS_USAGE, u16::MAX).unwrap();
+        assert_eq!(call(&l, 161, &[0, far(s)]), ERROR_TOO_MANY_SEM_REQUESTS);
+        assert_eq!(l.guest_read::<u16>(s + FS_USAGE), Some(u16::MAX), "unchanged");
     }
 
     #[test]

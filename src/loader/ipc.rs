@@ -147,13 +147,25 @@ impl MutexSemaphore {
         self.died_tid.is_none() && self.owner_vcpu == Some(vcpu)
     }
 
+    /// Whether `vcpu` owns the mutex and has requested it
+    /// `MAX_SEM_REQUESTS` times: one more request is refused.
+    pub fn requests_full(&self, vcpu: u32) -> bool {
+        self.owned_by(vcpu) && self.request_count >= MAX_SEM_REQUESTS
+    }
+
     /// Take (or take again) the mutex for `vcpu`; it must be available.
-    /// True when its last owner had died (`ERROR_SEM_OWNER_DIED`).
-    pub fn acquire(&mut self, vcpu: u32) -> bool {
+    /// True when its last owner had died (`ERROR_SEM_OWNER_DIED`);
+    /// `ERROR_TOO_MANY_SEM_REQUESTS` when its owner holds the most
+    /// requests (code review 2026-12-04: the count grew until it
+    /// overflowed).
+    pub fn acquire(&mut self, vcpu: u32) -> Result<bool, u32> {
         if self.died_tid.take().is_some() {
             self.owner_vcpu = Some(vcpu);
             self.request_count = 1;
-            return true;
+            return Ok(true);
+        }
+        if self.requests_full(vcpu) {
+            return Err(ERROR_TOO_MANY_SEM_REQUESTS);
         }
         if self.owner_vcpu == Some(vcpu) {
             self.request_count += 1;
@@ -161,7 +173,7 @@ impl MutexSemaphore {
             self.owner_vcpu = Some(vcpu);
             self.request_count = 1;
         }
-        false
+        Ok(false)
     }
 
     /// `DosReleaseMutexSem` by `vcpu`; true when the mutex is free now.
@@ -609,11 +621,13 @@ impl SemaphoreManager {
             let mut guards: Vec<_> = arcs.iter().map(|a| a.0.lock_or_recover()).collect();
             if mux.wait_all {
                 if !guards.iter().all(|g| g.available_to(vcpu)) { return Ok(None) }
-                let died = guards.iter_mut().fold(false, |died, g| g.acquire(vcpu) | died);
+                // All or none: a full one refuses before any is taken.
+                if guards.iter().any(|g| g.requests_full(vcpu)) { return Err(ERROR_TOO_MANY_SEM_REQUESTS) }
+                let died = guards.iter_mut().try_fold(false, |died, g| Ok::<_, u32>(g.acquire(vcpu)? | died))?;
                 return Ok(Some((last.user, died)));
             }
             let Some(i) = guards.iter().position(|g| g.available_to(vcpu)) else { return Ok(None) };
-            let died = guards[i].acquire(vcpu);
+            let died = guards[i].acquire(vcpu)?;
             return Ok(Some((mux.records[i].user, died)));
         }
         let arcs = mux.records.iter()
@@ -665,21 +679,28 @@ impl SemaphoreManager {
             Member::Shared(h) => if want == SemKind::Event { m.event_posted(*h) == Some(true) }
                                  else { m.mutex_available(*h, tid) == Some(true) },
         };
-        let take = |mem: &mut Member, m: &mut shared_sem::Many| -> bool {
+        let full = |mem: &Member, m: &shared_sem::Many| match mem {
+            Member::LocalEvent(_) => false,
+            Member::LocalMutex(g) => g.requests_full(vcpu),
+            Member::Shared(h) => want == SemKind::Mutex && m.mutex_requests_full(*h, tid),
+        };
+        let take = |mem: &mut Member, m: &mut shared_sem::Many| -> Result<bool, u32> {
             match mem {
-                Member::LocalEvent(g) => { g.consume(); false }
+                Member::LocalEvent(g) => { g.consume(); Ok(false) }
                 Member::LocalMutex(g) => g.acquire(vcpu),
-                Member::Shared(h) => if want == SemKind::Event { m.event_consume(*h); false }
+                Member::Shared(h) => if want == SemKind::Event { m.event_consume(*h); Ok(false) }
                                      else { m.mutex_acquire(*h, tid) },
             }
         };
         if mux.wait_all {
             if !members.iter().all(|mem| ready(mem, m)) { return Ok(None); }
-            let died = members.iter_mut().fold(false, |d, mem| take(mem, m) | d);
+            // All or none: a full mutex refuses before any member is taken.
+            if members.iter().any(|mem| full(mem, m)) { return Err(ERROR_TOO_MANY_SEM_REQUESTS); }
+            let died = members.iter_mut().try_fold(false, |d, mem| Ok::<_, u32>(take(mem, m)? | d))?;
             return Ok(Some((last.user, died)));
         }
         let Some(i) = members.iter().position(|mem| ready(mem, m)) else { return Ok(None) };
-        let died = take(&mut members[i], m);
+        let died = take(&mut members[i], m)?;
         Ok(Some((mux.records[i].user, died)))
     }
 }
@@ -921,16 +942,43 @@ mod tests {
     #[test]
     fn mutex_owner_died_state() {
         let mut m = MutexSemaphore::new(Some(7));
-        assert!(!m.acquire(7));
+        assert_eq!(m.acquire(7), Ok(false));
         assert_eq!(m.request_count, 2);
         assert!(m.owner_ended(7, 7));
         assert!(!m.owner_ended(7, 7), "only once");
         assert!(m.available_to(9) && !m.owned_by(7));
         assert_eq!(m.release(7), Err(ERROR_NOT_OWNER));
-        assert!(m.acquire(9), "the next owner hears of it");
-        assert!(!m.acquire(9));
+        assert_eq!(m.acquire(9), Ok(true), "the next owner hears of it");
+        assert_eq!(m.acquire(9), Ok(false));
         assert_eq!(m.release(9), Ok(false));
         assert_eq!(m.release(9), Ok(true));
         assert_eq!(m.owner_vcpu, None);
+    }
+
+    /// Code review 2026-12-04: nested requests of a mutex were unbounded,
+    /// so the count overflowed. The owner's 65536th request is refused with
+    /// ERROR_TOO_MANY_SEM_REQUESTS, alone or through a muxwait list, and a
+    /// muxwait list waiting for all takes none of its mutexes then.
+    #[test]
+    fn mutex_requests_stop_at_the_limit() {
+        let mut m = MutexSemaphore::new(Some(7));
+        m.request_count = MAX_SEM_REQUESTS - 1;
+        assert_eq!(m.acquire(7), Ok(false));
+        assert!(m.requests_full(7) && !m.requests_full(8));
+        assert_eq!(m.acquire(7), Err(ERROR_TOO_MANY_SEM_REQUESTS));
+        assert_eq!(m.request_count, MAX_SEM_REQUESTS, "unchanged");
+        assert_eq!(m.release(7), Ok(false));
+        assert_eq!(m.acquire(7), Ok(false), "room again");
+
+        let mut sm = SemaphoreManager::new();
+        let full = sm.create_mutex(None, 0, Some(1)).unwrap();
+        let other = sm.create_mutex(None, 0, None).unwrap();
+        sm.get_mutex(full).unwrap().0.lock_or_recover().request_count = MAX_SEM_REQUESTS;
+        let recs = [MuxWaitRecord { hsem: other, user: 1 }, MuxWaitRecord { hsem: full, user: 2 }];
+        let all = sm.create_mux(None, DCMW_WAIT_ALL, &recs).unwrap();
+        assert_eq!(sm.try_mux(all, 1), Err(ERROR_TOO_MANY_SEM_REQUESTS));
+        assert_eq!(sm.get_mutex(other).unwrap().0.lock_or_recover().owner_vcpu, None, "none taken");
+        let any = sm.create_mux(None, DCMW_WAIT_ANY, &recs[1..]).unwrap();
+        assert_eq!(sm.try_mux(any, 1), Err(ERROR_TOO_MANY_SEM_REQUESTS));
     }
 }

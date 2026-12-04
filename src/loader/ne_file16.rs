@@ -31,7 +31,7 @@ use super::mutex_ext::MutexExt;
 const HDIR_CREATE_16: u16 = 0xFFFF;
 /// Bytes of the scratch block: the 32-bit outputs and one 32-bit find
 /// entry (`FILEFINDBUF3`, at most 296 bytes).
-const SCRATCH_BYTES: u32 = 4096;
+pub(crate) const SCRATCH_BYTES: u32 = 4096;
 /// Where in the scratch block: three ULONG outputs, then a buffer.
 pub(crate) const S_OUT1: u32 = 0;
 pub(crate) const S_OUT2: u32 = 4;

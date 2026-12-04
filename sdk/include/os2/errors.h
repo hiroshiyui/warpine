@@ -36,6 +36,7 @@
 #define ERROR_NOT_FROZEN              90
 #define ERROR_INTERRUPT               95
 #define ERROR_TOO_MANY_SEMAPHORES     100
+#define ERROR_TOO_MANY_SEM_REQUESTS   103
 #define ERROR_SEM_OWNER_DIED          105
 #define ERROR_BROKEN_PIPE             109
 #define ERROR_OPEN_FAILED             110

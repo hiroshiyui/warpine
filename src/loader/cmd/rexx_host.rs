@@ -231,6 +231,28 @@ notready: say 'NR' condition('D') stream('MISSING.TXT', 'D')
         assert!(!dir.path().parent().unwrap().join("ESCAPE.TXT").exists(), "a stream stays inside the drive");
     }
 
+    /// Code review 2026-12-04: names that failed to open counted toward
+    /// the 64 streams, so a program that had looked for 64 missing files
+    /// could open none; and a SEEK near the largest whole number
+    /// overflowed. A failed name keeps its state; the limit still holds
+    /// for open streams.
+    #[test]
+    fn failed_opens_do_not_use_up_streams_and_seeks_are_bounded() {
+        let (out, _dir) = run_script("/* */
+do i = 1 to 100; x = linein('MISS'i'.TXT'); end
+say lineout('NEW.TXT', 'x') stream('MISS100.TXT', 'D')
+do i = 2 to 64; call lineout 'F'i'.TXT', 'x'; end
+say lineout('F65.TXT', 'x')
+numeric digits 20
+say stream('NEW.TXT', 'C', 'SEEK =9223372036854775807 READ') stream('NEW.TXT', 'C', 'QUERY POSITION READ')
+signal on syntax
+say stream('NEW.TXT', 'C', 'SEEK +9223372036854775807 READ')
+exit
+syntax: say 'E' rc
+");
+        assert_eq!(out, "0 NOTREADY:2\r\n1\r\n9223372036854775807 9223372036854775807\r\nE 26\r\n");
+    }
+
     #[test]
     fn rexxutil_works_with_files_on_the_drives() {
         let (out, dir) = run_script("/* */

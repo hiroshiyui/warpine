@@ -25,6 +25,7 @@
 // identifies the format; a file without it (for example a real OS/2 binary
 // INI file) is reported as corrupt rather than misread.
 
+use std::collections::HashMap;
 
 /// First line of every profile file Warpine writes.
 pub const PROFILE_MAGIC: &str = "; warpine-profile 1";
@@ -36,17 +37,57 @@ pub const MAX_PROFILE_VALUE: usize = 64 * 1024;
 /// Largest profile file Warpine reads (host memory bound).
 pub const MAX_PROFILE_FILE: usize = 16 * 1024 * 1024;
 
-/// One application: its name and its keys in insertion order.
+/// One application: its name and its keys in insertion order, with an
+/// index from key name to position so lookups stay O(1) however many keys
+/// the application holds.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 struct App {
     name: Vec<u8>,
     keys: Vec<(Vec<u8>, Vec<u8>)>,
+    key_index: HashMap<Vec<u8>, usize>,
 }
 
-/// A profile in memory.
+impl App {
+    fn new(name: &[u8]) -> App {
+        App { name: name.to_vec(), ..App::default() }
+    }
+
+    fn get(&self, key: &[u8]) -> Option<&[u8]> {
+        self.key_index.get(key).map(|&i| self.keys[i].1.as_slice())
+    }
+
+    fn set(&mut self, key: &[u8], value: &[u8]) {
+        match self.key_index.get(key) {
+            Some(&i) => self.keys[i].1 = value.to_vec(),
+            None => {
+                self.key_index.insert(key.to_vec(), self.keys.len());
+                self.keys.push((key.to_vec(), value.to_vec()));
+            }
+        }
+    }
+
+    /// Remove `key`; the keys after it move up one place.
+    fn remove(&mut self, key: &[u8]) -> bool {
+        let Some(i) = self.key_index.remove(key) else { return false };
+        self.keys.remove(i);
+        for (k, _) in &self.keys[i..] {
+            if let Some(pos) = self.key_index.get_mut(k) {
+                *pos -= 1;
+            }
+        }
+        true
+    }
+}
+
+/// A profile in memory. Applications keep their insertion order in `apps`;
+/// `app_index` maps a name to its position. Both indexes exist because a
+/// profile file may hold up to [`MAX_PROFILE_FILE`] bytes: finding every
+/// name by a linear search made parsing such a file quadratic, hanging
+/// every program of the session that opened it.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Profile {
     apps: Vec<App>,
+    app_index: HashMap<Vec<u8>, usize>,
 }
 
 /// Why a profile file could not be parsed.
@@ -59,54 +100,59 @@ pub struct ParseError {
 
 impl Profile {
     fn app(&self, app: &[u8]) -> Option<&App> {
-        self.apps.iter().find(|a| a.name == app)
+        self.app_index.get(app).map(|&i| &self.apps[i])
     }
 
     /// The value of `key` of application `app`.
     pub fn get(&self, app: &[u8], key: &[u8]) -> Option<&[u8]> {
-        self.app(app)?.keys.iter().find(|(k, _)| k == key).map(|(_, v)| v.as_slice())
+        self.app(app)?.get(key)
     }
 
     /// Whether application `app` exists.
     pub fn has_app(&self, app: &[u8]) -> bool {
-        self.app(app).is_some()
+        self.app_index.contains_key(app)
     }
 
     /// Set `key` of `app` to `value`, creating either as needed.
     pub fn set(&mut self, app: &[u8], key: &[u8], value: &[u8]) {
-        let idx = match self.apps.iter().position(|a| a.name == app) {
-            Some(i) => i,
+        let idx = match self.app_index.get(app) {
+            Some(&i) => i,
             None => {
-                self.apps.push(App { name: app.to_vec(), keys: Vec::new() });
+                self.app_index.insert(app.to_vec(), self.apps.len());
+                self.apps.push(App::new(app));
                 self.apps.len() - 1
             }
         };
-        let keys = &mut self.apps[idx].keys;
-        match keys.iter_mut().find(|(k, _)| k == key) {
-            Some((_, v)) => *v = value.to_vec(),
-            None => keys.push((key.to_vec(), value.to_vec())),
+        self.apps[idx].set(key, value);
+    }
+
+    /// Remove the application at `idx`; the ones after it move up one place.
+    fn remove_app_at(&mut self, idx: usize) {
+        let removed = self.apps.remove(idx);
+        self.app_index.remove(&removed.name);
+        for app in &self.apps[idx..] {
+            if let Some(pos) = self.app_index.get_mut(&app.name) {
+                *pos -= 1;
+            }
         }
     }
 
     /// Delete `key` of `app`; an application left without keys goes too.
     /// Returns whether the key existed.
     pub fn delete_key(&mut self, app: &[u8], key: &[u8]) -> bool {
-        let Some(idx) = self.apps.iter().position(|a| a.name == app) else { return false };
-        let keys = &mut self.apps[idx].keys;
-        let before = keys.len();
-        keys.retain(|(k, _)| k != key);
-        let found = keys.len() != before;
-        if keys.is_empty() {
-            self.apps.remove(idx);
+        let Some(&idx) = self.app_index.get(app) else { return false };
+        let found = self.apps[idx].remove(key);
+        if self.apps[idx].keys.is_empty() {
+            self.remove_app_at(idx);
         }
         found
     }
 
     /// Delete application `app` with all its keys. Returns whether it existed.
     pub fn delete_app(&mut self, app: &[u8]) -> bool {
-        let before = self.apps.len();
-        self.apps.retain(|a| a.name != app);
-        self.apps.len() != before
+        let Some(&idx) = self.app_index.get(app) else { return false };
+        self.remove_app_at(idx);
+        true
     }
 
     /// The application names.
@@ -359,6 +405,51 @@ mod tests {
         assert!(bad("[\"A\\0\"]").is_err(), "a name cannot hold NUL");
         let long = format!("[\"A\"]\n\"k\" = \"{}\"", "a".repeat(MAX_PROFILE_VALUE + 1));
         assert_eq!(bad(&long).unwrap_err().reason, "value too long");
+    }
+
+    #[test]
+    fn indexes_follow_deletions_and_keep_the_order() {
+        let mut p = Profile::default();
+        for a in [&b"A"[..], b"B", b"C"] {
+            for k in [&b"1"[..], b"2", b"3"] {
+                p.set(a, k, &[a[0], k[0]]);
+            }
+        }
+        assert!(p.delete_key(b"B", b"1"));
+        assert!(p.delete_app(b"A"));
+        p.set(b"B", b"1", b"again");
+        assert_eq!(p.app_names().collect::<Vec<_>>(), vec![&b"B"[..], b"C"]);
+        assert_eq!(p.key_names(b"B").unwrap(), vec![&b"2"[..], b"3", b"1"]);
+        assert_eq!(p.get(b"B", b"3"), Some(&b"B3"[..]));
+        assert_eq!(p.get(b"C", b"2"), Some(&b"C2"[..]));
+        assert_eq!(p.get(b"B", b"1"), Some(&b"again"[..]));
+        assert!(p.delete_key(b"C", b"1") && p.delete_key(b"C", b"2") && p.delete_key(b"C", b"3"));
+        assert!(!p.has_app(b"C"));
+        assert_eq!(p.get(b"B", b"2"), Some(&b"B2"[..]));
+        assert_eq!(Profile::parse(&p.serialize()).unwrap(), p);
+    }
+
+    #[test]
+    fn a_profile_with_many_names_parses_in_linear_time() {
+        // Code review 2026-12-04: every application and key was found by a
+        // linear search, so a profile file near MAX_PROFILE_FILE with
+        // hundreds of thousands of names took minutes to parse and hung
+        // every program of the session that opened it.
+        const NAMES: usize = 200_000;
+        let mut text = format!("{PROFILE_MAGIC}\n[\"many keys\"]\n");
+        for i in 0..NAMES {
+            text.push_str(&format!("\"k{i}\" = \"v\"\n"));
+        }
+        for i in 0..NAMES {
+            text.push_str(&format!("[\"a{i}\"]\n\"k\" = \"v\"\n"));
+        }
+        assert!(text.len() <= MAX_PROFILE_FILE);
+        let start = std::time::Instant::now();
+        let p = Profile::parse(text.as_bytes()).unwrap();
+        assert!(start.elapsed() < std::time::Duration::from_secs(20), "parsing took {:?}", start.elapsed());
+        assert_eq!(p.key_names(b"many keys").unwrap().len(), NAMES);
+        assert_eq!(p.app_names().count(), NAMES + 1);
+        assert_eq!(p.get(b"a199999", b"k"), Some(&b"v"[..]));
     }
 
     #[test]

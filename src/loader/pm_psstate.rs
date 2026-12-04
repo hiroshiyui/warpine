@@ -14,7 +14,8 @@
 //!   puts the contents back into that handle, so the common Save →
 //!   `GpiIntersectClipRectangle` → draw → Restore sequence gets its old
 //!   clip back (the reference only says "references … must not be
-//!   changed"; Warpine's choice). At most `MAX_SAVED_PS` levels
+//!   changed"; Warpine's choice); when that handle was destroyed or is
+//!   now selected into another presentation space, into a new region. At most `MAX_SAVED_PS` levels
 //!   (`PMERR_INSUFFICIENT_MEMORY` beyond, Warpine's bound).
 //! - `GpiRestorePS(lPSid)`: a positive id is an absolute depth, a negative
 //!   one counts back from the most recent (-1); 0 or a missing level fails
@@ -292,11 +293,15 @@ impl Loader {
         restored.saved = std::mem::take(&mut ps.saved);
         *ps = restored;
         // Put the clip region's saved contents back (in its old handle, or
-        // a new one when that was destroyed meanwhile).
+        // a new one when that was destroyed meanwhile or is now selected
+        // into another presentation space: overwriting it would change that
+        // one's clip, and two spaces would then share one region).
         let handle = ps.clip_region;
         if handle != 0 {
+            let selected_elsewhere = wm.ps_map.values().any(|p| p.hps != hps && p.clip_region == handle);
             match clip_region {
-                Some(content) if wm.regions.get(handle).is_some() => wm.regions.set(handle, (*content).clone()),
+                Some(content) if wm.regions.get(handle).is_some() && !selected_elsewhere =>
+                    wm.regions.set(handle, (*content).clone()),
                 Some(content) => {
                     let h = wm.regions.create((*content).clone()).unwrap_or(0);
                     if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.clip_region = h; }
@@ -650,6 +655,40 @@ mod tests {
         gpi(&l, RESTORE_PS, &[hps, 1]);
         assert_eq!(gpi(&l, QUERY_CLIP_REGION, &[hps]), 0);
         assert!(l.shared.window_mgr.lock_or_recover().regions.get(made).is_none(), "destroyed");
+    }
+
+    /// Code review 2026-12-04: a restore wrote the saved contents back into
+    /// the old clip region handle even when the application had meanwhile
+    /// selected that region into another presentation space, changing that
+    /// one's clip and leaving both spaces sharing one region. It now gets a
+    /// new region.
+    #[test]
+    fn restore_does_not_take_a_clip_region_another_ps_selected() {
+        const SET_CLIP_REGION: u32 = 516;
+        const OLD: u32 = 0x5400;
+        let (l, hwnd, hps) = setup();
+        let other = l.shared.window_mgr.lock_or_recover().create_ps(hwnd);
+        put_rects(&l, RC, &[(0, 0, 99, 49)]);
+        gpi(&l, INTERSECT_CLIP, &[hps, RC]);
+        let region = gpi(&l, QUERY_CLIP_REGION, &[hps]);
+        gpi(&l, SAVE_PS, &[hps]);
+        // Deselect it (it is the application's again), give it to the other
+        // presentation space and narrow that one's clip.
+        gpi(&l, SET_CLIP_REGION, &[hps, 0, OLD]);
+        assert_eq!(l.guest_read::<u32>(OLD).unwrap(), region);
+        assert_ne!(gpi(&l, SET_CLIP_REGION, &[other, region, 0]), 0);
+        put_rects(&l, RC, &[(5, 5, 14, 14)]);
+        gpi(&l, INTERSECT_CLIP, &[other, RC]);
+        assert_eq!(gpi(&l, QUERY_CLIP_REGION, &[other]), region, "narrowed in place");
+        gpi(&l, RESTORE_PS, &[hps, -1i32 as u32]);
+        let restored = gpi(&l, QUERY_CLIP_REGION, &[hps]);
+        assert_ne!(restored, 0);
+        assert_ne!(restored, region, "a new region, not the other space's");
+        gpi(&l, QUERY_CLIP_BOX, &[hps, RC]);
+        assert_eq!(get_rect(&l, RC), (0, 0, 99, 49), "with the saved contents");
+        assert_eq!(gpi(&l, QUERY_CLIP_REGION, &[other]), region);
+        gpi(&l, QUERY_CLIP_BOX, &[other, RC]);
+        assert_eq!(get_rect(&l, RC), (5, 5, 14, 14), "the other space's clip is unchanged");
     }
 
     #[test]

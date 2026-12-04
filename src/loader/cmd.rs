@@ -250,8 +250,24 @@ impl CmdShell {
 
     // ── Output helpers ────────────────────────────────────────────────────────
 
+    /// The codepage of the console and of every byte CMD reads or writes:
+    /// the process codepage (`CHCP`, `DosSetProcessCp`).
+    fn codepage(&self) -> u32 {
+        self.shared.active_codepage.load(Ordering::Relaxed)
+    }
+
+    /// Write bytes already in the console's codepage (a program's output,
+    /// a file, REXX's text).
     fn write_out(&self, bytes: &[u8]) {
         self.write_sink(bytes, ATTR_NORMAL);
+    }
+
+    /// Write CMD's own text, encoded in the console's codepage. Code review
+    /// 2026-12-04: CMD wrote its strings' UTF-8 bytes, which a codepage
+    /// console, file or pipe shows as two or three wrong characters each
+    /// (a file name with `é` in DIR).
+    fn write_text(&self, s: &str, attr: u8) {
+        self.write_sink(&super::codepage::cp_encode(s, self.codepage()), attr);
     }
 
     fn write_attr(&self, bytes: &[u8], attr: u8) {
@@ -276,12 +292,11 @@ impl CmdShell {
     }
 
     fn writeln(&self, s: &str) {
-        self.write_out(s.as_bytes());
-        self.write_out(b"\r\n");
+        self.writeln_attr(s, ATTR_NORMAL);
     }
 
     fn writeln_attr(&self, s: &str, attr: u8) {
-        self.write_attr(s.as_bytes(), attr);
+        self.write_text(s, attr);
         self.write_attr(b"\r\n", attr);
     }
 
@@ -305,7 +320,9 @@ impl CmdShell {
     fn error(&self, msg: &str) {
         match &mut *self.error_sink.borrow_mut() {
             ErrorSink::Screen | ErrorSink::Output => self.writeln_attr(msg, ATTR_ERROR),
-            ErrorSink::File(f) => { let _ = f.write_all(format!("{msg}\r\n").as_bytes()); }
+            ErrorSink::File(f) => {
+                let _ = f.write_all(&super::codepage::cp_encode(&format!("{msg}\r\n"), self.codepage()));
+            }
             ErrorSink::Discard => {}
         }
         self.failed.set(true);
@@ -348,8 +365,8 @@ impl CmdShell {
         let version = builtins::ver_line();
         let ctx = prompt::PromptContext { path: &path, last_rc: self.last_rc.get(), now, version: &version };
         match template {
-            Some(t) => self.write_attr(prompt::render_prompt(&t, &ctx).as_bytes(), ATTR_NORMAL),
-            None => self.write_attr(prompt::render_prompt(prompt::DEFAULT_PROMPT, &ctx).as_bytes(), ATTR_HEADER),
+            Some(t) => self.write_text(&prompt::render_prompt(&t, &ctx), ATTR_NORMAL),
+            None => self.write_text(&prompt::render_prompt(prompt::DEFAULT_PROMPT, &ctx), ATTR_HEADER),
         }
     }
 
@@ -1292,6 +1309,35 @@ mod tests {
             assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == want), "{want}");
         }
         assert!(matches!(shell.read_line(), ReadResult::Eof));
+    }
+
+    /// Code review 2026-12-04: CMD wrote its text as UTF-8 to a codepage
+    /// console, read typed bytes as Latin-1 and piped bytes as UTF-8. Now
+    /// all three are the process codepage.
+    #[test]
+    fn typed_piped_and_written_text_is_in_the_process_codepage() {
+        let loader = Loader::new_mock();
+        loader.shared.active_codepage.store(850, Ordering::Relaxed);
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        // CP850's 0x82 is `é`.
+        push_keys(&loader, &[key_char(b'x'), key_char(0x82), key_enter()]);
+        assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == "xé"));
+        *shell.input_source.borrow_mut() = InputSource::Data(b"caf\x82\r\n".to_vec().into());
+        assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == "café"));
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line("echo café");
+        match &*shell.output_sink.borrow() {
+            OutputSink::Buffer(b) => assert_eq!(b, b"caf\x82\r\n"),
+            _ => unreachable!(),
+        }
+        // A double-byte character comes as two keys; backspace removes it whole.
+        loader.shared.active_codepage.store(932, Ordering::Relaxed);
+        *shell.input_source.borrow_mut() = InputSource::Kbd;
+        push_keys(&loader, &[
+            key_char(0x82), key_char(0xA0), key_char(0x82), key_char(0xA2),
+            KbdKeyInfo { ch: 0x08, scan: SCAN_BACKSPACE, state: 0 }, key_char(b'a'), key_enter(),
+        ]);
+        assert!(matches!(shell.read_line(), ReadResult::Line(l) if l == "あa"));
     }
 
     /// The captured output of a command is bounded.

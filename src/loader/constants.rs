@@ -829,7 +829,8 @@ pub const LCOLOPT_INDEX:   u32 = 2;
 pub const QLCT_ERROR:      i32 = -1;
 pub const QLCT_RGB:        i32 = -2;
 pub const QLCT_NOTLOADED:  i32 = -1;
-/// Upper bound on colour-table entries read or written per call.
+/// Upper bound on colour-table entries read or written per call, and on a
+/// presentation space's logical colour table in all (Warpine's bound).
 pub const MAX_LOG_COLOR_ENTRIES: u32 = 4096;
 
 // ── LINETYPE_* (GpiSetLineType), <pmgpi.h> ───────────────────────────────────
@@ -1983,7 +1984,8 @@ pub const SPTR_PENFIRST:        u32 = 23;
 pub const SPTR_CPTR:            u32 = 39;
 /// System pointer handles are this plus the `SPTR_*` index; pointers made
 /// by WinLoadPointer and copies from WinQuerySysPointer get handles from
-/// `FIRST_CREATED_HPOINTER` up, never reused.
+/// `FIRST_CREATED_HPOINTER` up; past `u32::MAX` they wrap, skipping the
+/// ones in use.
 pub const SYS_HPOINTER_BASE:      u32 = 0x5000;
 pub const FIRST_CREATED_HPOINTER: u32 = 0x5100;
 /// Side of the pointers of the display (SV_CXPOINTER / SV_CYPOINTER) and
@@ -2084,6 +2086,10 @@ pub const MAX_MUXWAIT_SEMS: usize = 64;
 pub const MAX_EVENT_POSTS: u32 = 65535;
 /// Highest usage (open) count of a semaphore.
 pub const MAX_SEM_OPENS: u32 = 65535;
+/// Most nested requests the owner of a mutex (or of an exclusive 1.x
+/// system semaphore) may hold; one more is `ERROR_TOO_MANY_SEM_REQUESTS`
+/// (Control Program Reference, `DosRequestMutexSem`: 65535).
+pub const MAX_SEM_REQUESTS: u32 = 65535;
 /// Private semaphores a process may have (Control Program Guide: 64K).
 pub const MAX_PRIVATE_SEMS: usize = 65536;
 /// Error codes of the semaphore calls.
@@ -2092,6 +2098,8 @@ pub const ERROR_TOO_MANY_SEMAPHORES: u32 = 100;
 /// A mutex semaphore's owner ended without releasing it.
 pub const ERROR_SEM_OWNER_DIED: u32 = 105;
 pub const ERROR_EXCL_SEM_ALREADY_OWNED: u32 = 101; // <bseerr.h>
+/// The owner requested a mutex [`MAX_SEM_REQUESTS`] times already.
+pub const ERROR_TOO_MANY_SEM_REQUESTS: u32 = 103;
 pub const ERROR_TOO_MANY_MUXWAITERS: u32 = 152;
 pub const ERROR_INVALID_LIST_FORMAT: u32 = 153;
 pub const ERROR_INVALID_NAME: u32 = 123;
@@ -2455,6 +2463,8 @@ pub const PMERR_ALREADY_IN_PATH:       u32 = 0x2003;
 pub const PMERR_COORDINATE_OVERFLOW:   u32 = 0x2014;
 pub const PMERR_HRGN_BUSY:             u32 = 0x2034;
 pub const PMERR_INSUFFICIENT_MEMORY:   u32 = 0x203E;
+/// A local identifier outside 1–254 (`GpiCreateLogFont`).
+pub const PMERR_INV_SETID:             u32 = 0x20CA;
 pub const PMERR_INVALID_PARAMETERS:    u32 = 0x1208;
 pub const PMERR_INVALID_SESSION_ID:    u32 = 0x120B;
 pub const PMERR_INV_AREA_CONTROL:      u32 = 0x2041;

@@ -136,7 +136,10 @@ impl super::Loader {
     pub(crate) fn ne_nls_call(&self, ord: u32, a: &NeArgs) -> Option<u32> {
         let rc = match ord {
             // DosCaseMap(USHORT len, PCOUNTRYCODE, PCHAR)
-            1 => self.dos_map_case(u32::from(a.w(8)), 0, a.far(0)),
+            1 => self.with_scratch(|s| {
+                let cc = self.country_code32(a.far(4), s + S_BUF);
+                self.dos_map_case(u32::from(a.w(8)), cc, a.far(0))
+            })?,
             // DosGetCollate(USHORT len, PCOUNTRYCODE, PCHAR, PUSHORT)
             2 => {
                 let (p_len, buf, pcc, len) = (a.far(0), a.far(4), a.far(8), a.w(12));

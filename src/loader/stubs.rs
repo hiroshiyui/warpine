@@ -290,8 +290,13 @@ impl super::Loader {
     }
 
     /// DosQueryCtryInfo (NLS ordinal 5): get country/locale information.
-    pub fn dos_query_ctry_info(&self, cb: u32, _p_ctry_code: u32, p_ctry_info: u32, pcb_actual: u32) -> u32 {
-        debug!("  DosQueryCtryInfo(cb={}, pcc=0x{:08X}, p_ctry_info=0x{:08X}, pcb_actual=0x{:08X})", cb, _p_ctry_code, p_ctry_info, pcb_actual);
+    /// The codepage field is the one asked for in `COUNTRYCODE`, else the
+    /// process codepage (`nls_codepage`), and `*pcbActual` the bytes
+    /// written. Code review 2026-12-04: it reported the host locale's
+    /// codepage whatever `DosSetProcessCp` or the caller chose, and 44
+    /// bytes when the buffer was shorter.
+    pub fn dos_query_ctry_info(&self, cb: u32, p_ctry_code: u32, p_ctry_info: u32, pcb_actual: u32) -> u32 {
+        debug!("  DosQueryCtryInfo(cb={}, pcc=0x{:08X}, p_ctry_info=0x{:08X}, pcb_actual=0x{:08X})", cb, p_ctry_code, p_ctry_info, pcb_actual);
         // COUNTRYINFO struct layout (38 bytes):
         // +0:  country (ULONG)
         // +4:  codepage (ULONG)
@@ -317,7 +322,7 @@ impl super::Loader {
             }
             // Write fields from host locale, only if they fit within cb
             if write_size >= 4 { self.guest_write::<u32>(p_ctry_info, locale.country); }
-            if write_size >= 8 { self.guest_write::<u32>(p_ctry_info.wrapping_add(4), locale.codepage); }
+            if write_size >= 8 { self.guest_write::<u32>(p_ctry_info.wrapping_add(4), self.nls_codepage(p_ctry_code)); }
             if write_size >= 12 { self.guest_write::<u32>(p_ctry_info.wrapping_add(8), locale.date_fmt); }
             if write_size >= 17 { self.guest_write_bytes(p_ctry_info.wrapping_add(12), &locale.currency); }
             if write_size >= 19 { self.guest_write_bytes(p_ctry_info.wrapping_add(17), &[locale.thousands_sep, 0]); }
@@ -330,23 +335,25 @@ impl super::Loader {
             if write_size >= 34 { self.guest_write_bytes(p_ctry_info.wrapping_add(32), &[locale.data_sep, 0]); }
         }
         if pcb_actual != 0 {
-            self.guest_write::<u32>(pcb_actual, info_size);
+            self.guest_write::<u32>(pcb_actual, if p_ctry_info != 0 { write_size } else { 0 });
         }
         NO_ERROR
     }
 
     /// DosMapCase (ordinal 305): in-place uppercase of a guest byte string.
     ///
-    /// Uses the active process codepage for non-ASCII bytes so that accented
+    /// Uses the codepage `COUNTRYCODE` names, else the process codepage
+    /// (`nls_codepage`; code review 2026-12-04: the caller's codepage was
+    /// ignored), for non-ASCII bytes so that accented
     /// characters in CP850/CP852/CP866 (and Windows SBCS codepages) are uppercased
     /// correctly.  For DBCS codepages (CP932/936/949/950) adjacent lead+trail pairs
     /// are decoded, uppercased as a Unicode scalar, and re-encoded as a pair.
     /// Multi-char Unicode results (e.g. ß→SS) are left unchanged, matching OS/2's
     /// fixed-width NLS behaviour.
-    pub fn dos_map_case(&self, cb: u32, _p_ctry_code: u32, p_str: u32) -> u32 {
+    pub fn dos_map_case(&self, cb: u32, p_ctry_code: u32, p_str: u32) -> u32 {
         debug!("  DosMapCase(cb={}, pStr=0x{:08X})", cb, p_str);
         if p_str != 0 {
-            let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
+            let cp = self.nls_codepage(p_ctry_code);
             self.map_case_guest_buf(p_str, cb, cp);
         }
         NO_ERROR
@@ -2350,6 +2357,35 @@ mod tests {
         assert_eq!(result[0], b'A', "ASCII 'a' must uppercase to 'A'");
         assert_eq!(result[1], 0x82, "DBCS lead byte must be unchanged");
         assert_eq!(result[2], 0xA0, "DBCS trail byte must be unchanged");
+    }
+
+    /// Code review 2026-12-04: DosMapCase ignored `COUNTRYCODE.codepage`;
+    /// DosQueryCtryInfo reported the host locale's codepage and 44 bytes
+    /// written even into a shorter buffer.
+    #[test]
+    fn nls_calls_use_the_requested_or_process_codepage() {
+        use std::sync::atomic::Ordering;
+        use super::super::constants::NO_ERROR;
+        let loader = Loader::new_mock();
+        loader.shared.active_codepage.store(437, Ordering::Relaxed);
+        let buf = loader.shared.mem_mgr.lock_or_recover().alloc(128).unwrap();
+        let (pcc, text, info, pcb) = (buf, buf + 16, buf + 32, buf + 96);
+        // COUNTRYCODE { country 0, codepage 866 }: CP866's а (0xA0) → А (0x80);
+        // in CP437 0xA0 is á, which would become 0xA0 unchanged.
+        loader.guest_write::<u32>(pcc, 0);
+        loader.guest_write::<u32>(pcc + 4, 866);
+        loader.guest_write_bytes(text, &[0xA0]);
+        loader.dos_map_case(1, pcc, text);
+        assert_eq!(loader.guest_read::<u8>(text), Some(0x80));
+        assert_eq!(loader.dos_query_ctry_info(44, pcc, info, pcb), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(info + 4), Some(866), "the codepage asked for");
+        assert_eq!(loader.guest_read::<u32>(pcb), Some(44));
+        assert_eq!(loader.dos_query_ctry_info(44, 0, info, pcb), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(info + 4), Some(437), "the process codepage");
+        loader.guest_write::<u32>(info + 8, 0xDEAD_BEEF);
+        assert_eq!(loader.dos_query_ctry_info(8, 0, info, pcb), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(pcb), Some(8), "only the bytes written");
+        assert_eq!(loader.guest_read::<u32>(info + 8), Some(0xDEAD_BEEF), "nothing past cb");
     }
 
     // Null pointer → NO_ERROR, no crash.

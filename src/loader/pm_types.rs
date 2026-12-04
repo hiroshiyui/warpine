@@ -586,6 +586,22 @@ pub fn handle_slot(hwnd: u32) -> Option<u32> {
 /// How many ancestors clip a child window's drawing.
 const MAX_CLIP_ANCESTORS: usize = 64;
 
+/// The first accelerator-table handle.
+const FIRST_HACCEL: u32 = 0x4000;
+/// The most accelerator tables a process holds (Warpine's bound).
+pub const MAX_ACCEL_TABLES: usize = 4096;
+
+/// The next handle from `*next` that `in_use` does not claim, counting up
+/// and wrapping back to `first` past `u32::MAX`; `*next` moves past it.
+/// The caller bounds how many are in use, so a free one exists.
+pub(super) fn next_free_handle(next: &mut u32, first: u32, in_use: impl Fn(u32) -> bool) -> u32 {
+    loop {
+        let h = (*next).max(first);
+        *next = h.checked_add(1).unwrap_or(first);
+        if !in_use(h) { return h; }
+    }
+}
+
 pub struct WindowManager {
     classes: HashMap<String, WindowClass>,
     windows: HashMap<u32, OS2Window>,
@@ -627,7 +643,7 @@ pub struct WindowManager {
     next_hwnd: u32,
     next_hps: u32,
     next_hmq: u32,
-    next_haccel: u32,
+    pub(super) next_haccel: u32,
     /// Back-to-front Z-order stack of top-level frame window handles.
     /// Index 0 = bottom-most; last index = top-most (foreground).
     /// Only frame windows (those present in `frame_to_client`) are tracked here.
@@ -875,7 +891,7 @@ impl WindowManager {
             next_hwnd: 0x1000,
             next_hps: 0x2000,
             next_hmq: 0x3000,
-            next_haccel: 0x4000,
+            next_haccel: FIRST_HACCEL,
             z_order: Vec::new(),
             focused_hwnd: 0,
             focus_hwnd: 0,
@@ -1176,10 +1192,16 @@ impl WindowManager {
         }
     }
 
+    /// Register accelerator table `entries` and return its handle, or 0
+    /// (NULLHANDLE) when the process holds `MAX_ACCEL_TABLES` already.
+    /// Handles count up from `FIRST_HACCEL`, wrap, and skip the ones in
+    /// use (code review 2026-12-04: the count was unbounded and the
+    /// handle overflowed).
     pub fn add_accel_table(&mut self, entries: Vec<AccelEntry>) -> u32 {
-        let h = self.next_haccel;
+        if self.accel_tables.len() >= MAX_ACCEL_TABLES { return 0; }
+        let tables = &self.accel_tables;
+        let h = next_free_handle(&mut self.next_haccel, FIRST_HACCEL, |h| tables.contains_key(&h));
         self.accel_tables.insert(h, entries);
-        self.next_haccel += 1;
         h
     }
 

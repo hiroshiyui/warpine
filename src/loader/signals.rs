@@ -155,9 +155,13 @@ impl SignalState {
     }
 
     /// Whether `signal` ends the process without reaching its handlers
-    /// (a PM program's handlers always get it: callers check `pm_app`).
+    /// (a PM program's handlers always get it: callers check `pm_app`):
+    /// INTR and BREAK without the focus. OS/2 1.x's process flags (5–7,
+    /// `DosFlagProcess`) never do: their default action is to ignore them
+    /// (code review 2026-12-04: one ended a 16-bit process whose thread 1
+    /// had ended).
     pub fn ends_process(&self, signal: u32) -> bool {
-        signal != XCPT_SIGNAL_KILLPROC && self.focus == 0
+        matches!(signal, XCPT_SIGNAL_INTR | XCPT_SIGNAL_BREAK) && self.focus == 0
     }
 
     /// Ask thread 1 to end the process (exit code `rc`, exit-list routines
@@ -730,6 +734,9 @@ mod tests {
         assert!(s.ends_process(XCPT_SIGNAL_INTR));
         assert!(s.ends_process(XCPT_SIGNAL_BREAK));
         assert!(!s.ends_process(XCPT_SIGNAL_KILLPROC));
+        for flag in 5..=7 {
+            assert!(!s.ends_process(flag), "DosFlagProcess flag {flag}");
+        }
         s.set_focus(true).unwrap();
         assert!(!s.ends_process(XCPT_SIGNAL_INTR));
     }
@@ -1000,6 +1007,21 @@ mod kill_tests {
         loader.shared.threads.table.lock_or_recover().end(MAIN_TID);
         loader.post_signal(XCPT_SIGNAL_KILLPROC);
         assert!(loader.shared.exit_requested.load(Ordering::Relaxed));
+    }
+
+    /// Code review 2026-12-04: a `DosFlagProcess` flag (signals 5–7), whose
+    /// default action is to be ignored, ended a 16-bit process whose thread
+    /// 1 had ended (its other threads still running).
+    #[test]
+    fn process_flags_never_end_a_process_without_thread_1() {
+        let loader = Loader::new_mock();
+        loader.shared.threads.table.lock_or_recover().end(MAIN_TID);
+        for flag in 5..=7 {
+            loader.post_signal(flag);
+            assert!(!loader.shared.exit_requested.load(Ordering::Relaxed), "flag {flag}");
+        }
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        assert!(loader.shared.exit_requested.load(Ordering::Relaxed), "INTR without the focus still does");
     }
 
     #[test]
