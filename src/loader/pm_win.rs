@@ -513,7 +513,9 @@ impl super::Loader {
                 // prclPaint receives the update rectangle, which is emptied
                 // (pm_paint.rs); the PS is clipped to it until WinEndPaint.
                 let r = self.begin_paint_region(hwnd, prcl);
-                self.shared.window_mgr.lock_or_recover().set_paint_clip(hps, Some(r));
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                wm.set_paint_clip(hps, Some(r));
+                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = true; }
                 ApiResult::Normal(hps)
             }
             738 => {
@@ -537,6 +539,7 @@ impl super::Loader {
                     wm.invalidate_window_only(d);
                 }
                 wm.mark_dirty(frame_hwnd);
+                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.painting = false; }
                 // A presentation space WinBeginPaint created ends with the
                 // paint; one the program passed in loses the paint clip.
                 if wm.ps_map.get(&hps).is_some_and(|ps| ps.origin == PsOrigin::Paint) {

@@ -83,8 +83,6 @@ const MAX_CLIENT_PIXMAPS: usize = 1024;
 /// Most bytes of pixmaps one client may have mapped in the server (code
 /// review 2026-12-04: 1024 of the largest were 256 GB of address space).
 const MAX_CLIENT_PIXMAP_BYTES: u64 = 4 << 30;
-/// Composites at most this often.
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// Longest wait without anything to do.
 const IDLE_WAIT: Duration = Duration::from_millis(100);
 /// How long a new connection has to send `Hello` (ADR-0156).
@@ -254,6 +252,8 @@ struct Server {
     mouse: sdl3::mouse::MouseUtil,
     pointer: HostPointer,
     comp: PixmapCompositor,
+    /// Timing of composites, presents and input (`RUST_LOG=warpine::gui=debug`).
+    stats: crate::gui::frame_stats::FrameStats,
     clients: HashMap<u32, Client>,
     model: DesktopModel,
     /// Calls on other programs' windows in flight.
@@ -275,7 +275,10 @@ struct Server {
     full: bool,
     /// Client messages were left for the next pass.
     backlog: bool,
-    last_compose: Instant,
+    /// When the next composite is due, and the display's frame period that
+    /// paces them.
+    next_frame: Instant,
+    frame_period: Duration,
     clipboard: String,
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
@@ -299,7 +302,11 @@ impl Server {
         let event = sdl.event().map_err(std::io::Error::other)?;
         let pump = sdl.event_pump().map_err(std::io::Error::other)?;
         let (w, h) = crate::loader::constants::desktop_size();
-        let comp = PixmapCompositor::new(&video, w, h);
+        // On a real display, presents synchronised with it (unless
+        // WARPINE_COMPOSITOR=software asks for the software renderer).
+        let vsync = driver_can_wait(video.current_video_driver())
+            && !std::env::var(crate::gui::sdl_renderer::compositor::COMPOSITOR_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("software"));
+        let comp = PixmapCompositor::new(&video, w, h, vsync);
         video.text_input().start(comp.window());
         let native_wait = driver_can_wait(video.current_video_driver())
             && event.register_custom_event::<WakeEvent>().is_ok();
@@ -316,16 +323,24 @@ impl Server {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
         }
         let now = Instant::now();
+        let mut stats = crate::gui::frame_stats::FrameStats::new(now);
+        // The desktop mode of the window's display (a window not in full
+        // screen has no mode of its own).
+        let refresh = comp.window().get_display().and_then(|d| d.get_mode()).ok().map(|m| m.refresh_rate);
+        let frame_period = crate::gui::pacing::frame_period(refresh);
+        FRAME_NS.store(crate::gui::pacing::period_ns(frame_period), Ordering::Relaxed);
+        info!("desktop server: display refresh {refresh:?} Hz, a composite every {frame_period:?}");
+        stats.set_refresh_rate(refresh);
         let mut model = DesktopModel::new();
         model.set_screen(w, h);
         Ok(Server {
             dir: dir.to_path_buf(), listener, rx, wake, native_wait,
             mouse: sdl.mouse(), pointer: HostPointer::new(sdl.mouse()),
-            video, pump, comp,
+            video, pump, comp, stats,
             clients: HashMap::new(), model, calls: CallRouter::new(), services: Services::new(), announced_active: 0,
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), outstanding: None,
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
-            last_compose: now.checked_sub(FRAME_INTERVAL).unwrap_or(now),
+            next_frame: now, frame_period,
             clipboard: String::new(), sys_colors: Default::default(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
@@ -357,7 +372,7 @@ impl Server {
             self.dispatch_input();
             self.check_stall();
             self.advance_dump();
-            if self.last_compose.elapsed() >= FRAME_INTERVAL {
+            if Instant::now() >= self.next_frame {
                 self.compose();
             }
             if self.should_exit() && self.try_exit() {
@@ -372,7 +387,7 @@ impl Server {
         let now = Instant::now();
         let mut timeout = IDLE_WAIT;
         if self.full || !self.damage.is_empty() {
-            timeout = timeout.min(FRAME_INTERVAL.saturating_sub(self.last_compose.elapsed()));
+            timeout = timeout.min(self.next_frame.saturating_duration_since(now));
         }
         if let Some(next) = self.script.as_ref().and_then(GuiScript::next_due) {
             timeout = timeout.min(next.saturating_duration_since(now));
@@ -454,6 +469,7 @@ impl Server {
             *dy = dy.saturating_add(*ndy);
             return;
         }
+        self.stats.record_input(Instant::now());
         self.queue.push_back(input);
     }
 
@@ -809,8 +825,17 @@ impl Server {
             let pixmap = self.clients.get(slot)?.pixmaps.get(&it.pixmap)?;
             Some(Placed { pixmap, x: it.x, y: it.y, parts: &it.parts })
         }).collect();
+        let started = Instant::now();
         self.comp.compose(&items, &damage);
-        self.last_compose = Instant::now();
+        let now = Instant::now();
+        let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
+        let area: f64 = damage.rects().iter().map(|r| f64::from(r.width()) * f64::from(r.height())).sum();
+        self.stats.record_composite(now - started, Duration::ZERO, (area / (w * h)).min(1.0));
+        self.stats.record_present(now);
+        if let Some(report) = self.stats.take_report(now) {
+            log::debug!("desktop server: {report}");
+        }
+        self.next_frame = crate::gui::pacing::next_deadline(self.next_frame, now, self.frame_period);
     }
 
     fn should_exit(&self) -> bool {
@@ -924,9 +949,15 @@ fn serve_client(conn: Arc<Conn>, slot: u32, tx: &Sender<Incoming>, wake: &GuiWak
     wake.wake();
 }
 
+/// The desktop's frame period in nanoseconds, which `Welcome` tells each
+/// client: set once by the server when it knows its display's refresh rate
+/// (one server per process); the default until then.
+static FRAME_NS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16_666_667);
+
 /// Read `Hello` (waiting at most `timeout`), give the lowest free slot and
 /// send `Welcome`.
 fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Option<u32> {
+    let frame_ns = FRAME_NS.load(Ordering::Relaxed);
     conn.set_recv_timeout(Some(timeout)).ok()?;
     let (packet, fd) = conn.recv().ok()??;
     conn.set_recv_timeout(None).ok()?;
@@ -934,7 +965,7 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
     let ClientMsg::Hello { version } = ClientMsg::decode(&packet).ok()? else { return None };
     let (w, h) = crate::loader::constants::desktop_size();
     if version != PROTOCOL_VERSION {
-        let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h }.encode());
+        let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h, frame_ns }.encode());
         return None;
     }
     let slot = {
@@ -943,7 +974,7 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
         used.insert(slot);
         slot
     };
-    if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h }.encode()), Ok(true)) {
+    if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h, frame_ns }.encode()), Ok(true)) {
         slots.lock_or_recover().remove(&slot);
         return None;
     }

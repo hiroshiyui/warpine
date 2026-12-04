@@ -47,6 +47,11 @@
 //!   screenshots).
 //! * `glide X1 Y1 X2 Y2 MS` — the pointer moves from `(X1, Y1)` to
 //!   `(X2, Y2)` over `MS` milliseconds, no button held.
+//! * `step MS` — later `drag … MS`, `rdrag … MS` and `glide` lines move
+//!   the pointer every `MS` milliseconds (1–1000) instead of every
+//!   [`DRAG_STEP_MS`]: as often as a real mouse reports, to measure
+//!   smoothness (`ci/measure_smoothness.sh`). The time on its line is
+//!   ignored.
 //! * `rdrag X1 Y1 X2 Y2` — the same with the right button, OS/2's drag
 //!   button; `[MOD+]...rdrag` holds modifier keys until the release (`ctrl+rdrag`
 //!   copies in a PM drag).
@@ -245,10 +250,10 @@ pub enum Action {
     RDrag { x1: i32, y1: i32, x2: i32, y2: i32 },
     /// `drag` / `rdrag` with a duration (`drag X1 Y1 X2 Y2 MS`): the moves
     /// spread over `ms`, one every [`DRAG_STEP_MS`] (smooth animations).
-    DragOver { button: Button, x1: i32, y1: i32, x2: i32, y2: i32, ms: u64 },
+    DragOver { button: Button, x1: i32, y1: i32, x2: i32, y2: i32, ms: u64, step: u64 },
     /// The pointer glides from `(x1, y1)` to `(x2, y2)` over `ms`, no
     /// button held (`glide X1 Y1 X2 Y2 MS`).
-    Glide { x1: i32, y1: i32, x2: i32, y2: i32, ms: u64 },
+    Glide { x1: i32, y1: i32, x2: i32, y2: i32, ms: u64, step: u64 },
     /// A button-2 drag with modifier keys held throughout (`ctrl+rdrag …`).
     ModRDrag { x1: i32, y1: i32, x2: i32, y2: i32, mods: Mods },
     /// A host file dropped on the desktop at `(x, y)` (`drop X Y PATH`),
@@ -332,30 +337,34 @@ fn push_with_mods_until(out: &mut Vec<(u64, Input)>, at: u64, end: u64, mods: Mo
 /// Append a drag with `button` from `(x1, y1)` to `(x2, y2)`: the press,
 /// `DRAG_MOVES` moves `DRAG_STEP_MS` apart, the release.
 fn push_drag(out: &mut Vec<(u64, Input)>, at: u64, button: Button, from: (i32, i32), to: (i32, i32)) {
-    push_drag_moves(out, at, button, from, to, DRAG_MOVES);
+    push_drag_moves(out, at, button, from, to, DRAG_MOVES, DRAG_STEP_MS);
 }
 
 /// The longest `drag` / `glide` duration taken (ms), so a script cannot ask
 /// for millions of moves.
 pub const MAX_GLIDE_MS: u64 = 60_000;
 
-/// The number of moves of a drag or glide lasting `ms`.
-fn glide_moves(ms: u64) -> u64 {
-    (ms.min(MAX_GLIDE_MS) / DRAG_STEP_MS).max(1)
+/// The shortest and longest `step` (ms).
+const MIN_STEP_MS: u64 = 1;
+const MAX_STEP_MS: u64 = 1000;
+
+/// The number of moves of a drag or glide lasting `ms`, one every `step`.
+fn glide_moves(ms: u64, step: u64) -> u64 {
+    (ms.min(MAX_GLIDE_MS) / step.clamp(MIN_STEP_MS, MAX_STEP_MS)).max(1)
 }
 
 /// The pointer's moves from `(x1, y1)` to `(x2, y2)`, `n` of them, one every
-/// [`DRAG_STEP_MS`] from `at`, with no button held.
-fn push_glide(out: &mut Vec<(u64, Input)>, at: u64, (x1, y1): (i32, i32), (x2, y2): (i32, i32), n: u64) {
+/// `step` ms from `at`, with no button held.
+fn push_glide(out: &mut Vec<(u64, Input)>, at: u64, (x1, y1): (i32, i32), (x2, y2): (i32, i32), n: u64, step: u64) {
     let n = n.max(1) as i64;
     let lerp = |a: i32, b: i32, i: i64| (a as i64 + (b as i64 - a as i64) * i / n) as i32;
     for i in 0..=n {
-        out.push((at + i as u64 * DRAG_STEP_MS, Input::MouseMove { x: lerp(x1, x2, i), y: lerp(y1, y2, i) }));
+        out.push((at + i as u64 * step, Input::MouseMove { x: lerp(x1, x2, i), y: lerp(y1, y2, i) }));
     }
 }
 
 fn push_drag_moves(out: &mut Vec<(u64, Input)>, at: u64, button: Button, (x1, y1): (i32, i32), (x2, y2): (i32, i32),
-                   moves: u64) {
+                   moves: u64, step: u64) {
     out.push((at, Input::MouseDown { button, x: x1, y: y1 }));
     let n = moves.max(1) as i64;
     // 64-bit so that extreme coordinates cannot overflow.
@@ -363,10 +372,10 @@ fn push_drag_moves(out: &mut Vec<(u64, Input)>, at: u64, button: Button, (x1, y1
     for i in 1..=n {
         let (px, py) = (lerp(x1, x2, i - 1), lerp(y1, y2, i - 1));
         let (x, y) = (lerp(x1, x2, i), lerp(y1, y2, i));
-        out.push((at + i as u64 * DRAG_STEP_MS, Input::MouseDrag {
+        out.push((at + i as u64 * step, Input::MouseDrag {
             button, x, y, dx: x.wrapping_sub(px), dy: y.wrapping_sub(py) }));
     }
-    out.push((at + (n as u64 + 1) * DRAG_STEP_MS, Input::MouseUp { button, x: x2, y: y2 }));
+    out.push((at + (n as u64 + 1) * step, Input::MouseUp { button, x: x2, y: y2 }));
 }
 
 impl Action {
@@ -396,9 +405,10 @@ impl Action {
             }
             &Action::Drag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Left, (x1, y1), (x2, y2)),
             &Action::RDrag { x1, y1, x2, y2 } => push_drag(&mut out, at, Button::Right, (x1, y1), (x2, y2)),
-            &Action::DragOver { button, x1, y1, x2, y2, ms } =>
-                push_drag_moves(&mut out, at, button, (x1, y1), (x2, y2), glide_moves(ms)),
-            &Action::Glide { x1, y1, x2, y2, ms } => push_glide(&mut out, at, (x1, y1), (x2, y2), glide_moves(ms)),
+            &Action::DragOver { button, x1, y1, x2, y2, ms, step } =>
+                push_drag_moves(&mut out, at, button, (x1, y1), (x2, y2), glide_moves(ms, step), step),
+            &Action::Glide { x1, y1, x2, y2, ms, step } =>
+                push_glide(&mut out, at, (x1, y1), (x2, y2), glide_moves(ms, step), step),
             &Action::ModRDrag { x1, y1, x2, y2, mods } => {
                 // The keys stay down until the button comes up.
                 let end = at + (DRAG_MOVES + 1) * DRAG_STEP_MS;
@@ -462,6 +472,8 @@ fn coords<const N: usize>(args: &str) -> Option<[i32; N]> {
 /// keep their order in the file. Errors name the offending line.
 pub fn parse(text: &str) -> Result<Vec<Step>, String> {
     let mut steps = Vec::new();
+    // The move interval of timed drags and glides (`step MS`).
+    let mut step = DRAG_STEP_MS;
     for (idx, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -471,6 +483,11 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
         let (time, rest) = split_word(line);
         let at_ms = time.parse::<u64>().map_err(|_| err("expected a time in milliseconds"))?;
         let (name, args) = split_word(rest);
+        if name == "step" {
+            step = args.trim().parse::<u64>().ok().filter(|s| (MIN_STEP_MS..=MAX_STEP_MS).contains(s))
+                .ok_or_else(|| err("step needs MS from 1 to 1000"))?;
+            continue;
+        }
         let action = match name {
             "click" => coords(args).map(|[x, y]| Action::Click { x, y })
                 .ok_or_else(|| err("click needs X and Y"))?,
@@ -492,7 +509,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "drag" | "rdrag" if args.split_whitespace().count() == 5 => {
                 let [x1, y1, x2, y2, ms] = coords(args).ok_or_else(|| err("drag needs X1 Y1 X2 Y2 [MS]"))?;
                 let button = if name == "drag" { Button::Left } else { Button::Right };
-                Action::DragOver { button, x1, y1, x2, y2, ms: u64::try_from(ms).map_err(|_| err("MS must not be negative"))? }
+                Action::DragOver { button, x1, y1, x2, y2, ms: u64::try_from(ms).map_err(|_| err("MS must not be negative"))?, step }
             }
             "drag" => coords(args).map(|[x1, y1, x2, y2]| Action::Drag { x1, y1, x2, y2 })
                 .ok_or_else(|| err("drag needs X1 Y1 X2 Y2 [MS]"))?,
@@ -500,7 +517,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 .ok_or_else(|| err("rdrag needs X1 Y1 X2 Y2 [MS]"))?,
             "glide" => {
                 let [x1, y1, x2, y2, ms] = coords(args).ok_or_else(|| err("glide needs X1 Y1 X2 Y2 MS"))?;
-                Action::Glide { x1, y1, x2, y2, ms: u64::try_from(ms).map_err(|_| err("MS must not be negative"))? }
+                Action::Glide { x1, y1, x2, y2, ms: u64::try_from(ms).map_err(|_| err("MS must not be negative"))?, step }
             }
             _ if name.ends_with("+rdrag") => {
                 let mods = parse_mods(&name[..name.len() - "+rdrag".len()])
@@ -678,7 +695,13 @@ mod tests {
         assert_eq!((glides.len(), glides.first(), glides.last()), (11, Some(&(0, 0)), Some(&(0, 100))));
         assert_eq!(ev.iter().filter(|e| matches!(e, Input::MouseDrag { button: Button::Right, .. })).count(), DRAG_MOVES as usize);
         assert!(parse("0 glide 0 0 1 1\n").is_err() && parse("0 drag 0 0 1 1 -5\n").is_err());
-        assert_eq!(glide_moves(u64::MAX), MAX_GLIDE_MS / DRAG_STEP_MS, "bounded");
+        assert_eq!(glide_moves(u64::MAX, DRAG_STEP_MS), MAX_GLIDE_MS / DRAG_STEP_MS, "bounded");
+        // `step` makes the moves as frequent as a real mouse's.
+        let steps = parse("0 step 4\n100 glide 0 0 100 0 100\n").unwrap();
+        let moves = steps[0].action.expand(100);
+        assert_eq!(moves.len(), 26, "25 moves 4 ms apart, and the start");
+        assert_eq!(moves[1].0 - moves[0].0, 4);
+        assert!(parse("0 step 0\n").is_err() && parse("0 step 1001\n").is_err());
     }
 
     /// pdump draws the pointer where the scripted pointer last was; dump

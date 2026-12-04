@@ -12,8 +12,9 @@
 //! server's packets the same way.
 
 /// Protocol version, checked in `Hello` / `Welcome` (11, with
-/// `Item::rounded`, was the dropped modern theme's; ADR-0157).
-pub const PROTOCOL_VERSION: u32 = 13;
+/// `Item::rounded`, was the dropped modern theme's, ADR-0157; 14 added
+/// `Welcome::frame_ns`, ADR-0052 addendum).
+pub const PROTOCOL_VERSION: u32 = 14;
 /// Largest packet either side sends or accepts.
 pub const MAX_MESSAGE: usize = 128 * 1024;
 /// Most items (frame pictures and pull-downs) in one `Update`.
@@ -367,7 +368,9 @@ pub const MAX_DROP_PATH: usize = 4096;
 /// Server → client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
-    Welcome { version: u32, slot: u32, width: u32, height: u32 },
+    /// `frame_ns`: the desktop's frame period in nanoseconds (from the
+    /// display's refresh rate), which clients pace their updates by.
+    Welcome { version: u32, slot: u32, width: u32, height: u32, frame_ns: u32 },
     /// Handle this input and acknowledge `token` once it is taken.
     Input { token: u64, input: Input },
     /// Frame `frame` is no longer the active window: `new_active`, another
@@ -914,8 +917,8 @@ impl ServerMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w;
         match self {
-            ServerMsg::Welcome { version, slot, width, height } => {
-                w = Writer::new(tag::WELCOME); w.u32(*version); w.u32(*slot); w.u32(*width); w.u32(*height);
+            ServerMsg::Welcome { version, slot, width, height, frame_ns } => {
+                w = Writer::new(tag::WELCOME); w.u32(*version); w.u32(*slot); w.u32(*width); w.u32(*height); w.u32(*frame_ns);
             }
             ServerMsg::Input { token, input } => {
                 w = Writer::new(tag::INPUT);
@@ -966,7 +969,7 @@ impl ServerMsg {
     pub fn decode(buf: &[u8]) -> Result<ServerMsg, DecodeError> {
         let (t, mut r) = open(buf)?;
         let m = match t {
-            tag::WELCOME => ServerMsg::Welcome { version: r.u32()?, slot: r.u32()?, width: r.u32()?, height: r.u32()? },
+            tag::WELCOME => ServerMsg::Welcome { version: r.u32()?, slot: r.u32()?, width: r.u32()?, height: r.u32()?, frame_ns: r.u32()? },
             tag::INPUT => {
                 let token = r.u64()?;
                 let input = match r.u8()? {
@@ -1094,7 +1097,7 @@ mod tests {
 
     fn server_msgs() -> Vec<ServerMsg> {
         vec![
-            ServerMsg::Welcome { version: 1, slot: 2, width: 1024, height: 768 },
+            ServerMsg::Welcome { version: 1, slot: 2, width: 1024, height: 768, frame_ns: 16_666_667 },
             ServerMsg::Input { token: 1, input: Input::Motion { x: 1, y: 2, dx: -1, dy: 0, buttons: 1 } },
             ServerMsg::Input { token: 2, input: Input::Button { down: true, button: 1, clicks: 2, x: 3, y: 4 } },
             ServerMsg::Input { token: 3, input: Input::Key { down: false, scancode: 4, keycode: 97, mods: 1,

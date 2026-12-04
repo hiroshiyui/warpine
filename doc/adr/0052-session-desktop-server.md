@@ -152,3 +152,26 @@ The desktop of a session belongs to a separate process: the same binary run as `
   - resting the pointer on a row opens its cascade at once, as `SV_MENUROLLDOWNDELAY`'s default (0) does under a menu bar;
   - Esc and Left close one level, and Esc closes the pop-up menu once no cascade is open;
   - a conditional cascade's default (`MS_CONDITIONALCASCADE`, `MM_SETDEFAULTITEMID`) applies to any row of the pop-up whose cascade holds it, because a submenu is not a window of its own in Warpine (`pm_menuitems.rs`).
+
+## Addendum (2026-12-04): smooth frames — display pacing, vsync, whole updates, live resize
+
+- **Context.** The user asked for Warpine to feel as smooth as BeOS or Mac OS X (`~/.claude/plans/smoothness-2026-12-04.md`). Measured on a real Wayland desktop at 59.96 Hz (`ci/measure_smoothness.sh`, new):
+  - frames came every 20 ms, about one refresh in six shown twice. Both the desktop server and each program's renderer composited "16 ms after the last composite finished", which drifts, and the server presented through SDL's software renderer, without vsync;
+  - a live resize applied only the frame's rectangle and told the program its size at the release, so content lagged the frame;
+  - a frame could be composited in the middle of a program's paint.
+- **Decision:**
+  1. **Display pacing** (`gui/pacing.rs`): the frame period comes from the display's refresh rate (the desktop server reads it, SDL's desktop display mode, and sends it in `Welcome::frame_ns`; protocol version 14; a local desktop reads its own). Composites are scheduled on fixed deadlines, one period apart, not on a delay after the last one; after an idle spell the next change is composed at once.
+  2. **Vsync for the desktop server:** on a real display, `PixmapCompositor` presents its CPU-composited buffer through an accelerated renderer with vsync (the software renderer on the headless drivers, for the golden pictures, and with `WARPINE_COMPOSITOR=software`).
+  3. **Whole updates:** a frame being painted (between `WinBeginPaint` and `WinEndPaint`, `PresentationSpace::painting`) is not composited; the screen keeps its last whole picture until the paint ends, at most `RESIZE_SYNC_TIMEOUT` (50 ms).
+  4. **Live resize in step:** a resize drag records the size the pointer asks for. Once per frame, the renderer applies it with its layout, surface and `WM_SIZE`, and shows the frame only when the program has repainted (`WindowManager::paint_pending`: no update region, no paint in progress) or after 50 ms. The next size is applied right after each composite, so the program repaints while the frame is on screen. VIO windows keep their immediate layout.
+  5. **Measuring:** `FrameStats` records frame-interval percentiles, refreshes missed (intervals over 1.5 frames) and input-to-present latency. The desktop server logs them (`WARPINE_DESKTOP_LOG`, `RUST_LOG=warpine::gui=debug`). `ci/measure_smoothness.sh` runs drag, resize, scroll and typing scenarios on a real display; the GUI script's `step MS` makes scripted moves as frequent as a real mouse's.
+- **Result** (59.96 Hz, the same scenarios with moves every 4 ms):
+
+  | Scenario | Before p50 / p99 / max | After p50 / p99 / max | Refreshes missed |
+  |---|---|---|---|
+  | drag | 20.0 / 21.6 / 42 ms | 16.68 / 17.95 / 19.2 ms | 1 → 0 |
+  | resize (content in step) | 20.0 / 22.0 / 52 ms (content at release) | 16.68 / 18.4 / 18.7 ms | 1 → 0 |
+  | typing (latency) | — | p50 1.4 ms, p95 1.7 ms | — |
+
+  Scrolling an MLE by the wheel stays at about 25 ms frames: the program handles fewer wheel notches than arrive, and input goes to a program one event at a time (the plan's move 5, with its own ADR).
+- **Unverified (Warpine's choices):** the 50-ms wait for a repaint; the 30–240 Hz bounds of the frame period; a session's period fixed by the display the server starts on.

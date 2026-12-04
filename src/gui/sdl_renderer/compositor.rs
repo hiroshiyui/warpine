@@ -39,7 +39,7 @@ mod remote;
 pub(super) use remote::RemoteDesktop;
 
 /// Environment variable that picks the compositor (`software` or `layered`).
-pub(super) const COMPOSITOR_ENV: &str = "WARPINE_COMPOSITOR";
+pub(crate) const COMPOSITOR_ENV: &str = "WARPINE_COMPOSITOR";
 
 /// SDL's software renderer, by name.
 const SOFTWARE_RENDERER: &std::ffi::CStr = c"software";
@@ -245,6 +245,13 @@ impl SoftwareCompositor {
         // GPU round trip for one full-window texture.
         let canvas = sdl3::render::create_renderer(window, Some(SOFTWARE_RENDERER))
             .expect("Failed to create desktop canvas");
+        Self::with_canvas(canvas)
+    }
+
+    /// The desktop buffer composed on the CPU and presented through
+    /// `canvas`, whichever renderer it is (an accelerated one presents with
+    /// vsync).
+    fn with_canvas(canvas: Canvas<Window>) -> Self {
         let (w, h) = canvas.output_size().expect("output_size failed");
         let creator: &'static TextureCreator<WindowContext> =
             Box::leak(Box::new(canvas.texture_creator()));
@@ -343,9 +350,27 @@ pub(crate) struct Placed<'a> {
 pub(crate) struct PixmapCompositor(SoftwareCompositor);
 
 impl PixmapCompositor {
-    pub fn new(video: &sdl3::VideoSubsystem, w: u32, h: u32) -> Self {
+    /// The desktop server's compositor. With `vsync` (a real display, and
+    /// `WARPINE_COMPOSITOR` not `software`), the composed buffer is
+    /// presented through an accelerated renderer synchronised with the
+    /// display, so frames are not torn and land on its refreshes; else, or
+    /// when no such renderer can be made, through SDL's software renderer
+    /// (the headless drivers, whose output the golden pictures check).
+    pub fn new(video: &sdl3::VideoSubsystem, w: u32, h: u32, vsync: bool) -> Self {
+        if vsync {
+            sdl3::hint::set(RENDER_VSYNC_HINT, "1");
+            match sdl3::render::create_renderer(desktop_window(video, w, h), None) {
+                Ok(canvas) => {
+                    let c = SoftwareCompositor::with_canvas(canvas);
+                    info!("[desktop] compositor: {} with vsync", c.describe());
+                    return PixmapCompositor(c);
+                }
+                Err(e) => warn!("[desktop] no accelerated renderer ({e}); presenting in software"),
+            }
+        }
         PixmapCompositor(SoftwareCompositor::new(desktop_window(video, w, h)))
     }
+
 
     pub fn window(&self) -> &Window { self.0.window() }
     pub fn size(&self) -> (u32, u32) { self.0.size() }

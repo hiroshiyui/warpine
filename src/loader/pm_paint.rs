@@ -194,6 +194,24 @@ impl WindowManager {
         }).collect()
     }
 
+    /// Whether a window of `frame` (the frame or one inside it) still has
+    /// something to paint: a non-empty update region, or a paint begun
+    /// (`WinBeginPaint`, which empties the region) and not yet ended
+    /// (`WinEndPaint`). A live resize waits for this before showing the
+    /// frame at its new size (ADR-0052 addendum), so frame and content
+    /// change together.
+    pub fn paint_pending(&self, frame: u32) -> bool {
+        let of_frame = |h: u32| h == frame || self.find_frame_for_hwnd(h) == frame;
+        self.windows().any(|w| !w.update.is_empty() && of_frame(w.handle)) || self.paint_in_progress(frame)
+    }
+
+    /// Whether a window of `frame` is being painted: a `WinBeginPaint`
+    /// not yet ended by `WinEndPaint`. The renderer shows a frame's last
+    /// whole picture meanwhile (ADR-0052 addendum), never a half-drawn one.
+    pub fn paint_in_progress(&self, frame: u32) -> bool {
+        self.ps_map.values().any(|ps| ps.painting && (ps.hwnd == frame || self.find_frame_for_hwnd(ps.hwnd) == frame))
+    }
+
     /// WinInvalidateRect: add `rect` (window coordinates; `None` = the whole
     /// window) to the update region of `hwnd` and of the descendants it
     /// reaches, and have each window with something to paint get a
@@ -884,6 +902,34 @@ mod tests {
         let all = Rectl::new(i32::MIN, 0, i32::MAX, 10);
         assert_eq!(border_parts(&all, 1, 1).0.len(), 4);
         assert_eq!(border_parts(&Rectl::new(5, 5, 5, 9), 1, 1), (vec![], None));
+    }
+
+    /// A live resize waits for `paint_pending` to clear (ADR-0052
+    /// addendum): it is set while a window of the frame has something to
+    /// paint, and cleared by validating it (what `WinEndPaint` does).
+    #[test]
+    fn paint_pending_follows_the_frames_update_regions() {
+        let (loader, _hmq, frame, client) = setup();
+        let mut wm = loader.shared.window_mgr.lock_or_recover();
+        wm.validate(frame, None, true);
+        assert!(!wm.paint_pending(frame));
+        wm.invalidate(client, None, false);
+        assert!(wm.paint_pending(frame), "the client has an update region");
+        assert!(!wm.paint_pending(frame + 1000), "another frame is not affected");
+        wm.validate(client, None, true);
+        assert!(!wm.paint_pending(frame), "painted");
+        drop(wm);
+        // Between WinBeginPaint and WinEndPaint the update region is empty,
+        // yet the paint is in progress: still pending.
+        loader.shared.window_mgr.lock_or_recover().invalidate(client, None, false);
+        let hps = call(&loader, ORD_WIN_BEGIN_PAINT, &[client, 0, 0]);
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            assert!(wm.paint_in_progress(frame) && wm.paint_pending(frame), "being painted");
+        }
+        call(&loader, ORD_WIN_END_PAINT, &[hps]);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert!(!wm.paint_in_progress(frame) && !wm.paint_pending(frame), "the paint has ended");
     }
 
     #[test]

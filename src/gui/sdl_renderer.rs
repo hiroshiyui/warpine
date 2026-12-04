@@ -66,9 +66,6 @@ pub(super) fn set_desktop_bg(rgb: u32) -> bool {
 
 // ── Event loop pacing ─────────────────────────────────────────────────────
 
-/// Minimum time between composites (~60 Hz). Presents arriving faster are
-/// coalesced into the next frame.
-const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 /// Longest the loop blocks with nothing to do. Bounds how long it takes to
 /// notice state changes that arrive without a wake-up, such as
 /// `exit_requested` set by the guest thread.
@@ -92,14 +89,15 @@ fn drag_scroll_step(held: bool, next: Option<Instant>, now: Instant,
 /// How long the GUI loop may block before it has work again.
 ///
 /// `busy` means a composite is owed (windows are dirty or a full redraw is
-/// pending): the loop then wakes for the next frame. `timed_next` is when
-/// the next timed event is due (scripted step, caret blink). Input and
-/// wake-ups end the wait early.
-fn wait_timeout(now: Instant, last_composite: Instant, busy: bool,
+/// pending): the loop then wakes for the next frame, due at `next_frame`
+/// (`pacing`, ADR-0052 addendum). `timed_next` is when the next timed event
+/// is due (scripted step, caret blink). Input and wake-ups end the wait
+/// early.
+fn wait_timeout(now: Instant, next_frame: Instant, busy: bool,
                 timed_next: Option<Instant>) -> Duration {
     let mut deadline = now + IDLE_WAIT;
     if busy {
-        deadline = deadline.min(last_composite + FRAME_INTERVAL);
+        deadline = deadline.min(next_frame);
     }
     if let Some(t) = timed_next {
         deadline = deadline.min(t);
@@ -958,7 +956,19 @@ struct ResizeState {
     press_y: i32,
     /// Window geometry at press time (OS/2 coords).
     orig_x: i32, orig_y: i32, orig_cx: i32, orig_cy: i32,
+    /// The latest rectangle the pointer asks for, not yet applied: a live
+    /// resize applies it once per frame (`apply_live_resize`).
+    target: Option<(i32, i32, i32, i32)>,
 }
+
+/// How long a live resize waits for the program to repaint at the new size,
+/// and a composite for a paint in progress to end, before the frame is
+/// shown anyway (ADR-0052 addendum): long enough for a program that paints
+/// promptly, short enough that a slow one cannot stall the screen.
+const RESIZE_SYNC_TIMEOUT: Duration = Duration::from_millis(50);
+/// While a live resize waits for the repaint, how often the loop looks
+/// again (the program's drawing also wakes it).
+const RESIZE_SYNC_POLL: Duration = Duration::from_millis(2);
 
 /// What an open pop-up menu belongs to: where its choice goes.
 enum PopupOwner {
@@ -1080,8 +1090,17 @@ pub struct SdlRenderer {
     drag_press: Option<DragPress>,
     /// Active resize operation (VDR-C5); `None` when no resize is in progress.
     resize_state: Option<ResizeState>,
+    /// A frame given a new size, waiting for its repaint since then
+    /// (`apply_resize`).
+    resize_sync: Option<(u32, Instant)>,
+    /// Since when a composite waits for a paint in progress to end.
+    paint_wait: Option<Instant>,
     /// When the compositor last actually composited (frame pacing).
     last_composite: Instant,
+    /// When the next composite is due, and the frame period pacing them:
+    /// the desktop server's (`Welcome`) or this display's.
+    next_frame: Instant,
+    frame_period: Duration,
     /// Scripted session replayed against the desktop (`WARPINE_GUI_SCRIPT`).
     script: Option<GuiScript>,
     /// A scripted session runs, here or in the desktop server: no caret
@@ -1764,9 +1783,13 @@ impl SdlRenderer {
             drag_state: None,
             drag_press: None,
             resize_state: None,
+            resize_sync: None,
+            paint_wait: None,
             key_mods: 0,
-            // Long enough ago that the first frame is composited at once.
-            last_composite: now.checked_sub(FRAME_INTERVAL).unwrap_or(now),
+            // The first frame is composited at once.
+            last_composite: now,
+            next_frame: now,
+            frame_period: super::pacing::DEFAULT_FRAME_PERIOD,
             script,
             scripted,
             caret_next: None,
@@ -1790,6 +1813,19 @@ impl SdlRenderer {
         if !renderer.scripted {
             renderer.caret_next = Some(now + CARET_BLINK);
         }
+        // The frame period: the desktop server's, which knows the display,
+        // or this desktop's own display's (ADR-0052 addendum).
+        let refresh = match &renderer.host {
+            Host::Remote(r) => {
+                renderer.frame_period = r.link().frame_period;
+                None
+            }
+            Host::Local(l) => l.desktop.window().get_display().and_then(|d| d.get_mode()).ok().map(|m| m.refresh_rate),
+        };
+        if let Host::Local(_) = renderer.host {
+            renderer.frame_period = super::pacing::frame_period(refresh);
+        }
+        renderer.stats.set_refresh_rate(refresh.or_else(|| Some(1.0 / renderer.frame_period.as_secs_f32())));
         renderer
     }
 
@@ -1940,7 +1976,66 @@ impl SdlRenderer {
     /// Frames are placed at their OS/2 screen position converted to SDL
     /// coordinates (`top = desktop_height - win.y - win.cy`), with the client
     /// frame buffer below the title bar and menu bar (VDR-C1, C2, E3).
+    /// Apply the size a live resize asks for, unless the last one is still
+    /// waiting for its repaint (ADR-0052 addendum).
+    fn apply_live_resize(&mut self, shared: &Arc<SharedState>) {
+        if self.resize_sync.is_some() { return; }
+        let Some((hwnd, rect)) = self.resize_state.as_mut().and_then(|rs| rs.target.take().map(|r| (rs.hwnd, r)))
+            else { return };
+        self.apply_resize(shared, hwnd, rect);
+    }
+
+    /// Give frame `hwnd` the rectangle `rect` with everything that goes
+    /// with it: its menu bar and client laid out, its surface resized and
+    /// `WM_SIZE` posted, so the program repaints. The frame is then shown
+    /// only once it has repainted, or after [`RESIZE_SYNC_TIMEOUT`]: frame
+    /// and content change together, as on Mac OS X.
+    fn apply_resize(&mut self, shared: &Arc<SharedState>, hwnd: u32, rect: (i32, i32, i32, i32)) {
+        let mut wm = shared.window_mgr.lock_or_recover();
+        if let Some(win) = wm.get_window_mut(hwnd) {
+            (win.x, win.y, win.cx, win.cy) = rect;
+        }
+        wm.mark_dirty(hwnd); // VDR-B4
+        // Re-lay out the menu bar and client for the new frame size; the
+        // surface covers the frame below its title and menu bars.
+        let client = wm.frame_msg_target(hwnd);
+        let old = wm.get_window(client).map_or((0, 0), |w| (w.cx, w.cy));
+        let surface = wm.layout_frame(hwnd);
+        wm.resize_surface(hwnd, surface.0, surface.1);
+        // The client is the surface less any frame scroll bars.
+        let new = wm.get_window(client).map_or(surface, |w| (w.cx, w.cy));
+        // Notify the app (old and new size) so it repaints.
+        if old != new { wm.post_size(client, old, new); }
+        self.resize_sync = Some((hwnd, Instant::now()));
+    }
+
     fn composite_and_present(&mut self, shared: &Arc<SharedState>) {
+        // A resized frame waiting for its repaint: the screen keeps its last
+        // consistent picture meanwhile (a short wait; the program's drawing
+        // wakes the loop).
+        if let Some((frame, since)) = self.resize_sync {
+            let pending = shared.window_mgr.lock_or_recover().paint_pending(frame);
+            // The frame deadline is left alone (the loop polls instead,
+            // `wait_for_work`), so the display's rhythm holds.
+            if pending && since.elapsed() < RESIZE_SYNC_TIMEOUT {
+                return;
+            }
+            self.resize_sync = None;
+        }
+        // A frame being painted (between WinBeginPaint and WinEndPaint):
+        // its last whole picture stays on screen until the paint ends, so a
+        // half-drawn window is never shown.
+        let painting = {
+            let wm = shared.window_mgr.lock_or_recover();
+            wm.dirty.iter().any(|&f| wm.paint_in_progress(f))
+        };
+        if painting {
+            let since = *self.paint_wait.get_or_insert_with(Instant::now);
+            if since.elapsed() < RESIZE_SYNC_TIMEOUT {
+                return;
+            }
+        }
+        self.paint_wait = None;
         let started = Instant::now();
         let (dw, dh) = self.desktop_size();
         let (dw, dh) = (dw as i32, dh as i32);
@@ -2093,7 +2188,13 @@ impl SdlRenderer {
         let damaged: i64 = damage.rects().iter().map(|r| r.width() as i64 * r.height() as i64).sum();
         self.stats.record_composite(finished - started, present,
                                     damaged as f64 / (dw as f64 * dh as f64).max(1.0));
+        self.stats.record_present(finished);
         self.last_composite = finished;
+        self.next_frame = super::pacing::next_deadline(self.next_frame, finished, self.frame_period);
+        // A live resize: the next size goes to the program now, so it
+        // repaints while this frame is on screen and the next one is ready
+        // for the next refresh.
+        self.apply_live_resize(shared);
     }
 
     /// Handle a single SDL event, posting OS/2 messages to `shared` as needed.
@@ -2131,6 +2232,10 @@ impl SdlRenderer {
     }
 
     fn handle_sdl_event(&mut self, event: Event, shared: &Arc<SharedState>) -> bool {
+        if matches!(event, Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. }
+                    | Event::MouseWheel { .. } | Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. }) {
+            self.stats.record_input(Instant::now());
+        }
         let dh = self.desktop_size().1;
         // The physical keyboard and the pointer position, whoever gets the
         // input (WinGetPhysKeyState, WinQueryPointerPos).
@@ -2301,6 +2406,15 @@ impl SdlRenderer {
                     let rect = resized_rect(orig, edge, dx, dy, |cx, cy| {
                         wm.vio_clamp_size(hwnd, cx, cy).unwrap_or((cx.max(MIN_RESIZE), cy.max(MIN_RESIZE)))
                     });
+                    if !is_vio {
+                        // A PM frame: the size is applied with its layout
+                        // and WM_SIZE once per frame, and shown when the
+                        // program has repainted (apply_live_resize).
+                        wm.mark_dirty(hwnd);
+                        drop(wm);
+                        if let Some(rs) = self.resize_state.as_mut() { rs.target = Some(rect); }
+                        return true;
+                    }
                     wm.mark_dirty(hwnd); // VDR-B4
                     if let Some(win) = wm.get_window_mut(hwnd) {
                         (win.x, win.y, win.cx, win.cy) = rect;
@@ -2478,6 +2592,7 @@ impl SdlRenderer {
                                     hwnd, edge,
                                     press_x: x, press_y: y,
                                     orig_x, orig_y, orig_cx, orig_cy,
+                                    target: None,
                                 });
                             } else if is_vio && mouse_btn == sdl3::mouse::MouseButton::Left
                                 && let Some(vio) = self.vio.as_mut() && vio.press(shared, x, os2_y) {
@@ -2527,21 +2642,14 @@ impl SdlRenderer {
                     vio.update(shared);
                     return true;
                 }
-                // VDR-C5: end resize on button release.
+                // VDR-C5: end resize on button release: the last size the
+                // pointer asked for is applied, and shown once repainted.
                 if let Some(rs) = self.resize_state.take() {
-                    let hwnd = rs.hwnd;
-                    // Re-lay out the menu bar and client for the new frame size; the
-                    // surface covers the frame below its title and menu bars.
-                    {
-                        let mut wm = shared.window_mgr.lock_or_recover();
-                        let client = wm.frame_msg_target(hwnd);
-                        let old = wm.get_window(client).map_or((0, 0), |w| (w.cx, w.cy));
-                        let surface = wm.layout_frame(hwnd);
-                        wm.resize_surface(hwnd, surface.0, surface.1);
-                        // The client is the surface less any frame scroll bars.
-                        let new = wm.get_window(client).map_or(surface, |w| (w.cx, w.cy));
-                        // Notify the app (old and new size) so it repaints.
-                        if old != new { wm.post_size(client, old, new); }
+                    let rect = rs.target.or_else(|| {
+                        shared.window_mgr.lock_or_recover().get_window(rs.hwnd).map(|w| (w.x, w.y, w.cx, w.cy))
+                    });
+                    if let Some(rect) = rect {
+                        self.apply_resize(shared, rs.hwnd, rect);
                     }
                     self.composite_and_present(shared);
                     return true;
@@ -2788,10 +2896,14 @@ impl PmRenderer for SdlRenderer {
             }
         }
 
-        // Frame pacing: composite at most once per FRAME_INTERVAL.
-        // `composite_and_present` itself returns early when nothing is dirty
-        // and no drag or resize is in progress.
-        if self.last_composite.elapsed() >= FRAME_INTERVAL {
+        // A live resize: the size the pointer asks for now, applied once
+        // per frame, while the last one is not waiting for its repaint.
+        if Instant::now() >= self.next_frame { self.apply_live_resize(shared); }
+        // Frame pacing: composite at most once per frame period, on the
+        // display's rhythm (`pacing`). `composite_and_present` itself
+        // returns early when nothing is dirty and no drag or resize is in
+        // progress.
+        if Instant::now() >= self.next_frame {
             self.composite_and_present(shared);
         }
 
@@ -2825,14 +2937,20 @@ impl PmRenderer for SdlRenderer {
         // the mouse at rest owes nothing: the compositor would return early
         // without advancing `last_composite`, and the zero timeout that
         // follows would spin the loop.
-        let busy = self.force_full || self.overlay_changed
-            || !shared.window_mgr.lock_or_recover().dirty.is_empty();
+        // A resize waiting for its repaint is not owed a composite yet: the
+        // loop looks again shortly (the program's drawing also wakes it).
+        let resize_wait = self.resize_sync.is_some() || self.paint_wait.is_some();
+        let busy = !resize_wait && (self.force_full || self.overlay_changed
+            || !shared.window_mgr.lock_or_recover().dirty.is_empty());
         let script_next = self.script.as_ref().and_then(GuiScript::next_due);
         // The animated wait pointer's next frame (on a local desktop; the
         // desktop server animates its own).
         let pointer_next = match &mut self.host { Host::Local(l) => l.pointer.tick(Instant::now()), Host::Remote(_) => None };
         let timed_next = script_next.into_iter().chain(self.caret_next).chain(self.drag_scroll_next).chain(pointer_next).min();
-        let mut timeout = wait_timeout(Instant::now(), self.last_composite, busy, timed_next);
+        let mut timeout = wait_timeout(Instant::now(), self.next_frame, busy, timed_next);
+        if resize_wait {
+            timeout = timeout.min(RESIZE_SYNC_POLL);
+        }
         // Notice finished audio promptly (MCI_WAIT, MM_MCINOTIFY, DosBeep).
         if self.audio.busy() {
             timeout = timeout.min(super::audio::AUDIO_PUMP_INTERVAL);
@@ -3656,7 +3774,7 @@ mod tests {
     use super::{sdl_keycode_to_char, sdl_keycode_to_vk, sdl_scancode_to_os2, build_wm_char,
         kc_modifiers, mouse_mp2};
     use super::{wait_timeout, is_wake_event, driver_can_wait, Event, Duration, Instant,
-        FRAME_INTERVAL, IDLE_WAIT};
+        IDLE_WAIT};
 
     #[test]
     fn headless_video_drivers_do_not_use_the_sdl_wait() {
@@ -3720,11 +3838,11 @@ mod tests {
     #[test]
     fn owed_composite_waits_only_until_the_next_frame() {
         let now = Instant::now();
-        // Composited 10 ms ago: the next frame is 6 ms away.
-        let t = wait_timeout(now, now - Duration::from_millis(10), true, None);
-        assert_eq!(t, FRAME_INTERVAL - Duration::from_millis(10));
+        // The next frame is due in 6 ms.
+        let t = wait_timeout(now, now + Duration::from_millis(6), true, None);
+        assert_eq!(t, Duration::from_millis(6));
         // Frame already overdue: do not block at all.
-        assert!(wait_timeout(now, now - FRAME_INTERVAL * 2, true, None).is_zero());
+        assert!(wait_timeout(now, now - Duration::from_millis(30), true, None).is_zero());
     }
 
     #[test]

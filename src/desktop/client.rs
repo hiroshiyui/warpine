@@ -133,6 +133,9 @@ pub struct DesktopLink {
     pub slot: u32,
     /// Desktop size announced in `Welcome`.
     pub size: (u32, u32),
+    /// The desktop's frame period announced in `Welcome`: this program's
+    /// renderer paces its updates by it.
+    pub frame_period: std::time::Duration,
     inbox: Arc<Mutex<VecDeque<ServerMsg>>>,
     lost: Arc<AtomicBool>,
     waker: Arc<Mutex<Option<Waker>>>,
@@ -171,13 +174,14 @@ impl DesktopLink {
         conn.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None)?;
         let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
         let (packet, _) = conn.recv()?.ok_or_else(|| bad("desktop server closed the connection"))?;
-        let ServerMsg::Welcome { version, slot, width, height } = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
+        let ServerMsg::Welcome { version, slot, width, height, frame_ns } = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
             else { return Err(bad("no Welcome from the desktop server")) };
         if version != PROTOCOL_VERSION {
             return Err(bad("desktop protocol version mismatch"));
         }
         let link = Arc::new(DesktopLink {
             conn: Arc::new(conn), slot, size: (width, height),
+            frame_period: crate::gui::pacing::period_from_ns(frame_ns),
             inbox: Arc::default(), lost: Arc::default(), waker: Arc::default(),
             calls: Arc::default(), responder: Arc::default(),
         });
@@ -400,7 +404,7 @@ mod tests {
         let t = std::thread::spawn(move || {
             let (p, _) = server.recv().unwrap().unwrap();
             assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Hello { version: PROTOCOL_VERSION }));
-            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600 }.encode(),
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600, frame_ns: 16_666_667 }.encode(),
                         None).unwrap();
             server.send(&ServerMsg::Flush { token: 1 }.encode(), None).unwrap();
             let (p, _) = server.recv().unwrap().unwrap();
@@ -441,7 +445,7 @@ mod tests {
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let _ = server.recv().unwrap(); // Hello
-            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1 }.encode(),
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1, frame_ns: 16_666_667 }.encode(),
                         None).unwrap();
             // This one calls; meanwhile another program calls this one.
             let (p, _) = server.recv().unwrap().unwrap();
@@ -490,7 +494,7 @@ mod tests {
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let _ = server.recv().unwrap(); // Hello
-            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1 }.encode(),
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1, frame_ns: 16_666_667 }.encode(),
                         None).unwrap();
             for _ in 0..2 {
                 let (p, _) = server.recv().unwrap().unwrap();
@@ -521,7 +525,7 @@ mod tests {
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let _ = server.recv().unwrap(); // Hello
-            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1 }.encode(),
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: 1, height: 1, frame_ns: 16_666_667 }.encode(),
                         None).unwrap();
             let (p, _) = server.recv().unwrap().unwrap();
             let Ok(ClientMsg::Call { id, call: WinCall::Send { msg: 5, .. }, .. }) = ClientMsg::decode(&p) else {
@@ -565,7 +569,7 @@ mod tests {
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let _ = server.recv();
-            server.send(&ServerMsg::Welcome { version: 99, slot: 0, width: 1, height: 1 }.encode(), None).unwrap();
+            server.send(&ServerMsg::Welcome { version: 99, slot: 0, width: 1, height: 1, frame_ns: 16_666_667 }.encode(), None).unwrap();
             server
         });
         assert!(DesktopLink::handshake(client).is_err());
