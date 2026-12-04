@@ -124,7 +124,14 @@ case "$MODE" in
         ;;
 esac
 
-LEFT=$(pgrep -c -x warpine || true)
+# A desktop server stays DESKTOP_LINGER (2 s) after its last client left,
+# so a GUI test that ends just before this check leaves one for a moment:
+# give processes up to 10 s to end before counting them as left behind.
+for _ in $(seq 1 20); do
+    LEFT=$(pgrep -c -x warpine || true)
+    [ "$LEFT" = "0" ] && break
+    sleep 0.5
+done
 if [ "$LEFT" != "0" ]; then
     echo "ci/matrix.sh: $LEFT Warpine processes are left after the tests" >&2
     exit 1
