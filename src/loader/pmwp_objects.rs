@@ -20,7 +20,7 @@ use super::constants::HINI_USERPROFILE;
 use super::mutex_ext::MutexExt;
 use super::pmshapi::ProfileTable;
 use super::vfs::DriveManager;
-use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
+use super::wps_setup::{self as setup, APP_FILE_HANDLES, APP_LOCATIONS, APP_FILE_PATHS, APP_HANDLES, APP_OBJECTS, APP_OBJECT_IDS,
                        APP_PENDING, APP_CLASSES, FILE_HANDLE_CLASS, FIRST_FILE_HANDLE, FIRST_HANDLE, KEY_NEXT, KEY_NEXT_FILE};
 use super::Loader;
 
@@ -115,7 +115,7 @@ fn probe_handle(first: u32, last: u32, next: u32, taken: impl Fn(u32) -> bool) -
 /// (TODO(unverified): Warpine's own places; libwps makes each folder,
 /// its parents first, the first time its ID is asked for, from the same
 /// table in `sdk/wps/wpdesk.c`).
-const SYSTEM_FOLDER_IDS: [(&str, &str); 9] = [
+const SYSTEM_FOLDER_IDS: [(&str, &str); 10] = [
     ("<WP_DESKTOP>", "C:\\Desktop"),
     ("<LOCATION_DESKTOP>", "C:\\Desktop"),
     ("<WP_NOWHERE>", "C:\\Nowhere"),
@@ -123,6 +123,7 @@ const SYSTEM_FOLDER_IDS: [(&str, &str); 9] = [
     ("<WP_CONFIG>", "C:\\Desktop\\System\\System Setup"),
     ("<WP_START>", "C:\\Desktop\\System\\Startup"),
     ("<WP_DRIVES>", "C:\\Desktop\\System\\Drives"),
+    ("<WP_TOOLS>", "C:\\Desktop\\System\\Productivity"),
     ("<WP_TEMPS>", "C:\\Desktop\\Templates"),
     ("<WP_INFO>", "C:\\Desktop\\Information"),
 ];
@@ -281,6 +282,7 @@ impl Store<'_> {
             }
         }
         self.put(APP_PENDING, key.as_bytes(), None);
+        self.put(APP_LOCATIONS, key.as_bytes(), None);
         self.put(APP_OBJECTS, key.as_bytes(), None)
     }
 }
@@ -464,13 +466,13 @@ impl Loader {
     /// a stored object has already: `CO_FAILIFEXISTS` (and an unknown
     /// flag) gives NULLHANDLE, `CO_UPDATEIFEXISTS` queues the title and
     /// setup for that object and gives its handle, `CO_REPLACEIFEXISTS`
-    /// destroys it first. The location is accepted and not used yet (there
-    /// are no folders). Carets at the end of the title are dropped (the
+    /// destroys it first. The location, when it names a folder, is recorded
+    /// as the object's (ADR-0130 addendum). Carets at the end of the title are dropped (the
     /// setup-string format cannot follow them with another item).
-    pub fn win_create_object(&self, p_class: u32, p_title: u32, p_setup: u32, _p_location: u32, flags: u32) -> u32 {
+    pub fn win_create_object(&self, p_class: u32, p_title: u32, p_setup: u32, p_location: u32, flags: u32) -> u32 {
         let (Some(class), Some(title), Some(setup_string)) =
             (self.wps_string(p_class), self.wps_string(p_title), self.wps_string(p_setup)) else { return 0 };
-        let Some(location) = self.wps_string(_p_location) else { return 0 };
+        let Some(location) = self.wps_string(p_location) else { return 0 };
         if let Some(h) = self.shell_call(SHELL_CREATE, flags, 0, [&class, &title, &setup_string, &location]) { return h; }
         let Some(record) = setup::new_record(&class) else { return 0 };
         // The title first, so the setup string's own TITLE (later) wins.
@@ -481,6 +483,7 @@ impl Loader {
         }
         let queued = setup::append(&queued, &setup_string);
         let id = setup::scan(&setup_string, b"OBJECTID").filter(|i| !i.is_empty());
+        let folder = self.folder_handle(&location);
         self.with_wps_store(|s| {
             if let Some(old) = id.as_deref().and_then(|i| s.by_id(i)) {
                 match flags {
@@ -493,12 +496,35 @@ impl Loader {
             let key = setup::handle_key(h);
             if !s.put(APP_OBJECTS, key.as_bytes(), Some(&record)) { return 0; }
             let mapped = id.as_deref().is_none_or(|i| s.put(APP_OBJECT_IDS, i, Some(&h.to_le_bytes())));
-            if !mapped || !s.queue(h, &queued) {
+            // The folder it is in (ADR-0130 addendum), when the location
+            // names one; another location leaves it in none.
+            let placed = folder.is_none_or(|f| s.put(APP_LOCATIONS, key.as_bytes(), Some(&f.to_le_bytes())));
+            if !mapped || !placed || !s.queue(h, &queued) {
                 s.destroy(h);
                 return 0;
             }
             h
         })
+    }
+
+    /// The handle of the folder `location` names (ADR-0130 addendum): a
+    /// system folder's ID (its directory need not exist yet: the handle is
+    /// its path's), an object ID mapped to a folder's file handle, or the
+    /// fully qualified name of a directory; `None` for anything else.
+    fn folder_handle(&self, location: &[u8]) -> Option<u32> {
+        if location.first() == Some(&b'<') {
+            if let Some(h) = self.with_wps_store(|s| s.by_id(location)) {
+                return (h >> 16 == setup::FILE_HANDLE_CLASS).then_some(h);
+            }
+            let &(_, path) = SYSTEM_FOLDER_IDS.iter().find(|(name, _)| name.as_bytes() == location)?;
+            return self.with_wps_store(|s| s.file_handle(path.as_bytes()));
+        }
+        if !(location.len() >= 3 && location[0].is_ascii_alphabetic() && location[1] == b':' && location[2] == b'\\') { return None; }
+        let name = super::codepage::cp_decode(location, self.process_codepage());
+        let directory = self.shared.drive_mgr.lock_or_recover().query_path_info(&name, super::constants::FIL_STANDARD)
+            .is_ok_and(|st| st.attributes.contains(super::vfs::FileAttribute::DIRECTORY));
+        if !directory { return None; }
+        self.with_wps_store(|s| s.file_handle(location))
     }
 
     /// WinDestroyObject(HOBJECT) -> BOOL: the stored object removed, with
@@ -663,6 +689,32 @@ mod tests {
         assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
         let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
         assert_ne!(l.win_create_object(class, 0, id, 0, CO_FAILIFEXISTS), 0, "recorded here");
+    }
+
+    /// WinCreateObject records the folder its location names (ADR-0130
+    /// addendum): a system folder's ID (its directory not made yet), a
+    /// directory's name; not a file; WinDestroyObject removes the entry.
+    #[test]
+    fn create_records_the_folder_its_location_names() {
+        let (l, tmp) = loader();
+        std::fs::create_dir(tmp.path().join("Box")).unwrap();
+        std::fs::write(tmp.path().join("note.txt"), b"x").unwrap();
+        let class = put(&l, 0x0030_0000, "Card");
+        let in_folder = |location: &str, at: u32| {
+            let h = l.win_create_object(class, 0, 0, put(&l, at, location), CO_FAILIFEXISTS);
+            assert_ne!(h, 0, "{location}: created");
+            (h, get(&l, APP_LOCATIONS, setup::handle_key(h).as_bytes()))
+        };
+        let (on_desktop, f) = in_folder("<WP_DESKTOP>", 0x0030_0100);
+        let desktop = l.with_wps_store(|s| s.file_handle(b"C:\\Desktop"));
+        assert_eq!(f, desktop.map(|d| d.to_le_bytes().to_vec()), "the desktop's handle, before it exists");
+        let (_, f) = in_folder("C:\\Box", 0x0030_0200);
+        assert_eq!(f, l.with_wps_store(|s| s.file_handle(b"C:\\Box")).map(|d| d.to_le_bytes().to_vec()), "a directory");
+        assert_eq!(in_folder("C:\\note.txt", 0x0030_0300).1, None, "a file is no folder");
+        assert_eq!(in_folder("<WP_NONE>", 0x0030_0400).1, None, "an ID of nothing");
+        assert_eq!(in_folder("", 0x0030_0500).1, None, "no location");
+        assert_eq!(l.win_destroy_object(on_desktop), 1);
+        assert_eq!(get(&l, APP_LOCATIONS, setup::handle_key(on_desktop).as_bytes()), None, "gone with the object");
     }
 
     /// A shell that takes the request and never answers fails the call

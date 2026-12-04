@@ -474,6 +474,63 @@ static void copy_move_checks( void )
     check( "wpDelete: the copies' tree", _wpDelete( root, 0 ) == OK_DELETE && !exists( "WPSCOPY" ) );
 }
 
+/* The folder an abstract object is in (ADR-0130 addendum 2026-12-05),
+ * as WrpWPS:Locations records it. */
+static HOBJECT recorded_folder( HOBJECT h )
+{
+    char    key[9];
+    HOBJECT f = NULLHANDLE;
+    ULONG   cb = sizeof( f );
+    sprintf( key, "%08lX", (unsigned long)h );
+    if( !PrfQueryProfileData( HINI_USERPROFILE, "WrpWPS:Locations", key, &f, &cb ) || cb != sizeof( f ) ) return( NULLHANDLE );
+    return( f );
+}
+
+/* The object of handle `h` among `folder`'s contents. */
+static BOOL lists( WPFolder *folder, HOBJECT h )
+{
+    WPObject *o;
+    for( o = _wpQueryContent( folder, NULL, QC_FIRST ); o; o = _wpQueryContent( folder, o, QC_NEXT ) )
+        if( _wpQueryHandle( o ) == h ) return( TRUE );
+    return( FALSE );
+}
+
+/* Abstract objects in folders (ADR-0130 addendum 2026-12-05): the folder
+ * recorded in the user profile, the object listed when its folder is
+ * populated (awakened if dormant), the record following a move and gone
+ * with the object. */
+static void location_checks( void )
+{
+    WPFolder *a, *b;
+    WPObject *card, *again;
+    HOBJECT   h;
+    DosCreateDir( "WPSLOC", NULL );
+    DosCreateDir( "WPSLOC\\A", NULL );
+    DosCreateDir( "WPSLOC\\B", NULL );
+    a = _wpclsQueryFolder( _WPObject, "WPSLOC\\A", FALSE );
+    b = _wpclsQueryFolder( _WPObject, "WPSLOC\\B", FALSE );
+    if( !a || !b ) { check( "location folders", FALSE ); return; }
+    card = _wpclsNew( _Card, "Shopping", "TEXT=milk", a, FALSE );
+    h = card ? _wpQueryHandle( card ) : NULLHANDLE;
+    check( "wpclsNew: an abstract object's folder recorded", card && _wpQueryFolder( card ) == a
+           && recorded_folder( h ) == _wpQueryHandle( a ) );
+    if( !card ) return;
+    _somFree( card );
+    _wpPopulate( a, 0, NULL, FALSE );
+    check( "wpPopulate: the dormant object recorded in the folder, awakened and listed", lists( a, h ) );
+    again = _wpclsQueryObject( _WPObject, h );
+    check( "... its folder the one that listed it", again && _wpQueryFolder( again ) == a );
+    if( !again ) return;
+    check( "wpMoveObject: an abstract object's new folder recorded", _wpMoveObject( again, b )
+           && recorded_folder( h ) == _wpQueryHandle( b ) && lists( b, h ) && !lists( a, h ) );
+    _wpPopulate( b, 0, NULL, FALSE );
+    check( "... listed once", lists( b, h ) );
+    _wpUnlockObject( again );
+    _wpFree( again );
+    check( "wpFree: the record of its folder gone", recorded_folder( h ) == NULLHANDLE );
+    _wpDelete( (WPObject *)_wpclsQueryFolder( _WPObject, "WPSLOC", FALSE ), 0 );
+}
+
 /* A program's own DosMove: the file handles follow the file, and a
  * directory's the files in it (the host keeps the map). */
 static void dos_move_checks( void )
@@ -2052,6 +2109,7 @@ int main( int argc, char **argv )
     folder_checks();
     view_checks();
     copy_move_checks();
+    location_checks();
     drag_checks();
     dos_move_checks();
     picker_checks();

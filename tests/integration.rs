@@ -3443,7 +3443,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 315/315"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 321/321"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
@@ -3511,7 +3511,8 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// (apps/wpshell, linked with WPSCLS.DLL) serves \\PIPE\\WARPINE\\WPS; a
 /// program that links no Workplace classes creates, changes, opens and
 /// destroys a Memo (WPSMEMO.DLL, registered) through it, and moves, copies
-/// and shadows a file into folders there. An object recorded
+/// and shadows a file into folders there. An installed application gets a
+/// program object in Productivity at the shell's start. An object recorded
 /// before the shell started is made at its start; a second shell is
 /// refused; `WPSHELL /Q` stops it. The shell's log says what it did.
 /// Installed in `C:\\WARPINE\\SHELL`, the shell is started on demand by
@@ -3550,6 +3551,11 @@ fn workplace_shell_process_carries_out_object_calls() {
     let out = run("wps_shell_test.exe", Some("early")).output().expect("run early");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("wps_shell_test: done 3/3"), "early:\n{text}");
+    // An installed application (`make -C apps install`'s layout), which
+    // the shell gives a program object at its start.
+    let app = home.join("warpine/drive_c/WARPINE/APPS/TEXTEDIT");
+    std::fs::create_dir_all(&app).unwrap();
+    std::fs::copy(dir.path().join("wps_shell_test.exe"), app.join("TEXTEDIT.EXE")).unwrap();
     // The shell, stopped whatever happens.
     struct Stop(std::process::Child);
     impl Drop for Stop { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
@@ -3557,12 +3563,12 @@ fn workplace_shell_process_carries_out_object_calls() {
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("serving") && first.contains("1 objects awake"), "{first}");
+    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications"), "{first}");
     let out = run("wpshell.exe", None).output().expect("a second shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 12/12"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 14/14"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();

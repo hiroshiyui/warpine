@@ -666,6 +666,11 @@ SOM_Scope WPFolder *SOMLINK wpobj_wpQueryFolder( WPObject *somSelf )
     return( WPObjectGetData( somSelf )->folder );
 }
 
+void wrp_wps_set_folder( WPObject *obj, WPFolder *folder )
+{
+    WPObjectGetData( obj )->folder = folder;
+}
+
 void wrp_wps_set_initialized( WPObject *obj )
 {
     WPObjectGetData( obj )->initialized = TRUE;

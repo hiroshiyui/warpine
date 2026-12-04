@@ -57,6 +57,7 @@ static const struct {
     { "<WP_CONFIG>",        "<WP_OS2SYS>",    "System Setup" },
     { "<WP_START>",         "<WP_OS2SYS>",    "Startup" },
     { "<WP_DRIVES>",        "<WP_OS2SYS>",    "Drives" },
+    { "<WP_TOOLS>",         "<WP_OS2SYS>",    "Productivity" },
     { "<WP_TEMPS>",         "<WP_DESKTOP>",   "Templates" },
     { "<WP_INFO>",          "<WP_DESKTOP>",   "Information" },
 };

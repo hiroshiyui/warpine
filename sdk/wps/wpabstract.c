@@ -13,8 +13,10 @@
 #define INCL_WINSHELLDATA
 #include <os2.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include "wpabstract.ih"
+#include <wpfolder.h>
 #include "wpsint.h"
 
 /* How many taken handles the allocator steps over before it gives up. */
@@ -128,6 +130,7 @@ SOM_Scope BOOL SOMLINK wpab_wpFree( WPAbstract *somSelf )
         char key[9];
         handle_key( _handle, key );
         PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_OBJECTS, key, 0, 0 );
+        PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, key, 0, 0 );
         if( _storedID && id_handle( _storedID ) == NULLHANDLE )
             PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_IDS, _storedID, 0, 0 );
     }
@@ -159,9 +162,59 @@ SOM_Scope BOOL SOMLINK wpab_wpSetObjectID( WPAbstract *somSelf, PSZ pszObjectID 
     return( WPAbstract_parent_WPObject_wpSetObjectID( somSelf, pszObjectID ) );
 }
 
+/* Moved: its new folder recorded. */
+SOM_Scope BOOL SOMLINK wpab_wpMoveObject( WPAbstract *somSelf, WPFolder *Folder )
+{
+    if( !WPAbstract_parent_WPObject_wpMoveObject( somSelf, Folder ) ) return( FALSE );
+    wrp_wps_set_location( (WPObject *)somSelf, Folder );
+    return( TRUE );
+}
+
+/* ---- Folders (ADR-0130 addendum 2026-12-05) ---- */
+
+void wrp_wps_set_location( WPObject *obj, WPFolder *folder )
+{
+    HOBJECT h, f;
+    char    key[9];
+    if( !_somIsA( obj, _WPAbstract ) || !( h = WPAbstractGetData( obj )->handle ) ) return;
+    handle_key( h, key );
+    f = folder ? _wpQueryHandle( folder ) : NULLHANDLE;
+    PrfWriteProfileData( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, key, f ? &f : 0, f ? sizeof( f ) : 0 );
+}
+
+void wrp_wps_add_located( WPFolder *folder )
+{
+    HOBJECT f = _wpQueryHandle( folder );
+    ULONG   size = 0;
+    char   *keys, *k;
+    if( !f || !PrfQueryProfileSize( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, 0, &size ) || size == 0
+        || size > WRP_WPS_MAX_RECORD )
+        return;
+    if( !( keys = (char *)SOMMalloc( size + 1 ) ) ) return;
+    if( PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, 0, keys, &size ) ) {
+        keys[size] = '\0';
+        /* The key list: names, each NUL-terminated, ended by an empty one. */
+        for( k = keys; *k; k += strlen( k ) + 1 ) {
+            HOBJECT   in = NULLHANDLE, h;
+            ULONG     cb = sizeof( in );
+            WPObject *obj;
+            char     *end;
+            if( !PrfQueryProfileData( HINI_USERPROFILE, WRP_WPS_APP_LOCATIONS, k, &in, &cb ) || cb != sizeof( in ) || in != f )
+                continue;
+            h = (HOBJECT)strtoul( k, &end, 16 );
+            if( *end || !( obj = _wpclsQueryObject( _WPObject, h ) ) ) continue;
+            wrp_wps_set_folder( obj, folder );
+            /* Listed once: one added stays locked while it is listed, one
+             * already listed gives back the lock just taken. */
+            if( !_wpAddToContent( folder, obj ) ) _wpUnlockObject( obj );
+        }
+    }
+    SOMFree( keys );
+}
+
 /* ---- M_WPAbstract ---- */
 
-/* A new object is stored at once. */
+/* A new object is stored at once, with its folder. */
 SOM_Scope WPObject *SOMLINK wpabM_wpclsNew( M_WPAbstract *somSelf, PSZ pszTitle, PSZ pszSetupEnv,
                                             WPFolder *Folder, BOOL fLock )
 {
@@ -170,6 +223,7 @@ SOM_Scope WPObject *SOMLINK wpabM_wpclsNew( M_WPAbstract *somSelf, PSZ pszTitle,
         _wpFree( obj );
         return( 0 );
     }
+    if( obj && Folder ) wrp_wps_set_location( obj, Folder );
     return( obj );
 }
 

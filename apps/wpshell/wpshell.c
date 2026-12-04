@@ -16,6 +16,9 @@
  * and waits for its answer, so the objects and their views live on the
  * thread that reads the shell's messages.
  *
+ * At its start it gives every installed application (C:\WARPINE\APPS) a
+ * program object in the Productivity folder.
+ *
  *   WPSHELL          serve the session's objects until asked to stop
  *   WPSHELL /Q       ask the running shell to stop
  *
@@ -238,6 +241,51 @@ static ULONG awaken_all( void )
     return( n );
 }
 
+/* The installed applications (make -C apps install puts each in
+ * C:\WARPINE\APPS\<NAME>\<NAME>.EXE) and their titles; an application
+ * not listed is titled by its directory's name. */
+#define APPS_DIR "C:\\WARPINE\\APPS"
+static const struct { const char *dir, *title; } app_titles[] = {
+    { "TEXTEDIT", "Text Editor" },
+};
+
+static int same_name( const char *a, const char *b )
+{
+    for( ; *a && *b; a++, b++ ) {
+        char x = *a, y = *b;
+        if( x >= 'a' && x <= 'z' ) x = (char)( x - 32 );
+        if( y >= 'a' && y <= 'z' ) y = (char)( y - 32 );
+        if( x != y ) return( 0 );
+    }
+    return( *a == *b );
+}
+
+/* A program object in Productivity (<WP_TOOLS>) for every installed
+ * application, made or brought up to date at each start (CO_UPDATEIFEXISTS
+ * by its object ID, <WARPINE_APP_<NAME>>); how many there are. */
+static ULONG app_objects( void )
+{
+    HDIR         dir = HDIR_CREATE;
+    FILEFINDBUF3 ff;
+    ULONG        found = 1, n = 0, i;
+    if( DosFindFirst( APPS_DIR "\\*", &dir, MUST_HAVE_DIRECTORY | FILE_DIRECTORY, &ff, sizeof( ff ), &found, FIL_STANDARD ) ) return( 0 );
+    do {
+        char        exe[2 * CCHMAXPATH], setup[5 * CCHMAXPATH], id[CCHMAXPATH + 16];
+        const char *title = ff.achName;
+        FILESTATUS3 st;
+        if( ff.achName[0] == '.' ) continue;
+        sprintf( exe, APPS_DIR "\\%s\\%s.EXE", ff.achName, ff.achName );
+        if( DosQueryPathInfo( exe, FIL_STANDARD, &st, sizeof( st ) ) ) continue;
+        for( i = 0; i < sizeof( app_titles ) / sizeof( app_titles[0] ); i++ )
+            if( same_name( app_titles[i].dir, ff.achName ) ) title = app_titles[i].title;
+        sprintf( id, "<WARPINE_APP_%s>", ff.achName );
+        sprintf( setup, "EXENAME=%s;STARTUPDIR=" APPS_DIR "\\%s;OBJECTID=%s", exe, ff.achName, id );
+        if( WinCreateObject( "WPProgram", (PSZ)title, setup, "<WP_TOOLS>", CO_UPDATEIFEXISTS ) ) n++;
+    } while( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) );
+    DosFindClose( dir );
+    return( n );
+}
+
 /* WPSHELL /Q: ask the running shell to stop. */
 static int stop_shell( void )
 {
@@ -254,7 +302,7 @@ int main( int argc, char **argv )
     HMQ  hmq;
     QMSG qmsg;
     TID  tid;
-    ULONG made;
+    ULONG made, apps;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
     if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
                         PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
@@ -273,11 +321,12 @@ int main( int argc, char **argv )
     WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
     WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
     made = awaken_all();
+    apps = app_objects();
     if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) ) {
         printf( "wpshell: cannot serve\n" );
         return( 1 );
     }
-    printf( "wpshell: serving %s, %lu objects awake\n", WPS_PIPE, made );
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications\n", WPS_PIPE, made, apps );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );

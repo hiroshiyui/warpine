@@ -1,6 +1,7 @@
 # ADR-0130: Workplace objects are created through the user profile until a shell holds them
 
 - **Status:** Accepted; extends ADR-0129 (the WPS classes in the SDK, `WPAbstract`)
+- **Addenda:** file objects' handles and moves (2026-12-02), the class registry (2026-12-04), abstract objects in folders (2026-12-05).
 - **Amended by ADR-0162:** while a Workplace Shell process runs, the `Win*Object` calls go to it; these records stay the path without one (not yet implemented).
 - **Date:** 2026-11-26
 - **Sources:** IBM's OS/2 Warp 4 Toolkit *Workplace Shell Programming Reference* (kept in `doc/references/`, cited only): `WinCreateObject`, `WinDestroyObject`, `WinSetObjectData` and `WinQueryObject`. The PMWP ordinals 250, 251, 252 and 281 are from Open Watcom's import library.
@@ -93,3 +94,15 @@ A file handle now follows its file through every `DosMove`, not only `libwps`'s 
 - **The list** is a chain of `OBJCLASS` followed by the names, all inside the caller's buffer. A NULL buffer gives the size needed (the Reference); too small a buffer gives FALSE and the size needed.
 - **Not yet**: a class DLL derived from a Workplace class. `libwps` is linked into each program (ADR-0129), so the DLL's own copy would build a second `WPObject` / `WPAbstract`, and the SOM kernel's lookup by name would then give the DLL's. A shared copy of `libwps` is for the Workplace Shell process's ADR to decide. A plain SOM class loads (`samples/wps_object_test`, `WPSPLAIN.DLL`). `WinReplaceObjectClass` (219) is not implemented.
 - **Warpine's own (unverified)**: the store and its key; the SDK's classes listed first, as `PMWP`, and refused for registering and removal; a class registered again taking the new DLL; too small a buffer giving FALSE with the size needed; at most 1024 classes, names of at most 259 bytes without control characters.
+
+## Addendum (2026-12-05): abstract objects in folders
+
+The records had no place for the folder an abstract object is in: `WinCreateObject`'s location was accepted and not used, and a folder listed only its directory's entries. A program object made for a folder (`WPProgram`) could not be found there.
+
+- **The store**: `WrpWPS:Locations` in the user profile maps an object's handle (eight hex digits, as in `WrpWPS:Objects`) to its folder's handle (four bytes, little-endian). A folder is a file-system object, so its handle is its path's file handle, which follows the directory through `DosMove` and renames (addenda above). A table of its own leaves the records' format (version 1) as it is.
+- **Writers**: the host's `WinCreateObject` records the location it is given when it names a folder: a system folder's ID (`<WP_DESKTOP>`, `<WP_TOOLS>` …: its path's handle, also before `libwps` has made the directory), an object ID mapped to a folder's file handle, or the fully qualified name of a directory; `WinDestroyObject` removes the entry with the record. In `libwps`, `wpclsNew` of an abstract class with a folder records it, `WPAbstract`'s `wpMoveObject` records the new one, and `wpFree` removes the entry.
+- **Readers**: `WPFolder`'s `wpPopulate` (all objects, not only folders) awakens each object recorded in the folder and adds it to the contents, once; it then answers `wpQueryFolder` with that folder. An object not yet listed by any folder has no folder.
+- **Not yet**: shadows and copies of abstract objects follow from `wpclsNew` (recorded); a folder deleted leaves its objects' entries, which name no folder then (they show in none).
+- **Warpine's own (unverified)**: the table and its format; the location resolved when the object is created (a folder made later under the same path is the same folder, by its file handle).
+- **Tests**: `wps_object_test`'s location checks (created in a folder, listed when it populates — awakened from the profile, moved, listed once, the entry gone with the object); the host's recording in `create_records_the_folder_its_location_names`; program objects for the installed applications in Productivity (ADR-0150 addendum).
+

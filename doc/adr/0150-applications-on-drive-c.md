@@ -1,6 +1,6 @@
 # ADR-0150: Warpine's applications on drive C:
 
-- **Status:** Accepted (installing and the editor's help done; Workplace program objects wait for the Workplace Shell process)
+- **Status:** Accepted (installing and the editor's help done; Workplace program objects since 2026-12-05, addendum below)
 - **Date:** 2026-12-03
 
 ## Context
@@ -28,7 +28,7 @@ Real OS/2 programs find their files from their own module name: `DosQueryModuleN
    - **The help instance.** The editor creates one for `TEXTEDIT.HLP` beside itself, with a help table, so F1 shows the general panel.
    - **The Help menu.** General help, Keys help, Help index, About.
    - **Without the library** (run from the build directory), the Help items say help is not installed.
-6. **Not yet.** The Workplace program objects for the applications, and the Desktop folder they would show in, wait for the Workplace Shell process (ADR-0130's `Win*Object` calls served by it), as `doc/TODOs.md` records.
+6. **Not yet** (done 2026-12-05, addendum below). The Workplace program objects for the applications, and the Desktop folder they would show in, wait for the Workplace Shell process (ADR-0130's `Win*Object` calls served by it), as `doc/TODOs.md` records.
 
 ## Consequences
 
@@ -36,3 +36,13 @@ Real OS/2 programs find their files from their own module name: `DosQueryModuleN
 - Every program started from a drive now sees its real path. Programs that compared their module name with `C:\NAME.EXE` see the longer path; no Warpine test did.
 - Installing is a manual step until application bundles exist (`doc/TODOs.md`: self-contained application bundles).
 - **Warpine's own (unverified):** the `C:\WARPINE\APPS\<NAME>` layout; installing by `make`; the help panels' text and numbers.
+
+## Addendum (2026-12-05): program objects in Productivity
+
+- **Who makes them**: the Workplace Shell process (`WPSHELL.EXE`, ADR-0162), at each start. For every directory `C:\WARPINE\APPS\<NAME>` holding `<NAME>.EXE` it calls `WinCreateObject("WPProgram", title, "EXENAME=…;STARTUPDIR=…;OBJECTID=<WARPINE_APP_<NAME>>", "<WP_TOOLS>", CO_UPDATEIFEXISTS)`: a new application gets its object, a known one keeps its object (and whatever the user changed on it) with the program's path brought up to date. Installing needs no step of its own, and `make -C apps install` stays a copy.
+- **Where**: Productivity (`<WP_TOOLS>`, one of the PM Reference's predefined object IDs; OS/2 keeps its own small programs there), under the System folder (`<WP_OS2SYS>`, `C:\Desktop\System\Productivity`), which `libwps` makes when it is first asked for. The object's folder is recorded as abstract objects' folders are (ADR-0130 addendum), so the folder lists it.
+- **Titles**: the shell knows its applications' titles ("Text Editor" for `TEXTEDIT`); another application is titled by its directory's name.
+- **Not here**: removing the object of an application uninstalled (the shell leaves it; its program is missing).
+- **Warpine's choices (unverified)**: making the objects in the shell, at each start; the object IDs `<WARPINE_APP_<NAME>>`; Productivity as their folder; the titles.
+- **Tests**: `workplace_shell_process_carries_out_object_calls` installs a `TEXTEDIT` before the shell starts; the shell reports one application, and `wps_shell_test` finds `<WARPINE_APP_TEXTEDIT>` with its folder recorded.
+

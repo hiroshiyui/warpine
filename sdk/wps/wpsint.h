@@ -15,7 +15,9 @@
  *   holds, by handle, setup strings WinCreateObject / WinSetObjectData
  *   queued (ADR-0130): a record without saved values is an object no
  *   process has made yet; WRP_WPS_APP_HANDLES / WRP_WPS_KEY_NEXT holds the
- *   next handle to give. src/loader/wps_setup.rs names the same.
+ *   next handle to give; WRP_WPS_APP_LOCATIONS maps a handle (key) to its
+ *   folder's handle (four bytes, little-endian; ADR-0130 addendum
+ *   2026-12-05). src/loader/wps_setup.rs names the same.
  */
 #ifndef WRP_WPSINT_H
 #define WRP_WPSINT_H
@@ -32,6 +34,9 @@
 /* Classes registered with WinRegisterObjectClass: the class name to its
  * DLL's name (a string). */
 #define WRP_WPS_APP_CLASSES      "WrpWPS:Classes"
+/* The folder each abstract object is in: its handle (%08X) to the
+ * folder's handle (four bytes). */
+#define WRP_WPS_APP_LOCATIONS    "WrpWPS:Locations"
 #define WRP_WPS_FIRST_HANDLE 0x00020001UL
 /* File objects' handles (WinQueryObject of a path) have this high word. */
 #define WRP_WPS_FILE_HANDLE_CLASS 0x0003UL
@@ -64,6 +69,8 @@ WPObject *wrp_wps_lookup( HOBJECT h );
 
 /* Mark an object initialized (wpclsNew's last step; an awakened one). */
 void      wrp_wps_set_initialized( WPObject *obj );
+/* The folder `obj` is in, as wpQueryFolder gives it (wpobject.c). */
+void      wrp_wps_set_folder( WPObject *obj, WPFolder *folder );
 
 BOOL      wrp_wps_copy_state( WPObject *from, WPObject *to );
 
@@ -162,6 +169,14 @@ BOOL wrp_wps_folder_menu( HWND menu, ULONG type );
 /* A stored object awakened from the user profile (wpabstract.c); NULL
  * when there is none, or its class is not registered. */
 WPObject *wrp_wps_awaken( HOBJECT h );
+
+/* The folder a stored object is in recorded in the user profile (NULL or
+ * a folder without a handle: none); nothing for another object. */
+void      wrp_wps_set_location( WPObject *obj, WPFolder *folder );
+
+/* The stored objects recorded in `folder`, awakened and added to its
+ * contents (wpPopulate). */
+void      wrp_wps_add_located( WPFolder *folder );
 
 /* What WinSetObjectData queued for an awake stored object, applied
  * (wpSetup) and saved; nothing for another object. */

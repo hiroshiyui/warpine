@@ -79,6 +79,17 @@ int main( int argc, char **argv )
     check( "WinOpenObject: the shell opens the Settings view", WinOpenObject( h, OPEN_SETTINGS, FALSE ) );
     check( "WinDestroyObject through the shell", WinDestroyObject( h ) && WinQueryObject( MEMO_ID ) == NULLHANDLE );
     check( "WinOpenObject: no object", !WinOpenObject( h, OPEN_SETTINGS, FALSE ) );
+    /* The installed applications' program objects, in Productivity
+     * (the test installs a TEXTEDIT before the shell starts). */
+    {
+        HOBJECT app = WinQueryObject( "<WARPINE_APP_TEXTEDIT>" ), in = NULLHANDLE;
+        ULONG   cb = sizeof( in );
+        char    key[9];
+        sprintf( key, "%08lX", (unsigned long)app );
+        check( "the shell gave the installed Text Editor a program object", app != NULLHANDLE );
+        check( "... in a folder (Productivity)", app && PrfQueryProfileData( HINI_USERPROFILE, "WrpWPS:Locations", key, &in, &cb )
+               && cb == sizeof( in ) && in != NULLHANDLE );
+    }
     /* A file moved, copied and shadowed into folders by the shell. */
     {
         HOBJECT file, a, b, moved, copy, shadow;

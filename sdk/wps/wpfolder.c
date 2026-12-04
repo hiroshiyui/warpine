@@ -131,6 +131,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpPopulate( WPFolder *somSelf, ULONG ulReserved, PSZ
     if( fFoldersOnly && ( _flags & FOI_POPULATEDWITHFOLDERS ) ) return( TRUE );
     p.folders_only = fFoldersOnly;
     each_entry( somSelf, populate_one, &p );
+    /* The abstract objects recorded in it (ADR-0130 addendum). */
+    if( !fFoldersOnly ) wrp_wps_add_located( somSelf );
     _flags |= fFoldersOnly ? FOI_POPULATEDWITHFOLDERS : ( FOI_POPULATEDWITHALL | FOI_POPULATEDWITHFOLDERS );
     return( TRUE );
 }
