@@ -41,6 +41,11 @@ OS2_LIBC   = $(OS2_BUILD)/libos2c.a
 # $(OS2_BUILD)/include, so build $(OS2_LIBWPS) before compiling a program
 # that includes them.
 OS2_LIBWPS = $(OS2_BUILD)/libwps.a
+# The same classes as a DLL, WPSCLS.DLL (ADR-0162): link it in place of
+# $(OS2_LIBWPS) in a program that loads Workplace class DLLs, and link
+# those DLLs with it too, so the process has one WPObject; ship it beside
+# the program or on the LIBPATH.
+OS2_WPS_DLL = $(OS2_BUILD)/wpscls.dll
 # The Interface Repository classes (ADR-0145): Repository, InterfaceDef …,
 # built with somidl; link $(OS2_LIBSOMIR) before $(OS2_LIBC). Their
 # bindings (<repostry.h>, <containd.h> …) are generated into
@@ -91,7 +96,7 @@ OS2_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_BASEFLAGS)) \
 ifndef WARPINE_SDK_BUILDING
 $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)
-$(OS2_LIBWPS): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
+$(OS2_LIBWPS) $(OS2_WPS_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) wps
 $(OS2_LIBSOMIR) $(OS2_SOM_IR) $(OS2_SOMIR_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/somir/* $(WARPINE_SDK)/include/*.idl)
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) SOMIDL=$(SOMIDL) somir

@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# samples/wps_dll_test/Makefile - a Workplace class in a DLL of its own
+# (ADR-0162): the program and WPSMEMO.DLL both link WPSCLS.DLL, the SDK's
+# Workplace classes as a DLL, which goes beside them. Built by GCC or clang.
+# `make` (CC=gcc) or `make CC=clang`; BUILD is where everything goes.
+# Build the tools first: cargo build --bin lx_link --bin somidl.
+include ../../sdk/os2.mk
+
+BUILD  ?= build
+CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -I$(BUILD)
+
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
+all:
+	@echo "wps_dll_test: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
+else
+all: $(BUILD)/wps_dll_test.exe $(BUILD)/wpsmemo.dll $(BUILD)/wpscls.dll
+endif
+
+# WPSCLS.DLL first: building it generates <wpabstract.h>.
+$(BUILD)/memo.h $(BUILD)/memo.ih &: memo.idl $(SOMIDL) $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.idl)
+	mkdir -p $(BUILD)
+	$(SOMIDL) -I $(WARPINE_SDK)/include -s h,ih -o $(BUILD) memo.idl
+
+$(BUILD)/memo.o: memo.c $(BUILD)/memo.ih
+	$(CC) $(CFLAGS) -c $< -o $@
+$(BUILD)/main.o: main.c $(OS2_WPS_DLL)
+	mkdir -p $(BUILD)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/wpsmemo.dll: $(BUILD)/memo.o $(OS2_DLL0) $(OS2_WPS_DLL) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections --dll --export SOMInitModule $(OS2_DLL0) $(BUILD)/memo.o $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
+$(BUILD)/wps_dll_test.exe: $(BUILD)/main.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/main.o $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
+$(BUILD)/wpscls.dll: $(OS2_WPS_DLL)
+	cp $< $@
+
+clean:
+	rm -rf build
+
+.PHONY: all clean

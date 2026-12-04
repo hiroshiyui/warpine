@@ -1,0 +1,244 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/*
+ * wpshell.c - WPSHELL.EXE, the Workplace Shell process (ADR-0162).
+ *
+ * It holds the session's Workplace objects: it serves the pipe
+ * \PIPE\WARPINE\WPS, and every other program's WinCreateObject,
+ * WinSetObjectData, WinDestroyObject and WinOpenObject come to it there.
+ * Creating the pipe is the claim on the session: a second shell finds it
+ * taken and ends. In this process the host carries those calls out itself
+ * (the profile records of ADR-0130); the shell then makes, updates, frees
+ * or opens the object with libwps, here linked as WPSCLS.DLL, so class DLLs
+ * share its WPObject.
+ *
+ * The pipe's thread posts each request to the main thread's object window
+ * and waits for its answer, so the objects and their views live on the
+ * thread that reads the shell's messages.
+ *
+ *   WPSHELL          serve the session's objects until asked to stop
+ *   WPSHELL /Q       ask the running shell to stop
+ *
+ * Requests (Warpine's own format, as src/loader/pmwp_objects.rs writes
+ * them): the operation, two numbers, then four strings, each a 16-bit
+ * length and its bytes; the answer is one 32-bit number.
+ */
+#include <os2.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <wpdesk.h>
+#include <wppgm.h>
+#include <wpshadow.h>
+#include <wptrans.h>
+
+#define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
+#define PIPE_BUFFER   32768
+#define MAX_STRING    4096
+#define OP_CREATE     1
+#define OP_SET_DATA   2
+#define OP_DESTROY    3
+#define OP_OPEN       4
+#define OP_QUIT       5
+#define OPEN_CONCURRENT 0x80000000UL
+#define WM_WPS_REQUEST  ( WM_USER + 1 )
+#define SHELL_CLASS     "WrpWorkplaceShell"
+
+/* A request taken apart: its strings NUL-terminated copies. */
+typedef struct {
+    ULONG op, a, b;
+    char  s[4][MAX_STRING + 1];
+} REQUEST;
+
+static HWND  hwnd_shell;
+static HPIPE pipe;
+static HEV   done;
+static ULONG answer_of;
+
+/* The request in `msg` (`len` bytes) into `r`; FALSE when it is malformed. */
+static BOOL parse( const unsigned char *msg, ULONG len, REQUEST *r )
+{
+    ULONG at = 12, i;
+    if( len < 12 ) return( FALSE );
+    memcpy( &r->op, msg, 4 );
+    memcpy( &r->a, msg + 4, 4 );
+    memcpy( &r->b, msg + 8, 4 );
+    for( i = 0; i < 4; i++ ) {
+        USHORT n;
+        if( at + 2 > len ) return( FALSE );
+        memcpy( &n, msg + at, 2 );
+        at += 2;
+        if( n > MAX_STRING || at + n > len ) return( FALSE );
+        memcpy( r->s[i], msg + at, n );
+        r->s[i][n] = '\0';
+        at += n;
+    }
+    return( at == len );
+}
+
+/* The object of handle `h`, made or awakened (locked by wpclsQueryObject). */
+static WPObject *object( HOBJECT h )
+{
+    return( h ? _wpclsQueryObject( _WPObject, h ) : 0 );
+}
+
+/* Carry out request `r` with libwps; its answer. */
+static ULONG carry_out( REQUEST *r )
+{
+    WPObject *obj;
+    ULONG     ok = 0;
+    switch( r->op ) {
+    case OP_CREATE: {
+        /* The host here records it (ADR-0130); made now, here. */
+        HOBJECT h = WinCreateObject( r->s[0], r->s[1], r->s[2], r->s[3], r->a );
+        if( h && ( obj = object( h ) ) ) _wpUnlockObject( obj );
+        return( h );
+    }
+    case OP_SET_DATA:
+        /* Queued by the host, applied to the awake object at once. */
+        if( ( ok = WinSetObjectData( r->a, r->s[0] ) ) && ( obj = object( r->a ) ) ) _wpUnlockObject( obj );
+        return( ok );
+    case OP_DESTROY:
+        /* A class this process cannot load leaves only its record. */
+        if( !( obj = object( r->a ) ) ) return( WinDestroyObject( r->a ) );
+        _wpUnlockObject( obj );
+        return( _wpFree( obj ) );
+    case OP_OPEN:
+        if( !( obj = object( r->a ) ) ) return( 0 );
+        ok = ( r->b & OPEN_CONCURRENT ? _wpViewObject( obj, NULLHANDLE, r->b & ~OPEN_CONCURRENT, 0 )
+                                      : _wpOpen( obj, NULLHANDLE, r->b & ~OPEN_CONCURRENT, 0 ) ) != NULLHANDLE;
+        _wpUnlockObject( obj );
+        return( ok );
+    }
+    return( 0 );
+}
+
+/* One line per request: what it was, its answer and the object's title. */
+static void report( const REQUEST *r, ULONG answer )
+{
+    static const char *const names[] = { "?", "create", "set", "destroy", "open" };
+    HOBJECT   h = r->op == OP_CREATE ? answer : r->a;
+    WPObject *obj = r->op != OP_DESTROY && h ? object( h ) : 0;
+    printf( "wpshell: %s%s%s -> %lu%s%s%s\n", names[r->op <= OP_OPEN ? r->op : 0],
+            r->op == OP_CREATE ? " " : "", r->op == OP_CREATE ? r->s[0] : "", answer, obj ? " '" : "", obj ? _wpQueryTitle( obj ) : "", obj ? "'" : "" );
+    if( obj ) _wpUnlockObject( obj );
+    fflush( stdout );
+}
+
+static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_WPS_REQUEST ) {
+        answer_of = carry_out( (REQUEST *)mp1 );
+        report( (REQUEST *)mp1, answer_of );
+        DosPostEventSem( done );
+        return( 0 );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* The client's end closed, then the instance disconnected: disconnecting
+ * first would throw away an answer not read yet (CP Reference,
+ * DosDisConnectNPipe). */
+static void until_closed( void )
+{
+    unsigned char rest[64];
+    ULONG         got;
+    while( !DosRead( pipe, rest, sizeof( rest ), &got ) && got > 0 ) {}
+    DosDisConnectNPipe( pipe );
+}
+
+/* The pipe's thread: one request per connection, handed to the main
+ * thread, until a stop request. */
+static VOID APIENTRY serve( ULONG unused )
+{
+    static unsigned char msg[PIPE_BUFFER];
+    static REQUEST       r;
+    HAB   hab = WinInitialize( 0 );
+    HMQ   hmq = WinCreateMsgQueue( hab, 0 );
+    (void)unused;
+    for( ;; ) {
+        ULONG got = 0, answer = 0, wrote;
+        if( DosConnectNPipe( pipe ) ) break;
+        if( !DosRead( pipe, msg, sizeof( msg ), &got ) && parse( msg, got, &r ) ) {
+            if( r.op == OP_QUIT ) {
+                answer = 1;
+                DosWrite( pipe, &answer, 4, &wrote );
+                until_closed();
+                WinPostMsg( hwnd_shell, WM_QUIT, 0, 0 );
+                break;
+            }
+            ULONG posts;
+            DosResetEventSem( done, &posts );
+            if( WinPostMsg( hwnd_shell, WM_WPS_REQUEST, MPFROMP( &r ), 0 ) && !DosWaitEventSem( done, SEM_INDEFINITE_WAIT ) )
+                answer = answer_of;
+        }
+        DosWrite( pipe, &answer, 4, &wrote );
+        until_closed();
+    }
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+}
+
+/* Every recorded object made or awakened: ADR-0130's records that no
+ * process has made yet, and what was queued for the others. */
+static ULONG awaken_all( void )
+{
+    static char keys[65536];
+    char       *k;
+    ULONG       n = 0;
+    if( !PrfQueryProfileString( HINI_USERPROFILE, "WrpWPS:Objects", NULL, "", keys, sizeof( keys ) ) ) return( 0 );
+    for( k = keys; *k; k += strlen( k ) + 1 ) {
+        WPObject *obj = object( strtoul( k, NULL, 16 ) );
+        if( obj ) { _wpUnlockObject( obj ); n++; }
+    }
+    return( n );
+}
+
+/* WPSHELL /Q: ask the running shell to stop. */
+static int stop_shell( void )
+{
+    unsigned char msg[20] = { OP_QUIT };
+    ULONG         answer = 0, got = 0;
+    APIRET        rc = DosCallNPipe( WPS_PIPE, msg, sizeof( msg ), &answer, sizeof( answer ), &got, 5000 );
+    printf( "wpshell: %s\n", rc == 0 && answer == 1 ? "stopped" : "no shell answered" );
+    return( rc == 0 && answer == 1 ? 0 : 1 );
+}
+
+int main( int argc, char **argv )
+{
+    HAB  hab;
+    HMQ  hmq;
+    QMSG qmsg;
+    TID  tid;
+    ULONG made;
+    if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
+    if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
+                        PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
+        printf( "wpshell: another Workplace Shell serves this session\n" );
+        return( 1 );
+    }
+    hab = WinInitialize( 0 );
+    hmq = WinCreateMsgQueue( hab, 0 );
+    DosCreateEventSem( NULL, &done, 0, FALSE );
+    WinRegisterClass( hab, SHELL_CLASS, shell_proc, 0, 0 );
+    hwnd_shell = WinCreateWindow( HWND_OBJECT, SHELL_CLASS, "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
+    /* The SDK's classes, before any record names one. */
+    somEnvironmentNew();
+    WPTransientNewClass( WPTransient_MajorVersion, WPTransient_MinorVersion );
+    WPProgramNewClass( WPProgram_MajorVersion, WPProgram_MinorVersion );
+    WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
+    WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
+    made = awaken_all();
+    if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) ) {
+        printf( "wpshell: cannot serve\n" );
+        return( 1 );
+    }
+    printf( "wpshell: serving %s, %lu objects awake\n", WPS_PIPE, made );
+    fflush( stdout );
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+    DosClose( pipe );
+    WinDestroyWindow( hwnd_shell );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    printf( "wpshell: stopped\n" );
+    return( 0 );
+}

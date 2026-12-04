@@ -38,7 +38,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "som_ir_test", "cxx_test",
+    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3464,6 +3464,110 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             assert_eq!(out.status.code(), Some(0), "{compiler} {mode}:\n{text}");
         }
     }
+}
+
+/// wps_dll_test (ADR-0162): a Workplace class in a DLL of its own. The
+/// program and WPSMEMO.DLL (Memo, derived from WPAbstract) both link
+/// WPSCLS.DLL, the SDK's classes as a DLL; the program registers Memo,
+/// creates one and asks for it, so libwps loads the class from its DLL and
+/// its parent is the program's own WPAbstract. Built by GCC and clang.
+#[test]
+fn wps_class_dll_built_by_gcc_and_clang_loads() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping wps_dll_test with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
+                    format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/wps_dll_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_dll_test.exe"))
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local")
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("wps_dll_test: done 8/8"), "{compiler}:\n{text}\n{}",
+                String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    }
+}
+
+/// wps_shell_test (ADR-0162): the Workplace Shell process. WPSHELL.EXE
+/// (apps/wpshell, linked with WPSCLS.DLL) serves \\PIPE\\WARPINE\\WPS; a
+/// program that links no Workplace classes creates, changes, opens and
+/// destroys a Memo (WPSMEMO.DLL, registered) through it. An object recorded
+/// before the shell started is made at its start; a second shell is
+/// refused; `WPSHELL /Q` stops it. The shell's log says what it did.
+#[test]
+fn workplace_shell_process_carries_out_object_calls() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = ["CC=gcc".to_string(), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl")),
+                format!("OS2_RC={}", env!("CARGO_BIN_EXE_os2rc"))];
+    for d in ["samples/wps_dll_test", "apps/wpshell", "samples/wps_shell_test"] {
+        let out = Command::new("make").args(["-s", "-C", d]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make {d}:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    }
+    // One session: both processes share the pipe directory.
+    let home = dir.path().join("home");
+    std::fs::create_dir(&home).unwrap();
+    std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let run = |exe: &str, arg: Option<&str>| {
+        let mut c = Command::new("timeout");
+        c.arg("30").arg(warpine()).arg(dir.path().join(exe)).args(arg)
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
+            .env("WARPINE_PIPE_DIR", home.join("pipes"))
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local")
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null());
+        c
+    };
+    let out = run("wps_shell_test.exe", Some("early")).output().expect("run early");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("wps_shell_test: done 3/3"), "early:\n{text}");
+    // The shell, stopped whatever happens.
+    struct Stop(std::process::Child);
+    impl Drop for Stop { fn drop(&mut self) { let _ = self.0.kill(); let _ = self.0.wait(); } }
+    let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving") && first.contains("1 objects awake"), "{first}");
+    let out = run("wpshell.exe", None).output().expect("a second shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
+    let out = run("wps_shell_test.exe", None).output().expect("run the program");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
+    let mut log = String::new();
+    std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
+    for want in ["create Memo -> ", "'Memo: tea'", "set -> 1 'Memo: coffee'", "open -> 1 'Memo: coffee'", "destroy -> 1", "wpshell: stopped"] {
+        assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
+    }
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
 }
 
 /// som_ir_test (ADR-0145): the SOM Interface Repository, built by GCC and

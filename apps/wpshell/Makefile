@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# apps/wpshell/Makefile - WPSHELL.EXE, the Workplace Shell process
+# (ADR-0162), built with Warpine's SDK by GCC or clang (make CC=clang) and
+# linked with WPSCLS.DLL, the SDK's Workplace classes as a DLL; BUILD is
+# where everything goes. Build the tools first:
+# cargo build --bin lx_link --bin somidl.
+include ../../sdk/os2.mk
+
+BUILD  ?= .
+CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra
+
+ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
+all:
+	@echo "wpshell: skipped, lx-link or somidl not built (cargo build --bin lx_link --bin somidl)"
+else
+all: $(BUILD)/wpshell.exe
+endif
+
+# WPSCLS.DLL first: building it generates the classes' headers.
+$(BUILD)/wpshell.o: wpshell.c $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+	$(CC) $(CFLAGS) -c $< -o $@
+
+$(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections $(OS2_CRT0) $< $(OS2_WPS_DLL) $(OS2_LIBC) -o $@
+
+# `make install` (ADR-0162): C:\WARPINE\SHELL on Warpine's drive C, with
+# WPSCLS.DLL beside it.
+XDG_DATA_HOME ?= $(HOME)/.local/share
+DRIVE_C       ?= $(XDG_DATA_HOME)/warpine/drive_c
+INSTALL_DIR    = $(DRIVE_C)/WARPINE/SHELL
+
+install: $(BUILD)/wpshell.exe
+	mkdir -p "$(INSTALL_DIR)"
+	cp $(BUILD)/wpshell.exe "$(INSTALL_DIR)/WPSHELL.EXE"
+	cp $(OS2_WPS_DLL) "$(INSTALL_DIR)/WPSCLS.DLL"
+
+clean:
+	rm -f *.o *.exe
+
+.PHONY: all clean install

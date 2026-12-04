@@ -496,6 +496,9 @@ pub struct SharedState {
     pub socket_mgr: Mutex<tcpip::SocketManager>,
     /// Named pipes served by this process and the session's pipe directory.
     pub npipes: Mutex<npipe::NamedPipes>,
+    /// This process serves the Workplace Shell's pipe (ADR-0162): its
+    /// own `Win*Object` calls are carried out here, not sent to itself.
+    pub wps_shell: std::sync::atomic::AtomicBool,
     /// Semaphores attached to named-pipe ends (`npipe_sem.rs`); taken alone,
     /// with no other `SharedState` lock held or taken inside it.
     pub pipe_sems: Mutex<npipe_sem::PipeSemTable>,
@@ -694,6 +697,7 @@ impl Loader {
             uconv_mgr: Mutex::new(uconv::UconvManager::new()),
             socket_mgr: Mutex::new(tcpip::SocketManager::new()),
             npipes: Mutex::new(npipe::NamedPipes::new(npipe::PipeDir::from_env())),
+            wps_shell: Default::default(),
             pipe_sems: Default::default(),
             startup: Mutex::new(startup),
             exe_name: Mutex::new(String::new()),
@@ -827,6 +831,7 @@ impl Loader {
             uconv_mgr:    Mutex::new(uconv::UconvManager::new()),
             socket_mgr:   Mutex::new(tcpip::SocketManager::new()),
             npipes:       Default::default(),
+            wps_shell:    Default::default(),
             pipe_sems:    Default::default(),
             startup:      Default::default(),
             exe_name:     Mutex::new(String::new()),

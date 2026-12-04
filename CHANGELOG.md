@@ -8,7 +8,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
-- **The Workplace class registry** (ADR-0130 addendum): `WinRegisterObjectClass`, `WinDeregisterObjectClass` and `WinEnumObjectClasses` keep the session's classes and their DLLs in the user profile. When a program asks for a stored object of a class it has not got, the SDK's `libwps` loads the class from its registered DLL (`somFindClsInFile`). `WinEnumObjectClasses` lists the SDK's own classes first, with the module `PMWP`. A class DLL derived from a Workplace class cannot load yet, as each program links its own `libwps`. The SDK's `som.h` gains `_somClassFromId`.
+- **The Workplace Shell process** (ADR-0162): `WPSHELL.EXE` (`apps/wpshell`) holds the session's Workplace objects. It serves `\PIPE\WARPINE\WPS`, and while it runs the other programs' `WinCreateObject`, `WinSetObjectData` and `WinDestroyObject` are carried out there, so an object lives once and a change reaches it at once. `WinOpenObject` (new) opens a view through it. At its start it makes every object recorded before it ran. A second shell finds the session taken, and `WPSHELL /Q` stops the shell. Without a shell the calls work as before, on the profile's records. Sample `wps_shell_test`.
+- **`WPSCLS.DLL`, the SDK's Workplace classes as a DLL** (ADR-0162): `$(OS2_WPS_DLL)` exports the classes' NewClass procedures and class data. A program that links it instead of `libwps.a`, and the Workplace class DLLs it loads, share one `WPObject`, so a class derived from `WPAbstract` can live in a DLL of its own and be loaded through the class registry. Sample `wps_dll_test`.
+- **The Workplace class registry** (ADR-0130 addendum): `WinRegisterObjectClass`, `WinDeregisterObjectClass` and `WinEnumObjectClasses` keep the session's classes and their DLLs in the user profile. When a program asks for a stored object of a class it has not got, the SDK's `libwps` loads the class from its registered DLL (`somFindClsInFile`). `WinEnumObjectClasses` lists the SDK's own classes first, with the module `PMWP`. The SDK's `som.h` gains `_somClassFromId`.
 
 ## [0.0.27] - 2026-12-04
 

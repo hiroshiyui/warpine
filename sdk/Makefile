@@ -81,6 +81,18 @@ $(OS2_LIBWPS): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/
 	rm -f $@
 	$(AR) rcs $@ $^
 
+# WPSCLS.DLL (ADR-0162): the same classes as a DLL, their NewClass
+# procedures and class data exported, so a program and the Workplace class
+# DLLs it loads share one WPObject. Link it instead of $(OS2_LIBWPS).
+ifneq ($(and $(wildcard $(SOMIDL)),$(wildcard $(LX_LINK))),)
+all: $(OS2_WPS_DLL)
+wps: $(OS2_WPS_DLL)
+endif
+WPS_EXPORTS = WPObjectNewClass,WPObjectClassData,WPObjectCClassData,M_WPObjectNewClass,M_WPObjectClassData,M_WPObjectCClassData,WPAbstractNewClass,WPAbstractClassData,WPAbstractCClassData,M_WPAbstractNewClass,M_WPAbstractClassData,M_WPAbstractCClassData,WPTransientNewClass,WPTransientClassData,WPTransientCClassData,WPFileSystemNewClass,WPFileSystemClassData,WPFileSystemCClassData,M_WPFileSystemNewClass,M_WPFileSystemClassData,M_WPFileSystemCClassData,WPDataFileNewClass,WPDataFileClassData,WPDataFileCClassData,M_WPDataFileNewClass,M_WPDataFileClassData,M_WPDataFileCClassData,WPFolderNewClass,WPFolderClassData,WPFolderCClassData,M_WPFolderNewClass,M_WPFolderClassData,M_WPFolderCClassData,WPProgramNewClass,WPProgramClassData,WPProgramCClassData,M_WPProgramNewClass,M_WPProgramClassData,M_WPProgramCClassData,WPShadowNewClass,WPShadowClassData,WPShadowCClassData,WPDesktopNewClass,WPDesktopClassData,WPDesktopCClassData,M_WPDesktopNewClass,M_WPDesktopClassData,M_WPDesktopCClassData
+$(OS2_WPS_DLL): $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(OS2_DLL0) $(OS2_LIBC)
+	$(LX_LINK) --gc-sections --dll --initinstance --terminstance --export $(WPS_EXPORTS) \
+		$(OS2_DLL0) $(WPS_CLASSES:%=$(OS2_BUILD)/wps/%.o) $(WPS_EXTRA:%=$(OS2_BUILD)/wps/%.o) $(OS2_LIBC) -o $@
+
 # The Interface Repository classes: IDL in include/, C in somir/;
 # implementation bindings into $(OS2_BUILD)/somir. som.ir describes the
 # SOM root classes and these, each file added in turn (somidl -s ir).

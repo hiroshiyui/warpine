@@ -1433,6 +1433,9 @@ typedef struct _OBJCLASS {
 BOOL    APIENTRY WinRegisterObjectClass(PCSZ pszClassName, PCSZ pszModName);
 BOOL    APIENTRY WinDeregisterObjectClass(PCSZ pszClassName);
 BOOL    APIENTRY WinEnumObjectClasses(POBJCLASS pObjClass, PULONG pulSize);
+/* A view of the object opened by the Workplace Shell process (ADR-0162):
+ * wpViewObject with fFlags TRUE, else wpOpen. FALSE when no shell runs. */
+BOOL    APIENTRY WinOpenObject(HOBJECT hObject, ULONG ulView, BOOL fFlags);
 
 /* A folder's saved icon position (wpStoreIconPosData): the icon's place,
  * then the object's identity string (wpIdentify), NUL-terminated. */

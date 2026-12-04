@@ -1,0 +1,18 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// memo.idl - Memo, a Workplace class in WPSMEMO.DLL derived from the SDK's
+// WPAbstract, for ADR-0162's WPSCLS.DLL: the DLL and the program that
+// loads it both link WPSCLS.DLL, so they share one WPObject. A TEXT setup
+// key sets the title to "Memo: <text>".
+#include <wpabstract.idl>
+
+interface Memo : WPAbstract
+{
+#ifdef __SOMIDL__
+    implementation {
+        callstyle = oidl;
+        functionprefix = memo_;
+        wpSetup: override;
+    };
+#endif
+};

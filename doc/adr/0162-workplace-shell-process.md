@@ -1,6 +1,6 @@
 # ADR-0162: A Workplace Shell process holds the session's Workplace objects
 
-- **Status:** Accepted (not yet implemented)
+- **Status:** Accepted (implemented 2026-12-04, but for starting the shell on demand; addendum below)
 - **Date:** 2026-12-04
 - **Amends:** ADR-0129 (the classes linked into each program), ADR-0130 (objects created through the user profile)
 - **Sources:** IBM's OS/2 Warp 4 Toolkit *Workplace Shell Programming Guide* and *Reference* (kept in `doc/references/`, cited only): `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject`, `WinOpenObject`, `WinMoveObject`, `WinCopyObject`, `WinCreateShadow`, `WinRegisterObjectClass` ("the Workplace Shell process"; handles "valid in every process"); ADR-0022 (named pipes); ADR-0145 addendum (`SOMIR.DLL`, a library also shipped as a DLL); `doc/TODOs.md` (WPS classes; Text Editor program objects; login session level 2)
@@ -39,3 +39,12 @@ Warpine has no such process yet:
 - Two paths stay: with the shell and without (ADR-0130's). Both keep the same records, and the tests run both.
 - Tests: a scripted session where one program creates an object and the shell's open view shows it; a class DLL derived from `WPAbstract` loaded in the shell; a second shell refused; the timeout with a shell that does not answer; the calls without a shell, as today.
 - **Warpine's choices (unverified):** the program's name and place (`WPSHELL.EXE`, `C:\WARPINE\SHELL`); `WPSCLS.DLL`; the pipe `\PIPE\WARPINE\WPS` and its message format; the 5-s timeout; starting on demand; making every unmade recorded object at the start.
+
+## Addendum (2026-12-04): as implemented
+
+- **Who writes**: in the shell's process the host knows it is the shell (it created `\PIPE\WARPINE\WPS`, `SharedState::wps_shell`) and carries the `Win*Object` calls out itself on ADR-0130's records. The shell answers a request by making that call, then making, updating, freeing (`wpFree`) or opening (`wpOpen` / `wpViewObject`) the object with `libwps`. So every record write while the shell runs happens in one process, and the records keep one format with or without a shell.
+- **Threads**: the pipe's thread posts each request to the main thread's object window and waits on an event semaphore for the answer, so objects and their views live on the thread that reads the shell's messages. (Warpine runs a `WinSendMsg` to another thread's window on the sender's thread, which would have given the views to the pipe's thread.) An instance is disconnected only after the client closed its end, as `DosDisConnectNPipe` throws away an answer not yet read.
+- **The session** is the pipes' directory (ADR-0022): a program's children share it, and independent processes only when given the same `WARPINE_PIPE_DIR`. A program outside the shell's session works without it.
+- **Classes** (decision 7) need no message: `libwps` loads a registered class when an object of it is first asked for (`wrp_wps_find_class`).
+- **Not yet**: starting the shell on demand (decision 6). `DosExecPgm` would make the shell the caller's child with its output relayed to it; a detached start belongs with the login session's shell. Without a shell, `WinOpenObject` fails. `WinMoveObject`, `WinCopyObject` and `WinCreateShadow` are not implemented. A test with a shell that never answers is missing (the 5-s timeout is untested).
+- **Tests**: `samples/wps_dll_test` (a `WPAbstract` subclass in its own DLL over `WPSCLS.DLL`) and `samples/wps_shell_test` with `workplace_shell_process_carries_out_object_calls` (create, change, open, destroy through the shell; an object recorded before it started; a second shell refused; `/Q`).

@@ -42,6 +42,32 @@ const MAX_CLASSES: usize = 1024;
 /// `OBJCLASS`: `pNext`, `pszClassName`, `pszModName`.
 const OBJCLASS_SIZE: u32 = 12;
 
+/// The Workplace Shell process's pipe (ADR-0162): the process that creates
+/// it is the shell, and the others' `Win*Object` calls go through it.
+pub const WPS_PIPE: &str = "\\PIPE\\WARPINE\\WPS";
+/// How long a call waits for the shell (ADR-0162: as long as for a program
+/// reading its input, ADR-0052).
+const SHELL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// The requests (Warpine's own format, shared with `apps/wpshell`): the
+/// operation, two numbers, then four strings, each a 16-bit length and
+/// its bytes; the answer is one 32-bit number.
+const SHELL_CREATE: u32 = 1;
+const SHELL_SET_DATA: u32 = 2;
+const SHELL_DESTROY: u32 = 3;
+const SHELL_OPEN: u32 = 4;
+
+/// A request to the shell in its message format.
+fn shell_request(op: u32, a: u32, b: u32, strings: [&[u8]; 4]) -> Vec<u8> {
+    let mut msg = Vec::with_capacity(12 + strings.iter().map(|s| 2 + s.len()).sum::<usize>());
+    for v in [op, a, b] { msg.extend_from_slice(&v.to_le_bytes()); }
+    for s in strings {
+        // Each string is at most MAX_STRING bytes (wps_string).
+        msg.extend_from_slice(&(s.len().min(u16::MAX as usize) as u16).to_le_bytes());
+        msg.extend_from_slice(&s[..s.len().min(u16::MAX as usize)]);
+    }
+    msg
+}
+
 /// `WinCreateObject`'s flags (Warpine's values: the Reference names them
 /// without values).
 pub const CO_FAILIFEXISTS: u32 = 0;
@@ -317,6 +343,44 @@ impl Loader {
         self.guest_write_bytes(psz, &path).is_some() as u32
     }
 
+    /// Send a request to the Workplace Shell process and give its answer
+    /// (ADR-0162); `None` when this process is the shell or no shell runs,
+    /// so the call is carried out here (ADR-0130). A shell that does not
+    /// answer within [`SHELL_TIMEOUT`] makes the call fail (`Some(0)`).
+    fn shell_call(&self, op: u32, a: u32, b: u32, strings: [&[u8]; 4]) -> Option<u32> {
+        if self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) { return None; }
+        let path = self.shared.npipes.lock_or_recover().socket_path(WPS_PIPE).ok()?;
+        let deadline = std::time::Instant::now() + SHELL_TIMEOUT;
+        let late = || std::time::Instant::now() >= deadline || self.shutting_down();
+        let end = loop {
+            match super::npipe::open_client(&path, WPS_PIPE) {
+                Ok(c) => break c,
+                // Every instance busy: wait for one, up to the deadline.
+                Err(super::constants::ERROR_PIPE_BUSY) if !late() => std::thread::sleep(std::time::Duration::from_millis(10)),
+                Err(super::constants::ERROR_PIPE_BUSY) => return Some(0),
+                Err(_) => return None,
+            }
+        };
+        let conn = end.conn.clone();
+        let msg = shell_request(op, a, b, strings);
+        if conn.write(&msg, true, false, &late, &|_| false).is_err() { return Some(0); }
+        match conn.read(4, true, false, &late) {
+            Ok(out) if out.data.len() == 4 => Some(u32::from_le_bytes(out.data[..4].try_into().ok()?)),
+            _ => Some(0),
+        }
+    }
+
+    /// WinOpenObject(HOBJECT, ulView, fFlags) -> BOOL: a view of the object
+    /// opened (or surfaced) by the Workplace Shell process (ADR-0162):
+    /// `wpViewObject` with `fFlags`, else `wpOpen`, as the Reference says.
+    /// FALSE when no shell runs (TODO(unverified): the shell is not started
+    /// on demand yet) or in the shell itself, whose program opens views
+    /// through `libwps` directly.
+    pub fn win_open_object(&self, h: u32, view: u32, flags: u32) -> u32 {
+        if h == 0 { return 0; }
+        self.shell_call(SHELL_OPEN, h, view | if flags != 0 { 1 << 31 } else { 0 }, [b"", b"", b"", b""]).unwrap_or(0)
+    }
+
     /// WinCreateObject(pszClassName, pszTitle, pszSetupString, pszLocation,
     /// ulFlags) -> HOBJECT: a new object of the class, made when a process
     /// first asks for it (ADR-0130). An object ID in the setup string that
@@ -329,6 +393,8 @@ impl Loader {
     pub fn win_create_object(&self, p_class: u32, p_title: u32, p_setup: u32, _p_location: u32, flags: u32) -> u32 {
         let (Some(class), Some(title), Some(setup_string)) =
             (self.wps_string(p_class), self.wps_string(p_title), self.wps_string(p_setup)) else { return 0 };
+        let Some(location) = self.wps_string(_p_location) else { return 0 };
+        if let Some(h) = self.shell_call(SHELL_CREATE, flags, 0, [&class, &title, &setup_string, &location]) { return h; }
         let Some(record) = setup::new_record(&class) else { return 0 };
         // The title first, so the setup string's own TITLE (later) wins.
         let mut queued = Vec::new();
@@ -362,6 +428,7 @@ impl Loader {
     /// what was queued for it and its IDs; FALSE when there is none. A
     /// process that has it awake keeps its copy until it frees it.
     pub fn win_destroy_object(&self, h: u32) -> u32 {
+        if let Some(ok) = self.shell_call(SHELL_DESTROY, h, 0, [b"", b"", b"", b""]) { return ok; }
         self.with_wps_store(|s| s.destroy(h)) as u32
     }
 
@@ -370,6 +437,7 @@ impl Loader {
     /// process next asks for the object. FALSE when there is no object.
     pub fn win_set_object_data(&self, h: u32, p_setup: u32) -> u32 {
         let Some(setup_string) = self.wps_string(p_setup) else { return 0 };
+        if let Some(ok) = self.shell_call(SHELL_SET_DATA, h, 0, [&setup_string, b"", b"", b""]) { return ok; }
         self.with_wps_store(|s| s.stored(h) && s.queue(h, &setup_string)) as u32
     }
 
@@ -485,6 +553,32 @@ mod tests {
             c = l.guest_read::<u32>(c).unwrap();
         }
         list
+    }
+
+    /// A request to the Workplace Shell: the operation, two numbers, then
+    /// four strings with 16-bit lengths (apps/wpshell reads the same).
+    #[test]
+    fn shell_requests_have_their_format() {
+        let msg = shell_request(SHELL_CREATE, 2, 0, [b"Memo", b"T", b"", b"<WP_DESKTOP>"]);
+        let mut want = vec![1, 0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 4, 0];
+        want.extend_from_slice(b"Memo");
+        want.extend_from_slice(&[1, 0, b'T', 0, 0, 12, 0]);
+        want.extend_from_slice(b"<WP_DESKTOP>");
+        assert_eq!(msg, want);
+    }
+
+    /// Without a shell the calls are carried out here (ADR-0130), and
+    /// WinOpenObject, which needs one, fails; the shell's own process never
+    /// sends to itself.
+    #[test]
+    fn without_a_shell_the_calls_stay_here() {
+        let (l, _tmp) = loader();
+        assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None);
+        assert_eq!(l.win_open_object(0x0002_0001, 0, 0), 0);
+        l.shared.wps_shell.store(true, std::sync::atomic::Ordering::SeqCst);
+        assert_eq!(l.shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
+        let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
+        assert_ne!(l.win_create_object(class, 0, id, 0, CO_FAILIFEXISTS), 0, "recorded here");
     }
 
     /// WinRegisterObjectClass records a class and its DLL in the user

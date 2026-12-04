@@ -241,10 +241,12 @@ impl super::Loader {
             timeout: if timeout == 0 { npipe::DEFAULT_WAIT_MS } else { timeout },
         };
         let mode = EndMode { nowait: pipe_mode & NP_NOWAIT != 0, read_message: read_bits == 1 };
+        let shell = spec.name.eq_ignore_ascii_case(super::pmwp_objects::WPS_PIPE);
         let inst = match self.shared.npipes.lock_or_recover().create(spec, mode) {
             Ok(i) => i,
             Err(e) => return e,
         };
+        if shell { self.shared.wps_shell.store(true, Ordering::SeqCst); }
         let h = self.add_pipe_handle(PipeHandle {
             obj: PipeObject::Server(inst),
             fh_state: server_fh_state(open_mode),
