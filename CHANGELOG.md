@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.27] - 2026-12-04
+
+Version 0.0.26 (below) was prepared on 2026-12-03 but never tagged or published; its changes are first released here.
+
 ### Added
 
 - **`ci/measure_smoothness.sh`**: frame-interval percentiles, missed refreshes and input-to-present latency of drag, resize, scroll and typing scenarios on a real display; the GUI script's `step MS` command for mouse-rate moves.
