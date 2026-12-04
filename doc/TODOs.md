@@ -73,7 +73,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] Smoothness (ADR-0052 addendum; `ci/measure_smoothness.sh`): a debug build scrolls an MLE by the wheel at about 25-ms frames (a release build keeps up); idle CPU; damage smaller than a window; a moved window's old and new rectangles damaged apart; a shared glyph atlas if profiling asks for it. HiDPI: ADR-0159.
-- [ ] **GPU composition** through SDL3's renderer. (The modern theme is dropped: one look, ADR-0157.)
+- [ ] **GPU composition in the desktop server** (ADR-0161): one texture per pixmap drawn as quads, a memory budget, texture code shared with `LayeredCompositor`. (The modern theme is dropped: one look, ADR-0157.)
 
 ## Desktop integration
 

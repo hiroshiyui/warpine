@@ -75,6 +75,7 @@ The desktop of a session belongs to a separate process: the same binary run as `
 - **Moves.** Pointer moves waiting in the server are merged.
 - **Drags.** A drag (`DrgDrag`) takes over the pointer input still queued, as its loop is fed by the drag channel.
 - **Stalled programs.** A client that does not read an event within `INPUT_STALL` (5 s, Warpine's choice) is marked unresponsive, and input goes past it until it answers again.
+- **Amended by ADR-0161:** on a real display the server composites on the GPU, one texture per pixmap drawn as quads (not yet implemented).
 - **Amended by ADR-0160:** events for a program go to it while earlier ones are unread (up to 64), and an event for another program waits only behind an unread button, key, text or drop.
 
 ### Activation and stacking
