@@ -1,0 +1,44 @@
+# ADR-0159: HiDPI with density-independent pels (dp) and a text scale (sp)
+
+- **Status:** Accepted (not yet implemented; `~/.claude/plans/hidpi-dp-sp.md`)
+- **Date:** 2026-12-04
+- **Sources:** Android's [density-independent pixels and scale-independent pixels](https://developer.android.com/training/multiscreen/screendensities); SDL3's per-display content scale
+
+## Context
+
+Warpine draws one host pixel per OS/2 pel. On a HiDPI display (2× or 1.5× laptops), windows, text and controls come out tiny.
+
+Android solves the same problem with two units:
+- **dp** (density-independent pixels): layout units that become `dp × density` device pixels;
+- **sp** (scale-independent pixels): dp further scaled by the user's text-size preference.
+
+OS/2 programs work in pels and assume one pel is one screen pixel: `SV_CXSCREEN`, window positions, GPI coordinates and bitmaps are all in pels. Dialogs are laid out in dialog units, derived from the system font's average character size, so they already follow the font's size. `DevQueryCaps` reports the display's resolution.
+
+The user chose the design below on 2026-12-04, from options with the trade-offs laid out.
+
+## Decision
+
+1. **The OS/2 pel is the dp.** Programs keep working in pels, and nothing in their coordinates changes:
+   - `SV_CXSCREEN`/`SV_CYSCREEN` are the screen's size in pels, the host size divided by the scale.
+   - Warpine draws each pel as `scale` host pixels.
+2. **The scale comes from the display, with overrides:**
+   - by default, SDL's content scale of the display the session starts on;
+   - `WARPINE_SCALE` sets the dp scale, and `WARPINE_TEXT_SCALE` the sp text scale on top of it;
+   - tests and CI pin both to 1.
+3. **Fractional scales, snapped.** Any scale is allowed: 1, 1.25, 1.5, 1.75, 2 and so on.
+   - Shapes, text and Warpine's own vector drawing (outlines, anti-aliased discs and strokes) scale smoothly.
+   - One-pel lines, bevels, frames, focus marks and the stipple snap to whole host pixels. A one-pel line becomes `round(scale)` pixels, at least 1, so bevels stay crisp.
+   - Guest bitmaps and pointers are scaled, smoothly at fractional scales.
+   - Icons from the Breeze assets are rasterised at the scaled size where their sources allow.
+4. **One scale per session.** The session's desktop server fixes the dp and sp scales when it starts, and every program and window of the session uses them. Moving a window to a display of another density keeps the session's scale. Per-display scales would make surfaces, the desktop protocol and input mapping handle changing scales; they are not done.
+5. **What programs see:**
+   - **dp:** logical pels, plus a true resolution. `DevQueryCaps` (`CAPS_HORIZONTAL_RESOLUTION` and its font-resolution counterparts) reports 96 × scale dpi, so a DPI-aware program can choose sharper bitmaps; others are unaffected.
+   - **sp:** a larger system font. The text scale multiplies the system font's size, so `FONTMETRICS`, `GpiQueryTextBox` and dialog units follow it, and dialogs grow with their text, as with a larger system font on OS/2. Fonts a program chooses by point size scale with the resolution it is told.
+6. **Input.** Pointer positions are converted from host pixels to pels in one place, the input path, before hit-testing or delivery. Results are rounded to the pel under the pointer.
+
+## Consequences
+
+- Surfaces are allocated in host pixels, `MAX_SURFACE_DIM` applies to host pixels, and the desktop protocol carries the session's scales when a client connects (a protocol version bump).
+- Every drawing path takes the scale: the surface rasteriser (`DrawOp` in pels, drawn in host pixels), fonts (`FontSpec` px × scale), chrome, menus, controls and the compositors. Golden pictures are kept at scale 1, with added tests at 1.5 and 2.
+- Text sizes at scale ≠ 1 change hinting choices: ADR-0158's 32-px limit applies to host pixels.
+- Warpine's choices (unverified): the 96-dpi base, the rounding of snapped lines, the smooth scaling of guest bitmaps, and the session-wide scale.

@@ -78,6 +78,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
+- [ ] **HiDPI (ADR-0159):** OS/2 pels as density-independent pels drawn at the display's scale (`WARPINE_SCALE`), and a text scale for the system font (`WARPINE_TEXT_SCALE`); fractional scales with snapped lines, one per session, `DevQueryCaps` at 96 × scale dpi. Steps in the ADR's plan.
 - [ ] **The assets pack** (ADR-0141, ADR-0147; Breeze icons and pointers with 16 × 16 forms and the animated wait pointer, Warpine's alarm sounds): the other animated Breeze cursors (`progress`) if a pointer needs them; user-chosen themes and sound schemes (a later ADR).
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
