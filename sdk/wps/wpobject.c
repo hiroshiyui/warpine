@@ -1242,6 +1242,68 @@ static void open_view_items( HWND menu, ULONG flags )
     if( flags & CTXT_CLOSE ) insert_item( menu, MIT_END, WPMENUID_CLOSE, MIS_TEXT, NULLHANDLE, "C~lose" );
 }
 
+/* A folder's menu bar (MENU_FOLDERMENUBAR: Folder, Edit, View, Selected,
+ * Help) or one of its pull-downs. The items and their order are Warpine's
+ * own; the pull-downs' names are the Reference's menu types. */
+static void pulldown_items( HWND menu, ULONG type )
+{
+    static const ULONG       view_ids[] = { WPMENUID_ICON, WPMENUID_TREE, WPMENUID_DETAILS };
+    static const char *const view_texts[] = { "~Icon view", "~Tree view", "~Details view" };
+    switch( type ) {
+    case MENU_FOLDERPULLDOWN:
+        insert_submenu( menu, WPMENUID_OPEN, "~Open as", view_ids, view_texts, 3 );
+        insert_item( menu, MIT_END, WPMENUID_PROPERTIES, MIS_TEXT, NULLHANDLE, "~Settings" );
+        insert_item( menu, MIT_END, WPMENUID_REFRESH, MIS_TEXT, NULLHANDLE, "~Refresh now" );
+        insert_item( menu, MIT_END, WPMENUID_CLOSE, MIS_TEXT, NULLHANDLE, "C~lose" );
+        break;
+    case MENU_EDITPULLDOWN:
+        insert_item( menu, MIT_END, WPMENUID_SELALL, MIS_TEXT, NULLHANDLE, "Select ~all" );
+        insert_item( menu, MIT_END, WPMENUID_DESELALL, MIS_TEXT, NULLHANDLE, "~Deselect all" );
+        break;
+    case MENU_VIEWPULLDOWN:
+        insert_item( menu, MIT_END, WPMENUID_ICON, MIS_TEXT, NULLHANDLE, "~Icon view" );
+        insert_item( menu, MIT_END, WPMENUID_TREE, MIS_TEXT, NULLHANDLE, "~Tree view" );
+        insert_item( menu, MIT_END, WPMENUID_DETAILS, MIS_TEXT, NULLHANDLE, "~Details view" );
+        insert_item( menu, MIT_END, 0, MIS_SEPARATOR, NULLHANDLE, NULL );
+        insert_item( menu, MIT_END, WPMENUID_SORT, MIS_TEXT, NULLHANDLE, "~Sort" );
+        insert_item( menu, MIT_END, WPMENUID_ARRANGE, MIS_TEXT, NULLHANDLE, "~Arrange" );
+        break;
+    case MENU_SELECTEDPULLDOWN: {
+        static const ULONG ids[] = { WPMENUID_OPEN, WPMENUID_PROPERTIES, WPMENUID_DELETE };
+        static const char *const texts[] = { "~Open", "~Settings", "~Delete" };
+        size_t i;
+        for( i = 0; i < sizeof( ids ) / sizeof( ids[0] ); i++ )
+            insert_item( menu, MIT_END, WRP_WPS_SELECTED_BASE + ids[i], MIS_TEXT, NULLHANDLE, texts[i] );
+        break;
+    }
+    case MENU_HELPPULLDOWN:
+        insert_item( menu, MIT_END, WPMENUID_HELPINDEX, MIS_TEXT, NULLHANDLE, "Help ~index" );
+        insert_item( menu, MIT_END, WPMENUID_EXTENDEDHELP, MIS_TEXT, NULLHANDLE, "~General help" );
+        break;
+    }
+}
+
+BOOL wrp_wps_folder_menu( HWND menu, ULONG type )
+{
+    static const struct { ULONG type; const char *text; } bar[] = {
+        { MENU_FOLDERPULLDOWN, "~Folder" }, { MENU_EDITPULLDOWN, "~Edit" }, { MENU_VIEWPULLDOWN, "~View" },
+        { MENU_SELECTEDPULLDOWN, "~Selected" }, { MENU_HELPPULLDOWN, "~Help" },
+    };
+    size_t i;
+    if( type != MENU_FOLDERMENUBAR ) {
+        pulldown_items( menu, type );
+        return( TRUE );
+    }
+    for( i = 0; i < sizeof( bar ) / sizeof( bar[0] ); i++ ) {
+        HWND sub = WinCreateMenu( menu, NULL );
+        if( !sub ) return( FALSE );
+        pulldown_items( sub, bar[i].type );
+        /* The pull-downs' own ids, from 0x4F00 (Warpine's own). */
+        if( !insert_item( menu, MIT_END, 0x4F00 + bar[i].type, MIS_TEXT | MIS_SUBMENU, sub, bar[i].text ) ) return( FALSE );
+    }
+    return( TRUE );
+}
+
 SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, HWND hwndClient, PPOINTL ptlPopupPt,
                                             ULONG ulMenuType, ULONG ulReserved )
 {
@@ -1252,10 +1314,17 @@ SOM_Scope HWND SOMLINK wpobj_wpDisplayMenu( WPObject *somSelf, HWND hwndOwner, H
     (void)ulReserved;
     /* The object's pop-up menu, also as the title bar's pull-down; a
      * folder's open-view menu. */
+    BOOL   folder = _somIsA( somSelf, _WPFolder );
     if( type != MENU_OBJECTPOPUP && type != MENU_TITLEBARPULLDOWN
-        && !( type == MENU_OPENVIEWPOPUP && _somIsA( somSelf, _WPFolder ) ) ) return( NULLHANDLE );
+        && !( type == MENU_OPENVIEWPOPUP && folder )
+        && !( type >= MENU_FOLDERMENUBAR && type <= MENU_HELPPULLDOWN && folder ) ) return( NULLHANDLE );
     if( !( menu = WinCreateMenu( HWND_DESKTOP, NULL ) ) ) return( NULLHANDLE );
-    if( type == MENU_OPENVIEWPOPUP ) {
+    if( type >= MENU_FOLDERMENUBAR && type <= MENU_HELPPULLDOWN ) {
+        /* A folder's menu bar or a pull-down of it: built, not shown. */
+        if( type == MENU_FOLDERMENUBAR ) WinSetWindowBits( menu, QWL_STYLE, MS_ACTIONBAR, MS_ACTIONBAR );
+        if( !wrp_wps_folder_menu( menu, type ) ) { WinDestroyWindow( menu ); return( NULLHANDLE ); }
+        return( menu );
+    } else if( type == MENU_OPENVIEWPOPUP ) {
         flags = CTXT_OPEN | CTXT_REFRESH | CTXT_ARRANGE | CTXT_SORT | CTXT_SELECT;
         if( _wpFindUseItem( somSelf, USAGE_OPENVIEW, NULL ) ) flags |= CTXT_CLOSE;
         open_view_items( menu, _wpFilterPopupMenu( somSelf, flags, NULLHANDLE, FALSE ) );

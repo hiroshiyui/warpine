@@ -1693,6 +1693,64 @@ static void sort_page_checks( HAB hab )
     check( "wpDelete: the sort folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSSORT" ) );
 }
 
+/* A folder's menu bar (MENUBAR=, wpSetMenuBarVisibility): off by default;
+ * on, its views show Folder, Edit, View, Selected and Help, Edit's Select
+ * all selects every record, and the Selected pull-down's Settings opens
+ * the selected object's Settings view. */
+static void menu_bar_checks( HAB hab )
+{
+    char            full[CCHMAXPATH], text[32];
+    WPFolder       *dir;
+    WPObject       *a;
+    HWND            frame, bar, client, cnr, menu;
+    PMINIRECORDCORE r;
+    int             selected = 0;
+    DosCreateDir( "WPSBAR", NULL );
+    make_file( "WPSBAR\\a.txt", "a" );
+    make_file( "WPSBAR\\b.txt", "b" );
+    DosQueryPathInfo( "WPSBAR", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    dir = _wpclsQueryFolder( _WPObject, full, FALSE );
+    if( !dir ) { check( "menu bar: a folder", FALSE ); return; }
+    frame = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    check( "wpQueryMenuBarVisibility: off by default, no menu bar in the view",
+           _wpQueryMenuBarVisibility( dir ) == MENUBAR_OFF && frame && !WinWindowFromID( frame, FID_MENU ) );
+    _wpClose( dir );
+    check( "MENUBAR=YES", _wpSetup( dir, "MENUBAR=YES" ) && _wpQueryMenuBarVisibility( dir ) == MENUBAR_ON );
+    frame = _wpOpen( dir, NULLHANDLE, OPEN_CONTENTS, 0 );
+    bar = frame ? WinWindowFromID( frame, FID_MENU ) : NULLHANDLE;
+    text[0] = '\0';
+    if( bar ) WinSendMsg( bar, MM_QUERYITEMTEXT, MPFROM2SHORT( 0x4F00 + MENU_SELECTEDPULLDOWN, sizeof( text ) ), MPFROMP( text ) );
+    check( "the view's menu bar: Folder, Edit, View, Selected and Help",
+           bar && (LONG)WinSendMsg( bar, MM_QUERYITEMCOUNT, 0, 0 ) == 5 && strcmp( text, "~Selected" ) == 0 );
+    menu = _wpDisplayMenu( (WPObject *)dir, NULLHANDLE, NULLHANDLE, NULL, MENU_VIEWPULLDOWN | MENU_NODISPLAY, 0 );
+    check( "wpDisplayMenu: the View pull-down", menu && (LONG)WinSendMsg( menu, MM_QUERYITEMCOUNT, 0, 0 ) == 6
+           && WinSendMsg( menu, MM_ISITEMVALID, MPFROM2SHORT( WPMENUID_DETAILS, FALSE ), 0 ) );
+    if( menu ) WinDestroyWindow( menu );
+    client = frame ? WinWindowFromID( frame, FID_CLIENT ) : NULLHANDLE;
+    cnr = client ? WinWindowFromID( client, 1 ) : NULLHANDLE;
+    if( client ) WinSendMsg( client, WM_COMMAND, MPFROMSHORT( WPMENUID_SELALL ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    for( r = cnr ? (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_SELECTED ) ) : NULL;
+         r && r != (PMINIRECORDCORE)-1;
+         r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMP( r ), MPFROMSHORT( CRA_SELECTED ) ) ) selected++;
+    check( "Edit, Select all: every record selected", selected == 2 );
+    if( client ) WinSendMsg( client, WM_COMMAND, MPFROMSHORT( WPMENUID_DESELALL ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    DosQueryPathInfo( "WPSBAR\\a.txt", FIL_QUERYFULLNAME, full, sizeof( full ) );
+    a = _wpclsQueryObjectFromPath( _WPFileSystem, full );
+    check( "wpDisplayMenu: no folder pull-down for an object that is no folder",
+           a && !_wpDisplayMenu( a, NULLHANDLE, NULLHANDLE, NULL, MENU_EDITPULLDOWN | MENU_NODISPLAY, 0 ) );
+    r = cnr ? (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORD, 0, MPFROM2SHORT( CMA_FIRST, CMA_ITEMORDER ) ) : NULL;
+    if( r && r != (PMINIRECORDCORE)-1 ) WinSendMsg( cnr, CM_SETRECORDEMPHASIS, MPFROMP( r ), MPFROM2SHORT( TRUE, CRA_SELECTED ) );
+    if( client ) WinSendMsg( client, WM_COMMAND, MPFROMSHORT( 0x5000 + WPMENUID_PROPERTIES ), MPFROM2SHORT( CMDSRC_MENU, FALSE ) );
+    pump( hab );
+    check( "Selected, Settings: the selected object's Settings view", a && _wpFindUseItem( a, USAGE_OPENVIEW, NULL ) != NULL );
+    if( a ) { _wpClose( a ); _wpUnlockObject( a ); }
+    _wpClose( dir );
+    check( "wpSetMenuBarVisibility: MENUBAR_DEFAULT is off, a bad value refused",
+           _wpSetMenuBarVisibility( dir, MENUBAR_DEFAULT ) && _wpQueryMenuBarVisibility( dir ) == MENUBAR_OFF
+           && !_wpSetMenuBarVisibility( dir, 7 ) );
+    check( "wpDelete: the menu bar folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSBAR" ) );
+}
+
 /* A data file's File pages (physical name and subject; dates and sizes;
  * comments and flags, kept in .SUBJECT, .COMMENTS and the attributes) and
  * the General page's Template box. */
@@ -1765,6 +1823,7 @@ static void settings_checks( void )
     program_page_checks( hab );
     sort_page_checks( hab );
     file_page_checks( hab );
+    menu_bar_checks( hab );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
 }

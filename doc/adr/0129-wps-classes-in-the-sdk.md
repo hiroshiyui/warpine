@@ -323,3 +323,11 @@ Pop-up menus can now open cascades (ADR-0052 addendum), so:
 - A `WPDisk` takes `DRIVENUM=n` (the Reference's key), keeps its drive in its saved state, and answers `wpQueryLogicalDrive` and `wpQueryRootFolder`. Opening it opens its root folder in the view asked for (`OPEN_DEFAULT` as `OPEN_CONTENTS`); its Settings view stays its own.
 - `wpclsQueryObjectFromPath` gives a drive's root directory (`X:\`) the class `WPRootFolder` unless its saved state names another.
 - **Warpine's own (unverified)**: the disks' object IDs `<WRP_DRIVE_X>`, by which the Drives folder finds a drive's disk again; the titles "Drive X"; the class title "Disk"; a disk's default view `OPEN_CONTENTS`; a disk listed in the folder staying locked while listed. Not yet: the disks' own pages and menu items (Check disk, Format, Eject, Lock), `wpQueryDisk`, a disk on the desktop for a removable drive, and a Drives folder made before this class existed (a plain `WPFolder`) staying one.
+
+## Addendum (2026-12-04): the folder menu bar
+
+The *Workplace Shell Programming Reference*'s Warp 4 folder menu bar: `wpQueryMenuBarVisibility` / `wpSetMenuBarVisibility` (`MENUBAR_ON`, `MENUBAR_OFF`, `MENUBAR_DEFAULT`), the `MENUBAR=YES|NO` setup key, and `wpDisplayMenu`'s `MENU_FOLDERMENUBAR`, `MENU_FOLDERPULLDOWN`, `MENU_EDITPULLDOWN`, `MENU_VIEWPULLDOWN`, `MENU_SELECTEDPULLDOWN` and `MENU_HELPPULLDOWN`.
+
+- A folder whose menu bar is on gives each view it opens a menu bar (`FID_MENU`, `WM_UPDATEFRAME` with `FCF_MENU`): Folder (Open as, Settings, Refresh now, Close), Edit (Select all, Deselect all), View (the three views, Sort, Arrange), Selected (Open, Settings, Delete) and Help (Help index, General help). The setting is kept with the folder's state.
+- The view's commands go to the folder (`wpMenuItemSelected`), except the Selected pull-down's, which go to every object selected in the view. Those items carry their command plus `0x5000`, so the view tells them apart.
+- **Warpine's own (unverified)**: the `MENUBAR_*` values (0, 1, 2); `MENUBAR_DEFAULT` meaning off; off as the default (OS/2 Warp 4 follows a system-wide setting, and Warpine keeps Warp 3's views); the pull-downs' items and their order; the Selected items' `0x5000` offset and the bar items' ids from `0x4F00`.

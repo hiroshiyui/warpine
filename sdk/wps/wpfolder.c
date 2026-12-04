@@ -529,6 +529,10 @@ static MRESULT view_drag( WPFolder *folder, HWND cnr, USHORT code, PCNRDRAGINFO 
     return( mr );
 }
 
+/* The menu bar of a view (below, with the folder's menu methods). */
+static void attach_menu_bar( HWND frame );
+static BOOL selected_command( HWND frame, ULONG id );
+
 static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     WPFolder *folder = (WPFolder *)WinQueryWindowULong( hwnd, QW_FOLDER );
@@ -568,8 +572,14 @@ static MRESULT EXPENTRY folder_view_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPAR
         break;
     case WM_COMMAND: {
         WPObject *obj = (WPObject *)WinQueryWindowULong( hwnd, QW_MENU_OBJ );
+        HWND      frame = WinQueryWindow( hwnd, QW_PARENT );
+        ULONG     id = SHORT1FROMMP( mp1 );
         WinSetWindowULong( hwnd, QW_MENU_OBJ, 0 );
-        if( obj ) _wpMenuItemSelected( obj, WinQueryWindow( hwnd, QW_PARENT ), SHORT1FROMMP( mp1 ) );
+        if( obj ) _wpMenuItemSelected( obj, frame, id );
+        /* The menu bar's: the Selected pull-down's to the selected
+         * objects, the others to the folder. */
+        else if( id >= WRP_WPS_SELECTED_BASE && id < WRP_WPS_SELECTED_BASE + 0x100 ) selected_command( frame, id - WRP_WPS_SELECTED_BASE );
+        else if( folder ) _wpMenuItemSelected( (WPObject *)folder, frame, id );
         return( 0 );
     }
     case WM_CLOSE: {
@@ -668,6 +678,7 @@ static void details_columns( HWND cnr )
 #define FLDR_CLASS          "WPFolder"
 #define FLDR_KEY_SORTFIELD  1
 #define FLDR_KEY_ALWAYSSORT 2
+#define FLDR_KEY_MENUBAR    3
 #define SORTABLE ( CFA_STRING | CFA_ULONG | CFA_DATE | CFA_TIME )
 
 static struct { PSZ title; ULONG offset; ULONG type; } sort_table[WRP_WPS_SORT_FIELDS_MAX];
@@ -863,6 +874,11 @@ SOM_Scope BOOL SOMLINK wpfo_wpSetup( WPFolder *somSelf, PSZ pszSetupString )
         index = (ULONG)atol( value );
     }
     if( index != _sortField || always != _alwaysSort ) wrp_wps_set_folder_sort( somSelf, index, always );
+    cb = sizeof( value );
+    if( _wpScanSetupString( somSelf, pszSetupString, "MENUBAR", value, &cb ) ) {
+        if( !stricmp( value, "YES" ) ) _wpSetMenuBarVisibility( somSelf, MENUBAR_ON );
+        else if( !stricmp( value, "NO" ) ) _wpSetMenuBarVisibility( somSelf, MENUBAR_OFF );
+    }
     return( TRUE );
 }
 
@@ -871,7 +887,8 @@ SOM_Scope BOOL SOMLINK wpfo_wpSaveState( WPFolder *somSelf )
     WPFolderData *somThis = WPFolderGetData( somSelf );
     return( WPFolder_parent_WPFileSystem_wpSaveState( somSelf )
             && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, _sortField )
-            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort ) );
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, _alwaysSort )
+            && _wpSaveLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, _menuBar ) );
 }
 
 SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved )
@@ -882,6 +899,7 @@ SOM_Scope BOOL SOMLINK wpfo_wpRestoreState( WPFolder *somSelf, ULONG ulReserved 
     know_sort_fields();
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_SORTFIELD, &v ) && v < sort_count ) _sortField = v;
     if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_ALWAYSSORT, &v ) ) _alwaysSort = v != 0;
+    if( _wpRestoreLong( somSelf, FLDR_CLASS, FLDR_KEY_MENUBAR, &v ) ) _menuBar = v == MENUBAR_ON;
     return( TRUE );
 }
 
@@ -1030,6 +1048,7 @@ SOM_Scope HWND SOMLINK wpfo_wpOpen( WPFolder *somSelf, HWND hwndCnr, ULONG ulVie
     v->handle = frame;
     v->hwndCnr = cnr;
     _wpAddToObjUseList( somSelf, u );
+    if( _wpQueryMenuBarVisibility( somSelf ) == MENUBAR_ON ) attach_menu_bar( frame );
     _wpRegisterView( somSelf, frame, name );
     wrp_wps_view_frame( somSelf, frame );
     WinShowWindow( frame, TRUE );
@@ -1069,6 +1088,51 @@ static void refresh_views( WPFolder *somSelf )
 /* A folder's open-view items (wpDisplayMenu's MENU_OPENVIEWPOPUP); the
  * rest are WPObject's. `hwndFrame` is the view's frame (NULLHANDLE: the
  * folder's first open view). */
+/* ---- The menu bar (MENUBAR=, wpSetMenuBarVisibility) ---- */
+
+/* Off unless set (TODO(unverified): OS/2 Warp 4 follows a system-wide
+ * setting; Warpine keeps Warp 3's views without one). */
+SOM_Scope ULONG SOMLINK wpfo_wpQueryMenuBarVisibility( WPFolder *somSelf )
+{
+    return( WPFolderGetData( somSelf )->menuBar ? MENUBAR_ON : MENUBAR_OFF );
+}
+
+SOM_Scope BOOL SOMLINK wpfo_wpSetMenuBarVisibility( WPFolder *somSelf, ULONG ulVisibility )
+{
+    if( ulVisibility != MENUBAR_ON && ulVisibility != MENUBAR_OFF && ulVisibility != MENUBAR_DEFAULT ) return( FALSE );
+    WPFolderGetData( somSelf )->menuBar = ulVisibility == MENUBAR_ON;
+    _wpSaveDeferred( somSelf );
+    return( TRUE );
+}
+
+/* A view's menu bar (FID_MENU): the folder's menu bar items, the frame
+ * told it has one. */
+static void attach_menu_bar( HWND frame )
+{
+    HWND bar = WinCreateMenu( frame, NULL );
+    if( !bar ) return;
+    WinSetWindowBits( bar, QWL_STYLE, MS_ACTIONBAR, MS_ACTIONBAR );
+    WinSetWindowUShort( bar, QWS_ID, FID_MENU );
+    if( !wrp_wps_folder_menu( bar, MENU_FOLDERMENUBAR ) ) { WinDestroyWindow( bar ); return; }
+    WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_MENU ), 0 );
+}
+
+/* A command of the Selected pull-down: to every selected object of the
+ * view; TRUE when one took it. */
+static BOOL selected_command( HWND frame, ULONG id )
+{
+    HWND            cnr = view_cnr( WinWindowFromID( frame, FID_CLIENT ) );
+    PMINIRECORDCORE r;
+    BOOL            any = FALSE;
+    if( !cnr ) return( FALSE );
+    for( r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMLONG( CMA_FIRST ), MPFROMSHORT( CRA_SELECTED ) );
+         r && r != (PMINIRECORDCORE)-1;
+         r = (PMINIRECORDCORE)WinSendMsg( cnr, CM_QUERYRECORDEMPHASIS, MPFROMP( r ), MPFROMSHORT( CRA_SELECTED ) ) ) {
+        any = _wpMenuItemSelected( (WPObject *)OBJECT_FROM_PREC( r ), frame, id ) || any;
+    }
+    return( any );
+}
+
 SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFrame, ULONG ulMenuId )
 {
     HWND            cnr;

@@ -17,6 +17,11 @@
 
 interface M_WPFolder;
 
+// wpQueryMenuBarVisibility / wpSetMenuBarVisibility (the values are
+// Warpine's own).
+const unsigned long MENUBAR_OFF     = 0;
+const unsigned long MENUBAR_ON      = 1;
+const unsigned long MENUBAR_DEFAULT = 2;
 // wpQueryContent's options.
 const unsigned long QC_FIRST = 0;
 const unsigned long QC_NEXT  = 1;
@@ -66,6 +71,12 @@ interface WPFolder : WPFileSystem
     // A new sort, applied to the open views at once.
     ULONG wpAddFolderSortPage(in HWND hwndNotebook);
     // The Sort page: the field to sort by and "Always maintain sort order".
+    ULONG wpQueryMenuBarVisibility();
+    // MENUBAR_ON when the folder's views show a menu bar (Folder, Edit,
+    // View, Selected, Help), else MENUBAR_OFF.
+    BOOL wpSetMenuBarVisibility(in ULONG ulVisibility);
+    // MENUBAR_ON, MENUBAR_OFF, or MENUBAR_DEFAULT (off); views opened
+    // from then on follow it. Kept with the state (MENUBAR=YES / NO).
 
 #ifdef __SOMIDL__
     implementation {
@@ -73,7 +84,8 @@ interface WPFolder : WPFileSystem
                       wpContainsFolders, wpDeleteContents, wpQueryFldrFlags,
                       wpInitIconPosData, wpFreeIconPosData, wpStoreIconPosData,
                       wpQueryIconPosition, wpQueryNextIconPos, wpSetNextIconPos,
-                      wpQueryFldrSort, wpSetFldrSort, wpAddFolderSortPage;
+                      wpQueryFldrSort, wpSetFldrSort, wpAddFolderSortPage,
+                      wpQueryMenuBarVisibility, wpSetMenuBarVisibility;
         callstyle = oidl;
         filestem = wpfolder;
         functionprefix = wpfo_;
@@ -92,6 +104,7 @@ interface WPFolder : WPFileSystem
         ULONG sortField;
         BOOL alwaysSort;
         PVOID sortInfo;
+        ULONG menuBar;
         wpSetup: override;
         wpSaveState: override;
         wpRestoreState: override;

@@ -152,6 +152,13 @@ SOMClass *wrp_wps_find_class( const char *name );
  * number out of range. */
 WPObject *wrp_wps_disk_object( ULONG drive, WPFolder *drives );
 
+/* A folder's menu bar and its pull-downs (wpobject.c): the items of
+ * `type` (MENU_FOLDERMENUBAR, or one of the pull-downs) into `menu`. The
+ * Selected pull-down's items are the selected objects' commands with
+ * WRP_WPS_SELECTED_BASE added, so a view tells them from the folder's. */
+#define WRP_WPS_SELECTED_BASE 0x5000UL
+BOOL wrp_wps_folder_menu( HWND menu, ULONG type );
+
 /* A stored object awakened from the user profile (wpabstract.c); NULL
  * when there is none, or its class is not registered. */
 WPObject *wrp_wps_awaken( HOBJECT h );
