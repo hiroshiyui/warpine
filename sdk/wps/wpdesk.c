@@ -35,6 +35,12 @@ SOM_Scope BOOL SOMLINK wpdk_wpIsCurrentDesktop( WPDesktop *somSelf )
     return( same_name( path, want ) );
 }
 
+SOM_Scope HPOINTER SOMLINK wpdkM_wpclsQueryIcon( M_WPDesktop *somSelf )
+{
+    (void)somSelf;
+    return( wrp_wps_library_icon( "user-desktop", SPTR_FOLDER ) );
+}
+
 SOM_Scope PSZ SOMLINK wpdkM_wpclsQueryTitle( M_WPDesktop *somSelf )
 {
     (void)somSelf;

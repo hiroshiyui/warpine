@@ -37,6 +37,7 @@ interface M_WPDesktop : M_WPFolder
         callstyle = oidl;
         filestem = wpdesk;
         functionprefix = wpdkM_;
+        wpclsQueryIcon: override;
         majorversion = 1;
         minorversion = 2;
         wpclsQueryTitle: override;

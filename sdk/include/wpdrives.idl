@@ -31,6 +31,7 @@ interface M_WPDrives : M_WPFolder
         callstyle = oidl;
         filestem = wpdrives;
         functionprefix = wpdrM_;
+        wpclsQueryIcon: override;
         wpclsQueryTitle: override;
     };
 #endif

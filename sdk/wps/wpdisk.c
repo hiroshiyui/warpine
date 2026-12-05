@@ -236,6 +236,12 @@ SOM_Scope BOOL SOMLINK wpds_wpMenuItemSelected( WPDisk *somSelf, HWND hwndFrame,
     return( TRUE );
 }
 
+SOM_Scope HPOINTER SOMLINK wpdsM_wpclsQueryIcon( M_WPDisk *somSelf )
+{
+    (void)somSelf;
+    return( wrp_wps_library_icon( "drive-harddisk", SPTR_FOLDER ) );
+}
+
 SOM_Scope PSZ SOMLINK wpdsM_wpclsQueryTitle( M_WPDisk *somSelf )
 {
     (void)somSelf;

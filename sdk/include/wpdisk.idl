@@ -69,6 +69,7 @@ interface M_WPDisk : M_WPAbstract
         callstyle = oidl;
         filestem = wpdisk;
         functionprefix = wpdsM_;
+        wpclsQueryIcon: override;
         wpclsQueryTitle: override;
         wpclsQueryDefaultView: override;
     };

@@ -1168,6 +1168,13 @@ SOM_Scope BOOL SOMLINK wpfo_wpMenuItemSelected( WPFolder *somSelf, HWND hwndFram
 /* ---- M_WPFolder ---- */
 
 /* The title the Reference gives the class's template. */
+/* Folders show Breeze's folder (ADR-0164). */
+SOM_Scope HPOINTER SOMLINK wpfoM_wpclsQueryIcon( M_WPFolder *somSelf )
+{
+    (void)somSelf;
+    return( wrp_wps_library_icon( "folder", SPTR_FOLDER ) );
+}
+
 SOM_Scope PSZ SOMLINK wpfoM_wpclsQueryTitle( M_WPFolder *somSelf )
 {
     (void)somSelf;

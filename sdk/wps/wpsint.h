@@ -203,4 +203,17 @@ ULONG wrp_wps_store_write( WPObject *obj, unsigned char *buf, ULONG cap );
  * when the part is not well formed. */
 BOOL  wrp_wps_store_read( WPObject *obj, const unsigned char *buf, ULONG len );
 
+/* Icons from Warpine's icon library (ADR-0164). */
+/* Icon `name` (a Breeze name) of the library, through WrpLoadIcon, made
+ * once per process and kept (never destroyed: at most WRP_WPS_MAX_ICONS
+ * names); the system pointer `sptr` when the library lacks it. */
+#define WRP_WPS_MAX_ICONS 64
+HPOINTER    wrp_wps_library_icon( const char *name, ULONG sptr );
+/* The icon set on the object itself (wpSetIcon, ICONFILE …), NULLHANDLE
+ * when it has none and shows its class's. */
+HPOINTER    wrp_wps_own_icon( WPObject *obj );
+/* The library icon of a file named `name`, by its extension; NULL for an
+ * extension the table does not know (Warpine's table, unverified). */
+const char *wrp_wps_file_icon_name( const char *name );
+
 #endif

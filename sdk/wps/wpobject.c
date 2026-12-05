@@ -1040,6 +1040,59 @@ SOM_Scope HPOINTER SOMLINK wpobjM_wpclsQueryIcon( M_WPObject *somSelf )
     return( WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE ) );
 }
 
+HPOINTER wrp_wps_own_icon( WPObject *obj )
+{
+    return( WPObjectGetData( obj )->icon );
+}
+
+/* The library's icons this process has made, by name. */
+static struct { const char *name; HPOINTER icon; } library_icons[WRP_WPS_MAX_ICONS];
+static ULONG library_count;
+
+HPOINTER wrp_wps_library_icon( const char *name, ULONG sptr )
+{
+    ULONG    i;
+    HPOINTER h;
+    for( i = 0; i < library_count; i++ )
+        if( strcmp( library_icons[i].name, name ) == 0 ) return( library_icons[i].icon );
+    if( library_count >= WRP_WPS_MAX_ICONS || !( h = WrpLoadIcon( (PCSZ)name, 0 ) ) )
+        return( WinQuerySysPointer( HWND_DESKTOP, sptr, FALSE ) );
+    library_icons[library_count].name = name;
+    library_icons[library_count++].icon = h;
+    return( h );
+}
+
+/* File types by extension and their Breeze icons (Warpine's table). */
+static const struct { const char *ext, *icon; } file_icons[] = {
+    { "TXT", "text-plain" },         { "LOG", "text-x-log" },          { "INI", "text-plain" },
+    { "ASM", "text-plain" },         { "C", "text-x-csrc" },           { "H", "text-x-chdr" },
+    { "CPP", "text-x-c++src" },      { "CC", "text-x-c++src" },        { "CXX", "text-x-c++src" },
+    { "HPP", "text-x-c++hdr" },      { "RS", "text-rust" },            { "PY", "text-x-python" },
+    { "CMD", "application-x-shellscript" }, { "BAT", "application-x-shellscript" },
+    { "REX", "application-x-shellscript" }, { "MAK", "text-x-makefile" },
+    { "HTM", "text-html" },          { "HTML", "text-html" },          { "XML", "text-xml" },
+    { "MD", "text-markdown" },       { "CSV", "text-csv" },            { "JSON", "application-json" },
+    { "RTF", "text-rtf" },           { "PDF", "application-pdf" },     { "PS", "application-postscript" },
+    { "PNG", "image-png" },          { "JPG", "image-jpeg" },          { "JPEG", "image-jpeg" },
+    { "GIF", "image-gif" },          { "BMP", "image-bmp" },           { "ICO", "image-x-ico" },
+    { "SVG", "image-svg+xml" },      { "WAV", "audio-x-wav" },         { "MP3", "audio-mpeg" },
+    { "MID", "audio-midi" },         { "ZIP", "application-zip" },     { "GZ", "application-x-gzip" },
+    { "TAR", "application-x-tar" },  { "EXE", "application-x-executable" },
+    { "COM", "application-x-ms-dos-executable" }, { "DLL", "application-x-sharedlib" },
+    { "OBJ", "application-x-object" }, { "LIB", "application-x-archive" }, { "HLP", "help-contents" },
+    { "INF", "help-contents" },      { "WAP", "application-x-executable" },
+};
+
+const char *wrp_wps_file_icon_name( const char *name )
+{
+    const char *dot = strrchr( name, '.' );
+    ULONG       i;
+    if( !dot || !dot[1] || strchr( dot, '\\' ) ) return( NULL );
+    for( i = 0; i < sizeof( file_icons ) / sizeof( file_icons[0] ); i++ )
+        if( stricmp( dot + 1, file_icons[i].ext ) == 0 ) return( file_icons[i].icon );
+    return( NULL );
+}
+
 /* ---- WPObject: copying and moving ---- */
 
 /* Give `to` the state of `from` (wpSaveState, then wpRestoreState on the

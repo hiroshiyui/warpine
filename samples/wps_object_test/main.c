@@ -147,6 +147,7 @@ static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_firs
 }
 
 static void check_disk_checks( WPObject *disk );
+static void library_icon_checks( WPObject *drives, WPObject *disk );
 
 /* The Drives folder (<WP_DRIVES>, WPDrives): a WPDisk per drive, each
  * opening its root folder (WPRootFolder). */
@@ -197,6 +198,7 @@ static void drives_checks( void )
            _wpLockDrive( (WPDisk *)disk_c, TRUE ) == NO_ERROR && _wpEjectDisk( (WPDisk *)disk_c ) == NO_ERROR );
     check( "wpSetCorrectDiskIcon", _wpSetCorrectDiskIcon( (WPDisk *)disk_c ) );
     check_disk_checks( disk_c );
+    library_icon_checks( drives, disk_c );
 done:
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
@@ -311,6 +313,60 @@ static void check_disk_checks( WPObject *disk )
     DosDelete( "C:\\CHKDISK\\A.TXT" );
     DosDeleteDir( "C:\\CHKDISK\\SUB" );
     DosDeleteDir( "C:\\CHKDISK" );
+}
+
+/* An icon's size, from its hot spot in the middle (WrpLoadIcon's). */
+static LONG icon_side( HPOINTER h )
+{
+    POINTERINFO pi;
+    return( h && WinQueryPointerInfo( h, &pi ) ? pi.xHotspot * 2 : 0 );
+}
+
+/* Icons from Warpine's icon library (ADR-0164): folders, the desktop, the
+ * Drives folder, disks and root folders, and data files by extension. */
+static void library_icon_checks( WPObject *drives, WPObject *disk )
+{
+    WPObject *folder, *desk, *c, *txt, *other, *again;
+    HPOINTER  own;
+    make_file( "ICONS.C", "x" );
+    make_file( "ICONS.TXT", "x" );
+    make_file( "ICONS.ZZZ", "x" );
+    make_file( "ICONS2.C", "x" );
+    DosCreateDir( "ICONDIR", NULL );
+    folder = _wpclsQueryObjectFromPath( _WPFileSystem, "ICONDIR" );
+    desk = _wpclsQueryFolder( _WPObject, "<WP_DESKTOP>", FALSE );
+    c = _wpclsQueryObjectFromPath( _WPFileSystem, "ICONS.C" );
+    txt = _wpclsQueryObjectFromPath( _WPFileSystem, "ICONS.TXT" );
+    other = _wpclsQueryObjectFromPath( _WPFileSystem, "ICONS.ZZZ" );
+    again = _wpclsQueryObjectFromPath( _WPFileSystem, "ICONS2.C" );
+    if( !folder || !desk || !c || !txt || !other || !again ) {
+        check( "library icons: the objects", FALSE );
+        return;
+    }
+    check( "a folder, the desktop, the Drives folder and a disk: library icons of 32 pels, each its own",
+           icon_side( _wpQueryIcon( folder ) ) == 32 && icon_side( _wpQueryIcon( desk ) ) == 32
+           && icon_side( _wpQueryIcon( drives ) ) == 32 && icon_side( _wpQueryIcon( disk ) ) == 32
+           && _wpQueryIcon( folder ) != _wpQueryIcon( desk ) && _wpQueryIcon( folder ) != _wpQueryIcon( drives )
+           && _wpQueryIcon( folder ) != _wpQueryIcon( disk ) && _wpQueryIcon( desk ) != _wpQueryIcon( drives )
+           && _wpQueryIcon( folder ) != _wpQueryIcon( other ) );
+    check( "data files: an icon by extension, the class's for an unknown one",
+           _wpQueryIcon( c ) != _wpQueryIcon( txt ) && _wpQueryIcon( c ) != _wpQueryIcon( other )
+           && _wpQueryIcon( txt ) != _wpQueryIcon( other )
+           && _wpQueryIcon( other ) == _wpclsQueryIcon( (M_WPObject *)_somGetClass( other ) ) );
+    check( "... one icon for one type, made once", _wpQueryIcon( c ) == _wpQueryIcon( again ) );
+    own = WinQuerySysPointer( HWND_DESKTOP, SPTR_ICONWARNING, TRUE );
+    check( "... an icon set on the object wins", _wpSetIcon( c, own ) && _wpQueryIcon( c ) == own );
+    _wpSetIcon( c, NULLHANDLE );
+    _wpUnlockObject( folder );
+    _wpUnlockObject( c );
+    _wpUnlockObject( txt );
+    _wpUnlockObject( other );
+    _wpUnlockObject( again );
+    DosDelete( "ICONS.C" );
+    DosDelete( "ICONS.TXT" );
+    DosDelete( "ICONS.ZZZ" );
+    DosDelete( "ICONS2.C" );
+    DosDeleteDir( "ICONDIR" );
 }
 
 static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set );

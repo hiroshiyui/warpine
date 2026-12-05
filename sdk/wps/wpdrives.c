@@ -29,6 +29,12 @@ SOM_Scope BOOL SOMLINK wpdr_wpPopulate( WPDrives *somSelf, ULONG ulReserved, PSZ
     return( TRUE );
 }
 
+SOM_Scope HPOINTER SOMLINK wpdrM_wpclsQueryIcon( M_WPDrives *somSelf )
+{
+    (void)somSelf;
+    return( wrp_wps_library_icon( "computer", SPTR_FOLDER ) );
+}
+
 SOM_Scope PSZ SOMLINK wpdrM_wpclsQueryTitle( M_WPDrives *somSelf )
 {
     (void)somSelf;

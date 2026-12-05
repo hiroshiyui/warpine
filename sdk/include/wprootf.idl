@@ -15,6 +15,7 @@ interface WPRootFolder : WPFolder
         callstyle = oidl;
         filestem = wprootf;
         functionprefix = wprf_;
+        wpQueryIcon: override;
     };
 #endif
 };

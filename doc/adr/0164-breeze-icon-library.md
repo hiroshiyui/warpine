@@ -47,3 +47,14 @@ The user chose, on 2026-12-05, from options laid out with their trade-offs:
   - the pack format;
   - the order of categories, the source chosen for each size, and the colour sources at 16 pels;
   - `WrpLoadIcon` itself: its name, ordinal, size rule and error.
+
+## Addendum (2026-12-05): the Workplace Shell's icons
+
+The SDK's Workplace classes (`libwps`) take their icons from the library:
+- **Folders** show `folder` (`M_WPFolder`'s `wpclsQueryIcon`), **the desktop** `user-desktop`, **the Drives folder** `computer`, **a disk** and **a root folder** `drive-harddisk`.
+- **A data file** shows its type's icon, found by its extension in Warpine's table (`wrp_wps_file_icon_name` in `wpobject.c`: `.C` → `text-x-csrc`, `.TXT` → `text-plain`, `.PNG` → `image-png`, and about 45 more); an extension the table does not know keeps the class's icon.
+- **An icon set on the object itself** (`wpSetIcon`) still wins.
+- **Loaded once.** `wrp_wps_library_icon` loads each name once per process through `WrpLoadIcon` and keeps it, at most 64 names, falling back to the system pointer when the library lacks one.
+- **Programs** keep `SPTR_PROGRAM`, the same Breeze drawing.
+- **Tests:** `wps_object_test`'s library icon checks: the four class icons are 32 pels and differ; `.C`, `.TXT` and an unknown extension each have their own; a type's icon is made once; an icon set on the object wins (336 checks).
+- **Warpine's own (unverified):** the extension table and which icon each class shows.

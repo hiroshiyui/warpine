@@ -24,6 +24,7 @@ interface WPDataFile : WPFileSystem
         callstyle = oidl;
         filestem = wpdataf;
         functionprefix = wpdf_;
+        wpQueryIcon: override;
         metaclass = M_WPDataFile;
         majorversion = 1;
         minorversion = 2;
