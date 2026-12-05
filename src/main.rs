@@ -454,15 +454,16 @@ fn run_ne(file_path: &str, args: &[&str]) -> ! {
 /// Connect a PM program to the session's desktop server (ADR-0052),
 /// starting the server if none runs. Its window handles get the slot the
 /// server gives, and input the server sends is acknowledged as it is read.
-/// `None` keeps the desktop in this process: `WARPINE_DESKTOP=local`, no
-/// shared session directory, or no server could be reached.
+/// The server lives in the session's directory, the named pipes' (ADR-0163):
+/// by default one for the user's login, so every Warpine program shares
+/// one desktop. `None` keeps the desktop in this process:
+/// `WARPINE_DESKTOP=local`, no session directory, or no server could be
+/// reached.
 fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client::DesktopLink>> {
     if !desktop::client::server_wanted() {
         return None;
     }
-    let dir = shared.thread_slots.lock_or_recover().session()
-        .filter(|s| s.is_shared())
-        .map(|s| s.dir().path().clone())?;
+    let dir = shared.npipes.lock_or_recover().session_dir()?;
     match desktop::client::DesktopLink::open(&dir) {
         Ok(link) => {
             let mut wm = shared.window_mgr.lock_or_recover();

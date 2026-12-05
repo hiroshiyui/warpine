@@ -7043,6 +7043,46 @@ fn gui_layered_compositor_resizes_windows() {
     check_drag_sizing_border_resizes_window(LAYERED);
 }
 
+// ── One session per login (ADR-0163) ─────────────────────────────────────────
+
+/// Two PM programs started on their own (no Warpine parent, no
+/// `WARPINE_PIPE_DIR`) in one login's runtime directory share one desktop
+/// server: the first starts it, the second joins it, and the server's quit
+/// ends both.
+#[test]
+fn independent_programs_share_one_desktop() {
+    let sample = "samples/pm_icon_library_test/pm_icon_library_test.exe";
+    if !can_run(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "5000 quit\n").unwrap();
+    let log = dir.path().join("desktop.log");
+    let start = |scripted: bool| {
+        let mut c = Command::new("timeout");
+        c.arg("40").arg(warpine()).arg(sample_path(sample))
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .env("WARPINE_DESKTOP_LOG", &log)
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "info")
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        if scripted { c.env("WARPINE_GUI_SCRIPT", &script); } else { c.env_remove("WARPINE_GUI_SCRIPT"); }
+        c.spawn().expect("start a program")
+    };
+    let first = start(true);
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let second = start(false);
+    let (a, b) = (first.wait_with_output().unwrap(), second.wait_with_output().unwrap());
+    for out in [&a, &b] {
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(text.contains("pm_icon_library_test: done 6/6"), "{text}");
+    }
+    let started = std::fs::read_to_string(&log).unwrap_or_default().matches("desktop server: SDL video driver").count();
+    assert_eq!(started, 1, "one desktop server for both programs");
+}
+
 // ── The icon library (ADR-0164) ──────────────────────────────────────────────
 
 /// pm_icon_library_test: KDE's Breeze Icons by name through WrpLoadIcon

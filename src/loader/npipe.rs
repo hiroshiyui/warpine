@@ -877,6 +877,13 @@ impl NamedPipes {
         self.dir.remove_if_empty();
     }
 
+    /// The session's directory, made and joined (this process recorded in
+    /// it): where the desktop server's socket also lives (ADR-0163).
+    pub fn session_dir(&mut self) -> Option<PathBuf> {
+        self.dir.ensure().ok()?;
+        self.dir.path().cloned()
+    }
+
     /// The socket path of pipe `name` (for a client).
     pub fn socket_path(&mut self, name: &str) -> Result<PathBuf, u32> {
         self.dir.socket_path(&pipe_key(name)).map_err(|_| ERROR_FILE_NOT_FOUND)

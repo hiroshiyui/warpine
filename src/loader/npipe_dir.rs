@@ -19,7 +19,8 @@
 //!   only when, under a non-blocking exclusive lock, none of its recorded
 //!   processes lives (a directory without records — an older Warpine's —
 //!   only when process `<n>` is gone) and it holds nothing but sockets
-//!   (`np-<16 hex digits>`) and records. A directory locked by another
+//!   (`np-<16 hex digits>`), records and the desktop server's socket and
+//!   lock (`desktop.sock`, `desktop.lock`, ADR-0163). A directory locked by another
 //!   process, not owned by this user, open to others, or holding anything
 //!   else is left alone;
 //! - a process that waited for the lock while its directory was removed
@@ -43,6 +44,9 @@ const MEMBER_PREFIX: &str = "p-";
 /// Name prefix of a pipe socket (`npipe.rs`), followed by 16 hex digits.
 const SOCKET_PREFIX: &str = "np-";
 const SOCKET_HEX_DIGITS: usize = 16;
+/// The desktop server's files in a session directory.
+const DESKTOP_SOCKET: &str = crate::desktop::transport::SOCKET_NAME;
+const DESKTOP_LOCK: &str = crate::desktop::client::LOCK_NAME;
 /// Suffix of a record being written (`.p-<pid>.tmp`).
 const PARTIAL_SUFFIX: &str = ".tmp";
 /// Name prefix of the session directories (`warpine-pipes-<uid>-<pid>`).
@@ -69,6 +73,9 @@ enum Entry {
     Socket,
     /// A record being written (`join`) by a process that may have died.
     Partial,
+    /// The desktop server's socket or lock (ADR-0052), which share the
+    /// session directory (ADR-0163).
+    Desktop,
 }
 
 fn parse_entry(name: &OsStr) -> Option<Entry> {
@@ -79,6 +86,9 @@ fn parse_entry(name: &OsStr) -> Option<Entry> {
     if let Some(pid) = name.strip_prefix('.').and_then(|n| n.strip_prefix(MEMBER_PREFIX))
         .and_then(|n| n.strip_suffix(PARTIAL_SUFFIX)) {
         return parse_pid(pid).map(|_| Entry::Partial);
+    }
+    if name == DESKTOP_SOCKET || name == DESKTOP_LOCK {
+        return Some(Entry::Desktop);
     }
     let hex = name.strip_prefix(SOCKET_PREFIX)?;
     (hex.len() == SOCKET_HEX_DIGITS && hex.bytes().all(|b| b.is_ascii_hexdigit())).then_some(Entry::Socket)
@@ -196,7 +206,8 @@ fn remove_if_stale(path: &Path, name_pid: u32, start_time: &StartTimeFn) -> bool
             }
             // Written under the lock this sweep holds: left by a process
             // that died while it wrote.
-            Some(Entry::Socket | Entry::Partial) => {}
+            // A server whose clients are all gone ends on its own.
+            Some(Entry::Socket | Entry::Partial | Entry::Desktop) => {}
             None => return false,
         }
         names.push(name);
@@ -297,6 +308,24 @@ mod tests {
         assert_eq!(sweep(base.path(), &own, &f), 1);
         assert!(!dead.exists());
         assert!(live.exists() && own.exists());
+    }
+
+    /// The desktop server's files share the session directory (ADR-0163):
+    /// they do not keep a dead session's directory from being swept.
+    #[test]
+    fn a_dead_sessions_desktop_files_are_swept_with_it() {
+        let base = tempfile::tempdir().unwrap();
+        let own = base.path().join("own");
+        let s = session(base.path(), 60);
+        join_as(&s, 60, 1);
+        std::fs::write(s.join(DESKTOP_SOCKET), b"").unwrap();
+        std::fs::write(s.join(DESKTOP_LOCK), b"").unwrap();
+        assert_eq!(parse_entry(OsStr::new("desktop.sock")), Some(Entry::Desktop));
+        let (table, f) = processes(&[(60, 1)]);
+        assert_eq!(sweep(base.path(), &own, &f), 0, "its process lives");
+        table.lock().unwrap().clear();
+        assert_eq!(sweep(base.path(), &own, &f), 1);
+        assert!(!s.exists());
     }
 
     #[test]
