@@ -30,6 +30,8 @@ use sdl3::pixels::{Color, PixelFormat};
 use sdl3::render::{BlendMode, Canvas, FRect, Texture, TextureCreator};
 use sdl3::video::{Window, WindowContext};
 use crate::gui::cursor::CursorMark;
+use crate::gui::scale;
+use sdl3::render::ScaleMode;
 use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
 use crate::gui::surface::{MAX_SURFACE_DIM, SharedSurface};
 use crate::loader::MutexExt;
@@ -99,8 +101,10 @@ pub(super) trait Compositor {
     fn window(&self) -> &Window;
     /// Desktop size in pixels.
     fn size(&self) -> (u32, u32);
-    /// The host window is now `w` × `h`.
+    /// The host window now holds `w` × `h` pels.
     fn resize(&mut self, w: u32, h: u32);
+    /// A host event's pointer position in pels (ADR-0159 addendum).
+    fn to_pels(&self, e: &mut sdl3::event::Event);
     /// Draw `scene` and present it; returns the time spent uploading and
     /// presenting.
     fn compose(&mut self, scene: &Scene) -> Duration;
@@ -134,12 +138,41 @@ impl CompositorKind {
     }
 }
 
+/// The desktop's window for a `w` × `h`-pel desktop: that many pels at the
+/// session's scale (ADR-0159 addendum).
 fn desktop_window(video: &sdl3::VideoSubsystem, w: u32, h: u32) -> Window {
+    let (w, h) = scale::to_host(w, h, scale::active_dp());
     video.window(DESKTOP_TITLE, w, h)
         .position_centered()
         .resizable()
         .build()
         .expect("Failed to create desktop SDL window")
+}
+
+/// The canvas draws a `w` × `h`-pel desktop at the session's scale: its
+/// logical size is the desktop's in pels, so the renderer scales every
+/// frame up, and pointer positions convert back (ADR-0159 addendum, step
+/// 2a). At scale 1 nothing changes.
+fn present_in_pels(canvas: &mut Canvas<Window>, w: u32, h: u32) {
+    if scale::active_dp() == 1.0 { return; }
+    let mode = sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX;
+    if let Err(e) = canvas.set_logical_size(w, h, mode) {
+        warn!("[GUI] cannot present the desktop at {w}x{h} pels ({e}); unscaled");
+    }
+}
+
+/// The desktop's size in pels for `canvas`: its window's host pixels at
+/// the session's scale; the canvas presents it so.
+fn canvas_pels(canvas: &mut Canvas<Window>) -> (u32, u32) {
+    let (hw, hh) = canvas.output_size().expect("output_size failed");
+    let (w, h) = scale::to_pels(hw, hh, scale::active_dp());
+    present_in_pels(canvas, w, h);
+    (w, h)
+}
+
+/// A host event's pointer position in pels of `canvas`'s desktop.
+fn event_to_pels(canvas: &Canvas<Window>, e: &mut sdl3::event::Event) {
+    if scale::active_dp() != 1.0 { e.convert_coords(canvas); }
 }
 
 /// Create the desktop window and a `kind` compositor for it. A layered
@@ -171,6 +204,8 @@ fn xrgb_texture(creator: &'static TextureCreator<WindowContext>, w: u32, h: u32)
         .create_texture_streaming(PixelFormat::ARGB8888, w, h)
         .map_err(|e| e.to_string())?;
     t.set_blend_mode(BlendMode::None);
+    // Scaled up sharply at a whole scale, smoothly at a fractional one.
+    t.set_scale_mode(if scale::is_whole(scale::active_dp()) { ScaleMode::Nearest } else { ScaleMode::Linear });
     Ok(t)
 }
 
@@ -251,8 +286,8 @@ impl SoftwareCompositor {
     /// The desktop buffer composed on the CPU and presented through
     /// `canvas`, whichever renderer it is (an accelerated one presents with
     /// vsync).
-    fn with_canvas(canvas: Canvas<Window>) -> Self {
-        let (w, h) = canvas.output_size().expect("output_size failed");
+    fn with_canvas(mut canvas: Canvas<Window>) -> Self {
+        let (w, h) = canvas_pels(&mut canvas);
         let creator: &'static TextureCreator<WindowContext> =
             Box::leak(Box::new(canvas.texture_creator()));
         let texture = xrgb_texture(creator, w, h).expect("Failed to create desktop texture");
@@ -284,11 +319,14 @@ impl Compositor for SoftwareCompositor {
 
     fn window(&self) -> &Window { self.canvas.window() }
 
+    fn to_pels(&self, e: &mut sdl3::event::Event) { event_to_pels(&self.canvas, e) }
+
     fn size(&self) -> (u32, u32) { (self.width, self.height) }
 
     fn resize(&mut self, w: u32, h: u32) {
         self.width  = w;
         self.height = h;
+        present_in_pels(&mut self.canvas, w, h);
         self.texture = xrgb_texture(self.creator, w, h).expect("Failed to create desktop texture");
         self.buffer = vec![desktop_bg(); (w as usize).saturating_mul(h as usize)];
     }
@@ -387,7 +425,15 @@ impl PixmapCompositor {
     pub fn resize(&mut self, w: u32, h: u32) {
         match self {
             PixmapCompositor::Cpu(c) => c.0.resize(w, h),
-            PixmapCompositor::Gpu(g) => { g.width = w; g.height = h; }
+            PixmapCompositor::Gpu(g) => { g.width = w; g.height = h; present_in_pels(&mut g.canvas, w, h); }
+        }
+    }
+
+    /// A host event's pointer position in pels (ADR-0159 addendum).
+    pub fn to_pels(&self, e: &mut sdl3::event::Event) {
+        match self {
+            PixmapCompositor::Cpu(c) => event_to_pels(&c.0.canvas, e),
+            PixmapCompositor::Gpu(g) => event_to_pels(&g.canvas, e),
         }
     }
 
@@ -684,8 +730,8 @@ fn menu_texture(creator: &'static TextureCreator<WindowContext>, slot: &mut Opti
 }
 
 impl LayeredCompositor {
-    fn new(canvas: Canvas<Window>) -> Self {
-        let (w, h) = canvas.output_size().expect("output_size failed");
+    fn new(mut canvas: Canvas<Window>) -> Self {
+        let (w, h) = canvas_pels(&mut canvas);
         let creator: &'static TextureCreator<WindowContext> =
             Box::leak(Box::new(canvas.texture_creator()));
         LayeredCompositor { canvas, creator, layers: HashMap::new(), draw_list: Vec::new(),
@@ -841,11 +887,14 @@ impl Compositor for LayeredCompositor {
 
     fn window(&self) -> &Window { self.canvas.window() }
 
+    fn to_pels(&self, e: &mut sdl3::event::Event) { event_to_pels(&self.canvas, e) }
+
     fn size(&self) -> (u32, u32) { (self.width, self.height) }
 
     fn resize(&mut self, w: u32, h: u32) {
         self.width = w;
         self.height = h;
+        present_in_pels(&mut self.canvas, w, h);
     }
 
     /// Re-renders the textures of frames whose content or chrome changed
@@ -988,8 +1037,8 @@ pub(crate) struct TextureCompositor {
 }
 
 impl TextureCompositor {
-    fn new(canvas: Canvas<Window>) -> Self {
-        let (w, h) = canvas.output_size().expect("output_size failed");
+    fn new(mut canvas: Canvas<Window>) -> Self {
+        let (w, h) = canvas_pels(&mut canvas);
         let creator: &'static TextureCreator<WindowContext> = Box::leak(Box::new(canvas.texture_creator()));
         TextureCompositor { canvas, creator, textures: HashMap::new(), drawn: Vec::new(), frame: 0,
                             scratch: Vec::new(), width: w, height: h }

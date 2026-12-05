@@ -7113,6 +7113,25 @@ fn independent_programs_get_their_own_process_ids() {
     assert!(pid.is_some_and(|p| p != 42), "the second program took its own id:\n{text}");
 }
 
+// ── HiDPI (ADR-0159, step 2a) ────────────────────────────────────────────────
+//
+// A session at a scale presents its desktop scaled up by the renderer; it is
+// drawn in pels, so the desktop server's picture (the CPU path on the dummy
+// driver) is the 1x golden, and a scripted click (in pels) lands where it
+// does at 1x.
+
+#[test]
+fn gui_at_scale_two_matches_the_golden() {
+    check_gui_golden_env("pm_font_test", "samples/pm_font_test/pm_font_test.exe",
+        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")]);
+}
+
+#[test]
+fn gui_at_a_fractional_scale_takes_clicks_in_pels() {
+    check_gui_golden_env("pm_menu_pulldown", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
+        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")]);
+}
+
 // ── The icon library (ADR-0164) ──────────────────────────────────────────────
 
 /// pm_icon_library_test: KDE's Breeze Icons by name through WrpLoadIcon

@@ -1,6 +1,6 @@
 # ADR-0159: HiDPI with density-independent pels (dp) and a text scale (sp)
 
-- **Status:** Accepted (step 1 of its plan, the scales, implemented 2026-12-05; drawing not scaled yet; `~/.claude/plans/hidpi-dp-sp.md`)
+- **Status:** Accepted (step 1, the scales, and step 2a, scaled presentation with input in pels, implemented 2026-12-05; crisp drawing in host pixels not yet; `~/.claude/plans/hidpi-dp-sp.md`)
 - **Date:** 2026-12-04
 - **Sources:** Android's [density-independent pixels and scale-independent pixels](https://developer.android.com/training/multiscreen/screendensities); SDL3's per-display content scale
 
@@ -53,3 +53,14 @@ The user chose the design below on 2026-12-04, from options with the trade-offs 
 - **Not applied yet.** Nothing draws with them: surfaces, text, chrome, input and what programs see are steps 2–7 of the plan. The server logs the scales it chose.
 - **Tests.** Unit tests: `scales_come_from_the_overrides_or_the_display` and `scales_travel_in_thousandths`, plus the protocol round trip. The integration tests pin `WARPINE_SCALE` and `WARPINE_TEXT_SCALE` to 1.
 - **Warpine's own (unverified):** the bounds of 1 to 4, the thousandths, and ignoring an out-of-range override rather than clamping it.
+
+## Addendum (2026-12-05): step 2a, the desktop presented at the scale
+
+Rendering every drawing operation in host pixels (step 2) means reworking the whole rasteriser. A smaller step comes first, so a scaled session is usable now:
+
+- **Presentation.** The desktop is still drawn in pels. Its window is `pels × dp` host pixels, and the renderer scales each frame up: the canvas's logical size is the desktop's in pels (`SDL_SetRenderLogicalPresentation`, letterboxed). Textures are scaled sharply (nearest) at a whole scale and smoothly (linear) at a fractional one. The desktop server and an in-process desktop both do it (`compositor.rs`: `present_in_pels`, `canvas_pels`); at scale 1 nothing changes.
+- **Input (step 6).** Host pointer events are converted to pels in one place, as the events are read (`Event::convert_coords`). A resized window's size is divided by the scale, and a pointer warp and the input method's rectangle are multiplied by it.
+- **One scale per process,** chosen before the window is made (`scale::set_active`): the server's, from its primary display's content scale and the overrides.
+- **What stays for step 2.** Text, lines and bitmaps are drawn in pels and enlarged, so at fractional scales they are soft; ADR-0158's hinting still applies to pels. The GUI script's `dump` gives the desktop in pels on the CPU path (the headless drivers).
+- **Tests.** `scale.rs`'s `sizes_scale_between_pels_and_host_pixels`. `gui_at_scale_two_matches_the_golden` (2×) and `gui_at_a_fractional_scale_takes_clicks_in_pels` (1.5×, text 1.25×) match the 1× golden pictures, a scripted click in pels included.
+- **Warpine's own (unverified):** letterboxing; nearest at whole scales and linear at fractional ones; the primary display's content scale for the server.

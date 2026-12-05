@@ -318,6 +318,15 @@ impl Server {
         let requested = std::env::var(crate::gui::sdl_renderer::compositor::COMPOSITOR_ENV).ok();
         let kind = CompositorKind::choose(requested.as_deref(), real_display);
         let vsync = real_display && kind == CompositorKind::Layered;
+        // The session's scales (ADR-0159), from the display the server starts
+        // on, fixed before its window is made at that scale.
+        let content = video.get_primary_display().and_then(|d| d.get_content_scale()).ok();
+        let scale = crate::gui::scale::SessionScale::from_env(content);
+        crate::gui::scale::set_active(scale);
+        let (dp, sp) = scale.to_milli();
+        SCALE_MILLI.store(dp, Ordering::Relaxed);
+        TEXT_SCALE_MILLI.store(sp, Ordering::Relaxed);
+        info!("desktop server: session scale {}x, text {}x (the desktop presented at it; ADR-0159)", scale.dp, scale.sp);
         let comp = PixmapCompositor::new(&video, w, h, kind, vsync);
         video.text_input().start(comp.window());
         let native_wait = driver_can_wait(video.current_video_driver())
@@ -334,13 +343,7 @@ impl Server {
         let frame_period = crate::gui::pacing::frame_period(refresh);
         FRAME_NS.store(crate::gui::pacing::period_ns(frame_period), Ordering::Relaxed);
         info!("desktop server: display refresh {refresh:?} Hz, a composite every {frame_period:?}");
-        // The session's scales (ADR-0159), from the display it starts on.
-        let content = comp.window().get_display().and_then(|d| d.get_content_scale()).ok();
-        let scale = crate::gui::scale::SessionScale::from_env(content);
-        let (dp, sp) = scale.to_milli();
-        SCALE_MILLI.store(dp, Ordering::Relaxed);
-        TEXT_SCALE_MILLI.store(sp, Ordering::Relaxed);
-        info!("desktop server: session scale {}x, text {}x (not applied to drawing yet, ADR-0159)", scale.dp, scale.sp);
+
         let (tx, rx) = std::sync::mpsc::channel();
         let slots = Arc::new(Mutex::new(BTreeSet::new()));
         spawn_acceptor(listener.clone(), tx, slots, wake.clone())?;
@@ -373,8 +376,10 @@ impl Server {
             self.wake.rearm();
             let events: Vec<Event> = self.pump.poll_iter().collect();
             let scripted = self.script.is_some();
-            for e in events {
+            for mut e in events {
                 if is_wake_event(&e) || (scripted && is_host_input(&e)) { continue; }
+                // Host pixels to pels (ADR-0159 addendum).
+                self.comp.to_pels(&mut e);
                 self.on_sdl(e);
             }
             self.backlog = false;
@@ -433,8 +438,9 @@ impl Server {
     }
 
     /// An event taken by the wait is handled with the rest of the pass.
-    fn pump_back(&mut self, e: Event) {
+    fn pump_back(&mut self, mut e: Event) {
         if is_wake_event(&e) || (self.script.is_some() && is_host_input(&e)) { return; }
+        self.comp.to_pels(&mut e);
         self.on_sdl(e);
     }
 
@@ -445,7 +451,7 @@ impl Server {
             Event::Window { win_event, .. } => match win_event {
                 WindowEvent::CloseRequested => self.begin_quit(),
                 WindowEvent::Resized(w, h) => {
-                    let (w, h) = (w.max(1) as u32, h.max(1) as u32);
+                    let (w, h) = crate::gui::scale::to_pels(w.max(1) as u32, h.max(1) as u32, crate::gui::scale::active_dp());
                     self.comp.resize(w, h);
                     self.model.set_screen(w, h);
                     self.full = true;
@@ -700,12 +706,16 @@ impl Server {
             }
             ClientMsg::WarpPointer { x, y } => {
                 if self.script.is_none() {
-                    self.mouse.warp_mouse_in_window(self.comp.window(), x as f32, y as f32);
+                    let dp = crate::gui::scale::active_dp();
+                    self.mouse.warp_mouse_in_window(self.comp.window(), x as f32 * dp, y as f32 * dp);
                 }
             }
             ClientMsg::TextArea { area, cursor } => {
-                let rect = sdl3::rect::Rect::new(area.x, area.y, area.w.max(1) as u32, area.h.max(1) as u32);
-                self.video.text_input().set_rect(self.comp.window(), rect, cursor);
+                // The window's host pixels (ADR-0159 addendum).
+                let dp = crate::gui::scale::active_dp();
+                let px = |v: i32| (v as f32 * dp).round() as i32;
+                let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
+                self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * dp).round() as i32);
             }
             ClientMsg::Call { id, hwnd, call } if hwnd == SERVER_ADDRESS => {
                 // About the session: answered here (calls.rs).

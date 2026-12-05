@@ -7,8 +7,10 @@
 //! `WARPINE_SCALE` / `WARPINE_TEXT_SCALE` when set, else SDL's content
 //! scale of the display it starts on for dp, and 1 for sp. `Welcome` tells
 //! every program of the session (in thousandths). An in-process desktop
-//! chooses them the same way. Nothing draws with them yet: this is the
-//! first step of ADR-0159's plan, its plumbing.
+//! chooses them the same way. The desktop is presented at the dp scale
+//! (`set_active`): drawn in pels and scaled up by the renderer, with pointer
+//! positions converted back to pels (ADR-0159 addendum, step 2a); text and
+//! lines are not yet drawn in host pixels.
 
 /// The dp scale's override.
 pub const SCALE_ENV: &str = "WARPINE_SCALE";
@@ -74,8 +76,51 @@ impl SessionScale {
     }
 }
 
+/// This process's session scale, once chosen (`set_active`); 1 before.
+static ACTIVE_DP_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+
+/// The scale this process presents the desktop at (step 2a of ADR-0159's
+/// plan, addendum 2026-12-05): set once by the desktop server, or by an
+/// in-process desktop, before its window is made.
+pub fn set_active(scale: SessionScale) {
+    ACTIVE_DP_MILLI.store(scale.to_milli().0, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The dp scale this process presents the desktop at.
+pub fn active_dp() -> f32 {
+    ACTIVE_DP_MILLI.load(std::sync::atomic::Ordering::Relaxed) as f32 / MILLI
+}
+
+/// A desktop of `w` × `h` pels as host pixels at `dp`, at least 1 each.
+pub fn to_host(w: u32, h: u32, dp: f32) -> (u32, u32) {
+    (((w as f32 * dp).round() as u32).max(1), ((h as f32 * dp).round() as u32).max(1))
+}
+
+/// Host pixels `w` × `h` as pels at `dp`, at least 1 each.
+pub fn to_pels(w: u32, h: u32, dp: f32) -> (u32, u32) {
+    (((w as f32 / dp).round() as u32).max(1), ((h as f32 / dp).round() as u32).max(1))
+}
+
+/// Whether `dp` is a whole number: pels then scale up sharply (nearest),
+/// else smoothly (linear).
+pub fn is_whole(dp: f32) -> bool {
+    (dp - dp.round()).abs() < 1e-3
+}
+
 #[cfg(test)]
 mod tests {
+    /// Sizes go to host pixels and back; whole scales are told apart.
+    #[test]
+    fn sizes_scale_between_pels_and_host_pixels() {
+        use super::{is_whole, to_host, to_pels};
+        assert_eq!(to_host(640, 480, 1.0), (640, 480));
+        assert_eq!(to_host(640, 480, 2.0), (1280, 960));
+        assert_eq!(to_host(640, 480, 1.5), (960, 720));
+        assert_eq!(to_pels(960, 720, 1.5), (640, 480));
+        assert_eq!(to_pels(1, 1, 4.0), (1, 1), "never 0");
+        assert!(is_whole(1.0) && is_whole(2.0) && !is_whole(1.5) && !is_whole(1.25));
+    }
+
     use super::*;
 
     /// The overrides win; else the display's content scale (clamped) for

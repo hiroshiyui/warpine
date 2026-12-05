@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI: the desktop at the display's scale** (ADR-0159, step 2a): on a display with a content scale (or with `WARPINE_SCALE`, from 1 to 4) the desktop window is that many times larger and every frame is scaled up, sharply at whole scales and smoothly at fractional ones, with the pointer converted back to pels. Programs still work in pels. Text and lines are enlarged, not yet drawn in host pixels.
 - **Workplace Shell icons from the icon library** (ADR-0164 addendum): folders, the desktop, the Drives folder, disks and root folders show their own Breeze icons, and data files show their type's icon by extension (C and C++ sources, text, HTML, images, sound, archives, programs and DLLs, and more). They no longer all share the generic file icon.
 - **Breeze Icons as Warpine's icon library** (ADR-0164): every icon of KDE's Breeze Icons (7,124 names) is embedded at 16 and 32 pels, found by its Breeze name. Warpine's own applications get any of them with `WrpLoadIcon("folder-documents", 32)` (WARPINE.11, `os2/warpine.h`), a pointer to draw or to set as a window's or object's icon. The source archive and the generator are kept, and the pack is reproducible. Sample `pm_icon_library_test`.
 - **HiDPI, first step** (ADR-0159): the session's scales are chosen when the desktop server starts: `WARPINE_SCALE` and `WARPINE_TEXT_SCALE`, else the display's content scale. Every program of the session receives them (desktop protocol 15). Nothing is drawn at them yet.
