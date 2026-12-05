@@ -48,7 +48,7 @@ CHECKS=(
     "pm-audio|samples/pm_audio_test/pm_audio_test.exe|15000 quit|pm_audio_test: done"
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
-    "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 7/7"
+    "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 14/14"
 )
 
 # The wps-shell programs, built by GCC (as the integration test builds them).
@@ -87,6 +87,11 @@ run_wps() {
     }
     # A Memo recorded before any shell runs, which the shell makes at its start.
     wps early wps_shell_test.exe early > "$log" 2>&1
+    # An installed application (`make -C apps install`'s layout), which the
+    # shell gives a program object in Productivity at its start (ADR-0150
+    # addendum), as the integration test installs one.
+    mkdir -p "$home/warpine/drive_c/WARPINE/APPS/TEXTEDIT"
+    cp "$WPS/wps_shell_test.exe" "$home/warpine/drive_c/WARPINE/APPS/TEXTEDIT/TEXTEDIT.EXE"
     wps shell wpshell.exe > "$OUT/$name.$mode.shell.log" 2>&1 &
     local shell=$!
     for i in $(seq 300); do
