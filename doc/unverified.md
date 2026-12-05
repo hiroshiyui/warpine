@@ -390,6 +390,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **Executable formats** (ADR-0165 addendum, 2026-12-05): the new header's signature looked for within a file's first megabyte.
 - **A package's permissions enforced** (ADR-0165 step 6 addendum, 2026-12-05): the host paths a package reaches (its grants, read grants read-only; its data folder; `C:\OS2` read-write and `CONFIG.SYS` read-only for Warpine's own use; a drive grant as its root; missing paths left out); `network = "none"` as refusing `AF_INET` / `AF_INET6` sockets with `EPERM`, `"client"` as refusing `listen`; no network filter under `--gdb`; devices not enforced.
 - **Warpine's applications as packages** (ADR-0165 step 8 addendum, 2026-12-05): the Text Editor's manifest (`org.warpine.textedit`, version 1.0, `TXT` / Plain Text, read and write on drive C, no network); the command-line tools left as plain programs.
 - **Packages in the Workplace Shell** (ADR-0165 step 5 addendum, 2026-12-05): `WrpQueryPackageInfo` (WARPINE.12), its structure's field sizes and error codes, the 256 MB bound; a `.WAP` recognised by its extension (and a ZIP signature for `WinStartApp`); a package's icon cached per path for the process's life; `application-x-executable` for a `.WAP` without an icon; at most 256 packages listed in `C:\WARPINE\APPS`; the program objects without a `STARTUPDIR`.

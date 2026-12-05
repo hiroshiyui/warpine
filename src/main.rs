@@ -75,21 +75,28 @@ fn init_logging() {
 /// Detect executable format by reading the signature at the NE/LX header offset.
 fn detect_format(path: &str) -> Result<ExeFormat, String> {
     use std::io::Read;
-    let mut f = std::fs::File::open(path).map_err(|e| format!("{}", e))?;
-    let mut mz = [0u8; 64];
-    f.read_exact(&mut mz).map_err(|e| format!("{}", e))?;
-    if &mz[0..2] != b"MZ" {
+    let mut head = Vec::new();
+    std::fs::File::open(path).map_err(|e| format!("{}", e))?
+        .take(MAX_HEADER_REACH).read_to_end(&mut head).map_err(|e| format!("{}", e))?;
+    format_of(&head)
+}
+
+/// How far into a file the new header's signature may lie (`e_lfanew`
+/// reaches at most this far in the executables Warpine runs).
+const MAX_HEADER_REACH: u64 = 1 << 20;
+
+/// The executable format of a file starting with `head`: the signature at
+/// the MZ header's `e_lfanew`.
+fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
+    if head.len() < 64 || &head[0..2] != b"MZ" {
         return Err("Not a DOS/OS2 executable (missing MZ header)".into());
     }
-    let e_lfanew = u32::from_le_bytes([mz[60], mz[61], mz[62], mz[63]]);
-    use std::io::Seek;
-    f.seek(std::io::SeekFrom::Start(e_lfanew as u64)).map_err(|e| format!("{}", e))?;
-    let mut sig = [0u8; 2];
-    f.read_exact(&mut sig).map_err(|e| format!("{}", e))?;
-    match &sig {
-        b"NE" => Ok(ExeFormat::NE),
-        b"LX" | b"LE" => Ok(ExeFormat::LX),
-        _ => Err(format!("Unknown executable format: {:?}", sig)),
+    let e_lfanew = u32::from_le_bytes([head[60], head[61], head[62], head[63]]) as usize;
+    match head.get(e_lfanew..e_lfanew + 2) {
+        Some(b"NE") => Ok(ExeFormat::NE),
+        Some(b"LX") | Some(b"LE") => Ok(ExeFormat::LX),
+        Some(sig) => Err(format!("Unknown executable format: {:?}", sig)),
+        None => Err("the new header lies past the file's end".into()),
     }
 }
 
@@ -456,14 +463,20 @@ fn run_ne(file_path: &str, args: &[&str]) -> ! {
             if seg.is_code() { "CODE" } else { "DATA" });
     }
 
-    let mut loader = loader::Loader::new();
+    let loader = loader::Loader::new();
     join_thread_session(&loader);
     confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
-    set_host_args(&loader, args);
     // The program's name (argv[0], DosGetModName, DosExecPgm of itself),
     // as for LX programs.
-    *loader.get_shared().exe_name.lock_or_recover() = file_path.to_string();
-    if let Err(e) = loader.load_ne(&ne_file, file_path) {
+    *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
+    run_ne_program(loader, ne_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), args)
+}
+
+/// Run a 16-bit program, `module` being its file, in the terminal.
+fn run_ne_program(mut loader: loader::Loader, ne_file: ne::NeFile, module: loader::lx_loader::ModuleFile,
+                  args: &[&str]) -> ! {
+    set_host_args(&loader, args);
+    if let Err(e) = loader.load_ne(&ne_file, &module) {
         eprintln!("Failed to load NE executable: {}", e);
         std::process::exit(1);
     }
@@ -710,10 +723,10 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     let image = loader.shared.drive_mgr.lock_or_recover()
         .read_whole_file(&program, loader::lx_loader::MAX_DRIVE_MODULE)
         .unwrap_or_else(|e| fail(format!("{program}: {e}")));
-    // 32-bit programs only: a 16-bit one in a package is not run yet.
-    let lx_file = lx::LxFile::parse(std::io::Cursor::new(image))
-        .unwrap_or_else(|e| fail(format!("{program} is not a 32-bit OS/2 program: {e}")));
-    loader::paging::set_nx_enforced(loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref()));
+    let format = format_of(&image).unwrap_or_else(|e| fail(format!("{program}: {e}")));
+    // Execute protection as for a program outside a package: 32-bit only.
+    let nx = format == ExeFormat::LX && loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref());
+    loader::paging::set_nx_enforced(nx);
 
     join_thread_session(&loader);
     // Its permissions (step 6): Landlock reaches only what the manifest
@@ -741,7 +754,20 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     }
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
-    run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Drive(program), gdb_port, args);
+    let module = loader::lx_loader::ModuleFile::Drive(program.clone());
+    match format {
+        ExeFormat::LX => {
+            let lx_file = lx::LxFile::parse(std::io::Cursor::new(image))
+                .unwrap_or_else(|e| fail(format!("{program}: {e}")));
+            run_lx_program(loader, lx_file, module, gdb_port, args);
+        }
+        // A 16-bit program (no debugger: `--gdb` takes 32-bit ones).
+        ExeFormat::NE => {
+            let ne_file = ne::NeFile::parse(std::io::Cursor::new(image))
+                .unwrap_or_else(|e| fail(format!("{program}: {e}")));
+            run_ne_program(loader, ne_file, module, args);
+        }
+    }
 }
 
 /// Run a loaded 32-bit program, `module` being its file: as a PM program
@@ -831,7 +857,7 @@ fn run_lx_program(mut loader: loader::Loader, lx_file: lx::LxFile, module: loade
 
 #[cfg(test)]
 mod tests {
-    use super::{headless_requested, license_notices};
+    use super::{format_of, headless_requested, license_notices, ExeFormat};
 
     /// `--licenses` carries Warpine's licence and each built-in font's
     /// copyright notice and licence text in full.
@@ -858,4 +884,24 @@ mod tests {
         assert!(headless_requested(false, false));
         assert!(headless_requested(true, false));
     }
+
+    /// An executable's format from its first bytes (a host file's, or a
+    /// package's program read through its drive, ADR-0165).
+    #[test]
+    fn formats_are_told_by_the_new_header() {
+        let exe = |sig: &[u8], at: u32| {
+            let mut b = vec![0u8; 0x90];
+            b[..2].copy_from_slice(b"MZ");
+            b[60..64].copy_from_slice(&at.to_le_bytes());
+            b[0x80..0x82].copy_from_slice(sig);
+            b
+        };
+        assert!(format_of(&exe(b"NE", 0x80)) == Ok(ExeFormat::NE));
+        assert!(format_of(&exe(b"LX", 0x80)) == Ok(ExeFormat::LX));
+        assert!(format_of(&exe(b"LE", 0x80)) == Ok(ExeFormat::LX));
+        assert!(format_of(&exe(b"PE", 0x80)).is_err());
+        assert!(format_of(&exe(b"LX", 0xFFFF_FFF0)).is_err(), "past the end, no overflow");
+        assert!(format_of(b"MZ").is_err() && format_of(&[0u8; 64]).is_err());
+    }
 }
+

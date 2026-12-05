@@ -215,3 +215,10 @@ Step 2b left a program unable to start another program of its package by its pat
   - `wap_packages_built_by_gcc_and_clang_verify` runs it so when `--sandbox-check` shows Landlock confining, with the runtime and state directories apart from drive C.
 - **Warpine's own (unverified):** everything in this addendum.
 
+## Addendum (2026-12-05): a 16-bit program as a package's program
+
+Step 2b ran only 32-bit programs from a package. `warpine NAME.WAP` now tells the program's format from its first bytes (the signature at the MZ header's `e_lfanew`) and runs an NE program as well. `Loader::load_ne` reads it through its `ModuleFile`, like the LX loader; its NE DLLs come from the package by the same search (step 3). A 16-bit program in a package has no debugger (`--gdb` takes 32-bit programs) and no execute protection, as outside packages.
+
+- **Tests:** a unit test of the format check (NE, LX, LE, other signatures, a header past the file's end); `a_16_bit_program_loads_its_own_dlls` packs `ne_dll_test` with its three NE DLLs in a folder `DLL` and runs it from the package (43 checks).
+- **Changed:** a host program's format is now read from its first megabyte; a new header beyond that is refused.
+

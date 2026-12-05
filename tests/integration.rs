@@ -2312,6 +2312,30 @@ fn a_16_bit_program_loads_its_own_dlls() {
     assert!(out.contains("[repl] shown") && !out.contains("!hidden"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(code, 0, "{out}");
+    // The same program as a package's (ADR-0165): the 16-bit program and
+    // its NE DLLs, in a folder of their own, read through the package.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(pkg.join("DLL")).unwrap();
+    let from = Path::new(&sample_path(SAMPLE)).parent().unwrap().to_path_buf();
+    std::fs::copy(from.join("ne_dll_test.exe"), pkg.join("NE_DLL_TEST.EXE")).unwrap();
+    for dll in ["NEDLL16", "NEDYN16", "NEREG16"] {
+        std::fs::copy(from.join(format!("{}.dll", dll.to_lowercase())), pkg.join(format!("DLL/{dll}.DLL"))).unwrap();
+    }
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ne\"\nname = \"NE\"\nversion = \"1\"\nprogram = \"NE_DLL_TEST.EXE\"\n").unwrap();
+    let wap = dir.path().join("ne.wap");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("ne_dll_test: done 43/43") && !text.contains("FAIL"), "from the package:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
 }
 
 /// reg32_test (ADR-0137 addendum): a 32-bit program registers NEREG16's

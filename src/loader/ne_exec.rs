@@ -4,9 +4,7 @@ use super::constants::*;
 use super::MutexExt;
 use crate::ne::NeFile;
 use crate::ne::header::{NeHeader, NeSegmentEntry};
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::path::Path;
 use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
 use log::{info, debug, error, warn};
@@ -67,9 +65,10 @@ fn ne_segment_selector(seg_num: u32) -> u16 {
 impl super::Loader {
     // ── NE (16-bit) loader methods ──
 
-    /// Load an NE (16-bit) executable into guest memory.
-    pub fn load_ne<P: AsRef<Path>>(&mut self, ne_file: &NeFile, path: P) -> io::Result<()> {
-        let mut file = File::open(path)?;
+    /// Load an NE (16-bit) executable into guest memory from its file: a
+    /// host file, or one a drive serves (a package's, ADR-0165).
+    pub(crate) fn load_ne(&mut self, ne_file: &NeFile, path: &super::lx_loader::ModuleFile) -> io::Result<()> {
+        let mut file = path.open(&self.shared)?;
         let shift = ne_file.header.alignment_shift_count;
         let bad = |what: &str| io::Error::new(io::ErrorKind::InvalidData, what.to_string());
         let count = ne_file.segment_table.len();
