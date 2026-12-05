@@ -2286,7 +2286,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2959: 2808 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 17 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2960: 2809 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 17 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2467,6 +2467,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `lx_link`, the whole of `src/bin/lx_link.rs`: `link_in_memory` reads one input (its first byte picks `.o`, `.res`, `.dll` or `.msg`; archives are told by their magic), links it, with `--gc-sections` when the byte's top bit is set, and writes the debug companion when it has DWARF.
 - **Running:** `fuzz/seed.sh` copies the built samples' programs, DLLs, message files, resource scripts, lx-link inputs and resource files (behind each of `res_templates`' five kinds) into `fuzz/corpus/`; `fuzz/run.sh <target> [seconds]` builds with libFuzzer's instrumentation and the address sanitizer and runs. A crash's input lands in `fuzz/artifacts/<target>/`. Corpus and artifacts are ignored by git.
 - **In CI** the watcom entry runs each target for a minute after `cargo deny check` (advisories included) in both workspaces. `.github/workflows/fuzz.yml` runs every target for ten minutes each Monday, and on demand with another length (`ci/matrix.sh fuzz`, seeded from Open Watcom's and GCC's samples; `FUZZ_SECONDS=600 ci/run.sh fuzz` on a workstation).
+- **The loader** is not a target: it cannot be included by `#[path]` (it needs the mock VM, `SharedState` and most of Warpine), so a fuzz target waits for Warpine as a library. `lx_loader.rs`'s `damaged_modules_load_or_fail_without_a_panic` stands in (ADR-0112 addendum): 3000 damaged copies each of `noinit.dll` and `hello.exe` (xorshift-seeded; three in four changes in the loader and fixup tables, random bytes or edge values) loaded into mock loaders, a fresh one every 100, none allowed to panic; a panicking copy is kept in the temporary directory. Raise `MUTANTS` for a longer local run.
 
 ### GUI regression tests
 
@@ -2648,7 +2649,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2959 unit tests (2808 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 17 wap + 6 gen_arch + 15 gen_compat), 320 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2960 unit tests (2809 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 17 wap + 6 gen_arch + 15 gen_compat), 320 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

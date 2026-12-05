@@ -993,6 +993,60 @@ mod tests {
             ProgramFile::Host(h) => h.canonicalize().unwrap(), other => panic!("{other:?}") }), Some(on_libpath), "outside it: a host file");
     }
 
+    /// Hostile modules (packages make downloaded ones ordinary, ADR-0165):
+    /// damaged copies of a real DLL and a real program, their loader and
+    /// fixup tables mostly, go through parsing, object allocation, page
+    /// loading, fixups and registration in a mock loader without a panic.
+    /// A deterministic stand-in for a libFuzzer target, which would need
+    /// Warpine as a library (doc/TODOs.md, Fuzzing).
+    #[test]
+    fn damaged_modules_load_or_fail_without_a_panic() {
+        /// Mutants per module.
+        const MUTANTS: u64 = 3000;
+        /// Mutants per mock loader: the DLLs that load stay loaded.
+        const PER_LOADER: u64 = 100;
+        /// Values worth putting where counts, offsets and indexes are.
+        const EDGES: [u32; 8] = [0, 1, 0x7F, 0xFFFF, 0x1_0000, 0x7FFF_FFFF, 0xFFFF_FFFE, 0xFFFF_FFFF];
+        let mut state = 0x9E37_79B9_7F4A_7C15u64;
+        let mut next = move || { state ^= state << 13; state ^= state >> 7; state ^= state << 17; state };
+        let dir = tempfile::TempDir::new().unwrap();
+        for (source, dll) in [("samples/dll_noinit/noinit.dll", true), ("samples/hello/hello.exe", false)] {
+            let Ok(original) = std::fs::read(source) else { continue };
+            let lx = u32::from_le_bytes(original[0x3C..0x40].try_into().unwrap()) as usize;
+            let pages = u32::from_le_bytes(original[lx + 0x80..lx + 0x84].try_into().unwrap()) as usize;
+            let tables = lx..pages.clamp(lx + 0xC4, original.len());
+            let file = dir.path().join(if dll { "m.dll" } else { "m.exe" });
+            let mut loader = Loader::new_mock();
+            for n in 0..MUTANTS {
+                if n % PER_LOADER == 0 { loader = Loader::new_mock(); }
+                let mut bytes = original.clone();
+                for _ in 0..1 + next() % 8 {
+                    let at = if next() % 4 == 0 { next() as usize % bytes.len() }
+                             else { tables.start + next() as usize % tables.len() };
+                    if next() % 2 == 0 {
+                        bytes[at] = next() as u8;
+                    } else if at + 4 <= bytes.len() {
+                        bytes[at..at + 4].copy_from_slice(&EDGES[next() as usize % EDGES.len()].to_le_bytes());
+                    }
+                }
+                std::fs::write(&file, &bytes).unwrap();
+                let module = super::ModuleFile::Host(file.to_string_lossy().into_owned());
+                let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    if dll {
+                        let _ = loader.load_dll(&format!("M{n}"), &module);
+                    } else if let Ok(lx) = crate::lx::LxFile::parse(std::io::Cursor::new(&bytes)) {
+                        let _ = loader.load(&lx, &module);
+                    }
+                }));
+                if outcome.is_err() {
+                    let kept = std::env::temp_dir().join(format!("warpine-mutant-{n}-{}", file.file_name().unwrap().to_string_lossy()));
+                    let _ = std::fs::write(&kept, &bytes);
+                    panic!("{source}: mutant {n} panicked the loader (kept as {})", kept.display());
+                }
+            }
+        }
+    }
+
     /// An EXE's objects must lie in the program area and not overlap
     /// (ADR-0094); an object reaching Warpine's system area, the API
     /// thunks or past guest memory is refused, without overflow.
