@@ -31,6 +31,25 @@ APIRET APIENTRY WrpQueryRuntimeBlock(PULONG *ppBlock);
  * name the library lacks. */
 HPOINTER APIENTRY WrpLoadIcon(PCSZ pszName, ULONG cx);
 
+/* A Warpine Application Package's identity (ADR-0165), from its manifest
+ * WAP.TOML: NUL-terminated strings, each cut to its field. szName is in
+ * the process codepage; szIcon is an icon library name for WrpLoadIcon,
+ * empty when the package names an icon file or none; szProgram is the
+ * program's path in the package. */
+typedef struct _WRPPACKAGEINFO {
+    CHAR szId[65];
+    CHAR szName[256];
+    CHAR szVersion[32];
+    CHAR szIcon[256];
+    CHAR szProgram[260];
+} WRPPACKAGEINFO, *PWRPPACKAGEINFO;
+
+/* Package pszPackage's identity (a .WAP file on a drive). NO_ERROR;
+ * ERROR_FILE_NOT_FOUND for a missing file; ERROR_BAD_FORMAT for a file
+ * that is no package or has no valid manifest; ERROR_NOT_ENOUGH_MEMORY
+ * for a package over 256 MB; ERROR_INVALID_PARAMETER for a NULL pointer. */
+APIRET APIENTRY WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo);
+
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the
  * handler was called for: its arguments are the report record, the

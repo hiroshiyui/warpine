@@ -1133,6 +1133,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 9 | `WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin)` | the tables of the module whose code holds `pCode`; `ERROR_INVALID_ADDRESS` when it registered none |
 | 10 | `WrpQueryRuntimeBlock(PULONG *ppBlock)` | the calling thread's runtime block: 64 bytes every module of the process shares on that thread, zero when it starts, at the same address on every thread; words 0–1 are the SDK's C++ runtime's |
 | 11 | `WrpLoadIcon(PCSZ pszName, ULONG cx)` | an icon of Warpine's icon library (ADR-0164, KDE's Breeze Icons) by its Breeze name, such as `folder-documents`, as a new pointer (hot spot in the middle) to draw with `WinDrawPointer` or set as an icon; 16 × 16 for `cx` up to 24, else 32 × 32 (0: the system icon size); free it with `WinDestroyPointer`. NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` for a name the library lacks |
+| 12 | `WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo)` | a Warpine Application Package's identity from its manifest (ADR-0165), for the Workplace Shell: `szId`, `szName` (process codepage), `szVersion`, `szIcon` (an icon library name, empty for an icon file or none) and `szProgram` (its path in the package), NUL-terminated and cut to their fields (65, 256, 32, 256, 260 bytes). `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_BAD_FORMAT` for a file that is no package or has no valid manifest, `ERROR_NOT_ENOUGH_MEMORY` for one over 256 MB, `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
 
@@ -1405,7 +1406,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 11 | 0 | 11 |
+| WARPINE (Warpine's own extensions) | registry | 12 | 0 | 12 |
 | PMDRAG (drag and drop) | registry | 38 | 0 | 38 |
 | SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1413,7 +1414,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1064** | **23** | **1087** |
+| **Total** | | **1065** | **23** | **1088** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

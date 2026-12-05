@@ -334,6 +334,16 @@ static MRESULT EXPENTRY notify_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
+/* Its own icon; for a package (ADR-0165), the icon its manifest names;
+ * else its class's. */
+SOM_Scope HPOINTER SOMLINK wppg_wpQueryIcon( WPProgram *somSelf )
+{
+    WPProgramData *somThis = WPProgramGetData( somSelf );
+    HPOINTER       h = wrp_wps_own_icon( (WPObject *)somSelf );
+    if( !h && _exe ) h = wrp_wps_package_icon( _exe );
+    return( h ? h : WPProgram_parent_WPAbstract_wpQueryIcon( somSelf ) );
+}
+
 /* Start the program with `params` (NULL: its own), a running view. */
 static HAPP start_program( WPProgram *somSelf, PSZ params )
 {

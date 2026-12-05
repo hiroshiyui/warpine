@@ -150,6 +150,17 @@ int main( int argc, char **argv )
         check( "... in a folder (Productivity)", app && PrfQueryProfileData( HINI_USERPROFILE, "WrpWPS:Locations", key, &in, &cb )
                && cb == sizeof( in ) && in != NULLHANDLE );
     }
+    /* A package dropped into C:\WARPINE\APPS (ADR-0165, step 5): its
+     * program object, by the ID its manifest gives (the test packs one). */
+    {
+        HOBJECT pkg = WinQueryObject( "<WARPINE_WAP_org.warpine.tests.shell>" ), in = NULLHANDLE;
+        ULONG   cb = sizeof( in );
+        char    key[9];
+        sprintf( key, "%08lX", (unsigned long)pkg );
+        check( "the shell gave the package in APPS a program object", pkg != NULLHANDLE );
+        check( "... in a folder too", pkg && PrfQueryProfileData( HINI_USERPROFILE, "WrpWPS:Locations", key, &in, &cb )
+               && cb == sizeof( in ) && in != NULLHANDLE );
+    }
     /* A file moved, copied and shadowed into folders by the shell. */
     {
         HOBJECT file, a, b, moved, copy, shadow;

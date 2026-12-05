@@ -246,12 +246,20 @@ pub fn merge_env(base: Vec<Vec<u8>>, extra: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
 }
 
 /// Whether program file `file` is a file that starts like an OS/2
-/// executable (an MZ stub, or a bare LX / NE header).
+/// executable (an MZ stub, or a bare LX / NE header), or a package
+/// (ADR-0165: a `.WAP` file, a ZIP file's signature), which a child
+/// `warpine` runs as its program.
 fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile) -> bool {
-    if let super::process::ProgramFile::Host(p) = file && !p.is_file() { return false; }
+    let package = match file {
+        super::process::ProgramFile::Host(p) => {
+            if !p.is_file() { return false; }
+            p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
+        }
+        super::process::ProgramFile::Packaged { .. } => false,
+    };
     let mut sig = [0u8; 2];
     file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
-        && matches!(&sig, b"MZ" | b"LX" | b"NE")
+        && (matches!(&sig, b"MZ" | b"LX" | b"NE") || package && &sig == b"PK")
 }
 
 impl super::Loader {
@@ -451,6 +459,13 @@ mod tests {
         assert!(!is_executable(&l.shared, &Host(txt)));
         assert!(!is_executable(&l.shared, &Host(dir.path().join("missing"))));
         assert!(!is_executable(&l.shared, &Host(dir.path().to_path_buf())), "a folder");
+        // A package (ADR-0165), by its extension and signature.
+        let wap = dir.path().join("App.Wap");
+        std::fs::write(&wap, b"PK\x03\x04").unwrap();
+        assert!(is_executable(&l.shared, &Host(wap)));
+        let zip = dir.path().join("a.zip");
+        std::fs::write(&zip, b"PK\x03\x04").unwrap();
+        assert!(!is_executable(&l.shared, &Host(zip)), "another ZIP file");
     }
 
     #[test]

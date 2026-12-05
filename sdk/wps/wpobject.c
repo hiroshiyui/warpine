@@ -1066,8 +1066,59 @@ HPOINTER wrp_wps_library_icon( const char *name, ULONG sptr )
     return( h ? h : WinQuerySysPointer( HWND_DESKTOP, sptr, FALSE ) );
 }
 
+BOOL wrp_wps_is_package( const char *file )
+{
+    const char *dot = strrchr( file, '.' );
+    return( dot && !strchr( dot, '\\' ) && stricmp( dot + 1, "WAP" ) == 0 );
+}
+
+/* The packages whose icons this process has asked for, by path. */
+static struct { char *path; HPOINTER icon; } package_icons[WRP_WPS_MAX_ICONS];
+static ULONG package_count;
+
+HPOINTER wrp_wps_package_icon( const char *file )
+{
+    WRPPACKAGEINFO info;
+    HPOINTER       h = NULLHANDLE;
+    ULONG          i;
+    BOOL           known = FALSE;
+    char          *path;
+    if( !wrp_wps_is_package( file ) ) return( NULLHANDLE );
+    DosEnterCritSec();
+    for( i = 0; i < package_count && !known; i++ )
+        if( stricmp( package_icons[i].path, file ) == 0 ) { h = package_icons[i].icon; known = TRUE; }
+    DosExitCritSec();
+    if( known ) return( h );
+    /* Asked outside the critical section: it reads the package. */
+    if( WrpQueryPackageInfo( (PCSZ)file, &info ) == NO_ERROR && info.szIcon[0] )
+        h = WrpLoadIcon( (PCSZ)info.szIcon, 0 );
+    if( ( path = malloc( strlen( file ) + 1 ) ) == NULL ) return( h );
+    strcpy( path, file );
+    DosEnterCritSec();
+    if( package_count < WRP_WPS_MAX_ICONS ) {
+        package_icons[package_count].path = path;
+        package_icons[package_count++].icon = h;
+        path = NULL;
+    }
+    DosExitCritSec();
+    free( path );
+    return( h );
+}
+
+HAPP wrp_wps_start_package( const char *file )
+{
+    PROGDETAILS pd;
+    memset( &pd, 0, sizeof( pd ) );
+    pd.Length = sizeof( pd );
+    pd.progt.progc = PROG_DEFAULT;
+    pd.progt.fbVisible = SHE_VISIBLE;
+    pd.pszExecutable = (PSZ)file;
+    return( WinStartApp( NULLHANDLE, &pd, NULL, NULL, SAF_INSTALLEDCMDLINE ) );
+}
+
 /* File types by extension and their Breeze icons (Warpine's table). */
 static const struct { const char *ext, *icon; } file_icons[] = {
+    { "WAP", "application-x-executable" },
     { "TXT", "text-plain" },         { "LOG", "text-x-log" },          { "INI", "text-plain" },
     { "ASM", "text-plain" },         { "C", "text-x-csrc" },           { "H", "text-x-chdr" },
     { "CPP", "text-x-c++src" },      { "CC", "text-x-c++src" },        { "CXX", "text-x-c++src" },

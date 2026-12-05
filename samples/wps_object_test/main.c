@@ -362,6 +362,28 @@ static void library_icon_checks( WPObject *drives, WPObject *disk )
         _wpSetType( (WPFileSystem *)other, "", NULL );
         _wpSetType( (WPFileSystem *)txt, "", NULL );
     }
+    /* Packages (ADR-0165, step 5; the test puts PKG.WAP on drive C, its
+     * manifest naming utilities-terminal): a data file shows the icon its
+     * manifest names, a program object running it too; a file named like
+     * a package that is not one shows the extension's icon. */
+    make_file( "JUNK.WAP", "not a package" );
+    {
+        WPObject  *pkg = _wpclsQueryObjectFromPath( _WPFileSystem, "C:\\PKG.WAP" );
+        WPObject  *junk = _wpclsQueryObjectFromPath( _WPFileSystem, "JUNK.WAP" );
+        WPProgram *runs = (WPProgram *)_wpclsNew( _WPProgram, "Package", "EXENAME=C:\\PKG.WAP", NULL, FALSE );
+        HPOINTER   icon = pkg ? _wpQueryIcon( pkg ) : NULLHANDLE;
+        check( "a package shows its manifest's icon, of 32 pels, not the class's or the extension's",
+               pkg && junk && icon_side( icon ) == 32 && icon != _wpclsQueryIcon( (M_WPObject *)_somGetClass( pkg ) )
+               && icon != _wpQueryIcon( junk ) && icon_side( _wpQueryIcon( junk ) ) == 32
+               && icon != _wpQueryIcon( other ) );
+        check( "... and so does a program object running it; another program shows its class's",
+               runs && _wpQueryIcon( (WPObject *)runs ) == icon
+               && _wpQueryIcon( (WPObject *)runs ) != _wpclsQueryIcon( (M_WPObject *)_WPProgram ) );
+        if( runs ) _wpFree( (WPObject *)runs );
+        if( pkg ) _wpUnlockObject( pkg );
+        if( junk ) _wpUnlockObject( junk );
+        DosDelete( "JUNK.WAP" );
+    }
     own = WinQuerySysPointer( HWND_DESKTOP, SPTR_ICONWARNING, TRUE );
     check( "... an icon set on the object wins", _wpSetIcon( c, own ) && _wpQueryIcon( c ) == own );
     _wpSetIcon( c, NULLHANDLE );

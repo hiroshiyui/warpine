@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; steps 1, 2a, 2b, 3 and 4 implemented 2026-12-05, see the addenda)
+- **Status:** Accepted (2026-12-05; steps 1–5 implemented 2026-12-05, see the addenda)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -167,4 +167,16 @@ Step 2b left a program unable to start another program of its package by its pat
 - **Fixed:** since step 2b, a package's process was confined without a host program, so a copy of its program it started could not read the `.WAP`: the copy inherits the parent's Landlock rules, and the start failed with "Permission denied". The process may now read its package's file, and not the folder around it (`sandbox::Program::Package`).
 - **Tests:** unit tests for the sandbox rule; for `resolve_program` (a program in the package by full and relative path, its own name, a missing file, the folder, a file outside the package); and for `mount_package` given a program (spelling taken from the package; paths outside or missing refused). `samples/wap_hello` gains `BIN/OTHER.EXE`, a copy of itself, and checks its type and starts it and itself by their paths in the package, each child checking its module name and its DLL (14 checks).
 - **Warpine's own (unverified):** the environment variable and the child keeping its parent's directories.
+
+## Addendum (2026-12-05): step 5, the Workplace Shell
+
+- **A host call for the guest's shell.** The Workplace Shell is guest code and has no ZIP reader, so `WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo)` (WARPINE.12, `os2/warpine.h`) gives a package's identity from its manifest. It returns the ID, the name in the process codepage, the version, the icon library name and the program's path in the package, each a NUL-terminated string cut to its field. It reads the package through its drive, at most 256 MB.
+- **The file type "Warpine Application" (item 7):**
+  - A data file named `*.WAP` shows the library icon its manifest names. A file without one, or one that is no package, shows the extension's icon, `application-x-executable`.
+  - Opening it (its default view, `OPEN_RUNNING`) starts it with `WinStartApp`, which now takes a `.WAP` file with a ZIP signature: the child `warpine` runs the package.
+  - A `WPProgram` whose program is a package shows the package's icon (a new `wpQueryIcon` override).
+- **Installing by dropping it into `C:\WARPINE\APPS`:** at its start `WPSHELL` reads every `*.WAP` there (at most 256). It removes the objects `<WARPINE_WAP_<ID>>` of packages no longer there, then makes or updates a program object in Productivity (`<WP_TOOLS>`) for each, titled by the manifest's name and running the package. The directory layout of ADR-0150 keeps working beside packages.
+- **Not yet:** an icon file in the package (`icon-file`) as the icon; the shell's file types for extensions packages claim (`[file-types]`).
+- **Tests:** a unit test of `WrpQueryPackageInfo` (each field, the name's codepage and cut, a missing file, a file that is no package, bad pointers); `is_executable` takes a `.WAP` but not another ZIP file. `wps_object_test` (339 checks): a package's data file and a program object running it show its manifest's 32-pel icon, and a file named like a package that is not one shows the extension's. `workplace_shell_process_carries_out_object_calls`: a package built by `wap` and dropped into `C:\WARPINE\APPS` gets its program object (`wps_shell_test` checks it and its folder, 16 checks), a file that is no package is skipped, and the object goes once the package is deleted. Opening a `.WAP` from a folder is tested only through `WinStartApp`'s check.
+- **Warpine's own (unverified):** the call and its structure; the extension and signature tests; the icon cache per package path; the fallback icon; the bound of 256 packages; program objects without a start-up folder.
 

@@ -219,4 +219,15 @@ const char *wrp_wps_file_icon_name( const char *name );
  * values, '\n' between them), or NULL. */
 const char *wrp_wps_type_icon_name( const char *types );
 
+/* Warpine Application Packages (ADR-0165, step 5). */
+/* Whether `file` names a package: its extension is .WAP. */
+BOOL        wrp_wps_is_package( const char *file );
+/* Package `file`'s icon: the library icon its manifest names
+ * (WrpQueryPackageInfo), made once per package path and kept (at most
+ * WRP_WPS_MAX_ICONS packages); NULLHANDLE for a package without one, or a
+ * file that is no package. */
+HPOINTER    wrp_wps_package_icon( const char *file );
+/* Start package `file` (WinStartApp runs its program); its HAPP. */
+HAPP        wrp_wps_start_package( const char *file );
+
 #endif

@@ -3514,6 +3514,15 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let out = Command::new("make").args(["-s", "-C", "samples/wps_object_test"]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make ({compiler}):\n{}{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        // A package on drive C for the icon checks (ADR-0165, step 5).
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(dir.path().join("wps_object_test.exe"), pkg.join("APP.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.icons\"\nname = \"Icons\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon = \"utilities-terminal\"\n").unwrap();
+        std::fs::create_dir_all(dir.path().join("warpine/drive_c")).unwrap();
+        let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg)
+            .arg("-o").arg(dir.path().join("warpine/drive_c/PKG.WAP")).output().expect("wap build");
+        assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe"))
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
@@ -3530,7 +3539,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 337/337"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 339/339"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
@@ -3647,6 +3656,17 @@ fn workplace_shell_process_carries_out_object_calls() {
     let app = home.join("warpine/drive_c/WARPINE/APPS/TEXTEDIT");
     std::fs::create_dir_all(&app).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), app.join("TEXTEDIT.EXE")).unwrap();
+    // A package dropped into C:\WARPINE\APPS (ADR-0165, step 5), packed by
+    // `wap`, and a file named like one that is not: the shell gives the
+    // package a program object by its manifest's ID and skips the other.
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir(&pkg).unwrap();
+    std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg.join("TEST.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell\"\nname = \"Shell Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\nicon = \"utilities-terminal\"\n").unwrap();
+    let apps = home.join("warpine/drive_c/WARPINE/APPS");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(apps.join("Shell.wap")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    std::fs::write(apps.join("JUNK.WAP"), b"not a package").unwrap();
     // A directory whose program's path cannot fit CCHMAXPATH: skipped, not
     // written past the shell's buffer (code review 2026-12-05).
     std::fs::create_dir(home.join("warpine/drive_c/WARPINE/APPS").join("L".repeat(255))).unwrap();
@@ -3657,12 +3677,12 @@ fn workplace_shell_process_carries_out_object_calls() {
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications"), "{first}");
+    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications, 1 packages"), "{first}");
     let out = run("wpshell.exe", None).output().expect("a second shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 14/14"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 16/16"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
@@ -3672,19 +3692,21 @@ fn workplace_shell_process_carries_out_object_calls() {
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
 
-    // The application uninstalled: the next shell's start removes its
-    // program object, and makes no other.
+    // The application and the package uninstalled: the next shell's start
+    // removes their program objects, and makes no other.
     std::fs::remove_dir_all(&app).unwrap();
+    std::fs::remove_file(apps.join("Shell.wap")).unwrap();
     let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell again"));
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("0 applications, 1 removed"), "{first}");
+    assert!(first.contains("0 applications, 0 packages, 2 removed"), "{first}");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
     let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
     assert!(!profile.windows(22).any(|w| w == b"<WARPINE_APP_TEXTEDIT>"), "the object's ID is gone from the profile");
+    assert!(!profile.windows(13).any(|w| w == b"<WARPINE_WAP_"), "the package's too");
 
     // Started on demand (ADR-0162 addendum): installed in C:\WARPINE\SHELL
     // with its class DLLs, no shell running, WinOpenObject starts one,

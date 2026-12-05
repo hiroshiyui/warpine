@@ -57,6 +57,7 @@ interface WPProgram : WPAbstract
         PSZ assocType;
         HWND notify;
         wpUnInitData: override;
+        wpQueryIcon: override;
         wpSetup: override;
         wpSaveState: override;
         wpRestoreState: override;

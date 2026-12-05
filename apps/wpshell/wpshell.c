@@ -17,7 +17,8 @@
  * thread that reads the shell's messages.
  *
  * At its start it gives every installed application (C:\WARPINE\APPS) a
- * program object in the Productivity folder.
+ * program object in the Productivity folder: a directory <NAME> with
+ * <NAME>.EXE (ADR-0150), or a package NAME.WAP dropped there (ADR-0165).
  *
  *   WPSHELL          serve the session's objects until asked to stop
  *   WPSHELL /Q       ask the running shell to stop
@@ -329,6 +330,60 @@ static ULONG stale_app_objects( void )
     return( n );
 }
 
+/* The packages in C:\WARPINE\APPS (ADR-0165, item 7): a program object
+ * each in Productivity, <WARPINE_WAP_<ID>> by its manifest's ID, titled by
+ * its name and running the package; the objects of packages no longer
+ * there removed first. *made gets how many objects there are, the result
+ * how many were removed. */
+#define WAP_ID_PREFIX "<WARPINE_WAP_"
+#define MAX_PACKAGES  256
+static ULONG package_objects( ULONG *made )
+{
+    static WRPPACKAGEINFO info[MAX_PACKAGES];
+    static char           file[MAX_PACKAGES][CCHMAXPATH];
+    static char           keys[65536];
+    HDIR                  dir = HDIR_CREATE;
+    FILEFINDBUF3          ff;
+    ULONG                 found = 1, n = 0, removed = 0, i;
+    char                 *k;
+    size_t                prefix = strlen( WAP_ID_PREFIX );
+    *made = 0;
+    if( !DosFindFirst( APPS_DIR "\\*.WAP", &dir, FILE_NORMAL | FILE_READONLY | FILE_ARCHIVED, &ff, sizeof( ff ), &found, FIL_STANDARD ) ) {
+        do {
+            int len = snprintf( file[n], sizeof( file[n] ), APPS_DIR "\\%s", ff.achName );
+            if( len < 0 || (size_t)len >= sizeof( file[n] ) ) continue;
+            if( WrpQueryPackageInfo( file[n], &info[n] ) == NO_ERROR ) n++;
+        } while( n < MAX_PACKAGES && ( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) ) );
+        DosFindClose( dir );
+    }
+    /* Objects of packages gone (a user's own objects never have these IDs). */
+    if( PrfQueryProfileString( HINI_USERPROFILE, "WrpWPS:ObjectIDs", NULL, "", keys, sizeof( keys ) ) ) {
+        for( k = keys; *k; k += strlen( k ) + 1 ) {
+            size_t    len = strlen( k );
+            HOBJECT   h;
+            WPObject *obj;
+            BOOL      there = FALSE;
+            if( len <= prefix + 1 || strncmp( k, WAP_ID_PREFIX, prefix ) != 0 || k[len - 1] != '>' ) continue;
+            for( i = 0; i < n && !there; i++ )
+                there = strlen( info[i].szId ) == len - prefix - 1 && strncmp( k + prefix, info[i].szId, len - prefix - 1 ) == 0;
+            if( there || !( h = WinQueryObject( k ) ) ) continue;
+            if( ( obj = object( h ) ) != 0 ) {
+                _wpUnlockObject( obj );
+                if( _wpFree( obj ) ) removed++;
+            } else if( WinDestroyObject( h ) ) {
+                removed++;
+            }
+        }
+    }
+    for( i = 0; i < n; i++ ) {
+        char setup[2 * CCHMAXPATH + 128];
+        int  len = snprintf( setup, sizeof( setup ), "EXENAME=%s;OBJECTID=" WAP_ID_PREFIX "%s>", file[i], info[i].szId );
+        if( len < 0 || (size_t)len >= sizeof( setup ) ) continue;
+        if( WinCreateObject( "WPProgram", (PSZ)info[i].szName, setup, "<WP_TOOLS>", CO_UPDATEIFEXISTS ) ) ( *made )++;
+    }
+    return( removed );
+}
+
 /* WPSHELL /Q: ask the running shell to stop. */
 static int stop_shell( void )
 {
@@ -345,7 +400,7 @@ int main( int argc, char **argv )
     HMQ  hmq;
     QMSG qmsg;
     TID  tid;
-    ULONG made, apps, removed;
+    ULONG made, apps, packages, removed;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
     if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
                         PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
@@ -366,11 +421,13 @@ int main( int argc, char **argv )
     made = awaken_all();
     removed = stale_app_objects();
     apps = app_objects();
+    removed += package_objects( &packages );
     if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) ) {
         printf( "wpshell: cannot serve\n" );
         return( 1 );
     }
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu removed\n", WPS_PIPE, made, apps, removed );
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed\n", WPS_PIPE, made, apps,
+            packages, removed );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );

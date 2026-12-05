@@ -145,6 +145,34 @@ impl super::Loader {
         }
     }
 
+    /// `WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo)`
+    /// (WARPINE.12, ADR-0165 step 5): a package's identity from its
+    /// manifest, for the Workplace Shell (its program objects, icons and
+    /// titles). `pszPackage` is a `.WAP` file on a drive; `pInfo` gets the
+    /// fixed-size, NUL-terminated strings of [`PackageInfo`]: the ID, the
+    /// name in the process codepage (cut to fit), the version, the icon
+    /// library name (empty for an icon file or none) and the program's path
+    /// in the package (`\` between parts). `ERROR_FILE_NOT_FOUND` (or the
+    /// drive's error) for a missing file, `ERROR_BAD_FORMAT` for one that is
+    /// no package or has no valid manifest, `ERROR_NOT_ENOUGH_MEMORY` past
+    /// [`MAX_INFO_PACKAGE`], `ERROR_INVALID_PARAMETER` for a NULL or
+    /// unwritable pointer (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_query_package_info(&self, psz: u32, p_info: u32) -> u32 {
+        let Some(name) = self.guest_cstr(psz, super::pm_filedlg::CCHMAXPATH) else { return ERROR_INVALID_PARAMETER };
+        if p_info == 0 { return ERROR_INVALID_PARAMETER; }
+        let cp = self.process_codepage();
+        let path = super::codepage::cp_decode(&name, cp);
+        let data = match self.shared.drive_mgr.lock_or_recover().read_whole_file(&path, MAX_INFO_PACKAGE) {
+            Ok(d) => d,
+            Err(e) => return e.0,
+        };
+        let Ok(manifest) = super::vfs_package::PackageBackend::new(data).map_err(drop)
+            .and_then(|b| b.manifest().map_err(drop)) else { return ERROR_BAD_FORMAT };
+        let info = PackageInfo::of(&manifest, cp);
+        if self.guest_write_bytes(p_info, &info).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
     /// `WrpTime64` (WARPINE.1).
     pub fn wrp_time64(&self, p_time: u32) -> u32 {
         debug!("  WrpTime64");
@@ -196,6 +224,44 @@ impl super::Loader {
             Some(secs) => self.write_longlong(p_time, secs),
             None => ERROR_TS_DATETIME,
         }
+    }
+}
+
+/// The largest package `WrpQueryPackageInfo` reads (Warpine's own bound,
+/// unverified): a package is read whole to reach its manifest.
+pub const MAX_INFO_PACKAGE: usize = 256 * 1024 * 1024;
+
+/// `WRPPACKAGEINFO` (`os2/warpine.h`): NUL-terminated strings of these
+/// sizes, one after another.
+pub struct PackageInfo;
+
+impl PackageInfo {
+    pub const ID: usize = 65;
+    pub const NAME: usize = 256;
+    pub const VERSION: usize = 32;
+    pub const ICON: usize = 256;
+    pub const PROGRAM: usize = 260;
+    pub const SIZE: usize = Self::ID + Self::NAME + Self::VERSION + Self::ICON + Self::PROGRAM;
+
+    /// The structure's bytes for `manifest`, the name in codepage `cp`;
+    /// each string cut to its field, its NUL kept.
+    pub fn of(manifest: &crate::wap::manifest::Manifest, cp: u32) -> Vec<u8> {
+        use crate::wap::manifest::Icon;
+        let icon = match &manifest.icon { Some(Icon::Library(name)) => name.as_str(), _ => "" };
+        let fields: [(Vec<u8>, usize); 5] = [
+            (manifest.id.as_bytes().to_vec(), Self::ID),
+            (super::codepage::cp_encode(&manifest.name, cp), Self::NAME),
+            (manifest.version.as_bytes().to_vec(), Self::VERSION),
+            (icon.as_bytes().to_vec(), Self::ICON),
+            (manifest.program.replace('/', "\\").into_bytes(), Self::PROGRAM),
+        ];
+        let mut out = Vec::with_capacity(Self::SIZE);
+        for (bytes, size) in fields {
+            let n = bytes.len().min(size - 1);
+            out.extend_from_slice(&bytes[..n]);
+            out.resize(out.len() + size - n, 0);
+        }
+        out
     }
 }
 
@@ -387,4 +453,44 @@ mod tests {
         assert!(matches!(l.wrp_load_icon(tid, 0, 32), ApiResult::Normal(0)), "NULL");
         assert!(matches!(l.wrp_load_icon(tid, u32::MAX - 1, 32), ApiResult::Normal(0)), "outside guest memory");
     }
+
+    /// WrpQueryPackageInfo (ADR-0165 step 5): a package's identity from
+    /// its manifest, the name in the process codepage and cut to fit; a
+    /// missing file, a file that is no package and bad pointers refused.
+    #[test]
+    fn wrp_query_package_info_reads_the_manifest() {
+        use super::PackageInfo;
+        let l = Loader::new_mock();
+        let dir = tempfile::TempDir::new().unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(crate::loader::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let manifest = format!("[package]\nid = \"org.example.app\"\nname = \"Caf\u{e9} {}\"\nversion = \"1.2.3\"\nprogram = \"BIN\\\\APP.EXE\"\nicon = \"accessories-calculator\"\n",
+                               "x".repeat(300));
+        let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), manifest.into_bytes()), ("BIN/APP.EXE".into(), b"MZ".to_vec())];
+        std::fs::write(dir.path().join("APP.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
+        std::fs::write(dir.path().join("JUNK.WAP"), b"not a zip").unwrap();
+        let (name, info) = (0x3000, 0x4000);
+        let query = |path: &str| {
+            l.guest_write_bytes(name, format!("{path}\0").as_bytes()).unwrap();
+            l.wrp_query_package_info(name, info)
+        };
+        let field = |at: usize, size: usize| {
+            let b = l.guest_read_bytes(info + at as u32, size).unwrap();
+            b[..b.iter().position(|&c| c == 0).unwrap()].to_vec()
+        };
+        assert_eq!(query("C:\\APP.WAP"), NO_ERROR);
+        assert_eq!(field(0, PackageInfo::ID), b"org.example.app");
+        let shown = field(PackageInfo::ID, PackageInfo::NAME);
+        assert_eq!(shown.len(), PackageInfo::NAME - 1, "cut to fit");
+        assert!(shown.starts_with(b"Caf\x82 x"), "in the process codepage (437)");
+        assert_eq!(field(PackageInfo::ID + PackageInfo::NAME, PackageInfo::VERSION), b"1.2.3");
+        assert_eq!(field(PackageInfo::ID + PackageInfo::NAME + PackageInfo::VERSION, PackageInfo::ICON), b"accessories-calculator");
+        assert_eq!(field(PackageInfo::SIZE - PackageInfo::PROGRAM, PackageInfo::PROGRAM), b"BIN\\APP.EXE");
+        assert_eq!(query("C:\\NONE.WAP"), ERROR_FILE_NOT_FOUND);
+        assert_eq!(query("C:\\JUNK.WAP"), ERROR_BAD_FORMAT);
+        assert_eq!(l.wrp_query_package_info(0, info), ERROR_INVALID_PARAMETER);
+        l.guest_write_bytes(name, b"C:\\APP.WAP\0").unwrap();
+        assert_eq!(l.wrp_query_package_info(name, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_query_package_info(name, u32::MAX - 10), ERROR_INVALID_PARAMETER, "outside guest memory");
+    }
 }
+

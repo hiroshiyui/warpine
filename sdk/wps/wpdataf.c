@@ -244,15 +244,19 @@ SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, 
 }
 
 /* OPEN_RUNNING: the associated program started with the file; without
- * one, the Settings notebook. */
-/* Its own icon, else its type's from the library (ADR-0164): by its
- * .TYPE's first predefined type, else by its extension; else its class's. */
+ * one, the Settings notebook. A package (.WAP, ADR-0165) runs itself. */
+/* Its own icon; a package's, from its manifest (ADR-0165); else its type's
+ * from the library (ADR-0164): by its .TYPE's first predefined type, else
+ * by its extension; else its class's. */
 SOM_Scope HPOINTER SOMLINK wpdf_wpQueryIcon( WPDataFile *somSelf )
 {
     char        name[CCHMAXPATH];
     const char *icon;
     HPOINTER    own = wrp_wps_own_icon( (WPObject *)somSelf );
     if( own ) return( own );
+    /* A package: the icon its manifest names (ADR-0165). */
+    if( _wpQueryFilename( (WPFileSystem *)somSelf, name, TRUE ) && ( own = wrp_wps_package_icon( name ) ) != NULLHANDLE )
+        return( own );
     if( ( icon = wrp_wps_type_icon_name( _wpQueryType( (WPFileSystem *)somSelf ) ) ) != NULL )
         return( wrp_wps_library_icon( icon, SPTR_FILE ) );
     if( _wpQueryFilename( (WPFileSystem *)somSelf, name, FALSE ) && ( icon = wrp_wps_file_icon_name( name ) ) != NULL )
@@ -267,6 +271,9 @@ SOM_Scope HWND SOMLINK wpdf_wpOpen( WPDataFile *somSelf, HWND hwndCnr, ULONG ulV
     WPObject *prog;
     if( ulView == OPEN_DEFAULT ) ulView = _wpQueryDefaultView( somSelf );
     if( ulView != OPEN_RUNNING ) return( WPDataFile_parent_WPFileSystem_wpOpen( somSelf, hwndCnr, ulView, param ) );
+    /* A package runs its own program (ADR-0165). */
+    if( _wpQueryFilename( (WPFileSystem *)somSelf, file, TRUE ) && wrp_wps_is_package( file ) )
+        return( (HWND)wrp_wps_start_package( file ) );
     prog = _wpQueryAssociatedProgram( somSelf, ulView, &how, match, sizeof( match ), (PSZ)-1 );
     if( !prog ) return( WPDataFile_parent_WPFileSystem_wpOpen( somSelf, hwndCnr, OPEN_SETTINGS, param ) );
     if( !_wpQueryFilename( (WPFileSystem *)somSelf, file, TRUE ) ) return( NULLHANDLE );
