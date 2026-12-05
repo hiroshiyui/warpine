@@ -696,6 +696,9 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     let program = package.program;
     info!("package {} {}: {}", package.manifest.id, package.manifest.version, program);
     *loader.shared.package_dlls.lock_or_recover() = package.dlls;
+    // Its private data folder, the program's current directory (step 4).
+    loader::vfs_package::enter_data_folder(&mut loader.shared.drive_mgr.lock_or_recover(), &package.manifest.id)
+        .unwrap_or_else(|e| fail(e));
     let image = loader.shared.drive_mgr.lock_or_recover()
         .read_whole_file(&program, loader::lx_loader::MAX_DRIVE_MODULE)
         .unwrap_or_else(|e| fail(format!("{program}: {e}")));

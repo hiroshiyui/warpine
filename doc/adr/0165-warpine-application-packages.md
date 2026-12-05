@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; steps 1, 2a, 2b and 3 implemented 2026-12-05, see the addenda)
+- **Status:** Accepted (2026-12-05; steps 1, 2a, 2b, 3 and 4 implemented 2026-12-05, see the addenda)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -149,4 +149,13 @@ Unpacking a package into a host folder would avoid all of that, but item 1 decid
 - **Not yet:** a 16-bit (NE) program as a package's program; a child started from inside a package by its path there (`DosExecPgm`, `WinStartApp`: the child has to mount the package too); REXX scripts, CMD batch files and other files Warpine reads by host path; package DLLs for the GDB stub, which takes host files.
 - **Tests:** two unit tests: `mount_package` (manifest, program, DLLs anywhere, whole-file reads with their limit, folders and missing files, packages without a manifest or program refused); a packaged DLL found before LIBPATH's, loaded from the package, named there, with no host file for a debugger. `samples/wap_hello` checks, run from its package, its and its DLL's names, `argv[0]`, its manifest read through drive C, and a new file and a delete refused (`ERROR_WRITE_PROTECT`); `wap_packages_built_by_gcc_and_clang_verify` runs it from the package built by GCC and by clang, checks the mount point stays empty on the host, and that a file that is not a package is refused.
 - **Warpine's own (unverified):** the mount point and its folder made on the host drive; the 64 MB limit for a module read from a package; the package searched before BEGINLIBPATH, built-in modules still first; the process named by the package's file; help and message files now opened through the drive with its sharing rules.
+
+## Addendum (2026-12-05): step 4, the data folder
+
+- **Item 6 built:** before a package's program runs, Warpine makes `C:\WARPINE\DATA\<ID>` on drive C with the folders above it, where missing (`vfs_package::enter_data_folder`), and makes it the current drive and directory. It replaces what a parent process passed down: the program always starts in its own folder, as item 6 says.
+- The folder is an ordinary folder of drive C, read and written as any other. It is kept between starts, and when the package is deleted (item 7).
+- A file in the folder's way ends the start with a message, before anything runs.
+- Until permissions are enforced (step 6), the program can still reach the rest of the drives as any program can.
+- **Tests:** a unit test (the folder made with its parents, the current drive and directory, made again keeping its files, a file in the way refused). `samples/wap_hello` checks, run from its package, the current drive and directory and a file written there by a relative name and read back by its full path (11 checks); `wap_packages_built_by_gcc_and_clang_verify` finds the file on the host and starts the package a second time.
+- **Warpine's own (unverified):** the folder's path, made at every start where missing, and the current directory set over a parent's.
 

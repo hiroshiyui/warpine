@@ -3021,10 +3021,16 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .output().expect("run warpine");
             let out = run(&package);
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: done 8/8"),
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: done 11/11"),
                     "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
             let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
             assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
+            // Step 4: the data folder holds what the program wrote, and is
+            // used again at the next start.
+            let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
+            assert_eq!(std::fs::read(&note).ok().as_deref(), Some(&b"kept"[..]));
+            let out = run(&package);
+            assert!(String::from_utf8_lossy(&out.stdout).contains("wap_hello: done 11/11"), "a second start");
             // Not a package: refused before anything runs.
             let junk = dir.path().join("junk.wap");
             std::fs::write(&junk, b"not a zip").unwrap();

@@ -473,6 +473,19 @@ pub trait VfsBackend: Send + Sync {
     fn clone_host_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
 }
 
+/// Make folder `path` (relative, `/` between its parts) of `backend` and
+/// those above it, where missing; a file in the way is an error.
+fn make_folders(backend: &dyn VfsBackend, path: &str) -> VfsResult<()> {
+    let mut made = String::new();
+    for part in path.split('/') {
+        if !made.is_empty() { made.push('/'); }
+        made.push_str(part);
+        if backend.query_path_info(&made, 1).is_ok_and(|st| st.attributes.contains(FileAttribute::DIRECTORY)) { continue; }
+        backend.create_dir(&made)?;
+    }
+    Ok(())
+}
+
 // ── DriveManager ──
 
 /// Standard handles 0 (input), 1 (output) and 2 (error output).
@@ -647,18 +660,18 @@ impl DriveManager {
         let point = point.replace('\\', "/");
         let point = point.trim_matches('/');
         let base = self.drives.get_mut(drive as usize).and_then(Option::take).ok_or(Os2Error::INVALID_DRIVE)?;
-        let mut made = String::new();
-        let mut result = Ok(());
-        for part in point.split('/') {
-            if !made.is_empty() { made.push('/'); }
-            made.push_str(part);
-            if base.query_path_info(&made, 1).is_ok_and(|st| st.attributes.contains(FileAttribute::DIRECTORY)) { continue; }
-            if let Err(e) = base.create_dir(&made) { result = Err(e); break; }
-        }
+        let result = make_folders(base.as_ref(), point);
         let mut mounted = super::vfs_package::MountedBackend::new(base);
         if result.is_ok() { mounted.mount(point, backend); }
         self.drives[drive as usize] = Some(Box::new(mounted));
         result
+    }
+
+    /// Make folder `path` of mounted drive `drive` (relative, `\` or `/`
+    /// between its parts) and those above it, where missing.
+    pub fn make_folders(&self, drive: u8, path: &str) -> VfsResult<()> {
+        let path = path.replace('\\', "/");
+        make_folders(self.backend(drive)?, path.trim_matches('/'))
     }
 
     /// Unmount a drive letter.

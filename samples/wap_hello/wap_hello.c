@@ -6,7 +6,8 @@
  * it checks the DLL answers. Run from its package with the argument
  * `package` (`warpine wap_hello.wap package`), it also checks it runs in
  * place (step 2b): the program and its DLL are named by their paths in the
- * package's folder, its files read there, and the folder refuses changes.
+ * package's folder, its files read there, and the folder refuses changes;
+ * and that it starts in its data folder (step 4), where it keeps a file.
  */
 #include <os2.h>
 #include <stdio.h>
@@ -24,8 +25,33 @@ static void check( const char *what, int ok )
     printf( "wap_hello: %s: %s\n", what, ok ? "ok" : "FAIL" );
 }
 
-/* Where `wap_hello.wap` is mounted. */
+/* Where `wap_hello.wap` is mounted, and its data folder. */
 #define FOLDER "C:\\WARPINE\\PACKAGES\\org.warpine.samples.hello"
+#define DATA   "WARPINE\\DATA\\org.warpine.samples.hello"
+
+/* Its data folder is the current directory, and keeps a file written by a
+ * relative name. */
+static void check_data_folder( void )
+{
+    ULONG disk, map, len;
+    HFILE file;
+    ULONG action, got;
+    char dir[ 260 ], text[ 16 ];
+    static const char note[] = "kept";
+
+    len = sizeof( dir );
+    check( "it starts on drive C", DosQueryCurrentDisk( &disk, &map ) == NO_ERROR && disk == 3 );
+    check( "in its data folder", DosQueryCurrentDir( 0, ( PBYTE )dir, &len ) == NO_ERROR && strcmp( dir, DATA ) == 0 );
+    check( "which keeps a file",
+           DosOpen( "NOTE.TXT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                    OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR
+           && DosWrite( file, note, sizeof( note ) - 1, &got ) == NO_ERROR && got == sizeof( note ) - 1
+           && DosClose( file ) == NO_ERROR
+           && DosOpen( "C:\\" DATA "\\NOTE.TXT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                       OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR
+           && DosRead( file, text, sizeof( text ), &got ) == NO_ERROR && got == 4 && memcmp( text, note, 4 ) == 0
+           && DosClose( file ) == NO_ERROR );
+}
 
 static void check_package( const char *argv0 )
 {
@@ -55,6 +81,7 @@ static void check_package( const char *argv0 )
            DosOpen( FOLDER "\\NEW.TXT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS,
                     OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == ERROR_WRITE_PROTECT );
     check( "and deleting its program", DosDelete( FOLDER "\\WAP_HELLO.EXE" ) == ERROR_WRITE_PROTECT );
+    check_data_folder();
 }
 
 int main( int argc, char *argv[] )

@@ -264,6 +264,9 @@ const MOUNT_MASK: u64 = (1 << MOUNT_SHIFT) - 1;
 /// The folder of drive C packages are mounted in, one folder per package
 /// named by its ID (ADR-0165, item 2; Warpine's own, unverified).
 pub const PACKAGES_FOLDER: &str = "WARPINE\\PACKAGES";
+/// The folder of drive C holding each package's data folder, named by its
+/// ID (ADR-0165, item 6; Warpine's own, unverified).
+pub const DATA_FOLDER: &str = "WARPINE\\DATA";
 /// The drive packages are mounted on (C:).
 const PACKAGES_DRIVE: u8 = 2;
 
@@ -305,6 +308,20 @@ impl PackageBackend {
         }
         dlls
     }
+}
+
+/// Make package `id`'s data folder, `C:\WARPINE\DATA\<ID>`, where
+/// missing, and make it the current drive and directory (ADR-0165, item 6;
+/// step 4): its program starts there, whatever a parent gave. Gives the
+/// folder's OS/2 path.
+pub fn enter_data_folder(dm: &mut super::vfs::DriveManager, id: &str) -> Result<String, String> {
+    let folder = format!("{DATA_FOLDER}\\{id}");
+    let path = format!("C:\\{folder}");
+    dm.make_folders(PACKAGES_DRIVE, &folder)
+        .and_then(|()| dm.set_current_disk(PACKAGES_DRIVE + 1))
+        .and_then(|()| dm.set_current_dir(&path))
+        .map_err(|e| format!("cannot make the data folder {path}: {e}"))?;
+    Ok(path)
 }
 
 /// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
@@ -678,5 +695,28 @@ mod tests {
         let no_program = pack(&[("WAP.TOML", manifest.as_bytes())]);
         assert!(mount_package(&mut dm, no_program).unwrap_err().contains("HELLO.EXE"));
         assert!(mount_package(&mut dm, b"not a zip".to_vec()).unwrap_err().starts_with("not a package"));
+    }
+
+    /// A package's data folder (ADR-0165, step 4): made on drive C with the
+    /// folders above it, the current drive and directory, made again
+    /// without harm; a file in its way refused.
+    #[test]
+    fn a_package_gets_its_data_folder() {
+        use crate::loader::vfs::DriveManager;
+        let dir = tempfile::tempdir().unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        dm.mount(3, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        dm.set_current_disk(4).unwrap();
+        assert_eq!(enter_data_folder(&mut dm, "org.example.hello").unwrap(), "C:\\WARPINE\\DATA\\org.example.hello");
+        assert!(dir.path().join("WARPINE/DATA/org.example.hello").is_dir());
+        assert_eq!((dm.current_disk(), dm.current_dir_os2(2).as_str()), (2, "WARPINE\\DATA\\org.example.hello"));
+        std::fs::write(dir.path().join("WARPINE/DATA/org.example.hello/KEPT.INI"), b"k").unwrap();
+        dm.set_current_dir("C:\\").unwrap();
+        enter_data_folder(&mut dm, "org.example.hello").unwrap();
+        assert_eq!(dm.current_dir_os2(2), "WARPINE\\DATA\\org.example.hello");
+        assert!(dir.path().join("WARPINE/DATA/org.example.hello/KEPT.INI").is_file(), "its files kept");
+        std::fs::write(dir.path().join("WARPINE/DATA/org.example.file"), b"x").unwrap();
+        assert!(enter_data_folder(&mut dm, "org.example.file").unwrap_err().contains("C:\\WARPINE\\DATA\\org.example.file"));
     }
 }
