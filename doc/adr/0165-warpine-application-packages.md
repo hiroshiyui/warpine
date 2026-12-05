@@ -1,0 +1,79 @@
+# ADR-0165: Warpine Application Packages (`.WAP`)
+
+- **Status:** Accepted (2026-12-05; not yet implemented)
+- **Date:** 2026-12-05
+- **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
+- **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
+
+## Context
+
+An OS/2 application is installed by copying files and editing `CONFIG.SYS`: its DLLs go on the `LIBPATH`, its objects are made by an install script. Warpine's own applications live in `C:\WARPINE\APPS\<NAME>\<NAME>.EXE` (ADR-0150), and the Workplace Shell gives each a program object at its start. Nothing ties an application's files together, nothing says what it may touch, and removing one leaves its DLLs and settings behind.
+
+The user chose, on 2026-12-05, a self-contained package format named `.WAP`, the Warpine Application Package, behaving like Android's `.apk`, macOS's `.app` or an AppImage. They then made eight decisions, each as recommended, from options laid out with their trade-offs; they are below.
+
+## Decision
+
+1. **One file, run in place.** A `.WAP` is a single file in a subset of the ZIP format. Warpine runs it without unpacking: its contents are mounted read-only while it runs. Copying, downloading, verifying or deleting an application is one file.
+   - **The ZIP subset:**
+     - entries stored or deflated;
+     - names relative, in `/` form, UTF-8, with no `..`, drive or absolute part;
+     - names unique when compared case-insensitively, as OS/2 compares them;
+     - no encryption, no multi-disk, no ZIP64.
+   - **Bounds:** at most 65,536 entries, 1 GB uncompressed in all, and a compression ratio of at most 1:100 per entry, so a package cannot expand without bound.
+   - The reader is a parser of untrusted input, so it gets a fuzz target (ADR-0112).
+2. **Where it appears.** While a package's program runs, its contents are a read-only folder, `C:\WARPINE\PACKAGES\<ID>\`, through a VFS backend that reads the archive. The program sees an ordinary path (`DosQueryModuleName`, its own directory) and no drive letter is taken from the user's mappings. Only the processes of that package see the folder.
+3. **DLLs: the package first.** A DLL the program or its DLLs load is looked for in the package, then among Warpine's built-in modules, then on the system `LIBPATH`. A package carries its own DLL versions without editing `CONFIG.SYS`, and two packages' DLLs cannot clash.
+4. **The manifest, `WAP.TOML`,** at the package's root, read by a small strict TOML parser (also fuzzed). Unknown keys are refused.
+   - **The package's identity:** a unique ID (reverse-DNS, ASCII, at most 64 characters, for example `org.example.notes`), a name, a version, and the program to start.
+   - **Its icon:** a Breeze icon name (ADR-0164) or an icon file in the package.
+   - **The file types it opens:** by extension and by `.TYPE`.
+   - **Its permissions:**
+     - the drives and folders it may read or write;
+     - whether it may use the network, as a client or also as a server;
+     - which devices it may use (sound, serial ports, …).
+5. **Permissions are enforced.** When a package's program starts, Warpine narrows its Landlock rules (ADR-0111) and its seccomp filter (ADR-0124) to what the manifest grants, on top of the package's folder (read-only) and its data folder (read-write). Asking the user when a program reaches for more is a later step (the TODO "Per-application permissions").
+6. **Data: a private folder per package,** `C:\WARPINE\DATA\<ID>\`, made at the first start and the program's current directory when it starts. Its settings stay apart from other applications'; documents go wherever the user saves them, within its permissions.
+7. **Installing.**
+   - **Run from anywhere:** a `.WAP` runs when opened from any folder (the Workplace Shell's file type "Warpine Application", or `warpine NAME.WAP` from a host shell), showing its own title and icon.
+   - **Install by dropping it in `C:\WARPINE\APPS`:** the Workplace Shell then gives it a program object in Productivity at its start (ADR-0150), with the object ID `<WARPINE_WAP_<ID>>`.
+   - **Uninstall by deleting the file:** its program object goes at the next start, as for an uninstalled application today. Its data folder stays until the user removes it.
+   - The directory layout of ADR-0150 keeps working beside packages.
+8. **Optional signatures.** A package may carry `WAP.SIG`: an Ed25519 public key and a signature over a digest of the package, the sorted list of every other entry's name and SHA-256.
+   - **Checked when present:** Warpine checks the signature and shows the key's fingerprint as the signer.
+   - **Unsigned packages still run,** marked as unsigned.
+   - **Updates keep their key:** once a package of an ID is installed signed, a package of the same ID with another key is refused as its update, as on Android.
+9. **The packaging utility, `wap`.** A host program of Warpine's toolchain, beside `lx-link`, `os2rc` and `os2msg` (`cargo build --bin wap`). It shares the reader, the manifest parser and the signature code with Warpine itself (through `#[path]`, as `os2msg` shares `msgfile.rs`), so a package it accepts is one Warpine accepts. Its commands:
+   - **`wap new DIR --id ID --program NAME.EXE`** writes a starting `WAP.TOML` into a directory.
+   - **`wap build DIR -o NAME.WAP`** checks the manifest and writes the package. It checks that the program and the icon exist, that every DLL the program imports is either in the package or a module Warpine has, and that the bounds hold. Entries are written in a fixed order with fixed timestamps, so the same directory always gives the same bytes (reproducible builds).
+   - **`wap keygen KEYFILE`** makes an Ed25519 key pair; the private key file is written mode 0600.
+   - **`wap sign NAME.WAP --key KEYFILE`** adds or replaces `WAP.SIG`.
+   - **`wap verify NAME.WAP`** checks the format, the manifest and the signature, and prints the ID, the version, the permissions asked for and the signer's fingerprint.
+   - **`wap list NAME.WAP`** lists the contents.
+   - **The SDK** gets `$(OS2_WAP)` in `sdk/os2.mk`, so a program's Makefile can end with a package target; `make -C apps package` builds Warpine's own applications as packages.
+
+## Consequences
+
+- An application is one file to install, copy, verify and remove, with no `CONFIG.SYS` editing, and a program that cannot change its own installed files.
+- **Per-application permissions arrive with packages.** Programs outside packages keep today's session-wide sandbox.
+- **New parsers:** a ZIP subset reader and a TOML subset parser, each fuzzed.
+- **New dependencies, each admitted through `deny.toml`:** a pure-Rust inflater (`miniz_oxide`) and an Ed25519 implementation (`ed25519-dalek`); the ADR's implementation records their versions.
+- **Running in place costs** a read through the archive for each file opened; the package is mapped, and small entries can be cached.
+- **Steps, in order** (the packaging utility first, so every later step is tested with real packages):
+  1. the ZIP reader and the manifest parser, each with its fuzz target, and `wap new`, `wap build`, `wap list` and `wap verify` over them, with `$(OS2_WAP)` in the SDK;
+  2. the read-only VFS mount, and `warpine NAME.WAP`;
+  3. the DLL search;
+  4. the data folder;
+  5. the Workplace Shell's file type and its program objects;
+  6. permissions enforced;
+  7. signatures: `wap keygen` and `wap sign`, and Warpine's check;
+  8. Warpine's own applications (the Text Editor, the command-line tools) built as packages by `make -C apps package`.
+
+  Each step comes with its tests and a sample package.
+- **Warpine's own (unverified):** everything here. Among the details:
+  - the ZIP subset and its bounds;
+  - the paths `C:\WARPINE\PACKAGES` and `C:\WARPINE\DATA`;
+  - the manifest's keys;
+  - the signature's digest;
+  - the object ID `<WARPINE_WAP_<ID>>`;
+  - the key rule for updates;
+  - the `wap` utility's commands and its checks.
