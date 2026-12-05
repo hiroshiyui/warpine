@@ -64,3 +64,32 @@ Rendering every drawing operation in host pixels (step 2) means reworking the wh
 - **What stays for step 2.** Text, lines and bitmaps are drawn in pels and enlarged, so at fractional scales they are soft; ADR-0158's hinting still applies to pels. The GUI script's `dump` gives the desktop in pels on every path: the GPU paths sample the enlarged frame back (`sample_to`).
 - **Tests.** `scale.rs`'s `sizes_scale_between_pels_and_host_pixels` and `window_points_follow_the_pixel_density`; `compositor.rs`'s `a_scaled_frame_samples_back_to_its_pels`; `gui_server_textures_at_scale_two_match_the_golden` (the GPU path's dump at 2×). `gui_at_scale_two_matches_the_golden` (2×) and `gui_at_a_fractional_scale_takes_clicks_in_pels` (1.5×, text 1.25×) match the 1× golden pictures, a scripted click in pels included.
 - **Warpine's own (unverified):** letterboxing; nearest at whole scales and linear at fractional ones; the primary display's content scale for the server.
+
+## Addendum (2026-12-05): step 2b's design, drawing in host pixels
+
+Step 2a enlarges a desktop drawn in pels, so text and lines are soft at 1.5 and other fractional scales. Step 2b draws window surfaces in host pixels. It touches every drawing operation (`DrawOp`'s 14 kinds), everything that reads pixels back, the pixmaps sent to the desktop server, both compositors and VIO windows. Code outside `surface.rs` addresses a surface's buffer directly in about 140 places, most of them in the VIO console. So step 2b is done in four parts, each with its tests. This addendum fixes their design. None of it is built yet.
+
+1. **The surface keeps pels outside and host pixels inside.**
+   - `Surface` gains the session's dp and keeps `width` / `height` in pels, which every caller uses. Its buffer is `round(width × dp)` × `round(height × dp)` host pixels.
+   - **The grid:** pel `i` covers host pixels `round(i·dp)` up to `round((i+1)·dp)`, so pels tile without gaps or overlaps at every scale.
+   - **Shapes:** each `DrawOp` keeps its pel coordinates and is rasterised in host pixels. Boxes, areas, shapes, figures and the anti-aliased discs, rings and strokes have their corners mapped through the grid, so filled areas meet exactly as in pels.
+   - **Snapping (item 3):**
+     - A one-pel line is the `round(dp)` host pixels (at least 1) at the start of its pel cells, so bevels and frames stay crisp.
+     - The stipple and patterns repeat per pel cell, so their look is kept.
+   - **Text:** `TextFont` / `GlyphRun` are rasterised at the font's pixel size × dp, at mapped positions (with × sp for the system font in step 3). ADR-0158's 32-pixel hinting limit applies to host pixels.
+   - **Blits:** a guest bitmap is enlarged to the cells it covers, nearest at whole scales and smooth at fractional ones (item 3). A ROP that reads the destination works on host pixels, and the pattern is taken per pel cell.
+   - **Damage** rectangles are in host pixels.
+   - Surfaces at dp 1 take exactly today's paths, so every golden picture at scale 1 stays as it is.
+2. **Reading back gives pels.**
+   - `GpiQueryPel`, a blit out of a window, and the GUI script's dumps read the host pixel at the centre of a pel's cell, so programs keep seeing the pels they drew.
+   - **Memory presentation spaces stay at dp 1.** A bitmap is data a program sets and reads exactly (`GpiSetBitmapBits` / `GpiQueryBitmapBits` must round-trip), so only window and screen surfaces are scaled. A blit from a memory space to a window is an enlarging blit; a blit from a window to a memory space reads the cell centres.
+3. **The desktop and the server.**
+   - Pixmaps go to the server in host pixels, with their size in pels beside it: a desktop protocol bump.
+   - Both compositors stop enlarging. The window keeps its size in points (step 2a), and the GPU textures and the CPU frame are in host pixels.
+   - Input stays as it is: positions are converted to pels in one place.
+   - The in-process desktop does the same, so both paths stay alike.
+4. **VIO windows.** The 8 × 16 cells are drawn from the font at the next whole multiple and reduced smoothly at fractional scales, until a font with native sizes exists (TODO: VIO). The console's direct buffer writes go through the cell grid.
+
+**Order:** part 1 with unit tests that compare a surface at 2 (read back at the cell centres) with the same drawing at 1, and new golden pictures at 1.5 and 2. Then part 2, part 3 (a protocol bump) and part 4. Step 3 (text at the sp scale) can follow part 1.
+
+**Warpine's own (unverified):** the rounding grid, the one-pel snap to `round(dp)` at the cell's start, memory spaces kept at dp 1, and cell-centre reads.
