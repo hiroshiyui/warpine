@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A package's programs start one another** (ADR-0165 addendum): `DosExecPgm`, `WinStartApp` and `DosQueryAppType` find a program in the package's folder; the child runs the package again with that program, so it too is named by its path in the package and finds the package's DLLs. It keeps the current directory it was given; only the package's own start enters the data folder. `samples/wap_hello`: 14 checks.
 - **`.WAP` packages, step 4: a data folder per package** (ADR-0165 addendum): a package's program starts with `C:\WARPINE\DATA\<ID>` as its current drive and directory, made at its first start and kept between starts and after the package is gone, so its settings stay apart from other applications'. `samples/wap_hello`: 11 checks.
 - **`.WAP` packages, steps 2b and 3: `warpine NAME.WAP` runs a package in place** (ADR-0165 addendum): the package is mounted read-only at `C:\WARPINE\PACKAGES\<ID>` and its 32-bit program runs from there, nothing unpacked; the loader reads programs and DLLs (32- and 16-bit) through the drives when they have no host file; a package's DLLs are found first, by file name anywhere in the package; help libraries and message files are read through the drives, so a package can carry them. `DosQueryModuleName` and `argv[0]` name the package's paths. `samples/wap_hello` runs from its package (8 checks).
 - **`.WAP` packages, step 2a: a package as a read-only folder** (ADR-0165 addendum): Warpine's VFS serves a package's files from the archive (`PackageBackend`, inflated when opened, CRC checked; listings, file status, no EAs; every change `ERROR_WRITE_PROTECT`), and `DriveManager::mount_folder` mounts it inside a drive, e.g. `C:\WARPINE\PACKAGES\<ID>`, the rest of the drive unchanged.
@@ -20,6 +21,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A package's program could not start a copy of itself** (since step 2b): the package's process was confined without its `.WAP`, and the copy, keeping those rules, could not read it. The process may now read its package's file, and nothing else beside it.
 - **The desktop server ends on SIGTERM, SIGINT and SIGHUP, even while blocked** (ADR-0052 addendum): servers stuck in SDL's X11 set-up while the screen was locked ignored SIGTERM, as SDL's own handlers only queued a quit event. The signals are now waited for on a thread of their own (`desktop::shutdown`): the first tells the clients to end, as closing the desktop does; a second, or 7 s without the server ending, removes its socket and ends it at once. Tests: `desktop_server_ends_on_each_end_signal`, `gui_a_desktop_server_told_to_end_ends_its_programs`.
 - **A test's broken Workplace Shell outlived it** (`workplace_shell_process_carries_out_object_calls`), failing CI on the v0.0.28 commit: its stop file was removed with the test's directory before it saw the file. The test now stops it after its check and waits for it.
 

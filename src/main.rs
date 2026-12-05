@@ -413,7 +413,7 @@ fn main() {
 /// Confine this process with Landlock (ADR-0111) to its drives, the
 /// session, the system's files and `program`'s directory, before any guest
 /// code runs.
-fn confine(loader: &loader::Loader, program: Option<&std::path::Path>) {
+fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
     let drives: Vec<sandbox::Drive> = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
         (0..26).filter_map(|d| dm.drive_config(d).map(|c| (c.host_path.clone(), c.read_only))).collect()
@@ -458,7 +458,7 @@ fn run_ne(file_path: &str, args: &[&str]) -> ! {
 
     let mut loader = loader::Loader::new();
     join_thread_session(&loader);
-    confine(&loader, Some(std::path::Path::new(file_path)));
+    confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
     set_host_args(&loader, args);
     // The program's name (argv[0], DosGetModName, DosExecPgm of itself),
     // as for LX programs.
@@ -664,7 +664,7 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 
     let loader = loader::Loader::new();
     join_thread_session(&loader);
-    confine(&loader, Some(std::path::Path::new(file_path)));
+    confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
     // Set first: the DLLs the program imports are looked for beside it.
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb_port, args);
@@ -691,14 +691,22 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     if data.len() as u64 > MAX_PACKAGE { fail("the package is too large".into()); }
 
     let loader = loader::Loader::new();
-    let package = loader::vfs_package::mount_package(&mut loader.shared.drive_mgr.lock_or_recover(), data)
+    // Another of its programs, when a program of the package started it.
+    let started = std::env::var(loader::inherit::PACKAGE_PROGRAM_ENV).ok();
+    let package = loader::vfs_package::mount_package(&mut loader.shared.drive_mgr.lock_or_recover(), data,
+                                                     started.as_deref())
         .unwrap_or_else(|e| fail(e));
     let program = package.program;
     info!("package {} {}: {}", package.manifest.id, package.manifest.version, program);
     *loader.shared.package_dlls.lock_or_recover() = package.dlls;
-    // Its private data folder, the program's current directory (step 4).
-    loader::vfs_package::enter_data_folder(&mut loader.shared.drive_mgr.lock_or_recover(), &package.manifest.id)
-        .unwrap_or_else(|e| fail(e));
+    *loader.shared.package_folder.lock_or_recover() = Some(package.folder);
+    // Its private data folder, the program's current directory (step 4);
+    // a program the package started keeps the directories it was given, as
+    // any child does.
+    if started.is_none() {
+        loader::vfs_package::enter_data_folder(&mut loader.shared.drive_mgr.lock_or_recover(), &package.manifest.id)
+            .unwrap_or_else(|e| fail(e));
+    }
     let image = loader.shared.drive_mgr.lock_or_recover()
         .read_whole_file(&program, loader::lx_loader::MAX_DRIVE_MODULE)
         .unwrap_or_else(|e| fail(format!("{program}: {e}")));
@@ -708,8 +716,9 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     loader::paging::set_nx_enforced(loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref()));
 
     join_thread_session(&loader);
-    // The package is in memory: the program needs no host folder of its own.
-    confine(&loader, None);
+    // The package is in memory; its file stays readable for the copies of
+    // its programs it starts (they inherit the rules), its folder does not.
+    confine(&loader, Some(sandbox::Program::Package(std::path::Path::new(file_path))));
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
     run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Drive(program), gdb_port, args);

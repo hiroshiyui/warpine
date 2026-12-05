@@ -110,9 +110,19 @@ pub fn turn_off_shader_caches() {
 /// A drive's host directory, and whether the drive is read-only.
 pub type Drive = (PathBuf, bool);
 
-/// The policy for a process with `drives`, running the program at
-/// `program` (None: the desktop server, CMD.EXE).
-pub fn policy(drives: &[Drive], program: Option<&Path>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
+/// The host file a process runs, which it may read.
+#[derive(Debug, Clone, Copy)]
+pub enum Program<'a> {
+    /// An executable: it and its directory (the DLLs beside it).
+    Exe(&'a Path),
+    /// A package (ADR-0165): only its file. The process reads it, and so
+    /// do the programs it starts from the package, which keep its rules.
+    Package(&'a Path),
+}
+
+/// The policy for a process with `drives`, running `program` (None: the
+/// desktop server, CMD.EXE).
+pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
     let mut p = Policy::default();
     for (dir, read_only) in drives {
         if *read_only { p.read.push(dir.clone()) } else { p.read_write.push(dir.clone()) }
@@ -141,9 +151,13 @@ pub fn policy(drives: &[Drive], program: Option<&Path>, env: &dyn Fn(&str) -> Op
         p.read.extend(HOME_READ.iter().map(|f| home.join(f)));
     }
     p.read.extend(env("XAUTHORITY"));
-    if let Some(program) = program {
-        p.read.extend(program.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() }));
-        p.read.push(program.to_path_buf());
+    match program {
+        Some(Program::Exe(program)) => {
+            p.read.extend(program.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() }));
+            p.read.push(program.to_path_buf());
+        }
+        Some(Program::Package(package)) => p.read.push(package.to_path_buf()),
+        None => {}
     }
     p.execute.extend(LIBRARIES.iter().map(PathBuf::from));
     p.execute.extend(std::env::current_exe().ok());
@@ -187,7 +201,7 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
 /// [`policy`] and [`confine`] for this process, then the system-call
 /// filter for `role` (ADR-0124), reporting what happened: a failure or a
 /// kernel without Landlock is a warning, not an error.
-pub fn confine_process(drives: &[Drive], program: Option<&Path>, role: crate::syscall_filter::Role) {
+pub fn confine_process(drives: &[Drive], program: Option<Program>, role: crate::syscall_filter::Role) {
     let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     match confine(&policy(drives, program, &env)) {
         Ok(Outcome::Confined { fully }) => log::debug!("sandbox: Landlock confines this process{}",
@@ -251,7 +265,7 @@ mod tests {
         };
         let p = policy(&[(PathBuf::from("/home/u/.local/share/warpine/drive_c"), false),
                          (PathBuf::from("/mnt/cd"), true)],
-                       Some(Path::new("/home/u/apps/prog.exe")), &env);
+                       Some(Program::Exe(Path::new("/home/u/apps/prog.exe"))), &env);
         for rw in ["/home/u/.local/share/warpine/drive_c", "/run/user/1000", "/dev"] {
             assert!(p.read_write.contains(&PathBuf::from(rw)), "{rw} read-write");
         }
@@ -267,7 +281,16 @@ mod tests {
 
     #[test]
     fn a_program_named_without_a_directory_reads_the_current_one() {
-        let p = policy(&[], Some(Path::new("prog.exe")), &|_| None);
+        let p = policy(&[], Some(Program::Exe(Path::new("prog.exe"))), &|_| None);
         assert!(p.read.contains(&PathBuf::from(".")));
+    }
+
+    /// A package's process reads its package file, not the folder it
+    /// lies in (ADR-0165).
+    #[test]
+    fn a_package_reads_only_its_file() {
+        let p = policy(&[], Some(Program::Package(Path::new("/home/u/Downloads/app.wap"))), &|_| None);
+        assert!(p.read.contains(&PathBuf::from("/home/u/Downloads/app.wap")));
+        assert!(!p.read.iter().any(|d| d == Path::new("/home/u/Downloads")), "not its folder");
     }
 }

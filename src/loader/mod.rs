@@ -126,7 +126,7 @@ mod ne_misc16;
 mod ne_que16;
 mod ne_shell16;
 pub mod vio_text;
-mod process;
+pub(crate) mod process;
 pub mod locale;
 pub mod codepage;
 pub mod mmpm;
@@ -515,6 +515,9 @@ pub struct SharedState {
     /// A package's program's own DLLs (ADR-0165, item 3): module name →
     /// OS/2 path in the package, searched first.
     pub package_dlls: Mutex<std::collections::HashMap<String, String>>,
+    /// A package's program: the package's folder (`C:\WARPINE\PACKAGES\<ID>`),
+    /// whose programs start as programs of the package (ADR-0165).
+    pub package_folder: Mutex<Option<String>>,
     pub guest_mem: GuestMemory,
     /// The process's threads: running, ended, idle vCPUs (`threads.rs`).
     pub threads: threads::Threads,
@@ -712,6 +715,7 @@ impl Loader {
             exe_name: Mutex::new(String::new()),
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
+            package_folder: Mutex::default(),
             guest_mem,
             threads: Default::default(),
             thread_slots: Default::default(),
@@ -848,6 +852,7 @@ impl Loader {
             exe_name:     Mutex::new(String::new()),
             exe_drive_path: Mutex::new(None),
             package_dlls: Mutex::default(),
+            package_folder: Mutex::default(),
             guest_mem,
             threads:      Default::default(),
             thread_slots: Default::default(),

@@ -245,12 +245,12 @@ pub fn merge_env(base: Vec<Vec<u8>>, extra: Vec<Vec<u8>>) -> Vec<Vec<u8>> {
     out
 }
 
-/// Whether the file at `path` starts like an OS/2 executable (an MZ stub,
-/// or a bare LX / NE header).
-fn is_executable(path: &std::path::Path) -> bool {
-    use std::io::Read;
+/// Whether program file `file` is a file that starts like an OS/2
+/// executable (an MZ stub, or a bare LX / NE header).
+fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile) -> bool {
+    if let super::process::ProgramFile::Host(p) = file && !p.is_file() { return false; }
     let mut sig = [0u8; 2];
-    std::fs::File::open(path).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
+    file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()
         && matches!(&sig, b"MZ" | b"LX" | b"NE")
 }
 
@@ -313,7 +313,7 @@ impl super::Loader {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let exe_name = super::codepage::cp_decode(&exe, cp);
         let prog_path = self.resolve_program(&exe_name)
-            .filter(|p| p.is_file() && is_executable(p)).ok_or(PMERR_INVALID_APPL)?;
+            .filter(|p| is_executable(&self.shared, p)).ok_or(PMERR_INVALID_APPL)?;
         // The child's OS/2 current drive and directories: this process's,
         // with the start directory (if it resolves) as the current one.
         let start_dir = start_dir.filter(|d| !d.is_empty()).map(|d| super::codepage::cp_decode(&d, cp));
@@ -328,7 +328,7 @@ impl super::Loader {
         // A slot of the session's THREADS= limit too (no PM error of its
         // own in <pmerr.h>: PMERR_CANNOT_START).
         let slot = self.admit_child(&mut cmd).map_err(|_| PMERR_CANNOT_START)?;
-        cmd.arg(&prog_path);
+        prog_path.command_arg(&mut cmd);
         // A session of its own: nothing of this process's start-up or
         // handles, only what is set here.
         inherit::clear_parent_vars(&mut cmd);
@@ -353,11 +353,11 @@ impl super::Loader {
         }
         cmd.env(inherit::CWD_ENV, inherit::escape(&cwd));
         cmd.stdin(Stdio::null());
-        debug!("WinStartApp: {} {:?}", prog_path.display(), String::from_utf8_lossy(&params));
+        debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let spawned = cmd.spawn();
         self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
         let child = spawned.map_err(|e| {
-            warn!("WinStartApp: cannot start {}: {e}", prog_path.display());
+            warn!("WinStartApp: cannot start {}: {e}", prog_path.module());
             PMERR_CANNOT_START
         })?;
         let happ = self.shared.window_mgr.lock_or_recover().apps.insert(child, notify);
@@ -440,14 +440,17 @@ mod tests {
 
     #[test]
     fn executables_are_recognised_by_their_signature() {
+        use super::super::process::ProgramFile::Host;
+        let l = super::super::Loader::new_mock();
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("a.exe");
         std::fs::write(&exe, b"MZ\x90\0").unwrap();
-        assert!(is_executable(&exe));
+        assert!(is_executable(&l.shared, &Host(exe)));
         let txt = dir.path().join("a.txt");
         std::fs::write(&txt, b"hello").unwrap();
-        assert!(!is_executable(&txt));
-        assert!(!is_executable(&dir.path().join("missing")));
+        assert!(!is_executable(&l.shared, &Host(txt)));
+        assert!(!is_executable(&l.shared, &Host(dir.path().join("missing"))));
+        assert!(!is_executable(&l.shared, &Host(dir.path().to_path_buf())), "a folder");
     }
 
     #[test]

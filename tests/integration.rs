@@ -3021,7 +3021,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .output().expect("run warpine");
             let out = run(&package);
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: done 11/11"),
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: done 14/14"),
                     "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
             let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
             assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
@@ -3030,7 +3030,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
             assert_eq!(std::fs::read(&note).ok().as_deref(), Some(&b"kept"[..]));
             let out = run(&package);
-            assert!(String::from_utf8_lossy(&out.stdout).contains("wap_hello: done 11/11"), "a second start");
+            assert!(String::from_utf8_lossy(&out.stdout).contains("wap_hello: done 14/14"), "a second start");
             // Not a package: refused before anything runs.
             let junk = dir.path().join("junk.wap");
             std::fs::write(&junk, b"not a zip").unwrap();
@@ -3040,7 +3040,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
         }
         let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
         let listed = String::from_utf8_lossy(&listed.stdout);
-        assert!(["WAP.TOML", "WAP_HELLO.EXE", "LIB/WAPGREET.DLL", "3 entries"].iter().all(|w| listed.contains(w)), "{listed}");
+        assert!(["WAP.TOML", "WAP_HELLO.EXE", "LIB/WAPGREET.DLL", "BIN/OTHER.EXE", "4 entries"].iter().all(|w| listed.contains(w)), "{listed}");
         // Reproducible: the same directory gives the same bytes.
         let again = dir.path().join("again.wap");
         assert!(Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).status().expect("wap build").success());

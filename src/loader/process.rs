@@ -136,7 +136,7 @@ impl super::Loader {
             return super::inherit::ERROR_NO_PROC_SLOTS;
         };
         let child_pid = slot.pid;
-        cmd.arg(&prog_path);
+        prog_path.command_arg(&mut cmd);
         self.set_child_startup(&mut cmd, p_arg, p_env);
         // Pipe handles the child inherits; kept open until it has started.
         let child_handles = self.child_handles();
@@ -266,16 +266,31 @@ impl super::Loader {
         }
     }
 
-    /// The host file of program `prog_name` (DosExecPgm, WinStartApp):
-    /// resolved via the DriveManager VFS (C:\ → host path, case-insensitive
-    /// lookup, per-drive current directory, etc.). The program's own OS/2
-    /// name (what a shell starts to run a copy of itself, as 4OS2 does for
-    /// a pipe) is its host executable.
-    pub(crate) fn resolve_program(&self, prog_name: &str) -> Option<std::path::PathBuf> {
+    /// The file of program `prog_name` (DosExecPgm, WinStartApp,
+    /// DosQueryAppType): resolved via the DriveManager VFS (C:\ → host
+    /// path, case-insensitive lookup, per-drive current directory, etc.).
+    /// The program's own OS/2 name (what a shell starts to run a copy of
+    /// itself, as 4OS2 does for a pipe) is its host executable. A package's
+    /// process finds the programs in its package's folder there (ADR-0165).
+    pub(crate) fn resolve_program(&self, prog_name: &str) -> Option<ProgramFile> {
+        if let Some(found) = self.packaged_program(prog_name) { return Some(found); }
         let own = (!prog_name.is_empty() && prog_name.eq_ignore_ascii_case(&self.os2_exe_path()))
             .then(|| std::fs::canonicalize(&*self.shared.exe_name.lock_or_recover()).ok())
             .flatten();
-        own.or_else(|| self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(prog_name))
+        own.or_else(|| self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(prog_name)).map(ProgramFile::Host)
+    }
+
+    /// `prog_name` as a program in this process's package: a file in the
+    /// package's folder.
+    fn packaged_program(&self, prog_name: &str) -> Option<ProgramFile> {
+        let folder = self.shared.package_folder.lock_or_recover().clone()?;
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        let os2 = dm.qualified_name(prog_name).ok()?;
+        let rel = os2.get(..folder.len()).filter(|f| f.eq_ignore_ascii_case(&folder))
+            .and_then(|_| os2[folder.len()..].strip_prefix('\\')).filter(|r| !r.is_empty())?;
+        if !dm.is_file_path(&os2) { return None; }
+        let package = std::fs::canonicalize(&*self.shared.exe_name.lock_or_recover()).ok()?;
+        Some(ProgramFile::Packaged { package, program: rel.replace('\\', "/"), os2 })
     }
 
     /// DosWaitChild (ordinal 280): wait for a child process.
@@ -393,10 +408,8 @@ impl super::Loader {
 
         // As DosExecPgm finds it: the program's own name is its file.
         let Some(path) = self.resolve_program(&name) else { return ERROR_FILE_NOT_FOUND };
-
-        if !path.exists() {
-            return ERROR_FILE_NOT_FOUND;
-        }
+        // A program in a package is read through its drive.
+        let Ok(mut f) = path.module().open(&self.shared) else { return ERROR_FILE_NOT_FOUND };
 
         // Detect executable type from MZ stub + secondary signature.
         // FAPPTYP_* flags (OS/2 Toolkit header values):
@@ -405,8 +418,8 @@ impl super::Loader {
         //   0x0003 WINDOWAPI        — PM app
         //   0x0010 DLL              — dynamic link library
         //   0x0020 DOS              — real-mode DOS app
-        let app_type = if let Ok(mut f) = std::fs::File::open(&path) {
-            use std::io::{Read, Seek, SeekFrom};
+        let app_type = {
+            use std::io::SeekFrom;
             let mut mz = [0u8; 64];
             if f.read_exact(&mut mz).is_ok() && mz[0] == b'M' && mz[1] == b'Z' {
                 // Read e_lfanew (offset 0x3C) to find secondary header
@@ -427,8 +440,6 @@ impl super::Loader {
             } else {
                 0 // not an MZ executable
             }
-        } else {
-            0
         };
 
         if p_flags != 0 {
@@ -754,5 +765,38 @@ mod tests {
         // A closed standard handle gives the child nothing.
         loader.shared.drive_mgr.lock_or_recover().mark_std_closed(0);
         assert!(matches!(loader.child_stdio(0), ChildStdio::Closed));
+    }
+}
+
+/// A program's file, as `resolve_program` finds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ProgramFile {
+    /// A host file.
+    Host(std::path::PathBuf),
+    /// A program of this process's package (ADR-0165): the package's host
+    /// file, the program's path in it (`/` between parts) and its OS/2 path.
+    Packaged { package: std::path::PathBuf, program: String, os2: String },
+}
+
+impl ProgramFile {
+    /// The file as the loader reads it.
+    pub(crate) fn module(&self) -> super::lx_loader::ModuleFile {
+        match self {
+            ProgramFile::Host(p) => super::lx_loader::ModuleFile::Host(p.to_string_lossy().into_owned()),
+            ProgramFile::Packaged { os2, .. } => super::lx_loader::ModuleFile::Drive(os2.clone()),
+        }
+    }
+
+    /// Name the program on a child's command line: its host file, or the
+    /// package's with the program named in the child's environment (it
+    /// mounts the package and runs that program).
+    pub(crate) fn command_arg(&self, cmd: &mut Command) {
+        match self {
+            ProgramFile::Host(p) => { cmd.arg(p); }
+            ProgramFile::Packaged { package, program, .. } => {
+                cmd.arg(package);
+                cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
+            }
+        }
     }
 }

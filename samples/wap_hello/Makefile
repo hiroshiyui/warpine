@@ -27,13 +27,15 @@ $(BUILD)/wapgreet.dll: $(BUILD)/wapgreet.o $(OS2_DLL0) $(OS2_LIBC)
 $(BUILD)/wap_hello.exe: $(BUILD)/wap_hello.o $(BUILD)/wapgreet.dll $(OS2_CRT0) $(OS2_LIBC)
 	$(LX_LINK) --gc-sections $(OS2_CRT0) $(BUILD)/wap_hello.o $(BUILD)/wapgreet.dll $(OS2_LIBC) -o $@
 
-# The package: the manifest, the program and LIB/WAPGREET.DLL.
+# The package: the manifest, the program, LIB/WAPGREET.DLL, and the
+# program again as BIN/OTHER.EXE, a second program it starts from there.
 package: $(BUILD)/wap_hello.wap
 $(BUILD)/wap_hello.wap: $(BUILD)/wap_hello.exe $(BUILD)/wapgreet.dll pkg/WAP.TOML $(OS2_WAP)
 	rm -rf $(BUILD)/pkg
-	mkdir -p $(BUILD)/pkg/LIB
+	mkdir -p $(BUILD)/pkg/LIB $(BUILD)/pkg/BIN
 	cp pkg/WAP.TOML $(BUILD)/pkg/WAP.TOML
 	cp $(BUILD)/wap_hello.exe $(BUILD)/pkg/WAP_HELLO.EXE
+	cp $(BUILD)/wap_hello.exe $(BUILD)/pkg/BIN/OTHER.EXE
 	cp $(BUILD)/wapgreet.dll $(BUILD)/pkg/LIB/WAPGREET.DLL
 	$(OS2_WAP) build $(BUILD)/pkg -o $@
 	$(OS2_WAP) verify $@

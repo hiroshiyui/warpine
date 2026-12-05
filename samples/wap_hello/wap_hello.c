@@ -7,7 +7,10 @@
  * `package` (`warpine wap_hello.wap package`), it also checks it runs in
  * place (step 2b): the program and its DLL are named by their paths in the
  * package's folder, its files read there, and the folder refuses changes;
- * and that it starts in its data folder (step 4), where it keeps a file.
+ * that it starts in its data folder (step 4), where it keeps a file; and
+ * that it starts programs of its package by their paths there: BIN/OTHER.EXE
+ * (a copy of itself) and itself, each run as `child NAME`, ending with 0
+ * when its module name is NAME.
  */
 #include <os2.h>
 #include <stdio.h>
@@ -53,6 +56,22 @@ static void check_data_folder( void )
            && DosClose( file ) == NO_ERROR );
 }
 
+/* Start `program` of the package as `child <program>`: its result code. */
+static ULONG start_child( const char *program )
+{
+    char args[ 300 ], failed[ 64 ];
+    RESULTCODES result;
+    ULONG len = strlen( program );
+
+    if( len + 8 > sizeof( args ) ) return 99;
+    strcpy( args, program );
+    strcpy( args + len + 1, "child " );
+    strcpy( args + len + 7, program );
+    args[ 2 * len + 8 ] = '\0';
+    if( DosExecPgm( failed, sizeof( failed ), EXEC_SYNC, args, NULL, &result, program ) != NO_ERROR ) return 98;
+    return result.codeResult;
+}
+
 static void check_package( const char *argv0 )
 {
     PTIB tib;
@@ -82,10 +101,26 @@ static void check_package( const char *argv0 )
                     OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == ERROR_WRITE_PROTECT );
     check( "and deleting its program", DosDelete( FOLDER "\\WAP_HELLO.EXE" ) == ERROR_WRITE_PROTECT );
     check_data_folder();
+    {
+        ULONG type = 0;
+        check( "its other program's type is known",
+               DosQueryAppType( FOLDER "\\BIN\\OTHER.EXE", &type ) == NO_ERROR && type != 0 );
+    }
+    check( "it starts its other program from the package", start_child( FOLDER "\\BIN\\OTHER.EXE" ) == 0 );
+    check( "and a copy of itself", start_child( FOLDER "\\WAP_HELLO.EXE" ) == 0 );
 }
 
 int main( int argc, char *argv[] )
 {
+    /* A child the package started: is it the program it was asked for? */
+    if( argc > 2 && strcmp( argv[ 1 ], "child" ) == 0 ) {
+        PTIB tib;
+        PPIB pib;
+        char name[ 260 ];
+        DosGetInfoBlocks( &tib, &pib );
+        return( DosQueryModuleName( pib->pib_hmte, sizeof( name ), name ) == NO_ERROR
+                && strcmp( name, argv[ 2 ] ) == 0 && WapAdd( 1, 2 ) == 3 ? 0 : 3 );
+    }
     check( "the package's DLL greets", strcmp( WapGreet(), "Hello from WAPGREET.DLL" ) == 0 );
     check( "and adds", WapAdd( 40, 2 ) == 42 );
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) check_package( argv[ 0 ] );

@@ -61,6 +61,9 @@ pub const PPID_ENV: &str = "WARPINE_PPID";
 /// The OS/2 current drive and directories a child starts with
 /// (`cwd_strings`, escaped).
 pub const CWD_ENV: &str = "WARPINE_OS2CWD";
+/// A program a package's process starts from the package (ADR-0165): its
+/// path in the package; the child runs the package's file with it.
+pub const PACKAGE_PROGRAM_ENV: &str = "WARPINE_PACKAGE_PROGRAM";
 /// Most bytes of `CWD_ENV` read: 26 drives with a full path each.
 const MAX_CWD_BLOCK: usize = 26 * 262;
 /// Largest environment block passed on or built (an OS/2 environment
@@ -278,6 +281,8 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     })?;
     cmd.env(PID_ENV, pid.to_string());
     cmd.env(PPID_ENV, shared.process_id().to_string());
+    // Set again by `ProgramFile::command` for a program of a package.
+    cmd.env_remove(PACKAGE_PROGRAM_ENV);
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();

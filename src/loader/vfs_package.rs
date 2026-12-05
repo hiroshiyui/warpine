@@ -289,6 +289,8 @@ pub struct MountedPackage {
     pub manifest: crate::wap::manifest::Manifest,
     /// The program's OS/2 path (`C:\WARPINE\PACKAGES\<ID>\PROG.EXE`).
     pub program: String,
+    /// The package's folder (`C:\WARPINE\PACKAGES\<ID>`).
+    pub folder: String,
     /// The package's DLLs, found by file name anywhere in it (item 3; one
     /// per module name, as `wap build` holds): module name (upper case,
     /// no `.DLL`) → OS/2 path.
@@ -296,6 +298,14 @@ pub struct MountedPackage {
 }
 
 impl PackageBackend {
+    /// `path` (`/` between parts) as the package spells it, when it names
+    /// an entry.
+    fn spelled(&self, path: &str) -> Option<String> {
+        let parts: Vec<&str> = path.trim_matches('/').split('/').collect();
+        (1..=parts.len()).map(|n| self.node(&parts[..n].join("/")).map(|node| node.name.clone()))
+            .collect::<Option<Vec<_>>>().map(|names| names.join("/"))
+    }
+
     /// The package's DLLs by module name, each at its path in the package
     /// (`/` between parts); the first of two of one name.
     fn dlls(&self) -> HashMap<String, String> {
@@ -325,20 +335,27 @@ pub fn enter_data_folder(dm: &mut super::vfs::DriveManager, id: &str) -> Result<
 }
 
 /// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
-/// step 2b): read and check its manifest, then mount it read-only.
-pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>) -> Result<MountedPackage, String> {
+/// step 2b): read and check its manifest, then mount it read-only. The
+/// program to run is the manifest's, or `program` (a path in the package,
+/// `/` or `\` between its parts: another program the package's process
+/// started from it).
+pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: Option<&str>)
+    -> Result<MountedPackage, String> {
     let backend = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?;
     let manifest = backend.manifest()?;
-    let program = crate::wap::manifest::package_path(&manifest.program);
-    if backend.node(&program).is_none_or(|n| n.entry.is_none()) {
-        return Err(format!("the package's program {} is not in it", manifest.program));
-    }
+    let named = program.unwrap_or(&manifest.program);
+    crate::wap::manifest::check_package_path(named)?;
+    let program = crate::wap::manifest::package_path(named);
+    let program = match backend.node(&program) {
+        Some(node) if node.entry.is_some() => backend.spelled(&program).unwrap_or(program),
+        _ => return Err(format!("the program {named} is not in the package")),
+    };
     let point = format!("{PACKAGES_FOLDER}\\{}", manifest.id);
     let os2 = |p: &str| format!("C:\\{point}\\{}", p.replace('/', "\\"));
     let dlls = backend.dlls().into_iter().map(|(k, p)| (k, os2(&p))).collect();
     dm.mount_folder(PACKAGES_DRIVE, &point, Box::new(backend))
         .map_err(|e| format!("cannot mount the package at C:\\{point}: {e}"))?;
-    Ok(MountedPackage { program: os2(&program), manifest, dlls })
+    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, dlls })
 }
 
 /// A drive's backend with read-only folders mounted into its tree.
@@ -673,12 +690,13 @@ mod tests {
         let mut dm = DriveManager::new();
         dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
 
-        let p = mount_package(&mut dm, good).unwrap();
+        let p = mount_package(&mut dm, good.clone(), None).unwrap();
         assert_eq!(p.manifest.id, "org.example.hello");
         assert_eq!(p.program, "C:\\WARPINE\\PACKAGES\\org.example.hello\\BIN\\HELLO.EXE");
         assert_eq!(p.dlls.get("GREET").map(String::as_str), Some("C:\\WARPINE\\PACKAGES\\org.example.hello\\LIB\\GREET.DLL"));
         assert_eq!(p.dlls.get("OTHER").map(String::as_str), Some("C:\\WARPINE\\PACKAGES\\org.example.hello\\LIB\\More\\other.dll"));
         assert_eq!(p.dlls.len(), 2);
+        assert_eq!(p.folder, "C:\\WARPINE\\PACKAGES\\org.example.hello");
 
         assert_eq!(dm.read_whole_file(&p.program, 100).unwrap(), b"MZ hello");
         assert_eq!(dm.read_whole_file("c:\\warpine\\packages\\ORG.EXAMPLE.HELLO\\lib\\greet.dll", 100).unwrap(), b"g");
@@ -691,10 +709,17 @@ mod tests {
         let mut dm = DriveManager::new();
         dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
         let no_manifest = pack(&[("BIN/HELLO.EXE", b"MZ")]);
-        assert!(mount_package(&mut dm, no_manifest).unwrap_err().contains("WAP.TOML"));
+        assert!(mount_package(&mut dm, no_manifest, None).unwrap_err().contains("WAP.TOML"));
         let no_program = pack(&[("WAP.TOML", manifest.as_bytes())]);
-        assert!(mount_package(&mut dm, no_program).unwrap_err().contains("HELLO.EXE"));
-        assert!(mount_package(&mut dm, b"not a zip".to_vec()).unwrap_err().starts_with("not a package"));
+        assert!(mount_package(&mut dm, no_program, None).unwrap_err().contains("HELLO.EXE"));
+        assert!(mount_package(&mut dm, b"not a zip".to_vec(), None).unwrap_err().starts_with("not a package"));
+        // Another of its programs, named by its parent (a child started from
+        // the package): in the package, and nowhere else.
+        let p = mount_package(&mut dm, good.clone(), Some("lib\\greet.dll")).unwrap();
+        assert_eq!(p.program, "C:\\WARPINE\\PACKAGES\\org.example.hello\\LIB\\GREET.DLL");
+        for bad in ["../OWN.TXT", "LIB/NONE.EXE", "LIB", "", "C:\\OWN.TXT"] {
+            assert!(mount_package(&mut DriveManager::new(), good.clone(), Some(bad)).is_err(), "{bad}");
+        }
     }
 
     /// A package's data folder (ADR-0165, step 4): made on drive C with the

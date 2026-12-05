@@ -950,26 +950,47 @@ mod tests {
         let package = {
             let mut dm = l.shared.drive_mgr.lock_or_recover();
             dm.mount(2, Box::new(HostDirBackend::new(c.path().to_path_buf()).unwrap()));
-            crate::loader::vfs_package::mount_package(&mut dm, crate::wap::zip::write(&files).unwrap()).unwrap()
+            crate::loader::vfs_package::mount_package(&mut dm, crate::wap::zip::write(&files).unwrap(), None).unwrap()
         };
-        let packaged = "C:\\WARPINE\\PACKAGES\\org.example.noinit\\LIB\\X\\NoInit.dll";
+        let packaged_dll = "C:\\WARPINE\\PACKAGES\\org.example.noinit\\LIB\\X\\NoInit.dll";
         let on_libpath = c.path().join("OS2/DLL/NOINIT.DLL").to_string_lossy().into_owned();
         assert_eq!(l.find_dll_path("NOINIT"), Some(ModuleFile::Host(on_libpath)), "not a package's program: LIBPATH");
         *l.shared.exe_name.lock_or_recover() = "/somewhere/app.wap".to_string();
         *l.shared.exe_drive_path.lock_or_recover() = Some(package.program.clone());
         *l.shared.package_dlls.lock_or_recover() = package.dlls;
         let found = l.find_dll_path("noinit.dll").expect("found in the package");
-        assert_eq!(found, ModuleFile::Drive(packaged.to_string()));
-        assert_eq!(l.find_module_file(packaged), Some(("NOINIT".to_string(), found.clone())), "by its OS/2 path too");
+        assert_eq!(found, ModuleFile::Drive(packaged_dll.to_string()));
+        assert_eq!(l.find_module_file(packaged_dll), Some(("NOINIT".to_string(), found.clone())), "by its OS/2 path too");
 
         let handle = l.load_dll("NOINIT", &found).expect("loads from the package");
         let dlls = l.shared.dll_mgr.lock_or_recover();
         assert_eq!(dlls.find_by_handle(handle).map(|d| d.exports_by_ordinal.len()), Some(3));
-        assert_eq!(dlls.module_path(handle), Some(packaged));
+        assert_eq!(dlls.module_path(handle), Some(packaged_dll));
         assert!(dlls.loaded_files().is_empty(), "no host file to give a debugger");
         drop(dlls);
         assert_eq!(l.os2_exe_path(), "C:\\WARPINE\\PACKAGES\\org.example.noinit\\APP.EXE");
         assert!(l.load_dll("GONE", &ModuleFile::Drive("C:\\WARPINE\\PACKAGES\\org.example.noinit\\GONE.DLL".into())).is_err());
+
+        // Programs in the package start as its programs (DosExecPgm,
+        // WinStartApp): the package's file with the program's path in it.
+        use crate::loader::process::ProgramFile;
+        let wap = c.path().join("app.wap");
+        std::fs::write(&wap, b"PK").unwrap();
+        *l.shared.exe_name.lock_or_recover() = wap.to_string_lossy().into_owned();
+        *l.shared.package_folder.lock_or_recover() = Some(package.folder.clone());
+        let packaged = |program: &str, os2: &str| Some(ProgramFile::Packaged {
+            package: wap.canonicalize().unwrap(), program: program.into(), os2: os2.into() });
+        // As the caller spells it: the child takes the package's spelling.
+        assert_eq!(l.resolve_program("c:\\warpine\\packages\\ORG.EXAMPLE.NOINIT\\app.exe"),
+                   packaged("app.exe", "C:\\warpine\\packages\\ORG.EXAMPLE.NOINIT\\app.exe"));
+        assert_eq!(l.resolve_program(&package.program), packaged("APP.EXE", &package.program), "its own name too");
+        l.shared.drive_mgr.lock_or_recover().set_current_dir("C:\\WARPINE\\PACKAGES\\org.example.noinit\\LIB").unwrap();
+        assert_eq!(l.resolve_program("X\\NoInit.dll"), packaged("LIB/X/NoInit.dll", packaged_dll), "relative to the current directory");
+        assert_eq!(l.resolve_program("C:\\WARPINE\\PACKAGES\\org.example.noinit\\NONE.EXE"), None);
+        assert_eq!(l.resolve_program("C:\\WARPINE\\PACKAGES\\org.example.noinit"), None, "the folder itself");
+        let on_libpath = c.path().join("OS2/DLL/NOINIT.DLL").canonicalize().unwrap();
+        assert_eq!(l.resolve_program("C:\\OS2\\DLL\\NOINIT.DLL").map(|p| match p {
+            ProgramFile::Host(h) => h.canonicalize().unwrap(), other => panic!("{other:?}") }), Some(on_libpath), "outside it: a host file");
     }
 
     /// An EXE's objects must lie in the program area and not overlap
