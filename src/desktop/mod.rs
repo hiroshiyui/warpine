@@ -9,6 +9,7 @@
 //! - [`model`]: the server's stacking, activation and input routing;
 //! - [`client`]: a Warpine process's connection (start the server if
 //!   needed, handshake, reader thread);
+//! - [`shutdown`]: the server ending on SIGTERM / SIGINT / SIGHUP;
 //! - the server itself (SDL window, compositing) is `gui::desktop_server`.
 
 pub mod pixmap;
@@ -18,3 +19,4 @@ pub mod model;
 pub mod calls;
 pub mod services;
 pub mod client;
+pub mod shutdown;

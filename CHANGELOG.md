@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **The desktop server ends on SIGTERM, SIGINT and SIGHUP, even while blocked** (ADR-0052 addendum): servers stuck in SDL's X11 set-up while the screen was locked ignored SIGTERM, as SDL's own handlers only queued a quit event. The signals are now waited for on a thread of their own (`desktop::shutdown`): the first tells the clients to end, as closing the desktop does; a second, or 7 s without the server ending, removes its socket and ends it at once. Tests: `desktop_server_ends_on_each_end_signal`, `gui_a_desktop_server_told_to_end_ends_its_programs`.
+- **A test's broken Workplace Shell outlived it** (`workplace_shell_process_carries_out_object_calls`), failing CI on the v0.0.28 commit: its stop file was removed with the test's directory before it saw the file. The test now stops it after its check and waits for it.
+
 ## [0.0.28] - 2026-12-05
 
 ### Added

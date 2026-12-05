@@ -236,6 +236,11 @@ fn main() {
         };
         // The server reaches the session and the display only (ADR-0111).
         sandbox::confine_process(&[], None, syscall_filter::Role::DesktopServer);
+        // It ends on SIGTERM / SIGINT / SIGHUP even while blocked (before
+        // any other thread starts, so all inherit the blocked signals).
+        if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
+            eprintln!("warpine: desktop server cannot watch for signals: {e}");
+        }
         std::process::exit(gui::desktop_server::run(std::path::Path::new(dir)));
     }
 

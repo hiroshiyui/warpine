@@ -187,3 +187,13 @@ The desktop server's socket lives in the session directory, which is now the log
 ## Addendum (2026-12-05): composing on the GPU (ADR-0161)
 
 On a real display the server now keeps one texture per pixmap and draws them as quads, so moving or restacking a window costs it no pixel copying. The headless drivers keep the CPU compositor, whose pictures the golden tests check. Measured the same day, a debug build kept every refresh while dragging (p50 16.66 ms, p99 17.65 ms) and resizing (16.56 / 19.30 ms), and scrolled an MLE by the wheel at 16.28 ms at the median (it was about 25 ms); the figures are in ADR-0161's addendum.
+
+## Addendum (2026-12-05): ending on a signal
+
+Seen 2026-12-04: desktop servers whose sessions hung in SDL's X11 video set-up while the screen was locked ignored SIGTERM and needed SIGKILL. SDL's own signal handlers only queue a quit event, which a blocked main thread never reads.
+
+- **The signals are Warpine's.** Before any other thread starts, the server blocks SIGTERM, SIGINT and SIGHUP (every later thread, SDL's included, inherits the mask), turns SDL's handlers off (`SDL_NO_SIGNAL_HANDLERS`) and waits for the signals on a thread of its own (`src/desktop/shutdown.rs`), after the sandbox is in place so the thread is confined too.
+- **The first signal** ends the server as closing its window does: every client is told to end (`Quit`), and the server leaves once they have gone or `QUIT_TIMEOUT` has passed.
+- **A second signal, or `SIGNAL_GRACE` (7 s) without the server ending,** removes the socket the server bound (only if the file at its path is still that socket) and ends the process with `_exit`, exit status 128 + the signal, running no exit handlers that could block as well.
+- **Tests:** a server alone ends within 3 s on each of the three signals, its socket removed; with a program connected, SIGTERM ends the program and then the server; with the program stopped, a second SIGTERM ends the server before its wait for the program is over. A server blocked in SDL is not reproduced in the tests.
+- **Warpine's own (unverified):** the three signals, the grace period and the exit status.

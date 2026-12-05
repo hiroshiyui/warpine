@@ -37,8 +37,10 @@
 //! server tells every program which frame of the session is active
 //! (`Active`).
 //!
-//! It ends when the desktop window is closed or a GUI script says `quit`
-//! (every client is told to end first), when no client connects within
+//! It ends when the desktop window is closed, a GUI script says `quit` or
+//! it gets SIGTERM, SIGINT or SIGHUP (every client is told to end first;
+//! after a signal, at once if it has not ended within `SIGNAL_GRACE`,
+//! `desktop::shutdown`), when no client connects within
 //! `FIRST_CLIENT_TIMEOUT`, or `DESKTOP_LINGER` after its last client left.
 
 use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
@@ -84,6 +86,10 @@ pub const INPUT_STALL: Duration = Duration::from_secs(5);
 const MAX_IN_FLIGHT: usize = 64;
 /// How long clients have to end after `Quit`.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a server has after SIGTERM / SIGINT / SIGHUP to end by itself
+/// (its clients told to end, `QUIT_TIMEOUT`) before it is ended at once,
+/// as when it is blocked in SDL (`desktop::shutdown`).
+pub const SIGNAL_GRACE: Duration = Duration::from_secs(7);
 /// How long a scripted `dump` waits for input to be read and pictures sent.
 const DUMP_TIMEOUT: Duration = Duration::from_secs(3);
 /// Most pixmaps one client may hold.
@@ -304,6 +310,10 @@ struct Server {
 impl Server {
     fn start(dir: &Path) -> std::io::Result<Server> {
         let listener = Arc::new(Listener::bind(dir)?);
+        crate::desktop::shutdown::own_socket(&dir.join(SOCKET_NAME));
+        // The end signals are Warpine's (`desktop::shutdown`): SDL's handlers
+        // would only queue a quit event.
+        sdl3::hint::set("SDL_NO_SIGNAL_HANDLERS", "1");
         let sdl = sdl3::init().map_err(std::io::Error::other)?;
         let video = sdl.video().map_err(std::io::Error::other)?;
         info!("desktop server: SDL video driver {}", video.current_video_driver());
@@ -336,6 +346,8 @@ impl Server {
             let sender = event.event_sender();
             wake.set_hook(Box::new(move || { let _ = sender.push_custom_event(WakeEvent); }));
         }
+        let on_signal = wake.clone();
+        crate::desktop::shutdown::set_wake(Box::new(move || on_signal.wake()));
         // The desktop mode of the window's display (a window not in full
         // screen has no mode of its own). Stored before any client is
         // welcomed, as `Welcome` carries it (code review 2026-12-04).
@@ -374,6 +386,8 @@ impl Server {
         loop {
             self.wait();
             self.wake.rearm();
+            // A signal asked the server to end: as when its window closes.
+            if crate::desktop::shutdown::requested() { self.begin_quit(); }
             let events: Vec<Event> = self.pump.poll_iter().collect();
             let scripted = self.script.is_some();
             for mut e in events {

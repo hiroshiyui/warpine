@@ -5374,6 +5374,125 @@ fn gui_crash_box_for_a_trap_the_handlers_pass_on() {
     assert!(report.contains("XCPT_ACCESS_VIOLATION") && report.contains("passed on"), "{report}");
 }
 
+/// The desktop server a program started under runtime directory `dir`:
+/// `warpine --desktop-server <dir>/warpine-…`.
+fn session_server_pid(dir: &std::path::Path) -> i32 {
+    let marker = dir.display().to_string();
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    loop {
+        let found = std::fs::read_dir("/proc").expect("/proc").filter_map(Result::ok).find_map(|e| {
+            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
+            let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
+            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
+            (cmd.contains("--desktop-server") && cmd.contains(&marker)).then_some(pid)
+        });
+        if let Some(pid) = found { return pid; }
+        assert!(std::time::Instant::now() < deadline, "no desktop server started");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+/// Whether process `pid` is gone (or a zombie) within `limit`.
+fn process_ends_within(pid: i32, limit: Duration) -> bool {
+    let start = std::time::Instant::now();
+    while start.elapsed() < limit {
+        let state = std::fs::read_to_string(format!("/proc/{pid}/stat")).ok()
+            .and_then(|s| s.rsplit_once(") ").map(|(_, rest)| rest.chars().next().unwrap_or('?')));
+        if matches!(state, None | Some('Z') | Some('X')) { return true; }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    false
+}
+
+/// A desktop server ends on SIGTERM, SIGINT and SIGHUP (ADR-0052 addendum
+/// 2026-12-05; seen 2026-12-04, servers ignored SIGTERM): started alone,
+/// each signal ends it within 3 s, its socket removed.
+#[test]
+fn desktop_server_ends_on_each_end_signal() {
+    for signal in [libc::SIGTERM, libc::SIGINT, libc::SIGHUP] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let session = dir.path().join("session");
+        std::fs::create_dir(&session).unwrap();
+        let mut server = Command::new(warpine()).arg("--desktop-server").arg(&session)
+            .env("XDG_RUNTIME_DIR", dir.path()).env("XDG_STATE_HOME", dir.path())
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+            .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
+            .spawn().expect("run the desktop server");
+        let socket = session.join("desktop.sock");
+        let deadline = std::time::Instant::now() + Duration::from_secs(10);
+        while !socket.exists() {
+            assert!(std::time::Instant::now() < deadline, "the server never listened");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        // SAFETY: kill(2) on the server this test started.
+        assert_eq!(unsafe { libc::kill(server.id() as i32, signal) }, 0);
+        let sent = std::time::Instant::now();
+        let status = loop {
+            if let Some(status) = server.try_wait().expect("try_wait") { break status; }
+            if sent.elapsed() > Duration::from_secs(3) {
+                let _ = server.kill();
+                panic!("signal {signal}: the server did not end");
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(status.code(), Some(0), "signal {signal}: it ends as when its window closes");
+        assert!(!socket.exists(), "signal {signal}: its socket is removed");
+    }
+}
+
+/// SIGTERM to a session's server ends its programs as closing the desktop
+/// does (they are told to end), then the server; and a second signal ends
+/// a server at once while a program it waits for does not answer (stopped
+/// here, as a server blocked in SDL would be ended after its grace period).
+#[test]
+fn gui_a_desktop_server_told_to_end_ends_its_programs() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let start = |dir: &std::path::Path| Command::new(warpine()).arg(sample_path(sample))
+        .env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP").env_remove("WARPINE_HEADLESS")
+        .env("XDG_DATA_HOME", dir).env("XDG_STATE_HOME", dir).env("XDG_RUNTIME_DIR", dir)
+        .envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("run warpine");
+
+    // Told once: the program ends, then the server.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = start(dir.path());
+    let server = session_server_pid(dir.path());
+    std::thread::sleep(Duration::from_secs(2));
+    // SAFETY: kill(2) on the server this test's program started.
+    assert_eq!(unsafe { libc::kill(server, libc::SIGTERM) }, 0);
+    let program_ended = process_ends_within(child.id() as i32, Duration::from_secs(8));
+    if !program_ended { let _ = child.kill(); }
+    let _ = child.wait();
+    assert!(program_ended, "the program was told to end");
+    assert!(process_ends_within(server, Duration::from_secs(3)), "the server ended after it");
+
+    // A program that does not answer (stopped): a second signal ends the
+    // server at once, before its 5 s wait for the program is over.
+    let dir = tempfile::tempdir().expect("tempdir");
+    let mut child = start(dir.path());
+    let server = session_server_pid(dir.path());
+    std::thread::sleep(Duration::from_secs(2));
+    let program = child.id() as i32;
+    // SAFETY: kill(2) on processes this test started.
+    unsafe {
+        assert_eq!(libc::kill(program, libc::SIGSTOP), 0);
+        assert_eq!(libc::kill(server, libc::SIGTERM), 0);
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    assert!(!process_ends_within(server, Duration::from_millis(100)), "it waits for the stopped program");
+    // SAFETY: as above.
+    assert_eq!(unsafe { libc::kill(server, libc::SIGTERM) }, 0);
+    let forced = process_ends_within(server, Duration::from_secs(2));
+    // SAFETY: as above.
+    unsafe { libc::kill(program, libc::SIGKILL); }
+    let _ = child.wait();
+    assert!(forced, "a second signal ends the server at once");
+}
+
 /// A desktop server that dies (ADR-0151 addendum) ends the session's PM
 /// programs: pm_bitmap_test runs until closed; its server is killed; the
 /// program ends within seconds with exit code 1 and says why on stderr.
@@ -5389,20 +5508,7 @@ fn gui_a_killed_desktop_server_ends_its_programs() {
         .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
         .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().expect("run warpine");
-    // The session's server: `warpine --desktop-server <dir>/warpine-threads-…`.
-    let marker = dir.path().display().to_string();
-    let deadline = std::time::Instant::now() + Duration::from_secs(15);
-    let server = loop {
-        let found = std::fs::read_dir("/proc").expect("/proc").filter_map(Result::ok).find_map(|e| {
-            let pid: i32 = e.file_name().to_str()?.parse().ok()?;
-            let cmd = std::fs::read(e.path().join("cmdline")).ok()?;
-            let cmd = String::from_utf8_lossy(&cmd).replace('\0', " ");
-            (cmd.contains("--desktop-server") && cmd.contains(&marker)).then_some(pid)
-        });
-        if let Some(pid) = found { break pid; }
-        assert!(std::time::Instant::now() < deadline, "no desktop server started");
-        std::thread::sleep(Duration::from_millis(100));
-    };
+    let server = session_server_pid(dir.path());
     std::thread::sleep(Duration::from_secs(2));
     // SAFETY: kill(2) on the server this test's program started.
     assert_eq!(unsafe { libc::kill(server, libc::SIGKILL) }, 0);

@@ -231,7 +231,8 @@ modules = ["bin/lx_link.rs", "bin/os2rc.rs", "bin/os2msg.rs", "bin/somidl.rs", "
 id = "deskserver"
 zone = "server"
 label = "Desktop server: one SDL desktop per session, stacking, activation, input in order, window calls across programs, the session's shell services and drag strings (ADR-0052–0057)"
-modules = ["gui/desktop_server.rs", "desktop/model.rs", "desktop/calls.rs", "desktop/services.rs"]
+modules = ["gui/desktop_server.rs", "desktop/model.rs", "desktop/calls.rs", "desktop/services.rs",
+           "desktop/shutdown.rs"]
 
 # ── Host system ─────────────────────────────────────────────────────────────
 
