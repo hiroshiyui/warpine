@@ -359,4 +359,32 @@ mod tests {
         assert_eq!(l.write_datetime(p_dt, &lt, 0), NO_ERROR);
         assert_eq!(l.wrp_make_time64(p_dt, 0), ERROR_INVALID_PARAMETER);
     }
+
+    /// WrpLoadIcon (ADR-0164): an icon of the library by name, as a new
+    /// pointer of its size; NULLHANDLE and PMERR_RESOURCE_NOT_FOUND for a
+    /// name it lacks, a name too long and a string not in guest memory.
+    #[test]
+    fn wrp_load_icon_gives_library_icons_by_name() {
+        use crate::gui::pointer::PointerShape;
+        use crate::loader::ApiResult;
+        let l = Loader::new_mock();
+        let (name, tid) = (0x3000, 1);
+        let load = |s: &str, cx: u32| {
+            l.guest_write_bytes(name, format!("{s}\0").as_bytes()).unwrap();
+            match l.wrp_load_icon(tid, name, cx) { ApiResult::Normal(h) => h, _ => panic!("not a plain result") }
+        };
+        let size = |h: u32| match l.shared.pointers.lock_or_recover().shape(h) {
+            Some(PointerShape::Image(img)) => (img.width, img.height, img.hot_x),
+            _ => (0, 0, 0),
+        };
+        assert_eq!(size(load("folder", 0)), (32, 32, 16));
+        assert_eq!(size(load("folder", 16)), (16, 16, 8));
+        let unknown = load("no-such-icon", 32);
+        assert_eq!(unknown, 0);
+        assert_eq!(l.shared.pm_errors.take(tid) & 0xFFFF, PMERR_RESOURCE_NOT_FOUND);
+        assert_eq!(load(&"x".repeat(crate::gui::icon_library::MAX_ICON_NAME + 1), 32), 0, "a name too long");
+        assert_eq!(l.shared.pm_errors.take(tid) & 0xFFFF, PMERR_RESOURCE_NOT_FOUND);
+        assert!(matches!(l.wrp_load_icon(tid, 0, 32), ApiResult::Normal(0)), "NULL");
+        assert!(matches!(l.wrp_load_icon(tid, u32::MAX - 1, 32), ApiResult::Normal(0)), "outside guest memory");
+    }
 }

@@ -7126,6 +7126,14 @@ fn gui_at_scale_two_matches_the_golden() {
         "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")]);
 }
 
+/// The GPU paths read the enlarged frame back in pels (code review
+/// 2026-12-05): the desktop server's textures at 2x give the 1x golden.
+#[test]
+fn gui_server_textures_at_scale_two_match_the_golden() {
+    check_gui_golden_env("pm_font_test", "samples/pm_font_test/pm_font_test.exe",
+        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2"), ("WARPINE_COMPOSITOR", "layered")]);
+}
+
 #[test]
 fn gui_at_a_fractional_scale_takes_clicks_in_pels() {
     check_gui_golden_env("pm_menu_pulldown", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",

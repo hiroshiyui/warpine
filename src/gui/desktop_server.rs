@@ -451,7 +451,9 @@ impl Server {
             Event::Window { win_event, .. } => match win_event {
                 WindowEvent::CloseRequested => self.begin_quit(),
                 WindowEvent::Resized(w, h) => {
-                    let (w, h) = crate::gui::scale::to_pels(w.max(1) as u32, h.max(1) as u32, crate::gui::scale::active_dp());
+                    // The window's points as pels.
+                    let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
+                    let (w, h) = crate::gui::scale::to_pels(w.max(1) as u32, h.max(1) as u32, k);
                     self.comp.resize(w, h);
                     self.model.set_screen(w, h);
                     self.full = true;
@@ -706,16 +708,16 @@ impl Server {
             }
             ClientMsg::WarpPointer { x, y } => {
                 if self.script.is_none() {
-                    let dp = crate::gui::scale::active_dp();
-                    self.mouse.warp_mouse_in_window(self.comp.window(), x as f32 * dp, y as f32 * dp);
+                    let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
+                    self.mouse.warp_mouse_in_window(self.comp.window(), x as f32 * k, y as f32 * k);
                 }
             }
             ClientMsg::TextArea { area, cursor } => {
-                // The window's host pixels (ADR-0159 addendum).
-                let dp = crate::gui::scale::active_dp();
-                let px = |v: i32| (v as f32 * dp).round() as i32;
+                // The window's points (ADR-0159 addendum).
+                let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
+                let px = |v: i32| (v as f32 * k).round() as i32;
                 let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
-                self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * dp).round() as i32);
+                self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
             }
             ClientMsg::Call { id, hwnd, call } if hwnd == SERVER_ADDRESS => {
                 // About the session: answered here (calls.rs).

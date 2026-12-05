@@ -1049,17 +1049,21 @@ HPOINTER wrp_wps_own_icon( WPObject *obj )
 static struct { const char *name; HPOINTER icon; } library_icons[WRP_WPS_MAX_ICONS];
 static ULONG library_count;
 
+/* Threads of the process may ask at once: the table is changed only in a
+ * critical section (code review 2026-12-05). */
 HPOINTER wrp_wps_library_icon( const char *name, ULONG sptr )
 {
     ULONG    i;
-    HPOINTER h;
-    for( i = 0; i < library_count; i++ )
-        if( strcmp( library_icons[i].name, name ) == 0 ) return( library_icons[i].icon );
-    if( library_count >= WRP_WPS_MAX_ICONS || !( h = WrpLoadIcon( (PCSZ)name, 0 ) ) )
-        return( WinQuerySysPointer( HWND_DESKTOP, sptr, FALSE ) );
-    library_icons[library_count].name = name;
-    library_icons[library_count++].icon = h;
-    return( h );
+    HPOINTER h = NULLHANDLE;
+    DosEnterCritSec();
+    for( i = 0; i < library_count && !h; i++ )
+        if( strcmp( library_icons[i].name, name ) == 0 ) h = library_icons[i].icon;
+    if( !h && library_count < WRP_WPS_MAX_ICONS && ( h = WrpLoadIcon( (PCSZ)name, 0 ) ) != NULLHANDLE ) {
+        library_icons[library_count].name = name;
+        library_icons[library_count++].icon = h;
+    }
+    DosExitCritSec();
+    return( h ? h : WinQuerySysPointer( HWND_DESKTOP, sptr, FALSE ) );
 }
 
 /* File types by extension and their Breeze icons (Warpine's table). */

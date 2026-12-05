@@ -1882,7 +1882,7 @@ impl SdlRenderer {
         let scale = match &renderer.host {
             Host::Remote(r) => r.link().scale,
             // The scale chosen when the desktop window was made.
-            Host::Local(_) => super::scale::SessionScale::from_env(Some(super::scale::active_dp())),
+            Host::Local(_) => super::scale::active(),
         };
         renderer.unpublished_scale = Some(scale);
         renderer
@@ -2326,7 +2326,10 @@ impl SdlRenderer {
                 match win_event {
                     WindowEvent::CloseRequested => return false,
                     WindowEvent::Resized(w, h) => {
-                        let (w, h) = super::scale::to_pels(w.max(1) as u32, h.max(1) as u32, super::scale::active_dp());
+                        // The window's points as pels (ADR-0159 addendum).
+                        let density = match &self.host { Host::Local(l) => l.desktop.window().pixel_density(), Host::Remote(_) => 1.0 };
+                        let k = super::scale::points_per_pel(super::scale::active_dp(), density);
+                        let (w, h) = super::scale::to_pels(w.max(1) as u32, h.max(1) as u32, k);
                         // Only the view of the desktop changes: PM windows
                         // keep their size and position, as on an OS/2
                         // desktop. (Positions count from the bottom edge, so
@@ -2804,8 +2807,8 @@ impl PmRenderer for SdlRenderer {
                     let dh = self.desktop_size().1 as i32;
                     match &self.host {
                         Host::Local(l) => {
-                            let dp = super::scale::active_dp();
-                            l.mouse.warp_mouse_in_window(l.desktop.window(), x as f32 * dp, (dh - 1 - y) as f32 * dp)
+                            let k = super::scale::points_per_pel(super::scale::active_dp(), l.desktop.window().pixel_density());
+                            l.mouse.warp_mouse_in_window(l.desktop.window(), x as f32 * k, (dh - 1 - y) as f32 * k)
                         }
                         Host::Remote(r) => {
                             r.link().send(&crate::desktop::proto::ClientMsg::WarpPointer { x, y: dh - 1 - y }, None);
@@ -2950,10 +2953,10 @@ impl PmRenderer for SdlRenderer {
             if let Some(((x, y, w, h), cursor)) = area {
                 match &self.host {
                     Host::Local(l) => {
-                        let dp = super::scale::active_dp();
-                        let px = |v: i32| (v as f32 * dp).round() as i32;
+                        let k = super::scale::points_per_pel(super::scale::active_dp(), l.desktop.window().pixel_density());
+                        let px = |v: i32| (v as f32 * k).round() as i32;
                         let rect = sdl3::rect::Rect::new(px(x), px(y), px(w.max(1)) as u32, px(h.max(1)) as u32);
-                        l.video.text_input().set_rect(l.desktop.window(), rect, (cursor as f32 * dp).round() as i32);
+                        l.video.text_input().set_rect(l.desktop.window(), rect, (cursor as f32 * k).round() as i32);
                     }
                     Host::Remote(r) => {
                         let area = crate::desktop::proto::Area::new(x, y, w.max(1), h.max(1));

@@ -141,12 +141,22 @@ impl CompositorKind {
 /// The desktop's window for a `w` × `h`-pel desktop: that many pels at the
 /// session's scale (ADR-0159 addendum).
 fn desktop_window(video: &sdl3::VideoSubsystem, w: u32, h: u32) -> Window {
-    let (w, h) = scale::to_host(w, h, scale::active_dp());
-    video.window(DESKTOP_TITLE, w, h)
+    let dp = scale::active_dp();
+    let (pw, ph) = scale::to_host(w, h, dp);
+    let mut window = video.window(DESKTOP_TITLE, pw, ph)
         .position_centered()
         .resizable()
+        .high_pixel_density()
         .build()
-        .expect("Failed to create desktop SDL window")
+        .expect("Failed to create desktop SDL window");
+    // The size is in points: where a point holds several pixels, fewer of
+    // them make the same host pixels.
+    let k = scale::points_per_pel(dp, window.pixel_density());
+    if k != dp {
+        let (pw, ph) = scale::to_host(w, h, k);
+        if let Err(e) = window.set_size(pw, ph) { warn!("[GUI] cannot size the desktop window ({e})"); }
+    }
+    window
 }
 
 /// The canvas draws a `w` × `h`-pel desktop at the session's scale: its
@@ -951,7 +961,29 @@ fn read_back(canvas: &mut Canvas<Window>, width: u32, height: u32) -> (Vec<u32>,
         }
         out
     });
+    // At a scale the frame is in host pixels: back to the desktop's pels,
+    // as the CPU path gives them (code review 2026-12-05).
+    if (w, h) != (width, height) && width > 0 && height > 0 {
+        return (sample_to(&pixels, (w, h), (width, height)), width, height);
+    }
     (pixels, w, h)
+}
+
+/// `pixels` (`from` = width, height) sampled to `to`: each target pel takes
+/// the source pixel under its centre, so a frame enlarged by a whole scale
+/// gives its pels back exactly.
+fn sample_to(pixels: &[u32], from: (u32, u32), to: (u32, u32)) -> Vec<u32> {
+    let (fw, fh) = (from.0 as u64, from.1 as u64);
+    let (tw, th) = (to.0 as u64, to.1 as u64);
+    let mut out = Vec::with_capacity((tw * th) as usize);
+    for y in 0..th {
+        let sy = ((2 * y + 1) * fh / (2 * th)).min(fh.saturating_sub(1));
+        for x in 0..tw {
+            let sx = ((2 * x + 1) * fw / (2 * tw)).min(fw.saturating_sub(1));
+            out.push(pixels.get((sy * fw + sx) as usize).copied().unwrap_or(0));
+        }
+    }
+    out
 }
 
 // ── The desktop server on the GPU (ADR-0161) ─────────────────────────────
@@ -1236,6 +1268,17 @@ mod tests {
         let clip = cursor_clip(&p);
         assert_eq!(clip, Rect::new(p.client.x0, p.client.y0, p.client.x1, p.frame.y1 - bw));
         assert!(clip.y0 >= p.title.y1, "below the title bar");
+    }
+
+    /// A frame enlarged by a whole scale samples back to its pels exactly.
+    #[test]
+    fn a_scaled_frame_samples_back_to_its_pels() {
+        let pels = vec![1, 2, 3, 4, 5, 6];
+        let p = &pels;
+        let big: Vec<u32> = (0..4).flat_map(|y| (0..6).map(move |x| p[(y / 2) * 3 + x / 2])).collect();
+        assert_eq!(sample_to(&big, (6, 4), (3, 2)), pels);
+        assert_eq!(sample_to(&pels, (3, 2), (3, 2)), pels, "the same size: unchanged");
+        assert_eq!(sample_to(&[], (0, 0), (2, 1)), vec![0, 0], "nothing to sample");
     }
 
     #[test]

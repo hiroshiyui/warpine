@@ -156,11 +156,15 @@ static void count_directory( char *path, size_t len, int depth, struct disk_usag
     HDIR         dir = HDIR_CREATE;
     FILEFINDBUF3 ff;
     ULONG        found = 1;
+    APIRET       rc;
     if( len + 2 > CCHMAXPATH ) { u->unreadable++; return; }
     strcpy( path + len, "*" );
-    if( DosFindFirst( path, &dir, CHECK_ATTRIBUTES, &ff, sizeof( ff ), &found, FIL_STANDARD ) ) {
+    if( ( rc = DosFindFirst( path, &dir, CHECK_ATTRIBUTES, &ff, sizeof( ff ), &found, FIL_STANDARD ) ) != NO_ERROR ) {
+        /* An empty directory matches nothing; any other failure is one
+         * the report counts (code review 2026-12-05). */
+        if( rc != ERROR_NO_MORE_FILES ) u->unreadable++;
         path[len] = '\0';
-        return;   /* an empty directory: nothing matches */
+        return;
     }
     do {
         size_t name = strlen( ff.achName );
@@ -190,22 +194,24 @@ static unsigned long long disk_kb( ULONG units, const FSALLOCATE *a )
 
 BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb )
 {
-    char              path[CCHMAXPATH] = "?:\\";
+    char              path[CCHMAXPATH] = "?:\\", unread[64] = "";
     FSALLOCATE        a;
     struct disk_usage u;
     if( !buf || !cb || !( path[0] = letter_of( drive ) ) ) return( FALSE );
     if( DosQueryFSInfo( drive, FSIL_ALLOC, &a, sizeof( a ) ) != NO_ERROR ) return( FALSE );
     memset( &u, 0, sizeof( u ) );
     count_directory( path, 3, 0, &u );
+    if( u.unreadable )
+        snprintf( unread, sizeof( unread ), "%lu directories could not be read.\n", (unsigned long)u.unreadable );
     snprintf( buf, cb,
               "Drive %c:\n\n"
               "%llu KB total disk space\n"
               "%llu KB in %lu files\n"
               "%lu directories\n"
               "%llu KB available\n\n"
-              "%s",
+              "%s%s",
               letter_of( drive ), disk_kb( a.cUnit, &a ), ( u.bytes + 1023 ) / 1024, (unsigned long)u.files,
-              (unsigned long)u.directories, disk_kb( a.cUnitAvail, &a ),
+              (unsigned long)u.directories, disk_kb( a.cUnitAvail, &a ), unread,
               u.cut ? "The check stopped before the end: the drive has too many entries or levels."
                     : "The drive is a directory of the host; the host checks its file system." );
     return( TRUE );

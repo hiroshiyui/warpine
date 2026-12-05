@@ -146,9 +146,10 @@ fn open_dir(path: &Path) -> std::io::Result<File> {
 }
 
 /// The OS/2 process id a member records (ADR-0163 addendum).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum Os2Id {
     /// None to record (a process that has not said yet).
+    #[default]
     Unknown,
     /// This one, chosen by a Warpine parent.
     Known(u32),

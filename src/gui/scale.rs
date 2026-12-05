@@ -76,14 +76,23 @@ impl SessionScale {
     }
 }
 
-/// This process's session scale, once chosen (`set_active`); 1 before.
+/// This process's session scales, once chosen (`set_active`); 1 before.
 static ACTIVE_DP_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+static ACTIVE_SP_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 
 /// The scale this process presents the desktop at (step 2a of ADR-0159's
 /// plan, addendum 2026-12-05): set once by the desktop server, or by an
 /// in-process desktop, before its window is made.
 pub fn set_active(scale: SessionScale) {
-    ACTIVE_DP_MILLI.store(scale.to_milli().0, std::sync::atomic::Ordering::Relaxed);
+    let (dp, sp) = scale.to_milli();
+    ACTIVE_DP_MILLI.store(dp, std::sync::atomic::Ordering::Relaxed);
+    ACTIVE_SP_MILLI.store(sp, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// The scales this process chose (`set_active`).
+pub fn active() -> SessionScale {
+    let load = |a: &std::sync::atomic::AtomicU32| a.load(std::sync::atomic::Ordering::Relaxed);
+    SessionScale::from_milli(load(&ACTIVE_DP_MILLI), load(&ACTIVE_SP_MILLI)).unwrap_or_default()
 }
 
 /// The dp scale this process presents the desktop at.
@@ -99,6 +108,16 @@ pub fn to_host(w: u32, h: u32, dp: f32) -> (u32, u32) {
 /// Host pixels `w` × `h` as pels at `dp`, at least 1 each.
 pub fn to_pels(w: u32, h: u32, dp: f32) -> (u32, u32) {
     (((w as f32 / dp).round() as u32).max(1), ((h as f32 / dp).round() as u32).max(1))
+}
+
+/// Window points per pel at `dp` on a window whose points are `density`
+/// host pixels each (SDL's pixel density: 2 on a 2x Wayland or macOS
+/// display, where the system enlarges a low-density window itself; 1 on
+/// X11). A window's size, pointer warps and the input method's rectangle
+/// are in points (code review 2026-12-05: sizing in host pixels scaled the
+/// desktop twice where the system also scales).
+pub fn points_per_pel(dp: f32, density: f32) -> f32 {
+    if density.is_finite() && density > 0.0 { dp / density } else { dp }
 }
 
 /// Whether `dp` is a whole number: pels then scale up sharply (nearest),
@@ -119,6 +138,21 @@ mod tests {
         assert_eq!(to_pels(960, 720, 1.5), (640, 480));
         assert_eq!(to_pels(1, 1, 4.0), (1, 1), "never 0");
         assert!(is_whole(1.0) && is_whole(2.0) && !is_whole(1.5) && !is_whole(1.25));
+    }
+
+    /// A window's points: pels at the scale, divided by the pixels a point
+    /// holds, so a desktop is not enlarged twice where the system scales.
+    #[test]
+    fn window_points_follow_the_pixel_density() {
+        use super::{points_per_pel, to_host, to_pels};
+        assert_eq!(points_per_pel(2.0, 2.0), 1.0, "Wayland 2x: the system enlarges, points stay pels");
+        assert_eq!(points_per_pel(2.0, 1.0), 2.0, "X11 at 2x: points are pixels");
+        assert_eq!(points_per_pel(1.0, 2.0), 0.5, "scale 1 forced on a 2x display");
+        assert_eq!(points_per_pel(1.5, 0.0), 1.5, "an unknown density counts as 1");
+        // A 1024 x 768 desktop at 2x on a 2x display: 1024 x 768 points, and back.
+        let k = points_per_pel(2.0, 2.0);
+        assert_eq!(to_host(1024, 768, k), (1024, 768));
+        assert_eq!(to_pels(2048, 1536, points_per_pel(2.0, 1.0)), (1024, 768));
     }
 
     use super::*;
