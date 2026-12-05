@@ -522,5 +522,17 @@ mod tests {
         assert_eq!(l.wrp_query_package_info(name, 0), ERROR_INVALID_PARAMETER);
         assert_eq!(l.wrp_query_package_info(name, u32::MAX - 10), ERROR_INVALID_PARAMETER, "outside guest memory");
     }
+
+    /// ASSOCTYPE / ASSOCFILTER lists (ADR-0165 addendum): only whole items
+    /// that fit with the NUL; empty ones and those holding a separator
+    /// left out.
+    #[test]
+    fn association_lists_keep_whole_items() {
+        let list = |items: &[&str], size| super::PackageInfo::assoc_list(items.iter().map(|i| i.as_bytes().to_vec()), size);
+        assert_eq!(list(&["A", "", "B;C", "D,E", "F"], 10), b"A,F");
+        assert_eq!(list(&["AAAA", "BBBB", "CC"], 10), b"AAAA,BBBB", "9 bytes and the NUL");
+        assert_eq!(list(&["AAAAAAAAAA"], 10), b"", "too long alone");
+        assert_eq!(list(&[], 10), b"");
+    }
 }
 
