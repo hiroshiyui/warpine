@@ -1,0 +1,338 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! `wap`, the packaging utility of Warpine Application Packages (ADR-0165,
+//! item 9): a host program of Warpine's toolchain, beside `lx-link`,
+//! `os2rc` and `os2msg`. It shares the package reader, the manifest parser
+//! and the import check with Warpine (`src/wap/`, through `#[path]`), so a
+//! package it accepts is one Warpine accepts.
+//!
+//! ```text
+//! wap new DIR --id ID --program NAME.EXE [--name NAME]
+//! wap build DIR -o NAME.WAP
+//! wap list NAME.WAP
+//! wap verify NAME.WAP
+//! ```
+//!
+//! `wap keygen` and `wap sign` come with signatures (the ADR's step 7).
+
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+#[path = "../wap/mod.rs"]
+mod wap;
+
+use wap::manifest::{self, Manifest, MANIFEST_NAME};
+use wap::zip::{self, Archive};
+
+/// Warpine's icon library (ADR-0164), to check a package's icon name.
+const ICON_PACK: &[u8] = include_bytes!("../../assets/icons/breeze.pack");
+/// The pack's layout (`src/gui/icon_library.rs`): magic, counts, then 16
+/// bytes per name (offset, length, two image numbers).
+const PACK_MAGIC: &[u8; 8] = b"WRPICON1";
+const PACK_HEADER: usize = 16;
+const PACK_NAME_ENTRY: usize = 16;
+/// The largest package `wap` reads (the format's 1 GB uncompressed bound
+/// plus room for its headers).
+const MAX_PACKAGE_FILE: u64 = (1 << 30) + (64 << 20);
+
+const USAGE: &str = "\
+usage: wap new DIR --id ID --program NAME.EXE [--name NAME]
+       wap build DIR -o NAME.WAP
+       wap list NAME.WAP
+       wap verify NAME.WAP";
+
+fn main() -> ExitCode {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    let result = match args.first().map(String::as_str) {
+        Some("new") => new(&args[1..]),
+        Some("build") => build(&args[1..]),
+        Some("list") => list(&args[1..]),
+        Some("verify") => verify(&args[1..]),
+        Some("keygen" | "sign") => Err(Failure::Message(
+            "signatures are not implemented yet (ADR-0165, step 7); packages are unsigned".into())),
+        _ => Err(Failure::Usage),
+    };
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(Failure::Usage) => {
+            eprintln!("{USAGE}");
+            ExitCode::from(2)
+        }
+        Err(Failure::Message(m)) => {
+            eprintln!("wap: {m}");
+            ExitCode::FAILURE
+        }
+        Err(Failure::Problems(list)) => {
+            for p in list { eprintln!("wap: {p}"); }
+            ExitCode::FAILURE
+        }
+    }
+}
+
+enum Failure {
+    Usage,
+    Message(String),
+    Problems(Vec<String>),
+}
+
+impl<E: std::fmt::Display> From<E> for Failure {
+    fn from(e: E) -> Failure { Failure::Message(e.to_string()) }
+}
+
+/// The value after option `flag`, and the arguments left.
+fn take_option(args: &mut Vec<String>, flag: &str) -> Result<Option<String>, Failure> {
+    let Some(i) = args.iter().position(|a| a == flag) else { return Ok(None) };
+    if i + 1 >= args.len() { return Err(Failure::Usage); }
+    let value = args.remove(i + 1);
+    args.remove(i);
+    Ok(Some(value))
+}
+
+/// `wap new DIR --id ID --program NAME.EXE [--name NAME]`: a starting
+/// manifest in DIR (made if missing), never over an existing one.
+fn new(args: &[String]) -> Result<(), Failure> {
+    let mut args = args.to_vec();
+    let id = take_option(&mut args, "--id")?.ok_or(Failure::Usage)?;
+    let program = take_option(&mut args, "--program")?.ok_or(Failure::Usage)?;
+    let name = take_option(&mut args, "--name")?;
+    let [dir] = args.as_slice() else { return Err(Failure::Usage) };
+    manifest::check_id(&id)?;
+    manifest::check_package_path(&program)?;
+    let name = name.unwrap_or_else(|| {
+        let file = program.rsplit(['/', '\\']).next().unwrap_or(&program);
+        file.split('.').next().unwrap_or(file).to_string()
+    });
+    let text = manifest::template(&id, &name, &program);
+    manifest::parse(&text).map_err(|e| Failure::Message(format!("the arguments make no valid manifest: {e}")))?;
+    let dir = Path::new(dir);
+    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    let path = dir.join(MANIFEST_NAME);
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).open(&path)
+        .map_err(|e| format!("{}: {e}", path.display()))?;
+    std::io::Write::write_all(&mut f, text.as_bytes()).map_err(|e| format!("{}: {e}", path.display()))?;
+    println!("wap: wrote {}", path.display());
+    Ok(())
+}
+
+/// The files under `dir` as (entry name, path), refusing links and special
+/// files; directories are not entries of their own.
+fn collect(dir: &Path) -> Result<Vec<(String, PathBuf)>, Failure> {
+    let mut out = Vec::new();
+    let mut stack = vec![(dir.to_path_buf(), String::new())];
+    while let Some((path, prefix)) = stack.pop() {
+        let mut list: Vec<_> = std::fs::read_dir(&path).map_err(|e| format!("{}: {e}", path.display()))?
+            .collect::<Result<_, _>>().map_err(|e| format!("{}: {e}", path.display()))?;
+        list.sort_by_key(|e| e.file_name());
+        for e in list {
+            let file_name = e.file_name();
+            let Some(file_name) = file_name.to_str() else {
+                return Err(Failure::Message(format!("{}: a name that is not UTF-8", e.path().display())));
+            };
+            let name = format!("{prefix}{file_name}");
+            let kind = e.file_type().map_err(|err| format!("{}: {err}", e.path().display()))?;
+            if kind.is_dir() {
+                stack.push((e.path(), format!("{name}/")));
+            } else if kind.is_file() {
+                out.push((name, e.path()));
+            } else {
+                return Err(Failure::Message(format!("{}: links and special files cannot go into a package", e.path().display())));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Whether the icon library has an icon named `name`.
+fn icon_in_library(name: &str) -> bool {
+    let u32_at = |at: usize| ICON_PACK.get(at..at + 4).map(|b| u32::from_le_bytes(b.try_into().expect("4 bytes")) as usize);
+    if ICON_PACK.get(..8) != Some(PACK_MAGIC) { return false; }
+    let Some(count) = u32_at(8) else { return false };
+    let entry_name = |i: usize| -> Option<&[u8]> {
+        let at = PACK_HEADER + i * PACK_NAME_ENTRY;
+        let (off, len) = (u32_at(at)?, u32_at(at + 4)?);
+        ICON_PACK.get(off..off + len)
+    };
+    let (mut lo, mut hi) = (0, count);
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        match entry_name(mid).map(|n| n.cmp(name.as_bytes())) {
+            Some(std::cmp::Ordering::Equal) => return true,
+            Some(std::cmp::Ordering::Less) => lo = mid + 1,
+            Some(std::cmp::Ordering::Greater) => hi = mid,
+            None => return false,
+        }
+    }
+    false
+}
+
+/// `wap build DIR -o NAME.WAP`: check the manifest and the contents, and
+/// write the package, the manifest first and then the files by name.
+fn build(args: &[String]) -> Result<(), Failure> {
+    let mut args = args.to_vec();
+    let out = take_option(&mut args, "-o")?.ok_or(Failure::Usage)?;
+    let [dir] = args.as_slice() else { return Err(Failure::Usage) };
+    let dir = Path::new(dir);
+    let mut files = Vec::new();
+    for (name, path) in collect(dir)? {
+        zip::check_name(&name)?;
+        if zip::fold(&name) == wap::SIGNATURE_NAME {
+            return Err(Failure::Message(format!("{name}: a package is signed by `wap sign`, not built with a signature")));
+        }
+        let data = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        files.push((name, data));
+    }
+    let Some(at) = files.iter().position(|(n, _)| n == MANIFEST_NAME) else {
+        return Err(Failure::Message(format!("{}: no {MANIFEST_NAME} (wap new writes one)", dir.display())));
+    };
+    let manifest_file = files.remove(at);
+    let m = manifest::parse(std::str::from_utf8(&manifest_file.1).map_err(|_| format!("{MANIFEST_NAME} is not UTF-8"))?)?;
+    files.sort_by(|a, b| zip::fold(&a.0).cmp(&zip::fold(&b.0)).then_with(|| a.0.cmp(&b.0)));
+    files.insert(0, manifest_file);
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    let mut read = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
+        .ok_or_else(|| format!("{name}: not in the package"));
+    wap::check_contents(&m, &names, &mut read, &icon_in_library).map_err(Failure::Problems)?;
+    let package = zip::write(&files)?;
+    std::fs::write(&out, &package).map_err(|e| format!("{out}: {e}"))?;
+    println!("wap: wrote {out}: {} {} ({}), {} files, {} bytes", m.name, m.version, m.id, files.len(), package.len());
+    Ok(())
+}
+
+/// A package's bytes, bounded.
+fn read_package(path: &str) -> Result<Vec<u8>, Failure> {
+    let len = std::fs::metadata(path).map_err(|e| format!("{path}: {e}"))?.len();
+    if len > MAX_PACKAGE_FILE {
+        return Err(Failure::Message(format!("{path}: larger than a package can be")));
+    }
+    Ok(std::fs::read(path).map_err(|e| format!("{path}: {e}"))?)
+}
+
+/// `wap list NAME.WAP`: the entries, with their sizes and methods.
+fn list(args: &[String]) -> Result<(), Failure> {
+    let [path] = args else { return Err(Failure::Usage) };
+    let data = read_package(path)?;
+    let a = Archive::parse(&data).map_err(|e| format!("{path}: {e}"))?;
+    println!("{:>10}  {:>10}  {:<8}  name", "size", "packed", "method");
+    for e in a.entries() {
+        println!("{:>10}  {:>10}  {:<8}  {}", e.size, e.compressed, e.method_name(), e.name);
+    }
+    let size: u64 = a.entries().iter().map(|e| e.size).sum();
+    println!("{} entries, {size} bytes", a.entries().len());
+    Ok(())
+}
+
+/// The manifest of an archive.
+fn read_manifest(a: &Archive) -> Result<Manifest, Failure> {
+    let e = a.find(MANIFEST_NAME).ok_or(format!("no {MANIFEST_NAME} in the package"))?;
+    let text = a.read(e)?;
+    Ok(manifest::parse(std::str::from_utf8(&text).map_err(|_| format!("{MANIFEST_NAME} is not UTF-8"))?)?)
+}
+
+/// `wap verify NAME.WAP`: the format, every entry's data, the manifest and
+/// the contents; prints what the package is and asks for.
+fn verify(args: &[String]) -> Result<(), Failure> {
+    let [path] = args else { return Err(Failure::Usage) };
+    let data = read_package(path)?;
+    let a = Archive::parse(&data).map_err(|e| format!("{path}: {e}"))?;
+    let mut problems = Vec::new();
+    for e in a.entries() {
+        if let Err(err) = a.read(e) { problems.push(err.to_string()); }
+    }
+    if !problems.is_empty() { return Err(Failure::Problems(problems)); }
+    let m = read_manifest(&a)?;
+    let names: Vec<String> = a.entries().iter().filter(|e| !e.is_dir()).map(|e| e.name.clone()).collect();
+    let mut read = |name: &str| a.find(name).ok_or_else(|| format!("{name}: not in the package"))
+        .and_then(|e| a.read(e).map_err(|err| err.to_string()));
+    wap::check_contents(&m, &names, &mut read, &icon_in_library).map_err(Failure::Problems)?;
+    let p = &m.permissions;
+    let list = |v: &[String]| if v.is_empty() { "nothing".to_string() } else { v.join(", ") };
+    println!("{path}: a valid package");
+    println!("  id:          {}", m.id);
+    println!("  name:        {}", m.name);
+    println!("  version:     {}", m.version);
+    println!("  program:     {}", m.program);
+    if let Some(d) = &m.description { println!("  description: {d}"); }
+    match &m.icon {
+        Some(manifest::Icon::Library(n)) => println!("  icon:        {n} (icon library)"),
+        Some(manifest::Icon::File(f)) => println!("  icon:        {f}"),
+        None => {}
+    }
+    if !m.extensions.is_empty() || !m.types.is_empty() {
+        println!("  opens:       {}", m.extensions.iter().map(|e| format!(".{e}")).chain(m.types.iter().cloned()).collect::<Vec<_>>().join(", "));
+    }
+    println!("  reads:       {}", list(&p.read));
+    println!("  writes:      {}", list(&p.write));
+    println!("  network:     {}", p.network.name());
+    println!("  devices:     {}", list(&p.devices));
+    let signed = a.find(wap::SIGNATURE_NAME).is_some();
+    println!("  signature:   {}", if signed { "present, not checked (signatures come with ADR-0165's step 7)" } else { "unsigned" });
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The icon library is read by name.
+    #[test]
+    fn icon_names_are_found_in_the_library() {
+        assert!(icon_in_library("folder") && icon_in_library("text-plain"));
+        assert!(!icon_in_library("no-such-icon-anywhere"));
+    }
+
+    /// `wap`'s list of built-in modules is Warpine's (`module_base`).
+    #[test]
+    fn builtin_modules_match_warpine() {
+        let src = include_str!("../loader/constants.rs");
+        let body = &src[src.find("pub fn module_base").expect("module_base")..];
+        let body = &body[..body.find("_ => return None").expect("its end")];
+        let mut names: Vec<&str> = body.lines().filter_map(|l| {
+            let l = l.trim();
+            l.strip_prefix('"').and_then(|r| r.split('"').next())
+        }).collect();
+        let mut ours = wap::BUILTIN_MODULES.to_vec();
+        names.sort_unstable();
+        ours.sort_unstable();
+        assert_eq!(names, ours);
+    }
+
+    /// A package's contents are checked: the program, the icon, the
+    /// imports, a DLL of the package satisfying one.
+    #[test]
+    fn contents_are_checked() {
+        fn lx(imports: &[&str]) -> Vec<u8> {
+            let mut d = vec![0u8; 0x200];
+            d[0x00..0x02].copy_from_slice(b"LX");
+            d[0x70..0x74].copy_from_slice(&0x100u32.to_le_bytes());
+            d[0x74..0x78].copy_from_slice(&(imports.len() as u32).to_le_bytes());
+            let mut at = 0x100;
+            for n in imports {
+                d[at] = n.len() as u8;
+                d[at + 1..at + 1 + n.len()].copy_from_slice(n.as_bytes());
+                at += 1 + n.len();
+            }
+            d
+        }
+        let m = manifest::parse("[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = 'BIN\\P.EXE'\nicon = \"folder\"\n").unwrap();
+        let check = |files: Vec<(&str, Vec<u8>)>, m: &Manifest| {
+            let names: Vec<String> = files.iter().map(|(n, _)| n.to_string()).collect();
+            let mut read = |name: &str| files.iter().find(|(n, _)| *n == name).map(|(_, d)| d.clone()).ok_or(name.to_string());
+            wap::check_contents(m, &names, &mut read, &icon_in_library)
+        };
+        assert_eq!(check(vec![("bin/p.exe", lx(&["DOSCALLS", "MINE"])), ("LIB/MINE.DLL", lx(&["PMWIN"]))], &m), Ok(()));
+        let e = check(vec![("BIN/P.EXE", lx(&["DOSCALLS", "OTHER"]))], &m).unwrap_err();
+        assert!(e.len() == 1 && e[0].contains("OTHER"), "{e:?}");
+        let e = check(vec![("BIN/P.EXE", b"text".to_vec())], &m).unwrap_err();
+        assert!(e[0].contains("not an LX or NE"), "{e:?}");
+        let e = check(vec![], &m).unwrap_err();
+        assert!(e[0].contains("not in the package"), "{e:?}");
+        let e = check(vec![("BIN/P.EXE", lx(&[])), ("A/X.DLL", lx(&[])), ("B/x.dll", lx(&[]))], &m).unwrap_err();
+        assert!(e[0].contains("two DLLs"), "{e:?}");
+        let mut no_icon = m.clone();
+        no_icon.icon = Some(manifest::Icon::Library("no-such-icon-anywhere".into()));
+        assert!(check(vec![("BIN/P.EXE", lx(&[]))], &no_icon).is_err());
+        no_icon.icon = Some(manifest::Icon::File("P.ICO".into()));
+        assert!(check(vec![("BIN/P.EXE", lx(&[]))], &no_icon).is_err());
+        assert!(check(vec![("BIN/P.EXE", lx(&[])), ("p.ico", vec![])], &no_icon).is_ok());
+    }
+}

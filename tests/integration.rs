@@ -40,7 +40,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test",
+    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -2970,6 +2970,63 @@ fn dos_get_message_reads_bound_and_drive_message_files() {
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
         assert!(text.contains("c_msg_test: done 12/12"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    }
+}
+
+/// Warpine Application Packages, step 1 (ADR-0165): samples/wap_hello's
+/// program and WAPGREET.DLL, built by GCC and clang, run (the DLL beside
+/// the program) and are packed by `make package` with `wap build`, the DLL
+/// in LIB/; `wap verify` and `wap list` read the package; a second build
+/// gives the same bytes; a package missing the DLL its program imports is
+/// refused, as is a manifest with an unknown key.
+#[test]
+fn wap_packages_built_by_gcc_and_clang_verify() {
+    if Command::new("make").arg("--version").output().is_err() { return; }
+    let wap = env!("CARGO_BIN_EXE_wap");
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping wap_hello with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")), format!("OS2_WAP={wap}")];
+        let out = Command::new("make").args(["-s", "-C", "samples/wap_hello", "all", "package"]).args(&vars)
+            .output().expect("run make");
+        let made = String::from_utf8_lossy(&out.stdout);
+        assert!(out.status.success(), "make ({compiler}):\n{made}{}", String::from_utf8_lossy(&out.stderr));
+        assert!(made.contains("a valid package") && made.contains("org.warpine.samples.hello")
+                && made.contains("utilities-terminal (icon library)") && made.contains("signature:   unsigned"), "{made}");
+        if kvm_available() {
+            let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wap_hello.exe"))
+                .env("WARPINE_HEADLESS", "1")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+                .envs(PINNED_ENV.iter().copied())
+                .env("RUST_LOG", "error")
+                .stdin(Stdio::null())
+                .output().expect("run warpine");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL") && text.contains("wap_hello: done 2/2"), "{compiler}:\n{text}");
+        }
+        let package = dir.path().join("wap_hello.wap");
+        let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        assert!(["WAP.TOML", "WAP_HELLO.EXE", "LIB/WAPGREET.DLL", "3 entries"].iter().all(|w| listed.contains(w)), "{listed}");
+        // Reproducible: the same directory gives the same bytes.
+        let again = dir.path().join("again.wap");
+        assert!(Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).status().expect("wap build").success());
+        assert_eq!(std::fs::read(&package).unwrap(), std::fs::read(&again).unwrap(), "{compiler}: reproducible");
+        // The DLL the program imports left out: refused, naming it.
+        std::fs::remove_file(dir.path().join("pkg/LIB/WAPGREET.DLL")).unwrap();
+        let out = Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).output().expect("wap build");
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("imports WAPGREET"),
+                "{}", String::from_utf8_lossy(&out.stderr));
+        // An unknown key in the manifest: refused with its line.
+        std::fs::write(dir.path().join("pkg/WAP.TOML"), "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"WAP_HELLO.EXE\"\nsize = \"big\"\n").unwrap();
+        let out = Command::new(wap).arg("build").arg(dir.path().join("pkg")).arg("-o").arg(&again).output().expect("wap build");
+        assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("WAP.TOML line 6: unknown key"),
+                "{}", String::from_utf8_lossy(&out.stderr));
     }
 }
 

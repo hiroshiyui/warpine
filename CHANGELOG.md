@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`.WAP` packages, step 1: the format and the packaging utility `wap`** (ADR-0165 addendum): `wap new DIR --id ID --program X.EXE` writes a starting `WAP.TOML`; `wap build DIR -o X.WAP` checks the manifest, the program, the icon and every module an executable imports (built into Warpine, or a DLL anywhere in the package) and writes a reproducible package; `wap list` and `wap verify` read one. A strict ZIP subset (stored or deflated, no ZIP64 or encryption, safe names unique case-insensitively, no overlapping entries, at most 65,536 entries, 1 GB and 1:100 per entry) and a strict TOML subset with a fixed schema, both fuzzed (`wap_zip`, `wap_manifest`). `$(OS2_WAP)` in `sdk/os2.mk`; `samples/wap_hello` packs a program and its DLL (`make package`). Warpine runs packages from step 2. New dependency: `miniz_oxide` 0.9.1, already in the tree through `png`.
+
 ### Fixed
 
 - **The desktop server ends on SIGTERM, SIGINT and SIGHUP, even while blocked** (ADR-0052 addendum): servers stuck in SDL's X11 set-up while the screen was locked ignored SIGTERM, as SDL's own handlers only queued a quit event. The signals are now waited for on a thread of their own (`desktop::shutdown`): the first tells the clients to end, as closing the desktop does; a second, or 7 s without the server ending, removes its socket and ends it at once. Tests: `desktop_server_ends_on_each_end_signal`, `gui_a_desktop_server_told_to_end_ends_its_programs`.

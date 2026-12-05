@@ -2286,7 +2286,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2919: 2785 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2936: 2785 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 17 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2648,7 +2648,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2919 unit tests (2785 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 319 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2936 unit tests (2785 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 17 wap + 6 gen_arch + 15 gen_compat), 320 integration tests, compatibility report (`warpine --compat`).
 
 ---
 
@@ -2695,6 +2695,13 @@ The test `layer_map_matches_src_and_the_committed_diagram` runs the validation a
 - **Relocations:** `R_386_32`, `R_386_PC32` and `R_386_PLT32` only; GOT relocations fail with "compile with -fno-pic". Other types in debug sections are left as they are.
 
 **`src/bin/os2msg.rs`** — the message compiler of the C SDK (ADR-0105): `os2msg [--codepage N] in.txt -o out.msg`, a thin front end to `msgfile::compile` and `write`. `lx-link` takes `.msg` inputs (`Inputs::messages`) and adds `message_object`: one data section holding `msgfile::build_segment`'s segment, at `__warpine_message_segment`.
+
+**`src/bin/wap.rs`** and **`src/wap/`** — the packaging utility of Warpine Application Packages (ADR-0165, step 1): `wap new | build | list | verify`. The modules are shared by `#[path]` with the fuzz targets (`wap_zip`, `wap_manifest`) and, from step 2, with Warpine, so a package `wap` accepts is one Warpine accepts.
+- `zip.rs`: the ZIP subset. `Archive::parse` finds the end record (the last one whose comment reaches the file's end), refuses several disks, ZIP64, encryption and methods other than stored / deflated, checks every name (`check_name`: relative, `/`, no `.` / `..` / empty part, no `\`, `:` or control character) and their case-insensitive uniqueness (`fold`), each local header against its central entry, and that no entry's header and data overlap another's or the central directory. The limits (65,536 entries, 1 GB, 1:100 per entry) are checked before anything is inflated; `read` inflates through `miniz_oxide::inflate::decompress_to_vec_with_limit` with the declared size as the limit, then checks the size and CRC-32 (`crc32`, APPNOTE 4.4.7). `write` makes the same subset deterministically: entries in the order given, deflated at level 9 when that is smaller, else stored, the DOS date 1980-01-01, the UTF-8 flag, no extra fields or comment.
+- `manifest.rs`: `parse_document` reads the TOML subset (tables, bare keys, basic and literal strings, booleans, string arrays over several lines) and refuses anything else with its line; `parse` holds it to the schema (unknown tables and keys refused) and checks each value: the ID (reverse-DNS, lower case, ≤ 64), the version (1–4 numbers), paths in the package, OS/2 drives and folders for the permissions, the network mode, the devices (`sound`, `serial`, `printer`), a Breeze icon name or an icon file. `template` is what `wap new` writes.
+- `imports.rs`: the modules an LX (import module name table, 70h / 74h) or NE (module reference table, 1Eh / 28h / 2Ah) file imports, bounds-checked.
+- `mod.rs`: `check_contents` (the program is an LX / NE executable; the icon exists; each executable's imports are in `BUILTIN_MODULES` or a DLL in the package, by file name anywhere in it, one per module name) and `BUILTIN_MODULES`, which a test in `wap.rs` holds to `module_base`.
+- `wap build` walks the directory (links and special files refused, `WAP.SIG` refused: signing is `wap sign`, step 7), puts `WAP.TOML` first and the rest by folded name, checks, and writes; `wap verify` reads every entry and runs the same checks. `wap.rs` reads the icon library's names from `assets/icons/breeze.pack` (included) by binary search.
 
 **`src/cpp.rs`** — the C preprocessor of the SDK tools, included by `os2rc` and `somidl` with `#[path]` (ADR-0122): `logical_lines` (comments, continuations), `tokenize`, `Preprocessor` (`#define` / `#include` / `#if` …; the predefined names, whether an included file emits its lines (`emits`) and a statement that includes a file (`include_keyword`) are the tool's) and `Eval` (C expressions, casts; `#if` takes unknown names as 0, the tools reject them). Include depth (32), macro expansion depth (64) and the text read (16 MB) are bounded.
 

@@ -28,6 +28,9 @@ ab_glyph_rasterizer = "0.1.10"
 skrifa = "0.50.0"
 # PNG decoding of the embedded assets pack (src/gui/assets.rs, ADR-0141).
 png = "0.18.1"
+# Deflate and inflate of Warpine Application Packages (src/wap/zip.rs,
+# ADR-0165); already in the tree through png.
+miniz_oxide = "=0.9.1"
 
 [dev-dependencies]
 tempfile = "3"

@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; not yet implemented)
+- **Status:** Accepted (2026-12-05; step 1 implemented 2026-12-05, see the addendum)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -77,3 +77,38 @@ The user chose, on 2026-12-05, a self-contained package format named `.WAP`, the
   - the object ID `<WARPINE_WAP_<ID>>`;
   - the key rule for updates;
   - the `wap` utility's commands and its checks.
+
+## Addendum (2026-12-05): step 1, the reader, the manifest and `wap`
+
+Step 1 is built: the ZIP subset's reader and writer (`src/wap/zip.rs`), the manifest's parser (`src/wap/manifest.rs`), the imports check (`src/wap/imports.rs`, `check_contents` in `src/wap/mod.rs`), the utility `wap` with `new`, `build`, `list` and `verify` (`src/bin/wap.rs`), `$(OS2_WAP)` in `sdk/os2.mk`, and the sample package `samples/wap_hello`. Warpine does not run packages yet: that is step 2.
+
+**The details the decision left open:**
+- **The ZIP subset in practice:**
+  - The end record is the last one whose comment reaches the file's end.
+  - The local header of each entry must name it as the central directory does.
+  - No entry's local header or data may overlap another's or the central directory. This refuses the overlapping-entry bombs as well as the bounds do.
+  - A directory entry (a name ending with `/`) holds nothing.
+  - Names may not hold `\`, `:` or a control character, besides the rules of item 1.
+  - A ZIP written by streaming (Info-ZIP's `zip -` writes ZIP64 fields) is refused, as ZIP64 is. Archives written from files by Info-ZIP's `zip` are read.
+- **Writing:** deterministic. `WAP.TOML` comes first, then the files by their case-folded names. Each is deflated at level 9 when that is smaller, else stored. Every entry has the DOS date 1980-01-01 00:00, the UTF-8 flag, and no extra fields or comments. Directories get no entries of their own; links and special files are refused.
+- **The manifest's schema:**
+  - `[package]`: `id`, `name`, `version`, `program`, `description`, and `icon` (a Breeze name) or `icon-file` (a file in the package).
+  - `[file-types]`: `extensions`, `types`.
+  - `[permissions]`: `read`, `write` (OS/2 drives and folders), `network` (`"none"`, `"client"`, `"server"`), `devices` (`"sound"`, `"serial"`, `"printer"`).
+  - **IDs** are lower case: two or more parts, each a letter and then letters, digits, `-` or `_`.
+  - **A version** is one to four numbers.
+  - **Limits:** a manifest is at most 64 KB, a string at most 1,024 bytes, an array at most 256 strings.
+  - **The TOML subset:** tables with bare names, bare keys, basic and literal strings, `true` / `false`, and arrays of strings that may span lines. Dotted keys, inline tables, arrays of tables, numbers, dates and multi-line strings are refused, each with its line.
+- **The imports check (item 9):**
+  - A module an executable imports must be built into Warpine (`BUILTIN_MODULES`, which a test holds to the loader's `module_base`) or be a DLL in the package.
+  - A package's DLL is found by its file name **anywhere in the package**, and two DLLs of one module name are refused. Step 3's DLL search follows the same rule.
+  - `wap` checks a Breeze icon name against the icon library it embeds (ADR-0164).
+- **Signatures:** `wap keygen` and `wap sign` say they come with step 7. `wap build` refuses a `WAP.SIG` in the directory, and `wap verify` reports a package as unsigned, or its signature as present but not checked.
+- **Dependencies:**
+  - `miniz_oxide` `=0.9.1` (MIT OR Zlib OR Apache-2.0), already in the tree through `png`, does the deflating and inflating. Inflating is bounded by the entry's declared size.
+  - CRC-32 is Warpine's own (APPNOTE 4.4.7), so no CRC crate is added.
+- **Tests:**
+  - 17 unit tests: a written package reads back and builds again to the same bytes; the CRC check value; names, duplicates, damaged and cut packages, features outside the subset, bombs and overlapping entries refused; a full manifest read, the template parsed, each mistake refused with its line, limits; LX and NE imports, damaged files; the contents check; icon names; the built-in module list.
+  - The integration test `wap_packages_built_by_gcc_and_clang_verify`: `samples/wap_hello` built by GCC and clang, run on its own, packed by `make package`, listed, built again to the same bytes, refused without its DLL, and refused with an unknown manifest key.
+  - The fuzz targets `wap_zip` (parse, read, write back, read again) and `wap_manifest`, each run for 60 s without a finding.
+- **Warpine's own (unverified):** everything in this addendum, besides what APPNOTE and TOML 1.0 define.

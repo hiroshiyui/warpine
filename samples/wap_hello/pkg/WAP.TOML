@@ -1,0 +1,17 @@
+# wap_hello's package manifest (ADR-0165): `make package` builds
+# wap_hello.wap from this directory with the program and its DLL.
+
+[package]
+id = "org.warpine.samples.hello"
+name = "WAP Hello"
+version = "1.0.0"
+program = "WAP_HELLO.EXE"
+description = "A program and the DLL it carries"
+icon = "utilities-terminal"
+
+[file-types]
+extensions = ["HELLO"]
+
+[permissions]
+read = ["C:\\"]
+network = "none"

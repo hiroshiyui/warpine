@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! Warpine Application Packages, `.WAP` (ADR-0165): the ZIP subset a
+//! package is ([`zip`]), its manifest ([`manifest`]) and the modules its
+//! programs import ([`imports`]). Shared through `#[path]` by the
+//! packaging utility (`src/bin/wap.rs`) and the fuzz targets, and later by
+//! Warpine itself, so a package `wap` accepts is one Warpine accepts.
+
+pub mod imports;
+pub mod manifest;
+pub mod zip;
+
+/// A signature's file name in a package (ADR-0165, item 8; step 7).
+pub const SIGNATURE_NAME: &str = "WAP.SIG";
+
+/// The modules built into Warpine (`module_base` in
+/// `src/loader/constants.rs`; a test holds the two lists together): a
+/// package may import them without carrying them.
+pub const BUILTIN_MODULES: [&str; 24] = [
+    "DOSCALLS", "QUECALLS", "PMWIN", "PMGPI", "KBDCALLS", "VIOCALLS", "SESMGR", "NLS", "MSG", "MDM", "UCONV",
+    "SO32DLL", "TCP32DLL", "MOUCALLS", "PMSHAPI", "HELPMGR", "PMSPL", "PMCTLS", "WARPINE", "PMDRAG", "SOM",
+    "REXX", "REXXAPI", "PMWP",
+];
+
+/// What a package's contents must hold beyond its format (ADR-0165, item
+/// 9): the program, an executable; the icon, in the package or the icon
+/// library (`icon_in_library`); every module an executable in the package
+/// imports, built into Warpine or a DLL in the package, found by its file
+/// name anywhere in the package (Warpine's own rule, unverified; one DLL
+/// per name). `names` are the package's entry names; `read` gives an
+/// entry's contents. Every problem is listed.
+pub fn check_contents(m: &manifest::Manifest, names: &[String],
+                      read: &mut dyn FnMut(&str) -> Result<Vec<u8>, String>,
+                      icon_in_library: &dyn Fn(&str) -> bool) -> Result<(), Vec<String>> {
+    let mut problems = Vec::new();
+    let find = |want: &str| names.iter().find(|n| zip::fold(n) == zip::fold(want)).cloned();
+    let program = manifest::package_path(&m.program);
+    match find(&program) {
+        None => problems.push(format!("the program {program} is not in the package")),
+        Some(name) => match read(&name) {
+            Ok(data) if imports::is_executable(&data) => {}
+            Ok(_) => problems.push(format!("the program {name} is not an LX or NE executable")),
+            Err(e) => problems.push(e),
+        },
+    }
+    match &m.icon {
+        Some(manifest::Icon::File(path)) if find(&manifest::package_path(path)).is_none() =>
+            problems.push(format!("the icon file {path} is not in the package")),
+        Some(manifest::Icon::Library(name)) if !icon_in_library(name) =>
+            problems.push(format!("the icon library has no icon named {name:?}")),
+        _ => {}
+    }
+    // The package's DLLs by module name.
+    let mut dlls: std::collections::BTreeMap<String, &String> = std::collections::BTreeMap::new();
+    for name in names {
+        let file = name.rsplit('/').next().unwrap_or(name);
+        if zip::fold(file).ends_with(".DLL") {
+            let key = imports::module_key(file);
+            if let Some(other) = dlls.insert(key.clone(), name) {
+                problems.push(format!("two DLLs of module {key}: {other} and {name}"));
+            }
+        }
+    }
+    for name in names {
+        let upper = zip::fold(name);
+        if !(upper.ends_with(".EXE") || upper.ends_with(".DLL")) { continue; }
+        let data = match read(name) { Ok(d) => d, Err(e) => { problems.push(e); continue; } };
+        if !imports::is_executable(&data) { continue; }
+        let Some(modules) = imports::imported_modules(&data) else {
+            problems.push(format!("{name}: its import table is damaged"));
+            continue;
+        };
+        for module in modules {
+            if !BUILTIN_MODULES.contains(&module.as_str()) && !dlls.contains_key(&module) {
+                problems.push(format!("{name} imports {module}, which is neither built into Warpine nor a DLL in the package"));
+            }
+        }
+    }
+    if problems.is_empty() { Ok(()) } else { Err(problems) }
+}

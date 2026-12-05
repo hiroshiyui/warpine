@@ -31,6 +31,10 @@ OS2_RCFLAGS = -I $(WARPINE_SDK)/include
 # The message compiler (ADR-0105): `$(OS2_MSG) x.txt -o x.msg`; pass x.msg
 # to $(LX_LINK) to bind it into the program, or ship it beside the program.
 OS2_MSG   ?= $(CARGO_TARGET_DIR)/debug/os2msg
+# The packaging utility (ADR-0165): `$(OS2_WAP) build DIR -o NAME.WAP` packs
+# DIR (its WAP.TOML, the program and its DLLs) into a Warpine Application
+# Package; `$(OS2_WAP) verify NAME.WAP` checks one.
+OS2_WAP   ?= $(CARGO_TARGET_DIR)/debug/wap
 OS2_CRT0   = $(OS2_BUILD)/crt0.o
 OS2_DLL0   = $(OS2_BUILD)/dll0.o
 OS2_LIBCXX = $(OS2_BUILD)/libos2cxx.a

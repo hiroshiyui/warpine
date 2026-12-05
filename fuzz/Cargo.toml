@@ -26,6 +26,8 @@ log = "=0.4.29"
 # lx-link's object and archive reader, at the version and with the
 # features Warpine locks (src/bin/lx_link.rs).
 object = { version = "=0.36.7", default-features = false, features = ["read_core", "elf", "archive", "std"] }
+# The package inflater, at the version Warpine locks (src/wap/zip.rs).
+miniz_oxide = "=0.9.1"
 
 [[bin]]
 name = "desktop_proto"
@@ -165,5 +167,17 @@ doc = false
 [[bin]]
 name = "rexx_compile"
 path = "fuzz_targets/rexx_compile.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wap_zip"
+path = "fuzz_targets/wap_zip.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "wap_manifest"
+path = "fuzz_targets/wap_manifest.rs"
 test = false
 doc = false
