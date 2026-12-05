@@ -550,7 +550,7 @@ The GUI thread (`run_pm_loop` in `src/gui/renderer.rs`, backend `SdlRenderer` in
 - *Chrome cache.* Title bars, menu bars and open pull-downs are rendered into per-frame pixmaps (`ChromeCache`) and re-rendered only when the title, width, flags, focus or menu change; the window state is compared with the cached copy under the lock without allocating.
 - *Upload (software backend).* Only damaged rectangles are uploaded, with `Texture::update` straight from the desktop buffer (viewed as bytes with `bytemuck::cast_slice`). Textures of both backends are sdl3-rs's lifetime-checked `Texture<'static>`, made from a `TextureCreator` kept for the life of the process (`Box::leak`) — no `unsafe_textures`.
 - *Safe SDL only.* The GUI module is `#![forbid(unsafe_code)]`: wake-ups are a zero-sized `WakeEvent` pushed with `EventSender::push_custom_event` (the sender is `Send`), mouse capture uses `MouseUtil::capture`, and SDL3's per-window text input is started explicitly for each window.
-- *Text.* `font.rs` caches each character's resolved face, advance and coverage bitmap in a per-thread cache (`with_glyph`), so measuring and drawing text takes no lock.
+- *Text.* `font.rs` caches each character's resolved face, advance and coverage bitmap in a per-thread cache (`with_glyph`), so measuring and drawing text takes no lock. Its caches (`BoundedCache`, also `glyph_transform.rs`'s) hash with `CacheHasher`, a multiply-rotate hash: the standard SipHash took most of an MLE's scrolling time in a debug build.
 
 **Event loop.** Each pass rearms the channel's wake-up, drains queued `GUIMessage`s, handles input, composites if due, then blocks in `PmRenderer::wait_for_work`:
 
@@ -2284,7 +2284,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2905: 2771 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (2906: 2772 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2646,7 +2646,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2905 unit tests (2771 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 310 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 2906 unit tests (2772 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 6 gen_arch + 15 gen_compat), 310 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

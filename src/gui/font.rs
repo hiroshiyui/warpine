@@ -552,13 +552,44 @@ pub(super) const GLYPH_CACHE_BYTES: usize = 8 << 20;
 /// dropped, so a few huge glyphs cannot flush the many small ones.
 pub(super) const MAX_CACHED_RASTER_BYTES: usize = 64 << 10;
 
+/// The glyph caches' hasher: a multiply-rotate hash (FxHash's), much
+/// cheaper than the standard library's SipHash for the small keys looked
+/// up for every character drawn (in a debug build SipHash took most of an
+/// MLE's scrolling). Not resistant to chosen collisions, which only a
+/// program's own text could aim at its own per-thread, bounded cache.
+#[derive(Default)]
+pub(super) struct CacheHasher(u64);
+
+/// FxHash's multiplier.
+const CACHE_HASH_SEED: u64 = 0x51_7c_c1_b7_27_22_0a_95;
+
+impl CacheHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(CACHE_HASH_SEED);
+    }
+}
+
+impl std::hash::Hasher for CacheHasher {
+    fn finish(&self) -> u64 { self.0 }
+    fn write(&mut self, bytes: &[u8]) {
+        let (words, rest) = bytes.as_chunks::<8>();
+        for w in words { self.add(u64::from_le_bytes(*w)); }
+        for &b in rest { self.add(u64::from(b)); }
+    }
+    fn write_u8(&mut self, n: u8) { self.add(u64::from(n)); }
+    fn write_u16(&mut self, n: u16) { self.add(u64::from(n)); }
+    fn write_u32(&mut self, n: u32) { self.add(u64::from(n)); }
+    fn write_u64(&mut self, n: u64) { self.add(n); }
+    fn write_usize(&mut self, n: usize) { self.add(n as u64); }
+}
+
 /// A per-thread cache of rasters bounded both by entries and by bytes
 /// (`font.rs`'s glyphs, `glyph_transform.rs`'s transformed glyphs). When a
 /// new entry would pass either bound the cache is cleared (cheaper than an
 /// LRU, and text reuses few glyphs at a time); an entry larger than
 /// `max_item` bytes is never cached.
 pub(super) struct BoundedCache<K, V> {
-    map: HashMap<K, V>,
+    map: HashMap<K, V, std::hash::BuildHasherDefault<CacheHasher>>,
     /// What the cached entries hold, by their `size` plus each entry's own.
     bytes: usize,
     max_entries: usize,
@@ -581,7 +612,7 @@ impl<V> std::ops::Deref for Cached<'_, V> {
 
 impl<K: std::hash::Hash + Eq, V> BoundedCache<K, V> {
     pub(super) fn new(max_entries: usize, max_bytes: usize, max_item: usize) -> Self {
-        BoundedCache { map: HashMap::new(), bytes: 0, max_entries, max_bytes, max_item }
+        BoundedCache { map: HashMap::default(), bytes: 0, max_entries, max_bytes, max_item }
     }
 
     /// The value cached for `key`, else `make`'s, cached when its `size`
@@ -1164,6 +1195,26 @@ mod tests {
         }
         let sum: f32 = MIXED.chars().map(|ch| Glyph::load_at(ch, spec, 0).advance).sum();
         assert_eq!(text_width(MIXED, spec), sum.round() as i32);
+    }
+
+    /// The glyph caches' hasher gives nearby keys (characters next to each
+    /// other, sizes a pel apart) different hashes, and the same key the
+    /// same hash.
+    #[test]
+    fn the_cache_hasher_spreads_nearby_keys() {
+        use std::hash::{BuildHasher, BuildHasherDefault};
+        let b = BuildHasherDefault::<CacheHasher>::default();
+        let spec = |px| FontSpec { px, ..FontSpec::SYSTEM };
+        let mut seen = std::collections::HashSet::new();
+        for ch in 'a'..='z' {
+            for px in 10..20 {
+                assert!(seen.insert(b.hash_one((ch, spec(px), 0u8))), "{ch} {px}");
+            }
+        }
+        assert_eq!(b.hash_one(('q', spec(12), 3u8)), b.hash_one(('q', spec(12), 3u8)));
+        // Low bits too (hashbrown picks buckets with them).
+        let low: std::collections::HashSet<u64> = ('a'..='z').map(|c| b.hash_one((c, spec(12), 0u8)) & 0x3F).collect();
+        assert!(low.len() > 16, "{} buckets of 64", low.len());
     }
 
     #[test]
