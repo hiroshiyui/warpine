@@ -292,6 +292,43 @@ static ULONG app_objects( void )
     return( n );
 }
 
+/* The program objects of applications no longer installed removed: every
+ * object ID <WARPINE_APP_<NAME>> whose C:\WARPINE\APPS\<NAME>\<NAME>.EXE
+ * is gone has its object freed (out of its folder and the profile); how
+ * many were. A user's own objects never have these IDs. */
+#define APP_ID_PREFIX "<WARPINE_APP_"
+static ULONG stale_app_objects( void )
+{
+    static char keys[65536];
+    char       *k;
+    ULONG       n = 0;
+    size_t      prefix = strlen( APP_ID_PREFIX );
+    if( !PrfQueryProfileString( HINI_USERPROFILE, "WrpWPS:ObjectIDs", NULL, "", keys, sizeof( keys ) ) ) return( 0 );
+    for( k = keys; *k; k += strlen( k ) + 1 ) {
+        char        name[CCHMAXPATHCOMP], exe[CCHMAXPATH];
+        size_t      len = strlen( k );
+        FILESTATUS3 st;
+        HOBJECT     h;
+        WPObject   *obj;
+        int         n_exe;
+        if( len <= prefix + 1 || strncmp( k, APP_ID_PREFIX, prefix ) != 0 || k[len - 1] != '>' ) continue;
+        if( len - prefix - 1 >= sizeof( name ) ) continue;
+        memcpy( name, k + prefix, len - prefix - 1 );
+        name[len - prefix - 1] = '\0';
+        n_exe = snprintf( exe, sizeof( exe ), APPS_DIR "\\%s\\%s.EXE", name, name );
+        if( n_exe < 0 || (size_t)n_exe >= sizeof( exe ) ) continue;
+        if( !DosQueryPathInfo( exe, FIL_STANDARD, &st, sizeof( st ) ) ) continue;   /* still installed */
+        if( !( h = WinQueryObject( k ) ) ) continue;
+        if( ( obj = object( h ) ) != 0 ) {
+            _wpUnlockObject( obj );
+            if( _wpFree( obj ) ) n++;
+        } else if( WinDestroyObject( h ) ) {
+            n++;
+        }
+    }
+    return( n );
+}
+
 /* WPSHELL /Q: ask the running shell to stop. */
 static int stop_shell( void )
 {
@@ -308,7 +345,7 @@ int main( int argc, char **argv )
     HMQ  hmq;
     QMSG qmsg;
     TID  tid;
-    ULONG made, apps;
+    ULONG made, apps, removed;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
     if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
                         PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
@@ -327,12 +364,13 @@ int main( int argc, char **argv )
     WPShadowNewClass( WPShadow_MajorVersion, WPShadow_MinorVersion );
     WPDesktopNewClass( WPDesktop_MajorVersion, WPDesktop_MinorVersion );
     made = awaken_all();
+    removed = stale_app_objects();
     apps = app_objects();
     if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) ) {
         printf( "wpshell: cannot serve\n" );
         return( 1 );
     }
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications\n", WPS_PIPE, made, apps );
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu removed\n", WPS_PIPE, made, apps, removed );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );

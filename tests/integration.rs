@@ -3512,7 +3512,8 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// program that links no Workplace classes creates, changes, opens and
 /// destroys a Memo (WPSMEMO.DLL, registered) through it, and moves, copies
 /// and shadows a file into folders there. An installed application gets a
-/// program object in Productivity at the shell's start. An object recorded
+/// program object in Productivity at the shell's start, removed at the
+/// next start once it is uninstalled. An object recorded
 /// before the shell started is made at its start; a second shell is
 /// refused; `WPSHELL /Q` stops it. The shell's log says what it did.
 /// Installed in `C:\\WARPINE\\SHELL`, the shell is started on demand by
@@ -3581,6 +3582,20 @@ fn workplace_shell_process_carries_out_object_calls() {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+
+    // The application uninstalled: the next shell's start removes its
+    // program object, and makes no other.
+    std::fs::remove_dir_all(&app).unwrap();
+    let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell again"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("0 applications, 1 removed"), "{first}");
+    let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
+    assert!(!profile.windows(22).any(|w| w == b"<WARPINE_APP_TEXTEDIT>"), "the object's ID is gone from the profile");
 
     // Started on demand (ADR-0162 addendum): installed in C:\WARPINE\SHELL
     // with its class DLLs, no shell running, WinOpenObject starts one,
