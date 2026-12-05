@@ -197,3 +197,11 @@ Seen 2026-12-04: desktop servers whose sessions hung in SDL's X11 video set-up w
 - **A second signal, or `SIGNAL_GRACE` (7 s) without the server ending,** removes the socket the server bound (only if the file at its path is still that socket) and ends the process with `_exit`, exit status 128 + the signal, running no exit handlers that could block as well.
 - **Tests:** a server alone ends within 3 s on each of the three signals, its socket removed; with a program connected, SIGTERM ends the program and then the server; with the program stopped, a second SIGTERM ends the server before its wait for the program is over. A server blocked in SDL is not reproduced in the tests.
 - **Warpine's own (unverified):** the three signals, the grace period and the exit status.
+
+## Addendum (2026-12-05): partial redraws in process
+
+When the desktop runs in the program's own process with the software compositor, a frame redrawn in place no longer damages its whole extent. If the frame did not move and its chrome did not change, the renderer takes the surface's changed rectangles (`Surface::take_changes`) and the text cursor's old and new cells, moves them to the frame's client area and damages only those. Drawing done after they are taken marks the frame dirty for the next pass. The layered compositor takes the changes itself for its textures, so its frames keep whole-extent damage, which costs it little on the GPU (`Compositor::takes_surface_changes`).
+
+Measured headless the same day, moving the cursor with the arrow keys in the Text Editor redrew 15% of the desktop per composite instead of 28%, and an average composite took 2.82 ms instead of 3.24 ms. A program that repaints its whole client, as an MLE does after each key, gains nothing.
+
+Tests: `a_frame_in_place_damages_only_its_changes_and_cursor`; the 162 GUI golden tests, which run in process on the software compositor, would show a missed area as stale pixels.

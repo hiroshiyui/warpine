@@ -111,6 +111,10 @@ pub(super) trait Compositor {
     /// The desktop as last composed: `(pixels, width, height)`, pixels
     /// `0x00RRGGBB`, top row first.
     fn snapshot(&mut self) -> (Vec<u32>, u32, u32);
+    /// Whether it takes the frames' surface changes itself (to refresh its
+    /// copies of them). When it does not, the renderer takes them and
+    /// damages only them on a frame that stayed in place.
+    fn takes_surface_changes(&self) -> bool { false }
 }
 
 /// Which [`Compositor`] to create.
@@ -891,6 +895,8 @@ impl LayeredCompositor {
 }
 
 impl Compositor for LayeredCompositor {
+    fn takes_surface_changes(&self) -> bool { true }
+
     fn describe(&self) -> String {
         format!("layered (SDL renderer '{}')", self.canvas.renderer_name)
     }

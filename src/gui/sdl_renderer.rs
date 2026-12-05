@@ -913,6 +913,19 @@ const MAX_PARENT_DEPTH: usize = 64;
 /// The frame in the Z-order that `hwnd` is drawn as part of: `hwnd` itself,
 /// the frame of a client, or the frame above a control. `None` for windows
 /// the compositor does not draw.
+/// The desktop rectangles a frame that stayed in place must redraw: its
+/// surface's `changes` (surface coordinates, top row first) and its text
+/// cursor's cells before and after, moved to the frame's client area and
+/// cut to it (the surface's pels outside it are not shown).
+fn changed_on_desktop(p: &FramePlacement, changes: Vec<Rect>, cursors: [Option<&CursorMark>; 2], height: u32) -> Vec<Rect> {
+    let (dx, dy) = (p.client.x0, p.client.y0);
+    changes.into_iter()
+        .chain(cursors.into_iter().flatten().map(|c| c.surface_rect(height)))
+        .map(|r| r.offset(dx, dy).intersect(&p.client))
+        .filter(|r| !r.is_empty())
+        .collect()
+}
+
 fn owning_frame(wm: &WindowManager, hwnd: u32) -> Option<u32> {
     let mut h = hwnd;
     for _ in 0..MAX_PARENT_DEPTH {
@@ -2191,16 +2204,27 @@ impl SdlRenderer {
         }).collect();
 
         // Damage: whatever dirty or changed frames cover now or covered
-        // before, plus the old extent of frames that are gone or hidden.
+        // before, plus the old extent of frames that are gone or hidden. A
+        // frame redrawn in place with the same chrome damages only what its
+        // surface changed and its cursor's old and new cells, when this
+        // renderer takes the surface's changes (the software compositor;
+        // the layered one takes them itself for its textures).
         let full = std::mem::take(&mut self.force_full);
         if full {
             damage.add_all();
         }
+        let partial = matches!(&self.host, Host::Local(l) if !l.desktop.takes_surface_changes());
         let mut placed = HashMap::with_capacity(placements.len());
-        for p in &placements {
+        for (p, s) in placements.iter().zip(&snaps) {
             let now = p.extent();
             let before = self.placed.get(&p.hwnd).copied().unwrap_or(Rect::EMPTY);
-            if dirty_frames.contains(&p.hwnd) || now != before {
+            if now == before && partial && !full && !chrome_changed.contains(&p.hwnd) {
+                let mut fb = s.surface.lock_or_recover();
+                let cursors = [self.cursor_marks.get(&p.hwnd), cursor_marks.get(&p.hwnd)];
+                for r in changed_on_desktop(p, fb.take_changes(), cursors, fb.height) {
+                    damage.add(r);
+                }
+            } else if dirty_frames.contains(&p.hwnd) || now != before {
                 damage.add(before);
                 damage.add(now);
             }
@@ -4812,6 +4836,20 @@ mod compositor_tests {
     use super::*;
     /// What closes a pull-down below its rows: the pad and the bottom edge.
     const PULLDOWN_CLOSE: i32 = crate::gui::popup_menu::MENU_BOTTOM_PAD + 1;
+
+    #[test]
+    fn a_frame_in_place_damages_only_its_changes_and_cursor() {
+        use crate::gui::cursor::{CursorKind, CursorMark};
+        let bare = place_frame(7, 0, 0, 50, 40, 0, false, None, (50, 40), 40);
+        let (dx, dy) = (bare.client.x0, bare.client.y0);
+        // A change, a cursor cell (PM rows 30..32 of 40: screen rows 8..10)
+        // and a change reaching past the client, cut to it.
+        let cursor = CursorMark { rect: (5, 30, 6, 32), clip: (0, 0, 50, 40), kind: CursorKind::Solid };
+        let got = super::changed_on_desktop(&bare, vec![Rect::at(2, 3, 4, 5), Rect::at(45, 35, 20, 20)], [Some(&cursor), None], 40);
+        assert_eq!(got, vec![Rect::at(2 + dx, 3 + dy, 4, 5), Rect::new(45 + dx, 35 + dy, 50, 40).intersect(&bare.client),
+                             Rect::at(5 + dx, 8 + dy, 1, 2)]);
+        assert!(super::changed_on_desktop(&bare, vec![], [None, None], 40).is_empty(), "nothing changed, nothing damaged");
+    }
 
     #[test]
     fn place_frame_lays_out_chrome_and_client() {
