@@ -3649,10 +3649,24 @@ fn workplace_shell_process_carries_out_object_calls() {
     let drive_c = home2.join("warpine/drive_c");
     std::fs::create_dir_all(drive_c.join("WARPINE/SHELL")).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), drive_c.join("WARPINE/SHELL/WPSHELL.EXE")).unwrap();
-    // The broken shell ends once the stop file exists, whatever happens.
-    struct StopFile(std::path::PathBuf);
-    impl Drop for StopFile { fn drop(&mut self) { let _ = std::fs::write(&self.0, b"stop"); } }
-    let _stop_broken = StopFile(drive_c.join("FAKESHELL.STP"));
+    // The broken shell ends once the stop file exists, whatever happens;
+    // it is waited for, so it never outlives the test (CI 2026-12-05: the
+    // file written as the test ended was removed with its directory before
+    // the shell saw it, and the shell ran on for a minute).
+    struct StopFile(std::path::PathBuf, String);
+    impl Drop for StopFile {
+        fn drop(&mut self) {
+            let _ = std::fs::write(&self.0, b"stop");
+            let running = || std::fs::read_dir("/proc").into_iter().flatten().filter_map(Result::ok).any(|e| {
+                std::fs::read(e.path().join("cmdline")).is_ok_and(|c| String::from_utf8_lossy(&c).contains(&self.1))
+            });
+            let start = std::time::Instant::now();
+            while running() && start.elapsed() < Duration::from_secs(10) {
+                std::thread::sleep(Duration::from_millis(100));
+            }
+        }
+    }
+    let stop_broken = StopFile(drive_c.join("FAKESHELL.STP"), drive_c.join("WARPINE/SHELL/WPSHELL.EXE").display().to_string());
     let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("wps_shell_test.exe")).arg("noserve")
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", &home2).env("XDG_STATE_HOME", &home2).env("XDG_RUNTIME_DIR", &home2)
@@ -3668,6 +3682,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "noserve:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     let log = std::fs::read_to_string(drive_c.join("FAKESHELL.LOG")).unwrap_or_default();
     assert_eq!(log.matches("started").count(), 1, "one broken shell started, not one per call:\n{log}");
+    drop(stop_broken);
 
     // One session per login (ADR-0163): without WARPINE_PIPE_DIR, separate
     // Warpine processes of the user join one session, so a shell started
