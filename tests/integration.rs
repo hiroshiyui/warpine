@@ -6965,8 +6965,8 @@ fn gui_entry_field_selection_matches_golden() {
 // from: frames, chrome, an open pull-down, overlapping frames, moves and
 // resizes.
 
-// The layered compositor draws only an in-process desktop: the desktop
-// server (ADR-0052) composites in software.
+// These run in-process; the desktop server's own GPU path has its tests
+// below (ADR-0161).
 const LAYERED: &[(&str, &str)] = &[("WARPINE_COMPOSITOR", "layered"), ("WARPINE_DESKTOP", "local")];
 
 #[test]
@@ -7039,6 +7039,59 @@ fn gui_layered_compositor_moves_windows() {
 #[test]
 fn gui_layered_compositor_resizes_windows() {
     check_drag_sizing_border_resizes_window(LAYERED);
+}
+
+// ── The desktop server on the GPU (ADR-0161) ─────────────────────────────────
+//
+// `WARPINE_COMPOSITOR=layered` without `WARPINE_DESKTOP=local`: the desktop
+// server keeps one texture per pixmap, brought up to date from the clients'
+// reported changes, and draws them (on the dummy driver, with SDL's software
+// renderer). It must show what the CPU path shows: the golden pictures.
+
+const SERVER_TEXTURES: &[(&str, &str)] = &[("WARPINE_COMPOSITOR", "layered")];
+
+#[test]
+fn gui_server_textures_match_golden_fonts() {
+    check_gui_golden_env("pm_font_test", "samples/pm_font_test/pm_font_test.exe",
+        "2500 dump {dump}\n2600 quit\n", SERVER_TEXTURES);
+}
+
+#[test]
+fn gui_server_textures_match_golden_pulldown() {
+    check_gui_golden_env("pm_menu_pulldown", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
+        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", SERVER_TEXTURES);
+}
+
+/// Typing changes small parts of a pixmap whose texture exists: only the
+/// reported areas are uploaded.
+#[test]
+fn gui_server_textures_match_golden_typing() {
+    check_gui_golden_env("pm_controls_typing", "samples/pm_controls_test/pm_controls_test.exe",
+        "700 click 230 300\n900 text  Hello, W\u{f6}rld!\n1300 key home\n1400 text >>\n\
+         1600 click 200 470\n1800 key enter\n1900 text three\n2500 dump {dump}\n2600 quit\n", SERVER_TEXTURES);
+}
+
+/// Scroll bars repainted in place and the text cursor over a texture.
+#[test]
+fn gui_server_textures_match_golden_scroll_bars_and_cursor() {
+    check_gui_golden_env("pm_scroll_test", "samples/pm_scroll_test/pm_scroll_test.exe",
+        &format!("{SCROLL_TEST_STEPS}3000 dump {{dump}}\n3100 quit\n"), SERVER_TEXTURES);
+}
+
+#[test]
+fn gui_server_textures_match_golden_dialog() {
+    check_gui_golden_env("pm_menu_about_dialog", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
+        "1500 click 52 62\n2500 click 62 80\n4000 dump {dump}\n4100 quit\n", SERVER_TEXTURES);
+}
+
+#[test]
+fn gui_server_textures_move_windows() {
+    check_drag_title_bar_moves_window(SERVER_TEXTURES);
+}
+
+#[test]
+fn gui_server_textures_resize_windows() {
+    check_drag_sizing_border_resizes_window(SERVER_TEXTURES);
 }
 
 /// somidl (ADR-0122, the front end): Open Watcom's SOM sample IDL files,

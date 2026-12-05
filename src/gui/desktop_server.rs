@@ -68,7 +68,7 @@ use super::desktop_events::{to_input, SYSTEM_POINTERS};
 use super::gui_script::{self, GuiScript};
 use super::message::GuiWake;
 use super::pointer::{HostPointer, PointerImage, PointerShape};
-use super::sdl_renderer::compositor::{PixmapCompositor, Placed};
+use super::sdl_renderer::compositor::{CompositorKind, PixmapCompositor, Placed};
 use super::sdl_renderer::{driver_can_wait, is_host_input, is_wake_event, script_input_to_event, WakeEvent};
 
 /// How long the server stays after its last client left (a parent that ends
@@ -310,11 +310,15 @@ impl Server {
         let event = sdl.event().map_err(std::io::Error::other)?;
         let pump = sdl.event_pump().map_err(std::io::Error::other)?;
         let (w, h) = crate::loader::constants::desktop_size();
-        // On a real display, presents synchronised with it (unless
-        // WARPINE_COMPOSITOR=software asks for the software renderer).
-        let vsync = driver_can_wait(video.current_video_driver())
-            && !std::env::var(crate::gui::sdl_renderer::compositor::COMPOSITOR_ENV).is_ok_and(|v| v.eq_ignore_ascii_case("software"));
-        let comp = PixmapCompositor::new(&video, w, h, vsync);
+        // On a real display, the pixmaps' textures drawn on the GPU
+        // (ADR-0161), presents synchronised with it; on the headless
+        // drivers, or with WARPINE_COMPOSITOR=software, the CPU path
+        // (`layered` asks for textures there too, as the tests do).
+        let real_display = driver_can_wait(video.current_video_driver());
+        let requested = std::env::var(crate::gui::sdl_renderer::compositor::COMPOSITOR_ENV).ok();
+        let kind = CompositorKind::choose(requested.as_deref(), real_display);
+        let vsync = real_display && kind == CompositorKind::Layered;
+        let comp = PixmapCompositor::new(&video, w, h, kind, vsync);
         video.text_input().start(comp.window());
         let native_wait = driver_can_wait(video.current_video_driver())
             && event.register_custom_event::<WakeEvent>().is_ok();
@@ -619,13 +623,22 @@ impl Server {
                     return Err("too many bytes of pixmaps".into());
                 }
                 c.pixmaps.insert(id, pix);
+                // A new pixmap under an id: any texture of the old one goes.
+                self.comp.forget((slot, id));
                 return Ok(());
             }
             _ if fd.is_some() => return Err("an unexpected descriptor".into()),
             ClientMsg::DropPixmap { id } => {
                 self.clients.get_mut(&slot).expect("checked").pixmaps.remove(&id);
+                self.comp.forget((slot, id));
             }
             ClientMsg::Update(u) => {
+                // The changed areas go to the pixmaps' textures (ADR-0161),
+                // only for pixmaps the client holds.
+                let held = &self.clients[&slot].pixmaps;
+                for &(id, area) in u.damage.iter().filter(|(id, _)| held.contains_key(id)) {
+                    self.comp.changed((slot, id), area);
+                }
                 let fx = self.model.update(slot, &u, owns);
                 self.apply(fx);
             }
@@ -770,6 +783,7 @@ impl Server {
     fn remove_client(&mut self, slot: u32) {
         let Some(c) = self.clients.remove(&slot) else { return };
         c.kill();
+        self.comp.forget_client(slot);
         // A capture it held ends with it (code review 2026-12-03: the host
         // pointer stayed captured).
         if self.model.capture() == Some(slot) { self.mouse.capture(false); }
@@ -811,7 +825,8 @@ impl Server {
     fn compose(&mut self) {
         let (w, h) = self.comp.size();
         let mut damage = Damage::new(w as i32, h as i32);
-        if std::mem::take(&mut self.full) {
+        let full = std::mem::take(&mut self.full);
+        if full {
             damage.add_all();
         }
         for a in self.damage.drain(..) {
@@ -821,10 +836,10 @@ impl Server {
         let list = self.model.draw_list();
         let items: Vec<Placed> = list.iter().filter_map(|(slot, it)| {
             let pixmap = self.clients.get(slot)?.pixmaps.get(&it.pixmap)?;
-            Some(Placed { pixmap, x: it.x, y: it.y, parts: &it.parts })
+            Some(Placed { key: (*slot, it.pixmap), pixmap, x: it.x, y: it.y, parts: &it.parts })
         }).collect();
         let started = Instant::now();
-        self.comp.compose(&items, &damage);
+        self.comp.compose(&items, &damage, full);
         let now = Instant::now();
         let (w, h) = (f64::from(w.max(1)), f64::from(h.max(1)));
         let area: f64 = damage.rects().iter().map(|r| f64::from(r.width()) * f64::from(r.height())).sum();

@@ -73,7 +73,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] Smoothness (ADR-0052 addendum; `ci/measure_smoothness.sh`): a debug build scrolls an MLE by the wheel at about 25-ms frames (a release build keeps up); idle CPU; in-process (`WARPINE_DESKTOP=local`), a redrawn frame still damages its whole extent on the desktop (the server path and the textures take only the surface's changed rectangles); a shared glyph atlas if profiling asks for it. HiDPI: ADR-0159.
-- [ ] **GPU composition in the desktop server** (ADR-0161): one texture per pixmap drawn as quads, a memory budget, texture code shared with `LayeredCompositor`. (The modern theme is dropped: one look, ADR-0157.)
+- [ ] **The desktop server's GPU path measured** (ADR-0161, done 2026-12-05): `ci/measure_smoothness.sh` on a real display before and after, and on drivers other than the developer's.
 
 ## Desktop integration
 

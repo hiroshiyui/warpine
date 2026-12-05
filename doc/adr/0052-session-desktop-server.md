@@ -183,3 +183,7 @@ The desktop of a session belongs to a separate process: the same binary run as `
 ## Addendum (2026-12-05): one desktop per login (ADR-0163)
 
 The desktop server's socket lives in the session directory, which is now the login's by default, so independent Warpine programs share one desktop. `WARPINE_SESSION=private` gives a program a desktop of its own.
+
+## Addendum (2026-12-05): composing on the GPU (ADR-0161)
+
+On a real display the server now keeps one texture per pixmap and draws them as quads, so moving or restacking a window costs it no pixel copying. The headless drivers keep the CPU compositor, whose pictures the golden tests check.

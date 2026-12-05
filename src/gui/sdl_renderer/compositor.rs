@@ -111,7 +111,7 @@ pub(super) trait Compositor {
 
 /// Which [`Compositor`] to create.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(super) enum CompositorKind {
+pub(crate) enum CompositorKind {
     Software,
     Layered,
 }
@@ -336,49 +336,121 @@ impl Compositor for SoftwareCompositor {
 /// A picture a client of the desktop server shows (ADR-0052): its pixmap,
 /// where its top-left pel goes, and its painted parts (pixmap coordinates).
 pub(crate) struct Placed<'a> {
+    /// Its client's slot and its id there.
+    pub key: PixmapKey,
     pub pixmap: &'a crate::desktop::pixmap::SharedPixmap,
     pub x: i32,
     pub y: i32,
     pub parts: &'a [crate::desktop::proto::Area],
 }
 
-/// The desktop server's compositor: the software compositor's buffer,
-/// texture and window, filled from the clients' finished frame pictures
-/// instead of from surfaces and chrome. Its output is pel for pel what the
-/// software compositor draws in-process (the pictures are rendered by the
-/// same `draw_placed_frame`), so the golden-image tests hold either way.
-pub(crate) struct PixmapCompositor(SoftwareCompositor);
+/// The desktop server's compositor (ADR-0052, ADR-0161): on a real display
+/// one texture per pixmap drawn as quads ([`TextureCompositor`]); on the
+/// headless drivers, with `WARPINE_COMPOSITOR=software`, or when no
+/// accelerated renderer can be made, the software compositor's buffer filled
+/// from the pixmaps ([`CpuPixmapCompositor`]), whose output is pel for pel
+/// what the software compositor draws in-process (the pictures are rendered
+/// by the same `draw_placed_frame`), so the golden-image tests hold.
+pub(crate) enum PixmapCompositor {
+    Cpu(CpuPixmapCompositor),
+    Gpu(TextureCompositor),
+}
 
 impl PixmapCompositor {
-    /// The desktop server's compositor. With `vsync` (a real display, and
-    /// `WARPINE_COMPOSITOR` not `software`), the composed buffer is
-    /// presented through an accelerated renderer synchronised with the
-    /// display, so frames are not torn and land on its refreshes; else, or
-    /// when no such renderer can be made, through SDL's software renderer
-    /// (the headless drivers, whose output the golden pictures check).
-    pub fn new(video: &sdl3::VideoSubsystem, w: u32, h: u32, vsync: bool) -> Self {
+    /// The desktop server's compositor of `kind`: `Layered` draws the
+    /// pixmaps' textures on whichever accelerated renderer SDL offers, with
+    /// vsync (falling back to the CPU path when none can be made);
+    /// `Software` composites on the CPU, presenting with vsync when `vsync`.
+    pub fn new(video: &sdl3::VideoSubsystem, w: u32, h: u32, kind: CompositorKind, vsync: bool) -> Self {
+        if kind == CompositorKind::Layered {
+            sdl3::hint::set(RENDER_VSYNC_HINT, "1");
+            match sdl3::render::create_renderer(desktop_window(video, w, h), None) {
+                Ok(canvas) => {
+                    let c = TextureCompositor::new(canvas);
+                    info!("[desktop] compositor: {}", c.describe());
+                    return PixmapCompositor::Gpu(c);
+                }
+                Err(e) => warn!("[desktop] no renderer for textures ({e}); compositing on the CPU"),
+            }
+        }
+        PixmapCompositor::Cpu(CpuPixmapCompositor::new(video, w, h, vsync))
+    }
+
+    pub fn window(&self) -> &Window {
+        match self { PixmapCompositor::Cpu(c) => c.0.window(), PixmapCompositor::Gpu(g) => g.canvas.window() }
+    }
+
+    pub fn size(&self) -> (u32, u32) {
+        match self { PixmapCompositor::Cpu(c) => c.0.size(), PixmapCompositor::Gpu(g) => (g.width, g.height) }
+    }
+
+    pub fn resize(&mut self, w: u32, h: u32) {
+        match self {
+            PixmapCompositor::Cpu(c) => c.0.resize(w, h),
+            PixmapCompositor::Gpu(g) => { g.width = w; g.height = h; }
+        }
+    }
+
+    pub fn snapshot(&mut self) -> (Vec<u32>, u32, u32) {
+        match self { PixmapCompositor::Cpu(c) => c.0.snapshot(), PixmapCompositor::Gpu(g) => g.snapshot() }
+    }
+
+    /// `area` of pixmap `key` changed (the client's report). The CPU path
+    /// reads pixmaps as it composites and needs nothing.
+    pub fn changed(&mut self, key: PixmapKey, area: crate::desktop::proto::Area) {
+        if let PixmapCompositor::Gpu(g) = self { g.changed(key, Rect::at(area.x, area.y, area.w, area.h)); }
+    }
+
+    /// Pixmap `key` is gone, or a new one takes its id.
+    pub fn forget(&mut self, key: PixmapKey) {
+        if let PixmapCompositor::Gpu(g) = self { g.forget(key); }
+    }
+
+    /// Client `slot` and all its pixmaps are gone.
+    pub fn forget_client(&mut self, slot: u32) {
+        if let PixmapCompositor::Gpu(g) = self { g.forget_client(slot); }
+    }
+
+    /// Redraw the `damage`d rectangles from `items` (back to front) and
+    /// present them; `full` after a device reset or an exposed window. The
+    /// GPU path draws every item again from its texture.
+    pub fn compose(&mut self, items: &[Placed], damage: &Damage, full: bool) {
+        match self {
+            PixmapCompositor::Cpu(c) => c.compose(items, damage),
+            PixmapCompositor::Gpu(g) => g.compose(items, full),
+        }
+    }
+}
+
+/// The desktop server's CPU path: the software compositor's buffer, texture
+/// and window, filled from the clients' finished frame pictures instead of
+/// from surfaces and chrome.
+pub(crate) struct CpuPixmapCompositor(SoftwareCompositor);
+
+impl CpuPixmapCompositor {
+    /// Presented through an accelerated renderer synchronised with the
+    /// display when `vsync` (frames not torn, landing on its refreshes);
+    /// else, or when no such renderer can be made, through SDL's software
+    /// renderer (the headless drivers, whose output the golden pictures
+    /// check).
+    fn new(video: &sdl3::VideoSubsystem, w: u32, h: u32, vsync: bool) -> Self {
         if vsync {
             sdl3::hint::set(RENDER_VSYNC_HINT, "1");
             match sdl3::render::create_renderer(desktop_window(video, w, h), None) {
                 Ok(canvas) => {
                     let c = SoftwareCompositor::with_canvas(canvas);
                     info!("[desktop] compositor: {} with vsync", c.describe());
-                    return PixmapCompositor(c);
+                    return CpuPixmapCompositor(c);
                 }
                 Err(e) => warn!("[desktop] no accelerated renderer ({e}); presenting in software"),
             }
         }
-        PixmapCompositor(SoftwareCompositor::new(desktop_window(video, w, h)))
+        CpuPixmapCompositor(SoftwareCompositor::new(desktop_window(video, w, h)))
     }
-
-    pub fn window(&self) -> &Window { self.0.window() }
-    pub fn size(&self) -> (u32, u32) { self.0.size() }
-    pub fn resize(&mut self, w: u32, h: u32) { self.0.resize(w, h) }
-    pub fn snapshot(&mut self) -> (Vec<u32>, u32, u32) { self.0.snapshot() }
 
     /// Redraw the `damage`d rectangles from `items` (back to front) and
     /// present them.
-    pub fn compose(&mut self, items: &[Placed], damage: &Damage) {
+    fn compose(&mut self, items: &[Placed], damage: &Damage) {
         let sw = &mut self.0;
         let dw = sw.width as usize;
         let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
@@ -805,26 +877,219 @@ impl Compositor for LayeredCompositor {
         // The back buffer is undefined after a present: draw it again and
         // read it before the next present.
         self.draw();
-        let read = self.canvas.read_pixels(None)
-            .and_then(|s| s.convert_format(PixelFormat::ARGB8888));
-        let s = match read {
-            Ok(s) => s,
-            Err(e) => {
-                warn!("[GUI] cannot read the desktop back: {e}");
-                return (vec![desktop_bg(); self.width as usize * self.height as usize],
-                        self.width, self.height);
+        read_back(&mut self.canvas, self.width, self.height)
+    }
+}
+
+/// What `canvas`'s back buffer holds, as `(pixels, width, height)`, pixels
+/// `0x00RRGGBB`, top row first; the desktop background when it cannot be
+/// read (`width` × `height`).
+fn read_back(canvas: &mut Canvas<Window>, width: u32, height: u32) -> (Vec<u32>, u32, u32) {
+    let read = canvas.read_pixels(None).and_then(|s| s.convert_format(PixelFormat::ARGB8888));
+    let s = match read {
+        Ok(s) => s,
+        Err(e) => {
+            warn!("[GUI] cannot read the desktop back: {e}");
+            return (vec![desktop_bg(); width as usize * height as usize], width, height);
+        }
+    };
+    let (w, h, pitch) = (s.width(), s.height(), s.pitch() as usize);
+    let pixels = s.with_lock(|bytes| {
+        let mut out = Vec::with_capacity(w as usize * h as usize);
+        for row in bytes.chunks(pitch).take(h as usize) {
+            out.extend(row[..w as usize * 4].as_chunks::<4>().0.iter()
+                .map(|&p| u32::from_ne_bytes(p) & 0x00FF_FFFF));
+        }
+        out
+    });
+    (pixels, w, h)
+}
+
+// ── The desktop server on the GPU (ADR-0161) ─────────────────────────────
+
+/// A pixmap of a client of the desktop server: its slot and its id.
+pub(crate) type PixmapKey = (u32, u32);
+
+/// What of a pixmap changed since its texture was last brought up to date.
+#[derive(Debug, Clone, PartialEq)]
+enum Stale {
+    /// These areas (pixmap coordinates).
+    Areas(Vec<Rect>),
+    /// All of it (a new pixmap, too many areas, a device reset).
+    All,
+}
+
+/// More changed areas than this per pixmap: the whole pixmap is uploaded.
+const MAX_STALE_AREAS: usize = 64;
+
+impl Stale {
+    fn add(&mut self, r: Rect) {
+        if let Stale::Areas(v) = self {
+            if v.len() >= MAX_STALE_AREAS { *self = Stale::All; } else { v.push(r); }
+        }
+    }
+}
+
+/// A pixmap's texture, a cache of the pixmap (ADR-0161).
+struct PixmapTexture {
+    texture: Texture<'static>,
+    size: (u32, u32),
+    stale: Stale,
+    /// The composite it was last drawn in (least recently drawn go first).
+    drawn: u64,
+}
+
+/// The texture memory budget (ADR-0161): `max(4 × the desktop's pels × 4
+/// bytes, 256 MB)`. TODO(unverified): Warpine's bound.
+fn texture_budget(w: u32, h: u32) -> u64 {
+    const FLOOR: u64 = 256 * 1024 * 1024;
+    (4 * u64::from(w) * u64::from(h) * 4).max(FLOOR)
+}
+
+/// The keys to drop so the textures fit `budget`: those not drawn in
+/// composite `now`, least recently drawn first, until the rest fit.
+fn over_budget(textures: &[(PixmapKey, u64, u64)], now: u64, budget: u64) -> Vec<PixmapKey> {
+    let mut total: u64 = textures.iter().map(|t| t.1).sum();
+    let mut old: Vec<&(PixmapKey, u64, u64)> = textures.iter().filter(|t| t.2 != now).collect();
+    old.sort_by_key(|t| t.2);
+    let mut out = Vec::new();
+    for t in old {
+        if total <= budget { break; }
+        total -= t.1;
+        out.push(t.0);
+    }
+    out
+}
+
+/// One item as last drawn, kept so the desktop can be drawn again for a
+/// read-back (`snapshot`).
+struct DrawnItem {
+    key: PixmapKey,
+    x: i32,
+    y: i32,
+    parts: Vec<Rect>,
+}
+
+/// The desktop server's GPU path (ADR-0161): one texture per pixmap, kept
+/// up to date from the clients' reported changes, the desktop drawn as
+/// textured quads. Textures are a cache of the pixmaps, so any can be
+/// rebuilt from its pixmap: after a device reset, or after it was dropped
+/// to keep within the memory budget.
+pub(crate) struct TextureCompositor {
+    canvas: Canvas<Window>,
+    creator: &'static TextureCreator<WindowContext>,
+    textures: HashMap<PixmapKey, PixmapTexture>,
+    drawn: Vec<DrawnItem>,
+    /// How many composites so far (the textures' `drawn` stamps).
+    frame: u64,
+    scratch: Vec<u32>,
+    width: u32,
+    height: u32,
+}
+
+impl TextureCompositor {
+    fn new(canvas: Canvas<Window>) -> Self {
+        let (w, h) = canvas.output_size().expect("output_size failed");
+        let creator: &'static TextureCreator<WindowContext> = Box::leak(Box::new(canvas.texture_creator()));
+        TextureCompositor { canvas, creator, textures: HashMap::new(), drawn: Vec::new(), frame: 0,
+                            scratch: Vec::new(), width: w, height: h }
+    }
+
+    fn describe(&self) -> String {
+        format!("textures per pixmap (SDL renderer '{}')", self.canvas.renderer_name)
+    }
+
+    /// `area` of pixmap `key` changed: its texture (if any) uploads it
+    /// before it is next drawn.
+    fn changed(&mut self, key: PixmapKey, area: Rect) {
+        if let Some(t) = self.textures.get_mut(&key) { t.stale.add(area); }
+    }
+
+    /// Pixmap `key` is gone, or another took its id.
+    fn forget(&mut self, key: PixmapKey) { self.textures.remove(&key); }
+
+    /// Every pixmap of client `slot` is gone.
+    fn forget_client(&mut self, slot: u32) { self.textures.retain(|k, _| k.0 != slot); }
+
+    /// Bring the texture of `it` up to date; false when it cannot be drawn.
+    fn refresh(&mut self, it: &Placed) -> bool {
+        let (w, h) = (it.pixmap.width(), it.pixmap.height());
+        if w as i32 > MAX_LAYER_DIM || h as i32 > MAX_LAYER_DIM { return false; }
+        let fresh = !self.textures.get(&it.key).is_some_and(|t| t.size == (w, h));
+        if fresh {
+            match xrgb_texture(self.creator, w, h) {
+                Ok(texture) => {
+                    self.textures.insert(it.key, PixmapTexture { texture, size: (w, h), stale: Stale::All, drawn: 0 });
+                }
+                Err(e) => {
+                    warn!("[desktop] no {w}x{h} texture for a pixmap: {e}");
+                    return false;
+                }
             }
+        }
+        let t = self.textures.get_mut(&it.key).expect("made above");
+        let bounds = Rect::at(0, 0, w as i32, h as i32);
+        let areas = match std::mem::replace(&mut t.stale, Stale::Areas(Vec::new())) {
+            Stale::All => vec![bounds],
+            Stale::Areas(v) => v,
         };
-        let (w, h, pitch) = (s.width(), s.height(), s.pitch() as usize);
-        let pixels = s.with_lock(|bytes| {
-            let mut out = Vec::with_capacity(w as usize * h as usize);
-            for row in bytes.chunks(pitch).take(h as usize) {
-                out.extend(row[..w as usize * 4].as_chunks::<4>().0.iter()
-                    .map(|&p| u32::from_ne_bytes(p) & 0x00FF_FFFF));
+        for a in areas {
+            let a = a.intersect(&bounds);
+            if a.is_empty() { continue; }
+            let n = a.width() as usize;
+            self.scratch.clear();
+            self.scratch.resize(n * a.height() as usize, desktop_bg());
+            for (row, y) in self.scratch.chunks_mut(n).zip(a.y0..a.y1) {
+                it.pixmap.read_row(i64::from(a.x0), i64::from(y), row);
             }
-            out
-        });
-        (pixels, w, h)
+            if let Err(e) = upload(&mut t.texture, (a.x0, a.y0), &self.scratch, n, Rect::at(0, 0, a.width(), a.height())) {
+                warn!("[desktop] pixmap texture upload failed: {e}");
+            }
+        }
+        t.drawn = self.frame;
+        true
+    }
+
+    /// Draw the items last composed into the back buffer.
+    fn draw(&mut self) {
+        self.canvas.set_draw_color(bg_color());
+        self.canvas.clear();
+        for item in &self.drawn {
+            let Some(t) = self.textures.get(&item.key) else { continue };
+            for &part in &item.parts {
+                if let Err(e) = self.canvas.copy(&t.texture, frect(part), frect(part.offset(item.x, item.y))) {
+                    warn!("[desktop] drawing a pixmap failed: {e}");
+                }
+            }
+        }
+    }
+
+    /// Bring the shown pixmaps' textures up to date, draw them back to front
+    /// and present. `full`: the render device may have lost every texture.
+    fn compose(&mut self, items: &[Placed], full: bool) {
+        self.frame += 1;
+        if full { self.textures.clear(); }
+        let mut drawn = Vec::with_capacity(items.len());
+        for it in items {
+            if self.refresh(it) {
+                let parts = it.parts.iter().map(|a| Rect::at(a.x, a.y, a.w, a.h)).collect();
+                drawn.push(DrawnItem { key: it.key, x: it.x, y: it.y, parts });
+            }
+        }
+        self.drawn = drawn;
+        self.draw();
+        self.canvas.present();
+        let sizes: Vec<(PixmapKey, u64, u64)> = self.textures.iter()
+            .map(|(k, t)| (*k, u64::from(t.size.0) * u64::from(t.size.1) * 4, t.drawn)).collect();
+        for k in over_budget(&sizes, self.frame, texture_budget(self.width, self.height)) {
+            self.textures.remove(&k);
+        }
+    }
+
+    fn snapshot(&mut self) -> (Vec<u32>, u32, u32) {
+        // The back buffer is undefined after a present: draw it again.
+        self.draw();
+        read_back(&mut self.canvas, self.width, self.height)
     }
 }
 
@@ -833,6 +1098,32 @@ mod tests {
     use super::*;
     use super::super::place_frame;
     use crate::loader::{FCF_BORDER, FCF_TITLEBAR};
+
+    /// ADR-0161: the texture budget is four desktops' worth of pels, at
+    /// least 256 MB; over it, textures not drawn now go, least recently
+    /// drawn first, until the rest fit.
+    #[test]
+    fn textures_over_the_budget_go_least_recently_drawn_first() {
+        assert_eq!(texture_budget(640, 480), 256 * 1024 * 1024, "a small desktop: the floor");
+        assert_eq!(texture_budget(7680, 4320), 4 * 7680 * 4320 * 4);
+        let t = [((1, 1), 100, 5), ((1, 2), 100, 3), ((2, 1), 100, 9), ((2, 2), 100, 4)];
+        assert!(over_budget(&t, 9, 400).is_empty(), "within the budget");
+        assert_eq!(over_budget(&t, 9, 250), [(1, 2), (2, 2)], "the oldest first");
+        assert_eq!(over_budget(&t, 9, 0), [(1, 2), (2, 2), (1, 1)], "never one drawn now");
+    }
+
+    /// A texture's changed areas accumulate until it is drawn; past
+    /// `MAX_STALE_AREAS` the whole pixmap is uploaded instead.
+    #[test]
+    fn changed_areas_accumulate_then_become_the_whole_pixmap() {
+        let mut s = Stale::Areas(Vec::new());
+        s.add(Rect::at(1, 2, 3, 4));
+        assert_eq!(s, Stale::Areas(vec![Rect::at(1, 2, 3, 4)]));
+        for i in 0..MAX_STALE_AREAS as i32 { s.add(Rect::at(i, 0, 1, 1)); }
+        assert_eq!(s, Stale::All);
+        s.add(Rect::at(0, 0, 1, 1));
+        assert_eq!(s, Stale::All, "stays whole");
+    }
 
     /// Only the overlay's parts (a pop-up menu and its cascades) are drawn,
     /// not the rest of the rectangle holding them.

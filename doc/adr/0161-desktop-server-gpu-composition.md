@@ -1,6 +1,6 @@
 # ADR-0161: The desktop server composites on the GPU, one texture per pixmap
 
-- **Status:** Accepted (not yet implemented)
+- **Status:** Accepted (implemented 2026-12-05; addendum below)
 - **Date:** 2026-12-04
 - **Amends:** ADR-0052 (how the desktop server composites; its 2026-12-04 addendum, decision 2)
 - **Sources:** `src/gui/sdl_renderer/compositor.rs` (`PixmapCompositor`, `LayeredCompositor`, `upload`, `upload_span`, `MAX_LAYER_DIM`); `src/desktop/pixmap.rs` (`SharedPixmap`); `src/gui/desktop_server.rs` (`MAX_CLIENT_PIXMAPS`, `MAX_CLIENT_PIXMAP_BYTES`); `doc/TODOs.md` (Rendering: "GPU composition"); `ci/measure_smoothness.sh`
@@ -37,3 +37,13 @@ An in-process desktop (`WARPINE_DESKTOP=local`) already composites on the GPU: `
 - The server's CPU path stays, for the headless drivers and as the fallback, so two server paths are tested.
 - Measure before and after with `ci/measure_smoothness.sh` (release build): composite time and the share of the desktop redrawn.
 - **Unverified (Warpine's choices):** the budget (`max(4 × desktop area, 256 MB)`) and dropping the least recently drawn textures first; the reasoning that a half-written picture still shows for at most one frame.
+
+## Addendum (2026-12-05): as implemented
+
+- **Where.** `PixmapCompositor` (`gui/sdl_renderer/compositor.rs`) is the server's choice of two paths: `TextureCompositor`, the GPU path, and `CpuPixmapCompositor`, the CPU path as before. `CompositorKind::choose` picks one as it does in-process: textures on a real display or with `WARPINE_COMPOSITOR=layered`, the CPU on the headless drivers or with `software`. When no renderer can be made, the CPU path is used.
+- **Textures.** One streaming texture per pixmap, keyed by the client's slot and the pixmap's id. A client's `Update` damage marks areas of the textures it holds stale: up to 64 per pixmap, beyond which the whole pixmap goes up again. A stale texture uploads its areas from the pixmap (`read_row`, then the bounds-checked `upload`) when it is next drawn. A new pixmap under an id, a dropped pixmap or a departed client forgets its textures.
+- **Composing.** Every composite clears to the desktop colour and draws each shown item's painted parts as quads, back to front, then presents. A `full` composite (start, the host window exposed or resized) drops every texture, which is rebuilt from its pixmap.
+- **The budget.** `max(4 × the desktop's pels × 4 bytes, 256 MB)`. After each composite, textures not drawn in it go, least recently drawn first, until the rest fit.
+- **Shared code.** `xrgb_texture`, `upload` / `upload_span`, `frect` and the read-back for `dump` (`read_back`) serve both this and the in-process `LayeredCompositor`. The budget and eviction are the server's alone, since `LayeredCompositor` keeps textures only for frames it shows.
+- **Tests.** `textures_over_the_budget_go_least_recently_drawn_first` and `changed_areas_accumulate_then_become_the_whole_pixmap` are unit tests. Seven integration tests run with `WARPINE_COMPOSITOR=layered` through the server (`gui_server_textures_*`): five golden pictures (fonts, a pull-down, typing, scroll bars with the text cursor, a dialog), a move and a resize. On the dummy driver they use SDL's software renderer, and match the CPU path's golden pictures pel for pel.
+- **Not measured yet.** `ci/measure_smoothness.sh` on a real display, before and after.
