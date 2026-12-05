@@ -112,3 +112,28 @@ Step 1 is built: the ZIP subset's reader and writer (`src/wap/zip.rs`), the mani
   - The integration test `wap_packages_built_by_gcc_and_clang_verify`: `samples/wap_hello` built by GCC and clang, run on its own, packed by `make package`, listed, built again to the same bytes, refused without its DLL, and refused with an unknown manifest key.
   - The fuzz targets `wap_zip` (parse, read, write back, read again) and `wap_manifest`, each run for 60 s without a finding.
 - **Warpine's own (unverified):** everything in this addendum, besides what APPNOTE and TOML 1.0 define.
+
+## Addendum (2026-12-05): step 2a, a package as a folder
+
+Step 2 is in two parts. Running a package needs Warpine's loader to read modules without a host path:
+- the loader reads a program's and each DLL's pages from host files;
+- resources are read back from the module's host file;
+- help and message files are found by host path;
+- `DosExecPgm` starts a child from a host path.
+
+Unpacking a package into a host folder would avoid all of that, but item 1 decided to run packages in place. So step 2a builds the folder, and step 2b, still open, the loading.
+
+- **`PackageBackend`** (`src/loader/vfs_package.rs`) serves a package as a VFS volume:
+  - It keeps the package's bytes and the entries the reader checked, and derives the folders from the names.
+  - A file is inflated when it is opened, with its size and CRC-32 checked.
+  - Listings follow the host backend's wildcard and attribute rules, with `.` and `..` in subfolders. Names compare case-insensitively.
+  - Files and folders are read-only and carry `wap`'s date, 1980-01-01. They have no extended attributes.
+  - **Changes are refused:** creating, writing, replacing, deleting, renaming, copying, setting information or EAs, and the volume label all give `ERROR_WRITE_PROTECT`, as on read-only media. Writing through a handle open for reading gives `ERROR_ACCESS_DENIED`, and opening a folder too.
+- **`MountedBackend`** wraps a drive's backend and sends paths under a mount point to the package:
+  - File and search handles carry their backend's number above bit 48, so the two never mix.
+  - A rename or copy into the package is refused, and the mount point itself cannot be removed.
+  - Paths inside the package have no host path.
+- **`DriveManager::mount_folder(drive, point, backend)`** makes the mount point on the drive first, so the folder above it lists it, and wraps the drive's backend.
+- **Tests:** four unit tests: reads, listings, refusals; seeking and handles; a mount beside the drive's own files; the drive manager mounting on drive C.
+- **Step 2b, open:** reading modules through the VFS (programs, DLLs, resources, help and message files), a child started from a package mounting it too, and `warpine NAME.WAP` mounting the package at `C:\WARPINE\PACKAGES\<ID>` and starting its program.
+- **Warpine's own (unverified):** the error codes of the refusals, the read-only attribute and date, and the mount point made on the drive.

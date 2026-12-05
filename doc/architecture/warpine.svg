@@ -73,9 +73,9 @@
 <!-- thunks&#45;&gt;vcpu -->
 <g id="edge6" class="edge">
 <title>thunks&#45;&gt;vcpu</title>
-<path fill="none" stroke="#455a64" d="M1877.44,-1648.88C1870.67,-1638.79 1860.92,-1627.1 1849,-1620.7 1787.7,-1587.77 1608.72,-1574.42 1482.73,-1569.04"/>
-<polygon fill="#455a64" stroke="#455a64" points="1483.12,-1565.55 1472.98,-1568.63 1482.83,-1572.54 1483.12,-1565.55"/>
-<text xml:space="preserve" text-anchor="middle" x="1894.84" y="-1622.65" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">INT 3 → VM exit</text>
+<path fill="none" stroke="#455a64" d="M1869.02,-1648.89C1857.52,-1638.81 1842.02,-1627.12 1826,-1620.7 1765.63,-1596.53 1601.48,-1581.27 1482.82,-1573.05"/>
+<polygon fill="#455a64" stroke="#455a64" points="1483.21,-1569.57 1472.99,-1572.38 1482.73,-1576.56 1483.21,-1569.57"/>
+<text xml:space="preserve" text-anchor="middle" x="1877.38" y="-1622.65" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">INT 3 → VM exit</text>
 </g>
 <!-- entry -->
 <g id="node3" class="node">
@@ -398,22 +398,23 @@
 <!-- vfs -->
 <g id="node11" class="node">
 <title>vfs</title>
-<path fill="#bbdefb" stroke="black" d="M1401.55,-937.64C1401.55,-937.64 1216.45,-937.64 1216.45,-937.64 1210.45,-937.64 1204.45,-931.64 1204.45,-925.64 1204.45,-925.64 1204.45,-900.12 1204.45,-900.12 1204.45,-894.12 1210.45,-888.12 1216.45,-888.12 1216.45,-888.12 1401.55,-888.12 1401.55,-888.12 1407.55,-888.12 1413.55,-894.12 1413.55,-900.12 1413.55,-900.12 1413.55,-925.64 1413.55,-925.64 1413.55,-931.64 1407.55,-937.64 1401.55,-937.64"/>
-<text xml:space="preserve" text-anchor="start" x="1221.25" y="-922.43" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Virtual file system: drives on host</text>
-<text xml:space="preserve" text-anchor="start" x="1249.38" y="-911.43" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">directories (ADR&#45;0009)</text>
-<text xml:space="preserve" text-anchor="start" x="1215.25" y="-903.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vfs.rs, loader/vfs_hostdir.rs, loader/file_attrs.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1280.88" y="-895.28" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ea_list.rs</text>
+<path fill="#bbdefb" stroke="black" d="M1411.67,-943.14C1411.67,-943.14 1212.33,-943.14 1212.33,-943.14 1206.33,-943.14 1200.33,-937.14 1200.33,-931.14 1200.33,-931.14 1200.33,-894.62 1200.33,-894.62 1200.33,-888.62 1206.33,-882.62 1212.33,-882.62 1212.33,-882.62 1411.67,-882.62 1411.67,-882.62 1417.67,-882.62 1423.67,-888.62 1423.67,-894.62 1423.67,-894.62 1423.67,-931.14 1423.67,-931.14 1423.67,-937.14 1417.67,-943.14 1411.67,-943.14"/>
+<text xml:space="preserve" text-anchor="start" x="1224.25" y="-927.93" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Virtual file system: drives on host</text>
+<text xml:space="preserve" text-anchor="start" x="1222.38" y="-916.93" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">directories, packages as read&#45;only</text>
+<text xml:space="preserve" text-anchor="start" x="1233.25" y="-905.93" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">folders (ADR&#45;0009, ADR&#45;0165)</text>
+<text xml:space="preserve" text-anchor="start" x="1211.12" y="-897.78" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/vfs.rs, loader/vfs_hostdir.rs, loader/vfs_package.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1249.75" y="-889.78" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/file_attrs.rs, loader/ea_list.rs</text>
 </g>
 <!-- kernel&#45;&gt;vfs -->
 <g id="edge16" class="edge">
 <title>kernel&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M1203.03,-1038.49C1233.08,-1003.15 1261.47,-969.77 1281.29,-946.47"/>
-<polygon fill="#455a64" stroke="#455a64" points="1283.92,-948.78 1287.73,-938.89 1278.58,-944.24 1283.92,-948.78"/>
+<path fill="none" stroke="#455a64" d="M1204.04,-1039.36C1232.38,-1006.42 1259.31,-975.12 1279.18,-952.02"/>
+<polygon fill="#455a64" stroke="#455a64" points="1281.59,-954.59 1285.46,-944.73 1276.28,-950.03 1281.59,-954.59"/>
 </g>
 <!-- kernel&#45;&gt;children -->
 <g id="edge18" class="edge">
 <title>kernel&#45;&gt;children</title>
-<path fill="none" stroke="#455a64" d="M1203.92,-1045.35C1207.89,-1042.98 1211.92,-1040.74 1216,-1038.64 1272.97,-1009.35 1295.61,-1029.88 1359,-1020.64 1502.55,-999.72 2003,-1058.94 2003,-913.88 2003,-913.88 2003,-913.88 2003,-274.53 2003,-254.3 2092.38,-169.71 2144.46,-122.13"/>
+<path fill="none" stroke="#455a64" d="M1203.91,-1045.34C1207.89,-1042.97 1211.92,-1040.73 1216,-1038.64 1273.78,-1009 1296.73,-1029.97 1361,-1020.64 1504.13,-999.86 2003,-1058.51 2003,-913.88 2003,-913.88 2003,-913.88 2003,-274.53 2003,-254.3 2092.38,-169.71 2144.46,-122.13"/>
 <polygon fill="#455a64" stroke="#455a64" points="2146.64,-124.89 2151.68,-115.57 2141.93,-119.71 2146.64,-124.89"/>
 <text xml:space="preserve" text-anchor="middle" x="2180" y="-552.52" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">DosExecPgm / WinStartApp (arguments, environment, inherited handles), named pipes</text>
 </g>
@@ -429,7 +430,7 @@
 <!-- vfs&#45;&gt;hostfs -->
 <g id="edge24" class="edge">
 <title>vfs&#45;&gt;hostfs</title>
-<path fill="none" stroke="#455a64" d="M1346.31,-887.66C1439.73,-825.41 1686.72,-650.6 1834,-451.06 1863.7,-410.82 1873.01,-400.7 1891,-354.04 1922.52,-272.29 1937.31,-169.03 1943.02,-119.05"/>
+<path fill="none" stroke="#455a64" d="M1356.86,-882.3C1454.96,-815.71 1691.14,-644.61 1834,-451.06 1863.7,-410.82 1873.01,-400.7 1891,-354.04 1922.52,-272.29 1937.31,-169.03 1943.02,-119.05"/>
 <polygon fill="#455a64" stroke="#455a64" points="1946.47,-119.65 1944.08,-109.33 1939.51,-118.89 1946.47,-119.65"/>
 </g>
 <!-- sdl -->
@@ -561,16 +562,16 @@
 <!-- pmshell&#45;&gt;vfs -->
 <g id="edge20" class="edge">
 <title>pmshell&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M1342.09,-1156.86C1333.72,-1095.36 1320.76,-1000.24 1313.81,-949.16"/>
-<polygon fill="#455a64" stroke="#455a64" points="1317.32,-949 1312.5,-939.57 1310.38,-949.95 1317.32,-949"/>
-<text xml:space="preserve" text-anchor="middle" x="1338.43" y="-1012.09" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">profiles</text>
+<path fill="none" stroke="#455a64" d="M1342.67,-1156.86C1335.17,-1097.46 1323.71,-1006.68 1317.13,-954.53"/>
+<polygon fill="#455a64" stroke="#455a64" points="1320.64,-954.38 1315.92,-944.9 1313.7,-955.26 1320.64,-954.38"/>
+<text xml:space="preserve" text-anchor="middle" x="1340.38" y="-1012.09" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">profiles</text>
 </g>
 <!-- stddlg&#45;&gt;vfs -->
 <g id="edge23" class="edge">
 <title>stddlg&#45;&gt;vfs</title>
-<path fill="none" stroke="#455a64" d="M774.38,-1174.44C796.38,-1133.21 836.3,-1070.87 890,-1038.64 944.27,-1006.07 1111.33,-1013.24 1171,-992.14 1204.16,-980.41 1238.57,-960.92 1264.74,-944.32"/>
-<polygon fill="#455a64" stroke="#455a64" points="1266.56,-947.3 1273.07,-938.94 1262.77,-941.42 1266.56,-947.3"/>
-<text xml:space="preserve" text-anchor="middle" x="1063.7" y="-1012.09" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">browse drives</text>
+<path fill="none" stroke="#455a64" d="M774.38,-1174.44C796.38,-1133.21 836.3,-1070.87 890,-1038.64 944.27,-1006.07 1111.23,-1012.97 1171,-992.14 1201.22,-981.61 1232.57,-964.87 1258.02,-949.58"/>
+<polygon fill="#455a64" stroke="#455a64" points="1259.82,-952.58 1266.53,-944.37 1256.17,-946.6 1259.82,-952.58"/>
+<text xml:space="preserve" text-anchor="middle" x="1063.66" y="-1012.09" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">browse drives</text>
 </g>
 <!-- stddlg&#45;&gt;controls -->
 <g id="edge22" class="edge">
@@ -602,22 +603,22 @@
 <!-- deskserver -->
 <g id="node23" class="node">
 <title>deskserver</title>
-<path fill="#e0e0e0" stroke="black" d="M1732.55,-322.29C1732.55,-322.29 1535.45,-322.29 1535.45,-322.29 1529.45,-322.29 1523.45,-316.29 1523.45,-310.29 1523.45,-310.29 1523.45,-240.77 1523.45,-240.77 1523.45,-234.77 1529.45,-228.77 1535.45,-228.77 1535.45,-228.77 1732.55,-228.77 1732.55,-228.77 1738.55,-228.77 1744.55,-234.77 1744.55,-240.77 1744.55,-240.77 1744.55,-310.29 1744.55,-310.29 1744.55,-316.29 1738.55,-322.29 1732.55,-322.29"/>
-<text xml:space="preserve" text-anchor="start" x="1535.75" y="-307.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Desktop server: one SDL desktop per</text>
-<text xml:space="preserve" text-anchor="start" x="1543.62" y="-296.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">session, stacking, activation, input</text>
-<text xml:space="preserve" text-anchor="start" x="1558.25" y="-285.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in order, window calls across</text>
-<text xml:space="preserve" text-anchor="start" x="1557.5" y="-274.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">programs, the session&#39;s shell</text>
-<text xml:space="preserve" text-anchor="start" x="1567.62" y="-263.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">services and drag strings</text>
-<text xml:space="preserve" text-anchor="start" x="1589" y="-252.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0052–0057)</text>
-<text xml:space="preserve" text-anchor="start" x="1534.25" y="-243.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server.rs, desktop/model.rs, desktop/calls.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1561.25" y="-235.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/services.rs, desktop/shutdown.rs</text>
+<path fill="#e0e0e0" stroke="black" d="M1733.55,-322.29C1733.55,-322.29 1536.45,-322.29 1536.45,-322.29 1530.45,-322.29 1524.45,-316.29 1524.45,-310.29 1524.45,-310.29 1524.45,-240.77 1524.45,-240.77 1524.45,-234.77 1530.45,-228.77 1536.45,-228.77 1536.45,-228.77 1733.55,-228.77 1733.55,-228.77 1739.55,-228.77 1745.55,-234.77 1745.55,-240.77 1745.55,-240.77 1745.55,-310.29 1745.55,-310.29 1745.55,-316.29 1739.55,-322.29 1733.55,-322.29"/>
+<text xml:space="preserve" text-anchor="start" x="1536.75" y="-307.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">Desktop server: one SDL desktop per</text>
+<text xml:space="preserve" text-anchor="start" x="1544.62" y="-296.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">session, stacking, activation, input</text>
+<text xml:space="preserve" text-anchor="start" x="1559.25" y="-285.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">in order, window calls across</text>
+<text xml:space="preserve" text-anchor="start" x="1558.5" y="-274.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">programs, the session&#39;s shell</text>
+<text xml:space="preserve" text-anchor="start" x="1568.62" y="-263.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">services and drag strings</text>
+<text xml:space="preserve" text-anchor="start" x="1590" y="-252.08" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">(ADR&#45;0052–0057)</text>
+<text xml:space="preserve" text-anchor="start" x="1535.25" y="-243.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">gui/desktop_server.rs, desktop/model.rs, desktop/calls.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1562.25" y="-235.93" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">desktop/services.rs, desktop/shutdown.rs</text>
 </g>
 <!-- desklink&#45;&gt;deskserver -->
 <g id="edge38" class="edge">
 <title>desklink&#45;&gt;deskserver</title>
-<path fill="none" stroke="#455a64" d="M507.23,-418.9C754.09,-416.03 1304.06,-404.06 1485,-354.04 1507.1,-347.93 1529.68,-338.26 1550.36,-327.8"/>
-<polygon fill="#455a64" stroke="#455a64" points="1551.75,-331.02 1559.01,-323.3 1548.52,-324.81 1551.75,-331.02"/>
-<text xml:space="preserve" text-anchor="middle" x="1497.18" y="-363.99" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">socket in the session directory</text>
+<path fill="none" stroke="#455a64" d="M507.21,-418.86C754.06,-415.92 1303.99,-403.81 1485,-354.04 1507.22,-347.93 1529.95,-338.26 1550.77,-327.79"/>
+<polygon fill="#455a64" stroke="#455a64" points="1552.2,-330.99 1559.48,-323.3 1548.99,-324.77 1552.2,-330.99"/>
+<text xml:space="preserve" text-anchor="middle" x="1497.17" y="-363.99" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">socket in the session directory</text>
 </g>
 <!-- textdisplay&#45;&gt;sdl -->
 <g id="edge34" class="edge">
@@ -650,8 +651,8 @@
 <!-- deskserver&#45;&gt;sdl -->
 <g id="edge39" class="edge">
 <title>deskserver&#45;&gt;sdl</title>
-<path fill="none" stroke="#455a64" d="M1650.41,-228.58C1654.38,-219.03 1658.88,-209.16 1663.75,-200.27 1680.18,-170.23 1703.34,-138.71 1720.38,-116.96"/>
-<polygon fill="#455a64" stroke="#455a64" points="1723.08,-119.18 1726.56,-109.17 1717.6,-114.83 1723.08,-119.18"/>
+<path fill="none" stroke="#455a64" d="M1650.72,-228.56C1654.56,-219.01 1658.96,-209.15 1663.75,-200.27 1680.01,-170.13 1703.18,-138.62 1720.28,-116.91"/>
+<polygon fill="#455a64" stroke="#455a64" points="1722.98,-119.13 1726.48,-109.13 1717.51,-114.77 1722.98,-119.13"/>
 <text xml:space="preserve" text-anchor="middle" x="1744.38" y="-202.22" font-family="Helvetica,sans-Serif" font-size="9.00" fill="#37474f">the session&#39;s desktop window and input</text>
 </g>
 <!-- tools -->

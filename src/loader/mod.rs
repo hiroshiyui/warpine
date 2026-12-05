@@ -65,6 +65,7 @@ pub mod pm_keystate;
 pub mod pm_syscolor;
 pub mod vfs;
 pub mod vfs_hostdir;
+pub mod vfs_package;
 pub mod vm_backend;
 pub mod api_trace;
 pub mod api_registry;

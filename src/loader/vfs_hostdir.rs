@@ -349,7 +349,7 @@ fn resolve_path_case_insensitive_cached(root: &Path, rel_path: &str, cache: &Dir
 /// - `*.*` matches ALL files (including files without dots) — unlike DOS/FAT
 /// - `.` in the pattern only matches `.` in the name (no implicit dot insertion)
 /// - Matching is case-insensitive
-fn wildcard_match(pattern: &str, name: &str) -> bool {
+pub(crate) fn wildcard_match(pattern: &str, name: &str) -> bool {
     let p = pattern.to_ascii_lowercase();
     let n = name.to_ascii_lowercase();
 
@@ -390,7 +390,7 @@ fn wildcard_match_recursive(pattern: &[char], name: &[char]) -> bool {
 /// - Hidden, system, and directory entries are only included if the
 ///   corresponding bit is set in the attribute filter
 /// - The filter acts as an "include these types too" mask, not "must have"
-fn attributes_match(entry_attrs: FileAttribute, filter: FileAttribute) -> bool {
+pub(crate) fn attributes_match(entry_attrs: FileAttribute, filter: FileAttribute) -> bool {
     // These attribute types are excluded by default — only included if filter requests them
     let gated = FileAttribute::HIDDEN.0 | FileAttribute::SYSTEM.0 | FileAttribute::DIRECTORY.0;
     let entry_gated = entry_attrs.0 & gated;

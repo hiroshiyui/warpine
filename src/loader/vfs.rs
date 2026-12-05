@@ -638,6 +638,29 @@ impl DriveManager {
         self.drives[drive as usize] = Some(backend);
     }
 
+    /// Mount the read-only volume `backend` (a package, ADR-0165) as the
+    /// folder `point` of mounted drive `drive` (relative, `\` or `/`
+    /// between its parts). The folder and those above it are made on the
+    /// drive first, so the folders above list it; the drive's other paths
+    /// stay its own.
+    pub fn mount_folder(&mut self, drive: u8, point: &str, backend: Box<dyn VfsBackend>) -> VfsResult<()> {
+        let point = point.replace('\\', "/");
+        let point = point.trim_matches('/');
+        let base = self.drives.get_mut(drive as usize).and_then(Option::take).ok_or(Os2Error::INVALID_DRIVE)?;
+        let mut made = String::new();
+        let mut result = Ok(());
+        for part in point.split('/') {
+            if !made.is_empty() { made.push('/'); }
+            made.push_str(part);
+            if base.query_path_info(&made, 1).is_ok_and(|st| st.attributes.contains(FileAttribute::DIRECTORY)) { continue; }
+            if let Err(e) = base.create_dir(&made) { result = Err(e); break; }
+        }
+        let mut mounted = super::vfs_package::MountedBackend::new(base);
+        if result.is_ok() { mounted.mount(point, backend); }
+        self.drives[drive as usize] = Some(Box::new(mounted));
+        result
+    }
+
     /// Unmount a drive letter.
     pub fn unmount(&mut self, drive: u8) {
         assert!(drive < 26, "Drive index must be 0-25");

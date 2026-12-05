@@ -235,21 +235,34 @@ impl<'a> Archive<'a> {
         self.entries.iter().find(|e| fold(&e.name) == key)
     }
 
+    /// The checked entries, for a reader that keeps the package's bytes
+    /// itself (`read_entry`): Warpine's package volume, not `wap`.
+    #[allow(dead_code)]
+    pub fn into_entries(self) -> Vec<Entry> {
+        self.entries
+    }
+
     /// The contents of `entry`, inflated and checked against its size and
     /// CRC-32.
     pub fn read(&self, entry: &Entry) -> Result<Vec<u8>, ZipError> {
-        let bad = || ZipError::BadData(entry.name.clone());
-        let start = entry.data_at;
-        let raw = usize::try_from(entry.compressed).ok().and_then(|c| self.data.get(start..start.checked_add(c)?))
-            .ok_or(ZipError::Truncated("an entry's data"))?;
-        let size = usize::try_from(entry.size).map_err(|_| bad())?;
-        let out = match entry.method {
-            METHOD_STORED => raw.to_vec(),
-            _ => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, size).map_err(|_| bad())?,
-        };
-        if out.len() != size || crc32(&out) != entry.crc { return Err(bad()); }
-        Ok(out)
+        read_entry(self.data, entry)
     }
+}
+
+/// The contents of `entry` of the package `data` it was parsed from,
+/// inflated and checked against its size and CRC-32.
+pub fn read_entry(data: &[u8], entry: &Entry) -> Result<Vec<u8>, ZipError> {
+    let bad = || ZipError::BadData(entry.name.clone());
+    let start = entry.data_at;
+    let raw = usize::try_from(entry.compressed).ok().and_then(|c| data.get(start..start.checked_add(c)?))
+        .ok_or(ZipError::Truncated("an entry's data"))?;
+    let size = usize::try_from(entry.size).map_err(|_| bad())?;
+    let out = match entry.method {
+        METHOD_STORED => raw.to_vec(),
+        _ => miniz_oxide::inflate::decompress_to_vec_with_limit(raw, size).map_err(|_| bad())?,
+    };
+    if out.len() != size || crc32(&out) != entry.crc { return Err(bad()); }
+    Ok(out)
 }
 
 /// Where the end of central directory record starts.

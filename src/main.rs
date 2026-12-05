@@ -8,6 +8,10 @@ pub mod desktop;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
+// The `.WAP` format (ADR-0165), shared with the `wap` utility; Warpine uses
+// its reader so far (step 2a), the rest serves `wap` and later steps.
+#[allow(dead_code)]
+pub mod wap;
 
 use std::env;
 use std::sync::Arc;

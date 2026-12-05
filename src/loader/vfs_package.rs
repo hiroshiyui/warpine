@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! A Warpine Application Package as a read-only folder (ADR-0165, item 2;
+//! step 2a): [`PackageBackend`] serves a package's entries through the VFS,
+//! and [`MountedBackend`] puts it inside another drive's tree at a mount
+//! point (`C:\WARPINE\PACKAGES\<ID>`), the rest of the drive going to that
+//! drive's own backend.
+//!
+//! The package was checked when it was parsed (`wap::zip`, the same reader
+//! `wap verify` uses): its names are safe, unique case-insensitively, and
+//! its entries bounded. A file is inflated and its CRC checked when it is
+//! opened. Every change is refused with `ERROR_WRITE_PROTECT`, as on
+//! read-only media (Warpine's choice, unverified). Names compare
+//! case-insensitively, as on HPFS.
+
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, Mutex};
+
+use super::vfs::{DirEntry, EaEntry, FileAttribute, FileLockRange, FileStatus, FsAllocate, FsVolumeInfo, OpenAction,
+                 OpenFlags, OpenMode, Os2Error, SeekMode, SharingMode, VfsBackend, VfsFileHandle, VfsFindHandle,
+                 VfsResult, ExistAction};
+use super::vfs_hostdir::{attributes_match, wildcard_match};
+use super::MutexExt;
+use crate::wap::zip;
+
+/// A file or folder of the package.
+struct Node {
+    /// Its last name part, as the package spells it.
+    name: String,
+    /// The entry's index, `None` for a folder.
+    entry: Option<usize>,
+    size: u64,
+}
+
+/// An open file: its contents and position.
+struct OpenFile {
+    data: Arc<Vec<u8>>,
+    pos: u64,
+}
+
+/// A package's entries as a read-only volume.
+pub struct PackageBackend {
+    data: Vec<u8>,
+    entries: Vec<zip::Entry>,
+    /// Folded path (no leading or trailing `/`; "" the root) → node.
+    nodes: BTreeMap<String, Node>,
+    files: Mutex<HashMap<u64, OpenFile>>,
+    finds: Mutex<HashMap<u64, (Vec<DirEntry>, usize)>>,
+    next: Mutex<u64>,
+}
+
+/// The status a package's files and folders report: read-only, with the
+/// date the packager gives every entry (1980-01-01, `wap`'s fixed date).
+fn status(node: &Node) -> FileStatus {
+    let date = (1 << 5) | 1;
+    let attributes = if node.entry.is_none() { FileAttribute(FileAttribute::DIRECTORY.0 | FileAttribute::READONLY.0) }
+                     else { FileAttribute::READONLY };
+    FileStatus { creation_date: date, last_access_date: date, last_write_date: date,
+                 file_size: node.size, file_alloc: node.size, attributes, ..FileStatus::default() }
+}
+
+/// A relative path as the nodes are keyed: `/`-separated, folded.
+fn key(path: &str) -> String {
+    zip::fold(path.trim_matches('/'))
+}
+
+impl PackageBackend {
+    /// A volume of package `data`; an error when it is no valid package.
+    pub fn new(data: Vec<u8>) -> Result<PackageBackend, zip::ZipError> {
+        let entries = zip::Archive::parse(&data)?.into_entries();
+        let mut nodes = BTreeMap::new();
+        nodes.insert(String::new(), Node { name: String::new(), entry: None, size: 0 });
+        for (i, e) in entries.iter().enumerate() {
+            let path = e.name.trim_end_matches('/');
+            // Every folder above it, implied or listed.
+            let parts: Vec<&str> = path.split('/').collect();
+            for depth in 1..parts.len() {
+                let dir = parts[..depth].join("/");
+                nodes.entry(zip::fold(&dir)).or_insert(Node { name: parts[depth - 1].to_string(), entry: None, size: 0 });
+            }
+            let name = parts.last().copied().unwrap_or_default().to_string();
+            let node = if e.is_dir() { Node { name, entry: None, size: 0 } } else { Node { name, entry: Some(i), size: e.size } };
+            // A file named as a folder is (a folder entry's own `/`) cannot
+            // be told apart: the reader refused duplicates already.
+            nodes.insert(zip::fold(path), node);
+        }
+        Ok(PackageBackend { data, entries, nodes, files: Mutex::default(), finds: Mutex::default(), next: Mutex::new(1) })
+    }
+
+    fn next_id(&self) -> u64 {
+        let mut n = self.next.lock_or_recover();
+        *n += 1;
+        *n
+    }
+
+    fn node(&self, path: &str) -> Option<&Node> {
+        self.nodes.get(&key(path))
+    }
+
+    /// FILE_NOT_FOUND when the folder holding `path` exists, else
+    /// PATH_NOT_FOUND.
+    fn missing(&self, path: &str) -> Os2Error {
+        let k = key(path);
+        let parent = k.rsplit_once('/').map_or("", |(p, _)| p);
+        if self.nodes.get(parent).is_some_and(|n| n.entry.is_none()) { Os2Error::FILE_NOT_FOUND } else { Os2Error::PATH_NOT_FOUND }
+    }
+}
+
+impl VfsBackend for PackageBackend {
+    fn open(&self, path: &str, mode: OpenMode, _sharing: SharingMode, flags: OpenFlags, _attributes: FileAttribute)
+        -> VfsResult<(VfsFileHandle, OpenAction)> {
+        let Some(node) = self.node(path) else {
+            return Err(match flags.new_action {
+                super::vfs::NewAction::Create => Os2Error::WRITE_PROTECT,
+                super::vfs::NewAction::Fail => self.missing(path),
+            });
+        };
+        let Some(i) = node.entry else { return Err(Os2Error::ACCESS_DENIED) };
+        match flags.exist_action {
+            ExistAction::Fail => return Err(Os2Error::FILE_EXISTS),
+            ExistAction::Replace => return Err(Os2Error::WRITE_PROTECT),
+            ExistAction::Open => {}
+        }
+        if mode != OpenMode::ReadOnly { return Err(Os2Error::WRITE_PROTECT); }
+        let data = zip::read_entry(&self.data, &self.entries[i]).map_err(|_| Os2Error::OPEN_FAILED)?;
+        let id = self.next_id();
+        self.files.lock_or_recover().insert(id, OpenFile { data: Arc::new(data), pos: 0 });
+        Ok((VfsFileHandle(id), OpenAction::Existed))
+    }
+
+    fn close(&self, handle: VfsFileHandle) -> VfsResult<()> {
+        self.files.lock_or_recover().remove(&handle.0).map(|_| ()).ok_or(Os2Error::INVALID_HANDLE)
+    }
+
+    fn read(&self, handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
+        let mut files = self.files.lock_or_recover();
+        let f = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let start = usize::try_from(f.pos).unwrap_or(usize::MAX).min(f.data.len());
+        let n = buf.len().min(f.data.len() - start);
+        buf[..n].copy_from_slice(&f.data[start..start + n]);
+        f.pos += n as u64;
+        Ok(n)
+    }
+
+    fn write(&self, handle: VfsFileHandle, _buf: &[u8]) -> VfsResult<usize> {
+        if !self.files.lock_or_recover().contains_key(&handle.0) { return Err(Os2Error::INVALID_HANDLE); }
+        Err(Os2Error::ACCESS_DENIED)
+    }
+
+    fn seek(&self, handle: VfsFileHandle, offset: i64, mode: SeekMode) -> VfsResult<u64> {
+        let mut files = self.files.lock_or_recover();
+        let f = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let base = match mode { SeekMode::Begin => 0, SeekMode::Current => f.pos as i64, SeekMode::End => f.data.len() as i64 };
+        let to = base.checked_add(offset).filter(|&p| p >= 0).ok_or(Os2Error(super::constants::ERROR_NEGATIVE_SEEK))?;
+        f.pos = to as u64;
+        Ok(f.pos)
+    }
+
+    fn set_file_size(&self, _handle: VfsFileHandle, _size: u64) -> VfsResult<()> { Err(Os2Error::ACCESS_DENIED) }
+
+    fn flush(&self, _handle: VfsFileHandle) -> VfsResult<()> { Ok(()) }
+
+    fn find_first(&self, pattern: &str, attributes: FileAttribute) -> VfsResult<(VfsFindHandle, DirEntry)> {
+        let (dir, name_pattern) = pattern.rsplit_once('/').unwrap_or(("", pattern));
+        let dir_key = key(dir);
+        if !self.nodes.get(&dir_key).is_some_and(|n| n.entry.is_none()) { return Err(Os2Error::PATH_NOT_FOUND); }
+        let prefix = if dir_key.is_empty() { String::new() } else { format!("{dir_key}/") };
+        let mut found: Vec<DirEntry> = self.nodes.iter()
+            .filter(|(k, _)| !k.is_empty() && k.strip_prefix(&prefix).is_some_and(|rest| !rest.contains('/')))
+            .map(|(_, n)| DirEntry { name: n.name.clone(), status: status(n) })
+            .filter(|e| wildcard_match(name_pattern, &e.name) && attributes_match(e.status.attributes, attributes))
+            .collect();
+        // A folder's own "." and "..", as HPFS lists them (not at the root).
+        if !dir_key.is_empty() && attributes.contains(FileAttribute::DIRECTORY) {
+            let folder = Node { name: String::new(), entry: None, size: 0 };
+            for dot in ["..", "."] {
+                if wildcard_match(name_pattern, dot) { found.insert(0, DirEntry { name: dot.to_string(), status: status(&folder) }); }
+            }
+        }
+        if found.is_empty() { return Err(Os2Error::NO_MORE_FILES); }
+        let first = found[0].clone();
+        let id = self.next_id();
+        self.finds.lock_or_recover().insert(id, (found, 1));
+        Ok((VfsFindHandle(id), first))
+    }
+
+    fn find_next(&self, handle: VfsFindHandle) -> VfsResult<DirEntry> {
+        let mut finds = self.finds.lock_or_recover();
+        let (list, at) = finds.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let e = list.get(*at).cloned().ok_or(Os2Error::NO_MORE_FILES)?;
+        *at += 1;
+        Ok(e)
+    }
+
+    fn find_unread(&self, handle: VfsFindHandle, count: usize) -> VfsResult<()> {
+        let mut finds = self.finds.lock_or_recover();
+        let (_, at) = finds.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        *at = at.saturating_sub(count);
+        Ok(())
+    }
+
+    fn find_close(&self, handle: VfsFindHandle) -> VfsResult<()> {
+        self.finds.lock_or_recover().remove(&handle.0).map(|_| ()).ok_or(Os2Error::INVALID_HANDLE)
+    }
+
+    fn create_dir(&self, _path: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+    fn delete_dir(&self, _path: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+    fn delete(&self, _path: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+    fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+    fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+
+    fn query_path_info(&self, path: &str, _level: u32) -> VfsResult<FileStatus> {
+        self.node(path).map(status).ok_or_else(|| self.missing(path))
+    }
+
+    fn query_file_info(&self, handle: VfsFileHandle, _level: u32) -> VfsResult<FileStatus> {
+        let files = self.files.lock_or_recover();
+        let f = files.get(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let len = f.data.len() as u64;
+        Ok(status(&Node { name: String::new(), entry: Some(0), size: len }))
+    }
+
+    fn set_file_info(&self, _h: VfsFileHandle, _level: u32, _info: &FileStatus) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+    fn set_path_info(&self, _path: &str, _level: u32, _info: &FileStatus) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+
+    /// A package's files carry no extended attributes.
+    fn get_ea(&self, path: &str, _name: &str) -> VfsResult<EaEntry> {
+        self.node(path).ok_or_else(|| self.missing(path))?;
+        Err(Os2Error::EA_NOT_FOUND)
+    }
+
+    fn set_ea(&self, _path: &str, _ea: &EaEntry) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+
+    fn enum_ea(&self, path: &str) -> VfsResult<Vec<EaEntry>> {
+        self.node(path).ok_or_else(|| self.missing(path))?;
+        Ok(Vec::new())
+    }
+
+    fn query_fs_info_alloc(&self) -> VfsResult<FsAllocate> {
+        let total: u64 = self.entries.iter().map(|e| e.size).sum();
+        Ok(FsAllocate { id_filesystem: 0, sectors_per_unit: 1, total_units: total.div_ceil(512).min(u64::from(u32::MAX)) as u32,
+                        available_units: 0, bytes_per_sector: 512 })
+    }
+
+    fn query_fs_info_volume(&self) -> VfsResult<FsVolumeInfo> {
+        Ok(FsVolumeInfo { serial_number: 0, label: "PACKAGE".into() })
+    }
+
+    fn set_fs_info_volume(&self, _label: &str) -> VfsResult<()> { Err(Os2Error::WRITE_PROTECT) }
+
+    fn fs_name(&self) -> &str { "WAP" }
+
+    fn set_file_locks(&self, handle: VfsFileHandle, _unlock: &[FileLockRange], _lock: &[FileLockRange], _shared: bool) -> VfsResult<()> {
+        // Nothing can change a package's files: every lock holds at once.
+        if self.files.lock_or_recover().contains_key(&handle.0) { Ok(()) } else { Err(Os2Error::INVALID_HANDLE) }
+    }
+}
+
+/// How many bits of a handle name the backend it belongs to: the base
+/// drive's handles keep the low bits, a mount's carry its number above.
+const MOUNT_SHIFT: u32 = 48;
+const MOUNT_MASK: u64 = (1 << MOUNT_SHIFT) - 1;
+
+/// A drive's backend with read-only folders mounted into its tree.
+pub struct MountedBackend {
+    base: Box<dyn VfsBackend>,
+    /// (folded mount point without slashes at either end, its backend).
+    mounts: Vec<(String, Box<dyn VfsBackend>)>,
+}
+
+impl MountedBackend {
+    pub fn new(base: Box<dyn VfsBackend>) -> MountedBackend {
+        MountedBackend { base, mounts: Vec::new() }
+    }
+
+    /// Mount `backend` at `point` (relative, `/`-separated, as the drive's
+    /// paths are).
+    pub fn mount(&mut self, point: &str, backend: Box<dyn VfsBackend>) {
+        self.mounts.push((key(point), backend));
+    }
+
+    /// The backend `path` belongs to (0 the base, `i + 1` mount `i`) and
+    /// the path within it.
+    fn route<'p>(&self, path: &'p str) -> (usize, std::borrow::Cow<'p, str>) {
+        let trimmed = path.trim_start_matches('/');
+        let folded = zip::fold(trimmed);
+        for (i, (point, _)) in self.mounts.iter().enumerate() {
+            if let Some(rest) = folded.strip_prefix(point.as_str())
+                && (rest.is_empty() || rest.starts_with('/')) {
+                // The same number of bytes in the original spelling (upper
+                // casing can change lengths: take the rest by characters).
+                let skip = point.chars().count();
+                let rest_orig: String = trimmed.chars().skip(skip).collect();
+                return (i + 1, rest_orig.trim_start_matches('/').to_string().into());
+            }
+        }
+        (0, path.into())
+    }
+
+    fn backend(&self, which: usize) -> &dyn VfsBackend {
+        if which == 0 { self.base.as_ref() } else { self.mounts[which - 1].1.as_ref() }
+    }
+
+    fn tag(which: usize, inner: u64) -> VfsResult<u64> {
+        if inner > MOUNT_MASK { return Err(Os2Error::TOO_MANY_OPEN_FILES); }
+        Ok(((which as u64) << MOUNT_SHIFT) | inner)
+    }
+
+    fn untag(&self, h: u64) -> VfsResult<(usize, u64)> {
+        let which = (h >> MOUNT_SHIFT) as usize;
+        if which > self.mounts.len() { return Err(Os2Error::INVALID_HANDLE); }
+        Ok((which, h & MOUNT_MASK))
+    }
+
+    /// For a call naming two paths: both in the base, else the change is
+    /// refused (a mount is read-only, and nothing moves across it).
+    fn both_in_base(&self, a: &str, b: &str) -> VfsResult<()> {
+        if self.route(a).0 == 0 && self.route(b).0 == 0 { Ok(()) } else { Err(Os2Error::WRITE_PROTECT) }
+    }
+}
+
+impl VfsBackend for MountedBackend {
+    fn open(&self, path: &str, mode: OpenMode, sharing: SharingMode, flags: OpenFlags, attributes: FileAttribute)
+        -> VfsResult<(VfsFileHandle, OpenAction)> {
+        let (w, rel) = self.route(path);
+        let (h, action) = self.backend(w).open(&rel, mode, sharing, flags, attributes)?;
+        Ok((VfsFileHandle(Self::tag(w, h.0)?), action))
+    }
+    fn close(&self, h: VfsFileHandle) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).close(VfsFileHandle(i))
+    }
+    fn read(&self, h: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).read(VfsFileHandle(i), buf)
+    }
+    fn write(&self, h: VfsFileHandle, buf: &[u8]) -> VfsResult<usize> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).write(VfsFileHandle(i), buf)
+    }
+    fn seek(&self, h: VfsFileHandle, offset: i64, mode: SeekMode) -> VfsResult<u64> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).seek(VfsFileHandle(i), offset, mode)
+    }
+    fn set_file_size(&self, h: VfsFileHandle, size: u64) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).set_file_size(VfsFileHandle(i), size)
+    }
+    fn flush(&self, h: VfsFileHandle) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).flush(VfsFileHandle(i))
+    }
+    fn find_first(&self, pattern: &str, attributes: FileAttribute) -> VfsResult<(VfsFindHandle, DirEntry)> {
+        let (w, rel) = self.route(pattern);
+        let (h, e) = self.backend(w).find_first(&rel, attributes)?;
+        Ok((VfsFindHandle(Self::tag(w, h.0)?), e))
+    }
+    fn find_next(&self, h: VfsFindHandle) -> VfsResult<DirEntry> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).find_next(VfsFindHandle(i))
+    }
+    fn find_unread(&self, h: VfsFindHandle, count: usize) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).find_unread(VfsFindHandle(i), count)
+    }
+    fn find_close(&self, h: VfsFindHandle) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).find_close(VfsFindHandle(i))
+    }
+    fn create_dir(&self, path: &str) -> VfsResult<()> {
+        let (w, rel) = self.route(path);
+        self.backend(w).create_dir(&rel)
+    }
+    fn delete_dir(&self, path: &str) -> VfsResult<()> {
+        let (w, rel) = self.route(path);
+        // The mount point itself stays while the package is mounted.
+        if w != 0 && rel.is_empty() { return Err(Os2Error::ACCESS_DENIED); }
+        self.backend(w).delete_dir(&rel)
+    }
+    fn delete(&self, path: &str) -> VfsResult<()> {
+        let (w, rel) = self.route(path);
+        self.backend(w).delete(&rel)
+    }
+    fn rename(&self, old: &str, new: &str) -> VfsResult<()> {
+        self.both_in_base(old, new)?;
+        self.base.rename(old, new)
+    }
+    fn copy(&self, src: &str, dst: &str) -> VfsResult<()> {
+        // Out of a package into the drive is allowed; into one is not.
+        match (self.route(src), self.route(dst)) {
+            ((0, _), (0, _)) => self.base.copy(src, dst),
+            (_, (w, _)) if w != 0 => Err(Os2Error::WRITE_PROTECT),
+            // A cross-backend copy is the caller's (DriveManager copies across
+            // drives by reading and writing); refuse it here.
+            _ => Err(Os2Error::NOT_SAME_DEVICE),
+        }
+    }
+    fn query_path_info(&self, path: &str, level: u32) -> VfsResult<FileStatus> {
+        let (w, rel) = self.route(path);
+        self.backend(w).query_path_info(&rel, level)
+    }
+    fn query_file_info(&self, h: VfsFileHandle, level: u32) -> VfsResult<FileStatus> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).query_file_info(VfsFileHandle(i), level)
+    }
+    fn set_file_info(&self, h: VfsFileHandle, level: u32, info: &FileStatus) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).set_file_info(VfsFileHandle(i), level, info)
+    }
+    fn set_path_info(&self, path: &str, level: u32, info: &FileStatus) -> VfsResult<()> {
+        let (w, rel) = self.route(path);
+        self.backend(w).set_path_info(&rel, level, info)
+    }
+    fn get_ea(&self, path: &str, name: &str) -> VfsResult<EaEntry> {
+        let (w, rel) = self.route(path);
+        self.backend(w).get_ea(&rel, name)
+    }
+    fn set_ea(&self, path: &str, ea: &EaEntry) -> VfsResult<()> {
+        let (w, rel) = self.route(path);
+        self.backend(w).set_ea(&rel, ea)
+    }
+    fn enum_ea(&self, path: &str) -> VfsResult<Vec<EaEntry>> {
+        let (w, rel) = self.route(path);
+        self.backend(w).enum_ea(&rel)
+    }
+    fn query_fs_info_alloc(&self) -> VfsResult<FsAllocate> { self.base.query_fs_info_alloc() }
+    fn query_fs_info_volume(&self) -> VfsResult<FsVolumeInfo> { self.base.query_fs_info_volume() }
+    fn set_fs_info_volume(&self, label: &str) -> VfsResult<()> { self.base.set_fs_info_volume(label) }
+    fn fs_name(&self) -> &str { self.base.fs_name() }
+    fn set_file_locks(&self, h: VfsFileHandle, unlock: &[FileLockRange], lock: &[FileLockRange], shared: bool) -> VfsResult<()> {
+        let (w, i) = self.untag(h.0)?;
+        self.backend(w).set_file_locks(VfsFileHandle(i), unlock, lock, shared)
+    }
+    fn to_host_path(&self, rel: &str) -> Option<std::path::PathBuf> {
+        match self.route(rel) { (0, _) => self.base.to_host_path(rel), _ => None }
+    }
+    fn to_host_path_for_create(&self, rel: &str) -> Option<std::path::PathBuf> {
+        match self.route(rel) { (0, _) => self.base.to_host_path_for_create(rel), _ => None }
+    }
+    fn clone_host_file(&self, h: VfsFileHandle) -> Option<std::fs::File> {
+        let (w, i) = self.untag(h.0).ok()?;
+        if w == 0 { self.base.clone_host_file(VfsFileHandle(i)) } else { None }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::vfs::{NewAction, SharingMode};
+
+    fn package() -> Vec<u8> {
+        let files: Vec<(String, Vec<u8>)> = [("WAP.TOML", &b"[package]\n"[..]), ("BIN/Hello.EXE", b"MZ hello"),
+            ("LIB/", b""), ("LIB/GREET.DLL", &[7u8; 300][..]), ("Docs/Read Me.txt", b"read me")]
+            .iter().map(|(n, d)| (n.to_string(), d.to_vec())).collect();
+        zip::write(&files).unwrap()
+    }
+
+    fn read_only() -> (OpenMode, SharingMode, OpenFlags, FileAttribute) {
+        (OpenMode::ReadOnly, SharingMode::DenyNone, OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail },
+         FileAttribute::NORMAL)
+    }
+
+    fn read_all(b: &dyn VfsBackend, path: &str) -> VfsResult<Vec<u8>> {
+        let (m, s, f, a) = read_only();
+        let (h, action) = b.open(path, m, s, f, a)?;
+        assert_eq!(action, OpenAction::Existed);
+        let mut out = vec![0u8; 1000];
+        let n = b.read(h, &mut out)?;
+        b.close(h)?;
+        out.truncate(n);
+        Ok(out)
+    }
+
+    fn list(b: &dyn VfsBackend, pattern: &str) -> Vec<String> {
+        let Ok((h, first)) = b.find_first(pattern, FileAttribute::DIRECTORY) else { return Vec::new() };
+        let mut names = vec![first.name];
+        while let Ok(e) = b.find_next(h) { names.push(e.name); }
+        b.find_close(h).unwrap();
+        names
+    }
+
+    /// A package's files read case-insensitively, folders listed with
+    /// wild cards, and every change refused.
+    #[test]
+    fn a_package_reads_and_refuses_changes() {
+        let p = PackageBackend::new(package()).unwrap();
+        assert_eq!(read_all(&p, "bin/hello.exe").unwrap(), b"MZ hello");
+        assert_eq!(read_all(&p, "DOCS/READ ME.TXT").unwrap(), b"read me");
+        assert_eq!(list(&p, "*"), ["BIN", "Docs", "LIB", "WAP.TOML"]);
+        assert_eq!(list(&p, "lib/*.dll"), ["GREET.DLL"]);
+        assert_eq!(list(&p, "LIB/*"), [".", "..", "GREET.DLL"]);
+        let st = p.query_path_info("LIB/GREET.DLL", 1).unwrap();
+        assert_eq!((st.file_size, st.attributes), (300, FileAttribute::READONLY));
+        assert!(p.query_path_info("BIN", 1).unwrap().attributes.contains(FileAttribute::DIRECTORY));
+        assert_eq!(p.query_path_info("BIN/NONE.EXE", 1).unwrap_err(), Os2Error::FILE_NOT_FOUND);
+        assert_eq!(p.query_path_info("NOPE/X", 1).unwrap_err(), Os2Error::PATH_NOT_FOUND);
+        let (m, s, _, a) = read_only();
+        let create = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create };
+        assert_eq!(p.open("NEW.TXT", OpenMode::ReadWrite, s, create, a).unwrap_err(), Os2Error::WRITE_PROTECT);
+        let open = OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail };
+        assert_eq!(p.open("WAP.TOML", OpenMode::ReadWrite, s, open, a).unwrap_err(), Os2Error::WRITE_PROTECT);
+        let replace = OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Fail };
+        assert_eq!(p.open("WAP.TOML", m, s, replace, a).unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert_eq!(p.open("BIN", m, s, open, a).unwrap_err(), Os2Error::ACCESS_DENIED);
+        for r in [p.delete("WAP.TOML"), p.create_dir("X"), p.delete_dir("BIN"), p.rename("WAP.TOML", "A"), p.copy("WAP.TOML", "B")] {
+            assert_eq!(r.unwrap_err(), Os2Error::WRITE_PROTECT);
+        }
+        assert_eq!(p.get_ea("WAP.TOML", ".TYPE").unwrap_err(), Os2Error::EA_NOT_FOUND);
+        assert!(p.enum_ea("WAP.TOML").unwrap().is_empty());
+    }
+
+    /// Seeking, reading past the end, and handles that are not open.
+    #[test]
+    fn package_files_seek_and_end() {
+        let p = PackageBackend::new(package()).unwrap();
+        let (m, s, f, a) = read_only();
+        let (h, _) = p.open("LIB/GREET.DLL", m, s, f, a).unwrap();
+        assert_eq!(p.seek(h, -10, SeekMode::End).unwrap(), 290);
+        let mut buf = [0u8; 64];
+        assert_eq!(p.read(h, &mut buf).unwrap(), 10);
+        assert_eq!(p.read(h, &mut buf).unwrap(), 0, "at the end");
+        assert!(p.seek(h, -1, SeekMode::Begin).is_err());
+        assert_eq!(p.query_file_info(h, 1).unwrap().file_size, 300);
+        assert_eq!(p.write(h, b"x").unwrap_err(), Os2Error::ACCESS_DENIED);
+        p.close(h).unwrap();
+        assert_eq!(p.read(h, &mut buf).unwrap_err(), Os2Error::INVALID_HANDLE);
+        assert!(PackageBackend::new(b"not a package".to_vec()).is_err());
+    }
+
+    /// A mount routes its folder to the package and the rest to the base;
+    /// handles of the two never mix; nothing moves into the package.
+    #[test]
+    fn a_mounted_package_sits_in_the_drive() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(dir.path().join("WARPINE/PACKAGES/org.example.hello")).unwrap();
+        std::fs::write(dir.path().join("OWN.TXT"), b"the drive's").unwrap();
+        let base = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
+        let mut m = MountedBackend::new(Box::new(base));
+        m.mount("WARPINE/PACKAGES/org.example.hello", Box::new(PackageBackend::new(package()).unwrap()));
+        assert_eq!(read_all(&m, "OWN.TXT").unwrap(), b"the drive's");
+        assert_eq!(read_all(&m, "warpine/packages/ORG.EXAMPLE.HELLO/bin/hello.exe").unwrap(), b"MZ hello");
+        assert_eq!(list(&m, "WARPINE/PACKAGES/*"), [".", "..", "org.example.hello"], "the mount point in its folder");
+        assert_eq!(list(&m, "WARPINE/PACKAGES/org.example.hello/*"), ["BIN", "Docs", "LIB", "WAP.TOML"]);
+        let (mo, s, f, a) = read_only();
+        let (h1, _) = m.open("OWN.TXT", mo, s, f, a).unwrap();
+        let (h2, _) = m.open("WARPINE/PACKAGES/org.example.hello/WAP.TOML", mo, s, f, a).unwrap();
+        assert_ne!(h1, h2);
+        let mut buf = [0u8; 3];
+        assert_eq!(m.read(h2, &mut buf).unwrap(), 3);
+        assert_eq!(&buf, b"[pa");
+        m.close(h1).unwrap();
+        m.close(h2).unwrap();
+        assert_eq!(m.rename("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/OWN.TXT").unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert_eq!(m.copy("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/X").unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert_eq!(m.delete_dir("WARPINE/PACKAGES/org.example.hello").unwrap_err(), Os2Error::ACCESS_DENIED);
+        assert!(m.to_host_path("WARPINE/PACKAGES/org.example.hello/WAP.TOML").is_none(), "no host path inside");
+        assert!(m.to_host_path("OWN.TXT").is_some());
+        assert_eq!(m.close(VfsFileHandle(9 << MOUNT_SHIFT)).unwrap_err(), Os2Error::INVALID_HANDLE);
+    }
+
+    /// The drive manager mounts a package as a folder of drive C, making
+    /// the mount point; OS/2 paths reach both the drive and the package.
+    #[test]
+    fn the_drive_manager_mounts_a_package_on_drive_c() {
+        use crate::loader::vfs::DriveManager;
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("OWN.TXT"), b"own").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        dm.mount_folder(2, "WARPINE\\PACKAGES\\org.example.hello", Box::new(PackageBackend::new(package()).unwrap())).unwrap();
+        assert!(dir.path().join("WARPINE/PACKAGES/org.example.hello").is_dir(), "the mount point is made");
+        let (drive, rel) = dm.resolve_path("C:\\WARPINE\\PACKAGES\\ORG.EXAMPLE.HELLO\\LIB\\GREET.DLL").unwrap();
+        assert_eq!(dm.backend(drive).unwrap().query_path_info(&rel, 1).unwrap().file_size, 300);
+        let (drive, rel) = dm.resolve_path("C:\\OWN.TXT").unwrap();
+        assert!(dm.backend(drive).unwrap().query_path_info(&rel, 1).is_ok());
+        assert_eq!(dm.mount_folder(7, "X", Box::new(PackageBackend::new(package()).unwrap())).unwrap_err(), Os2Error::INVALID_DRIVE);
+    }
+}
