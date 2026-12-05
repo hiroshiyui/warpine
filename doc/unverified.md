@@ -390,6 +390,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **Package signatures** (ADR-0165 step 7 addendum, 2026-12-05): the digest (names sorted bytewise, each length-prefixed, with its contents' SHA-256; folders and `WAP.SIG` left out), the domain string, `WAP.SIG`'s 104-byte layout, the key file's format, the fingerprint (8 bytes of the key's SHA-256 in four groups), the keys recorded per ID in `$XDG_STATE_HOME/warpine/package-keys`, an unsigned package refused after a signed one, `WAP.SIG` written last by `wap sign`.
 - **Executable formats** (ADR-0165 addendum, 2026-12-05): the new header's signature looked for within a file's first megabyte.
 - **A package's permissions enforced** (ADR-0165 step 6 addendum, 2026-12-05): the host paths a package reaches (its grants, read grants read-only; its data folder; `C:\OS2` read-write and `CONFIG.SYS` read-only for Warpine's own use; a drive grant as its root; missing paths left out); `network = "none"` as refusing `AF_INET` / `AF_INET6` sockets with `EPERM`, `"client"` as refusing `listen`; no network filter under `--gdb`; devices not enforced.
 - **Warpine's applications as packages** (ADR-0165 step 8 addendum, 2026-12-05): the Text Editor's manifest (`org.warpine.textedit`, version 1.0, `TXT` / Plain Text, read and write on drive C, no network); the command-line tools left as plain programs.

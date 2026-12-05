@@ -8,6 +8,7 @@
 
 pub mod imports;
 pub mod manifest;
+pub mod sig;
 pub mod zip;
 
 /// A signature's file name in a package (ADR-0165, item 8; step 7).

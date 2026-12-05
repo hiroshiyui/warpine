@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2964 unit tests and 320 integration tests (these need /dev/kvm)
+cargo test                                  # 2971 unit tests and 320 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -170,7 +170,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 - [QWERTZ](https://en.wikipedia.org/wiki/QWERTZ), [AZERTY](https://en.wikipedia.org/wiki/AZERTY), [QWERTY](https://en.wikipedia.org/wiki/QWERTY), [British and American keyboards](https://en.wikipedia.org/wiki/British_and_American_keyboards) (Wikipedia) — the key assignments of Warpine's keyboard layouts (ADR-0139).
 - [Keyboard Scan Codes](https://www.stanislavs.org/helppc/scan_codes.html) (HelpPC) and [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) — a terminal's keys as PC key codes.
 - [ArcaOS kernel errata](https://www.arcanoae.com/wiki/arcaos/kernel-errata/) (Arca Noae) — `THREADS=`'s range.
-- PKWARE's [ZIP file format specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (APPNOTE.TXT) and [TOML 1.0](https://toml.io/en/v1.0.0) — the `.WAP` package's ZIP subset and its manifest, `WAP.TOML` (ADR-0165).
+- PKWARE's [ZIP file format specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (APPNOTE.TXT) and [TOML 1.0](https://toml.io/en/v1.0.0) — the `.WAP` package's ZIP subset and its manifest, `WAP.TOML` (ADR-0165); [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) (Ed25519) and [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) (SHA-256) — its signatures, `WAP.SIG`, through the `ed25519-dalek` and `sha2` crates.
 
 ### Related projects
 

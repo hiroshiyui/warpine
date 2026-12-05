@@ -291,6 +291,8 @@ pub struct MountedPackage {
     pub program: String,
     /// The package's folder (`C:\WARPINE\PACKAGES\<ID>`).
     pub folder: String,
+    /// Its signature, checked (step 7): unsigned, or signed by this key.
+    pub signature: crate::wap::sig::Status,
     /// The package's DLLs, found by file name anywhere in it (item 3; one
     /// per module name, as `wap build` holds): module name (upper case,
     /// no `.DLL`) → OS/2 path.
@@ -318,6 +320,35 @@ impl PackageBackend {
         }
         dlls
     }
+}
+
+/// Hold package `id` to the key it was first signed with (ADR-0165, item
+/// 8; step 7): `dir` keeps one file per ID with that key in hexadecimal
+/// (Warpine's state directory, outside every drive). A package signed for
+/// the first time records its key; one of the same ID with another key,
+/// or unsigned, is refused.
+pub fn keep_package_key(dir: &std::path::Path, id: &str, status: &crate::wap::sig::Status) -> Result<(), String> {
+    crate::wap::manifest::check_id(id)?;
+    let file = dir.join(id);
+    let known = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(parse_key_hex(text.trim()).ok_or_else(|| format!("{}: not a key", file.display()))?),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+        Err(e) => return Err(format!("{}: {e}", file.display())),
+    };
+    if let Some(key) = crate::wap::sig::keep_key(known, status)? {
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = dir.join(format!(".{id}.new"));
+        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&tmp, hex + "\n")).and_then(|()| std::fs::rename(&tmp, &file))
+            .map_err(|e| format!("{}: {e}", file.display()))?;
+    }
+    Ok(())
+}
+
+fn parse_key_hex(hex: &str) -> Option<[u8; 32]> {
+    if hex.len() != 64 || !hex.is_ascii() { return None; }
+    let mut key = [0u8; 32];
+    for (i, b) in key.iter_mut().enumerate() { *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).ok()?; }
+    Some(key)
 }
 
 /// What Warpine's own process needs on drive C beside a package's grants
@@ -366,6 +397,9 @@ pub fn enter_data_folder(dm: &mut super::vfs::DriveManager, id: &str) -> Result<
 /// started from it).
 pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: Option<&str>)
     -> Result<MountedPackage, String> {
+    // A signature that does not hold refuses the package (step 7).
+    let signature = zip::Archive::parse(&data).map_err(|e| format!("not a package: {e}"))
+        .and_then(|a| crate::wap::sig::check(&a))?;
     let backend = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?;
     let manifest = backend.manifest()?;
     let named = program.unwrap_or(&manifest.program);
@@ -380,7 +414,7 @@ pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: 
     let dlls = backend.dlls().into_iter().map(|(k, p)| (k, os2(&p))).collect();
     dm.mount_folder(PACKAGES_DRIVE, &point, Box::new(backend))
         .map_err(|e| format!("cannot mount the package at C:\\{point}: {e}"))?;
-    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, dlls })
+    Ok(MountedPackage { program: os2(&program), folder: format!("C:\\{point}"), manifest, signature, dlls })
 }
 
 /// A drive's backend with read-only folders mounted into its tree.
@@ -799,6 +833,52 @@ mod tests {
             (canon(c.path().join("CONFIG.SYS")), true),
         ]);
         assert_eq!(granted_host_paths(&dm, &Permissions::default(), "C:\\NONE").len(), 2, "nothing granted: Warpine's own");
+    }
+
+    /// Signatures before a package runs (ADR-0165 step 7): a signed
+    /// package mounts with its key, one whose signature does not hold is
+    /// refused; an ID keeps its first key across runs.
+    #[test]
+    fn signed_packages_mount_and_keep_their_key() {
+        use crate::loader::vfs::DriveManager;
+        use crate::wap::sig::{self, Status};
+        let manifest = crate::wap::manifest::template("org.example.signed", "Signed", "APP.EXE");
+        let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), manifest.into_bytes()), ("APP.EXE".into(), b"MZ".to_vec())];
+        let with = |seed: &[u8; 32], files: &[(String, Vec<u8>)]| {
+            let d = sig::digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
+            let mut all = files.to_vec();
+            all.push(("WAP.SIG".into(), sig::encode(&sig::sign(seed, &d))));
+            zip::write(&all).unwrap()
+        };
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("c")).unwrap();
+        let mount = |data: Vec<u8>| {
+            let mut dm = DriveManager::new();
+            dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().join("c")).unwrap()));
+            mount_package(&mut dm, data, None)
+        };
+        let (a, b) = ([3u8; 32], [4u8; 32]);
+        assert_eq!(mount(with(&a, &files)).unwrap().signature, Status::Signed(sig::public_key(&a)));
+        assert_eq!(mount(zip::write(&files).unwrap()).unwrap().signature, Status::Unsigned);
+        let mut tampered = files.clone();
+        tampered[1].1 = b"MZ changed".to_vec();
+        let d = sig::digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
+        tampered.push(("WAP.SIG".into(), sig::encode(&sig::sign(&a, &d))));
+        assert!(mount(zip::write(&tampered).unwrap()).unwrap_err().contains("does not match"));
+
+        let keys = dir.path().join("keys");
+        let id = "org.example.signed";
+        assert_eq!(keep_package_key(&keys, id, &Status::Unsigned), Ok(()), "unsigned, nothing recorded");
+        assert!(!keys.join(id).exists());
+        keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))).unwrap();
+        assert!(keys.join(id).is_file(), "the first key recorded");
+        assert_eq!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))), Ok(()));
+        assert!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&b))).is_err(), "another key");
+        assert!(keep_package_key(&keys, id, &Status::Unsigned).is_err(), "no longer signed");
+        assert_eq!(keep_package_key(&keys, "other.id", &Status::Signed(sig::public_key(&b))), Ok(()), "another ID");
+        assert!(keep_package_key(&keys, "../escape", &Status::Unsigned).is_err(), "only IDs name files");
+        std::fs::write(keys.join("bad.id"), b"junk").unwrap();
+        assert!(keep_package_key(&keys, "bad.id", &Status::Unsigned).unwrap_err().contains("not a key"));
     }
 }
 

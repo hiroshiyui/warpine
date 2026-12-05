@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; steps 1–6 and 8 implemented 2026-12-05, see the addenda)
+- **Status:** Accepted (2026-12-05; all eight steps implemented 2026-12-05, see the addenda)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -221,4 +221,22 @@ Step 2b ran only 32-bit programs from a package. `warpine NAME.WAP` now tells th
 
 - **Tests:** a unit test of the format check (NE, LX, LE, other signatures, a header past the file's end); `a_16_bit_program_loads_its_own_dlls` packs `ne_dll_test` with its three NE DLLs in a folder `DLL` and runs it from the package (43 checks).
 - **Changed:** a host program's format is now read from its first megabyte; a new header beyond that is refused.
+
+## Addendum (2026-12-05): step 7, signatures
+
+Item 8 built, with Warpine's own format (`src/wap/sig.rs`, shared by `wap` and Warpine):
+- **The digest:** the entries other than `WAP.SIG`, folders left out, sorted by name bytewise. For each entry it takes the name's length (`u32`, little-endian), the name, and the SHA-256 of its contents ([FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final)); the SHA-256 of all that is the digest. A changed, added, removed or renamed entry changes it, and the entries' order does not.
+- **The signature:** Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032), `ed25519-dalek` 3.0.0) over the domain string `Warpine Application Package, signature 1\0` followed by the digest. `WAP.SIG` is 104 bytes: `WAPSIG1\0`, the public key, the signature.
+- **Keys:** `wap keygen KEYFILE` writes a seed from `/dev/urandom` as text (`WARPINE WAP KEY 1` and 64 hexadecimal digits), mode 0600, never over an existing file. A key's fingerprint is the first 8 bytes of its SHA-256, as four groups of four hexadecimal digits.
+- **`wap sign NAME.WAP --key KEYFILE`** checks the package as `verify` does, then writes it again with `WAP.SIG` last (replacing one it had), through a temporary file renamed into place. **`wap verify`** checks the signature and prints `valid, signed by <fingerprint>`, or `unsigned`, and fails on a signature that does not hold.
+- **Warpine:**
+  - It checks a package's signature before mounting it and refuses one that does not hold. Unsigned packages run.
+  - It logs the signer.
+  - **Updates keep their key:** Warpine records the key each ID was first signed with, in a file per ID in `$XDG_STATE_HOME/warpine/package-keys`, outside every drive. A later package of that ID signed by another key, or unsigned, is refused, as on Android.
+- **New dependencies,** pinned exactly and admitted by `cargo deny`: `ed25519-dalek` 3.0.0 (BSD-3-Clause; without its default `fast` tables; 3.0, as 2.2's `curve25519-dalek` 4.1.3 has RUSTSEC-2026-0620) and `sha2` 0.11.3 (MIT or Apache-2.0). `WAP.SIG` is a fixed 104-byte record checked by length and magic, so it gets no fuzz target of its own; the archive around it is fuzzed (`wap_zip`).
+- **Not yet:** the signer's fingerprint shown to the user (the Workplace Shell, a start dialog); keys revoked or rotated.
+- **Tests:**
+  - Unit tests: signatures hold over every entry (changed, added, renamed and removed entries, another key, a flipped bit and a short `WAP.SIG` refused; order and `WAP.SIG` itself outside the digest); key files and fingerprints; the key rule; a signed package mounting with its key and a tampered one refused; the record per ID (first key kept, another key or no signature refused, another ID free, IDs only as file names, a damaged record).
+  - `wap_packages_built_by_gcc_and_clang_verify`: keygen (mode 0600, never over a key), sign and verify a copy of the sample package, which runs; the same package signed by another key, and the unsigned one, are then refused.
+- **Warpine's own (unverified):** everything here except Ed25519 and SHA-256 themselves.
 

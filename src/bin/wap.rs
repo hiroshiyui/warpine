@@ -11,9 +11,13 @@
 //! wap build DIR -o NAME.WAP
 //! wap list NAME.WAP
 //! wap verify NAME.WAP
+//! wap keygen KEYFILE
+//! wap sign NAME.WAP --key KEYFILE
 //! ```
 //!
-//! `wap keygen` and `wap sign` come with signatures (the ADR's step 7).
+//! Signatures (the ADR's step 7, `src/wap/sig.rs`): `keygen` writes a new
+//! Ed25519 key (mode 0600, never over a file), `sign` adds or replaces
+//! `WAP.SIG`, `verify` checks it and names the signer by fingerprint.
 
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -22,6 +26,7 @@ use std::process::ExitCode;
 mod wap;
 
 use wap::manifest::{self, Manifest, MANIFEST_NAME};
+use wap::sig;
 use wap::zip::{self, Archive};
 
 /// Warpine's icon library (ADR-0164), to check a package's icon name.
@@ -39,7 +44,9 @@ const USAGE: &str = "\
 usage: wap new DIR --id ID --program NAME.EXE [--name NAME]
        wap build DIR -o NAME.WAP
        wap list NAME.WAP
-       wap verify NAME.WAP";
+       wap verify NAME.WAP
+       wap keygen KEYFILE
+       wap sign NAME.WAP --key KEYFILE";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -48,8 +55,8 @@ fn main() -> ExitCode {
         Some("build") => build(&args[1..]),
         Some("list") => list(&args[1..]),
         Some("verify") => verify(&args[1..]),
-        Some("keygen" | "sign") => Err(Failure::Message(
-            "signatures are not implemented yet (ADR-0165, step 7); packages are unsigned".into())),
+        Some("keygen") => keygen(&args[1..]),
+        Some("sign") => sign(&args[1..]),
         _ => Err(Failure::Usage),
     };
     match result {
@@ -264,8 +271,61 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     println!("  writes:      {}", list(&p.write));
     println!("  network:     {}", p.network.name());
     println!("  devices:     {}", list(&p.devices));
-    let signed = a.find(wap::SIGNATURE_NAME).is_some();
-    println!("  signature:   {}", if signed { "present, not checked (signatures come with ADR-0165's step 7)" } else { "unsigned" });
+    match sig::check(&a).map_err(|e| format!("{path}: {e}"))? {
+        sig::Status::Unsigned => println!("  signature:   unsigned"),
+        sig::Status::Signed(key) => println!("  signature:   valid, signed by {}", sig::fingerprint(&key)),
+    }
+    Ok(())
+}
+
+/// `wap keygen KEYFILE`: a new Ed25519 key from the system's random
+/// source, written mode 0600 and never over an existing file; prints its
+/// fingerprint.
+fn keygen(args: &[String]) -> Result<(), Failure> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::OpenOptionsExt;
+    let [path] = args else { return Err(Failure::Usage) };
+    let mut seed = [0u8; 32];
+    std::fs::File::open("/dev/urandom").and_then(|mut r| r.read_exact(&mut seed))
+        .map_err(|e| format!("/dev/urandom: {e}"))?;
+    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(path)
+        .map_err(|e| format!("{path}: {e}"))?;
+    f.write_all(sig::key_file(&seed).as_bytes()).map_err(|e| format!("{path}: {e}"))?;
+    println!("wap: wrote {path}: a signing key, fingerprint {}; keep it private", sig::fingerprint(&sig::public_key(&seed)));
+    Ok(())
+}
+
+/// `wap sign NAME.WAP --key KEYFILE`: check the package as `verify` does,
+/// then write it again with `WAP.SIG` over its other entries (replacing
+/// one it had), in place.
+fn sign(args: &[String]) -> Result<(), Failure> {
+    let mut args = args.to_vec();
+    let key = take_option(&mut args, "--key")?.ok_or(Failure::Usage)?;
+    let [path] = args.as_slice() else { return Err(Failure::Usage) };
+    let seed = sig::parse_key_file(&std::fs::read_to_string(&key).map_err(|e| format!("{key}: {e}"))?)
+        .map_err(|e| format!("{key}: {e}"))?;
+    let data = read_package(path)?;
+    let a = Archive::parse(&data).map_err(|e| format!("{path}: {e}"))?;
+    let m = read_manifest(&a)?;
+    let files: Vec<(String, Vec<u8>)> = a.entries().iter()
+        .filter(|e| !e.is_dir() && zip::fold(&e.name) != wap::SIGNATURE_NAME)
+        .map(|e| a.read(e).map(|c| (e.name.clone(), c)))
+        .collect::<Result<_, _>>().map_err(|e| format!("{path}: {e}"))?;
+    let names: Vec<String> = files.iter().map(|(n, _)| n.clone()).collect();
+    let mut read = |name: &str| files.iter().find(|(n, _)| n == name).map(|(_, d)| d.clone())
+        .ok_or_else(|| format!("{name}: not in the package"));
+    wap::check_contents(&m, &names, &mut read, &icon_in_library).map_err(Failure::Problems)?;
+    let digest = sig::digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice())));
+    let signature = sig::sign(&seed, &digest);
+    let mut all = files.clone();
+    all.push((wap::SIGNATURE_NAME.to_string(), sig::encode(&signature)));
+    let package = zip::write(&all)?;
+    let tmp = format!("{path}.signing");
+    std::fs::write(&tmp, &package).and_then(|()| std::fs::rename(&tmp, path)).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        format!("{path}: {e}")
+    })?;
+    println!("wap: signed {path} ({}) by {}", m.id, sig::fingerprint(&signature.key));
     Ok(())
 }
 

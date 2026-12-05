@@ -3005,6 +3005,7 @@ fn dos_get_message_reads_bound_and_drive_message_files() {
 /// refused, as is a manifest with an unknown key.
 #[test]
 fn wap_packages_built_by_gcc_and_clang_verify() {
+    use std::os::unix::fs::PermissionsExt;
     if Command::new("make").arg("--version").output().is_err() { return; }
     let wap = env!("CARGO_BIN_EXE_wap");
     for compiler in ["gcc", "clang"] {
@@ -3075,6 +3076,32 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             let out = run(&junk);
             assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not a package"),
                     "{}", String::from_utf8_lossy(&out.stderr));
+            // Step 7: a copy signed by `wap sign` verifies with its signer
+            // and runs; its ID then keeps that key, so the same package
+            // signed by another key, or unsigned, is refused.
+            let wap_cmd = |args: &[&std::ffi::OsStr]| Command::new(wap).args(args).output().expect("run wap");
+            let (key, other) = (dir.path().join("my.key"), dir.path().join("other.key"));
+            let made = wap_cmd(&[ "keygen".as_ref(), key.as_os_str()]);
+            assert!(made.status.success() && String::from_utf8_lossy(&made.stdout).contains("fingerprint"), "keygen");
+            assert_eq!(std::fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600, "a private key file");
+            assert!(!wap_cmd(&["keygen".as_ref(), key.as_os_str()]).status.success(), "never over a key");
+            assert!(wap_cmd(&["keygen".as_ref(), other.as_os_str()]).status.success());
+            let signed = dir.path().join("signed.wap");
+            std::fs::copy(&package, &signed).unwrap();
+            assert!(wap_cmd(&["sign".as_ref(), signed.as_os_str(), "--key".as_ref(), key.as_os_str()]).status.success(), "sign");
+            let verified = wap_cmd(&["verify".as_ref(), signed.as_os_str()]);
+            let verified = String::from_utf8_lossy(&verified.stdout).into_owned();
+            assert!(verified.contains("signature:   valid, signed by "), "{verified}");
+            let out = run(&signed);
+            assert!(out.status.success() && String::from_utf8_lossy(&out.stdout).contains(done), "a signed package runs");
+            let resigned = dir.path().join("resigned.wap");
+            std::fs::copy(&package, &resigned).unwrap();
+            assert!(wap_cmd(&["sign".as_ref(), resigned.as_os_str(), "--key".as_ref(), other.as_os_str()]).status.success());
+            for refused in [&resigned, &package] {
+                let out = run(refused);
+                let err = String::from_utf8_lossy(&out.stderr);
+                assert!(!out.status.success() && err.contains("was signed by"), "{}: {err}", refused.display());
+            }
         }
         let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
         let listed = String::from_utf8_lossy(&listed.stdout);
