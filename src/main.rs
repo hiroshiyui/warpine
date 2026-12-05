@@ -716,9 +716,29 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     loader::paging::set_nx_enforced(loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref()));
 
     join_thread_session(&loader);
-    // The package is in memory; its file stays readable for the copies of
-    // its programs it starts (they inherit the rules), its folder does not.
-    confine(&loader, Some(sandbox::Program::Package(std::path::Path::new(file_path))));
+    // Its permissions (step 6): Landlock reaches only what the manifest
+    // grants, its data folder and Warpine's own C:\OS2 and CONFIG.SYS, in
+    // place of the drives; the package is in memory, and its file stays
+    // readable for the copies of its programs it starts (they inherit the
+    // rules), its folder does not.
+    let data = format!("C:\\{}\\{}", loader::vfs_package::DATA_FOLDER, package.manifest.id);
+    let granted = loader::vfs_package::granted_host_paths(&loader.shared.drive_mgr.lock_or_recover(),
+                                                          &package.manifest.permissions, &data);
+    sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
+                             syscall_filter::Role::Guest);
+    // Its network, unless a debugger is to listen (its stub binds later,
+    // on its own thread).
+    use wap::manifest::Network;
+    let network = match package.manifest.permissions.network {
+        Network::None => syscall_filter::Network::None,
+        Network::Client => syscall_filter::Network::Client,
+        Network::Server => syscall_filter::Network::Server,
+    };
+    if gdb_port.is_some() {
+        eprintln!("warpine: {file_path}: debugging, the package's network is not narrowed");
+    } else {
+        sandbox::filter_network(network);
+    }
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
     run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Drive(program), gdb_port, args);

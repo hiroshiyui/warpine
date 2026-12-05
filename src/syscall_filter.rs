@@ -155,6 +155,57 @@ pub fn program(role: Role) -> Vec<sock_filter> {
     p
 }
 
+/// The network a package's program may use (ADR-0165, item 5; step 6),
+/// as its manifest grants it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Network {
+    /// No Internet sockets: `socket` with `AF_INET` or `AF_INET6` is
+    /// refused (local `AF_UNIX` sockets, Warpine's pipes and desktop, stay).
+    None,
+    /// Connections out only: `listen` is refused.
+    Client,
+    /// Everything.
+    Server,
+}
+
+/// The filter that narrows the network to `network`, installed on top of
+/// the role's (seccomp filters stack; a call is refused when any refuses
+/// it). `None` for `Server`, which needs none.
+pub fn network_program(network: Network) -> Option<Vec<sock_filter>> {
+    let eperm = RET_ERRNO | libc::EPERM as u32;
+    let mut p = vec![
+        stmt(BPF_LD_W_ABS, DATA_ARCH),
+        jump(BPF_JMP_JEQ_K, AUDIT_ARCH_X86_64, 1, 0),
+        stmt(BPF_RET_K, RET_KILL_PROCESS),
+        stmt(BPF_LD_W_ABS, DATA_NR),
+    ];
+    match network {
+        Network::Server => return None,
+        Network::Client => p.extend([
+            jump(BPF_JMP_JEQ_K, nr(libc::SYS_listen), 0, 1),
+            stmt(BPF_RET_K, eperm),
+        ]),
+        Network::None => p.extend([
+            jump(BPF_JMP_JEQ_K, nr(libc::SYS_socket), 0, 4),
+            stmt(BPF_LD_W_ABS, data_arg(0)),
+            jump(BPF_JMP_JEQ_K, libc::AF_INET as u32, 1, 0),
+            jump(BPF_JMP_JEQ_K, libc::AF_INET6 as u32, 0, 1),
+            stmt(BPF_RET_K, eperm),
+        ]),
+    }
+    p.push(stmt(BPF_RET_K, RET_ALLOW));
+    Some(p)
+}
+
+/// Install [`network_program`]'s filter on every thread of this process.
+pub fn apply_network(network: Network) -> Result<Outcome, String> {
+    let Some(program) = network_program(network).filter(|_| cfg!(target_arch = "x86_64")) else {
+        return Ok(Outcome::Unsupported);
+    };
+    seccompiler::apply_filter_all_threads(&program).map_err(|e| e.to_string())?;
+    Ok(Outcome::Filtered)
+}
+
 /// `warpine --syscall-check <role>`: install the role's filter, then report.
 pub const CHECK_SWITCH: &str = "--syscall-check";
 
@@ -316,4 +367,25 @@ mod tests {
             assert_eq!(p.last().unwrap().code, BPF_RET_K);
         }
     }
+
+    /// A package's network (ADR-0165 step 6): none refuses Internet
+    /// sockets but not local ones; a client may connect but not listen; a
+    /// server needs no filter.
+    #[test]
+    fn a_packages_network_is_narrowed() {
+        let none = network_program(Network::None).unwrap();
+        let client = network_program(Network::Client).unwrap();
+        let call = |p: &[sock_filter], nr: i64, a0: u64| run(p, AUDIT_ARCH_X86_64, nr, [a0, 0, 0, 0, 0, 0]);
+        let eperm = RET_ERRNO | libc::EPERM as u32;
+        assert_eq!(call(&none, libc::SYS_socket, libc::AF_INET as u64), eperm);
+        assert_eq!(call(&none, libc::SYS_socket, libc::AF_INET6 as u64), eperm);
+        assert_eq!(call(&none, libc::SYS_socket, libc::AF_UNIX as u64), RET_ALLOW, "pipes and the desktop");
+        assert_eq!(call(&none, libc::SYS_listen, 3), RET_ALLOW, "a local listener");
+        assert_eq!(call(&client, libc::SYS_socket, libc::AF_INET as u64), RET_ALLOW);
+        assert_eq!(call(&client, libc::SYS_connect, 3), RET_ALLOW);
+        assert_eq!(call(&client, libc::SYS_listen, 3), eperm);
+        assert_eq!(run(&none, 3, libc::SYS_socket, [libc::AF_INET as u64, 0, 0, 0, 0, 0]), RET_KILL_PROCESS, "another ABI");
+        assert!(network_program(Network::Server).is_none());
+    }
 }
+

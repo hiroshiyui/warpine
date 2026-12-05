@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; steps 1–5 and 8 implemented 2026-12-05, see the addenda)
+- **Status:** Accepted (2026-12-05; steps 1–6 and 8 implemented 2026-12-05, see the addenda)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -192,4 +192,26 @@ Step 2b left a program unable to start another program of its package by its pat
 - **The command-line tools stay plain programs** in `C:\WARPINE\BIN`. CMD.EXE finds programs on the `PATH` by `.EXE` and `.CMD`, and does not start a package by name, so packing them would lose `ping` at the prompt (TODOs).
 - **Tests:** `text_editor_built_by_gcc_and_clang_edits_and_saves` packs the editor built by GCC and by clang, lists the package, and runs it: F1 shows the same help panel as the installed program (the `textedit_help` golden picture).
 - **Warpine's own (unverified):** the manifest's values, and the tools left out.
+
+## Addendum (2026-12-05): step 6, permissions enforced
+
+- **Files (item 5):** a package's process is confined by Landlock to what its manifest grants, in place of its drives' host directories (`vfs_package::granted_host_paths`):
+  - the `write` folders, read and write;
+  - the `read` folders, read only (a drive, `D:`, is its root);
+  - its data folder, read and write;
+  - and what Warpine's own process needs on drive C: `C:\OS2`, read and write (the user and system profiles are saved there by a file renamed into place, and the system DLLs lie there), and `CONFIG.SYS`, read only.
+
+  Grants that name no existing folder are left out. The rest of the session's policy stays: the system's files, the session's runtime and state directories, and the package's own file.
+- **Network:** a second seccomp filter on top of the guest role's (`syscall_filter::network_program`). With `network = "none"`, `socket` for `AF_INET` and `AF_INET6` fails with `EPERM`, while local `AF_UNIX` sockets (pipes, the desktop) work. With `"client"`, `listen` fails. With `"server"`, nothing is added. Under `--gdb` the filter is left out, since the debugger's stub binds later, on its own thread.
+- **Children keep the limits:** Landlock and seccomp are inherited, so the programs a package starts, its own or others, reach no more than it does.
+- **Not yet:**
+  - `C:\OS2` is writable to the guest as well, as Landlock cannot tell Warpine's profile writes from the guest's; closing it needs a guest-facing check in the VFS.
+  - Devices (`sound`, `serial`, `printer`) are not enforced.
+  - A package's process cannot start the Workplace Shell on demand: the shell would keep its limits.
+  - Asking the user for more stays the TODO "Per-application permissions".
+- **Tests:**
+  - Unit tests: grants as host paths (write, read, a drive, the data folder, Warpine's own, missing ones left out); the network filters (none: Internet sockets refused, local ones and `listen` kept; client: `listen` refused; another ABI killed).
+  - `samples/wap_hello` with `package enforced` reads drive C (granted), cannot write `C:\OUTSIDE.TXT` and cannot open an Internet socket (17 checks). The two refusals fail with `WARPINE_SANDBOX=off`, so they test the enforcement.
+  - `wap_packages_built_by_gcc_and_clang_verify` runs it so when `--sandbox-check` shows Landlock confining, with the runtime and state directories apart from drive C.
+- **Warpine's own (unverified):** everything in this addendum.
 

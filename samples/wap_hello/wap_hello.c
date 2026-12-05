@@ -10,11 +10,16 @@
  * that it starts in its data folder (step 4), where it keeps a file; and
  * that it starts programs of its package by their paths there: BIN/OTHER.EXE
  * (a copy of itself) and itself, each run as `child NAME`, ending with 0
- * when its module name is NAME.
+ * when its module name is NAME. With `package enforced` (a kernel with
+ * Landlock), it also checks its manifest's permissions hold (step 6): it
+ * reads drive C, writes nowhere but its data folder, and has no network.
  */
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
+#include <types.h>
+#include <sys/socket.h>
+#include <netinet/in.h>
 
 const char *WapGreet( void );
 ULONG WapAdd( ULONG a, ULONG b );
@@ -110,6 +115,27 @@ static void check_package( const char *argv0 )
     check( "and a copy of itself", start_child( FOLDER "\\WAP_HELLO.EXE" ) == 0 );
 }
 
+/* The manifest grants reading C:\ and no network (pkg/WAP.TOML). */
+static void check_permissions( void )
+{
+    HDIR         dir = HDIR_CREATE;
+    FILEFINDBUF3 ff;
+    ULONG        found = 1, action;
+    HFILE        file;
+    APIRET       rc;
+    int          s;
+    rc = DosFindFirst( "C:\\*", &dir, FILE_DIRECTORY, &ff, sizeof( ff ), &found, FIL_STANDARD );
+    check( "it may read drive C (granted)", rc == NO_ERROR );
+    if( rc == NO_ERROR ) DosFindClose( dir );
+    rc = DosOpen( "C:\\OUTSIDE.TXT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                  OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL );
+    if( rc == NO_ERROR ) DosClose( file );
+    check( "but not write outside its data folder", rc != NO_ERROR );
+    s = socket( PF_INET, SOCK_STREAM, 0 );
+    check( "and has no network", s < 0 );
+    if( s >= 0 ) soclose( s );
+}
+
 int main( int argc, char *argv[] )
 {
     /* A child the package started: is it the program it was asked for? */
@@ -124,6 +150,7 @@ int main( int argc, char *argv[] )
     check( "the package's DLL greets", strcmp( WapGreet(), "Hello from WAPGREET.DLL" ) == 0 );
     check( "and adds", WapAdd( 40, 2 ) == 42 );
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) check_package( argv[ 0 ] );
+    if( argc > 2 && strcmp( argv[ 2 ], "enforced" ) == 0 ) check_permissions();
     printf( "wap_hello: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );
 }

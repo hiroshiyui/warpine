@@ -216,6 +216,18 @@ pub fn confine_process(drives: &[Drive], program: Option<Program>, role: crate::
     filter_syscalls(role);
 }
 
+/// Narrow a package's network (ADR-0165, step 6) on top of the role's
+/// filter, unless `WARPINE_SANDBOX=off`; a failure is a warning.
+pub fn filter_network(network: crate::syscall_filter::Network) {
+    if disabled_by(std::env::var_os(SANDBOX_ENV).as_deref()) {
+        return;
+    }
+    match crate::syscall_filter::apply_network(network) {
+        Ok(outcome) => log::debug!("sandbox: network {network:?}: {outcome:?}"),
+        Err(e) => log::warn!("sandbox: the network filter failed ({e}); the network is not narrowed"),
+    }
+}
+
 /// Install the system-call filter for `role` (ADR-0124), unless
 /// `WARPINE_SANDBOX=off`; a failure is a warning.
 pub fn filter_syscalls(role: crate::syscall_filter::Role) {

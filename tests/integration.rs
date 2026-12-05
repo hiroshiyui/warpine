@@ -3011,17 +3011,31 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
         }
         let package = dir.path().join("wap_hello.wap");
         // Step 2b: run from the package, in place, with nothing unpacked.
+        // Step 6: where Landlock confines (`--sandbox-check`), its
+        // manifest's permissions are checked too.
         if kvm_available() {
-            let run = |file: &std::path::Path| Command::new("timeout").arg("30").arg(warpine()).arg(file).arg("package")
+            let landlock = Command::new(warpine()).arg("--sandbox-check").arg(dir.path()).env("RUST_LOG", "error")
+                .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
+                .unwrap_or(false);
+            let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
+            let done = if landlock { "wap_hello: done 17/17" } else { "wap_hello: done 14/14" };
+            // The runtime and state directories (read-write for every
+            // process) apart from drive C, so the grants alone decide.
+            let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
+            for d in [&state, &runtime] {
+                std::fs::create_dir_all(d).unwrap();
+                std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+            }
+            let run = |file: &std::path::Path| Command::new("timeout").arg("30").arg(warpine()).arg(file).args(mode)
                 .env("WARPINE_HEADLESS", "1")
-                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
                 .envs(PINNED_ENV.iter().copied())
                 .env("RUST_LOG", "error")
                 .stdin(Stdio::null())
                 .output().expect("run warpine");
             let out = run(&package);
             let text = String::from_utf8_lossy(&out.stdout);
-            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: done 14/14"),
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains(done),
                     "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
             let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
             assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
@@ -3030,7 +3044,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
             assert_eq!(std::fs::read(&note).ok().as_deref(), Some(&b"kept"[..]));
             let out = run(&package);
-            assert!(String::from_utf8_lossy(&out.stdout).contains("wap_hello: done 14/14"), "a second start");
+            assert!(String::from_utf8_lossy(&out.stdout).contains(done), "a second start");
             // Not a package: refused before anything runs.
             let junk = dir.path().join("junk.wap");
             std::fs::write(&junk, b"not a zip").unwrap();

@@ -320,6 +320,31 @@ impl PackageBackend {
     }
 }
 
+/// What Warpine's own process needs on drive C beside a package's grants
+/// (step 6): the user and system profiles, saved by a file renamed into
+/// place, and the system DLLs, in `C:\OS2` (read and write), and
+/// `CONFIG.SYS` (read).
+const WARPINE_OWN: [(&str, bool); 2] = [("C:\\OS2", false), ("C:\\CONFIG.SYS", true)];
+
+/// The host folders and files a package's process may reach (ADR-0165,
+/// item 5; step 6), each with whether it is read-only, for its Landlock
+/// rules in place of its drives: the folders its manifest lets it read
+/// (read-only) and write, its data folder `data` (read and write), and
+/// [`WARPINE_OWN`]. A drive (`D:`) is its root. Paths that lie on no drive
+/// or do not exist are left out (Landlock needs them to exist).
+pub fn granted_host_paths(dm: &super::vfs::DriveManager, permissions: &crate::wap::manifest::Permissions, data: &str)
+    -> Vec<(std::path::PathBuf, bool)> {
+    let write = permissions.write.iter().map(|p| (p.as_str(), false));
+    let read = permissions.read.iter().map(|p| (p.as_str(), true));
+    let own = std::iter::once((data, false)).chain(WARPINE_OWN);
+    write.chain(read).chain(own)
+        .filter_map(|(path, read_only)| {
+            let path = if path.len() == 2 { format!("{path}\\") } else { path.to_string() };
+            dm.resolve_to_host_path(&path).map(|host| (host, read_only))
+        })
+        .collect()
+}
+
 /// Make package `id`'s data folder, `C:\WARPINE\DATA\<ID>`, where
 /// missing, and make it the current drive and directory (ADR-0165, item 6;
 /// step 4): its program starts there, whatever a parent gave. Gives the
@@ -744,4 +769,36 @@ mod tests {
         std::fs::write(dir.path().join("WARPINE/DATA/org.example.file"), b"x").unwrap();
         assert!(enter_data_folder(&mut dm, "org.example.file").unwrap_err().contains("C:\\WARPINE\\DATA\\org.example.file"));
     }
+
+    /// A package's grants as host paths for its Landlock rules (ADR-0165
+    /// step 6): write grants read-write, read grants read-only, a drive as
+    /// its root, the data folder and Warpine's own C:\OS2 and CONFIG.SYS;
+    /// missing folders and drives left out.
+    #[test]
+    fn a_packages_grants_become_host_paths() {
+        use crate::loader::vfs::DriveManager;
+        use crate::wap::manifest::Permissions;
+        let c = tempfile::tempdir().unwrap();
+        let d = tempfile::tempdir().unwrap();
+        for f in ["DOCS/NOTES", "OS2", "WARPINE/DATA/org.example.app"] { std::fs::create_dir_all(c.path().join(f)).unwrap(); }
+        std::fs::write(c.path().join("CONFIG.SYS"), b"").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.mount(3, Box::new(super::super::vfs_hostdir::HostDirBackend::new(d.path().to_path_buf()).unwrap()));
+        let perms = Permissions { read: vec!["C:\\DOCS".into(), "D:".into(), "C:\\GONE".into(), "Q:".into()],
+                                  write: vec!["C:\\DOCS\\NOTES".into()], ..Permissions::default() };
+        let got = granted_host_paths(&dm, &perms, "C:\\WARPINE\\DATA\\org.example.app");
+        let canon = |p: std::path::PathBuf| p.canonicalize().unwrap();
+        let got: Vec<_> = got.into_iter().map(|(p, ro)| (canon(p), ro)).collect();
+        assert_eq!(got, vec![
+            (canon(c.path().join("DOCS/NOTES")), false),
+            (canon(c.path().join("DOCS")), true),
+            (canon(d.path().to_path_buf()), true),
+            (canon(c.path().join("WARPINE/DATA/org.example.app")), false),
+            (canon(c.path().join("OS2")), false),
+            (canon(c.path().join("CONFIG.SYS")), true),
+        ]);
+        assert_eq!(granted_host_paths(&dm, &Permissions::default(), "C:\\NONE").len(), 2, "nothing granted: Warpine's own");
+    }
 }
+
