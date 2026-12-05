@@ -46,4 +46,17 @@ An in-process desktop (`WARPINE_DESKTOP=local`) already composites on the GPU: `
 - **The budget.** `max(4 × the desktop's pels × 4 bytes, 256 MB)`. After each composite, textures not drawn in it go, least recently drawn first, until the rest fit.
 - **Shared code.** `xrgb_texture`, `upload` / `upload_span`, `frect` and the read-back for `dump` (`read_back`) serve both this and the in-process `LayeredCompositor`. The budget and eviction are the server's alone, since `LayeredCompositor` keeps textures only for frames it shows.
 - **Tests.** `textures_over_the_budget_go_least_recently_drawn_first` and `changed_areas_accumulate_then_become_the_whole_pixmap` are unit tests. Seven integration tests run with `WARPINE_COMPOSITOR=layered` through the server (`gui_server_textures_*`): five golden pictures (fonts, a pull-down, typing, scroll bars with the text cursor, a dialog), a move and a resize. On the dummy driver they use SDL's software renderer, and match the CPU path's golden pictures pel for pel.
-- **Not measured yet.** `ci/measure_smoothness.sh` on a real display, before and after.
+- **Measured** (2026-12-05, `ci/measure_smoothness.sh` on the developer's Wayland desktop at 59.96 Hz, debug build at 9402114, SDL renderer `opengl`, scale 1). The "before" column is ADR-0052's 2026-12-04 figures, from the CPU path with vsync:
+
+  | Scenario | Before p50 / p99 / max | After p50 / p99 / max | Composite avg | Refreshes missed |
+  |---|---|---|---|---|
+  | drag | 16.68 / 17.95 / 19.2 ms | 16.66 / 17.65 / 18.17 ms | 0.21 ms | 0 |
+  | resize | 16.68 / 18.4 / 18.7 ms | 16.56 / 19.30 / 21.43 ms | 1.33 ms | 0 |
+  | wheel scroll | about 25-ms frames | 16.28 / 25.5 / 48.6 ms (p95 23.9) | 1.00 ms | 7 in 5 s |
+  | typing, input to present (p50 / p95) | 1.4 / 1.7 ms | 1.19 / 1.41 ms | 0.42 ms | 0 |
+
+  - Drag and resize keep every refresh.
+  - The share of the desktop the statistics report as redrawn (drag 40%, resize 26%) is now damaged area only; no pixels are copied on the CPU for it.
+  - The wheel scroll's gain comes mostly from the faster glyph-cache hash (5180406). Its missed refreshes are the program's slow frames.
+  - Input-to-present maxima of 227–490 ms are single outliers, most likely each scenario's first event while the program starts; the 95th percentiles stay at 16–18 ms.
+  - Not measured yet: other GPU drivers and X11.

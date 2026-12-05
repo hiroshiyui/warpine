@@ -186,4 +186,4 @@ The desktop server's socket lives in the session directory, which is now the log
 
 ## Addendum (2026-12-05): composing on the GPU (ADR-0161)
 
-On a real display the server now keeps one texture per pixmap and draws them as quads, so moving or restacking a window costs it no pixel copying. The headless drivers keep the CPU compositor, whose pictures the golden tests check.
+On a real display the server now keeps one texture per pixmap and draws them as quads, so moving or restacking a window costs it no pixel copying. The headless drivers keep the CPU compositor, whose pictures the golden tests check. Measured the same day, a debug build kept every refresh while dragging (p50 16.66 ms, p99 17.65 ms) and resizing (16.56 / 19.30 ms), and scrolled an MLE by the wheel at 16.28 ms at the median (it was about 25 ms); the figures are in ADR-0161's addendum.
