@@ -25,6 +25,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **One Warpine session per login** (ADR-0163): Warpine programs started independently, from different terminals or launchers, now join one session, so they share one desktop, their named pipes and one Workplace Shell, as on OS/2. `WARPINE_SESSION=private` gives a program a session of its own, as before. Shared memory, shared semaphores and the THREADS= limit stay per program and its children.
 - **`ci/check_desktop.sh` checks the Workplace Shell process** (ADR-0162): a fifth check, `wps-shell`, builds `WPSHELL.EXE` and `wps_shell_test` with GCC and runs them as one session on the real display, once confined and once with `WARPINE_SANDBOX=off`, with drive C and the pipes in a directory of its own. The program's object calls go to the shell, the shell opens a Settings view, and `WPSHELL /Q` stops it. The script now takes check names (`ci/check_desktop.sh wps-shell`) to run only those.
 
 ### Fixed

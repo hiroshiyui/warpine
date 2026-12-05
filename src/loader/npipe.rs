@@ -103,6 +103,21 @@ fn name_hash(key: &str) -> u64 {
 
 // ── Session directory ────────────────────────────────────────────────────────
 
+/// Asks for a session of a process's own rather than the login session's
+/// (ADR-0163): `WARPINE_SESSION=private`.
+pub const SESSION_ENV: &str = "WARPINE_SESSION";
+pub const SESSION_PRIVATE: &str = "private";
+
+/// The session directory under `base`: the login session's
+/// (`warpine-pipes-<uid>`), or process `pid`'s own
+/// (`warpine-pipes-<uid>-<pid>`).
+fn session_dir_in(base: &std::path::Path, private: bool, pid: u32) -> PathBuf {
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    let prefix = super::npipe_dir::SESSION_PREFIX;
+    base.join(if private { format!("{prefix}{uid}-{pid}") } else { format!("{prefix}{uid}") })
+}
+
 /// The directory that holds the session's pipe sockets. Its path is chosen
 /// by the first Warpine process of a session and passed to child processes;
 /// it is created (mode 0700) when first needed. Sockets are reached through
@@ -127,8 +142,12 @@ impl PipeDir {
         PipeDir { path: Some(path), dir: None, created: false, joined: false }
     }
 
-    /// The session's directory: `WARPINE_PIPE_DIR`, else a new one for this
-    /// process under `$XDG_RUNTIME_DIR` (or the temporary directory).
+    /// The session's directory: `WARPINE_PIPE_DIR` (a Warpine parent's);
+    /// else the login session's, one for every Warpine process of this user
+    /// (ADR-0163), so independent programs share the desktop, the named
+    /// pipes and the Workplace Shell; or, with `WARPINE_SESSION=private`, a
+    /// new one for this process alone. Both under `$XDG_RUNTIME_DIR` (or the
+    /// temporary directory).
     pub fn from_env() -> Self {
         if let Some(p) = std::env::var_os(PIPE_DIR_ENV).filter(|p| !p.is_empty()) {
             return Self::at(PathBuf::from(p));
@@ -137,10 +156,10 @@ impl PipeDir {
             .map(PathBuf::from)
             .filter(|p| p.is_absolute() && p.is_dir())
             .unwrap_or_else(std::env::temp_dir);
-        // SAFETY: geteuid has no preconditions.
-        let uid = unsafe { libc::geteuid() };
-        let path = base.join(format!("{}{uid}-{}", super::npipe_dir::SESSION_PREFIX, std::process::id()));
-        // A new session: remove what killed sessions left behind.
+        let private = std::env::var_os(SESSION_ENV).is_some_and(|v| v == SESSION_PRIVATE);
+        let path = session_dir_in(&base, private, std::process::id());
+        // Remove what killed private sessions left behind (never the login
+        // session's directory, whose name has no process id).
         let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
         super::npipe_dir::sweep(&base, &path, &start_time);
         Self::at(path)
@@ -185,7 +204,8 @@ impl PipeDir {
             // Record this process as a user, so that the directory is not
             // taken for a dead session's (`npipe_dir.rs`); a directory
             // removed while this process waited for its lock is made again.
-            if !super::npipe_dir::join(&dir, &path, me)? {
+            let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
+            if !super::npipe_dir::join(&dir, &path, me, &start_time)? {
                 continue;
             }
             self.joined = true;
@@ -1264,6 +1284,17 @@ mod tests {
 
     /// Create, connect, open and the instance limit through the session
     /// directory.
+    /// ADR-0163: the login session's directory has no process id in its
+    /// name; a private session's has this process's.
+    #[test]
+    fn session_directories_are_the_logins_or_a_processs_own() {
+        let base = std::path::Path::new("/run/user/1");
+        // SAFETY: geteuid has no preconditions.
+        let uid = unsafe { libc::geteuid() };
+        assert_eq!(session_dir_in(base, false, 42), base.join(format!("warpine-pipes-{uid}")));
+        assert_eq!(session_dir_in(base, true, 42), base.join(format!("warpine-pipes-{uid}-42")));
+    }
+
     #[test]
     fn server_and_client() {
         let dir = tempfile::tempdir().unwrap();

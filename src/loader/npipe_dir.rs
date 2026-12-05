@@ -111,11 +111,14 @@ fn open_dir(path: &Path) -> std::io::Result<File> {
 }
 
 /// Record process `me` as a user of session directory `dir` (open, at
-/// `path`). False when the directory was removed meanwhile (the caller
+/// `path`), and remove the records of users that are gone (the login
+/// session's directory, ADR-0163, is never swept whole, so it is kept
+/// tidy here). False when the directory was removed meanwhile (the caller
 /// makes it again).
-pub fn join(dir: &File, path: &Path, me: Identity) -> std::io::Result<bool> {
+pub fn join(dir: &File, path: &Path, me: Identity, start_time: &StartTimeFn) -> std::io::Result<bool> {
     dir.lock()?;
     let alive = dir.metadata().is_ok_and(|m| m.nlink() > 0);
+    if alive { prune(path, me.pid, start_time); }
     let written = if alive {
         // Written whole then renamed, so a reader never sees half a record.
         let tmp = path.join(format!(".{}{PARTIAL_SUFFIX}", member_name(me.pid)));
@@ -126,6 +129,26 @@ pub fn join(dir: &File, path: &Path, me: Identity) -> std::io::Result<bool> {
     };
     let _ = dir.unlock();
     written.map(|()| alive)
+}
+
+/// Remove from session directory `path` (locked by the caller) the records
+/// of processes that are gone, junk records, and records half written
+/// (records are written under the lock, so their writer died); never
+/// `own`'s. Sockets stay: which process served one is not known, and a
+/// stale one is replaced when its pipe is made again.
+fn prune(path: &Path, own: u32, start_time: &StartTimeFn) {
+    let Ok(entries) = std::fs::read_dir(path) else { return };
+    for entry in entries.take(MAX_ENTRIES).flatten() {
+        let name = entry.file_name();
+        let stale = match parse_entry(&name) {
+            Some(Entry::Member(pid)) if pid != own => {
+                !matches!(read_record(path, &name), Some(who) if who.pid == pid && lives(who, start_time))
+            }
+            Some(Entry::Partial) => true,
+            _ => false,
+        };
+        if stale { let _ = std::fs::remove_file(path.join(&name)); }
+    }
 }
 
 /// Remove process `pid`'s record from the session directory at `path`.
@@ -231,9 +254,16 @@ mod tests {
         p
     }
 
+    /// Join as process `pid` while the members already there all live (so
+    /// joining prunes none of them).
     fn join_as(path: &Path, pid: u32, start: u64) {
         let dir = open_dir(path).unwrap();
-        assert!(join(&dir, path, Identity { pid, start }).unwrap());
+        let recorded = path.to_path_buf();
+        let alive: StartTimeFn = Arc::new(move |p| {
+            if p == pid { return Some(start); }
+            read_record(&recorded, OsStr::new(&member_name(p))).map(|who| who.start)
+        });
+        assert!(join(&dir, path, Identity { pid, start }, &alive).unwrap());
     }
 
     #[test]
@@ -330,11 +360,37 @@ mod tests {
         let base = tempfile::tempdir().unwrap();
         let s = session(base.path(), 70);
         let dir = open_dir(&s).unwrap();
-        assert!(join(&dir, &s, Identity { pid: 70, start: 3 }).unwrap());
+        let (_t, f) = processes(&[(70, 3)]);
+        assert!(join(&dir, &s, Identity { pid: 70, start: 3 }, &f).unwrap());
         assert!(s.join("p-70").exists());
         leave(&s, 70);
         assert!(!s.join("p-70").exists());
         std::fs::remove_dir(&s).unwrap();
-        assert!(!join(&dir, &s, Identity { pid: 70, start: 3 }).unwrap(), "gone");
+        assert!(!join(&dir, &s, Identity { pid: 70, start: 3 }, &f).unwrap(), "gone");
+    }
+
+    /// The login session's directory (ADR-0163) is never swept whole: a
+    /// process joining it removes the records of members that are gone,
+    /// junk and half-written records, and keeps live members' and sockets.
+    #[test]
+    fn joining_prunes_the_records_of_members_that_are_gone() {
+        let base = tempfile::tempdir().unwrap();
+        let s = base.path().join(format!("{SESSION_PREFIX}{}", euid()));
+        std::fs::DirBuilder::new().mode(0o700).create(&s).unwrap();
+        std::fs::write(s.join("p-80"), encode(Identity { pid: 80, start: 1 })).unwrap();
+        std::fs::write(s.join("p-81"), encode(Identity { pid: 81, start: 2 })).unwrap();
+        std::fs::write(s.join("p-82"), b"junk").unwrap();
+        std::fs::write(s.join(".p-83.tmp"), b"").unwrap();
+        std::fs::write(s.join("np-00000000000000aa"), b"").unwrap();
+        // 80 lives; 81's pid now runs another process (another start time).
+        let (_t, f) = processes(&[(80, 1), (81, 9), (90, 4)]);
+        let dir = open_dir(&s).unwrap();
+        assert!(join(&dir, &s, Identity { pid: 90, start: 4 }, &f).unwrap());
+        let mut left: Vec<String> = std::fs::read_dir(&s).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["np-00000000000000aa", "p-80", "p-90"]);
+        let own = base.path().join("own");
+        assert_eq!(sweep(base.path(), &own, &f), 0, "no process id in its name: never swept");
+        assert!(s.exists());
     }
 }

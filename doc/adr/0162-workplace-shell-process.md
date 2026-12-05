@@ -76,3 +76,6 @@ A code review noted that the shell is whichever process creates `\PIPE\WARPINE\W
 - **Revisit** with the login session (TODO "A Warpine login session, level 2"), when the shell becomes the session's own: the host could let only the program installed as `C:\WARPINE\SHELL\WPSHELL.EXE`, or a process the session starts as its shell, create the pipe, and refuse the name to others.
 - **Recorded** in `doc/unverified.md` as Warpine's choice.
 
+## Addendum (2026-12-05): one shell per login (ADR-0163)
+
+The shell's pipe is in the login session's directory by default, so programs started independently (from different terminals) share one Workplace Shell. The known limit above (any program of the session can create the pipe first) now spans the user's login.

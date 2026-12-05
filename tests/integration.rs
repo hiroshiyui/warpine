@@ -3519,6 +3519,8 @@ fn wps_class_dll_built_by_gcc_and_clang_loads() {
 /// Installed in `C:\\WARPINE\\SHELL`, the shell is started on demand by
 /// `WinOpenObject` (ADR-0162 addendum) and outlives the program; a REXX
 /// script in the built-in CMD.EXE (`rexxwps.cmd`) starts it as well.
+/// Without `WARPINE_PIPE_DIR`, separate programs share the login session's
+/// shell (ADR-0163); a private session does not.
 #[test]
 fn workplace_shell_process_carries_out_object_calls() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() || !compiler_available("gcc") { return; }
@@ -3664,6 +3666,39 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "noserve:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     let log = std::fs::read_to_string(drive_c.join("FAKESHELL.LOG")).unwrap_or_default();
     assert_eq!(log.matches("started").count(), 1, "one broken shell started, not one per call:\n{log}");
+
+    // One session per login (ADR-0163): without WARPINE_PIPE_DIR, separate
+    // Warpine processes of the user join one session, so a shell started
+    // on its own is reached by another program; a private session does
+    // not reach it.
+    let home3 = dir.path().join("home3");
+    std::fs::create_dir(&home3).unwrap();
+    std::fs::set_permissions(&home3, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let login = |exe: &str, arg: Option<&str>, private: bool| {
+        let mut c = Command::new("timeout");
+        c.arg("30").arg(warpine()).arg(dir.path().join(exe)).args(arg)
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", &home3).env("XDG_STATE_HOME", &home3).env("XDG_RUNTIME_DIR", &home3)
+            .env_remove("WARPINE_PIPE_DIR")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .env("WARPINE_DESKTOP", "local")
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null());
+        if private { c.env("WARPINE_SESSION", "private"); } else { c.env_remove("WARPINE_SESSION"); }
+        c
+    };
+    let mut shell = Stop(login("wpshell.exe", None, false).stdout(Stdio::piped()).spawn().expect("start a login session's shell"));
+    let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
+    let mut first = String::new();
+    std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
+    assert!(first.contains("serving"), "{first}");
+    let out = login("wpshell.exe", Some("/Q"), true).output().expect("a private session's WPSHELL /Q");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("no shell answered"), "a private session does not reach it");
+    let out = login("wpshell.exe", Some("/Q"), false).output().expect("another program's WPSHELL /Q");
+    assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"), "another program of the login session reaches it");
+    assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
 }
 
 /// som_ir_test (ADR-0145): the SOM Interface Repository, built by GCC and

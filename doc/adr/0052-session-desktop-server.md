@@ -179,3 +179,7 @@ The desktop of a session belongs to a separate process: the same binary run as `
 
   These figures are from a debug build except where noted. A debug build scrolls an MLE by the wheel at about 25-ms frames (the program's own speed); a release build keeps every refresh but one in 5.4 s.
 - **Unverified (Warpine's choices):** the 50-ms wait for a repaint; the 30–240 Hz bounds of the frame period; a session's period fixed by the display the server starts on.
+
+## Addendum (2026-12-05): one desktop per login (ADR-0163)
+
+The desktop server's socket lives in the session directory, which is now the login's by default, so independent Warpine programs share one desktop. `WARPINE_SESSION=private` gives a program a desktop of its own.

@@ -26,3 +26,7 @@ Each OS/2 process is a separate Warpine host process (ADR-0020), so none of this
 - A killed Warpine process can leave its session directory behind; cleaning stale directories is a follow-up (`doc/TODOs.md`).
 - Behaviour the references leave open (message header size in `DosPeekNPipe`, whether a child may serve its parent's instance) is marked unverified in the code.
 - Named shared memory between processes (`\SHAREMEM\`) still needs its own host mechanism; this decision does not cover it.
+
+## Addendum (2026-12-05): the login session (ADR-0163)
+
+A process without `WARPINE_PIPE_DIR` now joins one session directory for the user's login, `warpine-pipes-<uid>`, so named pipes reach across every Warpine program of the user, as on OS/2, rather than one process tree. `WARPINE_SESSION=private` keeps a session of the process's own. Joining prunes the records of members that are gone.

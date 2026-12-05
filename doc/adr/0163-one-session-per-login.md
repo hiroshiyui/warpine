@@ -1,13 +1,13 @@
 # ADR-0163: One Warpine session per login, so independent programs share the desktop and the Workplace Shell
 
-- **Status:** Proposed (2026-12-05; waiting for a decision — nothing is implemented)
+- **Status:** Accepted (option 2, chosen by the user on 2026-12-05; implemented the same day, addendum below)
 - **Date:** 2026-12-05
-- **Would amend:** ADR-0022 (the session directory of named pipes), ADR-0052 (one desktop server per session), ADR-0162 (the Workplace Shell process of a session)
+- **Amends:** ADR-0022 (the session directory of named pipes), ADR-0052 (one desktop server per session), ADR-0162 (the Workplace Shell process of a session)
 - **Sources:** own design; ADR-0111 (Landlock), ADR-0116 (the session's systemd scope), `doc/TODOs.md` ("the Workplace Shell process: the shell for programs started outside its pipe session"; "A Warpine login session, level 2")
 
 ## Context
 
-A Warpine *session* is one process tree. Its first process picks a private directory, `$XDG_RUNTIME_DIR/warpine-<uid>-<pid>` (mode 0700), and passes it to its children through `WARPINE_PIPE_DIR`. Everything that is "the session's" lives there:
+A Warpine *session* is one process tree. Its first process picks a private directory, `$XDG_RUNTIME_DIR/warpine-pipes-<uid>-<pid>` (mode 0700), and passes it to its children through `WARPINE_PIPE_DIR`. Everything that is "the session's" lives there:
 
 - the named pipes (ADR-0022);
 - the desktop server's socket, `desktop.sock` (ADR-0052);
@@ -43,3 +43,13 @@ It touches the sandbox (every program of the user can then reach every pipe of t
 - Named pipes stop being private to a process tree. A program can open any pipe of the user's other Warpine programs, as on OS/2, where pipes are system-wide. This is a widening of ADR-0022's isolation, still within one uid.
 - Tests and CI keep private sessions (`WARPINE_PIPE_DIR` per test, as now).
 - ADR-0022, ADR-0052 and ADR-0162 get addenda; `npipe_dir.rs` gains the shared directory's lifetime rules.
+
+## Addendum (2026-12-05): as implemented
+
+- **The directory.** A process without `WARPINE_PIPE_DIR` joins `$XDG_RUNTIME_DIR/warpine-pipes-<uid>` (`PipeDir::from_env`, `session_dir_in` in `npipe.rs`). With `WARPINE_SESSION=private` it makes `warpine-pipes-<uid>-<pid>`, as every process did before. A Warpine parent still passes its directory to its children. The directory's checks are unchanged: a real directory of this user, mode 0700.
+- **What is shared.** Everything that lives in that directory: the named pipes, the desktop server (`desktop.sock`) and the Workplace Shell's pipe.
+- **What stays per process tree.** The shared-memory arena and the shared semaphores (inherited descriptors, ADR-0049 / 0050), the THREADS= accounting (`warpine-threads-<uid>-<pid>`, ADR-0032), the systemd scope (ADR-0116) and the OS/2 process ids. So `DosAllocSharedMem` names and shared semaphores of one program are not seen by an independent one. Sharing them too would be a later step of the login session.
+- **Lifetime.** The sweep of stale sessions matches only names with a process id, so it never removes the login session's directory. Instead, a process joining a session directory removes, under the directory's lock, the records of members that are gone, junk records and half-written ones (`npipe_dir::prune`). Sockets stay: a stale one is replaced when its pipe is made again. The process that made the directory still removes it once it is empty.
+- **Known limit.** OS/2 process ids are counted per process tree, so two independent programs on the shared desktop can both be 42. Window handles stay unique (they are the desktop server's slots, ADR-0052), but `WinQuerySwitchHandle` by process id and `WinQueryWindowProcess` may name the other program's. Ids counted per login would remove this, with the shared memory above.
+- **Tests:** `npipe.rs`'s `session_directories_are_the_logins_or_a_processs_own`; `npipe_dir.rs`'s `joining_prunes_the_records_of_members_that_are_gone`; `workplace_shell_process_carries_out_object_calls` starts a shell without `WARPINE_PIPE_DIR`, which a separate `WPSHELL /Q` reaches and a private session's does not. The integration tests keep each test's processes in a runtime directory of their own.
+- **Warpine's own (unverified):** the directory's name; `WARPINE_SESSION=private`; which parts stay per process tree.
