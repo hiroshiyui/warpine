@@ -34,6 +34,26 @@ install: $(BUILD)/textedit.exe textedit.hlp
 	cp $(BUILD)/textedit.exe "$(INSTALL_DIR)/TEXTEDIT.EXE"
 	cp textedit.hlp "$(INSTALL_DIR)/TEXTEDIT.HLP"
 
+# The package (ADR-0165, step 8): the program, its help library and
+# WAP.TOML, packed by $(OS2_WAP) into textedit.wap and verified;
+# `make install-package` drops it into C:\WARPINE\APPS, where the
+# Workplace Shell gives it a program object.
+PKG = $(BUILD)/wap-pkg
+
+package: $(BUILD)/textedit.wap
+$(BUILD)/textedit.wap: $(BUILD)/textedit.exe textedit.hlp WAP.TOML $(OS2_WAP)
+	rm -rf $(PKG)
+	mkdir -p $(PKG)
+	cp WAP.TOML $(PKG)/WAP.TOML
+	cp $(BUILD)/textedit.exe $(PKG)/TEXTEDIT.EXE
+	cp textedit.hlp $(PKG)/TEXTEDIT.HLP
+	$(OS2_WAP) build $(PKG) -o $@
+	$(OS2_WAP) verify $@ > /dev/null
+
+install-package: $(BUILD)/textedit.wap
+	mkdir -p "$(DRIVE_C)/WARPINE/APPS"
+	cp $(BUILD)/textedit.wap "$(DRIVE_C)/WARPINE/APPS/TEXTEDIT.WAP"
+
 # The help library (committed): compiled from textedit.ipf by the pinned
 # Open Watcom wipfc (./vendor/setup_watcom.sh).
 WATCOM_ROOT = $(CURDIR)/../../vendor/watcom
@@ -41,6 +61,6 @@ help:
 	WATCOM=$(WATCOM_ROOT) WIPFC=$(WATCOM_ROOT)/wipfc $(WATCOM_ROOT)/binl64/wipfc -q textedit.ipf -o textedit.hlp
 
 clean:
-	rm -f *.o *.res *.exe
+	rm -rf *.o *.res *.exe *.wap wap-pkg
 
-.PHONY: all clean install help
+.PHONY: all clean install help package install-package

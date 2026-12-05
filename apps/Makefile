@@ -12,7 +12,20 @@ all:
 install:
 	@for a in $(APPS); do $(MAKE) -C $$a install || exit 1; done
 
+# The applications built as packages too (ADR-0165, step 8; build the
+# packaging utility first: cargo build --bin wap). `make package` packs
+# each; `make install-package` drops each into C:\WARPINE\APPS. The
+# command-line tools stay plain programs on the PATH: CMD.EXE does not
+# start a package by name.
+PACKAGES = textedit
+
+package:
+	@for a in $(PACKAGES); do $(MAKE) -C $$a package || exit 1; done
+
+install-package:
+	@for a in $(PACKAGES); do $(MAKE) -C $$a install-package || exit 1; done
+
 clean:
 	@for a in $(APPS); do $(MAKE) -C $$a clean; done
 
-.PHONY: all clean install
+.PHONY: all clean install package install-package

@@ -10,6 +10,9 @@ samples/rust_hello/target/
 *.err
 *.res
 *.map
+# Warpine Application Packages and their staging folders (ADR-0165)
+*.wap
+/apps/*/wap-pkg/
 # Debug companions (lx-link, ADR-0102) and message files (os2msg, ADR-0105)
 *.dbg
 /samples/c_msg_test/*.msg

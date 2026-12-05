@@ -9,7 +9,9 @@ Applications that come with Warpine (ADR-0148): OS/2 programs of our own, built 
 
 Build them with `make -C apps` (after `cargo build --bin lx_link --bin os2rc`; `make -C apps CC=clang` for clang), then run one with `warpine apps/textedit/textedit.exe [file]`.
 
-**Installing** (ADR-0150): `make -C apps install` copies each application with its help library to `C:\WARPINE\APPS\<NAME>\` on Warpine's drive C (`$XDG_DATA_HOME/warpine/drive_c`; `DRIVE_C=...` names another). Run it from there to have its help: `warpine ~/.local/share/warpine/drive_c/WARPINE/APPS/TEXTEDIT/TEXTEDIT.EXE`. Run from the build directory, its Help items say help is not installed. Workplace Shell objects for the applications wait for the Workplace Shell process (`doc/TODOs.md`).
+**Installing** (ADR-0150): `make -C apps install` copies each application with its help library to `C:\WARPINE\APPS\<NAME>\` on Warpine's drive C (`$XDG_DATA_HOME/warpine/drive_c`; `DRIVE_C=...` names another). Run it from there to have its help: `warpine ~/.local/share/warpine/drive_c/WARPINE/APPS/TEXTEDIT/TEXTEDIT.EXE`. Run from the build directory, its Help items say help is not installed. The Workplace Shell process gives each installed application a program object in Productivity.
+
+**As packages** (ADR-0165, step 8; `cargo build --bin wap` first): `make -C apps package` packs the Text Editor with its help library and `apps/textedit/WAP.TOML` into `apps/textedit/textedit.wap`, which runs in place: `warpine apps/textedit/textedit.wap`. `make -C apps install-package` drops it into `C:\WARPINE\APPS\TEXTEDIT.WAP`, where the Workplace Shell gives it a program object. The command-line tools stay plain programs on the `PATH`: CMD.EXE does not start a package by name.
 
 The help library `textedit.hlp` is committed; after editing `textedit.ipf`, rebuild it with `make -C apps/textedit help` (the pinned Open Watcom `wipfc`, `./vendor/setup_watcom.sh`).
 

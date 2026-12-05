@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; steps 1–5 implemented 2026-12-05, see the addenda)
+- **Status:** Accepted (2026-12-05; steps 1–5 and 8 implemented 2026-12-05, see the addenda)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -179,4 +179,17 @@ Step 2b left a program unable to start another program of its package by its pat
 - **Not yet:** an icon file in the package (`icon-file`) as the icon; the shell's file types for extensions packages claim (`[file-types]`).
 - **Tests:** a unit test of `WrpQueryPackageInfo` (each field, the name's codepage and cut, a missing file, a file that is no package, bad pointers); `is_executable` takes a `.WAP` but not another ZIP file. `wps_object_test` (339 checks): a package's data file and a program object running it show its manifest's 32-pel icon, and a file named like a package that is not one shows the extension's. `workplace_shell_process_carries_out_object_calls`: a package built by `wap` and dropped into `C:\WARPINE\APPS` gets its program object (`wps_shell_test` checks it and its folder, 16 checks), a file that is no package is skipped, and the object goes once the package is deleted. Opening a `.WAP` from a folder is tested only through `WinStartApp`'s check.
 - **Warpine's own (unverified):** the call and its structure; the extension and signature tests; the icon cache per package path; the fallback icon; the bound of 256 packages; program objects without a start-up folder.
+
+## Addendum (2026-12-05): step 8, Warpine's applications as packages
+
+- **The Text Editor** has a manifest, `apps/textedit/WAP.TOML`:
+  - ID `org.warpine.textedit`, its Breeze icon `accessories-text-editor`;
+  - the `TXT` extension and the Plain Text type;
+  - read and write on drive C, no network.
+
+  `make -C apps/textedit package` (or `make -C apps package`) puts the program, its help library `TEXTEDIT.HLP` and the manifest into `textedit.wap` with `wap build`, then runs `wap verify`. `make install-package` drops it into `C:\WARPINE\APPS\TEXTEDIT.WAP`, where the Workplace Shell gives it a program object (step 5). The directory layout of ADR-0150 (`make install`) stays.
+- **Its help from inside the package:** the editor names its help library by its own module name (`DosQueryModuleName`), which is now the package's folder, and help libraries are read through the drives.
+- **The command-line tools stay plain programs** in `C:\WARPINE\BIN`. CMD.EXE finds programs on the `PATH` by `.EXE` and `.CMD`, and does not start a package by name, so packing them would lose `ping` at the prompt (TODOs).
+- **Tests:** `text_editor_built_by_gcc_and_clang_edits_and_saves` packs the editor built by GCC and by clang, lists the package, and runs it: F1 shows the same help panel as the installed program (the `textedit_help` golden picture).
+- **Warpine's own (unverified):** the manifest's values, and the tools left out.
 

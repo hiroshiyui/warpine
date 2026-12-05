@@ -1,0 +1,20 @@
+# The Text Editor's package manifest (ADR-0165, step 8): `make package`
+# packs TEXTEDIT.EXE and its help library TEXTEDIT.HLP with it into
+# textedit.wap.
+
+[package]
+id = "org.warpine.textedit"
+name = "Text Editor"
+version = "1.0"
+program = "TEXTEDIT.EXE"
+description = "Warpine's plain-text editor"
+icon = "accessories-text-editor"
+
+[file-types]
+extensions = ["TXT"]
+types = ["Plain Text"]
+
+[permissions]
+read = ["C:\\"]
+write = ["C:\\"]
+network = "none"

@@ -3183,6 +3183,17 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         let home = home.to_str().unwrap();
         check_gui_golden_with("textedit_help", exe.to_str().unwrap(), "1500 key f1\n3000 dump {dump}\n3100 quit\n",
                               &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], compiler == "gcc");
+        // ADR-0165, step 8: built as a package, run in place, the same help
+        // panel from the help library inside it.
+        let out = Command::new("make").args(["-s", "-C", "apps/textedit", "package"]).args(&vars)
+            .arg(format!("OS2_WAP={}", env!("CARGO_BIN_EXE_wap"))).output().expect("run make package");
+        assert!(out.status.success(), "make package ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        let listed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("list").arg(dir.path().join("textedit.wap")).output().expect("wap list");
+        let listed = String::from_utf8_lossy(&listed.stdout);
+        assert!(["WAP.TOML", "TEXTEDIT.EXE", "TEXTEDIT.HLP"].iter().all(|w| listed.contains(w)), "{listed}");
+        check_gui_golden_with("textedit_help", dir.path().join("textedit.wap").to_str().unwrap(),
+                              "1500 key f1\n3000 dump {dump}\n3100 quit\n",
+                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], false);
     }
 }
 

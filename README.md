@@ -38,7 +38,7 @@ Warpine runs 32-bit OS/2 (LX) and 16-bit OS/2 1.x (NE) programs natively on Linu
 
 ### Work in progress
 
-- **Applications** — `make -C apps install` puts them on drive C (ADR-0150); the Workplace Shell process gives each a program object in the Productivity folder; the Text Editor cannot print yet.
+- **Applications** — `make -C apps install` puts them on drive C (ADR-0150), or `make -C apps package` builds the Text Editor as a `.WAP` package (ADR-0165); the Workplace Shell process gives each a program object in the Productivity folder; the Text Editor cannot print yet.
 - **Help** — panels with their styles, colours, fonts and links; images are not shown yet.
 - **More GPI** — rounded box corners, line ends and joins, scaled line widths, palettes and transformed glyphs and images are missing.
 - **Games and video** — DIVE and OpenGL are not implemented; the spooler reports no printers.

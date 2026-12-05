@@ -390,6 +390,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **Warpine's applications as packages** (ADR-0165 step 8 addendum, 2026-12-05): the Text Editor's manifest (`org.warpine.textedit`, version 1.0, `TXT` / Plain Text, read and write on drive C, no network); the command-line tools left as plain programs.
 - **Packages in the Workplace Shell** (ADR-0165 step 5 addendum, 2026-12-05): `WrpQueryPackageInfo` (WARPINE.12), its structure's field sizes and error codes, the 256 MB bound; a `.WAP` recognised by its extension (and a ZIP signature for `WinStartApp`); a package's icon cached per path for the process's life; `application-x-executable` for a `.WAP` without an icon; at most 256 packages listed in `C:\WARPINE\APPS`; the program objects without a `STARTUPDIR`.
 - **A package's programs starting one another** (ADR-0165 addendum, 2026-12-05): a program in the package's folder started by `DosExecPgm` / `WinStartApp` runs as the package's file with the program named in `WARPINE_PACKAGE_PROGRAM`, keeps the current directories it was given (the data folder only for the package's own start), and takes the package's spelling of its path; a package's process may read its `.WAP` file only, not the folder holding it.
 - **A package's data folder** (ADR-0165 step 4 addendum, 2026-12-05): `C:\WARPINE\DATA\<ID>` made with the folders above it at each start where missing; the current drive and directory set to it over what a parent gave; a file in its way ends the start.
