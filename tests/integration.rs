@@ -3010,6 +3010,28 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             assert!(!text.contains("FAIL") && text.contains("wap_hello: done 2/2"), "{compiler}:\n{text}");
         }
         let package = dir.path().join("wap_hello.wap");
+        // Step 2b: run from the package, in place, with nothing unpacked.
+        if kvm_available() {
+            let run = |file: &std::path::Path| Command::new("timeout").arg("30").arg(warpine()).arg(file).arg("package")
+                .env("WARPINE_HEADLESS", "1")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+                .envs(PINNED_ENV.iter().copied())
+                .env("RUST_LOG", "error")
+                .stdin(Stdio::null())
+                .output().expect("run warpine");
+            let out = run(&package);
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && !text.contains("FAIL") && text.contains("wap_hello: done 8/8"),
+                    "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
+            let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
+            assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
+            // Not a package: refused before anything runs.
+            let junk = dir.path().join("junk.wap");
+            std::fs::write(&junk, b"not a zip").unwrap();
+            let out = run(&junk);
+            assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("not a package"),
+                    "{}", String::from_utf8_lossy(&out.stderr));
+        }
         let listed = Command::new(wap).arg("list").arg(&package).output().expect("wap list");
         let listed = String::from_utf8_lossy(&listed.stdout);
         assert!(["WAP.TOML", "WAP_HELLO.EXE", "LIB/WAPGREET.DLL", "3 entries"].iter().all(|w| listed.contains(w)), "{listed}");

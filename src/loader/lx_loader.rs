@@ -12,6 +12,53 @@ use std::path::Path;
 use std::sync::Arc;
 use log::{debug, info, warn};
 
+/// The largest module Warpine reads into memory from a drive without a
+/// host file (a package, ADR-0165).
+pub(crate) const MAX_DRIVE_MODULE: usize = 64 * 1024 * 1024;
+
+/// A reader of a module's file.
+pub(crate) trait ModuleReader: Read + Seek {}
+impl<T: Read + Seek> ModuleReader for T {}
+
+/// Where a module's file lies: a host file (a drive's directory, or beside
+/// a program given by host path), or a file only a drive serves, by its
+/// OS/2 path (a package mounted as a folder, ADR-0165 step 2b).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum ModuleFile {
+    Host(String),
+    Drive(String),
+}
+
+impl ModuleFile {
+    /// The host path, for a host file.
+    pub(crate) fn host(&self) -> Option<&str> {
+        match self { ModuleFile::Host(p) => Some(p), ModuleFile::Drive(_) => None }
+    }
+
+    /// Open the file: a host file directly, a drive's file read whole
+    /// through its backend (at most [`MAX_DRIVE_MODULE`] bytes).
+    pub(crate) fn open(&self, shared: &super::SharedState) -> io::Result<Box<dyn ModuleReader>> {
+        match self {
+            ModuleFile::Host(p) => Ok(Box::new(File::open(p)?)),
+            ModuleFile::Drive(p) => {
+                let data = shared.drive_mgr.lock_or_recover().read_whole_file(p, MAX_DRIVE_MODULE)
+                    .map_err(|e| io::Error::new(io::ErrorKind::NotFound, format!("{p}: {e}")))?;
+                Ok(Box::new(io::Cursor::new(data)))
+            }
+        }
+    }
+}
+
+impl std::fmt::Display for ModuleFile {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self { ModuleFile::Host(p) | ModuleFile::Drive(p) => f.write_str(p) }
+    }
+}
+
+impl From<&str> for ModuleFile {
+    fn from(host: &str) -> ModuleFile { ModuleFile::Host(host.to_string()) }
+}
+
 /// Whether `module` (upper case) is built in: handled by the API thunks,
 /// never loaded from a drive. The modules with an ordinal base are exactly
 /// these, so `module_base` is the one list.
@@ -91,7 +138,7 @@ impl super::Loader {
         Arc::clone(&self.shared)
     }
 
-    pub fn load<P: AsRef<Path>>(&mut self, lx_file: &LxFile, path: P) -> io::Result<()> {
+    pub(crate) fn load(&mut self, lx_file: &LxFile, path: &ModuleFile) -> io::Result<()> {
         // A program starts in its entry object, on its stack object: both
         // must be objects of the file (the parser lets 0 through, which a
         // DLL may have), or `setup_guest` could not index them.
@@ -113,7 +160,7 @@ impl super::Loader {
             .filter(|o| o.flags & OBJ_RESOURCE == 0)
             .map(|o| (o.base_address, o.size, o.page_count)).collect();
         check_exe_objects(&extents).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
-        let mut file = File::open(&path)?;
+        let mut file = path.open(&self.shared)?;
         let data_pages_base = lx_file.header.data_pages_offset as u64;
         // The program's objects at their base addresses, resource objects
         // where the allocator puts them.
@@ -135,7 +182,8 @@ impl super::Loader {
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             dlls.exe_objects = lx_file.object_table.iter().zip(&object_bases).map(|(o, &b)| (b, o.size)).collect();
-            dlls.exe_name = path.as_ref().file_stem().map(|s| s.to_string_lossy().to_ascii_uppercase()).unwrap_or_default();
+            let name = match path { ModuleFile::Host(p) | ModuleFile::Drive(p) => p.rsplit(['/', '\\']).next().unwrap_or(p) };
+            dlls.exe_name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
         }
 
         for (i, obj) in lx_file.object_table.iter().enumerate() {
@@ -326,7 +374,7 @@ impl super::Loader {
     /// pages are mapped, fixups applied, and the result registered in `dll_mgr`.
     ///
     /// Returns the HMODULE handle on success.
-    pub fn load_dll(&self, dll_name: &str, dll_path: &str) -> Result<u32, String> {
+    pub(crate) fn load_dll(&self, dll_name: &str, dll_path: &ModuleFile) -> Result<u32, String> {
         self.load_dll_impl(dll_name, dll_path, &mut HashSet::new())
     }
 
@@ -334,9 +382,8 @@ impl super::Loader {
     /// currently on the call stack, used to break import cycles.
     /// Read DLL `dll_path`'s pages from its file into its objects at
     /// `object_bases`.
-    fn load_dll_pages(&self, lx_file: &LxFile, object_bases: &[u32], dll_path: &str) -> Result<(), String> {
-        let mut file = File::open(dll_path)
-            .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
+    fn load_dll_pages(&self, lx_file: &LxFile, object_bases: &[u32], file: &mut dyn ModuleReader,
+                      dll_path: &ModuleFile) -> Result<(), String> {
         let data_pages_base = lx_file.header.data_pages_offset as u64;
         for (i, obj) in lx_file.object_table.iter().enumerate() {
             let base = object_bases[i];
@@ -364,7 +411,7 @@ impl super::Loader {
     fn load_dll_impl(
         &self,
         dll_name: &str,
-        dll_path: &str,
+        dll_path: &ModuleFile,
         loading: &mut HashSet<String>,
     ) -> Result<u32, String> {
         let dll_name_upper = dll_name.to_ascii_uppercase();
@@ -382,7 +429,9 @@ impl super::Loader {
         info!("DLL load: '{}' from '{}'", dll_name_upper, dll_path);
 
         // 1. Parse the DLL LX file
-        let lx_file = LxFile::open(dll_path)
+        let mut file = dll_path.open(&self.shared)
+            .map_err(|e| format!("Cannot open DLL '{}': {}", dll_path, e))?;
+        let lx_file = LxFile::parse(&mut file)
             .map_err(|e| format!("Failed to parse DLL '{}': {}", dll_path, e))?;
 
         // Verify it is a library
@@ -419,7 +468,7 @@ impl super::Loader {
 
         // 3. Load pages into guest memory; on an error the objects go back
         //    (code review 2026-12-04: each failed attempt lost them).
-        if let Err(e) = self.load_dll_pages(&lx_file, &object_bases, dll_path) {
+        if let Err(e) = self.load_dll_pages(&lx_file, &object_bases, &mut file, dll_path) {
             self.free_module_objects(object_bases);
             return Err(e);
         }
@@ -480,7 +529,10 @@ impl super::Loader {
         let object_bases_for_res = object_bases.clone();
 
         // 7. Register in dll_mgr, with its OS/2 path (DosQueryModuleName).
-        let os2_path = self.dll_os2_path(&dll_name_upper, dll_path);
+        let os2_path = match dll_path {
+            ModuleFile::Host(host) => self.dll_os2_path(&dll_name_upper, host),
+            ModuleFile::Drive(path) => path.clone(),
+        };
         let handle = {
             let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();
             let handle = dll_mgr.alloc_handle();
@@ -496,7 +548,7 @@ impl super::Loader {
                 is_builtin: false,
             });
             dll_mgr.set_module_path(handle, os2_path);
-            dll_mgr.set_host_file(handle, std::path::PathBuf::from(dll_path));
+            if let Some(host) = dll_path.host() { dll_mgr.set_host_file(handle, std::path::PathBuf::from(host)); }
             // Its _DLL_InitTerm runs after those of the modules it imports
             // (loaded above): at process start, or in DosLoadModule.
             if let Some(entry) = initterm_addr { dll_mgr.add_pending_init(handle, entry); }
@@ -528,22 +580,30 @@ impl super::Loader {
     /// an OS/2 path (`C:\DIR\X.DLL`) is resolved through the drives,
     /// inside their directories only, and names the module by its file's
     /// base name.
-    pub fn find_module_file(&self, name: &str) -> Option<(String, String)> {
+    pub(crate) fn find_module_file(&self, name: &str) -> Option<(String, ModuleFile)> {
         if is_plain_module_name(name) {
             return self.find_dll_path(name).map(|p| (name.to_string(), p));
         }
         if name.len() > 260 || name.chars().any(|c| c.is_control()) { return None; }
-        let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(name)?;
-        if !host.is_file() { return None; }
-        let file = name.rsplit(['\\', '/', ':']).next().filter(|f| !f.is_empty())?;
-        let module = file.split('.').next().filter(|m| !m.is_empty())?.to_ascii_uppercase();
-        Some((module, host.to_string_lossy().into_owned()))
+        let file = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            match dm.resolve_to_host_path(name) {
+                Some(host) => host.is_file().then(|| ModuleFile::Host(host.to_string_lossy().into_owned()))?,
+                // A file only the drive serves (a package's).
+                None if dm.is_file_path(name) => ModuleFile::Drive(dm.qualified_name(name).ok()?),
+                None => return None,
+            }
+        };
+        let base = name.rsplit(['\\', '/', ':']).next().filter(|f| !f.is_empty())?;
+        let module = base.split('.').next().filter(|m| !m.is_empty())?.to_ascii_uppercase();
+        Some((module, file))
     }
 
     /// Search for a DLL by module name (ADR-0092), in this order:
+    /// 0. for a package's program, the package's DLLs (ADR-0165, item 3);
     /// 1. BEGINLIBPATH (`DosSetExtLIBPATH`);
-    /// 2. the running program's own directory (Warpine's: OS/2 finds it
-    ///    only through a LIBPATH entry);
+    /// 2. the running program's own directory on the host (Warpine's: OS/2
+    ///    finds it only through a LIBPATH entry);
     /// 3. CONFIG.SYS's `LIBPATH=` (else `C:\OS2\DLL`), `.` being the
     ///    current directory;
     /// 4. ENDLIBPATH.
@@ -552,7 +612,7 @@ impl super::Loader {
     /// drive, `..` or a control character is not (it would reach outside
     /// these directories on the host). The directories are OS/2 paths,
     /// resolved through the drives, so none leads outside them.
-    pub fn find_dll_path(&self, dll_name: &str) -> Option<String> {
+    pub(crate) fn find_dll_path(&self, dll_name: &str) -> Option<ModuleFile> {
         if !is_plain_module_name(dll_name) {
             log::warn!("module name {dll_name:?} is not a plain name; not searched");
             return None;
@@ -562,14 +622,22 @@ impl super::Loader {
         let file = format!("{stem}.DLL");
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
 
+        // A package's program: the package first, by file name anywhere in
+        // it (ADR-0165, item 3).
+        if let Some(p) = self.shared.package_dlls.lock_or_recover().get(stem) {
+            return Some(ModuleFile::Drive(p.clone()));
+        }
+
         let begin = self.shared.begin_libpath.lock_or_recover().clone();
         if let Some(p) = self.find_in_os2_dirs(begin.split(';'), &file) { return Some(p); }
 
-        // The program's own directory, on the host.
-        if let Some(exe_dir) = exe_dir(&self.shared.exe_name.lock_or_recover()) {
+        // The program's own directory, on the host (a package's program has
+        // no host directory: it found its own DLLs above).
+        let packaged = self.shared.exe_drive_path.lock_or_recover().is_some();
+        if let Some(exe_dir) = exe_dir(&self.shared.exe_name.lock_or_recover()).filter(|_| !packaged) {
             for fname in [file.to_ascii_lowercase(), file.clone()] {
                 let p = format!("{exe_dir}/{fname}");
-                if Path::new(&p).is_file() { return Some(p); }
+                if Path::new(&p).is_file() { return Some(ModuleFile::Host(p)); }
             }
         }
 
@@ -581,18 +649,23 @@ impl super::Loader {
         self.find_in_os2_dirs(end.split(';'), &file)
     }
 
-    /// The host path of `file` in the first of the OS/2 directories `dirs`
-    /// that holds it (names matched as the drives match them); blank and
-    /// over-long entries are skipped.
-    fn find_in_os2_dirs<'a>(&self, dirs: impl IntoIterator<Item = &'a str>, file: &str) -> Option<String> {
+    /// `file` in the first of the OS/2 directories `dirs` that holds it
+    /// (names matched as the drives match them): its host file, or its
+    /// OS/2 path when only the drive serves it (a package's folder);
+    /// blank and over-long entries are skipped.
+    fn find_in_os2_dirs<'a>(&self, dirs: impl IntoIterator<Item = &'a str>, file: &str) -> Option<ModuleFile> {
         let dm = self.shared.drive_mgr.lock_or_recover();
         dirs.into_iter().map(str::trim)
             .filter(|d| !d.is_empty() && d.len() <= super::config_sys::MAX_LIBPATH_DIR)
             .take(super::config_sys::MAX_LIBPATH_ENTRIES)
             .find_map(|d| {
                 let sep = if d.ends_with(['\\', '/', ':']) { "" } else { "\\" };
-                let host = dm.resolve_to_host_path(&format!("{d}{sep}{file}"))?;
-                host.is_file().then(|| host.to_string_lossy().into_owned())
+                let path = format!("{d}{sep}{file}");
+                match dm.resolve_to_host_path(&path) {
+                    Some(host) => host.is_file().then(|| ModuleFile::Host(host.to_string_lossy().into_owned())),
+                    None if dm.is_file_path(&path) => dm.qualified_name(&path).ok().map(ModuleFile::Drive),
+                    None => None,
+                }
             })
     }
 }
@@ -668,7 +741,7 @@ mod tests {
             a
         };
         let before = probe();
-        assert!(l.load_dll("BROKEN", path.to_str().unwrap()).is_err());
+        assert!(l.load_dll("BROKEN", &path.to_str().unwrap().into()).is_err());
         assert_eq!(probe(), before, "the objects were given back");
     }
 
@@ -722,10 +795,10 @@ mod tests {
             bad.header.eip_object = eip;
             bad.header.esp_object = esp;
             let mut loader = Loader::new_mock();
-            let err = loader.load(&bad, path).expect_err("refused");
+            let err = loader.load(&bad, &path.into()).expect_err("refused");
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
         }
-        assert!(Loader::new_mock().load(&lx, path).is_ok());
+        assert!(Loader::new_mock().load(&lx, &path.into()).is_ok());
     }
 
     /// Load noinit.dll (samples/dll_noinit) with the mock loader; its 3 exports are registered by ordinal and by name.
@@ -738,7 +811,7 @@ mod tests {
         // Give exe_name so find_dll_path has a directory to search
         *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
 
-        let handle = loader.load_dll("NOINIT", path).expect("load_dll failed");
+        let handle = loader.load_dll("NOINIT", &path.into()).expect("load_dll failed");
         assert!(handle > 0, "handle must be nonzero");
 
         let dll_mgr = loader.shared.dll_mgr.lock_or_recover();
@@ -825,7 +898,7 @@ mod tests {
         let l = crate::loader::Loader::new_mock();
         l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(HostDirBackend::new(c.path().to_path_buf()).unwrap()));
         *l.shared.exe_name.lock_or_recover() = exe.path().join("app.exe").to_string_lossy().into_owned();
-        let found = |name: &str| l.find_dll_path(name)
+        let found = |name: &str| l.find_dll_path(name).map(|p| p.to_string())
             .map(|p| p.strip_prefix(&*c.path().to_string_lossy()).map(str::to_string).unwrap_or(p));
 
         assert_eq!(found("LIB").as_deref(), Some("/libb/Lib.dll"), "LIBPATH, names matched as on drive C");
@@ -854,7 +927,49 @@ mod tests {
         std::fs::write(c.path().join("OS2/DLL/SYS.DLL"), b"x").unwrap();
         let l = crate::loader::Loader::new_mock();
         l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(HostDirBackend::new(c.path().to_path_buf()).unwrap()));
-        assert!(l.find_dll_path("SYS").is_some_and(|p| p.ends_with("OS2/DLL/SYS.DLL")));
+        assert!(l.find_dll_path("SYS").is_some_and(|p| p.to_string().ends_with("OS2/DLL/SYS.DLL")));
+    }
+
+    /// A package's program (ADR-0165, step 2b): its DLLs are found in the
+    /// package first, anywhere in it, before LIBPATH's, and load from the
+    /// package through the drive; `DosQueryModuleName` names them there,
+    /// and the program by its path in the package.
+    #[test]
+    fn a_package_programs_dlls_load_from_the_package() {
+        use crate::loader::vfs_hostdir::HostDirBackend;
+        use super::ModuleFile;
+        let Ok(dll) = std::fs::read("samples/dll_noinit/noinit.dll") else { return };
+        let manifest = crate::wap::manifest::template("org.example.noinit", "NoInit", "APP.EXE");
+        let files: Vec<(String, Vec<u8>)> = [("WAP.TOML", manifest.as_bytes()), ("APP.EXE", b"MZ"), ("LIB/X/NoInit.dll", &dll[..])]
+            .iter().map(|(n, d)| (n.to_string(), d.to_vec())).collect();
+        let c = tempfile::TempDir::new().unwrap();
+        // A NOINIT.DLL on LIBPATH too: the package's comes first.
+        std::fs::create_dir_all(c.path().join("OS2/DLL")).unwrap();
+        std::fs::write(c.path().join("OS2/DLL/NOINIT.DLL"), b"not this one").unwrap();
+        let l = Loader::new_mock();
+        let package = {
+            let mut dm = l.shared.drive_mgr.lock_or_recover();
+            dm.mount(2, Box::new(HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+            crate::loader::vfs_package::mount_package(&mut dm, crate::wap::zip::write(&files).unwrap()).unwrap()
+        };
+        let packaged = "C:\\WARPINE\\PACKAGES\\org.example.noinit\\LIB\\X\\NoInit.dll";
+        let on_libpath = c.path().join("OS2/DLL/NOINIT.DLL").to_string_lossy().into_owned();
+        assert_eq!(l.find_dll_path("NOINIT"), Some(ModuleFile::Host(on_libpath)), "not a package's program: LIBPATH");
+        *l.shared.exe_name.lock_or_recover() = "/somewhere/app.wap".to_string();
+        *l.shared.exe_drive_path.lock_or_recover() = Some(package.program.clone());
+        *l.shared.package_dlls.lock_or_recover() = package.dlls;
+        let found = l.find_dll_path("noinit.dll").expect("found in the package");
+        assert_eq!(found, ModuleFile::Drive(packaged.to_string()));
+        assert_eq!(l.find_module_file(packaged), Some(("NOINIT".to_string(), found.clone())), "by its OS/2 path too");
+
+        let handle = l.load_dll("NOINIT", &found).expect("loads from the package");
+        let dlls = l.shared.dll_mgr.lock_or_recover();
+        assert_eq!(dlls.find_by_handle(handle).map(|d| d.exports_by_ordinal.len()), Some(3));
+        assert_eq!(dlls.module_path(handle), Some(packaged));
+        assert!(dlls.loaded_files().is_empty(), "no host file to give a debugger");
+        drop(dlls);
+        assert_eq!(l.os2_exe_path(), "C:\\WARPINE\\PACKAGES\\org.example.noinit\\APP.EXE");
+        assert!(l.load_dll("GONE", &ModuleFile::Drive("C:\\WARPINE\\PACKAGES\\org.example.noinit\\GONE.DLL".into())).is_err());
     }
 
     /// An EXE's objects must lie in the program area and not overlap
@@ -899,7 +1014,7 @@ mod tests {
         l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
         let (module, path) = l.find_module_file("C:\\LIBS\\GREETER.DLL").expect("found through drive C");
         assert_eq!(module, "GREETER");
-        assert!(path.ends_with("libs/Greeter.DLL"), "{path}");
+        assert!(path.host().is_some_and(|p| p.ends_with("libs/Greeter.DLL")), "{path}");
         assert_eq!(l.find_module_file("C:\\LIBS\\NONE.DLL"), None);
         assert_eq!(l.find_module_file("C:\\LIBS"), None, "a directory");
         let up = format!("C:\\..\\{}\\evil.dll", outside.path().file_name().unwrap().to_string_lossy());
@@ -932,8 +1047,8 @@ mod tests {
         let loader = Loader::new_mock();
         *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
 
-        let h1 = loader.load_dll("NOINIT", path).expect("first load");
-        let h2 = loader.load_dll("NOINIT", path).expect("second load");
+        let h1 = loader.load_dll("NOINIT", &path.into()).expect("first load");
+        let h2 = loader.load_dll("NOINIT", &path.into()).expect("second load");
         assert_eq!(h1, h2, "same handle on second load");
 
         let dll_mgr = loader.shared.dll_mgr.lock_or_recover();
@@ -950,8 +1065,8 @@ mod tests {
         let loader = Loader::new_mock();
         *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
 
-        let h = loader.load_dll("NOINIT", path).expect("load");
-        let h2 = loader.load_dll("NOINIT", path).expect("second load"); // refcount = 2
+        let h = loader.load_dll("NOINIT", &path.into()).expect("load");
+        let h2 = loader.load_dll("NOINIT", &path.into()).expect("second load"); // refcount = 2
         assert_eq!(h, h2);
 
         // First free: refcount drops to 1, DLL still loaded
@@ -979,7 +1094,7 @@ mod tests {
         let loader = Loader::new_mock();
         *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
 
-        let handle = loader.load_dll("NOINIT", path).expect("load_dll failed");
+        let handle = loader.load_dll("NOINIT", &path.into()).expect("load_dll failed");
         let dll_mgr = loader.shared.dll_mgr.lock_or_recover();
         let dll = dll_mgr.find_by_handle(handle).unwrap();
         assert_eq!(dll.initterm_addr, None,

@@ -1,6 +1,6 @@
 # ADR-0165: Warpine Application Packages (`.WAP`)
 
-- **Status:** Accepted (2026-12-05; step 1 implemented 2026-12-05, see the addendum)
+- **Status:** Accepted (2026-12-05; steps 1, 2a, 2b and 3 implemented 2026-12-05, see the addenda)
 - **Date:** 2026-12-05
 - **Amends:** ADR-0150 (applications on drive C), ADR-0092 (`CONFIG.SYS` `LIBPATH`), ADR-0111 / ADR-0124 (the sandbox, now narrowed per application)
 - **Sources:** own design, modelled on Android's `.apk`, macOS's `.app` and Linux's AppImage; the [ZIP file format](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (PKWARE's APPNOTE); [TOML 1.0](https://toml.io/en/v1.0.0); Ed25519 ([RFC 8032](https://www.rfc-editor.org/rfc/rfc8032)); `doc/TODOs.md` ("Self-contained application bundles"; "Per-application permissions")
@@ -137,3 +137,16 @@ Unpacking a package into a host folder would avoid all of that, but item 1 decid
 - **Tests:** four unit tests: reads, listings, refusals; seeking and handles; a mount beside the drive's own files; the drive manager mounting on drive C.
 - **Step 2b, open:** reading modules through the VFS (programs, DLLs, resources, help and message files), a child started from a package mounting it too, and `warpine NAME.WAP` mounting the package at `C:\WARPINE\PACKAGES\<ID>` and starting its program.
 - **Warpine's own (unverified):** the error codes of the refusals, the read-only attribute and date, and the mount point made on the drive.
+
+## Addendum (2026-12-05): step 2b, running a package, and step 3, the DLL search
+
+`warpine NAME.WAP [arguments]` runs a package in place (item 1):
+- **Mounting:** Warpine reads the package (at most 1 GB, the reader's bound), checks its manifest and that its program is in it, and mounts it read-only at `C:\WARPINE\PACKAGES\<ID>` (`vfs_package::mount_package`, step 2a's folder). A file that is not a package, or one without its manifest or program, ends Warpine before anything runs.
+- **Modules without a host path:** the loader names a module's file as a host file or as an OS/2 path that only a drive serves (`lx_loader::ModuleFile`). The second is read whole through the drive's backend into memory (at most 64 MB, `DriveManager::read_whole_file`) and parsed and loaded from there: the program, its DLLs, DLLs a 16-bit process loads, and `DosLoadModule` by path. `DosQueryModuleName` names them by their paths in the package, and the program's command line (`argv[0]`) too.
+- **Step 3, the DLL search (item 3):** a package's program finds its DLLs in the package first, by file name anywhere in it (step 1's rule), then on BEGINLIBPATH, LIBPATH and ENDLIBPATH. Built-in modules are never searched for: the loader takes them before any search, so a package cannot replace one.
+- **Help libraries and message files** are read through the drives, so a package carries its own.
+- **The process** keeps the package's host file as its name, so a program starting its own name (as a shell does to run a copy of itself) starts the package again. It is confined without a host folder of its own: the package is in memory.
+- **Not yet:** a 16-bit (NE) program as a package's program; a child started from inside a package by its path there (`DosExecPgm`, `WinStartApp`: the child has to mount the package too); REXX scripts, CMD batch files and other files Warpine reads by host path; package DLLs for the GDB stub, which takes host files.
+- **Tests:** two unit tests: `mount_package` (manifest, program, DLLs anywhere, whole-file reads with their limit, folders and missing files, packages without a manifest or program refused); a packaged DLL found before LIBPATH's, loaded from the package, named there, with no host file for a debugger. `samples/wap_hello` checks, run from its package, its and its DLL's names, `argv[0]`, its manifest read through drive C, and a new file and a delete refused (`ERROR_WRITE_PROTECT`); `wap_packages_built_by_gcc_and_clang_verify` runs it from the package built by GCC and by clang, checks the mount point stays empty on the host, and that a file that is not a package is refused.
+- **Warpine's own (unverified):** the mount point and its folder made on the host drive; the 64 MB limit for a module read from a package; the package searched before BEGINLIBPATH, built-in modules still first; the process named by the package's file; help and message files now opened through the drive with its sharing rules.
+

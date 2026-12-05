@@ -33,6 +33,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
 use crate::ne::NeFile;
+use super::lx_loader::ModuleFile;
 use std::cell::RefCell;
 use std::collections::HashMap;
 
@@ -177,7 +178,8 @@ impl super::Loader {
             }
         }
         let path = self.find_dll_path(&stem).ok_or((ERROR_FILE_NOT_FOUND, stem.clone()))?;
-        let ne = match NeFile::open(&path) {
+        let mut file = path.open(&self.shared).map_err(|_| (ERROR_FILE_NOT_FOUND, stem.clone()))?;
+        let ne = match NeFile::parse(&mut file) {
             Ok(ne) if ne.header.is_dll() => ne,
             Ok(_) => return Err((ERROR_BAD_EXE_FORMAT, stem)),
             Err(_) => return self.load_lx_dll16(&stem, &path),
@@ -186,7 +188,6 @@ impl super::Loader {
 
         // A tile for each segment, its bytes from the file.
         let mut module = NeModule16::default();
-        let mut file = std::fs::File::open(&path).map_err(|_| (ERROR_FILE_NOT_FOUND, stem.clone()))?;
         for (i, seg) in ne.segment_table.iter().enumerate() {
             let Some(base) = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(TILE_SIZE) else {
                 self.drop_segments16(&module.segments);
@@ -227,7 +228,10 @@ impl super::Loader {
         // Registered before its relocations, so that a DLL importing this
         // one back finds it.
         let bases: Vec<u32> = module.segments.iter().map(|s| s.0).collect();
-        let os2_path = self.dll_os2_path(&stem, &path);
+        let os2_path = match &path {
+            ModuleFile::Host(host) => self.dll_os2_path(&stem, host),
+            ModuleFile::Drive(p) => p.clone(),
+        };
         let handle = {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             let handle = dlls.alloc_handle();
@@ -238,7 +242,7 @@ impl super::Loader {
                 ref_count: 1, initterm_addr: None, is_builtin: false,
             });
             dlls.set_module_path(handle, os2_path);
-            dlls.set_host_file(handle, std::path::PathBuf::from(&path));
+            if let Some(host) = path.host() { dlls.set_host_file(handle, std::path::PathBuf::from(host)); }
             handle
         };
         {
@@ -268,8 +272,10 @@ impl super::Loader {
     /// Load 32-bit DLL `stem` at `path` into a 16-bit process (ADR-0138):
     /// as a 32-bit program loads it; its `_DLL_InitTerm` (and those of the
     /// DLLs it loaded) run as 16-bit DLLs' initializations do.
-    fn load_lx_dll16(&self, stem: &str, path: &str) -> Result<u32, (u32, String)> {
-        if crate::lx::LxFile::open(path).is_err() { return Err((ERROR_BAD_EXE_FORMAT, stem.to_string())); }
+    fn load_lx_dll16(&self, stem: &str, path: &ModuleFile) -> Result<u32, (u32, String)> {
+        if path.open(&self.shared).and_then(crate::lx::LxFile::parse).is_err() {
+            return Err((ERROR_BAD_EXE_FORMAT, stem.to_string()));
+        }
         log::info!("32-bit DLL load into a 16-bit process: '{stem}' from '{path}'");
         let handle = self.load_dll(stem, path).map_err(|e| {
             log::warn!("{e}");
@@ -284,8 +290,8 @@ impl super::Loader {
 
     /// Read NE segment `i` of `ne` (in `file`) into the tile at `base`,
     /// zeroing the rest of the tile (it may hold an earlier user's bytes).
-    pub(crate) fn read_ne_segment(&self, file: &mut std::fs::File, ne: &NeFile, i: usize, base: u32) -> std::io::Result<()> {
-        use std::io::{Read, Seek, SeekFrom};
+    pub(crate) fn read_ne_segment(&self, file: &mut dyn super::lx_loader::ModuleReader, ne: &NeFile, i: usize, base: u32) -> std::io::Result<()> {
+        use std::io::SeekFrom;
         let seg = &ne.segment_table[i];
         let mut buf = vec![0u8; TILE_SIZE as usize];
         let len = seg.actual_data_length() as usize;

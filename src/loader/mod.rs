@@ -71,7 +71,7 @@ pub mod api_trace;
 pub mod api_registry;
 mod kvm_backend;
 mod guest_mem;
-mod lx_loader;
+pub(crate) mod lx_loader;
 mod ne_exec;
 mod descriptors;
 mod ring;
@@ -507,6 +507,14 @@ pub struct SharedState {
     pub startup: Mutex<inherit::StartupInfo>,
     /// Executable name as provided on the command line
     pub exe_name: Mutex<String>,
+    /// The program's OS/2 path when only a drive serves its file (a
+    /// package's program, ADR-0165 step 2b): its name for
+    /// `DosQueryModuleName` and its command line. `exe_name` is then the
+    /// package's host file.
+    pub exe_drive_path: Mutex<Option<String>>,
+    /// A package's program's own DLLs (ADR-0165, item 3): module name →
+    /// OS/2 path in the package, searched first.
+    pub package_dlls: Mutex<std::collections::HashMap<String, String>>,
     pub guest_mem: GuestMemory,
     /// The process's threads: running, ended, idle vCPUs (`threads.rs`).
     pub threads: threads::Threads,
@@ -702,6 +710,8 @@ impl Loader {
             pipe_sems: Default::default(),
             startup: Mutex::new(startup),
             exe_name: Mutex::new(String::new()),
+            exe_drive_path: Mutex::new(None),
+            package_dlls: Mutex::default(),
             guest_mem,
             threads: Default::default(),
             thread_slots: Default::default(),
@@ -836,6 +846,8 @@ impl Loader {
             pipe_sems:    Default::default(),
             startup:      Default::default(),
             exe_name:     Mutex::new(String::new()),
+            exe_drive_path: Mutex::new(None),
+            package_dlls: Mutex::default(),
             guest_mem,
             threads:      Default::default(),
             thread_slots: Default::default(),

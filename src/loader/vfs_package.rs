@@ -261,6 +261,69 @@ impl VfsBackend for PackageBackend {
 const MOUNT_SHIFT: u32 = 48;
 const MOUNT_MASK: u64 = (1 << MOUNT_SHIFT) - 1;
 
+/// The folder of drive C packages are mounted in, one folder per package
+/// named by its ID (ADR-0165, item 2; Warpine's own, unverified).
+pub const PACKAGES_FOLDER: &str = "WARPINE\\PACKAGES";
+/// The drive packages are mounted on (C:).
+const PACKAGES_DRIVE: u8 = 2;
+
+impl PackageBackend {
+    /// A package's manifest, read and checked (`WAP.TOML`).
+    pub fn manifest(&self) -> Result<crate::wap::manifest::Manifest, String> {
+        use crate::wap::manifest::{self, MANIFEST_NAME, MAX_MANIFEST};
+        let node = self.node(MANIFEST_NAME).filter(|n| n.size <= MAX_MANIFEST as u64)
+            .ok_or_else(|| format!("no {MANIFEST_NAME} in the package"))?;
+        let entry = node.entry.and_then(|i| self.entries.get(i)).ok_or_else(|| format!("{MANIFEST_NAME} is a folder"))?;
+        let bytes = zip::read_entry(&self.data, entry).map_err(|e| format!("{MANIFEST_NAME}: {e}"))?;
+        let text = std::str::from_utf8(&bytes).map_err(|_| format!("{MANIFEST_NAME} is not UTF-8"))?;
+        manifest::parse(text).map_err(|e| e.to_string())
+    }
+}
+
+/// A package mounted for its program to run (ADR-0165, step 2b).
+#[derive(Debug)]
+pub struct MountedPackage {
+    pub manifest: crate::wap::manifest::Manifest,
+    /// The program's OS/2 path (`C:\WARPINE\PACKAGES\<ID>\PROG.EXE`).
+    pub program: String,
+    /// The package's DLLs, found by file name anywhere in it (item 3; one
+    /// per module name, as `wap build` holds): module name (upper case,
+    /// no `.DLL`) → OS/2 path.
+    pub dlls: HashMap<String, String>,
+}
+
+impl PackageBackend {
+    /// The package's DLLs by module name, each at its path in the package
+    /// (`/` between parts); the first of two of one name.
+    fn dlls(&self) -> HashMap<String, String> {
+        let mut dlls = HashMap::new();
+        for e in self.entries.iter().filter(|e| !e.is_dir()) {
+            let file = e.name.rsplit('/').next().unwrap_or(&e.name);
+            if zip::fold(file).ends_with(".DLL") {
+                dlls.entry(crate::wap::imports::module_key(file)).or_insert_with(|| e.name.clone());
+            }
+        }
+        dlls
+    }
+}
+
+/// Mount package `data` on drive C at `C:\WARPINE\PACKAGES\<ID>` (ADR-0165,
+/// step 2b): read and check its manifest, then mount it read-only.
+pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>) -> Result<MountedPackage, String> {
+    let backend = PackageBackend::new(data).map_err(|e| format!("not a package: {e}"))?;
+    let manifest = backend.manifest()?;
+    let program = crate::wap::manifest::package_path(&manifest.program);
+    if backend.node(&program).is_none_or(|n| n.entry.is_none()) {
+        return Err(format!("the package's program {} is not in it", manifest.program));
+    }
+    let point = format!("{PACKAGES_FOLDER}\\{}", manifest.id);
+    let os2 = |p: &str| format!("C:\\{point}\\{}", p.replace('/', "\\"));
+    let dlls = backend.dlls().into_iter().map(|(k, p)| (k, os2(&p))).collect();
+    dm.mount_folder(PACKAGES_DRIVE, &point, Box::new(backend))
+        .map_err(|e| format!("cannot mount the package at C:\\{point}: {e}"))?;
+    Ok(MountedPackage { program: os2(&program), manifest, dlls })
+}
+
 /// A drive's backend with read-only folders mounted into its tree.
 pub struct MountedBackend {
     base: Box<dyn VfsBackend>,
@@ -574,5 +637,46 @@ mod tests {
         let (drive, rel) = dm.resolve_path("C:\\OWN.TXT").unwrap();
         assert!(dm.backend(drive).unwrap().query_path_info(&rel, 1).is_ok());
         assert_eq!(dm.mount_folder(7, "X", Box::new(PackageBackend::new(package()).unwrap())).unwrap_err(), Os2Error::INVALID_DRIVE);
+    }
+
+    /// `warpine NAME.WAP`'s mount (ADR-0165, step 2b): the manifest read,
+    /// the program's OS/2 path, the DLLs found anywhere in the package;
+    /// files read whole through the drive, host or package, within a
+    /// limit; a package without its manifest or program refused.
+    #[test]
+    fn a_package_mounts_for_its_program() {
+        use crate::loader::vfs::DriveManager;
+        use crate::wap::manifest::template;
+        let pack = |files: &[(&str, &[u8])]| zip::write(&files.iter().map(|(n, d)| (n.to_string(), d.to_vec())).collect::<Vec<_>>()).unwrap();
+        let manifest = template("org.example.hello", "Hello", "BIN\\HELLO.EXE");
+        let good = pack(&[("WAP.TOML", manifest.as_bytes()), ("BIN/HELLO.EXE", b"MZ hello"), ("LIB/GREET.DLL", b"g"),
+                          ("LIB/More/other.dll", b"o")]);
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::write(dir.path().join("OWN.TXT"), b"own").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+
+        let p = mount_package(&mut dm, good).unwrap();
+        assert_eq!(p.manifest.id, "org.example.hello");
+        assert_eq!(p.program, "C:\\WARPINE\\PACKAGES\\org.example.hello\\BIN\\HELLO.EXE");
+        assert_eq!(p.dlls.get("GREET").map(String::as_str), Some("C:\\WARPINE\\PACKAGES\\org.example.hello\\LIB\\GREET.DLL"));
+        assert_eq!(p.dlls.get("OTHER").map(String::as_str), Some("C:\\WARPINE\\PACKAGES\\org.example.hello\\LIB\\More\\other.dll"));
+        assert_eq!(p.dlls.len(), 2);
+
+        assert_eq!(dm.read_whole_file(&p.program, 100).unwrap(), b"MZ hello");
+        assert_eq!(dm.read_whole_file("c:\\warpine\\packages\\ORG.EXAMPLE.HELLO\\lib\\greet.dll", 100).unwrap(), b"g");
+        assert_eq!(dm.read_whole_file(&p.program, 3).unwrap_err(), Os2Error::NOT_ENOUGH_MEMORY);
+        assert!(dm.read_whole_file("C:\\WARPINE\\PACKAGES\\org.example.hello\\LIB", 100).is_err(), "a folder");
+        assert_eq!(dm.read_whole_file("C:\\OWN.TXT", 100).unwrap(), b"own", "the drive's own files too");
+        assert!(dm.is_file_path(&p.program) && dm.is_file_path("C:\\OWN.TXT"));
+        assert!(!dm.is_file_path("C:\\WARPINE\\PACKAGES\\org.example.hello\\BIN") && !dm.is_file_path("C:\\NONE"));
+
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let no_manifest = pack(&[("BIN/HELLO.EXE", b"MZ")]);
+        assert!(mount_package(&mut dm, no_manifest).unwrap_err().contains("WAP.TOML"));
+        let no_program = pack(&[("WAP.TOML", manifest.as_bytes())]);
+        assert!(mount_package(&mut dm, no_program).unwrap_err().contains("HELLO.EXE"));
+        assert!(mount_package(&mut dm, b"not a zip".to_vec()).unwrap_err().starts_with("not a package"));
     }
 }

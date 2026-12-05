@@ -96,6 +96,12 @@ fn detect_format(path: &str) -> Result<ExeFormat, String> {
 #[derive(PartialEq, Eq)]
 enum ExeFormat { LX, NE }
 
+/// Whether `path` names a Warpine Application Package (ADR-0165): its
+/// extension is `.WAP`, in any case.
+fn is_package(path: &str) -> bool {
+    std::path::Path::new(path).extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
+}
+
 /// The switch that prints [`license_notices`].
 const LICENSES_SWITCH: &str = "--licenses";
 /// `warpine --inf-toc <file>`: an INF / HLP file's title and table of
@@ -382,6 +388,10 @@ fn main() {
         }
     }
 
+    if is_package(file_path) {
+        run_package(file_path, gdb_port, &remaining_args[1..]);
+        return;
+    }
     let format = match detect_format(file_path) {
         Ok(f) => f,
         Err(e) => {
@@ -652,9 +662,60 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 
     info!("Initializing KVM loader...");
 
-    let mut loader = loader::Loader::new();
+    let loader = loader::Loader::new();
     join_thread_session(&loader);
     confine(&loader, Some(std::path::Path::new(file_path)));
+    // Set first: the DLLs the program imports are looked for beside it.
+    *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
+    run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb_port, args);
+}
+
+/// The largest package `warpine NAME.WAP` reads (the packages' own limit,
+/// ADR-0165).
+const MAX_PACKAGE: u64 = wap::zip::MAX_TOTAL_SIZE;
+
+/// `warpine NAME.WAP` (ADR-0165, step 2b): mount the package read-only at
+/// `C:\WARPINE\PACKAGES\<ID>` and run its program from there, in place.
+/// The program and the package's DLLs are read through the drive; the
+/// process's name is the package's host file, so a copy of the program
+/// starts the package again.
+fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
+    use std::io::Read;
+    let fail = |e: String| -> ! {
+        eprintln!("warpine: {file_path}: {e}");
+        std::process::exit(1);
+    };
+    let mut data = Vec::new();
+    std::fs::File::open(file_path).and_then(|f| f.take(MAX_PACKAGE + 1).read_to_end(&mut data))
+        .unwrap_or_else(|e| fail(e.to_string()));
+    if data.len() as u64 > MAX_PACKAGE { fail("the package is too large".into()); }
+
+    let loader = loader::Loader::new();
+    let package = loader::vfs_package::mount_package(&mut loader.shared.drive_mgr.lock_or_recover(), data)
+        .unwrap_or_else(|e| fail(e));
+    let program = package.program;
+    info!("package {} {}: {}", package.manifest.id, package.manifest.version, program);
+    *loader.shared.package_dlls.lock_or_recover() = package.dlls;
+    let image = loader.shared.drive_mgr.lock_or_recover()
+        .read_whole_file(&program, loader::lx_loader::MAX_DRIVE_MODULE)
+        .unwrap_or_else(|e| fail(format!("{program}: {e}")));
+    // 32-bit programs only: a 16-bit one in a package is not run yet.
+    let lx_file = lx::LxFile::parse(std::io::Cursor::new(image))
+        .unwrap_or_else(|e| fail(format!("{program} is not a 32-bit OS/2 program: {e}")));
+    loader::paging::set_nx_enforced(loader::paging::nx_setting(std::env::var(loader::paging::NX_ENV).ok().as_deref()));
+
+    join_thread_session(&loader);
+    // The package is in memory: the program needs no host folder of its own.
+    confine(&loader, None);
+    *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
+    *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
+    run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Drive(program), gdb_port, args);
+}
+
+/// Run a loaded 32-bit program, `module` being its file: as a PM program
+/// on the desktop, a VIO program in its window, or headless.
+fn run_lx_program(mut loader: loader::Loader, lx_file: lx::LxFile, module: loader::lx_loader::ModuleFile,
+                  gdb_port: Option<u16>, args: &[&str]) {
     set_host_args(&loader, args);
 
     // Attach GDB stub if --gdb was requested.
@@ -670,9 +731,7 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     let is_pm = loader.is_pm_app(&lx_file);
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
-    // Set first: the DLLs the program imports are looked for beside it.
-    *shared.exe_name.lock_or_recover() = file_path.to_string();
-    if let Err(e) = loader.load(&lx_file, file_path) {
+    if let Err(e) = loader.load(&lx_file, &module) {
         eprintln!("Failed to load executable: {}", e);
         std::process::exit(1);
     }
@@ -726,7 +785,8 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
             // A VIO program on a terminal: in a window on the PM desktop or
             // in the separate text window, as the module flags and
             // WARPINE_VIO say; the VCPU runs on a worker thread.
-            let exe_title = file_path.rsplit('/').next().unwrap_or(file_path);
+            let path = module.to_string();
+            let exe_title = path.rsplit(['/', '\\']).next().unwrap_or(&path);
             let title = format!("Warpine — {exe_title}");
             let app_type = lx_file.header.app_type();
             let loader = Arc::new(loader);

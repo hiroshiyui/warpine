@@ -56,7 +56,7 @@ _Screenshots captured from uncommitted changes on top of `b931378` on 2026-12-04
 - **SOM and the Workplace Shell:** the SOM kernel (`SOM.DLL`: classes, metaclasses, [dynamic dispatch](doc/adr/0126-som-dynamic-dispatch.md), [TypeCodes](doc/adr/0128-som-typecodes.md), the [Interface Repository](doc/adr/0145-som-interface-repository.md); [ADR-0059](doc/adr/0059-som-runtime-kernel.md)) and the [Workplace Shell classes](doc/adr/0129-wps-classes-in-the-sdk.md) as SDK libraries: [objects in the user profile](doc/adr/0130-workplace-objects-created-through-the-profile.md), file and folder objects, folder views, pop-up menus, programs and associations, shadows, drag and drop, help, [Settings notebooks](doc/adr/0144-settings-notebooks.md) with the File pages and a drive's Details page, the Drives folder, a class registry, abstract objects kept in their folders, and a [Workplace Shell process](doc/adr/0162-workplace-shell-process.md) holding the session's objects, started on demand, through which programs open, move, copy and shadow objects. The Workplace Shell is Warpine's file manager.
 - **Multimedia and files:** `DosBeep` and MCI `waveaudio` through SDL3 audio; an HPFS-like VFS on host directories (case-insensitive names, extended attributes, locking), drive C: in `$XDG_DATA_HOME/warpine/drive_c`.
 - **Security:** a systemd scope per session, Landlock confinement and a seccomp filter per process, no-execute memory, supervisor-only system structures, read-only API thunks ([ADR-0111](doc/adr/0111-landlock-sandbox.md), 0113, 0116, 0124, 0131).
-- **Toolchains:** Open Watcom builds the test programs; GCC and clang build OS/2 programs through Warpine's SDK (`<os2.h>`, a C and C++ runtime, `os2rc`, `os2msg`, `somidl`, `lx-link`, GDB debugging at the source level; `wap` packs a program and its DLLs into a `.WAP` application package, ADR-0165); Rust guests through the `crates/`.
+- **Toolchains:** Open Watcom builds the test programs; GCC and clang build OS/2 programs through Warpine's SDK (`<os2.h>`, a C and C++ runtime, `os2rc`, `os2msg`, `somidl`, `lx-link`, GDB debugging at the source level; `wap` packs a program and its DLLs into a `.WAP` application package, which `warpine NAME.WAP` runs in place, ADR-0165); Rust guests through the `crates/`.
 - **Applications of its own:** the [Text Editor](apps/README.md) (`apps/textedit`, ADR-0148), with help panels, and the command-line tools `PING.EXE`, `HOSTNAME.EXE`, `HOST.EXE`, `FIND.EXE`, `SORT.EXE` and `MORE.EXE` (ADR-0152), installed on drive C by `make -C apps install` (ADR-0150).
 
 The [reference manual](doc/reference_manual.md) describes what each API does; the [compatibility chart](doc/compat/SOURCES.md) shows how much is there.
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2955 unit tests and 320 integration tests (these need /dev/kvm)
+cargo test                                  # 2957 unit tests and 320 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

@@ -111,6 +111,10 @@ impl super::Loader {
     /// drive it lies on (`C:\WARPINE\APPS\TEXTEDIT\TEXTEDIT.EXE`, ADR-0150),
     /// else `C:\NAME.EXE`.
     pub(crate) fn os2_exe_path(&self) -> String {
+        // A package's program: its path in the package's folder (ADR-0165).
+        if let Some(path) = self.shared.exe_drive_path.lock_or_recover().clone() {
+            return path;
+        }
         let exe_name = self.shared.exe_name.lock_or_recover().clone();
         if exe_name.is_empty() {
             return String::from("C:\\APP.EXE");
@@ -140,7 +144,8 @@ impl super::Loader {
         let dll_dir = host.parent()
             .map(|p| if p.as_os_str().is_empty() { Path::new(".") } else { p })
             .and_then(|p| p.canonicalize().ok());
-        if !exe_name.is_empty() && exe_dir.is_some() && exe_dir == dll_dir {
+        let packaged = self.shared.exe_drive_path.lock_or_recover().is_some();
+        if !packaged && !exe_name.is_empty() && exe_dir.is_some() && exe_dir == dll_dir {
             let exe = self.os2_exe_path();
             let dir = exe.rsplit_once('\\').map_or("C:", |(d, _)| d);
             return format!("{dir}\\{file}");

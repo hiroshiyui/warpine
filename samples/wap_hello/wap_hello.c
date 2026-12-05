@@ -3,7 +3,10 @@
  * wap_hello.c - the program of a Warpine Application Package (ADR-0165):
  * `make package` puts it, WAPGREET.DLL (in LIB/) and pkg/WAP.TOML into
  * wap_hello.wap with `wap build`. Run on its own, with the DLL beside it,
- * it checks the DLL answers.
+ * it checks the DLL answers. Run from its package with the argument
+ * `package` (`warpine wap_hello.wap package`), it also checks it runs in
+ * place (step 2b): the program and its DLL are named by their paths in the
+ * package's folder, its files read there, and the folder refuses changes.
  */
 #include <os2.h>
 #include <stdio.h>
@@ -21,10 +24,44 @@ static void check( const char *what, int ok )
     printf( "wap_hello: %s: %s\n", what, ok ? "ok" : "FAIL" );
 }
 
-int main( void )
+/* Where `wap_hello.wap` is mounted. */
+#define FOLDER "C:\\WARPINE\\PACKAGES\\org.warpine.samples.hello"
+
+static void check_package( const char *argv0 )
+{
+    PTIB tib;
+    PPIB pib;
+    HMODULE dll;
+    HFILE file;
+    ULONG action, got;
+    char name[ 260 ], text[ 512 ];
+
+    DosGetInfoBlocks( &tib, &pib );
+    check( "its command line names it there", strcmp( argv0, FOLDER "\\WAP_HELLO.EXE" ) == 0 );
+    check( "the program is in the package's folder",
+           DosQueryModuleName( pib->pib_hmte, sizeof( name ), name ) == NO_ERROR
+           && strcmp( name, FOLDER "\\WAP_HELLO.EXE" ) == 0 );
+    check( "its DLL came from the package's LIB folder",
+           DosQueryModuleHandle( "WAPGREET", &dll ) == NO_ERROR
+           && DosQueryModuleName( dll, sizeof( name ), name ) == NO_ERROR
+           && strcmp( name, FOLDER "\\LIB\\WAPGREET.DLL" ) == 0 );
+    check( "the package's manifest reads",
+           DosOpen( FOLDER "\\WAP.TOML", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_FAIL_IF_NEW | OPEN_ACTION_OPEN_IF_EXISTS,
+                    OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR
+           && DosRead( file, text, sizeof( text ) - 1, &got ) == NO_ERROR
+           && ( text[ got ] = '\0', strstr( text, "id = \"org.warpine.samples.hello\"" ) != NULL )
+           && DosClose( file ) == NO_ERROR );
+    check( "the package's folder refuses a new file",
+           DosOpen( FOLDER "\\NEW.TXT", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS,
+                    OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == ERROR_WRITE_PROTECT );
+    check( "and deleting its program", DosDelete( FOLDER "\\WAP_HELLO.EXE" ) == ERROR_WRITE_PROTECT );
+}
+
+int main( int argc, char *argv[] )
 {
     check( "the package's DLL greets", strcmp( WapGreet(), "Hello from WAPGREET.DLL" ) == 0 );
     check( "and adds", WapAdd( 40, 2 ) == 42 );
+    if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) check_package( argv[ 0 ] );
     printf( "wap_hello: done %d/%d\n", passed, total );
     return( passed == total ? 0 : 1 );
 }
