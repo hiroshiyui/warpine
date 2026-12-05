@@ -1297,6 +1297,12 @@ mod tests {
         assert_eq!(found("tool.cmd"), Some(("BIN/TOOL.CMD".into(), true)));
         assert_eq!(found("WORK\\TOOL"), Some(("WORK/TOOL.EXE".into(), false)), "a directory given");
         assert_eq!(found("NONE\\TOOL"), None, "only there");
+        // A package, .WAP, after .EXE and .CMD (ADR-0165 addendum).
+        for f in ["BIN/PKG.WAP", "BIN/TOOL.WAP", "BIN/ONLY.WAP"] { std::fs::write(drive.path().join(f), b"x").unwrap(); }
+        assert_eq!(found("pkg"), Some(("BIN/PKG.WAP".into(), false)), "a package along PATH");
+        assert_eq!(found("tool"), Some(("BIN/TOOL.EXE".into(), false)), "a program before a package");
+        assert_eq!(found("only"), Some(("BIN/ONLY.CMD".into(), true)), "a script before a package");
+        assert_eq!(found("tool.wap"), Some(("BIN/TOOL.WAP".into(), false)), "named with its extension");
         loader.shared.drive_mgr.lock_or_recover().set_current_dir("C:\\WORK").unwrap();
         assert_eq!(found("tool"), Some(("WORK/TOOL.EXE".into(), false)), "the current directory first");
         assert_eq!(found("bin"), None, "a directory is no program");

@@ -243,7 +243,7 @@ The prompt shows the current drive and directory: `[C:\path] `.
 Any token that is not a built-in is treated as a program name.
 - **A bare name** is looked for in the current directory, then in each directory of the `PATH` variable.
 - **A name with a drive or a directory** (`C:\BIN\TOOL`, `WORK\TOOL`) is looked for only there.
-- **Without an extension,** `.EXE` is tried before `.CMD`.
+- **Without an extension,** `.EXE` is tried before `.CMD`, and a package, `.WAP`, last (run as `warpine NAME.WAP`, ADR-0165 addendum).
 
 ```
 [C:\] hello

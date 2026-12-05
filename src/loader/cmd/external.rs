@@ -6,6 +6,9 @@
 
 use super::*;
 
+/// A package's extension (ADR-0165), tried after `.EXE` and `.CMD`.
+const PACKAGE_EXTENSION: &str = "WAP";
+
 /// How often a detached program is checked for its end.
 const DETACHED_POLL: Duration = Duration::from_millis(200);
 
@@ -40,7 +43,9 @@ impl CmdShell {
     /// Find the program or script `name` names: a name with a drive or a
     /// directory only there; a bare name in the current directory, then in
     /// each directory of `PATH`. Without an extension, `.EXE` is tried
-    /// before `.CMD`. Returns its host path and whether it is a script.
+    /// before `.CMD`, and a package, `.WAP`, last (ADR-0165 addendum: run
+    /// as `warpine NAME.WAP`, so a command-line tool can be a package).
+    /// Returns its host path and whether it is a script.
     pub(super) fn find_program(&self, name: &str) -> Option<(std::path::PathBuf, bool)> {
         self.find_program_with_name(name).map(|(path, script, _)| (path, script))
     }
@@ -53,7 +58,7 @@ impl CmdShell {
         let candidates: Vec<String> = if file.contains('.') {
             vec![name.to_string()]
         } else {
-            vec![format!("{name}.EXE"), format!("{name}.CMD")]
+            vec![format!("{name}.EXE"), format!("{name}.CMD"), format!("{name}.{PACKAGE_EXTENSION}")]
         };
         let mut dirs = vec![String::new()];
         if !has_dir {

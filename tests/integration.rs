@@ -3082,6 +3082,23 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             assert_eq!(std::fs::read(&note).ok().as_deref(), Some(&b"kept"[..]));
             let out = run(&package);
             assert!(String::from_utf8_lossy(&out.stdout).contains(done), "a second start");
+            // CMD.EXE starts a package by its bare name, found along PATH
+            // after .EXE and .CMD (ADR-0165 addendum): C:\WARPINE\BIN.
+            let bin = dir.path().join("warpine/drive_c/WARPINE/BIN");
+            std::fs::create_dir_all(&bin).unwrap();
+            std::fs::copy(&package, bin.join("WAP_HELLO.WAP")).unwrap();
+            let line = format!("wap_hello {}", mode.join(" "));
+            let out = Command::new("timeout").arg("60").arg(warpine()).args(["CMD.EXE", "/C", &line])
+                .env("WARPINE_HEADLESS", "1")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                .envs(PINNED_ENV.iter().copied())
+                .env("RUST_LOG", "error")
+                .env_remove("WARPINE_VIO")
+                .stdin(Stdio::null())
+                .output().expect("run CMD.EXE");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success() && text.contains(done), "CMD.EXE starting the package by name:\n{text}{}",
+                    String::from_utf8_lossy(&out.stderr));
             // Not a package: refused before anything runs.
             let junk = dir.path().join("junk.wap");
             std::fs::write(&junk, b"not a zip").unwrap();
