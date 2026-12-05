@@ -719,6 +719,12 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     let keys = loader::crash_dump::crash_dir().join("package-keys");
     loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
+    // Warpine's own C:\OS2 stays writable to Landlock for the profiles
+    // Warpine saves there, so the guest is kept from changing it in the
+    // drives (ADR-0165 addendum), and so are the processes it starts.
+    loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(),
+                                        loader::vfs_package::SYSTEM_FOLDER)
+        .unwrap_or_else(|e| fail(e));
     *loader.shared.package_dlls.lock_or_recover() = package.dlls;
     *loader.shared.package_folder.lock_or_recover() = Some(package.folder);
     // Its private data folder, the program's current directory (step 4);

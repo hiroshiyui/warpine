@@ -811,7 +811,7 @@ impl super::Loader {
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         if let Some((drive, rel)) = target {
             let dm = self.shared.drive_mgr.lock_or_recover();
-            let backend = match dm.backend(drive) {
+            let backend = match dm.check_guest_change_at(drive, &rel).and_then(|()| dm.backend(drive)) {
                 Ok(b) => b,
                 Err(e) => return e.0,
             };

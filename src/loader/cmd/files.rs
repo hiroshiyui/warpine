@@ -132,7 +132,7 @@ impl CmdShell {
         let (sources, target) = {
             let dm = self.shared.drive_mgr.lock_or_recover();
             let sources: Option<Vec<_>> = files.iter().map(|f| dm.resolve_to_host_path(f)).collect();
-            (sources, dm.resolve_new_host_path(dest))
+            (sources, dm.check_guest_change(dest).ok().and_then(|()| dm.resolve_new_host_path(dest)))
         };
         let (Some(sources), Some(target)) = (sources, target) else {
             self.error(&format!("Cannot create {dest}."));

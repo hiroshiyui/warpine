@@ -12,7 +12,7 @@
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 // ── OS/2 Error Type ──
 
@@ -562,6 +562,10 @@ pub struct DriveManager {
     max_file_handles: u32,
     current_disk: u8,          // 0=A, 1=B, 2=C (internal), default 2
     current_dirs: [String; 26],
+    /// Host folders the guest may read but not change, though the host
+    /// process may (`protect_from_guest`; a package's `C:\OS2`, ADR-0165
+    /// addendum): canonical, compared without ASCII case.
+    guest_read_only: Vec<PathBuf>,
 }
 
 /// File handles a process may have at first (Warpine's choice, unverified:
@@ -601,7 +605,49 @@ impl DriveManager {
             max_file_handles: DEFAULT_MAX_FILE_HANDLES,
             current_disk: 2, // C:
             current_dirs: [EMPTY_STRING; 26],
+            guest_read_only: Vec::new(),
         }
+    }
+
+    /// Keep the guest from changing anything in folder `os2_path` (made
+    /// when missing) or beneath it, through any drive: opening a file for
+    /// writing or replacing it, creating, deleting, renaming and copying
+    /// into it, its attributes, times and extended attributes all fail
+    /// with `ERROR_ACCESS_DENIED` (unverified: Warpine's own choice).
+    /// Warpine's own writes there (the profiles) reach the backend
+    /// directly and are not held (ADR-0165 addendum: Landlock must leave
+    /// `C:\OS2` writable for them, so a package's program is held here).
+    pub fn protect_from_guest(&mut self, os2_path: &str) -> VfsResult<()> {
+        let (drive, rel) = self.resolve_path(os2_path)?;
+        self.make_folders(drive, &rel)?;
+        let host = self.backend(drive)?.to_host_path(&rel).ok_or(Os2Error::PATH_NOT_FOUND)?;
+        let host = host.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)?;
+        self.guest_read_only.push(host);
+        Ok(())
+    }
+
+    /// Whether the guest may change `rel` on `drive` (`ERROR_ACCESS_DENIED`
+    /// inside a folder `protect_from_guest` named). Its host path is
+    /// canonicalized as far as it exists, so another drive, another case
+    /// or `..` reaches the same answer.
+    pub(crate) fn check_guest_change_at(&self, drive: u8, rel: &str) -> VfsResult<()> {
+        if self.guest_read_only.is_empty() { return Ok(()); }
+        let Ok(backend) = self.backend(drive) else { return Ok(()) };
+        let Some(host) = backend.to_host_path(rel).or_else(|| backend.to_host_path_for_create(rel)) else { return Ok(()) };
+        let host = canonical_as_far_as_exists(&host);
+        let fold = |p: &Path| p.to_string_lossy().to_ascii_uppercase();
+        let target = fold(&host);
+        let inside = self.guest_read_only.iter().any(|dir| {
+            let dir = fold(dir);
+            target.strip_prefix(&dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        });
+        if inside { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
+    }
+
+    /// `check_guest_change_at` for an OS/2 path.
+    pub fn check_guest_change(&self, os2_path: &str) -> VfsResult<()> {
+        let (drive, rel) = self.resolve_path(os2_path)?;
+        self.check_guest_change_at(drive, &rel)
     }
 
     /// Create a DriveManager with default configuration:
@@ -864,6 +910,11 @@ impl DriveManager {
         }
 
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        // Writing, replacing or creating in a protected folder.
+        let changes = mode != OpenMode::ReadOnly || flags.exist_action == ExistAction::Replace
+            || (flags.new_action == NewAction::Create
+                && self.backend(drive).is_ok_and(|b| b.query_path_info(&rel_path, 1).is_err()));
+        if changes { self.check_guest_change_at(drive, &rel_path)?; }
         // The process's limit (code review 2026-12-03: it was reported but
         // not kept).
         if self.open_handle_count() >= self.max_file_handles {
@@ -1171,6 +1222,7 @@ impl DriveManager {
     /// Create a directory.
     pub fn create_dir(&self, os2_path: &str) -> VfsResult<()> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        self.check_guest_change_at(drive, &rel_path)?;
         self.backend(drive)?.create_dir(&rel_path)
     }
 
@@ -1187,12 +1239,14 @@ impl DriveManager {
         if self.current_dirs[drive as usize].eq_ignore_ascii_case(&rel) {
             return Err(Os2Error::CURRENT_DIRECTORY);
         }
+        self.check_guest_change_at(drive, &rel_path)?;
         self.backend(drive)?.delete_dir(&rel_path)
     }
 
     /// Delete a file.
     pub fn delete_file(&self, os2_path: &str) -> VfsResult<()> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        self.check_guest_change_at(drive, &rel_path)?;
         self.backend(drive)?.delete(&rel_path)
     }
 
@@ -1211,6 +1265,8 @@ impl DriveManager {
         if drive_old != drive_new {
             return Err(Os2Error::NOT_SAME_DEVICE);
         }
+        self.check_guest_change_at(drive_old, &rel_old)?;
+        self.check_guest_change_at(drive_new, &rel_new)?;
         if let (Some(old), Some(new)) = (normalize_rel_path(&rel_old), normalize_rel_path(&rel_new)) && !old.is_empty() {
             if renamed_rest(&new, &old).is_some_and(|rest| !rest.is_empty()) {
                 return Err(Os2Error::CIRCULARITY_REQUESTED);
@@ -1242,6 +1298,7 @@ impl DriveManager {
     pub fn copy_file(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
         let (drive_src, rel_src) = self.resolve_path(src_path)?;
         let (drive_dst, rel_dst) = self.resolve_path(dst_path)?;
+        self.check_guest_change_at(drive_dst, &rel_dst)?;
         let (src, dst) = (self.backend(drive_src)?, self.backend(drive_dst)?);
         let src_host = src.to_host_path(&rel_src);
         let dst_host = dst.to_host_path(&rel_dst);
@@ -1321,12 +1378,14 @@ impl DriveManager {
     /// Set file status by path (`DosSetPathInfo`).
     pub fn set_path_info(&self, os2_path: &str, level: u32, info: &FileStatus) -> VfsResult<()> {
         let (drive, rel_path) = self.resolve_path(os2_path)?;
+        self.check_guest_change_at(drive, &rel_path)?;
         self.backend(drive)?.set_path_info(&rel_path, level, info)
     }
 
     /// Set file status by open handle (`DosSetFileInfo`).
     pub fn set_file_info(&self, handle: u32, level: u32, info: &FileStatus) -> VfsResult<()> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
+        self.check_guest_change_at(entry.drive, &entry.rel_path)?;
         self.backend(entry.drive)?.set_file_info(entry.vfs_handle, level, info)
     }
 
@@ -1416,6 +1475,22 @@ fn parent_dir(rel_path: &str) -> String {
 
 /// `rel_path` (`/` separators) with `.` and `..` collapsed and empty parts
 /// dropped; `None` when `..` would leave the drive's root.
+/// `path` canonicalized through its longest existing ancestor, the rest
+/// appended as given (a file about to be made, in a folder that exists).
+fn canonical_as_far_as_exists(path: &Path) -> PathBuf {
+    let mut rest = Vec::new();
+    let mut at = path;
+    loop {
+        if let Ok(c) = at.canonicalize() {
+            return rest.iter().rev().fold(c, |acc: PathBuf, part| acc.join(part));
+        }
+        match (at.parent(), at.file_name()) {
+            (Some(parent), Some(name)) => { rest.push(name.to_os_string()); at = parent; }
+            _ => return path.to_path_buf(),
+        }
+    }
+}
+
 pub fn normalize_rel_path(rel_path: &str) -> Option<String> {
     let mut parts: Vec<&str> = Vec::new();
     for part in rel_path.split('/') {
@@ -1671,6 +1746,74 @@ mod tests {
         assert_eq!(dm.rename_file(r"C:\DIR2\SUB", r"C:\SUB2"), Err(Os2Error::DIRECTORY_IN_CDS), "the current directory");
         dm.set_current_dir(r"C:\").unwrap();
         assert_eq!(dm.rename_file(r"C:\DIR2", r"C:\DIR3"), Ok(()));
+    }
+
+    /// A folder kept from the guest (a package's C:\OS2, ADR-0165
+    /// addendum): read, listed and opened for reading, but every change
+    /// in or under it refused, by any spelling and from another drive on
+    /// the same host folder; beside it, and Warpine's own writes through
+    /// the backend, go on.
+    #[test]
+    fn a_folder_kept_from_the_guest_reads_but_does_not_change() {
+        let c = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(c.path().join("OS2/DLL")).unwrap();
+        std::fs::write(c.path().join("OS2/OS2.INI"), b"ini").unwrap();
+        std::fs::write(c.path().join("OS2X.TXT"), b"beside").unwrap();
+        std::fs::create_dir(c.path().join("DLL")).unwrap();
+        let mut dm = DriveManager::new();
+        let hostdir = |p: &std::path::Path| Box::new(super::super::vfs_hostdir::HostDirBackend::new(p.to_path_buf()).unwrap());
+        dm.mount(2, hostdir(c.path()));
+        dm.mount(3, hostdir(&c.path().join("OS2")));
+        dm.protect_from_guest(r"C:\OS2").unwrap();
+        let open = |dm: &mut DriveManager, path: &str, mode: OpenMode, raw_flags: u32| {
+            dm.open_file(path, mode, SharingMode::DenyNone, OpenFlags::from_raw(raw_flags), FileAttribute::NORMAL)
+        };
+        // Reading.
+        let (h, _) = open(&mut dm, r"C:\os2\os2.ini", OpenMode::ReadOnly, 0x01).unwrap();
+        let mut buf = [0u8; 8];
+        assert_eq!(dm.read_file(h, &mut buf), Ok(3));
+        assert!(dm.query_path_info(r"C:\OS2\DLL", 1).is_ok());
+        assert!(open(&mut dm, r"C:\OS2\OS2.INI", OpenMode::ReadOnly, 0x11).is_ok(), "create-if-new on a file that is there");
+        // Changing, every way.
+        let denied = Err(Os2Error::ACCESS_DENIED);
+        for (path, mode, flags) in [(r"C:\OS2\OS2.INI", OpenMode::ReadWrite, 0x01), (r"C:\OS2\OS2.INI", OpenMode::ReadOnly, 0x02),
+                                    (r"C:\OS2\NEW.INI", OpenMode::ReadOnly, 0x10), (r"C:\Os2\Dll\NEW.DLL", OpenMode::WriteOnly, 0x12),
+                                    (r"D:\OS2.INI", OpenMode::WriteOnly, 0x01), (r"C:\DLL\..\OS2\OS2.INI", OpenMode::ReadWrite, 0x01)] {
+            assert_eq!(open(&mut dm, path, mode, flags).map(|_| ()), denied, "{path} {mode:?} {flags:#x}");
+        }
+        assert_eq!(dm.create_dir(r"C:\OS2\NEW"), denied);
+        assert_eq!(dm.delete_dir(r"C:\OS2\DLL"), denied);
+        assert_eq!(dm.delete_file(r"C:\OS2\OS2.INI"), denied);
+        assert_eq!(dm.delete_file(r"D:\OS2.INI"), denied, "through another drive");
+        assert_eq!(dm.rename_file(r"C:\OS2\OS2.INI", r"C:\OS2\OLD.INI"), denied);
+        assert_eq!(dm.rename_file(r"C:\OS2X.TXT", r"C:\OS2\OS2X.TXT"), denied, "into it");
+        assert_eq!(dm.rename_file(r"C:\OS2", r"C:\SYS"), denied, "the folder itself");
+        assert_eq!(dm.copy_file(r"C:\OS2X.TXT", r"C:\OS2\OS2.INI"), denied);
+        assert_eq!(dm.set_path_info(r"C:\OS2\OS2.INI", 1, &FileStatus::default()), denied);
+        assert_eq!(dm.set_file_info(h, 1, &FileStatus::default()), denied);
+        assert_eq!(dm.check_guest_change(r"c:\os2"), denied);
+        assert_eq!(std::fs::read(c.path().join("OS2/OS2.INI")).unwrap(), b"ini", "unchanged");
+        // Beside it, and out of it.
+        assert_eq!(dm.copy_file(r"C:\OS2\OS2.INI", r"C:\COPY.INI"), Ok(()));
+        assert_eq!(dm.rename_file(r"C:\OS2X.TXT", r"C:\OS2Y.TXT"), Ok(()), "a longer name is not inside");
+        assert!(open(&mut dm, r"C:\OS2Y.TXT", OpenMode::ReadWrite, 0x01).is_ok());
+        // Warpine's own write, through the backend.
+        let ea = EaEntry { name: ".TYPE".into(), value: b"x".to_vec(), flags: 0 };
+        assert_eq!(dm.backend(2).unwrap().set_ea("OS2/OS2.INI", &ea), Ok(()));
+        assert_eq!(dm.backend(2).unwrap().create_dir("OS2/OWN"), Ok(()));
+    }
+
+    /// A missing folder is made when kept from the guest, so the guest
+    /// cannot make it under another case first.
+    #[test]
+    fn a_missing_folder_kept_from_the_guest_is_made() {
+        let c = tempfile::tempdir().unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.protect_from_guest(r"C:\OS2").unwrap();
+        assert!(c.path().join("OS2").is_dir());
+        assert_eq!(dm.create_dir(r"C:\os2\x"), Err(Os2Error::ACCESS_DENIED));
+        assert_eq!(dm.create_dir(r"C:\OTHER"), Ok(()));
     }
 
     #[test]

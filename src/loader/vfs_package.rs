@@ -355,7 +355,11 @@ fn parse_key_hex(hex: &str) -> Option<[u8; 32]> {
 /// (step 6): the user and system profiles, saved by a file renamed into
 /// place, and the system DLLs, in `C:\OS2` (read and write), and
 /// `CONFIG.SYS` (read).
-const WARPINE_OWN: [(&str, bool); 2] = [("C:\\OS2", false), ("C:\\CONFIG.SYS", true)];
+const WARPINE_OWN: [(&str, bool); 2] = [(SYSTEM_FOLDER, false), ("C:\\CONFIG.SYS", true)];
+/// Warpine's own folder of profiles and system DLLs: writable to Landlock
+/// for Warpine's saves, but kept from a package's guest in the drives
+/// (`DriveManager::protect_from_guest`, ADR-0165 addendum).
+pub const SYSTEM_FOLDER: &str = "C:\\OS2";
 
 /// The host folders and files a package's process may reach (ADR-0165,
 /// item 5; step 6), each with whether it is read-only, for its Landlock

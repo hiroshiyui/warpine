@@ -3043,7 +3043,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
                 .unwrap_or(false);
             let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
-            let done = if landlock { "wap_hello: done 17/17" } else { "wap_hello: done 14/14" };
+            let done = if landlock { "wap_hello: done 24/24" } else { "wap_hello: done 21/21" };
             // The runtime and state directories (read-write for every
             // process) apart from drive C, so the grants alone decide.
             let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
@@ -3058,12 +3058,24 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .env("RUST_LOG", "error")
                 .stdin(Stdio::null())
                 .output().expect("run warpine");
+            // A program outside the package, which the package's program
+            // starts to write in C:\OS2 (kept from it and from what it
+            // starts, ADR-0165 addendum).
+            let tools = dir.path().join("warpine/drive_c/TOOLS");
+            std::fs::create_dir_all(&tools).unwrap();
+            for f in ["wap_hello.exe", "wapgreet.dll"] {
+                std::fs::copy(dir.path().join(f), tools.join(f.to_ascii_uppercase())).unwrap();
+            }
+            let os2 = dir.path().join("warpine/drive_c/OS2");
             let out = run(&package);
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && !text.contains("FAIL") && text.contains(done),
                     "{compiler}:\n{text}{}", String::from_utf8_lossy(&out.stderr));
             let folder = dir.path().join("warpine/drive_c/WARPINE/PACKAGES/org.warpine.samples.hello");
             assert_eq!(std::fs::read_dir(&folder).map(|d| d.count()).ok(), Some(0), "the mount point stays empty on the host");
+            for planted in ["PLANTED.DLL", "NEW", "CHILD.TXT", "CHILD2.TXT"] {
+                assert!(!os2.join(planted).exists(), "C:\\OS2\\{planted} was made");
+            }
             // Step 4: the data folder holds what the program wrote, and is
             // used again at the next start.
             let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");

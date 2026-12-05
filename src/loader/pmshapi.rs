@@ -123,6 +123,9 @@ impl ProfileTable {
         // Read it now so a file that is not a profile fails here.
         let existing = profile::load(dm, &abs).map_err(store_error)?;
         if !profile::exists(dm, &abs) {
+            // A file the program names is the program's: not in a folder kept
+            // from it (a package's C:\OS2, ADR-0165 addendum).
+            dm.check_guest_change(&abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
             profile::save(dm, &abs, &existing, false).map_err(|_| PMERR_OPENING_INI_FILE)?;
         }
         let h = self.next;
@@ -203,6 +206,11 @@ impl ProfileTable {
             return Ok(());
         }
         let special = hini == HINI_PROFILE || hini == HINI_USERPROFILE || hini == HINI_SYSTEMPROFILE;
+        // Warpine's own profiles are written for the program; any other is
+        // the program's file, held to the folders kept from it (a package's
+        // C:\OS2, ADR-0165 addendum).
+        let warpine_own = hini == HINI_SYSTEMPROFILE || (special && self.user.eq_ignore_ascii_case(USER_PROFILE_PATH));
+        if !warpine_own { dm.check_guest_change(&path).map_err(|_| PMERR_INI_WRITE_FAIL)?; }
         profile::save(dm, &path, &p, special).map_err(store_error)
     }
 }
@@ -332,6 +340,7 @@ impl super::Loader {
                 if abs.len() > MAX_PROFILE_PATH { return Err(PMERR_OPENING_INI_FILE); }
                 let existing = profile::load(&dm, &abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
                 if !profile::exists(&dm, &abs) {
+                    dm.check_guest_change(&abs).map_err(|_| PMERR_OPENING_INI_FILE)?;
                     profile::save(&dm, &abs, &existing, false).map_err(|_| PMERR_OPENING_INI_FILE)?;
                 }
                 drop(table);
@@ -575,6 +584,34 @@ mod tests {
         l.guest_write_bytes(at, s).unwrap();
         l.guest_write::<u8>(at + s.len() as u32, 0).unwrap();
         at
+    }
+
+    /// In a package's process (C:\OS2 kept from the guest, ADR-0165
+    /// addendum) a profile the program names may not be made or written
+    /// there, while Warpine's own user and system profiles still are, and
+    /// a profile elsewhere is the program's to write.
+    #[test]
+    fn a_package_writes_its_profiles_but_not_into_c_os2() {
+        let (l, tmp) = loader();
+        let mut dm = l.shared.drive_mgr.lock_or_recover();
+        let mut table = ProfileTable::default();
+        dm.protect_from_guest(r"C:\OS2").unwrap();
+        assert_eq!(table.open_profile(&dm, r"C:\OS2\NEW.INI"), Err(PMERR_OPENING_INI_FILE));
+        assert!(!tmp.path().join("OS2/NEW.INI").exists());
+        for hini in [HINI_USERPROFILE, HINI_SYSTEMPROFILE] {
+            assert_eq!(table.write(&dm, hini, b"App", Some(b"Key"), Some(b"v\0")), Ok(()), "{hini:#x}");
+        }
+        assert!(tmp.path().join("OS2/OS2.INI").exists() && tmp.path().join("OS2/OS2SYS.INI").exists());
+        let h = table.open_profile(&dm, r"C:\MINE.INI").unwrap();
+        assert_eq!(table.write(&dm, h, b"App", Some(b"Key"), Some(b"v\0")), Ok(()));
+        // A profile of the program's in C:\OS2 from before reads, but is
+        // not written.
+        drop(table);
+        let mut table = ProfileTable::default();
+        dm.backend(2).unwrap().copy("MINE.INI", "OS2/OLD.INI").unwrap();
+        let h = table.open_profile(&dm, r"C:\OS2\OLD.INI").unwrap();
+        assert_eq!(table.write(&dm, h, b"App", Some(b"Key"), Some(b"w\0")), Err(PMERR_INI_WRITE_FAIL));
+        drop(dm);
     }
 
     /// The program-list calls fail cleanly: 0 and PMERR_INVALID_PROGRAM_HANDLE.

@@ -205,7 +205,7 @@ Step 2b left a program unable to start another program of its package by its pat
 - **Network:** a second seccomp filter on top of the guest role's (`syscall_filter::network_program`). With `network = "none"`, `socket` for `AF_INET` and `AF_INET6` fails with `EPERM`, while local `AF_UNIX` sockets (pipes, the desktop) work. With `"client"`, `listen` fails. With `"server"`, nothing is added. Under `--gdb` the filter is left out, since the debugger's stub binds later, on its own thread.
 - **Children keep the limits:** Landlock and seccomp are inherited, so the programs a package starts, its own or others, reach no more than it does.
 - **Not yet:**
-  - `C:\OS2` is writable to the guest as well, as Landlock cannot tell Warpine's profile writes from the guest's; closing it needs a guest-facing check in the VFS.
+  - `C:\OS2` is writable to the guest as well, as Landlock cannot tell Warpine's profile writes from the guest's; closing it needs a guest-facing check in the VFS (done: the next addendum).
   - Devices (`sound`, `serial`, `printer`) are not enforced.
   - A package's process cannot start the Workplace Shell on demand: the shell would keep its limits.
   - Asking the user for more stays the TODO "Per-application permissions".
@@ -240,3 +240,20 @@ Item 8 built, with Warpine's own format (`src/wap/sig.rs`, shared by `wap` and W
   - `wap_packages_built_by_gcc_and_clang_verify`: keygen (mode 0600, never over a key), sign and verify a copy of the sample package, which runs; the same package signed by another key, and the unsigned one, are then refused.
 - **Warpine's own (unverified):** everything here except Ed25519 and SHA-256 themselves.
 
+## Addendum (2026-12-06): `C:\OS2` kept from a package's guest
+
+Step 6 left `C:\OS2` writable to a package's program: Landlock must allow it, because Warpine saves the user and system profiles there. A program could therefore plant a DLL in `C:\OS2\DLL` or replace a profile, and a later process outside the package would use it. The check now sits in the VFS, where Warpine can tell the guest's calls from its own.
+- **`DriveManager::protect_from_guest(path)`** keeps a folder from the guest. It makes the folder where missing, so the guest cannot make it first under another case. From then on, the guest-facing calls refuse every change in or under the folder with `ERROR_ACCESS_DENIED`, whatever drive, case or `..` reaches it. The folder and the target are compared as canonical host paths, without regard to ASCII case. The calls held are:
+  - `open_file` for writing, replacing, or creating a new file;
+  - `create_dir`, `delete_dir`, `delete_file`;
+  - `rename_file` at either end, and `copy_file` into it;
+  - `set_path_info` and `set_file_info`;
+  - the EAs that `DosSetPathInfo` / `DosSetFileInfo` and REXX's `SysPutEA` set;
+  - CMD.EXE's redirections and `COPY a+b` joins, which write through host paths.
+- **Reading is unchanged:** the system DLLs and profiles still read.
+- **Warpine's own writes go on:** they call the drive's backend directly (`profile::save`), not the guest-facing calls. A profile the program names itself (`PrfOpenProfile`, `PrfReset`'s user profile) is the program's file, so it may not be made or written there. Writes through the user and system profiles stay Warpine's.
+- **Children:** `warpine NAME.WAP` keeps `C:\OS2` from its guest (`vfs_package::SYSTEM_FOLDER`). Every process it starts, inside the package or not, gets the folders in `WARPINE_GUEST_READ_ONLY` (`inherit::GUEST_READ_ONLY_ENV`, `;`-separated OS/2 paths) and keeps them before any guest code runs, as it keeps the Landlock rules. A process that cannot keep them ends.
+- **Tests:**
+  - Unit tests: every kind of change refused, reads and Warpine's own writes kept, another drive on the same folder, another case and `..`, a sibling with a longer name free, a missing folder made; profiles (a new one refused in `C:\OS2`, an old one there read but not written, the user and system profiles written, one elsewhere written).
+  - `samples/wap_hello` in package mode, in `wap_packages_built_by_gcc_and_clang_verify` (21 checks; 24 where Landlock confines): `C:\OS2` lists but refuses a new file and a new folder; CMD.EXE's redirection writes in the data folder but not in `C:\OS2`; `C:\TOOLS\WAP_HELLO.EXE`, a program outside the package that the test puts on drive C, run as `write PATH`, writes in the data folder but gets `ERROR_ACCESS_DENIED` in `C:\OS2`. That last check fails when the variable is not passed on, so it tests the inheritance. The test also checks that nothing was made there on the host.
+- **Warpine's own (unverified):** the error code; the calls held; profiles named by the program held, Warpine's own not; the variable and its format.

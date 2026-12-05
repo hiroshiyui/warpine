@@ -10,7 +10,10 @@
  * that it starts in its data folder (step 4), where it keeps a file; and
  * that it starts programs of its package by their paths there: BIN/OTHER.EXE
  * (a copy of itself) and itself, each run as `child NAME`, ending with 0
- * when its module name is NAME. With `package enforced` (a kernel with
+ * when its module name is NAME; and that Warpine's C:\OS2 reads but
+ * refuses its changes, those of CMD.EXE (built in, in its process) and
+ * those of C:\TOOLS\WAP_HELLO.EXE, a program outside the package the
+ * test puts on drive C, run as `write PATH` (ADR-0165 addendum). With `package enforced` (a kernel with
  * Landlock), it also checks its manifest's permissions hold (step 6): it
  * reads drive C, writes nowhere but its data folder, and has no network.
  */
@@ -59,6 +62,73 @@ static void check_data_folder( void )
                        OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR
            && DosRead( file, text, sizeof( text ), &got ) == NO_ERROR && got == 4 && memcmp( text, note, 4 ) == 0
            && DosClose( file ) == NO_ERROR );
+}
+
+/* Whether `path` names a file or folder. */
+static int exists( const char *path )
+{
+    FILESTATUS3 st;
+    return DosQueryPathInfo( path, FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR;
+}
+
+/* Run `command` in CMD.EXE (`/C`), waiting for it. */
+static APIRET run_cmd( const char *command )
+{
+    char args[ 300 ], failed[ 64 ];
+    RESULTCODES result;
+    ULONG len = strlen( command );
+
+    if( len + 13 > sizeof( args ) ) return ERROR_INVALID_PARAMETER;
+    strcpy( args, "CMD.EXE" );
+    strcpy( args + 8, "/C " );
+    strcpy( args + 11, command );
+    args[ len + 12 ] = '\0';
+    return DosExecPgm( failed, sizeof( failed ), EXEC_SYNC, args, NULL, &result, "CMD.EXE" );
+}
+
+/* Start C:\TOOLS\WAP_HELLO.EXE (outside the package) as `write <path>`:
+   its result code, DosOpen's for `path`. */
+static ULONG start_writer( const char *path )
+{
+    static const char tool[] = "C:\\TOOLS\\WAP_HELLO.EXE";
+    char args[ 300 ], failed[ 64 ];
+    RESULTCODES result;
+    ULONG len = strlen( path );
+
+    if( sizeof( tool ) + len + 8 > sizeof( args ) ) return 99;
+    strcpy( args, tool );
+    strcpy( args + sizeof( tool ), "write " );
+    strcpy( args + sizeof( tool ) + 6, path );
+    args[ sizeof( tool ) + 7 + len ] = '\0';
+    if( DosExecPgm( failed, sizeof( failed ), EXEC_SYNC, args, NULL, &result, tool ) != NO_ERROR ) return 98;
+    return result.codeResult;
+}
+
+/* Warpine's C:\OS2 (its profiles, kept writable for Warpine) is read but
+   not changed by the package's program, nor by a program it starts. */
+static void check_system_folder( void )
+{
+    HDIR         dir = HDIR_CREATE;
+    FILEFINDBUF3 ff;
+    ULONG        found = 1, action;
+    HFILE        file;
+    APIRET       rc;
+
+    rc = DosFindFirst( "C:\\OS2\\*", &dir, FILE_DIRECTORY, &ff, sizeof( ff ), &found, FIL_STANDARD );
+    check( "Warpine's C:\\OS2 lists", rc == NO_ERROR );
+    if( rc == NO_ERROR ) DosFindClose( dir );
+    rc = DosOpen( "C:\\OS2\\PLANTED.DLL", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                  OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL );
+    if( rc == NO_ERROR ) DosClose( file );
+    check( "but refuses a new file", rc == ERROR_ACCESS_DENIED );
+    check( "and a new folder", DosCreateDir( "c:\\os2\\new", NULL ) == ERROR_ACCESS_DENIED );
+    check( "a CMD.EXE it starts writes in its data folder",
+           run_cmd( "echo child> CHILD.TXT" ) == NO_ERROR && exists( "CHILD.TXT" ) );
+    run_cmd( "echo child> C:\\OS2\\CHILD.TXT" );
+    check( "but not in C:\\OS2", !exists( "C:\\OS2\\CHILD.TXT" ) );
+    check( "a program outside the package it starts writes in its data folder",
+           start_writer( "CHILD2.TXT" ) == NO_ERROR && exists( "CHILD2.TXT" ) );
+    check( "but not in C:\\OS2", start_writer( "C:\\OS2\\CHILD2.TXT" ) == ERROR_ACCESS_DENIED );
 }
 
 /* Start `program` of the package as `child <program>`: its result code. */
@@ -113,6 +183,7 @@ static void check_package( const char *argv0 )
     }
     check( "it starts its other program from the package", start_child( FOLDER "\\BIN\\OTHER.EXE" ) == 0 );
     check( "and a copy of itself", start_child( FOLDER "\\WAP_HELLO.EXE" ) == 0 );
+    check_system_folder();
 }
 
 /* The manifest grants reading C:\ and no network (pkg/WAP.TOML). */
@@ -146,6 +217,16 @@ int main( int argc, char *argv[] )
         DosGetInfoBlocks( &tib, &pib );
         return( DosQueryModuleName( pib->pib_hmte, sizeof( name ), name ) == NO_ERROR
                 && strcmp( name, argv[ 2 ] ) == 0 && WapAdd( 1, 2 ) == 3 ? 0 : 3 );
+    }
+    /* Started by a package's program: make file argv[2]. */
+    if( argc > 2 && strcmp( argv[ 1 ], "write" ) == 0 ) {
+        HFILE  file;
+        ULONG  action;
+        APIRET rc = DosOpen( argv[ 2 ], &file, &action, 0, FILE_NORMAL,
+                             OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                             OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL );
+        if( rc == NO_ERROR ) DosClose( file );
+        return( ( int )rc );
     }
     check( "the package's DLL greets", strcmp( WapGreet(), "Hello from WAPGREET.DLL" ) == 0 );
     check( "and adds", WapAdd( 40, 2 ) == 42 );

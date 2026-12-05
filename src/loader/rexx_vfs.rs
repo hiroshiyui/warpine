@@ -206,7 +206,7 @@ impl VfsFiles<'_> {
         if ea.is_empty() || ea.len() > 255 { return Os2Error::INVALID_PARAMETER.0; }
         let dm = self.shared.drive_mgr.lock_or_recover();
         let Ok(backend) = dm.backend(drive) else { return Os2Error::INVALID_DRIVE.0 };
-        if let Err(e) = backend.query_path_info(&rel, 1) { return e.0; }
+        if let Err(e) = backend.query_path_info(&rel, 1).and_then(|_| dm.check_guest_change_at(drive, &rel)) { return e.0; }
         let entry = super::vfs::EaEntry { name: String::from_utf8_lossy(ea).into_owned(), value: value.to_vec(), flags: 0 };
         backend.set_ea(&rel, &entry).map_or_else(|e| e.0, |()| 0)
     }

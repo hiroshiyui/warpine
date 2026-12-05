@@ -683,6 +683,9 @@ impl Loader {
         let startup = inherit::StartupInfo::from_env();
         // The current drive and directories the parent had.
         if let Some(cwd) = &startup.cwd { inherit::apply_cwd(&mut drive_mgr, cwd); }
+        // The folders a package's process kept from its guest (ADR-0165
+        // addendum): every process it started keeps them too.
+        inherit::apply_guest_read_only(&mut drive_mgr);
         window_mgr.switch_list.own_process = startup.process_id();
 
         let shared = Arc::new(SharedState {

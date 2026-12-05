@@ -64,6 +64,17 @@ pub const CWD_ENV: &str = "WARPINE_OS2CWD";
 /// A program a package's process starts from the package (ADR-0165): its
 /// path in the package; the child runs the package's file with it.
 pub const PACKAGE_PROGRAM_ENV: &str = "WARPINE_PACKAGE_PROGRAM";
+/// Folders a package's process keeps its guest from changing (its
+/// `C:\OS2`, ADR-0165 addendum), OS/2 paths separated by `;`: every process
+/// it starts, and theirs, keeps them (`DriveManager::protect_from_guest`),
+/// as they keep its Landlock rules.
+pub const GUEST_READ_ONLY_ENV: &str = "WARPINE_GUEST_READ_ONLY";
+/// Most folders read from `GUEST_READ_ONLY_ENV`.
+const MAX_GUEST_READ_ONLY: usize = 8;
+/// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
+/// folders itself (a package's process); one that read them from its
+/// parent passes them on by inheriting the variable.
+static GUEST_READ_ONLY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 /// Most bytes of `CWD_ENV` read: 26 drives with a full path each.
 const MAX_CWD_BLOCK: usize = 26 * 262;
 /// Largest environment block passed on or built (an OS/2 environment
@@ -283,6 +294,9 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     cmd.env(PPID_ENV, shared.process_id().to_string());
     // Set again by `ProgramFile::command` for a program of a package.
     cmd.env_remove(PACKAGE_PROGRAM_ENV);
+    // The folders a package's process holds from its guest, for each
+    // descendant (one that inherited the variable passes it on unchanged).
+    if let Some(folders) = GUEST_READ_ONLY.get() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -487,6 +501,28 @@ pub fn cwd_strings(dm: &super::vfs::DriveManager, start: Option<&str>) -> Vec<u8
 
 /// Set `dm`'s current directories and drive from a `cwd_strings` value.
 /// A directory that is gone, or a drive this process lacks, is skipped.
+/// Keep this process's guest, and its descendants' (`admit_child`), from
+/// changing `folders` (`;`-separated OS/2 paths).
+pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> Result<(), String> {
+    for folder in folders.split(';').filter(|f| !f.is_empty()).take(MAX_GUEST_READ_ONLY) {
+        dm.protect_from_guest(folder).map_err(|e| format!("cannot keep {folder} from the program: {e}"))?;
+    }
+    let _ = GUEST_READ_ONLY.set(folders.to_string());
+    Ok(())
+}
+
+/// The folders a parent kept from its guest (`GUEST_READ_ONLY_ENV`),
+/// kept from this process's too. A process that cannot keep them ends
+/// before running guest code.
+pub fn apply_guest_read_only(dm: &mut super::vfs::DriveManager) {
+    let Some(folders) = std::env::var_os(GUEST_READ_ONLY_ENV) else { return };
+    let folders = folders.to_string_lossy();
+    if let Err(e) = protect_from_guest(dm, &folders) {
+        eprintln!("warpine: {e}");
+        std::process::exit(1);
+    }
+}
+
 pub fn apply_cwd(dm: &mut super::vfs::DriveManager, block: &[u8]) {
     let block = &block[..block.len().min(MAX_CWD_BLOCK)];
     let mut first_drive = None;

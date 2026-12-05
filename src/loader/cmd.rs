@@ -338,8 +338,11 @@ impl CmdShell {
             Some("CON") => return Ok(OutputSink::Vio),
             _ => {}
         }
-        let host_path = self.shared.drive_mgr.lock_or_recover().resolve_new_host_path(path)
-            .ok_or_else(|| format!("Cannot open '{path}': not on a drive"))?;
+        let host_path = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            dm.check_guest_change(path).map_err(|e| format!("Cannot open '{path}': {e}"))?;
+            dm.resolve_new_host_path(path).ok_or_else(|| format!("Cannot open '{path}': not on a drive"))?
+        };
         std::fs::OpenOptions::new()
             .write(true)
             .create(true)
