@@ -341,7 +341,15 @@ The rest of the *Workplace Shell Programming Reference*'s `WPDisk` methods, and 
 - **`wpSetCorrectDiskIcon`** sets the class's drive icon again.
 - **`wpQueryDisk`** (on `WPFileSystem`, typed `WPFileSystem *` as in the Reference although a disk is a `WPAbstract`) gives the disk of the drive the object's real name is on, found or made in the Drives folder; not locked.
 - **The SDK** gains `FSAIL_QUERYNAME`, `FSAIL_DEVNUMBER` and `FSAIL_DRVNUMBER` (the *Control Program Reference*'s `DosQueryFSAttach` levels).
-- **Not yet**: the menu items (Check disk, Format, Eject, Lock), a removable drive's disk on the desktop.
+- **Not yet**: the menu items (Check disk, Format, Eject, Lock), a removable drive's disk on the desktop. (Check disk since added; Format, Eject and Lock are not for Warpine's drives: addendum below.)
 - **Warpine's own (unverified)**: the page's layout and its sizes in kilobytes; the lock status of a host directory; `wpQueryDisk` not locking the disk.
 - **Tests**: `wps_object_test`'s drives and disk page checks (328 checks).
 
+## Addendum (2026-12-05): a disk's Check disk item
+
+- **What.** A disk's pop-up menu gains Check disk after Open (`wpModifyPopupMenu`; `WPMENUID_CHKDSK` in `<wpdisk.h>`). Choosing it (`wpMenuItemSelected`) shows a message box over the view: the drive's total space and space available (`DosQueryFSInfo`'s `FSIL_ALLOC`, in 64 bits), and the size and number of its files and the number of its directories, read through `DosFindFirst` / `DosFindNext` down the whole tree.
+- **No repair.** A Warpine drive is a directory of the host, with no file-system structure of its own to check or fix, so the report says the host checks its file system rather than claiming none was found broken.
+- **Bounded.** The walk stops after 65536 entries or 32 levels and says so, so a huge host directory cannot hold the menu's thread for long.
+- **No Lock, Eject or Format.** On OS/2 these are for removable media and for disks the system can format; a Warpine drive is neither, so its menu has none of them (`wpLockDrive` and `wpEjectDisk` still answer `NO_ERROR`).
+- **Warpine's own (unverified)**: `WPMENUID_CHKDSK`'s value (0x27); the report's wording and contents; the bounds; leaving out Lock, Eject and Format.
+- **Tests**: `wps_object_test`'s Check disk checks (the item after Open; the report of drive C; two more directories and files counted after making them; no report for a drive that is not there; 332 checks).

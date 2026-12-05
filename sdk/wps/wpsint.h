@@ -160,6 +160,9 @@ SOMClass *wrp_wps_find_class( const char *name );
  * <WRP_DRIVE_X> or made in `drives`, locked (wpdisk.c); NULL for a drive
  * number out of range. */
 WPObject *wrp_wps_disk_object( ULONG drive, WPFolder *drives );
+/* Check disk's report of drive `drive` (1 for A:) into `buf`: its space,
+ * its directories and files; FALSE when the drive is not there. */
+BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
 
 /* A folder's menu bar and its pull-downs (wpobject.c): the items of
  * `type` (MENU_FOLDERMENUBAR, or one of the pull-downs) into `menu`. The

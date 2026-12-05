@@ -13,6 +13,11 @@
 
 interface M_WPDisk;
 
+// The pop-up menu's Check disk item (wpMenuItemSelected): a report of the
+// drive's space and contents in a message box. Warpine's value (the
+// Reference's disks have the item; its ID has no public value).
+const unsigned long WPMENUID_CHKDSK = 0x0027;
+
 interface WPDisk : WPAbstract
 {
     ULONG wpQueryLogicalDrive();
@@ -32,6 +37,10 @@ interface WPDisk : WPAbstract
     // unlocked, no locks.
     BOOL wpSetCorrectDiskIcon();
     // The class's drive icon set again.
+    //
+    // The pop-up menu gains Check disk after Open (wpModifyPopupMenu); it
+    // has no Lock, Eject or Format, which are for removable media and
+    // disks Warpine does not have.
 
 #ifdef __SOMIDL__
     implementation {
@@ -47,6 +56,8 @@ interface WPDisk : WPAbstract
         wpRestoreState: override;
         wpOpen: override;
         wpAddSettingsPages: override;
+        wpModifyPopupMenu: override;
+        wpMenuItemSelected: override;
     };
 #endif
 };

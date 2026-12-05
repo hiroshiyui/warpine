@@ -146,6 +146,8 @@ static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_firs
     return( module ? found && right : !found );
 }
 
+static void check_disk_checks( WPObject *disk );
+
 /* The Drives folder (<WP_DRIVES>, WPDrives): a WPDisk per drive, each
  * opening its root folder (WPRootFolder). */
 static void drives_checks( void )
@@ -194,6 +196,7 @@ static void drives_checks( void )
     check( "wpLockDrive / wpEjectDisk: NO_ERROR, no lock or eject on a host directory",
            _wpLockDrive( (WPDisk *)disk_c, TRUE ) == NO_ERROR && _wpEjectDisk( (WPDisk *)disk_c ) == NO_ERROR );
     check( "wpSetCorrectDiskIcon", _wpSetCorrectDiskIcon( (WPDisk *)disk_c ) );
+    check_disk_checks( disk_c );
 done:
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
@@ -267,6 +270,47 @@ static BOOL make_file( const char *name, const char *text )
     DosWrite( hf, text, strlen( text ), &written );
     DosClose( hf );
     return( TRUE );
+}
+
+/* libwps's Check disk report (its wpsint.h). */
+BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb );
+
+/* The counts in a Check disk report: its files and directories. */
+static BOOL report_counts( const char *report, unsigned long *files, unsigned long *dirs )
+{
+    const char *f = strstr( report, "KB in " ), *d = strstr( report, "files\n" );
+    if( !f || !d ) return( FALSE );
+    return( sscanf( f, "KB in %lu files", files ) == 1 && sscanf( d, "files\n%lu directories", dirs ) == 1 );
+}
+
+/* A disk's Check disk: the item after Open on its pop-up menu, and the
+ * report counting what is added to the drive. */
+static void check_disk_checks( WPObject *disk )
+{
+    char          before[512], after[512], text[40];
+    unsigned long f0 = 0, d0 = 0, f1 = 0, d1 = 0;
+    HWND          menu = _wpDisplayMenu( disk, NULLHANDLE, NULLHANDLE, NULL, MENU_OBJECTPOPUP | MENU_NODISPLAY, 0 );
+    text[0] = '\0';
+    if( menu ) WinSendMsg( menu, MM_QUERYITEMTEXT, MPFROM2SHORT( WPMENUID_CHKDSK, sizeof( text ) ), MPFROMP( text ) );
+    check( "WPDisk wpModifyPopupMenu: Check disk after Open",
+           menu && SHORT1FROMMR( WinSendMsg( menu, MM_ITEMIDFROMPOSITION, MPFROMSHORT( 1 ), 0 ) ) == WPMENUID_CHKDSK
+           && strcmp( text, "~Check disk..." ) == 0 );
+    if( menu ) WinDestroyWindow( menu );
+    check( "Check disk: a report of drive C", wrp_wps_disk_report( 3, before, sizeof( before ) )
+           && strncmp( before, "Drive C:", 8 ) == 0 && strstr( before, "KB total disk space" ) && strstr( before, "KB available" )
+           && report_counts( before, &f0, &d0 ) );
+    DosCreateDir( "C:\\CHKDISK", NULL );
+    DosCreateDir( "C:\\CHKDISK\\SUB", NULL );
+    make_file( "C:\\CHKDISK\\A.TXT", "a" );
+    make_file( "C:\\CHKDISK\\SUB\\B.TXT", "b" );
+    check( "... which counts two more directories and two more files",
+           wrp_wps_disk_report( 3, after, sizeof( after ) ) && report_counts( after, &f1, &d1 ) && f1 == f0 + 2 && d1 == d0 + 2 );
+    check( "... none of a drive that is not there", !wrp_wps_disk_report( 27, after, sizeof( after ) )
+           && !wrp_wps_disk_report( 0, after, sizeof( after ) ) );
+    DosDelete( "C:\\CHKDISK\\SUB\\B.TXT" );
+    DosDelete( "C:\\CHKDISK\\A.TXT" );
+    DosDeleteDir( "C:\\CHKDISK\\SUB" );
+    DosDeleteDir( "C:\\CHKDISK" );
 }
 
 static void drop_on_program( HAB hab, WPObject *prog, PROGDETAILS *set );

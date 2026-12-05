@@ -8,13 +8,15 @@
  * disk's own). Its Settings notebook has a Details page (wpsettings.c).
  * Warpine's drives are directories of the host, never removable media, so
  * lock and eject do nothing (the Reference's NO_ERROR for a drive that
- * does not support them). The code is Warpine's own.
+ * does not support them) and the pop-up menu has neither; its Check disk
+ * item reports the drive's space and contents. The code is Warpine's own.
  */
 #define INCL_WINWORKPLACE
 #define INCL_DOSFILEMGR
 #include <os2.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include "wpdisk.ih"
 #include "wpsint.h"
 
@@ -22,6 +24,12 @@
 #define DISK_KEY_DRIVE 1
 /* The last drive number (Z:). */
 #define LAST_DRIVE     26
+/* How many entries Check disk reads, and how deep, before it stops (a
+ * bound, so a huge host directory cannot hold the menu's thread long). */
+#define CHECK_MAX_ENTRIES 65536UL
+#define CHECK_MAX_DEPTH   32
+/* What Check disk reads in a directory: everything, hidden and system too. */
+#define CHECK_ATTRIBUTES  ( FILE_DIRECTORY | FILE_HIDDEN | FILE_SYSTEM | FILE_READONLY | FILE_ARCHIVED )
 
 /* The drive's letter, or 0 for none. */
 static char letter_of( ULONG drive )
@@ -132,6 +140,100 @@ SOM_Scope BOOL SOMLINK wpds_wpSetCorrectDiskIcon( WPDisk *somSelf )
 {
     HPOINTER icon = _wpclsQueryIcon( (M_WPObject *)_somGetClass( somSelf ) );
     return( icon != NULLHANDLE && _wpSetIcon( somSelf, icon ) );
+}
+
+/* What Check disk found on a drive. */
+struct disk_usage {
+    ULONG              directories, files, unreadable, entries;
+    unsigned long long bytes;
+    BOOL               cut;
+};
+
+/* The entries under `path` (CCHMAXPATH bytes, a directory's name ending
+ * in a backslash, `len` long) counted into `u`, its subdirectories too. */
+static void count_directory( char *path, size_t len, int depth, struct disk_usage *u )
+{
+    HDIR         dir = HDIR_CREATE;
+    FILEFINDBUF3 ff;
+    ULONG        found = 1;
+    if( len + 2 > CCHMAXPATH ) { u->unreadable++; return; }
+    strcpy( path + len, "*" );
+    if( DosFindFirst( path, &dir, CHECK_ATTRIBUTES, &ff, sizeof( ff ), &found, FIL_STANDARD ) ) {
+        path[len] = '\0';
+        return;   /* an empty directory: nothing matches */
+    }
+    do {
+        size_t name = strlen( ff.achName );
+        if( strcmp( ff.achName, "." ) == 0 || strcmp( ff.achName, ".." ) == 0 ) continue;
+        if( ++u->entries > CHECK_MAX_ENTRIES ) { u->cut = TRUE; break; }
+        if( !( ff.attrFile & FILE_DIRECTORY ) ) {
+            u->files++;
+            u->bytes += ff.cbFile;
+            continue;
+        }
+        u->directories++;
+        if( depth >= CHECK_MAX_DEPTH || len + name + 2 > CCHMAXPATH ) { u->cut = TRUE; continue; }
+        memcpy( path + len, ff.achName, name );
+        strcpy( path + len + name, "\\" );
+        count_directory( path, len + name + 1, depth + 1, u );
+        if( u->cut && u->entries > CHECK_MAX_ENTRIES ) break;
+    } while( ( found = 1, DosFindNext( dir, &ff, sizeof( ff ), &found ) ) == NO_ERROR );
+    DosFindClose( dir );
+    path[len] = '\0';
+}
+
+/* Kilobytes of `units` allocation units, in 64 bits (wpsettings.c's). */
+static unsigned long long disk_kb( ULONG units, const FSALLOCATE *a )
+{
+    return( (unsigned long long)units * a->cSectorUnit * a->cbSector / 1024 );
+}
+
+BOOL wrp_wps_disk_report( ULONG drive, char *buf, ULONG cb )
+{
+    char              path[CCHMAXPATH] = "?:\\";
+    FSALLOCATE        a;
+    struct disk_usage u;
+    if( !buf || !cb || !( path[0] = letter_of( drive ) ) ) return( FALSE );
+    if( DosQueryFSInfo( drive, FSIL_ALLOC, &a, sizeof( a ) ) != NO_ERROR ) return( FALSE );
+    memset( &u, 0, sizeof( u ) );
+    count_directory( path, 3, 0, &u );
+    snprintf( buf, cb,
+              "Drive %c:\n\n"
+              "%llu KB total disk space\n"
+              "%llu KB in %lu files\n"
+              "%lu directories\n"
+              "%llu KB available\n\n"
+              "%s",
+              letter_of( drive ), disk_kb( a.cUnit, &a ), ( u.bytes + 1023 ) / 1024, (unsigned long)u.files,
+              (unsigned long)u.directories, disk_kb( a.cUnitAvail, &a ),
+              u.cut ? "The check stopped before the end: the drive has too many entries or levels."
+                    : "The drive is a directory of the host; the host checks its file system." );
+    return( TRUE );
+}
+
+/* Check disk after Open. */
+SOM_Scope BOOL SOMLINK wpds_wpModifyPopupMenu( WPDisk *somSelf, HWND hwndMenu, HWND hwndCnr, ULONG iPosition )
+{
+    MENUITEM mi;
+    if( !WPDisk_parent_WPAbstract_wpModifyPopupMenu( somSelf, hwndMenu, hwndCnr, iPosition ) ) return( FALSE );
+    memset( &mi, 0, sizeof( mi ) );
+    mi.iPosition = (SHORT)SHORT1FROMMR( WinSendMsg( hwndMenu, MM_ITEMPOSITIONFROMID, MPFROM2SHORT( WPMENUID_OPEN, FALSE ), 0 ) ) + 1;
+    mi.afStyle = MIS_TEXT;
+    mi.id = WPMENUID_CHKDSK;
+    WinSendMsg( hwndMenu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( "~Check disk..." ) );
+    return( TRUE );
+}
+
+/* Check disk: the drive's report in a message box over the frame. */
+SOM_Scope BOOL SOMLINK wpds_wpMenuItemSelected( WPDisk *somSelf, HWND hwndFrame, ULONG ulMenuId )
+{
+    char report[512], title[32];
+    if( ulMenuId != WPMENUID_CHKDSK ) return( WPDisk_parent_WPAbstract_wpMenuItemSelected( somSelf, hwndFrame, ulMenuId ) );
+    if( !wrp_wps_disk_report( WPDiskGetData( somSelf )->drive, report, sizeof( report ) ) )
+        snprintf( report, sizeof( report ), "Drive %c: is not there.", letter_of( WPDiskGetData( somSelf )->drive ) );
+    snprintf( title, sizeof( title ), "Check disk - %s", _wpQueryTitle( somSelf ) );
+    WinMessageBox( HWND_DESKTOP, hwndFrame, report, title, 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
+    return( TRUE );
 }
 
 SOM_Scope PSZ SOMLINK wpdsM_wpclsQueryTitle( M_WPDisk *somSelf )
