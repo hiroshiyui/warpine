@@ -579,6 +579,20 @@ impl ThreadSession {
         }
     }
 
+    /// The OS/2 ids this process tree still uses: its live processes' and
+    /// the shared memory's holders (`None`: the directory cannot be used).
+    pub fn busy_process_ids(&mut self) -> Option<HashSet<u32>> {
+        if self.local_only || self.left { return None; }
+        self.dir.lock().and_then(|l| {
+            let tables = SessionTables { l, session: self };
+            let mut busy = tables.live_processes()?;
+            if let Some(bytes) = tables.read(SHARED_MEM_TABLE, super::shared_arena::MAX_TABLE_BYTES)? {
+                busy.extend(super::shared_arena::table_holders(&bytes));
+            }
+            Ok(busy)
+        }).ok()
+    }
+
     /// A new OS/2 process id for a child (`None`: the session directory
     /// cannot be used, or the process is leaving).
     pub fn next_process_id(&mut self) -> Option<u32> {
@@ -766,6 +780,11 @@ impl ThreadSlots {
     pub fn next_process_id(&mut self) -> Option<u32> {
         match self { ThreadSlots::Inactive => None, ThreadSlots::Session(s) => s.next_process_id() }
     }
+
+    /// The OS/2 ids the process tree still uses (`None`: inactive or unusable).
+    pub fn busy_process_ids(&mut self) -> Option<HashSet<u32>> {
+        match self { ThreadSlots::Inactive => None, ThreadSlots::Session(s) => s.busy_process_ids() }
+    }
 }
 
 /// Exit code of a Warpine process that finds no thread slot at its start
@@ -778,6 +797,7 @@ impl super::Loader {
     /// when the session has no slot left — the process must then end with
     /// [`EXIT_NO_THREAD_SLOT`] before running guest code.
     pub fn join_thread_session(&self) -> bool {
+        self.shared.claim_process_id();
         let limit = super::config_sys::session_limit(&self.shared.config_sys());
         let mut session = ThreadSession::for_this_process(limit).with_os2pid(self.shared.process_id());
         let slot = std::env::var(SLOT_ENV).ok();

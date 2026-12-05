@@ -350,6 +350,24 @@ impl super::SharedState {
         self.startup.lock_or_recover().process_id()
     }
 
+    /// This process's OS/2 id in the login session (ADR-0163 addendum): a
+    /// process a Warpine parent started records the id it was given; one
+    /// without a parent takes `PROCESS_ID` unless another live program of
+    /// the session has it, else the session's next free id. Called once,
+    /// before the id is recorded anywhere else.
+    pub fn claim_process_id(&self) {
+        let given = self.startup.lock_or_recover().pid;
+        match given {
+            Some(id) => self.npipes.lock_or_recover().set_process_id(id),
+            None => {
+                let claimed = self.npipes.lock_or_recover().claim_first_process_id();
+                if let Some(id) = claimed.filter(|&id| id != PROCESS_ID) {
+                    self.startup.lock_or_recover().pid = Some(id);
+                }
+            }
+        }
+    }
+
     /// The parent's OS/2 id (`pib_ulppid`).
     pub fn parent_process_id(&self) -> u32 {
         self.startup.lock_or_recover().parent_process_id()
@@ -359,6 +377,12 @@ impl super::SharedState {
     /// directory cannot be used — the next one this process has not given
     /// out (unique among its own children only).
     pub(crate) fn allocate_process_id(&self) -> u32 {
+        // The login session's next id (ADR-0163 addendum), unique among
+        // every Warpine program of the session, avoiding the ids this
+        // process tree still uses.
+        let busy = self.thread_slots.lock_or_recover().busy_process_ids();
+        let login = busy.and_then(|busy| self.npipes.lock_or_recover().next_process_id(&busy));
+        if let Some(id) = login { return id; }
         let session = self.thread_slots.lock_or_recover().next_process_id();
         session.unwrap_or_else(|| {
             let avoid = [self.process_id(), self.parent_process_id()];

@@ -7083,6 +7083,36 @@ fn independent_programs_share_one_desktop() {
     assert_eq!(started, 1, "one desktop server for both programs");
 }
 
+/// OS/2 process ids are unique in the login session (ADR-0163 addendum):
+/// a program started on its own while another runs does not take the
+/// first program's id, 42, but the session's next one.
+#[test]
+fn independent_programs_get_their_own_process_ids() {
+    let (pm, argv) = ("samples/pm_icon_library_test/pm_icon_library_test.exe", "samples/argv_test/argv_test.exe");
+    if !can_run(pm) || !can_run(argv) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::set_permissions(dir.path(), std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "4000 quit\n").unwrap();
+    let run = |sample: &str| {
+        let mut c = Command::new("timeout");
+        c.arg("30").arg(warpine()).arg(sample_path(sample))
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .env_remove("WARPINE_PIPE_DIR").env_remove("WARPINE_SESSION").env_remove("WARPINE_DESKTOP")
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
+        c
+    };
+    let first = run(pm).env("WARPINE_GUI_SCRIPT", &script).spawn().expect("start the PM program");
+    std::thread::sleep(std::time::Duration::from_millis(1500));
+    let out = run(argv).env_remove("WARPINE_GUI_SCRIPT").output().expect("run argv_test");
+    let _ = first.wait_with_output();
+    let text = String::from_utf8_lossy(&out.stdout);
+    let pid = text.lines().find_map(|l| l.split("pid=").nth(1)?.split(' ').next()?.parse::<u32>().ok());
+    assert!(pid.is_some_and(|p| p != 42), "the second program took its own id:\n{text}");
+}
+
 // ── The icon library (ADR-0164) ──────────────────────────────────────────────
 
 /// pm_icon_library_test: KDE's Breeze Icons by name through WrpLoadIcon

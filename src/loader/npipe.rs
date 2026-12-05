@@ -127,10 +127,22 @@ fn session_dir_in(base: &std::path::Path, private: bool, pid: u32) -> PathBuf {
 pub struct PipeDir {
     path: Option<PathBuf>,
     dir: Option<File>,
+    /// This process's OS/2 id, as its member record gives it (ADR-0163
+    /// addendum): set when the process starts, chosen here for a process
+    /// without a Warpine parent.
+    os2: OsId,
     /// This process created the directory (and removes it when empty).
     created: bool,
     /// This process's record is in the directory (`npipe_dir.rs`).
     joined: bool,
+}
+
+/// The OS/2 id a process's member record carries.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct OsId(super::npipe_dir::Os2Id);
+
+impl Default for OsId {
+    fn default() -> Self { OsId(super::npipe_dir::Os2Id::Unknown) }
 }
 
 /// Attempts to open a directory another process removes meanwhile.
@@ -139,7 +151,7 @@ const DIR_ATTEMPTS: usize = 8;
 impl PipeDir {
     /// A directory at `path` (created when needed).
     pub fn at(path: PathBuf) -> Self {
-        PipeDir { path: Some(path), dir: None, created: false, joined: false }
+        PipeDir { path: Some(path), dir: None, created: false, joined: false, os2: OsId::default() }
     }
 
     /// The session's directory: `WARPINE_PIPE_DIR` (a Warpine parent's);
@@ -205,9 +217,8 @@ impl PipeDir {
             // taken for a dead session's (`npipe_dir.rs`); a directory
             // removed while this process waited for its lock is made again.
             let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
-            if !super::npipe_dir::join(&dir, &path, me, &start_time)? {
-                continue;
-            }
+            let Some(id) = super::npipe_dir::join(&dir, &path, me, self.os2.0, &start_time)? else { continue };
+            if let Some(id) = id { self.os2 = OsId(super::npipe_dir::Os2Id::Known(id)); }
             self.joined = true;
             let fd = dir.as_raw_fd();
             self.dir = Some(dir);
@@ -224,12 +235,44 @@ impl PipeDir {
             self.joined = false;
         }
         if self.created && let Some(p) = &self.path {
+            // The id counter alone does not keep the directory.
+            super::npipe_dir::drop_counter_if_alone(p);
             // Fails, harmlessly, while sockets of the session are in it.
             if std::fs::remove_dir(p).is_ok() {
                 self.created = false;
                 self.dir = None;
             }
         }
+    }
+
+    /// This process's OS/2 id, `id`, for its member record.
+    pub fn set_process_id(&mut self, id: u32) {
+        self.os2 = OsId(super::npipe_dir::Os2Id::Known(id));
+    }
+
+    /// For a process without a Warpine parent: join the session, choosing
+    /// its OS/2 id there (`PROCESS_ID` unless a live member has it, else the
+    /// session's next free one); `None` when the directory cannot be used.
+    pub fn claim_first_process_id(&mut self) -> Option<u32> {
+        self.os2 = OsId(super::npipe_dir::Os2Id::First);
+        self.ensure().ok()?;
+        match self.os2.0 { super::npipe_dir::Os2Id::Known(id) => Some(id), _ => None }
+    }
+
+    /// A new OS/2 id for a child, unique in the session and not in `extra`;
+    /// `None` when the directory cannot be used.
+    pub fn next_process_id(&mut self, extra: &std::collections::HashSet<u32>) -> Option<u32> {
+        let start_time: super::session_threads::StartTimeFn = std::sync::Arc::new(super::session_threads::proc_start_time);
+        for _ in 0..DIR_ATTEMPTS {
+            self.ensure().ok()?;
+            let (dir, path) = (self.dir.as_ref()?, self.path.as_ref()?);
+            match super::npipe_dir::take_process_id(dir, path, std::process::id(), extra, &start_time) {
+                Ok(Some(id)) => return Some(id),
+                Ok(None) => { self.dir = None; }
+                Err(_) => return None,
+            }
+        }
+        None
     }
 
     /// The socket path of pipe `key`.
@@ -875,6 +918,17 @@ impl NamedPipes {
         }
         self.pipes.clear();
         self.dir.remove_if_empty();
+    }
+
+    /// This process's OS/2 id for its record in the session directory.
+    pub fn set_process_id(&mut self, id: u32) { self.dir.set_process_id(id) }
+
+    /// A first process's OS/2 id, chosen in the session (ADR-0163 addendum).
+    pub fn claim_first_process_id(&mut self) -> Option<u32> { self.dir.claim_first_process_id() }
+
+    /// A new OS/2 id for a child, unique in the session and not in `extra`.
+    pub fn next_process_id(&mut self, extra: &std::collections::HashSet<u32>) -> Option<u32> {
+        self.dir.next_process_id(extra)
     }
 
     /// The session's directory, made and joined (this process recorded in
