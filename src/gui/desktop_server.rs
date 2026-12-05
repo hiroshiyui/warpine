@@ -334,6 +334,13 @@ impl Server {
         let frame_period = crate::gui::pacing::frame_period(refresh);
         FRAME_NS.store(crate::gui::pacing::period_ns(frame_period), Ordering::Relaxed);
         info!("desktop server: display refresh {refresh:?} Hz, a composite every {frame_period:?}");
+        // The session's scales (ADR-0159), from the display it starts on.
+        let content = comp.window().get_display().and_then(|d| d.get_content_scale()).ok();
+        let scale = crate::gui::scale::SessionScale::from_env(content);
+        let (dp, sp) = scale.to_milli();
+        SCALE_MILLI.store(dp, Ordering::Relaxed);
+        TEXT_SCALE_MILLI.store(sp, Ordering::Relaxed);
+        info!("desktop server: session scale {}x, text {}x (not applied to drawing yet, ADR-0159)", scale.dp, scale.sp);
         let (tx, rx) = std::sync::mpsc::channel();
         let slots = Arc::new(Mutex::new(BTreeSet::new()));
         spawn_acceptor(listener.clone(), tx, slots, wake.clone())?;
@@ -966,6 +973,10 @@ fn serve_client(conn: Arc<Conn>, slot: u32, tx: &Sender<Incoming>, wake: &GuiWak
 /// client: set once by the server from its display's refresh rate before
 /// it accepts connections (one server per process).
 static FRAME_NS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(16_666_667);
+/// The session's dp and sp scales in thousandths (ADR-0159), which
+/// `Welcome` tells each client: fixed once by the server when it starts.
+static SCALE_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
+static TEXT_SCALE_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 
 /// Read `Hello` (waiting at most `timeout`), give the lowest free slot and
 /// send `Welcome`.
@@ -976,9 +987,10 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
     if fd.is_some() { return None; }
     let ClientMsg::Hello { version } = ClientMsg::decode(&packet).ok()? else { return None };
     let frame_ns = FRAME_NS.load(Ordering::Relaxed);
+    let (scale, text_scale) = (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed));
     let (w, h) = crate::loader::constants::desktop_size();
     if version != PROTOCOL_VERSION {
-        let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h, frame_ns }.encode());
+        let _ = conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 0, width: w, height: h, frame_ns, scale, text_scale }.encode());
         return None;
     }
     let slot = {
@@ -987,7 +999,7 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
         used.insert(slot);
         slot
     };
-    if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h, frame_ns }.encode()), Ok(true)) {
+    if !matches!(conn.try_send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot, width: w, height: h, frame_ns, scale, text_scale }.encode()), Ok(true)) {
         slots.lock_or_recover().remove(&slot);
         return None;
     }

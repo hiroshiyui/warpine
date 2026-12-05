@@ -1145,6 +1145,9 @@ pub struct SdlRenderer {
     /// the desktop server's (`Welcome`) or this display's.
     next_frame: Instant,
     frame_period: Duration,
+    /// The session's HiDPI scales (ADR-0159), until the first pass of the
+    /// loop gives them to the window manager.
+    unpublished_scale: Option<super::scale::SessionScale>,
     /// Scripted session replayed against the desktop (`WARPINE_GUI_SCRIPT`).
     script: Option<GuiScript>,
     /// A scripted session runs, here or in the desktop server: no caret
@@ -1833,6 +1836,7 @@ impl SdlRenderer {
             // The first frame is composited at once.
             next_frame: now,
             frame_period: super::pacing::DEFAULT_FRAME_PERIOD,
+            unpublished_scale: None,
             script,
             scripted,
             caret_next: None,
@@ -1869,6 +1873,14 @@ impl SdlRenderer {
             renderer.frame_period = super::pacing::frame_period(refresh);
         }
         renderer.stats.set_refresh_rate(refresh.or_else(|| Some(1.0 / renderer.frame_period.as_secs_f32())));
+        // The session's HiDPI scales (ADR-0159): the desktop server's, or
+        // this desktop's own display's.
+        let scale = match &renderer.host {
+            Host::Remote(r) => r.link().scale,
+            Host::Local(l) => super::scale::SessionScale::from_env(
+                l.desktop.window().get_display().and_then(|d| d.get_content_scale()).ok()),
+        };
+        renderer.unpublished_scale = Some(scale);
         renderer
     }
 
@@ -2799,6 +2811,11 @@ impl PmRenderer for SdlRenderer {
 
     fn poll_events(&mut self, shared: &Arc<SharedState>) -> bool {
         self.stats.record_iteration();
+        // The session's scales, for the loader (once).
+        if let Some(scale) = self.unpublished_scale.take() {
+            debug!("[GUI] session scale {}x, text {}x (not applied to drawing yet, ADR-0159)", scale.dp, scale.sp);
+            shared.window_mgr.lock_or_recover().session_scale = scale;
+        }
         // Audio commands from the vCPU threads (they wake this loop too).
         self.audio.pump(&shared.audio);
         // A windowed VIO program: show what it wrote since the last pass.

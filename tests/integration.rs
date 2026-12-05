@@ -19,7 +19,9 @@ use std::time::Duration;
 /// Pinned for every GUI run: the US country and codepage, and no crash box
 /// (ADR-0151), so a program that traps on purpose does not wait for a click.
 const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437"),
-                                       ("WARPINE_CRASH_DIALOG", "off")];
+                                       ("WARPINE_CRASH_DIALOG", "off"),
+                                       // ADR-0159: tests are drawn at scale 1.
+                                       ("WARPINE_SCALE", "1"), ("WARPINE_TEXT_SCALE", "1")];
 
 fn warpine() -> &'static str {
     env!("CARGO_BIN_EXE_warpine")

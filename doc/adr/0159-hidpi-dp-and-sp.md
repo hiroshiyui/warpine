@@ -1,6 +1,6 @@
 # ADR-0159: HiDPI with density-independent pels (dp) and a text scale (sp)
 
-- **Status:** Accepted (not yet implemented; `~/.claude/plans/hidpi-dp-sp.md`)
+- **Status:** Accepted (step 1 of its plan, the scales, implemented 2026-12-05; drawing not scaled yet; `~/.claude/plans/hidpi-dp-sp.md`)
 - **Date:** 2026-12-04
 - **Sources:** Android's [density-independent pixels and scale-independent pixels](https://developer.android.com/training/multiscreen/screendensities); SDL3's per-display content scale
 
@@ -42,3 +42,14 @@ The user chose the design below on 2026-12-04, from options with the trade-offs 
 - Every drawing path takes the scale: the surface rasteriser (`DrawOp` in pels, drawn in host pixels), fonts (`FontSpec` px × scale), chrome, menus, controls and the compositors. Golden pictures are kept at scale 1, with added tests at 1.5 and 2.
 - Text sizes at scale ≠ 1 change hinting choices: ADR-0158's 32-px limit applies to host pixels.
 - Warpine's choices (unverified): the 96-dpi base, the rounding of snapped lines, the smooth scaling of guest bitmaps, and the session-wide scale.
+
+## Addendum (2026-12-05): step 1, the session's scales
+
+- **What.** `gui/scale.rs`'s `SessionScale` holds the dp and sp scales:
+  - **dp:** `WARPINE_SCALE` when it holds a number from 1 to 4, else SDL's content scale of the display (clamped to the same bounds), else 1;
+  - **sp:** `WARPINE_TEXT_SCALE` within the same bounds, else 1.
+  A value outside the bounds is ignored with a warning.
+- **One per session.** The desktop server fixes the scales when it starts, from the display its window opens on, and `Welcome` carries them in thousandths (protocol 15). A client refuses scales outside the bounds. An in-process desktop chooses them the same way. The GUI gives them to the window manager (`WindowManager::session_scale`) on its first pass.
+- **Not applied yet.** Nothing draws with them: surfaces, text, chrome, input and what programs see are steps 2–7 of the plan. The server logs the scales it chose.
+- **Tests.** Unit tests: `scales_come_from_the_overrides_or_the_display` and `scales_travel_in_thousandths`, plus the protocol round trip. The integration tests pin `WARPINE_SCALE` and `WARPINE_TEXT_SCALE` to 1.
+- **Warpine's own (unverified):** the bounds of 1 to 4, the thousandths, and ignoring an out-of-range override rather than clamping it.

@@ -11,6 +11,7 @@ pub mod damage;
 pub mod region;
 pub mod frame_stats;
 pub mod pacing;
+pub mod scale;
 pub mod gui_script;
 pub mod message;
 pub mod pointer;

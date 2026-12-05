@@ -771,6 +771,9 @@ pub struct WindowManager {
     /// The size of the VIO window's text cells (system menu Font Size,
     /// `WindowManager::set_vio_cell`).
     pub vio_cell: super::vio_frame::CellSize,
+    /// The session's HiDPI scales (ADR-0159), set by the GUI when it starts;
+    /// not applied to drawing yet.
+    pub session_scale: crate::gui::scale::SessionScale,
     /// Help Manager instances and the windows associated with them
     /// (`helpmgr.rs`).
     pub help: super::helpmgr::HelpRegistry,
@@ -941,6 +944,7 @@ impl WindowManager {
             vio_frame: 0,
             vio_screen: (0, 0),
             vio_cell: super::vio_frame::VIO_DEFAULT_CELL,
+            session_scale: Default::default(),
             help: Default::default(),
             help_views: Default::default(),
             tracked_frame: None,
