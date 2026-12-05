@@ -215,5 +215,8 @@ HPOINTER    wrp_wps_own_icon( WPObject *obj );
 /* The library icon of a file named `name`, by its extension; NULL for an
  * extension the table does not know (Warpine's table, unverified). */
 const char *wrp_wps_file_icon_name( const char *name );
+/* The icon name of the first predefined type among `types` (.TYPE's
+ * values, '\n' between them), or NULL. */
+const char *wrp_wps_type_icon_name( const char *types );
 
 #endif

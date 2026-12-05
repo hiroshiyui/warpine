@@ -24,6 +24,7 @@
 #define INCL_DOSERRORS
 #define INCL_GPI
 #include <os2.h>
+#include <os2/warpine.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -599,6 +600,11 @@ int main( int argc, char **argv )
     WinRegisterClass( hab, CLIENT_CLASS, ClientWndProc, CS_SIZEREDRAW, 0 );
     frame = WinCreateStdWindow( HWND_DESKTOP, 0, &flags, CLIENT_CLASS, APP_TITLE, 0, NULLHANDLE, ID_MAIN, &client );
     if( !frame ) return( 1 );
+    /* Its icon, from Warpine's icon library (ADR-0164). */
+    {
+        HPOINTER icon = WrpLoadIcon( (PCSZ)"accessories-text-editor", 0 );
+        if( icon ) WinSendMsg( frame, WM_SETICON, MPFROMLONG( icon ), 0 );
+    }
     WinQueryWindowRect( client, &r );
     mle = WinCreateWindow( client, WC_MLE, "", WS_VISIBLE | MLS_VSCROLL | MLS_HSCROLL, 0, 0, r.xRight, r.yTop,
                            client, HWND_TOP, ID_MLE, NULL, NULL );

@@ -354,6 +354,14 @@ static void library_icon_checks( WPObject *drives, WPObject *disk )
            && _wpQueryIcon( txt ) != _wpQueryIcon( other )
            && _wpQueryIcon( other ) == _wpclsQueryIcon( (M_WPObject *)_somGetClass( other ) ) );
     check( "... one icon for one type, made once", _wpQueryIcon( c ) == _wpQueryIcon( again ) );
+    {
+        HPOINTER txt_icon = _wpQueryIcon( txt );
+        check( "... by .TYPE first: ICONS.ZZZ typed C Code shows C's icon, a type of no icon leaves the extension's",
+               _wpSetType( (WPFileSystem *)other, "Acme Notes\nC Code", NULL ) && _wpQueryIcon( other ) == _wpQueryIcon( c )
+               && _wpSetType( (WPFileSystem *)txt, "Acme Notes", NULL ) && _wpQueryIcon( txt ) == txt_icon );
+        _wpSetType( (WPFileSystem *)other, "", NULL );
+        _wpSetType( (WPFileSystem *)txt, "", NULL );
+    }
     own = WinQuerySysPointer( HWND_DESKTOP, SPTR_ICONWARNING, TRUE );
     check( "... an icon set on the object wins", _wpSetIcon( c, own ) && _wpQueryIcon( c ) == own );
     _wpSetIcon( c, NULLHANDLE );

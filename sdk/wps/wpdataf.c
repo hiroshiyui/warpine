@@ -245,14 +245,16 @@ SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, 
 
 /* OPEN_RUNNING: the associated program started with the file; without
  * one, the Settings notebook. */
-/* Its own icon, else its type's from the library by its extension
- * (ADR-0164), else its class's. */
+/* Its own icon, else its type's from the library (ADR-0164): by its
+ * .TYPE's first predefined type, else by its extension; else its class's. */
 SOM_Scope HPOINTER SOMLINK wpdf_wpQueryIcon( WPDataFile *somSelf )
 {
     char        name[CCHMAXPATH];
     const char *icon;
     HPOINTER    own = wrp_wps_own_icon( (WPObject *)somSelf );
     if( own ) return( own );
+    if( ( icon = wrp_wps_type_icon_name( _wpQueryType( (WPFileSystem *)somSelf ) ) ) != NULL )
+        return( wrp_wps_library_icon( icon, SPTR_FILE ) );
     if( _wpQueryFilename( (WPFileSystem *)somSelf, name, FALSE ) && ( icon = wrp_wps_file_icon_name( name ) ) != NULL )
         return( wrp_wps_library_icon( icon, SPTR_FILE ) );
     return( WPDataFile_parent_WPFileSystem_wpQueryIcon( somSelf ) );

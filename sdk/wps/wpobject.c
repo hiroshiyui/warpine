@@ -1087,6 +1087,36 @@ static const struct { const char *ext, *icon; } file_icons[] = {
     { "INF", "help-contents" },      { "WAP", "application-x-executable" },
 };
 
+/* The predefined .TYPE values (IBM's Control Program Programming Guide,
+ * "The .TYPE Standard Extended Attribute"; case is significant) and their
+ * Breeze icons (Warpine's choice). */
+static const struct { const char *type, *icon; } type_icons[] = {
+    { "Plain Text", "text-plain" },             { "OS/2 Command File", "application-x-shellscript" },
+    { "DOS Command File", "application-x-shellscript" }, { "Executable", "application-x-executable" },
+    { "Metafile", "image-x-generic" },          { "Bit map", "image-bmp" },
+    { "Icon", "image-x-ico" },                  { "Binary Data", "application-octet-stream" },
+    { "Dynamic Link Library", "application-x-sharedlib" }, { "C Code", "text-x-csrc" },
+    { "Pascal Code", "text-x-pascal" },         { "BASIC Code", "text-x-generic" },
+    { "COBOL Code", "text-x-generic" },         { "FORTRAN Code", "text-x-fortran" },
+    { "Assembler Code", "text-x-generic" },     { "Library", "application-x-archive" },
+    { "Resource File", "text-x-generic" },      { "Object Code", "application-x-object" },
+};
+
+const char *wrp_wps_type_icon_name( const char *types )
+{
+    const char *at = types;
+    ULONG       i, len;
+    while( at && *at ) {
+        const char *end = strchr( at, '\n' );
+        len = end ? (ULONG)( end - at ) : (ULONG)strlen( at );
+        for( i = 0; i < sizeof( type_icons ) / sizeof( type_icons[0] ); i++ )
+            if( strlen( type_icons[i].type ) == len && memcmp( at, type_icons[i].type, len ) == 0 )
+                return( type_icons[i].icon );
+        at = end ? end + 1 : NULL;
+    }
+    return( NULL );
+}
+
 const char *wrp_wps_file_icon_name( const char *name )
 {
     const char *dot = strrchr( name, '.' );

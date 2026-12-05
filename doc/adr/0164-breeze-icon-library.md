@@ -58,3 +58,10 @@ The SDK's Workplace classes (`libwps`) take their icons from the library:
 - **Programs** keep `SPTR_PROGRAM`, the same Breeze drawing.
 - **Tests:** `wps_object_test`'s library icon checks: the four class icons are 32 pels and differ; `.C`, `.TXT` and an unknown extension each have their own; a type's icon is made once; an icon set on the object wins (336 checks).
 - **Warpine's own (unverified):** the extension table and which icon each class shows.
+
+## Addendum (2026-12-05): types and the Text Editor
+
+- **Data files by `.TYPE` first.** A data file's icon comes from its `.TYPE` before its extension: the first of its types that is one of the 18 predefined types of IBM's *Control Program Programming Guide* ("The .TYPE Standard Extended Attribute": `Plain Text`, `OS/2 Command File`, `DOS Command File`, `Executable`, `Metafile`, `Bit map`, `Icon`, `Binary Data`, `Dynamic Link Library`, `C Code`, `Pascal Code`, `BASIC Code`, `COBOL Code`, `FORTRAN Code`, `Assembler Code`, `Library`, `Resource File`, `Object Code`), compared with case significant as the guide says (`wrp_wps_type_icon_name` in `wpobject.c`). Types of no icon leave the extension's.
+- **The Text Editor** shows `accessories-text-editor` in its system-menu button, loaded with `WrpLoadIcon` and set with `WM_SETICON`. It has no toolbar or menu pictures to take from the library.
+- **Tests:** `wps_object_test`'s check that a `.ZZZ` file typed `C Code` shows the `.C` icon and that an unknown type leaves a `.TXT` file's (337 checks); the `textedit_help` golden picture, with the icon.
+- **Warpine's own (unverified):** the icon of each predefined type (BASIC, COBOL, assembler and resource files as generic text, metafiles as a generic image), the first predefined type winning, and the editor's icon.
