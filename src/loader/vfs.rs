@@ -1265,6 +1265,34 @@ impl DriveManager {
         self.backend(drive)?.query_path_info(&rel_path, level)
     }
 
+    /// Whether `os2_path` names a file (not a folder) on a mounted drive.
+    pub fn is_file_path(&self, os2_path: &str) -> bool {
+        self.query_path_info(os2_path, 1).is_ok_and(|st| !st.attributes.contains(FileAttribute::DIRECTORY))
+    }
+
+    /// The whole of file `os2_path`, read through its drive's backend for
+    /// Warpine's own use (a module in a package, ADR-0165): no OS/2 handle
+    /// is taken, so the process's handle limit does not apply. A file over
+    /// `max` bytes is refused with `ERROR_NOT_ENOUGH_MEMORY`.
+    pub fn read_whole_file(&self, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
+        let (drive, rel) = self.resolve_path(os2_path)?;
+        let backend = self.backend(drive)?;
+        let (handle, _) = backend.open(&rel, OpenMode::ReadOnly, SharingMode::DenyNone,
+            OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
+        let mut data = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let result = loop {
+            match backend.read(handle, &mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) if data.len() + n > max => break Err(Os2Error::NOT_ENOUGH_MEMORY),
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = backend.close(handle);
+        result.map(|()| data)
+    }
+
     /// Query file status by open handle.
     pub fn query_file_info(&self, handle: u32, level: u32) -> VfsResult<FileStatus> {
         let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;

@@ -449,16 +449,11 @@ impl super::Loader {
             candidates.extend(help.split(';').map(str::trim).filter(|d| !d.is_empty())
                 .map(|d| format!("{}\\{name}", d.trim_end_matches(['\\', '/']))));
         }
+        // Through the drive (a host folder, or a package's, ADR-0165), at
+        // most the limit: a larger file, or one that grew past it while
+        // read, is refused, not read whole (code review 2026-12-04).
         let on_drive = candidates.into_iter().find_map(|c| {
-            let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&c)?;
-            let file = std::fs::File::open(&host).ok()?;
-            if !file.metadata().ok()?.is_file() { return None; }
-            // Read at most one byte past the limit, from the file checked:
-            // one that grew since is refused, not read whole (code review
-            // 2026-12-04).
-            let mut data = Vec::new();
-            std::io::Read::read_to_end(&mut std::io::Read::take(file, MAX_LIBRARY_BYTES + 1), &mut data).ok()?;
-            (data.len() as u64 <= MAX_LIBRARY_BYTES).then_some(data)
+            self.shared.drive_mgr.lock_or_recover().read_whole_file(&c, MAX_LIBRARY_BYTES as usize).ok()
         });
         match on_drive {
             Some(data) => Some(data.into()),

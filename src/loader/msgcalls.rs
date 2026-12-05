@@ -210,10 +210,9 @@ impl super::Loader {
             candidates.extend(dpath.split(';').map(str::trim).filter(|d| !d.is_empty())
                 .map(|d| format!("{}\\{name}", d.trim_end_matches(['\\', '/']))));
         }
+        // Through the drive: a host folder, or a package's (ADR-0165).
         candidates.into_iter().find_map(|c| {
-            let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&c)?;
-            let meta = std::fs::metadata(&host).ok()?;
-            (meta.is_file() && meta.len() <= super::msgfile::MAX_FILE as u64).then(|| std::fs::read(&host).ok()).flatten()
+            self.shared.drive_mgr.lock_or_recover().read_whole_file(&c, super::msgfile::MAX_FILE).ok()
         })
     }
 
@@ -288,8 +287,7 @@ impl super::Loader {
         let Some(name) = self.guest_cstr(psz_file, MAX_MSG_FILE_NAME) else { return ERROR_INVALID_PARAMETER };
         let cp = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let name = super::codepage::cp_decode(&name, cp);
-        let exists = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&name)
-            .is_some_and(|p| p.is_file());
+        let exists = self.shared.drive_mgr.lock_or_recover().is_file_path(&name);
         if !exists { return ERROR_MR_UN_ACC_MSGF; }
         let list = message_cp_list(&[u16::try_from(cp).unwrap_or(0)]);
         if list.len() > cb as usize { return ERROR_BUFFER_OVERFLOW; }
