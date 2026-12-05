@@ -32,3 +32,6 @@ Icons are drawn with their alpha: the assets pack keeps each system icon as ARGB
 - **Mini icons:** each system icon also has a 16 × 16 form (`icons/16/`): Breeze's own 16-pel dialog icons (`status/16/dialog-*`, links to `data-*`), and the file, several-files, folder and program icons rendered at 16 from their 32-pel SVGs, since Breeze's 16-pel ones are monochrome outlines. A system icon drawn into a place of 16 × 16 or less (a container's `CV_MINI` and tree views, small value-set items) takes it.
 - Warpine's own (unverified): those four mini icons from the 32-pel artwork; the 16-pel threshold.
 
+## Addendum (2026-12-05): the whole set as a library (ADR-0164)
+
+Every icon of the same Breeze Icons commit is now also in Warpine's icon library (`assets/icons/breeze.pack`, ADR-0164), at 16 and 32 pels, by its Breeze name. The system icons above keep their own files.

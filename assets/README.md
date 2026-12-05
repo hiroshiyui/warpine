@@ -18,6 +18,11 @@ Every file here is embedded in the `warpine` binary (`src/gui/assets.rs`,
   the repository's `LICENSE`). `src/breeze.sh` fetches the sources (checked
   against `src/breeze.sha256`) and renders the PNGs with Inkscape, unchanged
   but for the size.
+- **The icon library** (`icons/breeze.pack`, ADR-0164): every icon of the
+  same Breeze Icons commit at 16 and 32 pels, under the same licence. Its
+  source is the commit's archive, kept whole in `src/breeze-icons.tar.gz`
+  (checked against `library-tarball` in `src/breeze.sha256`).
+  `src/breeze_library.py` renders it (called by `src/breeze.sh`).
 - **Everything else** (the sounds, the help library and the scripts' own
   work): Warpine's own, under the
   [Creative Commons Attribution-ShareAlike 4.0 International](https://creativecommons.org/licenses/by-sa/4.0/)
@@ -38,6 +43,7 @@ its SHA-256, and listed below with their source.
 | `icons/warning.png` | `SPTR_ICONWARNING`: Breeze `status/64/dialog-warning` | `src/breeze.sh` |
 | `icons/file.png` | `SPTR_FILE`: Breeze `mimetypes/32/text-plain` (`text-x-generic`) | `src/breeze.sh` |
 | `icons/multfile.png` | `SPTR_MULTFILE`: Breeze `actions/22/document-multiple` (`edit-copy`) | `src/breeze.sh` |
+| `icons/breeze.pack` | The icon library (ADR-0164): every Breeze Icons name, 16 and 32 pels | `src/breeze_library.py` |
 | `icons/folder.png` | `SPTR_FOLDER`: Breeze `places/32/folder` | `src/breeze.sh` |
 | `icons/program.png` | `SPTR_PROGRAM`, `SPTR_APPICON`: Breeze `mimetypes/32/application-x-executable` | `src/breeze.sh` |
 | `icons/16/*.png` | The same icons at 16 × 16 (mini icons): Breeze `status/16/dialog-*` (`data-*`); file, several files, folder and program rendered from their 32-pel SVGs | `src/breeze.sh` |

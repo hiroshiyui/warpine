@@ -9,7 +9,10 @@
 # (src/gui/assets.rs's manifest lists the result). text-plain,
 # document-multiple and size_all are links in the sources: their targets
 # (text-x-generic, edit-copy, fleur) are fetched.
-# Run it from the repository root; it needs curl, sha256sum and inkscape.
+# The icon library (ADR-0164) comes last: breeze_library.py renders every
+# icon of the same breeze-icons commit into assets/icons/breeze.pack.
+# Run it from the repository root; it needs curl, sha256sum, python3 and
+# inkscape.
 set -eu
 
 BREEZE=5948fd752e312674712b985109cd902d4752d7ee        # github.com/KDE/breeze
@@ -89,3 +92,11 @@ for j in "$SRC"/cursors/[a-z]*[a-z].json; do
     n=$(basename "$j" .json)
     python3 -I -c "import json,re,sys,math; m=json.load(open(sys.argv[1]))[0]; w=float(re.search(r'width=\"([0-9.]+)',open(sys.argv[2]).read()).group(1)); s=$SIZE/w; print(sys.argv[3], math.floor(m['hotspot_x']*s), math.floor(m['hotspot_y']*s))" "$j" "${j%.json}.svg" "$n"
 done
+
+# The icon library (ADR-0164): every icon of breeze-icons at the pinned
+# commit, at 16 and 32 pels, in assets/icons/breeze.pack. The archive is
+# kept in assets/src as the icons' preferred form (LGPL-3.0-or-later).
+LIBRARY=assets/src/breeze-icons.tar.gz
+[ -f "$LIBRARY" ] || curl -sfL "https://github.com/KDE/breeze-icons/archive/$ICONS.tar.gz" -o "$LIBRARY"
+echo "$(sed -n 's/^library-tarball  //p' assets/src/breeze.sha256)  $LIBRARY" | sha256sum -c --quiet -
+python3 -I assets/src/breeze_library.py "$LIBRARY" assets/icons/breeze.pack

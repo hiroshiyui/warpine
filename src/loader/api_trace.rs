@@ -551,6 +551,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             8 => "WrpDeregisterUnwindTables",
             9 => "WrpQueryUnwindTables",
             10 => "WrpQueryRuntimeBlock",
+            11 => "WrpLoadIcon",
             _ => "?",
         },
 

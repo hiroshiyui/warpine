@@ -880,6 +880,7 @@ WARPINE.7     WrpRegisterUnwindTables   # NOTE: Warpine extension: a module's C+
 WARPINE.8     WrpDeregisterUnwindTables # NOTE: Warpine extension (ADR-0107)
 WARPINE.9     WrpQueryUnwindTables      # NOTE: Warpine extension (ADR-0107)
 WARPINE.10    WrpQueryRuntimeBlock      # NOTE: Warpine extension: per-thread words every module shares (ADR-0107)
+WARPINE.11    WrpLoadIcon               # NOTE: Warpine extension: an icon of Warpine's icon library by name (ADR-0164)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

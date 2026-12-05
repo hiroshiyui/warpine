@@ -12,6 +12,7 @@ pub mod region;
 pub mod frame_stats;
 pub mod pacing;
 pub mod scale;
+pub mod icon_library;
 pub mod gui_script;
 pub mod message;
 pub mod pointer;

@@ -122,6 +122,29 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// `WrpLoadIcon(PCSZ pszName, ULONG cx)` (WARPINE.11, ADR-0164): a new
+    /// pointer (an icon, hot spot in the middle) of Warpine's icon library
+    /// icon `pszName` — a Breeze Icons name such as `folder-documents` — at
+    /// 16 pels for `cx` up to 24, else 32 (0: the system icon size). The
+    /// caller frees it with `WinDestroyPointer`. NULLHANDLE, with
+    /// `PMERR_RESOURCE_NOT_FOUND`, for a name the library lacks or a string
+    /// that is no name (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_load_icon(&self, tid: u32, psz: u32, cx: u32) -> super::ApiResult {
+        use crate::gui::icon_library::{self, MAX_ICON_NAME};
+        let name = self.guest_cstr(psz, MAX_ICON_NAME).and_then(|b| String::from_utf8(b).ok());
+        let Some(icon) = name.and_then(|n| icon_library::icon(&n, cx)) else {
+            return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND);
+        };
+        let n = icon.size;
+        let image = crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba };
+        let h = self.shared.pointers.lock_or_recover()
+            .create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), tid);
+        match h {
+            Some(h) => super::ApiResult::Normal(h),
+            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
+    }
+
     /// `WrpTime64` (WARPINE.1).
     pub fn wrp_time64(&self, p_time: u32) -> u32 {
         debug!("  WrpTime64");

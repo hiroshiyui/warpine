@@ -23,6 +23,14 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
 #define WRP_RUNTIME_CXX_WORD    0
 APIRET APIENTRY WrpQueryRuntimeBlock(PULONG *ppBlock);
 
+/* An icon of Warpine's icon library (ADR-0164: KDE's Breeze Icons) by its
+ * Breeze name, such as "folder-documents" or "drive-harddisk": a new
+ * pointer, 16 x 16 for cx up to 24, else 32 x 32 (0: the system's icon
+ * size), for WinDrawPointer, WM_SETICON or a Workplace object's icon; free
+ * it with WinDestroyPointer. NULLHANDLE (PMERR_RESOURCE_NOT_FOUND) for a
+ * name the library lacks. */
+HPOINTER APIENTRY WrpLoadIcon(PCSZ pszName, ULONG cx);
+
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the
  * handler was called for: its arguments are the report record, the

@@ -48,7 +48,7 @@ _Screenshots captured from uncommitted changes on top of `b931378` on 2026-12-04
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; API calls trap through `INT 3` thunks into Rust — 1086 entry points in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP sockets, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and Warpine's own WARPINE.DLL (`warpine --compat` lists them). DLLs load at start and through `DosLoadModule`; 16-bit OS/2 1.x programs run in every memory model with their DLLs and subsystems.
+- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; API calls trap through `INT 3` thunks into Rust — 1087 entry points in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP sockets, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and Warpine's own WARPINE.DLL (`warpine --compat` lists them). DLLs load at start and through `DosLoadModule`; 16-bit OS/2 1.x programs run in every memory model with their DLLs and subsystems.
 - **Control Program:** memory (with `PAG_*` page states and shared memory between a session's processes), threads, semaphores, pipes, queues, exceptions, processes (`DosExecPgm`, `WinStartApp`, `CONFIG.SYS` statements), NLS and dates past 2038 (a session clock; 64-bit `WrpTime64` calls).
 - **Presentation Manager:** windows and messages, GPI (paths, regions, transforms, bitmaps, raster operations), the built-in controls (entry fields, MLEs, list boxes, combination boxes, spin buttons, sliders, value sets, containers, notebooks), menus with cascades, dialogs, the standard file and font dialogs, drag and drop, presentation parameters, hooks, the clipboard and DDE. Every PM program of a session shares one desktop, run by a desktop server, with Warp 4-style controls in OS/2 Warp 3's colours, KDE's Breeze icons and pointers and IBM Plex text.
 - **Text mode:** VIO, KBD and MOU, in a window on the PM desktop, full screen or in the host terminal; a built-in `CMD.EXE` with OS/2's syntax, batch files and REXX scripts (Warpine's own REXX interpreter, embeddable through `RexxStart`).
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 2908 unit tests and 310 integration tests (these need /dev/kvm)
+cargo test                                  # 2911 unit tests and 312 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -130,7 +130,7 @@ The hook runs the tests inside `systemd-run --user --scope` with hard caps (24 G
 
 GNU General Public License, version 3 or (at your option) any later version ([LICENSE](LICENSE)); the guest crates in `crates/` too, so programs built with them are under the GPL ([ADR-0076](doc/adr/0076-guest-crates-stay-gpl-and-the-binary-carries-its-font-notices.md)). Built into the binary, with their notices printed by `warpine --licenses`:
 - the IBM Plex families ([`vendor/ibm-plex`](vendor/ibm-plex), © IBM Corp., SIL Open Font License 1.1, [`LICENSE.txt`](vendor/ibm-plex/LICENSE.txt)) and GNU Unifont (`vendor/unifont`, GPL-2.0-or-later with the font embedding exception, [`LICENSE.txt`](vendor/unifont/LICENSE.txt), or [OFL 1.1](vendor/unifont/OFL-1.1.txt));
-- KDE's [Breeze Icons](https://github.com/KDE/breeze-icons) and [Breeze cursors](https://github.com/KDE/breeze/tree/master/cursors) (© Uri Herrera, the KDE Visual Design Group and others, LGPL-3.0-or-later, [`assets/LICENSES/LGPL-3.0-or-later.txt`](assets/LICENSES/LGPL-3.0-or-later.txt); SVG sources in [`assets/src/breeze`](assets/src/breeze), [ADR-0147](doc/adr/0147-breeze-icons-and-pointers.md));
+- KDE's [Breeze Icons](https://github.com/KDE/breeze-icons) and [Breeze cursors](https://github.com/KDE/breeze/tree/master/cursors) (© Uri Herrera, the KDE Visual Design Group and others, LGPL-3.0-or-later, [`assets/LICENSES/LGPL-3.0-or-later.txt`](assets/LICENSES/LGPL-3.0-or-later.txt); SVG sources in [`assets/src/breeze`](assets/src/breeze), [ADR-0147](doc/adr/0147-breeze-icons-and-pointers.md); the whole icon set as Warpine's icon library, its source archive [`assets/src/breeze-icons.tar.gz`](assets/src/breeze-icons.tar.gz), [ADR-0164](doc/adr/0164-breeze-icon-library.md));
 - Warpine's own sounds and help library in [`assets/`](assets/README.md), under [CC-BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) ([`LICENSES/CC-BY-SA-4.0.txt`](assets/LICENSES/CC-BY-SA-4.0.txt)).
 
 ## Trademarks

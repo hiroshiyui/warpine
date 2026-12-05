@@ -936,6 +936,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_unwind_tables(a[0],a[1])) },
     ApiEntry { ordinal: WARPINE_BASE + 10, module: "WARPINE", name: "WrpQueryRuntimeBlock",     argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_query_runtime_block(a[0])) },
+    ApiEntry { ordinal: WARPINE_BASE + 11, module: "WARPINE", name: "WrpLoadIcon",              argc: 2,
+               handler: |l,_v,i,a| l.wrp_load_icon(i,a[0],a[1]) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

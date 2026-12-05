@@ -7043,6 +7043,29 @@ fn gui_layered_compositor_resizes_windows() {
     check_drag_sizing_border_resizes_window(LAYERED);
 }
 
+// ── The icon library (ADR-0164) ──────────────────────────────────────────────
+
+/// pm_icon_library_test: KDE's Breeze Icons by name through WrpLoadIcon
+/// (WARPINE.11): 32 and 16 pels, an alias, an unknown name failing,
+/// WinDestroyPointer.
+#[test]
+fn icon_library_gives_breeze_icons_by_name() {
+    let sample = "samples/pm_icon_library_test/pm_icon_library_test.exe";
+    if !can_run(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "1500 quit\n").unwrap();
+    let out = run_gui_script_env(sample, &script, true, &[]);
+    assert!(!out.contains("FAIL") && out.contains("pm_icon_library_test: done 6/6"), "{out}");
+}
+
+/// The icons drawn with WinDrawPointer: a row at 32 pels, one at 16.
+#[test]
+fn gui_icon_library_matches_golden() {
+    check_gui_golden("pm_icon_library", "samples/pm_icon_library_test/pm_icon_library_test.exe",
+        "1500 dump {dump}\n1700 quit\n");
+}
+
 // ── The desktop server on the GPU (ADR-0161) ─────────────────────────────────
 //
 // `WARPINE_COMPOSITOR=layered` without `WARPINE_DESKTOP=local`: the desktop

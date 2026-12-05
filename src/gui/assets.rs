@@ -209,7 +209,7 @@ fn icon_from_png(png: &[u8]) -> Option<Pels> {
 }
 
 /// A PNG decoded to 8-bit RGBA, top row first.
-fn decode_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+pub(super) fn decode_rgba(png: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
     let mut decoder = png::Decoder::new(std::io::Cursor::new(png));
     // Palettes and grey become RGB(A), 16-bit samples 8-bit.
     decoder.set_transformations(png::Transformations::EXPAND | png::Transformations::STRIP_16);
