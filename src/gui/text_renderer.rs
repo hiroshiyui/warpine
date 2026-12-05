@@ -356,14 +356,20 @@ fn invert_cursor(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (
 /// Size): each glyph is resampled from its 8 × 16 Unifont bitmap
 /// ([`source_span`]) and the cursor's scan lines are scaled with it.
 pub fn render_cells_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], win_w: usize, win_h: usize,
-                          (cw, ch): (usize, usize)) {
+                          cell: (usize, usize)) {
+    render_rows_sized(buf, blink_on, pixels, win_w, win_h, cell, 0..buf.rows as usize);
+}
+
+/// [`render_cells_sized`] for screen rows `rows` only, leaving the others'
+/// pels as they are: a cursor that blinks or moves redraws its rows alone.
+pub fn render_rows_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], win_w: usize, win_h: usize,
+                         (cw, ch): (usize, usize), rows: std::ops::Range<usize>) {
     let cols = buf.cols as usize;
-    let rows = buf.rows as usize;
     let win = (win_w, win_h);
     let cursor_at = |row: usize, col: usize| buf.cursor_visible && blink_on
         && row as u16 == buf.cursor_row && col as u16 == buf.cursor_col;
 
-    for row in 0..rows {
+    for row in rows.start..rows.end.min(buf.rows as usize) {
         let mut col = 0usize;
         while col < cols {
             let idx = row * cols + col;
@@ -1259,6 +1265,35 @@ mod tests {
     }
 
     // ── VgaTextBuffer ─────────────────────────────────────────────────────────
+
+    /// Rendering some rows draws them as a full render does and leaves the
+    /// other rows' pels alone (a blink redraws the cursor's row only).
+    #[test]
+    fn rendering_some_rows_matches_a_full_render_there() {
+        let shared = make_shared();
+        {
+            let mut vio = shared.console_mgr.lock().unwrap();
+            let n = vio.buffer.len();
+            for (i, c) in vio.buffer.iter_mut().enumerate().take(n) { *c = (char::from(b'A' + (i % 26) as u8), 0x1E); }
+            vio.cursor_row = 2;
+            vio.cursor_col = 5;
+        }
+        let buf = VgaTextBuffer::snapshot(&shared);
+        let (w, h) = (buf.cols as usize * 8, buf.rows as usize * 16);
+        let mut full = vec![0u32; w * h];
+        render_cells_sized(&buf, true, &mut full, w, h, (8, 16));
+        let marker = 0x00AB_CDEF;
+        let mut some = vec![marker; w * h];
+        render_rows_sized(&buf, true, &mut some, w, h, (8, 16), 2..3);
+        for y in 0..h {
+            let row = &some[y * w..(y + 1) * w];
+            if (32..48).contains(&y) {
+                assert_eq!(row, &full[y * w..(y + 1) * w], "pel row {y} of screen row 2");
+            } else {
+                assert!(row.iter().all(|&p| p == marker), "pel row {y} untouched");
+            }
+        }
+    }
 
     #[test]
     fn snapshot_reflects_vio_defaults() {

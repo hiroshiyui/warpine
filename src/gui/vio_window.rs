@@ -49,7 +49,7 @@ use super::frame_track::{KeyTrack, TrackOutcome};
 pub use super::frame_track::TrackKey;
 use super::popup_menu::PopupItem;
 use super::system_menu::{can_track, window_items};
-use super::text_renderer::{render_cells_sized, VgaTextBuffer};
+use super::text_renderer::{render_cells_sized, render_rows_sized, VgaTextBuffer};
 pub use super::vio_view::ViewKey;
 use super::vio_view::{follow_cursor, mark_key, paste_keys, rect_text, BarHit, CellRect, ScrollBar, VioLayout};
 
@@ -228,6 +228,50 @@ struct Shown {
     mark: Option<CellRect>,
 }
 
+impl Shown {
+    /// Whether `other` differs from this view in the cursor alone (a blink
+    /// or a move), with no mark laid over the cells.
+    fn same_but_cursor(&self, other: &Shown) -> bool {
+        self.mark.is_none() && other.mark.is_none()
+            && self.cols == other.cols && self.rows == other.rows && self.layout == other.layout
+            && self.origin == other.origin && self.palette == other.palette
+            && self.text_blink == other.text_blink && self.font == other.font
+            && self.cells == other.cells && self.raw_bytes == other.raw_bytes
+    }
+}
+
+/// What a poll compares before taking a snapshot of the VIO buffer: the
+/// console's state and the frame's geometry as last seen, the blink phase,
+/// the view's origin and the mark. Equal: nothing to draw, and the poll
+/// (every `VIO_POLL`) ends without copying the screen (an idle VIO window
+/// took 4.5% of a CPU in a debug build doing that 33 times a second).
+#[derive(PartialEq)]
+struct Probe {
+    frame: (i32, i32, u32, super::super::loader::vio_frame::CellSize),
+    cols: u16,
+    rows: u16,
+    cells: Vec<(char, u8)>,
+    raw_bytes: Vec<u8>,
+    cursor: (u16, u16, bool, u8, u8),
+    font: Option<std::sync::Arc<[u8]>>,
+    state: ([u16; 16], u16, u16),
+    codepage: u16,
+    blink_on: bool,
+    origin: (i32, i32),
+    mark: Option<CellRect>,
+}
+
+/// Where the client area was last written: the surface (by address), its
+/// height, the left border and the client's width. Rows are written again
+/// only into the same place.
+#[derive(Default, PartialEq, Eq, Clone, Copy)]
+struct WrittenTo {
+    surface: usize,
+    height: u32,
+    border: i32,
+    width: usize,
+}
+
 /// A drag with button 1 that the window itself handles.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Drag {
@@ -246,6 +290,10 @@ pub struct VioWindow {
     pixels: Vec<u32>,
     /// The client area composed from the visible part and the scroll bars.
     client_px: Vec<u32>,
+    /// The client area as last written into the surface (its width and
+    /// pels): only rows that differ from it are written again, so a cursor
+    /// blink changes a few rows of the surface, not the whole window.
+    written: (WrittenTo, Vec<u32>),
     /// First column and row the view shows.
     origin: (i32, i32),
     /// The layout of the last update; `None` before it or while minimized.
@@ -264,15 +312,18 @@ pub struct VioWindow {
     /// The frame's title outside Mark and Scroll mode.
     title: Option<String>,
     track: Option<KeyTrack>,
+    /// The state the last poll saw (`None` before one, or once a redraw is
+    /// due).
+    probe: Option<Probe>,
 }
 
 impl VioWindow {
     /// The window for `frame` (`WindowManager::create_vio_frame`).
     pub fn new(frame: u32) -> Self {
         VioWindow {
-            frame, shown: None, blink_epoch: Instant::now(), pixels: Vec::new(), client_px: Vec::new(),
+            frame, shown: None, blink_epoch: Instant::now(), pixels: Vec::new(), client_px: Vec::new(), written: Default::default(),
             origin: (0, 0), layout: None, last_cursor: None, mode: VioMode::Normal, mark: None, drag: None,
-            drag_point: None, last_autoscroll: None, title: None, track: None,
+            drag_point: None, last_autoscroll: None, title: None, track: None, probe: None,
         }
     }
 
@@ -319,13 +370,50 @@ impl VioWindow {
         self.drag.is_some()
     }
 
+    /// Whether nothing the view shows changed since the last poll (see
+    /// [`Probe`]), compared without copying; else the new state is kept for
+    /// the next poll. Never true while no view is shown.
+    fn unchanged(&mut self, shared: &SharedState, blink_on: bool) -> bool {
+        // The window manager and the console are locked one after the other,
+        // never together.
+        let frame = {
+            let wm = shared.window_mgr.lock_or_recover();
+            if wm.vio_frame != self.frame { return false; }
+            let Some(f) = wm.get_window(self.frame) else { return false };
+            (f.cx, f.cy, f.style, wm.vio_cell)
+        };
+        if self.shown.is_none() {
+            self.probe = None;
+            return false;
+        }
+        let (origin, mark) = (self.origin, self.mark());
+        let vio = shared.console_mgr.lock_or_recover();
+        let cursor = (vio.cursor_row, vio.cursor_col, vio.cursor_visible, vio.cursor_start, vio.cursor_end);
+        let state = (vio.vio_state.palette, vio.vio_state.intensity, vio.vio_state.overscan);
+        if let Some(p) = &self.probe
+            && p.frame == frame && p.cols == vio.cols && p.rows == vio.rows && p.cursor == cursor
+            && p.state == state && p.codepage == vio.codepage && p.blink_on == blink_on
+            && p.origin == origin && p.mark == mark && p.font == vio.font
+            && p.cells == vio.buffer && p.raw_bytes == vio.raw_bytes {
+            return true;
+        }
+        self.probe = Some(Probe {
+            frame, cols: vio.cols, rows: vio.rows, cells: vio.buffer.clone(), raw_bytes: vio.raw_bytes.clone(),
+            cursor, font: vio.font.clone(), state, codepage: vio.codepage, blink_on, origin, mark,
+        });
+        false
+    }
+
     /// Bring the frame up to date with the VIO buffer: resize it after a
     /// mode change and redraw the view when the screen, the view or the
     /// cursor blink phase changed. When the cursor moved out of the view,
     /// the view scrolls to it. Returns whether anything was drawn.
     pub fn update(&mut self, shared: &SharedState) -> bool {
-        let buf = VgaTextBuffer::snapshot(shared);
         let blink_on = (self.blink_epoch.elapsed().as_millis() / CURSOR_BLINK.as_millis()).is_multiple_of(2);
+        if self.unchanged(shared, blink_on) {
+            return false;
+        }
+        let buf = VgaTextBuffer::snapshot(shared);
         let cursor_shown = buf.cursor_visible && blink_on;
 
         // Lock order: window manager, then surface.
@@ -339,6 +427,7 @@ impl VioWindow {
             if minimized || client.0 == 0 || client.1 == 0 {
                 self.layout = None;
                 self.shown = None;
+                self.written = Default::default();
                 return false;
             }
             let Some(surface) = wm.frame_surface(self.frame) else { return false };
@@ -353,6 +442,7 @@ impl VioWindow {
             if client.0 == 0 || client.1 == 0 {
                 self.layout = None;
                 self.shown = None;
+                self.written = Default::default();
                 return false;
             }
             (surface, border, client, wm.vio_cell)
@@ -385,8 +475,18 @@ impl VioWindow {
         }
         let cell_px = (cell.0 as usize, cell.1 as usize);
         let (w, h) = (buf.cols as usize * cell_px.0, buf.rows as usize * cell_px.1);
+        // Only the cursor blinked or moved: its old and new rows are drawn
+        // again, the rest of the screen is as rendered last time.
+        let cursor_rows = self.shown.as_ref()
+            .filter(|old| self.pixels.len() == w * h && old.same_but_cursor(&shown))
+            .map(|old| [old.cursor, shown.cursor].into_iter().flatten().map(|c| c.0 as usize).collect::<Vec<_>>());
         self.pixels.resize(w * h, 0);
-        render_cells_sized(&buf, blink_on, &mut self.pixels, w, h, cell_px);
+        match cursor_rows {
+            Some(rows) => for row in rows {
+                render_rows_sized(&buf, blink_on, &mut self.pixels, w, h, cell_px, row..row + 1);
+            },
+            None => render_cells_sized(&buf, blink_on, &mut self.pixels, w, h, cell_px),
+        }
         if let Some(r) = self.mark() {
             invert_cells(&mut self.pixels, w, r, cell_px);
         }
@@ -398,10 +498,15 @@ impl VioWindow {
             // The client starts at the top of the surface (just below the
             // title bar), inside the left border; PM rows count from the bottom.
             let top = s.height as i32 - 1;
+            let to = WrittenTo { surface: std::sync::Arc::as_ptr(&surface) as usize, height: s.height, border, width: cw };
+            let same = self.written.0 == to && self.written.1.len() == self.client_px.len();
             for (r, row) in self.client_px.chunks(cw).enumerate() {
+                if same && self.written.1[r * cw..(r + 1) * cw] == *row { continue; }
                 s.put_span(border, top - r as i32, row);
             }
+            self.written.0 = to;
         }
+        self.written.1.clone_from(&self.client_px);
         shared.window_mgr.lock_or_recover().mark_dirty(self.frame);
         self.shown = Some(shown);
         true
@@ -741,6 +846,31 @@ fn compose_client(out: &mut Vec<u32>, (cw, ch): (usize, usize), pixels: &[u32], 
 
 #[cfg(test)]
 mod tests {
+
+    fn shown(cursor: Option<(u16, u16, u8, u8)>) -> Shown {
+        Shown {
+            cols: 2, rows: 2, cells: vec![('a', 7); 4], raw_bytes: vec![b'a'; 4], font: None, palette: [0; 16],
+            text_blink: None, cursor, layout: VioLayout::new(16, 32, 2, 2, (8, 16)), origin: (0, 0), mark: None,
+        }
+    }
+
+    /// A blink or a cursor move is drawn by its rows alone; any other
+    /// difference, or a mark over the cells, draws the whole screen.
+    #[test]
+    fn only_a_cursor_change_redraws_just_its_rows() {
+        let on = shown(Some((1, 0, 14, 15)));
+        assert!(on.same_but_cursor(&shown(None)), "a blink");
+        assert!(on.same_but_cursor(&shown(Some((0, 1, 14, 15)))), "a move");
+        let mut text = shown(None);
+        text.cells[0] = ('b', 7);
+        assert!(!on.same_but_cursor(&text), "a cell changed");
+        let mut scrolled = shown(None);
+        scrolled.origin = (0, 1);
+        assert!(!on.same_but_cursor(&scrolled), "the view scrolled");
+        let mut marked = shown(None);
+        marked.mark = Some(CellRect::spanning((0, 0), (1, 1)));
+        assert!(!marked.same_but_cursor(&marked), "a mark is laid over the cells");
+    }
     use super::*;
     use crate::loader::constants::{
         SC_CLOSE, SC_HIDE, SC_MAXIMIZE, SC_MINIMIZE, SC_MOVE, SC_RESTORE, SC_SIZE, SWP_MAXIMIZE, SWP_MINIMIZE,
