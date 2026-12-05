@@ -6271,11 +6271,14 @@ fn gui_pm_paint_input_test_routes_pointer_input_and_paints_regions() {
 /// DM_DRAGOVER and DM_DROP in the other program reading the DRAGINFO and the
 /// session's string handles, DM_RENDER sent back to the dragging thread
 /// while DrgDrag waits, DrgDrag returning the child's client, and the
-/// blocks and handles freed on both sides.
+/// blocks and handles freed on both sides. The drag takes 2 s, as a hand
+/// would: in a 100-ms drag a loaded machine could start DrgDrag only after
+/// the pointer had left the source, which then rightly saw neither
+/// DM_DRAGOVER nor DM_DRAGLEAVE (a flake seen 2026-12-05).
 #[test]
 fn gui_pm_xdrag_test_drags_between_programs() {
     assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 23,
-                                "7000 rdrag 190 290 650 290\n20000 quit\n");
+                                "7000 rdrag 190 290 650 290 2000\n20000 quit\n");
 }
 
 /// The desktop kept in the process (`WARPINE_DESKTOP=local`, no desktop
