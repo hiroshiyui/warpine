@@ -390,6 +390,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **A package's file types as associations** (ADR-0165 addendum, 2026-12-06): `szAssocType` / `szAssocFilter` keep only the whole comma-joined items that fit in 256 bytes; an item holding `,` or `;` is left out, not escaped.
 - **CMD.EXE starting a package** (ADR-0165 addendum, 2026-12-06): `NAME.WAP` tried after `NAME.EXE` and `NAME.CMD` in each directory searched.
 - **`C:\OS2` kept from a package's guest** (ADR-0165 addendum, 2026-12-06): `ERROR_ACCESS_DENIED` for every change in or under it (opening for writing, replacing or creating; folders made, removed; deleting, renaming at either end, copying into it; attributes, times and EAs; CMD.EXE's redirections and joins); compared as canonical host paths without regard to ASCII case; the folder made when missing; profiles the program names (`PrfOpenProfile`, `PrfReset`) held, the user and system profiles not; `WARPINE_GUEST_READ_ONLY` (`;`-separated OS/2 paths, at most 8) passed to every process it starts, which ends if it cannot keep them.
 - **Package signatures** (ADR-0165 step 7 addendum, 2026-12-05): the digest (names sorted bytewise, each length-prefixed, with its contents' SHA-256; folders and `WAP.SIG` left out), the domain string, `WAP.SIG`'s 104-byte layout, the key file's format, the fingerprint (8 bytes of the key's SHA-256 in four groups), the keys recorded per ID in `$XDG_STATE_HOME/warpine/package-keys`, an unsigned package refused after a signed one, `WAP.SIG` written last by `wap sign`.

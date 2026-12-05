@@ -376,8 +376,11 @@ static ULONG package_objects( ULONG *made )
         }
     }
     for( i = 0; i < n; i++ ) {
-        char setup[2 * CCHMAXPATH + 128];
-        int  len = snprintf( setup, sizeof( setup ), "EXENAME=%s;OBJECTID=" WAP_ID_PREFIX "%s>", file[i], info[i].szId );
+        /* The file types it claims: its data files open with it (ADR-0165
+         * addendum), "Open as" lists it. */
+        char setup[2 * CCHMAXPATH + 2 * sizeof( info[i].szAssocType ) + 128];
+        int  len = snprintf( setup, sizeof( setup ), "EXENAME=%s;OBJECTID=" WAP_ID_PREFIX "%s>;ASSOCTYPE=%s;ASSOCFILTER=%s",
+                             file[i], info[i].szId, info[i].szAssocType, info[i].szAssocFilter );
         if( len < 0 || (size_t)len >= sizeof( setup ) ) continue;
         if( WinCreateObject( "WPProgram", (PSZ)info[i].szName, setup, "<WP_TOOLS>", CO_UPDATEIFEXISTS ) ) ( *made )++;
     }

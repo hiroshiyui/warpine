@@ -3767,7 +3767,8 @@ fn workplace_shell_process_carries_out_object_calls() {
     let pkg = dir.path().join("pkg");
     std::fs::create_dir(&pkg).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg.join("TEST.EXE")).unwrap();
-    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell\"\nname = \"Shell Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\nicon = \"utilities-terminal\"\n").unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell\"\nname = \"Shell Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\nicon = \"utilities-terminal\"\n\
+                                    [file-types]\nextensions = [\"SHTEST\"]\ntypes = [\"Shell Test Data\"]\n").unwrap();
     let apps = home.join("warpine/drive_c/WARPINE/APPS");
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(apps.join("Shell.wap")).output().expect("wap build");
     assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
@@ -3796,6 +3797,12 @@ fn workplace_shell_process_carries_out_object_calls() {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    // The package's program object holds the file types its manifest
+    // claims (ADR-0165 addendum), saved in the user profile.
+    let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
+    for want in [&b"*.SHTEST"[..], b"Shell Test Data"] {
+        assert!(profile.windows(want.len()).any(|w| w == want), "{} missing from the profile", String::from_utf8_lossy(want));
+    }
 
     // The application and the package uninstalled: the next shell's start
     // removes their program objects, and makes no other.

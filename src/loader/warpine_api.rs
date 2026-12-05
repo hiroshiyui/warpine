@@ -241,19 +241,41 @@ impl PackageInfo {
     pub const VERSION: usize = 32;
     pub const ICON: usize = 256;
     pub const PROGRAM: usize = 260;
-    pub const SIZE: usize = Self::ID + Self::NAME + Self::VERSION + Self::ICON + Self::PROGRAM;
+    pub const ASSOC_TYPE: usize = 256;
+    pub const ASSOC_FILTER: usize = 256;
+    pub const SIZE: usize = Self::ID + Self::NAME + Self::VERSION + Self::ICON + Self::PROGRAM
+        + Self::ASSOC_TYPE + Self::ASSOC_FILTER;
+
+    /// `items` joined by commas for a `WPProgram`'s `ASSOCTYPE` /
+    /// `ASSOCFILTER` (ADR-0165 addendum, unverified): one holding a comma
+    /// or a semicolon (the setup string's separators) left out, and only
+    /// as many whole ones as fit in `size - 1` bytes.
+    fn assoc_list(items: impl Iterator<Item = Vec<u8>>, size: usize) -> Vec<u8> {
+        let mut out = Vec::new();
+        for item in items.filter(|i| !i.is_empty() && !i.contains(&b',') && !i.contains(&b';')) {
+            let extra = item.len() + usize::from(!out.is_empty());
+            if out.len() + extra > size - 1 { break; }
+            if !out.is_empty() { out.push(b','); }
+            out.extend_from_slice(&item);
+        }
+        out
+    }
 
     /// The structure's bytes for `manifest`, the name in codepage `cp`;
     /// each string cut to its field, its NUL kept.
     pub fn of(manifest: &crate::wap::manifest::Manifest, cp: u32) -> Vec<u8> {
         use crate::wap::manifest::Icon;
         let icon = match &manifest.icon { Some(Icon::Library(name)) => name.as_str(), _ => "" };
-        let fields: [(Vec<u8>, usize); 5] = [
+        let types = Self::assoc_list(manifest.types.iter().map(|t| super::codepage::cp_encode(t, cp)), Self::ASSOC_TYPE);
+        let filters = Self::assoc_list(manifest.extensions.iter().map(|e| format!("*.{e}").into_bytes()), Self::ASSOC_FILTER);
+        let fields: [(Vec<u8>, usize); 7] = [
             (manifest.id.as_bytes().to_vec(), Self::ID),
             (super::codepage::cp_encode(&manifest.name, cp), Self::NAME),
             (manifest.version.as_bytes().to_vec(), Self::VERSION),
             (icon.as_bytes().to_vec(), Self::ICON),
             (manifest.program.replace('/', "\\").into_bytes(), Self::PROGRAM),
+            (types, Self::ASSOC_TYPE),
+            (filters, Self::ASSOC_FILTER),
         ];
         let mut out = Vec::with_capacity(Self::SIZE);
         for (bytes, size) in fields {
@@ -463,7 +485,8 @@ mod tests {
         let l = Loader::new_mock();
         let dir = tempfile::TempDir::new().unwrap();
         l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(crate::loader::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
-        let manifest = format!("[package]\nid = \"org.example.app\"\nname = \"Caf\u{e9} {}\"\nversion = \"1.2.3\"\nprogram = \"BIN\\\\APP.EXE\"\nicon = \"accessories-calculator\"\n",
+        let manifest = format!("[package]\nid = \"org.example.app\"\nname = \"Caf\u{e9} {}\"\nversion = \"1.2.3\"\nprogram = \"BIN\\\\APP.EXE\"\nicon = \"accessories-calculator\"\n\
+                                [file-types]\nextensions = [\"NOTE\", \"MEMO\"]\ntypes = [\"Caf\u{e9} Note\", \"A, B\", \"Memo\"]\n",
                                "x".repeat(300));
         let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), manifest.into_bytes()), ("BIN/APP.EXE".into(), b"MZ".to_vec())];
         std::fs::write(dir.path().join("APP.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
@@ -484,7 +507,14 @@ mod tests {
         assert!(shown.starts_with(b"Caf\x82 x"), "in the process codepage (437)");
         assert_eq!(field(PackageInfo::ID + PackageInfo::NAME, PackageInfo::VERSION), b"1.2.3");
         assert_eq!(field(PackageInfo::ID + PackageInfo::NAME + PackageInfo::VERSION, PackageInfo::ICON), b"accessories-calculator");
-        assert_eq!(field(PackageInfo::SIZE - PackageInfo::PROGRAM, PackageInfo::PROGRAM), b"BIN\\APP.EXE");
+        let program_at = PackageInfo::ID + PackageInfo::NAME + PackageInfo::VERSION + PackageInfo::ICON;
+        assert_eq!(field(program_at, PackageInfo::PROGRAM), b"BIN\\APP.EXE");
+        // The file types, for ASSOCTYPE / ASSOCFILTER: one holding a comma
+        // left out.
+        let types_at = program_at + PackageInfo::PROGRAM;
+        assert_eq!(field(types_at, PackageInfo::ASSOC_TYPE), b"Caf\x82 Note,Memo");
+        assert_eq!(field(types_at + PackageInfo::ASSOC_TYPE, PackageInfo::ASSOC_FILTER), b"*.NOTE,*.MEMO");
+        assert_eq!(types_at + PackageInfo::ASSOC_TYPE + PackageInfo::ASSOC_FILTER, PackageInfo::SIZE);
         assert_eq!(query("C:\\NONE.WAP"), ERROR_FILE_NOT_FOUND);
         assert_eq!(query("C:\\JUNK.WAP"), ERROR_BAD_FORMAT);
         assert_eq!(l.wrp_query_package_info(0, info), ERROR_INVALID_PARAMETER);
