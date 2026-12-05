@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.28] - 2026-12-05
+
 ### Added
 
 - **HiDPI: the desktop at the display's scale** (ADR-0159, step 2a): on a display with a content scale (or with `WARPINE_SCALE`, from 1 to 4) the desktop window is that many times larger and every frame is scaled up, sharply at whole scales and smoothly at fractional ones, with the pointer converted back to pels. Programs still work in pels. Text and lines are enlarged, not yet drawn in host pixels.
