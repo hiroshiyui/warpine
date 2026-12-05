@@ -139,7 +139,7 @@ impl RemoteDesktop {
             let layer = self.frames.get_mut(&p.hwnd).expect("checked above");
             let mut changed = Vec::new();
             if layer.generation != fb.generation() {
-                changed.push(fb.take_changes());
+                changed.extend(fb.take_changes());
                 layer.generation = fb.generation();
             }
             if layer.cursor != f.cursor {

@@ -17,7 +17,7 @@
 
 use std::sync::{Arc, Mutex};
 
-use super::damage::{Rect, fill_clipped};
+use super::damage::{Damage, Rect, fill_clipped};
 use super::region::{self, FillRule, Region};
 use super::font::{self, CjkRegion, FontSpec};
 use super::glyph_transform;
@@ -434,10 +434,12 @@ pub struct Surface {
     /// window) can tell a moved window from a redrawn one. Writes to
     /// `buffer` from outside these methods do not bump it.
     generation: u64,
-    /// Screen-space rectangle (top-first rows) covering every pel changed
+    /// Screen-space rectangles (top-first rows) covering every pel changed
     /// since the last [`Surface::take_changes`]; may be larger than what
-    /// actually changed (text marks whole rows), never smaller.
-    changed: Rect,
+    /// actually changed (text marks whole rows), never smaller. Changes far
+    /// apart stay apart (a clock in one corner and a cursor in another do
+    /// not damage the window between them), up to `MAX_DAMAGE_RECTS`.
+    changed: Damage,
     /// Test builds can record every operation applied, so tests can check
     /// what was drawn as well as the resulting pixels.
     #[cfg(test)]
@@ -453,7 +455,7 @@ impl Surface {
         let (width, height) = (width.min(MAX_SURFACE_DIM), height.min(MAX_SURFACE_DIM));
         let n = width as usize * height as usize;
         Surface {
-            buffer: vec![SURFACE_BLANK; n], width, height, generation: 0, changed: Rect::EMPTY,
+            buffer: vec![SURFACE_BLANK; n], width, height, generation: 0, changed: Damage::new(width as i32, height as i32),
             #[cfg(test)]
             record: None,
         }
@@ -484,19 +486,21 @@ impl Surface {
         self.width = width;
         self.height = height;
         self.generation += 1;
-        self.changed = self.bounds();
+        self.changed = Damage::new(width as i32, height as i32);
+        self.changed.add_all();
     }
 
-    /// The area changed since the last call (screen coordinates, inside the
-    /// surface), and start a new one. A compositor that keeps a copy of the
-    /// surface (the layered compositor's frame textures) refreshes only this
-    /// part; there is one such consumer at a time.
-    pub fn take_changes(&mut self) -> Rect {
-        std::mem::replace(&mut self.changed, Rect::EMPTY)
+    /// The areas changed since the last call (screen coordinates, inside
+    /// the surface, apart from one another), and start anew. A compositor
+    /// that keeps a copy of the surface (the layered compositor's frame
+    /// textures, the desktop server's pixmaps) refreshes only these parts;
+    /// there is one such consumer at a time.
+    pub fn take_changes(&mut self) -> Vec<Rect> {
+        self.changed.take()
     }
 
     fn note_change(&mut self, r: Rect) {
-        self.changed = self.changed.union(&r.intersect(&self.bounds()));
+        self.changed.add(r);
     }
 
     /// Screen rows a string with its baseline on PM row `y` may touch, as a
@@ -1478,20 +1482,38 @@ mod tests {
             for (i, (a, b)) in before.iter().zip(&s.buffer).enumerate() {
                 if a != b {
                     let (x, y) = ((i % 64) as i32, (i / 64) as i32);
-                    assert!(changed.contains(&Rect::at(x, y, 1, 1)), "{op:?}: ({x}, {y}) outside {changed:?}");
+                    assert!(covered(&changed, Rect::at(x, y, 1, 1)), "{op:?}: ({x}, {y}) outside {changed:?}");
                 }
             }
-            assert!(Rect::at(0, 0, 64, 40).contains(&changed), "{op:?}: {changed:?} is clipped");
-            assert_eq!(s.take_changes(), Rect::EMPTY, "taken");
+            assert!(changed.iter().all(|r| Rect::at(0, 0, 64, 40).contains(r)), "{op:?}: {changed:?} is clipped");
+            assert!(s.take_changes().is_empty(), "taken");
         }
         let mut s = Surface::new(8, 8);
         s.put_row(2, &[RED]);
-        assert_eq!(s.take_changes(), Rect::at(0, 5, 8, 1), "PM row 2 is screen row 5");
+        assert_eq!(s.take_changes(), [Rect::at(0, 5, 8, 1)], "PM row 2 is screen row 5");
         s.resize(9, 8);
-        assert_eq!(s.take_changes(), Rect::at(0, 0, 9, 8), "a resize changes everything");
+        assert_eq!(s.take_changes(), [Rect::at(0, 0, 9, 8)], "a resize changes everything");
         s.draw(DrawOp::Pel { x: 1, y: 1, color: RED, mix: Mix::Overpaint });
-        s.draw(DrawOp::Pel { x: 3, y: 2, color: RED, mix: Mix::Overpaint });
-        assert_eq!(s.take_changes(), Rect::new(1, 5, 4, 7), "changes accumulate");
+        s.draw(DrawOp::Pel { x: 2, y: 2, color: RED, mix: Mix::Overpaint });
+        assert_eq!(s.take_changes(), [Rect::new(1, 5, 3, 7)], "touching changes merge");
+    }
+
+    /// Whether `r` lies inside one of `rects`.
+    fn covered(rects: &[Rect], r: Rect) -> bool { rects.iter().any(|c| c.contains(&r)) }
+
+    /// Changes far apart stay apart, so a compositor copies only them;
+    /// past `MAX_DAMAGE_RECTS` they collapse into their bounding box.
+    #[test]
+    fn changes_far_apart_stay_apart() {
+        let mut s = Surface::new(100, 100);
+        s.take_changes();
+        s.draw(DrawOp::Pel { x: 1, y: 1, color: RED, mix: Mix::Overpaint });
+        s.draw(DrawOp::Pel { x: 90, y: 90, color: RED, mix: Mix::Overpaint });
+        assert_eq!(s.take_changes(), [Rect::at(1, 98, 1, 1), Rect::at(90, 9, 1, 1)], "a corner each, not the window");
+        for i in 0..=crate::gui::damage::MAX_DAMAGE_RECTS as i32 {
+            s.draw(DrawOp::Pel { x: i * 10, y: 0, color: RED, mix: Mix::Overpaint });
+        }
+        assert_eq!(s.take_changes(), [Rect::new(0, 99, 81, 100)], "too many: their bounding box");
     }
 
     #[test]
@@ -1514,7 +1536,7 @@ mod tests {
             }
         }
         assert!(s.generation() > g);
-        assert_eq!(s.take_changes(), Rect::new(2, 3, 10, 8), "PM rows 4..9 are screen rows 3..8");
+        assert_eq!(s.take_changes(), [Rect::new(2, 3, 10, 8)], "PM rows 4..9 are screen rows 3..8");
         // Sources off the surface leave the destination; the destination is clipped.
         let mut s = numbered(4, 4);
         let before = s.buffer.clone();
@@ -1657,7 +1679,7 @@ mod tests {
         let changed = s.take_changes();
         for (i, (a, b)) in before.iter().zip(&s.buffer).enumerate() {
             if a != b {
-                assert!(changed.contains(&Rect::at((i % 64) as i32, (i / 64) as i32, 1, 1)));
+                assert!(covered(&changed, Rect::at((i % 64) as i32, (i / 64) as i32, 1, 1)));
             }
         }
     }

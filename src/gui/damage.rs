@@ -118,6 +118,9 @@ impl Damage {
 
     pub fn rects(&self) -> &[Rect] { &self.rects }
 
+    /// The damaged rectangles, leaving none.
+    pub fn take(&mut self) -> Vec<Rect> { std::mem::take(&mut self.rects) }
+
     /// Damage the whole desktop.
     pub fn add_all(&mut self) {
         self.rects.clear();

@@ -637,7 +637,7 @@ impl LayeredCompositor {
             let layer = self.layers.get_mut(&p.hwnd).expect("checked above");
             let mut changed = Vec::new();
             if layer.generation != fb.generation() {
-                changed.push(fb.take_changes());
+                changed.extend(fb.take_changes());
                 layer.generation = fb.generation();
             }
             // A cursor that appeared, moved or went: its old and new pels.
