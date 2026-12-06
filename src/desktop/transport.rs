@@ -38,6 +38,23 @@ fn short_path(dir: &Path, name: &str) -> std::io::Result<(OwnedFd, String)> {
     Ok((fd, path))
 }
 
+/// `sockaddr_un` for the abstract address `name` (unix(7): a NUL, then the
+/// name, no file) and its length.
+fn abstract_sockaddr(name: &str) -> std::io::Result<(libc::sockaddr_un, libc::socklen_t)> {
+    // SAFETY: sockaddr_un is plain old data; all zeroes is a valid value.
+    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
+    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() + 1 > addr.sun_path.len() || bytes.contains(&0) {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    }
+    for (d, s) in addr.sun_path[1..].iter_mut().zip(bytes) {
+        *d = *s as libc::c_char;
+    }
+    let len = std::mem::size_of::<libc::sa_family_t>() + 1 + bytes.len();
+    Ok((addr, len as libc::socklen_t))
+}
+
 /// `sockaddr_un` for `path` and its length.
 fn sockaddr(path: &str) -> std::io::Result<(libc::sockaddr_un, libc::socklen_t)> {
     // SAFETY: sockaddr_un is plain old data; all zeroes is a valid value.
@@ -88,6 +105,22 @@ impl Listener {
         }
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+        // SAFETY: plain listen(2) on the socket owned above.
+        if unsafe { libc::listen(fd.as_raw_fd(), 16) } != 0 {
+            return Err(last_err());
+        }
+        Ok(Listener { fd })
+    }
+
+    /// Listen on the abstract address `name` (ADR-0167 amendment: the
+    /// bus's, which a package's Landlock scope keeps it from).
+    pub fn bind_abstract(name: &str) -> std::io::Result<Listener> {
+        let fd = seqpacket_socket()?;
+        let (addr, len) = abstract_sockaddr(name)?;
+        // SAFETY: `addr` is a valid sockaddr_un of `len` bytes.
+        if unsafe { libc::bind(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, len) } != 0 {
+            return Err(last_err());
+        }
         // SAFETY: plain listen(2) on the socket owned above.
         if unsafe { libc::listen(fd.as_raw_fd(), 16) } != 0 {
             return Err(last_err());
@@ -149,7 +182,29 @@ impl Conn {
         Ok(Conn { fd })
     }
 
-    /// A connected pair, for tests.
+    /// Connect to the server listening on the abstract address `name`.
+    pub fn connect_abstract(name: &str) -> std::io::Result<Conn> {
+        let fd = seqpacket_socket()?;
+        let (addr, len) = abstract_sockaddr(name)?;
+        // SAFETY: `addr` is a valid sockaddr_un of `len` bytes.
+        if unsafe { libc::connect(fd.as_raw_fd(), &addr as *const _ as *const libc::sockaddr, len) } != 0 {
+            return Err(last_err());
+        }
+        Ok(Conn { fd })
+    }
+
+    /// A connection given as a descriptor (one end of a pair another
+    /// process made, ADR-0167 amendment).
+    pub fn from_fd(fd: OwnedFd) -> Conn {
+        Conn { fd }
+    }
+
+    /// The connection's descriptor, to pass on.
+    pub fn into_fd(self) -> OwnedFd {
+        self.fd
+    }
+
+    /// A connected pair (a link the broker makes, ADR-0167 amendment; tests).
     pub fn pair() -> std::io::Result<(Conn, Conn)> {
         let mut fds = [0 as RawFd; 2];
         // SAFETY: `fds` has room for the two descriptors socketpair writes.

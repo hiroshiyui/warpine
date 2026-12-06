@@ -12,7 +12,9 @@
 use super::types::{MAX_BODY, Type};
 
 /// The protocol's version, in `Hello` and `Welcome`.
-pub const PROTOCOL_VERSION: u32 = 1;
+/// 2: `NewLink`, and an address in place of a socket file (ADR-0167
+/// amendment); no release carried 1.
+pub const PROTOCOL_VERSION: u32 = 2;
 /// The longest bus name, object path, interface, member or error name.
 pub const MAX_NAME: usize = 255;
 /// The longest signature.
@@ -117,6 +119,10 @@ pub enum ClientMsg {
     Reply { call: u32, args: Args },
     /// An error answering call `call`.
     Error { call: u32, name: String, text: String },
+    /// A new link for a process this client starts (ADR-0167 amendment):
+    /// answered with `Done` carrying the link's other end as a descriptor,
+    /// bound to this client's policy whatever its `Hello` says.
+    NewLink { serial: u32 },
 }
 
 /// From the broker to a client.
@@ -153,6 +159,7 @@ mod tag {
     pub const EMIT: u8 = 7;
     pub const REPLY: u8 = 8;
     pub const ERROR: u8 = 9;
+    pub const NEW_LINK: u8 = 10;
     pub const WELCOME: u8 = 101;
     pub const DONE: u8 = 102;
     pub const DELIVER: u8 = 103;
@@ -250,6 +257,7 @@ impl ClientMsg {
             }
             ClientMsg::Reply { call, args } => { w = Writer::new(tag::REPLY); w.u32(*call); w.args(args); }
             ClientMsg::Error { call, name, text } => { w = Writer::new(tag::ERROR); w.u32(*call); w.text(name); w.text(text); }
+            ClientMsg::NewLink { serial } => { w = Writer::new(tag::NEW_LINK); w.u32(*serial); }
         }
         w.0
     }
@@ -288,6 +296,7 @@ impl ClientMsg {
             tag::EMIT => ClientMsg::Emit { path: r.name()?, interface: r.name()?, member: r.name()?, args: r.args()? },
             tag::REPLY => ClientMsg::Reply { call: r.u32()?, args: r.args()? },
             tag::ERROR => ClientMsg::Error { call: r.u32()?, name: r.name()?, text: r.text(MAX_ERROR_TEXT)? },
+            tag::NEW_LINK => ClientMsg::NewLink { serial: r.u32()? },
             _ => return Err(DecodeError("an unknown message")),
         };
         r.end()?;
@@ -385,7 +394,8 @@ mod tests {
                                     interface: "org.example.Calc".into(), member: "Twice".into(), args: args.clone() },
                   ClientMsg::Emit { path: "/a/b".into(), interface: "org.x.Y".into(), member: "Z".into(), args: Args::none() },
                   ClientMsg::Reply { call: 9, args: args.clone() },
-                  ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() }] {
+                  ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() },
+                  ClientMsg::NewLink { serial: 11 }] {
             assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));
         }
         let d = ServerMsg::Deliver(Delivery { kind: Kind::Signal, serial: 0, sender: ":3".into(), path: "/".into(),

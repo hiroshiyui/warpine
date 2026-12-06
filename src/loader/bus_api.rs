@@ -75,6 +75,10 @@ pub struct BusState {
     pub policy: Option<Policy>,
     /// The window `WM_WRPBUS` goes to.
     pub hwnd: u32,
+    /// The link's arrival hook is installed (at the guest's first
+    /// `WrpBusOpen`: a link opened before the loader is shared, a
+    /// package's early one, must not hold a reference to it yet).
+    pub notify_set: bool,
     /// The providers this process started (step 5), by OS/2 path, and
     /// whether each still runs: one is not started again while it does.
     pub activated: std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
@@ -186,7 +190,10 @@ impl super::Loader {
     pub(crate) fn wrp_bus_open(&self, phbus: u32) -> u32 {
         if phbus == 0 || !self.guest_output_ok(phbus, 4) { return ERROR_INVALID_PARAMETER; }
         let rc = self.open_bus_link();
-        if rc == NO_ERROR { self.guest_write::<u32>(phbus, WRPBUS_HANDLE); }
+        if rc == NO_ERROR {
+            self.bus_notify();
+            self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
+        }
         rc
     }
 
@@ -209,6 +216,8 @@ impl super::Loader {
             }
             bus.policy.clone()
         };
+        // The link may have been opened before (a package's early one), or
+        // lost: a new one replaces a lost one.
         // A process kept from its guest's folders is a package's or one it
         // started: without its package's policy it gets no bus.
         if policy.is_none() && super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
@@ -219,14 +228,26 @@ impl super::Loader {
             Ok(l) => l,
             Err(e) => { log::warn!("[bus] cannot open the session's bus: {e}"); return ERROR_BROKEN_PIPE; }
         };
+        let mut bus = self.shared.bus.lock_or_recover();
+        bus.link = Some(link);
+        bus.notify_set = false;
+        NO_ERROR
+    }
+
+    /// Install the link's arrival hook, once: `WM_WRPBUS` to the window
+    /// `WrpBusSetWindow` named.
+    fn bus_notify(&self) {
+        let mut bus = self.shared.bus.lock_or_recover();
+        if bus.notify_set { return; }
+        let Some(link) = bus.link.clone() else { return };
+        bus.notify_set = true;
+        drop(bus);
         let shared = Arc::downgrade(&self.shared);
         link.set_notify(Some(Box::new(move || {
             let Some(shared) = shared.upgrade() else { return };
             let hwnd = shared.bus.lock_or_recover().hwnd;
             if hwnd != 0 { shared.window_mgr.lock_or_recover().post_msg(hwnd, WM_WRPBUS, WRPBUS_HANDLE, 0); }
         })));
-        self.shared.bus.lock_or_recover().link = Some(link);
-        NO_ERROR
     }
 
     /// `WrpBusClose(HBUS hbus)` (WARPINE.16): close the link; the names it

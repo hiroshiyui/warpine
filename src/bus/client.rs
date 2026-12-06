@@ -11,6 +11,13 @@
 //!   a call: the guest cannot change it).
 //! - **The inbox** keeps at most [`MAX_INBOX`] messages; past that the
 //!   newest is dropped (a call so dropped times out at its caller).
+//! - **The address** (ADR-0167 amendment) is an abstract socket name with
+//!   128 random bits, in the services directory's `bus.address`; the
+//!   process that starts the broker chooses it. A package's process cannot
+//!   read the file nor, by its Landlock scope, connect to the address: it
+//!   uses the link it opened before its sandbox closed, and the processes
+//!   it starts use links the broker made for them (`new_link`, the
+//!   descriptor in [`LINK_FD_ENV`]).
 //! - A hook runs when a message arrives ([`BusLink::set_notify`]): a PM
 //!   program has `WM_WRPBUS` posted to its window.
 
@@ -21,12 +28,18 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
 
 use super::proto::{self, ClientMsg, Delivery, Kind, Policy, ServerMsg};
-use super::server::{LOCK_NAME, SOCKET_NAME};
+use super::server::{ADDRESS_NAME, LOCK_NAME};
 use crate::desktop::transport::Conn;
 use crate::loader::MutexExt;
 
 /// The switch that runs the broker.
 pub const SERVER_SWITCH: &str = "--bus-server";
+/// The variable naming the descriptor of a link the broker made for this
+/// process (ADR-0167 amendment): a process a package started.
+pub const LINK_FD_ENV: &str = "WARPINE_BUS_FD";
+/// The prefix of the bus's abstract address.
+const ADDRESS_PREFIX: &str = "warpine-bus-";
+
 /// The most delivered messages waiting to be read.
 pub const MAX_INBOX: usize = 256;
 /// How long a new broker may take to listen.
@@ -104,6 +117,8 @@ struct Inner {
     inbox: VecDeque<Delivery>,
     /// Answers by serial: `Done` codes and replies.
     answers: HashMap<u32, Outcome>,
+    /// Descriptors that came with an answer (a new link's end).
+    fds: HashMap<u32, std::os::fd::OwnedFd>,
     /// The serials waited for (answers to others are dropped).
     waiting: std::collections::HashSet<u32>,
 }
@@ -122,25 +137,25 @@ pub struct BusLink {
 }
 
 impl BusLink {
-    /// Connect to the bus of session directory `dir`, starting the broker
-    /// if none listens; `policy` is the package's, if this process is one.
+    /// Connect to the bus of services directory `dir`, starting the broker
+    /// if none listens; `policy` is the package's, if this process is one
+    /// (its process opens the link before its sandbox closes).
     pub fn open(dir: &Path, policy: Option<Policy>) -> std::io::Result<Arc<BusLink>> {
-        // A running broker is joined without the lock: a package's process
-        // may not open it (the services directory is out of its Landlock
-        // rules, ADR-0167 amendment). A broker stopping meanwhile fails the
-        // handshake, and the lock's way is taken then.
-        if let Ok(conn) = Conn::connect_named(dir, SOCKET_NAME)
-            && let Ok(link) = Self::handshake(conn, policy.clone()) {
+        // A running broker is joined without the lock. A broker stopping
+        // meanwhile fails the handshake, and the lock's way is taken then.
+        if let Ok(link) = Self::join_with(dir, policy.clone()) {
             return Ok(link);
         }
         let _lock = BusLock::take(dir)?;
-        let conn = match Conn::connect_named(dir, SOCKET_NAME) {
+        let conn = match read_address(dir).and_then(|a| Conn::connect_abstract(&a)) {
             Ok(c) => c,
             Err(_) => {
-                start_broker(dir)?;
+                let address = new_address()?;
+                write_address(dir, &address)?;
+                start_broker(dir, &address)?;
                 let deadline = Instant::now() + START_TIMEOUT;
                 loop {
-                    match Conn::connect_named(dir, SOCKET_NAME) {
+                    match Conn::connect_abstract(&address) {
                         Ok(c) => break c,
                         Err(e) if Instant::now() >= deadline => return Err(e),
                         Err(_) => std::thread::sleep(START_POLL),
@@ -151,12 +166,23 @@ impl BusLink {
         Self::handshake(conn, policy)
     }
 
-    /// Connect to the bus of session directory `dir` only if its broker
+    /// Connect to the bus of services directory `dir` only if its broker
     /// runs, never starting one: for Warpine's own services in processes
     /// that may not start programs (the desktop server's `Settings`,
     /// ADR-0166 step 4), whose signals nobody hears without a broker.
     pub fn join(dir: &Path) -> std::io::Result<Arc<BusLink>> {
-        Self::handshake(Conn::connect_named(dir, SOCKET_NAME)?, None)
+        Self::join_with(dir, None)
+    }
+
+    fn join_with(dir: &Path, policy: Option<Policy>) -> std::io::Result<Arc<BusLink>> {
+        Self::handshake(Conn::connect_abstract(&read_address(dir)?)?, policy)
+    }
+
+    /// The link the broker made for this process (`LINK_FD_ENV`, a process
+    /// a package started): its policy is the package's, fixed by the
+    /// broker; the `Hello` here says nothing of it.
+    pub fn from_fd(fd: std::os::fd::OwnedFd) -> std::io::Result<Arc<BusLink>> {
+        Self::handshake(Conn::from_fd(fd), None)
     }
 
     /// Say hello on `conn` and start reading.
@@ -175,16 +201,21 @@ impl BusLink {
         let (conn, state, lost, notify) = (link.conn.clone(), link.state.clone(), link.lost.clone(), link.notify.clone());
         std::thread::Builder::new().name("bus-link".into()).spawn(move || {
             loop {
-                let msg = match conn.recv() {
-                    Ok(Some((packet, None))) => ServerMsg::decode(&packet).ok(),
-                    _ => None,
+                let (msg, fd) = match conn.recv() {
+                    Ok(Some((packet, fd))) => (ServerMsg::decode(&packet).ok(), fd),
+                    _ => (None, None),
                 };
                 let Some(msg) = msg else { break };
                 let (lock, cond) = &*state;
                 let mut inner = lock.lock_or_recover();
                 let arrived = match msg {
                     ServerMsg::Done { serial, code } => {
-                        if inner.waiting.contains(&serial) { inner.answers.insert(serial, Outcome::Done(code)); }
+                        if inner.waiting.contains(&serial) {
+                            inner.answers.insert(serial, Outcome::Done(code));
+                            // Only a `Done` brings a descriptor (a link);
+                            // any other is closed as it drops.
+                            if let Some(fd) = fd { inner.fds.insert(serial, fd); }
+                        }
                         false
                     }
                     ServerMsg::Deliver(d) if matches!(d.kind, Kind::Reply | Kind::Error) => {
@@ -245,6 +276,18 @@ impl BusLink {
         }
     }
 
+    /// A link for a process this one starts (ADR-0167 amendment): its
+    /// descriptor, bound by the broker to this link's policy.
+    pub fn new_link(&self) -> std::io::Result<std::os::fd::OwnedFd> {
+        let mut serial = 0;
+        let outcome = self.exchange(|s| { serial = s; ClientMsg::NewLink { serial: s } }, REQUEST_TIMEOUT, &never);
+        let fd = self.state.0.lock_or_recover().fds.remove(&serial);
+        match (outcome, fd) {
+            (Outcome::Done(proto::DONE_OK), Some(fd)) => Ok(fd),
+            (o, _) => Err(std::io::Error::other(format!("no link from the bus: {o:?}"))),
+        }
+    }
+
     /// A request answered by `Done`: its code, or the outcome that stood in.
     pub fn request(&self, make: impl FnOnce(u32) -> ClientMsg) -> Outcome {
         self.exchange(make, REQUEST_TIMEOUT, &never)
@@ -290,11 +333,40 @@ impl Drop for BusLink {
     }
 }
 
-/// Start `warpine --bus-server <dir>`, reaped by a thread of ours.
-fn start_broker(dir: &Path) -> std::io::Result<()> {
+/// A new address: the prefix and 128 random bits, in hex.
+fn new_address() -> std::io::Result<String> {
+    use std::io::Read;
+    let mut bits = [0u8; 16];
+    std::fs::File::open("/dev/urandom")?.read_exact(&mut bits)?;
+    Ok(format!("{ADDRESS_PREFIX}{}", bits.iter().map(|b| format!("{b:02x}")).collect::<String>()))
+}
+
+/// The address in `dir`'s `bus.address`, checked to be one of ours.
+fn read_address(dir: &Path) -> std::io::Result<String> {
+    let text = std::fs::read_to_string(dir.join(ADDRESS_NAME))?;
+    let a = text.trim();
+    let ok = a.strip_prefix(ADDRESS_PREFIX).is_some_and(|h| h.len() == 32 && h.bytes().all(|b| b.is_ascii_hexdigit()));
+    if !ok { return Err(std::io::Error::other("a bad bus address")); }
+    Ok(a.to_string())
+}
+
+/// Write `address` to `dir`'s `bus.address` (mode 0600, whole: written
+/// aside, then renamed).
+fn write_address(dir: &Path, address: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = dir.join(format!("{ADDRESS_NAME}.{}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    f.write_all(address.as_bytes())?;
+    std::fs::rename(&tmp, dir.join(ADDRESS_NAME))
+}
+
+/// Start `warpine --bus-server <dir> <address>`, reaped by a thread of ours.
+fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     let exe = std::env::current_exe()?;
-    let mut child = Command::new(exe).arg(SERVER_SWITCH).arg(dir)
+    let mut child = Command::new(exe).arg(SERVER_SWITCH).arg(dir).arg(address)
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
         .spawn()?;
     std::thread::Builder::new().name("bus-reaper".into()).spawn(move || { let _ = child.wait(); })?;
@@ -313,10 +385,11 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         // A broker on its own socket, run as the process would.
         let d = dir.path().to_path_buf();
-        std::thread::spawn(move || super::super::server::run(&d));
-        let wait_for = |p: &Path| { for _ in 0..500 { if p.exists() { return; } std::thread::sleep(START_POLL); } };
-        wait_for(&dir.path().join(SOCKET_NAME));
-        let connect = || BusLink::handshake(Conn::connect_named(dir.path(), SOCKET_NAME).unwrap(), None).unwrap();
+        let address = new_address().unwrap();
+        let a2 = address.clone();
+        std::thread::spawn(move || super::super::server::run(&d, &a2));
+        let reach = || (0..500).find_map(|_| Conn::connect_abstract(&address).ok().or_else(|| { std::thread::sleep(START_POLL); None }));
+        let connect = || BusLink::handshake(reach().expect("the broker listens"), None).unwrap();
         let (a, b) = (connect(), connect());
         assert_ne!(a.unique, b.unique);
         assert_eq!(b.request(|serial| ClientMsg::RequestName { serial, name: "org.example.calc".into() }), Outcome::Done(proto::DONE_OK));
@@ -345,5 +418,32 @@ mod tests {
         assert_eq!(a.call(&Target::new("org.example.calc", "/", "org.example.Calc", "Twice"), proto::Args::none(), Duration::from_millis(100), &never),
                    Outcome::TimedOut);
         let _ = Broker::new();
+    }
+
+    /// A link the broker makes for a package's child (ADR-0167 amendment)
+    /// has the package's policy, whatever the child's Hello says; the
+    /// address file names the broker and is refused when malformed.
+    #[test]
+    fn a_new_link_keeps_its_packages_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let address = new_address().unwrap();
+        write_address(dir.path(), &address).unwrap();
+        assert_eq!(read_address(dir.path()).unwrap(), address);
+        let (d, a2) = (dir.path().to_path_buf(), address.clone());
+        std::thread::spawn(move || super::super::server::run(&d, &a2));
+        let mut parent = None;
+        for _ in 0..500 {
+            let policy = Policy { package: "org.example.pkg".into(), own: vec![], talk: vec![], allow: vec![] };
+            if let Ok(l) = BusLink::open(dir.path(), Some(policy)) { parent = Some(l); break; }
+            std::thread::sleep(START_POLL);
+        }
+        let parent = parent.expect("the package's link");
+        let child = BusLink::from_fd(parent.new_link().unwrap()).unwrap();
+        assert_ne!(child.unique, parent.unique);
+        let own = |l: &BusLink, name: &str| l.request(|serial| ClientMsg::RequestName { serial, name: name.into() });
+        assert_eq!(own(&child, "org.example.pkg.child"), Outcome::Done(proto::DONE_OK), "under the package's ID");
+        assert_eq!(own(&child, "org.example.free"), Outcome::Done(proto::DONE_DENIED), "the package's policy, not none");
+        std::fs::write(dir.path().join(ADDRESS_NAME), "warpine-bus-nothex").unwrap();
+        assert!(read_address(dir.path()).is_err());
     }
 }

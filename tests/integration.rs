@@ -23,6 +23,12 @@ const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPA
                                        // ADR-0159: tests are drawn at scale 1.
                                        ("WARPINE_SCALE", "1"), ("WARPINE_TEXT_SCALE", "1")];
 
+/// The kernel's Landlock ABI (0: none).
+fn landlock_abi() -> i64 {
+    // SAFETY: the version query reads no memory (a NULL attribute, size 0).
+    unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<libc::c_void>(), 0usize, 1u32) }.max(0)
+}
+
 fn warpine() -> &'static str {
     env!("CARGO_BIN_EXE_warpine")
 }
@@ -1954,6 +1960,19 @@ fn a_package_makes_no_file_in_the_services_directory() {
     assert_eq!(check(&session.join("np-1"), true), "Ok(Confined { fully: true }): made", "its session directory");
     assert_eq!(check(&session.join("np-2.sock"), true), "Ok(Confined { fully: true }): made", "a pipe's socket there");
     assert_eq!(check(&services.join("desktop.lock"), true), "Ok(Confined { fully: true }): denied", "no lock in the services directory");
+    // The bus's kind of address, an abstract socket: out of a package's
+    // reach where Landlock scopes them (ABI 6), within an ordinary one's.
+    use std::os::linux::net::SocketAddrExt;
+    let name = format!("warpine-test-{}", std::process::id());
+    let _listener = std::os::unix::net::UnixListener::bind_addr(
+        &std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).unwrap()).unwrap();
+    let target = std::path::PathBuf::from(format!("abstract:{name}"));
+    if landlock_abi() >= 6 {
+        assert_eq!(check(&target, true), "Ok(Confined { fully: true }): denied", "a package reaches no abstract socket outside");
+    }
+    let unscoped = Command::new(warpine()).arg("--sandbox-check").arg(&target).arg("package").arg(&session)
+        .env("RUST_LOG", "error").env("XDG_RUNTIME_DIR", runtime.path()).env("WARPINE_SANDBOX", "off").output().unwrap();
+    assert_eq!(String::from_utf8_lossy(&unscoped.stdout).trim(), "Ok(Disabled): made", "without the sandbox it connects");
 }
 
 /// The system-call filter (ADR-0124): the kernel holds one seccomp filter

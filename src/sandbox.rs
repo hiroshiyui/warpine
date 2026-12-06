@@ -52,6 +52,10 @@ const HOME_READ: &[&str] = &[".Xauthority", ".icons", ".local/share/icons", ".co
 /// What a process may reach.
 #[derive(Debug, Default, PartialEq, Eq)]
 pub struct Policy {
+    /// A package's: its processes may not connect to abstract Unix sockets
+    /// bound outside its Landlock domain (Landlock ABI 6; the bus's
+    /// address, ADR-0167 amendment).
+    pub scoped: bool,
     pub read_write: Vec<PathBuf>,
     pub read: Vec<PathBuf>,
     pub execute: Vec<PathBuf>,
@@ -134,6 +138,7 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if !matches!(program, Some(Program::Package(_))) {
         p.read_write.push(env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir));
     }
+    p.scoped = matches!(program, Some(Program::Package(_)));
     p.read_write.push(PathBuf::from("/dev"));
     p.read_write.push(crate::loader::crash_dump::crash_dir());
     // The keys packages were first signed with (ADR-0165 addendum): a
@@ -177,6 +182,17 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     p
 }
 
+/// The Landlock ABI this kernel offers (0: none), from
+/// `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`.
+pub fn landlock_abi() -> i64 {
+    // SAFETY: the version query reads no memory (a NULL attribute, size 0).
+    let v = unsafe { libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<libc::c_void>(), 0usize, 1u32) };
+    v.max(0)
+}
+
+/// The Landlock ABI that scopes abstract Unix sockets.
+pub const SCOPE_ABI: i64 = 6;
+
 /// Confine this process to `policy`, unless `WARPINE_SANDBOX=off`. Paths
 /// that do not exist are left out (the crash directory is made first).
 pub fn confine(policy: &Policy) -> Result<Outcome, String> {
@@ -197,9 +213,14 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
         .map(|(fd, rights)| Ok::<_, landlock::RulesetError>(PathBeneath::new(fd, rights)))
         .collect::<Vec<_>>()
     };
-    let status = Ruleset::default()
+    let handled = Ruleset::default()
         .set_compatibility(CompatLevel::BestEffort)
-        .handle_access(all).map_err(|e| e.to_string())?
+        .handle_access(all).map_err(|e| e.to_string())?;
+    // A package's processes reach no abstract socket outside their domain
+    // (ADR-0167 amendment); on a kernel before ABI 6 this is left out, and
+    // `run_package` keeps a package off the bus there (`landlock_abi`).
+    let handled = if policy.scoped { handled.scope(landlock::Scope::AbstractUnixSocket).map_err(|e| e.to_string())? } else { handled };
+    let status = handled
         .create().map_err(|e| e.to_string())?
         .add_rules(rules(&policy.read_write, all)).map_err(|e| e.to_string())?
         .add_rules(rules(&policy.read, read)).map_err(|e| e.to_string())?

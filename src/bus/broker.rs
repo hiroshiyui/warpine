@@ -59,6 +59,10 @@ struct Client {
     subscriptions: Vec<Subscription>,
     /// `None` until its `Hello`.
     hello: Option<Option<Policy>>,
+    /// A link the broker made for another client's child (`adopt`): its
+    /// policy is that client's, and its one `Hello` is answered without
+    /// being read (ADR-0167 amendment).
+    adopted: bool,
 }
 
 #[derive(Debug)]
@@ -108,7 +112,20 @@ impl Broker {
     pub fn connect(&mut self, id: ClientId) {
         self.next_unique += 1;
         let unique = format!(":{}", self.next_unique);
-        self.clients.insert(id, Client { unique, names: HashSet::new(), subscriptions: Vec::new(), hello: None });
+        self.clients.insert(id, Client { unique, names: HashSet::new(), subscriptions: Vec::new(), hello: None, adopted: false });
+    }
+
+    /// Client `id` is a link the server made for a process client `from`
+    /// starts (`NewLink`, ADR-0167 amendment): it has `from`'s policy, fixed
+    /// now, whatever its own `Hello` will say. False when `from` has said
+    /// no `Hello` yet.
+    pub fn adopt(&mut self, id: ClientId, from: ClientId) -> bool {
+        let Some(policy) = self.clients.get(&from).and_then(|c| c.hello.clone()) else { return false };
+        self.connect(id);
+        let c = self.clients.get_mut(&id).expect("just connected");
+        c.hello = Some(policy);
+        c.adopted = true;
+        true
     }
 
     /// Clients connected.
@@ -176,7 +193,14 @@ impl Broker {
                 client.hello = Some(policy);
                 fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone() }));
             }
+            // An adopted link's one Hello: welcomed, its policy kept.
+            (Some(_), ClientMsg::Hello { version, .. }) if client.adopted && version == proto::PROTOCOL_VERSION => {
+                client.adopted = false;
+                fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone() }));
+            }
             (None, _) | (Some(_), ClientMsg::Hello { .. }) => fx.drop.push(id),
+            // Links are made by the server, which takes NewLink first.
+            (Some(_), ClientMsg::NewLink { serial }) => fx.send.push(done(serial, proto::DONE_INVALID)),
             (Some(_), ClientMsg::RequestName { serial, name }) => {
                 let code = if !proto::valid_bus_name(&name) { proto::DONE_INVALID }
                     else if !self.may_own(id, &name) { proto::DONE_DENIED }

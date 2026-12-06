@@ -712,7 +712,9 @@ impl Loader {
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             // A process a package started keeps its bus policy (ADR-0166).
             bus: Mutex::new(bus_api::BusState {
-                policy: std::env::var(inherit::BUS_POLICY_ENV).ok().and_then(|t| inherit::decode_bus_policy(&t)),
+                // A process a package started: the link the broker made
+                // for it (ADR-0167 amendment).
+                link: inherit::inherited_bus_link().and_then(|fd| crate::bus::client::BusLink::from_fd(fd).ok()),
                 ..Default::default()
             }),
             process_mgr: Mutex::new(process_mgr),

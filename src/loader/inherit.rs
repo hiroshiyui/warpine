@@ -88,9 +88,6 @@ static NO_SOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub const CLIENT_NETWORK_ENV: &str = "WARPINE_CLIENT_NETWORK";
 /// This process set `CLIENT_NETWORK_ENV` itself (a package's process).
 static CLIENT_NETWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-/// A package's bus policy (ADR-0166), for every process it starts:
-/// `package|own,…|talk,…|allow,…`, each a bus name or `prefix.*`.
-pub const BUS_POLICY_ENV: &str = "WARPINE_BUS_POLICY";
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -288,6 +285,9 @@ pub struct Admission {
     slot: Reservation,
     /// The pipe the child reports its exit code on (`exit_report.rs`).
     exit: Option<super::exit_report::ExitPipe>,
+    /// The child's link to the bus: kept open until the child started, then
+    /// this process's copy closes with the admission.
+    _bus: Option<std::os::fd::OwnedFd>,
     /// The child's OS/2 process id (`WARPINE_PID`).
     pub pid: u32,
 }
@@ -321,9 +321,10 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
     if NO_SOUND.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_SOUND_ENV, "1"); }
     if CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(CLIENT_NETWORK_ENV, "1"); }
-    // A package's processes keep its bus policy (ADR-0166), as they keep
-    // its folders.
-    if let Some(p) = shared.bus.lock_or_recover().policy.as_ref() { cmd.env(BUS_POLICY_ENV, encode_bus_policy(p)); }
+    // A process inside a package's sandbox gets a link the broker made for
+    // it, bound to the package's policy (ADR-0167 amendment): it cannot
+    // reach the broker's address itself.
+    let bus = link_for_child(shared, cmd);
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -352,7 +353,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
         Some(p) => p.pass_to(cmd),
         None => { cmd.env_remove(super::exit_report::EXIT_FD_ENV); }
     }
-    Ok(Admission { slot, pid, exit })
+    Ok(Admission { slot, pid, exit, _bus: bus })
 }
 
 /// The child of `adm` started as host process `pid` (`None`: it did not
@@ -578,24 +579,56 @@ pub fn sound_kept() -> bool {
     NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some()
 }
 
-/// `p` as `BUS_POLICY_ENV` holds it.
-pub fn encode_bus_policy(p: &crate::bus::proto::Policy) -> String {
-    format!("{}|{}|{}|{}", p.package, p.own.join(","), p.talk.join(","), p.allow.join(","))
+/// A link to the bus for the child `cmd` starts, when this process is
+/// inside a package's sandbox and on the bus (ADR-0167 amendment): the
+/// broker makes it (`NewLink`), bound to the package's policy; the child
+/// finds it in `LINK_FD_ENV` (`<fd>:<parent pid>`), the descriptor passed
+/// to it alone (`pre_exec` clears close-on-exec in the forked child).
+fn link_for_child(shared: &super::SharedState, cmd: &mut std::process::Command) -> Option<std::os::fd::OwnedFd> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::process::CommandExt;
+    use crate::bus::client::LINK_FD_ENV;
+    cmd.env_remove(LINK_FD_ENV);
+    if !guest_read_only() { return None; }
+    let link = shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())?;
+    let fd = link.new_link().map_err(|e| warn!("[bus] no link for a child: {e}")).ok()?;
+    let raw = fd.as_raw_fd();
+    cmd.env(LINK_FD_ENV, format!("{raw}:{}", std::process::id()));
+    // SAFETY: the hook runs in the forked child before `exec` and only
+    // calls fcntl (async-signal-safe) on a descriptor the admission keeps
+    // open until the child started.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(raw, libc::F_SETFD, 0) != 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    Some(fd)
 }
 
-/// The policy in a `BUS_POLICY_ENV` value: `None` for one malformed (the
-/// process then gets no bus at all, as a package's without a policy).
-pub fn decode_bus_policy(text: &str) -> Option<crate::bus::proto::Policy> {
-    use crate::wap::manifest::is_bus_name;
-    let mut parts = text.split('|');
-    let package = parts.next().filter(|p| is_bus_name(p, false))?.to_string();
-    let mut list = || -> Option<Vec<String>> {
-        let names: Vec<String> = parts.next()?.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect();
-        (names.len() <= crate::bus::proto::MAX_POLICY_NAMES && names.iter().all(|n| is_bus_name(n, true))).then_some(names)
-    };
-    let (own, talk, allow) = (list()?, list()?, list()?);
-    if parts.next().is_some() { return None; }
-    Some(crate::bus::proto::Policy { package, own, talk, allow })
+/// The link to the bus this process's parent passed (`LINK_FD_ENV`): its
+/// descriptor, when the variable names a socket and this process's parent.
+pub fn inherited_bus_link() -> Option<std::os::fd::OwnedFd> {
+    let text = std::env::var(crate::bus::client::LINK_FD_ENV).ok()?;
+    // SAFETY: getppid has no preconditions.
+    let parent = unsafe { libc::getppid() } as u32;
+    let fd = inherited_link_fd(&text, parent)?;
+    // SAFETY: fstat writes one stat into `st`.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    if unsafe { libc::fstat(fd, &mut st) } != 0 || st.st_mode & libc::S_IFMT != libc::S_IFSOCK { return None; }
+    // SAFETY: the parent passed this descriptor to this process alone, a
+    // socket checked open above; nothing else here owns it.
+    Some(unsafe { std::os::fd::FromRawFd::from_raw_fd(fd) })
+}
+
+/// The descriptor a `LINK_FD_ENV` value names, when it names `parent` as
+/// the process that passed it, and not a standard handle.
+fn inherited_link_fd(text: &str, parent: u32) -> Option<i32> {
+    let (fd, from) = text.split_once(':')?;
+    let (fd, from): (i32, u32) = (fd.parse().ok()?, from.parse().ok()?);
+    (fd >= 3 && from == parent).then_some(fd)
 }
 
 /// Keep this process and every process it starts to a client's network:
@@ -1283,12 +1316,10 @@ mod tests {
     /// A package's bus policy (ADR-0166) passes to what it starts as text,
     /// read back whole or not at all.
     #[test]
-    fn a_bus_policy_passes_to_children() {
-        let p = crate::bus::proto::Policy { package: "org.example.app".into(), own: vec!["org.example.app.x".into()],
-                                            talk: vec!["org.warpine.Shell".into(), "org.other.*".into()], allow: vec![] };
-        assert_eq!(decode_bus_policy(&encode_bus_policy(&p)), Some(p));
-        for bad in ["", "nodots|||", "a.b|x||", "a.b|||", "a.b||||", "a.b|||c.d|e.f"] {
-            assert_eq!(decode_bus_policy(bad).is_some(), bad == "a.b|||", "{bad:?}");
+    fn a_bus_link_is_taken_only_from_the_parent() {
+        assert_eq!(inherited_link_fd("7:42", 42), Some(7));
+        for (bad, why) in [("7:41", "another parent"), ("2:42", "a standard handle"), ("x:42", "no number"), ("7", "no parent")] {
+            assert_eq!(inherited_link_fd(bad, 42), None, "{why}");
         }
     }
 }

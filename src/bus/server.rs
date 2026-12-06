@@ -9,8 +9,15 @@
 //!   of at most [`MAX_QUEUED`] packets — a client that lets it fill is
 //!   dropped, so one slow reader cannot stall the bus. The main thread owns
 //!   the [`Broker`] and handles the events in order.
-//! - **Peers** must be of this process's user (`SO_PEERCRED`); the socket
-//!   is mode 0600 in the private session directory.
+//! - **Where:** an abstract socket address with 128 random bits, chosen by
+//!   the process that starts the broker and written in the session's
+//!   services directory (`bus.address`, ADR-0167 amendment): only processes
+//!   outside packages can read it, and a package's Landlock scope keeps its
+//!   processes from connecting to an abstract socket outside its domain.
+//!   Peers must be of this process's user (`SO_PEERCRED`).
+//! - **Links:** `NewLink` from a client makes a socket pair: one end is a
+//!   new client with the asking client's policy (`Broker::adopt`), the
+//!   other goes back to it as a descriptor, for a process it starts.
 //! - **Stopping** takes the bus lock first, as a starting client holds it
 //!   while it connects, and stops only if no connection came meanwhile.
 
@@ -24,8 +31,8 @@ use super::broker::{Broker, ClientId, Effects};
 use super::proto::ClientMsg;
 use crate::desktop::transport::{Conn, Listener, own_uid};
 
-/// The bus's socket in the session directory.
-pub const SOCKET_NAME: &str = "bus.sock";
+/// The file in the services directory that names the bus's address.
+pub const ADDRESS_NAME: &str = "bus.address";
 /// The lock taken while the broker starts or stops.
 pub const LOCK_NAME: &str = "bus.lock";
 /// The packets queued for one client at most (ADR-0166: 256).
@@ -35,71 +42,80 @@ pub const IDLE_GRACE: Duration = Duration::from_secs(10);
 /// The most clients at once.
 pub const MAX_CLIENTS: usize = 1024;
 
+/// A packet for a client, with a descriptor to pass (a new link's end).
+type Out = (Vec<u8>, Option<std::os::fd::OwnedFd>);
+
 enum Event {
-    Connected(ClientId, Arc<Conn>, SyncSender<Vec<u8>>),
+    Connected(ClientId, Arc<Conn>, SyncSender<Out>),
     Message(ClientId, ClientMsg),
     Gone(ClientId),
 }
 
 /// Run the broker in session directory `dir` until it is idle; the
 /// process's exit code.
-pub fn run(dir: &Path) -> i32 {
-    let listener = match Listener::bind_named(dir, SOCKET_NAME) {
+pub fn run(dir: &Path, address: &str) -> i32 {
+    let listener = match Listener::bind_abstract(address) {
         Ok(l) => Arc::new(l),
         Err(e) => {
-            log::warn!("[bus] cannot listen in {}: {e}", dir.display());
+            log::warn!("[bus] cannot listen at the session's address: {e}");
             return 1;
         }
     };
     let (tx, rx) = mpsc::channel();
+    let ids = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let accept = listener.clone();
-    let accept_tx = tx.clone();
-    let _ = std::thread::Builder::new().name("bus-accept".into()).spawn(move || accept_loop(&accept, accept_tx));
-    drop(tx);
-    serve(dir, rx);
+    let (accept_tx, accept_ids) = (tx.clone(), ids.clone());
+    let _ = std::thread::Builder::new().name("bus-accept".into()).spawn(move || accept_loop(&accept, accept_tx, &accept_ids));
+    serve(dir, rx, tx, &ids);
     listener.shutdown();
     0
 }
 
-fn accept_loop(listener: &Listener, tx: Sender<Event>) {
-    let mut next: ClientId = 0;
+fn accept_loop(listener: &Listener, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64) {
     let uid = own_uid();
     loop {
         let Ok(conn) = listener.accept() else { return };
         if conn.peer_uid().ok() != Some(uid) { continue; }
-        next += 1;
-        let id = next;
-        let conn = Arc::new(conn);
-        let (out_tx, out_rx) = mpsc::sync_channel::<Vec<u8>>(MAX_QUEUED);
-        let writer = conn.clone();
-        let _ = std::thread::Builder::new().name("bus-write".into()).spawn(move || {
-            for packet in out_rx {
-                if writer.send(&packet, None).is_err() { writer.shutdown(); return; }
-            }
-        });
-        if tx.send(Event::Connected(id, conn.clone(), out_tx)).is_err() { return; }
-        let reader_tx = tx.clone();
-        let _ = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
-            loop {
-                let msg = match conn.recv() {
-                    Ok(Some((packet, None))) => ClientMsg::decode(&packet).ok(),
-                    _ => None,
-                };
-                match msg {
-                    Some(m) => if reader_tx.send(Event::Message(id, m)).is_err() { return; },
-                    None => { let _ = reader_tx.send(Event::Gone(id)); return; }
-                }
-            }
-        });
+        let id = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+        let (conn, out) = spawn_client(conn, id, &tx);
+        if tx.send(Event::Connected(id, conn, out)).is_err() { return; }
     }
+}
+
+/// A client's writer and reader threads; its connection and its queue.
+fn spawn_client(conn: Conn, id: ClientId, tx: &Sender<Event>) -> (Arc<Conn>, SyncSender<Out>) {
+    let conn = Arc::new(conn);
+    let (out_tx, out_rx) = mpsc::sync_channel::<Out>(MAX_QUEUED);
+    let writer = conn.clone();
+    let _ = std::thread::Builder::new().name("bus-write".into()).spawn(move || {
+        use std::os::fd::AsFd;
+        for (packet, fd) in out_rx {
+            if writer.send(&packet, fd.as_ref().map(|f| f.as_fd())).is_err() { writer.shutdown(); return; }
+        }
+    });
+    let reader_tx = tx.clone();
+    let reader = conn.clone();
+    let _ = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
+        loop {
+            let msg = match reader.recv() {
+                Ok(Some((packet, None))) => ClientMsg::decode(&packet).ok(),
+                _ => None,
+            };
+            match msg {
+                Some(m) => if reader_tx.send(Event::Message(id, m)).is_err() { return; },
+                None => { let _ = reader_tx.send(Event::Gone(id)); return; }
+            }
+        }
+    });
+    (conn, out_tx)
 }
 
 struct Peer {
     conn: Arc<Conn>,
-    out: SyncSender<Vec<u8>>,
+    out: SyncSender<Out>,
 }
 
-fn serve(dir: &Path, rx: Receiver<Event>) {
+fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64) {
     let mut broker = Broker::new();
     let mut peers: HashMap<ClientId, Peer> = HashMap::new();
     let mut idle_since = Some(Instant::now());
@@ -115,6 +131,28 @@ fn serve(dir: &Path, rx: Receiver<Event>) {
                 if peers.len() >= MAX_CLIENTS { conn.shutdown(); continue; }
                 broker.connect(id);
                 peers.insert(id, Peer { conn, out });
+            }
+            // A link for a process the client starts (ADR-0167 amendment).
+            Some(Event::Message(id, ClientMsg::NewLink { serial })) => {
+                let link = (peers.len() < MAX_CLIENTS).then(Conn::pair).and_then(Result::ok);
+                let code = match link {
+                    Some((ours, theirs)) => {
+                        let new = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
+                        if broker.adopt(new, id) {
+                            let (conn, out) = spawn_client(ours, new, &tx);
+                            peers.insert(new, Peer { conn, out });
+                            if let Some(p) = peers.get(&id) {
+                                let _ = p.out.try_send((super::proto::ServerMsg::Done { serial, code: super::proto::DONE_OK }.encode(),
+                                                        Some(theirs.into_fd())));
+                            }
+                            None
+                        } else { Some(super::proto::DONE_INVALID) }
+                    }
+                    None => Some(super::proto::DONE_FULL),
+                };
+                if let Some(code) = code {
+                    fx.send.push((id, super::proto::ServerMsg::Done { serial, code }));
+                }
             }
             Some(Event::Message(id, m)) => fx = broker.handle(id, m),
             Some(Event::Gone(id)) => {
@@ -140,7 +178,7 @@ fn deliver(broker: &mut Broker, peers: &mut HashMap<ClientId, Peer>, mut fx: Eff
         let mut dropped = std::mem::take(&mut fx.drop);
         for (id, m) in fx.send.drain(..) {
             let Some(p) = peers.get(&id) else { continue };
-            match p.out.try_send(m.encode()) {
+            match p.out.try_send((m.encode(), None)) {
                 Ok(()) => {}
                 Err(TrySendError::Full(_)) | Err(TrySendError::Disconnected(_)) => dropped.push(id),
             }
@@ -171,7 +209,7 @@ fn stop(dir: &Path, rx: &Receiver<Event>) -> bool {
         conn.shutdown();
         return false;
     }
-    let _ = std::fs::remove_file(dir.join(SOCKET_NAME));
+    let _ = std::fs::remove_file(dir.join(ADDRESS_NAME));
     let _ = std::fs::remove_file(dir.join(LOCK_NAME));
     true
 }

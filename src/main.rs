@@ -285,7 +285,11 @@ fn main() {
         };
         sandbox::confine_process(&[], None, syscall_filter::Role::BusServer);
         sandbox::filter_network(syscall_filter::Network::None);
-        std::process::exit(bus::server::run(std::path::Path::new(dir)));
+        let Some(address) = args.get(3) else {
+            eprintln!("{} needs the bus's address", bus::client::SERVER_SWITCH);
+            std::process::exit(1);
+        };
+        std::process::exit(bus::server::run(std::path::Path::new(dir), address));
     }
 
     // Whether the sandbox works here (ADR-0111): confine as a program with
@@ -302,9 +306,15 @@ fn main() {
         if args.get(3).map(String::as_str) == Some("package") && let Some(session) = args.get(4) {
             let drives = [(std::path::PathBuf::from(session), false)];
             let outcome = sandbox::confine(&sandbox::policy(&drives, Some(sandbox::Program::Package(std::path::Path::new("/"))), &env));
-            // A socket bound for `*.sock` (as a false broker would), else a file.
-            let made = if path.ends_with(".sock") { std::os::unix::net::UnixListener::bind(path).is_ok() }
-                       else { std::fs::File::create(path).is_ok() };
+            // `abstract:<name>`: a connection to that abstract socket (the
+            // bus's address, kept from packages by their scope); a socket
+            // bound for `*.sock` (as a false broker would); else a file.
+            let made = if let Some(name) = path.strip_prefix("abstract:") {
+                use std::os::linux::net::SocketAddrExt;
+                std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
+                    .and_then(|a| std::os::unix::net::UnixStream::connect_addr(&a)).is_ok()
+            } else if path.ends_with(".sock") { std::os::unix::net::UnixListener::bind(path).is_ok() }
+            else { std::fs::File::create(path).is_ok() };
             println!("{:?}: {}", outcome, if made { "made" } else { "denied" });
             return;
         }
@@ -875,8 +885,15 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         granted.push((session.clone(), false));
         let _ = loader::npipe::ensure_services_dir(session);
     }
-    let bus = &package.manifest.bus;
-    if !(bus.own.is_empty() && bus.talk.is_empty() && bus.allow.is_empty() && bus.provides.is_empty()) {
+    // Once confined, its scope keeps it from the broker's abstract address
+    // (ADR-0167 amendment): its link is opened now, or never. Without the
+    // scope (a kernel before Landlock ABI 6) a package gets no bus at all.
+    let sandboxed = !sandbox::disabled_by(std::env::var_os(sandbox::SANDBOX_ENV).as_deref());
+    if sandboxed && sandbox::landlock_abi() < sandbox::SCOPE_ABI {
+        log::warn!("this kernel's Landlock (ABI {}) cannot keep a package off the bus's address: the package gets no bus",
+                   sandbox::landlock_abi());
+        loader.shared.bus.lock_or_recover().policy = None;
+    } else {
         loader.join_bus_early();
     }
     if format == ExeFormat::LX && desktop::client::server_wanted()
