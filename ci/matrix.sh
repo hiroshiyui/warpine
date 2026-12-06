@@ -22,6 +22,9 @@ cd "$ROOT"
 
 export CARGO_BUILD_JOBS=$JOBS CARGO_TERM_COLOR=never
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
+# Packages' namespaces (ADR-0169): their tests fail here rather than skip
+# when the container allows no user namespaces, so CI is known to run them.
+export WARPINE_REQUIRE_NAMESPACES=1
 # Drive C and the session directories: a fresh place, never a home's.
 SCRATCH=$(mktemp -d)
 trap 'rm -rf -- "$SCRATCH"' EXIT

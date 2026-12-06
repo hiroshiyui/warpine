@@ -1186,6 +1186,8 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     assert_eq!(info("off", "C:\\OTHER\\B.TXT").0, "proc_test: pathinfo C:\\OTHER\\B.TXT 0");
     let (out, err) = info("on", "C:\\OTHER\\B.TXT");
     if err.contains("no namespaces here") {
+        // CI sets this, so a skip there fails rather than passes unseen.
+        assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
         eprintln!("skipping: no namespaces here (the package ran without them)");
         assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 0", "the fallback runs it as before");
         return;

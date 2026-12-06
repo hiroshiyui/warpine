@@ -26,6 +26,10 @@ pub const NAMESPACES_ENV: &str = "WARPINE_NAMESPACES";
 /// then makes none of its own.
 pub const INSIDE_ENV: &str = "WARPINE_IN_NAMESPACE";
 
+/// Set where the namespace tests must run (CI): a skip fails instead.
+#[cfg(test)]
+const REQUIRE_ENV: &str = "WARPINE_REQUIRE_NAMESPACES";
+
 /// Where the new root is built: every Linux system has `/tmp`; once the
 /// new root is in place, `/tmp` of the old root shows again under it.
 const NEW_ROOT: &[u8] = b"/tmp\0";
@@ -289,7 +293,8 @@ mod tests {
         unsafe { std::os::unix::process::CommandExt::pre_exec(&mut cmd, move || enter(&prepared)); }
         let out = match cmd.output() {
             Ok(o) => o,
-            Err(e) => { eprintln!("skipped: no namespaces here ({e})"); return; }
+            Err(e) if std::env::var_os(REQUIRE_ENV).is_none() => { eprintln!("skipped: no namespaces here ({e})"); return; }
+            Err(e) => panic!("{REQUIRE_ENV} is set, but no namespaces can be made here: {e}"),
         };
         assert_eq!(String::from_utf8_lossy(&out.stdout).trim(), "inside", "{}", String::from_utf8_lossy(&out.stderr));
         assert!(grant.join("new").exists() && session.join("pipe").exists(), "writes reach the host");
