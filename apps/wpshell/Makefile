@@ -7,7 +7,9 @@
 include ../../sdk/os2.mk
 
 BUILD  ?= .
-CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra
+# The bindings of Warpine's bus services (sdk/include/wrpsvc.idl, ADR-0166).
+GEN     = $(BUILD)/gen
+CFLAGS  = $(OS2_CFLAGS) -std=gnu11 -Wall -Wextra -I$(GEN)
 
 ifeq ($(and $(wildcard $(LX_LINK)),$(wildcard $(SOMIDL))),)
 all:
@@ -17,7 +19,11 @@ all: $(BUILD)/wpshell.exe
 endif
 
 # WPSCLS.DLL first: building it generates the classes' headers.
-$(BUILD)/wpshell.o: wpshell.c $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
+$(GEN)/wrpsvc.h $(GEN)/wrpsvc.ih $(GEN)/wrpsvc_bus.h &: $(WARPINE_SDK)/include/wrpsvc.idl $(SOMIDL)
+	mkdir -p $(GEN)
+	$(SOMIDL) -I $(WARPINE_SDK)/include -s h,ih,bus -o $(GEN) $<
+
+$(BUILD)/wpshell.o: wpshell.c $(GEN)/wrpsvc_bus.h $(GEN)/wrpsvc.ih $(OS2_WPS_DLL) $(wildcard $(WARPINE_SDK)/include/*.h $(WARPINE_SDK)/include/*/*.h)
 	$(CC) $(CFLAGS) -c $< -o $@
 
 $(BUILD)/wpshell.exe: $(BUILD)/wpshell.o $(OS2_CRT0) $(OS2_WPS_DLL) $(OS2_LIBC)
@@ -35,6 +41,6 @@ install: $(BUILD)/wpshell.exe
 	cp $(OS2_WPS_DLL) "$(INSTALL_DIR)/WPSCLS.DLL"
 
 clean:
-	rm -f *.o *.exe
+	rm -rf *.o *.exe gen
 
 .PHONY: all clean install

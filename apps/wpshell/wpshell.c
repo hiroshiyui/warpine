@@ -23,6 +23,14 @@
  *   WPSHELL          serve the session's objects until asked to stop
  *   WPSHELL /Q       ask the running shell to stop
  *
+ * On the session's message bus (ADR-0166, step 4) it serves
+ * org.warpine.Shell (open an object, or a file with the program for its
+ * type) and org.warpine.Notifications (a notification on the desktop),
+ * through the skeleton somidl -s bus writes for sdk/include/wrpsvc.idl.
+ * A package calling the Shell opens no object, and only files in its own
+ * data folder that are no program or script; a notification shows the
+ * package that sent it.
+ *
  * Requests (Warpine's own format, as src/loader/pmwp_objects.rs writes
  * them): the operation, two numbers, then four strings, each a 16-bit
  * length and its bytes; the answer is one 32-bit number.
@@ -35,6 +43,8 @@
 #include <wppgm.h>
 #include <wpshadow.h>
 #include <wptrans.h>
+#include "wrpsvc.ih"
+#include "wrpsvc_bus.h"
 
 #define WPS_PIPE      "\\PIPE\\WARPINE\\WPS"
 #define PIPE_BUFFER   32768
@@ -50,6 +60,13 @@
 #define OPEN_CONCURRENT 0x80000000UL
 #define WM_WPS_REQUEST  ( WM_USER + 1 )
 #define SHELL_CLASS     "WrpWorkplaceShell"
+#define NOTE_CLASS      "WrpNotification"
+#define NOTE_TIMER      1
+#define NOTE_SHOWN_MS   8000
+#define NOTE_MAX        8          /* notifications shown at once */
+#define NOTE_CX         320
+#define NOTE_CY         96
+#define NOTE_TEXT       255        /* characters of a title or text shown */
 
 /* A request taken apart: its strings NUL-terminated copies. */
 typedef struct {
@@ -179,8 +196,198 @@ static void report( const REQUEST *r, ULONG answer )
     fflush( stdout );
 }
 
+/* ---- The bus services (ADR-0166, step 4) ---- */
+
+static HBUS                       bus;
+static const WRPBUSMSG           *bus_msg;   /* the call being carried out */
+static org_warpine_Shell         *shell_service;
+static org_warpine_Notifications *note_service;
+static ULONG                      notes_shown;
+
+/* The package the call came from, or NULL. */
+static const char *caller_package( void )
+{
+    return( bus_msg && bus_msg->szPackage[0] ? bus_msg->szPackage : NULL );
+}
+
+/* Refuse the call with org::warpine::Shell::Denied. */
+static void deny( Environment *ev, const char *why )
+{
+    org_warpine_Shell_Denied *d = SOMMalloc( sizeof( *d ) );
+    if( d && ( d->why = SOMMalloc( strlen( why ) + 1 ) ) ) strcpy( d->why, why );
+    somSetException( ev, USER_EXCEPTION, ex_org_warpine_Shell_Denied, d );
+}
+
+/* Open object h in its default view. */
+static ULONG open_default( HOBJECT h )
+{
+    WPObject *obj = h ? object( h ) : 0;
+    ULONG     ok;
+    if( !obj ) return( 0 );
+    ok = _wpViewObject( obj, NULLHANDLE, OPEN_DEFAULT, 0 ) != NULLHANDLE;
+    _wpUnlockObject( obj );
+    return( ok );
+}
+
+static int same_text( const char *a, const char *b, size_t n )
+{
+    for( ; n; n--, a++, b++ ) {
+        int x = ( *a >= 'a' && *a <= 'z' ) ? *a - 32 : *a, y = ( *b >= 'a' && *b <= 'z' ) ? *b - 32 : *b;
+        if( x != y ) return( 0 );
+        if( !x ) return( 1 );
+    }
+    return( 1 );
+}
+
+/* Whether a file is a program or a script, which opening would run. */
+static int runs( const char *path )
+{
+    static const char *const kinds[] = { "EXE", "COM", "CMD", "BAT", "WAP", "DLL", "REX", "ERX", "PIF", "SYS" };
+    const char *dot = strrchr( path, '.' ), *slash = strrchr( path, '\\' );
+    size_t      i;
+    if( !dot || ( slash && dot < slash ) ) return( 0 );
+    for( i = 0; i < sizeof( kinds ) / sizeof( kinds[0] ); i++ )
+        if( strlen( dot + 1 ) == strlen( kinds[i] ) && same_text( dot + 1, kinds[i], 4 ) ) return( 1 );
+    return( 0 );
+}
+
+SOM_Scope void SOMLINK wrpset_ColorsChanged( org_warpine_Settings *somSelf, Environment *ev )
+{
+    /* The desktop server serves org.warpine.Settings; nothing here. */
+    (void)somSelf; (void)ev;
+}
+
+SOM_Scope boolean SOMLINK wrpshl_OpenObject( org_warpine_Shell *somSelf, Environment *ev, string id )
+{
+    ULONG ok;
+    (void)somSelf;
+    if( caller_package() ) {
+        printf( "wpshell: bus open object %s refused to %s\n", id, caller_package() );
+        fflush( stdout );
+        deny( ev, "a package opens no Workplace object" );
+        return( FALSE );
+    }
+    ok = open_default( WinQueryObject( id ) );
+    printf( "wpshell: bus open object %s -> %lu\n", id, ok );
+    fflush( stdout );
+    return( ok != 0 );
+}
+
+SOM_Scope boolean SOMLINK wrpshl_OpenFile( org_warpine_Shell *somSelf, Environment *ev, string path )
+{
+    char        full[CCHMAXPATH], data[CCHMAXPATH];
+    const char *pkg = caller_package();
+    ULONG       ok = 0;
+    (void)somSelf;
+    if( DosQueryPathInfo( path, FIL_QUERYFULLNAME, full, sizeof( full ) ) ) full[0] = '\0';
+    if( pkg ) {
+        /* Its own data folder only (where Warpine started it), and no
+         * program or script: the shell runs unconfined. */
+        int n = snprintf( data, sizeof( data ), "C:\\WARPINE\\DATA\\%s\\", pkg );
+        if( !full[0] || n <= 0 || ( size_t )n >= sizeof( data ) || !same_text( full, data, strlen( data ) ) || runs( full ) ) {
+            printf( "wpshell: bus open file %s refused to %s\n", full[0] ? full : path, pkg );
+            fflush( stdout );
+            deny( ev, runs( full ) ? "a package opens no program or script" : "a package opens only files in its data folder" );
+            return( FALSE );
+        }
+    }
+    if( full[0] ) ok = open_default( WinQueryObject( full ) );
+    printf( "wpshell: bus open file %s -> %lu\n", full[0] ? full : path, ok );
+    fflush( stdout );
+    return( ok != 0 );
+}
+
+/* A notification's window: its text, until its timer ends it. */
+static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    char *text = WinQueryWindowPtr( hwnd, QWL_USER );
+    switch( msg ) {
+    case WM_PAINT: {
+        RECTL rcl;
+        HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &rcl );
+        WinQueryWindowRect( hwnd, &rcl );
+        WinFillRect( hps, &rcl, SYSCLR_WINDOW );
+        rcl.xLeft += 6; rcl.xRight -= 6; rcl.yTop -= 4;
+        if( text ) WinDrawText( hps, -1, text, &rcl, SYSCLR_WINDOWTEXT, SYSCLR_WINDOW, DT_LEFT | DT_TOP | DT_WORDBREAK );
+        WinEndPaint( hps );
+        return( 0 );
+    }
+    case WM_TIMER:
+        if( SHORT1FROMMP( mp1 ) == NOTE_TIMER ) {
+            WinStopTimer( WinQueryAnchorBlock( hwnd ), hwnd, NOTE_TIMER );
+            WinDestroyWindow( WinQueryWindow( hwnd, QW_PARENT ) );
+            return( 0 );
+        }
+        break;
+    case WM_DESTROY:
+        free( text );
+        if( notes_shown ) notes_shown--;
+        break;
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Environment *ev, string title, string text )
+{
+    const char *pkg = caller_package();
+    char        caption[NOTE_TEXT * 2 + 8];
+    char       *body;
+    ULONG       style = FCF_TITLEBAR | FCF_BORDER;
+    HWND        frame, client;
+    LONG        cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN );
+    (void)somSelf; (void)ev;
+    /* A package's notification names it, so it cannot pass for another's. */
+    snprintf( caption, sizeof( caption ), pkg ? "%.255s (%s)" : "%.255s", title, pkg ? pkg : "" );
+    printf( "wpshell: bus notify '%s': %.255s\n", caption, text );
+    fflush( stdout );
+    if( notes_shown >= NOTE_MAX || !( body = malloc( NOTE_TEXT + 1 ) ) ) return;
+    snprintf( body, NOTE_TEXT + 1, "%s", text );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, caption, 0, NULLHANDLE, 0, &client );
+    if( !frame ) { free( body ); return; }
+    WinSetWindowPtr( client, QWL_USER, body );
+    notes_shown++;
+    WinSetWindowPos( frame, HWND_TOP, cx - NOTE_CX - 8, 8 + ( LONG )( notes_shown - 1 ) * ( NOTE_CY + 4 ), NOTE_CX, NOTE_CY,
+                     SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER );
+    WinStartTimer( WinQueryAnchorBlock( client ), client, NOTE_TIMER, NOTE_SHOWN_MS );
+}
+
+/* Every call and signal waiting on the bus, carried out. */
+static void serve_bus( void )
+{
+    WRPBUSMSG m;
+    any       args;
+    while( WrpBusReceive( bus, &m, &args, 0 ) == NO_ERROR ) {
+        bus_msg = &m;
+        if( !org_warpine_Shell_BusDispatch( bus, &m, &args, shell_service )
+            && !org_warpine_Notifications_BusDispatch( bus, &m, &args, note_service ) ) {
+            if( m.ulKind == WRPBUS_CALL ) WrpBusReplyError( bus, m.ulCall, "org.warpine.Error.UnknownInterface", m.szInterface );
+            WrpBusFreeAny( &args );
+        }
+        bus_msg = NULL;
+    }
+}
+
+/* On the bus as org.warpine.Shell and org.warpine.Notifications. */
+static const char *join_bus( void )
+{
+    if( WrpBusOpen( &bus ) ) return( "no bus" );
+    shell_service = org_warpine_ShellNew();
+    note_service = org_warpine_NotificationsNew();
+    if( !shell_service || !note_service ) return( "no services" );
+    if( WrpBusRequestName( bus, "org.warpine.Shell" ) || WrpBusRequestName( bus, "org.warpine.Notifications" ) )
+        return( "its names taken" );
+    WrpBusSetWindow( bus, hwnd_shell );
+    serve_bus();
+    return( "on the bus" );
+}
+
 static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    if( msg == WM_WRPBUS ) {
+        /* Only reads what the bus holds: a posted one does nothing else. */
+        serve_bus();
+        return( 0 );
+    }
     if( msg == WM_WPS_REQUEST ) {
         /* Only the request the pipe's thread left, once. */
         if( !has_pending ) return( 0 );
@@ -419,6 +626,7 @@ int main( int argc, char **argv )
     QMSG qmsg;
     TID  tid;
     ULONG made, apps, packages, removed;
+    const char *on_bus;
     if( argc > 1 && ( strcmp( argv[1], "/Q" ) == 0 || strcmp( argv[1], "/q" ) == 0 ) ) return( stop_shell() );
     if( DosCreateNPipe( WPS_PIPE, &pipe, NP_ACCESS_DUPLEX, NP_WAIT | NP_TYPE_MESSAGE | NP_READMODE_MESSAGE | 1,
                         PIPE_BUFFER, PIPE_BUFFER, 0 ) ) {
@@ -429,6 +637,7 @@ int main( int argc, char **argv )
     hmq = WinCreateMsgQueue( hab, 0 );
     DosCreateEventSem( NULL, &done, 0, FALSE );
     WinRegisterClass( hab, SHELL_CLASS, shell_proc, 0, 0 );
+    WinRegisterClass( hab, NOTE_CLASS, note_proc, CS_SIZEREDRAW, sizeof( PVOID ) );
     hwnd_shell = WinCreateWindow( HWND_OBJECT, SHELL_CLASS, "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
     /* The SDK's classes, before any record names one. */
     somEnvironmentNew();
@@ -444,11 +653,13 @@ int main( int argc, char **argv )
         printf( "wpshell: cannot serve\n" );
         return( 1 );
     }
-    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed\n", WPS_PIPE, made, apps,
-            packages, removed );
+    on_bus = join_bus();
+    printf( "wpshell: serving %s, %lu objects awake, %lu applications, %lu packages, %lu removed, %s\n", WPS_PIPE, made, apps,
+            packages, removed, on_bus );
     fflush( stdout );
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
     DosClose( pipe );
+    WrpBusClose( bus );
     WinDestroyWindow( hwnd_shell );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

@@ -478,3 +478,8 @@ label = "WrpBus* calls"
 from = "buslink"
 to = "busbroker"
 label = "calls, replies, signals over bus.sock"
+
+[[flow]]
+from = "deskserver"
+to = "busbroker"
+label = "org.warpine.Settings signals (ADR-0166 step 4)"

@@ -98,8 +98,8 @@ int main( int argc, char *argv[] )
 
     error[ 0 ] = '\0';
     rc = WrpBusCall( bus, NAME, PATH, example_Calc_BUS_INTERFACE, "Fail", NULL, &result, 0, error, sizeof( error ) );
-    check( "an exception comes back as an error",
-           rc == ERROR_GEN_FAILURE && strcmp( error, "org.warpine.Error.Exception" ) == 0 );
+    check( "an exception comes back as an error of its name",
+           rc == ERROR_GEN_FAILURE && strcmp( error, "example.Calc.Refused" ) == 0 );
     check( "the proxy returns it as a general failure", example_Calc_BusCall_Fail( bus, NAME, PATH, 0 ) == ERROR_GEN_FAILURE );
     rc = WrpBusCall( bus, NAME, PATH, example_Calc_BUS_INTERFACE, "Local", NULL, &result, 0, error, sizeof( error ) );
     check( "a nobus method is not on the bus",

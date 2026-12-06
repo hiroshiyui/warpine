@@ -360,6 +360,8 @@ mod tests {
         assert!(b.contains("} else if( !call && strcmp( pMsg->szMember, \"Bye\" ) == 0 ) {"), "{b}");
         assert!(b.contains("example_Calc_Twice( somSelf, &ev, in->n )"), "{b}");
         assert!(b.contains("#include \"t.h\""), "{b}");
+        // An exception answers as the error its id names, once per program.
+        assert!(b.contains("#ifndef WRPBUS_REPLY_EXCEPTION") && b.contains("WrpBusReplyException( hbus, pMsg->ulCall, &ev )"), "{b}");
     }
 
     /// What does not travel on the bus is refused, with a way out named.

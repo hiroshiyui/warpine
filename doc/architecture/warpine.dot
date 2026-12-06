@@ -99,4 +99,5 @@ digraph warpine {
   deskserver -> sdl [label="the session's desktop window and input"];
   dispatch -> buslink [label="WrpBus* calls"];
   buslink -> busbroker [label="calls, replies, signals over bus.sock"];
+  deskserver -> busbroker [label="org.warpine.Settings signals (ADR-0166 step 4)"];
 }

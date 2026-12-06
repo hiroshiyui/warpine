@@ -143,6 +143,14 @@ impl BusLink {
         Self::handshake(conn, policy)
     }
 
+    /// Connect to the bus of session directory `dir` only if its broker
+    /// runs, never starting one: for Warpine's own services in processes
+    /// that may not start programs (the desktop server's `Settings`,
+    /// ADR-0166 step 4), whose signals nobody hears without a broker.
+    pub fn join(dir: &Path) -> std::io::Result<Arc<BusLink>> {
+        Self::handshake(Conn::connect_named(dir, SOCKET_NAME)?, None)
+    }
+
     /// Say hello on `conn` and start reading.
     pub fn handshake(conn: Conn, policy: Option<Policy>) -> std::io::Result<Arc<BusLink>> {
         let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());

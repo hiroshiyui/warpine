@@ -16,8 +16,8 @@
 //   sender )` hears the interface's signals.
 // - **Skeleton:** `<Class>_BusDispatch( hbus, &msg, &args, object )` takes
 //   what `WrpBusReceive` gave: a call of the interface runs the method on
-//   the SOM object and is answered (an exception as the error
-//   `org.warpine.Error.Exception`, its text the exception's id; arguments
+//   the SOM object and is answered (an exception as the error named by
+//   its id with `.` for `::`, its text the id; arguments
 //   of another type as `org.warpine.Error.InvalidArgs`; another member as
 //   `org.warpine.Error.UnknownMethod`), a signal runs the `oneway`
 //   method; it frees the arguments, and the result the method returned
@@ -263,7 +263,7 @@ impl Bus<'_, '_> {
             let _ = writeln!(out, "        }}");
             if !op.oneway {
                 let _ = writeln!(out, "        if( !fits ) WrpBusReplyError( hbus, pMsg->ulCall, \"org.warpine.Error.InvalidArgs\", pMsg->szMember );");
-                let _ = writeln!(out, "        else if( ev._major != NO_EXCEPTION ) WrpBusReplyError( hbus, pMsg->ulCall, \"org.warpine.Error.Exception\", somExceptionId( &ev ) );");
+                let _ = writeln!(out, "        else if( ev._major != NO_EXCEPTION ) WrpBusReplyException( hbus, pMsg->ulCall, &ev );");
                 if op.ret == Type::Void {
                     let _ = writeln!(out, "        else WrpBusReply( hbus, pMsg->ulCall, NULL );");
                 } else {
@@ -278,12 +278,39 @@ impl Bus<'_, '_> {
     }
 }
 
+/// Answer a call with the exception in `ev`: its id with `.` for `::` as
+/// the error's name (`org::warpine::Shell::Denied` is
+/// `org.warpine.Shell.Denied`), the id as its text; an id that makes no
+/// bus name (one part, other characters) is `org.warpine.Error.Exception`.
+/// Once per program, whichever header comes first.
+const REPLY_EXCEPTION: &str = "#ifndef WRPBUS_REPLY_EXCEPTION
+#define WRPBUS_REPLY_EXCEPTION
+static __inline__ APIRET WrpBusReplyException( HBUS hbus, ULONG ulCall, Environment *ev )
+{
+    char        name[ WRPBUS_NAME_SIZE ];
+    const char *id = somExceptionId( ev );
+    size_t      n = 0;
+    int         dots = 0, fits = id != NULL;
+    for( ; fits && *id; id++ ) {
+        if( n + 2 >= sizeof( name ) ) fits = 0;
+        else if( id[ 0 ] == ':' && id[ 1 ] == ':' ) { name[ n++ ] = '.'; dots++; id++; }
+        else if( ( *id >= 'a' && *id <= 'z' ) || ( *id >= 'A' && *id <= 'Z' ) || ( *id >= '0' && *id <= '9' ) || *id == '_' ) name[ n++ ] = *id;
+        else fits = 0;
+    }
+    name[ n ] = '\\0';
+    return WrpBusReplyError( hbus, ulCall, fits && dots ? name : \"org.warpine.Error.Exception\", somExceptionId( ev ) );
+}
+#endif
+
+";
+
 /// `<stem>_bus.h` for the classes of the main file.
 pub(super) fn emit(e: &Emitter, defs: &[Definition], classes: &[Class], stem: &str, head: String) -> Res<Output> {
     let b = Bus { e, decls: type_decls(defs) };
     let g = guard(stem);
     let mut out = head;
     let _ = writeln!(out, "#ifndef SOM_{g}_bus\n#define SOM_{g}_bus\n\n#include <os2.h>\n#include <string.h>\n#include \"{stem}.h\"\n");
+    out.push_str(REPLY_EXCEPTION);
     for c in classes { b.class(c, &mut out)?; }
     out.push_str("#endif\n");
     Ok(Output { name: format!("{stem}_bus.h"), text: out })

@@ -3319,6 +3319,23 @@ fn programs_talk_over_the_session_bus() {
             false
         });
         assert!(gone, "the second broker did not stop ({compiler})");
+
+        // Step 4: the desktop server's org.warpine.Settings, for a PM
+        // program on SDL's dummy driver.
+        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe")).arg("settings")
+            .env_remove("WARPINE_HEADLESS")
+            .env_remove("WARPINE_DESKTOP")
+            .env("SDL_VIDEODRIVER", "dummy")
+            .env("SDL_AUDIODRIVER", "dummy")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "settings ({compiler}):\n{text}");
     }
 }
 
@@ -3928,9 +3945,9 @@ fn workplace_shell_process_carries_out_object_calls() {
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
     std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
-    let run = |exe: &str, arg: Option<&str>| {
+    let run_at = |program: &std::path::Path, arg: Option<&str>| {
         let mut c = Command::new("timeout");
-        c.arg("30").arg(warpine()).arg(dir.path().join(exe)).args(arg)
+        c.arg("30").arg(warpine()).arg(program).args(arg)
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &home).env("XDG_RUNTIME_DIR", &home)
             .env("WARPINE_PIPE_DIR", home.join("pipes"))
@@ -3942,6 +3959,7 @@ fn workplace_shell_process_carries_out_object_calls() {
             .stdin(Stdio::null());
         c
     };
+    let run = |exe: &str, arg: Option<&str>| run_at(&dir.path().join(exe), arg);
     let out = run("wps_shell_test.exe", Some("early")).output().expect("run early");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(text.contains("wps_shell_test: done 3/3"), "early:\n{text}");
@@ -3976,17 +3994,30 @@ fn workplace_shell_process_carries_out_object_calls() {
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications, 1 packages"), "{first}");
+    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications, 1 packages")
+            && first.contains("on the bus"), "{first}");
     let out = run("wpshell.exe", None).output().expect("a second shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
     let out = run("wps_shell_test.exe", None).output().expect("run the program");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 16/16"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
+    // The shell's bus services (ADR-0166, step 4): for a program, then for
+    // the package in APPS, which the Shell holds to its data folder.
+    let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "bus:\n{text}");
+    let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "buspkg:\n{text}");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
     std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
-    for want in ["create Memo -> ", "'Memo: tea'", "set -> 1 'Memo: coffee'", "open -> 1 'Memo: coffee'", "destroy -> 1", "move -> ", "copy -> ", "shadow -> ", "wpshell: stopped"] {
+    for want in ["create Memo -> ", "'Memo: tea'", "set -> 1 'Memo: coffee'", "open -> 1 'Memo: coffee'", "destroy -> 1", "move -> ", "copy -> ", "shadow -> ",
+                 "bus notify 'Shell test': from a program", "bus open object <WP_DESKTOP> -> ", "bus open object <WRP_NO_SUCH_OBJECT> -> 0",
+                 "bus notify 'Shell test (org.warpine.tests.shell)': from a package",
+                 "bus open object <WP_DESKTOP> refused to org.warpine.tests.shell", "CONFIG.SYS refused to org.warpine.tests.shell",
+                 "RUN.CMD refused to org.warpine.tests.shell", "NOTE.TXT -> ", "wpshell: stopped"] {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));

@@ -102,6 +102,7 @@ typedef struct _WRPBUSMSG {
     CHAR  szPath[WRPBUS_NAME_SIZE];
     CHAR  szInterface[WRPBUS_NAME_SIZE];
     CHAR  szMember[WRPBUS_NAME_SIZE];
+    CHAR  szPackage[WRPBUS_NAME_SIZE];  /* the sender's package ID; "" outside packages */
 } WRPBUSMSG, *PWRPBUSMSG;
 
 /* Open the process's link to the session's bus (the same handle again

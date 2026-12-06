@@ -70,6 +70,10 @@ pub struct Delivery {
     pub member: String,
     /// An error's name (empty otherwise).
     pub error: String,
+    /// A call's or signal's sender's package ID, set by the broker from
+    /// its policy (empty outside packages; ADR-0166 step 4: a service
+    /// such as the Shell decides by it).
+    pub package: String,
     pub args: Args,
 }
 
@@ -301,7 +305,7 @@ impl ServerMsg {
                 w = Writer::new(tag::DELIVER);
                 w.0.push(d.kind as u8);
                 w.u32(d.serial);
-                for s in [&d.sender, &d.path, &d.interface, &d.member, &d.error] { w.text(s); }
+                for s in [&d.sender, &d.path, &d.interface, &d.member, &d.error, &d.package] { w.text(s); }
                 w.args(&d.args);
             }
         }
@@ -317,7 +321,7 @@ impl ServerMsg {
                 let kind = Kind::from_u8(r.u8()?).ok_or(DecodeError("an unknown kind"))?;
                 ServerMsg::Deliver(Delivery {
                     kind, serial: r.u32()?, sender: r.name()?, path: r.name()?, interface: r.name()?,
-                    member: r.name()?, error: r.name()?, args: r.args()?,
+                    member: r.name()?, error: r.name()?, package: r.name()?, args: r.args()?,
                 })
             }
             _ => return Err(DecodeError("an unknown message")),
@@ -385,7 +389,8 @@ mod tests {
             assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));
         }
         let d = ServerMsg::Deliver(Delivery { kind: Kind::Signal, serial: 0, sender: ":3".into(), path: "/".into(),
-                                              interface: "org.x.Y".into(), member: "Z".into(), error: String::new(), args });
+                                              interface: "org.x.Y".into(), member: "Z".into(), error: String::new(),
+                                              package: "org.example.app".into(), args });
         assert_eq!(ServerMsg::decode(&d.encode()), Ok(d.clone()));
         let mut long = d.encode();
         long.push(0);

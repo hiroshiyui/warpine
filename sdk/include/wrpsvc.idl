@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// wrpsvc.idl - Warpine's own services on the session's message bus
+// (ADR-0166, step 4), for `somidl -s h,bus`: proxies for their callers,
+// the skeleton for the process that serves them.
+//
+//   org.warpine.Settings       the desktop server (/org/warpine/Settings):
+//                              signals when the session's settings change
+//   org.warpine.Notifications  the Workplace Shell (/org/warpine/Notifications):
+//                              a notification on the desktop
+//   org.warpine.Shell          the Workplace Shell (/org/warpine/Shell):
+//                              open an object or a file
+//
+// Each service owns the bus name of its interface. Every package may call
+// them (and hear Settings) without naming them in its [bus] talk; the
+// Shell refuses a package what its rules keep from it (OpenObject, and
+// files outside the package's data folder or that are programs) with
+// org::warpine::Shell::Denied. Warpine's own design (unverified).
+#include <somobj.idl>
+
+module org {
+    module warpine {
+        interface Settings : SOMObject
+        {
+            oneway void ColorsChanged();
+            // The session's system colours changed (WinSetSysColors):
+            // WinQuerySysColor gives the new ones.
+
+#ifdef __SOMIDL__
+            implementation {
+                releaseorder: ColorsChanged;
+                functionprefix = wrpset_;
+            };
+#endif
+        };
+
+        interface Notifications : SOMObject
+        {
+            void Notify(in string title, in string text);
+            // Show a notification for a few seconds; title and text
+            // at most 255 characters each are shown.
+
+#ifdef __SOMIDL__
+            implementation {
+                releaseorder: Notify;
+                functionprefix = wrpnot_;
+            };
+#endif
+        };
+
+        interface Shell : SOMObject
+        {
+            exception Denied { string why; };
+
+            boolean OpenObject(in string id) raises(Denied);
+            // Open the object of ID id (such as "<WP_DESKTOP>") in its
+            // default view; FALSE when there is no such object. Refused
+            // to packages.
+            boolean OpenFile(in string path) raises(Denied);
+            // Open the file (fully qualified) with the program for its
+            // type; FALSE when nothing opened it. A package may open only
+            // files in its data folder, and none that is a program or a
+            // script.
+
+#ifdef __SOMIDL__
+            implementation {
+                releaseorder: OpenObject, OpenFile;
+                functionprefix = wrpshl_;
+            };
+#endif
+        };
+    };
+};

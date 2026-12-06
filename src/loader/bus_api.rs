@@ -47,8 +47,9 @@ pub const WRPBUS_CALL: u32 = 1;
 pub const WRPBUS_SIGNAL: u32 = 2;
 /// The size of each name field of `WRPBUSMSG`.
 pub const WRPBUS_NAME_SIZE: u32 = 256;
-/// `WRPBUSMSG`: kind, call id, then sender, path, interface and member.
-const WRPBUSMSG_SIZE: u32 = 8 + 4 * WRPBUS_NAME_SIZE;
+/// `WRPBUSMSG`: kind, call id, then sender, path, interface, member and
+/// the sender's package.
+const WRPBUSMSG_SIZE: u32 = 8 + 5 * WRPBUS_NAME_SIZE;
 /// A call's timeout when the caller gives 0, and the longest it may give.
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_CALL_TIMEOUT: Duration = Duration::from_secs(60);
@@ -506,7 +507,8 @@ impl super::Loader {
     /// `WrpBusReceive(HBUS, PWRPBUSMSG pMsg, any *pArgs, ULONG ulTimeout)`
     /// (WARPINE.23): the next call or signal, waiting `ulTimeout` ms
     /// (`SEM_INDEFINITE_WAIT`: until one comes; 0: none waits): its kind,
-    /// call id (to reply with), sender, path, interface and member in
+    /// call id (to reply with), sender, path, interface, member and the
+    /// sender's package (empty outside packages) in
     /// `*pMsg`, its arguments in `*pArgs` (NULL: dropped).
     pub(crate) fn wrp_bus_receive(&self, hbus: u32, p_msg: u32, p_args: u32, timeout: u32) -> u32 {
         let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
@@ -520,7 +522,7 @@ impl super::Loader {
         let mut msg = Vec::with_capacity(WRPBUSMSG_SIZE as usize);
         msg.extend((if d.kind == Kind::Call { WRPBUS_CALL } else { WRPBUS_SIGNAL }).to_le_bytes());
         msg.extend(d.serial.to_le_bytes());
-        for s in [&d.sender, &d.path, &d.interface, &d.member] {
+        for s in [&d.sender, &d.path, &d.interface, &d.member, &d.package] {
             let mut field = super::codepage::cp_encode(s, self.process_codepage());
             field.truncate(WRPBUS_NAME_SIZE as usize - 1);
             field.resize(WRPBUS_NAME_SIZE as usize, 0);

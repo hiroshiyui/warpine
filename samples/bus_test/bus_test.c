@@ -17,7 +17,11 @@
  * talks to org.example.calc only, with the service already running: it
  * owns names under its ID only, calls the service but not
  * org.example.other, and a program it starts outside the package
- * ("bus_test probe", in C:\TOOLS) keeps the same limits. */
+ * ("bus_test probe", in C:\TOOLS) keeps the same limits.
+ *
+ * "bus_test settings" (ADR-0166, step 4), a PM program with the session's
+ * desktop server: after WinSetSysColors, org.warpine.Settings signals
+ * ColorsChanged. */
 #define INCL_DOS
 #include <os2.h>
 #include <som.h>
@@ -138,6 +142,31 @@ static int package_checks( void )
     return( passed == total ? 0 : 1 );
 }
 
+/* org.warpine.Settings, served by the desktop server. */
+static int settings( void )
+{
+    HAB       hab = WinInitialize( 0 );
+    HMQ       hmq = WinCreateMsgQueue( hab, 0 );
+    HBUS      bus;
+    WRPBUSMSG msg;
+    APIRET    rc;
+    LONG      colors[] = { SYSCLR_BACKGROUND, 0x00405060L };
+
+    check( "a PM program opens the bus", hmq && WrpBusOpen( &bus ) == NO_ERROR );
+    check( "it listens to org.warpine.Settings",
+           WrpBusSubscribe( bus, "org.warpine.Settings", "org.warpine.Settings", "ColorsChanged" ) == NO_ERROR );
+    check( "WinSetSysColors", WinSetSysColors( HWND_DESKTOP, 0, LCOLF_INDRGB, 0, 2, colors ) );
+    rc = WrpBusReceive( bus, &msg, NULL, 5000 );
+    check( "the desktop signals ColorsChanged",
+           rc == NO_ERROR && msg.ulKind == WRPBUS_SIGNAL && strcmp( msg.szMember, "ColorsChanged" ) == 0
+           && strcmp( msg.szPath, "/org/warpine/Settings" ) == 0 && msg.szPackage[ 0 ] == '\0' );
+    WrpBusClose( bus );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    printf( "bus_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 int main( int argc, char *argv[] )
 {
     HBUS         bus;
@@ -156,6 +185,7 @@ int main( int argc, char *argv[] )
     if( argc > 1 && strcmp( argv[ 1 ], "serve" ) == 0 ) return serve();
     if( argc > 1 && strcmp( argv[ 1 ], "probe" ) == 0 ) return probe();
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) return package_checks();
+    if( argc > 1 && strcmp( argv[ 1 ], "settings" ) == 0 ) return settings();
 
     check( "WrpBusOpen opens the session's bus", WrpBusOpen( &bus ) == NO_ERROR );
     check( "a second open gives the same handle", ( { HBUS b2 = 0; WrpBusOpen( &b2 ) == NO_ERROR && b2 == bus; } ) );

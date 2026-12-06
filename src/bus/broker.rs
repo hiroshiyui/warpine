@@ -114,6 +114,11 @@ impl Broker {
     /// Clients connected.
     pub fn client_count(&self) -> usize { self.clients.len() }
 
+    /// Client `id`'s package ID; empty outside packages.
+    fn package_of(&self, id: ClientId) -> String {
+        self.policy(id).map(|p| p.package.clone()).unwrap_or_default()
+    }
+
     fn policy(&self, id: ClientId) -> Option<&Policy> {
         self.clients.get(&id).and_then(|c| c.hello.as_ref()).and_then(|p| p.as_ref())
     }
@@ -237,8 +242,9 @@ impl Broker {
                         let call = self.next_call;
                         self.pending.insert(call, Pending { caller: id, caller_serial: serial, callee, since: Instant::now() });
                         let sender = self.clients[&id].unique.clone();
+                        let package = self.package_of(id);
                         fx.send.push((callee, ServerMsg::Deliver(Delivery {
-                            kind: Kind::Call, serial: call, sender, path, interface, member, error: String::new(), args,
+                            kind: Kind::Call, serial: call, sender, path, interface, member, error: String::new(), package, args,
                         })));
                     }
                     (None, None) => {}
@@ -250,7 +256,7 @@ impl Broker {
                     return fx;
                 }
                 let me = &self.clients[&id];
-                let (unique, names) = (me.unique.clone(), me.names.clone());
+                let (unique, names, package) = (me.unique.clone(), me.names.clone(), self.package_of(id));
                 let hears = |s: &Subscription| s.interface == interface
                     && (s.member.is_empty() || s.member == member)
                     && (s.sender.is_empty() || s.sender == unique || names.contains(&s.sender));
@@ -261,7 +267,8 @@ impl Broker {
                     if self.may_hear(k, id) {
                         fx.send.push((k, ServerMsg::Deliver(Delivery {
                             kind: Kind::Signal, serial: 0, sender: unique.clone(), path: path.clone(),
-                            interface: interface.clone(), member: member.clone(), error: String::new(), args: args.clone(),
+                            interface: interface.clone(), member: member.clone(), error: String::new(), package: package.clone(),
+                            args: args.clone(),
                         })));
                     }
                 }
@@ -287,7 +294,7 @@ impl Broker {
         let sender = self.clients[&id].unique.clone();
         fx.send.push((p.caller, ServerMsg::Deliver(Delivery {
             kind, serial: p.caller_serial, sender, path: String::new(), interface: String::new(),
-            member: String::new(), error, args,
+            member: String::new(), error, package: String::new(), args,
         })));
     }
 
@@ -303,7 +310,8 @@ impl Broker {
             if p.callee == id && self.clients.contains_key(&p.caller) {
                 fx.send.push((p.caller, ServerMsg::Deliver(Delivery {
                     kind: Kind::Error, serial: p.caller_serial, sender: c.unique.clone(), path: String::new(),
-                    interface: String::new(), member: String::new(), error: ERROR_NO_REPLY.into(), args: Args::none(),
+                    interface: String::new(), member: String::new(), error: ERROR_NO_REPLY.into(), package: String::new(),
+                    args: Args::none(),
                 })));
             }
         }
@@ -416,16 +424,22 @@ mod tests {
         assert_eq!(b.handle(1, call("org.example.editor")).send.len(), 1);
         assert_eq!(code(&b.handle(3, call("org.example.editor"))), proto::DONE_DENIED);
         // Without listing it, only the safe services; never a unique name.
-        assert_eq!(b.handle(3, call("org.warpine.Shell")).send.len(), 1, "a safe service");
+        // The callee learns the caller's package from the broker (step 4).
+        let fx = b.handle(3, call("org.warpine.Shell"));
+        assert!(matches!(fx.send.as_slice(), [(4, ServerMsg::Deliver(Delivery { package, .. }))] if package == "org.other.app"),
+                "a safe service, told the caller's package: {fx:?}");
         assert_eq!(code(&b.handle(2, call("org.example.viewer.service"))), proto::DONE_DENIED, "not in its talk");
         assert_eq!(code(&b.handle(1, call(":4"))), proto::DONE_DENIED, "a unique name");
-        assert_eq!(b.handle(4, call("org.example.viewer.service")).send.len(), 1, "an unconfined caller");
+        let fx = b.handle(4, call("org.example.viewer.service"));
+        assert!(matches!(fx.send.as_slice(), [(1, ServerMsg::Deliver(Delivery { package, .. }))] if package.is_empty()),
+                "an unconfined caller, no package: {fx:?}");
         // Signals: a package hears only those it may talk to.
         for id in [1, 3] {
             b.handle(id, ClientMsg::Subscribe { serial: 1, sender: String::new(), interface: "org.example.Ev".into(), member: String::new() });
         }
         let fx = b.handle(2, ClientMsg::Emit { path: "/".into(), interface: "org.example.Ev".into(), member: "X".into(), args: long(1) });
         assert_eq!(fx.send.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![1], "the editor allows the viewer only");
+        assert!(matches!(fx.send.as_slice(), [(_, ServerMsg::Deliver(Delivery { package, .. }))] if package == "org.example.editor"));
     }
 
     #[test]

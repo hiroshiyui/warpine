@@ -27,6 +27,7 @@
  * exists (or after 60 s).
  */
 #include <os2.h>
+#include "wrpsvc_bus.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -101,10 +102,69 @@ static ULONG ms_now( void )
     return( ms );
 }
 
+/* The shell's bus services (ADR-0166, step 4), through the proxies
+ * somidl -s bus writes for wrpsvc.idl: as a program outside packages
+ * ("bus"), or as the test's package ("buspkg", in its data folder). */
+#define SHELL_NAME "org.warpine.Shell"
+#define SHELL_PATH "/org/warpine/Shell"
+#define NOTE_NAME  "org.warpine.Notifications"
+#define NOTE_PATH  "/org/warpine/Notifications"
+#define DATA_DIR   "C:\\WARPINE\\DATA\\org.warpine.tests.shell"
+
+static int bus_checks( int package )
+{
+    HBUS    bus;
+    boolean opened = TRUE;
+    any     args, result;
+    char    error[64];
+    org_warpine_Shell_OpenObject_BusArgs in;
+    APIRET  rc;
+    check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
+    check( "Notifications.Notify", org_warpine_Notifications_BusCall_Notify( bus, NOTE_NAME, NOTE_PATH, 0, "Shell test",
+                                                                               package ? "from a package" : "from a program" ) == NO_ERROR );
+    if( !package ) {
+        check( "Shell.OpenObject of the desktop",
+               org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", &opened ) == NO_ERROR );
+        check( "Shell.OpenObject of no object: FALSE",
+               org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WRP_NO_SUCH_OBJECT>", &opened ) == NO_ERROR
+               && !opened );
+        check( "Shell.OpenFile of no file: FALSE",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\NO\\SUCH.TXT", &opened ) == NO_ERROR && !opened );
+    } else {
+        /* By hand, to see the error's name: the arguments as the proxy
+         * packs them. */
+        in.id = "<WP_DESKTOP>";
+        args._type = org_warpine_Shell_OpenObject_BusArgsTC();
+        args._value = &in;
+        error[0] = '\0';
+        rc = WrpBusCall( bus, SHELL_NAME, SHELL_PATH, org_warpine_Shell_BUS_INTERFACE, "OpenObject", &args, &result, 0,
+                         error, sizeof( error ) );
+        TypeCode_free( args._type, NULL );
+        if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+        check( "a package opens no object: org.warpine.Shell.Denied",
+               rc == ERROR_GEN_FAILURE && strcmp( error, "org.warpine.Shell.Denied" ) == 0 );
+        check( "nor a file outside its data folder",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\CONFIG.SYS", &opened ) == ERROR_GEN_FAILURE );
+        check( "nor one through .. out of it",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\..\\x.txt", &opened ) == ERROR_GEN_FAILURE );
+        make_file( DATA_DIR "\\RUN.CMD", "exit" );
+        check( "nor a script in it",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\RUN.CMD", &opened ) == ERROR_GEN_FAILURE );
+        make_file( DATA_DIR "\\NOTE.TXT", "tea" );
+        check( "a file of its own it may",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\NOTE.TXT", &opened ) == NO_ERROR );
+    }
+    WrpBusClose( bus );
+    printf( "wps_shell_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 int main( int argc, char **argv )
 {
     HOBJECT h;
     if( ends_with( argv[0], "WPSHELL.EXE" ) ) return( broken_shell() );
+    if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
+    if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );
     if( argc > 1 && strcmp( argv[1], "noserve" ) == 0 ) {
         ULONG t;

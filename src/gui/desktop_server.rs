@@ -244,6 +244,13 @@ struct Dump {
     flush: Option<(u64, HashSet<u32>)>,
 }
 
+/// The service the desktop server offers on the session's bus, its object
+/// and its signal when the system colours change (ADR-0166 step 4,
+/// `sdk/include/wrpsvc.idl`).
+const SETTINGS_SERVICE: &str = "org.warpine.Settings";
+const SETTINGS_PATH: &str = "/org/warpine/Settings";
+const SETTINGS_COLORS_CHANGED: &str = "ColorsChanged";
+
 /// Run the desktop server for session directory `dir`; returns the exit code.
 pub fn run(dir: &Path) -> i32 {
     match Server::start(dir) {
@@ -297,6 +304,10 @@ struct Server {
     /// The session's system colours (ADR-0154): what programs set with
     /// `WinSetSysColors`; the desktop is drawn in `SYSCLR_BACKGROUND`.
     sys_colors: crate::loader::pm_syscolor::SysColorTable,
+    /// The link that owns `org.warpine.Settings` on the session's bus
+    /// (ADR-0166 step 4), made when a setting first changes while a
+    /// broker runs.
+    settings_bus: Option<std::sync::Arc<crate::bus::client::BusLink>>,
     script: Option<GuiScript>,
     /// Scripted input due while a dump waits.
     script_backlog: VecDeque<gui_script::Input>,
@@ -308,6 +319,23 @@ struct Server {
 }
 
 impl Server {
+    /// Signal `member` of `org.warpine.Settings` on the session's bus
+    /// (ADR-0166 step 4): joined at the first change while a broker runs
+    /// (this process starts none: its seccomp role refuses `exec`), owning
+    /// the service's name; nothing when no broker runs, as then nobody
+    /// listens.
+    fn settings_signal(&mut self, member: &str) {
+        use crate::bus::{client::{BusLink, Outcome}, proto::{self, Args, ClientMsg}};
+        if self.settings_bus.as_ref().is_none_or(|l| l.lost()) {
+            self.settings_bus = BusLink::join(&self.dir).ok().filter(|l| {
+                l.request(|serial| ClientMsg::RequestName { serial, name: SETTINGS_SERVICE.into() }) == Outcome::Done(proto::DONE_OK)
+            });
+        }
+        if let Some(l) = &self.settings_bus {
+            l.send(&ClientMsg::Emit { path: SETTINGS_PATH.into(), interface: SETTINGS_SERVICE.into(), member: member.into(), args: Args::none() });
+        }
+    }
+
     fn start(dir: &Path) -> std::io::Result<Server> {
         let listener = Arc::new(Listener::bind(dir)?);
         crate::desktop::shutdown::own_socket(&dir.join(SOCKET_NAME));
@@ -376,7 +404,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), sys_colors: Default::default(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), sys_colors: Default::default(), settings_bus: None, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -703,6 +731,7 @@ impl Server {
                 for (s, c) in &self.clients {
                     if *s != slot { c.send(&ServerMsg::SysColors { options, colors: colors.clone() }); }
                 }
+                self.settings_signal(SETTINGS_COLORS_CHANGED);
             }
             ClientMsg::Capture(on) => {
                 // Only the holder's release ends the host capture (code
