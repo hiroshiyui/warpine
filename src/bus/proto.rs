@@ -1,0 +1,410 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The system message bus's protocol (ADR-0166): one message per packet
+//! on the session's `bus.sock` (`SOCK_SEQPACKET`, as the desktop's,
+//! ADR-0052), each a tag byte and its fields, little-endian. Strictly
+//! decoded: every name is bounded and well formed, a message's arguments
+//! are a [`Type`] signature and a CDR body the broker checks against it
+//! ([`super::types::check`]), and nothing is left over.
+//!
+//! Shared with the fuzz target `bus_proto` through `#[path]`.
+
+use super::types::{MAX_BODY, Type};
+
+/// The protocol's version, in `Hello` and `Welcome`.
+pub const PROTOCOL_VERSION: u32 = 1;
+/// The longest bus name, object path, interface, member or error name.
+pub const MAX_NAME: usize = 255;
+/// The longest signature.
+pub const MAX_SIGNATURE: usize = 16 * 1024;
+/// The longest error text.
+pub const MAX_ERROR_TEXT: usize = 1024;
+
+/// What a message is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kind {
+    Call = 1,
+    Reply = 2,
+    Error = 3,
+    Signal = 4,
+}
+
+impl Kind {
+    fn from_u8(v: u8) -> Option<Kind> {
+        Some(match v { 1 => Kind::Call, 2 => Kind::Reply, 3 => Kind::Error, 4 => Kind::Signal, _ => return None })
+    }
+}
+
+/// A message's arguments: their type's signature and their CDR body.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Args {
+    pub signature: Vec<u8>,
+    pub body: Vec<u8>,
+}
+
+impl Args {
+    /// No arguments (`void`).
+    pub fn none() -> Args {
+        let mut signature = Vec::new();
+        super::types::encode_type(&Type::Void, &mut signature);
+        Args { signature, body: Vec::new() }
+    }
+
+    /// Whether the body is one value of the signature's type.
+    pub fn well_formed(&self) -> bool {
+        super::types::decode_type(&self.signature).is_some_and(|t| super::types::check(&t, &self.body))
+    }
+}
+
+/// A message as a client receives it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Delivery {
+    pub kind: Kind,
+    /// A call's id, to reply with; a reply's or error's: the caller's
+    /// serial of the call it answers; a signal's: 0.
+    pub serial: u32,
+    /// The sender's unique name (`:<n>`), set by the broker.
+    pub sender: String,
+    pub path: String,
+    pub interface: String,
+    pub member: String,
+    /// An error's name (empty otherwise).
+    pub error: String,
+    pub args: Args,
+}
+
+/// What a package's process may do on the bus (ADR-0166, decision 4),
+/// told by Warpine's host code in the `Hello` it sends before the process
+/// confines itself.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Policy {
+    /// The package's ID: it owns this name and those under it.
+    pub package: String,
+    /// More names it may own (each under its ID; `name.*` for those below).
+    pub own: Vec<String>,
+    /// The names it may call and hear signals from.
+    pub talk: Vec<String>,
+    /// The packages that may call it (IDs, `prefix.*` for those below).
+    pub allow: Vec<String>,
+}
+
+/// The most names in one of a policy's lists.
+pub const MAX_POLICY_NAMES: usize = 64;
+
+/// From a client to the broker.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientMsg {
+    /// The first message: the protocol's version, and a package's policy
+    /// (`None`: a program outside packages).
+    Hello { version: u32, policy: Option<Policy> },
+    /// Own `name`; answered with `Done`.
+    RequestName { serial: u32, name: String },
+    ReleaseName { serial: u32, name: String },
+    /// Signals from `sender` (empty: any), of `interface`, `member`
+    /// (empty: any); answered with `Done`.
+    Subscribe { serial: u32, sender: String, interface: String, member: String },
+    Unsubscribe { serial: u32, sender: String, interface: String, member: String },
+    /// A method call; answered with a reply or an error delivered under
+    /// `serial`, or `Done` with an error code when it cannot be sent.
+    Call { serial: u32, destination: String, path: String, interface: String, member: String, args: Args },
+    /// A signal to every subscriber.
+    Emit { path: String, interface: String, member: String, args: Args },
+    /// The answer to the call delivered with id `call`.
+    Reply { call: u32, args: Args },
+    /// An error answering call `call`.
+    Error { call: u32, name: String, text: String },
+}
+
+/// From the broker to a client.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerMsg {
+    Welcome { version: u32, unique: String },
+    /// How request `serial` went: [`DONE_OK`] or an error code.
+    Done { serial: u32, code: u32 },
+    Deliver(Delivery),
+}
+
+// The codes of `Done`.
+pub const DONE_OK: u32 = 0;
+/// The name is owned by another client.
+pub const DONE_NAME_TAKEN: u32 = 1;
+/// The client does not own the name.
+pub const DONE_NOT_OWNER: u32 = 2;
+/// No client owns the destination.
+pub const DONE_NO_SUCH_NAME: u32 = 3;
+/// The policy refuses it (ADR-0166, decision 4).
+pub const DONE_DENIED: u32 = 4;
+/// A limit was reached: names, subscriptions, queued messages.
+pub const DONE_FULL: u32 = 5;
+/// A malformed name, path or arguments.
+pub const DONE_INVALID: u32 = 6;
+
+mod tag {
+    pub const HELLO: u8 = 1;
+    pub const REQUEST_NAME: u8 = 2;
+    pub const RELEASE_NAME: u8 = 3;
+    pub const SUBSCRIBE: u8 = 4;
+    pub const UNSUBSCRIBE: u8 = 5;
+    pub const CALL: u8 = 6;
+    pub const EMIT: u8 = 7;
+    pub const REPLY: u8 = 8;
+    pub const ERROR: u8 = 9;
+    pub const WELCOME: u8 = 101;
+    pub const DONE: u8 = 102;
+    pub const DELIVER: u8 = 103;
+}
+
+#[derive(Default)]
+struct Writer(Vec<u8>);
+
+impl Writer {
+    fn new(tag: u8) -> Writer { Writer(vec![tag]) }
+    fn u32(&mut self, v: u32) { self.0.extend(v.to_le_bytes()); }
+    fn text(&mut self, s: &str) { self.bytes(s.as_bytes()); }
+    fn bytes(&mut self, b: &[u8]) { self.u32(b.len() as u32); self.0.extend_from_slice(b); }
+    fn args(&mut self, a: &Args) { self.bytes(&a.signature); self.bytes(&a.body); }
+}
+
+/// Why a packet was refused.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DecodeError(pub &'static str);
+
+impl std::fmt::Display for DecodeError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result { f.write_str(self.0) }
+}
+
+struct Reader<'a> { b: &'a [u8], at: usize }
+
+impl<'a> Reader<'a> {
+    fn u8(&mut self) -> Result<u8, DecodeError> {
+        let v = *self.b.get(self.at).ok_or(DecodeError("cut short"))?;
+        self.at += 1;
+        Ok(v)
+    }
+    fn u32(&mut self) -> Result<u32, DecodeError> {
+        let v = self.b.get(self.at..self.at + 4).ok_or(DecodeError("cut short"))?;
+        self.at += 4;
+        Ok(u32::from_le_bytes([v[0], v[1], v[2], v[3]]))
+    }
+    fn bytes(&mut self, max: usize) -> Result<&'a [u8], DecodeError> {
+        let n = self.u32()? as usize;
+        if n > max { return Err(DecodeError("a field too long")); }
+        let v = self.b.get(self.at..self.at + n).ok_or(DecodeError("cut short"))?;
+        self.at += n;
+        Ok(v)
+    }
+    fn text(&mut self, max: usize) -> Result<String, DecodeError> {
+        let b = self.bytes(max)?;
+        let s = std::str::from_utf8(b).map_err(|_| DecodeError("text not UTF-8"))?;
+        if s.chars().any(char::is_control) { return Err(DecodeError("a control character in text")); }
+        Ok(s.to_string())
+    }
+    fn name(&mut self) -> Result<String, DecodeError> { self.text(MAX_NAME) }
+    fn args(&mut self) -> Result<Args, DecodeError> {
+        let signature = self.bytes(MAX_SIGNATURE)?.to_vec();
+        let body = self.bytes(MAX_BODY)?.to_vec();
+        Ok(Args { signature, body })
+    }
+    fn end(&self) -> Result<(), DecodeError> {
+        if self.at == self.b.len() { Ok(()) } else { Err(DecodeError("bytes left over")) }
+    }
+}
+
+impl ClientMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w;
+        match self {
+            ClientMsg::Hello { version, policy } => {
+                w = Writer::new(tag::HELLO);
+                w.u32(*version);
+                match policy {
+                    None => w.0.push(0),
+                    Some(p) => {
+                        w.0.push(1);
+                        w.text(&p.package);
+                        for list in [&p.own, &p.talk, &p.allow] {
+                            w.u32(list.len() as u32);
+                            for n in list { w.text(n); }
+                        }
+                    }
+                }
+            }
+            ClientMsg::RequestName { serial, name } => { w = Writer::new(tag::REQUEST_NAME); w.u32(*serial); w.text(name); }
+            ClientMsg::ReleaseName { serial, name } => { w = Writer::new(tag::RELEASE_NAME); w.u32(*serial); w.text(name); }
+            ClientMsg::Subscribe { serial, sender, interface, member } |
+            ClientMsg::Unsubscribe { serial, sender, interface, member } => {
+                w = Writer::new(if matches!(self, ClientMsg::Subscribe { .. }) { tag::SUBSCRIBE } else { tag::UNSUBSCRIBE });
+                w.u32(*serial); w.text(sender); w.text(interface); w.text(member);
+            }
+            ClientMsg::Call { serial, destination, path, interface, member, args } => {
+                w = Writer::new(tag::CALL);
+                w.u32(*serial); w.text(destination); w.text(path); w.text(interface); w.text(member); w.args(args);
+            }
+            ClientMsg::Emit { path, interface, member, args } => {
+                w = Writer::new(tag::EMIT);
+                w.text(path); w.text(interface); w.text(member); w.args(args);
+            }
+            ClientMsg::Reply { call, args } => { w = Writer::new(tag::REPLY); w.u32(*call); w.args(args); }
+            ClientMsg::Error { call, name, text } => { w = Writer::new(tag::ERROR); w.u32(*call); w.text(name); w.text(text); }
+        }
+        w.0
+    }
+
+    pub fn decode(b: &[u8]) -> Result<ClientMsg, DecodeError> {
+        let mut r = Reader { b, at: 0 };
+        let m = match r.u8()? {
+            tag::HELLO => {
+                let version = r.u32()?;
+                let policy = match r.u8()? {
+                    0 => None,
+                    1 => {
+                        let package = r.name()?;
+                        let mut lists = [Vec::new(), Vec::new(), Vec::new()];
+                        for list in &mut lists {
+                            let n = r.u32()? as usize;
+                            if n > MAX_POLICY_NAMES { return Err(DecodeError("a policy list too long")); }
+                            for _ in 0..n { list.push(r.name()?); }
+                        }
+                        let [own, talk, allow] = lists;
+                        Some(Policy { package, own, talk, allow })
+                    }
+                    _ => return Err(DecodeError("a bad policy flag")),
+                };
+                ClientMsg::Hello { version, policy }
+            }
+            tag::REQUEST_NAME => ClientMsg::RequestName { serial: r.u32()?, name: r.name()? },
+            tag::RELEASE_NAME => ClientMsg::ReleaseName { serial: r.u32()?, name: r.name()? },
+            t @ (tag::SUBSCRIBE | tag::UNSUBSCRIBE) => {
+                let (serial, sender, interface, member) = (r.u32()?, r.name()?, r.name()?, r.name()?);
+                if t == tag::SUBSCRIBE { ClientMsg::Subscribe { serial, sender, interface, member } }
+                else { ClientMsg::Unsubscribe { serial, sender, interface, member } }
+            }
+            tag::CALL => ClientMsg::Call { serial: r.u32()?, destination: r.name()?, path: r.name()?,
+                                           interface: r.name()?, member: r.name()?, args: r.args()? },
+            tag::EMIT => ClientMsg::Emit { path: r.name()?, interface: r.name()?, member: r.name()?, args: r.args()? },
+            tag::REPLY => ClientMsg::Reply { call: r.u32()?, args: r.args()? },
+            tag::ERROR => ClientMsg::Error { call: r.u32()?, name: r.name()?, text: r.text(MAX_ERROR_TEXT)? },
+            _ => return Err(DecodeError("an unknown message")),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+impl ServerMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut w;
+        match self {
+            ServerMsg::Welcome { version, unique } => { w = Writer::new(tag::WELCOME); w.u32(*version); w.text(unique); }
+            ServerMsg::Done { serial, code } => { w = Writer::new(tag::DONE); w.u32(*serial); w.u32(*code); }
+            ServerMsg::Deliver(d) => {
+                w = Writer::new(tag::DELIVER);
+                w.0.push(d.kind as u8);
+                w.u32(d.serial);
+                for s in [&d.sender, &d.path, &d.interface, &d.member, &d.error] { w.text(s); }
+                w.args(&d.args);
+            }
+        }
+        w.0
+    }
+
+    pub fn decode(b: &[u8]) -> Result<ServerMsg, DecodeError> {
+        let mut r = Reader { b, at: 0 };
+        let m = match r.u8()? {
+            tag::WELCOME => ServerMsg::Welcome { version: r.u32()?, unique: r.name()? },
+            tag::DONE => ServerMsg::Done { serial: r.u32()?, code: r.u32()? },
+            tag::DELIVER => {
+                let kind = Kind::from_u8(r.u8()?).ok_or(DecodeError("an unknown kind"))?;
+                ServerMsg::Deliver(Delivery {
+                    kind, serial: r.u32()?, sender: r.name()?, path: r.name()?, interface: r.name()?,
+                    member: r.name()?, error: r.name()?, args: r.args()?,
+                })
+            }
+            _ => return Err(DecodeError("an unknown message")),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+/// Whether `name` is a well-known bus name: dot-separated parts of ASCII
+/// letters, digits, `_` and `-`, at least two, none empty or starting
+/// with a digit; at most [`MAX_NAME`] bytes. (Unique names, `:<n>`, are
+/// the broker's.)
+pub fn valid_bus_name(name: &str) -> bool {
+    name.len() <= MAX_NAME && valid_dotted(name, true)
+}
+
+/// Whether `name` is a well-formed interface name (as a bus name, `-`
+/// not allowed) or an error name.
+pub fn valid_interface(name: &str) -> bool {
+    name.len() <= MAX_NAME && valid_dotted(name, false)
+}
+
+fn valid_dotted(name: &str, dash: bool) -> bool {
+    let parts: Vec<&str> = name.split('.').collect();
+    parts.len() >= 2 && parts.iter().all(|p| {
+        !p.is_empty() && !p.as_bytes()[0].is_ascii_digit()
+            && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || (dash && c == b'-'))
+    })
+}
+
+/// Whether `member` is a well-formed member name: letters, digits and
+/// `_`, not starting with a digit.
+pub fn valid_member(member: &str) -> bool {
+    !member.is_empty() && member.len() <= MAX_NAME && !member.as_bytes()[0].is_ascii_digit()
+        && member.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')
+}
+
+/// Whether `path` is a well-formed object path: `/`, or `/`-separated
+/// parts of letters, digits and `_`, none empty, no trailing `/`.
+pub fn valid_path(path: &str) -> bool {
+    path == "/" || (path.len() <= MAX_NAME && path.starts_with('/')
+        && path[1..].split('/').all(|p| !p.is_empty() && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_')))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn messages_round_trip_and_junk_is_refused() {
+        let args = Args { signature: vec![6], body: 7u32.to_le_bytes().to_vec() };
+        assert!(args.well_formed());
+        let policy = Policy { package: "org.example.app".into(), own: vec!["org.example.app.viewer".into()],
+                              talk: vec!["org.warpine.Shell".into()], allow: vec!["org.example.*".into()] };
+        for m in [ClientMsg::Hello { version: 1, policy: None },
+                  ClientMsg::Hello { version: 1, policy: Some(policy) },
+                  ClientMsg::RequestName { serial: 2, name: "org.example.app".into() },
+                  ClientMsg::Subscribe { serial: 3, sender: String::new(), interface: "org.warpine.Settings".into(), member: "Changed".into() },
+                  ClientMsg::Call { serial: 4, destination: "org.example.app".into(), path: "/".into(),
+                                    interface: "org.example.Calc".into(), member: "Twice".into(), args: args.clone() },
+                  ClientMsg::Emit { path: "/a/b".into(), interface: "org.x.Y".into(), member: "Z".into(), args: Args::none() },
+                  ClientMsg::Reply { call: 9, args: args.clone() },
+                  ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() }] {
+            assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));
+        }
+        let d = ServerMsg::Deliver(Delivery { kind: Kind::Signal, serial: 0, sender: ":3".into(), path: "/".into(),
+                                              interface: "org.x.Y".into(), member: "Z".into(), error: String::new(), args });
+        assert_eq!(ServerMsg::decode(&d.encode()), Ok(d.clone()));
+        let mut long = d.encode();
+        long.push(0);
+        assert!(ServerMsg::decode(&long).is_err(), "left over");
+        assert!(ClientMsg::decode(&[tag::REQUEST_NAME, 0, 0, 0, 0, 255, 255, 255, 255]).is_err(), "a field too long");
+        assert!(ClientMsg::decode(&[200]).is_err());
+        let mut ctl = ClientMsg::RequestName { serial: 1, name: "a.b".into() }.encode();
+        let n = ctl.len();
+        ctl[n - 1] = b'\n';
+        assert!(ClientMsg::decode(&ctl).is_err(), "a control character");
+    }
+
+    #[test]
+    fn names_and_paths_follow_their_rules() {
+        assert!(valid_bus_name("org.example.my-app") && !valid_bus_name("org") && !valid_bus_name(":1")
+                && !valid_bus_name("org..x") && !valid_bus_name("org.1x"));
+        assert!(valid_interface("org.warpine.Settings") && !valid_interface("org.my-app.X"));
+        assert!(valid_member("Changed") && !valid_member("1x") && !valid_member("a.b") && !valid_member(""));
+        assert!(valid_path("/") && valid_path("/org/warpine/Settings") && !valid_path("/a/") && !valid_path("a")
+                && !valid_path("//a"));
+    }
+}

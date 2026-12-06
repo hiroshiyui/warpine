@@ -40,7 +40,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello",
+    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3238,6 +3238,90 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
     }
 }
 
+/// bus_test (ADR-0166, step 1): the system message bus from GCC and
+/// clang. The program starts a copy of itself as a service owning
+/// org.example.calc, then calls it (a long, a struct with a string and a
+/// sequence), gets its error by name, times out on a call it does not
+/// answer, hears its signal and sees it end; the broker the first call
+/// started stops by itself once both have left.
+#[test]
+fn programs_talk_over_the_session_bus() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping bus_test with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/bus_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe"))
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+        assert!(text.contains("bus_test: done 17/17"), "{compiler}:\n{text}");
+        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+        // The broker ends on its own, its socket gone (within its idle
+        // grace and a little more).
+        let session = std::fs::read_dir(dir.path()).unwrap().flatten()
+            .find(|e| e.file_name().to_string_lossy().starts_with("warpine-pipes-")).map(|e| e.path()).expect("the session");
+        let gone = (0..150).any(|_| {
+            if !session.join("bus.sock").exists() { return true; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            false
+        });
+        assert!(gone, "the broker did not stop ({compiler})");
+
+        // Step 2: the program in a package whose [bus] (format 2) talks to
+        // org.example.calc only, against the service run outside it.
+        let pkg = dir.path().join("pkg");
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(dir.path().join("bus_test.exe"), pkg.join("BUS_TEST.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.client\"\nname = \"Bus client\"\n\
+            version = \"1\"\nprogram = \"BUS_TEST.EXE\"\n[permissions]\nread = [\"C:\\\\TOOLS\"]\n[bus]\ntalk = [\"org.example.calc\"]\n").unwrap();
+        let client = dir.path().join("client.wap");
+        let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&client).output().expect("wap build");
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        // The probe the package starts, outside it.
+        let tools = dir.path().join("warpine/drive_c/TOOLS");
+        std::fs::create_dir_all(&tools).unwrap();
+        std::fs::copy(dir.path().join("bus_test.exe"), tools.join("BUS_TEST.EXE")).unwrap();
+        let run = |what: &std::path::Path, arg: &str| Command::new("timeout").arg("60").arg(warpine()).arg(what).arg(arg)
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .spawn().expect("run warpine");
+        let mut service = run(&dir.path().join("bus_test.exe"), "serve");
+        let out = run(&client, "package").wait_with_output().expect("the package");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+        assert!(text.contains("bus_test: done 8/8"), "{compiler}:\n{text}");
+        assert!(service.wait().expect("the service").success(), "the service ended badly ({compiler})");
+        let gone = (0..150).any(|_| {
+            if !session.join("bus.sock").exists() { return true; }
+            std::thread::sleep(std::time::Duration::from_millis(100));
+            false
+        });
+        assert!(gone, "the second broker did not stop ({compiler})");
+    }
+}
+
 /// Text Editor (apps/textedit, ADR-0148), built by GCC and clang: opened
 /// on C:\NOTE.TXT, Ctrl+End and typing append a line, Ctrl+S saves it,
 /// Ctrl+F finds a word ignoring case, and Alt+F4 closes the unchanged text
@@ -3726,7 +3810,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
         // A package of a later format (ADR-0165 addendum), which `wap build`
         // refuses: written by hand, to be refused when opened.
-        let newer = "[package]\nformat = \"2\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
+        let newer = "[package]\nformat = \"3\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
         let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
         std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
                        stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();

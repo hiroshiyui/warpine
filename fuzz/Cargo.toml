@@ -193,3 +193,9 @@ name = "cpp"
 path = "fuzz_targets/cpp.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "bus_proto"
+path = "fuzz_targets/bus_proto.rs"
+test = false
+doc = false

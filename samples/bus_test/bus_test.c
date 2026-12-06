@@ -1,0 +1,223 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* bus_test - the system message bus (ADR-0166, step 1): this program
+ * starts a copy of itself as a service ("bus_test serve") that owns the
+ * name org.example.calc, then calls it, hears its signals and checks the
+ * errors. Each check prints an ok / FAIL line, then "done N/M".
+ *
+ * The service answers, on object /calc of interface org.example.Calc:
+ *   Twice(long)                -> long, twice it;
+ *   Describe(struct Point)     -> string, "<name>: x=<x>, <n> tags";
+ *   Fail()                     -> the error org.example.Error.Refused;
+ *   Slow()                     -> nothing (the caller times out);
+ *   Quit()                     -> void, after signalling Bye(string) on
+ *                                 interface org.example.Events, and ends.
+ * It owns org.example.other too.
+ *
+ * "bus_test package", run from a package (ADR-0166, step 2) whose [bus]
+ * talks to org.example.calc only, with the service already running: it
+ * owns names under its ID only, calls the service but not
+ * org.example.other, and a program it starts outside the package
+ * ("bus_test probe", in C:\TOOLS) keeps the same limits. */
+#define INCL_DOS
+#include <os2.h>
+#include <som.h>
+#include <stdio.h>
+#include <string.h>
+
+#define NAME   "org.example.calc"
+#define PATH   "/calc"
+#define IFACE  "org.example.Calc"
+#define EVENTS "org.example.Events"
+
+static int passed, total;
+
+static void check( const char *what, int ok )
+{
+    total++;
+    if( ok ) passed++;
+    printf( "bus_test: %s: %s\n", what, ok ? "ok" : "FAIL" );
+}
+
+struct point {
+    long  x;
+    char *name;
+    struct { unsigned long _maximum, _length; short *_buffer; } tags;
+};
+
+static TypeCode point_tc( void )
+{
+    return TypeCodeNew( tk_struct, "Point", "x", TC_long, "name", TC_string,
+                        "tags", TypeCodeNew( tk_sequence, TC_short, 0 ), NULL );
+}
+
+/* The service: answer until Quit. */
+static int serve( void )
+{
+    HBUS      bus;
+    WRPBUSMSG msg;
+    any       args, result;
+    long      twice;
+    char      text[ 128 ];
+    char     *ptext = text;
+
+    if( WrpBusOpen( &bus ) != NO_ERROR || WrpBusRequestName( bus, NAME ) != NO_ERROR
+        || WrpBusRequestName( bus, "org.example.other" ) != NO_ERROR ) return 2;
+    for( ;; ) {
+        if( WrpBusReceive( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
+        if( msg.ulKind != WRPBUS_CALL ) { WrpBusFreeAny( &args ); continue; }
+        if( strcmp( msg.szMember, "Twice" ) == 0 && TypeCode_kind( args._type, NULL ) == tk_long ) {
+            twice = *( long * )args._value * 2;
+            result._type = TC_long;
+            result._value = &twice;
+            WrpBusReply( bus, msg.ulCall, &result );
+        } else if( strcmp( msg.szMember, "Describe" ) == 0 && TypeCode_kind( args._type, NULL ) == tk_struct ) {
+            struct point *p = args._value;
+            snprintf( text, sizeof( text ), "%s: x=%ld, %lu tags", p->name, p->x, p->tags._length );
+            result._type = TC_string;
+            result._value = &ptext;
+            WrpBusReply( bus, msg.ulCall, &result );
+        } else if( strcmp( msg.szMember, "Fail" ) == 0 ) {
+            WrpBusReplyError( bus, msg.ulCall, "org.example.Error.Refused", "no" );
+        } else if( strcmp( msg.szMember, "Quit" ) == 0 ) {
+            strcpy( text, "goodbye" );
+            result._type = TC_string;
+            result._value = &ptext;
+            WrpBusEmit( bus, PATH, EVENTS, "Bye", &result );
+            WrpBusReply( bus, msg.ulCall, NULL );
+            WrpBusFreeAny( &args );
+            WrpBusClose( bus );
+            return 0;
+        }
+        /* Slow: no answer. */
+        WrpBusFreeAny( &args );
+    }
+}
+
+/* A program a package started: it keeps the package's bus policy. */
+static int probe( void )
+{
+    HBUS bus;
+
+    if( WrpBusOpen( &bus ) != NO_ERROR ) return 2;
+    return( WrpBusRequestName( bus, "org.example.free" ) == ERROR_ACCESS_DENIED ? 0 : 3 );
+}
+
+/* In a package whose [bus] talks to org.example.calc only. */
+static int package_checks( void )
+{
+    HBUS        bus;
+    any         args, result;
+    long        n = 4;
+    APIRET      rc;
+    int         i;
+    char        cmd[] = "C:\\TOOLS\\BUS_TEST.EXE\0probe\0", failed[ 64 ];
+    RESULTCODES child;
+
+    check( "a package opens the bus", WrpBusOpen( &bus ) == NO_ERROR );
+    check( "it owns a name under its ID", WrpBusRequestName( bus, "org.example.client.events" ) == NO_ERROR );
+    check( "but no other", WrpBusRequestName( bus, "org.example.free" ) == ERROR_ACCESS_DENIED );
+    check( "nor Warpine's", WrpBusRequestName( bus, "org.warpine.Shell" ) == ERROR_ACCESS_DENIED );
+    args._type = TC_long;
+    args._value = &n;
+    for( i = 0; i < 100; i++ ) {
+        rc = WrpBusCall( bus, NAME, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 );
+        if( rc != ERROR_FILE_NOT_FOUND ) break;
+        DosSleep( 50 );
+    }
+    check( "it calls the name its [bus] lists",
+           rc == NO_ERROR && *( long * )result._value == 8 );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    check( "but not another",
+           WrpBusCall( bus, "org.example.other", PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == ERROR_ACCESS_DENIED );
+    check( "a program it starts keeps its limits",
+           DosExecPgm( failed, sizeof( failed ), EXEC_SYNC, cmd, NULL, &child, "C:\\TOOLS\\BUS_TEST.EXE" ) == NO_ERROR
+           && child.codeResult == 0 );
+    check( "it ends the service", WrpBusCall( bus, NAME, PATH, IFACE, "Quit", NULL, NULL, 0, NULL, 0 ) == NO_ERROR );
+    WrpBusClose( bus );
+    printf( "bus_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
+int main( int argc, char *argv[] )
+{
+    HBUS         bus;
+    char         failed[ 64 ], cmd[ 300 ], error[ 64 ];
+    RESULTCODES  child;
+    PID          pid;
+    APIRET       rc;
+    any          args, result;
+    long         n = 21;
+    short        tags[] = { 1, 2, 3 };
+    struct point pt;
+    WRPBUSMSG    msg;
+    int          i;
+    size_t       len;
+
+    if( argc > 1 && strcmp( argv[ 1 ], "serve" ) == 0 ) return serve();
+    if( argc > 1 && strcmp( argv[ 1 ], "probe" ) == 0 ) return probe();
+    if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) return package_checks();
+
+    check( "WrpBusOpen opens the session's bus", WrpBusOpen( &bus ) == NO_ERROR );
+    check( "a second open gives the same handle", ( { HBUS b2 = 0; WrpBusOpen( &b2 ) == NO_ERROR && b2 == bus; } ) );
+    check( "a malformed name is refused", WrpBusRequestName( bus, "nodots" ) == ERROR_INVALID_PARAMETER );
+    check( "it hears the service's events",
+           WrpBusSubscribe( bus, NAME, EVENTS, NULL ) == NO_ERROR );
+    args._type = TC_long;
+    args._value = &n;
+    check( "a call to nobody fails",
+           WrpBusCall( bus, NAME, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == ERROR_FILE_NOT_FOUND );
+
+    /* The service: this program again, "serve". */
+    len = strlen( argv[ 0 ] );
+    memcpy( cmd, argv[ 0 ], len + 1 );
+    memcpy( cmd + len + 1, "serve\0", 7 );
+    rc = DosExecPgm( failed, sizeof( failed ), EXEC_ASYNCRESULT, cmd, NULL, &child, argv[ 0 ] );
+    check( "it starts the service", rc == NO_ERROR );
+    for( i = 0; i < 100; i++ ) {
+        rc = WrpBusCall( bus, NAME, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 );
+        if( rc != ERROR_FILE_NOT_FOUND ) break;
+        DosSleep( 50 );
+    }
+    check( "Twice(21) is answered 42",
+           rc == NO_ERROR && TypeCode_kind( result._type, NULL ) == tk_long && *( long * )result._value == 42 );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    check( "the service's name is not this program's to take", WrpBusRequestName( bus, NAME ) == ERROR_DUP_NAME );
+
+    pt.x = -7;
+    pt.name = "origin";
+    pt.tags._maximum = pt.tags._length = 3;
+    pt.tags._buffer = tags;
+    args._type = point_tc();
+    args._value = &pt;
+    rc = WrpBusCall( bus, NAME, PATH, IFACE, "Describe", &args, &result, 0, NULL, 0 );
+    check( "a struct with a string and a sequence crosses",
+           rc == NO_ERROR && TypeCode_kind( result._type, NULL ) == tk_string
+           && strcmp( *( char ** )result._value, "origin: x=-7, 3 tags" ) == 0 );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    TypeCode_free( args._type, NULL );
+
+    error[ 0 ] = '\0';
+    rc = WrpBusCall( bus, NAME, PATH, IFACE, "Fail", NULL, &result, 0, error, sizeof( error ) );
+    check( "an error answered comes back by name",
+           rc == ERROR_GEN_FAILURE && strcmp( error, "org.example.Error.Refused" ) == 0 );
+    check( "a call nobody answers times out",
+           WrpBusCall( bus, NAME, PATH, IFACE, "Slow", NULL, &result, 300, NULL, 0 ) == ERROR_TIMEOUT );
+    check( "an unsupported value is refused",
+           ( args._type = TC_any, args._value = &result,
+             WrpBusCall( bus, NAME, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == ERROR_INVALID_PARAMETER ) );
+
+    rc = WrpBusCall( bus, NAME, PATH, IFACE, "Quit", NULL, &result, 0, NULL, 0 );
+    check( "Quit is answered", rc == NO_ERROR && TypeCode_kind( result._type, NULL ) == tk_void );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    rc = WrpBusReceive( bus, &msg, &result, 5000 );
+    check( "its Bye signal arrives",
+           rc == NO_ERROR && msg.ulKind == WRPBUS_SIGNAL && strcmp( msg.szMember, "Bye" ) == 0
+           && strcmp( msg.szInterface, EVENTS ) == 0 && strcmp( *( char ** )result._value, "goodbye" ) == 0 );
+    if( rc == NO_ERROR ) WrpBusFreeAny( &result );
+    check( "the service ended well",
+           DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &child, &pid, child.codeTerminate ) == NO_ERROR && child.codeResult == 0 );
+    check( "nothing more arrives", WrpBusReceive( bus, &msg, NULL, 0 ) == ERROR_TIMEOUT );
+    check( "WrpBusClose closes it", WrpBusClose( bus ) == NO_ERROR && WrpBusClose( bus ) == ERROR_INVALID_HANDLE );
+    printf( "bus_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}

@@ -40,6 +40,10 @@ pub enum Role {
     /// The session's desktop server (ADR-0052): composites and reads input;
     /// no guest code, no children.
     DesktopServer,
+    /// The session's message bus (ADR-0166): routes messages between
+    /// processes; no guest code, no children (and, by a second filter, no
+    /// network).
+    BusServer,
 }
 
 // ── seccomp and BPF constants (linux/seccomp.h, linux/filter.h, linux/audit.h)
@@ -97,7 +101,7 @@ const DENIED: &[i64] = &[
     libc::SYS_sethostname, libc::SYS_setdomainname, libc::SYS_open_by_handle_at,
 ];
 
-/// The system calls only the desktop server refuses.
+/// The system calls only the servers (the desktop's, the bus's) refuse.
 const DENIED_DESKTOP_SERVER: &[i64] = &[libc::SYS_execve, libc::SYS_execveat];
 
 fn stmt(code: u16, k: u32) -> sock_filter { sock_filter { code, jt: 0, jf: 0, k } }
@@ -118,7 +122,8 @@ pub fn program(role: Role) -> Vec<sock_filter> {
         jump(BPF_JMP_JGE_K, X32_SYSCALL_BIT, 0, 1),
         stmt(BPF_RET_K, RET_KILL_PROCESS),
     ];
-    let denied = DENIED.iter().chain(if role == Role::DesktopServer { DENIED_DESKTOP_SERVER } else { &[] });
+    let server = matches!(role, Role::DesktopServer | Role::BusServer);
+    let denied = DENIED.iter().chain(if server { DENIED_DESKTOP_SERVER } else { &[] });
     for &call in denied {
         p.push(jump(BPF_JMP_JEQ_K, nr(call), 0, 1));
         p.push(stmt(BPF_RET_K, eperm));
@@ -138,7 +143,7 @@ pub fn program(role: Role) -> Vec<sock_filter> {
     // Each check jumps to the block's last instruction, `EPERM`.
     let mut ioctl = vec![stmt(BPF_LD_W_ABS, data_arg(1)), jump(BPF_JMP_JEQ_K, TIOCSTI, 0, 0),
                          jump(BPF_JMP_JEQ_K, TIOCLINUX, 0, 0)];
-    if role == Role::DesktopServer {
+    if server {
         ioctl.extend([stmt(BPF_ALU_AND_K, IOCTL_TYPE_MASK), jump(BPF_JMP_JEQ_K, KVM_IOCTL_TYPE, 0, 0)]);
     }
     ioctl.push(stmt(BPF_RET_K, RET_ALLOW));
@@ -288,7 +293,7 @@ mod tests {
 
     #[test]
     fn ordinary_calls_pass() {
-        for role in [Role::Guest, Role::DesktopServer] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer] {
             for nr in [libc::SYS_read, libc::SYS_write, libc::SYS_mmap, libc::SYS_openat, libc::SYS_futex,
                        libc::SYS_memfd_create, libc::SYS_socket, libc::SYS_exit_group] {
                 assert_eq!(call(role, nr, [0; 6]), RET_ALLOW, "{role:?} {nr}");
@@ -298,7 +303,7 @@ mod tests {
 
     #[test]
     fn the_denied_calls_fail_with_eperm_in_every_role() {
-        for role in [Role::Guest, Role::DesktopServer] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer] {
             for &nr in DENIED {
                 assert_eq!(call(role, nr, [0; 6]), EPERM, "{role:?} {nr}");
             }
@@ -318,7 +323,7 @@ mod tests {
         let thread = (libc::CLONE_VM | libc::CLONE_FS | libc::CLONE_FILES | libc::CLONE_SIGHAND
             | libc::CLONE_THREAD | libc::CLONE_SYSVSEM | libc::CLONE_SETTLS) as u64;
         let spawn = (libc::CLONE_VM | libc::CLONE_VFORK | libc::SIGCHLD) as u64;
-        for role in [Role::Guest, Role::DesktopServer] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer] {
             assert_eq!(call(role, libc::SYS_clone, [thread, 0, 0, 0, 0, 0]), RET_ALLOW);
             assert_eq!(call(role, libc::SYS_clone, [spawn, 0, 0, 0, 0, 0]), RET_ALLOW);
             for flag in [libc::CLONE_NEWUSER, libc::CLONE_NEWNS, libc::CLONE_NEWNET, libc::CLONE_NEWPID] {
@@ -333,7 +338,7 @@ mod tests {
         const KVM_CREATE_VM: u64 = 0xAE01;
         const KVM_RUN: u64 = 0xAE80;
         const TCGETS: u64 = 0x5401;
-        for role in [Role::Guest, Role::DesktopServer] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer] {
             assert_eq!(call(role, libc::SYS_ioctl, [0, u64::from(TIOCSTI), 0, 0, 0, 0]), EPERM);
             assert_eq!(call(role, libc::SYS_ioctl, [0, u64::from(TIOCLINUX), 0, 0, 0, 0]), EPERM);
             assert_eq!(call(role, libc::SYS_ioctl, [0, TCGETS, 0, 0, 0, 0]), RET_ALLOW);
@@ -343,20 +348,22 @@ mod tests {
         for request in [KVM_CREATE_VM, KVM_RUN] {
             assert_eq!(call(Role::Guest, libc::SYS_ioctl, [3, request, 0, 0, 0, 0]), RET_ALLOW);
             assert_eq!(call(Role::DesktopServer, libc::SYS_ioctl, [3, request, 0, 0, 0, 0]), EPERM);
+            assert_eq!(call(Role::BusServer, libc::SYS_ioctl, [3, request, 0, 0, 0, 0]), EPERM);
         }
     }
 
     #[test]
-    fn only_the_desktop_server_refuses_exec() {
+    fn only_the_servers_refuse_exec() {
         for nr in [libc::SYS_execve, libc::SYS_execveat] {
             assert_eq!(call(Role::Guest, nr, [0; 6]), RET_ALLOW);
             assert_eq!(call(Role::DesktopServer, nr, [0; 6]), EPERM);
+            assert_eq!(call(Role::BusServer, nr, [0; 6]), EPERM);
         }
     }
 
     #[test]
     fn jumps_stay_inside_the_program() {
-        for role in [Role::Guest, Role::DesktopServer] {
+        for role in [Role::Guest, Role::DesktopServer, Role::BusServer] {
             let p = program(role);
             assert!(p.len() < usize::from(u16::MAX));
             for (i, ins) in p.iter().enumerate() {

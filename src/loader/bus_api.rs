@@ -1,0 +1,637 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The system message bus's calls in `WARPINE.DLL` (ADR-0166, decision 5):
+//! `WrpBusOpen` … `WrpBusFreeAny` (WARPINE.15–27), over the process's link
+//! to the session's broker (`crate::bus::client`).
+//!
+//! - **Arguments** are a SOM `any` (ADR-0128): its TypeCode, read from the
+//!   kernel's records (never from the guest's block), gives the type; the
+//!   value is read from guest memory by the C layout of the SDK's
+//!   compilers and encoded in CDR (`crate::bus::types`). Received values
+//!   are decoded into `SOMMalloc` blocks with a new TypeCode, freed with
+//!   `WrpBusFreeAny`. The types the bus carries: `void`, `boolean`,
+//!   `char`, `octet`, `short`, `unsigned short`, `long`, `unsigned long`,
+//!   `float`, `double`, strings, sequences, structs and enums.
+//! - **Text** travels as UTF-8: names and string values are decoded from
+//!   the sender's process codepage and encoded in the receiver's.
+//! - **One link per process**, `WRPBUS_HANDLE`; a package's process opens
+//!   it with its package's policy (decision 3), and a process kept from
+//!   its guest's folders without one (started by a package) is refused.
+//! - **Errors** are OS/2's: `ERROR_INVALID_HANDLE` (not open),
+//!   `ERROR_BROKEN_PIPE` (no bus), `ERROR_DUP_NAME` (owned by another),
+//!   `ERROR_NOT_OWNER`, `ERROR_FILE_NOT_FOUND` (no such name),
+//!   `ERROR_ACCESS_DENIED` (the policy), `ERROR_NOT_ENOUGH_MEMORY` (a
+//!   limit), `ERROR_INVALID_PARAMETER`, `ERROR_TIMEOUT`, `ERROR_INTERRUPT`,
+//!   and `ERROR_GEN_FAILURE` for an error the callee answered (its name in
+//!   the caller's buffer). All Warpine's own choices (unverified).
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use super::constants::*;
+use super::som_dispatch::tk;
+use super::som_typecode::{TcParam, TypeCodeRec};
+use super::{MutexExt, ApiResult};
+use crate::bus::client::{BusLink, Outcome};
+use crate::bus::proto::{self, Args, ClientMsg, Kind, Policy};
+use crate::bus::types::{self, CdrReader, CdrWriter, Type};
+
+/// The handle of the process's link (one per process).
+pub const WRPBUS_HANDLE: u32 = 1;
+/// `WM_WRPBUS`: a call or signal arrived (`mp1` the handle); Warpine's
+/// own message number (unverified).
+pub const WM_WRPBUS: u32 = 0x0FB0;
+/// `WRPBUSMSG.ulKind` of a method call.
+pub const WRPBUS_CALL: u32 = 1;
+/// `WRPBUSMSG.ulKind` of a signal.
+pub const WRPBUS_SIGNAL: u32 = 2;
+/// The size of each name field of `WRPBUSMSG`.
+pub const WRPBUS_NAME_SIZE: u32 = 256;
+/// `WRPBUSMSG`: kind, call id, then sender, path, interface and member.
+const WRPBUSMSG_SIZE: u32 = 8 + 4 * WRPBUS_NAME_SIZE;
+/// A call's timeout when the caller gives 0, and the longest it may give.
+const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
+const MAX_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+/// `SEM_INDEFINITE_WAIT`.
+const INDEFINITE: u32 = 0xFFFF_FFFF;
+
+/// The process's bus: its link, and the policy it opens with.
+#[derive(Default)]
+pub struct BusState {
+    pub link: Option<Arc<BusLink>>,
+    /// The package's policy (ADR-0166, decision 4), set by Warpine before
+    /// the guest runs when the process is a package's.
+    pub policy: Option<Policy>,
+    /// The window `WM_WRPBUS` goes to.
+    pub hwnd: u32,
+}
+
+/// The C layout of `t` in the SDK's i386 compilers: size and alignment.
+fn c_layout(t: &Type) -> (u32, u32) {
+    match t {
+        Type::Void => (0, 1),
+        Type::Boolean | Type::Char | Type::Octet => (1, 1),
+        Type::Short | Type::UShort => (2, 2),
+        Type::Long | Type::ULong | Type::Float | Type::String(_) | Type::Enum(..) => (4, 4),
+        Type::Double => (8, 4),
+        Type::Sequence(..) => (12, 4),
+        Type::Struct(_, members) => {
+            let (mut at, mut align) = (0u32, 1u32);
+            for (_, m) in members {
+                let (s, a) = c_layout(m);
+                at = at.div_ceil(a) * a + s;
+                align = align.max(a);
+            }
+            (at.div_ceil(align) * align, align)
+        }
+    }
+}
+
+/// The bus type of TypeCode `tc` (from the kernel's records); `None` for a
+/// kind the bus does not carry, or no TypeCode.
+fn type_of(recs: &std::collections::HashMap<u32, TypeCodeRec>, tc: u32, level: u32) -> Option<Type> {
+    if level > types::MAX_DEPTH { return None; }
+    let rec = recs.get(&tc)?;
+    let text = |i: usize| match rec.params.get(i) { Some(TcParam::Str(s)) => String::from_utf8(s.clone()).ok(), _ => None };
+    let long = |i: usize| match rec.params.get(i) { Some(TcParam::Long(v)) => Some(*v as u32), _ => None };
+    let child = |i: usize| match rec.params.get(i) { Some(TcParam::Tc(c)) => type_of(recs, *c, level + 1), _ => None };
+    Some(match rec.kind {
+        tk::NULL | tk::VOID => Type::Void,
+        tk::BOOLEAN => Type::Boolean,
+        tk::CHAR => Type::Char,
+        tk::OCTET => Type::Octet,
+        tk::SHORT => Type::Short,
+        tk::USHORT => Type::UShort,
+        tk::LONG => Type::Long,
+        tk::ULONG => Type::ULong,
+        tk::FLOAT => Type::Float,
+        tk::DOUBLE => Type::Double,
+        tk::STRING => Type::String(long(0).unwrap_or(0)),
+        tk::SEQUENCE => Type::Sequence(Box::new(child(0)?), long(1)?),
+        tk::STRUCT => {
+            let mut members = Vec::new();
+            for i in (1..rec.params.len()).step_by(2) { members.push((text(i)?, child(i + 1)?)); }
+            Type::Struct(text(0)?, members)
+        }
+        tk::ENUM => Type::Enum(text(0)?, (1..rec.params.len()).map(text).collect::<Option<_>>()?),
+        _ => return None,
+    })
+}
+
+/// A `Done` code as an OS/2 error.
+fn done_error(code: u32) -> u32 {
+    match code {
+        proto::DONE_OK => NO_ERROR,
+        proto::DONE_NAME_TAKEN => ERROR_DUP_NAME,
+        proto::DONE_NOT_OWNER => ERROR_NOT_OWNER,
+        proto::DONE_NO_SUCH_NAME => ERROR_FILE_NOT_FOUND,
+        proto::DONE_DENIED => ERROR_ACCESS_DENIED,
+        proto::DONE_FULL => ERROR_NOT_ENOUGH_MEMORY,
+        _ => ERROR_INVALID_PARAMETER,
+    }
+}
+
+impl super::Loader {
+    /// The open link, or the error for its handle.
+    fn bus_link(&self, hbus: u32) -> Result<Arc<BusLink>, u32> {
+        if hbus != WRPBUS_HANDLE { return Err(ERROR_INVALID_HANDLE); }
+        let link = self.shared.bus.lock_or_recover().link.clone().ok_or(ERROR_INVALID_HANDLE)?;
+        if link.lost() { Err(ERROR_BROKEN_PIPE) } else { Ok(link) }
+    }
+
+    /// Guest string `p` (at most a name long), decoded from the process
+    /// codepage; `Some("")` for NULL when `optional`.
+    fn bus_text(&self, p: u32, optional: bool) -> Result<String, u32> {
+        if p == 0 { return if optional { Ok(String::new()) } else { Err(ERROR_INVALID_PARAMETER) }; }
+        let raw = self.guest_cstr(p, proto::MAX_NAME + 1).ok_or(ERROR_INVALID_PARAMETER)?;
+        if raw.len() > proto::MAX_NAME { return Err(ERROR_INVALID_PARAMETER); }
+        Ok(super::codepage::cp_decode(&raw, self.process_codepage()))
+    }
+
+    fn bus_stop(&self) -> bool { self.interrupted() || self.shutting_down() }
+
+    /// `WrpBusOpen(PHBUS phbus)` (WARPINE.15): open the process's link to
+    /// the session's bus (starting the broker if none runs) and give its
+    /// handle; the same handle when it is open already.
+    pub(crate) fn wrp_bus_open(&self, phbus: u32) -> u32 {
+        if phbus == 0 || !self.guest_output_ok(phbus, 4) { return ERROR_INVALID_PARAMETER; }
+        let policy = {
+            let bus = self.shared.bus.lock_or_recover();
+            if bus.link.as_ref().is_some_and(|l| !l.lost()) {
+                self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
+                return NO_ERROR;
+            }
+            bus.policy.clone()
+        };
+        // A process kept from its guest's folders is a package's or one it
+        // started: without its package's policy it gets no bus.
+        if policy.is_none() && super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        let Some(dir) = self.shared.npipes.lock_or_recover().session_dir() else { return ERROR_BROKEN_PIPE };
+        let link = match BusLink::open(&dir, policy) {
+            Ok(l) => l,
+            Err(e) => { log::warn!("[bus] cannot open the session's bus: {e}"); return ERROR_BROKEN_PIPE; }
+        };
+        let shared = Arc::downgrade(&self.shared);
+        link.set_notify(Some(Box::new(move || {
+            let Some(shared) = shared.upgrade() else { return };
+            let hwnd = shared.bus.lock_or_recover().hwnd;
+            if hwnd != 0 { shared.window_mgr.lock_or_recover().post_msg(hwnd, WM_WRPBUS, WRPBUS_HANDLE, 0); }
+        })));
+        self.shared.bus.lock_or_recover().link = Some(link);
+        self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
+        NO_ERROR
+    }
+
+    /// `WrpBusClose(HBUS hbus)` (WARPINE.16): close the link; the names it
+    /// owns go.
+    pub(crate) fn wrp_bus_close(&self, hbus: u32) -> u32 {
+        if hbus != WRPBUS_HANDLE { return ERROR_INVALID_HANDLE; }
+        let mut bus = self.shared.bus.lock_or_recover();
+        match bus.link.take() {
+            Some(l) => { l.close(); bus.hwnd = 0; NO_ERROR }
+            None => ERROR_INVALID_HANDLE,
+        }
+    }
+
+    /// `WrpBusRequestName` / `WrpBusReleaseName(HBUS, PCSZ pszName)`
+    /// (WARPINE.17 / 18).
+    pub(crate) fn wrp_bus_name(&self, hbus: u32, psz: u32, request: bool) -> u32 {
+        let (link, name) = match (self.bus_link(hbus), self.bus_text(psz, false)) {
+            (Ok(l), Ok(n)) => (l, n),
+            (Err(e), _) | (_, Err(e)) => return e,
+        };
+        let outcome = link.request(|serial| if request { ClientMsg::RequestName { serial, name } }
+                                            else { ClientMsg::ReleaseName { serial, name } });
+        self.bus_outcome(outcome)
+    }
+
+    fn bus_outcome(&self, o: Outcome) -> u32 {
+        match o {
+            Outcome::Done(code) => done_error(code),
+            Outcome::Answer(_) => NO_ERROR,
+            Outcome::TimedOut => ERROR_TIMEOUT,
+            Outcome::Lost => ERROR_BROKEN_PIPE,
+            Outcome::Stopped => ERROR_INTERRUPT,
+        }
+    }
+
+    /// `WrpBusSubscribe` / `WrpBusUnsubscribe(HBUS, PCSZ pszSender, PCSZ
+    /// pszInterface, PCSZ pszMember)` (WARPINE.19 / 20): signals of
+    /// `pszInterface` from `pszSender` (NULL: any), member `pszMember`
+    /// (NULL: any).
+    pub(crate) fn wrp_bus_subscribe(&self, hbus: u32, sender: u32, interface: u32, member: u32, subscribe: bool) -> u32 {
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        let (sender, interface, member) = match (self.bus_text(sender, true), self.bus_text(interface, false), self.bus_text(member, true)) {
+            (Ok(s), Ok(i), Ok(m)) => (s, i, m),
+            (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
+        };
+        self.bus_outcome(link.request(|serial| if subscribe {
+            ClientMsg::Subscribe { serial, sender, interface, member }
+        } else {
+            ClientMsg::Unsubscribe { serial, sender, interface, member }
+        }))
+    }
+
+    /// The `any` at `p` (NULL: no arguments) as bus arguments.
+    fn bus_encode_any(&self, p: u32) -> Result<Args, u32> {
+        if p == 0 { return Ok(Args::none()); }
+        let tc = self.guest_read::<u32>(p).ok_or(ERROR_INVALID_PARAMETER)?;
+        let value = self.guest_read::<u32>(p.wrapping_add(4)).ok_or(ERROR_INVALID_PARAMETER)?;
+        let t = {
+            let som = self.shared.som.lock_or_recover();
+            type_of(&som.typecodes.recs, tc, 0).ok_or(ERROR_INVALID_PARAMETER)?
+        };
+        let mut w = CdrWriter::default();
+        if t != Type::Void { self.bus_put(&t, value, &mut w, 0)?; }
+        let mut signature = Vec::new();
+        types::encode_type(&t, &mut signature);
+        let args = Args { signature, body: w.bytes };
+        if args.body.len() > types::MAX_BODY || !args.well_formed() { return Err(ERROR_INVALID_PARAMETER); }
+        Ok(args)
+    }
+
+    /// Encode the value of type `t` at guest `at`.
+    fn bus_put(&self, t: &Type, at: u32, w: &mut CdrWriter, level: u32) -> Result<(), u32> {
+        if level > types::MAX_DEPTH || w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
+        let bad = ERROR_INVALID_PARAMETER;
+        match t {
+            Type::Void => {}
+            Type::Boolean => w.u8(u8::from(self.guest_read::<u8>(at).ok_or(bad)? != 0)),
+            Type::Char | Type::Octet => w.u8(self.guest_read::<u8>(at).ok_or(bad)?),
+            Type::Short | Type::UShort => w.u16(self.guest_read::<u16>(at).ok_or(bad)?),
+            Type::Long | Type::ULong | Type::Float => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
+            Type::Enum(_, members) => {
+                let v = self.guest_read::<u32>(at).ok_or(bad)?;
+                if v as usize >= members.len() { return Err(bad); }
+                w.u32(v);
+            }
+            Type::Double => {
+                let lo = self.guest_read::<u32>(at).ok_or(bad)?;
+                let hi = self.guest_read::<u32>(at.wrapping_add(4)).ok_or(bad)?;
+                w.u64(u64::from(lo) | u64::from(hi) << 32);
+            }
+            Type::String(bound) => {
+                let p = self.guest_read::<u32>(at).ok_or(bad)?;
+                let raw = self.guest_cstr(p, types::MAX_BODY).ok_or(bad)?;
+                let text = super::codepage::cp_decode(&raw, self.process_codepage());
+                if *bound != 0 && text.len() > *bound as usize { return Err(bad); }
+                w.string(text.as_bytes());
+            }
+            Type::Sequence(e, bound) => {
+                let len = self.guest_read::<u32>(at.wrapping_add(4)).ok_or(bad)?;
+                let buffer = self.guest_read::<u32>(at.wrapping_add(8)).ok_or(bad)?;
+                if (*bound != 0 && len > *bound) || len as usize > types::MAX_BODY { return Err(bad); }
+                let (size, _) = c_layout(e);
+                w.u32(len);
+                for i in 0..len {
+                    self.bus_put(e, buffer.wrapping_add(i.wrapping_mul(size)), w, level + 1)?;
+                    if w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
+                }
+            }
+            Type::Struct(_, members) => {
+                let mut off = 0u32;
+                for (_, m) in members {
+                    let (s, a) = c_layout(m);
+                    off = off.div_ceil(a) * a;
+                    self.bus_put(m, at.wrapping_add(off), w, level + 1)?;
+                    off += s;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// A TypeCode for `t` (a constant for a primitive), owned by the caller.
+    fn bus_typecode(&self, t: &Type) -> Option<u32> {
+        let name = |s: &str| TcParam::Str(s.as_bytes().to_vec());
+        let store = |kind, params| self.tc_store(kind, params, Vec::new(), None, false);
+        Some(match t {
+            Type::Void => self.tc_constant(tk::VOID),
+            Type::Boolean => self.tc_constant(tk::BOOLEAN),
+            Type::Char => self.tc_constant(tk::CHAR),
+            Type::Octet => self.tc_constant(tk::OCTET),
+            Type::Short => self.tc_constant(tk::SHORT),
+            Type::UShort => self.tc_constant(tk::USHORT),
+            Type::Long => self.tc_constant(tk::LONG),
+            Type::ULong => self.tc_constant(tk::ULONG),
+            Type::Float => self.tc_constant(tk::FLOAT),
+            Type::Double => self.tc_constant(tk::DOUBLE),
+            Type::String(0) => self.tc_constant(tk::STRING),
+            Type::String(bound) => store(tk::STRING, vec![TcParam::Long(*bound as i32)])?,
+            Type::Sequence(e, bound) => store(tk::SEQUENCE, vec![TcParam::Tc(self.bus_typecode(e)?), TcParam::Long(*bound as i32)])?,
+            Type::Struct(n, members) => {
+                let mut params = vec![name(n)];
+                for (m, mt) in members { params.push(name(m)); params.push(TcParam::Tc(self.bus_typecode(mt)?)); }
+                store(tk::STRUCT, params)?
+            }
+            Type::Enum(n, members) => store(tk::ENUM, std::iter::once(name(n)).chain(members.iter().map(|m| name(m))).collect())?,
+        })
+    }
+
+    /// Decode `args` into the `any` at `p`: a new TypeCode and a value in
+    /// `SOMMalloc` blocks (freed with `WrpBusFreeAny`).
+    fn bus_decode_any(&self, args: &Args, p: u32) -> Result<(), u32> {
+        if !self.guest_output_ok(p, 8) { return Err(ERROR_INVALID_PARAMETER); }
+        let t = types::decode_type(&args.signature).ok_or(ERROR_INVALID_PARAMETER)?;
+        let tc = self.bus_typecode(&t).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
+        let value = if t == Type::Void { 0 } else {
+            let (size, _) = c_layout(&t);
+            let at = self.som_malloc(size.max(1)).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
+            let mut r = CdrReader::new(&args.body);
+            if self.bus_take(&t, &mut r, at, 0).is_none() {
+                self.bus_free_value(&t, at, 0);
+                self.som_free_mem(at);
+                self.tc_free(tc);
+                return Err(ERROR_NOT_ENOUGH_MEMORY);
+            }
+            at
+        };
+        self.guest_write::<u32>(p, tc);
+        self.guest_write::<u32>(p.wrapping_add(4), value);
+        Ok(())
+    }
+
+    /// Write the value of `t` read from `r` at guest `at` (zeroed first,
+    /// so a failure leaves only pointers to free or NULL).
+    fn bus_take(&self, t: &Type, r: &mut CdrReader, at: u32, level: u32) -> Option<()> {
+        if level > types::MAX_DEPTH { return None; }
+        let (size, _) = c_layout(t);
+        self.guest_write_bytes(at, &vec![0u8; size as usize])?;
+        match t {
+            Type::Void => {}
+            Type::Boolean | Type::Char | Type::Octet => { self.guest_write::<u8>(at, r.u8()?)?; }
+            Type::Short | Type::UShort => { self.guest_write::<u16>(at, r.u16()?)?; }
+            Type::Long | Type::ULong | Type::Float | Type::Enum(..) => { self.guest_write::<u32>(at, r.u32()?)?; }
+            Type::Double => {
+                let v = r.u64()?;
+                self.guest_write::<u32>(at, v as u32)?;
+                self.guest_write::<u32>(at.wrapping_add(4), (v >> 32) as u32)?;
+            }
+            Type::String(_) => {
+                let text = std::str::from_utf8(r.string()?).ok()?;
+                let mut bytes = super::codepage::cp_encode(text, self.process_codepage());
+                bytes.push(0);
+                let p = self.som_malloc(bytes.len() as u32)?;
+                self.guest_write_bytes(p, &bytes)?;
+                self.guest_write::<u32>(at, p)?;
+            }
+            Type::Sequence(e, _) => {
+                let len = r.u32()?;
+                let (esize, _) = c_layout(e);
+                if len > 0 {
+                    let total = len.checked_mul(esize.max(1))?;
+                    let buffer = self.som_malloc(total)?;
+                    self.guest_write::<u32>(at.wrapping_add(8), buffer)?;
+                    self.guest_write::<u32>(at, len)?;
+                    for i in 0..len {
+                        self.bus_take(e, r, buffer.wrapping_add(i * esize), level + 1)?;
+                        self.guest_write::<u32>(at.wrapping_add(4), i + 1)?;
+                    }
+                }
+            }
+            Type::Struct(_, members) => {
+                let mut off = 0u32;
+                for (_, m) in members {
+                    let (s, a) = c_layout(m);
+                    off = off.div_ceil(a) * a;
+                    self.bus_take(m, r, at.wrapping_add(off), level + 1)?;
+                    off += s;
+                }
+            }
+        }
+        Some(())
+    }
+
+    /// Free what `bus_take` allocated inside the value of `t` at `at` (not
+    /// the value's own block).
+    fn bus_free_value(&self, t: &Type, at: u32, level: u32) {
+        if level > types::MAX_DEPTH { return; }
+        match t {
+            Type::String(_) => {
+                if let Some(p) = self.guest_read::<u32>(at).filter(|&p| p != 0) { self.som_free_mem(p); }
+            }
+            Type::Sequence(e, _) => {
+                let (Some(len), Some(buffer)) = (self.guest_read::<u32>(at.wrapping_add(4)), self.guest_read::<u32>(at.wrapping_add(8))) else { return };
+                if buffer == 0 { return; }
+                let (esize, _) = c_layout(e);
+                for i in 0..len.min(types::MAX_BODY as u32) { self.bus_free_value(e, buffer.wrapping_add(i.wrapping_mul(esize)), level + 1); }
+                self.som_free_mem(buffer);
+            }
+            Type::Struct(_, members) => {
+                let mut off = 0u32;
+                for (_, m) in members {
+                    let (s, a) = c_layout(m);
+                    off = off.div_ceil(a) * a;
+                    self.bus_free_value(m, at.wrapping_add(off), level + 1);
+                    off += s;
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// `WrpBusFreeAny(any *p)` (WARPINE.27): free an `any` the bus filled
+    /// (its value's blocks and its TypeCode), and clear it.
+    pub(crate) fn wrp_bus_free_any(&self, p: u32) -> u32 {
+        let (Some(tc), Some(value)) = (self.guest_read::<u32>(p), self.guest_read::<u32>(p.wrapping_add(4))) else {
+            return ERROR_INVALID_PARAMETER;
+        };
+        let t = { let som = self.shared.som.lock_or_recover(); type_of(&som.typecodes.recs, tc, 0) };
+        let Some(t) = t else { return ERROR_INVALID_PARAMETER };
+        if value != 0 {
+            self.bus_free_value(&t, value, 0);
+            self.som_free_mem(value);
+        }
+        self.tc_free(tc);
+        self.guest_write::<u32>(p, 0);
+        self.guest_write::<u32>(p.wrapping_add(4), 0);
+        NO_ERROR
+    }
+
+    /// `WrpBusCall(HBUS, PCSZ pszDestination, PCSZ pszPath, PCSZ
+    /// pszInterface, PCSZ pszMember, any *pArgs, any *pResult, ULONG
+    /// ulTimeout, PSZ pszError, ULONG cbError)` (WARPINE.21): call a
+    /// method and wait for its reply (`ulTimeout` ms, 0 for 5 s, at most
+    /// 60 s). The result goes to `*pResult` (NULL: dropped); an error the
+    /// callee answered gives `ERROR_GEN_FAILURE`, its name in `pszError`.
+    pub(crate) fn wrp_bus_call(&self, a: &[u32]) -> u32 {
+        let [hbus, dest, path, iface, member, p_args, p_result, timeout, p_error, cb_error] = a[..10] else { return ERROR_INVALID_PARAMETER };
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        let texts = (self.bus_text(dest, false), self.bus_text(path, false), self.bus_text(iface, false), self.bus_text(member, false));
+        let (dest, path, iface, member) = match texts {
+            (Ok(d), Ok(p), Ok(i), Ok(m)) => (d, p, i, m),
+            (Err(e), ..) | (_, Err(e), ..) | (_, _, Err(e), _) | (.., Err(e)) => return e,
+        };
+        if p_result != 0 && !self.guest_output_ok(p_result, 8) { return ERROR_INVALID_PARAMETER; }
+        let args = match self.bus_encode_any(p_args) { Ok(a) => a, Err(e) => return e };
+        let wait = if timeout == 0 { DEFAULT_CALL_TIMEOUT } else { Duration::from_millis(u64::from(timeout)).min(MAX_CALL_TIMEOUT) };
+        let to = crate::bus::client::Target { destination: dest, path, interface: iface, member };
+        match link.call(&to, args, wait, &|| self.bus_stop()) {
+            Outcome::Answer(d) if d.kind == Kind::Reply => {
+                if p_result != 0 && let Err(e) = self.bus_decode_any(&d.args, p_result) { return e; }
+                NO_ERROR
+            }
+            Outcome::Answer(d) => {
+                if p_error != 0 && cb_error > 0 {
+                    let mut name = super::codepage::cp_encode(&d.error, self.process_codepage());
+                    name.truncate(cb_error as usize - 1);
+                    name.push(0);
+                    let _ = self.guest_write_bytes(p_error, &name);
+                }
+                ERROR_GEN_FAILURE
+            }
+            o => self.bus_outcome(o),
+        }
+    }
+
+    /// `WrpBusEmit(HBUS, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember,
+    /// any *pArgs)` (WARPINE.22): send a signal to its subscribers.
+    pub(crate) fn wrp_bus_emit(&self, hbus: u32, path: u32, iface: u32, member: u32, p_args: u32) -> u32 {
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        let (path, interface, member) = match (self.bus_text(path, false), self.bus_text(iface, false), self.bus_text(member, false)) {
+            (Ok(p), Ok(i), Ok(m)) => (p, i, m),
+            (Err(e), ..) | (_, Err(e), _) | (.., Err(e)) => return e,
+        };
+        if !proto::valid_path(&path) || !proto::valid_interface(&interface) || !proto::valid_member(&member) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        let args = match self.bus_encode_any(p_args) { Ok(a) => a, Err(e) => return e };
+        if link.send(&ClientMsg::Emit { path, interface, member, args }) { NO_ERROR } else { ERROR_BROKEN_PIPE }
+    }
+
+    /// `WrpBusReceive(HBUS, PWRPBUSMSG pMsg, any *pArgs, ULONG ulTimeout)`
+    /// (WARPINE.23): the next call or signal, waiting `ulTimeout` ms
+    /// (`SEM_INDEFINITE_WAIT`: until one comes; 0: none waits): its kind,
+    /// call id (to reply with), sender, path, interface and member in
+    /// `*pMsg`, its arguments in `*pArgs` (NULL: dropped).
+    pub(crate) fn wrp_bus_receive(&self, hbus: u32, p_msg: u32, p_args: u32, timeout: u32) -> u32 {
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        if p_msg == 0 || !self.guest_output_ok(p_msg, WRPBUSMSG_SIZE as usize) || (p_args != 0 && !self.guest_output_ok(p_args, 8)) {
+            return ERROR_INVALID_PARAMETER;
+        }
+        let wait = if timeout == INDEFINITE { Duration::MAX } else { Duration::from_millis(u64::from(timeout)) };
+        let Some(d) = link.receive(wait, &|| self.bus_stop()) else {
+            return if link.lost() { ERROR_BROKEN_PIPE } else if self.bus_stop() { ERROR_INTERRUPT } else { ERROR_TIMEOUT };
+        };
+        let mut msg = Vec::with_capacity(WRPBUSMSG_SIZE as usize);
+        msg.extend((if d.kind == Kind::Call { WRPBUS_CALL } else { WRPBUS_SIGNAL }).to_le_bytes());
+        msg.extend(d.serial.to_le_bytes());
+        for s in [&d.sender, &d.path, &d.interface, &d.member] {
+            let mut field = super::codepage::cp_encode(s, self.process_codepage());
+            field.truncate(WRPBUS_NAME_SIZE as usize - 1);
+            field.resize(WRPBUS_NAME_SIZE as usize, 0);
+            msg.extend(field);
+        }
+        if self.guest_write_bytes(p_msg, &msg).is_none() { return ERROR_INVALID_PARAMETER; }
+        if p_args != 0 && let Err(e) = self.bus_decode_any(&d.args, p_args) { return e; }
+        NO_ERROR
+    }
+
+    /// `WrpBusReply(HBUS, ULONG ulCall, any *pResult)` (WARPINE.24):
+    /// answer call `ulCall` (from `WRPBUSMSG.ulCall`).
+    pub(crate) fn wrp_bus_reply(&self, hbus: u32, call: u32, p_result: u32) -> u32 {
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        let args = match self.bus_encode_any(p_result) { Ok(a) => a, Err(e) => return e };
+        if link.send(&ClientMsg::Reply { call, args }) { NO_ERROR } else { ERROR_BROKEN_PIPE }
+    }
+
+    /// `WrpBusReplyError(HBUS, ULONG ulCall, PCSZ pszName, PCSZ pszText)`
+    /// (WARPINE.25): answer call `ulCall` with error `pszName` (an
+    /// interface-like name) and a text (NULL: none).
+    pub(crate) fn wrp_bus_reply_error(&self, hbus: u32, call: u32, name: u32, text: u32) -> u32 {
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        let name = match self.bus_text(name, false) { Ok(n) if proto::valid_interface(&n) => n, Ok(_) => return ERROR_INVALID_PARAMETER, Err(e) => return e };
+        let text = if text == 0 { String::new() } else {
+            match self.guest_cstr(text, proto::MAX_ERROR_TEXT) {
+                Some(t) => super::codepage::cp_decode(&t, self.process_codepage()),
+                None => return ERROR_INVALID_PARAMETER,
+            }
+        };
+        if link.send(&ClientMsg::Error { call, name, text }) { NO_ERROR } else { ERROR_BROKEN_PIPE }
+    }
+
+    /// `WrpBusSetWindow(HBUS, HWND hwnd)` (WARPINE.26): post `WM_WRPBUS`
+    /// to `hwnd` whenever a call or signal arrives (NULLHANDLE: stop).
+    pub(crate) fn wrp_bus_set_window(&self, hbus: u32, hwnd: u32) -> u32 {
+        if let Err(e) = self.bus_link(hbus) { return e; }
+        if hwnd != 0 && !self.shared.window_mgr.lock_or_recover().is_window(hwnd) { return ERROR_INVALID_PARAMETER; }
+        self.shared.bus.lock_or_recover().hwnd = hwnd;
+        NO_ERROR
+    }
+
+    /// The dispatch of WARPINE.15–27.
+    pub(crate) fn wrp_bus_api(&self, ordinal: u32, a: &[u32]) -> ApiResult {
+        ApiResult::Normal(match ordinal {
+            15 => self.wrp_bus_open(a[0]),
+            16 => self.wrp_bus_close(a[0]),
+            17 => self.wrp_bus_name(a[0], a[1], true),
+            18 => self.wrp_bus_name(a[0], a[1], false),
+            19 => self.wrp_bus_subscribe(a[0], a[1], a[2], a[3], true),
+            20 => self.wrp_bus_subscribe(a[0], a[1], a[2], a[3], false),
+            21 => self.wrp_bus_call(a),
+            22 => self.wrp_bus_emit(a[0], a[1], a[2], a[3], a[4]),
+            23 => self.wrp_bus_receive(a[0], a[1], a[2], a[3]),
+            24 => self.wrp_bus_reply(a[0], a[1], a[2]),
+            25 => self.wrp_bus_reply_error(a[0], a[1], a[2], a[3]),
+            26 => self.wrp_bus_set_window(a[0], a[1]),
+            27 => self.wrp_bus_free_any(a[0]),
+            _ => ERROR_INVALID_FUNCTION,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::loader::Loader;
+
+    /// An `any` round trip: a struct with a long, a string and a sequence
+    /// of shorts, encoded from guest memory, then decoded into new blocks
+    /// and freed.
+    #[test]
+    fn values_cross_as_cdr_and_come_back() {
+        let l = Loader::new_mock();
+        let t = Type::Struct("Point".into(), vec![("x".into(), Type::Long), ("name".into(), Type::String(0)),
+                                                  ("tags".into(), Type::Sequence(Box::new(Type::Short), 0))]);
+        let tc = l.bus_typecode(&t).expect("a TypeCode");
+        // The value: x = -7, name = "origin", tags = {1, 2, 3}.
+        let (value, name, tags, any) = (0x5000, 0x5100, 0x5200, 0x5300);
+        l.guest_write::<i32>(value, -7).unwrap();
+        l.guest_write_bytes(name, b"origin\0").unwrap();
+        l.guest_write::<u32>(value + 4, name).unwrap();
+        l.guest_write::<u32>(value + 8, 3).unwrap();
+        l.guest_write::<u32>(value + 12, 3).unwrap();
+        l.guest_write::<u32>(value + 16, tags).unwrap();
+        for (i, v) in [1u16, 2, 3].iter().enumerate() { l.guest_write::<u16>(tags + 2 * i as u32, *v).unwrap(); }
+        l.guest_write::<u32>(any, tc).unwrap();
+        l.guest_write::<u32>(any + 4, value).unwrap();
+        let args = l.bus_encode_any(any).expect("encoded");
+        assert!(args.well_formed());
+        assert_eq!(types::decode_type(&args.signature), Some(t.clone()));
+        let out = 0x5400;
+        l.bus_decode_any(&args, out).expect("decoded");
+        let v = l.guest_read::<u32>(out + 4).unwrap();
+        assert_eq!(l.guest_read::<i32>(v), Some(-7));
+        let s = l.guest_read::<u32>(v + 4).unwrap();
+        assert_eq!(l.guest_cstr(s, 16).as_deref(), Some(&b"origin"[..]));
+        let buffer = l.guest_read::<u32>(v + 16).unwrap();
+        assert_eq!((l.guest_read::<u32>(v + 8), l.guest_read::<u16>(buffer + 4)), (Some(3), Some(3)));
+        assert_eq!(l.wrp_bus_free_any(out), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(out), Some(0));
+        // A kind the bus does not carry, and a bad TypeCode.
+        l.guest_write::<u32>(any, l.tc_constant(tk::ANY)).unwrap();
+        assert_eq!(l.bus_encode_any(any), Err(ERROR_INVALID_PARAMETER));
+        l.guest_write::<u32>(any, 0x1234).unwrap();
+        assert_eq!(l.bus_encode_any(any), Err(ERROR_INVALID_PARAMETER));
+        assert_eq!(l.bus_encode_any(0), Ok(Args::none()));
+    }
+
+    #[test]
+    fn calls_need_an_open_link() {
+        let l = Loader::new_mock();
+        assert_eq!(l.wrp_bus_name(WRPBUS_HANDLE, 0x5000, true), ERROR_INVALID_HANDLE);
+        assert_eq!(l.wrp_bus_close(2), ERROR_INVALID_HANDLE);
+        assert_eq!(l.wrp_bus_open(0), ERROR_INVALID_PARAMETER);
+        assert_eq!(c_layout(&Type::Struct("S".into(), vec![("c".into(), Type::Char), ("d".into(), Type::Double)])), (12, 4));
+    }
+}

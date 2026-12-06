@@ -101,6 +101,7 @@ pub mod infoseg;
 pub mod shared_arena;
 pub mod shared_sem;
 mod warpine_api;
+pub(crate) mod bus_api;
 pub mod console;
 pub mod ansi;
 mod kbdcalls;
@@ -472,6 +473,8 @@ pub struct SharedState {
     /// covering it (`setup_far16_tile`): an INT 3 there from 32-bit code
     /// is the program's breakpoint, not a 16-bit API call.
     pub far16_tile_declined: std::sync::atomic::AtomicBool,
+    /// The process's link to the session's message bus (ADR-0166).
+    pub bus: Mutex<bus_api::BusState>,
     pub process_mgr: Mutex<ProcessManager>,
     pub sem_mgr: Mutex<SemaphoreManager>,
     pub queue_mgr: Mutex<QueueManager>,
@@ -707,6 +710,11 @@ impl Loader {
             shared_sems: std::sync::OnceLock::new(),
             desktop_link: std::sync::OnceLock::new(),
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
+            // A process a package started keeps its bus policy (ADR-0166).
+            bus: Mutex::new(bus_api::BusState {
+                policy: std::env::var(inherit::BUS_POLICY_ENV).ok().and_then(|t| inherit::decode_bus_policy(&t)),
+                ..Default::default()
+            }),
             process_mgr: Mutex::new(process_mgr),
             sem_mgr: Mutex::new(sem_mgr),
             queue_mgr: Mutex::new(queue_mgr),
@@ -847,6 +855,7 @@ impl Loader {
             shared_sems: std::sync::OnceLock::new(),
             desktop_link: std::sync::OnceLock::new(),
             far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
+            bus: Mutex::default(),
             process_mgr:  Mutex::new(ProcessManager::new()),
             sem_mgr:      Mutex::new(SemaphoreManager::new()),
             queue_mgr:    Mutex::new(QueueManager::new()),

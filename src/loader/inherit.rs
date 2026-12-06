@@ -88,6 +88,9 @@ static NO_SOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::
 pub const CLIENT_NETWORK_ENV: &str = "WARPINE_CLIENT_NETWORK";
 /// This process set `CLIENT_NETWORK_ENV` itself (a package's process).
 static CLIENT_NETWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// A package's bus policy (ADR-0166), for every process it starts:
+/// `package|own,…|talk,…|allow,…`, each a bus name or `prefix.*`.
+pub const BUS_POLICY_ENV: &str = "WARPINE_BUS_POLICY";
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -318,6 +321,9 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
     if NO_SOUND.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_SOUND_ENV, "1"); }
     if CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(CLIENT_NETWORK_ENV, "1"); }
+    // A package's processes keep its bus policy (ADR-0166), as they keep
+    // its folders.
+    if let Some(p) = shared.bus.lock_or_recover().policy.as_ref() { cmd.env(BUS_POLICY_ENV, encode_bus_policy(p)); }
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -570,6 +576,26 @@ pub fn keep_from_sound() {
 /// parent was (`NO_SOUND_ENV`).
 pub fn sound_kept() -> bool {
     NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some()
+}
+
+/// `p` as `BUS_POLICY_ENV` holds it.
+pub fn encode_bus_policy(p: &crate::bus::proto::Policy) -> String {
+    format!("{}|{}|{}|{}", p.package, p.own.join(","), p.talk.join(","), p.allow.join(","))
+}
+
+/// The policy in a `BUS_POLICY_ENV` value: `None` for one malformed (the
+/// process then gets no bus at all, as a package's without a policy).
+pub fn decode_bus_policy(text: &str) -> Option<crate::bus::proto::Policy> {
+    use crate::wap::manifest::is_bus_name;
+    let mut parts = text.split('|');
+    let package = parts.next().filter(|p| is_bus_name(p, false))?.to_string();
+    let mut list = || -> Option<Vec<String>> {
+        let names: Vec<String> = parts.next()?.split(',').filter(|n| !n.is_empty()).map(str::to_string).collect();
+        (names.len() <= crate::bus::proto::MAX_POLICY_NAMES && names.iter().all(|n| is_bus_name(n, true))).then_some(names)
+    };
+    let (own, talk, allow) = (list()?, list()?, list()?);
+    if parts.next().is_some() { return None; }
+    Some(crate::bus::proto::Policy { package, own, talk, allow })
 }
 
 /// Keep this process and every process it starts to a client's network:
@@ -1252,5 +1278,17 @@ mod tests {
         empty.apply(&mut cmd);
         assert_eq!(cmd.output().unwrap().stdout, b"none");
         let _ = std::io::stdout().flush();
+    }
+
+    /// A package's bus policy (ADR-0166) passes to what it starts as text,
+    /// read back whole or not at all.
+    #[test]
+    fn a_bus_policy_passes_to_children() {
+        let p = crate::bus::proto::Policy { package: "org.example.app".into(), own: vec!["org.example.app.x".into()],
+                                            talk: vec!["org.warpine.Shell".into(), "org.other.*".into()], allow: vec![] };
+        assert_eq!(decode_bus_policy(&encode_bus_policy(&p)), Some(p));
+        for bad in ["", "nodots|||", "a.b|x||", "a.b|||", "a.b||||", "a.b|||c.d|e.f"] {
+            assert_eq!(decode_bus_policy(bad).is_some(), bad == "a.b|||", "{bad:?}");
+        }
     }
 }

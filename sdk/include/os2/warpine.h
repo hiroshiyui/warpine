@@ -73,6 +73,68 @@ HPOINTER APIENTRY WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx);
 #define WRP_FINGERPRINT_SIZE 20
 APIRET APIENTRY WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG cb);
 
+/* The system message bus (ADR-0166): one broker per session; programs
+ * own reverse-DNS names ("org.example.viewer"), call methods of one
+ * another's objects and send signals to their subscribers. Arguments and
+ * results are SOM `any` values (<som.h>: a TypeCode and a pointer to the
+ * value) of void, boolean, char, octet, short, unsigned short, long,
+ * unsigned long, float, double, strings, sequences, structs or enums;
+ * text travels as UTF-8, in the process codepage on either side. Values
+ * the bus fills are SOMMalloc blocks: free them with WrpBusFreeAny.
+ *
+ * Errors: ERROR_INVALID_HANDLE (not open), ERROR_BROKEN_PIPE (no bus),
+ * ERROR_DUP_NAME (a name owned by another), ERROR_NOT_OWNER,
+ * ERROR_FILE_NOT_FOUND (no program owns the destination),
+ * ERROR_ACCESS_DENIED (a package's policy), ERROR_NOT_ENOUGH_MEMORY (a
+ * limit), ERROR_INVALID_PARAMETER (a malformed name, path or value),
+ * ERROR_TIMEOUT, ERROR_INTERRUPT, ERROR_GEN_FAILURE (the callee answered
+ * with an error, its name in pszError). */
+struct any;
+typedef ULONG HBUS, *PHBUS;
+#define WRPBUS_CALL         1   /* WRPBUSMSG.ulKind: a method call */
+#define WRPBUS_SIGNAL       2   /* WRPBUSMSG.ulKind: a signal */
+#define WRPBUS_NAME_SIZE    256
+#define WM_WRPBUS           0x0FB0  /* a call or signal arrived; mp1 the HBUS */
+typedef struct _WRPBUSMSG {
+    ULONG ulKind;
+    ULONG ulCall;                       /* a call's id, for WrpBusReply */
+    CHAR  szSender[WRPBUS_NAME_SIZE];   /* the sender's unique name, ":n" */
+    CHAR  szPath[WRPBUS_NAME_SIZE];
+    CHAR  szInterface[WRPBUS_NAME_SIZE];
+    CHAR  szMember[WRPBUS_NAME_SIZE];
+} WRPBUSMSG, *PWRPBUSMSG;
+
+/* Open the process's link to the session's bus (the same handle again
+ * when it is open), close it (its names go). */
+APIRET APIENTRY WrpBusOpen(PHBUS phbus);
+APIRET APIENTRY WrpBusClose(HBUS hbus);
+/* Own name pszName, or let it go. */
+APIRET APIENTRY WrpBusRequestName(HBUS hbus, PCSZ pszName);
+APIRET APIENTRY WrpBusReleaseName(HBUS hbus, PCSZ pszName);
+/* Hear the signals of pszInterface from pszSender (NULL: any sender),
+ * member pszMember (NULL: any member); or stop. */
+APIRET APIENTRY WrpBusSubscribe(HBUS hbus, PCSZ pszSender, PCSZ pszInterface, PCSZ pszMember);
+APIRET APIENTRY WrpBusUnsubscribe(HBUS hbus, PCSZ pszSender, PCSZ pszInterface, PCSZ pszMember);
+/* Call pszMember of pszInterface on object pszPath of pszDestination with
+ * *pArgs (NULL: none), and wait ulTimeout ms (0: 5 s; at most 60 s) for
+ * the result, put in *pResult (NULL: dropped). An error answered gives
+ * ERROR_GEN_FAILURE and its name in the cbError-byte pszError. */
+APIRET APIENTRY WrpBusCall(HBUS hbus, PCSZ pszDestination, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember,
+                           struct any *pArgs, struct any *pResult, ULONG ulTimeout, PSZ pszError, ULONG cbError);
+/* Send signal pszMember of pszInterface from object pszPath. */
+APIRET APIENTRY WrpBusEmit(HBUS hbus, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember, struct any *pArgs);
+/* The next call or signal: ulTimeout ms (SEM_INDEFINITE_WAIT: until one
+ * comes, 0: none waits; ERROR_TIMEOUT), its arguments in *pArgs. */
+APIRET APIENTRY WrpBusReceive(HBUS hbus, PWRPBUSMSG pMsg, struct any *pArgs, ULONG ulTimeout);
+/* Answer call ulCall with *pResult (NULL: void), or with error pszName
+ * (a dotted name such as "org.example.Error.Busy") and a text. */
+APIRET APIENTRY WrpBusReply(HBUS hbus, ULONG ulCall, struct any *pResult);
+APIRET APIENTRY WrpBusReplyError(HBUS hbus, ULONG ulCall, PCSZ pszName, PCSZ pszText);
+/* Post WM_WRPBUS to hwnd when a call or signal arrives (NULLHANDLE: stop). */
+APIRET APIENTRY WrpBusSetWindow(HBUS hbus, HWND hwnd);
+/* Free a value the bus filled in (its blocks and TypeCode) and clear it. */
+APIRET APIENTRY WrpBusFreeAny(struct any *p);
+
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the
  * handler was called for: its arguments are the report record, the

@@ -422,7 +422,7 @@ impl Loader {
     /// its record kept; the TypeCodes it names that are not constants
     /// become its own. `None` when the heap or the record count runs out,
     /// or a child was taken meanwhile.
-    fn tc_store(&self, kind: u32, params: Vec<TcParam>, flags: Vec<u32>, alignment: Option<u32>, constant: bool) -> Option<u32> {
+    pub(crate) fn tc_store(&self, kind: u32, params: Vec<TcParam>, flags: Vec<u32>, alignment: Option<u32>, constant: bool) -> Option<u32> {
         let strings: u32 = params.iter().map(|p| match p { TcParam::Str(s) => s.len() as u32 + 1, _ => 0 }).sum();
         let size = BLOCK_HEADER + 4 * params.len() as u32 + strings;
         if self.shared.som.lock_or_recover().typecodes.recs.len() >= MAX_TYPECODES { return None; }
@@ -497,7 +497,7 @@ impl Loader {
 
     /// `TypeCode_free`: `tc` and the TypeCodes it took; nothing for a
     /// constant, one another TypeCode holds, or no TypeCode.
-    fn tc_free(&self, tc: u32) {
+    pub(crate) fn tc_free(&self, tc: u32) {
         let blocks = {
             let mut rt = self.shared.som.lock_or_recover();
             let recs = &mut rt.typecodes.recs;

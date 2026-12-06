@@ -620,6 +620,15 @@ The PM programs of a session — each its own Warpine process (ADR-0020) — sha
 
 Tests: `desktop::proto` (round trips, every cut and extended packet, hostile values, the largest messages fit), `desktop::transport` (boundaries, descriptors, peer, a deep directory, `try_send` on a full queue, receive timeouts), `gui::desktop_server` (hostile peers, ADR-0156: a silent handshake, a client that stops reading, a slow reader, credit), `compositor::culling_tests`, `desktop::pixmap`, `desktop::model` (interleaved stacking, foreign frames, lowered frames, activation reports, pointer and key routing, pop-ups, damage), `desktop::calls` (forwarding, answers once and only from the callee, refusals, the limit in flight, clients that leave, expiry, sends that do not expire), `desktop::client` (handshake, inbox, lost link, the lock, calls and answers, answers given later and wakers), `pm_remote` (sent messages queued and refused, run first by `WinWaitMsg` with `WinInSendMsg`, modal loop and resumed sends, nested sends, `SetText`, `WM_MINMAXFRAME` asked and obeyed, send hooks first, `Children` / `Broadcast` answers, stacking merge, enumeration), `pm_enum` (snapshots, bounds), `desktop::services` (entries seen by all and changed by their owner, frames' and programs' entries removed, limits, the shared atom table, the session's drag strings), `pm_switch` (the window list, Ctrl+Esc), `pm_input` (acknowledgements, drags), `pm_types` (handle slots, foreign handles, the session's active frame, lowered frames), `desktop_events`, `remote.rs`; `samples/pm_twoproc_test` + `gui_pm_twoproc_test_*`, `samples/pm_xproc_test` + `gui_pm_xproc_test_calls_on_another_programs_windows`, `samples/pm_xshell_test`, `samples/pm_xdrag_test` + `gui_pm_xdrag_test_drags_between_programs`.
 
+### The system message bus (ADR-0166)
+
+One broker per session routes typed messages between processes, as D-Bus does on a Linux desktop.
+
+- **Where:** `src/bus/`. `types.rs` holds the IDL types that travel (`Type`), their signature and the CDR checker; `proto.rs` the messages, strictly decoded; `broker.rs` the rules without sockets (names, calls, signals, a package's policy); `server.rs` the process (`warpine --bus-server <session dir>`, seccomp role `BusServer`, network `none`); `client.rs` a process's link (`BusLink`: open or start the broker under `bus.lock`, `Hello`, requests, calls, the inbox). The guest's calls are `loader/bus_api.rs` (WARPINE.15–27).
+- **A call's path:** `WrpBusCall` reads the `any` (the TypeCode from the kernel's records, the value by the i386 C layout), encodes it in CDR, and waits on the link; the broker checks the body against its signature and the caller's policy, delivers it with an id of its own, and routes the callee's `WrpBusReply` back under the caller's serial; the reply is decoded into `SOMMalloc` blocks under a new TypeCode.
+- **Policy:** a package's process says its policy in `Hello` (sent by Warpine's host code from `SharedState::bus.policy`, set in `run_package` or from `WARPINE_BUS_POLICY` for what a package started); `Broker::may_own`, `may_call` and `may_hear` apply it.
+- **Testing:** `bus::broker`'s tests drive the rules directly; `bus::client`'s run a broker on a thread of the test; `samples/bus_test` runs end to end (`programs_talk_over_the_session_bus`); the fuzz target `bus_proto` covers the decoders.
+
 ### PM Typography (IBM Plex)
 
 All Presentation Manager text is drawn by `src/gui/font.rs` from the IBM Plex
@@ -2286,7 +2295,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (2998: 2842 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 22 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3013: 2856 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 28 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2649,7 +2658,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 2998 unit tests (2842 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 22 wap + 6 gen_arch + 15 gen_compat), 321 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3013 unit tests (2856 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 28 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 322 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

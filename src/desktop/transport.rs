@@ -67,7 +67,13 @@ pub struct Listener {
 impl Listener {
     /// Listen on `SOCKET_NAME` in `dir`, replacing a stale socket file.
     pub fn bind(dir: &Path) -> std::io::Result<Listener> {
-        let (_dir_fd, path) = short_path(dir, SOCKET_NAME)?;
+        Self::bind_named(dir, SOCKET_NAME)
+    }
+
+    /// Listen on socket `name` in `dir` (the bus's, ADR-0166, as well as
+    /// the desktop's), replacing a stale socket file.
+    pub fn bind_named(dir: &Path, name: &str) -> std::io::Result<Listener> {
+        let (_dir_fd, path) = short_path(dir, name)?;
         let _ = std::fs::remove_file(&path);
         let fd = seqpacket_socket()?;
         let (addr, len) = sockaddr(&path)?;
@@ -123,7 +129,12 @@ pub struct Conn {
 impl Conn {
     /// Connect to the server listening in `dir`.
     pub fn connect(dir: &Path) -> std::io::Result<Conn> {
-        let (_dir_fd, path) = short_path(dir, SOCKET_NAME)?;
+        Self::connect_named(dir, SOCKET_NAME)
+    }
+
+    /// Connect to the server listening on socket `name` in `dir`.
+    pub fn connect_named(dir: &Path, name: &str) -> std::io::Result<Conn> {
+        let (_dir_fd, path) = short_path(dir, name)?;
         let fd = seqpacket_socket()?;
         let (addr, len) = sockaddr(&path)?;
         // SAFETY: `addr` is a valid sockaddr_un of `len` bytes.
@@ -146,6 +157,15 @@ impl Conn {
 
     /// The user id of the process at the other end.
     pub fn peer_uid(&self) -> std::io::Result<u32> {
+        self.peer_cred().map(|c| c.uid)
+    }
+
+    /// The peer's host process id when it connected (`SO_PEERCRED`).
+    pub fn peer_pid(&self) -> std::io::Result<u32> {
+        self.peer_cred().map(|c| c.pid as u32)
+    }
+
+    fn peer_cred(&self) -> std::io::Result<libc::ucred> {
         // SAFETY: ucred is plain old data; getsockopt fills at most `len` bytes.
         let mut cred: libc::ucred = unsafe { std::mem::zeroed() };
         let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
@@ -156,7 +176,7 @@ impl Conn {
         if r != 0 {
             return Err(last_err());
         }
-        Ok(cred.uid)
+        Ok(cred)
     }
 
     /// Send one packet, with descriptor `fd` if given; waits while the

@@ -39,6 +39,12 @@
 //! write = ["C:\\DOCUMENTS\\NOTES"]  # … and write
 //! network = "none"                # "none", "client" or "server"
 //! devices = ["sound"]             # "sound", "serial", "printer"
+//!
+//! [bus]                           # format "2": the system message bus (ADR-0166)
+//! own = ["org.example.notes.sync"]   # more names it may own, under its ID
+//! talk = ["org.example.calendar"]    # the names it may call and hear
+//! allow = ["org.example.*"]          # the packages that may call it
+//! provides = ["org.example.notes"]   # names the bus may start it for
 //! ```
 //!
 //! **The format** (ADR-0165 addendum, 2026-12-06): `format` numbers this
@@ -61,8 +67,9 @@ pub const MAX_ID: usize = 64;
 pub const MAX_STRING: usize = 1024;
 /// An array's most strings.
 pub const MAX_ARRAY: usize = 256;
-/// The newest manifest format Warpine reads (ADR-0165 addendum).
-pub const FORMAT: u32 = 1;
+/// The newest manifest format Warpine reads (ADR-0165 addendum; 2 adds
+/// `[bus]`, ADR-0166).
+pub const FORMAT: u32 = 2;
 /// The format of a manifest without `format`: packages built before the
 /// key existed (Warpine 0.0.28).
 pub const DEFAULT_FORMAT: u32 = 1;
@@ -134,6 +141,36 @@ pub enum Icon {
     File(String),
 }
 
+/// What a package may do on the system message bus (ADR-0166, decision
+/// 4; format 2's `[bus]`): names are bus names, `prefix.*` for those
+/// below a prefix.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BusGrants {
+    /// More names it may own, each under its ID.
+    pub own: Vec<String>,
+    /// The names it may call and hear signals from.
+    pub talk: Vec<String>,
+    /// The packages that may call it.
+    pub allow: Vec<String>,
+    /// The names the bus starts it for (decision 7), each under its ID.
+    pub provides: Vec<String>,
+}
+
+/// The most names in one of `[bus]`'s lists.
+pub const MAX_BUS_NAMES: usize = 64;
+
+/// Whether `name` is a bus name (ADR-0166): dot-separated parts of ASCII
+/// letters, digits, `_` and `-`, at least two, none empty or starting with
+/// a digit, at most 255 bytes; with `pattern`, also `prefix.*`.
+pub fn is_bus_name(name: &str, pattern: bool) -> bool {
+    let name = if pattern { name.strip_suffix(".*").unwrap_or(name) } else { name };
+    let parts: Vec<&str> = name.split('.').collect();
+    name.len() <= 255 && parts.len() >= 2 && parts.iter().all(|p| {
+        !p.is_empty() && !p.as_bytes()[0].is_ascii_digit()
+            && p.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'_' || c == b'-')
+    })
+}
+
 /// A checked manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
@@ -148,6 +185,8 @@ pub struct Manifest {
     pub extensions: Vec<String>,
     pub types: Vec<String>,
     pub permissions: Permissions,
+    /// `[bus]` (format 2); nothing when absent.
+    pub bus: BusGrants,
 }
 
 /// Parse the TOML subset.
@@ -294,12 +333,20 @@ const FORMAT_1: Schema = &[
     ("permissions", &["read", "write", "network", "devices"]),
 ];
 
+/// Format 2's: format 1's and `[bus]` (ADR-0166).
+const FORMAT_2: Schema = &[
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file"]),
+    ("file-types", &["extensions", "types"]),
+    ("permissions", &["read", "write", "network", "devices"]),
+    ("bus", &["own", "talk", "allow", "provides"]),
+];
+
 /// Each format's whitelist, format 1 first (ADR-0165 addendum): a
 /// manifest may use only what its own format names, so a key a later
 /// format brings is refused in a manifest that claims an earlier one.
 /// A new format adds its own entry here, listing every table and key it
 /// allows, never sharing one by reference with a later format.
-const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1];
+const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1, FORMAT_2];
 
 /// The whitelist of `format` (1 to [`FORMAT`]).
 fn schema(format: u32) -> Schema {
@@ -393,7 +440,19 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         if !seen.insert(d) { return err(line, format!("device {d:?} given twice")); }
     }
     permissions.devices = devices;
-    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions })
+    let mut bus = BusGrants::default();
+    let under = |n: &str| { let n = n.strip_suffix(".*").unwrap_or(n); n == id || n.starts_with(&format!("{id}.")) };
+    for (key, list, pattern, own_only) in [("own", &mut bus.own, true, true), ("talk", &mut bus.talk, true, false),
+                                          ("allow", &mut bus.allow, true, false), ("provides", &mut bus.provides, false, true)] {
+        let (names, line) = array("bus", key)?;
+        if names.len() > MAX_BUS_NAMES { return err(line, format!("{key}: more than {MAX_BUS_NAMES} names")); }
+        for n in &names {
+            if !is_bus_name(n, pattern) { return err(line, format!("{key}: not a bus name: {n:?}")); }
+            if own_only && !under(n) { return err(line, format!("{key}: {n:?} is not under the package's ID {id}")); }
+        }
+        *list = names;
+    }
+    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus })
 }
 
 /// An ID: reverse-DNS, at least two parts, each a lower-case letter then
@@ -506,6 +565,9 @@ program = {}
 # write = [\"C:\\\\DOCUMENTS\"]
 network = \"none\"
 # devices = [\"sound\"]
+
+# [bus]                                  # needs format = \"2\" (ADR-0166)
+# talk = [\"org.warpine.Shell\"]
 ", quote(id), quote(name), quote(program))
 }
 
@@ -561,8 +623,28 @@ devices = ["sound"]
         let m = parse(&template("org.example.hello", "Hello \"World\"", "HELLO.EXE")).unwrap();
         assert_eq!((m.id.as_str(), m.name.as_str(), m.program.as_str()), ("org.example.hello", "Hello \"World\"", "HELLO.EXE"));
         assert_eq!(m.permissions, Permissions::default());
-        assert_eq!(m.format, FORMAT);
-        assert!(template("a.b", "N", "P.EXE").contains(&format!("format = \"{FORMAT}\"")), "written out");
+        // The oldest format that holds it, so an older Warpine runs it too.
+        assert_eq!(m.format, 1);
+        assert!(template("a.b", "N", "P.EXE").contains("format = \"1\""), "written out");
+    }
+
+    /// Format 2's `[bus]` (ADR-0166): read in format 2 only; names under
+    /// the ID for `own` and `provides`, well-formed names and patterns.
+    #[test]
+    fn bus_grants_read_in_format_2() {
+        let base = |format: &str, bus: &str| format!(
+            "[package]\nformat = \"{format}\"\nid = \"org.example.app\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n[bus]\n{bus}");
+        let m = parse(&base("2", "own = [\"org.example.app.sync\", \"org.example.app.x.*\"]\ntalk = [\"org.warpine.Shell\", \"org.other.*\"]\nallow = [\"org.example.*\"]\nprovides = [\"org.example.app\"]\n")).unwrap();
+        assert_eq!(m.bus.talk, ["org.warpine.Shell", "org.other.*"]);
+        assert_eq!(m.bus.provides, ["org.example.app"]);
+        assert!(parse(&base("1", "talk = [\"a.b\"]\n")).unwrap_err().message.contains("unknown table [bus] in format 1"));
+        for (bus, why) in [("own = [\"org.other.x\"]\n", "not under"), ("provides = [\"org.example.app.*\"]\n", "not a bus name"),
+                           ("talk = [\"nodots\"]\n", "not a bus name"), ("allow = [\"a..b\"]\n", "not a bus name"),
+                           ("talk = [\"org.1x\"]\n", "not a bus name"), ("own = [\"org.example.application\"]\n", "not under")] {
+            let e = parse(&base("2", bus)).unwrap_err();
+            assert!(e.message.contains(why), "{bus}: {}", e.message);
+        }
+        assert_eq!(parse(&base("2", "")).unwrap().bus, BusGrants::default());
     }
 
     /// The format (ADR-0165 addendum): absent means 1; a later one is
@@ -573,7 +655,7 @@ devices = ["sound"]
         let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n";
         assert_eq!(parse(base).unwrap().format, DEFAULT_FORMAT, "absent");
         assert_eq!(parse(&format!("{base}format = \"1\"\n")).unwrap().format, 1);
-        let later = parse(&format!("{base}format = \"2\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
+        let later = parse(&format!("{base}format = \"3\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
         assert_eq!(later.line, 6);
         assert!(later.message.contains("needs a newer Warpine"), "{}", later.message);
         for bad in ["\"0\"", "\"01\"", "\"1.0\"", "\"\"", "\"x\"", "\"9999999999\""] {
@@ -594,7 +676,7 @@ devices = ["sound"]
                         "[{table}] {key} not in the full manifest");
             }
         }
-        assert_eq!(parse(&format!("[permissions]\nnetwork = \"none\"\n{base}format = \"3\"\n")).unwrap_err().line, 8,
+        assert_eq!(parse(&format!("[permissions]\nnetwork = \"none\"\n{base}format = \"9\"\n")).unwrap_err().line, 8,
                    "found wherever [package] is");
     }
 

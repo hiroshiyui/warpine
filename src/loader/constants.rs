@@ -1050,6 +1050,11 @@ pub const ERROR_INVALID_ACCESS: u32 = 12;
 pub const ERROR_NOT_ENOUGH_MEMORY: u32 = 8;
 pub const ERROR_INVALID_DRIVE: u32 = 15;
 pub const ERROR_INVALID_FUNCTION: u32 = 1;
+/// A failure without a code of its own (bseerr.h): the system message
+/// bus's error a callee answered (ADR-0166).
+pub const ERROR_GEN_FAILURE: u32 = 31;
+/// A name in use (bseerr.h): a bus name owned by another (ADR-0166).
+pub const ERROR_DUP_NAME: u32 = 52;
 pub const ERROR_NEGATIVE_SEEK: u32 = 131;
 pub const ERROR_BUFFER_OVERFLOW: u32 = 111;
 /// DosSetVerify with a flag other than 0 or 1 (bseerr.h).

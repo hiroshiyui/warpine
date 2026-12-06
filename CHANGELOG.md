@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A system message bus** (ADR-0166, steps 1 and 2): programs of a session own reverse-DNS names, call one another's methods and send signals through one broker per session (`warpine --bus-server`, started on demand, confined in a role of its own). Arguments are SOM `any` values (numbers, strings, sequences, structs, enums), encoded in CDR and checked by the broker. The calls are `WrpBusOpen` … `WrpBusFreeAny` (WARPINE.15–27), with `WM_WRPBUS` for PM programs. A package's manifest (format `"2"`) gains `[bus]`: the names it owns, calls and lets call it, so packages talk to each other and to Warpine only as both sides allow. Sample: `samples/bus_test`.
 - **A package's own icon file and its signer in the Workplace Shell** (ADR-0165 addendum): `WrpLoadPackageIcon` (WARPINE.13) gives a package's icon, from the icon library or its own icon file (`icon-file`), which a `.WAP` and its program objects now show; `WrpQueryPackageSigner` (WARPINE.14) gives its signing key's fingerprint, which a new Package page of a `.WAP`'s Settings notebook shows with its ID, version and program.
 
 ### Fixed

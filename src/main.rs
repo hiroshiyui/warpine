@@ -5,6 +5,7 @@ pub mod loader;
 pub mod api;
 pub mod gui;
 pub mod desktop;
+pub mod bus;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
@@ -253,7 +254,7 @@ fn main() {
         eprintln!("       {} --compat         Print API compatibility report", args[0]);
         eprintln!("       {} {LICENSES_SWITCH}       Print the licences of Warpine, its built-in fonts and assets", args[0]);
         eprintln!("       {} {} <path>  Confine as a program would, then try to read <path>", args[0], sandbox::CHECK_SWITCH);
-        eprintln!("       {} {} guest|desktop-server  Filter system calls as that role would, then report", args[0], syscall_filter::CHECK_SWITCH);
+        eprintln!("       {} {} guest|desktop-server|bus-server  Filter system calls as that role would, then report", args[0], syscall_filter::CHECK_SWITCH);
         std::process::exit(1);
     }
 
@@ -272,6 +273,19 @@ fn main() {
             eprintln!("warpine: desktop server cannot watch for signals: {e}");
         }
         std::process::exit(gui::desktop_server::run(std::path::Path::new(dir)));
+    }
+
+    // The session's message bus (ADR-0166), started by its first client:
+    // `warpine --bus-server <session dir>`. It reaches the session only:
+    // no display, no drives, no network, no children.
+    if args[1] == bus::client::SERVER_SWITCH {
+        let Some(dir) = args.get(2) else {
+            eprintln!("{} needs the session directory", bus::client::SERVER_SWITCH);
+            std::process::exit(1);
+        };
+        sandbox::confine_process(&[], None, syscall_filter::Role::BusServer);
+        sandbox::filter_network(syscall_filter::Network::None);
+        std::process::exit(bus::server::run(std::path::Path::new(dir)));
     }
 
     // Whether the sandbox works here (ADR-0111): confine as a program with
@@ -294,8 +308,9 @@ fn main() {
         let role = match args.get(2).map(String::as_str) {
             Some("guest") => syscall_filter::Role::Guest,
             Some("desktop-server") => syscall_filter::Role::DesktopServer,
+            Some("bus-server") => syscall_filter::Role::BusServer,
             _ => {
-                eprintln!("{} needs a role: guest or desktop-server", syscall_filter::CHECK_SWITCH);
+                eprintln!("{} needs a role: guest, desktop-server or bus-server", syscall_filter::CHECK_SWITCH);
                 std::process::exit(1);
             }
         };
@@ -761,6 +776,15 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(),
                                         &loader::vfs_package::kept_from_package(&package.manifest.id))
         .unwrap_or_else(|e| fail(e));
+    // Its bus policy (ADR-0166): what its manifest's `[bus]` grants, for
+    // it and every process it starts; told to the broker when it opens
+    // the bus, before its guest could say otherwise.
+    loader.shared.bus.lock_or_recover().policy = Some(bus::proto::Policy {
+        package: package.manifest.id.clone(),
+        own: package.manifest.bus.own.clone(),
+        talk: package.manifest.bus.talk.clone(),
+        allow: package.manifest.bus.allow.clone(),
+    });
     // Its devices (ADR-0165 addendum): without `sound` it, and every
     // process it starts, plays nothing, as without audio. Warpine has no
     // serial ports or printers to grant.

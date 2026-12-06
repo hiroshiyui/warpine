@@ -35,6 +35,10 @@ id = "server"
 label = "Desktop server process (one per session, ADR-0052)"
 
 [[zone]]
+id = "busserver"
+label = "Message bus process (one per session, ADR-0166)"
+
+[[zone]]
 id = "os"
 label = "Host system"
 rank = "max"
@@ -234,6 +238,18 @@ zone = "server"
 label = "Desktop server: one SDL desktop per session, stacking, activation, input in order, window calls across programs, the session's shell services and drag strings (ADR-0052–0057)"
 modules = ["gui/desktop_server.rs", "desktop/model.rs", "desktop/calls.rs", "desktop/services.rs",
            "desktop/shutdown.rs"]
+
+[[layer]]
+id = "buslink"
+zone = "host"
+label = "Bus link: WrpBus* calls (WARPINE.15–27), values as CDR checked against their TypeCodes, the link to the session's broker (ADR-0166)"
+modules = ["loader/bus_api.rs", "bus/mod.rs", "bus/client.rs", "bus/proto.rs", "bus/types.rs"]
+
+[[layer]]
+id = "busbroker"
+zone = "busserver"
+label = "Bus broker: names, method calls and replies, signals, each package's policy (ADR-0166)"
+modules = ["bus/server.rs", "bus/broker.rs"]
 
 # ── Host system ─────────────────────────────────────────────────────────────
 
@@ -452,3 +468,13 @@ label = "socket in the session directory"
 from = "deskserver"
 to = "sdl"
 label = "the session's desktop window and input"
+
+[[flow]]
+from = "dispatch"
+to = "buslink"
+label = "WrpBus* calls"
+
+[[flow]]
+from = "buslink"
+to = "busbroker"
+label = "calls, replies, signals over bus.sock"

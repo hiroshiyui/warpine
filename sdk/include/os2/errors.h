@@ -25,9 +25,11 @@
 #define ERROR_NO_MORE_FILES           18
 #define ERROR_WRITE_PROTECT           19
 #define ERROR_BAD_LENGTH              24
+#define ERROR_GEN_FAILURE             31
 #define ERROR_SHARING_VIOLATION       32
 #define ERROR_LOCK_VIOLATION          33
 #define ERROR_HANDLE_EOF              38
+#define ERROR_DUP_NAME                52
 #define ERROR_NOT_SUPPORTED           50
 #define ERROR_FILE_EXISTS             80
 #define ERROR_CANNOT_MAKE             82

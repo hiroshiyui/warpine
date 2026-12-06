@@ -1136,6 +1136,16 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 12 | `WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo)` | a Warpine Application Package's identity from its manifest (ADR-0165), for the Workplace Shell: `szId`, `szName` (process codepage), `szVersion`, `szIcon` (an icon library name, empty for an icon file or none), `szProgram` (its path in the package), `szAssocType` and `szAssocFilter` (its `[file-types]`: the types, and `*.EXT` filters of its extensions, joined by commas in the process codepage; only whole items that fit, an item holding `,` or `;` left out), NUL-terminated and cut to their fields (65, 256, 32, 256, 260, 256, 256 bytes). `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_BAD_FORMAT` for a file that is no package or has no valid manifest, `ERROR_FILENAME_EXCED_RANGE` for a program path `szProgram` cannot hold whole, `ERROR_NOT_ENOUGH_MEMORY` for one over 256 MB, `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer |
 | 13 | `WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx)` → HPOINTER | a new pointer holding a package's icon (ADR-0165 addendum): the icon library's icon its manifest names (16 pels for `cx` up to 24, else 32; 0 the system icon size), or its icon file (`icon-file`, an OS/2 icon or pointer file, the entry of the display's pointer size); freed with `WinDestroyPointer`. NULLHANDLE with `PMERR_RESOURCE_NOT_FOUND` when it names none, its icon file is missing or no icon, or the file is no package. The Workplace Shell shows a `.WAP` with it |
 | 14 | `WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG cb)` | the fingerprint of the key a package is signed with, as `wap verify` shows it (`XXXX XXXX XXXX XXXX`, `WRP_FINGERPRINT_SIZE` 20 bytes with the NUL), empty for an unsigned package (ADR-0165 addendum). `ERROR_BAD_FORMAT` for a file that is no package or whose signature does not hold, `ERROR_BUFFER_OVERFLOW` for a buffer too small, `ERROR_FILE_NOT_FOUND` (or the drive's error), `ERROR_INVALID_PARAMETER` for a NULL or unwritable pointer. The Package page of a `.WAP`'s Settings notebook shows it |
+| 15 | `WrpBusOpen(PHBUS phbus)` | open the process's link to the session's message bus (ADR-0166), starting its broker (`warpine --bus-server`) when none runs; the same handle again when open. A package's process opens it with its manifest's `[bus]` policy; a process a package started without that policy is refused (`ERROR_ACCESS_DENIED`). `ERROR_BROKEN_PIPE` when the bus cannot be reached |
+| 16 | `WrpBusClose(HBUS)` | close the link; the names it owned go |
+| 17, 18 | `WrpBusRequestName` / `WrpBusReleaseName(HBUS, PCSZ pszName)` | own a reverse-DNS bus name, or let it go: `ERROR_DUP_NAME` (another owns it), `ERROR_NOT_OWNER`, `ERROR_ACCESS_DENIED` (a package's name outside its ID, or `org.warpine.*`), `ERROR_INVALID_PARAMETER` (malformed), `ERROR_NOT_ENOUGH_MEMORY` (64 names) |
+| 19, 20 | `WrpBusSubscribe` / `WrpBusUnsubscribe(HBUS, PCSZ pszSender, PCSZ pszInterface, PCSZ pszMember)` | hear the signals of an interface (from one sender, of one member, or NULL for any) |
+| 21 | `WrpBusCall(HBUS, PCSZ pszDestination, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember, any *pArgs, any *pResult, ULONG ulTimeout, PSZ pszError, ULONG cbError)` | call a method and wait for its reply (0: 5 s; at most 60 s); arguments and result are SOM `any` values of void, boolean, char, octet, short, unsigned short, long, unsigned long, float, double, strings, sequences, structs and enums, encoded in CDR and checked by the broker. `ERROR_FILE_NOT_FOUND` (nobody owns the destination), `ERROR_ACCESS_DENIED` (a package's policy), `ERROR_TIMEOUT`, `ERROR_GEN_FAILURE` (the callee answered an error, its name in `pszError`) |
+| 22 | `WrpBusEmit(HBUS, PCSZ pszPath, PCSZ pszInterface, PCSZ pszMember, any *pArgs)` | send a signal to its subscribers (a package's to those its policy allows) |
+| 23 | `WrpBusReceive(HBUS, PWRPBUSMSG pMsg, any *pArgs, ULONG ulTimeout)` | the next call or signal (`WRPBUS_CALL` / `WRPBUS_SIGNAL`, the call's id, the sender's unique name, path, interface, member) and its arguments; `ERROR_TIMEOUT` when none came |
+| 24, 25 | `WrpBusReply(HBUS, ULONG ulCall, any *pResult)` / `WrpBusReplyError(HBUS, ULONG ulCall, PCSZ pszName, PCSZ pszText)` | answer a call with a result, or with a named error |
+| 26 | `WrpBusSetWindow(HBUS, HWND hwnd)` | post `WM_WRPBUS` (0x0FB0, `mp1` the handle) to the window whenever a call or signal arrives |
+| 27 | `WrpBusFreeAny(any *p)` | free a value the bus filled in (its `SOMMalloc` blocks and TypeCode) |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
 
@@ -1408,7 +1418,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 14 | 0 | 14 |
+| WARPINE (Warpine's own extensions) | registry | 27 | 0 | 27 |
 | PMDRAG (drag and drop) | registry | 38 | 0 | 38 |
 | SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1416,7 +1426,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1067** | **23** | **1090** |
+| **Total** | | **1080** | **23** | **1103** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

@@ -1,0 +1,458 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+//! The bus broker's rules (ADR-0166), without sockets: who owns which
+//! name, who hears which signal, where a call's reply goes, and what a
+//! package's process may do. [`super::server`] feeds it the clients'
+//! messages and sends what it returns.
+//!
+//! - **Names.** A client owns well-known names it asks for, while no other
+//!   owns them; they go when it leaves. Every client also has a unique
+//!   name, `:<n>`, never given twice in a broker's life.
+//! - **Calls.** The broker gives each call an id of its own, delivers it
+//!   with that id, and sends the callee's reply or error to the caller
+//!   under the caller's serial. A callee that leaves with calls unanswered
+//!   answers them with [`ERROR_NO_REPLY`]; a call unanswered for
+//!   [`CALL_LIFETIME`] is forgotten (the caller gave up long before).
+//! - **Policy** (decision 4): a program outside packages may own any free
+//!   name and call anyone; a package's process owns only names under its
+//!   ID, calls only what its `talk` lists and Warpine's safe services, and
+//!   is called only by programs outside packages and the packages its
+//!   `allow` names ([`Broker::may_own`], [`Broker::may_call`],
+//!   [`Broker::may_hear`]).
+//! - **Limits:** [`MAX_NAMES`] names, [`MAX_SUBSCRIPTIONS`] subscriptions
+//!   and [`MAX_PENDING`] unanswered calls per client.
+
+use std::collections::{HashMap, HashSet};
+use std::time::{Duration, Instant};
+
+use super::proto::{self, Args, ClientMsg, Delivery, Kind, Policy, ServerMsg};
+
+/// A client's number, the server's.
+pub type ClientId = u64;
+
+/// The most well-known names one client owns (ADR-0166: 64).
+pub const MAX_NAMES: usize = 64;
+/// The most subscriptions one client has.
+pub const MAX_SUBSCRIPTIONS: usize = 256;
+/// The most calls one client waits for at once.
+pub const MAX_PENDING: usize = 64;
+/// How long an unanswered call is remembered.
+pub const CALL_LIFETIME: Duration = Duration::from_secs(30);
+/// The error a call gets when its callee leaves without answering.
+pub const ERROR_NO_REPLY: &str = "org.warpine.Error.NoReply";
+/// The names kept for Warpine's own services.
+pub const WARPINE_NAMES: &str = "org.warpine";
+/// Warpine's services every package may call and hear (decision 6).
+pub const SAFE_FOR_PACKAGES: [&str; 3] = ["org.warpine.Settings", "org.warpine.Notifications", "org.warpine.Shell"];
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Subscription {
+    sender: String,
+    interface: String,
+    member: String,
+}
+
+#[derive(Debug)]
+struct Client {
+    unique: String,
+    names: HashSet<String>,
+    subscriptions: Vec<Subscription>,
+    /// `None` until its `Hello`.
+    hello: Option<Option<Policy>>,
+}
+
+#[derive(Debug)]
+struct Pending {
+    caller: ClientId,
+    caller_serial: u32,
+    callee: ClientId,
+    since: Instant,
+}
+
+/// What a message did: messages to send, and clients to drop (a protocol
+/// error, a wrong version).
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Effects {
+    pub send: Vec<(ClientId, ServerMsg)>,
+    pub drop: Vec<ClientId>,
+}
+
+/// The broker's state.
+#[derive(Debug, Default)]
+pub struct Broker {
+    clients: HashMap<ClientId, Client>,
+    owners: HashMap<String, ClientId>,
+    next_unique: u64,
+    pending: HashMap<u32, Pending>,
+    next_call: u32,
+}
+
+/// Whether `name` matches `pattern`: the same name, or `prefix.*` and a
+/// name below `prefix`.
+pub fn matches(pattern: &str, name: &str) -> bool {
+    match pattern.strip_suffix(".*") {
+        Some(prefix) => name.strip_prefix(prefix).is_some_and(|rest| rest.starts_with('.')),
+        None => pattern == name,
+    }
+}
+
+/// Whether `name` is `id` or below it.
+fn under(id: &str, name: &str) -> bool {
+    name == id || matches(&format!("{id}.*"), name)
+}
+
+impl Broker {
+    pub fn new() -> Broker { Broker::default() }
+
+    /// A client connected; it is heard once it says `Hello`.
+    pub fn connect(&mut self, id: ClientId) {
+        self.next_unique += 1;
+        let unique = format!(":{}", self.next_unique);
+        self.clients.insert(id, Client { unique, names: HashSet::new(), subscriptions: Vec::new(), hello: None });
+    }
+
+    /// Clients connected.
+    pub fn client_count(&self) -> usize { self.clients.len() }
+
+    fn policy(&self, id: ClientId) -> Option<&Policy> {
+        self.clients.get(&id).and_then(|c| c.hello.as_ref()).and_then(|p| p.as_ref())
+    }
+
+    /// Whether client `id` may own `name`: no package owns a name outside
+    /// its ID and its `own` list; nobody but a program outside packages
+    /// owns `org.warpine.*` (Warpine's own services run as such programs).
+    pub fn may_own(&self, id: ClientId, name: &str) -> bool {
+        match self.policy(id) {
+            None => true,
+            Some(p) => !under(WARPINE_NAMES, name)
+                && (under(&p.package, name) || p.own.iter().any(|o| under(&p.package, o.trim_end_matches(".*")) && matches(o, name))),
+        }
+    }
+
+    /// Whether client `caller` may call client `callee` at name `dest`:
+    /// a package calls only names its `talk` lists and Warpine's safe
+    /// services, never a unique name; a package is called only by
+    /// programs outside packages and the packages its `allow` names.
+    pub fn may_call(&self, caller: ClientId, callee: ClientId, dest: &str) -> bool {
+        if let Some(p) = self.policy(caller) {
+            let listed = p.talk.iter().any(|t| matches(t, dest)) || SAFE_FOR_PACKAGES.iter().any(|s| under(s, dest));
+            if dest.starts_with(':') || !listed { return false; }
+        }
+        match (self.policy(callee), self.policy(caller)) {
+            (Some(target), Some(from)) => from.package == target.package || target.allow.iter().any(|a| matches(a, &from.package)),
+            _ => true,
+        }
+    }
+
+    /// Whether `subscriber` hears a signal of `emitter`: as if it called
+    /// one of the emitter's names (a package hears only those it may talk
+    /// to, and a package's signals reach only the packages it allows).
+    pub fn may_hear(&self, subscriber: ClientId, emitter: ClientId) -> bool {
+        if subscriber == emitter { return true; }
+        let Some(c) = self.clients.get(&emitter) else { return false };
+        if self.policy(subscriber).is_none() {
+            return true;
+        }
+        c.names.iter().any(|n| self.may_call(subscriber, emitter, n))
+    }
+
+    /// Client `id` sent `msg`.
+    pub fn handle(&mut self, id: ClientId, msg: ClientMsg) -> Effects {
+        let mut fx = Effects::default();
+        let Some(client) = self.clients.get_mut(&id) else { return fx };
+        let done = |serial: u32, code: u32| (id, ServerMsg::Done { serial, code });
+        // Hello first, once.
+        match (&client.hello, msg) {
+            (None, ClientMsg::Hello { version, policy }) => {
+                if version != proto::PROTOCOL_VERSION || policy.as_ref().is_some_and(|p| !proto::valid_bus_name(&p.package)) {
+                    fx.drop.push(id);
+                    return fx;
+                }
+                client.hello = Some(policy);
+                fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone() }));
+            }
+            (None, _) | (Some(_), ClientMsg::Hello { .. }) => fx.drop.push(id),
+            (Some(_), ClientMsg::RequestName { serial, name }) => {
+                let code = if !proto::valid_bus_name(&name) { proto::DONE_INVALID }
+                    else if !self.may_own(id, &name) { proto::DONE_DENIED }
+                    else {
+                        match self.owners.get(&name) {
+                            Some(&o) if o == id => proto::DONE_OK,
+                            Some(_) => proto::DONE_NAME_TAKEN,
+                            None if self.clients[&id].names.len() >= MAX_NAMES => proto::DONE_FULL,
+                            None => {
+                                self.owners.insert(name.clone(), id);
+                                self.clients.get_mut(&id).expect("checked").names.insert(name);
+                                proto::DONE_OK
+                            }
+                        }
+                    };
+                fx.send.push(done(serial, code));
+            }
+            (Some(_), ClientMsg::ReleaseName { serial, name }) => {
+                let code = if self.owners.get(&name) == Some(&id) {
+                    self.owners.remove(&name);
+                    self.clients.get_mut(&id).expect("checked").names.remove(&name);
+                    proto::DONE_OK
+                } else { proto::DONE_NOT_OWNER };
+                fx.send.push(done(serial, code));
+            }
+            (Some(_), ClientMsg::Subscribe { serial, sender, interface, member }) => {
+                let fine = (sender.is_empty() || sender.starts_with(':') || proto::valid_bus_name(&sender))
+                    && proto::valid_interface(&interface) && (member.is_empty() || proto::valid_member(&member));
+                let subs = &mut self.clients.get_mut(&id).expect("checked").subscriptions;
+                let code = if !fine { proto::DONE_INVALID }
+                    else if subs.len() >= MAX_SUBSCRIPTIONS { proto::DONE_FULL }
+                    else { subs.push(Subscription { sender, interface, member }); proto::DONE_OK };
+                fx.send.push(done(serial, code));
+            }
+            (Some(_), ClientMsg::Unsubscribe { serial, sender, interface, member }) => {
+                let subs = &mut self.clients.get_mut(&id).expect("checked").subscriptions;
+                let s = Subscription { sender, interface, member };
+                let code = match subs.iter().position(|x| *x == s) {
+                    Some(i) => { subs.remove(i); proto::DONE_OK }
+                    None => proto::DONE_INVALID,
+                };
+                fx.send.push(done(serial, code));
+            }
+            (Some(_), ClientMsg::Call { serial, destination, path, interface, member, args }) => {
+                let callee = if destination.starts_with(':') {
+                    self.clients.iter().find(|(_, c)| c.unique == destination).map(|(&k, _)| k)
+                } else { self.owners.get(&destination).copied() };
+                let code = if !proto::valid_path(&path) || !proto::valid_interface(&interface)
+                    || !proto::valid_member(&member) || !args.well_formed() { Some(proto::DONE_INVALID) }
+                    else {
+                        match callee {
+                            None => Some(proto::DONE_NO_SUCH_NAME),
+                            Some(c) if !self.may_call(id, c, &destination) => Some(proto::DONE_DENIED),
+                            Some(_) if self.pending.values().filter(|p| p.caller == id).count() >= MAX_PENDING => Some(proto::DONE_FULL),
+                            Some(_) => None,
+                        }
+                    };
+                match (code, callee) {
+                    (Some(code), _) => fx.send.push(done(serial, code)),
+                    (None, Some(callee)) => {
+                        self.next_call = self.next_call.wrapping_add(1).max(1);
+                        while self.pending.contains_key(&self.next_call) { self.next_call = self.next_call.wrapping_add(1).max(1); }
+                        let call = self.next_call;
+                        self.pending.insert(call, Pending { caller: id, caller_serial: serial, callee, since: Instant::now() });
+                        let sender = self.clients[&id].unique.clone();
+                        fx.send.push((callee, ServerMsg::Deliver(Delivery {
+                            kind: Kind::Call, serial: call, sender, path, interface, member, error: String::new(), args,
+                        })));
+                    }
+                    (None, None) => {}
+                }
+            }
+            (Some(_), ClientMsg::Emit { path, interface, member, args }) => {
+                if !proto::valid_path(&path) || !proto::valid_interface(&interface) || !proto::valid_member(&member)
+                    || !args.well_formed() {
+                    return fx;
+                }
+                let me = &self.clients[&id];
+                let (unique, names) = (me.unique.clone(), me.names.clone());
+                let hears = |s: &Subscription| s.interface == interface
+                    && (s.member.is_empty() || s.member == member)
+                    && (s.sender.is_empty() || s.sender == unique || names.contains(&s.sender));
+                let to: Vec<ClientId> = self.clients.iter()
+                    .filter(|(_, c)| c.hello.is_some() && c.subscriptions.iter().any(hears))
+                    .map(|(&k, _)| k).collect();
+                for k in to {
+                    if self.may_hear(k, id) {
+                        fx.send.push((k, ServerMsg::Deliver(Delivery {
+                            kind: Kind::Signal, serial: 0, sender: unique.clone(), path: path.clone(),
+                            interface: interface.clone(), member: member.clone(), error: String::new(), args: args.clone(),
+                        })));
+                    }
+                }
+            }
+            (Some(_), ClientMsg::Reply { call, args }) => self.answer(id, call, Kind::Reply, String::new(), args, &mut fx),
+            (Some(_), ClientMsg::Error { call, name, text }) => {
+                let name = if proto::valid_interface(&name) { name } else { "org.warpine.Error.Failed".into() };
+                let mut w = super::types::CdrWriter::default();
+                w.string(text.as_bytes());
+                let mut signature = Vec::new();
+                super::types::encode_type(&super::types::Type::String(0), &mut signature);
+                self.answer(id, call, Kind::Error, name, Args { signature, body: w.bytes }, &mut fx);
+            }
+        }
+        fx
+    }
+
+    /// Client `id` answers call `call`: to its caller, if `id` is its callee.
+    fn answer(&mut self, id: ClientId, call: u32, kind: Kind, error: String, args: Args, fx: &mut Effects) {
+        if kind == Kind::Reply && !args.well_formed() { return; }
+        if !self.pending.get(&call).is_some_and(|p| p.callee == id) { return; }
+        let p = self.pending.remove(&call).expect("found");
+        let sender = self.clients[&id].unique.clone();
+        fx.send.push((p.caller, ServerMsg::Deliver(Delivery {
+            kind, serial: p.caller_serial, sender, path: String::new(), interface: String::new(),
+            member: String::new(), error, args,
+        })));
+    }
+
+    /// Client `id` left: its names go, the calls waiting on it end with
+    /// [`ERROR_NO_REPLY`], its own calls are forgotten.
+    pub fn gone(&mut self, id: ClientId) -> Effects {
+        let mut fx = Effects::default();
+        let Some(c) = self.clients.remove(&id) else { return fx };
+        for n in c.names { self.owners.remove(&n); }
+        let calls: Vec<u32> = self.pending.iter().filter(|(_, p)| p.callee == id || p.caller == id).map(|(&k, _)| k).collect();
+        for call in calls {
+            let p = self.pending.remove(&call).expect("listed");
+            if p.callee == id && self.clients.contains_key(&p.caller) {
+                fx.send.push((p.caller, ServerMsg::Deliver(Delivery {
+                    kind: Kind::Error, serial: p.caller_serial, sender: c.unique.clone(), path: String::new(),
+                    interface: String::new(), member: String::new(), error: ERROR_NO_REPLY.into(), args: Args::none(),
+                })));
+            }
+        }
+        fx
+    }
+
+    /// Forget calls unanswered for [`CALL_LIFETIME`].
+    pub fn expire(&mut self, now: Instant) {
+        self.pending.retain(|_, p| now.duration_since(p.since) < CALL_LIFETIME);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::types::{CdrWriter, Type, encode_type};
+
+    fn long(v: u32) -> Args {
+        let mut signature = Vec::new();
+        encode_type(&Type::Long, &mut signature);
+        let mut w = CdrWriter::default();
+        w.u32(v);
+        Args { signature, body: w.bytes }
+    }
+
+    fn hello(b: &mut Broker, id: ClientId, policy: Option<Policy>) -> String {
+        b.connect(id);
+        match b.handle(id, ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy }).send.as_slice() {
+            [(_, ServerMsg::Welcome { unique, .. })] => unique.clone(),
+            other => panic!("{other:?}"),
+        }
+    }
+
+    fn code(fx: &Effects) -> u32 {
+        match fx.send.as_slice() { [(_, ServerMsg::Done { code, .. })] => *code, other => panic!("{other:?}") }
+    }
+
+    fn package(id: &str, talk: &[&str], allow: &[&str]) -> Option<Policy> {
+        Some(Policy { package: id.into(), own: vec![], talk: talk.iter().map(|s| s.to_string()).collect(),
+                      allow: allow.iter().map(|s| s.to_string()).collect() })
+    }
+
+    fn call(dest: &str) -> ClientMsg {
+        ClientMsg::Call { serial: 5, destination: dest.into(), path: "/".into(), interface: "org.example.Calc".into(),
+                          member: "Twice".into(), args: long(21) }
+    }
+
+    #[test]
+    fn a_call_reaches_its_callee_and_the_reply_its_caller() {
+        let mut b = Broker::new();
+        let caller = hello(&mut b, 1, None);
+        hello(&mut b, 2, None);
+        assert_eq!(code(&b.handle(2, ClientMsg::RequestName { serial: 1, name: "org.example.calc".into() })), proto::DONE_OK);
+        assert_eq!(code(&b.handle(1, ClientMsg::RequestName { serial: 1, name: "org.example.calc".into() })), proto::DONE_NAME_TAKEN);
+        let fx = b.handle(1, call("org.example.calc"));
+        let [(2, ServerMsg::Deliver(d))] = fx.send.as_slice() else { panic!("{fx:?}") };
+        assert_eq!((d.kind, d.sender.as_str(), d.args.clone()), (Kind::Call, caller.as_str(), long(21)));
+        assert!(b.handle(1, ClientMsg::Reply { call: d.serial, args: long(1) }).send.is_empty(), "only the callee answers");
+        let fx = b.handle(2, ClientMsg::Reply { call: d.serial, args: long(42) });
+        let [(1, ServerMsg::Deliver(r))] = fx.send.as_slice() else { panic!("{fx:?}") };
+        assert_eq!((r.kind, r.serial, r.args.clone()), (Kind::Reply, 5, long(42)));
+        assert_eq!(code(&b.handle(1, call("org.example.none"))), proto::DONE_NO_SUCH_NAME);
+        let mut bad = call("org.example.calc");
+        if let ClientMsg::Call { args, .. } = &mut bad { args.body.push(0); }
+        assert_eq!(code(&b.handle(1, bad)), proto::DONE_INVALID, "arguments not of their type");
+        // The callee leaves: an unanswered call ends with an error, and its
+        // name is free again.
+        let fx = b.handle(1, call("org.example.calc"));
+        assert_eq!(fx.send.len(), 1);
+        let fx = b.gone(2);
+        assert!(matches!(fx.send.as_slice(), [(1, ServerMsg::Deliver(Delivery { kind: Kind::Error, serial: 5, error, .. }))] if error == ERROR_NO_REPLY));
+        assert_eq!(code(&b.handle(1, ClientMsg::RequestName { serial: 2, name: "org.example.calc".into() })), proto::DONE_OK);
+    }
+
+    #[test]
+    fn signals_reach_their_subscribers() {
+        let mut b = Broker::new();
+        for id in 1..=3 { hello(&mut b, id, None); }
+        b.handle(1, ClientMsg::RequestName { serial: 1, name: "org.example.src".into() });
+        let sub = |member: &str, sender: &str| ClientMsg::Subscribe {
+            serial: 1, sender: sender.into(), interface: "org.example.Events".into(), member: member.into() };
+        assert_eq!(code(&b.handle(2, sub("", ""))), proto::DONE_OK);
+        assert_eq!(code(&b.handle(3, sub("Other", "org.example.src"))), proto::DONE_OK);
+        let emit = |member: &str| ClientMsg::Emit { path: "/".into(), interface: "org.example.Events".into(), member: member.into(), args: long(1) };
+        let to = |fx: Effects| fx.send.iter().map(|(k, _)| *k).collect::<Vec<_>>();
+        assert_eq!(to(b.handle(1, emit("Changed"))), vec![2]);
+        let mut both = to(b.handle(1, emit("Other")));
+        both.sort();
+        assert_eq!(both, vec![2, 3]);
+        assert_eq!(code(&b.handle(3, ClientMsg::Unsubscribe { serial: 1, sender: "org.example.src".into(),
+                                                             interface: "org.example.Events".into(), member: "Other".into() })), proto::DONE_OK);
+        assert_eq!(to(b.handle(1, emit("Other"))), vec![2]);
+    }
+
+    #[test]
+    fn a_package_keeps_to_its_policy() {
+        let mut b = Broker::new();
+        hello(&mut b, 1, package("org.example.viewer", &["org.example.editor"], &[]));
+        hello(&mut b, 2, package("org.example.editor", &[], &["org.example.viewer"]));
+        hello(&mut b, 3, package("org.other.app", &["org.example.editor"], &[]));
+        hello(&mut b, 4, None);
+        let own = |b: &mut Broker, id, name: &str| code(&b.handle(id, ClientMsg::RequestName { serial: 1, name: name.into() }));
+        assert_eq!(own(&mut b, 1, "org.example.viewer.service"), proto::DONE_OK, "under its ID");
+        assert_eq!(own(&mut b, 1, "org.example.editor2"), proto::DONE_DENIED, "another's");
+        assert_eq!(own(&mut b, 1, "org.warpine.Shell"), proto::DONE_DENIED, "Warpine's");
+        assert_eq!(own(&mut b, 2, "org.example.editor"), proto::DONE_OK);
+        assert_eq!(own(&mut b, 4, "org.warpine.Shell"), proto::DONE_OK, "a program outside packages");
+        // Both ends consent: viewer may call editor; other.app lists the
+        // editor but is not allowed by it.
+        assert_eq!(b.handle(1, call("org.example.editor")).send.len(), 1);
+        assert_eq!(code(&b.handle(3, call("org.example.editor"))), proto::DONE_DENIED);
+        // Without listing it, only the safe services; never a unique name.
+        assert_eq!(b.handle(3, call("org.warpine.Shell")).send.len(), 1, "a safe service");
+        assert_eq!(code(&b.handle(2, call("org.example.viewer.service"))), proto::DONE_DENIED, "not in its talk");
+        assert_eq!(code(&b.handle(1, call(":4"))), proto::DONE_DENIED, "a unique name");
+        assert_eq!(b.handle(4, call("org.example.viewer.service")).send.len(), 1, "an unconfined caller");
+        // Signals: a package hears only those it may talk to.
+        for id in [1, 3] {
+            b.handle(id, ClientMsg::Subscribe { serial: 1, sender: String::new(), interface: "org.example.Ev".into(), member: String::new() });
+        }
+        let fx = b.handle(2, ClientMsg::Emit { path: "/".into(), interface: "org.example.Ev".into(), member: "X".into(), args: long(1) });
+        assert_eq!(fx.send.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![1], "the editor allows the viewer only");
+    }
+
+    #[test]
+    fn hello_comes_first_and_limits_hold() {
+        let mut b = Broker::new();
+        b.connect(1);
+        assert_eq!(b.handle(1, ClientMsg::RequestName { serial: 1, name: "a.b".into() }).drop, vec![1], "before Hello");
+        b.connect(2);
+        assert_eq!(b.handle(2, ClientMsg::Hello { version: 99, policy: None }).drop, vec![2], "another version");
+        hello(&mut b, 3, None);
+        assert_eq!(b.handle(3, ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy: None }).drop, vec![3], "twice");
+        hello(&mut b, 4, None);
+        for i in 0..MAX_NAMES {
+            assert_eq!(code(&b.handle(4, ClientMsg::RequestName { serial: 1, name: format!("org.n{i}.x") })), proto::DONE_OK);
+        }
+        assert_eq!(code(&b.handle(4, ClientMsg::RequestName { serial: 1, name: "org.last.x".into() })), proto::DONE_FULL);
+        hello(&mut b, 5, None);
+        for _ in 0..MAX_PENDING { assert_eq!(b.handle(5, call("org.n0.x")).send.len(), 1); }
+        assert_eq!(code(&b.handle(5, call("org.n0.x"))), proto::DONE_FULL);
+        b.expire(Instant::now() + CALL_LIFETIME);
+        assert_eq!(b.handle(5, call("org.n0.x")).send.len(), 1, "forgotten calls make room");
+    }
+
+    #[test]
+    fn patterns_match_names_below_them() {
+        assert!(matches("org.example.*", "org.example.a") && matches("org.example.*", "org.example.a.b"));
+        assert!(!matches("org.example.*", "org.example") && !matches("org.example.*", "org.exampleX.a"));
+        assert!(matches("org.x", "org.x") && !matches("org.x", "org.x.y"));
+    }
+}
