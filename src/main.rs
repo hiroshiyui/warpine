@@ -325,9 +325,11 @@ fn main() {
             let drives = [(std::path::PathBuf::from(session), false)];
             let outcome = sandbox::confine(&sandbox::policy(&drives, Some(sandbox::Program::Package(std::path::Path::new("/"))), &env));
             // `abstract:<name>`: a connection to that abstract socket (the
-            // bus's address, kept from packages by their scope); a socket
-            // bound for `*.sock` (as a false broker would); else a file.
-            let made = if let Some(name) = path.strip_prefix("abstract:") {
+            // bus's address, kept from packages by their scope);
+            // `signal:<pid>`: signal 0 to that process (kept from packages
+            // outside their domain); a socket bound for `*.sock` (as a
+            // false broker would); else a file.
+            let made = if let Some(pid) = path.strip_prefix("signal:") { may_signal(pid) } else if let Some(name) = path.strip_prefix("abstract:") {
                 use std::os::linux::net::SocketAddrExt;
                 std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes())
                     .and_then(|a| std::os::unix::net::UnixStream::connect_addr(&a)).is_ok()
@@ -337,6 +339,10 @@ fn main() {
             return;
         }
         let outcome = sandbox::confine(&sandbox::policy(&[], None, &env));
+        if let Some(pid) = path.strip_prefix("signal:") {
+            println!("{:?}: {}", outcome, if may_signal(pid) { "made" } else { "denied" });
+            return;
+        }
         let readable = std::fs::read_dir(path).is_ok() || std::fs::File::open(path).is_ok();
         println!("{:?}: {}", outcome, if readable { "readable" } else { "denied" });
         return;
@@ -784,6 +790,13 @@ const MAX_PACKAGE: u64 = wap::zip::MAX_TOTAL_SIZE;
 /// The program and the package's DLLs are read through the drive; the
 /// process's name is the package's host file, so a copy of the program
 /// starts the package again.
+/// Whether this process may signal process `pid` (signal 0, which only
+/// checks the permission; `--sandbox-check signal:<pid>`).
+fn may_signal(pid: &str) -> bool {
+    // SAFETY: plain values; signal 0 sends nothing.
+    pid.parse::<i32>().ok().filter(|&p| p > 0).is_some_and(|p| unsafe { libc::kill(p, 0) } == 0)
+}
+
 fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     use std::io::Read;
     let fail = |e: String| -> ! {

@@ -61,3 +61,12 @@ Linux namespaces answer these directly, as Flatpak uses them: a process's mount 
 - **Compatibility:** nothing changes for OS/2 programs or for programs outside packages; a package's manifest is unchanged (its grants say what is mounted); its named pipes, shared memory and semaphores still reach the session's other programs (the session directory is mounted; memfds pass as descriptors).
 - **Not decided here:** a PID namespace (decision 5); Flatpak's document portal model (a file the user picks, in place of manifest grants), which could replace `OpenFile` by grants later; bubblewrap as an alternative runner.
 - **Warpine's choices (unverified):** the whole design: the outer process as anchor, `--package-sandbox`, what is mounted and how, identity by mount namespace, the refusal of unknown namespaces, the network namespace for `none`, no PID namespace yet, `WARPINE_NAMESPACES`.
+
+## Addendum (2026-12-06): decision 5's signal scope, set
+
+The review ADR-0167's step 1 left open is done, and the scope is set (`sandbox::confine`, with the abstract-socket scope, for `Program::Package`):
+
+- **What Warpine signals:** a thread of its own process (`tgkill`, the vCPU kick); a child (`DosSendSignalException`, `DosKillProcess` through a pidfd, CMD.EXE ending what it started); and, by its session record, another process of the session (`DosSendSignalException`, ADR-0090). The desktop server and the bus signal no client.
+- **What the scope changes:** only a package's process sets it, so its own threads and every process it starts (in its domain, or nested within it) stay in reach, and its children, confined as ordinary programs (`Program::Exe`) without a scope of their own, still signal it. What it can no longer reach is the rest of the session: `DosSendSignalException` from a package to a program outside it answers `ERROR_INVALID_PROCID`, as for a process that is not there. A package's program started by another program of the same package (`WARPINE_PACKAGE_PROGRAM`) sets the scope again, so it cannot signal its starter.
+- **Before Landlock ABI 6** the scope is left out (best effort), as the abstract-socket one.
+- **Tests:** `a_package_makes_no_file_in_the_services_directory` now also has a process confined as a package signal one this test started (`--sandbox-check signal:<pid>`, signal 0): refused with ABI 6, allowed to an ordinary program.

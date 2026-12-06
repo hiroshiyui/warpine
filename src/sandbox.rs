@@ -217,9 +217,14 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
         .set_compatibility(CompatLevel::BestEffort)
         .handle_access(all).map_err(|e| e.to_string())?;
     // A package's processes reach no abstract socket outside their domain
-    // (ADR-0167 amendment); on a kernel before ABI 6 this is left out, and
-    // `run_package` keeps a package off the bus there (`landlock_abi`).
-    let handled = if policy.scoped { handled.scope(landlock::Scope::AbstractUnixSocket).map_err(|e| e.to_string())? } else { handled };
+    // (ADR-0167 amendment) and signal no process outside it (ADR-0169,
+    // decision 5): its own threads and the processes it starts stay in
+    // reach, other programs of the session do not. On a kernel before ABI
+    // 6 both are left out, and `run_package` keeps a package off the bus
+    // there (`landlock_abi`).
+    let handled = if policy.scoped {
+        handled.scope(landlock::Scope::AbstractUnixSocket).and_then(|h| h.scope(landlock::Scope::Signal)).map_err(|e| e.to_string())?
+    } else { handled };
     let status = handled
         .create().map_err(|e| e.to_string())?
         .add_rules(rules(&policy.read_write, all)).map_err(|e| e.to_string())?

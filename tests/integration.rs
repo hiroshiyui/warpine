@@ -1973,6 +1973,17 @@ fn a_package_makes_no_file_in_the_services_directory() {
     let unscoped = Command::new(warpine()).arg("--sandbox-check").arg(&target).arg("package").arg(&session)
         .env("RUST_LOG", "error").env("XDG_RUNTIME_DIR", runtime.path()).env("WARPINE_SANDBOX", "off").output().unwrap();
     assert_eq!(String::from_utf8_lossy(&unscoped.stdout).trim(), "Ok(Disabled): made", "without the sandbox it connects");
+    // Signals (ADR-0169, decision 5): a package's process signals no
+    // process outside its domain, here one this test started; an ordinary
+    // program's still does.
+    let mut other = Command::new("sleep").arg("30").spawn().expect("sleep");
+    let target = std::path::PathBuf::from(format!("signal:{}", other.id()));
+    if landlock_abi() >= 6 {
+        assert_eq!(check(&target, true), "Ok(Confined { fully: true }): denied", "a package signals no process outside");
+    }
+    assert!(check(&target, false).ends_with(": made"), "an ordinary program signals it");
+    let _ = other.kill();
+    let _ = other.wait();
 }
 
 /// The system-call filter (ADR-0124): the kernel holds one seccomp filter
