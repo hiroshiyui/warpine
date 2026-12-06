@@ -32,6 +32,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Fixed
 
 - **Code review of the whole tree, 2026-12-06:**
+  - guest addresses built from a pointer, an offset and an index (`pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE`, a 16-bit frame's buffer, SOM's tables, `DosSubAllocMem` pools, REXX exits, 114 places in all) now wrap as the simple ones do, so a hostile pointer near 4 GB fails the access instead of ending a debug build;
+  - the longest handlers on the hot paths are split, with no change in behaviour: the PM desktop's SDL event handler (469 lines) into window, pointer-motion, button-down and button-up handlers, the container's message handler (401) into input, record, field, scrolling and view groups, and the compositor's frame into its holds, placement and damage;
   - the C preprocessor of `os2rc` and `somidl` no longer overflows its stack on a long run of casts in `#if`, nor fills memory from lines of a doubling macro (the whole output is bounded);
   - guest pointers plus a field offset wrap instead of panicking a debug build (`mciSendCommand(…, 0xFFFFFFF8)` and 420 like it);
   - a panic on any thread now ends the process instead of leaving it waiting forever with its windows up;

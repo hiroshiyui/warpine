@@ -1502,6 +1502,20 @@ impl WindowManager {
     }
 }
 
+/// What every one of a container's message groups needs
+/// ([`Loader::container_message`]).
+#[derive(Clone, Copy)]
+struct CnrCall {
+    hwnd: u32,
+    msg: u32,
+    mp1: u32,
+    mp2: u32,
+    style: u32,
+    core: u32,
+    mini: bool,
+    vcpu: Option<u32>,
+}
+
 impl Loader {
     fn with_cnr<R>(&self, hwnd: u32, f: impl FnOnce(&mut CnrState, u32) -> R) -> Option<R> {
         let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -1808,12 +1822,19 @@ impl Loader {
     /// or the message is not one it handles.
     pub(super) fn container_message(&self, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> Option<ApiResult> {
         let (style, core, mini) = self.with_cnr(hwnd, |s, style| (style, s.core_size(), s.mini))?;
-        let vcpu = super::interrupt::current_vcpu();
-        let fail = |code: u32| if let Some(v) = vcpu { self.pm_error(v, code); };
+        let c = CnrCall { hwnd, msg, mp1, mp2, style, core, mini, vcpu: super::interrupt::current_vcpu() };
+        // Each message is in one group only: the first that knows it answers.
+        self.cnr_input_message(&c)
+            .or_else(|| self.cnr_record_message(&c))
+            .or_else(|| self.cnr_field_message(&c))
+            .or_else(|| self.cnr_scroll_message(&c))
+            .or_else(|| self.cnr_view_message(&c))
+    }
+
+    /// [`Self::container_message`]'s messages of the pointer, the keyboard and the editing field; `None` for another.
+    fn cnr_input_message(&self, c: &CnrCall) -> Option<ApiResult> {
+        let CnrCall { hwnd, msg, mp1, mp2, style, .. } = *c;
         let ok = |b: bool| ApiResult::Normal(b as u32);
-        let minus1 = ApiResult::Normal(u32::MAX);
-        let lo = mp2 & 0xFFFF;
-        let hi = (mp2 >> 16) as u16;
         Some(match msg {
             // The focus left the editing MLE other than by a click on the
             // container (Tab, another window, WinSetFocus): the edit is
@@ -1857,6 +1878,19 @@ impl Loader {
             // The drag button pressed and moved over the container: the owner
             // hears CN_INITDRAG (a CNRDRAGINIT) and may start the drag.
             super::pm_drag::WM_BEGINDRAG => ok(self.cnr_init_drag(hwnd, mp1)),
+            _ => return None,
+        })
+    }
+
+    /// [`Self::container_message`]'s messages of records: allocated, inserted, removed, queried, emphasized; `None` for another.
+    fn cnr_record_message(&self, c: &CnrCall) -> Option<ApiResult> {
+        let CnrCall { hwnd, msg, mp1, mp2, core, .. } = *c;
+        let fail = |code: u32| if let Some(v) = c.vcpu { self.pm_error(v, code); };
+        let ok = |b: bool| ApiResult::Normal(b as u32);
+        let minus1 = ApiResult::Normal(u32::MAX);
+        let lo = c.mp2 & 0xFFFF;
+        let hi = (c.mp2 >> 16) as u16;
+        Some(match msg {
             // mp1 = cbRecordData, mp2 = number of records.
             CM_ALLOCRECORD => {
                 if mp1 > MAX_RECORD_DATA { return Some(ApiResult::Normal(0)); }
@@ -1974,6 +2008,19 @@ impl Loader {
                 ok(self.repaint_control(hwnd))
             }
             CM_QUERYRECORDINFO => ok(true),
+            _ => return None,
+        })
+    }
+
+    /// [`Self::container_message`]'s messages of the container's information and the details view's fields; `None` for another.
+    fn cnr_field_message(&self, c: &CnrCall) -> Option<ApiResult> {
+        let CnrCall { hwnd, mp1, mp2, .. } = *c;
+        let fail = |code: u32| if let Some(v) = c.vcpu { self.pm_error(v, code); };
+        let ok = |b: bool| ApiResult::Normal(b as u32);
+        let minus1 = ApiResult::Normal(u32::MAX);
+        let lo = c.mp2 & 0xFFFF;
+        let hi = (c.mp2 >> 16) as u16;
+        Some(match c.msg {
             // mp1 = PCNRINFO, mp2 = bytes to copy.
             CM_QUERYCNRINFO => {
                 let Some(words) = self.with_cnr(hwnd, |s, _| s.info.words(s.records.len() as u32, s.fields.len() as u32))
@@ -2026,6 +2073,15 @@ impl Loader {
                 self.repaint_control(hwnd);
                 ApiResult::Normal(self.with_cnr(hwnd, |s, _| s.fields.len() as u32).unwrap_or(0))
             }
+            _ => return None,
+        })
+    }
+
+    /// [`Self::container_message`]'s messages of scrolling; `None` for another.
+    fn cnr_scroll_message(&self, c: &CnrCall) -> Option<ApiResult> {
+        let CnrCall { hwnd, mp1, mp2, .. } = *c;
+        let ok = |b: bool| ApiResult::Normal(b as u32);
+        Some(match c.msg {
             // mp1 = CMA_VERTICAL / CMA_HORIZONTAL, mp2 = pels.
             CM_SCROLLWINDOW => {
                 if mp1 & 0xFFFF == CMA_HORIZONTAL {
@@ -2097,6 +2153,19 @@ impl Loader {
                 self.cnr_scroll_to(hwnd, &snap, to);
                 ok(true)
             }
+            _ => return None,
+        })
+    }
+
+    /// [`Self::container_message`]'s messages of sorting, editing, filtering, the tree, arrangement, the grid and the viewport; `None` for another.
+    fn cnr_view_message(&self, c: &CnrCall) -> Option<ApiResult> {
+        let CnrCall { hwnd, msg, mp1, mp2, style, mini, .. } = *c;
+        let fail = |code: u32| if let Some(v) = c.vcpu { self.pm_error(v, code); };
+        let ok = |b: bool| ApiResult::Normal(b as u32);
+        let minus1 = ApiResult::Normal(u32::MAX);
+        let lo = c.mp2 & 0xFFFF;
+        let hi = (c.mp2 >> 16) as u16;
+        Some(match msg {
             // mp1 = comparison function, mp2 = pStorage.
             CM_SORTRECORD => {
                 if mp1 == 0 { return Some(ok(false)); }

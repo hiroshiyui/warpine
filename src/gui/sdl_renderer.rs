@@ -1029,6 +1029,19 @@ impl PaintGate {
     fn waiting(&self) -> bool { self.since.is_some() }
 }
 
+/// A frame as the compositor takes it from the window manager: its
+/// geometry and its surface, read under the lock (`composite_and_present`).
+struct Snap {
+    hwnd: u32,
+    x: i32,
+    y: i32,
+    cx: i32,
+    cy: i32,
+    frame_flags: u32,
+    has_menu: bool,
+    surface: SharedSurface,
+}
+
 /// What an open pop-up menu belongs to: where its choice goes.
 enum PopupOwner {
     /// The VIO window's system menu (`vio_command`).
@@ -2097,7 +2110,9 @@ impl SdlRenderer {
     /// Frames are placed at their OS/2 screen position converted to SDL
     /// coordinates (`top = desktop_height - win.y - win.cy`), with the client
     /// frame buffer below the title bar and menu bar (VDR-C1, C2, E3).
-    fn composite_and_present(&mut self, shared: &Arc<SharedState>) {
+    /// Whether the screen keeps its last picture for now: a resized
+    /// frame waits for its repaint, or a frame is being painted.
+    fn composite_held(&mut self, shared: &Arc<SharedState>) -> bool {
         // A resized frame waiting for its repaint: the screen keeps its last
         // consistent picture meanwhile (a short wait; the program's drawing
         // wakes the loop).
@@ -2106,7 +2121,7 @@ impl SdlRenderer {
             // The frame deadline is left alone (the loop polls instead,
             // `wait_for_work`), so the display's rhythm holds.
             if resize_holds(pending, since, Instant::now()) {
-                return;
+                return true;
             }
             self.resize_sync = None;
         }
@@ -2118,7 +2133,67 @@ impl SdlRenderer {
             let painting: Vec<_> = wm.dirty.iter().flat_map(|&f| wm.paints_in_progress(Some(f))).collect();
             (painting, wm.paints_in_progress(None))
         };
-        if self.paint_gate.holds(&painting, &all, Instant::now()) {
+        self.paint_gate.holds(&painting, &all, Instant::now())
+    }
+
+    /// Where each snapshot frame goes on the desktop (`dh` its height).
+    fn place_snaps(&self, snaps: &[Snap], dh: i32) -> Vec<FramePlacement> {
+        snaps.iter().map(|s| {
+            let fb = {
+                let fb = s.surface.lock_or_recover();
+                (fb.width, fb.height)
+            };
+            let pulldown = self.chrome[&s.hwnd].menu.as_ref()
+                .and_then(|m| m.pulldown.as_ref().map(|p| (p.dx, p.h)));
+            let mut p = place_frame(s.hwnd, s.x, s.y, s.cx, s.cy, s.frame_flags, s.has_menu, pulldown,
+                                    fb, dh);
+            p.cascades = cascade_rects(&p, self.chrome[&s.hwnd].menu.as_ref());
+            p
+        }).collect()
+    }
+
+    /// Damage: whatever dirty or changed frames cover now or covered
+    /// before, plus the old extent of frames that are gone or hidden. A
+    /// frame redrawn in place with the same chrome damages only what its
+    /// surface changed and its cursor's old and new cells, when this
+    /// renderer takes the surface's changes (the software compositor;
+    /// the layered one takes them itself for its textures). Records where
+    /// each frame is now; whether the whole desktop is redrawn.
+    fn frame_damage(&mut self, damage: &mut Damage, placements: &[FramePlacement], snaps: &[Snap],
+                    cursor_marks: &HashMap<u32, CursorMark>, dirty_frames: &HashSet<u32>,
+                    chrome_changed: &HashSet<u32>) -> bool {
+        let full = std::mem::take(&mut self.force_full);
+        if full {
+            damage.add_all();
+        }
+        let partial = matches!(&self.host, Host::Local(l) if !l.desktop.takes_surface_changes());
+        let mut placed = HashMap::with_capacity(placements.len());
+        for (p, s) in placements.iter().zip(snaps) {
+            let now = p.extent();
+            let before = self.placed.get(&p.hwnd).copied().unwrap_or(Rect::EMPTY);
+            if now == before && partial && !full && !chrome_changed.contains(&p.hwnd) {
+                let mut fb = s.surface.lock_or_recover();
+                let cursors = [self.cursor_marks.get(&p.hwnd), cursor_marks.get(&p.hwnd)];
+                for r in changed_on_desktop(p, fb.take_changes(), cursors, fb.height) {
+                    damage.add(r);
+                }
+            } else if dirty_frames.contains(&p.hwnd) || now != before {
+                damage.add(before);
+                damage.add(now);
+            }
+            placed.insert(p.hwnd, now);
+        }
+        for (hwnd, before) in &self.placed {
+            if !placed.contains_key(hwnd) {
+                damage.add(*before);
+            }
+        }
+        self.placed = placed;
+        full
+    }
+
+    fn composite_and_present(&mut self, shared: &Arc<SharedState>) {
+        if self.composite_held(shared) {
             return;
         }
         let started = Instant::now();
@@ -2128,8 +2203,6 @@ impl SdlRenderer {
 
         // Snapshot geometry and bring the chrome cache up to date under the
         // lock; rendering happens after it is released.
-        struct Snap { hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, frame_flags: u32, has_menu: bool,
-                      surface: SharedSurface }
         let mut dirty_frames: HashSet<u32> = HashSet::new();
         let mut chrome_changed: HashSet<u32> = HashSet::new();
         let mut cursor_marks: HashMap<u32, CursorMark> = HashMap::new();
@@ -2206,52 +2279,8 @@ impl SdlRenderer {
             c.render();
         }
 
-        let placements: Vec<FramePlacement> = snaps.iter().map(|s| {
-            let fb = {
-                let fb = s.surface.lock_or_recover();
-                (fb.width, fb.height)
-            };
-            let pulldown = self.chrome[&s.hwnd].menu.as_ref()
-                .and_then(|m| m.pulldown.as_ref().map(|p| (p.dx, p.h)));
-            let mut p = place_frame(s.hwnd, s.x, s.y, s.cx, s.cy, s.frame_flags, s.has_menu, pulldown,
-                                    fb, dh);
-            p.cascades = cascade_rects(&p, self.chrome[&s.hwnd].menu.as_ref());
-            p
-        }).collect();
-
-        // Damage: whatever dirty or changed frames cover now or covered
-        // before, plus the old extent of frames that are gone or hidden. A
-        // frame redrawn in place with the same chrome damages only what its
-        // surface changed and its cursor's old and new cells, when this
-        // renderer takes the surface's changes (the software compositor;
-        // the layered one takes them itself for its textures).
-        let full = std::mem::take(&mut self.force_full);
-        if full {
-            damage.add_all();
-        }
-        let partial = matches!(&self.host, Host::Local(l) if !l.desktop.takes_surface_changes());
-        let mut placed = HashMap::with_capacity(placements.len());
-        for (p, s) in placements.iter().zip(&snaps) {
-            let now = p.extent();
-            let before = self.placed.get(&p.hwnd).copied().unwrap_or(Rect::EMPTY);
-            if now == before && partial && !full && !chrome_changed.contains(&p.hwnd) {
-                let mut fb = s.surface.lock_or_recover();
-                let cursors = [self.cursor_marks.get(&p.hwnd), cursor_marks.get(&p.hwnd)];
-                for r in changed_on_desktop(p, fb.take_changes(), cursors, fb.height) {
-                    damage.add(r);
-                }
-            } else if dirty_frames.contains(&p.hwnd) || now != before {
-                damage.add(before);
-                damage.add(now);
-            }
-            placed.insert(p.hwnd, now);
-        }
-        for (hwnd, before) in &self.placed {
-            if !placed.contains_key(hwnd) {
-                damage.add(*before);
-            }
-        }
-        self.placed = placed;
+        let placements = self.place_snaps(&snaps, dh);
+        let full = self.frame_damage(&mut damage, &placements, &snaps, &cursor_marks, &dirty_frames, &chrome_changed);
         // The pop-up menu: where it was and where it is now.
         let overlay_rect = self.popup.as_ref().map_or(Rect::EMPTY, PopupMenu::rect);
         if std::mem::take(&mut self.overlay_changed) {
@@ -2361,34 +2390,7 @@ impl SdlRenderer {
             // a VIO session, still queued after Alt+Home — are not the
             // desktop's: its size change must not resize the desktop.
             Event::Window { window_id, .. } if !self.is_desktop_window(window_id) => {}
-            Event::Window { win_event, .. } => {
-                use sdl3::event::WindowEvent;
-                match win_event {
-                    WindowEvent::CloseRequested => return false,
-                    WindowEvent::Resized(w, h) => {
-                        // The window's points as pels (ADR-0159 addendum).
-                        let density = match &self.host { Host::Local(l) => l.desktop.window().pixel_density(), Host::Remote(_) => 1.0 };
-                        let k = super::scale::points_per_pel(super::scale::active_dp(), density);
-                        let (w, h) = super::scale::to_pels(w.max(1) as u32, h.max(1) as u32, k);
-                        // Only the view of the desktop changes: PM windows
-                        // keep their size and position, as on an OS/2
-                        // desktop. (Positions count from the bottom edge, so
-                        // a change of height moves them on the screen.)
-                        self.resize_desktop(w, h);
-                        self.force_full = true;
-                    }
-                    WindowEvent::Exposed => {
-                        // Re-upload everything: the host discarded our pixels.
-                        self.force_full = true;
-                        self.composite_and_present(shared);
-                    }
-                    WindowEvent::FocusGained => {
-                        // The user may have copied something in another program.
-                        self.sync_host_clipboard(shared);
-                    }
-                    _ => {}
-                }
-            }
+            Event::Window { win_event, .. } => return self.on_window_event(shared, win_event),
             Event::ClipboardUpdate { .. } => {
                 self.sync_host_clipboard(shared);
             }
@@ -2458,329 +2460,9 @@ impl SdlRenderer {
                     wm.post_input(InputEvent::Char(ch));
                 }
             }
-            Event::MouseMotion { x, y, .. } => {
-                // SDL3 reports float pixels; PM works in whole pels.
-                let (x, y) = (x as i32, y as i32);
-                // A drag (DrgDrag) takes the pointer; before it starts, the
-                // drag button held and moved far enough posts WM_BEGINDRAG.
-                let pm = (x, (dh as i32 - 1) - y);
-                if shared.drag_channel.active() {
-                    shared.drag_channel.moved(pm);
-                    return true;
-                }
-                shared.drag_channel.moved(pm);
-                if let Some(p) = self.drag_press.as_mut()
-                    && !p.fired
-                    && ((pm.0 - p.x).abs() >= loader_drag::DRAG_THRESHOLD || (pm.1 - p.y).abs() >= loader_drag::DRAG_THRESHOLD)
-                {
-                    p.fired = true;
-                    if let Some((hwnd, lx, ly)) = p.target {
-                        shared.drag_channel.arm(loader_drag::DRAG_BUTTON, pm);
-                        let mp1 = ((lx as u32) & 0xFFFF) | ((ly as u32 & 0xFFFF) << 16);
-                        push_input(shared, hwnd, loader_drag::WM_BEGINDRAG, mp1, 1);
-                    }
-                }
-                // A pop-up menu takes the pointer: the item under it lights up.
-                if let Some(p) = self.popup.as_mut() {
-                    self.overlay_changed |= p.hover(x, y);
-                    self.popup_selection(shared);
-                    return true;
-                }
-                // The VIO window's own drags (marking, a scroll-bar thumb).
-                if let Some(vio) = self.vio.as_mut() && vio.dragging() {
-                    vio.drag_to(shared, x, (dh as i32 - 1) - y);
-                    vio.update(shared);
-                    return true;
-                }
-                // VDR-C5: if a resize is active, update window geometry.
-                if let Some(ref rs) = self.resize_state {
-                    let hwnd = rs.hwnd;
-                    let orig = (rs.orig_x, rs.orig_y, rs.orig_cx, rs.orig_cy);
-                    let (dx, dy) = (x - rs.press_x, y - rs.press_y);
-                    let edge = rs.edge;
-                    let mut wm = shared.window_mgr.lock_or_recover();
-                    // The VIO frame shows at most its whole screen.
-                    let is_vio = wm.vio_frame == hwnd;
-                    let rect = resized_rect(orig, edge, dx, dy, |cx, cy| {
-                        wm.vio_clamp_size(hwnd, cx, cy).unwrap_or((cx.max(MIN_RESIZE), cy.max(MIN_RESIZE)))
-                    });
-                    if !is_vio {
-                        // A PM frame: the size is applied with its layout
-                        // and WM_SIZE once per frame, and shown when the
-                        // program has repainted (apply_live_resize).
-                        wm.mark_dirty(hwnd);
-                        drop(wm);
-                        if let Some(rs) = self.resize_state.as_mut() { rs.target = Some(rect); }
-                        return true;
-                    }
-                    wm.mark_dirty(hwnd); // VDR-B4
-                    if let Some(win) = wm.get_window_mut(hwnd) {
-                        (win.x, win.y, win.cx, win.cy) = rect;
-                    }
-                    if is_vio {
-                        // Lay the VIO window out at once: its view and
-                        // scroll bars follow the drag.
-                        let (scx, scy) = wm.layout_frame(hwnd);
-                        wm.resize_surface(hwnd, scx, scy);
-                        drop(wm);
-                        if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
-                    }
-                // VDR-D3: if a drag is active, move the window.
-                } else if let Some(ds) = self.drag_state.as_mut() {
-                    ds.moved = true;
-                    let hwnd = ds.hwnd;
-                    let anchor_x = ds.anchor_x;
-                    let anchor_y_sdl = ds.anchor_y_sdl;
-                    let mut wm = shared.window_mgr.lock_or_recover();
-                    let cy = wm.get_window(hwnd).map_or(0, |w| w.cy);
-                    let new_top_y_sdl = y - anchor_y_sdl;
-                    wm.move_frame(hwnd, x - anchor_x, dh as i32 - new_top_y_sdl - cy);
-                } else {
-                    // The capture window, a built-in control held with
-                    // button 1 (a text control extends its selection) or the
-                    // window under the pointer when the move is read.
-                    push_pointer(shared, WM_MOUSEMOVE, x, (dh as i32 - 1) - y, 0);
-                }
-            }
-            Event::MouseButtonDown { mouse_btn, clicks, x, y, .. } => {
-                // SDL3 reports float pixels; PM works in whole pels.
-                let (x, y) = (x as i32, y as i32);
-                let os2_y = (dh as i32 - 1) - y;
-                // No clicks reach windows while a drag runs.
-                if shared.drag_channel.active() {
-                    return true;
-                }
-                if mouse_btn == sdl3::mouse::MouseButton::Right {
-                    shared.drag_channel.reset_if_idle();
-                    let target = shared.window_mgr.lock_or_recover().window_under(x, os2_y);
-                    self.drag_press = Some(DragPress { x, y: os2_y, target, fired: false });
-                }
-                // An open pop-up menu takes the click.
-                if self.popup.is_some()
-                    && let Some(keep_running) = self.popup_press(shared, mouse_btn, clicks, x, y) {
-                    return keep_running;
-                }
-                // A click ends a keyboard move or size where the frame is
-                // (Warpine's choice: PM lets the mouse take the tracking over).
-                self.end_frame_track(shared);
-                // VDR-D6: captured window overrides hit-test.
-                let capture = shared.window_mgr.lock_or_recover().capture_hwnd;
-                let target = if capture != 0 {
-                    Some(capture)
-                } else {
-                    let wm = shared.window_mgr.lock_or_recover();
-                    wm.z_hit_test(x, os2_y)
-                };
-                if let Some(hwnd) = target {
-                    // The owner of a modal dialog is disabled: it takes no
-                    // clicks, cannot be activated, moved or resized.
-                    if clicks_blocked(shared, hwnd) {
-                        return true;
-                    }
-                    // VDR-D2/C3/C4: chrome hit-testing (title bar + buttons).
-                    let (chrome_hit, state) = {
-                        let wm = shared.window_mgr.lock_or_recover();
-                        wm.get_window(hwnd).map_or((ChromeHit::None, 0), |win| {
-                            let state = win.style & (WS_MINIMIZED | WS_MAXIMIZED);
-                            (frame_chrome_hit(win.x, win.y, win.cx, win.cy, win.frame_flags, state, x, os2_y),
-                             state)
-                        })
-                    };
-                    // VDR-C5: a sizing-border hit, checked before the client.
-                    let resize_edge = if matches!(chrome_hit, ChromeHit::None) {
-                        let wm = shared.window_mgr.lock_or_recover();
-                        wm.get_window(hwnd).and_then(|win| {
-                            // Minimized and maximized frames are not resized.
-                            if win.style & (WS_MINIMIZED | WS_MAXIMIZED) != 0 { return None; }
-                            resize_hit_test(win.x, win.y, win.cx, win.cy, win.frame_flags, x, os2_y)
-                        })
-                    } else { None };
-                    let is_vio = shared.window_mgr.lock_or_recover().is_vio_window(hwnd);
-                    // A click on the client area (or a dialog) is queued and
-                    // activates its frame when it is read (ADR-0051); frame
-                    // chrome and the VIO window, which have no queue to wait
-                    // on, act at once.
-                    let to_queue = matches!(chrome_hit, ChromeHit::None) && resize_edge.is_none() && !is_vio;
-                    if !to_queue {
-                        activate_on_arrival(shared, hwnd);
-                    }
-                    let double = mouse_btn == sdl3::mouse::MouseButton::Left
-                        && button_down_msg(mouse_btn, clicks) == Some(WM_BUTTON1DBLCLK);
-                    // System commands from the chrome: MPFROM2SHORT(source, fPointer).
-                    let syscommand = |sc: u32, source: u32| push_msg(shared, hwnd, WM_SYSCOMMAND, sc, source | (1 << 16));
-                    match chrome_hit {
-                        // The VIO window's system commands are carried out
-                        // here (it has no message queue to post them to).
-                        ChromeHit::Close | ChromeHit::SysMenu if is_vio
-                            && (matches!(chrome_hit, ChromeHit::Close) || double) => {
-                            return self.vio_command(shared, SC_CLOSE);
-                        }
-                        ChromeHit::SysMenu if is_vio => {
-                            // A single click opens the system menu.
-                            self.open_vio_menu(shared, false);
-                            self.swallow_release = true;
-                        }
-                        ChromeHit::TitleBar if is_vio && double => {
-                            return self.vio_command(shared, if state != 0 { SC_RESTORE } else { SC_MAXIMIZE });
-                        }
-                        ChromeHit::Minimize if is_vio => return self.vio_command(shared, SC_MINIMIZE),
-                        ChromeHit::Maximize if is_vio => {
-                            let sc = if state & WS_MAXIMIZED != 0 { SC_RESTORE } else { SC_MAXIMIZE };
-                            return self.vio_command(shared, sc);
-                        }
-                        ChromeHit::Close => {
-                            push_msg(shared, hwnd, WM_CLOSE, 0, 0);
-                        }
-                        ChromeHit::SysMenu if double => {
-                            // Double click on the system-menu icon: Close.
-                            syscommand(SC_CLOSE, CMDSRC_MENU);
-                        }
-                        ChromeHit::TitleBar if double => {
-                            // Double click on the title bar (or on a minimized
-                            // frame): restore a minimized or maximized frame,
-                            // maximize any other.
-                            syscommand(if state != 0 { SC_RESTORE } else { SC_MAXIMIZE }, CMDSRC_OTHER);
-                        }
-                        // A single click on the icon opens the system menu
-                        // (its release is not the menu's).
-                        ChromeHit::SysMenu => {
-                            self.open_frame_menu(shared, hwnd, false);
-                            self.swallow_release = self.popup.is_some();
-                        }
-                        // A maximized frame is not dragged, nor a message
-                        // box without MB_MOVEABLE.
-                        ChromeHit::TitleBar if state & WS_MAXIMIZED != 0
-                            || shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.immovable) => {}
-                        ChromeHit::Minimize => {
-                            // VDR-C4: post WM_SYSCOMMAND(SC_MINIMIZE) to the client.
-                            syscommand(SC_MINIMIZE, CMDSRC_MENU);
-                        }
-                        ChromeHit::Hide => {
-                            // FCF_HIDEBUTTON: WM_SYSCOMMAND(SC_HIDE) to the client.
-                            syscommand(SC_HIDE, CMDSRC_MENU);
-                        }
-                        ChromeHit::Maximize => {
-                            // VDR-C4: WM_SYSCOMMAND(SC_MAXIMIZE) to the client;
-                            // on a maximized frame the button restores it.
-                            let sc = if state & WS_MAXIMIZED != 0 { SC_RESTORE } else { SC_MAXIMIZE };
-                            syscommand(sc, CMDSRC_MENU);
-                        }
-                        ChromeHit::TitleBar => {
-                            // VDR-D3: start drag — record how far into the title bar the user clicked.
-                            let (anchor_x, dst_top_y) = {
-                                let wm = shared.window_mgr.lock_or_recover();
-                                wm.get_window(hwnd)
-                                    .map(|w| (x - w.x, dh as i32 - w.y - w.cy))
-                                    .unwrap_or((0, 0))
-                            };
-                            self.drag_state = Some(DragState {
-                                hwnd, anchor_x, anchor_y_sdl: y - dst_top_y,
-                                minimized: state & WS_MINIMIZED != 0, moved: false,
-                            });
-                        }
-                        ChromeHit::None => {
-                            if let Some(edge) = resize_edge {
-                                let (orig_x, orig_y, orig_cx, orig_cy) = {
-                                    let wm = shared.window_mgr.lock_or_recover();
-                                    wm.get_window(hwnd)
-                                        .map(|w| (w.x, w.y, w.cx, w.cy))
-                                        .unwrap_or((0, 0, 0, 0))
-                                };
-                                self.resize_state = Some(ResizeState {
-                                    hwnd, edge,
-                                    press_x: x, press_y: y,
-                                    orig_x, orig_y, orig_cx, orig_cy,
-                                    target: None,
-                                });
-                            } else if is_vio && mouse_btn == sdl3::mouse::MouseButton::Left
-                                && let Some(vio) = self.vio.as_mut() && vio.press(shared, x, os2_y) {
-                                // The VIO window's scroll bars, and marking.
-                                vio.update(shared);
-                            } else if let Some(m) = button_down_msg(mouse_btn, clicks) {
-                                // Hit-tested again, and routed to a built-in
-                                // control, when it is read (`take_up_input`).
-                                push_pointer(shared, m, x, os2_y, mouse_mp2(self.key_mods));
-                            }
-                        }
-                    }
-                }
-            }
-            Event::MouseButtonUp { mouse_btn, x, y, .. } => {
-                // SDL3 reports float pixels; PM works in whole pels.
-                let (x, y) = (x as i32, y as i32);
-                let left = mouse_btn == sdl3::mouse::MouseButton::Left;
-                // A drag takes the release of a button (the drop).
-                let number = match mouse_btn {
-                    sdl3::mouse::MouseButton::Left => 1,
-                    sdl3::mouse::MouseButton::Right => 2,
-                    sdl3::mouse::MouseButton::Middle => 3,
-                    _ => 0,
-                };
-                // Button 2 coming up without having started a drag is the
-                // context-menu gesture (WM_CONTEXTMENU after WM_BUTTON2UP).
-                let context_click = number == 2 && self.drag_press.as_ref().is_some_and(|p| !p.fired);
-                // Button 2 coming up after WM_BEGINDRAG, with no drag
-                // (DrgDrag) running, ends the gesture: WM_ENDDRAG.
-                let end_drag = number == 2 && self.drag_press.as_ref().is_some_and(|p| p.fired && p.target.is_some());
-                if number == 2 { self.drag_press = None; }
-                if number != 0 && shared.drag_channel.released(number, (x, (dh as i32 - 1) - y)) {
-                    return true;
-                }
-                // A pop-up menu chooses the item the button comes up over.
-                if (1..=3).contains(&number) && self.popup_buttons & (1 << (number - 1)) != 0
-                    && let Some(p) = self.popup.as_mut() && p.is_pressed() {
-                    let action = p.release(x, y);
-                    return self.popup_action(shared, action, true);
-                }
-                // The release of a click that closed a pop-up menu.
-                if std::mem::take(&mut self.swallow_release) {
-                    return true;
-                }
-                if left && let Some(vio) = self.vio.as_mut() && vio.release() {
-                    vio.update(shared);
-                    return true;
-                }
-                // VDR-C5: end resize on button release: the last size the
-                // pointer asked for is applied, and shown once repainted.
-                if let Some(rs) = self.resize_state.take() {
-                    let rect = rs.target.or_else(|| {
-                        shared.window_mgr.lock_or_recover().get_window(rs.hwnd).map(|w| (w.x, w.y, w.cx, w.cy))
-                    });
-                    if let Some(rect) = rect {
-                        self.apply_resize(shared, rs.hwnd, rect);
-                    }
-                    self.composite_and_present(shared);
-                    return true;
-                }
-                // VDR-D3: end drag on button release, regardless of which button.
-                if let Some(ds) = self.drag_state.take() {
-                    // A minimized frame clicked, not dragged: its system menu.
-                    if left && ds.minimized && !ds.moved {
-                        self.open_frame_menu(shared, ds.hwnd, false);
-                    }
-                    // Trigger one final composite to show the window at its resting position.
-                    self.composite_and_present(shared);
-                    return true;
-                }
-                // The capture window, the built-in control held with button 1
-                // (it pops up, and is clicked only over itself) or the window
-                // under the pointer, when the release is read.
-                let msg = match mouse_btn {
-                    sdl3::mouse::MouseButton::Left   => Some(WM_BUTTON1UP),
-                    sdl3::mouse::MouseButton::Right  => Some(WM_BUTTON2UP),
-                    sdl3::mouse::MouseButton::Middle => Some(WM_BUTTON3UP),
-                    _ => None,
-                };
-                if let Some(m) = msg {
-                    push_pointer(shared, m, x, (dh as i32 - 1) - y, mouse_mp2(self.key_mods));
-                }
-                if context_click {
-                    push_pointer(shared, loader_input::WM_CONTEXTMENU, x, (dh as i32 - 1) - y, 1);
-                }
-                if end_drag && number == 2 {
-                    push_pointer(shared, loader_drag::WM_ENDDRAG, x, (dh as i32 - 1) - y, 1);
-                }
-            }
+            Event::MouseMotion { x, y, .. } => return self.on_mouse_motion(shared, dh, x, y),
+            Event::MouseButtonDown { mouse_btn, clicks, x, y, .. } => return self.on_mouse_down(shared, dh, mouse_btn, clicks, x, y),
+            Event::MouseButtonUp { mouse_btn, x, y, .. } => return self.on_mouse_up(shared, dh, mouse_btn, x, y),
             // The wheel: WM_VSCROLL SB_LINEUP / SB_LINEDOWN, WHEEL_LINES a
             // notch, to the window under the pointer when it is read.
             Event::MouseWheel { y, integer_y, direction, mouse_x, mouse_y, .. } => {
@@ -2793,6 +2475,369 @@ impl SdlRenderer {
                 }
             }
             _ => {}
+        }
+        true
+    }
+
+    /// The desktop window's own events (`Event::Window`). Whether the session goes on, as [`Self::handle_sdl_event`].
+    fn on_window_event(&mut self, shared: &Arc<SharedState>, win_event: sdl3::event::WindowEvent) -> bool {
+        use sdl3::event::WindowEvent;
+        match win_event {
+            WindowEvent::CloseRequested => return false,
+            WindowEvent::Resized(w, h) => {
+                // The window's points as pels (ADR-0159 addendum).
+                let density = match &self.host { Host::Local(l) => l.desktop.window().pixel_density(), Host::Remote(_) => 1.0 };
+                let k = super::scale::points_per_pel(super::scale::active_dp(), density);
+                let (w, h) = super::scale::to_pels(w.max(1) as u32, h.max(1) as u32, k);
+                // Only the view of the desktop changes: PM windows
+                // keep their size and position, as on an OS/2
+                // desktop. (Positions count from the bottom edge, so
+                // a change of height moves them on the screen.)
+                self.resize_desktop(w, h);
+                self.force_full = true;
+            }
+            WindowEvent::Exposed => {
+                // Re-upload everything: the host discarded our pixels.
+                self.force_full = true;
+                self.composite_and_present(shared);
+            }
+            WindowEvent::FocusGained => {
+                // The user may have copied something in another program.
+                self.sync_host_clipboard(shared);
+            }
+            _ => {}
+        }
+        true
+    }
+
+    /// The pointer moved (`Event::MouseMotion`): drags, resizes, menus, hovering. Whether the session goes on, as [`Self::handle_sdl_event`].
+    fn on_mouse_motion(&mut self, shared: &Arc<SharedState>, dh: u32, x: f32, y: f32) -> bool {
+        // SDL3 reports float pixels; PM works in whole pels.
+        let (x, y) = (x as i32, y as i32);
+        // A drag (DrgDrag) takes the pointer; before it starts, the
+        // drag button held and moved far enough posts WM_BEGINDRAG.
+        let pm = (x, (dh as i32 - 1) - y);
+        if shared.drag_channel.active() {
+            shared.drag_channel.moved(pm);
+            return true;
+        }
+        shared.drag_channel.moved(pm);
+        if let Some(p) = self.drag_press.as_mut()
+            && !p.fired
+            && ((pm.0 - p.x).abs() >= loader_drag::DRAG_THRESHOLD || (pm.1 - p.y).abs() >= loader_drag::DRAG_THRESHOLD)
+        {
+            p.fired = true;
+            if let Some((hwnd, lx, ly)) = p.target {
+                shared.drag_channel.arm(loader_drag::DRAG_BUTTON, pm);
+                let mp1 = ((lx as u32) & 0xFFFF) | ((ly as u32 & 0xFFFF) << 16);
+                push_input(shared, hwnd, loader_drag::WM_BEGINDRAG, mp1, 1);
+            }
+        }
+        // A pop-up menu takes the pointer: the item under it lights up.
+        if let Some(p) = self.popup.as_mut() {
+            self.overlay_changed |= p.hover(x, y);
+            self.popup_selection(shared);
+            return true;
+        }
+        // The VIO window's own drags (marking, a scroll-bar thumb).
+        if let Some(vio) = self.vio.as_mut() && vio.dragging() {
+            vio.drag_to(shared, x, (dh as i32 - 1) - y);
+            vio.update(shared);
+            return true;
+        }
+        // VDR-C5: if a resize is active, update window geometry.
+        if let Some(ref rs) = self.resize_state {
+            let hwnd = rs.hwnd;
+            let orig = (rs.orig_x, rs.orig_y, rs.orig_cx, rs.orig_cy);
+            let (dx, dy) = (x - rs.press_x, y - rs.press_y);
+            let edge = rs.edge;
+            let mut wm = shared.window_mgr.lock_or_recover();
+            // The VIO frame shows at most its whole screen.
+            let is_vio = wm.vio_frame == hwnd;
+            let rect = resized_rect(orig, edge, dx, dy, |cx, cy| {
+                wm.vio_clamp_size(hwnd, cx, cy).unwrap_or((cx.max(MIN_RESIZE), cy.max(MIN_RESIZE)))
+            });
+            if !is_vio {
+                // A PM frame: the size is applied with its layout
+                // and WM_SIZE once per frame, and shown when the
+                // program has repainted (apply_live_resize).
+                wm.mark_dirty(hwnd);
+                drop(wm);
+                if let Some(rs) = self.resize_state.as_mut() { rs.target = Some(rect); }
+                return true;
+            }
+            wm.mark_dirty(hwnd); // VDR-B4
+            if let Some(win) = wm.get_window_mut(hwnd) {
+                (win.x, win.y, win.cx, win.cy) = rect;
+            }
+            if is_vio {
+                // Lay the VIO window out at once: its view and
+                // scroll bars follow the drag.
+                let (scx, scy) = wm.layout_frame(hwnd);
+                wm.resize_surface(hwnd, scx, scy);
+                drop(wm);
+                if let Some(vio) = self.vio.as_mut() { vio.update(shared); }
+            }
+        // VDR-D3: if a drag is active, move the window.
+        } else if let Some(ds) = self.drag_state.as_mut() {
+            ds.moved = true;
+            let hwnd = ds.hwnd;
+            let anchor_x = ds.anchor_x;
+            let anchor_y_sdl = ds.anchor_y_sdl;
+            let mut wm = shared.window_mgr.lock_or_recover();
+            let cy = wm.get_window(hwnd).map_or(0, |w| w.cy);
+            let new_top_y_sdl = y - anchor_y_sdl;
+            wm.move_frame(hwnd, x - anchor_x, dh as i32 - new_top_y_sdl - cy);
+        } else {
+            // The capture window, a built-in control held with
+            // button 1 (a text control extends its selection) or the
+            // window under the pointer when the move is read.
+            push_pointer(shared, WM_MOUSEMOVE, x, (dh as i32 - 1) - y, 0);
+        }
+        true
+    }
+
+    /// A button went down (`Event::MouseButtonDown`): menus, chrome, activation, clicks. Whether the session goes on, as [`Self::handle_sdl_event`].
+    fn on_mouse_down(&mut self, shared: &Arc<SharedState>, dh: u32, mouse_btn: sdl3::mouse::MouseButton, clicks: u8, x: f32, y: f32) -> bool {
+        // SDL3 reports float pixels; PM works in whole pels.
+        let (x, y) = (x as i32, y as i32);
+        let os2_y = (dh as i32 - 1) - y;
+        // No clicks reach windows while a drag runs.
+        if shared.drag_channel.active() {
+            return true;
+        }
+        if mouse_btn == sdl3::mouse::MouseButton::Right {
+            shared.drag_channel.reset_if_idle();
+            let target = shared.window_mgr.lock_or_recover().window_under(x, os2_y);
+            self.drag_press = Some(DragPress { x, y: os2_y, target, fired: false });
+        }
+        // An open pop-up menu takes the click.
+        if self.popup.is_some()
+            && let Some(keep_running) = self.popup_press(shared, mouse_btn, clicks, x, y) {
+            return keep_running;
+        }
+        // A click ends a keyboard move or size where the frame is
+        // (Warpine's choice: PM lets the mouse take the tracking over).
+        self.end_frame_track(shared);
+        // VDR-D6: captured window overrides hit-test.
+        let capture = shared.window_mgr.lock_or_recover().capture_hwnd;
+        let target = if capture != 0 {
+            Some(capture)
+        } else {
+            let wm = shared.window_mgr.lock_or_recover();
+            wm.z_hit_test(x, os2_y)
+        };
+        if let Some(hwnd) = target {
+            // The owner of a modal dialog is disabled: it takes no
+            // clicks, cannot be activated, moved or resized.
+            if clicks_blocked(shared, hwnd) {
+                return true;
+            }
+            // VDR-D2/C3/C4: chrome hit-testing (title bar + buttons).
+            let (chrome_hit, state) = {
+                let wm = shared.window_mgr.lock_or_recover();
+                wm.get_window(hwnd).map_or((ChromeHit::None, 0), |win| {
+                    let state = win.style & (WS_MINIMIZED | WS_MAXIMIZED);
+                    (frame_chrome_hit(win.x, win.y, win.cx, win.cy, win.frame_flags, state, x, os2_y),
+                     state)
+                })
+            };
+            // VDR-C5: a sizing-border hit, checked before the client.
+            let resize_edge = if matches!(chrome_hit, ChromeHit::None) {
+                let wm = shared.window_mgr.lock_or_recover();
+                wm.get_window(hwnd).and_then(|win| {
+                    // Minimized and maximized frames are not resized.
+                    if win.style & (WS_MINIMIZED | WS_MAXIMIZED) != 0 { return None; }
+                    resize_hit_test(win.x, win.y, win.cx, win.cy, win.frame_flags, x, os2_y)
+                })
+            } else { None };
+            let is_vio = shared.window_mgr.lock_or_recover().is_vio_window(hwnd);
+            // A click on the client area (or a dialog) is queued and
+            // activates its frame when it is read (ADR-0051); frame
+            // chrome and the VIO window, which have no queue to wait
+            // on, act at once.
+            let to_queue = matches!(chrome_hit, ChromeHit::None) && resize_edge.is_none() && !is_vio;
+            if !to_queue {
+                activate_on_arrival(shared, hwnd);
+            }
+            let double = mouse_btn == sdl3::mouse::MouseButton::Left
+                && button_down_msg(mouse_btn, clicks) == Some(WM_BUTTON1DBLCLK);
+            // System commands from the chrome: MPFROM2SHORT(source, fPointer).
+            let syscommand = |sc: u32, source: u32| push_msg(shared, hwnd, WM_SYSCOMMAND, sc, source | (1 << 16));
+            match chrome_hit {
+                // The VIO window's system commands are carried out
+                // here (it has no message queue to post them to).
+                ChromeHit::Close | ChromeHit::SysMenu if is_vio
+                    && (matches!(chrome_hit, ChromeHit::Close) || double) => {
+                    return self.vio_command(shared, SC_CLOSE);
+                }
+                ChromeHit::SysMenu if is_vio => {
+                    // A single click opens the system menu.
+                    self.open_vio_menu(shared, false);
+                    self.swallow_release = true;
+                }
+                ChromeHit::TitleBar if is_vio && double => {
+                    return self.vio_command(shared, if state != 0 { SC_RESTORE } else { SC_MAXIMIZE });
+                }
+                ChromeHit::Minimize if is_vio => return self.vio_command(shared, SC_MINIMIZE),
+                ChromeHit::Maximize if is_vio => {
+                    let sc = if state & WS_MAXIMIZED != 0 { SC_RESTORE } else { SC_MAXIMIZE };
+                    return self.vio_command(shared, sc);
+                }
+                ChromeHit::Close => {
+                    push_msg(shared, hwnd, WM_CLOSE, 0, 0);
+                }
+                ChromeHit::SysMenu if double => {
+                    // Double click on the system-menu icon: Close.
+                    syscommand(SC_CLOSE, CMDSRC_MENU);
+                }
+                ChromeHit::TitleBar if double => {
+                    // Double click on the title bar (or on a minimized
+                    // frame): restore a minimized or maximized frame,
+                    // maximize any other.
+                    syscommand(if state != 0 { SC_RESTORE } else { SC_MAXIMIZE }, CMDSRC_OTHER);
+                }
+                // A single click on the icon opens the system menu
+                // (its release is not the menu's).
+                ChromeHit::SysMenu => {
+                    self.open_frame_menu(shared, hwnd, false);
+                    self.swallow_release = self.popup.is_some();
+                }
+                // A maximized frame is not dragged, nor a message
+                // box without MB_MOVEABLE.
+                ChromeHit::TitleBar if state & WS_MAXIMIZED != 0
+                    || shared.window_mgr.lock_or_recover().get_window(hwnd).is_some_and(|w| w.immovable) => {}
+                ChromeHit::Minimize => {
+                    // VDR-C4: post WM_SYSCOMMAND(SC_MINIMIZE) to the client.
+                    syscommand(SC_MINIMIZE, CMDSRC_MENU);
+                }
+                ChromeHit::Hide => {
+                    // FCF_HIDEBUTTON: WM_SYSCOMMAND(SC_HIDE) to the client.
+                    syscommand(SC_HIDE, CMDSRC_MENU);
+                }
+                ChromeHit::Maximize => {
+                    // VDR-C4: WM_SYSCOMMAND(SC_MAXIMIZE) to the client;
+                    // on a maximized frame the button restores it.
+                    let sc = if state & WS_MAXIMIZED != 0 { SC_RESTORE } else { SC_MAXIMIZE };
+                    syscommand(sc, CMDSRC_MENU);
+                }
+                ChromeHit::TitleBar => {
+                    // VDR-D3: start drag — record how far into the title bar the user clicked.
+                    let (anchor_x, dst_top_y) = {
+                        let wm = shared.window_mgr.lock_or_recover();
+                        wm.get_window(hwnd)
+                            .map(|w| (x - w.x, dh as i32 - w.y - w.cy))
+                            .unwrap_or((0, 0))
+                    };
+                    self.drag_state = Some(DragState {
+                        hwnd, anchor_x, anchor_y_sdl: y - dst_top_y,
+                        minimized: state & WS_MINIMIZED != 0, moved: false,
+                    });
+                }
+                ChromeHit::None => {
+                    if let Some(edge) = resize_edge {
+                        let (orig_x, orig_y, orig_cx, orig_cy) = {
+                            let wm = shared.window_mgr.lock_or_recover();
+                            wm.get_window(hwnd)
+                                .map(|w| (w.x, w.y, w.cx, w.cy))
+                                .unwrap_or((0, 0, 0, 0))
+                        };
+                        self.resize_state = Some(ResizeState {
+                            hwnd, edge,
+                            press_x: x, press_y: y,
+                            orig_x, orig_y, orig_cx, orig_cy,
+                            target: None,
+                        });
+                    } else if is_vio && mouse_btn == sdl3::mouse::MouseButton::Left
+                        && let Some(vio) = self.vio.as_mut() && vio.press(shared, x, os2_y) {
+                        // The VIO window's scroll bars, and marking.
+                        vio.update(shared);
+                    } else if let Some(m) = button_down_msg(mouse_btn, clicks) {
+                        // Hit-tested again, and routed to a built-in
+                        // control, when it is read (`take_up_input`).
+                        push_pointer(shared, m, x, os2_y, mouse_mp2(self.key_mods));
+                    }
+                }
+            }
+        }
+        true
+    }
+
+    /// A button went up (`Event::MouseButtonUp`): drags and resizes end, clicks. Whether the session goes on, as [`Self::handle_sdl_event`].
+    fn on_mouse_up(&mut self, shared: &Arc<SharedState>, dh: u32, mouse_btn: sdl3::mouse::MouseButton, x: f32, y: f32) -> bool {
+        // SDL3 reports float pixels; PM works in whole pels.
+        let (x, y) = (x as i32, y as i32);
+        let left = mouse_btn == sdl3::mouse::MouseButton::Left;
+        // A drag takes the release of a button (the drop).
+        let number = match mouse_btn {
+            sdl3::mouse::MouseButton::Left => 1,
+            sdl3::mouse::MouseButton::Right => 2,
+            sdl3::mouse::MouseButton::Middle => 3,
+            _ => 0,
+        };
+        // Button 2 coming up without having started a drag is the
+        // context-menu gesture (WM_CONTEXTMENU after WM_BUTTON2UP).
+        let context_click = number == 2 && self.drag_press.as_ref().is_some_and(|p| !p.fired);
+        // Button 2 coming up after WM_BEGINDRAG, with no drag
+        // (DrgDrag) running, ends the gesture: WM_ENDDRAG.
+        let end_drag = number == 2 && self.drag_press.as_ref().is_some_and(|p| p.fired && p.target.is_some());
+        if number == 2 { self.drag_press = None; }
+        if number != 0 && shared.drag_channel.released(number, (x, (dh as i32 - 1) - y)) {
+            return true;
+        }
+        // A pop-up menu chooses the item the button comes up over.
+        if (1..=3).contains(&number) && self.popup_buttons & (1 << (number - 1)) != 0
+            && let Some(p) = self.popup.as_mut() && p.is_pressed() {
+            let action = p.release(x, y);
+            return self.popup_action(shared, action, true);
+        }
+        // The release of a click that closed a pop-up menu.
+        if std::mem::take(&mut self.swallow_release) {
+            return true;
+        }
+        if left && let Some(vio) = self.vio.as_mut() && vio.release() {
+            vio.update(shared);
+            return true;
+        }
+        // VDR-C5: end resize on button release: the last size the
+        // pointer asked for is applied, and shown once repainted.
+        if let Some(rs) = self.resize_state.take() {
+            let rect = rs.target.or_else(|| {
+                shared.window_mgr.lock_or_recover().get_window(rs.hwnd).map(|w| (w.x, w.y, w.cx, w.cy))
+            });
+            if let Some(rect) = rect {
+                self.apply_resize(shared, rs.hwnd, rect);
+            }
+            self.composite_and_present(shared);
+            return true;
+        }
+        // VDR-D3: end drag on button release, regardless of which button.
+        if let Some(ds) = self.drag_state.take() {
+            // A minimized frame clicked, not dragged: its system menu.
+            if left && ds.minimized && !ds.moved {
+                self.open_frame_menu(shared, ds.hwnd, false);
+            }
+            // Trigger one final composite to show the window at its resting position.
+            self.composite_and_present(shared);
+            return true;
+        }
+        // The capture window, the built-in control held with button 1
+        // (it pops up, and is clicked only over itself) or the window
+        // under the pointer, when the release is read.
+        let msg = match mouse_btn {
+            sdl3::mouse::MouseButton::Left   => Some(WM_BUTTON1UP),
+            sdl3::mouse::MouseButton::Right  => Some(WM_BUTTON2UP),
+            sdl3::mouse::MouseButton::Middle => Some(WM_BUTTON3UP),
+            _ => None,
+        };
+        if let Some(m) = msg {
+            push_pointer(shared, m, x, (dh as i32 - 1) - y, mouse_mp2(self.key_mods));
+        }
+        if context_click {
+            push_pointer(shared, loader_input::WM_CONTEXTMENU, x, (dh as i32 - 1) - y, 1);
+        }
+        if end_drag && number == 2 {
+            push_pointer(shared, loader_drag::WM_ENDDRAG, x, (dh as i32 - 1) - y, 1);
         }
         true
     }
