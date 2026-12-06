@@ -568,6 +568,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             25 => "WrpBusReplyError",
             26 => "WrpBusSetWindow",
             27 => "WrpBusFreeAny",
+            28 => "WrpBusQueryCallerAccess",
             _ => "?",
         },
 

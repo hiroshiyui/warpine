@@ -101,6 +101,9 @@ BOOL wrp_wps_drop_params( const char *params, const char *file, char *out, ULONG
 /* Start program object `prog` with `file` (as if dropped on it); the
  * running program's HAPP, or NULLHANDLE (wppgm.c). */
 HAPP wrp_wps_start_with_file( WPObject *prog, const char *file );
+/* The program associated with file `name` by name filters alone, its
+ * .TYPE ignored (wpdataf.c; ADR-0167 step 3); NULL when none. */
+WPObject *wrp_wps_program_by_name( const char *name );
 /* The DRAGINFO a view drags from record rec (wpfolder.c): every selected
  * record when rec is selected, else rec alone; NULL if none. */
 PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec );

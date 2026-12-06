@@ -28,7 +28,10 @@
  * type) and org.warpine.Notifications (a notification on the desktop),
  * through the skeleton somidl -s bus writes for sdk/include/wrpsvc.idl.
  * A package calling the Shell opens no object, and only files in its own
- * data folder that are no program or script; a notification shows the
+ * data folder or its manifest's grants (ADR-0167 step 3, asked of the bus
+ * by WrpBusQueryCallerAccess) that are no program or script, with the
+ * program their name is associated with when that is in C:\WARPINE\APPS
+ * (a package, or one of Warpine's applications); a notification shows the
  * package that sent it.
  *
  * Requests (Warpine's own format, as src/loader/pmwp_objects.rs writes
@@ -274,25 +277,64 @@ SOM_Scope boolean SOMLINK wrpshl_OpenObject( org_warpine_Shell *somSelf, Environ
     return( ok != 0 );
 }
 
+/* WPSCLS.DLL's helpers for this process (sdk/wps/wpsint.h; Warpine's own). */
+extern HAPP      wrp_wps_start_with_file( WPObject *prog, const char *file );
+extern WPObject *wrp_wps_program_by_name( const char *name );
+
+/* Whether program object prog may open a package's file: a program in
+ * C:\WARPINE\APPS, a package there (it runs under its own manifest) or one
+ * of Warpine's applications (ADR-0167, decision 6). */
+static int program_for_packages( WPObject *prog )
+{
+    static const char apps[] = "C:\\WARPINE\\APPS\\";
+    ULONG             cb = 0;
+    PPROGDETAILS      d;
+    int               ok;
+    if( !prog || !_somIsA( prog, _WPProgram ) || !_wpQueryProgDetails( (WPProgram *)prog, NULL, &cb ) || !cb
+        || !( d = malloc( cb ) ) ) return( 0 );
+    ok = _wpQueryProgDetails( (WPProgram *)prog, d, &cb ) && d->pszExecutable
+         && same_text( d->pszExecutable, apps, sizeof( apps ) - 1 ) && !strstr( d->pszExecutable, ".." );
+    free( d );
+    return( ok );
+}
+
+/* A package's file (ADR-0167 step 3): one its data folder or grants hold,
+ * by their real names (WrpBusQueryCallerAccess), no program or script,
+ * opened by the program its name is associated with (its .TYPE, which the
+ * package could have set, ignored) when that program may open it: 1 when
+ * it started, 0 when not, -1 refused (the exception set). */
+static int open_for_package( Environment *ev, const char *pkg, const char *full )
+{
+    ULONG       access = 0;
+    WPObject   *prog;
+    const char *why = NULL;
+    if( !full[0] ) why = "no such file";
+    else if( runs( full ) ) why = "a package opens no program or script";
+    else if( WrpBusQueryCallerAccess( bus, bus_msg->ulCall, full, &access ) != NO_ERROR || !( access & WRPBUS_ACCESS_READ ) )
+        why = "a package opens only files its grants or data folder hold";
+    else if( !program_for_packages( prog = wrp_wps_program_by_name( full ) ) )
+        why = "no program a package may use opens this file";
+    if( why ) {
+        printf( "wpshell: bus open file %s refused to %s: %s\n", full[0] ? full : "?", pkg, why );
+        fflush( stdout );
+        deny( ev, why );
+        return( -1 );
+    }
+    return( wrp_wps_start_with_file( prog, full ) != NULLHANDLE );
+}
+
 SOM_Scope boolean SOMLINK wrpshl_OpenFile( org_warpine_Shell *somSelf, Environment *ev, string path )
 {
-    char        full[CCHMAXPATH], data[CCHMAXPATH];
+    char        full[CCHMAXPATH];
     const char *pkg = caller_package();
     ULONG       ok = 0;
     (void)somSelf;
     if( DosQueryPathInfo( path, FIL_QUERYFULLNAME, full, sizeof( full ) ) ) full[0] = '\0';
     if( pkg ) {
-        /* Its own data folder only (where Warpine started it), and no
-         * program or script: the shell runs unconfined. */
-        int n = snprintf( data, sizeof( data ), "C:\\WARPINE\\DATA\\%s\\", pkg );
-        if( !full[0] || n <= 0 || ( size_t )n >= sizeof( data ) || !same_text( full, data, strlen( data ) ) || runs( full ) ) {
-            printf( "wpshell: bus open file %s refused to %s\n", full[0] ? full : path, pkg );
-            fflush( stdout );
-            deny( ev, runs( full ) ? "a package opens no program or script" : "a package opens only files in its data folder" );
-            return( FALSE );
-        }
-    }
-    if( full[0] ) ok = open_default( WinQueryObject( full ) );
+        int r = open_for_package( ev, pkg, full );
+        if( r < 0 ) return( FALSE );
+        ok = (ULONG)r;
+    } else if( full[0] ) ok = open_default( WinQueryObject( full ) );
     printf( "wpshell: bus open file %s -> %lu\n", full[0] ? full : path, ok );
     fflush( stdout );
     return( ok != 0 );

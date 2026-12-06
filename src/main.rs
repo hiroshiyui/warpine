@@ -848,6 +848,10 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         own: package.manifest.bus.own.clone(),
         talk: package.manifest.bus.talk.clone(),
         allow: package.manifest.bus.allow.clone(),
+        // Its folders, for Warpine's services to ask about (ADR-0167
+        // step 3: the Shell opens a file for it only within them).
+        grants: bus::proto::Grants { read: package.manifest.permissions.read.clone(),
+                                     write: package.manifest.permissions.write.clone() },
     });
     // Its devices (ADR-0165 addendum): without `sound` it, and every
     // process it starts, plays nothing, as without audio. Warpine has no

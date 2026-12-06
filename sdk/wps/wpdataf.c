@@ -243,6 +243,25 @@ SOM_Scope WPObject *SOMLINK wpdf_wpQueryAssociatedProgram( WPDataFile *somSelf, 
     return( prog );
 }
 
+/* The program associated with file `name` by its name alone (ASSOCFILTER,
+ * as wpQueryAssociatedProgram's second search), whatever .TYPE the file
+ * holds: the Workplace Shell process opens a package's file so (ADR-0167
+ * step 3), as the package could have set the type. Awake, unlocked;
+ * NULL when none. Exported from WPSCLS.DLL for WPSHELL (Warpine's own). */
+WPObject *wrp_wps_program_by_name( const char *name )
+{
+    struct assoc_search s;
+    char                match[CCHMAXPATH];
+    WPObject           *prog;
+    const char         *base = strrchr( name, '\\' );
+    s.types = NULL;
+    s.name = base ? base + 1 : name;
+    s.match = match;
+    s.cb = sizeof( match );
+    if( ( prog = each_program( program_by_filter, &s ) ) != NULL ) _wpUnlockObject( prog );
+    return( prog );
+}
+
 /* OPEN_RUNNING: the associated program started with the file; without
  * one, the Settings notebook. A package (.WAP, ADR-0165) runs itself. */
 /* Its own icon; a package's, from its manifest (ADR-0165); else its type's

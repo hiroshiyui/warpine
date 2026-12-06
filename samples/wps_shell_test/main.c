@@ -22,6 +22,14 @@
  *                          for it and fails, the second fails at once,
  *                          and no second one is started
  *
+ *   wps_shell_test buspkg  as a package (org.warpine.tests.shell, read
+ *                          grant C:\DOCS): the Shell's bus services
+ *                          refuse its objects and open its files only in
+ *                          its data folder and grants (ADR-0167 step 3)
+ *   wps_shell_test X.SHTEST
+ *                          the package's program opened with its file
+ *                          type: notes OPENED.X.SHTEST in its data folder
+ *
  * Started as WPSHELL.EXE, it is that broken shell: it notes its start in
  * C:\FAKESHELL.LOG, never serves the pipe, and ends once C:\FAKESHELL.STP
  * exists (or after 60 s).
@@ -145,16 +153,28 @@ static int bus_checks( int package )
         if( rc == NO_ERROR ) WrpBusFreeAny( &result );
         check( "a package opens no object: org.warpine.Shell.Denied",
                rc == ERROR_GEN_FAILURE && strcmp( error, "org.warpine.Shell.Denied" ) == 0 );
-        check( "nor a file outside its data folder",
+        check( "nor a file outside its data folder and grants",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\CONFIG.SYS", &opened ) == ERROR_GEN_FAILURE );
         check( "nor one through .. out of it",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\..\\x.txt", &opened ) == ERROR_GEN_FAILURE );
         make_file( DATA_DIR "\\RUN.CMD", "exit" );
         check( "nor a script in it",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\RUN.CMD", &opened ) == ERROR_GEN_FAILURE );
-        make_file( DATA_DIR "\\NOTE.TXT", "tea" );
-        check( "a file of its own it may",
-               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\NOTE.TXT", &opened ) == NO_ERROR );
+        make_file( DATA_DIR "\\NOTE.SHTEST", "tea" );
+        check( "a file of its own it may, opened by its program",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, DATA_DIR "\\NOTE.SHTEST", &opened ) == NO_ERROR
+               && opened );
+        /* ADR-0167 step 3: its read grant C:\DOCS, which the test filled. */
+        check( "a file under its read grant",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\A.SHTEST", &opened ) == NO_ERROR
+               && opened );
+        check( "not one beside it",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\OTHER\\B.SHTEST", &opened ) == ERROR_GEN_FAILURE );
+        check( "nor one through a host link out of it",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\LINK\\B.SHTEST", &opened )
+               == ERROR_GEN_FAILURE );
+        check( "nor one no program in C:\\WARPINE\\APPS opens",
+               org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\C.ZZZ", &opened ) == ERROR_GEN_FAILURE );
     }
     WrpBusClose( bus );
     printf( "wps_shell_test: done %d/%d\n", passed, total );
@@ -165,6 +185,14 @@ int main( int argc, char **argv )
 {
     HOBJECT h;
     if( ends_with( argv[0], "WPSHELL.EXE" ) ) return( broken_shell() );
+    /* The package's program, started by the Shell with a file of its type
+     * (ADR-0167 step 3): it notes the file in its data folder and ends. */
+    if( argc > 1 && ends_with( argv[1], ".SHTEST" ) ) {
+        char note[CCHMAXPATH + 8];
+        snprintf( note, sizeof( note ), "OPENED.%s", strrchr( argv[1], '\\' ) ? strrchr( argv[1], '\\' ) + 1 : argv[1] );
+        make_file( note, argv[1] );
+        return( 0 );
+    }
     if( argc > 1 && strcmp( argv[1], "bus" ) == 0 ) return( bus_checks( 0 ) );
     if( argc > 1 && strcmp( argv[1], "buspkg" ) == 0 ) return( bus_checks( 1 ) );
     check( "WinRegisterObjectClass", WinRegisterObjectClass( "Memo", "WPSMEMO" ) );

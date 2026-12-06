@@ -135,6 +135,17 @@ APIRET APIENTRY WrpBusReplyError(HBUS hbus, ULONG ulCall, PCSZ pszName, PCSZ psz
 APIRET APIENTRY WrpBusSetWindow(HBUS hbus, HWND hwnd);
 /* Free a value the bus filled in (its blocks and TypeCode) and clear it. */
 APIRET APIENTRY WrpBusFreeAny(struct any *p);
+/* For a program outside packages serving a call ulCall it has not
+ * answered yet (ADR-0167 step 3): what the call's caller may do with file
+ * pszPath, in *pflAccess. A caller outside packages may do both; a
+ * package only within its data folder and the folders its manifest
+ * grants, read or written, compared by their real names on the host
+ * (links followed), never in C:\WARPINE outside its data folder; a file
+ * that does not exist gives 0. ERROR_ACCESS_DENIED to a package,
+ * ERROR_INVALID_PARAMETER for a call not the program's to answer. */
+#define WRPBUS_ACCESS_READ  0x0001
+#define WRPBUS_ACCESS_WRITE 0x0002
+APIRET APIENTRY WrpBusQueryCallerAccess(HBUS hbus, ULONG ulCall, PCSZ pszPath, PULONG pflAccess);
 
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the

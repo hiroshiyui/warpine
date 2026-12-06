@@ -4131,6 +4131,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     std::fs::create_dir(&pkg).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg.join("TEST.EXE")).unwrap();
     std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell\"\nname = \"Shell Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\nicon = \"utilities-terminal\"\n\
+                                    [permissions]\nread = [\"C:\\\\DOCS\"]\n\
                                     [file-types]\nextensions = [\"SHTEST\"]\ntypes = [\"Shell Test Data\"]\n").unwrap();
     let apps = home.join("warpine/drive_c/WARPINE/APPS");
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(apps.join("Shell.wap")).output().expect("wap build");
@@ -4158,13 +4159,29 @@ fn workplace_shell_process_carries_out_object_calls() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 16/16"), "{text}\n{}", String::from_utf8_lossy(&out.stderr));
     // The shell's bus services (ADR-0166, step 4): for a program, then for
-    // the package in APPS, which the Shell holds to its data folder.
+    // the package in APPS, which the Shell holds to its data folder and its
+    // read grant C:\DOCS (ADR-0167 step 3): a file there, but not one
+    // beside it, nor one through a host link out of it, nor one no
+    // program in C:\WARPINE\APPS opens.
+    let drive_c = home.join("warpine/drive_c");
+    for d in ["DOCS", "OTHER"] { std::fs::create_dir_all(drive_c.join(d)).unwrap(); }
+    for f in ["DOCS/A.SHTEST", "DOCS/C.ZZZ", "OTHER/B.SHTEST"] { std::fs::write(drive_c.join(f), "x").unwrap(); }
+    std::os::unix::fs::symlink(drive_c.join("OTHER"), drive_c.join("DOCS/LINK")).unwrap();
     let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 7/7"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 11/11"), "buspkg:\n{text}");
+    // Its program, started by the Shell with each file it opened, noted
+    // them in its data folder.
+    let data = drive_c.join("WARPINE/DATA/org.warpine.tests.shell");
+    let noted = (0..100).any(|_| {
+        if ["OPENED.A.SHTEST", "OPENED.NOTE.SHTEST"].iter().all(|f| data.join(f).exists()) { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        false
+    });
+    assert!(noted, "the package's program was not started with its files");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
@@ -4173,7 +4190,9 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "bus notify 'Shell test': from a program", "bus open object <WP_DESKTOP> -> ", "bus open object <WRP_NO_SUCH_OBJECT> -> 0",
                  "bus notify 'Shell test (org.warpine.tests.shell)': from a package",
                  "bus open object <WP_DESKTOP> refused to org.warpine.tests.shell", "CONFIG.SYS refused to org.warpine.tests.shell",
-                 "RUN.CMD refused to org.warpine.tests.shell", "NOTE.TXT -> ", "wpshell: stopped"] {
+                 "RUN.CMD refused to org.warpine.tests.shell", "NOTE.SHTEST -> 1", "A.SHTEST -> 1",
+                 "OTHER\\B.SHTEST refused to org.warpine.tests.shell", "LINK\\B.SHTEST refused to org.warpine.tests.shell",
+                 "C.ZZZ refused to org.warpine.tests.shell", "wpshell: stopped"] {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));

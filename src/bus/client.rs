@@ -106,6 +106,8 @@ pub enum Outcome {
     Done(u32),
     /// A call's reply or error.
     Answer(Delivery),
+    /// The answer to `QueryCaller`: the caller's package and grants.
+    Caller { package: String, grants: proto::Grants },
     /// No answer in time.
     TimedOut,
     /// The bus is gone.
@@ -237,6 +239,10 @@ impl BusLink {
                     ServerMsg::Deliver(d) => {
                         if inner.inbox.len() < MAX_INBOX { inner.inbox.push_back(d); true } else { false }
                     }
+                    ServerMsg::Caller { serial, package, grants } => {
+                        if inner.waiting.contains(&serial) { inner.answers.insert(serial, Outcome::Caller { package, grants }); }
+                        false
+                    }
                     ServerMsg::Welcome { .. } => false,
                 };
                 drop(inner);
@@ -304,6 +310,18 @@ impl BusLink {
         match (outcome, fd) {
             (Outcome::Done(proto::DONE_OK), Some(fd)) => Ok(fd),
             (o, _) => Err(std::io::Error::other(format!("no link from the bus: {o:?}"))),
+        }
+    }
+
+    /// Who made call `call`, which this link was delivered and has not
+    /// answered (ADR-0167 step 3): its package (empty outside packages)
+    /// and grants, or the outcome that stood in (the broker's
+    /// `DONE_DENIED` to a package, `DONE_INVALID` for a call not its to
+    /// answer).
+    pub fn query_caller(&self, call: u32) -> Result<(String, proto::Grants), Box<Outcome>> {
+        match self.exchange(|serial| ClientMsg::QueryCaller { serial, call }, REQUEST_TIMEOUT, &never) {
+            Outcome::Caller { package, grants } => Ok((package, grants)),
+            o => Err(Box::new(o)),
         }
     }
 
@@ -497,7 +515,7 @@ mod tests {
         // test binary) and rewrite the address if this ran before `run` binds.
         let mut parent = None;
         for _ in 0..500 {
-            let policy = Policy { package: "org.example.pkg".into(), own: vec![], talk: vec![], allow: vec![] };
+            let policy = Policy { package: "org.example.pkg".into(), own: vec![], talk: vec![], allow: vec![], grants: Default::default() };
             if let Ok(l) = BusLink::join_with(dir.path(), Some(policy)) { parent = Some(l); break; }
             std::thread::sleep(START_POLL);
         }

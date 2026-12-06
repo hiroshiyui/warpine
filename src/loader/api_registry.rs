@@ -970,6 +970,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.wrp_bus_api(26, &a) },
     ApiEntry { ordinal: WARPINE_BASE + 27, module: "WARPINE", name: "WrpBusFreeAny", argc: 1,
                handler: |l,_v,_i,a| l.wrp_bus_api(27, &a) },
+    ApiEntry { ordinal: WARPINE_BASE + 28, module: "WARPINE", name: "WrpBusQueryCallerAccess", argc: 4,
+               handler: |l,_v,_i,a| l.wrp_bus_api(28, &a) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

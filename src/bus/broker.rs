@@ -400,6 +400,19 @@ impl Broker {
                     }
                 }
             }
+            // ADR-0167 step 3: a service outside packages asks about the
+            // caller of a call it was delivered and has not answered.
+            (Some(_), ClientMsg::QueryCaller { serial, call }) => {
+                let callee_of_call = self.pending.get(&call).filter(|p| p.callee == id).map(|p| p.caller);
+                match callee_of_call {
+                    _ if self.policy(id).is_some() => fx.send.push(done(serial, proto::DONE_DENIED)),
+                    None => fx.send.push(done(serial, proto::DONE_INVALID)),
+                    Some(caller) => {
+                        let (package, grants) = self.policy(caller).map(|p| (p.package.clone(), p.grants.clone())).unwrap_or_default();
+                        fx.send.push((id, ServerMsg::Caller { serial, package, grants }));
+                    }
+                }
+            }
             (Some(_), ClientMsg::Reply { call, args }) => self.answer(id, call, Kind::Reply, String::new(), args, &mut fx),
             (Some(_), ClientMsg::Error { call, name, text }) => {
                 let name = if proto::valid_interface(&name) { name } else { "org.warpine.Error.Failed".into() };
@@ -498,7 +511,7 @@ mod tests {
 
     fn package(id: &str, talk: &[&str], allow: &[&str]) -> Option<Policy> {
         Some(Policy { package: id.into(), own: vec![], talk: talk.iter().map(|s| s.to_string()).collect(),
-                      allow: allow.iter().map(|s| s.to_string()).collect() })
+                      allow: allow.iter().map(|s| s.to_string()).collect(), grants: Default::default() })
     }
 
     fn call(dest: &str) -> ClientMsg {
@@ -551,6 +564,40 @@ mod tests {
         assert_eq!(code(&b.handle(3, ClientMsg::Unsubscribe { serial: 1, sender: "org.example.src".into(),
                                                              interface: "org.example.Events".into(), member: "Other".into() })), proto::DONE_OK);
         assert_eq!(to(b.handle(1, emit("Other"))), vec![2]);
+    }
+
+    /// ADR-0167 step 3: a service outside packages learns a call's
+    /// caller's package and grants, only for a call it holds unanswered; a
+    /// package serving others learns nothing more than the ID.
+    #[test]
+    fn a_service_asks_who_called_it() {
+        let mut b = Broker::new();
+        let mut pkg = package("org.example.app", &["org.warpine.Shell", "org.example.svc"], &[]).unwrap();
+        pkg.grants = proto::Grants { read: vec!["C:\\DOCS".into()], write: vec!["C:\\OUT".into()] };
+        hello(&mut b, 1, Some(pkg.clone()));
+        hello(&mut b, 2, None);
+        hello(&mut b, 3, package("org.example.svc", &[], &["org.example.app"]));
+        hello(&mut b, 4, None);
+        assert_eq!(code(&b.handle(2, ClientMsg::RequestName { serial: 1, name: "org.warpine.Shell".into() })), proto::DONE_OK);
+        assert_eq!(code(&b.handle(3, ClientMsg::RequestName { serial: 1, name: "org.example.svc".into() })), proto::DONE_OK);
+        let fx = b.handle(1, call("org.warpine.Shell"));
+        let [(2, ServerMsg::Deliver(d))] = fx.send.as_slice() else { panic!("{fx:?}") };
+        let fx = b.handle(2, ClientMsg::QueryCaller { serial: 7, call: d.serial });
+        assert_eq!(fx.send, vec![(2, ServerMsg::Caller { serial: 7, package: "org.example.app".into(), grants: pkg.grants.clone() })]);
+        assert_eq!(code(&b.handle(4, ClientMsg::QueryCaller { serial: 8, call: d.serial })), proto::DONE_INVALID, "not its call");
+        assert_eq!(code(&b.handle(2, ClientMsg::QueryCaller { serial: 9, call: d.serial + 100 })), proto::DONE_INVALID, "no such call");
+        b.handle(2, ClientMsg::Reply { call: d.serial, args: long(1) });
+        assert_eq!(code(&b.handle(2, ClientMsg::QueryCaller { serial: 10, call: d.serial })), proto::DONE_INVALID, "answered");
+        // A package serving another gets no grants.
+        let fx = b.handle(1, call("org.example.svc"));
+        let [(3, ServerMsg::Deliver(d))] = fx.send.as_slice() else { panic!("{fx:?}") };
+        assert_eq!(d.package, "org.example.app");
+        assert_eq!(code(&b.handle(3, ClientMsg::QueryCaller { serial: 11, call: d.serial })), proto::DONE_DENIED);
+        // A caller outside packages: no package, no grants.
+        let fx = b.handle(4, call("org.warpine.Shell"));
+        let [(2, ServerMsg::Deliver(d))] = fx.send.as_slice() else { panic!("{fx:?}") };
+        let fx = b.handle(2, ClientMsg::QueryCaller { serial: 12, call: d.serial });
+        assert_eq!(fx.send, vec![(2, ServerMsg::Caller { serial: 12, package: String::new(), grants: proto::Grants::default() })]);
     }
 
     #[test]

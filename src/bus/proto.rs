@@ -92,10 +92,28 @@ pub struct Policy {
     pub talk: Vec<String>,
     /// The packages that may call it (IDs, `prefix.*` for those below).
     pub allow: Vec<String>,
+    /// Its manifest's folders (ADR-0167 step 3), which Warpine's services
+    /// learn through `QueryCaller`.
+    pub grants: Grants,
+}
+
+/// A package's folder grants (ADR-0167, decision 5): OS/2 paths as its
+/// manifest's `[permissions]` lists them; its data folder,
+/// `C:\WARPINE\DATA\<ID>`, follows from its ID.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Grants {
+    pub read: Vec<String>,
+    pub write: Vec<String>,
 }
 
 /// The most names in one of a policy's lists.
 pub const MAX_POLICY_NAMES: usize = 64;
+/// The longest granted folder, or path asked about (an OS/2 path:
+/// `CCHMAXPATH`).
+pub const MAX_GRANT_PATH: usize = 260;
+/// The most folders in one of a package's grant lists (a manifest's
+/// arrays hold at most 256 strings).
+pub const MAX_GRANTS: usize = 256;
 
 /// From a client to the broker.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,6 +141,11 @@ pub enum ClientMsg {
     /// answered with `Done` carrying the link's other end as a descriptor,
     /// bound to this client's policy whatever its `Hello` says.
     NewLink { serial: u32 },
+    /// The package and grants of the caller of call `call`, which this
+    /// client was delivered and has not answered (ADR-0167 step 3):
+    /// answered with `Caller`, or `Done` with an error code. Only for a
+    /// client outside packages (Warpine's own services).
+    QueryCaller { serial: u32, call: u32 },
 }
 
 /// From the broker to a client.
@@ -135,6 +158,9 @@ pub enum ServerMsg {
     /// How request `serial` went: [`DONE_OK`] or an error code.
     Done { serial: u32, code: u32 },
     Deliver(Delivery),
+    /// The answer to `QueryCaller`: the caller's package (empty, and no
+    /// grants, outside packages).
+    Caller { serial: u32, package: String, grants: Grants },
 }
 
 // The codes of `Done`.
@@ -195,9 +221,11 @@ mod tag {
     pub const REPLY: u8 = 8;
     pub const ERROR: u8 = 9;
     pub const NEW_LINK: u8 = 10;
+    pub const QUERY_CALLER: u8 = 11;
     pub const WELCOME: u8 = 101;
     pub const DONE: u8 = 102;
     pub const DELIVER: u8 = 103;
+    pub const CALLER: u8 = 104;
     pub const LAUNCH_START: u8 = 201;
     pub const LAUNCH_RESULT: u8 = 202;
 }
@@ -211,6 +239,8 @@ impl Writer {
     fn text(&mut self, s: &str) { self.bytes(s.as_bytes()); }
     fn bytes(&mut self, b: &[u8]) { self.u32(b.len() as u32); self.0.extend_from_slice(b); }
     fn args(&mut self, a: &Args) { self.bytes(&a.signature); self.bytes(&a.body); }
+    fn list(&mut self, list: &[String]) { self.u32(list.len() as u32); for n in list { self.text(n); } }
+    fn grants(&mut self, g: &Grants) { self.list(&g.read); self.list(&g.write); }
 }
 
 /// Why a packet was refused.
@@ -253,6 +283,15 @@ impl<'a> Reader<'a> {
         let body = self.bytes(MAX_BODY)?.to_vec();
         Ok(Args { signature, body })
     }
+    /// A list of at most `items` texts of at most `max` bytes.
+    fn list(&mut self, items: usize, max: usize) -> Result<Vec<String>, DecodeError> {
+        let n = self.u32()? as usize;
+        if n > items { return Err(DecodeError("a policy list too long")); }
+        (0..n).map(|_| self.text(max)).collect()
+    }
+    fn grants(&mut self) -> Result<Grants, DecodeError> {
+        Ok(Grants { read: self.list(MAX_GRANTS, MAX_GRANT_PATH)?, write: self.list(MAX_GRANTS, MAX_GRANT_PATH)? })
+    }
     fn end(&self) -> Result<(), DecodeError> {
         if self.at == self.b.len() { Ok(()) } else { Err(DecodeError("bytes left over")) }
     }
@@ -270,10 +309,8 @@ impl ClientMsg {
                     Some(p) => {
                         w.0.push(1);
                         w.text(&p.package);
-                        for list in [&p.own, &p.talk, &p.allow] {
-                            w.u32(list.len() as u32);
-                            for n in list { w.text(n); }
-                        }
+                        for list in [&p.own, &p.talk, &p.allow] { w.list(list); }
+                        w.grants(&p.grants);
                     }
                 }
             }
@@ -295,6 +332,7 @@ impl ClientMsg {
             ClientMsg::Reply { call, args } => { w = Writer::new(tag::REPLY); w.u32(*call); w.args(args); }
             ClientMsg::Error { call, name, text } => { w = Writer::new(tag::ERROR); w.u32(*call); w.text(name); w.text(text); }
             ClientMsg::NewLink { serial } => { w = Writer::new(tag::NEW_LINK); w.u32(*serial); }
+            ClientMsg::QueryCaller { serial, call } => { w = Writer::new(tag::QUERY_CALLER); w.u32(*serial); w.u32(*call); }
         }
         w.0
     }
@@ -308,14 +346,9 @@ impl ClientMsg {
                     0 => None,
                     1 => {
                         let package = r.name()?;
-                        let mut lists = [Vec::new(), Vec::new(), Vec::new()];
-                        for list in &mut lists {
-                            let n = r.u32()? as usize;
-                            if n > MAX_POLICY_NAMES { return Err(DecodeError("a policy list too long")); }
-                            for _ in 0..n { list.push(r.name()?); }
-                        }
-                        let [own, talk, allow] = lists;
-                        Some(Policy { package, own, talk, allow })
+                        let (own, talk, allow) = (r.list(MAX_POLICY_NAMES, MAX_NAME)?, r.list(MAX_POLICY_NAMES, MAX_NAME)?,
+                                                  r.list(MAX_POLICY_NAMES, MAX_NAME)?);
+                        Some(Policy { package, own, talk, allow, grants: r.grants()? })
                     }
                     _ => return Err(DecodeError("a bad policy flag")),
                 };
@@ -334,6 +367,7 @@ impl ClientMsg {
             tag::REPLY => ClientMsg::Reply { call: r.u32()?, args: r.args()? },
             tag::ERROR => ClientMsg::Error { call: r.u32()?, name: r.name()?, text: r.text(MAX_ERROR_TEXT)? },
             tag::NEW_LINK => ClientMsg::NewLink { serial: r.u32()? },
+            tag::QUERY_CALLER => ClientMsg::QueryCaller { serial: r.u32()?, call: r.u32()? },
             _ => return Err(DecodeError("an unknown message")),
         };
         r.end()?;
@@ -356,6 +390,9 @@ impl ServerMsg {
                 for s in [&d.sender, &d.path, &d.interface, &d.member, &d.error, &d.package] { w.text(s); }
                 w.args(&d.args);
             }
+            ServerMsg::Caller { serial, package, grants } => {
+                w = Writer::new(tag::CALLER); w.u32(*serial); w.text(package); w.grants(grants);
+            }
         }
         w.0
     }
@@ -373,6 +410,7 @@ impl ServerMsg {
                     member: r.name()?, error: r.name()?, package: r.name()?, args: r.args()?,
                 })
             }
+            tag::CALLER => ServerMsg::Caller { serial: r.u32()?, package: r.name()?, grants: r.grants()? },
             _ => return Err(DecodeError("an unknown message")),
         };
         r.end()?;
@@ -445,7 +483,8 @@ mod tests {
         let args = Args { signature: vec![6], body: 7u32.to_le_bytes().to_vec() };
         assert!(args.well_formed());
         let policy = Policy { package: "org.example.app".into(), own: vec!["org.example.app.viewer".into()],
-                              talk: vec!["org.warpine.Shell".into()], allow: vec!["org.example.*".into()] };
+                              talk: vec!["org.warpine.Shell".into()], allow: vec!["org.example.*".into()],
+                              grants: Grants { read: vec!["C:\\DOCS".into()], write: vec!["D:\\OUT".into(), "E:".into()] } };
         for m in [ClientMsg::Hello { version: 1, policy: None },
                   ClientMsg::Hello { version: 1, policy: Some(policy) },
                   ClientMsg::RequestName { serial: 2, name: "org.example.app".into() },
@@ -455,9 +494,17 @@ mod tests {
                   ClientMsg::Emit { path: "/a/b".into(), interface: "org.x.Y".into(), member: "Z".into(), args: Args::none() },
                   ClientMsg::Reply { call: 9, args: args.clone() },
                   ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() },
-                  ClientMsg::NewLink { serial: 11 }] {
+                  ClientMsg::NewLink { serial: 11 },
+                  ClientMsg::QueryCaller { serial: 12, call: 9 }] {
             assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));
         }
+        let c = ServerMsg::Caller { serial: 12, package: "org.example.app".into(),
+                                    grants: Grants { read: vec!["C:\\DOCS".into()], write: Vec::new() } };
+        assert_eq!(ServerMsg::decode(&c.encode()), Ok(c));
+        // A granted folder longer than an OS/2 path is refused.
+        let long_grant = ServerMsg::Caller { serial: 1, package: String::new(),
+                                             grants: Grants { read: vec!["C:\\".to_string() + &"x".repeat(MAX_GRANT_PATH)], write: Vec::new() } };
+        assert!(ServerMsg::decode(&long_grant.encode()).is_err(), "a grant too long");
         let d = ServerMsg::Deliver(Delivery { kind: Kind::Signal, serial: 0, sender: ":3".into(), path: "/".into(),
                                               interface: "org.x.Y".into(), member: "Z".into(), error: String::new(),
                                               package: "org.example.app".into(), args });

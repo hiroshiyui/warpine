@@ -413,6 +413,35 @@ pub fn kept_from_package(id: &str) -> String {
     format!("{SYSTEM_FOLDER};{WARPINE_FOLDER};{GUEST_HIDDEN_MARK}C:\\{DATA_FOLDER};{GUEST_WRITABLE_MARK}C:\\{DATA_FOLDER}\\{id}")
 }
 
+/// What package `id` may do with file `path` that the Workplace Shell is
+/// asked to open for it (ADR-0167 step 3, `WrpBusQueryCallerAccess`):
+/// `WRPBUS_ACCESS_READ` and `_WRITE` flags. Within its data folder both;
+/// within a write grant both, a read grant reading; nothing elsewhere in
+/// `C:\WARPINE` (other packages' data, Warpine's programs), and only
+/// reading in `C:\OS2` and `CONFIG.SYS`, which the drives keep from it. Every
+/// folder and the file are compared by their real host names (links
+/// followed, `std::fs::canonicalize`), so neither `..` nor a host link in a
+/// granted folder leads out of it; a file that does not exist gives 0.
+/// `resolve` maps an OS/2 path to its host path (the drive manager's
+/// lock held only while it runs: the comparison reads the host's folders).
+pub fn package_access(resolve: &dyn Fn(&str) -> Option<std::path::PathBuf>, id: &str, read: &[String], write: &[String],
+                      path: &str) -> u32 {
+    use super::bus_api::{WRPBUS_ACCESS_READ as READ, WRPBUS_ACCESS_WRITE as WRITE};
+    let real = |os2: &str| {
+        let os2 = if os2.len() == 2 { format!("{os2}\\") } else { os2.to_string() };
+        resolve(&os2).and_then(|h| std::fs::canonicalize(h).ok())
+    };
+    let Some(file) = real(path) else { return 0 };
+    let within = |os2: &str| real(os2).is_some_and(|d| file.starts_with(d));
+    if within(&format!("C:\\{DATA_FOLDER}\\{id}")) { return READ | WRITE; }
+    if within(WARPINE_FOLDER) { return 0; }
+    let mut access = 0;
+    if write.iter().any(|w| within(w)) { access |= READ | WRITE; }
+    if read.iter().any(|r| within(r)) { access |= READ; }
+    if within(SYSTEM_FOLDER) || within("C:\\CONFIG.SYS") { access &= !WRITE; }
+    access
+}
+
 /// A package's own user profile, in its data folder (ADR-0165 addendum).
 pub fn package_profile(id: &str) -> String {
     format!("C:\\{DATA_FOLDER}\\{id}\\OS2.INI")
@@ -725,6 +754,40 @@ impl VfsBackend for MountedBackend {
 
 #[cfg(test)]
 mod tests {
+    /// ADR-0167 step 3: a package's access to a file the Shell would open
+    /// for it, by real host names: its data folder and write grants both
+    /// ways, read grants reading; nothing beside them, through `..`, or
+    /// through a host link out of a grant; nothing in another package's
+    /// data, and only reading in C:\OS2.
+    #[test]
+    fn a_package_may_open_only_within_its_grants() {
+        use super::super::bus_api::{WRPBUS_ACCESS_READ as R, WRPBUS_ACCESS_WRITE as W};
+        let c = tempfile::tempdir().unwrap();
+        for d in ["DOCS", "OUT", "OTHER", "OS2", "WARPINE/DATA/org.example.app", "WARPINE/DATA/org.example.else"] {
+            std::fs::create_dir_all(c.path().join(d)).unwrap();
+        }
+        for f in ["DOCS/A.TXT", "OUT/B.TXT", "OTHER/C.TXT", "OS2/D.INI", "WARPINE/DATA/org.example.app/E.TXT",
+                  "WARPINE/DATA/org.example.else/F.TXT"] {
+            std::fs::write(c.path().join(f), "x").unwrap();
+        }
+        std::os::unix::fs::symlink(c.path().join("OTHER"), c.path().join("DOCS/LINK")).unwrap();
+        let root = c.path().to_path_buf();
+        let resolve = move |p: &str| p.strip_prefix("C:\\").map(|rel| root.join(rel.replace('\\', "/")));
+        let access = |path: &str| package_access(&resolve, "org.example.app", &["C:\\DOCS".into(), "C:".into()],
+                                                 &["C:\\OUT".into(), "C:\\OS2".into()], path);
+        assert_eq!(access("C:\\DOCS\\A.TXT"), R, "a read grant");
+        assert_eq!(access("C:\\OUT\\B.TXT"), R | W, "a write grant");
+        assert_eq!(access("C:\\WARPINE\\DATA\\org.example.app\\E.TXT"), R | W, "its data folder");
+        assert_eq!(access("C:\\WARPINE\\DATA\\org.example.else\\F.TXT"), 0, "another's data, under its C: grant");
+        assert_eq!(access("C:\\OS2\\D.INI"), R, "C:\\OS2 only read");
+        assert_eq!(access("C:\\DOCS\\NONE.TXT"), 0, "no such file");
+        let narrow = |path: &str| package_access(&resolve, "org.example.app", &["C:\\DOCS".into()], &[], path);
+        assert_eq!(narrow("C:\\OTHER\\C.TXT"), 0, "beside its grant");
+        assert_eq!(narrow("C:\\DOCS\\..\\OTHER\\C.TXT"), 0, "through ..");
+        assert_eq!(narrow("C:\\DOCS\\LINK\\C.TXT"), 0, "through a host link out of the grant");
+        assert_eq!(narrow("C:\\DOCS\\A.TXT"), R);
+    }
+
     use super::*;
     use crate::loader::vfs::{NewAction, SharingMode};
 

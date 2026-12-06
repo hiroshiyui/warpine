@@ -55,6 +55,10 @@ pub const WM_WRPBUS: u32 = 0x0FB0;
 pub const WRPBUS_CALL: u32 = 1;
 /// `WRPBUSMSG.ulKind` of a signal.
 pub const WRPBUS_SIGNAL: u32 = 2;
+/// `WrpBusQueryCallerAccess`'s flags: the caller may read the file.
+pub const WRPBUS_ACCESS_READ: u32 = 0x0001;
+/// The caller may change it.
+pub const WRPBUS_ACCESS_WRITE: u32 = 0x0002;
 /// The size of each name field of `WRPBUSMSG`.
 pub const WRPBUS_NAME_SIZE: u32 = 256;
 /// `WRPBUSMSG`: kind, call id, then sender, path, interface, member and
@@ -288,7 +292,7 @@ impl super::Loader {
     fn bus_outcome(&self, o: Outcome) -> u32 {
         match o {
             Outcome::Done(code) => done_error(code),
-            Outcome::Answer(_) => NO_ERROR,
+            Outcome::Answer(_) | Outcome::Caller { .. } => NO_ERROR,
             Outcome::TimedOut => ERROR_TIMEOUT,
             Outcome::Lost => ERROR_BROKEN_PIPE,
             Outcome::Stopped => ERROR_INTERRUPT,
@@ -663,7 +667,33 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// The dispatch of WARPINE.15–27.
+    /// `WrpBusQueryCallerAccess(HBUS, ULONG ulCall, PCSZ pszPath, PULONG
+    /// pflAccess)` (WARPINE.28, ADR-0167 step 3): what the caller of call
+    /// `ulCall`, which this program serves and has not answered, may do
+    /// with file `pszPath`. The broker tells the caller's package and
+    /// grants only to a program outside packages; the comparison is made
+    /// here, on the host's real names (`vfs_package::package_access`).
+    pub(crate) fn wrp_bus_query_caller_access(&self, hbus: u32, call: u32, path: u32, p_access: u32) -> u32 {
+        let link = match self.bus_link(hbus) { Ok(l) => l, Err(e) => return e };
+        if p_access == 0 { return ERROR_INVALID_PARAMETER; }
+        let Some(raw) = self.guest_cstr(path, proto::MAX_GRANT_PATH) else { return ERROR_INVALID_PARAMETER };
+        let path = super::codepage::cp_decode(&raw, self.process_codepage());
+        let (package, grants) = match link.query_caller(call).map_err(|o| *o) {
+            Ok(c) => c,
+            Err(Outcome::Done(proto::DONE_DENIED)) => return ERROR_ACCESS_DENIED,
+            Err(Outcome::Done(_)) => return ERROR_INVALID_PARAMETER,
+            Err(o) => return self.bus_outcome(o),
+        };
+        let access = if package.is_empty() { WRPBUS_ACCESS_READ | WRPBUS_ACCESS_WRITE } else {
+            let resolve = |p: &str| self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(p);
+            super::vfs_package::package_access(&resolve, &package, &grants.read, &grants.write, &path)
+        };
+        log::debug!("[bus] call {call}'s caller {package:?} may {access:#x} {path}");
+        if self.guest_write::<u32>(p_access, access).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
+    /// The dispatch of WARPINE.15–28.
     pub(crate) fn wrp_bus_api(&self, ordinal: u32, a: &[u32]) -> ApiResult {
         ApiResult::Normal(match ordinal {
             15 => self.wrp_bus_open(a[0]),
@@ -679,6 +709,7 @@ impl super::Loader {
             25 => self.wrp_bus_reply_error(a[0], a[1], a[2], a[3]),
             26 => self.wrp_bus_set_window(a[0], a[1]),
             27 => self.wrp_bus_free_any(a[0]),
+            28 => self.wrp_bus_query_caller_access(a[0], a[1], a[2], a[3]),
             _ => ERROR_INVALID_FUNCTION,
         })
     }
