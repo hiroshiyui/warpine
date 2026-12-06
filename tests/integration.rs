@@ -1145,6 +1145,57 @@ fn a_package_signals_only_processes_in_its_domain() {
     }
 }
 
+/// proc_test as a package in namespaces of its own (ADR-0169, step 1,
+/// `WARPINE_NAMESPACES=on`): its read grant C:\\DOCS is there, a folder of
+/// drive C beside it is not (ERROR_FILE_NOT_FOUND, where without
+/// namespaces Landlock still lets it be seen), and its exit code passes
+/// out through the process outside. Where namespaces cannot be made (a
+/// container), the package runs without them and says so.
+#[test]
+fn a_package_in_its_namespaces_sees_only_its_grants() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, state, run) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"));
+    let drive_c = home.join("warpine/drive_c");
+    for d in [drive_c.join("DOCS"), drive_c.join("OTHER"), state.clone(), run.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::write(drive_c.join("DOCS/A.TXT"), "a").unwrap();
+    std::fs::write(drive_c.join("OTHER/B.TXT"), "b").unwrap();
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("PROC.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ns\"\nname = \"NS\"\nversion = \"1\"\n\
+        program = \"PROC.EXE\"\n[permissions]\nread = [\"C:\\\\DOCS\"]\n").unwrap();
+    let wap = drive_c.join("NS.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let run_pkg = |namespaces: &str, args: &[&str]| Command::new("timeout").arg("30").arg(warpine()).arg(&wap).args(args)
+        .env("WARPINE_NAMESPACES", namespaces)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let info = |namespaces: &str, path: &str| {
+        let out = run_pkg(namespaces, &["child", "pathinfo", path]);
+        (String::from_utf8_lossy(&out.stdout).trim().to_string(), String::from_utf8_lossy(&out.stderr).into_owned())
+    };
+    // Without namespaces (as by default): Landlock refuses reading, not seeing.
+    assert_eq!(info("off", "C:\\OTHER\\B.TXT").0, "proc_test: pathinfo C:\\OTHER\\B.TXT 0");
+    let (out, err) = info("on", "C:\\OTHER\\B.TXT");
+    if err.contains("no namespaces here") {
+        eprintln!("skipping: no namespaces here (the package ran without them)");
+        assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 0", "the fallback runs it as before");
+        return;
+    }
+    assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 2", "beside its grant: not there\n{err}");
+    assert_eq!(info("on", "C:\\OTHER").0, "proc_test: pathinfo C:\\OTHER 2");
+    assert_eq!(info("on", "C:\\DOCS\\A.TXT").0, "proc_test: pathinfo C:\\DOCS\\A.TXT 0", "its grant");
+    assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");
+}
+
 /// tlm_test: DosAllocThreadLocalMemory / DosFreeThreadLocalMemory
 /// (ADR-0088) — one pointer, each thread's own words behind it under its
 /// own page tables, also for what an API call writes there; 32 words in

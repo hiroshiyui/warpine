@@ -20,6 +20,9 @@
  *                        "proc_test: package's rc <rc>" (its signal to
  *                        this, its parent) and whether the signal came,
  *                        then checks that an ordinary child still reaches it
+ *   child pathinfo <path>  prints "proc_test: pathinfo <path> <rc>" for
+ *                        DosQueryPathInfo of it (a package's view of the
+ *                        drives, ADR-0169)
  *   child pkgsignal      in a package: XCPT_SIGNAL_BREAK to its parent,
  *                        outside the package; then a sleeper it started
  *                        itself is still in reach; exits with the first
@@ -168,6 +171,11 @@ static int child_main(const char *mode, PPIB ppib)
         return (int)DosSendSignalException(strtoul(mode + 7, NULL, 10), XCPT_SIGNAL_BREAK);
     }
     if (strcmp(mode, "pkgsignal") == 0) return package_signals(ppib);
+    if (strncmp(mode, "pathinfo ", 9) == 0) {
+        FILESTATUS3 fs;
+        printf("proc_test: pathinfo %s %lu\n", mode + 9, DosQueryPathInfo((PSZ)(mode + 9), FIL_STANDARD, &fs, sizeof(fs)));
+        return 0;
+    }
     if (strncmp(mode, "pkgparent ", 10) == 0) return package_parent(mode + 10);
     return 99;
 }

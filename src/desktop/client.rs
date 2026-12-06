@@ -208,11 +208,13 @@ impl DesktopLink {
         // Held through the handshake: a server about to stop takes this
         // lock first, so it cannot leave this process connecting to it. A
         // package's process may not open it (the services directory is out
-        // of its Landlock rules, ADR-0167 amendment): it joins a running
-        // server without it, and starts none.
+        // of its Landlock rules, ADR-0167 amendment, and mounted read only
+        // in its namespace, ADR-0169): it joins a running server without
+        // it, and starts none.
         let _lock = match DesktopLock::take(dir) {
             Ok(lock) => lock,
-            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Self::handshake(Conn::connect(dir)?),
+            Err(e) if matches!(e.kind(), std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::ReadOnlyFilesystem) =>
+                return Self::handshake(Conn::connect(dir)?),
             Err(e) => return Err(e),
         };
         let conn = {

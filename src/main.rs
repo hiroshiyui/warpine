@@ -9,6 +9,7 @@ pub mod bus;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
+pub mod namespace;
 // The `.WAP` format (ADR-0165), shared with the `wap` utility; what only
 // `wap` uses carries its own `allow(dead_code)`.
 pub mod wap;
@@ -937,6 +938,26 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         match desktop::client::DesktopLink::open(&services) {
             Ok(link) => *EARLY_DESKTOP.lock_or_recover() = Some(link),
             Err(e) => log::warn!("a package's process could not reach the desktop server before its sandbox closed: {e}"),
+        }
+    }
+    // In namespaces of its own (ADR-0169, step 1; `WARPINE_NAMESPACES=on`):
+    // this process stays outside as the package's anchor, holding its
+    // links, and runs it again inside, where only what its policy names is
+    // mounted; where they cannot be made, the package runs as before.
+    if namespace::wanted() && gdb_port.is_none() {
+        let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        let mut policy = sandbox::policy(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))), &env);
+        // The empty folder its package is mounted at (made above; the drive
+        // shows the package there, so it is found from its parent), where
+        // the process inside mounts it again.
+        policy.read.extend(loader.shared.drive_mgr.lock_or_recover()
+            .resolve_to_host_path(&format!("C:\\{}", loader::vfs_package::PACKAGES_FOLDER))
+            .map(|folder| folder.join(&package.manifest.id)));
+        let services = loader.shared.npipes.lock_or_recover().services_dir();
+        let plan = namespace::plan(&policy, env("XDG_RUNTIME_DIR").as_deref(), session.as_deref(), services.as_deref());
+        match namespace::run_inside(&plan) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id),
         }
     }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),

@@ -20,7 +20,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 3029 unit tests (2870 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 30 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat) + 326 integration tests
+cargo test                                 # 3031 unit tests (2872 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 30 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat) + 327 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -110,6 +110,7 @@ PIB: `pib_ulpid` `+0x00`, `ulppid` `+0x04`, `hmte` `+0x08`, `pchcmd` `+0x0C`, `p
 
 - A session's first process puts it in a systemd scope (8 GB, 8192 tasks; `src/cgroup.rs`, ADR-0116), never leaving a tighter cgroup, so tests stay in the hook's scope; `WARPINE_CGROUP=off` disables it.
 - Every process confines itself with Landlock (`src/sandbox.rs`, ADR-0111): a new host path goes into `sandbox::policy`; `WARPINE_SANDBOX=off` disables it (and the seccomp filter); crash dumps go to `$XDG_STATE_HOME/warpine` (with a PM desktop, a "Program ended" box first, ADR-0151; `WARPINE_CRASH_DIALOG=off`). `ci/check_desktop.sh` compares confined and open runs on a real desktop (CI has only SDL's dummy drivers).
+- Packages in namespaces of their own (ADR-0169 step 1, opt-in with `WARPINE_NAMESPACES=on` until step 4): `src/namespace.rs` runs the package's process again (`WARPINE_IN_NAMESPACE`) in user and mount namespaces holding only its Landlock policy's paths, bound where they are, and a private runtime directory; the first process is its anchor; where they cannot be made, it runs as before.
 - Then a seccomp deny list per role (`src/syscall_filter.rs`, ADR-0124: `Guest`, `DesktopServer`, `BusServer`): a new system call nothing used before, if denied there, needs the ADR revisited; a new role gets its own list.
 - Parsers of untrusted input are fuzzed (`fuzz/`, ADR-0112: `fuzz/seed.sh`, `fuzz/run.sh <target> [seconds]`); a new parser of guest- or file-supplied data gets a target.
 - Guests never reach the host environment, host Unix sockets or host paths outside their drives (ADR-0066).
