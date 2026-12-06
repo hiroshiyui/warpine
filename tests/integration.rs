@@ -3025,7 +3025,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 && made.contains("utilities-terminal (icon library)") && made.contains("signature:   unsigned"), "{made}");
         if kvm_available() {
             let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wap_hello.exe"))
-                .env("WARPINE_HEADLESS", "1")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
                 .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
                 .envs(PINNED_ENV.iter().copied())
                 .env("RUST_LOG", "error")
@@ -3043,7 +3043,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
                 .unwrap_or(false);
             let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
-            let done = if landlock { "wap_hello: done 30/30" } else { "wap_hello: done 27/27" };
+            let done = if landlock { "wap_hello: done 34/34" } else { "wap_hello: done 31/31" };
             // The runtime and state directories (read-write for every
             // process) apart from drive C, so the grants alone decide.
             let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
@@ -3052,7 +3052,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 std::fs::set_permissions(d, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
             }
             let run = |file: &std::path::Path| Command::new("timeout").arg("30").arg(warpine()).arg(file).args(mode)
-                .env("WARPINE_HEADLESS", "1")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
                 .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
                 .envs(PINNED_ENV.iter().copied())
                 .env("RUST_LOG", "error")

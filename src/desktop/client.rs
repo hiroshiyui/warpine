@@ -149,11 +149,26 @@ pub struct DesktopLink {
 }
 
 /// Whether a confined program may make `call` on another program's
-/// window: not a message (sent, posted or broadcast), which would make an
-/// unconfined program act for it (the Workplace Shell's requests, a
-/// folder's drop); queries, positions and the like stay open.
+/// window (ADR-0165 addendum): no message that would make an unconfined
+/// program act for it — sent, posted or broadcast (the Workplace Shell's
+/// requests, a command, keys), a drag (`DM_DROP` hands the target file
+/// names it copies or moves with its own rights), new window text — but
+/// for the DDE messages, `WM_DDE_FIRST`..`WM_DDE_LAST`: a program takes
+/// part in a DDE conversation only by choice, as it opens a pipe.
+/// Queries, positions and the like stay open.
 pub fn call_allowed_when_confined(call: &WinCall) -> bool {
-    !matches!(call, WinCall::Send { .. } | WinCall::Post { .. } | WinCall::Broadcast { .. })
+    match call {
+        WinCall::Send { msg, .. } | WinCall::Post { msg, .. } | WinCall::Broadcast { msg, .. } => is_dde_message(*msg),
+        WinCall::Drag { .. } | WinCall::SetText { .. } => false,
+        _ => true,
+    }
+}
+
+/// `WM_DDE_FIRST` (0x00A0) to `WM_DDE_LAST` (0x00AF), PM Programming
+/// Reference, "Dynamic Data Exchange".
+fn is_dde_message(msg: u32) -> bool {
+    use crate::loader::pm_dde::{WM_DDE_FIRST, WM_DDE_LAST};
+    (WM_DDE_FIRST..=WM_DDE_LAST).contains(&msg)
 }
 
 impl DesktopLink {
@@ -372,6 +387,7 @@ impl DesktopLink {
     /// Make `call` on `hwnd` without waiting for, or wanting, an answer
     /// (id 0, which no waiting call has): safe under any lock.
     pub fn notify(&self, hwnd: u32, call: WinCall) -> bool {
+        if self.confined.load(Ordering::Acquire) && !call_allowed_when_confined(&call) { return false; }
         self.send(&ClientMsg::Call { id: 0, hwnd, call }, None)
     }
 
@@ -422,15 +438,30 @@ mod tests {
     use super::*;
 
     /// A package's process (ADR-0165 addendum): no message reaches another
-    /// program's windows, sent, posted or broadcast; a confined link
-    /// refuses them before anything is sent, and other calls still go.
+    /// program's windows, sent, posted or broadcast, but for DDE's; no
+    /// drag and no window text either; a confined link refuses them before
+    /// anything is sent, and other calls still go.
     #[test]
     fn a_confined_link_sends_no_messages_to_other_programs() {
-        for call in [WinCall::Send { msg: 1, mp1: 0, mp2: 0 }, WinCall::Post { msg: 1, mp1: 0, mp2: 0 },
-                     WinCall::Broadcast { msg: 1, mp1: 0, mp2: 0, fl: 0 }] {
-            assert!(!call_allowed_when_confined(&call), "{call:?}");
+        const WM_USER: u32 = 0x1000;
+        for msg in [1, WM_USER, 0x009F, 0x00B0] {
+            for call in [WinCall::Send { msg, mp1: 0, mp2: 0 }, WinCall::Post { msg, mp1: 0, mp2: 0 },
+                         WinCall::Broadcast { msg, mp1: 0, mp2: 0, fl: 0 }] {
+                assert!(!call_allowed_when_confined(&call), "{call:?}");
+            }
         }
-        assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children));
+        for msg in [0x00A0, 0x00A8, 0x00AF] {
+            for call in [WinCall::Send { msg, mp1: 0, mp2: 0 }, WinCall::Post { msg, mp1: 0, mp2: 0 },
+                         WinCall::Broadcast { msg, mp1: 0, mp2: 0, fl: 0 }] {
+                assert!(call_allowed_when_confined(&call), "DDE: {call:?}");
+            }
+        }
+        for msg in [0x032e, 0x032f, 0x032d] { // DM_DRAGOVER, DM_DROP, DM_DRAGLEAVE
+            assert!(!call_allowed_when_confined(&WinCall::Drag { msg, pdinfo: 0, x: 0, y: 0 }));
+        }
+        assert!(!call_allowed_when_confined(&WinCall::SetText { text: "x".into() }));
+        assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children)
+                && call_allowed_when_confined(&WinCall::DragTarget { x: 0, y: 0 }));
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let (p, _) = server.recv().unwrap().unwrap();

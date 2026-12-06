@@ -13,7 +13,9 @@
  * when its module name is NAME; and that Warpine's C:\OS2 reads but
  * refuses its changes, those of CMD.EXE (built in, in its process) and
  * those of C:\TOOLS\WAP_HELLO.EXE, a program outside the package the
- * test puts on drive C, run as `write PATH` (ADR-0165 addendum). With `package enforced` (a kernel with
+ * test puts on drive C, run as `write PATH` (ADR-0165 addendum); and that
+ * its messages reach that program's window, run as `listen`, only when
+ * they are DDE's (ADR-0165 addendum). With `package enforced` (a kernel with
  * Landlock), it also checks its manifest's permissions hold (step 6): it
  * reads drive C, writes nowhere but its data folder, and has no network.
  */
@@ -107,6 +109,7 @@ static ULONG start_writer( const char *path )
 /* Warpine's C:\OS2 (its profiles, kept writable for Warpine) is read but
    not changed by the package's program, nor by a program it starts. */
 static void check_warpine_folder( void );
+static void check_messages( void );
 
 static void check_system_folder( void )
 {
@@ -221,6 +224,92 @@ static void check_package( const char *argv0 )
     check( "it starts its other program from the package", start_child( FOLDER "\\BIN\\OTHER.EXE" ) == 0 );
     check( "and a copy of itself", start_child( FOLDER "\\WAP_HELLO.EXE" ) == 0 );
     check_system_folder();
+    check_messages();
+}
+
+/* ---- Messages to another program's window (ADR-0165 addendum) ---- */
+
+#define LISTEN_TITLE "WapListen"
+#define LISTEN_WAIT  50              /* tries of 100 ms */
+#define GOT_USER     4               /* the listener's result code bits */
+#define NO_DDE       8
+
+static int   got_user, got_dde;
+static PFNWP frame_proc;
+
+/* The frame's messages, which the package posts to (subclassed). */
+static MRESULT EXPENTRY listen_frame( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_USER + 1 ) { got_user = 1; return( 0 ); }
+    if( msg == WM_DDE_TERMINATE ) { got_dde = 1; WinPostMsg( hwnd, WM_QUIT, 0, 0 ); return( 0 ); }
+    return( frame_proc( hwnd, msg, mp1, mp2 ) );
+}
+
+static MRESULT EXPENTRY listen_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_TIMER ) { WinPostMsg( hwnd, WM_QUIT, 0, 0 ); return( 0 ); }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* `listen`: a frame on the task list for a few seconds; its result code
+ * says which messages reached it. */
+static int run_listener( void )
+{
+    HAB   hab = WinInitialize( 0 );
+    HMQ   hmq = WinCreateMsgQueue( hab, 0 );
+    ULONG fl = FCF_TITLEBAR | FCF_TASKLIST;
+    HWND  client, frame;
+    QMSG  qmsg;
+
+    WinRegisterClass( hab, "WapListen", listen_proc, 0, 0 );
+    frame = WinCreateStdWindow( HWND_DESKTOP, WS_VISIBLE, &fl, "WapListen", LISTEN_TITLE, 0, 0, 0, &client );
+    if( !frame ) return( 2 );
+    frame_proc = WinSubclassWindow( frame, listen_frame );
+    WinStartTimer( hab, client, 1, LISTEN_WAIT * 100 );
+    while( WinGetMsg( hab, &qmsg, 0, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+    WinDestroyWindow( frame );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( ( got_user ? GOT_USER : 0 ) | ( got_dde ? 0 : NO_DDE ) );
+}
+
+/* The frame of the switch entry titled LISTEN_TITLE, or 0. */
+static HWND find_listener( HAB hab )
+{
+    static char buf[ 8192 ];
+    PSWBLOCK    block = ( PSWBLOCK )buf;
+    ULONG       i, n = WinQuerySwitchList( hab, block, sizeof( buf ) );
+    for( i = 0; i < n && i < block->cswentry; i++ ) {
+        if( strcmp( block->aswentry[ i ].swctl.szSwtitle, LISTEN_TITLE ) == 0 )
+            return( block->aswentry[ i ].swctl.hwnd );
+    }
+    return( 0 );
+}
+
+static void check_messages( void )
+{
+    HAB         hab = WinInitialize( 0 );
+    HMQ         hmq = WinCreateMsgQueue( hab, 0 );
+    char        args[] = "C:\\TOOLS\\WAP_HELLO.EXE\0listen\0", failed[ 64 ];
+    RESULTCODES result;
+    PID         pid;
+    HWND        target = 0;
+    int         i;
+
+    if( DosExecPgm( failed, sizeof( failed ), EXEC_ASYNCRESULT, args, NULL, &result, "C:\\TOOLS\\WAP_HELLO.EXE" ) != NO_ERROR ) {
+        check( "it starts a listener outside the package", 0 );
+        return;
+    }
+    for( i = 0; i < LISTEN_WAIT && !( target = find_listener( hab ) ); i++ ) DosSleep( 100 );
+    check( "it finds the listener's window", target != 0 );
+    check( "a message of its own does not reach another program's window",
+           !WinPostMsg( target, WM_USER + 1, 0, 0 ) );
+    check( "a DDE message does", target && WinPostMsg( target, WM_DDE_TERMINATE, 0, 0 ) );
+    check( "the listener got only that",
+           DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &result, &pid, result.codeTerminate ) == NO_ERROR
+           && result.codeResult == 0 );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
 }
 
 /* The manifest grants reading C:\ and no network (pkg/WAP.TOML). */
@@ -265,6 +354,7 @@ int main( int argc, char *argv[] )
         if( rc == NO_ERROR ) DosClose( file );
         return( ( int )rc );
     }
+    if( argc > 1 && strcmp( argv[ 1 ], "listen" ) == 0 ) return( run_listener() );
     check( "the package's DLL greets", strcmp( WapGreet(), "Hello from WAPGREET.DLL" ) == 0 );
     check( "and adds", WapAdd( 40, 2 ) == 42 );
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) check_package( argv[ 0 ] );
