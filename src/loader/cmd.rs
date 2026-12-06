@@ -452,28 +452,24 @@ impl CmdShell {
             && super::vfs::DriveManager::check_device_name(path) == Some("NUL") {
             Some(InputSource::Data(VecDeque::new()))
         } else if let Some(ref path) = parsed.stdin_file {
-            let host_path = {
-                let dm = self.shared.drive_mgr.lock_or_recover();
-                dm.resolve_to_host_path(path)
-            };
-            // Bounded: the program reads it from memory (code review
-            // 2026-12-04: `< big.dat` was read whole, however large).
-            let content = host_path.map(|p| {
-                let len = std::fs::metadata(&p)?.len();
-                if len > MAX_INPUT_FILE {
-                    return Err(std::io::Error::other(format!("larger than {} MB", MAX_INPUT_FILE >> 20)));
-                }
-                std::fs::read(&p)
-            });
+            // Through its drive, so a file in a package reads too (ADR-0165
+            // addendum); bounded: the program reads it from memory (code
+            // review 2026-12-04: `< big.dat` was read whole, however large).
+            let content = self.shared.drive_mgr.lock_or_recover().read_whole_file(path, MAX_INPUT_FILE as usize);
             match content {
-                Some(Ok(bytes)) => Some(InputSource::Data(bytes.into())),
-                Some(Err(e)) => {
-                    self.writeln_attr(&format!("Cannot read '{}': {e}", path), ATTR_ERROR);
+                Ok(bytes) => Some(InputSource::Data(bytes.into())),
+                Err(super::vfs::Os2Error::FILE_NOT_FOUND | super::vfs::Os2Error::PATH_NOT_FOUND) => {
+                    self.writeln_attr(&format!("File not found: {}", path), ATTR_ERROR);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
-                None => {
-                    self.writeln_attr(&format!("File not found: {}", path), ATTR_ERROR);
+                Err(e) => {
+                    let why = if e == super::vfs::Os2Error::NOT_ENOUGH_MEMORY {
+                        format!("larger than {} MB", MAX_INPUT_FILE >> 20)
+                    } else {
+                        format!("OS/2 error {}", e.0)
+                    };
+                    self.writeln_attr(&format!("Cannot read '{}': {why}", path), ATTR_ERROR);
                     self.last_rc.set(RC_BUILTIN_FAILED);
                     return None;
                 }
@@ -933,6 +929,34 @@ mod tests {
         let content = std::fs::read_to_string(&host).unwrap_or_default();
         assert!(content.contains("line1"), "file should contain 'line1'");
         assert!(content.contains("line2"), "file should contain 'line2' after append");
+    }
+
+    /// Scripts and input in a package (ADR-0165 addendum): a batch file, a
+    /// REXX script calling a REXX routine of its own, and `<` input, all
+    /// in a package's read-only folder, which has no host path.
+    #[test]
+    fn scripts_and_input_in_a_package_read_through_the_drive() {
+        let (loader, _drive) = loader_with_drive_c();
+        let files: Vec<(String, Vec<u8>)> = vec![
+            ("WAP.TOML".into(), b"[package]\nid = \"org.example.s\"\nname = \"S\"\nversion = \"1\"\nprogram = \"P.EXE\"\n".to_vec()),
+            ("P.EXE".into(), b"MZ".to_vec()),
+            ("HELLO.CMD".into(), b"@echo from the package\r\n".to_vec()),
+            ("HI.CMD".into(), b"/* */\r\nparse pull line\r\nsay 'read:' line\r\nsay twice(2)\r\n".to_vec()),
+            ("TWICE.CMD".into(), b"/* */\r\nreturn arg(1) * 2\r\n".to_vec()),
+            ("DATA.TXT".into(), b"packaged line\r\n".to_vec()),
+        ];
+        let data = crate::wap::zip::write(&files).unwrap();
+        loader.shared.drive_mgr.lock_or_recover()
+            .mount_folder(2, "PKG", Box::new(crate::loader::vfs_package::PackageBackend::new(data).unwrap())).unwrap();
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["PATH=C:\\PKG"]));
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        assert!(loader.shared.drive_mgr.lock_or_recover().resolve_to_host_path("C:\\PKG\\HELLO.CMD").is_none(), "no host path");
+        shell.execute_line("C:\\PKG\\HELLO");
+        shell.execute_line("hi < C:\\PKG\\DATA.TXT");
+        let out = buffered(&shell);
+        assert!(out.contains("from the package"), "{out}");
+        assert!(out.contains("read: packaged line") && out.contains('4'), "{out}");
+        assert_eq!(shell.last_rc.get(), 0, "{out}");
     }
 
     /// Code review 2026-12-03: `> NUL` is the null device, not a file, and

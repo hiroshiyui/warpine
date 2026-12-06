@@ -365,10 +365,13 @@ impl Loader {
         let files = super::rexx_vfs::VfsFiles { shared: &self.shared, codepage: cp };
         for dir in dirs {
             let os2 = format!("{dir}{candidate}");
-            let host_path = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&os2);
-            let Some(host_path) = host_path.filter(|p| p.is_file()) else { continue };
-            if std::fs::metadata(&host_path).ok()?.len() > MAX_SOURCE as u64 { return None; }
-            let source = std::fs::read(&host_path).ok()?;
+            // Through its drive, so a script in a package is found too
+            // (ADR-0165 addendum).
+            let source = {
+                let dm = self.shared.drive_mgr.lock_or_recover();
+                if !dm.is_file_path(&os2) { continue; }
+                dm.read_whole_file(&os2, MAX_SOURCE).ok()?
+            };
             let full = files.full_name(&super::codepage::cp_encode(&os2, cp))?;
             return Some((source, full));
         }

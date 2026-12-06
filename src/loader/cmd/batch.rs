@@ -53,10 +53,12 @@ pub(super) struct ScriptEnd {
 }
 
 impl CmdShell {
-    /// Run the script at `path` with `params` (`%0`, then its arguments),
-    /// in this shell (`depth` scripts deep). Lines are echoed with the
-    /// prompt while ECHO is on, except those starting with `@`.
-    pub(super) fn run_script(&mut self, path: &std::path::Path, params: Vec<String>) -> ScriptEnd {
+    /// Run the script at OS/2 path `os2` (fully qualified) with `params`
+    /// (`%0`, then its arguments), in this shell (`depth` scripts deep),
+    /// read through its drive, so one in a package runs too (ADR-0165
+    /// addendum). Lines are echoed with the prompt while ECHO is on,
+    /// except those starting with `@`.
+    pub(super) fn run_script(&mut self, os2: &str, params: Vec<String>) -> ScriptEnd {
         let failed = |shell: &Self, msg: &str| {
             shell.error(msg);
             ScriptEnd { rc: RC_BUILTIN_FAILED, exit: false }
@@ -64,19 +66,17 @@ impl CmdShell {
         if self.depth >= MAX_SCRIPT_DEPTH {
             return failed(self, "Too many scripts running inside one another.");
         }
-        if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SCRIPT_BYTES) {
-            return failed(self, "The script is too large.");
-        }
-        let bytes = match std::fs::read(path) {
+        let read = self.shared.drive_mgr.lock_or_recover().read_whole_file(os2, MAX_SCRIPT_BYTES as usize);
+        let bytes = match read {
             Ok(b) => b,
-            Err(e) => return failed(self, &format!("Cannot open script: {e}")),
+            Err(crate::loader::vfs::Os2Error::NOT_ENOUGH_MEMORY) => return failed(self, "The script is too large."),
+            Err(e) => return failed(self, &format!("Cannot open script: OS/2 error {}", e.0)),
         };
         // A script whose first line starts with `/*` is REXX (ADR-0083):
         // its argument string is its arguments as typed.
         if super::rexx_host::is_rexx(&bytes) {
-            let os2_name = self.find_program_with_name(&params[0]).map_or_else(|| params[0].to_ascii_uppercase(), |(_, _, n)| n);
             let args = params[1..].join(" ");
-            let rc = self.run_rexx(&bytes, &os2_name, &args);
+            let rc = self.run_rexx(&bytes, os2, &args);
             return ScriptEnd { rc, exit: false };
         }
         // A script is text in the process codepage.
@@ -131,7 +131,7 @@ impl CmdShell {
     /// The script `name` (typed so) runs in a nested shell with `args`;
     /// returns how it ended. Without CALL, a script started from a script
     /// takes its place: the caller does not go on afterwards.
-    pub(super) fn run_nested_script(&self, path: &std::path::Path, typed: &str, args: &[&str], call: bool) -> ScriptEnd {
+    pub(super) fn run_nested_script(&self, os2: &str, typed: &str, args: &[&str], call: bool) -> ScriptEnd {
         // A script shares the shell's environment (its SETs stay), current
         // output and input (`script > file`, `x | script`) and ECHO state.
         let mut shell = CmdShell::new(Arc::clone(&self.shared), self.env.borrow().clone());
@@ -142,7 +142,7 @@ impl CmdShell {
         shell.input_source.swap(&self.input_source);
         let mut params = vec![typed.to_string()];
         params.extend(args.iter().map(|a| a.to_string()));
-        let end = shell.run_script(path, params);
+        let end = shell.run_script(os2, params);
         shell.output_sink.swap(&self.output_sink);
         shell.input_source.swap(&self.input_source);
         *self.env.borrow_mut() = shell.env.into_inner();

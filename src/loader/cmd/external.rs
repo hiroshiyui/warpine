@@ -24,17 +24,17 @@ impl CmdShell {
     /// started). `call`: CALL ran it, so a script comes back to this one.
     /// Returns `Some(code)` when the shell must end (EXIT in a script).
     pub(super) fn exec_external(&self, cmd: &str, args: &[&str], call: bool) -> Option<u32> {
-        let rc = match self.find_program(cmd) {
+        let rc = match self.find_program_with_name(cmd) {
             None => {
                 self.error(&format!("'{cmd}' is not recognized as an internal or external command."));
                 RC_BUILTIN_FAILED
             }
-            Some((p, true)) => {
-                let end = self.run_nested_script(&p, cmd, args, call);
+            Some((_, true, os2)) => {
+                let end = self.run_nested_script(&os2, cmd, args, call);
                 if end.exit { return Some(end.rc); }
                 end.rc
             }
-            Some((p, false)) => self.spawn_external(&p, args),
+            Some((p, false, _)) => self.spawn_external(&p, args),
         };
         self.last_rc.set(rc);
         None
@@ -45,7 +45,10 @@ impl CmdShell {
     /// each directory of `PATH`. Without an extension, `.EXE` is tried
     /// before `.CMD`, and a package, `.WAP`, last (ADR-0165 addendum: run
     /// as `warpine NAME.WAP`, so a command-line tool can be a package).
-    /// Returns its host path and whether it is a script.
+    /// Returns its host path and whether it is a script. A script is also
+    /// found where only its drive reaches it (a package's folder, ADR-0165
+    /// addendum): its host path is then empty, and it is read by its OS/2
+    /// path.
     pub(super) fn find_program(&self, name: &str) -> Option<(std::path::PathBuf, bool)> {
         self.find_program_with_name(name).map(|(path, script, _)| (path, script))
     }
@@ -69,10 +72,16 @@ impl CmdShell {
         }
         let current = self.current_path();
         let dm = self.shared.drive_mgr.lock_or_recover();
+        let script = |os2_path: &str| os2_path.rsplit(['\\', '/', ':', '.']).next()
+            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") && os2_path.contains('.'));
         dirs.iter().flat_map(|dir| candidates.iter().map(move |c| format!("{dir}{c}")))
-            .find_map(|os2_path| dm.resolve_to_host_path(&os2_path).filter(|p| p.is_file()).map(|p| (p, os2_path)))
+            .find_map(|os2_path| match dm.resolve_to_host_path(&os2_path).filter(|p| p.is_file()) {
+                Some(p) => Some((p, os2_path)),
+                None if script(&os2_path) && dm.is_file_path(&os2_path) => Some((std::path::PathBuf::new(), os2_path)),
+                None => None,
+            })
             .map(|(p, os2_path)| {
-                let is_script = p.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd"));
+                let is_script = script(&os2_path);
                 // A relative name is in the current directory.
                 let full = if os2_path.contains(':') { os2_path } else if os2_path.starts_with('\\') {
                     format!("{}{os2_path}", &current[..2])

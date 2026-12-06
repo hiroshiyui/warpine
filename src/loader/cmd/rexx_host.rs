@@ -71,9 +71,10 @@ impl Host for ShellHost<'_> {
 
     fn external(&mut self, name: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
         let name = cp_decode(name, self.codepage);
-        let (path, script, os2) = self.shell.find_program_with_name(&name)?;
-        if !script || std::fs::metadata(&path).ok()?.len() > MAX_REXX_SOURCE { return None; }
-        let source = std::fs::read(&path).ok()?;
+        let (_, script, os2) = self.shell.find_program_with_name(&name)?;
+        if !script { return None; }
+        // Through its drive: one in a package too (ADR-0165 addendum).
+        let source = self.shell.shared.drive_mgr.lock_or_recover().read_whole_file(&os2, MAX_REXX_SOURCE as usize).ok()?;
         is_rexx(&source).then(|| (source, cp_encode(&os2, self.codepage)))
     }
 

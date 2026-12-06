@@ -16,6 +16,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 - **A package's own icon file and its signer in the Workplace Shell** (ADR-0165 addendum): `WrpLoadPackageIcon` (WARPINE.13) gives a package's icon, from the icon library or its own icon file (`icon-file`), which a `.WAP` and its program objects now show; `WrpQueryPackageSigner` (WARPINE.14) gives its signing key's fingerprint, which a new Package page of a `.WAP`'s Settings notebook shows with its ID, version and program.
 
+### Fixed
+
+- **Scripts and input in a package** (ADR-0165 addendum): CMD.EXE's `.CMD` scripts, REXX scripts and routines, and `< file` are read through the drives, so those in a package's folder (which has no host path) are found and read.
+
 ### Changed
 
 - **DDE works between a package and other programs again** (ADR-0165 addendum): the DDE messages (`WM_DDE_FIRST`..`WM_DDE_LAST`) pass the block on a package's messages; a program answers them only by choice.

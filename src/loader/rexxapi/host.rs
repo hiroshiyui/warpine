@@ -361,10 +361,14 @@ impl Host for ApiHost {
             .map(|d| if d.ends_with(b"\\") { d.to_vec() } else { [d, b"\\"].concat() }));
         for dir in dirs {
             let os2 = [&dir[..], name, b".CMD"].concat();
-            let host_path = self.loader.shared.drive_mgr.lock_or_recover().resolve_to_host_path(&cp_decode(&os2, self.codepage));
-            let Some(p) = host_path.filter(|p| p.is_file()) else { continue };
-            if std::fs::metadata(&p).ok()?.len() > MAX_ROUTINE { return None; }
-            let source = std::fs::read(&p).ok()?;
+            // Through its drive: a routine in a package too (ADR-0165
+            // addendum).
+            let source = {
+                let dm = self.loader.shared.drive_mgr.lock_or_recover();
+                let path = cp_decode(&os2, self.codepage);
+                if !dm.is_file_path(&path) { continue; }
+                dm.read_whole_file(&path, MAX_ROUTINE as usize).ok()?
+            };
             let first = source.split(|&b| b == b'\n').next().unwrap_or_default();
             if !first.trim_ascii_start().starts_with(b"/*") { return None; }
             return Some((source, self.files().full_name(&os2)?));

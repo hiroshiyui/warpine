@@ -339,3 +339,11 @@ A manifest's `devices` (`sound`, `serial`, `printer`) were accepted but not enfo
 - **`serial`, `printer`:** Warpine has no serial ports (`DosOpen` of `COMx` is refused) and no printers (the spooler lists none), so these grants unlock nothing yet; when either arrives, it is to be given only to a package that holds the grant.
 - **Unverified (Warpine's own):** sound refused as no audio rather than with an error of its own; `DosBeep` and `WinAlarm` counted as sound.
 - **Tests:** `a_refused_service_plays_nothing`; `a_package_without_the_sound_grant_plays_nothing` packs `pm_audio_test` with and without the grant.
+
+## Addendum (2026-12-06): scripts and input in a package
+
+A package's folder has no host path, so what CMD.EXE and REXX read by host path failed there: a `.CMD` script or REXX routine shipped in a package was not found, and `< file` from it not read.
+
+- **Read through the drives** (`DriveManager::is_file_path`, `read_whole_file`, with the limits as before): CMD.EXE's scripts (`run_script` takes the script's OS/2 path; `find_program_with_name` finds a `.CMD` its drive alone reaches, with an empty host path), its REXX scripts' external routines, `RexxStart` of a script by file name and REXX's external routines, and `<` input. A missing `<` file now reads "File not found" whatever is missing.
+- **Still by host path:** `TYPE` and `COPY` (they read in pieces or copy host files), programs CMD.EXE starts from a package's folder by path (`DosExecPgm` starts them, CMD.EXE does not yet), and the GDB stub's DLL symbol files.
+- **Tests:** `scripts_and_input_in_a_package_read_through_the_drive` (a batch file, a REXX script with a routine of its own and `<` input in a mounted package, with no host path).
