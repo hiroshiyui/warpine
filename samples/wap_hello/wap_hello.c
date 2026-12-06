@@ -106,6 +106,8 @@ static ULONG start_writer( const char *path )
 
 /* Warpine's C:\OS2 (its profiles, kept writable for Warpine) is read but
    not changed by the package's program, nor by a program it starts. */
+static void check_warpine_folder( void );
+
 static void check_system_folder( void )
 {
     HDIR         dir = HDIR_CREATE;
@@ -129,6 +131,41 @@ static void check_system_folder( void )
     check( "a program outside the package it starts writes in its data folder",
            start_writer( "CHILD2.TXT" ) == NO_ERROR && exists( "CHILD2.TXT" ) );
     check( "but not in C:\\OS2", start_writer( "C:\\OS2\\CHILD2.TXT" ) == ERROR_ACCESS_DENIED );
+    check_warpine_folder();
+}
+
+/* What else a package is kept from (ADR-0165 addenda, 2026-12-06):
+ * C:\WARPINE but its data folder, other packages' data (the test plants
+ * C:\WARPINE\DATA\org.warpine.tests.other\SECRET.TXT), Warpine's
+ * profiles and the session's choice of user profile, Warpine's pipes. */
+static void check_warpine_folder( void )
+{
+    ULONG      action;
+    HFILE      file;
+    APIRET     rc;
+    PRFPROFILE prf;
+    char       user[] = "C:\\HOME.INI", sys[] = "C:\\OS2\\OS2SYS.INI";
+
+    rc = DosOpen( "C:\\WARPINE\\PLANTED.EXE", &file, &action, 0, FILE_NORMAL,
+                  OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS, OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL );
+    if( rc == NO_ERROR ) DosClose( file );
+    check( "C:\\WARPINE refuses a new file", rc == ERROR_ACCESS_DENIED );
+    rc = DosOpen( "C:\\WARPINE\\DATA\\org.warpine.tests.other\\SECRET.TXT", &file, &action, 0, FILE_NORMAL,
+                  OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW, OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL );
+    if( rc == NO_ERROR ) DosClose( file );
+    check( "another package's data is not even read", rc == ERROR_ACCESS_DENIED );
+    check( "its user profile is its own, in its data folder",
+           PrfWriteProfileString( HINI_USERPROFILE, "WapHello", "Key", "v" ) && exists( "OS2.INI" ) );
+    check( "Warpine's system profile is not written", !PrfWriteProfileString( HINI_SYSTEMPROFILE, "WapHello", "Key", "v" ) );
+    prf.cchUserName = sizeof( user );
+    prf.pszUserName = user;
+    prf.cchSysName = sizeof( sys );
+    prf.pszSysName = sys;
+    check( "nor the session's user profile chosen", !PrfReset( 0, &prf ) && !exists( "C:\\HOME.INI" ) );
+    rc = DosOpen( "\\PIPE\\WARPINE\\WPS", &file, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS,
+                  OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL );
+    if( rc == NO_ERROR ) DosClose( file );
+    check( "and the Workplace Shell's pipe is closed to it", rc == ERROR_ACCESS_DENIED );
 }
 
 /* Start `program` of the package as `child <program>`: its result code. */

@@ -3043,7 +3043,7 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 .env_remove("WARPINE_SANDBOX").output().map(|o| String::from_utf8_lossy(&o.stdout).starts_with("Ok(Confined"))
                 .unwrap_or(false);
             let mode: &[&str] = if landlock { &["package", "enforced"] } else { &["package"] };
-            let done = if landlock { "wap_hello: done 24/24" } else { "wap_hello: done 21/21" };
+            let done = if landlock { "wap_hello: done 30/30" } else { "wap_hello: done 27/27" };
             // The runtime and state directories (read-write for every
             // process) apart from drive C, so the grants alone decide.
             let (state, runtime) = (dir.path().join("state"), dir.path().join("runtime"));
@@ -3067,6 +3067,10 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
                 std::fs::copy(dir.path().join(f), tools.join(f.to_ascii_uppercase())).unwrap();
             }
             let os2 = dir.path().join("warpine/drive_c/OS2");
+            // Another package's data, which this one may not even read.
+            let other = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.tests.other");
+            std::fs::create_dir_all(&other).unwrap();
+            std::fs::write(other.join("SECRET.TXT"), b"other's").unwrap();
             let out = run(&package);
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(out.status.success() && !text.contains("FAIL") && text.contains(done),
@@ -3076,6 +3080,14 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             for planted in ["PLANTED.DLL", "NEW", "CHILD.TXT", "CHILD2.TXT"] {
                 assert!(!os2.join(planted).exists(), "C:\\OS2\\{planted} was made");
             }
+            // Kept from C:\WARPINE, Warpine's profiles and the session's
+            // choice of user profile; its own user profile in its data
+            // folder (ADR-0165 addenda).
+            let c = dir.path().join("warpine/drive_c");
+            assert!(!c.join("WARPINE/PLANTED.EXE").exists() && !c.join("HOME.INI").exists());
+            assert!(!std::fs::read(os2.join("OS2SYS.INI")).unwrap_or_default().windows(8).any(|w| w == b"WapHello"));
+            assert!(std::fs::read(c.join("WARPINE/DATA/org.warpine.samples.hello/OS2.INI")).unwrap_or_default()
+                    .windows(8).any(|w| w == b"WapHello"), "its own user profile");
             // Step 4: the data folder holds what the program wrote, and is
             // used again at the next start.
             let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
