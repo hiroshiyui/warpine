@@ -431,10 +431,12 @@ mod tests {
         assert_eq!(read_address(dir.path()).unwrap(), address);
         let (d, a2) = (dir.path().to_path_buf(), address.clone());
         std::thread::spawn(move || super::super::server::run(&d, &a2));
+        // Joined, never opened: `open` would start a broker of its own (the
+        // test binary) and rewrite the address if this ran before `run` binds.
         let mut parent = None;
         for _ in 0..500 {
             let policy = Policy { package: "org.example.pkg".into(), own: vec![], talk: vec![], allow: vec![] };
-            if let Ok(l) = BusLink::open(dir.path(), Some(policy)) { parent = Some(l); break; }
+            if let Ok(l) = BusLink::join_with(dir.path(), Some(policy)) { parent = Some(l); break; }
             std::thread::sleep(START_POLL);
         }
         let parent = parent.expect("the package's link");
