@@ -1,0 +1,38 @@
+# ADR-0170: The Workplace Shell's object calls for packages
+
+- **Status:** Proposed (2026-12-07)
+- **Date:** 2026-12-07
+- **Amends:** ADR-0165 (a package's object calls, today carried out in its own process), ADR-0166 / ADR-0167 (`org.warpine.Shell` gains methods for packages)
+- **Sources:**
+  - IBM, *Presentation Manager Programming Reference* and *Workplace Shell Programming Reference* (public): `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject`, `WinOpenObject`, `WinQueryObject`, the setup strings of `WPObject`, `WPProgram`, `WPShadow` and `WPFolder`, and the object IDs `<WP_…>`.
+  - Flatpak's portals as a model, public: a sandboxed application asks a service outside it, which decides by the application's identity and the user's choices; no object of the desktop is reached directly. Nothing of their interfaces is used.
+  - ADR-0130 (Workplace objects by handle), ADR-0162 (the Workplace Shell process), ADR-0165 (packages), ADR-0167 (`QueryCaller`, grants).
+
+## Context
+
+A package's process is kept from `\PIPE\WARPINE\*` (ADR-0165 addendum): the Workplace Shell runs unconfined, and would carry out any object call for it, including creating a program object that runs anything outside the sandbox. So a package's object calls run in its own process, against its own profile (`C:\WARPINE\DATA\<ID>\OS2.INI`), as when no shell runs. That is safe but useless: an object a package makes, say a program object for its second program or a shadow of a document on the desktop, lives in a profile only that package reads, and no folder of the user's desktop shows it.
+
+ADR-0167 gave the Shell the means to know a caller (`QueryCaller`, by registration, not by claim) and its folders, and opened files for packages by those rules (step 3). Object calls need rules of their own: who owns an object, which classes a package may make, which setup keys it may give.
+
+## Decision
+
+1. **Over the bus, not the pipe.** `org.warpine.Shell` (`sdk/include/wrpsvc.idl`) gains `CreateObject(class, title, setup, location, flags)`, `SetObjectData(id, setup)`, `DestroyObject(id)` and `OpenObject(id)` for packages, objects named by their object ID (`<…>`), never by handle (a handle names any object of the session). In a package's process, `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject` and `WinOpenObject` go there when the Shell is reachable, and run in its own process as today otherwise. Programs outside packages keep the pipe, unchanged.
+
+2. **Every object a package makes is its own.** The Shell records the creating package's ID with the object (an extended attribute of its state, written by the Shell alone). A package may change, open or destroy only its own objects; another's, or the user's, answer `org.warpine.Shell.Denied`. Its object IDs are its own too: `<PKG_<ID>_name>`, the prefix added by the Shell when missing, any other `<…>` refused.
+
+3. **Which classes.** `WPProgram`, whose `EXENAME` is a program of the calling package itself (in its `.WAP`, by path in it; the Shell writes the package's file and `WARPINE_PACKAGE_PROGRAM`), and `WPShadow` of one of its own objects or of a file its grants hold (by the real-name rule of ADR-0167 step 3). No other class: no `WPFolder` (a folder on drive C is a place to write; its data folder is there already), no class registered by a DLL (it would run unconfined in the Shell).
+
+4. **Which setup keys.** Of `WPObject`'s: `TITLE`, `OBJECTID` (decision 2), `ICONFILE` / `ICONRESOURCE` only from its own package, `HELPPANEL`, the `NO…` flags that only take abilities away (`NODELETE` and `NOMOVE` not: the user stays master of the desktop), `DEFAULTVIEW`; of `WPProgram`'s: `EXENAME` (decision 3), `PARAMETERS`, `MINIMIZED`, `MAXIMIZED`, `NOAUTOCLOSE`, `ASSOCFILTER` / `ASSOCTYPE` only as its manifest's `[file-types]`; never `STARTUPDIR` (its data folder, always), `SET=` (its environment is Warpine's to set), `PROGTYPE` (from its program). An unknown or refused key refuses the whole call, so nothing is half made.
+
+5. **Where.** `location` is `<WP_DESKTOP>`, the Programs folder `<WP_PROGRAMSFOLDER>` or a folder object the package owns; the Shell may limit how many objects one package keeps (64) to keep the desktop the user's.
+
+6. **What the user sees.** Each object a package made shows its package in its Settings notebook (the General page), and uninstalling the package (its `.WAP` leaving `C:\WARPINE\APPS`) removes its objects at the Shell's next start, as its program object is removed today.
+
+7. **Steps.** (1) The IDL methods, ownership and object IDs, `WPShadow` of a granted file; (2) `WPProgram` for its own programs and the setup keys; (3) the package's `Win*Object` calls routed to the Shell, with the in-process fallback; (4) the Settings page and removal on uninstall. Each with tests, and an addendum here.
+
+## Consequences
+
+- **What packages gain:** program objects and shadows on the user's desktop, made by the Shell for them, within rules that never run anything outside the package's sandbox.
+- **What it costs:** a second object model for packages (by ID, owned) beside the session's (by handle); a list of classes and keys to keep up as the Shell grows; programs ported from OS/2 that make other classes (folders, templates) get `Denied` inside a package and must be adapted or run outside one.
+- **Compatibility:** nothing changes outside packages. Inside, a call that used to succeed against the package's own profile may now be refused by the Shell; where the Shell cannot be reached the old behaviour stays.
+- **Warpine's choices (unverified):** all of it: the methods, IDs by `<PKG_<ID>_…>`, ownership in an extended attribute, the classes, keys and locations allowed, the 64-object limit, the Settings page's line, removal on uninstall.
