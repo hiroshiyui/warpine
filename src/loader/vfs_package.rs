@@ -367,9 +367,10 @@ pub const WARPINE_FOLDER: &str = "C:\\WARPINE";
 
 /// The folders a package's guest may not change, for
 /// `inherit::protect_from_guest`: `C:\OS2` and `C:\WARPINE`, but for its
-/// own data folder.
+/// own data folder; other packages' data folders not even read.
 pub fn kept_from_package(id: &str) -> String {
-    format!("{SYSTEM_FOLDER};{WARPINE_FOLDER};{}C:\\{DATA_FOLDER}\\{id}", super::inherit::GUEST_WRITABLE_MARK)
+    use super::inherit::{GUEST_HIDDEN_MARK, GUEST_WRITABLE_MARK};
+    format!("{SYSTEM_FOLDER};{WARPINE_FOLDER};{GUEST_HIDDEN_MARK}C:\\{DATA_FOLDER};{GUEST_WRITABLE_MARK}C:\\{DATA_FOLDER}\\{id}")
 }
 
 /// A package's own user profile, in its data folder (ADR-0165 addendum).

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Security
+
+- **A package no longer reads other packages' data** (ADR-0165 addendum): under a read grant of `C:\` it could read `C:\WARPINE\DATA\<other ID>`; every path below `C:\WARPINE\DATA` but its own folder is now refused, to read, list or change, for it and the processes it starts.
+
 ## [0.0.29] - 2026-12-06
 
 ### Security

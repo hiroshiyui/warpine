@@ -72,6 +72,9 @@ pub const GUEST_READ_ONLY_ENV: &str = "WARPINE_GUEST_READ_ONLY";
 /// Marks a folder of `GUEST_READ_ONLY_ENV` the guest may change, inside
 /// one it may not.
 pub const GUEST_WRITABLE_MARK: char = '+';
+/// Marks a folder of `GUEST_READ_ONLY_ENV` whose contents the guest may
+/// not even read, but for the folders marked writable.
+pub const GUEST_HIDDEN_MARK: char = '!';
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -516,10 +519,12 @@ pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> R
     // starter's (code review 2026-12-06).
     if folders.split(';').any(|f| f.starts_with(GUEST_WRITABLE_MARK)) { dm.forget_guest_writable(); }
     for folder in folders.split(';').filter(|f| !f.is_empty()).take(MAX_GUEST_READ_ONLY) {
-        match folder.strip_prefix(GUEST_WRITABLE_MARK) {
-            Some(writable) => dm.allow_guest(writable)
-                .map_err(|e| format!("cannot leave {writable} to the program: {e}"))?,
-            None => dm.protect_from_guest(folder).map_err(|e| format!("cannot keep {folder} from the program: {e}"))?,
+        if let Some(writable) = folder.strip_prefix(GUEST_WRITABLE_MARK) {
+            dm.allow_guest(writable).map_err(|e| format!("cannot leave {writable} to the program: {e}"))?;
+        } else if let Some(hidden) = folder.strip_prefix(GUEST_HIDDEN_MARK) {
+            dm.hide_from_guest(hidden).map_err(|e| format!("cannot hide {hidden} from the program: {e}"))?;
+        } else {
+            dm.protect_from_guest(folder).map_err(|e| format!("cannot keep {folder} from the program: {e}"))?;
         }
     }
     *stored = Some(new);

@@ -569,6 +569,10 @@ pub struct DriveManager {
     /// Folders inside those that the guest may change after all (a
     /// package's own data folder inside `C:\WARPINE`).
     guest_writable: Vec<PathBuf>,
+    /// Folders whose contents the guest may not reach at all, but for what
+    /// `guest_writable` names (other packages' data folders, ADR-0165
+    /// addendum).
+    guest_hidden: Vec<PathBuf>,
 }
 
 /// File handles a process may have at first (Warpine's choice, unverified:
@@ -610,6 +614,7 @@ impl DriveManager {
             current_dirs: [EMPTY_STRING; 26],
             guest_read_only: Vec::new(),
             guest_writable: Vec::new(),
+            guest_hidden: Vec::new(),
         }
     }
 
@@ -636,6 +641,31 @@ impl DriveManager {
         Ok(())
     }
 
+    /// Keep the contents of folder `os2_path` from the guest altogether,
+    /// to read as to change, but for a folder `allow_guest` names inside
+    /// it (other packages' data folders, ADR-0165 addendum): every path
+    /// below it is refused with `ERROR_ACCESS_DENIED` when resolved.
+    pub fn hide_from_guest(&mut self, os2_path: &str) -> VfsResult<()> {
+        let host = self.made_host_folder(os2_path)?;
+        self.guest_hidden.push(host);
+        Ok(())
+    }
+
+    /// `ERROR_ACCESS_DENIED` for `rel` on `drive` below a folder
+    /// `hide_from_guest` named, outside the folders left to the guest.
+    fn check_guest_hidden(&self, drive: u8, rel: &str) -> VfsResult<()> {
+        if self.guest_hidden.is_empty() { return Ok(()); }
+        let Some(backend) = self.drives[drive as usize].as_ref() else { return Ok(()) };
+        let Some(host) = backend.to_host_path(rel).or_else(|| backend.to_host_path_for_create(rel)) else { return Ok(()) };
+        let target = canonical_as_far_as_exists(&host).to_string_lossy().to_ascii_uppercase();
+        let below = |dir: &PathBuf, strictly: bool| {
+            let dir = dir.to_string_lossy().to_ascii_uppercase();
+            target.strip_prefix(&dir).is_some_and(|rest| if strictly { rest.starts_with('/') } else { rest.is_empty() || rest.starts_with('/') })
+        };
+        let hidden = self.guest_hidden.iter().any(|d| below(d, true));
+        if hidden && !self.guest_writable.iter().any(|d| below(d, false)) { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
+    }
+
     /// Forget the folders `allow_guest` named (a package started by
     /// another names its own data folder in place of its starter's).
     pub fn forget_guest_writable(&mut self) {
@@ -644,7 +674,7 @@ impl DriveManager {
 
     /// Folder `os2_path`, made when missing, as a canonical host path.
     fn made_host_folder(&mut self, os2_path: &str) -> VfsResult<PathBuf> {
-        let (drive, rel) = self.resolve_path(os2_path)?;
+        let (drive, rel) = self.resolve_path_unchecked(os2_path)?;
         self.make_folders(drive, &rel)?;
         let host = self.backend(drive)?.to_host_path(&rel).ok_or(Os2Error::PATH_NOT_FOUND)?;
         host.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)
@@ -833,6 +863,14 @@ impl DriveManager {
     }
 
     pub fn resolve_path(&self, os2_path: &str) -> VfsResult<(u8, String)> {
+        let (drive, resolved) = self.resolve_path_unchecked(os2_path)?;
+        self.check_guest_hidden(drive, &resolved)?;
+        Ok((drive, resolved))
+    }
+
+    /// `resolve_path` without the folders hidden from the guest: for
+    /// Warpine's own set-up of them.
+    fn resolve_path_unchecked(&self, os2_path: &str) -> VfsResult<(u8, String)> {
         // Reject UNC paths (\\server\share)
         if os2_path.starts_with("\\\\") || os2_path.starts_with("//") {
             return Err(Os2Error::PATH_NOT_FOUND);
@@ -1854,6 +1892,31 @@ mod tests {
         assert_eq!(dm.check_guest_change(r"C:\WARPINE\DATA\my.app2"), denied, "a longer name is not inside");
         assert_eq!(dm.check_guest_change(r"C:\WARPINE\DATA\my.app\..\other.app"), denied);
         assert_eq!(dm.delete_dir(r"C:\WARPINE\DATA\my.app\NOTES"), Ok(()));
+    }
+
+    /// Other packages' data folders hidden from a package's guest (ADR-0165
+    /// addendum): nothing below the hidden folder resolves, to read as to
+    /// change, but for the folder left to it; another case, `..` and the
+    /// folder's listing do not get around it.
+    #[test]
+    fn a_hidden_folder_reads_only_what_is_left_to_the_guest() {
+        let c = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(c.path().join("WARPINE/DATA/other.app")).unwrap();
+        std::fs::write(c.path().join("WARPINE/DATA/other.app/SECRET.TXT"), b"s").unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.hide_from_guest(r"C:\WARPINE\DATA").unwrap();
+        dm.allow_guest(r"C:\WARPINE\DATA\my.app").unwrap();
+        let denied = Err(Os2Error::ACCESS_DENIED);
+        for path in [r"C:\WARPINE\DATA\other.app\SECRET.TXT", r"c:\warpine\data\OTHER.APP\secret.txt",
+                     r"C:\WARPINE\DATA\my.app\..\other.app\SECRET.TXT", r"C:\WARPINE\DATA\*", r"C:\WARPINE\DATA\other.app"] {
+            assert_eq!(dm.resolve_path(path).map(|_| ()), denied, "{path}");
+        }
+        assert_eq!(dm.query_path_info(r"C:\WARPINE\DATA\other.app\SECRET.TXT", 1).map(|_| ()), denied);
+        assert!(dm.resolve_path(r"C:\WARPINE\DATA\my.app\NOTES.TXT").is_ok(), "its own");
+        assert!(dm.resolve_path(r"C:\WARPINE\DATA").is_ok() && dm.resolve_path(r"C:\WARPINE").is_ok(), "the folder itself");
+        dm.set_current_dir(r"C:\WARPINE\DATA\my.app").unwrap();
+        assert_eq!(dm.resolve_path(r"..\other.app\SECRET.TXT").map(|_| ()), denied, "relative");
     }
 
     /// A missing folder is made when kept from the guest, so the guest

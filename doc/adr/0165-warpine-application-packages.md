@@ -304,3 +304,7 @@ The second review of the confinement fixes found that a package could still driv
 - **Left as is:** a program a package starts that is not one of its own gets no user profile of its own (it reads the session's, writes none); a path with no host folder is let through by the guard, as its backend refuses the change anyway.
 - **Unverified (Warpine's own):** which calls count as messages, and failing them silently as for a window that is gone.
 - **Tests:** `a_confined_link_sends_no_messages_to_other_programs`, `kept_folders_merge_and_a_package_brings_its_own_data_folder`, `grants_reaching_the_keys_are_found`.
+
+## Addendum (2026-12-06): other packages' data hidden from a package
+
+A read grant of `C:\` let a package read other packages' data folders. Now `C:\WARPINE\DATA` is hidden from a package's guest but for its own folder (`DriveManager::hide_from_guest`; `!` marks such a folder in `WARPINE_GUEST_READ_ONLY`, so the processes it starts keep it too): every path below it is refused with `ERROR_ACCESS_DENIED` when resolved (`resolve_path`), to read, list or change, whatever the spelling (another case, `..`, a relative path); `C:\WARPINE\DATA` itself still resolves. Warpine's own set-up of the folders resolves without the check (`resolve_path_unchecked`). Unverified (Warpine's own): hiding by refusing, not by leaving the folders out of listings. Tests: `a_hidden_folder_reads_only_what_is_left_to_the_guest`; `wap_hello` in its package checks (another package's file refused).
