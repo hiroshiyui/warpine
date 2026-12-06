@@ -306,7 +306,7 @@ impl Loader {
     fn release_owner_ps(&self, hwnd: u32, hps: u32, rect: Option<(i32, i32, i32, i32)>) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hbm = wm.ps_map.remove(&hps).map_or(0, |ps| ps.bitmap);
-        let Some(canvas) = wm.bitmaps.remove(&hbm) else { return };
+        let Some(canvas) = wm.remove_bitmap(hbm) else { return };
         let Some((l, b, r, t)) = rect else { return };
         let frame = wm.find_frame_for_hwnd(hwnd);
         let (ax, ay, _, _) = wm.get_abs_rect_in_frame(hwnd);
@@ -511,7 +511,7 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hbm = wm.ps_map.remove(&hps).map_or(0, |ps| ps.bitmap);
         let h = super::pm_menuitems::pulldown_row_h(&m_items(&wm, menu), id);
-        let image = wm.bitmaps.remove(&hbm).and_then(|b| {
+        let image = wm.remove_bitmap(hbm).and_then(|b| {
             let s = b.surface.lock_or_recover();
             let rows: Option<Vec<Vec<u32>>> = (0..h).rev().map(|y| s.row_pels(y)).collect();
             rows.map(|r| r.concat())

@@ -295,7 +295,15 @@ pub struct Bitmap {
     pub surface: SharedSurface,
     pub bit_count: u16,
     pub planes: u16,
+    /// Its pels when made, counted in `WindowManager::bitmap_pels`.
+    pels: u64,
 }
+
+/// Most pels a process's bitmaps may hold together (Warpine's own bound,
+/// unverified; code review 2026-12-06: each 8192 × 8192 `GpiCreateBitmap`
+/// took 256 MB with no limit, the session's memory shared by every
+/// program): 64 M pels, 256 MB.
+pub const MAX_PROCESS_BITMAP_PELS: u64 = 64 << 20;
 
 /// A device context opened with `DevOpenDC` / `WinOpenWindowDC`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -699,8 +707,12 @@ pub struct WindowManager {
     /// API threads draw into it directly; the compositor reads it. See
     /// `gui::surface` for the locking rule.
     pub surfaces: HashMap<u32, SharedSurface>,
-    /// Bitmaps (`GpiCreateBitmap`, `GpiLoadBitmap`) by handle.
+    /// Bitmaps (`GpiCreateBitmap`, `GpiLoadBitmap`) by handle; made with
+    /// `create_bitmap`, gone with `remove_bitmap`.
     pub bitmaps: HashMap<u32, Bitmap>,
+    /// The pels of `bitmaps`, at most [`MAX_PROCESS_BITMAP_PELS`] when
+    /// made by the guest (`bitmap_room`).
+    bitmap_pels: u64,
     /// GPI regions (`GpiCreateRegion`, clip regions), by handle.
     pub regions: super::pm_region::RegionTable,
     /// Device contexts (`DevOpenDC`, `WinOpenWindowDC`) by handle.
@@ -917,6 +929,7 @@ impl WindowManager {
             dirty: HashSet::new(),
             surfaces: HashMap::new(),
             bitmaps: HashMap::new(),
+            bitmap_pels: 0,
             regions: Default::default(),
             dcs: HashMap::new(),
             next_hbm: 0x7000,
@@ -2095,10 +2108,26 @@ impl WindowManager {
     pub fn create_bitmap(&mut self, surface: Surface, bit_count: u16, planes: u16) -> u32 {
         let h = self.next_hbm;
         self.next_hbm += 1;
+        let pels = u64::from(surface.width) * u64::from(surface.height);
+        self.bitmap_pels += pels;
         self.bitmaps.insert(h, Bitmap {
-            surface: Arc::new(Mutex::new(surface)), bit_count, planes,
+            surface: Arc::new(Mutex::new(surface)), bit_count, planes, pels,
         });
         h
+    }
+
+    /// Bitmap `hbm`, no longer registered.
+    pub fn remove_bitmap(&mut self, hbm: u32) -> Option<Bitmap> {
+        let b = self.bitmaps.remove(&hbm)?;
+        self.bitmap_pels -= b.pels;
+        Some(b)
+    }
+
+    /// Whether a bitmap of `cx` × `cy` pels fits beside this process's
+    /// others ([`MAX_PROCESS_BITMAP_PELS`]).
+    pub fn bitmap_room(&self, cx: u32, cy: u32) -> bool {
+        let pels = u64::from(cx.min(crate::gui::surface::MAX_SURFACE_DIM)) * u64::from(cy.min(crate::gui::surface::MAX_SURFACE_DIM));
+        self.bitmap_pels + pels <= MAX_PROCESS_BITMAP_PELS
     }
 
     /// The presentation space `hbm` is selected into, if any.

@@ -244,27 +244,45 @@ pub fn standard_palette(bit_count: u16) -> Vec<u32> {
 /// pel was not given by the data (skipped by an RLE delta or end-of-row)
 /// and keeps whatever the destination has.
 pub fn decode_rows(fmt: &BitmapFormat, data: &[u8], rows: u32) -> Vec<Vec<Option<u32>>> {
+    let mut out = Vec::new();
+    decode_rows_each(fmt, data, rows, |_, row| out.push(row));
+    out
+}
+
+/// [`decode_rows`], each row handed to `put` (its index from the bottom,
+/// its pels) as it is decoded, in order, so only one row is held (code
+/// review 2026-12-06: a whole 8192 × 8192 bitmap's rows took 512 MB).
+pub fn decode_rows_each(fmt: &BitmapFormat, data: &[u8], rows: u32, mut put: impl FnMut(usize, Vec<Option<u32>>)) {
     if fmt.compression != BCA_UNCOMP {
-        return decode_rle(fmt, data, rows);
+        return decode_rle(fmt, data, rows, put);
     }
     let rb = fmt.row_bytes();
-    (0..rows as usize).map(|y| {
+    for y in 0..rows as usize {
         let row = data.get(y * rb..(y + 1) * rb).unwrap_or(&[]);
-        decode_row(fmt, row).into_iter().map(Some).collect()
-    }).collect()
+        put(y, decode_row(fmt, row).into_iter().map(Some).collect());
+    }
 }
 
 /// Decode an RLE4 / RLE8 / RLE24 stream (see the top of this file) into
 /// `rows` rows of `fmt.cx` pels. Runs past the end of a row are cut off; a
 /// truncated stream leaves the rest undecoded.
-fn decode_rle(fmt: &BitmapFormat, data: &[u8], rows: u32) -> Vec<Vec<Option<u32>>> {
+fn decode_rle(fmt: &BitmapFormat, data: &[u8], rows: u32, mut emit: impl FnMut(usize, Vec<Option<u32>>)) {
     let (w, h) = (fmt.cx as usize, rows as usize);
-    let mut out = vec![vec![None; w]; h];
+    // The row being decoded; rows only go up, so each is handed out once
+    // the stream moves past it, and the rest at the end.
+    let mut row = vec![None; w];
+    let mut done = 0usize;
+    let mut flush = |row: &mut Vec<Option<u32>>, upto: usize, done: &mut usize| {
+        while *done < upto.min(h) {
+            emit(*done, std::mem::replace(row, vec![None; w]));
+            *done += 1;
+        }
+    };
     let pal = |i: u8| fmt.palette.get(i as usize).copied().unwrap_or(0);
     let bgr = |b: &[u8]| (b[2] as u32) << 16 | (b[1] as u32) << 8 | b[0] as u32;
     let (mut x, mut y, mut i) = (0usize, 0usize, 0usize);
-    let mut put = |x: &mut usize, y: usize, c: u32| {
-        if *x < w && y < h { out[y][*x] = Some(c); }
+    let put = |row: &mut Vec<Option<u32>>, x: &mut usize, y: usize, c: u32| {
+        if *x < w && y < h { row[*x] = Some(c); }
         *x = x.saturating_add(1);
     };
     while y < h && i + 1 < data.len() {
@@ -273,25 +291,26 @@ fn decode_rle(fmt: &BitmapFormat, data: &[u8], rows: u32) -> Vec<Vec<Option<u32>
         if n > 0 {
             // A run of n pels.
             match fmt.compression {
-                BCA_RLE8 => for _ in 0..n { put(&mut x, y, pal(v)); },
-                BCA_RLE4 => for k in 0..n { put(&mut x, y, pal(if k % 2 == 0 { v >> 4 } else { v & 0x0F })); },
+                BCA_RLE8 => for _ in 0..n { put(&mut row, &mut x, y, pal(v)); },
+                BCA_RLE4 => for k in 0..n { put(&mut row, &mut x, y, pal(if k % 2 == 0 { v >> 4 } else { v & 0x0F })); },
                 _ => {
                     // RLE24: v is blue, the next two bytes green and red.
                     let Some(rest) = data.get(i..i + 2) else { break };
                     let c = bgr(&[v, rest[0], rest[1]]);
                     i += 2;
-                    for _ in 0..n { put(&mut x, y, c); }
+                    for _ in 0..n { put(&mut row, &mut x, y, c); }
                 }
             }
             continue;
         }
         match v {
-            0 => { x = 0; y += 1; }
+            0 => { x = 0; y += 1; flush(&mut row, y, &mut done); }
             1 => break,
             2 => {
                 let Some(d) = data.get(i..i + 2) else { break };
                 x = x.saturating_add(d[0] as usize);
                 y += d[1] as usize;
+                flush(&mut row, y, &mut done);
                 i += 2;
             }
             count => {
@@ -309,13 +328,13 @@ fn decode_rle(fmt: &BitmapFormat, data: &[u8], rows: u32) -> Vec<Vec<Option<u32>
                         BCA_RLE4 => pal(if k % 2 == 0 { lit[k / 2] >> 4 } else { lit[k / 2] & 0x0F }),
                         _ => bgr(&lit[k * 3..k * 3 + 3]),
                     };
-                    put(&mut x, y, c);
+                    put(&mut row, &mut x, y, c);
                 }
                 i += len + len % 2;
             }
         }
     }
-    out
+    flush(&mut row, h, &mut done);
 }
 
 /// An RT_BITMAP resource: a bitmap file ("BM") or a bitmap array ("BA")

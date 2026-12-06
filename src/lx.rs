@@ -33,6 +33,8 @@ const MAX_IMPORT_PROC_TABLE: u64 = 1 << 20;
 const OBJECT_TABLE_ENTRY_SIZE: u64 = 24;
 const PAGE_MAP_ENTRY_SIZE: u64 = 8;
 const RESOURCE_ENTRY_SIZE: u64 = 14;
+/// The last ordinal an LX entry table may give (ordinals are 16-bit).
+const MAX_LX_ORDINAL: u32 = 0xFFFF;
 
 #[derive(Debug)]
 pub struct LxFile {
@@ -159,6 +161,13 @@ impl LxFile {
         let fixup_record_table_start = lx_offset + header.fixup_record_table_offset as u64;
         let mut fixup_records_by_page = Vec::with_capacity(capacity(header.module_num_pages, 4));
         
+        // Each page's records follow the last page's: a table going back
+        // would have pages read the same records again, as many times as
+        // there are pages (code review 2026-12-06: tens of GB from a 1 MB
+        // file).
+        if fixup_page_table.windows(2).any(|w| w[1] < w[0]) {
+            return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "fixup page table out of order"));
+        }
         for i in 0..header.module_num_pages as usize {
             let start_offset = fixup_page_table[i] as u64;
             let end_offset = fixup_page_table[i+1] as u64;
@@ -212,6 +221,11 @@ impl LxFile {
             reader.seek(SeekFrom::Start(entry_table_start))?;
             let mut ordinal = 1u32;
             loop {
+                // Ordinals are 16-bit: a table past the last one is
+                // damaged (code review 2026-12-06: the count overflowed).
+                if ordinal > MAX_LX_ORDINAL + 1 {
+                    return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "entry table past ordinal 65535"));
+                }
                 let mut b1 = [0u8; 1];
                 if reader.read_exact(&mut b1).is_err() { break; }
                 let count = b1[0];
@@ -442,6 +456,38 @@ mod tests {
         let lx = LxFile::parse(Cursor::new(data)).expect("parse");
         let got: Vec<(u32, u16, u32)> = lx.exports.iter().map(|e| (e.ordinal, e.object_num, e.offset)).collect();
         assert_eq!(got, vec![(3, 1, 0x40)]);
+    }
+
+    /// Code review 2026-12-06: an entry table of empty bundles running
+    /// past ordinal 65535 is refused (the counter overflowed).
+    #[test]
+    fn an_entry_table_past_the_last_ordinal_is_refused() {
+        let mut data = vec![0u8; 1024];
+        data[0] = b'M'; data[1] = b'Z';
+        data[0x3C] = 0x80;
+        data[0x80] = b'L'; data[0x81] = b'X';
+        data[0x80 + 0x5C..0x80 + 0x60].copy_from_slice(&0x100u32.to_le_bytes());
+        for i in 0..258 { data[0x180 + 2 * i] = 255; } // empty bundles of 255
+        let res = LxFile::parse(Cursor::new(data));
+        assert!(res.unwrap_err().to_string().contains("ordinal 65535"));
+    }
+
+    /// Code review 2026-12-06: a fixup page table going back would have
+    /// pages read the same records again; it is refused.
+    #[test]
+    fn a_fixup_page_table_out_of_order_is_refused() {
+        let mut data = vec![0u8; 1024];
+        data[0] = b'M'; data[1] = b'Z';
+        data[0x3C] = 0x80;
+        data[0x80] = b'L'; data[0x81] = b'X';
+        data[0x80 + 0x14..0x80 + 0x18].copy_from_slice(&2u32.to_le_bytes()); // two pages
+        data[0x80 + 0x68..0x80 + 0x6C].copy_from_slice(&0x200u32.to_le_bytes()); // fixup page table
+        data[0x80 + 0x6C..0x80 + 0x70].copy_from_slice(&0x220u32.to_le_bytes()); // fixup records
+        for (i, v) in [8u32, 0, 8].iter().enumerate() {
+            data[0x280 + 4 * i..0x284 + 4 * i].copy_from_slice(&v.to_le_bytes());
+        }
+        let res = LxFile::parse(Cursor::new(data));
+        assert!(res.unwrap_err().to_string().contains("out of order"));
     }
 
     #[test]

@@ -29,6 +29,7 @@ use super::MutexExt;
 pub const ULS_SUCCESS:      u32 = 0;
 const ULS_API_ERROR_BASE:   u32 = 0x0002_0400;
 pub const ULS_ILLEGALSEQUENCE: u32 = ULS_API_ERROR_BASE | 2;
+pub const ULS_NOMEMORY:     u32 = ULS_API_ERROR_BASE | 13;
 pub const ULS_INVALID:      u32 = ULS_API_ERROR_BASE | 14;
 pub const ULS_BADOBJECT:    u32 = ULS_API_ERROR_BASE | 15;
 pub const ULS_BUFFERFULL:   u32 = ULS_API_ERROR_BASE | 18;
@@ -89,18 +90,30 @@ impl Default for UconvManager {
     fn default() -> Self { Self::new() }
 }
 
+/// Most conversion objects a process holds at once (Warpine's own bound,
+/// unverified; code review 2026-12-06: they were never limited).
+pub const MAX_UCONV_OBJECTS: usize = 4096;
+/// The first handle, and the bit every handle has.
+const FIRST_UCONV_HANDLE: u32 = 0x8001;
+
 impl UconvManager {
     pub fn new() -> Self {
-        Self { objects: HashMap::new(), attrs: HashMap::new(), next_handle: 0x8001 }
+        Self { objects: HashMap::new(), attrs: HashMap::new(), next_handle: FIRST_UCONV_HANDLE }
     }
 
-    /// Allocate a new handle for `cp` and return it.
-    pub fn create(&mut self, cp: u32) -> u32 {
+    /// Allocate a new handle for `cp` and return it; `None` when the
+    /// process holds [`MAX_UCONV_OBJECTS`]. A handle in use is never handed
+    /// out again, after the numbers wrap too.
+    pub fn create(&mut self, cp: u32) -> Option<u32> {
+        if self.objects.len() >= MAX_UCONV_OBJECTS { return None; }
+        while self.objects.contains_key(&self.next_handle) {
+            self.next_handle = self.next_handle.wrapping_add(1) | 0x8000;
+        }
         let h = self.next_handle;
-        self.next_handle = (self.next_handle + 1) | 0x8000;
+        self.next_handle = self.next_handle.wrapping_add(1) | 0x8000;
         self.objects.insert(h, cp);
         self.attrs.insert(h, UconvAttrs::default());
-        h
+        Some(h)
     }
 
     /// Look up the codepage for a handle.  Returns `None` for invalid handles.
@@ -158,8 +171,12 @@ impl super::Loader {
             }
         };
 
-        let handle = self.shared.uconv_mgr.lock_or_recover().create(cp);
-        let _ = self.guest_write::<u32>(p_uobj, handle);
+        if !self.guest_output_ok(p_uobj, 4) { return ULS_INVALID; }
+        let Some(handle) = self.shared.uconv_mgr.lock_or_recover().create(cp) else { return ULS_NOMEMORY };
+        if self.guest_write::<u32>(p_uobj, handle).is_none() {
+            self.shared.uconv_mgr.lock_or_recover().free(handle);
+            return ULS_INVALID;
+        }
         debug!("  handle=0x{:X} cp={}", handle, cp);
         ULS_SUCCESS
     }
@@ -601,8 +618,10 @@ pub fn attribute_bytes(cp: u32, a: &UconvAttrs) -> [u8; UCONV_ATTR_SIZE] {
 /// are refused (`ULS_BADATTR`): a version other than 0, an unknown option
 /// or endian, substitution strings longer than their arrays.
 pub fn parse_attribute(b: &[u8]) -> Option<UconvAttrs> {
-    let u16_at = |o: usize| u16::from_le_bytes([b[o], b[o + 1]]);
-    let u32_at = |o: usize| u32::from_le_bytes([b[o], b[o + 1], b[o + 2], b[o + 3]]);
+    // Every read bounded, whatever the length check below (code review
+    // 2026-12-06: the indexing relied on it alone).
+    let u16_at = |o: usize| b.get(o..o + 2).map_or(0, |w| u16::from_le_bytes([w[0], w[1]]));
+    let u32_at = |o: usize| b.get(o..o + 4).map_or(0, |w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]));
     if b.len() < UCONV_ATTR_SIZE || u32_at(0) != 0 { return None; }
     let (subchar_len, subuni_len) = (u16_at(24) as usize, u16_at(26) as usize);
     let endian = (u16_at(12), u16_at(14));
@@ -624,6 +643,23 @@ pub fn parse_attribute(b: &[u8]) -> Option<UconvAttrs> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code review 2026-12-06: conversion objects are bounded per process,
+    /// and a handle in use is not handed out again after the numbers wrap.
+    #[test]
+    fn conversion_objects_are_bounded_and_handles_unique() {
+        let mut m = UconvManager::new();
+        let first = m.create(850).unwrap();
+        for _ in 1..MAX_UCONV_OBJECTS { m.create(850).unwrap(); }
+        assert_eq!(m.create(850), None, "full");
+        assert!(m.free(first));
+        m.next_handle = first; // as after wrapping
+        let again = m.create(437).unwrap();
+        assert_eq!(again, first, "the freed one");
+        m.free(again + 1);
+        m.next_handle = first;
+        assert_eq!(m.create(437), Some(first + 1), "skips the handle in use");
+    }
     use super::super::Loader;
 
     /// Write a null-terminated UCS-2 string into guest memory at `ptr`.
@@ -763,9 +799,9 @@ mod tests {
 
         // "café" in UCS-2 LE: 'c'=0x0063, 'a'=0x0061, 'f'=0x0066, 'é'=0x00E9.
         assert_eq!(loader.guest_read::<u16>(out_data),     Some(0x0063)); // 'c'
-        assert_eq!(loader.guest_read::<u16>(out_data + 2), Some(0x0061)); // 'a'
-        assert_eq!(loader.guest_read::<u16>(out_data + 4), Some(0x0066)); // 'f'
-        assert_eq!(loader.guest_read::<u16>(out_data + 6), Some(0x00E9)); // 'é'
+        assert_eq!(loader.guest_read::<u16>(out_data.wrapping_add(2)), Some(0x0061)); // 'a'
+        assert_eq!(loader.guest_read::<u16>(out_data.wrapping_add(4)), Some(0x0066)); // 'f'
+        assert_eq!(loader.guest_read::<u16>(out_data.wrapping_add(6)), Some(0x00E9)); // 'é'
 
         // Remaining output chars updated: 8 - 4 = 4.
         assert_eq!(loader.guest_read::<u32>(out_left), Some(4));
@@ -794,7 +830,7 @@ mod tests {
 
         assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_SUCCESS);
         assert_eq!(loader.guest_read::<u16>(out_data),     Some(b'H' as u16));
-        assert_eq!(loader.guest_read::<u16>(out_data + 2), Some(b'i' as u16));
+        assert_eq!(loader.guest_read::<u16>(out_data.wrapping_add(2)), Some(b'i' as u16));
     }
 
     // ── UniUconvFromUcs ───────────────────────────────────────────────────────
@@ -826,9 +862,9 @@ mod tests {
 
         // "café" in CP850: 'c'=0x63, 'a'=0x61, 'f'=0x66, 'é'=0x82.
         assert_eq!(loader.guest_read::<u8>(out_data),     Some(0x63)); // 'c'
-        assert_eq!(loader.guest_read::<u8>(out_data + 1), Some(0x61)); // 'a'
-        assert_eq!(loader.guest_read::<u8>(out_data + 2), Some(0x66)); // 'f'
-        assert_eq!(loader.guest_read::<u8>(out_data + 3), Some(0x82)); // 'é' in CP850
+        assert_eq!(loader.guest_read::<u8>(out_data.wrapping_add(1)), Some(0x61)); // 'a'
+        assert_eq!(loader.guest_read::<u8>(out_data.wrapping_add(2)), Some(0x66)); // 'f'
+        assert_eq!(loader.guest_read::<u8>(out_data.wrapping_add(3)), Some(0x82)); // 'é' in CP850
     }
 
     /// Invalid input is ULS_ILLEGALSEQUENCE, not replaced; characters a
@@ -991,8 +1027,8 @@ mod tests {
         assert_eq!(loader.uni_query_uconv_object(h, attr, UCONV_ATTR_SIZE as u32, first, 0, 0), ULS_SUCCESS);
         let b = loader.guest_read_bytes(attr, UCONV_ATTR_SIZE).unwrap();
         assert_eq!((b[4], b[5]), (1, 2), "mixed SBCS / DBCS");
-        assert_eq!(loader.guest_read::<u8>(first + 0x81), Some(2), "a Shift-JIS lead byte");
-        assert_eq!(loader.guest_read::<u8>(first + 0x41), Some(1));
+        assert_eq!(loader.guest_read::<u8>(first.wrapping_add(0x81)), Some(2), "a Shift-JIS lead byte");
+        assert_eq!(loader.guest_read::<u8>(first.wrapping_add(0x41)), Some(1));
         assert_eq!(loader.uni_query_uconv_object(h, attr, 8, 0, 0, 0), ULS_INVALID, "too small for version 0");
         // Set a substitution character and big-endian output, then read them back.
         let mut set = b.clone();

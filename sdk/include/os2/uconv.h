@@ -22,6 +22,7 @@ typedef void          *UconvObject;
 #define ULS_SUCCESS          0
 #define ULS_ILLEGALSEQUENCE  0x20402
 #define ULS_INVALID          0x2040E
+#define ULS_NOMEMORY         0x2040D
 #define ULS_BADOBJECT        0x2040F
 #define ULS_BUFFERFULL       0x20412
 

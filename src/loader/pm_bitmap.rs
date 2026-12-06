@@ -11,23 +11,25 @@ pub use super::bitmap_codec::*;
 use super::constants;
 use crate::gui::surface::Surface;
 
-/// Write decoded `rows` into `s` from PM row `start` up; `None` pels keep
-/// their value.
-pub fn put_rows(s: &mut Surface, start: i32, rows: &[Vec<Option<u32>>]) {
-    for (i, row) in rows.iter().enumerate() {
-        let y = start + i as i32;
-        let Some(mut pels) = s.row_pels(y) else { continue };
-        for (d, p) in pels.iter_mut().zip(row) {
-            if let Some(p) = p { *d = *p; }
-        }
-        s.put_row(y, &pels);
+/// Row `y` of `s` with the pels of `row` that are given.
+fn put_decoded_row(s: &mut Surface, y: i32, row: &[Option<u32>]) {
+    let Some(mut pels) = s.row_pels(y) else { return };
+    for (d, p) in pels.iter_mut().zip(row) {
+        if let Some(p) = p { *d = *p; }
     }
+    s.put_row(y, &pels);
+}
+
+/// Decode `rows` rows of `fmt` from `data` into `s` from row `start` up,
+/// a row at a time ([`decode_rows_each`]).
+fn decode_into(s: &mut Surface, start: i32, fmt: &BitmapFormat, data: &[u8], rows: u32) {
+    decode_rows_each(fmt, data, rows, |i, row| put_decoded_row(s, start.saturating_add(i as i32), &row));
 }
 
 /// Decode `fmt.cy` rows of bottom-up pel data into a new surface.
 pub fn decode_surface(fmt: &BitmapFormat, data: &[u8]) -> Surface {
     let mut s = Surface::new(fmt.cx, fmt.cy);
-    put_rows(&mut s, 0, &decode_rows(fmt, data, fmt.cy));
+    decode_into(&mut s, 0, fmt, data, fmt.cy);
     s
 }
 
@@ -231,12 +233,13 @@ impl super::Loader {
     pub(super) fn gpi_create_bitmap(&self, pbmp: u32, opts: u32, init: u32, pbmi: u32) -> u32 {
         let Some(fmt) = self.read_format(pbmp, false) else { return GPI_ERROR };
         if fmt.cx == 0 || fmt.cy == 0 { return GPI_ERROR; }
+        if !self.shared.window_mgr.lock_or_recover().bitmap_room(fmt.cx, fmt.cy) { return GPI_ERROR; }
         let mut surface = Surface::new(fmt.cx, fmt.cy);
         if opts & CBM_INIT != 0 && init != 0 {
             let Some(src_fmt) = self.read_format(pbmi, true) else { return GPI_ERROR };
             let Some(len) = src_fmt.data_len(src_fmt.cy) else { return GPI_ERROR };
             let Some(data) = self.guest_read_bytes(init, len) else { return GPI_ERROR };
-            put_rows(&mut surface, 0, &decode_rows(&src_fmt, &data, src_fmt.cy.min(fmt.cy)));
+            decode_into(&mut surface, 0, &src_fmt, &data, src_fmt.cy.min(fmt.cy));
         }
         self.shared.window_mgr.lock_or_recover().create_bitmap(surface, fmt.bit_count, fmt.planes)
     }
@@ -250,6 +253,8 @@ impl super::Loader {
         let Some((addr, size)) = res else { return GPI_ERROR };
         let Some(bytes) = self.guest_read_bytes(addr, size as usize) else { return GPI_ERROR };
         let Some((fmt, mut surface)) = parse_bitmap_resource(&bytes) else { return GPI_ERROR };
+        let (w, h) = if cx > 0 && cy > 0 { (cx as u32, cy as u32) } else { (fmt.cx, fmt.cy) };
+        if !self.shared.window_mgr.lock_or_recover().bitmap_room(w, h) { return GPI_ERROR; }
         if cx > 0 && cy > 0 && (cx as u32, cy as u32) != (fmt.cx, fmt.cy) {
             surface = stretched(&surface, cx as u32, cy as u32);
         }
@@ -260,7 +265,7 @@ impl super::Loader {
     pub(super) fn gpi_delete_bitmap(&self, hbm: u32) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if wm.bitmap_owner(hbm).is_some() { return GPI_ERROR; }
-        wm.bitmaps.remove(&hbm).map_or(GPI_ERROR, |_| GPI_OK)
+        wm.remove_bitmap(hbm).map_or(GPI_ERROR, |_| GPI_OK)
     }
 
     /// GpiSetBitmap: select `hbm` (0 deselects) into a PS associated with a
@@ -324,7 +329,7 @@ impl super::Loader {
         if set {
             let Some(len) = fmt.data_len(n) else { return err };
             let Some(data) = self.guest_read_bytes(buf, len) else { return err };
-            put_rows(&mut surface.lock_or_recover(), start_i, &decode_rows(&fmt, &data, n));
+            decode_into(&mut surface.lock_or_recover(), start_i, &fmt, &data, n);
         } else {
             // Always returned uncompressed; the header says so (BCA_UNCOMP).
             if self.write_header(pbmi, fmt.header_len, (bw, bh), 1, fmt.bit_count).is_none() { return err; }
@@ -799,6 +804,21 @@ mod api_tests {
     const CLR_BLUE: u32 = 1;
     const CLR_RED: u32 = 2;
 
+    /// Code review 2026-12-06: a process's bitmaps hold at most
+    /// MAX_PROCESS_BITMAP_PELS together; a deleted one makes room again.
+    #[test]
+    fn bitmaps_are_bounded_per_process() {
+        use super::super::pm_types::MAX_PROCESS_BITMAP_PELS;
+        let l = Loader::new_mock();
+        let side = 4096;
+        let fit = MAX_PROCESS_BITMAP_PELS / (side * side);
+        let hbms: Vec<u32> = (0..fit).map(|_| l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, 0, 0)).collect();
+        assert!(hbms.iter().all(|&h| h != GPI_ERROR), "{hbms:?}");
+        assert_eq!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, 0, 0), GPI_ERROR, "full");
+        assert_eq!(l.gpi_delete_bitmap(hbms[0]), GPI_OK);
+        assert_ne!(l.gpi_create_bitmap(header(&l, side as u32, side as u32, 24), 0, 0, 0), GPI_ERROR, "room again");
+    }
+
     /// Drawing through a memory PS lands in its bitmap, GpiBitBlt copies it
     /// to a window, and GpiQueryBitmapBits returns it bottom row first.
     #[test]
@@ -1084,8 +1104,8 @@ mod api_tests {
         let rle8_header = |len: u32| {
             let h = header(&l, 8, 4, 8);
             l.guest_write::<u32>(h, 24).unwrap();
-            l.guest_write::<u32>(h + 16, BCA_RLE8).unwrap();
-            l.guest_write::<u32>(h + 20, len).unwrap();
+            l.guest_write::<u32>(h.wrapping_add(16), BCA_RLE8).unwrap();
+            l.guest_write::<u32>(h.wrapping_add(20), len).unwrap();
             for (i, c) in [0x000000u32, 0xFFFFFF].iter().enumerate() {
                 l.guest_write::<u32>(h + 24 + 4 * i as u32, *c).unwrap();
             }
@@ -1101,13 +1121,13 @@ mod api_tests {
         // A 24-byte query header whose compression field still says RLE8.
         let q = header(&l, 0, 0, 24);
         l.guest_write::<u32>(q, 24).unwrap();
-        assert_eq!(l.guest_read::<u32>(q + 16).unwrap(), BCA_RLE8);
+        assert_eq!(l.guest_read::<u32>(q.wrapping_add(16)).unwrap(), BCA_RLE8);
         assert_eq!(gpi(&l, 599, &[hps, 0, 2, DATA, q]), 2);
         let px = |row: u32, x: u32| l.guest_read::<u32>(DATA + row * 24 + x * 3).unwrap() & 0x00FF_FFFF;
         assert_eq!(px(0, 0), 0xFFFFFF);
         assert_eq!(px(0, 7), 0xFFFFFF);
         assert_eq!(px(1, 2), 0x000000);
-        assert_eq!(l.guest_read::<u32>(q + 16).unwrap(), BCA_UNCOMP, "returned uncompressed");
+        assert_eq!(l.guest_read::<u32>(q.wrapping_add(16)).unwrap(), BCA_UNCOMP, "returned uncompressed");
         // Without cbImage the compressed data cannot be read.
         let h = rle8_header(0);
         assert_eq!(gpi(&l, 602, &[hps, 0, 2, DATA, h]), BMB_ERROR as u32);
