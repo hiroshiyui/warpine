@@ -1,0 +1,63 @@
+# ADR-0169: Namespaces for packages
+
+- **Status:** Accepted (2026-12-06)
+- **Date:** 2026-12-06
+- **Amends:** ADR-0165 step 6 (how a package's process is confined), ADR-0167 and its amendment (how the bus and Warpine's services know a package's processes)
+- **Sources:**
+  - Linux `user_namespaces(7)`, `mount_namespaces(7)`, `network_namespaces(7)`, `pid_namespaces(7)`, `namespaces(7)` (`/proc/<pid>/ns/*`), `unshare(2)`, `mount(2)` (bind mounts, `MS_RDONLY`), `path_resolution(7)`; public.
+  - Flatpak's sandbox as a model, public: bubblewrap (`bwrap(1)`) building a mount namespace from bind mounts, a private `$XDG_RUNTIME_DIR` with only the sockets an app may use, and portals telling apps apart by their namespace (`/.flatpak-info`). Neither Flatpak's format nor its runtimes, D-Bus proxy or portals are used.
+  - ADR-0111 (Landlock), ADR-0124 (seccomp), ADR-0165 (packages), ADR-0166 / 0167 (the bus, its launcher and grants).
+
+## Context
+
+A package's process is confined today by Landlock (paths), seccomp (system calls, its network) and Warpine's own checks. ADR-0167's amendment showed what that leaves hard:
+
+1. **Who a process is.** Landlock and seccomp give nothing a service can read to tell a package's process from another; the amendment had to make the bus hand out links, because a seccomp "mark" cannot be counted and lineage breaks when a process is re-parented. Each service that must tell packages apart (the bus, the desktop server, the Workplace Shell, named pipes) needs a mechanism of its own.
+2. **The runtime directory.** Landlock can neither take a subdirectory back from a granted directory nor govern `connect`, so the services directory had to move beside the session directory, and a package can still see and reach every socket in `$XDG_RUNTIME_DIR`, the desktop's (Wayland, PipeWire, D-Bus) included.
+3. **No network** is a seccomp filter on socket families, which must know every family to refuse.
+
+Linux namespaces answer these directly, as Flatpak uses them: a process's mount namespace is a fact of the kernel, inherited by every descendant, re-parented or not, and a process cannot leave it without privileges it does not have.
+
+## Decision
+
+1. **A package's process runs in namespaces of its own,** made by Warpine itself (no bubblewrap dependency): `run_package`, still an ordinary process of the user, reads the package, then starts itself again (`warpine --package-sandbox …`) through `clone` with new **user** and **mount** namespaces (and a **network** namespace for `network = "none"`), the user's own uid and gid mapped to themselves. The outer process stays outside, as the package's anchor: it holds what only the outside may hold (the bus link it registers, decision 3) and waits for the inner one, whose exit code it returns.
+
+2. **The inner process sees only what it may use.** Its root is a fresh `tmpfs` with bind mounts:
+   - read only: `/usr` and the library and system paths Landlock reads today (`sandbox::SYSTEM_READ`), Warpine's executable, the `.WAP`;
+   - the package's grants (read only or read-write, as its manifest says), its data folder, Warpine's `C:\OS2` and `CONFIG.SYS` as today;
+   - `/dev/kvm`, `/dev/null`, `/dev/zero`, `/dev/urandom`, `/dev/tty` when it has one; a new `/proc`; a private `/tmp`;
+   - a private `$XDG_RUNTIME_DIR` (a `tmpfs`) holding: the session directory read-write (its named pipes, shared with the session's other programs), the services directory **read only** (connecting to a socket there still works: a read-only mount refuses writes to files, not connections), and, by grant, the desktop's sockets: Wayland and X11 for `WARPINE_DESKTOP=local`, PipeWire / PulseAudio for `sound` — nothing else of the runtime directory.
+
+   Landlock and seccomp stay, inside, as further layers (ADR-0111, 0124): a sandbox escape must defeat all three.
+
+3. **Who a process is: its mount namespace.** The outer process, before it starts the inner one, registers the new mount namespace's identity (`/proc/<inner pid>/ns/mnt`, a device and inode) with the bus as the package's, on its own link (ADR-0167's registration, now of a namespace, not a process). Every service tells its peers apart the same way: `SO_PEERCRED` gives the peer's PID, `/proc/<pid>/ns/mnt` its namespace (reading it needs no file rights, only the kernel's same-user check), and:
+   - the service's own namespace: a program outside packages;
+   - a registered namespace: that package, with its policy and grants;
+   - any other: refused (a namespace nobody registered, say one an escaped process made itself — seccomp also refuses new user namespaces inside a package).
+
+   Every descendant of the package's process is in its namespace, re-parented or not, so the links of ADR-0167's amendment become unnecessary where namespaces are used; they stay for the fallback (decision 6). The desktop server and the Workplace Shell use the same check in place of trusting `DesktopLink::confine`'s word.
+
+4. **No network** (`network = "none"`) is an empty network namespace (a loopback only), in place of the seccomp socket filter; `client` and `server` keep the host's network and today's filters. An abstract socket lives in a network namespace, so the bus's address is out of reach there by construction too.
+
+5. **Not now: a PID namespace.** It would keep a package from signalling or seeing other processes, but Warpine's session structures record host PIDs (the shared semaphores' openers, the session directory's member records, thread accounting) and would read a namespace's PIDs wrongly. Signals are kept in with Landlock's signal scope (ABI 6) instead, after the review ADR-0167's step 1 left open; a PID namespace waits until those structures stop keying on host PIDs.
+
+6. **Where namespaces cannot be made,** a package runs as today (Landlock, seccomp, the bus's links, ADR-0167): unprivileged user namespaces can be off (`kernel.unprivileged_userns_clone=0`), restricted (Ubuntu's AppArmor `apparmor_restrict_unprivileged_userns`, which a profile for Warpine's binary can allow; a packaging matter), or unavailable in a container. Warpine says so once in the package's log; `WARPINE_NAMESPACES=off` forces the fallback (tests).
+
+7. **Steps.**
+   1. The runner: user and mount namespaces, the tmpfs root and its bind mounts, the private runtime directory, the outer process as anchor; the fallback. Tests: inside, the services directory is read only, the rest of the runtime directory absent, a grant present and nothing else; the exit code passes out; the fallback runs the package as today.
+   2. Identity by namespace in the bus (registration, the peer check, refusal of unknown namespaces) and seccomp refusing new user namespaces inside. Tests: a process re-parented out of the package keeps its package; a process in a namespace of its own making is refused; a program outside packages unchanged.
+   3. The desktop server and the Workplace Shell on the same check.
+   4. `network = "none"` as a network namespace; the desktop's sockets by grant, checked on a real desktop (`ci/check_desktop.sh`).
+
+   Each step comes with its tests and an addendum here.
+
+## Consequences
+
+- **What it gains:** one fact, the mount namespace, tells every service who a process is, for all its descendants, without trusting anything the process says; a package sees only what it may use, the rest of the runtime directory included; "no network" is the kernel's own. Landlock and seccomp remain behind it.
+- **What it costs:**
+  - two processes per package (the anchor outside, the program inside) and a namespace runner in Warpine (mounts done right: no symlinks followed when binding, `MS_NOSUID | MS_NODEV` where they apply, `/proc` and `/dev` minimal);
+  - a fallback path to keep working and tested, where namespaces are not allowed (CI's container may be one; its tests then run the fallback and say so);
+  - the desktop's sockets granted one by one: a package that needs one Warpine did not list gets nothing.
+- **Compatibility:** nothing changes for OS/2 programs or for programs outside packages; a package's manifest is unchanged (its grants say what is mounted); its named pipes, shared memory and semaphores still reach the session's other programs (the session directory is mounted; memfds pass as descriptors).
+- **Not decided here:** a PID namespace (decision 5); Flatpak's document portal model (a file the user picks, in place of manifest grants), which could replace `OpenFile` by grants later; bubblewrap as an alternative runner.
+- **Warpine's choices (unverified):** the whole design: the outer process as anchor, `--package-sandbox`, what is mounted and how, identity by mount namespace, the refusal of unknown namespaces, the network namespace for `none`, no PID namespace yet, `WARPINE_NAMESPACES`.
