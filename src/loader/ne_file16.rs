@@ -107,10 +107,10 @@ impl super::Loader {
                 let (p_count, buf_len, p_buf, attr, p_hdir, spec) = (a.far(4), a.w(8), a.far(10), a.w(14), a.far(16), a.far(20));
                 let hdir = if p_hdir != 0 { self.guest_read::<u16>(p_hdir).unwrap_or(HDIR_CREATE_16) } else { HDIR_CREATE_16 };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s + S_OUT1, hdir32(hdir));
-                    let _ = self.guest_write::<u32>(s + S_OUT2, 1);
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), hdir32(hdir));
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), 1);
                     let rc = self.dos_find_first(spec, s + S_OUT1, u32::from(attr), s + S_BUF, S_BUF_LEN, s + S_OUT2, 1);
-                    let got = self.guest_read::<u32>(s + S_OUT1).unwrap_or(0);
+                    let got = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
                     self.put16(p_hdir, got);
                     self.find_result16(rc, s, p_buf, buf_len, p_count)
                 })?
@@ -119,7 +119,7 @@ impl super::Loader {
             65 => {
                 let (p_count, buf_len, p_buf, hdir) = (a.far(0), a.w(4), a.far(6), a.w(10));
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s + S_OUT2, 1);
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), 1);
                     let rc = self.dos_find_next(hdir32(hdir), s + S_BUF, S_BUF_LEN, s + S_OUT2);
                     // The layout DosFindFirst2 chose (ne_ea16.rs).
                     if self.find_level16(hdir32(hdir)) == 2 {
@@ -141,8 +141,8 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let rc = self.dos_open(name, s + S_OUT1, s + S_OUT2, u32::from(flag), u32::from(mode));
                     if rc == NO_ERROR {
-                        self.put16(p_hf, self.guest_read::<u32>(s + S_OUT1).unwrap_or(0));
-                        self.put16(p_action, self.guest_read::<u32>(s + S_OUT2).unwrap_or(0));
+                        self.put16(p_hf, self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0));
+                        self.put16(p_action, self.guest_read::<u32>(s.wrapping_add(S_OUT2)).unwrap_or(0));
                     }
                     rc
                 })?
@@ -152,9 +152,9 @@ impl super::Loader {
                 let (p_len, p_buf, drive) = (a.far(0), a.far(4), a.w(8));
                 let len = if p_len != 0 { self.guest_read::<u16>(p_len).unwrap_or(0) } else { 0 };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s + S_OUT1, u32::from(len));
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), u32::from(len));
                     let rc = self.dos_query_current_dir(u32::from(drive), p_buf, s + S_OUT1);
-                    self.put16(p_len, self.guest_read::<u32>(s + S_OUT1).unwrap_or(0));
+                    self.put16(p_len, self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0));
                     rc
                 })?
             }
@@ -163,7 +163,7 @@ impl super::Loader {
                 let (p_map, p_drive) = (a.far(0), a.far(4));
                 self.with_scratch(|s| {
                     let rc = self.dos_query_current_disk(s + S_OUT1, p_map);
-                    self.put16(p_drive, self.guest_read::<u32>(s + S_OUT1).unwrap_or(0));
+                    self.put16(p_drive, self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0));
                     rc
                 })?
             }
@@ -197,7 +197,7 @@ impl super::Loader {
                 let (p_actual, cb, p_buf, hf) = (a.far(0), a.w(4), a.far(6), a.w(10));
                 self.with_scratch(|s| {
                     let rc = self.dos_read(u32::from(hf), p_buf, u32::from(cb), s + S_OUT3);
-                    self.put16(p_actual, self.guest_read::<u32>(s + S_OUT3).unwrap_or(0));
+                    self.put16(p_actual, self.guest_read::<u32>(s.wrapping_add(S_OUT3)).unwrap_or(0));
                     rc
                 })?
             }
@@ -209,7 +209,7 @@ impl super::Loader {
     /// A 32-bit `FILESTATUS3` at `src` as a 16-bit `FILESTATUS` at `dst`.
     pub(crate) fn filestatus16(&self, src: u32, dst: u32) -> u32 {
         let Some(head) = self.guest_read_bytes(src, DATES_AND_SIZES as usize) else { return ERROR_INVALID_PARAMETER };
-        let attr = self.guest_read::<u32>(src + DATES_AND_SIZES).unwrap_or(0) as u16;
+        let attr = self.guest_read::<u32>(src.wrapping_add(DATES_AND_SIZES)).unwrap_or(0) as u16;
         let mut out = head;
         out.extend_from_slice(&attr.to_le_bytes());
         if self.guest_write_bytes(dst, &out).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR }
@@ -227,7 +227,7 @@ impl super::Loader {
         // cchName, achName.
         let entry = s + S_BUF + 4;
         let Some(head) = self.guest_read_bytes(entry, DATES_AND_SIZES as usize) else { return ERROR_INVALID_PARAMETER };
-        let attr = self.guest_read::<u32>(entry + DATES_AND_SIZES).unwrap_or(0) as u16;
+        let attr = self.guest_read::<u32>(entry.wrapping_add(DATES_AND_SIZES)).unwrap_or(0) as u16;
         let cch = self.guest_read::<u8>(entry + DATES_AND_SIZES + 4).unwrap_or(0);
         let name = self.guest_read_bytes(entry + DATES_AND_SIZES + 5, usize::from(cch)).unwrap_or_default();
         let mut out = head;
@@ -260,10 +260,10 @@ mod tests {
     #[test]
     fn find_entries_and_file_status_shrink_to_16_bit() {
         let l = super::super::Loader::new_mock();
-        let s = 0x4000;
+        let s: u32 = 0x4000;
         let entry: Vec<u8> = [0u32.to_le_bytes().to_vec(), (1..=12).collect(), 300u32.to_le_bytes().to_vec(),
             4096u32.to_le_bytes().to_vec(), 0x20u32.to_le_bytes().to_vec(), vec![5], b"A.TXT".to_vec()].concat();
-        l.guest_write_bytes(s + S_BUF, &entry).unwrap();
+        l.guest_write_bytes(s.wrapping_add(S_BUF), &entry).unwrap();
         let (buf, count) = (0x6000, 0x6800);
         assert_eq!(l.find_result16(NO_ERROR, s, buf, 64, count), NO_ERROR);
         let out = l.guest_read_bytes(buf, 30).unwrap();
@@ -277,7 +277,7 @@ mod tests {
         assert_eq!(l.guest_read::<u16>(count), Some(0));
         assert_eq!(l.find_result16(18, s, buf, 64, count), 18, "ERROR_NO_MORE_FILES passes through");
         // FILESTATUS3 (attrFile ULONG) → FILESTATUS (USHORT).
-        l.guest_write_bytes(s + S_BUF, &entry[4..28]).unwrap();
+        l.guest_write_bytes(s.wrapping_add(S_BUF), &entry[4..28]).unwrap();
         assert_eq!(l.filestatus16(s + S_BUF, 0x7000), NO_ERROR);
         assert_eq!(l.guest_read::<u16>(0x7000 + 20), Some(0x20));
         assert_eq!(l.guest_read::<u32>(0x7000 + 12), Some(300));

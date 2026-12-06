@@ -513,9 +513,6 @@ struct FindEntry {
     /// The directory searched, relative to the drive's root (`/`
     /// separators): where the entries' EAs are.
     dir: String,
-    /// Original search pattern (kept for diagnostics/logging).
-    #[allow(dead_code)]
-    pattern: String,
 }
 
 /// Configuration for a single drive mapping.
@@ -532,7 +529,7 @@ pub struct DriveConfig {
 /// Maps OS/2 drive letters to VfsBackend implementations and owns
 /// all file and directory search handle state.
 ///
-/// Replaces `HandleManager`, `HDirManager`, and `translate_path()`.
+/// Replaces `HandleManager` and `translate_path()`.
 /// Standard handles (0=stdin, 1=stdout, 2=stderr) are NOT managed here;
 /// they remain special-cased in doscalls.rs.
 ///
@@ -1238,7 +1235,7 @@ impl DriveManager {
         };
         self.find_handles.insert(
             os2_handle,
-            FindEntry { drive, vfs_handle, level, dir: parent_dir(&rel_path), pattern: os2_path.to_string() },
+            FindEntry { drive, vfs_handle, level, dir: parent_dir(&rel_path) },
         );
         Ok((os2_handle, entry))
     }

@@ -774,7 +774,7 @@ mod tests {
         assert_eq!(u16::from_le_bytes([mi[6], mi[7]]), 1);
         assert!(sub != 0 && sub != menu, "a handle of its own");
         assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
-        assert_eq!(u32::from_le_bytes(l.guest_read_bytes(buf + 8, 4).unwrap().try_into().unwrap()), sub);
+        assert_eq!(u32::from_le_bytes(l.guest_read_bytes(buf.wrapping_add(8), 4).unwrap().try_into().unwrap()), sub);
     }
 
     /// A pull-down's handle (ADR-0155): MM_INSERTITEM, MM_DELETEITEM and
@@ -785,7 +785,7 @@ mod tests {
         let (l, _, menu) = fixture();
         let buf = 0x0010_0000;
         assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
-        let sub = u32::from_le_bytes(l.guest_read_bytes(buf + 8, 4).unwrap().try_into().unwrap());
+        let sub = u32::from_le_bytes(l.guest_read_bytes(buf.wrapping_add(8), 4).unwrap().try_into().unwrap());
         let bar = send(&l, menu, MM_QUERYITEMCOUNT, 0, 0);
         assert_eq!(send(&l, sub, MM_QUERYITEMCOUNT, 0, 0), 2, "item 1's two rows");
         let (pitem, ptext) = (0x0010_0200, 0x0010_0300);
@@ -817,7 +817,7 @@ mod tests {
         let (l, _, menu) = fixture();
         let buf = 0x0010_0000;
         assert_eq!(send(&l, menu, MM_QUERYITEM, 1, buf), 1);
-        let sub = u32::from_le_bytes(l.guest_read_bytes(buf + 8, 4).unwrap().try_into().unwrap());
+        let sub = u32::from_le_bytes(l.guest_read_bytes(buf.wrapping_add(8), 4).unwrap().try_into().unwrap());
         let total = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(menu).map(|w| tree_count(&w.menu_items)).unwrap();
         let before = total(&l);
         // MM_INSERTITEM into the pull-down with the menu itself as hwndSubMenu.

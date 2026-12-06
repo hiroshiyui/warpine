@@ -1058,16 +1058,16 @@ mod tests {
         assert_eq!(call(&loader, 1, &[BUF, def, H]), NO_ERROR);
         assert_eq!(loader.guest_read::<u16>(BUF), Some(MOU_DEFAULT_AND));
         assert_eq!(loader.guest_read::<u16>(BUF + 2), Some(MOU_DEFAULT_XOR));
-        assert_eq!((loader.guest_read::<u16>(def + 2), loader.guest_read::<u16>(def + 4)), (Some(1), Some(1)));
+        assert_eq!((loader.guest_read::<u16>(def.wrapping_add(2)), loader.guest_read::<u16>(def.wrapping_add(4))), (Some(1), Some(1)));
         // A new shape.
         loader.guest_write::<u16>(BUF, 0x00FF).unwrap();
         loader.guest_write::<u16>(BUF + 2, 0x4F00).unwrap();
         assert_eq!(call(&loader, 2, &[BUF, def, H]), NO_ERROR);
         assert_eq!(loader.shared.mou_mgr.lock().unwrap().shape().0, (0x00FF, 0x4F00));
         // Text modes need a 1 × 1 image of 4 bytes.
-        loader.guest_write::<u16>(def + 2, 2).unwrap();
+        loader.guest_write::<u16>(def.wrapping_add(2), 2).unwrap();
         assert_eq!(call(&loader, 2, &[BUF, def, H]), ERROR_MOUSE_INV_PARMS);
-        loader.guest_write::<u16>(def + 2, 1).unwrap();
+        loader.guest_write::<u16>(def.wrapping_add(2), 1).unwrap();
         loader.guest_write::<u16>(def, 8).unwrap();
         assert_eq!(call(&loader, 2, &[BUF, def, H]), ERROR_MOUSE_INV_PARMS);
         assert_eq!(call(&loader, 2, &[0, def, H]), ERROR_MOUSE_INV_PARMS);

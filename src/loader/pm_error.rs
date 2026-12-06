@@ -363,10 +363,10 @@ mod tests {
         assert_eq!(last_error(&loader, 0), err(PMERR_INV_HPS));
         assert_eq!(call(&loader, 0, ORD_WIN_SET_DLG_ITEM_TEXT, &[hwnd, 77, buf]), 0, "no item 77");
         assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_HWND));
-        loader.guest_write_bytes(buf + 16, b"zz").unwrap();
+        loader.guest_write_bytes(buf.wrapping_add(16), b"zz").unwrap();
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_DLG_ITEM_TEXT, &[hwnd, 77, 8, buf + 16]), 0);
         assert_eq!(last_error(&loader, 0), err(PMERR_INVALID_HWND));
-        assert_eq!(loader.guest_read::<u8>(buf + 16), Some(0), "an empty string");
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(16)), Some(0), "an empty string");
     }
 
     /// WinEnableWindow repaints a built-in control whose state changes (a

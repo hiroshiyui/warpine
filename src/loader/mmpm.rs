@@ -694,14 +694,14 @@ impl super::Loader {
         if param2 == 0 {
             return MCIERR_CANNOT_LOAD_DRIVER;
         }
-        let psz_type = self.guest_read::<u32>(param2 + OPEN_PARMS_TYPE).unwrap_or(0);
+        let psz_type = self.guest_read::<u32>(param2.wrapping_add(OPEN_PARMS_TYPE)).unwrap_or(0);
         let psz_elem = if param1 & MCI_OPEN_ELEMENT != 0 {
-            self.guest_read::<u32>(param2 + OPEN_PARMS_ELEMENT).unwrap_or(0)
+            self.guest_read::<u32>(param2.wrapping_add(OPEN_PARMS_ELEMENT)).unwrap_or(0)
         } else {
             0
         };
         let psz_alias = if param1 & MCI_OPEN_ALIAS != 0 {
-            self.guest_read::<u32>(param2 + OPEN_PARMS_ALIAS).unwrap_or(0)
+            self.guest_read::<u32>(param2.wrapping_add(OPEN_PARMS_ALIAS)).unwrap_or(0)
         } else {
             0
         };
@@ -848,14 +848,23 @@ impl super::Loader {
             warn!("mciPlay: no audio output");
             return MCIERR_CANNOT_LOAD_DRIVER;
         };
-        {
+        // Another thread's play may have stored its voice meanwhile (the
+        // lock was let go to start this one): that one stops, so no voice
+        // plays on that MCI_STOP and MCI_CLOSE cannot reach (code review
+        // 2026-12-06). A device closed meanwhile stops this one.
+        let displaced = {
             let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
-            if let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) {
-                dev.voice = Some(voice);
-                dev.mode = MciMode::Playing;
-                dev.notify_hwnd = hwnd_callback;
+            match mgr.devices.get_mut(&(device_id as u16)) {
+                Some(dev) => {
+                    let earlier = dev.voice.replace(voice);
+                    dev.mode = MciMode::Playing;
+                    dev.notify_hwnd = hwnd_callback;
+                    earlier
+                }
+                None => Some(voice),
             }
-        }
+        };
+        if let Some(v) = displaced { audio.stop(v); }
         // The longest the voice can take, plus slack.
         let max_wait = std::time::Duration::from_millis(
             (len * 1000).checked_div(spec.bytes_per_sec() as u64).unwrap_or(0) + PLAY_SLACK_MS);
@@ -995,8 +1004,8 @@ impl super::Loader {
         }
 
         if param1 & MCI_SET_AUDIO != 0 && param1 & MCI_SET_VOLUME != 0 {
-            let _channel = self.guest_read::<u32>(param2 + SET_PARMS_AUDIO).unwrap_or(MCI_SET_AUDIO_ALL);
-            let level    = self.guest_read::<u32>(param2 + SET_PARMS_LEVEL).unwrap_or(100);
+            let _channel = self.guest_read::<u32>(param2.wrapping_add(SET_PARMS_AUDIO)).unwrap_or(MCI_SET_AUDIO_ALL);
+            let level    = self.guest_read::<u32>(param2.wrapping_add(SET_PARMS_LEVEL)).unwrap_or(100);
             return self.mci_set_volume(device_id, level);
         }
         // Other MCI_SET sub-functions (time format, speed) are accepted silently.
@@ -1430,22 +1439,22 @@ mod tests {
         let loader = super::super::Loader::new_mock();
         let (open, set, status, alias) = (0x5000u32, 0x5100u32, 0x5200u32, 0x5300u32);
         loader.guest_write_bytes(alias, b"bell\0").unwrap();
-        loader.guest_write::<u32>(open + OPEN_PARMS_TYPE, MCI_DEVTYPE_WAVEFORM_AUDIO).unwrap();
-        loader.guest_write::<u32>(open + OPEN_PARMS_ALIAS, alias).unwrap();
+        loader.guest_write::<u32>(open.wrapping_add(OPEN_PARMS_TYPE), MCI_DEVTYPE_WAVEFORM_AUDIO).unwrap();
+        loader.guest_write::<u32>(open.wrapping_add(OPEN_PARMS_ALIAS), alias).unwrap();
         assert_eq!(loader.mci_send_command(0, MCI_OPEN as u32, MCI_OPEN_TYPE_ID | MCI_OPEN_ALIAS | MCI_WAIT, open, 0),
                    MCIERR_SUCCESS);
-        let id = loader.guest_read::<u16>(open + OPEN_PARMS_DEVICE_ID).unwrap() as u32;
+        let id = loader.guest_read::<u16>(open.wrapping_add(OPEN_PARMS_DEVICE_ID)).unwrap() as u32;
         assert_ne!(id, 0);
         assert_eq!(loader.mci_resolve_alias("bell") as u32, id);
 
-        loader.guest_write::<u32>(set + SET_PARMS_AUDIO, MCI_SET_AUDIO_ALL).unwrap();
-        loader.guest_write::<u32>(set + SET_PARMS_LEVEL, 40).unwrap();
+        loader.guest_write::<u32>(set.wrapping_add(SET_PARMS_AUDIO), MCI_SET_AUDIO_ALL).unwrap();
+        loader.guest_write::<u32>(set.wrapping_add(SET_PARMS_LEVEL), 40).unwrap();
         assert_eq!(loader.mci_send_command(id, MCI_SET as u32, MCI_SET_AUDIO | MCI_SET_VOLUME, set, 0), MCIERR_SUCCESS);
         assert_eq!(loader.shared.mmpm_mgr.lock_or_recover().devices[&(id as u16)].volume, 40);
 
-        loader.guest_write::<u32>(status + 8, MCI_STATUS_MODE).unwrap();
+        loader.guest_write::<u32>(status.wrapping_add(8), MCI_STATUS_MODE).unwrap();
         assert_eq!(loader.mci_send_command(id, MCI_STATUS as u32, 0, status, 0), MCIERR_SUCCESS);
-        assert_eq!(loader.guest_read::<u32>(status + 4), Some(MCI_MODE_STOP));
+        assert_eq!(loader.guest_read::<u32>(status.wrapping_add(4)), Some(MCI_MODE_STOP));
         assert_eq!(loader.mci_send_command(id, MCI_CLOSE as u32, 0, 0, 0), MCIERR_SUCCESS);
         assert_eq!(loader.mci_send_command(id, MCI_PLAY as u32, 0, 0, 0), MCIERR_INVALID_DEVICE_ID);
     }
@@ -1536,7 +1545,7 @@ mod tests {
         loader.guest_write_bytes(p, b"D:\\TMP\0").unwrap();
         assert_eq!(loader.mci_set_sys_value(MSV_WORKPATH, p), 1);
         assert_eq!(loader.mci_query_sys_value(MSV_WORKPATH, p + 0x100), MCIERR_SUCCESS);
-        assert_eq!(loader.guest_read_bytes(p + 0x100, 7).unwrap(), b"D:\\TMP\0");
+        assert_eq!(loader.guest_read_bytes(p.wrapping_add(0x100), 7).unwrap(), b"D:\\TMP\0");
         assert_eq!(loader.mci_query_sys_value(99, p), MCIERR_INVALID_FLAG);
         assert_eq!(loader.mci_set_sys_value(99, p), 0);
     }

@@ -1474,7 +1474,7 @@ impl Loader {
         if procs.iter().all(|&p| p == root) { return None; }
         let ctrl = self.som_init_ctrl_new(cls);
         if ctrl == 0 { return None; }
-        let _ = self.guest_write_bytes(ctrl + SOM_INIT_CTRL_SIZE, &vec![0u8; count as usize]);
+        let _ = self.guest_write_bytes(ctrl.wrapping_add(SOM_INIT_CTRL_SIZE), &vec![0u8; count as usize]);
         if destruct { procs.reverse(); }
         let steps = procs.into_iter().map(|p| match (p == root, destruct) {
             (true, false) => CallStep::hook(self.som_resolve(obj, TOKEN_SOM_INIT), vec![obj], false),
@@ -3272,7 +3272,7 @@ mod tests {
         // The registered classes, as a sequence returned by value.
         let seq = 0x3C00;
         assert_eq!(ok(call(&l, 3412, &[seq, mgr])), seq);
-        let (len, buf) = (l.guest_read::<u32>(seq + 4).unwrap(), l.guest_read::<u32>(seq + 8).unwrap());
+        let (len, buf) = (l.guest_read::<u32>(seq.wrapping_add(4)).unwrap(), l.guest_read::<u32>(seq.wrapping_add(8)).unwrap());
         let listed: Vec<u32> = (0..len).map(|i| l.guest_read::<u32>(buf + 4 * i).unwrap()).collect();
         assert!([old, new, other, som_object, som_class, som_class_mgr].iter().all(|c| listed.contains(c)), "{listed:?}");
         // No Repository class: it is loaded from SOMIR.DLL through
@@ -3728,24 +3728,24 @@ mod tests {
         let (som_class, som_object) = (root(&l, SOM_CLASS_CLASS_DATA), root(&l, SOM_OBJECT_CLASS_DATA));
         let pt = new_class(&l, som_class, "Point", &[som_object], 8, &[]);
         let (a, b) = (ok(call(&l, 3301, &[pt])), ok(call(&l, 3301, &[pt])));
-        l.guest_write::<u32>(b + 4, 7).unwrap();
-        l.guest_write::<u32>(b + 8, 9).unwrap();
+        l.guest_write::<u32>(b.wrapping_add(4), 7).unwrap();
+        l.guest_write::<u32>(b.wrapping_add(8), 9).unwrap();
         let copy = named_token(&l, SOM_OBJECT_CLASS_DATA, "somDefaultCopyInit");
         assert_eq!(ok(call(&l, SOM_RESOLVE, &[a, copy])), thunk(3214), "no longer NotImplementedYet");
         assert_eq!(ok(call(&l, 3214, &[a, 0, b])), 0);
-        assert_eq!((l.guest_read::<u32>(a + 4), l.guest_read::<u32>(a + 8)), (Some(7), Some(9)));
-        l.guest_write::<u32>(b + 4, 1).unwrap();
+        assert_eq!((l.guest_read::<u32>(a.wrapping_add(4)), l.guest_read::<u32>(a.wrapping_add(8))), (Some(7), Some(9)));
+        l.guest_write::<u32>(b.wrapping_add(4), 1).unwrap();
         assert_eq!(ok(call(&l, 3218, &[a, 0, b])), a, "somDefaultAssign returns self");
-        assert_eq!(l.guest_read::<u32>(a + 4), Some(1));
-        l.guest_write::<u32>(b + 4, 2).unwrap();
+        assert_eq!(l.guest_read::<u32>(a.wrapping_add(4)), Some(1));
+        l.guest_write::<u32>(b.wrapping_add(4), 2).unwrap();
         assert_eq!(ok(call(&l, 3218, &[a, 0x3000, b])), a, "as a protocol entry: nothing");
-        assert_eq!(l.guest_read::<u32>(a + 4), Some(1));
+        assert_eq!(l.guest_read::<u32>(a.wrapping_add(4)), Some(1));
         // Only from an object of the class or a descendant.
         let other = new_class(&l, som_class, "Other", &[som_object], 8, &[]);
         let o = ok(call(&l, 3301, &[other]));
-        l.guest_write::<u32>(o + 4, 55).unwrap();
+        l.guest_write::<u32>(o.wrapping_add(4), 55).unwrap();
         ok(call(&l, 3214, &[a, 0, o]));
-        assert_eq!(l.guest_read::<u32>(a + 4), Some(1), "an unrelated class: nothing");
+        assert_eq!(l.guest_read::<u32>(a.wrapping_add(4)), Some(1), "an unrelated class: nothing");
         ok(call(&l, 3214, &[a, 0, 0x3000]));
         // directinitclasses: Bottom's initializers visit Right before Left.
         let left = new_class(&l, som_class, "DLeft", &[som_object], 0, &[]);
@@ -3761,7 +3761,7 @@ mod tests {
         assert_eq!(l.shared.som.lock_or_recover().init_order(bottom), [som_object, right, left, bottom]);
         // The table is made again: Right's entry before Left's.
         let info = l.guest_read::<u32>(ok(call(&l, SOM_INIT_CTRL_NEW, &[bottom])) + 4).unwrap();
-        assert_eq!(l.guest_read::<u32>(info + SOM_INIT_INFO_SIZE), Some(right));
+        assert_eq!(l.guest_read::<u32>(info.wrapping_add(SOM_INIT_INFO_SIZE)), Some(right));
         assert_ne!(ctrl, 0);
         l.guest_write::<u32>(0x3700, id("Point", 0x3640)).unwrap();
         assert_eq!(ok(call(&l, SOM_SET_DIRECT_INIT_CLASSES, &[bottom, 1, 0x3700])), 1, "not an ancestor");
@@ -4537,13 +4537,13 @@ mod tests {
         }
         let omt = 0x5300;
         l.guest_write::<u32>(omt, id_cell(&l, 0x5810, 0x3200, "SOMObject::somDumpSelfInt")).unwrap();
-        l.guest_write::<u32>(omt + 4, 0x7200).unwrap();
+        l.guest_write::<u32>(omt.wrapping_add(4), 0x7200).unwrap();
         let nit = 0x5400;
         l.guest_write::<u32>(nit, cds + 12).unwrap();
-        l.guest_write::<u32>(nit + 4, 0x6004).unwrap();
+        l.guest_write::<u32>(nit.wrapping_add(4), 0x6004).unwrap();
         let pmt = 0x5500;
         l.guest_write::<u32>(pmt, cds + 16).unwrap();
-        l.guest_write::<u32>(pmt + 4, 0x7300).unwrap();
+        l.guest_write::<u32>(pmt.wrapping_add(4), 0x7300).unwrap();
         let sci = put_sci(&l, 0x4000, animal_id, &[], 0x5900, 8, cds, ccds,
                           [(smt, 2), (omt, 1), (nit, 1), (pmt, 1), (0, 0), (0, 0)], 0x6000, 0, 0);
         let animal = ok(call(&l, SOM_BUILD_CLASS, &[0, sci, 1, 2]));

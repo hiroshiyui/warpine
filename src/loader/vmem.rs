@@ -970,7 +970,7 @@ mod tests {
         assert_eq!(l.guest_write::<u32>(a, 2), None, "a read-only page");
         assert_eq!(l.guest_write_bytes(a + PAGE_SIZE - 2, &[1, 2, 3, 4]), None, "one byte of it is enough");
         assert!(!l.guest_output_ok(a, 4));
-        assert!(l.guest_write::<u32>(a + PAGE_SIZE, 3).is_some(), "the next page is writable");
+        assert!(l.guest_write::<u32>(a.wrapping_add(PAGE_SIZE), 3).is_some(), "the next page is writable");
         assert!(!l.guest_output_ok(GDT_BASE, 4), "Warpine's protected memory");
         let (pcb, pflag) = (0x3000, 0x3004);
         l.guest_write::<u32>(pcb, u32::MAX).unwrap();

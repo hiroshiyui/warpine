@@ -1253,8 +1253,8 @@ mod tests {
         // VIOPALSTATE for registers 6 and 7.
         for (off, v) in [(0u32, 10u16), (2, 0), (4, 6)] { loader.guest_write::<u16>(buf + off, v).unwrap(); }
         assert_eq!(loader.vio_get_state(buf), NO_ERROR);
-        assert_eq!(loader.guest_read::<u16>(buf + 6), Some(0x14));
-        assert_eq!(loader.guest_read::<u16>(buf + 8), Some(0x07));
+        assert_eq!(loader.guest_read::<u16>(buf.wrapping_add(6)), Some(0x14));
+        assert_eq!(loader.guest_read::<u16>(buf.wrapping_add(8)), Some(0x07));
         for (off, v) in [(0u32, 10u16), (2, 0), (4, 15)] { loader.guest_write::<u16>(buf + off, v).unwrap(); }
         assert_eq!(loader.vio_get_state(buf), ERROR_VIO_INVALID_PARMS, "past register 15");
         for (off, v) in [(0u32, 6u16), (2, 3)] { loader.guest_write::<u16>(buf + off, v).unwrap(); }
@@ -1277,13 +1277,13 @@ mod tests {
         assert_eq!(loader.vio_set_state(p), NO_ERROR);
         for (off, v) in [(6u32, 0u16), (8, 0)] { loader.guest_write::<u16>(p + off, v).unwrap(); }
         assert_eq!(loader.vio_get_state(p), NO_ERROR);
-        assert_eq!((loader.guest_read::<u16>(p + 6), loader.guest_read::<u16>(p + 8)), (Some(0x11), Some(0x22)));
+        assert_eq!((loader.guest_read::<u16>(p.wrapping_add(6)), loader.guest_read::<u16>(p.wrapping_add(8))), (Some(0x11), Some(0x22)));
         // VIOINTENSITY: blink (0) kept; 2 refused; a wrong cb refused.
         for (off, v) in [(0u32, 6u16), (2, 2), (4, 0)] { loader.guest_write::<u16>(p + off, v).unwrap(); }
         assert_eq!(loader.vio_set_state(p), NO_ERROR);
         assert_eq!(loader.vio_get_state(p), NO_ERROR);
-        assert_eq!(loader.guest_read::<u16>(p + 4), Some(0));
-        loader.guest_write::<u16>(p + 4, 2).unwrap();
+        assert_eq!(loader.guest_read::<u16>(p.wrapping_add(4)), Some(0));
+        loader.guest_write::<u16>(p.wrapping_add(4), 2).unwrap();
         assert_eq!(loader.vio_set_state(p), ERROR_VIO_INVALID_PARMS);
         loader.guest_write::<u16>(p, 8).unwrap();
         assert_eq!(loader.vio_set_state(p), ERROR_VIO_INVALID_LENGTH);

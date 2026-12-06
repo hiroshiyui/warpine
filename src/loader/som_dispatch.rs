@@ -374,8 +374,8 @@ mod tests {
         l.som_va_buf_get_valist(vb, ap);
         let args = l.guest_read::<u32>(ap).unwrap();
         assert_eq!(l.guest_read::<u32>(args), Some(0xAB));
-        assert_eq!(l.guest_read::<i32>(args + 4), Some(-3), "short widened");
-        assert_eq!(l.guest_read::<f64>(args + 8), Some(0.25), "float widened");
+        assert_eq!(l.guest_read::<i32>(args.wrapping_add(4)), Some(-3), "short widened");
+        assert_eq!(l.guest_read::<f64>(args.wrapping_add(8)), Some(0.25), "float widened");
         assert_eq!(l.som_valist_target(args, None), 0xAB, "GCC's form");
         assert_eq!(l.som_valist_target(ap, None), 0xAB, "Open Watcom's form");
         l.som_valist_target(ap, Some(0xCD));
@@ -393,18 +393,18 @@ mod tests {
         let l = Loader::new_mock();
         let at = 0x0020_0000u32;
         let vb = l.som_va_buf_create(0, 0);
-        l.guest_write::<u32>(vb + 8, 0x10000).unwrap(); // capacity
-        l.guest_write::<u32>(vb + 12, 0x8000).unwrap(); // used, past the real buffer
+        l.guest_write::<u32>(vb.wrapping_add(8), 0x10000).unwrap(); // capacity
+        l.guest_write::<u32>(vb.wrapping_add(12), 0x8000).unwrap(); // used, past the real buffer
         assert_eq!(l.som_va_buf_add(vb, at, tk::LONG), 0, "the kernel's capacity counts");
-        l.guest_write::<u32>(vb + 12, 0).unwrap();
+        l.guest_write::<u32>(vb.wrapping_add(12), 0).unwrap();
         let gdt = crate::loader::constants::SYSTEM_AREA_BASE;
         assert_eq!(l.som_va_buf_add(vb, gdt, tk::DOUBLE), 0, "protected memory is not read");
         assert!(matches!(l.som_apply(0, &[at, at, 0xFFFF_FFF8, at, 0, 0, 0, 0, 0, 0]), ApiResult::Normal(0)));
         // somInitClass (seven arguments) through somApply.
         let (md, args) = (at + 0x100, at + 0x200);
         l.guest_write::<u32>(args, at).unwrap();
-        l.guest_write::<u32>(md + 12, 0).unwrap();
-        l.guest_write::<u32>(md + 16, thunk(3310)).unwrap();
+        l.guest_write::<u32>(md.wrapping_add(12), 0).unwrap();
+        l.guest_write::<u32>(md.wrapping_add(16), thunk(3310)).unwrap();
         assert!(matches!(l.som_apply(0, &[at, at + 0x300, md, args, 0, 0, 0, 0, 0, 0]), ApiResult::Normal(0)),
                 "more arguments than a call passes: not applied");
         l.som_va_buf_destroy(vb);
@@ -423,8 +423,8 @@ mod tests {
             l.guest_write::<u32>(args + 4 * i as u32, w).unwrap();
         }
         let apply = |method: u32| {
-            l.guest_write::<u32>(md + 12, 0).unwrap(); // a token without an apply stub
-            l.guest_write::<u32>(md + 16, method).unwrap();
+            l.guest_write::<u32>(md.wrapping_add(12), 0).unwrap(); // a token without an apply stub
+            l.guest_write::<u32>(md.wrapping_add(16), method).unwrap();
             l.som_apply(0, &[obj, ret, md, args, 0, 0, 0, 0, 0, 0])
         };
         assert!(matches!(apply(thunk(3102)), ApiResult::Normal(0)), "somApply itself is no root method");

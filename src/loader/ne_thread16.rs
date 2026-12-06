@@ -74,12 +74,12 @@ impl super::Loader {
         debug!("  [VCPU {vcpu_id}] 16-bit thread {tid} at {pfn_sel:04X}:{pfn_off:04X}, stack {ss_sel:04X}:{sp:04X}");
         let tib2 = tib + TIB2_FROM_TIB;
         let tib_ok = self.guest_write_bytes(tib, &[0u8; THREAD_TIB_SIZE as usize]).is_some()
-            && self.guest_write::<u32>(tib + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END).is_some()
-            && self.guest_write::<u32>(tib + TIB_PTIB2_OFFSET, tib2).is_some()
-            && self.guest_write::<u32>(tib + TIB_ORDINAL_OFFSET, tid).is_some()
-            && self.guest_write::<u32>(tib + TIB_SELF_OFFSET, tib).is_some()
-            && self.guest_write::<u32>(tib + TIB_PIB_OFFSET, PIB_BASE).is_some()
-            && self.guest_write::<u32>(tib2 + TIB2_TID_OFFSET, tid).is_some();
+            && self.guest_write::<u32>(tib.wrapping_add(TIB_EXCHAIN_OFFSET), XCPT_CHAIN_END).is_some()
+            && self.guest_write::<u32>(tib.wrapping_add(TIB_PTIB2_OFFSET), tib2).is_some()
+            && self.guest_write::<u32>(tib.wrapping_add(TIB_ORDINAL_OFFSET), tid).is_some()
+            && self.guest_write::<u32>(tib.wrapping_add(TIB_SELF_OFFSET), tib).is_some()
+            && self.guest_write::<u32>(tib.wrapping_add(TIB_PIB_OFFSET), PIB_BASE).is_some()
+            && self.guest_write::<u32>(tib2.wrapping_add(TIB2_TID_OFFSET), tid).is_some();
         // The 32-bit thread setup (paging, TSS, GDT / IDT, FPU), then the
         // 16-bit segments.
         self.setup_vcpu_segments_32bit(&mut *vcpu, u64::from(tib), paging);

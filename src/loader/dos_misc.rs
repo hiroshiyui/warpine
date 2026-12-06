@@ -269,9 +269,9 @@ mod tests {
         let buf = l.alloc_zeroed(64).unwrap();
         l.guest_write_bytes(buf, b"DOSCALLS\0");
         assert_eq!(l.dos_query_module_handle(buf, buf + 16), NO_ERROR, "DOSCALLS is always loaded");
-        let hmod = l.guest_read::<u32>(buf + 16).unwrap();
+        let hmod = l.guest_read::<u32>(buf.wrapping_add(16)).unwrap();
         assert_eq!(l.dos_query_proc_addr(hmod, 234, 0, buf + 20), NO_ERROR, "DosExit");
-        assert_ne!(l.guest_read::<u32>(buf + 20), Some(0));
+        assert_ne!(l.guest_read::<u32>(buf.wrapping_add(20)), Some(0));
         assert_eq!(l.dos_query_proc_addr(hmod, 991, 0, buf + 20), ERROR_PROC_NOT_FOUND, "DOS16FSRAMSEMREQUEST2 is not implemented");
     }
 
@@ -286,10 +286,10 @@ mod tests {
         assert_eq!(l.dos_list_io(LISTIO_ORDERED, MAX_LISTIO_ENTRIES + 1, p, true), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_list_io(LISTIO_ORDERED, 0, p, false), NO_ERROR, "nothing to do");
         // Entry 0: no command; entry 1 (LISTIOL): a read of a handle that is no file.
-        l.guest_write::<u32>(p + LISTIOL_SIZE, 9999);
+        l.guest_write::<u32>(p.wrapping_add(LISTIOL_SIZE), 9999);
         l.guest_write::<u32>(p + LISTIOL_SIZE + 4, LISTIO_READ);
         assert_eq!(l.dos_list_io(LISTIO_UNORDERED, 2, p, true), ERROR_INVALID_PARAMETER, "the first entry's error");
-        assert_eq!(l.guest_read::<u32>(p + 28), Some(ERROR_INVALID_PARAMETER), "entry 0's RetCode");
+        assert_eq!(l.guest_read::<u32>(p.wrapping_add(28)), Some(ERROR_INVALID_PARAMETER), "entry 0's RetCode");
         assert_ne!(l.guest_read::<u32>(p + LISTIOL_SIZE + 28), Some(NO_ERROR), "entry 1 still ran and failed");
     }
 

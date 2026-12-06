@@ -246,7 +246,7 @@ impl super::Loader {
 
     /// WinCreateHelpInstance(hab, phinit) → HWND of the instance.
     pub fn win_create_help_instance(&self, tid: u32, _hab: u32, phinit: u32) -> u32 {
-        let Some(cb) = self.guest_read::<u32>(phinit + HELPINIT_CB).filter(|_| phinit != 0) else {
+        let Some(cb) = self.guest_read::<u32>(phinit.wrapping_add(HELPINIT_CB)).filter(|_| phinit != 0) else {
             self.pm_error(tid, PMERR_INVALID_PARM);
             return 0;
         };
@@ -273,7 +273,7 @@ impl super::Loader {
         }
         // Success: no error in the structure.
         if cb >= HELPINIT_RETURN_CODE + 4 {
-            let _ = self.guest_write::<u32>(phinit + HELPINIT_RETURN_CODE, 0);
+            let _ = self.guest_write::<u32>(phinit.wrapping_add(HELPINIT_RETURN_CODE), 0);
         }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let hmq = wm.thread_queue(tid).unwrap_or(0);

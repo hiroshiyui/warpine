@@ -3199,14 +3199,14 @@ mod tests {
         assert_ne!(loader.dos_set_process_cp(1004), 0, "DosSetProcessCp refuses a PM-only codepage");
 
         // WinQueryCpList(hab, ccpMax, prgcp): the number available; at most ccpMax written.
-        let list = 0x13300;
+        let list: u32 = 0x13300;
         let all = super::super::stubs::pm_codepages();
         assert!(all.contains(&1004) && all.contains(&850) && all.is_sorted());
-        loader.guest_write::<u32>(list + 8, 0xFFFF_FFFF).unwrap();
+        loader.guest_write::<u32>(list.wrapping_add(8), 0xFFFF_FFFF).unwrap();
         assert_eq!(call_pmwin(&loader, &mut vcpu, 811, &[0, 2, list]) as usize, all.len());
         assert_eq!(loader.guest_read::<u32>(list), Some(all[0]));
-        assert_eq!(loader.guest_read::<u32>(list + 4), Some(all[1]));
-        assert_eq!(loader.guest_read::<u32>(list + 8), Some(0xFFFF_FFFF), "ccpMax respected");
+        assert_eq!(loader.guest_read::<u32>(list.wrapping_add(4)), Some(all[1]));
+        assert_eq!(loader.guest_read::<u32>(list.wrapping_add(8)), Some(0xFFFF_FFFF), "ccpMax respected");
         assert_eq!(call_pmwin(&loader, &mut vcpu, 811, &[0, 0, 0]) as usize, all.len(), "count only");
     }
 
@@ -3311,10 +3311,10 @@ mod tests {
 
         // CP850: 'c'=0x63, 'a'=0x61, 'f'=0x66, 'é'=0x82
         assert_eq!(loader.guest_read::<u8>(buf_ptr).unwrap(),     b'c');
-        assert_eq!(loader.guest_read::<u8>(buf_ptr + 1).unwrap(), b'a');
-        assert_eq!(loader.guest_read::<u8>(buf_ptr + 2).unwrap(), b'f');
-        assert_eq!(loader.guest_read::<u8>(buf_ptr + 3).unwrap(), 0x82); // é in CP850
-        assert_eq!(loader.guest_read::<u8>(buf_ptr + 4).unwrap(), 0x00); // NUL terminator
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(1)).unwrap(), b'a');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(2)).unwrap(), b'f');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(3)).unwrap(), 0x82); // é in CP850
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(4)).unwrap(), 0x00); // NUL terminator
     }
 
     /// dispatch_builtin_control #Menu WM_BUTTON1DOWN must toggle the open-item
@@ -3549,8 +3549,8 @@ mod tests {
         let result = loader.handle_pmwin_call(&mut vcpu, 0, 841);
         assert!(matches!(result, ApiResult::Normal(5)));
         assert_eq!(&loader.guest_read::<u8>(buf_ptr).unwrap(),     &b'H');
-        assert_eq!(&loader.guest_read::<u8>(buf_ptr + 4).unwrap(), &b'o');
-        assert_eq!(loader.guest_read::<u8>(buf_ptr + 5).unwrap(),   0x00);
+        assert_eq!(&loader.guest_read::<u8>(buf_ptr.wrapping_add(4)).unwrap(), &b'o');
+        assert_eq!(loader.guest_read::<u8>(buf_ptr.wrapping_add(5)).unwrap(),   0x00);
     }
 
     /// A std window with one entry field (id 7, text "ab") created through
@@ -4070,10 +4070,10 @@ mod tests {
         loader.shared.window_mgr.lock_or_recover().focused_hwnd = 0;
         assert_eq!(fl(frame), SWP_MOVE | SWP_SIZE | SWP_MAXIMIZE | SWP_DEACTIVATE);
         // The whole 36-byte SWP is written: the reserved words are cleared.
-        loader.guest_write::<u32>(pswp + 28, 0xDEAD_BEEF).unwrap();
-        loader.guest_write::<u32>(pswp + 32, 0xDEAD_BEEF).unwrap();
+        loader.guest_write::<u32>(pswp.wrapping_add(28), 0xDEAD_BEEF).unwrap();
+        loader.guest_write::<u32>(pswp.wrapping_add(32), 0xDEAD_BEEF).unwrap();
         fl(frame);
-        assert_eq!((loader.guest_read::<u32>(pswp + 28).unwrap(), loader.guest_read::<u32>(pswp + 32).unwrap()), (0, 0));
+        assert_eq!((loader.guest_read::<u32>(pswp.wrapping_add(28)).unwrap(), loader.guest_read::<u32>(pswp.wrapping_add(32)).unwrap()), (0, 0));
     }
 
     /// WinDefWindowProc(WM_SYSCOMMAND(SC_HIDE)) hides the frame; the frame

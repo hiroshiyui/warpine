@@ -304,7 +304,7 @@ impl super::Loader {
         let start_dir = self.app_string(field(PD_STARTUP_DIR), MAX_APP_PATH)?;
         let title = self.app_string(field(PD_TITLE), inherit::MAX_ARGS)?.filter(|t| !t.is_empty());
         let length = field(0);
-        let swp = (length >= PD_WITH_SWP).then(|| self.guest_read_bytes(p_details + PD_SWP, 20)).flatten().map(|b| {
+        let swp = (length >= PD_WITH_SWP).then(|| self.guest_read_bytes(p_details.wrapping_add(PD_SWP), 20)).flatten().map(|b| {
             let w = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap_or([0; 4]));
             (w(0), w(4) as i32, w(3) as i32, w(2) as i32, w(1) as i32)
         });

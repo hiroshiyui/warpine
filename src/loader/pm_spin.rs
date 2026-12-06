@@ -702,7 +702,7 @@ mod tests {
         assert_eq!(fx.query(spin, SPBQ_UPDATEIFVALID), (1, 10));
         let lim = 0x0008_0100;
         assert_eq!(fx.send(spin, SPBM_QUERYLIMITS, lim, lim + 4), 1);
-        assert_eq!((fx.loader.guest_read::<i32>(lim), fx.loader.guest_read::<i32>(lim + 4)), (Some(10), Some(1)));
+        assert_eq!((fx.loader.guest_read::<i32>(lim), fx.loader.guest_read::<i32>(lim.wrapping_add(4))), (Some(10), Some(1)));
         assert!(fx.notes().iter().any(|n| n.1 == SPBN_CHANGE), "SPBN_CHANGE on a new value");
     }
 

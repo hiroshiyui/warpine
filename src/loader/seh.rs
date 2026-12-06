@@ -274,14 +274,14 @@ impl super::Loader {
             return None;
         }
 
-        let handler_fn = self.guest_read::<u32>(chain_head + XERREC_HANDLER)
+        let handler_fn = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_HANDLER))
             .unwrap_or(0);
         if handler_fn == 0 {
             warn!("SEH: chain_head=0x{:08X} has null handler", chain_head);
             return None;
         }
 
-        let next_handler = self.guest_read::<u32>(chain_head + XERREC_PREV)
+        let next_handler = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_PREV))
             .unwrap_or(XCPT_CHAIN_END);
 
         let (exc_report, ctx_record, guest_allocs) =
@@ -336,12 +336,12 @@ impl super::Loader {
             return ApiResult::Normal(ERROR_NESTING_NOT_ALLOWED);
         }
 
-        let handler_fn = self.guest_read::<u32>(chain_head + XERREC_HANDLER).unwrap_or(0);
+        let handler_fn = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_HANDLER)).unwrap_or(0);
         if handler_fn == 0 {
             return ApiResult::Normal(ERROR_INVALID_PARAMETER);
         }
 
-        let next_handler = self.guest_read::<u32>(chain_head + XERREC_PREV)
+        let next_handler = self.guest_read::<u32>(chain_head.wrapping_add(XERREC_PREV))
             .unwrap_or(XCPT_CHAIN_END);
 
         // Build a FaultContext representing the current execution point.
@@ -570,14 +570,14 @@ mod tests {
             let mut mm = loader.shared.mem_mgr.lock_or_recover();
             (mm.alloc(4096).unwrap(), mm.alloc(4096).unwrap())
         };
-        loader.guest_write::<u32>(tib2 + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END).unwrap();
+        loader.guest_write::<u32>(tib2.wrapping_add(TIB_EXCHAIN_OFFSET), XCPT_CHAIN_END).unwrap();
         // Thread 2 runs on vCPU 2.
         loader.shared.threads.table.lock_or_recover().start(2, ThreadMemory { stack: stack2, tib: tib2, paging: 0 });
         let rec_main = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
         let rec_t2 = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
 
         assert_eq!(loader.dos_set_exception_handler(2, rec_t2), NO_ERROR);
-        assert_eq!(loader.guest_read::<u32>(tib2 + TIB_EXCHAIN_OFFSET).unwrap(), rec_t2);
+        assert_eq!(loader.guest_read::<u32>(tib2.wrapping_add(TIB_EXCHAIN_OFFSET)).unwrap(), rec_t2);
         assert_eq!(loader.guest_read::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET).unwrap(), XCPT_CHAIN_END,
                    "thread 1's chain untouched");
         assert_eq!(loader.dos_set_exception_handler(0, rec_main), NO_ERROR);
@@ -598,7 +598,7 @@ mod tests {
         }
 
         assert_eq!(loader.dos_unset_exception_handler(2, rec_t2), NO_ERROR);
-        assert_eq!(loader.guest_read::<u32>(tib2 + TIB_EXCHAIN_OFFSET).unwrap(), XCPT_CHAIN_END);
+        assert_eq!(loader.guest_read::<u32>(tib2.wrapping_add(TIB_EXCHAIN_OFFSET)).unwrap(), XCPT_CHAIN_END);
         assert_eq!(loader.guest_read::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET).unwrap(), rec_main);
 
         // A thread that does not run, and records outside guest memory, fail
@@ -630,7 +630,7 @@ mod tests {
         );
         // buf->prev_structure points to the old head (XCPT_CHAIN_END)
         assert_eq!(
-            loader.guest_read::<u32>(buf + XERREC_PREV).unwrap(),
+            loader.guest_read::<u32>(buf.wrapping_add(XERREC_PREV)).unwrap(),
             XCPT_CHAIN_END
         );
     }
@@ -669,8 +669,8 @@ mod tests {
 
         // Chain: TIB → rec2 → rec1 → XCPT_CHAIN_END
         assert_eq!(loader.guest_read::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET).unwrap(), rec2);
-        assert_eq!(loader.guest_read::<u32>(rec2 + XERREC_PREV).unwrap(), rec1);
-        assert_eq!(loader.guest_read::<u32>(rec1 + XERREC_PREV).unwrap(), XCPT_CHAIN_END);
+        assert_eq!(loader.guest_read::<u32>(rec2.wrapping_add(XERREC_PREV)).unwrap(), rec1);
+        assert_eq!(loader.guest_read::<u32>(rec1.wrapping_add(XERREC_PREV)).unwrap(), XCPT_CHAIN_END);
     }
 
     #[test]
@@ -778,8 +778,8 @@ mod tests {
         let [rec1, rec2, rec3] = three_records(&loader);
         let mut u = started(loader.dos_unwind_exception(0, rec1, 0x4444, 0));
         assert_eq!((u.target, u.target_ip, u.own_report), (rec1, 0x4444, true));
-        assert_eq!(loader.guest_read::<u32>(u.report + ERR_NUM), Some(XCPT_UNWIND));
-        assert_eq!(loader.guest_read::<u32>(u.report + ERR_FLAGS), Some(EH_UNWINDING));
+        assert_eq!(loader.guest_read::<u32>(u.report.wrapping_add(ERR_NUM)), Some(XCPT_UNWIND));
+        assert_eq!(loader.guest_read::<u32>(u.report.wrapping_add(ERR_FLAGS)), Some(EH_UNWINDING));
         assert_eq!(loader.unwind_step(0, &mut u), Some((0x3333, rec3)));
         assert_eq!(head(&loader), rec3, "on the chain while its handler runs");
         assert_eq!(loader.unwind_step(0, &mut u), Some((0x2222, rec2)));
@@ -809,8 +809,8 @@ mod tests {
         loader.write_exception_report(report, 0xE000_0001, EH_NONCONTINUABLE, 0, &[]);
         let u = started(loader.dos_unwind_exception(0, rec1, 0, report));
         assert_eq!((u.report, u.own_report), (report, false));
-        assert_eq!(loader.guest_read::<u32>(report + ERR_FLAGS), Some(EH_NONCONTINUABLE | EH_UNWINDING));
-        assert_eq!(loader.guest_read::<u32>(report + ERR_NUM), Some(0xE000_0001), "its code stays");
+        assert_eq!(loader.guest_read::<u32>(report.wrapping_add(ERR_FLAGS)), Some(EH_NONCONTINUABLE | EH_UNWINDING));
+        assert_eq!(loader.guest_read::<u32>(report.wrapping_add(ERR_NUM)), Some(0xE000_0001), "its code stays");
         let stray = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
         assert!(matches!(loader.dos_unwind_exception(0, stray, 0, 0), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
         assert_eq!(head(&loader), rec3, "nothing unwound");

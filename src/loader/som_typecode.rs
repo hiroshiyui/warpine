@@ -780,7 +780,7 @@ mod tests {
         assert_eq!(call(&l, TC_PARAMETER, &[result, en, ev, 2]), result);
         let ty = l.guest_read::<u32>(result).unwrap();
         assert_eq!(ty, call(&l, TC_CONSTANT, &[tk::STRING]));
-        let value = l.guest_read::<u32>(result + 4).unwrap();
+        let value = l.guest_read::<u32>(result.wrapping_add(4)).unwrap();
         let s = l.guest_read::<u32>(value).unwrap();
         assert_eq!(l.read_guest_string(s), "green");
         assert_eq!(l.guest_read::<u32>(ev).unwrap(), 0, "no exception");
@@ -789,15 +789,15 @@ mod tests {
         for (tc, i) in [(en, 3), (long, 0)] {
             call(&l, TC_PARAMETER, &[result, tc, ev, i]);
             assert_eq!(l.guest_read::<u32>(ev).unwrap(), USER_EXCEPTION);
-            let name = l.guest_read::<u32>(ev + 4).unwrap();
+            let name = l.guest_read::<u32>(ev.wrapping_add(4)).unwrap();
             assert_eq!(l.read_guest_string(name), EX_TYPECODE_BOUNDS);
-            assert_eq!((l.guest_read::<u32>(result).unwrap(), l.guest_read::<u32>(result + 4).unwrap()), (0, 0));
+            assert_eq!((l.guest_read::<u32>(result).unwrap(), l.guest_read::<u32>(result.wrapping_add(4)).unwrap()), (0, 0));
         }
         // A long parameter: TC_long, its value.
         let bounded = g.new_tc(&[tk::STRING, 80]);
         call(&l, TC_PARAMETER, &[result, bounded, 0, 0]);
         assert_eq!(l.guest_read::<u32>(result).unwrap(), call(&l, TC_CONSTANT, &[tk::LONG]));
-        assert_eq!(l.guest_read::<u32>(l.guest_read::<u32>(result + 4).unwrap()).unwrap(), 80);
+        assert_eq!(l.guest_read::<u32>(l.guest_read::<u32>(result.wrapping_add(4)).unwrap()).unwrap(), 80);
     }
 
     /// The parser's member limit.

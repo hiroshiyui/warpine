@@ -438,7 +438,7 @@ pub(crate) enum ApiResult {
 ///
 /// ```text
 /// Level 1: threads.table              (lightweight, rarely contended)
-/// Level 2: mem_mgr, handle_mgr, hdir_mgr, resource_mgr, shmem_mgr, drive_mgr  (independent resource managers)
+/// Level 2: mem_mgr, handle_mgr, resource_mgr, shmem_mgr, drive_mgr  (independent resource managers)
 /// Level 3: queue_mgr                  (may lock inner Arc<Mutex<OS2Queue>>)
 /// Level 4: sem_mgr                    (may lock inner semaphore mutexes)
 /// Level 5: window_mgr                 (may lock inner Arc<Mutex<PM_MsgQueue>>)
@@ -468,9 +468,12 @@ pub struct SharedState {
     /// The link to the session's desktop server, once connected (ADR-0052):
     /// calls on other programs' windows go through it (`pm_remote.rs`).
     pub desktop_link: std::sync::OnceLock<Arc<crate::desktop::client::DesktopLink>>,
+    /// The 16-bit thunk tile was not set up, the program's own objects
+    /// covering it (`setup_far16_tile`): an INT 3 there from 32-bit code
+    /// is the program's breakpoint, not a 16-bit API call.
+    pub far16_tile_declined: std::sync::atomic::AtomicBool,
     pub process_mgr: Mutex<ProcessManager>,
     pub sem_mgr: Mutex<SemaphoreManager>,
-    pub hdir_mgr: Mutex<HDirManager>,
     pub queue_mgr: Mutex<QueueManager>,
     pub window_mgr: Mutex<WindowManager>,
     /// Last PM error (`WinGetLastError`) of every thread.
@@ -655,7 +658,6 @@ impl Loader {
         let shmem_mgr = SharedMemManager::new();
         let process_mgr = ProcessManager::new();
         let sem_mgr = SemaphoreManager::new();
-        let hdir_mgr = HDirManager::new();
         let queue_mgr = QueueManager::new();
         let mut window_mgr = WindowManager::new();
         let mut drive_mgr = DriveManager::with_default_config();
@@ -704,9 +706,9 @@ impl Loader {
             arena: std::sync::OnceLock::new(),
             shared_sems: std::sync::OnceLock::new(),
             desktop_link: std::sync::OnceLock::new(),
+            far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             process_mgr: Mutex::new(process_mgr),
             sem_mgr: Mutex::new(sem_mgr),
-            hdir_mgr: Mutex::new(hdir_mgr),
             queue_mgr: Mutex::new(queue_mgr),
             window_mgr: Mutex::new(window_mgr),
             pm_errors: Default::default(),
@@ -844,9 +846,9 @@ impl Loader {
             arena: std::sync::OnceLock::new(),
             shared_sems: std::sync::OnceLock::new(),
             desktop_link: std::sync::OnceLock::new(),
+            far16_tile_declined: std::sync::atomic::AtomicBool::new(false),
             process_mgr:  Mutex::new(ProcessManager::new()),
             sem_mgr:      Mutex::new(SemaphoreManager::new()),
-            hdir_mgr:     Mutex::new(HDirManager::new()),
             queue_mgr:    Mutex::new(QueueManager::new()),
             window_mgr:   Mutex::new(WindowManager::new()),
             pm_errors:    Default::default(),

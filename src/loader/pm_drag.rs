@@ -688,7 +688,7 @@ impl Loader {
         let Some(size) = self.shared.with_arena_table(|t, _, _| {
             t.at(offset).filter(|b| b.holders.contains(&me)).map(|b| b.size)
         }).ok().flatten() else { return false };
-        let n = u32::from(self.guest_read::<u16>(pdinfo + DI_CDITEM).unwrap_or(0));
+        let n = u32::from(self.guest_read::<u16>(pdinfo.wrapping_add(DI_CDITEM)).unwrap_or(0));
         if n == 0 || n > MAX_DRAG_ITEMS || DRAGINFO_SIZE + n * DRAGITEM_SIZE > size { return false; }
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if wm.drag.infos.len() >= MAX_DRAG_INFOS { return false; }
@@ -728,12 +728,12 @@ impl Loader {
             wm.drag.infos.insert(base, DragInfoBlock { items: n });
             wm.key_state.pointer
         };
-        let _ = self.guest_write::<u32>(base + DI_CB_DRAGINFO, size);
-        let _ = self.guest_write::<u16>(base + DI_CB_DRAGITEM, DRAGITEM_SIZE as u16);
-        let _ = self.guest_write::<u16>(base + DI_OPERATION, DO_DEFAULT);
-        let _ = self.guest_write::<i16>(base + DI_X_DROP, x as i16);
-        let _ = self.guest_write::<i16>(base + DI_Y_DROP, y as i16);
-        let _ = self.guest_write::<u16>(base + DI_CDITEM, n as u16);
+        let _ = self.guest_write::<u32>(base.wrapping_add(DI_CB_DRAGINFO), size);
+        let _ = self.guest_write::<u16>(base.wrapping_add(DI_CB_DRAGITEM), DRAGITEM_SIZE as u16);
+        let _ = self.guest_write::<u16>(base.wrapping_add(DI_OPERATION), DO_DEFAULT);
+        let _ = self.guest_write::<i16>(base.wrapping_add(DI_X_DROP), x as i16);
+        let _ = self.guest_write::<i16>(base.wrapping_add(DI_Y_DROP), y as i16);
+        let _ = self.guest_write::<u16>(base.wrapping_add(DI_CDITEM), n as u16);
         Ok(base)
     }
 
@@ -743,7 +743,7 @@ impl Loader {
     pub(super) fn file_draginfo(&self, tid: u32, files: &[FileItem], hwnd_item: u32) -> Option<u32> {
         let n = u32::try_from(files.len()).ok()?;
         let pdinfo = self.alloc_draginfo(n).ok()?;
-        let _ = self.guest_write::<u32>(pdinfo + DI_HWND_SOURCE, hwnd_item);
+        let _ = self.guest_write::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), hwnd_item);
         // One handle per distinct string, as DrgDeleteDraginfoStrHandles
         // deletes each distinct handle once.
         let mut held: HashMap<Vec<u8>, u32> = HashMap::new();
@@ -773,10 +773,10 @@ impl Loader {
                 };
                 let _ = self.guest_write::<u32>(item.wrapping_add(off), h);
             }
-            let _ = self.guest_write::<u32>(item + DIT_HWND_ITEM, hwnd_item);
-            let _ = self.guest_write::<u32>(item + DIT_ITEM_ID, i as u32);
-            let _ = self.guest_write::<u16>(item + DIT_FS_CONTROL, if f.dir { DC_CONTAINER } else { 0 });
-            let _ = self.guest_write::<u16>(item + DIT_FS_SUPPORTED_OPS, FILE_OPS);
+            let _ = self.guest_write::<u32>(item.wrapping_add(DIT_HWND_ITEM), hwnd_item);
+            let _ = self.guest_write::<u32>(item.wrapping_add(DIT_ITEM_ID), i as u32);
+            let _ = self.guest_write::<u16>(item.wrapping_add(DIT_FS_CONTROL), if f.dir { DC_CONTAINER } else { 0 });
+            let _ = self.guest_write::<u16>(item.wrapping_add(DIT_FS_SUPPORTED_OPS), FILE_OPS);
         }
         Some(pdinfo)
     }
@@ -815,7 +815,7 @@ impl Loader {
         if hwnd == 0 { return ApiResult::Normal(0); }
         let mut infos: Vec<u32> = self.shared.window_mgr.lock_or_recover().drag.infos.keys().copied().collect();
         infos.sort_unstable();
-        let hit = infos.into_iter().find(|&p| self.guest_read::<u32>(p + DI_HWND_SOURCE) == Some(hwnd));
+        let hit = infos.into_iter().find(|&p| self.guest_read::<u32>(p.wrapping_add(DI_HWND_SOURCE)) == Some(hwnd));
         ApiResult::Normal(hit.unwrap_or(0))
     }
 
@@ -837,10 +837,10 @@ impl Loader {
             let v = self.guest_read::<u16>(pdinfo.wrapping_add(off)).unwrap_or(0);
             let _ = self.guest_write::<u16>(new.wrapping_add(off), v);
         }
-        let _ = self.guest_write::<u32>(new + DI_HWND_SOURCE, self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0));
+        let _ = self.guest_write::<u32>(new.wrapping_add(DI_HWND_SOURCE), self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0));
         let keep = (old_n.min(n) * DRAGITEM_SIZE) as usize;
-        if let Some(items) = self.guest_read_bytes(pdinfo + DRAGINFO_SIZE, keep) {
-            let _ = self.guest_write_bytes(new + DRAGINFO_SIZE, &items);
+        if let Some(items) = self.guest_read_bytes(pdinfo.wrapping_add(DRAGINFO_SIZE), keep) {
+            let _ = self.guest_write_bytes(new.wrapping_add(DRAGINFO_SIZE), &items);
         }
         if self.shared.window_mgr.lock_or_recover().drag.infos.remove(&pdinfo).is_some() {
             self.drag_block_free(pdinfo);
@@ -925,7 +925,7 @@ impl Loader {
     /// `DrgQueryDragitemCount(pdinfo)`.
     pub(crate) fn drg_query_dragitem_count(&self, vcpu: u32, pdinfo: u32) -> ApiResult {
         match self.info_items(pdinfo) {
-            Some(_) => ApiResult::Normal(u32::from(self.guest_read::<u16>(pdinfo + DI_CDITEM).unwrap_or(0))),
+            Some(_) => ApiResult::Normal(u32::from(self.guest_read::<u16>(pdinfo.wrapping_add(DI_CDITEM)).unwrap_or(0))),
             None => self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS),
         }
     }
@@ -1062,7 +1062,7 @@ impl Loader {
     /// drag's, or the window's default for `DO_DEFAULT`; `None` for one it
     /// cannot do (a link).
     fn accepted_op(&self, accept: &AcceptFiles, pdinfo: u32) -> Option<u16> {
-        match self.guest_read::<u16>(pdinfo + DI_OPERATION).unwrap_or(DO_DEFAULT) {
+        match self.guest_read::<u16>(pdinfo.wrapping_add(DI_OPERATION)).unwrap_or(DO_DEFAULT) {
             DO_DEFAULT => Some(accept.op),
             op @ (DO_COPY | DO_MOVE) => Some(op),
             _ => None,
@@ -1080,8 +1080,14 @@ impl Loader {
     /// for each item (`DMFL_TARGETFAIL` for one not taken).
     pub(crate) fn accepted_files_message(&self, tid: u32, hwnd: u32, msg: u32, pdinfo: u32) -> Option<ApiResult> {
         let accept = self.shared.window_mgr.lock_or_recover().drag.accept_files.get(&hwnd).cloned()?;
-        let n = self.guest_read::<u32>(pdinfo + DI_CDITEM).unwrap_or(0).min(MAX_DRAG_ITEMS);
-        let item = |i: u32| pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+        // Only a DRAGINFO of the drag (this process's, or one another gave
+        // it): a forged `DM_DROP` would name files for this window to copy
+        // or move (code review 2026-12-06).
+        let Some(n) = self.info_items(pdinfo) else {
+            return Some(ApiResult::Normal(if msg == DM_DRAGOVER { DOR_NEVERDROP } else { 0 }));
+        };
+        let n = n.min(MAX_DRAG_ITEMS);
+        let item = |i: u32| pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i * DRAGITEM_SIZE);
         let op = self.accepted_op(&accept, pdinfo);
         if msg == DM_DRAGOVER {
             let any = (0..n).any(|i| self.accepts_item(&accept, item(i)));
@@ -1105,17 +1111,18 @@ impl Loader {
         let Some(accept) = self.shared.window_mgr.lock_or_recover().drag.accept_files.get(&hwnd).cloned() else {
             return ApiResult::Normal(0);
         };
-        let n = self.guest_read::<u32>(pdinfo + DI_CDITEM).unwrap_or(0).min(MAX_DRAG_ITEMS);
-        let item = |i: u32| pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+        let Some(n) = self.info_items(pdinfo) else { return ApiResult::Normal(0) };
+        let n = n.min(MAX_DRAG_ITEMS);
+        let item = |i: u32| pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i * DRAGITEM_SIZE);
         let op = self.accepted_op(&accept, pdinfo);
-        let source = self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0);
+        let source = self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0);
         let end = |id: u32, done: bool| if source != 0 {
             self.post_to_window(source, DM_ENDCONVERSATION, id, if done { DMFL_TARGETSUCCESSFUL } else { DMFL_TARGETFAIL });
         };
         let mut steps = Vec::new();
         for i in first..n {
             let it = item(i);
-            let id = self.guest_read::<u32>(it + DIT_ITEM_ID).unwrap_or(0);
+            let id = self.guest_read::<u32>(it.wrapping_add(DIT_ITEM_ID)).unwrap_or(0);
             let Some(op) = op.filter(|_| self.accepts_item(&accept, it)) else { end(id, false); continue };
             let dir = self.hstr_text(self.item_hstr(it, DIT_CONTAINER));
             let name = self.hstr_text(self.item_hstr(it, DIT_SOURCE));
@@ -1161,14 +1168,14 @@ impl Loader {
     /// [`MAX_DROP_RETRIES`] times is given up.
     pub(crate) fn drop_file_answered(&self, chain: &CallChain, hwnd: u32, pdinfo: u32, item: u32, tries: u32) -> ChainEnd {
         let id = self.guest_read::<u32>(pdinfo + DRAGINFO_SIZE + item * DRAGITEM_SIZE + DIT_ITEM_ID).unwrap_or(0);
-        let source = self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE).unwrap_or(0);
+        let source = self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0);
         let fail = |id: u32| if source != 0 { self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL); };
         let answer = chain.last;
         let retry = match answer {
             _ if chain.stopped => None,
             0 | DME_IGNORECONTINUE => None,
             DME_IGNOREABORT => {
-                let n = self.guest_read::<u32>(pdinfo + DI_CDITEM).unwrap_or(0).min(MAX_DRAG_ITEMS);
+                let n = self.guest_read::<u32>(pdinfo.wrapping_add(DI_CDITEM)).unwrap_or(0).min(MAX_DRAG_ITEMS);
                 for i in item..n {
                     fail(self.guest_read::<u32>(pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE + DIT_ITEM_ID).unwrap_or(0));
                 }
@@ -1370,8 +1377,8 @@ impl Loader {
             // The drag loop takes the pointer from here on.
             wm.drop_pointer_input();
         }
-        if self.guest_read::<u32>(pdinfo + DI_HWND_SOURCE) == Some(0) {
-            let _ = self.guest_write::<u32>(pdinfo + DI_HWND_SOURCE, source);
+        if self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)) == Some(0) {
+            let _ = self.guest_write::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE), source);
         }
         let at = self.shared.window_mgr.lock_or_recover().key_state.pointer;
         {
@@ -1557,13 +1564,13 @@ impl Loader {
                     }
                     sess.awaiting = false;
                     if hwnd != 0 && !sess.never {
-                        let _ = self.guest_write::<i16>(s.pdinfo + DI_X_DROP, pos.0 as i16);
-                        let _ = self.guest_write::<i16>(s.pdinfo + DI_Y_DROP, pos.1 as i16);
+                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
                         let op = match self.shared.drag_channel.feed.lock_or_recover().op {
                             0 => self.shared.drag_channel.operation(),
                             op => op,
                         };
-                        let _ = self.guest_write::<u16>(s.pdinfo + DI_OPERATION, op);
+                        let _ = self.guest_write::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op);
                         match self.drag_action(hwnd, pid, DM_DRAGOVER, s.pdinfo, pos, local) {
                             Some(a) => { actions.push(a); sess.awaiting = true; }
                             None => { sess.reply = DOR_NEVERDROP; sess.never = true; }
@@ -1582,10 +1589,10 @@ impl Loader {
                         (f.pos, f.op)
                     };
                     if s.target != 0 && s.reply == DOR_DROP {
-                        let _ = self.guest_write::<i16>(s.pdinfo + DI_X_DROP, pos.0 as i16);
-                        let _ = self.guest_write::<i16>(s.pdinfo + DI_Y_DROP, pos.1 as i16);
+                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+                        let _ = self.guest_write::<i16>(s.pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
                         // The keys held when the button came up.
-                        if op != 0 { let _ = self.guest_write::<u16>(s.pdinfo + DI_OPERATION, op); }
+                        if op != 0 { let _ = self.guest_write::<u16>(s.pdinfo.wrapping_add(DI_OPERATION), op); }
                         let local = if s.target_pid != 0 { (0, 0) } else {
                             self.shared.window_mgr.lock_or_recover().window_under(pos.0, pos.1)
                                 .filter(|w| w.0 == s.target).map_or((0, 0), |w| (w.1, w.2))
@@ -1791,9 +1798,9 @@ impl Loader {
         }).collect();
         // The system is the source: no window of the program's.
         let Some(pdinfo) = self.file_draginfo(tid, &items, 0) else { return 0 };
-        let _ = self.guest_write::<i16>(pdinfo + DI_X_DROP, pos.0 as i16);
-        let _ = self.guest_write::<i16>(pdinfo + DI_Y_DROP, pos.1 as i16);
-        let _ = self.guest_write::<u16>(pdinfo + DI_OPERATION, DO_DEFAULT);
+        let _ = self.guest_write::<i16>(pdinfo.wrapping_add(DI_X_DROP), pos.0 as i16);
+        let _ = self.guest_write::<i16>(pdinfo.wrapping_add(DI_Y_DROP), pos.1 as i16);
+        let _ = self.guest_write::<u16>(pdinfo.wrapping_add(DI_OPERATION), DO_DEFAULT);
         pdinfo
     }
 
@@ -1887,9 +1894,9 @@ mod tests {
         let l = Loader::new_mock();
         let pd = ok(l.drg_alloc_draginfo(0, 2));
         assert_ne!(pd, 0);
-        assert_eq!(l.guest_read::<u32>(pd + DI_CB_DRAGINFO), Some(DRAGINFO_SIZE + 2 * DRAGITEM_SIZE));
-        assert_eq!(l.guest_read::<u16>(pd + DI_CB_DRAGITEM), Some(DRAGITEM_SIZE as u16));
-        assert_eq!(l.guest_read::<u16>(pd + DI_OPERATION), Some(DO_DEFAULT));
+        assert_eq!(l.guest_read::<u32>(pd.wrapping_add(DI_CB_DRAGINFO)), Some(DRAGINFO_SIZE + 2 * DRAGITEM_SIZE));
+        assert_eq!(l.guest_read::<u16>(pd.wrapping_add(DI_CB_DRAGITEM)), Some(DRAGITEM_SIZE as u16));
+        assert_eq!(l.guest_read::<u16>(pd.wrapping_add(DI_OPERATION)), Some(DO_DEFAULT));
         assert_eq!(ok(l.drg_query_dragitem_count(0, pd)), 2);
         assert_eq!(ok(l.drg_alloc_draginfo(0, 0)), 0);
         // String handles.
@@ -1909,7 +1916,7 @@ mod tests {
         assert_eq!(ok(l.drg_copy_item(0, pd, item, DRAGITEM_SIZE, 2, true)), 0, "no third item");
         let p1 = ok(l.drg_query_dragitem_ptr(0, pd, 1));
         assert_eq!(p1, pd + DRAGINFO_SIZE + DRAGITEM_SIZE);
-        assert_eq!(l.guest_read::<u32>(p1 + DIT_SOURCE), Some(hs));
+        assert_eq!(l.guest_read::<u32>(p1.wrapping_add(DIT_SOURCE)), Some(hs));
         assert_eq!(ok(l.drg_info_from_item(p1)), pd);
         // Types and RMFs.
         assert_eq!(ok(l.drg_verify_type(p1, put_str(&l, BUF + 0x300, "C Code"), false)), 1);
@@ -1952,11 +1959,11 @@ mod tests {
         let file = |kind: &str| FileItem { path: b"C:\\A.TXT".to_vec(), kind: Some(kind.as_bytes().to_vec()), target: None, dir: false };
         let pd = l.file_draginfo(0, &[file("Plain Text")], 0).unwrap();
         let over = |pd| match l.accepted_files_message(0, win, DM_DRAGOVER, pd) { Some(ApiResult::Normal(v)) => v, other => panic!("{other:?}") };
-        let _ = l.guest_write::<u16>(pd + DI_OPERATION, DO_DEFAULT);
+        let _ = l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_DEFAULT);
         assert_eq!(over(pd), DOR_DROP | (DO_MOVE as u32) << 16, "the window's default");
-        let _ = l.guest_write::<u16>(pd + DI_OPERATION, DO_COPY);
+        let _ = l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_COPY);
         assert_eq!(over(pd), DOR_DROP | (DO_COPY as u32) << 16, "the drag's");
-        let _ = l.guest_write::<u16>(pd + DI_OPERATION, DO_LINK);
+        let _ = l.guest_write::<u16>(pd.wrapping_add(DI_OPERATION), DO_LINK);
         assert_eq!(over(pd), DOR_NODROPOP);
         let other = l.file_draginfo(0, &[file("Bitmap")], 0).unwrap();
         assert_eq!(over(other), DOR_NEVERDROP);
@@ -1970,10 +1977,10 @@ mod tests {
     fn drag_transfers_are_allocated_and_reset() {
         let l = Loader::new_mock();
         let t = ok(l.drg_alloc_dragtransfer(0, 2));
-        assert_eq!(l.guest_read::<u32>(t + DRAGTRANSFER_SIZE), Some(DRAGTRANSFER_SIZE));
-        l.guest_write::<u16>(t + DT_FS_REPLY, 7).unwrap();
+        assert_eq!(l.guest_read::<u32>(t.wrapping_add(DRAGTRANSFER_SIZE)), Some(DRAGTRANSFER_SIZE));
+        l.guest_write::<u16>(t.wrapping_add(DT_FS_REPLY), 7).unwrap();
         l.drg_transfer_reset(DM_RENDER, t);
-        assert_eq!(l.guest_read::<u16>(t + DT_FS_REPLY), Some(0));
+        assert_eq!(l.guest_read::<u16>(t.wrapping_add(DT_FS_REPLY)), Some(0));
         assert_eq!(ok(l.drg_free_dragtransfer(0, t)), 1);
         assert_eq!(ok(l.drg_free_dragtransfer(0, t)), 0);
     }
@@ -2090,8 +2097,8 @@ mod tests {
         let msgs: Vec<u32> = calls.iter().map(|c| c[1]).collect();
         assert_eq!(msgs, vec![DM_DRAGOVER, DM_DROP]);
         assert_eq!(calls[0][3], ((ox + 160) as u32 & 0xFFFF) | (((oy + 60) as u32) << 16), "desktop coordinates");
-        assert_eq!(l.guest_read::<i16>(pd + DI_X_DROP), Some((ox + 160) as i16));
-        assert_eq!(l.guest_read::<u32>(pd + DI_HWND_SOURCE), Some(frame));
+        assert_eq!(l.guest_read::<i16>(pd.wrapping_add(DI_X_DROP)), Some((ox + 160) as i16));
+        assert_eq!(l.guest_read::<u32>(pd.wrapping_add(DI_HWND_SOURCE)), Some(frame));
         assert_eq!(ok(l.drg_query_drag_status()), 0, "over");
         assert!(!l.shared.drag_channel.active());
     }
@@ -2234,9 +2241,9 @@ mod tests {
         let img = BUF + 0x100;
         let hptr = super::super::pm_pointer::PointerManager::system_handle(SPTR_ICONINFORMATION);
         l.guest_write_bytes(img, &[0; DRAGIMAGE_SIZE as usize]).unwrap();
-        l.guest_write::<u32>(img + DIM_HIMAGE, hptr).unwrap();
-        l.guest_write::<u32>(img + DIM_FL, DRG_ICON).unwrap();
-        l.guest_write::<i16>(img + DIM_CX_OFFSET, 16).unwrap();
+        l.guest_write::<u32>(img.wrapping_add(DIM_HIMAGE), hptr).unwrap();
+        l.guest_write::<u32>(img.wrapping_add(DIM_FL), DRG_ICON).unwrap();
+        l.guest_write::<i16>(img.wrapping_add(DIM_CX_OFFSET), 16).unwrap();
         // Polygons are not drawn: alone they make no picture.
         l.guest_write::<u32>(img + DRAGIMAGE_SIZE + DIM_FL, DRG_POLYGON).unwrap();
         assert!(l.drag_image(img + DRAGIMAGE_SIZE, 1).is_none());
@@ -2389,7 +2396,7 @@ mod tests {
         let l = Loader::new_mock();
         let files = [file("C:\\DOCS\\a.txt", None, None, false), file("C:\\DOCS\\SUB", Some("Plain Text"), Some("b"), true)];
         let pd = l.file_draginfo(0, &files, 0x77).unwrap();
-        assert_eq!(l.guest_read::<u32>(pd + DI_HWND_SOURCE), Some(0x77));
+        assert_eq!(l.guest_read::<u32>(pd.wrapping_add(DI_HWND_SOURCE)), Some(0x77));
         assert_eq!(ok(l.drg_query_dragitem_count(0, pd)), 2);
         let item = |i: u32, off: u32| l.guest_read::<u16>(pd + DRAGINFO_SIZE + i * DRAGITEM_SIZE + off).unwrap();
         assert_eq!(item_text(&l, pd, 0, DIT_TYPE), "Unknown");
@@ -2421,23 +2428,23 @@ mod tests {
         assert_eq!(ok(l.drg_query_draginfo_ptr(0)), lo);
         assert_eq!(ok(l.drg_query_draginfo_ptr(lo)), hi);
         assert_eq!(ok(l.drg_query_draginfo_ptr(hi)), 0, "after the last");
-        l.guest_write::<u32>(b + DI_HWND_SOURCE, 0x55).unwrap();
+        l.guest_write::<u32>(b.wrapping_add(DI_HWND_SOURCE), 0x55).unwrap();
         assert_eq!(ok(l.drg_query_draginfo_from_hwnd(0x55)), b);
         assert_eq!(ok(l.drg_query_draginfo_from_hwnd(0x66)), 0);
         assert_eq!(ok(l.drg_query_draginfo_from_hwnd(0)), 0);
         // Reallocated: the header and the items that fit come along.
         l.guest_write::<u32>(b + DRAGINFO_SIZE + DIT_ITEM_ID, 9).unwrap();
-        l.guest_write::<u16>(b + DI_OPERATION, DO_COPY).unwrap();
-        l.guest_write::<i16>(b + DI_X_DROP, 7).unwrap();
+        l.guest_write::<u16>(b.wrapping_add(DI_OPERATION), DO_COPY).unwrap();
+        l.guest_write::<i16>(b.wrapping_add(DI_X_DROP), 7).unwrap();
         let c = ok(l.drg_realloc_draginfo(0, b, 3));
         assert_ne!(c, 0);
         assert_eq!(ok(l.drg_access_draginfo(0, b)), 0, "the old one is freed");
         assert_eq!(ok(l.drg_query_dragitem_count(0, c)), 3);
-        assert_eq!(l.guest_read::<u32>(c + DI_CB_DRAGINFO), Some(DRAGINFO_SIZE + 3 * DRAGITEM_SIZE));
+        assert_eq!(l.guest_read::<u32>(c.wrapping_add(DI_CB_DRAGINFO)), Some(DRAGINFO_SIZE + 3 * DRAGITEM_SIZE));
         assert_eq!(l.guest_read::<u32>(c + DRAGINFO_SIZE + DIT_ITEM_ID), Some(9));
-        assert_eq!(l.guest_read::<u16>(c + DI_OPERATION), Some(DO_COPY));
-        assert_eq!(l.guest_read::<i16>(c + DI_X_DROP), Some(7));
-        assert_eq!(l.guest_read::<u32>(c + DI_HWND_SOURCE), Some(0x55));
+        assert_eq!(l.guest_read::<u16>(c.wrapping_add(DI_OPERATION)), Some(DO_COPY));
+        assert_eq!(l.guest_read::<i16>(c.wrapping_add(DI_X_DROP)), Some(7));
+        assert_eq!(l.guest_read::<u32>(c.wrapping_add(DI_HWND_SOURCE)), Some(0x55));
         let d = ok(l.drg_realloc_draginfo(0, c, 1));
         assert_eq!(ok(l.drg_query_dragitem_count(0, d)), 1);
         assert_eq!(ok(l.drg_realloc_draginfo(0, 0x1234, 1)), 0, "not a DRAGINFO");
@@ -2457,7 +2464,7 @@ mod tests {
         let seen = std::cell::Cell::new(0);
         let (_, target) = run(&l, l.drg_drag(0, frame, pd, 0, 0, VK_ENDDRAG), &|c| {
             if c[1] == DM_DRAGOVER {
-                seen.set(l.guest_read::<u16>(pd + DI_OPERATION).unwrap());
+                seen.set(l.guest_read::<u16>(pd.wrapping_add(DI_OPERATION)).unwrap());
                 DOR_DROP
             } else { 0 }
         });
@@ -2528,8 +2535,8 @@ mod tests {
             let pd = over[0][2];
             assert_eq!(item_text(&l, pd, 0, DIT_CONTAINER), "C:\\IN\\");
             assert_eq!(item_text(&l, pd, 0, DIT_SOURCE), "a b.txt");
-            assert_eq!(l.guest_read::<u32>(pd + DI_HWND_SOURCE), Some(0), "the system is the source");
-            assert_eq!(l.guest_read::<i16>(pd + DI_X_DROP), Some((ox + 150) as i16));
+            assert_eq!(l.guest_read::<u32>(pd.wrapping_add(DI_HWND_SOURCE)), Some(0), "the system is the source");
+            assert_eq!(l.guest_read::<i16>(pd.wrapping_add(DI_X_DROP)), Some((ox + 150) as i16));
             let s = next(&l).expect("the next step follows");
             let last = run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), 0);
             assert_eq!((last[0][1], last[0][2]), (then, pd));

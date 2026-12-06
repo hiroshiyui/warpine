@@ -5193,8 +5193,8 @@ mod tests {
         let squares = BUF + 0x800;
         let set_square = |cx: i16, cy: i16, pgrid: u32| {
             f.wr(gi, 20);
-            f.loader.guest_write::<i16>(gi + 4, cx).unwrap();
-            f.loader.guest_write::<i16>(gi + 6, cy).unwrap();
+            f.loader.guest_write::<i16>(gi.wrapping_add(4), cx).unwrap();
+            f.loader.guest_write::<i16>(gi.wrapping_add(6), cy).unwrap();
             f.wr(gi + 16, pgrid);
         };
         set_square(100, 50, 0);

@@ -159,17 +159,21 @@ impl super::Loader {
     /// put the vCPU back at ring 3 with that stack: the state an exception
     /// at ring 0 leaves, which the rest of the exception handling reads.
     ///
-    /// Ok(false): no ring-3 frame (the thread runs at ring 0). Err: the
-    /// frame cannot be read or the guest's stack cannot take it, as a
-    /// fault at ring 0 would have ended in a triple fault.
-    pub(crate) fn lower_ring3_frame(&self, vcpu: &mut dyn VcpuBackend) -> Result<bool, String> {
+    /// Ok(Some(words)): the frame's vector, error code, EIP, CS and EFLAGS
+    /// as the CPU left them on the ring-0 page, for the caller to use
+    /// rather than read them back from the guest's stack, which another
+    /// thread of the guest may have rewritten meanwhile (code review
+    /// 2026-12-06). Ok(None): no ring-3 frame (the thread runs at ring 0).
+    /// Err: the frame cannot be read or the guest's stack cannot take it,
+    /// as a fault at ring 0 would have ended in a triple fault.
+    pub(crate) fn lower_ring3_frame(&self, vcpu: &mut dyn VcpuBackend) -> Result<Option<[u32; RING0_FRAME_DWORDS as usize]>, String> {
         let mut regs = vcpu.get_regs()?;
         let rsp = regs.rsp as u32;
         let frame_len = RING3_FRAME_DWORDS * 4;
         // The frame lies wholly in the ring-0 window, which this thread's
         // tables map to its ring-0 page (the page after its TLM page).
         let inside = rsp.checked_sub(RING0_WINDOW).filter(|&o| o + frame_len <= PAGE_SIZE);
-        let Some(offset) = inside else { return Ok(false) };
+        let Some(offset) = inside else { return Ok(None) };
         let ring0_page = super::paging::ring0_page_of_tlm(super::guest_mem::thread_tlm_backing())
             .ok_or_else(|| "an exception on the ring-0 stack of a thread without a ring-0 page".to_string())?;
         let at = ring0_page + offset;
@@ -179,7 +183,7 @@ impl super::Loader {
         }
         let [_vector, _error, _eip, cs, _eflags, esp, ss] = frame;
         if cs & 3 != 3 {
-            return Ok(false);
+            return Ok(None);
         }
         let code = self.gdt_segment(cs as u16).ok_or_else(|| format!("CS 0x{cs:04X} of the exception is no segment"))?;
         let stack = self.gdt_segment(ss as u16).ok_or_else(|| format!("SS 0x{ss:04X} of the exception is no segment"))?;
@@ -201,7 +205,9 @@ impl super::Loader {
         sregs.cs = code;
         sregs.ss = stack;
         vcpu.set_sregs(&sregs)?;
-        Ok(true)
+        let mut lowered = [0u32; RING0_FRAME_DWORDS as usize];
+        lowered.copy_from_slice(&frame[..RING0_FRAME_DWORDS as usize]);
+        Ok(Some(lowered))
     }
 }
 
@@ -314,7 +320,7 @@ mod tests {
         let mut vcpu = MockVcpu::new();
         vcpu.regs = GuestRegs { rsp: u64::from(r0_sp), ..Default::default() };
         vcpu.sregs = GuestSregs::default();
-        assert_eq!(loader.lower_ring3_frame(&mut vcpu), Ok(true));
+        assert!(matches!(loader.lower_ring3_frame(&mut vcpu), Ok(Some(_))));
         let regs = vcpu.get_regs().unwrap();
         assert_eq!(regs.rsp, u64::from(guest_esp - 20));
         for (i, w) in frame[..5].iter().enumerate() {
@@ -325,7 +331,7 @@ mod tests {
         // A stack pointer outside the ring-0 window: no ring-3 frame.
         let mut vcpu = MockVcpu::new();
         vcpu.regs = GuestRegs { rsp: u64::from(guest_esp), ..Default::default() };
-        assert_eq!(loader.lower_ring3_frame(&mut vcpu), Ok(false));
+        assert_eq!(loader.lower_ring3_frame(&mut vcpu), Ok(None));
         // A guest stack that cannot take the frame.
         let mut vcpu = MockVcpu::new();
         loader.system_write::<u32>(ring0 + (r0_sp - RING0_WINDOW) + 20, 0xFFFF_FF00).unwrap();

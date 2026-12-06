@@ -476,7 +476,7 @@ mod tests {
     }
 
     fn year(l: &Loader, p_dt: u32) -> u16 {
-        l.guest_read::<u16>(p_dt + 6).unwrap()
+        l.guest_read::<u16>(p_dt.wrapping_add(6)).unwrap()
     }
 
     #[test]

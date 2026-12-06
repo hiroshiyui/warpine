@@ -795,11 +795,11 @@ mod tests {
         ]);
         let p_res = 0x3000u32;
         loader.guest_write::<u32>(p_res, 0xDEAD).unwrap();
-        loader.guest_write::<u32>(p_res + 4, 0xDEAD).unwrap();
+        loader.guest_write::<u32>(p_res.wrapping_add(4), 0xDEAD).unwrap();
         let rc = loader.run_builtin_cmd(0, p_res);
         assert_eq!(rc, NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(p_res), Some(0));
-        assert_eq!(loader.guest_read::<u32>(p_res + 4), Some(42));
+        assert_eq!(loader.guest_read::<u32>(p_res.wrapping_add(4)), Some(42));
     }
 
     #[test]
@@ -929,6 +929,19 @@ mod tests {
         let content = std::fs::read_to_string(&host).unwrap_or_default();
         assert!(content.contains("line1"), "file should contain 'line1'");
         assert!(content.contains("line2"), "file should contain 'line2' after append");
+    }
+
+    /// A script is a file whose own extension is `.CMD`, whatever its
+    /// folders are called (code review 2026-12-06).
+    #[test]
+    fn only_a_cmd_extension_makes_a_script() {
+        let (loader, drive) = loader_with_drive_c();
+        std::fs::create_dir_all(drive.path().join("X.CMD")).unwrap();
+        std::fs::write(drive.path().join("X.CMD/TOOL.EXE"), b"MZ").unwrap();
+        std::fs::write(drive.path().join("X.CMD/RUN.CMD"), b"@echo hi\r\n").unwrap();
+        let shell = CmdShell::new(Arc::clone(&loader.shared), parse_env(&["PATH=C:\\"]));
+        assert_eq!(shell.find_program("C:\\X.CMD\\TOOL").map(|(_, script)| script), Some(false));
+        assert_eq!(shell.find_program("C:\\X.CMD\\RUN").map(|(_, script)| script), Some(true));
     }
 
     /// Scripts and input in a package (ADR-0165 addendum): a batch file, a

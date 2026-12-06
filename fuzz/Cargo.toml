@@ -181,3 +181,15 @@ name = "wap_manifest"
 path = "fuzz_targets/wap_manifest.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "wap_imports"
+path = "fuzz_targets/wap_imports.rs"
+test = false
+doc = false
+
+[[bin]]
+name = "cpp"
+path = "fuzz_targets/cpp.rs"
+test = false
+doc = false

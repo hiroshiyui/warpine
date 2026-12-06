@@ -78,7 +78,7 @@ impl super::Loader {
                 FileIoCmd::Lock { timeout, ranges } => {
                     for &(_, start, len) in ranges {
                         let lock = [start.to_le_bytes(), len.to_le_bytes()].concat();
-                        let _ = self.guest_write_bytes(s + S_BUF, &[[0u8; 8].as_slice(), &lock].concat());
+                        let _ = self.guest_write_bytes(s.wrapping_add(S_BUF), &[[0u8; 8].as_slice(), &lock].concat());
                         let rc = self.dos_set_file_locks(hf, s + S_BUF, s + S_BUF + 8, *timeout, 0);
                         if rc != NO_ERROR { return rc; }
                     }
@@ -87,7 +87,7 @@ impl super::Loader {
                 FileIoCmd::Unlock { ranges } => {
                     for &(start, len) in ranges {
                         let unlock = [start.to_le_bytes(), len.to_le_bytes()].concat();
-                        let _ = self.guest_write_bytes(s + S_BUF, &[unlock.as_slice(), &[0u8; 8]].concat());
+                        let _ = self.guest_write_bytes(s.wrapping_add(S_BUF), &[unlock.as_slice(), &[0u8; 8]].concat());
                         let rc = self.dos_set_file_locks(hf, s + S_BUF, s + S_BUF + 8, 0, 0);
                         if rc != NO_ERROR { return rc; }
                     }
@@ -95,7 +95,7 @@ impl super::Loader {
                 }
                 FileIoCmd::Seek { method, distance, new_position_at } => {
                     let rc = self.dos_set_file_ptr(hf, *distance, u32::from(*method), s + S_OUT1);
-                    let pos = self.guest_read::<u32>(s + S_OUT1).unwrap_or(0);
+                    let pos = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
                     let _ = self.guest_write::<u32>(cmds + *new_position_at as u32, pos);
                     rc
                 }
@@ -124,7 +124,7 @@ impl super::Loader {
         let (p_cb, buf, level, ordinal, dev) = (a.far(4), a.far(8), a.w(12), a.w(14), a.far(16));
         let room = self.guest_read::<u16>(p_cb).unwrap_or(0);
         self.with_scratch(|s| {
-            let _ = self.guest_write::<u32>(s + S_OUT1, S_BUF_LEN);
+            let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), S_BUF_LEN);
             let rc = self.dos_query_fs_attach(dev, u32::from(ordinal), u32::from(level), s + S_BUF, s + S_OUT1);
             if rc != NO_ERROR { return rc; }
             let r = |o: u32| self.guest_read::<u16>(s + S_BUF + o).unwrap_or(0);
@@ -161,7 +161,7 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let rc = self.dos_sub_alloc_mem(base, s + S_OUT1, u32::from(size));
                     if rc == NO_ERROR {
-                        let block = self.guest_read::<u32>(s + S_OUT1).unwrap_or(base);
+                        let block = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(base);
                         self.put16(p_off, block.wrapping_sub(base));
                     }
                     rc

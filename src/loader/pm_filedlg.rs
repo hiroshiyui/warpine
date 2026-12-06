@@ -560,7 +560,7 @@ impl Loader {
             return ApiResult::Normal(0);
         };
         let fail = |code: u32| {
-            let _ = self.guest_write::<u32>(pfild + FD_LSRC, code);
+            let _ = self.guest_write::<u32>(pfild.wrapping_add(FD_LSRC), code);
             ApiResult::Normal(0)
         };
         if (fd.cb_size as usize) < FILEDLG_SIZE {
@@ -1067,16 +1067,16 @@ impl Loader {
     /// Write `lReturn` = `result`, `lSRC` and, for OK / Apply, the files.
     fn file_dlg_write(&self, s: &FileDlgState, result: u32, files: &[String]) {
         let p = s.pfiledlg;
-        let _ = self.guest_write::<u32>(p + FD_LRETURN, result);
-        let _ = self.guest_write::<u32>(p + FD_LSRC, FDS_SUCCESSFUL);
+        let _ = self.guest_write::<u32>(p.wrapping_add(FD_LRETURN), result);
+        let _ = self.guest_write::<u32>(p.wrapping_add(FD_LSRC), FDS_SUCCESSFUL);
         if result == DID_CANCEL || files.is_empty() {
             return;
         }
         self.std_write_string(p + FD_SZ_FULL_FILE as u32, CCHMAXPATH, &files[0], s.cp);
-        let _ = self.guest_write::<u32>(p + FD_UL_FQF_COUNT, files.len() as u32);
+        let _ = self.guest_write::<u32>(p.wrapping_add(FD_UL_FQF_COUNT), files.len() as u32);
         if s.fl & FDS_MULTIPLESEL != 0 {
             let list = self.alloc_file_list(files, s.cp);
-            let _ = self.guest_write::<u32>(p + FD_PAPSZ_FQ_FILENAME, list);
+            let _ = self.guest_write::<u32>(p.wrapping_add(FD_PAPSZ_FQ_FILENAME), list);
         }
     }
 

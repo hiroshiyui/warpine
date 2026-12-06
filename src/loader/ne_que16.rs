@@ -40,12 +40,12 @@ impl super::Loader {
     /// priority at `S_BUF + 8`): the element in a segment of its own and
     /// the 16-bit results.
     fn queue_result16(&self, s: u32, p_req: u32, p_cb: u32, pp_buf: u32, p_pri: u32) -> u32 {
-        let flat = self.guest_read::<u32>(s + S_OUT1).unwrap_or(0);
+        let flat = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
         // A 16-bit program sees at most 65535 bytes of an element (its
         // count is a USHORT and the copy one segment; code review
         // 2026-12-04: a longer one, from a 32-bit writer, was copied whole
         // into a segment of its length modulo 64 KB; unverified).
-        let len = self.guest_read::<u32>(s + S_OUT2).unwrap_or(0).min(u32::from(u16::MAX));
+        let len = self.guest_read::<u32>(s.wrapping_add(S_OUT2)).unwrap_or(0).min(u32::from(u16::MAX));
         // The data stays the writer's (a queue passes its pointer): copied,
         // never freed here.
         let data = self.guest_read_bytes(flat, len as usize).unwrap_or_default();
@@ -57,7 +57,7 @@ impl super::Loader {
         if pp_buf != 0 { let _ = self.guest_write::<u32>(pp_buf, u32::from(sel) << 16); }
         self.put16(p_cb, len);
         if p_req != 0 {
-            let pid = self.guest_read::<u32>(s + S_BUF).unwrap_or(0);
+            let pid = self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0);
             let event = self.guest_read::<u32>(s + S_BUF + 4).unwrap_or(0);
             let _ = self.guest_write::<u16>(p_req, pid as u16);
             let _ = self.guest_write::<u16>(p_req.wrapping_add(2), event as u16);
@@ -157,7 +157,7 @@ impl super::Loader {
                     let cc = self.country_code32(pcc, s + S_BUF + 64);
                     let rc = self.dos_query_ctry_info(COUNTRYINFO32, cc, s + S_BUF, s + S_OUT1);
                     if rc != NO_ERROR { return rc; }
-                    let Some(info) = self.guest_read_bytes(s + S_BUF, COUNTRYINFO32 as usize) else { return ERROR_INVALID_PARAMETER };
+                    let Some(info) = self.guest_read_bytes(s.wrapping_add(S_BUF), COUNTRYINFO32 as usize) else { return ERROR_INVALID_PARAMETER };
                     let word = |i: usize| (u32::from_le_bytes([info[i], info[i + 1], info[i + 2], info[i + 3]]) as u16).to_le_bytes();
                     let out = [word(0).as_slice(), &word(4), &word(8), &info[12..12 + CTRY_REST]].concat();
                     debug_assert_eq!(out.len(), COUNTRYINFO16);
@@ -208,8 +208,8 @@ mod tests {
         let s = l.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
         let flat = l.shared.mem_mgr.lock_or_recover().alloc(100_000).unwrap();
         l.guest_write_bytes(flat, &vec![0xAB; 100_000]).unwrap();
-        l.guest_write::<u32>(s + S_OUT1, flat).unwrap();
-        l.guest_write::<u32>(s + S_OUT2, 100_000).unwrap();
+        l.guest_write::<u32>(s.wrapping_add(S_OUT1), flat).unwrap();
+        l.guest_write::<u32>(s.wrapping_add(S_OUT2), 100_000).unwrap();
         let (p_cb, pp_buf) = (s + 0x800, s + 0x804);
         assert_eq!(l.queue_result16(s, 0, p_cb, pp_buf, 0), NO_ERROR);
         assert_eq!(l.guest_read::<u16>(p_cb), Some(u16::MAX));

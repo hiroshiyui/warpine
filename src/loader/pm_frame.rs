@@ -1006,9 +1006,9 @@ mod tests {
     /// Write a FRAMECDATA at `at`.
     fn write_fcdata(loader: &Loader, at: u32, cb: u16, fl: u32) {
         loader.guest_write::<u16>(at, cb).unwrap();
-        loader.guest_write::<u32>(at + 2, fl).unwrap();
-        loader.guest_write::<u16>(at + 6, 0).unwrap();
-        loader.guest_write::<u16>(at + 8, 1).unwrap();
+        loader.guest_write::<u32>(at.wrapping_add(2), fl).unwrap();
+        loader.guest_write::<u16>(at.wrapping_add(6), 0).unwrap();
+        loader.guest_write::<u16>(at.wrapping_add(8), 1).unwrap();
     }
 
     /// The title-bar controls (ADR-0142): made from the flags, the title

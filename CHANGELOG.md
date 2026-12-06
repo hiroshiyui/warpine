@@ -8,6 +8,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Security
 
+- **A package can no longer borrow another package's ID** (code review, ADR-0165 addendum): it could write an unsigned `.WAP` with another package's ID and start it, reaching that package's data folder and profile. A package started by another must now be the starter's own ID, or signed by the key Warpine already holds for its ID.
+- **A forged DDE message no longer frees a program's shared memory** (code review): `WinDefWindowProc` let go of any shared block a `WM_DDE_INITIATE` named, so a package could make the Workplace Shell drop its own memory and end; only a `DDEINIT` Warpine gave goes now.
+- **A package reaches the clipboard only while it is active** (code review): it read every text copied in any program, and could replace it unseen.
+- **A package no longer shows, hides, activates, minimizes or restores other programs' windows**, deletes their atoms or drag strings, or changes the session's colours (code review); a switch-list entry names only its own program's window, for every program.
+- **`network = "client"` binds no chosen port** (code review): UDP sockets could receive from anywhere; and a package no longer moves the session's clock (`DosSetDateTime`, `DATE`, `TIME`).
+- **Landlock keeps a package's write grants out of `C:\WARPINE`** (code review): a write grant of `C:\` let it change Warpine's own programs there, should a guest escape; only the drives' check held them.
+- **A signed package can no longer hide a file** (code review): a folder entry named as a signed file replaced it without breaking the signature; such names are refused.
+- **Host memory bounded** (code review): an LX file whose fixup page table goes back no longer makes the loader read tens of gigabytes; a process's bitmaps hold at most 64 M pels together, and bitmap data is decoded a row at a time; conversion objects (`UniCreateUconvObject`) are bounded and their handles never reused while in use; a package's signature is checked one entry at a time.
 - **A package no longer reads other packages' data** (ADR-0165 addendum): under a read grant of `C:\` it could read `C:\WARPINE\DATA\<other ID>`; every path below `C:\WARPINE\DATA` but its own folder is now refused, to read, list or change, for it and the processes it starts.
 - **A package's network stays narrowed under `--gdb`** (ADR-0165 addendum): the debugger's socket is bound before the package's network filter, which no longer has to be skipped while debugging.
 - **A package's `sound` grant is enforced** (ADR-0165 addendum): without it, the package and every process it starts play nothing (`DosBeep` silent, `mciPlay` fails), as without audio. `serial` and `printer` unlock nothing yet: Warpine has neither.
@@ -19,6 +27,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Code review of the whole tree, 2026-12-06:**
+  - the C preprocessor of `os2rc` and `somidl` no longer overflows its stack on a long run of casts in `#if`, nor fills memory from lines of a doubling macro (the whole output is bounded);
+  - guest pointers plus a field offset wrap instead of panicking a debug build (`mciSendCommand(…, 0xFFFFFFF8)` and 420 like it);
+  - a panic on any thread now ends the process instead of leaving it waiting forever with its windows up;
+  - an exception's frame is taken from the ring-0 copy, not read back from the guest's stack another thread can change;
+  - an INT 3 in a 32-bit program's own code at the 16-bit thunk tile's addresses is its breakpoint, not a 16-bit API call;
+  - an LX entry table past ordinal 65535 is refused;
+  - `DM_DROP` on a `DrgAcceptDroppedFiles` window takes only a `DRAGINFO` of the drag;
+  - two `MCI_PLAY`s at once no longer leave a voice nothing can stop;
+  - a zero-size allocation inside Warpine gets nothing rather than an address shared with the next.
 - **Scripts and input in a package** (ADR-0165 addendum): CMD.EXE's `.CMD` scripts, REXX scripts and routines, and `< file` are read through the drives, so those in a package's folder (which has no host path) are found and read.
 
 ### Changed

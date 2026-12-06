@@ -115,7 +115,7 @@ impl super::Loader {
             5 | 6 => {
                 let (p_cb, buf, key, app) = if ord == 5 { (a.far(0), 0, a.far(4), a.far(8)) } else { (a.far(0), a.far(4), a.far(8), a.far(12)) };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s + S_OUT1, u32::from(self.guest_read::<u16>(p_cb).unwrap_or(0)));
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), u32::from(self.guest_read::<u16>(p_cb).unwrap_or(0)));
                     let ok = if ord == 5 {
                         self.prf_query_profile_size(tid, user, app, key, s + S_OUT1)
                     } else {
@@ -141,7 +141,7 @@ impl super::Loader {
                     self.prfprofile32_at(p, s + S_BUF);
                     let r = if ord == 42 { self.prf_reset(tid, a.d(4), s + S_BUF) } else { self.prf_query_profile(tid, a.d(4), s + S_BUF) };
                     // The lengths come back.
-                    let _ = self.guest_write::<u32>(p, self.guest_read::<u32>(s + S_BUF).unwrap_or(0));
+                    let _ = self.guest_write::<u32>(p, self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0));
                     let _ = self.guest_write::<u32>(p.wrapping_add(8), self.guest_read::<u32>(s + S_BUF + 8).unwrap_or(0));
                     r
                 })?

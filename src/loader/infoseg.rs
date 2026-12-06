@@ -296,7 +296,7 @@ mod tests {
         assert_eq!(l.dos_get_info_seg(0, 0, p), ERROR_INVALID_PARAMETER);
         assert_eq!(l.dos_get_info_seg(0, p, p + 2), NO_ERROR);
         assert_eq!(l.guest_read::<u16>(p), Some(tile_selector(GINFOSEG_ADDR)));
-        assert_eq!(l.guest_read::<u16>(p + 2), Some(tile_selector(LINFOSEG_ADDR)));
+        assert_eq!(l.guest_read::<u16>(p.wrapping_add(2)), Some(tile_selector(LINFOSEG_ADDR)));
         let year = l.guest_read::<u16>(GINFOSEG_ADDR + 18).unwrap();
         assert!((2099..=2100).contains(&year), "year {year}");
         assert_eq!(l.guest_read::<u16>(LINFOSEG_ADDR), Some(l.shared.process_id() as u16));

@@ -813,17 +813,17 @@ mod tests {
         let vcpu = main_vcpu(0x8000);
         let (rec, handler) = (0x6000u32, 0x0001_2340u32);
         loader.guest_write::<u32>(rec, XCPT_CHAIN_END);
-        loader.guest_write::<u32>(rec + 4, handler);
+        loader.guest_write::<u32>(rec.wrapping_add(4), handler);
         loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec);
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         loader.post_signal(XCPT_SIGNAL_BREAK);
         let SignalAction::Dispatch(ApiResult::ExceptionDispatch { handler_addr, exc_report, ctx_record, saved, .. })
             = loader.signal_action(&vcpu, MAIN_VCPU_ID) else { panic!("no dispatch") };
         assert_eq!(handler_addr, handler);
-        assert_eq!(loader.guest_read::<u32>(exc_report + ERR_NUM), Some(XCPT_SIGNAL));
-        assert_eq!(loader.guest_read::<u32>(exc_report + ERR_PARAMS), Some(XCPT_SIGNAL_BREAK));
+        assert_eq!(loader.guest_read::<u32>(exc_report.wrapping_add(ERR_NUM)), Some(XCPT_SIGNAL));
+        assert_eq!(loader.guest_read::<u32>(exc_report.wrapping_add(ERR_PARAMS)), Some(XCPT_SIGNAL_BREAK));
         assert_eq!((saved.eip, saved.esp), (0x10000, 0x8000));
-        assert_eq!(loader.guest_read::<u32>(ctx_record + CTX_EIP), Some(0x10000));
+        assert_eq!(loader.guest_read::<u32>(ctx_record.wrapping_add(CTX_EIP)), Some(0x10000));
         assert_eq!(loader.termination_code(exc_report), TC_KILLPROCESS);
         // Held: a second BREAK waits for the handler to continue.
         loader.post_signal(XCPT_SIGNAL_BREAK);
@@ -951,7 +951,7 @@ mod kill_tests {
         let res = 0x3000u32;
         assert_eq!(loader.dos_wait_child(0, 0, res, 0x3010, pid), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(res), Some(TC_EXIT));
-        assert_eq!(loader.guest_read::<u32>(res + 4), Some(1));
+        assert_eq!(loader.guest_read::<u32>(res.wrapping_add(4)), Some(1));
     }
 
     #[test]

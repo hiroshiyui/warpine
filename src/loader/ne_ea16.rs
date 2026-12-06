@@ -67,7 +67,7 @@ impl super::Loader {
         let Some(list) = self.read_list16(self.far_at(eaop + EAOP_FEA)) else { return ERROR_INVALID_PARAMETER };
         let eas = match parse_fea_list16(&list) {
             Ok(eas) => eas,
-            Err(at) => { let _ = self.guest_write::<u32>(eaop + EAOP_ERROR, at); return ERROR_EA_LIST_INCONSISTENT; }
+            Err(at) => { let _ = self.guest_write::<u32>(eaop.wrapping_add(EAOP_ERROR), at); return ERROR_EA_LIST_INCONSISTENT; }
         };
         let fea2 = build_fea2_list(&eas);
         self.with_block(fea2.len() as u32 + EAOP2_BYTES, |b| {
@@ -88,7 +88,7 @@ impl super::Loader {
         let room = self.guest_read::<u32>(fea_at).unwrap_or(0) as usize;
         let names = match parse_gea_list16(&gea) {
             Ok(n) => n,
-            Err(at) => { let _ = self.guest_write::<u32>(eaop + EAOP_ERROR, at); return ERROR_EA_LIST_INCONSISTENT; }
+            Err(at) => { let _ = self.guest_write::<u32>(eaop.wrapping_add(EAOP_ERROR), at); return ERROR_EA_LIST_INCONSISTENT; }
         };
         let gea2 = build_gea2_list(&names);
         let out = MAX_FEA2_LIST as u32;
@@ -137,7 +137,7 @@ impl super::Loader {
         // cbList ULONGs, cchName, achName.
         let entry = s + S_BUF + 4;
         let Some(head) = self.guest_read_bytes(entry, DATES_AND_SIZES as usize) else { return ERROR_INVALID_PARAMETER };
-        let attr = self.guest_read::<u32>(entry + DATES_AND_SIZES).unwrap_or(0) as u16;
+        let attr = self.guest_read::<u32>(entry.wrapping_add(DATES_AND_SIZES)).unwrap_or(0) as u16;
         let cb_list = self.guest_read::<u32>(entry + DATES_AND_SIZES + 4).unwrap_or(0);
         let cch = self.guest_read::<u8>(entry + DATES_AND_SIZES + 8).unwrap_or(0);
         let name = self.guest_read_bytes(entry + DATES_AND_SIZES + 9, usize::from(cch)).unwrap_or_default();
@@ -160,7 +160,7 @@ impl super::Loader {
                 let (eaop, mode, flags, p_action, p_hf, name) = (a.far(4), a.w(8), a.w(10), a.far(18), a.far(22), a.far(26));
                 let opened = self.with_scratch(|s| {
                     let rc = self.dos_open(name, s + S_OUT1, s + S_OUT2, u32::from(flags), u32::from(mode));
-                    let (hf, action) = (self.guest_read::<u32>(s + S_OUT1).unwrap_or(0), self.guest_read::<u32>(s + S_OUT2).unwrap_or(0));
+                    let (hf, action) = (self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0), self.guest_read::<u32>(s.wrapping_add(S_OUT2)).unwrap_or(0));
                     (rc, hf, action)
                 })?;
                 let (rc, hf, action) = opened;
@@ -189,10 +189,10 @@ impl super::Loader {
                 if level != 1 && level != FIL_QUERYEASIZE { return Some(ERROR_INVALID_LEVEL); }
                 let hdir = if p_hdir != 0 { self.guest_read::<u16>(p_hdir).unwrap_or(0xFFFF) } else { 0xFFFF };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s + S_OUT1, if hdir == 0xFFFF { 0xFFFF_FFFF } else { u32::from(hdir) });
-                    let _ = self.guest_write::<u32>(s + S_OUT2, 1);
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), if hdir == 0xFFFF { 0xFFFF_FFFF } else { u32::from(hdir) });
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), 1);
                     let rc = self.dos_find_first(spec, s + S_OUT1, u32::from(attr), s + S_BUF, S_BUF_LEN, s + S_OUT2, u32::from(level));
-                    let got = self.guest_read::<u32>(s + S_OUT1).unwrap_or(0);
+                    let got = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
                     self.put16(p_hdir, got);
                     if rc == NO_ERROR { self.shared.ne_find_levels.lock_or_recover().insert(got, level); }
                     if level == FIL_QUERYEASIZE {
@@ -212,17 +212,17 @@ impl super::Loader {
                     // A handle reference points to a USHORT here, a ULONG
                     // in the 32-bit call.
                     let file = if u32::from(reftype) == ENUMEA_REFTYPE_FHANDLE {
-                        let _ = self.guest_write::<u32>(s + S_OUT1, u32::from(self.guest_read::<u16>(p_file).unwrap_or(0)));
+                        let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), u32::from(self.guest_read::<u16>(p_file).unwrap_or(0)));
                         s + S_OUT1
                     } else {
                         p_file
                     };
-                    let _ = self.guest_write::<u32>(s + S_OUT2, wanted);
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT2), wanted);
                     let rc = self.dos_enum_attribute(u32::from(reftype), file, entry, s + S_BUF, S_BUF_LEN, s + S_OUT2, level);
                     if rc != NO_ERROR { return rc; }
                     // DENA2 entries back to DENA1.
-                    let n = self.guest_read::<u32>(s + S_OUT2).unwrap_or(0) as usize;
-                    let Some(raw) = self.guest_read_bytes(s + S_BUF, S_BUF_LEN as usize) else { return ERROR_INVALID_PARAMETER };
+                    let n = self.guest_read::<u32>(s.wrapping_add(S_OUT2)).unwrap_or(0) as usize;
+                    let Some(raw) = self.guest_read_bytes(s.wrapping_add(S_BUF), S_BUF_LEN as usize) else { return ERROR_INVALID_PARAMETER };
                     let mut eas = Vec::new();
                     let mut at = 0usize;
                     for _ in 0..n {

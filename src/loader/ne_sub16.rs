@@ -216,7 +216,7 @@ mod tests {
         let (r, c) = (p_row.to_le_bytes(), p_col.to_le_bytes());
         // VioGetCurPos(pRow, pCol, hvio): flat addresses as far pointers
         // with selector 0's base (0) — the test writes them as offset:0.
-        l.guest_write_bytes(base + 0x100, &[0, 0, c[0], c[1], 0, 0, r[0], r[1], 0, 0]).unwrap();
+        l.guest_write_bytes(base.wrapping_add(0x100), &[0, 0, c[0], c[1], 0, 0, r[0], r[1], 0, 0]).unwrap();
         let a = NeArgs { loader: &l, base: base + 0x100 };
         assert_eq!(l.ne_sub_call(0, VIOCALLS_BASE + 9, &a), Some(NO_ERROR));
         assert_eq!((l.guest_read::<u16>(u32::from(p_row)), l.guest_read::<u16>(u32::from(p_col))), (Some(3), Some(7)));

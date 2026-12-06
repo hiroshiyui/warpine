@@ -1407,15 +1407,15 @@ impl super::Loader {
         // TIB + TIB2 (the memory may have belonged to an ended thread).
         let tib2_addr = tib_addr + TIB2_FROM_TIB;
         let tib_ok = self.guest_write_bytes(tib_addr, &[0u8; THREAD_TIB_SIZE as usize]).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_EXCHAIN_OFFSET, XCPT_CHAIN_END).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_PSTACK_OFFSET, stack_base).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_PSTACKLIMIT_OFFSET, stack_top).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_PTIB2_OFFSET, tib2_addr).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_ORDINAL_OFFSET, tid).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_SELF_OFFSET, tib_addr).is_some()
-            && self.guest_write::<u32>(tib_addr + TIB_PIB_OFFSET, PIB_BASE).is_some()
-            && self.guest_write::<u32>(tib2_addr + TIB2_TID_OFFSET, tid).is_some()
-            && self.guest_write::<u32>(tib2_addr + TIB2_PRI_OFFSET, 0).is_some();
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_EXCHAIN_OFFSET), XCPT_CHAIN_END).is_some()
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_PSTACK_OFFSET), stack_base).is_some()
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_PSTACKLIMIT_OFFSET), stack_top).is_some()
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_PTIB2_OFFSET), tib2_addr).is_some()
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_ORDINAL_OFFSET), tid).is_some()
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_SELF_OFFSET), tib_addr).is_some()
+            && self.guest_write::<u32>(tib_addr.wrapping_add(TIB_PIB_OFFSET), PIB_BASE).is_some()
+            && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_TID_OFFSET), tid).is_some()
+            && self.guest_write::<u32>(tib2_addr.wrapping_add(TIB2_PRI_OFFSET), 0).is_some();
         let sp_addr = stack_top - INITIAL_FRAME;
         let stack_ok = self.guest_write::<u32>(sp_addr, EXIT_TRAP_ADDR).is_some()
             && self.guest_write::<u32>(sp_addr.wrapping_add(4), param).is_some();
@@ -3071,7 +3071,7 @@ mod tests {
         let buf = 0x5000u32;
         assert_eq!(loader.dos_query_dbcs_env(2, 0, buf), 0);
         assert_eq!(loader.guest_read::<u8>(buf),     Some(0x00));
-        assert_eq!(loader.guest_read::<u8>(buf + 1), Some(0x00));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(1)), Some(0x00));
     }
 
     #[test]
@@ -3084,13 +3084,13 @@ mod tests {
         assert_eq!(loader.dos_query_dbcs_env(6, 0, buf), 0);
         // Range 1: (0x81, 0x9F)
         assert_eq!(loader.guest_read::<u8>(buf),     Some(0x81));
-        assert_eq!(loader.guest_read::<u8>(buf + 1), Some(0x9F));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(1)), Some(0x9F));
         // Range 2: (0xE0, 0xFC)
-        assert_eq!(loader.guest_read::<u8>(buf + 2), Some(0xE0));
-        assert_eq!(loader.guest_read::<u8>(buf + 3), Some(0xFC));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(2)), Some(0xE0));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(3)), Some(0xFC));
         // Terminator
-        assert_eq!(loader.guest_read::<u8>(buf + 4), Some(0x00));
-        assert_eq!(loader.guest_read::<u8>(buf + 5), Some(0x00));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(4)), Some(0x00));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(5)), Some(0x00));
     }
 
     #[test]
@@ -3101,9 +3101,9 @@ mod tests {
         // CP936 has 1 range → needs 4 bytes.
         assert_eq!(loader.dos_query_dbcs_env(4, 0, buf), 0);
         assert_eq!(loader.guest_read::<u8>(buf),     Some(0x81));
-        assert_eq!(loader.guest_read::<u8>(buf + 1), Some(0xFE));
-        assert_eq!(loader.guest_read::<u8>(buf + 2), Some(0x00));
-        assert_eq!(loader.guest_read::<u8>(buf + 3), Some(0x00));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(1)), Some(0xFE));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(2)), Some(0x00));
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(3)), Some(0x00));
     }
 
     #[test]
@@ -3132,12 +3132,12 @@ mod tests {
         let loader = Loader::new_mock();
         let (pcc, buf) = (0x4000u32, 0x5000u32);
         loader.guest_write::<u32>(pcc, 0).unwrap();
-        loader.guest_write::<u32>(pcc + 4, 936).unwrap();
+        loader.guest_write::<u32>(pcc.wrapping_add(4), 936).unwrap();
         assert_eq!(loader.nls_codepage(pcc), 936);
         assert_eq!(loader.dos_query_dbcs_env(4, pcc, buf), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(buf), Some(0x81));
         // codepage 0 → the process codepage; no COUNTRYCODE likewise.
-        loader.guest_write::<u32>(pcc + 4, 0).unwrap();
+        loader.guest_write::<u32>(pcc.wrapping_add(4), 0).unwrap();
         assert_eq!(loader.nls_codepage(pcc), 437);
         assert_eq!(loader.nls_codepage(0), 437);
         // A COUNTRYCODE pointer at the top of the address space does not wrap.
@@ -3159,10 +3159,10 @@ mod tests {
     fn test_dos_query_collate_short_buffer_is_truncated() {
         let loader = Loader::new_mock();
         let (buf, pcch) = (0x5000u32, 0x4800u32);
-        loader.guest_write::<u8>(buf + 16, 0xEE).unwrap();
+        loader.guest_write::<u8>(buf.wrapping_add(16), 0xEE).unwrap();
         assert_eq!(loader.dos_query_collate(16, 0, buf, pcch), ERROR_NLS_TABLE_TRUNCATED);
         assert_eq!(loader.guest_read::<u32>(pcch), Some(16));
-        assert_eq!(loader.guest_read::<u8>(buf + 16), Some(0xEE), "nothing past cb");
+        assert_eq!(loader.guest_read::<u8>(buf.wrapping_add(16)), Some(0xEE), "nothing past cb");
         assert_eq!(loader.dos_query_collate(256, 0, 0, pcch), ERROR_INVALID_PARAMETER);
     }
 

@@ -448,7 +448,7 @@ impl super::Loader {
             if !console.kbd.valid(hkbd) { return ERROR_KBD_INVALID_HANDLE; }
             console.kbd.codepage
         };
-        let (Some(scan), Some(state)) = (self.guest_read::<u8>(p + KT_SCAN), self.guest_read::<u16>(p + KT_STATE)) else {
+        let (Some(scan), Some(state)) = (self.guest_read::<u8>(p.wrapping_add(KT_SCAN)), self.guest_read::<u16>(p.wrapping_add(KT_STATE))) else {
             return ERROR_KBD_PARAMETER;
         };
         let cp = if kbd_cp != 0 { u32::from(kbd_cp) } else { self.shared.active_codepage.load(Ordering::Relaxed) };
@@ -462,9 +462,9 @@ impl super::Loader {
             None => 0,
         };
         let xlate = if translated.is_some() { XLATE_COMPLETE } else { 0 };
-        let ok = self.guest_write::<u8>(p + KT_CHAR, ch).is_some()
-            && self.guest_write::<u8>(p + KT_STATUS, status).is_some()
-            && self.guest_write::<u16>(p + KT_XLATE, xlate).is_some();
+        let ok = self.guest_write::<u8>(p.wrapping_add(KT_CHAR), ch).is_some()
+            && self.guest_write::<u8>(p.wrapping_add(KT_STATUS), status).is_some()
+            && self.guest_write::<u16>(p.wrapping_add(KT_XLATE), xlate).is_some();
         if ok { NO_ERROR } else { ERROR_KBD_PARAMETER }
     }
 
@@ -710,7 +710,7 @@ mod tests {
         let (buf, sib) = (0x0020_0000u32, 0x0020_1000u32);
         loader.guest_write_bytes(buf, b"dir").unwrap();
         loader.guest_write::<u16>(sib, 40).unwrap();
-        loader.guest_write::<u16>(sib + 2, 3).unwrap(); // the template: "dir"
+        loader.guest_write::<u16>(sib.wrapping_add(2), 3).unwrap(); // the template: "dir"
         {
             let mut q = loader.shared.kbd_queue.lock().unwrap();
             q.push_back(KbdKeyInfo { ch: 0, scan: 0x3D, state: 0 }); // F3
@@ -718,7 +718,7 @@ mod tests {
             q.push_back(KbdKeyInfo { ch: b'\r', scan: 0x1C, state: 0 });
         }
         assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
-        assert_eq!(loader.guest_read::<u16>(sib + 2), Some(4));
+        assert_eq!(loader.guest_read::<u16>(sib.wrapping_add(2)), Some(4));
         assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), b"dir!");
     }
 
@@ -848,7 +848,7 @@ mod tests {
         let rc = loader.kbd_char_in_host(p, IO_WAIT, || KeyInput::Key(super::super::term_keys::char_key(b'q')));
         assert_eq!(rc, 0);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'));
-        assert_eq!(loader.guest_read::<u8>(p + 2), Some(0x40), "final character");
+        assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0x40), "final character");
     }
 
     /// KbdStringIn: a partly read line is returned at the end of input; the
@@ -860,12 +860,12 @@ mod tests {
         let (buf, len) = (0x3000u32, 0x2000u32);
         let mut reads = keys(vec![HostInput::Byte(b'h'), HostInput::Byte(b'i'), HostInput::EndOfInput]);
         assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
-        assert_eq!(loader.guest_read::<u16>(len + 2), Some(2));
-        assert_eq!((loader.guest_read::<u8>(buf), loader.guest_read::<u8>(buf + 1)), (Some(b'h'), Some(b'i')));
+        assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(2));
+        assert_eq!((loader.guest_read::<u8>(buf), loader.guest_read::<u8>(buf.wrapping_add(1))), (Some(b'h'), Some(b'i')));
         assert!(!loader.shared.exit_requested.load(Ordering::Relaxed));
         // Nothing left, not waiting: an empty line.
         assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_NOWAIT, || KeyInput::End), 0);
-        assert_eq!(loader.guest_read::<u16>(len + 2), Some(0));
+        assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(0));
         // Nothing left, waiting: the process ends (thread 1 runs its exit list).
         assert_ne!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, || KeyInput::End), 0);
         assert!(loader.shared.threads.signals.lock().unwrap().termination_pending());
@@ -889,7 +889,7 @@ mod tests {
         // ASCII, echo on (the default), turnaround CR.
         let mut r = feed(b"xz\x08y\rrest");
         assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut r), 0);
-        assert_eq!(loader.guest_read::<u16>(len + 2), Some(2));
+        assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(2));
         assert_eq!(loader.guest_read_bytes(buf, 2).unwrap(), b"xy");
         assert_eq!(screen_row0(&loader), "xy  ", "echoed, the Backspace too");
         // ASCII, echo off, turnaround ';'.
@@ -901,14 +901,14 @@ mod tests {
         }
         let mut r = feed(b"ab;c");
         assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut r), 0);
-        assert_eq!(loader.guest_read::<u16>(len + 2), Some(2));
+        assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(2));
         assert_eq!(screen_row0(&loader), "    ", "no echo");
         // Binary: raw bytes until the buffer is full, no echo, the
         // turnaround character stored like any byte.
         loader.shared.console_mgr.lock().unwrap().kbd.mask = KEYBOARD_ECHO_ON | KEYBOARD_BINARY_MODE;
         let mut r = feed(b"q\x08;\r\x00more");
         assert_eq!(loader.kbd_string_in_host(buf, len, 5, IO_WAIT, &mut r), 0);
-        assert_eq!(loader.guest_read::<u16>(len + 2), Some(5));
+        assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(5));
         assert_eq!(loader.guest_read_bytes(buf, 5).unwrap(), b"q\x08;\r\x00");
         assert_eq!(screen_row0(&loader), "    ", "binary mode does not echo");
     }
@@ -933,7 +933,7 @@ mod tests {
         let mut reads = keys(vec![HostInput::Byte(b'a'), HostInput::Byte(0x03)]);
         assert_eq!(loader.kbd_string_in_host(buf, len, 40, IO_WAIT, &mut reads), 0);
         assert!(!interrupt::end_call(), "a partly typed line is returned");
-        assert_eq!(loader.guest_read::<u16>(len + 2), Some(1));
+        assert_eq!(loader.guest_read::<u16>(len.wrapping_add(2)), Some(1));
     }
 
     /// KbdSetStatus checks KBDINFO's length and masks and keeps what it
@@ -956,8 +956,8 @@ mod tests {
         assert_eq!(loader.kbd_set_status(p, 7), ERROR_KBD_INVALID_HANDLE);
         assert_eq!(loader.kbd_set_status(p, 0), NO_ERROR);
         assert_eq!(loader.kbd_get_status(p, 0), NO_ERROR);
-        assert_eq!(loader.guest_read::<u16>(p + 2), Some(0x0001 | 0x0008), "echo on, still ASCII");
-        assert_eq!(loader.guest_read::<u16>(p + 4), Some(0x1B), "a one-byte turnaround");
+        assert_eq!(loader.guest_read::<u16>(p.wrapping_add(2)), Some(0x0001 | 0x0008), "echo on, still ASCII");
+        assert_eq!(loader.guest_read::<u16>(p.wrapping_add(4)), Some(0x1B), "a one-byte turnaround");
 
         assert_eq!(loader.kbd_set_cp(0, 12345, 0), ERROR_KBD_INVALID_CODEPAGE);
         assert_eq!(loader.kbd_set_cp(0, 850, 0), NO_ERROR);
@@ -970,15 +970,15 @@ mod tests {
         loader.guest_write::<u16>(p, 6).unwrap();
         assert_eq!(loader.kbd_get_hwid(p, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u16>(p), Some(6));
-        assert_eq!(loader.guest_read::<u16>(p + 2), Some(0xAB41));
+        assert_eq!(loader.guest_read::<u16>(p.wrapping_add(2)), Some(0xAB41));
         // KbdSetHWID: what KbdGetHWID reports from then on.
         for (off, v) in [(0, 6u16), (2, 0xAB54), (4, 0x0007)] { loader.guest_write::<u16>(p + off, v).unwrap(); }
         assert_eq!(loader.kbd_set_hwid(p, 9), ERROR_KBD_INVALID_HANDLE);
         assert_eq!(loader.kbd_set_hwid(p, 0), NO_ERROR);
         loader.guest_write::<u16>(p, 8).unwrap();
         assert_eq!(loader.kbd_get_hwid(p, 0), NO_ERROR);
-        assert_eq!(loader.guest_read::<u16>(p + 2), Some(0xAB54));
-        assert_eq!(loader.guest_read::<u16>(p + 4), Some(0x0007));
+        assert_eq!(loader.guest_read::<u16>(p.wrapping_add(2)), Some(0xAB54));
+        assert_eq!(loader.guest_read::<u16>(p.wrapping_add(4)), Some(0x0007));
         loader.guest_write::<u16>(p, 2).unwrap();
         assert_eq!(loader.kbd_set_hwid(p, 0), ERROR_KBD_PARAMETER, "no idKbd");
         // KbdSetCustXt: per handle, until KbdSetCp.
@@ -1007,11 +1007,11 @@ mod tests {
         loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
         let p = 0x0020_0000;
         assert_eq!(loader.kbd_peek(p, 0), NO_ERROR);
-        assert_eq!(loader.guest_read::<u8>(p + 2), Some(0), "no key: fbStatus 0");
+        assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0), "no key: fbStatus 0");
         loader.shared.kbd_queue.lock().unwrap().push_back(KbdKeyInfo { ch: b'q', scan: 0x10, state: 0 });
         assert_eq!(loader.kbd_peek(p, 0), NO_ERROR);
         assert_eq!(loader.guest_read::<u8>(p), Some(b'q'));
-        assert_eq!(loader.guest_read::<u8>(p + 2), Some(0x40));
+        assert_eq!(loader.guest_read::<u8>(p.wrapping_add(2)), Some(0x40));
         assert_eq!(loader.shared.kbd_queue.lock().unwrap().len(), 1, "still there");
         assert_eq!(loader.kbd_flush_buffer(0), NO_ERROR);
         assert!(loader.shared.kbd_queue.lock().unwrap().is_empty());

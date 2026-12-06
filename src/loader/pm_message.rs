@@ -488,7 +488,7 @@ mod tests {
         }
         const ORD_WIN_GET_MSG: u32 = 915;
         let mut c = chain(loader.handle_pmwin_call(&mut vcpu, TID, ORD_WIN_GET_MSG));
-        assert_eq!(loader.guest_read::<u32>(pqmsg + 4).unwrap(), WM_USER, "the message is in the QMSG");
+        assert_eq!(loader.guest_read::<u32>(pqmsg.wrapping_add(4)).unwrap(), WM_USER, "the message is in the QMSG");
         let CallStep::Guest { args, .. } = c.steps.pop_front().unwrap() else { panic!() };
         assert_eq!(args, vec![MOCK_HAB, pqmsg, PM_REMOVE]);
         c.returned(0, true);
@@ -501,7 +501,7 @@ mod tests {
         peek.stopped = true;
         assert_eq!(loader.finish_chain(&peek), ChainEnd::Return(0));
         // WM_QUIT let through ends WinGetMsg with FALSE.
-        loader.guest_write::<u32>(pqmsg + 4, WM_QUIT).unwrap();
+        loader.guest_write::<u32>(pqmsg.wrapping_add(4), WM_QUIT).unwrap();
         c.stopped = false;
         assert_eq!(loader.finish_chain(&c), ChainEnd::Return(0));
         let _ = vcpu.get_regs();

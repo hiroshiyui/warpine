@@ -796,17 +796,20 @@ impl super::Loader {
                         // An exception from ring 3 (ADR-0113): its frame
                         // moves to the guest's stack, so what follows reads
                         // it as at ring 0.
-                        if let Err(e) = self.lower_ring3_frame(&mut *vcpu) {
-                            let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
-                                description: format!("an exception at ring 3 that cannot be delivered: {e}"),
-                            });
-                            self.dump_crash_report(&report);
-                            match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                    &mut callback_stack, TC_TRAP) {
-                                Some(end) => return end,
-                                None => continue,
+                        let lowered = match self.lower_ring3_frame(&mut *vcpu) {
+                            Ok(words) => words,
+                            Err(e) => {
+                                let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
+                                    description: format!("an exception at ring 3 that cannot be delivered: {e}"),
+                                });
+                                self.dump_crash_report(&report);
+                                match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
+                                                        &mut callback_stack, TC_TRAP) {
+                                    Some(end) => return end,
+                                    None => continue,
+                                }
                             }
-                        }
+                        };
                         let regs = vcpu.get_regs().unwrap();
                         let sregs = vcpu.get_sregs().unwrap();
 
@@ -824,12 +827,12 @@ impl super::Loader {
                             regs.rsp as u32
                         };
 
-                        // Stack layout: [vector_num] [error_code_or_fake] [fault_EIP] [fault_CS] [fault_EFLAGS]
-                        let vector     = self.system_read::<u32>(frame_base).unwrap_or(0xFF);
-                        let error_code = self.system_read::<u32>(frame_base + 4).unwrap_or(0);
-                        let fault_eip  = self.system_read::<u32>(frame_base + 8).unwrap_or(0);
-                        let fault_cs   = self.system_read::<u32>(frame_base + 12).unwrap_or(0);
-                        let fault_eflags = self.system_read::<u32>(frame_base + 16).unwrap_or(0);
+                        // Stack layout: [vector_num] [error_code_or_fake] [fault_EIP] [fault_CS] [fault_EFLAGS];
+                        // from ring 3, the words the CPU left on the ring-0
+                        // page (the guest's stack copy can be rewritten).
+                        let read = |at: u32, or: u32| self.system_read::<u32>(frame_base.wrapping_add(at)).unwrap_or(or);
+                        let [vector, error_code, fault_eip, fault_cs, fault_eflags] =
+                            lowered.unwrap_or_else(|| [read(0, 0xFF), read(4, 0), read(8, 0), read(12, 0), read(16, 0)]);
 
                         // ── Far16 thunk bypass ───────────────────────────────
                         // Watcom __Far16 thunks do `JMP FAR <tiled_sel>:<off>`
@@ -859,8 +862,8 @@ impl super::Loader {
                             };
                             if is_tiled {
                                 let b0 = self.system_read::<u8>(fault_eip).unwrap_or(0);
-                                let b1 = self.system_read::<u8>(fault_eip + 1).unwrap_or(0);
-                                let b2 = self.system_read::<u8>(fault_eip + 2).unwrap_or(0);
+                                let b1 = self.system_read::<u8>(fault_eip.wrapping_add(1)).unwrap_or(0);
+                                let b2 = self.system_read::<u8>(fault_eip.wrapping_add(2)).unwrap_or(0);
 
                                 // Two known Far16 thunk patterns that fault with a tiled selector:
                                 //   Pattern A (Watcom __Far16 JMP):  66 EA <off16> <sel16>
@@ -877,7 +880,7 @@ impl super::Loader {
                                 if is_jmp_far || is_lss_sp_esp {
                                     // For the JMP FAR variant the target is inline.
                                     // For the LSS variant the JMP FAR follows at +5.
-                                    let jmp_base = if is_jmp_far { fault_eip + 2 } else { fault_eip + 7 };
+                                    let jmp_base = if is_jmp_far { fault_eip.wrapping_add(2) } else { fault_eip.wrapping_add(7) };
                                     let target_off = self.guest_read::<u16>(jmp_base).unwrap_or(0);
                                     let target_sel = self.guest_read::<u16>(jmp_base.wrapping_add(2)).unwrap_or(0);
 
@@ -1093,7 +1096,14 @@ impl super::Loader {
                     }
                     // 16-bit NE API thunk: breakpoint in the NE thunk tile
                     // Use flat_rip (CS.base + rip) since rip is a segment offset in 16-bit mode.
-                    if flat_rip >= NE_THUNK_BASE as u64 && flat_rip < (NE_THUNK_BASE + TILE_SIZE) as u64 {
+                    // When the program's own objects cover the tile (it was
+                    // then not set up), an INT 3 there from 32-bit code is
+                    // the program's breakpoint (code review 2026-12-06); 32-bit
+                    // code reaches the tile's thunks otherwise (a 32-bit DLL
+                    // returning to 16-bit code, ADR-0138).
+                    if flat_rip >= NE_THUNK_BASE as u64 && flat_rip < (NE_THUNK_BASE + TILE_SIZE) as u64
+                        && !(self.shared.far16_tile_declined.load(Ordering::Relaxed)
+                             && vcpu.get_sregs().is_ok_and(|s| s.cs.db != 0)) {
                         let ordinal = (flat_rip - NE_THUNK_BASE as u64) as u16;
                         {
                             let regs_dbg = vcpu.get_regs().unwrap();
@@ -1665,7 +1675,7 @@ impl super::Loader {
                                 };
                                 self.write_context_record(unwind.ctx, &caller);
                                 if unwind.own_report {
-                                    self.guest_write::<u32>(unwind.report + ERR_ADDR, return_addr);
+                                    self.guest_write::<u32>(unwind.report.wrapping_add(ERR_ADDR), return_addr);
                                 }
                                 let target_ip = unwind.target_ip;
                                 unwind.resume = FaultContext { eip: if target_ip != 0 { target_ip } else { return_addr }, ..caller };
@@ -2203,8 +2213,8 @@ fn dispatch_dlg_message(
     let _ = loader.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
     let _ = loader.guest_write::<u32>(sp +  4, msg.hwnd);
     let _ = loader.guest_write::<u32>(sp +  8, msg.msg);
-    let _ = loader.guest_write::<u32>(sp + 12, msg.mp1);
-    let _ = loader.guest_write::<u32>(sp + 16, msg.mp2);
+    let _ = loader.guest_write::<u32>(sp.wrapping_add(12), msg.mp1);
+    let _ = loader.guest_write::<u32>(sp.wrapping_add(16), msg.mp2);
     regs.rip = wnd_proc as u64;
     vcpu.set_regs(&regs).unwrap();
     true
@@ -2272,8 +2282,8 @@ fn continue_destroy(
             let _ = loader.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
             let _ = loader.guest_write::<u32>(sp +  4, hwnd);
             let _ = loader.guest_write::<u32>(sp +  8, WM_DESTROY);
-            let _ = loader.guest_write::<u32>(sp + 12, 0);
-            let _ = loader.guest_write::<u32>(sp + 16, 0);
+            let _ = loader.guest_write::<u32>(sp.wrapping_add(12), 0);
+            let _ = loader.guest_write::<u32>(sp.wrapping_add(16), 0);
             regs.rip = wnd_proc as u64;
         }
         None => {
@@ -2346,7 +2356,7 @@ fn continue_owner_draw(
                 // after it (block words 12 and 13).
                 if let OwnerCallKind::ContainerDrawItem { .. } = call.kind
                     && block_len >= 14 {
-                    let _ = loader.guest_write::<u32>(block_at + 44, block_at + 48);
+                    let _ = loader.guest_write::<u32>(block_at.wrapping_add(44), block_at + 48);
                 }
                 callback_stack.push(CallbackFrame {
                     saved_rip,
@@ -2916,7 +2926,7 @@ mod tests {
         // and lets through: the dialog procedure gets the changed message.
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x7000);
         assert_eq!(rd(qmsg + 4), 0x1001);
-        loader.guest_write::<u32>(qmsg + 8, 99).unwrap();
+        loader.guest_write::<u32>(qmsg.wrapping_add(8), 99).unwrap();
         filter_return(&mut vcpu, &mut stack, 0);
         let regs = vcpu.get_regs().unwrap();
         assert_eq!(regs.rip, 0x1234, "the dialog procedure");
@@ -3443,7 +3453,7 @@ mod tests {
         // Handler = the exit trap, so that the "call" ends the thread.
         let rec = 0x6000u32;
         loader.guest_write::<u32>(rec, XCPT_CHAIN_END);
-        loader.guest_write::<u32>(rec + 4, EXIT_TRAP_ADDR);
+        loader.guest_write::<u32>(rec.wrapping_add(4), EXIT_TRAP_ADDR);
         loader.guest_write::<u32>(TIB_BASE + TIB_EXCHAIN_OFFSET, rec);
         loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
         assert_eq!(loader.dos_send_signal_exception(PROCESS_ID, XCPT_SIGNAL_INTR), NO_ERROR);
@@ -3453,12 +3463,12 @@ mod tests {
         loader.run_vcpu(vcpu, MAIN_VCPU_ID, 0);
         let sp = STACK_TOP - 20;
         assert_eq!(loader.guest_read::<u32>(sp), Some(XCPT_RET_TRAP), "a handler returns to XCPT_RET_TRAP (ADR-0110)");
-        let report = loader.guest_read::<u32>(sp + 4).unwrap();
-        assert_eq!(loader.guest_read::<u32>(report + ERR_NUM), Some(XCPT_SIGNAL));
-        assert_eq!(loader.guest_read::<u32>(report + ERR_PARAMS), Some(XCPT_SIGNAL_INTR));
-        let ctx = loader.guest_read::<u32>(sp + 12).unwrap();
-        assert_eq!(loader.guest_read::<u32>(ctx + CTX_EIP), Some(0x1_0000));
-        assert_eq!(loader.guest_read::<u32>(ctx + CTX_ESP), Some(STACK_TOP));
+        let report = loader.guest_read::<u32>(sp.wrapping_add(4)).unwrap();
+        assert_eq!(loader.guest_read::<u32>(report.wrapping_add(ERR_NUM)), Some(XCPT_SIGNAL));
+        assert_eq!(loader.guest_read::<u32>(report.wrapping_add(ERR_PARAMS)), Some(XCPT_SIGNAL_INTR));
+        let ctx = loader.guest_read::<u32>(sp.wrapping_add(12)).unwrap();
+        assert_eq!(loader.guest_read::<u32>(ctx.wrapping_add(CTX_EIP)), Some(0x1_0000));
+        assert_eq!(loader.guest_read::<u32>(ctx.wrapping_add(CTX_ESP)), Some(STACK_TOP));
     }
 
     #[test]

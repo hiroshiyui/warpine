@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 use std::collections::HashMap;
-use std::fs::{File, ReadDir};
+use std::fs::File;
 use std::sync::Arc;
 
 thread_local! {
@@ -129,7 +129,10 @@ impl MemoryManager {
     /// [`Self::alloc`], also telling the bytes that may hold what an
     /// earlier user left: the whole block when it was freed before
     /// (memory never handed out is still zero); 0 otherwise.
+    /// A size of 0 gets nothing: its block would share an address with the
+    /// next (code review 2026-12-06).
     pub fn alloc_reporting(&mut self, size: u32) -> Option<(u32, u32)> {
+        if size == 0 { return None; }
         let size = (size.checked_add(4095)?) & !4095;
         // First, try to reuse a freed block (first-fit)
         if let Some(idx) = self.free_list.iter().position(|b| b._size >= size) {
@@ -280,44 +283,6 @@ impl HandleManager {
                 let _ = (&**f).flush();
             }
         }
-    }
-}
-
-pub struct HDirEntry {
-    pub iterator: ReadDir,
-    pub pattern: String,
-}
-
-pub struct HDirManager {
-    iterators: HashMap<u32, HDirEntry>,
-    next_handle: u32,
-}
-
-impl Default for HDirManager {
-    fn default() -> Self { Self::new() }
-}
-
-impl HDirManager {
-    pub fn new() -> Self {
-        HDirManager {
-            iterators: HashMap::new(),
-            next_handle: 10,
-        }
-    }
-
-    pub fn add(&mut self, it: ReadDir, pattern: String) -> u32 {
-        let h = self.next_handle;
-        self.iterators.insert(h, HDirEntry { iterator: it, pattern });
-        self.next_handle += 1;
-        h
-    }
-
-    pub fn get_mut(&mut self, h: u32) -> Option<&mut HDirEntry> {
-        self.iterators.get_mut(&h)
-    }
-
-    pub fn close(&mut self, h: u32) -> bool {
-        self.iterators.remove(&h).is_some()
     }
 }
 
@@ -763,6 +728,16 @@ impl DllManager {
 
 #[cfg(test)]
 mod tests {
+    /// Code review 2026-12-06: a size of 0 gets no block, which would share
+    /// its address with the next.
+    #[test]
+    fn a_zero_size_gets_no_block() {
+        let mut m = super::MemoryManager::new(0x0200_0000, 0x0300_0000);
+        assert_eq!(m.alloc(0), None);
+        let a = m.alloc(1).unwrap();
+        assert_ne!(m.alloc(1), Some(a));
+    }
+
     /// A tile-aligned block starts a 64 KB tile; the space skipped is
     /// handed out later.
     #[test]

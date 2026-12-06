@@ -201,6 +201,8 @@ pub const MAX_EXPANSION_DEPTH: usize = 64;
 /// Most tokens one expansion may give (code review 2026-12-03: macros
 /// doubling at each level reached 2^41 tokens).
 pub const MAX_EXPANDED_TOKENS: usize = 1 << 20;
+/// Most tokens one run gives out, every line together.
+pub const MAX_OUTPUT_TOKENS: usize = 4 * MAX_EXPANDED_TOKENS;
 /// Deepest nesting of an expression's parentheses and unary operators.
 pub const MAX_EXPR_DEPTH: usize = 64;
 
@@ -345,6 +347,12 @@ impl Preprocessor {
                 continue;
             }
             let expanded = self.expand(&toks, 0)?;
+            // The whole run's output is bounded too, not each line alone
+            // (code review 2026-12-06: lines of a doubling macro asked for
+            // gigabytes).
+            if self.out.len() + expanded.len() > MAX_OUTPUT_TOKENS {
+                return err(loc, "the preprocessed output is too large");
+            }
             self.out.extend(expanded);
         }
         self.depth -= 1;
@@ -650,7 +658,12 @@ impl Eval<'_> {
                     && self.toks.get(self.pos + 2).is_some_and(|n| matches!(n.kind, Kind::Num(..) | Kind::Ident(_))
                         || n.is_punct("(") || n.is_punct("-") || n.is_punct("~")) {
                     self.pos += 2;
-                    return self.unary();
+                    // A cast nests as "-" does (code review 2026-12-06: a
+                    // long run of "(a)" overflowed the stack).
+                    self.deeper()?;
+                    let r = self.unary();
+                    self.nesting -= 1;
+                    return r;
                 }
                 self.deeper()?;
                 let v = self.ternary();
@@ -715,6 +728,17 @@ mod tests {
         let mut pre = Preprocessor::new(Vec::new(), &[]);
         let deep = format!("#if {}1\n#endif\n", "-".repeat(100_000));
         assert!(pre.run_text(deep.as_bytes(), Path::new("t"), true, None).is_err(), "too deep");
+        // Code review 2026-12-06: a run of casts, and lines that each stay
+        // under MAX_EXPANDED_TOKENS but together do not.
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        let casts = format!("#if {}1\n#endif\n", "(a)".repeat(100_000));
+        assert!(pre.run_text(casts.as_bytes(), Path::new("t"), true, None).is_err(), "too deep");
+        let mut text = String::from("#define A0 x\n");
+        for i in 1..=19 { text += &format!("#define A{i} A{} A{}\n", i - 1, i - 1); }
+        text += &"A19\n".repeat(300);
+        let mut pre = Preprocessor::new(Vec::new(), &[]);
+        let r = pre.run_text(text.as_bytes(), Path::new("t"), true, None);
+        assert!(r.is_err_and(|e| e.msg.contains("output is too large")), "bounded output");
     }
 
     /// Code review 2026-12-03: a macro's arguments are expanded first.

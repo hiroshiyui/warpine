@@ -710,7 +710,7 @@ mod tests {
         }
         assert_eq!(waiter.join().unwrap(), 0);
         assert_eq!(loader.guest_read::<u32>(p_pid), Some(pid));
-        assert_eq!(loader.guest_read::<u32>(p_res + 4), Some(0), "exit code of `true`");
+        assert_eq!(loader.guest_read::<u32>(p_res.wrapping_add(4)), Some(0), "exit code of `true`");
     }
 
     /// The child of DosExecPgm gets the argument block's strings, the

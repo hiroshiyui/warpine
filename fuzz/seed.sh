@@ -16,7 +16,7 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest
+mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -44,6 +44,14 @@ done < <(find ../samples -type f -iname '*.wap' -size -2048k -print0 2>/dev/null
 while IFS= read -r -d '' f; do
     cp -- "$f" "corpus/wap_manifest/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples -type f -name 'WAP.TOML' -print0)
+# wap_imports: the samples' programs and DLLs; cpp: the SDK's headers and
+# the resource scripts.
+while IFS= read -r -d '' f; do
+    cp -- "$f" "corpus/wap_imports/$(sha256sum -- "$f" | cut -c1-16)"
+done < <(find ../samples -type f \( -name '*.exe' -o -name '*.dll' \) -size -2048k -print0)
+while IFS= read -r -d '' f; do
+    cp -- "$f" "corpus/cpp/$(sha256sum -- "$f" | cut -c1-16)"
+done < <(find ../sdk/include ../samples -type f \( -name '*.h' -o -name '*.rc' \) -size -1024k -print0)
 # help_table: a table and a subtable as wrc writes them.
 printf '\x01\x00\xc8\x00\xff\xff\x2c\x01\x00\x00' > corpus/help_table/table
 printf '\x02\x00\x0a\x00\xe8\x03\x00\x00' > corpus/help_table/subtable

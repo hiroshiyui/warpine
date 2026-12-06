@@ -332,7 +332,7 @@ mod tests {
         let name = env + 40;
         l.guest_write_bytes(name, b"path\0").unwrap();
         assert_eq!(l.dos_scan_env(name, name + 8), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(name + 8), Some(env + 6 + 5), "PATH's value");
+        assert_eq!(l.guest_read::<u32>(name.wrapping_add(8)), Some(env + 6 + 5), "PATH's value");
         l.guest_write_bytes(name, b"NONE\0").unwrap();
         assert_eq!(l.dos_scan_env(name, name + 8), ERROR_ENVVAR_NOT_FOUND);
     }

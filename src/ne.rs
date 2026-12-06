@@ -34,9 +34,6 @@ pub struct NeFile {
     /// The resources (OS/2's NE resource table): each is a segment of its
     /// own, the last `resource_segment_count` of the segment table.
     pub resources: Vec<NeResource>,
-    /// NE header file offset (for computing table positions).
-    #[allow(dead_code)]
-    ne_offset: u64,
 }
 
 /// One resource: its type and name IDs, and the (1-based) segment that
@@ -61,7 +58,7 @@ impl NeFile {
         NeFile {
             header, segment_table: vec![NeSegmentEntry::default(); segments], relocations_by_segment,
             imported_modules: Vec::new(), entries, resident_names: Vec::new(), non_resident_names: Vec::new(),
-            imported_names_data: Vec::new(), resources: Vec::new(), ne_offset: 0,
+            imported_names_data: Vec::new(), resources: Vec::new(),
         }
     }
 
@@ -230,7 +227,6 @@ impl NeFile {
             non_resident_names,
             imported_names_data,
             resources,
-            ne_offset,
         })
     }
 

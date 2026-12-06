@@ -72,8 +72,9 @@ impl CmdShell {
         }
         let current = self.current_path();
         let dm = self.shared.drive_mgr.lock_or_recover();
-        let script = |os2_path: &str| os2_path.rsplit(['\\', '/', ':', '.']).next()
-            .is_some_and(|e| e.eq_ignore_ascii_case("cmd") && os2_path.contains('.'));
+        // A `.CMD` file: the last part's own extension.
+        let script = |os2_path: &str| os2_path.rsplit(['\\', '/', ':']).next()
+            .and_then(|file| file.rsplit_once('.')).is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("cmd"));
         dirs.iter().flat_map(|dir| candidates.iter().map(move |c| format!("{dir}{c}")))
             .find_map(|os2_path| match dm.resolve_to_host_path(&os2_path).filter(|p| p.is_file()) {
                 Some(p) => Some((p, os2_path)),

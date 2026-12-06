@@ -44,7 +44,7 @@ impl super::Loader {
     /// A 16-bit `FILESTATUS` at `src` as a `FILESTATUS3` at `dst`.
     fn filestatus3(&self, src: u32, dst: u32) -> bool {
         let Some(head) = self.guest_read_bytes(src, DATES_AND_SIZES as usize) else { return false };
-        let attr = self.guest_read::<u16>(src + DATES_AND_SIZES).unwrap_or(0);
+        let attr = self.guest_read::<u16>(src.wrapping_add(DATES_AND_SIZES)).unwrap_or(0);
         self.guest_write_bytes(dst, &[head, u32::from(attr).to_le_bytes().to_vec()].concat()).is_some()
     }
 
@@ -60,7 +60,7 @@ impl super::Loader {
                     let rc = self.filestatus16(s + S_BUF, buf);
                     if level == FIL_QUERYEASIZE && rc == NO_ERROR {
                         let cb_list = self.guest_read::<u32>(s + S_BUF + FILESTATUS3).unwrap_or(0);
-                        let _ = self.guest_write::<u32>(buf + FILESTATUS16, cb_list);
+                        let _ = self.guest_write::<u32>(buf.wrapping_add(FILESTATUS16), cb_list);
                     }
                     rc
                 }).unwrap_or(ERROR_NOT_ENOUGH_MEMORY)
@@ -90,7 +90,7 @@ impl super::Loader {
                 let (p_new, hf) = (a.far(0), a.w(4));
                 let wanted = if p_new != 0 { self.guest_read::<u16>(p_new).unwrap_or(0xFFFF) } else { 0xFFFF };
                 self.with_scratch(|s| {
-                    let _ = self.guest_write::<u32>(s + S_OUT1, handle32(wanted));
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), handle32(wanted));
                     let rc = self.dos_dup_handle(u32::from(hf), s + S_OUT1);
                     if rc == NO_ERROR { self.narrow16(s + S_OUT1, p_new); }
                     rc
@@ -177,7 +177,7 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let rc = self.dos_scan_env(name, s + S_OUT1);
                     if rc != NO_ERROR { return rc; }
-                    let flat = self.guest_read::<u32>(s + S_OUT1).unwrap_or(0);
+                    let flat = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
                     let far = (u32::from(super::infoseg::tile_selector(flat & !(TILE_SIZE - 1))) << 16) | (flat & (TILE_SIZE - 1));
                     if pp == 0 || self.guest_write::<u32>(pp, far).is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR }
                 })?

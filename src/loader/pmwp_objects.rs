@@ -815,7 +815,7 @@ mod tests {
         let mut list = Vec::new();
         let mut c = at;
         while c != 0 && list.len() < 64 {
-            list.push((s(l.guest_read::<u32>(c + 4).unwrap()), s(l.guest_read::<u32>(c + 8).unwrap())));
+            list.push((s(l.guest_read::<u32>(c.wrapping_add(4)).unwrap()), s(l.guest_read::<u32>(c.wrapping_add(8)).unwrap())));
             c = l.guest_read::<u32>(c).unwrap();
         }
         list

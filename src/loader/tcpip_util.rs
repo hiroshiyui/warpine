@@ -687,7 +687,7 @@ mod tests {
         let gdt = crate::loader::constants::SYSTEM_AREA_BASE;
         let (iov, exp) = (0x0020_0000u32, 0x0020_0100u32);
         l.guest_write::<u32>(iov, gdt).unwrap();
-        l.guest_write::<u32>(iov + 4, 8).unwrap();
+        l.guest_write::<u32>(iov.wrapping_add(4), 8).unwrap();
         assert_eq!(l.net_writev(0xA000, iov, 1), u32::MAX);
         assert_eq!(l.so_sock_errno(), SOCBASEERR + SOCE_FAULT as u32);
         assert_eq!(l.net_dn_expand(gdt, gdt + 16, gdt, exp, 64), u32::MAX, "a message in protected memory");
@@ -705,7 +705,7 @@ mod tests {
         let name_at = 0x0020_0000u32;
         l.guest_write_bytes(name_at, b"UDP\0").unwrap();
         let p = l.net_getprotobyname(name_at);
-        assert_eq!((l.guest_read::<u32>(p + 8), names(p)), (Some(17), Some(b"udp".to_vec())), "by alias");
+        assert_eq!((l.guest_read::<u32>(p.wrapping_add(8)), names(p)), (Some(17), Some(b"udp".to_vec())), "by alias");
         l.guest_write_bytes(name_at, b"xns\0").unwrap();
         assert_eq!(l.net_getprotobyname(name_at), 0);
         let p = l.net_getprotobynumber(1);

@@ -191,7 +191,7 @@ impl super::Loader {
             let _g = self.shared.sem16.lock.lock_or_recover();
             let r = |o| self.guest_read::<u16>(p.wrapping_add(o)).ok_or(ERROR_INVALID_PARAMETER);
             let (owner_pid, owner_tid, usage) = (r(FS_PID)?, r(FS_TID)?, r(FS_USAGE)?);
-            let sem = self.guest_read::<u32>(p + FS_SEM).ok_or(ERROR_INVALID_PARAMETER)?;
+            let sem = self.guest_read::<u32>(p.wrapping_add(FS_SEM)).ok_or(ERROR_INVALID_PARAMETER)?;
             let w = |o, v: u16| self.guest_write::<u16>(p.wrapping_add(o), v).ok_or(ERROR_INVALID_PARAMETER);
             if sem != 0 && owner_pid == pid && u32::from(owner_tid) == tid {
                 // Code review 2026-12-04: the 16-bit use count wrapped to
@@ -213,15 +213,15 @@ impl super::Loader {
         let _g = self.shared.sem16.lock.lock_or_recover();
         let pid = self.shared.process_id() as u16;
         let (Some(owner_pid), Some(owner_tid), Some(usage)) =
-            (self.guest_read::<u16>(p + FS_PID), self.guest_read::<u16>(p + FS_TID), self.guest_read::<u16>(p + FS_USAGE)) else {
+            (self.guest_read::<u16>(p.wrapping_add(FS_PID)), self.guest_read::<u16>(p.wrapping_add(FS_TID)), self.guest_read::<u16>(p.wrapping_add(FS_USAGE))) else {
             return ERROR_INVALID_PARAMETER;
         };
         if owner_pid != pid || u32::from(owner_tid) != tid || usage == 0 { return ERROR_EXCL_SEM_ALREADY_OWNED; }
         if usage > 1 {
-            let _ = self.guest_write::<u16>(p + FS_USAGE, usage - 1);
+            let _ = self.guest_write::<u16>(p.wrapping_add(FS_USAGE), usage - 1);
             return NO_ERROR;
         }
-        let _ = self.guest_write_bytes(p + FS_PID, &[0; 6]);
+        let _ = self.guest_write_bytes(p.wrapping_add(FS_PID), &[0; 6]);
         self.ram_store(p + FS_SEM, 0)
     }
 
@@ -391,17 +391,17 @@ mod tests {
         l.guest_write_bytes(s, &[14, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]).unwrap();
         assert_eq!(call(&l, 161, &[0, far(s)]), NO_ERROR);
         assert_eq!(call(&l, 161, &[0, far(s)]), NO_ERROR, "its owner again");
-        assert_eq!(l.guest_read::<u16>(s + FS_USAGE), Some(2));
+        assert_eq!(l.guest_read::<u16>(s.wrapping_add(FS_USAGE)), Some(2));
         assert_eq!(call(&l, 162, &[far(s)]), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(s + FS_SEM), Some(1), "one use left");
+        assert_eq!(l.guest_read::<u32>(s.wrapping_add(FS_SEM)), Some(1), "one use left");
         assert_eq!(call(&l, 162, &[far(s)]), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(s + FS_SEM), Some(0));
+        assert_eq!(l.guest_read::<u32>(s.wrapping_add(FS_SEM)), Some(0));
         assert_eq!(call(&l, 162, &[far(s)]), ERROR_EXCL_SEM_ALREADY_OWNED, "not owned");
         // Code review 2026-12-04: the use count wrapped from 65535 to 0.
         assert_eq!(call(&l, 161, &[0, far(s)]), NO_ERROR);
-        l.guest_write::<u16>(s + FS_USAGE, u16::MAX).unwrap();
+        l.guest_write::<u16>(s.wrapping_add(FS_USAGE), u16::MAX).unwrap();
         assert_eq!(call(&l, 161, &[0, far(s)]), ERROR_TOO_MANY_SEM_REQUESTS);
-        assert_eq!(l.guest_read::<u16>(s + FS_USAGE), Some(u16::MAX), "unchanged");
+        assert_eq!(l.guest_read::<u16>(s.wrapping_add(FS_USAGE)), Some(u16::MAX), "unchanged");
     }
 
     #[test]

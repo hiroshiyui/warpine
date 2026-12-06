@@ -493,13 +493,13 @@ impl super::Loader {
                     return ApiResult::Normal(GPI_ERROR);
                 }
                 let (spec, ret) = if pfat != 0 {
-                    let selection = self.guest_read::<u16>(pfat + FATTRS_OFF_SELECTION).unwrap_or(0);
+                    let selection = self.guest_read::<u16>(pfat.wrapping_add(FATTRS_OFF_SELECTION)).unwrap_or(0);
                     let face_bytes: Vec<u8> = (0..FACESIZE as u32)
                         .map(|i| self.guest_read::<u8>(pfat + FATTRS_OFF_FACENAME + i).unwrap_or(0))
                         .take_while(|&b| b != 0)
                         .collect();
                     let facename = super::codepage::cp_decode(&face_bytes, self.ps_codepage(hps));
-                    let max_ext = self.guest_read::<i32>(pfat + FATTRS_OFF_MAXBASELINEEXT).unwrap_or(0);
+                    let max_ext = self.guest_read::<i32>(pfat.wrapping_add(FATTRS_OFF_MAXBASELINEEXT)).unwrap_or(0);
                     let spec = FontSpec::from_facename(
                         &facename,
                         selection & FATTR_SEL_BOLD != 0,
@@ -1303,7 +1303,7 @@ mod tests {
 
     fn write_point(loader: &Loader, addr: u32, (x, y): (i32, i32)) {
         loader.guest_write::<i32>(addr, x).unwrap();
-        loader.guest_write::<i32>(addr + 4, y).unwrap();
+        loader.guest_write::<i32>(addr.wrapping_add(4), y).unwrap();
     }
 
     /// Drawing happens on the calling thread: GpiQueryPel reads back what
@@ -1729,7 +1729,7 @@ mod tests {
         // GpiCharStringAt(hps, &pt, 5, "Hello")
         let (ppt, ptext): (u32, u32) = (0x4100, 0x4200);
         loader.guest_write::<i32>(ppt, 10).unwrap();
-        loader.guest_write::<i32>(ppt + 4, 50).unwrap();
+        loader.guest_write::<i32>(ppt.wrapping_add(4), 50).unwrap();
         write_bytes(&loader, ptext, b"Hello");
         call_gpi(&loader, 359, &[hps, ppt, 5, ptext]);
         let drawn: Vec<_> = recorded(&surface).into_iter().filter_map(|op| match op {

@@ -228,7 +228,7 @@ impl ApiHost {
     /// the memory it allocated for them (when not our buffer `ours`).
     fn take_string(&self, at: u32, ours: u32) -> Option<Vec<u8>> {
         let len = self.loader.guest_read::<u32>(at)? as usize;
-        let ptr = self.loader.guest_read::<u32>(at + 4)?;
+        let ptr = self.loader.guest_read::<u32>(at.wrapping_add(4))?;
         if ptr == 0 { return None; }
         let bytes = self.loader.guest_read_bytes(ptr, len.min(MAX_STRING));
         if ptr != ours { self.loader.dos_free_mem(ptr); }
@@ -241,7 +241,7 @@ impl ApiHost {
         let base = p.block;
         let result = match p.kind {
             PendingKind::Subcom => {
-                let flags = self.loader.guest_read::<u16>(base + 8).unwrap_or(0);
+                let flags = self.loader.guest_read::<u16>(base.wrapping_add(8)).unwrap_or(0);
                 let rc = self.take_string(base + 12, base + 20).filter(|r| !r.is_empty()).unwrap_or_else(|| b"0".to_vec());
                 CallbackResult::Command { rc, error: flags == RXSUBCOM_ERROR, failure: flags == RXSUBCOM_FAILURE }
             }
@@ -333,7 +333,7 @@ impl Host for ApiHost {
         let mut any = false;
         loop {
             if self.loader.dos_read(0, buf, 1, buf + 4) != 0 { break; }
-            if self.loader.guest_read::<u32>(buf + 4) != Some(1) { break; }
+            if self.loader.guest_read::<u32>(buf.wrapping_add(4)) != Some(1) { break; }
             any = true;
             match self.loader.guest_read::<u8>(buf) {
                 Some(b'\n') => break,

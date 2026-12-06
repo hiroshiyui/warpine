@@ -450,6 +450,7 @@ impl super::Loader {
         let (lo, hi) = (NE_THUNK_BASE, NE_THUNK_BASE + TILE_SIZE);
         if objects.iter().any(|&(b, s)| b < hi && lo < b.saturating_add(s)) {
             warn!("the program's objects cover the 16-bit thunk tile: Far16 calls are skipped");
+            self.shared.far16_tile_declined.store(true, std::sync::atomic::Ordering::Relaxed);
             return false;
         }
         if self.guest_write_bytes(NE_THUNK_BASE, &vec![0xCC; TILE_SIZE as usize]).is_none() {
@@ -886,15 +887,15 @@ mod tests {
             target: NeRelocationTarget::InternalRef { segment_num, offset: offset_field },
         };
         // The word at 0x10 points back at 0x10.
-        loader.guest_write::<u16>(base + 0x10, 0x0010).unwrap();
+        loader.guest_write::<u16>(base.wrapping_add(0x10), 0x0010).unwrap();
         let looping = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(0x10, 1, 0x10)]], vec![]);
         assert!(loader.apply_ne_fixups(&looping, &[base], true).is_err());
         // Movable entry ordinal 3 is segment 1, offset 0x1234.
-        loader.guest_write::<u16>(base + 0x20, 0xFFFF).unwrap();
+        loader.guest_write::<u16>(base.wrapping_add(0x20), 0xFFFF).unwrap();
         let entries = vec![NeEntry { ordinal: 3, flags: 0, segment_num: 1, offset: 0x1234 }];
         let movable = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(3, ENTRY_MOVABLE, 0x20)]], entries);
         assert!(loader.apply_ne_fixups(&movable, &[base], true).is_ok());
-        assert_eq!(loader.guest_read::<u16>(base + 0x20), Some(0x1234));
+        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x20)), Some(0x1234));
         assert!(super::MAX_NE_SEGMENTS * TILE_SIZE as usize <= (NE_THUNK_BASE - NE_SEGMENT_BASE) as usize);
     }
 
@@ -910,15 +911,15 @@ mod tests {
             source_type, flags, source_offset: source,
             target: NeRelocationTarget::InternalRef { segment_num: 1, offset: 0x0100 },
         };
-        loader.guest_write::<u16>(base + 0x10, 0x0004).unwrap();
-        loader.guest_write::<u32>(base + 0x20, 0x0000_000A).unwrap();
+        loader.guest_write::<u16>(base.wrapping_add(0x10), 0x0004).unwrap();
+        loader.guest_write::<u32>(base.wrapping_add(0x20), 0x0000_000A).unwrap();
         let additive = NeFile::synthetic(NeHeader::default(), 1, vec![vec![
             reloc(RELOC_OFFSET, RELFLAG_ADDITIVE, 0x10), reloc(RELOC_FAR_POINTER, RELFLAG_ADDITIVE, 0x20),
         ]], vec![]);
         assert!(loader.apply_ne_fixups(&additive, &[base], true).is_ok());
-        assert_eq!(loader.guest_read::<u16>(base + 0x10), Some(0x0104), "0x100 + 4");
-        assert_eq!(loader.guest_read::<u16>(base + 0x20), Some(0x010A), "0x100 + 10");
-        assert_eq!(loader.guest_read::<u16>(base + 0x22), Some(ldt_selector(base)));
+        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x10)), Some(0x0104), "0x100 + 4");
+        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x20)), Some(0x010A), "0x100 + 10");
+        assert_eq!(loader.guest_read::<u16>(base.wrapping_add(0x22)), Some(ldt_selector(base)));
         let past = NeFile::synthetic(NeHeader::default(), 1, vec![vec![reloc(RELOC_FAR_POINTER, 0, 0xFFFD)]], vec![]);
         assert!(loader.apply_ne_fixups(&past, &[base], true).is_err(), "4 bytes at 0xFFFD");
     }
@@ -974,12 +975,12 @@ mod tests {
         // Stack after CALL FAR: [ret_IP:2][ret_CS:2][hvio:2][cbStr:2][str_off:2][str_seg:2]
         let sp: u32 = 0x200;
         loader.guest_write::<u16>(sp, 0x0050u16).unwrap();      // ret IP
-        loader.guest_write::<u16>(sp + 2, 0x00B0u16).unwrap();  // ret CS
-        loader.guest_write::<u16>(sp + 4, 0u16).unwrap();       // hvio
-        loader.guest_write::<u16>(sp + 6, 3u16).unwrap();       // cbStr = 3
+        loader.guest_write::<u16>(sp.wrapping_add(2), 0x00B0u16).unwrap();  // ret CS
+        loader.guest_write::<u16>(sp.wrapping_add(4), 0u16).unwrap();       // hvio
+        loader.guest_write::<u16>(sp.wrapping_add(6), 3u16).unwrap();       // cbStr = 3
         // String is at flat 0x3000; tile 0, selector 0x30, offset 0x3000
-        loader.guest_write::<u16>(sp + 8, 0x3000u16).unwrap();  // pszStr offset
-        loader.guest_write::<u16>(sp + 10, 0x0030u16).unwrap(); // pszStr segment (tile 0)
+        loader.guest_write::<u16>(sp.wrapping_add(8), 0x3000u16).unwrap();  // pszStr offset
+        loader.guest_write::<u16>(sp.wrapping_add(10), 0x0030u16).unwrap(); // pszStr segment (tile 0)
 
         let mut vcpu = MockVcpu::new();
         vcpu.regs = GuestRegs { rsp: 0x200, ..Default::default() };

@@ -387,7 +387,7 @@ impl Loader {
             };
             let end = bytes.iter().position(|&c| c == 0).unwrap_or(bytes.len());
             let label = super::codepage::cp_decode(&bytes[..end], cp);
-            let (Some(idb), Some(bs)) = (self.guest_read::<u32>(b + MB2D_IDBUTTON), self.guest_read::<u32>(b + MB2D_FLSTYLE))
+            let (Some(idb), Some(bs)) = (self.guest_read::<u32>(b.wrapping_add(MB2D_IDBUTTON)), self.guest_read::<u32>(b.wrapping_add(MB2D_FLSTYLE)))
                 else { return err(PMERR_PARAMETER_OUT_OF_RANGE) };
             if bs & BS_DEFAULT != 0 && default == 0 { default = i as usize; }
             buttons.push((idb, label));
