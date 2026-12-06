@@ -61,6 +61,12 @@ static HWND  hwnd_shell;
 static HPIPE pipe;
 static HEV   done;
 static ULONG answer_of;
+/* The request the pipe's thread hands to the main thread, and whether one
+ * waits: WM_WPS_REQUEST's own parameters are never read, so a message
+ * another program posts to this window carries out nothing of its own
+ * (code review 2026-12-06). */
+static REQUEST        pending;
+static volatile ULONG has_pending;
 
 /* The request in `msg` (`len` bytes) into `r`; FALSE when it is malformed. */
 static BOOL parse( const unsigned char *msg, ULONG len, REQUEST *r )
@@ -176,8 +182,11 @@ static void report( const REQUEST *r, ULONG answer )
 static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     if( msg == WM_WPS_REQUEST ) {
-        answer_of = carry_out( (REQUEST *)mp1 );
-        report( (REQUEST *)mp1, answer_of );
+        /* Only the request the pipe's thread left, once. */
+        if( !has_pending ) return( 0 );
+        has_pending = 0;
+        answer_of = carry_out( &pending );
+        report( &pending, answer_of );
         DosPostEventSem( done );
         return( 0 );
     }
@@ -200,15 +209,15 @@ static void until_closed( void )
 static VOID APIENTRY serve( ULONG unused )
 {
     static unsigned char msg[PIPE_BUFFER];
-    static REQUEST       r;
+    REQUEST *r = &pending;
     HAB   hab = WinInitialize( 0 );
     HMQ   hmq = WinCreateMsgQueue( hab, 0 );
     (void)unused;
     for( ;; ) {
         ULONG got = 0, answer = 0, wrote;
         if( DosConnectNPipe( pipe ) ) break;
-        if( !DosRead( pipe, msg, sizeof( msg ), &got ) && parse( msg, got, &r ) ) {
-            if( r.op == OP_QUIT ) {
+        if( !DosRead( pipe, msg, sizeof( msg ), &got ) && parse( msg, got, r ) ) {
+            if( r->op == OP_QUIT ) {
                 answer = 1;
                 DosWrite( pipe, &answer, 4, &wrote );
                 until_closed();
@@ -217,8 +226,10 @@ static VOID APIENTRY serve( ULONG unused )
             }
             ULONG posts;
             DosResetEventSem( done, &posts );
-            if( WinPostMsg( hwnd_shell, WM_WPS_REQUEST, MPFROMP( &r ), 0 ) && !DosWaitEventSem( done, SEM_INDEFINITE_WAIT ) )
+            has_pending = 1;
+            if( WinPostMsg( hwnd_shell, WM_WPS_REQUEST, 0, 0 ) && !DosWaitEventSem( done, SEM_INDEFINITE_WAIT ) )
                 answer = answer_of;
+            has_pending = 0;
         }
         DosWrite( pipe, &answer, 4, &wrote );
         until_closed();

@@ -636,6 +636,12 @@ impl DriveManager {
         Ok(())
     }
 
+    /// Forget the folders `allow_guest` named (a package started by
+    /// another names its own data folder in place of its starter's).
+    pub fn forget_guest_writable(&mut self) {
+        self.guest_writable.clear();
+    }
+
     /// Folder `os2_path`, made when missing, as a canonical host path.
     fn made_host_folder(&mut self, os2_path: &str) -> VfsResult<PathBuf> {
         let (drive, rel) = self.resolve_path(os2_path)?;
@@ -1502,7 +1508,7 @@ fn parent_dir(rel_path: &str) -> String {
 /// dropped; `None` when `..` would leave the drive's root.
 /// `path` canonicalized through its longest existing ancestor, the rest
 /// appended as given (a file about to be made, in a folder that exists).
-fn canonical_as_far_as_exists(path: &Path) -> PathBuf {
+pub(crate) fn canonical_as_far_as_exists(path: &Path) -> PathBuf {
     let mut rest = Vec::new();
     let mut at = path;
     loop {

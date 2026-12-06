@@ -77,7 +77,7 @@ const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
 /// folders itself (a package's process); one that read them from its
 /// parent passes them on by inheriting the variable.
-static GUEST_READ_ONLY: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+static GUEST_READ_ONLY: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
 /// Most bytes of `CWD_ENV` read: 26 drives with a full path each.
 const MAX_CWD_BLOCK: usize = 26 * 262;
 /// Largest environment block passed on or built (an OS/2 environment
@@ -299,7 +299,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     cmd.env_remove(PACKAGE_PROGRAM_ENV);
     // The folders a package's process holds from its guest, for each
     // descendant (one that inherited the variable passes it on unchanged).
-    if let Some(folders) = GUEST_READ_ONLY.get() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
+    if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -509,6 +509,12 @@ pub fn cwd_strings(dm: &super::vfs::DriveManager, start: Option<&str>) -> Vec<u8
 /// [`GUEST_WRITABLE_MARK`] is a folder inside them it may change after
 /// all (a package's own data folder).
 pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> Result<(), String> {
+    let mut stored = GUEST_READ_ONLY.lock_or_recover();
+    let new = merge_guest_folders(stored.as_deref().unwrap_or(""), folders);
+    // A writable folder named here replaces one inherited: a package that
+    // another package started keeps its own data folder, not its
+    // starter's (code review 2026-12-06).
+    if folders.split(';').any(|f| f.starts_with(GUEST_WRITABLE_MARK)) { dm.forget_guest_writable(); }
     for folder in folders.split(';').filter(|f| !f.is_empty()).take(MAX_GUEST_READ_ONLY) {
         match folder.strip_prefix(GUEST_WRITABLE_MARK) {
             Some(writable) => dm.allow_guest(writable)
@@ -516,14 +522,28 @@ pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> R
             None => dm.protect_from_guest(folder).map_err(|e| format!("cannot keep {folder} from the program: {e}"))?,
         }
     }
-    let _ = GUEST_READ_ONLY.set(folders.to_string());
+    *stored = Some(new);
     Ok(())
+}
+
+/// The folders kept from the guest after `added` joins `kept`: every
+/// folder kept stays kept; a writable folder in `added` replaces those in
+/// `kept`; at most [`MAX_GUEST_READ_ONLY`].
+fn merge_guest_folders(kept: &str, added: &str) -> String {
+    let writable = |f: &&str| f.starts_with(GUEST_WRITABLE_MARK);
+    let replaces = added.split(';').any(|f| writable(&f));
+    let mut all: Vec<&str> = kept.split(';').filter(|f| !f.is_empty() && !(replaces && writable(f))).collect();
+    for f in added.split(';').filter(|f| !f.is_empty()) {
+        if !all.iter().any(|k| k.eq_ignore_ascii_case(f)) { all.push(f); }
+    }
+    all.truncate(MAX_GUEST_READ_ONLY);
+    all.join(";")
 }
 
 /// Whether this process keeps folders from its guest: a package's process
 /// or one it started (ADR-0165 addendum).
 pub fn guest_read_only() -> bool {
-    GUEST_READ_ONLY.get().is_some()
+    GUEST_READ_ONLY.lock_or_recover().is_some()
 }
 
 /// The folders a parent kept from its guest (`GUEST_READ_ONLY_ENV`),
@@ -831,6 +851,21 @@ mod tests {
     /// A child is given the extended LIBPATHs as they are when it starts
     /// (escaped); none when they are empty; a value over 1024 bytes passed
     /// in is not taken.
+    /// The folders kept from a guest (ADR-0165 addendum): what a parent
+    /// kept stays kept; a package started by another package keeps its own
+    /// data folder writable, not its starter's.
+    #[test]
+    fn kept_folders_merge_and_a_package_brings_its_own_data_folder() {
+        let a = "C:\\OS2;C:\\WARPINE;+C:\\WARPINE\\DATA\\a.app";
+        assert_eq!(merge_guest_folders("", a), a);
+        assert_eq!(merge_guest_folders(a, "C:\\OS2;C:\\WARPINE;+C:\\WARPINE\\DATA\\b.app"),
+                   "C:\\OS2;C:\\WARPINE;+C:\\WARPINE\\DATA\\b.app");
+        assert_eq!(merge_guest_folders(a, "C:\\OTHER"), format!("{a};C:\\OTHER"), "no writable folder named: kept");
+        assert_eq!(merge_guest_folders("C:\\OS2", "c:\\os2"), "C:\\OS2", "once");
+        let many: Vec<String> = (0..12).map(|i| format!("C:\\F{i}")).collect();
+        assert_eq!(merge_guest_folders("", &many.join(";")).split(';').count(), MAX_GUEST_READ_ONLY);
+    }
+
     #[test]
     fn children_inherit_the_extended_libpaths() {
         let l = super::super::Loader::new_mock();

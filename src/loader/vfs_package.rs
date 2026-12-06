@@ -381,12 +381,23 @@ pub fn package_profile(id: &str) -> String {
 /// Warpine's state directory but outside its crash directory, which every
 /// confined process may write (code review 2026-12-06); `sandbox::policy`
 /// gives it read only, so a package's process can check a key but never
-/// change one.
-pub fn package_keys_dir() -> std::path::PathBuf {
+/// change one. `None` without a state directory (neither
+/// `XDG_STATE_HOME` nor `HOME`): no package runs then.
+pub fn package_keys_dir() -> Option<std::path::PathBuf> {
     let crash = super::crash_dump::crash_dir();
-    let mut name = crash.file_name().unwrap_or_default().to_os_string();
+    let mut name = crash.file_name()?.to_os_string();
     name.push("-package-keys");
-    crash.with_file_name(name)
+    Some(crash.with_file_name(name)).filter(|d| d.is_absolute())
+}
+
+/// Whether a package's grants (`granted_host_paths`) would let it write
+/// the pinned keys in `keys` (a write grant of a drive holding Warpine's
+/// state directory): such a package is not run.
+pub fn grants_reach_keys(granted: &[(std::path::PathBuf, bool)], keys: &std::path::Path) -> bool {
+    let keys = super::vfs::canonical_as_far_as_exists(keys);
+    granted.iter().any(|(path, read_only)| {
+        !read_only && keys.starts_with(path.canonicalize().unwrap_or_else(|_| path.clone()))
+    })
 }
 
 /// The host folders and files a package's process may reach (ADR-0165,
@@ -856,6 +867,21 @@ mod tests {
     /// step 6): write grants read-write, read grants read-only, a drive as
     /// its root, the data folder and Warpine's own C:\OS2 and CONFIG.SYS;
     /// missing folders and drives left out.
+    /// A package whose write grants reach Warpine's state directory (the
+    /// pinned keys) is not run; read grants and grants beside it are fine
+    /// (code review 2026-12-06).
+    #[test]
+    fn grants_reaching_the_keys_are_found() {
+        let home = tempfile::tempdir().unwrap();
+        let keys = home.path().join(".local/state/warpine-package-keys");
+        std::fs::create_dir_all(&keys).unwrap();
+        std::fs::create_dir_all(home.path().join("docs")).unwrap();
+        let docs = (home.path().join("docs"), false);
+        assert!(!grants_reach_keys(&[docs.clone(), (home.path().to_path_buf(), true)], &keys));
+        assert!(grants_reach_keys(&[docs, (home.path().to_path_buf(), false)], &keys), "a drive of $HOME, writable");
+        assert!(grants_reach_keys(&[(keys.clone(), false)], &keys.join("org.example.app")), "the folder itself");
+    }
+
     #[test]
     fn a_packages_grants_become_host_paths() {
         use crate::loader::vfs::DriveManager;

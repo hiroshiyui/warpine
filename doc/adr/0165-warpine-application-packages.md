@@ -292,3 +292,15 @@ The code review before 0.0.29 found that a package could leave its confinement t
 - **Unverified (Warpine's own):** each of these choices: the folders kept, the package's own user profile and its place, `PrfReset`'s error, the keys' directory, the error for a long program path.
 - **Unverified (Warpine's own):** the reserved prefix `\PIPE\WARPINE\` and `ERROR_ACCESS_DENIED` for it.
 - **Tests:** `warpine_pipes_close_to_packages`, `a_folder_left_to_the_guest_inside_a_kept_one_changes`, `a_package_keeps_its_own_user_profile`, `query_profile_and_reset_name_the_user_profile` (`PrfReset` refused), `a_package_reads_only_its_file` (the keys' access), `wrp_query_package_info_reads_the_manifest` (a long program path), `a_mounted_package_sits_in_the_drive` (`..` paths), `key_files_and_fingerprints` (a non-ASCII line), `workplace_shell_process_carries_out_object_calls` (a package whose name holds `;` left out).
+
+## Addendum (2026-12-06): a package's messages kept from other programs
+
+The second review of the confinement fixes found that a package could still drive the unconfined Workplace Shell without its pipe: `WPSHELL` read the request to carry out from `WM_WPS_REQUEST`'s `mp1`, and any program may post to another program's windows (a request built in shared memory given to the shell would do); a folder view's drop or command would do as much.
+
+- **Messages:** a package's process, and every process it starts, sends, posts and broadcasts to no window of another program (`DesktopLink::confine`, `call_allowed_when_confined`: `WinSendMsg` / `WinPostMsg` / `WinBroadcastMsg` there fail as for a window that is gone). Queries, positions, the switch list and atoms stay open. So drag and drop and DDE with other programs do not work from a package; within its own windows everything does.
+- **`WPSHELL`** never reads `WM_WPS_REQUEST`'s parameters: it carries out only the request its pipe thread left, once, so a message another program posts carries out nothing of its own.
+- **A package started by another package** keeps its own data folder writable, not its starter's: the folders kept from the guest are merged, and a writable folder named by the new package replaces the inherited one (`inherit::merge_guest_folders`, `DriveManager::forget_guest_writable`).
+- **The pinned keys:** a package whose write grants reach Warpine's state directory (a drive of `$HOME`, writable) is not run (`grants_reach_keys`), and no package runs without a state directory (`XDG_STATE_HOME` or `HOME`), where the keys would otherwise land in the current directory.
+- **Left as is:** a program a package starts that is not one of its own gets no user profile of its own (it reads the session's, writes none); a path with no host folder is let through by the guard, as its backend refuses the change anyway.
+- **Unverified (Warpine's own):** which calls count as messages, and failing them silently as for a window that is gone.
+- **Tests:** `a_confined_link_sends_no_messages_to_other_programs`, `kept_folders_merge_and_a_package_brings_its_own_data_folder`, `grants_reaching_the_keys_are_found`.

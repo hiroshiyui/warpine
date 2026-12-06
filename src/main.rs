@@ -506,6 +506,10 @@ fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client
             wm.input_ack = Some(Arc::new(move |token, active| {
                 l.send(&desktop::proto::ClientMsg::Ack { token, active }, None);
             }));
+            // A package's processes send, post and broadcast to no other
+            // program's windows (ADR-0165 addendum): the Workplace Shell
+            // and other unconfined programs would act for them.
+            if loader::inherit::guest_read_only() { link.confine(); }
             // Calls on other programs' windows go through it (phase B).
             let _ = shared.desktop_link.set(link.clone());
             Some(link)
@@ -716,7 +720,8 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     if let wap::sig::Status::Signed(key) = &package.signature {
         info!("package {}: signed by {}", package.manifest.id, wap::sig::fingerprint(key));
     }
-    let keys = loader::vfs_package::package_keys_dir();
+    let keys = loader::vfs_package::package_keys_dir()
+        .unwrap_or_else(|| fail("no state directory for the packages' signing keys (set XDG_STATE_HOME or HOME)".into()));
     loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     // Warpine's own C:\OS2 stays writable to Landlock for the profiles
@@ -762,6 +767,11 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     let data = format!("C:\\{}\\{}", loader::vfs_package::DATA_FOLDER, package.manifest.id);
     let granted = loader::vfs_package::granted_host_paths(&loader.shared.drive_mgr.lock_or_recover(),
                                                           &package.manifest.permissions, &data);
+    // A write grant of a drive holding Warpine's state directory would let
+    // it change the pinned keys (code review 2026-12-06).
+    if loader::vfs_package::grants_reach_keys(&granted, &keys) {
+        fail("its write grants reach Warpine's state directory (the packages' signing keys)".into());
+    }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);
     // Its network, unless a debugger is to listen (its stub binds later,

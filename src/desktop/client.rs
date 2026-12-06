@@ -143,9 +143,26 @@ pub struct DesktopLink {
     waker: Arc<Mutex<Option<Waker>>>,
     calls: Arc<(Mutex<Calls>, Condvar)>,
     responder: Arc<Mutex<Option<Arc<dyn Responder>>>>,
+    /// A package's process, or one it started (ADR-0165 addendum): its
+    /// messages reach no other program's windows.
+    confined: AtomicBool,
+}
+
+/// Whether a confined program may make `call` on another program's
+/// window: not a message (sent, posted or broadcast), which would make an
+/// unconfined program act for it (the Workplace Shell's requests, a
+/// folder's drop); queries, positions and the like stay open.
+pub fn call_allowed_when_confined(call: &WinCall) -> bool {
+    !matches!(call, WinCall::Send { .. } | WinCall::Post { .. } | WinCall::Broadcast { .. })
 }
 
 impl DesktopLink {
+    /// Keep this program's messages from other programs' windows from now
+    /// on (a package's process, ADR-0165 addendum).
+    pub fn confine(&self) {
+        self.confined.store(true, Ordering::Release);
+    }
+
     /// Connect to the server of session directory `dir`, starting it if
     /// none listens.
     pub fn open(dir: &Path) -> std::io::Result<Arc<DesktopLink>> {
@@ -188,7 +205,7 @@ impl DesktopLink {
             conn: Arc::new(conn), slot, size: (width, height),
             frame_period: crate::gui::pacing::period_from_ns(frame_ns), scale,
             inbox: Arc::default(), lost: Arc::default(), waker: Arc::default(),
-            calls: Arc::default(), responder: Arc::default(),
+            calls: Arc::default(), responder: Arc::default(), confined: AtomicBool::new(false),
         });
         let (conn, inbox, lost, waker) = (link.conn.clone(), link.inbox.clone(), link.lost.clone(), link.waker.clone());
         let (calls, responder) = (link.calls.clone(), link.responder.clone());
@@ -304,6 +321,7 @@ impl DesktopLink {
     /// could not be sent. `wake` is called when the answer arrives or the
     /// link is lost.
     pub fn begin_call(&self, hwnd: u32, call: WinCall, wake: Option<CallWaker>) -> Option<u32> {
+        if self.confined.load(Ordering::Acquire) && !call_allowed_when_confined(&call) { return None; }
         let id = {
             let mut c = self.calls.0.lock_or_recover();
             c.next = c.next.wrapping_add(1).max(1); // 0 is `notify`'s
@@ -402,6 +420,33 @@ fn start_server(dir: &Path) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A package's process (ADR-0165 addendum): no message reaches another
+    /// program's windows, sent, posted or broadcast; a confined link
+    /// refuses them before anything is sent, and other calls still go.
+    #[test]
+    fn a_confined_link_sends_no_messages_to_other_programs() {
+        for call in [WinCall::Send { msg: 1, mp1: 0, mp2: 0 }, WinCall::Post { msg: 1, mp1: 0, mp2: 0 },
+                     WinCall::Broadcast { msg: 1, mp1: 0, mp2: 0, fl: 0 }] {
+            assert!(!call_allowed_when_confined(&call), "{call:?}");
+        }
+        assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children));
+        let (client, server) = Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let (p, _) = server.recv().unwrap().unwrap();
+            assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Hello { version: PROTOCOL_VERSION }));
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600, frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(),
+                        None).unwrap();
+            // The first call to arrive is the one the confined link let go.
+            let (p, _) = server.recv().unwrap().unwrap();
+            matches!(ClientMsg::decode(&p), Ok(ClientMsg::Call { call: WinCall::Describe, .. }))
+        });
+        let link = DesktopLink::handshake(client).unwrap();
+        link.confine();
+        assert_eq!(link.begin_call(0x2_0001, WinCall::Post { msg: 1, mp1: 0, mp2: 0 }, None), None, "refused");
+        assert!(link.begin_call(0x2_0001, WinCall::Describe, None).is_some());
+        assert!(t.join().unwrap(), "only the query was sent");
+    }
 
     #[test]
     fn the_handshake_gives_the_slot_and_messages_arrive_in_the_inbox() {
