@@ -59,6 +59,7 @@
 #define OP_SHADOW     8
 #define OPEN_CONCURRENT 0x80000000UL
 #define WM_WPS_REQUEST  ( WM_USER + 1 )
+#define WM_SHOW_NOTES   ( WM_USER + 2 )
 #define SHELL_CLASS     "WrpWorkplaceShell"
 #define NOTE_CLASS      "WrpNotification"
 #define NOTE_TIMER      1
@@ -327,28 +328,45 @@ static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
+/* Notifications to show: queued by Notify, which answers at once, and
+ * shown when WM_SHOW_NOTES comes (the caller never waits for the window;
+ * the message carries nothing, so one another program posts shows only
+ * what is queued). */
+static struct { char caption[NOTE_TEXT * 2 + 8]; char text[NOTE_TEXT + 1]; } note_queue[NOTE_MAX];
+static ULONG notes_queued;
+
+static void show_notes( void )
+{
+    ULONG i, style = FCF_TITLEBAR | FCF_BORDER;
+    LONG  cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN );
+    for( i = 0; i < notes_queued; i++ ) {
+        HWND  frame, client;
+        char *body;
+        if( notes_shown >= NOTE_MAX || !( body = malloc( NOTE_TEXT + 1 ) ) ) break;
+        snprintf( body, NOTE_TEXT + 1, "%s", note_queue[i].text );
+        frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, note_queue[i].caption, 0, NULLHANDLE, 0, &client );
+        if( !frame ) { free( body ); break; }
+        WinSetWindowPtr( client, QWL_USER, body );
+        notes_shown++;
+        WinSetWindowPos( frame, HWND_TOP, cx - NOTE_CX - 8, 8 + ( LONG )( notes_shown - 1 ) * ( NOTE_CY + 4 ), NOTE_CX, NOTE_CY,
+                         SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER );
+        WinStartTimer( WinQueryAnchorBlock( client ), client, NOTE_TIMER, NOTE_SHOWN_MS );
+    }
+    notes_queued = 0;
+}
+
 SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Environment *ev, string title, string text )
 {
     const char *pkg = caller_package();
-    char        caption[NOTE_TEXT * 2 + 8];
-    char       *body;
-    ULONG       style = FCF_TITLEBAR | FCF_BORDER;
-    HWND        frame, client;
-    LONG        cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN );
     (void)somSelf; (void)ev;
+    if( notes_queued >= NOTE_MAX ) return;
     /* A package's notification names it, so it cannot pass for another's. */
-    snprintf( caption, sizeof( caption ), pkg ? "%.255s (%s)" : "%.255s", title, pkg ? pkg : "" );
-    printf( "wpshell: bus notify '%s': %.255s\n", caption, text );
+    snprintf( note_queue[notes_queued].caption, sizeof( note_queue[0].caption ), pkg ? "%.255s (%s)" : "%.255s",
+              title, pkg ? pkg : "" );
+    snprintf( note_queue[notes_queued].text, sizeof( note_queue[0].text ), "%s", text );
+    printf( "wpshell: bus notify '%s': %.255s\n", note_queue[notes_queued].caption, text );
     fflush( stdout );
-    if( notes_shown >= NOTE_MAX || !( body = malloc( NOTE_TEXT + 1 ) ) ) return;
-    snprintf( body, NOTE_TEXT + 1, "%s", text );
-    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, caption, 0, NULLHANDLE, 0, &client );
-    if( !frame ) { free( body ); return; }
-    WinSetWindowPtr( client, QWL_USER, body );
-    notes_shown++;
-    WinSetWindowPos( frame, HWND_TOP, cx - NOTE_CX - 8, 8 + ( LONG )( notes_shown - 1 ) * ( NOTE_CY + 4 ), NOTE_CX, NOTE_CY,
-                     SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER );
-    WinStartTimer( WinQueryAnchorBlock( client ), client, NOTE_TIMER, NOTE_SHOWN_MS );
+    if( notes_queued++ == 0 ) WinPostMsg( hwnd_shell, WM_SHOW_NOTES, 0, 0 );
 }
 
 /* Every call and signal waiting on the bus, carried out. */
@@ -383,6 +401,10 @@ static const char *join_bus( void )
 
 static MRESULT EXPENTRY shell_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    if( msg == WM_SHOW_NOTES ) {
+        show_notes();
+        return( 0 );
+    }
     if( msg == WM_WRPBUS ) {
         /* Only reads what the bus holds: a posted one does nothing else. */
         serve_bus();

@@ -120,8 +120,10 @@ static int bus_checks( int package )
     org_warpine_Shell_OpenObject_BusArgs in;
     APIRET  rc;
     check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
-    check( "Notifications.Notify", org_warpine_Notifications_BusCall_Notify( bus, NOTE_NAME, NOTE_PATH, 0, "Shell test",
-                                                                               package ? "from a package" : "from a program" ) == NO_ERROR );
+    rc = org_warpine_Notifications_BusCall_Notify( bus, NOTE_NAME, NOTE_PATH, 0, "Shell test",
+                                                   package ? "from a package" : "from a program" );
+    check( "Notifications.Notify", rc == NO_ERROR );
+    if( rc != NO_ERROR ) printf( "wps_shell_test: Notify gave %lu\n", rc );
     if( !package ) {
         check( "Shell.OpenObject of the desktop",
                org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", &opened ) == NO_ERROR );
