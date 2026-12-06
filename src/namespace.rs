@@ -118,7 +118,9 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 /// link to the bus the broker made for the package, is passed to it
 /// (`WARPINE_BUS_FD`): inside a network namespace of its own the broker's
 /// abstract address is out of reach.
-pub fn run_inside(plan: &Plan, link: Option<std::os::fd::OwnedFd>) -> std::io::Result<i32> {
+/// `started` is told the child's process ID once it runs, before this
+/// waits (the anchor registers its namespace then, step 2).
+pub fn run_inside(plan: &Plan, link: Option<std::os::fd::OwnedFd>, started: impl FnOnce(u32)) -> std::io::Result<i32> {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let prepared = prepare(plan);
@@ -137,7 +139,10 @@ pub fn run_inside(plan: &Plan, link: Option<std::os::fd::OwnedFd>) -> std::io::R
             enter(&prepared)
         });
     }
-    let status = cmd.status()?;
+    let mut child = cmd.spawn()?;
+    drop(link);
+    started(child.id());
+    let status = child.wait()?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
 

@@ -966,7 +966,19 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         let plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network);
         let link = loader.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())
             .and_then(|l| l.new_link().map_err(|e| log::warn!("no bus link for the namespace: {e}")).ok());
-        match namespace::run_inside(&plan, link) {
+        // Its namespace registered with the broker as the package's (step
+        // 2), so any process of it that reaches the broker is the package's.
+        let anchor = loader.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost());
+        let register = |pid: u32| if let Some(link) = &anchor {
+            let outcome = match std::fs::File::open(format!("/proc/{pid}/ns/mnt")) {
+                Ok(ns) => link.register_namespace(std::os::fd::AsFd::as_fd(&ns)),
+                Err(e) => { log::warn!("the package's namespace cannot be read: {e}"); return; }
+            };
+            if outcome != bus::client::Outcome::Done(bus::proto::DONE_OK) {
+                log::warn!("the bus did not take the package's namespace: {outcome:?}");
+            }
+        };
+        match namespace::run_inside(&plan, link, register) {
             Ok(code) => std::process::exit(code),
             Err(e) => log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id),
         }

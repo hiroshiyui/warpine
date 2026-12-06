@@ -1193,6 +1193,8 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
         return;
     }
     assert_eq!(out, "proc_test: pathinfo C:\\OTHER\\B.TXT 2", "beside its grant: not there\n{err}");
+    // Its namespace registered with the bus as the package's (step 2).
+    assert!(!err.contains("did not take the package's namespace") && !err.contains("namespace cannot be read"), "{err}");
     assert_eq!(info("on", "C:\\OTHER").0, "proc_test: pathinfo C:\\OTHER 2");
     assert_eq!(info("on", "C:\\DOCS\\A.TXT").0, "proc_test: pathinfo C:\\DOCS\\A.TXT 0", "its grant");
     assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");
@@ -3531,6 +3533,38 @@ fn programs_talk_over_the_session_bus() {
         let out = run(&client, "pkgcall").wait_with_output().expect("pkgcall");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "a package's call ({compiler}):\n{text}");
+        // ADR-0169 step 2: a process in a mount namespace nobody
+        // registered (made by unshare(1), user and mount namespaces) is
+        // refused by the broker the service outside keeps running.
+        let unshare_works = Command::new("unshare").args(["--user", "--map-current-user", "--mount", "true"])
+            .status().is_ok_and(|s| s.success());
+        if unshare_works {
+            wait_for_broker_to_stop(&services);
+            let mut service = run(&dir.path().join("bus_test.exe"), "serve");
+            let up = (0..150).any(|_| {
+                if services.join("bus.address").exists() { return true; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                false
+            });
+            assert!(up, "the service's broker did not start ({compiler})");
+            let out = Command::new("unshare").args(["--user", "--map-current-user", "--mount", "--"])
+                .arg("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe")).arg("nsprobe")
+                .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+                .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+                .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error").stdin(Stdio::null())
+                .output().expect("unshare");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL") && text.contains("bus_test: done 1/1"), "nsprobe ({compiler}):\n{text}{}",
+                    String::from_utf8_lossy(&out.stderr));
+            // The service still serves: a call from outside ends it.
+            let out = run(&dir.path().join("bus_test.exe"), "activate").wait_with_output().expect("activate");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "after nsprobe ({compiler}):\n{text}");
+            assert!(service.wait().expect("the service").success());
+        } else {
+            assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "unshare(1) cannot make namespaces here");
+            eprintln!("skipping the namespace probe: unshare(1) cannot make namespaces here");
+        }
         // A provider that ends at its first start while the call waits
         // (LAUNCH_ENDED): the broker has its launcher start it again.
         let late = dir.path().join("late");

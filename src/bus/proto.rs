@@ -146,6 +146,11 @@ pub enum ClientMsg {
     /// answered with `Caller`, or `Done` with an error code. Only for a
     /// client outside packages (Warpine's own services).
     QueryCaller { serial: u32, call: u32 },
+    /// From a package's anchor (ADR-0169 step 2): the mount namespace whose
+    /// descriptor comes with this message, its package's process's, is
+    /// this client's package: every connection from it gets this client's
+    /// policy. Answered with `Done`.
+    RegisterNamespace { serial: u32 },
 }
 
 /// From the broker to a client.
@@ -222,6 +227,7 @@ mod tag {
     pub const ERROR: u8 = 9;
     pub const NEW_LINK: u8 = 10;
     pub const QUERY_CALLER: u8 = 11;
+    pub const REGISTER_NAMESPACE: u8 = 12;
     pub const WELCOME: u8 = 101;
     pub const DONE: u8 = 102;
     pub const DELIVER: u8 = 103;
@@ -333,6 +339,7 @@ impl ClientMsg {
             ClientMsg::Error { call, name, text } => { w = Writer::new(tag::ERROR); w.u32(*call); w.text(name); w.text(text); }
             ClientMsg::NewLink { serial } => { w = Writer::new(tag::NEW_LINK); w.u32(*serial); }
             ClientMsg::QueryCaller { serial, call } => { w = Writer::new(tag::QUERY_CALLER); w.u32(*serial); w.u32(*call); }
+            ClientMsg::RegisterNamespace { serial } => { w = Writer::new(tag::REGISTER_NAMESPACE); w.u32(*serial); }
         }
         w.0
     }
@@ -368,6 +375,7 @@ impl ClientMsg {
             tag::ERROR => ClientMsg::Error { call: r.u32()?, name: r.name()?, text: r.text(MAX_ERROR_TEXT)? },
             tag::NEW_LINK => ClientMsg::NewLink { serial: r.u32()? },
             tag::QUERY_CALLER => ClientMsg::QueryCaller { serial: r.u32()?, call: r.u32()? },
+            tag::REGISTER_NAMESPACE => ClientMsg::RegisterNamespace { serial: r.u32()? },
             _ => return Err(DecodeError("an unknown message")),
         };
         r.end()?;
@@ -495,7 +503,8 @@ mod tests {
                   ClientMsg::Reply { call: 9, args: args.clone() },
                   ClientMsg::Error { call: 9, name: "org.x.Failed".into(), text: "why".into() },
                   ClientMsg::NewLink { serial: 11 },
-                  ClientMsg::QueryCaller { serial: 12, call: 9 }] {
+                  ClientMsg::QueryCaller { serial: 12, call: 9 },
+                  ClientMsg::RegisterNamespace { serial: 13 }] {
             assert_eq!(ClientMsg::decode(&m.encode()), Ok(m));
         }
         let c = ServerMsg::Caller { serial: 12, package: "org.example.app".into(),

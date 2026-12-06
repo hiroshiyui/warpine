@@ -31,7 +31,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
-use super::broker::{Broker, ClientId, Effects};
+use super::broker::{Broker, ClientId, Effects, Namespace};
 use super::proto::{ClientMsg, LaunchMsg};
 use crate::desktop::transport::{Conn, Listener, own_uid};
 
@@ -51,7 +51,9 @@ type Out = (Vec<u8>, Option<std::os::fd::OwnedFd>);
 
 enum Event {
     Connected(ClientId, Arc<Conn>, SyncSender<Out>),
-    Message(ClientId, ClientMsg),
+    /// A message, and the mount namespace whose descriptor came with it
+    /// (`Hello`, `RegisterNamespace`; ADR-0169 step 2).
+    Message(ClientId, ClientMsg, Option<Namespace>),
     Gone(ClientId),
     /// The launcher answered a start.
     Launched(String, u32),
@@ -107,12 +109,21 @@ fn spawn_client(conn: Conn, id: ClientId, tx: &Sender<Event>) -> (Arc<Conn>, Syn
     let reader = conn.clone();
     let _ = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
         loop {
+            // Only `Hello` and `RegisterNamespace` carry a descriptor: a
+            // mount namespace's (ADR-0169 step 2).
             let msg = match reader.recv() {
-                Ok(Some((packet, None))) => ClientMsg::decode(&packet).ok(),
+                Ok(Some((packet, fd))) => ClientMsg::decode(&packet).ok().and_then(|m| match (&m, fd) {
+                    (_, None) => Some((m, None)),
+                    (ClientMsg::Hello { .. } | ClientMsg::RegisterNamespace { .. }, Some(fd)) => {
+                        let ns = namespace_of_fd(&fd);
+                        Some((m, ns))
+                    }
+                    _ => None,
+                }),
                 _ => None,
             };
             match msg {
-                Some(m) => if reader_tx.send(Event::Message(id, m)).is_err() { return; },
+                Some((m, ns)) => if reader_tx.send(Event::Message(id, m, ns)).is_err() { return; },
                 None => { let _ = reader_tx.send(Event::Gone(id)); return; }
             }
         }
@@ -142,8 +153,35 @@ struct Peer {
     out: SyncSender<Out>,
 }
 
+/// `NS_GET_NSTYPE` (`_IO(0xb7, 0x3)`): a namespace descriptor's kind.
+const NS_GET_NSTYPE: libc::c_ulong = 0xb703;
+
+/// The mount namespace a descriptor names (ADR-0169 step 2): its device
+/// and inode, when it is a mount namespace's (`NS_GET_NSTYPE`). A client
+/// sends its own (`/proc/self/ns/mnt`); a process can send only one it
+/// may open, which Landlock limits to its own domain's processes, so a
+/// package's cannot show the broker's namespace.
+pub fn namespace_of_fd(fd: &std::os::fd::OwnedFd) -> Option<Namespace> {
+    use std::os::fd::AsRawFd;
+    // SAFETY: an ioctl without argument on an open descriptor; fstat
+    // writes one stat into `st`.
+    unsafe {
+        if libc::ioctl(fd.as_raw_fd(), NS_GET_NSTYPE as _) != libc::CLONE_NEWNS { return None; }
+        let mut st: libc::stat = std::mem::zeroed();
+        if libc::fstat(fd.as_raw_fd(), &mut st) != 0 { return None; }
+        Some((st.st_dev, st.st_ino))
+    }
+}
+
+/// The mount namespace of process `pid`, by a descriptor of it.
+pub fn namespace_of(pid: u32) -> Option<Namespace> {
+    let file = std::fs::File::open(format!("/proc/{pid}/ns/mnt")).ok()?;
+    namespace_of_fd(&file.into())
+}
+
 fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64, launcher: Option<&Conn>) {
     let mut broker = if launcher.is_some() { Broker::with_launcher() } else { Broker::new() };
+    if let Some(own) = namespace_of(std::process::id()) { broker.set_own_namespace(own); }
     let mut peers: HashMap<ClientId, Peer> = HashMap::new();
     let mut idle_since = Some(Instant::now());
     loop {
@@ -160,7 +198,7 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::at
                 peers.insert(id, Peer { conn, out });
             }
             // A link for a process the client starts (ADR-0167 amendment).
-            Some(Event::Message(id, ClientMsg::NewLink { serial })) => {
+            Some(Event::Message(id, ClientMsg::NewLink { serial }, _)) => {
                 let link = (peers.len() < MAX_CLIENTS).then(Conn::pair).and_then(Result::ok);
                 let code = match link {
                     Some((ours, theirs)) => {
@@ -181,7 +219,16 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::at
                     fx.send.push((id, super::proto::ServerMsg::Done { serial, code }));
                 }
             }
-            Some(Event::Message(id, m)) => fx = broker.handle(id, m),
+            // A package's anchor registers its process's namespace, by a
+            // descriptor of it (ADR-0169 step 2).
+            Some(Event::Message(id, ClientMsg::RegisterNamespace { serial }, ns)) => {
+                let code = ns.map_or(super::proto::DONE_INVALID, |ns| broker.register(id, ns));
+                fx.send.push((id, super::proto::ServerMsg::Done { serial, code }));
+            }
+            Some(Event::Message(id, m, ns)) => {
+                if matches!(m, ClientMsg::Hello { .. }) { broker.set_namespace(id, ns); }
+                fx = broker.handle(id, m);
+            }
             Some(Event::Gone(id)) => {
                 peers.remove(&id);
                 fx = broker.gone(id);
@@ -248,4 +295,21 @@ fn stop(dir: &Path, rx: &Receiver<Event>) -> bool {
     let _ = std::fs::remove_file(dir.join(ADDRESS_NAME));
     let _ = std::fs::remove_file(dir.join(LOCK_NAME));
     true
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_mount_namespace_is_read_from_its_descriptor() {
+        let me = std::process::id();
+        let own = namespace_of(me).expect("this process's namespace");
+        assert_eq!(namespace_of(u32::MAX), None);
+        // A descriptor of something else is no mount namespace.
+        let file: std::os::fd::OwnedFd = std::fs::File::open("/proc/self/ns/net").unwrap().into();
+        assert_eq!(namespace_of_fd(&file), None);
+        let file: std::os::fd::OwnedFd = std::fs::File::open("/proc/self/ns/mnt").unwrap().into();
+        assert_eq!(namespace_of_fd(&file), Some(own));
+    }
 }

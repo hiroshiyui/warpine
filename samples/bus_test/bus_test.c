@@ -32,6 +32,9 @@
  * (ADR-0167 step 2): the broker's launcher starts it for the package,
  * which may start no provider itself.
  *
+ * "bus_test nsprobe", run in a mount namespace of its own while the
+ * session's broker runs (ADR-0169 step 2): the broker refuses it.
+ *
  * "bus_test relaunch", with LATE.WAP installed (its program this one as
  * LATESVC.EXE, providing org.example.late): the provider's first start
  * ends at once, and the broker has it started again for the waiting
@@ -292,6 +295,12 @@ int main( int argc, char *argv[] )
     if( ends_with( argv[ 0 ], "LATESVC.EXE" ) || ends_with( argv[ 0 ], "LATE.WAP" ) ) return late_serve();
     if( argc > 1 && strcmp( argv[ 1 ], "serve" ) == 0 ) return serve( 0, NAME );
     if( argc > 1 && strcmp( argv[ 1 ], "relaunch" ) == 0 ) return relaunch();
+    if( argc > 1 && strcmp( argv[ 1 ], "nsprobe" ) == 0 ) {
+        /* Run in a mount namespace nobody registered (ADR-0169 step 2). */
+        check( "the bus refuses a process of a namespace nobody registered", WrpBusOpen( &bus ) != NO_ERROR );
+        printf( "bus_test: done %d/%d\n", passed, total );
+        return( passed == total ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[ 1 ], "probe" ) == 0 ) return probe();
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) return package_checks();
     if( argc > 1 && strcmp( argv[ 1 ], "settings" ) == 0 ) return settings();

@@ -198,7 +198,11 @@ impl BusLink {
     /// Say hello on `conn` and start reading.
     pub fn handshake(conn: Conn, policy: Option<Policy>) -> std::io::Result<Arc<BusLink>> {
         let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
-        conn.send(&ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy }.encode(), None)?;
+        // With a descriptor of this process's mount namespace: the broker
+        // knows its peers by it (ADR-0169 step 2).
+        let namespace = std::fs::File::open("/proc/self/ns/mnt").ok();
+        conn.send(&ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy }.encode(),
+                  namespace.as_ref().map(std::os::fd::AsFd::as_fd))?;
         conn.set_recv_timeout(Some(START_TIMEOUT))?;
         let (packet, _) = conn.recv()?.ok_or_else(|| bad("the bus closed the connection"))?;
         let ServerMsg::Welcome { unique, activates, .. } = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
@@ -271,10 +275,16 @@ impl BusLink {
     /// Send `msg` built with a new serial and wait up to `timeout` for its
     /// outcome.
     fn exchange(&self, make: impl FnOnce(u32) -> ClientMsg, timeout: Duration, stop: Stop) -> Outcome {
+        self.exchange_with(make, None, timeout, stop)
+    }
+
+    /// [`Self::exchange`], with a descriptor sent along.
+    fn exchange_with(&self, make: impl FnOnce(u32) -> ClientMsg, fd: Option<std::os::fd::BorrowedFd<'_>>, timeout: Duration,
+                     stop: Stop) -> Outcome {
         let serial = self.serial();
         let (lock, cond) = &*self.state;
         lock.lock_or_recover().waiting.insert(serial);
-        if self.lost() || self.conn.send(&make(serial).encode(), None).is_err() {
+        if self.lost() || self.conn.send(&make(serial).encode(), fd).is_err() {
             lock.lock_or_recover().waiting.remove(&serial);
             return Outcome::Lost;
         }
@@ -323,6 +333,12 @@ impl BusLink {
             Outcome::Caller { package, grants } => Ok((package, grants)),
             o => Err(Box::new(o)),
         }
+    }
+
+    /// Register the mount namespace `namespace` (a descriptor of it, the
+    /// package's process's) as this link's package (ADR-0169 step 2).
+    pub fn register_namespace(&self, namespace: std::os::fd::BorrowedFd<'_>) -> Outcome {
+        self.exchange_with(|serial| ClientMsg::RegisterNamespace { serial }, Some(namespace), REQUEST_TIMEOUT, &never)
     }
 
     /// A request answered by `Done`: its code, or the outcome that stood in.

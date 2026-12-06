@@ -70,7 +70,17 @@ struct Client {
     /// policy is that client's, and its one `Hello` is answered without
     /// being read (ADR-0167 amendment).
     adopted: bool,
+    /// The mount namespace of the process that connected (ADR-0169 step
+    /// 2), when the server could read it; `None` for a link the broker
+    /// made.
+    namespace: Option<Namespace>,
 }
+
+/// A mount namespace: the device and inode of `/proc/<pid>/ns/mnt`.
+pub type Namespace = (u64, u64);
+
+/// The most namespaces one client registers.
+const MAX_NAMESPACES: usize = 16;
 
 /// A call held while its destination's provider starts.
 #[derive(Debug)]
@@ -117,6 +127,13 @@ pub struct Broker {
     held: Vec<Held>,
     /// The names the launcher was asked to start and has not answered.
     starting: HashSet<String>,
+    /// The broker's own mount namespace (ADR-0169 step 2): its peers'
+    /// there are programs outside packages; `None` turns the check off
+    /// (it could not be read, or unit tests).
+    own_namespace: Option<Namespace>,
+    /// Packages' namespaces, registered by their anchors: who registered
+    /// each, with the policy its connections get.
+    registered: HashMap<Namespace, (ClientId, Policy)>,
 }
 
 /// Whether `name` matches `pattern`: the same name, or `prefix.*` and a
@@ -195,9 +212,59 @@ impl Broker {
 
     /// A client connected; it is heard once it says `Hello`.
     pub fn connect(&mut self, id: ClientId) {
+        self.connect_from(id, None);
+    }
+
+    /// A client connected from a process in mount namespace `namespace`
+    /// (ADR-0169 step 2): at its `Hello`, the broker's own namespace is a
+    /// program outside packages, a registered one that package whatever
+    /// its `Hello` says, and any other is dropped.
+    pub fn connect_from(&mut self, id: ClientId, namespace: Option<Namespace>) {
         self.next_unique += 1;
         let unique = format!(":{}", self.next_unique);
-        self.clients.insert(id, Client { unique, names: HashSet::new(), subscriptions: Vec::new(), hello: None, adopted: false });
+        self.clients.insert(id, Client { unique, names: HashSet::new(), subscriptions: Vec::new(), hello: None, adopted: false,
+                                         namespace });
+    }
+
+    /// The mount namespace client `id` showed with its `Hello` (a
+    /// descriptor of it, ADR-0169 step 2), before the `Hello` is handled.
+    pub fn set_namespace(&mut self, id: ClientId, namespace: Option<Namespace>) {
+        if let Some(c) = self.clients.get_mut(&id) && c.hello.is_none() { c.namespace = namespace; }
+    }
+
+    /// Know the broker's own mount namespace, which turns on the peers'
+    /// check.
+    pub fn set_own_namespace(&mut self, namespace: Namespace) {
+        self.own_namespace = Some(namespace);
+    }
+
+    /// Client `id`, a package's anchor, registers `namespace`, its child's
+    /// (the server checked the parentage): connections from it get its
+    /// policy. `Done`'s code: refused to a program outside packages, for
+    /// the broker's own namespace or one another client holds, past
+    /// [`MAX_NAMESPACES`].
+    pub fn register(&mut self, id: ClientId, namespace: Namespace) -> u32 {
+        let Some(policy) = self.policy(id).cloned() else { return proto::DONE_DENIED };
+        if Some(namespace) == self.own_namespace { return proto::DONE_INVALID; }
+        match self.registered.get(&namespace) {
+            Some((owner, _)) if *owner == id => return proto::DONE_OK,
+            Some(_) => return proto::DONE_INVALID,
+            None => {}
+        }
+        if self.registered.values().filter(|(owner, _)| *owner == id).count() >= MAX_NAMESPACES { return proto::DONE_FULL; }
+        self.registered.insert(namespace, (id, policy));
+        proto::DONE_OK
+    }
+
+    /// The policy a client's `Hello` is taken with: `Ok(None)` outside
+    /// packages; `Err(())` when it must be dropped (ADR-0169 step 2).
+    fn hello_policy(&self, namespace: Option<Namespace>, said: Option<Policy>) -> Result<Option<Policy>, ()> {
+        let Some(own) = self.own_namespace else { return Ok(said) };
+        match namespace {
+            Some(ns) if ns == own => Ok(said),
+            Some(ns) => self.registered.get(&ns).map(|(_, p)| Some(p.clone())).ok_or(()),
+            None => Err(()),
+        }
     }
 
     /// Client `id` is a link the server made for a process client `from`
@@ -275,6 +342,13 @@ impl Broker {
                     fx.drop.push(id);
                     return fx;
                 }
+                let namespace = client.namespace;
+                let Ok(policy) = self.hello_policy(namespace, policy) else {
+                    log::warn!("[bus] a client from a mount namespace nobody registered: dropped");
+                    fx.drop.push(id);
+                    return fx;
+                };
+                let client = self.clients.get_mut(&id).expect("connected");
                 client.hello = Some(policy);
                 fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone(),
                                                         activates: self.activates }));
@@ -287,7 +361,8 @@ impl Broker {
             }
             (None, _) | (Some(_), ClientMsg::Hello { .. }) => fx.drop.push(id),
             // Links are made by the server, which takes NewLink first.
-            (Some(_), ClientMsg::NewLink { serial }) => fx.send.push(done(serial, proto::DONE_INVALID)),
+            (Some(_), ClientMsg::NewLink { serial }) | (Some(_), ClientMsg::RegisterNamespace { serial, .. }) =>
+                fx.send.push(done(serial, proto::DONE_INVALID)),
             (Some(_), ClientMsg::RequestName { serial, name }) => {
                 let mut owned = None;
                 let code = if !proto::valid_bus_name(&name) { proto::DONE_INVALID }
@@ -456,6 +531,7 @@ impl Broker {
         let mut fx = Effects::default();
         let Some(c) = self.clients.remove(&id) else { return fx };
         self.held.retain(|h| h.caller != id);
+        self.registered.retain(|_, (owner, _)| *owner != id);
         for n in c.names { self.owners.remove(&n); }
         let calls: Vec<u32> = self.pending.iter().filter(|(_, p)| p.callee == id || p.caller == id).map(|(&k, _)| k).collect();
         for call in calls {
@@ -598,6 +674,34 @@ mod tests {
         let [(2, ServerMsg::Deliver(d))] = fx.send.as_slice() else { panic!("{fx:?}") };
         let fx = b.handle(2, ClientMsg::QueryCaller { serial: 12, call: d.serial });
         assert_eq!(fx.send, vec![(2, ServerMsg::Caller { serial: 12, package: String::new(), grants: proto::Grants::default() })]);
+    }
+
+    /// ADR-0169 step 2: with its own namespace known, the broker takes a
+    /// peer of that namespace at its word, gives one of a registered
+    /// namespace that package's policy whatever it says, and drops any
+    /// other; only a package registers, never the broker's own namespace
+    /// nor another's, and a registration ends with its anchor.
+    #[test]
+    fn peers_are_known_by_their_mount_namespace() {
+        const OWN: Namespace = (1, 100);
+        const PKG: Namespace = (1, 200);
+        let welcomed = |fx: &Effects| matches!(fx.send.as_slice(), [(_, ServerMsg::Welcome { .. })]);
+        let mut b = Broker::new();
+        b.set_own_namespace(OWN);
+        let say = |b: &mut Broker, id, ns, policy| { b.connect_from(id, ns); b.handle(id, ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy }) };
+        assert!(welcomed(&say(&mut b, 1, Some(OWN), None)), "a program outside packages");
+        assert!(welcomed(&say(&mut b, 2, Some(OWN), package("org.example.app", &[], &[]))), "a package's anchor");
+        assert_eq!(say(&mut b, 3, Some(PKG), None).drop, vec![3], "a namespace nobody registered");
+        assert_eq!(say(&mut b, 4, None, None).drop, vec![4], "a peer whose namespace could not be read");
+        assert_eq!(b.register(1, PKG), proto::DONE_DENIED, "a program outside packages registers nothing");
+        assert_eq!(b.register(2, OWN), proto::DONE_INVALID, "never the broker's own namespace");
+        assert_eq!(b.register(2, PKG), proto::DONE_OK);
+        assert!(welcomed(&say(&mut b, 5, Some(PKG), None)));
+        assert_eq!(b.package_of(5), "org.example.app", "the package's, whatever its Hello said");
+        assert!(welcomed(&say(&mut b, 6, Some(OWN), package("org.example.other", &[], &[]))));
+        assert_eq!(b.register(6, PKG), proto::DONE_INVALID, "another's");
+        b.gone(2);
+        assert_eq!(say(&mut b, 7, Some(PKG), None).drop, vec![7], "the registration ended with its anchor");
     }
 
     #[test]
