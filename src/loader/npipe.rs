@@ -134,6 +134,13 @@ pub fn services_dir(session: &std::path::Path) -> PathBuf {
     PathBuf::from(name)
 }
 
+/// The session directory whose services directory is `services` (its name
+/// without [`SERVICES_SUFFIX`]).
+pub fn session_of_services_dir(services: &std::path::Path) -> Option<PathBuf> {
+    let name = services.file_name()?.to_str()?.strip_suffix(SERVICES_SUFFIX)?;
+    (!name.is_empty()).then(|| services.with_file_name(name))
+}
+
 /// [`services_dir`], made when missing (mode 0700) and checked to be a
 /// real directory of this user closed to everyone else, as the session
 /// directory is; `Err` for one that is not, or one this process may not
@@ -1414,6 +1421,8 @@ mod tests {
         let runtime = tempfile::tempdir().unwrap();
         let session = runtime.path().join("warpine-pipes-7");
         assert_eq!(services_dir(&session), runtime.path().join("warpine-pipes-7-services"));
+        assert_eq!(session_of_services_dir(&services_dir(&session)), Some(session.clone()));
+        assert_eq!(session_of_services_dir(&session), None, "not a services directory");
         let made = ensure_services_dir(&session).unwrap();
         assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
         assert_eq!(ensure_services_dir(&session).unwrap(), made, "kept when there");

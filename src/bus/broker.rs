@@ -19,6 +19,13 @@
 //!   is called only by programs outside packages and the packages its
 //!   `allow` names ([`Broker::may_own`], [`Broker::may_call`],
 //!   [`Broker::may_hear`]).
+//! - **Activation** (ADR-0167, decision 4): with a launcher, a call to a
+//!   well-known name nobody owns, from a caller that may call it, is held
+//!   (`DONE_STARTING` tells the caller), the launcher is asked to start
+//!   its provider ([`Effects::start`]), and the call is delivered once a
+//!   client owns the name, or answered "no such name" when the launcher
+//!   says nothing provides it, refuses, or [`proto::ACTIVATION_HOLD`]
+//!   passes.
 //! - **Limits:** [`MAX_NAMES`] names, [`MAX_SUBSCRIPTIONS`] subscriptions
 //!   and [`MAX_PENDING`] unanswered calls per client.
 
@@ -65,6 +72,19 @@ struct Client {
     adopted: bool,
 }
 
+/// A call held while its destination's provider starts.
+#[derive(Debug)]
+struct Held {
+    caller: ClientId,
+    serial: u32,
+    destination: String,
+    path: String,
+    interface: String,
+    member: String,
+    args: Args,
+    since: Instant,
+}
+
 #[derive(Debug)]
 struct Pending {
     caller: ClientId,
@@ -79,6 +99,8 @@ struct Pending {
 pub struct Effects {
     pub send: Vec<(ClientId, ServerMsg)>,
     pub drop: Vec<ClientId>,
+    /// Names whose provider the launcher is to start.
+    pub start: Vec<String>,
 }
 
 /// The broker's state.
@@ -89,6 +111,12 @@ pub struct Broker {
     next_unique: u64,
     pending: HashMap<u32, Pending>,
     next_call: u32,
+    /// Whether a launcher starts providers (ADR-0167 step 2).
+    activates: bool,
+    /// Calls held while their destination's provider starts.
+    held: Vec<Held>,
+    /// The names the launcher was asked to start and has not answered.
+    starting: HashSet<String>,
 }
 
 /// Whether `name` matches `pattern`: the same name, or `prefix.*` and a
@@ -107,6 +135,55 @@ fn under(id: &str, name: &str) -> bool {
 
 impl Broker {
     pub fn new() -> Broker { Broker::default() }
+
+    /// A broker whose launcher starts providers.
+    pub fn with_launcher() -> Broker { Broker { activates: true, ..Broker::default() } }
+
+    /// Whether the broker starts providers.
+    pub fn activates(&self) -> bool { self.activates }
+
+    /// The launcher is gone: the calls held answer "no such name", and no
+    /// call is held again.
+    pub fn launcher_lost(&mut self) -> Effects {
+        self.activates = false;
+        let mut fx = Effects::default();
+        self.starting.clear();
+        for h in std::mem::take(&mut self.held) {
+            fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code: proto::DONE_NO_SUCH_NAME }));
+        }
+        fx
+    }
+
+    /// The launcher answered the start of `name`'s provider: unless it
+    /// started (or runs), the calls held for `name` answer "no such name";
+    /// else they wait for it to own the name.
+    pub fn launched(&mut self, name: &str, code: u32) -> Effects {
+        let mut fx = Effects::default();
+        self.starting.remove(name);
+        if code != proto::LAUNCH_STARTED {
+            self.release_held(|h| h.destination == name, &mut fx);
+        }
+        fx
+    }
+
+    /// Answer the held calls `which` picks with "no such name".
+    fn release_held(&mut self, which: impl Fn(&Held) -> bool, fx: &mut Effects) {
+        let (gone, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(|h| which(h));
+        self.held = kept;
+        for h in gone {
+            fx.send.push((h.caller, ServerMsg::Done { serial: h.serial, code: proto::DONE_NO_SUCH_NAME }));
+        }
+    }
+
+    /// Whether `caller` may call `dest` at all, whoever owns it: its side
+    /// of [`Broker::may_call`].
+    fn may_ask(&self, caller: ClientId, dest: &str) -> bool {
+        match self.policy(caller) {
+            None => true,
+            Some(p) => !dest.starts_with(':')
+                && (p.talk.iter().any(|t| matches(t, dest)) || SAFE_FOR_PACKAGES.iter().any(|s| under(s, dest))),
+        }
+    }
 
     /// A client connected; it is heard once it says `Hello`.
     pub fn connect(&mut self, id: ClientId) {
@@ -191,17 +268,20 @@ impl Broker {
                     return fx;
                 }
                 client.hello = Some(policy);
-                fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone() }));
+                fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone(),
+                                                        activates: self.activates }));
             }
             // An adopted link's one Hello: welcomed, its policy kept.
             (Some(_), ClientMsg::Hello { version, .. }) if client.adopted && version == proto::PROTOCOL_VERSION => {
                 client.adopted = false;
-                fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone() }));
+                fx.send.push((id, ServerMsg::Welcome { version: proto::PROTOCOL_VERSION, unique: client.unique.clone(),
+                                                        activates: self.activates }));
             }
             (None, _) | (Some(_), ClientMsg::Hello { .. }) => fx.drop.push(id),
             // Links are made by the server, which takes NewLink first.
             (Some(_), ClientMsg::NewLink { serial }) => fx.send.push(done(serial, proto::DONE_INVALID)),
             (Some(_), ClientMsg::RequestName { serial, name }) => {
+                let mut owned = None;
                 let code = if !proto::valid_bus_name(&name) { proto::DONE_INVALID }
                     else if !self.may_own(id, &name) { proto::DONE_DENIED }
                     else {
@@ -211,12 +291,15 @@ impl Broker {
                             None if self.clients[&id].names.len() >= MAX_NAMES => proto::DONE_FULL,
                             None => {
                                 self.owners.insert(name.clone(), id);
-                                self.clients.get_mut(&id).expect("checked").names.insert(name);
+                                self.clients.get_mut(&id).expect("checked").names.insert(name.clone());
+                                owned = Some(name);
                                 proto::DONE_OK
                             }
                         }
                     };
                 fx.send.push(done(serial, code));
+                // The calls held for it go to their new owner now.
+                if let Some(name) = owned { self.deliver_held(&name, &mut fx); }
             }
             (Some(_), ClientMsg::ReleaseName { serial, name }) => {
                 let code = if self.owners.get(&name) == Some(&id) {
@@ -248,13 +331,25 @@ impl Broker {
                 let callee = if destination.starts_with(':') {
                     self.clients.iter().find(|(_, c)| c.unique == destination).map(|(&k, _)| k)
                 } else { self.owners.get(&destination).copied() };
+                let waiting = self.pending.values().filter(|p| p.caller == id).count()
+                    + self.held.iter().filter(|h| h.caller == id).count();
                 let code = if !proto::valid_path(&path) || !proto::valid_interface(&interface)
                     || !proto::valid_member(&member) || !args.well_formed() { Some(proto::DONE_INVALID) }
                     else {
                         match callee {
+                            // Held while the launcher starts its provider.
+                            None if self.activates && !destination.starts_with(':') && self.may_ask(id, &destination) => {
+                                if waiting >= MAX_PENDING { Some(proto::DONE_FULL) } else {
+                                    if self.starting.insert(destination.clone()) { fx.start.push(destination.clone()); }
+                                    self.held.push(Held { caller: id, serial, destination: destination.clone(), path: path.clone(),
+                                                          interface: interface.clone(), member: member.clone(), args: args.clone(),
+                                                          since: Instant::now() });
+                                    Some(proto::DONE_STARTING)
+                                }
+                            }
                             None => Some(proto::DONE_NO_SUCH_NAME),
                             Some(c) if !self.may_call(id, c, &destination) => Some(proto::DONE_DENIED),
-                            Some(_) if self.pending.values().filter(|p| p.caller == id).count() >= MAX_PENDING => Some(proto::DONE_FULL),
+                            Some(_) if waiting >= MAX_PENDING => Some(proto::DONE_FULL),
                             Some(_) => None,
                         }
                     };
@@ -310,6 +405,18 @@ impl Broker {
         fx
     }
 
+    /// Deliver the calls held for `name`, which a client owns now: each as
+    /// if just made (the callee's side of the policy checked now).
+    fn deliver_held(&mut self, name: &str, fx: &mut Effects) {
+        let (ready, kept): (Vec<Held>, Vec<Held>) = std::mem::take(&mut self.held).into_iter().partition(|h| h.destination == name);
+        self.held = kept;
+        for h in ready {
+            let more = self.handle(h.caller, ClientMsg::Call { serial: h.serial, destination: h.destination, path: h.path,
+                                                               interface: h.interface, member: h.member, args: h.args });
+            fx.send.extend(more.send);
+        }
+    }
+
     /// Client `id` answers call `call`: to its caller, if `id` is its callee.
     fn answer(&mut self, id: ClientId, call: u32, kind: Kind, error: String, args: Args, fx: &mut Effects) {
         if kind == Kind::Reply && !args.well_formed() { return; }
@@ -327,6 +434,7 @@ impl Broker {
     pub fn gone(&mut self, id: ClientId) -> Effects {
         let mut fx = Effects::default();
         let Some(c) = self.clients.remove(&id) else { return fx };
+        self.held.retain(|h| h.caller != id);
         for n in c.names { self.owners.remove(&n); }
         let calls: Vec<u32> = self.pending.iter().filter(|(_, p)| p.callee == id || p.caller == id).map(|(&k, _)| k).collect();
         for call in calls {
@@ -342,9 +450,16 @@ impl Broker {
         fx
     }
 
-    /// Forget calls unanswered for [`CALL_LIFETIME`].
-    pub fn expire(&mut self, now: Instant) {
+    /// Forget calls unanswered for [`CALL_LIFETIME`]; answer the calls
+    /// held longer than [`proto::ACTIVATION_HOLD`] with "no such name".
+    pub fn expire(&mut self, now: Instant) -> Effects {
         self.pending.retain(|_, p| now.duration_since(p.since) < CALL_LIFETIME);
+        let mut fx = Effects::default();
+        self.release_held(|h| now.duration_since(h.since) >= proto::ACTIVATION_HOLD, &mut fx);
+        // A start nobody waits for any more may be asked again.
+        let held = &self.held;
+        self.starting.retain(|n| held.iter().any(|h| &h.destination == n));
+        fx
     }
 }
 
@@ -493,4 +608,43 @@ mod tests {
         assert!(!matches("org.example.*", "org.example") && !matches("org.example.*", "org.exampleX.a"));
         assert!(matches("org.x", "org.x") && !matches("org.x", "org.x.y"));
     }
+
+    /// With a launcher, a call to a name nobody owns is held and its
+    /// provider asked for once; it reaches the provider when that owns
+    /// the name. A refused start, a package's call outside its `talk` and
+    /// a call held too long answer "no such name" or "denied".
+    #[test]
+    fn a_call_waits_for_its_provider_to_start() {
+        let mut b = Broker::with_launcher();
+        b.connect(1);
+        let fx = b.handle(1, ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy: None });
+        assert!(matches!(fx.send.as_slice(), [(1, ServerMsg::Welcome { activates: true, .. })]), "{fx:?}");
+        let fx = b.handle(1, call("org.example.calc"));
+        assert_eq!((code(&fx), fx.start.clone()), (proto::DONE_STARTING, vec!["org.example.calc".to_string()]));
+        let fx = b.handle(1, ClientMsg::Call { serial: 6, destination: "org.example.calc".into(), path: "/".into(),
+                                               interface: "org.example.Calc".into(), member: "Twice".into(), args: long(1) });
+        assert!(fx.start.is_empty(), "asked for once");
+        assert!(b.launched("org.example.calc", proto::LAUNCH_STARTED).send.is_empty(), "still held");
+        hello(&mut b, 2, None);
+        let fx = b.handle(2, ClientMsg::RequestName { serial: 1, name: "org.example.calc".into() });
+        let delivered: Vec<u32> = fx.send.iter().filter_map(|(to, m)| match m {
+            ServerMsg::Deliver(d) if *to == 2 && d.kind == Kind::Call => Some(d.serial), _ => None }).collect();
+        assert_eq!(delivered.len(), 2, "both held calls reach the new owner: {fx:?}");
+        // Nothing provides it.
+        let fx = b.handle(1, call("org.example.none"));
+        assert_eq!(code(&fx), proto::DONE_STARTING);
+        assert_eq!(code(&b.launched("org.example.none", proto::LAUNCH_NONE)), proto::DONE_NO_SUCH_NAME);
+        // A package may not ask for a name outside its talk.
+        hello(&mut b, 3, package("org.example.pkg", &["org.example.calc2"], &[]));
+        let fx = b.handle(3, call("org.example.other"));
+        assert_eq!((code(&fx), fx.start.len()), (proto::DONE_NO_SUCH_NAME, 0));
+        let fx = b.handle(3, call("org.example.calc2"));
+        assert_eq!((code(&fx), fx.start.len()), (proto::DONE_STARTING, 1), "a package's call starts a provider");
+        assert_eq!(code(&b.expire(Instant::now() + proto::ACTIVATION_HOLD)), proto::DONE_NO_SUCH_NAME, "held too long");
+        // The launcher gone: nothing is held any more.
+        assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_STARTING);
+        assert_eq!(code(&b.launcher_lost()), proto::DONE_NO_SUCH_NAME);
+        assert_eq!(code(&b.handle(1, call("org.example.x"))), proto::DONE_NO_SUCH_NAME);
+    }
+
 }

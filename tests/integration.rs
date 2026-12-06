@@ -3321,12 +3321,14 @@ fn programs_talk_over_the_session_bus() {
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
         assert!(text.contains("bus_test: done 17/17"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
-        // The broker ends on its own, its socket gone (within its idle
-        // grace and a little more).
-        let session = std::fs::read_dir(dir.path()).unwrap().flatten()
-            .find(|e| e.file_name().to_string_lossy().starts_with("warpine-pipes-")).map(|e| e.path()).expect("the session");
+        // The broker ends on its own within its idle grace; its address
+        // file is in the session's services directory
+        // (ADR-0167 amendment), `warpine-pipes-<uid>-services`, and goes
+        // when the broker stops.
+        let uid = { use std::os::unix::fs::MetadataExt; std::fs::metadata(dir.path()).unwrap().uid() };
+        let services = dir.path().join(format!("warpine-pipes-{uid}-services"));
         let gone = (0..150).any(|_| {
-            if !session.join("bus.sock").exists() { return true; }
+            if !services.join("bus.address").exists() { return true; }
             std::thread::sleep(std::time::Duration::from_millis(100));
             false
         });
@@ -3346,7 +3348,8 @@ fn programs_talk_over_the_session_bus() {
         let tools = dir.path().join("warpine/drive_c/TOOLS");
         std::fs::create_dir_all(&tools).unwrap();
         std::fs::copy(dir.path().join("bus_test.exe"), tools.join("BUS_TEST.EXE")).unwrap();
-        let run = |what: &std::path::Path, arg: &str| Command::new("timeout").arg("60").arg(warpine()).arg(what).arg(arg)
+        let run_env = |what: &std::path::Path, arg: &str, (var, value): (&str, &str)| Command::new("timeout").arg("60").arg(warpine()).arg(what).arg(arg)
+            .env(var, value)
             .env("WARPINE_HEADLESS", "1")
             // bus_test imports PMWIN (its `settings` mode), so it is a PM
             // program with a desktop server: never the user's display.
@@ -3359,6 +3362,17 @@ fn programs_talk_over_the_session_bus() {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .spawn().expect("run warpine");
+        let run = |what: &std::path::Path, arg: &str| run_env(what, arg, ("WARPINE_BUS_LAUNCHER", "on"));
+        // Wait until the session's broker stopped (its address file gone),
+        // so the next client starts a new one.
+        let wait_for_broker_to_stop = |services: &std::path::Path| {
+            let gone = (0..150).any(|_| {
+                if !services.join("bus.address").exists() { return true; }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                false
+            });
+            assert!(gone, "the broker did not stop");
+        };
         let mut service = run(&dir.path().join("bus_test.exe"), "serve");
         let out = run(&client, "package").wait_with_output().expect("the package");
         let text = String::from_utf8_lossy(&out.stdout);
@@ -3366,7 +3380,7 @@ fn programs_talk_over_the_session_bus() {
         assert!(text.contains("bus_test: done 8/8"), "{compiler}:\n{text}");
         assert!(service.wait().expect("the service").success(), "the service ended badly ({compiler})");
         let gone = (0..150).any(|_| {
-            if !session.join("bus.sock").exists() { return true; }
+            if !services.join("bus.address").exists() { return true; }
             std::thread::sleep(std::time::Duration::from_millis(100));
             false
         });
@@ -3395,7 +3409,8 @@ fn programs_talk_over_the_session_bus() {
         std::fs::create_dir_all(&svc).unwrap();
         std::fs::copy(dir.path().join("bus_test.exe"), svc.join("CALCSVC.EXE")).unwrap();
         std::fs::write(svc.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.calc\"\nname = \"Calculator service\"\n\
-            version = \"1\"\nprogram = \"CALCSVC.EXE\"\n[bus]\nprovides = [\"org.example.calc\"]\n").unwrap();
+            version = \"1\"\nprogram = \"CALCSVC.EXE\"\n[bus]\nprovides = [\"org.example.calc\"]\n\
+            allow = [\"org.example.client\"]\n").unwrap();
         let apps = dir.path().join("warpine/drive_c/WARPINE/APPS");
         std::fs::create_dir_all(&apps).unwrap();
         let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&svc).arg("-o").arg(apps.join("CALC.WAP")).output().expect("wap build");
@@ -3403,6 +3418,18 @@ fn programs_talk_over_the_session_bus() {
         let out = run(&dir.path().join("bus_test.exe"), "activate").wait_with_output().expect("activate");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate ({compiler}):\n{text}");
+        // The fallback, without a launcher (the next broker started so): the
+        // caller starts it.
+        wait_for_broker_to_stop(&services);
+        let out = run_env(&dir.path().join("bus_test.exe"), "activate", ("WARPINE_BUS_LAUNCHER", "off")).wait_with_output().expect("activate");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate without a launcher ({compiler}):\n{text}");
+        // ADR-0167 step 2: a package's call starts the provider through the
+        // broker's launcher (the package may start none itself).
+        wait_for_broker_to_stop(&services);
+        let out = run(&client, "pkgcall").wait_with_output().expect("pkgcall");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "a package's call ({compiler}):\n{text}");
     }
 }
 

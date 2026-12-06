@@ -89,16 +89,8 @@ pub struct BusState {
 pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
 const ACTIVATION_POLL: Duration = Duration::from_millis(100);
 /// Where installed packages are (ADR-0165, step 5).
-const APPS_DIR: &str = "C:\\WARPINE\\APPS";
-/// The services the Workplace Shell provides (step 4).
-const SHELL_SERVICES: [&str; 2] = ["org.warpine.Shell", "org.warpine.Notifications"];
-/// The most packages looked at for a provider.
-const MAX_PROVIDER_SCAN: usize = 256;
+use crate::bus::launcher::APPS_DIR;
 
-/// Whether `file` is a package by its name (`.WAP`, any case).
-fn is_package_file(file: &str) -> bool {
-    file.len() > 4 && file.is_char_boundary(file.len() - 4) && file[file.len() - 4..].eq_ignore_ascii_case(".wap")
-}
 
 /// The C layout of `t` in the SDK's i386 compilers: size and alignment.
 fn c_layout(t: &Type) -> (u32, u32) {
@@ -277,25 +269,8 @@ impl super::Loader {
     /// Workplace Shell for its services, else the first installed package
     /// (by file name) whose manifest's `[bus] provides` lists it.
     fn bus_provider(&self, name: &str) -> Option<String> {
-        if SHELL_SERVICES.contains(&name) { return Some(super::pmwp_objects::SHELL_PROGRAM.to_string()); }
-        let dir = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(APPS_DIR)?;
-        let mut files: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten()
-            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-            .filter_map(|e| e.file_name().into_string().ok())
-            .filter(|f| is_package_file(f) && !f.contains(['\\', ';']))
-            .take(MAX_PROVIDER_SCAN).collect();
-        files.sort();
-        // Read on the host, without the drives' lock, at most a package's
-        // largest size each.
-        files.into_iter().find(|f| {
-            use std::io::Read;
-            let max = crate::wap::zip::MAX_TOTAL_SIZE;
-            let mut data = Vec::new();
-            let read = std::fs::File::open(dir.join(f)).and_then(|h| h.take(max + 1).read_to_end(&mut data));
-            read.is_ok() && data.len() as u64 <= max
-                && super::vfs_package::PackageBackend::new(data).ok().and_then(|p| p.manifest().ok())
-                    .is_some_and(|m| m.bus.provides.iter().any(|p| p == name))
-        }).map(|f| format!("{APPS_DIR}\\{f}"))
+        let apps = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(APPS_DIR);
+        crate::bus::launcher::provider_in(apps.as_deref(), name)
     }
 
     /// Start `program` for activation, unless the one started before
@@ -576,7 +551,9 @@ impl super::Loader {
         let wait = if timeout == 0 { DEFAULT_CALL_TIMEOUT } else { Duration::from_millis(u64::from(timeout)).min(MAX_CALL_TIMEOUT) };
         let to = crate::bus::client::Target { destination: dest, path, interface: iface, member };
         // Activation: only a program outside packages starts a provider.
-        let may_activate = !to.destination.starts_with(':') && self.shared.bus.lock_or_recover().policy.is_none()
+        // With a launcher the broker does it (ADR-0167 step 2); this is the
+        // fallback.
+        let may_activate = !link.activates && !to.destination.starts_with(':') && self.shared.bus.lock_or_recover().policy.is_none()
             && !super::inherit::guest_read_only();
         let mut deadline = None;
         let outcome = loop {
@@ -779,8 +756,8 @@ mod tests {
     /// provides what its manifest says, found by its file name.
     #[test]
     fn providers_are_the_shell_or_a_package() {
-        assert!(is_package_file("CALC.WAP") && is_package_file("calc.wap") && !is_package_file(".wap") && !is_package_file("CALC.EXE"));
-        assert!(!is_package_file("é.wa"));
+        assert!(crate::bus::launcher::is_package_file("CALC.WAP") && crate::bus::launcher::is_package_file("calc.wap") && !crate::bus::launcher::is_package_file(".wap") && !crate::bus::launcher::is_package_file("CALC.EXE"));
+        assert!(!crate::bus::launcher::is_package_file("é.wa"));
         let l = Loader::new_mock();
         assert_eq!(l.bus_provider("org.warpine.Shell").as_deref(), Some(super::super::pmwp_objects::SHELL_PROGRAM));
         assert_eq!(l.bus_provider("org.warpine.Notifications").as_deref(), Some(super::super::pmwp_objects::SHELL_PROGRAM));

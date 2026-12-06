@@ -25,7 +25,12 @@
  *
  * "bus_test activate" (step 5), with a package providing org.example.calc
  * installed in C:\WARPINE\APPS (its program this one as CALCSVC.EXE):
- * the call starts it. */
+ * the call starts it.
+ *
+ * "bus_test pkgcall", run from a package whose [bus] talks to
+ * org.example.calc, with that provider installed and not running
+ * (ADR-0167 step 2): the broker's launcher starts it for the package,
+ * which may start no provider itself. */
 #define INCL_DOS
 #include <os2.h>
 #include <som.h>
@@ -195,6 +200,28 @@ static int activate( void )
     return( passed == total ? 0 : 1 );
 }
 
+/* A package's call (ADR-0167 step 2): the broker holds it and its
+ * launcher starts the provider, which a package's process cannot. */
+static int package_call( void )
+{
+    HBUS bus;
+    any  args, result;
+    long n = 21;
+    check( "the package's process opens the bus", WrpBusOpen( &bus ) == NO_ERROR );
+    args._type = TC_long;
+    args._value = &n;
+    check( "its call starts the provider through the broker, and is answered",
+           WrpBusCall( bus, NAME, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == NO_ERROR
+           && *( long * )result._value == 42 );
+    WrpBusFreeAny( &result );
+    check( "it ends the service", WrpBusCall( bus, NAME, PATH, IFACE, "Quit", NULL, NULL, 0, NULL, 0 ) == NO_ERROR );
+    check( "a name outside its talk is not found, and starts nothing",
+           WrpBusCall( bus, "org.example.nobody", PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == ERROR_FILE_NOT_FOUND );
+    WrpBusClose( bus );
+    printf( "bus_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 static int ends_with( const char *s, const char *tail )
 {
     size_t n = strlen( s ), t = strlen( tail );
@@ -224,6 +251,7 @@ int main( int argc, char *argv[] )
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) return package_checks();
     if( argc > 1 && strcmp( argv[ 1 ], "settings" ) == 0 ) return settings();
     if( argc > 1 && strcmp( argv[ 1 ], "activate" ) == 0 ) return activate();
+    if( argc > 1 && strcmp( argv[ 1 ], "pkgcall" ) == 0 ) return package_call();
 
     check( "WrpBusOpen opens the session's bus", WrpBusOpen( &bus ) == NO_ERROR );
     check( "a second open gives the same handle", ( { HBUS b2 = 0; WrpBusOpen( &b2 ) == NO_ERROR && b2 == bus; } ) );

@@ -625,7 +625,7 @@ pub fn inherited_bus_link() -> Option<std::os::fd::OwnedFd> {
 
 /// The descriptor a `LINK_FD_ENV` value names, when it names `parent` as
 /// the process that passed it, and not a standard handle.
-fn inherited_link_fd(text: &str, parent: u32) -> Option<i32> {
+pub(crate) fn inherited_link_fd(text: &str, parent: u32) -> Option<i32> {
     let (fd, from) = text.split_once(':')?;
     let (fd, from): (i32, u32) = (fd.parse().ok()?, from.parse().ok()?);
     (fd >= 3 && from == parent).then_some(fd)

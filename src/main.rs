@@ -283,13 +283,31 @@ fn main() {
             eprintln!("{} needs the session directory", bus::client::SERVER_SWITCH);
             std::process::exit(1);
         };
+        // Its end of the launcher's pair, if the starter started one.
+        let launcher = bus::launcher::inherited_end();
         sandbox::confine_process(&[], None, syscall_filter::Role::BusServer);
         sandbox::filter_network(syscall_filter::Network::None);
         let Some(address) = args.get(3) else {
             eprintln!("{} needs the bus's address", bus::client::SERVER_SWITCH);
             std::process::exit(1);
         };
-        std::process::exit(bus::server::run(std::path::Path::new(dir), address));
+        std::process::exit(bus::server::run(std::path::Path::new(dir), address, launcher));
+    }
+
+    // The session's launcher (ADR-0167 step 2), started with the broker:
+    // `warpine --bus-launcher <services dir>`. It starts the providers the
+    // broker asks for on their private pair, and nothing else. Unconfined:
+    // what it starts needs /dev/kvm and the drives, and confines itself.
+    if args[1] == bus::launcher::LAUNCHER_SWITCH {
+        let (Some(dir), Some(conn)) = (args.get(2), bus::launcher::inherited_end()) else {
+            eprintln!("{} needs the services directory and the broker's pair", bus::launcher::LAUNCHER_SWITCH);
+            std::process::exit(1);
+        };
+        let Some(session) = loader::npipe::session_of_services_dir(std::path::Path::new(dir)) else {
+            eprintln!("{} needs a services directory", bus::launcher::LAUNCHER_SWITCH);
+            std::process::exit(1);
+        };
+        std::process::exit(bus::launcher::run(&session, &conn));
     }
 
     // Whether the sandbox works here (ADR-0111): confine as a program with

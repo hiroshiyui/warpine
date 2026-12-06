@@ -18,6 +18,10 @@
 //! - **Links:** `NewLink` from a client makes a socket pair: one end is a
 //!   new client with the asking client's policy (`Broker::adopt`), the
 //!   other goes back to it as a descriptor, for a process it starts.
+//! - **The launcher** (ADR-0167 step 2): the other end of a socket pair
+//!   the starter gave this process and the launcher; the broker sends it
+//!   `Start` for a held call and hears how it went. Without one (the
+//!   fallback), callers outside packages start providers themselves.
 //! - **Stopping** takes the bus lock first, as a starting client holds it
 //!   while it connects, and stops only if no connection came meanwhile.
 
@@ -28,7 +32,7 @@ use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TryS
 use std::time::{Duration, Instant};
 
 use super::broker::{Broker, ClientId, Effects};
-use super::proto::ClientMsg;
+use super::proto::{ClientMsg, LaunchMsg};
 use crate::desktop::transport::{Conn, Listener, own_uid};
 
 /// The file in the services directory that names the bus's address.
@@ -49,11 +53,15 @@ enum Event {
     Connected(ClientId, Arc<Conn>, SyncSender<Out>),
     Message(ClientId, ClientMsg),
     Gone(ClientId),
+    /// The launcher answered a start.
+    Launched(String, u32),
+    /// The launcher's end closed.
+    LauncherGone,
 }
 
 /// Run the broker in session directory `dir` until it is idle; the
 /// process's exit code.
-pub fn run(dir: &Path, address: &str) -> i32 {
+pub fn run(dir: &Path, address: &str, launcher: Option<Conn>) -> i32 {
     let listener = match Listener::bind_abstract(address) {
         Ok(l) => Arc::new(l),
         Err(e) => {
@@ -66,7 +74,9 @@ pub fn run(dir: &Path, address: &str) -> i32 {
     let accept = listener.clone();
     let (accept_tx, accept_ids) = (tx.clone(), ids.clone());
     let _ = std::thread::Builder::new().name("bus-accept".into()).spawn(move || accept_loop(&accept, accept_tx, &accept_ids));
-    serve(dir, rx, tx, &ids);
+    let launcher = launcher.map(Arc::new);
+    if let Some(l) = &launcher { spawn_launcher_reader(l.clone(), tx.clone()); }
+    serve(dir, rx, tx, &ids, launcher.as_deref());
     listener.shutdown();
     0
 }
@@ -110,13 +120,30 @@ fn spawn_client(conn: Conn, id: ClientId, tx: &Sender<Event>) -> (Arc<Conn>, Syn
     (conn, out_tx)
 }
 
+/// Read the launcher's answers; anything else ends the pair.
+fn spawn_launcher_reader(conn: Arc<Conn>, tx: Sender<Event>) {
+    let _ = std::thread::Builder::new().name("bus-launcher".into()).spawn(move || {
+        loop {
+            let msg = match conn.recv() {
+                Ok(Some((packet, None))) => LaunchMsg::decode(&packet).ok(),
+                _ => None,
+            };
+            let event = match msg {
+                Some(LaunchMsg::Result { name, code }) => Event::Launched(name, code),
+                _ => { conn.shutdown(); let _ = tx.send(Event::LauncherGone); return; }
+            };
+            if tx.send(event).is_err() { return; }
+        }
+    });
+}
+
 struct Peer {
     conn: Arc<Conn>,
     out: SyncSender<Out>,
 }
 
-fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64) {
-    let mut broker = Broker::new();
+fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64, launcher: Option<&Conn>) {
+    let mut broker = if launcher.is_some() { Broker::with_launcher() } else { Broker::new() };
     let mut peers: HashMap<ClientId, Peer> = HashMap::new();
     let mut idle_since = Some(Instant::now());
     loop {
@@ -159,7 +186,16 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::at
                 peers.remove(&id);
                 fx = broker.gone(id);
             }
-            None => broker.expire(Instant::now()),
+            Some(Event::Launched(name, code)) => fx = broker.launched(&name, code),
+            Some(Event::LauncherGone) => fx = broker.launcher_lost(),
+            None => {}
+        }
+        let expired = broker.expire(Instant::now());
+        fx.send.extend(expired.send);
+        // Ask the launcher for the providers of the calls held now.
+        for name in std::mem::take(&mut fx.start) {
+            let sent = launcher.is_some_and(|l| l.send(&LaunchMsg::Start { name: name.clone() }.encode(), None).is_ok());
+            if !sent { let more = broker.launched(&name, super::proto::LAUNCH_FAILED); fx.send.extend(more.send); }
         }
         deliver(&mut broker, &mut peers, fx);
         if peers.is_empty() {

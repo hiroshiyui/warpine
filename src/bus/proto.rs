@@ -128,7 +128,10 @@ pub enum ClientMsg {
 /// From the broker to a client.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ServerMsg {
-    Welcome { version: u32, unique: String },
+    /// The answer to `Hello`: this client's unique name, and whether the
+    /// broker starts providers itself (a launcher runs, ADR-0167 step 2),
+    /// so the client must not.
+    Welcome { version: u32, unique: String, activates: bool },
     /// How request `serial` went: [`DONE_OK`] or an error code.
     Done { serial: u32, code: u32 },
     Deliver(Delivery),
@@ -148,6 +151,34 @@ pub const DONE_DENIED: u32 = 4;
 pub const DONE_FULL: u32 = 5;
 /// A malformed name, path or arguments.
 pub const DONE_INVALID: u32 = 6;
+/// Not an answer: nobody owns the destination yet, and the launcher is
+/// starting its provider; the call is held for at most
+/// [`ACTIVATION_HOLD`] and answered then (ADR-0167, decision 4).
+pub const DONE_STARTING: u32 = 7;
+
+/// How long the broker holds a call while its destination's provider
+/// starts.
+pub const ACTIVATION_HOLD: std::time::Duration = std::time::Duration::from_secs(15);
+
+/// Between the broker and the launcher, on their private pair (ADR-0167,
+/// decision 3): nothing else is said there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LaunchMsg {
+    /// From the broker: start the provider of `name`.
+    Start { name: String },
+    /// From the launcher: how the start of `name`'s provider went
+    /// (`LAUNCH_*`).
+    Result { name: String, code: u32 },
+}
+
+/// It started, or it runs already.
+pub const LAUNCH_STARTED: u32 = 0;
+/// Nothing provides the name.
+pub const LAUNCH_NONE: u32 = 1;
+/// A limit refuses another start for now.
+pub const LAUNCH_LIMIT: u32 = 2;
+/// Starting it failed.
+pub const LAUNCH_FAILED: u32 = 3;
 
 mod tag {
     pub const HELLO: u8 = 1;
@@ -163,6 +194,8 @@ mod tag {
     pub const WELCOME: u8 = 101;
     pub const DONE: u8 = 102;
     pub const DELIVER: u8 = 103;
+    pub const LAUNCH_START: u8 = 201;
+    pub const LAUNCH_RESULT: u8 = 202;
 }
 
 #[derive(Default)]
@@ -308,7 +341,9 @@ impl ServerMsg {
     pub fn encode(&self) -> Vec<u8> {
         let mut w;
         match self {
-            ServerMsg::Welcome { version, unique } => { w = Writer::new(tag::WELCOME); w.u32(*version); w.text(unique); }
+            ServerMsg::Welcome { version, unique, activates } => {
+                w = Writer::new(tag::WELCOME); w.u32(*version); w.text(unique); w.0.push(u8::from(*activates));
+            }
             ServerMsg::Done { serial, code } => { w = Writer::new(tag::DONE); w.u32(*serial); w.u32(*code); }
             ServerMsg::Deliver(d) => {
                 w = Writer::new(tag::DELIVER);
@@ -324,7 +359,8 @@ impl ServerMsg {
     pub fn decode(b: &[u8]) -> Result<ServerMsg, DecodeError> {
         let mut r = Reader { b, at: 0 };
         let m = match r.u8()? {
-            tag::WELCOME => ServerMsg::Welcome { version: r.u32()?, unique: r.name()? },
+            tag::WELCOME => ServerMsg::Welcome { version: r.u32()?, unique: r.name()?, activates: match r.u8()? {
+                0 => false, 1 => true, _ => return Err(DecodeError("a bad flag")) } },
             tag::DONE => ServerMsg::Done { serial: r.u32()?, code: r.u32()? },
             tag::DELIVER => {
                 let kind = Kind::from_u8(r.u8()?).ok_or(DecodeError("an unknown kind"))?;
@@ -333,6 +369,26 @@ impl ServerMsg {
                     member: r.name()?, error: r.name()?, package: r.name()?, args: r.args()?,
                 })
             }
+            _ => return Err(DecodeError("an unknown message")),
+        };
+        r.end()?;
+        Ok(m)
+    }
+}
+
+impl LaunchMsg {
+    pub fn encode(&self) -> Vec<u8> {
+        match self {
+            LaunchMsg::Start { name } => { let mut w = Writer::new(tag::LAUNCH_START); w.text(name); w.0 }
+            LaunchMsg::Result { name, code } => { let mut w = Writer::new(tag::LAUNCH_RESULT); w.text(name); w.u32(*code); w.0 }
+        }
+    }
+
+    pub fn decode(b: &[u8]) -> Result<LaunchMsg, DecodeError> {
+        let mut r = Reader { b, at: 0 };
+        let m = match r.u8()? {
+            tag::LAUNCH_START => LaunchMsg::Start { name: r.name()? },
+            tag::LAUNCH_RESULT => LaunchMsg::Result { name: r.name()?, code: r.u32()? },
             _ => return Err(DecodeError("an unknown message")),
         };
         r.end()?;
@@ -407,6 +463,16 @@ mod tests {
         assert!(ServerMsg::decode(&long).is_err(), "left over");
         assert!(ClientMsg::decode(&[tag::REQUEST_NAME, 0, 0, 0, 0, 255, 255, 255, 255]).is_err(), "a field too long");
         assert!(ClientMsg::decode(&[200]).is_err());
+        // The launcher's messages, and only on its pair: neither side of a
+        // client's connection decodes them.
+        for m in [LaunchMsg::Start { name: "org.example.calc".into() },
+                  LaunchMsg::Result { name: "org.example.calc".into(), code: LAUNCH_NONE }] {
+            assert_eq!(LaunchMsg::decode(&m.encode()), Ok(m.clone()));
+            assert!(ClientMsg::decode(&m.encode()).is_err() && ServerMsg::decode(&m.encode()).is_err());
+        }
+        assert!(LaunchMsg::decode(&ClientMsg::NewLink { serial: 1 }.encode()).is_err());
+        let w = ServerMsg::Welcome { version: 2, unique: ":1".into(), activates: true };
+        assert_eq!(ServerMsg::decode(&w.encode()), Ok(w));
         let mut ctl = ClientMsg::RequestName { serial: 1, name: "a.b".into() }.encode();
         let n = ctl.len();
         ctl[n - 1] = b'\n';

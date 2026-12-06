@@ -9,6 +9,8 @@
 //! - [`broker`]: the broker's rules, without sockets (names, calls,
 //!   signals, a package's policy);
 //! - [`server`]: the broker's process, `warpine --bus-server`;
+//! - [`launcher`]: the session's launcher, `warpine --bus-launcher`, which
+//!   starts the providers the broker asks for (ADR-0167 step 2);
 //! - [`client`]: a process's link (start the broker if needed, handshake,
 //!   requests, calls, the inbox).
 //!
@@ -19,3 +21,4 @@ pub mod proto;
 pub mod broker;
 pub mod server;
 pub mod client;
+pub mod launcher;

@@ -39,6 +39,10 @@ id = "busserver"
 label = "Message bus process (one per session, ADR-0166)"
 
 [[zone]]
+id = "buslaunch"
+label = "Bus launcher process (one per session, unconfined, ADR-0167)"
+
+[[zone]]
 id = "os"
 label = "Host system"
 rank = "max"
@@ -250,6 +254,12 @@ id = "busbroker"
 zone = "busserver"
 label = "Bus broker: names, method calls and replies, signals, each package's policy (ADR-0166)"
 modules = ["bus/server.rs", "bus/broker.rs"]
+
+[[layer]]
+id = "buslauncher"
+zone = "buslaunch"
+label = "Bus launcher: starts the Workplace Shell or the installed package that provides a name, for the broker alone (ADR-0167 step 2)"
+modules = ["bus/launcher.rs"]
 
 # ── Host system ─────────────────────────────────────────────────────────────
 
@@ -477,7 +487,17 @@ label = "WrpBus* calls"
 [[flow]]
 from = "buslink"
 to = "busbroker"
-label = "calls, replies, signals over bus.sock"
+label = "calls, replies, signals at the bus's abstract address"
+
+[[flow]]
+from = "busbroker"
+to = "buslauncher"
+label = "Start a provider, over their private socket pair"
+
+[[flow]]
+from = "buslauncher"
+to = "children"
+label = "the Workplace Shell or a package, as if opened by the user"
 
 [[flow]]
 from = "deskserver"

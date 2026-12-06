@@ -41,6 +41,10 @@ digraph warpine {
     label="Message bus process (one per session, ADR-0166)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
     busbroker [label=<<B>Bus broker: names, method calls and<BR/>replies, signals, each package's<BR/>policy (ADR-0166)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bus/server.rs, bus/broker.rs</FONT>>, fillcolor="#e0e0e0"];
   }
+  subgraph cluster_buslaunch {
+    label="Bus launcher process (one per session, unconfined, ADR-0167)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
+    buslauncher [label=<<B>Bus launcher: starts the Workplace<BR/>Shell or the installed package that<BR/>provides a name, for the broker<BR/>alone (ADR-0167 step 2)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">bus/launcher.rs</FONT>>, fillcolor="#e0e0e0"];
+  }
   subgraph cluster_os {
     label="Host system"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
     kvm [label="Linux KVM (/dev/kvm)", shape=component, fillcolor="#ffffff"];
@@ -98,6 +102,8 @@ digraph warpine {
   desklink -> deskserver [label="socket in the session directory"];
   deskserver -> sdl [label="the session's desktop window and input"];
   dispatch -> buslink [label="WrpBus* calls"];
-  buslink -> busbroker [label="calls, replies, signals over bus.sock"];
+  buslink -> busbroker [label="calls, replies, signals at the bus's abstract address"];
+  busbroker -> buslauncher [label="Start a provider, over their private socket pair"];
+  buslauncher -> children [label="the Workplace Shell or a package, as if opened by the user"];
   deskserver -> busbroker [label="org.warpine.Settings signals (ADR-0166 step 4)"];
 }

@@ -49,6 +49,8 @@ const START_POLL: Duration = Duration::from_millis(10);
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(5);
 /// How often a wait looks at its `stop` (a killed thread, the process
 /// ending).
+/// How long past the broker's hold a held call is waited for.
+const STARTING_MARGIN: Duration = Duration::from_secs(1);
 const STOP_POLL: Duration = Duration::from_millis(100);
 
 /// A wait's way out: true when the waiting thread must stop.
@@ -121,6 +123,9 @@ struct Inner {
     fds: HashMap<u32, std::os::fd::OwnedFd>,
     /// The serials waited for (answers to others are dropped).
     waiting: std::collections::HashSet<u32>,
+    /// Calls the broker holds while their provider starts
+    /// (`DONE_STARTING`): their wait is stretched.
+    starting: std::collections::HashSet<u32>,
 }
 
 type Notify = Box<dyn Fn() + Send + Sync>;
@@ -130,6 +135,9 @@ pub struct BusLink {
     conn: Arc<Conn>,
     /// This client's unique name.
     pub unique: String,
+    /// Whether the broker starts providers itself (a launcher runs), so
+    /// this process must not (ADR-0167 step 2).
+    pub activates: bool,
     state: Arc<(Mutex<Inner>, Condvar)>,
     lost: Arc<AtomicBool>,
     next_serial: AtomicU32,
@@ -191,11 +199,11 @@ impl BusLink {
         conn.send(&ClientMsg::Hello { version: proto::PROTOCOL_VERSION, policy }.encode(), None)?;
         conn.set_recv_timeout(Some(START_TIMEOUT))?;
         let (packet, _) = conn.recv()?.ok_or_else(|| bad("the bus closed the connection"))?;
-        let ServerMsg::Welcome { unique, .. } = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
+        let ServerMsg::Welcome { unique, activates, .. } = ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
             else { return Err(bad("no Welcome from the bus")) };
         conn.set_recv_timeout(None)?;
         let link = Arc::new(BusLink {
-            conn: Arc::new(conn), unique, state: Arc::default(), lost: Arc::default(),
+            conn: Arc::new(conn), unique, activates, state: Arc::default(), lost: Arc::default(),
             next_serial: AtomicU32::new(1), notify: Arc::default(),
         });
         let (conn, state, lost, notify) = (link.conn.clone(), link.state.clone(), link.lost.clone(), link.notify.clone());
@@ -209,6 +217,10 @@ impl BusLink {
                 let (lock, cond) = &*state;
                 let mut inner = lock.lock_or_recover();
                 let arrived = match msg {
+                    ServerMsg::Done { serial, code: proto::DONE_STARTING } => {
+                        if inner.waiting.contains(&serial) { inner.starting.insert(serial); }
+                        false
+                    }
                     ServerMsg::Done { serial, code } => {
                         if inner.waiting.contains(&serial) {
                             inner.answers.insert(serial, Outcome::Done(code));
@@ -260,16 +272,23 @@ impl BusLink {
             lock.lock_or_recover().waiting.remove(&serial);
             return Outcome::Lost;
         }
-        let deadline = Instant::now() + timeout;
+        let mut deadline = Instant::now() + timeout;
         let mut inner = lock.lock_or_recover();
         loop {
             if let Some(o) = inner.answers.remove(&serial) {
                 inner.waiting.remove(&serial);
+                inner.starting.remove(&serial);
                 return o;
+            }
+            // Held while its provider starts: the broker answers within its
+            // hold, which may outlast the caller's own timeout.
+            if inner.starting.remove(&serial) {
+                deadline = deadline.max(Instant::now() + proto::ACTIVATION_HOLD + STARTING_MARGIN);
             }
             let now = Instant::now();
             if self.lost() || now >= deadline || stop() {
                 inner.waiting.remove(&serial);
+                inner.starting.remove(&serial);
                 return if self.lost() { Outcome::Lost } else if now >= deadline { Outcome::TimedOut } else { Outcome::Stopped };
             }
             inner = cond.wait_timeout(inner, (deadline - now).min(STOP_POLL)).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
@@ -362,15 +381,58 @@ fn write_address(dir: &Path, address: &str) -> std::io::Result<()> {
     std::fs::rename(&tmp, dir.join(ADDRESS_NAME))
 }
 
-/// Start `warpine --bus-server <dir> <address>`, reaped by a thread of ours.
+/// Start `warpine --bus-server <dir> <address>` and the session's
+/// launcher, `warpine --bus-launcher <dir>` (ADR-0167 step 2), each given
+/// one end of their private pair; reaped by threads of ours. Without a
+/// launcher (`WARPINE_BUS_LAUNCHER=off`, or one that cannot start) the
+/// broker runs alone and callers start providers themselves.
 fn start_broker(dir: &Path, address: &str) -> std::io::Result<()> {
+    use std::os::fd::AsRawFd;
     use std::process::{Command, Stdio};
+    use super::launcher::{LAUNCH_FD_ENV, LAUNCHER_ENV, LAUNCHER_SWITCH, PROCESS_ENV};
     let exe = std::env::current_exe()?;
-    let mut child = Command::new(exe).arg(SERVER_SWITCH).arg(dir).arg(address)
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .spawn()?;
-    std::thread::Builder::new().name("bus-reaper".into()).spawn(move || { let _ = child.wait(); })?;
+    let launch = std::env::var_os(LAUNCHER_ENV).is_none_or(|v| v != "off");
+    let pair = if launch { Conn::pair().map_err(|e| log::warn!("[bus] no launcher: {e}")).ok() } else { None };
+    let (ours, theirs) = match pair { Some((a, b)) => (Some(a.into_fd()), Some(b.into_fd())), None => (None, None) };
+    let command = |switch: &str, end: Option<&std::os::fd::OwnedFd>| {
+        let mut cmd = Command::new(&exe);
+        cmd.arg(switch).arg(dir).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
+        for var in PROCESS_ENV { cmd.env_remove(var); }
+        cmd.env_remove(LAUNCH_FD_ENV);
+        if let Some(fd) = end { pass_fd(&mut cmd, fd.as_raw_fd()); }
+        cmd
+    };
+    let mut broker = command(SERVER_SWITCH, ours.as_ref());
+    broker.arg(address);
+    let mut children = vec![broker.spawn()?];
+    if theirs.is_some() {
+        match command(LAUNCHER_SWITCH, theirs.as_ref()).spawn() {
+            Ok(c) => children.push(c),
+            Err(e) => log::warn!("[bus] the launcher did not start: {e}"),
+        }
+    }
+    // Our copies of the ends close here: only the two processes hold them.
+    drop((ours, theirs));
+    for mut child in children {
+        std::thread::Builder::new().name("bus-reaper".into()).spawn(move || { let _ = child.wait(); })?;
+    }
     Ok(())
+}
+
+/// Pass descriptor `raw` to the process `cmd` starts, named in
+/// `LAUNCH_FD_ENV` with this process's PID; it stays close-on-exec here.
+fn pass_fd(cmd: &mut std::process::Command, raw: i32) {
+    use std::os::unix::process::CommandExt;
+    cmd.env(super::launcher::LAUNCH_FD_ENV, format!("{raw}:{}", std::process::id()));
+    // SAFETY: the hook runs in the forked child before `exec` and only
+    // calls fcntl (async-signal-safe) on a descriptor this process keeps
+    // open until the child started.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            Ok(())
+        });
+    }
 }
 
 #[cfg(test)]
@@ -387,7 +449,7 @@ mod tests {
         let d = dir.path().to_path_buf();
         let address = new_address().unwrap();
         let a2 = address.clone();
-        std::thread::spawn(move || super::super::server::run(&d, &a2));
+        std::thread::spawn(move || super::super::server::run(&d, &a2, None));
         let reach = || (0..500).find_map(|_| Conn::connect_abstract(&address).ok().or_else(|| { std::thread::sleep(START_POLL); None }));
         let connect = || BusLink::handshake(reach().expect("the broker listens"), None).unwrap();
         let (a, b) = (connect(), connect());
@@ -430,7 +492,7 @@ mod tests {
         write_address(dir.path(), &address).unwrap();
         assert_eq!(read_address(dir.path()).unwrap(), address);
         let (d, a2) = (dir.path().to_path_buf(), address.clone());
-        std::thread::spawn(move || super::super::server::run(&d, &a2));
+        std::thread::spawn(move || super::super::server::run(&d, &a2, None));
         // Joined, never opened: `open` would start a broker of its own (the
         // test binary) and rewrite the address if this ran before `run` binds.
         let mut parent = None;
