@@ -14,6 +14,16 @@
  *                        semaphore; exits 0x1234 when XCPT_SIGNAL_BREAK
  *                        came (1 after 10 s without)
  *   child sendto <pid>   XCPT_SIGNAL_BREAK to <pid>; exits with the rc
+ *   child pkgparent <wap>  outside packages (ADR-0169 decision 5): a
+ *                        handler and the signal focus; runs <wap> (this
+ *                        program in a package) as "child pkgsignal", prints
+ *                        "proc_test: package's rc <rc>" (its signal to
+ *                        this, its parent) and whether the signal came,
+ *                        then checks that an ordinary child still reaches it
+ *   child pkgsignal      in a package: XCPT_SIGNAL_BREAK to its parent,
+ *                        outside the package; then a sleeper it started
+ *                        itself is still in reach; exits with the first
+ *                        rc when the rest held (1 when not)
  *
  * The parent checks the exit codes (EXEC_SYNC, DosWaitChild for one child
  * and for any child), that its handler got the child's signal, and that a
@@ -81,6 +91,53 @@ static APIRET start(ULONG how, const char *mode, RESULTCODES *res)
     return DosExecPgm(NULL, 0, how, (PSZ)args, NULL, res, (PSZ)me);
 }
 
+/* In a package: its parent, outside it, is out of reach (Landlock's
+   signal scope; the parent reports the rc), a sleeper it started is not. */
+static int package_signals(PPIB ppib)
+{
+    RESULTCODES res, waited;
+    PID ended, sleeper;
+    HEV ready;
+    APIRET to_parent = DosSendSignalException(ppib->pib_ulppid, XCPT_SIGNAL_BREAK);
+    check("DosCreateEventSem(ready)", DosCreateEventSem((PSZ)READY_SEM, &ready, 0, FALSE), NO_ERROR);
+    check("start the sleeper", start(EXEC_ASYNCRESULT, "sleeper", &res), NO_ERROR);
+    sleeper = res.codeTerminate;
+    check("-> it is ready", DosWaitEventSem(ready, 10000), NO_ERROR);
+    check("the package signals the sleeper it started", DosSendSignalException(sleeper, XCPT_SIGNAL_BREAK), NO_ERROR);
+    DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &waited, &ended, sleeper);
+    check("-> the sleeper got it (exit code 0x1234)", waited.codeResult, 0x1234);
+    DosCloseEventSem(ready);
+    return passed == total ? (int)to_parent : 1;
+}
+
+/* Outside packages: start the package and hear whether it signalled. */
+static int package_parent(const char *wap)
+{
+    EXCEPTIONREGISTRATIONRECORD rec;
+    RESULTCODES res;
+    ULONG times, i;
+    char args[CCHMAXPATH + 32], *p;
+    memset(&rec, 0, sizeof(rec));
+    rec.ExceptionHandler = handler;
+    DosSetExceptionHandler(&rec);
+    DosSetSignalExceptionFocus(SIG_SETFOCUS, &times);
+    memset(args, 0, sizeof(args));
+    strcpy(args, wap);
+    p = args + strlen(wap) + 1;
+    strcpy(p, "child pkgsignal");
+    check("start the package", DosExecPgm(NULL, 0, EXEC_SYNC, (PSZ)args, NULL, &res, (PSZ)wap), NO_ERROR);
+    printf("proc_test: package's rc %lu\n", res.codeResult);
+    for (i = 0; i < 20 && got_signal == 0; i++) DosSleep(50);
+    printf("proc_test: signalled by the package %s\n", got_signal ? "yes" : "no");
+    got_signal = 0;
+    check("start an ordinary child that signals", start(EXEC_SYNC, "signalparent", &res), NO_ERROR);
+    for (i = 0; i < 200 && got_signal == 0; i++) DosSleep(50);
+    check("-> it reaches this program", got_signal, XCPT_SIGNAL_BREAK);
+    DosUnsetExceptionHandler(&rec);
+    printf("proc_test: done %d/%d\n", passed, total);
+    return passed == total ? 0 : 1;
+}
+
 static int child_main(const char *mode, PPIB ppib)
 {
     EXCEPTIONREGISTRATIONRECORD rec;
@@ -110,6 +167,8 @@ static int child_main(const char *mode, PPIB ppib)
     if (strncmp(mode, "sendto ", 7) == 0) {
         return (int)DosSendSignalException(strtoul(mode + 7, NULL, 10), XCPT_SIGNAL_BREAK);
     }
+    if (strcmp(mode, "pkgsignal") == 0) return package_signals(ppib);
+    if (strncmp(mode, "pkgparent ", 10) == 0) return package_parent(mode + 10);
     return 99;
 }
 

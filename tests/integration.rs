@@ -1108,6 +1108,43 @@ fn test_whole_exit_codes_and_signals_between_processes() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// proc_test from a package (ADR-0169 decision 5): a program outside
+/// packages starts the package, whose DosSendSignalException to it, its
+/// parent, answers ERROR_INVALID_PROCID where Landlock scopes signals
+/// (ABI 6), and nothing arrives; a sleeper the package started still gets
+/// its signal, and an ordinary child still reaches the parent.
+#[test]
+fn a_package_signals_only_processes_in_its_domain() {
+    const SAMPLE: &str = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("PROC_TEST.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.signal\"\nname = \"Signals\"\nversion = \"1\"\nprogram = \"PROC_TEST.EXE\"\n").unwrap();
+    let drive_c = dir.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(drive_c.join("SIGNAL.WAP")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(sample_path(SAMPLE)).args(["child", "pkgparent", "C:\\SIGNAL.WAP"])
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("proc_test: done 3/3"), "{text}");
+    assert_eq!(out.status.code(), Some(0), "{text}");
+    if landlock_abi() >= 6 {
+        // ERROR_INVALID_PROCID, as for a process that is not there.
+        assert!(text.contains("proc_test: package's rc 303") && text.contains("signalled by the package no"), "{text}");
+    } else {
+        // No signal scope (best effort): the package reaches it.
+        assert!(text.contains("proc_test: package's rc 0") && text.contains("signalled by the package yes"), "{text}");
+    }
+}
+
 /// tlm_test: DosAllocThreadLocalMemory / DosFreeThreadLocalMemory
 /// (ADR-0088) — one pointer, each thread's own words behind it under its
 /// own page tables, also for what an API call writes there; 32 words in
@@ -3441,6 +3478,20 @@ fn programs_talk_over_the_session_bus() {
         let out = run(&client, "pkgcall").wait_with_output().expect("pkgcall");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "a package's call ({compiler}):\n{text}");
+        // A provider that ends at its first start while the call waits
+        // (LAUNCH_ENDED): the broker has its launcher start it again.
+        let late = dir.path().join("late");
+        std::fs::create_dir_all(&late).unwrap();
+        std::fs::copy(dir.path().join("bus_test.exe"), late.join("LATESVC.EXE")).unwrap();
+        std::fs::write(late.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.late\"\nname = \"Late service\"\n\
+            version = \"1\"\nprogram = \"LATESVC.EXE\"\n[bus]\nprovides = [\"org.example.late\"]\n").unwrap();
+        let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&late).arg("-o").arg(apps.join("LATE.WAP")).output().expect("wap build");
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        wait_for_broker_to_stop(&services);
+        let out = run(&dir.path().join("bus_test.exe"), "relaunch").wait_with_output().expect("relaunch");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 3/3"), "a provider started again ({compiler}):\n{text}");
+        assert!(dir.path().join("warpine/drive_c/WARPINE/DATA/org.example.late/STARTED").exists(), "its first start ran ({compiler})");
     }
 }
 

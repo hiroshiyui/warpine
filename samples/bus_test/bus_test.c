@@ -30,7 +30,12 @@
  * "bus_test pkgcall", run from a package whose [bus] talks to
  * org.example.calc, with that provider installed and not running
  * (ADR-0167 step 2): the broker's launcher starts it for the package,
- * which may start no provider itself. */
+ * which may start no provider itself.
+ *
+ * "bus_test relaunch", with LATE.WAP installed (its program this one as
+ * LATESVC.EXE, providing org.example.late): the provider's first start
+ * ends at once, and the broker has it started again for the waiting
+ * call. */
 #define INCL_DOS
 #include <os2.h>
 #include <som.h>
@@ -41,6 +46,7 @@
 #define PATH   "/calc"
 #define IFACE  "org.example.Calc"
 #define EVENTS "org.example.Events"
+#define LATE   "org.example.late"
 
 static int passed, total;
 
@@ -66,7 +72,7 @@ static TypeCode point_tc( void )
 /* The service: answer until Quit. Started as the program of a package
  * that provides org.example.calc (step 5: CALCSVC.EXE in CALC.WAP), it
  * owns only that, the name under its ID. */
-static int serve( int packaged )
+static int serve( int packaged, const char *name )
 {
     HBUS      bus;
     WRPBUSMSG msg;
@@ -75,7 +81,7 @@ static int serve( int packaged )
     char      text[ 128 ];
     char     *ptext = text;
 
-    if( WrpBusOpen( &bus ) != NO_ERROR || WrpBusRequestName( bus, NAME ) != NO_ERROR
+    if( WrpBusOpen( &bus ) != NO_ERROR || WrpBusRequestName( bus, name ) != NO_ERROR
         || ( !packaged && WrpBusRequestName( bus, "org.example.other" ) != NO_ERROR ) ) return 2;
     for( ;; ) {
         if( WrpBusReceive( bus, &msg, &args, SEM_INDEFINITE_WAIT ) != NO_ERROR ) return 3;
@@ -106,6 +112,22 @@ static int serve( int packaged )
         /* Slow: no answer. */
         WrpBusFreeAny( &args );
     }
+}
+
+/* LATESVC.EXE in LATE.WAP, providing org.example.late: its first start
+ * (no STARTED file in its data folder yet) ends at once without the name,
+ * as a provider quitting while a call waits; the next one serves. */
+static int late_serve( void )
+{
+    HFILE  file;
+    ULONG  action;
+    if( DosOpen( "STARTED", &file, &action, 0, FILE_NORMAL,
+                 OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_FAIL_IF_EXISTS,
+                 OPEN_ACCESS_WRITEONLY | OPEN_SHARE_DENYNONE, NULL ) == NO_ERROR ) {
+        DosClose( file );
+        return 0;
+    }
+    return serve( 1, LATE );
 }
 
 /* A program a package started: it keeps the package's bus policy. */
@@ -222,6 +244,27 @@ static int package_call( void )
     return( passed == total ? 0 : 1 );
 }
 
+/* A provider that ends while the call waits for it (ADR-0167 step 2,
+ * LAUNCH_ENDED): the broker asks its launcher again, and the call is
+ * answered by the second start. */
+static int relaunch( void )
+{
+    HBUS bus;
+    any  args, result;
+    long n = 21;
+    check( "the bus opens", WrpBusOpen( &bus ) == NO_ERROR );
+    args._type = TC_long;
+    args._value = &n;
+    check( "a provider that ends at its first start is started again, and answers",
+           WrpBusCall( bus, LATE, PATH, IFACE, "Twice", &args, &result, 0, NULL, 0 ) == NO_ERROR
+           && *( long * )result._value == 42 );
+    WrpBusFreeAny( &result );
+    check( "it ends the service", WrpBusCall( bus, LATE, PATH, IFACE, "Quit", NULL, NULL, 0, NULL, 0 ) == NO_ERROR );
+    WrpBusClose( bus );
+    printf( "bus_test: done %d/%d\n", passed, total );
+    return( passed == total ? 0 : 1 );
+}
+
 static int ends_with( const char *s, const char *tail )
 {
     size_t n = strlen( s ), t = strlen( tail );
@@ -245,8 +288,10 @@ int main( int argc, char *argv[] )
 
     /* As the package's program: argv[0] names its program, or the .WAP a
      * starter named (activation starts the package by its file). */
-    if( ends_with( argv[ 0 ], "CALCSVC.EXE" ) || ends_with( argv[ 0 ], "CALC.WAP" ) ) return serve( 1 );
-    if( argc > 1 && strcmp( argv[ 1 ], "serve" ) == 0 ) return serve( 0 );
+    if( ends_with( argv[ 0 ], "CALCSVC.EXE" ) || ends_with( argv[ 0 ], "CALC.WAP" ) ) return serve( 1, NAME );
+    if( ends_with( argv[ 0 ], "LATESVC.EXE" ) || ends_with( argv[ 0 ], "LATE.WAP" ) ) return late_serve();
+    if( argc > 1 && strcmp( argv[ 1 ], "serve" ) == 0 ) return serve( 0, NAME );
+    if( argc > 1 && strcmp( argv[ 1 ], "relaunch" ) == 0 ) return relaunch();
     if( argc > 1 && strcmp( argv[ 1 ], "probe" ) == 0 ) return probe();
     if( argc > 1 && strcmp( argv[ 1 ], "package" ) == 0 ) return package_checks();
     if( argc > 1 && strcmp( argv[ 1 ], "settings" ) == 0 ) return settings();
