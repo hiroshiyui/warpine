@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.29] - 2026-12-06
+
 ### Security
 
 - **A package can no longer leave its limits through the Workplace Shell** (ADR-0165 addendum, code review 2026-12-06): `WPSHELL` runs outside any package's confinement and carried out object requests from every process of the session, so a package could start any program or delete any file through it. A package's processes are now refused every `\PIPE\WARPINE\…` pipe and carry out their object calls themselves. Also: `..` in a path no longer reaches the host folder behind a package's mount point; a file too large for `read_whole_file` is refused before a package entry is inflated; `WPSHELL` leaves out a `.WAP` whose name would add setup-string keys; a non-ASCII key file no longer panics `wap sign`.
