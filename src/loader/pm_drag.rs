@@ -748,7 +748,7 @@ impl Loader {
         // deletes each distinct handle once.
         let mut held: HashMap<Vec<u8>, u32> = HashMap::new();
         for (i, f) in files.iter().enumerate() {
-            let item = pdinfo + DRAGINFO_SIZE + i as u32 * DRAGITEM_SIZE;
+            let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add((i as u32).wrapping_mul(DRAGITEM_SIZE));
             let Some((dir, name)) = split_file_path(&f.path) else {
                 self.discard_draginfo(pdinfo);
                 return None;
@@ -787,7 +787,7 @@ impl Loader {
         let Some(n) = self.info_items(pdinfo) else { return };
         let mut handles = Vec::new();
         for i in 0..n {
-            let item = pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+            let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
             for off in [DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET] {
                 let h = self.item_hstr(item, off);
                 if h != 0 && !handles.contains(&h) { handles.push(h); }
@@ -908,7 +908,7 @@ impl Loader {
         let Some(n) = self.info_items(pdinfo) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
         if index >= n || cb == 0 || buf == 0 { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS); }
         let len = cb.min(DRAGITEM_SIZE) as usize;
-        let item = pdinfo + DRAGINFO_SIZE + index * DRAGITEM_SIZE;
+        let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(index.wrapping_mul(DRAGITEM_SIZE));
         let (from, to) = if set { (buf, item) } else { (item, buf) };
         let ok = self.guest_read_bytes(from, len).and_then(|b| self.guest_write_bytes(to, &b)).is_some();
         self.drag_ok(vcpu, ok, PMERR_INVALID_PARAMETERS)
@@ -917,7 +917,7 @@ impl Loader {
     /// `DrgQueryDragitemPtr(pdinfo, i)`: the address of item `i`, or NULL.
     pub(crate) fn drg_query_dragitem_ptr(&self, vcpu: u32, pdinfo: u32, index: u32) -> ApiResult {
         match self.info_items(pdinfo) {
-            Some(n) if index < n => ApiResult::Normal(pdinfo + DRAGINFO_SIZE + index * DRAGITEM_SIZE),
+            Some(n) if index < n => ApiResult::Normal(pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(index.wrapping_mul(DRAGITEM_SIZE))),
             _ => self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS),
         }
     }
@@ -951,7 +951,7 @@ impl Loader {
         let Some(n) = self.info_items(pdinfo) else { return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS) };
         let mut handles = Vec::new();
         for i in 0..n {
-            let item = pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE;
+            let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
             for off in [DIT_TYPE, DIT_RMF, DIT_CONTAINER, DIT_SOURCE, DIT_TARGET] {
                 let h = self.item_hstr(item, off);
                 if h != 0 && !handles.contains(&h) { handles.push(h); }
@@ -1167,7 +1167,7 @@ impl Loader {
     /// other value is the HSTR of a new name to try. A file that failed
     /// [`MAX_DROP_RETRIES`] times is given up.
     pub(crate) fn drop_file_answered(&self, chain: &CallChain, hwnd: u32, pdinfo: u32, item: u32, tries: u32) -> ChainEnd {
-        let id = self.guest_read::<u32>(pdinfo + DRAGINFO_SIZE + item * DRAGITEM_SIZE + DIT_ITEM_ID).unwrap_or(0);
+        let id = self.guest_read::<u32>(pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(item.wrapping_mul(DRAGITEM_SIZE)).wrapping_add(DIT_ITEM_ID)).unwrap_or(0);
         let source = self.guest_read::<u32>(pdinfo.wrapping_add(DI_HWND_SOURCE)).unwrap_or(0);
         let fail = |id: u32| if source != 0 { self.post_to_window(source, DM_ENDCONVERSATION, id, DMFL_TARGETFAIL); };
         let answer = chain.last;
@@ -1177,7 +1177,7 @@ impl Loader {
             DME_IGNOREABORT => {
                 let n = self.guest_read::<u32>(pdinfo.wrapping_add(DI_CDITEM)).unwrap_or(0).min(MAX_DRAG_ITEMS);
                 for i in item..n {
-                    fail(self.guest_read::<u32>(pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE + DIT_ITEM_ID).unwrap_or(0));
+                    fail(self.guest_read::<u32>(pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE)).wrapping_add(DIT_ITEM_ID)).unwrap_or(0));
                 }
                 return ChainEnd::Return(0);
             }
@@ -1205,7 +1205,7 @@ impl Loader {
         let Some(base) = self.drag_block_alloc(size) else {
             return self.pm_fail(vcpu, PMERR_INSUFFICIENT_MEMORY);
         };
-        for i in 0..n { let _ = self.guest_write::<u32>(base + i * DRAGTRANSFER_SIZE, DRAGTRANSFER_SIZE); }
+        for i in 0..n { let _ = self.guest_write::<u32>(base.wrapping_add(i.wrapping_mul(DRAGTRANSFER_SIZE)), DRAGTRANSFER_SIZE); }
         self.shared.window_mgr.lock_or_recover().drag.transfers.insert(base, n);
         ApiResult::Normal(base)
     }

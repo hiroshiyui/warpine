@@ -1206,7 +1206,7 @@ impl super::Loader {
     fn write_filestatus3l_from_vfs(&self, status: &FileStatus, offset: u32) {
         for (i, v) in [status.creation_date, status.creation_time, status.last_access_date,
                        status.last_access_time, status.last_write_date, status.last_write_time].into_iter().enumerate() {
-            self.guest_write::<u16>(offset + 2 * i as u32, v);
+            self.guest_write::<u16>(offset.wrapping_add((i as u32).wrapping_mul(2)), v);
         }
         self.guest_write::<u64>(offset.wrapping_add(12), status.file_size);
         self.guest_write::<u64>(offset.wrapping_add(20), status.file_alloc);
@@ -1261,11 +1261,11 @@ impl super::Loader {
             }
             if layout.ea_size {
                 let target = dm.find_entry_path(hdir, &entry.name);
-                self.guest_write::<u32>(entry_ptr + 4 + status_size, self.ea_list_size(dm, target.as_ref()));
+                self.guest_write::<u32>(entry_ptr.wrapping_add(4).wrapping_add(status_size), self.ea_list_size(dm, target.as_ref()));
             }
             self.guest_write::<u8>(entry_ptr.wrapping_add(name_offset), name_len as u8);
-            self.guest_write_bytes(entry_ptr + name_offset + 1, &name_bytes[..name_len]);
-            self.guest_write::<u8>(entry_ptr + name_offset + 1 + name_len as u32, 0);
+            self.guest_write_bytes(entry_ptr.wrapping_add(name_offset).wrapping_add(1), &name_bytes[..name_len]);
+            self.guest_write::<u8>(entry_ptr.wrapping_add(name_offset).wrapping_add(1).wrapping_add(name_len as u32), 0);
 
             if let Some(prev_entry_ptr) = prev_offset_field {
                 self.guest_write::<u32>(prev_entry_ptr, entry_ptr - prev_entry_ptr);
@@ -2346,6 +2346,19 @@ mod tests {
     use super::super::constants::*;
     use super::super::managers::PIPE_HANDLE_BASE;
     use std::sync::atomic::Ordering;
+
+    /// A guest pointer near the top of the address space (code review of
+    /// 2026-12-06): the fields' addresses wrap, as in a release build,
+    /// where an unchecked `offset + 2 * i` panicked in a debug build.
+    #[test]
+    fn a_pointer_at_the_top_of_memory_wraps_instead_of_panicking() {
+        let l = Loader::new_mock();
+        let status = super::super::vfs::FileStatus::default();
+        for at in [u32::MAX, u32::MAX - 1, u32::MAX - 11] {
+            l.write_filestatus3_from_vfs(&status, at);
+            l.write_filestatus3l_from_vfs(&status, at);
+        }
+    }
 
     /// DosQueryCurrentDir gives the directory as OS/2 writes it, with
     /// backslashes, and refuses a drive that is not mounted.

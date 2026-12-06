@@ -379,7 +379,7 @@ impl super::Loader {
 
             if is_dbcs_lead_byte(b, cp) && i + 1 < cb {
                 // DBCS pair: read trail byte and attempt Unicode case mapping.
-                if let Some(trail) = self.guest_read::<u8>(p_str + i + 1) {
+                if let Some(trail) = self.guest_read::<u8>(p_str.wrapping_add(i).wrapping_add(1)) {
                     let ch = decode_dbcs(b, trail, cp);
                     if ch != '\u{FFFD}' {
                         let mut upper_it = ch.to_uppercase();
@@ -389,7 +389,7 @@ impl super::Loader {
                             let encoded = super::codepage::cp_encode(&upper_ch.to_string(), cp);
                             if encoded.len() == 2 {
                                 let _ = self.guest_write::<u8>(p_str.wrapping_add(i), encoded[0]);
-                                let _ = self.guest_write::<u8>(p_str + i + 1, encoded[1]);
+                                let _ = self.guest_write::<u8>(p_str.wrapping_add(i).wrapping_add(1), encoded[1]);
                             }
                         }
                     }
@@ -936,8 +936,8 @@ impl super::Loader {
                     Err(e) => return e.0,
                 };
                 self.guest_write::<u32>(p_buf,      info.id_filesystem);
-                self.guest_write::<u32>(p_buf +  4, info.sectors_per_unit);
-                self.guest_write::<u32>(p_buf +  8, info.total_units);
+                self.guest_write::<u32>(p_buf.wrapping_add(4), info.sectors_per_unit);
+                self.guest_write::<u32>(p_buf.wrapping_add(8), info.total_units);
                 self.guest_write::<u32>(p_buf.wrapping_add(12), info.available_units);
                 self.guest_write::<u16>(p_buf.wrapping_add(16), info.bytes_per_sector);
                 NO_ERROR
@@ -958,7 +958,7 @@ impl super::Loader {
                 self.guest_write::<u8>(p_buf.wrapping_add(4), label_len);
                 self.guest_write_bytes(p_buf.wrapping_add(5), &label[..label_len as usize]);
                 // NUL-terminate
-                self.guest_write::<u8>(p_buf + 5 + label_len as u32, 0);
+                self.guest_write::<u8>(p_buf.wrapping_add(5).wrapping_add(label_len as u32), 0);
                 NO_ERROR
             }
             _ => ERROR_INVALID_FUNCTION,
@@ -1014,11 +1014,11 @@ impl super::Loader {
             self.guest_write::<u16>(p_buf.wrapping_add(6), 0); // +6: cbFSAData = 0
             // +8: szName (null-terminated)
             self.guest_write_bytes(p_buf.wrapping_add(8), dev_name_bytes);
-            self.guest_write::<u8>(p_buf + 8 + dev_name_bytes.len() as u32, 0);
+            self.guest_write::<u8>(p_buf.wrapping_add(8).wrapping_add(dev_name_bytes.len() as u32), 0);
             // +8+cbName+1: szFSDName (null-terminated)
             let fsd_off = p_buf + 8 + dev_name_bytes.len() as u32 + 1;
             self.guest_write_bytes(fsd_off, fsd_name_bytes);
-            self.guest_write::<u8>(fsd_off + fsd_name_bytes.len() as u32, 0);
+            self.guest_write::<u8>(fsd_off.wrapping_add(fsd_name_bytes.len() as u32), 0);
         }
 
         NO_ERROR

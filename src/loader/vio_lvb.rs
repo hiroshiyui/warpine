@@ -111,7 +111,7 @@ impl super::Loader {
         let max_cells = (TILE_SIZE / 2) as usize;
         for (i, (ch, attr)) in changed_cells(&lvb.seen, &screen) {
             if i >= max_cells { break; }
-            self.guest_write::<u16>(lvb.base + 2 * i as u32, u16::from_le_bytes([ch, attr]));
+            self.guest_write::<u16>(lvb.base.wrapping_add((i as u32).wrapping_mul(2)), u16::from_le_bytes([ch, attr]));
         }
         if resized {
             self.set_ldt_tile(lvb.base, (lvb_bytes(screen.len()).max(1) - 1) as u16, false);
@@ -127,7 +127,7 @@ impl super::Loader {
         let Some(lvb) = console.lvb.as_ref() else { return ERROR_VIO_INVALID_PARMS };
         let Some(range) = show_range(off, cb, lvb_bytes(lvb.seen.len())) else { return ERROR_VIO_INVALID_PARMS };
         if range.is_empty() { return NO_ERROR; }
-        let Some(bytes) = self.guest_read_bytes(lvb.base + 2 * range.start as u32, 2 * range.len()) else {
+        let Some(bytes) = self.guest_read_bytes(lvb.base.wrapping_add((range.start as u32).wrapping_mul(2)), 2 * range.len()) else {
             return ERROR_VIO_INVALID_PARMS;
         };
         let cells: Vec<Cell> = bytes.as_chunks::<2>().0.iter().map(|&[ch, attr]| (ch, attr)).collect();

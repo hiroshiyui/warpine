@@ -183,7 +183,7 @@ impl super::Loader {
         let env_addr = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(ENV_ADDR);
         let sp = regs.rsp as u32;
         for (slot, value) in exe_entry_stack(env_addr, cmdline_addr).into_iter().enumerate() {
-            self.guest_write::<u32>(sp + 4 * slot as u32, value).expect("create_initial_vcpu: stack write OOB");
+            self.guest_write::<u32>(sp.wrapping_add((slot as u32).wrapping_mul(4)), value).expect("create_initial_vcpu: stack write OOB");
         }
         // DLLs the program imports initialize first: the program starts in
         // WARPINE.6, which calls their _DLL_InitTerm and "returns" to the
@@ -1111,7 +1111,7 @@ impl super::Loader {
                             let ss_base_dbg = sregs_dbg.ss.base as u32;
                             let sp_dbg = regs_dbg.rsp as u16;
                             let ret_ip_dbg = self.guest_read::<u16>(ss_base_dbg.wrapping_add(sp_dbg as u32)).unwrap_or(0);
-                            let ret_cs_dbg = self.guest_read::<u16>(ss_base_dbg + sp_dbg as u32 + 2).unwrap_or(0);
+                            let ret_cs_dbg = self.guest_read::<u16>(ss_base_dbg.wrapping_add(sp_dbg as u32).wrapping_add(2)).unwrap_or(0);
                             debug!("  [VCPU {}] 16-bit API call: ordinal {} at flat=0x{:08X}, ret=0x{:04X}:0x{:04X}, SP=0x{:04X}",
                                 vcpu_id, ordinal, flat_rip, ret_cs_dbg, ret_ip_dbg, sp_dbg);
                         }
@@ -1272,7 +1272,7 @@ impl super::Loader {
                                         // The owner drew (or measured): finish the
                                         // call, then on with the chain.
                                         let block: Vec<u32> = (0..block_len)
-                                            .map(|i| self.guest_read::<u32>(block_at + 4 * i).unwrap_or(0))
+                                            .map(|i| self.guest_read::<u32>(block_at.wrapping_add(i.wrapping_mul(4))).unwrap_or(0))
                                             .collect();
                                         self.owner_call_finish(&call, hps, result, &block);
                                         continue_owner_draw(
@@ -1547,7 +1547,7 @@ impl super::Loader {
                                 let sp = regs.rsp as u32;
                                 let pswp = sp + 20;
                                 for (i, v) in pm_minmax::minmax_swp(frame, op, target).into_iter().enumerate() {
-                                    let _ = self.guest_write::<u32>(pswp + 4 * i as u32, v);
+                                    let _ = self.guest_write::<u32>(pswp.wrapping_add((i as u32).wrapping_mul(4)), v);
                                 }
                                 for (o, v) in [(0, CALLBACK_RET_TRAP), (4, client), (8, WM_MINMAXFRAME), (12, pswp), (16, 0)] {
                                     let _ = self.guest_write::<u32>(sp.wrapping_add(o), v);
@@ -1570,8 +1570,8 @@ impl super::Loader {
                                 regs.rsp -= 20;
                                 let sp = regs.rsp as u32;
                                 let _ = self.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
-                                let _ = self.guest_write::<u32>(sp +  4, hwnd);
-                                let _ = self.guest_write::<u32>(sp +  8, WM_CREATE);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(4), hwnd);
+                                let _ = self.guest_write::<u32>(sp.wrapping_add(8), WM_CREATE);
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(12), 0); // mp1 (CREATESTRUCT*)
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(16), 0); // mp2 (CTLDATA*)
                                 regs.rip = wnd_proc as u64;
@@ -1870,7 +1870,7 @@ fn setup_exception_dispatch(
     // Build the handler call on the guest stack: 5 × u32 = 20 bytes.
     regs.rsp = u64::from(sp);
     for (i, w) in [XCPT_RET_TRAP, exc_report, reg_rec, ctx_record, 0].into_iter().enumerate() {
-        let _ = loader.guest_write::<u32>(sp + 4 * i as u32, w); // the last: pDispCtx
+        let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), w); // the last: pDispCtx
     }
     regs.rip = handler_addr as u64;
     vcpu.set_regs(&regs).unwrap();
@@ -1908,7 +1908,7 @@ fn drive_unwind(
             });
             let sp = r.esp.wrapping_sub(20);
             for (i, v) in [XCPT_RET_TRAP, report, rec, ctx, 0].into_iter().enumerate() {
-                let _ = loader.guest_write::<u32>(sp + 4 * i as u32, v);
+                let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
             }
             regs.rsp = sp as u64;
             regs.rip = handler as u64;
@@ -2211,8 +2211,8 @@ fn dispatch_dlg_message(
     regs.rsp = saved_rsp - 4 - DLG_CALL_FRAME_BYTES;
     let sp = regs.rsp as u32;
     let _ = loader.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
-    let _ = loader.guest_write::<u32>(sp +  4, msg.hwnd);
-    let _ = loader.guest_write::<u32>(sp +  8, msg.msg);
+    let _ = loader.guest_write::<u32>(sp.wrapping_add(4), msg.hwnd);
+    let _ = loader.guest_write::<u32>(sp.wrapping_add(8), msg.msg);
     let _ = loader.guest_write::<u32>(sp.wrapping_add(12), msg.mp1);
     let _ = loader.guest_write::<u32>(sp.wrapping_add(16), msg.mp2);
     regs.rip = wnd_proc as u64;
@@ -2280,8 +2280,8 @@ fn continue_destroy(
             regs.rsp = saved_rsp - 20;
             let sp = regs.rsp as u32;
             let _ = loader.guest_write::<u32>(sp,      CALLBACK_RET_TRAP);
-            let _ = loader.guest_write::<u32>(sp +  4, hwnd);
-            let _ = loader.guest_write::<u32>(sp +  8, WM_DESTROY);
+            let _ = loader.guest_write::<u32>(sp.wrapping_add(4), hwnd);
+            let _ = loader.guest_write::<u32>(sp.wrapping_add(8), WM_DESTROY);
             let _ = loader.guest_write::<u32>(sp.wrapping_add(12), 0);
             let _ = loader.guest_write::<u32>(sp.wrapping_add(16), 0);
             regs.rip = wnd_proc as u64;
@@ -2340,7 +2340,7 @@ fn continue_owner_draw(
                 let block_at = (saved_rsp - 4) as u32 - room;
                 let block_len = block.len().min((room / 4) as usize) as u32;
                 for (i, w) in block.iter().take(block_len as usize).enumerate() {
-                    let _ = loader.guest_write::<u32>(block_at + 4 * i as u32, *w);
+                    let _ = loader.guest_write::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
                 }
                 // CM_PAINTBACKGROUND: mp1 → the OWNERBACKGROUND, mp2 0.
                 let background = matches!(call.kind, OwnerCallKind::ContainerBackground);
@@ -2367,7 +2367,7 @@ fn continue_owner_draw(
                 regs.rsp = (block_at - 20) as u64;
                 let sp = regs.rsp as u32;
                 for (o, v) in [(0, CALLBACK_RET_TRAP), (4, owner), (8, msg), (12, mp1), (16, mp2)] {
-                    let _ = loader.guest_write::<u32>(sp + o, v);
+                    let _ = loader.guest_write::<u32>(sp.wrapping_add(o), v);
                 }
                 regs.rip = wnd_proc as u64;
                 vcpu.set_regs(&regs).unwrap();
@@ -2424,7 +2424,7 @@ fn continue_call_chain(
                 };
                 let words = block.len().min((CHAIN_BLOCK_BYTES / 4) as usize);
                 for (i, w) in block.iter().take(words).enumerate() {
-                    let _ = loader.guest_write::<u32>(block_at + 4 * i as u32, *w);
+                    let _ = loader.guest_write::<u32>(block_at.wrapping_add((i as u32).wrapping_mul(4)), *w);
                 }
                 if words > 0 && block_arg < args.len() {
                     args[block_arg] = block_at;
@@ -2437,7 +2437,7 @@ fn continue_call_chain(
                 let mut regs = vcpu.get_regs().unwrap();
                 let _ = loader.guest_write::<u32>(sp, CALLBACK_RET_TRAP);
                 for (i, a) in args.iter().enumerate() {
-                    let _ = loader.guest_write::<u32>(sp + 4 * (i as u32 + 1), *a);
+                    let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32 + 1).wrapping_mul(4)), *a);
                 }
                 regs.rsp = sp as u64;
                 regs.rip = proc_addr as u64;
@@ -2464,7 +2464,7 @@ fn continue_call_chain(
             // called it from where the chain began.
             let sp = saved_rsp as u32 - 12;
             for (i, v) in [saved_rip as u32, super::threads::EXIT_PROCESS, result].into_iter().enumerate() {
-                let _ = loader.guest_write::<u32>(sp + 4 * i as u32, v);
+                let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), v);
             }
             regs.rip = MAGIC_API_BASE + super::pm_hook::ORD_DOS_EXIT as u64;
             regs.rsp = sp as u64;

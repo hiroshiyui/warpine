@@ -53,7 +53,7 @@ pub fn parse_fea2_list(list: &[u8]) -> Result<Vec<Fea2>, u32> {
         let flags = list[at + 4];
         let cb_name = list[at + 5] as usize;
         let cb_value = u16::from_le_bytes([list[at + 6], list[at + 7]]) as usize;
-        let name_at = at + FEA2_HEADER;
+        let name_at = at.wrapping_add(FEA2_HEADER);
         let value_at = name_at + cb_name + 1;
         let end = value_at + cb_value;
         if cb_name == 0 || end > cb_list || list[name_at + cb_name] != 0 { return bad; }
@@ -83,7 +83,7 @@ pub fn parse_gea2_list(list: &[u8]) -> Result<Vec<Vec<u8>>, u32> {
         if out.len() >= MAX_FEA2_ENTRIES || at + GEA2_HEADER > cb_list { return bad; }
         let next = word(at).unwrap_or(0) as usize;
         let cb_name = list[at + 4] as usize;
-        let name_at = at + GEA2_HEADER;
+        let name_at = at.wrapping_add(GEA2_HEADER);
         let end = name_at + cb_name + 1;
         if cb_name == 0 || end > cb_list || list[name_at + cb_name] != 0 { return bad; }
         let name = &list[name_at..name_at + cb_name];
@@ -195,7 +195,7 @@ pub fn parse_fea_list16(list: &[u8]) -> Result<Vec<Fea2>, u32> {
         if out.len() >= MAX_FEA2_ENTRIES || at + FEA_HEADER > list.len() { return bad; }
         let (flags, cb_name) = (list[at], list[at + 1] as usize);
         let cb_value = u16::from_le_bytes([list[at + 2], list[at + 3]]) as usize;
-        let name_at = at + FEA_HEADER;
+        let name_at = at.wrapping_add(FEA_HEADER);
         let value_at = name_at + cb_name + 1;
         let end = value_at + cb_value;
         if cb_name == 0 || end > list.len() || list[name_at + cb_name] != 0 { return bad; }

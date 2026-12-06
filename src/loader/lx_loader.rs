@@ -339,7 +339,7 @@ impl super::Loader {
                                 let (offset16, selector) = far16_target(lx_file, &record.target, target_addr as u32);
                                 if src_type == 0x03 {
                                     self.guest_write::<u16>(source_phys as u32, offset16).ok_or_else(oob)?;
-                                    self.guest_write::<u16>(source_phys as u32 + 2, selector).ok_or_else(oob)?;
+                                    self.guest_write::<u16>((source_phys as u32).wrapping_add(2), selector).ok_or_else(oob)?;
                                 } else {
                                     self.guest_write::<u16>(source_phys as u32, selector).ok_or_else(oob)?;
                                 }
@@ -353,7 +353,7 @@ impl super::Loader {
                                 // the flat code or data selector.
                                 let (offset, selector) = far32_target(lx_file, &record.target, target_addr as u32);
                                 self.guest_write::<u32>(source_phys as u32, offset).ok_or_else(oob)?;
-                                self.guest_write::<u16>(source_phys as u32 + 4, selector).ok_or_else(oob)?;
+                                self.guest_write::<u16>((source_phys as u32).wrapping_add(4), selector).ok_or_else(oob)?;
                             }
                             _ => {
                                 log::warn!("Unhandled fixup source type 0x{:02X} at 0x{:08X}", src_type, source_phys);

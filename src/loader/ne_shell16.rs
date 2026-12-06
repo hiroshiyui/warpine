@@ -142,7 +142,7 @@ impl super::Loader {
                     let r = if ord == 42 { self.prf_reset(tid, a.d(4), s + S_BUF) } else { self.prf_query_profile(tid, a.d(4), s + S_BUF) };
                     // The lengths come back.
                     let _ = self.guest_write::<u32>(p, self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0));
-                    let _ = self.guest_write::<u32>(p.wrapping_add(8), self.guest_read::<u32>(s + S_BUF + 8).unwrap_or(0));
+                    let _ = self.guest_write::<u32>(p.wrapping_add(8), self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(8)).unwrap_or(0));
                     r
                 })?
             }
@@ -181,7 +181,7 @@ impl super::Loader {
                     let n = self.win_query_switch_list(tid, s + S_BUF, (4 + room * SWENTRY32) as u32).min(room as u32);
                     let mut out = (n as u16).to_le_bytes().to_vec();
                     for i in 0..n {
-                        let e = s + S_BUF + 4 + i * SWENTRY32 as u32;
+                        let e = s.wrapping_add(S_BUF).wrapping_add(4).wrapping_add(i.wrapping_mul(SWENTRY32 as u32));
                         out.extend(self.guest_read::<u32>(e).unwrap_or(0).to_le_bytes());
                         let b = self.guest_read_bytes(e.wrapping_add(4), SWCNTRL_SIZE).unwrap_or_else(|| vec![0; SWCNTRL_SIZE]);
                         let arr: [u8; SWCNTRL_SIZE] = b.try_into().unwrap_or([0; SWCNTRL_SIZE]);

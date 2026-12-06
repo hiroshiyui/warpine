@@ -135,12 +135,12 @@ impl super::Loader {
         }
         // FILEFINDBUF4: oNextEntryOffset, dates and sizes, attrFile and
         // cbList ULONGs, cchName, achName.
-        let entry = s + S_BUF + 4;
+        let entry = s.wrapping_add(S_BUF).wrapping_add(4);
         let Some(head) = self.guest_read_bytes(entry, DATES_AND_SIZES as usize) else { return ERROR_INVALID_PARAMETER };
         let attr = self.guest_read::<u32>(entry.wrapping_add(DATES_AND_SIZES)).unwrap_or(0) as u16;
-        let cb_list = self.guest_read::<u32>(entry + DATES_AND_SIZES + 4).unwrap_or(0);
-        let cch = self.guest_read::<u8>(entry + DATES_AND_SIZES + 8).unwrap_or(0);
-        let name = self.guest_read_bytes(entry + DATES_AND_SIZES + 9, usize::from(cch)).unwrap_or_default();
+        let cb_list = self.guest_read::<u32>(entry.wrapping_add(DATES_AND_SIZES).wrapping_add(4)).unwrap_or(0);
+        let cch = self.guest_read::<u8>(entry.wrapping_add(DATES_AND_SIZES).wrapping_add(8)).unwrap_or(0);
+        let name = self.guest_read_bytes(entry.wrapping_add(DATES_AND_SIZES).wrapping_add(9), usize::from(cch)).unwrap_or_default();
         let out = [head, attr.to_le_bytes().to_vec(), cb_list.to_le_bytes().to_vec(), vec![cch], name, vec![0]].concat();
         if out.len() > usize::from(buf_len) {
             self.put16(p_count, 0);

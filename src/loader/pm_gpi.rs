@@ -495,7 +495,7 @@ impl super::Loader {
                 let (spec, ret) = if pfat != 0 {
                     let selection = self.guest_read::<u16>(pfat.wrapping_add(FATTRS_OFF_SELECTION)).unwrap_or(0);
                     let face_bytes: Vec<u8> = (0..FACESIZE as u32)
-                        .map(|i| self.guest_read::<u8>(pfat + FATTRS_OFF_FACENAME + i).unwrap_or(0))
+                        .map(|i| self.guest_read::<u8>(pfat.wrapping_add(FATTRS_OFF_FACENAME).wrapping_add(i)).unwrap_or(0))
                         .take_while(|&b| b != 0)
                         .collect();
                     let facename = super::codepage::cp_decode(&face_bytes, self.ps_codepage(hps));
@@ -1120,7 +1120,7 @@ impl super::Loader {
             if off < cb {
                 let end = (off as usize + max).min(cb as usize);
                 let n = s.len().min(end - off as usize);
-                if let Some(mut slice) = self.guest_slice_mut(addr + off, max.min(cb as usize - off as usize)) {
+                if let Some(mut slice) = self.guest_slice_mut(addr.wrapping_add(off), max.min(cb as usize - off as usize)) {
                     slice[..n].copy_from_slice(&s[..n]);
                 }
             }

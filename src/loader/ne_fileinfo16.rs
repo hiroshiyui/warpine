@@ -59,7 +59,7 @@ impl super::Loader {
                     if rc != NO_ERROR { return rc; }
                     let rc = self.filestatus16(s + S_BUF, buf);
                     if level == FIL_QUERYEASIZE && rc == NO_ERROR {
-                        let cb_list = self.guest_read::<u32>(s + S_BUF + FILESTATUS3).unwrap_or(0);
+                        let cb_list = self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(FILESTATUS3)).unwrap_or(0);
                         let _ = self.guest_write::<u32>(buf.wrapping_add(FILESTATUS16), cb_list);
                     }
                     rc
@@ -146,7 +146,7 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let rc = self.dos_query_path_info(name, 1, s + S_BUF, S_BUF_LEN);
                     if rc != NO_ERROR { return rc; }
-                    let _ = self.guest_write::<u32>(s + S_BUF + DATES_AND_SIZES, u32::from(attr));
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_BUF).wrapping_add(DATES_AND_SIZES), u32::from(attr));
                     self.dos_set_path_info(name, 1, s + S_BUF, FILESTATUS3, 0)
                 })?
             }

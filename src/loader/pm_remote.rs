@@ -389,7 +389,7 @@ impl Loader {
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
                 let words = [i.swp_fl, i.cy as u32, i.cx as u32, i.y as u32, i.x as u32, 0, hwnd, 0, 0];
                 for (n, w) in words.iter().enumerate() {
-                    if self.guest_write::<u32>(pswp + 4 * n as u32, *w).is_none() {
+                    if self.guest_write::<u32>(pswp.wrapping_add((n as u32).wrapping_mul(4)), *w).is_none() {
                         return self.pm_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
                     }
                 }
@@ -400,7 +400,7 @@ impl Loader {
                 let Some(i) = self.describe_remote(tid, hwnd) else { return done(false) };
                 if prcl != 0 {
                     for (n, w) in [0, 0, i.cx, i.cy].iter().enumerate() {
-                        self.guest_write::<i32>(prcl + 4 * n as u32, *w);
+                        self.guest_write::<i32>(prcl.wrapping_add((n as u32).wrapping_mul(4)), *w);
                     }
                 }
                 done(true)

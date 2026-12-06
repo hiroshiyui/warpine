@@ -52,17 +52,17 @@ impl super::Loader {
         // The segment for the element (at least one byte).
         let rc = self.dos_alloc_seg16(len.max(1) as u16, s + S_BUF + 12, 0);
         if rc != NO_ERROR { return rc; }
-        let sel = self.guest_read::<u16>(s + S_BUF + 12).unwrap_or(0);
+        let sel = self.guest_read::<u16>(s.wrapping_add(S_BUF).wrapping_add(12)).unwrap_or(0);
         let _ = self.guest_write_bytes(self.gdt_entry_base(sel), &data);
         if pp_buf != 0 { let _ = self.guest_write::<u32>(pp_buf, u32::from(sel) << 16); }
         self.put16(p_cb, len);
         if p_req != 0 {
             let pid = self.guest_read::<u32>(s.wrapping_add(S_BUF)).unwrap_or(0);
-            let event = self.guest_read::<u32>(s + S_BUF + 4).unwrap_or(0);
+            let event = self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(4)).unwrap_or(0);
             let _ = self.guest_write::<u16>(p_req, pid as u16);
             let _ = self.guest_write::<u16>(p_req.wrapping_add(2), event as u16);
         }
-        if p_pri != 0 { let _ = self.guest_write::<u8>(p_pri, self.guest_read::<u8>(s + S_BUF + 8).unwrap_or(0)); }
+        if p_pri != 0 { let _ = self.guest_write::<u8>(p_pri, self.guest_read::<u8>(s.wrapping_add(S_BUF).wrapping_add(8)).unwrap_or(0)); }
         NO_ERROR
     }
 
@@ -97,7 +97,7 @@ impl super::Loader {
                 let (p_pri, wait, p_elem, pp_buf, p_cb, p_req, hq) = (a.far(4), a.w(8), a.far(10), a.far(14), a.far(18), a.far(22), a.w(26));
                 self.with_scratch(|s| {
                     let after = if p_elem != 0 { self.guest_read::<u16>(p_elem).unwrap_or(0) } else { 0 };
-                    let _ = self.guest_write::<u32>(s + S_BUF + 16, u32::from(after));
+                    let _ = self.guest_write::<u32>(s.wrapping_add(S_BUF).wrapping_add(16), u32::from(after));
                     let rc = self.dos_peek_queue(u32::from(hq), s + S_BUF, s + S_OUT2, s + S_OUT1, s + S_BUF + 16, u32::from(wait & 0xFF), s + S_BUF + 8);
                     if rc != NO_ERROR { return rc; }
                     self.narrow16(s + S_BUF + 16, p_elem);

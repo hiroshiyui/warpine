@@ -223,7 +223,7 @@ impl Loader {
         let mut out = Vec::new();
         if ptr == 0 { return out; }
         while out.len() < MAX_NAME {
-            match self.guest_read::<u8>(ptr + out.len() as u32) {
+            match self.guest_read::<u8>(ptr.wrapping_add(out.len() as u32)) {
                 Some(0) | None => break,
                 Some(b) => out.push(b),
             }
@@ -298,7 +298,7 @@ impl Loader {
         let mut exit_handlers = HashMap::new();
         if exits != 0 {
             for k in 0..MAX_EXITS as u32 {
-                let at = exits + k * 8;
+                let at = exits.wrapping_add(k.wrapping_mul(8));
                 let code = self.guest_read::<u32>(at.wrapping_add(4)).unwrap_or(0) as i32;
                 if code == RXENDLST { break; }
                 if !(1..RXNOOFEXITS).contains(&code) { return ApiResult::Normal(RXEXIT_BADTYPE); }
@@ -310,7 +310,7 @@ impl Loader {
             }
         }
         let environment = if envname != 0 { self.rx_cstr(envname).to_ascii_uppercase() } else { b"CMD".to_vec() };
-        let env_ptr = self.guest_read::<u32>(super::constants::PIB_BASE + 0x10).unwrap_or(0);
+        let env_ptr = self.guest_read::<u32>((super::constants::PIB_BASE).wrapping_add(0x10)).unwrap_or(0);
         let env = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() };
 
         let (to_vcpu_tx, to_vcpu_rx) = mpsc::channel();
@@ -380,7 +380,7 @@ impl Loader {
 
     /// An environment variable of the program (its environment block).
     fn rexx_env_value(&self, name: &str) -> String {
-        let env_ptr = self.guest_read::<u32>(super::constants::PIB_BASE + 0x10).unwrap_or(0);
+        let env_ptr = self.guest_read::<u32>((super::constants::PIB_BASE).wrapping_add(0x10)).unwrap_or(0);
         if env_ptr == 0 { return String::new(); }
         let cp = self.shared.active_codepage.load(Ordering::Relaxed);
         self.read_env_block(env_ptr).iter().map(|e| super::codepage::cp_decode(e, cp))

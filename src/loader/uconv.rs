@@ -392,7 +392,7 @@ impl super::Loader {
         let room = size as usize;
         let fits = units.len() <= room;
         for (i, u) in units.iter().take(room).enumerate() {
-            if self.guest_write::<u16>(ucsbuf + 2 * i as u32, *u).is_none() { return ULS_INVALID; }
+            if self.guest_write::<u16>(ucsbuf.wrapping_add((i as u32).wrapping_mul(2)), *u).is_none() { return ULS_INVALID; }
         }
         debug!("UniStrToUcs uobj=0x{uobj:X} cp={cp} -> {} UniChars", units.len());
         if fits { ULS_SUCCESS } else { ULS_BUFFERFULL }

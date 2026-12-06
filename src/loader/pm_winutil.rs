@@ -431,7 +431,7 @@ impl super::Loader {
                 if dt < DTYP_USER || n <= 0 || n > MAX_USER_TYPE_FIELDS || p == 0 {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 }
-                let Some(fields) = (0..n as u32).map(|k| self.guest_read::<i32>(p + 4 * k)).collect::<Option<Vec<i32>>>() else {
+                let Some(fields) = (0..n as u32).map(|k| self.guest_read::<i32>(p.wrapping_add(k.wrapping_mul(4)))).collect::<Option<Vec<i32>>>() else {
                     return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS));
                 };
                 let mut wm = self.shared.window_mgr.lock_or_recover();

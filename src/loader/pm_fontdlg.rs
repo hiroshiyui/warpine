@@ -764,8 +764,8 @@ impl Loader {
             self.std_write_string(fd.psz_familyname, fd.family_buf_len as usize, family_name(c.family), s.cp);
         }
         let m = font::metrics(c.spec());
-        let _ = self.guest_write::<u32>(p + FN_FX_POINT_SIZE as u32, c.points << 16);
-        let _ = self.guest_write::<u32>(p + FN_FL_STYLE as u32, c.selection() as u32);
+        let _ = self.guest_write::<u32>(p.wrapping_add(FN_FX_POINT_SIZE as u32), c.points << 16);
+        let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_STYLE as u32), c.selection() as u32);
         let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_TYPE), if c.italic { FTYPE_ITALIC } else { 0 });
         let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_FLAGS), FNTF_SCREENFONTSELECTED);
         let _ = self.guest_write::<i32>(p.wrapping_add(FN_LEM_HEIGHT), m.line_height);
@@ -774,8 +774,8 @@ impl Loader {
         let _ = self.guest_write::<i16>(p.wrapping_add(FN_SNOMINAL_POINT_SIZE), (c.points * 10) as i16);
         let _ = self.guest_write::<u16>(p.wrapping_add(FN_US_WEIGHT), if c.bold { FWEIGHT_BOLD } else { FWEIGHT_NORMAL });
         let _ = self.guest_write::<u16>(p.wrapping_add(FN_US_WIDTH), FWIDTH_NORMAL);
-        let codepage = self.guest_read::<u16>(p + (FN_FATTRS + FA_CODEPAGE) as u32).unwrap_or(0);
-        let _ = self.guest_write_bytes(p + FN_FATTRS as u32, &fattrs_for(&c, codepage));
+        let codepage = self.guest_read::<u16>(p.wrapping_add((FN_FATTRS + FA_CODEPAGE) as u32)).unwrap_or(0);
+        let _ = self.guest_write_bytes(p.wrapping_add(FN_FATTRS as u32), &fattrs_for(&c, codepage));
     }
 }
 

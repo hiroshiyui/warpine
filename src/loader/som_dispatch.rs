@@ -301,7 +301,7 @@ impl Loader {
         }
         if self.guest_write_bytes(buf.wrapping_add(used), &value).is_none() { return 0; }
         for (i, w) in [buf, cap, need, owned].into_iter().enumerate() {
-            let _ = self.guest_write::<u32>(vb + 4 + 4 * i as u32, w);
+            let _ = self.guest_write::<u32>(vb.wrapping_add(4).wrapping_add((i as u32).wrapping_mul(4)), w);
         }
         1
     }

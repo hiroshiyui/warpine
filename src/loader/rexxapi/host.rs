@@ -176,7 +176,7 @@ impl ApiHost {
                 let argv = b.at();
                 for _ in &args { b.u32(0); b.u32(0); }
                 for (k, a) in args.iter().enumerate() {
-                    let slot = argv + k as u32 * 8;
+                    let slot = argv.wrapping_add((k as u32).wrapping_mul(8));
                     if let Some(a) = a {
                         let at = b.data(a);
                         b.set_u32(slot, a.len() as u32);

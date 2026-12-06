@@ -530,8 +530,8 @@ impl super::Loader {
         if pts.is_empty() { return true; }
         if ptr == 0 || self.guest_slice_mut(ptr, pts.len() * POINTL_SIZE as usize).is_none() { return false; }
         pts.iter().enumerate().all(|(i, &(x, y))| {
-            let at = ptr + i as u32 * POINTL_SIZE;
-            self.put_long(at, x) && self.put_long(at + LONG_SIZE, y)
+            let at = ptr.wrapping_add((i as u32).wrapping_mul(POINTL_SIZE));
+            self.put_long(at, x) && self.put_long(at.wrapping_add(LONG_SIZE), y)
         })
     }
 
@@ -826,7 +826,7 @@ impl super::Loader {
                 (font::char_advance(c, font) + extra).round() as i32
             });
             // In guest memory: the whole table was checked above.
-            if !self.put_long(data + i * LONG_SIZE, width) {
+            if !self.put_long(data.wrapping_add(i.wrapping_mul(LONG_SIZE)), width) {
                 return self.text_fail(tid, PMERR_PARAMETER_OUT_OF_RANGE);
             }
         }

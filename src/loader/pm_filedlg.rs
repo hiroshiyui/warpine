@@ -1086,10 +1086,10 @@ impl Loader {
         let n = files.len().min(MAX_FQF_FILES);
         let size = n * (4 + CCHMAXPATH);
         let Some(block) = self.shared.mem_mgr.lock_or_recover().alloc(size as u32) else { return 0 };
-        let names = block + 4 * n as u32;
+        let names = block.wrapping_add((n as u32).wrapping_mul(4));
         for (i, f) in files.iter().take(n).enumerate() {
-            let at = names + (i * CCHMAXPATH) as u32;
-            let _ = self.guest_write::<u32>(block + 4 * i as u32, at);
+            let at = names.wrapping_add((i * CCHMAXPATH) as u32);
+            let _ = self.guest_write::<u32>(block.wrapping_add((i as u32).wrapping_mul(4)), at);
             self.std_write_string(at, CCHMAXPATH, f, cp);
         }
         self.shared.window_mgr.lock_or_recover().std_dialogs.add_file_list(block);

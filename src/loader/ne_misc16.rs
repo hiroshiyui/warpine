@@ -96,7 +96,7 @@ impl super::Loader {
                 FileIoCmd::Seek { method, distance, new_position_at } => {
                     let rc = self.dos_set_file_ptr(hf, *distance, u32::from(*method), s + S_OUT1);
                     let pos = self.guest_read::<u32>(s.wrapping_add(S_OUT1)).unwrap_or(0);
-                    let _ = self.guest_write::<u32>(cmds + *new_position_at as u32, pos);
+                    let _ = self.guest_write::<u32>(cmds.wrapping_add(*new_position_at as u32), pos);
                     rc
                 }
                 FileIoCmd::Read { buffer, len, actual_at } | FileIoCmd::Write { buffer, len, actual_at } => {
@@ -127,9 +127,9 @@ impl super::Loader {
             let _ = self.guest_write::<u32>(s.wrapping_add(S_OUT1), S_BUF_LEN);
             let rc = self.dos_query_fs_attach(dev, u32::from(ordinal), u32::from(level), s + S_BUF, s + S_OUT1);
             if rc != NO_ERROR { return rc; }
-            let r = |o: u32| self.guest_read::<u16>(s + S_BUF + o).unwrap_or(0);
+            let r = |o: u32| self.guest_read::<u16>(s.wrapping_add(S_BUF).wrapping_add(o)).unwrap_or(0);
             let (kind, cb_name, cb_fsd, cb_data) = (r(0), r(2), r(4), r(6));
-            let name_at = s + S_BUF + 8;
+            let name_at = s.wrapping_add(S_BUF).wrapping_add(8);
             let fsd_at = name_at + u32::from(cb_name) + 1;
             let data_at = fsd_at + u32::from(cb_fsd) + 1;
             let bytes = |at: u32, n: u16| self.guest_read_bytes(at, usize::from(n)).unwrap_or_default();

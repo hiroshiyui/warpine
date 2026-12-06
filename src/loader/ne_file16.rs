@@ -183,7 +183,7 @@ impl super::Loader {
                 self.with_scratch(|s| {
                     let rc = self.dos_query_path_info(name, 1, s + S_BUF, S_BUF_LEN);
                     if rc == NO_ERROR {
-                        self.put16(p_attr, self.guest_read::<u32>(s + S_BUF + DATES_AND_SIZES).unwrap_or(0));
+                        self.put16(p_attr, self.guest_read::<u32>(s.wrapping_add(S_BUF).wrapping_add(DATES_AND_SIZES)).unwrap_or(0));
                     }
                     rc
                 })?
@@ -225,11 +225,11 @@ impl super::Loader {
         }
         // FILEFINDBUF3: oNextEntryOffset, dates and sizes, attrFile ULONG,
         // cchName, achName.
-        let entry = s + S_BUF + 4;
+        let entry = s.wrapping_add(S_BUF).wrapping_add(4);
         let Some(head) = self.guest_read_bytes(entry, DATES_AND_SIZES as usize) else { return ERROR_INVALID_PARAMETER };
         let attr = self.guest_read::<u32>(entry.wrapping_add(DATES_AND_SIZES)).unwrap_or(0) as u16;
-        let cch = self.guest_read::<u8>(entry + DATES_AND_SIZES + 4).unwrap_or(0);
-        let name = self.guest_read_bytes(entry + DATES_AND_SIZES + 5, usize::from(cch)).unwrap_or_default();
+        let cch = self.guest_read::<u8>(entry.wrapping_add(DATES_AND_SIZES).wrapping_add(4)).unwrap_or(0);
+        let name = self.guest_read_bytes(entry.wrapping_add(DATES_AND_SIZES).wrapping_add(5), usize::from(cch)).unwrap_or_default();
         let mut out = head;
         out.extend_from_slice(&attr.to_le_bytes());
         out.push(cch);

@@ -449,8 +449,8 @@ impl super::Loader {
         let Ok(sregs) = vcpu.get_sregs() else { return };
         let ss_base = sregs.ss.base as u32;
         let sp = regs.rsp as u16;
-        let ret_ip = self.guest_read::<u16>(ss_base + u32::from(sp)).unwrap_or(0);
-        let ret_cs_sel = self.guest_read::<u16>(ss_base + u32::from(sp) + 2).unwrap_or(0);
+        let ret_ip = self.guest_read::<u16>(ss_base.wrapping_add(u32::from(sp))).unwrap_or(0);
+        let ret_cs_sel = self.guest_read::<u16>(ss_base.wrapping_add(u32::from(sp)).wrapping_add(2)).unwrap_or(0);
         // The far return address and, Pascal, the arguments.
         regs.rsp = u64::from(sp.wrapping_add(4).wrapping_add(self.ne_api_arg_bytes(ordinal)));
         regs.rip = u64::from(ret_ip);

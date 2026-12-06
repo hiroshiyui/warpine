@@ -822,7 +822,7 @@ impl super::Loader {
                 let cps = super::stubs::pm_codepages();
                 if list != 0 {
                     for (i, &cp) in cps.iter().take(max).enumerate() {
-                        self.guest_write::<u32>(list + 4 * i as u32, cp);
+                        self.guest_write::<u32>(list.wrapping_add((i as u32).wrapping_mul(4)), cp);
                     }
                 }
                 ApiResult::Normal(cps.len() as u32)
@@ -1647,8 +1647,8 @@ impl super::Loader {
                 let fl = wm.query_swp_flags(hwnd);
                 drop(wm);
                 self.guest_write::<u32>(pswp_ptr,      fl);                  // fl
-                self.guest_write::<i32>(pswp_ptr +  4, cy);                  // cy
-                self.guest_write::<i32>(pswp_ptr +  8, cx);                  // cx
+                self.guest_write::<i32>(pswp_ptr.wrapping_add(4), cy);                  // cy
+                self.guest_write::<i32>(pswp_ptr.wrapping_add(8), cx);                  // cx
                 self.guest_write::<i32>(pswp_ptr.wrapping_add(12), y);                   // y
                 self.guest_write::<i32>(pswp_ptr.wrapping_add(16), x);                   // x
                 self.guest_write::<u32>(pswp_ptr.wrapping_add(20), 0);                   // hwndInsertBehind

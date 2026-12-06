@@ -121,7 +121,7 @@ impl SubAllocTable {
         if self.pools.len() >= self.max_pools {
             return ERROR_NOT_ENOUGH_MEMORY;
         }
-        let usable = base + DOSSUB_CONTROL_SIZE;
+        let usable = base.wrapping_add(DOSSUB_CONTROL_SIZE);
         self.pools.insert(base, Pool {
             size, sparse, attaches: BTreeMap::from([(me, 1)]),
             free: BTreeMap::from([(usable, end - usable)]),
@@ -176,7 +176,7 @@ impl SubAllocTable {
         let Some(size) = round_up(size).filter(|&s| s <= pool.largest_block()) else {
             return ERROR_DOSSUB_BADSIZE;
         };
-        let usable = base + DOSSUB_CONTROL_SIZE;
+        let usable = base.wrapping_add(DOSSUB_CONTROL_SIZE);
         let pool_end = base + pool.size;
         let inside = block >= usable && (block - usable).is_multiple_of(DOSSUB_GRANULE)
             && block.checked_add(size).is_some_and(|e| e <= pool_end);
@@ -264,7 +264,7 @@ impl SubAllocTable {
                 if n == 0 || att.insert(pid, n).is_some() || att.len() > MAX_SHARED_ATTACHERS { return None; }
             }
             let mut free_map = BTreeMap::new();
-            let mut next = base + DOSSUB_CONTROL_SIZE;
+            let mut next = base.wrapping_add(DOSSUB_CONTROL_SIZE);
             if free != "-" {
                 for r in free.split(',') {
                     let (s, l) = pair(r)?;

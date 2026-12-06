@@ -169,7 +169,7 @@ impl super::Loader {
         if n == 0 || n as usize > MAX_MUX16 { return ERROR_INVALID_LIST_FORMAT; }
         let mut sems = Vec::new();
         for i in 0..u32::from(n) {
-            let Some(h) = self.guest_read::<u32>(p_list + 2 + 6 * i + 2) else { return ERROR_INVALID_PARAMETER };
+            let Some(h) = self.guest_read::<u32>(p_list.wrapping_add(2).wrapping_add(i.wrapping_mul(6)).wrapping_add(2)) else { return ERROR_INVALID_PARAMETER };
             match self.sem16(h) { Ok(s) => sems.push(s), Err(e) => return e }
         }
         self.sem16_wait(timeout, || {

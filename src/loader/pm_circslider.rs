@@ -276,7 +276,7 @@ impl Loader {
                 }
                 let mut b = [0u32; 4];
                 for (i, slot) in b.iter_mut().enumerate() {
-                    let Some(h) = self.guest_read::<u32>(mp1 + 4 * i as u32) else { return Some(ok(false)) };
+                    let Some(h) = self.guest_read::<u32>(mp1.wrapping_add((i as u32).wrapping_mul(4))) else { return Some(ok(false)) };
                     *slot = h;
                 }
                 self.update_circ(hwnd, |s| s.bitmaps = b);
