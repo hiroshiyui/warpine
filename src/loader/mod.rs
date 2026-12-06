@@ -689,7 +689,11 @@ impl Loader {
         let mut named_pipes = npipe::NamedPipes::new(npipe::PipeDir::from_env());
         // A process a package's started keeps out of Warpine's own pipes
         // too (ADR-0165 addendum).
-        if inherit::guest_read_only() { named_pipes.close_warpine_pipes(); }
+        let mut profiles = pmshapi::ProfileTable::default();
+        if inherit::guest_read_only() {
+            named_pipes.close_warpine_pipes();
+            profiles.confine(None);
+        }
         window_mgr.switch_list.own_process = startup.process_id();
 
         let shared = Arc::new(SharedState {
@@ -706,7 +710,7 @@ impl Loader {
             queue_mgr: Mutex::new(queue_mgr),
             window_mgr: Mutex::new(window_mgr),
             pm_errors: Default::default(),
-            profiles: Default::default(),
+            profiles: Mutex::new(profiles),
             pointers: Default::default(),
             drive_mgr: Mutex::new(drive_mgr),
             console_mgr: Mutex::new(console_mgr),

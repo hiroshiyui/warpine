@@ -69,6 +69,9 @@ pub const PACKAGE_PROGRAM_ENV: &str = "WARPINE_PACKAGE_PROGRAM";
 /// it starts, and theirs, keeps them (`DriveManager::protect_from_guest`),
 /// as they keep its Landlock rules.
 pub const GUEST_READ_ONLY_ENV: &str = "WARPINE_GUEST_READ_ONLY";
+/// Marks a folder of `GUEST_READ_ONLY_ENV` the guest may change, inside
+/// one it may not.
+pub const GUEST_WRITABLE_MARK: char = '+';
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -502,10 +505,16 @@ pub fn cwd_strings(dm: &super::vfs::DriveManager, start: Option<&str>) -> Vec<u8
 /// Set `dm`'s current directories and drive from a `cwd_strings` value.
 /// A directory that is gone, or a drive this process lacks, is skipped.
 /// Keep this process's guest, and its descendants' (`admit_child`), from
-/// changing `folders` (`;`-separated OS/2 paths).
+/// changing `folders` (`;`-separated OS/2 paths); one marked with
+/// [`GUEST_WRITABLE_MARK`] is a folder inside them it may change after
+/// all (a package's own data folder).
 pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> Result<(), String> {
     for folder in folders.split(';').filter(|f| !f.is_empty()).take(MAX_GUEST_READ_ONLY) {
-        dm.protect_from_guest(folder).map_err(|e| format!("cannot keep {folder} from the program: {e}"))?;
+        match folder.strip_prefix(GUEST_WRITABLE_MARK) {
+            Some(writable) => dm.allow_guest(writable)
+                .map_err(|e| format!("cannot leave {writable} to the program: {e}"))?,
+            None => dm.protect_from_guest(folder).map_err(|e| format!("cannot keep {folder} from the program: {e}"))?,
+        }
     }
     let _ = GUEST_READ_ONLY.set(folders.to_string());
     Ok(())

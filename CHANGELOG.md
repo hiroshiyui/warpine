@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Security
 
 - **A package can no longer leave its limits through the Workplace Shell** (ADR-0165 addendum, code review 2026-12-06): `WPSHELL` runs outside any package's confinement and carried out object requests from every process of the session, so a package could start any program or delete any file through it. A package's processes are now refused every `\PIPE\WARPINE\…` pipe and carry out their object calls themselves. Also: `..` in a path no longer reaches the host folder behind a package's mount point; a file too large for `read_whole_file` is refused before a package entry is inflated; `WPSHELL` leaves out a `.WAP` whose name would add setup-string keys; a non-ASCII key file no longer panics `wap sign`.
+- **A package can no longer change `C:\WARPINE` or Warpine's profiles** (same addendum): changes in `C:\WARPINE` (the shell's and the tools' programs, other packages' data) are refused whatever its grants, but for its own data folder; its user profile is its own, in its data folder, and `C:\OS2`'s profiles (the session's objects, the classes the shell loads) are read only to it and to what it starts; `PrfReset` is refused to it. The pinned signing keys moved to `$XDG_STATE_HOME/warpine-package-keys`, read only to a package's processes. `WrpQueryPackageInfo` refuses a program path too long for `szProgram` instead of cutting it.
 
 ### Added
 

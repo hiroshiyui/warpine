@@ -168,6 +168,9 @@ impl super::Loader {
         };
         let Ok(manifest) = super::vfs_package::PackageBackend::new(data).map_err(drop)
             .and_then(|b| b.manifest().map_err(drop)) else { return ERROR_BAD_FORMAT };
+        // A program path the field cannot hold whole is refused, not cut:
+        // the shell would run another path (code review 2026-12-06).
+        if manifest.program.len() >= PackageInfo::PROGRAM { return super::vfs::Os2Error::FILENAME_EXCED_RANGE.0; }
         let info = PackageInfo::of(&manifest, cp);
         if self.guest_write_bytes(p_info, &info).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
@@ -491,6 +494,11 @@ mod tests {
         let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), manifest.into_bytes()), ("BIN/APP.EXE".into(), b"MZ".to_vec())];
         std::fs::write(dir.path().join("APP.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
         std::fs::write(dir.path().join("JUNK.WAP"), b"not a zip").unwrap();
+        // A program path of 260 bytes: more than szProgram holds whole.
+        let long = format!("{}/{}.EXE", "A".repeat(200), "B".repeat(55));
+        let long_manifest = format!("[package]\nid = \"org.example.long\"\nname = \"L\"\nversion = \"1\"\nprogram = \"{}\"\n", long.replace('/', "\\\\"));
+        let files: Vec<(String, Vec<u8>)> = vec![("WAP.TOML".into(), long_manifest.into_bytes()), (long.clone(), b"MZ".to_vec())];
+        std::fs::write(dir.path().join("LONG.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
         let (name, info) = (0x3000, 0x4000);
         let query = |path: &str| {
             l.guest_write_bytes(name, format!("{path}\0").as_bytes()).unwrap();
@@ -517,6 +525,7 @@ mod tests {
         assert_eq!(types_at + PackageInfo::ASSOC_TYPE + PackageInfo::ASSOC_FILTER, PackageInfo::SIZE);
         assert_eq!(query("C:\\NONE.WAP"), ERROR_FILE_NOT_FOUND);
         assert_eq!(query("C:\\JUNK.WAP"), ERROR_BAD_FORMAT);
+        assert_eq!(query("C:\\LONG.WAP"), crate::loader::vfs::Os2Error::FILENAME_EXCED_RANGE.0, "refused, not cut");
         assert_eq!(l.wrp_query_package_info(0, info), ERROR_INVALID_PARAMETER);
         l.guest_write_bytes(name, b"C:\\APP.WAP\0").unwrap();
         assert_eq!(l.wrp_query_package_info(name, 0), ERROR_INVALID_PARAMETER);

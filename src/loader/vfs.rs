@@ -566,6 +566,9 @@ pub struct DriveManager {
     /// process may (`protect_from_guest`; a package's `C:\OS2`, ADR-0165
     /// addendum): canonical, compared without ASCII case.
     guest_read_only: Vec<PathBuf>,
+    /// Folders inside those that the guest may change after all (a
+    /// package's own data folder inside `C:\WARPINE`).
+    guest_writable: Vec<PathBuf>,
 }
 
 /// File handles a process may have at first (Warpine's choice, unverified:
@@ -606,6 +609,7 @@ impl DriveManager {
             current_disk: 2, // C:
             current_dirs: [EMPTY_STRING; 26],
             guest_read_only: Vec::new(),
+            guest_writable: Vec::new(),
         }
     }
 
@@ -618,12 +622,26 @@ impl DriveManager {
     /// directly and are not held (ADR-0165 addendum: Landlock must leave
     /// `C:\OS2` writable for them, so a package's program is held here).
     pub fn protect_from_guest(&mut self, os2_path: &str) -> VfsResult<()> {
+        let host = self.made_host_folder(os2_path)?;
+        self.guest_read_only.push(host);
+        Ok(())
+    }
+
+    /// Let the guest change `os2_path` and what is below it although a
+    /// folder `protect_from_guest` named holds it (a package's own data
+    /// folder in `C:\WARPINE`, ADR-0165 addendum); made when missing.
+    pub fn allow_guest(&mut self, os2_path: &str) -> VfsResult<()> {
+        let host = self.made_host_folder(os2_path)?;
+        self.guest_writable.push(host);
+        Ok(())
+    }
+
+    /// Folder `os2_path`, made when missing, as a canonical host path.
+    fn made_host_folder(&mut self, os2_path: &str) -> VfsResult<PathBuf> {
         let (drive, rel) = self.resolve_path(os2_path)?;
         self.make_folders(drive, &rel)?;
         let host = self.backend(drive)?.to_host_path(&rel).ok_or(Os2Error::PATH_NOT_FOUND)?;
-        let host = host.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)?;
-        self.guest_read_only.push(host);
-        Ok(())
+        host.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)
     }
 
     /// Whether the guest may change `rel` on `drive` (`ERROR_ACCESS_DENIED`
@@ -637,11 +655,11 @@ impl DriveManager {
         let host = canonical_as_far_as_exists(&host);
         let fold = |p: &Path| p.to_string_lossy().to_ascii_uppercase();
         let target = fold(&host);
-        let inside = self.guest_read_only.iter().any(|dir| {
+        let inside = |dirs: &[PathBuf]| dirs.iter().any(|dir| {
             let dir = fold(dir);
             target.strip_prefix(&dir).is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
         });
-        if inside { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
+        if inside(&self.guest_read_only) && !inside(&self.guest_writable) { Err(Os2Error::ACCESS_DENIED) } else { Ok(()) }
     }
 
     /// `check_guest_change_at` for an OS/2 path.
@@ -1808,6 +1826,28 @@ mod tests {
         let ea = EaEntry { name: ".TYPE".into(), value: b"x".to_vec(), flags: 0 };
         assert_eq!(dm.backend(2).unwrap().set_ea("OS2/OS2.INI", &ea), Ok(()));
         assert_eq!(dm.backend(2).unwrap().create_dir("OS2/OWN"), Ok(()));
+    }
+
+    /// A folder left to the guest inside one kept from it (a package's
+    /// data folder in `C:\WARPINE`, ADR-0165 addendum): changes there and
+    /// below, none beside it; made when missing.
+    #[test]
+    fn a_folder_left_to_the_guest_inside_a_kept_one_changes() {
+        let c = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(c.path().join("WARPINE/DATA/other.app")).unwrap();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        dm.protect_from_guest(r"C:\WARPINE").unwrap();
+        dm.allow_guest(r"C:\WARPINE\DATA\my.app").unwrap();
+        assert!(c.path().join("WARPINE/DATA/my.app").is_dir(), "made");
+        let denied = Err(Os2Error::ACCESS_DENIED);
+        assert_eq!(dm.create_dir(r"C:\WARPINE\DATA\my.app\NOTES"), Ok(()));
+        assert_eq!(dm.check_guest_change(r"c:\warpine\data\MY.APP\notes\a.txt"), Ok(()));
+        assert_eq!(dm.create_dir(r"C:\WARPINE\DATA\other.app\X"), denied, "another package's");
+        assert_eq!(dm.create_dir(r"C:\WARPINE\SHELL"), denied);
+        assert_eq!(dm.check_guest_change(r"C:\WARPINE\DATA\my.app2"), denied, "a longer name is not inside");
+        assert_eq!(dm.check_guest_change(r"C:\WARPINE\DATA\my.app\..\other.app"), denied);
+        assert_eq!(dm.delete_dir(r"C:\WARPINE\DATA\my.app\NOTES"), Ok(()));
     }
 
     /// A missing folder is made when kept from the guest, so the guest

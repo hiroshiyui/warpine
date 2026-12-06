@@ -716,15 +716,21 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     if let wap::sig::Status::Signed(key) = &package.signature {
         info!("package {}: signed by {}", package.manifest.id, wap::sig::fingerprint(key));
     }
-    let keys = loader::crash_dump::crash_dir().join("package-keys");
+    let keys = loader::vfs_package::package_keys_dir();
     loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     // Warpine's own C:\OS2 stays writable to Landlock for the profiles
     // Warpine saves there, so the guest is kept from changing it in the
-    // drives (ADR-0165 addendum), and so are the processes it starts.
+    // drives (ADR-0165 addendum), and so are the processes it starts; so
+    // is C:\WARPINE (the shell's and the tools' programs, other packages'
+    // data), whatever its grants, but for its own data folder.
     loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(),
-                                        loader::vfs_package::SYSTEM_FOLDER)
+                                        &loader::vfs_package::kept_from_package(&package.manifest.id))
         .unwrap_or_else(|e| fail(e));
+    // Its user profile is its own, in its data folder; Warpine's profiles
+    // in C:\OS2 (the session's objects, the classes the shell loads) are
+    // read only, and it cannot choose the session's user profile.
+    loader.shared.profiles.lock_or_recover().confine(Some(loader::vfs_package::package_profile(&package.manifest.id)));
     // Nor may it reach Warpine's own pipes: the Workplace Shell serving
     // them runs outside the package's limits and would carry out its
     // requests (create, open, move, delete objects) for it; its object

@@ -360,6 +360,34 @@ const WARPINE_OWN: [(&str, bool); 2] = [(SYSTEM_FOLDER, false), ("C:\\CONFIG.SYS
 /// for Warpine's saves, but kept from a package's guest in the drives
 /// (`DriveManager::protect_from_guest`, ADR-0165 addendum).
 pub const SYSTEM_FOLDER: &str = "C:\\OS2";
+/// Warpine's own folder of the shell, the tools, packages and their data:
+/// kept from a package's guest but for its own data folder (ADR-0165
+/// addendum, code review 2026-12-06).
+pub const WARPINE_FOLDER: &str = "C:\\WARPINE";
+
+/// The folders a package's guest may not change, for
+/// `inherit::protect_from_guest`: `C:\OS2` and `C:\WARPINE`, but for its
+/// own data folder.
+pub fn kept_from_package(id: &str) -> String {
+    format!("{SYSTEM_FOLDER};{WARPINE_FOLDER};{}C:\\{DATA_FOLDER}\\{id}", super::inherit::GUEST_WRITABLE_MARK)
+}
+
+/// A package's own user profile, in its data folder (ADR-0165 addendum).
+pub fn package_profile(id: &str) -> String {
+    format!("C:\\{DATA_FOLDER}\\{id}\\OS2.INI")
+}
+
+/// Where the keys packages were first signed with are kept (step 7): in
+/// Warpine's state directory but outside its crash directory, which every
+/// confined process may write (code review 2026-12-06); `sandbox::policy`
+/// gives it read only, so a package's process can check a key but never
+/// change one.
+pub fn package_keys_dir() -> std::path::PathBuf {
+    let crash = super::crash_dump::crash_dir();
+    let mut name = crash.file_name().unwrap_or_default().to_os_string();
+    name.push("-package-keys");
+    crash.with_file_name(name)
+}
 
 /// The host folders and files a package's process may reach (ADR-0165,
 /// item 5; step 6), each with whether it is read-only, for its Landlock

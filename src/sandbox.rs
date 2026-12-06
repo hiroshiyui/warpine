@@ -130,6 +130,12 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     p.read_write.push(env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir));
     p.read_write.push(PathBuf::from("/dev"));
     p.read_write.push(crate::loader::crash_dump::crash_dir());
+    // The keys packages were first signed with (ADR-0165 addendum): a
+    // package's process, and so everything it starts, can check one but
+    // not change one; another process records the key of a package it
+    // starts for the first time.
+    let keys = crate::loader::vfs_package::package_keys_dir();
+    if matches!(program, Some(Program::Package(_))) { p.read.push(keys) } else { p.read_write.push(keys) }
     // Test and automation aids: the desktop server's log, a GUI script's
     // dumps (their directories, where the files are made).
     if let Some(log) = env(crate::desktop::client::DESKTOP_LOG_ENV) {
@@ -171,6 +177,7 @@ pub fn confine(policy: &Policy) -> Result<Outcome, String> {
         return Ok(Outcome::Disabled);
     }
     let _ = std::fs::create_dir_all(crate::loader::crash_dump::crash_dir());
+    let _ = std::fs::create_dir_all(crate::loader::vfs_package::package_keys_dir());
     let all = AccessFs::from_all(POLICY_ABI);
     let read = AccessFs::ReadFile | AccessFs::ReadDir;
     let execute = read | AccessFs::Execute;
@@ -304,5 +311,12 @@ mod tests {
         let p = policy(&[], Some(Program::Package(Path::new("/home/u/Downloads/app.wap"))), &|_| None);
         assert!(p.read.contains(&PathBuf::from("/home/u/Downloads/app.wap")));
         assert!(!p.read.iter().any(|d| d == Path::new("/home/u/Downloads")), "not its folder");
+        // The pinned signing keys: read only to a package, read and write
+        // to another program, outside the crash directory (ADR-0165 addendum).
+        let keys = crate::loader::vfs_package::package_keys_dir();
+        assert!(p.read.contains(&keys) && !p.read_write.contains(&keys));
+        assert!(!keys.starts_with(crate::loader::crash_dump::crash_dir()));
+        let other = policy(&[], Some(Program::Exe(Path::new("/x/prog.exe"))), &|_| None);
+        assert!(other.read_write.contains(&keys));
     }
 }

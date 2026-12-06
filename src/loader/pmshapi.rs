@@ -45,11 +45,26 @@ pub struct ProfileTable {
     /// The user profile's absolute OS/2 path: `USER_PROFILE_PATH` until
     /// `PrfReset` names another (the session's choice, `USER_PROFILE_TABLE`).
     user: String,
+    /// A package's process, or one it started (ADR-0165 addendum): no
+    /// profile is Warpine's own to write for it, so those in `C:\OS2` are
+    /// read only (the session's objects, the classes the unconfined
+    /// Workplace Shell loads), and the session's user profile is neither
+    /// followed nor chosen.
+    confined: bool,
 }
 
 impl Default for ProfileTable {
     fn default() -> Self {
-        ProfileTable { open: HashMap::new(), next: FIRST_PROFILE_HANDLE, user: USER_PROFILE_PATH.into() }
+        ProfileTable { open: HashMap::new(), next: FIRST_PROFILE_HANDLE, user: USER_PROFILE_PATH.into(), confined: false }
+    }
+}
+
+impl ProfileTable {
+    /// Confine this process's profiles (a package's, ADR-0165 addendum),
+    /// its user profile `user` when given (the package's own).
+    pub fn confine(&mut self, user: Option<String>) {
+        self.confined = true;
+        if let Some(user) = user { self.user = user; }
     }
 }
 
@@ -209,7 +224,8 @@ impl ProfileTable {
         // Warpine's own profiles are written for the program; any other is
         // the program's file, held to the folders kept from it (a package's
         // C:\OS2, ADR-0165 addendum).
-        let warpine_own = hini == HINI_SYSTEMPROFILE || (special && self.user.eq_ignore_ascii_case(USER_PROFILE_PATH));
+        let warpine_own = !self.confined
+            && (hini == HINI_SYSTEMPROFILE || (special && self.user.eq_ignore_ascii_case(USER_PROFILE_PATH)));
         if !warpine_own { dm.check_guest_change(&path).map_err(|_| PMERR_INI_WRITE_FAIL)?; }
         profile::save(dm, &path, &p, special).map_err(store_error)
     }
@@ -252,7 +268,7 @@ impl super::Loader {
     fn profile_table(&self) -> std::sync::MutexGuard<'_, ProfileTable> {
         let chosen = self.session_user_profile();
         let mut table = self.shared.profiles.lock_or_recover();
-        if let Some(path) = chosen {
+        if let Some(path) = chosen && !table.confined {
             table.user = path;
         }
         table
@@ -330,6 +346,10 @@ impl super::Loader {
             let (user, sys) = (name_at(0)?, name_at(8)?);
             let abs = {
                 let table = self.profile_table();
+                // A package's process does not choose the session's user
+                // profile, which the unconfined shell reads (ADR-0165
+                // addendum).
+                if table.confined { return Err(PMERR_OPENING_INI_FILE); }
                 let dm = self.shared.drive_mgr.lock_or_recover();
                 let (sys_id, _) = file_id(&dm, SYSTEM_PROFILE_PATH).ok_or(PMERR_OPENING_INI_FILE)?;
                 if file_id(&dm, &sys).map(|(id, _)| id) != Some(sys_id.clone()) {
@@ -614,6 +634,33 @@ mod tests {
         drop(dm);
     }
 
+    /// A package's process (ADR-0165 addendum, code review 2026-12-06):
+    /// its user profile is its own, in its data folder, and Warpine's
+    /// profiles in C:\OS2 (the session's objects, the classes the shell
+    /// loads) are read only; a process it started, without a profile of
+    /// its own, writes neither.
+    #[test]
+    fn a_package_keeps_its_own_user_profile() {
+        let (l, tmp) = loader();
+        let dm = l.shared.drive_mgr.lock_or_recover();
+        dm.backend(2).unwrap().create_dir("DATA").unwrap();
+        let mut dm = dm;
+        dm.protect_from_guest(r"C:\OS2").unwrap();
+        let mut table = ProfileTable::default();
+        table.confine(Some(r"C:\DATA\OS2.INI".into()));
+        assert_eq!(table.write(&dm, HINI_USERPROFILE, b"App", Some(b"Key"), Some(b"v\0")), Ok(()));
+        assert!(tmp.path().join("DATA/OS2.INI").exists(), "its own");
+        assert_eq!(table.write(&dm, HINI_SYSTEMPROFILE, b"App", Some(b"Key"), Some(b"v\0")), Err(PMERR_INI_WRITE_FAIL));
+        assert!(!tmp.path().join("OS2/OS2SYS.INI").exists());
+        let mut child = ProfileTable::default();
+        child.confine(None);
+        for hini in [HINI_USERPROFILE, HINI_SYSTEMPROFILE, HINI_PROFILE] {
+            assert_eq!(child.write(&dm, hini, b"App", Some(b"Key"), Some(b"v\0")), Err(PMERR_INI_WRITE_FAIL), "{hini:#x}");
+        }
+        assert!(!tmp.path().join("OS2/OS2.INI").exists());
+        drop(dm);
+    }
+
     /// The program-list calls fail cleanly: 0 and PMERR_INVALID_PROGRAM_HANDLE.
     #[test]
     fn the_program_list_is_empty() {
@@ -681,6 +728,13 @@ mod tests {
         assert_eq!(l.prf_reset(TID, 0, BUF), 0, "the system profile as the user's");
         assert_eq!(last_error(&l), PMERR_INI_FILE_IS_SYS_OR_USER);
         prfprofile(&l, BUF, (0, user), (0, put(&l, STR_B, b"c:\\os2\\os2sys.ini")));
+        // A package's process does not choose the session's user profile
+        // (ADR-0165 addendum).
+        l.shared.profiles.lock_or_recover().confined = true;
+        assert_eq!(l.prf_reset(TID, 0, BUF), 0, "a package's");
+        assert_eq!(last_error(&l), PMERR_OPENING_INI_FILE);
+        assert!(!tmp.path().join("HOME.INI").exists());
+        l.shared.profiles.lock_or_recover().confined = false;
         assert_eq!(l.prf_reset(TID, 0, BUF), 1);
         assert!(tmp.path().join("HOME.INI").exists(), "made");
         assert_eq!(write_string(&l, HINI_USERPROFILE, b"App", b"Key", b"v"), 1);
