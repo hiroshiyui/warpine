@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Security
+
+- **A package can no longer leave its limits through the Workplace Shell** (ADR-0165 addendum, code review 2026-12-06): `WPSHELL` runs outside any package's confinement and carried out object requests from every process of the session, so a package could start any program or delete any file through it. A package's processes are now refused every `\PIPE\WARPINE\…` pipe and carry out their object calls themselves. Also: `..` in a path no longer reaches the host folder behind a package's mount point; a file too large for `read_whole_file` is refused before a package entry is inflated; `WPSHELL` leaves out a `.WAP` whose name would add setup-string keys; a non-ASCII key file no longer panics `wap sign`.
+
 ### Added
 
 - **A package's format number** (ADR-0165 addendum): `WAP.TOML` takes `format = "1"` in `[package]` (absent means 1, so packages from 0.0.28 still run); a package of a later format is refused as needing a newer Warpine. Each format has its own whitelist of tables and keys, and a manifest using a key its format does not name is refused and its program not run.

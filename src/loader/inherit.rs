@@ -511,6 +511,12 @@ pub fn protect_from_guest(dm: &mut super::vfs::DriveManager, folders: &str) -> R
     Ok(())
 }
 
+/// Whether this process keeps folders from its guest: a package's process
+/// or one it started (ADR-0165 addendum).
+pub fn guest_read_only() -> bool {
+    GUEST_READ_ONLY.get().is_some()
+}
+
 /// The folders a parent kept from its guest (`GUEST_READ_ONLY_ENV`),
 /// kept from this process's too. A process that cannot keep them ends
 /// before running guest code.

@@ -129,7 +129,9 @@ pub fn parse_key_file(text: &str) -> Result<[u8; 32], String> {
     let bad = || "not a package signing key (wap keygen writes one)".to_string();
     if lines.next() != Some(KEY_MAGIC) { return Err(bad()); }
     let hex = lines.next().ok_or_else(bad)?.trim();
-    if hex.len() != 64 || lines.any(|l| !l.trim().is_empty()) { return Err(bad()); }
+    // ASCII first: slicing by bytes must not cut a character (code review
+    // 2026-12-06).
+    if hex.len() != 64 || !hex.is_ascii() || lines.any(|l| !l.trim().is_empty()) { return Err(bad()); }
     let mut seed = [0u8; 32];
     for (i, b) in seed.iter_mut().enumerate() {
         *b = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16).map_err(|_| bad())?;
@@ -230,7 +232,9 @@ mod tests {
         let seed: [u8; 32] = std::array::from_fn(|i| i as u8 * 7);
         assert_eq!(parse_key_file(&key_file(&seed)), Ok(seed));
         for bad in ["", "WARPINE WAP KEY 1\n", "WARPINE WAP KEY 1\nzz\n", "OTHER\n00\n",
-                    &format!("{KEY_MAGIC}\n{}\nmore\n", "00".repeat(32)), &format!("{KEY_MAGIC}\n{}\n", "0g".repeat(32))] {
+                    &format!("{KEY_MAGIC}\n{}\nmore\n", "00".repeat(32)), &format!("{KEY_MAGIC}\n{}\n", "0g".repeat(32)),
+                    // 64 bytes, not ASCII: refused, not a panic.
+                    &format!("{KEY_MAGIC}\n0{}\n", "é".repeat(31) + "0")] {
             assert!(parse_key_file(bad).is_err(), "{bad:?}");
         }
         let f = fingerprint(&public_key(&seed));

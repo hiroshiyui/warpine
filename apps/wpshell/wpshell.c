@@ -352,6 +352,10 @@ static ULONG package_objects( ULONG *made )
         do {
             int len = snprintf( file[n], sizeof( file[n] ), APPS_DIR "\\%s", ff.achName );
             if( len < 0 || (size_t)len >= sizeof( file[n] ) ) continue;
+            /* A name with a setup string's separator (';', ',', '>' ends
+             * an object ID) would add keys of its own: left out (code
+             * review 2026-12-06). */
+            if( strpbrk( ff.achName, ";,>" ) ) continue;
             if( WrpQueryPackageInfo( file[n], &info[n] ) == NO_ERROR ) n++;
         } while( n < MAX_PACKAGES && ( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) ) );
         DosFindClose( dir );

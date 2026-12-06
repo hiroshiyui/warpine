@@ -1347,6 +1347,13 @@ impl DriveManager {
     pub fn read_whole_file(&self, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
         let (drive, rel) = self.resolve_path(os2_path)?;
         let backend = self.backend(drive)?;
+        // Too large by its stated size: refused before opening, which for a
+        // package's compressed entry means inflating it whole (code review
+        // 2026-12-06). The read below still holds the limit for a file
+        // that grows.
+        if backend.query_path_info(&rel, 1).is_ok_and(|st| st.file_size > max as u64) {
+            return Err(Os2Error::NOT_ENOUGH_MEMORY);
+        }
         let (handle, _) = backend.open(&rel, OpenMode::ReadOnly, SharingMode::DenyNone,
             OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
         let mut data = Vec::new();

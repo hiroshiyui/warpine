@@ -3812,6 +3812,10 @@ fn workplace_shell_process_carries_out_object_calls() {
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(apps.join("Shell.wap")).output().expect("wap build");
     assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
     std::fs::write(apps.join("JUNK.WAP"), b"not a package").unwrap();
+    // A package whose file name holds a setup string's separator: left
+    // out, as it would add keys of its own (code review 2026-12-06), so the
+    // shell still counts one package.
+    std::fs::copy(apps.join("Shell.wap"), apps.join("Evil;STARTUPDIR=C:\\.WAP")).unwrap();
     // A directory whose program's path cannot fit CCHMAXPATH: skipped, not
     // written past the shell's buffer (code review 2026-12-05).
     std::fs::create_dir(home.join("warpine/drive_c/WARPINE/APPS").join("L".repeat(255))).unwrap();

@@ -725,6 +725,11 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(),
                                         loader::vfs_package::SYSTEM_FOLDER)
         .unwrap_or_else(|e| fail(e));
+    // Nor may it reach Warpine's own pipes: the Workplace Shell serving
+    // them runs outside the package's limits and would carry out its
+    // requests (create, open, move, delete objects) for it; its object
+    // calls are carried out in its own process instead (ADR-0165 addendum).
+    loader.shared.npipes.lock_or_recover().close_warpine_pipes();
     *loader.shared.package_dlls.lock_or_recover() = package.dlls;
     *loader.shared.package_folder.lock_or_recover() = Some(package.folder);
     // Its private data folder, the program's current directory (step 4);

@@ -390,6 +390,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **Warpine's own pipes closed to a package** (ADR-0165 addendum, 2026-12-06): every pipe named `\PIPE\WARPINE\…` refused with `ERROR_ACCESS_DENIED` to a package's process and the processes it starts, served or opened; its object calls carried out in its own process.
 - **A package's format** (ADR-0165 addendum, 2026-12-06): `format = "1"` in `[package]`, a string; a manifest without it is format 1; a later format refused as needing a newer Warpine, before its other keys; each format's own whitelist of tables and keys, anything else refused.
 - **A package's file types as associations** (ADR-0165 addendum, 2026-12-06): `szAssocType` / `szAssocFilter` keep only the whole comma-joined items that fit in 256 bytes; an item holding `,` or `;` is left out, not escaped.
 - **CMD.EXE starting a package** (ADR-0165 addendum, 2026-12-06): `NAME.WAP` tried after `NAME.EXE` and `NAME.CMD` in each directory searched.

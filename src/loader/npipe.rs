@@ -837,22 +837,43 @@ pub struct ClientEnd {
     pub blocked: AtomicU32,
 }
 
+/// The names of Warpine's own pipes (the Workplace Shell's, ADR-0162),
+/// closed to a package's processes (ADR-0165 addendum).
+pub const WARPINE_PIPES: &str = "\\PIPE\\WARPINE\\";
+
 /// The named pipes this process serves, and its session directory.
 #[derive(Default)]
 pub struct NamedPipes {
     pub dir: PipeDir,
     pipes: HashMap<String, Weak<ServerPipe>>,
+    /// Warpine's own pipes refused: this process is a package's, or one a
+    /// package's process started. Their servers (the Workplace Shell) run
+    /// outside the package's confinement and carry out what they are
+    /// asked, so a package must not reach them.
+    warpine_closed: bool,
 }
 
 impl NamedPipes {
     pub fn new(dir: PipeDir) -> Self {
-        NamedPipes { dir, pipes: HashMap::new() }
+        NamedPipes { dir, pipes: HashMap::new(), warpine_closed: false }
+    }
+
+    /// Refuse Warpine's own pipes from now on, to be served or opened
+    /// (ADR-0165 addendum).
+    pub fn close_warpine_pipes(&mut self) {
+        self.warpine_closed = true;
+    }
+
+    /// `ERROR_ACCESS_DENIED` for Warpine's own pipe `key` once closed.
+    fn check_open(&self, key: &str) -> Result<(), u32> {
+        if self.warpine_closed && key.starts_with(WARPINE_PIPES) { Err(ERROR_ACCESS_DENIED) } else { Ok(()) }
     }
 
     /// Create an instance of pipe `spec.name` (`DosCreateNPipe`): the first
     /// one fixes the pipe's type, instance count and default timeout.
     pub fn create(&mut self, spec: PipeSpec, mode: EndMode) -> Result<Arc<ServerInstance>, u32> {
         let key = pipe_key(&spec.name);
+        self.check_open(&key)?;
         if let Some(pipe) = self.pipes.get(&key).and_then(Weak::upgrade) {
             let mut insts = pipe.insts.lock_or_recover();
             if !insts.closed {
@@ -932,7 +953,9 @@ impl NamedPipes {
 
     /// The socket path of pipe `name` (for a client).
     pub fn socket_path(&mut self, name: &str) -> Result<PathBuf, u32> {
-        self.dir.socket_path(&pipe_key(name)).map_err(|_| ERROR_FILE_NOT_FOUND)
+        let key = pipe_key(name);
+        self.check_open(&key)?;
+        self.dir.socket_path(&key).map_err(|_| ERROR_FILE_NOT_FOUND)
     }
 }
 
@@ -1346,6 +1369,23 @@ mod tests {
         let uid = unsafe { libc::geteuid() };
         assert_eq!(session_dir_in(base, false, 42), base.join(format!("warpine-pipes-{uid}")));
         assert_eq!(session_dir_in(base, true, 42), base.join(format!("warpine-pipes-{uid}-42")));
+    }
+
+    /// Warpine's own pipes closed to a package's processes (ADR-0165
+    /// addendum): neither served nor opened, in any case; other pipes
+    /// still are.
+    #[test]
+    fn warpine_pipes_close_to_packages() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut np = NamedPipes::new(PipeDir::at(dir.path().join("pipes")));
+        assert!(np.socket_path("\\PIPE\\WARPINE\\WPS").is_ok(), "open before");
+        np.close_warpine_pipes();
+        assert_eq!(np.socket_path("\\PIPE\\WARPINE\\WPS").err(), Some(ERROR_ACCESS_DENIED));
+        assert_eq!(np.socket_path("\\pipe\\Warpine\\Other").err(), Some(ERROR_ACCESS_DENIED), "any case, any name below");
+        let s = spec("\\PIPE\\WARPINE\\WPS", NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | 1);
+        assert_eq!(np.create(s, EndMode::default()).err(), Some(ERROR_ACCESS_DENIED), "not served either");
+        assert!(np.socket_path("\\PIPE\\WARPINEX").is_ok() && np.socket_path("\\PIPE\\APP\\WARPINE\\X").is_ok());
+        assert!(np.create(spec("\\PIPE\\MINE", NP_ACCESS_DUPLEX, NP_TYPE_MESSAGE | 1), EndMode::default()).is_ok());
     }
 
     #[test]

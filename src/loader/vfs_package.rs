@@ -442,16 +442,18 @@ impl MountedBackend {
     /// The backend `path` belongs to (0 the base, `i + 1` mount `i`) and
     /// the path within it.
     fn route<'p>(&self, path: &'p str) -> (usize, std::borrow::Cow<'p, str>) {
-        let trimmed = path.trim_start_matches('/');
-        let folded = zip::fold(trimmed);
+        // `..` and `.` resolved first, so `X/../<point>` reaches the mount
+        // and `<point>/..` the base, never the mount point's host folder
+        // behind the mount (code review 2026-12-06).
+        let Some(normal) = super::vfs::normalize_rel_path(path) else { return (0, path.into()) };
+        let parts: Vec<&str> = normal.split('/').filter(|p| !p.is_empty()).collect();
         for (i, (point, _)) in self.mounts.iter().enumerate() {
-            if let Some(rest) = folded.strip_prefix(point.as_str())
-                && (rest.is_empty() || rest.starts_with('/')) {
-                // The same number of bytes in the original spelling (upper
-                // casing can change lengths: take the rest by characters).
-                let skip = point.chars().count();
-                let rest_orig: String = trimmed.chars().skip(skip).collect();
-                return (i + 1, rest_orig.trim_start_matches('/').to_string().into());
+            // Compared part by part, so a folding that changes a part's
+            // length (a ligature, ß) cannot shift the rest.
+            let point_parts: Vec<&str> = point.split('/').collect();
+            if parts.len() >= point_parts.len()
+                && parts.iter().zip(&point_parts).all(|(p, q)| zip::fold(p) == *q) {
+                return (i + 1, parts[point_parts.len()..].join("/").into());
             }
         }
         (0, path.into())
@@ -713,6 +715,12 @@ mod tests {
         assert_eq!(m.rename("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/OWN.TXT").unwrap_err(), Os2Error::WRITE_PROTECT);
         assert_eq!(m.copy("OWN.TXT", "WARPINE/PACKAGES/org.example.hello/X").unwrap_err(), Os2Error::WRITE_PROTECT);
         assert_eq!(m.delete_dir("WARPINE/PACKAGES/org.example.hello").unwrap_err(), Os2Error::ACCESS_DENIED);
+        // `..` resolved before routing: no way around the mount to the host
+        // folder behind it (code review 2026-12-06).
+        assert_eq!(read_all(&m, "WARPINE/PACKAGES/X/../org.example.hello/BIN/HELLO.EXE").unwrap(), b"MZ hello");
+        assert_eq!(m.delete_dir("WARPINE/PACKAGES/./X/../org.example.hello").unwrap_err(), Os2Error::ACCESS_DENIED);
+        assert_eq!(m.copy("OWN.TXT", "WARPINE/X/../PACKAGES/org.example.hello/X").unwrap_err(), Os2Error::WRITE_PROTECT);
+        assert!(m.to_host_path("WARPINE/PACKAGES/Y/../org.example.hello/WAP.TOML").is_none());
         assert!(m.to_host_path("WARPINE/PACKAGES/org.example.hello/WAP.TOML").is_none(), "no host path inside");
         assert!(m.to_host_path("OWN.TXT").is_some());
         assert_eq!(m.close(VfsFileHandle(9 << MOUNT_SHIFT)).unwrap_err(), Os2Error::INVALID_HANDLE);

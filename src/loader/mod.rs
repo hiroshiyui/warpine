@@ -686,6 +686,10 @@ impl Loader {
         // The folders a package's process kept from its guest (ADR-0165
         // addendum): every process it started keeps them too.
         inherit::apply_guest_read_only(&mut drive_mgr);
+        let mut named_pipes = npipe::NamedPipes::new(npipe::PipeDir::from_env());
+        // A process a package's started keeps out of Warpine's own pipes
+        // too (ADR-0165 addendum).
+        if inherit::guest_read_only() { named_pipes.close_warpine_pipes(); }
         window_mgr.switch_list.own_process = startup.process_id();
 
         let shared = Arc::new(SharedState {
@@ -711,7 +715,7 @@ impl Loader {
             dll_mgr: Mutex::new(DllManager::new()),
             uconv_mgr: Mutex::new(uconv::UconvManager::new()),
             socket_mgr: Mutex::new(tcpip::SocketManager::new()),
-            npipes: Mutex::new(npipe::NamedPipes::new(npipe::PipeDir::from_env())),
+            npipes: Mutex::new(named_pipes),
             wps_shell: Default::default(),
             pipe_sems: Default::default(),
             startup: Mutex::new(startup),
