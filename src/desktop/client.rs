@@ -146,7 +146,15 @@ pub struct DesktopLink {
     /// A package's process, or one it started (ADR-0165 addendum): its
     /// messages reach no other program's windows.
     confined: AtomicBool,
+    /// A confined program's own system atoms and drag string handles, with
+    /// how often it added each: the only ones it may delete (code review
+    /// 2026-12-06).
+    own_names: Mutex<HashMap<NameKey, u32>>,
 }
+
+/// A session-wide name a program added: a system atom, or a drag string
+/// handle (`true`).
+type NameKey = (bool, u32);
 
 /// Whether a confined program may make `call` on another program's
 /// window (ADR-0165 addendum): no message that would make an unconfined
@@ -154,13 +162,29 @@ pub struct DesktopLink {
 /// requests, a command, keys), a drag (`DM_DROP` hands the target file
 /// names it copies or moves with its own rights), new window text — but
 /// for the DDE messages, `WM_DDE_FIRST`..`WM_DDE_LAST`: a program takes
-/// part in a DDE conversation only by choice, as it opens a pipe.
-/// Queries, positions and the like stay open.
+/// part in a DDE conversation only by choice, as it opens a pipe. Nor
+/// may it show, hide, activate, minimize, maximize or restore another
+/// program's windows (code review 2026-12-06), only move and size them.
+/// Queries and the like stay open.
 pub fn call_allowed_when_confined(call: &WinCall) -> bool {
+    use crate::loader::constants::{SWP_ACTIVATE, SWP_DEACTIVATE, SWP_HIDE, SWP_MAXIMIZE, SWP_MINIMIZE, SWP_RESTORE, SWP_SHOW};
+    const STATE: u32 = SWP_SHOW | SWP_HIDE | SWP_ACTIVATE | SWP_DEACTIVATE | SWP_MINIMIZE | SWP_MAXIMIZE | SWP_RESTORE;
     match call {
         WinCall::Send { msg, .. } | WinCall::Post { msg, .. } | WinCall::Broadcast { msg, .. } => is_dde_message(*msg),
-        WinCall::Drag { .. } | WinCall::SetText { .. } => false,
+        WinCall::Drag { .. } | WinCall::SetText { .. } | WinCall::Show { .. } | WinCall::Activate => false,
+        WinCall::SetPos { fl, .. } => fl & STATE == 0,
         _ => true,
+    }
+}
+
+/// The session-wide name `call` adds or deletes, and whether it adds it.
+fn session_name(call: &WinCall) -> Option<(NameKey, bool)> {
+    match *call {
+        WinCall::AtomDelete { atom } => Some(((false, atom), false)),
+        WinCall::StrDelete { handle } => Some(((true, handle), false)),
+        WinCall::AtomAdd { .. } => Some(((false, 0), true)),
+        WinCall::StrAdd { .. } => Some(((true, 0), true)),
+        _ => None,
     }
 }
 
@@ -221,6 +245,7 @@ impl DesktopLink {
             frame_period: crate::gui::pacing::period_from_ns(frame_ns), scale,
             inbox: Arc::default(), lost: Arc::default(), waker: Arc::default(),
             calls: Arc::default(), responder: Arc::default(), confined: AtomicBool::new(false),
+            own_names: Mutex::default(),
         });
         let (conn, inbox, lost, waker) = (link.conn.clone(), link.inbox.clone(), link.lost.clone(), link.waker.clone());
         let (calls, responder) = (link.calls.clone(), link.responder.clone());
@@ -315,6 +340,25 @@ impl DesktopLink {
     /// lost. Never call it while holding the window manager's lock: the
     /// other program may be calling this one meanwhile.
     pub fn call(&self, hwnd: u32, call: WinCall) -> Option<WinReply> {
+        // A confined program deletes only the atoms and string handles it
+        // added: the session's table is every program's.
+        let name = session_name(&call).filter(|_| self.confined.load(Ordering::Acquire));
+        if let Some((key, false)) = name {
+            let mut own = self.own_names.lock_or_recover();
+            match own.get_mut(&key) {
+                Some(n) if *n > 1 => *n -= 1,
+                Some(_) => { own.remove(&key); }
+                None => return None,
+            }
+        }
+        let reply = self.call_unchecked(hwnd, call)?;
+        if let (Some(((kind, _), true)), WinReply::Value(h)) = (name, &reply) {
+            *self.own_names.lock_or_recover().entry((kind, *h)).or_default() += 1;
+        }
+        Some(reply)
+    }
+
+    fn call_unchecked(&self, hwnd: u32, call: WinCall) -> Option<WinReply> {
         let id = self.begin_call(hwnd, call, None)?;
         let deadline = Instant::now() + CALL_TIMEOUT;
         loop {
@@ -460,6 +504,15 @@ mod tests {
             assert!(!call_allowed_when_confined(&WinCall::Drag { msg, pdinfo: 0, x: 0, y: 0 }));
         }
         assert!(!call_allowed_when_confined(&WinCall::SetText { text: "x".into() }));
+        // Code review 2026-12-06: no showing, hiding, activating,
+        // minimizing, maximizing or restoring; moving and sizing stay.
+        use crate::loader::constants::{SWP_HIDE, SWP_MINIMIZE, SWP_MOVE, SWP_RESTORE, SWP_SIZE};
+        let pos = |fl| WinCall::SetPos { behind: 0, x: 0, y: 0, cx: 10, cy: 10, fl };
+        for call in [WinCall::Show { show: false }, WinCall::Show { show: true }, WinCall::Activate,
+                     pos(SWP_HIDE), pos(SWP_MINIMIZE | SWP_MOVE), pos(SWP_RESTORE)] {
+            assert!(!call_allowed_when_confined(&call), "{call:?}");
+        }
+        assert!(call_allowed_when_confined(&pos(SWP_MOVE | SWP_SIZE)));
         assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children)
                 && call_allowed_when_confined(&WinCall::DragTarget { x: 0, y: 0 }));
         let (client, server) = Conn::pair().unwrap();
@@ -475,6 +528,10 @@ mod tests {
         let link = DesktopLink::handshake(client).unwrap();
         link.confine();
         assert_eq!(link.begin_call(0x2_0001, WinCall::Post { msg: 1, mp1: 0, mp2: 0 }, None), None, "refused");
+        // Another program's atom or string handle is not this one's to
+        // delete: refused before anything is sent.
+        assert_eq!(link.call(0, WinCall::AtomDelete { atom: 0xC001 }), None);
+        assert_eq!(link.call(0, WinCall::StrDelete { handle: 7 }), None);
         assert!(link.begin_call(0x2_0001, WinCall::Describe, None).is_some());
         assert!(t.join().unwrap(), "only the query was sent");
     }

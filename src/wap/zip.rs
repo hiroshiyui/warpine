@@ -192,7 +192,10 @@ impl<'a> Archive<'a> {
         let mut at = cd_at;
         for _ in 0..count {
             let (entry, next) = central_entry(data, at, cd_end)?;
-            if !seen.insert(fold(&entry.name)) {
+            // A folder `X/` and a file `X` are one name to the package's
+            // volume, which would keep only one (code review 2026-12-06:
+            // a folder added beside a signed file hid it, signature intact).
+            if !seen.insert(fold(entry.name.trim_end_matches('/'))) {
                 return Err(ZipError::Duplicate(entry.name));
             }
             total_size = total_size.saturating_add(entry.size);
@@ -204,6 +207,14 @@ impl<'a> Archive<'a> {
         }
         if at != cd_end {
             return Err(ZipError::Inconsistent("the central directory holds more than its entries".into()));
+        }
+        // Nor may a file be another entry's folder (`A` and `A/B`).
+        let files: HashSet<String> = entries.iter().filter(|e| !e.is_dir()).map(|e| fold(&e.name)).collect();
+        for e in &entries {
+            let name = e.name.trim_end_matches('/');
+            if let Some(parent) = name.match_indices('/').map(|(i, _)| fold(&name[..i])).find(|p| files.contains(p)) {
+                return Err(ZipError::Inconsistent(format!("{parent:?} is a file and a folder")));
+            }
         }
         // Local headers and data in file order, none overlapping another or
         // the central directory.
@@ -374,7 +385,7 @@ pub fn write(files: &[(String, Vec<u8>)]) -> Result<Vec<u8>, ZipError> {
     let too_large = |what: &str| ZipError::TooLarge(what.to_string());
     for (name, contents) in files {
         check_name(name)?;
-        if !seen.insert(fold(name)) { return Err(ZipError::Duplicate(name.clone())); }
+        if !seen.insert(fold(name.trim_end_matches('/'))) { return Err(ZipError::Duplicate(name.clone())); }
         if name.ends_with('/') && !contents.is_empty() {
             return Err(ZipError::Inconsistent(format!("the directory {name:?} holds data")));
         }
@@ -503,6 +514,26 @@ mod tests {
             if &zip[i..i + 3] == b"ABD" { zip[i..i + 3].copy_from_slice(b"ABC"); }
         }
         assert!(matches!(Archive::parse(&zip), Err(ZipError::Duplicate(_))));
+    }
+
+    /// Code review 2026-12-06: a folder entry named as a file (`X/` beside
+    /// `X`), or a file that is another entry's folder (`A` beside `A/C`),
+    /// is refused: the package's volume would keep one and drop the other,
+    /// so a signed file could be hidden without breaking the signature.
+    #[test]
+    fn a_name_that_is_a_file_and_a_folder_is_refused() {
+        assert!(matches!(write(&files(&[("x", b"1"), ("X/", b"")])), Err(ZipError::Duplicate(_))));
+        let patched = |names: &[(&str, &[u8])], from: &[u8], to: &[u8]| {
+            let mut zip = write(&files(names)).unwrap();
+            for i in 0..=zip.len() - from.len() {
+                if &zip[i..i + from.len()] == from { zip[i..i + to.len()].copy_from_slice(to); }
+            }
+            Archive::parse(&zip).map(drop)
+        };
+        assert!(matches!(patched(&[("ABC", b"1"), ("ABD/", b"")], b"ABD/", b"ABC/"), Err(ZipError::Duplicate(_))));
+        assert!(matches!(patched(&[("A", b"1"), ("B/C", b"2")], b"B/C", b"A/C"), Err(ZipError::Inconsistent(_))));
+        assert!(Archive::parse(&write(&files(&[("A/", b""), ("A/C", b"2")])).unwrap()).is_ok(), "a folder and its file");
+        assert!(patched(&[("A/", b""), ("A/C", b"2")], b"A/C", b"A/C").is_ok());
     }
 
     /// Damaged data, a cut file and garbage are refused, never a panic.

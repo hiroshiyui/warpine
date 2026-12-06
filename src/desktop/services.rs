@@ -75,6 +75,11 @@ impl Services {
     pub fn answer(&mut self, caller: ClientId, call: &WinCall) -> WinReply {
         let value = |r: Result<u32, u32>| r.map_or_else(WinReply::Error, WinReply::Value);
         match call {
+            // An entry names one of the caller's own windows, or none (code
+            // review 2026-12-06: an entry under another program's window
+            // stood in for that program's own in `WinQuerySwitchHandle`).
+            WinCall::SwitchAdd { entry, .. } | WinCall::SwitchChange { entry } if !names_own_window(caller, entry) =>
+                WinReply::Error(PMERR_INVALID_SWITCH_HANDLE),
             WinCall::SwitchAdd { entry, auto } => value(self.add(caller, entry.clone(), *auto)),
             WinCall::SwitchChange { entry } => value(self.owned_mut(caller, entry.handle).map(|o| {
                 o.entry = SwitchEntry { handle: entry.handle, ..entry.clone() };
@@ -142,13 +147,21 @@ impl Services {
     }
 
     /// The entry of the first of `hwnds` that has one, or with no windows
-    /// the first entry of process `pid`.
+    /// the first entry of process `pid`: one with a window first, as a
+    /// window shows whose entry it is (the server cannot check `pid`).
     fn handle_for(&self, hwnds: &[u32], pid: u32) -> Option<u32> {
         if hwnds.is_empty() {
-            return self.switches.values().find(|o| o.entry.process == pid).map(|o| o.entry.handle);
+            let of_pid = || self.switches.values().filter(|o| o.entry.process == pid);
+            return of_pid().find(|o| o.entry.hwnd != 0).or_else(|| of_pid().next()).map(|o| o.entry.handle);
         }
         hwnds.iter().find_map(|&w| self.switches.values().find(|o| o.entry.hwnd == w).map(|o| o.entry.handle))
     }
+}
+
+/// Whether switch entry `entry` names a window of client `caller`'s, or
+/// none.
+fn names_own_window(caller: ClientId, entry: &SwitchEntry) -> bool {
+    entry.hwnd == 0 || crate::loader::pm_types::handle_in_slot(entry.hwnd, caller)
 }
 
 #[cfg(test)]
@@ -188,12 +201,27 @@ mod tests {
         assert_eq!(s.switch_count(), 1);
     }
 
+    /// Code review 2026-12-06: an entry under another program's window
+    /// is refused; for a process, an entry with a window is found first.
+    #[test]
+    fn an_entry_names_only_its_programs_own_windows() {
+        let mut s = Services::new();
+        let forged = WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "not mine"), auto: false };
+        assert_eq!(s.answer(2, &forged), WinReply::Error(PMERR_INVALID_SWITCH_HANDLE));
+        let none = handle(s.answer(2, &WinCall::SwitchAdd { entry: entry(0, 7, "no window"), auto: false }));
+        let own = handle(s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "mine"), auto: false }));
+        assert!(none < own);
+        assert_eq!(s.answer(1, &WinCall::SwitchHandle { hwnds: vec![], pid: 7 }), WinReply::Value(own));
+        let moved = WinCall::SwitchChange { entry: SwitchEntry { handle: none, ..entry(0x20_1000, 7, "x") } };
+        assert_eq!(s.answer(2, &moved), WinReply::Error(PMERR_INVALID_SWITCH_HANDLE));
+    }
+
     #[test]
     fn a_frames_entry_goes_with_the_frame_and_a_programs_with_the_program() {
         let mut s = Services::new();
         s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "auto"), auto: true });
         s.answer(1, &WinCall::SwitchAdd { entry: entry(0x20_1000, 7, "added"), auto: false });
-        s.answer(2, &WinCall::SwitchAdd { entry: entry(0x20_1000, 8, "another's"), auto: true });
+        s.answer(2, &WinCall::SwitchAdd { entry: entry(0x30_1000, 8, "another's"), auto: true });
         s.answer(1, &WinCall::SwitchForget { hwnds: vec![0x20_1000] });
         let WinReply::Switches(left) = s.answer(1, &WinCall::SwitchList) else { panic!() };
         assert_eq!(left.iter().map(|e| e.title.as_str()).collect::<Vec<_>>(), vec!["added", "another's"]);

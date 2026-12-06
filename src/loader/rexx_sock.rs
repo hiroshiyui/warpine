@@ -110,6 +110,10 @@ pub fn perform(shared: &SharedState, stop: &dyn Fn() -> bool, call: SockCall) ->
             let len = std::mem::size_of::<libc::sockaddr_in>() as libc::socklen_t;
             let ptr = &sa as *const _ as *const libc::sockaddr;
             if matches!(call, SockCall::Bind { .. }) {
+                // A client's network binds no chosen port (see `so_bind`).
+                if super::inherit::client_network_only() && addr.port != 0 {
+                    return fail(super::tcpip::SOCE_ACCES as u32);
+                }
                 // SAFETY: `sa` is a live sockaddr_in of `len` bytes.
                 return if unsafe { libc::bind(fd, ptr, len) } == 0 { ok(0) } else { fail(errno()) };
             }

@@ -365,6 +365,12 @@ pub fn check_sockaddr_in(bytes: &[u8]) -> Result<(), i32> {
     Ok(())
 }
 
+/// The port a `sockaddr_in` names (`sin_port`, network byte order at
+/// offset 2), 0 for any.
+pub fn bound_port(bytes: &[u8]) -> u16 {
+    bytes.get(2..4).map_or(0, |p| u16::from_be_bytes([p[0], p[1]]))
+}
+
 /// extension codes (EWOULDBLOCK and above) diverge and must be remapped.
 pub fn errno_to_soce(errno: i32) -> i32 {
     match errno {
@@ -598,6 +604,13 @@ impl super::Loader {
                 return SOCK_ERROR;
             }
         };
+        // A package granted only a client's network (and what it started)
+        // binds no port of its choosing: it would take what others send
+        // there, as a server (code review 2026-12-06).
+        if super::inherit::client_network_only() && bound_port(&addr_bytes) != 0 {
+            self.shared.socket_mgr.lock_or_recover().set_errno(SOCE_ACCES);
+            return SOCK_ERROR;
+        }
         // SAFETY: addr_bytes is a host buffer of SOCKADDR_IN_LEN bytes, its
         // own length passed.
         let rc = unsafe {
@@ -1731,7 +1744,7 @@ mod tests {
         assert_eq!(stored.len(), (SCRATCH_REGION - 0x28 - 1) as usize, "cut to the region");
         assert_eq!(l.read_guest_string(l.guest_read::<u32>(se).unwrap()), "ssh", "the servent is intact");
         assert_eq!(l.read_guest_string(l.guest_read::<u32>(ne).unwrap()), "loopback");
-        assert_eq!(l.guest_read::<u32>(ne + 0x0C), Some(127), "n_net");
+        assert_eq!(l.guest_read::<u32>(ne.wrapping_add(0x0C)), Some(127), "n_net");
     }
     use super::super::Loader;
 
@@ -1899,7 +1912,7 @@ mod tests {
         // Allocate a timeval with 0,0 (immediate timeout).
         let tv_addr = loader.shared.mem_mgr.lock_or_recover().alloc(8).unwrap();
         let _ = loader.guest_write::<u32>(tv_addr,     0); // tv_sec
-        let _ = loader.guest_write::<u32>(tv_addr + 4, 0); // tv_usec
+        let _ = loader.guest_write::<u32>(tv_addr.wrapping_add(4), 0); // tv_usec
 
         // select with no fd_sets and zero timeout must return 0 (no events, timed out).
         let rc = loader.so_select(0, 0, 0, 0, tv_addr);
@@ -1916,24 +1929,24 @@ mod tests {
         assert_ne!(ptr, 0, "gethostbyname(localhost) must return non-null");
 
         // Read h_addrtype (offset 0x08) — must be AF_INET = 2.
-        let addr_type = loader.guest_read::<i32>(ptr + 0x08).unwrap();
+        let addr_type = loader.guest_read::<i32>(ptr.wrapping_add(0x08)).unwrap();
         assert_eq!(addr_type, libc::AF_INET, "h_addrtype must be AF_INET");
 
         // Read h_length (offset 0x0C) — must be 4 for IPv4.
-        let h_len = loader.guest_read::<i32>(ptr + 0x0C).unwrap();
+        let h_len = loader.guest_read::<i32>(ptr.wrapping_add(0x0C)).unwrap();
         assert_eq!(h_len, 4, "h_length must be 4 for IPv4");
 
         // Read h_addr_list pointer (offset 0x10) and then the IP address.
-        let addrlist_ptr = loader.guest_read::<u32>(ptr + 0x10).unwrap();
+        let addrlist_ptr = loader.guest_read::<u32>(ptr.wrapping_add(0x10)).unwrap();
         let ip_ptr = loader.guest_read::<u32>(addrlist_ptr).unwrap();
         assert_ne!(ip_ptr, 0, "h_addr_list[0] must not be null");
 
         // The IP is stored as raw bytes in network byte order.
         // Read as individual bytes to avoid host-endian confusion.
         let b0 = loader.guest_read::<u8>(ip_ptr).unwrap();
-        let b1 = loader.guest_read::<u8>(ip_ptr + 1).unwrap();
-        let b2 = loader.guest_read::<u8>(ip_ptr + 2).unwrap();
-        let b3 = loader.guest_read::<u8>(ip_ptr + 3).unwrap();
+        let b1 = loader.guest_read::<u8>(ip_ptr.wrapping_add(1)).unwrap();
+        let b2 = loader.guest_read::<u8>(ip_ptr.wrapping_add(2)).unwrap();
+        let b3 = loader.guest_read::<u8>(ip_ptr.wrapping_add(3)).unwrap();
         assert_eq!([b0, b1, b2, b3], [127, 0, 0, 1], "localhost must resolve to 127.0.0.1");
     }
 
@@ -1957,7 +1970,7 @@ mod tests {
         assert_ne!(ptr, 0, "getservbyname(http) must return non-null");
 
         // s_port is at offset 0x08, in network byte order.
-        let port_net = loader.guest_read::<i32>(ptr + 0x08).unwrap();
+        let port_net = loader.guest_read::<i32>(ptr.wrapping_add(0x08)).unwrap();
         let port = i16::from_be(port_net as i16);
         assert_eq!(port, 80, "http service must have port 80");
     }
@@ -1984,7 +1997,7 @@ mod tests {
         let sa_addr = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
         loader.guest_write_bytes(sa_addr, &[2, 0, 0, 0, 127, 0, 0, 1, 0,0,0,0,0,0,0,0]);
         loader.guest_write::<u16>(sa_addr, 2u16); // AF_INET
-        loader.guest_write::<u16>(sa_addr + 2, 0u16); // port 0
+        loader.guest_write::<u16>(sa_addr.wrapping_add(2), 0u16); // port 0
 
         let rc = loader.so_bind(h, sa_addr, 16);
         assert_eq!(rc, 0, "bind to 127.0.0.1:0 should succeed");
@@ -2060,7 +2073,7 @@ mod tests {
         assert_eq!(loader.guest_read::<u8>(buf + got), Some(0), "nothing past what was received");
         let mut from = [0u8; 16];
         assert_eq!(loader.so_recvfrom(h, buf, 1000, 0, 0, 0), 100, "the rest, by recvfrom");
-        from[0] = loader.guest_read::<u8>(buf + 99).unwrap();
+        from[0] = loader.guest_read::<u8>(buf.wrapping_add(99)).unwrap();
         assert_eq!(from[0], 7);
         loader.so_close(h);
     }
@@ -2099,7 +2112,7 @@ mod tests {
         let buf = loader.shared.mem_mgr.lock_or_recover().alloc(2 * OS2_FD_SET_BYTES as u32 + 8).unwrap();
         let (rfds, tv) = (buf, buf + 2 * OS2_FD_SET_BYTES as u32);
         loader.guest_write::<i32>(tv, 2).unwrap();
-        loader.guest_write::<i32>(tv + 4, 0).unwrap();
+        loader.guest_write::<i32>(tv.wrapping_add(4), 0).unwrap();
         loader.guest_write_bytes(rfds, &write_fd_list(&[quiet, srv])).unwrap();
         assert_eq!(loader.so_select(0, rfds, 0, 0, tv), 1);
         let ready = read_fd_list(&loader.guest_read_bytes(rfds, OS2_FD_SET_BYTES).unwrap());
@@ -2119,7 +2132,7 @@ mod tests {
         assert_eq!(loader.so_select(0, rfds, 0, 0, tv), SOCK_ERROR);
         assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_INVAL as u32);
         loader.guest_write_bytes(rfds, &write_fd_list(&[srv])).unwrap();
-        loader.guest_write::<i32>(tv + 4, 1_000_000).unwrap();
+        loader.guest_write::<i32>(tv.wrapping_add(4), 1_000_000).unwrap();
         assert_eq!(loader.so_select(0, rfds, 0, 0, tv), SOCK_ERROR);
         assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_INVAL as u32);
         loader.so_close(srv);

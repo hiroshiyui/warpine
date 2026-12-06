@@ -1671,7 +1671,7 @@ impl SdlRenderer {
             // A guest CF_TEXT handle no longer holds the clipboard text.
             wm.clipboard.insert(CF_TEXT, 0);
         }
-        if let Err(e) = self.set_host_clipboard(&text) {
+        if let Err(e) = self.set_host_clipboard(shared, &text) {
             log::warn!("[GUI] cannot set the host clipboard: {e}");
         }
         self.cached_clipboard = text;
@@ -1922,8 +1922,18 @@ impl SdlRenderer {
         matches!(&self.host, Host::Local(l) if l.desktop.window().id() == id)
     }
 
+    /// Whether this process may reach the session's clipboard now: always,
+    /// but for a package's process (and those it started), only while one
+    /// of its frames is active, as when the user copies or pastes into it
+    /// (code review 2026-12-06: a package read every text the user copied
+    /// elsewhere, and could set the clipboard behind the user's back).
+    fn clipboard_reachable(shared: &SharedState) -> bool {
+        !crate::loader::inherit::guest_read_only() || shared.window_mgr.lock_or_recover().focused_hwnd != 0
+    }
+
     /// Put `text` on the host clipboard (through the server, if any).
-    fn set_host_clipboard(&mut self, text: &str) -> Result<(), String> {
+    fn set_host_clipboard(&mut self, shared: &SharedState, text: &str) -> Result<(), String> {
+        if !Self::clipboard_reachable(shared) { return Err("a package's process sets it only while active".into()); }
         match &self.host {
             Host::Local(l) => l.video.clipboard().set_clipboard_text(text).map_err(|e| e.to_string()),
             Host::Remote(r) => {
@@ -2025,6 +2035,12 @@ impl SdlRenderer {
     /// iteration, since reading it allocates and on X11 can mean a round
     /// trip to the display server.
     fn sync_host_clipboard(&mut self, shared: &Arc<SharedState>) {
+        // A package's process takes the text once it is active (see
+        // `clipboard_reachable`); until then it is read again each pass.
+        if !Self::clipboard_reachable(shared) {
+            self.clipboard_synced = false;
+            return;
+        }
         self.clipboard_synced = true;
         if let Some(host_text) = self.host_clipboard()
             && host_text != self.cached_clipboard {
@@ -2796,10 +2812,14 @@ impl PmRenderer for SdlRenderer {
                 self.open_popup_request(req);
             }
             GUIMessage::SetClipboardText(text) => {
-                let _ = self.set_host_clipboard(&text);
+                let _ = self.set_host_clipboard(shared, &text);
                 self.cached_clipboard = text;
             }
             GUIMessage::SysColors { options, pairs } => match &self.host {
+                // A package's process changes its own windows' colours, not
+                // the session's (code review 2026-12-06): every program's
+                // would follow.
+                Host::Remote(_) if crate::loader::inherit::guest_read_only() => {}
                 Host::Remote(r) => {
                     r.link().send(&crate::desktop::proto::ClientMsg::SysColors { options, pairs }, None);
                 }

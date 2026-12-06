@@ -333,10 +333,18 @@ impl PackageBackend {
 /// 8; step 7): `dir` keeps one file per ID with that key in hexadecimal
 /// (Warpine's state directory, outside every drive). A package signed for
 /// the first time records its key; one of the same ID with another key,
-/// or unsigned, is refused.
-pub fn keep_package_key(dir: &std::path::Path, id: &str, status: &crate::wap::sig::Status) -> Result<(), String> {
+/// or unsigned, is refused. Returns whether the ID's key was recorded
+/// before this start. The check and the record are one step under a lock
+/// on `dir` (code review 2026-12-06: two first starts with different keys
+/// could both pass).
+pub fn keep_package_key(dir: &std::path::Path, id: &str, status: &crate::wap::sig::Status) -> Result<bool, String> {
     crate::wap::manifest::check_id(id)?;
     let file = dir.join(id);
+    // A process that cannot make the directory (a package's, read only to
+    // it) finds it made, or no key to check.
+    let _ = std::fs::create_dir_all(dir);
+    let lock = std::fs::File::open(dir).ok();
+    if let Some(lock) = &lock { lock.lock().map_err(|e| format!("{}: {e}", dir.display()))?; }
     let known = match std::fs::read_to_string(&file) {
         Ok(text) => Some(parse_key_hex(text.trim()).ok_or_else(|| format!("{}: not a key", file.display()))?),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -345,10 +353,35 @@ pub fn keep_package_key(dir: &std::path::Path, id: &str, status: &crate::wap::si
     if let Some(key) = crate::wap::sig::keep_key(known, status)? {
         let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
         let tmp = dir.join(format!(".{id}.new"));
-        std::fs::create_dir_all(dir).and_then(|()| std::fs::write(&tmp, hex + "\n")).and_then(|()| std::fs::rename(&tmp, &file))
+        std::fs::write(&tmp, hex + "\n").and_then(|()| std::fs::rename(&tmp, &file))
             .map_err(|e| format!("{}: {e}", file.display()))?;
     }
-    Ok(())
+    Ok(known.is_some())
+}
+
+/// The package that started this process, when one did: the ID of the
+/// data folder its starter left writable in `GUEST_READ_ONLY_ENV`'s
+/// `folders` (a package's process, or one it started, passes them on).
+pub fn starter_package(folders: &str) -> Option<String> {
+    let prefix = format!("C:\\{DATA_FOLDER}\\");
+    folders.split(';').filter_map(|f| f.strip_prefix(super::inherit::GUEST_WRITABLE_MARK))
+        .find_map(|f| f.get(..prefix.len()).filter(|p| p.eq_ignore_ascii_case(&prefix)).map(|_| f[prefix.len()..].to_string()))
+}
+
+/// Whether package `id` may start, `starter` (from [`starter_package`])
+/// having started it (code review 2026-12-06). Another package's process
+/// could write a `.WAP` of any unsigned ID and start it, taking that
+/// package's data folder and profile; so a package started by another
+/// must be the starter's own ID, or signed by the key its ID was already
+/// held to (`pinned_before`, [`keep_package_key`]), which only the
+/// package's author holds.
+pub fn may_start_from(starter: Option<&str>, id: &str, status: &crate::wap::sig::Status, pinned_before: bool) -> Result<(), String> {
+    match starter {
+        Some(s) if !s.eq_ignore_ascii_case(id)
+            && !(pinned_before && matches!(status, crate::wap::sig::Status::Signed(_))) => Err(format!(
+            "started by package {s}: another package may only start one signed by a key Warpine knows (run it once yourself first)")),
+        _ => Ok(()),
+    }
 }
 
 fn parse_key_hex(hex: &str) -> Option<[u8; 32]> {
@@ -406,6 +439,44 @@ pub fn grants_reach_keys(granted: &[(std::path::PathBuf, bool)], keys: &std::pat
     granted.iter().any(|(path, read_only)| {
         !read_only && keys.starts_with(path.canonicalize().unwrap_or_else(|_| path.clone()))
     })
+}
+
+/// `granted` with no write grant reaching into `guarded` (code review
+/// 2026-12-06: a write grant of `C:\` let Landlock reach Warpine's own
+/// programs in `C:\WARPINE`, which the unconfined Workplace Shell runs,
+/// so only the drives' check kept a guest from them). A write grant of a
+/// folder holding `guarded` becomes a read grant of it and write grants of
+/// each of its entries but the one on the way to `guarded`, in turn
+/// split; entries made later, and new files beside that way, are not
+/// writable. Other grants (the package's data folder inside `guarded`)
+/// stay as they are.
+pub fn keep_writes_from(granted: Vec<(std::path::PathBuf, bool)>, guarded: &std::path::Path) -> Vec<(std::path::PathBuf, bool)> {
+    let guarded = super::vfs::canonical_as_far_as_exists(guarded);
+    let mut out = Vec::new();
+    for (path, read_only) in granted {
+        let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if read_only || !guarded.starts_with(&canonical) {
+            out.push((path, read_only));
+            continue;
+        }
+        // Down from the grant toward `guarded`: each folder on the way read
+        // only, its other entries writable.
+        let mut dir = canonical;
+        out.push((dir.clone(), true));
+        while dir != guarded {
+            let Ok(entries) = std::fs::read_dir(&dir) else { break };
+            let mut next = None;
+            for entry in entries.flatten() {
+                let child = entry.path();
+                if guarded.starts_with(&child) { next = Some(child); } else { out.push((child, false)); }
+            }
+            match next {
+                Some(n) => { dir = n; out.push((dir.clone(), true)); }
+                None => break,
+            }
+        }
+    }
+    out
 }
 
 /// The host folders and files a package's process may reach (ADR-0165,
@@ -950,17 +1021,55 @@ mod tests {
 
         let keys = dir.path().join("keys");
         let id = "org.example.signed";
-        assert_eq!(keep_package_key(&keys, id, &Status::Unsigned), Ok(()), "unsigned, nothing recorded");
+        assert_eq!(keep_package_key(&keys, id, &Status::Unsigned), Ok(false), "unsigned, nothing recorded");
         assert!(!keys.join(id).exists());
-        keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))).unwrap();
+        assert_eq!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))), Ok(false), "not known before");
         assert!(keys.join(id).is_file(), "the first key recorded");
-        assert_eq!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))), Ok(()));
+        assert_eq!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&a))), Ok(true), "known now");
         assert!(keep_package_key(&keys, id, &Status::Signed(sig::public_key(&b))).is_err(), "another key");
         assert!(keep_package_key(&keys, id, &Status::Unsigned).is_err(), "no longer signed");
-        assert_eq!(keep_package_key(&keys, "other.id", &Status::Signed(sig::public_key(&b))), Ok(()), "another ID");
+        assert_eq!(keep_package_key(&keys, "other.id", &Status::Signed(sig::public_key(&b))), Ok(false), "another ID");
         assert!(keep_package_key(&keys, "../escape", &Status::Unsigned).is_err(), "only IDs name files");
         std::fs::write(keys.join("bad.id"), b"junk").unwrap();
         assert!(keep_package_key(&keys, "bad.id", &Status::Unsigned).unwrap_err().contains("not a key"));
+    }
+
+    /// Code review 2026-12-06: a write grant holding `C:\WARPINE` writes
+    /// everything but the way to it, which stays read only.
+    #[test]
+    fn write_grants_keep_out_of_warpines_folder() {
+        let c = tempfile::tempdir().unwrap();
+        for d in ["WARPINE/SHELL", "WARPINE/DATA/my.app", "DOCS", "OS2"] { std::fs::create_dir_all(c.path().join(d)).unwrap(); }
+        std::fs::write(c.path().join("NOTE.TXT"), b"x").unwrap();
+        let root = c.path().canonicalize().unwrap();
+        let data = root.join("WARPINE/DATA/my.app");
+        let out = keep_writes_from(vec![(root.clone(), false), (data.clone(), false), (root.join("DOCS"), true)], &root.join("WARPINE"));
+        let writable = |p: &std::path::Path| out.iter().any(|(g, ro)| !ro && p.starts_with(g));
+        assert!(writable(&root.join("DOCS/A.TXT")) && writable(&root.join("NOTE.TXT")) && writable(&root.join("OS2")));
+        assert!(!writable(&root.join("WARPINE/SHELL/WPSHELL.EXE")) && !writable(&root.join("NEW.TXT")));
+        assert!(writable(&data.join("NOTES")), "its data folder");
+        assert!(out.contains(&(root.clone(), true)) && out.contains(&(root.join("DOCS"), true)));
+        let narrow = keep_writes_from(vec![(root.join("DOCS"), false)], &root.join("WARPINE"));
+        assert_eq!(narrow, vec![(root.join("DOCS"), false)], "a grant beside it is kept");
+    }
+
+    /// Code review 2026-12-06: a package's process wrote an unsigned
+    /// `.WAP` of another package's ID and started it, taking that
+    /// package's data folder. A package started by another runs only as
+    /// the starter's own ID, or signed by a key already held for its ID.
+    #[test]
+    fn a_package_cannot_start_another_under_a_borrowed_id() {
+        use crate::wap::sig::Status;
+        let folders = r"C:\OS2;C:\WARPINE;!C:\WARPINE\DATA;+C:\WARPINE\DATA\org.example.a";
+        assert_eq!(starter_package(folders).as_deref(), Some("org.example.a"));
+        assert_eq!(starter_package(r"C:\OS2"), None, "no package started it");
+        let starter = starter_package(folders);
+        let key = Status::Signed([5; 32]);
+        assert!(may_start_from(None, "org.example.v", &Status::Unsigned, false).is_ok(), "started by the user");
+        assert!(may_start_from(starter.as_deref(), "ORG.example.A", &Status::Unsigned, false).is_ok(), "its own ID");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &Status::Unsigned, false).is_err(), "unsigned, another ID");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &key, false).is_err(), "a key first seen now");
+        assert!(may_start_from(starter.as_deref(), "org.example.v", &key, true).is_ok(), "signed by the key held");
     }
 }
 

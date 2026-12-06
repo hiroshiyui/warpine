@@ -76,6 +76,9 @@ impl CmdShell {
     /// Move the session clock to `lt` (local) and `cc` hundredths; false
     /// for a time it cannot hold.
     fn set_local(&self, lt: &LocalTime, cc: u8) -> bool {
+        // Not in a package's process: the clock is the session's (see
+        // `dos_set_date_time`).
+        if crate::loader::inherit::guest_read_only() { return false; }
         match clock::local_to_unix(lt) {
             Some(secs) => { self.shared.clock.set_now_ms(secs.saturating_mul(1000) + i64::from(cc) * 10); true }
             None => false,

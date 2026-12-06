@@ -49,26 +49,32 @@ pub enum Status {
 /// The digest of `entries` (name and contents), `WAP.SIG` and folders
 /// (names ending in `/`) left out.
 pub fn digest<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> [u8; 32] {
-    let mut list: Vec<(&str, &[u8])> = entries.into_iter()
+    digest_of_hashes(entries.into_iter().map(|(name, contents)| (name, Sha256::digest(contents).into())))
+}
+
+/// [`digest`] from each entry's name and the SHA-256 of its contents.
+fn digest_of_hashes<'a>(entries: impl IntoIterator<Item = (&'a str, [u8; 32])>) -> [u8; 32] {
+    let mut list: Vec<(&str, [u8; 32])> = entries.into_iter()
         .filter(|(name, _)| !name.ends_with('/') && zip::fold(name) != SIGNATURE_NAME)
         .collect();
     list.sort_by(|a, b| a.0.as_bytes().cmp(b.0.as_bytes()));
     let mut all = Sha256::new();
-    for (name, contents) in list {
+    for (name, hash) in list {
         all.update((name.len() as u32).to_le_bytes());
         all.update(name.as_bytes());
-        all.update(Sha256::digest(contents));
+        all.update(hash);
     }
     all.finalize().into()
 }
 
 /// The digest of package `archive`'s files, each read (inflated, its CRC
-/// checked).
+/// checked) and hashed in turn, so at most one is in memory (code review
+/// 2026-12-06: all of them were, up to 1 GB, in the Workplace Shell).
 pub fn package_digest(archive: &Archive) -> Result<[u8; 32], String> {
-    let files: Vec<(String, Vec<u8>)> = archive.entries().iter().filter(|e| !e.is_dir())
-        .map(|e| archive.read(e).map(|c| (e.name.clone(), c)).map_err(|err| err.to_string()))
+    let hashes: Vec<(&str, [u8; 32])> = archive.entries().iter().filter(|e| !e.is_dir())
+        .map(|e| archive.read(e).map(|c| (e.name.as_str(), Sha256::digest(&c).into())).map_err(|err| err.to_string()))
         .collect::<Result<_, _>>()?;
-    Ok(digest(files.iter().map(|(n, c)| (n.as_str(), c.as_slice()))))
+    Ok(digest_of_hashes(hashes))
 }
 
 fn message(digest: &[u8; 32]) -> Vec<u8> {

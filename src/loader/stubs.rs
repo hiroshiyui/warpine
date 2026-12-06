@@ -1221,6 +1221,10 @@ impl super::Loader {
             return ERROR_TS_DATETIME;
         }
         let Some(secs) = clock::local_to_unix(&lt) else { return ERROR_TS_DATETIME };
+        // The session's clock is every program's: a package's process (and
+        // what it started) may not move it (code review 2026-12-06;
+        // unverified error).
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
         self.shared.clock.set_now_ms(secs.saturating_mul(1000) + i64::from(hundredths) * 10);
         NO_ERROR
     }
@@ -1433,13 +1437,13 @@ mod tests {
         let set = |list: &[u8]| {
             l.guest_write_bytes(fea, list).unwrap();
             l.guest_write::<u32>(eaop, 0).unwrap();
-            l.guest_write::<u32>(eaop + 4, fea).unwrap();
-            l.guest_write::<u32>(eaop + 8, 0xFFFF).unwrap();
+            l.guest_write::<u32>(eaop.wrapping_add(4), fea).unwrap();
+            l.guest_write::<u32>(eaop.wrapping_add(8), 0xFFFF).unwrap();
             l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 12, 0)
         };
         let get = |name: &str| l.shared.drive_mgr.lock_or_recover().backend(2).unwrap().get_ea("note.txt", name).ok().map(|e| e.value);
         assert_eq!(set(&entry(b"MINE", b"abc")), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(eaop + 8), Some(0), "oError cleared");
+        assert_eq!(l.guest_read::<u32>(eaop.wrapping_add(8)), Some(0), "oError cleared");
         assert_eq!(get("MINE").as_deref(), Some(&b"abc"[..]));
         assert_eq!(set(&entry(b"MINE", b"")), NO_ERROR);
         assert_eq!(get("MINE").filter(|v| !v.is_empty()), None, "an empty value deletes");
@@ -1447,10 +1451,10 @@ mod tests {
         let mut bad = entry(b"MINE", b"abc");
         bad[4 + 8 + 4] = b'x';
         assert_eq!(set(&bad), ERROR_EA_LIST_INCONSISTENT);
-        assert_eq!(l.guest_read::<u32>(eaop + 8), Some(4), "oError names the entry");
+        assert_eq!(l.guest_read::<u32>(eaop.wrapping_add(8)), Some(4), "oError names the entry");
         assert_eq!(get("MINE").filter(|v| !v.is_empty()), None, "nothing set");
         assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 8, 0), ERROR_BUFFER_OVERFLOW, "a short EAOP2");
-        l.guest_write::<u32>(eaop + 4, 0).unwrap();
+        l.guest_write::<u32>(eaop.wrapping_add(4), 0).unwrap();
         assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 12, 0), ERROR_INVALID_PARAMETER, "no FEA2LIST");
     }
 
@@ -1489,9 +1493,9 @@ mod tests {
         // Level 2: cbList is the FEA2LIST holding both.
         let fs = 0x0032_0000u32;
         assert_eq!(l.dos_query_file_info(hf, FIL_QUERYEASIZE, fs, 28), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(fs + 24), Some(list.len() as u32));
+        assert_eq!(l.guest_read::<u32>(fs.wrapping_add(24)), Some(list.len() as u32));
         assert_eq!(l.dos_query_path_info(path, FIL_QUERYEASIZE, fs, 28), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(fs + 24), Some(list.len() as u32));
+        assert_eq!(l.guest_read::<u32>(fs.wrapping_add(24)), Some(list.len() as u32));
 
         // Level 3: TWO, then one the file lacks.
         let names = [b"two".as_slice(), b"NONE"];
@@ -1520,14 +1524,14 @@ mod tests {
         };
         for by_handle in [true, false] {
             assert_eq!(query(by_handle, want.len() as u32 - 1), ERROR_BUFFER_OVERFLOW, "one byte short");
-            assert_eq!(l.guest_read::<u8>(fea + 4), Some(0xAA), "nothing written");
+            assert_eq!(l.guest_read::<u8>(fea.wrapping_add(4)), Some(0xAA), "nothing written");
             assert_eq!(query(by_handle, 0x400), NO_ERROR);
             assert_eq!(l.guest_read_bytes(fea, want.len()).unwrap(), want, "TWO found by any case, NONE empty");
             assert_eq!(l.guest_read::<u8>(guard), Some(0xAA));
         }
-        l.guest_write::<u8>(gea + 8, 0).unwrap();
+        l.guest_write::<u8>(gea.wrapping_add(8), 0).unwrap();
         assert_eq!(query(true, 0x400), ERROR_EA_LIST_INCONSISTENT, "an empty name");
-        assert_eq!(l.guest_read::<u32>(eaop + 8), Some(4), "oError names the entry");
+        assert_eq!(l.guest_read::<u32>(eaop.wrapping_add(8)), Some(4), "oError names the entry");
         assert_eq!(l.dos_query_file_info(hf, FIL_QUERYEASFROMLIST, eaop, 8), ERROR_BUFFER_OVERFLOW, "a short EAOP2");
 
         // DosEnumAttribute: by handle (0) and by path (1); DENA2 entries.
@@ -1592,7 +1596,7 @@ mod tests {
         assert_eq!(l.dos_open_with_eas(path, phf, pact, 0x10, OPEN_ACCESS_READWRITE | 0x40, eaop), NO_ERROR);
         assert_eq!(l.guest_read::<u32>(pact), Some(FILE_CREATED));
         assert_eq!(get("MADE").as_deref(), Some(&b"at open"[..]));
-        assert_eq!(l.guest_read::<u32>(eaop + 8), Some(0), "oError cleared");
+        assert_eq!(l.guest_read::<u32>(eaop.wrapping_add(8)), Some(0), "oError cleared");
         assert_eq!(l.dos_close(l.guest_read::<u32>(phf).unwrap()), NO_ERROR);
         // Opening it again (OPEN_ACTION_OPEN_IF_EXISTS) sets nothing.
         set_list(&[Fea2 { flags: 0, name: b"MADE".to_vec(), value: b"later".to_vec() }]);
@@ -1616,9 +1620,9 @@ mod tests {
         let mut sizes = std::collections::HashMap::new();
         let mut at = buf;
         loop {
-            let name_len = l.guest_read::<u8>(at + 32).unwrap() as usize;
-            let name = String::from_utf8(l.guest_read_bytes(at + 33, name_len).unwrap()).unwrap();
-            sizes.insert(name.to_ascii_uppercase(), l.guest_read::<u32>(at + 28).unwrap());
+            let name_len = l.guest_read::<u8>(at.wrapping_add(32)).unwrap() as usize;
+            let name = String::from_utf8(l.guest_read_bytes(at.wrapping_add(33), name_len).unwrap()).unwrap();
+            sizes.insert(name.to_ascii_uppercase(), l.guest_read::<u32>(at.wrapping_add(28)).unwrap());
             let next = l.guest_read::<u32>(at).unwrap();
             if next == 0 { break; }
             at += next;
@@ -1657,21 +1661,21 @@ mod tests {
         // Level 11: FILESTATUS3L; level 12 adds cbList; 1 saturates.
         assert_eq!(l.dos_query_file_info(hf, FIL_STANDARDL, buf, 31), ERROR_BUFFER_OVERFLOW);
         assert_eq!(l.dos_query_file_info(hf, FIL_STANDARDL, buf, 32), NO_ERROR);
-        assert_eq!(l.guest_read::<u64>(buf + 12), Some(BIG), "cbFile");
-        assert!(l.guest_read::<u64>(buf + 20).unwrap() >= BIG, "cbFileAlloc");
+        assert_eq!(l.guest_read::<u64>(buf.wrapping_add(12)), Some(BIG), "cbFile");
+        assert!(l.guest_read::<u64>(buf.wrapping_add(20)).unwrap() >= BIG, "cbFileAlloc");
         assert_eq!(l.dos_query_path_info(path, FIL_QUERYEASIZEL, buf, 36), NO_ERROR);
-        assert_eq!(l.guest_read::<u64>(buf + 12), Some(BIG));
-        assert_eq!(l.guest_read::<u32>(buf + 32), Some(4), "cbList of no EAs");
+        assert_eq!(l.guest_read::<u64>(buf.wrapping_add(12)), Some(BIG));
+        assert_eq!(l.guest_read::<u32>(buf.wrapping_add(32)), Some(4), "cbList of no EAs");
         assert_eq!(l.dos_query_file_info(hf, FIL_STANDARD, buf, 24), NO_ERROR);
-        assert_eq!(l.guest_read::<u32>(buf + 12), Some(u32::MAX), "saturated in a FILESTATUS3");
+        assert_eq!(l.guest_read::<u32>(buf.wrapping_add(12)), Some(u32::MAX), "saturated in a FILESTATUS3");
         // FILELOCKL ranges past 4 GB.
         let (lk, bad) = (0x0030_0300u32, 0x0030_0320u32);
         l.guest_write::<u64>(lk, BIG - 100).unwrap();
-        l.guest_write::<u64>(lk + 8, 50).unwrap();
+        l.guest_write::<u64>(lk.wrapping_add(8), 50).unwrap();
         assert_eq!(l.dos_set_file_locks_l(hf, 0, lk, 0, 0), NO_ERROR);
         assert_eq!(l.dos_set_file_locks_l(hf, lk, 0, 0, 0), NO_ERROR, "and unlocked");
         l.guest_write::<i64>(bad, -5).unwrap();
-        l.guest_write::<u64>(bad + 8, 1).unwrap();
+        l.guest_write::<u64>(bad.wrapping_add(8), 1).unwrap();
         assert_eq!(l.dos_set_file_locks_l(hf, 0, bad, 0, 0), ERROR_INVALID_PARAMETER);
         assert_eq!(l.read_lock_range(lk, true), Ok(Some(super::super::vfs::FileLockRange { offset: BIG - 100, length: 50 })));
         // DosFindFirst at FIL_STANDARDL: FILEFINDBUF3L.
@@ -1679,9 +1683,9 @@ mod tests {
         l.guest_write::<u32>(pdir, 0xFFFF_FFFF).unwrap();
         l.guest_write::<u32>(pcount, 1).unwrap();
         assert_eq!(l.dos_find_first(spec, pdir, 0, buf, 0x200, pcount, FIL_STANDARDL), NO_ERROR);
-        assert_eq!(l.guest_read::<u64>(buf + 16), Some(BIG), "FILEFINDBUF3L.cbFile");
-        assert_eq!(l.guest_read::<u8>(buf + 36), Some(7), "cchName after attrFile");
-        assert_eq!(l.guest_read_bytes(buf + 37, 7).unwrap(), b"BIG.DAT");
+        assert_eq!(l.guest_read::<u64>(buf.wrapping_add(16)), Some(BIG), "FILEFINDBUF3L.cbFile");
+        assert_eq!(l.guest_read::<u8>(buf.wrapping_add(36)), Some(7), "cchName after attrFile");
+        assert_eq!(l.guest_read_bytes(buf.wrapping_add(37), 7).unwrap(), b"BIG.DAT");
         assert_eq!(l.dos_find_first(spec, pdir, 0, buf, 0x200, pcount, 7), ERROR_INVALID_LEVEL);
     }
 
@@ -1792,7 +1796,7 @@ mod tests {
         assert_eq!(query_sys_info(&loader, QSV_MAX, QSV_MAX), [0], "the last index");
         assert_eq!(loader.dos_query_fs_info(259, 1, buf, 64), ERROR_INVALID_DRIVE, "not C:");
         assert_eq!(loader.dos_query_fs_info(27, 1, buf, 64), ERROR_INVALID_DRIVE);
-        loader.guest_write_bytes(buf + 0x100, b"1:\0").unwrap();
+        loader.guest_write_bytes(buf.wrapping_add(0x100), b"1:\0").unwrap();
         assert_eq!(loader.dos_query_fs_attach(buf + 0x100, 0, 1, buf, buf + 0x200), ERROR_INVALID_DRIVE);
     }
 
@@ -2373,19 +2377,19 @@ mod tests {
         // COUNTRYCODE { country 0, codepage 866 }: CP866's а (0xA0) → А (0x80);
         // in CP437 0xA0 is á, which would become 0xA0 unchanged.
         loader.guest_write::<u32>(pcc, 0);
-        loader.guest_write::<u32>(pcc + 4, 866);
+        loader.guest_write::<u32>(pcc.wrapping_add(4), 866);
         loader.guest_write_bytes(text, &[0xA0]);
         loader.dos_map_case(1, pcc, text);
         assert_eq!(loader.guest_read::<u8>(text), Some(0x80));
         assert_eq!(loader.dos_query_ctry_info(44, pcc, info, pcb), NO_ERROR);
-        assert_eq!(loader.guest_read::<u32>(info + 4), Some(866), "the codepage asked for");
+        assert_eq!(loader.guest_read::<u32>(info.wrapping_add(4)), Some(866), "the codepage asked for");
         assert_eq!(loader.guest_read::<u32>(pcb), Some(44));
         assert_eq!(loader.dos_query_ctry_info(44, 0, info, pcb), NO_ERROR);
-        assert_eq!(loader.guest_read::<u32>(info + 4), Some(437), "the process codepage");
-        loader.guest_write::<u32>(info + 8, 0xDEAD_BEEF);
+        assert_eq!(loader.guest_read::<u32>(info.wrapping_add(4)), Some(437), "the process codepage");
+        loader.guest_write::<u32>(info.wrapping_add(8), 0xDEAD_BEEF);
         assert_eq!(loader.dos_query_ctry_info(8, 0, info, pcb), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(pcb), Some(8), "only the bytes written");
-        assert_eq!(loader.guest_read::<u32>(info + 8), Some(0xDEAD_BEEF), "nothing past cb");
+        assert_eq!(loader.guest_read::<u32>(info.wrapping_add(8)), Some(0xDEAD_BEEF), "nothing past cb");
     }
 
     // Null pointer → NO_ERROR, no crash.

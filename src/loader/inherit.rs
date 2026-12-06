@@ -81,6 +81,13 @@ pub const NO_SOUND_ENV: &str = "WARPINE_NO_SOUND";
 /// This process set `NO_SOUND_ENV` itself (a package's process): its
 /// children get it; one that inherited it passes it on by inheriting.
 static NO_SOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+/// Set (to `1`) for a package with `network = "client"` and every process
+/// it starts (code review 2026-12-06): no socket bound to a port of its
+/// choosing, so none waits for others to reach it, UDP included (the
+/// network filter refuses `listen` only).
+pub const CLIENT_NETWORK_ENV: &str = "WARPINE_CLIENT_NETWORK";
+/// This process set `CLIENT_NETWORK_ENV` itself (a package's process).
+static CLIENT_NETWORK: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -310,6 +317,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     // descendant (one that inherited the variable passes it on unchanged).
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
     if NO_SOUND.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_SOUND_ENV, "1"); }
+    if CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) { cmd.env(CLIENT_NETWORK_ENV, "1"); }
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -562,6 +570,18 @@ pub fn keep_from_sound() {
 /// parent was (`NO_SOUND_ENV`).
 pub fn sound_kept() -> bool {
     NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some()
+}
+
+/// Keep this process and every process it starts to a client's network:
+/// no socket bound to a chosen port (a package with `network = "client"`).
+pub fn keep_to_client_network() {
+    CLIENT_NETWORK.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether this process may bind no socket to a chosen port: it was kept
+/// to a client's network, or its parent was (`CLIENT_NETWORK_ENV`).
+pub fn client_network_only() -> bool {
+    CLIENT_NETWORK.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(CLIENT_NETWORK_ENV).is_some()
 }
 
 /// Whether this process keeps folders from its guest: a package's process

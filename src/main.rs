@@ -8,9 +8,8 @@ pub mod desktop;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
-// The `.WAP` format (ADR-0165), shared with the `wap` utility; Warpine uses
-// its reader so far (step 2a), the rest serves `wap` and later steps.
-#[allow(dead_code)]
+// The `.WAP` format (ADR-0165), shared with the `wap` utility; what only
+// `wap` uses carries its own `allow(dead_code)`.
 pub mod wap;
 
 use std::env;
@@ -226,12 +225,26 @@ fn license_notices() -> String {
     .join(SEPARATOR)
 }
 
+/// A panic on any thread ends the whole process (code review 2026-12-06):
+/// a panicking vCPU thread never ended its OS/2 thread, so the process
+/// waited for it forever, its windows up. The message is printed first,
+/// as without the hook.
+fn end_on_panic() {
+    let print = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        print(info);
+        eprintln!("warpine: an internal error ended the program");
+        std::process::abort();
+    }));
+}
+
 fn main() {
     // Before anything else (no thread yet): the GPU drivers' shader caches
     // off, by running again with their switches when they are missing
     // (ADR-0111 addendum).
     sandbox::turn_off_shader_caches();
     init_logging();
+    end_on_panic();
     // The pipe a Warpine parent gave for this process's exit code (ADR-0090).
     loader::exit_report::adopt_from_env();
     let args: Vec<String> = env::args().collect();
@@ -731,7 +744,14 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     }
     let keys = loader::vfs_package::package_keys_dir()
         .unwrap_or_else(|| fail("no state directory for the packages' signing keys (set XDG_STATE_HOME or HOME)".into()));
-    loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
+    let pinned_before = loader::vfs_package::keep_package_key(&keys, &package.manifest.id, &package.signature)
+        .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
+    // Started by another package: only its own ID, or one whose author's
+    // key Warpine holds, so it cannot borrow another package's data folder
+    // (code review 2026-12-06).
+    let starter = std::env::var(loader::inherit::GUEST_READ_ONLY_ENV).ok()
+        .and_then(|folders| loader::vfs_package::starter_package(&folders));
+    loader::vfs_package::may_start_from(starter.as_deref(), &package.manifest.id, &package.signature, pinned_before)
         .unwrap_or_else(|e| fail(format!("{}: {e}", package.manifest.id)));
     // Warpine's own C:\OS2 stays writable to Landlock for the profiles
     // Warpine saves there, so the guest is kept from changing it in the
@@ -781,8 +801,16 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     // readable for the copies of its programs it starts (they inherit the
     // rules), its folder does not.
     let data = format!("C:\\{}\\{}", loader::vfs_package::DATA_FOLDER, package.manifest.id);
-    let granted = loader::vfs_package::granted_host_paths(&loader.shared.drive_mgr.lock_or_recover(),
-                                                          &package.manifest.permissions, &data);
+    let granted = {
+        let dm = loader.shared.drive_mgr.lock_or_recover();
+        let granted = loader::vfs_package::granted_host_paths(&dm, &package.manifest.permissions, &data);
+        // Not Warpine's own programs and other packages' data, even to
+        // Landlock (code review 2026-12-06).
+        match dm.resolve_to_host_path(loader::vfs_package::WARPINE_FOLDER) {
+            Some(warpine) => loader::vfs_package::keep_writes_from(granted, &warpine),
+            None => granted,
+        }
+    };
     // A write grant of a drive holding Warpine's state directory would let
     // it change the pinned keys (code review 2026-12-06).
     if loader::vfs_package::grants_reach_keys(&granted, &keys) {
@@ -800,6 +828,9 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     };
     let gdb = if format == ExeFormat::LX { gdb_port.and_then(bind_gdb) } else { None };
     sandbox::filter_network(network);
+    // A client binds no port of its choosing either (UDP too: the filter
+    // refuses `listen` only; code review 2026-12-06).
+    if network == syscall_filter::Network::Client { loader::inherit::keep_to_client_network(); }
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
     let module = loader::lx_loader::ModuleFile::Drive(program.clone());

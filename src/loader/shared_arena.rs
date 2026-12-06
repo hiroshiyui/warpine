@@ -69,6 +69,11 @@ pub const SHAREMEM_PREFIX: &str = "\\SHAREMEM\\";
 /// The allocation flags a block keeps.
 const BLOCK_FLAGS: u32 = PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD | PAG_COMMIT
     | OBJ_TILE | OBJ_GETTABLE | OBJ_GIVEABLE | OBJ_ANY;
+/// Warpine's own mark on a block: a `DDEINIT` Warpine gave another
+/// process for `WM_DDE_INITIATE`, which `WinDefWindowProc` may let go
+/// (code review 2026-12-06: it let go of any block at `mp2`, so a forged
+/// message made a program drop its own shared memory). No guest flag.
+pub const GIVEN_DDEINIT: u32 = 0x4000_0000;
 
 /// A shared block: where it is in the arena, its flags, its name and the
 /// processes holding it.
@@ -172,7 +177,7 @@ impl ArenaBlock {
         read_only.dedup();
         let end = offset.checked_add(size)?;
         if !offset.is_multiple_of(PAGE) || size == 0 || !size.is_multiple_of(PAGE)
-            || end > SHARED_ARENA_SIZE || flags & !BLOCK_FLAGS != 0 {
+            || end > SHARED_ARENA_SIZE || flags & !(BLOCK_FLAGS | GIVEN_DDEINIT) != 0 {
             return None;
         }
         Some(ArenaBlock { offset, size, flags, name, holders, read_only })
@@ -293,6 +298,11 @@ impl ArenaTable {
             offset: at, size, flags: flags & BLOCK_FLAGS, name, holders: vec![holder], read_only: Vec::new(),
         });
         Some(at)
+    }
+
+    /// Mark the block at `offset` a `DDEINIT` Warpine gave ([`GIVEN_DDEINIT`]).
+    pub fn mark_given_ddeinit(&mut self, offset: u32) {
+        if let Some(b) = self.blocks.iter_mut().find(|b| b.offset == offset) { b.flags |= GIVEN_DDEINIT; }
     }
 
     pub fn by_name(&self, name: &str) -> Option<&ArenaBlock> {
@@ -987,14 +997,21 @@ mod tests {
     }
 
     /// Code review 2026-12-04: a DDEINIT another program gave, which the
-    /// window procedure leaves to WinDefWindowProc, is let go.
+    /// window procedure leaves to WinDefWindowProc, is let go; code review
+    /// 2026-12-06: only such a block, not the program's own memory a
+    /// forged WM_DDE_INITIATE names.
     #[test]
     fn an_unanswered_ddeinit_is_let_go() {
         let d = tempfile::tempdir().unwrap();
         let l = loader_in_session(d.path());
         let ppb = DYNAMIC_ALLOC_BASE;
+        assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE | GIVEN_DDEINIT), Some(NO_ERROR));
+        let own = l.guest_read::<u32>(ppb).unwrap();
+        l.dde_default(super::super::pm_dde::WM_DDE_INITIATE, own);
+        assert_eq!(l.arena_give(own, l.shared.process_id(), PAG_READ), Some(NO_ERROR), "its own block stays");
         assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE), Some(NO_ERROR));
         let a = l.guest_read::<u32>(ppb).unwrap();
+        l.shared.with_arena_table(|t, _, _| t.mark_given_ddeinit(a - SHARED_ARENA_BASE)).unwrap();
         l.dde_default(super::super::pm_dde::WM_DDE_INITIATE, a);
         assert_eq!(l.arena_give(a, l.shared.process_id(), PAG_READ), Some(ERROR_INVALID_ADDRESS), "gone");
         assert_eq!(l.arena_alloc(ppb, None, 64, PAG_READ | PAG_WRITE | OBJ_GIVEABLE), Some(NO_ERROR));
@@ -1016,7 +1033,7 @@ mod tests {
         assert_eq!(l.arena_alloc(0x7FFF_FFF0, None, 100, PAG_READ), Some(ERROR_INVALID_PARAMETER));
         assert_eq!(l.arena_get_named(ppb, "\\SHAREMEM\\NONE", PAG_READ | PAG_WRITE), Some(ERROR_FILE_NOT_FOUND));
         assert_eq!(l.arena_get_named(ppb + 4, "\\SHAREMEM\\T", PAG_READ | PAG_WRITE), Some(NO_ERROR));
-        assert_eq!(l.guest_read::<u32>(ppb + 4), Some(a));
+        assert_eq!(l.guest_read::<u32>(ppb.wrapping_add(4)), Some(a));
         assert_eq!(l.arena_get(a, PAG_READ), Some(ERROR_ACCESS_DENIED), "not gettable");
         assert_eq!(l.arena_get(a + 4096, PAG_READ), Some(ERROR_INVALID_ADDRESS));
         assert_eq!(l.arena_give(a, 0x7777, PAG_READ), Some(ERROR_INVALID_PROCID));

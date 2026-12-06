@@ -128,6 +128,7 @@ impl super::Loader {
         let written = self.guest_write_bytes(at, &bytes(at)).is_some();
         let given = self.shared.with_arena_table(|t, _, freed| {
             let given = written && t.hold(offset, pid).is_ok();
+            if given { t.mark_given_ddeinit(offset); }
             if let Some(Some(range)) = t.release(offset, me) {
                 freed.push(range);
             }
@@ -168,12 +169,17 @@ impl super::Loader {
     /// the `DDEINIT` another program gave this process is let go (code
     /// review 2026-12-04: every program that ignores DDE kept one block of
     /// the session's shared arena per `WinDdeInitiate`, until the arena's
-    /// table was full; unverified). This process's own `DDEINIT`s are its
-    /// memory and left alone.
+    /// table was full; unverified). Only a block Warpine gave as a
+    /// `DDEINIT` goes: any other at `mp2` is this process's own memory,
+    /// which a forged message must not make it drop (code review
+    /// 2026-12-06).
     pub(crate) fn dde_default(&self, msg: u32, mp2: u32) {
-        if matches!(msg, WM_DDE_INITIATE | WM_DDE_INITIATEACK) && super::shared_arena::in_arena(mp2) {
-            let _ = self.arena_free(mp2);
-        }
+        use super::shared_arena::{in_arena, GIVEN_DDEINIT};
+        if !matches!(msg, WM_DDE_INITIATE | WM_DDE_INITIATEACK) || !in_arena(mp2) { return; }
+        let offset = mp2 - SHARED_ARENA_BASE;
+        let given = self.shared.with_arena_table(|t, _, _| t.at(offset).is_some_and(|b| b.flags & GIVEN_DDEINIT != 0))
+            .unwrap_or(false);
+        if given { let _ = self.arena_free(mp2); }
     }
 
     /// A DDE name (NULL: empty), bounded.
