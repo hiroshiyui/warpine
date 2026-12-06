@@ -776,6 +776,14 @@ mod tests {
         let no_program = pack(&[("WAP.TOML", manifest.as_bytes())]);
         assert!(mount_package(&mut dm, no_program, None).unwrap_err().contains("HELLO.EXE"));
         assert!(mount_package(&mut dm, b"not a zip".to_vec(), None).unwrap_err().starts_with("not a package"));
+        // A later format, or a key its own format does not name (ADR-0165
+        // addendum): refused, so the program never runs.
+        let later = manifest.replace("format = \"1\"", "format = \"2\"");
+        let later = pack(&[("WAP.TOML", later.as_bytes()), ("BIN/HELLO.EXE", b"MZ")]);
+        assert!(mount_package(&mut dm, later, None).unwrap_err().contains("needs a newer Warpine"));
+        let extra = manifest.replace("format = \"1\"", "format = \"1\"\nsandbox = \"off\"");
+        let extra = pack(&[("WAP.TOML", extra.as_bytes()), ("BIN/HELLO.EXE", b"MZ")]);
+        assert!(mount_package(&mut dm, extra, None).unwrap_err().contains("unknown key \"sandbox\" in [package] in format 1"));
         // Another of its programs, named by its parent (a child started from
         // the package): in the package, and nowhere else.
         let p = mount_package(&mut dm, good.clone(), Some("lib\\greet.dll")).unwrap();

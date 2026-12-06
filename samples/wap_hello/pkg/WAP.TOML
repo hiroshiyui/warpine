@@ -2,6 +2,7 @@
 # wap_hello.wap from this directory with the program and its DLL.
 
 [package]
+format = "1"
 id = "org.warpine.samples.hello"
 name = "WAP Hello"
 version = "1.0.0"

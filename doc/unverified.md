@@ -390,6 +390,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
+- **A package's format** (ADR-0165 addendum, 2026-12-06): `format = "1"` in `[package]`, a string; a manifest without it is format 1; a later format refused as needing a newer Warpine, before its other keys; each format's own whitelist of tables and keys, anything else refused.
 - **A package's file types as associations** (ADR-0165 addendum, 2026-12-06): `szAssocType` / `szAssocFilter` keep only the whole comma-joined items that fit in 256 bytes; an item holding `,` or `;` is left out, not escaped.
 - **CMD.EXE starting a package** (ADR-0165 addendum, 2026-12-06): `NAME.WAP` tried after `NAME.EXE` and `NAME.CMD` in each directory searched.
 - **`C:\OS2` kept from a package's guest** (ADR-0165 addendum, 2026-12-06): `ERROR_ACCESS_DENIED` for every change in or under it (opening for writing, replacing or creating; folders made, removed; deleting, renaming at either end, copying into it; attributes, times and EAs; CMD.EXE's redirections and joins); compared as canonical host paths without regard to ASCII case; the folder made when missing; profiles the program names (`PrfOpenProfile`, `PrfReset`) held, the user and system profiles not; `WARPINE_GUEST_READ_ONLY` (`;`-separated OS/2 paths, at most 8) passed to every process it starts, which ends if it cannot keep them.

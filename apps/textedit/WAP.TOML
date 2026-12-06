@@ -3,6 +3,7 @@
 # textedit.wap.
 
 [package]
+format = "1"
 id = "org.warpine.textedit"
 name = "Text Editor"
 version = "1.0"

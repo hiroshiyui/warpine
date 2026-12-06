@@ -257,6 +257,7 @@ fn verify(args: &[String]) -> Result<(), Failure> {
     println!("  id:          {}", m.id);
     println!("  name:        {}", m.name);
     println!("  version:     {}", m.version);
+    println!("  format:      {}", m.format);
     println!("  program:     {}", m.program);
     if let Some(d) = &m.description { println!("  description: {d}"); }
     match &m.icon {

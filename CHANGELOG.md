@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A package's format number** (ADR-0165 addendum): `WAP.TOML` takes `format = "1"` in `[package]` (absent means 1, so packages from 0.0.28 still run); a package of a later format is refused as needing a newer Warpine. Each format has its own whitelist of tables and keys, and a manifest using a key its format does not name is refused and its program not run.
 - **A package's file types in the Workplace Shell** (ADR-0165 addendum): `WPSHELL` gives a package's program object the `[file-types]` of its manifest as `ASSOCTYPE` / `ASSOCFILTER`, so its data files open with it; `WRPPACKAGEINFO` gains `szAssocType` and `szAssocFilter`.
 - **CMD.EXE starts a package by name** (ADR-0165 addendum): a bare name now finds `NAME.WAP` after `NAME.EXE` and `NAME.CMD`, in the current directory and along `PATH`, and runs it as `warpine NAME.WAP` (also for `DETACH` and `START`), so a command-line tool can be a package.
 - **`C:\OS2` kept from a package's program** (ADR-0165 addendum): Landlock leaves Warpine's `C:\OS2` writable for the profiles Warpine saves, so the VFS now refuses the program's own changes there (`ERROR_ACCESS_DENIED`: writing, creating, deleting, renaming, attributes and EAs, CMD.EXE's redirections, profiles it names itself), and so does every process it starts (`WARPINE_GUEST_READ_ONLY`). A package can no longer plant a DLL in `C:\OS2\DLL` or replace a profile for programs outside it. `samples/wap_hello`: 21 checks (24 where Landlock confines).

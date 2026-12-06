@@ -21,6 +21,7 @@
 //!
 //! ```toml
 //! [package]
+//! format = "1"                    # the manifest's format; "1" when absent
 //! id = "org.example.notes"        # required: reverse-DNS, lower case
 //! name = "Notes"                  # required
 //! version = "1.2.0"               # required: 1 to 4 numbers
@@ -39,6 +40,14 @@
 //! network = "none"                # "none", "client" or "server"
 //! devices = ["sound"]             # "sound", "serial", "printer"
 //! ```
+//!
+//! **The format** (ADR-0165 addendum, 2026-12-06): `format` numbers this
+//! schema, the ZIP subset and the limits; it is read before anything else
+//! in the manifest, so a package of a later format is refused as needing a
+//! newer Warpine, not as a broken manifest. A later format may add tables,
+//! keys and values, but keeps the TOML subset and `format`'s place, so
+//! every Warpine can still read the number. Within a format it knows,
+//! Warpine refuses what the format does not name.
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -52,6 +61,11 @@ pub const MAX_ID: usize = 64;
 pub const MAX_STRING: usize = 1024;
 /// An array's most strings.
 pub const MAX_ARRAY: usize = 256;
+/// The newest manifest format Warpine reads (ADR-0165 addendum).
+pub const FORMAT: u32 = 1;
+/// The format of a manifest without `format`: packages built before the
+/// key existed (Warpine 0.0.28).
+pub const DEFAULT_FORMAT: u32 = 1;
 /// The devices a package may ask for.
 pub const DEVICES: [&str; 3] = ["sound", "serial", "printer"];
 
@@ -123,6 +137,8 @@ pub enum Icon {
 /// A checked manifest.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Manifest {
+    /// The manifest's format, at most [`FORMAT`].
+    pub format: u32,
     pub id: String,
     pub name: String,
     pub version: String,
@@ -268,23 +284,43 @@ fn parse_array<'a>(cur: &mut Cursor<'a>, lines: &mut std::iter::Peekable<impl It
     }
 }
 
-/// The schema's tables and their keys.
-const SCHEMA: [(&str, &[&str]); 3] = [
-    ("package", &["id", "name", "version", "program", "description", "icon", "icon-file"]),
+/// A format's whitelist: its tables and each table's keys.
+type Schema = &'static [(&'static str, &'static [&'static str])];
+
+/// Format 1's tables and their keys.
+const FORMAT_1: Schema = &[
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file"]),
     ("file-types", &["extensions", "types"]),
     ("permissions", &["read", "write", "network", "devices"]),
 ];
 
+/// Each format's whitelist, format 1 first (ADR-0165 addendum): a
+/// manifest may use only what its own format names, so a key a later
+/// format brings is refused in a manifest that claims an earlier one.
+/// A new format adds its own entry here, listing every table and key it
+/// allows, never sharing one by reference with a later format.
+const SCHEMAS: [Schema; FORMAT as usize] = [FORMAT_1];
+
+/// The whitelist of `format` (1 to [`FORMAT`]).
+fn schema(format: u32) -> Schema {
+    SCHEMAS[usize::try_from(format - 1).expect("a format checked by parse_format")]
+}
+
 /// Parse and check a manifest.
 pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
     let doc = parse_document(text)?;
+    let format = match doc.get("package").and_then(|t| t.get("format")) {
+        None => DEFAULT_FORMAT,
+        Some((Value::Str(s), line)) => parse_format(s).or_else(|m| err(*line, m))?,
+        Some((_, line)) => return err(*line, "format must be a string, such as \"1\""),
+    };
     for (table, keys) in &doc {
-        let Some((_, known)) = SCHEMA.iter().find(|(t, _)| t == table) else {
+        let Some((_, known)) = schema(format).iter().find(|(t, _)| t == table) else {
             let line = keys.values().map(|(_, l)| *l).min().unwrap_or(0);
-            return err(line, format!("unknown table [{table}]"));
+            return err(line, format!("unknown table [{table}] in format {format}"));
         };
         for (key, (_, line)) in keys {
-            if !known.contains(&key.as_str()) { return err(*line, format!("unknown key {key:?} in [{table}]")); }
+            if !known.contains(&key.as_str()) { return err(*line, format!("unknown key {key:?} in [{table}] in format {format}")); }
         }
     }
     let get = |table: &str, key: &str| doc.get(table).and_then(|t| t.get(key));
@@ -357,7 +393,7 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         if !seen.insert(d) { return err(line, format!("device {d:?} given twice")); }
     }
     permissions.devices = devices;
-    Ok(Manifest { id, name, version, program, description, icon, extensions, types, permissions })
+    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions })
 }
 
 /// An ID: reverse-DNS, at least two parts, each a lower-case letter then
@@ -371,6 +407,18 @@ pub fn check_id(id: &str) -> Result<(), String> {
     if ok { Ok(()) } else {
         Err(format!("not a package ID (reverse-DNS such as org.example.notes, lower case, at most {MAX_ID} characters): {id:?}"))
     }
+}
+
+/// A `format` value: a decimal number from 1 to [`FORMAT`]; a higher one
+/// needs a newer Warpine.
+fn parse_format(s: &str) -> Result<u32, String> {
+    let number = (!s.is_empty() && s.len() <= 9 && !s.starts_with('0') && s.bytes().all(|b| b.is_ascii_digit()))
+        .then(|| s.parse::<u32>().ok()).flatten()
+        .ok_or_else(|| format!("format must be a number such as \"1\", not {s:?}"))?;
+    if number > FORMAT {
+        return Err(format!("the package's format {number} needs a newer Warpine (this one reads formats up to {FORMAT})"));
+    }
+    Ok(number)
 }
 
 /// A version: one to four numbers separated by dots.
@@ -440,6 +488,7 @@ pub fn template(id: &str, name: &str, program: &str) -> String {
 # The package's manifest (ADR-0165).
 
 [package]
+format = \"1\"
 id = {}
 name = {}
 version = \"1.0.0\"
@@ -512,6 +561,41 @@ devices = ["sound"]
         let m = parse(&template("org.example.hello", "Hello \"World\"", "HELLO.EXE")).unwrap();
         assert_eq!((m.id.as_str(), m.name.as_str(), m.program.as_str()), ("org.example.hello", "Hello \"World\"", "HELLO.EXE"));
         assert_eq!(m.permissions, Permissions::default());
+        assert_eq!(m.format, FORMAT);
+        assert!(template("a.b", "N", "P.EXE").contains(&format!("format = \"{FORMAT}\"")), "written out");
+    }
+
+    /// The format (ADR-0165 addendum): absent means 1; a later one is
+    /// refused as needing a newer Warpine, before its unknown keys and
+    /// tables are; a malformed one with its line.
+    #[test]
+    fn the_format_is_read_first() {
+        let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n";
+        assert_eq!(parse(base).unwrap().format, DEFAULT_FORMAT, "absent");
+        assert_eq!(parse(&format!("{base}format = \"1\"\n")).unwrap().format, 1);
+        let later = parse(&format!("{base}format = \"2\"\nsize = \"big\"\n[later]\nkey = true\n")).unwrap_err();
+        assert_eq!(later.line, 6);
+        assert!(later.message.contains("needs a newer Warpine"), "{}", later.message);
+        for bad in ["\"0\"", "\"01\"", "\"1.0\"", "\"\"", "\"x\"", "\"9999999999\""] {
+            let e = parse(&format!("{base}format = {bad}\n")).unwrap_err();
+            assert_eq!(e.line, 6, "{bad}");
+            assert!(e.message.contains("format must be a number"), "{bad}: {}", e.message);
+        }
+        assert!(parse(&format!("{base}format = true\n")).unwrap_err().message.contains("must be a string"));
+        // Format 1's whitelist: every key it names reads, nothing else.
+        let unknown = parse(&format!("{base}format = \"1\"\nsize = \"big\"\n")).unwrap_err();
+        assert_eq!((unknown.line, unknown.message.as_str()), (7, "unknown key \"size\" in [package] in format 1"));
+        let unknown = parse(&format!("{base}[later]\nkey = true\n")).unwrap_err();
+        assert_eq!((unknown.line, unknown.message.as_str()), (7, "unknown table [later] in format 1"), "the default format too");
+        assert_eq!(SCHEMAS.len(), FORMAT as usize, "a whitelist for every format");
+        for (table, keys) in schema(1) {
+            for key in *keys {
+                assert!(FULL.contains(&format!("[{table}]")) && (FULL.contains(&format!("\n{key} =")) || *key == "icon-file" || *key == "format"),
+                        "[{table}] {key} not in the full manifest");
+            }
+        }
+        assert_eq!(parse(&format!("[permissions]\nnetwork = \"none\"\n{base}format = \"3\"\n")).unwrap_err().line, 8,
+                   "found wherever [package] is");
     }
 
     /// Each mistake is refused with its line.
