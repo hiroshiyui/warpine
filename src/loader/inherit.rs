@@ -75,6 +75,12 @@ pub const GUEST_WRITABLE_MARK: char = '+';
 /// Marks a folder of `GUEST_READ_ONLY_ENV` whose contents the guest may
 /// not even read, but for the folders marked writable.
 pub const GUEST_HIDDEN_MARK: char = '!';
+/// Set (to `1`) for a package's process without the `sound` grant and
+/// every process it starts, and theirs (ADR-0165 addendum): no sound.
+pub const NO_SOUND_ENV: &str = "WARPINE_NO_SOUND";
+/// This process set `NO_SOUND_ENV` itself (a package's process): its
+/// children get it; one that inherited it passes it on by inheriting.
+static NO_SOUND: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 /// Most folders read from `GUEST_READ_ONLY_ENV`.
 const MAX_GUEST_READ_ONLY: usize = 8;
 /// This process's `GUEST_READ_ONLY_ENV` for its children, when it set the
@@ -303,6 +309,7 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     // The folders a package's process holds from its guest, for each
     // descendant (one that inherited the variable passes it on unchanged).
     if let Some(folders) = GUEST_READ_ONLY.lock_or_recover().clone() { cmd.env(GUEST_READ_ONLY_ENV, folders); }
+    if NO_SOUND.load(std::sync::atomic::Ordering::Acquire) { cmd.env(NO_SOUND_ENV, "1"); }
     // The extended LIBPATHs as they are now: later changes stay here.
     for (var, path) in [(BEGINLIBPATH_ENV, &shared.begin_libpath), (ENDLIBPATH_ENV, &shared.end_libpath)] {
         let path = path.lock_or_recover();
@@ -543,6 +550,18 @@ fn merge_guest_folders(kept: &str, added: &str) -> String {
     }
     all.truncate(MAX_GUEST_READ_ONLY);
     all.join(";")
+}
+
+/// Keep sound from this process and every process it starts (a package
+/// without the `sound` grant, ADR-0165 addendum).
+pub fn keep_from_sound() {
+    NO_SOUND.store(true, std::sync::atomic::Ordering::Release);
+}
+
+/// Whether this process may play no sound: it was kept from it, or its
+/// parent was (`NO_SOUND_ENV`).
+pub fn sound_kept() -> bool {
+    NO_SOUND.load(std::sync::atomic::Ordering::Acquire) || std::env::var_os(NO_SOUND_ENV).is_some()
 }
 
 /// Whether this process keeps folders from its guest: a package's process

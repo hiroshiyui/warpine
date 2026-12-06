@@ -732,6 +732,13 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     loader::inherit::protect_from_guest(&mut loader.shared.drive_mgr.lock_or_recover(),
                                         &loader::vfs_package::kept_from_package(&package.manifest.id))
         .unwrap_or_else(|e| fail(e));
+    // Its devices (ADR-0165 addendum): without `sound` it, and every
+    // process it starts, plays nothing, as without audio. Warpine has no
+    // serial ports or printers to grant.
+    if !package.manifest.permissions.devices.iter().any(|d| d == "sound") {
+        loader::inherit::keep_from_sound();
+        loader.shared.audio.refuse();
+    }
     // Its user profile is its own, in its data folder; Warpine's profiles
     // in C:\OS2 (the session's objects, the classes the shell loads) are
     // read only, and it cannot choose the session's user profile.

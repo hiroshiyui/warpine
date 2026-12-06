@@ -715,7 +715,13 @@ impl Loader {
             drive_mgr: Mutex::new(drive_mgr),
             console_mgr: Mutex::new(console_mgr),
             mmpm_mgr: Mutex::new(mmpm::MmpmManager::new()),
-            audio: Default::default(),
+            // A process a package without `sound` started plays nothing
+            // either (ADR-0165 addendum).
+            audio: {
+                let audio = crate::gui::audio::AudioService::default();
+                if inherit::sound_kept() { audio.refuse(); }
+                audio
+            },
             dll_mgr: Mutex::new(DllManager::new()),
             uconv_mgr: Mutex::new(uconv::UconvManager::new()),
             socket_mgr: Mutex::new(tcpip::SocketManager::new()),

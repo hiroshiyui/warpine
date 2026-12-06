@@ -7263,6 +7263,39 @@ fn gui_pm_audio_test_plays_through_the_audio_service() {
     assert_sample_checks_pass("samples/pm_audio_test/pm_audio_test.exe", "pm_audio_test", 30);
 }
 
+/// A package's `sound` grant (ADR-0165 addendum): pm_audio_test, packed
+/// with it, plays as on its own; packed without it, its process gets no
+/// audio (DosBeep returns at once, mciPlay fails), as without a backend.
+#[test]
+fn a_package_without_the_sound_grant_plays_nothing() {
+    let sample = "samples/pm_audio_test/pm_audio_test.exe";
+    if !kvm_available() || !sample_exists(sample) {
+        eprintln!("skipping a_package_without_the_sound_grant_plays_nothing: KVM or {sample} not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, "5000 quit\n").unwrap();
+    let run = |name: &str, devices: &str| {
+        let pkg = dir.path().join(name);
+        std::fs::create_dir_all(&pkg).unwrap();
+        std::fs::copy(sample_path(sample), pkg.join("APP.EXE")).unwrap();
+        std::fs::write(pkg.join("WAP.TOML"), format!("[package]\nid = \"org.warpine.tests.{name}\"\nname = \"Audio\"\nversion = \"1\"\n\
+                                                    program = \"APP.EXE\"\n[permissions]\ndevices = [{devices}]\n")).unwrap();
+        let wap = dir.path().join(format!("{name}.wap"));
+        let out = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+        assert!(out.status.success(), "wap build: {}", String::from_utf8_lossy(&out.stderr));
+        run_gui_script_env(&wap.to_string_lossy(), &script, true, &[])
+    };
+    let granted = run("sound", "\"sound\"");
+    assert!(granted.contains("pm_audio_test: done") && !granted.contains("FAIL"), "with the grant:\n{granted}");
+    let kept = run("silent", "");
+    // (It stops before its end: the notification it waits for never comes.)
+    assert!(kept.contains("pm_audio_test: open with alias: ok"), "without the grant:\n{kept}");
+    assert!(kept.lines().any(|l| l.contains("DosBeep") && l.contains("FAIL")), "DosBeep did not block:\n{kept}");
+    assert!(kept.lines().any(|l| l.contains("play wait: FAIL got 5010")), "mciPlay played:\n{kept}");
+}
+
 // Colours the compositor draws with (`src/gui/sdl_renderer.rs`).
 const GUI_DESKTOP_BG: u32 = 0x00_8080;
 const GUI_TITLE_ACTIVE: u32 = 0x40_0080;

@@ -330,3 +330,12 @@ A manifest could name an icon file (`icon-file`), but the Workplace Shell showed
 - **The Package page:** a `.WAP`'s Settings notebook gets a Package page above the File pages (`WRP_PAGE_PACKAGE`, `wpfs_wpAddSettingsPages`): its ID, version and program, and "Signed by:" with the fingerprint, "nobody (not signed)", or that the signature does not hold. Read only; its help panel is `WPHELP.HLP`'s 260.
 - **Unverified (Warpine's own):** both calls, their errors and the 1 MB bound; an icon file's entry chosen at the pointer size whatever `cx` asks; the page, its place and wording.
 - **Tests:** `package_icons_and_signers_are_read_from_the_package`; `wps_object_test` (a package with an icon file shows it; a signed `PKG.WAP`'s Package page shows its ID, program and a fingerprint).
+
+## Addendum (2026-12-06): a package's devices
+
+A manifest's `devices` (`sound`, `serial`, `printer`) were accepted but not enforced.
+
+- **`sound`:** a package without it, and every process it starts (`WARPINE_NO_SOUND`, passed on as `WARPINE_GUEST_READ_ONLY` is), plays nothing: its audio service is refused (`AudioService::refuse`), as if no backend were attached. `DosBeep` and `WinAlarm` return at once without a tone, and `mciPlay` fails with `MCIERR_CANNOT_LOAD_DRIVER`, as they do without audio. The check is in Warpine, not the sandbox: the SDL audio backend still opens.
+- **`serial`, `printer`:** Warpine has no serial ports (`DosOpen` of `COMx` is refused) and no printers (the spooler lists none), so these grants unlock nothing yet; when either arrives, it is to be given only to a package that holds the grant.
+- **Unverified (Warpine's own):** sound refused as no audio rather than with an error of its own; `DosBeep` and `WinAlarm` counted as sound.
+- **Tests:** `a_refused_service_plays_nothing`; `a_package_without_the_sound_grant_plays_nothing` packs `pm_audio_test` with and without the grant.

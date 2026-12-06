@@ -90,6 +90,10 @@ pub struct AudioService {
     finished: Condvar,
     next_voice: AtomicU32,
     attached: AtomicBool,
+    /// No sound for this process, whatever backend attaches: a package
+    /// without the `sound` grant, or a process it started (ADR-0165
+    /// addendum).
+    refused: AtomicBool,
     wake: Mutex<Option<WakeFn>>,
 }
 
@@ -109,9 +113,17 @@ impl AudioService {
         self.finished.notify_all();
     }
 
-    /// Whether a backend is attached.
+    /// Whether a backend is attached, and sound is not refused.
     pub fn available(&self) -> bool {
-        self.attached.load(Ordering::Acquire)
+        self.attached.load(Ordering::Acquire) && !self.refused.load(Ordering::Acquire)
+    }
+
+    /// From now on this process plays nothing, as without a backend
+    /// (ADR-0165 addendum); the voices playing end.
+    pub fn refuse(&self) {
+        self.refused.store(true, Ordering::Release);
+        self.voices.lock_or_recover().clear();
+        self.finished.notify_all();
     }
 
     /// Interrupt the backend's loop: commands are waiting.
@@ -393,6 +405,21 @@ mod tests {
             if let Some(v) = s.play(SPEC, vec![0; 8], 1.0) { s.finish(v); }
         }
         assert!(s.commands.lock_or_recover().len() <= MAX_QUEUED_COMMANDS);
+    }
+
+    /// A package without the `sound` grant (ADR-0165 addendum): once
+    /// refused, the service plays nothing though a backend is attached,
+    /// and a waiter on a voice that was playing returns.
+    #[test]
+    fn a_refused_service_plays_nothing() {
+        let s = AudioService::default();
+        s.attach(Box::new(|| {}));
+        let voice = s.play(SPEC, vec![0; 8], 1.0).expect("a voice before");
+        s.refuse();
+        assert!(!s.available());
+        assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None);
+        assert!(!s.is_playing(voice));
+        assert_eq!(s.wait(voice, None, Duration::from_millis(10)), WaitEnd::Finished);
     }
 
     #[test]
