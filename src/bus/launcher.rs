@@ -131,7 +131,8 @@ impl Limits {
 
 /// The launcher of session directory `session` on its end of the pair,
 /// until the broker closes it; the process's exit code.
-pub fn run(session: &Path, conn: &Conn) -> i32 {
+pub fn run(session: &Path, conn: Conn) -> i32 {
+    let conn = Arc::new(conn);
     let drives = drive_c(crate::loader::vfs::DriveManager::default_drive_c_path());
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let mut limits = Limits::default();
@@ -144,7 +145,7 @@ pub fn run(session: &Path, conn: &Conn) -> i32 {
         let Ok(LaunchMsg::Start { name }) = LaunchMsg::decode(&packet) else { return 1 };
         // Looked up at each request: packages come and go while it runs.
         let apps = drives.resolve_to_host_path(APPS_DIR);
-        let code = launch(&name, apps.as_deref(), &drives, &exe, session, &mut limits);
+        let code = launch(&name, apps.as_deref(), &drives, &exe, session, &mut limits, Some(&conn));
         if conn.send(&LaunchMsg::Result { name, code }.encode(), None).is_err() { return 0; }
     }
 }
@@ -162,7 +163,7 @@ fn drive_c(path: PathBuf) -> crate::loader::vfs::DriveManager {
 
 /// Start the provider of `name`; the answer's code.
 fn launch(name: &str, apps: Option<&Path>, drives: &crate::loader::vfs::DriveManager, exe: &Path, session: &Path,
-          limits: &mut Limits) -> u32 {
+          limits: &mut Limits, broker: Option<&Arc<Conn>>) -> u32 {
     if !proto::valid_bus_name(name) { return proto::LAUNCH_NONE; }
     let Some(program) = provider_in(apps, name) else { return proto::LAUNCH_NONE };
     let Some(host) = drives.resolve_to_host_path(&program).filter(|p| p.is_file()) else { return proto::LAUNCH_NONE };
@@ -175,7 +176,10 @@ fn launch(name: &str, apps: Option<&Path>, drives: &crate::loader::vfs::DriveMan
         }
         Admit::Start => {}
     }
-    match start(exe, &host, &program, session) {
+    // Its end is told to the broker, which asks again while calls wait.
+    let (to, ended) = (broker.cloned(), name.to_string());
+    let on_end = move || if let Some(c) = to { let _ = c.send(&LaunchMsg::Result { name: ended, code: proto::LAUNCH_ENDED }.encode(), None); };
+    match start(exe, &host, &program, session, on_end) {
         Some(alive) => {
             log::debug!("[bus] started {program} for {name}");
             limits.started(&program, now, alive);
@@ -186,8 +190,8 @@ fn launch(name: &str, apps: Option<&Path>, drives: &crate::loader::vfs::DriveMan
 }
 
 /// Start `warpine <host>` as the session's program `os2`; a flag that
-/// turns false when it ends.
-fn start(exe: &Path, host: &PathBuf, os2: &str, session: &Path) -> Option<Arc<AtomicBool>> {
+/// turns false when it ends, and then `on_end` runs.
+fn start(exe: &Path, host: &PathBuf, os2: &str, session: &Path, on_end: impl FnOnce() + Send + 'static) -> Option<Arc<AtomicBool>> {
     use std::process::{Command, Stdio};
     let mut cmd = Command::new(exe);
     cmd.arg(host);
@@ -199,7 +203,7 @@ fn start(exe: &Path, host: &PathBuf, os2: &str, session: &Path) -> Option<Arc<At
     let alive = Arc::new(AtomicBool::new(true));
     let flag = alive.clone();
     std::thread::Builder::new().name("launch-reaper".into())
-        .spawn(move || { let _ = child.wait(); flag.store(false, Ordering::SeqCst); }).ok()?;
+        .spawn(move || { let _ = child.wait(); flag.store(false, Ordering::SeqCst); on_end(); }).ok()?;
     Some(alive)
 }
 
@@ -261,10 +265,10 @@ mod tests {
         assert!(drives.resolve_to_host_path("C:\\").is_some(), "drive C mounted");
         let mut l = Limits::default();
         let exe = PathBuf::from("/nonexistent");
-        assert_eq!(launch("not a name", None, &drives, &exe, dir.path(), &mut l), proto::LAUNCH_NONE);
-        assert_eq!(launch("org.example.calc", Some(dir.path()), &drives, &exe, dir.path(), &mut l), proto::LAUNCH_NONE);
+        assert_eq!(launch("not a name", None, &drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
+        assert_eq!(launch("org.example.calc", Some(dir.path()), &drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
         // The Shell, not installed on this drive C.
-        assert_eq!(launch("org.warpine.Shell", None, &drives, &exe, dir.path(), &mut l), proto::LAUNCH_NONE);
+        assert_eq!(launch("org.warpine.Shell", None, &drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
         assert!(l.recent.is_empty());
     }
 }

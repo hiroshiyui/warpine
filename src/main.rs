@@ -307,7 +307,7 @@ fn main() {
             eprintln!("{} needs a services directory", bus::launcher::LAUNCHER_SWITCH);
             std::process::exit(1);
         };
-        std::process::exit(bus::launcher::run(&session, &conn));
+        std::process::exit(bus::launcher::run(&session, conn));
     }
 
     // Whether the sandbox works here (ADR-0111): confine as a program with

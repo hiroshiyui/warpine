@@ -159,6 +159,14 @@ impl Broker {
     /// else they wait for it to own the name.
     pub fn launched(&mut self, name: &str, code: u32) -> Effects {
         let mut fx = Effects::default();
+        // A provider ended: asked for again while calls wait for the name
+        // (within the launcher's limits).
+        if code == proto::LAUNCH_ENDED {
+            if self.activates && self.held.iter().any(|h| h.destination == name) && self.starting.insert(name.to_string()) {
+                fx.start.push(name.to_string());
+            }
+            return fx;
+        }
         self.starting.remove(name);
         if code != proto::LAUNCH_STARTED {
             self.release_held(|h| h.destination == name, &mut fx);
@@ -625,6 +633,10 @@ mod tests {
                                                interface: "org.example.Calc".into(), member: "Twice".into(), args: long(1) });
         assert!(fx.start.is_empty(), "asked for once");
         assert!(b.launched("org.example.calc", proto::LAUNCH_STARTED).send.is_empty(), "still held");
+        // The provider ended before it owned the name: asked for again.
+        let fx = b.launched("org.example.calc", proto::LAUNCH_ENDED);
+        assert_eq!((fx.send.len(), fx.start.clone()), (0, vec!["org.example.calc".to_string()]));
+        assert!(b.launched("org.example.calc", proto::LAUNCH_STARTED).send.is_empty());
         hello(&mut b, 2, None);
         let fx = b.handle(2, ClientMsg::RequestName { serial: 1, name: "org.example.calc".into() });
         let delivered: Vec<u32> = fx.send.iter().filter_map(|(to, m)| match m {

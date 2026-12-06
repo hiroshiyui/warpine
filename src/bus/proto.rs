@@ -179,6 +179,10 @@ pub const LAUNCH_NONE: u32 = 1;
 pub const LAUNCH_LIMIT: u32 = 2;
 /// Starting it failed.
 pub const LAUNCH_FAILED: u32 = 3;
+/// Not an answer: a provider the launcher started for the name has
+/// ended (say, at once, as a second Workplace Shell does while the first
+/// still runs); the broker asks again while calls are held for it.
+pub const LAUNCH_ENDED: u32 = 4;
 
 mod tag {
     pub const HELLO: u8 = 1;
