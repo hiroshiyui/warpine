@@ -206,8 +206,15 @@ impl DesktopLink {
     /// none listens.
     pub fn open(dir: &Path) -> std::io::Result<Arc<DesktopLink>> {
         // Held through the handshake: a server about to stop takes this
-        // lock first, so it cannot leave this process connecting to it.
-        let _lock = DesktopLock::take(dir)?;
+        // lock first, so it cannot leave this process connecting to it. A
+        // package's process may not open it (the services directory is out
+        // of its Landlock rules, ADR-0167 amendment): it joins a running
+        // server without it, and starts none.
+        let _lock = match DesktopLock::take(dir) {
+            Ok(lock) => lock,
+            Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => return Self::handshake(Conn::connect(dir)?),
+            Err(e) => return Err(e),
+        };
         let conn = {
             match Conn::connect(dir) {
                 Ok(c) => c,

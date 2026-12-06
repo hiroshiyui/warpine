@@ -185,10 +185,26 @@ impl super::Loader {
     /// handle; the same handle when it is open already.
     pub(crate) fn wrp_bus_open(&self, phbus: u32) -> u32 {
         if phbus == 0 || !self.guest_output_ok(phbus, 4) { return ERROR_INVALID_PARAMETER; }
+        let rc = self.open_bus_link();
+        if rc == NO_ERROR { self.guest_write::<u32>(phbus, WRPBUS_HANDLE); }
+        rc
+    }
+
+    /// Join the session's bus now, for a package's process before it
+    /// confines itself (ADR-0167 amendment): the broker is started if none
+    /// runs, and the link is kept for `WrpBusOpen` and the process's life,
+    /// so its sandbox never needs to start one.
+    pub(crate) fn join_bus_early(&self) {
+        let rc = self.open_bus_link();
+        if rc != NO_ERROR { log::warn!("[bus] a package's process could not join the bus before its sandbox closed ({rc})"); }
+    }
+
+    /// The process's link to the session's bus: the open one, or a new
+    /// one with the process's policy.
+    fn open_bus_link(&self) -> u32 {
         let policy = {
             let bus = self.shared.bus.lock_or_recover();
             if bus.link.as_ref().is_some_and(|l| !l.lost()) {
-                self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
                 return NO_ERROR;
             }
             bus.policy.clone()
@@ -196,7 +212,9 @@ impl super::Loader {
         // A process kept from its guest's folders is a package's or one it
         // started: without its package's policy it gets no bus.
         if policy.is_none() && super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
-        let Some(dir) = self.shared.npipes.lock_or_recover().session_dir() else { return ERROR_BROKEN_PIPE };
+        // The broker lives in the session's services directory (ADR-0167
+        // amendment), where a package's process can make no file.
+        let Some(dir) = self.shared.npipes.lock_or_recover().services_dir() else { return ERROR_BROKEN_PIPE };
         let link = match BusLink::open(&dir, policy) {
             Ok(l) => l,
             Err(e) => { log::warn!("[bus] cannot open the session's bus: {e}"); return ERROR_BROKEN_PIPE; }
@@ -208,7 +226,6 @@ impl super::Loader {
             if hwnd != 0 { shared.window_mgr.lock_or_recover().post_msg(hwnd, WM_WRPBUS, WRPBUS_HANDLE, 0); }
         })));
         self.shared.bus.lock_or_recover().link = Some(link);
-        self.guest_write::<u32>(phbus, WRPBUS_HANDLE);
         NO_ERROR
     }
 

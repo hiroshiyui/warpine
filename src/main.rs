@@ -296,6 +296,18 @@ fn main() {
             std::process::exit(1);
         };
         let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+        // `package <session dir>`: as a package's process, its session
+        // directory granted (ADR-0167 amendment); then whether a socket
+        // (`*.sock`) or a file can be made at the path.
+        if args.get(3).map(String::as_str) == Some("package") && let Some(session) = args.get(4) {
+            let drives = [(std::path::PathBuf::from(session), false)];
+            let outcome = sandbox::confine(&sandbox::policy(&drives, Some(sandbox::Program::Package(std::path::Path::new("/"))), &env));
+            // A socket bound for `*.sock` (as a false broker would), else a file.
+            let made = if path.ends_with(".sock") { std::os::unix::net::UnixListener::bind(path).is_ok() }
+                       else { std::fs::File::create(path).is_ok() };
+            println!("{:?}: {}", outcome, if made { "made" } else { "denied" });
+            return;
+        }
         let outcome = sandbox::confine(&sandbox::policy(&[], None, &env));
         let readable = std::fs::read_dir(path).is_ok() || std::fs::File::open(path).is_ok();
         println!("{:?}: {}", outcome, if readable { "readable" } else { "denied" });
@@ -514,17 +526,28 @@ fn run_ne_program(mut loader: loader::Loader, ne_file: ne::NeFile, module: loade
 /// Connect a PM program to the session's desktop server (ADR-0052),
 /// starting the server if none runs. Its window handles get the slot the
 /// server gives, and input the server sends is acknowledged as it is read.
-/// The server lives in the session's directory, the named pipes' (ADR-0163):
+/// The server lives in the session's services directory, beside the named
+/// pipes' (ADR-0163, ADR-0167 amendment):
 /// by default one for the user's login, so every Warpine program shares
 /// one desktop. `None` keeps the desktop in this process:
 /// `WARPINE_DESKTOP=local`, no session directory, or no server could be
 /// reached.
+/// A package's link to the desktop server, made before its sandbox closed
+/// (`run_package`, ADR-0167 amendment): `desktop_link` takes it.
+static EARLY_DESKTOP: std::sync::Mutex<Option<Arc<desktop::client::DesktopLink>>> = std::sync::Mutex::new(None);
+
 fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client::DesktopLink>> {
     if !desktop::client::server_wanted() {
         return None;
     }
-    let dir = shared.npipes.lock_or_recover().session_dir()?;
-    match desktop::client::DesktopLink::open(&dir) {
+    // In the session's services directory, out of packages' reach (ADR-0167
+    // amendment).
+    let early = EARLY_DESKTOP.lock_or_recover().take();
+    let opened = match early {
+        Some(link) => Ok(link),
+        None => desktop::client::DesktopLink::open(&shared.npipes.lock_or_recover().services_dir()?),
+    };
+    match opened {
         Ok(link) => {
             let mut wm = shared.window_mgr.lock_or_recover();
             wm.set_handle_slot(link.slot);
@@ -839,6 +862,30 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     // it change the pinned keys (code review 2026-12-06).
     if loader::vfs_package::grants_reach_keys(&granted, &keys) {
         fail("its write grants reach Warpine's state directory (the packages' signing keys)".into());
+    }
+    // Its session directory (its named pipes), in place of the whole
+    // runtime directory: the services directory beside it stays out of
+    // its reach (ADR-0167 amendment). The bus it may use is joined now,
+    // before the sandbox closes, starting the broker if none runs, and
+    // kept for the process's life; so is the desktop server, started
+    // here for a PM program (`desktop_link` joins it later).
+    let mut granted = granted;
+    let session = loader.shared.npipes.lock_or_recover().session_dir();
+    if let Some(session) = &session {
+        granted.push((session.clone(), false));
+        let _ = loader::npipe::ensure_services_dir(session);
+    }
+    let bus = &package.manifest.bus;
+    if !(bus.own.is_empty() && bus.talk.is_empty() && bus.allow.is_empty() && bus.provides.is_empty()) {
+        loader.join_bus_early();
+    }
+    if format == ExeFormat::LX && desktop::client::server_wanted()
+        && lx::LxFile::parse(std::io::Cursor::new(&image)).is_ok_and(|lx| loader.is_pm_app(&lx))
+        && let Some(services) = loader.shared.npipes.lock_or_recover().services_dir() {
+        match desktop::client::DesktopLink::open(&services) {
+            Ok(link) => *EARLY_DESKTOP.lock_or_recover() = Some(link),
+            Err(e) => log::warn!("a package's process could not reach the desktop server before its sandbox closed: {e}"),
+        }
     }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);

@@ -1929,6 +1929,33 @@ fn the_sandbox_keeps_the_home_directory_out_of_reach() {
     assert_eq!(check(&home, Some("off")).trim(), "Ok(Disabled): readable");
 }
 
+/// A package's process makes no file beside its session directory
+/// (ADR-0167 amendment): its Landlock rules grant its session directory, not
+/// the runtime directory, so the services directory where the bus and the
+/// desktop server keep their sockets and locks stays out of its reach; a
+/// program outside packages still makes files there.
+#[test]
+fn a_package_makes_no_file_in_the_services_directory() {
+    let runtime = tempfile::tempdir().expect("tempdir");
+    let session = runtime.path().join("warpine-pipes-1");
+    let services = runtime.path().join("warpine-pipes-1-services");
+    for d in [&session, &services] { std::fs::create_dir(d).unwrap(); }
+    let check = |path: &std::path::Path, package: bool| {
+        let mut cmd = Command::new(warpine());
+        cmd.arg("--sandbox-check").arg(path).env("RUST_LOG", "error").env("XDG_RUNTIME_DIR", runtime.path())
+            .env_remove("WARPINE_SANDBOX");
+        if package { cmd.arg("package").arg(&session); }
+        String::from_utf8_lossy(&cmd.output().expect("run warpine").stdout).trim().to_string()
+    };
+    let out = check(&services.join("bus.sock"), true);
+    if out.starts_with("Ok(Unsupported)") { return; }
+    assert_eq!(out, "Ok(Confined { fully: true }): denied", "the services directory");
+    assert_eq!(check(&runtime.path().join("bus.sock"), true), "Ok(Confined { fully: true }): denied", "the runtime directory");
+    assert_eq!(check(&session.join("np-1"), true), "Ok(Confined { fully: true }): made", "its session directory");
+    assert_eq!(check(&session.join("np-2.sock"), true), "Ok(Confined { fully: true }): made", "a pipe's socket there");
+    assert_eq!(check(&services.join("desktop.lock"), true), "Ok(Confined { fully: true }): denied", "no lock in the services directory");
+}
+
 /// The system-call filter (ADR-0124): the kernel holds one seccomp filter
 /// for each role; threads still start (`clone3` answers ENOSYS, the C
 /// library falls back to `clone`); a program may start processes, the
@@ -3261,6 +3288,9 @@ fn programs_talk_over_the_session_bus() {
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe"))
             .env("WARPINE_HEADLESS", "1")
+            // bus_test imports PMWIN (its `settings` mode), so it is a PM
+            // program with a desktop server: never the user's display.
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path())
             .env("XDG_RUNTIME_DIR", dir.path())
@@ -3299,6 +3329,9 @@ fn programs_talk_over_the_session_bus() {
         std::fs::copy(dir.path().join("bus_test.exe"), tools.join("BUS_TEST.EXE")).unwrap();
         let run = |what: &std::path::Path, arg: &str| Command::new("timeout").arg("60").arg(warpine()).arg(what).arg(arg)
             .env("WARPINE_HEADLESS", "1")
+            // bus_test imports PMWIN (its `settings` mode), so it is a PM
+            // program with a desktop server: never the user's display.
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
             .env("XDG_DATA_HOME", dir.path())
             .env("XDG_STATE_HOME", dir.path())
             .env("XDG_RUNTIME_DIR", dir.path())

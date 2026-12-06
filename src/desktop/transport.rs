@@ -26,8 +26,13 @@ fn last_err() -> std::io::Error {
 /// with the directory's descriptor that must stay open while it is used.
 fn short_path(dir: &Path, name: &str) -> std::io::Result<(OwnedFd, String)> {
     use std::os::unix::fs::OpenOptionsExt;
+    // `O_PATH`: a reference to the directory, not an opening of it, so a
+    // process whose Landlock rules leave the directory out (a package's,
+    // for the services directory, ADR-0167 amendment) still reaches a
+    // socket there; Landlock governs making and removing files, which
+    // `bind` here still is.
     let d = std::fs::OpenOptions::new().read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir)?;
+        .custom_flags(libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC).open(dir)?;
     let fd = OwnedFd::from(d);
     let path = format!("/proc/self/fd/{}/{name}", fd.as_raw_fd());
     Ok((fd, path))

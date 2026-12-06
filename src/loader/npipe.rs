@@ -118,6 +118,44 @@ fn session_dir_in(base: &std::path::Path, private: bool, pid: u32) -> PathBuf {
     base.join(if private { format!("{prefix}{uid}-{pid}") } else { format!("{prefix}{uid}") })
 }
 
+/// The suffix of the services directory's name (ADR-0167 amendment): the
+/// session directory's path with it appended.
+pub const SERVICES_SUFFIX: &str = "-services";
+
+/// The services directory of session directory `session` (ADR-0167
+/// amendment): beside it, where Warpine's own services keep their sockets
+/// and locks (the message bus, the desktop server). A package's Landlock
+/// rules grant its session directory, never this one, so a package's
+/// process can make, replace or remove nothing in it; connecting to a
+/// socket there needs no Landlock right.
+pub fn services_dir(session: &std::path::Path) -> PathBuf {
+    let mut name = session.as_os_str().to_owned();
+    name.push(SERVICES_SUFFIX);
+    PathBuf::from(name)
+}
+
+/// [`services_dir`], made when missing (mode 0700) and checked to be a
+/// real directory of this user closed to everyone else, as the session
+/// directory is; `Err` for one that is not, or one this process may not
+/// make (a package's, which uses it as it is).
+pub fn ensure_services_dir(session: &std::path::Path) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+    let path = services_dir(session);
+    match std::fs::DirBuilder::new().mode(0o700).create(&path) {
+        Ok(()) => {}
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+        Err(e) if std::fs::symlink_metadata(&path).is_err() => return Err(e),
+        Err(_) => {}
+    }
+    let meta = std::fs::symlink_metadata(&path)?;
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if !meta.is_dir() || meta.uid() != uid || meta.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other("the services directory is not private"));
+    }
+    Ok(path)
+}
+
 /// The directory that holds the session's pipe sockets. Its path is chosen
 /// by the first Warpine process of a session and passed to child processes;
 /// it is created (mode 0700) when first needed. Sockets are reached through
@@ -951,6 +989,12 @@ impl NamedPipes {
         self.dir.path().cloned()
     }
 
+    /// The session's services directory ([`services_dir`]), made when
+    /// missing: where the bus and the desktop server live.
+    pub fn services_dir(&mut self) -> Option<PathBuf> {
+        ensure_services_dir(&self.session_dir()?).ok()
+    }
+
     /// The socket path of pipe `name` (for a client).
     pub fn socket_path(&mut self, name: &str) -> Result<PathBuf, u32> {
         let key = pipe_key(name);
@@ -1362,6 +1406,24 @@ mod tests {
     /// directory.
     /// ADR-0163: the login session's directory has no process id in its
     /// name; a private session's has this process's.
+    /// The services directory (ADR-0167 amendment): beside the session
+    /// directory, made private, and refused when someone else could reach it.
+    #[test]
+    fn the_services_directory_is_beside_the_session_and_private() {
+        use std::os::unix::fs::PermissionsExt;
+        let runtime = tempfile::tempdir().unwrap();
+        let session = runtime.path().join("warpine-pipes-7");
+        assert_eq!(services_dir(&session), runtime.path().join("warpine-pipes-7-services"));
+        let made = ensure_services_dir(&session).unwrap();
+        assert_eq!(std::fs::metadata(&made).unwrap().permissions().mode() & 0o777, 0o700);
+        assert_eq!(ensure_services_dir(&session).unwrap(), made, "kept when there");
+        std::fs::set_permissions(&made, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(ensure_services_dir(&session).is_err(), "open to others: refused");
+        std::fs::remove_dir(&made).unwrap();
+        std::fs::write(&made, b"").unwrap();
+        assert!(ensure_services_dir(&session).is_err(), "not a directory: refused");
+    }
+
     #[test]
     fn session_directories_are_the_logins_or_a_processs_own() {
         let base = std::path::Path::new("/run/user/1");

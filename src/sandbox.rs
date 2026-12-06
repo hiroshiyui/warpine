@@ -127,7 +127,13 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     for (dir, read_only) in drives {
         if *read_only { p.read.push(dir.clone()) } else { p.read_write.push(dir.clone()) }
     }
-    p.read_write.push(env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir));
+    // The runtime directory, but for a package's process (ADR-0167
+    // amendment): it gets its session directory alone (among the drives
+    // `run_package` passes), so it can make no file in the services
+    // directory beside it, where the bus and the desktop server live.
+    if !matches!(program, Some(Program::Package(_))) {
+        p.read_write.push(env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir));
+    }
     p.read_write.push(PathBuf::from("/dev"));
     p.read_write.push(crate::loader::crash_dump::crash_dir());
     // The keys packages were first signed with (ADR-0165 addendum): a
@@ -297,6 +303,17 @@ mod tests {
                 "never the whole home directory");
         assert!(p.execute.contains(&PathBuf::from("/usr/lib")));
         assert!(!p.execute.iter().any(|d| d == Path::new("/usr/bin")), "no other program to run");
+    }
+
+    /// A package's process gets no runtime directory (ADR-0167 amendment):
+    /// only the session directory `run_package` passes among its drives.
+    #[test]
+    fn a_package_gets_its_session_directory_not_the_runtime_directory() {
+        let env = |name: &str| (name == "XDG_RUNTIME_DIR").then(|| PathBuf::from("/run/user/1000"));
+        let session = PathBuf::from("/run/user/1000/warpine-pipes-1000");
+        let p = policy(&[(session.clone(), false)], Some(Program::Package(Path::new("/home/u/x.wap"))), &env);
+        assert!(p.read_write.contains(&session));
+        assert!(!p.read_write.iter().chain(&p.read).any(|d| d == Path::new("/run/user/1000")), "{:?}", p.read_write);
     }
 
     #[test]

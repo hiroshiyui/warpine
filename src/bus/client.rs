@@ -125,6 +125,14 @@ impl BusLink {
     /// Connect to the bus of session directory `dir`, starting the broker
     /// if none listens; `policy` is the package's, if this process is one.
     pub fn open(dir: &Path, policy: Option<Policy>) -> std::io::Result<Arc<BusLink>> {
+        // A running broker is joined without the lock: a package's process
+        // may not open it (the services directory is out of its Landlock
+        // rules, ADR-0167 amendment). A broker stopping meanwhile fails the
+        // handshake, and the lock's way is taken then.
+        if let Ok(conn) = Conn::connect_named(dir, SOCKET_NAME)
+            && let Ok(link) = Self::handshake(conn, policy.clone()) {
+            return Ok(link);
+        }
         let _lock = BusLock::take(dir)?;
         let conn = match Conn::connect_named(dir, SOCKET_NAME) {
             Ok(c) => c,
