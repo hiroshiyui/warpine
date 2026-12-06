@@ -954,8 +954,19 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
             .resolve_to_host_path(&format!("C:\\{}", loader::vfs_package::PACKAGES_FOLDER))
             .map(|folder| folder.join(&package.manifest.id)));
         let services = loader.shared.npipes.lock_or_recover().services_dir();
-        let plan = namespace::plan(&policy, env("XDG_RUNTIME_DIR").as_deref(), session.as_deref(), services.as_deref());
-        match namespace::run_inside(&plan) {
+        // The desktop's sockets by grant (step 4): sound's with `sound`, the
+        // display's for a desktop of its own; an empty network namespace
+        // for `network = "none"`, where the bus is reached only through a
+        // link the broker made, passed in.
+        let runtime = env("XDG_RUNTIME_DIR");
+        let sound = package.manifest.permissions.devices.iter().any(|d| d == "sound");
+        let sockets = namespace::desktop_sockets(runtime.as_deref(), sound, !desktop::client::server_wanted(),
+                                                 &|name| std::env::var(name).ok().filter(|v| !v.is_empty()));
+        let network = package.manifest.permissions.network == wap::manifest::Network::None;
+        let plan = namespace::plan(&policy, runtime.as_deref(), session.as_deref(), services.as_deref(), &sockets, network);
+        let link = loader.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost())
+            .and_then(|l| l.new_link().map_err(|e| log::warn!("no bus link for the namespace: {e}")).ok());
+        match namespace::run_inside(&plan, link) {
             Ok(code) => std::process::exit(code),
             Err(e) => log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id),
         }

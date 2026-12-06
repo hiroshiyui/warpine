@@ -43,13 +43,37 @@ STRACE=$(command -v strace || true)
 # \PIPE\WARPINE\WPS, wps_shell_test's object calls carried out by it (a
 # Settings view opening on the display), and WPSHELL /Q stopping it.
 WPS="$OUT/wps"
+# pkg-* (ADR-0169 step 4): samples as packages, confined in namespaces of
+# their own (WARPINE_NAMESPACES=on), on drive C of their own: pkg-audio
+# with the `sound` grant (PipeWire's and PulseAudio's sockets mounted in),
+# pkg-local on a display of its own (WARPINE_DESKTOP=local: Wayland's or
+# X11's socket mounted in).
+PKG="$OUT/pkg"
 CHECKS=(
     "pm-window|samples/pm_bench/pm_bench.exe|5000 quit|pm_bench: done"
     "pm-audio|samples/pm_audio_test/pm_audio_test.exe|15000 quit|pm_audio_test: done"
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
     "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 14/14"
+    "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
+    "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"
 )
+
+# The pkg-* packages, packed by wap.
+build_pkg() {
+    cargo build -q --bin wap || return
+    rm -rf "$PKG"
+    mkdir -p "$PKG/audio" "$PKG/local"
+    cp samples/pm_audio_test/pm_audio_test.exe "$PKG/audio/AUDIO.EXE" || return
+    printf '[package]\nid = "org.warpine.check.audio"\nname = "Audio"\nversion = "1"\nprogram = "AUDIO.EXE"\n[permissions]\ndevices = ["sound"]\n' \
+        > "$PKG/audio/WAP.TOML"
+    cp samples/pm_bench/pm_bench.exe "$PKG/local/LOCAL.EXE" || return
+    printf '[package]\nid = "org.warpine.check.local"\nname = "Local"\nversion = "1"\nprogram = "LOCAL.EXE"\n' > "$PKG/local/WAP.TOML"
+    "$ROOT/target/debug/wap" build "$PKG/audio" -o "$PKG/AUDIO.WAP" > /dev/null \
+        && "$ROOT/target/debug/wap" build "$PKG/local" -o "$PKG/LOCAL.WAP" > /dev/null \
+        || echo "check_desktop.sh: packing the pkg-* samples failed" >&2
+}
+build_pkg
 
 # The wps-shell programs, built by GCC (as the integration test builds them).
 build_wps() {
@@ -121,6 +145,14 @@ run() {
     rm -f "$OUT/$name.$mode.server.log"
     local -a env=(RUST_LOG=info NO_COLOR=1 WARPINE_GUI_SCRIPT="$script" WARPINE_DESKTOP_LOG="$OUT/$name.$mode.server.log")
     [ "$mode" = open ] && env+=(WARPINE_SANDBOX=off)
+    if [[ $name == pkg-* ]]; then
+        local home="$OUT/$name.$mode.home"
+        rm -rf "$home"
+        mkdir -m 700 -p "$home"
+        env+=(XDG_DATA_HOME="$home" XDG_STATE_HOME="$home/state")
+        [ "$mode" = open ] || env+=(WARPINE_NAMESPACES=on)
+        [ "$name" = pkg-local ] && env+=(WARPINE_DESKTOP=local)
+    fi
     local -a cmd=("$WARPINE" "$sample")
     [ -n "$STRACE" ] && cmd=("$STRACE" -f -qq -Z -e trace=%file,%network,%desc,%ipc -o "$OUT/$name.$mode.strace" "${cmd[@]}")
     if [[ $name == vio-* ]]; then

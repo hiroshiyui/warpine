@@ -59,20 +59,47 @@ pub struct Plan {
     /// The private runtime directory (a `tmpfs`), if any.
     pub runtime: Option<PathBuf>,
     /// Bound into it after: the paths inside it (the session and services
-    /// directories), parents first.
+    /// directories, the desktop's sockets), parents first.
     pub runtime_binds: Vec<Bind>,
+    /// A network namespace of its own, empty (`network = "none"`, step 4).
+    pub network: bool,
+}
+
+/// The desktop's sockets a package may use (ADR-0169 step 4), where they
+/// exist: with `sound`, PipeWire's and PulseAudio's in the runtime
+/// directory; for a display of its own (`WARPINE_DESKTOP=local`),
+/// Wayland's (`WAYLAND_DISPLAY`, `wayland-0` by default) and X11's
+/// (`/tmp/.X11-unix/X<n>` for `DISPLAY` `:n`). Bound read only: a
+/// read-only mount refuses writes, not connections.
+pub fn desktop_sockets(runtime: Option<&Path>, sound: bool, display: bool, env: &dyn Fn(&str) -> Option<String>) -> Vec<PathBuf> {
+    let mut sockets = Vec::new();
+    if let Some(run) = runtime {
+        if sound { sockets.extend([run.join("pipewire-0"), run.join("pulse/native")]); }
+        if display {
+            let wayland = env("WAYLAND_DISPLAY").unwrap_or_else(|| "wayland-0".into());
+            sockets.push(if Path::new(&wayland).is_absolute() { PathBuf::from(wayland) } else { run.join(wayland) });
+        }
+    }
+    if display && let Some(n) = env("DISPLAY").and_then(|d| d.strip_prefix(':').map(|n| n.split('.').next().unwrap_or("").to_string()))
+        && !n.is_empty() && n.bytes().all(|b| b.is_ascii_digit()) {
+        sockets.push(PathBuf::from(format!("/tmp/.X11-unix/X{n}")));
+    }
+    sockets.retain(|s| s.exists() && !s.as_os_str().as_bytes().contains(&b'\0'));
+    sockets
 }
 
 /// The namespace for a process confined by `policy`: its paths, and the
 /// session (read-write) and services (read only) directories. Paths that
 /// do not exist are left out (Landlock leaves them out too). Paths inside
 /// the runtime directory are bound after its private `tmpfs`, into it.
-pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Option<&Path>, services: Option<&Path>) -> Plan {
+pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Option<&Path>, services: Option<&Path>,
+            sockets: &[PathBuf], network: bool) -> Plan {
     let mut all: Vec<Bind> = Vec::new();
     let paths = policy.read.iter().chain(&policy.execute).map(|p| (p.as_path(), false))
         .chain(policy.read_write.iter().map(|p| (p.as_path(), true)))
         .chain(session.map(|p| (p, true)))
-        .chain(services.map(|p| (p, false)));
+        .chain(services.map(|p| (p, false)))
+        .chain(sockets.iter().map(|p| (p.as_path(), false)));
     for (path, write) in paths {
         if !path.is_absolute() || !path.exists() { continue; }
         match all.iter_mut().find(|b| b.path == path) {
@@ -82,22 +109,34 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
     }
     all.sort_by_key(|b| b.path.components().count());
     let (runtime_binds, binds) = all.into_iter().partition(|b| runtime.is_some_and(|r| b.path.starts_with(r) && b.path != r));
-    Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds }
+    Plan { binds, runtime: runtime.filter(|r| r.is_absolute() && r.exists()).map(Path::to_path_buf), runtime_binds, network }
 }
 
 /// Run this program again (its own arguments) in the namespaces `plan`
 /// describes, and wait for it: its exit code (128 and the signal's number
-/// for a signal). An error when the namespaces cannot be made.
-pub fn run_inside(plan: &Plan) -> std::io::Result<i32> {
+/// for a signal). An error when the namespaces cannot be made. `link`, a
+/// link to the bus the broker made for the package, is passed to it
+/// (`WARPINE_BUS_FD`): inside a network namespace of its own the broker's
+/// abstract address is out of reach.
+pub fn run_inside(plan: &Plan, link: Option<std::os::fd::OwnedFd>) -> std::io::Result<i32> {
+    use std::os::fd::AsRawFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let prepared = prepare(plan);
     let mut args = std::env::args_os();
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     if let Some(arg0) = args.next() { cmd.arg0(arg0); }
-    cmd.args(args).env(INSIDE_ENV, "1");
-    // SAFETY: `enter` makes only system calls on what `prepare` made
-    // before the fork.
-    unsafe { cmd.pre_exec(move || enter(&prepared)); }
+    cmd.args(args).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
+    let raw = link.as_ref().map(AsRawFd::as_raw_fd);
+    if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
+    // SAFETY: the hook makes only system calls (fcntl on a descriptor this
+    // process keeps open until the child ends, then `enter`'s) on what was
+    // prepared before the fork.
+    unsafe {
+        cmd.pre_exec(move || {
+            if let Some(raw) = raw && libc::fcntl(raw, libc::F_SETFD, 0) != 0 { return Err(std::io::Error::last_os_error()); }
+            enter(&prepared)
+        });
+    }
     let status = cmd.status()?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
 }
@@ -118,6 +157,7 @@ enum Step {
 /// The steps for `plan`, and the uid and gid maps.
 pub struct Prepared {
     steps: Vec<Step>,
+    network: bool,
     uid_map: CString,
     gid_map: CString,
 }
@@ -161,6 +201,7 @@ pub fn prepare(plan: &Plan) -> Prepared {
     let (uid, gid) = unsafe { (libc::getuid(), libc::getgid()) };
     Prepared {
         steps,
+        network: plan.network,
         uid_map: CString::new(format!("{uid} {uid} 1\n")).unwrap_or_default(),
         gid_map: CString::new(format!("{gid} {gid} 1\n")).unwrap_or_default(),
     }
@@ -216,7 +257,8 @@ pub fn enter(p: &Prepared) -> std::io::Result<()> {
     // fork or literals, NULL where the call allows it, and constant flags;
     // the process is the single-threaded child of a fork.
     unsafe {
-        check(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS) as libc::c_long)?;
+        let net = if p.network { libc::CLONE_NEWNET } else { 0 };
+        check(libc::unshare(libc::CLONE_NEWUSER | libc::CLONE_NEWNS | net) as libc::c_long)?;
         write_file(b"/proc/self/setgroups\0", b"deny")?;
         write_file(b"/proc/self/uid_map\0", p.uid_map.as_bytes())?;
         write_file(b"/proc/self/gid_map\0", p.gid_map.as_bytes())?;
@@ -275,17 +317,18 @@ mod tests {
             std::fs::write(f, "x").unwrap();
         }
         let policy = crate::sandbox::Policy {
-            read: ["/usr", "/bin", "/etc"].iter().map(PathBuf::from).collect(),
+            read: ["/usr", "/bin", "/etc", "/proc"].iter().map(PathBuf::from).collect(),
             execute: ["/lib", "/lib64", "/usr/lib"].iter().map(PathBuf::from).collect(),
-            read_write: vec![grant.clone()],
+            read_write: vec![grant.clone(), PathBuf::from("/dev")],
             scoped: false,
         };
-        let plan = plan(&policy, Some(&run), Some(&session), Some(&services));
+        let plan = plan(&policy, Some(&run), Some(&session), Some(&services), &[], true);
         assert!(plan.runtime_binds.iter().any(|b| b.path == services && !b.write));
         let prepared = prepare(&plan);
         let script = format!(
             "test -e {g}/g && touch {g}/new && touch {s}/pipe && test -e {v}/bus.address && ! touch {v}/x 2>/dev/null \
-             && ! test -e {r}/wayland-0 && ! test -e {b} && ! test -e /home/nobody-here && echo inside",
+             && ! test -e {r}/wayland-0 && ! test -e {b} && ! test -e /home/nobody-here \
+             && test \"$(grep -c : /proc/self/net/dev)\" = 1 && echo inside",
             g = grant.display(), s = session.display(), v = services.display(), r = run.display(), b = beside.display());
         let mut cmd = std::process::Command::new("/bin/sh");
         cmd.args(["-c", &script]);
@@ -313,9 +356,25 @@ mod tests {
             read_write: vec![PathBuf::from("/usr"), run.join("s")],
             ..Default::default()
         };
-        let p = plan(&policy, Some(&run), None, None);
+        let p = plan(&policy, Some(&run), None, None, &[], false);
         assert_eq!(p.binds, vec![Bind { path: "/usr".into(), write: true }, Bind { path: "/usr/lib".into(), write: false }]);
         assert_eq!(p.runtime_binds, vec![Bind { path: run.join("s"), write: true }]);
         assert_eq!(p.runtime.as_deref(), Some(run.as_path()));
+    }
+
+    /// ADR-0169 step 4: the desktop's sockets by grant, where they exist.
+    #[test]
+    fn the_desktops_sockets_come_by_grant() {
+        let t = tempfile::tempdir().unwrap();
+        let run = t.path();
+        std::fs::create_dir_all(run.join("pulse")).unwrap();
+        for f in ["pipewire-0", "pulse/native", "wayland-1"] { std::fs::write(run.join(f), "").unwrap(); }
+        let env = |name: &str| match name { "WAYLAND_DISPLAY" => Some("wayland-1".to_string()), "DISPLAY" => Some(":9".into()), _ => None };
+        assert!(desktop_sockets(Some(run), false, false, &env).is_empty());
+        assert_eq!(desktop_sockets(Some(run), true, false, &env), vec![run.join("pipewire-0"), run.join("pulse/native")]);
+        // X9's socket does not exist here, so only Wayland's.
+        assert_eq!(desktop_sockets(Some(run), false, true, &env), vec![run.join("wayland-1")]);
+        let none = |_: &str| None;
+        assert!(desktop_sockets(Some(run), false, true, &none).is_empty(), "wayland-0 is not there");
     }
 }
