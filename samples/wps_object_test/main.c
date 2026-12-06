@@ -147,6 +147,10 @@ static BOOL enum_lists( const char *name, const char *module, BOOL *builtin_firs
 }
 
 static void check_disk_checks( WPObject *disk );
+static BOOL exists( const char *name );
+/* The mark a package's run of this program leaves in its data folder. */
+#define OPENED_MARK "C:\\WARPINE\\DATA\\org.warpine.tests.icons\\OPENED.TXT"
+
 static void library_icon_checks( WPObject *drives, WPObject *disk );
 
 /* The Drives folder (<WP_DRIVES>, WPDrives): a WPDisk per drive, each
@@ -383,6 +387,24 @@ static void library_icon_checks( WPObject *drives, WPObject *disk )
         if( pkg ) _wpUnlockObject( pkg );
         if( junk ) _wpUnlockObject( junk );
         DosDelete( "JUNK.WAP" );
+    }
+    /* Opened as from a folder view (ADR-0165): PKG.WAP runs its program,
+     * which, started from a package, leaves OPENED.TXT in its data folder;
+     * NEWER.WAP (put there by the test) declares a later format, so it
+     * is refused and runs nothing, not even its data folder made. */
+    {
+        WPObject *pkg = _wpclsQueryObjectFromPath( _WPFileSystem, "C:\\PKG.WAP" );
+        WPObject *newer = _wpclsQueryObjectFromPath( _WPFileSystem, "C:\\NEWER.WAP" );
+        int       waited;
+        if( pkg ) _wpOpen( pkg, NULLHANDLE, OPEN_DEFAULT, 0 );
+        if( newer ) _wpOpen( newer, NULLHANDLE, OPEN_DEFAULT, 0 );
+        for( waited = 0; waited < 100 && !exists( OPENED_MARK ); waited++ ) DosSleep( 100 );
+        check( "a package opened from a folder runs its program, in its data folder", pkg && exists( OPENED_MARK ) );
+        DosSleep( 500 );
+        check( "... a package of a later format is refused, nothing of it run",
+               newer && !exists( "C:\\WARPINE\\DATA\\org.warpine.tests.newer" ) );
+        if( newer ) _wpUnlockObject( newer );
+        if( pkg ) _wpUnlockObject( pkg );
     }
     own = WinQuerySysPointer( HWND_DESKTOP, SPTR_ICONWARNING, TRUE );
     check( "... an icon set on the object wins", _wpSetIcon( c, own ) && _wpQueryIcon( c ) == own );
@@ -2190,6 +2212,19 @@ int main( int argc, char **argv )
      * order of _wpclsNew( _Card, ... )'s parts open). */
     /* The program objects' runs of this program: end at once, or wait. */
     if( argc > 1 && strcmp( argv[1], "noop" ) == 0 ) return( 0 );
+    /* Started from its package (opened from a folder, ADR-0165), told by
+     * its module's name, in the package's folder: mark it in the data
+     * folder, its current directory, and end, never running the checks
+     * (which would open the package again). */
+    {
+        PTIB tib;
+        PPIB pib;
+        char self[CCHMAXPATH];
+        if( DosGetInfoBlocks( &tib, &pib ) == NO_ERROR
+            && DosQueryModuleName( pib->pib_hmte, sizeof( self ), self ) == NO_ERROR
+            && strnicmp( self, "C:\\WARPINE\\PACKAGES\\", 20 ) == 0 )
+            return( make_file( "OPENED.TXT", "opened" ) ? 0 : 1 );
+    }
     if( argc > 1 && strcmp( argv[1], "wait" ) == 0 ) { DosSleep( 10000 ); return( 0 ); }
     if( argc > 2 && strcmp( argv[1], "dropped" ) == 0 ) return( make_file( argv[2], "dropped" ) ? 0 : 1 );
     NoteNewClass( Note_MajorVersion, Note_MinorVersion );

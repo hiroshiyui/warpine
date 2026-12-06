@@ -3602,6 +3602,36 @@ fn textedit_hlp_matches_its_ipf_source() {
 /// styles, object IDs, save / restore, wpAllocMem, wpDelete; WPAbstract in
 /// the user profile (handles, WinQueryObject, awakening), and an object
 /// stored by one process ("save") and found by the next ("load").
+/// A ZIP of stored entries (APPNOTE 6.3.10), for packages `wap build`
+/// would refuse.
+fn stored_zip(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    fn crc32(data: &[u8]) -> u32 {
+        !data.iter().fold(!0u32, |crc, &b| (0..8).fold(crc ^ u32::from(b), |c, _| if c & 1 != 0 { (c >> 1) ^ 0xEDB8_8320 } else { c >> 1 }))
+    }
+    let (mut out, mut central) = (Vec::new(), Vec::new());
+    for (name, data) in entries {
+        let (offset, crc, len, name_len) = (out.len() as u32, crc32(data), data.len() as u32, name.len() as u16);
+        let common = [&20u16.to_le_bytes()[..], &0u16.to_le_bytes(), &0u16.to_le_bytes(), &0u16.to_le_bytes(), &0x21u16.to_le_bytes(),
+                      &crc.to_le_bytes(), &len.to_le_bytes(), &len.to_le_bytes(), &name_len.to_le_bytes(), &0u16.to_le_bytes()].concat();
+        out.extend_from_slice(b"PK\x03\x04");
+        out.extend_from_slice(&common);
+        out.extend_from_slice(name.as_bytes());
+        out.extend_from_slice(data);
+        central.extend_from_slice(b"PK\x01\x02");
+        central.extend_from_slice(&20u16.to_le_bytes());
+        central.extend_from_slice(&common);
+        central.extend_from_slice(&[0; 12]);
+        central.extend_from_slice(&offset.to_le_bytes());
+        central.extend_from_slice(name.as_bytes());
+    }
+    let (at, size, count) = (out.len() as u32, central.len() as u32, entries.len() as u16);
+    out.extend_from_slice(&central);
+    out.extend_from_slice(b"PK\x05\x06");
+    out.extend_from_slice(&[0; 4]);
+    out.extend_from_slice(&[&count.to_le_bytes()[..], &count.to_le_bytes(), &size.to_le_bytes(), &at.to_le_bytes(), &0u16.to_le_bytes()].concat());
+    out
+}
+
 #[test]
 fn wps_object_classes_built_by_gcc_and_clang_run() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
@@ -3628,6 +3658,12 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg)
             .arg("-o").arg(dir.path().join("warpine/drive_c/PKG.WAP")).output().expect("wap build");
         assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+        // A package of a later format (ADR-0165 addendum), which `wap build`
+        // refuses: written by hand, to be refused when opened.
+        let newer = "[package]\nformat = \"2\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
+        let app = std::fs::read(pkg.join("APP.EXE")).unwrap();
+        std::fs::write(dir.path().join("warpine/drive_c/NEWER.WAP"),
+                       stored_zip(&[("WAP.TOML", newer.as_bytes()), ("APP.EXE", &app)])).unwrap();
         let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe"))
             .env("WARPINE_HEADLESS", "1")
             .env("XDG_DATA_HOME", dir.path())
@@ -3644,8 +3680,11 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 339/339"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 341/341"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+        let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
+        assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");
+        assert!(!data.join("org.warpine.tests.newer").exists(), "{compiler}: the later format ran");
         // One process stores an object, the next finds it by its ID.
         for (mode, want) in [("save", "done 2/2"), ("load", "done 4/4")] {
             let out = Command::new("timeout").arg("30").arg(warpine()).arg(dir.path().join("wps_object_test.exe")).arg(mode)
