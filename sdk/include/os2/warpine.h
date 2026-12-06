@@ -56,6 +56,23 @@ typedef struct _WRPPACKAGEINFO {
  * for a package over 256 MB; ERROR_INVALID_PARAMETER for a NULL pointer. */
 APIRET APIENTRY WrpQueryPackageInfo(PCSZ pszPackage, PWRPPACKAGEINFO pInfo);
 
+/* A new pointer holding package pszPackage's icon: the icon library's
+ * icon its manifest names (16 pels for cx up to 24, else 32; 0 the system
+ * icon size), or its icon file (icon-file). Free it with WinDestroyPointer.
+ * NULLHANDLE (PMERR_RESOURCE_NOT_FOUND) when it names none, its icon file
+ * is missing or no icon, or the file is no package. */
+HPOINTER APIENTRY WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx);
+
+/* The fingerprint of the key package pszPackage is signed with, as
+ * `wap verify` shows it ("XXXX XXXX XXXX XXXX", WRP_FINGERPRINT_SIZE with
+ * its NUL), into the cb-byte buffer pszFingerprint; empty for an unsigned
+ * package. NO_ERROR; ERROR_BAD_FORMAT for a file that is no package or
+ * whose signature does not hold; ERROR_BUFFER_OVERFLOW for a buffer too
+ * small; ERROR_FILE_NOT_FOUND for a missing file; ERROR_INVALID_PARAMETER
+ * for a NULL pointer. */
+#define WRP_FINGERPRINT_SIZE 20
+APIRET APIENTRY WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG cb);
+
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the
  * handler was called for: its arguments are the report record, the

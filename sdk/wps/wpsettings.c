@@ -86,6 +86,10 @@
 #define ID_DISK_FREE      604
 #define ID_FILE_READONLY  522
 #define ID_FILE_HIDDEN    523
+#define ID_PKG_ID         530
+#define ID_PKG_VERSION    531
+#define ID_PKG_PROGRAM    532
+#define ID_PKG_SIGNER     533
 #define ID_FILE_SYSTEM    524
 /* The longest subject (TODO(unverified): Warpine's bound). */
 #define SUBJECT_MAX       40
@@ -109,6 +113,7 @@ static const struct { PSZ name; ULONG help; } kinds[WRP_PAGE_KINDS] = {
     { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* File's pages 2 and 3: */
     { NULL,      WRP_WPS_HELP_PAGE_FILE },   /* minor, under its tab */
     { "Details", WRP_WPS_HELP_PAGE_DISK },
+    { "Package", WRP_WPS_HELP_PAGE_PACKAGE },
 };
 
 /* ---- The views' frames: button appearance and minimize behaviour ---- */
@@ -514,6 +519,25 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
             snprintf( line, sizeof( line ), "Free space: %llu KB", kilobytes( a.cUnitAvail, a.cSectorUnit, a.cbSector ) );
             text_line( page, &y, cx, line, ID_DISK_FREE );
         }
+        break;
+    }
+    case WRP_PAGE_PACKAGE: {
+        /* A package's identity and its signer (ADR-0165): read only. */
+        WRPPACKAGEINFO info;
+        char line[320], signer[WRP_FINGERPRINT_SIZE];
+        BOOL known = file_path( obj, line ) && WrpQueryPackageInfo( (PCSZ)line, &info ) == NO_ERROR;
+        APIRET rc = known ? WrpQueryPackageSigner( (PCSZ)line, signer, sizeof( signer ) ) : ERROR_BAD_FORMAT;
+        snprintf( line, sizeof( line ), "ID: %s", known ? info.szId : "" );
+        text_line( page, &y, cx, line, ID_PKG_ID );
+        snprintf( line, sizeof( line ), "Version: %s", known ? info.szVersion : "" );
+        text_line( page, &y, cx, line, ID_PKG_VERSION );
+        snprintf( line, sizeof( line ), "Program: %s", known ? info.szProgram : "" );
+        text_line( page, &y, cx, line, ID_PKG_PROGRAM );
+        y -= GROUP_GAP;
+        if( rc != NO_ERROR ) strcpy( line, "Signed by: the signature does not hold" );
+        else if( !signer[0] ) strcpy( line, "Signed by: nobody (not signed)" );
+        else snprintf( line, sizeof( line ), "Signed by: %s", signer );
+        text_line( page, &y, cx, line, ID_PKG_SIGNER );
         break;
     }
     case WRP_PAGE_FILE3:

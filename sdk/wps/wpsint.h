@@ -60,6 +60,7 @@
 #define WRP_WPS_HELP_PAGE_SORT    230UL
 #define WRP_WPS_HELP_PAGE_FILE    240UL
 #define WRP_WPS_HELP_PAGE_DISK    250UL
+#define WRP_WPS_HELP_PAGE_PACKAGE 260UL
 /* wpclsQueryDefaultHelp's answer: panel `panel` of Warpine's library. */
 ULONG     wrp_wps_class_help( ULONG panel, PULONG pid, PSZ library );
 
@@ -127,7 +128,8 @@ void wrp_wps_close_pickers( WPObject *obj );
 #define WRP_PAGE_FILE2   5UL
 #define WRP_PAGE_FILE3   6UL
 #define WRP_PAGE_DISK    7UL
-#define WRP_PAGE_KINDS   8
+#define WRP_PAGE_PACKAGE 8UL
+#define WRP_PAGE_KINDS   9
 HWND  wrp_wps_open_settings( WPObject *obj );
 ULONG wrp_wps_insert_page( WPObject *obj, HWND nb, PPAGEINFO pi );
 ULONG wrp_wps_add_page( WPObject *obj, HWND nb, ULONG kind );
@@ -222,8 +224,8 @@ const char *wrp_wps_type_icon_name( const char *types );
 /* Warpine Application Packages (ADR-0165, step 5). */
 /* Whether `file` names a package: its extension is .WAP. */
 BOOL        wrp_wps_is_package( const char *file );
-/* Package `file`'s icon: the library icon its manifest names
- * (WrpQueryPackageInfo), made once per package path and kept (at most
+/* Package `file`'s icon: the library icon or icon file its manifest names
+ * (WrpLoadPackageIcon), made once per package path and kept (at most
  * WRP_WPS_MAX_ICONS packages); NULLHANDLE for a package without one, or a
  * file that is no package. */
 HPOINTER    wrp_wps_package_icon( const char *file );

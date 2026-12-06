@@ -416,7 +416,7 @@ impl super::Loader {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use super::super::pointer_codec::*;
     use super::super::managers::EXE_RESOURCE_MODULE;
@@ -503,7 +503,7 @@ mod tests {
     /// bottom row (XOR 1100, AND 0011): white, white, transparent,
     /// transparent; top row (XOR 0101, AND 0001): black, white, black,
     /// inverted.
-    fn mono_pointer(ty: u16, hot: (i16, i16)) -> Vec<u8> {
+    pub(crate) fn mono_pointer(ty: u16, hot: (i16, i16)) -> Vec<u8> {
         let mut f = file_header(ty, hot, 0, 4, 4, 1);
         f.extend([0, 0, 0, 0xFF, 0xFF, 0xFF]); // colour table: black, white
         let off = f.len() as u32;

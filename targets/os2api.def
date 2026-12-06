@@ -882,6 +882,8 @@ WARPINE.9     WrpQueryUnwindTables      # NOTE: Warpine extension (ADR-0107)
 WARPINE.10    WrpQueryRuntimeBlock      # NOTE: Warpine extension: per-thread words every module shares (ADR-0107)
 WARPINE.11    WrpLoadIcon               # NOTE: Warpine extension: an icon of Warpine's icon library by name (ADR-0164)
 WARPINE.12    WrpQueryPackageInfo       # NOTE: Warpine extension: a .WAP package's identity from its manifest (ADR-0165)
+WARPINE.13    WrpLoadPackageIcon        # NOTE: Warpine extension: a .WAP package's icon, from the library or its icon file (ADR-0165)
+WARPINE.14    WrpQueryPackageSigner     # NOTE: Warpine extension: the fingerprint of a .WAP package's signing key (ADR-0165)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

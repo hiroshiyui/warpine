@@ -93,4 +93,14 @@ letter, the file system it holds, its label, and how large it is and how
 much of it is free, in kilobytes.
 :p.Nothing on this page can be changed; the drive's own settings are made
 where the drive is set up.
+:h1 res=260 name=WPSETTINGSPACKAGE.Package page
+:i2 refid=settings.Package page
+:p.The Package page of a Warpine Application Package (a .WAP file) shows
+what its manifest says it is: its ID, its version and the program it runs.
+:p.It also shows who signed the package, as the fingerprint of the signing
+key, in four groups of four letters and digits. Compare it with the one
+the package's maker publishes: the same fingerprint means the package is
+as they signed it. A package that is not signed says so; one whose
+signature does not hold is not run.
+:p.Nothing on this page can be changed.
 :euserdoc.

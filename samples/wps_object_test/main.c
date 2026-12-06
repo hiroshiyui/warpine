@@ -55,6 +55,7 @@
 #include <os2.h>
 #include <stdio.h>
 #include <string.h>
+#include <ctype.h>
 #include <wptrans.h>
 #include <wpdataf.h>
 #include <wpfolder.h>
@@ -383,6 +384,14 @@ static void library_icon_checks( WPObject *drives, WPObject *disk )
         check( "... and so does a program object running it; another program shows its class's",
                runs && _wpQueryIcon( (WPObject *)runs ) == icon
                && _wpQueryIcon( (WPObject *)runs ) != _wpclsQueryIcon( (M_WPObject *)_WPProgram ) );
+        {
+            /* OWN.WAP names an icon file of its own (icon-file). */
+            WPObject *own = _wpclsQueryObjectFromPath( _WPFileSystem, "C:\\OWN.WAP" );
+            HPOINTER  mine = own ? _wpQueryIcon( own ) : NULLHANDLE;
+            check( "a package with an icon file shows that icon",
+                   own && mine && icon_side( mine ) == 32 && mine != icon && mine != _wpQueryIcon( junk ) );
+            if( own ) _wpUnlockObject( own );
+        }
         if( runs ) _wpFree( (WPObject *)runs );
         if( pkg ) _wpUnlockObject( pkg );
         if( junk ) _wpUnlockObject( junk );
@@ -1998,6 +2007,40 @@ static void menu_bar_checks( HAB hab )
     check( "wpDelete: the menu bar folder", _wpDelete( dir, 0 ) == OK_DELETE && !exists( "WPSBAR" ) );
 }
 
+/* A package's Package page (ADR-0165; the test signs PKG.WAP): its ID,
+ * version and program, and the signer's fingerprint, above the File
+ * pages. */
+static void package_page_checks( HAB hab )
+{
+    char      text[80];
+    WPObject *pkg = _wpclsQueryObjectFromPath( _WPFileSystem, "C:\\PKG.WAP" );
+    HWND      frame, nb, page;
+    const char *f;
+    int       i, ok;
+    (void)hab;
+    if( !pkg ) { check( "settings: a package", FALSE ); return; }
+    frame = _wpOpen( pkg, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    check( "a package: a Package page above File (three pages), Window and General",
+           nb && pages( nb ) == 6 && tab_is( nb, 0, "Package" ) && tab_is( nb, 1, "File" ) );
+    page = nb ? page_window( nb, 0 ) : NULLHANDLE;
+    text[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 530, sizeof( text ), text );
+    check( "the Package page: the ID", strcmp( text, "ID: org.warpine.tests.icons" ) == 0 );
+    text[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 532, sizeof( text ), text );
+    check( "... and the program", strcmp( text, "Program: APP.EXE" ) == 0 );
+    text[0] = '\0';
+    if( page ) WinQueryDlgItemText( page, 533, sizeof( text ), text );
+    /* "Signed by: XXXX XXXX XXXX XXXX", as `wap verify` shows it. */
+    f = text + 11;
+    ok = strncmp( text, "Signed by: ", 11 ) == 0 && strlen( f ) == 19;
+    for( i = 0; ok && i < 19; i++ ) ok = ( i % 5 == 4 ) ? f[i] == ' ' : isxdigit( (unsigned char)f[i] ) != 0;
+    check( "... and the signer's fingerprint", ok );
+    _wpClose( pkg );
+    _wpUnlockObject( pkg );
+}
+
 /* A data file's File pages (physical name and subject; dates and sizes;
  * comments and flags, kept in .SUBJECT, .COMMENTS and the attributes) and
  * the General page's Template box. */
@@ -2070,6 +2113,7 @@ static void settings_checks( void )
     program_page_checks( hab );
     sort_page_checks( hab );
     file_page_checks( hab );
+    package_page_checks( hab );
     disk_page_checks( hab );
     menu_bar_checks( hab );
     WinDestroyMsgQueue( hmq );

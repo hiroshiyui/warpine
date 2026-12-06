@@ -3670,6 +3670,22 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
         let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg)
             .arg("-o").arg(dir.path().join("warpine/drive_c/PKG.WAP")).output().expect("wap build");
         assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+        // Signed, for its Settings notebook's Package page (ADR-0165
+        // addendum).
+        let wap = |args: &[&std::ffi::OsStr]| {
+            let out = Command::new(env!("CARGO_BIN_EXE_wap")).args(args).output().expect("wap");
+            assert!(out.status.success(), "wap {args:?}: {}", String::from_utf8_lossy(&out.stderr));
+        };
+        let key = dir.path().join("test.key");
+        wap(&["keygen".as_ref(), key.as_os_str()]);
+        wap(&["sign".as_ref(), dir.path().join("warpine/drive_c/PKG.WAP").as_os_str(), "--key".as_ref(), key.as_os_str()]);
+        // A package with an icon file of its own (icon-file).
+        let own = dir.path().join("own");
+        std::fs::create_dir_all(&own).unwrap();
+        std::fs::copy(dir.path().join("wps_object_test.exe"), own.join("APP.EXE")).unwrap();
+        std::fs::copy("samples/pm_pointer_test/cross.ptr", own.join("APP.ICO")).unwrap();
+        std::fs::write(own.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.ownicon\"\nname = \"Own icon\"\nversion = \"1\"\nprogram = \"APP.EXE\"\nicon-file = \"APP.ICO\"\n").unwrap();
+        wap(&["build".as_ref(), own.as_os_str(), "-o".as_ref(), dir.path().join("warpine/drive_c/OWN.WAP").as_os_str()]);
         // A package of a later format (ADR-0165 addendum), which `wap build`
         // refuses: written by hand, to be refused when opened.
         let newer = "[package]\nformat = \"2\"\nid = \"org.warpine.tests.newer\"\nname = \"Newer\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n";
@@ -3692,7 +3708,7 @@ fn wps_object_classes_built_by_gcc_and_clang_run() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("wps_object_test: done 341/341"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert!(text.contains("wps_object_test: done 346/346"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
         let data = dir.path().join("warpine/drive_c/WARPINE/DATA");
         assert!(data.join("org.warpine.tests.icons/OPENED.TXT").exists(), "{compiler}: the package opened from a folder ran");

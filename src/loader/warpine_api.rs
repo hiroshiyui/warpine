@@ -158,13 +158,11 @@ impl super::Loader {
     /// [`MAX_INFO_PACKAGE`], `ERROR_INVALID_PARAMETER` for a NULL or
     /// unwritable pointer (TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_query_package_info(&self, psz: u32, p_info: u32) -> u32 {
-        let Some(name) = self.guest_cstr(psz, super::pm_filedlg::CCHMAXPATH) else { return ERROR_INVALID_PARAMETER };
         if p_info == 0 { return ERROR_INVALID_PARAMETER; }
         let cp = self.process_codepage();
-        let path = super::codepage::cp_decode(&name, cp);
-        let data = match self.shared.drive_mgr.lock_or_recover().read_whole_file(&path, MAX_INFO_PACKAGE) {
+        let data = match self.read_package(psz) {
             Ok(d) => d,
-            Err(e) => return e.0,
+            Err(e) => return e,
         };
         let Ok(manifest) = super::vfs_package::PackageBackend::new(data).map_err(drop)
             .and_then(|b| b.manifest().map_err(drop)) else { return ERROR_BAD_FORMAT };
@@ -173,6 +171,74 @@ impl super::Loader {
         if manifest.program.len() >= PackageInfo::PROGRAM { return super::vfs::Os2Error::FILENAME_EXCED_RANGE.0; }
         let info = PackageInfo::of(&manifest, cp);
         if self.guest_write_bytes(p_info, &info).is_none() { return ERROR_INVALID_PARAMETER; }
+        NO_ERROR
+    }
+
+    /// The whole `.WAP` file named by guest string `psz` (a drive path in
+    /// the process codepage): `ERROR_INVALID_PARAMETER` for a bad pointer,
+    /// the drive's error for a missing or unreadable file,
+    /// `ERROR_NOT_ENOUGH_MEMORY` past [`MAX_INFO_PACKAGE`].
+    fn read_package(&self, psz: u32) -> Result<Vec<u8>, u32> {
+        let name = self.guest_cstr(psz, super::pm_filedlg::CCHMAXPATH).ok_or(ERROR_INVALID_PARAMETER)?;
+        let path = super::codepage::cp_decode(&name, self.process_codepage());
+        self.shared.drive_mgr.lock_or_recover().read_whole_file(&path, MAX_INFO_PACKAGE).map_err(|e| e.0)
+    }
+
+    /// `WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx)` (WARPINE.13,
+    /// ADR-0165 addendum): a new pointer holding package `pszPackage`'s
+    /// icon, as its manifest names it: an icon of Warpine's icon library
+    /// (`icon`, at 16 pels for `cx` up to 24, else 32, as `WrpLoadIcon`),
+    /// or an OS/2 icon file in the package (`icon-file`, the entry a
+    /// pointer file gives at the display's pointer size). The caller frees
+    /// it with `WinDestroyPointer`. NULLHANDLE with
+    /// `PMERR_RESOURCE_NOT_FOUND` for a package that names none, an icon
+    /// file that is missing or no icon, or a file that is no package
+    /// (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_load_package_icon(&self, tid: u32, psz: u32, cx: u32) -> super::ApiResult {
+        use crate::wap::manifest::Icon;
+        let backend = self.read_package(psz).ok()
+            .and_then(|d| super::vfs_package::PackageBackend::new(d).ok());
+        let image = backend.as_ref().and_then(|b| match b.manifest().ok()?.icon? {
+            Icon::Library(name) => {
+                let icon = crate::gui::icon_library::icon(&name, cx)?;
+                let n = icon.size;
+                Some(crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba })
+            }
+            Icon::File(path) => super::pointer_codec::decode_pointer_resource(&b.file(&path, MAX_ICON_FILE)?),
+        });
+        let Some(image) = image else { return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND) };
+        let h = self.shared.pointers.lock_or_recover()
+            .create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), tid);
+        match h {
+            Some(h) => super::ApiResult::Normal(h),
+            None => self.pm_fail(tid, PMERR_HEAP_OUT_OF_MEMORY),
+        }
+    }
+
+    /// `WrpQueryPackageSigner(PCSZ pszPackage, PSZ pszFingerprint, ULONG
+    /// cb)` (WARPINE.14, ADR-0165 addendum): the fingerprint of the key
+    /// package `pszPackage` is signed with, as `wap verify` shows it
+    /// (`XXXX XXXX XXXX XXXX`), into the `cb`-byte buffer; an empty string
+    /// for an unsigned package. `ERROR_BAD_FORMAT` for a file that is no
+    /// package or whose signature does not hold, `ERROR_BUFFER_OVERFLOW`
+    /// for a buffer the text and its NUL do not fit, the drive's error for
+    /// a missing file, `ERROR_INVALID_PARAMETER` for a NULL or unwritable
+    /// pointer (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_query_package_signer(&self, psz: u32, p_out: u32, cb: u32) -> u32 {
+        if p_out == 0 { return ERROR_INVALID_PARAMETER; }
+        let data = match self.read_package(psz) {
+            Ok(d) => d,
+            Err(e) => return e,
+        };
+        let status = crate::wap::zip::Archive::parse(&data).map_err(drop)
+            .and_then(|a| crate::wap::sig::check(&a).map_err(drop));
+        let text = match status {
+            Ok(crate::wap::sig::Status::Unsigned) => String::new(),
+            Ok(crate::wap::sig::Status::Signed(key)) => crate::wap::sig::fingerprint(&key),
+            Err(()) => return ERROR_BAD_FORMAT,
+        };
+        if text.len() + 1 > cb as usize { return ERROR_BUFFER_OVERFLOW; }
+        if self.guest_write_bytes(p_out, format!("{text}\0").as_bytes()).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
     }
 
@@ -233,6 +299,10 @@ impl super::Loader {
 /// The largest package `WrpQueryPackageInfo` reads (Warpine's own bound,
 /// unverified): a package is read whole to reach its manifest.
 pub const MAX_INFO_PACKAGE: usize = 256 * 1024 * 1024;
+
+/// The largest icon file `WrpLoadPackageIcon` reads from a package
+/// (Warpine's own bound, unverified): far above any OS/2 icon file.
+pub const MAX_ICON_FILE: u64 = 1024 * 1024;
 
 /// `WRPPACKAGEINFO` (`os2/warpine.h`): NUL-terminated strings of these
 /// sizes, one after another.
@@ -477,6 +547,64 @@ mod tests {
         assert_eq!(l.shared.pm_errors.take(tid) & 0xFFFF, PMERR_RESOURCE_NOT_FOUND);
         assert!(matches!(l.wrp_load_icon(tid, 0, 32), ApiResult::Normal(0)), "NULL");
         assert!(matches!(l.wrp_load_icon(tid, u32::MAX - 1, 32), ApiResult::Normal(0)), "outside guest memory");
+    }
+
+    /// WrpLoadPackageIcon and WrpQueryPackageSigner (ADR-0165 addendum):
+    /// a package's icon from the library or its own icon file, none for a
+    /// package without one; its signer's fingerprint, empty when unsigned,
+    /// refused when the signature does not hold or the buffer is short.
+    #[test]
+    fn package_icons_and_signers_are_read_from_the_package() {
+        use crate::wap::{sig, zip};
+        let l = Loader::new_mock();
+        let tid = 1;
+        let dir = tempfile::TempDir::new().unwrap();
+        l.shared.drive_mgr.lock_or_recover().mount(2, Box::new(crate::loader::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        let manifest = |icon: &str| format!("[package]\nid = \"org.example.app\"\nname = \"A\"\nversion = \"1\"\nprogram = \"APP.EXE\"\n{icon}");
+        let icon = crate::loader::pm_pointer::tests::mono_pointer(crate::loader::pointer_codec::BFT_ICON, (0, 0));
+        let write = |name: &str, files: Vec<(String, Vec<u8>)>| std::fs::write(dir.path().join(name), zip::write(&files).unwrap()).unwrap();
+        let base = |icon_line: &str| vec![("WAP.TOML".to_string(), manifest(icon_line).into_bytes()), ("APP.EXE".to_string(), b"MZ".to_vec())];
+        write("LIB.WAP", base("icon = \"accessories-calculator\"\n"));
+        let mut own = base("icon-file = \"ICONS\\\\APP.ICO\"\n");
+        own.push(("ICONS/APP.ICO".into(), icon));
+        write("OWN.WAP", own);
+        write("NONE.WAP", base(""));
+        let mut bad = base("icon-file = \"APP.ICO\"\n");
+        bad.push(("APP.ICO".into(), b"no icon".to_vec()));
+        write("BAD.WAP", bad);
+        // Signed: WAP.SIG over the other entries.
+        let seed = [7u8; 32];
+        let files = base("");
+        let digest = sig::digest(files.iter().map(|(n, d)| (n.as_str(), d.as_slice())));
+        let mut signed = files.clone();
+        signed.push(("WAP.SIG".into(), sig::encode(&sig::sign(&seed, &digest))));
+        write("SIGNED.WAP", signed.clone());
+        signed[1].1 = b"MZ changed".to_vec();
+        write("FORGED.WAP", signed);
+        let name = 0x3000;
+        let set = |path: &str| l.guest_write_bytes(name, format!("{path}\0").as_bytes()).unwrap();
+        let load = |path: &str| {
+            set(path);
+            match l.wrp_load_package_icon(tid, name, 0) { crate::loader::ApiResult::Normal(h) => h, _ => panic!("a value") }
+        };
+        assert_ne!(load("C:\\LIB.WAP"), 0, "a library icon");
+        assert_ne!(load("C:\\OWN.WAP"), 0, "its own icon file");
+        for none in ["C:\\NONE.WAP", "C:\\BAD.WAP", "C:\\MISSING.WAP"] {
+            assert_eq!(load(none), 0, "{none}");
+            assert_eq!(l.shared.pm_errors.take(tid) & 0xFFFF, PMERR_RESOURCE_NOT_FOUND);
+        }
+        let out = 0x4000;
+        let signer = |path: &str, cb: u32| { set(path); l.wrp_query_package_signer(name, out, cb) };
+        let text = || { let b = l.guest_read_bytes(out, 32).unwrap(); b[..b.iter().position(|&c| c == 0).unwrap()].to_vec() };
+        assert_eq!(signer("C:\\NONE.WAP", 20), NO_ERROR);
+        assert_eq!(text(), b"", "unsigned");
+        assert_eq!(signer("C:\\SIGNED.WAP", 20), NO_ERROR);
+        assert_eq!(text(), sig::fingerprint(&sig::public_key(&seed)).as_bytes());
+        assert_eq!(text().len() + 1, 20, "WRP_FINGERPRINT_SIZE");
+        assert_eq!(signer("C:\\SIGNED.WAP", 19), ERROR_BUFFER_OVERFLOW);
+        assert_eq!(signer("C:\\FORGED.WAP", 20), ERROR_BAD_FORMAT, "a signature that does not hold");
+        assert_eq!(signer("C:\\MISSING.WAP", 20), ERROR_FILE_NOT_FOUND);
+        assert_eq!(l.wrp_query_package_signer(name, 0, 20), ERROR_INVALID_PARAMETER);
     }
 
     /// WrpQueryPackageInfo (ADR-0165 step 5): a package's identity from

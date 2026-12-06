@@ -1078,7 +1078,6 @@ static ULONG package_count;
 
 HPOINTER wrp_wps_package_icon( const char *file )
 {
-    WRPPACKAGEINFO info;
     HPOINTER       h = NULLHANDLE;
     ULONG          i;
     BOOL           known = FALSE;
@@ -1090,8 +1089,7 @@ HPOINTER wrp_wps_package_icon( const char *file )
     DosExitCritSec();
     if( known ) return( h );
     /* Asked outside the critical section: it reads the package. */
-    if( WrpQueryPackageInfo( (PCSZ)file, &info ) == NO_ERROR && info.szIcon[0] )
-        h = WrpLoadIcon( (PCSZ)info.szIcon, 0 );
+    h = WrpLoadPackageIcon( (PCSZ)file, 0 );
     if( ( path = malloc( strlen( file ) + 1 ) ) == NULL ) return( h );
     strcpy( path, file );
     DosEnterCritSec();

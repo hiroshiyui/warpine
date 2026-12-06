@@ -320,3 +320,13 @@ Blocking every message left DDE between a package and other programs broken, and
 - **Unverified (Warpine's own):** which messages pass (the DDE range) and that a refused drag counts as `DOR_NEVERDROP`.
 - **Still open:** drags from a package to other programs, which need the target to read a copy the package can no longer change.
 - **Tests:** `a_confined_link_sends_no_messages_to_other_programs`; `wap_hello` in its package starts `C:\TOOLS\WAP_HELLO.EXE listen` (a frame on the task list, subclassed), finds it in the switch list, and checks that a `WM_USER` post is refused, a `WM_DDE_TERMINATE` post arrives, and the listener saw only that.
+
+## Addendum (2026-12-06): a package's own icon file, and its signer shown
+
+A manifest could name an icon file (`icon-file`), but the Workplace Shell showed only library icons; and a package's signer was shown only in the log and by `wap verify`.
+
+- **`WrpLoadPackageIcon(pszPackage, cx)`** (WARPINE.13): a new pointer holding the package's icon, the library icon its manifest names or its icon file read from the package (an OS/2 icon or pointer file, decoded as an `RT_POINTER` resource: the entry of the display's pointer size; at most 1 MB). `wrp_wps_package_icon` uses it, so a `.WAP` data file and a program object running it show the package's own icon.
+- **`WrpQueryPackageSigner(pszPackage, pszFingerprint, cb)`** (WARPINE.14): the signing key's fingerprint as `wap verify` shows it, empty for an unsigned package, `ERROR_BAD_FORMAT` for a signature that does not hold. A new call, not a field of `WRPPACKAGEINFO`, so programs built with the earlier structure keep working.
+- **The Package page:** a `.WAP`'s Settings notebook gets a Package page above the File pages (`WRP_PAGE_PACKAGE`, `wpfs_wpAddSettingsPages`): its ID, version and program, and "Signed by:" with the fingerprint, "nobody (not signed)", or that the signature does not hold. Read only; its help panel is `WPHELP.HLP`'s 260.
+- **Unverified (Warpine's own):** both calls, their errors and the 1 MB bound; an icon file's entry chosen at the pointer size whatever `cx` asks; the page, its place and wording.
+- **Tests:** `package_icons_and_signers_are_read_from_the_package`; `wps_object_test` (a package with an icon file shows it; a signed `PKG.WAP`'s Package page shows its ID, program and a fingerprint).

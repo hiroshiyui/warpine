@@ -271,6 +271,13 @@ pub const DATA_FOLDER: &str = "WARPINE\\DATA";
 const PACKAGES_DRIVE: u8 = 2;
 
 impl PackageBackend {
+    /// The contents of file `path` in the package (`/` or `\\` between its
+    /// parts, any case), when it is a file of at most `max` bytes.
+    pub fn file(&self, path: &str, max: u64) -> Option<Vec<u8>> {
+        let node = self.node(&path.replace('\\', "/")).filter(|n| n.size <= max)?;
+        zip::read_entry(&self.data, self.entries.get(node.entry?)?).ok()
+    }
+
     /// A package's manifest, read and checked (`WAP.TOML`).
     pub fn manifest(&self) -> Result<crate::wap::manifest::Manifest, String> {
         use crate::wap::manifest::{self, MANIFEST_NAME, MAX_MANIFEST};

@@ -398,13 +398,18 @@ SOM_Scope ULONG SOMLINK wpfs_wpQueryEASupport( WPFileSystem *somSelf )
 /* ---- Settings: the File pages (wpsettings.c) ---- */
 
 /* The parent's pages, then File's three: each goes in first, so File's
- * first page is on top, before Window and General. */
+ * first page is on top, before Window and General; a package (ADR-0165)
+ * puts its Package page above them. */
 SOM_Scope BOOL SOMLINK wpfs_wpAddSettingsPages( WPFileSystem *somSelf, HWND hwndNotebook )
 {
+    char name[CCHMAXPATH];
     BOOL ok = WPFileSystem_parent_WPObject_wpAddSettingsPages( somSelf, hwndNotebook );
     ok = _wpAddFile3Page( somSelf, hwndNotebook ) != 0 && ok;
     ok = _wpAddFile2Page( somSelf, hwndNotebook ) != 0 && ok;
-    return( _wpAddFile1Page( somSelf, hwndNotebook ) != 0 && ok );
+    ok = _wpAddFile1Page( somSelf, hwndNotebook ) != 0 && ok;
+    if( _wpQueryFilename( somSelf, name, TRUE ) && wrp_wps_is_package( name ) )
+        ok = wrp_wps_add_page( (WPObject *)somSelf, hwndNotebook, WRP_PAGE_PACKAGE ) != 0 && ok;
+    return( ok );
 }
 
 SOM_Scope ULONG SOMLINK wpfs_wpAddFile1Page( WPFileSystem *somSelf, HWND hwndNotebook )

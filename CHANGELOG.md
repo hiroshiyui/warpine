@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **A package no longer reads other packages' data** (ADR-0165 addendum): under a read grant of `C:\` it could read `C:\WARPINE\DATA\<other ID>`; every path below `C:\WARPINE\DATA` but its own folder is now refused, to read, list or change, for it and the processes it starts.
 - **A package's drags no longer reach other programs** (ADR-0165 addendum): a drag travels as its own call, which the message block missed, so a package could drop a made-up file name on a Workplace Shell folder, which copied or moved that file with its own rights. Its drags now count as no drop over other programs' windows, and it may not set their window text.
 
+### Added
+
+- **A package's own icon file and its signer in the Workplace Shell** (ADR-0165 addendum): `WrpLoadPackageIcon` (WARPINE.13) gives a package's icon, from the icon library or its own icon file (`icon-file`), which a `.WAP` and its program objects now show; `WrpQueryPackageSigner` (WARPINE.14) gives its signing key's fingerprint, which a new Package page of a `.WAP`'s Settings notebook shows with its ID, version and program.
+
 ### Changed
 
 - **DDE works between a package and other programs again** (ADR-0165 addendum): the DDE messages (`WM_DDE_FIRST`..`WM_DDE_LAST`) pass the block on a package's messages; a program answers them only by choice.
