@@ -3336,6 +3336,21 @@ fn programs_talk_over_the_session_bus() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "settings ({compiler}):\n{text}");
+
+        // Step 5: a package installed in C:\WARPINE\APPS that provides
+        // org.example.calc, started by a call to it.
+        let svc = dir.path().join("svc");
+        std::fs::create_dir_all(&svc).unwrap();
+        std::fs::copy(dir.path().join("bus_test.exe"), svc.join("CALCSVC.EXE")).unwrap();
+        std::fs::write(svc.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.example.calc\"\nname = \"Calculator service\"\n\
+            version = \"1\"\nprogram = \"CALCSVC.EXE\"\n[bus]\nprovides = [\"org.example.calc\"]\n").unwrap();
+        let apps = dir.path().join("warpine/drive_c/WARPINE/APPS");
+        std::fs::create_dir_all(&apps).unwrap();
+        let built = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&svc).arg("-o").arg(apps.join("CALC.WAP")).output().expect("wap build");
+        assert!(built.status.success(), "{}", String::from_utf8_lossy(&built.stderr));
+        let out = run(&dir.path().join("bus_test.exe"), "activate").wait_with_output().expect("activate");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL") && text.contains("bus_test: done 4/4"), "activate ({compiler}):\n{text}");
     }
 }
 
@@ -4061,6 +4076,11 @@ fn workplace_shell_process_carries_out_object_calls() {
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 4/4"), "ondemand:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
     assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "the started shell outlived the program");
+    // Started by a call to its bus services (ADR-0166, step 5).
+    let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services, no shell running");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "bus, activated:\n{text}");
+    assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "a bus call started the shell");
 
     // REXXUTIL's object functions in the built-in CMD.EXE (ADR-0084
     // addendum): the records without a shell, then SysOpenObject starts

@@ -24,6 +24,16 @@
 //!   limit), `ERROR_INVALID_PARAMETER`, `ERROR_TIMEOUT`, `ERROR_INTERRUPT`,
 //!   and `ERROR_GEN_FAILURE` for an error the callee answered (its name in
 //!   the caller's buffer). All Warpine's own choices (unverified).
+//! - **Activation** (decision 7, step 5): a call from a program outside
+//!   packages to a well-known name nobody owns starts the program that
+//!   provides it — the Workplace Shell for `org.warpine.Shell` and
+//!   `org.warpine.Notifications`, else an installed package
+//!   (`C:\WARPINE\APPS\*.WAP`) whose manifest's `[bus] provides` names it —
+//!   and calls again until the name is owned, for at most
+//!   [`ACTIVATION_TIMEOUT`]. The caller starts it, not the broker, whose
+//!   confinement refuses `exec`; a package's process starts none (its
+//!   confinement could not start an unconfined Shell or read other
+//!   packages).
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -65,6 +75,25 @@ pub struct BusState {
     pub policy: Option<Policy>,
     /// The window `WM_WRPBUS` goes to.
     pub hwnd: u32,
+    /// The providers this process started (step 5), by OS/2 path, and
+    /// whether each still runs: one is not started again while it does.
+    pub activated: std::collections::HashMap<String, Arc<std::sync::atomic::AtomicBool>>,
+}
+
+/// How long a call waits for the provider it started to own the name
+/// (decision 7: 15 s), and how often it calls again meanwhile.
+pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
+const ACTIVATION_POLL: Duration = Duration::from_millis(100);
+/// Where installed packages are (ADR-0165, step 5).
+const APPS_DIR: &str = "C:\\WARPINE\\APPS";
+/// The services the Workplace Shell provides (step 4).
+const SHELL_SERVICES: [&str; 2] = ["org.warpine.Shell", "org.warpine.Notifications"];
+/// The most packages looked at for a provider.
+const MAX_PROVIDER_SCAN: usize = 256;
+
+/// Whether `file` is a package by its name (`.WAP`, any case).
+fn is_package_file(file: &str) -> bool {
+    file.len() > 4 && file.is_char_boundary(file.len() - 4) && file[file.len() - 4..].eq_ignore_ascii_case(".wap")
 }
 
 /// The C layout of `t` in the SDK's i386 compilers: size and alignment.
@@ -204,6 +233,43 @@ impl super::Loader {
         let outcome = link.request(|serial| if request { ClientMsg::RequestName { serial, name } }
                                             else { ClientMsg::ReleaseName { serial, name } });
         self.bus_outcome(outcome)
+    }
+
+    /// The OS/2 path of the program that provides bus name `name`: the
+    /// Workplace Shell for its services, else the first installed package
+    /// (by file name) whose manifest's `[bus] provides` lists it.
+    fn bus_provider(&self, name: &str) -> Option<String> {
+        if SHELL_SERVICES.contains(&name) { return Some(super::pmwp_objects::SHELL_PROGRAM.to_string()); }
+        let dir = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(APPS_DIR)?;
+        let mut files: Vec<String> = std::fs::read_dir(&dir).ok()?.flatten()
+            .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|e| e.file_name().into_string().ok())
+            .filter(|f| is_package_file(f) && !f.contains(['\\', ';']))
+            .take(MAX_PROVIDER_SCAN).collect();
+        files.sort();
+        // Read on the host, without the drives' lock, at most a package's
+        // largest size each.
+        files.into_iter().find(|f| {
+            use std::io::Read;
+            let max = crate::wap::zip::MAX_TOTAL_SIZE;
+            let mut data = Vec::new();
+            let read = std::fs::File::open(dir.join(f)).and_then(|h| h.take(max + 1).read_to_end(&mut data));
+            read.is_ok() && data.len() as u64 <= max
+                && super::vfs_package::PackageBackend::new(data).ok().and_then(|p| p.manifest().ok())
+                    .is_some_and(|m| m.bus.provides.iter().any(|p| p == name))
+        }).map(|f| format!("{APPS_DIR}\\{f}"))
+    }
+
+    /// Start `program` for activation, unless the one started before
+    /// still runs; whether it runs.
+    fn bus_activate(&self, program: &str) -> bool {
+        use std::sync::atomic::Ordering;
+        let running = self.shared.bus.lock_or_recover().activated.get(program).is_some_and(|a| a.load(Ordering::SeqCst));
+        if running { return true; }
+        let Some(alive) = self.start_session_program(program) else { return false };
+        log::debug!("[bus] started {program} for a call");
+        self.shared.bus.lock_or_recover().activated.insert(program.to_string(), alive);
+        true
     }
 
     fn bus_outcome(&self, o: Outcome) -> u32 {
@@ -471,7 +537,24 @@ impl super::Loader {
         let args = match self.bus_encode_any(p_args) { Ok(a) => a, Err(e) => return e };
         let wait = if timeout == 0 { DEFAULT_CALL_TIMEOUT } else { Duration::from_millis(u64::from(timeout)).min(MAX_CALL_TIMEOUT) };
         let to = crate::bus::client::Target { destination: dest, path, interface: iface, member };
-        match link.call(&to, args, wait, &|| self.bus_stop()) {
+        // Activation: only a program outside packages starts a provider.
+        let may_activate = !to.destination.starts_with(':') && self.shared.bus.lock_or_recover().policy.is_none()
+            && !super::inherit::guest_read_only();
+        let mut deadline = None;
+        let outcome = loop {
+            let o = link.call(&to, args.clone(), wait, &|| self.bus_stop());
+            if o != Outcome::Done(crate::bus::proto::DONE_NO_SUCH_NAME) || !may_activate { break o; }
+            let until = match deadline {
+                Some(d) => d,
+                None => match self.bus_provider(&to.destination) {
+                    Some(p) if self.bus_activate(&p) => *deadline.insert(std::time::Instant::now() + ACTIVATION_TIMEOUT),
+                    _ => break o,
+                },
+            };
+            if std::time::Instant::now() >= until || self.bus_stop() { break o; }
+            std::thread::sleep(ACTIVATION_POLL);
+        };
+        match outcome {
             Outcome::Answer(d) if d.kind == Kind::Reply => {
                 if p_result != 0 && let Err(e) = self.bus_decode_any(&d.args, p_result) { return e; }
                 NO_ERROR
@@ -652,6 +735,18 @@ mod tests {
             l.guest_write::<u32>(value, bad).unwrap();
             assert_eq!(l.bus_encode_any(any), Err(ERROR_INVALID_PARAMETER), "{bad}");
         }
+    }
+
+    /// Activation (step 5): the Shell provides its services; a package
+    /// provides what its manifest says, found by its file name.
+    #[test]
+    fn providers_are_the_shell_or_a_package() {
+        assert!(is_package_file("CALC.WAP") && is_package_file("calc.wap") && !is_package_file(".wap") && !is_package_file("CALC.EXE"));
+        assert!(!is_package_file("é.wa"));
+        let l = Loader::new_mock();
+        assert_eq!(l.bus_provider("org.warpine.Shell").as_deref(), Some(super::super::pmwp_objects::SHELL_PROGRAM));
+        assert_eq!(l.bus_provider("org.warpine.Notifications").as_deref(), Some(super::super::pmwp_objects::SHELL_PROGRAM));
+        assert_eq!(l.bus_provider("org.warpine.Settings"), None, "the desktop server's: never started for a call");
     }
 
     #[test]
