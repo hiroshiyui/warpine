@@ -40,7 +40,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test",
+    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "som_bus_test",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -4202,6 +4202,44 @@ fn som_interface_repository_built_by_gcc_and_clang_runs() {
             .output().expect("run warpine");
         let text = String::from_utf8_lossy(&out.stdout);
         assert!(!text.contains("FAIL") && text.contains("som_ir_test: loops done 4/4"), "{compiler}:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    }
+}
+
+/// som_bus_test (ADR-0166, step 3): an IDL interface over the bus through
+/// the proxies and skeleton `somidl -s bus` writes, from GCC and clang: a
+/// service object in a second process, a long, a struct with a string
+/// and a sequence, a struct result, an enum, an exception, a `nobus`
+/// method, arguments of the wrong type, and a signal into an object of
+/// the caller's.
+#[test]
+fn som_interfaces_cross_the_bus_through_somidl_bindings() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping som_bus_test with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link")),
+                    format!("SOMIDL={}", env!("CARGO_BIN_EXE_somidl"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/som_bus_test"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("som_bus_test.exe"))
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", dir.path())
+            .env("XDG_STATE_HOME", dir.path())
+            .env("XDG_RUNTIME_DIR", dir.path())
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let text = String::from_utf8_lossy(&out.stdout);
+        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
+        assert!(text.contains("som_bus_test: done 13/13"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

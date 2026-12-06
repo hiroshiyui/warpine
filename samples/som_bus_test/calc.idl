@@ -1,0 +1,41 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// calc.idl - an interface carried over the session's message bus
+// (ADR-0166, step 3): somidl -s bus writes calc_bus.h, its proxies,
+// signal senders and skeleton. In module example, its bus name is
+// example.Calc.
+#include <somobj.idl>
+
+module example {
+    struct Point {
+        long x;
+        string name;
+        sequence<short> tags;
+    };
+    enum Colour { red, green, blue };
+
+    interface Calc : SOMObject
+    {
+        exception Refused { long code; };
+
+        long Twice(in long n);
+        string Describe(in Point p);
+        // "<name>: x=<x>, <n> tags", the caller's to free.
+        Point Make(in string name, in Colour c);
+        // A point named name, its x the colour, two tags.
+        void Fail() raises(Refused);
+        void Quit();
+        oneway void Bye(in string text);
+        // The signal the service sends before it ends.
+        long Local(out long n);
+        // Not on the bus: it has an out parameter.
+
+#ifdef __SOMIDL__
+        implementation {
+            releaseorder: Twice, Describe, Make, Fail, Quit, Bye, Local;
+            functionprefix = calc_;
+            Local: nobus;
+        };
+#endif
+    };
+};

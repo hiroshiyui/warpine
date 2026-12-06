@@ -9,7 +9,8 @@
 // writes bindings for the interfaces of that file (`-s`, default h,ih):
 // h / xh (C / C++ usage), ih / xih (implementation), c / xc (a template,
 // written only when the file does not exist yet) and def (a class
-// library's exports), into -o's directory (default: the current one),
+// library's exports), bus (`<stem>_bus.h`: proxies, signal senders and a
+// skeleton over the session's message bus, ADR-0166), into -o's directory (default: the current one),
 // and ir, the Interface Repository (ADR-0145): `-u` adds it to the
 // emitters. It updates the last file of SOMIR's `;`-separated list, or
 // som.ir in the current directory, creating it when it is not there.
@@ -324,6 +325,59 @@ mod tests {
         \x20 };\n\
         };\n\
         interface Kid : Counter { implementation { add: override; }; };\n";
+
+    const CALC: &str = "#include <somobj.idl>\n\
+        module example {\n\
+        \x20 struct Point { long x; string name; sequence<short> tags; };\n\
+        \x20 enum Colour { red, green };\n\
+        \x20 interface Calc : SOMObject {\n\
+        \x20   long Twice(in long n);\n\
+        \x20   Point Make(in string name, in Colour c);\n\
+        \x20   void Quit();\n\
+        \x20   oneway void Bye(in string text);\n\
+        \x20   void Peek(out long n);\n\
+        \x20   implementation { Peek: nobus; };\n\
+        \x20 };\n\
+        };\n";
+
+    /// `-s bus` (ADR-0166, step 3): the interface's bus name from its
+    /// module, proxies for calls, an emitter and a subscription for a
+    /// oneway operation, a skeleton dispatching both, TypeCodes for
+    /// structs, sequences and enums; a nobus method left out.
+    #[test]
+    fn bus_bindings_carry_an_interface() {
+        let out = emit(CALC, &["bus"]).unwrap_or_else(|e| panic!("{e}")).remove(0);
+        assert_eq!(out.name, "t_bus.h");
+        let b = out.text;
+        assert!(b.contains("#define example_Calc_BUS_INTERFACE \"example.Calc\""), "{b}");
+        assert!(b.contains("APIRET example_Calc_BusCall_Twice( HBUS hbus, PCSZ pszDestination, PCSZ pszPath, ULONG ulTimeout, long n, long *pResult )"), "{b}");
+        assert!(b.contains("TypeCodeNew( tk_struct, \"Point\", \"x\", TC_long, \"name\", TC_string, \"tags\", TypeCodeNew( tk_sequence, TC_short, 0L ), NULL )"), "{b}");
+        assert!(b.contains("TypeCodeNew( tk_enum, \"Colour\", \"red\", \"green\", NULL )"), "{b}");
+        assert!(b.contains("APIRET example_Calc_BusCall_Quit( HBUS hbus, PCSZ pszDestination, PCSZ pszPath, ULONG ulTimeout )"), "{b}");
+        assert!(b.contains("APIRET example_Calc_BusEmit_Bye( HBUS hbus, PCSZ pszPath, string text )"), "{b}");
+        assert!(!b.contains("BusCall_Bye") && !b.contains("Peek"), "{b}");
+        assert!(b.contains("example_Calc_BusSubscribe"), "{b}");
+        assert!(b.contains("} else if( !call && strcmp( pMsg->szMember, \"Bye\" ) == 0 ) {"), "{b}");
+        assert!(b.contains("example_Calc_Twice( somSelf, &ev, in->n )"), "{b}");
+        assert!(b.contains("#include \"t.h\""), "{b}");
+    }
+
+    /// What does not travel on the bus is refused, with a way out named.
+    #[test]
+    fn bus_bindings_refuse_what_cannot_travel() {
+        let err = |body: &str| emit(&format!("#include <somobj.idl>\nmodule m {{ interface I : SOMObject {{ {body} }}; }};\n"), &["bus"])
+            .err().unwrap_or_default();
+        assert!(err("void f(out long n);").contains("only in parameters travel on the bus (or mark it nobus)"));
+        assert!(err("void f(in any a);").contains("any does not travel"));
+        assert!(err("void f(in SOMObject o);").contains("does not travel on the bus"));
+        assert!(err("typedef long Four[4]; void f(in Four a);").contains("does not travel on the bus"));
+        assert!(err("void f(out long n); implementation { f: nobus; };").is_empty());
+        // An interface outside modules needs a bus name of two parts.
+        let plain = emit("#include <somobj.idl>\ninterface I : SOMObject { void f(); };\n", &["bus"]).err().unwrap_or_default();
+        assert!(plain.contains("businterface"), "{plain}");
+        assert!(emit("#include <somobj.idl>\ninterface I : SOMObject { void f(); implementation { businterface = \"org.example.I\"; }; };\n", &["bus"]).is_ok());
+        assert!(emit("#include <somobj.idl>\ninterface I : SOMObject { void f(); implementation { businterface = \"a.b\\\"c\"; }; };\n", &["bus"]).is_err());
+    }
 
     /// A class derived from WPObject (ADR-0129): its parent's usage
     /// bindings included by the parent's filestem, and an interface only

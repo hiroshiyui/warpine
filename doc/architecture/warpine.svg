@@ -710,10 +710,10 @@
 <text xml:space="preserve" text-anchor="start" x="2975.75" y="-71.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/lx_link.rs, bin/os2rc.rs, bin/os2msg.rs</text>
 <text xml:space="preserve" text-anchor="start" x="2984.75" y="-63.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/somidl.rs, cpp.rs, somidl/mod.rs</text>
 <text xml:space="preserve" text-anchor="start" x="2965.25" y="-55.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/ast.rs, somidl/parser.rs, somidl/dump.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2970.12" y="-47.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/emit_c.rs, somidl/ir.rs, bin/gen_api.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2963.38" y="-39.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_arch.rs, bin/gen_compat.rs, bin/wap.rs</text>
-<text xml:space="preserve" text-anchor="start" x="2975.38" y="-31.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/mod.rs, wap/zip.rs, wap/manifest.rs</text>
-<text xml:space="preserve" text-anchor="start" x="3000.5" y="-23.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/imports.rs, wap/sig.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2959.25" y="-47.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">somidl/emit_c.rs, somidl/emit_c/bus.rs, somidl/ir.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2956.62" y="-39.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/gen_api.rs, bin/gen_arch.rs, bin/gen_compat.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2985.12" y="-31.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">bin/wap.rs, wap/mod.rs, wap/zip.rs</text>
+<text xml:space="preserve" text-anchor="start" x="2970.12" y="-23.16" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">wap/manifest.rs, wap/imports.rs, wap/sig.rs</text>
 </g>
 </g>
 </svg>

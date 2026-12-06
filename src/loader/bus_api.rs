@@ -260,10 +260,12 @@ impl super::Loader {
             Type::Char | Type::Octet => w.u8(self.guest_read::<u8>(at).ok_or(bad)?),
             Type::Short | Type::UShort => w.u16(self.guest_read::<u16>(at).ok_or(bad)?),
             Type::Long | Type::ULong | Type::Float => w.u32(self.guest_read::<u32>(at).ok_or(bad)?),
+            // SOM's C mapping numbers an enum's values from 1 (somidl's
+            // bindings), CDR from 0.
             Type::Enum(_, members) => {
                 let v = self.guest_read::<u32>(at).ok_or(bad)?;
-                if v as usize >= members.len() { return Err(bad); }
-                w.u32(v);
+                if v == 0 || v as usize > members.len() { return Err(bad); }
+                w.u32(v - 1);
             }
             Type::Double => {
                 let lo = self.guest_read::<u32>(at).ok_or(bad)?;
@@ -361,7 +363,9 @@ impl super::Loader {
             Type::Void => {}
             Type::Boolean | Type::Char | Type::Octet => { self.guest_write::<u8>(at, r.u8()?)?; }
             Type::Short | Type::UShort => { self.guest_write::<u16>(at, r.u16()?)?; }
-            Type::Long | Type::ULong | Type::Float | Type::Enum(..) => { self.guest_write::<u32>(at, r.u32()?)?; }
+            Type::Long | Type::ULong | Type::Float => { self.guest_write::<u32>(at, r.u32()?)?; }
+            // Checked below the member count already; from 1 in C.
+            Type::Enum(..) => { self.guest_write::<u32>(at, r.u32()?.wrapping_add(1))?; }
             Type::Double => {
                 let v = r.u64()?;
                 self.guest_write::<u32>(at, v as u32)?;
@@ -624,6 +628,28 @@ mod tests {
         l.guest_write::<u32>(any, 0x1234).unwrap();
         assert_eq!(l.bus_encode_any(any), Err(ERROR_INVALID_PARAMETER));
         assert_eq!(l.bus_encode_any(0), Ok(Args::none()));
+    }
+
+    /// An enum is numbered from 1 in C (SOM's mapping), from 0 on the
+    /// bus: 0 and values past the last are refused.
+    #[test]
+    fn enums_count_from_one_in_c() {
+        let l = Loader::new_mock();
+        let t = Type::Enum("Colour".into(), vec!["red".into(), "green".into(), "blue".into()]);
+        let tc = l.bus_typecode(&t).expect("a TypeCode");
+        let (value, any, out) = (0x5000, 0x5100, 0x5200);
+        l.guest_write::<u32>(any, tc).unwrap();
+        l.guest_write::<u32>(any + 4, value).unwrap();
+        l.guest_write::<u32>(value, 3).unwrap();
+        let args = l.bus_encode_any(any).expect("blue");
+        assert_eq!(args.body, 2u32.to_le_bytes());
+        l.bus_decode_any(&args, out).expect("decoded");
+        assert_eq!(l.guest_read::<u32>(l.guest_read::<u32>(out + 4).unwrap()), Some(3));
+        assert_eq!(l.wrp_bus_free_any(out), NO_ERROR);
+        for bad in [0, 4] {
+            l.guest_write::<u32>(value, bad).unwrap();
+            assert_eq!(l.bus_encode_any(any), Err(ERROR_INVALID_PARAMETER), "{bad}");
+        }
     }
 
     #[test]
