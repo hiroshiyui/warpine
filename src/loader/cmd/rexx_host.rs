@@ -74,7 +74,7 @@ impl Host for ShellHost<'_> {
         let (_, script, os2) = self.shell.find_program_with_name(&name)?;
         if !script { return None; }
         // Through its drive: one in a package too (ADR-0165 addendum).
-        let source = self.shell.shared.drive_mgr.lock_or_recover().read_whole_file(&os2, MAX_REXX_SOURCE as usize).ok()?;
+        let source = crate::loader::vfs::read_whole_file_unlocked(&self.shell.shared.drive_mgr, &os2, MAX_REXX_SOURCE as usize).ok()?;
         is_rexx(&source).then(|| (source, cp_encode(&os2, self.codepage)))
     }
 

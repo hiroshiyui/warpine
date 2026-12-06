@@ -112,7 +112,7 @@ impl CmdShell {
                     continue;
                 }
                 if show { self.writeln(file); }
-                match self.shared.drive_mgr.lock_or_recover().copy_file(file, &target) {
+                match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, file, &target) {
                     Ok(()) => copied += 1,
                     Err(e) => self.error(&format!("Cannot copy {file} to {target}: {e:?}")),
                 }

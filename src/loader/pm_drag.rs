@@ -1141,8 +1141,7 @@ impl Loader {
                 let _ = self.shared.drive_mgr.lock_or_recover().delete_file(&dst);
             }
             let rc = if op == DO_MOVE { self.move_named(&src, &dst) } else {
-                let dm = self.shared.drive_mgr.lock_or_recover();
-                dm.copy_file(&src, &dst).err().map_or(NO_ERROR, |e| e.0)
+                crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &src, &dst).err().map_or(NO_ERROR, |e| e.0)
             };
             let hstr = self.hstr_add(tid, dst.as_bytes()).unwrap_or(0);
             if rc == NO_ERROR {

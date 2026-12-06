@@ -455,7 +455,7 @@ impl CmdShell {
             // Through its drive, so a file in a package reads too (ADR-0165
             // addendum); bounded: the program reads it from memory (code
             // review 2026-12-04: `< big.dat` was read whole, however large).
-            let content = self.shared.drive_mgr.lock_or_recover().read_whole_file(path, MAX_INPUT_FILE as usize);
+            let content = crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, path, MAX_INPUT_FILE as usize);
             match content {
                 Ok(bytes) => Some(InputSource::Data(bytes.into())),
                 Err(super::vfs::Os2Error::FILE_NOT_FOUND | super::vfs::Os2Error::PATH_NOT_FOUND) => {

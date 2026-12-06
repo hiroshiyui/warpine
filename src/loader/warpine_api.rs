@@ -181,7 +181,7 @@ impl super::Loader {
     fn read_package(&self, psz: u32) -> Result<Vec<u8>, u32> {
         let name = self.guest_cstr(psz, super::pm_filedlg::CCHMAXPATH).ok_or(ERROR_INVALID_PARAMETER)?;
         let path = super::codepage::cp_decode(&name, self.process_codepage());
-        self.shared.drive_mgr.lock_or_recover().read_whole_file(&path, MAX_INFO_PACKAGE).map_err(|e| e.0)
+        crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &path, MAX_INFO_PACKAGE).map_err(|e| e.0)
     }
 
     /// `WrpLoadPackageIcon(PCSZ pszPackage, ULONG cx)` (WARPINE.13,

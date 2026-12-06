@@ -66,7 +66,7 @@ impl CmdShell {
         if self.depth >= MAX_SCRIPT_DEPTH {
             return failed(self, "Too many scripts running inside one another.");
         }
-        let read = self.shared.drive_mgr.lock_or_recover().read_whole_file(os2, MAX_SCRIPT_BYTES as usize);
+        let read = crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, os2, MAX_SCRIPT_BYTES as usize);
         let bytes = match read {
             Ok(b) => b,
             Err(crate::loader::vfs::Os2Error::NOT_ENOUGH_MEMORY) => return failed(self, "The script is too large."),

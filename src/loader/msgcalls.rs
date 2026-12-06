@@ -212,7 +212,7 @@ impl super::Loader {
         }
         // Through the drive: a host folder, or a package's (ADR-0165).
         candidates.into_iter().find_map(|c| {
-            self.shared.drive_mgr.lock_or_recover().read_whole_file(&c, super::msgfile::MAX_FILE).ok()
+            crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &c, super::msgfile::MAX_FILE).ok()
         })
     }
 

@@ -31,7 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
-- **A thread's file I/O no longer holds up its process's other threads** (ADR-0168, step 1): `DosRead`, `DosWrite`, `DosSetFilePtr`, `DosSetFileSize`, `DosResetBuffer` and REXX's streams ran under the drive manager's lock, so one thread reading a slow file (a FIFO, a large read) stopped every other thread's opens, reads and queries. The I/O now runs after the lock; a handle closed during its own read keeps its number until the read ends. Sample: `samples/file_thread_test`.
+- **A thread's file I/O no longer holds up its process's other threads** (ADR-0168, step 1): `DosRead`, `DosWrite`, `DosSetFilePtr`, `DosSetFileSize`, `DosResetBuffer` and REXX's streams ran under the drive manager's lock, so one thread reading a slow file (a FIFO, a large read) stopped every other thread's opens, reads and queries. The I/O now runs after the lock; a handle closed during its own read keeps its number until the read ends. Whole-file copies and reads go the same way: `DosCopy`, a file dropped from the host, CMD's `COPY` and `XCOPY`, `< file`, scripts, REXX sources, help libraries, message files and DLLs read through the drives no longer hold the lock while they copy or read. Sample: `samples/file_thread_test`.
 
 - **Code review of the whole tree, 2026-12-06:**
   - guest addresses built from a pointer, an offset and an index (`pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE`, a 16-bit frame's buffer, SOM's tables, `DosSubAllocMem` pools, REXX exits, 114 places in all) now wrap as the simple ones do, so a hostile pointer near 4 GB fails the access instead of ending a debug build;

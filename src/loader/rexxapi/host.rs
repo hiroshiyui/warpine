@@ -364,10 +364,9 @@ impl Host for ApiHost {
             // Through its drive: a routine in a package too (ADR-0165
             // addendum).
             let source = {
-                let dm = self.loader.shared.drive_mgr.lock_or_recover();
                 let path = cp_decode(&os2, self.codepage);
-                if !dm.is_file_path(&path) { continue; }
-                dm.read_whole_file(&path, MAX_ROUTINE as usize).ok()?
+                if !self.loader.shared.drive_mgr.lock_or_recover().is_file_path(&path) { continue; }
+                crate::loader::vfs::read_whole_file_unlocked(&self.loader.shared.drive_mgr, &path, MAX_ROUTINE as usize).ok()?
             };
             let first = source.split(|&b| b == b'\n').next().unwrap_or_default();
             if !first.trim_ascii_start().starts_with(b"/*") { return None; }

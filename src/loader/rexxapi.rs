@@ -368,9 +368,8 @@ impl Loader {
             // Through its drive, so a script in a package is found too
             // (ADR-0165 addendum).
             let source = {
-                let dm = self.shared.drive_mgr.lock_or_recover();
-                if !dm.is_file_path(&os2) { continue; }
-                dm.read_whole_file(&os2, MAX_SOURCE).ok()?
+                if !self.shared.drive_mgr.lock_or_recover().is_file_path(&os2) { continue; }
+                crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &os2, MAX_SOURCE).ok()?
             };
             let full = files.full_name(&super::codepage::cp_encode(&os2, cp))?;
             return Some((source, full));

@@ -635,8 +635,8 @@ impl super::Loader {
     pub fn dos_copy(&self, psz_src: u32, psz_dst: u32, _option: u32) -> u32 {
         let src = self.read_guest_string(psz_src);
         let dst = self.read_guest_string(psz_dst);
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        match dm.copy_file(&src, &dst) {
+        // The copy runs without the drive manager's lock (ADR-0168).
+        match crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &src, &dst) {
             Ok(()) => NO_ERROR,
             Err(e) => e.0,
         }

@@ -530,6 +530,95 @@ impl IoTarget {
     pub fn set_size(&self, size: u64) -> VfsResult<()> { self.backend.set_file_size(self.handle, size) }
 }
 
+/// Read the whole file at `os2_path` (at most `max` bytes) holding `dm`
+/// only to look it up (ADR-0168, step 2).
+pub fn read_whole_file_unlocked(dm: &std::sync::Mutex<DriveManager>, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
+    use super::mutex_ext::MutexExt;
+    let plan = dm.lock_or_recover().read_plan(os2_path, max);
+    plan?.run()
+}
+
+/// Copy `src_path` to `dst_path` holding `dm` only for the checks
+/// (ADR-0168, step 2).
+pub fn copy_file_unlocked(dm: &std::sync::Mutex<DriveManager>, src_path: &str, dst_path: &str) -> VfsResult<()> {
+    use super::mutex_ext::MutexExt;
+    let plan = dm.lock_or_recover().copy_plan(src_path, dst_path);
+    plan?.run()
+}
+
+/// A copy checked under the drive manager's lock ([`DriveManager::copy_plan`]),
+/// made by [`CopyPlan::run`] after it, so the process's other threads keep
+/// their files meanwhile (ADR-0168, step 2).
+pub struct CopyPlan {
+    src: std::sync::Arc<dyn VfsBackend>,
+    dst: std::sync::Arc<dyn VfsBackend>,
+    rel_src: String,
+    rel_dst: String,
+    /// Between drives: the host files, from and to.
+    across: Option<(std::path::PathBuf, std::path::PathBuf)>,
+}
+
+impl CopyPlan {
+    pub fn run(self) -> VfsResult<()> {
+        let CopyPlan { src, dst, rel_src, rel_dst, across } = self;
+        match across {
+            None => src.copy(&rel_src, &rel_dst)?,
+            Some((from, to)) => {
+                if !from.is_file() { return Err(Os2Error::ACCESS_DENIED); }
+                std::fs::copy(&from, &to).map_err(|_| Os2Error::ACCESS_DENIED)?;
+            }
+        }
+        // The EAs and attributes go with the data (ADR-0091): the
+        // attributes without read-only first (the host copied the write
+        // bits; an EA needs them), then the EAs, then all attributes.
+        // What cannot be carried over is left (unverified).
+        let attrs = src.query_path_info(&rel_src, 1).map(|s| s.attributes).unwrap_or_default();
+        let only = |a: FileAttribute| FileStatus { attributes: a, ..FileStatus::default() };
+        let _ = dst.set_path_info(&rel_dst, 1, &only(FileAttribute(attrs.0 & !FileAttribute::READONLY.0)));
+        for ea in src.enum_ea(&rel_src).unwrap_or_default() {
+            let _ = dst.set_ea(&rel_dst, &ea);
+        }
+        let _ = dst.set_path_info(&rel_dst, 1, &only(attrs));
+        Ok(())
+    }
+}
+
+/// A whole file's read, looked up under the drive manager's lock
+/// ([`DriveManager::read_plan`]) and made by [`ReadPlan::run`] after it
+/// (ADR-0168, step 2): at most `max` bytes.
+pub struct ReadPlan {
+    backend: std::sync::Arc<dyn VfsBackend>,
+    rel: String,
+    max: usize,
+}
+
+impl ReadPlan {
+    pub fn run(self) -> VfsResult<Vec<u8>> {
+        let ReadPlan { backend, rel, max } = self;
+        // Too large by its stated size: refused before opening, which for a
+        // package's compressed entry means inflating it whole (code review
+        // 2026-12-06). The read below still holds the limit for a file
+        // that grows.
+        if backend.query_path_info(&rel, 1).is_ok_and(|st| st.file_size > max as u64) {
+            return Err(Os2Error::NOT_ENOUGH_MEMORY);
+        }
+        let (handle, _) = backend.open(&rel, OpenMode::ReadOnly, SharingMode::DenyNone,
+            OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
+        let mut data = Vec::new();
+        let mut buf = vec![0u8; 64 * 1024];
+        let result = loop {
+            match backend.read(handle, &mut buf) {
+                Ok(0) => break Ok(()),
+                Ok(n) if data.len() + n > max => break Err(Os2Error::NOT_ENOUGH_MEMORY),
+                Ok(n) => data.extend_from_slice(&buf[..n]),
+                Err(e) => break Err(e),
+            }
+        };
+        let _ = backend.close(handle);
+        result.map(|()| data)
+    }
+}
+
 /// An open directory search tracked by DriveManager.
 struct FindEntry {
     drive: u8,
@@ -1401,35 +1490,28 @@ impl DriveManager {
     /// drives both ends are resolved by their own backends, so neither
     /// leaves its drive.
     pub fn copy_file(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
+        self.copy_plan(src_path, dst_path)?.run()
+    }
+
+    /// [`Self::copy_file`]'s checks, made under this lock; the copy is
+    /// [`CopyPlan::run`], made after it (ADR-0168, step 2).
+    pub fn copy_plan(&self, src_path: &str, dst_path: &str) -> VfsResult<CopyPlan> {
         let (drive_src, rel_src) = self.resolve_path(src_path)?;
         let (drive_dst, rel_dst) = self.resolve_path(dst_path)?;
         self.check_guest_change_at(drive_dst, &rel_dst)?;
-        let (src, dst) = (self.backend(drive_src)?, self.backend(drive_dst)?);
+        let src = self.drives[drive_src as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
+        let dst = self.drives[drive_dst as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
         let src_host = src.to_host_path(&rel_src);
         let dst_host = dst.to_host_path(&rel_dst);
         if let (Some(a), Some(b)) = (&src_host, &dst_host) && a == b {
             return Err(Os2Error::ACCESS_DENIED);
         }
-        if drive_src == drive_dst {
-            src.copy(&rel_src, &rel_dst)?;
-        } else {
+        let across = if drive_src == drive_dst { None } else {
             let src_host = src_host.ok_or(Os2Error::FILE_NOT_FOUND)?;
-            if !src_host.is_file() { return Err(Os2Error::ACCESS_DENIED); }
             let dst_host = dst.to_host_path_for_create(&rel_dst).ok_or(Os2Error::PATH_NOT_FOUND)?;
-            std::fs::copy(&src_host, &dst_host).map_err(|_| Os2Error::ACCESS_DENIED)?;
-        }
-        // The EAs and attributes go with the data (ADR-0091): the
-        // attributes without read-only first (the host copied the write
-        // bits; an EA needs them), then the EAs, then all attributes.
-        // What cannot be carried over is left (unverified).
-        let attrs = src.query_path_info(&rel_src, 1).map(|s| s.attributes).unwrap_or_default();
-        let only = |a: FileAttribute| FileStatus { attributes: a, ..FileStatus::default() };
-        let _ = dst.set_path_info(&rel_dst, 1, &only(FileAttribute(attrs.0 & !FileAttribute::READONLY.0)));
-        for ea in src.enum_ea(&rel_src).unwrap_or_default() {
-            let _ = dst.set_ea(&rel_dst, &ea);
-        }
-        let _ = dst.set_path_info(&rel_dst, 1, &only(attrs));
-        Ok(())
+            Some((src_host, dst_host))
+        };
+        Ok(CopyPlan { src, dst, rel_src, rel_dst, across })
     }
 
     // ── Metadata ──
@@ -1450,29 +1532,15 @@ impl DriveManager {
     /// is taken, so the process's handle limit does not apply. A file over
     /// `max` bytes is refused with `ERROR_NOT_ENOUGH_MEMORY`.
     pub fn read_whole_file(&self, os2_path: &str, max: usize) -> VfsResult<Vec<u8>> {
+        self.read_plan(os2_path, max)?.run()
+    }
+
+    /// [`Self::read_whole_file`]'s lookup, made under this lock; the read
+    /// is [`ReadPlan::run`], made after it (ADR-0168, step 2).
+    pub fn read_plan(&self, os2_path: &str, max: usize) -> VfsResult<ReadPlan> {
         let (drive, rel) = self.resolve_path(os2_path)?;
-        let backend = self.backend(drive)?;
-        // Too large by its stated size: refused before opening, which for a
-        // package's compressed entry means inflating it whole (code review
-        // 2026-12-06). The read below still holds the limit for a file
-        // that grows.
-        if backend.query_path_info(&rel, 1).is_ok_and(|st| st.file_size > max as u64) {
-            return Err(Os2Error::NOT_ENOUGH_MEMORY);
-        }
-        let (handle, _) = backend.open(&rel, OpenMode::ReadOnly, SharingMode::DenyNone,
-            OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
-        let mut data = Vec::new();
-        let mut buf = vec![0u8; 64 * 1024];
-        let result = loop {
-            match backend.read(handle, &mut buf) {
-                Ok(0) => break Ok(()),
-                Ok(n) if data.len() + n > max => break Err(Os2Error::NOT_ENOUGH_MEMORY),
-                Ok(n) => data.extend_from_slice(&buf[..n]),
-                Err(e) => break Err(e),
-            }
-        };
-        let _ = backend.close(handle);
-        result.map(|()| data)
+        let backend = self.drives[drive as usize].clone().ok_or(Os2Error::INVALID_DRIVE)?;
+        Ok(ReadPlan { backend, rel, max })
     }
 
     /// Query file status by open handle.
@@ -1793,7 +1861,12 @@ mod tests {
         fn delete_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn delete(&self, _path: &str) -> VfsResult<()> { Ok(()) }
         fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Ok(()) }
-        fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> { Ok(()) }
+        /// Waits for the test as `read` does.
+        fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> {
+            let _ = self.entered.send(());
+            let _ = self.gate.lock().unwrap().recv();
+            Ok(())
+        }
         /// Every path is a directory (so `set_current_dir` takes any).
         fn query_path_info(&self, _path: &str, _level: u32) -> VfsResult<FileStatus> {
             Ok(FileStatus {
@@ -1824,6 +1897,34 @@ mod tests {
         fn fs_name(&self) -> &str { "HPFS" }
         fn set_file_locks(&self, _handle: VfsFileHandle, _unlock: &[FileLockRange],
                           _lock: &[FileLockRange], _shared: bool) -> VfsResult<()> { Ok(()) }
+    }
+
+    /// ADR-0168, step 2: a whole file's read and a copy run without the
+    /// drive manager's lock (`DosCopy`, a dropped file, `< file`, scripts).
+    #[test]
+    fn whole_reads_and_copies_run_outside_the_drive_managers_lock() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel::<()>();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(GateBackend { entered: entered_tx, gate: Mutex::new(gate), next: 1.into() }));
+        let dm = Arc::new(Mutex::new(dm));
+        let copier = {
+            let dm = dm.clone();
+            std::thread::spawn(move || copy_file_unlocked(&dm, "C:\\A.DAT", "C:\\B.DAT"))
+        };
+        entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the copy started");
+        assert!(dm.try_lock().is_ok(), "the drive manager is free during the copy");
+        release.send(()).unwrap();
+        assert_eq!(copier.join().unwrap(), Ok(()));
+        let reader = {
+            let dm = dm.clone();
+            std::thread::spawn(move || read_whole_file_unlocked(&dm, "C:\\A.DAT", 1))
+        };
+        entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the read started");
+        assert!(dm.try_lock().is_ok(), "the drive manager is free during the read");
+        drop(release);   // every read now returns at once: one byte too many
+        assert_eq!(reader.join().unwrap(), Err(Os2Error::NOT_ENOUGH_MEMORY), "the bound still holds");
     }
 
     /// ADR-0168: a read runs without the drive manager's lock, so while

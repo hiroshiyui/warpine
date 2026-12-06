@@ -299,7 +299,7 @@ impl CmdShell {
                 }
             }
             self.writeln(&path);
-            let result = self.shared.drive_mgr.lock_or_recover().copy_file(&path, &dest);
+            let result = crate::loader::vfs::copy_file_unlocked(&self.shared.drive_mgr, &path, &dest);
             match result {
                 Ok(()) => {
                     *copied += 1;

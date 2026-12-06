@@ -1,6 +1,6 @@
 # ADR-0168: File I/O outside the drive manager's lock
 
-- **Status:** Accepted (2026-12-06)
+- **Status:** Accepted (2026-12-06; implemented the same day, addenda below)
 - **Date:** 2026-12-06
 - **Amends:** ADR-0009 (the virtual file system: drives mapped to backends)
 - **Sources:** the Control Program Reference on `DosRead` / `DosWrite` / `DosSetFilePtr` (a file handle is the process's, shared by its threads, with one file pointer; OS/2 does not serialize threads' reads and writes on a handle for them), public; the code review of 2026-12-06 (`doc/TODOs.md`).
@@ -57,3 +57,11 @@ So one thread's long read stalls every other thread of the process that opens, c
 - **`HostDirBackend`** keeps open files as `Arc<OpenFileState>` (`open_file` clones one under the map's lock); read, write, seek, flush, size and the file-info calls run on `&File` after it. **`PackageBackend`** (in memory) copies under its map's lock: a memory copy, no host I/O, so it stays.
 - **Step 3 needs no own work:** the 16-bit file calls (`ne_file16.rs`) reach the same `dos_read` / `dos_write` / `dos_set_file_ptr`. Left for step 2: `DosCopy`, a dropped file's copy and `< file`.
 - **Tests:** `file_io_runs_outside_the_drive_managers_lock` (a backend whose read waits: the table is free, another file opens, the waiting handle is closed and its number not given again until the read ends, the read finishes on its own target); `samples/file_thread_test` with `a_threads_slow_read_holds_up_no_other_file_call` (GCC and clang: a thread waits in `DosRead` on a host FIFO fed 3 s later while the other thread creates, writes, reads, queries and deletes a file; with the old `DosRead` its timing check fails).
+
+## Addendum (2026-12-06): step 2, as implemented
+
+- **Plans in place of chunks:** a whole copy or read is checked under the lock and made after it, in one go. `DriveManager::copy_plan` resolves both paths, checks the destination (`check_guest_change_at`), refuses a copy onto itself and, between drives, finds the host files; `CopyPlan::run` copies (the backend's own copy on one drive, the host's between drives) and carries the attributes and EAs over. `DriveManager::read_plan` resolves the path; `ReadPlan::run` keeps the size bound (refused by its stated size, then while it reads). `copy_file` and `read_whole_file` are plan-and-run under the lock still, for callers that hold it; `vfs::copy_file_unlocked` and `read_whole_file_unlocked` take it for the plan only.
+- **Why not chunks** (decision 6): with nothing held between the plan and the copy, a chunked copy through handles adds only re-checks; the copy runs whole outside the lock instead, and the handle questions of decision 6 do not arise.
+- **Through them:** `DosCopy`, a file dropped from the host (`pm_drag.rs`), CMD's `COPY` and `XCOPY`, `< file`, CMD scripts, REXX sources and external routines, help libraries, message files, `WrpQueryPackageInfo`'s package, and DLLs read through the drives (`lx_loader::ModuleFile::Drive`).
+- **Step 3** needed no work of its own (step 1's addendum): the 16-bit calls reach the same functions.
+- **Tests:** `whole_reads_and_copies_run_outside_the_drive_managers_lock` (a backend whose copy and read wait: the drive manager is free meanwhile; the read's bound still holds). No sample of its own: the step-1 sample covers a thread's I/O beside another's; a copy that waits on a host FIFO is not portable to the backends' own copy.

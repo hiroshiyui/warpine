@@ -41,7 +41,7 @@ impl ModuleFile {
         match self {
             ModuleFile::Host(p) => Ok(Box::new(File::open(p)?)),
             ModuleFile::Drive(p) => {
-                let data = shared.drive_mgr.lock_or_recover().read_whole_file(p, MAX_DRIVE_MODULE)
+                let data = crate::loader::vfs::read_whole_file_unlocked(&shared.drive_mgr, p, MAX_DRIVE_MODULE)
                     .map_err(|e| io::Error::new(io::ErrorKind::NotFound, format!("{p}: {e}")))?;
                 Ok(Box::new(io::Cursor::new(data)))
             }

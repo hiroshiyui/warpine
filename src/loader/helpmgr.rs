@@ -453,7 +453,7 @@ impl super::Loader {
         // most the limit: a larger file, or one that grew past it while
         // read, is refused, not read whole (code review 2026-12-04).
         let on_drive = candidates.into_iter().find_map(|c| {
-            self.shared.drive_mgr.lock_or_recover().read_whole_file(&c, MAX_LIBRARY_BYTES as usize).ok()
+            crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, &c, MAX_LIBRARY_BYTES as usize).ok()
         });
         match on_drive {
             Some(data) => Some(data.into()),
