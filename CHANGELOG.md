@@ -31,6 +31,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A thread's file I/O no longer holds up its process's other threads** (ADR-0168, step 1): `DosRead`, `DosWrite`, `DosSetFilePtr`, `DosSetFileSize`, `DosResetBuffer` and REXX's streams ran under the drive manager's lock, so one thread reading a slow file (a FIFO, a large read) stopped every other thread's opens, reads and queries. The I/O now runs after the lock; a handle closed during its own read keeps its number until the read ends. Sample: `samples/file_thread_test`.
+
 - **Code review of the whole tree, 2026-12-06:**
   - guest addresses built from a pointer, an offset and an index (`pdinfo + DRAGINFO_SIZE + i * DRAGITEM_SIZE`, a 16-bit frame's buffer, SOM's tables, `DosSubAllocMem` pools, REXX exits, 114 places in all) now wrap as the simple ones do, so a hostile pointer near 4 GB fails the access instead of ending a debug build;
   - the longest handlers on the hot paths are split, with no change in behaviour: the PM desktop's SDL event handler (469 lines) into window, pointer-motion, button-down and button-up handlers, the container's message handler (401) into input, record, field, scrolling and view groups, and the compositor's frame into its holds, placement and damage;

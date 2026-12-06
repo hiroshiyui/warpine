@@ -53,20 +53,20 @@ impl VfsFiles<'_> {
             .map(|(h, _)| h).map_err(|e| e.0)
     }
 
+    // A stream's reads and writes run without the drive manager's lock
+    // (ADR-0168); the stream's handle is the interpreter's own.
     pub fn file_read(&self, handle: u32, pos: u64, buf: &mut [u8]) -> Result<usize, u32> {
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        if !dm.is_file(handle) { return Err(ERROR_INVALID_HANDLE); }
-        dm.seek_file(handle, pos as i64, SeekMode::Begin).map_err(|e| e.0)?;
-        dm.read_file(handle, buf).map_err(|e| e.0)
+        let target = self.shared.drive_mgr.lock_or_recover().io_target(handle).map_err(|e| e.0)?;
+        target.seek(pos as i64, SeekMode::Begin).map_err(|e| e.0)?;
+        target.read(buf).map_err(|e| e.0)
     }
 
     pub fn file_write(&self, handle: u32, pos: u64, data: &[u8]) -> Result<(), u32> {
-        let dm = self.shared.drive_mgr.lock_or_recover();
-        if !dm.is_file(handle) { return Err(ERROR_INVALID_HANDLE); }
-        dm.seek_file(handle, pos as i64, SeekMode::Begin).map_err(|e| e.0)?;
+        let target = self.shared.drive_mgr.lock_or_recover().io_target(handle).map_err(|e| e.0)?;
+        target.seek(pos as i64, SeekMode::Begin).map_err(|e| e.0)?;
         let mut done = 0;
         while done < data.len() {
-            match dm.write_file(handle, &data[done..]) {
+            match target.write(&data[done..]) {
                 Ok(0) => return Err(Os2Error::DISK_FULL.0),
                 Ok(n) => done += n,
                 Err(e) => return Err(e.0),

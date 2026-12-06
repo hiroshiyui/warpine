@@ -14,7 +14,7 @@ use std::collections::HashMap;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime};
 
@@ -534,7 +534,9 @@ fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
 /// the VfsBackend trait contract.
 pub struct HostDirBackend {
     root: PathBuf,
-    files: Mutex<HashMap<u64, OpenFileState>>,
+    /// Open files, each shared with the calls using it: a call takes its
+    /// `Arc` under the lock and does its I/O after (ADR-0168).
+    files: Mutex<HashMap<u64, Arc<OpenFileState>>>,
     finds: Mutex<HashMap<u64, FindState>>,
     sharing: Mutex<SharingTable>,
     dir_cache: DirCache,
@@ -547,6 +549,12 @@ pub struct HostDirBackend {
 }
 
 impl HostDirBackend {
+    /// Open file `handle`, shared: taken under the map's lock, used after
+    /// it (ADR-0168).
+    fn open_file(&self, handle: VfsFileHandle) -> VfsResult<Arc<OpenFileState>> {
+        self.files.lock().unwrap().get(&handle.0).cloned().ok_or(Os2Error::INVALID_HANDLE)
+    }
+
     /// Create a new HostDirBackend rooted at the given directory.
     /// The directory must exist. Detects kernel casefold and xattr support on init.
     pub fn new(root: PathBuf) -> VfsResult<Self> {
@@ -1027,7 +1035,7 @@ impl VfsBackend for HostDirBackend {
         if mode != OpenMode::ReadOnly || action == OpenAction::Replaced {
             self.mark_archived(&host_path);
         }
-        self.files.lock().unwrap().insert(handle_id, OpenFileState { file, host_path });
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path }));
         Ok((VfsFileHandle(handle_id), action))
     }
 
@@ -1038,45 +1046,41 @@ impl VfsBackend for HostDirBackend {
         Ok(())
     }
 
+    // The I/O below runs on the open file's `Arc`, after the map's lock
+    // (ADR-0168): `&File` reads, writes and seeks; the host file's one
+    // position is the handle's, shared by the process's threads as OS/2's.
     fn read(&self, handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
-        let mut files = self.files.lock().unwrap();
-        let entry = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let entry = self.open_file(handle)?;
         if !range_free_of_others_locks(&entry.file, buf.len(), false) {
             return Err(Os2Error::LOCK_VIOLATION);
         }
-        entry.file.read(buf).map_err(|e| Self::map_io_error(&e))
+        (&entry.file).read(buf).map_err(|e| Self::map_io_error(&e))
     }
 
     fn write(&self, handle: VfsFileHandle, buf: &[u8]) -> VfsResult<usize> {
-        let mut files = self.files.lock().unwrap();
-        let entry = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let entry = self.open_file(handle)?;
         if !range_free_of_others_locks(&entry.file, buf.len(), true) {
             return Err(Os2Error::LOCK_VIOLATION);
         }
-        entry.file.write(buf).map_err(|e| Self::map_io_error(&e))
+        (&entry.file).write(buf).map_err(|e| Self::map_io_error(&e))
     }
 
     fn seek(&self, handle: VfsFileHandle, offset: i64, mode: SeekMode) -> VfsResult<u64> {
-        let mut files = self.files.lock().unwrap();
-        let entry = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let entry = self.open_file(handle)?;
         let seek_from = match mode {
             SeekMode::Begin => SeekFrom::Start(offset as u64),
             SeekMode::Current => SeekFrom::Current(offset),
             SeekMode::End => SeekFrom::End(offset),
         };
-        entry.file.seek(seek_from).map_err(|e| Self::map_io_error(&e))
+        (&entry.file).seek(seek_from).map_err(|e| Self::map_io_error(&e))
     }
 
     fn set_file_size(&self, handle: VfsFileHandle, size: u64) -> VfsResult<()> {
-        let files = self.files.lock().unwrap();
-        let entry = files.get(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
-        entry.file.set_len(size).map_err(|e| Self::map_io_error(&e))
+        self.open_file(handle)?.file.set_len(size).map_err(|e| Self::map_io_error(&e))
     }
 
     fn flush(&self, handle: VfsFileHandle) -> VfsResult<()> {
-        let mut files = self.files.lock().unwrap();
-        let entry = files.get_mut(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
-        entry.file.flush().map_err(|e| Self::map_io_error(&e))
+        (&self.open_file(handle)?.file).flush().map_err(|e| Self::map_io_error(&e))
     }
 
     fn clone_host_file(&self, handle: VfsFileHandle) -> Option<File> {
@@ -1270,8 +1274,7 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn query_file_info(&self, handle: VfsFileHandle, _level: u32) -> VfsResult<FileStatus> {
-        let files = self.files.lock().unwrap();
-        let entry = files.get(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let entry = self.open_file(handle)?;
         let meta = entry.file.metadata().map_err(|e| Self::map_io_error(&e))?;
         Ok(self.status_at(&entry.host_path, &meta))
     }
@@ -1284,8 +1287,7 @@ impl VfsBackend for HostDirBackend {
         _level: u32,
         info: &FileStatus,
     ) -> VfsResult<()> {
-        let files = self.files.lock().unwrap();
-        let entry = files.get(&handle.0).ok_or(Os2Error::INVALID_HANDLE)?;
+        let entry = self.open_file(handle)?;
         if let Some(times) = requested_file_times(info) {
             entry.file.set_times(times).map_err(|e| Self::map_io_error(&e))?;
         }

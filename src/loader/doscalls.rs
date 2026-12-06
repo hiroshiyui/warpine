@@ -301,11 +301,15 @@ impl super::Loader {
                 Err(_) => ERROR_ACCESS_DENIED,
             }
         } else {
-            // VFS file handle
+            // VFS file handle: read without the drive manager's lock, so
+            // the process's other threads go on with their files (ADR-0168).
             if self.guest_slice_mut(buf_ptr, len as usize).is_none() { return ERROR_INVALID_PARAMETER; }
-            let dm = self.shared.drive_mgr.lock_or_recover();
+            let target = match self.shared.drive_mgr.lock_or_recover().io_target(hf) {
+                Ok(t) => t,
+                Err(e) => return e.0,
+            };
             let mut data = vec![0u8; len as usize];
-            match dm.read_file(hf, &mut data) {
+            match target.read(&mut data) {
                 Ok(n) => {
                     // A buffer the program may not write (read-only, not
                     // its own) fails the call, as for a pipe.
@@ -557,8 +561,9 @@ impl super::Loader {
                 })
             }
             Some(HandleTarget::File) => {
-                let dm = self.shared.drive_mgr.lock_or_recover();
-                dm.write_file(fd, data).map(|n| n as u32).map_err(|e| e.0)
+                // Without the drive manager's lock (ADR-0168).
+                let target = self.shared.drive_mgr.lock_or_recover().io_target(fd).map_err(|e| e.0)?;
+                target.write(data).map(|n| n as u32).map_err(|e| e.0)
             }
             None => Err(ERROR_INVALID_HANDLE),
         }
@@ -594,7 +599,8 @@ impl super::Loader {
             return (&*file).seek(pos).map_err(|_| ERROR_INVALID_FUNCTION);
         }
         let mode = SeekMode::from_raw(method).map_err(|e| e.0)?;
-        self.shared.drive_mgr.lock_or_recover().seek_file(hf, offset, mode).map_err(|e| e.0)
+        let target = self.shared.drive_mgr.lock_or_recover().io_target(hf).map_err(|e| e.0)?;
+        target.seek(offset, mode).map_err(|e| e.0)
     }
 
     /// DosSetFilePtr (ordinal 256): the new position to `*actual_ptr`.
@@ -631,7 +637,8 @@ impl super::Loader {
                 None => ERROR_INVALID_HANDLE,
             };
         }
-        match self.shared.drive_mgr.lock_or_recover().set_file_size(hf, new_size) {
+        let target = self.shared.drive_mgr.lock_or_recover().io_target(hf);
+        match target.and_then(|t| t.set_size(new_size)) {
             Ok(()) => NO_ERROR,
             Err(e) => e.0,
         }
@@ -892,7 +899,8 @@ impl super::Loader {
             // Console output is not buffered.
             0
         } else {
-            match self.shared.drive_mgr.lock_or_recover().flush_file(hf) {
+            let target = self.shared.drive_mgr.lock_or_recover().io_target(hf);
+            match target.and_then(|t| t.flush()) {
                 Ok(()) => 0,
                 Err(e) => e.0,
             }

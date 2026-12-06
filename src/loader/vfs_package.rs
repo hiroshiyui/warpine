@@ -541,13 +541,13 @@ pub fn mount_package(dm: &mut super::vfs::DriveManager, data: Vec<u8>, program: 
 
 /// A drive's backend with read-only folders mounted into its tree.
 pub struct MountedBackend {
-    base: Box<dyn VfsBackend>,
+    base: std::sync::Arc<dyn VfsBackend>,
     /// (folded mount point without slashes at either end, its backend).
     mounts: Vec<(String, Box<dyn VfsBackend>)>,
 }
 
 impl MountedBackend {
-    pub fn new(base: Box<dyn VfsBackend>) -> MountedBackend {
+    pub fn new(base: std::sync::Arc<dyn VfsBackend>) -> MountedBackend {
         MountedBackend { base, mounts: Vec::new() }
     }
 
@@ -815,7 +815,7 @@ mod tests {
         std::fs::create_dir_all(dir.path().join("WARPINE/PACKAGES/org.example.hello")).unwrap();
         std::fs::write(dir.path().join("OWN.TXT"), b"the drive's").unwrap();
         let base = super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap();
-        let mut m = MountedBackend::new(Box::new(base));
+        let mut m = MountedBackend::new(std::sync::Arc::new(base));
         m.mount("WARPINE/PACKAGES/org.example.hello", Box::new(PackageBackend::new(package()).unwrap()));
         assert_eq!(read_all(&m, "OWN.TXT").unwrap(), b"the drive's");
         assert_eq!(read_all(&m, "warpine/packages/ORG.EXAMPLE.HELLO/bin/hello.exe").unwrap(), b"MZ hello");

@@ -327,8 +327,13 @@ pub struct VfsFindHandle(pub(crate) u64);
 /// with backslashes already converted to forward slashes by the DriveManager.
 ///
 /// Backend implementations must use interior mutability (e.g., `Mutex`) for
-/// file state, since the DriveManager holds backends behind `SharedState`'s
-/// mutex and individual operations should not hold the DriveManager lock.
+/// file state. The DriveManager shares each backend (`Arc`): a file's reads,
+/// writes, seeks, flushes and size changes are called without the
+/// DriveManager's lock, from any of the process's threads at once
+/// (ADR-0168), so a backend keeps its own locks short too: no host I/O
+/// under a lock that another file's call needs (`HostDirBackend` shares
+/// each open file as an `Arc` and does the I/O after its map's lock), and
+/// no `SharedState` lock taken inside a backend.
 pub trait VfsBackend: Send + Sync {
     // ── File Operations ──
 
@@ -502,6 +507,27 @@ struct FileEntry {
     /// by `rename_file` (the calls by handle on extended attributes reach
     /// the file by it).
     rel_path: std::sync::Arc<str>,
+    /// This handle number's I/O in flight: each [`IoTarget`] holds a clone
+    /// (ADR-0168), so a number closed meanwhile stays reserved.
+    busy: std::sync::Arc<()>,
+}
+
+/// An open file's I/O, made without the drive manager's lock (ADR-0168):
+/// its backend and the backend's handle, taken under the lock by
+/// [`DriveManager::io_target`]. While it lives, the OS/2 handle number
+/// is not given to a new open, even if the handle is closed.
+pub struct IoTarget {
+    backend: std::sync::Arc<dyn VfsBackend>,
+    handle: VfsFileHandle,
+    _busy: std::sync::Arc<()>,
+}
+
+impl IoTarget {
+    pub fn read(&self, buf: &mut [u8]) -> VfsResult<usize> { self.backend.read(self.handle, buf) }
+    pub fn write(&self, buf: &[u8]) -> VfsResult<usize> { self.backend.write(self.handle, buf) }
+    pub fn seek(&self, offset: i64, mode: SeekMode) -> VfsResult<u64> { self.backend.seek(self.handle, offset, mode) }
+    pub fn flush(&self) -> VfsResult<()> { self.backend.flush(self.handle) }
+    pub fn set_size(&self, size: u64) -> VfsResult<()> { self.backend.set_file_size(self.handle, size) }
 }
 
 /// An open directory search tracked by DriveManager.
@@ -537,7 +563,8 @@ pub struct DriveConfig {
 /// (they continue to use HandleManager during the transition period,
 /// and will get their own mechanism in a future step).
 pub struct DriveManager {
-    drives: [Option<Box<dyn VfsBackend>>; 26],
+    /// Each drive's backend, shared with the I/O in flight on it (ADR-0168).
+    drives: [Option<std::sync::Arc<dyn VfsBackend>>; 26],
     /// Drive configurations (host path mappings). Stored separately from
     /// backends so configuration can be set before backends are created.
     drive_configs: [Option<DriveConfig>; 26],
@@ -553,6 +580,9 @@ pub struct DriveManager {
     /// Numbers the pipe table (`HandleManager`) holds: one handle space
     /// for files and pipes, as in OS/2.
     pipe_handles: HashSet<u32>,
+    /// Handle numbers closed while their I/O was in flight: not given
+    /// again until it ends (ADR-0168, decision 4).
+    closing: Vec<(u32, std::sync::Weak<()>)>,
     next_file_handle: u32,
     /// The most file handles the process may have (`DosSetMaxFH`,
     /// `DosSetRelMaxFH`); opening more is `TOO_MANY_OPEN_FILES`.
@@ -605,6 +635,7 @@ impl DriveManager {
             closed_std: [false; STD_HANDLES as usize],
             find_handles: HashMap::new(),
             pipe_handles: HashSet::new(),
+            closing: Vec::new(),
             next_file_handle: 3,
             max_file_handles: DEFAULT_MAX_FILE_HANDLES,
             current_disk: 2, // C:
@@ -745,7 +776,7 @@ impl DriveManager {
     /// Mount a backend on a drive letter (0=A, 1=B, ..., 25=Z).
     pub fn mount(&mut self, drive: u8, backend: Box<dyn VfsBackend>) {
         assert!(drive < 26, "Drive index must be 0-25");
-        self.drives[drive as usize] = Some(backend);
+        self.drives[drive as usize] = Some(std::sync::Arc::from(backend));
     }
 
     /// Mount the read-only volume `backend` (a package, ADR-0165) as the
@@ -760,7 +791,7 @@ impl DriveManager {
         let result = make_folders(base.as_ref(), point);
         let mut mounted = super::vfs_package::MountedBackend::new(base);
         if result.is_ok() { mounted.mount(point, backend); }
-        self.drives[drive as usize] = Some(Box::new(mounted));
+        self.drives[drive as usize] = Some(std::sync::Arc::new(mounted));
         result
     }
 
@@ -982,7 +1013,7 @@ impl DriveManager {
         let backend = self.drives[drive as usize].as_ref().ok_or(Os2Error::INVALID_DRIVE)?;
         let (vfs_handle, action) = backend.open(&rel_path, mode, sharing, flags, attributes)?;
         let os2_handle = self.alloc_handle();
-        self.file_handles.insert(os2_handle, FileEntry { drive, vfs_handle, rel_path: rel_path.into() });
+        self.file_handles.insert(os2_handle, FileEntry { drive, vfs_handle, rel_path: rel_path.into(), busy: std::sync::Arc::default() });
         self.file_refs.insert((drive, vfs_handle), 1);
         Ok((os2_handle, action))
     }
@@ -1020,6 +1051,7 @@ impl DriveManager {
     /// The lowest free handle number from 3 on (closed numbers are used
     /// again, so handles stay small — C runtimes index tables by them).
     fn alloc_handle(&mut self) -> u32 {
+        self.closing.retain(|(_, busy)| busy.strong_count() > 0);
         let mut h = self.next_file_handle;
         while self.handle_in_use(h) {
             h += 1;
@@ -1029,7 +1061,7 @@ impl DriveManager {
 
     fn handle_in_use(&self, h: u32) -> bool {
         self.file_handles.contains_key(&h) || self.console_handles.contains_key(&h)
-            || self.pipe_handles.contains(&h)
+            || self.pipe_handles.contains(&h) || self.closing.iter().any(|(n, busy)| *n == h && busy.strong_count() > 0)
     }
 
     /// A new handle number for the pipe table.
@@ -1057,6 +1089,11 @@ impl DriveManager {
             return Ok(());
         }
         let entry = self.file_handles.remove(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
+        // I/O in flight on this number finishes on its own target; the
+        // number waits for it (ADR-0168, decision 4).
+        if std::sync::Arc::strong_count(&entry.busy) > 1 {
+            self.closing.push((handle, std::sync::Arc::downgrade(&entry.busy)));
+        }
         let key = (entry.drive, entry.vfs_handle);
         let refs = self.file_refs.get(&key).copied().unwrap_or(1);
         if refs > 1 {
@@ -1125,7 +1162,8 @@ impl DriveManager {
             None => self.alloc_handle(),
         };
         *self.file_refs.entry((entry.drive, entry.vfs_handle)).or_insert(1) += 1;
-        self.file_handles.insert(target, entry);
+        // The new number's own I/O is its own (ADR-0168).
+        self.file_handles.insert(target, FileEntry { busy: std::sync::Arc::default(), ..entry });
         Ok(target)
     }
 
@@ -1140,6 +1178,14 @@ impl DriveManager {
             self.console_handles.insert(target, stream);
         }
         target
+    }
+
+    /// Open file `handle`'s I/O, to run after this lock is let go
+    /// (ADR-0168).
+    pub fn io_target(&self, handle: u32) -> VfsResult<IoTarget> {
+        let entry = self.file_handles.get(&handle).ok_or(Os2Error::INVALID_HANDLE)?;
+        let backend = self.drives[entry.drive as usize].clone().ok_or(Os2Error::INVALID_HANDLE)?;
+        Ok(IoTarget { backend, handle: entry.vfs_handle, _busy: entry.busy.clone() })
     }
 
     /// Read from an open file.
@@ -1711,6 +1757,117 @@ mod tests {
         fn fs_name(&self) -> &str { "HPFS" }
         fn set_file_locks(&self, _handle: VfsFileHandle, _unlock: &[FileLockRange],
                           _lock: &[FileLockRange], _shared: bool) -> VfsResult<()> { Ok(()) }
+    }
+
+    /// A backend whose reads wait for the test (ADR-0168's tests).
+    struct GateBackend {
+        entered: std::sync::mpsc::Sender<()>,
+        gate: std::sync::Mutex<std::sync::mpsc::Receiver<()>>,
+        next: std::sync::atomic::AtomicU64,
+    }
+
+    impl VfsBackend for GateBackend {
+        fn open(&self, _path: &str, _mode: OpenMode, _sharing: SharingMode,
+                _flags: OpenFlags, _attrs: FileAttribute) -> VfsResult<(VfsFileHandle, OpenAction)> {
+            Ok((VfsFileHandle(self.next.fetch_add(1, std::sync::atomic::Ordering::Relaxed)), OpenAction::Created))
+        }
+        fn close(&self, _handle: VfsFileHandle) -> VfsResult<()> { Ok(()) }
+        /// Says it entered, then waits for the test to let it go.
+        fn read(&self, _handle: VfsFileHandle, buf: &mut [u8]) -> VfsResult<usize> {
+            let _ = self.entered.send(());
+            let _ = self.gate.lock().unwrap().recv();
+            buf[0] = b'x';
+            Ok(1)
+        }
+        fn write(&self, _handle: VfsFileHandle, _buf: &[u8]) -> VfsResult<usize> { Ok(0) }
+        fn seek(&self, _handle: VfsFileHandle, _offset: i64, _mode: SeekMode) -> VfsResult<u64> { Ok(0) }
+        fn set_file_size(&self, _handle: VfsFileHandle, _size: u64) -> VfsResult<()> { Ok(()) }
+        fn flush(&self, _handle: VfsFileHandle) -> VfsResult<()> { Ok(()) }
+        fn find_first(&self, _pattern: &str, _attrs: FileAttribute) -> VfsResult<(VfsFindHandle, DirEntry)> {
+            Err(Os2Error::NO_MORE_FILES)
+        }
+        fn find_next(&self, _handle: VfsFindHandle) -> VfsResult<DirEntry> { Err(Os2Error::NO_MORE_FILES) }
+        fn find_unread(&self, _handle: VfsFindHandle, _count: usize) -> VfsResult<()> { Ok(()) }
+        fn find_close(&self, _handle: VfsFindHandle) -> VfsResult<()> { Ok(()) }
+        fn create_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
+        fn delete_dir(&self, _path: &str) -> VfsResult<()> { Ok(()) }
+        fn delete(&self, _path: &str) -> VfsResult<()> { Ok(()) }
+        fn rename(&self, _old: &str, _new: &str) -> VfsResult<()> { Ok(()) }
+        fn copy(&self, _src: &str, _dst: &str) -> VfsResult<()> { Ok(()) }
+        /// Every path is a directory (so `set_current_dir` takes any).
+        fn query_path_info(&self, _path: &str, _level: u32) -> VfsResult<FileStatus> {
+            Ok(FileStatus {
+                creation_date: 0, creation_time: 0, last_access_date: 0, last_access_time: 0,
+                last_write_date: 0, last_write_time: 0, file_size: 0, file_alloc: 0,
+                attributes: FileAttribute::DIRECTORY,
+            })
+        }
+        fn query_file_info(&self, _handle: VfsFileHandle, _level: u32) -> VfsResult<FileStatus> {
+            Err(Os2Error::INVALID_HANDLE)
+        }
+        fn set_file_info(&self, _handle: VfsFileHandle, _level: u32, _info: &FileStatus) -> VfsResult<()> {
+            Ok(())
+        }
+        fn set_path_info(&self, _path: &str, _level: u32, _info: &FileStatus) -> VfsResult<()> {
+            Ok(())
+        }
+        fn get_ea(&self, _path: &str, _name: &str) -> VfsResult<EaEntry> { Err(Os2Error::EA_NOT_FOUND) }
+        fn set_ea(&self, _path: &str, _ea: &EaEntry) -> VfsResult<()> { Ok(()) }
+        fn enum_ea(&self, _path: &str) -> VfsResult<Vec<EaEntry>> { Ok(Vec::new()) }
+        fn query_fs_info_alloc(&self) -> VfsResult<FsAllocate> {
+            Ok(FsAllocate { id_filesystem: 0, sectors_per_unit: 1, total_units: 1000, available_units: 500, bytes_per_sector: 512 })
+        }
+        fn query_fs_info_volume(&self) -> VfsResult<FsVolumeInfo> {
+            Ok(FsVolumeInfo { serial_number: 0x12345678, label: "MOCK".to_string() })
+        }
+        fn set_fs_info_volume(&self, _label: &str) -> VfsResult<()> { Ok(()) }
+        fn fs_name(&self) -> &str { "HPFS" }
+        fn set_file_locks(&self, _handle: VfsFileHandle, _unlock: &[FileLockRange],
+                          _lock: &[FileLockRange], _shared: bool) -> VfsResult<()> { Ok(()) }
+    }
+
+    /// ADR-0168: a read runs without the drive manager's lock, so while
+    /// one thread's read waits, another opens, reads the table and closes
+    /// files; the number of a handle closed during its read is not given
+    /// again until the read ends.
+    #[test]
+    fn file_io_runs_outside_the_drive_managers_lock() {
+        use std::sync::{Arc, Mutex, mpsc};
+        let (entered_tx, entered) = mpsc::channel();
+        let (release, gate) = mpsc::channel();
+        let mut dm = DriveManager::new();
+        dm.mount(2, Box::new(GateBackend { entered: entered_tx, gate: Mutex::new(gate), next: 1.into() }));
+        let dm = Arc::new(Mutex::new(dm));
+        let open = |dm: &Mutex<DriveManager>, name: &str| dm.lock().unwrap()
+            .open_file(name, OpenMode::ReadOnly, SharingMode::DenyNone,
+                       OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Create }, FileAttribute::NORMAL)
+            .unwrap().0;
+        let slow = open(&dm, "C:\\SLOW.DAT");
+        let reader = {
+            let dm = dm.clone();
+            std::thread::spawn(move || {
+                let target = dm.lock().unwrap().io_target(slow).unwrap();
+                let mut buf = [0u8; 4];
+                target.read(&mut buf).map(|n| buf[..n].to_vec())
+            })
+        };
+        entered.recv_timeout(std::time::Duration::from_secs(5)).expect("the read started");
+        // The read waits; the table is free meanwhile.
+        let other = dm.try_lock().map(|_| ()).is_ok();
+        assert!(other, "the drive manager is not held during the read");
+        let quick = open(&dm, "C:\\QUICK.DAT");
+        assert_ne!(quick, slow);
+        assert!(dm.lock().unwrap().io_target(quick).is_ok());
+        // Closed during its read: the number waits for the read.
+        dm.lock().unwrap().close_file(slow).unwrap();
+        assert!(dm.lock().unwrap().io_target(slow).is_err(), "closed for new calls");
+        let next = open(&dm, "C:\\NEXT.DAT");
+        assert_ne!(next, slow, "not given again while its read runs");
+        release.send(()).unwrap();
+        assert_eq!(reader.join().unwrap(), Ok(b"x".to_vec()), "the read finished on its own target");
+        dm.lock().unwrap().close_file(next).unwrap();
+        dm.lock().unwrap().close_file(quick).unwrap();
+        assert_eq!(open(&dm, "C:\\AGAIN.DAT"), slow, "the number is free once the read ended");
     }
 
     #[test]
