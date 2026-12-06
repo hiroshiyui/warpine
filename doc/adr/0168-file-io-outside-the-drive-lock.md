@@ -1,6 +1,6 @@
 # ADR-0168: File I/O outside the drive manager's lock
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-06)
 - **Date:** 2026-12-06
 - **Amends:** ADR-0009 (the virtual file system: drives mapped to backends)
 - **Sources:** the Control Program Reference on `DosRead` / `DosWrite` / `DosSetFilePtr` (a file handle is the process's, shared by its threads, with one file pointer; OS/2 does not serialize threads' reads and writes on a handle for them), public; the code review of 2026-12-06 (`doc/TODOs.md`).
