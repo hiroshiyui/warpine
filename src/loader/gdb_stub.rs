@@ -561,23 +561,27 @@ fn request_stop(gdb: &GdbState, shared: &super::SharedState) {
 
 // ── TCP listener ──────────────────────────────────────────────────────────────
 
+/// The debugger's socket, listening on `127.0.0.1:<port>`: bound before a
+/// package's network filter, which refuses new sockets or `listen` (ADR-0165
+/// addendum), so the filter holds while debugging too.
+pub fn bind_gdb_port(port: u16) -> std::io::Result<TcpListener> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    info!("GDB: listening on 127.0.0.1:{port} — waiting for client");
+    Ok(listener)
+}
+
 /// Spawn a background thread that:
-///   1. Listens for one incoming GDB TCP connection on `127.0.0.1:<port>`.
+///   1. Takes one incoming GDB TCP connection on `listener`
+///      ([`bind_gdb_port`]).
 ///   2. Runs the full GDB RSP session via `GdbStub::run_blocking`.
 ///
 /// The vCPU must already be paused (waiting on `GdbState::resume_cond`) when
 /// this is called, so the first GDB `c` command starts a clean execution.
-pub fn launch_gdb_stub(shared: Arc<super::SharedState>, port: u16) {
+pub fn launch_gdb_stub(shared: Arc<super::SharedState>, listener: TcpListener) {
     std::thread::spawn(move || {
         let gdb_state = match shared.gdb_state.as_ref() {
             Some(g) => g.clone(),
             None    => { warn!("GDB: gdb_state not set in SharedState"); return; }
-        };
-
-        let addr = format!("127.0.0.1:{}", port);
-        let listener = match TcpListener::bind(&addr) {
-            Ok(l)  => { info!("GDB: listening on {} — waiting for client", addr); l }
-            Err(e) => { warn!("GDB: bind failed on {}: {}", addr, e); return; }
         };
 
         let (stream, peer) = match listener.accept() {

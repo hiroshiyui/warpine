@@ -684,7 +684,16 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
     // Set first: the DLLs the program imports are looked for beside it.
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
-    run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb_port, args);
+    let gdb = gdb_port.and_then(bind_gdb);
+    run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb, args);
+}
+
+/// The debugger's socket for `--gdb port`; `None`, with a warning, when it
+/// cannot be bound (the program then runs without a debugger).
+fn bind_gdb(port: u16) -> Option<std::net::TcpListener> {
+    loader::gdb_stub::bind_gdb_port(port)
+        .map_err(|e| eprintln!("warpine: --gdb {port}: cannot listen ({e}); running without a debugger"))
+        .ok()
 }
 
 /// The largest package `warpine NAME.WAP` reads (the packages' own limit,
@@ -781,19 +790,16 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);
-    // Its network, unless a debugger is to listen (its stub binds later,
-    // on its own thread).
+    // Its network, narrowed after the debugger's socket is bound (ADR-0165
+    // addendum: `--gdb` no longer leaves it open).
     use wap::manifest::Network;
     let network = match package.manifest.permissions.network {
         Network::None => syscall_filter::Network::None,
         Network::Client => syscall_filter::Network::Client,
         Network::Server => syscall_filter::Network::Server,
     };
-    if gdb_port.is_some() {
-        eprintln!("warpine: {file_path}: debugging, the package's network is not narrowed");
-    } else {
-        sandbox::filter_network(network);
-    }
+    let gdb = if format == ExeFormat::LX { gdb_port.and_then(bind_gdb) } else { None };
+    sandbox::filter_network(network);
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
     *loader.shared.exe_drive_path.lock_or_recover() = Some(program.clone());
     let module = loader::lx_loader::ModuleFile::Drive(program.clone());
@@ -801,7 +807,7 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         ExeFormat::LX => {
             let lx_file = lx::LxFile::parse(std::io::Cursor::new(image))
                 .unwrap_or_else(|e| fail(format!("{program}: {e}")));
-            run_lx_program(loader, lx_file, module, gdb_port, args);
+            run_lx_program(loader, lx_file, module, gdb, args);
         }
         // A 16-bit program (no debugger: `--gdb` takes 32-bit ones).
         ExeFormat::NE => {
@@ -815,16 +821,16 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 /// Run a loaded 32-bit program, `module` being its file: as a PM program
 /// on the desktop, a VIO program in its window, or headless.
 fn run_lx_program(mut loader: loader::Loader, lx_file: lx::LxFile, module: loader::lx_loader::ModuleFile,
-                  gdb_port: Option<u16>, args: &[&str]) {
+                  gdb: Option<std::net::TcpListener>, args: &[&str]) {
     set_host_args(&loader, args);
 
     // Attach GDB stub if --gdb was requested.
     // Must be done before get_shared() so Arc::get_mut() succeeds inside
     // set_gdb_state().
-    if let Some(port) = gdb_port {
+    if let Some(listener) = gdb {
         let gdb_state = Arc::new(loader::gdb_stub::GdbState::new());
         loader.set_gdb_state(gdb_state);
-        loader::gdb_stub::launch_gdb_stub(loader.get_shared(), port);
+        loader::gdb_stub::launch_gdb_stub(loader.get_shared(), listener);
     }
 
     let shared = loader.get_shared();

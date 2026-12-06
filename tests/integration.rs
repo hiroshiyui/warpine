@@ -3088,6 +3088,44 @@ fn wap_packages_built_by_gcc_and_clang_verify() {
             assert!(!std::fs::read(os2.join("OS2SYS.INI")).unwrap_or_default().windows(8).any(|w| w == b"WapHello"));
             assert!(std::fs::read(c.join("WARPINE/DATA/org.warpine.samples.hello/OS2.INI")).unwrap_or_default()
                     .windows(8).any(|w| w == b"WapHello"), "its own user profile");
+            // Under a debugger its network stays narrowed (ADR-0165
+            // addendum): the stub's socket is bound first, and the run
+            // passes every check, "has no network" among them.
+            {
+                use std::io::{Read, Write};
+                let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+                let mut child = Command::new("timeout").arg("60").arg(warpine()).args(["--gdb", &port.to_string()])
+                    .arg(&package).args(mode)
+                    .env("WARPINE_HEADLESS", "1").env("SDL_VIDEODRIVER", "dummy")
+                    .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &runtime)
+                    .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+                    .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+                    .spawn().expect("spawn warpine");
+                let deadline = std::time::Instant::now() + Duration::from_secs(20);
+                let mut conn = loop {
+                    match std::net::TcpStream::connect(("127.0.0.1", port)) {
+                        Ok(c) => break c,
+                        Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+                        Err(e) => { let _ = child.kill(); panic!("{compiler}: no stub on port {port}: {e}"); }
+                    }
+                };
+                conn.set_read_timeout(Some(Duration::from_millis(200))).unwrap();
+                let send = |conn: &mut std::net::TcpStream, body: &str| {
+                    let sum = body.bytes().fold(0u8, |a, b| a.wrapping_add(b));
+                    conn.write_all(format!("${body}#{sum:02x}").as_bytes()).unwrap();
+                };
+                send(&mut conn, "?");
+                // Acknowledge whatever the stub sends while the program runs.
+                send(&mut conn, "c");
+                let until = std::time::Instant::now() + Duration::from_secs(45);
+                while std::time::Instant::now() < until && child.try_wait().ok().flatten().is_none() {
+                    let mut chunk = [0u8; 512];
+                    if matches!(conn.read(&mut chunk), Ok(n) if n > 0 && chunk[..n].contains(&b'#')) { let _ = conn.write_all(b"+"); }
+                }
+                let out = child.wait_with_output().expect("warpine output");
+                let text = String::from_utf8_lossy(&out.stdout);
+                assert!(!text.contains("FAIL") && text.contains(done), "{compiler}, under --gdb:\n{text}");
+            }
             // Step 4: the data folder holds what the program wrote, and is
             // used again at the next start.
             let note = dir.path().join("warpine/drive_c/WARPINE/DATA/org.warpine.samples.hello/NOTE.TXT");
