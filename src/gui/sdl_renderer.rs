@@ -3007,8 +3007,14 @@ impl PmRenderer for SdlRenderer {
                 wm.post_caret_blink();
                 // CURSOR_FLASH cursors blink at the same rate.
                 wm.flash_cursors();
-                // Flashing title bars (WinFlashWindow) at the same rate.
+                // Flashing title bars (WinFlashWindow) at the same rate,
+                // the first five flashes with the alarm (SV_ALARM on).
                 wm.flash_frames();
+                let alarms = wm.frame_flash.take_alarms();
+                let sound = alarms > 0 && wm.sys_value(crate::loader::constants::SV_ALARM) != 0;
+                if sound && let Some((spec, pcm)) = crate::gui::assets::alarm(crate::loader::constants::WA_NOTE) {
+                    let _ = shared.audio.play(*spec, pcm.clone(), 1.0);
+                }
                 // SV_CURSORRATE (WinSetSysValue) sets the interval.
                 self.caret_next = Some(now + Duration::from_millis(wm.cursor_rate_ms as u64));
             }

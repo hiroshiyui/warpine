@@ -236,7 +236,15 @@ pub struct FlashState {
     frames: HashSet<u32>,
     /// The flash phase: flashing title bars are drawn inverted while set.
     inverted: bool,
+    /// Alarms still to sound for each flashing frame: "the alarm is
+    /// sounded for the first five flashes" (the PM Reference).
+    alarms_left: std::collections::HashMap<u32, u32>,
+    /// Alarms due from the last flash steps, not yet sounded.
+    alarms_due: u32,
 }
+
+/// How many flashes of a frame sound the alarm.
+pub const FLASH_ALARMS: u32 = 5;
 
 /// A title bar's highlight (`TBM_SETHILITE`), in its window words
 /// (Warpine's private index): `HILITE_SET` with the highlight, and
@@ -295,7 +303,17 @@ pub fn minmax_items(fl: u32) -> Vec<MenuItem> {
 impl FlashState {
     /// Start (`on`) or stop flashing `frame`.
     pub fn set(&mut self, frame: u32, on: bool) {
-        if on { self.frames.insert(frame); } else { self.frames.remove(&frame); }
+        if on {
+            if self.frames.insert(frame) { self.alarms_left.insert(frame, FLASH_ALARMS); }
+        } else {
+            self.frames.remove(&frame);
+            self.alarms_left.remove(&frame);
+        }
+    }
+
+    /// The alarms due since the last call (`WinAlarm` sounds them).
+    pub fn take_alarms(&mut self) -> u32 {
+        std::mem::take(&mut self.alarms_due)
     }
 
     pub fn is_flashing(&self, frame: u32) -> bool {
@@ -378,8 +396,21 @@ impl WindowManager {
     pub fn flash_frames(&mut self) -> bool {
         let gone: Vec<u32> = self.frame_flash.frames.iter().copied()
             .filter(|&h| self.get_window(h).is_none()).collect();
-        for h in gone { self.frame_flash.frames.remove(&h); }
+        for h in gone {
+            self.frame_flash.frames.remove(&h);
+            self.frame_flash.alarms_left.remove(&h);
+        }
         self.frame_flash.inverted = !self.frame_flash.inverted;
+        // A flash begins as the title bar turns: its alarm, while any is
+        // left for the frame (one sound a step, however many frames).
+        if self.frame_flash.inverted {
+            let mut due = false;
+            for left in self.frame_flash.alarms_left.values_mut().filter(|n| **n > 0) {
+                *left -= 1;
+                due = true;
+            }
+            self.frame_flash.alarms_due += u32::from(due);
+        }
         let frames: Vec<u32> = self.frame_flash.frames.iter().copied().collect();
         for &h in &frames { self.mark_dirty(h); }
         !frames.is_empty()
@@ -1243,6 +1274,29 @@ mod tests {
         let c = wm.get_window(client).unwrap();
         assert_eq!((c.cx, c.cy), (200, 150 - CHROME_TITLE_H));
         assert!(wm.surfaces.contains_key(&frame));
+    }
+
+    /// WinFlashWindow: "the alarm is sounded for the first five flashes"
+    /// (one a flash, as the title bar turns), then the flash goes on
+    /// silently; starting it again sounds five more.
+    #[test]
+    fn the_first_five_flashes_sound_the_alarm() {
+        let loader = Loader::new_mock();
+        let (frame, _) = std_frame(&loader, FCF_TITLEBAR);
+        let steps = |n: usize| {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            for _ in 0..n { wm.flash_frames(); }
+            wm.frame_flash.take_alarms()
+        };
+        assert_eq!(call(&loader, ORD_WIN_FLASH_WINDOW, &[frame, 1]), 1);
+        assert_eq!(steps(4), 2, "two flashes in four steps");
+        assert_eq!(steps(20), 3, "three more, then silence");
+        assert_eq!(steps(4), 0);
+        assert_eq!(call(&loader, ORD_WIN_FLASH_WINDOW, &[frame, 1]), 1);
+        assert_eq!(steps(4), 0, "already flashing: no new alarms");
+        call(&loader, ORD_WIN_FLASH_WINDOW, &[frame, 0]);
+        assert_eq!(call(&loader, ORD_WIN_FLASH_WINDOW, &[frame, 1]), 1);
+        assert_eq!(steps(20), 5, "started again: five more");
     }
 
     #[test]

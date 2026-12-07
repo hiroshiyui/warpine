@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`WinFlashWindow` sounds the alarm** for a frame's first five flashes, as the PM Reference says (`SV_ALARM` on).
 - **`WinEnableWindowUpdate`** (PMWIN): no longer a stub; with FALSE, drawing into the window and its descendants is not presented while the window keeps what it showed, and TRUE presents it again.
 - **The MCI `capability` command** (MMPM/2): `mciSendString("capability <alias> <item>")` answers what the waveaudio device can do (`can play`, `can record`, `has audio`, `device type`, `message <command>` …) instead of "unknown verb".
 - **Rounded boxes** (PMGPI): `GpiBox` rounds its corners with quarter ellipses of `lHRound` × `lVRound`, which it used to ignore. `samples/pm_box_test`.
