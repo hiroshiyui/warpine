@@ -267,8 +267,10 @@ fn main() {
             eprintln!("{} needs the session directory", desktop::client::SERVER_SWITCH);
             std::process::exit(1);
         };
-        // The server reaches the session and the display only (ADR-0111).
-        sandbox::confine_process(&[], None, syscall_filter::Role::DesktopServer);
+        // The server reaches the session and the display only (ADR-0111):
+        // its services directory granted by name, as it may lie outside
+        // the runtime directory (`WARPINE_PIPE_DIR`).
+        sandbox::confine_process(&[(std::path::PathBuf::from(dir), false)], None, syscall_filter::Role::DesktopServer);
         // It ends on SIGTERM / SIGINT / SIGHUP even while blocked (before
         // any other thread starts, so all inherit the blocked signals).
         if let Err(e) = desktop::shutdown::start(gui::desktop_server::SIGNAL_GRACE) {
@@ -287,7 +289,7 @@ fn main() {
         };
         // Its end of the launcher's pair, if the starter started one.
         let launcher = bus::launcher::inherited_end();
-        sandbox::confine_process(&[], None, syscall_filter::Role::BusServer);
+        sandbox::confine_process(&[(std::path::PathBuf::from(dir), false)], None, syscall_filter::Role::BusServer);
         sandbox::filter_network(syscall_filter::Network::None);
         let Some(address) = args.get(3) else {
             eprintln!("{} needs the bus's address", bus::client::SERVER_SWITCH);
@@ -509,11 +511,28 @@ fn main() {
 /// session, the system's files and `program`'s directory, before any guest
 /// code runs.
 fn confine(loader: &loader::Loader, program: Option<sandbox::Program>) {
-    let drives: Vec<sandbox::Drive> = {
+    let mut granted: Vec<sandbox::Drive> = {
         let dm = loader.shared.drive_mgr.lock_or_recover();
         (0..26).filter_map(|d| dm.drive_config(d).map(|c| (c.host_path.clone(), c.read_only))).collect()
     };
-    sandbox::confine_process(&drives, program, syscall_filter::Role::Guest);
+    granted.extend(session_dirs(loader));
+    sandbox::confine_process(&granted, program, syscall_filter::Role::Guest);
+}
+
+/// The session's directory and its services directory (ADR-0163, ADR-0167
+/// amendment) when they lie outside the runtime directory, which the
+/// policy grants (`WARPINE_PIPE_DIR` elsewhere): made now, as Landlock
+/// leaves out a path that does not exist yet, and granted by name, so a
+/// process outside packages reaches its pipes, the bus and the desktop
+/// server there. Under the runtime directory nothing is made early.
+fn session_dirs(loader: &loader::Loader) -> Vec<sandbox::Drive> {
+    let mut pipes = loader.shared.npipes.lock_or_recover();
+    let Some(session) = pipes.dir.path().cloned() else { return Vec::new() };
+    let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
+    if session.starts_with(sandbox::runtime_dir(&env)) {
+        return Vec::new();
+    }
+    [pipes.session_dir(), pipes.services_dir()].into_iter().flatten().map(|d| (d, false)).collect()
 }
 
 /// Enter the session's `THREADS=` accounting with thread 1, or end with

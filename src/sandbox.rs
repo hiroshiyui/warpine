@@ -124,6 +124,12 @@ pub enum Program<'a> {
     Package(&'a Path),
 }
 
+/// The runtime directory the policy grants a process outside packages:
+/// `$XDG_RUNTIME_DIR`, else the temporary directory.
+pub fn runtime_dir(env: &dyn Fn(&str) -> Option<PathBuf>) -> PathBuf {
+    env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir)
+}
+
 /// The policy for a process with `drives`, running `program` (None: the
 /// desktop server, CMD.EXE).
 pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
@@ -136,7 +142,7 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     // `run_package` passes), so it can make no file in the services
     // directory beside it, where the bus and the desktop server live.
     if !matches!(program, Some(Program::Package(_))) {
-        p.read_write.push(env("XDG_RUNTIME_DIR").unwrap_or_else(std::env::temp_dir));
+        p.read_write.push(runtime_dir(env));
     }
     p.scoped = matches!(program, Some(Program::Package(_)));
     p.read_write.push(PathBuf::from("/dev"));

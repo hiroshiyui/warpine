@@ -3805,6 +3805,52 @@ fn programs_talk_over_the_session_bus() {
     }
 }
 
+/// bus_test with its session directory outside the runtime directory
+/// (`WARPINE_PIPE_DIR`): Landlock grants the session and services
+/// directories by name to a confined program and to the broker and the
+/// desktop server it starts, so the bus works there as under
+/// `$XDG_RUNTIME_DIR` (before, 1 check of 17 passed confined).
+#[test]
+fn the_bus_works_with_a_session_directory_elsewhere() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    let Some(compiler) = ["gcc", "clang"].into_iter().find(|c| compiler_available(c)) else { return };
+    let dir = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                format!("BUILD={}", dir.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/bus_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make ({compiler}):\n{}{}",
+            String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let run = dir.path().join("run");
+    let elsewhere = dir.path().join("elsewhere");
+    for d in [&run, &elsewhere] { std::fs::create_dir(d).unwrap(); }
+    let session = elsewhere.join("session");
+    let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("bus_test.exe"))
+        .env("WARPINE_HEADLESS", "1")
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", &run)
+        .env("WARPINE_PIPE_DIR", &session)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(!text.contains("FAIL") && text.contains("bus_test: done 17/17"), "{compiler}:\n{text}");
+    assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+    // The broker's address was in the services directory beside the
+    // session's, and goes when the broker stops.
+    let services = elsewhere.join("session-services");
+    assert!(services.is_dir(), "no services directory beside the session's");
+    let gone = (0..150).any(|_| {
+        if !services.join("bus.address").exists() { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        false
+    });
+    assert!(gone, "the broker did not stop ({compiler})");
+}
+
 /// Text Editor (apps/textedit, ADR-0148), built by GCC and clang: opened
 /// on C:\NOTE.TXT, Ctrl+End and typing append a line, Ctrl+S saves it,
 /// Ctrl+F finds a word ignoring case, and Alt+F4 closes the unchanged text

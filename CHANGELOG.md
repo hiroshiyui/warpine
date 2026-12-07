@@ -61,6 +61,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The bus with a session directory elsewhere** (ADR-0167): with `WARPINE_PIPE_DIR` outside `$XDG_RUNTIME_DIR`, Landlock kept a confined program from its session's services directory, so `WrpBusOpen` failed; a program outside packages is now granted its session and services directories by name, and the broker and the desktop server their services directory.
 - **Destroying the active frame activates the next** (PMWIN): `WinDestroyWindow` of the active frame now makes the next frame in Z-order active, with `WM_ACTIVATE`, as the reference says; before, no frame became active, and `WinQueryActiveWindow` could still name the destroyed one.
 - **C++ programs link against Warpine's own calls** (ADR-0166 addendum): `os2/warpine.h`, `os2/uconv.h`, `os2/pmctl.h`, `errno.h` and `assert.h` declared their functions without C linkage, so a C++ program calling `WrpBus*`, `Uni*`, the DDE calls, `errno` or `assert` failed to link.
 - **A package in its namespaces runs when named by a relative path** (ADR-0169): `warpine APP.WAP` from the package's folder failed inside, where the working directory is another; the anchor now passes the package's absolute path in, and binds it there. The process inside no longer asks systemd for a session scope either: it is in its anchor's already, and the user manager's bus is not mounted there (it warned on every start).
