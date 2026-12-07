@@ -59,6 +59,8 @@ extern "C" {
 #define MCI_STATUS_LENGTH    2
 #define MCI_STATUS_MODE      3
 #define MCI_STATUS_POSITION  5
+#define MCI_STATUS_VOLUME    8
+#define MCI_STATUS_ITEM      0x00000100
 #define MCI_MODE_NOT_READY   1
 #define MCI_MODE_PLAY        3
 #define MCI_MODE_STOP        4
@@ -81,6 +83,25 @@ typedef struct _MCI_PLAY_PARMS {
     ULONG ulFrom;
     ULONG ulTo;
 } MCI_PLAY_PARMS, *PMCI_PLAY_PARMS;
+
+/* MCI_SET: MCI_SET_AUDIO | MCI_SET_VOLUME sets ulLevel (0-100) for the
+ * channel ulAudio names. */
+#define MCI_SET_AUDIO        0x00001000
+#define MCI_SET_VOLUME       0x00080000
+#define MCI_SET_AUDIO_ALL    0x00000000
+#define MCI_SET_AUDIO_LEFT   0x00000001
+#define MCI_SET_AUDIO_RIGHT  0x00000002
+
+typedef struct _MCI_SET_PARMS {
+    HWND  hwndCallback;
+    ULONG ulTimeFormat;
+    ULONG ulSpeedFormat;
+    ULONG ulAudio;
+    ULONG ulLevel;
+    ULONG ulOver;
+    ULONG ulItem;
+    ULONG ulValue;
+} MCI_SET_PARMS, *PMCI_SET_PARMS;
 
 typedef struct _MCI_STATUS_PARMS {
     HWND  hwndCallback;

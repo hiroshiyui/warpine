@@ -1163,6 +1163,10 @@
     P("MCI_STATUS_PARMS.ulReturn", offsetof(MCI_STATUS_PARMS, ulReturn));
     P("MCI_STATUS_PARMS.ulItem", offsetof(MCI_STATUS_PARMS, ulItem));
     P("MCI_STATUS_PARMS.ulValue", offsetof(MCI_STATUS_PARMS, ulValue));
+    P("MCI_SET_PARMS", sizeof(MCI_SET_PARMS));
+    P("MCI_SET_PARMS.ulAudio", offsetof(MCI_SET_PARMS, ulAudio));
+    P("MCI_SET_PARMS.ulLevel", offsetof(MCI_SET_PARMS, ulLevel));
+    P("MCI_SET_PARMS.ulValue", offsetof(MCI_SET_PARMS, ulValue));
     P("netent", sizeof(struct netent));
     P("netent.n_name", offsetof(struct netent, n_name));
     P("netent.n_aliases", offsetof(struct netent, n_aliases));
