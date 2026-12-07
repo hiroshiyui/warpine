@@ -412,6 +412,11 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
         if( known < 0 || ( package_keys[known].cls != FOR_ANY && package_keys[known].cls != cls ) )
             return( "a setup key a package may not give" );
         if( package_keys[known].yes_only && !same_text( value, "YES", 4 ) ) return( "a style a package may only set" );
+        /* A shadow's title is its object's name: changing it renames the
+         * object (wpSetTitle), which a package's grant may only let it
+         * read. At creation it names the shadow alone. */
+        if( !creating && cls == FOR_SHADOW && strcmp( package_keys[known].key, "TITLE" ) == 0 )
+            return( "a shadow's title is its object's name" );
         if( strcmp( package_keys[known].key, "OBJECTID" ) == 0 ) {
             if( !creating ) return( "an object's ID stays" );
             if( !own_id( pkg, value, id, ID_MAX ) ) return( "an object ID not the package's own" );

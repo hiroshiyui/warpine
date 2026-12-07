@@ -1,6 +1,6 @@
 # ADR-0170: The Workplace Shell's object calls for packages
 
-- **Status:** Accepted (2026-12-07); step 1 done, step 2 in part, 2026-12-07
+- **Status:** Accepted (2026-12-07); steps 1 and 3 done, step 2 in part, 2026-12-07
 - **Date:** 2026-12-07
 - **Amends:** ADR-0165 (a package's object calls, today carried out in its own process), ADR-0166 / ADR-0167 (`org.warpine.Shell` gains methods for packages)
 - **Sources:**
@@ -58,3 +58,13 @@ A package may make a `WPProgram` too, of its **main program** only: `EXENAME` mu
 Left for later, in the TODO: a program object of **another** of the package's programs. A program of a package is started by its path in the package's folder (`C:\WARPINE\PACKAGES\<ID>\…`), which only the package's own process mounts; a starter outside it (the Shell, a program object) has no name for it yet, nor a way to read its type from inside the `.WAP`. That needs a name for a program inside a package (an addendum of its own). `ICONFILE` / `ICONRESOURCE` from the package's own files wait for the same reading.
 
 Tests: `wps_shell_test buspkg` (8 more checks: a program object of its own program with its keys; none of another program, none without `EXENAME`, no `STARTUPDIR`, no program key on a shadow; its parameters changed but not its program; destroyed), and the Shell's log in `workplace_shell_process_carries_out_object_calls` (the setup string with the `.WAP`'s path). Opening such an object is the same as opening the package's program object, tested by step 5 of ADR-0165; not again here. Warpine's choices (unverified): the main program only, the keys per class, `HELPPANEL`'s range.
+
+## Addendum: step 3 (2026-12-07)
+
+In a package's process (one with a bus policy), `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject` and `WinOpenObject` go to `org.warpine.Shell` over the process's own bus link (the one it opened before its sandbox closed), in `src/loader/pmwp_objects.rs`. The arguments are the struct the Shell's skeleton takes (named after the method, its members as in `wrpsvc.idl`), the text as UTF-8 from the process codepage. The Shell's object IDs are not handles, so an object made there gets a handle of the process's own class `0x0004xxxx`, recorded with the Shell's ID in the package's own user profile (`WrpWPS:ShellObjects`, handle to ID; `WrpWPS:ShellIDs`, ID to handle): `WinQueryObject("<name>")` finds it as `<PKG_<ID>_name>`, in later runs too. A destroyed object (or one the Shell no longer has) loses its handle.
+
+What the Shell answers decides: a result is the call's; an error (`org.warpine.Shell.Denied`, a bad call) fails the call (NULLHANDLE, FALSE) with no fallback, so a package cannot get by refusal what the Shell would not do; only when no Shell answers (no bus link, no Shell to start, 5 s gone) does the call stay in the process against the package's own profile, as before. Moving, copying and making shadows by handle (`WinMoveObject` …) are not routed: the Shell has no methods for them, and they keep failing in a package.
+
+Writing the test found a hole in step 1: `SetObjectData` with `TITLE` on a package's shadow renamed the shadowed file, as `WPShadow`'s `wpSetTitle` renames its object (the Workplace Shell Programming Reference's behaviour), though the package's grant may be read-only. The Shell now refuses a package's `TITLE` on its shadow after creation (at creation it names the shadow only). Its `OpenObject` of its shadow still opens the file with the user's association, where `OpenFile` allows only programs in `C:\WARPINE\APPS`; whether to hold it to the same rule is in the TODO.
+
+Tests: `pmwp_objects.rs` (the arguments' struct and the answers read back; handles mapped, found by the package's own ID form, unmapped; without a link a call stays in the process and a Shell handle fails), and `wps_shell_test buspkg` (8 more checks: `WinCreateObject` of a shadow through the Shell, `WinQueryObject` finding it, `WinSetObjectData`, a refused class making nothing locally either, `WinDestroyObject`, its ID gone; a shadow's title refused and the granted file keeping its name), with the Shell's log. Warpine's choices (unverified): the handle class and the profile's records, the routing only for processes with a bus policy, no fallback after a refusal, the 5 s wait.

@@ -155,7 +155,15 @@ static void object_checks( HBUS bus )
     check( "no other package's ID",
            create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST;OBJECTID=<PKG_org.other_X>", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
     check( "Shell.SetObjectData on its own",
-           org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "TITLE=Memo of the test", &ok ) == NO_ERROR && ok );
+           org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "NORENAME=YES", &ok ) == NO_ERROR && ok );
+    /* A shadow's title is the granted file's name: no rename through it. */
+    check( "not its shadow's title, which would rename the file",
+           org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "TITLE=Memo of the test", &ok )
+           == ERROR_GEN_FAILURE );
+    {
+        FILESTATUS3 st;
+        check( "the granted file keeps its name", DosQueryPathInfo( "C:\\DOCS\\A.SHTEST", FIL_STANDARD, &st, sizeof( st ) ) == NO_ERROR );
+    }
     check( "not on the user's", org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", "TITLE=Mine", &ok )
                                 == ERROR_GEN_FAILURE );
     check( "Shell.DestroyObject of the user's refused",
@@ -177,6 +185,22 @@ static void object_checks( HBUS bus )
     check( "its program not", org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "EXENAME=TEST.EXE", &ok )
                               == ERROR_GEN_FAILURE );
     check( "and it destroyed", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+}
+
+/* ADR-0170 step 3: the package's own Win*Object calls, carried out by
+ * the Shell over the bus. */
+static void win_object_checks( void )
+{
+    HOBJECT h = WinCreateObject( "WPShadow", "Through WinCreateObject", "SHADOWID=C:\\DOCS\\A.SHTEST;OBJECTID=<WIN>",
+                                 "<WP_DESKTOP>", CO_REPLACEIFEXISTS );
+    check( "WinCreateObject through the Shell", h != NULLHANDLE );
+    check( "WinQueryObject finds it by its ID", h && WinQueryObject( "<WIN>" ) == h );
+    check( "WinSetObjectData on it", h && WinSetObjectData( h, "NOPRINT=YES" ) );
+    check( "WinCreateObject of a class the Shell refuses: none, not one of its own",
+           WinCreateObject( "WPFolder", "No", "OBJECTID=<NOFOLDER>", "<WP_DESKTOP>", CO_FAILIFEXISTS ) == NULLHANDLE
+           && WinQueryObject( "<NOFOLDER>" ) == NULLHANDLE );
+    check( "WinDestroyObject of it", h && WinDestroyObject( h ) );
+    check( "and its ID names nothing", WinQueryObject( "<WIN>" ) == NULLHANDLE );
 }
 
 static int bus_checks( int package )
@@ -243,6 +267,7 @@ static int bus_checks( int package )
         check( "nor one no program in C:\\WARPINE\\APPS opens",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\C.ZZZ", &opened ) == ERROR_GEN_FAILURE );
         object_checks( bus );
+        win_object_checks();
     }
     WrpBusClose( bus );
     printf( "wps_shell_test: done %d/%d\n", passed, total );

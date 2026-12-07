@@ -127,6 +127,67 @@ const LAST_HANDLE: u32 = FIRST_HANDLE | HANDLE_INDEX_MASK;
 /// The last file object's handle.
 const LAST_FILE_HANDLE: u32 = FIRST_FILE_HANDLE | HANDLE_INDEX_MASK;
 
+/// The objects a package's process made through the Workplace Shell's
+/// bus service (ADR-0170 step 3): handles `0x0004xxxx`, beside the
+/// abstract and file objects', each mapped to the Shell's object ID in the
+/// package's own user profile (TODO(unverified): Warpine's own).
+const APP_SHELL_OBJECTS: &[u8] = b"WrpWPS:ShellObjects";
+const APP_SHELL_IDS: &[u8] = b"WrpWPS:ShellIDs";
+const KEY_NEXT_SHELL: &[u8] = b"NextShell";
+const FIRST_SHELL_HANDLE: u32 = 0x0004_0001;
+const LAST_SHELL_HANDLE: u32 = FIRST_SHELL_HANDLE | HANDLE_INDEX_MASK;
+const SHELL_HANDLE_CLASS: u32 = 0x0004;
+/// The Shell's bus service (`sdk/include/wrpsvc.idl`).
+const SHELL_SERVICE: &str = "org.warpine.Shell";
+const SHELL_OBJECT_PATH: &str = "/org/warpine/Shell";
+/// How long a package's object call waits for the Shell (the broker's
+/// launcher may start it meanwhile, which stretches the wait).
+const SHELL_BUS_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// What the Shell's bus service said to a package's call.
+#[derive(Debug, PartialEq)]
+enum BusAnswer {
+    /// Its result.
+    Value(crate::bus::proto::Args),
+    /// An error: refused (`org.warpine.Shell.Denied`) or a bad call; the
+    /// call fails, with no fallback.
+    Refused,
+    /// No Shell answered (no bus, no link, no Shell to start): the call is
+    /// carried out in the process, as before (ADR-0130).
+    Unreachable,
+}
+
+/// A call's arguments as the Shell's skeleton takes them: a struct named
+/// after the method, of string members and, last, `flags` when given.
+fn shell_args(member: &str, strings: &[(&str, &[u8])], flags: Option<u32>, cp: u32) -> crate::bus::proto::Args {
+    use crate::bus::types::{encode_type, CdrWriter, Type};
+    let mut members: Vec<(String, Type)> = strings.iter().map(|(n, _)| (n.to_string(), Type::String(0))).collect();
+    let mut w = CdrWriter { bytes: Vec::new() };
+    for (_, v) in strings { w.string(super::codepage::cp_decode(v, cp).as_bytes()); }
+    if let Some(f) = flags {
+        members.push(("flags".into(), Type::ULong));
+        w.u32(f);
+    }
+    let mut signature = Vec::new();
+    encode_type(&Type::Struct(member.into(), members), &mut signature);
+    crate::bus::proto::Args { signature, body: w.bytes }
+}
+
+/// A string result, in codepage `cp`.
+fn shell_string(args: &crate::bus::proto::Args, cp: u32) -> Option<Vec<u8>> {
+    use crate::bus::types::{decode_type, CdrReader, Type};
+    if decode_type(&args.signature)? != Type::String(0) { return None; }
+    let text = std::str::from_utf8(CdrReader::new(&args.body).string()?).ok()?;
+    Some(super::codepage::cp_encode(text, cp))
+}
+
+/// A boolean result.
+fn shell_bool(args: &crate::bus::proto::Args) -> Option<bool> {
+    use crate::bus::types::{decode_type, CdrReader, Type};
+    if decode_type(&args.signature)? != Type::Boolean { return None; }
+    CdrReader::new(&args.body).u8().map(|b| b != 0)
+}
+
 /// The first handle of `first..=last` from `next` on (wrapping to `first`
 /// after `last`) that `taken` refuses, probing at most
 /// [`MAX_HANDLE_PROBES`]; and the counter's next value. Code review
@@ -245,6 +306,37 @@ impl Store<'_> {
     /// The path file handle `h` was given for.
     fn file_path(&self, h: u32) -> Option<Vec<u8>> {
         self.get(APP_FILE_PATHS, setup::handle_key(h).as_bytes()).filter(|p| !p.is_empty())
+    }
+
+    /// The Shell's object ID of a package's handle `h` (ADR-0170 step 3).
+    fn shell_id(&self, h: u32) -> Option<Vec<u8>> {
+        if h >> 16 != SHELL_HANDLE_CLASS { return None; }
+        self.get(APP_SHELL_OBJECTS, setup::handle_key(h).as_bytes()).filter(|i| !i.is_empty())
+    }
+
+    /// The handle of the Shell's object ID `id`, if it has one here.
+    fn shell_handle(&self, id: &[u8]) -> Option<u32> {
+        let h = u32::from_le_bytes(<[u8; 4]>::try_from(self.get(APP_SHELL_IDS, id)?.as_slice()).ok()?);
+        self.shell_id(h).is_some_and(|i| i == id).then_some(h)
+    }
+
+    /// A handle for the Shell's object ID `id`: its own, or a new one
+    /// recorded.
+    fn map_shell(&self, id: &[u8]) -> Option<u32> {
+        if let Some(h) = self.shell_handle(id) { return Some(h); }
+        let next = self.get(APP_HANDLES, KEY_NEXT_SHELL)
+            .and_then(|v| <[u8; 4]>::try_from(v.as_slice()).ok())
+            .map_or(FIRST_SHELL_HANDLE, u32::from_le_bytes);
+        let (h, after) = probe_handle(FIRST_SHELL_HANDLE, LAST_SHELL_HANDLE, next, |h| self.shell_id(h).is_some())?;
+        (self.put(APP_HANDLES, KEY_NEXT_SHELL, Some(&after.to_le_bytes()))
+            && self.put(APP_SHELL_OBJECTS, setup::handle_key(h).as_bytes(), Some(id))
+            && self.put(APP_SHELL_IDS, id, Some(&h.to_le_bytes()))).then_some(h)
+    }
+
+    /// Handle `h` names no Shell object any more.
+    fn unmap_shell(&self, h: u32) {
+        if let Some(id) = self.shell_id(h) { self.put(APP_SHELL_IDS, &id, None); }
+        self.put(APP_SHELL_OBJECTS, setup::handle_key(h).as_bytes(), None);
     }
 
     /// The file handles of `old` and of everything under it (a directory)
@@ -497,6 +589,42 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// Whether this process is the Workplace Shell (ADR-0162).
     fn is_shell(&self) -> bool { self.shared.wps_shell.load(std::sync::atomic::Ordering::SeqCst) }
 
+    /// The package this process is, when it is one: its object calls go to
+    /// the Shell's bus service (ADR-0170 step 3), as its pipe is kept from
+    /// it.
+    fn package(&self) -> Option<String> {
+        self.shared.bus.lock_or_recover().policy.as_ref().map(|p| p.package.clone())
+    }
+
+    /// Call `member` of the Shell's bus service for this package's process.
+    fn shell_bus(&self, member: &str, args: crate::bus::proto::Args) -> BusAnswer {
+        use crate::bus::{client::{Outcome, Target}, proto::Kind};
+        let Some(link) = self.shared.bus.lock_or_recover().link.clone().filter(|l| !l.lost()) else { return BusAnswer::Unreachable };
+        let to = Target::new(SHELL_SERVICE, SHELL_OBJECT_PATH, SHELL_SERVICE, member);
+        let stop = || self.stopping();
+        match link.call(&to, args, SHELL_BUS_TIMEOUT, &stop) {
+            Outcome::Answer(d) if d.kind == Kind::Reply => BusAnswer::Value(d.args),
+            Outcome::Answer(d) => {
+                log::info!("[wps] the Workplace Shell refused {member}: {}", d.error);
+                BusAnswer::Refused
+            }
+            other => {
+                log::info!("[wps] the Workplace Shell's {member} not reached ({other:?}): carried out here");
+                BusAnswer::Unreachable
+            }
+        }
+    }
+
+    /// The object ID a package names: its own `<PKG_<ID>_name>` for a
+    /// `<name>` it gave (as the Shell makes it, ADR-0170 step 1).
+    fn package_id_of(&self, pkg: &str, id: &[u8]) -> Vec<u8> {
+        let prefix = format!("<PKG_{pkg}_");
+        if id.starts_with(b"<PKG_") || id.first() != Some(&b'<') { return id.to_vec(); }
+        let mut full = prefix.into_bytes();
+        full.extend_from_slice(&id[1..]);
+        full
+    }
+
     /// Whether the fully qualified `name` exists on a drive; a directory
     /// when `directory`.
     fn exists(&self, name: &[u8], directory: bool) -> bool {
@@ -511,6 +639,10 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// Reference: "the fully qualified filename of any file or
     /// directory"). NULLHANDLE when it names nothing.
     pub fn query_object(&self, id: &[u8]) -> u32 {
+        if let Some(pkg) = self.package().filter(|_| id.first() == Some(&b'<')) {
+            let full = self.package_id_of(&pkg, id);
+            if let Some(h) = self.with_store(|s| s.shell_handle(&full)) { return h; }
+        }
         if id.first() == Some(&b'<') {
             if let Some(h) = self.with_store(|s| s.by_id(id)) { return h; }
             // A system folder's ID names its directory once it exists
@@ -557,6 +689,10 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// directly.
     pub fn open_object(&self, h: u32, view: u32, resurface: bool) -> bool {
         if h == 0 { return false; }
+        if let Some(id) = self.with_store(|s| s.shell_id(h)) {
+            let args = shell_args("OpenObject", &[("id", &id)], None, self.cp);
+            return matches!(self.shell_bus("OpenObject", args), BusAnswer::Value(v) if shell_bool(&v) == Some(true));
+        }
         self.shell_needed(SHELL_OPEN, h, view | if resurface { 1 << 31 } else { 0 }) != 0
     }
 
@@ -637,6 +773,19 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// item).
     pub fn create_object(&self, class: &[u8], title: &[u8], setup_string: &[u8], location: &[u8], flags: u32) -> u32 {
         if let Some(h) = self.shell_call(SHELL_CREATE, flags, 0, [class, title, setup_string, location]) { return h; }
+        if self.package().is_some() {
+            let args = shell_args("CreateObject", &[("className", class), ("title", title), ("setup", setup_string), ("location", location)],
+                                  Some(flags), self.cp);
+            match self.shell_bus("CreateObject", args) {
+                BusAnswer::Value(v) => {
+                    let id = shell_string(&v, self.cp).unwrap_or_default();
+                    if id.is_empty() { return 0; }
+                    return self.with_store(|s| s.map_shell(&id)).unwrap_or(0);
+                }
+                BusAnswer::Refused => return 0,
+                BusAnswer::Unreachable => {}
+            }
+        }
         let Some(record) = setup::new_record(class) else { return 0 };
         // The title first, so the setup string's own TITLE (later) wins.
         let mut queued = Vec::new();
@@ -691,6 +840,14 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// until it frees it.
     pub fn destroy_object(&self, h: u32) -> bool {
         if let Some(ok) = self.shell_call(SHELL_DESTROY, h, 0, [b"", b"", b"", b""]) { return ok != 0; }
+        if let Some(id) = self.with_store(|s| s.shell_id(h)) {
+            let args = shell_args("DestroyObject", &[("id", &id)], None, self.cp);
+            let BusAnswer::Value(v) = self.shell_bus("DestroyObject", args) else { return false };
+            // Destroyed, or gone already: the handle names nothing now.
+            let done = shell_bool(&v);
+            if done.is_some() { self.with_store(|s| s.unmap_shell(h)); }
+            return done == Some(true);
+        }
         self.with_store(|s| s.destroy(h))
     }
 
@@ -699,6 +856,10 @@ impl<S: ShellStarter> Workplace<'_, S> {
     /// there is no object.
     pub fn set_object_data(&self, h: u32, setup_string: &[u8]) -> bool {
         if let Some(ok) = self.shell_call(SHELL_SET_DATA, h, 0, [setup_string, b"", b"", b""]) { return ok != 0; }
+        if let Some(id) = self.with_store(|s| s.shell_id(h)) {
+            let args = shell_args("SetObjectData", &[("id", &id), ("setup", setup_string)], None, self.cp);
+            return matches!(self.shell_bus("SetObjectData", args), BusAnswer::Value(v) if shell_bool(&v) == Some(true));
+        }
         self.with_store(|s| s.stored(h) && s.queue(h, setup_string))
     }
 
@@ -852,6 +1013,59 @@ mod tests {
         assert_eq!(l.workplace().shell_call(SHELL_SET_DATA, 1, 0, [b"", b"", b"", b""]), None, "the shell itself");
         let (class, id) = (put(&l, 0x0030_0000, "Card"), put(&l, 0x0030_0100, "OBJECTID=<WP_X>"));
         assert_ne!(l.win_create_object(class, 0, id, 0, CO_FAILIFEXISTS), 0, "recorded here");
+    }
+
+    /// ADR-0170 step 3: a package's calls to the Shell carry the struct
+    /// its skeleton takes, and its answers are read back.
+    #[test]
+    fn shell_arguments_are_what_the_skeleton_takes() {
+        use crate::bus::types::{decode_type, encode_type, CdrWriter, Type};
+        let args = shell_args("CreateObject", &[("className", b"WPShadow"), ("title", b"Gr\x94\xe1e"), ("setup", b""), ("location", b"<WP_DESKTOP>")],
+                              Some(CO_REPLACEIFEXISTS), 437);
+        assert!(args.well_formed());
+        let Some(Type::Struct(name, members)) = decode_type(&args.signature) else { panic!("a struct") };
+        assert_eq!(name, "CreateObject");
+        let names: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(names, ["className", "title", "setup", "location", "flags"]);
+        assert_eq!(members[4].1, Type::ULong);
+        assert!(args.body.windows("Größe".len()).any(|w| w == "Größe".as_bytes()), "text travels as UTF-8");
+        let mut w = CdrWriter { bytes: Vec::new() };
+        w.string("<PKG_a.b_X>".as_bytes());
+        let mut signature = Vec::new();
+        encode_type(&Type::String(0), &mut signature);
+        let reply = crate::bus::proto::Args { signature, body: w.bytes };
+        assert_eq!(shell_string(&reply, 437).as_deref(), Some(&b"<PKG_a.b_X>"[..]));
+        assert_eq!(shell_bool(&reply), None, "not a boolean");
+        let mut signature = Vec::new();
+        encode_type(&Type::Boolean, &mut signature);
+        assert_eq!(shell_bool(&crate::bus::proto::Args { signature, body: vec![1] }), Some(true));
+    }
+
+    /// A package's Shell objects get handles of their own, kept in its
+    /// profile by their IDs; `WinQueryObject` finds them by the ID the
+    /// package gave; without a link to the bus its calls stay here.
+    #[test]
+    fn a_packages_shell_objects_have_handles_of_their_own() {
+        let (l, _tmp) = loader();
+        l.shared.bus.lock_or_recover().policy = Some(crate::bus::proto::Policy { package: "a.b".into(), ..Default::default() });
+        let w = l.workplace();
+        let h = w.with_store(|s| s.map_shell(b"<PKG_a.b_MEMO>")).expect("a handle");
+        assert_eq!(h >> 16, SHELL_HANDLE_CLASS);
+        assert_eq!(w.with_store(|s| s.map_shell(b"<PKG_a.b_MEMO>")), Some(h), "the same object, the same handle");
+        let other = w.with_store(|s| s.map_shell(b"<PKG_a.b_TWO>")).unwrap();
+        assert_ne!(other, h);
+        assert_eq!(w.query_object(b"<MEMO>"), h, "by the ID it gave");
+        assert_eq!(w.query_object(b"<PKG_a.b_MEMO>"), h, "and by the Shell's");
+        w.with_store(|s| s.unmap_shell(h));
+        assert_eq!(w.query_object(b"<MEMO>"), 0);
+        assert_eq!(w.with_store(|s| s.shell_id(other)).as_deref(), Some(&b"<PKG_a.b_TWO>"[..]));
+        assert_eq!(w.with_store(|s| s.shell_id(0x0002_0001)), None, "not a Shell handle");
+        // No bus: the call is carried out in the process, as before.
+        let class = put(&l, 0x0030_0000, "Card");
+        let made = l.win_create_object(class, 0, put(&l, 0x0030_0100, "OBJECTID=<HERE>"), 0, CO_FAILIFEXISTS);
+        assert_eq!(made >> 16, 0x0002, "recorded here");
+        assert!(l.win_set_object_data(other, put(&l, 0x0030_0200, "TITLE=x")) == 0 && l.win_destroy_object(other) == 0,
+                "a Shell object without the Shell fails");
     }
 
     /// WinCreateObject records the folder its location names (ADR-0130
