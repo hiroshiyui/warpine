@@ -571,13 +571,32 @@ pub fn menu_label(text: &str) -> String {
     text.chars().filter(|&c| c != '~').collect()
 }
 
-/// Pixel width a top-level item occupies in the menu bar: its label in the
-/// system font plus padding.
-pub fn menu_bar_item_width(text: &str) -> i32 {
+/// Pixel width a top-level item occupies in the menu bar: its label in
+/// `face` (the menu's, [`menu_face`]) plus padding.
+pub fn menu_bar_item_width(text: &str, face: crate::gui::font::FontSpec) -> i32 {
     use super::constants::MENU_BAR_ITEM_PAD;
-    use crate::gui::font::{text_width, FontSpec};
-    text_width(&menu_label(text), FontSpec::SYSTEM) + MENU_BAR_ITEM_PAD
+    crate::gui::font::text_width(&menu_label(text), face) + MENU_BAR_ITEM_PAD
 }
+
+/// The face a menu's items are drawn and measured in: its
+/// `PP_FONTNAMESIZE` face (`pres`, inherited) no higher than a pull-down
+/// row, as the menu bar and its rows keep their height (Warpine's own);
+/// else the system font.
+pub fn menu_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::FontSpec {
+    use crate::gui::font::FontSpec;
+    pres.map_or(FontSpec::SYSTEM, |f| FontSpec { px: f.px.min(super::constants::MENU_DROPDOWN_ITEM_H as u16), ..f })
+}
+
+/// The face a title bar's text is drawn in: its `PP_FONTNAMESIZE` face
+/// (`pres`, inherited) no higher than the bar's text room, as the bar
+/// keeps its height (Warpine's own); else the bold system font.
+pub fn title_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::FontSpec {
+    use crate::gui::font::FontSpec;
+    pres.map_or(FontSpec::SYSTEM_BOLD, |f| FontSpec { px: f.px.min(TITLE_TEXT_MAX_PX), ..f })
+}
+
+/// The highest title text: the title bar less a pel above and below.
+const TITLE_TEXT_MAX_PX: u16 = (super::constants::CHROME_TITLE_H - 2) as u16;
 
 /// Bits of a window handle above the local number: the desktop slot plus
 /// one (ADR-0052). Handles without a slot (no desktop server) have none.
@@ -2786,6 +2805,15 @@ mod tests {
     fn menu_bar_item_width_ignores_mnemonic_marker() {
         use super::{menu_bar_item_width, menu_label};
         assert_eq!(menu_label("~File"), "File");
+        let sys = crate::gui::font::FontSpec::SYSTEM;
+        let mono = crate::gui::font::FontSpec::from_facename("Courier", false, false, 16);
+        assert_ne!(super::menu_bar_item_width("File", mono), super::menu_bar_item_width("File", sys),
+                   "measured in the menu's face");
+        assert_eq!(super::menu_face(None), sys);
+        assert_eq!(super::title_face(None), crate::gui::font::FontSpec::SYSTEM_BOLD);
+        let big = crate::gui::font::FontSpec::from_facename("Helv", false, false, 40);
+        assert_eq!(super::title_face(Some(big)).px, (crate::loader::constants::CHROME_TITLE_H - 2) as u16);
+        let menu_bar_item_width = |t: &str| menu_bar_item_width(t, sys);
         assert_eq!(menu_bar_item_width("~File"), menu_bar_item_width("File"));
         // Label width in the proportional system font, plus the fixed padding.
         let label_w = crate::gui::font::text_width("File", crate::gui::font::FontSpec::SYSTEM);

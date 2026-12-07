@@ -146,7 +146,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WM_SETFOCUS` sent, not posted.
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
-  - [ ] `PP_FONTNAMESIZE` for title bars and menus (their colours follow the parameters); pop-up menus' colours (`WinPopupMenu`'s menu keeps the system colours).
+  - [ ] Title and menu bars growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' heights); pop-up menus' fonts.
   - [ ] Parameters for sliders and value sets.
   - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
   - [ ] Row heights following `PP_FONTNAMESIZE` in containers.

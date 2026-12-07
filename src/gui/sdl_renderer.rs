@@ -22,8 +22,10 @@ use crate::loader::{SharedState, OS2Message, MutexExt,
     WM_ACTIVATE, WM_SYSCOMMAND, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE, SC_HIDE, SC_TASKMANAGER,
     WS_MINIMIZED, WS_MAXIMIZED, CMDSRC_MENU, CMDSRC_OTHER};
 use crate::loader::constants::{
-    MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_BAR_ITEM_PAD, MENU_DROPDOWN_W, MENU_DROPDOWN_ITEM_H,
+    MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_BAR_ITEM_PAD, MENU_DROPDOWN_W,
     MIA_CHECKED, MIA_DISABLED, MIS_SEPARATOR, MIS_SYSCOMMAND, MIS_HELP, SC_MOVE, SC_SIZE, WM_COMMAND, WM_HELP};
+#[cfg(test)]
+use crate::loader::constants::MENU_DROPDOWN_ITEM_H;
 use super::frame_track::{KeyTrack, TrackKey, TrackOutcome};
 use super::system_menu::{can_track, frame_system_menu_items, menu_popup_items};
 use crate::loader::pm_minmax::WinRect;
@@ -151,6 +153,9 @@ struct FrameChrome<'a> {
     cjk: CjkRegion,
     /// Title-bar colours (the system colours).
     colors: ChromeColors,
+    /// The title text's face (`PP_FONTNAMESIZE`, else the bold system
+    /// font; `title_face`), drawn with `cjk`.
+    title_face: FontSpec,
     /// `WS_MINIMIZED` / `WS_MAXIMIZED` of the frame: a minimized frame's
     /// title bar has no buttons, a maximized frame's maximize button is a
     /// restore button.
@@ -456,9 +461,9 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         // Title text at the left, after the system-menu button, as OS/2
         // Warp 3 draws it (ADR-0149 addendum; ADR-0140 had centred it),
         // clipped so it never runs under the buttons.
-        let text_y = c.top + (title_h - GLYPH_H) / 2;
+        let face = FontSpec { cjk: c.cjk, ..c.title_face };
+        let text_y = c.top + (title_h - face.px as i32) / 2;
         let avail = btn_x - 4 - text_left;
-        let face = FontSpec { cjk: c.cjk, ..FontSpec::SYSTEM_BOLD };
         let title = font::fit_text(c.title, avail.max(0), face);
         draw_text_screen(buf, buf_w, buf_h, text_left, text_y, title, text_color, face);
     }
@@ -524,10 +529,10 @@ pub const DESKTOP_LOST_NOTICE: &str =
 fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i32,
                     items: &[MenuItem], open_item: u32) {
     let colors = super::popup_menu::MenuColors::default();
-    let open_x = draw_menu_bar(buf, buf_w, x0, bar_top, bar_w, items, open_item, CjkRegion::Auto, &colors);
+    let open_x = draw_menu_bar(buf, buf_w, x0, bar_top, bar_w, items, open_item, FontSpec::SYSTEM, &colors);
     if let (Some(drop_x), Some(parent)) = (open_x, menubar::drawn_pulldown(open_item).and_then(|i| items.get(i))) {
         draw_menu_pulldown(buf, buf_w, drop_x, bar_top + MENU_BAR_HEIGHT as i32, parent,
-                           menubar::drawn_row(open_item), CjkRegion::Auto, &colors);
+                           menubar::drawn_row(open_item), FontSpec::SYSTEM, &colors);
     }
 }
 
@@ -536,19 +541,19 @@ fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w:
 /// whose pull-down shows, where the pull-down belongs.
 #[allow(clippy::too_many_arguments)]
 fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i32,
-                 items: &[MenuItem], open_item: u32, cjk: CjkRegion, colors: &super::popup_menu::MenuColors) -> Option<i32> {
+                 items: &[MenuItem], open_item: u32, face: FontSpec, colors: &super::popup_menu::MenuColors) -> Option<i32> {
     let buf_h = buf.len() / buf_w.max(1);
     let bar_h = MENU_BAR_HEIGHT as i32;
     let bar_bot = bar_top + bar_h;
     draw_filled_rect(buf, buf_w, x0, bar_top, x0 + bar_w, bar_bot, colors.bg);
     draw_filled_rect(buf, buf_w, x0, bar_bot - 1, x0 + bar_w, bar_bot, MENU_EDGE_COLOR);
 
-    let text_y = bar_top + (bar_h - GLYPH_H) / 2;
+    let text_y = bar_top + (bar_h - face.px as i32) / 2;
     let mut item_x = x0 + MENU_BAR_ITEM_INSET;
     let mut open_x = None;
     for (i, item) in items.iter().enumerate() {
         if item.style & MIS_SEPARATOR != 0 { continue; }
-        let label_w = menu_bar_item_width(&item.text);
+        let label_w = menu_bar_item_width(&item.text, face);
         let is_open = menubar::drawn_item(open_item) == Some(i);
         if is_open {
             let item = Rect::new(item_x, bar_top, item_x + label_w, bar_bot - 1);
@@ -562,8 +567,7 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
         let color = if is_open { colors.hilite_text }
             else if item.attr & MIA_DISABLED != 0 { colors.disabled } else { colors.text };
         draw_text_screen(buf, buf_w, buf_h, item_x + MENU_BAR_ITEM_PAD / 2, text_y,
-                         &menu_label(&item.text), color,
-                         FontSpec { cjk, ..FontSpec::SYSTEM });
+                         &menu_label(&item.text), color, face);
         item_x += label_w;
     }
     open_x
@@ -590,7 +594,7 @@ fn pulldown_h(parent: &MenuItem) -> i32 {
 /// is `MENU_DROPDOWN_W` × `pulldown_h(parent)`.
 #[allow(clippy::too_many_arguments)]
 fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, parent: &MenuItem,
-                      hilite: Option<usize>, cjk: CjkRegion, colors: &super::popup_menu::MenuColors) {
+                      hilite: Option<usize>, face: FontSpec, colors: &super::popup_menu::MenuColors) {
     let buf_h = buf.len() / buf_w.max(1);
     let drop_h = pulldown_h(parent);
     let (dx1, dy1) = (drop_x + MENU_DROPDOWN_W, bar_bot + drop_h);
@@ -599,7 +603,7 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
     // Rows are the owner's measured height when it measured them
     // (WM_MEASUREITEM, pm_owner.rs); text is centred in its row.
     let row_h = parent.row_h();
-    let text_dy = (row_h - MENU_DROPDOWN_ITEM_H) / 2;
+    let text_dy = (row_h - face.px as i32) / 2;
     for (ci, child) in parent.children.iter().enumerate() {
         // Rows below the buffer do not show (a pull-down taller than
         // `MAX_CHROME_DIM` is cut off there); stop before the row's top
@@ -645,7 +649,7 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
             }
             // Text after a tab is the item's accelerator, right-aligned
             // before the check mark's place (as in pop-up menus).
-            let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
+            let spec = face;
             let (label, accel) = pulldown_text(&child.text);
             draw_text_screen(buf, buf_w, buf_h, drop_x + PULLDOWN_TEXT_X, row_top + text_dy, &menu_label(label), color, spec);
             if !accel.is_empty() {
@@ -751,6 +755,8 @@ struct ChromeCache {
     cjk: CjkRegion,
     /// Title-bar colours.
     colors: ChromeColors,
+    /// The title's and the menu's faces (presentation parameters).
+    fonts: crate::loader::ChromePresFonts,
     /// The frame's icon picture (`WM_SETICON`).
     icon: Option<Arc<super::pointer::PointerImage>>,
     /// `cx` × `title_bar_h(frame_flags)`.
@@ -763,7 +769,8 @@ struct ChromeCache {
 impl ChromeCache {
     fn new() -> Self {
         ChromeCache { title: String::new(), cx: 0, frame_flags: 0, state: 0, focused: false, cjk: CjkRegion::Auto,
-                      colors: ChromeColors::default(), icon: None, title_px: Vec::new(), menu: None, stale: true }
+                      colors: ChromeColors::default(), icon: None, title_px: Vec::new(), menu: None, stale: true,
+                      fonts: crate::loader::ChromePresFonts { title: FontSpec::SYSTEM_BOLD, menu: FontSpec::SYSTEM } }
     }
 
     /// Bring the cached state up to date; returns whether it changed (or
@@ -823,6 +830,15 @@ impl ChromeCache {
         changed
     }
 
+    /// Draw the title and the menu in `fonts` from now on; returns whether
+    /// they changed (the chrome must then be redrawn).
+    fn set_fonts(&mut self, fonts: crate::loader::ChromePresFonts) -> bool {
+        let changed = self.fonts != fonts;
+        self.fonts = fonts;
+        self.stale |= changed;
+        changed
+    }
+
     /// Draw the title bar in `colors` from now on; returns whether they
     /// changed (the chrome must then be redrawn).
     fn set_colors(&mut self, colors: ChromeColors) -> bool {
@@ -839,22 +855,24 @@ impl ChromeCache {
         self.title_px = vec![0; w * th as usize];
         if !self.title_px.is_empty() {
             draw_title_bar(&mut self.title_px, w, &FrameChrome { icon: self.icon.as_deref(), colors: self.colors,
+                title_face: self.fonts.title,
                 x: 0, top: 0, cx: self.cx, cy: th, frame_flags: self.frame_flags,
                 title: &self.title, focused: self.focused, state: self.state, cjk: self.cjk,
             });
         }
+        let menu_face = FontSpec { cjk: self.cjk, ..self.fonts.menu };
         let Some(m) = &mut self.menu else { return };
         let bw = m.bar_w.max(0) as usize;
         m.bar_px = vec![0; bw * MENU_BAR_HEIGHT as usize];
         let open_x = if bw > 0 {
-            draw_menu_bar(&mut m.bar_px, bw, 0, 0, m.bar_w, &m.items, m.open_item, self.cjk, &self.colors.menu)
+            draw_menu_bar(&mut m.bar_px, bw, 0, 0, m.bar_w, &m.items, m.open_item, menu_face, &self.colors.menu)
         } else { None };
         m.pulldown = match (open_x, menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i))) {
             (Some(dx), Some(parent)) if pulldown_h(parent) > 0 => {
                 let h = pulldown_h(parent);
                 let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
                 draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, parent,
-                                   menubar::drawn_row(m.open_item), self.cjk, &self.colors.menu);
+                                   menubar::drawn_row(m.open_item), menu_face, &self.colors.menu);
                 Some(Pulldown { dx, h, pixels })
             }
             _ => None,
@@ -866,7 +884,7 @@ impl ChromeCache {
             let Some(sub) = parent.and_then(|p| p.children.get(c.row)).filter(|s| pulldown_h(s) > 0) else { break };
             let h = pulldown_h(sub);
             let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
-            draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, sub, c.hilite, self.cjk, &self.colors.menu);
+            draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, sub, c.hilite, menu_face, &self.colors.menu);
             m.cascade_pd.push((c.row, Pulldown { dx: 0, h, pixels }));
             parent = Some(sub);
         }
@@ -955,7 +973,7 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     };
     blit(buf, &fb.buffer, fb.width as i32, p.client);
     blit(buf, &chrome.title_px, chrome.cx, p.title);
-    draw_frame_border(buf, buf_w, &FrameChrome { icon: None, colors: Default::default(),
+    draw_frame_border(buf, buf_w, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
         x: p.frame.x0, top: p.frame.y0, cx: p.frame.width(), cy: p.frame.height(),
         frame_flags: p.frame_flags, title: "", focused: false, state: 0, cjk: CjkRegion::Auto,
     }, clip);
@@ -2308,9 +2326,14 @@ impl SdlRenderer {
             raised = std::mem::take(&mut wm.raised_frames);
             lowered = std::mem::take(&mut wm.lowered_frames);
             let title_colors = ChromeColors::of(&wm.sys_colors);
-            // An open pop-up menu follows the system colours too.
-            if let Some(menu) = &mut self.popup {
-                menu.set_colors(title_colors.menu);
+            // An open pop-up menu follows the system colours too, under its
+            // menu window's presentation parameters.
+            if let Some(popup) = &mut self.popup {
+                let colors = match &self.popup_owner {
+                    PopupOwner::Menu { menu, .. } => title_colors.with_pres(&wm.menu_pres_colors(*menu)).menu,
+                    _ => title_colors.menu,
+                };
+                popup.set_colors(colors);
             }
             let chrome = &mut self.chrome;
             wm.z_order.iter().filter_map(|&hwnd| {
@@ -2335,7 +2358,8 @@ impl SdlRenderer {
                 let cache = chrome.entry(hwnd).or_insert_with(ChromeCache::new);
                 // The system colours, under the frame's presentation parameters.
                 let colors = title_colors.with_pres(&wm.chrome_pres_colors(hwnd));
-                let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(colors) | cache.set_icon(w.icon.1.as_ref());
+                let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(colors) | cache.set_icon(w.icon.1.as_ref())
+                    | cache.set_fonts(wm.chrome_pres_fonts(hwnd));
                 // A flashing frame (WinFlashWindow) swaps active and inactive.
                 // TBM_SETHILITE's highlight while the activation stands.
                 let active = wm.frame_flash.title_active(hwnd, wm.title_hilite(hwnd, hwnd == focused));
@@ -4069,6 +4093,7 @@ mod tests {
     use super::{draw_menu_chrome, menu_bar_item_width, MenuItem,
                 MENU_BG_COLOR, MENU_EDGE_COLOR,
                 MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_DROPDOWN_W, MENU_DROPDOWN_ITEM_H, MIS_SEPARATOR};
+    use crate::gui::font::FontSpec;
     use crate::gui::popup_menu::{MENU_SUNKEN_DARK, MENU_SUNKEN_LIGHT};
     use crate::loader::constants::{MIS_TEXT, MIS_SUBMENU};
     use sdl3::keyboard::{Keycode, Mod as KeyMod, Scancode};
@@ -4169,6 +4194,24 @@ mod tests {
         assert_eq!(px(10, 10 + MENU_BAR_HEIGHT as usize), 0xFFFF_FFFF, "no pull-down when closed");
     }
 
+    /// A menu bar in the menu's face: its items are as wide as their labels
+    /// in that face, so the second item's highlight starts after the first
+    /// one's width in it.
+    #[test]
+    fn a_menu_bar_lays_its_items_out_in_its_face() {
+        const W: usize = 240;
+        let mono = FontSpec::from_facename("Courier", false, false, 16);
+        let items = vec![menu_item("~File", MIS_TEXT | MIS_SUBMENU, vec![menu_item("A", MIS_TEXT, vec![])]),
+                         menu_item("~Edit", MIS_TEXT | MIS_SUBMENU, vec![menu_item("B", MIS_TEXT, vec![])])];
+        let colors = crate::gui::popup_menu::MenuColors::default();
+        let mut buf = vec![0xFFFF_FFFFu32; W * 100];
+        let open = super::draw_menu_bar(&mut buf, W, 0, 10, W as i32, &items, 2, mono, &colors);
+        assert_eq!(open, Some(MENU_BAR_ITEM_INSET + menu_bar_item_width("File", mono)));
+        let x = (MENU_BAR_ITEM_INSET + menu_bar_item_width("File", mono) + 2) as usize;
+        assert_eq!(buf[10 * W + x], MENU_SUNKEN_DARK, "the open item's top edge");
+        assert_ne!(menu_bar_item_width("File", mono), menu_bar_item_width("File", FontSpec::SYSTEM));
+    }
+
     /// An open item is highlighted and its pull-down appears directly below the
     /// bar, one row per child, with a rule for separators.
     #[test]
@@ -4185,13 +4228,13 @@ mod tests {
         let bar_bot = 10 + MENU_BAR_HEIGHT as i32;
         // The open item is sunken: shadowed at the top and left, lit at the
         // bottom (above the bar's edge line) and right, across its width.
-        let item_r = MENU_BAR_ITEM_INSET + menu_bar_item_width("File") - 1;
+        let item_r = MENU_BAR_ITEM_INSET + menu_bar_item_width("File", FontSpec::SYSTEM) - 1;
         assert_eq!(px(MENU_BAR_ITEM_INSET + 2, 10), MENU_SUNKEN_DARK);
         assert_eq!(px(MENU_BAR_ITEM_INSET, 12), MENU_SUNKEN_DARK);
         assert_eq!(px(MENU_BAR_ITEM_INSET + 2, bar_bot - 2), MENU_SUNKEN_LIGHT);
         assert_eq!(px(item_r, 12), MENU_SUNKEN_LIGHT);
         assert_eq!(px(MENU_BAR_ITEM_INSET + 2, bar_bot - 1), MENU_EDGE_COLOR, "the bar's edge line stays");
-        assert_eq!(px(MENU_BAR_ITEM_INSET + menu_bar_item_width("File"), 10), MENU_BG_COLOR);
+        assert_eq!(px(MENU_BAR_ITEM_INSET + menu_bar_item_width("File", FontSpec::SYSTEM), 10), MENU_BG_COLOR);
         // Pull-down: 3 rows, left edge is the border, interior is menu
         // background; below the rows the menu's colour, then the bottom
         // edge, as OS/2 Warp 3 closes a pull-down.
@@ -4238,7 +4281,7 @@ mod tests {
     /// Chrome for a 200×100 frame at (10, 10) in a 240×140 buffer.
     fn chrome_buf(frame_flags: u32, focused: bool) -> Vec<u32> {
         let mut buf = vec![0x00FF_00FFu32; 240 * 140];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
             x: 10, top: 10, cx: 200, cy: 100, frame_flags, title: "Title", focused, cjk: super::CjkRegion::Auto, state: 0,
         });
         buf
@@ -4288,7 +4331,7 @@ mod tests {
     #[test]
     fn the_title_is_left_aligned_after_the_system_menu() {
         let mut buf = vec![0x00FF_00FFu32; 240 * 140];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
             x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR | FCF_SYSMENU, title: "Title",
             focused: true, cjk: super::CjkRegion::Auto, state: 0 });
         let text_left = 10 + super::SYSMENU_ICON_X + CHROME_BTN_W + super::TITLE_TEXT_GAP;
@@ -4308,7 +4351,7 @@ mod tests {
             rgba: [0xFF, 0, 0, 0xFF].repeat(16) };
         let draw = |state: u32| {
             let mut buf = vec![0x00FF_00FFu32; 240 * 140];
-            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: Some(&red), colors: Default::default(),
+            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: Some(&red), colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
                 x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR | FCF_SYSMENU,
                 title: "T", focused: true, cjk: super::CjkRegion::Auto, state });
             buf
@@ -4330,7 +4373,7 @@ mod tests {
     #[test]
     fn frame_chrome_omits_absent_buttons_and_clips_title() {
         let mut buf = vec![0u32; 240 * 140];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
             x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR,
             title: "A very long window title that cannot possibly fit in the bar", focused: true, cjk: super::CjkRegion::Auto, state: 0,
         });
@@ -4354,7 +4397,7 @@ mod tests {
         let flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_MINBUTTON | FCF_MAXBUTTON;
         let draw = |state: u32| {
             let mut buf = vec![0u32; 240 * 140];
-            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
                 x: 10, top: 10, cx: 200, cy: 100, frame_flags: flags, title: "T", focused: true, state, cjk: super::CjkRegion::Auto,
             });
             buf
@@ -4380,7 +4423,7 @@ mod tests {
         use crate::loader::constants::{FCF_HIDEBUTTON, FCF_HIDEMAX, FCF_MINMAX};
         let draw = |flags: u32| {
             let mut buf = vec![0u32; 240 * 140];
-            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+            draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
                 x: 10, top: 10, cx: 200, cy: 100, frame_flags: FCF_TITLEBAR | flags, title: "T",
                 focused: true, state: 0, cjk: super::CjkRegion::Auto,
             });
@@ -4419,7 +4462,7 @@ mod tests {
         assert_eq!(display_flags(flags, WS_MAXIMIZED), flags);
         assert_eq!(super::chrome_title_h(shown, WS_MINIMIZED), MINIMIZED_CY, "all of it is its title part");
         let mut buf = vec![0u32; 240 * 80];
-        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
+        draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::SYSTEM_BOLD,
             x: 0, top: 0, cx: MINIMIZED_CX, cy: MINIMIZED_CY, frame_flags: shown,
             title: "Iconic", focused: true, state: WS_MINIMIZED, cjk: super::CjkRegion::Auto,
         });

@@ -194,6 +194,16 @@ fn le_u32(v: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(v.get(..ULONG_LEN)?.try_into().ok()?))
 }
 
+/// A frame's chrome fonts from presentation parameters, fitted to its
+/// bars (the system faces where none is set).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ChromePresFonts {
+    /// The title text's face.
+    pub title: FontSpec,
+    /// The menu bar's and its pull-downs' face.
+    pub menu: FontSpec,
+}
+
 /// A frame's chrome colours from presentation parameters (each `None`
 /// where none is set): its title bar's and its menu bar's.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
@@ -226,12 +236,41 @@ impl WindowManager {
             inactive: color(title, PP_INACTIVETEXTBGNDCOLOR).or_else(|| color(title, PP_INACTIVECOLOR)),
             active_text: color(title, PP_ACTIVETEXTFGNDCOLOR),
             inactive_text: color(title, PP_INACTIVETEXTFGNDCOLOR),
-            menu_text: color(menu, PP_MENUFOREGROUNDCOLOR),
-            menu_bg: color(menu, PP_MENUBACKGROUNDCOLOR),
-            menu_hilite_text: color(menu, PP_MENUHILITEFGNDCOLOR),
-            menu_hilite_bg: color(menu, PP_MENUHILITEBGNDCOLOR),
-            menu_disabled_text: color(menu, PP_MENUDISABLEDFGNDCOLOR),
+            ..self.menu_pres_colors(menu)
         }
+    }
+
+    /// Menu `menu`'s colours from presentation parameters (inherited), as
+    /// [`Self::chrome_pres_colors`] gives a menu bar's: for a pop-up menu
+    /// too. The title-bar fields are left `None`.
+    pub fn menu_pres_colors(&self, menu: u32) -> ChromePresColors {
+        let color = |id: u32| if menu == 0 { None } else { self.pres_color(menu, id, false) };
+        ChromePresColors {
+            menu_text: color(PP_MENUFOREGROUNDCOLOR),
+            menu_bg: color(PP_MENUBACKGROUNDCOLOR),
+            menu_hilite_text: color(PP_MENUHILITEFGNDCOLOR),
+            menu_hilite_bg: color(PP_MENUHILITEBGNDCOLOR),
+            menu_disabled_text: color(PP_MENUDISABLEDFGNDCOLOR),
+            ..ChromePresColors::default()
+        }
+    }
+
+    /// Frame `frame`'s chrome fonts: its title bar's (`FID_TITLEBAR`, else
+    /// the frame) and its menu bar's `PP_FONTNAMESIZE` faces, inherited,
+    /// fitted to the bars ([`super::pm_types::title_face`],
+    /// [`super::pm_types::menu_face`]).
+    pub fn chrome_pres_fonts(&self, frame: u32) -> ChromePresFonts {
+        let title = self.find_child_by_id(frame, FID_TITLEBAR).unwrap_or(frame);
+        let menu = self.get_window(frame).map_or(0, |w| w.menu_hwnd);
+        ChromePresFonts {
+            title: super::pm_types::title_face(self.pres_font(title)),
+            menu: self.menu_face(menu),
+        }
+    }
+
+    /// The face menu `menu`'s items are drawn and measured in.
+    pub fn menu_face(&self, menu: u32) -> FontSpec {
+        super::pm_types::menu_face(if menu == 0 { None } else { self.pres_font(menu) })
     }
 
     /// The window `hwnd` inherits presentation parameters from: its owner,
@@ -610,6 +649,38 @@ mod tests {
         let c = loader.shared.window_mgr.lock_or_recover().chrome_pres_colors(frame);
         assert_eq!((c.active, c.inactive, c.active_text), (Some(0x00_C000), Some(0x11_2233), None));
         assert_eq!((c.menu_bg, c.menu_hilite_text, c.menu_text), (Some(0x00_00FF), Some(0xFF_FFFF), None), "an index as RGB");
+    }
+
+    /// A frame's chrome fonts: the title bar's PP_FONTNAMESIZE inherited
+    /// from the frame, the menu's its own, each fitted to its bar; none
+    /// set, the system faces. A pop-up menu's colours are its own.
+    #[test]
+    fn a_frames_chrome_takes_its_fonts_and_a_menu_its_colours() {
+        let loader = Loader::new_mock();
+        let (frame, menu, popup) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let frame = wm.create_window("F".into(), HWND_DESKTOP, hmq);
+            let title = wm.create_window("#9".into(), frame, hmq);
+            let t = wm.get_window_mut(title).unwrap();
+            (t.id, t.owner) = (FID_TITLEBAR, frame);
+            let menu = wm.create_window("#Menu".into(), frame, hmq);
+            wm.get_window_mut(frame).unwrap().menu_hwnd = menu;
+            let popup = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
+            (frame, menu, popup)
+        };
+        let wm = || loader.shared.window_mgr.lock_or_recover();
+        let f = wm().chrome_pres_fonts(frame);
+        assert_eq!((f.title, f.menu), (FontSpec::SYSTEM_BOLD, FontSpec::SYSTEM));
+        wm().get_window_mut(frame).unwrap().pres_params.set(PP_FONTNAMESIZE, b"8.Tms Rmn\0");
+        wm().get_window_mut(menu).unwrap().pres_params.set(PP_FONTNAMESIZE, b"24.Courier Bold\0");
+        let f = wm().chrome_pres_fonts(frame);
+        assert_eq!((f.title.family, f.title.px, f.title.bold), (FontFamily::Serif, 13, false), "8 points");
+        assert_eq!((f.menu.family, f.menu.bold), (FontFamily::Mono, true));
+        assert_eq!(f.menu.px, MENU_DROPDOWN_ITEM_H as u16, "no higher than a menu row");
+        assert_eq!(wm().menu_pres_colors(popup), ChromePresColors::default());
+        wm().get_window_mut(popup).unwrap().pres_params.set(PP_MENUBACKGROUNDCOLOR, &0x00_C000u32.to_le_bytes());
+        assert_eq!(wm().menu_pres_colors(popup).menu_bg, Some(0x00_C000));
     }
 
     #[test]

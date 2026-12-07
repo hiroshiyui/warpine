@@ -8166,6 +8166,26 @@ fn gui_pm_presparam_test_checks_presentation_parameters_and_painting() {
     assert_sample_checks_pass("samples/pm_presparam_test/pm_presparam_test.exe", "pm_presparam_test", 56);
 }
 
+/// pm_chrome_font_test: a title bar's and a menu bar's PP_FONTNAMESIZE
+/// (the menu's items laid out in its font) and a WinPopupMenu menu in its
+/// own PP_MENUBACKGROUNDCOLOR, counted in a screen dump while it is open.
+#[test]
+fn gui_pm_chrome_font_test_fonts_the_bars_and_colours_a_popup() {
+    let sample = "samples/pm_chrome_font_test/pm_chrome_font_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("chrome.ppm");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("2000 dump {}\n2200 quit\n", dump.display())).unwrap();
+    let out = run_gui_script(sample, &script, true);
+    assert!(!out.contains("FAIL") && out.contains("pm_chrome_font_test: done 6/6"), "{out}");
+    let desktop = parse_ppm(&std::fs::read(&dump).expect("the screen dump"));
+    let green = (0..desktop.1).flat_map(|y| (0..desktop.0).map(move |x| (x, y)))
+        .filter(|&(x, y)| gui_pixel(&desktop, x, y) == 0x00C000).count();
+    // A pop-up of two rows, about 64 by 32 pels.
+    assert!(green > 1000, "the pop-up's face: {green} green pels");
+}
+
 /// pm_chrome_pp_test: a frame's title bar and menu bar in its presentation
 /// parameters (PP_ACTIVETEXTBGNDCOLOR / PP_ACTIVETEXTFGNDCOLOR on the frame,
 /// inherited by its title bar; PP_MENUBACKGROUNDCOLOR /

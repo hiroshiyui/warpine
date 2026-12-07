@@ -641,16 +641,17 @@ impl Loader {
     /// sends `WM_INITMENU` first. Elsewhere, or over a separator or a
     /// disabled item, nothing changes.
     pub(super) fn mouse_menu_hover(&self, menu: u32, px: i32, py: i32) {
-        let (items, open, hover, chain, (x, y)) = {
+        let (items, open, hover, chain, (x, y), face) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(menu) else { return };
             let ul = |k| w.window_ulong.get(&k).copied().unwrap_or(0);
             let (ax, ay, _, _) = wm.get_abs_rect_in_frame(menu);
-            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.window_ulong), (ax, ay))
+            (w.menu_items.clone(), ul(OPEN_ITEM_KEY), ul(HOVER_ROW_KEY), cascade_chain(&w.window_ulong), (ax, ay),
+             wm.menu_face(menu))
         };
         let stop_waiting = || { self.shared.window_mgr.lock_or_recover().menu_hover_wait = None; };
         let Some(parent) = (open as usize).checked_sub(1).and_then(|i| items.get(i)) else { return stop_waiting() };
-        let drop_x = self.pulldown_x(&items, open as usize - 1, x);
+        let drop_x = self.pulldown_x(&items, open as usize - 1, x, face);
         let Some((depth, Some(row))) = self.menu_row_at(menu, parent, &chain, (drop_x, y), (px, py)) else { return stop_waiting() };
         let Some(level_menu) = menu_at(parent, &chain, depth) else { return stop_waiting() };
         // The delays count only while button 1 is down (the PM Reference:
@@ -739,11 +740,11 @@ impl Loader {
     }
 
     /// The left edge (frame coordinates) of bar item `index`'s pull-down,
-    /// for a menu bar whose left edge is at `x`.
-    pub(super) fn pulldown_x(&self, items: &[MenuItem], index: usize, x: i32) -> i32 {
+    /// for a menu bar whose left edge is at `x` and items in `face`.
+    pub(super) fn pulldown_x(&self, items: &[MenuItem], index: usize, x: i32, face: crate::gui::font::FontSpec) -> i32 {
         x + MENU_BAR_ITEM_INSET + items.iter().take(index)
             .filter(|i| i.style & MIS_SEPARATOR == 0)
-            .map(|i| super::pm_types::menu_bar_item_width(&i.text)).sum::<i32>()
+            .map(|i| super::pm_types::menu_bar_item_width(&i.text, face)).sum::<i32>()
     }
 
     /// What lies under `(px, py)` (frame coordinates, y up) of `menu`'s

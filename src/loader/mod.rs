@@ -193,7 +193,7 @@ pub use mutex_ext::MutexExt;
 pub use managers::*;
 pub use ipc::*;
 pub use pm_types::*;
-pub use pm_presparam::ChromePresColors;
+pub use pm_presparam::{ChromePresColors, ChromePresFonts};
 pub use vfs::DriveManager;
 pub use vfs_hostdir::HostDirBackend;
 pub use vm_backend::{VmBackend, VcpuBackend, VmExit, GuestRegs, GuestSegment, GuestSregs};
@@ -1268,12 +1268,12 @@ impl Loader {
                 let click_x = (mp1 & 0xFFFF) as i32;
                 let click_y = ((mp1 >> 16) & 0xFFFF) as i32;
 
-                let (items, open_item) = {
+                let (items, open_item, face) = {
                     let wm = self.shared.window_mgr.lock_or_recover();
                     let win = wm.get_window(hwnd);
                     let it = win.map(|w| w.menu_items.clone()).unwrap_or_default();
                     let oi = win.and_then(|w| w.window_ulong.get(&pm_menubar::OPEN_ITEM_KEY)).copied().unwrap_or(0);
-                    (it, oi)
+                    (it, oi, wm.menu_face(hwnd))
                 };
 
                 // Menu bar spans [y, y+cy] in OS/2 coords (y/cy from abs_rect).
@@ -1283,7 +1283,7 @@ impl Loader {
                     let mut hit_idx: Option<usize> = None;
                     for (i, item) in items.iter().enumerate() {
                         if item.style & MIS_SEPARATOR != 0 { continue; }
-                        let label_w = pm_types::menu_bar_item_width(&item.text);
+                        let label_w = pm_types::menu_bar_item_width(&item.text, face);
                         if click_x >= item_x && click_x < item_x + label_w {
                             hit_idx = Some(i);
                             break;
@@ -1328,7 +1328,7 @@ impl Loader {
                     // Click below the menu bar — check if it's in the open dropdown.
                     let idx = (open_item - 1) as usize;
                     if let Some(parent_item) = items.get(idx) {
-                        let drop_x = self.pulldown_x(&items, idx, x);
+                        let drop_x = self.pulldown_x(&items, idx, x, face);
                         let chain = {
                             let wm = self.shared.window_mgr.lock_or_recover();
                             wm.get_window(hwnd).map(|w| pm_menubar::cascade_chain(&w.window_ulong)).unwrap_or_default()

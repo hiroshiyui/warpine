@@ -601,13 +601,13 @@ impl Loader {
                 let top = if bar { MENU_BAR_HEIGHT as i32 } else { w.cy };
                 match (bar, path.as_slice()) {
                     (true, &[i]) => {
-                        let x = self.pulldown_x(&w.menu_items, i, 0);
-                        let width = super::pm_types::menu_bar_item_width(&w.menu_items[i].text);
+                        let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
+                        let width = super::pm_types::menu_bar_item_width(&w.menu_items[i].text, wm.menu_face(menu));
                         Some([x, 0, x + width, top])
                     }
                     (true, &[i, r]) => {
                         let parent = &w.menu_items[i];
-                        let (x, h) = (self.pulldown_x(&w.menu_items, i, 0), parent.row_h());
+                        let (x, h) = (self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu)), parent.row_h());
                         let y = -(r as i32) * h;
                         Some([x, y - h, x + MENU_DROPDOWN_W, y])
                     }
@@ -617,7 +617,7 @@ impl Loader {
                         // open (pm_menubar's placement), from the pull-down's
                         // corner below the bar.
                         let frame = wm.get_window(w.parent).map_or((w.cx, w.cy), |f| (f.cx, f.cy));
-                        let x = self.pulldown_x(&w.menu_items, i, 0);
+                        let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
                         let below_bar = frame.1 - (w.y + w.cy) + MENU_BAR_HEIGHT as i32;
                         let (mut parent, mut corner) = (&w.menu_items[i], (w.x + x, below_bar));
                         for &r in &rows[..rows.len() - 1] {

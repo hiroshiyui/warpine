@@ -1,0 +1,122 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_chrome_font_test - fonts of a frame's title bar and menu bar and the
+ * colours of a pop-up menu, from presentation parameters: PP_FONTNAMESIZE
+ * on the frame (its title bar inherits it) and on its menu, whose items
+ * are then laid out in that font (MM_QUERYITEMRECT); then a WinPopupMenu
+ * menu with its own PP_MENUBACKGROUNDCOLOR. Prints one ok / FAIL line per
+ * check, then "pm_chrome_font_test: done <passed>/<total>"; the
+ * integration test dumps the screen while the pop-up is open and counts
+ * its green pels. */
+#define INCL_WIN
+#define INCL_DOS
+#include <os2.h>
+#include <stdio.h>
+#include <string.h>
+
+#define POPUP_GREEN  0x0000C000L
+#define ID_FILE      100
+#define ID_EDIT      101
+#define ID_POP1      200
+#define ID_POP2      201
+#define ID_TIMER     1
+
+static int passed, total;
+
+static void check( const char *what, int ok )
+{
+    total++;
+    if( ok ) passed++;
+    printf( "pm_chrome_font_test: %s: %s\n", what, ok ? "ok" : "FAIL" );
+    fflush( stdout );
+}
+
+static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_TIMER:
+        WinPostMsg( hwnd, WM_QUIT, 0, 0 );
+        return( 0 );
+    case WM_PAINT: {
+        RECTL r;
+        HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
+        WinFillRect( hps, &r, CLR_WHITE );
+        WinEndPaint( hps );
+        return( 0 );
+    }
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+static void add_item( HWND menu, SHORT id, PSZ text )
+{
+    MENUITEM mi;
+    memset( &mi, 0, sizeof( mi ) );
+    mi.iPosition = MIT_END;
+    mi.afStyle = MIS_TEXT;
+    mi.id = id;
+    WinSendMsg( menu, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) );
+}
+
+static RECTL item_rect( HWND menu, SHORT id )
+{
+    RECTL r;
+    memset( &r, 0, sizeof( r ) );
+    WinSendMsg( menu, MM_QUERYITEMRECT, MPFROM2SHORT( id, FALSE ), MPFROMP( &r ) );
+    return( r );
+}
+
+int main( void )
+{
+    static char title_font[] = "12.Tms Rmn Bold";
+    static char menu_font[] = "10.Courier";
+    HAB   hab = WinInitialize( 0 );
+    HMQ   hmq = WinCreateMsgQueue( hab, 0 );
+    ULONG fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINMAX;
+    HWND  frame, client, menu, popup, title;
+    RECTL before, after;
+    ULONG id, rgb;
+    char  value[ 64 ];
+    QMSG  qmsg;
+
+    WinRegisterClass( hab, "ChromeFont", ClientWndProc, CS_SIZEREDRAW, 0 );
+    frame = WinCreateStdWindow( HWND_DESKTOP, 0, &fl, "ChromeFont", "Chrome fonts", 0, NULLHANDLE, 1, &client );
+    menu = WinCreateMenu( frame, NULL );
+    add_item( menu, ID_FILE, "~File" );
+    add_item( menu, ID_EDIT, "~Edit" );
+    WinSendMsg( frame, WM_UPDATEFRAME, MPFROMLONG( FCF_MENU ), 0 );
+    WinSetWindowPos( frame, HWND_TOP, 100, 200, 420, 240, SWP_MOVE | SWP_SIZE | SWP_SHOW | SWP_ACTIVATE );
+
+    check( "PP_FONTNAMESIZE on the frame",
+           WinSetPresParam( frame, PP_FONTNAMESIZE, strlen( title_font ) + 1, title_font ) );
+    title = WinWindowFromID( frame, FID_TITLEBAR );
+    check( "the title bar inherits it",
+           title && WinQueryPresParam( title, PP_FONTNAMESIZE, 0, &id, sizeof( value ), value, 0 ) > 0
+           && strcmp( value, title_font ) == 0 );
+
+    before = item_rect( menu, ID_EDIT );
+    check( "PP_FONTNAMESIZE on the menu",
+           WinSetPresParam( menu, PP_FONTNAMESIZE, strlen( menu_font ) + 1, menu_font ) );
+    after = item_rect( menu, ID_EDIT );
+    check( "the items laid out in the menu's font",
+           after.xLeft != before.xLeft && after.xRight - after.xLeft != before.xRight - before.xLeft );
+
+    popup = WinCreateMenu( client, NULL );
+    add_item( popup, ID_POP1, "Green" );
+    add_item( popup, ID_POP2, "Pop-up" );
+    rgb = POPUP_GREEN;
+    check( "PP_MENUBACKGROUNDCOLOR on the pop-up",
+           WinSetPresParam( popup, PP_MENUBACKGROUNDCOLOR, sizeof( rgb ), &rgb ) );
+    check( "WinPopupMenu", WinPopupMenu( client, client, popup, 40, 120, ID_POP1,
+                                         PU_HCONSTRAIN | PU_VCONSTRAIN | PU_MOUSEBUTTON1 | PU_KEYBOARD ) );
+
+    printf( "pm_chrome_font_test: done %d/%d\n", passed, total );
+    fflush( stdout );
+    /* Shown for the screen dump, then gone. */
+    WinStartTimer( hab, client, ID_TIMER, 3000 );
+    while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+
+    WinDestroyWindow( frame );
+    WinDestroyMsgQueue( hmq );
+    WinTerminate( hab );
+    return( passed == total ? 0 : 1 );
+}
