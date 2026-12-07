@@ -515,6 +515,17 @@ These are the definitive ordinal numbers used when resolving LX fixup imports.
 | 7 | DosMapCase |
 | 8 | DosQueryCollate |
 
+## PMCTLS (6 exports)
+
+| Ordinal | Function |
+|---------|----------|
+| 2 | WinFontDlg |
+| 3 | WinDefFontDlgProc |
+| 4 | WinFileDlg |
+| 5 | WinDefFileDlgProc |
+| 6 | WinFreeFileDlgList |
+| 24 | WinRegisterCircularSlider |
+
 ## PMDRAG (42 exports)
 
 | Ordinal | Function |

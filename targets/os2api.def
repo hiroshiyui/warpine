@@ -874,12 +874,12 @@ PMSPL.408     SplEnumPort
 PMSPL.441     SplEnumPrinter
 
 # ── PMCTLS (standard file / font dialogs; ordinals from Open Watcom os2386.lib)
-PMCTLS.2      WinFontDlg          # NOTE: from os2386.lib (IMPDEF PMCTLS.2); os2_ordinals.md has no PMCTLS section
-PMCTLS.3      WinDefFontDlgProc   # NOTE: from os2386.lib (IMPDEF PMCTLS.3); os2_ordinals.md has no PMCTLS section
-PMCTLS.4      WinFileDlg          # NOTE: from os2386.lib (IMPDEF PMCTLS.4); os2_ordinals.md has no PMCTLS section
-PMCTLS.5      WinDefFileDlgProc   # NOTE: from os2386.lib (IMPDEF PMCTLS.5); os2_ordinals.md has no PMCTLS section
-PMCTLS.6      WinFreeFileDlgList  # NOTE: from os2386.lib (IMPDEF PMCTLS.6); os2_ordinals.md has no PMCTLS section
-PMCTLS.24     WinRegisterCircularSlider # NOTE: from os2386.lib (IMPDEF PMCTLS.24); os2_ordinals.md has no PMCTLS section
+PMCTLS.2      WinFontDlg          # NOTE: from os2386.lib (IMPDEF PMCTLS.2)
+PMCTLS.3      WinDefFontDlgProc   # NOTE: from os2386.lib (IMPDEF PMCTLS.3)
+PMCTLS.4      WinFileDlg          # NOTE: from os2386.lib (IMPDEF PMCTLS.4)
+PMCTLS.5      WinDefFileDlgProc   # NOTE: from os2386.lib (IMPDEF PMCTLS.5)
+PMCTLS.6      WinFreeFileDlgList  # NOTE: from os2386.lib (IMPDEF PMCTLS.6)
+PMCTLS.24     WinRegisterCircularSlider # NOTE: from os2386.lib (IMPDEF PMCTLS.24)
 
 # ── WARPINE (Warpine's own extensions, not an OS/2 module; warpine_api.rs, ADR-0039)
 WARPINE.1     WrpTime64           # NOTE: Warpine extension, not in os2386.lib
