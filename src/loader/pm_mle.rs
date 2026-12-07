@@ -53,7 +53,19 @@
 //! * `MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT`: mp1 a `RECTL` whose width
 //!   and height are the format rectangle, mp2 the `MLFFMTRECT_*` flags:
 //!   with `MLFFMTRECT_LIMITHORZ` word wrap breaks lines at its width;
-//!   `MLFFMTRECT_MATCHWINDOW` makes it follow the window again.
+//!   with `MLFFMTRECT_LIMITVERT` typing that would take the text below its
+//!   height is refused and the owner told `MLN_PIXVERTOVERFLOW` (mp2 the
+//!   pels it overflows by); `MLFFMTRECT_MATCHWINDOW` makes it follow the
+//!   window again.
+//! * Tab characters are drawn at the tab stops, and the Tab key types one
+//!   unless the MLE has `MLS_IGNORETAB` (then the key goes to the owner).
+//! * `MLM_SETFONT` / `MLM_QUERYFONT`: mp1 a `FATTRS`; the font is the MLE's
+//!   `PP_FONTNAMESIZE` (NULL: none, the system font), its rows as high as
+//!   its line; `MLM_QUERYFONT` answers TRUE for the system font.
+//! * `MLM_SETTEXTCOLOR` / `MLM_SETBACKCOLOR` (mp1 the colour, mp2
+//!   `MLE_INDEX` or `MLE_RGB`) set the MLE's `PP_FOREGROUNDCOLOR` /
+//!   `PP_BACKGROUNDCOLOR` and return the previous colour;
+//!   `MLM_QUERYTEXTCOLOR` / `MLM_QUERYBACKCOLOR` (mp1 the mode) the colour.
 //!
 //! Each change tells the owner `MLN_CHANGE`.
 //!
@@ -63,12 +75,18 @@
 //! counted in characters; `MLM_EXPORT`'s and `MLM_QUERYFORMAT*`'s counts in
 //! bytes of the window's codepage, the selection kept (moved with the text)
 //! by `MLM_IMPORT`, `MLM_QUERYSELTEXT`'s NUL, the default tab interval and
-//! that tab characters are not drawn at the stops, `MLFFMTRECT_LIMITVERT`
-//! kept but not enforced.
+//! that tab stops count from each row's start; `MLN_PIXVERTOVERFLOW` posted
+//! with its TRUE (retry) not waited for, and only for typing (no
+//! `MLN_OVERFLOW` for messages); the font and colour messages kept as
+//! presentation parameters (`WM_PRESPARAMCHANGED` not sent), the colour
+//! index answered for an RGB colour, a smaller font keeping the system
+//! font's rows.
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_types::OS2Window;
+use super::pm_presparam::{PP_BACKGROUNDCOLOR, PP_BACKGROUNDCOLORINDEX, PP_FONTNAMESIZE, PP_FOREGROUNDCOLOR,
+                           PP_FOREGROUNDCOLORINDEX};
 
 /// `MLE_SEARCHDATA` (natural alignment, as in the Toolkit's `pmwin.h`):
 /// cb, pchFind, pchReplace, cchFind, cchReplace, iptStart, iptStop,
@@ -83,6 +101,12 @@ const SEARCH_CCH_FOUND: u32 = 24;
 pub const MAX_TRANSFER: u32 = 64 * 1024;
 /// The tab interval in pels an MLE starts with (Warpine's own).
 pub const DEFAULT_TAB_STOP: i32 = 64;
+
+/// The colour indices `MLM_QUERYTEXTCOLOR` / `MLM_QUERYBACKCOLOR` answer
+/// in `MLE_INDEX` mode: black, white and `CLR_BLUE` … `CLR_PALEGRAY`.
+fn mle_color_indices() -> impl Iterator<Item = i32> {
+    [CLR_BLACK, CLR_WHITE].into_iter().chain(1..=CLR_PALEGRAY)
+}
 
 /// The longest text read for `MLM_INSERT` and `MLM_SEARCH`.
 const MAX_MLE_TEXT: usize = 1 << 20;
@@ -362,10 +386,91 @@ impl super::Loader {
                 1
             }
             MLM_SETFORMATRECT => self.mle_set_format_rect(hwnd, mp1, mp2),
+            MLM_SETFONT => self.mle_set_font(hwnd, mp1),
+            MLM_QUERYFONT => self.mle_query_font(hwnd, mp1),
+            MLM_SETTEXTCOLOR => self.mle_set_color(hwnd, PP_FOREGROUNDCOLOR, mp1, mp2),
+            MLM_SETBACKCOLOR => self.mle_set_color(hwnd, PP_BACKGROUNDCOLOR, mp1, mp2),
+            MLM_QUERYTEXTCOLOR => self.mle_color(hwnd, PP_FOREGROUNDCOLOR, mp1),
+            MLM_QUERYBACKCOLOR => self.mle_color(hwnd, PP_BACKGROUNDCOLOR, mp1),
             MLM_QUERYFORMATRECT => self.mle_query_format_rect(hwnd, mp1, mp2),
             _ => return None,
         };
         Some(r)
+    }
+
+    /// MLM_SETFONT: the font of `FATTRS` `pfat` (NULL: the system font)
+    /// becomes the MLE's own `PP_FONTNAMESIZE` (its face, style, the size
+    /// whose line is nearest `lMaxBaselineExt`, underscore and strikeout),
+    /// and it is drawn again. TRUE, or FALSE for an unreadable `FATTRS`.
+    fn mle_set_font(&self, hwnd: u32, pfat: u32) -> u32 {
+        use super::pm_fontdlg::FATTRS_SIZE;
+        let value = if pfat == 0 {
+            None
+        } else {
+            let Some(b) = self.guest_read_bytes(pfat, FATTRS_SIZE) else { return 0 };
+            Some(super::pm_fontdlg::choice_from_fattrs(&b).pres_param())
+        };
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
+            match &value {
+                Some(v) => { w.pres_params.set(PP_FONTNAMESIZE, v); }
+                None => { w.pres_params.remove(PP_FONTNAMESIZE); }
+            }
+            // The rows follow the font: the view is placed again.
+            w.mle.followed = None;
+        }
+        self.repaint_control(hwnd);
+        1
+    }
+
+    /// MLM_QUERYFONT: the MLE's font (its `PP_FONTNAMESIZE`, inherited, else
+    /// the system font) written as a `FATTRS` at `pfat`; TRUE when it is the
+    /// system font.
+    fn mle_query_font(&self, hwnd: u32, pfat: u32) -> u32 {
+        // The codepage first: it takes the window manager's lock itself.
+        let cp = self.window_codepage(hwnd);
+        let value = self.shared.window_mgr.lock_or_recover()
+            .query_pres_param(hwnd, PP_FONTNAMESIZE, 0, 0).map(|(_, v)| v);
+        let choice = value.as_deref().and_then(super::pm_fontdlg::choice_from_pres_param);
+        let system = choice.is_none();
+        let choice = choice.unwrap_or_else(super::pm_fontdlg::system_choice);
+        let fattrs = super::pm_fontdlg::fattrs_for(&choice, cp as u16);
+        if pfat == 0 || self.guest_write_bytes(pfat, &fattrs).is_none() { return 0; }
+        system as u32
+    }
+
+    /// MLM_SETTEXTCOLOR / MLM_SETBACKCOLOR: colour `color` (a `CLR_*`
+    /// index with `MLE_INDEX`, else RGB) becomes the MLE's own colour
+    /// attribute `rgb_id`; the previous colour, in the same mode, is
+    /// returned.
+    fn mle_set_color(&self, hwnd: u32, rgb_id: u32, color: u32, mode: u32) -> u32 {
+        let old = self.mle_color(hwnd, rgb_id, mode);
+        {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let rgb = if mode == MLE_RGB { color & 0x00FF_FFFF } else { wm.index_rgb(color) };
+            let index_id = if rgb_id == PP_FOREGROUNDCOLOR { PP_FOREGROUNDCOLORINDEX } else { PP_BACKGROUNDCOLORINDEX };
+            let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
+            w.pres_params.remove(index_id);
+            w.pres_params.set(rgb_id, &rgb.to_le_bytes());
+        }
+        self.repaint_control(hwnd);
+        old
+    }
+
+    /// MLM_QUERYTEXTCOLOR / MLM_QUERYBACKCOLOR: the colour the MLE draws
+    /// with for attribute `rgb_id` (its presentation parameter, else the
+    /// default: the window text colour or the field's white), as RGB with
+    /// `MLE_RGB`, else as the `CLR_*` index of that colour (`CLR_DEFAULT`
+    /// when none has it; Warpine's own).
+    fn mle_color(&self, hwnd: u32, rgb_id: u32, mode: u32) -> u32 {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let rgb = wm.pres_color(hwnd, rgb_id, rgb_id == PP_BACKGROUNDCOLOR).unwrap_or_else(|| {
+            if rgb_id == PP_FOREGROUNDCOLOR { super::CONTROL_TEXT_COLOR }
+            else { wm.sys_colors.get(SYSCLR_ENTRYFIELD).unwrap_or(super::CONTROL_FIELD_COLOR) }
+        });
+        if mode == MLE_RGB { return rgb; }
+        mle_color_indices().find(|&i| wm.index_rgb(i as u32) == rgb).unwrap_or(CLR_DEFAULT) as u32
     }
 
     /// `f` on MLE `hwnd`'s window (0 when it is gone).
@@ -661,7 +766,7 @@ impl super::Loader {
         let w = wm.get_window(hwnd)?;
         let buf = super::pm_controls::edit_buffer(w, true, face);
         let [text, ..] = mle_layout(w.style, w.cx, w.cy);
-        let rows = super::pm_controls::control_visible_rows(text.3);
+        let rows = super::pm_controls::rows_of(text.3, super::pm_controls::mle_row_h(face));
         let lines = buf.lines();
         let top = w.top_row.min(max_top(w.style, lines.len(), rows));
         Some(MleLines { lines, len: buf.chars().len(), caret: buf.caret(), top, rows })
@@ -715,9 +820,9 @@ impl super::Loader {
             let Some(w) = wm.get_window_mut(hwnd) else { return false };
             let buf = super::pm_controls::edit_buffer(w, true, face);
             let [text, ..] = mle_layout(w.style, w.cx, w.cy);
-            let rows = super::pm_controls::control_visible_rows(text.3);
+            let rows = super::pm_controls::rows_of(text.3, super::pm_controls::mle_row_h(face));
             let max = max_top(w.style, buf.lines().len(), rows);
-            let widest = (super::pm_controls::mle_widest(&buf, face) - mle_view_w(text.2)).max(0);
+            let widest = (super::pm_controls::mle_widest(&buf, face, tab_stop(w)) - mle_view_w(text.2)).max(0);
             let before = (w.top_row.min(max), w.mle.h_offset.clamp(0, widest));
             (w.top_row, w.mle.h_offset) = before;
             f(w, max, widest);

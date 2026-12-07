@@ -98,8 +98,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 - [ ] **MLE**
-  - [ ] Tab characters drawn at `MLM_SETTABSTOP`'s stops (the interval is kept; the edit buffer drops typed tabs and measures text without them).
-  - [ ] `MLFFMTRECT_LIMITVERT` (kept, not enforced); `MLM_QUERYFONT` / `MLM_SETFONT`, `MLM_SETTEXTCOLOR` / `MLM_SETBACKCOLOR` and their queries.
+  - [ ] Overflow: `MLN_PIXVERTOVERFLOW`'s TRUE (retry) answer, `MLN_PIXHORZOVERFLOW`, and `MLN_OVERFLOW` for messages (`MLM_SETFONT`, `MLM_SETFORMATRECT`, undo) that would overflow the format rectangle; `MLM_SETFORMATRECT`'s FALSE with the overflow amounts.
   - [ ] More than one level of undo.
   - [ ] The lines are measured again at each paint (slow for very large texts).
 - [ ] **Text Editor** (ADR-0148, 0150): printing.
@@ -150,7 +149,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `PP_FONTNAMESIZE` for title bars and menus (their colours follow the parameters); pop-up menus' colours (`WinPopupMenu`'s menu keeps the system colours).
   - [ ] Parameters for sliders and value sets.
   - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
-  - [ ] Row heights following `PP_FONTNAMESIZE` in MLEs and containers.
+  - [ ] Row heights following `PP_FONTNAMESIZE` in containers.
   - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.
   - [ ] `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`, `CS_MOVENOTIFY` / `WM_MOVE`.
   - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`.

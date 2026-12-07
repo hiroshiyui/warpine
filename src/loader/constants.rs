@@ -331,6 +331,9 @@ pub const MLS_HSCROLL: u32 = 0x0000_0008;
 /// MLE style: the view scrolls no further than the last line at its
 /// bottom; without it the last line can scroll up to the top.
 pub const MLS_LIMITVSCROLL: u32 = 0x0000_0080;
+/// The MLE passes the Tab key on to its owner instead of taking it into its
+/// text (`MLS_IGNORETAB`).
+pub const MLS_IGNORETAB: u32 = 0x0000_0020;
 
 // WC_ENTRYFIELD messages (EM_*, <pmwin.h>)
 pub const EM_QUERYSEL: u32 = 0x0141;
@@ -650,6 +653,18 @@ pub const MLM_QUERYSELTEXT:          u32 = 0x01cc;
 pub const MLM_ENABLEREFRESH:         u32 = 0x01dc;
 pub const MLM_DISABLEREFRESH:        u32 = 0x01dd;
 pub const MLM_QUERYIMPORTEXPORT:     u32 = 0x01df;
+/// mp1 a `FATTRS` (NULL: the system font): the MLE's font.
+pub const MLM_SETFONT:               u32 = 0x01d1;
+/// mp1 a `FATTRS` filled with the MLE's font; TRUE for the system font.
+pub const MLM_QUERYFONT:             u32 = 0x01d0;
+/// mp1 a colour, mp2 `MLE_INDEX` / `MLE_RGB`; the previous colour.
+pub const MLM_SETTEXTCOLOR:          u32 = 0x01d2;
+pub const MLM_QUERYTEXTCOLOR:        u32 = 0x01d3;
+pub const MLM_SETBACKCOLOR:          u32 = 0x01d4;
+pub const MLM_QUERYBACKCOLOR:        u32 = 0x01d5;
+/// The colour modes of the MLE colour messages: a colour index or RGB.
+pub const MLE_INDEX: u32 = 0;
+pub const MLE_RGB: u32 = 1;
 /// `MLM_FORMAT`'s formats: line ends CR LF, LF, CR LF with soft line
 /// breaks CR CR LF; rich text (refused).
 pub const MLFIE_CFTEXT:  u32 = 0;
@@ -667,6 +682,9 @@ pub const MLFQS_ANCHORSEL: u32 = 3;
 pub const MLFQS_CURSORSEL: u32 = 4;
 
 // MLE notification codes (high word of WM_CONTROL mp1).
+/// Typing would take an MLE's text past its format rectangle's height
+/// (`MLFFMTRECT_LIMITVERT`); mp2 the pels it overflows by.
+pub const MLN_PIXVERTOVERFLOW: u32 = 0x0003;
 pub const MLN_VSCROLL:   u32 = 0x0005;
 pub const MLN_HSCROLL:   u32 = 0x0006;
 pub const MLN_CHANGE:    u32 = 0x0007;
@@ -808,6 +826,10 @@ pub const CLR_NOINDEX: i32 = -254;
 pub const CLR_ERROR: i32 = -255;
 /// Default colour-table entry that is pure black (no 0–15 index is).
 pub const CLR_BLACK: i32 = -1;
+/// Default colour-table entry that is pure white.
+pub const CLR_WHITE: i32 = -2;
+/// The last of the default colour table's indices 1–15 (`CLR_BLUE` …).
+pub const CLR_PALEGRAY: i32 = 15;
 
 pub const GPI_ALTERROR: i32 = -1;
 /// Default colour value (`GpiSetColor`), and the default background index.

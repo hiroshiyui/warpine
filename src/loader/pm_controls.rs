@@ -92,7 +92,30 @@ pub(super) fn system_font(codepage: u32) -> FontSpec {
 /// Width in pixels of text drawn in `face`: caret positions, clicks, scroll
 /// offsets and word wrap are measured with the face the text is drawn in.
 pub(super) fn measure_in(face: FontSpec) -> impl Fn(&str) -> i32 + Copy + 'static {
-    move |s| font::text_width(s, face)
+    measure_tabbed(face, 0)
+}
+
+/// [`measure_in`] with tab characters moving to the next multiple of
+/// `stop` pels (an MLE's `MLM_SETTABSTOP`); 0 measures tabs as text.
+pub(super) fn measure_tabbed(face: FontSpec, stop: i32) -> impl Fn(&str) -> i32 + Copy + 'static {
+    move |s| if stop > 0 && s.contains('\t') {
+        pm_edit::tabbed_width(s, stop, &|t| font::text_width(t, face))
+    } else {
+        font::text_width(s, face)
+    }
+}
+
+/// How an edit control measures its text: an MLE with its tab stops.
+fn edit_measure(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec)
+                -> impl Fn(&str) -> i32 + Copy + 'static {
+    measure_tabbed(face, if multiline { super::pm_mle::tab_stop(win) } else { 0 })
+}
+
+/// The height of an MLE's rows in `face`: the system font's row, or a
+/// larger font's line with the same leading (Warpine's own; smaller fonts
+/// keep the system row).
+pub(super) fn mle_row_h(face: FontSpec) -> i32 {
+    CONTROL_LINE_H.max(face.px as i32 + CONTROL_LINE_H - font::SYSTEM_FONT_PX as i32)
 }
 
 /// Number of whole text rows that fit in a control `cy` pixels high: rows run
@@ -107,6 +130,7 @@ pub(super) fn rows_of(cy: i32, h: i32) -> usize {
 }
 
 /// Bottom of visible row `row` (0 = top row), relative to the control's bottom.
+#[cfg(test)]
 pub(super) fn control_row_y(cy: i32, row: usize) -> i32 {
     row_y_of(cy, row, CONTROL_LINE_H)
 }
@@ -182,27 +206,49 @@ fn mouse_pos(mp1: u32) -> (i32, i32) {
 #[allow(clippy::too_many_arguments)]
 fn draw_edit_line(p: &Painter, (x, y): (i32, i32), view_w: i32, chars: &[char],
                   selected: std::ops::Range<usize>, caret: Option<usize>, caret_on: bool,
-                  (clip_lo, clip_hi): (i32, i32)) -> Option<i32> {
-    let line: String = chars.iter().collect();
-    let shown = font::fit_text(&line, view_w, p.font());
-    if !shown.is_empty() {
-        control_text(p, x, y, shown);
-    }
-    let width = measure_in(p.font());
+                  (clip_lo, clip_hi): (i32, i32), (stop, row_h): (i32, i32)) -> Option<i32> {
+    let width = measure_tabbed(p.font(), stop);
     let prefix_w = |n: usize| width(&chars[..n.min(chars.len())].iter().collect::<String>());
-    let (y1, y2) = (y.max(clip_lo), (y + CONTROL_LINE_H - 1).min(clip_hi));
-    let shown_n = shown.chars().count();
+    let (y1, y2) = (y.max(clip_lo), (y + row_h - 1).min(clip_hi));
+    let shown_n = if stop > 0 && chars.contains(&'\t') {
+        // Runs between tabs, each at its stop; the clip cuts the line.
+        let (runs, _) = pm_edit::tab_runs(chars, stop, &measure_in(p.font()));
+        for (off, run) in &runs {
+            control_text(p, x + off, y, &chars[run.clone()].iter().collect::<String>());
+        }
+        chars.len()
+    } else {
+        let line: String = chars.iter().collect();
+        let shown = font::fit_text(&line, view_w, p.font());
+        if !shown.is_empty() {
+            control_text(p, x, y, shown);
+        }
+        shown.chars().count()
+    };
     let (s, e) = (selected.start.min(shown_n), selected.end.min(shown_n));
     if s < e && y1 <= y2 {
         let (x1, x2) = (x + prefix_w(s), x + prefix_w(e));
         p.fill((x1, y1, x2 - 1, y2), p.hilite_bg);
-        p.text(x1, y, &chars[s..e].iter().collect::<String>(), p.hilite_fg);
+        // The selected characters, run by run (a tab is only room).
+        let runs = if stop > 0 { pm_edit::tab_runs(chars, stop, &measure_in(p.font())).0 } else { vec![(0, 0..chars.len())] };
+        for (_, run) in runs {
+            let (a, b) = (run.start.max(s), run.end.min(e));
+            if a < b {
+                p.text(x + prefix_w(a), y, &chars[a..b].iter().collect::<String>(), p.hilite_fg);
+            }
+        }
     }
     let caret_x = x + prefix_w(caret?);
     if caret_on && y1 <= y2 {
         p.fill((caret_x, y1, caret_x + CARET_W - 1, y2), CONTROL_CARET_COLOR);
     }
     Some(caret_x)
+}
+
+/// Whether a `WM_CHAR` is the Tab key alone (not Shift+Tab, no Ctrl or Alt).
+fn is_plain_tab(mp1: u32, mp2: u32) -> bool {
+    mp1 & KC_VIRTUALKEY != 0 && mp1 & (KC_SHIFT | KC_CTRL | KC_ALT) == 0
+        && mp2 >> WM_CHAR_VKEY_SHIFT == VK_TAB
 }
 
 /// `range` shifted to start at `origin` and cut to what lies after it; empty
@@ -226,7 +272,7 @@ pub(super) fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, fac
     } else {
         (win.cx, win.cy)
     };
-    buf.set_page_rows(control_visible_rows(cy));
+    buf.set_page_rows(if multiline { rows_of(cy, mle_row_h(face)) } else { control_visible_rows(cy) });
     if multiline && win.style & MLS_WORDWRAP != 0 {
         // MLM_SETFORMATRECT's width, with MLFFMTRECT_LIMITHORZ, in place of
         // the window's.
@@ -234,15 +280,15 @@ pub(super) fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, fac
             Some((fcx, _, flags)) if flags & MLFFMTRECT_LIMITHORZ != 0 => fcx,
             _ => cx - 2 * CONTROL_TEXT_INSET,
         };
-        buf.set_wrap(width - CARET_W, measure_in(face));
+        buf.set_wrap(width - CARET_W, edit_measure(win, true, face));
     }
     buf
 }
 
 /// The width of an MLE's widest line in `face`, with room for the caret
 /// after it: how far its view can scroll right.
-pub(super) fn mle_widest(buf: &EditBuffer, face: FontSpec) -> i32 {
-    let width = measure_in(face);
+pub(super) fn mle_widest(buf: &EditBuffer, face: FontSpec, stop: i32) -> i32 {
+    let width = measure_tabbed(face, stop);
     buf.lines().into_iter().map(|l| width(&buf.slice(l))).max().unwrap_or(0) + CARET_W
 }
 
@@ -265,16 +311,11 @@ fn store_selection(win: &mut super::pm_types::OS2Window, buf: &EditBuffer) {
 }
 
 /// The row index (counted from the first visible row `top`) under the
-/// pointer at `local_y` of a control `cy` high: the margins inside the
-/// control belong to the first / last visible row, and a pointer above or
-/// below the control (while dragging) to the row just outside the view, so
-/// that the view scrolls by a row per pointer move. `None` above the first
-/// row of the content.
-fn row_under_pointer(top: usize, cy: i32, local_y: i32) -> Option<usize> {
-    row_under_pointer_of(top, cy, local_y, CONTROL_LINE_H)
-}
-
-/// [`row_under_pointer`] for rows `h` pixels high.
+/// pointer at `local_y` of a control `cy` high with rows `h` pixels high:
+/// the margins inside the control belong to the first / last visible row,
+/// and a pointer above or below the control (while dragging) to the row
+/// just outside the view, so that the view scrolls by a row per pointer
+/// move. `None` above the first row of the content.
 fn row_under_pointer_of(top: usize, cy: i32, local_y: i32, h: i32) -> Option<usize> {
     let rows = rows_of(cy, h);
     let row = match row_at_of(cy, local_y, h) {
@@ -319,10 +360,10 @@ fn edit_pos_at(win: &super::pm_types::OS2Window, multiline: bool, face: FontSpec
         // Rows of the text area, the whole view scrolled sideways.
         let [(_, ty, _, tcy), ..] = super::pm_mle::mle_layout(win.style, win.cx, cy);
         let top = win.top_row.min(lines.len() - 1);
-        let line = row_under_pointer(top, tcy, local_y - ty).unwrap_or(0).min(lines.len() - 1);
+        let line = row_under_pointer_of(top, tcy, local_y - ty, mle_row_h(face)).unwrap_or(0).min(lines.len() - 1);
         let chars = &buf.chars()[lines[line].clone()];
         let x = local_x - CONTROL_TEXT_INSET + win.mle.h_offset;
-        return buf.pos_in_line(line, pm_edit::caret_from_x(chars, x, &measure_in(face)));
+        return buf.pos_in_line(line, pm_edit::caret_from_x(chars, x, &edit_measure(win, true, face)));
     }
     let chars = &buf.chars()[lines[0].clone()];
     let first = win.edit_scroll.min(chars.len());
@@ -488,21 +529,22 @@ impl Loader {
         let line_y = y + (cy - CONTROL_LINE_H) / 2;
         let caret_x = draw_edit_line(p, (x + CONTROL_TEXT_INSET + shift, line_y),
                                      view_w, &buf.chars()[first..], selected,
-                                     focused.then(|| buf.caret() - first), caret_on, (y + 1, y + cy - 1));
-        self.note_text_caret(p, hwnd, (x, line_y, cx), caret_x);
+                                     focused.then(|| buf.caret() - first), caret_on, (y + 1, y + cy - 1),
+                                     (0, CONTROL_LINE_H));
+        self.note_text_caret(p, hwnd, (x, line_y, cx, CONTROL_LINE_H), caret_x);
     }
 
     /// Remember where the caret of focused text control `hwnd` was painted
     /// (`caret_x`; `None` when it has no caret in view): its text line runs
     /// from `x` for `cx` pixels with its bottom at `line_y`. The renderer
     /// places the host input method's window there.
-    fn note_text_caret(&self, p: &Painter, hwnd: u32, (x, line_y, cx): (i32, i32, i32),
+    fn note_text_caret(&self, p: &Painter, hwnd: u32, (x, line_y, cx, row_h): (i32, i32, i32, i32),
                        caret_x: Option<i32>) {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         match caret_x {
             Some(caret_x) if wm.focus_hwnd == hwnd => {
                 wm.text_caret = Some(super::pm_types::TextCaret {
-                    hwnd, frame: p.frame, line: (x, line_y, cx, CONTROL_LINE_H), cursor: caret_x - x,
+                    hwnd, frame: p.frame, line: (x, line_y, cx, row_h), cursor: caret_x - x,
                 });
             }
             _ if wm.text_caret.is_some_and(|c| c.hwnd == hwnd) => wm.text_caret = None,
@@ -519,16 +561,18 @@ impl Loader {
     pub(super) fn paint_mle(&self, p: &Painter, hwnd: u32,
                             (x, y, cx, cy): (i32, i32, i32, i32)) {
         let face = p.font();
-        let width = measure_in(face);
-        let (style, buf, top, h, focused, caret_on, bars) = {
+        let row_h = mle_row_h(face);
+        let (style, buf, top, h, focused, caret_on, bars, stop) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let focused = wm.focus_hwnd == hwnd;
             let in_track = wm.in_tracked_frame(hwnd);
             let Some(win) = wm.get_window_mut(hwnd) else { return };
             let style = win.style;
             let [(_, _, tcx, tcy), ..] = super::pm_mle::mle_layout(style, cx, cy);
-            let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), control_visible_rows(tcy));
+            let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), rows_of(tcy, row_h));
             let buf = edit_buffer(win, true, face);
+            let stop = super::pm_mle::tab_stop(win);
+            let width = measure_tabbed(face, stop);
             let lines = buf.lines();
             let max = super::pm_mle::max_top(style, lines.len(), rows);
             let (mut top, mut h) = (win.top_row, win.mle.h_offset);
@@ -542,17 +586,17 @@ impl Loader {
                 win.mle.followed = Some(key);
             }
             // Measured only when it can matter: a scrolled view or a bar.
-            let widest = if h > 0 || win.mle.hbar != 0 { mle_widest(&buf, face) } else { 0 };
+            let widest = if h > 0 || win.mle.hbar != 0 { mle_widest(&buf, face, stop) } else { 0 };
             top = top.min(max);
             h = h.clamp(0, (widest - view_w).max(0));
             (win.top_row, win.mle.h_offset) = (top, h);
             store_selection(win, &buf);
             let bars = (win.mle.vbar, win.mle.hbar, max, widest);
             let caret_on = focused && !win.caret_off && !in_track;
-            (style, buf, top, h, focused, caret_on, bars)
+            (style, buf, top, h, focused, caret_on, bars, stop)
         };
         let [(_, ty, tcx, tcy), vrect, hrect] = super::pm_mle::mle_layout(style, cx, cy);
-        let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), control_visible_rows(tcy));
+        let (view_w, rows) = (super::pm_mle::mle_view_w(tcx), rows_of(tcy, row_h));
         // The scroll bars paint themselves: the field leaves them alone.
         let field = p.excluding(&[vrect, hrect].map(|(bx, by, bcx, bcy)| (x + bx, y + by, bcx, bcy)));
         super::sunken_box(&field, (x, y, cx, cy), p.own_bg.unwrap_or_else(|| p.field_color()));
@@ -570,14 +614,14 @@ impl Loader {
             let in_line = relative(sel.start.max(line.start)..sel.end.min(line.end), line.start);
             let in_line = if in_line.start < in_line.end { in_line } else { 0..0 };
             let caret = (i == caret_line && focused).then_some(col);
-            let line_y = y + ty + control_row_y(tcy, i - top);
+            let line_y = y + ty + row_y_of(tcy, i - top, row_h);
             if let Some(caret_x) = draw_edit_line(&text, (x + CONTROL_TEXT_INSET - h, line_y),
                                                   view_w + h, &buf.chars()[line], in_line, caret, caret_on,
-                                                  (y + ty + 1, y + ty + tcy - 1)) {
+                                                  (y + ty + 1, y + ty + tcy - 1), (stop, row_h)) {
                 caret_at = Some((line_y, caret_x));
             }
         }
-        self.note_text_caret(p, hwnd, (x, caret_at.map_or(y, |c| c.0), cx), caret_at.map(|c| c.1));
+        self.note_text_caret(p, hwnd, (x, caret_at.map_or(y, |c| c.0), cx, row_h), caret_at.map(|c| c.1));
         let (vbar, hbar, max, widest) = bars;
         let mut wm = self.shared.window_mgr.lock_or_recover();
         if vbar != 0 {
@@ -916,6 +960,10 @@ impl Loader {
                 self.edit_clipboard(hwnd, class == CLASS_MLE, cmd);
             }
             true
+        } else if class == CLASS_MLE && is_plain_tab(mp1, mp2) && !self.mle_ignores_tab(hwnd) {
+            // Tab goes into the text of an MLE without MLS_IGNORETAB; with
+            // it the key goes on to the owner (PM Reference).
+            self.edit_key(hwnd, true, EditKey::Tab, false, mp1 & KC_KEYUP != 0)
         } else if class == CLASS_LISTBOX && mp1 & KC_VIRTUALKEY != 0
             && mp2 >> WM_CHAR_VKEY_SHIFT == VK_SPACE {
             self.listbox_space(hwnd, mp1 & KC_KEYUP != 0)
@@ -937,6 +985,11 @@ impl Loader {
             }
         }
         ApiResult::Normal(handled as u32)
+    }
+
+    /// Whether MLE `hwnd` has `MLS_IGNORETAB`.
+    fn mle_ignores_tab(&self, hwnd: u32) -> bool {
+        self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_none_or(|w| w.style & MLS_IGNORETAB != 0)
     }
 
     /// Cut, copy, paste or clear in an entry field / MLE. Copied text goes to
@@ -1021,8 +1074,25 @@ impl Loader {
             let Some(win) = wm.get_window_mut(hwnd) else { return false };
             let mut buf = edit_buffer(win, multiline, face);
             let (line_before, _) = buf.caret_line();
-            let Some(changed) = buf.apply(key, extend, &measure_in(face)) else { return false };
+            let rows_before = buf.lines().len();
+            let Some(changed) = buf.apply(key, extend, &edit_measure(win, multiline, face)) else { return false };
             if key_up {
+                return true;
+            }
+            // MLFFMTRECT_LIMITVERT: typing that would take the text below
+            // the format rectangle is refused, and the owner hears by how
+            // many pels (MLN_PIXVERTOVERFLOW; its TRUE to retry is not
+            // waited for, Warpine's own).
+            let over = match win.mle.format_rect {
+                Some((_, fcy, flags)) if multiline && changed && flags & MLFFMTRECT_LIMITVERT != 0 => {
+                    let rows = buf.lines().len();
+                    let h = rows as i32 * mle_row_h(face);
+                    (rows > rows_before && h > fcy).then_some(h - fcy)
+                }
+                _ => None,
+            };
+            if let Some(over) = over {
+                wm.notify_owner(hwnd, MLN_PIXVERTOVERFLOW, over as u32);
                 return true;
             }
             // A read-only control takes the key but keeps its text and
@@ -1889,6 +1959,132 @@ mod tests {
         fx.vkey(mle, VK_BACKSPACE);
         assert_eq!((fx.text(mle).as_str(), fx.caret(mle)), ("firstsecond line", 5));
         assert_eq!(fx.posted().len(), 1, "one MLN_CHANGE, no stray messages");
+    }
+
+    /// Tab characters are drawn at the tab stops (64 pels by default,
+    /// `MLM_SETTABSTOP`), and clicks and the caret measure them so.
+    #[test]
+    fn mle_draws_tabs_at_the_stops() {
+        let fx = fixture();
+        let (mx, _, _, mcy) = MLE_RECT;
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "ab\tc");
+        let texts = fx.drawn_texts(mle);
+        assert_eq!(texts.iter().map(|t| (t.0 - mx, t.2.as_str())).collect::<Vec<_>>(),
+                   [(CONTROL_TEXT_INSET, "ab"), (CONTROL_TEXT_INSET + 64, "c")]);
+        fx.click(mle, CONTROL_TEXT_INSET + 64 + system_width("c") + 2, control_row_y(mcy, 0) + 3);
+        assert_eq!(fx.caret(mle), 4, "after the c past the stop");
+        assert_eq!(fx.caret_bars(mle)[0].0, mx + CONTROL_TEXT_INSET + 64 + system_width("c"));
+        assert_eq!(fx.send(mle, MLM_SETTABSTOP, 100, 0), 100);
+        let texts = fx.drawn_texts(mle);
+        assert_eq!(texts[1].0 - mx, CONTROL_TEXT_INSET + 100);
+    }
+
+    /// The Tab key types a tab into an MLE; with MLS_IGNORETAB it goes on to
+    /// the owner, as does Shift+Tab always.
+    #[test]
+    fn mle_tab_key_types_a_tab_unless_it_ignores_tabs() {
+        let fx = fixture();
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "");
+        fx.click(mle, 5, 40);
+        fx.posted();
+        assert_eq!(fx.vkey(mle, VK_TAB), 1);
+        assert_eq!(fx.text(mle), "\t");
+        assert!(fx.posted().iter().all(|m| m.1 != WM_CHAR));
+        let back = fx.send(mle, WM_CHAR, KC_VIRTUALKEY | KC_SHIFT | KC_SCANCODE, VK_TAB << WM_CHAR_VKEY_SHIFT);
+        assert_eq!((back, fx.text(mle).as_str()), (0, "\t"), "Shift+Tab is not taken");
+        fx.with(mle, |w| w.style |= MLS_IGNORETAB);
+        fx.posted();
+        assert_eq!(fx.vkey(mle, VK_TAB), 0);
+        assert_eq!(fx.text(mle), "\t");
+        assert!(fx.posted().iter().any(|m| m.1 == WM_CHAR), "passed on to the owner");
+    }
+
+    /// MLFFMTRECT_LIMITVERT: typing that would take the text below the
+    /// format rectangle is refused, and the owner hears MLN_PIXVERTOVERFLOW
+    /// with the pels it would overflow by.
+    #[test]
+    fn mle_vertical_limit_refuses_text_below_the_format_rectangle() {
+        let fx = fixture();
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "");
+        fx.with(mle, |w| w.mle.format_rect = Some((180, 40, MLFFMTRECT_LIMITVERT)));
+        fx.click(mle, 5, 40);
+        fx.posted();
+        assert_eq!(fx.vkey(mle, VK_NEWLINE), 1);
+        assert_eq!(fx.text(mle), "\n", "two rows fit in 40 pels");
+        fx.posted();
+        assert_eq!(fx.vkey(mle, VK_NEWLINE), 1, "the key is taken");
+        assert_eq!(fx.text(mle), "\n", "a third row does not fit");
+        let posted = fx.posted();
+        assert!(posted.contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_PIXVERTOVERFLOW),
+                                  (3 * CONTROL_LINE_H - 40) as u32)), "{posted:?}");
+        fx.type_text(mle, "x");
+        assert_eq!(fx.text(mle), "\nx", "text on a row that fits is typed");
+    }
+
+    /// An MLE whose font is larger than the system font has rows as high
+    /// as its line.
+    #[test]
+    fn mle_rows_follow_a_larger_font() {
+        let fx = fixture();
+        let (_, my, _, mcy) = MLE_RECT;
+        let mle = fx.add(CLASS_MLE, ID_MLE, (10, 5, 200, 120), "one\ntwo");
+        fx.with(mle, |w| { w.pres_params.set(super::super::pm_presparam::PP_FONTNAMESIZE, b"20.Helv\0"); });
+        let face = fx.loader.control_face(&fx.loader.shared.window_mgr.lock_or_recover(), mle);
+        let row_h = mle_row_h(face);
+        assert!(row_h > CONTROL_LINE_H, "{row_h}");
+        let ys: Vec<i32> = fx.paint(mle).into_iter().filter_map(|op| match op {
+            DrawOp::TextFont { y, .. } => Some(y),
+            _ => None,
+        }).collect();
+        assert_eq!(ys.len(), 2);
+        assert_eq!(ys[0] - ys[1], row_h, "rows one line of the font apart");
+        assert_eq!(mle_row_h(system_font(FIXTURE_CP)), CONTROL_LINE_H, "the system font's rows stay");
+        let _ = (my, mcy);
+    }
+
+    /// MLM_SETTEXTCOLOR / MLM_SETBACKCOLOR keep the colour as the MLE's
+    /// presentation parameter and return the previous one in the mode
+    /// asked; the queries answer as RGB or as a colour index.
+    #[test]
+    fn mle_colour_messages_set_its_presentation_parameters() {
+        let fx = fixture();
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "x");
+        assert_eq!(fx.send(mle, MLM_QUERYTEXTCOLOR, MLE_INDEX, 0), CLR_BLACK as u32);
+        assert_eq!(fx.send(mle, MLM_SETTEXTCOLOR, 2 /* CLR_RED */, MLE_INDEX), CLR_BLACK as u32);
+        assert_eq!(fx.send(mle, MLM_QUERYTEXTCOLOR, MLE_RGB, 0), 0x00FF_0000);
+        let wm = || fx.loader.shared.window_mgr.lock_or_recover();
+        assert_eq!(wm().pres_color(mle, super::super::pm_presparam::PP_FOREGROUNDCOLOR, true), Some(0x00FF_0000));
+        assert_eq!(fx.send(mle, MLM_SETBACKCOLOR, 0x00FF_FF00, MLE_RGB), 0x00FF_FFFF);
+        assert_eq!(fx.send(mle, MLM_QUERYBACKCOLOR, MLE_INDEX, 0), 6 /* CLR_YELLOW */);
+        assert_eq!(fx.send(mle, MLM_SETBACKCOLOR, 0x0012_3456, MLE_RGB), 0x00FF_FF00);
+        assert_eq!(fx.send(mle, MLM_QUERYBACKCOLOR, MLE_INDEX, 0), CLR_DEFAULT as u32, "no index has it");
+        let texts = fx.drawn_texts(mle);
+        assert_eq!(texts[0].3, 0x00FF_0000, "drawn in red");
+        assert!(!fx.drawn_fills(mle, 0x0012_3456).is_empty(), "on the new background");
+    }
+
+    /// MLM_SETFONT reads a FATTRS into the MLE's own PP_FONTNAMESIZE, and
+    /// MLM_QUERYFONT writes it back (FALSE: not the system font); NULL
+    /// gives the system font again (TRUE).
+    #[test]
+    fn mle_font_messages_round_trip_a_fattrs() {
+        use super::super::pm_fontdlg::{fattrs_for, FontChoice, FATTRS_SIZE, FATTR_SEL_BOLD};
+        let fx = fixture();
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "x");
+        let choice = FontChoice { family: crate::gui::font::FontFamily::Serif, bold: true, italic: false,
+                                  emphasis: 0, points: 18 };
+        let buf = fx.loader.shared.mem_mgr.lock_or_recover().alloc(2 * FATTRS_SIZE as u32).unwrap();
+        fx.loader.guest_write_bytes(buf, &fattrs_for(&choice, 437)).unwrap();
+        assert_eq!(fx.send(mle, MLM_SETFONT, buf, 0), 1);
+        assert_eq!(fx.with(mle, |w| w.pres_params.get(super::super::pm_presparam::PP_FONTNAMESIZE).map(<[u8]>::to_vec)),
+                   Some(choice.pres_param()));
+        let out = buf + FATTRS_SIZE as u32;
+        assert_eq!(fx.send(mle, MLM_QUERYFONT, out, 0), 0, "not the system font");
+        let back = fx.loader.guest_read_bytes(out, FATTRS_SIZE).unwrap();
+        assert_eq!(super::super::pm_fontdlg::choice_from_fattrs(&back), choice);
+        assert_ne!(u16::from_le_bytes([back[2], back[3]]) & FATTR_SEL_BOLD, 0);
+        assert_eq!(fx.send(mle, MLM_SETFONT, 0, 0), 1);
+        assert_eq!(fx.send(mle, MLM_QUERYFONT, out, 0), 1, "the system font");
     }
 
     #[test]
@@ -2866,13 +3062,13 @@ mod tests {
     #[test]
     fn row_under_pointer_reaches_one_row_past_the_view() {
         let cy = MLE_RECT.3; // 3 rows
-        assert_eq!(row_under_pointer(4, cy, control_row_y(cy, 0) + 1), Some(4));
-        assert_eq!(row_under_pointer(4, cy, control_row_y(cy, 2) + 1), Some(6));
-        assert_eq!(row_under_pointer(4, cy, cy - 1), Some(4), "top margin: first row");
-        assert_eq!(row_under_pointer(4, cy, 0), Some(6), "bottom margin: last row");
-        assert_eq!(row_under_pointer(4, cy, cy), Some(3), "above the control");
-        assert_eq!(row_under_pointer(4, cy, -1), Some(7), "below the control");
-        assert_eq!(row_under_pointer(0, cy, cy + 50), None, "nothing above the first row");
+        assert_eq!(row_under_pointer_of(4, cy, control_row_y(cy, 0) + 1, CONTROL_LINE_H), Some(4));
+        assert_eq!(row_under_pointer_of(4, cy, control_row_y(cy, 2) + 1, CONTROL_LINE_H), Some(6));
+        assert_eq!(row_under_pointer_of(4, cy, cy - 1, CONTROL_LINE_H), Some(4), "top margin: first row");
+        assert_eq!(row_under_pointer_of(4, cy, 0, CONTROL_LINE_H), Some(6), "bottom margin: last row");
+        assert_eq!(row_under_pointer_of(4, cy, cy, CONTROL_LINE_H), Some(3), "above the control");
+        assert_eq!(row_under_pointer_of(4, cy, -1, CONTROL_LINE_H), Some(7), "below the control");
+        assert_eq!(row_under_pointer_of(0, cy, cy + 50, CONTROL_LINE_H), None, "nothing above the first row");
     }
 
     #[test]

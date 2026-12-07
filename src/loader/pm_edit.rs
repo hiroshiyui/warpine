@@ -50,6 +50,9 @@ pub enum EditKey {
     /// Ctrl+Home / Ctrl+End: the start / end of the whole text.
     TextStart,
     TextEnd,
+    /// A tab character typed into an MLE without `MLS_IGNORETAB`
+    /// (multi-line only).
+    Tab,
 }
 
 /// Decode a WM_CHAR message (`mp1` = flags/repeat/scan code, `mp2` =
@@ -469,7 +472,7 @@ impl EditBuffer {
     /// caret at its start / end.
     pub fn apply(&mut self, key: EditKey, extend: bool, width: &dyn Fn(&str) -> i32) -> Option<bool> {
         if !self.multiline && matches!(key, EditKey::Enter | EditKey::Up | EditKey::Down
-                                                | EditKey::PageUp | EditKey::PageDown) {
+                                                | EditKey::PageUp | EditKey::PageDown | EditKey::Tab) {
             return None;
         }
         let selected = self.has_selection();
@@ -481,6 +484,12 @@ impl EditBuffer {
                 self.insert(ch)
             }
             EditKey::Enter => { self.delete_selection(); self.newline() }
+            EditKey::Tab => {
+                self.delete_selection();
+                self.chars.insert(self.caret, '\t');
+                self.caret += 1;
+                true
+            }
             EditKey::Backspace if selected => self.delete_selection(),
             EditKey::Delete if selected => self.delete_selection(),
             EditKey::Backspace => self.backspace(),
@@ -501,7 +510,8 @@ impl EditBuffer {
             EditKey::PageUp => { self.move_vertical(-(self.page_lines as i32), width); false }
             EditKey::PageDown => { self.move_vertical(self.page_lines as i32, width); false }
         };
-        let moved = !matches!(key, EditKey::Char(_) | EditKey::Enter | EditKey::Backspace | EditKey::Delete);
+        let moved = !matches!(key, EditKey::Char(_) | EditKey::Enter | EditKey::Tab
+                                   | EditKey::Backspace | EditKey::Delete);
         self.anchor = if moved && extend { anchor } else { self.caret };
         Some(changed)
     }
@@ -522,7 +532,7 @@ pub fn wrap_rows(chars: &[char], range: Range<usize>, width: i32,
     let mut i = range.start;
     while i < range.end {
         let ch = chars[i];
-        if ch == ' ' {
+        if ch == ' ' || ch == '\t' {
             i += 1;
             last_break = Some(i);
             continue;
@@ -544,6 +554,34 @@ pub fn wrap_rows(chars: &[char], range: Range<usize>, width: i32,
     }
     rows.push(row_start..range.end);
     rows
+}
+
+/// The runs of `chars` (one row of text) between tab characters, each with
+/// the pixel offset it starts at: a tab moves the next run to the next
+/// multiple of `stop` pels from the row's start (at least one pel on). The
+/// tabs themselves are in no run. Returns the runs and the row's width.
+pub fn tab_runs(chars: &[char], stop: i32, measure: &dyn Fn(&str) -> i32) -> (Vec<(i32, Range<usize>)>, i32) {
+    let stop = stop.max(1);
+    let mut runs = Vec::new();
+    let (mut x, mut start) = (0, 0);
+    for i in 0..=chars.len() {
+        if i < chars.len() && chars[i] != '\t' { continue; }
+        if i > start {
+            runs.push((x, start..i));
+            x += measure(&chars[start..i].iter().collect::<String>());
+        }
+        if i < chars.len() {
+            x = (x / stop + 1) * stop;
+        }
+        start = i + 1;
+    }
+    (runs, x)
+}
+
+/// The width of `s` with its tabs expanded to multiples of `stop` pels
+/// ([`tab_runs`]).
+pub fn tabbed_width(s: &str, stop: i32, measure: &dyn Fn(&str) -> i32) -> i32 {
+    tab_runs(&s.chars().collect::<Vec<_>>(), stop, measure).1
 }
 
 /// The caret index (0..=len) in `chars` nearest to pixel offset `x` from the
@@ -652,6 +690,28 @@ mod tests {
         b.set_caret(99);
         assert!(b.insert('e'));
         assert_eq!((b.text().as_str(), b.caret()), ("abcde", 5));
+    }
+
+    #[test]
+    fn tabs_move_to_the_next_stop() {
+        let m = |s: &str| 10 * s.chars().count() as i32;
+        let c: Vec<char> = "ab\tc\t\td".chars().collect();
+        let (runs, w) = tab_runs(&c, 64, &m);
+        assert_eq!(runs, vec![(0, 0..2), (64, 3..4), (192, 6..7)]);
+        assert_eq!(w, 202);
+        assert_eq!(tabbed_width("\t", 64, &m), 64);
+        assert_eq!(tabbed_width("abcdefg\tx", 64, &m), 138, "70 pels of text: the next stop is 128");
+        assert_eq!(tabbed_width("", 64, &m), 0);
+    }
+
+    #[test]
+    fn a_typed_tab_goes_into_a_multi_line_buffer_only() {
+        let mono = |s: &str| 10 * s.chars().count() as i32;
+        let mut b = EditBuffer::with_selection("abc", 1, 2, true);
+        assert_eq!(b.apply(EditKey::Tab, false, &mono), Some(true));
+        assert_eq!((b.text().as_str(), b.caret(), b.anchor()), ("a\tc", 2, 2), "the tab replaces the selection");
+        let mut single = EditBuffer::new("abc", 1, false);
+        assert_eq!(single.apply(EditKey::Tab, false, &mono), None);
     }
 
     #[test]

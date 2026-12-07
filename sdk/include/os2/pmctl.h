@@ -384,6 +384,15 @@ extern "C" {
 #define MLM_ENABLEREFRESH  0x01DC
 #define MLM_DISABLEREFRESH 0x01DD
 #define MLM_QUERYIMPORTEXPORT 0x01DF
+#define MLM_QUERYFONT      0x01D0
+#define MLM_SETFONT        0x01D1
+#define MLM_SETTEXTCOLOR   0x01D2
+#define MLM_QUERYTEXTCOLOR 0x01D3
+#define MLM_SETBACKCOLOR   0x01D4
+#define MLM_QUERYBACKCOLOR 0x01D5
+/* The colour modes of the MLE colour messages. */
+#define MLE_INDEX          0
+#define MLE_RGB            1
 /* MLM_FORMAT's formats and MLM_SETFORMATRECT's flags. */
 #define MLFIE_CFTEXT       0
 #define MLFIE_NOTRANS      1
@@ -415,6 +424,7 @@ typedef struct _SEARCH {
     USHORT cchFound;
 } MLE_SEARCHDATA, *PMLE_SEARCHDATA;
 #pragma pack(pop)
+#define MLN_PIXVERTOVERFLOW 0x0003
 #define MLN_VSCROLL        0x0005
 #define MLN_HSCROLL        0x0006
 #define MLN_CHANGE         0x0007

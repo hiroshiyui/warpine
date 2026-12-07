@@ -293,6 +293,42 @@ pub fn initial_choice(face: &str, selection: u16, points: u32, offered: &[FontFa
     FontChoice { family, bold: spec.bold, italic: spec.italic, emphasis: selection & EMPHASIS, points }
 }
 
+/// The choice a `FATTRS` (`b`, `FATTRS_SIZE` bytes) selects: its face name
+/// with its style bits (`fsSelection`), at the size whose line is nearest
+/// its `lMaxBaselineExt` (the default size for 0), as [`fattrs_for`]
+/// writes it.
+pub fn choice_from_fattrs(b: &[u8]) -> FontChoice {
+    let field = |at: usize, n: usize| b.get(at..at + n).unwrap_or(&[]);
+    let sel = field(FA_SELECTION, 2).try_into().map_or(0, u16::from_le_bytes);
+    let ext = field(FA_MAX_BASELINE_EXT, 4).try_into().map_or(0, i32::from_le_bytes);
+    let face = field(FA_FACENAME, FACESIZE);
+    let face = String::from_utf8_lossy(&face[..face.iter().position(|&c| c == 0).unwrap_or(face.len())]).into_owned();
+    let choice = initial_choice(&face, sel, DEFAULT_POINTS, &families(0));
+    if ext <= 0 { return choice; }
+    let line = |points| font::metrics(FontChoice { points, ..choice }.spec()).line_height;
+    let points = (1..=MAX_FONT_POINTS).min_by_key(|&p| (line(p) - ext).abs()).unwrap_or(DEFAULT_POINTS);
+    FontChoice { points, ..choice }
+}
+
+/// The choice a `PP_FONTNAMESIZE` value ("12.Courier.Underscore") names;
+/// `None` when it names no font.
+pub fn choice_from_pres_param(value: &[u8]) -> Option<FontChoice> {
+    super::pm_presparam::parse_font_name_size(value)?;
+    let text = String::from_utf8_lossy(&value[..value.iter().position(|&b| b == 0).unwrap_or(value.len())]).into_owned();
+    let mut parts = text.split('.');
+    let points = parts.next()?.trim().parse().ok()?;
+    let face = parts.next()?.trim().to_string();
+    let (under, strike) = super::pm_presparam::font_emphasis(value);
+    let sel = if under { FATTR_SEL_UNDERSCORE } else { 0 } | if strike { FATTR_SEL_STRIKEOUT } else { 0 };
+    Some(initial_choice(&face, sel, points, &families(0)))
+}
+
+/// The system font as a choice (Warpine's own: its family at the default
+/// size).
+pub fn system_choice() -> FontChoice {
+    initial_choice("", 0, DEFAULT_POINTS, &families(0))
+}
+
 /// The `FONTDLG` fields the dialog reads.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct FontDlgIn {
@@ -881,6 +917,21 @@ mod tests {
         let plain = FontChoice { bold: false, italic: false, emphasis: 0, ..c };
         assert_eq!(plain.face(), "IBM Plex Serif");
         assert!(c.spec().px > plain.spec().px / 2, "same size");
+    }
+
+    /// MLM_SETFONT's FATTRS read back as the choice that wrote it, and a
+    /// PP_FONTNAMESIZE value as its choice.
+    #[test]
+    fn fattrs_and_font_names_give_their_choice() {
+        let c = FontChoice { family: FontFamily::Mono, bold: true, italic: false,
+                             emphasis: FATTR_SEL_UNDERSCORE, points: 14 };
+        assert_eq!(choice_from_fattrs(&fattrs_for(&c, 437)), c);
+        let mut zero = fattrs_for(&c, 437);
+        zero[FA_MAX_BASELINE_EXT..FA_MAX_BASELINE_EXT + 4].fill(0);
+        assert_eq!(choice_from_fattrs(&zero).points, DEFAULT_POINTS);
+        assert_eq!(choice_from_pres_param(&c.pres_param()), Some(c));
+        assert_eq!(choice_from_pres_param(b"Courier\0"), None);
+        assert_eq!(system_choice().family, FontFamily::Sans);
     }
 
     #[test]
