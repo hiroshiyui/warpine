@@ -4583,6 +4583,15 @@ fn workplace_shell_process_carries_out_object_calls() {
     let apps = home.join("warpine/drive_c/WARPINE/APPS");
     let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(apps.join("Shell.wap")).output().expect("wap build");
     assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    // A second package opening the same type (ADR-0167 addendum: a
+    // choice among the programs that open it).
+    let pkg2 = dir.path().join("pkg2");
+    std::fs::create_dir(&pkg2).unwrap();
+    std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg2.join("TEST.EXE")).unwrap();
+    std::fs::write(pkg2.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell2\"\nname = \"Shell Test 2\"\nversion = \"1\"\n\
+                                     program = \"TEST.EXE\"\n[file-types]\nextensions = [\"SHTEST\"]\n").unwrap();
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg2).arg("-o").arg(apps.join("Shell2.wap")).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
     std::fs::write(apps.join("JUNK.WAP"), b"not a package").unwrap();
     // A package whose file name holds a setup string's separator: left
     // out, as it would add keys of its own (code review 2026-12-06), so the
@@ -4598,7 +4607,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications, 1 packages")
+    assert!(first.contains("serving") && first.contains("1 objects awake") && first.contains("1 applications, 2 packages")
             && first.contains("on the bus"), "{first}");
     let out = run("wpshell.exe", None).output().expect("a second shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("another Workplace Shell"), "a second shell is refused");
@@ -4612,23 +4621,35 @@ fn workplace_shell_process_carries_out_object_calls() {
     // program in C:\WARPINE\APPS opens.
     let drive_c = home.join("warpine/drive_c");
     for d in ["DOCS", "OTHER"] { std::fs::create_dir_all(drive_c.join(d)).unwrap(); }
-    for f in ["DOCS/A.SHTEST", "DOCS/C.ZZZ", "OTHER/B.SHTEST"] { std::fs::write(drive_c.join(f), "x").unwrap(); }
+    for f in ["DOCS/A.SHTEST", "DOCS/C.ZZZ", "DOCS/D.SHTEST", "OTHER/B.SHTEST"] { std::fs::write(drive_c.join(f), "x").unwrap(); }
     std::os::unix::fs::symlink(drive_c.join("OTHER"), drive_c.join("DOCS/LINK")).unwrap();
     let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 51/51"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 56/56"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
+    // OpenFile takes the first program that opens the type, either
+    // package's (both open .SHTEST, listed in the folder's order); its
+    // program object of BIN\TOOL.EXE is its own.
     let data = drive_c.join("WARPINE/DATA/org.warpine.tests.shell");
+    let data2 = drive_c.join("WARPINE/DATA/org.warpine.tests.shell2");
     let noted = (0..100).any(|_| {
-        if ["OPENED.A.SHTEST", "OPENED.NOTE.SHTEST", "OPENED.TOOL.SHTEST"].iter().all(|f| data.join(f).exists()) { return true; }
+        if ["OPENED.A.SHTEST", "OPENED.NOTE.SHTEST"].iter().all(|f| data.join(f).exists() || data2.join(f).exists())
+            && data.join("OPENED.TOOL.SHTEST").exists() { return true; }
         std::thread::sleep(std::time::Duration::from_millis(100));
         false
     });
     assert!(noted, "the package's programs were not started with their files");
+    // The second package, chosen to open D.SHTEST, noted it in its own.
+    let noted = (0..100).any(|_| {
+        if data2.join("OPENED.D.SHTEST").exists() { return true; }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        false
+    });
+    assert!(noted, "the chosen package's program was not started with its file");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
@@ -4643,6 +4664,10 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "RUN.CMD refused to org.warpine.tests.shell", "NOTE.SHTEST -> 1", "A.SHTEST -> 1",
                  "OTHER\\B.SHTEST refused to org.warpine.tests.shell", "LINK\\B.SHTEST refused to org.warpine.tests.shell",
                  "C.ZZZ refused to org.warpine.tests.shell",
+                 // ADR-0167 addendum: its choice among the openers.
+                 "bus openers of C:\\DOCS\\D.SHTEST for org.warpine.tests.shell -> 2",
+                 "bus open file C:\\DOCS\\D.SHTEST with <WARPINE_WAP_org.warpine.tests.shell2> -> 1",
+                 "D.SHTEST refused to org.warpine.tests.shell: not a program that may open this file",
                  // ADR-0170 step 1: its own objects, and no other.
                  "bus create WPShadow <PKG_org.warpine.tests.shell_MEMO> for org.warpine.tests.shell -> ",
                  "bus create WPFolder refused to org.warpine.tests.shell", "bus set <PKG_org.warpine.tests.shell_MEMO> -> 1",
@@ -4692,11 +4717,12 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(profile.windows(owned.len()).any(|w| w == owned), "the package's objects are in the profile");
     std::fs::remove_dir_all(&app).unwrap();
     std::fs::remove_file(apps.join("Shell.wap")).unwrap();
+    std::fs::remove_file(apps.join("Shell2.wap")).unwrap();
     let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell again"));
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("0 applications, 0 packages, 4 removed"), "{first}");
+    assert!(first.contains("0 applications, 0 packages, 5 removed"), "{first}");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));

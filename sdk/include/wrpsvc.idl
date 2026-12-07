@@ -77,10 +77,18 @@ module org {
             boolean DestroyObject(in string id) raises(Denied);
             // WinDestroyObject by the object's ID; FALSE when there is no
             // such object. A package only its own.
+            sequence<string> QueryOpeners(in string path) raises(Denied);
+            // The IDs of the program objects that may open the file, as
+            // "Open as" offers them (ADR-0167 addendum): those its name is
+            // associated with, in order; for a package only those in
+            // C:\WARPINE\APPS, for a file it may open. The caller's to free.
+            boolean OpenFileWith(in string path, in string program) raises(Denied);
+            // Open the file with program object `program`, one QueryOpeners
+            // gives for it; FALSE when it did not start.
 
 #ifdef __SOMIDL__
             implementation {
-                releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject;
+                releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject, QueryOpeners, OpenFileWith;
                 functionprefix = wrpshl_;
             };
 #endif

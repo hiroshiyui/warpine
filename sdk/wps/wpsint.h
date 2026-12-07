@@ -104,6 +104,10 @@ HAPP wrp_wps_start_with_file( WPObject *prog, const char *file );
 /* The program associated with file `name` by name filters alone, its
  * .TYPE ignored (wpdataf.c; ADR-0167 step 3); NULL when none. */
 WPObject *wrp_wps_program_by_name( const char *name );
+/* Every program associated with file `name` by name filters alone, in
+ * order, into `out` (WPMENUID_OPENAS_MAX of them at most, awake and
+ * unlocked): their count (wpdataf.c; ADR-0167 addendum). */
+ULONG wrp_wps_programs_by_name( const char *name, WPObject **out );
 /* The DRAGINFO a view drags from record rec (wpfolder.c): every selected
  * record when rec is selected, else rec alone; NULL if none. */
 PDRAGINFO wrp_wps_view_draginfo( HWND cnr, PMINIRECORDCORE rec );

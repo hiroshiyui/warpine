@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A choice of program for a package's file** (ADR-0167 addendum): the Shell's `org.warpine.Shell` gains `QueryOpeners(path)`, the IDs of the program objects that may open a file (for a package only those in `C:\WARPINE\APPS`, for a file its grants or data folder hold), and `OpenFileWith(path, program)`, which opens it with one of them, as "Open as" does.
 - **Actions on the host's notifications** (ADR-0171 addendum): `WrpShowHostNotificationEx` (WARPINE.31) shows a notification with up to four buttons; the action the user chooses and the notification's closing come back to a window of the program as `WM_WRPHOSTNOTE`, from the host's `ActionInvoked` and `NotificationClosed` signals, heard on a connection of their own (`AddMatch`, checked against the notification server's unique name).
 - **A package's icon on the host's notifications** (ADR-0171 addendum): `WrpShowHostNotificationIcon` (WARPINE.30) shows a notification with an icon of the program's (`WrpLoadIcon`, `WrpLoadPackageIcon`, at most 128 pels a side), sent as the freedesktop specification's `image-data` hint; the Workplace Shell gives a package's notification the package's icon. The desktop protocol is version 17.
 - **A name for a program inside a package** (ADR-0170 addendum): `C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE` names a program of a package from outside it; `DosExecPgm`, `WinStartApp` and `DosQueryAppType` read and start it as the package does (under its manifest, in its data folder). A package's `CreateObject` through the Shell takes `EXENAME` naming another of its programs (an `.EXE` the package holds) and writes that name; such a program object shows the package's icon.
@@ -64,6 +65,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A package's file opens with the first program it may use** (ADR-0167): `OpenFile` for a package took the first program associated with the file and refused when that one was outside `C:\WARPINE\APPS`, even when a later one was inside; it now takes the first one inside.
 - **The bus with a session directory elsewhere** (ADR-0167): with `WARPINE_PIPE_DIR` outside `$XDG_RUNTIME_DIR`, Landlock kept a confined program from its session's services directory, so `WrpBusOpen` failed; a program outside packages is now granted its session and services directories by name, and the broker and the desktop server their services directory.
 - **Destroying the active frame activates the next** (PMWIN): `WinDestroyWindow` of the active frame now makes the next frame in Z-order active, with `WM_ACTIVATE`, as the reference says; before, no frame became active, and `WinQueryActiveWindow` could still name the destroyed one.
 - **C++ programs link against Warpine's own calls** (ADR-0166 addendum): `os2/warpine.h`, `os2/uconv.h`, `os2/pmctl.h`, `errno.h` and `assert.h` declared their functions without C linkage, so a C++ program calling `WrpBus*`, `Uni*`, the DDE calls, `errno` or `assert` failed to link.

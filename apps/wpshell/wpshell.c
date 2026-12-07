@@ -616,6 +616,7 @@ SOM_Scope boolean SOMLINK wrpshl_DestroyObject( org_warpine_Shell *somSelf, Envi
 /* WPSCLS.DLL's helpers for this process (sdk/wps/wpsint.h; Warpine's own). */
 extern HAPP      wrp_wps_start_with_file( WPObject *prog, const char *file );
 extern WPObject *wrp_wps_program_by_name( const char *name );
+extern ULONG     wrp_wps_programs_by_name( const char *name, WPObject **out );
 
 /* Whether program object prog may open a package's file: a program in
  * C:\WARPINE\APPS, a package there (it runs under its own manifest) or one
@@ -639,23 +640,55 @@ static int program_for_packages( WPObject *prog )
  * opened by the program its name is associated with (its .TYPE, which the
  * package could have set, ignored) when that program may open it: 1 when
  * it started, 0 when not, -1 refused (the exception set). */
+static const char *package_may_open( const char *full )
+{
+    ULONG access = 0;
+    if( !full[0] ) return( "no such file" );
+    if( runs( full ) ) return( "a package opens no program or script" );
+    if( WrpBusQueryCallerAccess( bus, bus_msg->ulCall, full, &access ) != NO_ERROR || !( access & WRPBUS_ACCESS_READ ) )
+        return( "a package opens only files its grants or data folder hold" );
+    return( NULL );
+}
+
+/* The program objects that may open file `full` for package pkg (NULL: a
+ * program outside packages), into `out` (WPMENUID_OPENAS_MAX): those its
+ * name is associated with, in order, for a package only those in
+ * C:\WARPINE\APPS (ADR-0167 addendum: the first of them is OpenFile's,
+ * not the first associated one, which a package may not use). */
+static ULONG openers( const char *pkg, const char *full, WPObject **out )
+{
+    WPObject *all[WPMENUID_OPENAS_MAX];
+    ULONG     n = wrp_wps_programs_by_name( full, all ), i, kept = 0;
+    for( i = 0; i < n; i++ ) if( !pkg || program_for_packages( all[i] ) ) out[kept++] = all[i];
+    return( kept );
+}
+
+/* The opener of `full` whose object ID is `id` (NULL: the first). */
+static WPObject *opener( const char *pkg, const char *full, const char *id )
+{
+    WPObject *found[WPMENUID_OPENAS_MAX];
+    ULONG     n = openers( pkg, full, found ), i;
+    for( i = 0; i < n; i++ ) {
+        PSZ own = _wpQueryObjectID( found[i] );
+        if( !id || ( own && strcmp( own, id ) == 0 ) ) return( found[i] );
+    }
+    return( NULL );
+}
+
+static int refuse_file( Environment *ev, const char *pkg, const char *full, const char *why )
+{
+    printf( "wpshell: bus open file %s refused to %s: %s\n", full[0] ? full : "?", pkg ? pkg : "a program", why );
+    fflush( stdout );
+    deny( ev, why );
+    return( -1 );
+}
+
 static int open_for_package( Environment *ev, const char *pkg, const char *full )
 {
-    ULONG       access = 0;
     WPObject   *prog;
-    const char *why = NULL;
-    if( !full[0] ) why = "no such file";
-    else if( runs( full ) ) why = "a package opens no program or script";
-    else if( WrpBusQueryCallerAccess( bus, bus_msg->ulCall, full, &access ) != NO_ERROR || !( access & WRPBUS_ACCESS_READ ) )
-        why = "a package opens only files its grants or data folder hold";
-    else if( !program_for_packages( prog = wrp_wps_program_by_name( full ) ) )
-        why = "no program a package may use opens this file";
-    if( why ) {
-        printf( "wpshell: bus open file %s refused to %s: %s\n", full[0] ? full : "?", pkg, why );
-        fflush( stdout );
-        deny( ev, why );
-        return( -1 );
-    }
+    const char *why = package_may_open( full );
+    if( !why && !( prog = opener( pkg, full, NULL ) ) ) why = "no program a package may use opens this file";
+    if( why ) return( refuse_file( ev, pkg, full, why ) );
     return( wrp_wps_start_with_file( prog, full ) != NULLHANDLE );
 }
 
@@ -713,6 +746,51 @@ SOM_Scope boolean SOMLINK wrpshl_OpenFile( org_warpine_Shell *somSelf, Environme
         ok = (ULONG)r;
     } else if( full[0] ) ok = open_default( WinQueryObject( full ) );
     printf( "wpshell: bus open file %s -> %lu\n", full[0] ? full : path, ok );
+    fflush( stdout );
+    return( ok != 0 );
+}
+
+SOM_Scope _IDL_SEQUENCE_string SOMLINK wrpshl_QueryOpeners( org_warpine_Shell *somSelf, Environment *ev, string path )
+{
+    _IDL_SEQUENCE_string ids;
+    WPObject            *found[WPMENUID_OPENAS_MAX];
+    char                 full[CCHMAXPATH];
+    const char          *pkg = caller_package(), *why;
+    ULONG                n, i;
+    (void)somSelf;
+    ids._maximum = ids._length = 0;
+    ids._buffer = NULL;
+    if( DosQueryPathInfo( path, FIL_QUERYFULLNAME, full, sizeof( full ) ) ) full[0] = '\0';
+    if( pkg && ( why = package_may_open( full ) ) != NULL ) { refuse_file( ev, pkg, full, why ); return( ids ); }
+    n = full[0] ? openers( pkg, full, found ) : 0;
+    if( n && ( ids._buffer = (string *)SOMMalloc( n * sizeof( string ) ) ) != NULL ) {
+        for( i = 0; i < n; i++ ) {
+            PSZ id = _wpQueryObjectID( found[i] );
+            /* Only objects with an ID can be named back (APPS's have one). */
+            if( id && *id && ( ids._buffer[ids._length] = (string)SOMMalloc( strlen( id ) + 1 ) ) != NULL )
+                strcpy( ids._buffer[ids._length++], id );
+        }
+        ids._maximum = n;
+    }
+    printf( "wpshell: bus openers of %s for %s -> %lu\n", full[0] ? full : path, pkg ? pkg : "a program", ids._length );
+    fflush( stdout );
+    return( ids );
+}
+
+SOM_Scope boolean SOMLINK wrpshl_OpenFileWith( org_warpine_Shell *somSelf, Environment *ev, string path, string program )
+{
+    char        full[CCHMAXPATH];
+    const char *pkg = caller_package(), *why = NULL;
+    WPObject   *prog = NULL;
+    ULONG       ok;
+    (void)somSelf;
+    if( DosQueryPathInfo( path, FIL_QUERYFULLNAME, full, sizeof( full ) ) ) full[0] = '\0';
+    if( pkg ) why = package_may_open( full );
+    else if( !full[0] ) why = "no such file";
+    if( !why && !( prog = opener( pkg, full, program ) ) ) why = "not a program that may open this file";
+    if( why ) { refuse_file( ev, pkg, full, why ); return( FALSE ); }
+    ok = wrp_wps_start_with_file( prog, full ) != NULLHANDLE;
+    printf( "wpshell: bus open file %s with %s -> %lu\n", full, program, ok );
     fflush( stdout );
     return( ok != 0 );
 }

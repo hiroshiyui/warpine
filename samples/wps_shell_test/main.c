@@ -283,6 +283,37 @@ static int bus_checks( int package )
         check( "a file under its read grant",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\A.SHTEST", &opened ) == NO_ERROR
                && opened );
+        /* ADR-0167 addendum: a choice among the programs in APPS that
+         * open it (this package and the test's second, in either order),
+         * as "Open as" offers; the second notes OPENED.D.SHTEST in its own
+         * data folder. */
+        {
+            _IDL_SEQUENCE_string ids = { 0, 0, NULL };
+            ULONG                i;
+            int                  first = 0, second = 0;
+            check( "the programs that may open a file of its type",
+                   org_warpine_Shell_BusCall_QueryOpeners( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\D.SHTEST", &ids ) == NO_ERROR
+                   && ids._length == 2 );
+            for( i = 0; i < ids._length; i++ ) {
+                if( strcmp( ids._buffer[i], "<WARPINE_WAP_org.warpine.tests.shell>" ) == 0 ) first = 1;
+                if( strcmp( ids._buffer[i], "<WARPINE_WAP_org.warpine.tests.shell2>" ) == 0 ) second = 1;
+                SOMFree( ids._buffer[i] );
+            }
+            if( ids._buffer ) SOMFree( ids._buffer );
+            check( "both packages of its type", first && second );
+        }
+        check( "opened with the one it chose",
+               org_warpine_Shell_BusCall_OpenFileWith( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\D.SHTEST",
+                                                       "<WARPINE_WAP_org.warpine.tests.shell2>", &opened ) == NO_ERROR && opened );
+        check( "not with an object that does not open it",
+               org_warpine_Shell_BusCall_OpenFileWith( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\D.SHTEST", "<WP_DESKTOP>", &opened )
+               == ERROR_GEN_FAILURE );
+        {
+            _IDL_SEQUENCE_string none = { 0, 0, NULL };
+            check( "no openers of a file outside its grants",
+                   org_warpine_Shell_BusCall_QueryOpeners( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\OTHER\\B.SHTEST", &none )
+                   == ERROR_GEN_FAILURE );
+        }
         check( "not one beside it",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\OTHER\\B.SHTEST", &opened ) == ERROR_GEN_FAILURE );
         check( "nor one through a host link out of it",

@@ -262,6 +262,23 @@ WPObject *wrp_wps_program_by_name( const char *name )
     return( prog );
 }
 
+ULONG wrp_wps_programs_by_name( const char *name, WPObject **out )
+{
+    struct assoc_list l;
+    char              match[CCHMAXPATH];
+    const char       *base = strrchr( name, '\\' );
+    ULONG             i;
+    l.s.types = NULL;
+    l.s.name = base ? base + 1 : name;
+    l.s.match = match;
+    l.s.cb = sizeof( match );
+    l.match = program_by_filter;
+    l.n = 0;
+    each_program( collect, &l );
+    for( i = 0; i < l.n; i++ ) out[i] = l.progs[i];
+    return( l.n );
+}
+
 /* OPEN_RUNNING: the associated program started with the file; without
  * one, the Settings notebook. A package (.WAP, ADR-0165) runs itself. */
 /* Its own icon; a package's, from its manifest (ADR-0165); else its type's
