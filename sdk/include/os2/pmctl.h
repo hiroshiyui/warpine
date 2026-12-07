@@ -8,6 +8,10 @@
 #ifndef WARPINE_OS2_PMCTL_H
 #define WARPINE_OS2_PMCTL_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 #pragma pack(push, 2)
 
 /* Containers: messages, notifications, attributes and views */
@@ -1560,5 +1564,9 @@ typedef struct _MEMORYITEM {
 } MEMORYITEM, *PMEMORYITEM;
 
 #pragma pack(pop)
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* WARPINE_OS2_PMCTL_H */

@@ -24,6 +24,12 @@
 //   (with `WrpBusFreeAny`). FALSE, and nothing freed, for a message of
 //   another interface.
 //
+// `-s xbus` writes the same as `<stem>_bus.xh` for C++ over the `xh`
+// bindings: the skeleton calls the object's member functions, and a proxy
+// class `<Class>_BusProxy( hbus, destination, path, timeout )` has a
+// member per call, each the `_BusCall_` function without the first four
+// arguments.
+//
 // The interface's bus name is its scoped name with `.` for `::`
 // (`module org { module example { interface Calc` is
 // `org.example.Calc`), or the class modifier `businterface`. The bus
@@ -86,6 +92,9 @@ fn type_decls(defs: &[Definition]) -> HashMap<String, TypeDecl> {
 struct Bus<'e, 'a> {
     e: &'e Emitter<'a>,
     decls: HashMap<String, TypeDecl>,
+    /// C++ (`xbus`): the skeleton calls member functions, and a proxy
+    /// class follows the functions.
+    cpp: bool,
 }
 
 impl Bus<'_, '_> {
@@ -154,7 +163,37 @@ impl Bus<'_, '_> {
             let _ = writeln!(out, "static __inline__ APIRET {n}_BusSubscribe( HBUS hbus, PCSZ pszSender )\n{{\n    \
                                    return WrpBusSubscribe( hbus, pszSender, {n}_BUS_INTERFACE, NULL );\n}}\n");
         }
-        self.dispatch(c, &ops, out)
+        self.dispatch(c, &ops, out)?;
+        if self.cpp { self.proxy_class(c, &ops, out)?; }
+        Ok(())
+    }
+
+    /// C++: a class holding a call's first four arguments, a member per call.
+    fn proxy_class(&self, c: &Class, ops: &[&Operation], out: &mut String) -> Res<()> {
+        let n = &c.name;
+        let _ = writeln!(out, "/* {n}'s calls on one object of the bus (C++). */
+class {n}_BusProxy {{
+    HBUS  hbus;
+    PCSZ  pszDestination;
+    PCSZ  pszPath;
+    ULONG ulTimeout;
+public:");
+        let _ = writeln!(out, "    {n}_BusProxy( HBUS h, PCSZ destination, PCSZ path, ULONG timeout = 0 )
+        : hbus( h ), pszDestination( destination ), pszPath( path ), ulTimeout( timeout ) {{}}");
+        for op in ops.iter().filter(|o| !o.oneway) {
+            let mut formal: Vec<String> = op.params.iter().map(|p| self.e.c_param(p)).collect::<Res<_>>()?;
+            let mut actual: Vec<String> = op.params.iter().map(|p| p.name.clone()).collect();
+            if op.ret != Type::Void {
+                formal.push(format!("{}*pResult", spaced(&self.e.c_type(&op.ret)?)));
+                actual.push("pResult".into());
+            }
+            let actual: String = actual.iter().map(|a| format!(", {a}")).collect();
+            let _ = writeln!(out, "    APIRET {}( {} ) {{ return {n}_BusCall_{}( hbus, pszDestination, pszPath, ulTimeout{actual} ); }}",
+                             op.name, if formal.is_empty() { "void".to_string() } else { formal.join(", ") }, op.name);
+        }
+        let _ = writeln!(out, "}};
+");
+        Ok(())
     }
 
     /// The struct and TypeCode of an operation's `in` arguments.
@@ -249,11 +288,19 @@ impl Bus<'_, '_> {
             }
             let _ = writeln!(out, "        if( fits ) {{");
             if !op.params.is_empty() { let _ = writeln!(out, "            {n}_{}_BusArgs *in = ( {n}_{}_BusArgs * )pArgs->_value;", op.name, op.name); }
+            // C: the method's macro; C++: the member function.
+            let invoke = if self.cpp {
+                let list: Vec<String> = (if c.oidl { None } else { Some("&ev".to_string()) }).into_iter()
+                    .chain(op.params.iter().map(|p| format!("in->{}", p.name))).collect();
+                format!("somSelf->{}( {} )", op.name, list.join(", "))
+            } else {
+                format!("{n}_{}( somSelf{ev}{args} )", op.name)
+            };
             if op.ret == Type::Void {
-                let _ = writeln!(out, "            {n}_{}( somSelf{ev}{args} );", op.name);
+                let _ = writeln!(out, "            {invoke};");
             } else {
                 let ret = self.e.c_type(&op.ret)?;
-                let _ = writeln!(out, "            {} r = {n}_{}( somSelf{ev}{args} );", ret, op.name);
+                let _ = writeln!(out, "            {} r = {invoke};", ret);
                 let _ = writeln!(out, "            if( ev._major == NO_EXCEPTION ) {{");
                 // The result is the skeleton's to free (CORBA's C mapping):
                 // boxed, so WrpBusFreeAny frees it all after the reply.
@@ -304,14 +351,16 @@ static __inline__ APIRET WrpBusReplyException( HBUS hbus, ULONG ulCall, Environm
 
 ";
 
-/// `<stem>_bus.h` for the classes of the main file.
-pub(super) fn emit(e: &Emitter, defs: &[Definition], classes: &[Class], stem: &str, head: String) -> Res<Output> {
-    let b = Bus { e, decls: type_decls(defs) };
+/// `<stem>_bus.h` for the classes of the main file, or `<stem>_bus.xh`
+/// over the C++ bindings when `cpp`.
+pub(super) fn emit(e: &Emitter, defs: &[Definition], classes: &[Class], stem: &str, cpp: bool) -> Res<Output> {
+    let b = Bus { e, decls: type_decls(defs), cpp };
     let g = guard(stem);
-    let mut out = head;
-    let _ = writeln!(out, "#ifndef SOM_{g}_bus\n#define SOM_{g}_bus\n\n#include <os2.h>\n#include <string.h>\n#include \"{stem}.h\"\n");
+    let (ext, usage) = if cpp { ("xh", "xh") } else { ("h", "h") };
+    let mut out = format!("/* {stem}_bus.{ext}: generated by somidl from {stem}.idl (ADR-0166); do not edit. */\n");
+    let _ = writeln!(out, "#ifndef SOM_{g}_bus_{ext}\n#define SOM_{g}_bus_{ext}\n\n#include <os2.h>\n#include <string.h>\n#include \"{stem}.{usage}\"\n");
     out.push_str(REPLY_EXCEPTION);
     for c in classes { b.class(c, &mut out)?; }
     out.push_str("#endif\n");
-    Ok(Output { name: format!("{stem}_bus.h"), text: out })
+    Ok(Output { name: format!("{stem}_bus.{ext}"), text: out })
 }

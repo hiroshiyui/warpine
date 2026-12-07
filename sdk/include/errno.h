@@ -5,6 +5,10 @@
 #ifndef WARPINE_ERRNO_H
 #define WARPINE_ERRNO_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 int *__errno_location(void) __attribute__((__const__));
 #define errno (*__errno_location())
 
@@ -25,5 +29,9 @@ int *__errno_location(void) __attribute__((__const__));
 #define EPIPE   32
 #define EDOM    33
 #define ERANGE  34
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

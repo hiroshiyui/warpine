@@ -10,6 +10,10 @@
 #ifndef WARPINE_OS2_UCONV_H
 #define WARPINE_OS2_UCONV_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* Resource scripts (os2rc defines RC_INVOKED) see the constants only. */
 #ifndef RC_INVOKED
 #include <stddef.h>
@@ -34,5 +38,9 @@ int APIENTRY UniUconvToUcs(UconvObject uobj, void **inbuf, size_t *inbytesleft,
 int APIENTRY UniUconvFromUcs(UconvObject uobj, UniChar **ucsbuf, size_t *UniCharsleft,
                              void **outbuf, size_t *outbytesleft, size_t *nonidentical);
 #endif /* RC_INVOKED */
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif /* WARPINE_OS2_UCONV_H */

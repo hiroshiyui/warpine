@@ -5,6 +5,10 @@
 #ifndef WARPINE_OS2_WARPINE_H
 #define WARPINE_OS2_WARPINE_H
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
 /* The unwind tables of a module's C++ runtime: the .eh_frame records
  * lx-link places at __EH_FRAME_BEGIN__, ending with a zero word. A
  * runtime registers its module's tables when it starts and deregisters
@@ -154,5 +158,9 @@ APIRET APIENTRY WrpBusQueryCallerAccess(HBUS hbus, ULONG ulCall, PCSZ pszPath, P
  * an OS/2 exception handler unwinds the frames of the code that trapped,
  * running their destructors, to a catch above it. */
 #define XCPT_RET_TRAP  0x010003FDUL
+
+#ifdef __cplusplus
+}
+#endif
 
 #endif

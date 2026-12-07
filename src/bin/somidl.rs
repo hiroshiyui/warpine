@@ -10,7 +10,8 @@
 // h / xh (C / C++ usage), ih / xih (implementation), c / xc (a template,
 // written only when the file does not exist yet) and def (a class
 // library's exports), bus (`<stem>_bus.h`: proxies, signal senders and a
-// skeleton over the session's message bus, ADR-0166), into -o's directory (default: the current one),
+// skeleton over the session's message bus, ADR-0166; xbus `<stem>_bus.xh`
+// for C++, with a proxy class), into -o's directory (default: the current one),
 // and ir, the Interface Repository (ADR-0145): `-u` adds it to the
 // emitters. It updates the last file of SOMIR's `;`-separated list, or
 // som.ir in the current directory, creating it when it is not there.
@@ -362,6 +363,24 @@ mod tests {
         assert!(b.contains("#include \"t.h\""), "{b}");
         // An exception answers as the error its id names, once per program.
         assert!(b.contains("#ifndef WRPBUS_REPLY_EXCEPTION") && b.contains("WrpBusReplyException( hbus, pMsg->ulCall, &ev )"), "{b}");
+    }
+
+    /// `-s xbus`: the same over the C++ bindings, the skeleton calling the
+    /// object's member functions, and a proxy class.
+    #[test]
+    fn cxx_bus_bindings_call_member_functions() {
+        let out = emit(CALC, &["xbus"]).unwrap_or_else(|e| panic!("{e}")).remove(0);
+        assert_eq!(out.name, "t_bus.xh");
+        let b = out.text;
+        assert!(b.contains("#include \"t.xh\""), "{b}");
+        assert!(b.contains("somSelf->Twice( &ev, in->n )") && !b.contains("example_Calc_Twice( somSelf"), "{b}");
+        assert!(b.contains("class example_Calc_BusProxy {"), "{b}");
+        assert!(b.contains("APIRET Twice( long n, long *pResult ) { return example_Calc_BusCall_Twice( hbus, pszDestination, pszPath, ulTimeout, n, pResult ); }"), "{b}");
+        assert!(b.contains("APIRET Quit( void ) { return example_Calc_BusCall_Quit( hbus, pszDestination, pszPath, ulTimeout ); }"), "{b}");
+        assert!(!b.contains("APIRET Bye("), "a signal is no call: {b}");
+        // The C header has no class.
+        let c = emit(CALC, &["bus"]).unwrap_or_else(|e| panic!("{e}")).remove(0).text;
+        assert!(!c.contains("BusProxy") && c.contains("example_Calc_Twice( somSelf, &ev, in->n )"));
     }
 
     /// What does not travel on the bus is refused, with a way out named.

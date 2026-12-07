@@ -4604,7 +4604,7 @@ fn a_threads_slow_read_holds_up_no_other_file_call() {
 /// service object in a second process, a long, a struct with a string
 /// and a sequence, a struct result, an enum, an exception, a `nobus`
 /// method, arguments of the wrong type, and a signal into an object of
-/// the caller's.
+/// the caller's; then all of it again in C++ (`somidl -s xbus`).
 #[test]
 fn som_interfaces_cross_the_bus_through_somidl_bindings() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
@@ -4621,19 +4621,23 @@ fn som_interfaces_cross_the_bus_through_somidl_bindings() {
         let out = Command::new("make").args(["-s", "-C", "samples/som_bus_test"]).args(&vars).output().expect("run make");
         assert!(out.status.success(), "make ({compiler}):\n{}{}",
                 String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
-        let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join("som_bus_test.exe"))
-            .env("WARPINE_HEADLESS", "1")
-            .env("XDG_DATA_HOME", dir.path())
-            .env("XDG_STATE_HOME", dir.path())
-            .env("XDG_RUNTIME_DIR", dir.path())
-            .envs(PINNED_ENV.iter().copied())
-            .env("RUST_LOG", "error")
-            .stdin(Stdio::null())
-            .output().expect("run warpine");
-        let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL"), "{compiler}:\n{text}");
-        assert!(text.contains("som_bus_test: done 13/13"), "{compiler}:\n{text}");
-        assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
+        // The C program, then the same in C++ (`somidl -s xbus`: the
+        // skeleton calling member functions, the proxy class).
+        for exe in ["som_bus_test", "som_bus_cxx"] {
+            let out = Command::new("timeout").arg("60").arg(warpine()).arg(dir.path().join(format!("{exe}.exe")))
+                .env("WARPINE_HEADLESS", "1")
+                .env("XDG_DATA_HOME", dir.path())
+                .env("XDG_STATE_HOME", dir.path())
+                .env("XDG_RUNTIME_DIR", dir.path())
+                .envs(PINNED_ENV.iter().copied())
+                .env("RUST_LOG", "error")
+                .stdin(Stdio::null())
+                .output().expect("run warpine");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(!text.contains("FAIL"), "{compiler} {exe}:\n{text}");
+            assert!(text.contains(&format!("{exe}: done 13/13")), "{compiler} {exe}:\n{text}");
+            assert_eq!(out.status.code(), Some(0), "{compiler} {exe}:\n{text}");
+        }
     }
 }
 
