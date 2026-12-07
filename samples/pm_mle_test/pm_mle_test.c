@@ -137,6 +137,68 @@ static void message_checks( void )
     SEND( MLM_RESETUNDO, 0, 0 );
 }
 
+/* Import, export and their formats, the formatted lengths, the selected
+ * text, the tab stop, refresh and the format rectangle. */
+static void transfer_checks( void )
+{
+    char   buf[64], sel[16];
+    IPT    ipt;
+    ULONG  cb, fl = 0;
+    RECTL  rcl;
+
+    WinSetWindowText( mle, "" );
+    memset( buf, 0, sizeof( buf ) );
+    check( "MLM_SETIMPORTEXPORT", (LONG)WinSendMsg( mle, MLM_SETIMPORTEXPORT, MPFROMP( buf ), MPFROMLONG( sizeof( buf ) ) ), TRUE );
+    check( "MLM_FORMAT MLFIE_RTF refused", SEND( MLM_FORMAT, MLFIE_RTF, 0 ), FALSE );
+    check( "MLM_FORMAT MLFIE_CFTEXT", SEND( MLM_FORMAT, MLFIE_CFTEXT, 0 ), TRUE );
+    strcpy( buf, "one\r\ntwo" );
+    ipt = 0;
+    check( "MLM_IMPORT: bytes imported", (LONG)WinSendMsg( mle, MLM_IMPORT, MPFROMP( &ipt ), MPFROMLONG( 8 ) ), 8 );
+    check( "  the insertion point past them", ipt, 8 );
+    check( "  the text", text_is( "one\r\ntwo" ), TRUE );
+    check( "  two lines", SEND( MLM_QUERYLINECOUNT, 0, 0 ), 2 );
+    check( "MLM_QUERYFORMATTEXTLENGTH, CR LF", SEND( MLM_QUERYFORMATTEXTLENGTH, 0, 8 ), 8 );
+    check( "MLM_QUERYFORMATLINELENGTH: the first line and its end", SEND( MLM_QUERYFORMATLINELENGTH, 0, 0 ), 5 );
+    check( "MLM_FORMAT MLFIE_NOTRANS", SEND( MLM_FORMAT, MLFIE_NOTRANS, 0 ), TRUE );
+    check( "  the length with LF", SEND( MLM_QUERYFORMATTEXTLENGTH, 0, 8 ), 7 );
+    memset( buf, 0, sizeof( buf ) );
+    ipt = 0;
+    cb = 5;
+    check( "MLM_EXPORT: bytes written, whole characters", (LONG)WinSendMsg( mle, MLM_EXPORT, MPFROMP( &ipt ), MPFROMP( &cb ) ), 5 );
+    check( "  the text with LF", strcmp( buf, "one\nt" ) == 0, TRUE );
+    check( "  the insertion point after it", ipt, 6 );
+    check( "  the count left", cb, 0 );
+    cb = 32;
+    check( "MLM_EXPORT: the rest", (LONG)WinSendMsg( mle, MLM_EXPORT, MPFROMP( &ipt ), MPFROMP( &cb ) ), 2 );
+    check( "  and nothing more", (LONG)WinSendMsg( mle, MLM_EXPORT, MPFROMP( &ipt ), MPFROMP( &cb ) ), 0 );
+    SEND( MLM_FORMAT, MLFIE_CFTEXT, 0 );
+    SEND( MLM_SETSEL, 2, 7 );
+    memset( sel, 'x', sizeof( sel ) );
+    check( "MLM_QUERYSELTEXT: bytes", (LONG)WinSendMsg( mle, MLM_QUERYSELTEXT, MPFROMP( sel ), 0 ), 5 );
+    check( "  the selection with CR LF", strcmp( sel, "e\r\ntw" ) == 0, TRUE );
+    check( "MLM_SETTABSTOP", SEND( MLM_SETTABSTOP, 40, 0 ), 40 );
+    check( "MLM_QUERYTABSTOP", SEND( MLM_QUERYTABSTOP, 0, 0 ), 40 );
+    check( "MLM_DISABLEREFRESH", SEND( MLM_DISABLEREFRESH, 0, 0 ), TRUE );
+    check( "MLM_ENABLEREFRESH", SEND( MLM_ENABLEREFRESH, 0, 0 ), TRUE );
+    rcl.xLeft = rcl.yBottom = 0;
+    rcl.xRight = 120;
+    rcl.yTop = 50;
+    check( "MLM_SETFORMATRECT", (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITHORZ ) ), TRUE );
+    memset( &rcl, 0, sizeof( rcl ) );
+    check( "MLM_QUERYFORMATRECT", (LONG)WinSendMsg( mle, MLM_QUERYFORMATRECT, MPFROMP( &rcl ), MPFROMP( &fl ) ), TRUE );
+    check( "  its width", rcl.xRight, 120 );
+    check( "  its flags", fl, MLFFMTRECT_LIMITHORZ );
+    /* With word wrap the format rectangle's width breaks the lines. */
+    SEND( MLM_SETWRAP, TRUE, 0 );
+    WinSetWindowText( mle, "a few words that wrap in a narrow format rectangle" );
+    check( "word wrap at the format rectangle's width: several lines", SEND( MLM_QUERYLINECOUNT, 0, 0 ) > 1, TRUE );
+    WinSendMsg( mle, MLM_SETFORMATRECT, 0, MPFROMLONG( MLFFMTRECT_MATCHWINDOW ) );
+    check( "  the window's width again: one line", SEND( MLM_QUERYLINECOUNT, 0, 0 ), 1 );
+    SEND( MLM_SETWRAP, FALSE, 0 );
+    WinSetWindowText( mle, "" );
+    SEND( MLM_RESETUNDO, 0, 0 );
+}
+
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
@@ -184,6 +246,7 @@ int main( void )
                            ID_MLE, NULL, NULL );
     check( "the MLE made", mle != NULLHANDLE, TRUE );
     message_checks();
+    transfer_checks();
     WinStartTimer( hab, client, ID_TIMER, 1000 );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )

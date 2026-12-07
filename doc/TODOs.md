@@ -98,7 +98,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 - [ ] **MLE**
-  - [ ] `MLM_IMPORT` / `MLM_EXPORT` / `MLM_FORMAT`, `MLM_SETFORMATRECT`, tab stops, `MLM_DISABLEREFRESH`.
+  - [ ] Tab characters drawn at `MLM_SETTABSTOP`'s stops (the interval is kept; the edit buffer drops typed tabs and measures text without them).
+  - [ ] `MLFFMTRECT_LIMITVERT` (kept, not enforced); `MLM_QUERYFONT` / `MLM_SETFONT`, `MLM_SETTEXTCOLOR` / `MLM_SETBACKCOLOR` and their queries.
   - [ ] More than one level of undo.
   - [ ] The lines are measured again at each paint (slow for very large texts).
 - [ ] **Text Editor** (ADR-0148, 0150): printing.

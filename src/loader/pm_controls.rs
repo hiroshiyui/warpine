@@ -228,7 +228,13 @@ pub(super) fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, fac
     };
     buf.set_page_rows(control_visible_rows(cy));
     if multiline && win.style & MLS_WORDWRAP != 0 {
-        buf.set_wrap(cx - 2 * CONTROL_TEXT_INSET - CARET_W, measure_in(face));
+        // MLM_SETFORMATRECT's width, with MLFFMTRECT_LIMITHORZ, in place of
+        // the window's.
+        let width = match win.mle.format_rect {
+            Some((fcx, _, flags)) if flags & MLFFMTRECT_LIMITHORZ != 0 => fcx,
+            _ => cx - 2 * CONTROL_TEXT_INSET,
+        };
+        buf.set_wrap(width - CARET_W, measure_in(face));
     }
     buf
 }

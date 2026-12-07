@@ -634,6 +634,32 @@ pub const MLFSEARCH_SELECTMATCH:   u32 = 0x2;
 pub const MLFSEARCH_CHANGEALL:     u32 = 0x4;
 /// Returns TRUE when the MLE is read-only.
 pub const MLM_QUERYREADONLY: u32 = 0x01b9;
+/// The MLE's transfer, format, tab and refresh messages (Open Watcom's
+/// `pmwin.h`, the PM Reference's `MLM_*` pages; `pm_mle.rs`).
+pub const MLM_SETFORMATRECT:         u32 = 0x01b2;
+pub const MLM_QUERYFORMATRECT:       u32 = 0x01b3;
+pub const MLM_SETTABSTOP:            u32 = 0x01b6;
+pub const MLM_QUERYTABSTOP:          u32 = 0x01b7;
+pub const MLM_FORMAT:                u32 = 0x01c1;
+pub const MLM_SETIMPORTEXPORT:       u32 = 0x01c2;
+pub const MLM_IMPORT:                u32 = 0x01c3;
+pub const MLM_EXPORT:                u32 = 0x01c4;
+pub const MLM_QUERYFORMATLINELENGTH: u32 = 0x01c7;
+pub const MLM_QUERYFORMATTEXTLENGTH: u32 = 0x01c8;
+pub const MLM_QUERYSELTEXT:          u32 = 0x01cc;
+pub const MLM_ENABLEREFRESH:         u32 = 0x01dc;
+pub const MLM_DISABLEREFRESH:        u32 = 0x01dd;
+pub const MLM_QUERYIMPORTEXPORT:     u32 = 0x01df;
+/// `MLM_FORMAT`'s formats: line ends CR LF, LF, CR LF with soft line
+/// breaks CR CR LF; rich text (refused).
+pub const MLFIE_CFTEXT:  u32 = 0;
+pub const MLFIE_NOTRANS: u32 = 1;
+pub const MLFIE_WINFMT:  u32 = 2;
+pub const MLFIE_RTF:     u32 = 3;
+/// `MLM_SETFORMATRECT`'s flags.
+pub const MLFFMTRECT_LIMITHORZ:   u32 = 1;
+pub const MLFFMTRECT_LIMITVERT:   u32 = 2;
+pub const MLFFMTRECT_MATCHWINDOW: u32 = 4;
 pub const MLFQS_MINMAXSEL: u32 = 0;
 pub const MLFQS_MINSEL:    u32 = 1;
 pub const MLFQS_MAXSEL:    u32 = 2;

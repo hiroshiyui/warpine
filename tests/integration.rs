@@ -6546,11 +6546,14 @@ fn gui_pm_help_test_follows_the_help_tables() {
 /// pm_mle_test (ADR-0148): the MLE's text messages — the changed flag,
 /// MLM_INSERT / MLM_DELETE, MLM_QUERYTEXTLENGTH, the text limit,
 /// MLM_SEARCH (find, select, change all), one level of undo (undone twice:
-/// redone) and MLN_CHANGE — then "xyz" typed into it (at (200, 380)) undone
-/// in one step.
+/// redone) and MLN_CHANGE; import and export through a transfer buffer in
+/// CR LF and LF formats, the formatted lengths, MLM_QUERYSELTEXT, the tab
+/// stop, refresh off and on and the format rectangle (word wrap at its
+/// width) — then "xyz" typed
+/// into it (at (200, 380)) undone in one step.
 #[test]
 fn gui_pm_mle_test_edits_searches_and_undoes() {
-    assert_scripted_checks_pass("samples/pm_mle_test/pm_mle_test.exe", "pm_mle_test", 28,
+    assert_scripted_checks_pass("samples/pm_mle_test/pm_mle_test.exe", "pm_mle_test", 57,
         "1200 click 200 380\n1500 text xyz\n6000 quit\n");
 }
 
