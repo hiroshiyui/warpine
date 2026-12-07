@@ -552,7 +552,7 @@ impl SdlTextRenderer {
         video.text_input().start(canvas.window());
         let event_pump = sdl.event_pump().expect("SDL event pump");
         let pixels = vec![0xFF_00_00_00u32; (w * h) as usize];
-        let mut audio_out = parked.take_audio(sdl);
+        let mut audio_out = parked.take_audio(sdl, audio);
         // This loop polls every 8 ms, so it needs no wake-up hook.
         audio_out.attach(audio, Box::new(|| {}));
         SdlTextRenderer {

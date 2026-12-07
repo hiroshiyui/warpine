@@ -1844,7 +1844,7 @@ impl SdlRenderer {
             clipboard_synced: false,
             native_wait,
             audio: {
-                let mut a = parked.take_audio(sdl);
+                let mut a = parked.take_audio(sdl, audio);
                 let slot = wake_slot.clone();
                 a.attach(audio, Box::new(move || {
                     if let Some(w) = slot.get() { w.wake(); }

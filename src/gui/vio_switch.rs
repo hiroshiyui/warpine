@@ -84,8 +84,8 @@ pub struct Parked {
 
 impl Parked {
     /// The audio output left behind, or a new one.
-    pub(crate) fn take_audio(&mut self, sdl: &sdl3::Sdl) -> SdlAudio {
-        self.audio.take().unwrap_or_else(|| SdlAudio::new(sdl))
+    pub(crate) fn take_audio(&mut self, sdl: &sdl3::Sdl, service: &super::audio::AudioService) -> SdlAudio {
+        self.audio.take().unwrap_or_else(|| SdlAudio::new(sdl, service))
     }
 
     /// The GUI script left behind, or the one named by the environment for

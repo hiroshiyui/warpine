@@ -113,6 +113,11 @@ impl AudioService {
         self.finished.notify_all();
     }
 
+    /// Whether this process's sound is refused ([`AudioService::refuse`]).
+    pub fn is_refused(&self) -> bool {
+        self.refused.load(Ordering::Acquire)
+    }
+
     /// Whether a backend is attached, and sound is not refused.
     pub fn available(&self) -> bool {
         self.attached.load(Ordering::Acquire) && !self.refused.load(Ordering::Acquire)
@@ -251,8 +256,15 @@ pub struct SdlAudio {
 
 impl SdlAudio {
     /// Open the audio subsystem. Without audio (no device, unusable
-    /// `SDL_AUDIO_DRIVER`) playback requests later fail gracefully.
-    pub fn new(sdl: &sdl3::Sdl) -> Self {
+    /// `SDL_AUDIO_DRIVER`) playback requests later fail gracefully. A
+    /// process whose sound `service` refuses (a package without the `sound`
+    /// grant) opens none, so no audio driver reaches for the host's sound
+    /// server or devices (ADR-0169 step 4: its namespace holds neither).
+    pub fn new(sdl: &sdl3::Sdl, service: &AudioService) -> Self {
+        if service.is_refused() {
+            log::info!("[audio] sound is not granted: no SDL audio");
+            return SdlAudio { audio: None, streams: HashMap::new() };
+        }
         let audio = sdl.audio()
             .map_err(|e| warn!("[audio] SDL audio unavailable ({e}); MMPM/2 and DosBeep are silent"))
             .ok();
@@ -415,7 +427,9 @@ mod tests {
         let s = AudioService::default();
         s.attach(Box::new(|| {}));
         let voice = s.play(SPEC, vec![0; 8], 1.0).expect("a voice before");
+        assert!(!s.is_refused());
         s.refuse();
+        assert!(s.is_refused(), "SdlAudio::new opens no audio for it");
         assert!(!s.available());
         assert_eq!(s.play(SPEC, vec![0; 8], 1.0), None);
         assert!(!s.is_playing(voice));
