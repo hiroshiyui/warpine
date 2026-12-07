@@ -21,7 +21,8 @@
 //! - A path is defined once and used once: `GpiFillPath` (`FPATH_*`; open
 //!   figures closed), `GpiStrokePath` (a line of the geometric width
 //!   `GpiSetLineWidthGeom` along the figures, filled with the area
-//!   attributes — square ends and joins, Warpine's choice), `GpiOutlinePath`
+//!   attributes, its ends and joins `GpiSetLineEnd` / `GpiSetLineJoin`:
+//!   outline polygons, `stroke_outline`), `GpiOutlinePath`
 //!   (the cosmetic line attributes, open figures left open),
 //!   `GpiSetClipPath` (`SCP_AND`: intersected with the current clip path;
 //!   lPath 0 resets it), `GpiPathToRegion`; `GpiModifyPath(MPATH_STROKE)`
@@ -146,9 +147,19 @@ pub enum PathState {
     Open(Figures),
     /// Defined, not used yet.
     Defined(Vec<Figure>),
-    /// `GpiModifyPath(MPATH_STROKE)`: the outline of a line this wide
-    /// along the figures.
-    Stroked(Vec<Figure>, u32),
+    /// `GpiModifyPath(MPATH_STROKE)`: the wide line along the figures.
+    Stroked(Vec<Figure>, Stroke),
+}
+
+/// What a stroked path holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stroke {
+    /// The figures under a brush this many pels wide (a line one pel wide,
+    /// which polygons would break up).
+    Brush(u32),
+    /// The outline polygons of the wide line (`stroke_outline`), filled by
+    /// the nonzero rule.
+    Outline,
 }
 
 /// What a primitive adds to a bracket's figures, in device pels.
@@ -172,6 +183,126 @@ fn rule(winding: bool) -> FillRule {
 /// Width of a geometric line (`GpiSetLineWidthGeom`) in pels.
 fn geom_width(w: i32) -> u32 {
     (w.max(1) as u32).min(MAX_BOUNDARY_WIDTH)
+}
+
+/// The longest a mitred join reaches past its corner, in half-widths;
+/// a sharper corner is bevelled (TODO(unverified): Warpine's limit, the
+/// PM Reference names none).
+const MITRE_LIMIT: f64 = 10.0;
+/// Most sides of a round end or join.
+const MAX_ROUND_SIDES: usize = 64;
+
+/// The outline of a geometric line `width` pels wide along `figures`,
+/// with ends `end` (`LINEEND_*`) and joins `join` (`LINEJOIN_*`; the
+/// defaults flat and bevelled, as the PM Reference gives them): closed
+/// polygons, all turning the same way, whose nonzero-rule union is the
+/// line (each segment a rectangle; each join and end a polygon of its own).
+fn stroke_outline(figures: &[Figure], width: u32, end: u32, join: u32) -> Vec<Figure> {
+    type P = (f64, f64);
+    let half = width as f64 / 2.0;
+    let mut out: Vec<Vec<P>> = Vec::new();
+    let unit = |a: P, b: P| {
+        let (dx, dy) = (b.0 - a.0, b.1 - a.1);
+        let l = (dx * dx + dy * dy).sqrt();
+        (dx / l, dy / l)
+    };
+    let round = |c: P, out: &mut Vec<Vec<P>>| {
+        let n = ((half * 2.0).ceil() as usize).clamp(8, MAX_ROUND_SIDES);
+        out.push((0..n).map(|i| {
+            let a = i as f64 * std::f64::consts::TAU / n as f64;
+            (c.0 + half * a.cos(), c.1 + half * a.sin())
+        }).collect());
+    };
+    for (pts, closed) in figures {
+        let mut p: Vec<P> = Vec::with_capacity(pts.len());
+        for &(x, y) in pts {
+            let q = (x as f64, y as f64);
+            if p.last() != Some(&q) { p.push(q); }
+        }
+        if *closed && p.len() > 2 && p.first() == p.last() { p.pop(); }
+        if p.len() == 1 {
+            // A point: only a round or square end shows.
+            match end {
+                LINEEND_ROUND => round(p[0], &mut out),
+                LINEEND_SQUARE => {
+                    let c = p[0];
+                    out.push(vec![(c.0 - half, c.1 - half), (c.0 + half, c.1 - half), (c.0 + half, c.1 + half), (c.0 - half, c.1 + half)]);
+                }
+                _ => {}
+            }
+            continue;
+        }
+        if p.is_empty() { continue; }
+        let closed = *closed && p.len() > 2;
+        let n = p.len();
+        let segs = if closed { n } else { n - 1 };
+        for i in 0..segs {
+            let (mut a, mut b) = (p[i], p[(i + 1) % n]);
+            let d = unit(a, b);
+            // A square end reaches half the width past the end point.
+            if !closed && end == LINEEND_SQUARE {
+                if i == 0 { a = (a.0 - d.0 * half, a.1 - d.1 * half); }
+                if i == segs - 1 { b = (b.0 + d.0 * half, b.1 + d.1 * half); }
+            }
+            let nrm = (-d.1 * half, d.0 * half);
+            out.push(vec![(a.0 + nrm.0, a.1 + nrm.1), (a.0 - nrm.0, a.1 - nrm.1),
+                          (b.0 - nrm.0, b.1 - nrm.1), (b.0 + nrm.0, b.1 + nrm.1)]);
+        }
+        if !closed && end == LINEEND_ROUND {
+            round(p[0], &mut out);
+            round(p[n - 1], &mut out);
+        }
+        // Joins at the inner points (every point of a closed figure).
+        let corners: Vec<usize> = if closed { (0..n).collect() } else { (1..n - 1).collect() };
+        for i in corners {
+            let (prev, c, next) = (p[(i + n - 1) % n], p[i], p[(i + 1) % n]);
+            let (d1, d2) = (unit(prev, c), unit(c, next));
+            let cross = d1.0 * d2.1 - d1.1 * d2.0;
+            if cross.abs() < 1e-9 { continue; }
+            if join == LINEJOIN_ROUND { round(c, &mut out); continue; }
+            // The outer side: right of a left turn, left of a right turn.
+            let s = if cross > 0.0 { -1.0 } else { 1.0 };
+            let (n1, n2) = ((-d1.1 * s, d1.0 * s), (-d2.1 * s, d2.0 * s));
+            let o1 = (c.0 + n1.0 * half, c.1 + n1.1 * half);
+            let o2 = (c.0 + n2.0 * half, c.1 + n2.1 * half);
+            if join == LINEJOIN_MITRE {
+                let bis = unit((0.0, 0.0), (n1.0 + n2.0, n1.1 + n2.1));
+                let cos = bis.0 * n1.0 + bis.1 * n1.1;
+                if cos > 1.0 / MITRE_LIMIT {
+                    let reach = half / cos;
+                    out.push(vec![c, o1, (c.0 + bis.0 * reach, c.1 + bis.1 * reach), o2]);
+                    continue;
+                }
+            }
+            out.push(vec![c, o1, o2]);
+        }
+    }
+    out.into_iter().filter_map(|poly| {
+        let mut pts: Vec<(i32, i32)> = poly.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
+        pts.dedup();
+        let area: i64 = (0..pts.len()).map(|i| {
+            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+            a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64
+        }).sum();
+        if area == 0 { return None; }
+        if area < 0 { pts.reverse(); }
+        Some((pts, true))
+    }).collect()
+}
+
+/// The wide line `width` pels wide along `figures`, with ends `end` and
+/// joins `join`: outline polygons, or for a line one pel wide (which
+/// polygons would break up) the figures under a one-pel brush.
+fn stroked(figures: Vec<Figure>, width: u32, end: u32, join: u32) -> (Vec<Figure>, Stroke) {
+    if width <= 1 { (figures, Stroke::Brush(1)) } else { (stroke_outline(&figures, width, end, join), Stroke::Outline) }
+}
+
+/// How a stroked path is drawn and filled.
+fn stroke_op((figures, how): (Vec<Figure>, Stroke), fill: AreaFill) -> DrawOp {
+    match how {
+        Stroke::Brush(w) => DrawOp::Figures { figures, rule: None, boundary: w, fill: Some(fill), stroke: None },
+        Stroke::Outline => DrawOp::Figures { figures, rule: Some(FillRule::Winding), boundary: 0, fill: Some(fill), stroke: None },
+    }
 }
 
 impl Loader {
@@ -234,6 +365,22 @@ impl Loader {
             392 => {
                 // GpiFillPath(HPS hps, LONG lPath, LONG lOptions) → LONG
                 self.gpi_use_path(tid, arg(4), arg(8), arg(12), PathUse::Fill)
+            }
+            528 => {
+                // GpiSetLineEnd(HPS hps, LONG lLineEnd) → BOOL
+                self.gpi_set_line_style(tid, arg(4), arg(8), true)
+            }
+            529 => {
+                // GpiSetLineJoin(HPS hps, LONG lLineJoin) → BOOL
+                self.gpi_set_line_style(tid, arg(4), arg(8), false)
+            }
+            457 => {
+                // GpiQueryLineEnd(HPS hps) → LONG
+                self.gpi_query_line_style(tid, arg(4), true)
+            }
+            458 => {
+                // GpiQueryLineJoin(HPS hps) → LONG
+                self.gpi_query_line_style(tid, arg(4), false)
             }
             554 => {
                 // GpiStrokePath(HPS hps, LONG lPath, ULONG flOptions) → LONG
@@ -371,6 +518,33 @@ impl Loader {
         self.gpi_fail(tid, err)
     }
 
+    /// `GpiSetLineEnd` (`end`) or `GpiSetLineJoin`: the ends or joins of
+    /// GpiStrokePath / GpiModifyPath lines.
+    fn gpi_set_line_style(&self, tid: u32, hps: u32, v: u32, end: bool) -> u32 {
+        if !self.check_hps(tid, hps) { return 0; }
+        if v > if end { LINEEND_ROUND } else { LINEJOIN_MITRE } {
+            return self.gpi_fail(tid, if end { PMERR_INV_LINE_END_ATTR } else { PMERR_INV_LINE_JOIN_ATTR });
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if let Some(ps) = wm.ps_map.get_mut(&hps) {
+            if end { ps.line_end = v } else { ps.line_join = v }
+        }
+        GPI_OK
+    }
+
+    /// `GpiQueryLineEnd` (`end`) or `GpiQueryLineJoin`.
+    fn gpi_query_line_style(&self, tid: u32, hps: u32, end: bool) -> u32 {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        match wm.ps_map.get(&hps) {
+            Some(ps) => if end { ps.line_end } else { ps.line_join },
+            None => {
+                drop(wm);
+                self.pm_error(tid, PMERR_INV_HPS);
+                if end { LINEEND_ERROR as u32 } else { LINEJOIN_ERROR as u32 }
+            }
+        }
+    }
+
     /// Record `code` and return `GPI_ERROR` (also FALSE, `RGN_ERROR`).
     fn gpi_fail(&self, tid: u32, code: u32) -> u32 {
         self.pm_error(tid, code);
@@ -410,12 +584,9 @@ impl Loader {
                 boundary: u32::from(options & FPATH_EXCL == 0),
                 fill: Some(t.fill()), stroke: None,
             },
-            (PathUse::Fill, PathState::Stroked(f, w)) => DrawOp::Figures {
-                figures: f, rule: None, boundary: w, fill: Some(t.fill()), stroke: None,
-            },
-            (PathUse::Stroke, PathState::Defined(f)) => DrawOp::Figures {
-                figures: f, rule: None, boundary: geom_width(t.line_width_geom), fill: Some(t.fill()), stroke: None,
-            },
+            (PathUse::Fill, PathState::Stroked(f, how)) => stroke_op((f, how), t.fill()),
+            (PathUse::Stroke, PathState::Defined(f)) =>
+                stroke_op(stroked(f, geom_width(t.line_width_geom), t.line_end, t.line_join), t.fill()),
             (PathUse::Outline, PathState::Defined(f)) => DrawOp::Figures {
                 figures: f, rule: None, boundary: 0, fill: None, stroke: t.stroke(),
             },
@@ -430,15 +601,16 @@ impl Loader {
     fn gpi_modify_path(&self, tid: u32, hps: u32, id: u32, mode: u32) -> u32 {
         if !self.check_hps(tid, hps) { return 0; }
         if mode != MPATH_STROKE { return self.gpi_fail(tid, PMERR_INV_MODIFY_PATH_MODE); }
-        let width = {
+        let (width, end, join) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.gpi_fail(tid, PMERR_INV_HPS) };
-            geom_width(ps.line_width_geom)
+            (geom_width(ps.line_width_geom), ps.line_end, ps.line_join)
         };
         match self.take_path(hps, id) {
             Ok(PathState::Defined(f)) => {
+                let (f, how) = stroked(f, width, end, join);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(PathState::Stroked(f, width)); }
+                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(PathState::Stroked(f, how)); }
                 1
             }
             Ok(other) => {
@@ -461,9 +633,12 @@ impl Loader {
                 let figs: Vec<(&[(i32, i32)], bool)> = f.iter().map(|(p, _)| (p.as_slice(), true)).collect();
                 Region::from_figures(&figs, Some(rule(winding)), u32::from(!excl))
             }
-            PathState::Stroked(f, w) => {
+            PathState::Stroked(f, how) => {
                 let figs: Vec<(&[(i32, i32)], bool)> = f.iter().map(|(p, c)| (p.as_slice(), *c)).collect();
-                Region::from_figures(&figs, None, w)
+                match how {
+                    Stroke::Brush(w) => Region::from_figures(&figs, None, w),
+                    Stroke::Outline => Region::from_figures(&figs, Some(FillRule::Winding), 0),
+                }
             }
             PathState::Open(_) => None,
         }
@@ -658,6 +833,56 @@ mod tests {
     use super::super::constants::*;
     use super::super::pm_region::testing::*;
 
+    /// The pels a stroke outline covers.
+    fn covered(figs: &[super::Figure], w: u32, end: u32, join: u32) -> crate::gui::region::Region {
+        let out = super::stroke_outline(figs, w, end, join);
+        let slices: Vec<(&[(i32, i32)], bool)> = out.iter().map(|(p, c)| (p.as_slice(), *c)).collect();
+        crate::gui::region::Region::from_figures(&slices, Some(crate::gui::region::FillRule::Winding), 0).unwrap()
+    }
+
+    /// GpiSetLineEnd: a flat end stops at the end point, a square one goes
+    /// half the width past it, a round one rounds it.
+    #[test]
+    fn line_ends_follow_the_end_attribute() {
+        let line = vec![(vec![(0, 0), (20, 0)], false)];
+        let flat = covered(&line, 6, LINEEND_FLAT, LINEJOIN_BEVEL);
+        assert!(flat.contains(10, 3) && flat.contains(10, -2) && !flat.contains(10, 4) && !flat.contains(10, -3), "six pels high");
+        assert!(flat.contains(0, 0) && !flat.contains(-1, 0) && !flat.contains(20, 0), "flat: nothing past the ends");
+        assert_eq!(covered(&line, 6, LINEEND_DEFAULT, LINEJOIN_DEFAULT), flat, "the default end is flat");
+        let square = covered(&line, 6, LINEEND_SQUARE, LINEJOIN_BEVEL);
+        assert!(square.contains(-3, 3) && square.contains(-3, -2) && square.contains(22, 0) && !square.contains(-4, 0),
+                "square: half the width past each end");
+        let round = covered(&line, 6, LINEEND_ROUND, LINEJOIN_BEVEL);
+        assert!(round.contains(-3, 0) && !round.contains(-3, 3) && !round.contains(-2, 3), "round: past the end, but not its corners");
+        let point = vec![(vec![(5, 5)], false)];
+        assert!(covered(&point, 6, LINEEND_FLAT, LINEJOIN_BEVEL).is_empty(), "a point with flat ends shows nothing");
+        assert!(covered(&point, 6, LINEEND_SQUARE, LINEJOIN_BEVEL).contains(7, 7));
+    }
+
+    /// GpiSetLineJoin: at a right-angle corner a mitre fills the outer
+    /// corner square, a bevel cuts it, a round join rounds it; the inner
+    /// side is filled by the segments either way.
+    #[test]
+    fn line_joins_follow_the_join_attribute() {
+        let corner = vec![(vec![(0, 0), (20, 0), (20, 20)], false)];
+        let mitre = covered(&corner, 6, LINEEND_FLAT, LINEJOIN_MITRE);
+        assert!(mitre.contains(22, -2), "the mitre's square corner");
+        let bevel = covered(&corner, 6, LINEEND_FLAT, LINEJOIN_BEVEL);
+        assert!(bevel.contains(21, -1) && !bevel.contains(22, -1) && !bevel.contains(22, -2), "the bevel cuts it");
+        assert_eq!(covered(&corner, 6, LINEEND_FLAT, LINEJOIN_DEFAULT), bevel, "the default join is bevelled");
+        let round = covered(&corner, 6, LINEEND_FLAT, LINEJOIN_ROUND);
+        assert!(round.contains(22, -1) && !round.contains(22, -2), "the round join between the two");
+        for r in [&mitre, &bevel, &round] { assert!(r.contains(18, 2), "the inside of the corner"); }
+        // A hairpin: the mitre would reach far, so it is bevelled.
+        let hairpin = vec![(vec![(0, 0), (40, 0), (0, 2)], false)];
+        let r = covered(&hairpin, 6, LINEEND_FLAT, LINEJOIN_MITRE);
+        assert!(!r.contains(70, 0), "no spike past the limit");
+        // A closed figure has joins all round and no ends.
+        let square = vec![(vec![(0, 0), (20, 0), (20, 20), (0, 20)], true)];
+        let r = covered(&square, 6, LINEEND_ROUND, LINEJOIN_MITRE);
+        assert!(r.contains(-2, -2) && r.contains(22, 22) && !r.contains(10, 10), "hollow, mitred at every corner");
+    }
+
     // PMGPI ordinals (doc/os2_ordinals.md).
     const BEGIN_AREA: u32 = 352;
     const END_AREA: u32 = 385;
@@ -789,6 +1014,37 @@ mod tests {
         poly_line(l, hps, &[(60, 10), (40, 50)]);
         assert_eq!(gpi(l, CLOSE_FIGURE, &[hps]), 1);
         assert_eq!(gpi(l, END_PATH, &[hps]), 1);
+    }
+
+    #[test]
+    fn line_end_and_join_are_set_queried_and_checked() {
+        const QUERY_END: u32 = 457;
+        const QUERY_JOIN: u32 = 458;
+        const SET_END: u32 = 528;
+        const SET_JOIN: u32 = 529;
+        let (l, _, hps) = setup();
+        assert_eq!(gpi(&l, QUERY_END, &[hps]), LINEEND_DEFAULT);
+        assert_eq!(gpi(&l, QUERY_JOIN, &[hps]), LINEJOIN_DEFAULT);
+        assert_eq!(gpi(&l, SET_END, &[hps, LINEEND_ROUND]), GPI_OK);
+        assert_eq!(gpi(&l, SET_JOIN, &[hps, LINEJOIN_MITRE]), GPI_OK);
+        assert_eq!((gpi(&l, QUERY_END, &[hps]), gpi(&l, QUERY_JOIN, &[hps])), (LINEEND_ROUND, LINEJOIN_MITRE));
+        assert_eq!(gpi(&l, SET_END, &[hps, 4]), GPI_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_LINE_END_ATTR);
+        assert_eq!(gpi(&l, SET_JOIN, &[hps, 4]), GPI_ERROR);
+        assert_eq!(last_error(&l), PMERR_INV_LINE_JOIN_ATTR);
+        assert_eq!(gpi(&l, QUERY_END, &[hps]), LINEEND_ROUND, "a refused value changes nothing");
+        assert_eq!(gpi(&l, QUERY_END, &[0xDEAD]), LINEEND_ERROR as u32);
+        // A mitred, square-ended wide line reaches past its end point.
+        gpi(&l, SET_COLOR, &[hps, CLR_RED]);
+        gpi(&l, SET_END, &[hps, LINEEND_SQUARE]);
+        gpi(&l, 532, &[hps, 8]); // GpiSetLineWidthGeom
+        gpi(&l, BEGIN_PATH, &[hps, 1]);
+        move_to(&l, hps, (20, 20));
+        poly_line(&l, hps, &[(60, 20)]);
+        gpi(&l, END_PATH, &[hps]);
+        assert_eq!(gpi(&l, STROKE_PATH, &[hps, 1, 0]), GPI_OK);
+        assert_eq!(pel(&l, hps, 17, 20), CLR_RED, "a square end, past the start");
+        assert_eq!(pel(&l, hps, 40, 26), CLR_BACKGROUND, "four pels either side");
     }
 
     #[test]

@@ -494,6 +494,8 @@ PMGPI.443     GpiQueryDefaultViewMatrix
 PMGPI.445     GpiQueryDeviceBitmapFormats
 PMGPI.453     GpiQueryFontMetrics
 PMGPI.454     GpiQueryGraphicsField
+PMGPI.457     GpiQueryLineEnd
+PMGPI.458     GpiQueryLineJoin
 PMGPI.459     GpiQueryLineType
 PMGPI.460     GpiQueryLineWidth
 PMGPI.461     GpiQueryLineWidthGeom
@@ -530,6 +532,8 @@ PMGPI.517     GpiSetColor
 PMGPI.518     GpiSetCp
 PMGPI.520     GpiSetDefaultViewMatrix
 PMGPI.526     GpiSetGraphicsField
+PMGPI.528     GpiSetLineEnd
+PMGPI.529     GpiSetLineJoin
 PMGPI.530     GpiSetLineType
 PMGPI.531     GpiSetLineWidth
 PMGPI.532     GpiSetLineWidthGeom

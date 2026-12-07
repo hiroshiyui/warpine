@@ -31,9 +31,9 @@
 #include <os2.h>
 #include <string.h>
 
-#define N_CHECKS_MAX 64
+#define N_CHECKS_MAX 80
 #define LINE_H       16
-#define COLUMN_ROWS  34    /* result lines in the first column */
+#define COLUMN_ROWS  40    /* result lines in the first column */
 #define PICTURE_X    340   /* left edge of the picture and second column */
 #define PICTURE_H    240   /* height of the picture */
 
@@ -301,6 +301,25 @@ static void area_path_checks( HPS hps )
     GpiStrokePath( hps, 1, 0 );
     check( "stroke wide", pel_at( hps, 40, 8 ), CLR_BLUE );
     check( "stroke hollow", pel_at( hps, 40, 25 ), CLR_BACKGROUND );
+    /* Line ends and joins (GpiSetLineEnd / GpiSetLineJoin): the defaults
+     * flat and bevelled; a square end reaches half the width past the
+     * line's end. */
+    check( "line end default", GpiQueryLineEnd( hps ), LINEEND_DEFAULT );
+    check( "line join default", GpiQueryLineJoin( hps ), LINEJOIN_DEFAULT );
+    check( "set line end square", GpiSetLineEnd( hps, LINEEND_SQUARE ), TRUE );
+    check( "set line join mitre", GpiSetLineJoin( hps, LINEJOIN_MITRE ), TRUE );
+    check( "line end square", GpiQueryLineEnd( hps ), LINEEND_SQUARE );
+    check( "a bad line end refused", GpiSetLineEnd( hps, 9 ), FALSE );
+    GpiErase( hps );
+    GpiBeginPath( hps, 1 );
+    move_to( hps, 20, 70 );
+    line_to( hps, 60, 70 );
+    GpiEndPath( hps );
+    GpiStrokePath( hps, 1, 0 );
+    check( "square end past the start", pel_at( hps, 18, 70 ), CLR_BLUE );
+    check( "nothing beyond it", pel_at( hps, 15, 70 ), CLR_BACKGROUND );
+    GpiSetLineEnd( hps, LINEEND_DEFAULT );
+    GpiSetLineJoin( hps, LINEJOIN_DEFAULT );
     triangle_path( hps );
     r = GpiPathToRegion( hps, 1, FPATH_ALTERNATE );
     GpiQueryRegionBox( hps, r, &rc );
@@ -550,7 +569,7 @@ int main( void )
     }
 
     /* Room for the results and the picture. */
-    WinSetWindowPos( hwndFrame, NULLHANDLE, 20, 60, 680, 640, SWP_MOVE | SWP_SIZE );
+    WinSetWindowPos( hwndFrame, NULLHANDLE, 20, 20, 680, 720, SWP_MOVE | SWP_SIZE );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );

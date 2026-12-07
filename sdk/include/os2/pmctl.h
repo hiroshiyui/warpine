@@ -599,6 +599,8 @@ typedef struct _SEARCH {
 #define PMERR_INV_IN_AREA                0x2085
 #define PMERR_INV_IN_PATH                0x208B
 #define PMERR_INV_LENGTH_OR_COUNT        0x2092
+#define PMERR_INV_LINE_END_ATTR          0x2093
+#define PMERR_INV_LINE_JOIN_ATTR         0x2094
 #define PMERR_INV_LINE_TYPE_ATTR         0x2095
 #define PMERR_INV_LINE_WIDTH_ATTR        0x2096
 #define PMERR_INV_MATRIX_ELEMENT         0x209B
@@ -716,6 +718,16 @@ typedef struct _SEARCH {
 #define LINEWIDTH_DEFAULT           0x0000
 #define LINEWIDTH_NORMAL            0x00010000
 #define LINEWIDTH_THICK             0x00020000
+#define LINEEND_ERROR               (-1)
+#define LINEEND_DEFAULT             0
+#define LINEEND_FLAT                1
+#define LINEEND_SQUARE              2
+#define LINEEND_ROUND               3
+#define LINEJOIN_ERROR              (-1)
+#define LINEJOIN_DEFAULT            0
+#define LINEJOIN_BEVEL              1
+#define LINEJOIN_ROUND              2
+#define LINEJOIN_MITRE              3
 #define MBB_COLOR                   0x0001
 #define MBB_BACK_COLOR              0x0002
 #define MBB_MIX_MODE                0x0004

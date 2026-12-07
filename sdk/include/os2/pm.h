@@ -1685,6 +1685,10 @@ BOOL    APIENTRY GpiSetPatternRefPoint(HPS hps, PPOINTL pptlRefPoint);
 BOOL    APIENTRY GpiQueryPatternRefPoint(HPS hps, PPOINTL pptlRefPoint);
 BOOL    APIENTRY GpiSetLineWidthGeom(HPS hps, LONG lLineWidth);
 LONG    APIENTRY GpiQueryLineWidthGeom(HPS hps);
+BOOL    APIENTRY GpiSetLineEnd(HPS hps, LONG lLineEnd);
+LONG    APIENTRY GpiQueryLineEnd(HPS hps);
+BOOL    APIENTRY GpiSetLineJoin(HPS hps, LONG lLineJoin);
+LONG    APIENTRY GpiQueryLineJoin(HPS hps);
 LONG    APIENTRY GpiQueryColorIndex(HPS hps, ULONG flOptions, LONG lRgbColor);
 LONG    APIENTRY GpiQueryLogColorTable(HPS hps, ULONG flOptions, LONG lStart, LONG lCount, PLONG alArray);
 

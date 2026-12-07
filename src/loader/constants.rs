@@ -872,6 +872,18 @@ pub const LINEWIDTH_THICK:     u32 = 0x0002_0000;
 pub const LINEWIDTH_ERROR:     i32 = -1;
 pub const LINEWIDTHGEOM_ERROR: i32 = -1;
 
+// ── Geometric line ends and joins (GpiSetLineEnd / GpiSetLineJoin), <pmgpi.h>
+pub const LINEEND_ERROR:    i32 = -1;
+pub const LINEEND_DEFAULT:  u32 = 0;
+pub const LINEEND_FLAT:     u32 = 1;
+pub const LINEEND_SQUARE:   u32 = 2;
+pub const LINEEND_ROUND:    u32 = 3;
+pub const LINEJOIN_ERROR:   i32 = -1;
+pub const LINEJOIN_DEFAULT: u32 = 0;
+pub const LINEJOIN_BEVEL:   u32 = 1;
+pub const LINEJOIN_ROUND:   u32 = 2;
+pub const LINEJOIN_MITRE:   u32 = 3;
+
 // ── GpiBox / GpiFullArc lControl, <pmgpi.h> ──────────────────────────────────
 pub const DRO_FILL:        u32 = 1;
 pub const DRO_OUTLINE:     u32 = 2;
@@ -972,6 +984,8 @@ pub const PMERR_INV_TRANSFORM_TYPE:      u32 = 0x20D0;
 pub const PMERR_INV_VIEWING_LIMITS:      u32 = 0x20D2;
 pub const PMERR_UNSUPPORTED_ATTR:        u32 = 0x2109;
 pub const PMERR_INV_BACKGROUND_MIX_ATTR: u32 = 0x2045;
+pub const PMERR_INV_LINE_END_ATTR:       u32 = 0x2093;
+pub const PMERR_INV_LINE_JOIN_ATTR:      u32 = 0x2094;
 pub const PMERR_INV_LINE_TYPE_ATTR:      u32 = 0x2095;
 pub const PMERR_INV_LINE_WIDTH_ATTR:     u32 = 0x2096;
 pub const PMERR_INV_MIX_ATTR:            u32 = 0x20A3;

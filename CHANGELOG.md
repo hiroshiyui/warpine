@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Line ends and joins** (PMGPI): `GpiSetLineEnd` / `GpiQueryLineEnd` (528, 457) and `GpiSetLineJoin` / `GpiQueryLineJoin` (529, 458), also in `GpiSetAttrs`' line bundle: `GpiStrokePath` and `GpiModifyPath` lines end flat, square or round and join bevelled, round or mitred. A wide line used to have square ends and joins; it now has PM's defaults, flat ends and bevelled joins.
 - **Volume labels can be set**: `DosSetFSInfo` (DOSCALLS.222) level `FSIL_VOLSER` sets a drive's label from a `VOLUMELABEL` (declared in the SDK with `FSINFO`), and CMD.EXE has `LABEL [d:][label]`; at most 11 characters, refused on a read-only drive and in a package's process.
 - **A level for each audio channel** (MMPM/2): `MCI_SET` with `MCI_SET_AUDIO_LEFT` or `_RIGHT` sets one channel's volume, and `MCI_STATUS_VOLUME` reports both (left in the low word, right in the high).
 - **A package's object names its package** (ADR-0170 step 4): the General page of the Settings notebook of an object a package made through the Workplace Shell says "Made by package <ID>", read from the Shell's owners' records.

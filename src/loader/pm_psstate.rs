@@ -95,6 +95,8 @@ const B_BACK_MIX: u32 = 10;
 const LB_WIDTH: u32 = 12;
 const LB_GEOM_WIDTH: u32 = 16;
 const LB_TYPE: u32 = 20;
+const LB_END: u32 = 22;
+const LB_JOIN: u32 = 24;
 // CHARBUNDLE
 const CB_SET: u32 = 12;
 const CB_PRECISION: u32 = 14;
@@ -135,6 +137,8 @@ enum Attr {
     LineWidth,
     GeomWidth,
     LineType,
+    LineEnd,
+    LineJoin,
     CharSet,
     CharBox,
     CharMode,
@@ -160,6 +164,8 @@ fn attr_of(prim: u32, bit: u32) -> Option<(Attr, u32)> {
         (PRIM_LINE, LBB_WIDTH) => (Attr::LineWidth, LB_WIDTH),
         (PRIM_LINE, LBB_GEOM_WIDTH) => (Attr::GeomWidth, LB_GEOM_WIDTH),
         (PRIM_LINE, LBB_TYPE) => (Attr::LineType, LB_TYPE),
+        (PRIM_LINE, LBB_END) => (Attr::LineEnd, LB_END),
+        (PRIM_LINE, LBB_JOIN) => (Attr::LineJoin, LB_JOIN),
         (PRIM_CHAR, CBB_SET) => (Attr::CharSet, CB_SET),
         (PRIM_CHAR, CBB_BOX) => (Attr::CharBox, CB_CELL),
         (PRIM_CHAR, CBB_MODE) => (Attr::CharMode, CB_PRECISION),
@@ -390,7 +396,7 @@ impl Loader {
 
     fn read_attr(&self, attr: Attr, at: u32) -> Option<Value> {
         Some(match attr {
-            Attr::Mix | Attr::BackMix | Attr::LineType | Attr::CharSet | Attr::Pattern
+            Attr::Mix | Attr::BackMix | Attr::LineType | Attr::LineEnd | Attr::LineJoin | Attr::CharSet | Attr::Pattern
             | Attr::CharMode | Attr::CharDirection | Attr::CharAlign =>
                 Value::One(self.guest_read::<u16>(at)? as u32),
             Attr::CharBox | Attr::RefPoint | Attr::CharAngle | Attr::CharShear =>
@@ -401,7 +407,7 @@ impl Loader {
 
     fn write_attr(&self, attr: Attr, at: u32, value: Value) -> bool {
         match (attr, value) {
-            (Attr::Mix | Attr::BackMix | Attr::LineType | Attr::CharSet | Attr::Pattern
+            (Attr::Mix | Attr::BackMix | Attr::LineType | Attr::LineEnd | Attr::LineJoin | Attr::CharSet | Attr::Pattern
             | Attr::CharMode | Attr::CharDirection | Attr::CharAlign, Value::One(v)) =>
                 self.guest_write::<u16>(at, v as u16).is_some(),
             (_, Value::One(v)) => self.guest_write::<u32>(at, v).is_some(),
@@ -427,6 +433,8 @@ fn current_value(ps: &PresentationSpace, attr: Attr) -> Value {
         Attr::LineWidth => Value::One(ps.line_width),
         Attr::GeomWidth => Value::One(ps.line_width_geom as u32),
         Attr::LineType => Value::One(ps.line_type),
+        Attr::LineEnd => Value::One(ps.line_end),
+        Attr::LineJoin => Value::One(ps.line_join),
         Attr::CharSet => Value::One(ps.char_set),
         Attr::CharBox => Value::Two(fixed_of(ps.char_box.0) as i32, fixed_of(ps.char_box.1) as i32),
         Attr::CharMode => Value::One(ps.text.mode),
@@ -461,6 +469,8 @@ fn check_value(attr: Attr, value: Value) -> Result<(), u32> {
         Attr::BackMix if Mix::from_fm(v).is_none() && v != BM_SRCTRANSPARENT && v != BM_DESTTRANSPARENT =>
             Err(PMERR_INV_BACKGROUND_MIX_ATTR),
         Attr::LineType if v > LINETYPE_ALTERNATE => Err(PMERR_INV_LINE_TYPE_ATTR),
+        Attr::LineEnd if v > LINEEND_ROUND => Err(PMERR_INV_LINE_END_ATTR),
+        Attr::LineJoin if v > LINEJOIN_MITRE => Err(PMERR_INV_LINE_JOIN_ATTR),
         Attr::LineWidth | Attr::GeomWidth if (v as i32) < 0 => Err(PMERR_INV_LINE_WIDTH_ATTR),
         Attr::Pattern if super::pm_shapes::pattern_rows(v).is_none() => Err(PMERR_INV_PATTERN_ATTR),
         _ => Ok(()),
@@ -476,6 +486,8 @@ fn apply_value(ps: &mut PresentationSpace, attr: Attr, value: Value) {
         (Attr::LineWidth, Value::One(v)) => ps.line_width = v,
         (Attr::GeomWidth, Value::One(v)) => ps.line_width_geom = v as i32,
         (Attr::LineType, Value::One(v)) => ps.line_type = v,
+        (Attr::LineEnd, Value::One(v)) => ps.line_end = v,
+        (Attr::LineJoin, Value::One(v)) => ps.line_join = v,
         (Attr::CharSet, Value::One(v)) => ps.char_set = v,
         // Like GpiSetCharBox: FIXED cell, whole world units.
         (Attr::CharBox, Value::Two(cx, cy)) => ps.char_box = (cx >> 16, cy >> 16),

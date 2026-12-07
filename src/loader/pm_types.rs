@@ -355,6 +355,10 @@ pub struct PresentationSpace {
     /// Geometric line width (`GpiSetLineWidthGeom`), in world units (pels):
     /// the width of `GpiStrokePath` / `GpiModifyPath` lines.
     pub line_width_geom: i32,
+    /// `LINEEND_*` and `LINEJOIN_*` of geometric lines (`GpiSetLineEnd`,
+    /// `GpiSetLineJoin`).
+    pub line_end: u32,
+    pub line_join: u32,
     /// Arc parameters (`GpiSetArcParams`).
     pub arc_params: super::pm_shapes::ArcParams,
     /// Area pattern symbol (`PATSYM_*`, `GpiSetPattern`).
@@ -432,6 +436,8 @@ impl PresentationSpace {
             line_type: super::constants::LINETYPE_DEFAULT,
             line_width: super::constants::LINEWIDTH_DEFAULT,
             line_width_geom: 0,
+            line_end: 0,
+            line_join: 0,
             arc_params: super::pm_shapes::ArcParams::default(),
             pattern: super::constants::PATSYM_DEFAULT,
             pattern_ref: (0, 0),

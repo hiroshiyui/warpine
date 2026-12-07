@@ -61,6 +61,9 @@ pub(super) struct PsTarget {
     pub arc_params: ArcParams,
     /// Geometric line width (`GpiSetLineWidthGeom`), for stroked paths.
     pub line_width_geom: i32,
+    /// `LINEEND_*` / `LINEJOIN_*` of stroked paths.
+    pub line_end: u32,
+    pub line_join: u32,
     /// What drawing is clipped to (clip region and clip path); `None`
     /// draws unclipped.
     pub clip: Option<std::sync::Arc<crate::gui::region::Region>>,
@@ -908,6 +911,8 @@ impl super::Loader {
             },
             arc_params: ps.arc_params,
             line_width_geom: ps.line_width_geom,
+            line_end: ps.line_end,
+            line_join: ps.line_join,
             clip: ps.clip.clone(),
             xform,
         })
