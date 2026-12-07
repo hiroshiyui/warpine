@@ -351,6 +351,9 @@ pub struct CoordState {
     pub default_view: MatrixLf,
     /// `GpiSetViewingLimits` (model space, inclusive); `None` = widest.
     pub viewing_limits: Option<Rectl>,
+    /// Their default (`GpiSetDefViewingLimits`; none at first), which
+    /// `GpiResetPS` restores.
+    pub default_viewing_limits: Option<Rectl>,
     /// `GpiSetGraphicsField` (page space, inclusive); `None` = none.
     pub graphics_field: Option<Rectl>,
 }
@@ -366,6 +369,7 @@ impl Default for CoordState {
             viewing: MatrixLf::IDENTITY,
             default_view: MatrixLf::IDENTITY,
             viewing_limits: None,
+            default_viewing_limits: None,
             graphics_field: None,
         }
     }

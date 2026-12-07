@@ -8,7 +8,8 @@
  *   - GpiSetDefArcParams / GpiQueryDefArcParams;
  *   - GpiSetDefAttrs / GpiQueryDefAttrs: the line colour's default, used
  *     by GpiResetPS and GpiSetAttrs' default mask; an invalid value
- *     changes nothing.
+ *     changes nothing;
+ *   - GpiSetDefViewingLimits / GpiQueryDefViewingLimits.
  *
  * Each check prints "pm_psdefault_test: <name>: ok" or ": FAIL ...", then
  * "pm_psdefault_test: done <passed>/<total>".
@@ -87,6 +88,24 @@ static void attr_checks( HPS hps )
     check( "... and the colour's default unchanged", lb.lColor, CLR_GREEN );
 }
 
+static void limit_checks( HPS hps )
+{
+    RECTL r = { 10, 10, 19, 19 }, got;
+    check( "GpiSetDefViewingLimits", GpiSetDefViewingLimits( hps, &r ), TRUE );
+    check( "GpiQueryDefViewingLimits", GpiQueryDefViewingLimits( hps, &got ) && got.xRight == 19, TRUE );
+    GpiQueryViewingLimits( hps, &got );
+    check( "the current limits at the default follow them", got.xLeft == 10 && got.yTop == 19, TRUE );
+    r.xLeft = 0; r.yBottom = 0; r.xRight = 49; r.yTop = 49;
+    GpiSetViewingLimits( hps, &r );
+    r.xLeft = 5; r.yBottom = 5; r.xRight = 9; r.yTop = 9;
+    GpiSetDefViewingLimits( hps, &r );
+    GpiQueryViewingLimits( hps, &got );
+    check( "set limits stay", got.xRight, 49 );
+    GpiResetPS( hps, GRES_ATTRS );
+    GpiQueryViewingLimits( hps, &got );
+    check( "GpiResetPS restores the default limits", got.xLeft == 5 && got.xRight == 9, TRUE );
+}
+
 int main( void )
 {
     HAB   hab = WinInitialize( 0 );
@@ -100,6 +119,7 @@ int main( void )
     check( "a memory presentation space", hps != NULLHANDLE, TRUE );
     arc_checks( hps );
     attr_checks( hps );
+    limit_checks( hps );
     GpiDestroyPS( hps );
     DevCloseDC( hdc );
     WinDestroyMsgQueue( hmq );

@@ -1691,6 +1691,8 @@ BOOL    APIENTRY GpiSetLineJoin(HPS hps, LONG lLineJoin);
 LONG    APIENTRY GpiQueryLineJoin(HPS hps);
 BOOL    APIENTRY GpiSetDefArcParams(HPS hps, PARCPARAMS parcpArcParams);
 BOOL    APIENTRY GpiQueryDefArcParams(HPS hps, PARCPARAMS parcpArcParams);
+BOOL    APIENTRY GpiSetDefViewingLimits(HPS hps, PRECTL prclLimits);
+BOOL    APIENTRY GpiQueryDefViewingLimits(HPS hps, PRECTL prclLimits);
 LONG    APIENTRY GpiQueryColorIndex(HPS hps, ULONG flOptions, LONG lRgbColor);
 LONG    APIENTRY GpiQueryLogColorTable(HPS hps, ULONG flOptions, LONG lStart, LONG lCount, PLONG alArray);
 

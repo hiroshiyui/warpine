@@ -5738,7 +5738,7 @@ fn pm_presentation_space_defaults() {
     let sample = "samples/pm_psdefault_test/pm_psdefault_test.exe";
     if !can_run(sample) { return; }
     let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
-    assert!(!out.contains("FAIL") && out.contains("pm_psdefault_test: done 16/16"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_psdefault_test: done 21/21"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

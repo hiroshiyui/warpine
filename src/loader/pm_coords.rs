@@ -165,6 +165,27 @@ impl Loader {
                 let limits = (r != pm_xform::WIDEST_LIMITS).then_some(r);
                 self.update_coords(tid, hps, |c| { c.viewing_limits = limits; Ok(()) })
             }
+            572 => {
+                // GpiSetDefViewingLimits(HPS hps, PRECTL prclLimits) → BOOL:
+                // the default; current limits at the old default follow it
+                // (the PM Reference: "if these are currently set to the
+                // default value"; TODO(unverified): equal to it).
+                let (hps, prcl) = (arg(4), arg(8));
+                let Some(r) = self.read_rectl(prcl) else { return Some(self.coords_fail(tid, PMERR_INV_COORDINATE)) };
+                if !rect_in_range(r) || r.x_right < r.x_left || r.y_top < r.y_bottom {
+                    return Some(self.coords_fail(tid, PMERR_INV_VIEWING_LIMITS));
+                }
+                let limits = (r != pm_xform::WIDEST_LIMITS).then_some(r);
+                self.update_coords(tid, hps, |c| {
+                    if c.viewing_limits == c.default_viewing_limits { c.viewing_limits = limits; }
+                    c.default_viewing_limits = limits;
+                    Ok(())
+                })
+            }
+            569 => {
+                // GpiQueryDefViewingLimits(HPS hps, PRECTL prclLimits) → BOOL
+                self.query_rect(tid, arg(4), arg(8), |c| c.default_viewing_limits.unwrap_or(pm_xform::WIDEST_LIMITS))
+            }
             490 => {
                 // GpiQueryViewingLimits(HPS hps, PRECTL prclLimits) → BOOL
                 self.query_rect(tid, arg(4), arg(8), |c| c.viewing_limits.unwrap_or(pm_xform::WIDEST_LIMITS))
@@ -750,6 +771,36 @@ mod tests {
     }
 
     /// Viewing limits clip what is drawn.
+    #[test]
+    fn default_viewing_limits() {
+        const SET_DEF_LIMITS: u32 = 572;
+        const QUERY_DEF_LIMITS: u32 = 569;
+        const RESET_PS: u32 = 498;
+        let (l, _, hps) = setup();
+        let get = |ord: u32| {
+            gpi(&l, ord, &[hps, RC]);
+            let r = |i: u32| l.guest_read::<i32>(RC + 4 * i).unwrap();
+            (r(0), r(1), r(2), r(3))
+        };
+        let widest = get(QUERY_DEF_LIMITS);
+        assert_eq!(widest, get(QUERY_VIEWING_LIMITS), "none at first: the widest");
+        put_rects(&l, RC, &[(10, 10, 19, 19)]);
+        assert_eq!(gpi(&l, SET_DEF_LIMITS, &[hps, RC]), 1);
+        assert_eq!(get(QUERY_DEF_LIMITS), (10, 10, 19, 19));
+        assert_eq!(get(QUERY_VIEWING_LIMITS), (10, 10, 19, 19), "current limits at the default follow it");
+        put_rects(&l, RC, &[(0, 0, 49, 49)]);
+        gpi(&l, SET_VIEWING_LIMITS, &[hps, RC]);
+        put_rects(&l, RC, &[(5, 5, 9, 9)]);
+        gpi(&l, SET_DEF_LIMITS, &[hps, RC]);
+        assert_eq!(get(QUERY_VIEWING_LIMITS), (0, 0, 49, 49), "set ones stay");
+        assert_eq!(gpi(&l, RESET_PS, &[hps, crate::loader::constants::GRES_ATTRS]), 1);
+        assert_eq!(get(QUERY_VIEWING_LIMITS), (5, 5, 9, 9), "GpiResetPS restores the default");
+        assert_eq!(get(QUERY_DEF_LIMITS), (5, 5, 9, 9), "and keeps it");
+        put_rects(&l, RC, &[(9, 9, 5, 5)]);
+        assert_eq!(gpi(&l, SET_DEF_LIMITS, &[hps, RC]), 0, "an inverted rectangle");
+        assert_eq!(last_error(&l), PMERR_INV_VIEWING_LIMITS);
+    }
+
     #[test]
     fn viewing_limits_clip_drawing() {
         let (l, _, hps) = setup();

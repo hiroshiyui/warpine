@@ -555,7 +555,9 @@ PMGPI.564     GpiTranslate
 PMGPI.565     GpiScale
 PMGPI.566     GpiRotate
 PMGPI.567     GpiQueryDefArcParams
+PMGPI.569     GpiQueryDefViewingLimits
 PMGPI.570     GpiSetDefArcParams
+PMGPI.572     GpiSetDefViewingLimits
 PMGPI.573     GpiQueryBitmapParameters
 PMGPI.580     GpiCharStringPos
 PMGPI.581     GpiCharStringPosAt

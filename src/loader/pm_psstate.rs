@@ -345,7 +345,9 @@ impl Loader {
         let kept = ps.coords.options & (PS_TYPE | PS_MODE | PS_ASSOCIATE);
         reset_ps(&mut wm, hps, if options & PS_NORESET != 0 { GRES_SEGMENTS } else { GRES_ALL });
         if let Some(ps) = wm.ps_map.get_mut(&hps) {
+            let limits = (ps.coords.viewing_limits, ps.coords.default_viewing_limits);
             ps.coords = CoordState::with_page(kept | units | format, (cx, cy));
+            (ps.coords.viewing_limits, ps.coords.default_viewing_limits) = limits;
             ps.codepage = process_cp;
         }
         wm.refresh_clip(hps);
@@ -592,6 +594,8 @@ fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
     ps.default_arc = old.default_arc;
     ps.arc_params = old.default_arc;
     for &(attr, value) in &old.default_attrs { apply_value(ps, attr, value); }
+    ps.coords.default_viewing_limits = old.coords.default_viewing_limits;
+    ps.coords.viewing_limits = old.coords.default_viewing_limits;
     ps.default_attrs = old.default_attrs.clone();
     ps.coords.options = old.coords.options;
     ps.coords.page_size = old.coords.page_size;
