@@ -1071,6 +1071,28 @@ static ULONG package_objects( ULONG *made )
             }
         }
     }
+    /* Objects packages made through org.warpine.Shell (ADR-0170 step 4):
+     * a package no longer in APPS takes them along. */
+    if( PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, NULL, "", keys, sizeof( keys ) ) ) {
+        for( k = keys; *k; k += strlen( k ) + 1 ) {
+            char      owner[CCHMAXPATHCOMP + 1];
+            HOBJECT   h;
+            WPObject *obj;
+            BOOL      there = FALSE;
+            if( !PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, k, "", owner, sizeof( owner ) ) ) continue;
+            for( i = 0; i < n && !there; i++ ) there = strcmp( info[i].szId, owner ) == 0;
+            if( there ) continue;
+            if( ( h = WinQueryObject( k ) ) != NULLHANDLE ) {
+                if( ( obj = object( h ) ) != 0 ) {
+                    _wpUnlockObject( obj );
+                    if( _wpFree( obj ) ) removed++;
+                } else if( WinDestroyObject( h ) ) {
+                    removed++;
+                }
+            }
+            PrfWriteProfileString( HINI_USERPROFILE, OWNERS_APP, k, NULL );
+        }
+    }
     for( i = 0; i < n; i++ ) {
         /* The file types it claims: its data files open with it (ADR-0165
          * addendum), "Open as" lists it. */

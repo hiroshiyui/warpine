@@ -4544,20 +4544,25 @@ fn workplace_shell_process_carries_out_object_calls() {
     }
 
     // The application and the package uninstalled: the next shell's start
-    // removes their program objects, and makes no other.
+    // removes their program objects, and makes no other; the package's two
+    // shadows it left (<TWO>, <OBJECT1>) go too (ADR-0170 step 4).
+    let owned = b"<PKG_org.warpine.tests.shell_";
+    let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
+    assert!(profile.windows(owned.len()).any(|w| w == owned), "the package's objects are in the profile");
     std::fs::remove_dir_all(&app).unwrap();
     std::fs::remove_file(apps.join("Shell.wap")).unwrap();
     let mut shell = Stop(run("wpshell.exe", None).stdout(Stdio::piped()).spawn().expect("start the shell again"));
     let mut lines = std::io::BufReader::new(shell.0.stdout.take().unwrap());
     let mut first = String::new();
     std::io::BufRead::read_line(&mut lines, &mut first).expect("the shell's first line");
-    assert!(first.contains("0 applications, 0 packages, 2 removed"), "{first}");
+    assert!(first.contains("0 applications, 0 packages, 4 removed"), "{first}");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
     let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
     assert!(!profile.windows(22).any(|w| w == b"<WARPINE_APP_TEXTEDIT>"), "the object's ID is gone from the profile");
     assert!(!profile.windows(13).any(|w| w == b"<WARPINE_WAP_"), "the package's too");
+    assert!(!profile.windows(owned.len()).any(|w| w == owned), "and the objects it made, with their owners' records");
 
     // Started on demand (ADR-0162 addendum): installed in C:\WARPINE\SHELL
     // with its class DLLs, no shell running, WinOpenObject starts one,

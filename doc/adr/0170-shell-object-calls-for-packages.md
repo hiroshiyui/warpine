@@ -1,6 +1,6 @@
 # ADR-0170: The Workplace Shell's object calls for packages
 
-- **Status:** Accepted (2026-12-07); steps 1 and 3 done, step 2 in part, 2026-12-07
+- **Status:** Accepted (2026-12-07); steps 1 and 3 done, steps 2 and 4 in part, 2026-12-07
 - **Date:** 2026-12-07
 - **Amends:** ADR-0165 (a package's object calls, today carried out in its own process), ADR-0166 / ADR-0167 (`org.warpine.Shell` gains methods for packages)
 - **Sources:**
@@ -68,3 +68,9 @@ What the Shell answers decides: a result is the call's; an error (`org.warpine.S
 Writing the test found a hole in step 1: `SetObjectData` with `TITLE` on a package's shadow renamed the shadowed file, as `WPShadow`'s `wpSetTitle` renames its object (the Workplace Shell Programming Reference's behaviour), though the package's grant may be read-only. The Shell now refuses a package's `TITLE` on its shadow after creation (at creation it names the shadow only). Its `OpenObject` of its shadow still opens the file with the user's association, where `OpenFile` allows only programs in `C:\WARPINE\APPS`; whether to hold it to the same rule is in the TODO.
 
 Tests: `pmwp_objects.rs` (the arguments' struct and the answers read back; handles mapped, found by the package's own ID form, unmapped; without a link a call stays in the process and a Shell handle fails), and `wps_shell_test buspkg` (8 more checks: `WinCreateObject` of a shadow through the Shell, `WinQueryObject` finding it, `WinSetObjectData`, a refused class making nothing locally either, `WinDestroyObject`, its ID gone; a shadow's title refused and the granted file keeping its name), with the Shell's log. Warpine's choices (unverified): the handle class and the profile's records, the routing only for processes with a bus policy, no fallback after a refusal, the 5 s wait.
+
+## Addendum: step 4, in part (2026-12-07)
+
+At its start, after reading the packages in `C:\WARPINE\APPS`, the Shell (`package_objects`) removes every object recorded in `WrpWPS:Owners` whose owner no installed package has, and the record with it, counting them among the start line's "removed", as it removes an uninstalled package's program object. A package run from elsewhere, never installed, loses its objects at the Shell's next start too: an object outlives its package only while the package is installed. The Settings notebook's line naming an object's package is still to do (in the TODO): it needs a GUI-script test of a package's object's Settings view.
+
+Tests: `workplace_shell_process_carries_out_object_calls`: the two shadows `wps_shell_test buspkg` leaves are in the profile, and once the package is uninstalled the next start removes them (4 removed with the two program objects) and their IDs and owners' records are gone. Warpine's choices (unverified): removal at the Shell's start, packages never installed included.
