@@ -54,7 +54,7 @@ CHECKS=(
     "pm-audio|samples/pm_audio_test/pm_audio_test.exe|15000 quit|pm_audio_test: done"
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
-    "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 14/14"
+    "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 16/16"
     "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
     "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"
 )
@@ -116,6 +116,14 @@ run_wps() {
     # addendum), as the integration test installs one.
     mkdir -p "$home/warpine/drive_c/WARPINE/APPS/TEXTEDIT"
     cp "$WPS/wps_shell_test.exe" "$home/warpine/drive_c/WARPINE/APPS/TEXTEDIT/TEXTEDIT.EXE"
+    # A package in APPS (ADR-0165 step 5), which the shell gives a program
+    # object by its manifest's ID, as the integration test packs one.
+    mkdir -p "$home/shellpkg"
+    cp "$WPS/wps_shell_test.exe" "$home/shellpkg/TEST.EXE"
+    printf '[package]\nid = "org.warpine.tests.shell"\nname = "Shell Test"\nversion = "1"\nprogram = "TEST.EXE"\nicon = "utilities-terminal"\n[permissions]\nread = ["C:\\\\DOCS"]\n[file-types]\nextensions = ["SHTEST"]\ntypes = ["Shell Test Data"]\n' \
+        > "$home/shellpkg/WAP.TOML"
+    "$ROOT/target/debug/wap" build "$home/shellpkg" -o "$home/warpine/drive_c/WARPINE/APPS/Shell.wap" > /dev/null \
+        || echo "check_desktop.sh: packing the wps-shell package failed" >&2
     wps shell wpshell.exe > "$OUT/$name.$mode.shell.log" 2>&1 &
     local shell=$!
     for i in $(seq 300); do
@@ -168,7 +176,11 @@ run() {
 # Refusals known and kept (ADR-0111 addendum): the GPU drivers' shader
 # disk caches in the home directory (Warpine also turns them off, so these
 # should not come up), and a library naming another thread through /proc.
-EXPECTED='^openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*) '
+# In a package's namespaces (ADR-0169), NVIDIA's driver finds its device
+# files owned by a root the user namespace does not map, and tries to
+# fix their modes (chmod) and load its module (nvidia-modprobe), which it
+# needs not: the devices are there and drawing goes on.
+EXPECTED='^(openat (/proc/self/task/[0-9]+/comm|[^ ]*/\.cache/(nvidia|mesa_shader_cache[^/ ]*|radv_builtin_shaders[^/ ]*)/[^ ]*)|chmod /dev/nvidia[a-z0-9-]*|execve [^ ]*/nvidia-modprobe) '
 
 # A run's log and its desktop server's.
 # (The server log may be missing: cat failing would fail a pipeline under
