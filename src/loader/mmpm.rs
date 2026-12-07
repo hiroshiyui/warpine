@@ -80,6 +80,9 @@ const OPEN_PARMS_ALIAS:     u32 = 16;
 const MCI_STATUS_LENGTH:   u32 = 2;
 const MCI_STATUS_MODE:     u32 = 3;
 const MCI_STATUS_POSITION: u32 = 5;
+/// The left channel's level in the low word, the right's in the high word
+/// (Open Watcom's `mcios2.h` gives the item's value).
+const MCI_STATUS_VOLUME:   u32 = 8;
 
 // MCI_STATUS_MODE values
 const MCI_MODE_NOT_READY: u32 = 1;
@@ -162,8 +165,10 @@ pub struct MciDevice {
     /// Playback start position in bytes (set by MCI_SEEK or MCI_FROM flag).
     /// The next MCI_PLAY queues audio starting from this byte offset.
     pub current_position: u32,
-    /// Volume level 0–100 (default 100), the playing voice's gain.
-    pub volume: u8,
+    /// Volume levels 0–100 of the left and right channels (default 100):
+    /// the louder is the playing voice's gain, the other channel scaled
+    /// down to it when the voice is queued.
+    pub volume: [u8; 2],
     /// Window handle to receive MM_MCINOTIFY when MCI_NOTIFY play completes.
     pub notify_hwnd: u32,
     /// Set to `true` by mci_stop() to abort an in-flight notify watcher thread.
@@ -197,9 +202,43 @@ fn mci_device_name(word: &str) -> Option<&'static str> {
     })
 }
 
-/// The gain for an MCI volume level (0–100).
-fn gain(volume: u8) -> f32 {
-    volume as f32 / 100.0
+/// The gain for a device's channel levels (0–100): the louder channel's.
+fn gain(volume: [u8; 2]) -> f32 {
+    volume[0].max(volume[1]) as f32 / 100.0
+}
+
+/// `pcm` with its first two channels scaled to `volume` relative to the
+/// louder one (the gain plays that one at its level): the left and right
+/// channels of MCI_SET_AUDIO_LEFT / _RIGHT. Mono data, or the same level
+/// on both channels, stays as it is.
+fn balanced(mut pcm: Vec<u8>, spec: PcmSpec, volume: [u8; 2]) -> Vec<u8> {
+    let loud = volume[0].max(volume[1]);
+    if spec.channels < 2 || volume[0] == volume[1] || loud == 0 { return pcm; }
+    let scale = [volume[0] as f32 / loud as f32, volume[1] as f32 / loud as f32];
+    let size = spec.format.bytes() as usize;
+    let frame = size * spec.channels as usize;
+    for f in pcm.chunks_exact_mut(frame) {
+        for (ch, k) in scale.iter().enumerate() {
+            let b = &mut f[ch * size..(ch + 1) * size];
+            match spec.format {
+                // Unsigned, silence at 128.
+                SampleFormat::U8 => b[0] = (128.0 + (b[0] as f32 - 128.0) * k).round() as u8,
+                SampleFormat::S16 => {
+                    let v = i16::from_le_bytes([b[0], b[1]]) as f32 * k;
+                    b.copy_from_slice(&(v.round() as i16).to_le_bytes());
+                }
+                SampleFormat::S32 => {
+                    let v = i32::from_le_bytes([b[0], b[1], b[2], b[3]]) as f64 * *k as f64;
+                    b.copy_from_slice(&(v.round() as i32).to_le_bytes());
+                }
+                SampleFormat::F32 => {
+                    let v = f32::from_le_bytes([b[0], b[1], b[2], b[3]]) * k;
+                    b.copy_from_slice(&v.to_le_bytes());
+                }
+            }
+        }
+    }
+    pcm
 }
 
 /// Whether a device is playing: it has a voice that has not finished.
@@ -553,7 +592,7 @@ impl super::Loader {
                         .or_else(|| tokens.get(vol_idx + 1))
                         .and_then(|s| s.parse().ok())
                         .unwrap_or(100);
-                    self.mci_set_volume(dev_id as u32, level)
+                    self.mci_set_volume(dev_id as u32, MCI_SET_AUDIO_ALL, level)
                 } else {
                     MCIERR_UNSUPPORTED_FUNCTION
                 }
@@ -771,7 +810,7 @@ impl super::Loader {
             pcm,
             spec,
             current_position: 0,
-            volume: 100,
+            volume: [100, 100],
             notify_hwnd: 0,
             notify_cancel: std::option::Option::None,
         });
@@ -844,7 +883,7 @@ impl super::Loader {
             return MCIERR_SUCCESS; // nothing to play (seeked past end)
         }
         let len = pcm.len() as u64;
-        let Some(voice) = audio.play(spec, pcm, gain(volume)) else {
+        let Some(voice) = audio.play(spec, balanced(pcm, spec, volume), gain(volume)) else {
             warn!("mciPlay: no audio output");
             return MCIERR_CANNOT_LOAD_DRIVER;
         };
@@ -934,17 +973,26 @@ impl super::Loader {
         }
     }
 
-    /// Set the volume (0–100) of a device, and of its playing voice.
-    fn mci_set_volume(&self, device_id: u32, level: u32) -> u32 {
+    /// Set the volume (0–100) of a device's channel (`MCI_SET_AUDIO_ALL`,
+    /// `_LEFT` or `_RIGHT`), and of its playing voice: its gain at once,
+    /// the balance between the channels from its next play
+    /// (TODO(unverified): Warpine's own; queued data is not rescaled).
+    fn mci_set_volume(&self, device_id: u32, channel: u32, level: u32) -> u32 {
         let mut mgr = self.shared.mmpm_mgr.lock_or_recover();
         let Some(dev) = mgr.devices.get_mut(&(device_id as u16)) else {
             return MCIERR_INVALID_DEVICE_ID;
         };
-        dev.volume = clamp_volume(level);
+        let level = clamp_volume(level);
+        match channel {
+            MCI_SET_AUDIO_ALL => dev.volume = [level, level],
+            MCI_SET_AUDIO_LEFT => dev.volume[0] = level,
+            MCI_SET_AUDIO_RIGHT => dev.volume[1] = level,
+            _ => return MCIERR_INVALID_FLAG,
+        }
         if let Some(v) = dev.voice {
             self.shared.audio.set_gain(v, gain(dev.volume));
         }
-        debug!("mciSet: device {} volume → {}%", device_id, dev.volume);
+        debug!("mciSet: device {} volume → {:?}%", device_id, dev.volume);
         MCIERR_SUCCESS
     }
 
@@ -1004,9 +1052,9 @@ impl super::Loader {
         }
 
         if param1 & MCI_SET_AUDIO != 0 && param1 & MCI_SET_VOLUME != 0 {
-            let _channel = self.guest_read::<u32>(param2.wrapping_add(SET_PARMS_AUDIO)).unwrap_or(MCI_SET_AUDIO_ALL);
-            let level    = self.guest_read::<u32>(param2.wrapping_add(SET_PARMS_LEVEL)).unwrap_or(100);
-            return self.mci_set_volume(device_id, level);
+            let channel = self.guest_read::<u32>(param2.wrapping_add(SET_PARMS_AUDIO)).unwrap_or(MCI_SET_AUDIO_ALL);
+            let level   = self.guest_read::<u32>(param2.wrapping_add(SET_PARMS_LEVEL)).unwrap_or(100);
+            return self.mci_set_volume(device_id, channel, level);
         }
         // Other MCI_SET sub-functions (time format, speed) are accepted silently.
         MCIERR_SUCCESS
@@ -1028,6 +1076,7 @@ impl super::Loader {
                 },
                 MCI_STATUS_LENGTH => byte_offset_to_ms(dev.pcm.len() as u32, dev.spec),
                 MCI_STATUS_POSITION => byte_offset_to_ms(dev.current_position, dev.spec),
+                MCI_STATUS_VOLUME => u32::from(dev.volume[0]) | u32::from(dev.volume[1]) << 16,
                 _ => 0,
             };
             self.guest_write::<u32>(param2.wrapping_add(4), val);
@@ -1176,7 +1225,7 @@ mod tests {
             pcm: Vec::new(),
             spec: DEFAULT_SPEC,
             current_position: 0,
-            volume: 100,
+            volume: [100, 100],
             notify_hwnd: 0,
             notify_cancel: std::option::Option::None,
         };
@@ -1197,7 +1246,7 @@ mod tests {
             pcm: Vec::new(),
             spec: DEFAULT_SPEC,
             current_position: 0,
-            volume: 100,
+            volume: [100, 100],
             notify_hwnd: 1,
             notify_cancel: std::option::Option::Some(cancel),
         };
@@ -1294,6 +1343,27 @@ mod tests {
     }
 
     #[test]
+    fn channels_are_scaled_to_their_levels() {
+        let s16 = PcmSpec { freq: 8000, channels: 2, format: SampleFormat::S16 };
+        let mut pcm = Vec::new();
+        for v in [1000i16, -1000, 400, 400] { pcm.extend(v.to_le_bytes()); }
+        let out = balanced(pcm.clone(), s16, [50, 100]);
+        let read = |b: &[u8], i: usize| i16::from_le_bytes([b[2 * i], b[2 * i + 1]]);
+        assert_eq!([read(&out, 0), read(&out, 1), read(&out, 2), read(&out, 3)], [500, -1000, 200, 400], "left halved");
+        assert_eq!(gain([50, 100]), 1.0, "the louder channel's level");
+        assert_eq!(balanced(pcm.clone(), s16, [60, 60]), pcm, "the same level: as it is");
+        let mono = PcmSpec { channels: 1, ..s16 };
+        assert_eq!(balanced(pcm.clone(), mono, [0, 100]), pcm, "mono: as it is");
+        let u8s = PcmSpec { freq: 8000, channels: 2, format: SampleFormat::U8 };
+        assert_eq!(balanced(vec![228, 28, 128, 228], u8s, [100, 0]), vec![228, 128, 128, 128], "unsigned, silence at 128");
+        let f32s = PcmSpec { freq: 8000, channels: 2, format: SampleFormat::F32 };
+        let mut f = Vec::new();
+        for v in [0.5f32, 0.5] { f.extend(v.to_le_bytes()); }
+        let out = balanced(f, f32s, [100, 25]);
+        assert_eq!(f32::from_le_bytes([out[4], out[5], out[6], out[7]]), 0.125);
+    }
+
+    #[test]
     fn test_mci_set_audio_volume_flags() {
         // Flags must be non-zero and non-overlapping.
         assert_ne!(MCI_SET_AUDIO, 0);
@@ -1374,7 +1444,7 @@ mod tests {
                 device_type: "waveaudio".into(), element_name: "t.wav".into(), alias: "t".into(),
                 mode: MciMode::Stopped, voice: None,
                 pcm: (0..=255u8).collect(), spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
-                current_position: 0, volume: 100, notify_hwnd: 0, notify_cancel: None,
+                current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None,
             });
             7u32
         };
@@ -1391,7 +1461,7 @@ mod tests {
             device_mode(&mgr.devices[&7], &l.shared.audio)
         };
         assert_eq!(mode(&loader), MciMode::Playing);
-        assert_eq!(loader.mci_set_volume(id, 50), MCIERR_SUCCESS);
+        assert_eq!(loader.mci_set_volume(id, MCI_SET_AUDIO_ALL, 50), MCIERR_SUCCESS);
         assert_eq!(audio.take_commands(), vec![AudioCommand::SetGain { voice, gain: 0.5 }]);
         audio.finish(voice);
         assert_eq!(mode(&loader), MciMode::Stopped, "the voice ended");
@@ -1403,7 +1473,7 @@ mod tests {
         loader.shared.mmpm_mgr.lock_or_recover().devices.insert(8, MciDevice {
             device_type: "waveaudio".into(), element_name: String::new(), alias: String::new(),
             mode: MciMode::Stopped,
-            voice: None, pcm: vec![0; 4], spec: DEFAULT_SPEC, current_position: 0, volume: 100,
+            voice: None, pcm: vec![0; 4], spec: DEFAULT_SPEC, current_position: 0, volume: [100, 100],
             notify_hwnd: 0, notify_cancel: None,
         });
         assert_eq!(loader.mci_play_with_notify(8, 0, 0, 0), MCIERR_CANNOT_LOAD_DRIVER);
@@ -1450,11 +1520,30 @@ mod tests {
         loader.guest_write::<u32>(set.wrapping_add(SET_PARMS_AUDIO), MCI_SET_AUDIO_ALL).unwrap();
         loader.guest_write::<u32>(set.wrapping_add(SET_PARMS_LEVEL), 40).unwrap();
         assert_eq!(loader.mci_send_command(id, MCI_SET as u32, MCI_SET_AUDIO | MCI_SET_VOLUME, set, 0), MCIERR_SUCCESS);
-        assert_eq!(loader.shared.mmpm_mgr.lock_or_recover().devices[&(id as u16)].volume, 40);
+        assert_eq!(loader.shared.mmpm_mgr.lock_or_recover().devices[&(id as u16)].volume, [40, 40]);
 
         loader.guest_write::<u32>(status.wrapping_add(8), MCI_STATUS_MODE).unwrap();
         assert_eq!(loader.mci_send_command(id, MCI_STATUS as u32, 0, status, 0), MCIERR_SUCCESS);
         assert_eq!(loader.guest_read::<u32>(status.wrapping_add(4)), Some(MCI_MODE_STOP));
+        // One channel at a time; MCI_STATUS_VOLUME gives both, left low.
+        let volume = |channel: u32, level: u32| {
+            loader.guest_write::<u32>(set.wrapping_add(SET_PARMS_AUDIO), channel).unwrap();
+            loader.guest_write::<u32>(set.wrapping_add(SET_PARMS_LEVEL), level).unwrap();
+            loader.mci_send_command(id, MCI_SET as u32, MCI_SET_AUDIO | MCI_SET_VOLUME, set, 0)
+        };
+        let status_volume = || {
+            loader.guest_write::<u32>(status.wrapping_add(8), MCI_STATUS_VOLUME).unwrap();
+            assert_eq!(loader.mci_send_command(id, MCI_STATUS as u32, 0, status, 0), MCIERR_SUCCESS);
+            loader.guest_read::<u32>(status.wrapping_add(4)).unwrap()
+        };
+        assert_eq!(status_volume(), 40 | 40 << 16);
+        assert_eq!(volume(MCI_SET_AUDIO_LEFT, 30), MCIERR_SUCCESS);
+        assert_eq!(status_volume(), 30 | 40 << 16);
+        assert_eq!(volume(MCI_SET_AUDIO_RIGHT, 150), MCIERR_SUCCESS, "clamped to 100");
+        assert_eq!(status_volume(), 30 | 100 << 16);
+        assert_eq!(volume(7, 50), MCIERR_INVALID_FLAG, "no such channel");
+        assert_eq!(volume(MCI_SET_AUDIO_ALL, 80), MCIERR_SUCCESS);
+        assert_eq!(status_volume(), 80 | 80 << 16);
         assert_eq!(loader.mci_send_command(id, MCI_CLOSE as u32, 0, 0, 0), MCIERR_SUCCESS);
         assert_eq!(loader.mci_send_command(id, MCI_PLAY as u32, 0, 0, 0), MCIERR_INVALID_DEVICE_ID);
     }
@@ -1516,7 +1605,7 @@ mod tests {
             device_type: "waveaudio".into(), element_name: String::new(), alias: String::new(),
             mode: MciMode::Stopped, voice: None, pcm: Vec::new(),
             spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
-            current_position: 0, volume: 100, notify_hwnd: 0, notify_cancel: None,
+            current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None,
         });
         assert_eq!(loader.mci_get_error_string((9 << 16) | MCIERR_FILE_NOT_FOUND, buf, 128), MCIERR_SUCCESS);
     }
@@ -1530,7 +1619,7 @@ mod tests {
             device_type: "waveaudio".into(), element_name: "x.wav".into(), alias: "Tune".into(),
             mode: MciMode::Stopped, voice: None, pcm: Vec::new(),
             spec: PcmSpec { freq: 1000, channels: 1, format: SampleFormat::U8 },
-            current_position: 0, volume: 100, notify_hwnd: 0, notify_cancel: None,
+            current_position: 0, volume: [100, 100], notify_hwnd: 0, notify_cancel: None,
         });
         loader.guest_write_bytes(p, b"TUNE\0").unwrap();
         assert_eq!(loader.mci_get_device_id(p), 5);

@@ -108,7 +108,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **KBD**: the other layouts of the Command Reference's table (ADR-0139); 🚧 alternate subcountries (FR 120, UK 168, IT 142 …) and dead keys as an interim state: no public description of either; reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**: fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda); printing the screen (PrtSc, Ctrl+PrtSc) once there is a spooler, several VIO sessions on one desktop; Advanced VIO (`VioCreatePS`, `VioAssociate`).
 - [ ] **DBCS code pages**: IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available; 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes; cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
-- [ ] **Audio**: `MCI_SET`'s level for one channel (`MCI_SET_AUDIO_LEFT` / `_RIGHT`; both channels take it now); sound in headless runs; `MCI_RECORD` from SDL3; the `capability` command (`mciSendString` answers "unknown verb", as `audio_test` shows); MIDI (deferred).
+- [ ] **Audio**: a channel's level changed while a sound plays (its balance follows at the next play); sound in headless runs; `MCI_RECORD` from SDL3; the `capability` command (`mciSendString` answers "unknown verb", as `audio_test` shows); MIDI (deferred).
 
 ## Application compatibility
 

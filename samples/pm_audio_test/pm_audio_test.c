@@ -30,7 +30,7 @@
 #include <os2me.h>
 #include <string.h>
 
-#define N_CHECKS_MAX 32
+#define N_CHECKS_MAX 40
 #define LINE_H       18
 #define WAV_RATE     8000
 #define WAV_MS       400
@@ -206,6 +206,8 @@ static void run_command_checks( void )
 {
     MCI_OPEN_PARMS open;
     MCI_PLAY_PARMS play;
+    MCI_SET_PARMS  set;
+    MCI_STATUS_PARMS status;
     ULONG          t, rc;
 
     memset( &open, 0, sizeof( open ) );
@@ -213,6 +215,21 @@ static void run_command_checks( void )
     open.pszElementName = "tone.wav";
     rc = mciSendCommand( 0, MCI_OPEN, MCI_WAIT | MCI_OPEN_TYPE_ID | MCI_OPEN_ELEMENT, &open, 0 );
     check( "MCI_OPEN by device type ID", rc, MCIERR_SUCCESS );
+
+    /* One channel's level at a time (MCI_SET_AUDIO_LEFT / _RIGHT); the
+     * status gives the left in the low word, the right in the high. */
+    memset( &set, 0, sizeof( set ) );
+    set.ulAudio = MCI_SET_AUDIO_LEFT;
+    set.ulLevel = 30;
+    rc = mciSendCommand( open.usDeviceID, MCI_SET, MCI_WAIT | MCI_SET_AUDIO | MCI_SET_VOLUME, &set, 0 );
+    set.ulAudio = MCI_SET_AUDIO_RIGHT;
+    set.ulLevel = 70;
+    rc |= mciSendCommand( open.usDeviceID, MCI_SET, MCI_WAIT | MCI_SET_AUDIO | MCI_SET_VOLUME, &set, 0 );
+    check( "MCI_SET the left and right levels", rc, MCIERR_SUCCESS );
+    memset( &status, 0, sizeof( status ) );
+    status.ulItem = MCI_STATUS_VOLUME;
+    rc = mciSendCommand( open.usDeviceID, MCI_STATUS, MCI_WAIT | MCI_STATUS_ITEM, &status, 0 );
+    check( "MCI_STATUS_VOLUME: left low, right high", rc == MCIERR_SUCCESS && status.ulReturn == MAKEULONG( 30, 70 ), TRUE );
 
     memset( &play, 0, sizeof( play ) );
     t = now_ms();
