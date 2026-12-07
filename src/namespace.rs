@@ -120,14 +120,18 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 /// abstract address is out of reach.
 /// `started` is told the child's process ID once it runs, before this
 /// waits (the anchor registers its namespace then, step 2).
-pub fn run_inside(plan: &Plan, link: Option<std::os::fd::OwnedFd>, started: impl FnOnce(u32)) -> std::io::Result<i32> {
+/// `package` is the package's file as given on the command line and as an
+/// absolute path: inside, the working directory is not this one's, so the
+/// first argument naming it is passed absolute.
+pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<std::os::fd::OwnedFd>,
+                  started: impl FnOnce(u32)) -> std::io::Result<i32> {
     use std::os::fd::AsRawFd;
     use std::os::unix::process::{CommandExt, ExitStatusExt};
     let prepared = prepare(plan);
     let mut args = std::env::args_os();
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     if let Some(arg0) = args.next() { cmd.arg0(arg0); }
-    cmd.args(args).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
+    cmd.args(absolute_package(args, package)).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
     let raw = link.as_ref().map(AsRawFd::as_raw_fd);
     if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
     // SAFETY: the hook makes only system calls (fcntl on a descriptor this
@@ -144,6 +148,14 @@ pub fn run_inside(plan: &Plan, link: Option<std::os::fd::OwnedFd>, started: impl
     started(child.id());
     let status = child.wait()?;
     Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+}
+
+/// `args` with the first one equal to `package.0` replaced by `package.1`.
+fn absolute_package(args: impl Iterator<Item = std::ffi::OsString>, package: (&std::ffi::OsStr, &Path))
+    -> Vec<std::ffi::OsString>
+{
+    let mut done = false;
+    args.map(|a| if !done && a == package.0 { done = true; package.1.as_os_str().to_owned() } else { a }).collect()
 }
 
 /// One step of [`enter`], prepared before the fork (no allocation after it).
@@ -312,6 +324,16 @@ mod tests {
     /// directory (read-write) and services directory (read only) in a
     /// private runtime directory, and nothing else of that directory nor a
     /// folder beside the grant. Skipped where namespaces cannot be made.
+    /// The package's file, as given relative to the working directory,
+    /// is passed absolute (the namespace has a working directory of its
+    /// own); only its first appearance, not a program argument equal to it.
+    #[test]
+    fn the_package_is_passed_by_its_absolute_path() {
+        let args = ["--gdb", "1234", "APP.WAP", "APP.WAP"].map(std::ffi::OsString::from);
+        let got = absolute_package(args.into_iter(), (std::ffi::OsStr::new("APP.WAP"), Path::new("/home/u/APP.WAP")));
+        assert_eq!(got, ["--gdb", "1234", "/home/u/APP.WAP", "APP.WAP"].map(std::ffi::OsString::from));
+    }
+
     #[test]
     fn a_namespace_holds_only_what_its_policy_names() {
         let t = tempfile::tempdir().unwrap();

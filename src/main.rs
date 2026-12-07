@@ -946,7 +946,10 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     // mounted; where they cannot be made, the package runs as before.
     if namespace::wanted() && gdb_port.is_none() {
         let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
-        let mut policy = sandbox::policy(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))), &env);
+        // Its file by its absolute path: the namespace binds it there, and
+        // the process inside has a working directory of its own.
+        let absolute = std::path::absolute(file_path).unwrap_or_else(|_| std::path::PathBuf::from(file_path));
+        let mut policy = sandbox::policy(&granted, Some(sandbox::Program::Package(&absolute)), &env);
         // The empty folder its package is mounted at (made above; the drive
         // shows the package there, so it is found from its parent), where
         // the process inside mounts it again.
@@ -978,7 +981,7 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
                 log::warn!("the bus did not take the package's namespace: {outcome:?}");
             }
         };
-        match namespace::run_inside(&plan, link, register) {
+        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, register) {
             Ok(code) => std::process::exit(code),
             Err(e) => log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id),
         }

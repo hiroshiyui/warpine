@@ -96,10 +96,13 @@ pub fn busctl_args(unit: &str, pid: u32, limits: Limits) -> Vec<String> {
 }
 
 /// Whether this process should make the session's scope: it is the
-/// session's first (no Warpine parent gave it `WARPINE_PPID`) and the
-/// scope is not turned off.
+/// session's first (no Warpine parent gave it `WARPINE_PPID`), not a
+/// package's process run again in its namespaces (ADR-0169: it is already
+/// in its anchor's scope, and the user manager's bus is not mounted there)
+/// and the scope is not turned off.
 pub fn wanted(env: &dyn Fn(&str) -> Option<String>) -> bool {
     env(crate::loader::inherit::PPID_ENV).is_none()
+        && env(crate::namespace::INSIDE_ENV).is_none()
         && !env(CGROUP_ENV).is_some_and(|v| v.eq_ignore_ascii_case("off"))
 }
 
@@ -215,6 +218,7 @@ mod tests {
     fn only_the_first_process_makes_the_scope() {
         assert!(wanted(&env_of(&[])));
         assert!(!wanted(&env_of(&[("WARPINE_PPID", "12")])), "a child inherits its parent's cgroup");
+        assert!(!wanted(&env_of(&[(crate::namespace::INSIDE_ENV, "1")])), "a package's namespace is in its anchor's");
         assert!(!wanted(&env_of(&[(CGROUP_ENV, "OFF")])));
         assert!(wanted(&env_of(&[(CGROUP_ENV, "on")])));
     }
