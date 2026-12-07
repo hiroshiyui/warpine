@@ -28,7 +28,9 @@
  *                          its data folder and grants (ADR-0167 step 3)
  *   wps_shell_test X.SHTEST
  *                          the package's program opened with its file
- *                          type: notes OPENED.X.SHTEST in its data folder
+ *                          type (or its BIN\TOOL.EXE, the same program,
+ *                          by its program object): notes OPENED.X.SHTEST
+ *                          in its data folder
  *
  * Started as WPSHELL.EXE, it is that broken shell: it notes its start in
  * C:\FAKESHELL.LOG, never serves the pipe, and ends once C:\FAKESHELL.STP
@@ -195,6 +197,18 @@ static void object_checks( HBUS bus )
     check( "its program not", org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "EXENAME=TEST.EXE", &ok )
                               == ERROR_GEN_FAILURE );
     check( "and it destroyed", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+    /* ADR-0170 addendum: another of its programs, named through its .WAP;
+     * opened, it notes OPENED.TOOL.SHTEST in the package's data folder. */
+    check( "a program object of another of its programs",
+           create( bus, "WPProgram", "EXENAME=BIN\\TOOL.EXE;PARAMETERS=TOOL.SHTEST;OBJECTID=<TOOL>", "<WP_TOOLS>", id ) == NO_ERROR
+           && strcmp( id, "<PKG_org.warpine.tests.shell_TOOL>" ) == 0 );
+    check( "it opens, run from inside the package",
+           org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+    check( "none of a program not in it", create( bus, "WPProgram", "EXENAME=BIN\\NONE.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "none of a file in it that is no program",
+           create( bus, "WPProgram", "EXENAME=BIN\\DATA.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "none of a path out of it", create( bus, "WPProgram", "EXENAME=BIN\\..\\TEST.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "that one destroyed", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
 }
 
 /* ADR-0170 step 3: the package's own Win*Object calls, carried out by

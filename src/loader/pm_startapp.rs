@@ -255,7 +255,7 @@ fn is_executable(shared: &super::SharedState, file: &super::process::ProgramFile
             if !p.is_file() { return false; }
             p.extension().is_some_and(|e| e.eq_ignore_ascii_case("wap"))
         }
-        super::process::ProgramFile::Packaged { .. } => false,
+        super::process::ProgramFile::Packaged { .. } | super::process::ProgramFile::InPackage { .. } => false,
     };
     let mut sig = [0u8; 2];
     file.module().open(shared).and_then(|mut f| f.read_exact(&mut sig)).is_ok()

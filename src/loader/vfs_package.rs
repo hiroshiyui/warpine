@@ -290,6 +290,40 @@ impl PackageBackend {
     }
 }
 
+/// The extension of a package's file (ADR-0165).
+pub const PACKAGE_EXTENSION: &str = ".WAP";
+
+/// Package file `wap`, read whole (at most [`zip::MAX_TOTAL_SIZE`] bytes)
+/// as a volume.
+fn open_package_file(wap: &std::path::Path) -> std::io::Result<PackageBackend> {
+    use std::io::Read;
+    let mut data = Vec::new();
+    std::fs::File::open(wap)?.take(zip::MAX_TOTAL_SIZE + 1).read_to_end(&mut data)?;
+    if data.len() as u64 > zip::MAX_TOTAL_SIZE {
+        return Err(std::io::Error::other("the package is too large"));
+    }
+    PackageBackend::new(data).map_err(|e| std::io::Error::other(format!("not a package: {e}")))
+}
+
+/// A program inside package file `wap`, named from outside the package
+/// (ADR-0170 addendum: `C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`): its path
+/// in the package (`/` between its parts, spelled as the package spells
+/// it), when `program` names a file there.
+pub fn program_in_package(wap: &std::path::Path, program: &str) -> Option<String> {
+    crate::wap::manifest::check_package_path(program).ok()?;
+    let path = crate::wap::manifest::package_path(program);
+    let backend = open_package_file(wap).ok()?;
+    backend.node(&path).filter(|n| n.entry.is_some())?;
+    Some(backend.spelled(&path).unwrap_or(path))
+}
+
+/// The contents of file `program` (a path in the package) in package
+/// file `wap`, at most `max` bytes.
+pub fn read_from_package(wap: &std::path::Path, program: &str, max: u64) -> std::io::Result<Vec<u8>> {
+    open_package_file(wap)?.file(program, max)
+        .ok_or_else(|| std::io::Error::new(std::io::ErrorKind::NotFound, format!("{program} is not in the package")))
+}
+
 /// A package mounted for its program to run (ADR-0165, step 2b).
 #[derive(Debug)]
 pub struct MountedPackage {

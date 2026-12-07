@@ -334,13 +334,30 @@ static MRESULT EXPENTRY notify_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
-/* Its own icon; for a package (ADR-0165), the icon its manifest names;
- * else its class's. */
+/* The package a program inside one is named through (ADR-0170 addendum:
+ * X.WAP\BIN\TOOL.EXE), into `pkg` (CCHMAXPATH); FALSE for another name. */
+static BOOL package_of( const char *exe, char *pkg )
+{
+    const char *p;
+    for( p = exe; ( p = strchr( p, '\\' ) ) != NULL; p++ ) {
+        size_t n = (size_t)( p - exe );
+        if( n >= 4 && n < CCHMAXPATH && strnicmp( p - 4, ".WAP", 4 ) == 0 ) {
+            memcpy( pkg, exe, n );
+            pkg[n] = '\0';
+            return( TRUE );
+        }
+    }
+    return( FALSE );
+}
+
+/* Its own icon; for a package (ADR-0165), or a program inside one, the
+ * icon its manifest names; else its class's. */
 SOM_Scope HPOINTER SOMLINK wppg_wpQueryIcon( WPProgram *somSelf )
 {
     WPProgramData *somThis = WPProgramGetData( somSelf );
     HPOINTER       h = wrp_wps_own_icon( (WPObject *)somSelf );
-    if( !h && _exe ) h = wrp_wps_package_icon( _exe );
+    char           pkg[CCHMAXPATH];
+    if( !h && _exe ) h = wrp_wps_package_icon( package_of( _exe, pkg ) ? pkg : _exe );
     return( h ? h : WPProgram_parent_WPAbstract_wpQueryIcon( somSelf ) );
 }
 

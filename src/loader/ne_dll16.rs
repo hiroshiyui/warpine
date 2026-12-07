@@ -231,6 +231,8 @@ impl super::Loader {
         let os2_path = match &path {
             ModuleFile::Host(host) => self.dll_os2_path(&stem, host),
             ModuleFile::Drive(p) => p.clone(),
+            // Programs only are named through a package (ADR-0170 addendum).
+            ModuleFile::InPackage { .. } => path.to_string(),
         };
         let handle = {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();

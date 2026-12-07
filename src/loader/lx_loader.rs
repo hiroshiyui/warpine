@@ -27,12 +27,16 @@ impl<T: Read + Seek> ModuleReader for T {}
 pub(crate) enum ModuleFile {
     Host(String),
     Drive(String),
+    /// A file inside a package's host file, by its path there (`/`
+    /// between its parts): a program of a package named from outside it
+    /// (ADR-0170 addendum).
+    InPackage { package: String, path: String },
 }
 
 impl ModuleFile {
     /// The host path, for a host file.
     pub(crate) fn host(&self) -> Option<&str> {
-        match self { ModuleFile::Host(p) => Some(p), ModuleFile::Drive(_) => None }
+        match self { ModuleFile::Host(p) => Some(p), ModuleFile::Drive(_) | ModuleFile::InPackage { .. } => None }
     }
 
     /// Open the file: a host file directly, a drive's file read whole
@@ -45,13 +49,20 @@ impl ModuleFile {
                     .map_err(|e| io::Error::new(io::ErrorKind::NotFound, format!("{p}: {e}")))?;
                 Ok(Box::new(io::Cursor::new(data)))
             }
+            ModuleFile::InPackage { package, path } => {
+                let data = super::vfs_package::read_from_package(std::path::Path::new(package), path, MAX_DRIVE_MODULE as u64)?;
+                Ok(Box::new(io::Cursor::new(data)))
+            }
         }
     }
 }
 
 impl std::fmt::Display for ModuleFile {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self { ModuleFile::Host(p) | ModuleFile::Drive(p) => f.write_str(p) }
+        match self {
+            ModuleFile::Host(p) | ModuleFile::Drive(p) => f.write_str(p),
+            ModuleFile::InPackage { package, path } => write!(f, "{package}/{path}"),
+        }
     }
 }
 
@@ -182,7 +193,9 @@ impl super::Loader {
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
             dlls.exe_objects = lx_file.object_table.iter().zip(&object_bases).map(|(o, &b)| (b, o.size)).collect();
-            let name = match path { ModuleFile::Host(p) | ModuleFile::Drive(p) => p.rsplit(['/', '\\']).next().unwrap_or(p) };
+            let name = match path {
+                ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::InPackage { path: p, .. } => p.rsplit(['/', '\\']).next().unwrap_or(p),
+            };
             dlls.exe_name = name.split('.').next().unwrap_or(name).to_ascii_uppercase();
         }
 
@@ -532,6 +545,8 @@ impl super::Loader {
         let os2_path = match dll_path {
             ModuleFile::Host(host) => self.dll_os2_path(&dll_name_upper, host),
             ModuleFile::Drive(path) => path.clone(),
+            // Programs only are named through a package (ADR-0170 addendum).
+            ModuleFile::InPackage { .. } => dll_path.to_string(),
         };
         let handle = {
             let mut dll_mgr = self.shared.dll_mgr.lock_or_recover();

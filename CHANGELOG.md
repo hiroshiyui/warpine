@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A name for a program inside a package** (ADR-0170 addendum): `C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE` names a program of a package from outside it; `DosExecPgm`, `WinStartApp` and `DosQueryAppType` read and start it as the package does (under its manifest, in its data folder). A package's `CreateObject` through the Shell takes `EXENAME` naming another of its programs (an `.EXE` the package holds) and writes that name; such a program object shows the package's icon.
 - **`WinFlashWindow` sounds the alarm** for a frame's first five flashes, as the PM Reference says (`SV_ALARM` on).
 - **`WinEnableWindowUpdate`** (PMWIN): no longer a stub; with FALSE, drawing into the window and its descendants is not presented while the window keeps what it showed, and TRUE presents it again.
 - **The MCI `capability` command** (MMPM/2): `mciSendString("capability <alias> <item>")` answers what the waveaudio device can do (`can play`, `can record`, `has audio`, `device type`, `message <command>` …) instead of "unknown verb".

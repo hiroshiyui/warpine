@@ -4494,6 +4494,11 @@ fn workplace_shell_process_carries_out_object_calls() {
     let pkg = dir.path().join("pkg");
     std::fs::create_dir(&pkg).unwrap();
     std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg.join("TEST.EXE")).unwrap();
+    // Another of its programs (ADR-0170 addendum), and a file named like
+    // one that is none.
+    std::fs::create_dir(pkg.join("BIN")).unwrap();
+    std::fs::copy(dir.path().join("wps_shell_test.exe"), pkg.join("BIN/TOOL.EXE")).unwrap();
+    std::fs::write(pkg.join("BIN/DATA.EXE"), "not a program").unwrap();
     std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shell\"\nname = \"Shell Test\"\nversion = \"1\"\nprogram = \"TEST.EXE\"\nicon = \"utilities-terminal\"\n\
                                     [permissions]\nread = [\"C:\\\\DOCS\"]\n\
                                     [file-types]\nextensions = [\"SHTEST\"]\ntypes = [\"Shell Test Data\"]\n").unwrap();
@@ -4536,16 +4541,16 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 45/45"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 51/51"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     let data = drive_c.join("WARPINE/DATA/org.warpine.tests.shell");
     let noted = (0..100).any(|_| {
-        if ["OPENED.A.SHTEST", "OPENED.NOTE.SHTEST"].iter().all(|f| data.join(f).exists()) { return true; }
+        if ["OPENED.A.SHTEST", "OPENED.NOTE.SHTEST", "OPENED.TOOL.SHTEST"].iter().all(|f| data.join(f).exists()) { return true; }
         std::thread::sleep(std::time::Duration::from_millis(100));
         false
     });
-    assert!(noted, "the package's program was not started with its files");
+    assert!(noted, "the package's programs were not started with their files");
     let out = run("wpshell.exe", Some("/Q")).output().expect("stop the shell");
     assert!(String::from_utf8_lossy(&out.stdout).contains("wpshell: stopped"));
     let mut log = String::new();
@@ -4571,6 +4576,9 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "bus create WPProgram refused to org.warpine.tests.shell: a program object of a program not the package's own",
                  "bus set <PKG_org.warpine.tests.shell_RUN> refused to org.warpine.tests.shell: a program object's program stays",
                  "bus destroy <PKG_org.warpine.tests.shell_RUN> -> 1",
+                 // Its other program, through its .WAP (ADR-0170 addendum).
+                 "[EXENAME=C:\\WARPINE\\APPS\\Shell.wap\\BIN\\TOOL.EXE;PARAMETERS=TOOL.SHTEST;OBJECTID=<PKG_org.warpine.tests.shell_TOOL>]",
+                 "bus open object <PKG_org.warpine.tests.shell_TOOL> -> 1",
                  // ADR-0170 step 3: its WinCreateObject and the others, carried out by the Shell.
                  "bus create WPShadow <PKG_org.warpine.tests.shell_WIN> for org.warpine.tests.shell -> ",
                  // Opening its shadow of a file: as OpenFile.

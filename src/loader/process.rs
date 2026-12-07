@@ -274,6 +274,7 @@ impl super::Loader {
     /// process finds the programs in its package's folder there (ADR-0165).
     pub(crate) fn resolve_program(&self, prog_name: &str) -> Option<ProgramFile> {
         if let Some(found) = self.packaged_program(prog_name) { return Some(found); }
+        if let Some(found) = self.program_in_package(prog_name) { return Some(found); }
         let own = (!prog_name.is_empty() && prog_name.eq_ignore_ascii_case(&self.os2_exe_path()))
             .then(|| std::fs::canonicalize(&*self.shared.exe_name.lock_or_recover()).ok())
             .flatten();
@@ -291,6 +292,21 @@ impl super::Loader {
         if !dm.is_file_path(&os2) { return None; }
         let package = std::fs::canonicalize(&*self.shared.exe_name.lock_or_recover()).ok()?;
         Some(ProgramFile::Packaged { package, program: rel.replace('\\', "/"), os2 })
+    }
+
+    /// `prog_name` as a program inside a package, named from outside it
+    /// (ADR-0170 addendum): a folder of its OS/2 path is a `.WAP` file, and
+    /// the rest of the path names a file in that package
+    /// (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`). The package runs it
+    /// under its own manifest, as it runs its main program.
+    fn program_in_package(&self, prog_name: &str) -> Option<ProgramFile> {
+        let os2 = self.shared.drive_mgr.lock_or_recover().qualified_name(prog_name).ok()?;
+        let (wap, program) = split_package_name(&os2)?;
+        let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(wap)?;
+        if !host.is_file() { return None; }
+        let package = std::fs::canonicalize(host).ok()?;
+        let program = super::vfs_package::program_in_package(&package, program)?;
+        Some(ProgramFile::InPackage { package, program })
     }
 
     /// DosWaitChild (ordinal 280): wait for a child process.
@@ -567,7 +583,7 @@ pub(crate) fn start_session_process(shared: &Arc<super::SharedState>, os2_path: 
 
 #[cfg(test)]
 mod tests {
-    use super::ChildStdio;
+    use super::{split_package_name, ChildStdio, ProgramFile};
     use super::super::managers::ProcessManager;
     use super::super::Loader;
     use super::super::mutex_ext::MutexExt;
@@ -615,6 +631,71 @@ mod tests {
         assert_eq!(rc, 0, "DosQueryAppType should return NO_ERROR");
         let flags = loader.guest_read::<u32>(p_flags).unwrap();
         assert_eq!(flags, 1, "LX exe should be FAPPTYP_NOTWINDOWCOMPAT (1)");
+    }
+
+    /// A name through a package's file (ADR-0170 addendum) splits at its
+    /// first folder ending in `.WAP`, any case; without the rest, or
+    /// without such a folder, it is no such name.
+    #[test]
+    fn names_through_a_package_split_at_the_wap() {
+        assert_eq!(split_package_name("C:\\APPS\\X.WAP\\BIN\\T.EXE"), Some(("C:\\APPS\\X.WAP", "BIN\\T.EXE")));
+        assert_eq!(split_package_name("C:\\APPS\\x.wap\\T.EXE"), Some(("C:\\APPS\\x.wap", "T.EXE")));
+        assert_eq!(split_package_name("C:\\A.WAP\\B.WAP\\T.EXE"), Some(("C:\\A.WAP", "B.WAP\\T.EXE")), "the first one");
+        assert_eq!(split_package_name("C:\\APPS\\X.WAP"), None, "the package itself");
+        assert_eq!(split_package_name("C:\\APPS\\X.WAP\\"), None);
+        assert_eq!(split_package_name("C:\\APPS\\XWAP\\T.EXE"), None);
+        assert_eq!(split_package_name("C:\\.WAP\\T.EXE"), Some(("C:\\.WAP", "T.EXE")));
+        assert_eq!(split_package_name(".WAP\\T.EXE"), Some((".WAP", "T.EXE")));
+    }
+
+    /// A program inside a package's file, named from outside it
+    /// (ADR-0170 addendum): `DosExecPgm`, `WinStartApp` and
+    /// `DosQueryAppType` find it and read it from inside the package; a
+    /// file it does not hold, a path out of it, a folder, or the same name
+    /// through a file that is no package find nothing.
+    #[test]
+    fn a_program_inside_a_package_is_named_through_its_file() {
+        // An MZ stub whose e_lfanew (0x3C) points at an LX header.
+        let mut tool = vec![0u8; 0x42];
+        tool[..2].copy_from_slice(b"MZ");
+        tool[0x3C] = 0x40;
+        tool[0x40..].copy_from_slice(b"LX");
+        let files: Vec<(String, Vec<u8>)> = [("WAP.TOML", &b"[package]\n"[..]), ("BIN/Tool.EXE", &tool[..]), ("BIN/NOTE.TXT", b"note")]
+            .iter().map(|(n, d)| (n.to_string(), d.to_vec())).collect();
+        let c = tempfile::TempDir::new().unwrap();
+        std::fs::create_dir_all(c.path().join("APPS")).unwrap();
+        std::fs::write(c.path().join("APPS/X.WAP"), crate::wap::zip::write(&files).unwrap()).unwrap();
+        std::fs::write(c.path().join("APPS/JUNK.WAP"), b"not a package").unwrap();
+        let loader = Loader::new_mock();
+        loader.shared.drive_mgr.lock_or_recover()
+            .mount(2, Box::new(super::super::vfs_hostdir::HostDirBackend::new(c.path().to_path_buf()).unwrap()));
+        let wap = c.path().join("APPS/X.WAP").canonicalize().unwrap();
+        let found = loader.resolve_program("c:\\apps\\x.wap\\bin\\tool.exe");
+        assert_eq!(found, Some(ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into() }),
+                   "spelled as the package spells it");
+        let mut bytes = Vec::new();
+        found.unwrap().module().open(&loader.shared).unwrap().read_to_end(&mut bytes).unwrap();
+        assert_eq!(bytes, tool, "read from inside the package");
+        loader.shared.drive_mgr.lock_or_recover().set_current_dir("C:\\APPS").unwrap();
+        assert!(loader.resolve_program("X.WAP\\BIN\\TOOL.EXE").is_some(), "relative to the current directory");
+        for none in ["C:\\APPS\\X.WAP\\BIN\\NONE.EXE", "C:\\APPS\\X.WAP\\BIN", "C:\\APPS\\X.WAP\\..\\X.WAP",
+                     "C:\\APPS\\JUNK.WAP\\BIN\\TOOL.EXE", "C:\\APPS\\NONE.WAP\\BIN\\TOOL.EXE"] {
+            assert!(!matches!(loader.resolve_program(none), Some(ProgramFile::InPackage { .. })), "{none}");
+        }
+        // Its type, read from inside the package; a file there that is no
+        // program is not one.
+        loader.guest_write_bytes(0x3000, b"C:\\APPS\\X.WAP\\BIN\\TOOL.EXE\0").unwrap();
+        loader.guest_write::<u32>(0x3100, 0xDEAD).unwrap();
+        assert_eq!(loader.dos_query_app_type(0x3000, 0x3100), 0);
+        assert_eq!(loader.guest_read::<u32>(0x3100).unwrap(), 1);
+        loader.guest_write_bytes(0x3000, b"C:\\APPS\\X.WAP\\BIN\\NOTE.TXT\0").unwrap();
+        assert_eq!(loader.dos_query_app_type(0x3000, 0x3100), 0);
+        assert_eq!(loader.guest_read::<u32>(0x3100).unwrap(), 0);
+        // The child runs the package with the program named.
+        let mut cmd = std::process::Command::new("true");
+        ProgramFile::InPackage { package: wap.clone(), program: "BIN/Tool.EXE".into() }.command_arg(&mut cmd);
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), vec![wap.as_os_str()]);
+        assert!(cmd.get_envs().any(|(k, v)| k == super::super::inherit::PACKAGE_PROGRAM_ENV && v == Some(std::ffi::OsStr::new("BIN/Tool.EXE"))));
     }
 
     #[test]
@@ -768,6 +849,15 @@ mod tests {
     }
 }
 
+/// A qualified OS/2 name split at its first folder ending in `.WAP`: the
+/// package's name and the path after it (not empty); None without one.
+pub(crate) fn split_package_name(os2: &str) -> Option<(&str, &str)> {
+    let ext = super::vfs_package::PACKAGE_EXTENSION;
+    os2.match_indices('\\').map(|(i, _)| i).find(|&i| {
+        i >= ext.len() && os2.get(i - ext.len()..i).is_some_and(|e| e.eq_ignore_ascii_case(ext))
+    }).map(|i| (&os2[..i], &os2[i + 1..])).filter(|(_, rest)| !rest.is_empty())
+}
+
 /// A program's file, as `resolve_program` finds it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum ProgramFile {
@@ -776,6 +866,10 @@ pub(crate) enum ProgramFile {
     /// A program of this process's package (ADR-0165): the package's host
     /// file, the program's path in it (`/` between parts) and its OS/2 path.
     Packaged { package: std::path::PathBuf, program: String, os2: String },
+    /// A program inside a package named from outside it (ADR-0170
+    /// addendum: the `.WAP`'s OS/2 path, then the program's path in it):
+    /// the package's host file and the program's path in it.
+    InPackage { package: std::path::PathBuf, program: String },
 }
 
 impl ProgramFile {
@@ -784,6 +878,8 @@ impl ProgramFile {
         match self {
             ProgramFile::Host(p) => super::lx_loader::ModuleFile::Host(p.to_string_lossy().into_owned()),
             ProgramFile::Packaged { os2, .. } => super::lx_loader::ModuleFile::Drive(os2.clone()),
+            ProgramFile::InPackage { package, program } => super::lx_loader::ModuleFile::InPackage {
+                package: package.to_string_lossy().into_owned(), path: program.clone() },
         }
     }
 
@@ -793,7 +889,7 @@ impl ProgramFile {
     pub(crate) fn command_arg(&self, cmd: &mut Command) {
         match self {
             ProgramFile::Host(p) => { cmd.arg(p); }
-            ProgramFile::Packaged { package, program, .. } => {
+            ProgramFile::Packaged { package, program, .. } | ProgramFile::InPackage { package, program } => {
                 cmd.arg(package);
                 cmd.env(super::inherit::PACKAGE_PROGRAM_ENV, program);
             }

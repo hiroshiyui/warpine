@@ -905,9 +905,11 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     *loader.shared.package_dlls.lock_or_recover() = package.dlls;
     *loader.shared.package_folder.lock_or_recover() = Some(package.folder);
     // Its private data folder, the program's current directory (step 4);
-    // a program the package started keeps the directories it was given, as
-    // any child does.
-    if started.is_none() {
+    // a program the package itself started keeps the directories it was
+    // given, as any child does, but not one started from outside the
+    // package by its name through the .WAP (ADR-0170 addendum).
+    let from_within = started.is_some() && starter.as_deref() == Some(package.manifest.id.as_str());
+    if !from_within {
         loader::vfs_package::enter_data_folder(&mut loader.shared.drive_mgr.lock_or_recover(), &package.manifest.id)
             .unwrap_or_else(|e| fail(e));
     }

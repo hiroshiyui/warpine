@@ -354,6 +354,24 @@ static int package_file( const char *pkg, char *file, char *program )
     return( ok );
 }
 
+/* Whether `name` may name a program in a package from inside it: a
+ * relative path (no drive, no leading or trailing separator, no . or ..
+ * part, nothing a setup string separates on) to an .EXE. */
+static int program_name_in_package( const char *name )
+{
+    const char *part = name, *dot;
+    size_t      len = strlen( name );
+    if( !len || strpbrk( name, ":;,<>*?\"|" ) || name[0] == '\\' || name[0] == '/' ) return( 0 );
+    while( part ) {
+        const char *end = strpbrk( part, "\\/" );
+        size_t      n = end ? (size_t)( end - part ) : strlen( part );
+        if( n == 0 || ( n == 1 && part[0] == '.' ) || ( n == 2 && part[0] == '.' && part[1] == '.' ) ) return( 0 );
+        part = end ? end + 1 : NULL;
+    }
+    dot = strrchr( name, '.' );
+    return( dot && !strpbrk( dot, "\\/" ) && strlen( dot + 1 ) == 3 && same_text( dot + 1, "EXE", 3 ) );
+}
+
 /* The package's own ID for an object ID it gave (in `id`, of `cb`): the
  * prefix added when missing; NULL when it is another package's or does not
  * fit an object ID. */
@@ -389,7 +407,8 @@ static int object_class( HOBJECT h )
  * (into `id`, ID_MAX; when `creating`, one is made when none is given), a
  * SHADOWID naming its own object or a file its grants or data folder hold,
  * an EXENAME naming the package's own program (written as its .WAP in
- * C:\WARPINE\APPS). NULL when allowed, else why not. */
+ * C:\WARPINE\APPS) or another of its programs (written as its path
+ * through the .WAP). NULL when allowed, else why not. */
 static const char *package_setup( const char *pkg, const char *setup, int cls, int creating, char *out, char *id )
 {
     char   buf[SETUP_MAX], *item, *next;
@@ -441,11 +460,22 @@ static const char *package_setup( const char *pkg, const char *setup, int cls, i
             char file[CCHMAXPATH], program[CCHMAXPATH];
             if( !creating ) return( "a program object's program stays" );
             if( !package_file( pkg, file, program ) ) return( "the package is not installed in C:\\WARPINE\\APPS" );
-            /* Its main program only, for now: another of its programs has
-             * no name outside the package yet. */
-            if( strlen( value ) != strlen( program ) || !same_text( value, program, strlen( program ) ) )
-                return( "a program object of a program not the package's own" );
-            n = snprintf( out + used, SETUP_MAX - used, "EXENAME=%s;", file );
+            if( strlen( value ) == strlen( program ) && same_text( value, program, strlen( program ) ) ) {
+                /* Its main program: the package itself. */
+                n = snprintf( out + used, SETUP_MAX - used, "EXENAME=%s;", file );
+            } else {
+                /* Another of its programs, by its path in the package: named
+                 * through its .WAP (ADR-0170 addendum), an OS/2 program
+                 * there (its type read from inside the package). */
+                char  inner[CCHMAXPATH], *c;
+                ULONG type = 0;
+                int   len = snprintf( inner, sizeof( inner ), "%s\\%s", file, value );
+                if( len < 0 || len >= (int)sizeof( inner ) ) return( "the program's name is too long" );
+                for( c = inner + strlen( file ); *c; c++ ) if( *c == '/' ) *c = '\\';
+                if( !program_name_in_package( value ) || DosQueryAppType( inner, &type ) != NO_ERROR || type == 0 )
+                    return( "a program object of a program not the package's own" );
+                n = snprintf( out + used, SETUP_MAX - used, "EXENAME=%s;", inner );
+            }
             has_link = 1;
         } else if( strcmp( package_keys[known].key, "HELPPANEL" ) == 0 ) {
             char *end;
