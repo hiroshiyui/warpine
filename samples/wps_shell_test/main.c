@@ -119,6 +119,51 @@ static ULONG ms_now( void )
 #define NOTE_PATH  "/org/warpine/Notifications"
 #define DATA_DIR   "C:\\WARPINE\\DATA\\org.warpine.tests.shell"
 
+/* Shell.CreateObject: its result code, the ID made into id (of ID_CB). */
+#define ID_CB 300
+static APIRET create( HBUS bus, const char *cls, const char *setup, const char *location, char *id )
+{
+    string made = NULL;
+    APIRET rc = org_warpine_Shell_BusCall_CreateObject( bus, SHELL_NAME, SHELL_PATH, 0, (string)cls, "Shell test shadow",
+                                                         (string)setup, (string)location, CO_REPLACEIFEXISTS, &made );
+    id[0] = '\0';
+    if( rc == NO_ERROR && made ) snprintf( id, ID_CB, "%s", made );
+    if( made ) SOMFree( made );
+    return( rc );
+}
+
+/* ADR-0170 step 1: the package's own objects through the Shell. */
+static void object_checks( HBUS bus )
+{
+    char    id[ID_CB], other[ID_CB];
+    boolean ok = FALSE;
+    check( "a shadow of a granted file, its ID the package's own",
+           create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST;OBJECTID=<MEMO>;NORENAME=YES", "<WP_DESKTOP>", id ) == NO_ERROR
+           && strcmp( id, "<PKG_org.warpine.tests.shell_MEMO>" ) == 0 );
+    check( "one without an ID gets one", create( bus, "WPShadow", "SHADOWID=" DATA_DIR "\\NOTE.SHTEST", "<WP_TOOLS>", other )
+                                         == NO_ERROR && strncmp( other, "<PKG_org.warpine.tests.shell_", 29 ) == 0 );
+    check( "a shadow of its own object", create( bus, "WPShadow", "SHADOWID=<PKG_org.warpine.tests.shell_MEMO>;OBJECTID=<TWO>",
+                                                 "<WP_DESKTOP>", other ) == NO_ERROR && other[0] );
+    check( "no shadow of a file outside its grants",
+           create( bus, "WPShadow", "SHADOWID=C:\\OTHER\\B.SHTEST", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "nor of a program", create( bus, "WPShadow", "SHADOWID=" DATA_DIR "\\RUN.CMD", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "nor of the user's objects", create( bus, "WPShadow", "SHADOWID=<WP_DESKTOP>", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "no other class", create( bus, "WPFolder", "OBJECTID=<DIR>", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "nowhere else", create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST", "<WP_START>", other ) == ERROR_GEN_FAILURE );
+    check( "no key taking the object from the user",
+           create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST;NODELETE=YES", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "no other package's ID",
+           create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST;OBJECTID=<PKG_org.other_X>", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "Shell.SetObjectData on its own",
+           org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "TITLE=Memo of the test", &ok ) == NO_ERROR && ok );
+    check( "not on the user's", org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", "TITLE=Mine", &ok )
+                                == ERROR_GEN_FAILURE );
+    check( "Shell.DestroyObject of the user's refused",
+           org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", &ok ) == ERROR_GEN_FAILURE );
+    check( "of its own done", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
+    check( "and gone", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && !ok );
+}
+
 static int bus_checks( int package )
 {
     HBUS    bus;
@@ -175,6 +220,7 @@ static int bus_checks( int package )
                == ERROR_GEN_FAILURE );
         check( "nor one no program in C:\\WARPINE\\APPS opens",
                org_warpine_Shell_BusCall_OpenFile( bus, SHELL_NAME, SHELL_PATH, 0, "C:\\DOCS\\C.ZZZ", &opened ) == ERROR_GEN_FAILURE );
+        object_checks( bus );
     }
     WrpBusClose( bus );
     printf( "wps_shell_test: done %d/%d\n", passed, total );

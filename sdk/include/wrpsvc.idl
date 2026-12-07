@@ -13,8 +13,8 @@
 //
 // Each service owns the bus name of its interface. Every package may call
 // them (and hear Settings) without naming them in its [bus] talk; the
-// Shell refuses a package what its rules keep from it (OpenObject, and
-// files outside the package's data folder or that are programs) with
+// Shell refuses a package what its rules keep from it (objects it did not
+// make, and files outside its grants or that are programs) with
 // org::warpine::Shell::Denied. Warpine's own design (unverified).
 #include <somobj.idl>
 
@@ -54,17 +54,33 @@ module org {
 
             boolean OpenObject(in string id) raises(Denied);
             // Open the object of ID id (such as "<WP_DESKTOP>") in its
-            // default view; FALSE when there is no such object. Refused
-            // to packages.
+            // default view; FALSE when there is no such object. A package
+            // may open only objects it made (ADR-0170).
             boolean OpenFile(in string path) raises(Denied);
             // Open the file (fully qualified) with the program for its
             // type; FALSE when nothing opened it. A package may open only
             // files in its data folder, and none that is a program or a
             // script.
+            string CreateObject(in string className, in string title, in string setup,
+                                in string location, in unsigned long flags) raises(Denied);
+            // WinCreateObject by the Shell (ADR-0170): the new object's ID,
+            // the caller's to free; "" when it was not made. A package's
+            // object is its own, its ID <PKG_<package ID>_name> (the prefix
+            // added to an OBJECTID without it, one made when none is
+            // given); it may make only shadows (WPShadow) of its own objects
+            // or of files its grants or data folder hold, on the desktop
+            // (<WP_DESKTOP>) or in Productivity (<WP_TOOLS>), with a few
+            // setup keys, at most 64 objects.
+            boolean SetObjectData(in string id, in string setup) raises(Denied);
+            // WinSetObjectData by the object's ID; FALSE when there is no
+            // such object. A package only on its own, with its keys.
+            boolean DestroyObject(in string id) raises(Denied);
+            // WinDestroyObject by the object's ID; FALSE when there is no
+            // such object. A package only its own.
 
 #ifdef __SOMIDL__
             implementation {
-                releaseorder: OpenObject, OpenFile;
+                releaseorder: OpenObject, OpenFile, CreateObject, SetObjectData, DestroyObject;
                 functionprefix = wrpshl_;
             };
 #endif

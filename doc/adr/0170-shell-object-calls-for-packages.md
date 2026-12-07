@@ -36,3 +36,17 @@ ADR-0167 gave the Shell the means to know a caller (`QueryCaller`, by registrati
 - **What it costs:** a second object model for packages (by ID, owned) beside the session's (by handle); a list of classes and keys to keep up as the Shell grows; programs ported from OS/2 that make other classes (folders, templates) get `Denied` inside a package and must be adapted or run outside one.
 - **Compatibility:** nothing changes outside packages. Inside, a call that used to succeed against the package's own profile may now be refused by the Shell; where the Shell cannot be reached the old behaviour stays.
 - **Warpine's choices (unverified):** all of it: the methods, IDs by `<PKG_<ID>_…>`, ownership in an extended attribute, the classes, keys and locations allowed, the 64-object limit, the Settings page's line, removal on uninstall.
+
+## Addendum: step 1 (2026-12-07)
+
+`org.warpine.Shell` has `CreateObject(className, title, setup, location, flags)` (the new object's ID, `""` when not made), `SetObjectData(id, setup)` and `DestroyObject(id)` beside `OpenObject`, which a package may now use on its own objects (`apps/wpshell/wpshell.c`). For a package:
+
+- **Ownership** is recorded in the user profile, application `WrpWPS:Owners`, key the object ID, value the package ID, not in an extended attribute: a shadow or program object is abstract and has no file to hold one, and the user profile is kept from packages' processes (ADR-0169 addendum). A destroyed object's record goes with it.
+- **IDs:** an `OBJECTID` `<name>` becomes `<PKG_<ID>_name>`; one already prefixed must carry the caller's own ID; one holding `<`, `;` or `,` is refused. Without an `OBJECTID` the Shell gives the first free `<PKG_<ID>_OBJECT<n>>`. `SetObjectData`, `DestroyObject` and `OpenObject` refuse any ID without the caller's prefix (`Denied`), and an existing object it did not make; an own ID with no object answers `FALSE`.
+- **Classes:** `WPShadow` only for now (`WPProgram` is step 2), its `SHADOWID` one of the package's own objects or a file its grants or data folder hold (`WrpBusQueryCallerAccess`, as `OpenFile`), never a program or script.
+- **Keys:** `TITLE`, `OBJECTID`, `SHADOWID`, `DEFAULTVIEW`, and `NOCOPY`, `NODRAG`, `NODROP`, `NOLINK`, `NOSHADOW`, `NOPRINT`, `NORENAME`, `NOSETTINGS` with the value `YES` only; any other key, or `NO`, refuses the whole call. `OBJECTID` and `SHADOWID` are refused by `SetObjectData`: an object keeps its ID and what it shadows. `ICONFILE`, `ICONRESOURCE` and `HELPPANEL` wait for step 2, which reads a package's own files.
+- **Locations:** `<WP_DESKTOP>` and `<WP_TOOLS>` (Productivity, where the Shell already puts packages' program objects; Warpine has no `<WP_PROGRAMSFOLDER>`). No folder of the package's own yet, as it may make no folder.
+- **Flags:** `CO_FAILIFEXISTS`, `CO_REPLACEIFEXISTS`, `CO_UPDATEIFEXISTS`; replacing or updating only an object it owns. At most 64 objects per package.
+- **Programs outside packages** may use the same methods unrestricted, as they could the pipe; `CreateObject` then answers the `OBJECTID` they gave.
+
+Tests: `workplace_shell_process_carries_out_object_calls` runs `wps_shell_test buspkg` (15 more checks: shadows of a granted file, of a data-folder file and of its own object; none of a file outside its grants, of a script or of the user's objects; no other class, location, refused key or other package's ID; `SetObjectData` and `DestroyObject` on its own and not on the user's) and reads the shell's log. Warpine's choices (unverified): all of the above.

@@ -261,14 +261,257 @@ SOM_Scope void SOMLINK wrpset_ColorsChanged( org_warpine_Settings *somSelf, Envi
     (void)somSelf; (void)ev;
 }
 
+/* ---- Object calls for packages (ADR-0170) ----
+ *
+ * Every object a package makes is its own: the Shell records its package
+ * by the object's ID in the user profile (OWNERS_APP, kept from packages'
+ * processes), and its IDs are <PKG_<package ID>_name>. */
+#define OWNERS_APP     "WrpWPS:Owners"
+#define PKG_ID_PREFIX  "<PKG_"
+#define PKG_OBJECTS    64          /* objects one package may keep */
+#define ID_MAX         ( CCHMAXPATH + 16 )
+#define SETUP_MAX      ( 4 * CCHMAXPATH )
+
+/* Whether object ID id is owned by package pkg. */
+static int owned_by( const char *id, const char *pkg )
+{
+    char owner[CCHMAXPATHCOMP + 1];
+    return( PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, (PSZ)id, "", owner, sizeof( owner ) ) && owner[0]
+            && strcmp( owner, pkg ) == 0 );
+}
+
+/* Whether package pkg may change, open or destroy the object of ID id
+ * (handle h, 0 when there is none): an ID of its own, and an object it
+ * made. */
+static int may_touch( const char *id, const char *pkg, HOBJECT h )
+{
+    size_t prefix = strlen( PKG_ID_PREFIX ), plen = strlen( pkg );
+    if( strncmp( id, PKG_ID_PREFIX, prefix ) != 0 || strncmp( id + prefix, pkg, plen ) != 0 || id[prefix + plen] != '_' ) return( 0 );
+    return( !h || owned_by( id, pkg ) );
+}
+
+/* How many objects package pkg owns. */
+static ULONG owned_count( const char *pkg )
+{
+    static char keys[65536];
+    char       *k;
+    ULONG       n = 0;
+    if( !PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, NULL, "", keys, sizeof( keys ) ) ) return( 0 );
+    for( k = keys; *k; k += strlen( k ) + 1 ) n += owned_by( k, pkg );
+    return( n );
+}
+
+/* The setup keys a package may give, and whether their value must be YES
+ * (the NO... styles only take abilities away; NODELETE, NOMOVE and
+ * NOTVISIBLE would take the object from the user). */
+static const struct { const char *key; int yes_only; } package_keys[] = {
+    { "TITLE", 0 }, { "OBJECTID", 0 }, { "SHADOWID", 0 }, { "DEFAULTVIEW", 0 },
+    { "NOCOPY", 1 }, { "NODRAG", 1 }, { "NODROP", 1 }, { "NOLINK", 1 }, { "NOSHADOW", 1 },
+    { "NOPRINT", 1 }, { "NORENAME", 1 }, { "NOSETTINGS", 1 },
+};
+
+/* The package's own ID for an object ID it gave (in `id`, of `cb`): the
+ * prefix added when missing; NULL when it is another package's or does not
+ * fit an object ID. */
+static const char *own_id( const char *pkg, const char *given, char *id, size_t cb )
+{
+    size_t len = strlen( given ), prefix = strlen( PKG_ID_PREFIX ), plen = strlen( pkg );
+    int    n;
+    /* One <...>, with no separator of a setup string in it. */
+    if( len < 3 || given[0] != '<' || given[len - 1] != '>' || strpbrk( given + 1, "<;," )
+        || strchr( given + 1, '>' ) != given + len - 1 ) return( NULL );
+    if( strncmp( given, PKG_ID_PREFIX, prefix ) == 0 ) {
+        /* Already prefixed: only by its own ID. */
+        if( strncmp( given + prefix, pkg, plen ) != 0 || given[prefix + plen] != '_' ) return( NULL );
+        n = snprintf( id, cb, "%s", given );
+    } else {
+        n = snprintf( id, cb, PKG_ID_PREFIX "%s_%.*s>", pkg, (int)( len - 2 ), given + 1 );
+    }
+    return( n < 0 || (size_t)n >= cb ? NULL : id );
+}
+
+/* Checks a package's setup string `setup` and writes the one the Shell
+ * gives (`out`, SETUP_MAX): only package_keys, an OBJECTID made its own
+ * (into `id`, ID_MAX; when `creating`, one is made when none is given), a
+ * SHADOWID naming its own object or a file its grants or data folder hold.
+ * NULL when allowed, else why not. */
+static const char *package_setup( const char *pkg, const char *setup, int creating, char *out, char *id )
+{
+    char   buf[SETUP_MAX], *item, *next;
+    size_t used = 0, i;
+    int    has_id = 0, has_link = 0, n;
+    if( strlen( setup ) >= sizeof( buf ) ) return( "the setup string is too long" );
+    strcpy( buf, setup );
+    out[0] = '\0';
+    for( item = buf; item && *item; item = next ) {
+        char *eq, *value;
+        int   known = -1;
+        if( ( next = strchr( item, ';' ) ) != NULL ) *next++ = '\0';
+        while( *item == ' ' ) item++;
+        if( !*item ) continue;
+        if( !( eq = strchr( item, '=' ) ) ) return( "a setup key without a value" );
+        *eq = '\0';
+        value = eq + 1;
+        for( i = 0; i < sizeof( package_keys ) / sizeof( package_keys[0] ); i++ )
+            if( strlen( item ) == strlen( package_keys[i].key ) && same_text( item, package_keys[i].key, strlen( item ) ) ) known = (int)i;
+        if( known < 0 ) return( "a setup key a package may not give" );
+        if( package_keys[known].yes_only && !same_text( value, "YES", 4 ) ) return( "a style a package may only set" );
+        if( strcmp( package_keys[known].key, "OBJECTID" ) == 0 ) {
+            if( !creating ) return( "an object's ID stays" );
+            if( !own_id( pkg, value, id, ID_MAX ) ) return( "an object ID not the package's own" );
+            has_id = 1;
+            continue;   /* written last, as the Shell made it */
+        }
+        if( strcmp( package_keys[known].key, "SHADOWID" ) == 0 ) {
+            char  target[CCHMAXPATH];
+            ULONG access = 0;
+            if( !creating ) return( "a shadow's object stays" );
+            if( value[0] == '<' ) {
+                if( !own_id( pkg, value, target, sizeof( target ) ) || !owned_by( target, pkg ) )
+                    return( "a shadow of an object not the package's own" );
+            } else if( runs( value ) || DosQueryPathInfo( value, FIL_QUERYFULLNAME, target, sizeof( target ) )
+                       || WrpBusQueryCallerAccess( bus, bus_msg->ulCall, target, &access ) != NO_ERROR
+                       || !( access & WRPBUS_ACCESS_READ ) ) {
+                return( "a shadow of a file the package's grants or data folder do not hold" );
+            }
+            n = snprintf( out + used, SETUP_MAX - used, "SHADOWID=%s;", target );
+            has_link = 1;
+        } else {
+            n = snprintf( out + used, SETUP_MAX - used, "%s=%s;", package_keys[known].key, value );
+        }
+        if( n < 0 || (size_t)n >= SETUP_MAX - used ) return( "the setup string is too long" );
+        used += (size_t)n;
+    }
+    if( creating && !has_link ) return( "a shadow needs SHADOWID" );
+    if( creating && !has_id ) {
+        /* One of its own, the first free. */
+        ULONG k;
+        for( k = 1; k <= PKG_OBJECTS * 2; k++ ) {
+            snprintf( id, ID_MAX, PKG_ID_PREFIX "%s_OBJECT%lu>", pkg, k );
+            if( !WinQueryObject( id ) ) break;
+        }
+    }
+    if( creating ) {
+        n = snprintf( out + used, SETUP_MAX - used, "OBJECTID=%s", id );
+        if( n < 0 || (size_t)n >= SETUP_MAX - used ) return( "the setup string is too long" );
+    }
+    return( NULL );
+}
+
+/* A copy of s for the bus's answer (the caller frees it). */
+static string answer_string( const char *s )
+{
+    string r = SOMMalloc( strlen( s ) + 1 );
+    if( r ) strcpy( r, s );
+    return( r );
+}
+
+/* Refused to package pkg: logged, and Denied. */
+static void refuse( Environment *ev, const char *what, const char *arg, const char *pkg, const char *why )
+{
+    printf( "wpshell: bus %s %s refused to %s: %s\n", what, arg, pkg, why );
+    fflush( stdout );
+    deny( ev, why );
+}
+
+SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Environment *ev, string className, string title,
+                                              string setup, string location, unsigned long flags )
+{
+    const char *pkg = caller_package(), *why = NULL;
+    static char made_setup[SETUP_MAX];
+    char        id[ID_MAX] = "";
+    HOBJECT     h, there;
+    WPObject   *obj;
+    (void)somSelf;
+    if( !pkg ) {
+        /* A program outside packages: as WinCreateObject; its OBJECTID. */
+        const char *at = strstr( setup, "OBJECTID=" );
+        h = WinCreateObject( className, title, setup, location, flags );
+        if( h && ( obj = object( h ) ) ) _wpUnlockObject( obj );
+        if( at ) snprintf( id, sizeof( id ), "%.*s", (int)strcspn( at + 9, ";" ), at + 9 );
+        printf( "wpshell: bus create %s -> %lu\n", className, h );
+        fflush( stdout );
+        return( answer_string( h ? id : "" ) );
+    }
+    if( strcmp( className, "WPShadow" ) != 0 ) why = "a package makes only shadows";
+    else if( strcmp( location, "<WP_DESKTOP>" ) != 0 && strcmp( location, "<WP_TOOLS>" ) != 0 )
+        why = "a package's objects go on the desktop or in Productivity";
+    else if( flags > CO_UPDATEIFEXISTS ) why = "unknown flags";
+    else why = package_setup( pkg, setup, 1, made_setup, id );
+    if( !why && ( there = WinQueryObject( id ) ) != NULLHANDLE && !owned_by( id, pkg ) ) why = "an object ID not the package's own";
+    if( !why && !there && owned_count( pkg ) >= PKG_OBJECTS ) why = "the package keeps 64 objects already";
+    if( why ) {
+        refuse( ev, "create", className, pkg, why );
+        return( answer_string( "" ) );
+    }
+    h = WinCreateObject( className, title, made_setup, location, flags );
+    if( h ) {
+        PrfWriteProfileString( HINI_USERPROFILE, OWNERS_APP, id, (PSZ)pkg );
+        if( ( obj = object( h ) ) ) _wpUnlockObject( obj );
+    }
+    printf( "wpshell: bus create %s %s for %s -> %lu\n", className, id, pkg, h );
+    fflush( stdout );
+    return( answer_string( h ? id : "" ) );
+}
+
+SOM_Scope boolean SOMLINK wrpshl_SetObjectData( org_warpine_Shell *somSelf, Environment *ev, string id, string setup )
+{
+    const char *pkg = caller_package(), *why = NULL;
+    static char made_setup[SETUP_MAX];
+    char        unused[ID_MAX];
+    HOBJECT     h = WinQueryObject( id );
+    WPObject   *obj;
+    BOOL        ok;
+    (void)somSelf;
+    if( pkg ) {
+        if( !may_touch( id, pkg, h ) ) why = "an object not the package's own";
+        else why = package_setup( pkg, setup, 0, made_setup, unused );
+        if( why ) {
+            refuse( ev, "set", id, pkg, why );
+            return( FALSE );
+        }
+        setup = made_setup;
+    }
+    ok = h && WinSetObjectData( h, setup );
+    if( ok && ( obj = object( h ) ) ) _wpUnlockObject( obj );
+    printf( "wpshell: bus set %s -> %lu\n", id, ok );
+    fflush( stdout );
+    return( ok );
+}
+
+SOM_Scope boolean SOMLINK wrpshl_DestroyObject( org_warpine_Shell *somSelf, Environment *ev, string id )
+{
+    const char *pkg = caller_package();
+    HOBJECT     h = WinQueryObject( id );
+    WPObject   *obj;
+    BOOL        ok = FALSE;
+    (void)somSelf;
+    if( pkg && !may_touch( id, pkg, h ) ) {
+        refuse( ev, "destroy", id, pkg, "an object not the package's own" );
+        return( FALSE );
+    }
+    if( h ) {
+        if( ( obj = object( h ) ) != 0 ) {
+            _wpUnlockObject( obj );
+            ok = _wpFree( obj );
+        } else {
+            ok = WinDestroyObject( h );
+        }
+    }
+    if( ok ) PrfWriteProfileString( HINI_USERPROFILE, OWNERS_APP, id, NULL );
+    printf( "wpshell: bus destroy %s -> %lu\n", id, ok );
+    fflush( stdout );
+    return( ok );
+}
+
 SOM_Scope boolean SOMLINK wrpshl_OpenObject( org_warpine_Shell *somSelf, Environment *ev, string id )
 {
     ULONG ok;
     (void)somSelf;
-    if( caller_package() ) {
+    if( caller_package() && !may_touch( id, caller_package(), WinQueryObject( id ) ) ) {
         printf( "wpshell: bus open object %s refused to %s\n", id, caller_package() );
         fflush( stdout );
-        deny( ev, "a package opens no Workplace object" );
+        deny( ev, "a package opens only Workplace objects it made" );
         return( FALSE );
     }
     ok = open_default( WinQueryObject( id ) );
