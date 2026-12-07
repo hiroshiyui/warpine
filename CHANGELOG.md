@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Default attributes** (PMGPI): `GpiSetDefAttrs` / `GpiQueryDefAttrs` (591, 590) set and read a presentation space's attribute defaults by bundle, which `GpiResetPS`, `GpiSetAttrs`' default mask and `GpiQueryAttrs`' default report use; current values at the default follow a new one.
 - **Default arc parameters** (PMGPI): `GpiSetDefArcParams` / `GpiQueryDefArcParams` (570, 567) keep a presentation space's default arc parameters, which `GpiResetPS` restores; current parameters at the default follow a new one. `samples/pm_psdefault_test`.
 - **Line ends and joins** (PMGPI): `GpiSetLineEnd` / `GpiQueryLineEnd` (528, 457) and `GpiSetLineJoin` / `GpiQueryLineJoin` (529, 458), also in `GpiSetAttrs`' line bundle: `GpiStrokePath` and `GpiModifyPath` lines end flat, square or round and join bevelled, round or mitred. A wide line used to have square ends and joins; it now has PM's defaults, flat ends and bevelled joins.
 - **Volume labels can be set**: `DosSetFSInfo` (DOSCALLS.222) level `FSIL_VOLSER` sets a drive's label from a `VOLUMELABEL` (declared in the SDK with `FSINFO`), and CMD.EXE has `LABEL [d:][label]`; at most 11 characters, refused on a read-only drive and in a package's process.

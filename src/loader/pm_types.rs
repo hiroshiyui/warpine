@@ -363,6 +363,9 @@ pub struct PresentationSpace {
     pub arc_params: super::pm_shapes::ArcParams,
     /// Their default (`GpiSetDefArcParams`), which `GpiResetPS` restores.
     pub default_arc: super::pm_shapes::ArcParams,
+    /// Attribute defaults `GpiSetDefAttrs` set (the others are the initial
+    /// ones), which `GpiResetPS` and `GpiSetAttrs`' default mask use.
+    pub default_attrs: Vec<(super::pm_psstate::Attr, super::pm_psstate::Value)>,
     /// Area pattern symbol (`PATSYM_*`, `GpiSetPattern`).
     pub pattern: u32,
     /// Pattern reference point (`GpiSetPatternRefPoint`).
@@ -442,6 +445,7 @@ impl PresentationSpace {
             line_join: 0,
             arc_params: super::pm_shapes::ArcParams::default(),
             default_arc: super::pm_shapes::ArcParams::default(),
+            default_attrs: Vec::new(),
             pattern: super::constants::PATSYM_DEFAULT,
             pattern_ref: (0, 0),
             hdc: 0,

@@ -565,6 +565,8 @@ PMGPI.585     GpiQueryCharStringPosAt
 PMGPI.586     GpiQueryFonts
 PMGPI.587     GpiQueryRegionRects
 PMGPI.588     GpiSetAttrs
+PMGPI.590     GpiQueryDefAttrs
+PMGPI.591     GpiSetDefAttrs
 PMGPI.592     GpiCreateLogColorTable
 PMGPI.593     GpiQueryLogColorTable
 PMGPI.598     GpiCreateBitmap

@@ -5,7 +5,10 @@
  * default changes a current value that is at the default, never one set
  * otherwise, and GpiResetPS restores the defaults, which it keeps.
  *
- *   - GpiSetDefArcParams / GpiQueryDefArcParams.
+ *   - GpiSetDefArcParams / GpiQueryDefArcParams;
+ *   - GpiSetDefAttrs / GpiQueryDefAttrs: the line colour's default, used
+ *     by GpiResetPS and GpiSetAttrs' default mask; an invalid value
+ *     changes nothing.
  *
  * Each check prints "pm_psdefault_test: <name>: ok" or ": FAIL ...", then
  * "pm_psdefault_test: done <passed>/<total>".
@@ -60,6 +63,30 @@ static void arc_checks( HPS hps )
     check( "and keeps it", a.lP, 3 );
 }
 
+static void attr_checks( HPS hps )
+{
+    LINEBUNDLE lb;
+    lb.lColor = CLR_BLUE;
+    check( "GpiSetDefAttrs: the line colour", GpiSetDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb ), TRUE );
+    check( "the current colour at the default follows it", GpiQueryColor( hps ), CLR_BLUE );
+    GpiSetColor( hps, CLR_RED );
+    lb.lColor = CLR_GREEN;
+    GpiSetDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb );
+    check( "a set colour stays", GpiQueryColor( hps ), CLR_RED );
+    lb.lColor = 0;
+    check( "GpiQueryDefAttrs", GpiQueryDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb ) && lb.lColor == CLR_GREEN, TRUE );
+    GpiSetAttrs( hps, PRIM_LINE, LBB_COLOR, LBB_COLOR, &lb );
+    check( "GpiSetAttrs' default mask takes it", GpiQueryColor( hps ), CLR_GREEN );
+    GpiSetColor( hps, CLR_RED );
+    GpiResetPS( hps, GRES_ATTRS );
+    check( "GpiResetPS takes it", GpiQueryColor( hps ), CLR_GREEN );
+    lb.lColor = CLR_PINK;
+    lb.usType = 99;
+    check( "an invalid line type refused", GpiSetDefAttrs( hps, PRIM_LINE, LBB_COLOR | LBB_TYPE, &lb ), FALSE );
+    GpiQueryDefAttrs( hps, PRIM_LINE, LBB_COLOR, &lb );
+    check( "... and the colour's default unchanged", lb.lColor, CLR_GREEN );
+}
+
 int main( void )
 {
     HAB   hab = WinInitialize( 0 );
@@ -72,6 +99,7 @@ int main( void )
            && DosQueryProcAddr( gpi, ORD_GPIQUERYARCPARAMS, NULL, (PFN *)&query_arc ) == 0, TRUE );
     check( "a memory presentation space", hps != NULLHANDLE, TRUE );
     arc_checks( hps );
+    attr_checks( hps );
     GpiDestroyPS( hps );
     DevCloseDC( hdc );
     WinDestroyMsgQueue( hmq );

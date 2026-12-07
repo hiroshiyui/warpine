@@ -1375,6 +1375,8 @@ typedef struct _IMAGEBUNDLE {
 
 LONG    APIENTRY GpiQueryAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs);
 BOOL    APIENTRY GpiSetAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, ULONG flDefMask, PBUNDLE ppbunAttrs);
+BOOL    APIENTRY GpiSetDefAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs);
+BOOL    APIENTRY GpiQueryDefAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs);
 
 /* ── Devices and the spooler's queries ──────────────────────────────── */
 typedef PVOID PDRIVDATA;

@@ -129,7 +129,7 @@ fn defined_bits(prim: u32) -> Option<u32> {
 
 /// One attribute of a bundle that Warpine keeps.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Attr {
+pub enum Attr {
     Color,
     BackColor,
     Mix,
@@ -226,6 +226,14 @@ impl Loader {
             588 => {
                 // GpiSetAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, ULONG flDefMask, PBUNDLE ppbunAttrs) → BOOL
                 self.gpi_set_attrs(tid, arg(4), arg(8), arg(12), arg(16), arg(20))
+            }
+            591 => {
+                // GpiSetDefAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs) → BOOL
+                self.gpi_set_def_attrs(tid, arg(4), arg(8), arg(12), arg(16))
+            }
+            590 => {
+                // GpiQueryDefAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs) → BOOL
+                self.gpi_query_def_attrs(tid, arg(4), arg(8), arg(12), arg(16))
             }
             583 => {
                 // GpiQueryAttrs(HPS hps, LONG lPrimType, ULONG flAttrMask, PBUNDLE ppbunAttrs) → LONG
@@ -356,7 +364,7 @@ impl Loader {
             let Some((attr, off)) = attr_of(prim, bit) else { continue };
             let at = bundle.wrapping_add(off);
             let value = if defaults & bit != 0 {
-                default_value(&fresh, attr)
+                default_of(ps, &fresh, attr)
             } else {
                 match self.read_attr(attr, at) {
                     Some(v) => v,
@@ -371,6 +379,50 @@ impl Loader {
         1
     }
 
+    /// GpiSetDefAttrs: the defaults of `prim`'s attributes in `mask`, read
+    /// and checked as GpiSetAttrs reads them (an invalid one changes
+    /// nothing); a current value at its old default follows the new one
+    /// (the PM Reference: "if this is set to default at the time";
+    /// TODO(unverified): equal to it).
+    fn gpi_set_def_attrs(&self, tid: u32, hps: u32, prim: u32, mask: u32, bundle: u32) -> u32 {
+        let Some(defined) = defined_bits(prim) else { return self.state_fail(tid, PMERR_INV_PRIMITIVE_TYPE) };
+        if mask & !defined != 0 { return self.state_fail(tid, PMERR_UNSUPPORTED_ATTR); }
+        let mut changes: Vec<(Attr, Value)> = Vec::new();
+        for bit in (0..u32::BITS).map(|i| 1u32 << i).filter(|b| mask & b != 0) {
+            let Some((attr, off)) = attr_of(prim, bit) else { continue };
+            let Some(value) = self.read_attr(attr, bundle.wrapping_add(off)) else { return self.state_fail(tid, PMERR_INV_COORDINATE) };
+            if let Err(e) = check_value(attr, value) { return self.state_fail(tid, e); }
+            changes.push((attr, value));
+        }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(ps) = wm.ps_map.get_mut(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
+        let fresh = PresentationSpace::fresh(0, 0, 0, Arc::clone(&ps.sys_colors));
+        for (attr, value) in changes {
+            if current_value(ps, attr) == default_of(ps, &fresh, attr) { apply_value(ps, attr, value); }
+            ps.default_attrs.retain(|(a, _)| *a != attr);
+            ps.default_attrs.push((attr, value));
+        }
+        1
+    }
+
+    /// GpiQueryDefAttrs: the defaults of `prim`'s attributes in `mask`
+    /// into the bundle (only those Warpine keeps are written).
+    fn gpi_query_def_attrs(&self, tid: u32, hps: u32, prim: u32, mask: u32, bundle: u32) -> u32 {
+        let Some(defined) = defined_bits(prim) else { return self.state_fail(tid, PMERR_INV_PRIMITIVE_TYPE) };
+        if mask & !defined != 0 { return self.state_fail(tid, PMERR_UNSUPPORTED_ATTR); }
+        let values: Vec<(Attr, u32, Value)> = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(ps) = wm.ps_map.get(&hps) else { drop(wm); return self.state_fail(tid, PMERR_INV_HPS) };
+            let fresh = PresentationSpace::fresh(0, 0, 0, Arc::clone(&ps.sys_colors));
+            (0..u32::BITS).map(|i| 1u32 << i).filter(|b| mask & b != 0)
+                .filter_map(|bit| attr_of(prim, bit).map(|(attr, off)| (attr, off, default_of(ps, &fresh, attr)))).collect()
+        };
+        for (attr, off, value) in values {
+            if !self.write_attr(attr, bundle.wrapping_add(off), value) { return self.state_fail(tid, PMERR_INV_COORDINATE); }
+        }
+        1
+    }
+
     fn gpi_query_attrs(&self, tid: u32, hps: u32, prim: u32, mask: u32, bundle: u32) -> u32 {
         let alt_error = GPI_ALTERROR as u32;
         let Some(defined) = defined_bits(prim) else { self.pm_error(tid, PMERR_INV_PRIMITIVE_TYPE); return alt_error };
@@ -382,7 +434,7 @@ impl Loader {
             (0..u32::BITS).map(|i| 1u32 << i).filter(|b| mask & b != 0).filter_map(|bit| {
                 let (attr, off) = attr_of(prim, bit)?;
                 let v = current_value(ps, attr);
-                Some((bit, attr, off, v, v == default_value(&fresh, attr)))
+                Some((bit, attr, off, v, v == default_of(ps, &fresh, attr)))
             }).collect()
         };
         // Attributes Warpine does not keep are always at their default.
@@ -419,7 +471,7 @@ impl Loader {
 
 /// An attribute value as a bundle holds it.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
-enum Value {
+pub enum Value {
     One(u32),
     Two(i32, i32),
 }
@@ -451,6 +503,12 @@ fn current_value(ps: &PresentationSpace, attr: Attr) -> Value {
 
 fn default_value(fresh: &PresentationSpace, attr: Attr) -> Value {
     current_value(fresh, attr)
+}
+
+/// The default of `attr` in `ps`: one `GpiSetDefAttrs` set, else the
+/// initial one (`fresh`'s).
+fn default_of(ps: &PresentationSpace, fresh: &PresentationSpace, attr: Attr) -> Value {
+    ps.default_attrs.iter().find(|(a, _)| *a == attr).map_or_else(|| default_value(fresh, attr), |&(_, v)| v)
 }
 
 /// Validate a value as the matching `GpiSet*` call would.
@@ -533,6 +591,8 @@ fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
     // defaults, not that the defaults return to the initial ones).
     ps.default_arc = old.default_arc;
     ps.arc_params = old.default_arc;
+    for &(attr, value) in &old.default_attrs { apply_value(ps, attr, value); }
+    ps.default_attrs = old.default_attrs.clone();
     ps.coords.options = old.coords.options;
     ps.coords.page_size = old.coords.page_size;
     ps.coords.viewport = old.coords.viewport;
@@ -706,6 +766,43 @@ mod tests {
         assert_eq!(gpi(&l, QUERY_CLIP_REGION, &[other]), region);
         gpi(&l, QUERY_CLIP_BOX, &[other, RC]);
         assert_eq!(get_rect(&l, RC), (5, 5, 14, 14), "the other space's clip is unchanged");
+    }
+
+    /// GpiSetDefAttrs / GpiQueryDefAttrs: a current value at the default
+    /// follows a new default, a set one stays; GpiResetPS and GpiSetAttrs'
+    /// default mask use the new default; GpiQueryAttrs reports a value
+    /// equal to it as default; an invalid value changes nothing.
+    #[test]
+    fn default_attributes() {
+        const SET_DEF_ATTRS: u32 = 591;
+        const QUERY_DEF_ATTRS: u32 = 590;
+        let (l, _, hps) = setup();
+        l.guest_write::<i32>(BUN, CLR_BLUE as i32).unwrap();
+        assert_eq!(gpi(&l, SET_DEF_ATTRS, &[hps, PRIM_LINE, LBB_COLOR, BUN]), 1);
+        assert_eq!(gpi(&l, QUERY_COLOR, &[hps]), CLR_BLUE, "the current colour was at the default");
+        assert_eq!(gpi(&l, SET_COLOR, &[hps, CLR_RED]), 1);
+        l.guest_write::<i32>(BUN, CLR_GREEN as i32).unwrap();
+        assert_eq!(gpi(&l, SET_DEF_ATTRS, &[hps, PRIM_LINE, LBB_COLOR, BUN]), 1);
+        assert_eq!(gpi(&l, QUERY_COLOR, &[hps]), CLR_RED, "a set colour stays");
+        l.guest_write::<i32>(BUN, 0).unwrap();
+        assert_eq!(gpi(&l, QUERY_DEF_ATTRS, &[hps, PRIM_LINE, LBB_COLOR, BUN]), 1);
+        assert_eq!(l.guest_read::<i32>(BUN), Some(CLR_GREEN as i32));
+        assert_eq!(gpi(&l, SET_ATTRS, &[hps, PRIM_LINE, LBB_COLOR, LBB_COLOR, 0]), 1);
+        assert_eq!(gpi(&l, QUERY_COLOR, &[hps]), CLR_GREEN, "GpiSetAttrs' default mask: the new default");
+        assert_eq!(gpi(&l, QUERY_ATTRS, &[hps, PRIM_LINE, LBB_COLOR, BUN]), LBB_COLOR, "reported as default");
+        gpi(&l, SET_COLOR, &[hps, CLR_RED]);
+        assert_eq!(gpi(&l, RESET_PS, &[hps, GRES_ATTRS]), 1);
+        assert_eq!(gpi(&l, QUERY_COLOR, &[hps]), CLR_GREEN, "GpiResetPS: the default");
+        // An invalid line type: nothing changes, the colour default neither.
+        const CLR_PINK: i32 = 3;
+        l.guest_write::<i32>(BUN, CLR_PINK).unwrap();
+        l.guest_write::<u16>(BUN + 20, 99).unwrap();
+        assert_eq!(gpi(&l, SET_DEF_ATTRS, &[hps, PRIM_LINE, LBB_COLOR | LBB_TYPE, BUN]), 0);
+        assert_eq!(last_error(&l), PMERR_INV_LINE_TYPE_ATTR);
+        assert_eq!(gpi(&l, QUERY_DEF_ATTRS, &[hps, PRIM_LINE, LBB_COLOR, BUN]), 1);
+        assert_eq!(l.guest_read::<i32>(BUN), Some(CLR_GREEN as i32));
+        assert_eq!(gpi(&l, SET_DEF_ATTRS, &[hps, 99, LBB_COLOR, BUN]), 0);
+        assert_eq!(last_error(&l), PMERR_INV_PRIMITIVE_TYPE);
     }
 
     #[test]
