@@ -1,0 +1,54 @@
+# ADR-0171: Notifications on the host's desktop
+
+- **Status:** Proposed
+- **Date:** 2026-12-07
+- **Amends:** ADR-0166 (`org.warpine.Notifications`, drawn on Warpine's desktop only), ADR-0052 (the desktop protocol gains a message)
+- **Sources:**
+  - freedesktop.org, *Desktop Notifications Specification*, public: <https://specifications.freedesktop.org/notification-spec/latest/> (`org.freedesktop.Notifications`: `Notify`, `GetCapabilities`, `body-markup`, `expire_timeout`, the `urgency` hint).
+  - freedesktop.org, *D-Bus Specification*, public: <https://dbus.freedesktop.org/doc/dbus-specification.html> (the wire format, the `EXTERNAL` authentication, `Hello`, `DBUS_SESSION_BUS_ADDRESS`).
+  - The XDG desktop portal's Notification interface, public, as the alternative weighed: <https://flatpak.github.io/xdg-desktop-portal/docs/doc-org.freedesktop.portal.Notification.html>.
+  - ADR-0052 (the desktop server), ADR-0066 (guests never reach host sockets), ADR-0112 (fuzzing), ADR-0124 (seccomp roles), ADR-0165 (packages), ADR-0166 (the bus and its services).
+
+## Context
+
+`org.warpine.Notifications` (ADR-0166) is the Workplace Shell's: `Notify(title, text)` draws a small titled window at the bottom right of Warpine's desktop for 8 s, at most 8 at once, a package's ID in its title. When Warpine's desktop is one window among the host's, or minimized, nobody sees it. The host's desktop has a notification service of its own, with its own history, do-not-disturb and per-application settings; the TODO "Host drag and drop and portals" asks for notifications through it, with the user's consent.
+
+Three facts shape the choice:
+
+- **Warpine is not sandboxed on the host.** The XDG desktop portal is made for sandboxed (Flatpak) applications; an application outside a sandbox must register itself with the portal and have a `.desktop` file before the portal knows who it is. The freedesktop specification serves any session-bus client, on every major desktop (the portal's own backends use it).
+- **Guests never reach host sockets** (ADR-0066). The Workplace Shell is guest code, so host code must speak to the host's bus.
+- **The host's notification is trusted more** than a window on Warpine's desktop: it can pass for a host application's, and servers with `body-markup` read HTML-like markup, links included.
+
+## Decision
+
+1. **The freedesktop specification, not the portal.** Warpine calls `org.freedesktop.Notifications.Notify` on the session bus: application name `Warpine`, no icon (Warpine's own later), the summary and body, no actions, `expire_timeout` 8000 ms as on Warpine's desktop. The portal is used only once Warpine itself runs in a Flatpak (then `/.flatpak-info` exists), in a later step.
+
+2. **The desktop server speaks to the host.** It is the session's one host-facing process for the display already. A new desktop message (protocol 16) carries a finished notification (summary, body, both UTF-8) from a program to it, and answers whether the host showed it. `WrpShowHostNotification` (WARPINE.29, `os2/warpine.h`) sends it: refused on a confined link (a package's process), so packages reach the host only through `org.warpine.Notifications`, which stamps their ID. With `WARPINE_DESKTOP=local` the same code runs in the program's process. No other process gains a way to the host's bus.
+
+3. **An own minimal D-Bus client** (`src/hostbus/`), not a crate: a Unix socket from `DBUS_SESSION_BUS_ADDRESS` (`unix:path=` and `unix:abstract=`), the `EXTERNAL` authentication, `Hello`, method calls with the few types `Notify` needs (`s`, `u`, `i`, `as`, `a{sv}`), and reading replies and errors (signals later). Little-endian messages only are written; both orders are read. Its message reader gets a fuzz target (`hostbus_message`, ADR-0112). zbus (a large async tree to pin and review) and the `dbus` crate (libdbus through unsafe FFI) are not taken.
+
+4. **The Shell decides, the host shows.** `WPSHELL`'s `Notify` keeps its rules and adds:
+   - a package's ID stays in the summary (`<ID>: title`), the application name is always `Warpine`;
+   - at most 5 notifications in 10 s from one sender (a package by its ID, others together), the rest dropped and logged;
+   - the text from the sender's codepage to UTF-8, each part cut at 255 characters as today;
+   - when the server reports `body-markup`, `&`, `<` and `>` in the body escaped, so no markup or link passes through; the summary is plain text by the specification.
+   The desktop server caps the whole session too (20 in 10 s), for an unconfined program calling `WrpShowHostNotification` itself.
+
+5. **Where they show: `WARPINE_NOTIFICATIONS=auto|host|desktop`.** `auto`, the default, shows a notification on the host when a session bus with a notification server answers (`GetCapabilities`, asked once and kept), else on Warpine's desktop as today; `host` only on the host (none when it fails), `desktop` only on Warpine's. Without a session bus, as on CI and SDL's dummy driver, `auto` keeps today's behaviour. The host's own settings are the user's consent for each application (`Warpine`); the variable turns it off.
+
+6. **Confinement.** The desktop server's Landlock rules and its seccomp role (`DesktopServer`, ADR-0124) are checked for a connection to the bus's socket (a path in `$XDG_RUNTIME_DIR` or an abstract address; the server is not Landlock-scoped); a system call it newly needs is added there with this ADR named. A package's namespace (ADR-0169) is unchanged: it never sees the host's bus.
+
+7. **Steps.**
+   1. The D-Bus client, its fuzz target, and tests against a fake bus on a socket pair (authentication, `Hello`, a call, an error, a reply split across reads).
+   2. The desktop message and `WrpShowHostNotification`, the desktop server calling `Notify`, the session's cap, the fallback answer.
+   3. The Shell's routing, `WARPINE_NOTIFICATIONS`, the per-sender limit and escaping; `ci/check_desktop.sh` checks a notification reaching a real host.
+   4. Later: the portal inside a Flatpak, actions and closing passed back as bus signals, a package's icon.
+   Each with tests and an addendum here.
+
+## Consequences
+
+- **What users gain:** Warpine's and packages' notifications in the host's notification centre, its history and do-not-disturb, also when Warpine's desktop is hidden.
+- **What it costs:** a small D-Bus client to keep, and a parser of host-supplied data to fuzz; the desktop server reaches one more host service.
+- **Security:** a package cannot reach the host's bus, cannot pass for Warpine or a host application (its ID in every summary, the name always `Warpine`), cannot inject markup or links, and cannot flood the host (two rate limits).
+- **Compatibility:** `Notify`'s interface is unchanged; where no host server answers, nothing changes.
+- **Warpine's choices (unverified):** all of it: the specification over the portal, the desktop server as the only reach, the own client, the rate limits (5 per sender, 20 per session, in 10 s), the escaping, the 8 s timeout on the host, `WARPINE_NOTIFICATIONS` and its default, WARPINE.29.
