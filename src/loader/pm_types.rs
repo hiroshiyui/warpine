@@ -2296,7 +2296,9 @@ impl WindowManager {
             self.dirty.remove(&h);
             self.destroying.remove(&h);
             self.hidden_with_owner.remove(&h);
-            for slot in [&mut self.focus_hwnd, &mut self.capture_hwnd, &mut self.pressed_control] {
+            // The active frame too: with no other frame to activate it was
+            // left naming a window that no longer exists.
+            for slot in [&mut self.focus_hwnd, &mut self.focused_hwnd, &mut self.capture_hwnd, &mut self.pressed_control] {
                 if *slot == h { *slot = 0; }
             }
         }

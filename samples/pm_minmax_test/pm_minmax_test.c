@@ -421,6 +421,13 @@ int main( void )
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) )
         WinDispatchMsg( hab, &qmsg );
 
+    /* Destroying the active frame activates the next one, as Alt+Esc
+     * would (the WinDestroyWindow reference); frame C is hidden. */
+    WinSetActiveWindow( HWND_DESKTOP, frame_b );
+    WinDestroyWindow( frame_b );
+    check( "destroying the active frame activates the next",
+           WinQueryActiveWindow( HWND_DESKTOP ) == frame_a, TRUE );
+
     p = append_str( line, "pm_minmax_test: done " );
     p = append_long( p, n_passed );
     p = append_str( p, "/" );
@@ -429,7 +436,6 @@ int main( void )
     write_stdout( line );
 
     WinDestroyWindow( frame_c );
-    WinDestroyWindow( frame_b );
     WinDestroyWindow( frame_a );
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
