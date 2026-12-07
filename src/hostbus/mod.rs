@@ -1,0 +1,350 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// The host's session bus (ADR-0171): a minimal D-Bus client, Warpine's
+// own, for the few calls Warpine makes to the host's desktop, starting
+// with notifications through the freedesktop Desktop Notifications
+// Specification (https://specifications.freedesktop.org/notification-spec/latest/).
+//
+// It connects to `DBUS_SESSION_BUS_ADDRESS` (`unix:path=` or
+// `unix:abstract=`), authenticates with `EXTERNAL` (the D-Bus
+// Specification's "Authentication Protocol": the process's user id, in
+// hex of its decimal digits), says `Hello`, then makes method calls and
+// waits for their replies, skipping signals. Only host code uses it, never
+// on a guest's behalf without Warpine's own checks (ADR-0066).
+
+pub mod message;
+
+use message::{Call, Message, Value, Writer};
+use std::io::{self, Read, Write};
+use std::os::unix::net::UnixStream;
+use std::time::Duration;
+
+/// The environment variable naming the session bus.
+pub const ADDRESS_ENV: &str = "DBUS_SESSION_BUS_ADDRESS";
+/// How long a reply may take.
+pub const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// The longest line of the authentication exchange.
+const MAX_AUTH_LINE: usize = 512;
+
+const DBUS_NAME: &str = "org.freedesktop.DBus";
+const DBUS_PATH: &str = "/org/freedesktop/DBus";
+
+/// The freedesktop notification service.
+pub const NOTIFICATIONS_NAME: &str = "org.freedesktop.Notifications";
+const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
+
+/// A connection to the host's session bus.
+pub struct HostBus {
+    stream: UnixStream,
+    next_serial: u32,
+    /// This connection's unique name, from `Hello`.
+    pub unique: String,
+}
+
+/// The Unix socket addresses of a D-Bus address list, in order:
+/// `(abstract, name)`. Other transports are skipped.
+pub fn unix_addresses(address: &str) -> Vec<(bool, String)> {
+    address.split(';').filter_map(|one| {
+        let rest = one.strip_prefix("unix:")?;
+        rest.split(',').find_map(|kv| {
+            let (k, v) = kv.split_once('=')?;
+            let v = unescape(v)?;
+            match k { "path" => Some((false, v)), "abstract" => Some((true, v)), _ => None }
+        })
+    }).collect()
+}
+
+/// An address value's `%xx` escapes undone.
+fn unescape(v: &str) -> Option<String> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+fn invalid(what: impl Into<String>) -> io::Error { io::Error::new(io::ErrorKind::InvalidData, what.into()) }
+
+impl HostBus {
+    /// Connect to the session bus the environment names.
+    pub fn session() -> io::Result<HostBus> {
+        let address = std::env::var(ADDRESS_ENV).map_err(|_| io::Error::new(io::ErrorKind::NotFound, "no session bus"))?;
+        let mut last = io::Error::new(io::ErrorKind::NotFound, "no Unix address for the session bus");
+        for (is_abstract, name) in unix_addresses(&address) {
+            let stream = if is_abstract {
+                use std::os::linux::net::SocketAddrExt;
+                std::os::unix::net::SocketAddr::from_abstract_name(name.as_bytes()).and_then(|a| UnixStream::connect_addr(&a))
+            } else {
+                UnixStream::connect(&name)
+            };
+            match stream.and_then(HostBus::open) {
+                Ok(bus) => return Ok(bus),
+                Err(e) => last = e,
+            }
+        }
+        Err(last)
+    }
+
+    /// Authenticate on `stream` and say `Hello`.
+    pub fn open(stream: UnixStream) -> io::Result<HostBus> {
+        stream.set_read_timeout(Some(REPLY_TIMEOUT))?;
+        stream.set_write_timeout(Some(REPLY_TIMEOUT))?;
+        let mut bus = HostBus { stream, next_serial: 1, unique: String::new() };
+        // SAFETY: getuid has no preconditions and cannot fail.
+        let uid = unsafe { libc::getuid() };
+        let hex: String = uid.to_string().bytes().map(|b| format!("{b:02x}")).collect();
+        bus.stream.write_all(format!("\0AUTH EXTERNAL {hex}\r\n").as_bytes())?;
+        let line = bus.auth_line()?;
+        if !line.starts_with("OK ") { return Err(invalid(format!("the bus refused the login: {line}"))); }
+        bus.stream.write_all(b"BEGIN\r\n")?;
+        let reply = bus.call(DBUS_NAME, DBUS_PATH, DBUS_NAME, "Hello", "", &[])?;
+        bus.unique = reply.body.first().and_then(Value::as_str).ok_or_else(|| invalid("Hello gave no name"))?.to_string();
+        Ok(bus)
+    }
+
+    /// One line of the authentication exchange, read a byte at a time so
+    /// nothing of the messages after it is taken.
+    fn auth_line(&mut self) -> io::Result<String> {
+        let mut line = Vec::new();
+        let mut byte = [0u8];
+        while !line.ends_with(b"\r\n") {
+            if line.len() >= MAX_AUTH_LINE { return Err(invalid("an authentication line too long")); }
+            self.stream.read_exact(&mut byte)?;
+            line.push(byte[0]);
+        }
+        line.truncate(line.len() - 2);
+        String::from_utf8(line).map_err(|_| invalid("an authentication line that is not text"))
+    }
+
+    /// Read one whole message.
+    fn read_message(&mut self) -> io::Result<Message> {
+        let mut head = [0u8; message::FIXED_HEADER + 4];
+        self.stream.read_exact(&mut head)?;
+        let total = message::message_length(&head).map_err(|e| invalid(e.0))?;
+        let mut buf = head.to_vec();
+        buf.resize(total, 0);
+        self.stream.read_exact(&mut buf[head.len()..])?;
+        message::decode(&buf).map_err(|e| invalid(e.0))
+    }
+
+    /// Call `member` and wait for its reply; an error reply is an `Err`
+    /// naming it. Signals and other messages meanwhile are skipped.
+    pub fn call(&mut self, destination: &str, path: &str, interface: &str, member: &str, signature: &str, body: &[u8])
+                -> io::Result<Message> {
+        let serial = self.next_serial;
+        self.next_serial = self.next_serial.wrapping_add(1).max(1);
+        self.stream.write_all(&Call { serial, destination, path, interface, member, signature, body }.encode())?;
+        loop {
+            let m = self.read_message()?;
+            if m.reply_serial != Some(serial) { continue; }
+            return match m.kind {
+                message::METHOD_RETURN => Ok(m),
+                _ => {
+                    let text = m.body.first().and_then(Value::as_str).unwrap_or("");
+                    Err(io::Error::other(format!("{}: {text}", m.error_name.unwrap_or_default())))
+                }
+            };
+        }
+    }
+
+    /// The notification server's capabilities (`GetCapabilities`), such as
+    /// `body`, `body-markup` or `actions`.
+    pub fn notification_capabilities(&mut self) -> io::Result<Vec<String>> {
+        let reply = self.call(NOTIFICATIONS_NAME, NOTIFICATIONS_PATH, NOTIFICATIONS_NAME, "GetCapabilities", "", &[])?;
+        match reply.body.first() {
+            Some(Value::Array(items)) => Ok(items.iter().filter_map(Value::as_str).map(str::to_string).collect()),
+            _ => Err(invalid("GetCapabilities gave no list")),
+        }
+    }
+
+    /// Show a notification (`Notify`): from application `app`, no icon,
+    /// no actions, normal urgency, for `timeout_ms` (-1: the server's
+    /// choice); the body as given (escape it first where the server reads
+    /// markup, `escape_markup`). The server's id for it.
+    pub fn notify(&mut self, app: &str, summary: &str, body: &str, timeout_ms: i32) -> io::Result<u32> {
+        let mut w = Writer::default();
+        w.string(app);
+        w.u32(0); // replaces_id: a new notification
+        w.string(""); // app_icon
+        w.string(summary);
+        w.string(body);
+        w.array(4, |_| {}); // actions
+        w.array(8, |w| {
+            w.open_struct();
+            w.string("urgency");
+            w.variant("y", |w| w.byte(NORMAL_URGENCY));
+        });
+        w.i32(timeout_ms);
+        let reply = self.call(NOTIFICATIONS_NAME, NOTIFICATIONS_PATH, NOTIFICATIONS_NAME, "Notify", "susssasa{sv}i", &w.buf)?;
+        reply.body.first().and_then(Value::as_u32).ok_or_else(|| invalid("Notify gave no id"))
+    }
+}
+
+/// The specification's normal urgency.
+const NORMAL_URGENCY: u8 = 1;
+
+/// Text for a server that reads markup in a body (`body-markup`): `&`, `<`
+/// and `>` as entities, so no markup or link passes through.
+pub fn escape_markup(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        match c {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// `warpine --host-notification SUMMARY [BODY]`: show one notification
+/// through the host's session bus as Warpine's desktop server would
+/// (ADR-0171), confined as it is, and say what happened. For trying it on
+/// a desktop, and `ci/check_desktop.sh`.
+pub const NOTIFY_SWITCH: &str = "--host-notification";
+
+/// How long a notification shows on the host: as on Warpine's desktop.
+pub const NOTIFY_TIMEOUT_MS: i32 = 8000;
+
+/// The diagnostic's work: 0 when the host showed it.
+pub fn notify_once(summary: &str, body: &str) -> i32 {
+    let shown = HostBus::session().and_then(|mut bus| {
+        let caps = bus.notification_capabilities()?;
+        let body = if caps.iter().any(|c| c == "body-markup") { escape_markup(body) } else { body.to_string() };
+        let id = bus.notify("Warpine", summary, &body, NOTIFY_TIMEOUT_MS)?;
+        Ok((id, caps))
+    });
+    match shown {
+        Ok((id, caps)) => {
+            println!("warpine: notification {id} shown (the server offers {})", caps.join(", "));
+            0
+        }
+        Err(e) => {
+            println!("warpine: no notification shown: {e}");
+            1
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use message::test_reply;
+
+    #[test]
+    fn addresses_name_unix_sockets_in_order() {
+        assert_eq!(unix_addresses("unix:path=/run/user/1000/bus"), vec![(false, "/run/user/1000/bus".to_string())]);
+        assert_eq!(unix_addresses("tcp:host=x,port=1;unix:abstract=/tmp/dbus-a%2cb,guid=00;unix:path=/x"),
+                   vec![(true, "/tmp/dbus-a,b".to_string()), (false, "/x".to_string())]);
+        assert!(unix_addresses("unix:path=%zz").is_empty() && unix_addresses("").is_empty());
+    }
+
+    #[test]
+    fn markup_is_escaped() {
+        assert_eq!(escape_markup("<a href=\"x\">tea & cake</a>"), "&lt;a href=\"x\"&gt;tea &amp; cake&lt;/a&gt;");
+    }
+
+    /// The calls a fake bus expects, by member, and its answer to each
+    /// (given the call's serial).
+    type Answers = Vec<(&'static str, Box<dyn Fn(u32) -> Vec<u8> + Send>)>;
+
+    /// A fake bus on a socket pair: the login, `Hello`, then the calls,
+    /// answered as `answer` says; its replies written a byte at a time
+    /// where `split`.
+    fn fake_bus(answers: Answers, split: bool) -> (UnixStream, std::thread::JoinHandle<Vec<Message>>) {
+        let (ours, theirs) = UnixStream::pair().expect("pair");
+        let server = std::thread::spawn(move || {
+            let mut s = theirs;
+            let mut auth = Vec::new();
+            let mut b = [0u8];
+            while !auth.ends_with(b"\r\n") { s.read_exact(&mut b).unwrap(); auth.push(b[0]); }
+            assert!(auth.starts_with(b"\0AUTH EXTERNAL "), "{auth:?}");
+            s.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n").unwrap();
+            let mut begin = [0u8; 7];
+            s.read_exact(&mut begin).unwrap();
+            assert_eq!(&begin, b"BEGIN\r\n");
+            let mut calls = Vec::new();
+            for (member, answer) in answers {
+                let mut head = [0u8; 16];
+                s.read_exact(&mut head).unwrap();
+                let mut buf = head.to_vec();
+                buf.resize(message::message_length(&head).unwrap(), 0);
+                s.read_exact(&mut buf[16..]).unwrap();
+                let m = message::decode(&buf).unwrap();
+                assert_eq!(m.member.as_deref(), Some(member));
+                // A reply to some other call first, which the client skips.
+                let mut bytes = test_reply(message::METHOD_RETURN, 90, m.serial + 1000, None, "", &[]);
+                bytes.extend(answer(m.serial));
+                if split { for b in bytes { s.write_all(&[b]).unwrap(); } } else { s.write_all(&bytes).unwrap(); }
+                calls.push(m);
+            }
+            calls
+        });
+        (ours, server)
+    }
+
+    fn string_body(s: &str) -> Vec<u8> { let mut w = Writer::default(); w.string(s); w.buf }
+
+    #[test]
+    fn a_notification_goes_through_a_bus() {
+        for split in [false, true] {
+            let answers: Answers = vec![
+                ("Hello", Box::new(|serial| test_reply(message::METHOD_RETURN, 1, serial, None, "s", &string_body(":1.42")))),
+                ("GetCapabilities", Box::new(|serial| {
+                    let mut w = Writer::default();
+                    w.array(4, |w| { w.string("body"); w.string("body-markup"); });
+                    test_reply(message::METHOD_RETURN, 2, serial, None, "as", &w.buf)
+                })),
+                ("Notify", Box::new(|serial| test_reply(message::METHOD_RETURN, 3, serial, None, "u", &7u32.to_le_bytes()))),
+            ];
+            let (ours, server) = fake_bus(answers, split);
+            let mut bus = HostBus::open(ours).expect("open");
+            assert_eq!(bus.unique, ":1.42");
+            assert_eq!(bus.notification_capabilities().expect("caps"), vec!["body", "body-markup"]);
+            assert_eq!(bus.notify("Warpine", "Title", "a &amp; b", 8000).expect("notify"), 7);
+            let calls = server.join().expect("server");
+            let n = &calls[2];
+            assert_eq!((n.destination.as_deref(), n.interface.as_deref(), n.signature.as_str()),
+                       (Some(NOTIFICATIONS_NAME), Some(NOTIFICATIONS_NAME), "susssasa{sv}i"));
+            assert_eq!(n.body[0], Value::Str("Warpine".into()));
+            assert_eq!((n.body[3].as_str(), n.body[4].as_str()), (Some("Title"), Some("a &amp; b")));
+            assert_eq!(n.body[7], Value::I32(8000));
+        }
+    }
+
+    #[test]
+    fn an_error_reply_is_an_error() {
+        let answers: Answers = vec![
+            ("Hello", Box::new(|serial| test_reply(message::METHOD_RETURN, 1, serial, None, "s", &string_body(":1.1")))),
+            ("GetCapabilities", Box::new(|serial| test_reply(message::ERROR, 2, serial, Some("org.freedesktop.DBus.Error.ServiceUnknown"),
+                                                                "s", &string_body("no notifications")))),
+        ];
+        let (ours, server) = fake_bus(answers, false);
+        let mut bus = HostBus::open(ours).expect("open");
+        let e = bus.notification_capabilities().expect_err("refused");
+        assert!(e.to_string().contains("ServiceUnknown: no notifications"), "{e}");
+        server.join().expect("server");
+    }
+
+    #[test]
+    fn a_refused_login_is_an_error() {
+        let (ours, mut theirs) = UnixStream::pair().expect("pair");
+        let t = std::thread::spawn(move || {
+            let mut b = [0u8; 64];
+            let _ = theirs.read(&mut b);
+            theirs.write_all(b"REJECTED EXTERNAL\r\n").unwrap();
+        });
+        assert!(HostBus::open(ours).err().is_some_and(|e| e.to_string().contains("refused the login")));
+        t.join().unwrap();
+    }
+}

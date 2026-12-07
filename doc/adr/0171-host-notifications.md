@@ -1,6 +1,6 @@
 # ADR-0171: Notifications on the host's desktop
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-07)
 - **Date:** 2026-12-07
 - **Amends:** ADR-0166 (`org.warpine.Notifications`, drawn on Warpine's desktop only), ADR-0052 (the desktop protocol gains a message)
 - **Sources:**
@@ -52,3 +52,9 @@ Three facts shape the choice:
 - **Security:** a package cannot reach the host's bus, cannot pass for Warpine or a host application (its ID in every summary, the name always `Warpine`), cannot inject markup or links, and cannot flood the host (two rate limits).
 - **Compatibility:** `Notify`'s interface is unchanged; where no host server answers, nothing changes.
 - **Warpine's choices (unverified):** all of it: the specification over the portal, the desktop server as the only reach, the own client, the rate limits (5 per sender, 20 per session, in 10 s), the escaping, the 8 s timeout on the host, `WARPINE_NOTIFICATIONS` and its default, WARPINE.29.
+
+## Addendum: step 1 (2026-12-07)
+
+The client is `src/hostbus/`: `message.rs` writes little-endian method calls (`Call`, `Writer`) and reads any message the D-Bus Specification allows, in either byte order, as a tree of `Value`s (every type code, variants, dict entries), refusing non-zero padding, strings with NUL or not UTF-8, a boolean neither 0 nor 1, an array overrunning its length, a signature over 255 bytes or nesting deeper than 64, a message over 4 MiB, a call without path or member, a reply without a reply serial and an error without a name. `HostBus` (`mod.rs`) takes the first Unix address of `DBUS_SESSION_BUS_ADDRESS` that connects (`unix:path=`, `unix:abstract=`, `%xx` escapes), logs in with `EXTERNAL`, says `Hello`, and makes calls that wait 5 s for their reply, skipping other messages; `notification_capabilities` and `notify` (`susssasa{sv}i`: no icon, no actions, `urgency` 1), and `escape_markup`. The fuzz target `hostbus_message` reads arbitrary messages and signatures.
+
+Until step 2 gives the desktop server its message, `warpine --host-notification SUMMARY [BODY]` shows one notification, confined as the desktop server is (`Role::DesktopServer`, its Landlock rules), escaping the body where the server reads markup: on a KDE Plasma desktop it was shown, so the desktop server's Landlock rules and seccomp role need nothing new to reach the host's bus (decision 6). Tests: `message.rs` (a call read back as written, a reply in each byte order, malformed messages and signatures refused) and `mod.rs` (addresses, escaping, a notification through a fake bus on a socket pair with its replies whole and a byte at a time, an error reply, a refused login). Warpine's choices (unverified): the limits (4 MiB, depth 64, 5 s), the switch.

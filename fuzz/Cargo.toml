@@ -199,3 +199,9 @@ name = "bus_proto"
 path = "fuzz_targets/bus_proto.rs"
 test = false
 doc = false
+
+[[bin]]
+name = "hostbus_message"
+path = "fuzz_targets/hostbus_message.rs"
+test = false
+doc = false

@@ -261,6 +261,12 @@ zone = "buslaunch"
 label = "Bus launcher: starts the Workplace Shell or the installed package that provides a name, for the broker alone (ADR-0167 step 2)"
 modules = ["bus/launcher.rs"]
 
+[[layer]]
+id = "hostbus"
+zone = "server"
+label = "Host bus client: Warpine's own D-Bus client for the host's session bus, notifications through the freedesktop service (ADR-0171)"
+modules = ["hostbus/mod.rs", "hostbus/message.rs"]
+
 # ── Host system ─────────────────────────────────────────────────────────────
 
 [[external]]
@@ -292,6 +298,11 @@ label = "Child Warpine processes (DosExecPgm, WinStartApp, pipes, signal excepti
 id = "gdb"
 zone = "os"
 label = "GDB (remote protocol over TCP)"
+
+[[external]]
+id = "hostdbus"
+zone = "os"
+label = "The host's session bus (D-Bus) and its notification service"
 
 [[external]]
 id = "systemd"
@@ -503,3 +514,8 @@ label = "the Workplace Shell or a package, as if opened by the user"
 from = "deskserver"
 to = "busbroker"
 label = "org.warpine.Settings signals (ADR-0166 step 4)"
+
+[[flow]]
+from = "hostbus"
+to = "hostdbus"
+label = "Notify, from the desktop server's confinement (ADR-0171)"

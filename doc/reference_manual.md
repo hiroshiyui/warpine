@@ -44,6 +44,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | `<os2_executable>` | Path | Path to an OS/2 LX or NE executable |
 | `--gdb <port>` | u16 | Enable GDB Remote Stub on the given TCP port (loopback). Give it before the executable: everything after the executable's path is the program's own arguments. Any local user can connect to the port while it waits; use it on single-user machines |
 | `--compat` | Flag | Print API compatibility report and exit |
+| `--host-notification SUMMARY [BODY]` | Flag | Show one notification on the host's desktop through its session bus (ADR-0171), confined as the desktop server; prints its id or why not, and exits (0 when shown) |
 | `--inf-toc` | Path | Print an INF / HLP help file's title and table of contents (one panel a line, indented by its heading level, hidden panels marked) and exit; 1 for a file that is not one (ADR-0132) |
 | `--inf-panel` | Path, then a title text or a TOC number | Print the plain text of the panels whose title contains the text (case-insensitive), or of that TOC entry, read as codepage 850, and exit; 1 when none matches (ADR-0132) |
 | `--licenses` | Flag | Print Warpine's licence and the notices and licences of the fonts built into the binary (IBM Plex, GNU Unifont), and exit |

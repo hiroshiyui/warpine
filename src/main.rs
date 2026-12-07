@@ -6,6 +6,7 @@ pub mod api;
 pub mod gui;
 pub mod desktop;
 pub mod bus;
+pub mod hostbus;
 pub mod sandbox;
 pub mod syscall_filter;
 pub mod cgroup;
@@ -309,6 +310,18 @@ fn main() {
             std::process::exit(1);
         };
         std::process::exit(bus::launcher::run(&session, conn));
+    }
+
+    // One notification on the host's desktop (ADR-0171), confined as the
+    // desktop server that will send them: `warpine --host-notification
+    // SUMMARY [BODY]`.
+    if args[1] == hostbus::NOTIFY_SWITCH {
+        let Some(summary) = args.get(2) else {
+            eprintln!("{} needs a summary", hostbus::NOTIFY_SWITCH);
+            std::process::exit(1);
+        };
+        sandbox::confine_process(&[], None, syscall_filter::Role::DesktopServer);
+        std::process::exit(hostbus::notify_once(summary, args.get(3).map_or("", String::as_str)));
     }
 
     // Whether the sandbox works here (ADR-0111): confine as a program with
