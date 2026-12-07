@@ -147,6 +147,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "ipf_bitmap"
+path = "fuzz_targets/ipf_bitmap.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "suballoc_table"
 path = "fuzz_targets/suballoc_table.rs"
 test = false

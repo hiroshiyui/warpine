@@ -36,7 +36,10 @@
 //!   ([`nls_codepage`]).
 //! - Formatted panels (ADR-0146): [`panel_lines`] follows the escape
 //!   sequences `cell.hpp` lists — margins, styles, examples, links, hidden
-//!   text — into [`Line`]s of styled [`Span`]s.
+//!   text — into [`Line`]s of styled [`Span`]s; a bitmap (`:artwork.`,
+//!   escape `0x0E`, or `0x0F` defining a hypergraphic) is a line of its own
+//!   ([`ImageRef`]: its offset from the header's image offset, made
+//!   absolute, read by `ipf_bitmap.rs`).
 //! - Encoded text (`cell.hpp`, `text.cpp`, `link.cpp`): a byte below `0xFA`
 //!   is a word (its local dictionary entry); `0xFA` ends a paragraph, `0xFB`
 //!   centres, `0xFC` toggles automatic spacing (on at each cell's start: a
@@ -123,6 +126,9 @@ pub struct IpfHeader {
     /// The index (`:i1.` / `:i2.`): its entry count and file offset.
     pub index_count: u16,
     pub index_offset: u32,
+    /// Where the bitmaps start (`:artwork.`: offsets in panels count from
+    /// here, `ipf_bitmap.rs`).
+    pub image_offset: u32,
     /// The database title, its bytes up to the first NUL (codepage text).
     pub title: Vec<u8>,
 }
@@ -181,10 +187,13 @@ pub fn parse_header(data: &[u8]) -> Result<IpfHeader, IpfError> {
         dict_size: u32_at(data, 68).unwrap_or(0),
         dict_count: u16_at(data, 72).unwrap_or(0),
         dict_offset: u32_at(data, 74).unwrap_or(0),
+        image_offset: u32_at(data, IMAGE_OFFSET_AT).unwrap_or(0),
         title,
     })
 }
 
+/// The header's image offset (wipfc's `header.hpp`: after the dictionary's).
+const IMAGE_OFFSET_AT: usize = 78;
 /// The header's NLS table offset and size (wipfc's `header.hpp`: after the
 /// image offset and the highest local index).
 const NLS_OFFSET_AT: usize = 83;
@@ -530,6 +539,10 @@ const ESC_END_HIDE: u8 = 0x18;
 const ESC_BEGIN_LINES: u8 = 0x1A;
 const ESC_END_LINES: u8 = 0x1B;
 const ESC_NOTE_MARGIN: u8 = 0x1C;
+/// A bitmap (`:artwork.`): flags, then its `u32` offset from the image
+/// table; a hypergraphic's (`0x0F`) has a subcode before them, 0 defining it.
+const ESC_BITMAP: u8 = 0x0E;
+const ESC_HYPERGRAPHIC: u8 = 0x0F;
 /// `:font.`: an index into the font table (0: the default).
 const ESC_FONT: u8 = 0x19;
 /// A link into another library (`database=`): the database's index, the
@@ -587,7 +600,24 @@ pub struct Span {
 pub struct Line {
     pub indent: u8,
     pub spans: Vec<Span>,
+    /// A bitmap shown on a line of its own (`:artwork.`), instead of text.
+    pub image: Option<ImageRef>,
 }
+
+/// A panel's bitmap (`:artwork.`): its file offset (the header's image
+/// offset plus the panel's) and its `ART_*` flags.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ImageRef {
+    pub offset: u32,
+    pub flags: u8,
+}
+
+/// `:artwork.`'s flags (wipfc's `artwork.hpp`).
+pub const ART_LEFT: u8 = 0x01;
+pub const ART_RIGHT: u8 = 0x02;
+pub const ART_CENTER: u8 = 0x04;
+pub const ART_FIT: u8 = 0x08;
+pub const ART_RUNIN: u8 = 0x10;
 
 /// The most lines decoded of one panel (a bound on hostile files).
 pub const MAX_PANEL_LINES: usize = 65_536;
@@ -597,6 +627,8 @@ pub const MAX_PANEL_LINES: usize = 65_536;
 struct LineBuilder {
     lines: Vec<Line>,
     cur: Line,
+    /// The header's image offset, which bitmaps' offsets count from.
+    image_base: u32,
     margin: u8,
     /// `:nt.`'s margin, until the paragraph ends.
     note_margin: Option<u8>,
@@ -628,9 +660,10 @@ impl LineBuilder {
             while s.text.last() == Some(&b' ') { s.text.pop(); }
         }
         self.cur.spans.retain(|s| !s.text.is_empty());
-        let next = Line { indent: self.note_margin.unwrap_or(self.margin), spans: Vec::new() };
+        let next = Line { image: None, indent: self.note_margin.unwrap_or(self.margin), spans: Vec::new() };
         let done = std::mem::replace(&mut self.cur, next);
-        if (!done.spans.is_empty() || self.lines.last().is_some_and(|l| !l.spans.is_empty())) && self.lines.len() < MAX_PANEL_LINES {
+        let shown = |l: &Line| !l.spans.is_empty() || l.image.is_some();
+        if (shown(&done) || self.lines.last().is_some_and(shown)) && self.lines.len() < MAX_PANEL_LINES {
             self.lines.push(done);
         }
     }
@@ -640,7 +673,15 @@ impl LineBuilder {
         self.end_line();
         self.note_margin = None;
         self.cur.indent = self.margin;
-        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line { indent: 0, spans: Vec::new() }); }
+        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line { image: None, indent: 0, spans: Vec::new() }); }
+    }
+
+    /// A bitmap on a line of its own.
+    fn push_image(&mut self, image: ImageRef) {
+        if !self.cur.spans.is_empty() { self.end_line(); }
+        if self.lines.len() < MAX_PANEL_LINES {
+            self.lines.push(Line { indent: self.cur.indent, spans: Vec::new(), image: Some(image) });
+        }
     }
 
     fn set_margin(&mut self, m: u8, new_line: bool) {
@@ -652,17 +693,17 @@ impl LineBuilder {
 
 /// The formatted lines of TOC entry `entry`'s panel (ADR-0146): margins
 /// (`:lm.`, list items, `:nt.`), styles (`:hp#.`), monospaced examples and
-/// `:lines.` blocks, links and their targets; hidden text (`:hide.`),
-/// images and colours are left out. A word index outside a dictionary is
+/// `:lines.` blocks, links and their targets, bitmaps; hidden text
+/// (`:hide.`) is left out. A word index outside a dictionary is
 /// malformed.
 pub fn panel_lines(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocEntry) -> Result<Vec<Line>, IpfError> {
-    let mut b = LineBuilder::default();
+    let mut b = LineBuilder { image_base: header.image_offset, ..Default::default() };
     for &index in &entry.cells {
         let cell = parse_cell(data, header, index)?;
         format_cell(&cell, dict, &mut b)?;
     }
     b.end_line();
-    while b.lines.last().is_some_and(|l| l.spans.is_empty()) { b.lines.pop(); }
+    while b.lines.last().is_some_and(|l| l.spans.is_empty() && l.image.is_none()) { b.lines.pop(); }
     Ok(b.lines)
 }
 
@@ -718,6 +759,15 @@ fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
     let byte = args.first().copied().unwrap_or(0);
     let word = u16_at(args, 0).unwrap_or(0);
     match ty {
+        ESC_BITMAP | ESC_HYPERGRAPHIC => {
+            // A hypergraphic's definition (subcode 0) carries the same.
+            let args = if ty == ESC_HYPERGRAPHIC {
+                match args.split_first() { Some((0, rest)) => rest, _ => return }
+            } else { args };
+            if let (Some(&flags), Some(offset)) = (args.first(), u32_at(args, 1)) {
+                b.push_image(ImageRef { offset: b.image_base.saturating_add(offset), flags });
+            }
+        }
         // The margin counts columns from 1 (`:lm margin=1` is none; wipfc
         // writes 0 for a list's none too).
         ESC_LEFT_MARGIN | ESC_MARGIN_FIT => b.set_margin(byte.saturating_sub(1), false),
@@ -796,6 +846,25 @@ mod tests {
 
     /// Index entries as wipfc's `index.cpp` writes them: an `:i1.`, an
     /// `:i2.` with a sort key and a synonym, a global `:i1.`.
+    /// `:artwork name='quadrants.bmp' align=center.` between two paragraphs
+    /// (`tests/ipf/artwork.ipf`, compiled by wipfc): a line of its own with
+    /// the bitmap's file offset (the image offset plus the panel's 0) and
+    /// its centring.
+    #[test]
+    fn an_artwork_is_a_line_of_its_own() {
+        let data = include_bytes!("../../tests/ipf/artwork.hlp");
+        let header = parse_header(data).unwrap();
+        let (toc, dict) = (parse_toc(data, &header).unwrap(), parse_dictionary(data, &header).unwrap());
+        let lines = panel_lines(data, &header, &dict, &toc[0]).unwrap();
+        let images: Vec<(usize, ImageRef)> = lines.iter().enumerate().filter_map(|(i, l)| l.image.map(|m| (i, m))).collect();
+        assert_eq!(images.len(), 1, "{lines:?}");
+        let (at, image) = images[0];
+        assert_eq!(image, ImageRef { offset: header.image_offset, flags: ART_CENTER });
+        let text = |r: std::ops::Range<usize>| String::from_utf8(lines_text(&lines[r])).unwrap();
+        assert!(text(0..at).contains("Before the picture.") && text(at + 1..lines.len()).contains("After the picture."));
+        assert!(super::super::ipf_bitmap::read_bitmap(data, image.offset as usize).is_ok());
+    }
+
     #[test]
     fn index_entries_parse() {
         let mut f = file(FLAG_HLP, b"Idx", &[entry(1, &[], None, b"A")]);

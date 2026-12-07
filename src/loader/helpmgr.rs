@@ -472,9 +472,10 @@ impl super::Loader {
         let cp = panel.codepage;
         let caption = super::codepage::cp_decode(&panel.title, cp);
         let fonts = panel.library.as_deref().map(|l| self.help_library_fonts(l)).unwrap_or_default();
+        let images = panel.library.as_deref().map(|l| self.help_library_images(l, &panel.lines)).unwrap_or_default();
         let page = super::pm_helpview::ViewPage {
             title: panel.title.clone(), lines: panel.lines.clone(), codepage: cp, library: panel.library.clone(), top: 0,
-            fonts,
+            fonts, images,
         };
         let shown = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
@@ -749,7 +750,7 @@ impl super::Loader {
             let Ok(toc) = toc else { error = HMERR_INVALID_LIB_FILE; continue };
             if toc.is_empty() { error = HMERR_CONTENT_NOT_FOUND; continue; }
             // Each heading links to its panel.
-            let lines = toc.iter().enumerate().filter(|(_, e)| !e.hidden).map(|(i, e)| ipf::Line {
+            let lines = toc.iter().enumerate().filter(|(_, e)| !e.hidden).map(|(i, e)| ipf::Line { image: None,
                 indent: e.level.saturating_sub(1).saturating_mul(2),
                 spans: vec![ipf::Span { text: e.title.clone(), link: Some(ipf::Link::Panel(i as u16)), ..Default::default() }],
             }).collect();
@@ -791,7 +792,7 @@ fn index_lines(entries: &[&super::ipf_file::IndexEntry], toc: &[super::ipf_file:
         if let Some(t) = toc.get(e.toc as usize).filter(|t| !t.title.eq_ignore_ascii_case(&e.text)) {
             spans.push(Span { text: [b" - ".as_slice(), &t.title].concat(), ..Default::default() });
         }
-        Line { indent: if e.secondary { 2 } else { 0 }, spans }
+        Line { image: None, indent: if e.secondary { 2 } else { 0 }, spans }
     }).collect()
 }
 

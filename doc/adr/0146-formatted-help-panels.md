@@ -67,3 +67,14 @@ All of this is checked by compiling test sources with the pinned wipfc and readi
 - **Scrolling.** The viewer scrolls, hit-tests and selects by pels: the view shows the whole rows that fit from the top one, and its last page is the rows that fill it from the end of the panel. The scroll bar still counts rows.
 - **Not yet: images.** `:artwork.` stays open. wipfc stores the bitmaps in LZW-compressed blocks, so drawing them needs a decompressor of file data, with a fuzz target of its own (ADR-0112).
 
+
+## Addendum: images (2026-12-07)
+
+`:artwork.` is drawn. The format is what wipfc writes (its `bitmap.cpp`, `btmpblk.cpp`, `artwork.cpp`, `cell.hpp`), checked against a library it compiled (`tests/ipf/artwork.ipf` / `.hlp`):
+
+- **In the text:** escape `0x0E` (size 7): a flags byte (`0x01` left, `0x02` right, `0x04` centre, `0x08` fit, `0x10` run-in) and a `u32` offset from the header's image offset (byte 78; the first bitmap is at 0); a hypergraphic's `0x0F` with subcode 0 carries the same after it. `panel_lines` makes it a `Line` of its own (`ImageRef`, the absolute offset and the flags).
+- **The bitmap** (`ipf_bitmap.rs`, its own module so that the fuzz target `ipf_bitmap` reads it alone): `"bM"`, an OS/2 1.x file and info header (width, height, planes 1, 1 / 4 / 8 / 24 bits), a BGR palette for up to 8 bits, the data's size, the block size, then blocks (`u16` size, type 0 raw or 2 LZW, data) holding the rows bottom up, padded to four bytes. LZW: codes 0–255 bytes, 256 clear, 257 end, entries from 258, 9 to 12 bits, most significant bit first, the decoder widening a code before the encoder does. At most 4096 pels a side; every size checked against the file.
+- **Drawn:** the page decodes its bitmaps once (`page_images`, at most 64); a row is the picture's height with 4 pels above and below; left after the margin, centred or right in the text's width, cut at the view's right edge.
+- **Not yet:** `fit` (scaling to the window), run-in pictures beside text, hypergraphic link regions, and the user's own pictures in Warpine's help (`assets/help/` has none).
+
+Tests: `ipf_bitmap` (wipfc's bitmap decodes to the source picture; an LZW round trip through every width and a clear against an encoder written as wipfc's; a paletted picture bottom up; truncated, oversized and junk input), `ipf_file` (the artwork's line and offset), `pm_helpview` (its row's height and the centred blit). Warpine's choices (unverified): the 4096-pel bound, the gaps, 64 pictures a page, a picture that does not decode leaving an empty row.

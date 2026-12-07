@@ -355,9 +355,9 @@
 <text xml:space="preserve" text-anchor="start" x="596.38" y="-1612.03" font-family="Helvetica,sans-Serif" font-weight="bold" font-size="11.00">its TypeCodes (ADR&#45;0128)</text>
 <text xml:space="preserve" text-anchor="start" x="564.5" y="-1603.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pmshapi.rs, loader/profile.rs, loader/profile_text.rs</text>
 <text xml:space="preserve" text-anchor="start" x="554.38" y="-1595.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/helpmgr.rs, loader/pm_helpview.rs, loader/help_table.rs</text>
-<text xml:space="preserve" text-anchor="start" x="554.38" y="-1587.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ipf_file.rs, loader/pm_switch.rs, loader/pmwp_objects.rs</text>
-<text xml:space="preserve" text-anchor="start" x="558.88" y="-1579.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/wps_setup.rs, loader/som.rs, loader/som_dispatch.rs</text>
-<text xml:space="preserve" text-anchor="start" x="622.25" y="-1571.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/som_typecode.rs</text>
+<text xml:space="preserve" text-anchor="start" x="561.5" y="-1587.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/ipf_file.rs, loader/ipf_bitmap.rs, loader/pm_switch.rs</text>
+<text xml:space="preserve" text-anchor="start" x="557.75" y="-1579.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/pmwp_objects.rs, loader/wps_setup.rs, loader/som.rs</text>
+<text xml:space="preserve" text-anchor="start" x="578.75" y="-1571.88" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/som_dispatch.rs, loader/som_typecode.rs</text>
 </g>
 <!-- dispatch&#45;&gt;pmshell -->
 <g id="edge14" class="edge">
