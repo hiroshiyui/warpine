@@ -113,24 +113,27 @@ pub fn plan(policy: &crate::sandbox::Policy, runtime: Option<&Path>, session: Op
 }
 
 /// Run this program again (its own arguments) in the namespaces `plan`
-/// describes, and wait for it: its exit code (128 and the signal's number
-/// for a signal). An error when the namespaces cannot be made. `link`, a
-/// link to the bus the broker made for the package, is passed to it
-/// (`WARPINE_BUS_FD`): inside a network namespace of its own the broker's
-/// abstract address is out of reach.
-/// `started` is told the child's process ID once it runs, before this
-/// waits (the anchor registers its namespace then, step 2).
+/// describes, and wait for it: its status. An error when the namespaces
+/// cannot be made. `link`, a link to the bus the broker made for the
+/// package, is passed to it (`WARPINE_BUS_FD`): inside a network namespace
+/// of its own the broker's abstract address is out of reach.
 /// `package` is the package's file as given on the command line and as an
 /// absolute path: inside, the working directory is not this one's, so the
-/// first argument naming it is passed absolute.
+/// first argument naming it is passed absolute. `setup` adds what the
+/// process inside takes over from this one (its session's state) to the
+/// command, or fails, and nothing runs; `started` is told the child's process ID once it runs (`None`
+/// when it did not start), before this waits for its status (the anchor
+/// settles what `setup` passed and registers its namespace then, step 2).
 pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<std::os::fd::OwnedFd>,
-                  started: impl FnOnce(u32)) -> std::io::Result<i32> {
+                  setup: impl FnOnce(&mut std::process::Command) -> std::io::Result<()>,
+                  started: impl FnOnce(Option<u32>)) -> std::io::Result<std::process::ExitStatus> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::process::{CommandExt, ExitStatusExt};
+    use std::os::unix::process::CommandExt;
     let prepared = prepare(plan);
     let mut args = std::env::args_os();
     let mut cmd = std::process::Command::new(std::env::current_exe()?);
     if let Some(arg0) = args.next() { cmd.arg0(arg0); }
+    setup(&mut cmd)?;
     cmd.args(absolute_package(args, package)).env(INSIDE_ENV, "1").env_remove(crate::bus::client::LINK_FD_ENV);
     let raw = link.as_ref().map(AsRawFd::as_raw_fd);
     if let Some(raw) = raw { cmd.env(crate::bus::client::LINK_FD_ENV, format!("{raw}:{}", std::process::id())); }
@@ -143,11 +146,13 @@ pub fn run_inside(plan: &Plan, package: (&std::ffi::OsStr, &Path), link: Option<
             enter(&prepared)
         });
     }
-    let mut child = cmd.spawn()?;
+    let mut child = match cmd.spawn() {
+        Ok(child) => child,
+        Err(e) => { started(None); return Err(e); }
+    };
     drop(link);
-    started(child.id());
-    let status = child.wait()?;
-    Ok(status.code().unwrap_or_else(|| 128 + status.signal().unwrap_or(0)))
+    started(Some(child.id()));
+    child.wait()
 }
 
 /// `args` with the first one equal to `package.0` replaced by `package.1`.

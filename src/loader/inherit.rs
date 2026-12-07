@@ -356,6 +356,46 @@ pub(crate) fn admit_child(shared: &super::SharedState, cmd: &mut std::process::C
     Ok(Admission { slot, pid, exit, _bus: bus })
 }
 
+/// This OS/2 process run again in a package's namespaces (ADR-0169), by
+/// its anchor: the process inside is this one going on, not a child. It
+/// keeps this process's OS/2 id (`WARPINE_PID`) and takes over its thread
+/// 1's slot in the session's thread accounting (this process keeps a
+/// record of no threads, so the session's directory stays until it ends);
+/// it gets the session's shared arena and semaphores, and reports its whole
+/// exit code here, which this process passes on to its own parent.
+/// `None` when the session has no slot left for it (a race: this process
+/// had just given one back).
+pub(crate) fn admit_self(shared: &super::SharedState, cmd: &mut std::process::Command) -> Option<Admission> {
+    let pid = shared.process_id();
+    let slot = {
+        let mut slots = shared.thread_slots.lock_or_recover();
+        slots.release_thread();
+        match slots.reserve_for(cmd, pid) {
+            Ok(slot) => slot,
+            Err(_) => {
+                warn!("the session's THREADS= limit left no slot for the package's namespace");
+                let _ = slots.acquire_thread();
+                return None;
+            }
+        }
+    };
+    cmd.env(PID_ENV, pid.to_string());
+    match shared.arena.get() {
+        Some(arena) => arena.pass_to(cmd),
+        None => { cmd.env_remove(super::shared_arena::ARENA_FD_ENV); }
+    }
+    match shared.shared_sems.get() {
+        Some(sems) => super::shared_sem::pass_to(sems, cmd),
+        None => { cmd.env_remove(super::shared_sem::SEM_FD_ENV); }
+    }
+    let exit = super::exit_report::ExitPipe::new().ok();
+    match &exit {
+        Some(p) => p.pass_to(cmd),
+        None => { cmd.env_remove(super::exit_report::EXIT_FD_ENV); }
+    }
+    Some(Admission { slot, pid, exit, _bus: None })
+}
+
 /// The child of `adm` started as host process `pid` (`None`: it did not
 /// start): its reserved slot becomes its own, or is given back.
 pub(crate) fn child_started(shared: &super::SharedState, adm: Admission, pid: Option<u32>) {

@@ -73,6 +73,15 @@ pub const SHARED_MEM_TABLE: &str = "shmem";
 pub const SUBALLOC_TABLE: &str = "suballoc";
 /// Session-wide tables removed with the last process.
 const TABLES: [&str; 3] = [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE];
+/// Tables a package's process may not change, kept in a directory beside
+/// the session's (its name and [`GUARDED_SUFFIX`]) that packages are not
+/// granted, as they are the session's directory: the user profile
+/// `PrfReset` chose, whose objects the Workplace Shell, unconfined, opens
+/// and starts (ADR-0169 addendum). Its writers are never packages
+/// (`PrfReset` is refused to them, ADR-0165 addendum).
+const GUARDED_TABLES: [&str; 1] = [super::pmshapi::USER_PROFILE_TABLE];
+/// The end of the name of a session directory's guarded sibling.
+pub const GUARDED_SUFFIX: &str = ".guarded";
 
 /// A process: pid and start time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -265,6 +274,9 @@ impl SessionDir {
 
     pub fn path(&self) -> &PathBuf { &self.path }
 
+    /// The directory beside it holding [`GUARDED_TABLES`].
+    pub fn guarded_path(&self) -> PathBuf { guarded_of(&self.path) }
+
     /// Make (if needed), open and lock the directory: a real directory of
     /// this user, closed to everyone else. A directory removed by another
     /// process while this one waited for the lock is made again.
@@ -312,7 +324,16 @@ pub fn sweep_stale(base: &std::path::Path, own: &std::path::Path, start_time: &S
     let mut removed = 0;
     for entry in entries.take(MAX_SWEPT).flatten() {
         let name = entry.file_name();
-        let Some(creator) = name.to_str().and_then(|n| n.strip_prefix(&prefix)).and_then(parse_u32) else { continue };
+        let Some(rest) = name.to_str().and_then(|n| n.strip_prefix(&prefix)) else { continue };
+        // A guarded sibling whose session directory is gone.
+        if let Some(creator) = rest.strip_suffix(GUARDED_SUFFIX).and_then(parse_u32) {
+            let session = base.join(format!("{prefix}{creator}"));
+            if session != own && std::fs::symlink_metadata(&session).is_err() {
+                remove_guarded(&session);
+            }
+            continue;
+        }
+        let Some(creator) = parse_u32(rest) else { continue };
         let path = entry.path();
         if path == own { continue; }
         if remove_if_stale(&path, creator, start_time) {
@@ -344,7 +365,53 @@ fn remove_if_stale(path: &std::path::Path, creator: u32, start_time: &StartTimeF
     for name in records.iter().map(String::as_str).chain([PID_COUNTER]).chain(TABLES) {
         l.remove(name);
     }
+    remove_guarded(path);
     std::fs::remove_dir(path).is_ok()
+}
+
+/// The guarded sibling of session directory `path`.
+fn guarded_of(path: &std::path::Path) -> PathBuf {
+    let mut p = path.as_os_str().to_owned();
+    p.push(GUARDED_SUFFIX);
+    PathBuf::from(p)
+}
+
+/// Open `path`, a directory of this user closed to everyone else, without
+/// following a link (made first when `create`); `None` when it is missing.
+fn open_private_dir(path: &std::path::Path, create: bool) -> std::io::Result<Option<File>> {
+    if create {
+        match std::fs::DirBuilder::new().mode(0o700).create(path) {
+            Ok(()) => {}
+            Err(e) if e.kind() == ErrorKind::AlreadyExists => {}
+            Err(e) => return Err(e),
+        }
+    }
+    let dir = match OpenOptions::new().read(true).custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW).open(path) {
+        Ok(d) => d,
+        Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let meta = dir.metadata()?;
+    if !meta.is_dir() || meta.uid() != euid() || meta.mode() & 0o077 != 0 {
+        return Err(std::io::Error::other("guarded session directory is not private"));
+    }
+    Ok(Some(dir))
+}
+
+/// Remove the guarded sibling of session directory `path`, with the tables
+/// in it (called under the session directory's lock, when the session
+/// ends). Nothing is touched when there is none, as in a package's process.
+fn remove_guarded(path: &std::path::Path) {
+    let guarded = guarded_of(path);
+    if std::fs::symlink_metadata(&guarded).is_err() { return; }
+    if let Ok(Some(dir)) = open_private_dir(&guarded, false) {
+        for t in GUARDED_TABLES {
+            for name in [t.to_string(), format!("{t}.new")] {
+                let _ = std::fs::remove_file(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()));
+            }
+        }
+    }
+    let _ = std::fs::remove_dir(&guarded);
 }
 
 fn euid() -> u32 {
@@ -619,16 +686,20 @@ impl ThreadSession {
             l.remove(&process_name(self.me.pid));
             // Records of processes that were killed go too (a scan removes
             // them), then — with no live process left — the process-id
-            // counter and the directory. Removing the directory fails,
-            // harmlessly, while live records are there.
+            // counter, the tables and the directory. A process with a
+            // record left (a package's anchor waiting for the process in
+            // its namespaces, ADR-0169) tries none of it: inside, a
+            // package cannot remove the directory from the runtime
+            // directory (its anchor does).
             let _ = self.others(&l);
             if !self.any_record(&l) {
                 l.remove(PID_COUNTER);
                 for t in TABLES {
                     l.remove(t);
                 }
+                remove_guarded(&self.dir.path);
+                let _ = std::fs::remove_dir(&self.dir.path);
             }
-            let _ = std::fs::remove_dir(&self.dir.path);
         }
     }
 
@@ -639,6 +710,17 @@ impl ThreadSession {
             entries.take(MAX_ENTRIES).flatten().any(|e| parse_name(&e.file_name()).is_some())
         })
     }
+}
+
+/// The directory a table is in ([`SessionTables::place`]).
+struct TablePlace {
+    fd: std::os::fd::RawFd,
+    /// The guarded directory, kept open while its files are reached.
+    _dir: Option<File>,
+}
+
+impl TablePlace {
+    fn at(&self, name: &str) -> PathBuf { PathBuf::from(format!("/proc/self/fd/{}/{name}", self.fd)) }
 }
 
 /// The session directory locked for a session-wide table kept beside the
@@ -664,15 +746,17 @@ impl SessionTables<'_> {
     /// something other than a file or a larger file is removed and read as
     /// none).
     pub fn read(&self, name: &str, max: usize) -> std::io::Result<Option<Vec<u8>>> {
+        let Some(place) = self.place(name, false)? else { return Ok(None) };
+        let at = |n: &str| place.at(n);
         let f = match OpenOptions::new().read(true)
-            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(self.l.path(name)) {
+            .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK).open(at(name)) {
             Ok(f) => f,
             Err(e) if e.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(_) => { self.l.remove(name); return Ok(None); }
+            Err(_) => { let _ = std::fs::remove_file(at(name)); return Ok(None); }
         };
         let meta = f.metadata()?;
         if !meta.is_file() || meta.len() > max as u64 {
-            self.l.remove(name);
+            let _ = std::fs::remove_file(at(name));
             return Ok(None);
         }
         let mut buf = Vec::with_capacity(meta.len() as usize);
@@ -683,13 +767,28 @@ impl SessionTables<'_> {
     /// Replace table `name` with `bytes` (written aside, then renamed over
     /// it, so a process killed meanwhile leaves the old table).
     pub fn write(&self, name: &str, bytes: &[u8]) -> std::io::Result<()> {
+        let Some(place) = self.place(name, true)? else {
+            return Err(std::io::Error::other("no guarded session directory"));
+        };
+        let at = |n: &str| place.at(n);
         let aside = format!("{name}.new");
-        self.l.remove(&aside);
+        let _ = std::fs::remove_file(at(&aside));
         let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600)
-            .custom_flags(libc::O_NOFOLLOW).open(self.l.path(&aside))?;
+            .custom_flags(libc::O_NOFOLLOW).open(at(&aside))?;
         f.write_all(bytes)?;
         drop(f);
-        std::fs::rename(self.l.path(&aside), self.l.path(name))
+        std::fs::rename(at(&aside), at(name))
+    }
+
+    /// The directory table `name` is in: the session's own (locked
+    /// already) or, for a guarded table, its sibling, made when `create`;
+    /// `None` when that is missing.
+    fn place(&self, name: &str, create: bool) -> std::io::Result<Option<TablePlace>> {
+        if !GUARDED_TABLES.contains(&name) {
+            return Ok(Some(TablePlace { fd: self.l.dir.as_raw_fd(), _dir: None }));
+        }
+        let Some(dir) = open_private_dir(&self.session.dir.guarded_path(), create)? else { return Ok(None) };
+        Ok(Some(TablePlace { fd: dir.as_raw_fd(), _dir: Some(dir) }))
     }
 
     /// The host process of live session process `os2pid` (its `p-`
@@ -1337,5 +1436,63 @@ mod tests {
         a.leave();
         assert!(a.tables().is_err(), "a leaving process writes no table");
         assert!(!d.path().join("s").exists(), "the table goes with the last process");
+    }
+
+    /// The user profile's table is guarded (ADR-0169 addendum): kept in a
+    /// directory beside the session's, which a package's process is not
+    /// granted as it is the session's, so it cannot point the session's
+    /// programs (the Workplace Shell among them) at a profile of its own.
+    /// It goes with the last process, and a sweep removes one left alone.
+    #[test]
+    fn the_user_profile_table_is_kept_beside_the_session() {
+        let d = tempfile::tempdir().unwrap();
+        let procs = Procs::default();
+        let mut a = procs.session(d.path(), 8, 100).with_os2pid(1);
+        a.join(None).unwrap();
+        let profile = super::super::pmshapi::USER_PROFILE_TABLE;
+        let guarded = d.path().join(format!("s{GUARDED_SUFFIX}"));
+        assert_eq!(a.tables().unwrap().read(profile, 64).unwrap(), None, "none yet, no directory made");
+        assert!(!guarded.exists());
+        a.tables().unwrap().write(profile, b"C:\\X.INI\n").unwrap();
+        assert_eq!(a.tables().unwrap().read(profile, 64).unwrap().as_deref(), Some(&b"C:\\X.INI\n"[..]));
+        assert!(guarded.join(profile).is_file(), "beside the session's directory");
+        assert!(!d.path().join("s").join(profile).exists(), "not in it");
+        assert_eq!(std::fs::metadata(&guarded).unwrap().mode() & 0o777, 0o700);
+        a.leave();
+        assert!(!guarded.exists() && !d.path().join("s").exists(), "both go with the last process");
+        // One left behind, its session gone, is swept; another's whose
+        // session lives is not.
+        let base = tempfile::tempdir().unwrap();
+        let name = |pid: u32| format!("{SESSION_PREFIX}{}-{pid}", euid());
+        for pid in [10, 20] {
+            std::fs::DirBuilder::new().mode(0o700).create(base.path().join(format!("{}{GUARDED_SUFFIX}", name(pid)))).unwrap();
+        }
+        std::fs::write(base.path().join(format!("{}{GUARDED_SUFFIX}", name(10))).join(profile), b"x").unwrap();
+        std::fs::DirBuilder::new().mode(0o700).create(base.path().join(name(20))).unwrap();
+        procs.spawn(20);
+        sweep_stale(base.path(), &base.path().join(name(99)), &procs.f());
+        assert!(!base.path().join(format!("{}{GUARDED_SUFFIX}", name(10))).exists(), "an orphan is swept");
+        assert!(base.path().join(format!("{}{GUARDED_SUFFIX}", name(20))).exists(), "a live session's stays");
+    }
+
+    /// A process leaving while another's record remains (a package's
+    /// anchor, with no threads, waiting for the process inside its
+    /// namespaces) removes only its own record: not the tables, and it
+    /// does not try to remove the directory, which inside a package's
+    /// namespaces it may not.
+    #[test]
+    fn a_process_leaving_before_another_removes_only_its_record() {
+        let d = tempfile::tempdir().unwrap();
+        let procs = Procs::default();
+        let mut anchor = procs.session(d.path(), 8, 100).with_os2pid(1);
+        anchor.join(None).unwrap();
+        anchor.release_thread();
+        let mut inside = procs.session(d.path(), 8, 200).with_os2pid(1);
+        inside.join(None).unwrap();
+        inside.tables().unwrap().write(SHARED_MEM_TABLE, b"t").unwrap();
+        inside.leave();
+        assert_eq!(files(d.path()), vec!["p-100".to_string(), SHARED_MEM_TABLE.to_string()]);
+        anchor.leave();
+        assert!(!d.path().join("s").exists(), "the last one removes it all");
     }
 }

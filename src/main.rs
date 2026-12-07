@@ -916,6 +916,15 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
     // kept for the process's life; so is the desktop server, started
     // here for a PM program (`desktop_link` joins it later).
     let mut granted = granted;
+    // Its session's thread accounting and shared-memory table
+    // (`session_threads.rs`, in the runtime directory): its threads count
+    // there, and its children join it. What a process there can change
+    // (the records, the table of which blocks each process may map) gives
+    // a package no more than its process holds already: it maps the whole
+    // shared arena, the table bounds only what its guest reaches.
+    if let Some(dir) = loader.shared.thread_slots.lock_or_recover().session().map(|s| s.dir_path().to_path_buf()) {
+        granted.push((dir, false));
+    }
     let session = loader.shared.npipes.lock_or_recover().session_dir();
     if let Some(session) = &session {
         granted.push((session.clone(), false));
@@ -981,9 +990,42 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
                 log::warn!("the bus did not take the package's namespace: {outcome:?}");
             }
         };
-        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, register) {
-            Ok(code) => std::process::exit(code),
-            Err(e) => log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id),
+        // The process inside goes on as this OS/2 process, in its session
+        // (its thread slot, shared arena and semaphores), and reports its
+        // whole exit code here.
+        let admitted = std::cell::RefCell::new(None);
+        let host = std::cell::Cell::new(None);
+        let made = std::cell::Cell::new(false);
+        let setup = |cmd: &mut std::process::Command| {
+            let adm = loader::inherit::admit_self(&loader.shared, cmd)
+                .ok_or_else(|| std::io::Error::other("no thread slot for the process inside"))?;
+            made.set(true);
+            *admitted.borrow_mut() = Some(adm);
+            Ok(())
+        };
+        let started = |pid: Option<u32>| {
+            if let Some(adm) = admitted.borrow_mut().take() { loader::inherit::child_started(&loader.shared, adm, pid); }
+            host.set(pid);
+            if let Some(pid) = pid { register(pid); }
+        };
+        match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, setup, started) {
+            Ok(status) => {
+                use std::os::unix::process::ExitStatusExt;
+                let code = match host.get() {
+                    Some(host) => loader.shared.child_exit_code(host, status),
+                    None => status.code().map(|c| c as u32),
+                };
+                loader.shared.leave_thread_session();
+                let code = code.unwrap_or_else(|| 128 + status.signal().unwrap_or(0) as u32);
+                loader::exit_report::report(code);
+                std::process::exit(code as i32);
+            }
+            Err(e) => {
+                // This process runs the package itself: its thread 1, given
+                // to the process inside that did not start, is counted again.
+                if made.get() { let _ = loader.shared.thread_slots.lock_or_recover().acquire_thread(); }
+                log::warn!("{}: no namespaces here ({e}); the package runs without them", package.manifest.id);
+            }
         }
     }
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),

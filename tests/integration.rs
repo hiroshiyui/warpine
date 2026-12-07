@@ -1200,6 +1200,51 @@ fn a_package_in_its_namespaces_sees_only_its_grants() {
     assert_eq!(run_pkg("on", &["child", "exit", "7"]).status.code(), Some(7), "the exit code passes out");
 }
 
+/// shmem_test as a package: its copy, a program of the package, shares
+/// memory with it through the session's shared-memory table, which a
+/// package's process could not reach once its sandbox closed (found by
+/// ci/check_desktop.sh 2026-12-07). Without namespaces and in them, where
+/// the process inside goes on as its anchor's OS/2 process, in its
+/// session; the anchor removes the session's directory at the end.
+#[test]
+fn a_package_shares_memory_with_its_own_programs() {
+    const SAMPLE: &str = "samples/shmem_test/shmem_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, state, run, pkg) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"), dir.path().join("pkg"));
+    for d in [&home, &state, &run, &pkg] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("SHMEM.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nid = \"org.warpine.tests.shmem\"\nname = \"Shm\"\nversion = \"1\"\nprogram = \"SHMEM.EXE\"\n").unwrap();
+    let wap = dir.path().join("SHM.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    for namespaces in ["off", "on"] {
+        let out = Command::new("timeout").arg("60").arg(warpine()).arg(&wap)
+            .env("WARPINE_NAMESPACES", namespaces)
+            .env("WARPINE_HEADLESS", "1")
+            .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "warn")
+            .stdin(Stdio::null())
+            .output().expect("run warpine");
+        let (text, err) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        if namespaces == "on" && err.contains("no namespaces here") {
+            assert!(std::env::var_os("WARPINE_REQUIRE_NAMESPACES").is_none(), "no namespaces here, and they are required:\n{err}");
+            eprintln!("skipping the namespaces' run: no namespaces here");
+            continue;
+        }
+        assert!(!text.contains("FAIL") && text.contains("shmem_test: done 47/47"), "namespaces {namespaces}:\n{text}\n{err}");
+        assert!(!err.contains("cannot be used") && !err.contains("thread accounting"), "namespaces {namespaces}:\n{err}");
+        assert_eq!(out.status.code(), Some(0), "namespaces {namespaces}:\n{text}\n{err}");
+        if namespaces == "on" {
+            let left: Vec<_> = std::fs::read_dir(&run).unwrap().flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned()).filter(|n| n.starts_with("warpine-threads-")).collect();
+            assert!(left.is_empty(), "the anchor removes the session's directory: {left:?}");
+        }
+    }
+}
+
 /// tlm_test: DosAllocThreadLocalMemory / DosFreeThreadLocalMemory
 /// (ADR-0088) — one pointer, each thread's own words behind it under its
 /// own page tables, also for what an API call writes there; 32 words in
