@@ -57,7 +57,8 @@
 //! - A `FRAMECDATA` whose `cb` is less than its size fails
 //!   (`PMERR_PARAMETER_OUT_OF_RANGE`).
 //! - `WinFlashWindow` flashes by drawing the title bar active and inactive
-//!   in turn at the cursor rate (`SV_CURSORRATE`), without a beep.
+//!   in turn at the cursor rate (`SV_CURSORRATE`); its first five
+//!   flashes sound the alarm (`FlashState::take_alarms`, the renderer).
 //! - An `SWP` of `WinSetMultWindowPos` that minimizes, maximizes or
 //!   restores a frame does so without sending `WM_MINMAXFRAME`; any
 //!   invalid window handle fails the call before a window is changed.
