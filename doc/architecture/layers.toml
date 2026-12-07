@@ -264,8 +264,8 @@ modules = ["bus/launcher.rs"]
 [[layer]]
 id = "hostbus"
 zone = "server"
-label = "Host bus client: Warpine's own D-Bus client for the host's session bus, notifications through the freedesktop service (ADR-0171)"
-modules = ["hostbus/mod.rs", "hostbus/message.rs"]
+label = "Host bus client: Warpine's own D-Bus client for the host's session bus, notifications through the freedesktop service and their limits (ADR-0171)"
+modules = ["hostbus/mod.rs", "hostbus/message.rs", "hostbus/notifier.rs"]
 
 # ── Host system ─────────────────────────────────────────────────────────────
 
@@ -514,6 +514,11 @@ label = "the Workplace Shell or a package, as if opened by the user"
 from = "deskserver"
 to = "busbroker"
 label = "org.warpine.Settings signals (ADR-0166 step 4)"
+
+[[flow]]
+from = "deskserver"
+to = "hostbus"
+label = "HostNotify, shown on a worker thread (ADR-0171 step 2)"
 
 [[flow]]
 from = "hostbus"

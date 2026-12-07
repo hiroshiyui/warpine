@@ -48,7 +48,7 @@ _Screenshots captured from uncommitted changes on top of `b931378` on 2026-12-04
 
 ## Key features
 
-- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; API calls trap through `INT 3` thunks into Rust — 1104 entry points in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP sockets, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and Warpine's own WARPINE.DLL (`warpine --compat` lists them). DLLs load at start and through `DosLoadModule`; 16-bit OS/2 1.x programs run in every memory model with their DLLs and subsystems.
+- **Execution:** LX and NE loaders; programs run at ring 3 on KVM vCPUs, one host thread per OS/2 thread; API calls trap through `INT 3` thunks into Rust — 1105 entry points in DOSCALLS, PMWIN, PMGPI, VIO / KBD / MOU, NLS, MSG, MMPM/2, UCONV, TCP/IP sockets, PMSHAPI, HELPMGR, PMSPL, PMCTLS, PMDRAG, SOM, REXX, PMWP and Warpine's own WARPINE.DLL (`warpine --compat` lists them). DLLs load at start and through `DosLoadModule`; 16-bit OS/2 1.x programs run in every memory model with their DLLs and subsystems.
 - **Control Program:** memory (with `PAG_*` page states and shared memory between a session's processes), threads, semaphores, pipes, queues, exceptions, processes (`DosExecPgm`, `WinStartApp`, `CONFIG.SYS` statements), NLS and dates past 2038 (a session clock; 64-bit `WrpTime64` calls).
 - **Presentation Manager:** windows and messages, GPI (paths, regions, transforms, bitmaps, raster operations), the built-in controls (entry fields, MLEs, list boxes, combination boxes, spin buttons, sliders, value sets, containers, notebooks), menus with cascades, dialogs, the standard file and font dialogs, drag and drop, presentation parameters, hooks, the clipboard and DDE. Every PM program of a session shares one desktop, run by a desktop server, with Warp 4-style controls in OS/2 Warp 3's colours, KDE's Breeze icons and pointers and IBM Plex text.
 - **Text mode:** VIO, KBD and MOU, in a window on the PM desktop, full screen or in the host terminal; a built-in `CMD.EXE` with OS/2's syntax, batch files and REXX scripts (Warpine's own REXX interpreter, embeddable through `RexxStart`).
@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3047 unit tests and 328 integration tests (these need /dev/kvm)
+cargo test                                  # 3053 unit tests and 329 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -171,6 +171,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 - [Keyboard Scan Codes](https://www.stanislavs.org/helppc/scan_codes.html) (HelpPC) and [XTerm Control Sequences](https://invisible-island.net/xterm/ctlseqs/ctlseqs.html) — a terminal's keys as PC key codes.
 - [ArcaOS kernel errata](https://www.arcanoae.com/wiki/arcaos/kernel-errata/) (Arca Noae) — `THREADS=`'s range.
 - PKWARE's [ZIP file format specification](https://pkware.cachefly.net/webdocs/casestudies/APPNOTE.TXT) (APPNOTE.TXT) and [TOML 1.0](https://toml.io/en/v1.0.0) — the `.WAP` package's ZIP subset and its manifest, `WAP.TOML` (ADR-0165); [RFC 8032](https://www.rfc-editor.org/rfc/rfc8032) (Ed25519) and [FIPS 180-4](https://csrc.nist.gov/pubs/fips/180-4/upd1/final) (SHA-256) — its signatures, `WAP.SIG`, through the `ed25519-dalek` and `sha2` crates.
+- freedesktop.org's [Desktop Notifications Specification](https://specifications.freedesktop.org/notification-spec/latest/) and [D-Bus Specification](https://dbus.freedesktop.org/doc/dbus-specification.html) — notifications on the host's desktop through Warpine's own D-Bus client (ADR-0171).
 
 ### Related projects
 

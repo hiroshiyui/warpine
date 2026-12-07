@@ -151,6 +151,17 @@ APIRET APIENTRY WrpBusFreeAny(struct any *p);
 #define WRPBUS_ACCESS_WRITE 0x0002
 APIRET APIENTRY WrpBusQueryCallerAccess(HBUS hbus, ULONG ulCall, PCSZ pszPath, PULONG pflAccess);
 
+/* A notification on the host's desktop (ADR-0171), from "Warpine", shown
+ * for 8 s: its summary and body (NULL for none) in the process codepage,
+ * each cut at 255 characters. Shown by the desktop server, or with
+ * WARPINE_DESKTOP=local by the program itself. NO_ERROR when the host
+ * showed it; ERROR_ACCESS_DENIED in a package's process (packages use the
+ * Workplace Shell's org.warpine.Notifications); ERROR_INVALID_PARAMETER
+ * for a NULL or empty summary; ERROR_BUSY past 20 notifications in 10 s
+ * in the session; ERROR_NOT_SUPPORTED when the host has no notification
+ * service or the program has no PM desktop. */
+APIRET APIENTRY WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody);
+
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the
  * handler was called for: its arguments are the report record, the

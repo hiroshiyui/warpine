@@ -29,6 +29,10 @@ use super::MutexExt;
 use super::clock::{self, LocalTime};
 use super::constants::*;
 
+/// The longest text `WrpShowHostNotification` reads, in bytes, before
+/// cutting it to 255 characters.
+const MAX_NOTIFICATION_BYTES: usize = 4095;
+
 /// The years the conversions accept.
 pub const WRP_MIN_YEAR: i32 = 1;
 pub const WRP_MAX_YEAR: i32 = 9999;
@@ -240,6 +244,34 @@ impl super::Loader {
         if text.len() + 1 > cb as usize { return ERROR_BUFFER_OVERFLOW; }
         if self.guest_write_bytes(p_out, format!("{text}\0").as_bytes()).is_none() { return ERROR_INVALID_PARAMETER; }
         NO_ERROR
+    }
+
+    /// `WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody)`
+    /// (WARPINE.29, ADR-0171 step 2): show a notification on the host's
+    /// desktop, from "Warpine", for 8 s; each text in the process codepage,
+    /// cut at 255 characters, `pszBody` may be NULL. Through the desktop
+    /// server, or from this process with `WARPINE_DESKTOP=local`.
+    /// `ERROR_ACCESS_DENIED` in a package's process (packages notify
+    /// through `org.warpine.Notifications`, which names them),
+    /// `ERROR_INVALID_PARAMETER` for a NULL, empty or unreadable summary,
+    /// `ERROR_BUSY` past the session's 20 in 10 s, `ERROR_NOT_SUPPORTED`
+    /// when the host has no notification service, it failed, or the
+    /// program has no desktop (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
+        use crate::hostbus::notifier;
+        if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
+        let cp = self.process_codepage();
+        let text = |psz: u32| self.guest_cstr(psz, MAX_NOTIFICATION_BYTES)
+            .map(|b| notifier::fit(&super::codepage::cp_decode(&b, cp)));
+        let Some(summary) = text(psz_summary).filter(|s| !s.is_empty()) else { return ERROR_INVALID_PARAMETER };
+        let body = if psz_body == 0 { String::new() } else {
+            match text(psz_body) { Some(b) => b, None => return ERROR_INVALID_PARAMETER }
+        };
+        if let Some(link) = self.shared.desktop_link.get() {
+            return link.host_notify(summary, body).unwrap_or(ERROR_NOT_SUPPORTED);
+        }
+        if crate::desktop::client::server_wanted() { return ERROR_NOT_SUPPORTED; }
+        notifier::show_here(&summary, &body)
     }
 
     /// `WrpTime64` (WARPINE.1).

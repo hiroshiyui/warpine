@@ -14,8 +14,11 @@
 /// Protocol version, checked in `Hello` / `Welcome` (11, with
 /// `Item::rounded`, was the dropped modern theme's, ADR-0157; 14 added
 /// `Welcome::frame_ns`, ADR-0052 addendum; 15 the session's scales,
-/// ADR-0159).
-pub const PROTOCOL_VERSION: u32 = 15;
+/// ADR-0159; 16 `HostNotify`, ADR-0171).
+pub const PROTOCOL_VERSION: u32 = 16;
+/// Longest summary or body of a notification on the host's desktop, in
+/// bytes (255 characters of UTF-8, ADR-0171).
+pub const MAX_NOTIFICATION_TEXT: usize = 1024;
 /// Largest packet either side sends or accepts.
 pub const MAX_MESSAGE: usize = 128 * 1024;
 /// Most items (frame pictures and pull-downs) in one `Update`.
@@ -228,6 +231,11 @@ pub enum WinCall {
     StrDelete { handle: u32 },
     /// Answered with `Text`.
     StrName { handle: u32 },
+    // ── The host's desktop (ADR-0171) ──
+    /// Show a notification on the host's desktop, at [`SERVER_ADDRESS`]:
+    /// answered with `Value`, an OS/2 return code (`NO_ERROR` when the
+    /// host showed it). Each text at most [`MAX_NOTIFICATION_TEXT`] bytes.
+    HostNotify { summary: String, body: String },
 }
 
 /// A switch-list entry (`SWCNTRL`) as the session keeps it: the title as
@@ -519,6 +527,11 @@ impl Writer {
             WinCall::StrAdd { text } => { self.u8(tag::CALL_STR_ADD); self.text_max(text, MAX_STR_TEXT); }
             WinCall::StrDelete { handle } => { self.u8(tag::CALL_STR_DELETE); self.u32(*handle); }
             WinCall::StrName { handle } => { self.u8(tag::CALL_STR_NAME); self.u32(*handle); }
+            WinCall::HostNotify { summary, body } => {
+                self.u8(tag::CALL_HOST_NOTIFY);
+                self.text_max(summary, MAX_NOTIFICATION_TEXT);
+                self.text_max(body, MAX_NOTIFICATION_TEXT);
+            }
         }
     }
     fn reply(&mut self, r: &WinReply) {
@@ -669,6 +682,10 @@ impl<'a> Reader<'a> {
             tag::CALL_STR_ADD => WinCall::StrAdd { text: self.text_max(MAX_STR_TEXT)? },
             tag::CALL_STR_DELETE => WinCall::StrDelete { handle: self.u32()? },
             tag::CALL_STR_NAME => WinCall::StrName { handle: self.u32()? },
+            tag::CALL_HOST_NOTIFY => WinCall::HostNotify {
+                summary: self.text_max(MAX_NOTIFICATION_TEXT)?,
+                body: self.text_max(MAX_NOTIFICATION_TEXT)?,
+            },
             _ => return Err(DecodeError::BadValue),
         })
     }
@@ -778,6 +795,7 @@ mod tag {
     pub const CALL_STR_ADD: u8 = 43;
     pub const CALL_STR_DELETE: u8 = 44;
     pub const CALL_STR_NAME: u8 = 45;
+    pub const CALL_HOST_NOTIFY: u8 = 46;
 
     pub const REPLY_FAILED: u8 = 0;
     pub const REPLY_VALUE: u8 = 1;
@@ -1086,6 +1104,7 @@ mod tests {
             ClientMsg::Call { id: 29, hwnd: SERVER_ADDRESS, call: WinCall::StrAdd { text: "<DRM_OS2FILE,DRF_TEXT>".into() } },
             ClientMsg::Call { id: 30, hwnd: SERVER_ADDRESS, call: WinCall::StrDelete { handle: 3 } },
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
+            ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into() } },
             ClientMsg::Answer { id: 7, reply: WinReply::Failed },
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },

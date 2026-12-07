@@ -36,7 +36,7 @@ digraph warpine {
   subgraph cluster_server {
     label="Desktop server process (one per session, ADR-0052)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
     deskserver [label=<<B>Desktop server: one SDL desktop per<BR/>session, stacking, activation, input<BR/>in order, window calls across<BR/>programs, the session's shell<BR/>services and drag strings<BR/>(ADR-0052–0057)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">gui/desktop_server.rs, desktop/model.rs, desktop/calls.rs</FONT><BR/><FONT POINT-SIZE="8" COLOR="#37474f">desktop/services.rs, desktop/shutdown.rs</FONT>>, fillcolor="#e0e0e0"];
-    hostbus [label=<<B>Host bus client: Warpine's own D-Bus<BR/>client for the host's session bus,<BR/>notifications through the<BR/>freedesktop service (ADR-0171)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">hostbus/mod.rs, hostbus/message.rs</FONT>>, fillcolor="#e0e0e0"];
+    hostbus [label=<<B>Host bus client: Warpine's own D-Bus<BR/>client for the host's session bus,<BR/>notifications through the<BR/>freedesktop service and their limits<BR/>(ADR-0171)</B><BR/><FONT POINT-SIZE="8" COLOR="#37474f">hostbus/mod.rs, hostbus/message.rs, hostbus/notifier.rs</FONT>>, fillcolor="#e0e0e0"];
   }
   subgraph cluster_busserver {
     label="Message bus process (one per session, ADR-0166)"; style="rounded,filled"; fillcolor="#f5f5f5"; color="#90a4ae";
@@ -108,5 +108,6 @@ digraph warpine {
   busbroker -> buslauncher [label="Start a provider, over their private socket pair"];
   buslauncher -> children [label="the Workplace Shell or a package, as if opened by the user"];
   deskserver -> busbroker [label="org.warpine.Settings signals (ADR-0166 step 4)"];
+  deskserver -> hostbus [label="HostNotify, shown on a worker thread (ADR-0171 step 2)"];
   hostbus -> hostdbus [label="Notify, from the desktop server's confinement (ADR-0171)"];
 }

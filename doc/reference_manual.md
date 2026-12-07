@@ -1149,6 +1149,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 26 | `WrpBusSetWindow(HBUS, HWND hwnd)` | post `WM_WRPBUS` (0x0FB0, `mp1` the handle) to the window whenever a call or signal arrives |
 | 27 | `WrpBusFreeAny(any *p)` | free a value the bus filled in (its `SOMMalloc` blocks and TypeCode) |
 | 28 | `WrpBusQueryCallerAccess(HBUS, ULONG ulCall, PCSZ pszPath, PULONG pflAccess)` | for a program outside packages serving call `ulCall` it has not answered (ADR-0167 step 3): what the call's caller may do with file `pszPath`, `WRPBUS_ACCESS_READ` (1) and `WRPBUS_ACCESS_WRITE` (2). A caller outside packages may do both; a package what its data folder and its manifest's `read` / `write` grants allow, compared by their real host names (links followed), never in `C:\WARPINE` beyond its data folder and only reading in `C:\OS2` and `CONFIG.SYS`; 0 for a file that does not exist. `ERROR_ACCESS_DENIED` to a package (it learns no other package's folders), `ERROR_INVALID_PARAMETER` for a call not the program's to answer or a NULL `pflAccess`. The Workplace Shell's `OpenFile` asks it |
+| 29 | `WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody)` | show a notification on the host's desktop (ADR-0171) from "Warpine" for 8 s, its texts in the process codepage cut at 255 characters (`pszBody` may be NULL), through the session's desktop server, or from the program itself with `WARPINE_DESKTOP=local`; the body's `&`, `<` and `>` escaped when the host's service reads markup. `NO_ERROR` when the host showed it; `ERROR_ACCESS_DENIED` in a package's process (packages notify through `org.warpine.Notifications`); `ERROR_INVALID_PARAMETER` for a NULL or empty summary; `ERROR_BUSY` past 20 in 10 s in the session; `ERROR_NOT_SUPPORTED` without a host notification service or a PM desktop. Sample: `host_notify_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
 
@@ -1421,7 +1422,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 28 | 0 | 28 |
+| WARPINE (Warpine's own extensions) | registry | 29 | 0 | 29 |
 | PMDRAG (drag and drop) | registry | 38 | 0 | 38 |
 | SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1429,7 +1430,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1081** | **23** | **1104** |
+| **Total** | | **1082** | **23** | **1105** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

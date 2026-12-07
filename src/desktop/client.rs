@@ -49,6 +49,10 @@ const START_POLL: Duration = Duration::from_millis(10);
 /// How long a call on another program's window waits for its answer
 /// (Warpine's choice, as `INPUT_STALL`).
 pub const CALL_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long a program waits for the host to show a notification: the
+/// server's connection, the capabilities and the notification each wait
+/// up to `hostbus::REPLY_TIMEOUT` (TODO(unverified): Warpine's own).
+pub const HOST_NOTIFY_TIMEOUT: Duration = Duration::from_secs(16);
 
 /// Answers the calls other programs make on this program's windows.
 pub trait Responder: Send + Sync {
@@ -172,6 +176,9 @@ pub fn call_allowed_when_confined(call: &WinCall) -> bool {
     match call {
         WinCall::Send { msg, .. } | WinCall::Post { msg, .. } | WinCall::Broadcast { msg, .. } => is_dde_message(*msg),
         WinCall::Drag { .. } | WinCall::SetText { .. } | WinCall::Show { .. } | WinCall::Activate => false,
+        // A package reaches the host's desktop only through the Workplace
+        // Shell, which names it (ADR-0171).
+        WinCall::HostNotify { .. } => false,
         WinCall::SetPos { fl, .. } => fl & STATE == 0,
         _ => true,
     }
@@ -360,16 +367,27 @@ impl DesktopLink {
                 None => return None,
             }
         }
-        let reply = self.call_unchecked(hwnd, call)?;
+        let reply = self.call_unchecked(hwnd, call, CALL_TIMEOUT)?;
         if let (Some(((kind, _), true)), WinReply::Value(h)) = (name, &reply) {
             *self.own_names.lock_or_recover().entry((kind, *h)).or_default() += 1;
         }
         Some(reply)
     }
 
-    fn call_unchecked(&self, hwnd: u32, call: WinCall) -> Option<WinReply> {
+    /// Show a notification on the host's desktop through the server
+    /// (ADR-0171): its return code, `None` when the link is lost, the
+    /// call refused (a confined program) or no answer came within
+    /// [`HOST_NOTIFY_TIMEOUT`].
+    pub fn host_notify(&self, summary: String, body: String) -> Option<u32> {
+        match self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::HostNotify { summary, body }, HOST_NOTIFY_TIMEOUT)? {
+            WinReply::Value(rc) => Some(rc),
+            _ => None,
+        }
+    }
+
+    fn call_unchecked(&self, hwnd: u32, call: WinCall, timeout: Duration) -> Option<WinReply> {
         let id = self.begin_call(hwnd, call, None)?;
-        let deadline = Instant::now() + CALL_TIMEOUT;
+        let deadline = Instant::now() + timeout;
         loop {
             let now = Instant::now();
             match self.wait_call(id, deadline.saturating_duration_since(now)) {
@@ -524,6 +542,8 @@ mod tests {
         assert!(call_allowed_when_confined(&pos(SWP_MOVE | SWP_SIZE)));
         assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children)
                 && call_allowed_when_confined(&WinCall::DragTarget { x: 0, y: 0 }));
+        // A package reaches the host's desktop only through the Shell (ADR-0171).
+        assert!(!call_allowed_when_confined(&WinCall::HostNotify { summary: "s".into(), body: String::new() }));
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let (p, _) = server.recv().unwrap().unwrap();

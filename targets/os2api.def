@@ -898,6 +898,7 @@ WARPINE.25    WrpBusReplyError          # NOTE: Warpine extension: the system me
 WARPINE.26    WrpBusSetWindow           # NOTE: Warpine extension: the system message bus (ADR-0166)
 WARPINE.27    WrpBusFreeAny             # NOTE: Warpine extension: the system message bus (ADR-0166)
 WARPINE.28    WrpBusQueryCallerAccess   # NOTE: Warpine extension: a caller's grants on the bus (ADR-0167 step 3)
+WARPINE.29    WrpShowHostNotification   # NOTE: Warpine extension: a notification on the host's desktop (ADR-0171)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

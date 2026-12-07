@@ -13,6 +13,7 @@
 // on a guest's behalf without Warpine's own checks (ADR-0066).
 
 pub mod message;
+pub mod notifier;
 
 use message::{Call, Message, Value, Writer};
 use std::io::{self, Read, Write};

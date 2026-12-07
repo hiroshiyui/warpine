@@ -129,6 +129,9 @@ enum Incoming {
     /// The reader ended. Its slot is free again only after this, so a new
     /// client never takes a slot an old reader still reports for.
     Gone { slot: u32 },
+    /// The host's notification service answered client `slot`'s
+    /// `HostNotify` call `id` with return code `rc` (ADR-0171).
+    Notified { slot: u32, id: u32, rc: u32 },
 }
 
 /// How many of one client's messages wait for the main thread: its reader
@@ -308,6 +311,12 @@ struct Server {
     /// (ADR-0166 step 4), made when a setting first changes while a
     /// broker runs.
     settings_bus: Option<std::sync::Arc<crate::bus::client::BusLink>>,
+    /// Where the notifications worker reports (ADR-0171).
+    tx: Sender<Incoming>,
+    /// Shows notifications on the host's desktop, started at the first.
+    notifier: Option<crate::hostbus::notifier::Notifier<(u32, u32)>>,
+    /// The `HostNotify` calls it has not answered: (slot, call id).
+    notifying: HashSet<(u32, u32)>,
     script: Option<GuiScript>,
     /// Scripted input due while a dump waits.
     script_backlog: VecDeque<gui_script::Input>,
@@ -386,7 +395,7 @@ impl Server {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let slots = Arc::new(Mutex::new(BTreeSet::new()));
-        spawn_acceptor(listener.clone(), tx, slots, wake.clone())?;
+        spawn_acceptor(listener.clone(), tx.clone(), slots, wake.clone())?;
         let script = GuiScript::from_env();
         if script.is_some() {
             info!("[desktop] GUI script active: host mouse and keyboard input is ignored");
@@ -404,7 +413,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), sys_colors: Default::default(), settings_bus: None, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -651,6 +660,12 @@ impl Server {
             // review 2026-12-04: freeing it here again took it from a new
             // client that had got it meanwhile).
             Incoming::Gone { slot } => self.remove_client(slot),
+            Incoming::Notified { slot, id, rc } => {
+                if self.notifying.remove(&(slot, id))
+                    && let Some(c) = self.clients.get(&slot) {
+                    c.send(&ServerMsg::Answered { id, reply: WinReply::Value(rc) });
+                }
+            }
             Incoming::Message { slot, msg, fd, credit } => {
                 credit.give();
                 if !self.clients.contains_key(&slot) { return; }
@@ -762,6 +777,13 @@ impl Server {
                 let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
                 self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
             }
+            ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { summary, body } } if hwnd == SERVER_ADDRESS => {
+                // Answered when the host has (ADR-0171).
+                if let Err(rc) = self.host_notify(slot, id, summary, body)
+                    && let Some(c) = self.clients.get(&slot) {
+                    c.send(&ServerMsg::Answered { id, reply: WinReply::Value(rc) });
+                }
+            }
             ClientMsg::Call { id, hwnd, call } if hwnd == SERVER_ADDRESS => {
                 // About the session: answered here (calls.rs).
                 let reply = match call {
@@ -831,6 +853,32 @@ impl Server {
         }
     }
 
+    /// Show client `slot`'s notification (its call `id`) on the host's
+    /// desktop (ADR-0171): on the worker, so that the main loop never
+    /// waits on the host's bus; `Err` with the return code when it is
+    /// refused at once (the session's limit).
+    fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String) -> Result<(), u32> {
+        use crate::hostbus::notifier::{HostNotifications, Notifier};
+        if self.notifier.is_none() {
+            let (tx, wake) = (self.tx.clone(), self.wake.clone());
+            let notifier = Notifier::spawn(HostNotifications::session(), move |(slot, id), rc| {
+                let _ = tx.send(Incoming::Notified { slot, id, rc });
+                wake.wake();
+            });
+            match notifier {
+                Ok(n) => self.notifier = Some(n),
+                Err(e) => {
+                    warn!("[desktop] cannot start the host notifications' worker: {e}");
+                    return Err(crate::loader::constants::ERROR_NOT_SUPPORTED);
+                }
+            }
+        }
+        let n = self.notifier.as_mut().expect("started above");
+        n.submit((slot, id), summary, body, Instant::now())?;
+        self.notifying.insert((slot, id));
+        Ok(())
+    }
+
     /// Tell the callers of `calls` that they failed.
     fn refuse(&self, calls: Vec<Refusal>) {
         for (caller, id) in calls {
@@ -844,6 +892,7 @@ impl Server {
     /// `Gone`).
     fn remove_client(&mut self, slot: u32) {
         let Some(c) = self.clients.remove(&slot) else { return };
+        self.notifying.retain(|&(s, _)| s != slot);
         c.kill();
         self.comp.forget_client(slot);
         // A capture it held ends with it (code review 2026-12-03: the host

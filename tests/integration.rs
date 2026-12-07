@@ -46,7 +46,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "som_bus_test", "file_thread_test",
+    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -3430,6 +3430,168 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
         assert!(text.contains("c_som_test: done 36/36"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
+}
+
+/// A notification `Notify` carried: its application name, summary and
+/// body.
+type HostNotification = (String, String, String);
+
+/// A fake host session bus at `socket` (ADR-0171): every connection logs
+/// in with `EXTERNAL`, says `Hello`, asks `GetCapabilities` (answered with
+/// `caps`) and sends `Notify` calls, which are kept. The D-Bus wire format
+/// written and read by hand, little-endian, as Warpine writes it.
+fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc<std::sync::Mutex<Vec<HostNotification>>> {
+    use std::io::{Read, Write};
+    use std::os::unix::net::UnixListener;
+    use std::sync::{Arc, Mutex};
+    fn pad(b: &mut Vec<u8>, n: usize) { while !b.len().is_multiple_of(n) { b.push(0); } }
+    fn put_str(b: &mut Vec<u8>, s: &str) {
+        pad(b, 4);
+        b.extend_from_slice(&(s.len() as u32).to_le_bytes());
+        b.extend_from_slice(s.as_bytes());
+        b.push(0);
+    }
+    fn get_str(m: &[u8], at: &mut usize) -> String {
+        *at = at.next_multiple_of(4);
+        let n = u32::from_le_bytes(m[*at..*at + 4].try_into().unwrap()) as usize;
+        let s = String::from_utf8(m[*at + 4..*at + 4 + n].to_vec()).unwrap();
+        *at += 4 + n + 1;
+        s
+    }
+    // A method return to `reply_to` with body `body` of signature `sig`.
+    fn reply(serial: u32, reply_to: u32, sig: &str, body: &[u8]) -> Vec<u8> {
+        let mut m = vec![b'l', 2, 0, 1];
+        m.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        m.extend_from_slice(&serial.to_le_bytes());
+        m.extend_from_slice(&[0; 4]); // the fields' length, below
+        m.extend_from_slice(&[5, 1, b'u', 0]); // REPLY_SERIAL, a "u"
+        m.extend_from_slice(&reply_to.to_le_bytes());
+        pad(&mut m, 8);
+        m.extend_from_slice(&[8, 1, b'g', 0, sig.len() as u8]); // SIGNATURE, a "g"
+        m.extend_from_slice(sig.as_bytes());
+        m.push(0);
+        let fields = (m.len() - 16) as u32;
+        m[12..16].copy_from_slice(&fields.to_le_bytes());
+        pad(&mut m, 8);
+        m.extend_from_slice(body);
+        m
+    }
+    fn serve(mut s: std::os::unix::net::UnixStream, caps: &[&str], kept: &Mutex<Vec<HostNotification>>) -> Option<()> {
+        // The login: SDL, which talks to the session bus too, may ask for
+        // descriptor passing, which is refused.
+        let mut b = [0u8];
+        s.read_exact(&mut b).ok()?;
+        assert_eq!(b[0], 0, "the login starts with a NUL");
+        loop {
+            let mut line = Vec::new();
+            while !line.ends_with(b"\r\n") { s.read_exact(&mut b).ok()?; line.push(b[0]); }
+            if line.starts_with(b"AUTH EXTERNAL ") {
+                s.write_all(b"OK 0123456789abcdef0123456789abcdef\r\n").ok()?;
+            } else if line == b"BEGIN\r\n" {
+                break;
+            } else {
+                s.write_all(b"ERROR\r\n").ok()?;
+            }
+        }
+        for serial in 1.. {
+            let mut head = [0u8; 16];
+            s.read_exact(&mut head).ok()?;
+            assert_eq!(head[0], b'l', "Warpine writes little-endian");
+            let body_len = u32::from_le_bytes(head[4..8].try_into().unwrap()) as usize;
+            let call = u32::from_le_bytes(head[8..12].try_into().unwrap());
+            let fields = u32::from_le_bytes(head[12..16].try_into().unwrap()) as usize;
+            let body_at = (16 + fields).next_multiple_of(8);
+            let mut m = head.to_vec();
+            m.resize(body_at + body_len, 0);
+            s.read_exact(&mut m[16..]).ok()?;
+            let has = |name: &str| m[16..16 + fields].windows(name.len()).any(|w| w == name.as_bytes());
+            let answer = if has("Hello") {
+                let mut body = Vec::new();
+                put_str(&mut body, ":1.9");
+                reply(serial, call, "s", &body)
+            } else if has("GetCapabilities") {
+                let mut items = Vec::new();
+                for c in caps { put_str(&mut items, c); }
+                let mut body = (items.len() as u32).to_le_bytes().to_vec();
+                body.extend(items);
+                reply(serial, call, "as", &body)
+            } else if has("Notify") && has("org.freedesktop.Notifications") {
+                let mut at = body_at;
+                let app = get_str(&m, &mut at);
+                at = at.next_multiple_of(4) + 4; // replaces_id
+                let _icon = get_str(&m, &mut at);
+                let summary = get_str(&m, &mut at);
+                let text = get_str(&m, &mut at);
+                let mut kept = kept.lock().unwrap();
+                kept.push((app, summary, text));
+                reply(serial, call, "u", &(kept.len() as u32).to_le_bytes())
+            } else {
+                // Another client's call (SDL's): an empty return.
+                reply(serial, call, "", &[])
+            };
+            s.write_all(&answer).ok()?;
+        }
+        Some(())
+    }
+    let kept = Arc::new(Mutex::new(Vec::new()));
+    let listener = UnixListener::bind(socket).expect("bind the fake bus");
+    let k = kept.clone();
+    std::thread::spawn(move || {
+        for s in listener.incoming().flatten() {
+            let k = k.clone();
+            std::thread::spawn(move || serve(s, caps, &k));
+        }
+    });
+    kept
+}
+
+/// host_notify_test (ADR-0171 step 2): `WrpShowHostNotification` from a
+/// PM program, through the desktop server and with `WARPINE_DESKTOP=local`
+/// from the program itself, to a fake host notification service: the
+/// texts arrive as UTF-8 from "Warpine", the body escaped for a server
+/// reading markup, and past 20 in 10 s the session refuses; without a
+/// session bus nothing is shown.
+#[test]
+fn notifications_reach_the_hosts_desktop() {
+    if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
+    let compiler = ["gcc", "clang"].into_iter().find(|c| compiler_available(c));
+    let Some(compiler) = compiler else { eprintln!("skipping host_notify_test: no compiler"); return };
+    let build = tempfile::tempdir().expect("tempdir");
+    let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", build.path().join("sdk").display()),
+                format!("BUILD={}", build.path().display()),
+                format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+    let out = Command::new("make").args(["-s", "-C", "samples/host_notify_test"]).args(&vars).output().expect("run make");
+    assert!(out.status.success(), "make:\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    let exe = build.path().join("host_notify_test.exe");
+    // Each run in a session of its own, so each has a desktop server of its
+    // own with the bus address it was started with.
+    let run = |desktop: Option<&str>, address: &str, mode: Option<&str>| {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let mut cmd = Command::new("timeout");
+        cmd.arg("90").arg(warpine()).arg(&exe).args(mode)
+            .env_remove("WARPINE_HEADLESS").env_remove("WARPINE_DESKTOP")
+            .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy")
+            .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+            .env("DBUS_SESSION_BUS_ADDRESS", address)
+            .envs(PINNED_ENV.iter().copied())
+            .env("RUST_LOG", "error")
+            .stdin(Stdio::null());
+        if let Some(d) = desktop { cmd.env("WARPINE_DESKTOP", d); }
+        let out = cmd.output().expect("run warpine");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    for desktop in [None, Some("local")] {
+        let socket = build.path().join(format!("bus-{}", desktop.unwrap_or("server")));
+        let kept = fake_host_bus(&socket, &["body", "body-markup"]);
+        let text = run(desktop, &format!("unix:path={}", socket.display()), None);
+        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 7/7"), "{desktop:?}:\n{text}");
+        let kept = kept.lock().unwrap();
+        assert_eq!(kept.len(), 20, "{desktop:?}: the session's limit");
+        assert_eq!(kept[0], ("Warpine".into(), "Warpine test".into(), "Größe &lt;b&gt;&amp;&lt;/b&gt;".into()), "{desktop:?}");
+        assert_eq!(kept[1], ("Warpine".into(), "No body".into(), String::new()), "{desktop:?}");
+    }
+    let text = run(None, &format!("unix:path={}", build.path().join("nobody").display()), Some("none"));
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "no bus:\n{text}");
 }
 
 /// bus_test (ADR-0166, step 1): the system message bus from GCC and
