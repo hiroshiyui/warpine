@@ -976,6 +976,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| l.wrp_bus_api(28, &a) },
     ApiEntry { ordinal: WARPINE_BASE + 29, module: "WARPINE", name: "WrpShowHostNotification", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification(a[0],a[1])) },
+    ApiEntry { ordinal: WARPINE_BASE + 30, module: "WARPINE", name: "WrpShowHostNotificationIcon", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification_icon(a[0],a[1],a[2])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

@@ -262,6 +262,30 @@ impl super::Loader {
     /// `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
     /// TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
+        self.show_host_notification(psz_summary, psz_body, None)
+    }
+
+    /// `WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody,
+    /// HPOINTER hptrIcon)` (WARPINE.30, ADR-0171 addendum): as
+    /// `WrpShowHostNotification`, with an icon of this process
+    /// (`WrpLoadIcon`, `WrpLoadPackageIcon`, `WinLoadPointer`: one made
+    /// from an image, at most 128 pels a side) shown with it as the
+    /// specification's `image-data`. NULLHANDLE shows none;
+    /// `ERROR_INVALID_PARAMETER` for any other handle that is not such an
+    /// icon (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_show_host_notification_icon(&self, psz_summary: u32, psz_body: u32, hptr: u32) -> u32 {
+        if hptr == 0 { return self.show_host_notification(psz_summary, psz_body, None); }
+        let shape = self.shared.pointers.lock_or_recover().shape(hptr);
+        let image = match shape {
+            Some(crate::gui::pointer::PointerShape::Image(img)) =>
+                crate::hostbus::Image::new(img.width, img.height, img.rgba.clone()),
+            _ => None,
+        };
+        let Some(image) = image else { return ERROR_INVALID_PARAMETER };
+        self.show_host_notification(psz_summary, psz_body, Some(image))
+    }
+
+    fn show_host_notification(&self, psz_summary: u32, psz_body: u32, image: Option<crate::hostbus::Image>) -> u32 {
         use crate::hostbus::notifier;
         if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
         let cp = self.process_codepage();
@@ -274,11 +298,11 @@ impl super::Loader {
         let target = notifier::Target::from_env();
         if target == notifier::Target::Desktop { return ERROR_NOT_SUPPORTED; }
         let rc = if let Some(link) = self.shared.desktop_link.get() {
-            link.host_notify(summary, body).unwrap_or(ERROR_NOT_SUPPORTED)
+            link.host_notify(summary, body, image).unwrap_or(ERROR_NOT_SUPPORTED)
         } else if crate::desktop::client::server_wanted() {
             ERROR_NOT_SUPPORTED
         } else {
-            notifier::show_here(&summary, &body)
+            notifier::show_here(&summary, &body, image.as_ref())
         };
         target.answer(rc)
     }

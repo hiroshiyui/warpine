@@ -161,6 +161,10 @@ APIRET APIENTRY WrpBusQueryCallerAccess(HBUS hbus, ULONG ulCall, PCSZ pszPath, P
  * in the session; ERROR_NOT_SUPPORTED when the host has no notification
  * service or the program has no PM desktop. */
 APIRET APIENTRY WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody);
+/* The same with an icon of this process (WrpLoadIcon, WrpLoadPackageIcon,
+ * WinLoadPointer; at most 128 pels a side), or NULLHANDLE for none
+ * (WARPINE.30, ADR-0171 addendum). */
+APIRET APIENTRY WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon);
 
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the

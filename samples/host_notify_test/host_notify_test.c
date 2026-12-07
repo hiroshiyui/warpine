@@ -5,8 +5,9 @@
  *
  * "host_notify_test" (the default), with a host notification service on
  * the session bus: the summary is required, a notification is shown with
- * and without a body, and past 20 in 10 s the session refuses more with
- * ERROR_BUSY.
+ * and without a body, and with an icon (WrpShowHostNotificationIcon,
+ * ADR-0171 addendum; a handle that is no icon refused), and past 20 in
+ * 10 s the session refuses more with ERROR_BUSY.
  *
  * "host_notify_test none", with no session bus or with
  * WARPINE_NOTIFICATIONS=desktop: ERROR_NOT_SUPPORTED (the caller may show
@@ -61,7 +62,14 @@ int main( int argc, char **argv )
         check( "a notification is shown",
                WrpShowHostNotification( "Warpine test", "Gr\x94\xE1" "e <b>&</b>" ) == NO_ERROR );
         check( "one without a body too", WrpShowHostNotification( "No body", NULL ) == NO_ERROR );
-        for( shown = 2; shown < SESSION_LIMIT + 5; shown++ ) {
+        {
+            HPOINTER icon = WrpLoadIcon( "utilities-terminal", 32 );
+            check( "one with an icon", icon != NULLHANDLE && WrpShowHostNotificationIcon( "With icon", NULL, icon ) == NO_ERROR );
+            check( "a handle that is no icon is refused",
+                   WrpShowHostNotificationIcon( "Bad icon", NULL, (HPOINTER)0x1234 ) == ERROR_INVALID_PARAMETER );
+            WinDestroyPointer( icon );
+        }
+        for( shown = 3; shown < SESSION_LIMIT + 5; shown++ ) {
             rc = WrpShowHostNotification( "Many", "one of many" );
             if( rc != NO_ERROR ) break;
         }

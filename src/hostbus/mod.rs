@@ -34,6 +34,29 @@ const DBUS_PATH: &str = "/org/freedesktop/DBus";
 pub const NOTIFICATIONS_NAME: &str = "org.freedesktop.Notifications";
 const NOTIFICATIONS_PATH: &str = "/org/freedesktop/Notifications";
 
+/// The largest side of a notification's image, in pixels (ADR-0171
+/// addendum): the size of a pointer image (`desktop::proto::MAX_POINTER_SIDE`).
+pub const MAX_IMAGE_SIDE: u32 = 128;
+
+/// A notification's image (ADR-0171 addendum): RGBA rows top down, 8 bits
+/// a sample, as the specification's `image-data` hint carries it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Image {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+impl Image {
+    /// An image of `width` × `height` pixels with `rgba`, when its sides
+    /// are 1 to [`MAX_IMAGE_SIDE`] and `rgba` holds exactly its pixels.
+    pub fn new(width: u32, height: u32, rgba: Vec<u8>) -> Option<Image> {
+        let fits = |n: u32| (1..=MAX_IMAGE_SIDE).contains(&n);
+        (fits(width) && fits(height) && rgba.len() == (width * height * 4) as usize)
+            .then_some(Image { width, height, rgba })
+    }
+}
+
 /// A connection to the host's session bus.
 pub struct HostBus {
     stream: UnixStream,
@@ -167,11 +190,12 @@ impl HostBus {
         }
     }
 
-    /// Show a notification (`Notify`): from application `app`, no icon,
-    /// no actions, normal urgency, for `timeout_ms` (-1: the server's
-    /// choice); the body as given (escape it first where the server reads
-    /// markup, `escape_markup`). The server's id for it.
-    pub fn notify(&mut self, app: &str, summary: &str, body: &str, timeout_ms: i32) -> io::Result<u32> {
+    /// Show a notification (`Notify`): from application `app`, no icon
+    /// name, no actions, normal urgency, `image` as its `image-data` hint
+    /// when given, for `timeout_ms` (-1: the server's choice); the body as
+    /// given (escape it first where the server reads markup,
+    /// `escape_markup`). The server's id for it.
+    pub fn notify(&mut self, app: &str, summary: &str, body: &str, image: Option<&Image>, timeout_ms: i32) -> io::Result<u32> {
         let mut w = Writer::default();
         w.string(app);
         w.u32(0); // replaces_id: a new notification
@@ -183,6 +207,11 @@ impl HostBus {
             w.open_struct();
             w.string("urgency");
             w.variant("y", |w| w.byte(NORMAL_URGENCY));
+            if let Some(image) = image {
+                w.open_struct();
+                w.string(IMAGE_HINT);
+                w.variant(IMAGE_SIGNATURE, |w| write_image(w, image));
+            }
         });
         w.i32(timeout_ms);
         let reply = self.call(NOTIFICATIONS_NAME, NOTIFICATIONS_PATH, NOTIFICATIONS_NAME, "Notify", "susssasa{sv}i", &w.buf)?;
@@ -192,6 +221,23 @@ impl HostBus {
 
 /// The specification's normal urgency.
 const NORMAL_URGENCY: u8 = 1;
+
+/// The specification's hint for raw image data (version 1.2; `image_data`
+/// and `icon_data` before), and its type: width, height, rowstride, has
+/// alpha, bits per sample, channels, the bytes.
+const IMAGE_HINT: &str = "image-data";
+const IMAGE_SIGNATURE: &str = "(iiibiiay)";
+
+fn write_image(w: &mut Writer, image: &Image) {
+    w.open_struct();
+    w.i32(image.width as i32);
+    w.i32(image.height as i32);
+    w.i32(image.width as i32 * 4);
+    w.bool(true);
+    w.i32(8);
+    w.i32(4);
+    w.array(1, |w| w.buf.extend_from_slice(&image.rgba));
+}
 
 /// Text for a server that reads markup in a body (`body-markup`): `&`, `<`
 /// and `>` as entities, so no markup or link passes through.
@@ -222,7 +268,7 @@ pub fn notify_once(summary: &str, body: &str) -> i32 {
     let shown = HostBus::session().and_then(|mut bus| {
         let caps = bus.notification_capabilities()?;
         let body = if caps.iter().any(|c| c == "body-markup") { escape_markup(body) } else { body.to_string() };
-        let id = bus.notify("Warpine", summary, &body, NOTIFY_TIMEOUT_MS)?;
+        let id = bus.notify("Warpine", summary, &body, None, NOTIFY_TIMEOUT_MS)?;
         Ok((id, caps))
     });
     match shown {
@@ -312,7 +358,7 @@ mod tests {
             let mut bus = HostBus::open(ours).expect("open");
             assert_eq!(bus.unique, ":1.42");
             assert_eq!(bus.notification_capabilities().expect("caps"), vec!["body", "body-markup"]);
-            assert_eq!(bus.notify("Warpine", "Title", "a &amp; b", 8000).expect("notify"), 7);
+            assert_eq!(bus.notify("Warpine", "Title", "a &amp; b", None, 8000).expect("notify"), 7);
             let calls = server.join().expect("server");
             let n = &calls[2];
             assert_eq!((n.destination.as_deref(), n.interface.as_deref(), n.signature.as_str()),
@@ -321,6 +367,40 @@ mod tests {
             assert_eq!((n.body[3].as_str(), n.body[4].as_str()), (Some("Title"), Some("a &amp; b")));
             assert_eq!(n.body[7], Value::I32(8000));
         }
+    }
+
+    /// A notification's image goes as the specification's `image-data`
+    /// hint (ADR-0171 addendum): `(iiibiiay)`, RGBA with alpha, 8 bits a
+    /// sample, 4 channels, rows of 4 × width bytes, read back as written.
+    #[test]
+    fn an_image_goes_as_the_image_data_hint() {
+        let answers: Answers = vec![
+            ("Hello", Box::new(|serial| test_reply(message::METHOD_RETURN, 1, serial, None, "s", &string_body(":1.42")))),
+            ("Notify", Box::new(|serial| test_reply(message::METHOD_RETURN, 3, serial, None, "u", &9u32.to_le_bytes()))),
+        ];
+        let (ours, server) = fake_bus(answers, false);
+        let mut bus = HostBus::open(ours).expect("open");
+        let rgba: Vec<u8> = (0..2 * 3 * 4).collect();
+        let image = Image::new(2, 3, rgba.clone()).expect("an image");
+        assert_eq!(bus.notify("Warpine", "Title", "", Some(&image), 8000).expect("notify"), 9);
+        let calls = server.join().expect("server");
+        let Value::Array(hints) = &calls[1].body[6] else { panic!("no hints: {:?}", calls[1].body) };
+        let hint = |name: &str| hints.iter().find_map(|h| match h {
+            Value::DictEntry(k, v) if k.as_str() == Some(name) => Some((**v).clone()),
+            _ => None,
+        });
+        assert_eq!(hint("urgency"), Some(Value::Variant(Box::new(Value::Byte(NORMAL_URGENCY)))));
+        let bytes = Value::Array(rgba.iter().map(|&b| Value::Byte(b)).collect());
+        assert_eq!(hint("image-data"), Some(Value::Variant(Box::new(Value::Struct(vec![
+            Value::I32(2), Value::I32(3), Value::I32(8), Value::Bool(true), Value::I32(8), Value::I32(4), bytes])))));
+    }
+
+    #[test]
+    fn images_are_bounded() {
+        assert!(Image::new(MAX_IMAGE_SIDE, 1, vec![0; MAX_IMAGE_SIDE as usize * 4]).is_some());
+        assert!(Image::new(MAX_IMAGE_SIDE + 1, 1, vec![0; (MAX_IMAGE_SIDE as usize + 1) * 4]).is_none());
+        assert!(Image::new(0, 1, Vec::new()).is_none());
+        assert!(Image::new(2, 2, vec![0; 15]).is_none(), "not its pixels");
     }
 
     #[test]

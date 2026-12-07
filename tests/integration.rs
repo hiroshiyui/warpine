@@ -3436,8 +3436,9 @@ fn som_from_gcc_and_clang_runs_the_initializer_protocol() {
 }
 
 /// A notification `Notify` carried: its application name, summary and
-/// body.
-type HostNotification = (String, String, String);
+/// body, and its `image-data` hint's width, height and byte count when it
+/// had one (ADR-0171 addendum).
+type HostNotification = (String, String, String, Option<(i32, i32, usize)>);
 
 /// A fake host session bus at `socket` (ADR-0171): every connection logs
 /// in with `EXTERNAL`, says `Hello`, asks `GetCapabilities` (answered with
@@ -3525,8 +3526,17 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
                 let _icon = get_str(&m, &mut at);
                 let summary = get_str(&m, &mut at);
                 let text = get_str(&m, &mut at);
+                // The image-data hint: its key, its variant's signature
+                // (length, `(iiibiiay)`, NUL), then the struct, 8-aligned.
+                let image = m[at..].windows(10).position(|w| w == b"image-data").map(|p| {
+                    let i = (at + p + 10 + 1 + 1 + 10 + 1).next_multiple_of(8);
+                    let int = |i: usize| i32::from_le_bytes(m[i..i + 4].try_into().unwrap());
+                    assert_eq!((int(i + 8), int(i + 12), int(i + 16), int(i + 20)), (int(i) * 4, 1, 8, 4),
+                               "rowstride, alpha, bits, channels");
+                    (int(i), int(i + 4), int(i + 24) as usize)
+                });
                 let mut kept = kept.lock().unwrap();
-                kept.push((app, summary, text));
+                kept.push((app, summary, text, image));
                 reply(serial, call, "u", &(kept.len() as u32).to_le_bytes())
             } else {
                 // Another client's call (SDL's): an empty return.
@@ -3590,11 +3600,13 @@ fn notifications_reach_the_hosts_desktop() {
         let socket = build.path().join(format!("bus-{}", desktop.unwrap_or("server")));
         let kept = fake_host_bus(&socket, &["body", "body-markup"]);
         let text = run(desktop, &format!("unix:path={}", socket.display()), None, "auto");
-        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 7/7"), "{desktop:?}:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 9/9"), "{desktop:?}:\n{text}");
         let kept = kept.lock().unwrap();
         assert_eq!(kept.len(), 20, "{desktop:?}: the session's limit");
-        assert_eq!(kept[0], ("Warpine".into(), "Warpine test".into(), "Größe &lt;b&gt;&amp;&lt;/b&gt;".into()), "{desktop:?}");
-        assert_eq!(kept[1], ("Warpine".into(), "No body".into(), String::new()), "{desktop:?}");
+        assert_eq!(kept[0], ("Warpine".into(), "Warpine test".into(), "Größe &lt;b&gt;&amp;&lt;/b&gt;".into(), None), "{desktop:?}");
+        assert_eq!(kept[1], ("Warpine".into(), "No body".into(), String::new(), None), "{desktop:?}");
+        // With its icon, 32 pels a side, as the image-data hint.
+        assert_eq!(kept[2], ("Warpine".into(), "With icon".into(), String::new(), Some((32, 32, 32 * 32 * 4))), "{desktop:?}");
     }
     let nobody = format!("unix:path={}", build.path().join("nobody").display());
     let text = run(None, &nobody, Some("none"), "auto");
@@ -4559,7 +4571,7 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "bus notify 'Shell test': from a program", "bus open object <WP_DESKTOP> -> ", "bus open object <WRP_NO_SUCH_OBJECT> -> 0",
                  // ADR-0171 step 3: on the host, 5 in 10 s from programs.
                  "notification 'Shell test' on the host (0)", "bus notify from a program dropped: over 5 in 10 s",
-                 "notification 'org.warpine.tests.shell: Shell test' on the host (0)",
+                 "notification 'org.warpine.tests.shell: Shell test' with its icon on the host (0)",
                  "bus notify 'Shell test (org.warpine.tests.shell)': from a package",
                  "bus open object <WP_DESKTOP> refused to org.warpine.tests.shell", "CONFIG.SYS refused to org.warpine.tests.shell",
                  "RUN.CMD refused to org.warpine.tests.shell", "NOTE.SHTEST -> 1", "A.SHTEST -> 1",
@@ -4593,9 +4605,12 @@ fn workplace_shell_process_carries_out_object_calls() {
     // package's, which names it.
     let notes = host_notes.lock().unwrap().clone();
     assert_eq!(notes.len(), 6, "{notes:?}");
-    assert_eq!(notes[0], ("Warpine".into(), "Shell test".into(), "from a program".into()));
+    assert_eq!(notes[0], ("Warpine".into(), "Shell test".into(), "from a program".into(), None));
     assert!(notes[1..5].iter().all(|n| n.1 == "Burst"), "{notes:?}");
-    assert_eq!(notes[5], ("Warpine".into(), "org.warpine.tests.shell: Shell test".into(), "from a package".into()));
+    // The package's with its icon (ADR-0171 addendum): its manifest's
+    // utilities-terminal at 32 pels.
+    assert_eq!(notes[5], ("Warpine".into(), "org.warpine.tests.shell: Shell test".into(), "from a package".into(),
+                          Some((32, 32, 32 * 32 * 4))));
     // The package's program object holds the file types its manifest
     // claims (ADR-0165 addendum), saved in the user profile.
     let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();

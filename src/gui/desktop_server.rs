@@ -777,9 +777,9 @@ impl Server {
                 let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
                 self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
             }
-            ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { summary, body } } if hwnd == SERVER_ADDRESS => {
+            ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { summary, body, image } } if hwnd == SERVER_ADDRESS => {
                 // Answered when the host has (ADR-0171).
-                if let Err(rc) = self.host_notify(slot, id, summary, body)
+                if let Err(rc) = self.host_notify(slot, id, summary, body, image)
                     && let Some(c) = self.clients.get(&slot) {
                     c.send(&ServerMsg::Answered { id, reply: WinReply::Value(rc) });
                 }
@@ -857,7 +857,8 @@ impl Server {
     /// desktop (ADR-0171): on the worker, so that the main loop never
     /// waits on the host's bus; `Err` with the return code when it is
     /// refused at once (the session's limit).
-    fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String) -> Result<(), u32> {
+    fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String,
+                   image: Option<crate::hostbus::Image>) -> Result<(), u32> {
         use crate::hostbus::notifier::{HostNotifications, Notifier};
         if self.notifier.is_none() {
             let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -874,7 +875,7 @@ impl Server {
             }
         }
         let n = self.notifier.as_mut().expect("started above");
-        n.submit((slot, id), summary, body, Instant::now())?;
+        n.submit((slot, id), summary, body, image, Instant::now())?;
         self.notifying.insert((slot, id));
         Ok(())
     }

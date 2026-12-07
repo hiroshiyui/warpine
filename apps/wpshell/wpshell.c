@@ -77,6 +77,7 @@
 #define NOTE_CY         96
 #define NOTE_TEXT       255        /* characters of a title or text shown */
 #define NOTE_WAITING    16         /* notifications waiting for the host */
+#define NOTE_ICON       32         /* pels a side of a package's icon on the host */
 #define SENDER_LIMIT    5          /* notifications one sender shows ... */
 #define SENDER_MS       10000      /* ... within this many milliseconds */
 #define SENDERS         16         /* senders remembered */
@@ -753,6 +754,9 @@ typedef struct {
     char summary[NOTE_TEXT * 2 + 8];
     char caption[NOTE_TEXT * 2 + 8];
     char text[NOTE_TEXT + 1];
+    /* The sending package's file in C:\WARPINE\APPS, whose icon goes
+     * with it to the host (ADR-0171 addendum); empty for none. */
+    char wap[CCHMAXPATH];
 } NOTE;
 
 /* Notifications for Warpine's desktop, shown when WM_SHOW_NOTES comes (the
@@ -810,7 +814,14 @@ static void APIENTRY host_notes( ULONG unused )
             note = host_queue[0];
             memmove( host_queue, host_queue + 1, --host_queued * sizeof( NOTE ) );
             DosReleaseMutexSem( note_lock );
-            rc = WrpShowHostNotification( note.summary, note.text );
+            if( note.wap[0] ) {
+                /* With its package's icon; without, if it has none. */
+                HPOINTER icon = WrpLoadPackageIcon( note.wap, NOTE_ICON );
+                rc = WrpShowHostNotificationIcon( note.summary, note.text, icon );
+                if( icon ) WinDestroyPointer( icon );
+            } else {
+                rc = WrpShowHostNotification( note.summary, note.text );
+            }
             if( rc == ERROR_NOT_SUPPORTED ) {
                 DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
                 if( notes_queued < NOTE_MAX ) {
@@ -819,7 +830,7 @@ static void APIENTRY host_notes( ULONG unused )
                 }
                 DosReleaseMutexSem( note_lock );
             }
-            printf( "wpshell: notification '%s' %s (%lu)\n", note.summary,
+            printf( "wpshell: notification '%s'%s %s (%lu)\n", note.summary, note.wap[0] ? " with its icon" : "",
                     rc == NO_ERROR ? "on the host" : rc == ERROR_NOT_SUPPORTED ? "on Warpine's desktop" : "not shown", rc );
             fflush( stdout );
         }
@@ -860,15 +871,19 @@ SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Enviro
 {
     const char *pkg = caller_package();
     NOTE       *note;
+    char        wap[CCHMAXPATH], program[CCHMAXPATH];
     (void)somSelf; (void)ev;
     if( !sender_admits( pkg ? pkg : "" ) ) {
         printf( "wpshell: bus notify from %s dropped: over %d in %d s\n", pkg ? pkg : "a program", SENDER_LIMIT, SENDER_MS / 1000 );
         fflush( stdout );
         return;
     }
+    /* A package installed in C:\WARPINE\APPS: its icon goes along. */
+    if( !pkg || !package_file( pkg, wap, program ) ) wap[0] = '\0';
     DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
     if( host_queued >= NOTE_WAITING ) { DosReleaseMutexSem( note_lock ); return; }
     note = &host_queue[host_queued++];
+    snprintf( note->wap, sizeof( note->wap ), "%s", wap );
     snprintf( note->summary, sizeof( note->summary ), pkg ? "%s: %.255s" : "%.255s%s", pkg ? pkg : title, pkg ? title : "" );
     snprintf( note->caption, sizeof( note->caption ), pkg ? "%.255s (%s)" : "%.255s", title, pkg ? pkg : "" );
     snprintf( note->text, sizeof( note->text ), "%s", text );

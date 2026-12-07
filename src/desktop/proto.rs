@@ -14,8 +14,8 @@
 /// Protocol version, checked in `Hello` / `Welcome` (11, with
 /// `Item::rounded`, was the dropped modern theme's, ADR-0157; 14 added
 /// `Welcome::frame_ns`, ADR-0052 addendum; 15 the session's scales,
-/// ADR-0159; 16 `HostNotify`, ADR-0171).
-pub const PROTOCOL_VERSION: u32 = 16;
+/// ADR-0159; 16 `HostNotify`, ADR-0171; 17 its image, ADR-0171 addendum).
+pub const PROTOCOL_VERSION: u32 = 17;
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
@@ -235,7 +235,7 @@ pub enum WinCall {
     /// Show a notification on the host's desktop, at [`SERVER_ADDRESS`]:
     /// answered with `Value`, an OS/2 return code (`NO_ERROR` when the
     /// host showed it). Each text at most [`MAX_NOTIFICATION_TEXT`] bytes.
-    HostNotify { summary: String, body: String },
+    HostNotify { summary: String, body: String, image: Option<crate::hostbus::Image> },
 }
 
 /// A switch-list entry (`SWCNTRL`) as the session keeps it: the title as
@@ -527,10 +527,16 @@ impl Writer {
             WinCall::StrAdd { text } => { self.u8(tag::CALL_STR_ADD); self.text_max(text, MAX_STR_TEXT); }
             WinCall::StrDelete { handle } => { self.u8(tag::CALL_STR_DELETE); self.u32(*handle); }
             WinCall::StrName { handle } => { self.u8(tag::CALL_STR_NAME); self.u32(*handle); }
-            WinCall::HostNotify { summary, body } => {
+            WinCall::HostNotify { summary, body, image } => {
                 self.u8(tag::CALL_HOST_NOTIFY);
                 self.text_max(summary, MAX_NOTIFICATION_TEXT);
                 self.text_max(body, MAX_NOTIFICATION_TEXT);
+                self.bool(image.is_some());
+                if let Some(image) = image {
+                    self.u32(image.width);
+                    self.u32(image.height);
+                    self.0.extend_from_slice(&image.rgba);
+                }
             }
         }
     }
@@ -685,6 +691,17 @@ impl<'a> Reader<'a> {
             tag::CALL_HOST_NOTIFY => WinCall::HostNotify {
                 summary: self.text_max(MAX_NOTIFICATION_TEXT)?,
                 body: self.text_max(MAX_NOTIFICATION_TEXT)?,
+                image: match self.u8()? {
+                    0 => None,
+                    1 => {
+                        let (width, height) = (self.u32()?, self.u32()?);
+                        let fits = |n: u32| (1..=crate::hostbus::MAX_IMAGE_SIDE).contains(&n);
+                        if !fits(width) || !fits(height) { return Err(DecodeError::BadValue); }
+                        let rgba = self.take(width as usize * height as usize * 4)?.to_vec();
+                        Some(crate::hostbus::Image::new(width, height, rgba).ok_or(DecodeError::BadValue)?)
+                    }
+                    _ => return Err(DecodeError::BadValue),
+                },
             },
             _ => return Err(DecodeError::BadValue),
         })
@@ -1104,7 +1121,9 @@ mod tests {
             ClientMsg::Call { id: 29, hwnd: SERVER_ADDRESS, call: WinCall::StrAdd { text: "<DRM_OS2FILE,DRF_TEXT>".into() } },
             ClientMsg::Call { id: 30, hwnd: SERVER_ADDRESS, call: WinCall::StrDelete { handle: 3 } },
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
-            ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into() } },
+            ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into(), image: None } },
+            ClientMsg::Call { id: 33, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
+                image: crate::hostbus::Image::new(2, 3, (0..24).collect()) } },
             ClientMsg::Answer { id: 7, reply: WinReply::Failed },
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
@@ -1199,6 +1218,19 @@ mod tests {
         let big = ClientMsg::Pointer(Pointer::Image { width: MAX_POINTER_SIDE + 1, height: 1, hot_x: 0, hot_y: 0,
                                                        rgba: vec![0; (MAX_POINTER_SIDE as usize + 1) * 4] });
         assert_eq!(ClientMsg::decode(&big.encode()), Err(DecodeError::BadValue));
+        // A notification's image (ADR-0171 addendum): too wide, a flag
+        // other than 0 / 1, fewer bytes than its pixels.
+        let note = ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
+            image: crate::hostbus::Image::new(2, 1, vec![1; 8]) } }.encode();
+        let at = note.len() - 8 - 8; // the width, before the height and the pixels
+        let mut wide = note.clone();
+        wide[at..at + 4].copy_from_slice(&(crate::hostbus::MAX_IMAGE_SIDE + 1).to_le_bytes());
+        assert_eq!(ClientMsg::decode(&wide), Err(DecodeError::BadValue));
+        let mut flag = note.clone();
+        flag[at - 1] = 2;
+        assert_eq!(ClientMsg::decode(&flag), Err(DecodeError::BadValue));
+        assert!(ClientMsg::decode(&note[..note.len() - 1]).is_err(), "short of its pixels");
+        assert!(ClientMsg::decode(&note).is_ok());
         // Coordinates out of range.
         let far = ClientMsg::WarpPointer { x: MAX_COORD + 1, y: 0 };
         assert_eq!(ClientMsg::decode(&far.encode()), Err(DecodeError::BadValue));

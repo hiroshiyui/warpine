@@ -5,7 +5,7 @@
 // limits, and the desktop server's worker that shows them without ever
 // making its main loop wait on the host's bus.
 
-use super::{escape_markup, HostBus, NOTIFY_TIMEOUT_MS};
+use super::{escape_markup, HostBus, Image, NOTIFY_TIMEOUT_MS};
 use crate::loader::constants::{ERROR_BUSY, ERROR_GEN_FAILURE, ERROR_NOT_SUPPORTED, NO_ERROR};
 use std::collections::VecDeque;
 use std::io;
@@ -121,19 +121,19 @@ impl HostNotifications {
         HostNotifications { bus: None, markup: false, connect }
     }
 
-    /// Show a notification: the host's id for it. A failure on a kept
-    /// connection is tried once more on a new one (the bus may have
-    /// restarted since).
-    pub fn show(&mut self, summary: &str, body: &str) -> io::Result<u32> {
+    /// Show a notification, with `image` when given: the host's id for it.
+    /// A failure on a kept connection is tried once more on a new one (the
+    /// bus may have restarted since).
+    pub fn show(&mut self, summary: &str, body: &str, image: Option<&Image>) -> io::Result<u32> {
         let (summary, body) = (fit(summary), fit(body));
         let fresh = self.bus.is_none();
-        match self.show_once(&summary, &body) {
-            Err(_) if !fresh => self.show_once(&summary, &body),
+        match self.show_once(&summary, &body, image) {
+            Err(_) if !fresh => self.show_once(&summary, &body, image),
             r => r,
         }
     }
 
-    fn show_once(&mut self, summary: &str, body: &str) -> io::Result<u32> {
+    fn show_once(&mut self, summary: &str, body: &str, image: Option<&Image>) -> io::Result<u32> {
         if self.bus.is_none() {
             let mut bus = (self.connect)()?;
             self.markup = bus.notification_capabilities()?.iter().any(|c| c == "body-markup");
@@ -141,7 +141,7 @@ impl HostNotifications {
         }
         let body = if self.markup { escape_markup(body) } else { body.to_string() };
         let bus = self.bus.as_mut().expect("connected above");
-        let shown = bus.notify(APP_NAME, summary, &body, NOTIFY_TIMEOUT_MS);
+        let shown = bus.notify(APP_NAME, summary, &body, image, NOTIFY_TIMEOUT_MS);
         if shown.is_err() { self.bus = None; }
         shown
     }
@@ -168,6 +168,7 @@ struct Job<T> {
     token: T,
     summary: String,
     body: String,
+    image: Option<Image>,
 }
 
 /// The desktop server's worker: shows the notifications it is given, one
@@ -185,19 +186,19 @@ impl<T: Send + 'static> Notifier<T> {
         let (tx, rx) = sync_channel::<Job<T>>(MAX_WAITING);
         std::thread::Builder::new().name("host-notifications".into()).spawn(move || {
             for job in rx {
-                let rc = return_code(&host.show(&job.summary, &job.body));
+                let rc = return_code(&host.show(&job.summary, &job.body, job.image.as_ref()));
                 done(job.token, rc);
             }
         })?;
         Ok(Notifier { tx, limit: RateLimit::new(SESSION_LIMIT, LIMIT_WINDOW) })
     }
 
-    /// Show a notification for `token`: `Err` with the return code at once
-    /// when the session is over its limit (`ERROR_BUSY`), else its code
-    /// comes later through `done`.
-    pub fn submit(&mut self, token: T, summary: String, body: String, now: Instant) -> Result<(), u32> {
+    /// Show a notification for `token`, with `image` when given: `Err`
+    /// with the return code at once when the session is over its limit
+    /// (`ERROR_BUSY`), else its code comes later through `done`.
+    pub fn submit(&mut self, token: T, summary: String, body: String, image: Option<Image>, now: Instant) -> Result<(), u32> {
         if !self.limit.admit(now) { return Err(ERROR_BUSY); }
-        match self.tx.try_send(Job { token, summary, body }) {
+        match self.tx.try_send(Job { token, summary, body, image }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(ERROR_BUSY),
             Err(TrySendError::Disconnected(_)) => Err(ERROR_NOT_SUPPORTED),
@@ -211,12 +212,12 @@ impl<T: Send + 'static> Notifier<T> {
 static LOCAL: Mutex<Option<(HostNotifications, RateLimit)>> = Mutex::new(None);
 
 /// Show a notification from this process: its return code.
-pub fn show_here(summary: &str, body: &str) -> u32 {
+pub fn show_here(summary: &str, body: &str, image: Option<&Image>) -> u32 {
     use crate::loader::mutex_ext::MutexExt;
     let mut local = LOCAL.lock_or_recover();
     let (host, limit) = local.get_or_insert_with(|| (HostNotifications::session(), RateLimit::new(SESSION_LIMIT, LIMIT_WINDOW)));
     if !limit.admit(Instant::now()) { return ERROR_BUSY; }
-    return_code(&host.show(summary, body))
+    return_code(&host.show(summary, body, image))
 }
 
 #[cfg(test)]
@@ -302,8 +303,8 @@ mod tests {
     fn notifications_keep_their_connection_and_escape_markup() {
         let (ours, service) = fake_service(&["body", "body-markup"], 2);
         let mut host = HostNotifications::with(connect_once(ours));
-        assert_eq!(host.show("Größe", "<a href=x>&</a>").unwrap(), 42);
-        assert_eq!(host.show("second", "plain").unwrap(), 43);
+        assert_eq!(host.show("Größe", "<a href=x>&</a>", None).unwrap(), 42);
+        assert_eq!(host.show("second", "plain", None).unwrap(), 43);
         let taken = service.join().unwrap();
         assert_eq!(taken[0].body[0].as_str(), Some(APP_NAME));
         assert_eq!(taken[0].body[3].as_str(), Some("Größe"));
@@ -315,7 +316,7 @@ mod tests {
     fn without_markup_a_body_is_kept() {
         let (ours, service) = fake_service(&["body"], 1);
         let mut host = HostNotifications::with(connect_once(ours));
-        host.show("s", "a < b").unwrap();
+        host.show("s", "a < b", None).unwrap();
         assert_eq!(service.join().unwrap()[0].body[4].as_str(), Some("a < b"));
     }
 
@@ -324,10 +325,10 @@ mod tests {
         let (ours, service) = fake_service(&["body"], 1);
         let mut streams = vec![ours];
         let mut host = HostNotifications::with(Box::new(move || streams.pop().map_or_else(|| Err(io::Error::other("none")), HostBus::open)));
-        assert_eq!(host.show("s", "b").unwrap(), 42);
+        assert_eq!(host.show("s", "b", None).unwrap(), 42);
         service.join().unwrap();
         // The kept connection is gone now; the next one cannot be made.
-        assert!(host.show("s", "b").is_err());
+        assert!(host.show("s", "b", None).is_err());
         assert!(host.bus.is_none());
     }
 
@@ -337,13 +338,13 @@ mod tests {
         let (tx, rx) = std::sync::mpsc::channel();
         let mut n = Notifier::spawn(HostNotifications::with(connect_once(ours)), move |t: u32, rc| tx.send((t, rc)).unwrap()).unwrap();
         let now = Instant::now();
-        assert_eq!(n.submit(7, "s".into(), "b".into(), now), Ok(()));
+        assert_eq!(n.submit(7, "s".into(), "b".into(), None, now), Ok(()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (7, NO_ERROR));
         service.join().unwrap();
         // The service is gone: the next one fails as not supported.
-        assert_eq!(n.submit(8, "s".into(), "b".into(), now), Ok(()));
+        assert_eq!(n.submit(8, "s".into(), "b".into(), None, now), Ok(()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (8, ERROR_NOT_SUPPORTED));
         for _ in 2..SESSION_LIMIT { n.limit.admit(now); }
-        assert_eq!(n.submit(9, "s".into(), "b".into(), now), Err(ERROR_BUSY));
+        assert_eq!(n.submit(9, "s".into(), "b".into(), None, now), Err(ERROR_BUSY));
     }
 }

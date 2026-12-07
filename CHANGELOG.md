@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A package's icon on the host's notifications** (ADR-0171 addendum): `WrpShowHostNotificationIcon` (WARPINE.30) shows a notification with an icon of the program's (`WrpLoadIcon`, `WrpLoadPackageIcon`, at most 128 pels a side), sent as the freedesktop specification's `image-data` hint; the Workplace Shell gives a package's notification the package's icon. The desktop protocol is version 17.
 - **A name for a program inside a package** (ADR-0170 addendum): `C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE` names a program of a package from outside it; `DosExecPgm`, `WinStartApp` and `DosQueryAppType` read and start it as the package does (under its manifest, in its data folder). A package's `CreateObject` through the Shell takes `EXENAME` naming another of its programs (an `.EXE` the package holds) and writes that name; such a program object shows the package's icon.
 - **`WinFlashWindow` sounds the alarm** for a frame's first five flashes, as the PM Reference says (`SV_ALARM` on).
 - **`WinEnableWindowUpdate`** (PMWIN): no longer a stub; with FALSE, drawing into the window and its descendants is not presented while the window keeps what it showed, and TRUE presents it again.

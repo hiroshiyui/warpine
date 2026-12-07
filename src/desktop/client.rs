@@ -378,8 +378,8 @@ impl DesktopLink {
     /// (ADR-0171): its return code, `None` when the link is lost, the
     /// call refused (a confined program) or no answer came within
     /// [`HOST_NOTIFY_TIMEOUT`].
-    pub fn host_notify(&self, summary: String, body: String) -> Option<u32> {
-        match self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::HostNotify { summary, body }, HOST_NOTIFY_TIMEOUT)? {
+    pub fn host_notify(&self, summary: String, body: String, image: Option<crate::hostbus::Image>) -> Option<u32> {
+        match self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::HostNotify { summary, body, image }, HOST_NOTIFY_TIMEOUT)? {
             WinReply::Value(rc) => Some(rc),
             _ => None,
         }
@@ -543,7 +543,7 @@ mod tests {
         assert!(call_allowed_when_confined(&WinCall::Describe) && call_allowed_when_confined(&WinCall::Children)
                 && call_allowed_when_confined(&WinCall::DragTarget { x: 0, y: 0 }));
         // A package reaches the host's desktop only through the Shell (ADR-0171).
-        assert!(!call_allowed_when_confined(&WinCall::HostNotify { summary: "s".into(), body: String::new() }));
+        assert!(!call_allowed_when_confined(&WinCall::HostNotify { summary: "s".into(), body: String::new(), image: None }));
         let (client, server) = Conn::pair().unwrap();
         let t = std::thread::spawn(move || {
             let (p, _) = server.recv().unwrap().unwrap();
