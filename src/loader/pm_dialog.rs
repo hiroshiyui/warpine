@@ -884,8 +884,42 @@ pub(super) mod tests {
         assert_eq!(ctl_data_at(&data, 200), Vec::<u8>::new(), "past the template");
         data[4..8].copy_from_slice(&0xFFFF_FFFFu32.to_le_bytes());
         assert_eq!(ctl_data_at(&data, 4).len(), data.len() - 4, "cut at the template's end");
-        let big = [&[0xFF; 4][..], &[0u8; 200][..]].concat();
+        let big = [&[0xFF; 4][..], &[0u8; MAX_DLG_CTL_DATA + 200][..]].concat();
         assert_eq!(ctl_data_at(&big, 0).len(), MAX_DLG_CTL_DATA);
+    }
+
+    /// A WC_MENU item of a template is a menu ("#Menu") built from the
+    /// menu template in its control data, as WinCreateWindow makes one.
+    #[test]
+    fn a_wc_menu_item_is_a_menu_from_its_control_data() {
+        let loader = Loader::new_mock();
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+        }
+        let mut mt = Vec::new();
+        mt.extend_from_slice(&0u32.to_le_bytes());
+        mt.extend_from_slice(&[0x52, 0x03, 10, 0]);
+        mt.extend_from_slice(&1u16.to_le_bytes());
+        mt.extend_from_slice(&[MIS_TEXT as u8, 0, 0, 0, 7, 0]);
+        mt.extend_from_slice(b"~Go\0");
+        let cb = mt.len() as u32;
+        mt[..4].copy_from_slice(&cb.to_le_bytes());
+        let mut menu = item("WC_MENU", "", (0, 0, 100, 10), FID_MENU as u16, 0);
+        menu.ctl_data = mt;
+        let t = DlgTemplate {
+            dialog: item("WC_FRAME", "Test", (10, 10, 200, 120), 100, FS_DLGBORDER),
+            frame_flags: FCF_TITLEBAR | FCF_DLGBORDER,
+            focus: None,
+            items: vec![menu],
+        };
+        let (dlg, _, _) = loader.create_dialog(0, HWND_DESKTOP, 0, 0x1234, Some(t));
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(wm.find_child_by_id(dlg, FID_MENU).unwrap()).unwrap();
+        assert_eq!(w.class_name, "#Menu");
+        assert_eq!(w.menu_items.len(), 1);
+        assert_eq!((w.menu_items[0].id, w.menu_items[0].text.as_str()), (7, "~Go"));
     }
 
     /// Sliders and value sets in a template get their state from the

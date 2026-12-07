@@ -77,8 +77,9 @@ pub struct DlgItem {
 }
 
 /// Most control data bytes kept for a dialog item: enough for the
-/// structures the built-in controls read from it (`SLDCDATA`, `VSCDATA`).
-pub const MAX_DLG_CTL_DATA: usize = 64;
+/// structures the built-in controls read from it (`SLDCDATA`, `VSCDATA`)
+/// and a `WC_MENU` item's menu template (Warpine's bound, unverified).
+pub const MAX_DLG_CTL_DATA: usize = 16 * 1024;
 
 /// A parsed `DLGTEMPLATE`.
 #[derive(Debug, Clone, PartialEq)]

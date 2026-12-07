@@ -6543,6 +6543,16 @@ fn gui_pm_help_test_follows_the_help_tables() {
     assert_scripted_checks_pass_env("samples/pm_help_test/pm_help_test.exe", "pm_help_test", 22, "8000 quit\n", &[]);
 }
 
+/// pm_wcmenu_test: `WinCreateWindow(WC_MENU)` makes a menu from the
+/// template its pCtlData points to (NULL: an empty one), which as
+/// `FID_MENU` becomes the frame's menu bar; F10 Enter chooses its first
+/// item (`WM_COMMAND` with `CMDSRC_MENU`).
+#[test]
+fn gui_pm_wcmenu_test_makes_a_menu_bar_from_a_template() {
+    assert_scripted_checks_pass("samples/pm_wcmenu_test/pm_wcmenu_test.exe", "pm_wcmenu_test", 10,
+        "1500 key f10\n1800 key enter\n9000 quit\n");
+}
+
 /// pm_mle_test (ADR-0148): the MLE's text messages — the changed flag,
 /// MLM_INSERT / MLM_DELETE, MLM_QUERYTEXTLENGTH, the text limit,
 /// MLM_SEARCH (find, select, change all), one level of undo (undone twice:

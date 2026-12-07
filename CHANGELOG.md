@@ -69,6 +69,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`WinCreateWindow(WC_MENU)` makes a menu** (PMWIN): such a window was a plain window the menu code did not know, so as `FID_MENU` it never became a menu bar and took no `MM_*` messages; it is now a menu like `WinCreateMenu`'s, built from the menu template its `pCtlData` points to (NULL: an empty menu), as the PM Reference's `WinCreateWindow` remarks say. A dialog template's `WC_MENU` item is the same menu, from the template in its control data (now kept up to 16 KB, not 64 bytes). `pm_wcmenu_test` (10 checks).
 - **`FNTM_FILTERLIST`'s field id** (PMCTLS): mp2's low word was the list's `DID_*` id; it is now the field the PM Reference gives (`FNTI_FAMILYNAME`, `FNTI_STYLENAME`, `FNTI_POINTSIZE`), the font type in the high word.
 - **A package's file opens with the first program it may use** (ADR-0167): `OpenFile` for a package took the first program associated with the file and refused when that one was outside `C:\WARPINE\APPS`, even when a later one was inside; it now takes the first one inside.
 - **The bus with a session directory elsewhere** (ADR-0167): with `WARPINE_PIPE_DIR` outside `$XDG_RUNTIME_DIR`, Landlock kept a confined program from its session's services directory, so `WrpBusOpen` failed; a program outside packages is now granted its session and services directories by name, and the broker and the desktop server their services directory.

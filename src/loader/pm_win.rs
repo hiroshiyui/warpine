@@ -838,20 +838,9 @@ impl super::Loader {
                 // WinCreateMenu(HWND hwndParent, PVOID pvmt)
                 let hwnd_parent = read_stack(4);
                 let pvmt        = read_stack(8);
-                let items = if pvmt != 0 {
-                    // pvmt points to an inline MENUTEMPLATE, whose first
-                    // ULONG is its size (code review 2026-12-04: a fixed
-                    // 4096 bytes cut longer ones); bounded, and a size
-                    // smaller than the header reads as the old 4096.
-                    let cb = self.guest_read::<u32>(pvmt).unwrap_or(0);
-                    let size = if cb < MENU_TEMPLATE_MIN { MENU_TEMPLATE_GUESS } else { cb.min(MAX_MENU_TEMPLATE) };
-                    let items = self.parse_menu_template(pvmt, size);
-                    debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt=0x{:08X}",
-                           vcpu_id, items.len(), pvmt);
-                    items
-                } else {
-                    Vec::new()
-                };
+                let items = self.read_menu_template(pvmt);
+                debug!("  [VCPU {}] WinCreateMenu: {} top-level items from pvmt=0x{:08X}",
+                       vcpu_id, items.len(), pvmt);
                 // Shown once the frame gets WM_UPDATEFRAME(FCF_MENU).
                 ApiResult::Normal(self.create_menu_window(hwnd_parent, items))
             }
@@ -1466,6 +1455,15 @@ impl super::Loader {
                 } else {
                     resolve_class_atom(psz_class, self.read_guest_string(psz_class))
                 };
+                // A WC_MENU window is a menu like WinCreateMenu's (class
+                // "#Menu", which the menu code knows); its pCtlData is the
+                // menu template, NULL an empty menu (PM Reference,
+                // WinCreateWindow's remarks).
+                let (class_name, menu_items) = if class_name == "WC_MENU" {
+                    ("#Menu".to_string(), Some(self.read_menu_template(p_ctl_data)))
+                } else {
+                    (class_name, None)
+                };
                 let text = if psz_name != 0 { self.read_window_text(psz_name, self.thread_codepage(vcpu_id)) } else { String::new() };
                 debug!("  [VCPU {}] WinCreateWindow class='{}' text='{}' parent={} ({},{}) {}x{} id={} style=0x{:08X}",
                        vcpu_id, class_name, text, hwnd_parent, x, y, cx, cy, id, fl_style);
@@ -1484,6 +1482,7 @@ impl super::Loader {
                         win.owner = hwnd_owner;
                         win.style = fl_style | class_style;
                         win.visible = fl_style & WS_VISIBLE != 0;
+                        if let Some(items) = menu_items { win.menu_items = items; }
                     }
                     h
                 };
@@ -1994,6 +1993,19 @@ impl super::Loader {
     /// Create a menu window (`WinLoadMenu` / `WinCreateMenu`) with `items`:
     /// parent and owner `parent`, identity `FID_MENU`. It is not attached to
     /// a frame here; see [`Self::update_frame_menu`].
+    /// The items of the menu template at `pvmt` (`WinCreateMenu`'s
+    /// `lpmt`, a `WC_MENU` window's `pCtlData`); none for NULL.
+    ///
+    /// The template's first ULONG is its size (code review 2026-12-04: a
+    /// fixed 4096 bytes cut longer ones); bounded, and a size smaller than
+    /// the header reads as the old 4096.
+    fn read_menu_template(&self, pvmt: u32) -> Vec<super::pm_types::MenuItem> {
+        if pvmt == 0 { return Vec::new(); }
+        let cb = self.guest_read::<u32>(pvmt).unwrap_or(0);
+        let size = if cb < MENU_TEMPLATE_MIN { MENU_TEMPLATE_GUESS } else { cb.min(MAX_MENU_TEMPLATE) };
+        self.parse_menu_template(pvmt, size)
+    }
+
     fn create_menu_window(&self, parent: u32, items: Vec<super::pm_types::MenuItem>) -> u32 {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let h = wm.create_window("#Menu".to_string(), parent, 0);
@@ -2268,8 +2280,16 @@ impl super::Loader {
         if let Some(t) = &template {
             for item in &t.items {
                 let parent = item.parent.map_or(h, |i| controls[i]);
-                let ch = wm.create_window(item.class_name.clone(), parent, hmq);
+                // A WC_MENU item is a menu, from the template in its
+                // control data, as WinCreateWindow makes one.
+                let is_menu = item.class_name == "WC_MENU";
+                let class = if is_menu { "#Menu".to_string() } else { item.class_name.clone() };
+                let ch = wm.create_window(class, parent, hmq);
                 if let Some(cwin) = wm.get_window_mut(ch) {
+                    if is_menu {
+                        cwin.menu_items = super::res_templates::parse_menu_template(
+                            &item.ctl_data, self.process_codepage(), &super::codepage::cp_decode);
+                    }
                     cwin.text = item.text.clone();
                     cwin.x = px_x(item.x);
                     cwin.y = px_y(item.y);
@@ -2876,6 +2896,41 @@ mod tests {
         let items = &wm.get_window(menu).unwrap().menu_items;
         assert_eq!(items.len(), count as usize);
         assert_eq!(items.last().unwrap().text, "Item599");
+    }
+
+    /// WinCreateWindow(WC_MENU) makes a menu ("#Menu") from the template
+    /// its pCtlData points to, keeping the id it is given; NULL makes an
+    /// empty one (PM Reference, WinCreateWindow's remarks).
+    #[test]
+    fn win_create_window_wc_menu_reads_its_template() {
+        use crate::loader::constants::{MIS_TEXT, WC_MENU_ATOM, HWND_TOP, FID_MENU};
+        let loader = Loader::new_mock();
+        let (frame, _, _, _) = window_with_entry(&loader);
+        let mut t = Vec::new();
+        t.extend_from_slice(&0u32.to_le_bytes());
+        t.extend_from_slice(&[0x52, 0x03, 10, 0]);
+        t.extend_from_slice(&2u16.to_le_bytes());
+        for (id, text) in [(100u16, "~File\0"), (101, "~Edit\0")] {
+            t.extend_from_slice(&[MIS_TEXT as u8, 0, 0, 0]);
+            t.extend_from_slice(&id.to_le_bytes());
+            t.extend_from_slice(text.as_bytes());
+        }
+        let cb = t.len() as u32;
+        t[..4].copy_from_slice(&cb.to_le_bytes());
+        let base = loader.shared.mem_mgr.lock_or_recover().alloc(cb).unwrap();
+        loader.guest_write_bytes(base, &t).unwrap();
+        let mut vcpu = MockVcpu::new();
+        let create = |vcpu: &mut MockVcpu, id: u32, ctl: u32| call_pmwin(&loader, vcpu, 909,
+            &[frame, WC_MENU_ATOM, 0, 0, 0, 0, 0, 0, frame, HWND_TOP, id, ctl, 0]);
+        let menu = create(&mut vcpu, FID_MENU, base);
+        let empty = create(&mut vcpu, 200, 0);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        let w = wm.get_window(menu).unwrap();
+        assert_eq!(w.class_name, "#Menu");
+        assert_eq!(w.id, FID_MENU);
+        assert_eq!(w.menu_items.iter().map(|i| i.text.as_str()).collect::<Vec<_>>(), ["~File", "~Edit"]);
+        let e = wm.get_window(empty).unwrap();
+        assert_eq!((e.class_name.as_str(), e.id, e.menu_items.len()), ("#Menu", 200, 0));
     }
 
     /// parse_menu_template with a SUBMENU item must recurse into the child
