@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Rounded boxes** (PMGPI): `GpiBox` rounds its corners with quarter ellipses of `lHRound` × `lVRound`, which it used to ignore. `samples/pm_box_test`.
 - **Default viewing limits** (PMGPI): `GpiSetDefViewingLimits` / `GpiQueryDefViewingLimits` (572, 569), which `GpiResetPS` restores; current limits at the default follow a new one.
 - **Default attributes** (PMGPI): `GpiSetDefAttrs` / `GpiQueryDefAttrs` (591, 590) set and read a presentation space's attribute defaults by bundle, which `GpiResetPS`, `GpiSetAttrs`' default mask and `GpiQueryAttrs`' default report use; current values at the default follow a new one.
 - **Default arc parameters** (PMGPI): `GpiSetDefArcParams` / `GpiQueryDefArcParams` (570, 567) keep a presentation space's default arc parameters, which `GpiResetPS` restores; current parameters at the default follow a new one. `samples/pm_psdefault_test`.

@@ -268,11 +268,21 @@ impl super::Loader {
                 let hps = read_stack(4);
                 let control = read_stack(8);
                 let pptl = read_stack(12);
-                let _h_round = read_stack(16);
-                let _v_round = read_stack(20);
+                let (h_round, v_round) = (read_stack(16) as i32, read_stack(20) as i32);
+                if h_round < 0 || v_round < 0 { return self.pm_fail(vcpu_id, PMERR_INV_BOX_ROUNDING_PARM); }
                 let Some((x2, y2)) = self.read_pointl(pptl) else { return self.pm_fail(vcpu_id, PMERR_INV_COORDINATE) };
                 let Some(t) = self.ps_target(hps) else { return ApiResult::Normal(GPI_ERROR) };
                 let (x1, y1) = t.pos;
+                // Rounded corners: quarter ellipses of these full axes
+                // (the PM Reference); none when either is 0.
+                if h_round > 0 && v_round > 0 {
+                    let outline = t.xform.pts(&pm_shapes::rounded_box((x1, y1), (x2, y2), h_round, v_round));
+                    if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::Closed(outline.clone())) {
+                        return ApiResult::Normal(r);
+                    }
+                    self.draw_area(&t, outline, control);
+                    return ApiResult::Normal(GPI_OK);
+                }
                 // Corners in device pels: a rotated or sheared box is a
                 // general quadrilateral.
                 let corners = t.xform.pts(&[(x1, y1), (x2, y1), (x2, y2), (x1, y2)]);
@@ -1487,6 +1497,30 @@ mod tests {
         assert_eq!(query(567), (3, 1, 0, 0), "and keeps it");
         assert_eq!(call_gpi(&loader, 570, &[0xBAD, pap]), GPI_ERROR);
         assert_eq!(call_gpi(&loader, 567, &[0xBAD, pap]), GPI_ERROR);
+    }
+
+    /// GpiBox with lHRound / lVRound: quarter-ellipse corners, the sides
+    /// whole; either 0 gives square corners; a negative one is refused.
+    #[test]
+    fn test_gpi_box_rounded_corners() {
+        let loader = Loader::new_mock();
+        let (hps, surface) = shapes_ps(&loader);
+        move_to(&loader, hps, (20, 20));
+        write_point(&loader, PPT, (80, 60));
+        assert_eq!(call_gpi(&loader, 356, &[hps, DRO_FILL, PPT, 20, 20]), GPI_OK);
+        for (x, y) in [(20, 20), (80, 20), (80, 60), (20, 60)] {
+            assert_ne!(rgb(&surface, x, y), Some(RED), "corner ({x}, {y}) rounded off");
+        }
+        for (x, y) in [(50, 20), (80, 40), (50, 60), (20, 40), (50, 40)] {
+            assert_eq!(rgb(&surface, x, y), Some(RED), "({x}, {y}) on a side or inside");
+        }
+        assert_eq!(current_pos(&loader, hps), (20, 20), "the current position stays");
+        // Either axis 0: square corners.
+        move_to(&loader, hps, (100, 20));
+        write_point(&loader, PPT, (140, 60));
+        assert_eq!(call_gpi(&loader, 356, &[hps, DRO_FILL, PPT, 20, 0]), GPI_OK);
+        assert_eq!(rgb(&surface, 100, 20), Some(RED));
+        assert_eq!(call_gpi(&loader, 356, &[hps, DRO_FILL, PPT, (-1i32) as u32, 20]), GPI_ERROR);
     }
 
     /// GpiPartialArc: a line from the current position to the arc's start,

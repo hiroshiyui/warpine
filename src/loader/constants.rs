@@ -2502,6 +2502,7 @@ pub const PMERR_INVALID_SESSION_ID:    u32 = 0x120B;
 pub const PMERR_INV_AREA_CONTROL:      u32 = 0x2041;
 pub const PMERR_INV_CLIP_PATH_OPTIONS: u32 = 0x2051;
 pub const PMERR_INV_COORDINATE:        u32 = 0x205B;
+pub const PMERR_INV_BOX_ROUNDING_PARM: u32 = 0x204A;
 pub const PMERR_INV_FILL_PATH_OPTIONS: u32 = 0x2070;
 pub const PMERR_INV_HRGN:              u32 = 0x2080;
 pub const PMERR_INV_IN_AREA:           u32 = 0x2085;

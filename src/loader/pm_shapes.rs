@@ -39,6 +39,39 @@ pub fn fixed(fx: u32) -> f64 {
     fx as i32 as f64 / FIXED_ONE as f64
 }
 
+/// Most points on one rounded corner of `GpiBox`.
+const MAX_CORNER_POINTS: usize = 32;
+
+/// The outline of a box from `a` to `b` (opposite corners, world
+/// coordinates) whose corners are quarter ellipses with full axes
+/// `h_round` × `v_round` (`GpiBox`'s `lHRound` / `lVRound`), each at most
+/// the box's side (TODO(unverified): Warpine clamps larger ones). It runs
+/// the way the square box does: from `a` along its horizontal side first,
+/// so the winding rule sees the same direction.
+pub fn rounded_box(a: (i32, i32), b: (i32, i32), h_round: i32, v_round: i32) -> Vec<(i32, i32)> {
+    let (x0, x1) = (a.0.min(b.0) as f64, a.0.max(b.0) as f64);
+    let (y0, y1) = (a.1.min(b.1) as f64, a.1.max(b.1) as f64);
+    let rx = (h_round as f64 / 2.0).min((x1 - x0) / 2.0);
+    let ry = (v_round as f64 / 2.0).min((y1 - y0) / 2.0);
+    let n = ((rx.max(ry)).sqrt().ceil() as usize * 2).clamp(2, MAX_CORNER_POINTS);
+    // Counter-clockwise: the corners' centres and their start angles.
+    let corners = [((x1 - rx, y0 + ry), -90.0f64), ((x1 - rx, y1 - ry), 0.0), ((x0 + rx, y1 - ry), 90.0), ((x0 + rx, y0 + ry), 180.0)];
+    let mut pts: Vec<(i32, i32)> = Vec::with_capacity(4 * (n + 1));
+    for ((cx, cy), start) in corners {
+        for i in 0..=n {
+            let t = (start + 90.0 * i as f64 / n as f64).to_radians();
+            let p = ((cx + rx * t.cos()).round() as i32, (cy + ry * t.sin()).round() as i32);
+            if pts.last() != Some(&p) { pts.push(p); }
+        }
+    }
+    if pts.len() > 1 && pts.first() == pts.last() { pts.pop(); }
+    // The square box's direction: a → (b.x, a.y) → b; counter-clockwise
+    // when the turn from its first side to its second is a left one.
+    let ccw = ((b.0 - a.0) as i64) * ((b.1 - a.1) as i64) >= 0;
+    if !ccw { pts.reverse(); }
+    pts
+}
+
 /// The arc parameters of a presentation space (`ARCPARAMS`: lP, lQ, lR, lS).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ArcParams {
@@ -388,6 +421,25 @@ mod tests {
         }
         assert!(pts.contains(&(120, 50)) && pts.contains(&(80, 50)), "right and left extremes");
         assert!(pts.contains(&(100, 70)) && pts.contains(&(100, 30)));
+    }
+
+    #[test]
+    fn rounded_boxes_keep_their_sides_and_direction() {
+        let pts = rounded_box((0, 0), (40, 20), 10, 10);
+        assert!(pts.iter().all(|&(x, y)| (0..=40).contains(&x) && (0..=20).contains(&y)), "inside the box");
+        for p in [(5, 0), (35, 0), (40, 5), (40, 15), (35, 20), (5, 20), (0, 15), (0, 5)] {
+            assert!(pts.contains(&p), "{p:?}: where a side meets a corner");
+        }
+        assert!(!pts.contains(&(0, 0)) && !pts.contains(&(40, 20)), "no square corners");
+        let area = |p: &[(i32, i32)]| (0..p.len()).map(|i| {
+            let (a, b) = (p[i], p[(i + 1) % p.len()]);
+            a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64
+        }).sum::<i64>();
+        assert!(area(&pts) > 0, "from the start's corner along x then up: counter-clockwise");
+        assert!(area(&rounded_box((40, 0), (0, 20), 10, 10)) < 0, "started at the other end: clockwise");
+        // Rounding larger than the box is cut to it: an ellipse.
+        let oval = rounded_box((0, 0), (40, 20), 400, 400);
+        assert!(oval.contains(&(20, 0)) && oval.contains(&(0, 10)) && !oval.contains(&(0, 0)));
     }
 
     #[test]

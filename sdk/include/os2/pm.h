@@ -1523,6 +1523,8 @@ BOOL    APIENTRY GpiSetCp(HPS hps, ULONG ulCodePage);
 /* Bitmaps and regions */
 HBITMAP APIENTRY GpiLoadBitmap(HPS hps, HMODULE hmod, ULONG id, LONG lWidth, LONG lHeight);
 BOOL    APIENTRY GpiDeleteBitmap(HBITMAP hbm);
+/* GpiSetBitmap's answer when it fails. */
+#define HBM_ERROR ((HBITMAP)-1)
 HBITMAP APIENTRY GpiSetBitmap(HPS hps, HBITMAP hbm);
 LONG    APIENTRY GpiBitBlt(HPS hpsTarget, HPS hpsSource, LONG lCount, PPOINTL aptlPoints, LONG lRop,
                            ULONG flOptions);
