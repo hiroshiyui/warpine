@@ -54,7 +54,7 @@ CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc   # the pin
 | find_test | Wildcard file search | DosFindFirst, DosFindNext |
 | search_test | Searches, directory removal and locked ranges (21 checks): entries that do not fit the buffer come in later calls; `*phdir` honoured (HDIR_SYSTEM reused, closed numbers reused, no handle kept by a failed search); DosDeleteDir refuses the root and the current directory; another handle's locked range refuses DosRead / DosWrite | DosFindFirst, DosFindNext, DosFindClose, DosDeleteDir, DosSetCurrentDir, DosSetFileLocks, DosRead, DosWrite |
 | findbuf_test | Multi-entry FILEFINDBUF3/4/4L packing | DosFindFirst buffer layout verification |
-| fs_ops_test | Filesystem operations: move, delete, attribs; DosMove refusing an existing target, a directory below itself and the current directory's ancestors, and renaming by a change of case (6 checks) | DosCopy, DosMove, DosDelete, DosQueryPathInfo, DosFindFirst |
+| fs_ops_test | Filesystem operations: move, delete, attribs; DosMove refusing an existing target, a directory below itself and the current directory's ancestors, and renaming by a change of case (6 checks) | DosCopy, DosMove, DosDelete, DosQueryPathInfo, DosFindFirst; `DosSetFSInfo`'s volume label set and read back, too long, a refused character, level 1 |
 | vfs_test | Comprehensive VFS test: seeks, truncate, metadata | DosSetFilePtr, DosSetFileSize, DosQueryFileInfo |
 | thread_test | Basic threading | DosCreateThread, DosWaitThread |
 | thread_exit_test | Ending a thread ends only that thread (ok/FAIL lines, exit code 3); `thread_last_test.exe` from the same source: the last thread's `DosExit(EXIT_THREAD, 5)` ends the process | DosExit, DosCreateThread, DosWaitThread, DosGetInfoBlocks |

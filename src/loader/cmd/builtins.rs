@@ -77,6 +77,7 @@ impl CmdShell {
         self.writeln("  ATTRIB [+-R +-A +-S +-H] [files] [/S]  Show or change file attributes");
         self.writeln("  TREE [d:][path] [/F]  Show the directories (and files)");
         self.writeln("  VOL [d: ...]       Show the volume label and serial number");
+        self.writeln("  LABEL [d:][label]  Show or change a drive's volume label");
         self.writeln("  DATE [date]        Show or set the date (the session's clock)");
         self.writeln("  TIME [time]        Show or set the time (the session's clock)");
         self.writeln("  CHCP [nnn]         Show or change the code page");

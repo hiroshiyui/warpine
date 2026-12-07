@@ -641,6 +641,12 @@ pub struct DriveConfig {
     pub read_only: bool,
 }
 
+/// The longest volume label (`VOLUMELABEL.szVolLabel`'s 11 characters).
+pub const MAX_VOLUME_LABEL: usize = 11;
+/// Characters a volume label may not hold: those a FAT file name refuses
+/// (TODO(unverified): Warpine's reading of the Command Reference's LABEL).
+const LABEL_REFUSED: &str = "*?/\\|.,;:+=[]<>\"";
+
 /// Maps OS/2 drive letters to VfsBackend implementations and owns
 /// all file and directory search handle state.
 ///
@@ -902,6 +908,21 @@ impl DriveManager {
     pub fn set_drive_config(&mut self, drive: u8, config: DriveConfig) {
         assert!(drive < 26, "Drive index must be 0-25");
         self.drive_configs[drive as usize] = Some(config);
+    }
+
+    /// Set drive `drive`'s volume label (`DosSetFSInfo` level
+    /// `FSIL_VOLSER`, CMD.EXE's `LABEL`): at most [`MAX_VOLUME_LABEL`]
+    /// characters none of which a file name refuses, empty for none.
+    /// `ERROR_LABEL_TOO_LONG`, `ERROR_INVALID_NAME`, `ERROR_WRITE_PROTECT`
+    /// on a read-only drive, `ERROR_ACCESS_DENIED` in a process kept from
+    /// its guest's folders (a package's: the label is the user's).
+    pub fn set_label(&self, drive: u8, label: &str) -> VfsResult<()> {
+        use super::constants::{ERROR_ACCESS_DENIED, ERROR_INVALID_NAME, ERROR_LABEL_TOO_LONG};
+        if label.chars().count() > MAX_VOLUME_LABEL { return Err(Os2Error(ERROR_LABEL_TOO_LONG)); }
+        if label.chars().any(|c| c.is_control() || LABEL_REFUSED.contains(c)) { return Err(Os2Error(ERROR_INVALID_NAME)); }
+        if super::inherit::guest_read_only() { return Err(Os2Error(ERROR_ACCESS_DENIED)); }
+        if self.drive_config(drive).is_some_and(|c| c.read_only) { return Err(Os2Error::WRITE_PROTECT); }
+        self.backend(drive)?.set_fs_info_volume(label)
     }
 
     /// Get the configuration for a drive, if set.

@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Volume labels can be set**: `DosSetFSInfo` (DOSCALLS.222) level `FSIL_VOLSER` sets a drive's label from a `VOLUMELABEL` (declared in the SDK with `FSINFO`), and CMD.EXE has `LABEL [d:][label]`; at most 11 characters, refused on a read-only drive and in a package's process.
 - **A level for each audio channel** (MMPM/2): `MCI_SET` with `MCI_SET_AUDIO_LEFT` or `_RIGHT` sets one channel's volume, and `MCI_STATUS_VOLUME` reports both (left in the low word, right in the high).
 - **A package's object names its package** (ADR-0170 step 4): the General page of the Settings notebook of an object a package made through the Workplace Shell says "Made by package <ID>", read from the Shell's owners' records.
 - **An uninstalled package's objects go with it** (ADR-0170 step 4, in part): at its start the Workplace Shell removes the shadows and program objects a package made through it once the package's `.WAP` has left `C:\WARPINE\APPS`, with their owners' records.

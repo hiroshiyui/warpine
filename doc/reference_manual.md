@@ -233,6 +233,7 @@ The prompt shows the current drive and directory: `[C:\path] `.
 | `ATTRIB` | `ATTRIB [+R\|-R] [+A\|-A] [+S\|-S] [+H\|-H] [files] [/S]` | Show the attributes of files (all in the current directory without a name; `/S` the directories below too), as `A`, `S`, `H`, `R` columns before the path, or set and clear them. |
 | `TREE` | `TREE [d:][path] [/F]` | List every directory below the start (the current drive's root), each with its subdirectories, and with `/F` its files. |
 | `VOL` | `VOL [d: ...]` | The volume label and serial number of each drive named (the current one without any). |
+| `LABEL` | `LABEL [d:][label]` | Sets the drive's volume label (the current drive without one); without a label shows it and asks for one, an empty answer leaving it. At most 11 characters, none a file name refuses; refused on a read-only drive and in a package's process. |
 | `DATE` | `DATE [date]` | Show the date and ask for a new one (Enter keeps it), or set it, in the country's order (`mm-dd-yy` in the US; `/`, `.` or `-` between the parts; a two-digit year is 1980–2079). It moves the session clock (ADR-0039), never the host's. |
 | `TIME` | `TIME [hh[:mm[:ss[.cc]]]]` | Show the time and ask for a new one, or set it; the session clock, as DATE. |
 | `CHCP` | `CHCP [nnn]` | Show the process code page, or change it to any code page Warpine converts; the programs CMD starts afterwards take it. |
@@ -1410,7 +1411,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
-| DOSCALLS | registry | 171 | 4 | 175 |
+| DOSCALLS | registry | 172 | 4 | 176 |
 | QUECALLS | registry | 8 | 0 | 8 |
 | NLS | registry | 4 | 0 | 4 |
 | MSG | registry | 4 | 0 | 4 |
@@ -1433,7 +1434,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 142 | 3 | 145 |
-| **Total** | | **1082** | **23** | **1105** |
+| **Total** | | **1083** | **23** | **1106** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

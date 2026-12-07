@@ -601,6 +601,7 @@ impl CmdShell {
             "REN" | "RENAME" => { self.cmd_ren(&args); None }
             "MOVE" => { self.cmd_move(&args); None }
             "VOL" => { self.cmd_vol(&args); None }
+            "LABEL" => { self.cmd_label(&args); None }
             "VERIFY" => { self.cmd_verify(&args); None }
             "CHCP" => { self.cmd_chcp(&args); None }
             "ATTRIB" => { self.cmd_attrib(&args); None }

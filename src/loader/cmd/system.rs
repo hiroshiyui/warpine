@@ -166,6 +166,48 @@ impl CmdShell {
         }
     }
 
+    /// `LABEL [d:][label]`: set the drive's volume label (the current
+    /// drive without one); without a label, show the drive's and ask for
+    /// a new one, an empty answer leaving it (the Command Reference's
+    /// LABEL; TODO(unverified): its prompts and messages are Warpine's).
+    pub(super) fn cmd_label(&mut self, args: &[&str]) {
+        let text = args.join(" ");
+        let b = text.as_bytes();
+        let (drive, rest) = if b.len() >= 2 && b[1] == b':' && b[0].is_ascii_alphabetic() {
+            (b[0].to_ascii_uppercase() - b'A', text[2..].trim_start())
+        } else {
+            (self.shared.drive_mgr.lock_or_recover().current_disk(), text.as_str())
+        };
+        let letter = (b'A' + drive) as char;
+        let label = if rest.is_empty() {
+            let info = {
+                let dm = self.shared.drive_mgr.lock_or_recover();
+                dm.backend(drive).ok().and_then(|b| b.query_fs_info_volume().ok())
+            };
+            let Some(info) = info else { self.error(&format!("Drive {letter}: is not available.")); return };
+            if info.label.is_empty() {
+                self.writeln(&format!(" The volume in drive {letter} has no label."));
+            } else {
+                self.writeln(&format!(" The volume label in drive {letter} is {}.", info.label));
+            }
+            match self.ask("Volume label (11 characters, ENTER for none)? ") {
+                Some(l) if !l.trim().is_empty() => l.trim().to_string(),
+                _ => return,
+            }
+        } else {
+            rest.to_string()
+        };
+        let result = self.shared.drive_mgr.lock_or_recover().set_label(drive, &label);
+        match result.map_err(|e| e.0) {
+            Ok(()) => {}
+            Err(crate::loader::constants::ERROR_LABEL_TOO_LONG) => self.error("The volume label is longer than 11 characters."),
+            Err(crate::loader::constants::ERROR_INVALID_NAME) => self.error("The volume label has characters a label cannot hold."),
+            Err(crate::loader::constants::ERROR_WRITE_PROTECT) => self.error(&format!("Drive {letter}: is read-only.")),
+            Err(crate::loader::constants::ERROR_ACCESS_DENIED) => self.error("Access is denied."),
+            Err(_) => self.error(&format!("Drive {letter}: is not available.")),
+        }
+    }
+
     /// `VERIFY [ON|OFF]`: show or set the process's verify flag
     /// (`DosQueryVerify` / `DosSetVerify` read the same).
     pub(super) fn cmd_verify(&self, args: &[&str]) {

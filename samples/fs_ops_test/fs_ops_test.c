@@ -63,6 +63,42 @@ static void move_checks(void)
     DosDeleteDir("mvdir2");
 }
 
+/* DosSetFSInfo's FSIL_VOLSER sets the current drive's volume label,
+ * which DosQueryFSInfo reads back; a label over 11 characters is
+ * ERROR_LABEL_TOO_LONG, one with a '*' ERROR_INVALID_NAME, level 1
+ * ERROR_INVALID_LEVEL. The old label is put back. */
+static void set_label(const char *text, APIRET *rc)
+{
+    VOLUMELABEL v;
+    memset(&v, 0, sizeof(v));
+    v.cch = (BYTE)strlen(text);
+    memcpy(v.szVolLabel, text, v.cch < sizeof(v.szVolLabel) ? v.cch : sizeof(v.szVolLabel));
+    *rc = DosSetFSInfo(0, FSIL_VOLSER, &v, sizeof(v));
+}
+
+static void label_checks(void)
+{
+    FSINFO      before, after;
+    VOLUMELABEL v;
+    APIRET      rc;
+    char        old[12];
+    check("DosQueryFSInfo FSIL_VOLSER", DosQueryFSInfo(0, FSIL_VOLSER, &before, sizeof(before)), 0);
+    memcpy(old, before.vol.szVolLabel, sizeof(old));
+    old[before.vol.cch < sizeof(old) ? before.vol.cch : sizeof(old) - 1] = '\0';
+    set_label("SAMPLE", &rc);
+    check("DosSetFSInfo FSIL_VOLSER", rc, 0);
+    DosQueryFSInfo(0, FSIL_VOLSER, &after, sizeof(after));
+    check("... the label read back", after.vol.cch == 6 && memcmp(after.vol.szVolLabel, "SAMPLE", 6) == 0, 1);
+    memset(&v, 0, sizeof(v));
+    v.cch = 12;
+    check("a label of 12 characters", DosSetFSInfo(0, FSIL_VOLSER, &v, sizeof(v)), 154);
+    set_label("A*B", &rc);
+    check("a label with a '*'", rc, 123);
+    check("level 1 cannot be set", DosSetFSInfo(0, FSIL_ALLOC, &v, sizeof(v)), 124);
+    set_label(old, &rc);
+    check("the old label back", rc, 0);
+}
+
 int main(void) {
     APIRET rc;
     HFILE hf;
@@ -96,6 +132,7 @@ int main(void) {
     printf("DosDeleteDir rc=%lu\n", rc);
 
     move_checks();
+    label_checks();
     printf("fs_ops_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;
 }

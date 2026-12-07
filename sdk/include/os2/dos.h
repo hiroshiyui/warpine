@@ -274,6 +274,8 @@ APIRET APIENTRY DosSetFileInfo(HFILE hf, ULONG ulInfoLevel, PVOID pInfoBuf, ULON
 APIRET APIENTRY DosEnumAttribute(ULONG ulRefType, PVOID pvFile, ULONG ulEntry, PVOID pvBuf,
                                  ULONG cbBuf, PULONG pulCount, ULONG ulInfoLevel);
 APIRET APIENTRY DosQueryFSInfo(ULONG disknum, ULONG infolevel, PVOID pBuf, ULONG cbBuf);
+/* Level FSIL_VOLSER: the drive's volume label from a VOLUMELABEL. */
+APIRET APIENTRY DosSetFSInfo(ULONG disknum, ULONG infolevel, PVOID pBuf, ULONG cbBuf);
 APIRET APIENTRY DosQueryFSAttach(PCSZ pszDeviceName, ULONG ulOrdinal, ULONG ulFSAInfoLevel,
                                  PVOID pfsqb, PULONG pcbBuffLength);
 APIRET APIENTRY DosSetVerify(BOOL32 fVerify);
@@ -307,6 +309,20 @@ typedef struct _FSALLOCATE {
     ULONG  cUnitAvail;
     USHORT cbSector;
 } FSALLOCATE, *PFSALLOCATE;
+
+/* A volume label: its length, then up to 11 characters and a NUL. */
+typedef struct _VOLUMELABEL {
+    BYTE cch;
+    CHAR szVolLabel[12];
+} VOLUMELABEL, *PVOLUMELABEL;
+
+/* DosQueryFSInfo's FSIL_VOLSER answer: the volume's serial number (its
+ * creation date and time) and its label. */
+typedef struct _FSINFO {
+    FDATE       fdateCreation;
+    FTIME       ftimeCreation;
+    VOLUMELABEL vol;
+} FSINFO, *PFSINFO;
 
 /* Protected file handles: the calls with a lock ID only its holder knows. */
 typedef ULONG FHLOCK, *PFHLOCK;

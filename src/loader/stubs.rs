@@ -965,6 +965,35 @@ impl super::Loader {
         }
     }
 
+    /// DosSetFSInfo (ordinal 222): level 2 (`FSIL_VOLSER`) sets the drive's
+    /// volume label from a `VOLUMELABEL` (a count byte, then the label),
+    /// as the Control Program Reference describes; level 1 cannot be set
+    /// (`ERROR_INVALID_LEVEL`). The rules are `DriveManager::set_label`'s.
+    pub fn dos_set_fs_info(&self, drive: u32, level: u32, p_buf: u32, cb_buf: u32) -> u32 {
+        debug!("  DosSetFSInfo(drive={}, level={})", drive, level);
+        if level != FSIL_VOLSER { return ERROR_INVALID_LEVEL; }
+        if p_buf == 0 || cb_buf == 0 { return ERROR_INVALID_PARAMETER; }
+        let Some(cch) = self.guest_read::<u8>(p_buf) else { return ERROR_INVALID_PARAMETER };
+        if cch as usize > crate::loader::vfs::MAX_VOLUME_LABEL { return ERROR_LABEL_TOO_LONG; }
+        if cb_buf < 1 + u32::from(cch) { return ERROR_INVALID_PARAMETER; }
+        let Some(raw) = self.guest_read_bytes(p_buf.wrapping_add(1), cch as usize) else { return ERROR_INVALID_PARAMETER };
+        // Up to a NUL, as a C string the count includes.
+        let raw = &raw[..raw.iter().position(|&b| b == 0).unwrap_or(raw.len())];
+        let label = super::codepage::cp_decode(raw, self.process_codepage());
+        let drive_idx = if drive == 0 {
+            self.shared.drive_mgr.lock_or_recover().current_disk()
+        } else {
+            match u8::try_from(drive - 1) {
+                Ok(d) if d < 26 => d,
+                _ => return ERROR_INVALID_DRIVE,
+            }
+        };
+        match self.shared.drive_mgr.lock_or_recover().set_label(drive_idx, &label) {
+            Ok(()) => NO_ERROR,
+            Err(e) => e.0,
+        }
+    }
+
     /// DosQueryFSAttach (ordinal 277): query filesystem type.
     ///
     /// OS/2 signature: DosQueryFSAttach(pszDevName, ulOrdinal, ulFSAInfoLevel, pfsqb, pcbBuf)
@@ -1783,6 +1812,43 @@ mod tests {
         assert_eq!(loader.dos_query_sys_info(first, last, buf, n * 4),
                    super::super::constants::NO_ERROR);
         (0..n).map(|i| loader.guest_read::<u32>(buf + i * 4).unwrap()).collect()
+    }
+
+    /// DosSetFSInfo's FSIL_VOLSER sets the label DosQueryFSInfo reads
+    /// back; too long, refused characters, another level, a read-only
+    /// drive and a bad drive are refused.
+    #[test]
+    fn a_volume_label_is_set_and_read_back() {
+        use super::super::constants::*;
+        use super::super::vfs::{DriveConfig, Os2Error};
+        let tmp = tempfile::TempDir::new().unwrap();
+        let loader = Loader::new_mock();
+        {
+            let mut dm = loader.shared.drive_mgr.lock_or_recover();
+            dm.set_drive_config(3, DriveConfig { host_path: tmp.path().to_path_buf(), label: "D".into(), read_only: false });
+            dm.mount(3, Box::new(super::super::vfs_hostdir::HostDirBackend::new(tmp.path().to_path_buf()).unwrap()));
+        }
+        let buf = loader.shared.mem_mgr.lock_or_recover().alloc(0x1000).unwrap();
+        let set = |label: &[u8]| {
+            loader.guest_write::<u8>(buf, label.len() as u8).unwrap();
+            loader.guest_write_bytes(buf + 1, label).unwrap();
+            loader.dos_set_fs_info(4, FSIL_VOLSER, buf, 1 + label.len() as u32)
+        };
+        assert_eq!(set(b"WORK DISK"), NO_ERROR);
+        assert_eq!(loader.dos_query_fs_info(4, FSIL_VOLSER, buf + 0x100, 64), NO_ERROR);
+        assert_eq!(loader.guest_read::<u8>(buf + 0x104), Some(9));
+        assert_eq!(loader.guest_read_bytes(buf + 0x105, 9).as_deref(), Some(&b"WORK DISK"[..]));
+        assert_eq!(set(b"TWELVE_CHARS"), ERROR_LABEL_TOO_LONG);
+        assert_eq!(set(b"A*B"), ERROR_INVALID_NAME);
+        assert_eq!(loader.dos_set_fs_info(4, FSIL_ALLOC, buf, 16), ERROR_INVALID_LEVEL);
+        assert_eq!(loader.dos_set_fs_info(27, FSIL_VOLSER, buf, 16), ERROR_INVALID_DRIVE);
+        assert_eq!(set(b""), NO_ERROR, "no label");
+        let dm = loader.shared.drive_mgr.lock_or_recover();
+        assert_eq!(dm.backend(3).unwrap().query_fs_info_volume().unwrap().label, "");
+        drop(dm);
+        let mut dm = loader.shared.drive_mgr.lock_or_recover();
+        dm.set_drive_config(3, DriveConfig { host_path: tmp.path().to_path_buf(), label: "D".into(), read_only: true });
+        assert_eq!(dm.set_label(3, "X"), Err(Os2Error::WRITE_PROTECT), "a read-only drive");
     }
 
     /// Code review 2026-12-04: indexes past QSV_MAX are refused at once,

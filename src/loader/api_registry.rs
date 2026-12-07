@@ -129,6 +129,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_default_disk(a[0])) },
     ApiEntry { ordinal: 221, module: "DOSCALLS", name: "DosSetFHState",    argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_fh_state(a[0],a[1])) },
+    ApiEntry { ordinal: 222, module: "DOSCALLS", name: "DosSetFSInfo",     argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_fs_info(a[0],a[1],a[2],a[3])) },
     ApiEntry { ordinal: 223, module: "DOSCALLS", name: "DosQueryPathInfo", argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_path_info(a[0],a[1],a[2],a[3])) },
     ApiEntry { ordinal: 224, module: "DOSCALLS", name: "DosQueryHType",    argc: 3,
@@ -1738,7 +1740,7 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (171 implemented, 4 stub)"), "{report}");
+        assert!(report.contains("DOSCALLS  (172 implemented, 4 stub)"), "{report}");
     }
 
     // ── registry ─────────────────────────────────────────────────────────────

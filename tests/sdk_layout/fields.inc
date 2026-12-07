@@ -91,6 +91,11 @@
     P("FSALLOCATE.cUnit", offsetof(FSALLOCATE, cUnit));
     P("FSALLOCATE.cUnitAvail", offsetof(FSALLOCATE, cUnitAvail));
     P("FSALLOCATE.cbSector", offsetof(FSALLOCATE, cbSector));
+    P("VOLUMELABEL", sizeof(VOLUMELABEL));
+    P("VOLUMELABEL.cch", offsetof(VOLUMELABEL, cch));
+    P("VOLUMELABEL.szVolLabel", offsetof(VOLUMELABEL, szVolLabel));
+    P("FSINFO", sizeof(FSINFO));
+    P("FSINFO.vol", offsetof(FSINFO, vol));
     P("RESULTCODES", sizeof(RESULTCODES));
     P("RESULTCODES.codeTerminate", offsetof(RESULTCODES, codeTerminate));
     P("RESULTCODES.codeResult", offsetof(RESULTCODES, codeResult));

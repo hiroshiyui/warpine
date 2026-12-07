@@ -42,6 +42,7 @@ DOSCALLS.218  DosSetFileInfo
 DOSCALLS.219  DosSetPathInfo
 DOSCALLS.220  DosSetDefaultDisk
 DOSCALLS.221  DosSetFHState
+DOSCALLS.222  DosSetFSInfo
 DOSCALLS.223  DosQueryPathInfo
 DOSCALLS.224  DosQueryHType
 DOSCALLS.225  DosQueryVerify

@@ -90,6 +90,7 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
         275 => "DosQueryCurrentDisk",
         276 => "DosQueryFHState",
         277 => "DosQueryFSAttach",
+        222 => "DosSetFSInfo",
         278 => "DosQueryFSInfo",
         279 => "DosQueryFileInfo",
         280 => "DosWaitChild",
