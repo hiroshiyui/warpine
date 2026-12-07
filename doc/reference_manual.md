@@ -1155,6 +1155,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 28 | `WrpBusQueryCallerAccess(HBUS, ULONG ulCall, PCSZ pszPath, PULONG pflAccess)` | for a program outside packages serving call `ulCall` it has not answered (ADR-0167 step 3): what the call's caller may do with file `pszPath`, `WRPBUS_ACCESS_READ` (1) and `WRPBUS_ACCESS_WRITE` (2). A caller outside packages may do both; a package what its data folder and its manifest's `read` / `write` grants allow, compared by their real host names (links followed), never in `C:\WARPINE` beyond its data folder and only reading in `C:\OS2` and `CONFIG.SYS`; 0 for a file that does not exist. `ERROR_ACCESS_DENIED` to a package (it learns no other package's folders), `ERROR_INVALID_PARAMETER` for a call not the program's to answer or a NULL `pflAccess`. The Workplace Shell's `OpenFile` asks it |
 | 29 | `WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody)` | show a notification on the host's desktop (ADR-0171) from "Warpine" for 8 s, its texts in the process codepage cut at 255 characters (`pszBody` may be NULL), through the session's desktop server, or from the program itself with `WARPINE_DESKTOP=local`; the body's `&`, `<` and `>` escaped when the host's service reads markup. `NO_ERROR` when the host showed it; `ERROR_ACCESS_DENIED` in a package's process (packages notify through `org.warpine.Notifications`); `ERROR_INVALID_PARAMETER` for a NULL or empty summary; `ERROR_BUSY` past 20 in 10 s in the session; `ERROR_NOT_SUPPORTED` without a host notification service or a PM desktop, or with `WARPINE_NOTIFICATIONS=desktop` (the caller may show it its own way); `ERROR_GEN_FAILURE` with `WARPINE_NOTIFICATIONS=host` when the host failed (show it nowhere). The Workplace Shell's `org.warpine.Notifications` goes through it, at most 5 in 10 s from one sender. Sample: `host_notify_test` |
 | 30 | `WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon)` | as `WrpShowHostNotification`, with an icon of this process (`WrpLoadIcon`, `WrpLoadPackageIcon`, `WinLoadPointer`: one made from an image, at most 128 pels a side) shown with it as the freedesktop specification's `image-data` hint (RGBA, ADR-0171 addendum); `NULLHANDLE` shows none; `ERROR_INVALID_PARAMETER` for any other handle that is not such an icon. The Workplace Shell gives a package's notification the package's icon at 32 pels. Sample: `host_notify_test` |
+| 31 | `WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon, PCSZ pszActions, HWND hwndNotify, ULONG ulUser)` | as `WrpShowHostNotificationIcon` (`hptrIcon` may be `NULLHANDLE`), with buttons: `pszActions` key and label pairs, each NUL-terminated, ended by an empty string, at most 4 pairs of at most 64 bytes, or NULL. When `hwndNotify` is a window of this process, `WM_WRPHOSTNOTE` (0x0FB1) is posted to it with `mp1` = `ulUser` and `mp2` = MPFROM2SHORT(`WRPNOTE_ACTION`, the chosen action's number from 1) or MPFROM2SHORT(`WRPNOTE_CLOSED`, the reason: 1 expired, 2 dismissed, 3 closed, 4 undefined), from the host's `ActionInvoked` / `NotificationClosed` signals (ADR-0171 addendum; the 64 latest such notifications are heard). Actions without a window, a window not of this process, an odd list or one past its bounds: `ERROR_INVALID_PARAMETER`. Sample: `host_notify_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
 
@@ -1429,7 +1430,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 30 | 0 | 30 |
+| WARPINE (Warpine's own extensions) | registry | 31 | 0 | 31 |
 | PMDRAG (drag and drop) | registry | 38 | 0 | 38 |
 | SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1437,7 +1438,7 @@ Counts are taken from the static registry (`api_registry.rs`, 619 entries) and t
 | PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 152 | 3 | 155 |
-| **Total** | | **1094** | **23** | **1117** |
+| **Total** | | **1095** | **23** | **1118** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

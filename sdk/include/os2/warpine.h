@@ -165,6 +165,18 @@ APIRET APIENTRY WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody);
  * WinLoadPointer; at most 128 pels a side), or NULLHANDLE for none
  * (WARPINE.30, ADR-0171 addendum). */
 APIRET APIENTRY WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon);
+/* With buttons (WARPINE.31, ADR-0171 addendum): pszActions is a list of
+ * key and label pairs, each NUL-terminated, ended by an empty string
+ * ("ok\0Open\0\0"), at most 4 pairs of at most 64 bytes, or NULL. When
+ * hwndNotify is one of this process's windows, WM_WRPHOSTNOTE is posted to
+ * it: mp1 = ulUser, mp2 = MPFROM2SHORT(WRPNOTE_ACTION, the action's
+ * number from 1) or MPFROM2SHORT(WRPNOTE_CLOSED, the reason: 1 expired,
+ * 2 dismissed, 3 closed, 4 undefined). Actions need a window. */
+APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon, PCSZ pszActions,
+                                          HWND hwndNotify, ULONG ulUser);
+#define WM_WRPHOSTNOTE      0x0FB1  /* a notification's event; mp1 its ulUser */
+#define WRPNOTE_ACTION      1       /* an action chosen; its number in mp2's high word */
+#define WRPNOTE_CLOSED      2       /* it closed; the reason in mp2's high word */
 
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the

@@ -6,8 +6,11 @@
  * "host_notify_test" (the default), with a host notification service on
  * the session bus: the summary is required, a notification is shown with
  * and without a body, and with an icon (WrpShowHostNotificationIcon,
- * ADR-0171 addendum; a handle that is no icon refused), and past 20 in
- * 10 s the session refuses more with ERROR_BUSY.
+ * ADR-0171 addendum; a handle that is no icon refused), with actions
+ * (WrpShowHostNotificationEx: the fake host chooses the first and then
+ * closes it, both arriving as WM_WRPHOSTNOTE; actions without a window, an
+ * odd list or too many refused), and past 20 in 10 s the session refuses
+ * more with ERROR_BUSY.
  *
  * "host_notify_test none", with no session bus or with
  * WARPINE_NOTIFICATIONS=desktop: ERROR_NOT_SUPPORTED (the caller may show
@@ -28,6 +31,53 @@
 #define SESSION_LIMIT 20
 
 static int passed, total;
+
+static void check( const char *what, int ok );
+
+/* The events WM_WRPHOSTNOTE brought: mp1, the kind and the value. */
+static ULONG events, ev_user[4], ev_kind[4], ev_value[4];
+
+static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_WRPHOSTNOTE && events < 4 ) {
+        ev_user[events] = (ULONG)mp1;
+        ev_kind[events] = SHORT1FROMMP( mp2 );
+        ev_value[events++] = SHORT2FROMMP( mp2 );
+        return( 0 );
+    }
+    if( msg == WM_TIMER ) {
+        WinPostMsg( hwnd, WM_QUIT, 0, 0 );
+        return( 0 );
+    }
+    return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
+}
+
+/* Actions, their events and the refusals (ADR-0171 addendum). */
+static void action_checks( HAB hab )
+{
+    HWND hwnd;
+    QMSG qmsg;
+    WinRegisterClass( hab, "NoteEvents", note_proc, 0, 0 );
+    hwnd = WinCreateWindow( HWND_OBJECT, "NoteEvents", "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
+    check( "actions without a window are refused",
+           WrpShowHostNotificationEx( "Act", NULL, NULLHANDLE, "ok\0Open\0", NULLHANDLE, 0 ) == ERROR_INVALID_PARAMETER );
+    check( "an action without its label is refused",
+           WrpShowHostNotificationEx( "Act", NULL, NULLHANDLE, "ok\0", hwnd, 0 ) == ERROR_INVALID_PARAMETER );
+    check( "more than four actions are refused",
+           WrpShowHostNotificationEx( "Act", NULL, NULLHANDLE, "a\0A\0b\0B\0c\0C\0d\0D\0e\0E\0", hwnd, 0 ) == ERROR_INVALID_PARAMETER );
+    check( "one with actions is shown",
+           WrpShowHostNotificationEx( "Act", "choose", NULLHANDLE, "ok\0Open\0later\0Later\0", hwnd, 77 ) == NO_ERROR );
+    /* Its two events, or 10 s. */
+    WinStartTimer( hab, hwnd, 1, 10000 );
+    while( events < 2 && WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+    WinStopTimer( hab, hwnd, 1 );
+    printf( "host_notify_test: %lu events\n", events );
+    check( "its first action chosen arrives",
+           events >= 1 && ev_user[0] == 77 && ev_kind[0] == WRPNOTE_ACTION && ev_value[0] == 1 );
+    check( "then its closing, dismissed",
+           events >= 2 && ev_user[1] == 77 && ev_kind[1] == WRPNOTE_CLOSED && ev_value[1] == 2 );
+    WinDestroyWindow( hwnd );
+}
 
 static void check( const char *what, int ok )
 {
@@ -69,7 +119,8 @@ int main( int argc, char **argv )
                    WrpShowHostNotificationIcon( "Bad icon", NULL, (HPOINTER)0x1234 ) == ERROR_INVALID_PARAMETER );
             WinDestroyPointer( icon );
         }
-        for( shown = 3; shown < SESSION_LIMIT + 5; shown++ ) {
+        action_checks( hab );
+        for( shown = 4; shown < SESSION_LIMIT + 5; shown++ ) {
             rc = WrpShowHostNotification( "Many", "one of many" );
             if( rc != NO_ERROR ) break;
         }

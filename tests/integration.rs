@@ -3442,7 +3442,11 @@ type HostNotification = (String, String, String, Option<(i32, i32, usize)>);
 
 /// A fake host session bus at `socket` (ADR-0171): every connection logs
 /// in with `EXTERNAL`, says `Hello`, asks `GetCapabilities` (answered with
-/// `caps`) and sends `Notify` calls, which are kept. The D-Bus wire format
+/// `caps`) and sends `Notify` calls, which are kept. A notification with
+/// actions gets its first action chosen and then is dismissed: the
+/// signals `ActionInvoked` and `NotificationClosed` (reason 2) go to the
+/// connections that asked `GetNameOwner` after their `AddMatch` (ADR-0171
+/// addendum), from `:1.9`, the name given them. The D-Bus wire format
 /// written and read by hand, little-endian, as Warpine writes it.
 fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc<std::sync::Mutex<Vec<HostNotification>>> {
     use std::io::{Read, Write};
@@ -3480,7 +3484,42 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
         m.extend_from_slice(body);
         m
     }
-    fn serve(mut s: std::os::unix::net::UnixStream, caps: &[&str], kept: &Mutex<Vec<HostNotification>>) -> Option<()> {
+    // A signal of the notification server's, from `:1.9`.
+    fn signal(serial: u32, member: &str, sig: &str, body: &[u8]) -> Vec<u8> {
+        let mut m = vec![b'l', 4, 0, 1];
+        m.extend_from_slice(&(body.len() as u32).to_le_bytes());
+        m.extend_from_slice(&serial.to_le_bytes());
+        m.extend_from_slice(&[0; 4]); // the fields' length, below
+        let field = |m: &mut Vec<u8>, code: u8, t: u8, v: &str| {
+            pad(m, 8);
+            m.extend_from_slice(&[code, 1, t, 0]);
+            if t == b'g' { m.push(v.len() as u8); m.extend_from_slice(v.as_bytes()); m.push(0); } else { put_str(m, v); }
+        };
+        field(&mut m, 1, b'o', "/org/freedesktop/Notifications");
+        field(&mut m, 2, b's', "org.freedesktop.Notifications");
+        field(&mut m, 3, b's', member);
+        field(&mut m, 7, b's', ":1.9");
+        field(&mut m, 8, b'g', sig);
+        let fields = (m.len() - 16) as u32;
+        m[12..16].copy_from_slice(&fields.to_le_bytes());
+        pad(&mut m, 8);
+        m.extend_from_slice(body);
+        m
+    }
+    // The two events of notification `id` whose first action is `key`.
+    fn events(id: u32, key: &str) -> Vec<u8> {
+        let mut chosen = id.to_le_bytes().to_vec();
+        put_str(&mut chosen, key);
+        let mut closed = id.to_le_bytes().to_vec();
+        closed.extend_from_slice(&2u32.to_le_bytes());
+        let mut out = signal(9000 + id * 2, "ActionInvoked", "us", &chosen);
+        out.extend(signal(9001 + id * 2, "NotificationClosed", "uu", &closed));
+        out
+    }
+    // Who hears the signals, and the events waiting for a first listener.
+    type Listeners = Mutex<(Vec<std::os::unix::net::UnixStream>, Vec<u8>)>;
+    fn serve(mut s: std::os::unix::net::UnixStream, caps: &[&str], kept: &Mutex<Vec<HostNotification>>, heard: &Listeners)
+             -> Option<()> {
         // The login: SDL, which talks to the session bus too, may ask for
         // descriptor passing, which is refused.
         let mut b = [0u8];
@@ -3513,6 +3552,16 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
                 let mut body = Vec::new();
                 put_str(&mut body, ":1.9");
                 reply(serial, call, "s", &body)
+            } else if has("GetNameOwner") {
+                // The listener: answered, then told what happened so far.
+                let mut body = Vec::new();
+                put_str(&mut body, ":1.9");
+                s.write_all(&reply(serial, call, "s", &body)).ok()?;
+                let mut heard = heard.lock().unwrap();
+                let waiting = std::mem::take(&mut heard.1);
+                s.write_all(&waiting).ok()?;
+                heard.0.push(s.try_clone().ok()?);
+                continue;
             } else if has("GetCapabilities") {
                 let mut items = Vec::new();
                 for c in caps { put_str(&mut items, c); }
@@ -3535,9 +3584,24 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
                                "rowstride, alpha, bits, channels");
                     (int(i), int(i + 4), int(i + 24) as usize)
                 });
+                // Its actions (`as`, key then label): the first key chosen.
+                at = at.next_multiple_of(4) + 4;
+                let first = (m[at - 4..at] != [0; 4]).then(|| get_str(&m, &mut at));
                 let mut kept = kept.lock().unwrap();
                 kept.push((app, summary, text, image));
-                reply(serial, call, "u", &(kept.len() as u32).to_le_bytes())
+                let id = kept.len() as u32;
+                let answer = reply(serial, call, "u", &id.to_le_bytes());
+                if let Some(key) = first {
+                    // Answered first, then the events.
+                    s.write_all(&answer).ok()?;
+                    let mut heard = heard.lock().unwrap();
+                    let ev = events(id, &key);
+                    if heard.0.is_empty() { heard.1.extend(ev); } else {
+                        for l in &mut heard.0 { let _ = l.write_all(&ev); }
+                    }
+                    continue;
+                }
+                answer
             } else {
                 // Another client's call (SDL's): an empty return.
                 reply(serial, call, "", &[])
@@ -3547,12 +3611,13 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
         Some(())
     }
     let kept = Arc::new(Mutex::new(Vec::new()));
+    let heard: Arc<Listeners> = Arc::new(Mutex::new((Vec::new(), Vec::new())));
     let listener = UnixListener::bind(socket).expect("bind the fake bus");
     let k = kept.clone();
     std::thread::spawn(move || {
         for s in listener.incoming().flatten() {
-            let k = k.clone();
-            std::thread::spawn(move || serve(s, caps, &k));
+            let (k, h) = (k.clone(), heard.clone());
+            std::thread::spawn(move || serve(s, caps, &k, &h));
         }
     });
     kept
@@ -3600,13 +3665,14 @@ fn notifications_reach_the_hosts_desktop() {
         let socket = build.path().join(format!("bus-{}", desktop.unwrap_or("server")));
         let kept = fake_host_bus(&socket, &["body", "body-markup"]);
         let text = run(desktop, &format!("unix:path={}", socket.display()), None, "auto");
-        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 9/9"), "{desktop:?}:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 15/15"), "{desktop:?}:\n{text}");
         let kept = kept.lock().unwrap();
         assert_eq!(kept.len(), 20, "{desktop:?}: the session's limit");
         assert_eq!(kept[0], ("Warpine".into(), "Warpine test".into(), "Größe &lt;b&gt;&amp;&lt;/b&gt;".into(), None), "{desktop:?}");
         assert_eq!(kept[1], ("Warpine".into(), "No body".into(), String::new(), None), "{desktop:?}");
         // With its icon, 32 pels a side, as the image-data hint.
         assert_eq!(kept[2], ("Warpine".into(), "With icon".into(), String::new(), Some((32, 32, 32 * 32 * 4))), "{desktop:?}");
+        assert_eq!(kept[3], ("Warpine".into(), "Act".into(), "choose".into(), None), "{desktop:?}");
     }
     let nobody = format!("unix:path={}", build.path().join("nobody").display());
     let text = run(None, &nobody, Some("none"), "auto");

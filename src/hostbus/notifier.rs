@@ -5,9 +5,9 @@
 // limits, and the desktop server's worker that shows them without ever
 // making its main loop wait on the host's bus.
 
-use super::{escape_markup, HostBus, Image, NOTIFY_TIMEOUT_MS};
+use super::{escape_markup, HostBus, Image, NoteEvent, NOTIFY_TIMEOUT_MS};
 use crate::loader::constants::{ERROR_BUSY, ERROR_GEN_FAILURE, ERROR_NOT_SUPPORTED, NO_ERROR};
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
 use std::sync::Mutex;
@@ -124,16 +124,16 @@ impl HostNotifications {
     /// Show a notification, with `image` when given: the host's id for it.
     /// A failure on a kept connection is tried once more on a new one (the
     /// bus may have restarted since).
-    pub fn show(&mut self, summary: &str, body: &str, image: Option<&Image>) -> io::Result<u32> {
+    pub fn show(&mut self, summary: &str, body: &str, image: Option<&Image>, actions: &[(String, String)]) -> io::Result<u32> {
         let (summary, body) = (fit(summary), fit(body));
         let fresh = self.bus.is_none();
-        match self.show_once(&summary, &body, image) {
-            Err(_) if !fresh => self.show_once(&summary, &body, image),
+        match self.show_once(&summary, &body, image, actions) {
+            Err(_) if !fresh => self.show_once(&summary, &body, image, actions),
             r => r,
         }
     }
 
-    fn show_once(&mut self, summary: &str, body: &str, image: Option<&Image>) -> io::Result<u32> {
+    fn show_once(&mut self, summary: &str, body: &str, image: Option<&Image>, actions: &[(String, String)]) -> io::Result<u32> {
         if self.bus.is_none() {
             let mut bus = (self.connect)()?;
             self.markup = bus.notification_capabilities()?.iter().any(|c| c == "body-markup");
@@ -141,7 +141,7 @@ impl HostNotifications {
         }
         let body = if self.markup { escape_markup(body) } else { body.to_string() };
         let bus = self.bus.as_mut().expect("connected above");
-        let shown = bus.notify(APP_NAME, summary, &body, image, NOTIFY_TIMEOUT_MS);
+        let shown = bus.notify(APP_NAME, summary, &body, image, actions, NOTIFY_TIMEOUT_MS);
         if shown.is_err() { self.bus = None; }
         shown
     }
@@ -169,6 +169,7 @@ struct Job<T> {
     summary: String,
     body: String,
     image: Option<Image>,
+    actions: Vec<(String, String)>,
 }
 
 /// The desktop server's worker: shows the notifications it is given, one
@@ -180,14 +181,14 @@ pub struct Notifier<T: Send + 'static> {
 }
 
 impl<T: Send + 'static> Notifier<T> {
-    /// Start the worker; `done` runs on its thread with each token and its
-    /// return code.
-    pub fn spawn(mut host: HostNotifications, done: impl Fn(T, u32) + Send + 'static) -> io::Result<Notifier<T>> {
+    /// Start the worker; `done` runs on its thread with each token, its
+    /// return code and the host's id for it when shown.
+    pub fn spawn(mut host: HostNotifications, done: impl Fn(T, u32, Option<u32>) + Send + 'static) -> io::Result<Notifier<T>> {
         let (tx, rx) = sync_channel::<Job<T>>(MAX_WAITING);
         std::thread::Builder::new().name("host-notifications".into()).spawn(move || {
             for job in rx {
-                let rc = return_code(&host.show(&job.summary, &job.body, job.image.as_ref()));
-                done(job.token, rc);
+                let shown = host.show(&job.summary, &job.body, job.image.as_ref(), &job.actions);
+                done(job.token, return_code(&shown), shown.ok());
             }
         })?;
         Ok(Notifier { tx, limit: RateLimit::new(SESSION_LIMIT, LIMIT_WINDOW) })
@@ -196,9 +197,10 @@ impl<T: Send + 'static> Notifier<T> {
     /// Show a notification for `token`, with `image` when given: `Err`
     /// with the return code at once when the session is over its limit
     /// (`ERROR_BUSY`), else its code comes later through `done`.
-    pub fn submit(&mut self, token: T, summary: String, body: String, image: Option<Image>, now: Instant) -> Result<(), u32> {
+    pub fn submit(&mut self, token: T, summary: String, body: String, image: Option<Image>, actions: Vec<(String, String)>,
+                  now: Instant) -> Result<(), u32> {
         if !self.limit.admit(now) { return Err(ERROR_BUSY); }
-        match self.tx.try_send(Job { token, summary, body, image }) {
+        match self.tx.try_send(Job { token, summary, body, image, actions }) {
             Ok(()) => Ok(()),
             Err(TrySendError::Full(_)) => Err(ERROR_BUSY),
             Err(TrySendError::Disconnected(_)) => Err(ERROR_NOT_SUPPORTED),
@@ -211,13 +213,102 @@ impl<T: Send + 'static> Notifier<T> {
 /// limit as a session's.
 static LOCAL: Mutex<Option<(HostNotifications, RateLimit)>> = Mutex::new(None);
 
-/// Show a notification from this process: its return code.
-pub fn show_here(summary: &str, body: &str, image: Option<&Image>) -> u32 {
+/// Show a notification from this process: its return code, and the
+/// host's id for it when shown.
+pub fn show_here(summary: &str, body: &str, image: Option<&Image>, actions: &[(String, String)]) -> (u32, Option<u32>) {
     use crate::loader::mutex_ext::MutexExt;
     let mut local = LOCAL.lock_or_recover();
     let (host, limit) = local.get_or_insert_with(|| (HostNotifications::session(), RateLimit::new(SESSION_LIMIT, LIMIT_WINDOW)));
-    if !limit.admit(Instant::now()) { return ERROR_BUSY; }
-    return_code(&host.show(summary, body, image))
+    if !limit.admit(Instant::now()) { return (ERROR_BUSY, None); }
+    let shown = host.show(summary, body, image, actions);
+    (return_code(&shown), shown.ok())
+}
+
+/// The most actions a notification offers (ADR-0171 addendum,
+/// TODO(unverified): Warpine's own bound).
+pub const MAX_ACTIONS: usize = 4;
+/// The longest action key and label, in bytes.
+pub const MAX_ACTION_TEXT: usize = 64;
+/// How many notifications' events are waited for at once; past it the
+/// oldest is forgotten.
+pub const MAX_WATCHED: usize = 64;
+
+/// `WM_WRPHOSTNOTE` (ADR-0171 addendum): an event of a notification shown
+/// by `WrpShowHostNotificationEx`; `mp1` its `ulUser`, `mp2` its kind and
+/// value. Warpine's own message number, beside `WM_WRPBUS`.
+pub const WM_WRPHOSTNOTE: u32 = 0x0FB1;
+
+/// `WM_WRPHOSTNOTE`'s `mp2`: MPFROM2SHORT(kind, value).
+pub fn host_note_mp2(kind: u16, value: u16) -> u32 {
+    u32::from(kind) | (u32::from(value) << 16)
+}
+
+/// `WM_WRPHOSTNOTE`'s kinds (`mp2`'s low word; its high word the value).
+pub const WRPNOTE_ACTION: u16 = 1;
+pub const WRPNOTE_CLOSED: u16 = 2;
+/// The specification's reasons a notification closed, 1 to 4; another is
+/// reported as 4 (undefined).
+const REASON_UNDEFINED: u32 = 4;
+
+/// The notifications whose events a program waits for, by the host's id:
+/// the program's token and its actions' keys (an action is reported by its
+/// number, 1 on). At most [`MAX_WATCHED`]; a closed one is forgotten.
+pub struct Watched<T> {
+    order: VecDeque<u32>,
+    by_id: HashMap<u32, (T, Vec<String>)>,
+}
+
+impl<T: Clone> Default for Watched<T> {
+    fn default() -> Self { Watched { order: VecDeque::new(), by_id: HashMap::new() } }
+}
+
+impl<T: Clone> Watched<T> {
+    pub fn watch(&mut self, id: u32, token: T, keys: Vec<String>) {
+        if self.by_id.insert(id, (token, keys)).is_none() { self.order.push_back(id); }
+        while self.order.len() > MAX_WATCHED {
+            if let Some(old) = self.order.pop_front() { self.by_id.remove(&old); }
+        }
+    }
+
+    /// Forget the notifications whose token `gone` names (a program that
+    /// ended).
+    pub fn forget(&mut self, gone: impl Fn(&T) -> bool) {
+        self.by_id.retain(|_, (t, _)| !gone(t));
+        let by_id = &self.by_id;
+        self.order.retain(|id| by_id.contains_key(id));
+    }
+
+    /// The token, kind and value of an event of a watched notification.
+    pub fn event(&mut self, ev: &NoteEvent) -> Option<(T, u16, u16)> {
+        match ev {
+            NoteEvent::Action { id, key } => {
+                let (token, keys) = self.by_id.get(id)?;
+                let n = keys.iter().position(|k| k == key)?;
+                Some((token.clone(), WRPNOTE_ACTION, n as u16 + 1))
+            }
+            NoteEvent::Closed { id, reason } => {
+                let (token, _) = self.by_id.remove(id)?;
+                self.order.retain(|o| o != id);
+                let reason = if (1..=REASON_UNDEFINED).contains(reason) { *reason } else { REASON_UNDEFINED };
+                Some((token, WRPNOTE_CLOSED, reason as u16))
+            }
+        }
+    }
+}
+
+/// Hear the notification server's events on a connection and a thread of
+/// their own, each given to `on`; the thread ends when the connection
+/// fails (logged).
+pub fn listen(connect: impl FnOnce() -> io::Result<HostBus> + Send + 'static, on: impl Fn(NoteEvent) + Send + 'static)
+              -> io::Result<()> {
+    std::thread::Builder::new().name("host-note-events".into()).spawn(move || {
+        let heard = connect().and_then(|mut bus| -> io::Result<()> {
+            let owner = bus.listen_notifications()?;
+            loop { on(bus.next_note_event(&owner)?); }
+        });
+        if let Err(e) = heard { log::info!("[hostbus] no longer hearing the notifications' events: {e}"); }
+    })?;
+    Ok(())
 }
 
 #[cfg(test)]
@@ -226,6 +317,28 @@ mod tests {
     use crate::hostbus::message::{self, Message, Writer};
     use std::io::{Read, Write};
     use std::os::unix::net::UnixStream;
+
+    /// A watched notification's action is reported by its number, its
+    /// closing with its reason (an unknown one as 4) and then forgotten;
+    /// an unknown key or notification is nothing; past the bound the
+    /// oldest goes; a program that ended takes its own along.
+    #[test]
+    fn watched_notifications_report_their_events() {
+        let mut w: Watched<u32> = Watched::default();
+        w.watch(7, 70, vec!["ok".into(), "later".into()]);
+        assert_eq!(w.event(&NoteEvent::Action { id: 7, key: "later".into() }), Some((70, WRPNOTE_ACTION, 2)));
+        assert_eq!(w.event(&NoteEvent::Action { id: 7, key: "none".into() }), None);
+        assert_eq!(w.event(&NoteEvent::Action { id: 8, key: "ok".into() }), None);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 7, reason: 99 }), Some((70, WRPNOTE_CLOSED, 4)));
+        assert_eq!(w.event(&NoteEvent::Closed { id: 7, reason: 2 }), None, "forgotten once closed");
+        for id in 0..MAX_WATCHED as u32 + 1 { w.watch(id, id, Vec::new()); }
+        assert_eq!(w.event(&NoteEvent::Closed { id: 0, reason: 1 }), None, "the oldest went");
+        assert_eq!(w.event(&NoteEvent::Closed { id: 1, reason: 1 }), Some((1, WRPNOTE_CLOSED, 1)));
+        w.forget(|t| *t == 2);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 2, reason: 1 }), None);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 3, reason: 3 }), Some((3, WRPNOTE_CLOSED, 3)));
+        assert_eq!(host_note_mp2(WRPNOTE_CLOSED, 3), 0x0003_0002);
+    }
 
     #[test]
     fn a_rate_limit_counts_within_its_window() {
@@ -303,8 +416,8 @@ mod tests {
     fn notifications_keep_their_connection_and_escape_markup() {
         let (ours, service) = fake_service(&["body", "body-markup"], 2);
         let mut host = HostNotifications::with(connect_once(ours));
-        assert_eq!(host.show("Größe", "<a href=x>&</a>", None).unwrap(), 42);
-        assert_eq!(host.show("second", "plain", None).unwrap(), 43);
+        assert_eq!(host.show("Größe", "<a href=x>&</a>", None, &[]).unwrap(), 42);
+        assert_eq!(host.show("second", "plain", None, &[]).unwrap(), 43);
         let taken = service.join().unwrap();
         assert_eq!(taken[0].body[0].as_str(), Some(APP_NAME));
         assert_eq!(taken[0].body[3].as_str(), Some("Größe"));
@@ -316,7 +429,7 @@ mod tests {
     fn without_markup_a_body_is_kept() {
         let (ours, service) = fake_service(&["body"], 1);
         let mut host = HostNotifications::with(connect_once(ours));
-        host.show("s", "a < b", None).unwrap();
+        host.show("s", "a < b", None, &[]).unwrap();
         assert_eq!(service.join().unwrap()[0].body[4].as_str(), Some("a < b"));
     }
 
@@ -325,10 +438,10 @@ mod tests {
         let (ours, service) = fake_service(&["body"], 1);
         let mut streams = vec![ours];
         let mut host = HostNotifications::with(Box::new(move || streams.pop().map_or_else(|| Err(io::Error::other("none")), HostBus::open)));
-        assert_eq!(host.show("s", "b", None).unwrap(), 42);
+        assert_eq!(host.show("s", "b", None, &[]).unwrap(), 42);
         service.join().unwrap();
         // The kept connection is gone now; the next one cannot be made.
-        assert!(host.show("s", "b", None).is_err());
+        assert!(host.show("s", "b", None, &[]).is_err());
         assert!(host.bus.is_none());
     }
 
@@ -336,15 +449,15 @@ mod tests {
     fn the_worker_reports_and_the_session_limit_refuses() {
         let (ours, service) = fake_service(&["body"], 1);
         let (tx, rx) = std::sync::mpsc::channel();
-        let mut n = Notifier::spawn(HostNotifications::with(connect_once(ours)), move |t: u32, rc| tx.send((t, rc)).unwrap()).unwrap();
+        let mut n = Notifier::spawn(HostNotifications::with(connect_once(ours)), move |t: u32, rc, _id| tx.send((t, rc)).unwrap()).unwrap();
         let now = Instant::now();
-        assert_eq!(n.submit(7, "s".into(), "b".into(), None, now), Ok(()));
+        assert_eq!(n.submit(7, "s".into(), "b".into(), None, Vec::new(), now), Ok(()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (7, NO_ERROR));
         service.join().unwrap();
         // The service is gone: the next one fails as not supported.
-        assert_eq!(n.submit(8, "s".into(), "b".into(), None, now), Ok(()));
+        assert_eq!(n.submit(8, "s".into(), "b".into(), None, Vec::new(), now), Ok(()));
         assert_eq!(rx.recv_timeout(Duration::from_secs(10)).unwrap(), (8, ERROR_NOT_SUPPORTED));
         for _ in 2..SESSION_LIMIT { n.limit.admit(now); }
-        assert_eq!(n.submit(9, "s".into(), "b".into(), None, now), Err(ERROR_BUSY));
+        assert_eq!(n.submit(9, "s".into(), "b".into(), None, Vec::new(), now), Err(ERROR_BUSY));
     }
 }

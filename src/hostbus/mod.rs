@@ -180,6 +180,28 @@ impl HostBus {
         }
     }
 
+    /// Hear the notification server's signals (`AddMatch` for its
+    /// interface, from its name only); the server's unique name, which
+    /// [`NoteEvent::of`] checks each signal's sender against.
+    pub fn listen_notifications(&mut self) -> io::Result<String> {
+        let mut w = Writer::default();
+        w.string(&format!("type='signal',sender='{NOTIFICATIONS_NAME}',interface='{NOTIFICATIONS_NAME}',path='{NOTIFICATIONS_PATH}'"));
+        self.call(DBUS_NAME, DBUS_PATH, DBUS_NAME, "AddMatch", "s", &w.buf)?;
+        let mut w = Writer::default();
+        w.string(NOTIFICATIONS_NAME);
+        let reply = self.call(DBUS_NAME, DBUS_PATH, DBUS_NAME, "GetNameOwner", "s", &w.buf)?;
+        reply.body.first().and_then(Value::as_str).map(str::to_string).ok_or_else(|| invalid("GetNameOwner gave no name"))
+    }
+
+    /// The next of the notification server's events, waiting as long as it
+    /// takes; other messages are skipped.
+    pub fn next_note_event(&mut self, owner: &str) -> io::Result<NoteEvent> {
+        self.stream.set_read_timeout(None)?;
+        loop {
+            if let Some(ev) = NoteEvent::of(&self.read_message()?, owner) { return Ok(ev); }
+        }
+    }
+
     /// The notification server's capabilities (`GetCapabilities`), such as
     /// `body`, `body-markup` or `actions`.
     pub fn notification_capabilities(&mut self) -> io::Result<Vec<String>> {
@@ -191,18 +213,19 @@ impl HostBus {
     }
 
     /// Show a notification (`Notify`): from application `app`, no icon
-    /// name, no actions, normal urgency, `image` as its `image-data` hint
-    /// when given, for `timeout_ms` (-1: the server's choice); the body as
-    /// given (escape it first where the server reads markup,
-    /// `escape_markup`). The server's id for it.
-    pub fn notify(&mut self, app: &str, summary: &str, body: &str, image: Option<&Image>, timeout_ms: i32) -> io::Result<u32> {
+    /// name, `actions` (key, label) as its buttons, normal urgency, `image`
+    /// as its `image-data` hint when given, for `timeout_ms` (-1: the
+    /// server's choice); the body as given (escape it first where the
+    /// server reads markup, `escape_markup`). The server's id for it.
+    pub fn notify(&mut self, app: &str, summary: &str, body: &str, image: Option<&Image>, actions: &[(String, String)],
+                  timeout_ms: i32) -> io::Result<u32> {
         let mut w = Writer::default();
         w.string(app);
         w.u32(0); // replaces_id: a new notification
         w.string(""); // app_icon
         w.string(summary);
         w.string(body);
-        w.array(4, |_| {}); // actions
+        w.array(4, |w| for (key, label) in actions { w.string(key); w.string(label); });
         w.array(8, |w| {
             w.open_struct();
             w.string("urgency");
@@ -221,6 +244,34 @@ impl HostBus {
 
 /// The specification's normal urgency.
 const NORMAL_URGENCY: u8 = 1;
+
+/// What the notification server reports of a notification (ADR-0171
+/// addendum): the user chose one of its actions, or it closed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteEvent {
+    /// `ActionInvoked(u id, s action_key)`.
+    Action { id: u32, key: String },
+    /// `NotificationClosed(u id, u reason)`: 1 expired, 2 dismissed by the
+    /// user, 3 closed by a call, 4 undefined.
+    Closed { id: u32, reason: u32 },
+}
+
+impl NoteEvent {
+    /// The event a signal carries, when `m` is one of the notification
+    /// server's (`owner` its unique name) with the arguments the
+    /// specification gives it.
+    pub fn of(m: &Message, owner: &str) -> Option<NoteEvent> {
+        if m.kind != message::SIGNAL || m.sender.as_deref() != Some(owner)
+            || m.interface.as_deref() != Some(NOTIFICATIONS_NAME) || m.path.as_deref() != Some(NOTIFICATIONS_PATH) {
+            return None;
+        }
+        match (m.member.as_deref()?, m.body.as_slice()) {
+            ("ActionInvoked", [Value::U32(id), Value::Str(key)]) => Some(NoteEvent::Action { id: *id, key: key.clone() }),
+            ("NotificationClosed", [Value::U32(id), Value::U32(reason)]) => Some(NoteEvent::Closed { id: *id, reason: *reason }),
+            _ => None,
+        }
+    }
+}
 
 /// The specification's hint for raw image data (version 1.2; `image_data`
 /// and `icon_data` before), and its type: width, height, rowstride, has
@@ -268,7 +319,7 @@ pub fn notify_once(summary: &str, body: &str) -> i32 {
     let shown = HostBus::session().and_then(|mut bus| {
         let caps = bus.notification_capabilities()?;
         let body = if caps.iter().any(|c| c == "body-markup") { escape_markup(body) } else { body.to_string() };
-        let id = bus.notify("Warpine", summary, &body, None, NOTIFY_TIMEOUT_MS)?;
+        let id = bus.notify("Warpine", summary, &body, None, &[], NOTIFY_TIMEOUT_MS)?;
         Ok((id, caps))
     });
     match shown {
@@ -358,7 +409,7 @@ mod tests {
             let mut bus = HostBus::open(ours).expect("open");
             assert_eq!(bus.unique, ":1.42");
             assert_eq!(bus.notification_capabilities().expect("caps"), vec!["body", "body-markup"]);
-            assert_eq!(bus.notify("Warpine", "Title", "a &amp; b", None, 8000).expect("notify"), 7);
+            assert_eq!(bus.notify("Warpine", "Title", "a &amp; b", None, &[], 8000).expect("notify"), 7);
             let calls = server.join().expect("server");
             let n = &calls[2];
             assert_eq!((n.destination.as_deref(), n.interface.as_deref(), n.signature.as_str()),
@@ -382,7 +433,7 @@ mod tests {
         let mut bus = HostBus::open(ours).expect("open");
         let rgba: Vec<u8> = (0..2 * 3 * 4).collect();
         let image = Image::new(2, 3, rgba.clone()).expect("an image");
-        assert_eq!(bus.notify("Warpine", "Title", "", Some(&image), 8000).expect("notify"), 9);
+        assert_eq!(bus.notify("Warpine", "Title", "", Some(&image), &[], 8000).expect("notify"), 9);
         let calls = server.join().expect("server");
         let Value::Array(hints) = &calls[1].body[6] else { panic!("no hints: {:?}", calls[1].body) };
         let hint = |name: &str| hints.iter().find_map(|h| match h {
@@ -395,9 +446,52 @@ mod tests {
             Value::I32(2), Value::I32(3), Value::I32(8), Value::Bool(true), Value::I32(8), Value::I32(4), bytes])))));
     }
 
+    /// The notification server's two signals (ADR-0171 addendum) are its
+    /// events only from its own unique name, on its path and interface,
+    /// with the arguments the specification gives them.
+    #[test]
+    fn note_events_come_only_from_the_notification_server() {
+        let signal = |sender: &str, member: &str, body: Vec<Value>| Message {
+            kind: message::SIGNAL, flags: 0, serial: 5, reply_serial: None, path: Some(NOTIFICATIONS_PATH.into()),
+            interface: Some(NOTIFICATIONS_NAME.into()), member: Some(member.into()), error_name: None, destination: None,
+            sender: Some(sender.into()), signature: String::new(), body,
+        };
+        let action = signal(":1.9", "ActionInvoked", vec![Value::U32(7), Value::Str("ok".into())]);
+        assert_eq!(NoteEvent::of(&action, ":1.9"), Some(NoteEvent::Action { id: 7, key: "ok".into() }));
+        let closed = signal(":1.9", "NotificationClosed", vec![Value::U32(7), Value::U32(2)]);
+        assert_eq!(NoteEvent::of(&closed, ":1.9"), Some(NoteEvent::Closed { id: 7, reason: 2 }));
+        assert_eq!(NoteEvent::of(&action, ":1.10"), None, "another sender");
+        assert_eq!(NoteEvent::of(&signal(":1.9", "ActionInvoked", vec![Value::U32(7)]), ":1.9"), None, "too few arguments");
+        assert_eq!(NoteEvent::of(&signal(":1.9", "NotificationClosed", vec![Value::U32(7), Value::Str("2".into())]), ":1.9"), None);
+        assert_eq!(NoteEvent::of(&signal(":1.9", "ActivationToken", vec![Value::U32(7), Value::Str("t".into())]), ":1.9"), None);
+        let mut elsewhere = action.clone();
+        elsewhere.path = Some("/other".into());
+        assert_eq!(NoteEvent::of(&elsewhere, ":1.9"), None, "another path");
+        let mut call = action;
+        call.kind = message::METHOD_CALL;
+        assert_eq!(NoteEvent::of(&call, ":1.9"), None, "not a signal");
+    }
+
+    /// A notification's actions go as `as`, key then label.
+    #[test]
+    fn actions_go_as_keys_and_labels() {
+        let answers: Answers = vec![
+            ("Hello", Box::new(|serial| test_reply(message::METHOD_RETURN, 1, serial, None, "s", &string_body(":1.42")))),
+            ("Notify", Box::new(|serial| test_reply(message::METHOD_RETURN, 3, serial, None, "u", &9u32.to_le_bytes()))),
+        ];
+        let (ours, server) = fake_bus(answers, false);
+        let mut bus = HostBus::open(ours).expect("open");
+        let actions = [("ok".to_string(), "Open".to_string()), ("later".to_string(), "Later".to_string())];
+        bus.notify("Warpine", "Title", "", None, &actions, 8000).expect("notify");
+        let calls = server.join().expect("server");
+        assert_eq!(calls[1].body[5], Value::Array(["ok", "Open", "later", "Later"].iter().map(|s| Value::Str(s.to_string())).collect()));
+    }
+
     #[test]
     fn images_are_bounded() {
         assert_eq!(MAX_IMAGE_SIDE, crate::desktop::proto::MAX_NOTE_IMAGE_SIDE, "the desktop protocol carries them whole");
+        assert_eq!((notifier::MAX_ACTIONS, notifier::MAX_ACTION_TEXT),
+                   (crate::desktop::proto::MAX_NOTE_ACTIONS, crate::desktop::proto::MAX_NOTE_ACTION_TEXT));
         assert!(Image::new(MAX_IMAGE_SIDE, 1, vec![0; MAX_IMAGE_SIDE as usize * 4]).is_some());
         assert!(Image::new(MAX_IMAGE_SIDE + 1, 1, vec![0; (MAX_IMAGE_SIDE as usize + 1) * 4]).is_none());
         assert!(Image::new(0, 1, Vec::new()).is_none());

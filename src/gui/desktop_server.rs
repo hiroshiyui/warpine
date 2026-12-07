@@ -130,9 +130,20 @@ enum Incoming {
     /// client never takes a slot an old reader still reports for.
     Gone { slot: u32 },
     /// The host's notification service answered client `slot`'s
-    /// `HostNotify` call `id` with return code `rc` (ADR-0171).
-    Notified { slot: u32, id: u32, rc: u32 },
+    /// `HostNotify` call `id` with return code `rc` (ADR-0171); `watch`:
+    /// the host's id for it, with the window, value and action keys its
+    /// events go to (ADR-0171 addendum).
+    Notified { slot: u32, id: u32, rc: u32, watch: Option<(u32, NoteTarget, Vec<String>)> },
+    /// An event of a notification on the host (ADR-0171 addendum).
+    HostEvent(crate::hostbus::NoteEvent),
 }
+
+/// Where a notification's events go: the client's slot, its window and
+/// its value (ADR-0171 addendum).
+type NoteTarget = (u32, u32, u32);
+/// A `HostNotify` call the worker carries out: the client's slot and call
+/// id, where its events go (window 0: nowhere) and its action keys.
+type NoteJob = (u32, u32, NoteTarget, Vec<String>);
 
 /// How many of one client's messages wait for the main thread: its reader
 /// stops at `MAX_QUEUED_MESSAGES` until the main thread catches up.
@@ -314,9 +325,13 @@ struct Server {
     /// Where the notifications worker reports (ADR-0171).
     tx: Sender<Incoming>,
     /// Shows notifications on the host's desktop, started at the first.
-    notifier: Option<crate::hostbus::notifier::Notifier<(u32, u32)>>,
+    notifier: Option<crate::hostbus::notifier::Notifier<NoteJob>>,
     /// The `HostNotify` calls it has not answered: (slot, call id).
     notifying: HashSet<(u32, u32)>,
+    /// The notifications whose events clients wait for, and whether the
+    /// thread hearing the host's events runs (ADR-0171 addendum).
+    watched: crate::hostbus::notifier::Watched<NoteTarget>,
+    hearing: bool,
     script: Option<GuiScript>,
     /// Scripted input due while a dump waits.
     script_backlog: VecDeque<gui_script::Input>,
@@ -413,7 +428,7 @@ impl Server {
             queue: VecDeque::new(), last_pointer: (0, 0), dropped: Vec::new(), in_flight: InFlight::default(),
             next_token: 1, damage: Vec::new(), full: true, backlog: false,
             next_frame: now, frame_period,
-            clipboard: String::new(), sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), script, script_backlog: VecDeque::new(), dump: None, quitting: None,
+            clipboard: String::new(), sys_colors: Default::default(), settings_bus: None, tx, notifier: None, notifying: HashSet::new(), watched: Default::default(), hearing: false, script, script_backlog: VecDeque::new(), dump: None, quitting: None,
             started: now, ever_connected: false, last_gone: None,
         })
     }
@@ -659,11 +674,23 @@ impl Server {
             // The reader frees the slot itself, after sending this (code
             // review 2026-12-04: freeing it here again took it from a new
             // client that had got it meanwhile).
-            Incoming::Gone { slot } => self.remove_client(slot),
-            Incoming::Notified { slot, id, rc } => {
+            Incoming::Gone { slot } => {
+                self.watched.forget(|t| t.0 == slot);
+                self.remove_client(slot);
+            }
+            Incoming::Notified { slot, id, rc, watch } => {
+                if let Some((host_id, target, keys)) = watch && self.clients.contains_key(&slot) {
+                    self.watched.watch(host_id, target, keys);
+                }
                 if self.notifying.remove(&(slot, id))
                     && let Some(c) = self.clients.get(&slot) {
                     c.send(&ServerMsg::Answered { id, reply: WinReply::Value(rc) });
+                }
+            }
+            Incoming::HostEvent(ev) => {
+                if let Some(((slot, hwnd, user), kind, value)) = self.watched.event(&ev)
+                    && let Some(c) = self.clients.get(&slot) {
+                    c.send(&ServerMsg::HostNote { hwnd, user, kind, value });
                 }
             }
             Incoming::Message { slot, msg, fd, credit } => {
@@ -777,9 +804,10 @@ impl Server {
                 let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
                 self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
             }
-            ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { summary, body, image } } if hwnd == SERVER_ADDRESS => {
+            ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { summary, body, image, actions, hwnd: to, user } }
+                if hwnd == SERVER_ADDRESS => {
                 // Answered when the host has (ADR-0171).
-                if let Err(rc) = self.host_notify(slot, id, summary, body, image)
+                if let Err(rc) = self.host_notify(slot, id, summary, body, image, actions, to, user)
                     && let Some(c) = self.clients.get(&slot) {
                     c.send(&ServerMsg::Answered { id, reply: WinReply::Value(rc) });
                 }
@@ -857,13 +885,15 @@ impl Server {
     /// desktop (ADR-0171): on the worker, so that the main loop never
     /// waits on the host's bus; `Err` with the return code when it is
     /// refused at once (the session's limit).
-    fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String,
-                   image: Option<crate::desktop::proto::NoteImage>) -> Result<(), u32> {
-        use crate::hostbus::notifier::{HostNotifications, Notifier};
+    #[allow(clippy::too_many_arguments)]
+    fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String, image: Option<crate::desktop::proto::NoteImage>,
+                   actions: Vec<(String, String)>, hwnd: u32, user: u32) -> Result<(), u32> {
+        use crate::hostbus::notifier::{self, HostNotifications, Notifier};
         if self.notifier.is_none() {
             let (tx, wake) = (self.tx.clone(), self.wake.clone());
-            let notifier = Notifier::spawn(HostNotifications::session(), move |(slot, id), rc| {
-                let _ = tx.send(Incoming::Notified { slot, id, rc });
+            let notifier = Notifier::spawn(HostNotifications::session(), move |(slot, id, target, keys): NoteJob, rc, host_id| {
+                let watch = host_id.filter(|_| target.1 != 0).map(|h| (h, target, keys));
+                let _ = tx.send(Incoming::Notified { slot, id, rc, watch });
                 wake.wake();
             });
             match notifier {
@@ -874,10 +904,22 @@ impl Server {
                 }
             }
         }
+        // Its events are heard from before it is shown, so none is missed.
+        if hwnd != 0 && !self.hearing {
+            let (tx, wake) = (self.tx.clone(), self.wake.clone());
+            match notifier::listen(crate::hostbus::HostBus::session, move |ev| {
+                let _ = tx.send(Incoming::HostEvent(ev));
+                wake.wake();
+            }) {
+                Ok(()) => self.hearing = true,
+                Err(e) => warn!("[desktop] cannot hear the host notifications' events: {e}"),
+            }
+        }
+        let keys = actions.iter().map(|(k, _)| k.clone()).collect();
         let n = self.notifier.as_mut().expect("started above");
         // Checked again as the host's image (the packet's was when read).
         let image = image.and_then(|i| crate::hostbus::Image::new(i.width, i.height, i.rgba));
-        n.submit((slot, id), summary, body, image, Instant::now())?;
+        n.submit((slot, id, (slot, hwnd, user), keys), summary, body, image, actions, Instant::now())?;
         self.notifying.insert((slot, id));
         Ok(())
     }

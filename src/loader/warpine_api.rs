@@ -29,6 +29,35 @@ use super::MutexExt;
 use super::clock::{self, LocalTime};
 use super::constants::*;
 
+/// A program's own notifications' events with `WARPINE_DESKTOP=local`
+/// (ADR-0171 addendum): the notifications watched, by the host's id, with
+/// the window and value they go to; whether the thread hearing them runs.
+#[derive(Default)]
+struct LocalNotes {
+    watched: crate::hostbus::notifier::Watched<(u32, u32)>,
+    hearing: bool,
+}
+
+static LOCAL_NOTES: std::sync::LazyLock<std::sync::Mutex<LocalNotes>> = std::sync::LazyLock::new(Default::default);
+
+impl super::Loader {
+    /// Hear this process's notifications' events, once: each posted as
+    /// `WM_WRPHOSTNOTE` to its window.
+    fn hear_local_notes(&self) {
+        let mut local = LOCAL_NOTES.lock_or_recover();
+        if local.hearing { return; }
+        let shared = std::sync::Arc::downgrade(&self.shared);
+        let heard = crate::hostbus::notifier::listen(crate::hostbus::HostBus::session, move |ev| {
+            let Some(((hwnd, user), kind, value)) = LOCAL_NOTES.lock_or_recover().watched.event(&ev) else { return };
+            if let Some(shared) = shared.upgrade() {
+                shared.window_mgr.lock_or_recover().post_msg(hwnd, crate::hostbus::notifier::WM_WRPHOSTNOTE, user,
+                                                             crate::hostbus::notifier::host_note_mp2(kind, value));
+            }
+        });
+        local.hearing = heard.is_ok();
+    }
+}
+
 /// The longest text `WrpShowHostNotification` reads, in bytes, before
 /// cutting it to 255 characters.
 const MAX_NOTIFICATION_BYTES: usize = 4095;
@@ -262,7 +291,72 @@ impl super::Loader {
     /// `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
     /// TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
-        self.show_host_notification(psz_summary, psz_body, None)
+        self.show_host_notification(psz_summary, psz_body, None, Vec::new(), 0, 0)
+    }
+
+    /// `WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTER
+    /// hptrIcon, PCSZ pszActions, HWND hwndNotify, ULONG ulUser)`
+    /// (WARPINE.31, ADR-0171 addendum): as `WrpShowHostNotificationIcon`
+    /// (`hptrIcon` may be NULLHANDLE), with buttons: `pszActions` a list of
+    /// key and label pairs, each NUL-terminated, ended by an empty string
+    /// (`"ok\0Open\0later\0Later\0\0"`), at most 4 pairs of at most
+    /// 64 bytes each, or NULL for none. When `hwndNotify` is a window of
+    /// this process, `WM_WRPHOSTNOTE` is posted to it with `mp1` =
+    /// `ulUser` and `mp2` = MPFROM2SHORT(kind, value): `WRPNOTE_ACTION`
+    /// with the chosen action's number (1 on), `WRPNOTE_CLOSED` with the
+    /// reason (1 expired, 2 dismissed, 3 closed, 4 undefined); events are
+    /// heard for the 64 latest such notifications. Actions without a
+    /// window, or a list past its bounds, are `ERROR_INVALID_PARAMETER`
+    /// (TODO(unverified): Warpine's own call).
+    pub(crate) fn wrp_show_host_notification_ex(&self, psz_summary: u32, psz_body: u32, hptr: u32, psz_actions: u32,
+                                                hwnd: u32, user: u32) -> u32 {
+        let image = match self.notification_image(hptr) {
+            Ok(i) => i,
+            Err(rc) => return rc,
+        };
+        let actions = if psz_actions == 0 { Vec::new() } else {
+            match self.notification_actions(psz_actions) {
+                Some(a) => a,
+                None => return ERROR_INVALID_PARAMETER,
+            }
+        };
+        if hwnd != 0 && self.shared.window_mgr.lock_or_recover().get_window(hwnd).is_none() { return ERROR_INVALID_PARAMETER; }
+        if !actions.is_empty() && hwnd == 0 { return ERROR_INVALID_PARAMETER; }
+        self.show_host_notification(psz_summary, psz_body, image, actions, hwnd, user)
+    }
+
+    /// An icon handle's image for a notification: `None` for NULLHANDLE,
+    /// `ERROR_INVALID_PARAMETER` for a handle that is no icon made from an
+    /// image of at most 128 pels a side.
+    fn notification_image(&self, hptr: u32) -> Result<Option<crate::hostbus::Image>, u32> {
+        if hptr == 0 { return Ok(None); }
+        let shape = self.shared.pointers.lock_or_recover().shape(hptr);
+        match shape {
+            Some(crate::gui::pointer::PointerShape::Image(img)) =>
+                crate::hostbus::Image::new(img.width, img.height, img.rgba.clone()).map(Some).ok_or(ERROR_INVALID_PARAMETER),
+            _ => Err(ERROR_INVALID_PARAMETER),
+        }
+    }
+
+    /// The (key, label) pairs of a notification's action list at `psz`, in
+    /// the process codepage; `None` past its bounds, for an odd count, an
+    /// empty key or an unreadable list.
+    fn notification_actions(&self, psz: u32) -> Option<Vec<(String, String)>> {
+        use crate::hostbus::notifier::{MAX_ACTIONS, MAX_ACTION_TEXT};
+        let cp = self.process_codepage();
+        let mut texts = Vec::new();
+        let mut at = psz;
+        loop {
+            let b = self.guest_cstr(at, MAX_ACTION_TEXT + 1)?;
+            if b.is_empty() { break; }
+            if b.len() > MAX_ACTION_TEXT || texts.len() >= MAX_ACTIONS * 2 { return None; }
+            at = at.checked_add(b.len() as u32 + 1)?;
+            texts.push(super::codepage::cp_decode(&b, cp));
+        }
+        if texts.len() % 2 != 0 { return None; }
+        let pairs: Vec<(String, String)> = texts.chunks(2).map(|p| (p[0].clone(), p[1].clone())).collect();
+        if pairs.iter().any(|(k, _)| k.is_empty()) { return None; }
+        Some(pairs)
     }
 
     /// `WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody,
@@ -274,18 +368,14 @@ impl super::Loader {
     /// `ERROR_INVALID_PARAMETER` for any other handle that is not such an
     /// icon (TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_show_host_notification_icon(&self, psz_summary: u32, psz_body: u32, hptr: u32) -> u32 {
-        if hptr == 0 { return self.show_host_notification(psz_summary, psz_body, None); }
-        let shape = self.shared.pointers.lock_or_recover().shape(hptr);
-        let image = match shape {
-            Some(crate::gui::pointer::PointerShape::Image(img)) =>
-                crate::hostbus::Image::new(img.width, img.height, img.rgba.clone()),
-            _ => None,
-        };
-        let Some(image) = image else { return ERROR_INVALID_PARAMETER };
-        self.show_host_notification(psz_summary, psz_body, Some(image))
+        match self.notification_image(hptr) {
+            Ok(image) => self.show_host_notification(psz_summary, psz_body, image, Vec::new(), 0, 0),
+            Err(rc) => rc,
+        }
     }
 
-    fn show_host_notification(&self, psz_summary: u32, psz_body: u32, image: Option<crate::hostbus::Image>) -> u32 {
+    fn show_host_notification(&self, psz_summary: u32, psz_body: u32, image: Option<crate::hostbus::Image>,
+                              actions: Vec<(String, String)>, hwnd: u32, user: u32) -> u32 {
         use crate::hostbus::notifier;
         if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
         let cp = self.process_codepage();
@@ -299,11 +389,16 @@ impl super::Loader {
         if target == notifier::Target::Desktop { return ERROR_NOT_SUPPORTED; }
         let rc = if let Some(link) = self.shared.desktop_link.get() {
             let image = image.map(|i| crate::desktop::proto::NoteImage { width: i.width, height: i.height, rgba: i.rgba });
-            link.host_notify(summary, body, image).unwrap_or(ERROR_NOT_SUPPORTED)
+            let note = crate::desktop::proto::WinCall::HostNotify { summary, body, image, actions, hwnd, user };
+            link.host_notify(note).unwrap_or(ERROR_NOT_SUPPORTED)
         } else if crate::desktop::client::server_wanted() {
             ERROR_NOT_SUPPORTED
         } else {
-            notifier::show_here(&summary, &body, image.as_ref())
+            if hwnd != 0 { self.hear_local_notes(); }
+            let keys = actions.iter().map(|(k, _)| k.clone()).collect();
+            let (rc, id) = notifier::show_here(&summary, &body, image.as_ref(), &actions);
+            if let Some(id) = id.filter(|_| hwnd != 0) { LOCAL_NOTES.lock_or_recover().watched.watch(id, (hwnd, user), keys); }
+            rc
         };
         target.answer(rc)
     }

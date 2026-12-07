@@ -14,7 +14,8 @@
 /// Protocol version, checked in `Hello` / `Welcome` (11, with
 /// `Item::rounded`, was the dropped modern theme's, ADR-0157; 14 added
 /// `Welcome::frame_ns`, ADR-0052 addendum; 15 the session's scales,
-/// ADR-0159; 16 `HostNotify`, ADR-0171; 17 its image, ADR-0171 addendum).
+/// ADR-0159; 16 `HostNotify`, ADR-0171; 17 its image, actions and
+/// `HostNote`, ADR-0171 addenda).
 pub const PROTOCOL_VERSION: u32 = 17;
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
@@ -159,6 +160,10 @@ pub struct NoteImage {
 /// The largest side of a notification's image: a pointer image's
 /// (`hostbus::MAX_IMAGE_SIDE` is the same).
 pub const MAX_NOTE_IMAGE_SIDE: u32 = MAX_POINTER_SIDE;
+/// The most actions of a notification, and the longest key or label in
+/// bytes (`hostbus::notifier::MAX_ACTIONS` / `MAX_ACTION_TEXT` are the same).
+pub const MAX_NOTE_ACTIONS: usize = 4;
+pub const MAX_NOTE_ACTION_TEXT: usize = 64;
 
 /// A call on a window of another program (ADR-0052 phase B), made by the
 /// caller's API thread and answered by the program the window belongs to.
@@ -249,7 +254,11 @@ pub enum WinCall {
     /// Show a notification on the host's desktop, at [`SERVER_ADDRESS`]:
     /// answered with `Value`, an OS/2 return code (`NO_ERROR` when the
     /// host showed it). Each text at most [`MAX_NOTIFICATION_TEXT`] bytes.
-    HostNotify { summary: String, body: String, image: Option<NoteImage> },
+    /// `actions`: (key, label), at most [`MAX_NOTE_ACTIONS`]; their events
+    /// and the closing go to the caller's window `hwnd` (0: none) as
+    /// `HostNote` with `user` (ADR-0171 addendum).
+    HostNotify { summary: String, body: String, image: Option<NoteImage>, actions: Vec<(String, String)>,
+                 hwnd: u32, user: u32 },
 }
 
 /// A switch-list entry (`SWCNTRL`) as the session keeps it: the title as
@@ -419,6 +428,11 @@ pub enum ServerMsg {
     /// them, from `SYSCLR_SHADOWHILITEBGND` on; `options` those of the
     /// change, for `WM_SYSCOLORCHANGE`.
     SysColors { options: u32, colors: Vec<u32> },
+    /// One of this program's notifications on the host (ADR-0171
+    /// addendum): an action chosen or its closing (`kind`, `value`, as
+    /// `WM_WRPHOSTNOTE` gives them), for window `hwnd` with the program's
+    /// `user` value.
+    HostNote { hwnd: u32, user: u32, kind: u16, value: u16 },
 }
 
 /// Why a packet was refused.
@@ -541,7 +555,7 @@ impl Writer {
             WinCall::StrAdd { text } => { self.u8(tag::CALL_STR_ADD); self.text_max(text, MAX_STR_TEXT); }
             WinCall::StrDelete { handle } => { self.u8(tag::CALL_STR_DELETE); self.u32(*handle); }
             WinCall::StrName { handle } => { self.u8(tag::CALL_STR_NAME); self.u32(*handle); }
-            WinCall::HostNotify { summary, body, image } => {
+            WinCall::HostNotify { summary, body, image, actions, hwnd, user } => {
                 self.u8(tag::CALL_HOST_NOTIFY);
                 self.text_max(summary, MAX_NOTIFICATION_TEXT);
                 self.text_max(body, MAX_NOTIFICATION_TEXT);
@@ -551,6 +565,14 @@ impl Writer {
                     self.u32(image.height);
                     self.0.extend_from_slice(&image.rgba);
                 }
+                let actions = &actions[..actions.len().min(MAX_NOTE_ACTIONS)];
+                self.u16(actions.len() as u16);
+                for (key, label) in actions {
+                    self.text_max(key, MAX_NOTE_ACTION_TEXT);
+                    self.text_max(label, MAX_NOTE_ACTION_TEXT);
+                }
+                self.u32(*hwnd);
+                self.u32(*user);
             }
         }
     }
@@ -716,6 +738,13 @@ impl<'a> Reader<'a> {
                     }
                     _ => return Err(DecodeError::BadValue),
                 },
+                actions: {
+                    let n = self.count(MAX_NOTE_ACTIONS)?;
+                    (0..n).map(|_| Ok((self.text_max(MAX_NOTE_ACTION_TEXT)?, self.text_max(MAX_NOTE_ACTION_TEXT)?)))
+                        .collect::<Result<_, DecodeError>>()?
+                },
+                hwnd: self.u32()?,
+                user: self.u32()?,
             },
             _ => return Err(DecodeError::BadValue),
         })
@@ -792,6 +821,7 @@ mod tag {
     pub const ANSWERED: u16 = 108;
     pub const ACTIVE: u16 = 109;
     pub const S_SYS_COLORS: u16 = 110;
+    pub const HOST_NOTE: u16 = 111;
 
     pub const CALL_POST: u8 = 1;
     pub const CALL_DESCRIBE: u8 = 2;
@@ -1015,6 +1045,10 @@ impl ServerMsg {
                 w.u16(colors.len() as u16);
                 for &rgb in colors { w.u32(rgb); }
             }
+            ServerMsg::HostNote { hwnd, user, kind, value } => {
+                w = Writer::new(tag::HOST_NOTE);
+                w.u32(*hwnd); w.u32(*user); w.u16(*kind); w.u16(*value);
+            }
         }
         finish(w)
     }
@@ -1064,6 +1098,7 @@ impl ServerMsg {
                 let colors = (0..SYS_COLORS).map(|_| r.u32()).collect::<Result<_, _>>()?;
                 ServerMsg::SysColors { options, colors }
             }
+            tag::HOST_NOTE => ServerMsg::HostNote { hwnd: r.u32()?, user: r.u32()?, kind: r.u16()?, value: r.u16()? },
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1135,9 +1170,10 @@ mod tests {
             ClientMsg::Call { id: 29, hwnd: SERVER_ADDRESS, call: WinCall::StrAdd { text: "<DRM_OS2FILE,DRF_TEXT>".into() } },
             ClientMsg::Call { id: 30, hwnd: SERVER_ADDRESS, call: WinCall::StrDelete { handle: 3 } },
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
-            ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into(), image: None } },
+            ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into(), image: None,
+                actions: vec![("ok".into(), "OK".into()), ("later".into(), "Later".into())], hwnd: 0x8000_0001, user: 7 } },
             ClientMsg::Call { id: 33, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
-                image: Some(NoteImage { width: 2, height: 3, rgba: (0..24).collect() }) } },
+                image: Some(NoteImage { width: 2, height: 3, rgba: (0..24).collect() }), actions: Vec::new(), hwnd: 0, user: 0 } },
             ClientMsg::Answer { id: 7, reply: WinReply::Failed },
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
@@ -1172,6 +1208,7 @@ mod tests {
             ServerMsg::Answered { id: 4, reply: WinReply::Value(0) },
             ServerMsg::Active { frame: 0x30_1000 },
             ServerMsg::SysColors { options: 1, colors: (0..SYS_COLORS as u32).collect() },
+            ServerMsg::HostNote { hwnd: 0x8000_0002, user: 9, kind: 2, value: 1 },
         ]
     }
 
@@ -1235,15 +1272,20 @@ mod tests {
         // A notification's image (ADR-0171 addendum): too wide, a flag
         // other than 0 / 1, fewer bytes than its pixels.
         let note = ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
-            image: Some(NoteImage { width: 2, height: 1, rgba: vec![1; 8] }) } }.encode();
-        let at = note.len() - 8 - 8; // the width, before the height and the pixels
+            image: Some(NoteImage { width: 2, height: 1, rgba: vec![1; 8] }), actions: Vec::new(), hwnd: 0, user: 0 } }.encode();
+        let at = note.len() - 10 - 8 - 8; // the width, before the height, the pixels, no actions, hwnd and user
         let mut wide = note.clone();
         wide[at..at + 4].copy_from_slice(&(MAX_NOTE_IMAGE_SIDE + 1).to_le_bytes());
         assert_eq!(ClientMsg::decode(&wide), Err(DecodeError::BadValue));
         let mut flag = note.clone();
         flag[at - 1] = 2;
         assert_eq!(ClientMsg::decode(&flag), Err(DecodeError::BadValue));
-        assert!(ClientMsg::decode(&note[..note.len() - 1]).is_err(), "short of its pixels");
+        assert!(ClientMsg::decode(&note[..note.len() - 11]).is_err(), "short of its pixels");
+        // More actions than a notification offers.
+        let mut many = note.clone();
+        let n = note.len() - 10;
+        many[n..n + 2].copy_from_slice(&(MAX_NOTE_ACTIONS as u16 + 1).to_le_bytes());
+        assert_eq!(ClientMsg::decode(&many), Err(DecodeError::TooMany));
         assert!(ClientMsg::decode(&note).is_ok());
         // Coordinates out of range.
         let far = ClientMsg::WarpPointer { x: MAX_COORD + 1, y: 0 };
