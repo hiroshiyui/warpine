@@ -193,6 +193,25 @@ impl ChromeColors {
             menu: super::popup_menu::MenuColors::of(table),
         }
     }
+
+    /// These colours with a frame's presentation parameters over them.
+    fn with_pres(self, p: &crate::loader::ChromePresColors) -> Self {
+        let m = self.menu;
+        ChromeColors {
+            active: p.active.unwrap_or(self.active),
+            inactive: p.inactive.unwrap_or(self.inactive),
+            active_text: p.active_text.unwrap_or(self.active_text),
+            inactive_text: p.inactive_text.unwrap_or(self.inactive_text),
+            menu: super::popup_menu::MenuColors {
+                text: p.menu_text.unwrap_or(m.text),
+                bg: p.menu_bg.unwrap_or(m.bg),
+                hilite_text: p.menu_hilite_text.unwrap_or(m.hilite_text),
+                hilite: p.menu_hilite_bg.unwrap_or(m.hilite),
+                disabled: p.menu_disabled_text.unwrap_or(m.disabled),
+                ..m
+            },
+        }
+    }
 }
 
 /// Which pictogram a title-bar button carries.
@@ -2268,7 +2287,9 @@ impl SdlRenderer {
                 // Title and menu text follow the frame's queue codepage.
                 let cjk = wm.queue_codepage(hwnd).map_or(CjkRegion::Auto, CjkRegion::from_codepage);
                 let cache = chrome.entry(hwnd).or_insert_with(ChromeCache::new);
-                let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(title_colors) | cache.set_icon(w.icon.1.as_ref());
+                // The system colours, under the frame's presentation parameters.
+                let colors = title_colors.with_pres(&wm.chrome_pres_colors(hwnd));
+                let cjk_changed = cache.set_cjk(cjk) | cache.set_colors(colors) | cache.set_icon(w.icon.1.as_ref());
                 // A flashing frame (WinFlashWindow) swaps active and inactive.
                 // TBM_SETHILITE's highlight while the activation stands.
                 let active = wm.frame_flash.title_active(hwnd, wm.title_hilite(hwnd, hwnd == focused));
@@ -4983,6 +5004,17 @@ mod compositor_tests {
     /// The title and menus are drawn in the CJK face of the frame's queue
     /// codepage: changing it re-renders the chrome with other glyphs (直 and
     /// 骨 have different forms in Japanese and Simplified Chinese).
+    /// A frame's presentation parameters replace the system colours they
+    /// name and keep the rest.
+    #[test]
+    fn presentation_parameters_override_the_chrome_colours() {
+        let p = crate::loader::ChromePresColors { active: Some(0x00_C000), menu_bg: Some(0x00_00C0), ..Default::default() };
+        let d = ChromeColors::default();
+        let c = d.with_pres(&p);
+        assert_eq!((c.active, c.inactive, c.menu.bg, c.menu.text), (0x00_C000, d.inactive, 0x00_00C0, d.menu.text));
+        assert_eq!(d.with_pres(&Default::default()), d);
+    }
+
     #[test]
     fn chrome_cache_follows_the_cjk_face() {
         let mut c = ChromeCache::new();

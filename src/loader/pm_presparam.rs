@@ -53,6 +53,22 @@ pub const PP_DISABLEDBACKGROUNDCOLORINDEX: u32 = 12;
 pub const PP_BORDERCOLOR: u32 = 13;
 pub const PP_FONTNAMESIZE: u32 = 15;
 pub const PP_BUTTONBACKGROUNDCOLOR: u32 = 58;
+/// A frame's title bar: its colours when active and inactive, its text's.
+pub const PP_ACTIVECOLOR: u32 = 18;
+pub const PP_INACTIVECOLOR: u32 = 20;
+pub const PP_ACTIVETEXTFGNDCOLOR: u32 = 22;
+pub const PP_ACTIVETEXTBGNDCOLOR: u32 = 24;
+pub const PP_INACTIVETEXTFGNDCOLOR: u32 = 26;
+pub const PP_INACTIVETEXTBGNDCOLOR: u32 = 28;
+/// A menu's colours: its text and face, a selected item's, a disabled one's.
+pub const PP_MENUFOREGROUNDCOLOR: u32 = 31;
+pub const PP_MENUBACKGROUNDCOLOR: u32 = 33;
+#[cfg(test)]
+const PP_MENUBACKGROUNDCOLORINDEX: u32 = 34;
+pub const PP_MENUHILITEFGNDCOLOR: u32 = 35;
+pub const PP_MENUHILITEBGNDCOLOR: u32 = 37;
+pub const PP_MENUDISABLEDFGNDCOLOR: u32 = 39;
+pub const PP_MENUDISABLEDBGNDCOLOR: u32 = 41;
 /// The first attribute id for an application's own use.
 #[cfg_attr(not(test), allow(dead_code))]
 pub const PP_USER: u32 = 0x8000;
@@ -154,7 +170,11 @@ fn index_attr(id: u32) -> Option<u32> {
         PP_BACKGROUNDCOLOR => Some(PP_BACKGROUNDCOLORINDEX),
         // Every other pair of <pmwin.h> has the index form right after.
         PP_HILITEFOREGROUNDCOLOR | PP_HILITEBACKGROUNDCOLOR | PP_DISABLEDFOREGROUNDCOLOR
-        | PP_DISABLEDBACKGROUNDCOLOR | PP_BORDERCOLOR => Some(id + 1),
+        | PP_DISABLEDBACKGROUNDCOLOR | PP_BORDERCOLOR
+        | PP_ACTIVECOLOR | PP_INACTIVECOLOR | PP_ACTIVETEXTFGNDCOLOR | PP_ACTIVETEXTBGNDCOLOR
+        | PP_INACTIVETEXTFGNDCOLOR | PP_INACTIVETEXTBGNDCOLOR | PP_MENUFOREGROUNDCOLOR | PP_MENUBACKGROUNDCOLOR
+        | PP_MENUHILITEFGNDCOLOR | PP_MENUHILITEBGNDCOLOR | PP_MENUDISABLEDFGNDCOLOR
+        | PP_MENUDISABLEDBGNDCOLOR => Some(id + 1),
         // PP_BUTTONBACKGROUNDCOLOR and the other Warp 4 colours have no
         // index form.
         _ => None,
@@ -165,7 +185,46 @@ fn le_u32(v: &[u8]) -> Option<u32> {
     Some(u32::from_le_bytes(v.get(..ULONG_LEN)?.try_into().ok()?))
 }
 
+/// A frame's chrome colours from presentation parameters (each `None`
+/// where none is set): its title bar's and its menu bar's.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ChromePresColors {
+    pub active: Option<u32>,
+    pub inactive: Option<u32>,
+    pub active_text: Option<u32>,
+    pub inactive_text: Option<u32>,
+    pub menu_text: Option<u32>,
+    pub menu_bg: Option<u32>,
+    pub menu_hilite_text: Option<u32>,
+    pub menu_hilite_bg: Option<u32>,
+    pub menu_disabled_text: Option<u32>,
+}
+
 impl WindowManager {
+    /// Frame `frame`'s chrome colours from presentation parameters: the
+    /// title bar's from its `FID_TITLEBAR` window (or the frame), the
+    /// menu's from its `FID_MENU` window, each inherited up the owner
+    /// chain. A title bar's face is `PP_ACTIVETEXTBGNDCOLOR` /
+    /// `PP_INACTIVETEXTBGNDCOLOR`, else `PP_ACTIVECOLOR` /
+    /// `PP_INACTIVECOLOR` (TODO(unverified): which of the two a title bar
+    /// draws its face with).
+    pub fn chrome_pres_colors(&self, frame: u32) -> ChromePresColors {
+        let title = self.find_child_by_id(frame, FID_TITLEBAR).unwrap_or(frame);
+        let menu = self.get_window(frame).map_or(0, |w| w.menu_hwnd);
+        let color = |hwnd: u32, id: u32| if hwnd == 0 { None } else { self.pres_color(hwnd, id, false) };
+        ChromePresColors {
+            active: color(title, PP_ACTIVETEXTBGNDCOLOR).or_else(|| color(title, PP_ACTIVECOLOR)),
+            inactive: color(title, PP_INACTIVETEXTBGNDCOLOR).or_else(|| color(title, PP_INACTIVECOLOR)),
+            active_text: color(title, PP_ACTIVETEXTFGNDCOLOR),
+            inactive_text: color(title, PP_INACTIVETEXTFGNDCOLOR),
+            menu_text: color(menu, PP_MENUFOREGROUNDCOLOR),
+            menu_bg: color(menu, PP_MENUBACKGROUNDCOLOR),
+            menu_hilite_text: color(menu, PP_MENUHILITEFGNDCOLOR),
+            menu_hilite_bg: color(menu, PP_MENUHILITEBGNDCOLOR),
+            menu_disabled_text: color(menu, PP_MENUDISABLEDFGNDCOLOR),
+        }
+    }
+
     /// The window `hwnd` inherits presentation parameters from: its owner,
     /// a frame for its client; 0 = none.
     fn pres_owner(&self, hwnd: u32) -> u32 {
@@ -506,6 +565,37 @@ mod tests {
         assert_eq!(parse_font_name_size(b"0.Helv"), None);
         assert_eq!(parse_font_name_size(b"10."), None);
         assert_eq!(parse_font_name_size(b"99999.Helv"), None);
+    }
+
+    /// A frame's chrome colours: the title bar's from its `FID_TITLEBAR`
+    /// window, inherited from the frame (the text background first, the
+    /// frame colour else), the menu bar's from its menu; none set, none.
+    #[test]
+    fn a_frames_chrome_takes_its_title_bars_and_menus_colours() {
+        let loader = Loader::new_mock();
+        let (frame, menu) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            let frame = wm.create_window("F".into(), HWND_DESKTOP, hmq);
+            let title = wm.create_window("#9".into(), frame, hmq);
+            let t = wm.get_window_mut(title).unwrap();
+            (t.id, t.owner) = (FID_TITLEBAR, frame);
+            let menu = wm.create_window("#Menu".into(), frame, hmq);
+            wm.get_window_mut(frame).unwrap().menu_hwnd = menu;
+            (frame, menu)
+        };
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().chrome_pres_colors(frame), ChromePresColors::default());
+        let put = |hwnd: u32, id: u32, v: u32| {
+            assert!(loader.shared.window_mgr.lock_or_recover().get_window_mut(hwnd).unwrap().pres_params.set(id, &v.to_le_bytes()));
+        };
+        put(frame, PP_INACTIVECOLOR, 0x11_2233);
+        put(frame, PP_ACTIVECOLOR, 0x00_8000);
+        put(frame, PP_ACTIVETEXTBGNDCOLOR, 0x00_C000);
+        put(menu, PP_MENUBACKGROUNDCOLORINDEX, CLR_BLUE as u32);
+        put(menu, PP_MENUHILITEFGNDCOLOR, 0xFF_FFFF);
+        let c = loader.shared.window_mgr.lock_or_recover().chrome_pres_colors(frame);
+        assert_eq!((c.active, c.inactive, c.active_text), (Some(0x00_C000), Some(0x11_2233), None));
+        assert_eq!((c.menu_bg, c.menu_hilite_text, c.menu_text), (Some(0x00_00FF), Some(0xFF_FFFF), None), "an index as RGB");
     }
 
     #[test]

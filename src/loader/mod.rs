@@ -192,6 +192,7 @@ pub use mutex_ext::MutexExt;
 pub use managers::*;
 pub use ipc::*;
 pub use pm_types::*;
+pub use pm_presparam::ChromePresColors;
 pub use vfs::DriveManager;
 pub use vfs_hostdir::HostDirBackend;
 pub use vm_backend::{VmBackend, VcpuBackend, VmExit, GuestRegs, GuestSegment, GuestSregs};

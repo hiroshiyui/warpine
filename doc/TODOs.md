@@ -89,6 +89,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Controls**
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
+- [ ] **Menus made by `WinCreateWindow(WC_MENU)`**: only `WinCreateMenu`, `WinLoadMenu` and `FCF_MENU` make a window the menu code knows (class `#Menu`), so a `WC_MENU` window, even as `FID_MENU` with `WM_UPDATEFRAME(FCF_MENU)`, is no menu bar.
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
   - [ ] 🚧 `DrgQueryFormat` (marked undocumented).
   - [ ] Lazy drag: `DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`.
@@ -145,7 +146,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WM_SETFOCUS` sent, not posted.
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
-  - [ ] Parameters for title bars, menus, sliders, value sets.
+  - [ ] `PP_FONTNAMESIZE` for title bars and menus (their colours follow the parameters); pop-up menus' colours (`WinPopupMenu`'s menu keeps the system colours).
+  - [ ] Parameters for sliders and value sets.
   - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
   - [ ] Row heights following `PP_FONTNAMESIZE` in MLEs and containers.
   - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.
