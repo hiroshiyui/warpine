@@ -1600,10 +1600,8 @@ impl super::Loader {
                 self.win_lock_window_update(vcpu_id, read_stack(4), read_stack(8))
             }
             736 => {
-                // WinEnableWindowUpdate(HWND hwnd, BOOL fEnable)
-                // Controls whether the window redraws itself.  Stub — we have
-                // no deferred-update queue, so just return TRUE.
-                ApiResult::Normal(1)
+                // WinEnableWindowUpdate(HWND hwnd, BOOL fEnable) (pm_paint_style.rs)
+                self.win_enable_window_update(vcpu_id, read_stack(4), read_stack(8) != 0)
             }
             773 => {
                 // WinIsWindowEnabled(HWND hwnd) -> BOOL

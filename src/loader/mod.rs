@@ -1792,6 +1792,16 @@ impl Loader {
         if let Some(frame) = frame && wm.is_update_locked(frame) {
             return;
         }
+        // WinEnableWindowUpdate(FALSE): nothing reaches the window.
+        let window = match target {
+            DrawTarget::Frame(f) => f,
+            DrawTarget::Client(f) => wm.frame_to_client.get(&f).copied().unwrap_or(f),
+            DrawTarget::Child { hwnd, .. } => hwnd,
+            _ => 0,
+        };
+        if window != 0 && wm.is_update_disabled(window) {
+            return;
+        }
         let Some(surface) = wm.target_surface(target) else { return };
         let (origin, extent) = wm.target_view(target);
         let visible = wm.target_visible(target);

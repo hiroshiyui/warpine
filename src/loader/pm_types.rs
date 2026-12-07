@@ -833,6 +833,9 @@ pub struct WindowManager {
     pub hooks: super::pm_hook::HookTable,
     /// The window `WinLockWindowUpdate` locked (0 = none; `pm_paint.rs`).
     pub update_locked: u32,
+    /// Windows `WinEnableWindowUpdate(FALSE)` disabled: drawing into them
+    /// or their descendants is not presented.
+    pub update_disabled: std::collections::HashSet<u32>,
     /// The standard file and font dialogs and the file lists they handed
     /// out (`pm_stddlg.rs`).
     pub std_dialogs: super::pm_stddlg::StdDialogs,
@@ -983,6 +986,7 @@ impl WindowManager {
             owner_drawing: HashSet::new(),
             hooks: Default::default(),
             update_locked: 0,
+            update_disabled: std::collections::HashSet::new(),
             std_dialogs: Default::default(),
             atoms: Default::default(),
             switch_list: Default::default(),
@@ -2296,6 +2300,7 @@ impl WindowManager {
             self.dirty.remove(&h);
             self.destroying.remove(&h);
             self.hidden_with_owner.remove(&h);
+            self.update_disabled.remove(&h);
             // The active frame too: with no other frame to activate it was
             // left naming a window that no longer exists.
             for slot in [&mut self.focus_hwnd, &mut self.focused_hwnd, &mut self.capture_hwnd, &mut self.pressed_control] {

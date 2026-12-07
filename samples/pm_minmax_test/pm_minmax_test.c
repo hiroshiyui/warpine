@@ -44,6 +44,7 @@
  * followed by "pm_minmax_test: done <passed>/<total>" when the program ends.
  */
 #define INCL_WIN
+#define INCL_GPI
 #define INCL_DOSPROCESS
 #include <os2.h>
 #include <string.h>
@@ -427,6 +428,37 @@ int main( void )
     WinDestroyWindow( frame_b );
     check( "destroying the active frame activates the next",
            WinQueryActiveWindow( HWND_DESKTOP ) == frame_a, TRUE );
+
+    /* WinEnableWindowUpdate(FALSE): drawing is not presented, the window
+     * keeps what it showed; TRUE presents it again. */
+    {
+        HPS    hps = WinGetPS( client_a );
+        POINTL pt;
+        LONG   before, after;
+        pt.x = 5; pt.y = 5;
+        GpiSetColor( hps, CLR_RED );
+        GpiMove( hps, &pt );
+        pt.x = 15; pt.y = 15;
+        GpiBox( hps, DRO_FILL, &pt, 0, 0 );
+        check( "WinEnableWindowUpdate FALSE", WinEnableWindowUpdate( client_a, FALSE ), TRUE );
+        GpiSetColor( hps, CLR_BLUE );
+        pt.x = 5; pt.y = 5;
+        GpiMove( hps, &pt );
+        pt.x = 15; pt.y = 15;
+        GpiBox( hps, DRO_FILL, &pt, 0, 0 );
+        pt.x = 10; pt.y = 10;
+        before = GpiQueryPel( hps, &pt );
+        check( "... drawing is not presented", before, CLR_RED );
+        WinEnableWindowUpdate( client_a, TRUE );
+        pt.x = 5; pt.y = 5;
+        GpiMove( hps, &pt );
+        pt.x = 15; pt.y = 15;
+        GpiBox( hps, DRO_FILL, &pt, 0, 0 );
+        pt.x = 10; pt.y = 10;
+        after = GpiQueryPel( hps, &pt );
+        check( "... and is again once enabled", after, CLR_BLUE );
+        WinReleasePS( hps );
+    }
 
     p = append_str( line, "pm_minmax_test: done " );
     p = append_long( p, n_passed );

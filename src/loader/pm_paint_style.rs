@@ -138,6 +138,20 @@ impl WindowManager {
         }
     }
 
+    /// Whether `hwnd` or one of its ancestors has its update disabled
+    /// (`WinEnableWindowUpdate(FALSE)`).
+    pub fn is_update_disabled(&self, mut hwnd: u32) -> bool {
+        if self.update_disabled.is_empty() { return false; }
+        for _ in 0..MAX_ANCESTORS {
+            if self.update_disabled.contains(&hwnd) { return true; }
+            match self.get_window(hwnd) {
+                Some(w) if w.parent != 0 && w.parent != hwnd => hwnd = w.parent,
+                _ => return false,
+            }
+        }
+        false
+    }
+
     /// The frames to repaint when `locked` is unlocked.
     fn locked_frames(&self, locked: u32) -> Vec<u32> {
         match locked {
@@ -149,7 +163,24 @@ impl WindowManager {
     }
 }
 
+/// How far `is_update_disabled` walks up (a window tree is never deeper).
+const MAX_ANCESTORS: usize = 256;
+
 impl Loader {
+    /// WinEnableWindowUpdate(HWND hwnd, BOOL fEnable) -> BOOL: with FALSE,
+    /// drawing into the window and its descendants is no longer
+    /// presented, the window staying on the screen as it is; with TRUE it
+    /// is again, without a redraw (the PM Reference: the application
+    /// invalidates the window, or shows it with WinShowWindow).
+    /// TODO(unverified): Warpine leaves `WS_VISIBLE` as it is and sends no
+    /// `WM_SHOW`.
+    pub(super) fn win_enable_window_update(&self, tid: u32, hwnd: u32, enable: bool) -> ApiResult {
+        if !self.pm_check_hwnd(tid, hwnd, false) { return ApiResult::Normal(0); }
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        if enable { wm.update_disabled.remove(&hwnd); } else { wm.update_disabled.insert(hwnd); }
+        ApiResult::Normal(1)
+    }
+
     /// WinLockWindowUpdate(HWND hwndDesktop, HWND hwndLockUpdate) -> BOOL:
     /// lock `lock` (NULLHANDLE unlocks). FALSE while another window is
     /// locked (unverified: whether PM sets an error).
@@ -410,5 +441,31 @@ mod tests {
         assert_eq!(pel(other), Some(0x00FF00));
         assert_eq!(call(&loader, ORD_WIN_LOCK_WINDOW_UPDATE, &[HWND_DESKTOP, 0]), 1);
         assert_eq!(call(&loader, ORD_WIN_LOCK_WINDOW_UPDATE, &[HWND_DESKTOP, 0xBAD]), 0);
+    }
+
+    /// WinEnableWindowUpdate(FALSE): drawing into the window is not
+    /// presented, what it showed stays; TRUE presents drawing again.
+    #[test]
+    fn enable_window_update_suppresses_and_restores_drawing() {
+        use super::super::pm_region::testing::*;
+        const ENABLE_UPDATE: u32 = 736;
+        const SET_COLOR: u32 = 517;
+        const BOX: u32 = 356;
+        let (l, hwnd, hps) = setup();
+        let fill = |color: u32| {
+            gpi(&l, SET_COLOR, &[hps, color]);
+            move_to(&l, hps, (0, 0));
+            put_points(&l, 0x1E00, &[(20, 20)]);
+            gpi(&l, BOX, &[hps, DRO_FILL, 0x1E00, 0, 0]);
+        };
+        fill(CLR_RED);
+        assert_eq!(pel(&l, hps, 10, 10), CLR_RED);
+        assert_eq!(win(&l, ENABLE_UPDATE, &[hwnd, 0]), 1);
+        fill(CLR_BLUE);
+        assert_eq!(pel(&l, hps, 10, 10), CLR_RED, "disabled: the window keeps what it showed");
+        assert_eq!(win(&l, ENABLE_UPDATE, &[hwnd, 1]), 1);
+        fill(CLR_BLUE);
+        assert_eq!(pel(&l, hps, 10, 10), CLR_BLUE, "enabled again");
+        assert_eq!(win(&l, ENABLE_UPDATE, &[0xDEAD, 0]), 0, "no such window");
     }
 }
