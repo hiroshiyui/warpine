@@ -1244,7 +1244,7 @@ mod tests {
     #[test]
     fn partial_uploads_stay_inside_the_border() {
         use crate::loader::FCF_SIZEBORDER;
-        let p = place_frame(1, 10, 10, 100, 80, FCF_TITLEBAR | FCF_SIZEBORDER, false, None, (96, 60), 600);
+        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_SIZEBORDER, 0), false, None, (96, 60), 600);
         let size = (p.frame.width(), p.frame.height());
         let bw = super::super::frame_border_px(FCF_SIZEBORDER);
         let client = p.client.offset(-p.frame.x0, -p.frame.y0);
@@ -1269,7 +1269,7 @@ mod tests {
     #[test]
     fn cursors_are_clipped_to_the_client_inside_the_border() {
         use crate::loader::FCF_SIZEBORDER;
-        let p = place_frame(1, 10, 10, 100, 80, FCF_TITLEBAR | FCF_SIZEBORDER, false, None, (96, 60), 600);
+        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_SIZEBORDER, 0), false, None, (96, 60), 600);
         let bw = super::super::frame_border_px(FCF_SIZEBORDER);
         let clip = cursor_clip(&p);
         assert_eq!(clip, Rect::new(p.client.x0, p.client.y0, p.client.x1, p.frame.y1 - bw));
@@ -1311,7 +1311,7 @@ mod tests {
 
     #[test]
     fn a_covering_surface_paints_the_whole_frame() {
-        let p = place_frame(1, 10, 10, 100, 80, FCF_TITLEBAR | FCF_BORDER, false, None, (96, 60), 600);
+        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_BORDER, 0), false, None, (96, 60), 600);
         let (cw, ch) = (p.client.width() as u32, p.client.height() as u32);
         assert_eq!(painted_parts(&p, cw, ch), vec![p.frame]);
         assert_eq!(painted_parts(&p, 500, 500), vec![p.frame], "a larger surface is clipped");
@@ -1319,7 +1319,7 @@ mod tests {
 
     #[test]
     fn a_small_surface_leaves_the_rest_of_the_client_unpainted() {
-        let p = place_frame(1, 10, 10, 100, 80, FCF_TITLEBAR | FCF_BORDER, false, None, (40, 20), 600);
+        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_BORDER, 0), false, None, (40, 20), 600);
         let parts = painted_parts(&p, 40, 20);
         let area = |rs: &[Rect]| rs.iter().map(|r| r.width() as i64 * r.height() as i64).sum::<i64>();
         let client = p.client.width() as i64 * p.client.height() as i64;
@@ -1340,7 +1340,7 @@ mod tests {
 
     #[test]
     fn moving_a_placement_keeps_its_layout_and_drops_the_pulldown() {
-        let p = place_frame(1, 10, 10, 100, 80, FCF_TITLEBAR | FCF_BORDER, true, Some((5, 30)), (96, 40), 600);
+        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_BORDER, 0), true, Some((5, 30)), (96, 40), 600);
         assert!(!p.pulldown.is_empty());
         let m = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
         assert_eq!((m.frame.x0, m.frame.y0), (0, 0));

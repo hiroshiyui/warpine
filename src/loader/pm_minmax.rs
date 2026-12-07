@@ -18,10 +18,11 @@
 //! frames it owns and tells the client its new size with `WM_SIZE`.
 //!
 //! A maximized frame covers its parent, the desktop, with its border just
-//! outside it. A minimized frame becomes a small title bar
-//! (`MINIMIZED_CX` × `MINIMIZED_CY`) in the icon area along the bottom of
-//! the desktop: the first slot no other minimized frame occupies, or the
-//! position it was minimized to before.
+//! outside it. A minimized frame becomes an icon on the desktop
+//! (`MINIMIZED_CX` × `MINIMIZED_CY`: its icon with its title below, drawn
+//! by the compositor) in the icon area along the bottom of the desktop:
+//! the first slot no other minimized frame occupies, or the position it
+//! was minimized to before.
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;

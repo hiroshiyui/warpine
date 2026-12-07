@@ -94,6 +94,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **Minimized frames are icons on the desktop** (PMWIN): a minimized frame shows as its icon (or the system program icon) with its title below, 96 × 57 pels in the icon area, instead of a small title bar; hit-testing, the system menu and restoring are unchanged.
 - **DDE works between a package and other programs again** (ADR-0165 addendum): the DDE messages (`WM_DDE_FIRST`..`WM_DDE_LAST`) pass the block on a package's messages; a program answers them only by choice.
 
 ## [0.0.29] - 2026-12-06

@@ -7492,7 +7492,7 @@ fn gui_in_process_desktop_matches_the_server() {
 /// desktop (32, 32): title bar y 32–51, minimize button x 618–633, maximize
 /// x 636–651, system menu x 35–50. Maximized it covers the desktop with its
 /// 2-px border outside (title bar y −2–17, restore button x 990–1005);
-/// minimized it is a 160×22 bar in the first icon slot, desktop (4, 742).
+/// minimized it is a 96×57 icon in the first icon slot, desktop (4, 707).
 /// The first restore from the icon is a single click, which opens the
 /// system menu just above it, then its Restore item (y 631); the second
 /// is a double click, which passes through the menu its first click
@@ -7517,8 +7517,9 @@ fn gui_pm_minmax_test_minimizes_maximizes_and_restores() {
     assert_scripted_checks_pass("samples/pm_minmax_test/pm_minmax_test.exe", "pm_minmax_test", 64, steps);
 }
 
-/// pm_minmax_test with frame A minimized by Alt+F9: a bordered title bar in
-/// the first icon slot at the bottom-left of the desktop, frame B unchanged.
+/// pm_minmax_test with frame A minimized by Alt+F9: an icon (the program
+/// icon, the title below) in the first icon slot at the bottom-left of the
+/// desktop, frame B unchanged.
 #[test]
 fn gui_pm_minmax_test_matches_golden() {
     check_gui_golden("pm_minmax_test", "samples/pm_minmax_test/pm_minmax_test.exe",

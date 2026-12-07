@@ -18,7 +18,7 @@ use crate::loader::{SharedState, OS2Message, MutexExt,
     VK_SHIFT, VK_CTRL, VK_ALT, VK_ALTGRAF, VK_CAPSLOCK, VK_PAUSE, VK_PRINTSCRN,
     CF_TEXT, KC_PREVDOWN, WM_CHAR_REPEAT_SHIFT, WM_CHAR_SCANCODE_SHIFT, WM_CHAR_VKEY_SHIFT,
     FCF_TITLEBAR, FCF_SYSMENU, FCF_MINBUTTON, FCF_MAXBUTTON, FCF_HIDEBUTTON,
-    FCF_SIZEBORDER, FCF_BORDER,
+    FCF_SIZEBORDER,
     WM_ACTIVATE, WM_SYSCOMMAND, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE, SC_HIDE, SC_TASKMANAGER,
     WS_MINIMIZED, WS_MAXIMIZED, CMDSRC_MENU, CMDSRC_OTHER};
 use crate::loader::constants::{
@@ -109,7 +109,8 @@ fn wait_timeout(now: Instant, next_frame: Instant, busy: bool,
 
 use crate::loader::constants::{CHROME_BORDER_W, CHROME_TITLE_H, CHROME_TITLE_ACTIVE, CHROME_TITLE_INACTIVE,
                                CHROME_TEXT_COLOR, CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR,
-                               CHROME_BTN_W, SYSMENU_ICON_X, CHROME_BTN_GAP, CHROME_BTN_MARGIN};
+                               CHROME_BTN_W, SYSMENU_ICON_X, CHROME_BTN_GAP, CHROME_BTN_MARGIN,
+                               MINIMIZED_CY, MINIMIZED_ICON, MINIMIZED_PAD, MINIMIZED_TEXT_H};
 /// About half the VIO window list's width, to centre it (as
 /// `pm_switch.rs` centres a PM program's).
 const VIO_WINDOW_LIST_HALF_WIDTH: i32 = 100;
@@ -168,6 +169,10 @@ struct ChromeColors {
     inactive: u32,
     active_text: u32,
     inactive_text: u32,
+    /// The desktop's colour and the text on it (`SYSCLR_BACKGROUND`,
+    /// `SYSCLR_WINDOWTEXT`): a minimized frame's icon is drawn on it.
+    desktop: u32,
+    desktop_text: u32,
     menu: super::popup_menu::MenuColors,
 }
 
@@ -175,7 +180,7 @@ impl Default for ChromeColors {
     fn default() -> Self {
         ChromeColors { active: CHROME_TITLE_ACTIVE, inactive: CHROME_TITLE_INACTIVE,
                       active_text: CHROME_TEXT_COLOR, inactive_text: crate::loader::constants::CHROME_TEXT_INACTIVE,
-                      menu: Default::default() }
+                      desktop: crate::loader::constants::WARP3_DESKTOP, desktop_text: 0, menu: Default::default() }
     }
 }
 
@@ -190,6 +195,8 @@ impl ChromeColors {
             inactive: table.get(SYSCLR_INACTIVETITLE).unwrap_or(d.inactive),
             active_text: table.get(SYSCLR_ACTIVETITLETEXT).unwrap_or(d.active_text),
             inactive_text: table.get(SYSCLR_INACTIVETITLETEXT).unwrap_or(d.inactive_text),
+            desktop: table.get(crate::loader::constants::SYSCLR_BACKGROUND).unwrap_or(d.desktop),
+            desktop_text: table.get(crate::loader::constants::SYSCLR_WINDOWTEXT).unwrap_or(d.desktop_text),
             menu: super::popup_menu::MenuColors::of(table),
         }
     }
@@ -202,6 +209,8 @@ impl ChromeColors {
             inactive: p.inactive.unwrap_or(self.inactive),
             active_text: p.active_text.unwrap_or(self.active_text),
             inactive_text: p.inactive_text.unwrap_or(self.inactive_text),
+            desktop: self.desktop,
+            desktop_text: self.desktop_text,
             menu: super::popup_menu::MenuColors {
                 text: p.menu_text.unwrap_or(m.text),
                 bg: p.menu_bg.unwrap_or(m.bg),
@@ -219,9 +228,16 @@ impl ChromeColors {
 enum ButtonGlyph { Close, Maximize, Restore, Minimize, Hide, SysMenu }
 
 /// The frame flags a frame in `state` is drawn and hit-tested with: a
-/// minimized frame is a bordered title bar whatever its own flags.
+/// minimized frame is an icon on the desktop, all title, without a
+/// border, whatever its own flags.
 fn display_flags(frame_flags: u32, state: u32) -> u32 {
-    if state & WS_MINIMIZED != 0 { FCF_TITLEBAR | FCF_BORDER } else { frame_flags }
+    if state & WS_MINIMIZED != 0 { FCF_TITLEBAR } else { frame_flags }
+}
+
+/// Height of the title part of a frame in `state` with `frame_flags`: a
+/// minimized frame's whole icon, else its title bar's.
+fn chrome_title_h(frame_flags: u32, state: u32) -> i32 {
+    if state & WS_MINIMIZED != 0 { MINIMIZED_CY } else { title_bar_h(frame_flags) }
 }
 
 /// Fill `[x0,x1) × [y0,y1)` with `face` and give it a 1-px raised bevel:
@@ -357,6 +373,42 @@ fn title_bar_h(frame_flags: u32) -> i32 {
     if frame_flags & FCF_TITLEBAR != 0 { CHROME_TITLE_H } else { 0 }
 }
 
+/// A minimized frame on the desktop (Warpine's own look, after OS/2's
+/// minimized windows shown as icons): its icon (the default mini-icon
+/// without one) centred at the top on the desktop's colour, and its title
+/// below, cut to the tile's width; on the title bar's colours while active.
+fn draw_minimized_icon(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
+    let buf_h = buf.len() / buf_w.max(1);
+    draw_filled_rect(buf, buf_w, c.x, c.top, c.x + c.cx, c.top + MINIMIZED_CY, c.colors.desktop);
+    let icon_x = c.x + (c.cx - MINIMIZED_ICON) / 2;
+    let icon_y = c.top + MINIMIZED_PAD;
+    match c.icon {
+        Some(icon) => draw_icon_scaled(buf, buf_w, icon_x, icon_y, MINIMIZED_ICON, icon),
+        // The system program icon (SPTR_PROGRAM), as a program object
+        // without an icon of its own shows.
+        None => if let Some(pels) = super::assets::icon(crate::loader::constants::SPTR_PROGRAM) {
+            let side = super::assets::ICON_SIZE as i32;
+            let buf_h = (buf.len() / buf_w.max(1)) as i32;
+            for (i, pel) in pels.iter().enumerate() {
+                let (px, py) = (icon_x + i as i32 % side, icon_y + i as i32 / side);
+                if let Some(rgb) = pel && px >= 0 && py >= 0 && (px as usize) < buf_w && py < buf_h {
+                    buf[py as usize * buf_w + px as usize] = *rgb;
+                }
+            }
+        },
+    }
+    let face = FontSpec { cjk: c.cjk, ..FontSpec::SYSTEM };
+    let title = font::fit_text(c.title, c.cx - 4, face);
+    let w = font::text_width(title, face);
+    let text_top = icon_y + MINIMIZED_ICON + MINIMIZED_PAD;
+    let text_x = c.x + (c.cx - w) / 2;
+    let (fg, bg) = if c.focused { (c.colors.active_text, Some(c.colors.active)) } else { (c.colors.desktop_text, None) };
+    if let Some(bg) = bg {
+        draw_filled_rect(buf, buf_w, text_x - 2, text_top, text_x + w + 2, text_top + MINIMIZED_TEXT_H, bg);
+    }
+    draw_text_screen(buf, buf_w, buf_h, text_x, text_top + (MINIMIZED_TEXT_H - GLYPH_H) / 2, title, fg, face);
+}
+
 /// Draw a frame's title bar (with system-menu, minimise, maximise and close
 /// buttons). Draws nothing without `FCF_TITLEBAR`.
 ///
@@ -366,7 +418,7 @@ fn title_bar_h(frame_flags: u32) -> i32 {
 /// left edge.
 fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
     let buf_h = buf.len() / buf_w.max(1);
-    let title_h = title_bar_h(c.frame_flags);
+    let title_h = chrome_title_h(c.frame_flags, c.state);
 
     if title_h > 0 {
         let title_color = if c.focused { c.colors.active } else { c.colors.inactive };
@@ -376,21 +428,13 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         draw_filled_rect(buf, buf_w, c.x, c.top + title_h - 1, c.x + c.cx, c.top + title_h,
                          CHROME_SHADOW_COLOR);
 
+        if c.state & WS_MINIMIZED != 0 {
+            draw_minimized_icon(buf, buf_w, c);
+            return;
+        }
         let btn_y = c.top + CHROME_BTN_INSET_Y;
         let btn_h = title_h - 2 * CHROME_BTN_INSET_Y - 1;
         let mut text_left = c.x + 4;
-        if c.state & WS_MINIMIZED != 0 {
-            // A minimized frame: its icon (if it has one) and title.
-            if let Some(icon) = c.icon {
-                draw_icon_scaled(buf, buf_w, text_left, btn_y, btn_h, icon);
-                text_left += btn_h + 4;
-            }
-            let text_y = c.top + (title_h - GLYPH_H) / 2;
-            let title = font::fit_text(c.title, (c.x + c.cx - 4 - text_left).max(0), FontSpec::SYSTEM_BOLD);
-            draw_text_screen(buf, buf_w, buf_h, text_left, text_y, title,
-                             text_color, FontSpec::SYSTEM_BOLD);
-            return;
-        }
         if c.frame_flags & FCF_SYSMENU != 0 {
             draw_chrome_button(buf, buf_w, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, c.icon);
             text_left = c.x + SYSMENU_ICON_X + CHROME_BTN_W + TITLE_TEXT_GAP;
@@ -791,7 +835,7 @@ impl ChromeCache {
     /// Re-render the pixmaps if the state changed since the last render.
     fn render(&mut self) {
         if !std::mem::take(&mut self.stale) { return; }
-        let (w, th) = (self.cx.max(0) as usize, title_bar_h(self.frame_flags));
+        let (w, th) = (self.cx.max(0) as usize, chrome_title_h(self.frame_flags, self.state));
         self.title_px = vec![0; w * th as usize];
         if !self.title_px.is_empty() {
             draw_title_bar(&mut self.title_px, w, &FrameChrome { icon: self.icon.as_deref(), colors: self.colors,
@@ -864,10 +908,10 @@ impl FramePlacement {
 /// pull-down's `(offset from the menu bar's left edge, height)`; `fb` the
 /// frame buffer's size.
 #[allow(clippy::too_many_arguments)]
-fn place_frame(hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, frame_flags: u32, has_menu: bool,
+fn place_frame(hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, (frame_flags, state): (u32, u32), has_menu: bool,
                pulldown: Option<(i32, i32)>, fb: (u32, u32), desktop_h: i32) -> FramePlacement {
     let top = desktop_h - y - cy;
-    let th = title_bar_h(frame_flags);
+    let th = chrome_title_h(frame_flags, state);
     let bw = frame_border_px(frame_flags);
     let mh = if has_menu { MENU_BAR_HEIGHT as i32 } else { 0 };
     let client = Rect::new(x + bw, top + th + mh, x + cx - bw, top + cy);
@@ -1057,6 +1101,8 @@ struct Snap {
     cx: i32,
     cy: i32,
     frame_flags: u32,
+    /// `WS_MINIMIZED` / `WS_MAXIMIZED`.
+    state: u32,
     has_menu: bool,
     surface: SharedSurface,
 }
@@ -2170,7 +2216,7 @@ impl SdlRenderer {
             };
             let pulldown = self.chrome[&s.hwnd].menu.as_ref()
                 .and_then(|m| m.pulldown.as_ref().map(|p| (p.dx, p.h)));
-            let mut p = place_frame(s.hwnd, s.x, s.y, s.cx, s.cy, s.frame_flags, s.has_menu, pulldown,
+            let mut p = place_frame(s.hwnd, s.x, s.y, s.cx, s.cy, (s.frame_flags, s.state), s.has_menu, pulldown,
                                     fb, dh);
             p.cascades = cascade_rects(&p, self.chrome[&s.hwnd].menu.as_ref());
             p
@@ -2298,7 +2344,7 @@ impl SdlRenderer {
                     chrome_changed.insert(hwnd);
                 }
                 Some(Snap { hwnd, x: w.x, y: w.y, cx: w.cx, cy: w.cy,
-                            frame_flags, has_menu: menu.is_some(), surface })
+                            frame_flags, state, has_menu: menu.is_some(), surface })
             }).collect()
         };
         self.chrome.retain(|h, _| snaps.iter().any(|s| s.hwnd == *h));
@@ -4019,7 +4065,7 @@ mod tests {
                 CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR, CHROME_FACE_COLOR, CHROME_DARK_COLOR,
                 FCF_TITLEBAR, FCF_SYSMENU, FCF_MINBUTTON, FCF_MAXBUTTON, FCF_SIZEBORDER};
     use crate::loader::constants::{FCF_BORDER, WS_MINIMIZED, WS_MAXIMIZED};
-    use super::{display_flags, frame_chrome_hit, ChromeHit, CHROME_TEXT_COLOR};
+    use super::{display_flags, frame_chrome_hit, ChromeHit};
     use super::{draw_menu_chrome, menu_bar_item_width, MenuItem,
                 MENU_BG_COLOR, MENU_EDGE_COLOR,
                 MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_DROPDOWN_W, MENU_DROPDOWN_ITEM_H, MIS_SEPARATOR};
@@ -4255,7 +4301,7 @@ mod tests {
     }
 
     /// A frame's icon (WM_SETICON) is its system menu, scaled into the
-    /// slot, and a minimized frame shows it left of its title.
+    /// slot, and a minimized frame shows it at icon size.
     #[test]
     fn the_frame_icon_is_the_system_menu() {
         let red = super::super::pointer::PointerImage { width: 4, height: 4, hot_x: 0, hot_y: 0,
@@ -4273,7 +4319,10 @@ mod tests {
         let sys = 10 + super::SYSMENU_ICON_X;
         assert!(reds(&buf, sys, sys + CHROME_BTN_W) > 50, "the icon fills the system menu's slot");
         let buf = draw(WS_MINIMIZED);
-        assert!(reds(&buf, 10, 10 + CHROME_TITLE_H + 4) > 50, "a minimized frame shows its icon");
+        use crate::loader::constants::{MINIMIZED_CY, MINIMIZED_ICON};
+        let icon_reds = (10..210).flat_map(|x| (10..10 + MINIMIZED_CY).map(move |y| (x, y)))
+            .filter(|&(x, y)| buf[y as usize * 240 + x as usize] == 0xFFFF_0000).count();
+        assert!(icon_reds > (MINIMIZED_ICON * MINIMIZED_ICON / 2) as usize, "a minimized frame shows its icon, large");
     }
 
     /// Without FCF_MINBUTTON / FCF_MAXBUTTON only the close button is drawn,
@@ -4357,26 +4406,35 @@ mod tests {
         assert_eq!(frame_chrome_hit(0, 0, 200, 100, FCF_TITLEBAR | FCF_HIDEBUTTON, 0, x, 95), ChromeHit::Hide);
     }
 
-    /// A minimized frame is drawn as a bordered title bar with its title and
-    /// no buttons, and every click on it is a title-bar click.
+    /// A minimized frame is an icon on the desktop: the desktop's colour,
+    /// no border and no buttons, the default mini-icon at the top centre,
+    /// its title below on the active title colour; every click on it is a
+    /// title-bar click.
     #[test]
-    fn minimized_frame_is_a_title_bar_without_buttons() {
-        use crate::loader::constants::{ICON_AREA_GAP, MINIMIZED_CX, MINIMIZED_CY};
+    fn minimized_frame_is_an_icon_on_the_desktop() {
+        use crate::loader::constants::{ICON_AREA_GAP, MINIMIZED_CX, MINIMIZED_CY, MINIMIZED_ICON, MINIMIZED_PAD, WARP3_DESKTOP};
         let flags = FCF_TITLEBAR | FCF_SYSMENU | FCF_SIZEBORDER | FCF_MINBUTTON | FCF_MAXBUTTON;
         let shown = display_flags(flags, WS_MINIMIZED);
-        assert_eq!(shown, FCF_TITLEBAR | FCF_BORDER);
+        assert_eq!(shown, FCF_TITLEBAR);
         assert_eq!(display_flags(flags, WS_MAXIMIZED), flags);
-        let mut buf = vec![0u32; 240 * 40];
+        assert_eq!(super::chrome_title_h(shown, WS_MINIMIZED), MINIMIZED_CY, "all of it is its title part");
+        let mut buf = vec![0u32; 240 * 80];
         draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: None, colors: Default::default(),
             x: 0, top: 0, cx: MINIMIZED_CX, cy: MINIMIZED_CY, frame_flags: shown,
             title: "Iconic", focused: true, state: WS_MINIMIZED, cjk: super::CjkRegion::Auto,
         });
         let px = |x: i32, y: i32| buf[y as usize * 240 + x as usize];
-        let close_x = MINIMIZED_CX - CHROME_BTN_MARGIN - CHROME_BTN_W;
-        assert_eq!(px(close_x + 1, CHROME_BTN_INSET_Y + 1), CHROME_TITLE_ACTIVE, "no close button");
-        assert_eq!(px(5, CHROME_BTN_INSET_Y + 1), CHROME_TITLE_ACTIVE, "no system-menu button");
-        assert!((0..MINIMIZED_CX).any(|x| (0..CHROME_TITLE_H).any(|y| px(x, y) == CHROME_TEXT_COLOR)),
-                "the title is drawn");
+        assert_eq!(px(1, 1), WARP3_DESKTOP, "the desktop's colour, no border");
+        assert_eq!(px(MINIMIZED_CX - 2, 1), WARP3_DESKTOP, "no close button");
+        let icon_area = (MINIMIZED_CX / 2 - 16..MINIMIZED_CX / 2 + 16)
+            .flat_map(|x| (MINIMIZED_PAD..MINIMIZED_PAD + MINIMIZED_ICON).map(move |y| (x, y)));
+        assert!(icon_area.filter(|&(x, y)| px(x, y) != WARP3_DESKTOP).count() > 100, "the mini-icon drawn");
+        let text_top = MINIMIZED_PAD * 2 + MINIMIZED_ICON;
+        let title_row = |c| (0..MINIMIZED_CX).any(|x| (text_top..MINIMIZED_CY).any(|y| px(x, y) == c));
+        // The text is anti-aliased: pels other than the highlight's and the desktop's.
+        let text = (0..MINIMIZED_CX).flat_map(|x| (text_top..MINIMIZED_CY).map(move |y| (x, y)))
+            .filter(|&(x, y)| ![CHROME_TITLE_ACTIVE, WARP3_DESKTOP].contains(&px(x, y))).count();
+        assert!(title_row(CHROME_TITLE_ACTIVE) && text > 20, "the title below, on the active colour");
         // Hit-testing: anywhere on the icon is the title bar.
         let (wx, wy) = (ICON_AREA_GAP, ICON_AREA_GAP);
         let hit = |x, y| frame_chrome_hit(wx, wy, MINIMIZED_CX, MINIMIZED_CY, flags, WS_MINIMIZED, x, y);
@@ -4938,7 +4996,7 @@ mod compositor_tests {
     #[test]
     fn a_frame_in_place_damages_only_its_changes_and_cursor() {
         use crate::gui::cursor::{CursorKind, CursorMark};
-        let bare = place_frame(7, 0, 0, 50, 40, 0, false, None, (50, 40), 40);
+        let bare = place_frame(7, 0, 0, 50, 40, (0, 0), false, None, (50, 40), 40);
         let (dx, dy) = (bare.client.x0, bare.client.y0);
         // A change, a cursor cell (PM rows 30..32 of 40: screen rows 8..10)
         // and a change reaching past the client, cut to it.
@@ -4956,7 +5014,7 @@ mod compositor_tests {
         // The client reaches the frame's bottom edge (the bottom border is
         // drawn over it), so a covering frame buffer is 150 - title - menu tall.
         let fb_h = (150 - CHROME_TITLE_H - MENU_BAR_HEIGHT as i32) as u32;
-        let p = place_frame(7, 10, 20, 200, 150, flags, true, Some((30, 48)), (196, fb_h), 600);
+        let p = place_frame(7, 10, 20, 200, 150, (flags, 0), true, Some((30, 48)), (196, fb_h), 600);
         let mh = MENU_BAR_HEIGHT as i32;
         assert_eq!(p.frame, Rect::at(10, 430, 200, 150));
         assert_eq!(p.title, Rect::at(10, 430, 200, CHROME_TITLE_H));
@@ -4966,12 +5024,12 @@ mod compositor_tests {
         assert_eq!(p.extent(), p.frame.union(&p.pulldown));
         assert!(p.opaque, "a frame buffer the size of the client covers it");
 
-        let small = place_frame(7, 10, 20, 200, 150, flags, true, None, (100, fb_h), 600);
+        let small = place_frame(7, 10, 20, 200, 150, (flags, 0), true, None, (100, fb_h), 600);
         assert!(!small.opaque, "a narrower frame buffer leaves desktop showing");
         assert!(small.pulldown.is_empty());
         assert_eq!(small.extent(), small.frame);
 
-        let bare = place_frame(7, 0, 0, 50, 40, 0, false, None, (50, 40), 40);
+        let bare = place_frame(7, 0, 0, 50, 40, (0, 0), false, None, (50, 40), 40);
         assert!(bare.title.is_empty() && bare.menu_bar.is_empty());
         assert_eq!(bare.client, Rect::at(0, 0, 50, 40));
     }
@@ -5131,7 +5189,7 @@ mod compositor_tests {
         assert_eq!(m.cascade_pd.iter().map(|(r, cd)| (*r, cd.h)).collect::<Vec<_>>(),
                    vec![(row, 3 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE), (1, 2 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE)],
                    "both levels drawn");
-        let p = place_frame(1, 0, 0, 400, 300, FCF_TITLEBAR, true, Some((m.pulldown.as_ref().unwrap().dx, m.pulldown.as_ref().unwrap().h)), (400, 300), 300);
+        let p = place_frame(1, 0, 0, 400, 300, (FCF_TITLEBAR, 0), true, Some((m.pulldown.as_ref().unwrap().dx, m.pulldown.as_ref().unwrap().h)), (400, 300), 300);
         let r = cascade_rects(&p, c.menu.as_ref());
         assert_eq!((r[0].x0, r[0].y0), (p.pulldown.x0 + MENU_DROPDOWN_W - menubar::CASCADE_OVERLAP,
                                         p.pulldown.y0 + row as i32 * MENU_DROPDOWN_ITEM_H));
@@ -5177,7 +5235,7 @@ mod compositor_tests {
         let mut chrome = ChromeCache::new();
         chrome.sync("T", 44, FCF_TITLEBAR | crate::loader::constants::FCF_BORDER, 0, true, None, 40);
         chrome.render();
-        let p = place_frame(1, 4, 4, 44, 42, FCF_TITLEBAR | crate::loader::constants::FCF_BORDER, false, None, (40, 20), dh as i32);
+        let p = place_frame(1, 4, 4, 44, 42, (FCF_TITLEBAR | crate::loader::constants::FCF_BORDER, 0), false, None, (40, 20), dh as i32);
         let clip = Rect::new(0, 0, 30, 30);
         draw_placed_frame(&mut buf, dw, &p, &fb, &chrome, clip);
         let px = |x: usize, y: usize| buf[y * dw + x];

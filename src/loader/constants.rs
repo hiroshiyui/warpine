@@ -1646,10 +1646,15 @@ pub const CHROME_FACE_COLOR: u32     = 0x00CC_CCCC;
 pub const CHROME_LIGHT_COLOR: u32    = 0x00FF_FFFF;
 /// Shaded (bottom/right) edge of a raised bevel.
 pub const CHROME_SHADOW_COLOR: u32   = 0x0080_8080;
-/// Size of a minimized frame (Warpine's own choice): a title bar with a
-/// border, `MINIMIZED_CX` wide.
-pub const MINIMIZED_CX: i32 = 160;
-pub const MINIMIZED_CY: i32 = CHROME_TITLE_H + CHROME_BORDER_W;
+/// Size of a minimized frame (Warpine's own choice): an icon on the
+/// desktop, its `MINIMIZED_ICON` × `MINIMIZED_ICON` picture at the top
+/// and the frame's title on a line below it.
+pub const MINIMIZED_CX: i32 = 96;
+pub const MINIMIZED_ICON: i32 = 32;
+/// Pels above the picture and between it and the title.
+pub const MINIMIZED_PAD: i32 = 3;
+pub const MINIMIZED_TEXT_H: i32 = 16;
+pub const MINIMIZED_CY: i32 = MINIMIZED_PAD + MINIMIZED_ICON + MINIMIZED_PAD + MINIMIZED_TEXT_H + MINIMIZED_PAD;
 /// Gap between minimized frames in the icon area along the bottom of the
 /// desktop, and between them and the desktop's edges.
 pub const ICON_AREA_GAP: i32 = 4;
