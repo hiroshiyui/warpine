@@ -758,6 +758,39 @@ impl super::Loader {
                 ps.arc_params = ArcParams { p, q, r, s };
                 ApiResult::Normal(GPI_OK)
             }
+            570 => {
+                // GpiSetDefArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL:
+                // the default; current arc parameters at the old default
+                // follow it (the PM Reference: "if these are currently set
+                // to the default value"; TODO(unverified): equal to it).
+                let (hps, ptr) = (read_stack(4), read_stack(8));
+                let read = |i: u32| self.guest_read::<i32>(ptr.wrapping_add(4 * i));
+                let (Some(p), Some(q), Some(r), Some(s)) = (read(0), read(1), read(2), read(3)) else {
+                    self.pm_error(vcpu_id, PMERR_INV_COORDINATE);
+                    return ApiResult::Normal(GPI_ERROR);
+                };
+                let mut wm = self.shared.window_mgr.lock_or_recover();
+                let Some(ps) = wm.ps_map.get_mut(&hps) else {
+                    drop(wm);
+                    self.pm_error(vcpu_id, PMERR_INV_HPS);
+                    return ApiResult::Normal(GPI_ERROR);
+                };
+                let new = ArcParams { p, q, r, s };
+                if ps.arc_params == ps.default_arc { ps.arc_params = new; }
+                ps.default_arc = new;
+                ApiResult::Normal(GPI_OK)
+            }
+            567 => {
+                // GpiQueryDefArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL
+                let (hps, ptr) = (read_stack(4), read_stack(8));
+                let Some(a) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.default_arc) else {
+                    self.pm_error(vcpu_id, PMERR_INV_HPS);
+                    return ApiResult::Normal(GPI_ERROR);
+                };
+                let ok = [a.p, a.q, a.r, a.s].iter().enumerate()
+                    .all(|(i, &v)| self.guest_write::<i32>(ptr.wrapping_add(4 * i as u32), v).is_some());
+                ApiResult::Normal(if ok { GPI_OK } else { GPI_ERROR })
+            }
             422 => {
                 // GpiQueryArcParams(HPS hps, PARCPARAMS parcpArcParams) → BOOL
                 let (hps, ptr) = (read_stack(4), read_stack(8));
@@ -1426,6 +1459,34 @@ mod tests {
         assert_eq!(rgb(&surface, 160, 50), Some(RED), "x semi-axis 3 × 20");
         assert_eq!(rgb(&surface, 100, 70), Some(RED), "y semi-axis 1 × 20");
         assert_eq!(call_gpi(&loader, 502, &[0xBAD, pap]), GPI_ERROR);
+    }
+
+    /// GpiSetDefArcParams: the default arc parameters, which current ones
+    /// at the default follow and GpiResetPS restores; changed ones stay
+    /// until the reset.
+    #[test]
+    fn test_gpi_default_arc_params() {
+        let loader = Loader::new_mock();
+        let (hps, _surface) = shapes_ps(&loader);
+        let pap: u32 = 0x4100;
+        let read = |i: u32| loader.guest_read::<i32>(pap + 4 * i).unwrap();
+        let set = |ord: u32, v: [i32; 4]| {
+            for (i, x) in v.iter().enumerate() { loader.guest_write::<i32>(pap + 4 * i as u32, *x).unwrap(); }
+            call_gpi(&loader, ord, &[hps, pap])
+        };
+        let query = |ord: u32| { call_gpi(&loader, ord, &[hps, pap]); (read(0), read(1), read(2), read(3)) };
+        assert_eq!(query(567), (1, 1, 0, 0), "the initial default: a unit circle");
+        assert_eq!(set(570, [2, 1, 0, 0]), GPI_OK);
+        assert_eq!(query(567), (2, 1, 0, 0));
+        assert_eq!(query(422), (2, 1, 0, 0), "current parameters at the default follow it");
+        assert_eq!(set(502, [5, 5, 0, 0]), GPI_OK);
+        assert_eq!(set(570, [3, 1, 0, 0]), GPI_OK);
+        assert_eq!(query(422), (5, 5, 0, 0), "set ones stay");
+        assert_eq!(call_gpi(&loader, 498, &[hps, crate::loader::constants::GRES_ATTRS]), 1);
+        assert_eq!(query(422), (3, 1, 0, 0), "GpiResetPS restores the default");
+        assert_eq!(query(567), (3, 1, 0, 0), "and keeps it");
+        assert_eq!(call_gpi(&loader, 570, &[0xBAD, pap]), GPI_ERROR);
+        assert_eq!(call_gpi(&loader, 567, &[0xBAD, pap]), GPI_ERROR);
     }
 
     /// GpiPartialArc: a line from the current position to the arc's start,

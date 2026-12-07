@@ -5730,6 +5730,18 @@ fn gui_pm_menukey_test_drives_the_menu_bar_with_keys() {
     assert_scripted_checks_pass("samples/pm_menukey_test/pm_menukey_test.exe", "pm_menukey_test", 72, &steps);
 }
 
+/// pm_psdefault_test: a presentation space's defaults (GpiSetDef*): a
+/// current value at the default follows a new one, a set one stays, and
+/// GpiResetPS restores the defaults, which it keeps.
+#[test]
+fn pm_presentation_space_defaults() {
+    let sample = "samples/pm_psdefault_test/pm_psdefault_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample_env(sample, 30, &[("WARPINE_DESKTOP", "local"), ("SDL_VIDEODRIVER", "dummy"), ("SDL_AUDIODRIVER", "dummy")]);
+    assert!(!out.contains("FAIL") && out.contains("pm_psdefault_test: done 8/8"), "{out}");
+    assert_eq!(code, 0, "{out}");
+}
+
 /// fs_ops_test: DosMove refuses an existing target, a directory below
 /// itself and the current directory's ancestors; a case change renames.
 #[test]

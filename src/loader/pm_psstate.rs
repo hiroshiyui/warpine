@@ -528,6 +528,11 @@ fn reset_ps(wm: &mut WindowManager, hps: u32, level: u32) {
     ps.bitmap = old.bitmap;
     ps.origin = old.origin;
     ps.saved = old.saved;
+    // The defaults stay (GpiSetDef*): the reset restores them
+    // (TODO(unverified): the references say values return to the
+    // defaults, not that the defaults return to the initial ones).
+    ps.default_arc = old.default_arc;
+    ps.arc_params = old.default_arc;
     ps.coords.options = old.coords.options;
     ps.coords.page_size = old.coords.page_size;
     ps.coords.viewport = old.coords.viewport;
