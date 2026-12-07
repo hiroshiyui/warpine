@@ -1,6 +1,6 @@
 # ADR-0170: The Workplace Shell's object calls for packages
 
-- **Status:** Proposed (2026-12-07)
+- **Status:** Accepted (2026-12-07)
 - **Date:** 2026-12-07
 - **Amends:** ADR-0165 (a package's object calls, today carried out in its own process), ADR-0166 / ADR-0167 (`org.warpine.Shell` gains methods for packages)
 - **Sources:**
