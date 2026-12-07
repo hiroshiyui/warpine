@@ -8,7 +8,15 @@
  * and without a body, and past 20 in 10 s the session refuses more with
  * ERROR_BUSY.
  *
- * "host_notify_test none", with no session bus: ERROR_NOT_SUPPORTED. */
+ * "host_notify_test none", with no session bus or with
+ * WARPINE_NOTIFICATIONS=desktop: ERROR_NOT_SUPPORTED (the caller may show
+ * it its own way).
+ *
+ * "host_notify_test nowhere", with WARPINE_NOTIFICATIONS=host and no
+ * session bus: ERROR_GEN_FAILURE (shown nowhere, ADR-0171 step 3).
+ *
+ * "host_notify_test one", on a real desktop (ci/check_desktop.sh): one
+ * notification, shown. */
 #define INCL_DOS
 #define INCL_WIN
 #include <os2.h>
@@ -31,16 +39,23 @@ int main( int argc, char **argv )
 {
     HAB    hab = WinInitialize( 0 );
     HMQ    hmq = WinCreateMsgQueue( hab, 0 );
-    int    none = argc > 1 && strcmp( argv[ 1 ], "none" ) == 0;
+    const char *mode = argc > 1 ? argv[ 1 ] : "";
     int    shown, i;
     APIRET rc = NO_ERROR;
 
     check( "a PM program", hmq != NULLHANDLE );
     check( "no summary is refused", WrpShowHostNotification( NULL, "body" ) == ERROR_INVALID_PARAMETER );
     check( "an empty summary is refused", WrpShowHostNotification( "", NULL ) == ERROR_INVALID_PARAMETER );
-    if( none ) {
-        check( "without a session bus nothing is shown",
+    if( strcmp( mode, "none" ) == 0 ) {
+        check( "not shown on the host: the caller's to show",
                WrpShowHostNotification( "Warpine test", "nobody listens" ) == ERROR_NOT_SUPPORTED );
+    } else if( strcmp( mode, "nowhere" ) == 0 ) {
+        check( "only the host's, which failed: shown nowhere",
+               WrpShowHostNotification( "Warpine test", "nobody listens" ) == ERROR_GEN_FAILURE );
+    } else if( strcmp( mode, "one" ) == 0 ) {
+        rc = WrpShowHostNotification( "Warpine", "A notification from host_notify_test (ci/check_desktop.sh)" );
+        printf( "host_notify_test: WrpShowHostNotification gave %lu\n", rc );
+        check( "the host shows a notification", rc == NO_ERROR );
     } else {
         /* "Grö\xE1e" in codepage 437: o-umlaut 0x94, sharp s 0xE1. */
         check( "a notification is shown",

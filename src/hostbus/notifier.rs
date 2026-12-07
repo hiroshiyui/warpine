@@ -6,7 +6,7 @@
 // making its main loop wait on the host's bus.
 
 use super::{escape_markup, HostBus, NOTIFY_TIMEOUT_MS};
-use crate::loader::constants::{ERROR_BUSY, ERROR_NOT_SUPPORTED, NO_ERROR};
+use crate::loader::constants::{ERROR_BUSY, ERROR_GEN_FAILURE, ERROR_NOT_SUPPORTED, NO_ERROR};
 use std::collections::VecDeque;
 use std::io;
 use std::sync::mpsc::{sync_channel, SyncSender, TrySendError};
@@ -22,6 +22,52 @@ pub const SESSION_LIMIT: usize = 20;
 pub const LIMIT_WINDOW: Duration = Duration::from_secs(10);
 /// The longest summary or body, in characters, as on Warpine's desktop.
 pub const MAX_CHARS: usize = 255;
+
+/// `WARPINE_NOTIFICATIONS`: where notifications show (ADR-0171 decision 5).
+pub const TARGET_ENV: &str = "WARPINE_NOTIFICATIONS";
+
+/// Where a program's notifications show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    /// On the host when its notification service answers, else on
+    /// Warpine's desktop (the default).
+    Auto,
+    /// Only on the host: none when it fails.
+    Host,
+    /// Only on Warpine's desktop: the host is never asked.
+    Desktop,
+}
+
+impl Target {
+    /// The setting a value of [`TARGET_ENV`] names; unset or unknown is
+    /// `Auto` (an unknown one logged).
+    pub fn parse(value: Option<&str>) -> Target {
+        match value {
+            None | Some("") | Some("auto") => Target::Auto,
+            Some("host") => Target::Host,
+            Some("desktop") => Target::Desktop,
+            Some(other) => {
+                log::warn!("{TARGET_ENV}={other:?} is not auto, host or desktop: auto");
+                Target::Auto
+            }
+        }
+    }
+
+    /// This process's setting.
+    pub fn from_env() -> Target {
+        Target::parse(std::env::var(TARGET_ENV).ok().as_deref())
+    }
+
+    /// The return code a caller gets for `rc`, the host's answer: under
+    /// `Host`, a failure there is `ERROR_GEN_FAILURE`, so that the caller
+    /// shows it nowhere else (TODO(unverified): Warpine's own code).
+    pub fn answer(self, rc: u32) -> u32 {
+        match (self, rc) {
+            (Target::Host, ERROR_NOT_SUPPORTED) => ERROR_GEN_FAILURE,
+            _ => rc,
+        }
+    }
+}
 
 /// At most `max` events within `window`.
 #[derive(Debug)]
@@ -191,6 +237,19 @@ mod tests {
         assert!(l.admit(t0 + Duration::from_secs(10)), "the first has left the window");
         assert!(!l.admit(t0 + Duration::from_secs(10)));
         assert!(l.admit(t0 + Duration::from_secs(11)));
+    }
+
+    #[test]
+    fn the_target_is_read_and_shapes_the_answer() {
+        assert_eq!(Target::parse(None), Target::Auto);
+        assert_eq!(Target::parse(Some("auto")), Target::Auto);
+        assert_eq!(Target::parse(Some("host")), Target::Host);
+        assert_eq!(Target::parse(Some("desktop")), Target::Desktop);
+        assert_eq!(Target::parse(Some("HOST")), Target::Auto, "values are lower case");
+        assert_eq!(Target::Auto.answer(ERROR_NOT_SUPPORTED), ERROR_NOT_SUPPORTED, "the caller may show it itself");
+        assert_eq!(Target::Host.answer(ERROR_NOT_SUPPORTED), ERROR_GEN_FAILURE, "the caller shows it nowhere");
+        assert_eq!(Target::Host.answer(NO_ERROR), NO_ERROR);
+        assert_eq!(Target::Host.answer(ERROR_BUSY), ERROR_BUSY);
     }
 
     #[test]

@@ -32,7 +32,12 @@
  * by WrpBusQueryCallerAccess) that are no program or script, with the
  * program their name is associated with when that is in C:\WARPINE\APPS
  * (a package, or one of Warpine's applications); a notification shows the
- * package that sent it.
+ * package that sent it. Notifications go to the host's desktop first
+ * (ADR-0171 step 3, WrpShowHostNotification on a thread of their own, the
+ * summary "<ID>: title" for a package), and to Warpine's desktop when the
+ * host has no notification service or WARPINE_NOTIFICATIONS=desktop; at
+ * most 5 in 10 s from one sender (a package by its ID, other programs
+ * together), the rest dropped.
  *
  * Requests (Warpine's own format, as src/loader/pmwp_objects.rs writes
  * them): the operation, two numbers, then four strings, each a 16-bit
@@ -71,6 +76,11 @@
 #define NOTE_CX         320
 #define NOTE_CY         96
 #define NOTE_TEXT       255        /* characters of a title or text shown */
+#define NOTE_WAITING    16         /* notifications waiting for the host */
+#define SENDER_LIMIT    5          /* notifications one sender shows ... */
+#define SENDER_MS       10000      /* ... within this many milliseconds */
+#define SENDERS         16         /* senders remembered */
+#define SENDER_ID       128        /* the longest package ID kept */
 
 /* A request taken apart: its strings NUL-terminated copies. */
 typedef struct {
@@ -613,23 +623,42 @@ static MRESULT EXPENTRY note_proc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 
     return( WinDefWindowProc( hwnd, msg, mp1, mp2 ) );
 }
 
-/* Notifications to show: queued by Notify, which answers at once, and
- * shown when WM_SHOW_NOTES comes (the caller never waits for the window;
- * the message carries nothing, so one another program posts shows only
- * what is queued). */
-static struct { char caption[NOTE_TEXT * 2 + 8]; char text[NOTE_TEXT + 1]; } note_queue[NOTE_MAX];
+/* A notification: its summary on the host, its caption on Warpine's
+ * desktop (both naming a package that sent it, so it cannot pass for
+ * another's), its text. */
+typedef struct {
+    char summary[NOTE_TEXT * 2 + 8];
+    char caption[NOTE_TEXT * 2 + 8];
+    char text[NOTE_TEXT + 1];
+} NOTE;
+
+/* Notifications for Warpine's desktop, shown when WM_SHOW_NOTES comes (the
+ * caller never waits for the window; the message carries nothing, so one
+ * another program posts shows only what is queued); and those waiting for
+ * the host's thread. Both under note_lock. */
+static NOTE  note_queue[NOTE_MAX];
 static ULONG notes_queued;
+static NOTE  host_queue[NOTE_WAITING];
+static ULONG host_queued;
+static HMTX  note_lock;
+static HEV   note_wake;
 
 static void show_notes( void )
 {
-    ULONG i, style = FCF_TITLEBAR | FCF_BORDER;
+    ULONG i, n, style = FCF_TITLEBAR | FCF_BORDER;
     LONG  cx = WinQuerySysValue( HWND_DESKTOP, SV_CXSCREEN );
-    for( i = 0; i < notes_queued; i++ ) {
+    static NOTE shown[NOTE_MAX];
+    DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
+    n = notes_queued;
+    memcpy( shown, note_queue, n * sizeof( NOTE ) );
+    notes_queued = 0;
+    DosReleaseMutexSem( note_lock );
+    for( i = 0; i < n; i++ ) {
         HWND  frame, client;
         char *body;
         if( notes_shown >= NOTE_MAX || !( body = malloc( NOTE_TEXT + 1 ) ) ) break;
-        snprintf( body, NOTE_TEXT + 1, "%s", note_queue[i].text );
-        frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, note_queue[i].caption, 0, NULLHANDLE, 0, &client );
+        snprintf( body, NOTE_TEXT + 1, "%s", shown[i].text );
+        frame = WinCreateStdWindow( HWND_DESKTOP, 0, &style, NOTE_CLASS, shown[i].caption, 0, NULLHANDLE, 0, &client );
         if( !frame ) { free( body ); break; }
         WinSetWindowPtr( client, QWL_USER, body );
         notes_shown++;
@@ -637,21 +666,93 @@ static void show_notes( void )
                          SWP_SIZE | SWP_MOVE | SWP_SHOW | SWP_ZORDER );
         WinStartTimer( WinQueryAnchorBlock( client ), client, NOTE_TIMER, NOTE_SHOWN_MS );
     }
-    notes_queued = 0;
+}
+
+/* The host's thread: each waiting notification to the host's desktop,
+ * and to Warpine's when the host has none for it (ERROR_NOT_SUPPORTED);
+ * WrpShowHostNotification may wait for the host, which the Shell's own
+ * thread never does. */
+static void APIENTRY host_notes( ULONG unused )
+{
+    NOTE   note;
+    ULONG  posts;
+    APIRET rc;
+    (void)unused;
+    for( ;; ) {
+        DosWaitEventSem( note_wake, SEM_INDEFINITE_WAIT );
+        DosResetEventSem( note_wake, &posts );
+        for( ;; ) {
+            DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
+            if( host_queued == 0 ) { DosReleaseMutexSem( note_lock ); break; }
+            note = host_queue[0];
+            memmove( host_queue, host_queue + 1, --host_queued * sizeof( NOTE ) );
+            DosReleaseMutexSem( note_lock );
+            rc = WrpShowHostNotification( note.summary, note.text );
+            if( rc == ERROR_NOT_SUPPORTED ) {
+                DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
+                if( notes_queued < NOTE_MAX ) {
+                    note_queue[notes_queued] = note;
+                    if( notes_queued++ == 0 ) WinPostMsg( hwnd_shell, WM_SHOW_NOTES, 0, 0 );
+                }
+                DosReleaseMutexSem( note_lock );
+            }
+            printf( "wpshell: notification '%s' %s (%lu)\n", note.summary,
+                    rc == NO_ERROR ? "on the host" : rc == ERROR_NOT_SUPPORTED ? "on Warpine's desktop" : "not shown", rc );
+            fflush( stdout );
+        }
+    }
+}
+
+/* Each sender's last SENDER_LIMIT notifications' times: a package by its
+ * ID, every other program together under "". */
+static struct { char id[SENDER_ID]; ULONG at[SENDER_LIMIT]; ULONG n; } senders[SENDERS];
+
+/* Whether sender id may show one more now (ADR-0171: 5 in 10 s), counted
+ * when it may. */
+static int sender_admits( const char *id )
+{
+    ULONG now = 0, i, slot = SENDERS, oldest = 0;
+    DosQuerySysInfo( QSV_MS_COUNT, QSV_MS_COUNT, &now, sizeof( now ) );
+    for( i = 0; i < SENDERS && slot == SENDERS; i++ ) {
+        if( senders[i].n && strncmp( senders[i].id, id, SENDER_ID ) == 0 ) slot = i;
+    }
+    if( slot == SENDERS ) {
+        /* A new sender takes a free entry, or the one quiet longest. */
+        for( i = 0; i < SENDERS; i++ ) {
+            ULONG last = senders[i].n ? senders[i].at[( senders[i].n - 1 ) % SENDER_LIMIT] : 0;
+            if( !senders[i].n ) { slot = i; break; }
+            if( slot == SENDERS || now - last > oldest ) { slot = i; oldest = now - last; }
+        }
+        memset( &senders[slot], 0, sizeof( senders[0] ) );
+        snprintf( senders[slot].id, SENDER_ID, "%s", id );
+    }
+    /* at[n % LIMIT] is the oldest of the last LIMIT. */
+    if( senders[slot].n >= SENDER_LIMIT && now - senders[slot].at[senders[slot].n % SENDER_LIMIT] < SENDER_MS ) return( 0 );
+    senders[slot].at[senders[slot].n++ % SENDER_LIMIT] = now;
+    if( senders[slot].n >= 2 * SENDER_LIMIT ) senders[slot].n -= SENDER_LIMIT;
+    return( 1 );
 }
 
 SOM_Scope void SOMLINK wrpnot_Notify( org_warpine_Notifications *somSelf, Environment *ev, string title, string text )
 {
     const char *pkg = caller_package();
+    NOTE       *note;
     (void)somSelf; (void)ev;
-    if( notes_queued >= NOTE_MAX ) return;
-    /* A package's notification names it, so it cannot pass for another's. */
-    snprintf( note_queue[notes_queued].caption, sizeof( note_queue[0].caption ), pkg ? "%.255s (%s)" : "%.255s",
-              title, pkg ? pkg : "" );
-    snprintf( note_queue[notes_queued].text, sizeof( note_queue[0].text ), "%s", text );
-    printf( "wpshell: bus notify '%s': %.255s\n", note_queue[notes_queued].caption, text );
+    if( !sender_admits( pkg ? pkg : "" ) ) {
+        printf( "wpshell: bus notify from %s dropped: over %d in %d s\n", pkg ? pkg : "a program", SENDER_LIMIT, SENDER_MS / 1000 );
+        fflush( stdout );
+        return;
+    }
+    DosRequestMutexSem( note_lock, SEM_INDEFINITE_WAIT );
+    if( host_queued >= NOTE_WAITING ) { DosReleaseMutexSem( note_lock ); return; }
+    note = &host_queue[host_queued++];
+    snprintf( note->summary, sizeof( note->summary ), pkg ? "%s: %.255s" : "%.255s%s", pkg ? pkg : title, pkg ? title : "" );
+    snprintf( note->caption, sizeof( note->caption ), pkg ? "%.255s (%s)" : "%.255s", title, pkg ? pkg : "" );
+    snprintf( note->text, sizeof( note->text ), "%s", text );
+    printf( "wpshell: bus notify '%s': %.255s\n", note->caption, text );
     fflush( stdout );
-    if( notes_queued++ == 0 ) WinPostMsg( hwnd_shell, WM_SHOW_NOTES, 0, 0 );
+    DosReleaseMutexSem( note_lock );
+    DosPostEventSem( note_wake );
 }
 
 /* Every call and signal waiting on the bus, carried out. */
@@ -943,6 +1044,8 @@ int main( int argc, char **argv )
     hab = WinInitialize( 0 );
     hmq = WinCreateMsgQueue( hab, 0 );
     DosCreateEventSem( NULL, &done, 0, FALSE );
+    DosCreateEventSem( NULL, &note_wake, 0, FALSE );
+    DosCreateMutexSem( NULL, &note_lock, 0, FALSE );
     WinRegisterClass( hab, SHELL_CLASS, shell_proc, 0, 0 );
     WinRegisterClass( hab, NOTE_CLASS, note_proc, CS_SIZEREDRAW, sizeof( PVOID ) );
     hwnd_shell = WinCreateWindow( HWND_OBJECT, SHELL_CLASS, "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
@@ -956,7 +1059,7 @@ int main( int argc, char **argv )
     removed = stale_app_objects();
     apps = app_objects();
     removed += package_objects( &packages );
-    if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) ) {
+    if( !hwnd_shell || DosCreateThread( &tid, serve, 0, 0, 65536 ) || DosCreateThread( &tid, host_notes, 0, 0, 65536 ) ) {
         printf( "wpshell: cannot serve\n" );
         return( 1 );
     }

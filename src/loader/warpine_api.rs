@@ -256,7 +256,11 @@ impl super::Loader {
     /// `ERROR_INVALID_PARAMETER` for a NULL, empty or unreadable summary,
     /// `ERROR_BUSY` past the session's 20 in 10 s, `ERROR_NOT_SUPPORTED`
     /// when the host has no notification service, it failed, or the
-    /// program has no desktop (TODO(unverified): Warpine's own call).
+    /// program has no desktop: the caller may show it its own way. With
+    /// `WARPINE_NOTIFICATIONS=desktop` the host is not asked
+    /// (`ERROR_NOT_SUPPORTED`); with `host` a failure there is
+    /// `ERROR_GEN_FAILURE`, shown nowhere (ADR-0171 step 3;
+    /// TODO(unverified): Warpine's own call).
     pub(crate) fn wrp_show_host_notification(&self, psz_summary: u32, psz_body: u32) -> u32 {
         use crate::hostbus::notifier;
         if super::inherit::guest_read_only() { return ERROR_ACCESS_DENIED; }
@@ -267,11 +271,16 @@ impl super::Loader {
         let body = if psz_body == 0 { String::new() } else {
             match text(psz_body) { Some(b) => b, None => return ERROR_INVALID_PARAMETER }
         };
-        if let Some(link) = self.shared.desktop_link.get() {
-            return link.host_notify(summary, body).unwrap_or(ERROR_NOT_SUPPORTED);
-        }
-        if crate::desktop::client::server_wanted() { return ERROR_NOT_SUPPORTED; }
-        notifier::show_here(&summary, &body)
+        let target = notifier::Target::from_env();
+        if target == notifier::Target::Desktop { return ERROR_NOT_SUPPORTED; }
+        let rc = if let Some(link) = self.shared.desktop_link.get() {
+            link.host_notify(summary, body).unwrap_or(ERROR_NOT_SUPPORTED)
+        } else if crate::desktop::client::server_wanted() {
+            ERROR_NOT_SUPPORTED
+        } else {
+            notifier::show_here(&summary, &body)
+        };
+        target.answer(rc)
     }
 
     /// `WrpTime64` (WARPINE.1).

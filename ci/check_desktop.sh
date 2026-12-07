@@ -48,6 +48,11 @@ WPS="$OUT/wps"
 # with the `sound` grant (PipeWire's and PulseAudio's sockets mounted in),
 # pkg-local on a display of its own (WARPINE_DESKTOP=local: Wayland's or
 # X11's socket mounted in).
+#
+# host-notify (ADR-0171 step 3): host_notify_test, built by GCC, shows one
+# notification on the session's desktop through the desktop server
+# (WARPINE_NOTIFICATIONS=host, so a failure is a FAIL line, not a window
+# on Warpine's desktop); one notification appears per run.
 PKG="$OUT/pkg"
 CHECKS=(
     "pm-window|samples/pm_bench/pm_bench.exe|5000 quit|pm_bench: done"
@@ -55,6 +60,7 @@ CHECKS=(
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
     "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 16/16"
+    "host-notify|$WPS/host_notify_test.exe|10000 quit|host_notify_test: done 4/4"
     "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
     "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"
 )
@@ -80,11 +86,11 @@ build_wps() {
     command -v gcc >/dev/null || { echo "check_desktop.sh: no gcc, wps-shell skipped" >&2; return; }
     cargo build -q --bin lx_link --bin somidl --bin os2rc || return
     local d
-    for d in samples/wps_dll_test apps/wpshell samples/wps_shell_test; do
+    for d in samples/wps_dll_test apps/wpshell samples/wps_shell_test samples/host_notify_test; do
         make -s -C "$d" CC=gcc BUILD="$WPS" OS2_BUILD="$WPS/sdk" \
             LX_LINK="$ROOT/target/debug/lx_link" SOMIDL="$ROOT/target/debug/somidl" \
             OS2_RC="$ROOT/target/debug/os2rc" > "$OUT/wps-build.log" 2>&1 \
-            || { echo "check_desktop.sh: building $d failed (see $OUT/wps-build.log)" >&2; rm -f "$WPS/wps_shell_test.exe"; return; }
+            || { echo "check_desktop.sh: building $d failed (see $OUT/wps-build.log)" >&2; rm -f "$WPS/wps_shell_test.exe" "$WPS/host_notify_test.exe"; return; }
     done
 }
 rm -rf "$WPS"
@@ -162,6 +168,7 @@ run() {
         [ "$name" = pkg-local ] && env+=(WARPINE_DESKTOP=local)
     fi
     local -a cmd=("$WARPINE" "$sample")
+    [ "$name" = host-notify ] && { cmd+=(one); env+=(WARPINE_NOTIFICATIONS=host); }
     [ -n "$STRACE" ] && cmd=("$STRACE" -f -qq -Z -e trace=%file,%network,%desc,%ipc -o "$OUT/$name.$mode.strace" "${cmd[@]}")
     if [[ $name == vio-* ]]; then
         # Under a pseudo-terminal; its output is the log.
@@ -208,7 +215,7 @@ for check in "${CHECKS[@]}"; do
     IFS='|' read -r name sample steps marker <<< "$check"
     if [ $# -gt 0 ] && [[ " $* " != *" $name "* ]]; then continue; fi
     if [ ! -f "$sample" ]; then
-        if [ "$name" = wps-shell ]; then
+        if [ "$name" = wps-shell ] || [ "$name" = host-notify ]; then
             echo "$name: SKIPPED (not built: needs gcc; see $OUT/wps-build.log)" | tee -a "$SUMMARY"
         else
             echo "$name: SKIPPED ($sample not built: make -C samples)" | tee -a "$SUMMARY"

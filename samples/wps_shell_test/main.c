@@ -178,6 +178,13 @@ static int bus_checks( int package )
     check( "Notifications.Notify", rc == NO_ERROR );
     if( rc != NO_ERROR ) printf( "wps_shell_test: Notify gave %lu\n", rc );
     if( !package ) {
+        /* Six more: the Shell shows 5 in 10 s from programs, the rest it
+         * drops (ADR-0171 step 3), still answering each. */
+        int i, burst = 1;
+        for( i = 0; i < 6; i++ ) {
+            burst &= org_warpine_Notifications_BusCall_Notify( bus, NOTE_NAME, NOTE_PATH, 0, "Burst", "one of many" ) == NO_ERROR;
+        }
+        check( "a burst of Notify calls answered", burst );
         check( "Shell.OpenObject of the desktop",
                org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", &opened ) == NO_ERROR );
         check( "Shell.OpenObject of no object: FALSE",

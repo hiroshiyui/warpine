@@ -20,6 +20,9 @@ use std::time::Duration;
 /// (ADR-0151), so a program that traps on purpose does not wait for a click.
 const PINNED_ENV: &[(&str, &str)] = &[("WARPINE_COUNTRY", "1"), ("WARPINE_CODEPAGE", "437"),
                                        ("WARPINE_CRASH_DIALOG", "off"),
+                                       // ADR-0171: notifications never reach the
+                                       // desktop of whoever runs the tests.
+                                       ("WARPINE_NOTIFICATIONS", "desktop"),
                                        // ADR-0159: tests are drawn at scale 1.
                                        ("WARPINE_SCALE", "1"), ("WARPINE_TEXT_SCALE", "1")];
 
@@ -3550,7 +3553,9 @@ fn fake_host_bus(socket: &Path, caps: &'static [&'static str]) -> std::sync::Arc
 /// from the program itself, to a fake host notification service: the
 /// texts arrive as UTF-8 from "Warpine", the body escaped for a server
 /// reading markup, and past 20 in 10 s the session refuses; without a
-/// session bus nothing is shown.
+/// session bus nothing is shown. Step 3: `WARPINE_NOTIFICATIONS=desktop`
+/// never asks the host, and `host` answers a failure there with
+/// `ERROR_GEN_FAILURE`.
 #[test]
 fn notifications_reach_the_hosts_desktop() {
     if !kvm_available() || Command::new("make").arg("--version").output().is_err() { return; }
@@ -3565,7 +3570,7 @@ fn notifications_reach_the_hosts_desktop() {
     let exe = build.path().join("host_notify_test.exe");
     // Each run in a session of its own, so each has a desktop server of its
     // own with the bus address it was started with.
-    let run = |desktop: Option<&str>, address: &str, mode: Option<&str>| {
+    let run = |desktop: Option<&str>, address: &str, mode: Option<&str>, target: &str| {
         let dir = tempfile::tempdir().expect("tempdir");
         let mut cmd = Command::new("timeout");
         cmd.arg("90").arg(warpine()).arg(&exe).args(mode)
@@ -3574,6 +3579,7 @@ fn notifications_reach_the_hosts_desktop() {
             .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
             .env("DBUS_SESSION_BUS_ADDRESS", address)
             .envs(PINNED_ENV.iter().copied())
+            .env("WARPINE_NOTIFICATIONS", target)
             .env("RUST_LOG", "error")
             .stdin(Stdio::null());
         if let Some(d) = desktop { cmd.env("WARPINE_DESKTOP", d); }
@@ -3583,15 +3589,25 @@ fn notifications_reach_the_hosts_desktop() {
     for desktop in [None, Some("local")] {
         let socket = build.path().join(format!("bus-{}", desktop.unwrap_or("server")));
         let kept = fake_host_bus(&socket, &["body", "body-markup"]);
-        let text = run(desktop, &format!("unix:path={}", socket.display()), None);
+        let text = run(desktop, &format!("unix:path={}", socket.display()), None, "auto");
         assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 7/7"), "{desktop:?}:\n{text}");
         let kept = kept.lock().unwrap();
         assert_eq!(kept.len(), 20, "{desktop:?}: the session's limit");
         assert_eq!(kept[0], ("Warpine".into(), "Warpine test".into(), "Größe &lt;b&gt;&amp;&lt;/b&gt;".into()), "{desktop:?}");
         assert_eq!(kept[1], ("Warpine".into(), "No body".into(), String::new()), "{desktop:?}");
     }
-    let text = run(None, &format!("unix:path={}", build.path().join("nobody").display()), Some("none"));
+    let nobody = format!("unix:path={}", build.path().join("nobody").display());
+    let text = run(None, &nobody, Some("none"), "auto");
     assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "no bus:\n{text}");
+    // ADR-0171 step 3: WARPINE_NOTIFICATIONS=desktop never asks the host;
+    // `host` shows a notification nowhere when the host fails.
+    let socket = build.path().join("bus-desktop");
+    let kept = fake_host_bus(&socket, &["body"]);
+    let text = run(None, &format!("unix:path={}", socket.display()), Some("none"), "desktop");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "desktop:\n{text}");
+    assert!(kept.lock().unwrap().is_empty(), "the host was asked");
+    let text = run(None, &nobody, Some("nowhere"), "host");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "host:\n{text}");
 }
 
 /// bus_test (ADR-0166, step 1): the system message bus from GCC and
@@ -4395,6 +4411,8 @@ fn workplace_shell_process_carries_out_object_calls() {
     let home = dir.path().join("home");
     std::fs::create_dir(&home).unwrap();
     std::fs::set_permissions(&home, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let host_bus = dir.path().join("host-bus");
+    let host_notes = fake_host_bus(&host_bus, &["body"]);
     let run_at = |program: &std::path::Path, arg: Option<&str>| {
         let mut c = Command::new("timeout");
         c.arg("30").arg(warpine()).arg(program).args(arg)
@@ -4406,6 +4424,9 @@ fn workplace_shell_process_carries_out_object_calls() {
             .env("WARPINE_DESKTOP", "local")
             .env("SDL_VIDEODRIVER", "dummy")
             .env("SDL_AUDIODRIVER", "dummy")
+            // The Shell's notifications to a fake host (ADR-0171 step 3).
+            .env("WARPINE_NOTIFICATIONS", "auto")
+            .env("DBUS_SESSION_BUS_ADDRESS", format!("unix:path={}", host_bus.display()))
             .stdin(Stdio::null());
         c
     };
@@ -4463,7 +4484,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     std::os::unix::fs::symlink(drive_c.join("OTHER"), drive_c.join("DOCS/LINK")).unwrap();
     let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "bus:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 26/26"), "buspkg:\n{text}");
@@ -4482,6 +4503,9 @@ fn workplace_shell_process_carries_out_object_calls() {
     std::io::Read::read_to_string(&mut lines, &mut log).expect("the shell's log");
     for want in ["create Memo -> ", "'Memo: tea'", "set -> 1 'Memo: coffee'", "open -> 1 'Memo: coffee'", "destroy -> 1", "move -> ", "copy -> ", "shadow -> ",
                  "bus notify 'Shell test': from a program", "bus open object <WP_DESKTOP> -> ", "bus open object <WRP_NO_SUCH_OBJECT> -> 0",
+                 // ADR-0171 step 3: on the host, 5 in 10 s from programs.
+                 "notification 'Shell test' on the host (0)", "bus notify from a program dropped: over 5 in 10 s",
+                 "notification 'org.warpine.tests.shell: Shell test' on the host (0)",
                  "bus notify 'Shell test (org.warpine.tests.shell)': from a package",
                  "bus open object <WP_DESKTOP> refused to org.warpine.tests.shell", "CONFIG.SYS refused to org.warpine.tests.shell",
                  "RUN.CMD refused to org.warpine.tests.shell", "NOTE.SHTEST -> 1", "A.SHTEST -> 1",
@@ -4495,6 +4519,13 @@ fn workplace_shell_process_carries_out_object_calls() {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }
     assert_eq!(shell.0.wait().expect("the shell ends").code(), Some(0));
+    // On the host: the program's first and four of its burst, then the
+    // package's, which names it.
+    let notes = host_notes.lock().unwrap().clone();
+    assert_eq!(notes.len(), 6, "{notes:?}");
+    assert_eq!(notes[0], ("Warpine".into(), "Shell test".into(), "from a program".into()));
+    assert!(notes[1..5].iter().all(|n| n.1 == "Burst"), "{notes:?}");
+    assert_eq!(notes[5], ("Warpine".into(), "org.warpine.tests.shell: Shell test".into(), "from a package".into()));
     // The package's program object holds the file types its manifest
     // claims (ADR-0165 addendum), saved in the user profile.
     let profile = std::fs::read(home.join("warpine/drive_c/OS2/OS2.INI")).unwrap_or_default();
@@ -4538,7 +4569,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     // Started by a call to its bus services (ADR-0166, step 5).
     let out = run("wps_shell_test.exe", Some("bus")).output().expect("the bus services, no shell running");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 5/5"), "bus, activated:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus, activated:\n{text}");
     assert!(String::from_utf8_lossy(&stop().stdout).contains("wpshell: stopped"), "a bus call started the shell");
 
     // REXXUTIL's object functions in the built-in CMD.EXE (ADR-0084
