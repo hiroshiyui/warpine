@@ -112,7 +112,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 The file dialog's read-only check box (`DID_READ_ONLY`): no public description at hand of what it sets.
   - [ ] The sample's outline emphasis (Warpine draws no outline glyphs).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
-  - [ ] Images: `:artwork fit` (scaled to the window), run-in pictures beside text, hypergraphic link regions (`:artlink.`); bitmaps are drawn (ADR-0146 addendum).
+  - [ ] Images: run-in pictures beside text (`:artwork runin.`); a selected picture link shown (bitmaps, `fit` and `:artlink.` work, ADR-0146 addenda).
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
   - [ ] The rest of the INF / HLP reader (ADR-0132): the NLS table's DBCS ranges and grammar, the index's synonyms and `:icmd.` entries.
   - [ ] The help window's menus and buttons (Previous, Search, Print).

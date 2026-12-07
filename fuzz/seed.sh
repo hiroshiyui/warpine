@@ -117,6 +117,7 @@ fi
 # A help library with a bitmap (:artwork.), for both help-file targets.
 cp -- "$ROOT/tests/ipf/artwork.hlp" corpus/ipf_file/artwork.hlp
 cp -- "$ROOT/tests/ipf/artwork.hlp" corpus/ipf_bitmap/artwork.hlp
+cp -- "$ROOT/tests/ipf/artlink.hlp" corpus/ipf_file/artlink.hlp
 # A shared suballocation table: two pools, two processes, free ranges.
 printf 'warpine-suballoc 1\n234881024 4096 0 1:1,2:3 234881152:3968\n234889216 72 1 5:1 -\n' > corpus/suballoc_table/seed
 printf '\033[2J\033[1;31mred\033[0m\033[0;68;"dir";13p\033["k";"OK"p\033[=7l\033[6n' > corpus/ansi/seed

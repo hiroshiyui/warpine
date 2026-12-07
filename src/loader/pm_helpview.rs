@@ -37,7 +37,7 @@ use std::collections::HashMap;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::ipf_file::{Line, Link, ART_CENTER, ART_RIGHT, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
+use super::ipf_file::{Line, Link, ART_CENTER, ART_FIT, ART_RIGHT, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
 use super::pm_types::default_color;
 use crate::gui::font::{self, FontFamily, FontSpec};
 
@@ -82,7 +82,35 @@ pub struct Row {
     pub descent: i32,
     /// A bitmap shown as the row (`:artwork.`), with its line's margin in pels.
     pub image: Option<(super::ipf_file::ImageRef, i32)>,
+    /// A hypergraphic bitmap's links: each hot spot (in the bitmap's pels
+    /// from its lower-left corner; `None` the whole bitmap) and its index
+    /// in the view's links.
+    pub areas: Vec<(Option<super::ipf_file::HotSpot>, usize)>,
 }
+
+/// Where a picture of `bw` × `bh` pels lies in a text area `width` wide
+/// whose view is `avail` high (0: not known): its left edge from the text's
+/// left, width and height. `ART_FIT` scales it, keeping its proportions,
+/// to fill the text's width without being taller than the view (Warpine's
+/// reading of "scaled to the window"); it is then centred, else placed by
+/// its alignment (left after the line's `margin`, centred, or right).
+pub fn image_box(flags: u8, margin: i32, (bw, bh): (i32, i32), width: i32, avail: i32) -> (i32, i32, i32) {
+    let (w, h) = if flags & ART_FIT != 0 && bw > 0 && bh > 0 && width > 0 {
+        // The larger scale that fits both ways, in 1/1024ths.
+        let by_w = (width as i64 * 1024) / bw as i64;
+        let by_h = if avail > 2 * IMAGE_GAP { ((avail - 2 * IMAGE_GAP) as i64 * 1024) / bh as i64 } else { by_w };
+        let scale = by_w.min(by_h).max(1);
+        (((bw as i64 * scale) / 1024).clamp(1, MAX_FIT_SIDE) as i32, ((bh as i64 * scale) / 1024).clamp(1, MAX_FIT_SIDE) as i32)
+    } else {
+        (bw, bh)
+    };
+    let x = if flags & (ART_CENTER | ART_FIT) != 0 { (width - w) / 2 }
+        else if flags & ART_RIGHT != 0 { width - w } else { margin };
+    (x.max(0), w, h)
+}
+
+/// The largest side a fitted picture is scaled to.
+const MAX_FIT_SIDE: i64 = 4096;
 
 /// A run's text colour: its `:color fc=`, else a link's or the text's.
 pub fn run_color(run: &Run) -> u32 {
@@ -147,7 +175,11 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
     for line in lines {
         let margin = line.indent as i32 * cell;
         if let Some(image) = line.image {
-            rows.push(Row { image: Some((image, margin)), ..Row::default() });
+            let areas = line.art_links.iter().map(|a| {
+                links.push(a.link.clone());
+                (a.area, links.len() - 1)
+            }).collect();
+            rows.push(Row { image: Some((image, margin)), areas, ..Row::default() });
             continue;
         }
         let mono = !line.spans.is_empty() && line.spans.iter().all(|s| s.style & STYLE_MONO != 0);
@@ -261,6 +293,8 @@ pub struct HelpView {
     /// The height the text area had at the last paint or message (0: not
     /// known yet), for scrolling by pels.
     pub avail: i32,
+    /// The `avail` the layout was made for (fitted pictures follow it).
+    pub laid_avail: i32,
 }
 
 impl HelpView {
@@ -286,7 +320,8 @@ impl HelpView {
 
     /// Lay the page out for a text area `width` pels wide, unless it is.
     pub fn relayout(&mut self, width: i32) {
-        if self.width == width && !self.rows.is_empty() { return; }
+        if self.width == width && self.laid_avail == self.avail && !self.rows.is_empty() { return; }
+        self.laid_avail = self.avail;
         let cp = self.page.codepage;
         let decode = |b: &[u8]| super::codepage::cp_decode(b, cp);
         let fonts = self.page.fonts.clone();
@@ -297,8 +332,9 @@ impl HelpView {
         let mut y = 0;
         self.tops = vec![0];
         for row in &mut self.rows {
-            if let Some((image, _)) = row.image {
-                let h = self.page.images.iter().find(|(o, _)| *o == image.offset).map_or(0, |(_, b)| b.height as i32);
+            if let Some((image, margin)) = row.image {
+                let h = self.page.images.iter().find(|(o, _)| *o == image.offset)
+                    .map_or(0, |(_, b)| image_box(image.flags, margin, (b.width as i32, b.height as i32), width, self.avail).2);
                 (row.h, row.descent) = ((h + 2 * IMAGE_GAP).max(row_height()), 0);
                 y += row.h;
                 self.tops.push(y);
@@ -365,7 +401,29 @@ impl HelpView {
         if y < 0 { return None; }
         let target = self.row_y(self.page.top) + y;
         let row = (self.page.top..self.rows.len()).find(|&i| target < self.row_y(i) + self.row_h(i))?;
+        if let Some((image, margin)) = self.rows.get(row)?.image {
+            return self.image_link_at(row, image, margin, x, target - self.row_y(row));
+        }
         self.rows.get(row)?.runs.iter().find(|r| x >= r.x && x < r.x + r.w).and_then(|r| r.link)
+    }
+
+    /// The link of picture row `row` at `(x, dy)` (`dy` pels below the
+    /// row's top): the first hot spot holding the point, in the bitmap's
+    /// pels from its lower-left corner (a fitted picture's scaled back),
+    /// or a whole-bitmap link.
+    fn image_link_at(&self, row: usize, image: super::ipf_file::ImageRef, margin: i32, x: i32, dy: i32) -> Option<usize> {
+        let areas = &self.rows.get(row)?.areas;
+        if areas.is_empty() { return None; }
+        let (_, bmp) = self.page.images.iter().find(|(o, _)| *o == image.offset)?;
+        let (bw, bh) = (bmp.width as i32, bmp.height as i32);
+        let (ix, w, h) = image_box(image.flags, margin, (bw, bh), self.width, self.laid_avail);
+        let (px, py) = (x - ix, IMAGE_GAP + h - 1 - dy);
+        if w <= 0 || h <= 0 || px < 0 || px >= w || py < 0 || py >= h { return None; }
+        let (bx, by) = ((px as i64 * bw as i64 / w as i64) as i32, (py as i64 * bh as i64 / h as i64) as i32);
+        areas.iter().find(|(area, _)| area.is_none_or(|(ax, ay, acx, acy)| {
+            let (ax, ay, acx, acy) = (ax as i32, ay as i32, acx as i32, acy as i32);
+            bx >= ax && bx < ax + acx && by >= ay && by < ay + acy
+        })).map(|&(_, i)| i)
     }
 
     /// Move the selection to the next (`forward`) or previous link,
@@ -380,7 +438,8 @@ impl HelpView {
             Some(i) => (i + n - 1) % n,
         };
         self.selected = Some(next);
-        if let Some(row) = self.rows.iter().position(|r| r.runs.iter().any(|x| x.link == Some(next))) {
+        if let Some(row) = self.rows.iter().position(|r| r.runs.iter().any(|x| x.link == Some(next))
+            || r.areas.iter().any(|&(_, i)| i == next)) {
             let visible = visible.max(1);
             if row < self.page.top { self.page.top = row; }
             if row >= self.page.top + visible {
@@ -479,8 +538,8 @@ impl super::Loader {
         let view = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(v) = wm.help_views.get_mut(hwnd) else { return };
-            v.relayout(width);
             v.avail = HelpView::text_height(cy);
+            v.relayout(width);
             let visible = v.visible_rows(cy);
             v.scroll(0, visible);
             let v = v.clone();
@@ -497,17 +556,17 @@ impl super::Loader {
             if bottom < y + HELP_VIEW_PAD - row_h / 2 { break; }
             if let Some((image, margin)) = row.image
                 && let Some((_, bmp)) = view.page.images.iter().find(|(o, _)| *o == image.offset) {
-                // Left (after the margin), centred or right in the text's
-                // width; cut to the view.
-                let (w, h) = (bmp.width as i32, bmp.height as i32);
-                let ix = if image.flags & ART_CENTER != 0 { left + (width - w) / 2 }
-                    else if image.flags & ART_RIGHT != 0 { left + width - w } else { left + margin };
-                let ix = ix.max(left);
+                // Placed (and fitted) in the text's width; cut to the view.
+                let (bw, bh) = (bmp.width as i32, bmp.height as i32);
+                let (dx, w, h) = image_box(image.flags, margin, (bw, bh), width, view.laid_avail);
+                let ix = left + dx;
                 let shown_w = w.min(x + cx - ix).max(0);
-                if shown_w > 0 {
+                if shown_w > 0 && bw > 0 && bh > 0 {
+                    // Nearest pel of the bitmap for each shown pel.
                     let argb: Vec<u32> = (0..h as usize).flat_map(|r| {
-                        bmp.rgb[r * w as usize..r * w as usize + shown_w as usize].iter().map(|&c| c | 0xFF00_0000)
-                    }).collect();
+                        let sr = r * bh as usize / h as usize;
+                        (0..shown_w as usize).map(move |c| (sr, c * bw as usize / w as usize))
+                    }).map(|(sr, sc)| bmp.rgb[sr * bw as usize + sc] | 0xFF00_0000).collect();
                     p.op(DrawOp::BlitAlpha { x: ix, y: row_top - IMAGE_GAP - h, w: shown_w as u32, h: h as u32, argb });
                 }
                 continue;
@@ -764,6 +823,46 @@ mod tests {
         rows.iter().map(|r| r.runs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("|")).collect()
     }
 
+    /// `ART_FIT` scales a picture, keeping its proportions, to the text's
+    /// width or the view's height, whichever is reached first, centred.
+    #[test]
+    fn a_fitted_picture_fills_the_width_or_the_height() {
+        assert_eq!(image_box(ART_FIT, 0, (8, 4), 200, 0), (0, 200, 100), "the width alone");
+        assert_eq!(image_box(ART_FIT, 0, (8, 4), 200, 50 + 2 * IMAGE_GAP), (50, 100, 50), "the height");
+        assert_eq!(image_box(ART_RIGHT, 0, (8, 4), 200, 0), (192, 8, 4));
+        assert_eq!(image_box(0, 12, (8, 4), 200, 0), (12, 8, 4), "after the margin");
+        assert_eq!(image_box(ART_FIT, 0, (1, 60000), 200, 0).2, MAX_FIT_SIDE as i32, "bounded");
+    }
+
+    /// A hypergraphic picture's hot spots are links: a click in a corner
+    /// follows its link, elsewhere the whole picture's.
+    #[test]
+    fn a_hypergraphic_pictures_hot_spots_are_links() {
+        let data = include_bytes!("../../tests/ipf/artlink.hlp");
+        let ipf = super::super::ipf_file::parse_header(data).unwrap();
+        let toc = super::super::ipf_file::parse_toc(data, &ipf).unwrap();
+        let dict = super::super::ipf_file::parse_dictionary(data, &ipf).unwrap();
+        let lines = super::super::ipf_file::panel_lines(data, &ipf, &dict, &toc[0]).unwrap();
+        let images = page_images(data, &lines);
+        let mut v = HelpView::default();
+        v.show(ViewPage { lines, codepage: 850, images, ..Default::default() }, false);
+        v.relayout(300);
+        let at = v.rows.iter().position(|r| !r.areas.is_empty()).expect("the hypergraphic row");
+        assert_eq!(v.rows[at].areas.len(), 3);
+        let (_, margin) = v.rows[at].image.unwrap();
+        // The 8 × 8 picture at the row's left (after its margin), IMAGE_GAP
+        // below the row's top; hot spots count from its lower-left corner.
+        let top = v.row_y(at) - v.row_y(v.page.top);
+        let pel = |bx: i32, by: i32| v.link_at(margin + bx, top + IMAGE_GAP + 7 - by);
+        let corner = pel(1, 1).unwrap();
+        assert!(matches!(v.links[corner], Link::Panel(_)), "the lower-left corner");
+        assert!(matches!(v.links[pel(6, 6).unwrap()], Link::Footnote(_)), "the upper-right corner");
+        let whole = pel(6, 1).unwrap();
+        assert_ne!(whole, corner);
+        assert!(matches!(v.links[whole], Link::Panel(_)), "the whole picture's link elsewhere");
+        assert_eq!(v.link_at(margin + 20, top + IMAGE_GAP + 2), None, "beside the picture");
+    }
+
     /// A panel's bitmap (`tests/ipf/artwork.hlp`: wipfc's `:artwork
     /// align=center.` of an 8 × 8 picture) is decoded for its page, its row
     /// is the picture's height with a gap above and below, and the viewer
@@ -807,9 +906,45 @@ mod tests {
         assert_eq!(blit, Some((HELP_VIEW_PAD + (400 - 2 * HELP_VIEW_PAD - 8) / 2, 8, 8, 64)), "{ops:?}");
     }
 
+    /// A fitted picture (`tests/ipf/artlink.hlp`, `align=right fit` of an
+    /// 8 × 8 picture) is drawn scaled across the text's width.
+    #[test]
+    fn a_fitted_picture_is_drawn_across_the_text() {
+        use crate::gui::surface::DrawOp;
+        let data = include_bytes!("../../tests/ipf/artlink.hlp");
+        let ipf = super::super::ipf_file::parse_header(data).unwrap();
+        let toc = super::super::ipf_file::parse_toc(data, &ipf).unwrap();
+        let dict = super::super::ipf_file::parse_dictionary(data, &ipf).unwrap();
+        let lines = super::super::ipf_file::panel_lines(data, &ipf, &dict, &toc[0]).unwrap();
+        let images = page_images(data, &lines);
+        let l = super::super::Loader::new_mock();
+        let (view, s) = {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window(super::super::pm_types::WindowManager::DIALOG_CLASS.into(), 0, 0);
+            let w = wm.get_window_mut(frame).unwrap();
+            (w.cx, w.cy, w.visible) = (400, 800, true);
+            let view = wm.create_window(HELP_VIEW_CLASS.into(), frame, 0);
+            let w = wm.get_window_mut(view).unwrap();
+            (w.cx, w.cy, w.visible) = (400, 800, true);
+            let mut v = HelpView::default();
+            v.show(ViewPage { lines, codepage: 850, images, ..Default::default() }, false);
+            wm.help_views.insert(view, v);
+            (view, wm.frame_surface(frame).unwrap())
+        };
+        s.lock_or_recover().record = Some(Vec::new());
+        l.dispatch_builtin_control(view, WM_PAINT, 0, 0);
+        let ops = s.lock_or_recover().record.take().unwrap();
+        let blits: Vec<(i32, u32, u32)> = ops.into_iter().filter_map(|o| match o {
+            DrawOp::BlitAlpha { x, w, h, .. } => Some((x, w, h)),
+            _ => None,
+        }).collect();
+        let width = 400 - 2 * HELP_VIEW_PAD;
+        assert_eq!(blits.first().copied(), Some((HELP_VIEW_PAD, width as u32, width as u32)), "{blits:?}");
+    }
+
     #[test]
     fn words_wrap_at_the_width_and_keep_the_margin() {
-        let line = Line { image: None, indent: 2, spans: vec![span("one two three four", 0, None)] };
+        let line = Line { image: None, art_links: Vec::new(), indent: 2, spans: vec![span("one two three four", 0, None)] };
         let (rows, links) = lay(&[line], 120);
         assert_eq!(texts(&rows), vec!["one two", "three four"]);
         assert!(links.is_empty());
@@ -820,7 +955,7 @@ mod tests {
 
     #[test]
     fn styles_and_links_are_runs_of_their_own() {
-        let line = Line { image: None, indent: 0, spans: vec![
+        let line = Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![
             span("See ", 0, None), span("the other panel", STYLE_BOLD, Some(Link::Panel(3))), span(" now.", 0, None),
         ] };
         let (rows, links) = lay(&[line], 140);
@@ -834,7 +969,7 @@ mod tests {
 
     #[test]
     fn monospaced_lines_keep_their_spaces_and_do_not_wrap() {
-        let lines = [Line { image: None, indent: 1, spans: vec![span("a   b    c  d e f g", STYLE_MONO, None)] }, Line::default()];
+        let lines = [Line { image: None, art_links: Vec::new(), indent: 1, spans: vec![span("a   b    c  d e f g", STYLE_MONO, None)] }, Line::default()];
         let (rows, _) = lay(&lines, 60);
         assert_eq!(texts(&rows), vec!["a   b    c  d e f g", ""], "one row, cut when drawn; then a blank row");
     }
@@ -842,9 +977,9 @@ mod tests {
     #[test]
     fn links_are_hit_and_selected_in_turn() {
         let lines = [
-            Line { image: None, indent: 0, spans: vec![span("First", 0, Some(Link::Panel(1)))] },
-            Line { image: None, indent: 0, spans: vec![span("plain", 0, None)] },
-            Line { image: None, indent: 0, spans: vec![span("Second", 0, Some(Link::Footnote(2)))] },
+            Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("First", 0, Some(Link::Panel(1)))] },
+            Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("plain", 0, None)] },
+            Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("Second", 0, Some(Link::Footnote(2)))] },
         ];
         let mut v = HelpView::default();
         v.show(ViewPage { lines: lines.to_vec(), codepage: 850, ..Default::default() }, false);
@@ -867,7 +1002,7 @@ mod tests {
 
     #[test]
     fn scrolling_stays_in_the_panel_and_history_goes_back() {
-        let many: Vec<Line> = (0..10).map(|i| Line { image: None, indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
+        let many: Vec<Line> = (0..10).map(|i| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
         let mut v = HelpView::default();
         v.show(ViewPage { title: b"A".to_vec(), lines: many.clone(), codepage: 850, ..Default::default() }, true);
         assert!(v.history.is_empty(), "nothing was shown before");
@@ -888,7 +1023,7 @@ mod tests {
 
     #[test]
     fn colours_split_runs_and_choose_the_text_colour() {
-        let lines = [Line { image: None, indent: 0, spans: vec![
+        let lines = [Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![
             span("plain ", 0, None),
             Span { text: b"red".to_vec(), fg: 2, bg: 6, ..Default::default() },
             span(" link", 0, Some(Link::Panel(1))),
@@ -916,7 +1051,7 @@ mod tests {
             wm.get_window_mut(sb).unwrap().id = super::super::helpmgr::HELP_SCROLL_ID;
             let view = wm.create_window(HELP_VIEW_CLASS.into(), win, 0);
             wm.get_window_mut(view).unwrap().cy = 2 * HELP_VIEW_PAD + 4 * row_height();
-            let many: Vec<Line> = (0..10).map(|i| Line { image: None, indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
+            let many: Vec<Line> = (0..10).map(|i| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span(&format!("row {i}"), 0, None)] }).collect();
             let mut v = HelpView::default();
             v.show(ViewPage { lines: many, codepage: 850, ..Default::default() }, false);
             v.relayout(300);
@@ -956,9 +1091,9 @@ mod tests {
         assert!(bold.bold && bold.family == FontFamily::Serif);
         assert_eq!(run_font(0, 0, &fonts), style_font(0), "index 0: the style's face");
         assert_eq!(run_font(0, 9, &fonts), style_font(0), "an unknown index too");
-        let lines = vec![Line { image: None, indent: 0, spans: vec![span("small ", 0, None),
+        let lines = vec![Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("small ", 0, None),
                                                         Span { text: b"BIG".to_vec(), font: 2, ..Default::default() }] },
-                         Line { image: None, indent: 0, spans: vec![span("small again", 0, None)] }];
+                         Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("small again", 0, None)] }];
         let mut v = HelpView::default();
         v.show(ViewPage { lines, codepage: 850, fonts: fonts.clone(), ..Default::default() }, false);
         v.relayout(400);
@@ -977,8 +1112,8 @@ mod tests {
         use super::super::ipf_file::IpfFont;
         let fonts = library_fonts(&[IpfFont { face: b"System Proportional".to_vec(), height: 0, width: 0, codepage: 850 },
                                     IpfFont { face: b"Tms Rmn".to_vec(), height: 36, width: 0, codepage: 850 }], 850);
-        let tall = |t: &str, link| Line { image: None, indent: 0, spans: vec![Span { text: t.as_bytes().to_vec(), font: 1, link, ..Default::default() }] };
-        let small = |t: &str| Line { image: None, indent: 0, spans: vec![span(t, 0, None)] };
+        let tall = |t: &str, link| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![Span { text: t.as_bytes().to_vec(), font: 1, link, ..Default::default() }] };
+        let small = |t: &str| Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span(t, 0, None)] };
         let lines = vec![tall("Title", None), small("a"), small("b"), tall("Big link", Some(Link::Panel(7))), small("c")];
         let mut v = HelpView::default();
         v.show(ViewPage { lines, codepage: 850, fonts, ..Default::default() }, false);

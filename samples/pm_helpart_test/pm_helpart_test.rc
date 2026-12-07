@@ -1,0 +1,5 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+/* pm_helpart_test.rc - the help library, as a resource */
+#include "pm_helpart_test.h"
+
+RESOURCE RT_ARTTEST ID_ARTTEST arttest.hlp

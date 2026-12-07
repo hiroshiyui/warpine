@@ -602,7 +602,24 @@ pub struct Line {
     pub spans: Vec<Span>,
     /// A bitmap shown on a line of its own (`:artwork.`), instead of text.
     pub image: Option<ImageRef>,
+    /// A hypergraphic bitmap's links (`:artlink.`), in file order.
+    pub art_links: Vec<ArtLink>,
 }
+
+/// A link on a hypergraphic bitmap (`:link.` in `:artlink.`): its hot
+/// spot `(x, y, cx, cy)` in the bitmap's pels from its lower-left corner,
+/// or `None` for the whole bitmap, and its target.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArtLink {
+    pub area: Option<HotSpot>,
+    pub link: Link,
+}
+
+/// A hot spot: x, y, cx and cy in a bitmap's pels.
+pub type HotSpot = (u16, u16, u16, u16);
+
+/// The most links read for one hypergraphic bitmap.
+pub const MAX_ART_LINKS: usize = 256;
 
 /// A panel's bitmap (`:artwork.`): its file offset (the header's image
 /// offset plus the panel's) and its `ART_*` flags.
@@ -637,6 +654,9 @@ struct LineBuilder {
     fg: u8,
     bg: u8,
     font: u8,
+    /// Just after a hypergraphic bitmap: the link escapes that follow are
+    /// its `:artlink.` links.
+    art: bool,
 }
 
 impl LineBuilder {
@@ -644,7 +664,16 @@ impl LineBuilder {
         self.cur.indent as usize + self.cur.spans.iter().map(|s| s.text.len()).sum::<usize>()
     }
 
+    /// Give the hypergraphic bitmap just pushed the link `link`.
+    fn push_art_link(&mut self, link: ArtLink) {
+        if let Some(line) = self.lines.last_mut().filter(|l| l.image.is_some())
+            && line.art_links.len() < MAX_ART_LINKS {
+            line.art_links.push(link);
+        }
+    }
+
     fn push_text(&mut self, text: &[u8]) {
+        self.art = false;
         let same = self.cur.spans.last()
             .is_some_and(|s| s.style == self.style && s.link == self.link && s.fg == self.fg && s.bg == self.bg
                 && s.font == self.font);
@@ -660,7 +689,7 @@ impl LineBuilder {
             while s.text.last() == Some(&b' ') { s.text.pop(); }
         }
         self.cur.spans.retain(|s| !s.text.is_empty());
-        let next = Line { image: None, indent: self.note_margin.unwrap_or(self.margin), spans: Vec::new() };
+        let next = Line { image: None, art_links: Vec::new(), indent: self.note_margin.unwrap_or(self.margin), spans: Vec::new() };
         let done = std::mem::replace(&mut self.cur, next);
         let shown = |l: &Line| !l.spans.is_empty() || l.image.is_some();
         if (shown(&done) || self.lines.last().is_some_and(shown)) && self.lines.len() < MAX_PANEL_LINES {
@@ -673,14 +702,14 @@ impl LineBuilder {
         self.end_line();
         self.note_margin = None;
         self.cur.indent = self.margin;
-        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line { image: None, indent: 0, spans: Vec::new() }); }
+        if had && self.lines.len() < MAX_PANEL_LINES { self.lines.push(Line { image: None, art_links: Vec::new(), indent: 0, spans: Vec::new() }); }
     }
 
     /// A bitmap on a line of its own.
     fn push_image(&mut self, image: ImageRef) {
         if !self.cur.spans.is_empty() { self.end_line(); }
         if self.lines.len() < MAX_PANEL_LINES {
-            self.lines.push(Line { indent: self.cur.indent, spans: Vec::new(), image: Some(image) });
+            self.lines.push(Line { indent: self.cur.indent, spans: Vec::new(), image: Some(image), art_links: Vec::new() });
         }
     }
 
@@ -754,10 +783,70 @@ fn format_cell(cell: &Cell, dict: &[&[u8]], b: &mut LineBuilder) -> Result<(), I
     Ok(())
 }
 
+/// A hypergraphic bitmap's link escapes, as wipfc writes them right after
+/// the bitmap (its `link.cpp`, checked against its output): a panel
+/// (`0x01` with a hot spot, `0x04` the whole bitmap) or a footnote (`0x02`
+/// / `0x05`) by TOC index; under `0x0F`, a program to start (`0x08` /
+/// `0x07`: a reserved byte, then the command), a message (`0x10` / `0x09`:
+/// its number) or a panel of another library (`0x17` / `0x16`: the
+/// database's index word, the name's length, then the name). A hot spot is
+/// four words, x, y, cx and cy, before the rest.
+const ART_PANEL_AREA: u8 = 0x01;
+const ART_FOOTNOTE_AREA: u8 = 0x02;
+const ART_PANEL: u8 = 0x04;
+const ART_FOOTNOTE: u8 = 0x05;
+const ART_LAUNCH: u8 = 0x07;
+const ART_LAUNCH_AREA: u8 = 0x08;
+const ART_INFORM: u8 = 0x09;
+const ART_INFORM_AREA: u8 = 0x10;
+const ART_EXTERNAL: u8 = 0x16;
+const ART_EXTERNAL_AREA: u8 = 0x17;
+const HOT_SPOT_LEN: usize = 8;
+
+/// The `:artlink.` link escape `ty` with `args` names, if it is one.
+fn art_link(ty: u8, args: &[u8]) -> Option<ArtLink> {
+    let area_at = |at: usize| Some((u16_at(args, at)?, u16_at(args, at + 2)?, u16_at(args, at + 4)?, u16_at(args, at + 6)?));
+    let word = || u16_at(args, 0);
+    match ty {
+        ART_PANEL_AREA => Some(ArtLink { area: Some(area_at(2)?), link: Link::Panel(word()?) }),
+        ART_FOOTNOTE_AREA => Some(ArtLink { area: Some(area_at(2)?), link: Link::Footnote(word()?) }),
+        // A whole-bitmap link is a word alone (a style escape is one byte).
+        ART_PANEL if args.len() == 2 => Some(ArtLink { area: None, link: Link::Panel(word()?) }),
+        ART_FOOTNOTE if args.len() == 2 => Some(ArtLink { area: None, link: Link::Footnote(word()?) }),
+        ESC_HYPERGRAPHIC => {
+            let (&sub, rest) = args.split_first()?;
+            let r16 = |at: usize| u16_at(rest, at);
+            let spot = |at: usize| Some((r16(at)?, r16(at + 2)?, r16(at + 4)?, r16(at + 6)?));
+            match sub {
+                ART_LAUNCH => Some(ArtLink { area: None, link: Link::Launch(rest.get(1..)?.to_vec()) }),
+                ART_LAUNCH_AREA => Some(ArtLink { area: Some(spot(1)?),
+                                                  link: Link::Launch(rest.get(1 + HOT_SPOT_LEN..)?.to_vec()) }),
+                ART_INFORM => Some(ArtLink { area: None, link: Link::Inform(r16(0)?) }),
+                ART_INFORM_AREA => Some(ArtLink { area: Some(spot(2)?), link: Link::Inform(r16(0)?) }),
+                ART_EXTERNAL | ART_EXTERNAL_AREA => {
+                    let database = *rest.first()?;
+                    let len = *rest.get(2)? as usize;
+                    let (area, id_at) = if sub == ART_EXTERNAL_AREA { (Some(spot(3)?), 3 + HOT_SPOT_LEN) } else { (None, 3) };
+                    Some(ArtLink { area, link: Link::External { database, id: rest.get(id_at..id_at + len)?.to_vec() } })
+                }
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
 /// Apply escape sequence `ty` with `args` to `b`.
 fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
     let byte = args.first().copied().unwrap_or(0);
     let word = u16_at(args, 0).unwrap_or(0);
+    if b.art {
+        if let Some(link) = art_link(ty, args) {
+            b.push_art_link(link);
+            return;
+        }
+        b.art = false;
+    }
     match ty {
         ESC_BITMAP | ESC_HYPERGRAPHIC => {
             // A hypergraphic's definition (subcode 0) carries the same.
@@ -766,6 +855,7 @@ fn escape(b: &mut LineBuilder, ty: u8, args: &[u8], hidden: &mut bool) {
             } else { args };
             if let (Some(&flags), Some(offset)) = (args.first(), u32_at(args, 1)) {
                 b.push_image(ImageRef { offset: b.image_base.saturating_add(offset), flags });
+                b.art = ty == ESC_HYPERGRAPHIC;
             }
         }
         // The margin counts columns from 1 (`:lm margin=1` is none; wipfc
@@ -850,6 +940,41 @@ mod tests {
     /// (`tests/ipf/artwork.ipf`, compiled by wipfc): a line of its own with
     /// the bitmap's file offset (the image offset plus the panel's 0) and
     /// its centring.
+    #[test]
+    fn a_hypergraphic_bitmap_carries_its_artlink_links() {
+        // tests/ipf/artlink.hlp: a fitted picture, then one with links on
+        // two corners and one on the whole picture.
+        let data = include_bytes!("../../tests/ipf/artlink.hlp");
+        let header = parse_header(data).unwrap();
+        let (toc, dict) = (parse_toc(data, &header).unwrap(), parse_dictionary(data, &header).unwrap());
+        let lines = panel_lines(data, &header, &dict, &toc[0]).unwrap();
+        let images: Vec<&Line> = lines.iter().filter(|l| l.image.is_some()).collect();
+        assert_eq!(images.len(), 2, "{lines:?}");
+        assert_eq!(images[0].image.unwrap().flags, ART_RIGHT | ART_FIT);
+        assert!(images[0].art_links.is_empty());
+        let two = toc.iter().position(|t| t.title == b"Two").unwrap() as u16;
+        let links = &images[1].art_links;
+        assert_eq!(links.len(), 3, "{links:?}");
+        assert_eq!(links[0], ArtLink { area: Some((0, 0, 4, 4)), link: Link::Panel(two) });
+        assert_eq!(links[1].area, Some((4, 4, 4, 4)));
+        assert!(matches!(links[1].link, Link::Footnote(_)));
+        assert_eq!(links[2], ArtLink { area: None, link: Link::Panel(two) });
+        // The text after the links is read as text again.
+        assert!(String::from_utf8(lines_text(&lines)).unwrap().contains("After."));
+    }
+
+    #[test]
+    fn art_link_escapes_are_bounded() {
+        assert_eq!(art_link(ART_PANEL_AREA, &[2, 0, 1, 0]), None, "a hot spot cut short");
+        assert_eq!(art_link(ART_PANEL, &[3]), None, "a style escape");
+        assert_eq!(art_link(ESC_HYPERGRAPHIC, &[ART_INFORM, 9, 0]), Some(ArtLink { area: None, link: Link::Inform(9) }));
+        assert_eq!(art_link(ESC_HYPERGRAPHIC, &[ART_EXTERNAL, 1, 0, 9, b'A']), None, "a name past the escape");
+        assert_eq!(art_link(ESC_HYPERGRAPHIC, &[ART_EXTERNAL, 1, 0, 1, b'A']),
+                   Some(ArtLink { area: None, link: Link::External { database: 1, id: b"A".to_vec() } }));
+        assert_eq!(art_link(ESC_HYPERGRAPHIC, &[ART_LAUNCH_AREA, 0, 1, 0, 2, 0, 3, 0, 4, 0, b'x']),
+                   Some(ArtLink { area: Some((1, 2, 3, 4)), link: Link::Launch(b"x".to_vec()) }));
+    }
+
     #[test]
     fn an_artwork_is_a_line_of_its_own() {
         let data = include_bytes!("../../tests/ipf/artwork.hlp");

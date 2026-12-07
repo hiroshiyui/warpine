@@ -6857,6 +6857,15 @@ fn gui_mle_scroll_bars_match_golden() {
         "6000 dump {dump}\n6100 quit\n");
 }
 
+/// pm_helpart_test (ADR-0146 addendum): a help panel with a fitted
+/// picture and a hypergraphic one (`:artlink.`); Tab selects the picture's
+/// first link and Enter follows it to the panel "Two".
+#[test]
+fn gui_pm_helpart_test_follows_a_pictures_link() {
+    assert_scripted_checks_pass("samples/pm_helpart_test/pm_helpart_test.exe", "pm_helpart_test", 6,
+        "1600 key tab\n1800 key enter\n9000 quit\n");
+}
+
 /// pm_helpview_test (ADR-0146 phase 2): the help window's viewer shows
 /// WPHELP.HLP's Objects panel; Tab selects its first link and Enter shows
 /// Folders, Esc goes back, Tab Tab Enter shows Data files, and a click on
