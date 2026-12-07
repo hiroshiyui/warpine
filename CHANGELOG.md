@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The MCI `capability` command** (MMPM/2): `mciSendString("capability <alias> <item>")` answers what the waveaudio device can do (`can play`, `can record`, `has audio`, `device type`, `message <command>` …) instead of "unknown verb".
 - **Rounded boxes** (PMGPI): `GpiBox` rounds its corners with quarter ellipses of `lHRound` × `lVRound`, which it used to ignore. `samples/pm_box_test`.
 - **Default viewing limits** (PMGPI): `GpiSetDefViewingLimits` / `GpiQueryDefViewingLimits` (572, 569), which `GpiResetPS` restores; current limits at the default follow a new one.
 - **Default attributes** (PMGPI): `GpiSetDefAttrs` / `GpiQueryDefAttrs` (591, 590) set and read a presentation space's attribute defaults by bundle, which `GpiResetPS`, `GpiSetAttrs`' default mask and `GpiQueryAttrs`' default report use; current values at the default follow a new one.

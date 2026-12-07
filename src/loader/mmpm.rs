@@ -124,6 +124,8 @@ pub const MCIERR_FILE_NOT_FOUND:       u32 = MCIERR_BASE + 19;
 pub const MCIERR_OUTOFRANGE:           u32 = MCIERR_BASE + 26;
 pub const MCIERR_INVALID_BUFFER:       u32 = MCIERR_BASE + 50;
 pub const MCIERR_INVALID_FLAG:         u32 = MCIERR_BASE + 54;
+pub const MCIERR_UNRECOGNIZED_KEYWORD: u32 = MCIERR_BASE + 3;
+pub const MCIERR_MISSING_PARAMETER:    u32 = MCIERR_BASE + 17;
 
 /// The longest text `mciGetErrorString` returns, its NUL included (IBM's
 /// Multimedia Programming Reference: "The maximum string length returned
@@ -199,6 +201,28 @@ const MCI_DEVICE_TYPE_NAMES: &[&str] = &[
 fn mci_device_name(word: &str) -> Option<&'static str> {
     MCI_DEVICE_TYPE_NAMES.iter().copied().find(|&t| {
         word.strip_prefix(t).is_some_and(|rest| rest.is_empty() || (rest.len() == 2 && rest.bytes().all(|b| b.is_ascii_digit())))
+    })
+}
+
+/// The commands `capability … message <command>` answers TRUE for: those
+/// `mciSendString` carries out.
+const STRING_COMMANDS: &[&str] = &["open", "close", "play", "stop", "seek", "set", "status", "capability"];
+
+/// The answer to `capability <object> <item>` for Warpine's waveaudio
+/// device (the MMPM/2 reference's keywords; TODO(unverified): the answers
+/// are Warpine's for its own device): it plays and sets its volume from
+/// files with sound, records, saves and ejects nothing.
+fn capability(item: &[&str]) -> Result<&'static str, u32> {
+    let truth = |b: bool| if b { "TRUE" } else { "FALSE" };
+    Ok(match item {
+        ["can", "play"] | ["can", "setvolume"] | ["has", "audio"] | ["uses", "files"] | ["compound", "device"] => truth(true),
+        ["can", "record"] | ["can", "save"] | ["can", "eject"] | ["can", "lockeject"] | ["has", "video"] => truth(false),
+        ["device", "type"] => "waveaudio",
+        ["preroll", "type"] => "none",
+        ["preroll", "time"] => "0",
+        ["message", cmd] => truth(STRING_COMMANDS.contains(cmd)),
+        [] | ["can"] | ["has"] | ["message"] => return Err(MCIERR_MISSING_PARAMETER),
+        _ => return Err(MCIERR_UNRECOGNIZED_KEYWORD),
     })
 }
 
@@ -478,6 +502,7 @@ impl super::Loader {
     ///   `seek <alias> to <position_ms>`
     ///   `set <alias> audio volume to <level>`
     ///   `status <alias> mode`
+    ///   `capability <alias or device type> <item> [wait] [notify]`
     pub fn mci_send_string(
         &self,
         psz_cmd: u32,
@@ -611,6 +636,22 @@ impl super::Loader {
                 };
                 write_ret(result);
                 if mode.is_none() { MCIERR_INVALID_DEVICE_ID } else { MCIERR_SUCCESS }
+            }
+
+            // capability <object> <item>: the MMPM/2 reference's items, as
+            // Warpine's waveaudio device has them.
+            "capability" => {
+                let object = tokens.get(1).copied().unwrap_or("");
+                if object.is_empty() { return MCIERR_MISSING_PARAMETER; }
+                let is_type = mci_device_name(object) == Some("waveaudio");
+                let id = self.mci_resolve_alias(object);
+                let open = self.shared.mmpm_mgr.lock_or_recover().devices.contains_key(&id);
+                if !is_type && !open { return MCIERR_INVALID_DEVICE_ID; }
+                let item: Vec<&str> = tokens.get(2..).unwrap_or_default().iter().copied().filter(|t| *t != "wait" && *t != "notify").collect();
+                match capability(&item) {
+                    Ok(answer) => { write_ret(answer); MCIERR_SUCCESS }
+                    Err(e) => e,
+                }
             }
 
             _ => {
@@ -1340,6 +1381,30 @@ mod tests {
         // MCI_NOTIFY must be bit 0, MCI_WAIT must be bit 1.
         assert_eq!(MCI_NOTIFY, 0x0001);
         assert_eq!(MCI_WAIT,   0x0002);
+    }
+
+    #[test]
+    fn capability_answers_for_the_waveaudio_device() {
+        let loader = super::super::Loader::new_mock();
+        let (cmd, ret) = (0x5000u32, 0x5100u32);
+        let send = |text: &str| {
+            loader.guest_write_bytes(cmd, format!("{text}\0").as_bytes()).unwrap();
+            loader.guest_write::<u8>(ret, 0).unwrap();
+            let rc = loader.mci_send_string(cmd, ret, 64, 0, 0);
+            (rc, loader.read_guest_string(ret))
+        };
+        assert_eq!(send("open waveaudio alias w").0, MCIERR_SUCCESS);
+        assert_eq!(send("capability w can play wait"), (MCIERR_SUCCESS, "TRUE".into()));
+        assert_eq!(send("capability w can record wait"), (MCIERR_SUCCESS, "FALSE".into()));
+        assert_eq!(send("capability w device type wait"), (MCIERR_SUCCESS, "waveaudio".into()));
+        assert_eq!(send("capability w has video"), (MCIERR_SUCCESS, "FALSE".into()));
+        assert_eq!(send("capability w message play"), (MCIERR_SUCCESS, "TRUE".into()));
+        assert_eq!(send("capability w message record"), (MCIERR_SUCCESS, "FALSE".into()));
+        assert_eq!(send("capability waveaudio has audio"), (MCIERR_SUCCESS, "TRUE".into()), "by device type");
+        assert_eq!(send("capability w can fly").0, MCIERR_UNRECOGNIZED_KEYWORD);
+        assert_eq!(send("capability w").0, MCIERR_MISSING_PARAMETER);
+        assert_eq!(send("capability").0, MCIERR_MISSING_PARAMETER, "no object, no panic");
+        assert_eq!(send("capability nosuch can play").0, MCIERR_INVALID_DEVICE_ID);
     }
 
     #[test]

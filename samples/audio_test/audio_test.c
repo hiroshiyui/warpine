@@ -116,8 +116,13 @@ int main(void) {
     rc = pMciSendString("capability wtest can record", retBuf, sizeof(retBuf), 0, 0);
     print("  rc="); print_num(rc);
     print("  ret=\""); print(retBuf); print("\"\r\n");
-    /* Return code may be 0 or non-zero; just verify it doesn't crash */
-    check("mciSendString capability returns without crash", 1, &passed, &failed);
+    check("capability: waveaudio records nothing", rc == 0 && strcmp(retBuf, "FALSE") == 0, &passed, &failed);
+    memset(retBuf, 0, sizeof(retBuf));
+    rc = pMciSendString("capability wtest can play wait", retBuf, sizeof(retBuf), 0, 0);
+    check("capability: it plays", rc == 0 && strcmp(retBuf, "TRUE") == 0, &passed, &failed);
+    memset(retBuf, 0, sizeof(retBuf));
+    rc = pMciSendString("capability wtest device type wait", retBuf, sizeof(retBuf), 0, 0);
+    check("capability: device type waveaudio", rc == 0 && strcmp(retBuf, "waveaudio") == 0, &passed, &failed);
 
     /* ── Test 8: mciSendString "close" ── */
     print("\r\nTest 8: mciSendString \"close wtest\"\r\n");
