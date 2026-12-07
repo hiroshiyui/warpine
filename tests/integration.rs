@@ -4487,7 +4487,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 42/42"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 45/45"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     let data = drive_c.join("WARPINE/DATA/org.warpine.tests.shell");
@@ -4524,6 +4524,9 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "bus destroy <PKG_org.warpine.tests.shell_RUN> -> 1",
                  // ADR-0170 step 3: its WinCreateObject and the others, carried out by the Shell.
                  "bus create WPShadow <PKG_org.warpine.tests.shell_WIN> for org.warpine.tests.shell -> ",
+                 // Opening its shadow of a file: as OpenFile.
+                 "bus open file C:\\DOCS\\C.ZZZ refused to org.warpine.tests.shell: no program a package may use opens this file",
+                 "bus open object <PKG_org.warpine.tests.shell_TWO> -> 1",
                  "bus set <PKG_org.warpine.tests.shell_WIN> -> 1", "bus destroy <PKG_org.warpine.tests.shell_WIN> -> 1",
                  "wpshell: stopped"] {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");

@@ -170,6 +170,16 @@ static void object_checks( HBUS bus )
            org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", &ok ) == ERROR_GEN_FAILURE );
     check( "of its own done", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
     check( "and gone", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && !ok );
+    /* Opening its shadow of a file goes as OpenFile does: only with a
+     * program in C:\WARPINE\APPS. */
+    check( "a shadow of a granted file no program of APPS opens",
+           create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\C.ZZZ;OBJECTID=<ZZZ>", "<WP_DESKTOP>", other ) == NO_ERROR && other[0] );
+    check( "is not opened through it",
+           org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, other, &ok ) == ERROR_GEN_FAILURE
+           && org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, other, &ok ) == NO_ERROR && ok );
+    check( "its shadow of a file of its type opens with its own program",
+           org_warpine_Shell_BusCall_OpenObject( bus, SHELL_NAME, SHELL_PATH, 0, "<PKG_org.warpine.tests.shell_TWO>", &ok ) == NO_ERROR
+           && ok );
     /* ADR-0170 step 2: a program object of its own program. */
     check( "a program object of its own program",
            create( bus, "WPProgram", "EXENAME=test.exe;PARAMETERS=hello;MINIMIZED=YES;HELPPANEL=12;OBJECTID=<RUN>", "<WP_TOOLS>", id )

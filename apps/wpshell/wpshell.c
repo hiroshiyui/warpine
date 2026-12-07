@@ -581,21 +581,6 @@ SOM_Scope boolean SOMLINK wrpshl_DestroyObject( org_warpine_Shell *somSelf, Envi
     return( ok );
 }
 
-SOM_Scope boolean SOMLINK wrpshl_OpenObject( org_warpine_Shell *somSelf, Environment *ev, string id )
-{
-    ULONG ok;
-    (void)somSelf;
-    if( caller_package() && !may_touch( id, caller_package(), WinQueryObject( id ) ) ) {
-        printf( "wpshell: bus open object %s refused to %s\n", id, caller_package() );
-        fflush( stdout );
-        deny( ev, "a package opens only Workplace objects it made" );
-        return( FALSE );
-    }
-    ok = open_default( WinQueryObject( id ) );
-    printf( "wpshell: bus open object %s -> %lu\n", id, ok );
-    fflush( stdout );
-    return( ok != 0 );
-}
 
 /* WPSCLS.DLL's helpers for this process (sdk/wps/wpsint.h; Warpine's own). */
 extern HAPP      wrp_wps_start_with_file( WPObject *prog, const char *file );
@@ -641,6 +626,47 @@ static int open_for_package( Environment *ev, const char *pkg, const char *full 
         return( -1 );
     }
     return( wrp_wps_start_with_file( prog, full ) != NULLHANDLE );
+}
+
+/* Whether object h is a shadow of a file or directory: its fully
+ * qualified name into `file` (CCHMAXPATH). */
+static int shadowed_file( HOBJECT h, char *file )
+{
+    WPObject *obj = h ? object( h ) : 0, *of;
+    int       found = 0;
+    if( obj && _somIsA( obj, _WPShadow ) && ( of = _wpQueryShadowedObject( (WPShadow *)obj, FALSE ) ) != 0
+        && _somIsA( of, _WPFileSystem ) ) {
+        found = _wpQueryFilename( (WPFileSystem *)of, file, TRUE ) != NULL;
+    }
+    if( obj ) _wpUnlockObject( obj );
+    return( found );
+}
+
+SOM_Scope boolean SOMLINK wrpshl_OpenObject( org_warpine_Shell *somSelf, Environment *ev, string id )
+{
+    const char *pkg = caller_package();
+    HOBJECT     h = WinQueryObject( id );
+    ULONG       ok;
+    char        file[CCHMAXPATH];
+    (void)somSelf;
+    if( pkg && !may_touch( id, pkg, h ) ) {
+        printf( "wpshell: bus open object %s refused to %s\n", id, pkg );
+        fflush( stdout );
+        deny( ev, "a package opens only Workplace objects it made" );
+        return( FALSE );
+    }
+    if( pkg && shadowed_file( h, file ) ) {
+        /* Its shadow of a file opens as OpenFile would (ADR-0170 addendum):
+         * with a program in C:\WARPINE\APPS, the grant asked again. */
+        int r = open_for_package( ev, pkg, file );
+        if( r < 0 ) return( FALSE );
+        ok = (ULONG)r;
+    } else {
+        ok = open_default( h );
+    }
+    printf( "wpshell: bus open object %s -> %lu\n", id, ok );
+    fflush( stdout );
+    return( ok != 0 );
 }
 
 SOM_Scope boolean SOMLINK wrpshl_OpenFile( org_warpine_Shell *somSelf, Environment *ev, string path )
