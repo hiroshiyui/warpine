@@ -4487,7 +4487,7 @@ fn workplace_shell_process_carries_out_object_calls() {
     assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 6/6"), "bus:\n{text}");
     let out = run_at(&apps.join("Shell.wap"), Some("buspkg")).output().expect("the bus services from a package");
     let text = String::from_utf8_lossy(&out.stdout);
-    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 26/26"), "buspkg:\n{text}");
+    assert!(!text.contains("FAIL") && text.contains("wps_shell_test: done 34/34"), "buspkg:\n{text}");
     // Its program, started by the Shell with each file it opened, noted
     // them in its data folder.
     let data = drive_c.join("WARPINE/DATA/org.warpine.tests.shell");
@@ -4515,6 +4515,12 @@ fn workplace_shell_process_carries_out_object_calls() {
                  "bus create WPShadow <PKG_org.warpine.tests.shell_MEMO> for org.warpine.tests.shell -> ",
                  "bus create WPFolder refused to org.warpine.tests.shell", "bus set <PKG_org.warpine.tests.shell_MEMO> -> 1",
                  "bus destroy <WP_DESKTOP> refused to org.warpine.tests.shell", "bus destroy <PKG_org.warpine.tests.shell_MEMO> -> 1",
+                 // ADR-0170 step 2: a program object of its own program, its .WAP in APPS.
+                 "bus create WPProgram <PKG_org.warpine.tests.shell_RUN> for org.warpine.tests.shell -> ",
+                 "[EXENAME=C:\\WARPINE\\APPS\\Shell.wap;PARAMETERS=hello;MINIMIZED=YES;HELPPANEL=12;OBJECTID=<PKG_org.warpine.tests.shell_RUN>]",
+                 "bus create WPProgram refused to org.warpine.tests.shell: a program object of a program not the package's own",
+                 "bus set <PKG_org.warpine.tests.shell_RUN> refused to org.warpine.tests.shell: a program object's program stays",
+                 "bus destroy <PKG_org.warpine.tests.shell_RUN> -> 1",
                  "wpshell: stopped"] {
         assert!(log.contains(want), "{want:?} missing from the shell's log:\n{log}");
     }

@@ -277,6 +277,7 @@ SOM_Scope void SOMLINK wrpset_ColorsChanged( org_warpine_Settings *somSelf, Envi
  * by the object's ID in the user profile (OWNERS_APP, kept from packages'
  * processes), and its IDs are <PKG_<package ID>_name>. */
 #define OWNERS_APP     "WrpWPS:Owners"
+#define APPS_DIR       "C:\\WARPINE\\APPS"
 #define PKG_ID_PREFIX  "<PKG_"
 #define PKG_OBJECTS    64          /* objects one package may keep */
 #define ID_MAX         ( CCHMAXPATH + 16 )
@@ -314,11 +315,44 @@ static ULONG owned_count( const char *pkg )
 /* The setup keys a package may give, and whether their value must be YES
  * (the NO... styles only take abilities away; NODELETE, NOMOVE and
  * NOTVISIBLE would take the object from the user). */
-static const struct { const char *key; int yes_only; } package_keys[] = {
-    { "TITLE", 0 }, { "OBJECTID", 0 }, { "SHADOWID", 0 }, { "DEFAULTVIEW", 0 },
-    { "NOCOPY", 1 }, { "NODRAG", 1 }, { "NODROP", 1 }, { "NOLINK", 1 }, { "NOSHADOW", 1 },
-    { "NOPRINT", 1 }, { "NORENAME", 1 }, { "NOSETTINGS", 1 },
+#define FOR_ANY      0
+#define FOR_SHADOW   1
+#define FOR_PROGRAM  2
+static const struct { const char *key; int yes_only; int cls; } package_keys[] = {
+    { "TITLE", 0, FOR_ANY }, { "OBJECTID", 0, FOR_ANY }, { "DEFAULTVIEW", 0, FOR_ANY }, { "HELPPANEL", 0, FOR_ANY },
+    { "NOCOPY", 1, FOR_ANY }, { "NODRAG", 1, FOR_ANY }, { "NODROP", 1, FOR_ANY }, { "NOLINK", 1, FOR_ANY },
+    { "NOSHADOW", 1, FOR_ANY }, { "NOPRINT", 1, FOR_ANY }, { "NORENAME", 1, FOR_ANY }, { "NOSETTINGS", 1, FOR_ANY },
+    { "SHADOWID", 0, FOR_SHADOW },
+    /* A program object of the package's own program (ADR-0170 step 2):
+     * never STARTUPDIR (its data folder, always), SET (its environment is
+     * Warpine's) or PROGTYPE (from its program). */
+    { "EXENAME", 0, FOR_PROGRAM }, { "PARAMETERS", 0, FOR_PROGRAM },
+    { "MINIMIZED", 1, FOR_PROGRAM }, { "MAXIMIZED", 1, FOR_PROGRAM }, { "NOAUTOCLOSE", 1, FOR_PROGRAM },
 };
+
+/* Package pkg's file in C:\WARPINE\APPS (into `file`, CCHMAXPATH) and
+ * its main program (into `program`, CCHMAXPATH), as package_objects finds
+ * them; 0 when it is not installed there. */
+static int package_file( const char *pkg, char *file, char *program )
+{
+    static WRPPACKAGEINFO info;
+    HDIR                  dir = HDIR_CREATE;
+    FILEFINDBUF3          ff;
+    ULONG                 found = 1;
+    int                   ok = 0;
+    if( DosFindFirst( APPS_DIR "\\*.WAP", &dir, FILE_NORMAL | FILE_READONLY | FILE_ARCHIVED, &ff, sizeof( ff ), &found, FIL_STANDARD ) )
+        return( 0 );
+    do {
+        int len = snprintf( file, CCHMAXPATH, APPS_DIR "\\%s", ff.achName );
+        if( len < 0 || len >= CCHMAXPATH || strpbrk( ff.achName, ";,>" ) ) continue;
+        if( WrpQueryPackageInfo( file, &info ) == NO_ERROR && strcmp( info.szId, pkg ) == 0 ) {
+            snprintf( program, CCHMAXPATH, "%s", info.szProgram );
+            ok = 1;
+        }
+    } while( !ok && ( found = 1, !DosFindNext( dir, &ff, sizeof( ff ), &found ) ) );
+    DosFindClose( dir );
+    return( ok );
+}
 
 /* The package's own ID for an object ID it gave (in `id`, of `cb`): the
  * prefix added when missing; NULL when it is another package's or does not
@@ -340,12 +374,23 @@ static const char *own_id( const char *pkg, const char *given, char *id, size_t 
     return( n < 0 || (size_t)n >= cb ? NULL : id );
 }
 
-/* Checks a package's setup string `setup` and writes the one the Shell
- * gives (`out`, SETUP_MAX): only package_keys, an OBJECTID made its own
+/* The class of package keys object h takes (it exists or not). */
+static int object_class( HOBJECT h )
+{
+    WPObject *obj = h ? object( h ) : 0;
+    int       cls = obj && _somIsA( obj, _WPProgram ) ? FOR_PROGRAM : FOR_SHADOW;
+    if( obj ) _wpUnlockObject( obj );
+    return( cls );
+}
+
+/* Checks a package's setup string `setup` for an object of class `cls`
+ * (FOR_SHADOW or FOR_PROGRAM) and writes the one the Shell gives (`out`,
+ * SETUP_MAX): only package_keys of that class, an OBJECTID made its own
  * (into `id`, ID_MAX; when `creating`, one is made when none is given), a
- * SHADOWID naming its own object or a file its grants or data folder hold.
- * NULL when allowed, else why not. */
-static const char *package_setup( const char *pkg, const char *setup, int creating, char *out, char *id )
+ * SHADOWID naming its own object or a file its grants or data folder hold,
+ * an EXENAME naming the package's own program (written as its .WAP in
+ * C:\WARPINE\APPS). NULL when allowed, else why not. */
+static const char *package_setup( const char *pkg, const char *setup, int cls, int creating, char *out, char *id )
 {
     char   buf[SETUP_MAX], *item, *next;
     size_t used = 0, i;
@@ -364,7 +409,8 @@ static const char *package_setup( const char *pkg, const char *setup, int creati
         value = eq + 1;
         for( i = 0; i < sizeof( package_keys ) / sizeof( package_keys[0] ); i++ )
             if( strlen( item ) == strlen( package_keys[i].key ) && same_text( item, package_keys[i].key, strlen( item ) ) ) known = (int)i;
-        if( known < 0 ) return( "a setup key a package may not give" );
+        if( known < 0 || ( package_keys[known].cls != FOR_ANY && package_keys[known].cls != cls ) )
+            return( "a setup key a package may not give" );
         if( package_keys[known].yes_only && !same_text( value, "YES", 4 ) ) return( "a style a package may only set" );
         if( strcmp( package_keys[known].key, "OBJECTID" ) == 0 ) {
             if( !creating ) return( "an object's ID stays" );
@@ -386,13 +432,28 @@ static const char *package_setup( const char *pkg, const char *setup, int creati
             }
             n = snprintf( out + used, SETUP_MAX - used, "SHADOWID=%s;", target );
             has_link = 1;
+        } else if( strcmp( package_keys[known].key, "EXENAME" ) == 0 ) {
+            char file[CCHMAXPATH], program[CCHMAXPATH];
+            if( !creating ) return( "a program object's program stays" );
+            if( !package_file( pkg, file, program ) ) return( "the package is not installed in C:\\WARPINE\\APPS" );
+            /* Its main program only, for now: another of its programs has
+             * no name outside the package yet. */
+            if( strlen( value ) != strlen( program ) || !same_text( value, program, strlen( program ) ) )
+                return( "a program object of a program not the package's own" );
+            n = snprintf( out + used, SETUP_MAX - used, "EXENAME=%s;", file );
+            has_link = 1;
+        } else if( strcmp( package_keys[known].key, "HELPPANEL" ) == 0 ) {
+            char *end;
+            unsigned long panel = strtoul( value, &end, 10 );
+            if( !*value || *end || panel > 0xFFFFUL ) return( "a help panel that is no number" );
+            n = snprintf( out + used, SETUP_MAX - used, "HELPPANEL=%lu;", panel );
         } else {
             n = snprintf( out + used, SETUP_MAX - used, "%s=%s;", package_keys[known].key, value );
         }
         if( n < 0 || (size_t)n >= SETUP_MAX - used ) return( "the setup string is too long" );
         used += (size_t)n;
     }
-    if( creating && !has_link ) return( "a shadow needs SHADOWID" );
+    if( creating && !has_link ) return( cls == FOR_PROGRAM ? "a program object needs EXENAME" : "a shadow needs SHADOWID" );
     if( creating && !has_id ) {
         /* One of its own, the first free. */
         ULONG k;
@@ -443,11 +504,12 @@ SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Enviro
         fflush( stdout );
         return( answer_string( h ? id : "" ) );
     }
-    if( strcmp( className, "WPShadow" ) != 0 ) why = "a package makes only shadows";
+    if( strcmp( className, "WPShadow" ) != 0 && strcmp( className, "WPProgram" ) != 0 )
+        why = "a package makes only shadows and program objects";
     else if( strcmp( location, "<WP_DESKTOP>" ) != 0 && strcmp( location, "<WP_TOOLS>" ) != 0 )
         why = "a package's objects go on the desktop or in Productivity";
     else if( flags > CO_UPDATEIFEXISTS ) why = "unknown flags";
-    else why = package_setup( pkg, setup, 1, made_setup, id );
+    else why = package_setup( pkg, setup, strcmp( className, "WPProgram" ) == 0 ? FOR_PROGRAM : FOR_SHADOW, 1, made_setup, id );
     if( !why && ( there = WinQueryObject( id ) ) != NULLHANDLE && !owned_by( id, pkg ) ) why = "an object ID not the package's own";
     if( !why && !there && owned_count( pkg ) >= PKG_OBJECTS ) why = "the package keeps 64 objects already";
     if( why ) {
@@ -459,7 +521,7 @@ SOM_Scope string SOMLINK wrpshl_CreateObject( org_warpine_Shell *somSelf, Enviro
         PrfWriteProfileString( HINI_USERPROFILE, OWNERS_APP, id, (PSZ)pkg );
         if( ( obj = object( h ) ) ) _wpUnlockObject( obj );
     }
-    printf( "wpshell: bus create %s %s for %s -> %lu\n", className, id, pkg, h );
+    printf( "wpshell: bus create %s %s for %s -> %lu [%s]\n", className, id, pkg, h, made_setup );
     fflush( stdout );
     return( answer_string( h ? id : "" ) );
 }
@@ -475,7 +537,7 @@ SOM_Scope boolean SOMLINK wrpshl_SetObjectData( org_warpine_Shell *somSelf, Envi
     (void)somSelf;
     if( pkg ) {
         if( !may_touch( id, pkg, h ) ) why = "an object not the package's own";
-        else why = package_setup( pkg, setup, 0, made_setup, unused );
+        else why = package_setup( pkg, setup, object_class( h ), 0, made_setup, unused );
         if( why ) {
             refuse( ev, "set", id, pkg, why );
             return( FALSE );
@@ -871,7 +933,6 @@ static ULONG awaken_all( void )
 /* The installed applications (make -C apps install puts each in
  * C:\WARPINE\APPS\<NAME>\<NAME>.EXE) and their titles; an application
  * not listed is titled by its directory's name. */
-#define APPS_DIR "C:\\WARPINE\\APPS"
 static const struct { const char *dir, *title; } app_titles[] = {
     { "TEXTEDIT", "Text Editor" },
 };

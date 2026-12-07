@@ -1,6 +1,6 @@
 # ADR-0170: The Workplace Shell's object calls for packages
 
-- **Status:** Accepted (2026-12-07)
+- **Status:** Accepted (2026-12-07); step 1 done, step 2 in part, 2026-12-07
 - **Date:** 2026-12-07
 - **Amends:** ADR-0165 (a package's object calls, today carried out in its own process), ADR-0166 / ADR-0167 (`org.warpine.Shell` gains methods for packages)
 - **Sources:**
@@ -50,3 +50,11 @@ ADR-0167 gave the Shell the means to know a caller (`QueryCaller`, by registrati
 - **Programs outside packages** may use the same methods unrestricted, as they could the pipe; `CreateObject` then answers the `OBJECTID` they gave.
 
 Tests: `workplace_shell_process_carries_out_object_calls` runs `wps_shell_test buspkg` (15 more checks: shadows of a granted file, of a data-folder file and of its own object; none of a file outside its grants, of a script or of the user's objects; no other class, location, refused key or other package's ID; `SetObjectData` and `DestroyObject` on its own and not on the user's) and reads the shell's log. Warpine's choices (unverified): all of the above.
+
+## Addendum: step 2, in part (2026-12-07)
+
+A package may make a `WPProgram` too, of its **main program** only: `EXENAME` must be its manifest's `program` (by name, any case), and the Shell writes the package's own `.WAP` in `C:\WARPINE\APPS` instead (`package_file`, found as `package_objects` finds packages: a name with `;`, `,` or `>` left out), so the object starts the package as its program object in Productivity does, confined as ever. A package not installed in `C:\WARPINE\APPS` gets `Denied`. Its keys are now per class (`package_keys`): every object takes `TITLE`, `OBJECTID`, `DEFAULTVIEW`, `HELPPANEL` (a number up to 65535, rewritten as one) and the eight `NO…` styles; a shadow `SHADOWID`; a program object `EXENAME`, `PARAMETERS`, `MINIMIZED`, `MAXIMIZED` and `NOAUTOCLOSE` (the three styles `YES` only). `STARTUPDIR`, `SET` and `PROGTYPE` stay refused, and `SetObjectData` refuses `EXENAME` as it does `SHADOWID`: an object keeps its program. The Shell's log shows the setup string it made.
+
+Left for later, in the TODO: a program object of **another** of the package's programs. A program of a package is started by its path in the package's folder (`C:\WARPINE\PACKAGES\<ID>\…`), which only the package's own process mounts; a starter outside it (the Shell, a program object) has no name for it yet, nor a way to read its type from inside the `.WAP`. That needs a name for a program inside a package (an addendum of its own). `ICONFILE` / `ICONRESOURCE` from the package's own files wait for the same reading.
+
+Tests: `wps_shell_test buspkg` (8 more checks: a program object of its own program with its keys; none of another program, none without `EXENAME`, no `STARTUPDIR`, no program key on a shadow; its parameters changed but not its program; destroyed), and the Shell's log in `workplace_shell_process_carries_out_object_calls` (the setup string with the `.WAP`'s path). Opening such an object is the same as opening the package's program object, tested by step 5 of ADR-0165; not again here. Warpine's choices (unverified): the main program only, the keys per class, `HELPPANEL`'s range.

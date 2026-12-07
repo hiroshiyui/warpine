@@ -132,7 +132,7 @@ static APIRET create( HBUS bus, const char *cls, const char *setup, const char *
     return( rc );
 }
 
-/* ADR-0170 step 1: the package's own objects through the Shell. */
+/* ADR-0170 steps 1 and 2: the package's own objects through the Shell. */
 static void object_checks( HBUS bus )
 {
     char    id[ID_CB], other[ID_CB];
@@ -162,6 +162,21 @@ static void object_checks( HBUS bus )
            org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, "<WP_DESKTOP>", &ok ) == ERROR_GEN_FAILURE );
     check( "of its own done", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
     check( "and gone", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && !ok );
+    /* ADR-0170 step 2: a program object of its own program. */
+    check( "a program object of its own program",
+           create( bus, "WPProgram", "EXENAME=test.exe;PARAMETERS=hello;MINIMIZED=YES;HELPPANEL=12;OBJECTID=<RUN>", "<WP_TOOLS>", id )
+           == NO_ERROR && strcmp( id, "<PKG_org.warpine.tests.shell_RUN>" ) == 0 );
+    check( "none of another program", create( bus, "WPProgram", "EXENAME=C:\\OS2\\CMD.EXE", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "none without its program", create( bus, "WPProgram", "PARAMETERS=x", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "no STARTUPDIR", create( bus, "WPProgram", "EXENAME=TEST.EXE;STARTUPDIR=C:\\", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "no program keys on a shadow",
+           create( bus, "WPShadow", "SHADOWID=C:\\DOCS\\A.SHTEST;PARAMETERS=x", "<WP_DESKTOP>", other ) == ERROR_GEN_FAILURE );
+    check( "its parameters changed",
+           org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "PARAMETERS=again;NOAUTOCLOSE=YES", &ok ) == NO_ERROR
+           && ok );
+    check( "its program not", org_warpine_Shell_BusCall_SetObjectData( bus, SHELL_NAME, SHELL_PATH, 0, id, "EXENAME=TEST.EXE", &ok )
+                              == ERROR_GEN_FAILURE );
+    check( "and it destroyed", org_warpine_Shell_BusCall_DestroyObject( bus, SHELL_NAME, SHELL_PATH, 0, id, &ok ) == NO_ERROR && ok );
 }
 
 static int bus_checks( int package )
