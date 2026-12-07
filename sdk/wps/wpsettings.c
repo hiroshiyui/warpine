@@ -58,6 +58,10 @@
 /* The controls' IDs. */
 #define ID_GEN_TITLE      100
 #define ID_GEN_TEMPLATE   101
+#define ID_GEN_PACKAGE    102
+/* Where the Workplace Shell records which package made an object
+ * (ADR-0170: apps/wpshell, by object ID). */
+#define OWNERS_APP        "WrpWPS:Owners"
 #define ID_WIN_HIDEBTN    200
 #define ID_WIN_MINBTN     201
 #define ID_WIN_MINHIDE    202
@@ -456,6 +460,16 @@ static void build_page( HWND page, WrpPage *p, LONG cx, LONG cy )
         control( page, WC_BUTTON, "Template", BS_CHECKBOX, MARGIN, y, cx - 2 * MARGIN, ROW_CY, ID_GEN_TEMPLATE );
         p->value[0] = ( _wpQueryStyle( obj ) & OBJSTYLE_TEMPLATE ) != 0;
         check( page, ID_GEN_TEMPLATE, p->value[0] );
+        /* An object a package made through the Workplace Shell names it
+         * (ADR-0170 decision 6), so the user knows whose it is. */
+        if( ( s = _wpQueryObjectID( obj ) ) != NULL && *s ) {
+            char owner[128], line[160];
+            if( PrfQueryProfileString( HINI_USERPROFILE, OWNERS_APP, s, "", owner, sizeof( owner ) ) && owner[0] ) {
+                snprintf( line, sizeof( line ), "Made by package %s", owner );
+                y -= GROUP_GAP;
+                text_line( page, &y, cx, line, ID_GEN_PACKAGE );
+            }
+        }
         break;
     case WRP_PAGE_FILE1: {
         char path[CCHMAXPATH];

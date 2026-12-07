@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **A package's object names its package** (ADR-0170 step 4): the General page of the Settings notebook of an object a package made through the Workplace Shell says "Made by package <ID>", read from the Shell's owners' records.
 - **An uninstalled package's objects go with it** (ADR-0170 step 4, in part): at its start the Workplace Shell removes the shadows and program objects a package made through it once the package's `.WAP` has left `C:\WARPINE\APPS`, with their owners' records.
 - **A package's `Win*Object` calls carried out by the Workplace Shell** (ADR-0170 step 3): in a package's process `WinCreateObject`, `WinSetObjectData`, `WinDestroyObject`, `WinOpenObject` and `WinQueryObject` go to `org.warpine.Shell`, so its shadows and program objects appear on the user's desktop, under the Shell's rules; its handles stay valid in later runs; without a Shell the calls stay in the package as before.
 - **A package's program object through the Shell** (ADR-0170 step 2, in part): `org.warpine.Shell.CreateObject` makes a `WPProgram` for a package when its `EXENAME` is the package's main program (the Shell writes the package's `.WAP` in `C:\WARPINE\APPS`), with `PARAMETERS`, `MINIMIZED`, `MAXIMIZED`, `NOAUTOCLOSE` and `HELPPANEL`; never `STARTUPDIR`, `SET` or `PROGTYPE`, and its program stays. Another of its programs, and icons from the package, come later.

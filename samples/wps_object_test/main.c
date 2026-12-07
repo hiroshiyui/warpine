@@ -1698,6 +1698,28 @@ static void command( HAB hab, HWND page, ULONG id )
     pump( hab );
 }
 
+/* An object a package made through the Workplace Shell (ADR-0170: the
+ * Shell records its package in WrpWPS:Owners) names it on its General
+ * page. */
+static void owned_card_checks( HAB hab )
+{
+    WPObject *card = _wpclsNew( _Card, "Owned card", "OBJECTID=<WRP_OWNED_CARD>", NULL, FALSE );
+    HWND      frame, nb, gen;
+    char      line[64] = "";
+    if( !card ) { check( "settings: an owned Card", FALSE ); return; }
+    PrfWriteProfileString( HINI_USERPROFILE, "WrpWPS:Owners", "<WRP_OWNED_CARD>", "org.example.pkg" );
+    frame = _wpViewObject( card, NULLHANDLE, OPEN_SETTINGS, 0 );
+    nb = frame ? notebook_of( frame ) : NULLHANDLE;
+    if( nb ) WinSendMsg( nb, BKM_TURNTOPAGE, MPFROMLONG( page_at( nb, 1 ) ), 0 );
+    gen = nb ? page_window( nb, 1 ) : NULLHANDLE;
+    if( gen ) WinQueryDlgItemText( gen, 102, sizeof( line ), line );
+    check( "General page: a package's object names its package", strcmp( line, "Made by package org.example.pkg" ) == 0 );
+    _wpClose( card );
+    pump( hab );
+    PrfWriteProfileString( HINI_USERPROFILE, "WrpWPS:Owners", "<WRP_OWNED_CARD>", NULL );
+    _wpFree( card );
+}
+
 /* The Window and General pages of a Card (WPAbstract, kept in the user
  * profile); the setup keys, the view's hide button and minimizing. */
 static void window_page_checks( HAB hab )
@@ -1749,6 +1771,7 @@ static void window_page_checks( HAB hab )
     gen = page_window( nb, 1 );
     type_text( hab, gen, 100, "Renamed card" );
     check( "General page: the title typed", strcmp( _wpQueryTitle( card ), "Renamed card" ) == 0 );
+    check( "General page: no package line for the user's object", WinWindowFromID( gen, 102 ) == NULLHANDLE );
     type_text( hab, gen, 100, "" );
     check( "General page: an empty title is not taken", strcmp( _wpQueryTitle( card ), "Renamed card" ) == 0 );
     press( hab, nb, WPSETTINGS_UNDO );
@@ -1768,6 +1791,7 @@ static void window_page_checks( HAB hab )
     check( "wpRestoreState: button appearance and minimize behaviour kept",
            card && _wpQueryMinWindow( card ) == MINWIN_VIEWER && _wpQueryButtonAppearance( card ) == HIDEBUTTON );
     if( card ) _wpFree( card );
+    owned_card_checks( hab );
 }
 
 /* Note's own page from a dialog resource, no Window page, insertion first

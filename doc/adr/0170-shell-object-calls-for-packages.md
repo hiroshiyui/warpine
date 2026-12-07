@@ -1,6 +1,6 @@
 # ADR-0170: The Workplace Shell's object calls for packages
 
-- **Status:** Accepted (2026-12-07); steps 1 and 3 done, steps 2 and 4 in part, 2026-12-07
+- **Status:** Accepted (2026-12-07); steps 1, 3 and 4 done, step 2 in part, 2026-12-07
 - **Date:** 2026-12-07
 - **Amends:** ADR-0165 (a package's object calls, today carried out in its own process), ADR-0166 / ADR-0167 (`org.warpine.Shell` gains methods for packages)
 - **Sources:**
@@ -80,3 +80,9 @@ Tests: `workplace_shell_process_carries_out_object_calls`: the two shadows `wps_
 `OpenObject` of a package's own shadow opened the shadowed file with `open_default`, that is with the program the user associated with it, while `OpenFile` (ADR-0167 step 3) opens a package's file only with a program in `C:\WARPINE\APPS`: a shadow let a package start any associated program on a file it may read. The Shell now opens a package's shadow of a file or directory (`shadowed_file`: a `WPShadow` whose object is a `WPFileSystem`) exactly as `OpenFile` does (`open_for_package`): no program or script, its grant asked again (it may have changed since the shadow was made), and only with a program in `C:\WARPINE\APPS`; a refusal is `org.warpine.Shell.Denied`. Its shadows of its own abstract objects (its program objects) open as before.
 
 Tests: `wps_shell_test buspkg` (3 more checks: a shadow of a granted file no program in `C:\WARPINE\APPS` opens is refused when opened; its shadow of a file of its own type opens with its own program). Warpine's choice (unverified): the same rule as `OpenFile`.
+
+## Addendum: step 4, the Settings line (2026-12-07)
+
+The General page of an object's Settings notebook (`sdk/wps/wpsettings.c`) reads the Shell's owners' record by the object's ID (`WrpWPS:Owners`, the user profile) and, when there is one, shows "Made by package <ID>" below the Template check box (a static text, ID 102). The page is libwps code, in whichever process shows the notebook; the record is the Shell's, which packages cannot write (their processes have profiles of their own). With removal on uninstall (the addendum before), step 4 is done.
+
+Tests: `wps_object_test` (2 more checks: a card whose ID has an owner's record names `org.example.pkg` on its General page; the user's own card has no such line). Warpine's choices (unverified): the line's text and place.
