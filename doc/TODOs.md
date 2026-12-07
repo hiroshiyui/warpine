@@ -4,10 +4,20 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 
 ## Security
 
-- [ ] **Namespaces for packages** (ADR-0169, accepted 2026-12-06): steps 1 and 4 done 2026-12-07, the default since the same day (`WARPINE_NAMESPACES=off` turns them off: user and mount namespaces made by Warpine, the Landlock policy's paths bound, a private runtime directory with the desktop's sockets by grant, an empty network namespace for `network = "none"` with the bus reached by a passed link, the outer process as anchor, the fallback); `ci/check_desktop.sh` passed on Wayland with PipeWire and NVIDIA 2026-12-07, still to run on X11 and other GPUs; step 2 (the bus knows packages by their mount namespace, shown by descriptor) 2026-12-07; next, the desktop server and the Workplace Shell on the same check (step 3).
-- [ ] **Per-application permissions** (packages' manifests are enforced since ADR-0165 step 6, 2026-12-05; this item is for programs outside packages and for asking the user): a manifest per program naming the drives, network and devices it gets (and whether it needs execute protection off, ADR-0131), narrowing Landlock / seccomp per process (ADR-0066, 0111, 0124); the desktop server asking the user when a program reaches for more.
-- [ ] **Host confinement** (Landlock ADR-0111, seccomp ADR-0124): `ci/check_desktop.sh` passed on Wayland with PipeWire and NVIDIA (2026-11-25: PM and VIO windows and sound, the desktop server; 2026-12-05: the Workplace Shell process and its pipe, `wps-shell`; again 2026-12-05 at 9402114, all five checks, with the desktop server compositing on the GPU, ADR-0161; the shader cache and `/proc` thread naming stay refused, ADR-0111 addendum); still to run on X11, native PulseAudio and other GPU drivers, widening the policy where it reports a difference; namespaces only if those leave gaps. Close the runtime directory's Unix sockets to an escaped process (the user's D-Bus can start an unconfined unit; ADR-0111 addendum 2026-12-03): Landlock socket scoping, a narrower read-write rule, or a seccomp `connect` rule after the display and audio sockets are open.
-- [ ] **Fuzzing** (ADR-0112): font readers once Warpine reads guest-supplied ones (none today); the `ipf_file` target grows with the INF / HLP reader (ADR-0132); a libFuzzer target that loads hostile LX / NE files into a mock loader and applies their fixups (the parse targets stop before the loaders; code review 2026-12-03): the loader cannot be included by `#[path]` as the parsers are, so it needs Warpine split into a library and a binary (an ADR first); until then `damaged_modules_load_or_fail_without_a_panic` loads 3000 damaged copies each of a DLL and a program in `cargo test` (LX only: 16-bit NE loading is not covered).
+- [ ] **Namespaces for packages** (ADR-0169; steps 1, 2 and 4 done and on by default, `WARPINE_NAMESPACES=off` turns them off)
+  - [ ] `ci/check_desktop.sh` on X11 and other GPUs (passed on Wayland with PipeWire and NVIDIA, 2026-12-07).
+  - [ ] Step 3: the desktop server and the Workplace Shell on the same check.
+- [ ] **Per-application permissions** (packages' manifests are enforced since ADR-0165 step 6; this item is for programs outside packages and for asking the user)
+  - [ ] A manifest per program naming the drives, network and devices it gets, and whether it needs execute protection off (ADR-0131).
+  - [ ] Landlock / seccomp narrowed per process from it (ADR-0066, 0111, 0124).
+  - [ ] The desktop server asking the user when a program reaches for more.
+- [ ] **Host confinement** (Landlock ADR-0111, seccomp ADR-0124; `ci/check_desktop.sh` passed on Wayland with PipeWire and NVIDIA, all five checks, the desktop server compositing on the GPU; the shader cache and `/proc` thread naming stay refused, ADR-0111 addendum)
+  - [ ] Run it on X11, native PulseAudio and other GPU drivers, widening the policy where it reports a difference; namespaces only if those leave gaps.
+  - [ ] Close the runtime directory's Unix sockets to an escaped process (the user's D-Bus can start an unconfined unit; ADR-0111 addendum 2026-12-03): Landlock socket scoping, a narrower read-write rule, or a seccomp `connect` rule after the display and audio sockets are open.
+- [ ] **Fuzzing** (ADR-0112)
+  - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
+  - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
+  - [ ] A libFuzzer target loading hostile LX / NE files into a mock loader and applying their fixups (code review 2026-12-03). The loader cannot be included by `#[path]` as the parsers are, so this needs Warpine split into a library and a binary (an ADR first). Until then `damaged_modules_load_or_fail_without_a_panic` loads 3000 damaged copies each of a DLL and a program in `cargo test` (LX only: 16-bit NE loading is not covered).
 - [ ] **Guest ASLR**, opt-in (`WARPINE_ASLR`): a random start of each process's allocator region, when Warpine hosts network servers (ADR-0125's revisit condition).
 
 ## SOM / Workplace Shell
@@ -15,72 +25,173 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to be a PM application on it. Sources: the Warp 4 Toolkit's SOM and WPS guides and references, IBM's OS/390 SOMobjects books and the SOMobjects 3.0 Toolkit books (`doc/references/`, never committed; URLs in the README). The object model is SOM (ADR-0127).
 
 - [ ] **Kernel calls missing**: applying IBM-built classes (their apply-stub protocol is not public).
-- [ ] 🚧 **IBM's SOM.DLL ordinals 48+ and control blocks**: Warpine's own ordinals (3072+, ADR-0123) serve programs built from source; IBM-built binaries need IBM's ordinals and initializer / destructor / assignment control blocks. Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI` (not in the public documentation), `inheritVars` (the Reference gives no meaning to its bits), `somConstructClass` (🚧 no public description: only its name, in osFree's export list; a stub returning 0, ADR-0070). The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
+- [ ] 🚧 **IBM's SOM.DLL ordinals 48+ and control blocks**: Warpine's own ordinals (3072+, ADR-0123) serve programs built from source; IBM-built binaries need IBM's.
+  - [ ] IBM's ordinals and the initializer / destructor / assignment control blocks.
+  - [ ] Unused by `somBuildClass` (ADR-0073): DirectToSOM classes, migrated methods, `somDynamicSCI` (not in the public documentation), `inheritVars` (the Reference gives no meaning to its bits).
+  - [ ] `somConstructClass` (🚧 no public description: only its name, in osFree's export list; a stub returning 0, ADR-0070).
+  - [ ] The Interface Repository (ADR-0145): IBM's `.ir` files are not read.
 - [ ] **`somidl`**, if needed: OIDL `.csc` input, `TC_<Name>` TypeCode constants for declared types (the kernel has TypeCodes, ADR-0128), DSOM.
 - [ ] **Smaller**: C++ SOM objects on the stack and in static storage; `SOMU` classes, IDL metadata.
-- [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`): the rest of `WPObject` (in-use emphasis drawn, view titles following `wpSetTitle`; the pop-up menu's Print item, the Help submenu's Using help and Keys help, every drive in the folder picker; the folder menu bar's fuller pull-downs (Find, Copy / Move / Delete on the selection, Arrange's choices) and a system-wide menu bar setting; `WPDataFile`'s own methods; `WPFolder`'s views: the details columns' owner drawing, comparison and sorting functions, abstract objects between processes (only files cross by their path), one sort per view and `wpQuery/SetFldrSortClass`; `WinReplaceObjectClass`; several threads at once, and a cross-process lock on the profile's handle counter); a removable drive's disk on the desktop (with `WPDisk`'s Lock and Eject items, once Warpine has removable drives); `WPDesktop`'s lockup, archive and shut-down settings and menu items, `WPProgram`'s Session and Association pages, the Associations menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only) and `WPProgramFile` associations, its DOS / WIN-OS/2 types, `WPDataFile`; the other settings pages (Menu, Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, and page numbers ("Page 1 of 3"); the Workplace Shell process (ADR-0162, `WPSHELL.EXE`): the shell for programs started outside its pipe session (done by one session per login, ADR-0163); shared memory and semaphores across the independent programs of the login session (process ids are unique across it since 2026-12-05, ADR-0163 addendum).
-- [ ] **The system message bus's follow-ups** (ADR-0166; all 5 steps done 2026-12-06): a session launcher and a package's grants for services (ADR-0167, accepted 2026-12-06 and amended the same day, step 0 done 2026-12-06: Warpine's service sockets in a directory packages cannot write; step 1 (identity by links the broker makes, the abstract address kept from packages by Landlock's scope) and step 2 (the session's launcher, activation by the broker, packages' calls included) done the same day, step 3 (grants, `QueryCaller`, `WrpBusQueryCallerAccess` and the Shell's `OpenFile` by grants) 2026-12-07: all its steps done); then the Shell's object calls for packages (`Win*Object` over the bus, object ownership, allowed classes and setup keys): ADR-0170, accepted 2026-12-07; step 1 (`CreateObject`, `SetObjectData`, `DestroyObject`, ownership, shadows) and step 2 in part (`WPProgram` of its main program, its program keys, `HELPPANEL`) done 2026-12-07; step 3 (a package's `Win*Object` calls routed to the Shell) done 2026-12-07; step 4 (an uninstalled package's objects removed at the Shell's start, the Settings page's General page naming an object's package) done 2026-12-07; the rest of step 2 in part: a program object of another of its programs, named through its `.WAP` (`C:\WARPINE\APPS\X.WAP\BIN\TOOL.EXE`, ADR-0170 addendum) done 2026-12-07; still open, `ICONFILE` / `ICONRESOURCE` from its own package, which needs the drives to read a file inside a `.WAP` for the Workplace classes (`WinLoadFileIcon`, `DosOpen`), not only the program-starting calls. Services still to grow: `Settings` signals only colour changes (country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own, ADR-0154, so there is no session-wide change to signal); the Shell opens a package's file only with a program in `C:\WARPINE\APPS` found by the file's name (a choice among them, `QueryOpeners` / `OpenFileWith`, done 2026-12-07; the user's own choice in a dialog, as "Open as" offers it, is not asked); notifications on the host's desktop (ADR-0171, steps 1–3 done 2026-12-07; a package's icon, `WrpShowHostNotificationIcon`, done 2026-12-07) have later parts: the portal when Warpine runs in a Flatpak; actions and closing come back to a program (`WrpShowHostNotificationEx`, `WM_WRPHOSTNOTE`, done 2026-12-07), but not yet to a package through the Shell's `org.warpine.Notifications` (a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only: `wrpsvc.idl`, an addendum first).
-- [ ] **The icon library in use** (ADR-0164; the Workplace Shell's folders, desktop, drives and file types by `.TYPE` and extension, and the Text Editor's icon, done 2026-12-05): 24-, 48- and 64-pel renders when HiDPI (ADR-0159) needs them; menu and toolbar pictures if Warpine's applications get toolbars.
-- [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built 2026-12-05; `C:\OS2` kept from a package's guest and CMD.EXE starting a package by name and its file types in the Workplace Shell 2026-12-06; the addenda say what each step left): the `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced, 2026-12-06); a package's process cannot start the Workplace Shell on demand (the shell would keep its limits) and is kept out of `\PIPE\WARPINE\*`, so its `Win*Object` calls go to the Shell's bus service (ADR-0170 step 3, 2026-12-07) and are carried out in its own process only when no Shell answers; a package's messages reach no other program's windows but DDE's, and its drags count as no drop over them (2026-12-06): drags from a package to other programs need the target to read a copy the package can no longer change; CMD.EXE's `TYPE` and `COPY` and the programs it starts by path, inside a package (scripts, REXX routines and `<` input read through the drives since 2026-12-06); package DLLs for the GDB stub (it takes host files); a package started by another package must be the starter's own ID or signed by a key Warpine already holds (code review 2026-12-06), so an unsigned package another starts fails: a way for the user to allow it.
+- [ ] **WPS classes** (ADR-0129: guest code in the SDK's `libwps.a`)
+  - [ ] `WPObject`: in-use emphasis drawn, view titles following `wpSetTitle`.
+  - [ ] Pop-up menus: the Print item, the Help submenu's Using help and Keys help, every drive in the folder picker.
+  - [ ] The folder menu bar: fuller pull-downs (Find, Copy / Move / Delete on the selection, Arrange's choices) and a system-wide menu bar setting.
+  - [ ] `WPDataFile`'s own methods.
+  - [ ] `WPFolder`'s views: the details columns' owner drawing, comparison and sorting functions, abstract objects between processes (only files cross by their path), one sort per view and `wpQuery/SetFldrSortClass`.
+  - [ ] `WinReplaceObjectClass`.
+  - [ ] Several threads at once, and a cross-process lock on the profile's handle counter.
+  - [ ] A removable drive's disk on the desktop, with `WPDisk`'s Lock and Eject items, once Warpine has removable drives.
+  - [ ] `WPDesktop`'s lockup, archive and shut-down settings and menu items.
+  - [ ] `WPProgram`'s Session and Association pages; the Associations menu page (`*pulHowMatched` 0; the Open as submenu lists matches by type and filter only); `WPProgramFile` associations, its DOS / WIN-OS/2 types.
+  - [ ] The other settings pages (Menu, Include, Background, View; the File pages' key phrases and history, `.KEYPHRASES` / `.HISTORY`), the General page's icon editing, page numbers ("Page 1 of 3").
+  - [ ] The Workplace Shell process (ADR-0162, `WPSHELL.EXE`): shared memory and semaphores across the independent programs of the login session (process ids are unique across it, ADR-0163 addendum).
+- [ ] **The system message bus's follow-ups** (ADR-0166 and its follow-ups ADR-0167, 0170 and 0171: the steps done are in their addenda)
+  - [ ] A package's own `ICONFILE` / `ICONRESOURCE` (ADR-0170 step 2): the Workplace classes read icons through the drives (`WinLoadFileIcon`, `DosOpen`), so the drives must read a file inside a `.WAP`; today only the program-starting calls do (ADR-0170 addendum).
+  - [ ] `org.warpine.Settings` signals only colour changes: country and fonts do not change at run time yet; with `WARPINE_DESKTOP=local` each program keeps colours of its own (ADR-0154), so there is no session-wide change to signal.
+  - [ ] The user's own choice, in a dialog as "Open as" offers it, of the program that opens a package's file (the package can choose with `QueryOpeners` / `OpenFileWith`, ADR-0167 addendum).
+  - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
+  - [ ] Notifications' actions and closing for packages: `org.warpine.Shell`'s `Notify` has no actions and returns nothing; it needs a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only (`wrpsvc.idl`, an addendum first). Programs have them through `WrpShowHostNotificationEx`.
+  - [ ] Check the notifications' icon and actions on a real desktop (`ci/check_desktop.sh host-notify` shows one with neither).
+- [ ] **The icon library in use** (ADR-0164)
+  - [ ] 24-, 48- and 64-pel renders when HiDPI (ADR-0159) needs them.
+  - [ ] Menu and toolbar pictures, if Warpine's applications get toolbars.
+- [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
+  - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
+  - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).
+  - [ ] CMD.EXE's `TYPE` and `COPY`, and the programs it starts by path, inside a package (scripts, REXX routines and `<` input are read through the drives).
+  - [ ] Package DLLs for the GDB stub (it takes host files).
+  - [ ] A way for the user to allow an unsigned package started by another package (today the started one must be the starter's own ID or signed by a key Warpine already holds, code review 2026-12-06).
 
 ## Kernel and processes
 
 - [ ] **Queues between processes**: a queue is its creating process's own, so `DosOpenQueue` from another process never finds it (OS/2's main use of queues); a session table like the shared arena's (ADR-0049), with the elements' memory given to the reader, needs an ADR.
 - [ ] **Host file access beneath the drive's root**: rename, copy, delete and open of directories still use paths checked before use; `openat2(RESOLVE_BENEATH)` from a root descriptor would close the remaining race against links the host user placed in a drive (code review 2026-12-03).
-- [ ] **Signals** (ADR-0035, 0093): interrupting anonymous-pipe writes and host I/O on FIFOs and devices; signal focus across the session (today a process's own count).
+- [ ] **Signals** (ADR-0035, 0093)
+  - [ ] Interrupting anonymous-pipe writes and host I/O on FIFOs and devices.
+  - [ ] Signal focus across the session (today a process's own count).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Threads**: the paging arena caps a process at 751 threads (ADR-0115), below `THREADS=`'s 4095; allocator blocks would lift it.
 - [ ] **Asynchronous I/O**: a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
 - [ ] **UTF-8 for new programs**: an opt-in per program making codepage 1208 its process codepage, so text passes through as UTF-8 (ADR-0008); old programs keep theirs.
 - [ ] **Services**: a service manager (start on demand, restart on failure, ordered dependencies) in place of `CONFIG.SYS`'s `RUN=` lines; needs an ADR.
-- [ ] **Profiles**: 🚧 binary OS/2 INI files; the 1.x program-list calls are stubs (an empty list: 🚧 no public description of the list); now that `WPProgram` objects exist (stored in the user profile, ADR-0129 addendum), the calls could become a layer over them (needs the profile's records read on the host side).
+- [ ] **Profiles**
+  - [ ] 🚧 Binary OS/2 INI files.
+  - [ ] The 1.x program-list calls are stubs (an empty list: 🚧 no public description of the list). Now that `WPProgram` objects exist (stored in the user profile, ADR-0129 addendum), the calls could become a layer over them (needs the profile's records read on the host side).
 - [ ] **CONFIG.SYS** (ADR-0032, 0092): 🚧 `THREADS=`'s lower bound and the parsing details (clamping, case, spaces, `REM`): `CMDREF.INF` confirms the maximum 4095 and the default 64, nothing more.
-- [ ] **Compatibility chart** (ADR-0033): date the `unknown` exports (22 of os2386.lib, 7 elsewhere); check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`); 🚧 the SO32DLL / TCP32DLL split; chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI, TCPIP32.
+- [ ] **Compatibility chart** (ADR-0033)
+  - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere).
+  - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
+  - [ ] 🚧 The SO32DLL / TCP32DLL split.
+  - [ ] Chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI, TCPIP32.
 
 ## Presentation Manager
 
 **Controls**
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
-- [ ] **Drag and drop** (ADR-0045, 0057, 0068): 🚧 `DrgQueryFormat` (marked undocumented); lazy drag (`DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`); `DRG_POLYGON` / `DRG_TRANSPARENT` images; `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`; `WM_BEGINDRAG` from the keyboard; host drop positions on real displays.
+- [ ] **Drag and drop** (ADR-0045, 0057, 0068)
+  - [ ] 🚧 `DrgQueryFormat` (marked undocumented).
+  - [ ] Lazy drag: `DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`.
+  - [ ] `DRG_POLYGON` / `DRG_TRANSPARENT` images.
+  - [ ] `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`.
+  - [ ] `WM_BEGINDRAG` from the keyboard.
+  - [ ] Host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
-
-- [ ] **MLE**: `MLM_IMPORT` / `MLM_EXPORT` / `MLM_FORMAT`, `MLM_SETFORMATRECT`, tab stops, `MLM_DISABLEREFRESH`, more than one level of undo; the lines are measured again at each paint (slow for very large texts).
+- [ ] **MLE**
+  - [ ] `MLM_IMPORT` / `MLM_EXPORT` / `MLM_FORMAT`, `MLM_SETFORMATRECT`, tab stops, `MLM_DISABLEREFRESH`.
+  - [ ] More than one level of undo.
+  - [ ] The lines are measured again at each paint (slow for very large texts).
 - [ ] **Text Editor** (ADR-0148, 0150): printing.
 
 **Dialogs, menus, message boxes**
 - [ ] **Dialogs**: confirm `WinProcessDlg` leaves its dialog to the caller.
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Message boxes**: `MB_SYSTEMMODAL` over other programs' windows (today only this process's are disabled).
-- [ ] **Standard dialogs**: style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`; the read-only check box, sample emphasis.
-- [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links): images (`:artwork.`: wipfc stores the bitmaps in LZW-compressed blocks, so this needs a decompressor of file data with a fuzz target of its own), links into other libraries by panel number (wipfc crashes on `res=` with `database=`); the rest of the INF / HLP reader (ADR-0132): the NLS table's DBCS ranges and grammar, the index's synonyms and `:icmd.` entries; the help window's menus and buttons (Previous, Search, Print); `HM_TUTORIAL`, `Ddf*`.
+- [ ] **Standard dialogs**
+  - [ ] Style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`.
+  - [ ] The read-only check box, sample emphasis.
+- [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
+  - [ ] Images (`:artwork.`): wipfc stores the bitmaps in LZW-compressed blocks, so this needs a decompressor of file data with a fuzz target of its own.
+  - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
+  - [ ] The rest of the INF / HLP reader (ADR-0132): the NLS table's DBCS ranges and grammar, the index's synonyms and `:icmd.` entries.
+  - [ ] The help window's menus and buttons (Previous, Search, Print).
+  - [ ] `HM_TUTORIAL`, `Ddf*`.
 
 **Frames, input, messages**
-- [ ] **Frames**: minimized frames as icons on the desktop (they are title strips, with their icon), min/max for dialogs; `WinSetActiveWindow` on minimized or disabled frames; `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`, `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
-- [ ] **System and pop-up menus**: the greyed Window list item; Alt+F11; `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), pointer taking over keyboard tracking, `WinTrackRect` on the desktop; a cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
-- [ ] **Input**: the horizontal wheel; `WM_HITTEST` for frame-chrome clicks. This needs an ADR first: the GUI thread handles clicks on a frame's chrome at once and never queues them (ADR-0058), so asking the frame's procedure would route those clicks through the input queue and wait for its answer.
-- [ ] **PM errors**: 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors; `PMERR_CANNOT_SET_FOCUS`; 🚧 `WinGetErrorInfo` / `WinFreeErrorInfo`.
-- [ ] **Hooks**: `MSGF_TRACK` and `HK_INPUT` in modal loops; journal and other hook types (stored, never called), hooks across processes; `WinSetMsgInterest` (and `WinSetClassMsgInterest`: the PM Reference makes them work only while a message-control hook is set, `HK_MSGCONTROL`, which Warpine stores and never calls, so they come with that hook type); `BMSG_FRAMEONLY` reaching the client with the frame's handle.
-- [ ] **Windows and colours**: the session's system colours saved between sessions (with the configuration program; ADR-0154); direct messages to subclassed controls passing their subclass; `WM_SETFOCUS` sent, not posted; dialogs under a client placed frame-relative.
-- [ ] **Presentation parameters**: parameters for title bars, menus, sliders, value sets; `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows; row heights following `PP_FONTNAMESIZE` in MLEs and containers; `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window; `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`, `CS_MOVENOTIFY` / `WM_MOVE`; 🚧 `DB_RAISED` / `DB_DEPRESSED`.
-- [ ] **Applications, switch list**: `WinStartApp`'s `pszIcon`; `SAF_STARTCHILDAPP` children ending with the parent; `WinSwitchToProgram` restoring minimized frames, titles following `WinSetWindowText`; 🚧 `WinSwitchProgramRegister` (no public description); real `.MSG` files; a real Window List window.
-- [ ] **Desktop server** (ADR-0052–0057): text-mode programs keep their own window; composited on the CPU (presented with vsync on a real display); a program that stops reading its input stalls the others for 5 s once a button, key or text went to it (ADR-0160); pointers over 128 × 128 show as the arrow; the clipboard between programs is asynchronous (the race ADR-0108 fixed for activation).
+- [ ] **Frames**
+  - [ ] Minimized frames as icons on the desktop (they are title strips, with their icon); min/max for dialogs.
+  - [ ] `WinSetActiveWindow` on minimized or disabled frames.
+  - [ ] `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`; `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
+- [ ] **System and pop-up menus**
+  - [ ] The greyed Window list item; Alt+F11.
+  - [ ] `WM_TRACKFRAME` / `WM_QUERYTRACKINFO` for subclassed frames (ADR-0089 phase 2), the pointer taking over keyboard tracking, `WinTrackRect` on the desktop.
+  - [ ] A cascade's items changed in its `WM_INITMENU` showing at once (they show from the next opening).
+- [ ] **Input**
+  - [ ] The horizontal wheel.
+  - [ ] `WM_HITTEST` for frame-chrome clicks. This needs an ADR first: the GUI thread handles clicks on a frame's chrome at once and never queues them (ADR-0058), so asking the frame's procedure would route those clicks through the input queue and wait for its answer.
+- [ ] **PM errors**
+  - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
+  - [ ] `PMERR_CANNOT_SET_FOCUS`.
+  - [ ] 🚧 `WinGetErrorInfo` / `WinFreeErrorInfo`.
+- [ ] **Hooks**
+  - [ ] `MSGF_TRACK` and `HK_INPUT` in modal loops.
+  - [ ] Journal and other hook types (stored, never called); hooks across processes.
+  - [ ] `WinSetMsgInterest` and `WinSetClassMsgInterest`: the PM Reference makes them work only while a message-control hook (`HK_MSGCONTROL`) is set, which Warpine stores and never calls, so they come with that hook type.
+  - [ ] `BMSG_FRAMEONLY` reaching the client with the frame's handle.
+- [ ] **Windows and colours**
+  - [ ] The session's system colours saved between sessions (with the configuration program; ADR-0154).
+  - [ ] Direct messages to subclassed controls passing their subclass.
+  - [ ] `WM_SETFOCUS` sent, not posted.
+  - [ ] Dialogs under a client placed frame-relative.
+- [ ] **Presentation parameters**
+  - [ ] Parameters for title bars, menus, sliders, value sets.
+  - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
+  - [ ] Row heights following `PP_FONTNAMESIZE` in MLEs and containers.
+  - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.
+  - [ ] `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`, `CS_MOVENOTIFY` / `WM_MOVE`.
+  - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`.
+- [ ] **Applications, switch list**
+  - [ ] `WinStartApp`'s `pszIcon`; `SAF_STARTCHILDAPP` children ending with the parent.
+  - [ ] `WinSwitchToProgram` restoring minimized frames; titles following `WinSetWindowText`.
+  - [ ] 🚧 `WinSwitchProgramRegister` (no public description).
+  - [ ] Real `.MSG` files; a real Window List window.
+- [ ] **Desktop server** (ADR-0052–0057)
+  - [ ] Text-mode programs keep their own window.
+  - [ ] Composited on the CPU (presented with vsync on a real display).
+  - [ ] A program that stops reading its input stalls the others for 5 s once a button, key or text went to it (ADR-0160).
+  - [ ] Pointers over 128 × 128 show as the arrow.
+  - [ ] The clipboard between programs is asynchronous (the race ADR-0108 fixed for activation).
 
 **Graphics**
-- [ ] **GPI**: `GpiSetPatternSet`, palettes (`GpiCreatePalette`, `LCOLF_PALETTE`); 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`; elliptic, rounded and polygon regions; segments; `GpiTabbedCharStringAt`, `GpiQueryCharBox`, char-box width scaling; outline text in paths and areas; transforms for geometric line widths, glyphs, the char box and blits; per-primitive colour and mix; window origins for child-window PSs; GPOS pair kerning.
+- [ ] **GPI**
+  - [ ] `GpiSetPatternSet`; palettes (`GpiCreatePalette`, `LCOLF_PALETTE`).
+  - [ ] 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`.
+  - [ ] Elliptic, rounded and polygon regions; segments.
+  - [ ] `GpiTabbedCharStringAt`, `GpiQueryCharBox`, char-box width scaling; outline text in paths and areas; GPOS pair kerning.
+  - [ ] Transforms for geometric line widths, glyphs, the char box and blits.
+  - [ ] Per-primitive colour and mix; window origins for child-window PSs.
 - [ ] **Printing**: printer and metafile DCs (only `OD_MEMORY` / `OD_INFO` now), a real spooler (PostScript / PDF).
 - [ ] 🚧 **DIVE**: framebuffer blitting onto the per-window surfaces, with DART audio.
 - [ ] 🚧 **OpenGL / PGL**: GL 1.x forwarded to the host's compatibility profile; PGL contexts and swaps, guest pointers in array and pixel calls, an offscreen framebuffer as the window's texture.
 
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
-- [ ] Smoothness (ADR-0052 addendum; `ci/measure_smoothness.sh`): a debug build scrolls an MLE by the wheel at 16-ms frames at the median but 24 ms at the 95th percentile, missing 7 refreshes in 5 s (real display, 2026-12-05, after the glyph caches' faster hash; ADR-0161 addendum; a release build keeps up); idle CPU on a real display (headless, 2026-12-05: an idle PM program 0.1–0.3% of a CPU, an idle VIO window 1.2% in a debug build); a shared glyph atlas if profiling asks for it. HiDPI: ADR-0159.
-- [ ] **The desktop server's GPU path on other drivers** (ADR-0161, done 2026-12-05; measured on the developer's Wayland / OpenGL desktop the same day, ADR-0161 addendum): `ci/measure_smoothness.sh` on other GPU drivers and X11; the input-to-present outliers (227–490 ms, likely each scenario's start).
+- [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)
+  - [ ] A debug build scrolls an MLE by the wheel at 16-ms frames at the median but 24 ms at the 95th percentile, missing 7 refreshes in 5 s (real display, 2026-12-05; ADR-0161 addendum; a release build keeps up).
+  - [ ] Idle CPU on a real display (headless, 2026-12-05: an idle PM program 0.1–0.3% of a CPU, an idle VIO window 1.2% in a debug build).
+  - [ ] A shared glyph atlas, if profiling asks for it.
+- [ ] **The desktop server's GPU path on other drivers** (ADR-0161; measured on the developer's Wayland / OpenGL desktop, ADR-0161 addendum)
+  - [ ] `ci/measure_smoothness.sh` on other GPU drivers and X11.
+  - [ ] The input-to-present outliers (227–490 ms, likely each scenario's start).
 
 ## Desktop integration
 
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
-- [ ] **HiDPI (ADR-0159):** OS/2 pels as density-independent pels drawn at the display's scale (`WARPINE_SCALE`), and a text scale for the system font (`WARPINE_TEXT_SCALE`); fractional scales with snapped lines, one per session, `DevQueryCaps` at 96 × scale dpi. Step 1 done (the session's scales chosen, carried in `Welcome` and kept by the window manager) and step 2a (the desktop presented at the scale, input in pels, tests at 1.5 and 2), 2026-12-05. Still to come: drawing in host pixels for crisp text and lines (step 2b, designed in ADR-0159's addendum of 2026-12-05 in four parts: the surface in host pixels with pels outside, reading back at cell centres with memory spaces at dp 1, pixmaps in host pixels with a protocol bump, VIO cells), the system font at the text scale (step 3), chrome, controls and bitmaps at the scale (steps 4–5), what programs see (`DevQueryCaps` at 96 × scale, step 7).
+- [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1 and 2a done)
+  - [ ] Step 2b, drawing in host pixels for crisp text and lines, designed in ADR-0159's addendum of 2026-12-05 in four parts: the surface in host pixels with pels outside, reading back at cell centres with memory spaces at dp 1, pixmaps in host pixels with a protocol bump, VIO cells.
+  - [ ] Step 3: the system font at the text scale.
+  - [ ] Steps 4–5: chrome, controls and bitmaps at the scale.
+  - [ ] Step 7: what programs see (`DevQueryCaps` at 96 × scale dpi).
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
 - [ ] **Inline preedit**: draw the text being composed (SDL's `TextEditing`, ignored today) at the caret, underlined with the input method's cursor, in entry fields, MLEs, combo boxes and VIO windows, through the desktop server too; a GUI-script test simulating composition.
@@ -90,38 +201,87 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 - [ ] **Input methods as OS/2 programs** (optional, after the above): a framework for guest-side input method engines.
 
 **Host and session**
-- [ ] **Launching from the host**: a MIME type for LX executables, so the file manager starts them; optionally a `binfmt_misc` registration; `.desktop` menu entries with the program's icon taken from its LX resources.
+- [ ] **Launching from the host**
+  - [ ] A MIME type for LX executables, so the file manager starts them; optionally a `binfmt_misc` registration.
+  - [ ] `.desktop` menu entries with the program's icon taken from its LX resources.
 - [ ] **A configuration program**: a PM program for drive mappings, codepage and country, theme, sound, the desktop window size and per-application permissions, in place of environment variables and text files; needs an ADR for where the settings live.
-- [ ] **Host drag and drop and portals**: host files dropped onto PM programs and the desktop; host documents and URLs opened, and notifications shown, through XDG desktop portals, each with the user's consent (ADR-0066).
+- [ ] **Host drag and drop and portals** (ADR-0066; notifications reach the host's desktop through its notification service since ADR-0171)
+  - [ ] Host files dropped onto PM programs and the desktop.
+  - [ ] Host documents and URLs opened through XDG desktop portals, with the user's consent.
 - [ ] **Host fonts**: fontconfig's fonts offered to PM programs, read-only through the sandbox policy (ADR-0012, 0111, 0119).
 - [ ] **Translations**: Warpine's own text (system menus, CMD messages, standard dialogs, error boxes) in other languages, following the country setting.
-- [ ] **Accessibility**: an AT-SPI bridge so screen readers read PM controls; a high-contrast theme; checked keyboard navigation in every control.
+- [ ] **Accessibility**
+  - [ ] An AT-SPI bridge so screen readers read PM controls.
+  - [ ] A high-contrast theme.
+  - [ ] Checked keyboard navigation in every control.
 - [ ] **Installing software**: WarpIN archives (`.wpi`; licence first) and a simple install from a ZIP archive.
 - [ ] **Session restore**: reopening the last session's programs where their windows were (extends PMWP's window positions).
 - [ ] **A Warpine login session, level 1**: the PM desktop full screen (only VIO has `WARPINE_VIO=fullscreen` today) under the kiosk compositor cage, started from a `wayland-sessions/warpine.desktop` entry and a start script, so the login screen offers "Warpine"; cage keeps the display, input and seat, so the sandbox stays as it is.
-- [ ] **A Warpine login session, level 2** (first step done: one session directory per login, ADR-0163): the Workplace Shell as the session's shell; log out, restart and shut down through logind; a screen lock; display, audio and network settings in the configuration program; a desktop server that restarts and recovers instead of ending the session.
+- [ ] **A Warpine login session, level 2** (first step done: one session directory per login, ADR-0163)
+  - [ ] The Workplace Shell as the session's shell.
+  - [ ] Log out, restart and shut down through logind; a screen lock.
+  - [ ] Display, audio and network settings in the configuration program.
+  - [ ] A desktop server that restarts and recovers instead of ending the session.
 
 ## Console and multimedia
 
-- [ ] **CMD.EXE** (ADR-0075–0080, 0082): START's sessions on the shared desktop; `XCOPY /P`, `/T` and `/O`; `2>&1` into a pipe (programs' standard error goes to the shell's while the output feeds the next command) and the shell's own messages on standard error rather than with the output; further OS/2 commands case by case. MORE.EXE: keys other than "next screenful" (one line, quit), and a test of it going on after a key — in a VIO window (stdout a terminal) a program's standard input redirected from a host file (`warpine more.exe < file`) does not reach it as handle 0, and headless the keyboard and the input are one stream.
-- [ ] **TCP/IP** (Warpine's ordinals, ADR-0123): `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them); `sendmsg` / `recvmsg`, `so_cancel`, `addsockettolist` / `removesocketfromlist`, `rexec`, SOCKS (`Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`); 🚧 `select`, `bsdselect`, `os2_select` ordinals and layouts (ADR-0041).
-- [ ] **KBD**: the other layouts of the Command Reference's table (ADR-0139); 🚧 alternate subcountries (FR 120, UK 168, IT 142 …) and dead keys as an interim state: no public description of either; reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
-- [ ] **VIO**: fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda); printing the screen (PrtSc, Ctrl+PrtSc) once there is a spooler, several VIO sessions on one desktop; Advanced VIO (`VioCreatePS`, `VioAssociate`).
-- [ ] **DBCS code pages**: IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available; 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes; cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
-- [ ] **Audio**: a channel's level changed while a sound plays (its balance follows at the next play); sound in headless runs; `MCI_RECORD` from SDL3; MIDI (deferred).
+- [ ] **CMD.EXE** (ADR-0075–0080, 0082)
+  - [ ] START's sessions on the shared desktop.
+  - [ ] `XCOPY /P`, `/T` and `/O`.
+  - [ ] `2>&1` into a pipe (programs' standard error goes to the shell's while the output feeds the next command), and the shell's own messages on standard error rather than with the output.
+  - [ ] Further OS/2 commands, case by case.
+  - [ ] MORE.EXE: keys other than "next screenful" (one line, quit), and a test of it going on after a key — in a VIO window (stdout a terminal) a program's standard input redirected from a host file (`warpine more.exe < file`) does not reach it as handle 0, and headless the keyboard and the input are one stream.
+- [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)
+  - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
+  - [ ] `sendmsg` / `recvmsg`, `so_cancel`, `addsockettolist` / `removesocketfromlist`, `rexec`.
+  - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
+  - [ ] 🚧 `select`, `bsdselect`, `os2_select` ordinals and layouts (ADR-0041).
+- [ ] **KBD**
+  - [ ] The other layouts of the Command Reference's table (ADR-0139).
+  - [ ] 🚧 Alternate subcountries (FR 120, UK 168, IT 142 …) and dead keys as an interim state: no public description of either.
+  - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
+- [ ] **VIO**
+  - [ ] Fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda).
+  - [ ] Printing the screen (PrtSc, Ctrl+PrtSc), once there is a spooler.
+  - [ ] Several VIO sessions on one desktop.
+  - [ ] Advanced VIO (`VioCreatePS`, `VioAssociate`).
+- [ ] **DBCS code pages**
+  - [ ] IBM's own tables for 942 / 943 / 1381 / 1386 (now decoded as Shift-JIS and GBK) and for CP950's user-defined areas (Windows' EUDC layout now), where a public table becomes available.
+  - [ ] 944 (IBM Korean) and 948 (IBM Traditional Chinese), which have no relative Warpine decodes.
+  - [ ] Cell sizes other than 8 × 16 for DBCS (a font with native sizes, checked for coverage as Unifont is, ADR-0012 addendum).
+- [ ] **Audio**
+  - [ ] A channel's level changed while a sound plays (its balance follows at the next play).
+  - [ ] Sound in headless runs.
+  - [ ] `MCI_RECORD` from SDL3.
+  - [ ] MIDI (deferred).
 
 ## Application compatibility
 
-- [ ] **REXX** (ADR-0081, 0083–0085): the macro space (stubs), tokenized images, `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits, 16-bit entry points, system-wide queues and registrations, `RxFuncAdd` of DLL packages; rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153); REXXUTIL's `SysSaveObject` (with `WinSaveObject`) and `SysSetIcon`, `SysWaitNamedPipe`, `SysGetMessage`, `SysGetKey` under RexxStart; `TRACE ?`; a separate error output.
+- [ ] **REXX** (ADR-0081, 0083–0085)
+  - [ ] The macro space (stubs), tokenized images.
+  - [ ] `RXFNC` / `RXCMD` / `RXMSQ` / `RXTRC` exits; 16-bit entry points.
+  - [ ] System-wide queues and registrations; `RxFuncAdd` of DLL packages.
+  - [ ] rxSock's later functions (`SockSelect`, the socket options, `SockIoctl`, `SockSendTo` / `SockRecvFrom`; their documentation is not at hand, ADR-0153).
+  - [ ] REXXUTIL's `SysSaveObject` (with `WinSaveObject`) and `SysSetIcon`, `SysWaitNamedPipe`, `SysGetMessage`, `SysGetKey` under RexxStart.
+  - [ ] `TRACE ?`; a separate error output.
 
 ## Development toolchain
 
 Open Watcom stays the ABI baseline; a modern toolchain enters only through stable formats (i386 ELF in, LX out, `lx-link` the bridge).
 
-- [ ] **C SDK** (ADR-0095–0100): `os2rc` ASSOCTABLE, FONTDIR, string resource names; undeclared entries (`gen_api -- check-headers`); float and long double math.
-- [ ] **CI and C++** (ADR-0101–0110): cache the crates in CI; C++ exceptions through Warpine's callbacks; clang ignores `-fnon-call-exceptions` (ADR-0110); a C++ standard library.
+- [ ] **C SDK** (ADR-0095–0100)
+  - [ ] `os2rc`: ASSOCTABLE, FONTDIR, string resource names.
+  - [ ] Undeclared entries (`gen_api -- check-headers`).
+  - [ ] Float and long double math.
+- [ ] **CI and C++** (ADR-0101–0110)
+  - [ ] Cache the crates in CI.
+  - [ ] C++ exceptions through Warpine's callbacks; clang ignores `-fnon-call-exceptions` (ADR-0110).
+  - [ ] A C++ standard library.
 - [ ] **Rust as a first-class SDK language**: complete the guest crates (`warpine-os2-sys` / `-rt` / `warpine-os2`) to the C SDK's coverage, PM included, for memory safety inside the guest.
-- [ ] **A declarative UI layer**: guest-side library code over PM (like `libwps`, ADR-0129): a view tree diffed into real PM windows (`WinCreateWindow`, `WinSetWindowText`, `LM_*`, `WinDestroyWindow`), notifications turned into callbacks that update the state, and a layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`. Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes. Warpine's own names and API; needs an ADR.
+- [ ] **A declarative UI layer** (guest-side library code over PM, like `libwps`, ADR-0129; Warpine's own names and API; needs an ADR)
+  - [ ] A view tree diffed into real PM windows (`WinCreateWindow`, `WinSetWindowText`, `LM_*`, `WinDestroyWindow`), notifications turned into callbacks that update the state.
+  - [ ] A layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`.
+  - [ ] Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes.
 - [ ] **Packed executables**: EXEPACK (iterated) and EXEPACK2 (compressed) LX pages are refused; a decompressor from the LX description would load them.
 - [ ] **Ported software**: 🚧 bitwiseworks GCC / LIBCn / LIBCx as regression inputs (licences first); the DOSCALLS ordinals they import; their current versions and debug formats.
 
@@ -142,6 +302,11 @@ Each waits on a permissive public source; where none turns up and the original c
 
 - [ ] **Format**: a WE spec (`entry_rip: u64`, 64-bit objects, fixups, imports, exports) behind an MZ stub that says "requires Warpine" (an ADR); `src/we/`, `detect_format()` → `load_we()` / `run_we()`. WE is Warpine's own format, never called a 64-bit OS/2.
 - [ ] **Long mode**: `EFER.LME`, 4-level paging, a 64-bit GDT with FS / GS for TIB / PIB, System V AMD64 thunks.
-- [ ] **ABI** (ADR-0109, proposed): System V AMD64 psABI and Itanium C++ ABI, LP64 (`ULONG` 32-bit, handles and `MPARAM` 64-bit, a layout table per structure and message), a psABI CPU level in the header; to decide: OS/2 handlers against `.eh_frame`, the red zone, ELF-specific parts, SOM's 64-bit interface.
-- [ ] **APIs and tools**: `DOSCALLS64`, `PMWIN64`, `UCONV64` on UTF-8; a `warpine-we` crate, `x86_64-warpine-we`, `we_hello` in Rust and C; LX and WE side by side, `DosExecPgm` starting WE.
+- [ ] **ABI** (ADR-0109, proposed)
+  - [ ] System V AMD64 psABI and Itanium C++ ABI, LP64 (`ULONG` 32-bit, handles and `MPARAM` 64-bit, a layout table per structure and message), a psABI CPU level in the header.
+  - [ ] To decide: OS/2 handlers against `.eh_frame`, the red zone, ELF-specific parts, SOM's 64-bit interface.
+- [ ] **APIs and tools**
+  - [ ] `DOSCALLS64`, `PMWIN64`, `UCONV64` on UTF-8.
+  - [ ] A `warpine-we` crate, `x86_64-warpine-we`, `we_hello` in Rust and C.
+  - [ ] LX and WE side by side, `DosExecPgm` starting WE.
 - [ ] **IPv6** (own design, an ADR first): OS/2 TCP/IP 4.0 is IPv4-only, so 32-bit programs keep `AF_INET` alone (`check_socket_kind` refuses `AF_INET6`). WE's sockets could add RFC 3493's interface — `AF_INET6`, `sockaddr_in6`, `getaddrinfo` / `getnameinfo`, `inet_pton` / `inet_ntop` — on the host's own IPv6 sockets, with rxSock and `PING.EXE` / `HOST.EXE` following; IPv6-only hosts are unreachable until then.
