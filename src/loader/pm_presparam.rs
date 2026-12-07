@@ -162,6 +162,15 @@ pub fn parse_font_name_size(value: &[u8]) -> Option<FontSpec> {
     Some(FontSpec::from_facename(face.trim(), false, false, px))
 }
 
+/// The emphases a `PP_FONTNAMESIZE` value names after its face ("10.Helv.
+/// Underscore.Strikeout"): underscore and strikeout, any case.
+pub fn font_emphasis(value: &[u8]) -> (bool, bool) {
+    let value = &value[..value.iter().position(|&b| b == 0).unwrap_or(value.len())];
+    let text = String::from_utf8_lossy(value);
+    let has = |word: &str| text.split('.').skip(2).any(|w| w.trim().eq_ignore_ascii_case(word));
+    (has("Underscore"), has("Strikeout"))
+}
+
 /// The `*INDEX` attribute that goes with RGB colour attribute `id`, for the
 /// pairs the built-in controls use.
 fn index_attr(id: u32) -> Option<u32> {
@@ -270,6 +279,11 @@ impl WindowManager {
         let flags = QPF_ID2COLORINDEX | if own_only { QPF_NOINHERIT } else { 0 };
         let (_, v) = self.query_pres_param(hwnd, rgb_id, index_attr(rgb_id).unwrap_or(0), flags)?;
         le_u32(&v).map(|rgb| rgb & 0x00FF_FFFF)
+    }
+
+    /// The underscore and strikeout of `hwnd`'s `PP_FONTNAMESIZE`, inherited.
+    pub fn pres_font_emphasis(&self, hwnd: u32) -> (bool, bool) {
+        self.query_pres_param(hwnd, PP_FONTNAMESIZE, 0, 0).map_or((false, false), |(_, v)| font_emphasis(&v))
     }
 
     /// The font of `hwnd`'s `PP_FONTNAMESIZE`, inherited.
@@ -596,6 +610,14 @@ mod tests {
         let c = loader.shared.window_mgr.lock_or_recover().chrome_pres_colors(frame);
         assert_eq!((c.active, c.inactive, c.active_text), (Some(0x00_C000), Some(0x11_2233), None));
         assert_eq!((c.menu_bg, c.menu_hilite_text, c.menu_text), (Some(0x00_00FF), Some(0xFF_FFFF), None), "an index as RGB");
+    }
+
+    #[test]
+    fn a_font_names_its_emphases_after_the_face() {
+        assert_eq!(font_emphasis(b"10.Helv.Underscore"), (true, false));
+        assert_eq!(font_emphasis(b"12.IBM Plex Sans Bold.Strikeout.underscore\0"), (true, true));
+        assert_eq!(font_emphasis(b"10.Underscore"), (false, false), "the face itself");
+        assert_eq!(font_emphasis(b"10.Helv"), (false, false));
     }
 
     #[test]

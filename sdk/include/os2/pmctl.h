@@ -667,6 +667,16 @@ typedef struct _SEARCH {
 #define FNTM_COLORCHANGED      0x1035
 #define FNTM_UPDATEPREVIEW     0x1036
 #define FNTM_FILTERLIST        0x1037
+/* FNTM_FILTERLIST's mp2: MPFROM2SHORT(the field, the font type). */
+#define FNTI_BITMAPFONT        0x0001
+#define FNTI_VECTORFONT        0x0002
+#define FNTI_FIXEDWIDTHFONT    0x0004
+#define FNTI_PROPORTIONALFONT  0x0008
+#define FNTI_SYNTHESIZED       0x0010
+#define FNTI_DEFAULTLIST       0x0020
+#define FNTI_FAMILYNAME        0x0100
+#define FNTI_STYLENAME         0x0200
+#define FNTI_POINTSIZE         0x0400
 
 /* Graphics: bundles, polygons, text boxes, resets, device */
 #define ABB_COLOR                   0x0001

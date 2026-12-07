@@ -110,8 +110,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Message boxes**: `MB_SYSTEMMODAL` over other programs' windows (today only this process's are disabled).
 - [ ] **Standard dialogs**
-  - [ ] Style-list filtering, `FNTM_COLORCHANGED` / `FNTM_UPDATEPREVIEW`.
-  - [ ] The read-only check box, sample emphasis.
+  - [ ] 🚧 `FNTM_COLORCHANGED` and `FNTS_OWNERDRAWPREVIEW`'s drawing by the application: no public description at hand of when the message is sent or what owner drawing changes.
+  - [ ] 🚧 The file dialog's read-only check box (`DID_READ_ONLY`): no public description at hand of what it sets.
+  - [ ] The sample's outline emphasis (Warpine draws no outline glyphs).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Images (`:artwork.`): wipfc stores the bitmaps in LZW-compressed blocks, so this needs a decompressor of file data with a fuzz target of its own.
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).

@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **The font dialog's style filter, preview notice and emphasis** (PMCTLS): `FNTM_FILTERLIST` is sent for the style entries too, `FNTM_UPDATEPREVIEW` (mp1 the sample) when the choice changes, and the sample shows underscore and strikeout, which any static draws from `PP_FONTNAMESIZE`'s `.Underscore` / `.Strikeout`.
 - **Title bars and menu bars in presentation parameters** (PMWIN): a frame's title bar draws in `PP_ACTIVETEXTBGNDCOLOR` / `PP_INACTIVETEXTBGNDCOLOR` (else `PP_ACTIVECOLOR` / `PP_INACTIVECOLOR`) with `PP_ACTIVETEXTFGNDCOLOR` / `PP_INACTIVETEXTFGNDCOLOR` text, and its menu bar and pull-downs in `PP_MENUFOREGROUNDCOLOR`, `PP_MENUBACKGROUNDCOLOR`, `PP_MENUHILITEFGNDCOLOR` / `PP_MENUHILITEBGNDCOLOR` and `PP_MENUDISABLEDFGNDCOLOR`, set on them or inherited from the frame; the SDK declares the attributes.
 - **The MLE's transfers and formats** (PMWIN): `MLM_SETIMPORTEXPORT` / `MLM_QUERYIMPORTEXPORT`, `MLM_IMPORT`, `MLM_EXPORT` and `MLM_FORMAT` (CR LF, LF, and Windows' format with soft line breaks), `MLM_QUERYFORMATTEXTLENGTH` / `MLM_QUERYFORMATLINELENGTH`, `MLM_QUERYSELTEXT`, `MLM_SETTABSTOP` / `MLM_QUERYTABSTOP`, `MLM_DISABLEREFRESH` / `MLM_ENABLEREFRESH`, and `MLM_SETFORMATRECT` / `MLM_QUERYFORMATRECT` (word wrap at the format rectangle's width).
 - **A choice of program for a package's file** (ADR-0167 addendum): the Shell's `org.warpine.Shell` gains `QueryOpeners(path)`, the IDs of the program objects that may open a file (for a package only those in `C:\WARPINE\APPS`, for a file its grants or data folder hold), and `OpenFileWith(path, program)`, which opens it with one of them, as "Open as" does.
@@ -67,6 +68,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`FNTM_FILTERLIST`'s field id** (PMCTLS): mp2's low word was the list's `DID_*` id; it is now the field the PM Reference gives (`FNTI_FAMILYNAME`, `FNTI_STYLENAME`, `FNTI_POINTSIZE`), the font type in the high word.
 - **A package's file opens with the first program it may use** (ADR-0167): `OpenFile` for a package took the first program associated with the file and refused when that one was outside `C:\WARPINE\APPS`, even when a later one was inside; it now takes the first one inside.
 - **The bus with a session directory elsewhere** (ADR-0167): with `WARPINE_PIPE_DIR` outside `$XDG_RUNTIME_DIR`, Landlock kept a confined program from its session's services directory, so `WrpBusOpen` failed; a program outside packages is now granted its session and services directories by name, and the broker and the desktop server their services directory.
 - **Destroying the active frame activates the next** (PMWIN): `WinDestroyWindow` of the active frame now makes the next frame in Z-order active, with `WM_ACTIVATE`, as the reference says; before, no frame became active, and `WinQueryActiveWindow` could still name the destroyed one.

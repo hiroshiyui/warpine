@@ -16,7 +16,8 @@
  *        FDM_FILTER   refuses the *.SKIP file (two of three files listed);
  *        FDM_ERROR    for "Q:\NONE.TXT" (no drive Q:);
  *        FDM_VALIDATE refuses BAD.TXT, then accepts KEEP1.TXT (the result).
- *   3. WinFontDlg with a dialog procedure: FNTM_FILTERLIST refuses
+ *   3. WinFontDlg with a dialog procedure: FNTM_FILTERLIST (by its FNTI_*
+ *      field) refuses a style and
  *      "IBM Plex Mono" (two families listed); choosing the second family
  *      sends FNTM_FACENAMECHANGED, after which the procedure ends the
  *      dialog with OK.
@@ -309,6 +310,7 @@ static void check_file_dialog( void )
 /* ---------- 3. the font dialog ---------- */
 
 static int  list_calls = 0, list_refused = 0, names_listed = -1, face_changes = 0;
+static int  style_refused = 0, styles_listed = -1, previews = 0, preview_is_sample = 0;
 static char changed_face[FACESIZE] = "";
 
 static MRESULT EXPENTRY FontProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -318,17 +320,27 @@ static MRESULT EXPENTRY FontProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case WM_INITDLG:
         r = WinDefFontDlgProc( hwnd, msg, mp1, mp2 );
         names_listed = (LONG)WinSendDlgItemMsg( hwnd, DID_NAME, LM_QUERYITEMCOUNT, 0, 0 );
+        styles_listed = (LONG)WinSendDlgItemMsg( hwnd, DID_STYLE, LM_QUERYITEMCOUNT, 0, 0 );
         /* Choose the second family left; the default procedure tells us. */
         WinSendDlgItemMsg( hwnd, DID_NAME, LM_SELECTITEM, MPFROMSHORT( 1 ), MPFROMSHORT( TRUE ) );
         WinDefFontDlgProc( hwnd, WM_CONTROL, MPFROM2SHORT( DID_NAME, CBN_LBSELECT ), 0 );
         return r;
     case FNTM_FILTERLIST:
         list_calls++;
-        if( SHORT1FROMMP( mp2 ) == DID_NAME && strcmp( (char *)PVOIDFROMMP( mp1 ), "IBM Plex Mono" ) == 0 ) {
+        /* mp2: MPFROM2SHORT(the field FNTI_*, the font type). */
+        if( SHORT1FROMMP( mp2 ) == FNTI_FAMILYNAME && strcmp( (char *)PVOIDFROMMP( mp1 ), "IBM Plex Mono" ) == 0 ) {
             list_refused++;
             return (MRESULT)FALSE;
         }
+        if( SHORT1FROMMP( mp2 ) == FNTI_STYLENAME && strcmp( (char *)PVOIDFROMMP( mp1 ), "Bold Italic" ) == 0 ) {
+            style_refused++;
+            return (MRESULT)FALSE;
+        }
         return (MRESULT)TRUE;
+    case FNTM_UPDATEPREVIEW:
+        previews++;
+        preview_is_sample = HWNDFROMMP( mp1 ) == WinWindowFromID( hwnd, DID_SAMPLE );
+        return 0;
     case FNTM_FACENAMECHANGED:
         face_changes++;
         strcpy( changed_face, (char *)PVOIDFROMMP( mp1 ) );
@@ -360,6 +372,10 @@ static void check_font_dialog( void )
     check( "FNTM_FILTERLIST for families and sizes", list_calls > 3, TRUE );
     check( "FNTM_FILTERLIST refused one family", list_refused, 1 );
     check( "two families listed", names_listed, 2 );
+    check( "FNTM_FILTERLIST refused one style", style_refused, 1 );
+    check( "three styles listed", styles_listed, 3 );
+    check( "FNTM_UPDATEPREVIEW when the choice changed", previews > 0, TRUE );
+    check( "  with the sample's window", preview_is_sample, TRUE );
     check( "FNTM_FACENAMECHANGED once", face_changes, 1 );
     check_str( "  with the new family", changed_face, "IBM Plex Serif" );
     check_str( "FONTDLG pszFamilyname", family, "IBM Plex Serif" );

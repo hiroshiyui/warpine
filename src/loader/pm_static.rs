@@ -40,6 +40,9 @@ use crate::gui::surface::{AreaFill, DrawOp, Mix, Pattern};
 
 // ── <pmwin.h> ────────────────────────────────────────────────────────────────
 
+/// Pels above a text line's bottom where `.Underscore` draws its line
+/// (where a mnemonic's underline goes; Warpine's own).
+const UNDERSCORE_Y: i32 = 2;
 pub const SS_ICON: u32 = 0x0003;
 pub const SS_BITMAP: u32 = 0x0004;
 pub const SS_FGNDRECT: u32 = 0x0005;
@@ -179,7 +182,12 @@ impl Loader {
                     let (shown, _) = super::pm_dialog::mnemonic_label(text);
                     let w = crate::gui::font::text_width(crate::gui::font::fit_text(&shown, cx, font), font);
                     let (tx, ty) = text_origin(style, rect, w, CONTROL_LINE_H);
-                    control_label(p, tx, ty, text, cx);
+                    let drawn = control_label(p, tx, ty, text, cx);
+                    // PP_FONTNAMESIZE's ".Underscore" / ".Strikeout" (the font
+                    // dialog's sample shows its emphasis so).
+                    let (under, strike) = self.shared.window_mgr.lock_or_recover().pres_font_emphasis(hwnd);
+                    if drawn > 0 && under { p.fill((tx, ty + UNDERSCORE_Y, tx + drawn - 1, ty + UNDERSCORE_Y), p.fg); }
+                    if drawn > 0 && strike { p.fill((tx, ty + CONTROL_LINE_H / 2, tx + drawn - 1, ty + CONTROL_LINE_H / 2), p.fg); }
                     return;
                 }
                 let rows = wrapped_rows(text, cx, &shown_w);
@@ -474,6 +482,35 @@ mod tests {
         };
         assert!(loader_ops.iter().any(|o| matches!(o, DrawOp::TextFont { font, text, .. }
             if font.family == crate::gui::font::FontFamily::Mono && font.px == 20 && text == "Mono")), "{loader_ops:?}");
+    }
+
+    /// `.Underscore` and `.Strikeout` in a static's `PP_FONTNAMESIZE` draw
+    /// a line under and through its text, as wide as the text.
+    #[test]
+    fn underscore_and_strikeout_draw_their_lines() {
+        let lines = |font: &[u8]| {
+            let loader = Loader::new_mock();
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let frame = wm.create_window(super::super::pm_types::WindowManager::DIALOG_CLASS.into(), 0, 0);
+            let ctl = wm.create_window("WC_STATIC".into(), frame, 0);
+            let w = wm.get_window_mut(ctl).unwrap();
+            (w.cx, w.cy, w.style, w.text, w.visible) = (120, 30, SS_TEXT, "Sample".into(), true);
+            w.pres_params.set(super::super::pm_presparam::PP_FONTNAMESIZE, font);
+            let s = wm.frame_surface(frame).unwrap();
+            drop(wm);
+            s.lock_or_recover().record = Some(Vec::new());
+            loader.dispatch_builtin_control(ctl, WM_PAINT, 0, 0);
+            let ops = s.lock_or_recover().record.take().unwrap();
+            ops.iter().filter_map(|o| match o {
+                DrawOp::Box { x1, y1, x2, y2, fill: true, .. } if y1 == y2 && x2 > x1 => Some(*y1),
+                _ => None,
+            }).collect::<Vec<i32>>()
+        };
+        assert!(lines(b"10.Helv\0").is_empty());
+        assert_eq!(lines(b"10.Helv.Underscore\0").len(), 1);
+        let both = lines(b"10.Helv.Underscore.Strikeout\0");
+        assert_eq!(both.len(), 2);
+        assert!(both[1] > both[0], "the strikeout above the underscore: {both:?}");
     }
 
     #[test]

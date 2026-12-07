@@ -8051,11 +8051,12 @@ fn gui_pm_charbundle_test_maps_the_character_bundle() {
 /// pm_modal_filter_test: message-filter hooks in the modal loops of
 /// WinMessageBox (MSGF_MESSAGEBOX: a swallowed, a changed message) and the
 /// standard dialogs (MSGF_DIALOGBOX); FDM_FILTER / FDM_ERROR / FDM_VALIDATE
-/// and FNTM_FILTERLIST / FNTM_FACENAMECHANGED sent to the dialog
+/// and FNTM_FILTERLIST (families and styles, by their FNTI_* field) /
+/// FNTM_FACENAMECHANGED / FNTM_UPDATEPREVIEW sent to the dialog
 /// procedures, which drive the dialogs themselves.
 #[test]
 fn gui_pm_modal_filter_test_filters_modal_loops_and_answers_standard_dialogs() {
-    assert_sample_checks_pass("samples/pm_modal_filter_test/pm_modal_filter_test.exe", "pm_modal_filter_test", 29);
+    assert_sample_checks_pass("samples/pm_modal_filter_test/pm_modal_filter_test.exe", "pm_modal_filter_test", 33);
 }
 
 /// pm_combo_spin_test (same frame placement as pm_scroll_test: client from

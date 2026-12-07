@@ -15,11 +15,13 @@
 //!   default list of point sizes, any whole size from 1 to
 //!   `MAX_FONT_POINTS` typed;
 //! * Emphasis (`DID_OUTLINE`, `DID_UNDERSCORE`, `DID_STRIKEOUT` check
-//!   boxes): passed back in `fsSelection` / `flStyle`; the sample does
-//!   not show them (Warpine draws no outline, underline or strikeout);
+//!   boxes): passed back in `fsSelection` / `flStyle`; the sample shows
+//!   underscore and strikeout (not outline: Warpine draws no outline
+//!   glyphs);
 //! * a sample (`DID_SAMPLE`): `pszPreview` (default "abcdABCD") in the
 //!   chosen font, size and `clrFore` / `clrBack` — a static whose
-//!   `PP_FONTNAMESIZE` follows the choice;
+//!   `PP_FONTNAMESIZE` follows the choice, `.Underscore` / `.Strikeout`
+//!   included;
 //! * OK / Cancel and, with `FNTS_RESETBUTTON` / `FNTS_APPLYBUTTON` /
 //!   `FNTS_HELPBUTTON`, Reset (back to the initial choice), Apply (writes
 //!   the structure without closing — unverified) and Help (does nothing).
@@ -36,23 +38,26 @@
 //!
 //! With a dialog procedure, the dialog sends it, through
 //! `WinDefFontDlgProc` (`pm_stddlg.rs`): `FNTM_FILTERLIST` (mp1 = the
-//! name, mp2 = `MPFROM2SHORT(DID_NAME or DID_SIZE, FNTI_*)`) for every
-//! family and size it lists — FALSE leaves it out; the lists are filled
+//! name, mp2 = `MPFROM2SHORT(FNTI_FAMILYNAME, FNTI_STYLENAME or
+//! FNTI_POINTSIZE, the font type)`, as the PM Reference gives it) for
+//! every family, style and size it lists — FALSE leaves it out (a refused
+//! chosen family or style gives way to the first left); the lists are filled
 //! when the dialog is created, so the first call of the default procedure
 //! (normally for `WM_INITDLG`) filters them —; and, when the choice
 //! changes, `FNTM_FACENAMECHANGED` (mp1 = the family name),
 //! `FNTM_POINTSIZECHANGED` (mp1 = the size as text, mp2 = the FIXED size)
 //! and `FNTM_STYLECHANGED` (mp1 = a `STYLECHANGE`: new and old weight,
-//! width, type and style with their masks). Unverified: the
+//! width, type and style with their masks), then `FNTM_UPDATEPREVIEW`
+//! (mp1 = the sample static) before the sample is drawn again. Unverified: the
 //! `FNTM_FILTERLIST` font-type bits and the `STYLECHANGE` layout (taken
 //! from the PM Reference; `<pmstddlg.h>` of Open Watcom lacks it).
 //!
-//! Not supported: `FNTS_OWNERDRAWPREVIEW` (Warpine draws the sample;
-//! `FNTM_UPDATEPREVIEW` is never sent), colour choices
-//! (`FNTM_COLORCHANGED`), printer fonts (`hpsPrinter`, `FNTS_*FILTER`),
+//! Not supported: `FNTS_OWNERDRAWPREVIEW` (Warpine still draws the
+//! sample after `FNTM_UPDATEPREVIEW`), colour choices
+//! (`FNTM_COLORCHANGED`: no public description at hand of when it is
+//! sent), printer fonts (`hpsPrinter`, `FNTS_*FILTER`), and
 //! `FNTS_BITMAPONLY` (all of Warpine's fonts are outline fonts that scale
-//! to any size, so the filter is ignored rather than leaving nothing), and
-//! filtering the style list.
+//! to any size, so the filter is ignored rather than leaving nothing).
 
 use crate::gui::font::{self, FontFamily, FontSpec};
 
@@ -109,7 +114,10 @@ pub const FNTI_VECTORFONT: u32 = 0x0002;
 pub const FNTI_FIXEDWIDTHFONT: u32 = 0x0004;
 pub const FNTI_PROPORTIONALFONT: u32 = 0x0008;
 pub const FNTI_DEFAULTLIST: u32 = 0x0020;
+/// `FNTM_FILTERLIST`'s field ids (mp2's low word, the font-type bits in its
+/// high word: the PM Reference).
 pub const FNTI_FAMILYNAME: u32 = 0x0100;
+pub const FNTI_STYLENAME: u32 = 0x0200;
 pub const FNTI_POINTSIZE: u32 = 0x0400;
 /// `sizeof(STYLECHANGE)`.
 pub const STYLECHANGE_SIZE: usize = 40;
@@ -257,9 +265,13 @@ impl FontChoice {
         }
     }
 
-    /// The `PP_FONTNAMESIZE` value that draws the sample ("12.IBM Plex Sans Bold").
+    /// The `PP_FONTNAMESIZE` value that draws the sample ("12.IBM Plex Sans
+    /// Bold", with ".Underscore" / ".Strikeout" for those emphases).
     pub fn pres_param(&self) -> Vec<u8> {
-        let mut v = format!("{}.{}", self.points, self.face()).into_bytes();
+        let mut text = format!("{}.{}", self.points, self.face());
+        if self.emphasis & FATTR_SEL_UNDERSCORE != 0 { text.push_str(".Underscore"); }
+        if self.emphasis & FATTR_SEL_STRIKEOUT != 0 { text.push_str(".Strikeout"); }
+        let mut v = text.into_bytes();
         v.push(0);
         v
     }
@@ -433,6 +445,8 @@ pub struct FontDlgState {
     pub fl: u32,
     pub cp: u32,
     pub families: Vec<FontFamily>,
+    /// The styles listed, as indices into [`STYLES`].
+    pub styles: Vec<usize>,
     pub sizes: Vec<u32>,
     pub choice: FontChoice,
     /// The choice the dialog started with (Reset).
@@ -543,7 +557,8 @@ impl Loader {
             create_std_dialog(&mut wm, hmq, hwnd_o, fd.pfn_dlg_proc, &title, pos, size, &controls)
         };
         let state = FontDlgState {
-            pfontdlg: pfntd, fl: fd.fl, cp, families: offered.clone(), sizes: sizes.clone(), choice,
+            pfontdlg: pfntd, fl: fd.fl, cp, families: offered.clone(), styles: (0..STYLES.len()).collect(),
+            sizes: sizes.clone(), choice,
             initial: choice, colors: sample_colors(fd.clr_fore, fd.clr_back), committed: false, modeless,
         };
         self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::Font(Box::new(state)));
@@ -555,17 +570,23 @@ impl Loader {
             // The dialog procedure filters the lists (FNTM_FILTERLIST).
             let default_sizes = fd.psz_pt_size_list == 0;
             let mut wm = self.shared.window_mgr.lock_or_recover();
-            let mut filter = |id: u32, text: String, fnti: u32| wm.std_dialogs.queue(hwnd, StdSend {
-                msg: FNTM_FILTERLIST, mp1: StdArg::Text(text.clone()), mp2: StdArg::Value(id | (fnti << 16)),
+            // mp2: MPFROM2SHORT(the field, the font type), as the PM
+            // Reference gives it (code review: it was the list's DID_*).
+            let mut filter = |id: u32, text: String, field: u32, fnti: u32| wm.std_dialogs.queue(hwnd, StdSend {
+                msg: FNTM_FILTERLIST, mp1: StdArg::Text(text.clone()), mp2: StdArg::Value(field | (fnti << 16)),
                 tag: StdTag::FontFilter { id, text },
             });
             for &f in &offered {
                 let pitch = if f == FontFamily::Mono { FNTI_FIXEDWIDTHFONT } else { FNTI_PROPORTIONALFONT };
-                filter(DID_NAME, family_name(f).to_string(), FNTI_FAMILYNAME | FNTI_VECTORFONT | pitch);
+                filter(DID_NAME, family_name(f).to_string(), FNTI_FAMILYNAME, FNTI_VECTORFONT | pitch);
+            }
+            // Warpine's styles are faces of their own, never synthesized.
+            for style in STYLES {
+                filter(DID_STYLE, style.to_string(), FNTI_STYLENAME, FNTI_VECTORFONT);
             }
             for p in &sizes {
                 let list = if default_sizes { FNTI_DEFAULTLIST } else { 0 };
-                filter(DID_SIZE, p.to_string(), FNTI_POINTSIZE | list);
+                filter(DID_SIZE, p.to_string(), FNTI_POINTSIZE, list);
             }
         }
         self.std_set_item_text(hwnd, DID_SAMPLE, &preview);
@@ -583,7 +604,9 @@ impl Loader {
         if let Some(i) = s.families.iter().position(|&f| f == choice.family) {
             self.std_select_item(hwnd, DID_NAME, i);
         }
-        self.std_select_item(hwnd, DID_STYLE, usize::from(choice.bold) * 2 + usize::from(choice.italic));
+        if let Some(i) = s.styles.iter().position(|&st| st == usize::from(choice.bold) * 2 + usize::from(choice.italic)) {
+            self.std_select_item(hwnd, DID_STYLE, i);
+        }
         match s.sizes.iter().position(|&p| p == choice.points) {
             Some(i) => self.std_select_item(hwnd, DID_SIZE, i),
             None => self.std_set_item_text(hwnd, DID_SIZE, &choice.points.to_string()),
@@ -627,6 +650,14 @@ impl Loader {
                 for send in change_notifications(&before, &after) {
                     wm.std_dialogs.queue(hwnd, send);
                 }
+                // FNTM_UPDATEPREVIEW (mp1 the sample static) before the
+                // sample is drawn again.
+                let sample = wm.find_child_by_id(hwnd, DID_SAMPLE).unwrap_or(0);
+                if after != before && sample != 0 {
+                    wm.std_dialogs.queue(hwnd, StdSend {
+                        msg: FNTM_UPDATEPREVIEW, mp1: StdArg::Value(sample), mp2: StdArg::Value(0), tag: StdTag::Notify,
+                    });
+                }
             }
             after != before
         };
@@ -649,14 +680,24 @@ impl Loader {
             if !families.is_empty() {
                 s.families = families;
             }
+            let styles: Vec<usize> = s.styles.iter().copied().filter(|&i| !refused(DID_STYLE, STYLES[i])).collect();
+            if !styles.is_empty() {
+                s.styles = styles;
+            }
             s.sizes.retain(|p| !refused(DID_SIZE, &p.to_string()));
             if !s.families.contains(&s.choice.family) {
                 s.choice.family = s.families[0];
             }
-            (s.choice, s.families.clone(), s.sizes.clone())
+            // A refused chosen style gives way to the first left too.
+            if !s.styles.contains(&(usize::from(s.choice.bold) * 2 + usize::from(s.choice.italic))) {
+                let first = s.styles[0];
+                (s.choice.bold, s.choice.italic) = (first >= 2, first % 2 == 1);
+            }
+            (s.choice, s.families.clone(), s.styles.clone(), s.sizes.clone())
         };
-        let (choice, families, sizes) = choice;
+        let (choice, families, styles, sizes) = choice;
         self.std_set_list(hwnd, DID_NAME, families.iter().map(|&f| family_name(f).to_string()).collect());
+        self.std_set_list(hwnd, DID_STYLE, styles.iter().map(|&i| STYLES[i].to_string()).collect());
         self.std_set_list(hwnd, DID_SIZE, sizes.iter().map(u32::to_string).collect());
         self.font_dlg_show(hwnd, &choice);
     }
@@ -684,7 +725,7 @@ impl Loader {
                         }
                     }
                     (DID_STYLE, CBN_LBSELECT) => {
-                        if let Some(i) = picked().filter(|&i| i < STYLES.len()) {
+                        if let Some(&i) = picked().and_then(|i| s.styles.get(i)) {
                             self.font_dlg_change(hwnd, |c| (c.bold, c.italic) = (i >= 2, i % 2 == 1));
                         }
                     }
@@ -784,6 +825,15 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_samples_font_carries_underscore_and_strikeout() {
+        let mut c = FontChoice { family: FontFamily::Sans, bold: true, italic: false, emphasis: 0, points: 12 };
+        assert_eq!(c.pres_param(), b"12.IBM Plex Sans Bold\0");
+        c.emphasis = FATTR_SEL_UNDERSCORE | FATTR_SEL_STRIKEOUT | FATTR_SEL_OUTLINE;
+        assert_eq!(c.pres_param(), b"12.IBM Plex Sans Bold.Underscore.Strikeout\0");
+        assert!(c.spec().bold, "still the bold face");
+    }
+
+    #[test]
     fn families_follow_the_filters() {
         assert_eq!(families(0), [FontFamily::Mono, FontFamily::Sans, FontFamily::Serif]);
         assert_eq!(families(FNTS_FIXEDWIDTHONLY), [FontFamily::Mono]);
@@ -825,7 +875,7 @@ mod tests {
                              emphasis: FATTR_SEL_STRIKEOUT, points: 12 };
         assert_eq!(c.face(), "IBM Plex Serif Bold Italic");
         assert_eq!(c.selection(), FATTR_SEL_BOLD | FATTR_SEL_ITALIC | FATTR_SEL_STRIKEOUT);
-        assert_eq!(c.pres_param(), b"12.IBM Plex Serif Bold Italic\0");
+        assert_eq!(c.pres_param(), b"12.IBM Plex Serif Bold Italic.Strikeout\0");
         let spec = c.spec();
         assert_eq!((spec.family, spec.bold, spec.italic), (FontFamily::Serif, true, true));
         let plain = FontChoice { bold: false, italic: false, emphasis: 0, ..c };
@@ -993,7 +1043,7 @@ mod tests {
         let c = choice(&l, dlg);
         assert_eq!(c, FontChoice { family: FontFamily::Mono, bold: true, italic: true,
                                    emphasis: FATTR_SEL_UNDERSCORE, points: 20 });
-        assert_eq!(sample_font(&l, dlg), b"20.IBM Plex Mono Bold Italic\0");
+        assert_eq!(sample_font(&l, dlg), b"20.IBM Plex Mono Bold Italic.Underscore\0");
         l.font_dlg_message(dlg, WM_COMMAND, DID_OK, 0);
         assert_eq!(l.std_dialog_return(dlg, DID_OK), 1);
         assert_eq!(l.guest_read::<u32>(FD + FN_LRETURN), Some(DID_OK));
@@ -1056,39 +1106,47 @@ mod tests {
         l.guest_write::<u32>(FD + FN_PFN_DLG_PROC as u32, PROC).unwrap();
         let dlg = open(&l, frame);
         assert_eq!(choice(&l, dlg).family, FontFamily::Mono);
-        // FNTM_FILTERLIST for the three families and the default sizes.
+        // FNTM_FILTERLIST for the three families, the four styles and the
+        // default sizes, mp2 MPFROM2SHORT(the field, the font type).
         let (chain, s) = sends(l.font_dlg_message(dlg, WM_INITDLG, 0, FD));
         assert!(s.iter().all(|m| m[0] == dlg && m[1] == FNTM_FILTERLIST));
         let names: Vec<String> = s.iter().map(|m| l.read_guest_string(m[2])).collect();
         assert_eq!(&names[..3], ["IBM Plex Mono", "IBM Plex Sans", "IBM Plex Serif"]);
-        assert_eq!(s[0][3], DID_NAME | ((FNTI_FAMILYNAME | FNTI_VECTORFONT | FNTI_FIXEDWIDTHFONT) << 16));
+        assert_eq!(s[0][3], FNTI_FAMILYNAME | ((FNTI_VECTORFONT | FNTI_FIXEDWIDTHFONT) << 16));
         assert_eq!(s[1][3] >> 16 & FNTI_PROPORTIONALFONT, FNTI_PROPORTIONALFONT);
-        assert_eq!(s[3][3], DID_SIZE | ((FNTI_POINTSIZE | FNTI_DEFAULTLIST) << 16));
-        assert_eq!(names.len(), 3 + DEFAULT_SIZES.len());
-        // Mono and the first size refused: gone, and the choice moves on.
+        assert_eq!(&names[3..7], STYLES);
+        assert_eq!(s[3][3], FNTI_STYLENAME | (FNTI_VECTORFONT << 16));
+        assert_eq!(s[7][3], FNTI_POINTSIZE | (FNTI_DEFAULTLIST << 16));
+        assert_eq!(names.len(), 3 + STYLES.len() + DEFAULT_SIZES.len());
+        // Mono, Italic and the first size refused: gone, and the choice moves on.
         let mut results = vec![1; names.len()];
         results[0] = 0;
-        results[3] = 0;
+        results[4] = 0;
+        results[7] = 0;
         answer(&l, chain, &results);
         assert_eq!(l.shared.window_mgr.lock_or_recover().std_dialogs.font(dlg).unwrap().families,
                    [FontFamily::Sans, FontFamily::Serif]);
         assert_eq!(choice(&l, dlg).family, FontFamily::Sans);
         assert!(!l.shared.window_mgr.lock_or_recover().std_dialogs.font(dlg).unwrap().sizes.contains(&DEFAULT_SIZES[0]));
-        // Choosing Serif Bold Italic: FNTM_FACENAMECHANGED, then FNTM_STYLECHANGED.
+        assert_eq!(l.shared.window_mgr.lock_or_recover().std_dialogs.font(dlg).unwrap().styles, [0, 2, 3], "Italic gone");
+        // Choosing Serif Bold Italic: FNTM_FACENAMECHANGED, then
+        // FNTM_STYLECHANGED, each followed by FNTM_UPDATEPREVIEW with the sample.
+        let sample = l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, DID_SAMPLE).unwrap();
         l.std_select_item(dlg, DID_NAME, 1);
         let (chain, s) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_LBSELECT << 16) | DID_NAME, 0));
-        assert_eq!((s.len(), s[0][1]), (1, FNTM_FACENAMECHANGED));
+        assert_eq!((s.len(), s[0][1], s[1][1], s[1][2]), (2, FNTM_FACENAMECHANGED, FNTM_UPDATEPREVIEW, sample));
         assert_eq!(l.read_guest_string(s[0][2]), "IBM Plex Serif");
-        answer(&l, chain, &[0]);
-        l.std_select_item(dlg, DID_STYLE, 3);
+        answer(&l, chain, &[0, 0]);
+        // Bold Italic is the third style left.
+        l.std_select_item(dlg, DID_STYLE, 2);
         let (chain, s) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_LBSELECT << 16) | DID_STYLE, 0));
-        assert_eq!(s[0][1], FNTM_STYLECHANGED);
+        assert_eq!((s[0][1], s[1][1]), (FNTM_STYLECHANGED, FNTM_UPDATEPREVIEW));
         let sc = l.guest_read_bytes(s[0][2], STYLECHANGE_SIZE).unwrap();
         assert_eq!(&sc[0..4], [FWEIGHT_BOLD as u8, 0, FWEIGHT_NORMAL as u8, 0], "usWeight, usWeightOld");
         assert_eq!(u32::from_le_bytes(sc[8..12].try_into().unwrap()), FTYPE_ITALIC, "flType");
         assert_eq!(u32::from_le_bytes(sc[24..28].try_into().unwrap()),
                    (FATTR_SEL_BOLD | FATTR_SEL_ITALIC) as u32, "flStyle");
-        answer(&l, chain, &[0]);
+        answer(&l, chain, &[0, 0]);
         // A typed size: FNTM_POINTSIZECHANGED with the text and the FIXED size.
         l.std_set_item_text(dlg, DID_SIZE, "17");
         let (_, s) = sends(l.font_dlg_message(dlg, WM_CONTROL, (CBN_EFCHANGE << 16) | DID_SIZE, 0));
