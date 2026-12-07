@@ -949,11 +949,12 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
             Err(e) => log::warn!("a package's process could not reach the desktop server before its sandbox closed: {e}"),
         }
     }
-    // In namespaces of its own (ADR-0169, step 1; `WARPINE_NAMESPACES=on`):
+    // In namespaces of its own (ADR-0169; not with `WARPINE_NAMESPACES=off`,
+    // nor unconfined, `WARPINE_SANDBOX=off`):
     // this process stays outside as the package's anchor, holding its
     // links, and runs it again inside, where only what its policy names is
     // mounted; where they cannot be made, the package runs as before.
-    if namespace::wanted() && gdb_port.is_none() {
+    if namespace::wanted() && sandboxed && gdb_port.is_none() {
         let env = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(std::path::PathBuf::from);
         // Its file by its absolute path: the namespace binds it there, and
         // the process inside has a working directory of its own.

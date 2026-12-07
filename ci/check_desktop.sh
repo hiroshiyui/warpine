@@ -44,7 +44,7 @@ STRACE=$(command -v strace || true)
 # Settings view opening on the display), and WPSHELL /Q stopping it.
 WPS="$OUT/wps"
 # pkg-* (ADR-0169 step 4): samples as packages, confined in namespaces of
-# their own (WARPINE_NAMESPACES=on), on drive C of their own: pkg-audio
+# their own (the default; the open run without them), on drive C of their own: pkg-audio
 # with the `sound` grant (PipeWire's and PulseAudio's sockets mounted in),
 # pkg-local on a display of its own (WARPINE_DESKTOP=local: Wayland's or
 # X11's socket mounted in).
@@ -158,7 +158,7 @@ run() {
         rm -rf "$home"
         mkdir -m 700 -p "$home"
         env+=(XDG_DATA_HOME="$home" XDG_STATE_HOME="$home/state")
-        [ "$mode" = open ] || env+=(WARPINE_NAMESPACES=on)
+        [ "$mode" = open ] && env+=(WARPINE_NAMESPACES=off) || env+=(WARPINE_NAMESPACES=on)
         [ "$name" = pkg-local ] && env+=(WARPINE_DESKTOP=local)
     fi
     local -a cmd=("$WARPINE" "$sample")

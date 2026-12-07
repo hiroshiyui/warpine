@@ -10,17 +10,17 @@
 //! as before, and says so once.
 //!
 //! The mounts keep every path where it is on the host, so the inner
-//! process runs the same `run_package` with the same paths. Step 1 is
-//! taken only with `WARPINE_NAMESPACES=on` until the desktop's sockets are
-//! granted (step 4): without them a package in its namespace has no sound
-//! and no local display.
+//! process runs the same `run_package` with the same paths. On by default
+//! since `ci/check_desktop.sh`'s `pkg-*` checks passed on a real desktop
+//! (ADR-0169 addendum); `WARPINE_NAMESPACES=off` runs packages without
+//! them.
 
 use std::ffi::CString;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-/// `on` runs packages in namespaces of their own (ADR-0169; off by default
-/// until step 4).
+/// `off` runs packages without namespaces of their own (ADR-0169; on by
+/// default).
 pub const NAMESPACES_ENV: &str = "WARPINE_NAMESPACES";
 /// Set by the anchor for the process it starts in the namespaces, which
 /// then makes none of its own.
@@ -40,8 +40,13 @@ const OLD_ROOT: &str = "/.oldroot";
 
 /// Whether this process should run its package in namespaces.
 pub fn wanted() -> bool {
-    std::env::var_os(INSIDE_ENV).is_none()
-        && std::env::var_os(NAMESPACES_ENV).is_some_and(|v| v.eq_ignore_ascii_case("on"))
+    wanted_by(std::env::var_os(INSIDE_ENV).is_some(), std::env::var_os(NAMESPACES_ENV).as_deref())
+}
+
+/// [`wanted`] for a process inside a package's namespaces already
+/// (`inside`) and `WARPINE_NAMESPACES`'s value: on unless `off`.
+fn wanted_by(inside: bool, setting: Option<&std::ffi::OsStr>) -> bool {
+    !inside && !setting.is_some_and(|v| v.eq_ignore_ascii_case("off"))
 }
 
 /// One host path seen inside, at the same place.
@@ -332,6 +337,17 @@ mod tests {
     /// The package's file, as given relative to the working directory,
     /// is passed absolute (the namespace has a working directory of its
     /// own); only its first appearance, not a program argument equal to it.
+    /// On by default (ADR-0169 addendum): `off` turns them off, and a
+    /// process inside makes none of its own.
+    #[test]
+    fn namespaces_are_on_unless_turned_off() {
+        use std::ffi::OsStr;
+        assert!(wanted_by(false, None));
+        assert!(wanted_by(false, Some(OsStr::new("on"))));
+        assert!(!wanted_by(false, Some(OsStr::new("OFF"))));
+        assert!(!wanted_by(true, None), "inside, none again");
+    }
+
     #[test]
     fn the_package_is_passed_by_its_absolute_path() {
         let args = ["--gdb", "1234", "APP.WAP", "APP.WAP"].map(std::ffi::OsString::from);

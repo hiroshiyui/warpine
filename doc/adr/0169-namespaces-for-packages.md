@@ -108,3 +108,11 @@ The review ADR-0167's step 1 left open is done, and the scope is set (`sandbox::
 - **The process inside goes on as its anchor's OS/2 process** (`inherit::admit_self`): its OS/2 id (`WARPINE_PID`), the slot of thread 1 (the anchor keeps a record of no threads, so the directory stays while it waits), the shared arena's and semaphores' descriptors, and a pipe for its whole exit code, which the anchor passes on to its own parent. Without a slot left for it, the package runs without namespaces. A process leaving while another's record remains no longer tries to remove the directory; the anchor, last, removes it.
 - **Departure:** a package that is the session's first process, without namespaces, cannot remove the session's directory when it ends (Landlock grants it the directory's contents, not its removal from the runtime directory): it stays empty until the next session's sweep.
 - **Tests:** `a_package_shares_memory_with_its_own_programs` (`shmem_test` as a package, with and without namespaces; the directory removed), `the_user_profile_table_is_kept_beside_the_session`, `a_process_leaving_before_another_removes_only_its_record`.
+
+## Addendum (2026-12-07): on by default
+
+`ci/check_desktop.sh` passed every check on a real desktop (Wayland, PulseAudio on PipeWire 1.6, NVIDIA; at c2b86c5c), its `pkg-audio` and `pkg-local` among them: a package in its namespaces plays sound with the `sound` grant and draws on a display of its own as without them, with no refusal but NVIDIA's own (its device files' modes and `nvidia-modprobe`, which a user namespace refuses and it does not need).
+
+- **The default:** `namespace::wanted` is on unless `WARPINE_NAMESPACES=off` (decision 6's switch); `WARPINE_SANDBOX=off`, which leaves a program unconfined, leaves a package without namespaces too, and so does `--gdb` as before. Where they cannot be made, a package runs as before (decision 6).
+- **Still to check** on other desktops: X11, PulseAudio without PipeWire, Mesa's GPUs; a failure there is a `WARPINE_NAMESPACES=off` away.
+- **Tests:** `namespaces_are_on_unless_turned_off`; the integration tests running packages now run them in namespaces where the host allows them, and CI requires them (`WARPINE_REQUIRE_NAMESPACES=1`).

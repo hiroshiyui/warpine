@@ -1145,8 +1145,8 @@ fn a_package_signals_only_processes_in_its_domain() {
     }
 }
 
-/// proc_test as a package in namespaces of its own (ADR-0169, step 1,
-/// `WARPINE_NAMESPACES=on`): its read grant C:\\DOCS is there, a folder of
+/// proc_test as a package in namespaces of its own (ADR-0169, step 1;
+/// the default, asked for here by `WARPINE_NAMESPACES=on`): its read grant C:\\DOCS is there, a folder of
 /// drive C beside it is not (ERROR_FILE_NOT_FOUND, where without
 /// namespaces Landlock still lets it be seen), and its exit code passes
 /// out through the process outside. Where namespaces cannot be made (a
