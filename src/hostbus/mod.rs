@@ -397,6 +397,7 @@ mod tests {
 
     #[test]
     fn images_are_bounded() {
+        assert_eq!(MAX_IMAGE_SIDE, crate::desktop::proto::MAX_NOTE_IMAGE_SIDE, "the desktop protocol carries them whole");
         assert!(Image::new(MAX_IMAGE_SIDE, 1, vec![0; MAX_IMAGE_SIDE as usize * 4]).is_some());
         assert!(Image::new(MAX_IMAGE_SIDE + 1, 1, vec![0; (MAX_IMAGE_SIDE as usize + 1) * 4]).is_none());
         assert!(Image::new(0, 1, Vec::new()).is_none());

@@ -298,6 +298,7 @@ impl super::Loader {
         let target = notifier::Target::from_env();
         if target == notifier::Target::Desktop { return ERROR_NOT_SUPPORTED; }
         let rc = if let Some(link) = self.shared.desktop_link.get() {
+            let image = image.map(|i| crate::desktop::proto::NoteImage { width: i.width, height: i.height, rgba: i.rgba });
             link.host_notify(summary, body, image).unwrap_or(ERROR_NOT_SUPPORTED)
         } else if crate::desktop::client::server_wanted() {
             ERROR_NOT_SUPPORTED

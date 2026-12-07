@@ -146,6 +146,20 @@ pub enum Pointer {
     Image { width: u32, height: u32, hot_x: i32, hot_y: i32, rgba: Vec<u8> },
 }
 
+/// A notification's image for the host (ADR-0171 addendum): RGBA rows
+/// top down, each side 1 to [`MAX_NOTE_IMAGE_SIDE`], `rgba` exactly its
+/// pixels (checked when read).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct NoteImage {
+    pub width: u32,
+    pub height: u32,
+    pub rgba: Vec<u8>,
+}
+
+/// The largest side of a notification's image: a pointer image's
+/// (`hostbus::MAX_IMAGE_SIDE` is the same).
+pub const MAX_NOTE_IMAGE_SIDE: u32 = MAX_POINTER_SIDE;
+
 /// A call on a window of another program (ADR-0052 phase B), made by the
 /// caller's API thread and answered by the program the window belongs to.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -235,7 +249,7 @@ pub enum WinCall {
     /// Show a notification on the host's desktop, at [`SERVER_ADDRESS`]:
     /// answered with `Value`, an OS/2 return code (`NO_ERROR` when the
     /// host showed it). Each text at most [`MAX_NOTIFICATION_TEXT`] bytes.
-    HostNotify { summary: String, body: String, image: Option<crate::hostbus::Image> },
+    HostNotify { summary: String, body: String, image: Option<NoteImage> },
 }
 
 /// A switch-list entry (`SWCNTRL`) as the session keeps it: the title as
@@ -695,10 +709,10 @@ impl<'a> Reader<'a> {
                     0 => None,
                     1 => {
                         let (width, height) = (self.u32()?, self.u32()?);
-                        let fits = |n: u32| (1..=crate::hostbus::MAX_IMAGE_SIDE).contains(&n);
+                        let fits = |n: u32| (1..=MAX_NOTE_IMAGE_SIDE).contains(&n);
                         if !fits(width) || !fits(height) { return Err(DecodeError::BadValue); }
                         let rgba = self.take(width as usize * height as usize * 4)?.to_vec();
-                        Some(crate::hostbus::Image::new(width, height, rgba).ok_or(DecodeError::BadValue)?)
+                        Some(NoteImage { width, height, rgba })
                     }
                     _ => return Err(DecodeError::BadValue),
                 },
@@ -1123,7 +1137,7 @@ mod tests {
             ClientMsg::Call { id: 31, hwnd: SERVER_ADDRESS, call: WinCall::StrName { handle: 3 } },
             ClientMsg::Call { id: 32, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "Größe".into(), body: "<b>&</b>".into(), image: None } },
             ClientMsg::Call { id: 33, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
-                image: crate::hostbus::Image::new(2, 3, (0..24).collect()) } },
+                image: Some(NoteImage { width: 2, height: 3, rgba: (0..24).collect() }) } },
             ClientMsg::Answer { id: 7, reply: WinReply::Failed },
             ClientMsg::Answer { id: 8, reply: WinReply::Value(9) },
             ClientMsg::SysColors { options: 0, pairs: vec![(1, 0x40_5060), (-3, 0x00FF_FFFF)] },
@@ -1221,10 +1235,10 @@ mod tests {
         // A notification's image (ADR-0171 addendum): too wide, a flag
         // other than 0 / 1, fewer bytes than its pixels.
         let note = ClientMsg::Call { id: 1, hwnd: SERVER_ADDRESS, call: WinCall::HostNotify { summary: "s".into(), body: String::new(),
-            image: crate::hostbus::Image::new(2, 1, vec![1; 8]) } }.encode();
+            image: Some(NoteImage { width: 2, height: 1, rgba: vec![1; 8] }) } }.encode();
         let at = note.len() - 8 - 8; // the width, before the height and the pixels
         let mut wide = note.clone();
-        wide[at..at + 4].copy_from_slice(&(crate::hostbus::MAX_IMAGE_SIDE + 1).to_le_bytes());
+        wide[at..at + 4].copy_from_slice(&(MAX_NOTE_IMAGE_SIDE + 1).to_le_bytes());
         assert_eq!(ClientMsg::decode(&wide), Err(DecodeError::BadValue));
         let mut flag = note.clone();
         flag[at - 1] = 2;

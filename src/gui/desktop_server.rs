@@ -858,7 +858,7 @@ impl Server {
     /// waits on the host's bus; `Err` with the return code when it is
     /// refused at once (the session's limit).
     fn host_notify(&mut self, slot: u32, id: u32, summary: String, body: String,
-                   image: Option<crate::hostbus::Image>) -> Result<(), u32> {
+                   image: Option<crate::desktop::proto::NoteImage>) -> Result<(), u32> {
         use crate::hostbus::notifier::{HostNotifications, Notifier};
         if self.notifier.is_none() {
             let (tx, wake) = (self.tx.clone(), self.wake.clone());
@@ -875,6 +875,8 @@ impl Server {
             }
         }
         let n = self.notifier.as_mut().expect("started above");
+        // Checked again as the host's image (the packet's was when read).
+        let image = image.and_then(|i| crate::hostbus::Image::new(i.width, i.height, i.rgba));
         n.submit((slot, id), summary, body, image, Instant::now())?;
         self.notifying.insert((slot, id));
         Ok(())

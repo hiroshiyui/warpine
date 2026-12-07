@@ -378,7 +378,7 @@ impl DesktopLink {
     /// (ADR-0171): its return code, `None` when the link is lost, the
     /// call refused (a confined program) or no answer came within
     /// [`HOST_NOTIFY_TIMEOUT`].
-    pub fn host_notify(&self, summary: String, body: String, image: Option<crate::hostbus::Image>) -> Option<u32> {
+    pub fn host_notify(&self, summary: String, body: String, image: Option<super::proto::NoteImage>) -> Option<u32> {
         match self.call_unchecked(super::proto::SERVER_ADDRESS, WinCall::HostNotify { summary, body, image }, HOST_NOTIFY_TIMEOUT)? {
             WinReply::Value(rc) => Some(rc),
             _ => None,
