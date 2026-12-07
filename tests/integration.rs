@@ -8166,6 +8166,28 @@ fn gui_pm_presparam_test_checks_presentation_parameters_and_painting() {
     assert_sample_checks_pass("samples/pm_presparam_test/pm_presparam_test.exe", "pm_presparam_test", 56);
 }
 
+/// pm_ctlpp_test: a slider's ribbon strip and button arrows and a value
+/// set's item borders and selection box in their presentation parameters
+/// (the PM Guide's tables), counted in a screen dump.
+#[test]
+fn gui_pm_ctlpp_test_colours_a_slider_and_a_value_set() {
+    let sample = "samples/pm_ctlpp_test/pm_ctlpp_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let dump = dir.path().join("ctl.ppm");
+    let script = dir.path().join("session.script");
+    std::fs::write(&script, format!("2000 dump {}\n2200 quit\n", dump.display())).unwrap();
+    let out = run_gui_script(sample, &script, true);
+    assert!(!out.contains("FAIL") && out.contains("pm_ctlpp_test: done 5/5"), "{out}");
+    let desktop = parse_ppm(&std::fs::read(&dump).expect("the screen dump"));
+    let count = |rgb: u32| (0..desktop.1).flat_map(|y| (0..desktop.0).map(move |x| (x, y)))
+        .filter(|&(x, y)| gui_pixel(&desktop, x, y) == rgb).count();
+    assert!(count(0x00C000) > 800, "the ribbon: {} green pels", count(0x00C000));
+    assert!(count(0xFF0000) > 6, "the arrows: {} red pels", count(0xFF0000));
+    assert!(count(0x0000FF) > 1000, "the borders: {} blue pels", count(0x0000FF));
+    assert!(count(0xFF00FF) > 200, "the selection: {} magenta pels", count(0xFF00FF));
+}
+
 /// pm_chrome_font_test: a title bar's and a menu bar's PP_FONTNAMESIZE
 /// (the menu's items laid out in its font) and a WinPopupMenu menu in its
 /// own PP_MENUBACKGROUNDCOLOR, counted in a screen dump while it is open.

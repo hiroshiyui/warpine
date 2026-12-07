@@ -580,6 +580,8 @@ typedef struct _MB2INFO {
 #define PP_MENUDISABLEDBGNDCOLOR  0x0029
 #define PP_MENUDISABLEDBGNDCOLORINDEX 0x002A
 #define PP_BUTTONBACKGROUNDCOLOR  0x003A
+#define PP_BORDER2DARKCOLOR       0x0037
+#define PP_ARROWCOLOR             0x003D
 #define PP_USER                   0x8000
 
 /* Buttons */

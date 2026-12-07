@@ -147,7 +147,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
   - [ ] Title and menu bars growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' heights); pop-up menus' fonts.
-  - [ ] Parameters for sliders and value sets.
+  - [ ] Sliders' and value sets' 3D edges in `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR`, light tick marks (`PP_BORDER2LIGHTCOLOR`), the buttons' edges (`PP_BUTTONBORDER*`); circular sliders' parameters.
   - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
   - [ ] Row heights following `PP_FONTNAMESIZE` in containers.
   - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.

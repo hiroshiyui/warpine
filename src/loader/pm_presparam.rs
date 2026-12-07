@@ -53,6 +53,10 @@ pub const PP_DISABLEDBACKGROUNDCOLORINDEX: u32 = 12;
 pub const PP_BORDERCOLOR: u32 = 13;
 pub const PP_FONTNAMESIZE: u32 = 15;
 pub const PP_BUTTONBACKGROUNDCOLOR: u32 = 58;
+/// A slider's dark tick marks (`PP_BORDER2DARKCOLOR`) and arrows
+/// (`PP_ARROWCOLOR`), after the PM Guide's slider table.
+pub const PP_BORDER2DARKCOLOR: u32 = 55;
+pub const PP_ARROWCOLOR: u32 = 61;
 /// A frame's title bar: its colours when active and inactive, its text's.
 pub const PP_ACTIVECOLOR: u32 = 18;
 pub const PP_INACTIVECOLOR: u32 = 20;
@@ -318,6 +322,11 @@ impl WindowManager {
         let flags = QPF_ID2COLORINDEX | if own_only { QPF_NOINHERIT } else { 0 };
         let (_, v) = self.query_pres_param(hwnd, rgb_id, index_attr(rgb_id).unwrap_or(0), flags)?;
         le_u32(&v).map(|rgb| rgb & 0x00FF_FFFF)
+    }
+
+    /// `hwnd`'s colour for attribute `rgb_id` (inherited), else `default`.
+    pub fn pres_color_or(&self, hwnd: u32, rgb_id: u32, default: u32) -> u32 {
+        self.pres_color(hwnd, rgb_id, false).unwrap_or(default)
     }
 
     /// The underscore and strikeout of `hwnd`'s `PP_FONTNAMESIZE`, inherited.

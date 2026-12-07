@@ -848,7 +848,10 @@ impl Loader {
     /// the background includes the scale, detents and buttons.
     pub(super) fn paint_slider_part(&self, p: &Painter, hwnd: u32, (x, y, _, _): (i32, i32, i32, i32), part: u32) {
         let Some((style, cx, cy, s)) = self.slider_info(hwnd) else { return };
-        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd;
+        let (focused, colors) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.focus_hwnd == hwnd, SliderColors::of(&wm, hwnd))
+        };
         let g = Geometry::new(&s, style, cx, cy);
         // A rectangle of the slider, as inclusive corners in the surface.
         let fill = |(rx, ry, w, h): (i32, i32, i32, i32), color: u32| if w > 0 && h > 0 {
@@ -860,7 +863,7 @@ impl Loader {
         match part {
             SDA_BACKGROUND => {
                 fill((0, 0, cx, cy), self.control_background(hwnd));
-                self.paint_slider_decorations(p, (x, y), &s, &g, style);
+                self.paint_slider_decorations(p, hwnd, (x, y), &s, &g, style);
             }
             SDA_SLIDERSHAFT => {
                 let r = g.rect(g.shaft_t, g.shaft_len, g.shaft_c, g.shaft_b);
@@ -869,7 +872,7 @@ impl Loader {
             SDA_RIBBONSTRIP if style & SLS_RIBBONSTRIP != 0 => {
                 let (t0, t1) = ribbon_span(&g, s.arm);
                 // Inside the shaft's outline.
-                fill(g.rect(t0 + 1, t1 - t0 - 2, g.shaft_c + 1, g.shaft_b - 2), RIBBON_COLOR);
+                fill(g.rect(t0 + 1, t1 - t0 - 2, g.shaft_c + 1, g.shaft_b - 2), colors.ribbon);
             }
             SDA_SLIDERARM => {
                 let (t, c) = g.arm_at(s.arm);
@@ -877,7 +880,7 @@ impl Loader {
                 boxed(g.rect(t, g.arm_len, c, g.arm_b), face);
                 if focused {
                     let (mt, mc) = (t + (g.arm_len - FOCUS_MARK) / 2, g.mid_c - FOCUS_MARK / 2);
-                    fill(g.rect(mt, FOCUS_MARK, mc, FOCUS_MARK), CONTROL_TEXT_COLOR);
+                    fill(g.rect(mt, FOCUS_MARK, mc, FOCUS_MARK), colors.focus);
                 }
             }
             _ => {}
@@ -886,18 +889,20 @@ impl Loader {
 
     /// The parts drawn with the background: ticks and texts of the primary
     /// scale, detent marks and the buttons.
-    fn paint_slider_decorations(&self, p: &Painter, (x, y): (i32, i32), s: &SliderState,
+    #[allow(clippy::too_many_arguments)]
+    fn paint_slider_decorations(&self, p: &Painter, hwnd: u32, (x, y): (i32, i32), s: &SliderState,
                                 g: &Geometry, style: u32) {
         let fill = |(rx, ry, w, h): (i32, i32, i32, i32), color: u32| if w > 0 && h > 0 {
             p.fill((x + rx, y + ry, x + rx + w - 1, y + ry + h - 1), color);
         };
+        let colors = SliderColors::of(&self.shared.window_mgr.lock_or_recover(), hwnd);
         let (base, sign) = g.tick_base();
         for i in 0..g.increments {
             let mt = g.mark_t(g.increment_px(i));
             let len = s.ticks.get(i as usize).copied().unwrap_or(0) as i32;
             if len > 0 {
                 let c0 = if sign > 0 { base } else { base - len + 1 };
-                fill(g.rect(mt, 1, c0, len), CONTROL_TEXT_COLOR);
+                fill(g.rect(mt, 1, c0, len), colors.ticks);
             }
             let Some(text) = s.texts.get(i as usize).filter(|t| !t.is_empty()) else { continue };
             let w = font::text_width(text, p.font());
@@ -912,15 +917,15 @@ impl Loader {
         }
         let dc = g.detent_c();
         for &(_, px) in &s.detents {
-            fill(g.rect(g.mark_t(px) - 1, 3, dc, DETENT_MARK_LEN), CONTROL_BORDER_COLOR);
+            fill(g.rect(g.mark_t(px) - 1, 3, dc, DETENT_MARK_LEN), colors.detents);
         }
         let held = s.held;
-        let glyph = if style & WS_DISABLED != 0 { p.disabled_fg } else { CONTROL_TEXT_COLOR };
+        let glyph = if style & WS_DISABLED != 0 { p.disabled_fg } else { colors.arrow };
         for dir in [Dir::Low, Dir::High] {
             let Some((t, c)) = g.button(dir) else { continue };
             let pressed = held == Some(Held::Button { dir, over: true });
             let (bx, by, bw, bh) = g.rect(t, BUTTON_SIZE, c, BUTTON_SIZE);
-            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), p.face_color(), pressed);
+            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), colors.button.unwrap_or_else(|| p.face_color()), pressed);
             super::pm_scrollbar::draw_arrow(p, (x + bx, y + by, bw, bh), g.vertical,
                                             // The low button points to the low end: left / down.
                                             (dir == Dir::Low) != g.vertical, glyph);
@@ -942,7 +947,36 @@ impl Loader {
             && let Some((style, cx, cy, s)) = self.slider_info(hwnd)
         {
             let g = Geometry::new(&s, style, cx, cy);
-            self.paint_slider_decorations(&p, (rect.0, rect.1), &s, &g, style);
+            self.paint_slider_decorations(&p, hwnd, (rect.0, rect.1), &s, &g, style);
+        }
+    }
+}
+
+/// A slider's colours from presentation parameters (inherited), after the
+/// PM Guide's slider table, over Warpine's defaults: the dark tick marks
+/// (`PP_BORDER2DARKCOLOR`), the detents (`PP_FOREGROUNDCOLOR`, which also
+/// draws the scale's text), the ribbon strip (`PP_HILITEBACKGROUNDCOLOR`),
+/// the arm's focus mark (`PP_BORDERCOLOR`), the buttons' face
+/// (`PP_BUTTONBACKGROUNDCOLOR`) and their arrows (`PP_ARROWCOLOR`).
+struct SliderColors {
+    ticks: u32,
+    detents: u32,
+    ribbon: u32,
+    focus: u32,
+    button: Option<u32>,
+    arrow: u32,
+}
+
+impl SliderColors {
+    fn of(wm: &WindowManager, hwnd: u32) -> SliderColors {
+        use super::pm_presparam::*;
+        SliderColors {
+            ticks: wm.pres_color_or(hwnd, PP_BORDER2DARKCOLOR, CONTROL_TEXT_COLOR),
+            detents: wm.pres_color_or(hwnd, PP_FOREGROUNDCOLOR, CONTROL_BORDER_COLOR),
+            ribbon: wm.pres_color_or(hwnd, PP_HILITEBACKGROUNDCOLOR, RIBBON_COLOR),
+            focus: wm.pres_color_or(hwnd, PP_BORDERCOLOR, CONTROL_TEXT_COLOR),
+            button: wm.pres_color(hwnd, PP_BUTTONBACKGROUNDCOLOR, false),
+            arrow: wm.pres_color_or(hwnd, PP_ARROWCOLOR, CONTROL_TEXT_COLOR),
         }
     }
 }
@@ -1354,6 +1388,29 @@ mod tests {
         assert_eq!(pel(sx + g.shaft_t + 10, sy + g.mid_c), RIBBON_COLOR, "ribbon from home");
         assert_eq!(pel(sx + g.arm_t(60) + g.arm_len + 10, sy + g.mid_c), CONTROL_FIELD_COLOR, "shaft past the arm");
         assert_eq!(pel(sx + g.arm_t(60) + 2, sy + g.mid_c + 8), CONTROL_FACE_COLOR, "the arm");
+    }
+
+    /// The ribbon strip in PP_HILITEBACKGROUNDCOLOR and the buttons' face
+    /// in PP_BUTTONBACKGROUNDCOLOR (the PM Guide's slider table).
+    #[test]
+    fn presentation_parameters_colour_the_ribbon() {
+        use super::super::pm_presparam::{PP_ARROWCOLOR, PP_HILITEBACKGROUNDCOLOR};
+        let f = fixture(SLS_RIBBONSTRIP);
+        f.send(SLM_SETSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_INCREMENTVALUE), 3);
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(f.slider).unwrap();
+            w.pres_params.set(PP_HILITEBACKGROUNDCOLOR, &0x0000_C000u32.to_le_bytes());
+            w.pres_params.set(PP_ARROWCOLOR, &0x00FF_0000u32.to_le_bytes());
+        }
+        let colors = SliderColors::of(&f.loader.shared.window_mgr.lock_or_recover(), f.slider);
+        assert_eq!((colors.ribbon, colors.arrow, colors.ticks), (0x0000_C000, 0x00FF_0000, CONTROL_TEXT_COLOR));
+        let frame = f.loader.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(f.slider);
+        f.loader.shared.window_mgr.lock_or_recover().resize_surface(frame, 400, 300);
+        f.send(WM_PAINT, 0, 0);
+        let s = f.loader.shared.window_mgr.lock_or_recover().surfaces.get(&frame).unwrap().clone();
+        let g = f.geometry();
+        assert_eq!(s.lock_or_recover().pel(20 + g.shaft_t + 10, 20 + g.mid_c).unwrap(), 0x0000_C000, "the ribbon");
     }
 
     #[test]

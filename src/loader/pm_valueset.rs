@@ -572,8 +572,9 @@ impl Loader {
     pub(super) fn paint_valueset(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32)) {
         let Some((style, _, _, s)) = self.valueset_info(hwnd) else { return };
         p.fill((x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd));
+        let border = self.valueset_colors(hwnd).0;
         if style & VS_BORDER != 0 {
-            p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx - 1, y2: y + cy - 1, color: CONTROL_BORDER_COLOR,
+            p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx - 1, y2: y + cy - 1, color: border,
                                fill: false, mix: Mix::Overpaint });
         }
         if style & VS_OWNERDRAW != 0 {
@@ -610,6 +611,7 @@ impl Loader {
         }
         let (ix, iy) = (x + ix, y + iy);
         let bg = self.control_background(hwnd);
+        let (border, selection) = self.valueset_colors(hwnd);
         p.fill((ix - EMPHASIS, iy - EMPHASIS, ix + iw + EMPHASIS - 1, iy + ih + EMPHASIS - 1), bg);
         let disabled = item.attr & VIA_DISABLED != 0;
         if item.attr & VIA_OWNERDRAW != 0 && owner {
@@ -625,7 +627,7 @@ impl Loader {
             }
         };
         if style & VS_ITEMBORDER != 0 {
-            outline(1, CONTROL_BORDER_COLOR, crate::gui::surface::SOLID_LINE);
+            outline(1, border, crate::gui::surface::SOLID_LINE);
         }
         if disabled && item.kind() != VIA_TEXT {
             // Unavailable-state emphasis: every other pel in the background,
@@ -638,12 +640,22 @@ impl Loader {
         }
         if s.selected == at {
             for i in 1..=SELECT_BOX_W {
-                outline(i + 1, CONTROL_TEXT_COLOR, crate::gui::surface::SOLID_LINE);
+                outline(i + 1, selection, crate::gui::surface::SOLID_LINE);
             }
         }
         if s.cursor == at && self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd {
             outline(EMPHASIS, CONTROL_TEXT_COLOR, DOTTED);
         }
+    }
+
+    /// Value set `hwnd`'s border colour (`PP_BORDERCOLOR`: the control's
+    /// and its items' borders) and selection box (`PP_HILITEBACKGROUNDCOLOR`,
+    /// the PM Guide's "default border"), inherited, over Warpine's defaults.
+    fn valueset_colors(&self, hwnd: u32) -> (u32, u32) {
+        use super::pm_presparam::{PP_BORDERCOLOR, PP_HILITEBACKGROUNDCOLOR};
+        let wm = self.shared.window_mgr.lock_or_recover();
+        (wm.pres_color_or(hwnd, PP_BORDERCOLOR, CONTROL_BORDER_COLOR),
+         wm.pres_color_or(hwnd, PP_HILITEBACKGROUNDCOLOR, CONTROL_TEXT_COLOR))
     }
 
     /// The contents of `item` in the rectangle `(x, y, w, h)` of the surface.
@@ -1093,6 +1105,31 @@ mod tests {
         // The disabled item is half background.
         let (a, b) = (pel(10 + 170, 10 + 20), pel(10 + 171, 10 + 20));
         assert!(a != b && (a == 0x00AB_CDEF || b == 0x00AB_CDEF));
+    }
+
+    /// PP_BORDERCOLOR draws the item borders and PP_HILITEBACKGROUNDCOLOR
+    /// the selection box (the PM Guide's value set table).
+    #[test]
+    fn presentation_parameters_colour_the_borders_and_the_selection() {
+        use super::super::pm_presparam::{PP_BORDERCOLOR, PP_HILITEBACKGROUNDCOLOR};
+        let f = fixture(VS_RGB | VS_ITEMBORDER);
+        f.send(VM_SETITEM, rc((1, 1)), 0x0012_3456);
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(f.vs).unwrap();
+            w.pres_params.set(PP_BORDERCOLOR, &0x00FF_0000u32.to_le_bytes());
+            w.pres_params.set(PP_HILITEBACKGROUNDCOLOR, &0x0000_C000u32.to_le_bytes());
+        }
+        let frame = f.loader.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(f.vs);
+        f.loader.shared.window_mgr.lock_or_recover().resize_surface(frame, 400, 300);
+        f.send(WM_PAINT, 0, 0);
+        let pel = |x: i32, y: i32| {
+            let s = f.loader.shared.window_mgr.lock_or_recover().surfaces.get(&frame).unwrap().clone();
+            let s = s.lock_or_recover();
+            s.pel(x, y).unwrap()
+        };
+        assert_eq!(pel(10 + EMPHASIS - 2, 10 + 70), 0x0000_C000, "the selection box");
+        assert_eq!(pel(10 + EMPHASIS - 1, 10 + 70), 0x00FF_0000, "the item border");
     }
 
     #[test]
