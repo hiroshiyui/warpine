@@ -37,3 +37,11 @@ ADR-0023 stops a thread that runs guest code. A thread blocked inside an API cal
   
   These are listed in `doc/TODOs.md`.
 - A new blocking call must check `interrupted()` and pick one of the two outcomes; a new semaphore-like wait must be reachable from `wake_all`.
+
+## Addendum (2026-12-08): writes to host pipes, FIFOs and devices
+
+**Context.** A `DosWrite` to a full anonymous pipe (or the console's output when the host's standard output is a pipe whose reader stopped reading) was a blocking `write`: neither a signal nor `DosKillThread` nor the process's end reached the thread, so a killed writer never ended and `DosWaitThread` on it never returned.
+
+**Decision.** `Loader::write_fd_steps` writes in chunks of at most `PIPE_BUF` bytes, each after `poll(POLLOUT)` waits of at most 100 ms that look at `stop_or_restart` / `interrupted`. Nothing written yet: the call is made again (the second outcome above). Some bytes written: an anonymous pipe's `DosWrite` returns with that count (a short write, which `cbActual` reports); the console's output goes on to its end unless the process ends, since its bytes become UTF-8 on the way and a count of the program's bytes could not be given. A FIFO or device the host put in a drive still blocks in its open, reads and writes (the drive's I/O runs in the backend, which knows nothing of signals; `file_thread_test` reads such a FIFO on purpose, ADR-0168): `doc/TODOs.md`.
+
+**Warpine's choices (unverified):** the short write on a signal. Tests: `interrupt.rs` `a_signal_stops_a_write_to_a_full_pipe`, `samples/pipe_block_test` (8 checks: a killed writer ends, a writer whose reader closes gets `ERROR_BROKEN_PIPE`).

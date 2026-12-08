@@ -539,26 +539,42 @@ impl super::Loader {
                     self.shared.console_mgr.lock_or_recover().write_tty(data, cp);
                     return Ok(data.len() as u32);
                 }
-                // The bytes go to the host pipe or file as they are; the VIO
-                // screen still follows them.
-                self.shared.console_mgr.lock_or_recover().track_tty(data, cp);
-                crate::api::doscalls::dos_write(stream, data, cp).map_err(|kind| match kind {
-                    std::io::ErrorKind::BrokenPipe => ERROR_BROKEN_PIPE,
-                    std::io::ErrorKind::InvalidInput => ERROR_INVALID_HANDLE,
-                    _ => ERROR_ACCESS_DENIED,
-                })
+                // The bytes go to the host pipe or file as they are, as
+                // UTF-8; the VIO screen still follows them. Written in steps
+                // a signal or the process end can stop (a full pipe whose
+                // reader stopped reading would hold the thread for ever).
+                if stream != 1 && stream != 2 { return Err(ERROR_INVALID_HANDLE); }
+                let out = crate::api::doscalls::utf8_of(data, cp);
+                // What std's buffered stdout holds goes first.
+                use std::io::Write;
+                let _ = std::io::stdout().flush();
+                match self.write_fd_steps(stream as std::os::fd::RawFd, out.as_bytes(), false) {
+                    Ok(_) => {
+                        self.shared.console_mgr.lock_or_recover().track_tty(data, cp);
+                        Ok(data.len() as u32)
+                    }
+                    Err(None) => Err(ERROR_INTERRUPT),
+                    Err(Some(libc::EPIPE)) => Err(ERROR_BROKEN_PIPE),
+                    Err(Some(_)) => Err(ERROR_ACCESS_DENIED),
+                }
             }
             Some(HandleTarget::Pipe) => {
                 if let Some((end, fh_state)) = self.np_end(fd) {
                     return self.np_write(&end, fh_state, data);
                 }
-                // Written without the table's lock: a full pipe blocks
-                // until its reader (maybe another thread) takes data.
+                // Written without the table's lock: a full pipe waits
+                // until its reader (maybe another thread) takes data, in
+                // steps a signal or the process end can stop; after some
+                // bytes a signal ends the write short (DosWrite's
+                // cbActual says how much went).
                 let file = self.shared.handle_mgr.lock_or_recover().host_file(fd).ok_or(ERROR_INVALID_HANDLE)?;
-                (&*file).write_all(data).map(|()| data.len() as u32).map_err(|e| match e.kind() {
-                    std::io::ErrorKind::BrokenPipe => ERROR_BROKEN_PIPE,
-                    _ => ERROR_ACCESS_DENIED,
-                })
+                use std::os::fd::AsRawFd;
+                match self.write_fd_steps(file.as_raw_fd(), data, true) {
+                    Ok(n) => Ok(n as u32),
+                    Err(None) => Err(ERROR_INTERRUPT),
+                    Err(Some(libc::EPIPE)) => Err(ERROR_BROKEN_PIPE),
+                    Err(Some(_)) => Err(ERROR_ACCESS_DENIED),
+                }
             }
             Some(HandleTarget::File) => {
                 // Without the drive manager's lock (ADR-0168).
@@ -1315,6 +1331,48 @@ impl super::Loader {
                 return false;
             }
         }
+    }
+
+    /// Write `data` to host descriptor `fd` (a pipe, a FIFO, a terminal) in
+    /// steps a signal or the process end can stop: each chunk of at most
+    /// `PIPE_BUF` bytes waits for room with `poll` in steps of 100 ms
+    /// (a blocking `write` to a full pipe would hold the thread until its
+    /// reader takes data, for ever if it never does). Interrupted before a
+    /// byte is written, the call gives up to be made again
+    /// (`stop_or_restart`, `Err(None)`); after some bytes, it returns how
+    /// many when `short` allows a short write, else it goes on unless the
+    /// process ends. `Err(Some(errno))` for a write the host refused.
+    pub(crate) fn write_fd_steps(&self, fd: std::os::fd::RawFd, data: &[u8], short: bool)
+        -> Result<usize, Option<i32>> {
+        const WRITE_POLL_MS: i32 = 100;
+        let mut done = 0;
+        while done < data.len() {
+            let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
+            // SAFETY: `p` is one valid pollfd for the duration of the call.
+            let n = unsafe { libc::poll(&mut p, 1, WRITE_POLL_MS) };
+            let eintr = n < 0 && std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted;
+            if n == 0 || eintr {
+                if done == 0 {
+                    if self.stop_or_restart() { return Err(None); }
+                } else if self.shutting_down() || (short && self.interrupted()) {
+                    return Ok(done);
+                }
+                continue;
+            }
+            let chunk = &data[done..(done + libc::PIPE_BUF).min(data.len())];
+            // SAFETY: writes at most `chunk.len()` bytes from a buffer of
+            // that size owned here; no guest memory is involved.
+            let r = unsafe { libc::write(fd, chunk.as_ptr() as *const libc::c_void, chunk.len()) };
+            if r > 0 {
+                done += r as usize;
+                continue;
+            }
+            let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if err == libc::EINTR || err == libc::EAGAIN { continue; }
+            // Some bytes went before the reader went away: those count.
+            return if done > 0 { Ok(done) } else { Err(Some(err)) };
+        }
+        Ok(done)
     }
 
     pub fn dos_sleep(&self, msec: u32) -> u32 {

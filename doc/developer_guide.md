@@ -1178,6 +1178,7 @@ A signal or termination for thread 1 and `DosKillThread` for any thread interrup
 
 - `ERROR_INTERRUPT` (calls whose reference lists it): `DosSleep`, `DosWaitEventSem` / `DosRequestMutexSem` (`wait_sem`), `DosWaitMuxWaitSem`, `DosWaitThread` (`Threads::wait_for` now calls its stop test without the table locked), `DosWaitChild` (both actions; a `DCWA_PROCESS` wait keeps the child in the table and polls it, so `DosKillProcess` reaches it meanwhile), `DosConnectNPipe`, `DosWaitNPipe`. The signal is delivered as the call returns; a handler that continues sees the error.
 - Made again (`interrupt_restart` / `stop_or_restart`): the call gives up, `end_call` reports it and `vcpu_loop` drops the result and `continue`s with the guest still at the API thunk and the call's stack, so the signal is delivered "at" the call and a continuing handler makes it again. Only for calls that changed nothing before blocking: `KbdCharIn`, `KbdStringIn` with nothing typed yet (a partly typed line is returned), `DosRead` of the console (SDL queue and terminal), of an anonymous pipe (`wait_host_readable` polls before the read) and of a named pipe, `DosReadQueue`, `MouReadEventQue`, `WinGetMsg` / `WinPeekMsg` waiting (`next_message`).
+- Anonymous-pipe writes and the console's output to a host pipe (ADR-0035 addendum), in `Loader::write_fd_steps`: each chunk of at most `PIPE_BUF` bytes waits for room with `poll(POLLOUT)` in steps of 100 ms; nothing written yet, the call is made again; after some bytes an anonymous pipe's write returns short with what went, the console's goes on unless the process ends (its bytes are converted to UTF-8, so a count of the program's bytes could not be given).
 - Named-pipe writes (ADR-0093), in `npipe::Conn::send_frame_or_interrupt`:
   - **Nothing written yet:** the write is made again, as above.
   - **Cut in the middle of a frame:** the frame's rest goes into the connection's tail (`tx: Mutex<Vec<u8>>`, the send lock), and the call returns with the frame counted as written. `flush_tail_in_background` starts one `os2-npipe-tail` thread per connection, which sends the tail while draining what the peer sends. Every write sends the tail before its own frame, so frames stay whole and in order.
@@ -2305,7 +2306,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3140: 2980 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3141: 2981 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2670,7 +2671,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3140 unit tests (2980 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 340 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3141 unit tests (2981 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 341 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

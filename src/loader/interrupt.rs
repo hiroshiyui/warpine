@@ -199,5 +199,47 @@ mod tests {
         assert!(end_call());
     }
 
+    /// A write to a full host pipe waits in steps a signal stops: with
+    /// nothing written the call gives up to be made again; after a chunk
+    /// went, an anonymous pipe's write ends short with what went.
+    #[test]
+    fn a_signal_stops_a_write_to_a_full_pipe() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let loader = Loader::new_mock();
+        let (mut r, w) = std::io::pipe().unwrap();
+        let wfd = w.as_raw_fd();
+        // Fill it: non-blocking for the moment.
+        // SAFETY: fcntl on a descriptor owned by this test.
+        let fl = unsafe { libc::fcntl(wfd, libc::F_GETFL) };
+        unsafe { libc::fcntl(wfd, libc::F_SETFL, fl | libc::O_NONBLOCK) };
+        let block = [7u8; 4096];
+        let mut filled = 0;
+        // SAFETY: writes from a buffer owned here.
+        while unsafe { libc::write(wfd, block.as_ptr() as *const libc::c_void, block.len()) } > 0 { filled += 1; }
+        unsafe { libc::fcntl(wfd, libc::F_SETFL, fl) };
+        assert!(filled > 0);
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        begin_call(MAIN_TID, true);
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        let data = vec![1u8; 3 * 4096];
+        assert_eq!(loader.write_fd_steps(wfd, &data, true), Err(None), "nothing went: made again");
+        assert!(end_call());
+        // Room for one chunk: it goes, then the signal ends the write short.
+        let mut buf = vec![0u8; 4096];
+        r.read_exact(&mut buf).unwrap();
+        // A fresh process: the first signal is held until acknowledged.
+        let loader = Loader::new_mock();
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        begin_call(MAIN_TID, true);
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        // The first chunk goes before the first wait finds the pipe full.
+        assert_eq!(loader.write_fd_steps(wfd, &data, true), Ok(4096));
+        assert!(!end_call(), "not made again: it wrote");
+        // A reader gone: a broken pipe.
+        drop(r);
+        assert_eq!(loader.write_fd_steps(wfd, &data, true), Err(Some(libc::EPIPE)));
+    }
+
     const MAIN_VCPU_FOR_TEST: u32 = super::super::threads::MAIN_VCPU_ID;
 }
