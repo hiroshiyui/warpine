@@ -6362,7 +6362,7 @@ fn gui_pm_track_test_tracks_with_the_pointer_and_the_keyboard() {
 /// — checked by the guest itself.
 #[test]
 fn gui_pm_winutil_test_checks_the_tier_one_pm_calls() {
-    assert_sample_checks_pass("samples/pm_winutil_test/pm_winutil_test.exe", "pm_winutil_test", 96);
+    assert_sample_checks_pass("samples/pm_winutil_test/pm_winutil_test.exe", "pm_winutil_test", 97);
 }
 
 /// pm_paint_test: update rectangles (WinInvalidateRect / WinValidateRect /

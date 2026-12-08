@@ -1205,7 +1205,7 @@ How they behave:
 - **`WinGetDlgMsg`** returns FALSE once the dialog is dismissed.
 - **The clipboard's viewer** is posted `WM_DRAWCLIPBOARD` when the clipboard is closed after a change. Emptying posts `WM_DESTROYCLIPBOARD` to the owner and ends the ownership.
 - **Pointers** are made from a mask bitmap twice their height: AND above, XOR below, white pels as 1 bits.
-- **`WinGetErrorInfo`** returns an `ERRINFO` in the Warp 4.5 Toolkit's layout (ULONG fields), with one message; `WinFreeErrorInfo` frees it.
+- **`WinGetErrorInfo`** returns NULL when the thread has no error, else takes the error (as `WinGetLastError` does) and returns an `ERRINFO` in the Warp 4.5 Toolkit's layout (ULONG fields) in one private block: one level of detail, its 16-bit offset pointing to the first-level message in the PM Reference's form `xxxnnnns` — Warpine's product identifier `WRP`, the `PMERR_*` code in four hex digits and the severity letter (`W`, `E`, `S`, `U`), e.g. `WRP1001E` (Warpine's own text and numbering: IBM's messages are not public); no binary data (`offBinaryData` 0). `WinFreeErrorInfo` frees a block given to the calling thread (TRUE) and returns FALSE for any other pointer or another thread's block.
 - **`WinFillRect`'s colour** follows the presentation space's colour table, so RGB after `GpiCreateLogColorTable(LCOLF_RGB)`.
 - **Not here:** `WinTrackRect` / `WinShowTrackRect`, and `WinGetErasePS` / `WinReleaseErasePS` / `WinMsgSemWait` / `WinMsgMuxSemWait` (no public prototype).
 

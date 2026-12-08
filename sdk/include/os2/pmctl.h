@@ -1477,6 +1477,7 @@ typedef HATOMTABLE HATOMTBL;
 #define MAKEINTATOM(a)       ((PCH)MAKEULONG(a, 0xFFFF))
 #define ERRORIDERROR(errid)  (LOUSHORT(errid))
 #define ERRORIDSEV(errid)    (HIUSHORT(errid))
+#define MAKEERRORID(sev, error) ((ERRORID)MAKEULONG((error), (sev)))
 #define FIELDOFFSET(type, field) ((SHORT)(ULONG)&(((type *)0)->field))
 
 ERRORID APIENTRY WinSetErrorInfo(ERRORID errorid, ULONG fsOptions, ...);

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **`WinGetErrorInfo`'s message and `WinFreeErrorInfo`'s thread**: the first-level message was `PM error 0x1001`; it now has the PM Reference's form `xxxnnnns` (`WRP1001E`: Warpine's product identifier, the `PMERR_*` code, the severity letter; the SDK gains `MAKEERRORID`). `WinFreeErrorInfo` freed a block given to any thread; it now returns FALSE for another thread's block, as the reference says. `pm_winutil_test` (97 checks).
+
 ### Added
 
 - **The container's lazy drag** (ADR-0045 addendum): a container posted `WM_PICKUP` (Alt+button 2) tells its owner `CN_PICKUP` with a `CNRDRAGINIT` (the record under the pointer, or NULL over white space), and a lazy drop on a container tells its owner `CN_DROPNOTIFY` with a `CNRLAZYDRAGINFO` (the `DRAGINFO`, the record dropped on, the container) in place of `CN_DROP`, as the PM Reference describes. `CRA_PICKED` is kept as an emphasis (not drawn). The constants and `CNRLAZYDRAGINFO` are in the SDK. `pm_cnrlazy_test` (15 checks on both desktops).

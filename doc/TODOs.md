@@ -137,7 +137,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **PM errors**
   - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] `PMERR_CANNOT_SET_FOCUS`.
-  - [ ] `WinGetErrorInfo` / `WinFreeErrorInfo`: the PM Reference describes them and `ERRINFO` ([os2tk45 pm4/361](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm4/361_L2_ERRINFO.html); `pmwin.h`): one private block holding the structure, its strings at offsets, a first-level message `xxxnnnns`, NULL when there is no error; the message texts are IBM's own (Warpine's would be its own).
 - [ ] **Hooks**
   - [ ] `MSGF_TRACK` and `HK_INPUT` in modal loops.
   - [ ] Journal and other hook types (stored, never called); hooks across processes.

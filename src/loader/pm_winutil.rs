@@ -362,14 +362,13 @@ impl super::Loader {
                 // WinGetLastError does), with one message; NULL when there is none.
                 let id = self.shared.pm_errors.take(vcpu_id);
                 if id == 0 { return Some(ApiResult::Normal(0)); }
-                ApiResult::Normal(self.error_info_block(id).unwrap_or(0))
+                ApiResult::Normal(self.error_info_block(vcpu_id, id).unwrap_or(0))
             }
             748 => {
-                // WinFreeErrorInfo(PERRINFO perrinfo) -> BOOL: only a block WinGetErrorInfo gave.
+                // WinFreeErrorInfo(PERRINFO perrinfo) -> BOOL: only a block WinGetErrorInfo gave
+                // this thread (PM Reference: FALSE for one not "for the current thread").
                 let p = read_stack(4);
-                let ours = self.shared.window_mgr.lock_or_recover().error_infos.remove(&p);
-                if ours { self.shared.mem_mgr.lock_or_recover().free(p); }
-                ApiResult::Normal(ours as u32)
+                ApiResult::Normal(self.free_error_info(vcpu_id, p) as u32)
             }
             977 => {
                 // WinSetErrorInfo(ERRORID errorcode, ULONG fsErrorInfo, ...) -> ERRORID: the
@@ -608,10 +607,12 @@ impl super::Loader {
         ApiResult::Normal(hptr)
     }
 
-    /// An ERRINFO block in new memory for error `id`: the fixed part, one
-    /// 16-bit message offset (unverified width) and the message.
-    fn error_info_block(&self, id: u32) -> Option<u32> {
-        let message = format!("PM error {:#06x}\0", id & 0xFFFF);
+    /// An ERRINFO block in new memory for error `id`, given to thread
+    /// `vcpu_id`: the fixed part, one 16-bit message offset and the
+    /// first-level message ([`error_info_message`]); no binary data
+    /// (`offBinaryData` 0, unverified).
+    fn error_info_block(&self, vcpu_id: u32, id: u32) -> Option<u32> {
+        let message = format!("{}\0", error_info_message(id));
         let offs_at = ERRINFO_SIZE;
         let msg_at = offs_at + 4;
         let size = msg_at + message.len() as u32;
@@ -622,8 +623,21 @@ impl super::Loader {
         bytes.extend_from_slice(&[0, 0]);
         bytes.extend_from_slice(message.as_bytes());
         self.guest_write_bytes(p, &bytes)?;
-        self.shared.window_mgr.lock_or_recover().error_infos.insert(p);
+        self.shared.window_mgr.lock_or_recover().error_infos.insert(p, vcpu_id);
         Some(p)
+    }
+
+    /// `WinFreeErrorInfo`: frees block `p` when WinGetErrorInfo gave it to
+    /// thread `vcpu_id`; FALSE for any other address or thread.
+    fn free_error_info(&self, vcpu_id: u32, p: u32) -> bool {
+        let ours = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            let ours = wm.error_infos.get(&p) == Some(&vcpu_id);
+            if ours { wm.error_infos.remove(&p); }
+            ours
+        };
+        if ours { self.shared.mem_mgr.lock_or_recover().free(p); }
+        ours
     }
 
     /// WinLoadLibrary: DosLoadModule into a scratch word; the handle, after
@@ -741,9 +755,56 @@ fn px_to_dlg_units(px: i32, per_char_px: i32, units_per_char: i32) -> i32 {
     saturate_i32((px as i64 * units_per_char as i64 + per_char_px as i64 / 2).div_euclid(per_char_px as i64))
 }
 
+/// The product identifier of `ERRINFO`'s first-level messages: Warpine's
+/// own (unverified; IBM's messages and identifiers are not public).
+const ERRINFO_PRODUCT: &str = "WRP";
+
+/// `ERRINFO`'s first-level message for error `id`, in the PM Reference's
+/// form `xxxnnnns`: the product identifier, a four-digit message number
+/// (the `PMERR_*` code, the error id's low word, in hex as `<pmerr.h>`
+/// writes it) and the severity letter of its high word (`W`, `E`, `S`,
+/// `U`; `E` for any other value). Warpine's own numbering (unverified).
+pub(crate) fn error_info_message(id: u32) -> String {
+    let severity = match id >> 16 {
+        SEVERITY_WARNING => 'W',
+        SEVERITY_SEVERE => 'S',
+        SEVERITY_UNRECOVERABLE => 'U',
+        _ => 'E',
+    };
+    format!("{ERRINFO_PRODUCT}{:04X}{severity}", id & 0xFFFF)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ERRINFO's first level is `xxxnnnns` (PM Reference, ERRINFO's
+    /// `offaoffszMsg`): Warpine's product id, the PMERR code, the severity.
+    #[test]
+    fn error_info_messages_follow_the_documented_form() {
+        assert_eq!(error_info_message((SEVERITY_ERROR << 16) | PMERR_INVALID_HWND), "WRP1001E");
+        assert_eq!(error_info_message((SEVERITY_WARNING << 16) | 0x1234), "WRP1234W");
+        assert_eq!(error_info_message((SEVERITY_SEVERE << 16) | 0xABCD), "WRPABCDS");
+        assert_eq!(error_info_message((SEVERITY_UNRECOVERABLE << 16) | 1), "WRP0001U");
+        assert_eq!(error_info_message(0x12345), "WRP2345E", "an unknown severity");
+    }
+
+    /// The block holds the fixed part, one offset and the message; only the
+    /// thread it was given to frees it, and only once.
+    #[test]
+    fn error_info_blocks_belong_to_their_thread() {
+        let l = super::super::Loader::new_mock();
+        let id = (SEVERITY_ERROR << 16) | PMERR_INVALID_HWND;
+        let p = l.error_info_block(1, id).unwrap();
+        let words: Vec<u32> = (0..5).map(|i| l.guest_read::<u32>(p + 4 * i).unwrap()).collect();
+        assert_eq!(&words[..4], &[ERRINFO_SIZE, id, 1, ERRINFO_SIZE]);
+        let msg_at = l.guest_read::<u16>(p + words[3]).unwrap() as u32;
+        assert_eq!(l.guest_read_bytes(p + msg_at, 9).unwrap(), b"WRP1001E\0");
+        assert!(!l.free_error_info(2, p), "another thread's block");
+        assert!(!l.free_error_info(1, p + 4), "not a block");
+        assert!(l.free_error_info(1, p));
+        assert!(!l.free_error_info(1, p), "freed already");
+    }
 
     #[test]
     fn dialog_units_convert_both_ways() {

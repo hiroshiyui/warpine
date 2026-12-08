@@ -306,11 +306,22 @@ static void error_checks( void )
     if( pe ) {
         msg = (PSZ)pe + *(PUSHORT)( (PBYTE)pe + pe->offaoffszMsg );
         check( "WinGetErrorInfo id", pe->idError == 0x12345 && pe->cDetailLevel == 1 && pe->cbFixedErrInfo == sizeof( ERRINFO32 ), TRUE );
-        check( "WinGetErrorInfo message", msg[0] != '\0', TRUE );
+        /* The documented form xxxnnnns: Warpine's product id "WRP", the
+           PMERR code, the severity letter (E for this id's high word 1). */
+        check( "WinGetErrorInfo message", strcmp( msg, "WRP2345E" ) == 0, TRUE );
         check( "WinFreeErrorInfo", WinFreeErrorInfo( (PERRINFO)pe ), TRUE );
         check( "WinFreeErrorInfo twice", WinFreeErrorInfo( (PERRINFO)pe ), FALSE );
     }
     check( "WinGetErrorInfo takes the error", WinGetLastError( hab ), 0 );
+    WinSetErrorInfo( MAKEERRORID( SEVERITY_WARNING, PMERR_INVALID_HWND ), SEI_NOPROMPT );
+    pe = (ERRINFO32 *)WinGetErrorInfo( hab );
+    if( pe ) {
+        msg = (PSZ)pe + *(PUSHORT)( (PBYTE)pe + pe->offaoffszMsg );
+        check( "WinGetErrorInfo warning message", strcmp( msg, "WRP1001W" ) == 0, TRUE );
+        WinFreeErrorInfo( (PERRINFO)pe );
+    } else {
+        check( "WinGetErrorInfo warning message", FALSE, TRUE );
+    }
 }
 
 static void library_checks( void )

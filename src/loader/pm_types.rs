@@ -667,8 +667,9 @@ pub struct WindowManager {
     pub clipboard_viewer: u32,
     /// The contents changed since the clipboard was opened.
     pub clipboard_changed: bool,
-    /// ERRINFO blocks WinGetErrorInfo gave and WinFreeErrorInfo frees.
-    pub error_infos: std::collections::HashSet<u32>,
+    /// ERRINFO blocks WinGetErrorInfo gave, with the thread (vCPU) each
+    /// was given to; WinFreeErrorInfo frees only its own thread's.
+    pub error_infos: std::collections::HashMap<u32, u32>,
     /// WinRegisterUserMsg / WinRegisterUserDatatype records (ADR-0086).
     pub user_msgs: HashMap<u32, [u32; 5]>,
     pub user_datatypes: HashMap<i32, Vec<i32>>,
@@ -938,7 +939,7 @@ impl WindowManager {
             clipboard_owner: 0,
             clipboard_viewer: 0,
             clipboard_changed: false,
-            error_infos: std::collections::HashSet::new(),
+            error_infos: std::collections::HashMap::new(),
             user_msgs: HashMap::new(),
             user_datatypes: HashMap::new(),
             clipboard_open: false,
