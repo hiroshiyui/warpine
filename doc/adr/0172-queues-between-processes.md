@@ -49,6 +49,14 @@ The data already reaches the owner: giveable shared memory lives in the session'
 
 **Warpine's choices (unverified):** the limits (64 names a process, 8 connections a writer process, 30 s idle), `ERROR_QUE_NO_MEMORY` for a full table, `ERROR_QUE_INVALID_HANDLE` for a late answer, `ERROR_QUE_NAME_NOT_EXIST` for a package.
 
-**Not yet (`doc/TODOs.md`):** the owner does not check its writers' packages; a package with 8 or more busy processes can still fill an owner's places.
+**Round 2 (review of the fixes).**
+- **The table's bound.** A line is at most `MAX_LINE_BYTES` (pid 10 + start 20 + OS/2 id 10 + `MAX_ID` + `MAX_QUEUE_NAME` + 5) and the table `MAX_TABLE_BYTES` (1024 such lines); `parse_table` refuses a package field longer than `MAX_ID`, `package_tag` writes `?` for an ID that cannot be a field, and `add_named` refuses (`ERROR_QUE_NO_MEMORY`) a name that would push the table past its bound. A queue table larger than its bound is an error, not an empty table: `SessionTables::read` returns `InvalidData` and keeps it (before, it was deleted and read as empty, which let anyone wipe it), `register_queue` refuses new names until it shrinks and `unregister_queue` leaves it alone. This holds for every caller of `SessionTables::read`: shared memory, suballocation, the user profile, the signal focus (ADR-0093 addendum) and queues.
+- **Each package's processes together record at most 128 names** (`MAX_QUEUES_PER_PACKAGE`; processes outside packages are not counted together).
+- **The owner's side of the package rule.** An owner outside packages refuses writers in another mount namespace (`owner_serves`, `/proc/<pid>/ns/mnt` through `bus::server::namespace_of`): every request from such a writer is `ERROR_ACCESS_DENIED`. See the TODO for what it cannot tell.
+- **A wait for the connection** another thread of the writer uses (`RemoteQueue::lock_conn`) runs in 10 ms `try_lock` steps and ends with `ERROR_INTERRUPT` when the thread is killed or the process ends.
+- Warpine's choices (unverified): the 128 names a package, the table's byte bound, `ERROR_ACCESS_DENIED` from the owner.
+- Tests: `queue_remote.rs` `the_table_stays_within_its_bound`, `an_oversize_table_refuses_new_names_and_is_kept`, `a_package_records_at_most_its_quota`, `an_owner_outside_packages_refuses_a_writer_in_another_namespace`, `a_wait_for_the_connection_can_stop`; `session_threads.rs` `tables_see_live_processes_and_go_with_the_last_one`.
+
+**Not yet (`doc/TODOs.md`):** an owner inside a package cannot tell a writer outside packages from another package's, and without namespaces (or where the writer's namespace cannot be read) only the writer checks; a package with 8 or more busy processes can still fill an owner's places.
 
 **Tests:** `queue_remote.rs` `a_full_table_refuses_new_names_and_keeps_the_old`, `idle_and_excess_writers_are_let_go`, `writer_places_are_counted_per_process`, `a_late_answer_is_not_asked_twice_and_a_wait_can_stop`, `a_package_reaches_only_its_own_packages_queues`; `samples/xqueue_test` now has 24 checks (64 names a process, then `ERROR_QUE_NO_MEMORY`, then room again once they are closed).

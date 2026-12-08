@@ -742,9 +742,12 @@ impl ThreadSession {
 }
 
 impl SessionTables<'_> {
-    /// Table `name`, at most `max` bytes (`None`: there is none; a link,
-    /// something other than a file or a larger file is removed and read as
-    /// none).
+    /// Table `name`, at most `max` bytes (`None`: there is none; a link or
+    /// something other than a file is removed and read as none). A larger
+    /// file is an error (`InvalidData`) and kept: read as empty, the next
+    /// write would drop every live process's lines (code review 2026-12-08,
+    /// round 2: a package could wipe the queue table); its writers refuse
+    /// new entries instead.
     pub fn read(&self, name: &str, max: usize) -> std::io::Result<Option<Vec<u8>>> {
         let Some(place) = self.place(name, false)? else { return Ok(None) };
         let at = |n: &str| place.at(n);
@@ -755,9 +758,12 @@ impl SessionTables<'_> {
             Err(_) => { let _ = std::fs::remove_file(at(name)); return Ok(None); }
         };
         let meta = f.metadata()?;
-        if !meta.is_file() || meta.len() > max as u64 {
+        if !meta.is_file() {
             let _ = std::fs::remove_file(at(name));
             return Ok(None);
+        }
+        if meta.len() > max as u64 {
+            return Err(std::io::Error::new(ErrorKind::InvalidData, format!("table {name} is larger than {max} bytes")));
         }
         let mut buf = Vec::with_capacity(meta.len() as usize);
         f.take(max as u64).read_to_end(&mut buf)?;
@@ -1439,7 +1445,8 @@ mod tests {
             assert_eq!(t.read(SHARED_MEM_TABLE, 64).unwrap(), None);
             t.write(SHARED_MEM_TABLE, b"table").unwrap();
             assert_eq!(t.read(SHARED_MEM_TABLE, 64).unwrap().as_deref(), Some(&b"table"[..]));
-            assert_eq!(t.read(SHARED_MEM_TABLE, 3).unwrap(), None, "too large: dropped");
+            assert_eq!(t.read(SHARED_MEM_TABLE, 3).unwrap_err().kind(), ErrorKind::InvalidData, "too large: an error");
+            assert_eq!(t.read(SHARED_MEM_TABLE, 64).unwrap().as_deref(), Some(&b"table"[..]), "and kept, not emptied");
         }
         procs.kill(200);
         a.settle(r, None);

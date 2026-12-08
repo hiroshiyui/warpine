@@ -86,8 +86,9 @@ pub struct Services {
     strings: StrHandles,
     /// The confined clients, with whom their names are counted for.
     confined: HashMap<ClientId, Holder>,
-    /// What each holder added and has not deleted: how often each name.
-    held: HashMap<Holder, HashMap<NameKey, u32>>,
+    /// What each holder added and has not deleted: how often each name,
+    /// and the name's text, to tell the handle still names it.
+    held: HashMap<Holder, HashMap<NameKey, (u32, Vec<u8>)>>,
 }
 
 impl Default for Services {
@@ -123,6 +124,9 @@ impl Services {
         let (kind, limit) = match call {
             WinCall::AtomAdd { .. } => (false, MAX_CONFINED_ATOMS),
             WinCall::StrAdd { .. } => (true, MAX_CONFINED_STRINGS),
+            // Integer atoms are no table's, and anyone's to delete (code
+            // review of c390ac8f).
+            WinCall::AtomDelete { atom } if *atom <= MAX_INTEGER_ATOM => return self.answer_open(caller, call),
             WinCall::AtomDelete { atom } => {
                 if !self.release(holder, (false, *atom)) { return WinReply::Error(PMERR_INVALID_ATOM); }
                 return self.answer_open(caller, call);
@@ -144,7 +148,8 @@ impl Services {
             if kind { self.strings.delete(h); } else { let _ = self.atoms.delete(h); }
             return if kind { WinReply::Error(PMERR_INSUFFICIENT_MEMORY) } else { WinReply::Error(PMERR_HEAP_OUT_OF_MEMORY) };
         }
-        *names.entry((kind, h)).or_default() += 1;
+        let text = if kind { self.strings.get(h).map(<[u8]>::to_vec) } else { self.atoms.name(h).ok() };
+        names.entry((kind, h)).or_insert_with(|| (0, text.unwrap_or_default())).0 += 1;
         reply
     }
 
@@ -153,7 +158,7 @@ impl Services {
     fn release(&mut self, holder: Holder, name: NameKey) -> bool {
         let Some(names) = self.held.get_mut(&holder) else { return false };
         match names.get_mut(&name) {
-            Some(n) if *n > 1 => *n -= 1,
+            Some((n, _)) if *n > 1 => *n -= 1,
             Some(_) => { names.remove(&name); }
             None => return false,
         }
@@ -205,14 +210,25 @@ impl Services {
     }
 
     /// Client `c` left: its switch entries go; with a package's last
-    /// client, the atoms and string handles the package holds.
+    /// client, the atoms and string handles the package holds: each use it
+    /// counted, at most the name's current usage, and only while the
+    /// handle still names what it added (code review of c390ac8f: other
+    /// programs may have deleted those uses, and the handle may name
+    /// another's since).
     pub fn client_gone(&mut self, c: ClientId) {
         self.switches.retain(|_, o| o.owner != c);
         let Some(holder) = self.confined.remove(&c) else { return };
         if self.confined.values().any(|h| *h == holder) { return; }
-        for ((kind, h), n) in self.held.remove(&holder).unwrap_or_default() {
+        for ((kind, h), (n, text)) in self.held.remove(&holder).unwrap_or_default() {
             for _ in 0..n {
-                if kind { self.strings.delete(h); } else { let _ = self.atoms.delete(h); }
+                if kind {
+                    if self.strings.get(h) != Some(text.as_slice()) { break; }
+                    self.strings.delete(h);
+                } else {
+                    if self.atoms.name(h).ok().as_deref() != Some(text.as_slice()) { break; }
+                    // A locked atom (its usage at the maximum) stays.
+                    if self.atoms.delete(h).is_err() { break; }
+                }
             }
         }
     }
@@ -395,6 +411,35 @@ mod tests {
         assert_eq!(s.answer(9, &WinCall::AtomFind { name: "a7".into() }), WinReply::Error(PMERR_ATOM_NAME_NOT_FOUND));
         assert_eq!(s.answer(9, &WinCall::AtomUsage { atom: others }), WinReply::Value(1));
         assert_eq!(s.answer(9, &WinCall::StrName { handle: other_str }), WinReply::Text("another's".into()));
+    }
+
+    /// Code review of c390ac8f: a package's integer atoms are anyone's to
+    /// delete; when it leaves, it deletes at most each name's current
+    /// usage, and only while the handle still names what it added.
+    #[test]
+    fn a_leaving_package_deletes_only_what_is_still_its_own() {
+        let mut s = Services::new();
+        s.confine(1, Some((1, 2)));
+        assert_eq!(s.answer(1, &WinCall::AtomDelete { atom: 5 }), WinReply::Value(0), "an integer atom");
+        // Added twice by the package; another program deletes both uses
+        // and adds the same atom number for a name of its own.
+        let atom = handle(s.answer(1, &WinCall::AtomAdd { name: "pkg".into() }));
+        s.answer(1, &WinCall::AtomAdd { name: "pkg".into() });
+        s.answer(9, &WinCall::AtomDelete { atom });
+        s.answer(9, &WinCall::AtomDelete { atom });
+        assert_eq!(handle(s.answer(9, &WinCall::AtomAdd { name: "another's".into() })), atom, "the number again");
+        // A string the package added twice, of which others deleted one
+        // use: one left of the two it counted.
+        let text = handle(s.answer(1, &WinCall::StrAdd { text: "shared".into() }));
+        s.answer(1, &WinCall::StrAdd { text: "shared".into() });
+        s.answer(9, &WinCall::StrDelete { handle: text });
+        s.client_gone(1);
+        assert_eq!(s.answer(9, &WinCall::AtomUsage { atom }), WinReply::Value(1), "another's atom stays");
+        assert_eq!(s.answer(9, &WinCall::AtomName { atom }), WinReply::Text("another's".into()));
+        assert_eq!(s.answer(9, &WinCall::StrName { handle: text }), WinReply::Failed, "its last use went, once");
+        // A string of the same handle added afterwards is not touched.
+        let again = handle(s.answer(9, &WinCall::StrAdd { text: "later".into() }));
+        assert_eq!(s.answer(9, &WinCall::StrName { handle: again }), WinReply::Text("later".into()));
     }
 
     #[test]

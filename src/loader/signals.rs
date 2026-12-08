@@ -118,15 +118,23 @@ pub fn format_focus_table(entries: &[(FocusKey, super::session_threads::Identity
         .collect::<String>().into_bytes()
 }
 
-/// The process group whose screen group a process of process group `own`
-/// is in, `foreground` being its controlling terminal's foreground process
-/// group (`None` without one): `None` for a process in the background,
-/// whom the terminal's Ctrl+C does not reach.
-pub fn focus_group(own: i32, foreground: Option<i32>) -> Option<i32> {
-    match foreground {
-        Some(fg) if fg != own => None,
-        _ => Some(own),
-    }
+/// Whether a process of process group `own` is in the background of its
+/// controlling terminal, `foreground` being the terminal's foreground
+/// process group (`None` without one): the terminal's Ctrl+C does not
+/// reach it, so a `SIGINT` it gets was sent to it alone (`terminal_signal`).
+/// Only that test looks at the foreground (code review 2026-12-08, round 2:
+/// a background job, `warpine cmd.exe &`, keeps its screen group, its
+/// signal focus and typed Ctrl+C).
+pub fn in_background(own: i32, foreground: Option<i32>) -> bool {
+    matches!(foreground, Some(fg) if fg != own)
+}
+
+/// Whether this process is in the background of its terminal.
+fn this_in_background() -> bool {
+    #[cfg(test)]
+    if let Some(b) = TEST_BACKGROUND.with(|b| b.get()) { return b; }
+    // SAFETY: getpgrp takes no arguments and cannot fail.
+    in_background(unsafe { libc::getpgrp() }, terminal_foreground())
 }
 
 /// The foreground process group of this process's controlling terminal,
@@ -144,6 +152,8 @@ fn terminal_foreground() -> Option<i32> {
 thread_local! {
     /// The screen group a test's mock processes are in (`screen_group`).
     static TEST_SCREEN_GROUP: std::cell::RefCell<Option<FocusKey>> = const { std::cell::RefCell::new(None) };
+    /// Whether a test's mock process is in its terminal's background.
+    static TEST_BACKGROUND: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
 }
 
 /// How a `DosSetSignalExceptionFocus` that left the count at `count`
@@ -154,22 +164,30 @@ pub fn focus_change(setting: bool, count: u32) -> Option<bool> {
     if setting { Some(true) } else if count == 0 { Some(false) } else { None }
 }
 
-/// This process's screen group: `None` for a detached process, one in the
-/// background of its terminal, or a package's process whose package cannot
-/// be told.
+/// This process's screen group: `None` for a detached process or a
+/// package's process whose package cannot be told. Taken once, so a job
+/// moved between the terminal's foreground and background keeps the focus
+/// it recorded (code review 2026-12-08, round 2).
 fn screen_group() -> Option<FocusKey> {
     #[cfg(test)]
     if let Some(key) = TEST_SCREEN_GROUP.with(|k| k.borrow().clone()) { return Some(key); }
-    if std::env::var_os(DETACHED_ENV).is_some() { return None; }
-    // SAFETY: getpgrp takes no arguments and cannot fail.
-    let own = unsafe { libc::getpgrp() };
-    let group = focus_group(own, terminal_foreground())?;
-    let package = match super::inherit::confining_package() {
-        None => "-".to_string(),
-        Some(id) if id.is_empty() => return None,
-        Some(id) => id,
-    };
-    Some(FocusKey { group, package })
+    static GROUP: std::sync::OnceLock<Option<FocusKey>> = std::sync::OnceLock::new();
+    GROUP.get_or_init(|| {
+        let package = match super::inherit::confining_package() {
+            None => "-".to_string(),
+            Some(id) if id.is_empty() => return None,
+            Some(id) => id,
+        };
+        // SAFETY: getpgrp takes no arguments and cannot fail.
+        let group = unsafe { libc::getpgrp() };
+        group_key(std::env::var_os(DETACHED_ENV).is_some(), group, package)
+    }).clone()
+}
+
+/// The screen group of a process of host process group `group` and
+/// package `package` (`-` outside packages): none when `detached`.
+pub fn group_key(detached: bool, group: i32, package: String) -> Option<FocusKey> {
+    (!detached).then_some(FocusKey { group, package })
 }
 
 /// Highest signal-focus count (`DosSetSignalExceptionFocus`).
@@ -543,8 +561,12 @@ impl super::Loader {
         let slots = self.shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
         let me = t.me();
-        let all = t.read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).ok().flatten()
-            .map(|b| parse_focus_table(&b)).unwrap_or_default();
+        // A table that cannot be read is left as it is: written over as
+        // empty, it would drop other groups' holders.
+        let all = match t.read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE) {
+            Ok(b) => b.map(|b| parse_focus_table(&b)).unwrap_or_default(),
+            Err(e) => { debug!("the signal focus table cannot be read: {e}"); return; }
+        };
         // Other groups' live holders stay; gone ones go.
         let mut entries: Vec<_> = all.iter().filter(|(g, w)| *g != group && t.is_alive(*w)).cloned().collect();
         let held = all.into_iter().find(|(g, _)| *g == group);
@@ -575,8 +597,12 @@ impl super::Loader {
     /// screen group heard: only the group's signal focus takes it; without
     /// one, each process does (as before: the signal, or the end of a
     /// process without the focus).
+    ///
+    /// A process in the background of its terminal was not sent it by the
+    /// terminal (which signals only its foreground group) but by someone
+    /// naming it: it takes it itself.
     pub(crate) fn terminal_signal(&self, signal: u32) {
-        if self.signal_focus_elsewhere().is_some() {
+        if !this_in_background() && self.signal_focus_elsewhere().is_some() {
             debug!("  Ctrl+C at the terminal: another process of the screen group has the signal focus");
             return;
         }
@@ -1016,10 +1042,38 @@ mod tests {
         child.kill().unwrap();
         child.wait().unwrap();
         in_group(None);
-        // Background processes of a terminal are in no screen group.
-        assert_eq!(focus_group(5, Some(5)), Some(5));
-        assert_eq!(focus_group(5, Some(6)), None);
-        assert_eq!(focus_group(5, None), Some(5), "no terminal: its process group");
+        // A detached process is in no screen group.
+        assert_eq!(group_key(true, 5, "-".into()), None);
+        assert_eq!(group_key(false, 5, "-".into()), Some(key(5, "-")));
+    }
+
+    /// Code review 2026-12-08, round 2: a job in the background of its
+    /// terminal (`warpine cmd.exe &`) keeps its screen group: it records
+    /// the signal focus, its holder is found, and typed Ctrl+C goes on to
+    /// it. Only a `SIGINT` it gets in the background (not the terminal's,
+    /// which reaches the foreground alone) it takes itself.
+    #[test]
+    fn a_background_job_keeps_its_focus_and_typed_ctrl_c() {
+        assert!(!in_background(5, Some(5)));
+        assert!(in_background(5, Some(6)));
+        assert!(!in_background(5, None), "no terminal: not in a background");
+        let dir = tempfile::tempdir().unwrap();
+        let (a_id, b_id, mut child) = two_processes();
+        in_group(Some(key(81, "-")));
+        TEST_BACKGROUND.with(|b| b.set(Some(true)));
+        let (a, b) = (in_session(dir.path(), a_id), in_session(dir.path(), b_id));
+        assert_eq!(b.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), Some(b_id), "recorded in the background");
+        a.terminal_signal(XCPT_SIGNAL_INTR);
+        assert!(a.shared.threads.signal_pending.swap(false, Ordering::AcqRel), "sent to it alone: its own");
+        a.shared.threads.signals.lock_or_recover().take();
+        TEST_BACKGROUND.with(|b| b.set(Some(false)));
+        a.terminal_signal(XCPT_SIGNAL_INTR);
+        assert!(!a.shared.threads.signal_pending.swap(false, Ordering::AcqRel), "the foreground's: the holder's");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        TEST_BACKGROUND.with(|b| b.set(None));
+        in_group(None);
     }
 
     /// Ctrl+C typed to a process (its console, a VIO window) goes on to the

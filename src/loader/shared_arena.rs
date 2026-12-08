@@ -558,21 +558,34 @@ impl super::SharedState {
     /// (offset, size), which it let go: their pages leave the process
     /// tables and every vCPU's TLB (ADR-0049 addendum). False when a vCPU
     /// did not flush in time (`shoot_down_tlbs`): the blocks must then
-    /// not be given back, as another process could be given them.
+    /// not be given back, as another process could be given them, and
+    /// their pages are put back as they were, so that the process tables
+    /// agree with the holds, which still name the blocks (review of
+    /// c390ac8f).
     #[must_use = "false: the blocks may still be reached"]
     fn unmap_arena_blocks(&self, ranges: &[(u32, u32)]) -> bool {
         if ranges.is_empty() || !self.process_tables_ready.load(std::sync::atomic::Ordering::Acquire) {
             return true;
         }
+        let mut was = Vec::new();
         for &(offset, size) in ranges {
             for page in (offset..offset.saturating_add(size)).step_by(PAGE as usize) {
                 let addr = SHARED_ARENA_BASE + page;
                 if let Some(at) = process_pte_at(addr) {
+                    if let Some(old) = self.guest_mem.read::<u64>(at) { was.push((at, old)); }
                     self.guest_mem.write_system::<u64>(at, process_pte(addr, PageAccess::None));
                 }
             }
         }
-        self.shoot_down_tlbs()
+        if self.shoot_down_tlbs() {
+            return true;
+        }
+        // Still this process's: mapped as before. A vCPU that flushed
+        // meanwhile faults on them and maps them again (`arena_fault`).
+        for (at, old) in was {
+            self.guest_mem.write_system::<u64>(at, old);
+        }
+        false
     }
 
     /// Map the session's arena over the top of guest memory: the one a
@@ -1126,6 +1139,34 @@ mod tests {
                 assert_eq!(e & 1, 0, "iteration {i}: a block let go stays unmapped");
             }
         });
+        l.shared.leave_thread_session();
+    }
+
+    /// A free whose TLB shootdown times out (review of c390ac8f, V4):
+    /// the call fails, the block stays this process's in the table, and
+    /// its page is put back in the process tables as it was, so that both
+    /// agree; once the vCPU answers, the free goes through.
+    #[test]
+    fn a_free_that_cannot_shoot_down_keeps_the_page_mapped() {
+        use std::sync::atomic::Ordering;
+        let d = tempfile::tempdir().unwrap();
+        let l = loader_in_session(d.path());
+        l.shared.process_tables_ready.store(true, Ordering::Release);
+        let pte = process_pte_at(SHARED_ARENA_BASE).unwrap();
+        assert_eq!(l.arena_alloc(DYNAMIC_ALLOC_BASE, None, 0x1000, PAG_READ | PAG_WRITE), Some(NO_ERROR));
+        assert_eq!(l.guest_read::<u32>(DYNAMIC_ALLOC_BASE), Some(SHARED_ARENA_BASE));
+        assert!(matches!(l.arena_fault(SHARED_ARENA_BASE, true, false), Some(super::super::vmem::FaultKind::Retry)), "mapped by a fault");
+        let mapped = l.system_read::<u64>(pte).unwrap();
+        assert_eq!(mapped & 1, 1, "present");
+        let stuck = l.shared.tlb.register();
+        let old = l.shared.tlb.enter(&stuck);
+        super::super::vmem::TlbSync::clean(&stuck, old);
+        assert_ne!(l.arena_free(SHARED_ARENA_BASE), Some(NO_ERROR), "a vCPU may still reach it: not freed");
+        assert_eq!(l.system_read::<u64>(pte), Some(mapped), "the page as it was");
+        assert!(l.shared.guest_mem.arena_allows(SHARED_ARENA_BASE, 4, true), "still held");
+        super::super::vmem::TlbSync::leave(&stuck);
+        assert_eq!(l.arena_free(SHARED_ARENA_BASE), Some(NO_ERROR));
+        assert_eq!(l.system_read::<u64>(pte).unwrap() & 1, 0, "let go: unmapped");
         l.shared.leave_thread_session();
     }
 

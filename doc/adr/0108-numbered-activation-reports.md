@@ -1,6 +1,6 @@
 # ADR-0108: Numbered activation reports, taken before the program goes on
 
-- **Status:** Accepted; amends ADR-0052 (the desktop protocol, version 9, then 10 with item 7)
+- **Status:** Accepted; amends ADR-0052 (the desktop protocol, version 9, then 10 with item 7) (addendum 2026-12-08: a package's processes do not declare activation)
 - **Date:** 2026-11-21
 - **Sources:**
   - IBM's *PM Programming Reference*: `WinSetActiveWindow`, `WinQueryActiveWindow`, `WM_ACTIVATE`.
@@ -54,3 +54,19 @@ Two more orderings had the same effect:
   - `client.rs`: activation taken before the answer that follows it;
   - `proto.rs`: the new fields round-trip.
 - **Found, not fixed:** the clipboard between programs has the same kind of race. A program's text reaches the others through its GUI thread and the server's broadcast, so another program told by other means that the clipboard changed can still read the old text. It is in `doc/TODOs.md`.
+
+## Addendum (2026-12-08): a package's processes do not declare activation (code review)
+
+**Context.** The second round of the code review of 2026-12-08 found that a confined client (a package's process, ADR-0169 addendum) could report any of its frames active, and so take the keyboard and the pointer capture from the program the user was working in.
+
+**Decision.** Confined clients (a package's processes) do not declare activation. A report of an active frame from one (`Report`, `Update`) counts only:
+- while it is active already;
+- after the user's last press or key went to it (`input_owner`, set in `route_pointer` and `key_routed`);
+- after another program's `WinSetActiveWindow` / `SWP_ACTIVATE` call (a forwarded `WinCall::Activate`, or `SetPos` with `SWP_ACTIVATE`: `asks_activation`, `activation_asked`) was forwarded to it, once: the grant is used up by the next activation and cleared by the user's next press or key;
+- for its first report of an active frame within 5 s of its `Hello` (`STARTUP_ACTIVATION`, `DesktopModel::connected`), if no click or key went to another program since, so a package's first window is active as it starts.
+
+Otherwise the server answers with `Deactivate` carrying the session's active frame and the report's number, and the client gives the frame up (`pm_minmax::deactivate_frame` accepts it, the number being its last). Its capture and overlay go once it is neither active nor holding a button (ADR-0169 addendum). Unconfined clients are unchanged; no golden picture changed.
+
+**Warpine's choices (unverified):** the rule itself, the 5-s start-up grant and its loss to input elsewhere, a forwarded activation good once.
+
+**Tests:** `desktop::model` `a_confined_client_takes_activation_only_from_the_user_or_when_asked`, `a_confined_client_may_activate_its_first_window_as_it_starts`, `a_confined_clients_overlay_and_capture_last_while_it_may_take_the_pointer`; `desktop_server.rs` `activating_calls_are_told_apart`.

@@ -112,6 +112,30 @@ fn from_ucs_part(wchars: &[u16], cp: u32, out_left: usize) -> (usize, Vec<u8>, u
     (at, out, subs, ULS_SUCCESS)
 }
 
+/// How many of `in_left` input bytes one `UniUconvToUcs` call reads and
+/// decodes for `out_left` UniChars of room (review of c390ac8f: reading
+/// all of the input on every call made streaming through a small buffer
+/// quadratic). No character takes more than [`MAX_CHAR_BYTES`] bytes per
+/// UniChar it makes, so the output is full before the conversion reaches
+/// the window's last character: the window never ends a call early, nor
+/// cuts a sequence it would then call illegal.
+fn to_ucs_window(in_left: u32, out_left: u32) -> u32 {
+    const CHAR: u32 = MAX_CHAR_BYTES as u32;
+    in_left.min(out_left.saturating_mul(CHAR).saturating_add(CHAR))
+}
+
+/// The most UniChars one character takes (a surrogate pair).
+const MAX_CHAR_UNITS: u32 = 2;
+
+/// How many of `in_left` UniChars one `UniUconvFromUcs` call reads for
+/// `out_left` bytes of room, as [`to_ucs_window`]: every character makes
+/// at least one byte (its substitution byte if the codepage lacks it) from
+/// at most [`MAX_CHAR_UNITS`] UniChars, and one more character's worth
+/// tells whether the next one fits.
+fn from_ucs_window(in_left: u32, out_left: u32) -> u32 {
+    in_left.min(out_left.saturating_add(1).saturating_mul(MAX_CHAR_UNITS))
+}
+
 // ── UconvManager ─────────────────────────────────────────────────────────────
 
 /// The attributes `UniSetUconvObject` may change (`uconv_attribute_t`);
@@ -304,7 +328,8 @@ impl super::Loader {
         // Read input bytes from guest memory, as many as the call may take
         // (code review 2026-12-03: the count is the guest's).
         if in_left > MAX_CONVERSION { return ULS_INVALID; }
-        let Some(bytes) = self.guest_read_buffer(in_ptr, in_left as usize) else { return ULS_INVALID };
+        let window = to_ucs_window(in_left, out_left);
+        let Some(bytes) = self.guest_read_buffer(in_ptr, window as usize) else { return ULS_INVALID };
 
         // As much as converts and fits (code review 2026-12-08: the call was
         // all or nothing): the pointers and counts advance past it, and an
@@ -375,7 +400,8 @@ impl super::Loader {
         // Read UCS-2 (u16 LE) input from guest memory, bounded (code
         // review 2026-12-03: the count is the guest's).
         if in_left > MAX_CONVERSION / 2 { return ULS_INVALID; }
-        let Some(raw) = self.guest_read_buffer(in_ptr, in_left as usize * 2) else { return ULS_INVALID };
+        let window = from_ucs_window(in_left, out_left);
+        let Some(raw) = self.guest_read_buffer(in_ptr, window as usize * 2) else { return ULS_INVALID };
         let wchars: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
 
         // As much as converts and fits, as UniUconvToUcs.
@@ -967,6 +993,61 @@ mod tests {
         assert_eq!(from_ucs_part(&a("a\u{e9}b"), CP_UTF8, 2), (1, b"a".to_vec(), 0, ULS_BUFFERFULL));
         assert_eq!(from_ucs_part(&a("a\u{e9}b"), 850, 2), (2, vec![b'a', 0x82], 0, ULS_BUFFERFULL));
         assert_eq!(from_ucs_part(&a("a\u{2500}\u{263A}"), 1252, 2), (2, b"a?".to_vec(), 1, ULS_BUFFERFULL));
+    }
+
+    /// Review of c390ac8f (V3): a call reads only a window of its input
+    /// sized by the room for output, and converts exactly as it would with
+    /// all of it: the same bytes taken, the same output, the same code.
+    #[test]
+    fn a_call_reads_only_what_its_output_can_take() {
+        use super::{to_ucs_part, from_ucs_part, to_ucs_window, from_ucs_window, CP_UTF8};
+        assert_eq!(to_ucs_window(16 * 1024 * 1024, 8), 36);
+        assert_eq!(to_ucs_window(10, 8), 10);
+        assert_eq!(to_ucs_window(u32::MAX, u32::MAX), u32::MAX, "no overflow");
+        assert_eq!(from_ucs_window(u32::MAX, u32::MAX), u32::MAX, "no overflow");
+        assert_eq!(from_ucs_window(1_000_000, 8), 18);
+        assert_eq!(from_ucs_window(3, 8), 3);
+        let texts = ["plain ascii text here", "a\u{e9}\u{20AC}\u{1F600}b\u{1F600}\u{1F600}\u{20AC}", "\u{1F600}\u{1F600}\u{1F600}\u{1F600}x"];
+        for text in texts {
+            let bytes = text.as_bytes();
+            let ucs: Vec<u16> = text.encode_utf16().collect();
+            for out in 0..24usize {
+                let w = to_ucs_window(bytes.len() as u32, out as u32) as usize;
+                assert_eq!(to_ucs_part(&bytes[..w], CP_UTF8, out), to_ucs_part(bytes, CP_UTF8, out), "{text:?} to UCS, {out}");
+                let w = from_ucs_window(ucs.len() as u32, out as u32) as usize;
+                for cp in [CP_UTF8, 850] {
+                    assert_eq!(from_ucs_part(&ucs[..w], cp, out), from_ucs_part(&ucs, cp, out), "{text:?} from UCS to {cp}, {out}");
+                }
+            }
+        }
+        // Shift-JIS (932): two bytes a character.
+        let sjis = b"A\x82\xA0\x82\xA2B\x82\xA4";
+        for out in 0..8usize {
+            let w = to_ucs_window(sjis.len() as u32, out as u32) as usize;
+            assert_eq!(to_ucs_part(&sjis[..w], 932, out), to_ucs_part(sjis, 932, out), "932, {out}");
+        }
+    }
+
+    /// Through the API: with a little room, an input count far past the
+    /// guest's buffer is not read past what the call can convert.
+    #[test]
+    fn a_small_output_buffer_reads_a_small_window() {
+        let loader = Loader::new_mock();
+        let n = alloc(&loader, 32);
+        write_ucs2(&loader, n, "UTF-8");
+        let h = alloc(&loader, 4);
+        assert_eq!(loader.uni_create_uconv_object(n, h), ULS_SUCCESS);
+        let uobj = loader.guest_read::<u32>(h).unwrap();
+        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v); p };
+        // The input ends where the allocator's area does; Warpine's own
+        // paging blocks follow, so reading all of `in_left` is refused.
+        let input = crate::loader::constants::DYNAMIC_ALLOC_END - 16;
+        loader.guest_write_bytes(input, b"abcdefghijklmnop").unwrap();
+        let out = alloc(&loader, 16);
+        let (pp_in, in_left, pp_out, out_left) = (cell(input), cell(4096), cell(out), cell(2));
+        assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_BUFFERFULL);
+        assert_eq!(loader.guest_read::<u32>(in_left), Some(4094));
+        assert_eq!(loader.guest_read_bytes(out, 4).unwrap(), [b'a', 0, b'b', 0]);
     }
 
     /// The API advances the caller's pointers and counts by what it

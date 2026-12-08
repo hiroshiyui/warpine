@@ -307,5 +307,30 @@ mod tests {
         assert!(err == Some(libc::EAGAIN) || err == Some(libc::EOPNOTSUPP), "{err:?}");
     }
 
+    /// Code review 2026-12-08, round 2: only pipes and sockets are written
+    /// without waiting; a regular file (`warpine prog.exe > log`) takes
+    /// plain writes, as `RWF_NOWAIT` there can give `EAGAIN` for ever
+    /// (XFS, btrfs) while `poll` finds it ready: the write would spin.
+    #[test]
+    fn a_write_to_a_regular_file_is_plain_and_completes() {
+        use std::io::{Read, Seek};
+        use std::os::fd::AsRawFd;
+        use super::super::doscalls::nowait_suits;
+        let (r, w) = std::io::pipe().unwrap();
+        assert!(nowait_suits(w.as_raw_fd()) && nowait_suits(r.as_raw_fd()), "a pipe");
+        let (a, _b) = std::os::unix::net::UnixStream::pair().unwrap();
+        assert!(nowait_suits(a.as_raw_fd()), "a socket");
+        let mut file = tempfile::tempfile().unwrap();
+        assert!(!nowait_suits(file.as_raw_fd()), "a regular file");
+        assert!(!nowait_suits(-1), "no descriptor");
+        let loader = Loader::new_mock();
+        let data: Vec<u8> = (0..3 * libc::PIPE_BUF + 17).map(|i| i as u8).collect();
+        assert_eq!(loader.write_fd_steps(file.as_raw_fd(), &data, false), Ok(data.len()));
+        file.rewind().unwrap();
+        let mut back = Vec::new();
+        file.read_to_end(&mut back).unwrap();
+        assert_eq!(back, data, "every byte, once, in order");
+    }
+
     const MAIN_VCPU_FOR_TEST: u32 = super::super::threads::MAIN_VCPU_ID;
 }

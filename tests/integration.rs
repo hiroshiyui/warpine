@@ -1107,7 +1107,7 @@ fn test_whole_exit_codes_and_signals_between_processes() {
     if !kvm_available() || !sample_exists(sample) { return; }
     let (out, code) = run_sample(sample, 60);
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("proc_test: done 35/35"), "{out}");
+    assert!(out.contains("proc_test: done 36/36"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 
@@ -6618,7 +6618,7 @@ fn gui_pm_msgbox_test_matches_golden() {
 /// caret blink rate (SV_CURSORRATE) and rejects a rate of 0 / a bad desktop.
 #[test]
 fn gui_pm_error_test_reports_last_errors() {
-    assert_sample_checks_pass("samples/pm_error_test/pm_error_test.exe", "pm_error_test", 145);
+    assert_sample_checks_pass("samples/pm_error_test/pm_error_test.exe", "pm_error_test", 146);
 }
 
 /// pm_help_test (ADR-0143 addendum): context-sensitive help through help
@@ -9040,6 +9040,23 @@ fn dos_wait_child_and_cmd_exe_starts() {
     let (out, code) = run_sample(sample, 60);
     for line in ["-> the napper, not the child that ended first: ok", "-> a wait for any child does not return it: ok",
                  "-> it saw the environment (exit code 7): ok", "-> it has a process id: ok", "-> its exit code 42: ok"] {
+        assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
+    }
+}
+
+// ── Review of c390ac8f: group V (modal loop at the nesting limit) ───────────
+
+/// pm_sendnest_test (review of c390ac8f, V1): a modal dialog run where
+/// calls into the program are nested to Warpine's limit ends at once with
+/// DID_ERROR, where its loop had dispatched for ever to a procedure it
+/// could not call; a dialog at the top level is dismissed as usual.
+#[test]
+fn gui_a_modal_dialog_at_the_nesting_limit_ends_with_did_error() {
+    let sample = "samples/pm_sendnest_test/pm_sendnest_test.exe";
+    if !can_run(sample) { return; }
+    let (out, code) = run_sample(sample, 15);
+    for line in ["a modal dialog at the deepest level ends with DID_ERROR: ok",
+                 "a modal dialog at the top level is dismissed by its procedure: ok"] {
         assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
     }
 }

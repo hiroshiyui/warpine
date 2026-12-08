@@ -50,4 +50,6 @@ ADR-0023 stops a thread that runs guest code. A thread blocked inside an API cal
 
 **Decision.** A write in steps also stops after its first chunk when its thread is killed or the process ends (`interrupt::call_killed`), the console's output too. Each chunk is written with `pwritev2(…, RWF_NOWAIT)` where the host allows it (pipes; `doscalls::write_nowait`), so another writer that took the room `poll` saw gives `EAGAIN` and the loop waits again instead of blocking the thread. Where the host refuses (`EOPNOTSUPP`: terminals, kernels without `FMODE_NOWAIT` on pipes) a plain `write` is used, and the race between two writers stays there.
 
-**Tests:** `interrupt.rs` `a_killed_thread_stops_a_write_after_its_first_chunk`, `a_full_pipe_is_never_written_to_blocking`; `test_pipe_block` still passes.
+**Round 2 (review of the fixes).** `RWF_NOWAIT` on a regular file makes some file systems (XFS, btrfs) answer `EAGAIN` for a write that would block on its pages, so a console write redirected to a file (`warpine prog.exe > log`) could spin. `doscalls::nowait_suits` now looks at the descriptor once (`fstat`), and `write_fd_steps` uses `RWF_NOWAIT` only for FIFOs and sockets; terminals, files and descriptors whose type cannot be told get plain writes.
+
+**Tests:** `interrupt.rs` `a_killed_thread_stops_a_write_after_its_first_chunk`, `a_full_pipe_is_never_written_to_blocking`, `a_write_to_a_regular_file_is_plain_and_completes`; `test_pipe_block` still passes.

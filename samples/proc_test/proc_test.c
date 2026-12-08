@@ -136,7 +136,8 @@ static void wait_and_shell(void)
         if (rc == ERROR_CHILD_NOT_COMPLETE) DosSleep(50);
     }
     check("-> a wait for any child does not return it", rc, ERROR_WAIT_NO_CHILDREN);
-    check("DosWaitChild with a bad action", DosWaitChild(7, DCWW_NOWAIT, &waited, &ended, 0), ERROR_INVALID_PARAMETER);
+    check("DosWaitChild with a bad action", DosWaitChild(7, DCWW_NOWAIT, &waited, &ended, 0), ERROR_INVALID_DATA);
+    check("DosWaitChild with a bad option", DosWaitChild(DCWA_PROCESS, 7, &waited, &ended, 0), ERROR_INVALID_DATA);
 
     check("CMD.EXE /C, EXEC_SYNC, with an environment", start_cmd(EXEC_SYNC, "/C EXIT %PROCTEST%", (PSZ)env, &res), NO_ERROR);
     check("-> it saw the environment (exit code 7)", res.codeResult, 7);

@@ -184,9 +184,25 @@ pub fn call_allowed_when_confined(call: &WinCall) -> bool {
     }
 }
 
+/// Why a handshake failed when the server closed the connection on the
+/// `Hello`.
+const CLOSED_IN_HANDSHAKE: &str = "the desktop server closed the connection on this program's Hello: \
+    it may be an older Warpine's; end that session's programs so that it stops, or restart it";
+
+/// Why a handshake failed when the server speaks protocol `theirs`.
+fn version_mismatch(theirs: u32) -> String {
+    let older = if theirs < PROTOCOL_VERSION { "an older" } else { "a newer" };
+    format!("desktop protocol version mismatch: the desktop server speaks {theirs}, this program {PROTOCOL_VERSION}; \
+             it is {older} Warpine's and must be restarted")
+}
+
 /// The session-wide name `call` adds or deletes, and whether it adds it.
+/// Integer atoms are no table's, and every program's to delete (code
+/// review of c390ac8f: a package could not delete them).
 fn session_name(call: &WinCall) -> Option<(NameKey, bool)> {
+    use crate::loader::pm_atom::MAX_INTEGER_ATOM;
     match *call {
+        WinCall::AtomDelete { atom } if atom <= MAX_INTEGER_ATOM => None,
         WinCall::AtomDelete { atom } => Some(((false, atom), false)),
         WinCall::StrDelete { handle } => Some(((true, handle), false)),
         WinCall::AtomAdd { .. } => Some(((false, 0), true)),
@@ -256,12 +272,15 @@ impl DesktopLink {
         conn.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(),
                   namespace.as_ref().map(std::os::fd::AsFd::as_fd))?;
         let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
-        let (packet, _) = conn.recv()?.ok_or_else(|| bad("desktop server closed the connection"))?;
+        // A server of protocol 17 or older drops a Hello that carries a
+        // descriptor before it reads the version (code review of
+        // c390ac8f): the closed connection then says that much.
+        let (packet, _) = conn.recv().ok().flatten().ok_or_else(|| bad(CLOSED_IN_HANDSHAKE))?;
         let ServerMsg::Welcome { version, slot, width, height, frame_ns, scale, text_scale } =
             ServerMsg::decode(&packet).map_err(|e| bad(&e.to_string()))?
             else { return Err(bad("no Welcome from the desktop server")) };
         if version != PROTOCOL_VERSION {
-            return Err(bad("desktop protocol version mismatch"));
+            return Err(bad(&version_mismatch(version)));
         }
         let scale = crate::gui::scale::SessionScale::from_milli(scale, text_scale)
             .ok_or_else(|| bad("the desktop server's scale is out of bounds"))?;
@@ -377,7 +396,8 @@ impl DesktopLink {
             }
         }
         let reply = self.call_unchecked(hwnd, call, CALL_TIMEOUT)?;
-        if let (Some(((kind, _), true)), WinReply::Value(h)) = (name, &reply) {
+        if let (Some(((kind, _), true)), WinReply::Value(h)) = (name, &reply)
+            && (kind || *h > crate::loader::pm_atom::MAX_INTEGER_ATOM) {
             *self.own_names.lock_or_recover().entry((kind, *h)).or_default() += 1;
         }
         Some(reply)
@@ -605,6 +625,33 @@ mod tests {
             std::thread::sleep(Duration::from_millis(1));
         }
         assert!(link.lost());
+    }
+
+    /// Code review of c390ac8f: a server of protocol 17 drops a Hello with
+    /// a descriptor; the client says it may be an older Warpine's.
+    #[test]
+    fn a_server_closing_on_the_hello_is_named_an_older_warpines() {
+        let (client, server) = Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let _ = server.recv();
+            drop(server);
+        });
+        let err = DesktopLink::handshake(client).err().expect("no link");
+        t.join().unwrap();
+        assert!(err.to_string().contains("older Warpine"), "{err}");
+        assert!(version_mismatch(PROTOCOL_VERSION - 1).contains("an older Warpine's"));
+        assert!(version_mismatch(PROTOCOL_VERSION + 1).contains("a newer Warpine's"));
+    }
+
+    /// Code review of c390ac8f: integer atoms are no table's, so a
+    /// confined program deletes them as any other does.
+    #[test]
+    fn integer_atoms_are_no_session_name() {
+        use crate::loader::pm_atom::MAX_INTEGER_ATOM;
+        assert_eq!(session_name(&WinCall::AtomDelete { atom: 5 }), None);
+        assert_eq!(session_name(&WinCall::AtomDelete { atom: MAX_INTEGER_ATOM }), None);
+        assert_eq!(session_name(&WinCall::AtomDelete { atom: MAX_INTEGER_ATOM + 1 }),
+                   Some(((false, MAX_INTEGER_ATOM + 1), false)));
     }
 
     struct Echo;

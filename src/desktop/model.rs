@@ -23,6 +23,20 @@
 //!   client holding the pointer (a pressed button, or a capture it asked
 //!   for) gets the pointer; otherwise the pointer goes to the client whose
 //!   picture is topmost under it. Keys go to the client of the active frame.
+//! - **Confined clients** (a package's processes, ADR-0165 addendum; code
+//!   review of c390ac8f). Activation is not theirs to declare: a confined
+//!   client's report of an active frame counts only while it holds
+//!   activation already, when the last press or key of the user went to
+//!   it, or when it answers an activating call another program had the
+//!   server send it (`activation_asked`), or, once, when its first report
+//!   of an active frame comes within [`STARTUP_ACTIVATION`] of its `Hello`
+//!   and no press or key of the user went to another client since
+//!   (`connected`): a package's first window is active as it starts, as
+//!   any program's is. A report that does not count is
+//!   answered with `Deactivate`, so the client gives the frame up again.
+//!   A confined client takes the pointer (a capture, an overlay) only while
+//!   it is active or holds a button, and loses both once neither holds
+//!   (`revoke_confined`). Unconfined clients keep the rules above.
 
 use std::collections::HashMap;
 
@@ -31,6 +45,10 @@ use std::collections::HashMap;
 pub const MAX_CLIENT_FRAMES: usize = 1024;
 
 use super::proto::{Activation, Area, Item, Update};
+
+/// How long after its `Hello` a confined client's first report of an
+/// active frame counts without the user's input (module comment).
+pub const STARTUP_ACTIVATION: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// A client, by its slot.
 pub type ClientId = u32;
@@ -50,6 +68,9 @@ pub struct Effects {
     pub deactivate: Option<(ClientId, u32, u32, u32)>,
     /// Desktop areas to redraw.
     pub damage: Vec<Area>,
+    /// A confined client lost the pointer capture it held: the host
+    /// pointer is to be let go.
+    pub capture_lost: bool,
 }
 
 /// One picture as drawn, for damage tracking.
@@ -80,6 +101,17 @@ pub struct DesktopModel {
     held_by: Option<ClientId>,
     buttons: u32,
     capture: Option<ClientId>,
+    /// Package processes' clients: held to the rules of the module comment.
+    confined: std::collections::HashSet<ClientId>,
+    /// The client the user's last press or key went to (`None`: none, or
+    /// the desktop under no picture).
+    input_owner: Option<ClientId>,
+    /// Confined clients another program asked to activate a frame, through
+    /// the server, since the user's last press or key.
+    asked: std::collections::HashSet<ClientId>,
+    /// Clients whose first report of an active frame may still count by
+    /// itself, until when (`connected`).
+    starting: HashMap<ClientId, std::time::Instant>,
 }
 
 /// Desktop extent of an item: its painted parts, moved to its place.
@@ -166,19 +198,23 @@ impl DesktopModel {
             self.stack[*slot] = Stacked { client: c, frame: f };
         }
         self.items.insert(c, items);
+        let mut fx = self.report_active(c, u.active, &owns);
         // An overlay takes all input, so it counts only while some of it
         // shows on the desktop (code review 2026-12-03: an invisible one
-        // took every key typed in the session).
+        // took every key typed in the session), and, from a confined
+        // client, only while it may take the pointer (code review of
+        // c390ac8f: a package's overlay took every input of the session).
         let shows = |o: &Item| item_extent(o).iter().any(|a| self.screen.is_none_or(|(w, h)| {
             a.x < w && a.y < h && a.x.saturating_add(a.w) > 0 && a.y.saturating_add(a.h) > 0
         }));
-        let overlay = u.overlay.as_ref().filter(|o| shows(o));
+        let entitled = self.may_take_pointer(c);
+        let overlay = u.overlay.as_ref().filter(|o| shows(o) && entitled);
         self.overlay = match (self.overlay.take(), overlay) {
             (_, Some(o)) if owns(o.frame) || o.frame == 0 => Some((c, o.clone())),
             (Some((oc, _)), _) if oc == c => None,
             (other, _) => other,
         };
-        let mut fx = self.report_active(c, u.active, &owns);
+        fx.capture_lost |= self.revoke_pointer();
         fx.damage = changed_extents(&before, &self.drawn());
         // Damaged pels of the client's pixmaps, wherever they are shown;
         // the draw list made once per update (code review 2026-12-04: once
@@ -197,7 +233,11 @@ impl DesktopModel {
 
     /// Client `c` acknowledged input with `active` as its active frame.
     pub fn acknowledged(&mut self, c: ClientId, active: Activation, owns: impl Fn(u32) -> bool) -> Effects {
-        self.report_active(c, active, &owns)
+        let before = self.drawn();
+        let mut fx = self.report_active(c, active, &owns);
+        fx.capture_lost |= self.revoke_pointer();
+        fx.damage = changed_extents(&before, &self.drawn());
+        fx
     }
 
     /// Client `c` reported its active frame and the frames an API call
@@ -227,6 +267,7 @@ impl DesktopModel {
             }
         }
         let mut fx = self.report_active(c, active, &owns);
+        fx.capture_lost |= self.revoke_pointer();
         fx.damage = changed_extents(&before, &self.drawn());
         fx
     }
@@ -238,7 +279,17 @@ impl DesktopModel {
             return fx;
         }
         self.reported.insert(c, active);
+        // The first report of an active frame uses up the start's grant.
+        let starting = active.frame != 0 && self.starting.remove(&c)
+            .is_some_and(|until| std::time::Instant::now() < until);
+        if active.frame != 0 && !starting && !self.may_activate(c) {
+            // Not the confined client's to take: it gives the frame up.
+            let now = self.active.map_or(0, |(_, f)| f);
+            fx.deactivate = Some((c, active.frame, now, active.seq));
+            return fx;
+        }
         if active.frame != 0 {
+            self.asked.remove(&c);
             if let Some((pc, pf)) = self.active
                 && pc != c {
                 let seq = self.reported.get(&pc).map_or(0, |a| a.seq);
@@ -279,7 +330,80 @@ impl DesktopModel {
         if self.active.is_some_and(|(ac, _)| ac == c) { self.active = None; }
         if self.held_by == Some(c) { self.held_by = None; self.buttons = 0; }
         if self.capture == Some(c) { self.capture = None; }
-        Effects { deactivate: None, damage: changed_extents(&before, &self.drawn()) }
+        self.confined.remove(&c);
+        self.asked.remove(&c);
+        self.starting.remove(&c);
+        if self.input_owner == Some(c) { self.input_owner = None; }
+        let capture_lost = self.revoke_pointer();
+        Effects { deactivate: None, damage: changed_extents(&before, &self.drawn()), capture_lost }
+    }
+
+    /// Client `c` is a package's process (module comment), for good.
+    pub fn confine(&mut self, c: ClientId) {
+        self.confined.insert(c);
+    }
+
+    /// Client `c` said `Hello`: its first report of an active frame counts
+    /// by itself until `until`, unless the user's press or key goes to
+    /// another client first (module comment).
+    pub fn connected(&mut self, c: ClientId, until: std::time::Instant) {
+        self.starting.insert(c, until);
+    }
+
+    /// Another program asked confined client `c`, through the server, to
+    /// activate one of its frames (`WinSetActiveWindow`, `SWP_ACTIVATE`,
+    /// the switch list): its next report of an active frame counts.
+    pub fn activation_asked(&mut self, c: ClientId) {
+        if self.confined.contains(&c) { self.asked.insert(c); }
+    }
+
+    /// The user's key went to client `target`.
+    pub fn key_routed(&mut self, target: Option<ClientId>) {
+        self.user_input(target);
+    }
+
+    fn user_input(&mut self, target: Option<ClientId>) {
+        self.input_owner = target;
+        // The user's choice overtakes what other programs asked for, and
+        // the start of any client but the one it went to.
+        self.asked.clear();
+        self.starting.retain(|&c, _| Some(c) == target);
+    }
+
+    /// Whether client `c` may make one of its frames the session's active
+    /// one now (module comment).
+    fn may_activate(&self, c: ClientId) -> bool {
+        !self.confined.contains(&c)
+            || self.active.is_some_and(|(ac, _)| ac == c)
+            || self.input_owner == Some(c)
+            || self.asked.contains(&c)
+    }
+
+    /// Whether client `c` may take the session's pointer (a capture, a
+    /// warp, an overlay): it has the active frame or holds a button (code
+    /// review 2026-12-08: any client took the capture, and with it every
+    /// pointer event of the session).
+    pub fn may_take_pointer(&self, c: ClientId) -> bool {
+        self.active.is_some_and(|(ac, _)| ac == c) || self.held_by == Some(c)
+    }
+
+    /// Take the capture and the overlay from a confined client that may no
+    /// longer take the pointer; whether the capture went.
+    fn revoke_pointer(&mut self) -> bool {
+        let lapsed = |m: &Self, c: ClientId| m.confined.contains(&c) && !m.may_take_pointer(c);
+        if let Some((oc, _)) = self.overlay && lapsed(self, oc) { self.overlay = None; }
+        match self.capture {
+            Some(cc) if lapsed(self, cc) => { self.capture = None; true }
+            _ => false,
+        }
+    }
+
+    /// Take what a confined client may no longer hold (`revoke_pointer`),
+    /// after input was routed: the damage, and whether the capture went.
+    pub fn revoke_confined(&mut self) -> Effects {
+        let before = self.drawn();
+        let capture_lost = self.revoke_pointer();
+        Effects { deactivate: None, damage: changed_extents(&before, &self.drawn()), capture_lost }
     }
 
     /// The client whose picture is topmost at desktop point `(x, y)`.
@@ -305,6 +429,7 @@ impl DesktopModel {
         if let Some(b) = press {
             self.buttons |= 1 << (b & 31);
             if self.held_by.is_none() { self.held_by = target; }
+            self.user_input(target);
         }
         if let Some(b) = release {
             self.buttons &= !(1 << (b & 31));
@@ -591,6 +716,136 @@ mod tests {
         u.overlay = Some(Item { frame: 0, pixmap: 9, x: 630, y: 470, parts: vec![Area::new(0, 0, 100, 100)] });
         m.update(2, &u, owner(2));
         assert_eq!(m.route_pointer(10, 10, None, None), Some(2), "partly on the desktop");
+    }
+
+    fn popup(at: i32) -> Item {
+        Item { frame: 0, pixmap: 9, x: at, y: at, parts: vec![Area::new(0, 0, 10, 10)] }
+    }
+
+    /// Code review of c390ac8f: a confined client's report of an active
+    /// frame counts only after the user's press or key went to it, or when
+    /// another program asked it to activate; otherwise it is told to give
+    /// the frame up. Unconfined clients keep declaring it.
+    #[test]
+    fn a_confined_client_takes_activation_only_from_the_user_or_when_asked() {
+        let mut m = DesktopModel::new();
+        m.confine(2);
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        let fx = m.update(2, &upd(B1, &[], vec![item(B1, 200)]), owner(2));
+        assert_eq!(fx.deactivate, Some((2, B1, A1, 1)), "refused: B1 is given up for A1");
+        assert_eq!(m.active(), Some((1, A1)));
+        assert_eq!(m.key_target(), Some(1));
+        // The user clicks B1: client 2's acknowledgement then counts.
+        assert_eq!(m.route_pointer(210, 10, Some(1), None), Some(2));
+        m.route_pointer(210, 10, None, Some(1));
+        assert_eq!(m.acknowledged(2, act(B1, 2), owner(2)).deactivate, Some((1, A1, B1, 1)));
+        assert_eq!(m.active(), Some((2, B1)));
+        // Client 1 takes it back by itself (unconfined); the user's last
+        // press having gone to client 2, it may take it again.
+        m.acknowledged(1, act(A1, 2), owner(1));
+        assert_eq!(m.active(), Some((1, A1)));
+        m.acknowledged(2, act(B1, 3), owner(2));
+        assert_eq!(m.active(), Some((2, B1)));
+        // The user clicks A1: client 2 may no longer take activation.
+        m.route_pointer(10, 10, Some(1), None);
+        m.route_pointer(10, 10, None, Some(1));
+        m.acknowledged(1, act(A1, 3), owner(1));
+        assert_eq!(m.acknowledged(2, act(B1, 4), owner(2)).deactivate, Some((2, B1, A1, 4)));
+        assert_eq!(m.active(), Some((1, A1)));
+        // Another program asks it to activate (the switch list): it may,
+        // once.
+        m.activation_asked(2);
+        m.reported(2, act(B1, 5), &[], &[], owner(2));
+        assert_eq!(m.active(), Some((2, B1)));
+        m.acknowledged(1, act(A1, 4), owner(1));
+        assert_eq!(m.reported(2, act(B1, 6), &[], &[], owner(2)).deactivate, Some((2, B1, A1, 6)), "used up");
+        // A key goes to the active client: that counts as the user's input.
+        m.key_routed(Some(1));
+        m.activation_asked(1);
+        assert!(m.asked.is_empty(), "unconfined clients need no asking");
+    }
+
+    /// Code review of c390ac8f: a confined client's overlay and capture
+    /// take the session's input only while it is active or holds a button,
+    /// and go once neither holds.
+    #[test]
+    fn a_confined_clients_overlay_and_capture_last_while_it_may_take_the_pointer() {
+        let mut m = DesktopModel::new();
+        m.set_screen(640, 480);
+        m.confine(2);
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        let mut u = upd_n(act(0, 1), &[], vec![item(B1, 200)]);
+        u.overlay = Some(popup(300));
+        m.update(2, &u, owner(2));
+        assert_eq!(m.key_target(), Some(1), "the overlay of an inactive confined client is ignored");
+        assert_eq!(m.route_pointer(10, 10, None, None), Some(1));
+        assert!(m.draw_list().iter().all(|(_, it)| it.frame != 0), "nor drawn");
+        // Held button: its pop-up shows and takes the input.
+        m.route_pointer(210, 10, Some(3), None);
+        m.update(2, &u, owner(2));
+        assert_eq!(m.key_target(), Some(2));
+        m.set_capture(2, true);
+        // The button goes up and the client is not active: both go.
+        m.route_pointer(210, 10, None, Some(3));
+        let fx = m.revoke_confined();
+        assert!(fx.capture_lost && !fx.damage.is_empty());
+        assert_eq!((m.capture(), m.key_target()), (None, Some(1)));
+        // Active by the user's click: they stay, until another client
+        // takes activation.
+        m.route_pointer(210, 10, Some(1), None);
+        m.route_pointer(210, 10, None, Some(1));
+        let mut u = upd_n(act(B1, 2), &[], vec![item(B1, 200)]);
+        u.overlay = Some(popup(300));
+        m.update(2, &u, owner(2));
+        m.set_capture(2, true);
+        assert_eq!((m.active(), m.key_target()), (Some((2, B1)), Some(2)));
+        assert!(!m.revoke_confined().capture_lost);
+        let fx = m.acknowledged(1, act(A1, 2), owner(1));
+        assert!(fx.capture_lost && !fx.damage.is_empty());
+        assert_eq!((m.capture(), m.key_target()), (None, Some(1)));
+        // An unconfined client's capture outlives its activation.
+        m.set_capture(1, true);
+        m.acknowledged(1, act(0, 3), owner(1));
+        assert_eq!(m.capture(), Some(1));
+    }
+
+    /// A confined client's first report of an active frame counts by
+    /// itself when it comes within STARTUP_ACTIVATION of its Hello and no
+    /// press or key went to another client since; once only.
+    #[test]
+    fn a_confined_client_may_activate_its_first_window_as_it_starts() {
+        use std::time::{Duration, Instant};
+        let later = Instant::now() + STARTUP_ACTIVATION;
+        let mut m = DesktopModel::new();
+        m.update(1, &upd(A1, &[], vec![item(A1, 0)]), owner(1));
+        m.connected(2, later);
+        m.confine(2);
+        assert_eq!(m.update(2, &upd(B1, &[], vec![item(B1, 200)]), owner(2)).deactivate, Some((1, A1, B1, 1)));
+        assert_eq!(m.active(), Some((2, B1)), "its first window is active");
+        m.acknowledged(1, act(A1, 2), owner(1));
+        assert_eq!(m.acknowledged(2, act(B1, 2), owner(2)).deactivate, Some((2, B1, A1, 2)), "once only");
+        // Input to another client since its Hello: refused.
+        m.connected(3, later);
+        m.confine(3);
+        m.key_routed(Some(1));
+        let c1 = 3 << 20 | 1;
+        assert_eq!(m.update(3, &upd(c1, &[], vec![item(c1, 400)]), owner(3)).deactivate, Some((3, c1, A1, 1)));
+        // Input to the client itself keeps it (and counts anyway).
+        m.connected(4, later);
+        m.confine(4);
+        let d1 = 4 << 20 | 1;
+        m.update(4, &upd_n(act(0, 1), &[], vec![item(d1, 600)]), owner(4));
+        m.route_pointer(610, 10, Some(1), None);
+        m.route_pointer(610, 10, None, Some(1));
+        m.acknowledged(4, act(d1, 2), owner(4));
+        assert_eq!(m.active(), Some((4, d1)));
+        // The window has passed: refused.
+        m.connected(5, Instant::now() - Duration::from_millis(1));
+        m.confine(5);
+        m.key_routed(Some(4));
+        let e1 = 5 << 20 | 1;
+        assert_eq!(m.update(5, &upd(e1, &[], vec![item(e1, 800)]), owner(5)).deactivate, Some((5, e1, d1, 1)));
+        assert_eq!(m.active(), Some((4, d1)));
     }
 
     #[test]

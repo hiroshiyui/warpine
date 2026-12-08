@@ -11,7 +11,6 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
   - [ ] Packages run without namespaces (`WARPINE_NAMESPACES=off`, or where they cannot be made) can still `connect` to any Unix socket they can name (the host's session bus, agents): Landlock does not mediate `connect`, and a seccomp filter cannot read the address. Consider refusing to run a package without namespaces unless asked, or a Landlock ABI that scopes path sockets once one exists.
 - [ ] **The desktop server and packages** (ADR-0169 addendum, code review 2026-12-08)
   - [ ] A package run without namespaces is known to the server only by its own `Confine`; a process that opens a second connection without it is not confined there (its link's own checks still apply). Only namespaces close this.
-  - [ ] A confined client may still report its own frames active (`Report`, `Update`), and so take the keyboard and the pointer capture, as any PM program may activate its own windows. Consider letting it become active only on a user click.
 - [ ] **Per-application permissions** (packages' manifests are enforced since ADR-0165 step 6; this item is for programs outside packages and for asking the user)
   - [ ] A manifest per program naming the drives, network and devices it gets, and whether it needs execute protection off (ADR-0131).
   - [ ] Landlock / seccomp narrowed per process from it (ADR-0066, 0111, 0124).
@@ -74,7 +73,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `DosWaitChild` with `DCWA_PROCESSTREE`: wait for the child's descendants too. Warpine waits for the named child only, because a child's own children are not tracked across host processes (perhaps `PR_SET_CHILD_SUBREAPER`, or the session's process table).
   - [ ] A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input (only output is relayed); that is why `EXEC_SYNC` CMD.EXE stays in the parent's process (ADR-0014 addendum).
 - [ ] **Queues between processes** (ADR-0172 addendum)
-  - [ ] The package rule is checked in the writer's own process, as for windows; the owner does not check its writers' packages (the session records would have to carry the package). A package can still record a name first (`ERROR_QUE_DUPLICATE` for the real server), and unconfined clients would then write to it.
+  - [ ] An owner inside a package cannot tell a writer outside packages (allowed) from another package's (refused); both are in another mount namespace. It relies on the writer's own `may_reach`. Without namespaces (`WARPINE_NAMESPACES=off`), and where `/proc/<pid>/ns/mnt` cannot be opened (Landlock ptrace scoping between sibling domains), only the writer checks. A trusted record of each process's package (written by its anchor into the guarded directory, for example) would close both.
+  - [ ] A package can still record a name first (`ERROR_QUE_DUPLICATE` for the real server, within its 128 names), and unconfined clients would then write to it.
   - [ ] A package with 8 or more processes that keep sending within the idle time can still fill an owner's 64 places; the per-process cap and the idle timeout only raise the cost.
 - [ ] **Signals** (ADR-0035, 0093)
   - [ ] `WinStartApp`'s children share the starter's host process group and so its signal-focus screen group; a session of their own would need a key (or a process group) of their own.

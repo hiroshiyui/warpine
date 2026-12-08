@@ -8,15 +8,20 @@
 //!   session table `queues` (lines `<host pid> <start time> <OS/2 pid>
 //!   <package> <name>`, beside the session records, ADR-0090); a name a
 //!   live process holds is `ERROR_QUE_DUPLICATE` for the others. A full
-//!   table, or a process holding `MAX_QUEUES_PER_OWNER` names already, is
-//!   `ERROR_QUE_NO_MEMORY`: a live process's name is never pushed out (code
-//!   review 2026-12-08: a package could evict a server's name and take
-//!   it). `DosOpenQueue` finds a name there when the process has no queue
-//!   of that name itself.
+//!   table (`MAX_TABLE_QUEUES` lines, `MAX_TABLE_BYTES`), a process holding
+//!   `MAX_QUEUES_PER_OWNER` names already, or a package's processes
+//!   `MAX_QUEUES_PER_PACKAGE`, is `ERROR_QUE_NO_MEMORY`: a live process's
+//!   name is never pushed out (code review 2026-12-08: a package could
+//!   evict a server's name and take it), and a table that cannot be read
+//!   takes no new name rather than being written over as empty.
+//!   `DosOpenQueue` finds a name there when the process has no queue of
+//!   that name itself.
 //! - **Packages.** A package's process (and what it starts) opens only
 //!   queues of its own package's processes, as its messages reach no other
 //!   program's windows (`DesktopLink::confine`): `<package>` is its ID, `-`
-//!   outside packages.
+//!   outside packages. The writer checks it (`may_reach`), and an owner
+//!   outside packages also refuses a writer in another mount namespace,
+//!   which is a package's (`owner_serves`).
 //! - **The owner's socket.** The first named queue starts a listener on
 //!   `queue-<host pid>.sock` in the session's pipe directory. A writer
 //!   connects, checks that the socket's peer is the recorded owner
@@ -58,12 +63,26 @@ use super::SharedState;
 pub const QUEUE_TABLE: &str = "queues";
 /// Most queues the table names.
 pub const MAX_TABLE_QUEUES: usize = 1024;
-/// The table's largest size (a name is at most `MAX_QUEUE_NAME` bytes).
-const MAX_TABLE_BYTES: usize = MAX_TABLE_QUEUES * (MAX_QUEUE_NAME + 48);
+/// The longest line of the table: a host pid and an OS/2 id (10 digits
+/// each), a start time (20), a package ID (`MAX_ID`), a name, four spaces
+/// and the newline (code review 2026-12-08, round 2: the bound left out the
+/// package, and a table past it was read as empty and written over).
+const MAX_LINE_BYTES: usize = 10 + 20 + 10 + MAX_ID + MAX_QUEUE_NAME + 5;
+/// The table's largest size: `add_named` keeps it within.
+const MAX_TABLE_BYTES: usize = MAX_TABLE_QUEUES * MAX_LINE_BYTES;
+/// The longest package ID (`<package>`).
+const MAX_ID: usize = crate::wap::manifest::MAX_ID;
+/// Most named queues the processes of one package record together
+/// (Warpine's bound, well below `MAX_TABLE_QUEUES`: code review
+/// 2026-12-08, round 2, a package filled the table with 16 processes).
+pub const MAX_QUEUES_PER_PACKAGE: usize = 128;
 /// The longest queue name (Warpine's bound; OS/2 names are paths).
 pub const MAX_QUEUE_NAME: usize = 260;
 /// Most named queues one process records (Warpine's bound).
 pub const MAX_QUEUES_PER_OWNER: usize = 64;
+/// How often a writer waiting for its connection to the owner, which
+/// another thread of its process uses, looks for its thread's end.
+const CONN_POLL: Duration = Duration::from_millis(10);
 /// Most writers one owner serves at once.
 const MAX_WRITERS: usize = 64;
 /// Most of them from one writer process.
@@ -107,7 +126,7 @@ pub fn parse_table(bytes: &[u8]) -> Vec<Named> {
         let pid = f.next()?.parse().ok()?;
         let start = f.next()?.parse().ok()?;
         let os2pid = f.next()?.parse().ok()?;
-        let package = f.next().filter(|p| !p.is_empty())?.to_string();
+        let package = f.next().filter(|p| !p.is_empty() && p.len() <= MAX_ID)?.to_string();
         let name = f.next()?;
         valid_name(name).then(|| Named { owner: Identity { pid, start }, os2pid, package, name: name.to_string() })
     }).take(MAX_TABLE_QUEUES).collect()
@@ -126,11 +145,13 @@ fn own_package() -> String {
 }
 
 /// The `<package>` of a process confined to `package` (`None`: not
-/// confined; `Some("")`: a package that cannot be told).
+/// confined; `Some("")`, or an ID that is no table field: a package that
+/// cannot be told).
 fn package_tag(package: Option<&str>) -> String {
     match package {
         None => NO_PACKAGE.into(),
-        Some("") => UNKNOWN_PACKAGE.into(),
+        Some(id) if id.is_empty() || id.len() > MAX_ID || id.contains(char::is_whitespace) || id == NO_PACKAGE =>
+            UNKNOWN_PACKAGE.into(),
         Some(id) => id.into(),
     }
 }
@@ -145,9 +166,10 @@ pub fn may_reach(writer: &str, owner: &str) -> bool {
 
 /// Add `new` to the live `entries` of the table: `ERROR_QUE_DUPLICATE`
 /// when another process holds the name, `ERROR_QUE_NO_MEMORY` when the
-/// table is full or its owner holds `MAX_QUEUES_PER_OWNER` names already.
-/// No live process's line is ever pushed out (the dead ones are gone from
-/// `entries` already).
+/// table is full (`MAX_TABLE_QUEUES` lines or `MAX_TABLE_BYTES`), its owner
+/// holds `MAX_QUEUES_PER_OWNER` names already, or its package's processes
+/// `MAX_QUEUES_PER_PACKAGE`. No live process's line is ever pushed out
+/// (the dead ones are gone from `entries` already).
 pub fn add_named(entries: &mut Vec<Named>, new: Named) -> Result<(), u32> {
     if entries.iter().any(|e| e.name.eq_ignore_ascii_case(&new.name) && e.owner != new.owner) {
         return Err(ERROR_QUE_DUPLICATE);
@@ -156,10 +178,17 @@ pub fn add_named(entries: &mut Vec<Named>, new: Named) -> Result<(), u32> {
     // recorded) gives way.
     entries.retain(|e| !(e.owner == new.owner && e.name.eq_ignore_ascii_case(&new.name)));
     if entries.len() >= MAX_TABLE_QUEUES
-        || entries.iter().filter(|e| e.owner == new.owner).count() >= MAX_QUEUES_PER_OWNER {
+        || entries.iter().filter(|e| e.owner == new.owner).count() >= MAX_QUEUES_PER_OWNER
+        || (new.package != NO_PACKAGE
+            && entries.iter().filter(|e| e.package == new.package).count() >= MAX_QUEUES_PER_PACKAGE) {
         return Err(ERROR_QUE_NO_MEMORY);
     }
     entries.push(new);
+    // A table past its bound would not be read back (`SessionTables::read`).
+    if format_table(entries).len() > MAX_TABLE_BYTES {
+        entries.pop();
+        return Err(ERROR_QUE_NO_MEMORY);
+    }
     Ok(())
 }
 
@@ -316,6 +345,23 @@ impl RemoteQueue {
         Ok(s)
     }
 
+    /// The connection, once no other thread of this process uses it,
+    /// waited for in steps of `CONN_POLL` that look at `stop`
+    /// (`ERROR_INTERRUPT`; code review 2026-12-08, round 2: a killed thread
+    /// waited behind another's exchange, up to `REPLY_TIMEOUT`).
+    fn lock_conn(&self, stop: &dyn Fn() -> bool) -> Result<std::sync::MutexGuard<'_, Option<UnixStream>>, u32> {
+        loop {
+            match self.conn.try_lock() {
+                Ok(g) => return Ok(g),
+                Err(std::sync::TryLockError::Poisoned(e)) => return Ok(e.into_inner()),
+                Err(std::sync::TryLockError::WouldBlock) => {
+                    if stop() { return Err(ERROR_INTERRUPT); }
+                    std::thread::sleep(CONN_POLL);
+                }
+            }
+        }
+    }
+
     /// Ask the owner `req`: its return code and value. Sent once: only a
     /// connection the owner had closed before reading it (an idle one it
     /// let go) is made again, never one whose answer is late, as the owner
@@ -323,7 +369,7 @@ impl RemoteQueue {
     /// in twice). `stop` ends the wait (`ERROR_INTERRUPT`): the thread was
     /// killed or the process ends.
     pub fn ask(&self, req: &Request, stop: &dyn Fn() -> bool) -> Result<(u32, u32), u32> {
-        let mut conn = self.conn.lock_or_recover();
+        let mut conn = self.lock_conn(stop)?;
         let frame = req.encode();
         for _ in 0..2 {
             let mut s = match conn.take() {
@@ -362,22 +408,51 @@ pub fn insert_into(shared: &SharedState, name: &str, mut entry: QueueEntry) -> u
     NO_ERROR
 }
 
+/// The mount namespace of host process `pid` (`None`: it cannot be told).
+fn mount_namespace(pid: u32) -> Option<crate::bus::broker::Namespace> {
+    crate::bus::server::namespace_of(pid)
+}
+
+/// Whether an owner of package `owner` (its `<package>`) in mount
+/// namespace `own_ns` serves a writer in namespace `writer_ns`: the owner's
+/// side of `may_reach` (code review 2026-12-08, round 2: only the writer's
+/// side checked it). A package's processes run in namespaces of their own
+/// (ADR-0169), so a writer in another namespace than an owner outside
+/// packages is a package's, which `may_reach` refuses. Where either
+/// namespace cannot be told, or packages run without namespaces, the
+/// writer's own check stands alone; an owner in a package cannot tell a
+/// program outside packages, which may reach it, from another package's
+/// (both in another namespace), and serves both.
+pub fn owner_serves(owner: &str, own_ns: Option<crate::bus::broker::Namespace>,
+                    writer_ns: Option<crate::bus::broker::Namespace>) -> bool {
+    match (own_ns, writer_ns) {
+        (Some(o), Some(w)) if o != w => owner != NO_PACKAGE,
+        _ => true,
+    }
+}
+
 /// Answer one writer, host process `peer`, on `s` until it goes or stays
 /// idle for `idle`: its records go into this process's queues with its
-/// OS/2 id as `REQUESTDATA.pid`.
-fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Duration) {
+/// OS/2 id as `REQUESTDATA.pid`. A writer `owner_serves` refuses gets
+/// `ERROR_ACCESS_DENIED` for each request.
+fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Duration,
+                own_ns: Option<crate::bus::broker::Namespace>) {
     // An idle writer gives its serving thread back; an answer it does not
     // read holds this one no longer than a writer waits for it.
     let _ = s.set_read_timeout(Some(idle));
     let _ = s.set_write_timeout(Some(REPLY_TIMEOUT));
-    let writer = {
+    let writer = if owner_serves(&own_package(), own_ns, mount_namespace(peer)) {
         let slots = shared.thread_slots.lock_or_recover();
         slots.session().and_then(|t| t.tables().ok()).and_then(|t| t.os2_of_host(peer).ok().flatten())
+    } else {
+        log::warn!("SECURITY: a queue writer in another package's namespace (host pid {peer}) refused");
+        None
     };
     while let Ok(frame) = recv_frame(&mut s, REQUEST_HEAD + MAX_QUEUE_NAME) {
         let (rc, value) = match (Request::decode(&frame), writer) {
             (None, _) => break,
-            // A process outside the session's records: no element.
+            // A process outside the session's records, or one this owner
+            // does not serve: no element.
             (Some(_), None) => (ERROR_ACCESS_DENIED, 0),
             (Some(r), Some(pid)) if r.op == OP_WRITE => {
                 let entry = QueueEntry { addr: r.addr, len: r.len, event: r.event, priority: r.priority, id: 0, pid };
@@ -446,6 +521,7 @@ fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits)
     let listener = UnixListener::bind(&path)?;
     let shared = Arc::clone(shared);
     let serving = Arc::new(Mutex::new(Serving::default()));
+    let own_ns = mount_namespace(std::process::id());
     std::thread::Builder::new().name("os2-queues".into()).spawn(move || {
         for s in listener.incoming().flatten() {
             // Refused connections are closed at once: their writer finds
@@ -454,7 +530,7 @@ fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits)
             if !serving.lock_or_recover().take(peer, limits) { continue; }
             let (shared, places) = (Arc::clone(&shared), Arc::clone(&serving));
             let started = std::thread::Builder::new().name("os2-queue-writer".into()).spawn(move || {
-                serve_writer(shared, s, peer, limits.idle);
+                serve_writer(shared, s, peer, limits.idle, own_ns);
                 places.lock_or_recover().give(peer);
             });
             if started.is_err() { serving.lock_or_recover().give(peer); }
@@ -476,8 +552,14 @@ impl super::Loader {
             let Some(session) = slots.session() else { return Ok(()) };
             let Ok(t) = session.tables() else { return Ok(()) };
             let me = t.me();
-            let mut entries: Vec<Named> = t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok().flatten()
-                .map(|b| parse_table(&b)).unwrap_or_default().into_iter()
+            // A table that cannot be read refuses new names: written over
+            // as empty, it would drop every live owner's (code review
+            // 2026-12-08, round 2).
+            let table = t.read(QUEUE_TABLE, MAX_TABLE_BYTES).map_err(|e| {
+                log::warn!("queue {name}: the session's queue table cannot be read: {e}");
+                ERROR_QUE_NO_MEMORY
+            })?;
+            let mut entries: Vec<Named> = table.map(|b| parse_table(&b)).unwrap_or_default().into_iter()
                 .filter(|e| t.is_alive(e.owner)).collect();
             let new = Named { owner: me, os2pid: session.os2pid(), package: own_package(), name: name.to_string() };
             add_named(&mut entries, new)?;
@@ -502,8 +584,9 @@ impl super::Loader {
         let slots = self.shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
         let me = t.me();
-        let entries: Vec<Named> = t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok().flatten()
-            .map(|b| parse_table(&b)).unwrap_or_default().into_iter()
+        // A table that cannot be read is left alone (see `register_queue`).
+        let Ok(table) = t.read(QUEUE_TABLE, MAX_TABLE_BYTES) else { return };
+        let entries: Vec<Named> = table.map(|b| parse_table(&b)).unwrap_or_default().into_iter()
             .filter(|e| t.is_alive(e.owner) && !(e.owner == me && e.name.eq_ignore_ascii_case(name))).collect();
         let _ = t.write(QUEUE_TABLE, &format_table(&entries));
     }
@@ -745,6 +828,123 @@ mod tests {
         let started = std::time::Instant::now();
         assert_eq!(waiting.ask(&write, &|| started.elapsed() > Duration::from_millis(200)), Err(ERROR_INTERRUPT));
         assert!(started.elapsed() < Duration::from_secs(5), "stopped, not timed out");
+    }
+
+    fn in_package(pid: u32, package: &str, name: &str) -> Named {
+        Named { package: package.into(), ..named(pid, name) }
+    }
+
+    /// Code review 2026-12-08, round 2: the bound fits the longest line
+    /// (with a package ID), a name that would take the table past it is
+    /// refused, and an ID that is no table field is an unknown package.
+    #[test]
+    fn the_table_stays_within_its_bound() {
+        let longest = Named {
+            owner: Identity { pid: u32::MAX, start: u64::MAX }, os2pid: u32::MAX,
+            package: "p".repeat(MAX_ID), name: format!("{QUEUE_NAME_PREFIX}{}", "N".repeat(MAX_QUEUE_NAME - QUEUE_NAME_PREFIX.len())),
+        };
+        assert_eq!(format_table(std::slice::from_ref(&longest)).len(), MAX_LINE_BYTES, "the longest line fits exactly");
+        assert_eq!(parse_table(&format_table(std::slice::from_ref(&longest))), std::slice::from_ref(&longest));
+        // Every owner and package at its limit, every line the longest: the
+        // table still fits (`add_named` also refuses a name that would not).
+        let mut full = Vec::new();
+        for i in 0..MAX_TABLE_QUEUES as u32 {
+            let mut e = longest.clone();
+            e.owner.pid = i / MAX_QUEUES_PER_OWNER as u32;
+            e.package = format!("{:0>width$}", i / MAX_QUEUES_PER_PACKAGE as u32, width = MAX_ID);
+            e.name = format!("{QUEUE_NAME_PREFIX}{i:N>width$}", width = MAX_QUEUE_NAME - QUEUE_NAME_PREFIX.len());
+            assert_eq!(add_named(&mut full, e), Ok(()));
+        }
+        assert!(format_table(&full).len() <= MAX_TABLE_BYTES);
+        assert_eq!(add_named(&mut full, named(7, "\\QUEUES\\NEW")), Err(ERROR_QUE_NO_MEMORY));
+        assert_eq!(full.len(), MAX_TABLE_QUEUES, "nothing added, nothing pushed out");
+        // A package ID that is no table field.
+        assert_eq!(package_tag(Some(&"a".repeat(MAX_ID + 1))), UNKNOWN_PACKAGE);
+        assert_eq!(package_tag(Some("org.ex ample")), UNKNOWN_PACKAGE);
+        assert_eq!(package_tag(Some(NO_PACKAGE)), UNKNOWN_PACKAGE, "not outside packages");
+        assert!(parse_table(format!("1 2 3 {} \\QUEUES\\A\n", "p".repeat(MAX_ID + 1)).as_bytes()).is_empty());
+    }
+
+    /// Code review 2026-12-08, round 2: an oversize table is not read as
+    /// empty and written over (that dropped every live owner's name): a
+    /// new name is refused and the table kept.
+    #[test]
+    fn an_oversize_table_refuses_new_names_and_is_kept() {
+        let dir = tempfile::tempdir().unwrap();
+        let (l, me) = owner_in(dir.path());
+        *l.shared.npipes.lock_or_recover() = super::super::npipe::NamedPipes::new(super::super::npipe::PipeDir::at(dir.path().join("p")));
+        let path = dir.path().join("s").join(QUEUE_TABLE);
+        let mine = format_table(&[Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\KEEP".into() }]);
+        let mut big = mine.clone();
+        big.resize(MAX_TABLE_BYTES + 1, b'#');
+        std::fs::write(&path, &big).unwrap();
+        assert_eq!(l.register_queue("\\QUEUES\\NEW"), Err(ERROR_QUE_NO_MEMORY));
+        l.unregister_queue("\\QUEUES\\KEEP");
+        assert_eq!(std::fs::read(&path).unwrap(), big, "neither written over nor removed");
+        // Within its bound again: names are taken.
+        std::fs::write(&path, &mine).unwrap();
+        assert_eq!(l.register_queue("\\QUEUES\\NEW"), Ok(()));
+        let names: Vec<String> = parse_table(&std::fs::read(&path).unwrap()).into_iter().map(|e| e.name).collect();
+        assert_eq!(names, ["\\QUEUES\\KEEP", "\\QUEUES\\NEW"]);
+    }
+
+    /// Code review 2026-12-08, round 2: one package's processes together
+    /// record at most `MAX_QUEUES_PER_PACKAGE` names, so it cannot fill the
+    /// session's table; other packages and programs outside packages still
+    /// record theirs.
+    #[test]
+    fn a_package_records_at_most_its_quota() {
+        let mut t = Vec::new();
+        for i in 0..MAX_QUEUES_PER_PACKAGE as u32 {
+            let owner = 100 + i / MAX_QUEUES_PER_OWNER as u32;
+            assert_eq!(add_named(&mut t, in_package(owner, "org.example.p", &format!("\\QUEUES\\P{i}"))), Ok(()));
+        }
+        assert_eq!(add_named(&mut t, in_package(999, "org.example.p", "\\QUEUES\\MORE")), Err(ERROR_QUE_NO_MEMORY),
+                   "a new process of the package: still its package's quota");
+        assert_eq!(add_named(&mut t, in_package(999, "org.example.q", "\\QUEUES\\MORE")), Ok(()), "another package's");
+        for i in 0..MAX_QUEUES_PER_OWNER as u32 * 3 {
+            assert_eq!(add_named(&mut t, named(2000 + i / MAX_QUEUES_PER_OWNER as u32, &format!("\\QUEUES\\O{i}"))), Ok(()),
+                       "programs outside packages: no package quota");
+        }
+        const { assert!(MAX_QUEUES_PER_PACKAGE * 4 <= MAX_TABLE_QUEUES) };
+    }
+
+    /// Code review 2026-12-08, round 2: the owner's side of `may_reach`.
+    /// An owner outside packages refuses a writer in another mount
+    /// namespace (a package's); the same namespace, or one that cannot be
+    /// told, leaves the writer's own check. The listener refuses such a
+    /// writer's records.
+    #[test]
+    fn an_owner_outside_packages_refuses_a_writer_in_another_namespace() {
+        let (a, b) = (Some((1, 10)), Some((1, 11)));
+        assert!(owner_serves(NO_PACKAGE, a, a));
+        assert!(!owner_serves(NO_PACKAGE, a, b), "a package's process");
+        assert!(owner_serves(NO_PACKAGE, a, None) && owner_serves(NO_PACKAGE, None, b), "cannot be told");
+        assert!(owner_serves("org.example.p", a, b), "a package's owner: a program outside packages may reach it");
+        assert!(owner_serves("org.example.p", a, a));
+        let own = mount_namespace(std::process::id());
+        assert!(own.is_some(), "this process's own namespace");
+        assert_eq!(mount_namespace(std::process::id()), own, "the same each time");
+    }
+
+    /// Code review 2026-12-08, round 2: a thread waiting for the connection
+    /// that another of its process's threads uses stops when it is killed,
+    /// rather than waiting behind that exchange.
+    #[test]
+    fn a_wait_for_the_connection_can_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = Named { owner: Identity { pid: std::process::id(), start: 0 }, os2pid: 1, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
+        let q = RemoteQueue::new(named.clone(), dir.path().join("none.sock")).with_reply_timeout(Duration::from_secs(30));
+        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name };
+        let held = q.conn.lock_or_recover();
+        let started = std::time::Instant::now();
+        std::thread::scope(|sc| {
+            let waiter = sc.spawn(|| q.ask(&write, &|| started.elapsed() > Duration::from_millis(200)));
+            assert_eq!(waiter.join().unwrap(), Err(ERROR_INTERRUPT));
+        });
+        assert!(started.elapsed() < Duration::from_secs(5), "stopped while the lock was held");
+        drop(held);
+        assert_eq!(q.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE), "free again: it tries, no owner");
     }
 
     #[test]

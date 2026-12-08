@@ -49,7 +49,11 @@
 //! colours; the clipboard only while it is active; its atoms and string
 //! handles bounded and its own (`desktop::services`). The pointer capture
 //! goes, for every client, only to the active one or the one holding a
-//! button.
+//! button. A confined client becomes active only by the user's press or
+//! key, when another program asks it to (`WinSetActiveWindow`,
+//! `SWP_ACTIVATE`, forwarded here), or once as it starts, and its capture and pop-up overlay go
+//! once it is neither active nor holding a button (`desktop::model`, code
+//! review of c390ac8f).
 //!
 //! It ends when the desktop window is closed, a GUI script says `quit` or
 //! it gets SIGTERM, SIGINT or SIGHUP (every client is told to end first;
@@ -631,6 +635,10 @@ impl Server {
                 self.in_flight.sent(token, slot, moves_focus, Instant::now());
             }
         }
+        // A button released may leave a confined client neither active nor
+        // holding one: it loses its capture and its overlay.
+        let fx = self.model.revoke_confined();
+        if fx.capture_lost || !fx.damage.is_empty() { self.apply(fx); }
     }
 
     fn check_stall(&mut self) {
@@ -680,7 +688,10 @@ impl Server {
         match m {
             Incoming::Connected { slot, conn, namespace } => {
                 let confined = peer_confined(own_namespace(), namespace);
-                if confined { self.services.confine(slot, namespace); }
+                if confined {
+                    self.services.confine(slot, namespace);
+                    self.model.confine(slot);
+                }
                 let c = Client::new(conn, namespace, confined);
                 // A confined client gets the clipboard once it is active.
                 if !confined { c.send(&ServerMsg::Clipboard(self.clipboard.clone())); }
@@ -694,6 +705,8 @@ impl Server {
                 }
                 if self.announced_active != 0 { c.send(&ServerMsg::Active { frame: self.announced_active }); }
                 if self.quitting.is_some() { c.send(&ServerMsg::Quit); }
+                // Its first window may become active as it starts.
+                self.model.connected(slot, Instant::now() + crate::desktop::model::STARTUP_ACTIVATION);
                 self.clients.insert(slot, c);
                 self.ever_connected = true;
                 self.last_gone = None;
@@ -888,6 +901,9 @@ impl Server {
                 let expires = call.expires();
                 match self.calls.call(slot, id, hwnd, Instant::now(), expires, |c| clients.contains_key(&c)) {
                     Route::Forward { callee, id } => {
+                        // A confined callee may answer an activation asked
+                        // of it by taking it (code review of c390ac8f).
+                        if asks_activation(&call) { self.model.activation_asked(callee); }
                         self.clients[&callee].send(&ServerMsg::Called { id, hwnd, call });
                     }
                     Route::Refuse => self.refuse(vec![(slot, id)]),
@@ -905,6 +921,7 @@ impl Server {
                 let own = own_namespace();
                 let c = self.clients.get_mut(&slot).expect("checked");
                 c.confined = true;
+                self.model.confine(slot);
                 // Its namespace names its package only when it is not the
                 // server's own (a package run without namespaces).
                 let namespace = c.namespace.filter(|_| peer_confined(own, c.namespace));
@@ -921,6 +938,7 @@ impl Server {
     }
 
     fn apply(&mut self, fx: Effects) {
+        if fx.capture_lost && self.model.capture().is_none() { self.mouse.capture(false); }
         if let Some((client, frame, new_active, seq)) = fx.deactivate
             && let Some(c) = self.clients.get(&client) {
             c.send(&ServerMsg::Deactivate { frame, new_active, seq });
@@ -955,7 +973,7 @@ impl Server {
     }
 
     fn may_take_pointer(&self, slot: u32) -> bool {
-        may_take_pointer(&self.model, slot)
+        self.model.may_take_pointer(slot)
     }
 
     /// Send the session's clipboard to every client but `except`, and to a
@@ -1214,12 +1232,15 @@ static FRAME_NS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 static SCALE_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 static TEXT_SCALE_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 
-/// Whether client `slot` may take the session's pointer (a capture, a
-/// warp): it has the active frame or holds a button (code review
-/// 2026-12-08: any client took the capture, and with it every pointer
-/// event of the session).
-fn may_take_pointer(model: &DesktopModel, slot: u32) -> bool {
-    model.active().is_some_and(|(c, _)| c == slot) || model.held_by() == Some(slot)
+/// Whether a call forwarded to another program asks it to activate one of
+/// its frames: `WinSetActiveWindow` (the switch list's too) or
+/// `WinSetWindowPos` with `SWP_ACTIVATE`.
+fn asks_activation(call: &WinCall) -> bool {
+    match call {
+        WinCall::Activate => true,
+        WinCall::SetPos { fl, .. } => fl & crate::loader::constants::SWP_ACTIVATE != 0,
+        _ => false,
+    }
 }
 
 /// This process's mount namespace, read once (`Server::start`, before
@@ -1290,8 +1311,12 @@ fn next_input(queue: &mut VecDeque<Input>, model: &mut DesktopModel, in_flight: 
         return None;
     }
     let input = queue.pop_front()?;
-    if let Input::Button { down, button, x, y, .. } = &input {
-        model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
+    match &input {
+        Input::Button { down, button, x, y, .. } => {
+            model.route_pointer(*x, *y, down.then_some(*button), (!down).then_some(*button));
+        }
+        Input::Key { .. } => model.key_routed(target),
+        _ => {}
     }
     Some((input, target))
 }
@@ -1568,15 +1593,27 @@ mod tests {
             m.update(slot, &u, |f| handle_in_slot(f, slot));
         }
         let (active, other) = match m.active() { Some((c, _)) => (c, 3 - c), None => panic!("no active client") };
-        assert!(may_take_pointer(&m, active));
-        assert!(!may_take_pointer(&m, other), "neither active nor holding a button");
+        assert!(m.may_take_pointer(active));
+        assert!(!m.may_take_pointer(other), "neither active nor holding a button");
         // A press on the other's picture: it holds the pointer until the release.
         let x = 100 * other as i32 + 10;
         m.route_pointer(x, 10, Some(1), None);
-        assert!(may_take_pointer(&m, other));
+        assert!(m.may_take_pointer(other));
         m.route_pointer(x, 10, None, Some(1));
-        assert!(!may_take_pointer(&m, other));
-        assert!(!may_take_pointer(&m, 9), "a client with no picture");
+        assert!(!m.may_take_pointer(other));
+        assert!(!m.may_take_pointer(9), "a client with no picture");
+    }
+
+    /// Code review of c390ac8f: the calls that ask another program to
+    /// activate a frame, which let a confined callee take activation.
+    #[test]
+    fn activating_calls_are_told_apart() {
+        use crate::loader::constants::{SWP_ACTIVATE, SWP_MOVE};
+        assert!(asks_activation(&WinCall::Activate));
+        let pos = |fl| WinCall::SetPos { behind: 0, x: 0, y: 0, cx: 0, cy: 0, fl };
+        assert!(asks_activation(&pos(SWP_ACTIVATE | SWP_MOVE)));
+        assert!(!asks_activation(&pos(SWP_MOVE)));
+        assert!(!asks_activation(&WinCall::Show { show: true }));
     }
 
     #[test]

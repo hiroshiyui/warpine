@@ -85,6 +85,20 @@ pub(crate) fn write_nowait(fd: std::os::fd::RawFd, chunk: &[u8]) -> isize {
     unsafe { libc::pwritev2(fd, &iov, 1, -1, libc::RWF_NOWAIT) }
 }
 
+/// Whether host descriptor `fd` is written without waiting
+/// ([`write_nowait`]): a pipe or a socket. A regular file is not (code
+/// review 2026-12-08, round 2): XFS and btrfs can answer `RWF_NOWAIT` with
+/// `EAGAIN`, and `poll` on a file is always ready, so the write would spin.
+/// Terminals, files and what cannot be told take plain writes.
+pub(crate) fn nowait_suits(fd: std::os::fd::RawFd) -> bool {
+    // SAFETY: `st` is a plain struct owned here that fstat fills in; the
+    // descriptor is only looked at.
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: as above; fstat writes at most one `stat` into `st`.
+    if unsafe { libc::fstat(fd, &mut st) } != 0 { return false; }
+    matches!(st.st_mode & libc::S_IFMT, libc::S_IFIFO | libc::S_IFSOCK)
+}
+
 /// Write `chunk` to host descriptor `fd`, as `write(2)`.
 fn write_plain(fd: std::os::fd::RawFd, chunk: &[u8]) -> isize {
     // SAFETY: writes at most `chunk.len()` bytes from a buffer of that size
@@ -1365,15 +1379,16 @@ impl super::Loader {
     /// console write could not be killed after its first chunk).
     /// `Err(Some(errno))` for a write the host refused.
     ///
-    /// Each chunk is written without waiting (`RWF_NOWAIT`) where the host
-    /// allows it (pipes): room `poll` saw can be taken by another writer of
-    /// the same pipe first, and a blocking write would then hold the thread
-    /// again. Where it does not (terminals), a plain write.
+    /// Each chunk to a pipe or a socket is written without waiting
+    /// (`RWF_NOWAIT`, [`nowait_suits`]): room `poll` saw can be taken by
+    /// another writer of the same pipe first, and a blocking write would
+    /// then hold the thread again. Where the host has no such write, and to
+    /// terminals and files, a plain write.
     pub(crate) fn write_fd_steps(&self, fd: std::os::fd::RawFd, data: &[u8], short: bool)
         -> Result<usize, Option<i32>> {
         const WRITE_POLL_MS: i32 = 100;
         let mut done = 0;
-        let mut nowait = true;
+        let mut nowait = nowait_suits(fd);
         while done < data.len() {
             let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
             // SAFETY: `p` is one valid pollfd for the duration of the call.

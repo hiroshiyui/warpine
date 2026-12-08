@@ -238,10 +238,13 @@ int main( void )
                  PMERR_PARAMETER_OUT_OF_RANGE );
     check_fails( hab, "WinQueryWindowULong(below QWL_MIN)", WinQueryWindowULong( client, QWL_MIN - 1 ),
                  PMERR_PARAMETER_OUT_OF_RANGE );
-    /* A frame's own words end at Warpine's bound (1024 bytes; code review
-       2026-12-08: any index added a word). */
-    check( "WinSetWindowULong(frame, 1020)", WinSetWindowULong( frame, 1020, 7 ), TRUE );
-    check_fails( hab, "WinSetWindowULong(frame, 1021)", WinSetWindowULong( frame, 1021, 7 ),
+    /* An index far past a frame's own words fails (code review 2026-12-08:
+       any index added a word). Where the frame's words end is Warpine's
+       choice (1024 bytes), not OS/2's documented behaviour, so only an
+       index far out of range is checked. */
+    check_fails( hab, "WinSetWindowULong(frame, far out of range)", WinSetWindowULong( frame, 0x01000000, 7 ),
+                 PMERR_PARAMETER_OUT_OF_RANGE );
+    check_fails( hab, "WinQueryWindowULong(frame, far out of range)", WinQueryWindowULong( frame, 0x01000000 ),
                  PMERR_PARAMETER_OUT_OF_RANGE );
     check_fails( hab, "WinInvalidateRect(fIncludeChildren 2)", WinInvalidateRect( client, NULL, 2 ),
                  PMERR_INVALID_FLAG );

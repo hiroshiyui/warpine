@@ -1635,6 +1635,16 @@ impl super::Loader {
                                 let saved_rsp = regs.rsp + 4; // past return addr; caller cleans args
                                 // Restore regs so setup_dlg_dispatch sees a clean state.
                                 vcpu.set_regs(&regs).unwrap();
+                                // Too deep for the dialog procedure to be called:
+                                // the dialog ends at once with DID_ERROR. A message
+                                // box (no procedure) runs on the host; a message
+                                // for a guest procedure ends it the same way
+                                // (`dispatch_dlg_message`), with MBID_ERROR.
+                                if dlg_proc != 0 && !frames_allow_a_call(&callback_stack) {
+                                    end_dlg_loop_too_deep(&mut *vcpu, self, &mut callback_stack,
+                                                          hwnd_dlg, saved_rip, saved_rsp);
+                                    continue;
+                                }
                                 if setup_dlg_dispatch(
                                     &mut *vcpu, self, &mut callback_stack,
                                     dlg_proc, hwnd_dlg, hmq,
@@ -2304,6 +2314,13 @@ fn dispatch_dlg_message(
         return false;
     }
 
+    // At the nesting limit the procedure cannot be called; skipping it
+    // would leave the dialog undismissable, its loop dispatching for ever.
+    if !frames_allow_a_call(callback_stack) {
+        end_dlg_loop_too_deep(vcpu, loader, callback_stack, hwnd_dlg, saved_rip, saved_rsp);
+        return true;
+    }
+
     // Push the DlgRunLoop frame so the loop continues after the callback.
     let made = push_frame(callback_stack, CallbackFrame {
         saved_rip,
@@ -2329,6 +2346,25 @@ fn dispatch_dlg_message(
     skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
     true
+}
+
+/// End the modal loop of dialog `hwnd_dlg` with `DID_ERROR` (a message
+/// box's `MBID_ERROR`) because calls into the guest are nested too deep
+/// (`MAX_FRAME_NESTING`) for its procedure to be called: a loop that
+/// skipped the procedure could never be dismissed. The registers are set (see [`finish_dlg_loop`]).
+fn end_dlg_loop_too_deep(
+    vcpu: &mut dyn super::vm_backend::VcpuBackend,
+    loader: &super::Loader,
+    callback_stack: &mut Vec<CallbackFrame>,
+    hwnd_dlg: u32,
+    saved_rip: u64,
+    saved_rsp: u64,
+) {
+    let message_box = loader.shared.window_mgr.lock_or_recover().get_window(hwnd_dlg).is_some_and(|w| w.message_box);
+    let error = if message_box { MBID_ERROR } else { DID_ERROR };
+    warn!("calls into the guest nested {} deep: modal dialog {hwnd_dlg:#x} ended with {error:#x}", callback_stack.len());
+    loader.dismiss_dialog(hwnd_dlg, error);
+    finish_dlg_loop(vcpu, loader, callback_stack, hwnd_dlg, saved_rip, saved_rsp);
 }
 
 /// End a modal dialog loop and return to the WinDlgBox / WinProcessDlg
@@ -2957,6 +2993,50 @@ pub(super) mod tests {
             stack.pop();
         }
         assert_eq!(sps, vec![saved_rsp - 4 - DLG_CALL_FRAME_BYTES; 3]);
+    }
+
+    /// A modal loop at the nesting limit (review of c390ac8f, V1): the
+    /// dialog procedure cannot be called, so the dialog ends at once with
+    /// DID_ERROR, back at the WinDlgBox caller, instead of the loop
+    /// dispatching for ever to a procedure it skips.
+    #[test]
+    fn a_modal_loop_too_deep_ends_with_did_error() {
+        use super::super::pm_hook::MAX_FRAME_NESTING;
+        let loader = super::super::Loader::new_mock();
+        let (hmq, dlg) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            wm.register_class("Dlg".into(), 0x1234, 0);
+            let dlg = wm.create_window("Dlg".into(), 0, hmq);
+            wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
+                OS2Message { hwnd: dlg, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+            (hmq, dlg)
+        };
+        let mut vcpu = MockVcpu::new();
+        let saved_rsp: u64 = 0x8_0000;
+        vcpu.regs.rsp = saved_rsp - 4;
+        let mut stack: Vec<CallbackFrame> = (0..MAX_FRAME_NESTING)
+            .map(|_| CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback })
+            .collect();
+        assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg, hmq, 0x4000, saved_rsp),
+            "the loop ended: the caller goes on");
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!((r.rip, r.rsp, r.rax), (0x4000, saved_rsp, u64::from(DID_ERROR)), "back to the caller with DID_ERROR");
+        assert_eq!(stack.len(), MAX_FRAME_NESTING, "no loop frame left behind");
+        // With room, the same dialog's message goes to its procedure.
+        let dlg2 = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let dlg2 = wm.create_window("Dlg".into(), 0, hmq);
+            wm.get_mq(hmq).unwrap().lock_or_recover().messages.push_back(
+                OS2Message { hwnd: dlg2, msg: 0x1000, mp1: 0, mp2: 0, time: 0, x: 0, y: 0 });
+            dlg2
+        };
+        stack.clear();
+        vcpu.regs.rsp = saved_rsp - 4;
+        assert!(setup_dlg_dispatch(&mut vcpu, &loader, &mut stack, 0x1234, dlg2, hmq, 0x4000, saved_rsp));
+        assert_eq!(vcpu.get_regs().unwrap().rip, 0x1234, "the procedure is called");
+        assert_eq!(stack.len(), 1);
     }
 
     /// A signal for thread 1 waiting in a modal loop leaves the loop for

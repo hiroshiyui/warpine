@@ -343,8 +343,11 @@ impl super::Loader {
     /// (unverified, doc/unverified.md).
     pub fn dos_wait_child(&self, action: u32, option: u32, p_res: u32, p_pid: u32, pid: u32) -> u32 {
         debug!("  DosWaitChild(action={}, option={}, pid={})", action, option, pid);
+        // ERROR_INVALID_DATA: the only input error the 1.x reference lists
+        // for DosCwait; the 2.x CP Reference keeps it and adds 87 without
+        // saying which applies (review of c390ac8f; unverified).
         if action > DCWA_PROCESSTREE || option > DCWW_NOWAIT {
-            return ERROR_INVALID_PARAMETER;
+            return ERROR_INVALID_DATA;
         }
         loop {
             let finished = if pid != 0 {
@@ -800,8 +803,8 @@ mod tests {
         assert_eq!(loader.dos_wait_child(DCWA_PROCESSTREE, 1, p_res, p_pid, 301), ERROR_CHILD_NOT_COMPLETE);
         assert_eq!(loader.dos_wait_child(DCWA_PROCESSTREE, 1, p_res, p_pid, 302), NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(p_pid), Some(302));
-        assert_eq!(loader.dos_wait_child(2, 1, p_res, p_pid, 0), ERROR_INVALID_PARAMETER, "action");
-        assert_eq!(loader.dos_wait_child(DCWA_PROCESS, 2, p_res, p_pid, 0), ERROR_INVALID_PARAMETER, "option");
+        assert_eq!(loader.dos_wait_child(2, 1, p_res, p_pid, 0), ERROR_INVALID_DATA, "action");
+        assert_eq!(loader.dos_wait_child(DCWA_PROCESS, 2, p_res, p_pid, 0), ERROR_INVALID_DATA, "option");
         // A discarded child that ended is not returned for pid 0.
         let discarded = spawn("true", "x");
         loader.shared.process_mgr.lock_or_recover().insert_child_discarding(303, discarded);

@@ -17,7 +17,11 @@
  *   every level returns, the outermost send with the depth reached;
  *   once they have unwound, a send is made again (the limit is on depth,
  *   not on the number of sends);
- *   a second runaway nesting stops the same way.
+ *   a second runaway nesting stops the same way;
+ *   a modal dialog run at the deepest level (WinProcessDlg), where its
+ *   procedure could not be called, ends at once with DID_ERROR instead of
+ *   waiting for ever (review of c390ac8f); at the top level, a dialog runs
+ *   and its procedure dismisses it as usual.
  *
  * Each check is written to stdout:
  *
@@ -37,11 +41,16 @@
 #define RUNAWAY      1000000L
 #define MIN_DEPTH    100L
 #define WARPINE_LIMIT 512L
+#define WM_DISMISS   ( WM_USER + 3 )
+#define DISMISSED    7
 
 static HAB   hab;
 static int   n_checks = 0;
 static int   n_passed = 0;
 static LONG  depth = 0, deepest = 0, unwound = 0;
+/* A dialog to run at the deepest level, and what WinProcessDlg returned. */
+static HWND  deep_dlg = NULLHANDLE;
+static LONG  deep_rc = -1;
 
 /* ---------- helpers (no libc printf) ---------- */
 
@@ -100,6 +109,11 @@ static MRESULT EXPENTRY NestProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         if( depth > deepest ) deepest = depth;
         /* Send itself the next level; a send that is not made returns 0. */
         below = depth < RUNAWAY ? (LONG)WinSendMsg( hwnd, WM_NEST, 0, 0 ) : 0;
+        /* Only a send that was not made returns 0: the deepest level. */
+        if( below == 0 && deep_dlg != NULLHANDLE ) {
+            deep_rc = (LONG)WinProcessDlg( deep_dlg );
+            deep_dlg = NULLHANDLE;
+        }
         depth--;
         unwound++;
         /* The outermost level answers with the depth the nesting reached. */
@@ -109,6 +123,35 @@ static MRESULT EXPENTRY NestProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
         return mp1;
     }
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
+}
+
+/* ---------- dialogs ---------- */
+
+static MRESULT EXPENTRY DlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    if( msg == WM_DISMISS ) {
+        WinDismissDlg( hwnd, DISMISSED );
+        return 0;
+    }
+    return WinDefDlgProc( hwnd, msg, mp1, mp2 );
+}
+
+static BYTE tmpl[64];
+
+static void put16( int off, USHORT v ) { tmpl[off] = (BYTE)v; tmpl[off + 1] = (BYTE)( v >> 8 ); }
+
+/* A dialog template in memory: the header and one frame, no controls. */
+static HWND make_dialog( void )
+{
+    memset( tmpl, 0, sizeof tmpl );
+    put16( 0, 48 ); put16( 4, 850 ); put16( 6, 14 );
+    /* The DLGTITEM: no children, the frame class (atom 1), "Dlg" at 44. */
+    put16( 14 + 6, 1 ); put16( 14 + 8, 4 ); put16( 14 + 10, 44 );
+    put16( 14 + 12, FS_DLGBORDER );
+    put16( 14 + 16, 10 ); put16( 14 + 18, 10 ); put16( 14 + 20, 100 ); put16( 14 + 22, 50 );
+    put16( 14 + 24, 100 ); put16( 14 + 26, 0xFFFF ); put16( 14 + 28, 0xFFFF );
+    memcpy( tmpl + 44, "Dlg", 4 );
+    return WinCreateDlg( HWND_DESKTOP, NULLHANDLE, DlgProc, (PDLGTEMPLATE)tmpl, NULL );
 }
 
 static void runaway( HWND hwnd, const char *round )
@@ -141,9 +184,18 @@ int main( void )
                             NULLHANDLE, HWND_TOP, 1, NULL, NULL );
     check( "object window made", hwnd != NULLHANDLE, TRUE );
 
+    deep_dlg = make_dialog();
+    check( "a dialog made", deep_dlg != NULLHANDLE, TRUE );
     runaway( hwnd, "first" );
+    check( "a modal dialog at the deepest level ends with DID_ERROR", deep_rc, DID_ERROR );
     check( "a send after the nesting unwound is made", (LONG)WinSendMsg( hwnd, WM_ECHO, (MPARAM)1234, 0 ), 1234 );
     runaway( hwnd, "second" );
+    {
+        HWND dlg = make_dialog();
+        WinPostMsg( dlg, WM_DISMISS, 0, 0 );
+        check( "a modal dialog at the top level is dismissed by its procedure", (LONG)WinProcessDlg( dlg ), DISMISSED );
+        WinDestroyWindow( dlg );
+    }
 
     WinDestroyWindow( hwnd );
     WinDestroyMsgQueue( hmq );
