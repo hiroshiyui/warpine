@@ -2395,7 +2395,7 @@ Everything the build or the samples take from outside the repository is pinned a
 | IBM Plex | upstream commit in `vendor/ibm-plex/README.md` | files unmodified |
 | Guest Rust toolchain | `nightly-2026-11-15` in the guest crates' `rust-toolchain.toml` | build with `cargo build`, not `cargo +nightly` |
 | Pinned GCC and clang (ADR-0101) | `BASE_DIGEST` and `SNAPSHOT` in `vendor/setup_compilers.sh` | the base image by digest; apt checks the snapshot's packages against the archive keys in it |
-| The CI image (ADR-0106) | the same digest and snapshot (with its updates and security suites); `RUSTUP_VERSION` / `RUSTUP_SHA256` in `vendor/setup_ci_image.sh`; the toolchain of `rust-toolchain.toml` | `rustup-init` by SHA-256, the toolchain by rustup's manifest hashes; the workflow uses no third-party actions; the published copy is pulled only by the digest `ci/image.digest` pins |
+| The CI image (ADR-0106) | the same digest and snapshot (with its updates and security suites); `RUSTUP_VERSION` / `RUSTUP_SHA256` in `vendor/setup_ci_image.sh`; the toolchain of `rust-toolchain.toml` | `rustup-init` by SHA-256, the toolchain by rustup's manifest hashes; the workflow uses one action, GitHub's own `actions/cache` by its full commit (ADR-0106 addendum), keeping the crates, which cargo checks against `Cargo.lock`; the published copy is pulled only by the digest `ci/image.digest` pins |
 
 Moving any of them is a deliberate change of the pin and its hash. Build outputs (`*.o`, `*.res`, `*.exe`) are never committed.
 

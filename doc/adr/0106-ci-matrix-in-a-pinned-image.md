@@ -65,3 +65,15 @@ The tests need KVM, SDL3, GDB, the pinned Open Watcom snapshot and the pinned co
 - The build itself retries its downloads (`curl --retry`, apt's `Acquire::Retries`) and installs the fuzz toolchain with `--no-self-update`, which removes the call that failed.
 
 **Consequences.** A test job downloads one image from GitHub's own registry instead of building it. A change of the pins takes two commits to reach the pulled path: the change (the jobs build, the image is published) and the pin. The registry's copy is trusted only through the committed digest; the image's own inputs stay pinned as before.
+
+## Addendum (2026-12-09): the crates kept between runs by GitHub's own cache action
+
+Each job fetched every crate `Cargo.lock` pins on every run. The project's owner chose (2026-12-09) to keep them between runs with an action, the first the workflow uses:
+- only GitHub's own `actions/cache`, pinned to the full commit of a release (v6.1.0, `55cc8345863c7cc4c66a329aec7e433d2d1c52a9`), as every other third-party input is pinned; no other actions;
+- it keeps cargo's registry and git checkouts: `ci/run.sh` passes `CI_CARGO_HOME` into the container as `CARGO_HOME` (`target/ci-cargo-home`, inside the repository so the runner sees it); the toolchain and `cargo-deny` stay in the image's `/opt/cargo/bin` on `PATH`;
+- keyed by `Cargo.lock` and `fuzz/Cargo.lock`, an older key restored when they change;
+- not the compiled build: `target/ci` is about 2 GB a job, too much for the repository's 10 GB of cache.
+
+**Warpine's choices (unverified):** what is kept, and the key.
+
+**Consequences.** A restored cache is trusted as cargo trusts its own: every crate is checked against `Cargo.lock`'s checksum when it is used, so a tampered cache fails the build rather than changing it. The cache saves the downloads, not the compiling. A workstation's `ci/run.sh` is unchanged unless it sets `CI_CARGO_HOME`.

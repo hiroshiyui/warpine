@@ -4,10 +4,11 @@
 # The image is pulled from GitHub's registry by the digest ci/image.digest
 # pins (ci-image.yml publishes it), and built only when there is none.
 #
-# Supply chain: no third-party actions. The checkout is plain git, and
-# everything else runs in the image, whose inputs are pinned by digest,
-# snapshot date and SHA-256. ci/run.sh runs the same entries on a
-# workstation.
+# Supply chain: one action, GitHub's own actions/cache, pinned to a full
+# commit SHA (ADR-0106 addendum, 2026-12-09), keeps the crates cargo fetches
+# between runs; no other actions. The checkout is plain git, and everything
+# else runs in the image, whose inputs are pinned by digest, snapshot date
+# and SHA-256. ci/run.sh runs the same entries on a workstation.
 name: CI
 
 on:
@@ -59,10 +60,23 @@ jobs:
           echo "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin \
             || echo "No registry login, so the image will be built"
 
+      # The crates Cargo.lock pins, as cargo keeps them (its registry and
+      # git checkouts in CI_CARGO_HOME), keyed by Cargo.lock and the
+      # fuzz targets' lock; actions/cache v6.1.0 by its commit.
+      - name: Keep the crates between runs
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        with:
+          path: |
+            target/ci-cargo-home/registry
+            target/ci-cargo-home/git
+          key: crates-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+          restore-keys: crates-
+
       - name: Run the matrix entry in the pinned image
         env:
           SAMPLES: ${{ matrix.samples }}
           CI_JOBS: "4"
           CI_IMAGE_PULL: "1"
+          CI_CARGO_HOME: ${{ github.workspace }}/target/ci-cargo-home
         run: ci/run.sh "$SAMPLES"
 
