@@ -1,6 +1,6 @@
 # ADR-0022: Carry named pipes and inherited handles over host sockets and the host exec
 
-- **Status:** Accepted
+- **Status:** Accepted (addendum 2026-12-08: socket names by SHA-256, not FNV-1a)
 - **Date:** 2026-11-18
 - **Sources:** commit ebddef5; `src/loader/npipe.rs`, `src/loader/npipe_api.rs`, `src/loader/inherit.rs`, `src/loader/managers.rs` (handle table); IBM *Control Program Programming Reference* (`DosCreateNPipe`, `DosExecPgm`, `RESULTCODES`); ADR-0020
 
@@ -30,3 +30,7 @@ Each OS/2 process is a separate Warpine host process (ADR-0020), so none of this
 ## Addendum (2026-12-05): the login session (ADR-0163)
 
 A process without `WARPINE_PIPE_DIR` now joins one session directory for the user's login, `warpine-pipes-<uid>`, so named pipes reach across every Warpine program of the user, as on OS/2, rather than one process tree. `WARPINE_SESSION=private` keeps a session of the process's own. Joining prunes the records of members that are gone.
+
+## Addendum (2026-12-08): socket names by SHA-256 (code review)
+
+A pipe's socket file is `np-` and the first 64 bits of SHA-256 of its upper-case name, in 16 hex digits (was FNV-1a 64, easy to collide), so a program can no longer plant a file where another pipe's would go. The `np-<16 hex>` form is kept, so the stale-directory sweep (`npipe_dir.rs`) is unchanged. Programs of an older Warpine in the same session no longer find each other's pipes. Test: `npipe.rs` `pipe_names`.

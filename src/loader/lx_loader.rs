@@ -116,6 +116,16 @@ fn far32_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: 
     (target_addr, if obj.flags & super::vmem::LX_OBJECT_EXEC != 0 { flat_code } else { flat_data })
 }
 
+/// The bytes an object takes in memory, for finding the module and object
+/// an address lies in: its virtual size or its pages, whichever is more,
+/// rounded up to whole pages, and at least one page (code review
+/// 2026-12-08: its virtual size alone missed the tail of its last page and
+/// pages past it).
+fn object_extent(o: &crate::lx::header::ObjectTableEntry) -> u32 {
+    let bytes = o.size.max(o.page_count.saturating_mul(PAGE_SIZE)).max(PAGE_SIZE);
+    bytes.checked_next_multiple_of(PAGE_SIZE).unwrap_or(bytes)
+}
+
 /// Whether a page of the page map is read from the file (`Ok(true)`), or
 /// left zero (`Ok(false)`: a zero-filled or invalid page); an iterated
 /// or compressed (EXEPACK) page is refused, as Warpine has no decompressor
@@ -130,14 +140,30 @@ fn page_from_file(flags: u16) -> Result<bool, String> {
     }
 }
 
-/// The bytes an LX fixup of source type `src_type` writes.
-fn fixup_source_width(src_type: u8) -> u64 {
-    match src_type {
-        0x02 | 0x05 => 2,
-        0x03 | 0x07 | 0x08 => 4,
-        0x06 => 6,
-        _ => 1,
+impl super::lx_fixup::FixupHost for super::Loader {
+    fn import(&self, lx: &LxFile, target: &FixupTarget) -> Result<Option<u32>, String> {
+        let module_of = |ordinal: u16| lx.imported_modules.get((ordinal as usize).wrapping_sub(1))
+            .map(String::as_str).unwrap_or("");
+        match target {
+            FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } => {
+                let module = module_of(*module_ordinal);
+                match self.resolve_import(module, *proc_ordinal) {
+                    0 => Err(format!("the import {module}.{proc_ordinal} names no entry point of {module}")),
+                    at => Ok(Some(at as u32)),
+                }
+            }
+            FixupTarget::ExternalName { module_ordinal, proc_name_offset } => {
+                let module = module_of(*module_ordinal);
+                let name = lx.get_proc_name(*proc_name_offset).unwrap_or_default();
+                // 0: not found (resolve_import_by_name warns); left as it is.
+                Ok(Some(self.resolve_import_by_name(module, &name) as u32).filter(|&a| a != 0))
+            }
+            _ => Ok(None),
+        }
     }
+    fn far16(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u16, u16) { far16_target(lx, target, addr) }
+    fn far32(&self, lx: &LxFile, target: &FixupTarget, addr: u32) -> (u32, u16) { far32_target(lx, target, addr) }
+    fn write(&self, at: u32, bytes: &[u8]) -> bool { self.guest_write_bytes(at, bytes).is_some() }
 }
 
 impl super::Loader {
@@ -192,7 +218,7 @@ impl super::Loader {
         // The program's objects, for DosQueryModFromEIP.
         {
             let mut dlls = self.shared.dll_mgr.lock_or_recover();
-            dlls.exe_objects = lx_file.object_table.iter().zip(&object_bases).map(|(o, &b)| (b, o.size)).collect();
+            dlls.exe_objects = lx_file.object_table.iter().zip(&object_bases).map(|(o, &b)| (b, object_extent(o))).collect();
             let name = match path {
                 ModuleFile::Host(p) | ModuleFile::Drive(p) | ModuleFile::InPackage { path: p, .. } => p.rsplit(['/', '\\']).next().unwrap_or(p),
             };
@@ -215,7 +241,7 @@ impl super::Loader {
                     file.seek(SeekFrom::Start(page_off))?;
                     let mut slice = self.guest_slice_mut(target as u32, data_size).ok_or_else(|| io::Error::new(
                         io::ErrorKind::InvalidData, format!("object {} page {p} lies outside guest memory", i + 1)))?;
-                    file.read_exact(&mut slice)?;
+                    slice.read_exact_from(&mut file)?;
                 }
             }
         }
@@ -272,111 +298,13 @@ impl super::Loader {
         }
     }
 
-    /// Apply LX fixup records using the given per-object base addresses.
+    /// Apply LX fixup records using the given per-object base addresses
+    /// (`lx_fixup.rs`, with this loader's imports, selectors and memory).
     ///
     /// `object_bases[i]` is the guest flat address of object `i+1` (1-based in LX).
     fn apply_fixups(&self, lx_file: &LxFile, object_bases: &[u32]) -> io::Result<()> {
-        for (obj_idx, obj) in lx_file.object_table.iter().enumerate() {
-            let base = object_bases[obj_idx];
-            let obj_page_start = (obj.page_map_index as usize).saturating_sub(1);
-            for p in 0..obj.page_count as usize {
-                let page_idx = obj_page_start + p;
-                if page_idx >= lx_file.fixup_records_by_page.len() { break; }
-                for record in &lx_file.fixup_records_by_page[page_idx] {
-                    let target_addr = match &record.target {
-                        FixupTarget::Internal { object_num, target_offset } => {
-                            let oi = (*object_num as usize).wrapping_sub(1);
-                            if oi < object_bases.len() {
-                                object_bases[oi] as usize + *target_offset as usize
-                            } else { 0 }
-                        }
-                        FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } => {
-                            let module = lx_file.imported_modules
-                                .get((*module_ordinal as usize).wrapping_sub(1))
-                                .map(|s| s.as_str()).unwrap_or("");
-                            self.resolve_import(module, *proc_ordinal) as usize
-                        }
-                        FixupTarget::ExternalName { module_ordinal, proc_name_offset } => {
-                            let module = lx_file.imported_modules
-                                .get((*module_ordinal as usize).wrapping_sub(1))
-                                .map(|s| s.as_str()).unwrap_or("");
-                            let proc_name = lx_file.get_proc_name(*proc_name_offset)
-                                .unwrap_or_default();
-                            self.resolve_import_by_name(module, &proc_name) as usize
-                        }
-                        _ => 0,
-                    };
-                    if target_addr == 0 { continue; }
-                    // An import with an additive value refers into the
-                    // imported object (`Data.field` of imported data).
-                    let target_addr = match (&record.target, record.additive) {
-                        (FixupTarget::ExternalOrdinal { .. } | FixupTarget::ExternalName { .. }, Some(add)) =>
-                            (target_addr as u32).wrapping_add(add) as usize,
-                        _ => target_addr,
-                    };
-                    // Trace VIO/KBD import fixups
-                    if let FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } = &record.target {
-                        let module = lx_file.imported_modules.get((*module_ordinal as usize).wrapping_sub(1));
-                        if let Some(m) = module
-                            && (m == "VIOCALLS" || m == "KBDCALLS") {
-                                debug!("  Fixup: {}.{} -> target 0x{:08X}, src_type=0x{:02X}",
-                                       m, proc_ordinal, target_addr, record.source_type & 0x0F);
-                        }
-                    }
-                    let object_end = u64::from(base) + u64::from(obj.size);
-                    for &off in &record.source_offsets {
-                        let src_type = record.source_type & 0x0F;
-                        // The source lies in its object: a fixup crossing
-                        // into this page has a negative offset; one outside
-                        // the object is a broken file (code review
-                        // 2026-12-03: it wrote 64 KB away, or panicked).
-                        let source = i64::from(base) + (p as i64) * 4096 + i64::from(off);
-                        let width = fixup_source_width(src_type);
-                        if source < i64::from(base) || source as u64 + width > object_end.max(u64::from(base) + (p as u64 + 1) * 4096) {
-                            return Err(io::Error::new(io::ErrorKind::InvalidData,
-                                format!("a fixup at offset {off} of page {} lies outside object {}", p + 1, obj_idx + 1)));
-                        }
-                        let source_phys = source as usize;
-                        let oob = || io::Error::new(io::ErrorKind::InvalidData,
-                            format!("a fixup at 0x{source_phys:08X} cannot be written"));
-                        match src_type {
-                            0x07 => {
-                                self.guest_write::<u32>(source_phys as u32, target_addr as u32).ok_or_else(oob)?;
-                            }
-                            0x08 => {
-                                self.guest_write::<i32>(source_phys as u32, (target_addr as isize - (source_phys as isize + 4)) as i32).ok_or_else(oob)?;
-                            }
-                            0x02 | 0x03 => {
-                                // A 16:16 pointer (0x03) or its selector alone
-                                // (0x02), by what it reaches (ADR-0134 addendum).
-                                let (offset16, selector) = far16_target(lx_file, &record.target, target_addr as u32);
-                                if src_type == 0x03 {
-                                    self.guest_write::<u16>(source_phys as u32, offset16).ok_or_else(oob)?;
-                                    self.guest_write::<u16>((source_phys as u32).wrapping_add(2), selector).ok_or_else(oob)?;
-                                } else {
-                                    self.guest_write::<u16>(source_phys as u32, selector).ok_or_else(oob)?;
-                                }
-                            }
-                            0x05 => {
-                                self.guest_write::<u16>(source_phys as u32, (target_addr & 0xFFFF) as u16).ok_or_else(oob)?;
-                            }
-                            0x06 => {
-                                // A 16:32 pointer (ADR-0138): into a 16-bit
-                                // object, its tiled selector and offset; else
-                                // the flat code or data selector.
-                                let (offset, selector) = far32_target(lx_file, &record.target, target_addr as u32);
-                                self.guest_write::<u32>(source_phys as u32, offset).ok_or_else(oob)?;
-                                self.guest_write::<u16>((source_phys as u32).wrapping_add(4), selector).ok_or_else(oob)?;
-                            }
-                            _ => {
-                                log::warn!("Unhandled fixup source type 0x{:02X} at 0x{:08X}", src_type, source_phys);
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(())
+        super::lx_fixup::apply_fixups(lx_file, object_bases, self)
+            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
     }
 
     /// Load a user DLL into guest memory by file path.
@@ -414,7 +342,7 @@ impl super::Loader {
                 // 16-bit size overwrote what followed its object).
                 let mut slice = self.guest_slice_mut(target, usize::from(pm.data_size).min(PAGE_SIZE as usize))
                     .ok_or_else(|| format!("DLL page 0x{:08X} out of guest memory bounds", target))?;
-                file.read_exact(&mut slice)
+                slice.read_exact_from(&mut *file)
                     .map_err(|e| format!("DLL page read error: {}", e))?;
             }
         }
@@ -555,7 +483,7 @@ impl super::Loader {
                 name: dll_name_upper.clone(),
                 handle,
                 object_bases,
-                object_sizes: lx_file.object_table.iter().map(|o| o.size.max(4096)).collect(),
+                object_sizes: lx_file.object_table.iter().map(object_extent).collect(),
                 exports_by_ordinal,
                 exports_by_name,
                 ref_count: 1,
@@ -772,7 +700,7 @@ mod tests {
         assert!(super::page_from_file(PAGE_ITERATED).is_err());
         assert!(super::page_from_file(PAGE_COMPRESSED).is_err());
         assert!(super::page_from_file(9).is_err());
-        assert_eq!((super::fixup_source_width(0x07), super::fixup_source_width(0x06), super::fixup_source_width(0x05)), (4, 6, 2));
+        assert_eq!((super::super::lx_fixup::fixup_source_width(0x07), super::super::lx_fixup::fixup_source_width(0x06), super::super::lx_fixup::fixup_source_width(0x05)), (4, 6, 2));
     }
 
     /// A 16:16 fixup's selector by what it reaches (ADR-0134 addendum): a
@@ -796,6 +724,64 @@ mod tests {
         assert_eq!(super::far16_target(&lx, &code, 0x0001_0034), (0x34, ((TILED_CODE_START_INDEX + 1) * 8) as u16 | 3));
         let data = FixupTarget::Internal { object_num: 2, target_offset: 0x10 };
         assert_eq!(super::far16_target(&lx, &data, 0x0002_0010), (0x10, ldt_selector(0x0002_0010)));
+    }
+
+    /// A module of two one-page objects at `bases` with one 32-bit fixup
+    /// at offset 0x10 of the first, to `target`; entry ordinal 5 is
+    /// object 2, offset 0x40.
+    fn module_with_fixup(target: crate::lx::header::FixupTarget) -> crate::lx::LxFile {
+        use crate::lx::header::{LxFixupRecord, ObjectTableEntry};
+        let object = |page| ObjectTableEntry { size: 0x100, page_map_index: page, page_count: 1, ..Default::default() };
+        crate::lx::LxFile {
+            header: Default::default(), object_table: vec![object(1), object(2)], page_map: vec![],
+            fixup_page_table: vec![],
+            fixup_records_by_page: vec![vec![LxFixupRecord {
+                source_type: 0x07, target_flags: 0, source_offsets: vec![0x10], target, additive: None,
+            }], vec![]],
+            resources: vec![], imported_modules: vec!["DOSCALLS".into(), "SOM".into()], import_procedure_names: vec![],
+            exports: vec![crate::lx::LxExport { ordinal: 5, object_num: 2, offset: 0x40 }],
+            nonresident_names: vec![], resident_names: vec![],
+        }
+    }
+
+    /// Code review 2026-12-08: a fixup to an internal entry (target type
+    /// 3) goes to the object and offset its ordinal gives; one to an entry
+    /// the module lacks, to an object it lacks, or to an ordinal outside a
+    /// built-in module's thunks fails the load instead of being skipped or
+    /// reaching another API.
+    #[test]
+    fn fixups_to_entries_and_imports_are_checked() {
+        use super::super::constants::{MAGIC_API_BASE, EXIT_TRAP_ADDR};
+        use crate::lx::header::FixupTarget;
+        let l = Loader::new_mock();
+        let bases = [0x0001_0000u32, 0x0002_0000];
+        let word = || l.guest_read::<u32>(bases[0] + 0x10).unwrap();
+        l.apply_fixups(&module_with_fixup(FixupTarget::InternalEntry { entry_ordinal: 5 }), &bases).unwrap();
+        assert_eq!(word(), bases[1] + 0x40);
+        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 234 }), &bases).unwrap();
+        assert_eq!(word(), MAGIC_API_BASE as u32 + 234);
+        l.apply_fixups(&module_with_fixup(FixupTarget::ExternalOrdinal { module_ordinal: 2, proc_ordinal: 3000 }), &bases)
+            .expect("SOM has 4096 ordinals");
+        for bad in [FixupTarget::InternalEntry { entry_ordinal: 6 },
+                    FixupTarget::Internal { object_num: 3, target_offset: 0 },
+                    FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 0 },
+                    FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: EXIT_TRAP_ADDR - MAGIC_API_BASE as u32 },
+                    FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 2048 + 909 }] {
+            let err = l.apply_fixups(&module_with_fixup(bad.clone()), &bases).expect_err(&format!("{bad:?} refused"));
+            assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+        }
+    }
+
+    /// Code review 2026-12-08: an address in an object's last page past
+    /// its virtual size, or in pages past it, is still the object's.
+    #[test]
+    fn objects_take_their_whole_pages() {
+        use crate::lx::header::ObjectTableEntry;
+        let o = |size, page_count| super::object_extent(&ObjectTableEntry { size, page_count, ..Default::default() });
+        assert_eq!(o(0x10, 0), 0x1000);
+        assert_eq!(o(0x1001, 1), 0x2000);
+        assert_eq!(o(0x100, 3), 0x3000);
+        assert_eq!(o(u32::MAX, 0), u32::MAX, "no overflow");
     }
 
     /// A program whose entry or stack object is not one of its objects is

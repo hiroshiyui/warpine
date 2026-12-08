@@ -108,32 +108,65 @@ pub(super) fn ctl_data_at(data: &[u8], off: u16) -> Vec<u8> {
     data.get(off..).map_or_else(Vec::new, |rest| rest[..len.min(rest.len())].to_vec())
 }
 
-/// The string at `off` in the template: at most `cch` bytes (all the way to
-/// the end when `cch` is 0), cut at the first NUL, decoded with `codepage`.
-fn template_string(data: &[u8], off: u16, cch: u16, codepage: u32, decode: Decode) -> String {
+/// Most bytes of strings, control data and presentation parameters one
+/// dialog template is read into, all items together: the items may all
+/// name the same long string, which would otherwise be copied once per
+/// item (code review 2026-12-08: about 285 MB per call). What is past the
+/// budget is read as empty (Warpine's bound, unverified).
+pub const MAX_DLG_TEMPLATE_BYTES: usize = 1 << 20;
+/// The longest string read from a template (`cch` is a USHORT; 0 reads
+/// to the NUL).
+const MAX_TEMPLATE_STRING: usize = u16::MAX as usize;
+
+/// The string at `off` in the template: at most `cch` bytes (up to
+/// [`MAX_TEMPLATE_STRING`] when `cch` is 0), cut at the first NUL and at
+/// what is left of `budget`, decoded with `codepage`.
+fn template_string(data: &[u8], off: u16, cch: u16, codepage: u32, decode: Decode, budget: &mut usize) -> String {
     let off = off as usize;
     if off == NO_OFFSET as usize || off >= data.len() {
         return String::new();
     }
-    let end = if cch == 0 { data.len() } else { (off + cch as usize).min(data.len()) };
+    let len = if cch == 0 { MAX_TEMPLATE_STRING } else { cch as usize };
+    let end = off.saturating_add(len.min(*budget)).min(data.len());
     let bytes = &data[off..end];
-    decode(&bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())], codepage)
+    let bytes = &bytes[..bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len())];
+    *budget -= bytes.len();
+    decode(bytes, codepage)
+}
+
+/// Take `cost` bytes of `budget` for `value`, or nothing (`T::default()`)
+/// when it does not fit.
+fn within_budget<T: Default>(value: T, cost: usize, budget: &mut usize) -> T {
+    if cost > *budget { return T::default(); }
+    *budget -= cost;
+    value
 }
 
 /// Read the `DLGTITEM` at `off`; returns the item, its `cChildren` and its
 /// control data offset. A class given as an atom (`cchClassName` 0) is
-/// named by `class_atom(offClassName)`.
-fn read_item(data: &[u8], off: usize, codepage: u32, decode: Decode, class_atom: &dyn Fn(u16) -> String)
-             -> Option<(DlgItem, u16, u16)> {
+/// named by `class_atom(offClassName)`. Its strings, presentation
+/// parameters and control data take their bytes from `budget`.
+fn read_item(data: &[u8], off: usize, codepage: u32, decode: Decode, class_atom: &dyn Fn(u16) -> String,
+             budget: &mut usize) -> Option<(DlgItem, u16, u16)> {
     let item = data.get(off..off.checked_add(DLGTITEM_SIZE)?)?;
     let w = |o| u16_at(item, o).unwrap_or(0);
     let class_name = match w(DI_CCH_CLASS) {
         0 => class_atom(w(DI_OFF_CLASS)),
-        cch => template_string(data, w(DI_OFF_CLASS), cch, codepage, decode),
+        cch => template_string(data, w(DI_OFF_CLASS), cch, codepage, decode, budget),
     };
+    let text = template_string(data, w(DI_OFF_TEXT), w(DI_CCH_TEXT), codepage, decode, budget);
+    let pres_params = match w(DI_OFF_PRESPARAMS) {
+        NO_OFFSET => Vec::new(),
+        off => data.get(off as usize..).map_or_else(Vec::new, parse_presparams),
+    };
+    let cost = pres_params.iter().map(|(_, v)| v.len() + 2 * ULONG_LEN).sum();
+    let pres_params = within_budget(pres_params, cost, budget);
+    let ctl_data = ctl_data_at(data, w(DI_OFF_CTLDATA));
+    let cost = ctl_data.len();
+    let ctl_data = within_budget(ctl_data, cost, budget);
     Some((DlgItem {
         class_name,
-        text: template_string(data, w(DI_OFF_TEXT), w(DI_CCH_TEXT), codepage, decode),
+        text,
         x: w(DI_X) as i16,
         y: w(DI_Y) as i16,
         cx: w(DI_CX) as i16,
@@ -141,11 +174,8 @@ fn read_item(data: &[u8], off: usize, codepage: u32, decode: Decode, class_atom:
         id: w(DI_ID),
         style: u32_at(item, DI_STYLE).unwrap_or(0),
         parent: None,
-        pres_params: match w(DI_OFF_PRESPARAMS) {
-            NO_OFFSET => Vec::new(),
-            off => data.get(off as usize..).map_or_else(Vec::new, parse_presparams),
-        },
-        ctl_data: ctl_data_at(data, w(DI_OFF_CTLDATA)),
+        pres_params,
+        ctl_data,
     }, w(DI_CHILDREN), w(DI_OFF_CTLDATA)))
 }
 
@@ -164,7 +194,8 @@ pub fn parse_dlg_template(data: &[u8], fallback_cp: u32, decode: Decode, class_a
     }
     let codepage = match u16_at(data, DT_CODEPAGE)? { 0 => fallback_cp, cp => cp as u32 };
     let first = u16_at(data, DT_OFF_ITEMS)? as usize;
-    let (dialog, children, ctl_off) = read_item(data, first, codepage, decode, class_atom)?;
+    let mut budget = MAX_DLG_TEMPLATE_BYTES;
+    let (dialog, children, ctl_off) = read_item(data, first, codepage, decode, class_atom, &mut budget)?;
     let frame_flags = match ctl_off {
         NO_OFFSET => 0,
         off => u32_at(data, off as usize).unwrap_or(0),
@@ -187,7 +218,8 @@ pub fn parse_dlg_template(data: &[u8], fallback_cp: u32, decode: Decode, class_a
             break;
         }
         let Some((mut item, grandchildren, _)) =
-            read_item(data, first + (items.len() + 1) * DLGTITEM_SIZE, codepage, decode, class_atom) else { break };
+            read_item(data, first + (items.len() + 1) * DLGTITEM_SIZE, codepage, decode, class_atom, &mut budget)
+            else { break };
         item.parent = parent;
         items.push(item);
         if grandchildren > 0 {
@@ -458,6 +490,39 @@ mod tests {
         let mut a = vec![2u8, 0, 0, 0];
         a.extend_from_slice(&[1, 0, 2, 0, 3, 0]);
         assert_eq!(parse_accel_table(&a), vec![AccelEntry { flags: 1, key: 2, cmd: 3 }], "the second is cut");
+    }
+
+    /// Code review 2026-12-08: every item naming the same long string (and
+    /// the same presentation parameters) copied it once per item; the
+    /// template's bytes are bounded as a whole now.
+    #[test]
+    fn a_templates_strings_are_bounded_as_a_whole() {
+        const ITEMS: usize = 2000;
+        let text_len = 60_000;
+        let items_at = DT_HEADER_SIZE;
+        let text_at = items_at + (ITEMS + 1) * DLGTITEM_SIZE;
+        assert!(text_at < NO_OFFSET as usize);
+        let mut t = vec![0u8; text_at];
+        t[DT_OFF_ITEMS..DT_OFF_ITEMS + 2].copy_from_slice(&(items_at as u16).to_le_bytes());
+        t[DT_ITEM_FOCUS..DT_ITEM_FOCUS + 2].copy_from_slice(&NO_OFFSET.to_le_bytes());
+        t.extend(std::iter::repeat_n(b'x', text_len));
+        t.push(0);
+        for i in 0..=ITEMS {
+            let item = items_at + i * DLGTITEM_SIZE;
+            let put = |t: &mut Vec<u8>, off: usize, v: u16| t[item + off..item + off + 2].copy_from_slice(&v.to_le_bytes());
+            if i == 0 { put(&mut t, DI_CHILDREN, ITEMS as u16); }
+            put(&mut t, DI_CCH_CLASS, 0);
+            put(&mut t, DI_CCH_TEXT, 0); // to the NUL
+            put(&mut t, DI_OFF_TEXT, text_at as u16);
+            put(&mut t, DI_OFF_PRESPARAMS, NO_OFFSET);
+            put(&mut t, DI_OFF_CTLDATA, NO_OFFSET);
+        }
+        let d = parse_dlg_template(&t, 437, &latin1, &|atom| format!("#{atom}")).unwrap();
+        assert_eq!(d.items.len(), ITEMS);
+        assert_eq!(d.dialog.text.len(), text_len, "the first items get the whole string");
+        let total: usize = std::iter::once(&d.dialog).chain(&d.items).map(|i| i.text.len()).sum();
+        assert!(total <= MAX_DLG_TEMPLATE_BYTES, "{total} bytes");
+        assert!(d.items.last().unwrap().text.is_empty(), "past the budget");
     }
 
     #[test]

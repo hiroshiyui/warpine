@@ -30,6 +30,58 @@ pub const MAX_REGION_RECTS: usize = 16384;
 /// points further out are clamped.
 pub const RASTER_LIMIT: i32 = 16384;
 
+/// Most spans a shape's rows may hold while it is scan converted into a
+/// region (`Region::from_figures`): a hostile path, or a wide brush along
+/// it, could otherwise take several GB before the region is checked
+/// against [`MAX_REGION_RECTS`] (code review 2026-12-08). About 32 MB.
+pub const MAX_RASTER_SPANS: usize = 1 << 22;
+
+/// Most spans added while a shape is scan converted, merged or not: a
+/// wide brush along long edges adds one per pel of the edge and row of
+/// the brush, so this bounds the time a hostile shape takes.
+pub const MAX_RASTER_STEPS: usize = 1 << 26;
+
+/// The widest boundary brush scan converted (a square `boundary` pels on
+/// a side): as wide as the area shapes are converted in.
+pub const MAX_BOUNDARY: u32 = 2 * RASTER_LIMIT as u32;
+
+/// The rows of a shape being scan converted, with the spans they hold in
+/// all, within [`MAX_RASTER_SPANS`].
+struct RasterRows {
+    rows: Vec<Vec<(i32, i32)>>,
+    total: usize,
+    /// Spans added so far, up to [`MAX_RASTER_STEPS`].
+    steps: usize,
+    /// A row's length when it was last merged.
+    merged: Vec<usize>,
+    over: bool,
+}
+
+impl RasterRows {
+    fn new(n: usize) -> RasterRows {
+        RasterRows { rows: vec![Vec::new(); n], total: 0, steps: 0, merged: vec![0; n], over: false }
+    }
+
+    /// Add `span` to row `r` (in range); a row that doubled since it was
+    /// last merged is merged again, so overlapping spans (a brush along a
+    /// line) do not pile up.
+    fn push(&mut self, r: usize, span: (i32, i32)) {
+        if self.over { return; }
+        let row = &mut self.rows[r];
+        row.push(span);
+        self.total += 1;
+        if row.len() > 2 * self.merged[r] + 64 {
+            let before = row.len();
+            row.sort_unstable();
+            merge_sorted(row);
+            self.total -= before - row.len();
+            self.merged[r] = row.len();
+        }
+        self.steps += 1;
+        if self.total > MAX_RASTER_SPANS || self.steps > MAX_RASTER_STEPS { self.over = true; }
+    }
+}
+
 /// A rectangle of pels `x0..x1` × `y0..y1` (exclusive at the right and top).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RRect {
@@ -390,9 +442,12 @@ impl Region {
     /// figures' edges (each closed back to its start when `closed`); with
     /// no boundary the inside leaves out the bottom and right edges
     /// ([`Edges::TopLeft`]).
-    /// Coordinates are clamped to ±[`RASTER_LIMIT`]. `None` when too
-    /// complex.
+    /// Coordinates are clamped to ±[`RASTER_LIMIT`], the boundary to
+    /// [`MAX_BOUNDARY`]. `None` when too complex: past
+    /// [`MAX_RASTER_SPANS`] or [`MAX_RASTER_STEPS`] while it is converted, or
+    /// [`MAX_REGION_RECTS`] after.
     pub fn from_figures(figures: &[(&[(i32, i32)], bool)], rule: Option<FillRule>, boundary: u32) -> Option<Region> {
+        let boundary = boundary.min(MAX_BOUNDARY);
         let lim = |(x, y): (i32, i32)| (x.clamp(-RASTER_LIMIT, RASTER_LIMIT), y.clamp(-RASTER_LIMIT, RASTER_LIMIT));
         let figs: Vec<(Vec<(i32, i32)>, bool)> = figures.iter()
             .map(|(p, c)| (p.iter().copied().map(lim).collect(), *c)).collect();
@@ -404,34 +459,37 @@ impl Region {
         }
         if y0 > y1 { return Some(Region::empty()); }
         let (y0, y1) = (y0 - reach, y1 + reach);
-        let mut rows: Vec<Vec<(i32, i32)>> = vec![Vec::new(); (y1 - y0 + 1) as usize];
+        let mut rows = RasterRows::new((y1 - y0 + 1) as usize);
         let edges = if boundary == 0 { Edges::TopLeft } else { Edges::Centres };
         if let Some(rule) = rule {
             let segs = fill_segments(figs.iter().map(|(p, _)| p.as_slice()));
             let mut spans = Vec::new();
-            for (i, row) in rows.iter_mut().enumerate() {
+            for i in 0..rows.rows.len() {
                 scan_row(&segs, rule, edges, y0 + i as i32, &mut spans);
-                row.extend(spans.iter().map(|&(a, b)| (a, b + 1)));
+                for &(a, b) in &spans { rows.push(i, (a, b + 1)); }
+                if rows.over { return None; }
             }
         }
         if boundary > 0 {
             let w = boundary as i32;
             let (lo, hi) = (-(w - 1) / 2, w / 2);
             let bounds = (-RASTER_LIMIT - w, -RASTER_LIMIT - w, RASTER_LIMIT + w, RASTER_LIMIT + w);
+            let n = rows.rows.len() as i32;
             for (pts, closed) in &figs {
                 for seg in outline_segments(pts, *closed) {
                     walk_segment(seg, bounds, |x, y| {
-                        for oy in lo..=hi {
-                            let r = y + oy - y0;
-                            if (0..rows.len() as i32).contains(&r) {
-                                rows[r as usize].push((x + lo, x + hi + 1));
-                            }
+                        if rows.over { return; }
+                        // Only the brush's rows inside the shape's.
+                        let (from, to) = ((y + lo - y0).max(0), (y + hi - y0).min(n - 1));
+                        for r in from..=to {
+                            rows.push(r as usize, (x + lo, x + hi + 1));
                         }
                     });
+                    if rows.over { return None; }
                 }
             }
         }
-        Region::from_rows(y0, rows)
+        Region::from_rows(y0, rows.rows)
     }
 }
 
@@ -732,6 +790,27 @@ mod tests {
         assert_eq!(incl, Region::rect(r(0, 0, 11, 11)));
         let excl = Region::from_figures(&figs[..1], Some(FillRule::Alternate), 0).unwrap();
         assert_eq!(excl, Region::rect(r(0, 1, 10, 11)), "the top and left edges, not the bottom and right");
+    }
+
+    /// Code review 2026-12-08: a comb of many teeth across the raster, or
+    /// a brush as wide as `u32` allows, took several GB while it was
+    /// converted; both are bounded now (the result is too complex, or a
+    /// region).
+    #[test]
+    fn hostile_shapes_are_bounded_while_converted() {
+        let l = RASTER_LIMIT;
+        let mut comb = Vec::new();
+        for i in 0..10_000 {
+            let x = -l + 3 * i;
+            comb.extend([(x, -l), (x + 1, l), (x + 2, -l)]);
+        }
+        assert_eq!(Region::from_figures(&[(&comb[..], true)], Some(FillRule::Alternate), 0), None);
+        let line = [(0, 0), (100, 0)];
+        let wide = Region::from_figures(&[(&line[..], false)], None, 0x7FFF_FFFF);
+        if let Some(r) = wide {
+            let b = r.bounds().unwrap();
+            assert!(b.y1 - b.y0 <= MAX_BOUNDARY as i32 + 2, "{b:?}");
+        }
     }
 
     #[test]

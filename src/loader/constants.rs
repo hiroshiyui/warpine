@@ -1345,6 +1345,10 @@ pub const EXEC_ASYNC: u32 = 1;
 pub const EXEC_ASYNCRESULT: u32 = 2;
 pub const EXEC_BACKGROUND: u32 = 4;
 
+/// `DosWaitChild` actions (its options are `threads::DCWW_*`).
+pub const DCWA_PROCESS: u32 = 0;
+pub const DCWA_PROCESSTREE: u32 = 1;
+
 /// Named-pipe states (`DosPeekNPipe`).
 pub const NP_STATE_DISCONNECTED: u32 = 1;
 pub const NP_STATE_LISTENING: u32 = 2;

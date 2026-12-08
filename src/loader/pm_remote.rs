@@ -753,7 +753,7 @@ impl Loader {
     #[allow(clippy::too_many_arguments)]
     fn set_pos_for_other(&self, id: u64, hwnd: u32, behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32)
         -> Option<WinReply> {
-        let (x, y, cx, cy) = bound_window_geometry(x, y, cx, cy);
+        // The geometry is bounded in set_window_pos (pm_frame.rs).
         // The insert-behind window must be one of ours (or HWND_TOP / BOTTOM).
         let behind = if behind == HWND_TOP || behind == HWND_BOTTOM
             || self.shared.window_mgr.lock_or_recover().is_window(behind) { behind } else { 0 };
@@ -828,7 +828,14 @@ impl Loader {
     /// answers with the session's active frame.
     pub(crate) fn report_activation(&self) {
         let Some(link) = self.shared.desktop_link.get() else { return };
-        let Some(report) = self.shared.window_mgr.lock_or_recover().take_report() else { return };
+        // Switch-list entries the window manager kept go first, without
+        // its lock (pm_switch.rs).
+        let (notes, report) = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            (wm.take_switch_notes(), wm.take_report())
+        };
+        for n in notes { link.notify(SERVER_ADDRESS, n); }
+        let Some(report) = report else { return };
         if let Some(WinReply::Value(active)) = link.call(SERVER_ADDRESS, report) {
             self.shared.window_mgr.lock_or_recover().session_active = active;
         }
@@ -902,6 +909,7 @@ impl Responder for Loader {
         // goes on (ADR-0108).
         super::pm_types::set_api_thread(true);
         let reply = self.answer_call(id, hwnd, call);
+        super::pm_switch::send_switch_notes(&self.shared);
         let report = self.shared.window_mgr.lock_or_recover().take_report();
         if let (Some(report), Some(link)) = (report, self.shared.desktop_link.get()) {
             link.notify(SERVER_ADDRESS, report);

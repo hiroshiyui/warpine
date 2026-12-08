@@ -934,7 +934,10 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         // Not Warpine's own programs and other packages' data, even to
         // Landlock (code review 2026-12-06).
         match dm.resolve_to_host_path(loader::vfs_package::WARPINE_FOLDER) {
-            Some(warpine) => loader::vfs_package::keep_writes_from(granted, &warpine),
+            Some(warpine) => {
+                let own = dm.resolve_to_host_path(&data);
+                loader::vfs_package::keep_writes_from(granted, &warpine, own.as_deref())
+            }
             None => granted,
         }
     };

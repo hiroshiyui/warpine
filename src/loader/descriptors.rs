@@ -39,6 +39,23 @@ pub(crate) fn pm_ordinal_is_dispatched(module: &str, ordinal: u32) -> Option<boo
     pm_dispatched(module).map(|t| t.iter().any(|&(_, o)| o == ordinal))
 }
 
+/// Ordinals of the built-in modules: each has 1024 thunks from its base
+/// (SOM `SOM_ORDINALS`), ordinal 0 unused; DOSCALLS' last thunk is the exit
+/// trap (`EXIT_TRAP_ADDR`) and PMWP's the trap of an unknown module's
+/// import, so neither is an ordinal. An import at or past the limit names no
+/// API of its module.
+pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
+    const MODULE_ORDINALS: u32 = 1024;
+    const DOSCALLS_LAST: u32 = (EXIT_TRAP_ADDR as u64 - MAGIC_API_BASE) as u32;
+    const _: () = assert!(DOSCALLS_LAST == MODULE_ORDINALS - 1);
+    match module {
+        "SOM" => SOM_ORDINALS,
+        "DOSCALLS" => DOSCALLS_LAST,
+        "PMWP" => STUB_AREA_SIZE - 1 - PMWP_BASE,
+        _ => MODULE_ORDINALS,
+    }
+}
+
 impl super::Loader {
     /// The descriptor `selector` names: in the LDT (its TI bit set,
     /// ADR-0134) or the GDT; 0 (a null descriptor) past either table.
@@ -174,13 +191,23 @@ impl super::Loader {
         }
     }
 
+    /// The address an import `module.ordinal` resolves to: a built-in
+    /// module's thunk, a loaded DLL's export, or the trap of an unknown
+    /// module. 0 for an ordinal outside a built-in module's range, which
+    /// fails the load (code review 2026-12-08: it reached the next
+    /// module's thunks, another API, or DOSCALLS.1023 the exit trap).
     pub(crate) fn resolve_import(&self, module: &str, ordinal: u32) -> u64 {
         // SOM.DLL exports data too: their addresses, not thunks (som.rs).
         if module == "SOM" && let Some(at) = self.som_data_address(ordinal) {
             return at as u64;
         }
-        if let Some(base) = module_base(module) { MAGIC_API_BASE + base as u64 + ordinal as u64 }
-        else {
+        if let Some(base) = module_base(module) {
+            if ordinal == 0 || ordinal >= builtin_ordinal_limit(module) {
+                log::warn!("Import {module}.{ordinal}: no such ordinal");
+                return 0;
+            }
+            MAGIC_API_BASE + base as u64 + ordinal as u64
+        } else {
             // Check loaded user DLLs
             let dll_mgr = self.shared.dll_mgr.lock_or_recover();
             if let Some(addr) = dll_mgr.resolve_ordinal(module, ordinal) {
@@ -326,6 +353,23 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Code review 2026-12-08: an import past a built-in module's
+    /// ordinals resolves to nothing, not to the next module's thunks or
+    /// the exit trap; DosQueryProcAddr finds no such ordinal either.
+    #[test]
+    fn imports_stay_in_their_module() {
+        let l = crate::loader::Loader::new_mock();
+        assert_eq!(l.resolve_import("DOSCALLS", 234), MAGIC_API_BASE + 234);
+        assert_eq!(l.resolve_import("DOSCALLS", 1023), 0, "the exit trap");
+        assert_eq!(l.resolve_import("DOSCALLS", 1024 + 1), 0, "QUECALLS' range");
+        assert_eq!(l.resolve_import("PMWIN", 1024 + 356), 0, "PMGPI's range");
+        assert_eq!(l.resolve_import("PMWIN", 0), 0);
+        assert_eq!(l.resolve_import("PMWP", 1023), 0, "the unknown-import trap");
+        assert_eq!(l.resolve_import("SOM", 4000), MAGIC_API_BASE + (SOM_BASE + 4000) as u64);
+        assert_eq!(l.resolve_import("SOM", SOM_ORDINALS), 0);
+        assert_eq!(builtin_ordinal_limit("VIOCALLS"), 1024);
+    }
 
     #[test]
     fn pm_calls_are_found_by_name_in_any_case() {

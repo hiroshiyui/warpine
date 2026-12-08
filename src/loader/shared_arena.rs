@@ -528,7 +528,11 @@ impl super::SharedState {
             // (a refresh read earlier is then not kept, `GuestMemory::
             // set_arena_holds`), and their memory is zeroed.
             let me = self.process_id();
-            self.unmap_arena_blocks(&lost_blocks(&before, &table, me));
+            // A vCPU that may still reach them keeps them this process's:
+            // the table is not written, and the call fails.
+            if !self.unmap_arena_blocks(&lost_blocks(&before, &table, me)) {
+                return Err(std::io::Error::other("a vCPU did not leave guest code for a TLB shootdown"));
+            }
             if table != before || !freed.is_empty() || bytes.is_empty() {
                 t.write(SHARED_MEM_TABLE, &table.encode())?;
             }
@@ -552,10 +556,13 @@ impl super::SharedState {
 
     /// This process's guest code no longer reaches the blocks at `ranges`
     /// (offset, size), which it let go: their pages leave the process
-    /// tables and every vCPU's TLB (ADR-0049 addendum).
-    fn unmap_arena_blocks(&self, ranges: &[(u32, u32)]) {
+    /// tables and every vCPU's TLB (ADR-0049 addendum). False when a vCPU
+    /// did not flush in time (`shoot_down_tlbs`): the blocks must then
+    /// not be given back, as another process could be given them.
+    #[must_use = "false: the blocks may still be reached"]
+    fn unmap_arena_blocks(&self, ranges: &[(u32, u32)]) -> bool {
         if ranges.is_empty() || !self.process_tables_ready.load(std::sync::atomic::Ordering::Acquire) {
-            return;
+            return true;
         }
         for &(offset, size) in ranges {
             for page in (offset..offset.saturating_add(size)).step_by(PAGE as usize) {
@@ -565,7 +572,7 @@ impl super::SharedState {
                 }
             }
         }
-        self.shoot_down_tlbs();
+        self.shoot_down_tlbs()
     }
 
     /// Map the session's arena over the top of guest memory: the one a

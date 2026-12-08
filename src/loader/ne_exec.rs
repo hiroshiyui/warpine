@@ -4,28 +4,33 @@ use super::constants::*;
 use super::MutexExt;
 use crate::ne::NeFile;
 use crate::ne::header::{NeHeader, NeSegmentEntry};
-use std::io::{self, Read, Seek, SeekFrom};
+use std::io::{self, Seek, SeekFrom};
 use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
 use log::{info, debug, error, warn};
 
 /// The offset in the 16-bit thunk tile of a built-in module's 16-bit entry
-/// point `ordinal` (`None`: not a module with 16-bit entry points here).
+/// point `ordinal` (`None`: not a module with 16-bit entry points here, or
+/// an ordinal past the module's thunks — code review 2026-12-08: it reached
+/// the next module's, another call).
 pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
-    let base = match module {
-        "DOSCALLS" => 0,
+    /// The thunks of a module with a full range.
+    const MODULE_ORDINALS: u32 = 1024;
+    let (base, ordinals) = match module {
+        "DOSCALLS" => (0, QUECALLS_BASE),
         // In the DOSCALLS range, past its 16-bit ordinals (ne_que16.rs).
-        "QUECALLS" => QUECALLS_BASE,
-        "VIOCALLS" => VIOCALLS_BASE,
-        "KBDCALLS" => KBDCALLS_BASE,
-        "MOUCALLS" => MOUCALLS_BASE,
-        "SESMGR" => SESMGR_BASE,
-        "NLS" => NLS_BASE,
-        "MSG" => MSG_BASE,
-        "PMSHAPI" => PMSHAPI16_BASE,
-        "OS2SM" => OS2SM16_BASE,
+        "QUECALLS" => (QUECALLS_BASE, QUECALLS_16),
+        "VIOCALLS" => (VIOCALLS_BASE, MODULE_ORDINALS),
+        "KBDCALLS" => (KBDCALLS_BASE, MODULE_ORDINALS),
+        "MOUCALLS" => (MOUCALLS_BASE, MODULE_ORDINALS),
+        "SESMGR" => (SESMGR_BASE, MODULE_ORDINALS),
+        "NLS" => (NLS_BASE, MODULE_ORDINALS),
+        "MSG" => (MSG_BASE, MODULE_ORDINALS),
+        "PMSHAPI" => (PMSHAPI16_BASE, PMSHAPI_16),
+        "OS2SM" => (OS2SM16_BASE, OS2SM_16),
         _ => return None,
     };
+    if ordinal == 0 || u32::from(ordinal) >= ordinals { return None; }
     u16::try_from(base + u32::from(ordinal)).ok()
 }
 
@@ -62,6 +67,20 @@ fn ne_segment_selector(seg_num: u32) -> u16 {
     ldt_selector(NE_SEGMENT_BASE + seg_num.wrapping_sub(1) * TILE_SIZE)
 }
 
+/// A program's entry point (CS) and stack (SS) must each name one of its
+/// `count` segments. Segment 0 is no segment (code review 2026-12-08: a
+/// program with CS or SS 0 started on the flat 32-bit selectors, in low
+/// memory); only a DLL may have no entry point, and DLLs are not loaded here.
+fn check_ne_start(h: &NeHeader, count: usize) -> io::Result<()> {
+    let in_range = |seg: u16| (1..=count).contains(&usize::from(seg));
+    if !in_range(h.entry_cs()) || !in_range(h.stack_ss()) {
+        return Err(io::Error::new(io::ErrorKind::InvalidData,
+            format!("NE entry point segment {} or stack segment {} is not one of the {count} segments",
+                    h.entry_cs(), h.stack_ss())));
+    }
+    Ok(())
+}
+
 impl super::Loader {
     // ── NE (16-bit) loader methods ──
 
@@ -75,11 +94,7 @@ impl super::Loader {
         if count > MAX_NE_SEGMENTS {
             return Err(bad("too many NE segments"));
         }
-        // The entry point and the stack name segments of the program.
-        let in_range = |seg: u16| seg == 0 || usize::from(seg) <= count;
-        if !in_range(ne_file.header.entry_cs()) || !in_range(ne_file.header.stack_ss()) {
-            return Err(bad("NE entry point or stack outside the segments"));
-        }
+        check_ne_start(&ne_file.header, count)?;
 
         for (i, seg) in ne_file.segment_table.iter().enumerate() {
             let guest_addr = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
@@ -90,7 +105,7 @@ impl super::Loader {
                 file.seek(SeekFrom::Start(file_off))?;
                 let mut buf = self.guest_slice_mut(guest_addr, data_len as usize)
                     .ok_or_else(|| bad("NE segment outside the program area"))?;
-                file.read_exact(&mut buf)?;
+                buf.read_exact_from(&mut file)?;
             }
             debug!("  NE Segment {}: {} bytes at 0x{:08X} ({})",
                 i + 1, data_len, guest_addr, if seg.is_code() { "CODE" } else { "DATA" });
@@ -329,8 +344,9 @@ impl super::Loader {
         let stack_ss = ne_file.header.stack_ss();
         let stack_sp = ne_file.header.stack_sp();
 
-        let cs_sel = if entry_cs > 0 { ne_segment_selector(u32::from(entry_cs)) } else { 0x08 }; // fallback to 32-bit code
-        let ss_sel = if stack_ss > 0 { ne_segment_selector(u32::from(stack_ss)) } else { 0x10 }; // fallback to 32-bit data
+        // Both name a segment: `load_ne` refused 0 (`check_ne_start`).
+        let cs_sel = ne_segment_selector(u32::from(entry_cs));
+        let ss_sel = ne_segment_selector(u32::from(stack_ss));
 
         // SP = 0: the stack's top is the end of its segment (with the
         // header's stack and heap added to the automatic data segment);
@@ -924,6 +940,20 @@ mod tests {
         assert!(loader.apply_ne_fixups(&past, &[base], true).is_err(), "4 bytes at 0xFFFD");
     }
 
+    /// Code review 2026-12-08: a program whose entry point or stack names
+    /// segment 0 (or one past its table) is refused, not started in low
+    /// memory on the flat selectors.
+    #[test]
+    fn ne_programs_start_in_their_own_segments() {
+        use crate::ne::header::NeHeader;
+        let header = |cs: u32, ss: u32| NeHeader { initial_cs_ip: cs << 16 | 0x10, initial_ss_sp: ss << 16, ..NeHeader::default() };
+        assert!(super::check_ne_start(&header(1, 2), 2).is_ok());
+        assert!(super::check_ne_start(&header(0, 2), 2).is_err(), "CS 0");
+        assert!(super::check_ne_start(&header(1, 0), 2).is_err(), "SS 0");
+        assert!(super::check_ne_start(&header(3, 1), 2).is_err(), "CS past the table");
+        assert!(super::check_ne_start(&header(1, 3), 2).is_err(), "SS past the table");
+    }
+
     /// ne_api_arg_bytes must return the correct Pascal callee-cleanup byte counts
     /// for all ordinals exercised by ne_hello.exe.
     #[test]
@@ -953,6 +983,13 @@ mod tests {
         // VIOCALLS base: ordinal 19 maps to VIOCALLS_BASE + 19
         let expected = VIOCALLS_BASE as u16 + 19;
         assert_eq!(super::thunk_offset_16("VIOCALLS", 19), Some(expected));
+        // Code review 2026-12-08: an ordinal past a module's thunks is none
+        // of its entry points, not the next module's.
+        assert_eq!(super::thunk_offset_16("DOSCALLS", QUECALLS_BASE as u16 + 1), None);
+        assert_eq!(super::thunk_offset_16("QUECALLS", QUECALLS_16 as u16), None);
+        assert_eq!(super::thunk_offset_16("PMSHAPI", PMSHAPI_16 as u16 + 2), None);
+        assert_eq!(super::thunk_offset_16("VIOCALLS", 1024 + 19), None);
+        assert_eq!(super::thunk_offset_16("DOSCALLS", 0), None);
     }
 
     /// VioWrtTTY dispatch: a call to ordinal VIOCALLS_BASE+19 writes to the console

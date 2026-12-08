@@ -35,7 +35,7 @@
 //! types = ["Plain Text"]          # .TYPE values
 //!
 //! [permissions]                   # optional; nothing granted when absent
-//! read = ["C:\\DOCUMENTS"]        # drives and folders it may read
+//! read = ["C:\\DOCUMENTS"]        # drives and folders it may read (never C:\WARPINE…)
 //! write = ["C:\\DOCUMENTS\\NOTES"]  # … and write
 //! network = "none"                # "none", "client" or "server"
 //! devices = ["sound"]             # "sound", "serial", "printer"
@@ -519,8 +519,18 @@ fn check_os2_path(p: &str) -> Result<(), String> {
         || part.chars().any(|c| c.is_control() || "/:*?\"<>|".contains(c))) {
         return bad();
     }
+    if b[0].eq_ignore_ascii_case(&b'C') && rest.split('\\').next().is_some_and(|first| first.eq_ignore_ascii_case(WARPINE_FOLDER_NAME)) {
+        return Err(format!("C:\\{WARPINE_FOLDER_NAME} and the folders in it are Warpine's own, never granted: {p:?}"));
+    }
     Ok(())
 }
+
+/// Warpine's own folder on drive C (`C:\WARPINE`: the Workplace Shell,
+/// the tools, the packages and their data). A grant inside it is refused
+/// (code review 2026-12-08: a write grant of `C:\WARPINE\SHELL` gave the
+/// package write access to programs that unconfined processes run). A
+/// package's own data folder there is given to it without a grant.
+const WARPINE_FOLDER_NAME: &str = "WARPINE";
 
 /// A Breeze icon name's characters (ADR-0164).
 fn is_icon_name(name: &str) -> bool {
@@ -720,6 +730,24 @@ devices = ["sound"]
         assert_eq!(parse("id = \"a.b\"\n").unwrap_err().line, 1, "a key outside a table");
         assert_eq!(parse("").unwrap_err().line, 0, "no [package]");
         assert_eq!(parse("[package]\nid = \"a.b\"\n").unwrap_err().line, 0, "required keys");
+    }
+
+    /// Code review 2026-12-08: nothing in `C:\WARPINE` is granted, in any
+    /// spelling. A grant that holds it (`C:\`) is still allowed; its writes
+    /// are split around the folder when the package runs
+    /// (`vfs_package::keep_writes_from`).
+    #[test]
+    fn grants_inside_warpines_folder_are_refused() {
+        let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n[permissions]\n";
+        for (key, path) in [("write", r"C:\WARPINE\SHELL"), ("write", r"c:\warpine\bin\"), ("write", r"C:\WARPINE"),
+                            ("read", r"C:\Warpine\DATA\other.pkg"), ("write", r"C:\WARPINE\DATA\a.b")] {
+            let text = format!("{base}{key} = ['{path}']\n");
+            let e = parse(&text).expect_err(path);
+            assert!(e.to_string().contains("Warpine's own"), "{path}: {e}");
+        }
+        for path in [r"C:\", "C:", r"C:\WARPINEX", r"C:\DOCS\WARPINE", r"D:\WARPINE"] {
+            assert!(parse(&format!("{base}write = ['{path}']\n")).is_ok(), "{path}");
+        }
     }
 
     /// Size limits hold; garbage gives an error, never a panic.

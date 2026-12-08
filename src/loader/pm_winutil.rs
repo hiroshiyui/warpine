@@ -804,6 +804,19 @@ mod tests {
         assert_eq!(parse_window_pos(b"something else"), None);
     }
 
+    /// Code review 2026-12-08: geometry from a profile record
+    /// (`WinRestoreWindowPos`) or another caller reached the window
+    /// unbounded, so `x + cx` overflowed; `set_window_pos` bounds it.
+    #[test]
+    fn window_geometry_is_bounded_where_it_is_set() {
+        use super::super::constants::MAX_WINDOW_COORD as M;
+        use super::super::pm_region::testing::setup;
+        let (l, hwnd, _) = setup();
+        l.set_window_pos(hwnd, 0, i32::MAX, i32::MIN, i32::MAX, -5, SWP_MOVE | SWP_SIZE);
+        let w = l.shared.window_mgr.lock_or_recover().get_window(hwnd).map(|w| (w.x, w.y, w.cx, w.cy));
+        assert_eq!(w, Some((M, -M, M, 0)));
+    }
+
     #[test]
     fn characters_go_to_upper_case() {
         assert_eq!(upper_char(b'a' as u32, 850), b'A' as u32);

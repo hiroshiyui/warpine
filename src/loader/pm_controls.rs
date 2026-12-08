@@ -327,13 +327,11 @@ pub(super) fn mle_widest(buf: &EditBuffer, face: FontSpec, stop: i32) -> i32 {
         .max().unwrap_or(0) + CARET_W
 }
 
-/// What an MLE's text measuring depends on besides the text: its font and
-/// tab stop, as one key for the line caches of `pm_edit.rs`.
-fn measure_key(face: FontSpec, stop: i32) -> u64 {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    (face, stop).hash(&mut h);
-    h.finish()
+/// What an MLE's text measuring depends on besides the text: its font
+/// (with its CJK region) and tab stop, the key of the line caches of
+/// `pm_edit.rs`.
+fn measure_key(face: FontSpec, stop: i32) -> pm_edit::MeasureKey {
+    pm_edit::MeasureKey::new(face, stop)
 }
 
 /// Whether an entry field (`ES_READONLY`) / MLE (`MLS_READONLY`) is

@@ -1107,7 +1107,7 @@ fn test_whole_exit_codes_and_signals_between_processes() {
     if !kvm_available() || !sample_exists(sample) { return; }
     let (out, code) = run_sample(sample, 60);
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("proc_test: done 19/19"), "{out}");
+    assert!(out.contains("proc_test: done 35/35"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 
@@ -2431,7 +2431,7 @@ fn test_queue_between_processes() {
     let (out, code) = run_sample(SAMPLE, 30);
     assert_eq!(code, 0, "xqueue_test exited with {code}\nstdout:\n{out}");
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("xqueue_test: done 21/21"), "{out}");
+    assert!(out.contains("xqueue_test: done 24/24"), "{out}");
 }
 
 /// queue_test: DosCreateQueue, DosWriteQueue, DosReadQueue.
@@ -6618,7 +6618,7 @@ fn gui_pm_msgbox_test_matches_golden() {
 /// caret blink rate (SV_CURSORRATE) and rejects a rate of 0 / a bad desktop.
 #[test]
 fn gui_pm_error_test_reports_last_errors() {
-    assert_sample_checks_pass("samples/pm_error_test/pm_error_test.exe", "pm_error_test", 142);
+    assert_sample_checks_pass("samples/pm_error_test/pm_error_test.exe", "pm_error_test", 145);
 }
 
 /// pm_help_test (ADR-0143 addendum): context-sensitive help through help
@@ -8176,13 +8176,13 @@ const LAZYDRAG_STEPS: &str = "\
 
 #[test]
 fn gui_pm_lazydrag_test_picks_up_and_drops() {
-    assert_scripted_checks_pass("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 24, LAZYDRAG_STEPS);
+    assert_scripted_checks_pass("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 29, LAZYDRAG_STEPS);
 }
 
 /// pm_lazydrag_test on the in-process desktop (`WARPINE_DESKTOP=local`).
 #[test]
 fn gui_pm_lazydrag_test_on_the_local_desktop() {
-    assert_scripted_checks_pass_env("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 24,
+    assert_scripted_checks_pass_env("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 29,
                                     LAZYDRAG_STEPS, &[("WARPINE_DESKTOP", "local")]);
 }
 
@@ -8940,4 +8940,106 @@ fn somidl_parses_open_watcom_s_som_samples() {
     assert!(std::fs::read_to_string(dir.path().join("hello.h")).unwrap().contains("HelloNewClass"));
     assert!(std::fs::read_to_string(dir.path().join("hello.ih")).unwrap().contains("somBuildClass( 1, &somSCI_Hello"));
     assert_eq!(std::fs::read_to_string(dir.path().join("hello.def")).unwrap(), "HelloNewClass\nHelloClassData\nHelloCClassData\n");
+}
+
+// ── Security review 2026-12-08: host frames of same-thread sends ─────────
+
+/// pm_sendnest_test: a window procedure sending itself a message without
+/// end nests host frames only up to Warpine's limit; the send past it
+/// returns 0, every level unwinds, and the program goes on (security
+/// review 2026-12-08).
+#[test]
+fn gui_pm_sendnest_test_stops_runaway_nesting() {
+    assert_sample_checks_pass("samples/pm_sendnest_test/pm_sendnest_test.exe", "pm_sendnest_test", 10);
+}
+
+// ── Code review 2026-12-08: links in a drive (findings 3, 4, 21; 37b) ──
+
+/// link_copy_test: DosCopy copies from and onto a link inside the drive
+/// (its target), as DosOpen does; a link out of the drive is neither
+/// copied, changed by DosSetPathInfo, nor written as the volume label
+/// file. The files outside stay as they were.
+#[test]
+fn test_links_in_a_drive_are_copied_and_links_out_refused() {
+    let sample = "samples/link_copy_test/link_copy_test.exe";
+    if !can_run(sample) { return; }
+    use std::os::unix::fs::{symlink, PermissionsExt};
+    let data = tempfile::tempdir().expect("tempdir");
+    let outside = tempfile::tempdir().expect("tempdir");
+    let drive_c = data.path().join("warpine/drive_c");
+    std::fs::create_dir_all(&drive_c).unwrap();
+    std::fs::write(drive_c.join("REAL.TXT"), b"linked data").unwrap();
+    symlink("REAL.TXT", drive_c.join("LINK.TXT")).unwrap();
+    let secret = outside.path().join("secret");
+    std::fs::write(&secret, b"secret").unwrap();
+    std::fs::set_permissions(&secret, std::fs::Permissions::from_mode(0o644)).unwrap();
+    symlink(&secret, drive_c.join("OUT.TXT")).unwrap();
+    let label = outside.path().join("label");
+    std::fs::write(&label, b"KEEP").unwrap();
+    symlink(&label, drive_c.join(".vol_label")).unwrap();
+    let home = data.path().to_str().unwrap();
+    let (out, code) = run_sample_env(sample, 30, &[("XDG_DATA_HOME", home)]);
+    assert!(!out.contains("FAIL"), "{out}");
+    assert!(out.contains("link_copy_test: done 9/9"), "{out}");
+    assert_eq!(code, 0, "{out}");
+    assert!(std::fs::symlink_metadata(drive_c.join("LINK.TXT")).unwrap().file_type().is_symlink(), "the link kept");
+    assert_eq!(std::fs::read(drive_c.join("REAL.TXT")).unwrap(), b"new data");
+    assert_eq!(std::fs::read(&secret).unwrap(), b"secret");
+    assert_eq!(std::fs::metadata(&secret).unwrap().permissions().mode() & 0o777, 0o644, "not made read-only");
+    assert_eq!(std::fs::read(&label).unwrap(), b"KEEP");
+    assert!(!drive_c.join("GOT.TXT").exists());
+}
+
+// ── Review 2026-12-08: crafted input that stalled or crashed host processes ──
+
+/// Review findings 8b and 8c: a CMD.EXE line nesting IF 10,000 times ends
+/// with an error, and a REXX clause of 300,000 terms with error 11
+/// (control stack full), where they had used gigabytes or overflowed the
+/// host stack and aborted the shell; the shell goes on to the next command.
+#[test]
+fn cmd_and_rexx_refuse_very_deep_input_and_go_on() {
+    let Some((code, out, _dir)) = run_cmd_headless(&["/C", "DEEP.CMD & REXXBIG.CMD & echo survived"], b"", |c| {
+        let deep = format!("@echo off\r\n{}echo too-deep\r\necho deep-done\r\n", "if a==a ".repeat(10_000));
+        std::fs::write(c.join("DEEP.CMD"), deep).unwrap();
+        let big = format!("/* big */\r\nx = {}\r\nsay 'not reached'\r\n", vec!["1"; 300_000].join("+"));
+        std::fs::write(c.join("REXXBIG.CMD"), big).unwrap();
+    }) else { return };
+    let out = strip_ansi(&out);
+    assert!(out.contains("Too many IF and FOR commands") && !out.contains("too-deep\r\n"), "{out}");
+    assert!(out.contains("deep-done") && !out.contains("not reached"), "{out}");
+    assert!(out.contains("REX0011: Error 11 running"), "REXX error 11: {out}");
+    assert!(out.contains("survived"), "the shell went on: {out}");
+    assert!(code.is_some(), "ended by itself: {out}");
+}
+
+// ── Code review 2026-12-08: loader, processes, UCONV, VIO ───────────────────
+
+/// uconv_test, Test 5b (code review 2026-12-08): UniUconvToUcs and
+/// UniUconvFromUcs stream: a full buffer stops them part-way with
+/// ULS_BUFFERFULL, the pointers and counts advanced past what they
+/// converted, and a second call goes on from there.
+#[test]
+fn uconv_conversions_stop_part_way_and_go_on() {
+    if !kvm_available() || !sample_exists("samples/uconv_test/uconv_test.exe") { return; }
+    let (out, code) = run_sample("samples/uconv_test/uconv_test.exe", 15);
+    for line in ["UniUconvToUcs with room for 3 returns ULS_BUFFERFULL OK", "-> 3 bytes taken, 2 left OK",
+                 "-> 3 UniChars made, no room left OK", "-> going on converts the rest OK",
+                 "UniUconvFromUcs with room for 2 returns ULS_BUFFERFULL OK", "-> 2 UniChars taken, 2 bytes made OK"] {
+        assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
+    }
+}
+
+/// proc_test's last part (code review 2026-12-08): DCWA_PROCESSTREE waits
+/// for the child its pid names, a wait for any child skips one started with
+/// EXEC_ASYNC, and CMD.EXE takes the environment given (EXEC_SYNC) and runs
+/// as a child with a process id of its own (EXEC_ASYNCRESULT).
+#[test]
+fn dos_wait_child_and_cmd_exe_starts() {
+    let sample = "samples/proc_test/proc_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let (out, code) = run_sample(sample, 60);
+    for line in ["-> the napper, not the child that ended first: ok", "-> a wait for any child does not return it: ok",
+                 "-> it saw the environment (exit code 7): ok", "-> it has a process id: ok", "-> its exit code 42: ok"] {
+        assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
+    }
 }

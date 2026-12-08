@@ -623,7 +623,8 @@ impl CnrState {
     /// Put `recs` at the bottom of the icon view's stacking (`zOrder`
     /// `CMA_BOTTOM`); insertion puts them on top.
     pub fn lower(&mut self, recs: &[u32]) {
-        self.zorder.retain(|r| !recs.contains(r));
+        let lowered: HashSet<u32> = recs.iter().copied().collect();
+        self.zorder.retain(|r| !lowered.contains(r));
         self.zorder.splice(0..0, recs.iter().copied());
     }
 
@@ -642,8 +643,9 @@ impl CnrState {
         };
         let moving: HashSet<u32> = self.removal(&tops)?.into_iter().collect();
         if moving.contains(&parent) || moving.contains(&order) { return Err(CnrError::Invalid); }
+        let top_set: HashSet<u32> = tops.iter().copied().collect();
         let moved: Vec<(u32, u32)> = self.records.iter().filter(|(r, _)| moving.contains(r))
-            .map(|&(r, p)| (r, if tops.contains(&r) { parent } else { p })).collect();
+            .map(|&(r, p)| (r, if top_set.contains(&r) { parent } else { p })).collect();
         let kept: Vec<(u32, u32)> = self.records.iter().filter(|(r, _)| !moving.contains(r)).copied().collect();
         let saved = std::mem::replace(&mut self.records, kept);
         let Some(at) = self.position(order, parent) else {
@@ -655,20 +657,25 @@ impl CnrState {
     }
 
     /// The records `recs` and all their descendants, for removal; every
-    /// one of `recs` must be inserted.
+    /// one of `recs` must be inserted. Linear in the records: the children
+    /// are looked up in a map made once (code review 2026-12-08: a scan of
+    /// every record for each one removed froze the process for tens of
+    /// seconds under the window manager's lock).
     pub fn removal(&self, recs: &[u32]) -> Result<Vec<u32>, CnrError> {
         if recs.iter().any(|r| !self.is_inserted(*r)) {
             return Err(CnrError::Invalid);
         }
-        let mut out: Vec<u32> = recs.to_vec();
+        let mut kids: HashMap<u32, Vec<u32>> = HashMap::new();
+        for &(r, p) in &self.records { kids.entry(p).or_default().push(r); }
+        let mut seen = HashSet::new();
+        let mut out: Vec<u32> = recs.iter().copied().filter(|r| seen.insert(*r)).collect();
         let mut i = 0;
         while i < out.len() {
-            let p = out[i];
-            out.extend(self.records.iter().filter(|&&(_, q)| q == p).map(|&(r, _)| r));
+            if let Some(children) = kids.remove(&out[i]) {
+                out.extend(children.into_iter().filter(|r| seen.insert(*r)));
+            }
             i += 1;
         }
-        let mut seen = HashSet::new();
-        out.retain(|r| seen.insert(*r));
         Ok(out)
     }
 
@@ -2016,7 +2023,7 @@ impl Loader {
                     // Erased records come back: those listed, or all (count 0).
                     let listed = if lo == 0 { None } else { self.read_ptr_array(mp1, lo) };
                     self.with_cnr(hwnd, |s, _| match &listed {
-                        Some(recs) => s.erased.retain(|r| !recs.contains(r)),
+                        Some(recs) => for r in recs { s.erased.remove(r); },
                         None => s.erased.clear(),
                     });
                     self.cnr_autoposition(hwnd);
@@ -4707,6 +4714,30 @@ mod tests {
         assert_eq!(s.query(r[3], CMA_NEXT), Ok(r[4]));
         assert_eq!(s.query(0x999, CMA_NEXT), Err(()));
         assert_eq!(s.query(r[0], 0x7777), Err(()));
+    }
+
+    /// Code review 2026-12-08: finding the records to remove scanned every
+    /// record for each one, quadratic under the window manager's lock.
+    #[test]
+    fn removing_many_records_is_linear() {
+        const N: usize = 30_000;
+        let mut s = CnrState::new(0);
+        s.heap.add_arena(0x10_0000, N as u32 * RECORDCORE_SIZE);
+        let r = s.heap.carve(ItemKind::Record, RECORDCORE_SIZE, N as u32).unwrap();
+        s.insert(&r[..1], CMA_END, 0).unwrap();
+        s.insert(&r[1..N / 2], CMA_END, r[0]).unwrap();
+        s.insert(&r[N / 2..], CMA_END, r[1]).unwrap();
+        let started = std::time::Instant::now();
+        let gone = s.removal(&[r[0]]).unwrap();
+        assert_eq!(gone.len(), N);
+        assert_eq!(gone[..3], [r[0], r[1], r[2]], "breadth first, in item order");
+        // Many tops, among them repeated ones and their own descendants.
+        let mut tops = r[1..].to_vec();
+        tops.push(r[1]);
+        assert_eq!(s.removal(&tops).unwrap().len(), N - 1);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5), "{:?}", started.elapsed());
+        s.remove(&gone);
+        assert!(s.records.is_empty());
     }
 
     #[test]

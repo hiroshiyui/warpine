@@ -314,8 +314,10 @@ impl Loader {
         if handle != 0 {
             let selected_elsewhere = wm.ps_map.values().any(|p| p.hps != hps && p.clip_region == handle);
             match clip_region {
-                Some(content) if wm.regions.get(handle).is_some() && !selected_elsewhere =>
-                    wm.regions.set(handle, (*content).clone()),
+                // Past the process's region bound it keeps the pels it has.
+                Some(content) if wm.regions.get(handle).is_some() && !selected_elsewhere => {
+                    let _ = wm.regions.set(handle, (*content).clone());
+                }
                 Some(content) => {
                     let h = wm.regions.create((*content).clone()).unwrap_or(0);
                     if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.clip_region = h; }

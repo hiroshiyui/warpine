@@ -14,6 +14,7 @@
  *                        semaphore; exits 0x1234 when XCPT_SIGNAL_BREAK
  *                        came (1 after 10 s without)
  *   child sendto <pid>   XCPT_SIGNAL_BREAK to <pid>; exits with the rc
+ *   child nap <ms> <n>   DosSleep(ms), then exits n
  *   child pkgparent <wap>  outside packages (ADR-0169 decision 5): a
  *                        handler and the signal focus; runs <wap> (this
  *                        program in a package) as "child pkgsignal", prints
@@ -30,7 +31,11 @@
  *
  * The parent checks the exit codes (EXEC_SYNC, DosWaitChild for one child
  * and for any child), that its handler got the child's signal, and that a
- * sibling's signal reached the sleeper.
+ * sibling's signal reached the sleeper. Then (code review 2026-12-08):
+ * DCWA_PROCESSTREE waits for the child its pid names, not one that ended
+ * first; a wait for any child skips a child started with EXEC_ASYNC, whose
+ * result is discarded; CMD.EXE runs with the environment given (EXEC_SYNC)
+ * and as a child with a process id of its own (EXEC_ASYNCRESULT).
  *
  * Output: "proc_test: <name>: ok" / "... FAIL got <v> want <v>", then
  * "proc_test: done <passed>/<total>".
@@ -92,6 +97,54 @@ static APIRET start(ULONG how, const char *mode, RESULTCODES *res)
     strcpy(p, "child ");
     strcat(p, mode);
     return DosExecPgm(NULL, 0, how, (PSZ)args, NULL, res, (PSZ)me);
+}
+
+/* Run CMD.EXE with `how`, its arguments `cmdline` and environment `env`
+   (a double-NUL block, or NULL for this program's). */
+static APIRET start_cmd(ULONG how, const char *cmdline, PSZ env, RESULTCODES *res)
+{
+    char args[128];
+    memset(args, 0, sizeof(args));
+    strcpy(args, "CMD.EXE");
+    strcpy(args + 8, cmdline);
+    return DosExecPgm(NULL, 0, how, (PSZ)args, env, res, (PSZ)"CMD.EXE");
+}
+
+/* DosWaitChild by pid, by tree and for any child; CMD.EXE's starts. */
+static void wait_and_shell(void)
+{
+    RESULTCODES res, waited;
+    PID ended, napper, quick;
+    APIRET rc;
+    ULONG i;
+    static char env[] = "PROCTEST=7\0\0";
+
+    check("start a child that naps (EXEC_ASYNCRESULT)", start(EXEC_ASYNCRESULT, "nap 1500 7", &res), NO_ERROR);
+    napper = res.codeTerminate;
+    check("start a child that ends at once", start(EXEC_ASYNCRESULT, "exit 3", &res), NO_ERROR);
+    quick = res.codeTerminate;
+    check("DosWaitChild(DCWA_PROCESSTREE, the napper)", DosWaitChild(DCWA_PROCESSTREE, DCWW_WAIT, &waited, &ended, napper), NO_ERROR);
+    check("-> the napper, not the child that ended first", ended, napper);
+    check("-> its exit code 7", waited.codeResult, 7);
+    check("DosWaitChild(DCWA_PROCESS, the other)", DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &waited, &ended, quick), NO_ERROR);
+    check("-> its exit code 3", waited.codeResult, 3);
+
+    check("start a child whose result is discarded (EXEC_ASYNC)", start(EXEC_ASYNC, "exit 9", &res), NO_ERROR);
+    rc = ERROR_CHILD_NOT_COMPLETE;
+    for (i = 0; i < 200 && rc == ERROR_CHILD_NOT_COMPLETE; i++) {
+        rc = DosWaitChild(DCWA_PROCESS, DCWW_NOWAIT, &waited, &ended, 0);
+        if (rc == ERROR_CHILD_NOT_COMPLETE) DosSleep(50);
+    }
+    check("-> a wait for any child does not return it", rc, ERROR_WAIT_NO_CHILDREN);
+    check("DosWaitChild with a bad action", DosWaitChild(7, DCWW_NOWAIT, &waited, &ended, 0), ERROR_INVALID_PARAMETER);
+
+    check("CMD.EXE /C, EXEC_SYNC, with an environment", start_cmd(EXEC_SYNC, "/C EXIT %PROCTEST%", (PSZ)env, &res), NO_ERROR);
+    check("-> it saw the environment (exit code 7)", res.codeResult, 7);
+    res.codeTerminate = 0;
+    check("CMD.EXE /C, EXEC_ASYNCRESULT", start_cmd(EXEC_ASYNCRESULT, "/C EXIT 42", NULL, &res), NO_ERROR);
+    check("-> it has a process id", res.codeTerminate != 0, 1);
+    check("DosWaitChild(CMD.EXE)", DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &waited, &ended, res.codeTerminate), NO_ERROR);
+    check("-> its exit code 42", waited.codeResult, 42);
 }
 
 /* In a package: its parent, outside it, is out of reach (Landlock's
@@ -167,6 +220,12 @@ static int child_main(const char *mode, PPIB ppib)
         DosUnsetExceptionHandler(&rec);
         return got_signal == XCPT_SIGNAL_BREAK ? 0x1234 : 1;
     }
+    if (strncmp(mode, "nap ", 4) == 0) {
+        char *end;
+        ULONG ms = strtoul(mode + 4, &end, 10);
+        DosSleep(ms);
+        return (int)strtoul(end, NULL, 10);
+    }
     if (strncmp(mode, "sendto ", 7) == 0) {
         return (int)DosSendSignalException(strtoul(mode + 7, NULL, 10), XCPT_SIGNAL_BREAK);
     }
@@ -232,6 +291,8 @@ int main(void)
     DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &waited, &ended, sleeper);
     check("-> the sleeper got it (exit code 0x1234)", waited.codeResult, 0x1234);
     DosCloseEventSem(ready);
+
+    wait_and_shell();
 
     printf("proc_test: done %d/%d\n", passed, total);
     return passed == total ? 0 : 1;

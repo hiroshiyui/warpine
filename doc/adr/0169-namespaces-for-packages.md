@@ -116,3 +116,18 @@ The review ADR-0167's step 1 left open is done, and the scope is set (`sandbox::
 - **The default:** `namespace::wanted` is on unless `WARPINE_NAMESPACES=off` (decision 6's switch); `WARPINE_SANDBOX=off`, which leaves a program unconfined, leaves a package without namespaces too, and so does `--gdb` as before. Where they cannot be made, a package runs as before (decision 6).
 - **Still to check** on other desktops: X11, PulseAudio without PipeWire, Mesa's GPUs; a failure there is a `WARPINE_NAMESPACES=off` away.
 - **Tests:** `namespaces_are_on_unless_turned_off`; the integration tests running packages now run them in namespaces where the host allows them, and CI requires them (`WARPINE_REQUIRE_NAMESPACES=1`).
+
+## Addendum (2026-12-08): the desktop server (code review)
+
+**Context.** The desktop server took a package's process at its word: only the process's own link (`DesktopLink::confine`) kept it from other programs' windows, the session's colours and the clipboard, so a guest that escaped KVM into it could speak the protocol unconfined.
+
+**Decision.**
+- **Knowing a package.** The desktop server identifies packages as the broker does (step 2): a client's `Hello` carries a descriptor of its mount namespace (`bus::server::namespace_of_fd`). A namespace other than the server's own (`own_namespace`), or none, marks the client as a package's process (`peer_confined`). The one-way `ClientMsg::Confine` (tag 15, desktop protocol 18), which `DesktopLink::confine` sends, marks one for good and covers packages run without namespaces.
+- **What the server refuses a confined client:** calls to other programs' windows that `call_allowed_when_confined` refuses (answered `Failed`), `HostNotify` (`ERROR_ACCESS_DENIED`), `SysColors` (ignored), `Clipboard` while it is not active (and the clipboard is sent to it only while it is active, and again when it becomes so), `WarpPointer` unless it is active or holds a button. Its atoms and drag string handles are bounded per package and its own to delete (ADR-0056 addendum).
+- **The pointer capture**, for every client, goes only to the client with the active frame or the one holding a button (`may_take_pointer`); a refused `Capture(true)` is ignored.
+
+**Warpine's choices (unverified):** a client without a namespace confined; the capture rule; the clipboard re-sent at activation.
+
+**Not yet (`doc/TODOs.md`):** without namespaces the server knows a package only by its `Confine`, so a second connection without it is not confined there; a confined client may still report its own frames active and so take the keyboard and the capture.
+
+**Tests:** `desktop_server.rs` `a_hello_tells_the_clients_mount_namespace`, `only_the_active_client_or_a_buttons_holder_takes_the_pointer`; `desktop::client` `a_confined_link_sends_no_messages_to_other_programs` (now `Confine` first).

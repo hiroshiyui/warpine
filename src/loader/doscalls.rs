@@ -72,6 +72,26 @@ fn status_room(level: u32, cb: u32) -> Result<(), u32> {
     if cb < need { Err(ERROR_BUFFER_OVERFLOW) } else { Ok(()) }
 }
 
+/// Write `chunk` to host descriptor `fd` without waiting for room
+/// (`pwritev2` with `RWF_NOWAIT` at the descriptor's position): `EAGAIN`
+/// when the pipe is full, `EOPNOTSUPP` where the host has no such write
+/// (terminals). The descriptor's other users see no change to its flags,
+/// as they would with `O_NONBLOCK`. As `write(2)`: bytes written or -1.
+pub(crate) fn write_nowait(fd: std::os::fd::RawFd, chunk: &[u8]) -> isize {
+    let iov = libc::iovec { iov_base: chunk.as_ptr() as *mut libc::c_void, iov_len: chunk.len() };
+    // SAFETY: one iovec naming `chunk`, a buffer owned here that the call
+    // only reads; offset -1 is the descriptor's own position; no guest
+    // memory is involved.
+    unsafe { libc::pwritev2(fd, &iov, 1, -1, libc::RWF_NOWAIT) }
+}
+
+/// Write `chunk` to host descriptor `fd`, as `write(2)`.
+fn write_plain(fd: std::os::fd::RawFd, chunk: &[u8]) -> isize {
+    // SAFETY: writes at most `chunk.len()` bytes from a buffer of that size
+    // owned here; no guest memory is involved.
+    unsafe { libc::write(fd, chunk.as_ptr() as *const libc::c_void, chunk.len()) }
+}
+
 /// The status of a pipe handle: dated 1980-01-01 00:00, its host size,
 /// a directory or nothing for attributes.
 fn pipe_status(meta: &std::fs::Metadata) -> FileStatus {
@@ -1340,12 +1360,20 @@ impl super::Loader {
     /// reader takes data, for ever if it never does). Interrupted before a
     /// byte is written, the call gives up to be made again
     /// (`stop_or_restart`, `Err(None)`); after some bytes, it returns how
-    /// many when `short` allows a short write, else it goes on unless the
-    /// process ends. `Err(Some(errno))` for a write the host refused.
+    /// many when `short` allows a short write, else it goes on unless its
+    /// thread is killed or the process ends (code review 2026-12-08: a
+    /// console write could not be killed after its first chunk).
+    /// `Err(Some(errno))` for a write the host refused.
+    ///
+    /// Each chunk is written without waiting (`RWF_NOWAIT`) where the host
+    /// allows it (pipes): room `poll` saw can be taken by another writer of
+    /// the same pipe first, and a blocking write would then hold the thread
+    /// again. Where it does not (terminals), a plain write.
     pub(crate) fn write_fd_steps(&self, fd: std::os::fd::RawFd, data: &[u8], short: bool)
         -> Result<usize, Option<i32>> {
         const WRITE_POLL_MS: i32 = 100;
         let mut done = 0;
+        let mut nowait = true;
         while done < data.len() {
             let mut p = libc::pollfd { fd, events: libc::POLLOUT, revents: 0 };
             // SAFETY: `p` is one valid pollfd for the duration of the call.
@@ -1354,20 +1382,23 @@ impl super::Loader {
             if n == 0 || eintr {
                 if done == 0 {
                     if self.stop_or_restart() { return Err(None); }
-                } else if self.shutting_down() || (short && self.interrupted()) {
+                } else if self.killed_or_ending() || (short && self.interrupted()) {
                     return Ok(done);
                 }
                 continue;
             }
             let chunk = &data[done..(done + libc::PIPE_BUF).min(data.len())];
-            // SAFETY: writes at most `chunk.len()` bytes from a buffer of
-            // that size owned here; no guest memory is involved.
-            let r = unsafe { libc::write(fd, chunk.as_ptr() as *const libc::c_void, chunk.len()) };
+            let r = if nowait { write_nowait(fd, chunk) } else { write_plain(fd, chunk) };
             if r > 0 {
                 done += r as usize;
                 continue;
             }
             let err = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if nowait && err == libc::EOPNOTSUPP {
+                nowait = false;
+                continue;
+            }
+            // EAGAIN: another writer took the room first; wait for more.
             if err == libc::EINTR || err == libc::EAGAIN { continue; }
             // Some bytes went before the reader went away: those count.
             return if done > 0 { Ok(done) } else { Err(Some(err)) };
@@ -1504,6 +1535,8 @@ impl super::Loader {
             rflags: INITIAL_RFLAGS, ..Default::default()
         };
         if new_vcpu.set_regs(&new_regs).is_err() {
+            // The vCPU goes back too: KVM does not give its id again.
+            self.shared.threads.table.lock_or_recover().put_vcpu(new_vcpu);
             free_memory();
             return ERROR_MAX_THRDS_REACHED;
         }
@@ -1514,6 +1547,18 @@ impl super::Loader {
             free_memory();
             return ERROR_MAX_THRDS_REACHED;
         }
+        // The host thread, before the table records the thread: the host
+        // may refuse one.
+        let launch = match self.spawn_guest_thread(tid, tib_addr) {
+            Ok(launch) => launch,
+            Err(e) => {
+                log::warn!("  [VCPU {}] DosCreateThread: the host refused a thread: {}", vcpu_id, e);
+                self.shared.threads.table.lock_or_recover().put_vcpu(new_vcpu);
+                self.shared.thread_slots.lock_or_recover().release_thread();
+                free_memory();
+                return ERROR_MAX_THRDS_REACHED;
+            }
+        };
 
         {
             let mut table = self.shared.threads.table.lock_or_recover();
@@ -1523,14 +1568,7 @@ impl super::Loader {
             }
         }
         if ptid_ptr != 0 { self.guest_write::<u32>(ptid_ptr, tid); }
-        let shared_clone = Arc::clone(&self.shared);
-        let vm_clone = Arc::clone(&self.vm);
-        // The host thread is detached: DosWaitThread waits on the thread
-        // table, and the vCPU goes back to the table when the thread ends.
-        thread::spawn(move || {
-            let loader = super::Loader { vm: vm_clone, shared: shared_clone };
-            loader.run_vcpu(new_vcpu, tid, tib_addr as u64);
-        });
+        launch.run(new_vcpu);
         NO_ERROR
     }
 
@@ -1625,13 +1663,28 @@ impl super::Loader {
     }
 
     /// Write a new semaphore's handle to `ph`, or return the error.
-    fn store_sem_handle(&self, created: Result<u32, u32>, ph: u32) -> u32 {
+    ///
+    /// A handle that cannot be written there is closed again, so that the
+    /// failed call leaves no semaphore (or use of one) behind that nothing
+    /// can name (code review 2026-12-08): the last use deletes it.
+    fn store_sem_handle(&self, kind: SemKind, created: Result<u32, u32>, ph: u32) -> u32 {
         match created {
             Ok(h) => {
-                if self.guest_write::<u32>(ph, h).is_some() { NO_ERROR } else { ERROR_INVALID_PARAMETER }
+                if self.guest_write::<u32>(ph, h).is_some() { return NO_ERROR; }
+                let rc = self.close_sem_handle(kind, h);
+                if rc != NO_ERROR {
+                    log::warn!("  semaphore {h:#x}, whose handle could not be written, stays open ({rc})");
+                }
+                ERROR_INVALID_PARAMETER
             }
             Err(e) => e,
         }
+    }
+
+    /// `DosClose*Sem` of `h`, shared or private.
+    fn close_sem_handle(&self, kind: SemKind, h: u32) -> u32 {
+        if let Some(sems) = self.shared_handle(h) { return sems.close(kind, h); }
+        self.shared.sem_mgr.lock_or_recover().close(kind, h)
     }
 
     /// Wait on `cvar` / `guard` until `ready` or `msec` ms
@@ -1665,13 +1718,13 @@ impl super::Loader {
 
     /// Create a shared semaphore: the name checked (also against this
     /// process's muxwait names), the handle stored at `ph`.
-    fn create_shared_sem(&self, sems: &super::shared_sem::SharedSems, name: Option<String>, attr: u32,
+    fn create_shared_sem(&self, sems: &super::shared_sem::SharedSems, kind: SemKind, name: Option<String>, attr: u32,
                          state: super::shared_sem::State, ph: u32) -> u32 {
-        self.create_shared_with(name, ph, |name| sems.create_sem(name, attr, state))
+        self.create_shared_with(kind, name, ph, |name| sems.create_sem(name, attr, state))
     }
 
     /// `create_shared_sem` with `create` making the semaphore.
-    fn create_shared_with(&self, name: Option<String>, ph: u32,
+    fn create_shared_with(&self, kind: SemKind, name: Option<String>, ph: u32,
                           create: impl FnOnce(Option<String>) -> Result<u32, u32>) -> u32 {
         let name = match name.map(|n| canonical_sem_name(&n)).transpose() {
             Ok(n) => n,
@@ -1681,7 +1734,7 @@ impl super::Loader {
             return ERROR_DUPLICATE_NAME;
         }
         if !self.guest_output_ok(ph, 4) { return ERROR_INVALID_PARAMETER; }
-        self.store_sem_handle(create(name), ph)
+        self.store_sem_handle(kind, create(name), ph)
     }
 
     /// A shared muxwait list takes shared semaphores only: a private one of
@@ -1719,10 +1772,10 @@ impl super::Loader {
         if let Some(sems) = self.shared_sems_for(fl_attr, name.is_some()) {
             if fl_attr & !(DC_SEM_SHARED | DCE_POSTONE | DCE_AUTORESET) != 0 { return ERROR_INVALID_PARAMETER; }
             let state = super::shared_sem::State::Event { post_count: (f_state != 0) as u32 };
-            return self.create_shared_sem(sems, name, fl_attr, state, phev_ptr);
+            return self.create_shared_sem(sems, SemKind::Event, name, fl_attr, state, phev_ptr);
         }
         let created = self.shared.sem_mgr.lock_or_recover().create_event(name.as_deref(), fl_attr, f_state != 0);
-        self.store_sem_handle(created, phev_ptr)
+        self.store_sem_handle(SemKind::Event, created, phev_ptr)
     }
 
     /// DosCloseEventSem (ordinal 326).
@@ -1799,11 +1852,11 @@ impl super::Loader {
                 proc: sems.me(), tid: super::threads::tid_of_vcpu(vcpu_id),
             });
             let state = super::shared_sem::State::Mutex { owner, count: owner.is_some() as u32, died: None };
-            return self.create_shared_sem(sems, name, fl_attr, state, phmtx_ptr);
+            return self.create_shared_sem(sems, SemKind::Mutex, name, fl_attr, state, phmtx_ptr);
         }
         let owner = (f_state != 0).then_some(vcpu_id);
         let created = self.shared.sem_mgr.lock_or_recover().create_mutex(name.as_deref(), fl_attr, owner);
-        self.store_sem_handle(created, phmtx_ptr)
+        self.store_sem_handle(SemKind::Mutex, created, phmtx_ptr)
     }
 
     /// DosCloseMutexSem (ordinal 333).
@@ -1892,10 +1945,10 @@ impl super::Loader {
         if let Some(sems) = self.shared_sems_for(fl_attr, name.is_some()) {
             if let Err(e) = check_mux_attr(fl_attr) { return e; }
             if let Some(e) = self.private_record_error(&records) { return e; }
-            return self.create_shared_with(name, phmux_ptr, |name| sems.create_mux(name, fl_attr, &records));
+            return self.create_shared_with(SemKind::MuxWait, name, phmux_ptr, |name| sems.create_mux(name, fl_attr, &records));
         }
         let created = self.shared.sem_mgr.lock_or_recover().create_mux(name.as_deref(), fl_attr, &records);
-        self.store_sem_handle(created, phmux_ptr)
+        self.store_sem_handle(SemKind::MuxWait, created, phmux_ptr)
     }
 
     /// DosOpenMuxWaitSem (ordinal 338): by name, else the handle at `phmux`.
@@ -1919,11 +1972,11 @@ impl super::Loader {
             };
             if super::shared_sem::is_shared(h) || canonical.is_some() {
                 let opened = sems.open(kind, canonical.as_deref(), h);
-                return self.store_sem_handle(opened, ph);
+                return self.store_sem_handle(kind, opened, ph);
             }
         }
         let opened = self.shared.sem_mgr.lock_or_recover().open(kind, name.as_deref(), h);
-        self.store_sem_handle(opened, ph)
+        self.store_sem_handle(kind, opened, ph)
     }
 
     /// The session's shared semaphores when `h` is one of their handles.
@@ -2087,7 +2140,7 @@ impl super::Loader {
         // Another process's queue: its owner takes the element (ADR-0172).
         let remote = self.shared.queue_mgr.lock_or_recover().get_remote(hq);
         if let Some(q) = remote {
-            return super::queue_remote::write_remote(&q, event, len, buf_ptr, priority);
+            return super::queue_remote::write_remote(&q, event, len, buf_ptr, priority, &|| self.killed_or_ending());
         }
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
         if let Some(q_arc) = queue_mgr.get(hq) {
@@ -2192,7 +2245,7 @@ impl super::Loader {
     pub fn dos_query_queue(&self, hq: u32, pcb_ptr: u32) -> u32 {
         let remote = self.shared.queue_mgr.lock_or_recover().get_remote(hq);
         if let Some(q) = remote {
-            return match super::queue_remote::query_remote(&q) {
+            return match super::queue_remote::query_remote(&q, &|| self.killed_or_ending()) {
                 Ok(n) => { self.guest_write::<u32>(pcb_ptr, n); NO_ERROR }
                 Err(rc) => rc,
             };
@@ -2850,6 +2903,23 @@ mod tests {
             assert_eq!(loader.dos_close_event_sem(hev), NO_ERROR);
         }
         assert_eq!(loader.dos_post_event_sem(hev), ERROR_INVALID_HANDLE, "the last close deletes it");
+    }
+
+    /// A semaphore whose handle cannot be written to the caller is closed
+    /// again (code review 2026-12-08): its name is free for the next
+    /// create, and an open that failed so is no use left behind.
+    #[test]
+    fn a_semaphore_whose_handle_cannot_be_written_is_not_kept() {
+        let loader = Loader::new_mock();
+        let unwritable = super::super::constants::GDT_BASE;
+        let name = put_name(&loader, "\\SEM32\\WARPINE\\LOST");
+        assert_eq!(loader.dos_create_event_sem(name, unwritable, 0, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_create_mutex_sem(3, name, unwritable, 0, 1), ERROR_INVALID_PARAMETER, "owned too");
+        assert_eq!(loader.dos_create_event_sem(name, PH, 0, 0), NO_ERROR, "the name is free");
+        let hev = loader.guest_read::<u32>(PH).unwrap();
+        assert_eq!(loader.dos_open_event_sem(name, unwritable), ERROR_INVALID_PARAMETER);
+        assert_eq!(loader.dos_close_event_sem(hev), NO_ERROR);
+        assert_eq!(loader.dos_post_event_sem(hev), ERROR_INVALID_HANDLE, "the one use left was the create's");
     }
 
     #[test]

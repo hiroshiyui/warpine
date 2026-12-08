@@ -7,6 +7,11 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 - [ ] **Namespaces for packages** (ADR-0169; steps 1, 2 and 4 done and on by default, `WARPINE_NAMESPACES=off` turns them off)
   - [ ] `ci/check_desktop.sh` on X11 and other GPUs (passed on Wayland with PipeWire and NVIDIA, 2026-12-07).
   - [ ] Step 3: the desktop server and the Workplace Shell on the same check.
+  - [ ] `ci/check_desktop.sh pkg-audio pkg-local` again since a package's devices, `/run` and home files were narrowed (code review 2026-12-08, ADR-0165 addendum): checked on SDL's dummy drivers only; a sound server needing `/dev/shm` or a GPU driver reading under `/run` (`/run/udev`) would show there.
+  - [ ] Packages run without namespaces (`WARPINE_NAMESPACES=off`, or where they cannot be made) can still `connect` to any Unix socket they can name (the host's session bus, agents): Landlock does not mediate `connect`, and a seccomp filter cannot read the address. Consider refusing to run a package without namespaces unless asked, or a Landlock ABI that scopes path sockets once one exists.
+- [ ] **The desktop server and packages** (ADR-0169 addendum, code review 2026-12-08)
+  - [ ] A package run without namespaces is known to the server only by its own `Confine`; a process that opens a second connection without it is not confined there (its link's own checks still apply). Only namespaces close this.
+  - [ ] A confined client may still report its own frames active (`Report`, `Update`), and so take the keyboard and the pointer capture, as any PM program may activate its own windows. Consider letting it become active only on a user click.
 - [ ] **Per-application permissions** (packages' manifests are enforced since ADR-0165 step 6; this item is for programs outside packages and for asking the user)
   - [ ] A manifest per program naming the drives, network and devices it gets, and whether it needs execute protection off (ADR-0131).
   - [ ] Landlock / seccomp narrowed per process from it (ADR-0066, 0111, 0124).
@@ -17,7 +22,8 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
 - [ ] **Fuzzing** (ADR-0112)
   - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
-  - [ ] A libFuzzer target loading hostile LX / NE files into a mock loader and applying their fixups (code review 2026-12-03). The loader cannot be included by `#[path]` as the parsers are, so this needs Warpine split into a library and a binary (an ADR first). Until then `damaged_modules_load_or_fail_without_a_panic` loads 3000 damaged copies each of a DLL and a program in `cargo test` (LX only: 16-bit NE loading is not covered).
+  - [ ] A libFuzzer target for the whole loader (page loading, DLL dependencies, NE fixups): LX fixup application is fuzzed (`lx_fixup`, `src/loader/lx_fixup.rs`, code review 2026-12-08); the rest still needs Warpine split into a library and a binary (an ADR first). Meanwhile `damaged_modules_load_or_fail_without_a_panic` loads 3000 damaged copies each of a DLL and a program (LX only).
+- [ ] **`--gdb`'s client**: any process of the same user, a package's process with `network = "client"` or `"server"` among them, can attach while the stub listens on 127.0.0.1 (code review 2026-12-08). A random token (a `monitor` command, or a Unix socket the user names) would narrow it to the user who started it; GDB's attach sequence gives no place for one before it reads registers.
 - [ ] **Guest ASLR**, opt-in (`WARPINE_ASLR`): a random start of each process's allocator region, when Warpine hosts network servers (ADR-0125's revisit condition).
 
 ## SOM / Workplace Shell
@@ -62,8 +68,16 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **Host file access beneath the drive's root** (ADR-0009 addendum): opens, listings, copies, renames, deletes and new folders walk from the root descriptor (`vfs_beneath.rs`); reading a path's status, attributes and EAs (`fs::metadata`, `getxattr`, the sidecars' reads) still goes by the checked path, so a swapped link could still let it read those of a host file outside the drive.
+- [ ] **Host paths handed out of the drive backend** (ADR-0009 addendum): `VfsBackend::to_host_path` / `to_host_path_for_create` give checked host paths to other modules (DLL loading, `read_whole_file` users, help and message files, the profiles), which then open them by name; a link swapped in between could still lead those reads out of the drive. Give them a descriptor (or a `RootDir` read) instead (code review 2026-12-08).
+- [ ] **Host threads started for a guest** still use `std::thread::spawn` and abort the process when the host refuses one: `mmpm.rs` (an `MCI_NOTIFY` waiter per play), `cmd/external.rs` (CMD.EXE's detached-child poller and pipe feeders), `npipe_api.rs`. They should move to `thread::Builder::spawn` and fail the call, as `DosCreateThread` does (code review 2026-12-08).
+- [ ] **Processes** (ADR-0090)
+  - [ ] `DosWaitChild` with `DCWA_PROCESSTREE`: wait for the child's descendants too. Warpine waits for the named child only, because a child's own children are not tracked across host processes (perhaps `PR_SET_CHILD_SUBREAPER`, or the session's process table).
+  - [ ] A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input (only output is relayed); that is why `EXEC_SYNC` CMD.EXE stays in the parent's process (ADR-0014 addendum).
+- [ ] **Queues between processes** (ADR-0172 addendum)
+  - [ ] The package rule is checked in the writer's own process, as for windows; the owner does not check its writers' packages (the session records would have to carry the package). A package can still record a name first (`ERROR_QUE_DUPLICATE` for the real server), and unconfined clients would then write to it.
+  - [ ] A package with 8 or more processes that keep sending within the idle time can still fill an owner's 64 places; the per-process cap and the idle timeout only raise the cost.
 - [ ] **Signals** (ADR-0035, 0093)
+  - [ ] `WinStartApp`'s children share the starter's host process group and so its signal-focus screen group; a session of their own would need a key (or a process group) of their own.
   - [ ] Interrupting host I/O on FIFOs and devices the host put in a drive: their open, reads and writes run in the drive backend, which cannot look for a signal (anonymous-pipe and console writes are done, ADR-0035 addendum; `file_thread_test` reads such a FIFO on purpose, ADR-0168).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Asynchronous I/O**: a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
@@ -147,6 +161,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WinSwitchToProgram` restoring minimized frames; titles following `WinSetWindowText`.
   - [ ] 🚧 `WinSwitchProgramRegister`: only its trace points (Redbook SG24-4640, PMSHAPI: `pfnwp`, `hmq`, `hwnd`) and ordinals (`bseord.h`: 16-bit 70, 32-bit 156) are public, not what it does.
   - [ ] Real `.MSG` files; a real Window List window.
+  - [ ] A thread's end flushes no switch-list notes: they go with the next API call of any thread of the process (`send_switch_notes`), and the server forgets a client's entries when it leaves.
 - [ ] **Desktop server** (ADR-0052–0057)
   - [ ] Text-mode programs keep their own window.
   - [ ] Composited on the CPU (presented with vsync on a real display).
@@ -159,6 +174,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `GpiSetPatternSet`; palettes (`GpiCreatePalette`, `LCOLF_PALETTE`).
   - [ ] 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`.
   - [ ] Elliptic, rounded and polygon regions; segments.
+  - [ ] A cheaper wide brush in region scan conversion (row runs): `MAX_RASTER_STEPS` bounds the time of a wide brush along long edges (about 64 M span pushes), but does not make it small (code review 2026-12-08).
   - [ ] `GpiTabbedCharStringAt`, `GpiQueryCharBox`, char-box width scaling; outline text in paths and areas; GPOS pair kerning.
   - [ ] Transforms for geometric line widths, glyphs, the char box and blits.
   - [ ] Per-primitive colour and mix; window origins for child-window PSs.

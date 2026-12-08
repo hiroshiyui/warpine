@@ -38,6 +38,21 @@ pub const SOM_APPLY_INFO_MAGIC: u32 = u32::from_le_bytes(*b"WAPS");
 const VA_BUF_MAGIC: u32 = u32::from_le_bytes(*b"WVAB");
 /// A `somVaBuf`: magic, buffer, capacity, bytes used, owned by the kernel.
 const VA_BUF_SIZE: u32 = 20;
+
+/// The kernel's record of a `somVaBuf`'s buffer: what the program cannot
+/// rewrite in the header (security audit 2026-11-25, code review
+/// 2026-12-08: the header's capacity and "owned" words were trusted, so a
+/// program could make `somVaBuf_destroy` free a block that was never the
+/// kernel's somVaBuf, or another header's buffer).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct VaBufRecord {
+    /// The buffer's bytes.
+    pub capacity: u32,
+    /// The header that holds the buffer.
+    pub header: u32,
+    /// Whether `somVaBuf_create` allocated that header (freed with it).
+    pub owned: bool,
+}
 /// First capacity of a buffer, and the largest one.
 const VA_FIRST_CAPACITY: u32 = 64;
 pub const MAX_VA_BUF: u32 = 64 * 1024;
@@ -240,7 +255,8 @@ impl Loader {
             if owned != 0 { self.som_release(vb); }
             return 0;
         };
-        self.shared.som.lock_or_recover().va_buffers.insert(buf, VA_FIRST_CAPACITY);
+        let record = VaBufRecord { capacity: VA_FIRST_CAPACITY, header: vb, owned: owned != 0 };
+        self.shared.som.lock_or_recover().va_buffers.insert(buf, record);
         for (i, w) in [VA_BUF_MAGIC, buf, VA_FIRST_CAPACITY, 0, owned].into_iter().enumerate() {
             if vb.checked_add(4 * i as u32).and_then(|at| self.guest_write::<u32>(at, w)).is_none() {
                 self.shared.som.lock_or_recover().va_buffers.remove(&buf);
@@ -253,15 +269,17 @@ impl Loader {
     }
 
     /// A somVaBuf's words (buffer, capacity, used, owned), when `vb` is one.
-    /// The capacity is the kernel's own record of the buffer, not the
-    /// header's, which the program can rewrite (security audit 2026-11-25:
-    /// a larger one sent appends past the buffer).
+    /// The capacity and whether the kernel owns the header are its own
+    /// record of the buffer ([`VaBufRecord`]), not the header's, which the
+    /// program can rewrite (security audit 2026-11-25: a larger capacity
+    /// appended past the buffer; code review 2026-12-08: a set "owned" word
+    /// freed the program's own memory); the buffer must be this header's.
     fn som_va_buf(&self, vb: u32) -> Option<[u32; 4]> {
         let w = |i: u32| self.guest_read::<u32>(vb.checked_add(4 * i)?);
         if vb == 0 || w(0)? != VA_BUF_MAGIC { return None; }
-        let (buf, used, owned) = (w(1)?, w(3)?, w(4)?);
-        let cap = *self.shared.som.lock_or_recover().va_buffers.get(&buf)?;
-        (used <= cap).then_some([buf, cap, used, owned])
+        let (buf, used) = (w(1)?, w(3)?);
+        let record = *self.shared.som.lock_or_recover().va_buffers.get(&buf)?;
+        (record.header == vb && used <= record.capacity).then_some([buf, record.capacity, used, u32::from(record.owned)])
     }
 
     /// A word the program names, unless it lies in Warpine's protected
@@ -293,8 +311,9 @@ impl Loader {
             if let Some(old) = self.guest_read_bytes(buf, used as usize) { let _ = self.guest_write_bytes(grown, &old); }
             {
                 let mut rt = self.shared.som.lock_or_recover();
-                rt.va_buffers.remove(&buf);
-                rt.va_buffers.insert(grown, new_cap);
+                if let Some(record) = rt.va_buffers.remove(&buf) {
+                    rt.va_buffers.insert(grown, VaBufRecord { capacity: new_cap, ..record });
+                }
             }
             self.som_release(buf);
             (buf, cap) = (grown, new_cap);
@@ -408,6 +427,30 @@ mod tests {
         assert!(matches!(l.som_apply(0, &[at, at + 0x300, md, args, 0, 0, 0, 0, 0, 0]), ApiResult::Normal(0)),
                 "more arguments than a call passes: not applied");
         l.som_va_buf_destroy(vb);
+    }
+
+    /// Code review 2026-12-08: the header's "owned" word is not trusted.
+    /// A somVaBuf in the program's own memory, its word set, is not freed
+    /// as the kernel's; a forged header naming another's buffer is no
+    /// somVaBuf.
+    #[test]
+    fn a_va_buf_header_cannot_claim_the_kernels_memory() {
+        let l = Loader::new_mock();
+        let mine = l.som_scratch(64).unwrap();
+        let vb = l.som_va_buf_create(mine, 64);
+        assert_eq!(vb, mine, "the program's header is used");
+        l.guest_write::<u32>(vb.wrapping_add(16), 1).unwrap(); // "owned"
+        assert_eq!(l.som_va_buf(vb).map(|w| w[3]), Some(0), "the kernel's record counts");
+        // Another header copying the buffer's words is not that somVaBuf.
+        let forged = l.som_scratch(64).unwrap();
+        let words = l.guest_read_bytes(vb, 20).unwrap();
+        l.guest_write_bytes(forged, &words).unwrap();
+        assert_eq!(l.som_va_buf(forged), None);
+        l.som_va_buf_destroy(forged);
+        assert!(l.som_va_buf(vb).is_some(), "the real one is untouched");
+        l.som_va_buf_destroy(vb);
+        // The program's block was not freed: SOMMalloc does not hand it out again.
+        assert_ne!(l.som_scratch(64), Some(mine));
     }
 
     /// somApply applies root-class methods only (security audit

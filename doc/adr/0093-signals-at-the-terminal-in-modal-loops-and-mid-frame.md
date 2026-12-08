@@ -1,6 +1,6 @@
 # ADR-0093: Ctrl+Break at a terminal, signals in modal loops, pipe writes cut mid-frame
 
-- **Status:** Accepted; extends ADR-0035
+- **Status:** Accepted; extends ADR-0035 (addendum 2026-12-08: the screen group keyed by process group and package)
 - **Date:** 2026-11-21
 - **Sources:**
   - IBM's *Control Program Programming Reference* and *Programming Guide*: "Signal Exceptions", `XCPT_SIGNAL`, `DosKillThread`, `DosWrite` and `DosTransactNPipe` on named pipes.
@@ -83,3 +83,18 @@ Warpine ends a process that has no focus when INTR or BREAK arrives, without run
 **Warpine's choices (unverified):** the screen group as the host process group; the focus held while the count is above 0 (the Guide's single "OFF" read as the count returning to 0); a dead holder (another start time) counting as none.
 
 **Tests:** `signals.rs` `only_the_screen_groups_focus_takes_ctrl_c_from_the_terminal` and `the_focus_table_reads_what_it_writes_and_skips_the_rest`; `test_ctrl_c_at_the_terminal_goes_to_the_signal_focus` (kill_test's `focus` parent survives a `SIGINT` to its process group while its child, the focus, takes it).
+
+## Addendum (2026-12-08): the screen group's key, and letting go (code review)
+
+**Context.** The code review of 2026-12-08 found that a package's processes, sharing the host process group of the program that started them, could take the focus and keep Ctrl+C from the terminal's program, as could a detached child; that every `SIG_UNSETFOCUS` took the focus back; and that `DosSendSignalException` to a child could reach a process that had reused its pid.
+
+**Decision.**
+- **The key.** The focus table keys a screen group by host process group and package (`FocusKey { group, package }`; lines `<group> <package> <pid> <start>`), so a package's processes hold a focus apart from the program that started them. Detached processes (`WARPINE_DETACHED`, `signals::DETACHED_ENV`, set for `EXEC_BACKGROUND` and inherited, removed by `WinStartApp`) and processes outside their terminal's foreground group (`tcgetpgrp` on a standard handle, `focus_group`) belong to none and never take the focus. Without a terminal the key stays the process group.
+- **Letting go.** Only `SIG_SETFOCUS` takes the focus; only the `SIG_UNSETFOCUS` that brings the count to 0 lets it go (`focus_change`); other unsets change nothing.
+- **A child's pid.** `DosSendSignalException` to a child opens a pidfd (`ProcessHandle::open`) under the process manager's lock, after `try_wait` shows the child is not yet reaped, and signals through it after the lock; without pidfds (Linux before 5.3) it signals at once, under the lock.
+
+**Warpine's choices (unverified):** the package in the key; detached and background processes in no screen group.
+
+**Not yet (`doc/TODOs.md`):** `WinStartApp`'s children share the starter's process group, and so its key.
+
+**Tests:** `signals.rs` `a_package_takes_no_focus_from_the_terminals_program`, `nested_focus_counts_do_not_take_the_focus_back`, `typed_ctrl_c_goes_on_to_the_focus`, `a_child_is_signalled_through_its_pidfd`; `test_ctrl_c_at_the_terminal_goes_to_the_signal_focus` still passes.

@@ -19,6 +19,15 @@
 //!
 //! Everything else in the home directory is out of reach. Landlock is
 //! inherited: the processes a confined one starts are confined too.
+//!
+//! **A package's process** (ADR-0165 step 6) gets less (review finding
+//! 9, 12): of `/dev` only the devices a program needs ([`PACKAGE_DEVICES`];
+//! sound's with the `sound` grant, the GPU's for a display of its own),
+//! of `/run` only the resolver's file, and the X authority file, cursor
+//! themes and PulseAudio's cookie only with the grant that uses them.
+//! Landlock does not mediate `connect` on a Unix socket, so a package run
+//! without namespaces (ADR-0169) can still connect to a socket it can
+//! name; its namespace keeps such sockets out of its sight.
 //! `WARPINE_SANDBOX=off` leaves the process unconfined; a kernel without
 //! Landlock leaves it unconfined with a warning.
 
@@ -41,6 +50,21 @@ const POLICY_ABI: ABI = ABI::V5;
 
 /// System directories read, never written.
 const SYSTEM_READ: &[&str] = &["/usr", "/etc", "/sys", "/proc", "/run", "/var/lib/dbus", "/bin", "/sbin"];
+/// What a package's process reads of the system: [`SYSTEM_READ`] but
+/// `/run`, which holds the host's other services (the system bus, agents,
+/// other users' runtime directories); the resolver's file is added where
+/// `/etc/resolv.conf` leads into it ([`resolver_file`]).
+const PACKAGE_SYSTEM_READ: &[&str] = &["/usr", "/etc", "/sys", "/proc", "/var/lib/dbus", "/bin", "/sbin"];
+/// The devices a package's process reads and writes, in place of all of
+/// `/dev`: KVM (it and the programs it starts run on it), the data
+/// devices and its controlling terminal.
+pub const PACKAGE_DEVICES: &[&str] = &["/dev/kvm", "/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty"];
+/// With the `sound` grant: ALSA's devices and the shared memory sound
+/// servers' clients use.
+const SOUND_DEVICES: &[&str] = &["/dev/snd", "/dev/shm"];
+/// For a display of its own (`WARPINE_DESKTOP=local`): the GPU and shared
+/// memory.
+const DISPLAY_DEVICES: &[&str] = &["/dev/dri", "/dev/shm"];
 /// Library directories, from which the dynamic loader maps and runs code
 /// (the interpreter of Warpine's own binary when it starts its children).
 const LIBRARIES: &[&str] = &["/lib", "/lib32", "/lib64", "/libx32", "/usr/lib", "/usr/lib32", "/usr/lib64",
@@ -48,6 +72,17 @@ const LIBRARIES: &[&str] = &["/lib", "/lib32", "/lib64", "/libx32", "/usr/lib", 
 /// Files and directories under the home directory the display and sound
 /// read: the X authority file, cursor themes, PulseAudio's cookie.
 const HOME_READ: &[&str] = &[".Xauthority", ".icons", ".local/share/icons", ".config/pulse"];
+/// Of [`HOME_READ`], what the display reads.
+const HOME_READ_DISPLAY: &[&str] = &[".Xauthority", ".icons", ".local/share/icons"];
+/// Of [`HOME_READ`], what sound reads.
+const HOME_READ_SOUND: &[&str] = &[".config/pulse"];
+
+/// The file `/etc/resolv.conf` leads to when that is under `/run`
+/// (systemd-resolved's, NetworkManager's), which a package's process,
+/// without `/run`, still reads for its names.
+fn resolver_file() -> Option<PathBuf> {
+    std::fs::canonicalize("/etc/resolv.conf").ok().filter(|f| f.starts_with("/run"))
+}
 
 /// What a process may reach.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -144,8 +179,24 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if !matches!(program, Some(Program::Package(_))) {
         p.read_write.push(runtime_dir(env));
     }
-    p.scoped = matches!(program, Some(Program::Package(_)));
-    p.read_write.push(PathBuf::from("/dev"));
+    let package = matches!(program, Some(Program::Package(_)));
+    p.scoped = package;
+    // A package's grants, as its process set them before it is confined:
+    // sound unless kept from it, a display of its own with
+    // `WARPINE_DESKTOP=local`.
+    let sound = !crate::loader::inherit::sound_kept() && env(crate::loader::inherit::NO_SOUND_ENV).is_none();
+    let display = env(crate::desktop::client::DESKTOP_ENV).is_some_and(|v| v == Path::new("local"));
+    if package {
+        p.read_write.extend(PACKAGE_DEVICES.iter().map(PathBuf::from));
+        let mut more: Vec<&str> = Vec::new();
+        if sound { more.extend(SOUND_DEVICES); }
+        if display { more.extend(DISPLAY_DEVICES); }
+        more.sort_unstable();
+        more.dedup();
+        p.read_write.extend(more.into_iter().map(PathBuf::from));
+    } else {
+        p.read_write.push(PathBuf::from("/dev"));
+    }
     p.read_write.push(crate::loader::crash_dump::crash_dir());
     // The keys packages were first signed with (ADR-0165 addendum): a
     // package's process, and so everything it starts, can check one but
@@ -170,11 +221,22 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
             }
         }
     }
-    p.read.extend(SYSTEM_READ.iter().map(PathBuf::from));
-    if let Some(home) = env("HOME") {
-        p.read.extend(HOME_READ.iter().map(|f| home.join(f)));
+    if package {
+        p.read.extend(PACKAGE_SYSTEM_READ.iter().map(PathBuf::from));
+        p.read.extend(resolver_file());
+    } else {
+        p.read.extend(SYSTEM_READ.iter().map(PathBuf::from));
     }
-    p.read.extend(env("XAUTHORITY"));
+    let home_read: Vec<&str> = if !package { HOME_READ.to_vec() } else {
+        let mut files = Vec::new();
+        if display { files.extend(HOME_READ_DISPLAY); }
+        if sound { files.extend(HOME_READ_SOUND); }
+        files
+    };
+    if let Some(home) = env("HOME") {
+        p.read.extend(home_read.iter().map(|f| home.join(f)));
+    }
+    if !package || display { p.read.extend(env("XAUTHORITY")); }
     match program {
         Some(Program::Exe(program)) => {
             p.read.extend(program.parent().map(|d| if d.as_os_str().is_empty() { PathBuf::from(".") } else { d.to_path_buf() }));
@@ -346,6 +408,46 @@ mod tests {
         let p = policy(&[(session.clone(), false)], Some(Program::Package(Path::new("/home/u/x.wap"))), &env);
         assert!(p.read_write.contains(&session));
         assert!(!p.read_write.iter().chain(&p.read).any(|d| d == Path::new("/run/user/1000")), "{:?}", p.read_write);
+    }
+
+    /// A package's process gets only the devices it needs, no `/run`, and
+    /// the display's and sound's files only with their grants (review
+    /// findings 9 and 12).
+    #[test]
+    fn a_package_gets_few_devices_and_no_cookies_without_a_grant() {
+        let package = Some(Program::Package(Path::new("/home/u/x.wap")));
+        let base = |name: &str| match name {
+            "XDG_RUNTIME_DIR" => Some(PathBuf::from("/run/user/1000")),
+            "HOME" => Some(PathBuf::from("/home/u")),
+            "XAUTHORITY" => Some(PathBuf::from("/home/u/.Xauthority-other")),
+            _ => None,
+        };
+        let no_sound = |name: &str| if name == crate::loader::inherit::NO_SOUND_ENV { Some(PathBuf::from("1")) } else { base(name) };
+        let p = policy(&[], package, &no_sound);
+        assert!(!p.read_write.contains(&PathBuf::from("/dev")), "not all of /dev");
+        for d in PACKAGE_DEVICES { assert!(p.read_write.contains(&PathBuf::from(d)), "{d}"); }
+        for d in ["/dev/snd", "/dev/dri", "/dev/shm"] { assert!(!p.read_write.contains(&PathBuf::from(d)), "{d}"); }
+        assert!(!p.read.contains(&PathBuf::from("/run")), "not /run");
+        assert!(p.read.iter().all(|f| !f.starts_with("/home/u") || f == Path::new("/home/u/x.wap")), "no cookies: {:?}", p.read);
+        // With sound (no `WARPINE_NO_SOUND`): its devices and cookie.
+        let p = policy(&[], package, &base);
+        assert!(p.read_write.contains(&PathBuf::from("/dev/snd")) && p.read_write.contains(&PathBuf::from("/dev/shm")));
+        assert!(!p.read_write.contains(&PathBuf::from("/dev/dri")));
+        assert!(p.read.contains(&PathBuf::from("/home/u/.config/pulse")) && !p.read.contains(&PathBuf::from("/home/u/.Xauthority")));
+        assert!(!p.read.contains(&PathBuf::from("/home/u/.Xauthority-other")));
+        // A display of its own: the GPU and the X authority files.
+        let local = |name: &str| if name == crate::desktop::client::DESKTOP_ENV { Some(PathBuf::from("local")) } else { no_sound(name) };
+        let p = policy(&[], package, &local);
+        assert!(p.read_write.contains(&PathBuf::from("/dev/dri")) && !p.read_write.contains(&PathBuf::from("/dev/snd")));
+        assert_eq!(p.read_write.iter().filter(|d| *d == Path::new("/dev/shm")).count(), 1);
+        assert!(p.read.contains(&PathBuf::from("/home/u/.Xauthority")) && p.read.contains(&PathBuf::from("/home/u/.Xauthority-other")));
+        assert!(!p.read.contains(&PathBuf::from("/home/u/.config/pulse")));
+        // The resolver's file, when /etc/resolv.conf leads into /run.
+        if let Some(f) = resolver_file() { assert!(p.read.contains(&f)); }
+        // Other programs keep all of /dev, /run and the home files.
+        let other = policy(&[], Some(Program::Exe(Path::new("/x/p.exe"))), &no_sound);
+        assert!(other.read_write.contains(&PathBuf::from("/dev")) && other.read.contains(&PathBuf::from("/run")));
+        assert!(other.read.contains(&PathBuf::from("/home/u/.config/pulse")) && other.read.contains(&PathBuf::from("/home/u/.Xauthority-other")));
     }
 
     #[test]

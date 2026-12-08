@@ -221,13 +221,19 @@ pub fn set_active_codepage(cp: u32) {
     CJK_CODEPAGE.store(cp, Ordering::Relaxed);
 }
 
-/// CJK fallback faces in preference order for `region`.
-fn cjk_order(region: CjkRegion) -> [usize; 4] {
-    let region = match region {
+/// The region text in `region` is drawn in now: [`CjkRegion::Auto`]
+/// follows the active codepage (`set_active_codepage`). What measures text
+/// alike has the same resolved region.
+pub fn resolved_region(region: CjkRegion) -> CjkRegion {
+    match region {
         CjkRegion::Auto => CjkRegion::from_codepage(CJK_CODEPAGE.load(Ordering::Relaxed)),
         r => r,
-    };
-    match region {
+    }
+}
+
+/// CJK fallback faces in preference order for `region`.
+fn cjk_order(region: CjkRegion) -> [usize; 4] {
+    match resolved_region(region) {
         CjkRegion::Korean => [FACE_KR, FACE_JP, FACE_SC, FACE_TC],
         CjkRegion::TraditionalChinese => [FACE_TC, FACE_SC, FACE_JP, FACE_KR],
         CjkRegion::SimplifiedChinese => [FACE_SC, FACE_TC, FACE_JP, FACE_KR],

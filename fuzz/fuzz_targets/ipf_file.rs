@@ -44,9 +44,11 @@ fuzz_target!(|data: &[u8]| {
         if let Ok(dict) = ipf_file::parse_dictionary(data, &header) {
             assert_eq!(dict.len(), header.dict_count as usize);
             for e in &toc {
-                let _ = ipf_file::panel_text(data, &header, &dict, e);
                 if let Ok(lines) = ipf_file::panel_lines(data, &header, &dict, e) {
                     assert!(lines.len() <= ipf_file::MAX_PANEL_LINES);
+                    let text: usize = lines.iter().flat_map(|l| &l.spans).map(|s| s.text.len()).sum();
+                    assert!(text <= ipf_file::MAX_PANEL_TEXT);
+                    let _ = ipf_file::lines_text(&lines);
                     assert!(lines.iter().all(|l| l.art_links.len() <= ipf_file::MAX_ART_LINKS
                         && (l.art_links.is_empty() || l.image.is_some())), "links only on a bounded picture");
                 }

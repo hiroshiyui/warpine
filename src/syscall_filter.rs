@@ -164,10 +164,12 @@ pub fn program(role: Role) -> Vec<sock_filter> {
 /// as its manifest grants it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Network {
-    /// No Internet sockets: `socket` with `AF_INET` or `AF_INET6` is
-    /// refused (local `AF_UNIX` sockets, Warpine's pipes and desktop, stay).
+    /// Local sockets only: `socket` of any family but `AF_UNIX` (Warpine's
+    /// pipes and desktop) is refused: Internet's, and netlink, `AF_VSOCK`
+    /// (the hypervisor's host and other machines), packet sockets and the
+    /// rest (review finding 12).
     None,
-    /// Connections out only: `listen` is refused.
+    /// Connections out only: `listen` is refused, and `AF_VSOCK` sockets.
     Client,
     /// Everything.
     Server,
@@ -186,15 +188,20 @@ pub fn network_program(network: Network) -> Option<Vec<sock_filter>> {
     ];
     match network {
         Network::Server => return None,
+        // Each block ends at the program's last instruction, ALLOW, after
+        // it: the accumulator holds an argument once it is loaded.
         Network::Client => p.extend([
             jump(BPF_JMP_JEQ_K, nr(libc::SYS_listen), 0, 1),
             stmt(BPF_RET_K, eperm),
+            jump(BPF_JMP_JEQ_K, nr(libc::SYS_socket), 0, 3),
+            stmt(BPF_LD_W_ABS, data_arg(0)),
+            jump(BPF_JMP_JEQ_K, libc::AF_VSOCK as u32, 0, 1),
+            stmt(BPF_RET_K, eperm),
         ]),
         Network::None => p.extend([
-            jump(BPF_JMP_JEQ_K, nr(libc::SYS_socket), 0, 4),
+            jump(BPF_JMP_JEQ_K, nr(libc::SYS_socket), 0, 3),
             stmt(BPF_LD_W_ABS, data_arg(0)),
-            jump(BPF_JMP_JEQ_K, libc::AF_INET as u32, 1, 0),
-            jump(BPF_JMP_JEQ_K, libc::AF_INET6 as u32, 0, 1),
+            jump(BPF_JMP_JEQ_K, libc::AF_UNIX as u32, 1, 0),
             stmt(BPF_RET_K, eperm),
         ]),
     }
@@ -388,11 +395,24 @@ mod tests {
         assert_eq!(call(&none, libc::SYS_socket, libc::AF_INET6 as u64), eperm);
         assert_eq!(call(&none, libc::SYS_socket, libc::AF_UNIX as u64), RET_ALLOW, "pipes and the desktop");
         assert_eq!(call(&none, libc::SYS_listen, 3), RET_ALLOW, "a local listener");
+        for family in [libc::AF_NETLINK, libc::AF_VSOCK, libc::AF_PACKET, libc::AF_BLUETOOTH, libc::AF_ALG] {
+            assert_eq!(call(&none, libc::SYS_socket, family as u64), eperm, "family {family}");
+        }
+        assert_eq!(call(&none, libc::SYS_socketpair, libc::AF_UNIX as u64), RET_ALLOW);
+        assert_eq!(call(&none, libc::SYS_read, 3), RET_ALLOW);
+        assert_eq!(call(&client, libc::SYS_socket, libc::AF_VSOCK as u64), eperm, "the hypervisor's host");
+        assert_eq!(call(&client, libc::SYS_socket, libc::AF_NETLINK as u64), RET_ALLOW, "the resolver's interface query");
+        assert_eq!(call(&client, libc::SYS_read, 3), RET_ALLOW);
         assert_eq!(call(&client, libc::SYS_socket, libc::AF_INET as u64), RET_ALLOW);
         assert_eq!(call(&client, libc::SYS_connect, 3), RET_ALLOW);
         assert_eq!(call(&client, libc::SYS_listen, 3), eperm);
         assert_eq!(run(&none, 3, libc::SYS_socket, [libc::AF_INET as u64, 0, 0, 0, 0, 0]), RET_KILL_PROCESS, "another ABI");
         assert!(network_program(Network::Server).is_none());
+        for p in [&none, &client] {
+            for (i, ins) in p.iter().enumerate() {
+                if ins.code & 0x07 == 0x05 { assert!(i + 1 + usize::from(ins.jt.max(ins.jf)) < p.len(), "at {i}"); }
+            }
+        }
     }
 }
 

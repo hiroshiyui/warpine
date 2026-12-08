@@ -37,6 +37,20 @@
 //! server tells every program which frame of the session is active
 //! (`Active`).
 //!
+//! **Packages** (code review 2026-12-08): the server knows a package's
+//! processes itself, not only by their word. A client sends a descriptor
+//! of its mount namespace with `Hello` (as the bus's clients do, ADR-0169
+//! step 2): one other than the server's own, or none, is a package's
+//! process in a namespace of its own; `Confine` marks one for good (a
+//! package run without namespaces, which the server cannot tell from an
+//! unconfined program). A confined client gets the rules its link keeps
+//! (`client::call_allowed_when_confined`) here too: no calls that would
+//! make another program act for it, no host notifications, no system
+//! colours; the clipboard only while it is active; its atoms and string
+//! handles bounded and its own (`desktop::services`). The pointer capture
+//! goes, for every client, only to the active one or the one holding a
+//! button.
+//!
 //! It ends when the desktop window is closed, a GUI script says `quit` or
 //! it gets SIGTERM, SIGINT or SIGHUP (every client is told to end first;
 //! after a signal, at once if it has not ended within `SIGNAL_GRACE`,
@@ -56,9 +70,9 @@ use log::{info, warn};
 use sdl3::event::{Event, WindowEvent};
 
 use crate::desktop::calls::{server_answer, CallRouter, Refusal, Route};
-use crate::desktop::client::DesktopLock;
+use crate::desktop::client::{call_allowed_when_confined, DesktopLock};
 use crate::desktop::model::{DesktopModel, Effects};
-use crate::desktop::services::Services;
+use crate::desktop::services::{Namespace, Services};
 use crate::desktop::pixmap::SharedPixmap;
 use crate::desktop::proto::{Area, ClientMsg, Input, Pointer, ServerMsg, WinCall, WinReply, PROTOCOL_VERSION, SERVER_ADDRESS};
 use crate::desktop::transport::{own_uid, Conn, Listener, SOCKET_NAME};
@@ -123,7 +137,9 @@ const MAX_PENDING_DAMAGE: usize = 256;
 
 /// What the connection threads tell the main thread.
 enum Incoming {
-    Connected { slot: u32, conn: Arc<Conn> },
+    /// A client said `Hello`, from mount namespace `namespace` when it sent
+    /// a descriptor of it.
+    Connected { slot: u32, conn: Arc<Conn>, namespace: Option<Namespace> },
     /// A message; `credit` goes back to the reader once it is handled.
     Message { slot: u32, msg: ClientMsg, fd: Option<OwnedFd>, credit: Arc<Credit> },
     /// The reader ended. Its slot is free again only after this, so a new
@@ -173,6 +189,10 @@ impl Credit {
 
 struct Client {
     conn: Arc<Conn>,
+    /// Its mount namespace, when it sent one.
+    namespace: Option<Namespace>,
+    /// A package's process (module comment).
+    confined: bool,
     pixmaps: HashMap<u32, SharedPixmap>,
     /// Did not read an input event within `INPUT_STALL`.
     unresponsive: bool,
@@ -189,8 +209,8 @@ struct Outbox {
 }
 
 impl Client {
-    fn new(conn: Arc<Conn>) -> Client {
-        Client { conn, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default() }
+    fn new(conn: Arc<Conn>, namespace: Option<Namespace>, confined: bool) -> Client {
+        Client { conn, namespace, confined, pixmaps: HashMap::new(), unresponsive: false, outbox: Default::default() }
     }
 
     /// Send `m` without waiting (ADR-0156): what the client's queue has no
@@ -410,6 +430,10 @@ impl Server {
 
         let (tx, rx) = std::sync::mpsc::channel();
         let slots = Arc::new(Mutex::new(BTreeSet::new()));
+        // Known before any client is (module comment).
+        if own_namespace().is_none() {
+            warn!("[desktop] this process's mount namespace cannot be read: packages are known only by `Confine`");
+        }
         spawn_acceptor(listener.clone(), tx.clone(), slots, wake.clone())?;
         let script = GuiScript::from_env();
         if script.is_some() {
@@ -654,9 +678,12 @@ impl Server {
 
     fn on_incoming(&mut self, m: Incoming) {
         match m {
-            Incoming::Connected { slot, conn } => {
-                let c = Client::new(conn);
-                c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
+            Incoming::Connected { slot, conn, namespace } => {
+                let confined = peer_confined(own_namespace(), namespace);
+                if confined { self.services.confine(slot, namespace); }
+                let c = Client::new(conn, namespace, confined);
+                // A confined client gets the clipboard once it is active.
+                if !confined { c.send(&ServerMsg::Clipboard(self.clipboard.clone())); }
                 if !self.sys_colors.is_default() {
                     c.send(&ServerMsg::SysColors { options: 0, colors: self.sys_colors.snapshot() });
                 }
@@ -752,15 +779,17 @@ impl Server {
                 let fx = self.model.acknowledged(slot, active, owns);
                 self.apply(fx);
             }
+            // A confined client sets it only while it is active.
+            ClientMsg::Clipboard(_) if self.is_confined(slot) && !self.is_active(slot) => {}
             ClientMsg::Clipboard(text) => {
                 if let Err(e) = self.video.clipboard().set_clipboard_text(&text) {
                     warn!("[desktop] cannot set the host clipboard: {e}");
                 }
-                self.clipboard = text.clone();
-                for (s, c) in &self.clients {
-                    if *s != slot { c.send(&ServerMsg::Clipboard(text.clone())); }
-                }
+                self.clipboard = text;
+                self.send_clipboard(Some(slot));
             }
+            // A package keeps the session's colours (ADR-0165 addendum).
+            ClientMsg::SysColors { .. } if self.is_confined(slot) => {}
             ClientMsg::SysColors { options, pairs } => {
                 use crate::loader::constants::{LCOL_RESET, SYSCLR_BACKGROUND};
                 use crate::loader::pm_syscolor::sys_color_slot;
@@ -782,7 +811,9 @@ impl Server {
             }
             ClientMsg::Capture(on) => {
                 // Only the holder's release ends the host capture (code
-                // review 2026-12-04).
+                // review 2026-12-04); only the active client or the one
+                // holding a button takes it (code review 2026-12-08).
+                if on && !self.may_take_pointer(slot) { return Ok(()); }
                 self.model.set_capture(slot, on);
                 self.mouse.capture(self.model.capture().is_some());
             }
@@ -796,6 +827,7 @@ impl Server {
                 };
                 self.pointer.apply(shape);
             }
+            ClientMsg::WarpPointer { .. } if self.is_confined(slot) && !self.may_take_pointer(slot) => {}
             ClientMsg::WarpPointer { x, y } => {
                 if self.script.is_none() {
                     let k = crate::gui::scale::points_per_pel(crate::gui::scale::active_dp(), self.comp.window().pixel_density());
@@ -808,6 +840,13 @@ impl Server {
                 let px = |v: i32| (v as f32 * k).round() as i32;
                 let rect = sdl3::rect::Rect::new(px(area.x), px(area.y), px(area.w.max(1)) as u32, px(area.h.max(1)) as u32);
                 self.video.text_input().set_rect(self.comp.window(), rect, (cursor as f32 * k).round() as i32);
+            }
+            // A package reaches the host's desktop only through the
+            // Workplace Shell (ADR-0171).
+            ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { .. } } if hwnd == SERVER_ADDRESS && self.is_confined(slot) => {
+                if let Some(c) = self.clients.get(&slot) {
+                    c.send(&ServerMsg::Answered { id, reply: WinReply::Value(crate::loader::constants::ERROR_ACCESS_DENIED) });
+                }
             }
             ClientMsg::Call { id, hwnd, call: WinCall::HostNotify { summary, body, image, actions, hwnd: to, user } }
                 if hwnd == SERVER_ADDRESS => {
@@ -839,6 +878,11 @@ impl Server {
                     c.send(&ServerMsg::Answered { id, reply });
                 }
             }
+            // What would make another program act for a confined one is
+            // refused here too, whatever its link let go.
+            ClientMsg::Call { id, call, .. } if self.is_confined(slot) && !call_allowed_when_confined(&call) => {
+                self.refuse(vec![(slot, id)]);
+            }
             ClientMsg::Call { id, hwnd, call } => {
                 let clients = &self.clients;
                 let expires = call.expires();
@@ -856,6 +900,15 @@ impl Server {
                     && let Some(c) = self.clients.get(&caller) {
                     c.send(&ServerMsg::Answered { id, reply });
                 }
+            }
+            ClientMsg::Confine => {
+                let own = own_namespace();
+                let c = self.clients.get_mut(&slot).expect("checked");
+                c.confined = true;
+                // Its namespace names its package only when it is not the
+                // server's own (a package run without namespaces).
+                let namespace = c.namespace.filter(|_| peer_confined(own, c.namespace));
+                self.services.confine(slot, namespace);
             }
             ClientMsg::FlushDone { token } => {
                 if let Some(Dump { flush: Some((t, waiting)), .. }) = self.dump.as_mut()
@@ -883,6 +936,35 @@ impl Server {
         if active != self.announced_active {
             self.announced_active = active;
             self.broadcast(&ServerMsg::Active { frame: active });
+            // A confined client gets the clipboard as it becomes active.
+            if let Some((slot, _)) = self.model.active()
+                && let Some(c) = self.clients.get(&slot).filter(|c| c.confined) {
+                c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
+            }
+        }
+    }
+
+    /// Whether client `slot` is a package's process (module comment).
+    fn is_confined(&self, slot: u32) -> bool {
+        self.clients.get(&slot).is_some_and(|c| c.confined)
+    }
+
+    /// Whether client `slot` has the session's active frame.
+    fn is_active(&self, slot: u32) -> bool {
+        self.model.active().is_some_and(|(c, _)| c == slot)
+    }
+
+    fn may_take_pointer(&self, slot: u32) -> bool {
+        may_take_pointer(&self.model, slot)
+    }
+
+    /// Send the session's clipboard to every client but `except`, and to a
+    /// confined one only while it is active.
+    fn send_clipboard(&self, except: Option<u32>) {
+        let active = self.model.active().map(|(c, _)| c);
+        for (s, c) in &self.clients {
+            if Some(*s) == except || (c.confined && active != Some(*s)) { continue; }
+            c.send(&ServerMsg::Clipboard(self.clipboard.clone()));
         }
     }
 
@@ -979,7 +1061,7 @@ impl Server {
         if let Ok(text) = self.video.clipboard().clipboard_text()
             && text != self.clipboard {
             self.clipboard = text;
-            self.broadcast(&ServerMsg::Clipboard(self.clipboard.clone()));
+            self.send_clipboard(None);
         }
     }
 
@@ -1095,17 +1177,17 @@ fn spawn_acceptor(listener: Arc<Listener>, tx: Sender<Incoming>, slots: Arc<Mute
 /// a second time, taking one from the client that had it next).
 fn client_thread(conn: Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration, tx: &Sender<Incoming>,
                  wake: &GuiWake, handshake_done: impl FnOnce()) {
-    let slot = handshake(&conn, slots, timeout);
+    let said = handshake(&conn, slots, timeout);
     handshake_done();
-    let Some(slot) = slot else { return };
-    serve_client(Arc::new(conn), slot, tx, wake);
+    let Some((slot, namespace)) = said else { return };
+    serve_client(Arc::new(conn), slot, namespace, tx, wake);
     slots.lock_or_recover().remove(&slot);
 }
 
 /// Read client `slot`'s messages until its connection ends, then report
 /// `Gone`. Stops reading while `MAX_QUEUED_MESSAGES` of them wait.
-fn serve_client(conn: Arc<Conn>, slot: u32, tx: &Sender<Incoming>, wake: &GuiWake) {
-    let _ = tx.send(Incoming::Connected { slot, conn: conn.clone() });
+fn serve_client(conn: Arc<Conn>, slot: u32, namespace: Option<Namespace>, tx: &Sender<Incoming>, wake: &GuiWake) {
+    let _ = tx.send(Incoming::Connected { slot, conn: conn.clone(), namespace });
     wake.wake();
     let credit = Arc::new(Credit::default());
     loop {
@@ -1132,14 +1214,39 @@ static FRAME_NS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::ne
 static SCALE_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 static TEXT_SCALE_MILLI: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(1000);
 
+/// Whether client `slot` may take the session's pointer (a capture, a
+/// warp): it has the active frame or holds a button (code review
+/// 2026-12-08: any client took the capture, and with it every pointer
+/// event of the session).
+fn may_take_pointer(model: &DesktopModel, slot: u32) -> bool {
+    model.active().is_some_and(|(c, _)| c == slot) || model.held_by() == Some(slot)
+}
+
+/// This process's mount namespace, read once (`Server::start`, before
+/// any client connects).
+static OWN_NAMESPACE: std::sync::OnceLock<Option<Namespace>> = std::sync::OnceLock::new();
+
+fn own_namespace() -> Option<Namespace> {
+    *OWN_NAMESPACE.get_or_init(|| crate::bus::server::namespace_of(std::process::id()))
+}
+
+/// Whether a client of mount namespace `peer` (`None`: it sent none, or
+/// not one) is a package's process, the server being in `own`: one in
+/// another namespace, or one that did not say. Without its own the server
+/// cannot tell, and confines none by namespace (`Confine` still does).
+fn peer_confined(own: Option<Namespace>, peer: Option<Namespace>) -> bool {
+    own.is_some() && peer != own
+}
+
 /// Read `Hello` (waiting at most `timeout`), give the lowest free slot and
-/// send `Welcome`.
-fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Option<u32> {
+/// send `Welcome`: the slot and the mount namespace of the descriptor the
+/// `Hello` carried (ADR-0169 step 2's way).
+fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Option<(u32, Option<Namespace>)> {
     conn.set_recv_timeout(Some(timeout)).ok()?;
     let (packet, fd) = conn.recv().ok()??;
     conn.set_recv_timeout(None).ok()?;
-    if fd.is_some() { return None; }
     let ClientMsg::Hello { version } = ClientMsg::decode(&packet).ok()? else { return None };
+    let namespace = fd.as_ref().and_then(crate::bus::server::namespace_of_fd);
     let frame_ns = FRAME_NS.load(Ordering::Relaxed);
     let (scale, text_scale) = (SCALE_MILLI.load(Ordering::Relaxed), TEXT_SCALE_MILLI.load(Ordering::Relaxed));
     let (w, h) = crate::loader::constants::desktop_size();
@@ -1157,7 +1264,7 @@ fn handshake(conn: &Conn, slots: &Mutex<BTreeSet<u32>>, timeout: Duration) -> Op
         slots.lock_or_recover().remove(&slot);
         return None;
     }
-    Some(slot)
+    Some((slot, namespace))
 }
 
 /// Whether `input` can move where later input goes (another active frame,
@@ -1308,7 +1415,7 @@ mod tests {
         let (server, client) = Conn::pair().unwrap();
         let slots = Mutex::new(BTreeSet::from([0]));
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
-        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some(1));
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((1, None)));
         let (p, _) = client.recv().unwrap().unwrap();
         let Ok(ServerMsg::Welcome { slot: 1, frame_ns, .. }) = ServerMsg::decode(&p) else { panic!("no Welcome") };
         assert_eq!(frame_ns, FRAME_NS.load(Ordering::Relaxed), "the desktop's frame period");
@@ -1366,7 +1473,7 @@ mod tests {
     #[test]
     fn a_client_that_stops_reading_is_disconnected_not_waited_for() {
         let (server, client) = Conn::pair().unwrap();
-        let c = Client::new(Arc::new(server));
+        let c = Client::new(Arc::new(server), None, false);
         let msg = ServerMsg::Clipboard("x".repeat(60_000));
         let t = Instant::now();
         let mut sent = 0;
@@ -1386,7 +1493,7 @@ mod tests {
     #[test]
     fn a_client_slow_to_read_gets_its_messages_in_order() {
         let (server, client) = Conn::pair().unwrap();
-        let c = Client::new(Arc::new(server));
+        let c = Client::new(Arc::new(server), None, false);
         let count = 200u32;
         for i in 0..count { c.send(&ServerMsg::Clipboard(format!("{i:05}{}", "y".repeat(20_000)))); }
         assert!(!c.outbox.borrow().dead);
@@ -1420,7 +1527,56 @@ mod tests {
         // A new client now takes slot 0; nothing else frees it again.
         let (server, client) = Conn::pair().unwrap();
         client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None).unwrap();
-        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some(0));
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((0, None)));
+    }
+
+    /// Code review 2026-12-08: the server knows a package's process by
+    /// the mount namespace its `Hello` carries (ADR-0169 step 2's way): a
+    /// client of the server's own is not confined, one of another or none
+    /// is; without its own the server confines none by namespace.
+    #[test]
+    fn a_hello_tells_the_clients_mount_namespace() {
+        let own = crate::bus::server::namespace_of(std::process::id());
+        let (server, client) = Conn::pair().unwrap();
+        let slots = Mutex::new(BTreeSet::new());
+        let ns = std::fs::File::open("/proc/self/ns/mnt").unwrap();
+        client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), Some(std::os::fd::AsFd::as_fd(&ns))).unwrap();
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((0, own)));
+        // A descriptor of something else names no namespace.
+        let (server, client) = Conn::pair().unwrap();
+        let file = std::fs::File::open("/proc/self/stat").unwrap();
+        client.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), Some(std::os::fd::AsFd::as_fd(&file))).unwrap();
+        assert_eq!(handshake(&server, &slots, Duration::from_secs(5)), Some((1, None)));
+        let (a, b) = ((1, 2), (1, 3));
+        assert!(!peer_confined(Some(a), Some(a)), "the server's own");
+        assert!(peer_confined(Some(a), Some(b)), "another namespace");
+        assert!(peer_confined(Some(a), None), "none said");
+        assert!(!peer_confined(None, Some(b)) && !peer_confined(None, None), "the server cannot tell");
+    }
+
+    /// Code review 2026-12-08: any client could take the session's pointer
+    /// capture; only the active one or the one holding a button may.
+    #[test]
+    fn only_the_active_client_or_a_buttons_holder_takes_the_pointer() {
+        use crate::desktop::proto::{Activation, Item, Update};
+        let mut m = DesktopModel::new();
+        m.set_screen(800, 600);
+        let frame = |slot: u32| ((slot + 1) << crate::loader::pm_types::HWND_SLOT_SHIFT) | 1;
+        for slot in [1u32, 2] {
+            let item = Item { frame: frame(slot), pixmap: 1, x: 100 * slot as i32, y: 0, parts: vec![Area::new(0, 0, 50, 50)] };
+            let u = Update { active: Activation { frame: frame(slot), seq: 1 }, items: vec![item], ..Default::default() };
+            m.update(slot, &u, |f| handle_in_slot(f, slot));
+        }
+        let (active, other) = match m.active() { Some((c, _)) => (c, 3 - c), None => panic!("no active client") };
+        assert!(may_take_pointer(&m, active));
+        assert!(!may_take_pointer(&m, other), "neither active nor holding a button");
+        // A press on the other's picture: it holds the pointer until the release.
+        let x = 100 * other as i32 + 10;
+        m.route_pointer(x, 10, Some(1), None);
+        assert!(may_take_pointer(&m, other));
+        m.route_pointer(x, 10, None, Some(1));
+        assert!(!may_take_pointer(&m, other));
+        assert!(!may_take_pointer(&m, 9), "a client with no picture");
     }
 
     #[test]

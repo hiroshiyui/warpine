@@ -75,6 +75,7 @@ pub mod api_registry;
 mod kvm_backend;
 mod guest_mem;
 pub(crate) mod lx_loader;
+pub(crate) mod lx_fixup;
 mod ne_exec;
 mod descriptors;
 mod ring;
@@ -642,8 +643,14 @@ pub struct SharedState {
     pub gdb_state: Option<Arc<gdb_stub::GdbState>>,
 }
 
-unsafe impl Send for SharedState {}
-unsafe impl Sync for SharedState {}
+// `SharedState` is `Send` and `Sync` through its fields, with no `unsafe
+// impl` of its own (code review 2026-12-08): the one field that needs one,
+// `GuestMemory`, justifies it where it is declared. A field that is
+// neither fails this check instead of being let through unchecked.
+const _: () = {
+    const fn shareable<T: Send + Sync>() {}
+    shareable::<SharedState>();
+};
 
 pub struct Loader {
     pub vm: Arc<dyn VmBackend>,

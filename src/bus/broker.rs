@@ -18,7 +18,8 @@
 //!   ID, calls only what its `talk` lists and Warpine's safe services, and
 //!   is called only by programs outside packages and the packages its
 //!   `allow` names ([`Broker::may_own`], [`Broker::may_call`],
-//!   [`Broker::may_hear`]).
+//!   [`Broker::may_hear`]), and emits no signal on Warpine's interfaces
+//!   (`org.warpine.*`, [`Broker::may_emit`]).
 //! - **Activation** (ADR-0167, decision 4): with a launcher, a call to a
 //!   well-known name nobody owns, from a caller that may call it, is held
 //!   (`DONE_STARTING` tells the caller), the launcher is asked to start
@@ -43,8 +44,10 @@ pub const MAX_NAMES: usize = 64;
 pub const MAX_SUBSCRIPTIONS: usize = 256;
 /// The most calls one client waits for at once.
 pub const MAX_PENDING: usize = 64;
-/// How long an unanswered call is remembered.
-pub const CALL_LIFETIME: Duration = Duration::from_secs(30);
+/// How long an unanswered call is remembered: past the longest a caller
+/// may wait ([`proto::MAX_CALL_WAIT`]), so no reply a caller still waits
+/// for is dropped.
+pub const CALL_LIFETIME: Duration = proto::MAX_CALL_WAIT.saturating_add(Duration::from_secs(10));
 /// The error a call gets when its callee leaves without answering.
 pub const ERROR_NO_REPLY: &str = "org.warpine.Error.NoReply";
 /// The names kept for Warpine's own services.
@@ -238,9 +241,11 @@ impl Broker {
         self.own_namespace = Some(namespace);
     }
 
-    /// Client `id`, a package's anchor, registers `namespace`, its child's
-    /// (the server checked the parentage): connections from it get its
-    /// policy. `Done`'s code: refused to a program outside packages, for
+    /// Client `id`, a package's anchor, registers `namespace`, its child's:
+    /// connections from it get its policy. No parentage is checked: the
+    /// server reads the namespace from a descriptor the client sent, which
+    /// it could open only for a process its Landlock domain reaches, and
+    /// the broker's own namespace and one another client holds are refused. `Done`'s code: refused to a program outside packages, for
     /// the broker's own namespace or one another client holds, past
     /// [`MAX_NAMESPACES`].
     pub fn register(&mut self, id: ClientId, namespace: Namespace) -> u32 {
@@ -295,6 +300,14 @@ impl Broker {
     /// Whether client `id` may own `name`: no package owns a name outside
     /// its ID and its `own` list; nobody but a program outside packages
     /// owns `org.warpine.*` (Warpine's own services run as such programs).
+    /// Whether client `id` may emit a signal on `interface`: Warpine's
+    /// interfaces (`org.warpine.*`, such as `org.warpine.Settings`'s
+    /// `ColorsChanged`) only from programs outside packages, so a package
+    /// cannot speak for Warpine's services to those who hear them.
+    pub fn may_emit(&self, id: ClientId, interface: &str) -> bool {
+        self.policy(id).is_none() || !under(WARPINE_NAMES, interface)
+    }
+
     pub fn may_own(&self, id: ClientId, name: &str) -> bool {
         match self.policy(id) {
             None => true,
@@ -454,7 +467,7 @@ impl Broker {
             }
             (Some(_), ClientMsg::Emit { path, interface, member, args }) => {
                 if !proto::valid_path(&path) || !proto::valid_interface(&interface) || !proto::valid_member(&member)
-                    || !args.well_formed() {
+                    || !args.well_formed() || !self.may_emit(id, &interface) {
                     return fx;
                 }
                 let me = &self.clients[&id];
@@ -738,6 +751,15 @@ mod tests {
         let fx = b.handle(2, ClientMsg::Emit { path: "/".into(), interface: "org.example.Ev".into(), member: "X".into(), args: long(1) });
         assert_eq!(fx.send.iter().map(|(k, _)| *k).collect::<Vec<_>>(), vec![1], "the editor allows the viewer only");
         assert!(matches!(fx.send.as_slice(), [(_, ServerMsg::Deliver(Delivery { package, .. }))] if package == "org.example.editor"));
+        // Warpine's interfaces: a package's signals on them reach nobody
+        // (review finding 13b); a program outside packages' do.
+        let settings = |member: &str| ClientMsg::Emit { path: "/".into(), interface: "org.warpine.Settings".into(),
+                                                         member: member.into(), args: long(1) };
+        b.handle(4, ClientMsg::Subscribe { serial: 1, sender: String::new(), interface: "org.warpine.Settings".into(), member: String::new() });
+        b.handle(1, ClientMsg::Subscribe { serial: 1, sender: String::new(), interface: "org.warpine.Settings".into(), member: String::new() });
+        assert!(b.handle(2, settings("ColorsChanged")).send.is_empty(), "a package speaking for Warpine");
+        assert!(!b.may_emit(2, "org.warpine") && b.may_emit(2, "org.warpineX.Ev") && b.may_emit(4, "org.warpine.Settings"));
+        assert_eq!(b.handle(4, settings("ColorsChanged")).send.len(), 2, "Warpine's own, to both");
     }
 
     #[test]
@@ -757,6 +779,10 @@ mod tests {
         hello(&mut b, 5, None);
         for _ in 0..MAX_PENDING { assert_eq!(b.handle(5, call("org.n0.x")).send.len(), 1); }
         assert_eq!(code(&b.handle(5, call("org.n0.x"))), proto::DONE_FULL);
+        // A call is remembered for as long as its caller may wait.
+        assert!(CALL_LIFETIME > proto::MAX_CALL_WAIT);
+        b.expire(Instant::now() + proto::MAX_CALL_WAIT);
+        assert_eq!(code(&b.handle(5, call("org.n0.x"))), proto::DONE_FULL, "still remembered at the caller's longest wait");
         b.expire(Instant::now() + CALL_LIFETIME);
         assert_eq!(b.handle(5, call("org.n0.x")).send.len(), 1, "forgotten calls make room");
     }

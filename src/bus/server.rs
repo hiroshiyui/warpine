@@ -8,7 +8,9 @@
 //!   packets; one per client writes what the broker sends it, from a queue
 //!   of at most [`MAX_QUEUED`] packets — a client that lets it fill is
 //!   dropped, so one slow reader cannot stall the bus. The main thread owns
-//!   the [`Broker`] and handles the events in order.
+//!   the [`Broker`] and handles the events in order, from a queue of at
+//!   most [`MAX_EVENTS`]: a reader waits while it is full, so a client
+//!   that floods the bus is read no faster than the broker handles it.
 //! - **Where:** an abstract socket address with 128 random bits, chosen by
 //!   the process that starts the broker and written in the session's
 //!   services directory (`bus.address`, ADR-0167 amendment): only processes
@@ -28,7 +30,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use super::broker::{Broker, ClientId, Effects, Namespace};
@@ -45,6 +47,8 @@ pub const MAX_QUEUED: usize = 256;
 pub const IDLE_GRACE: Duration = Duration::from_secs(10);
 /// The most clients at once.
 pub const MAX_CLIENTS: usize = 1024;
+/// The events waiting for the broker at most; past it, the readers wait.
+pub const MAX_EVENTS: usize = 4096;
 
 /// A packet for a client, with a descriptor to pass (a new link's end).
 type Out = (Vec<u8>, Option<std::os::fd::OwnedFd>);
@@ -71,7 +75,7 @@ pub fn run(dir: &Path, address: &str, launcher: Option<Conn>) -> i32 {
             return 1;
         }
     };
-    let (tx, rx) = mpsc::channel();
+    let (tx, rx) = mpsc::sync_channel(MAX_EVENTS);
     let ids = Arc::new(std::sync::atomic::AtomicU64::new(0));
     let accept = listener.clone();
     let (accept_tx, accept_ids) = (tx.clone(), ids.clone());
@@ -83,7 +87,7 @@ pub fn run(dir: &Path, address: &str, launcher: Option<Conn>) -> i32 {
     0
 }
 
-fn accept_loop(listener: &Listener, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64) {
+fn accept_loop(listener: &Listener, tx: SyncSender<Event>, ids: &std::sync::atomic::AtomicU64) {
     let uid = own_uid();
     loop {
         let Ok(conn) = listener.accept() else { return };
@@ -114,7 +118,7 @@ fn spawn_client(conn: Conn) -> (Arc<Conn>, SyncSender<Out>) {
 }
 
 /// A client's reader thread, passing its messages to the broker.
-fn spawn_reader(reader: Arc<Conn>, id: ClientId, tx: &Sender<Event>) {
+fn spawn_reader(reader: Arc<Conn>, id: ClientId, tx: &SyncSender<Event>) {
     let reader_tx = tx.clone();
     let _ = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
         loop {
@@ -140,7 +144,7 @@ fn spawn_reader(reader: Arc<Conn>, id: ClientId, tx: &Sender<Event>) {
 }
 
 /// Read the launcher's answers; anything else ends the pair.
-fn spawn_launcher_reader(conn: Arc<Conn>, tx: Sender<Event>) {
+fn spawn_launcher_reader(conn: Arc<Conn>, tx: SyncSender<Event>) {
     let _ = std::thread::Builder::new().name("bus-launcher".into()).spawn(move || {
         loop {
             let msg = match conn.recv() {
@@ -187,7 +191,7 @@ pub fn namespace_of(pid: u32) -> Option<Namespace> {
     namespace_of_fd(&file.into())
 }
 
-fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::atomic::AtomicU64, launcher: Option<&Conn>) {
+fn serve(dir: &Path, rx: Receiver<Event>, tx: SyncSender<Event>, ids: &std::sync::atomic::AtomicU64, launcher: Option<&Conn>) {
     let mut broker = if launcher.is_some() { Broker::with_launcher() } else { Broker::new() };
     if let Some(own) = namespace_of(std::process::id()) { broker.set_own_namespace(own); }
     let mut peers: HashMap<ClientId, Peer> = HashMap::new();
@@ -332,7 +336,7 @@ mod tests {
     fn a_client_is_known_before_its_first_message() {
         let name = format!("warpine-bus-test-{}-{:?}", std::process::id(), std::time::Instant::now());
         let listener = Arc::new(Listener::bind_abstract(&name).unwrap());
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(MAX_EVENTS);
         let l2 = listener.clone();
         std::thread::spawn(move || accept_loop(&l2, tx, &std::sync::atomic::AtomicU64::new(0)));
         let hello = ClientMsg::Hello { version: super::super::proto::PROTOCOL_VERSION, policy: None }.encode();

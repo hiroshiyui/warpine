@@ -238,6 +238,11 @@ int main( void )
                  PMERR_PARAMETER_OUT_OF_RANGE );
     check_fails( hab, "WinQueryWindowULong(below QWL_MIN)", WinQueryWindowULong( client, QWL_MIN - 1 ),
                  PMERR_PARAMETER_OUT_OF_RANGE );
+    /* A frame's own words end at Warpine's bound (1024 bytes; code review
+       2026-12-08: any index added a word). */
+    check( "WinSetWindowULong(frame, 1020)", WinSetWindowULong( frame, 1020, 7 ), TRUE );
+    check_fails( hab, "WinSetWindowULong(frame, 1021)", WinSetWindowULong( frame, 1021, 7 ),
+                 PMERR_PARAMETER_OUT_OF_RANGE );
     check_fails( hab, "WinInvalidateRect(fIncludeChildren 2)", WinInvalidateRect( client, NULL, 2 ),
                  PMERR_INVALID_FLAG );
     check_fails( hab, "WinBeginPaint(an HPS that is none)", (ULONG)WinBeginPaint( client, (HPS)0xBAD0, NULL ),

@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 # fuzz/seed.sh - starting inputs for the fuzz targets, from the repository's
 # own built samples (Open Watcom's, and samples/build/*): LX programs and
-# DLLs for lx_parse, NE programs for ne_parse, message files for msgfile,
+# DLLs for lx_parse and lx_fixup, NE programs for ne_parse, message files for msgfile,
 # resource scripts for os2rc, IDL files for somidl, and lx-link's inputs (ELF objects, resource
 # files, DLLs, message files) for lx_link, each behind the byte that picks
 # its kind (fuzz_targets/lx_link.rs), bitmap files for bitmap, and the
@@ -16,11 +16,12 @@
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
         MZ) cp -- "$f" "corpus/lx_parse/$(sha256sum -- "$f" | cut -c1-16)"
+            cp -- "$f" "corpus/lx_fixup/$(sha256sum -- "$f" | cut -c1-16)"
             cp -- "$f" "corpus/ne_parse/$(sha256sum -- "$f" | cut -c1-16)"
             n=$((n + 1)) ;;
     esac

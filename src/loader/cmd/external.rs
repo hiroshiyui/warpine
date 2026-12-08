@@ -193,7 +193,7 @@ impl CmdShell {
         };
         self.shared.process_mgr.lock_or_recover().insert_child(pid, child);
         let shared = Arc::clone(&self.shared);
-        std::thread::spawn(move || loop {
+        spawn_helper(move || loop {
             std::thread::sleep(DETACHED_POLL);
             let mut procs = shared.process_mgr.lock_or_recover();
             let Some(child) = procs.children.get_mut(&pid) else { return };
@@ -355,7 +355,7 @@ impl CmdShell {
             Ok(mut child) => {
                 // Written on a thread of its own: the program may read
                 // little of it, or write a lot before it reads.
-                let feeder = child.stdin.take().zip(input).map(|(mut stdin, data)| std::thread::spawn(move || {
+                let feeder = child.stdin.take().zip(input).and_then(|(mut stdin, data)| spawn_helper(move || {
                     // A program that ends before it read everything closes
                     // the pipe; what is left is dropped.
                     let _ = stdin.write_all(&data);
@@ -370,8 +370,8 @@ impl CmdShell {
                 let status = if to_vio {
                     // Real-time relay to VioManager.
                     let shared_relay = Arc::clone(&self.shared);
-                    let relay = child.stdout.take().map(move |pipe| {
-                        std::thread::spawn(move || {
+                    let relay = child.stdout.take().and_then(move |pipe| {
+                        spawn_helper(move || {
                             let mut buf = [0u8; 512];
                             let mut r = pipe;
                             loop {
@@ -393,7 +393,7 @@ impl CmdShell {
                     // Buffer all output then write to sink (read on a
                     // thread of its own, so that the wait stays
                     // interruptible).
-                    let reader = child.stdout.take().map(|mut pipe| std::thread::spawn(move || {
+                    let reader = child.stdout.take().and_then(|mut pipe| spawn_helper(move || {
                         let mut output = Vec::new();
                         let mut buf = [0u8; 4096];
                         // To its end, keeping at most MAX_CAPTURED_OUTPUT.
@@ -457,3 +457,15 @@ impl CmdShell {
         }
     }
 }
+
+/// Starts a helper thread, or logs and gives `None` when the host refuses
+/// one: a refused thread must not abort the process (code review
+/// 2026-12-08). What the closure owns (a pipe) is dropped with it, so the
+/// program sees its input end or its output closed.
+fn spawn_helper<T: Send + 'static>(f: impl FnOnce() -> T + Send + 'static) -> Option<std::thread::JoinHandle<T>> {
+    std::thread::Builder::new()
+        .spawn(f)
+        .map_err(|e| log::warn!("CMD: no thread for a helper: {e}"))
+        .ok()
+}
+

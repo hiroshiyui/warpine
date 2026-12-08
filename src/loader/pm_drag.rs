@@ -392,6 +392,9 @@ pub struct DragTable {
     help_holds: std::collections::HashSet<u32>,
     /// The running lazy drag (`pm_lazydrag.rs`, ADR-0045 addendum).
     pub lazy: Option<super::pm_lazydrag::LazyDrag>,
+    /// The pointer the windows set while the lazy drag shows its own: put
+    /// back when the drag ends without the pointer manager at hand.
+    pub lazy_restore: Option<crate::gui::pointer::PointerShape>,
 }
 
 /// `usOperation` for the modifier keys held: Ctrl copies, Shift moves,
@@ -827,7 +830,7 @@ impl Loader {
             }
         }
         for h in handles { self.hstr_delete(h); }
-        if self.shared.window_mgr.lock_or_recover().drag.infos.remove(&pdinfo).is_some() {
+        if self.shared.window_mgr.lock_or_recover().forget_draginfo(pdinfo) {
             self.drag_block_free(pdinfo);
         }
     }
@@ -875,9 +878,12 @@ impl Loader {
         if let Some(items) = self.guest_read_bytes(pdinfo.wrapping_add(DRAGINFO_SIZE), keep) {
             let _ = self.guest_write_bytes(new.wrapping_add(DRAGINFO_SIZE), &items);
         }
-        if self.shared.window_mgr.lock_or_recover().drag.infos.remove(&pdinfo).is_some() {
-            self.drag_block_free(pdinfo);
-        }
+        let freed = {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            wm.lazy_drag_info_moved(pdinfo, new);
+            wm.drag.infos.remove(&pdinfo).is_some()
+        };
+        if freed { self.drag_block_free(pdinfo); }
         ApiResult::Normal(new)
     }
 
@@ -977,7 +983,7 @@ impl Loader {
             if wm.drag.in_drag(pdinfo) { drop(wm); return self.pm_fail(vcpu, PMERR_SOURCE_SAME_AS_TARGET); }
             // Posted with DM_DROPHELP: the other of source and target frees it.
             if wm.drag.help_holds.remove(&pdinfo) { drop(wm); return self.drag_ok(vcpu, true, PMERR_INVALID_PARAMETERS); }
-            wm.drag.infos.remove(&pdinfo).is_some()
+            wm.forget_draginfo(pdinfo)
         };
         if freed { self.drag_block_free(pdinfo); }
         self.drag_ok(vcpu, freed, PMERR_INVALID_PARAMETERS)
@@ -2761,6 +2767,84 @@ mod tests {
         let s = next(&l).expect("the drop");
         assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_DROP, .. }));
         assert_eq!(ok(l.drg_lazy_drop(0, client, u32::from(DO_MOVE), pt)), 0, "no lazy drag any more");
+    }
+
+    /// Code review 2026-12-08: a lazy drag outlived its source window, its
+    /// `DRAGINFO` and its thread, leaving the case pointer on, `DrgDrag`
+    /// refused and Ctrl+button 2 swallowed. It ends with them now, and the
+    /// pointer the windows set comes back; `DrgReallocDraginfo` moves it.
+    #[test]
+    fn a_lazy_drag_ends_with_its_source_window_draginfo_or_thread() {
+        use super::super::pm_lazydrag::*;
+        use super::super::pm_remote::SentKind;
+        use crate::gui::GUIMessage;
+        let l = Loader::new_mock();
+        let (tx, rx) = crate::gui::create_gui_channel();
+        l.shared.window_mgr.lock_or_recover().gui_tx = Some(tx);
+        let (_frame, client, cnr) = desk(&l);
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        let under = (ox + 150, oy + 50); // the client, not the container
+        let next = |l: &Loader| {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.thread_queue(0).and_then(|h| wm.take_sent(h))
+        };
+        let drain = |l: &Loader| while next(l).is_some() {};
+        let pointers = || rx.try_iter().filter_map(|m| match m { GUIMessage::SetPointer(p) => Some(p), _ => None })
+            .collect::<Vec<_>>();
+        // DrgDrag is refused only while `drag.lazy` is set (drg_drag).
+        let ended = |l: &Loader| {
+            assert_eq!(ok(l.drg_query_drag_status()), 0, "no lazy drag left");
+            assert!(!lazy_drag_button(&l.shared, under, true, false, false), "Ctrl+button 2 is a plain press again");
+            assert_eq!(l.shared.window_mgr.lock_or_recover().drag.lazy_restore, None);
+        };
+        let start = |l: &Loader, source: u32| {
+            let pd = ok(l.drg_alloc_draginfo(0, 1));
+            l.shared.window_mgr.lock_or_recover().key_state.pointer = under;
+            assert_eq!(ok(l.drg_lazy_drag(0, source, pd)), 1);
+            pd
+        };
+        let restored = Some(super::super::pm_pointer::system_shape(SPTR_ARROW));
+
+        // Its source window is destroyed: the target is left, the pointer
+        // comes back.
+        let _ = start(&l, cnr);
+        drain(&l);
+        let _ = pointers();
+        l.shared.window_mgr.lock_or_recover().destroy_window(cnr);
+        ended(&l);
+        let s = next(&l).expect("the target is left");
+        assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_LEAVE, .. }) && s.hwnd == client);
+        assert_eq!(pointers(), vec![restored.clone()]);
+
+        // Its DRAGINFO is freed.
+        let pd = start(&l, client);
+        drain(&l);
+        let _ = pointers();
+        assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
+        ended(&l);
+        assert_eq!(pointers(), vec![restored.clone()]);
+
+        // Reallocated: the drag goes on with the new one, its target asked again.
+        let pd = start(&l, client);
+        drain(&l);
+        let pd2 = ok(l.drg_realloc_draginfo(0, pd, 2));
+        assert_eq!(l.shared.window_mgr.lock_or_recover().drag.lazy.map(|d| d.pdinfo), Some(pd2));
+        let s = next(&l).expect("asked about the new set");
+        assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_OVER, pdinfo, .. } if pdinfo == pd2));
+        assert_eq!(ok(l.drg_cancel_lazy_drag(0)), 1);
+        drain(&l);
+
+        // Its thread ends: its queue's windows go, and the drag with them.
+        let _ = start(&l, client);
+        drain(&l);
+        let _ = pointers();
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.thread_queue(0).unwrap();
+            wm.destroy_queue_windows(hmq);
+        }
+        ended(&l);
+        assert_eq!(pointers(), vec![restored]);
     }
 
     #[test]

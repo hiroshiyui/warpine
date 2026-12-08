@@ -15,8 +15,9 @@
 /// `Item::rounded`, was the dropped modern theme's, ADR-0157; 14 added
 /// `Welcome::frame_ns`, ADR-0052 addendum; 15 the session's scales,
 /// ADR-0159; 16 `HostNotify`, ADR-0171; 17 its image, actions and
-/// `HostNote`, ADR-0171 addenda).
-pub const PROTOCOL_VERSION: u32 = 17;
+/// `HostNote`, ADR-0171 addenda; 18 `Hello` with the client's mount
+/// namespace and `Confine`, code review 2026-12-08).
+pub const PROTOCOL_VERSION: u32 = 18;
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
@@ -368,6 +369,9 @@ pub enum ClientMsg {
     /// (ADR-0154): `options` as it gave them (`LCOL_RESET` first), then
     /// each changed `(SYSCLR_* index, RGB)`, at most [`SYS_COLORS`].
     SysColors { options: u32, pairs: Vec<(i32, u32)> },
+    /// This program is a package's (ADR-0165 addendum): the server holds
+    /// it to the package's rules from now on, for good.
+    Confine,
 }
 
 /// One input event, in desktop coordinates (top-left origin).
@@ -809,6 +813,7 @@ mod tag {
     pub const CALL: u16 = 12;
     pub const ANSWER: u16 = 13;
     pub const SYS_COLORS: u16 = 14;
+    pub const CONFINE: u16 = 15;
 
     pub const WELCOME: u16 = 100;
     pub const INPUT: u16 = 101;
@@ -934,6 +939,7 @@ impl ClientMsg {
                 w.u16(pairs.len() as u16);
                 for &(clr, rgb) in pairs { w.i32(clr); w.u32(rgb); }
             }
+            ClientMsg::Confine => w = Writer::new(tag::CONFINE),
         }
         finish(w)
     }
@@ -988,6 +994,7 @@ impl ClientMsg {
                 let pairs = (0..n).map(|_| Ok((r.i32()?, r.u32()?))).collect::<Result<_, _>>()?;
                 ClientMsg::SysColors { options, pairs }
             }
+            tag::CONFINE => ClientMsg::Confine,
             other => return Err(DecodeError::UnknownTag(other)),
         };
         r.end()?;
@@ -1135,6 +1142,7 @@ mod tests {
             ClientMsg::WarpPointer { x: 1, y: -1 },
             ClientMsg::TextArea { area: Area::new(1, 2, 3, 4), cursor: 5 },
             ClientMsg::FlushDone { token: 9 },
+            ClientMsg::Confine,
             ClientMsg::Call { id: 1, hwnd: 0x20_1000, call: WinCall::Post { msg: 0x1001, mp1: 2, mp2: 3 } },
             ClientMsg::Call { id: 2, hwnd: 0x20_1000, call: WinCall::Describe },
             ClientMsg::Call { id: 3, hwnd: 0x20_1000, call: WinCall::Word { index: -2, size: 2 } },

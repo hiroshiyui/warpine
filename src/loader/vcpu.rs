@@ -352,6 +352,32 @@ impl super::Loader {
         self.shared.threads.wait_for_process_end(|| self.shared.exit_requested.load(Ordering::Relaxed));
     }
 
+    /// The host thread of created thread `tid` (TIB at `tib`), started but
+    /// waiting for its vCPU ([`ThreadLaunch::run`]). The host may refuse a
+    /// thread (`EAGAIN` past its limits): `std::thread::spawn` would panic
+    /// and end the process (security review 2026-12-08), so the error comes
+    /// back instead, while the caller still holds the vCPU and what it
+    /// reserved, and fails the call (`ERROR_MAX_THRDS_REACHED`). Started
+    /// before the thread table records `tid`, so nothing need be undone
+    /// there.
+    pub(crate) fn spawn_guest_thread(&self, tid: u32, tib: u32) -> std::io::Result<ThreadLaunch> {
+        #[cfg(test)]
+        if tests::REFUSE_THREAD_SPAWN.with(|r| r.replace(false)) {
+            return Err(std::io::ErrorKind::WouldBlock.into());
+        }
+        let (send, receive) = std::sync::mpsc::sync_channel::<Box<dyn VcpuBackend>>(1);
+        let (vm, shared) = (Arc::clone(&self.vm), Arc::clone(&self.shared));
+        // The host thread is detached: DosWaitThread waits on the thread
+        // table, and the vCPU goes back to the table when the thread ends.
+        thread::Builder::new().spawn(move || {
+            // No vCPU: the call creating the thread failed after all.
+            let Ok(vcpu) = receive.recv() else { return };
+            let loader = super::Loader { vm, shared };
+            loader.run_vcpu(vcpu, tid, u64::from(tib));
+        })?;
+        Ok(ThreadLaunch(send))
+    }
+
     /// Give back what a thread was given: its stack's page states (a sparse
     /// stack's region), then its stack and TIB, then its paging block.
     ///
@@ -570,6 +596,8 @@ impl super::Loader {
         // The TLB epoch this vCPU's TLB is clean for (ADR-0114 addendum).
         let tlb = self.shared.tlb.register();
         let mut tlb_epoch = self.shared.tlb.current();
+        // This thread freed memory since its TLB was last flushed.
+        let mut freed_since_flush = false;
         // Exits to memory past guest RAM in a row (see MMIO_STORM_LIMIT).
         let mut mmio_run: u32 = 0;
 
@@ -678,10 +706,29 @@ impl super::Loader {
             // So did the memory this thread freed (free memory is not
             // present), which only this thread's TLB is flushed for.
             let epoch = self.shared.tlb.enter(&tlb);
-            let freed_here = super::managers::take_freed_here();
-            if epoch != tlb_epoch || freed_here {
+            freed_since_flush |= super::managers::take_freed_here();
+            if epoch != tlb_epoch || freed_since_flush {
+                // A flush that fails leaves the vCPU dirty (security
+                // review 2026-12-08): it does not run guest code, and it
+                // is tried again before it next does. The process ends as
+                // by a failed KVM_RUN (`end_by_fault`): an exit-list
+                // routine runs only once a flush has worked, and while
+                // flushes fail each routine ends unrun.
+                if let Err(e) = flush_tlb(&mut *vcpu) {
+                    super::vmem::TlbSync::leave(&tlb);
+                    let report = self.collect_crash_report(
+                        &*vcpu, vcpu_id,
+                        CrashContext::KvmRunError { description: format!("TLB flush: {e}") },
+                    );
+                    self.dump_crash_report(&report);
+                    match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
+                                            &mut callback_stack, TC_HARDERROR) {
+                        Some(end) => return end,
+                        None => continue,
+                    }
+                }
                 tlb_epoch = epoch;
-                flush_tlb(&mut *vcpu);
+                freed_since_flush = false;
             }
             super::vmem::TlbSync::clean(&tlb, tlb_epoch);
             let res = vcpu.run();
@@ -1514,7 +1561,7 @@ impl super::Loader {
                                     .unwrap_or(0);
                                 // Save current state; saved_rsp is past the return address.
                                 // The caller will clean up its own args (_System is caller-cleanup).
-                                callback_stack.push(CallbackFrame {
+                                let made = push_frame(&mut callback_stack, CallbackFrame {
                                     saved_rip: return_addr as u64,
                                     saved_rsp: regs.rsp + 4,
                                     kind: FrameKind::PmCallback,
@@ -1528,6 +1575,7 @@ impl super::Loader {
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(12), mp1);
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(16), mp2);
                                 regs.rip = wnd_proc as u64;
+                                skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
                             ApiResult::MinMaxFrame { wnd_proc, client, frame, op, target, ret } => {
@@ -1536,7 +1584,7 @@ impl super::Loader {
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let return_addr = self.guest_read::<u32>(regs.rsp as u32)
                                     .unwrap_or(0);
-                                callback_stack.push(CallbackFrame {
+                                let made = push_frame(&mut callback_stack, CallbackFrame {
                                     saved_rip: return_addr as u64,
                                     saved_rsp: regs.rsp + 4,
                                     kind: FrameKind::MinMaxFrame { frame, op, target, ret },
@@ -1553,6 +1601,7 @@ impl super::Loader {
                                     let _ = self.guest_write::<u32>(sp.wrapping_add(o), v);
                                 }
                                 regs.rip = wnd_proc as u64;
+                                skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
                             ApiResult::WmCreateCallback { wnd_proc, hwnd, h_frame } => {
@@ -1562,7 +1611,7 @@ impl super::Loader {
                                 let mut regs = vcpu.get_regs().unwrap();
                                 let return_addr = self.guest_read::<u32>(regs.rsp as u32)
                                     .unwrap_or(0);
-                                callback_stack.push(CallbackFrame {
+                                let made = push_frame(&mut callback_stack, CallbackFrame {
                                     saved_rip: return_addr as u64,
                                     saved_rsp: regs.rsp + 4,
                                     kind: FrameKind::WmCreate { h_frame },
@@ -1575,6 +1624,7 @@ impl super::Loader {
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(12), 0); // mp1 (CREATESTRUCT*)
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(16), 0); // mp2 (CTLDATA*)
                                 regs.rip = wnd_proc as u64;
+                                skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
                             ApiResult::DlgRunLoop { dlg_proc, hwnd_dlg, hmq } => {
@@ -1692,7 +1742,7 @@ impl super::Loader {
                                 } else {
                                     (FrameKind::InitTermUnload { hmod, object_bases }, 1u32)
                                 };
-                                callback_stack.push(CallbackFrame {
+                                let made = push_frame(&mut callback_stack, CallbackFrame {
                                     saved_rip: return_addr as u64,
                                     saved_rsp: regs.rsp + 4,
                                     kind,
@@ -1705,6 +1755,7 @@ impl super::Loader {
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(4), hmod);
                                 let _ = self.guest_write::<u32>(sp.wrapping_add(8), flag);
                                 regs.rip = addr as u64;
+                                skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                                 vcpu.set_regs(&regs).unwrap();
                             }
                         }
@@ -1820,6 +1871,62 @@ impl super::Loader {
     }
 }
 
+/// Whether one more host frame (a call into the guest) may be pushed on a
+/// thread with `callback_stack`. The frames are host memory that guest
+/// code can nest without end (a window procedure sending itself a message
+/// with `WinSendMsg`, somDispatch dispatching itself, a handler faulting
+/// in a handler), so past `MAX_FRAME_NESTING` no further call is made
+/// (security review 2026-12-08). Every push goes through [`push_frame`],
+/// which makes this check.
+fn frames_allow_a_call(callback_stack: &[CallbackFrame]) -> bool {
+    callback_stack.len() < super::pm_hook::MAX_FRAME_NESTING
+}
+
+/// Push `frame` for a guest call about to be made, and say whether the
+/// call may be made ([`frames_allow_a_call`]). The frame is pushed either
+/// way, so that its return finishes the API as usual; when the answer is
+/// false the caller sends the guest straight to the return trap with 0 in
+/// EAX ([`skip_guest_call_unless`]) instead of into the procedure: the
+/// call is skipped as if it had returned 0 (`WinSendMsg` returns 0, a
+/// DLL's initialization fails, an exception handler continues the
+/// search), the trap pops the frame at once, and the stack never holds
+/// more than one frame past the limit.
+#[must_use = "false: the guest call must be skipped"]
+fn push_frame(callback_stack: &mut Vec<CallbackFrame>, frame: CallbackFrame) -> bool {
+    let allowed = frames_allow_a_call(callback_stack);
+    if !allowed {
+        warn!("calls into the guest nested {} deep: a call skipped, as if it returned 0", callback_stack.len());
+    }
+    callback_stack.push(frame);
+    allowed
+}
+
+/// Unless `made`, turn the guest call set up in `regs` into an immediate
+/// return through `trap` (`CALLBACK_RET_TRAP`, or `XCPT_RET_TRAP` for a
+/// handler) with result 0 (see [`push_frame`]).
+fn skip_guest_call_unless(made: bool, regs: &mut super::vm_backend::GuestRegs, trap: u32) {
+    if !made {
+        regs.rip = u64::from(trap);
+        regs.rax = 0;
+    }
+}
+
+/// A created thread's host thread, waiting for its vCPU
+/// (`Loader::spawn_guest_thread`).
+pub(crate) struct ThreadLaunch(std::sync::mpsc::SyncSender<Box<dyn VcpuBackend>>);
+
+impl ThreadLaunch {
+    /// Let the thread run guest code on `vcpu`, once the thread table
+    /// records it. Dropping the launch instead ends the host thread.
+    pub(crate) fn run(self, vcpu: Box<dyn VcpuBackend>) {
+        // The thread waits in `recv` until this send (or the drop): it
+        // cannot have gone, and a channel of one never blocks the send.
+        if self.0.send(vcpu).is_err() {
+            error!("a created thread's host thread is gone before it ran");
+        }
+    }
+}
+
 /// Set up a guest call to an OS/2 exception handler.
 ///
 /// Pushes a `FrameKind::ExceptionHandler` onto `callback_stack`, then adjusts
@@ -1855,7 +1962,7 @@ fn setup_exception_dispatch(
     };
 
     // Push the callback frame so we know what to do when the handler returns.
-    callback_stack.push(CallbackFrame {
+    let made = push_frame(callback_stack, CallbackFrame {
         saved_rip: saved.eip as u64,
         saved_rsp: saved.esp as u64,
         kind: FrameKind::ExceptionHandler {
@@ -1873,6 +1980,8 @@ fn setup_exception_dispatch(
         let _ = loader.guest_write::<u32>(sp.wrapping_add((i as u32).wrapping_mul(4)), w); // the last: pDispCtx
     }
     regs.rip = handler_addr as u64;
+    // Too deep: the handler is taken to return XCPT_CONTINUE_SEARCH (0).
+    skip_guest_call_unless(made, &mut regs, XCPT_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
     true
 }
@@ -1901,7 +2010,7 @@ fn drive_unwind(
     match step {
         Some((handler, rec)) => {
             let (report, ctx) = (unwind.report, unwind.ctx);
-            callback_stack.push(CallbackFrame {
+            let made = push_frame(callback_stack, CallbackFrame {
                 saved_rip: r.eip as u64,
                 saved_rsp: r.esp as u64,
                 kind: FrameKind::UnwindHandler { unwind },
@@ -1912,6 +2021,7 @@ fn drive_unwind(
             }
             regs.rsp = sp as u64;
             regs.rip = handler as u64;
+            skip_guest_call_unless(made, &mut regs, XCPT_RET_TRAP);
         }
         None => {
             loader.free_exception_records(std::mem::take(&mut unwind.allocs));
@@ -1979,15 +2089,14 @@ pub(crate) const MIN_GUEST_ESP: u64 = 0x2000;
 /// Make KVM drop the TLB of a paged vCPU (ADR-0114): a CR3 that differs
 /// only in its write-through bit makes KVM reload the vCPU's paging, and
 /// its translations with it; the next flush toggles it back.
-fn flush_tlb(vcpu: &mut dyn VcpuBackend) {
-    let Ok(mut sregs) = vcpu.get_sregs() else { return };
+/// An error when it could not: the TLB may still hold what it held.
+fn flush_tlb(vcpu: &mut dyn VcpuBackend) -> Result<(), String> {
+    let mut sregs = vcpu.get_sregs()?;
     if sregs.cr0 & super::paging::CR0_PG == 0 {
-        return;
+        return Ok(());
     }
     sregs.cr3 ^= super::paging::CR3_PWT;
-    if let Err(e) = vcpu.set_sregs(&sregs) {
-        warn!("TLB flush: {e}");
-    }
+    vcpu.set_sregs(&sregs)
 }
 
 /// Point `regs` at `ctx`: the thread goes on where it faulted, with the
@@ -2145,7 +2254,8 @@ fn leave_dlg_loop_for_signal(
     saved_rip: u64,
     saved_rsp: u64,
 ) {
-    callback_stack.push(CallbackFrame {
+    // No guest call is made: the guest goes to the trap either way.
+    let _ = push_frame(callback_stack, CallbackFrame {
         saved_rip,
         saved_rsp,
         kind: FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq },
@@ -2195,7 +2305,7 @@ fn dispatch_dlg_message(
     }
 
     // Push the DlgRunLoop frame so the loop continues after the callback.
-    callback_stack.push(CallbackFrame {
+    let made = push_frame(callback_stack, CallbackFrame {
         saved_rip,
         saved_rsp,
         kind: FrameKind::DlgRunLoop { dlg_proc, hwnd_dlg, hmq },
@@ -2216,6 +2326,7 @@ fn dispatch_dlg_message(
     let _ = loader.guest_write::<u32>(sp.wrapping_add(12), msg.mp1);
     let _ = loader.guest_write::<u32>(sp.wrapping_add(16), msg.mp2);
     regs.rip = wnd_proc as u64;
+    skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
     vcpu.set_regs(&regs).unwrap();
     true
 }
@@ -2271,7 +2382,7 @@ fn continue_destroy(
     let mut regs = vcpu.get_regs().unwrap();
     match next {
         Some((hwnd, wnd_proc)) => {
-            callback_stack.push(CallbackFrame {
+            let made = push_frame(callback_stack, CallbackFrame {
                 saved_rip,
                 saved_rsp,
                 kind: FrameKind::DestroyWindows { chain },
@@ -2285,6 +2396,7 @@ fn continue_destroy(
             let _ = loader.guest_write::<u32>(sp.wrapping_add(12), 0);
             let _ = loader.guest_write::<u32>(sp.wrapping_add(16), 0);
             regs.rip = wnd_proc as u64;
+            skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
         }
         None => {
             regs.rip = saved_rip;
@@ -2358,7 +2470,7 @@ fn continue_owner_draw(
                     && block_len >= 14 {
                     let _ = loader.guest_write::<u32>(block_at.wrapping_add(44), block_at + 48);
                 }
-                callback_stack.push(CallbackFrame {
+                let made = push_frame(callback_stack, CallbackFrame {
                     saved_rip,
                     saved_rsp,
                     kind: FrameKind::OwnerDraw { chain, call, hps, block_at, block_len },
@@ -2370,6 +2482,7 @@ fn continue_owner_draw(
                     let _ = loader.guest_write::<u32>(sp.wrapping_add(o), v);
                 }
                 regs.rip = wnd_proc as u64;
+                skip_guest_call_unless(made, &mut regs, CALLBACK_RET_TRAP);
                 vcpu.set_regs(&regs).unwrap();
                 return;
             }
@@ -2392,7 +2505,7 @@ fn continue_call_chain(
     saved_rip: u64,
     saved_rsp: u64,
 ) {
-    use super::pm_hook::{CallStep, ChainEnd, CHAIN_BLOCK_BYTES, MAX_CHAIN_ARGS, MAX_CHAIN_NESTING};
+    use super::pm_hook::{CallStep, ChainEnd, CHAIN_BLOCK_BYTES, MAX_CHAIN_ARGS};
     while let Some(step) = chain.steps.pop_front() {
         match step {
             CallStep::Builtin { hwnd, msg, mp1, mp2 } => {
@@ -2416,7 +2529,7 @@ fn continue_call_chain(
                     let sp = block_at.checked_sub(4 * (args.len() as u32 + 1))?;
                     loader.guest_slice_mut(sp, (block_at + CHAIN_BLOCK_BYTES - sp) as usize).map(|_| (block_at, sp))
                 });
-                let Some((block_at, sp)) = frame.filter(|_| callback_stack.len() < MAX_CHAIN_NESTING) else {
+                let Some((block_at, sp)) = frame.filter(|_| frames_allow_a_call(callback_stack)) else {
                     warn!("call chain: a call to {proc_addr:#x} skipped (nested {} deep, or no room for its frame below {saved_rsp:#x})",
                           callback_stack.len());
                     chain.returned(0, false);
@@ -2429,7 +2542,8 @@ fn continue_call_chain(
                 if words > 0 && block_arg < args.len() {
                     args[block_arg] = block_at;
                 }
-                callback_stack.push(CallbackFrame {
+                // Checked above (`frames_allow_a_call`): the call is made.
+                let _ = push_frame(callback_stack, CallbackFrame {
                     saved_rip,
                     saved_rsp,
                     kind: FrameKind::CallChain { chain, stops: stop_on_true },
@@ -2553,8 +2667,37 @@ mod entry_tests {
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
+
+    thread_local! {
+        /// The host refuses this thread's next thread (`spawn_guest_thread`
+        /// clears it when it refuses).
+        pub(crate) static REFUSE_THREAD_SPAWN: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// The host refusing a thread fails DosCreateThread, 32-bit and
+    /// 16-bit, with ERROR_MAX_THRDS_REACHED instead of a panic (security
+    /// review 2026-12-08): the stack, TIB, page tables, the session's slot
+    /// and the vCPU go back, and no thread is recorded.
+    #[test]
+    fn a_thread_the_host_refuses_fails_the_call_and_gives_everything_back() {
+        use super::super::threads::FIRST_CREATED_TID;
+        let loader = super::super::Loader::new_mock();
+        let before = loader.shared.mem_mgr.lock_or_recover().next_free;
+        let arena_before = loader.alloc_paging_block(0).unwrap();
+        loader.free_paging_block(arena_before);
+        REFUSE_THREAD_SPAWN.with(|r| r.set(true));
+        let rc = loader.dos_create_thread(0, 0x7_0000, 0x1_0000, 0, 0, 0x2000);
+        assert!(!REFUSE_THREAD_SPAWN.with(|r| r.replace(false)), "the call got as far as the host thread");
+        assert_eq!(rc, ERROR_MAX_THRDS_REACHED);
+        assert_eq!(loader.shared.mem_mgr.lock_or_recover().next_free, before, "stack and TIB freed");
+        assert_eq!(loader.alloc_paging_block(0), Some(arena_before), "the paging block freed");
+        let mut table = loader.shared.threads.table.lock_or_recover();
+        assert!(!table.is_running(FIRST_CREATED_TID), "no thread recorded");
+        assert_eq!(table.running_count(), 1);
+        assert!(table.take_vcpu().is_ok(), "the vCPU is kept for the next thread");
+    }
 
     /// ADR-0110: exception and unwind handler frames a trap's stack lies
     /// above were left by their handler (a longjmp out); others stay.
@@ -2685,7 +2828,7 @@ mod tests {
     #[test]
     fn a_chain_call_without_room_or_nested_too_deep_is_skipped() {
         use super::super::constants::DYNAMIC_ALLOC_BASE;
-        use super::super::pm_hook::{CallChain, CallStep, ChainThen, MAX_CHAIN_NESTING};
+        use super::super::pm_hook::{CallChain, CallStep, ChainThen, MAX_FRAME_NESTING};
         let loader = super::super::Loader::new_mock();
         let chain = || Box::new(CallChain::new(0, vec![CallStep::hook(0x1_0000, vec![1, 2], false)], false, ChainThen::ReturnLast));
         let mut vcpu = MockVcpu::new();
@@ -2698,17 +2841,87 @@ mod tests {
             assert_eq!((r.rip, r.rsp, r.rax), (0x4242, saved_rsp, 0), "{saved_rsp:#x}: back to the caller");
         }
         let ok_rsp = 0x8_0000u64;
-        for _ in 0..MAX_CHAIN_NESTING {
+        for _ in 0..MAX_FRAME_NESTING {
             stack.push(CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::CallChain {
                 chain: Box::new(CallChain::new(0, Vec::new(), false, ChainThen::ReturnLast)), stops: false } });
         }
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain(), 0x4242, ok_rsp);
-        assert_eq!(stack.len(), MAX_CHAIN_NESTING, "too deep: skipped");
+        assert_eq!(stack.len(), MAX_FRAME_NESTING, "too deep: skipped");
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x4242);
         stack.clear();
         continue_call_chain(&mut vcpu, &loader, &mut stack, chain(), 0x4242, ok_rsp);
         assert_eq!(stack.len(), 1, "with room: the call is made");
         assert_eq!(vcpu.get_regs().unwrap().rip, 0x1_0000);
+    }
+
+    /// Every host frame goes through one nesting check (security review
+    /// 2026-12-08): at `MAX_FRAME_NESTING` frames a window procedure's
+    /// call, an exception handler's and a `WM_DESTROY` are not made — the
+    /// guest goes straight to the return trap with 0 in EAX, so the frame
+    /// pops at once and the stack ends one past the limit.
+    #[test]
+    fn every_guest_call_stops_nesting_at_the_limit() {
+        use super::super::pm_hook::MAX_FRAME_NESTING;
+        let loader = super::super::Loader::new_mock();
+        let ok_rsp = 0x8_0000u64;
+        let full = || (0..MAX_FRAME_NESTING)
+            .map(|_| CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback })
+            .collect::<Vec<_>>();
+
+        // push_frame: below the limit the call is made, at it not.
+        let mut stack = full();
+        stack.pop();
+        assert!(push_frame(&mut stack, CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback }));
+        assert!(!push_frame(&mut stack, CallbackFrame { saved_rip: 0, saved_rsp: 0, kind: FrameKind::PmCallback }));
+        assert_eq!(stack.len(), MAX_FRAME_NESTING + 1, "the frame is pushed either way");
+
+        // An exception handler: taken as XCPT_CONTINUE_SEARCH (0).
+        let dispatch = || ApiResult::ExceptionDispatch {
+            handler_addr: 0x2_0000, exc_report: 0x7_0000, reg_rec: 0x7_0100, ctx_record: 0x7_0200,
+            saved: Box::new(FaultContext { esp: ok_rsp as u32, eip: 0x4242, ..Default::default() }),
+            next_handler: 0, guest_allocs: Vec::new(),
+        };
+        for (depth, expect_rip) in [(MAX_FRAME_NESTING - 1, 0x2_0000), (MAX_FRAME_NESTING, u64::from(XCPT_RET_TRAP))] {
+            let mut stack = full();
+            stack.truncate(depth);
+            let mut vcpu = MockVcpu::new();
+            let mut regs = vcpu.get_regs().unwrap();
+            (regs.rsp, regs.rax) = (ok_rsp, 7);
+            vcpu.set_regs(&regs).unwrap();
+            assert!(setup_exception_dispatch(&mut vcpu, &loader, &mut stack, dispatch()));
+            let r = vcpu.get_regs().unwrap();
+            assert_eq!(r.rip, expect_rip, "{depth} deep");
+            assert_eq!(stack.len(), depth + 1);
+            if depth == MAX_FRAME_NESTING {
+                assert_eq!(r.rax, 0, "the skipped handler returns 0");
+            }
+        }
+
+        // A window procedure's WM_DESTROY.
+        let mut stack = full();
+        let mut vcpu = MockVcpu::new();
+        let chain = Box::new(super::super::pm_destroy::DestroyChain::new(5, 1));
+        continue_destroy(&mut vcpu, &loader, &mut stack, chain, Some((5, 0x3_0000)), 0x4242, ok_rsp);
+        let r = vcpu.get_regs().unwrap();
+        assert_eq!((r.rip, r.rax), (u64::from(CALLBACK_RET_TRAP), 0));
+        assert_eq!(stack.len(), MAX_FRAME_NESTING + 1);
+    }
+
+    /// A TLB flush says whether it worked (security review 2026-12-08), so
+    /// that a vCPU whose flush failed stays dirty and runs no guest code.
+    #[test]
+    fn a_failed_tlb_flush_is_reported() {
+        let mut vcpu = MockVcpu::new();
+        assert!(flush_tlb(&mut vcpu).is_ok(), "not paged: nothing to flush");
+        let mut s = vcpu.get_sregs().unwrap();
+        s.cr0 |= super::super::paging::CR0_PG;
+        s.cr3 = 0x1000;
+        vcpu.set_sregs(&s).unwrap();
+        assert!(flush_tlb(&mut vcpu).is_ok());
+        assert_eq!(vcpu.get_sregs().unwrap().cr3, 0x1000 ^ super::super::paging::CR3_PWT, "CR3 changed: KVM reloads");
+        // A state KVM refuses (the mock refuses this one too).
+        vcpu.sregs.ss = GuestSegment { limit: 0xFFFF_FFFF, g: 0, present: 1, s: 1, type_: 3, ..Default::default() };
+        assert!(flush_tlb(&mut vcpu).is_err(), "the failure comes back");
     }
 
     /// Every message the modal loop dispatches is called at the same stack

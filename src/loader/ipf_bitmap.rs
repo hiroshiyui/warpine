@@ -61,6 +61,14 @@ const BLOCK_LZW: u8 = 2;
 fn u16_at(d: &[u8], at: usize) -> Option<u16> { Some(u16::from_le_bytes(d.get(at..at + 2)?.try_into().ok()?)) }
 fn u32_at(d: &[u8], at: usize) -> Option<u32> { Some(u32::from_le_bytes(d.get(at..at + 4)?.try_into().ok()?)) }
 
+/// The width and height the bitmap at file offset `at` of help file
+/// `data` says it has, without decoding it (`read_bitmap` checks them).
+pub fn bitmap_size(data: &[u8], at: usize) -> Option<(u32, u32)> {
+    let head = data.get(at..)?;
+    if head.get(..2) != Some(MAGIC) { return None; }
+    Some((u16_at(head, FILE_HEADER)? as u32, u16_at(head, FILE_HEADER + 2)? as u32))
+}
+
 /// The bitmap at file offset `at` of help file `data`.
 pub fn read_bitmap(data: &[u8], at: usize) -> Result<HelpBitmap, BitmapError> {
     use BitmapError::*;

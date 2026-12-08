@@ -60,26 +60,36 @@ use crate::gui::DrawOp;
 
 /// Most regions a process may hold at once.
 pub const MAX_REGIONS: usize = 16384;
+/// Most rectangles the process's regions may hold together (Warpine's
+/// bound, unverified): each region may have `MAX_REGION_RECTS`, but not
+/// all `MAX_REGIONS` of them at once (code review 2026-12-08: copies of a
+/// complex region reached about 16 GB). About 16 MB of rectangles.
+pub const MAX_TOTAL_REGION_RECTS: usize = 1 << 20;
 
 /// First region handle (handles are never reused before they wrap).
 const HRGN_FIRST: u32 = 0x0001_0000;
 
-/// The regions of the process, by handle.
+/// The regions of the process, by handle, with the rectangles they hold
+/// in all.
 #[derive(Default)]
 pub struct RegionTable {
     map: HashMap<u32, Arc<Region>>,
     next: u32,
+    rects: usize,
 }
 
 impl RegionTable {
-    /// Register `region`; `None` when the table is full.
+    /// Register `region`; `None` when the table is full or the regions'
+    /// rectangles would pass [`MAX_TOTAL_REGION_RECTS`].
     pub fn create(&mut self, region: Region) -> Option<u32> {
         if self.map.len() >= MAX_REGIONS { return None; }
+        let rects = self.rects.checked_add(region.rect_count()).filter(|&n| n <= MAX_TOTAL_REGION_RECTS)?;
         loop {
             self.next = self.next.wrapping_add(1).max(HRGN_FIRST);
             if self.next != HRGN_ERROR && !self.map.contains_key(&self.next) { break; }
         }
         self.map.insert(self.next, Arc::new(region));
+        self.rects = rects;
         Some(self.next)
     }
 
@@ -87,12 +97,23 @@ impl RegionTable {
         self.map.get(&h)
     }
 
-    pub fn set(&mut self, h: u32, region: Region) {
-        if let Some(r) = self.map.get_mut(&h) { *r = Arc::new(region); }
+    /// Replace region `h`'s pels with `region`'s; false (`h` unchanged)
+    /// when the regions' rectangles would pass
+    /// [`MAX_TOTAL_REGION_RECTS`], or for no region.
+    #[must_use]
+    pub fn set(&mut self, h: u32, region: Region) -> bool {
+        let Some(r) = self.map.get_mut(&h) else { return false };
+        let rects = (self.rects - r.rect_count()).saturating_add(region.rect_count());
+        if rects > MAX_TOTAL_REGION_RECTS { return false; }
+        *r = Arc::new(region);
+        self.rects = rects;
+        true
     }
 
     pub fn remove(&mut self, h: u32) -> bool {
-        self.map.remove(&h).is_some()
+        let Some(r) = self.map.remove(&h) else { return false };
+        self.rects -= r.rect_count();
+        true
     }
 
 }
@@ -339,7 +360,10 @@ impl Loader {
     fn gpi_set_region(&self, tid: u32, hps: u32, hrgn: u32, count: i32, ptr: u32) -> u32 {
         if self.usable_region(tid, hps, hrgn).is_none() { return 0; }
         match self.read_region(count, ptr) {
-            Ok(r) => { self.shared.window_mgr.lock_or_recover().regions.set(hrgn, r); 1 }
+            Ok(r) => {
+                if self.shared.window_mgr.lock_or_recover().regions.set(hrgn, r) { 1 }
+                else { self.fail_with(tid, PMERR_INSUFFICIENT_MEMORY) }
+            }
             Err(e) => { self.pm_error(tid, e); 0 }
         }
     }
@@ -361,7 +385,10 @@ impl Loader {
             return RGN_ERROR;
         };
         let c = rgn_value(out.complexity());
-        self.shared.window_mgr.lock_or_recover().regions.set(dest, out);
+        if !self.shared.window_mgr.lock_or_recover().regions.set(dest, out) {
+            self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY);
+            return RGN_ERROR;
+        }
         c
     }
 
@@ -445,7 +472,9 @@ impl Loader {
         let Some((dx, dy)) = self.read_pointl(pptl) else { return self.fail_with(tid, PMERR_INV_COORDINATE) };
         let mut moved = (*r).clone();
         moved.offset(dx, dy);
-        self.shared.window_mgr.lock_or_recover().regions.set(hrgn, moved);
+        if !self.shared.window_mgr.lock_or_recover().regions.set(hrgn, moved) {
+            return self.fail_with(tid, PMERR_INSUFFICIENT_MEMORY);
+        }
         1
     }
 
@@ -542,7 +571,11 @@ impl Loader {
             return RGN_ERROR;
         };
         if current != 0 && wm.regions.get(current).is_some() {
-            wm.regions.set(current, next);
+            if !wm.regions.set(current, next) {
+                drop(wm);
+                self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY);
+                return RGN_ERROR;
+            }
         } else {
             let Some(h) = wm.regions.create(next) else {
                 drop(wm);
@@ -574,7 +607,11 @@ impl Loader {
         if let Some(r) = wm.regions.get(current) {
             let mut moved = (**r).clone();
             moved.offset(dx, dy);
-            wm.regions.set(current, moved);
+            if !wm.regions.set(current, moved) {
+                drop(wm);
+                self.pm_error(tid, PMERR_INSUFFICIENT_MEMORY);
+                return RGN_ERROR;
+            }
             wm.refresh_clip(hps);
         }
         rgn_value(wm.effective_clip(hps).complexity())
@@ -645,7 +682,10 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         let region = wm.update_region(hwnd);
         let c = rgn_value(region.complexity());
-        wm.regions.set(hrgn, region);
+        if !wm.regions.set(hrgn, region) {
+            drop(wm);
+            return self.pm_fail(tid, PMERR_INSUFFICIENT_MEMORY);
+        }
         ApiResult::Normal(c)
     }
 
@@ -667,7 +707,7 @@ impl Loader {
             return ApiResult::Normal(RGN_ERROR);
         };
         if wm.regions.get(current).is_some() {
-            wm.regions.set(current, next);
+            if !wm.regions.set(current, next) { return ApiResult::Normal(RGN_ERROR); }
         } else {
             let Some(h) = wm.regions.create(next) else { return ApiResult::Normal(RGN_ERROR) };
             if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.clip_region = h; }
@@ -686,8 +726,10 @@ impl Loader {
     pub(super) fn set_region_rects(&self, hrgn: u32, rects: &[Rectl]) {
         if hrgn == 0 { return; }
         let rects: Vec<RRect> = rects.iter().map(|r| RRect::new(r.x_left, r.y_bottom, r.x_right, r.y_top)).collect();
+        // Past the process's bound the region keeps its pels (the scroll
+        // itself is done).
         if let Some(r) = Region::from_rects(&rects) {
-            self.shared.window_mgr.lock_or_recover().regions.set(hrgn, r);
+            let _ = self.shared.window_mgr.lock_or_recover().regions.set(hrgn, r);
         }
     }
 }
@@ -848,6 +890,29 @@ mod tests {
         assert_eq!(gpi(&l, BOX, &[hps, e, OUT]), RGN_ERROR);
         assert_eq!(last_error(&l), PMERR_INV_HRGN);
         assert_eq!(gpi(&l, DESTROY, &[hps, 0]), 1, "NULLHANDLE is no error");
+    }
+
+    /// Code review 2026-12-08: copies of a complex region filled the
+    /// table up to about 16 GB; the process's regions are bounded together.
+    #[test]
+    fn the_processs_regions_are_bounded_together() {
+        use super::{RegionTable, MAX_TOTAL_REGION_RECTS};
+        use crate::gui::region::{RRect, Region, MAX_REGION_RECTS};
+        let rects: Vec<RRect> = (0..MAX_REGION_RECTS as i32).map(|i| RRect::new(2 * i, 2 * i, 2 * i + 1, 2 * i + 1)).collect();
+        let big = Region::from_rects(&rects).unwrap();
+        assert_eq!(big.rect_count(), MAX_REGION_RECTS);
+        let mut t = RegionTable::default();
+        let fit = MAX_TOTAL_REGION_RECTS / MAX_REGION_RECTS;
+        let handles: Vec<u32> = (0..fit).map(|_| t.create(big.clone()).expect("within the bound")).collect();
+        assert_eq!(t.create(big.clone()), None, "past the bound");
+        let empty = t.create(Region::empty()).expect("an empty region costs nothing");
+        let small = Region::rect(RRect::new(0, 0, 1, 1));
+        assert!(!t.set(empty, small.clone()), "one rectangle past the bound");
+        assert!(t.set(handles[0], small.clone()));
+        assert!(t.set(empty, small));
+        assert!(t.remove(handles[1]));
+        assert!(t.create(big).is_some(), "room again");
+        assert!(t.rects <= MAX_TOTAL_REGION_RECTS);
     }
 
     #[test]

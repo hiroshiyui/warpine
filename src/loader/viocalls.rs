@@ -340,28 +340,22 @@ impl super::Loader {
         NO_ERROR
     }
 
-    /// VioReadCellStr (ordinal 24): read cell string from screen buffer.
+    /// VioReadCellStr (ordinal 24): read up to `*pcb` bytes of (character,
+    /// attribute) cells from (row, col) on, continuing on the next line and
+    /// stopping at the end of the screen, as `VioWrtCellStr` writes them;
+    /// `*pcb` becomes the bytes read. Each character is the byte the program
+    /// wrote, so a DBCS character comes back as its lead and trail bytes
+    /// (code review 2026-12-08: it was re-encoded per cell, giving the lead
+    /// cell `?` and the trail cell the character's first byte, and a row
+    /// past the screen was not refused).
     fn vio_read_cell_str(&self, p_buf: u32, pcb: u32, row: u32, col: u32, _hvio: u32) -> u32 {
         debug!("  VioReadCellStr(row={}, col={})", row, col);
-        let max_len = self.guest_read::<u16>(pcb).unwrap_or(0);
-        let cp = self.vio_codepage();
-        let console = self.shared.console_mgr.lock_or_recover();
-        let cells = console.read_cell_str(row as u16, col as u16, max_len);
-        let mut offset = 0u32;
-        for (ch, attr) in &cells {
-            if offset + 2 > max_len as u32 { break; }
-            // Re-encode the stored Unicode char back to the active codepage byte.
-            let byte = if ch.is_ascii() {
-                *ch as u8
-            } else {
-                let s: String = std::iter::once(*ch).collect();
-                *super::codepage::cp_encode(&s, cp).first().unwrap_or(&b'?')
-            };
-            self.guest_write::<u8>(p_buf.wrapping_add(offset), byte);
-            self.guest_write::<u8>(p_buf.wrapping_add(offset + 1), *attr);
-            offset += 2;
-        }
-        self.guest_write::<u16>(pcb, offset as u16);
+        let (row, col) = match self.vio_cell(row, col) { Ok(rc) => rc, Err(e) => return e };
+        let Some(max_len) = self.guest_read::<u16>(pcb) else { return ERROR_VIO_INVALID_PARMS };
+        let cells = self.shared.console_mgr.lock_or_recover().read_raw_cells(row, col, usize::from(max_len / 2));
+        let bytes: Vec<u8> = cells.iter().flat_map(|&(ch, attr)| [ch, attr]).collect();
+        if !bytes.is_empty() && self.guest_write_bytes(p_buf, &bytes).is_none() { return ERROR_VIO_INVALID_PARMS; }
+        if self.guest_write::<u16>(pcb, bytes.len() as u16).is_none() { return ERROR_VIO_INVALID_PARMS; }
         NO_ERROR
     }
 
@@ -1122,6 +1116,31 @@ mod tests {
         // Col 1 = DBCS tail → type 3
         assert_eq!(loader.vio_check_char_type(p_type, 0, 1, 0), 0);
         assert_eq!(loader.guest_read::<u16>(p_type), Some(3));
+    }
+
+    /// Code review 2026-12-08: VioReadCellStr gives back the bytes a
+    /// program wrote, a DBCS character's lead and trail in their cells, and
+    /// refuses a start past the screen.
+    #[test]
+    fn vio_read_cell_str_gives_the_bytes_written() {
+        let loader = Loader::new_mock();
+        let (rows, cols) = {
+            let mut console = loader.shared.console_mgr.lock_or_recover();
+            console.write_cell_str(2, 0, &[(0xC4, 0x1E), (0xE3, 0x1E), (b'A', 0x70)], 936);
+            (console.rows as u32, console.cols as u32)
+        };
+        let (buf, pcb) = (0x2000u32, 0x2100u32);
+        loader.guest_write::<u16>(pcb, 6).unwrap();
+        assert_eq!(loader.vio_read_cell_str(buf, pcb, 2, 0, 0), NO_ERROR);
+        assert_eq!(loader.guest_read::<u16>(pcb), Some(6));
+        assert_eq!(loader.guest_read_bytes(buf, 6).unwrap(), [0xC4, 0x1E, 0xE3, 0x1E, b'A', 0x70]);
+        loader.guest_write::<u16>(pcb, 6).unwrap();
+        assert_eq!(loader.vio_read_cell_str(buf, pcb, rows, 0, 0), ERROR_VIO_ROW);
+        assert_eq!(loader.vio_read_cell_str(buf, pcb, 0, cols, 0), ERROR_VIO_COL);
+        // From the last cell: one cell, then the end of the screen.
+        loader.guest_write::<u16>(pcb, 100).unwrap();
+        assert_eq!(loader.vio_read_cell_str(buf, pcb, rows - 1, cols - 1, 0), NO_ERROR);
+        assert_eq!(loader.guest_read::<u16>(pcb), Some(2));
     }
 
     #[test]

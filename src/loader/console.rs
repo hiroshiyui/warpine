@@ -706,6 +706,15 @@ impl VioManager {
         self.echo_cells(span);
     }
 
+    /// Up to `n` cells from (row, col) on as the program wrote them: each
+    /// its codepage byte (a DBCS character's lead and trail bytes in their
+    /// two cells) and its attribute, continuing on the next line and
+    /// stopping at the end of the screen (`VioReadCellStr`).
+    pub fn read_raw_cells(&self, row: u16, col: u16, n: usize) -> Vec<(u8, u8)> {
+        if row >= self.rows || col >= self.cols { return Vec::new(); }
+        self.cells_from(row, col, n).map(|idx| (self.raw_bytes[idx], self.buffer[idx].1)).collect()
+    }
+
     /// Read cell string from the screen buffer.
     /// Returns decoded Unicode chars; callers must re-encode to the active codepage for guest writes.
     pub fn read_cell_str(&self, row: u16, col: u16, max_len: u16) -> Vec<(char, u8)> {
@@ -719,118 +728,6 @@ impl VioManager {
         result
     }
 
-    /// Scroll a region up by `lines` rows, filling the bottom with `fill_cell`.
-    ///
-    /// OS/2 special case: `lines == 0` means "clear the entire region" (fill all
-    /// rows from `top` to `bottom` with `fill_cell` without scrolling).
-    pub fn scroll_up(&mut self, top: u16, bottom: u16, lines: u16, fill_cell: (char, u8), fill_raw: u8) {
-        if top > bottom || bottom >= self.rows { return; }
-        if lines == 0 {
-            // Clear entire region
-            let cols = self.cols as usize;
-            for row in top..=bottom {
-                let base = row as usize * cols;
-                for c in 0..cols {
-                    if base + c < self.buffer.len() {
-                        self.buffer[base + c] = fill_cell;
-                        self.raw_bytes[base + c] = fill_raw;
-                    }
-                }
-            }
-            if !self.sdl_mode {
-                let mut stdout = io::stdout();
-                let _ = write!(stdout, "\x1b[{};{}r", top + 1, bottom + 1);
-                for _ in 0..(bottom - top + 1) {
-                    let _ = write!(stdout, "\x1b[{}S", 1);
-                }
-                let _ = write!(stdout, "\x1b[;r");
-                let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-                let _ = stdout.flush();
-            }
-            return;
-        }
-        let lines = lines.min(bottom - top + 1);
-        self.shift_up(top, bottom, lines, fill_cell, fill_raw);
-
-        // Output ANSI scroll (terminal mode only)
-        if !self.sdl_mode {
-            let mut stdout = io::stdout();
-            if top == 0 && bottom == self.rows - 1 {
-                for _ in 0..lines {
-                    let _ = writeln!(stdout, "\x1b[{};{}H", bottom + 1, 1);
-                }
-            } else {
-                let _ = write!(stdout, "\x1b[{};{}r", top + 1, bottom + 1);
-                let _ = write!(stdout, "\x1b[{}S", lines);
-                let _ = write!(stdout, "\x1b[;r");
-            }
-            let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-            let _ = stdout.flush();
-        }
-    }
-
-    /// Scroll a region down by `lines` rows, filling the top with `fill_cell`.
-    ///
-    /// OS/2 special case: `lines == 0` means "clear the entire region".
-    pub fn scroll_down(&mut self, top: u16, bottom: u16, lines: u16, fill_cell: (char, u8), fill_raw: u8) {
-        if top > bottom || bottom >= self.rows { return; }
-        if lines == 0 {
-            let cols = self.cols as usize;
-            for row in top..=bottom {
-                let base = row as usize * cols;
-                for c in 0..cols {
-                    if base + c < self.buffer.len() {
-                        self.buffer[base + c] = fill_cell;
-                        self.raw_bytes[base + c] = fill_raw;
-                    }
-                }
-            }
-            if !self.sdl_mode {
-                let mut stdout = io::stdout();
-                let _ = write!(stdout, "\x1b[{};{}r", top + 1, bottom + 1);
-                for _ in 0..(bottom - top + 1) {
-                    let _ = write!(stdout, "\x1b[{}T", 1);
-                }
-                let _ = write!(stdout, "\x1b[;r");
-                let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-                let _ = stdout.flush();
-            }
-            return;
-        }
-        let cols = self.cols as usize;
-        let lines = lines.min(bottom - top + 1);
-
-        // Shift buffer rows down
-        for row in ((top + lines)..=bottom).rev() {
-            let dst = row as usize * cols;
-            let src = (row - lines) as usize * cols;
-            for c in 0..cols {
-                if src + c < self.buffer.len() && dst + c < self.buffer.len() {
-                    self.buffer[dst + c] = self.buffer[src + c];
-                    self.raw_bytes[dst + c] = self.raw_bytes[src + c];
-                }
-            }
-        }
-        // Fill vacated rows
-        for row in top..(top + lines) {
-            let base = row as usize * cols;
-            for c in 0..cols {
-                if base + c < self.buffer.len() {
-                    self.buffer[base + c] = fill_cell;
-                    self.raw_bytes[base + c] = fill_raw;
-                }
-            }
-        }
-
-        if !self.sdl_mode {
-            let mut stdout = io::stdout();
-            let _ = write!(stdout, "\x1b[{};{}r", top + 1, bottom + 1);
-            let _ = write!(stdout, "\x1b[{}T", lines);
-            let _ = write!(stdout, "\x1b[;r");
-            let _ = write!(stdout, "\x1b[{};{}H", self.cursor_row + 1, self.cursor_col + 1);
-            let _ = stdout.flush();
-        }
-    }
 
     /// Set cursor position and output ANSI escape (in terminal mode).
     pub fn set_cursor_pos(&mut self, row: u16, col: u16) {
@@ -1196,59 +1093,18 @@ mod tests {
         }
     }
 
+    /// Code review 2026-12-08: raw cells are the bytes written, a DBCS
+    /// character's lead and trail each in its cell, wrap to the next line
+    /// and stop at the end of the screen; a start outside it reads none.
     #[test]
-    fn test_scroll_up_buffer() {
+    fn raw_cells_are_the_bytes_written() {
         let mut mgr = VioManager::new();
-        // Manually set row 1 content
-        let cols = mgr.cols as usize;
-        mgr.buffer[cols] = ('A', 0x07); // row 1, col 0
-
-        mgr.scroll_up(0, mgr.rows - 1, 1, (' ', 0x07), b' ');
-
-        // Row 0 should now have what was in row 1
-        assert_eq!(mgr.buffer[0], ('A', 0x07));
-        // Last row should be blank
-        let last_row_start = (mgr.rows - 1) as usize * cols;
-        assert_eq!(mgr.buffer[last_row_start], (' ', 0x07));
-    }
-
-    #[test]
-    fn test_scroll_up_lines_zero_clears_region() {
-        let mut mgr = VioManager::new();
-        let cols = mgr.cols as usize;
-        // Seed row 0 with non-blank content
-        for cell in &mut mgr.buffer[..cols] { *cell = ('X', 0x07); }
-        // VioScrollUp with lines=0 must clear the whole region
-        mgr.scroll_up(0, 0, 0, (' ', 0x1F), b' ');
-        // All cells in row 0 should be filled with the fill cell
-        for (c, cell) in mgr.buffer[..cols].iter().enumerate() {
-            assert_eq!(*cell, (' ', 0x1F), "cell {} not cleared", c);
-        }
-    }
-
-    #[test]
-    fn test_scroll_down_buffer() {
-        let mut mgr = VioManager::new();
-        let cols = mgr.cols as usize;
-        mgr.buffer[0] = ('B', 0x07); // row 0, col 0
-
-        mgr.scroll_down(0, mgr.rows - 1, 1, (' ', 0x07), b' ');
-
-        // Row 1 should now have what was in row 0
-        assert_eq!(mgr.buffer[cols], ('B', 0x07));
-        // Row 0 should be blank
-        assert_eq!(mgr.buffer[0], (' ', 0x07));
-    }
-
-    #[test]
-    fn test_scroll_down_lines_zero_clears_region() {
-        let mut mgr = VioManager::new();
-        let cols = mgr.cols as usize;
-        for cell in &mut mgr.buffer[..cols] { *cell = ('Y', 0x07); }
-        mgr.scroll_down(0, 0, 0, ('-', 0x4E), b'-');
-        for (c, cell) in mgr.buffer[..cols].iter().enumerate() {
-            assert_eq!(*cell, ('-', 0x4E), "cell {} not cleared", c);
-        }
+        let (rows, cols) = (mgr.rows, mgr.cols);
+        mgr.write_cell_str(0, cols - 1, &[(0x82, 0x1E), (0xA0, 0x1E), (b'x', 0x07)], 932);
+        assert_eq!(mgr.read_raw_cells(0, cols - 1, 3), vec![(0x82, 0x1E), (0xA0, 0x1E), (b'x', 0x07)]);
+        assert_eq!(mgr.read_raw_cells(rows - 1, cols - 2, 10).len(), 2, "the end of the screen");
+        assert!(mgr.read_raw_cells(rows, 0, 4).is_empty());
+        assert!(mgr.read_raw_cells(0, cols, 4).is_empty());
     }
 
     #[test]

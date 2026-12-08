@@ -13,6 +13,21 @@
 // Guest memory is only accessed from the GDB thread when the vCPU is paused
 // (gdbstub only calls read_addrs/write_addrs in the Idle state, before the
 // next resume command), so no additional locking is needed for those reads.
+//
+// Several threads: the stub is single-threaded (gdbstub's SingleThread
+// target), so one vCPU at a time is stopped for the client. A vCPU that
+// stops while another is (two breakpoints hit at once) waits its turn
+// (`GdbState::holder`) and is reported after the first resumes; before,
+// both waited for one resume command, which only one took, and the other
+// hung (review finding 32c).
+//
+// Who may attach (review finding 17): the stub listens on 127.0.0.1 and
+// takes a client only of this process's user, as the kernel's TCP table
+// shows the peer's socket (`peer_uid`) — what a Unix socket of mode 0600
+// would allow, without changing `--gdb <port>`. Other connections are
+// closed and the stub waits on. Registers the client writes change only
+// EFLAGS's user bits (`USER_EFLAGS`), and Warpine's protected memory
+// (`guest_mem::protected`) is neither read nor written for it.
 
 use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
@@ -138,6 +153,13 @@ pub struct GdbState {
     /// The vCPU has made its stop at the entry point; module changes
     /// before it (the program's own imports) are in the first list.
     pub started: AtomicBool,
+
+    /// A vCPU is stopped for the client (from its `notify_stopped` to the
+    /// resume command it takes): another that stops waits on `holder_cond`.
+    holder: Mutex<bool>,
+    holder_cond: Condvar,
+    /// The client killed the program: every vCPU that stops ends.
+    killed: AtomicBool,
 }
 
 impl Default for GdbState {
@@ -157,6 +179,9 @@ impl GdbState {
             hw_breakpoints: Mutex::new([None; 4]),
             library_event:  AtomicBool::new(false),
             started:        AtomicBool::new(false),
+            holder:         Mutex::new(false),
+            holder_cond:    Condvar::new(),
+            killed:         AtomicBool::new(false),
         }
     }
 
@@ -169,23 +194,36 @@ impl GdbState {
         }
     }
 
-    /// Called by the vCPU thread when it pauses.  Stores the stop info and
-    /// wakes any thread waiting on `stop_cond`.
+    /// Called by the vCPU thread when it pauses: once no other vCPU is
+    /// stopped for the client, stores the stop info and wakes any thread
+    /// waiting on `stop_cond`. The vCPU then calls [`Self::wait_for_resume`].
     pub fn notify_stopped(&self, info: GdbStopInfo) {
+        let mut held = self.holder.lock().unwrap_or_else(|e| e.into_inner());
+        while *held && !self.killed.load(Ordering::Acquire) {
+            held = self.holder_cond.wait(held).unwrap_or_else(|e| e.into_inner());
+        }
+        *held = true;
+        drop(held);
+        if self.killed.load(Ordering::Acquire) { return; }
         *self.stopped.lock().unwrap() = Some(info);
         self.stop_cond.notify_all();
     }
 
-    /// Called by the vCPU thread — blocks until the GDB thread sends a resume
-    /// command, then returns it.
+    /// Called by the vCPU thread after [`Self::notify_stopped`] — blocks
+    /// until the GDB thread sends a resume command, then returns it and
+    /// lets the next stopped vCPU report.
     pub fn wait_for_resume(&self) -> GdbResumeCmd {
-        let mut cmd = self.resume_cmd.lock().unwrap();
-        loop {
-            if let Some(c) = cmd.take() {
-                return c;
+        let c = if self.killed.load(Ordering::Acquire) { GdbResumeCmd::Kill } else {
+            let mut cmd = self.resume_cmd.lock().unwrap();
+            loop {
+                if let Some(c) = cmd.take() { break c; }
+                cmd = self.resume_cond.wait(cmd).unwrap();
             }
-            cmd = self.resume_cond.wait(cmd).unwrap();
-        }
+        };
+        if matches!(c, GdbResumeCmd::Kill) { self.killed.store(true, Ordering::Release); }
+        *self.holder.lock().unwrap_or_else(|e| e.into_inner()) = false;
+        self.holder_cond.notify_all();
+        c
     }
 
     /// Called by the GDB thread — posts a resume command and wakes the vCPU.
@@ -244,6 +282,19 @@ impl WarpineTarget {
 /// How long the stub waits for the vCPU to stop at the entry point after
 /// a client attaches.
 const INITIAL_STOP_WAIT_SECS: u64 = 5;
+
+/// The EFLAGS bits a client may change (`set $eflags`): the arithmetic
+/// flags, TF, DF and AC. IF, IOPL (port I/O at ring 3), NT, RF, VM and the
+/// rest keep the guest's values.
+pub const USER_EFLAGS: u32 = 0x0000_0001 /* CF */ | 0x0000_0004 /* PF */ | 0x0000_0010 /* AF */
+    | 0x0000_0040 /* ZF */ | 0x0000_0080 /* SF */ | 0x0000_0100 /* TF */ | 0x0000_0400 /* DF */
+    | 0x0000_0800 /* OF */ | 0x0004_0000 /* AC */;
+
+/// The EFLAGS the guest runs with after a client wrote `written`: the
+/// user bits from it, the rest from `current`.
+pub fn merge_eflags(current: u64, written: u32) -> u64 {
+    (current & !u64::from(USER_EFLAGS)) | u64::from(written & USER_EFLAGS)
+}
 
 // ── Target trait ─────────────────────────────────────────────────────────────
 
@@ -331,6 +382,21 @@ impl Libraries for WarpineTarget {
     }
 }
 
+/// Read guest memory at `start` into `data` for the client, up to the
+/// end of guest RAM or Warpine's protected memory: the bytes read.
+fn read_guest(mem: &super::guest_mem::GuestMemory, start: u32, data: &mut [u8]) -> usize {
+    let mut n = 0usize;
+    for (i, byte) in data.iter_mut().enumerate() {
+        let at = start.wrapping_add(i as u32);
+        if super::guest_mem::protected(at, 1) { break; }
+        match mem.read::<u8>(at) {
+            Some(b) => { *byte = b; n += 1; }
+            None    => break,
+        }
+    }
+    n
+}
+
 // ── SingleThreadBase ──────────────────────────────────────────────────────────
 
 impl SingleThreadBase for WarpineTarget {
@@ -371,22 +437,16 @@ impl SingleThreadBase for WarpineTarget {
         self.cached_regs.rsi    = regs.esi as u64;
         self.cached_regs.rdi    = regs.edi as u64;
         self.cached_regs.rip    = regs.eip as u64;
-        self.cached_regs.rflags = regs.eflags as u64;
+        self.cached_regs.rflags = merge_eflags(self.cached_regs.rflags, regs.eflags);
         *self.gdb_state.pending_regs.lock().unwrap() = Some(self.cached_regs.clone());
         Ok(())
     }
 
     /// Read guest physical memory.  Returns the number of bytes read (may be
-    /// less than `data.len()` if the range extends past the end of guest RAM).
+    /// less than `data.len()` if the range extends past the end of guest RAM
+    /// or reaches Warpine's protected memory, which the client is not shown).
     fn read_addrs(&mut self, start_addr: u32, data: &mut [u8]) -> TargetResult<usize, Self> {
-        let mut n = 0usize;
-        for (i, byte) in data.iter_mut().enumerate() {
-            match self.shared.guest_mem.read::<u8>(start_addr.wrapping_add(i as u32)) {
-                Some(b) => { *byte = b; n += 1; }
-                None    => break,
-            }
-        }
-        Ok(n)
+        Ok(read_guest(&self.shared.guest_mem, start_addr, data))
     }
 
     /// Write to guest physical memory.
@@ -445,10 +505,9 @@ impl SwBreakpoint for WarpineTarget {
         if bps.contains_key(&addr) {
             return Ok(true); // already installed
         }
-        let orig = match self.shared.guest_mem.read::<u8>(addr) {
-            Some(b) => b,
-            None    => return Ok(false),
-        };
+        let mut orig = [0u8];
+        if read_guest(&self.shared.guest_mem, addr, &mut orig) != 1 { return Ok(false); }
+        let orig = orig[0];
         if self.shared.guest_mem.write::<u8>(addr, 0xCC).is_none() {
             return Ok(false);
         }
@@ -570,6 +629,26 @@ pub fn bind_gdb_port(port: u16) -> std::io::Result<TcpListener> {
     Ok(listener)
 }
 
+/// The user owning the socket at the other end of `stream`, a connection
+/// on the loopback interface: the kernel's TCP table (`/proc/net/tcp`)
+/// lists it with the peer's address as its local one and ours as its
+/// remote one. `None` when it is not found (not IPv4, gone).
+pub fn peer_uid(stream: &TcpStream) -> Option<u32> {
+    let (Ok(std::net::SocketAddr::V4(ours)), Ok(std::net::SocketAddr::V4(peer))) = (stream.local_addr(), stream.peer_addr()) else {
+        return None;
+    };
+    // The table prints an address as its 32-bit word in host order, then
+    // the port, in hex.
+    let hex = |a: &std::net::SocketAddrV4| format!("{:08X}:{:04X}", u32::from_ne_bytes(a.ip().octets()), a.port());
+    let (local, remote) = (hex(&peer), hex(&ours));
+    let table = std::fs::read_to_string("/proc/net/tcp").ok()?;
+    table.lines().skip(1).find_map(|line| {
+        let fields: Vec<&str> = line.split_whitespace().collect();
+        if fields.get(1) != Some(&local.as_str()) || fields.get(2) != Some(&remote.as_str()) { return None; }
+        fields.get(7).and_then(|u| u.parse().ok())
+    })
+}
+
 /// Spawn a background thread that:
 ///   1. Takes one incoming GDB TCP connection on `listener`
 ///      ([`bind_gdb_port`]).
@@ -584,9 +663,14 @@ pub fn launch_gdb_stub(shared: Arc<super::SharedState>, listener: TcpListener) {
             None    => { warn!("GDB: gdb_state not set in SharedState"); return; }
         };
 
-        let (stream, peer) = match listener.accept() {
-            Ok(p)  => p,
-            Err(e) => { warn!("GDB: accept error: {}", e); return; }
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        let (stream, peer) = loop {
+            match listener.accept() {
+                Ok((stream, peer)) if peer_uid(&stream) == Some(uid) => break (stream, peer),
+                Ok((_, peer)) => warn!("GDB: refused a client from {peer}: not of this user"),
+                Err(e) => { warn!("GDB: accept error: {}", e); return; }
+            }
         };
         info!("GDB: client connected from {}", peer);
         let _ = stream.set_nodelay(true);
@@ -677,6 +761,77 @@ mod tests {
         request_stop(&gdb, &loader.shared);
         assert!(gdb.stop_requested.load(Ordering::Acquire));
         assert_eq!((a.kick.kicks.load(Ordering::SeqCst), b.kick.kicks.load(Ordering::SeqCst)), (1, 1));
+    }
+
+    /// A client is known by its socket's owner: this process's own
+    /// connection is of this user (review finding 17).
+    #[test]
+    fn a_peer_is_known_by_its_user() {
+        let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // SAFETY: getuid has no preconditions.
+        let uid = unsafe { libc::getuid() };
+        assert_eq!(peer_uid(&server), Some(uid));
+        assert_eq!(peer_uid(&client), Some(uid), "either end");
+    }
+
+    /// A client changes only EFLAGS's user bits: not IF, IOPL, NT, VM.
+    #[test]
+    fn a_client_writes_only_the_user_flags() {
+        const IF: u64 = 0x200;
+        const IOPL3: u32 = 0x3000;
+        const VM: u32 = 0x2_0000;
+        let current = IF | 0x2;
+        assert_eq!(merge_eflags(current, IOPL3 | VM | 0x1 | 0x40), IF | 0x2 | 0x1 | 0x40);
+        assert_eq!(merge_eflags(current, 0), IF | 0x2, "IF cannot be cleared");
+        assert_eq!(merge_eflags(current | 0x1, 0), current, "a user flag can");
+    }
+
+    /// The client is not shown Warpine's protected memory (the GDT, the
+    /// thunks, the page tables): a read stops where it starts.
+    #[test]
+    fn protected_memory_is_not_read_for_the_client() {
+        let loader = super::super::Loader::new_mock();
+        let mem = &loader.shared.guest_mem;
+        let mut buf = [0u8; 16];
+        let start = super::super::constants::SYSTEM_AREA_BASE;
+        assert!(super::super::guest_mem::protected(start, 1));
+        assert_eq!(read_guest(mem, start, &mut buf), 0);
+        assert_eq!(read_guest(mem, 0x1_0000, &mut buf), 16, "the program's memory");
+    }
+
+    /// Two vCPUs stopping at once are reported one after the other, each
+    /// resumed by its own command; neither waits for ever (review finding
+    /// 32c). A kill ends every vCPU stopped or stopping.
+    #[test]
+    fn simultaneous_stops_are_reported_in_turn() {
+        let stop_info = || GdbStopInfo { reason: GdbVcpuStopReason::SwBreakpoint, regs: GuestRegs::default(), sregs: GuestSregs::default() };
+        let take_stop = |g: &GdbState| {
+            let guard = g.stopped.lock().unwrap();
+            let (mut stopped, timeout) = g.stop_cond.wait_timeout_while(guard, Duration::from_secs(10), |s| s.is_none()).unwrap();
+            assert!(!timeout.timed_out(), "a stop is reported");
+            stopped.take();
+        };
+        let g = Arc::new(GdbState::new());
+        let stopper = |g: &Arc<GdbState>, expect_kill: bool| {
+            let g = g.clone();
+            std::thread::spawn(move || {
+                g.notify_stopped(stop_info());
+                matches!(g.wait_for_resume(), GdbResumeCmd::Kill) == expect_kill
+            })
+        };
+        let (a, b) = (stopper(&g, false), stopper(&g, false));
+        for _ in 0..2 {
+            take_stop(&g);
+            g.send_resume(GdbResumeCmd::Continue);
+        }
+        assert!(a.join().unwrap() && b.join().unwrap());
+        // A kill: the stopped vCPU and the one waiting its turn both end.
+        let (c, d) = (stopper(&g, true), stopper(&g, true));
+        take_stop(&g);
+        g.send_resume(GdbResumeCmd::Kill);
+        assert!(c.join().unwrap() && d.join().unwrap());
     }
 
     #[test]

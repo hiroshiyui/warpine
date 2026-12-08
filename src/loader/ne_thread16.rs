@@ -17,8 +17,6 @@
 //! selector or code selector that names no segment, or a stack pointer
 //! with no room for that frame, is `ERROR_INVALID_PARAMETER`.
 
-use std::sync::Arc;
-
 use log::debug;
 
 use super::constants::*;
@@ -99,13 +97,21 @@ impl super::Loader {
             free_memory();
             return ERROR_MAX_THRDS_REACHED;
         }
+        // The host thread, before the table records the thread: the host
+        // may refuse one (security review 2026-12-08).
+        let launch = match self.spawn_guest_thread(tid, tib) {
+            Ok(launch) => launch,
+            Err(e) => {
+                log::warn!("  [VCPU {vcpu_id}] DosCreateThread: the host refused a thread: {e}");
+                self.shared.threads.table.lock_or_recover().put_vcpu(vcpu);
+                self.shared.thread_slots.lock_or_recover().release_thread();
+                free_memory();
+                return ERROR_MAX_THRDS_REACHED;
+            }
+        };
         self.shared.threads.table.lock_or_recover().start(tid, ThreadMemory { stack: 0, tib, paging });
         if p_tid != 0 { let _ = self.guest_write::<u16>(p_tid, tid as u16); }
-        let (vm, shared) = (Arc::clone(&self.vm), Arc::clone(&self.shared));
-        std::thread::spawn(move || {
-            let loader = super::Loader { vm, shared };
-            loader.run_vcpu(vcpu, tid, u64::from(tib));
-        });
+        launch.run(vcpu);
         NO_ERROR
     }
 }
@@ -132,5 +138,25 @@ mod tests {
         let sel = ldt_selector(0x0003_0000);
         assert_eq!(l.dos_create_thread16(0, sel, (0, 0), 0, (sel, 0x100)), ERROR_INVALID_PARAMETER, "no code segment");
         assert_eq!(l.dos_create_thread16(0, sel, (sel, 0), 0, (sel, 4)), ERROR_INVALID_PARAMETER, "no room for the frame");
+    }
+
+    /// The host refusing the thread fails the call (security review
+    /// 2026-12-08): no panic, the TIB and the vCPU back, nothing recorded.
+    #[test]
+    fn a_thread_the_host_refuses_fails_the_call() {
+        use super::super::vcpu::tests::REFUSE_THREAD_SPAWN;
+        let l = super::super::Loader::new_mock();
+        l.set_ldt_tile(0x0003_0000, 0xFFFF, false);
+        l.set_ldt_tile(0x0004_0000, 0xFFFF, true);
+        let (data, code) = (ldt_selector(0x0003_0000), ldt_selector(0x0004_0000));
+        let before = l.shared.mem_mgr.lock_or_recover().next_free;
+        REFUSE_THREAD_SPAWN.with(|r| r.set(true));
+        let rc = l.dos_create_thread16(0, data, (code, 0), 0, (data, 0x100));
+        assert!(!REFUSE_THREAD_SPAWN.with(|r| r.replace(false)), "the call got as far as the host thread");
+        assert_eq!(rc, ERROR_MAX_THRDS_REACHED);
+        assert_eq!(l.shared.mem_mgr.lock_or_recover().next_free, before, "the TIB freed");
+        let mut table = l.shared.threads.table.lock_or_recover();
+        assert_eq!(table.running_count(), 1, "no thread recorded");
+        assert!(table.take_vcpu().is_ok(), "the vCPU kept");
     }
 }

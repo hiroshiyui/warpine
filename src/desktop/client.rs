@@ -205,8 +205,12 @@ fn is_dde_message(msg: u32) -> bool {
 impl DesktopLink {
     /// Keep this program's messages from other programs' windows from now
     /// on (a package's process, ADR-0165 addendum).
+    /// The server is told too, and holds this program to the same rules
+    /// for good (code review 2026-12-08); a package's process in a
+    /// namespace of its own it knows as one already, by its `Hello`.
     pub fn confine(&self) {
         self.confined.store(true, Ordering::Release);
+        self.send(&ClientMsg::Confine, None);
     }
 
     /// Connect to the server of session directory `dir`, starting it if
@@ -245,7 +249,12 @@ impl DesktopLink {
 
     /// Say hello on `conn` and start reading.
     pub fn handshake(conn: Conn) -> std::io::Result<Arc<DesktopLink>> {
-        conn.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(), None)?;
+        // With a descriptor of this process's mount namespace: the server
+        // knows a package's processes by it (ADR-0169 step 2, as the bus
+        // does; code review 2026-12-08).
+        let namespace = std::fs::File::open("/proc/self/ns/mnt").ok();
+        conn.send(&ClientMsg::Hello { version: PROTOCOL_VERSION }.encode(),
+                  namespace.as_ref().map(std::os::fd::AsFd::as_fd))?;
         let bad = |what: &str| std::io::Error::new(std::io::ErrorKind::InvalidData, what.to_string());
         let (packet, _) = conn.recv()?.ok_or_else(|| bad("desktop server closed the connection"))?;
         let ServerMsg::Welcome { version, slot, width, height, frame_ns, scale, text_scale } =
@@ -550,7 +559,10 @@ mod tests {
             assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Hello { version: PROTOCOL_VERSION }));
             server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600, frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(),
                         None).unwrap();
-            // The first call to arrive is the one the confined link let go.
+            // The server is told first; the first call to arrive is the one
+            // the confined link let go.
+            let (p, _) = server.recv().unwrap().unwrap();
+            assert_eq!(ClientMsg::decode(&p), Ok(ClientMsg::Confine));
             let (p, _) = server.recv().unwrap().unwrap();
             matches!(ClientMsg::decode(&p), Ok(ClientMsg::Call { call: WinCall::Describe, .. }))
         });

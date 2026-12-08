@@ -11,6 +11,7 @@
  *  3. UniCreateUconvObject("IBM-437") — create conversion object
  *  4. UniUconvToUcs — convert ASCII bytes to UCS-2
  *  5. UniUconvFromUcs — convert UCS-2 back to bytes (round-trip)
+ *  5b. both stop at a full buffer, advanced past what they converted
  *  6. UniCreateUconvObject("IBM-850") — second codepage
  *  7. UniMapCpToUcsCp(437) — returns UCS-2 name string
  *  8. UniFreeUconvObject — release both objects
@@ -225,6 +226,35 @@ int main(void) {
         check("2 bytes produced (outLeft==8)", outLeft == 8, &passed, &failed);
         check("Output byte 0 is 'H' (0x48)", (unsigned char)outBuf[0] == 0x48, &passed, &failed);
         check("Output byte 1 is 'i' (0x69)", (unsigned char)outBuf[1] == 0x69, &passed, &failed);
+    }
+
+    /* ── Test 5b: a conversion streams (code review 2026-12-08): a full
+       buffer stops it part-way, with the pointers and counts advanced past
+       what was converted, and the caller goes on from there. ── */
+    print("\r\nTest 5b: UniUconvToUcs / UniUconvFromUcs stop part-way\r\n");
+    if (obj437) {
+        char inBuf[] = "Hello";
+        UniChar outBuf[8];
+        char back[8];
+        void *inPtr = inBuf;
+        UniChar *outPtr = outBuf;
+        UniChar *ucsPtr = outBuf;
+        void *backPtr = back;
+        ULONG inLeft = 5, outLeft = 3, nonIdent = 0;
+
+        rc = pUniToUcs(obj437, &inPtr, &inLeft, &outPtr, &outLeft, &nonIdent);
+        check("UniUconvToUcs with room for 3 returns ULS_BUFFERFULL", rc == 0x20412, &passed, &failed);
+        check("-> 3 bytes taken, 2 left", inLeft == 2 && (char *)inPtr == inBuf + 3, &passed, &failed);
+        check("-> 3 UniChars made, no room left", outLeft == 0 && outPtr == outBuf + 3, &passed, &failed);
+        outLeft = 5;
+        rc = pUniToUcs(obj437, &inPtr, &inLeft, &outPtr, &outLeft, &nonIdent);
+        check("-> going on converts the rest", rc == 0 && inLeft == 0 && outLeft == 3 && outBuf[4] == 'o', &passed, &failed);
+        inLeft = 5;
+        outLeft = 2;
+        rc = pUniFromUcs(obj437, &ucsPtr, &inLeft, &backPtr, &outLeft, &nonIdent);
+        check("UniUconvFromUcs with room for 2 returns ULS_BUFFERFULL", rc == 0x20412, &passed, &failed);
+        check("-> 2 UniChars taken, 2 bytes made", inLeft == 3 && ucsPtr == outBuf + 2 && (char *)backPtr == back + 2
+              && back[0] == 'H' && back[1] == 'e', &passed, &failed);
     }
 
     /* ── Test 6: UniCreateUconvObject("IBM-850") ── */

@@ -91,14 +91,17 @@ pub fn pipe_key(name: &str) -> String {
     name.replace('/', "\\").to_ascii_uppercase()
 }
 
-/// FNV-1a 64 of the key: the socket file's name.
+/// The socket file's name for the key: the first 64 bits of its SHA-256.
+/// A cryptographic hash, so no program can make a name whose socket
+/// stands where another pipe's would and keep that pipe from being made
+/// (review finding 12: FNV-1a collisions were easy to find); 64 bits keep
+/// the session directory's file names (`npipe_dir.rs`).
 fn name_hash(key: &str) -> u64 {
-    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
-    for b in key.bytes() {
-        h ^= b as u64;
-        h = h.wrapping_mul(0x0100_0000_01b3);
-    }
-    h
+    use sha2::{Digest, Sha256};
+    let digest = Sha256::digest(key.as_bytes());
+    let mut first = [0u8; 8];
+    first.copy_from_slice(&digest[..8]);
+    u64::from_be_bytes(first)
 }
 
 // ── Session directory ────────────────────────────────────────────────────────
@@ -1213,6 +1216,8 @@ mod tests {
         assert!(!is_pipe_name("C:\\äöü.txt"), "byte 6 inside a character");
         assert_eq!(pipe_key("\\pipe\\Ab"), "\\PIPE\\AB");
         assert_ne!(name_hash("\\PIPE\\A"), name_hash("\\PIPE\\B"));
+        // SHA-256's first 64 bits ("abc": ba7816bf8f01cfea…), not FNV-1a.
+        assert_eq!(name_hash("abc"), 0xba78_16bf_8f01_cfea);
     }
 
     /// Raw reads give each message as a record with its length; a record

@@ -191,6 +191,10 @@ pub const DONE_STARTING: u32 = 7;
 /// starts.
 pub const ACTIVATION_HOLD: std::time::Duration = std::time::Duration::from_secs(15);
 
+/// The longest a caller waits for a call's reply (`WrpBusCall`'s
+/// timeout's bound); the broker remembers a call longer than that.
+pub const MAX_CALL_WAIT: std::time::Duration = std::time::Duration::from_secs(60);
+
 /// Between the broker and the launcher, on their private pair (ADR-0167,
 /// decision 3): nothing else is said there.
 #[derive(Debug, Clone, PartialEq, Eq)]

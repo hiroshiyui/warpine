@@ -240,6 +240,30 @@ impl Loader {
         self.guest_read_bytes(ptr, len.min(MAX_STRING))
     }
 
+    /// RexxStart's `argc` arguments, the RXSTRINGs at `argv`: `None` when
+    /// they take more than [`MAX_CALL_BYTES`] together. Each length is
+    /// checked against what is left before its bytes are copied, so a
+    /// caller naming one large buffer a thousand times costs no more than
+    /// the bound (review finding 8d: 16 GB were copied before the check).
+    fn rx_args(&self, argv: u32, argc: u32) -> Option<Vec<Option<Vec<u8>>>> {
+        let mut left = MAX_CALL_BYTES;
+        let mut args = Vec::with_capacity(argc.min(MAX_ARGS) as usize);
+        for k in 0..argc {
+            let at = argv.wrapping_add(k.wrapping_mul(8));
+            // Each field read once: another thread cannot change a length
+            // between its check and its copy.
+            let (Some(len), Some(ptr)) = (self.guest_read::<u32>(at), self.guest_read::<u32>(at.wrapping_add(4))) else {
+                args.push(None);
+                continue;
+            };
+            if ptr == 0 { args.push(None); continue; }
+            let len = (len as usize).min(MAX_STRING);
+            left = left.checked_sub(len)?;
+            args.push(self.guest_read_bytes(ptr, len));
+        }
+        Some(args)
+    }
+
     /// Give `value` to the program in the RXSTRING at `at`: into its
     /// buffer when it has one large enough (its length as given), else
     /// into new memory the program frees with DosFreeMem.
@@ -277,10 +301,7 @@ impl Loader {
         if argc > MAX_ARGS || (call_type == CallType::Command && argc > 1) || (argc > 0 && argv == 0) {
             return ApiResult::Normal(ERROR_INVALID_PARAMETER);
         }
-        let args: Vec<Option<Vec<u8>>> = (0..argc).map(|k| self.rx_string(argv.wrapping_add(k * 8))).collect();
-        if args.iter().flatten().map(Vec::len).sum::<usize>() > MAX_CALL_BYTES {
-            return ApiResult::Normal(ERROR_INVALID_PARAMETER);
-        }
+        let Some(args) = self.rx_args(argv, argc) else { return ApiResult::Normal(ERROR_INVALID_PARAMETER) };
         let name = self.rx_cstr(procname);
         // The program: in storage, or a file.
         let (source, source_name) = match instore {
@@ -818,6 +839,34 @@ mod tests {
         l.guest_write_bytes(buf.wrapping_add(900), b"SESSION\0");
         assert_eq!(l.rexx_delete_queue(buf + 900), RXQUEUE_BADQNAME);
         assert_eq!(l.rexx_query_queue(buf + 900, buf + 300), RXQUEUE_OK, "the session queue is always there");
+    }
+
+    /// RexxStart's arguments are bounded before they are copied: a
+    /// thousand RXSTRINGs naming one 16 MB buffer are refused at once,
+    /// without copying 16 GB (review finding 8d); arguments within the
+    /// bound are read.
+    #[test]
+    fn rexx_start_bounds_its_arguments_before_copying_them() {
+        let data = MAX_STRING as u32;
+        let (l, buf) = with_memory(data + 4096 + MAX_ARGS * 8);
+        let argv = buf + data;
+        for k in 0..MAX_ARGS {
+            l.guest_write::<u32>(argv + k * 8, data);
+            l.guest_write::<u32>(argv + k * 8 + 4, buf);
+        }
+        let started = std::time::Instant::now();
+        assert!(l.rx_args(argv, MAX_ARGS).is_none());
+        let a = [MAX_ARGS, argv, 0, 0, 0, RXFUNCTION, 0, 0, 0, 0];
+        assert!(matches!(l.rexx_start(1, a), ApiResult::Normal(ERROR_INVALID_PARAMETER)));
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
+        let fit = (MAX_CALL_BYTES / MAX_STRING) as u32;
+        let args = l.rx_args(argv, fit).expect("within the bound");
+        assert_eq!(args.len(), fit as usize);
+        assert!(args.iter().all(|a| a.as_ref().is_some_and(|a| a.len() == MAX_STRING)));
+        assert!(l.rx_args(argv, fit + 1).is_none());
+        // Null strings take nothing, whatever length they claim.
+        l.guest_write::<u32>(argv + 4, 0);
+        assert_eq!(l.rx_args(argv, 1), Some(vec![None]));
     }
 
     #[test]

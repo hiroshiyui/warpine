@@ -39,6 +39,10 @@ const ALLOC_FLAGS: u32 = FPERM | PAG_GUARD | PAG_COMMIT | OBJ_TILE | OBJ_ANY;
 const SET_FLAGS: u32 = PAG_COMMIT | PAG_DECOMMIT | PAG_DEFAULT | FPERM | PAG_GUARD;
 /// What a page's state keeps: its access, guard and commit bits.
 const STATE_BITS: u32 = FPERM | PAG_GUARD | PAG_COMMIT;
+/// `DosQueryMem`'s flags for memory in use but out of the program's
+/// reach: reserved (not `PAG_FREE`), not committed, no access (Warpine's
+/// own choice for its supervisor-only areas, unverified).
+const RESERVED_NO_ACCESS: u32 = 0;
 
 /// A page whose process-table entry changes: its address and new access.
 pub type Change = (u32, PageAccess);
@@ -473,13 +477,20 @@ impl TlbSync {
 impl super::SharedState {
     /// Take pages out of every vCPU's TLB (ADR-0114 addendum): count the
     /// epoch up, kick every vCPU out of guest code and wait until each has
-    /// flushed or left it.
-    pub(crate) fn shoot_down_tlbs(&self) {
+    /// flushed or left it. False when one did not within
+    /// `SHOOTDOWN_TIMEOUT`: it may still reach the pages, so memory that
+    /// another process could be given must not be let go (security review
+    /// 2026-12-08, `unmap_arena_blocks`). The vCPU flushes before it next
+    /// enters guest code all the same.
+    #[must_use = "false: a vCPU may still reach the pages"]
+    pub(crate) fn shoot_down_tlbs(&self) -> bool {
         let epoch = self.tlb.shoot_down();
         self.threads.table.lock_or_recover().kick_all_but(0);
-        if !self.tlb.wait(epoch, SHOOTDOWN_TIMEOUT) {
+        let done = self.tlb.wait(epoch, SHOOTDOWN_TIMEOUT);
+        if !done {
             log::warn!("TLB shootdown: a vCPU did not leave guest code within {SHOOTDOWN_TIMEOUT:?}");
         }
+        done
     }
 }
 
@@ -565,8 +576,12 @@ impl super::Loader {
     /// Make every vCPU drop the TLB entries of pages that lost access:
     /// count the epoch up and kick them; each reloads CR3 before it runs
     /// guest code again (`vcpu.rs`).
+    ///
+    /// The pages stay this process's own (a change of access, or memory
+    /// its allocator keeps), so a vCPU that did not flush in time is only
+    /// warned of (`shoot_down_tlbs`).
     pub(crate) fn flush_tlbs(&self) {
-        self.shared.shoot_down_tlbs();
+        let _ = self.shared.shoot_down_tlbs();
     }
 
     /// DosAllocMem (ordinal 299): reserve `cb` bytes, committed with
@@ -748,6 +763,16 @@ impl super::Loader {
                 (true, true) => PAG_COMMIT | PAG_READ | PAG_WRITE | execute,
             })
         };
+        // Warpine's supervisor-only areas (page tables, paging blocks, the
+        // PDPTs; ADR-0113, 0115) are out of the program's reach: reserved,
+        // without access, rather than committed and writable (security
+        // review 2026-12-08).
+        if super::paging::supervisor_only(first) {
+            let run = (0..limit)
+                .take_while(|&i| super::paging::supervisor_only(first.wrapping_add(i * PAGE_SIZE)))
+                .count() as u32;
+            return (run * PAGE_SIZE, RESERVED_NO_ACCESS);
+        }
         let Some(state) = flags_at(first) else {
             let shared = if super::shared_arena::in_arena(pb) { PAG_SHARED } else { 0 };
             return (PAGE_SIZE.min(limit.saturating_mul(PAGE_SIZE)), PAG_COMMIT | PAG_READ | PAG_WRITE | shared);
@@ -815,6 +840,21 @@ mod tests {
             w.join().unwrap()
         });
         assert!(waiter, "the waiter goes on once b flushed");
+    }
+
+    /// A shootdown a vCPU does not answer in time says so (security review
+    /// 2026-12-08), so that the shared arena keeps the blocks it would have
+    /// let go (`unmap_arena_blocks`).
+    #[test]
+    fn a_shootdown_that_times_out_says_so() {
+        let loader = super::super::Loader::new_mock();
+        assert!(loader.shared.shoot_down_tlbs(), "no vCPU in guest code");
+        let stuck = loader.shared.tlb.register();
+        let old = loader.shared.tlb.enter(&stuck);
+        TlbSync::clean(&stuck, old);
+        assert!(!loader.shared.shoot_down_tlbs(), "a vCPU still in guest code with its old TLB");
+        TlbSync::leave(&stuck);
+        assert!(loader.shared.shoot_down_tlbs());
     }
 
     /// Thread 1's stack is the `STACKSIZE` bytes below the entry ESP, in
@@ -954,6 +994,15 @@ mod tests {
         assert_eq!(query(a, PAGE_SIZE), (PAGE_SIZE, PAG_FREE), "freed: no PAG_EXECUTE left");
         // Without a session the arena holds no block (ADR-0049 addendum).
         assert_eq!(query(SHARED_ARENA_BASE, PAGE_SIZE), (PAGE_SIZE, PAG_FREE));
+        // Warpine's supervisor-only areas: reserved without access, not
+        // committed and writable (security review 2026-12-08), the run
+        // ending where they end.
+        use super::super::paging::{PAGING_ARENA_BASE, PROCESS_TABLES};
+        for area in [PAGING_HIGH_BASE, PDPT_AREA_BASE, PROCESS_TABLES, PAGING_ARENA_BASE] {
+            assert_eq!(query(area, 2 * PAGE_SIZE), (2 * PAGE_SIZE, RESERVED_NO_ACCESS), "{area:#x}");
+        }
+        assert_eq!(query(SHARED_ARENA_BASE - PAGE_SIZE, 2 * PAGE_SIZE), (PAGE_SIZE, RESERVED_NO_ACCESS),
+                   "the PDPT area ends at the shared arena");
     }
 
     /// Code review 2026-12-03: host writes for the guest respect its page

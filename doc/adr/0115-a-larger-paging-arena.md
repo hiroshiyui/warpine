@@ -1,6 +1,6 @@
 # ADR-0115: A larger paging arena: 482 threads per process
 
-- **Status:** Accepted; the limit raised to 751 threads by ADR-0131 (the process tables left the arena)
+- **Status:** Accepted; the limit raised to 751 threads by ADR-0131 (the process tables left the arena), and to 4096 by the 2026-12-08 addendum (paging blocks taken from the allocator)
 - **Date:** 2026-11-22
 - **Sources:**
   - IBM's *Control Program Programming Reference*: `DosCreateThread` and its return codes (`ERROR_NOT_ENOUGH_MEMORY`, `ERROR_MAX_THRDS_REACHED`).
@@ -52,7 +52,7 @@ The 4 MB after the TLM table's (`0x01C00000`–`0x02000000`, up to the allocator
 
 The shared arena's eight page tables (ADR-0049 addendum) follow the allocator's in the process tables, before the paging blocks: 480 blocks after them, 736 in all (`PAGING_BLOCKS`), so a process can have 736 threads (`a_process_gets_736_threads`).
 
-## Addendum (2026-12-08, Proposed): past 751 threads
+## Addendum (2026-12-08): past 751 threads
 
 **Status: Accepted (2026-12-08), option 2, implemented** — the user chose to take the memory from the allocator.
 

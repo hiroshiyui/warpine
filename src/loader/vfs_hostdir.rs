@@ -19,10 +19,13 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime};
 
 use std::ffi::CString;
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 
 use log::{debug, warn};
 
 use super::vfs::*;
+use super::vfs_beneath::RootDir;
+use super::file_attrs::Store;
 
 // ── Helper: DOS date/time conversion ──
 
@@ -58,19 +61,17 @@ fn requested_permissions(meta: &fs::Metadata, attrs: FileAttribute) -> Option<fs
     (new != mode).then(|| fs::Permissions::from_mode(new))
 }
 
-fn requested_file_times(info: &FileStatus) -> Option<fs::FileTimes> {
+/// The access and write times `info` asks for, each `None` when "not
+/// changed"; `None` when both are.
+fn requested_file_times(info: &FileStatus) -> Option<(Option<SystemTime>, Option<SystemTime>)> {
     use super::clock::{fdate_request, FileTimeRequest};
-    let mut times = fs::FileTimes::new();
-    let mut any = false;
-    if let FileTimeRequest::Set(t) = fdate_request(info.last_access_date, info.last_access_time) {
-        times = times.set_accessed(t);
-        any = true;
-    }
-    if let FileTimeRequest::Set(t) = fdate_request(info.last_write_date, info.last_write_time) {
-        times = times.set_modified(t);
-        any = true;
-    }
-    any.then_some(times)
+    let set = |date, time| match fdate_request(date, time) {
+        FileTimeRequest::Set(t) => Some(t),
+        _ => None,
+    };
+    let accessed = set(info.last_access_date, info.last_access_time);
+    let modified = set(info.last_write_date, info.last_write_time);
+    (accessed.is_some() || modified.is_some()).then_some((accessed, modified))
 }
 
 /// Build a FileStatus from std::fs::Metadata.
@@ -137,7 +138,7 @@ impl DirCache {
 
     /// Look up a component case-insensitively using the cache.
     /// Returns the original-cased name if found.
-    fn lookup(&self, dir: &Path, component_lower: &str) -> Option<String> {
+    fn lookup(&self, root: &RootDir, dir: &Path, component_lower: &str) -> Option<String> {
         let mut cache = self.entries.lock().unwrap();
 
         // A fresh entry that knows the name answers. A name it does not
@@ -149,11 +150,11 @@ impl DirCache {
                 return Some(name.clone());
         }
 
-        // Populate cache from readdir()
-        let read_dir = fs::read_dir(dir).ok()?;
+        // Populate cache from readdir(), beneath the drive's root; a name
+        // that is not UTF-8 can never be asked for.
         let mut names = HashMap::new();
-        for entry in read_dir.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        for name in root.names(dir).ok()? {
+            let Ok(name) = name.into_string() else { continue };
             names.insert(name.to_ascii_lowercase(), name);
         }
         let result = names.get(component_lower).cloned();
@@ -171,58 +172,45 @@ impl DirCache {
 
 /// Check if a directory supports kernel-level case-insensitive lookup
 /// (ext4 with EXT4_CASEFOLD_FL or tmpfs with casefold mount option).
-fn detect_kernel_casefold(path: &Path) -> bool {
-    use std::os::unix::ffi::OsStrExt;
+fn detect_kernel_casefold(root: &RootDir) -> bool {
+    use std::os::unix::io::AsRawFd;
+    /// `FS_IOC_GETFLAGS`: a file's inode flags.
+    const FS_IOC_GETFLAGS: libc::c_ulong = 0x8004_6601;
+    /// `EXT4_CASEFOLD_FL`: a folder whose names compare without case.
+    const EXT4_CASEFOLD_FL: u32 = 0x4000_0000;
 
-    let c_path = match CString::new(path.as_os_str().as_bytes()) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-
-    // Try ioctl FS_IOC_GETFLAGS to check for EXT4_CASEFOLD_FL (0x40000000)
-    let fd = unsafe { libc::open(c_path.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
-    if fd < 0 {
-        return false;
-    }
-
+    let Ok(dir) = root.open_file(root.root(), libc::O_RDONLY | libc::O_DIRECTORY, 0) else { return false };
     let mut flags: u32 = 0;
-    // FS_IOC_GETFLAGS = 0x80046601
-    let rc = unsafe { libc::ioctl(fd, 0x80046601, &mut flags) };
-    unsafe { libc::close(fd); }
-
-    if rc < 0 {
-        return false;
-    }
-
-    // EXT4_CASEFOLD_FL = 0x40000000
-    (flags & 0x40000000) != 0
+    // SAFETY: FS_IOC_GETFLAGS on an open directory writes one u32, which
+    // `flags` is.
+    let rc = unsafe { libc::ioctl(dir.as_raw_fd(), FS_IOC_GETFLAGS, &mut flags) };
+    rc >= 0 && flags & EXT4_CASEFOLD_FL != 0
 }
 
 // ── xattr support detection ──
 
 /// Check if a directory supports extended attributes by attempting a test write.
-fn detect_xattr_support(path: &Path) -> bool {
-    let c_path = match CString::new(path.as_os_str().as_encoded_bytes()) {
-        Ok(p) => p,
-        Err(_) => return false,
-    };
-    let test_name = CString::new("user.os2.ea._test").unwrap();
-    let test_val = b"1";
-
-    let rc = unsafe {
-        libc::setxattr(c_path.as_ptr(), test_name.as_ptr(),
-                      test_val.as_ptr() as *const libc::c_void, 1, 0)
-    };
-    if rc == 0 {
-        // Clean up the test xattr
-        unsafe { libc::removexattr(c_path.as_ptr(), test_name.as_ptr()); }
-        true
-    } else {
-        false
-    }
+fn detect_xattr_support(root: &RootDir) -> bool {
+    use std::os::fd::AsFd;
+    let Ok(node) = root.node(root.root()) else { return false };
+    let test_name = CString::new("user.os2.ea._test").expect("no NUL");
+    if super::vfs_beneath::set_xattr(node.as_fd(), &test_name, b"1").is_err() { return false; }
+    let _ = super::vfs_beneath::remove_xattr(node.as_fd(), &test_name);
+    true
 }
 
 // ── Sidecar EA storage (.os2ea/) ──
+
+/// The largest EA sidecar: OS/2 keeps at most 64 KB of EAs for a file
+/// (the Control Program Reference's limit for a file's FEA2 list), and the
+/// sidecar's entries are smaller than an FEA2's (code review 2026-12-08:
+/// the sidecar had no limit).
+const SIDECAR_EA_MAX: usize = 64 * 1024;
+/// The largest volume label file (`.vol_label`) read or written; a label
+/// is 11 characters (unverified: the room left for more).
+const VOL_LABEL_MAX: usize = 255;
+/// The file at a drive's root that holds its volume label.
+const VOL_LABEL_FILE: &str = ".vol_label";
 
 /// Get the sidecar EA file path for a given host file path.
 /// EAs for `/path/to/file.txt` are stored in `/path/to/.os2ea/file.txt.ea`
@@ -237,14 +225,17 @@ fn sidecar_ea_path(host_path: &Path) -> Option<PathBuf> {
 
 /// Sidecar EA file format: sequence of entries, each:
 ///   flags(1) + name_len(1) + value_len(2) + name(name_len) + value(value_len)
-fn sidecar_read_eas(host_path: &Path) -> Vec<EaEntry> {
-    let ea_path = match sidecar_ea_path(host_path) {
-        Some(p) => p,
-        None => return Vec::new(),
-    };
-    let data = match fs::read(&ea_path) {
+///
+/// Read beneath the drive's root, a regular file of at most
+/// [`SIDECAR_EA_MAX`] bytes never reached through a link; none is no EAs.
+/// One that cannot be read is an error, so that a change never writes the
+/// others away. The drive's root has none (its sidecar would lie outside).
+fn sidecar_read_eas(root: &RootDir, host_path: &Path) -> VfsResult<Vec<EaEntry>> {
+    let Some(ea_path) = sidecar_ea_path(host_path).filter(|_| host_path != root.root()) else { return Ok(Vec::new()) };
+    let data = match root.read_small(&ea_path, SIDECAR_EA_MAX) {
         Ok(d) => d,
-        Err(_) => return Vec::new(),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(_) => return Err(Os2Error::ACCESS_DENIED),
     };
 
     let mut eas = Vec::new();
@@ -261,27 +252,26 @@ fn sidecar_read_eas(host_path: &Path) -> Vec<EaEntry> {
         pos += value_len;
         eas.push(EaEntry { name, value, flags });
     }
-    eas
+    Ok(eas)
 }
 
-fn sidecar_write_eas(host_path: &Path, eas: &[EaEntry]) -> VfsResult<()> {
-    let ea_path = sidecar_ea_path(host_path).ok_or(Os2Error::PATH_NOT_FOUND)?;
+/// Write `eas` to `host_path`'s sidecar (none: remove it), beneath the
+/// drive's root, never through a link, at most [`SIDECAR_EA_MAX`] bytes
+/// (`ERROR_DISK_FULL` beyond, as for an extended attribute too large for
+/// the host; unverified).
+fn sidecar_write_eas(root: &RootDir, host_path: &Path, eas: &[EaEntry]) -> VfsResult<()> {
+    let ea_path = sidecar_ea_path(host_path).filter(|_| host_path != root.root()).ok_or(Os2Error::ACCESS_DENIED)?;
 
     if eas.is_empty() {
         // Remove sidecar file if no EAs remain
-        let _ = fs::remove_file(&ea_path);
+        let _ = root.unlink(&ea_path, false);
         return Ok(());
     }
 
-    // Ensure .os2ea/ directory exists
-    if let Some(ea_dir) = ea_path.parent() {
-        let _ = fs::create_dir_all(ea_dir);
-    }
-
-    // A name's length is one byte in the file: a name longer than 255
-    // bytes (code-page characters grow in UTF-8) would garble every entry
-    // after it (code review 2026-12-03).
-    if eas.iter().any(|ea| ea.name.len() > usize::from(u8::MAX)) {
+    // A name's length is one byte in the file, a value's two: a longer one
+    // (code-page characters grow in UTF-8) would garble every entry after
+    // it (code review 2026-12-03).
+    if eas.iter().any(|ea| ea.name.len() > usize::from(u8::MAX) || ea.value.len() > usize::from(u16::MAX)) {
         return Err(Os2Error(super::constants::ERROR_EA_LIST_INCONSISTENT));
     }
     let mut data = Vec::new();
@@ -292,7 +282,11 @@ fn sidecar_write_eas(host_path: &Path, eas: &[EaEntry]) -> VfsResult<()> {
         data.extend_from_slice(ea.name.as_bytes());
         data.extend_from_slice(&ea.value);
     }
-    fs::write(&ea_path, &data).map_err(|_| Os2Error::ACCESS_DENIED)
+    if data.len() > SIDECAR_EA_MAX { return Err(Os2Error::DISK_FULL); }
+    if let Some(ea_dir) = ea_path.parent() {
+        root.ensure_dir(ea_dir, 0o777).map_err(|_| Os2Error::ACCESS_DENIED)?;
+    }
+    root.write_small(&ea_path, &data, SIDECAR_EA_MAX).map_err(|_| Os2Error::ACCESS_DENIED)
 }
 
 // ── Case-insensitive path resolution ──
@@ -302,21 +296,25 @@ fn sidecar_write_eas(host_path: &Path, eas: &[EaEntry]) -> VfsResult<()> {
 /// Strategy (from WINE's `lookup_unix_name()`):
 /// 1. Try exact match with stat() — fast path
 /// 2. Fall back to cached readdir() + case-insensitive comparison
-fn resolve_component_case_insensitive(dir: &Path, component: &str, cache: &DirCache) -> Option<String> {
+///
+/// Both look beneath the drive's root (`vfs_beneath.rs`), never through a
+/// link out of it.
+fn resolve_component_case_insensitive(root: &RootDir, dir: &Path, component: &str, cache: &DirCache) -> Option<String> {
     // Fast path: exact match
     let exact = dir.join(component);
-    if exact.exists() {
+    if root.exists(&exact) {
         return Some(component.to_string());
     }
 
     // Fallback: use cached directory listing for case-insensitive match
     let lower = component.to_ascii_lowercase();
-    cache.lookup(dir, &lower)
+    cache.lookup(root, dir, &lower)
 }
 
 /// Resolve a full relative path case-insensitively, walking from root.
 /// Returns the canonical host path if found, or None.
-fn resolve_path_case_insensitive_cached(root: &Path, rel_path: &str, cache: &DirCache) -> Option<PathBuf> {
+fn resolve_path_case_insensitive_cached(beneath: &RootDir, rel_path: &str, cache: &DirCache) -> Option<PathBuf> {
+    let root = beneath.root();
     if rel_path.is_empty() {
         return Some(root.to_path_buf());
     }
@@ -333,7 +331,7 @@ fn resolve_path_case_insensitive_cached(root: &Path, rel_path: &str, cache: &Dir
             }
             continue;
         }
-        let resolved = resolve_component_case_insensitive(&current, component, cache)?;
+        let resolved = resolve_component_case_insensitive(beneath, &current, component, cache)?;
         current = current.join(resolved);
     }
     Some(current)
@@ -534,10 +532,15 @@ fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
 /// the VfsBackend trait contract.
 pub struct HostDirBackend {
     root: PathBuf,
-    /// The root held open: every open, listing, copy, rename, delete and
-    /// new folder walks from it beneath the root (`vfs_beneath.rs`), so a
-    /// link swapped in after a path was checked cannot lead out.
-    beneath: super::vfs_beneath::RootDir,
+    /// The root held open: every use of a host name walks from it beneath
+    /// the root (`vfs_beneath.rs`), so a link swapped in after a path was
+    /// checked cannot lead out. That is opens, listings, copies, renames,
+    /// deletes and new folders, and also the checks themselves (the case
+    /// lookup, `sandboxed_path`). A status is read or changed through a
+    /// descriptor of the file: metadata, permissions, times and extended
+    /// attributes. The sidecars and `.vol_label` are read and written
+    /// there too (code review 2026-12-08).
+    beneath: RootDir,
     /// Open files, each shared with the calls using it: a call takes its
     /// `Arc` under the lock and does its I/O after (ADR-0168).
     files: Mutex<HashMap<u64, Arc<OpenFileState>>>,
@@ -566,15 +569,15 @@ impl HostDirBackend {
         if !root.is_dir() {
             return Err(Os2Error::PATH_NOT_FOUND);
         }
-        let has_casefold = detect_kernel_casefold(&root);
+        let beneath = RootDir::open(&root).map_err(|_| Os2Error::PATH_NOT_FOUND)?;
+        let has_casefold = detect_kernel_casefold(&beneath);
         if has_casefold {
             debug!("Kernel casefold detected on {}", root.display());
         }
-        let has_xattr = detect_xattr_support(&root);
+        let has_xattr = detect_xattr_support(&beneath);
         if !has_xattr {
             debug!("xattr not supported on {}, using sidecar .os2ea/ for EAs", root.display());
         }
-        let beneath = super::vfs_beneath::RootDir::open(&root).map_err(|_| Os2Error::PATH_NOT_FOUND)?;
         Ok(HostDirBackend {
             root,
             beneath,
@@ -611,13 +614,13 @@ impl HostDirBackend {
             // "a.txt" were two keys, so DosCopy of one onto the other
             // emptied it and sharing modes could be passed by case).
             let rel = super::vfs::normalize_rel_path(rel_path)?;
-            if let Some(found) = resolve_path_case_insensitive_cached(&self.root, &rel, &self.dir_cache) {
+            if let Some(found) = resolve_path_case_insensitive_cached(&self.beneath, &rel, &self.dir_cache) {
                 return Some(found);
             }
             let candidate = self.root.join(rel);
-            if candidate.exists() { Some(candidate) } else { None }
+            if self.beneath.exists(&candidate) { Some(candidate) } else { None }
         } else {
-            resolve_path_case_insensitive_cached(&self.root, rel_path, &self.dir_cache)
+            resolve_path_case_insensitive_cached(&self.beneath, rel_path, &self.dir_cache)
         }
     }
 
@@ -653,13 +656,13 @@ impl HostDirBackend {
                 .ok_or(Os2Error::PATH_NOT_FOUND)?
         };
 
-        if !parent.is_dir() {
+        if !self.beneath.metadata(&parent).is_ok_and(|m| m.is_dir()) {
             return Err(Os2Error::PATH_NOT_FOUND);
         }
 
         // An entry that exists in another case is the same file (OS/2's
         // names are case-insensitive): never a second one beside it.
-        let filename = resolve_component_case_insensitive(&parent, filename, &self.dir_cache)
+        let filename = resolve_component_case_insensitive(&self.beneath, &parent, filename, &self.dir_cache)
             .unwrap_or_else(|| filename.to_string());
         let full = parent.join(filename);
         self.enforce_sandbox(&full)?;
@@ -678,32 +681,36 @@ impl HostDirBackend {
     }
 
     /// The canonical host path `path` stands for (symbolic links followed),
-    /// checked to lie inside the drive and outside its sidecar folder.
+    /// checked to lie inside the drive and outside its sidecar folder. The
+    /// links are followed by the kernel's walk beneath the drive's root
+    /// (`RootDir::canonical`), which refuses one out of the drive, and
+    /// the real path is read back from the open file, not by name.
     fn sandboxed_path(&self, path: &Path) -> VfsResult<PathBuf> {
-        // For existing paths, canonicalize (follows symlinks) and check prefix
-        let check_path = if path.exists() {
-            path.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)?
-        } else {
-            // A dangling symbolic link is no new file: creating "through" it
-            // would make the file at its target, wherever that lies.
-            if path.symlink_metadata().is_ok() {
-                warn!("SECURITY: Dangling link blocked: {}", path.display());
-                return Err(Os2Error::ACCESS_DENIED);
+        let denied = |what: &str, p: &Path| {
+            warn!("SECURITY: {what} blocked: {} (root={})", p.display(), self.root.display());
+            Err(Os2Error::ACCESS_DENIED)
+        };
+        let is = |e: &std::io::Error, code: i32| e.raw_os_error() == Some(code);
+        let check_path = match self.beneath.canonical(path) {
+            Ok(real) => real,
+            Err(e) if is(&e, libc::EACCES) => return denied("Path traversal", path),
+            Err(e) if is(&e, libc::ENOENT) => {
+                // A dangling symbolic link is no new file: creating "through"
+                // it would make the file at its target, wherever that lies.
+                if self.beneath.symlink_metadata(path).is_ok() {
+                    return denied("Dangling link", path);
+                }
+                // For new files, the parent (which must exist).
+                let parent = path.parent().ok_or(Os2Error::PATH_NOT_FOUND)?;
+                let canon_parent = match self.beneath.canonical(parent) {
+                    Ok(real) => real,
+                    Err(e) if is(&e, libc::EACCES) => return denied("Parent path traversal", parent),
+                    Err(_) => return Err(Os2Error::PATH_NOT_FOUND),
+                };
+                let filename = path.file_name().ok_or(Os2Error::PATH_NOT_FOUND)?;
+                canon_parent.join(filename)
             }
-            // For new files, canonicalize the parent (which must exist)
-            let parent = path.parent().ok_or(Os2Error::PATH_NOT_FOUND)?;
-            if !parent.exists() {
-                return Err(Os2Error::PATH_NOT_FOUND);
-            }
-            let canon_parent = parent.canonicalize().map_err(|_| Os2Error::PATH_NOT_FOUND)?;
-            // Verify parent is within sandbox before joining filename
-            if !canon_parent.starts_with(&self.root) {
-                warn!("SECURITY: Parent path traversal blocked: {} (root={})",
-                      canon_parent.display(), self.root.display());
-                return Err(Os2Error::ACCESS_DENIED);
-            }
-            let filename = path.file_name().ok_or(Os2Error::PATH_NOT_FOUND)?;
-            canon_parent.join(filename)
+            Err(_) => return Err(Os2Error::PATH_NOT_FOUND),
         };
 
         if !check_path.starts_with(&self.root) {
@@ -719,49 +726,65 @@ impl HostDirBackend {
         Ok(check_path)
     }
 
-    /// The status of `host` (with metadata `meta`): the host's, with the
-    /// hidden / system / archive attributes kept beside it (`file_attrs.rs`).
-    fn status_at(&self, host: &Path, meta: &fs::Metadata) -> FileStatus {
+    /// Where the hidden / system / archive attributes of `host` are kept:
+    /// its extended attribute, read through `fd` (a descriptor of `host`),
+    /// or its sidecar beneath the root. `None` when `host` cannot be
+    /// opened (it is gone, or it is a link out of the drive).
+    fn with_store<T>(&self, host: &Path, fd: Option<BorrowedFd<'_>>, f: impl FnOnce(&Store<'_>) -> T) -> Option<T> {
+        if !self.xattr_supported.load(Ordering::Relaxed) {
+            return Some(f(&Store::Sidecar(&self.beneath, host)));
+        }
+        match fd {
+            Some(fd) => Some(f(&Store::Xattr(fd))),
+            None => {
+                let node = self.beneath.node(host).ok()?;
+                Some(f(&Store::Xattr(node.as_fd())))
+            }
+        }
+    }
+
+    /// The status of `host` (with metadata `meta`, and a descriptor `fd`
+    /// of it when one is open): the host's, with the hidden / system /
+    /// archive attributes kept beside it (`file_attrs.rs`).
+    fn status_at(&self, host: &Path, fd: Option<BorrowedFd<'_>>, meta: &fs::Metadata) -> FileStatus {
         let mut s = metadata_to_file_status(meta);
-        let stored = super::file_attrs::read(host, self.xattr_supported.load(Ordering::Relaxed));
+        let stored = self.with_store(host, fd, super::file_attrs::read).flatten();
         s.attributes = FileAttribute(super::file_attrs::apply(s.attributes.0, stored, meta.is_dir()));
         s
     }
 
-    /// Keep the hidden / system / archive attributes of `attrs` for `host`.
-    fn keep_attributes(&self, host: &Path, is_dir: bool, attrs: FileAttribute) -> VfsResult<()> {
-        super::file_attrs::write(host, self.xattr_supported.load(Ordering::Relaxed), is_dir, attrs.0)
-            .map_err(|_| Os2Error::ACCESS_DENIED)
-    }
-
-    /// Set all of `attrs` on `host` (metadata `meta`): read-only as the
-    /// host's write bits, the rest kept beside it. An extended attribute
-    /// needs write permission, so a read-only file is made writable for the
-    /// moment, and its final permissions come last.
-    fn apply_attributes(&self, host: &Path, meta: &fs::Metadata, attrs: FileAttribute) -> VfsResult<()> {
+    /// Set all of `attrs` on `host` (open as `fd`, with metadata `meta`):
+    /// read-only as the host's write bits, the rest kept beside it. An
+    /// extended attribute needs write permission, so a read-only file is
+    /// made writable for the moment, and its final permissions come last.
+    /// The permissions are changed through `fd`, never by name (code
+    /// review 2026-12-08).
+    fn apply_attributes(&self, host: &Path, fd: BorrowedFd<'_>, meta: &fs::Metadata, attrs: FileAttribute) -> VfsResult<()> {
         use std::os::unix::fs::PermissionsExt;
         let was = meta.permissions();
         let unlocked = !meta.is_dir() && was.readonly() && self.xattr_supported.load(Ordering::Relaxed);
         if unlocked {
-            fs::set_permissions(host, fs::Permissions::from_mode(was.mode() | 0o200))
-                .map_err(|e| Self::map_io_error(&e))?;
+            super::vfs_beneath::chmod(fd, was.mode() | 0o200).map_err(|e| Self::map_io_error(&e))?;
         }
-        let kept = self.keep_attributes(host, meta.is_dir(), attrs);
+        let kept = self.with_store(host, Some(fd), |store| super::file_attrs::write(store, meta.is_dir(), attrs.0))
+            .ok_or(Os2Error::ACCESS_DENIED)
+            .and_then(|r| r.map_err(|_| Os2Error::ACCESS_DENIED));
         let last = requested_permissions(meta, attrs).or(unlocked.then_some(was));
         if let Some(perm) = last {
-            fs::set_permissions(host, perm).map_err(|e| Self::map_io_error(&e))?;
+            super::vfs_beneath::chmod(fd, perm.mode()).map_err(|e| Self::map_io_error(&e))?;
         }
         kept
     }
 
-    /// A file opened for writing is archived again (when its archive
-    /// attribute was cleared).
-    fn mark_archived(&self, host: &Path) {
-        let xattr = self.xattr_supported.load(Ordering::Relaxed);
-        if let Some(a) = super::file_attrs::read(host, xattr)
-            && a & FileAttribute::ARCHIVE.0 == 0 {
-            let _ = super::file_attrs::write(host, xattr, false, a | FileAttribute::ARCHIVE.0);
-        }
+    /// A file opened for writing (as `fd`) is archived again (when its
+    /// archive attribute was cleared).
+    fn mark_archived(&self, host: &Path, fd: BorrowedFd<'_>) {
+        self.with_store(host, Some(fd), |store| {
+            if let Some(a) = super::file_attrs::read(store)
+                && a & FileAttribute::ARCHIVE.0 == 0 {
+                let _ = super::file_attrs::write(store, false, a | FileAttribute::ARCHIVE.0);
+            }
+        });
     }
 
     /// The sidecar files of `host` (its EAs and its attributes; only used
@@ -774,8 +797,9 @@ impl HostDirBackend {
     fn move_sidecars(&self, old: &Path, new: &Path) {
         if self.xattr_supported.load(Ordering::Relaxed) { return; }
         for (from, to) in Self::sidecars(old).into_iter().zip(Self::sidecars(new)) {
-            if let (Some(from), Some(to)) = (from, to) && from.is_file() {
-                if let Some(dir) = to.parent() && !dir.is_dir() { let _ = self.beneath.mkdir(dir, 0o777); }
+            if let (Some(from), Some(to)) = (from, to)
+                && self.beneath.symlink_metadata(&from).is_ok_and(|m| m.is_file()) {
+                if let Some(dir) = to.parent() && self.beneath.ensure_dir(dir, 0o777).is_err() { continue; }
                 let _ = self.beneath.rename(&from, &to);
             }
         }
@@ -785,7 +809,7 @@ impl HostDirBackend {
     fn remove_sidecars(&self, host: &Path) {
         if self.xattr_supported.load(Ordering::Relaxed) { return; }
         for side in Self::sidecars(host).into_iter().flatten() {
-            if side.symlink_metadata().is_ok() { let _ = self.beneath.unlink(&side, false); }
+            if self.beneath.symlink_metadata(&side).is_ok() { let _ = self.beneath.unlink(&side, false); }
         }
     }
 
@@ -814,40 +838,36 @@ impl HostDirBackend {
     /// Each EA is stored as `user.os2.ea.{NAME}` with value = `[flags_u8][data...]`.
     const EA_XATTR_PREFIX: &'static str = "user.os2.ea.";
 
-    /// Get a single extended attribute from a host path via xattr.
-    fn xattr_get_ea(host_path: &Path, ea_name: &str) -> VfsResult<EaEntry> {
-        let xattr_name = format!("{}{}", Self::EA_XATTR_PREFIX, ea_name);
-        let c_path = CString::new(host_path.as_os_str().as_encoded_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
-        let c_xattr = CString::new(xattr_name.as_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
+    /// The extended attribute name that holds OS/2 EA `ea_name`.
+    fn ea_xattr_name(ea_name: &str) -> VfsResult<CString> {
+        CString::new(format!("{}{}", Self::EA_XATTR_PREFIX, ea_name)).map_err(|_| Os2Error::INVALID_PARAMETER)
+    }
+
+    /// Get a single extended attribute of the file open as `fd` via xattr
+    /// (through its descriptor, never by name: code review 2026-12-08).
+    fn xattr_get_ea(fd: BorrowedFd<'_>, ea_name: &str) -> VfsResult<EaEntry> {
+        let c_xattr = Self::ea_xattr_name(ea_name)?;
 
         // First call: get size
-        let size = unsafe {
-            libc::getxattr(c_path.as_ptr(), c_xattr.as_ptr(), std::ptr::null_mut(), 0)
+        let size = match super::vfs_beneath::get_xattr(fd, &c_xattr, None) {
+            Ok(n) => n,
+            Err(e) => {
+                let errno = e.raw_os_error().unwrap_or(0);
+                return if errno == libc::ENODATA || errno == libc::ENOTSUP {
+                    Err(Os2Error::EA_NOT_FOUND)
+                } else {
+                    Err(Os2Error::ACCESS_DENIED)
+                };
+            }
         };
-        if size < 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            return if errno == libc::ENODATA || errno == libc::ENOTSUP {
-                Err(Os2Error::EA_NOT_FOUND)
-            } else {
-                Err(Os2Error::ACCESS_DENIED)
-            };
-        }
         if size == 0 {
             return Ok(EaEntry { name: ea_name.to_string(), value: Vec::new(), flags: 0 });
         }
 
         // Second call: get data
-        let mut buf = vec![0u8; size as usize];
-        let got = unsafe {
-            libc::getxattr(c_path.as_ptr(), c_xattr.as_ptr(),
-                          buf.as_mut_ptr() as *mut libc::c_void, buf.len())
-        };
-        if got < 0 {
-            return Err(Os2Error::ACCESS_DENIED);
-        }
-        buf.truncate(got as usize);
+        let mut buf = vec![0u8; size];
+        let got = super::vfs_beneath::get_xattr(fd, &c_xattr, Some(&mut buf)).map_err(|_| Os2Error::ACCESS_DENIED)?;
+        buf.truncate(got);
 
         // First byte is flags, rest is value
         let flags = if !buf.is_empty() { buf[0] } else { 0 };
@@ -856,28 +876,19 @@ impl HostDirBackend {
         Ok(EaEntry { name: ea_name.to_string(), value, flags })
     }
 
-    /// Set a single extended attribute on a host path via xattr.
-    fn xattr_set_ea(host_path: &Path, ea: &EaEntry) -> VfsResult<()> {
-        let xattr_name = format!("{}{}", Self::EA_XATTR_PREFIX, ea.name);
-        let c_path = CString::new(host_path.as_os_str().as_encoded_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
-        let c_xattr = CString::new(xattr_name.as_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
+    /// Set a single extended attribute of the file open as `fd` via xattr.
+    fn xattr_set_ea(fd: BorrowedFd<'_>, ea: &EaEntry) -> VfsResult<()> {
+        let c_xattr = Self::ea_xattr_name(&ea.name)?;
 
         // Encode: [flags_u8][value_bytes...]
         let mut data = Vec::with_capacity(1 + ea.value.len());
         data.push(ea.flags);
         data.extend_from_slice(&ea.value);
 
-        let rc = unsafe {
-            libc::setxattr(c_path.as_ptr(), c_xattr.as_ptr(),
-                          data.as_ptr() as *const libc::c_void, data.len(), 0)
-        };
-        if rc < 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+        if let Err(e) = super::vfs_beneath::set_xattr(fd, &c_xattr, &data) {
+            let errno = e.raw_os_error().unwrap_or(0);
             return if errno == libc::ENOTSUP {
-                debug!("xattr not supported on {}, EA '{}' not stored",
-                       host_path.display(), ea.name);
+                debug!("xattr not supported, EA '{}' not stored", ea.name);
                 Err(Os2Error::ACCESS_DENIED)
             } else if errno == libc::ENOSPC || errno == libc::E2BIG {
                 Err(Os2Error::DISK_FULL)
@@ -888,51 +899,31 @@ impl HostDirBackend {
         Ok(())
     }
 
-    /// Remove a single extended attribute from a host path.
-    fn xattr_remove_ea(host_path: &Path, ea_name: &str) -> VfsResult<()> {
-        let xattr_name = format!("{}{}", Self::EA_XATTR_PREFIX, ea_name);
-        let c_path = CString::new(host_path.as_os_str().as_encoded_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
-        let c_xattr = CString::new(xattr_name.as_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
-
-        let rc = unsafe { libc::removexattr(c_path.as_ptr(), c_xattr.as_ptr()) };
-        if rc < 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            if errno != libc::ENODATA {
-                return Err(Os2Error::ACCESS_DENIED);
-            }
+    /// Remove a single extended attribute of the file open as `fd`.
+    fn xattr_remove_ea(fd: BorrowedFd<'_>, ea_name: &str) -> VfsResult<()> {
+        let c_xattr = Self::ea_xattr_name(ea_name)?;
+        match super::vfs_beneath::remove_xattr(fd, &c_xattr) {
+            Err(e) if e.raw_os_error() != Some(libc::ENODATA) => Err(Os2Error::ACCESS_DENIED),
+            _ => Ok(()),
         }
-        Ok(())
     }
 
-    /// List all OS/2 extended attributes on a host path.
-    fn xattr_list_eas(host_path: &Path) -> VfsResult<Vec<EaEntry>> {
-        let c_path = CString::new(host_path.as_os_str().as_encoded_bytes())
-            .map_err(|_| Os2Error::INVALID_PARAMETER)?;
-
+    /// List all OS/2 extended attributes of the file open as `fd`.
+    fn xattr_list_eas(fd: BorrowedFd<'_>) -> VfsResult<Vec<EaEntry>> {
         // First call: get buffer size
-        let size = unsafe { libc::listxattr(c_path.as_ptr(), std::ptr::null_mut(), 0) };
-        if size < 0 {
-            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
-            if errno == libc::ENOTSUP {
-                return Ok(Vec::new());
-            }
-            return Err(Os2Error::ACCESS_DENIED);
-        }
+        let size = match super::vfs_beneath::list_xattr(fd, None) {
+            Ok(n) => n,
+            Err(e) if e.raw_os_error() == Some(libc::ENOTSUP) => return Ok(Vec::new()),
+            Err(_) => return Err(Os2Error::ACCESS_DENIED),
+        };
         if size == 0 {
             return Ok(Vec::new());
         }
 
         // Second call: get names (null-separated list)
-        let mut buf = vec![0u8; size as usize];
-        let got = unsafe {
-            libc::listxattr(c_path.as_ptr(), buf.as_mut_ptr() as *mut libc::c_char, buf.len())
-        };
-        if got < 0 {
-            return Err(Os2Error::ACCESS_DENIED);
-        }
-        buf.truncate(got as usize);
+        let mut buf = vec![0u8; size];
+        let got = super::vfs_beneath::list_xattr(fd, Some(&mut buf)).map_err(|_| Os2Error::ACCESS_DENIED)?;
+        buf.truncate(got);
 
         // Parse null-separated xattr names, filter for our prefix
         let prefix = Self::EA_XATTR_PREFIX;
@@ -945,12 +936,18 @@ impl HostDirBackend {
             };
             if let Some(ea_name) = name.strip_prefix(prefix)
                 && !ea_name.is_empty()
-                && let Ok(ea) = Self::xattr_get_ea(host_path, ea_name) {
+                && let Ok(ea) = Self::xattr_get_ea(fd, ea_name) {
                     eas.push(ea);
             }
         }
 
         Ok(eas)
+    }
+
+    /// `host` opened beneath the root with `O_PATH`, for a status read or
+    /// changed through it.
+    fn node(&self, host: &Path) -> VfsResult<OwnedFd> {
+        self.beneath.node(host).map_err(|e| Self::map_io_error(&e))
     }
 }
 
@@ -991,6 +988,15 @@ impl VfsBackend for HostDirBackend {
             }
         };
 
+        // The checked canonical path, opened below beneath the drive's root
+        // with its last part not followed if it is a link: a link swapped
+        // in after the check cannot lead outside the drive (code review
+        // 2026-12-03; vfs_beneath.rs). A link the check already followed
+        // is opened at its target. A path the check refuses is refused
+        // (code review 2026-12-08: the refusal was dropped, and the
+        // unchecked path opened).
+        let open_path = self.sandboxed_path(&host_path)?;
+
         // Check sharing mode compatibility
         let handle_id = self.alloc_id();
         {
@@ -1009,12 +1015,6 @@ impl VfsBackend for HostDirBackend {
         if action == OpenAction::Created { flags |= libc::O_CREAT; }
         if action == OpenAction::Replaced { flags |= libc::O_CREAT | libc::O_TRUNC; }
 
-        // The checked canonical path, opened beneath the drive's root with
-        // its last part not followed if it is a link: a link swapped in
-        // after the check cannot lead outside the drive (code review
-        // 2026-12-03; vfs_beneath.rs). A link the check already followed
-        // is opened at its target.
-        let open_path = self.sandboxed_path(&host_path).unwrap_or_else(|_| host_path.clone());
         let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| {
             // Clean up sharing table on failure
             let mut sharing_table = self.sharing.lock().unwrap();
@@ -1029,7 +1029,7 @@ impl VfsBackend for HostDirBackend {
         }
         // Writing archives the file again (its attribute was kept cleared).
         if mode != OpenMode::ReadOnly || action == OpenAction::Replaced {
-            self.mark_archived(&host_path);
+            self.mark_archived(&host_path, file.as_fd());
         }
         self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path }));
         Ok((VfsFileHandle(handle_id), action))
@@ -1100,23 +1100,23 @@ impl VfsBackend for HostDirBackend {
             self.resolve_ci(dir_part)
                 .ok_or(Os2Error::PATH_NOT_FOUND)?
         };
-        self.enforce_sandbox(&dir_path)?;
-
-        if !dir_path.is_dir() {
+        let canon_dir = self.sandboxed_path(&dir_path)?;
+        if !self.beneath.metadata(&canon_dir).is_ok_and(|m| m.is_dir()) {
             return Err(Os2Error::PATH_NOT_FOUND);
         }
 
         // Collect all matching entries (wildcard + attribute filter), the
         // folder read beneath the drive's root (vfs_beneath.rs).
-        let canon_dir = self.sandboxed_path(&dir_path)?;
         let listed = self.beneath.read_dir(&canon_dir).map_err(|e| Self::map_io_error(&e))?;
         let mut entries = Vec::new();
 
         for (name, meta) in listed {
+            // A name that is not UTF-8 cannot be given to OS/2.
+            let Ok(name) = name.into_string() else { continue };
             // The sidecar folder is never listed.
             if name.eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR) { continue; }
             if wildcard_match(file_pattern, &name) {
-                let status = self.status_at(&dir_path.join(&name), &meta);
+                let status = self.status_at(&dir_path.join(&name), None, &meta);
                 if attributes_match(status.attributes, attr_filter) {
                     entries.push(DirEntry { name, status });
                 }
@@ -1129,19 +1129,19 @@ impl VfsBackend for HostDirBackend {
         // review 2026-12-03: ".." there read the host directory above).
         let at_root = dir_path == self.root;
         if !at_root && wildcard_match(file_pattern, ".") && attr_filter.contains(FileAttribute::DIRECTORY)
-            && let Ok(meta) = fs::metadata(&dir_path) {
+            && let Ok(meta) = self.beneath.metadata(&dir_path) {
                 entries.insert(0, DirEntry {
                     name: ".".to_string(),
-                    status: self.status_at(&dir_path, &meta),
+                    status: self.status_at(&dir_path, None, &meta),
                 });
         }
         if !at_root && wildcard_match(file_pattern, "..") && attr_filter.contains(FileAttribute::DIRECTORY) {
             let parent = dir_path.parent().unwrap_or(&dir_path);
-            if let Ok(meta) = fs::metadata(parent) {
+            if let Ok(meta) = self.beneath.metadata(parent) {
                 let insert_pos = if entries.first().is_some_and(|e| e.name == ".") { 1 } else { 0 };
                 entries.insert(insert_pos, DirEntry {
                     name: "..".to_string(),
-                    status: self.status_at(parent, &meta),
+                    status: self.status_at(parent, None, &meta),
                 });
             }
         }
@@ -1199,11 +1199,13 @@ impl VfsBackend for HostDirBackend {
         // A folder holding only the sidecar folder is empty to OS/2: the
         // sidecars go first (only files, which are Warpine's).
         let side = host_path.join(super::file_attrs::SIDECAR_DIR);
+        // Every name counts, also one that is not UTF-8 (code review
+        // 2026-12-08: such a folder looked empty, and lost its EAs).
         let canon = self.sandboxed_path(&host_path)?;
-        let only_sidecars = self.beneath.read_dir(&canon).is_ok_and(|d| {
-            d.iter().all(|e| e.0.eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR))
+        let only_sidecars = self.beneath.names(&canon).is_ok_and(|d| {
+            d.iter().all(|n| n.eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR))
         });
-        if only_sidecars && side.is_dir() && !side.is_symlink() {
+        if only_sidecars && self.beneath.symlink_metadata(&side).is_ok_and(|m| m.is_dir()) {
             for (name, meta) in self.beneath.read_dir(&canon.join(super::file_attrs::SIDECAR_DIR)).into_iter().flatten() {
                 if meta.is_file() { let _ = self.beneath.unlink(&side.join(name), false); }
             }
@@ -1222,7 +1224,7 @@ impl VfsBackend for HostDirBackend {
     /// only the directory's permissions count there).
     fn delete(&self, path: &str) -> VfsResult<()> {
         let host_path = self.resolve_existing(path)?;
-        if fs::symlink_metadata(&host_path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
+        if self.beneath.symlink_metadata(&host_path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
             return Err(Os2Error::ACCESS_DENIED);
         }
         let result = self.beneath.unlink(&host_path, false).map_err(|e| Self::map_io_error(&e));
@@ -1259,21 +1261,29 @@ impl VfsBackend for HostDirBackend {
     fn copy(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
         let src_host = self.resolve_existing(src_path)?;
         let dst_host = self.resolve_for_create(dst_path)?;
-        self.beneath.copy(&src_host, &dst_host).map_err(|e| Self::map_io_error(&e))?;
+        // Their real paths, as `open` uses: a link inside the drive is
+        // copied from (or onto) its target (code review 2026-12-08: a
+        // linked source was opened at its own name, which is never
+        // followed, and the copy failed).
+        let src = self.sandboxed_path(&src_host)?;
+        let dst = self.sandboxed_path(&dst_host)?;
+        self.beneath.copy(&src, &dst).map_err(|e| Self::map_io_error(&e))?;
         if let Some(parent) = dst_host.parent() { self.dir_cache.invalidate(parent); }
         Ok(())
     }
 
     fn query_path_info(&self, path: &str, _level: u32) -> VfsResult<FileStatus> {
         let host_path = self.resolve_existing(path)?;
-        let meta = fs::metadata(&host_path).map_err(|e| Self::map_io_error(&e))?;
-        Ok(self.status_at(&host_path, &meta))
+        let node = self.node(&host_path)?;
+        let meta = File::from(node.try_clone().map_err(|e| Self::map_io_error(&e))?).metadata()
+            .map_err(|e| Self::map_io_error(&e))?;
+        Ok(self.status_at(&host_path, Some(node.as_fd()), &meta))
     }
 
     fn query_file_info(&self, handle: VfsFileHandle, _level: u32) -> VfsResult<FileStatus> {
         let entry = self.open_file(handle)?;
         let meta = entry.file.metadata().map_err(|e| Self::map_io_error(&e))?;
-        Ok(self.status_at(&entry.host_path, &meta))
+        Ok(self.status_at(&entry.host_path, Some(entry.file.as_fd()), &meta))
     }
 
     /// Set the access and write times of an open file (`FIL_STANDARD`;
@@ -1285,33 +1295,35 @@ impl VfsBackend for HostDirBackend {
         info: &FileStatus,
     ) -> VfsResult<()> {
         let entry = self.open_file(handle)?;
-        if let Some(times) = requested_file_times(info) {
-            entry.file.set_times(times).map_err(|e| Self::map_io_error(&e))?;
+        if let Some((accessed, modified)) = requested_file_times(info) {
+            super::vfs_beneath::set_times(entry.file.as_fd(), accessed, modified).map_err(|e| Self::map_io_error(&e))?;
         }
         let meta = entry.file.metadata().map_err(|e| Self::map_io_error(&e))?;
-        self.apply_attributes(&entry.host_path, &meta, info.attributes)
+        self.apply_attributes(&entry.host_path, entry.file.as_fd(), &meta, info.attributes)
     }
 
     /// Set the access and write times and the read-only attribute of a file
-    /// or directory by path, as [`set_file_info`](Self::set_file_info) does.
+    /// or directory by path, as [`set_file_info`](Self::set_file_info) does:
+    /// through a descriptor opened beneath the drive's root, never by name
+    /// (code review 2026-12-08: a link swapped in reached a host file).
     fn set_path_info(&self, path: &str, _level: u32, info: &FileStatus) -> VfsResult<()> {
         let host_path = self.resolve_existing(path)?;
-        if let Some(times) = requested_file_times(info) {
-            File::open(&host_path)
-                .and_then(|f| f.set_times(times))
-                .map_err(|e| Self::map_io_error(&e))?;
+        let node = self.node(&host_path)?;
+        if let Some((accessed, modified)) = requested_file_times(info) {
+            super::vfs_beneath::set_times(node.as_fd(), accessed, modified).map_err(|e| Self::map_io_error(&e))?;
         }
-        let meta = fs::metadata(&host_path).map_err(|e| Self::map_io_error(&e))?;
-        self.apply_attributes(&host_path, &meta, info.attributes)
+        let meta = File::from(node.try_clone().map_err(|e| Self::map_io_error(&e))?).metadata()
+            .map_err(|e| Self::map_io_error(&e))?;
+        self.apply_attributes(&host_path, node.as_fd(), &meta, info.attributes)
     }
 
     fn get_ea(&self, path: &str, name: &str) -> VfsResult<EaEntry> {
         let host_path = self.resolve_existing(path)?;
         if self.xattr_supported.load(Ordering::Relaxed) {
-            Self::xattr_get_ea(&host_path, name)
+            Self::xattr_get_ea(self.node(&host_path)?.as_fd(), name)
         } else {
             // Sidecar fallback
-            let eas = sidecar_read_eas(&host_path);
+            let eas = sidecar_read_eas(&self.beneath, &host_path)?;
             eas.into_iter().find(|e| e.name == name).ok_or(Os2Error::EA_NOT_FOUND)
         }
     }
@@ -1319,51 +1331,45 @@ impl VfsBackend for HostDirBackend {
     fn set_ea(&self, path: &str, ea: &EaEntry) -> VfsResult<()> {
         let host_path = self.resolve_existing(path)?;
         if self.xattr_supported.load(Ordering::Relaxed) {
+            let node = self.node(&host_path)?;
             if ea.value.is_empty() && ea.flags == 0 {
-                Self::xattr_remove_ea(&host_path, &ea.name)
+                Self::xattr_remove_ea(node.as_fd(), &ea.name)
             } else {
-                Self::xattr_set_ea(&host_path, ea)
+                Self::xattr_set_ea(node.as_fd(), ea)
             }
         } else {
             // Sidecar fallback
-            let mut eas = sidecar_read_eas(&host_path);
+            let mut eas = sidecar_read_eas(&self.beneath, &host_path)?;
             eas.retain(|e| e.name != ea.name);
             if !ea.value.is_empty() || ea.flags != 0 {
                 eas.push(ea.clone());
             }
-            sidecar_write_eas(&host_path, &eas)
+            sidecar_write_eas(&self.beneath, &host_path, &eas)
         }
     }
 
     fn enum_ea(&self, path: &str) -> VfsResult<Vec<EaEntry>> {
         let host_path = self.resolve_existing(path)?;
         if self.xattr_supported.load(Ordering::Relaxed) {
-            Self::xattr_list_eas(&host_path)
+            Self::xattr_list_eas(self.node(&host_path)?.as_fd())
         } else {
-            Ok(sidecar_read_eas(&host_path))
+            sidecar_read_eas(&self.beneath, &host_path)
         }
     }
 
     fn query_fs_info_alloc(&self) -> VfsResult<FsAllocate> {
-        // SAFETY: statvfs is plain old data; all-zero bytes are a valid value.
-        let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
-        let c_path = std::ffi::CString::new(self.root.to_string_lossy().as_bytes())
-            .map_err(|_| Os2Error::PATH_NOT_FOUND)?;
-        // SAFETY: c_path is a NUL-terminated string that outlives the call,
-        // and stat is a valid, writable statvfs.
-        let rc = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) };
-        if rc != 0 {
-            return Err(Os2Error::ACCESS_DENIED);
-        }
-        Ok(fs_allocation(stat.f_frsize as u64, stat.f_blocks as u64, stat.f_bavail as u64))
+        let stat = self.beneath.statvfs().map_err(|_| Os2Error::ACCESS_DENIED)?;
+        Ok(fs_allocation(stat.f_frsize, stat.f_blocks, stat.f_bavail))
     }
 
     fn query_fs_info_volume(&self) -> VfsResult<FsVolumeInfo> {
-        // Try to read volume label from .vol_label file
-        let label_path = self.root.join(".vol_label");
-        let label = fs::read_to_string(&label_path)
+        // Try to read volume label from .vol_label file, beneath the root:
+        // a regular file, never through a link, capped.
+        let label_path = self.root.join(VOL_LABEL_FILE);
+        let label = self.beneath.read_small(&label_path, VOL_LABEL_MAX).ok()
+            .and_then(|b| String::from_utf8(b).ok())
             .map(|s| s.trim().to_string())
-            .unwrap_or_else(|_| "OS2".to_string());
+            .unwrap_or_else(|| "OS2".to_string());
 
         // Generate a serial number from the root path
         let serial = {
@@ -1382,8 +1388,10 @@ impl VfsBackend for HostDirBackend {
     }
 
     fn set_fs_info_volume(&self, label: &str) -> VfsResult<()> {
-        let label_path = self.root.join(".vol_label");
-        fs::write(&label_path, label).map_err(|e| Self::map_io_error(&e))
+        // Beneath the root, never through a link (code review 2026-12-08:
+        // a link the host put there led the write out of the drive).
+        let label_path = self.root.join(VOL_LABEL_FILE);
+        self.beneath.write_small(&label_path, label.as_bytes(), VOL_LABEL_MAX).map_err(|e| Self::map_io_error(&e))
     }
 
     fn fs_name(&self) -> &str {
@@ -1710,14 +1718,14 @@ mod tests {
 
     #[test]
     fn test_case_insensitive_lookup() {
-        let (tmp, _backend) = create_temp_backend();
+        let (tmp, backend) = create_temp_backend();
         // Create a file with mixed case
         let test_file = tmp.path().join("HelloWorld.TXT");
         File::create(&test_file).unwrap();
 
         // Should find it with different casing
         let cache = DirCache::new();
-        let resolved = resolve_path_case_insensitive_cached(tmp.path(), "helloworld.txt", &cache);
+        let resolved = resolve_path_case_insensitive_cached(&backend.beneath, "helloworld.txt", &cache);
         assert!(resolved.is_some());
         let resolved = resolved.unwrap();
         assert!(resolved.exists());
@@ -1741,24 +1749,24 @@ mod tests {
     /// found at once, in any case.
     #[test]
     fn a_file_made_after_caching_is_found() {
-        let (tmp, _backend) = create_temp_backend();
+        let (tmp, backend) = create_temp_backend();
         File::create(tmp.path().join("Old.txt")).unwrap();
         let cache = DirCache::new();
-        assert!(resolve_path_case_insensitive_cached(tmp.path(), "old.txt", &cache).is_some());
+        assert!(resolve_path_case_insensitive_cached(&backend.beneath, "old.txt", &cache).is_some());
         File::create(tmp.path().join("New.TXT")).unwrap();
-        let found = resolve_path_case_insensitive_cached(tmp.path(), "NEW.txt", &cache);
-        assert_eq!(found, Some(tmp.path().join("New.TXT")));
-        assert!(resolve_path_case_insensitive_cached(tmp.path(), "none.txt", &cache).is_none());
+        let found = resolve_path_case_insensitive_cached(&backend.beneath, "NEW.txt", &cache);
+        assert_eq!(found, Some(backend.root.join("New.TXT")));
+        assert!(resolve_path_case_insensitive_cached(&backend.beneath, "none.txt", &cache).is_none());
     }
 
     #[test]
     fn test_case_insensitive_nested() {
-        let (tmp, _backend) = create_temp_backend();
+        let (tmp, backend) = create_temp_backend();
         fs::create_dir(tmp.path().join("MyDir")).unwrap();
         File::create(tmp.path().join("MyDir/Test.Txt")).unwrap();
 
         let cache = DirCache::new();
-        let resolved = resolve_path_case_insensitive_cached(tmp.path(), "mydir/test.txt", &cache);
+        let resolved = resolve_path_case_insensitive_cached(&backend.beneath, "mydir/test.txt", &cache);
         assert!(resolved.is_some());
         assert!(resolved.unwrap().exists());
     }
@@ -2469,5 +2477,164 @@ mod tests {
         // Read EA using different case (case-insensitive path resolution)
         let got = backend.get_ea("caseea.txt", ".TYPE").unwrap();
         assert_eq!(got.value, b"test");
+    }
+
+    // ── Code review 2026-12-08: links, sidecars and the label ──
+
+    /// A folder outside the drive holding `victim` ("keep", mode 0644).
+    fn outside_victim() -> (tempfile::TempDir, PathBuf) {
+        use std::os::unix::fs::PermissionsExt;
+        let outside = tempfile::TempDir::new().unwrap();
+        let victim = outside.path().join("victim");
+        fs::write(&victim, b"keep").unwrap();
+        fs::set_permissions(&victim, fs::Permissions::from_mode(0o644)).unwrap();
+        (outside, victim)
+    }
+
+    /// Finding 21 (37b): DosCopy of a link inside the drive copies its
+    /// target, as DosOpen opens it; a copy onto such a link writes its
+    /// target and keeps the link; a copy of a link out of the drive, or of
+    /// a file onto itself through a link, is refused.
+    #[test]
+    fn a_link_inside_the_drive_is_copied_from_and_onto() {
+        let (tmp, backend) = create_temp_backend();
+        let (_outside, victim) = outside_victim();
+        fs::write(tmp.path().join("REAL.TXT"), b"linked").unwrap();
+        std::os::unix::fs::symlink("REAL.TXT", tmp.path().join("LINK.TXT")).unwrap();
+        std::os::unix::fs::symlink(&victim, tmp.path().join("OUT.TXT")).unwrap();
+        backend.copy("link.txt", "COPY.TXT").unwrap();
+        assert_eq!(fs::read(tmp.path().join("COPY.TXT")).unwrap(), b"linked");
+        fs::write(tmp.path().join("NEW.TXT"), b"new").unwrap();
+        backend.copy("NEW.TXT", "LINK.TXT").unwrap();
+        assert_eq!(fs::read(tmp.path().join("REAL.TXT")).unwrap(), b"new");
+        assert!(fs::symlink_metadata(tmp.path().join("LINK.TXT")).unwrap().file_type().is_symlink());
+        assert_eq!(backend.copy("OUT.TXT", "GOT.TXT").unwrap_err(), Os2Error::ACCESS_DENIED);
+        assert_eq!(backend.copy("NEW.TXT", "OUT.TXT").unwrap_err(), Os2Error::ACCESS_DENIED);
+        assert!(backend.copy("REAL.TXT", "LINK.TXT").is_err(), "onto itself");
+        assert_eq!(fs::read(tmp.path().join("REAL.TXT")).unwrap(), b"new", "not emptied");
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+    }
+
+    /// Finding 4: attributes, times and EAs of a link out of the drive are
+    /// neither read nor changed; through a link inside it they are the
+    /// target's.
+    #[test]
+    fn a_status_is_never_changed_through_a_link_out() {
+        use std::os::unix::fs::PermissionsExt;
+        for (tmp, b) in attr_backends() {
+            let (_outside, victim) = outside_victim();
+            std::os::unix::fs::symlink(&victim, tmp.path().join("OUT.TXT")).unwrap();
+            assert_eq!(b.set_path_info("OUT.TXT", 1, &status(FileAttribute::READONLY.0 | H, (0, 0))).unwrap_err(),
+                       Os2Error::ACCESS_DENIED);
+            assert!(b.query_path_info("OUT.TXT", 1).is_err());
+            let ea = EaEntry { name: "X".into(), value: b"v".to_vec(), flags: 0 };
+            assert!(b.set_ea("OUT.TXT", &ea).is_err());
+            assert!(b.enum_ea("OUT.TXT").is_err());
+            assert_eq!(fs::metadata(&victim).unwrap().permissions().mode() & 0o777, 0o644);
+            // A link inside the drive: changed through it (the target with
+            // extended attributes; with sidecars, kept under the link's name).
+            fs::write(tmp.path().join("REAL.TXT"), b"x").unwrap();
+            std::os::unix::fs::symlink("REAL.TXT", tmp.path().join("IN.TXT")).unwrap();
+            b.set_path_info("IN.TXT", 1, &status(H, (0, 0))).unwrap();
+            assert_eq!(b.query_path_info("IN.TXT", 1).unwrap().attributes.0 & H, H);
+        }
+    }
+
+    /// Finding 3: the EA sidecar and the volume label file are never
+    /// written through a link the host put there, and the sidecar is
+    /// capped.
+    #[test]
+    fn drive_helper_files_are_written_beneath_the_root() {
+        let (tmp, backend) = create_temp_backend();
+        backend.xattr_supported.store(false, Ordering::Relaxed);
+        let (outside, victim) = outside_victim();
+        fs::write(tmp.path().join("F.TXT"), b"x").unwrap();
+        fs::create_dir(tmp.path().join(super::super::file_attrs::SIDECAR_DIR)).unwrap();
+        std::os::unix::fs::symlink(&victim, sidecar_ea_path(&tmp.path().join("F.TXT")).unwrap()).unwrap();
+        let ea = EaEntry { name: ".TYPE".into(), value: b"Plain Text".to_vec(), flags: 0 };
+        assert!(backend.set_ea("F.TXT", &ea).is_err());
+        assert!(backend.get_ea("F.TXT", ".TYPE").is_err(), "nor read through it");
+        // The sidecar folder itself a link out of the drive.
+        fs::create_dir(tmp.path().join("D")).unwrap();
+        fs::write(tmp.path().join("D/G.TXT"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), tmp.path().join("D").join(super::super::file_attrs::SIDECAR_DIR)).unwrap();
+        assert!(backend.set_ea("D/G.TXT", &ea).is_err());
+        assert_eq!(fs::read_dir(outside.path()).unwrap().count(), 1, "nothing made outside");
+        // The volume label.
+        std::os::unix::fs::symlink(&victim, tmp.path().join(VOL_LABEL_FILE)).unwrap();
+        assert!(backend.set_fs_info_volume("LINKED").is_err());
+        assert_eq!(backend.query_fs_info_volume().unwrap().label, "OS2", "not read through it");
+        assert_eq!(fs::read(&victim).unwrap(), b"keep");
+        fs::remove_file(tmp.path().join(VOL_LABEL_FILE)).unwrap();
+        backend.set_fs_info_volume("MINE").unwrap();
+        assert_eq!(backend.query_fs_info_volume().unwrap().label, "MINE");
+        // The cap: EAs past 64 KB are refused, the stored ones kept.
+        fs::write(tmp.path().join("BIG.TXT"), b"x").unwrap();
+        let big = |n: &str| EaEntry { name: n.into(), value: vec![7; 40_000], flags: 0 };
+        backend.set_ea("BIG.TXT", &big("ONE")).unwrap();
+        assert_eq!(backend.set_ea("BIG.TXT", &big("TWO")).unwrap_err(), Os2Error::DISK_FULL);
+        assert_eq!(backend.enum_ea("BIG.TXT").unwrap().len(), 1);
+    }
+
+    /// Finding 37a: without `openat2` (the walk following no link stands
+    /// in), every operation of a drive still works on plain files and
+    /// folders, with extended attributes and with sidecars, and a link out
+    /// of the drive is still refused.
+    #[test]
+    fn a_drive_works_without_openat2() {
+        for (tmp, b) in attr_backends() {
+            b.beneath.set_openat2(false);
+            let (_outside, victim) = outside_victim();
+            b.create_dir("Dir").unwrap();
+            let (h, _) = b.open("dir/a.txt", OpenMode::ReadWrite, SharingMode::DenyNone,
+                                OpenFlags::from_raw(0x0012), FileAttribute::NORMAL).unwrap();
+            b.write(h, b"data").unwrap();
+            b.close(h).unwrap();
+            b.copy("DIR/A.TXT", "dir/b.txt").unwrap();
+            b.rename("dir/b.txt", "C.TXT").unwrap();
+            assert_eq!(fs::read(tmp.path().join("C.TXT")).unwrap(), b"data");
+            b.set_path_info("c.txt", 1, &status(H, (0, 0))).unwrap();
+            assert_eq!(b.query_path_info("c.txt", 1).unwrap().attributes.0, H);
+            let ea = EaEntry { name: ".TYPE".into(), value: b"Plain Text".to_vec(), flags: 0 };
+            b.set_ea("c.txt", &ea).unwrap();
+            assert_eq!(b.get_ea("C.TXT", ".TYPE").unwrap().value, b"Plain Text");
+            let (fh, e) = b.find_first("dir/*", FileAttribute(0)).unwrap();
+            assert_eq!(e.name, "a.txt");
+            b.find_close(fh).unwrap();
+            b.set_fs_info_volume("NOOPENAT2").unwrap();
+            assert_eq!(b.query_fs_info_volume().unwrap().label, "NOOPENAT2");
+            assert!(b.query_fs_info_alloc().is_ok());
+            b.delete("C.TXT").unwrap();
+            b.delete("dir/a.txt").unwrap();
+            b.delete_dir("DIR").unwrap();
+            // A link out of the drive, at the last name and as a folder.
+            std::os::unix::fs::symlink(&victim, tmp.path().join("OUT.TXT")).unwrap();
+            std::os::unix::fs::symlink(victim.parent().unwrap(), tmp.path().join("OUTDIR")).unwrap();
+            assert!(b.copy("OUT.TXT", "GOT.TXT").is_err());
+            assert!(b.set_path_info("OUT.TXT", 1, &status(FileAttribute::READONLY.0, (0, 0))).is_err());
+            assert!(b.query_path_info("outdir/victim", 1).is_err());
+            assert!(b.open("outdir/victim", OpenMode::ReadWrite, SharingMode::DenyNone,
+                           OpenFlags::from_raw(0x0001), FileAttribute::NORMAL).is_err());
+            assert!(b.create_dir("outdir/made").is_err());
+            assert_eq!(fs::read(&victim).unwrap(), b"keep");
+            assert!(!victim.parent().unwrap().join("made").exists());
+        }
+    }
+
+    /// Finding 36b: a folder holding a file whose name is not UTF-8 (and
+    /// that file's EA sidecar) is not empty: deleting it fails and the
+    /// sidecar is kept.
+    #[test]
+    fn a_folder_with_a_name_that_is_not_utf8_keeps_its_sidecars() {
+        use std::os::unix::ffi::OsStrExt;
+        let (tmp, backend) = create_temp_backend();
+        backend.xattr_supported.store(false, Ordering::Relaxed);
+        let dir = tmp.path().join("D");
+        let side = dir.join(super::super::file_attrs::SIDECAR_DIR);
+        fs::create_dir_all(&side).unwrap();
+        fs::write(dir.join(std::ffi::OsStr::from_bytes(b"caf\xe9")), b"x").unwrap();
+        fs::write(side.join(std::ffi::OsStr::from_bytes(b"caf\xe9.ea")), b"ea").unwrap();
+        assert!(backend.delete_dir("D").is_err());
+        assert!(side.join(std::ffi::OsStr::from_bytes(b"caf\xe9.ea")).exists(), "its EAs kept");
     }
 }

@@ -1,6 +1,6 @@
 # ADR-0026: Run hooks and broadcast sends as call chains that may re-run the API, and scope system hooks to the process
 
-- **Status:** Accepted
+- **Status:** Accepted (addendum 2026-12-08: the nesting limit, `MAX_FRAME_NESTING`, bounds every host frame)
 - **Date:** 2026-11-18
 - **Sources:** batch 4 (PM messaging and hooks, painting styles); `src/loader/pm_hook.rs` (`CallChain`, `CallStep`, `ChainThen`), `src/loader/pm_message.rs`, `src/loader/vcpu.rs` (`continue_call_chain`, `FrameKind::CallChain`), `src/loader/pm_paint_style.rs`, `src/loader/pm_owner.rs`; IBM *Presentation Manager Programming Reference* (`WinSetHook`, `WinBroadcastMsg`, `WM_ERASEBACKGROUND`, `WS_SYNCPAINT`); ADR-0020, ADR-0025
 
@@ -34,3 +34,7 @@ OS/2 also has system-wide hooks (`hmq` = NULLHANDLE), which see the messages of 
 - A program cannot hook another OS/2 program's messages, and journal hooks (`HK_JOURNALRECORD` / `PLAYBACK`) are stored but never called. Cross-process hooks would need a host IPC mechanism of their own.
 - The modal loops (dialogs, message boxes, tracking) do not call `HK_MSGFILTER` yet: that needs a call chain inside `setup_dlg_dispatch` (`doc/TODOs.md`).
 - There are now two ways to call guest code from inside an API: the owner-call queue (calls whose results only finish host drawing) and call chains (calls whose results steer the API). A new case should use whichever of the two fits, not a third mechanism.
+
+## Addendum (2026-12-08): every host frame is bounded (code review)
+
+The nesting limit, renamed `MAX_FRAME_NESTING` (512, was `MAX_CHAIN_NESTING`), applies to every host frame, not only to call chains: a window procedure sending itself messages without end grew host memory through the other ten frame kinds (PM callbacks, `WM_MINMAXFRAME`, `WM_CREATE`, DLL initialization, exception and unwind handlers, dialog loops, the `WM_DESTROY` chain, owner drawing). Every push goes through `vcpu.rs` `push_frame` and its check `frames_allow_a_call`; past the limit the frame is still pushed but the guest goes straight to `CALLBACK_RET_TRAP` (`XCPT_RET_TRAP` for a handler) with EAX 0, so the API finishes as if the procedure had returned 0 (`WinSendMsg` 0, a DLL's initialization failing, a handler continuing the search). Warpine's choice (unverified): OS/2 bounds this by the thread's stack. Tests: `vcpu.rs` `every_guest_call_stops_nesting_at_the_limit`, `a_chain_call_without_room_or_nested_too_deep_is_skipped`; `samples/pm_sendnest_test` with `gui_pm_sendnest_test_stops_runaway_nesting`.

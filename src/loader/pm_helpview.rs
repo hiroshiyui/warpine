@@ -302,12 +302,19 @@ pub struct ViewPage {
 }
 
 /// The bitmaps `lines` show, decoded from help file `data` (one each; one
-/// that cannot be read is left out, its row then empty).
+/// that cannot be read, or past [`MAX_PAGE_PELS`], is left out, its row
+/// then empty).
 pub fn page_images(data: &[u8], lines: &[Line]) -> Vec<(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)> {
     let mut out: Vec<(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)> = Vec::new();
+    let mut pels = 0u64;
     for image in lines.iter().filter_map(|l| l.image) {
         if out.iter().any(|(o, _)| *o == image.offset) || out.len() >= MAX_PAGE_IMAGES { continue; }
+        // Its size is checked before it is decoded.
+        let Some((w, h)) = super::ipf_bitmap::bitmap_size(data, image.offset as usize) else { continue };
+        let size = u64::from(w) * u64::from(h);
+        if pels + size > MAX_PAGE_PELS { continue; }
         if let Ok(b) = super::ipf_bitmap::read_bitmap(data, image.offset as usize) {
+            pels += size;
             out.push((image.offset, std::sync::Arc::new(b)));
         }
     }
@@ -316,6 +323,18 @@ pub fn page_images(data: &[u8], lines: &[Line]) -> Vec<(u32, std::sync::Arc<supe
 
 /// The most bitmaps decoded for one page (Warpine's own bound).
 const MAX_PAGE_IMAGES: usize = 64;
+/// The most pels of one page's bitmaps together: one picture of the
+/// largest size (`ipf_bitmap::MAX_SIDE` squared), 64 MB (code review
+/// 2026-12-08: 64 such pictures took about 4 GB; Warpine's own bound).
+pub const MAX_PAGE_PELS: u64 = 1 << 24;
+/// The most pels of bitmaps a viewer keeps with the pages to go back to;
+/// older pages beyond it let theirs go and show their text alone.
+pub const MAX_HISTORY_PELS: u64 = 2 * MAX_PAGE_PELS;
+
+/// The pels of `images`.
+fn image_pels(images: &[(u32, std::sync::Arc<super::ipf_bitmap::HelpBitmap>)]) -> u64 {
+    images.iter().map(|(_, b)| u64::from(b.width) * u64::from(b.height)).sum()
+}
 /// Pels above and below a bitmap's row.
 const IMAGE_GAP: i32 = 4;
 
@@ -351,6 +370,13 @@ impl HelpView {
         if keep && !old.lines.is_empty() {
             if self.history.len() == MAX_HISTORY { self.history.remove(0); }
             self.history.push(old);
+            // The newest pages keep their pictures (code review 2026-12-08:
+            // every page's were kept, up to 64 pages' worth).
+            let mut pels = 0u64;
+            for p in self.history.iter_mut().rev() {
+                pels = pels.saturating_add(image_pels(&p.images));
+                if pels > MAX_HISTORY_PELS { p.images = Vec::new(); }
+            }
         }
         self.selected = None;
         self.width = 0;
@@ -877,7 +903,7 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use super::super::ipf_file::Span;
+    use super::super::ipf_file::{ImageRef, Span};
 
     fn span(text: &str, style: u8, link: Option<Link>) -> Span {
         Span { text: text.as_bytes().to_vec(), style, link, ..Default::default() }
@@ -1100,6 +1126,56 @@ mod tests {
         assert_eq!(v.selected, Some(0), "wrapped around");
         v.select_next(false, 3);
         assert_eq!(v.selected, Some(1));
+    }
+
+    /// A 1-bit help bitmap `w` × `h`, all pels 0, in raw blocks.
+    fn blank_bitmap(w: u16, h: u16) -> Vec<u8> {
+        const BLOCK: usize = 0x8000;
+        let total = (w as usize).div_ceil(32) * 4 * h as usize;
+        let mut blocks = Vec::new();
+        let mut left = total;
+        while left > 0 {
+            let n = left.min(BLOCK);
+            blocks.extend_from_slice(&((n + 1) as u16).to_le_bytes());
+            blocks.push(0); // raw
+            blocks.extend(std::iter::repeat_n(0u8, n));
+            left -= n;
+        }
+        let mut b = b"bM".to_vec();
+        b.extend_from_slice(&[0; 12]);
+        b.extend_from_slice(&12u32.to_le_bytes());
+        for v in [w, h, 1, 1] { b.extend_from_slice(&v.to_le_bytes()); }
+        b.extend_from_slice(&[0, 0, 0, 0xFF, 0xFF, 0xFF]);
+        b.extend_from_slice(&((2 + blocks.len()) as u32).to_le_bytes());
+        b.extend_from_slice(&(BLOCK as u16).to_le_bytes());
+        b.extend_from_slice(&blocks);
+        b
+    }
+
+    /// Code review 2026-12-08: a page of 64 of the largest pictures took
+    /// about 4 GB; a page's pictures are bounded together, and a viewer's
+    /// history keeps the newest pages' only.
+    #[test]
+    fn a_pages_pictures_are_bounded() {
+        let one = blank_bitmap(4096, 2048);
+        let mut data = Vec::new();
+        let mut lines = Vec::new();
+        for _ in 0..3 {
+            let offset = data.len() as u32;
+            data.extend_from_slice(&one);
+            lines.push(Line { image: Some(ImageRef { offset, flags: 0 }), art_links: Vec::new(), indent: 0, spans: Vec::new() });
+        }
+        let images = page_images(&data, &lines);
+        assert_eq!(images.len(), 2, "the third is past the bound");
+        assert!(image_pels(&images) <= MAX_PAGE_PELS);
+        // History: the older pages let their pictures go.
+        let mut v = HelpView::default();
+        let page = ViewPage { lines: lines.clone(), images, ..Default::default() };
+        for _ in 0..5 { v.show(page.clone(), true); }
+        let kept: u64 = v.history.iter().map(|p| image_pels(&p.images)).sum();
+        assert!(kept <= MAX_HISTORY_PELS, "{kept} pels kept");
+        assert!(!v.history.last().unwrap().images.is_empty(), "the newest keeps its pictures");
+        assert!(v.history[0].images.is_empty());
     }
 
     #[test]

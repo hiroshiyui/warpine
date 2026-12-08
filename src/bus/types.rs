@@ -13,7 +13,9 @@
 //! - **Bounds.** A type nests at most [`MAX_DEPTH`] deep, a struct or enum
 //!   has at most [`MAX_MEMBERS`] members, names are at most [`MAX_NAME`]
 //!   bytes; a body is at most [`MAX_BODY`] bytes, so no count in it can
-//!   ask for more.
+//!   ask for more, and checking it takes at most [`MAX_CHECK_STEPS`] steps
+//!   (values with members that take no bytes, `seq<seq<struct{}>>`, would
+//!   otherwise cost the broker about 10^9 checks for one message).
 //!
 //! Shared with the fuzz target `bus_proto` through `#[path]`.
 
@@ -25,6 +27,9 @@ pub const MAX_MEMBERS: usize = 1024;
 pub const MAX_NAME: usize = 255;
 /// The largest body of one message (ADR-0166: 64 KB per message).
 pub const MAX_BODY: usize = 64 * 1024;
+/// The most values [`check`] visits in one body: eight per byte, far more
+/// than a body of real values needs (each primitive takes a byte or more).
+pub const MAX_CHECK_STEPS: usize = 8 * MAX_BODY;
 
 /// An IDL type the bus carries.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -179,13 +184,27 @@ fn primitive(t: &Type) -> Option<usize> {
 pub fn check(t: &Type, body: &[u8]) -> bool {
     if body.len() > MAX_BODY { return false; }
     let mut at = 0;
-    check_value(t, body, &mut at, 0) && at == body.len()
+    let mut steps = MAX_CHECK_STEPS;
+    check_value(t, body, &mut at, 0, &mut steps) && at == body.len()
 }
 
 fn align(at: usize, n: usize) -> usize { at.div_ceil(n) * n }
 
-fn check_value(t: &Type, b: &[u8], at: &mut usize, level: u32) -> bool {
+/// Whether a value of `t` takes no bytes at all (void, a struct of such
+/// members): a sequence of those holds nothing a count could stand for.
+fn takes_no_bytes(t: &Type) -> bool {
+    match t {
+        Type::Void => true,
+        Type::Struct(_, members) => members.iter().all(|(_, m)| takes_no_bytes(m)),
+        _ => false,
+    }
+}
+
+fn check_value(t: &Type, b: &[u8], at: &mut usize, level: u32, steps: &mut usize) -> bool {
     if level > MAX_DEPTH { return false; }
+    // Each value visited costs a step; a body that needs more is refused.
+    let Some(left) = steps.checked_sub(1) else { return false };
+    *steps = left;
     if let Some(n) = primitive(t) {
         let start = align(*at, n);
         let Some(v) = b.get(start..start + n) else { return false };
@@ -213,13 +232,13 @@ fn check_value(t: &Type, b: &[u8], at: &mut usize, level: u32) -> bool {
             let start = align(*at, 4);
             let Some(n) = b.get(start..start + 4).map(|w| u32::from_le_bytes([w[0], w[1], w[2], w[3]]) as usize) else { return false };
             if *bound != 0 && n > *bound as usize { return false; }
-            // Every element takes a byte at least, but a void one: a count
-            // the body cannot hold is refused before it is walked.
-            if n > b.len() || (**e == Type::Void && n > 0) { return false; }
+            // Every element takes a byte at least, but one of no bytes: a
+            // count the body cannot hold is refused before it is walked.
+            if n > b.len() || (n > 0 && takes_no_bytes(e)) { return false; }
             *at = start + 4;
-            (0..n).all(|_| check_value(e, b, at, level + 1))
+            (0..n).all(|_| check_value(e, b, at, level + 1, steps))
         }
-        Type::Struct(_, members) => members.iter().all(|(_, m)| check_value(m, b, at, level + 1)),
+        Type::Struct(_, members) => members.iter().all(|(_, m)| check_value(m, b, at, level + 1, steps)),
         _ => false,
     }
 }
@@ -330,5 +349,36 @@ mod tests {
         assert!(!check(&Type::Long, &[0; 5]), "left over");
         assert!(check(&Type::Void, &[]));
         assert!(!check(&Type::Sequence(Box::new(Type::Void), 0), &3u32.to_le_bytes()), "void elements");
+    }
+
+    /// A body as large as a message may be, whose elements take no bytes
+    /// or many checks each, is refused quickly (review finding 8a).
+    #[test]
+    fn large_bodies_of_empty_or_wide_values_are_refused_quickly() {
+        let empty = Type::Struct("E".into(), vec![]);
+        let started = std::time::Instant::now();
+        // seq<seq<struct{}>>: 16383 inner sequences each claiming 65535 elements.
+        let t = Type::Sequence(Box::new(Type::Sequence(Box::new(empty.clone()), 0)), 0);
+        let mut w = CdrWriter::default();
+        let inner = (MAX_BODY - 4) / 4;
+        w.u32(inner as u32);
+        for _ in 0..inner { w.u32(0xFFFF); }
+        assert!(w.bytes.len() <= MAX_BODY);
+        assert!(!check(&t, &w.bytes), "elements of no bytes");
+        // A struct of an octet and 1000 empty structs, 65000 times: one
+        // byte each, a thousand checks each.
+        let mut members = vec![("o".to_string(), Type::Octet)];
+        members.extend((0..1000).map(|i| (format!("e{i}"), empty.clone())));
+        let wide = Type::Sequence(Box::new(Type::Struct("W".into(), members)), 0);
+        let mut w = CdrWriter::default();
+        w.u32(65000);
+        w.bytes.resize(4 + 65000, 0);
+        assert!(!check(&wide, &w.bytes), "past the step budget");
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "checked in {:?}", started.elapsed());
+        // A full body of plain values still passes.
+        let mut w = CdrWriter::default();
+        w.u32((MAX_BODY - 4) as u32);
+        w.bytes.resize(MAX_BODY, 0);
+        assert!(check(&Type::Sequence(Box::new(Type::Octet), 0), &w.bytes));
     }
 }

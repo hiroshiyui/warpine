@@ -270,10 +270,14 @@ impl super::Loader {
     /// the pointer lock is held, so updates arrive in order.
     fn update_host_pointer(&self, mgr: &mut PointerManager) {
         let Some(shape) = mgr.take_update() else { return };
-        let wm = self.shared.window_mgr.lock_or_recover();
+        let mut wm = self.shared.window_mgr.lock_or_recover();
         // A lazy drag keeps its own pointer while it runs (ADR-0045
         // addendum).
-        let shape = if shape.is_some() && wm.drag.lazy.is_some() { Some(super::pm_lazydrag::lazy_pointer()) } else { shape };
+        let shape = if shape.is_some() && wm.drag.lazy.is_some() {
+            // Shown again when the drag ends (pm_lazydrag.rs).
+            wm.drag.lazy_restore = shape;
+            Some(super::pm_lazydrag::lazy_pointer())
+        } else { shape };
         if let Some(tx) = &wm.gui_tx {
             let _ = tx.send(GUIMessage::SetPointer(shape));
         }

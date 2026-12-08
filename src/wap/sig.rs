@@ -54,6 +54,15 @@ pub fn digest<'a>(entries: impl IntoIterator<Item = (&'a str, &'a [u8])>) -> [u8
 
 /// [`digest`] from each entry's name and the SHA-256 of its contents.
 fn digest_of_hashes<'a>(entries: impl IntoIterator<Item = (&'a str, [u8; 32])>) -> [u8; 32] {
+    // Accepted limit (code review 2026-12-08): a folder entry (`X/`) is not
+    // signed. Anyone can add or remove one in a signed package without
+    // breaking its signature. The only effect is an empty folder that
+    // appears in, or disappears from, the mounted package. It cannot hide
+    // or replace a signed file: `Archive::parse` refuses a folder named as a
+    // file (`X` and `X/`), and a file used as another entry's folder. Nor is
+    // anything outside the names and contents signed: an entry's times,
+    // modes, comments and extra fields, the archive's comment and the
+    // entries' order. Warpine reads none of these as part of a package.
     let mut list: Vec<(&str, [u8; 32])> = entries.into_iter()
         .filter(|(name, _)| !name.ends_with('/') && zip::fold(name) != SIGNATURE_NAME)
         .collect();

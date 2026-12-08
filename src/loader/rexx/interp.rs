@@ -1369,12 +1369,27 @@ impl Interp<'_> {
                     UnOp::Plus => Ok(self.format_num(&self.number(&v)?.round(self.settings.digits))),
                 }
             }
-            Expr::Binary(op, a, b) => {
+            Expr::Binary(..) => {
+                // Operators of one level go left to right, which makes a
+                // tree that leans left: its left spine is walked in a loop,
+                // so a long chain (`1+1+...`) takes no host stack per term.
                 // Logical operators still evaluate both sides (REXX has no
                 // short circuit).
-                let a = self.eval(a, prog)?;
-                let b = self.eval(b, prog)?;
-                self.binary(*op, &a, &b)
+                let mut spine = Vec::new();
+                let mut leftmost = e;
+                while let Expr::Binary(_, a, _) = leftmost {
+                    spine.push(leftmost);
+                    leftmost = a;
+                }
+                let mut v = self.eval(leftmost, prog)?;
+                for (i, node) in spine.iter().rev().enumerate() {
+                    let Expr::Binary(op, _, b) = node else { unreachable!("only binary nodes are on the spine") };
+                    let right = self.eval(b, prog)?;
+                    v = self.binary(*op, &v, &right)?;
+                    // `eval` traces the outermost node itself.
+                    if i + 1 < spine.len() && self.settings.trace == b'I' { self.trace_intermediate(node, &v); }
+                }
+                Ok(v)
             }
         }
     }

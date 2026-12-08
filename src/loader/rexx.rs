@@ -208,6 +208,23 @@ mod tests {
         assert_eq!(say("say 999999999 + 1"), ["1.00000000E+9"]);
     }
 
+    /// A clause of 300,000 terms ends with error 11 instead of overflowing
+    /// the host stack; a long chain within the bound, in a routine that
+    /// recurses 90 times, evaluates on the interpreter's stack, traced
+    /// under TRACE I as before (review finding 8b).
+    #[test]
+    fn very_long_expressions_end_with_error_11() {
+        let huge = format!("x = {}", vec!["1"; 300_000].join("+"));
+        assert_eq!(error(&huge).0, 11);
+        let chain = vec!["1"; 900].join("+");
+        let src = format!("say f(90)\nexit\nf: procedure; arg n; if n = 0 then return 0; return f(n - 1) + {chain} - 900 + 1");
+        assert_eq!(say(&src), ["90"]);
+        let mut h = TestHost::default();
+        run_with(&mut h, "trace i; x = 1 + 2 + 3", "").unwrap();
+        let markers: Vec<&str> = h.out.iter().filter_map(|l| l.split_whitespace().find(|w| w.starts_with('>'))).collect();
+        assert_eq!(markers, [">L>", ">L>", ">O>", ">L>", ">O>", ">>>"], "{:?}", h.out);
+    }
+
     #[test]
     fn control_structures() {
         assert_eq!(say("do i = 1 to 3; say i; end"), ["1", "2", "3"]);

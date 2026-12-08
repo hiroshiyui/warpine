@@ -6,15 +6,32 @@
 //!
 //! - **Names.** A process that creates a named queue records it in the
 //!   session table `queues` (lines `<host pid> <start time> <OS/2 pid>
-//!   <name>`, beside the session records, ADR-0090); a name a live process
-//!   holds is `ERROR_QUE_DUPLICATE` for the others. `DosOpenQueue` finds a
-//!   name there when the process has no queue of that name itself.
+//!   <package> <name>`, beside the session records, ADR-0090); a name a
+//!   live process holds is `ERROR_QUE_DUPLICATE` for the others. A full
+//!   table, or a process holding `MAX_QUEUES_PER_OWNER` names already, is
+//!   `ERROR_QUE_NO_MEMORY`: a live process's name is never pushed out (code
+//!   review 2026-12-08: a package could evict a server's name and take
+//!   it). `DosOpenQueue` finds a name there when the process has no queue
+//!   of that name itself.
+//! - **Packages.** A package's process (and what it starts) opens only
+//!   queues of its own package's processes, as its messages reach no other
+//!   program's windows (`DesktopLink::confine`): `<package>` is its ID, `-`
+//!   outside packages.
 //! - **The owner's socket.** The first named queue starts a listener on
 //!   `queue-<host pid>.sock` in the session's pipe directory. A writer
 //!   connects, checks that the socket's peer is the recorded owner
 //!   (`SO_PEERCRED`), and sends records; the owner learns the writer's host
 //!   process the same way and gives `REQUESTDATA.pid` its OS/2 id from the
 //!   session records, so a writer cannot pass for another process.
+//!   An owner serves at most `MAX_WRITERS` connections,
+//!   `MAX_CONNECTIONS_PER_WRITER` of them from one process, and closes one
+//!   idle for `WRITER_IDLE` (code review 2026-12-08: idle writers held
+//!   every serving thread); the writer connects again when it next asks.
+//! - **Once.** A request whose answer did not come in time is not sent
+//!   again (the owner may have taken it): only a connection the owner had
+//!   closed before it read the request is made again. A writer waits for
+//!   the answer in steps that look for its thread's end (`DosKillThread`,
+//!   the process ending).
 //! - **What travels.** Only an element's record (event code, address,
 //!   length, priority): its data is the writer's memory, given to the owner
 //!   as OS/2 programs do (`DosGiveSharedMem`, the session's shared arena,
@@ -27,7 +44,7 @@ use std::io::{Read, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -45,10 +62,25 @@ pub const MAX_TABLE_QUEUES: usize = 1024;
 const MAX_TABLE_BYTES: usize = MAX_TABLE_QUEUES * (MAX_QUEUE_NAME + 48);
 /// The longest queue name (Warpine's bound; OS/2 names are paths).
 pub const MAX_QUEUE_NAME: usize = 260;
+/// Most named queues one process records (Warpine's bound).
+pub const MAX_QUEUES_PER_OWNER: usize = 64;
 /// Most writers one owner serves at once.
 const MAX_WRITERS: usize = 64;
+/// Most of them from one writer process.
+const MAX_CONNECTIONS_PER_WRITER: usize = 8;
+/// An owner closes a writer's connection idle this long.
+const WRITER_IDLE: Duration = Duration::from_secs(30);
 /// How long a writer waits for the owner's answer.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(5);
+/// A writer waiting for the answer looks for its thread's end this often.
+const REPLY_POLL: Duration = Duration::from_millis(100);
+/// A reply: its length (2 bytes), the return code and the value.
+const REPLY_FRAME: usize = 2 + 8;
+/// The `<package>` of a process outside packages.
+const NO_PACKAGE: &str = "-";
+/// The `<package>` of a confined process whose package cannot be told:
+/// it reaches no other process's queue.
+const UNKNOWN_PACKAGE: &str = "?";
 
 /// A request's kind.
 const OP_WRITE: u8 = 1;
@@ -56,12 +88,14 @@ const OP_QUERY: u8 = 2;
 /// A request's fixed part: op, event, length, address, priority, name length.
 const REQUEST_HEAD: usize = 1 + 4 * 4 + 2;
 
-/// A named queue in the session table: its owner's host process and OS/2
-/// id, and its name (canonical: upper case).
+/// A named queue in the session table: its owner's host process, OS/2
+/// id and package (`NO_PACKAGE` outside packages), and its name
+/// (canonical: upper case).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
     pub owner: Identity,
     pub os2pid: u32,
+    pub package: String,
     pub name: String,
 }
 
@@ -69,19 +103,64 @@ pub struct Named {
 /// `MAX_TABLE_QUEUES`): it is a file other processes write.
 pub fn parse_table(bytes: &[u8]) -> Vec<Named> {
     String::from_utf8_lossy(bytes).lines().filter_map(|l| {
-        let mut f = l.splitn(4, ' ');
+        let mut f = l.splitn(5, ' ');
         let pid = f.next()?.parse().ok()?;
         let start = f.next()?.parse().ok()?;
         let os2pid = f.next()?.parse().ok()?;
+        let package = f.next().filter(|p| !p.is_empty())?.to_string();
         let name = f.next()?;
-        valid_name(name).then(|| Named { owner: Identity { pid, start }, os2pid, name: name.to_string() })
+        valid_name(name).then(|| Named { owner: Identity { pid, start }, os2pid, package, name: name.to_string() })
     }).take(MAX_TABLE_QUEUES).collect()
 }
 
 /// The table holding `entries`.
 pub fn format_table(entries: &[Named]) -> Vec<u8> {
-    entries.iter().map(|e| format!("{} {} {} {}\n", e.owner.pid, e.owner.start, e.os2pid, e.name))
+    entries.iter().map(|e| format!("{} {} {} {} {}\n", e.owner.pid, e.owner.start, e.os2pid, e.package, e.name))
         .collect::<String>().into_bytes()
+}
+
+/// This process's `<package>` in the table: its package's ID, or
+/// `NO_PACKAGE` outside packages.
+fn own_package() -> String {
+    package_tag(super::inherit::confining_package().as_deref())
+}
+
+/// The `<package>` of a process confined to `package` (`None`: not
+/// confined; `Some("")`: a package that cannot be told).
+fn package_tag(package: Option<&str>) -> String {
+    match package {
+        None => NO_PACKAGE.into(),
+        Some("") => UNKNOWN_PACKAGE.into(),
+        Some(id) => id.into(),
+    }
+}
+
+/// Whether a process of `writer` (its `<package>`) may open a queue of an
+/// owner of `owner`: a process outside packages any; a package's process
+/// only its own package's (code review 2026-12-08, the rule its window
+/// messages follow, `DesktopLink::confine`).
+pub fn may_reach(writer: &str, owner: &str) -> bool {
+    writer == NO_PACKAGE || (writer != UNKNOWN_PACKAGE && writer == owner)
+}
+
+/// Add `new` to the live `entries` of the table: `ERROR_QUE_DUPLICATE`
+/// when another process holds the name, `ERROR_QUE_NO_MEMORY` when the
+/// table is full or its owner holds `MAX_QUEUES_PER_OWNER` names already.
+/// No live process's line is ever pushed out (the dead ones are gone from
+/// `entries` already).
+pub fn add_named(entries: &mut Vec<Named>, new: Named) -> Result<(), u32> {
+    if entries.iter().any(|e| e.name.eq_ignore_ascii_case(&new.name) && e.owner != new.owner) {
+        return Err(ERROR_QUE_DUPLICATE);
+    }
+    // The owner's own stale line of that name (a close that was not
+    // recorded) gives way.
+    entries.retain(|e| !(e.owner == new.owner && e.name.eq_ignore_ascii_case(&new.name)));
+    if entries.len() >= MAX_TABLE_QUEUES
+        || entries.iter().filter(|e| e.owner == new.owner).count() >= MAX_QUEUES_PER_OWNER {
+        return Err(ERROR_QUE_NO_MEMORY);
+    }
+    entries.push(new);
+    Ok(())
 }
 
 /// Whether `name` can be recorded: a queue name, one line, not too long.
@@ -139,10 +218,66 @@ impl Request {
     }
 }
 
-/// Send one frame (its length first) on `s`.
+/// Send one frame (its length first) on `s`, in one write.
 fn send_frame(s: &mut UnixStream, data: &[u8]) -> std::io::Result<()> {
-    s.write_all(&(data.len() as u16).to_le_bytes())?;
-    s.write_all(data)
+    let mut frame = Vec::with_capacity(2 + data.len());
+    frame.extend_from_slice(&(data.len() as u16).to_le_bytes());
+    frame.extend_from_slice(data);
+    s.write_all(&frame)
+}
+
+/// Whether connection `s`, idle between requests, was closed by the owner
+/// (or holds bytes nobody asked for): it is not used again.
+fn stale(s: &UnixStream) -> bool {
+    let mut p = libc::pollfd { fd: s.as_raw_fd(), events: libc::POLLIN | libc::POLLRDHUP, revents: 0 };
+    // SAFETY: `p` is one valid pollfd for the duration of the call; no wait.
+    let n = unsafe { libc::poll(&mut p, 1, 0) };
+    n != 0
+}
+
+/// How one request on a connection failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Failed {
+    /// The owner had closed the connection before it took the request:
+    /// it may be sent again on a new one.
+    Closed,
+    /// No answer in time, or a broken answer: the owner may have taken it.
+    NoAnswer,
+    /// The calling thread was killed or the process ends.
+    Stopped,
+}
+
+/// Send `frame` on `s` and read the owner's answer (code, value), waiting
+/// at most `timeout` in steps of `REPLY_POLL` that look at `stop`.
+fn exchange(s: &mut UnixStream, frame: &[u8], timeout: Duration, stop: &dyn Fn() -> bool)
+    -> Result<(u32, u32), Failed> {
+    use std::io::ErrorKind;
+    let closed = |e: &std::io::Error| matches!(e.kind(), ErrorKind::BrokenPipe | ErrorKind::ConnectionReset
+                                                     | ErrorKind::ConnectionAborted | ErrorKind::NotConnected);
+    let _ = s.set_write_timeout(Some(timeout));
+    if let Err(e) = send_frame(s, frame) {
+        return Err(if closed(&e) { Failed::Closed } else { Failed::NoAnswer });
+    }
+    let _ = s.set_read_timeout(Some(REPLY_POLL));
+    let deadline = std::time::Instant::now() + timeout;
+    let mut reply = [0u8; REPLY_FRAME];
+    let mut got = 0;
+    while got < REPLY_FRAME {
+        match s.read(&mut reply[got..]) {
+            // Closed with nothing answered: the owner had let the
+            // connection go (idle) and dropped the request unread.
+            Ok(0) => return Err(if got == 0 { Failed::Closed } else { Failed::NoAnswer }),
+            Ok(n) => got += n,
+            Err(e) if matches!(e.kind(), ErrorKind::WouldBlock | ErrorKind::TimedOut | ErrorKind::Interrupted) => {
+                if stop() { return Err(Failed::Stopped); }
+                if std::time::Instant::now() >= deadline { return Err(Failed::NoAnswer); }
+            }
+            Err(e) => return Err(if got == 0 && closed(&e) { Failed::Closed } else { Failed::NoAnswer }),
+        }
+    }
+    if u16::from_le_bytes([reply[0], reply[1]]) != 8 { return Err(Failed::NoAnswer); }
+    let word = |i: usize| u32::from_le_bytes([reply[i], reply[i + 1], reply[i + 2], reply[i + 3]]);
+    Ok((word(2), word(6)))
 }
 
 /// Read one frame of at most `max` bytes from `s`.
@@ -162,11 +297,13 @@ pub struct RemoteQueue {
     pub named: Named,
     socket: PathBuf,
     conn: Mutex<Option<UnixStream>>,
+    /// How long a request waits for the owner's answer.
+    reply_timeout: Duration,
 }
 
 impl RemoteQueue {
     pub fn new(named: Named, socket: PathBuf) -> RemoteQueue {
-        RemoteQueue { named, socket, conn: Mutex::new(None) }
+        RemoteQueue { named, socket, conn: Mutex::new(None), reply_timeout: REPLY_TIMEOUT }
     }
 
     /// A connection to the owner, checked to be the recorded process.
@@ -176,21 +313,31 @@ impl RemoteQueue {
             log::warn!("SECURITY: the socket of queue {} is not its owner's", self.named.name);
             return Err(ERROR_QUE_INVALID_HANDLE);
         }
-        let _ = s.set_read_timeout(Some(REPLY_TIMEOUT));
         Ok(s)
     }
 
-    /// Ask the owner `req`: its return code and value. A connection that
-    /// broke is made again once.
-    pub fn ask(&self, req: &Request) -> Result<(u32, u32), u32> {
+    /// Ask the owner `req`: its return code and value. Sent once: only a
+    /// connection the owner had closed before reading it (an idle one it
+    /// let go) is made again, never one whose answer is late, as the owner
+    /// may have taken the request (code review 2026-12-08: an element put
+    /// in twice). `stop` ends the wait (`ERROR_INTERRUPT`): the thread was
+    /// killed or the process ends.
+    pub fn ask(&self, req: &Request, stop: &dyn Fn() -> bool) -> Result<(u32, u32), u32> {
         let mut conn = self.conn.lock_or_recover();
+        let frame = req.encode();
         for _ in 0..2 {
-            let mut s = match conn.take() { Some(s) => s, None => self.connect()? };
-            let reply = send_frame(&mut s, &req.encode()).and_then(|()| recv_frame(&mut s, 8));
-            if let Ok(r) = reply && r.len() == 8 {
-                *conn = Some(s);
-                return Ok((u32::from_le_bytes(r[..4].try_into().unwrap()),
-                           u32::from_le_bytes(r[4..].try_into().unwrap())));
+            let mut s = match conn.take() {
+                Some(s) if !stale(&s) => s,
+                _ => self.connect()?,
+            };
+            match exchange(&mut s, &frame, self.reply_timeout, stop) {
+                Ok(answer) => {
+                    *conn = Some(s);
+                    return Ok(answer);
+                }
+                Err(Failed::Closed) => continue,
+                Err(Failed::Stopped) => return Err(ERROR_INTERRUPT),
+                Err(Failed::NoAnswer) => return Err(ERROR_QUE_INVALID_HANDLE),
             }
         }
         Err(ERROR_QUE_INVALID_HANDLE)
@@ -215,13 +362,18 @@ pub fn insert_into(shared: &SharedState, name: &str, mut entry: QueueEntry) -> u
     NO_ERROR
 }
 
-/// Answer one writer on `s` until it goes: its records go into this
-/// process's queues with its OS/2 id as `REQUESTDATA.pid`.
-fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream) {
-    let writer = peer_pid(&s).and_then(|pid| {
+/// Answer one writer, host process `peer`, on `s` until it goes or stays
+/// idle for `idle`: its records go into this process's queues with its
+/// OS/2 id as `REQUESTDATA.pid`.
+fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Duration) {
+    // An idle writer gives its serving thread back; an answer it does not
+    // read holds this one no longer than a writer waits for it.
+    let _ = s.set_read_timeout(Some(idle));
+    let _ = s.set_write_timeout(Some(REPLY_TIMEOUT));
+    let writer = {
         let slots = shared.thread_slots.lock_or_recover();
-        slots.session()?.tables().ok()?.os2_of_host(pid).ok().flatten()
-    });
+        slots.session().and_then(|t| t.tables().ok()).and_then(|t| t.os2_of_host(peer).ok().flatten())
+    };
     while let Ok(frame) = recv_frame(&mut s, REQUEST_HEAD + MAX_QUEUE_NAME) {
         let (rc, value) = match (Request::decode(&frame), writer) {
             (None, _) => break,
@@ -245,23 +397,67 @@ fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream) {
     }
 }
 
+/// How many connections an owner serves.
+#[derive(Debug, Clone, Copy)]
+struct Limits {
+    /// At once, from all writers.
+    total: usize,
+    /// At once, from one writer process.
+    per_writer: usize,
+    /// How long a connection may stay idle.
+    idle: Duration,
+}
+
+const LIMITS: Limits = Limits { total: MAX_WRITERS, per_writer: MAX_CONNECTIONS_PER_WRITER, idle: WRITER_IDLE };
+
+/// The connections an owner serves, by writer process.
+#[derive(Debug, Default)]
+struct Serving(HashMap<u32, usize>);
+
+impl Serving {
+    /// Take a place for a connection of writer `peer`, within `limits`.
+    fn take(&mut self, peer: u32, limits: Limits) -> bool {
+        let total: usize = self.0.values().sum();
+        let mine = self.0.get(&peer).copied().unwrap_or(0);
+        if total >= limits.total || mine >= limits.per_writer { return false; }
+        self.0.insert(peer, mine + 1);
+        true
+    }
+
+    /// Give back a place of writer `peer`.
+    fn give(&mut self, peer: u32) {
+        if let Some(n) = self.0.get_mut(&peer) {
+            *n = n.saturating_sub(1);
+            if *n == 0 { self.0.remove(&peer); }
+        }
+    }
+}
+
 /// Start this process's queue listener at `path` (once): a thread taking
-/// writers, each served on a thread of its own (at most `MAX_WRITERS`).
+/// writers, each served on a thread of its own (at most `MAX_WRITERS`,
+/// `MAX_CONNECTIONS_PER_WRITER` of one process, each until idle for
+/// `WRITER_IDLE`).
 pub fn start_listener(shared: &Arc<SharedState>, path: PathBuf) -> std::io::Result<()> {
+    start_listener_with(shared, path, LIMITS)
+}
+
+fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits) -> std::io::Result<()> {
     let _ = std::fs::remove_file(&path);
     let listener = UnixListener::bind(&path)?;
     let shared = Arc::clone(shared);
-    let serving = Arc::new(AtomicUsize::new(0));
+    let serving = Arc::new(Mutex::new(Serving::default()));
     std::thread::Builder::new().name("os2-queues".into()).spawn(move || {
         for s in listener.incoming().flatten() {
-            if serving.load(Ordering::Acquire) >= MAX_WRITERS { continue; }
-            serving.fetch_add(1, Ordering::AcqRel);
-            let (shared, count) = (Arc::clone(&shared), Arc::clone(&serving));
+            // Refused connections are closed at once: their writer finds
+            // the queue's handle invalid.
+            let Some(peer) = peer_pid(&s) else { continue };
+            if !serving.lock_or_recover().take(peer, limits) { continue; }
+            let (shared, places) = (Arc::clone(&shared), Arc::clone(&serving));
             let started = std::thread::Builder::new().name("os2-queue-writer".into()).spawn(move || {
-                serve_writer(shared, s);
-                count.fetch_sub(1, Ordering::AcqRel);
+                serve_writer(shared, s, peer, limits.idle);
+                places.lock_or_recover().give(peer);
             });
-            if started.is_err() { serving.fetch_sub(1, Ordering::AcqRel); }
+            if started.is_err() { serving.lock_or_recover().give(peer); }
         }
     })?;
     Ok(())
@@ -283,11 +479,8 @@ impl super::Loader {
             let mut entries: Vec<Named> = t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok().flatten()
                 .map(|b| parse_table(&b)).unwrap_or_default().into_iter()
                 .filter(|e| t.is_alive(e.owner)).collect();
-            if entries.iter().any(|e| e.name.eq_ignore_ascii_case(name) && e.owner != me) {
-                return Err(ERROR_QUE_DUPLICATE);
-            }
-            if entries.len() >= MAX_TABLE_QUEUES { entries.remove(0); }
-            entries.push(Named { owner: me, os2pid: session.os2pid(), name: name.to_string() });
+            let new = Named { owner: me, os2pid: session.os2pid(), package: own_package(), name: name.to_string() };
+            add_named(&mut entries, new)?;
             if let Err(e) = t.write(QUEUE_TABLE, &format_table(&entries)) {
                 log::debug!("queue {name} not recorded for other processes: {e}");
                 return Ok(());
@@ -316,7 +509,9 @@ impl super::Loader {
     }
 
     /// Queue `name` of another live process of the session, opened through
-    /// its owner's socket; `None` when there is none.
+    /// its owner's socket; `None` when there is none, or when this process
+    /// may not reach it (`may_reach`: a package's process, a queue outside
+    /// its package).
     pub(crate) fn find_remote_queue(&self, name: &str) -> Option<RemoteQueue> {
         let dir = self.shared.npipes.lock_or_recover().session_dir()?;
         let slots = self.shared.thread_slots.lock_or_recover();
@@ -324,35 +519,121 @@ impl super::Loader {
         let me = t.me();
         let named = parse_table(&t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok()??).into_iter()
             .find(|e| e.name.eq_ignore_ascii_case(name) && e.owner != me && t.is_alive(e.owner))?;
+        if !may_reach(&own_package(), &named.package) {
+            log::debug!("queue {name}: outside this package, not opened");
+            return None;
+        }
         let socket = socket_path(&dir, named.owner.pid);
         Some(RemoteQueue::new(named, socket))
     }
 }
 
 /// Ask another process's queue `q` to take an element: the owner's code.
-pub fn write_remote(q: &RemoteQueue, event: u32, len: u32, addr: u32, priority: u32) -> u32 {
+/// `stop`: the calling thread was killed or the process ends.
+pub fn write_remote(q: &RemoteQueue, event: u32, len: u32, addr: u32, priority: u32, stop: &dyn Fn() -> bool) -> u32 {
     let req = Request { op: OP_WRITE, event, len, addr, priority, name: q.named.name.clone() };
-    q.ask(&req).map_or_else(|e| e, |(rc, _)| rc)
+    q.ask(&req, stop).map_or_else(|e| e, |(rc, _)| rc)
 }
 
 /// How many elements another process's queue `q` holds.
-pub fn query_remote(q: &RemoteQueue) -> Result<u32, u32> {
+pub fn query_remote(q: &RemoteQueue, stop: &dyn Fn() -> bool) -> Result<u32, u32> {
     let req = Request { op: OP_QUERY, event: 0, len: 0, addr: 0, priority: 0, name: q.named.name.clone() };
-    match q.ask(&req)? {
+    match q.ask(&req, stop)? {
         (NO_ERROR, n) => Ok(n),
         (rc, _) => Err(rc),
     }
 }
 
 #[cfg(test)]
+impl RemoteQueue {
+    /// The same queue, its answers awaited `timeout` at most.
+    fn with_reply_timeout(mut self, timeout: Duration) -> RemoteQueue {
+        self.reply_timeout = timeout;
+        self
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::session_threads::{proc_start_time, SessionDir, ThreadSession, ThreadSlots};
+
+    const NEVER: &dyn Fn() -> bool = &|| false;
+
+    fn named(pid: u32, name: &str) -> Named {
+        Named { owner: Identity { pid, start: 1 }, os2pid: pid, package: NO_PACKAGE.into(), name: name.into() }
+    }
+
+    /// A mock loader that is this process (OS/2 id 42) of a session in
+    /// `dir`, owning queue `\QUEUES\T`, and this process's identity.
+    fn owner_in(dir: &Path) -> (super::super::Loader, Identity) {
+        let l = super::super::Loader::new_mock();
+        let me = Identity { pid: std::process::id(), start: proc_start_time(std::process::id()).unwrap() };
+        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, me, Arc::new(proc_start_time))
+            .with_os2pid(42);
+        s.join(None).unwrap();
+        *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));
+        l.shared.queue_mgr.lock_or_recover().create_named("\\QUEUES\\T", QUE_FIFO).unwrap();
+        (l, me)
+    }
+
+    fn count(l: &super::super::Loader) -> usize {
+        let qm = l.shared.queue_mgr.lock_or_recover();
+        let q = qm.get(qm.find_by_name("\\QUEUES\\T").unwrap()).unwrap();
+        q.lock_or_recover().items.len()
+    }
 
     #[test]
     fn the_table_reads_what_it_writes_and_skips_the_rest() {
-        let e = vec![Named { owner: Identity { pid: 1, start: 2 }, os2pid: 3, name: "\\QUEUES\\A B".into() }];
+        let e = vec![Named { owner: Identity { pid: 1, start: 2 }, os2pid: 3, package: "org.example.a".into(), name: "\\QUEUES\\A B".into() },
+                     named(4, "\\QUEUES\\C")];
         assert_eq!(parse_table(&format_table(&e)), e);
-        assert!(parse_table(b"1 2 3 NOPREFIX\n1 2 x \\QUEUES\\A\n1 2 3\n").is_empty());
+        assert!(parse_table(b"1 2 3 - NOPREFIX\n1 2 x - \\QUEUES\\A\n1 2 3\n1 2 3 \\QUEUES\\A\n").is_empty());
+    }
+
+    /// Code review 2026-12-08: a full table refuses a new name instead of
+    /// pushing out a live process's (a package could take a server's name
+    /// that way), one process records at most `MAX_QUEUES_PER_OWNER`, and
+    /// a name another process holds stays its own.
+    #[test]
+    fn a_full_table_refuses_new_names_and_keeps_the_old() {
+        let mut full: Vec<Named> = (0..MAX_TABLE_QUEUES as u32).map(|i| named(1000 + i / 16, &format!("\\QUEUES\\Q{i}"))).collect();
+        let before = full.clone();
+        assert_eq!(add_named(&mut full, named(7, "\\QUEUES\\NEW")), Err(ERROR_QUE_NO_MEMORY));
+        assert_eq!(full, before, "nobody's name pushed out");
+        assert_eq!(add_named(&mut full, named(1000, "\\QUEUES\\Q0")), Ok(()), "its own stale line, replaced");
+        assert_eq!(full.len(), MAX_TABLE_QUEUES);
+        // A dead owner's lines are gone before (`is_alive`): room again.
+        full.retain(|e| e.owner.pid != 1000);
+        assert_eq!(add_named(&mut full, named(7, "\\QUEUES\\NEW")), Ok(()));
+        assert_eq!(add_named(&mut full, named(8, "\\QUEUES\\new")), Err(ERROR_QUE_DUPLICATE), "another's name");
+
+        let mut one: Vec<Named> = Vec::new();
+        for i in 0..MAX_QUEUES_PER_OWNER {
+            assert_eq!(add_named(&mut one, named(9, &format!("\\QUEUES\\P{i}"))), Ok(()));
+        }
+        assert_eq!(add_named(&mut one, named(9, "\\QUEUES\\MORE")), Err(ERROR_QUE_NO_MEMORY), "the owner's limit");
+        assert_eq!(add_named(&mut one, named(10, "\\QUEUES\\MORE")), Ok(()), "another owner's first");
+        // Its own stale line of the same name gives way, not doubled.
+        assert_eq!(add_named(&mut one, named(10, "\\QUEUES\\MORE")), Ok(()));
+        assert_eq!(one.iter().filter(|e| e.name == "\\QUEUES\\MORE").count(), 1);
+    }
+
+    /// Code review 2026-12-08: a package's process opens only queues of
+    /// its own package's processes, as its messages reach no other
+    /// program's windows; programs outside packages open any.
+    #[test]
+    fn a_package_reaches_only_its_own_packages_queues() {
+        assert_eq!(package_tag(None), NO_PACKAGE);
+        assert_eq!(package_tag(Some("")), UNKNOWN_PACKAGE);
+        assert_eq!(package_tag(Some("org.example.a")), "org.example.a");
+        assert!(may_reach(NO_PACKAGE, NO_PACKAGE));
+        assert!(may_reach(NO_PACKAGE, "org.example.a"), "a program outside packages reaches a package's");
+        assert!(may_reach("org.example.a", "org.example.a"));
+        assert!(!may_reach("org.example.a", NO_PACKAGE), "not a program outside packages");
+        assert!(!may_reach("org.example.a", "org.example.b"), "not another package's");
+        assert!(!may_reach(UNKNOWN_PACKAGE, UNKNOWN_PACKAGE), "an unknown package reaches none");
+        assert_eq!(own_package(), NO_PACKAGE, "the test process is no package's");
     }
 
     #[test]
@@ -373,30 +654,110 @@ mod tests {
     /// whose peer is not the recorded owner.
     #[test]
     fn a_writer_reaches_the_owners_queue_through_its_socket() {
-        use super::super::session_threads::{proc_start_time, SessionDir, ThreadSession, ThreadSlots};
         let dir = tempfile::tempdir().unwrap();
-        let l = super::super::Loader::new_mock();
-        let me = Identity { pid: std::process::id(), start: proc_start_time(std::process::id()).unwrap() };
-        let mut s = ThreadSession::new(SessionDir::at(dir.path().join("s")), 64, me, Arc::new(proc_start_time))
-            .with_os2pid(42);
-        s.join(None).unwrap();
-        *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));
-        l.shared.queue_mgr.lock_or_recover().create_named("\\QUEUES\\T", QUE_FIFO).unwrap();
+        let (l, me) = owner_in(dir.path());
         let path = socket_path(dir.path(), me.pid);
         start_listener(&l.shared, path.clone()).unwrap();
-        let named = Named { owner: me, os2pid: 42, name: "\\QUEUES\\T".into() };
+        let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
         let remote = RemoteQueue::new(named.clone(), path.clone());
         let write = Request { op: OP_WRITE, event: 5, len: 9, addr: 0x1234, priority: 0, name: named.name.clone() };
-        assert_eq!(remote.ask(&write), Ok((NO_ERROR, 0)));
-        assert_eq!(remote.ask(&Request { op: OP_QUERY, ..write.clone() }), Ok((NO_ERROR, 1)));
+        assert_eq!(remote.ask(&write, NEVER), Ok((NO_ERROR, 0)));
+        assert_eq!(remote.ask(&Request { op: OP_QUERY, ..write.clone() }, NEVER), Ok((NO_ERROR, 1)));
         let qm = l.shared.queue_mgr.lock_or_recover();
         let q = qm.get(qm.find_by_name("\\QUEUES\\T").unwrap()).unwrap();
         let e = q.lock_or_recover().items[0].clone();
         assert_eq!((e.event, e.len, e.addr, e.pid), (5, 9, 0x1234, 42), "REQUESTDATA.pid: the writer's OS/2 id");
         drop(qm);
-        assert_eq!(remote.ask(&Request { name: "\\QUEUES\\NONE".into(), ..write.clone() }), Ok((ERROR_QUE_NAME_NOT_EXIST, 0)));
+        assert_eq!(remote.ask(&Request { name: "\\QUEUES\\NONE".into(), ..write.clone() }, NEVER), Ok((ERROR_QUE_NAME_NOT_EXIST, 0)));
         // A socket whose peer is another process: refused by the writer.
-        let impostor = RemoteQueue::new(Named { owner: Identity { pid: 1, start: 0 }, ..named }, path);
-        assert_eq!(impostor.ask(&write), Err(ERROR_QUE_INVALID_HANDLE));
+        let impostor = RemoteQueue::new(Named { owner: Identity { pid: 1, start: 0 }, ..named.clone() }, path.clone());
+        assert_eq!(impostor.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
+        // The owner gone (its socket with it): the handle is invalid.
+        std::fs::remove_file(&path).unwrap();
+        let orphan = RemoteQueue::new(named, path);
+        assert_eq!(orphan.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
+    }
+
+    /// Code review 2026-12-08: idle writers no longer hold an owner's
+    /// serving threads. One writer process gets at most `per_writer`
+    /// connections; an idle one is closed after `idle`, its place free
+    /// again; and a writer whose connection the owner closed sends its next
+    /// request on a new one, put in once.
+    #[test]
+    fn idle_and_excess_writers_are_let_go() {
+        let dir = tempfile::tempdir().unwrap();
+        let (l, me) = owner_in(dir.path());
+        let path = socket_path(dir.path(), me.pid);
+        let idle = Duration::from_millis(300);
+        start_listener_with(&l.shared, path.clone(), Limits { total: 4, per_writer: 2, idle }).unwrap();
+        let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
+        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name.clone() };
+        // Two idle connections of this process take its places.
+        let held: Vec<UnixStream> = (0..2).map(|_| UnixStream::connect(&path).unwrap()).collect();
+        std::thread::sleep(Duration::from_millis(100));
+        let third = RemoteQueue::new(named.clone(), path.clone());
+        assert_eq!(third.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE), "no third place for one process");
+        assert_eq!(count(&l), 0);
+        // The owner closes them once idle.
+        for mut s in held {
+            let _ = s.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut b = [0u8; 1];
+            assert_eq!(s.read(&mut b).unwrap(), 0, "closed by the owner");
+        }
+        std::thread::sleep(Duration::from_millis(100));
+        assert_eq!(third.ask(&write, NEVER), Ok((NO_ERROR, 0)), "its places free again");
+        // Its connection goes idle and is closed; the next request goes on a
+        // new one, once.
+        std::thread::sleep(idle * 3);
+        assert_eq!(third.ask(&write, NEVER), Ok((NO_ERROR, 0)));
+        assert_eq!(count(&l), 2, "each element once");
+    }
+
+    /// Code review 2026-12-08: a request whose answer is late is not sent
+    /// again (the owner may have taken it: an element put in twice), and a
+    /// writer waiting for an answer stops when its thread ends.
+    #[test]
+    fn a_late_answer_is_not_asked_twice_and_a_wait_can_stop() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("slow.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let me = Identity { pid: std::process::id(), start: 0 };
+        // An owner that reads requests and never answers.
+        let seen = Arc::new(Mutex::new(Vec::<usize>::new()));
+        let log = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for (i, s) in listener.incoming().enumerate() {
+                let Ok(mut s) = s else { break };
+                let log = Arc::clone(&log);
+                std::thread::spawn(move || {
+                    while recv_frame(&mut s, 1024).is_ok() { log.lock_or_recover().push(i); }
+                });
+            }
+        });
+        let named = Named { owner: me, os2pid: 1, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
+        let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name.clone() };
+        let slow = RemoteQueue::new(named.clone(), path.clone()).with_reply_timeout(Duration::from_millis(300));
+        assert_eq!(slow.ask(&write, NEVER), Err(ERROR_QUE_INVALID_HANDLE));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(*seen.lock_or_recover(), [0], "sent once, on one connection");
+
+        let waiting = RemoteQueue::new(named, path).with_reply_timeout(Duration::from_secs(30));
+        let started = std::time::Instant::now();
+        assert_eq!(waiting.ask(&write, &|| started.elapsed() > Duration::from_millis(200)), Err(ERROR_INTERRUPT));
+        assert!(started.elapsed() < Duration::from_secs(5), "stopped, not timed out");
+    }
+
+    #[test]
+    fn writer_places_are_counted_per_process() {
+        let limits = Limits { total: 3, per_writer: 2, idle: WRITER_IDLE };
+        let mut s = Serving::default();
+        assert!(s.take(1, limits) && s.take(1, limits));
+        assert!(!s.take(1, limits), "its own limit");
+        assert!(s.take(2, limits));
+        assert!(!s.take(3, limits), "the owner's limit");
+        s.give(1);
+        assert!(s.take(3, limits));
+        s.give(9);
+        assert_eq!(s.0.values().sum::<usize>(), 3);
     }
 }

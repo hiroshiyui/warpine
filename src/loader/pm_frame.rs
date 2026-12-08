@@ -811,12 +811,15 @@ impl Loader {
     }
 
     /// `WinSetWindowPos` without the `WM_MINMAXFRAME` round trip: change
-    /// `hwnd` as `fl` says (geometry already bounded). Returns the state
+    /// `hwnd` as `fl` says. The geometry is bounded here, once for every
+    /// caller (`bound_window_geometry`; code review 2026-12-08: a profile's
+    /// `WinRestoreWindowPos` record overflowed `x + cx`). Returns the state
     /// change still to be made, with its target, for a frame that is
     /// minimized, maximized or restored.
     #[allow(clippy::too_many_arguments)]
     pub(super) fn set_window_pos(&self, hwnd: u32, hwnd_behind: u32, x: i32, y: i32, cx: i32, cy: i32, fl: u32)
                                  -> Option<(u32, WinRect)> {
+        let (x, y, cx, cy) = super::pm_win::bound_window_geometry(x, y, cx, cy);
         let mut wm = self.shared.window_mgr.lock_or_recover();
 
         // SWP_MINIMIZE / SWP_MAXIMIZE / SWP_RESTORE of a standard
@@ -923,8 +926,7 @@ impl Loader {
         };
         if !swps.iter().all(|s| self.pm_check_hwnd(tid, s.hwnd, false)) { return ApiResult::Normal(0); }
         for s in swps {
-            let (x, y, cx, cy) = super::pm_win::bound_window_geometry(s.x, s.y, s.cx, s.cy);
-            if let Some((op, target)) = self.set_window_pos(s.hwnd, s.behind, x, y, cx, cy, s.fl) {
+            if let Some((op, target)) = self.set_window_pos(s.hwnd, s.behind, s.x, s.y, s.cx, s.cy, s.fl) {
                 self.shared.window_mgr.lock_or_recover().finish_minmax(s.hwnd, op, target);
             }
         }

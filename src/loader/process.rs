@@ -11,6 +11,18 @@ use log::{debug, warn};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::doscalls::HandleTarget;
+use super::threads::DCWW_NOWAIT;
+
+/// The program `warpine` runs as its built-in shell (main.rs): what an
+/// asynchronous `DosExecPgm` of CMD.EXE starts.
+const BUILTIN_SHELL_ARG: &str = "CMD.EXE";
+
+/// Whether `prog_name` names Warpine's built-in shell, CMD.EXE (or
+/// OS2SHELL.EXE), in any folder.
+fn is_builtin_shell(prog_name: &str) -> bool {
+    let base = prog_name.rsplit(['\\', '/']).next().unwrap_or(prog_name);
+    base.eq_ignore_ascii_case("CMD.EXE") || base.eq_ignore_ascii_case("OS2SHELL.EXE")
+}
 
 /// How often a waiting DosWaitChild looks at its children.
 const CHILD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
@@ -82,25 +94,25 @@ impl super::Loader {
         let prog_name = self.read_guest_string(p_name);
         debug!("  DosExecPgm(prog='{}', execFlag={})", prog_name, exec_flag);
 
-        // Intercept CMD.EXE / OS2SHELL.EXE → run builtin host-Rust shell
-        {
-            let base = prog_name.split(['\\', '/']).next_back()
-                .unwrap_or(&prog_name).to_ascii_uppercase();
-            if base == "CMD.EXE" || base == "OS2SHELL.EXE" {
-                debug!("  DosExecPgm: intercepted CMD.EXE → builtin shell");
-                return self.run_builtin_cmd(p_arg, p_res);
-            }
+        // CMD.EXE / OS2SHELL.EXE are Warpine's built-in shell. Run
+        // synchronously, it runs in this process, on the caller's thread,
+        // where it reads this process's keyboard (a child would not reach
+        // the parent's window); run asynchronously, it is a child process
+        // as any other (`warpine CMD.EXE`), with its own process id for
+        // DosWaitChild and DosKillProcess (code review 2026-12-08: every
+        // start ran in-process and synchronously, ignoring the flags and
+        // `pEnv`, and returned no process id).
+        let builtin_shell = is_builtin_shell(&prog_name);
+        if builtin_shell && exec_flag == EXEC_SYNC {
+            debug!("  DosExecPgm: CMD.EXE → builtin shell in this process");
+            return self.run_builtin_cmd(p_arg, p_env, p_res);
         }
 
-        // Parse the double-null-terminated argument string
-        let args = if p_arg != 0 {
-            self.parse_double_null_string(p_arg)
+        let prog_path = if builtin_shell {
+            // `warpine CMD.EXE` runs the built-in shell (main.rs); its
+            // command line and environment come as any child's.
+            ProgramFile::Host(std::path::PathBuf::from(BUILTIN_SHELL_ARG))
         } else {
-            Vec::new()
-        };
-        debug!("    args: {:?}", args);
-
-        let prog_path = {
             match self.resolve_program(&prog_name) {
                 Some(p) => p,
                 None => {
@@ -142,17 +154,10 @@ impl super::Loader {
         let child_handles = self.child_handles();
         child_handles.apply(&mut cmd);
 
-        // Add arguments (skip the first element which is the program name)
-        if args.len() > 1 {
-            // The second element contains the command line arguments
-            let arg_str = &args[1];
-            if !arg_str.is_empty() {
-                // Split by spaces for individual args
-                for a in arg_str.split_whitespace() {
-                    cmd.arg(a);
-                }
-            }
-        }
+        // The child's command line goes in `set_child_startup`'s variables
+        // only: host arguments after the program would be split at blanks
+        // and lose their quoting (code review 2026-12-08: a second, unused
+        // copy of them went there).
 
         match exec_flag {
             0 => {
@@ -172,17 +177,16 @@ impl super::Loader {
                 self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
                 match spawned {
                     Ok(mut child) => {
-                        let stdout_pipe = child.stdout.take();
-
-                        let shared_out = self.shared.clone();
-                        let stdout_thread = stdout_pipe.map(move |pipe| {
-                            std::thread::spawn(move || relay_pipe_to_vio(pipe, shared_out))
-                        });
+                        // The child's output is relayed on this thread
+                        // until it closes it, then the child is waited
+                        // for: no host thread the host could refuse
+                        // (security review 2026-12-08).
+                        if let Some(pipe) = child.stdout.take() {
+                            relay_pipe_to_vio(pipe, self.shared.clone());
+                        }
 
                         let host = child.id();
                         let status = child.wait();
-
-                        if let Some(t) = stdout_thread { let _ = t.join(); }
 
                         match status {
                             Ok(status) => {
@@ -222,6 +226,9 @@ impl super::Loader {
                 // text window as the parent (e.g. 4OS2). Redirected standard
                 // handles go to their file or pipe instead.
                 self.set_child_stdio(&mut cmd);
+                // A detached process is in no screen group: it never takes
+                // the terminal's signal focus (signals.rs).
+                if exec_flag == EXEC_BACKGROUND { cmd.env(super::signals::DETACHED_ENV, "1"); }
                 let spawned = cmd.spawn();
                 drop(child_handles);
                 self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));
@@ -240,8 +247,13 @@ impl super::Loader {
                             proc_mgr.insert_child_discarding(pid, child);
                         }
                         if let Some(pipe) = stdout_pipe {
-                            let relay = std::thread::spawn(move || relay_pipe_to_vio(pipe, shared_out));
-                            proc_mgr.add_relay_thread(pid, relay);
+                            // A thread the host refuses (security review
+                            // 2026-12-08) leaves the child's output unread:
+                            // its writes fail once the pipe is closed.
+                            match std::thread::Builder::new().spawn(move || relay_pipe_to_vio(pipe, shared_out)) {
+                                Ok(relay) => proc_mgr.add_relay_thread(pid, relay),
+                                Err(e) => warn!("  DosExecPgm: no thread to relay the child's output: {}", e),
+                            }
                         }
                         drop(proc_mgr);
                         // "The PID is stored in the codeTerminate field"
@@ -312,104 +324,73 @@ impl super::Loader {
     /// DosWaitChild (ordinal 280): wait for a child process.
     ///
     /// OS/2 signature: DosWaitChild(action, option, pRes, ppid, pid)
-    /// - action: 0=DCWA_PROCESS (specific pid), 1=DCWA_PROCESSTREE (any child)
-    /// - option: 0=DCWW_WAIT, 1=DCWW_NOWAIT
+    /// - action: `DCWA_PROCESS` (0) the child `pid`, `DCWA_PROCESSTREE`
+    ///   (1) the child `pid` and its descendants
+    /// - option: `DCWW_WAIT` (0), `DCWW_NOWAIT` (1)
     /// - pRes: PRESULTCODES — output: exit info
     /// - ppid: PPID * — output: PID of the child that terminated
-    /// - pid:  PID — input: PID to wait for (DCWA_PROCESS only)
+    /// - pid:  PID — input: the child to wait for; 0 for any child "that was
+    ///   executed with a return code" (CP Reference), i.e. started with
+    ///   `EXEC_ASYNCRESULT`. Children whose result is discarded
+    ///   (`EXEC_ASYNC`, `EXEC_BACKGROUND`) only keep the wait going: it ends
+    ///   with `ERROR_WAIT_NO_CHILDREN` once "there are no more child
+    ///   processes of any type".
+    ///
+    /// Code review 2026-12-08: `DCWA_PROCESSTREE` returned whichever child
+    /// ended first, whatever `pid` named, and a wait for any child returned
+    /// children whose results were discarded. A process tree is waited for
+    /// as its child alone: Warpine does not follow a child's own children
+    /// (unverified, doc/unverified.md).
     pub fn dos_wait_child(&self, action: u32, option: u32, p_res: u32, p_pid: u32, pid: u32) -> u32 {
-        let target_pid = pid;   // 5th arg is the input PID (p_pid is an OUTPUT pointer)
-        debug!("  DosWaitChild(action={}, option={}, target_pid={})", action, option, target_pid);
-
-        if action == 0 && target_pid != 0 {
-            // DCWA_PROCESS: wait for a specific child. It stays in the table
-            // while it runs, so DosKillProcess and DosSendSignalException
-            // reach it meanwhile; a signal for this process interrupts the
-            // wait (ERROR_INTERRUPT).
-            loop {
-                let status = {
-                    let mut procs = self.shared.process_mgr.lock_or_recover();
-                    // Not a child of this process (code review 2026-12-03:
-                    // the codes follow <bseerr.h>).
-                    let Some(child) = procs.children.get_mut(&target_pid) else { return ERROR_INVALID_PROCID };
-                    let host = child.id();
-                    match child.try_wait() {
-                        Ok(Some(status)) => {
-                            procs.take_child(target_pid);
-                            // Drop the relay thread handle (detaches it): it ends
-                            // on its own at the closed pipe's EOF. Joining it here
-                            // could deadlock with the renderer over console_mgr.
-                            drop(procs.take_relay_thread(target_pid));
-                            drop(procs);
-                            self.shared.child_exit_code(host, status).unwrap_or(1)
-                        }
-                        Ok(None) => {
-                            if option == 1 {
-                                return ERROR_CHILD_NOT_COMPLETE; // DCWW_NOWAIT
-                            }
-                            drop(procs);
-                            if self.interrupted() { return ERROR_INTERRUPT; }
-                            if self.shutting_down() { return ERROR_INVALID_FUNCTION; }
-                            std::thread::sleep(CHILD_WAIT_POLL);
-                            continue;
-                        }
-                        Err(_) => return ERROR_INVALID_HANDLE,
+        debug!("  DosWaitChild(action={}, option={}, pid={})", action, option, pid);
+        if action > DCWA_PROCESSTREE || option > DCWW_NOWAIT {
+            return ERROR_INVALID_PARAMETER;
+        }
+        loop {
+            let finished = if pid != 0 {
+                // The child stays in the table while it runs, so
+                // DosKillProcess and DosSendSignalException reach it
+                // meanwhile.
+                let mut procs = self.shared.process_mgr.lock_or_recover();
+                // Not a child of this process (code review 2026-12-03:
+                // the codes follow <bseerr.h>).
+                let Some(child) = procs.children.get_mut(&pid) else { return ERROR_INVALID_PROCID };
+                let host = child.id();
+                match child.try_wait() {
+                    Ok(Some(status)) => {
+                        procs.take_child(pid);
+                        Some((pid, host, status))
                     }
-                };
-                let code = status;
-                if p_res != 0 {
-                    self.guest_write::<u32>(p_res, self.child_termination_code(target_pid, code));
-                    self.guest_write::<u32>(p_res.wrapping_add(4), code);
-                }
-                self.guest_write::<u32>(p_pid, target_pid);
-                return NO_ERROR;
-            }
-        } else {
-            // DCWA_PROCESSTREE: wait for any child
-            if option == 1 {
-                // NOWAIT: try all children
-                // Bound first: the guard of an `if let` scrutinee lives through the
-                // block, which locks process_mgr again (a deadlock before).
-                let finished = self.shared.process_mgr.lock_or_recover().wait_any();
-                if let Some((pid, host, status)) = finished {
-                    let code = self.shared.child_exit_code(host, status).unwrap_or(1) as i32;
-                    drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
-                    if p_res != 0 {
-                        self.guest_write::<u32>(p_res, self.child_termination_code(pid, code as u32));
-                        self.guest_write::<u32>(p_res.wrapping_add(4), code as u32);
-                    }
-                    self.guest_write::<u32>(p_pid, pid);
-                    NO_ERROR
-                } else if self.shared.process_mgr.lock_or_recover().children.is_empty() {
-                    ERROR_WAIT_NO_CHILDREN
-                } else {
-                    ERROR_CHILD_NOT_COMPLETE
+                    Ok(None) => None,
+                    Err(_) => return ERROR_INVALID_HANDLE,
                 }
             } else {
-                // WAIT: poll until a child finishes
-                loop {
-                    if self.interrupted() { return ERROR_INTERRUPT; }
-                    if self.shutting_down() { return ERROR_INVALID_FUNCTION; }
-                    // Bound first: the guard of an `if let` scrutinee lives through the
-                    // block, which locks process_mgr again (a deadlock before).
-                    let finished = self.shared.process_mgr.lock_or_recover().wait_any();
-                    if let Some((pid, host, status)) = finished {
-                        let code = self.shared.child_exit_code(host, status).unwrap_or(1) as i32;
-                        drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
-                        if p_res != 0 {
-                            self.guest_write::<u32>(p_res, self.child_termination_code(pid, code as u32));
-                            self.guest_write::<u32>(p_res.wrapping_add(4), code as u32);
-                        }
-                        self.guest_write::<u32>(p_pid, pid);
-                        return NO_ERROR;
-                    }
-                    // Check if there are any children at all
-                    if self.shared.process_mgr.lock_or_recover().children.is_empty() {
-                        return ERROR_WAIT_NO_CHILDREN;
-                    }
-                    std::thread::sleep(CHILD_WAIT_POLL);
+                // Ended children whose result is discarded are forgotten
+                // first, so that only those leave the table empty.
+                super::inherit::live_children(&self.shared);
+                let mut procs = self.shared.process_mgr.lock_or_recover();
+                let finished = procs.wait_any();
+                if finished.is_none() && procs.children.is_empty() { return ERROR_WAIT_NO_CHILDREN; }
+                finished
+            };
+            if let Some((pid, host, status)) = finished {
+                // Drop the relay thread handle (detaches it): it ends on its
+                // own at the closed pipe's EOF. Joining it here could
+                // deadlock with the renderer over console_mgr.
+                drop(self.shared.process_mgr.lock_or_recover().take_relay_thread(pid));
+                let code = self.shared.child_exit_code(host, status).unwrap_or(1);
+                if p_res != 0 {
+                    self.guest_write::<u32>(p_res, self.child_termination_code(pid, code));
+                    self.guest_write::<u32>(p_res.wrapping_add(4), code);
                 }
+                self.guest_write::<u32>(p_pid, pid);
+                return NO_ERROR;
             }
+            if option == DCWW_NOWAIT { return ERROR_CHILD_NOT_COMPLETE; }
+            // A signal for this process interrupts the wait.
+            if self.interrupted() { return ERROR_INTERRUPT; }
+            if self.shutting_down() { return ERROR_INVALID_FUNCTION; }
+            std::thread::sleep(CHILD_WAIT_POLL);
         }
     }
 
@@ -792,6 +773,59 @@ mod tests {
         assert_eq!(waiter.join().unwrap(), 0);
         assert_eq!(loader.guest_read::<u32>(p_pid), Some(pid));
         assert_eq!(loader.guest_read::<u32>(p_res.wrapping_add(4)), Some(0), "exit code of `true`");
+    }
+
+    /// Code review 2026-12-08: DCWA_PROCESSTREE waits for the child its
+    /// pid names, not whichever ended first; a wait for any child skips
+    /// children whose result is discarded (EXEC_ASYNC) and ends with
+    /// ERROR_WAIT_NO_CHILDREN once only such children have ended; bad
+    /// actions and options are refused.
+    #[test]
+    fn dos_wait_child_waits_for_the_child_it_names() {
+        use super::super::constants::*;
+        let loader = Loader::new_mock();
+        let (p_res, p_pid) = (0x3000u32, 0x3010u32);
+        let spawn = |prog: &str, arg: &str| std::process::Command::new(prog).arg(arg).spawn().unwrap();
+        let sleeper = spawn("sleep", "30");
+        let sleeper_host = sleeper.id();
+        let ender = spawn("true", "x");
+        {
+            let mut procs = loader.shared.process_mgr.lock_or_recover();
+            procs.insert_child(301, sleeper);
+            procs.insert_child(302, ender);
+        }
+        // 302 has ended (`true`), 301 still runs: the tree
+        // of 301 is not complete.
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        assert_eq!(loader.dos_wait_child(DCWA_PROCESSTREE, 1, p_res, p_pid, 301), ERROR_CHILD_NOT_COMPLETE);
+        assert_eq!(loader.dos_wait_child(DCWA_PROCESSTREE, 1, p_res, p_pid, 302), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(p_pid), Some(302));
+        assert_eq!(loader.dos_wait_child(2, 1, p_res, p_pid, 0), ERROR_INVALID_PARAMETER, "action");
+        assert_eq!(loader.dos_wait_child(DCWA_PROCESS, 2, p_res, p_pid, 0), ERROR_INVALID_PARAMETER, "option");
+        // A discarded child that ended is not returned for pid 0.
+        let discarded = spawn("true", "x");
+        loader.shared.process_mgr.lock_or_recover().insert_child_discarding(303, discarded);
+        std::thread::sleep(std::time::Duration::from_millis(200));
+        loader.guest_write::<u32>(p_pid, 0).unwrap();
+        assert_eq!(loader.dos_wait_child(DCWA_PROCESS, 1, p_res, p_pid, 0), ERROR_CHILD_NOT_COMPLETE, "301 runs");
+        assert_eq!(loader.guest_read::<u32>(p_pid), Some(0), "303 not returned");
+        let mut sleeper = loader.shared.process_mgr.lock_or_recover().take_child(301).unwrap();
+        assert_eq!(sleeper.id(), sleeper_host);
+        let _ = sleeper.kill();
+        let _ = sleeper.wait();
+        assert_eq!(loader.dos_wait_child(DCWA_PROCESS, 0, p_res, p_pid, 0), ERROR_WAIT_NO_CHILDREN,
+                   "only an ended discarded child was left");
+    }
+
+    /// CMD.EXE and OS2SHELL.EXE in any folder and case are the built-in
+    /// shell.
+    #[test]
+    fn the_builtin_shell_is_found_by_its_name() {
+        assert!(super::is_builtin_shell("CMD.EXE"));
+        assert!(super::is_builtin_shell("C:\\OS2\\cmd.exe"));
+        assert!(super::is_builtin_shell("c:/os2/Os2Shell.Exe"));
+        assert!(!super::is_builtin_shell("C:\\CMD.EXE\\X.EXE"));
+        assert!(!super::is_builtin_shell("XCMD.EXE"));
     }
 
     /// The child of DosExecPgm gets the argument block's strings, the

@@ -62,3 +62,12 @@ In Warpine, pointer input arrives on the GUI thread, while `DrgDrag` runs on the
 **Warpine's choices (unverified):** `WM_PICKUP`'s `mp1` as the pointer's window coordinates in two `SHORT`s (as the button messages carry it), the button press and release that make it or a drop delivered to no window, `WM_PICKUP` and the drop keys acting only on button 2 (the direct-manipulation button), the first `DM_DRAGOVER` sent at once from where the pointer is when `DrgLazyDrag` returns, a drop over a window whose last reply was not `DOR_DROP` ignored (the lazy drag goes on), `DrgLazyDrop` dropping without asking, the two kinds of drag refusing each other, the pointer's picture.
 
 **Not yet (`doc/TODOs.md`):** a lazy drag over another program's windows (only this program's windows are targets: the GUI thread sees only their pointer input), and the container's part (`CN_PICKUP`, `CN_DROPNOTIFY`, `CRA_PICKED`, `CNRLAZYDRAGINFO`).
+
+## Addendum (2026-12-08): a lazy drag cut short (code review)
+
+A lazy drag outlived its source: a destroyed source window, a freed `DRAGINFO` or an ended thread left the case pointer on, `DrgDrag` refused and Ctrl+button 2 swallowed.
+- `WindowManager::destroy_window` calls `lazy_drag_windows_gone`: a destroyed source ends the drag, `DM_DRAGLEAVE` going to a target that survives and no `DM_DROPNOTIFY` (the source is gone); a destroyed target is only forgotten. A thread's end destroys its queue's windows, and the drag with them; the drag is per process, so it ends with the process.
+- `DrgFreeDraginfo` and `discard_draginfo` go through `forget_draginfo`, which ends a lazy drag of that `DRAGINFO` (without `DM_DRAGLEAVE`); `DrgReallocDraginfo` moves the drag to the new one (`lazy_drag_info_moved`).
+- The pointer the windows set comes back: `DragTable::lazy_restore`, kept current by `update_host_pointer`, lets the window manager restore it without the pointers' lock.
+
+Warpine's choices (unverified): the messages left out above. Tests: `pm_drag.rs` `a_lazy_drag_ends_with_its_source_window_draginfo_or_thread`; `samples/pm_lazydrag_test` (29 checks: a drag from a destroyed window, a drag whose `DRAGINFO` is freed).

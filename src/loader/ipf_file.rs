@@ -46,7 +46,7 @@
 //!   space follows each word), `0xFD` breaks the line, `0xFE` is a space,
 //!   and `0xFF` starts an escape sequence: a size byte counting itself and
 //!   the type byte, the type, its arguments (formatting, links, images).
-//!   [`panel_text`] gives the plain text: escape sequences are skipped.
+//!   [`panel_lines`] gives the formatted lines, [`lines_text`] their text.
 //!
 //! No `Loader`: the fuzz target (`fuzz/fuzz_targets/ipf_file.rs`) reads this
 //! file alone. Every offset and size comes from the file and is checked
@@ -463,62 +463,6 @@ pub fn parse_cell<'a>(data: &'a [u8], header: &IpfHeader, index: u16) -> Result<
     Ok(Cell { local, text })
 }
 
-/// The plain text of TOC entry `entry`'s panel (codepage text): its cells'
-/// words, spaces and line ends; escape sequences (formatting, links,
-/// images) are skipped. A word index outside a dictionary is malformed.
-pub fn panel_text(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocEntry) -> Result<Vec<u8>, IpfError> {
-    let mut out = Vec::new();
-    for &index in &entry.cells {
-        let cell = parse_cell(data, header, index)?;
-        decode_cell(&cell, dict, &mut out)?;
-    }
-    while out.last().is_some_and(|&c| c == b' ' || c == b'\n') { out.pop(); }
-    out.push(b'\n');
-    Ok(out)
-}
-
-/// End the line in `out`: its trailing spaces go; no line ends lead the
-/// text.
-fn end_line(out: &mut Vec<u8>) {
-    while out.last() == Some(&b' ') { out.pop(); }
-    if !out.is_empty() { out.push(b'\n'); }
-}
-
-/// End the paragraph in `out`: its line, then one blank line (not more).
-fn end_paragraph(out: &mut Vec<u8>) {
-    end_line(out);
-    if !out.is_empty() && !out.ends_with(b"\n\n") { out.push(b'\n'); }
-}
-
-/// Append cell `cell`'s plain text to `out`.
-fn decode_cell(cell: &Cell, dict: &[&[u8]], out: &mut Vec<u8>) -> Result<(), IpfError> {
-    let mut spacing = true;
-    let mut i = 0;
-    while let Some(&b) = cell.text.get(i) {
-        i += 1;
-        match b {
-            TEXT_PARAGRAPH => end_paragraph(out),
-            TEXT_LINE_BREAK => end_line(out),
-            TEXT_CENTER => {}
-            TEXT_TOGGLE_SPACING => spacing = !spacing,
-            TEXT_SPACE => out.push(b' '),
-            TEXT_ESCAPE => {
-                // The size counts itself and the type byte.
-                let size = *cell.text.get(i).ok_or(IpfError::Malformed("escape sequence"))? as usize;
-                if size < 2 { return Err(IpfError::Malformed("escape sequence")); }
-                i += size;
-            }
-            w => {
-                let word = cell.local.get(w as usize).and_then(|&g| dict.get(g as usize))
-                    .ok_or(IpfError::Malformed("word index"))?;
-                out.extend_from_slice(word);
-                if spacing { out.push(b' '); }
-            }
-        }
-    }
-    Ok(())
-}
-
 // ── Formatted panels (ADR-0146) ─────────────────────────────────────────
 
 /// Escape sequence types (wipfc's `cell.hpp`).
@@ -580,6 +524,17 @@ pub enum Link {
     External { database: u8, id: Vec<u8> },
 }
 
+impl Link {
+    /// The bytes it holds besides itself.
+    fn payload_len(&self) -> usize {
+        match self {
+            Link::Launch(c) => c.len(),
+            Link::External { id, .. } => id.len(),
+            _ => 0,
+        }
+    }
+}
+
 /// A run of text in one style, maybe a link.
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Span {
@@ -638,6 +593,13 @@ pub const ART_RUNIN: u8 = 0x10;
 
 /// The most lines decoded of one panel (a bound on hostile files).
 pub const MAX_PANEL_LINES: usize = 65_536;
+/// The most bytes one panel's text is decoded into, each span counted
+/// with [`SPAN_COST`] more (a bound on hostile files: a panel's cells,
+/// each word of them up to 254 bytes, could expand to about 2 GB; code
+/// review 2026-12-08). The rest of the panel is left out.
+pub const MAX_PANEL_TEXT: usize = 4 << 20;
+/// What a span costs besides its text, against [`MAX_PANEL_TEXT`].
+const SPAN_COST: usize = 64;
 
 /// Builds a panel's lines while its cells are decoded.
 #[derive(Default)]
@@ -657,6 +619,8 @@ struct LineBuilder {
     /// Just after a hypergraphic bitmap: the link escapes that follow are
     /// its `:artlink.` links.
     art: bool,
+    /// Bytes of text and spans made so far, up to [`MAX_PANEL_TEXT`].
+    used: usize,
 }
 
 impl LineBuilder {
@@ -666,10 +630,18 @@ impl LineBuilder {
 
     /// Give the hypergraphic bitmap just pushed the link `link`.
     fn push_art_link(&mut self, link: ArtLink) {
+        let cost = SPAN_COST + link.link.payload_len();
+        if self.used.saturating_add(cost) > MAX_PANEL_TEXT { return; }
         if let Some(line) = self.lines.last_mut().filter(|l| l.image.is_some())
             && line.art_links.len() < MAX_ART_LINKS {
             line.art_links.push(link);
+            self.used += cost;
         }
+    }
+
+    /// The panel's text reached [`MAX_PANEL_TEXT`]: the rest is left out.
+    fn full(&self) -> bool {
+        self.used >= MAX_PANEL_TEXT
     }
 
     fn push_text(&mut self, text: &[u8]) {
@@ -677,6 +649,12 @@ impl LineBuilder {
         let same = self.cur.spans.last()
             .is_some_and(|s| s.style == self.style && s.link == self.link && s.fg == self.fg && s.bg == self.bg
                 && s.font == self.font);
+        let cost = text.len() + if same { 0 } else { SPAN_COST + self.link.as_ref().map_or(0, Link::payload_len) };
+        if self.used.saturating_add(cost) > MAX_PANEL_TEXT {
+            self.used = MAX_PANEL_TEXT;
+            return;
+        }
+        self.used += cost;
         if !same {
             self.cur.spans.push(Span { text: Vec::new(), style: self.style, link: self.link.clone(), fg: self.fg,
                                        bg: self.bg, font: self.font });
@@ -728,6 +706,7 @@ impl LineBuilder {
 pub fn panel_lines(data: &[u8], header: &IpfHeader, dict: &[&[u8]], entry: &TocEntry) -> Result<Vec<Line>, IpfError> {
     let mut b = LineBuilder { image_base: header.image_offset, ..Default::default() };
     for &index in &entry.cells {
+        if b.full() { break; }
         let cell = parse_cell(data, header, index)?;
         format_cell(&cell, dict, &mut b)?;
     }
@@ -754,6 +733,7 @@ fn format_cell(cell: &Cell, dict: &[&[u8]], b: &mut LineBuilder) -> Result<(), I
     let mut hidden = false;
     let mut i = 0;
     while let Some(&c) = cell.text.get(i) {
+        if b.full() { return Ok(()); }
         i += 1;
         if c == TEXT_ESCAPE {
             let size = *cell.text.get(i).ok_or(IpfError::Malformed("escape sequence"))? as usize;
@@ -1206,51 +1186,75 @@ mod tests {
         assert_eq!(colours, vec![(&b"aa "[..], 0, 0), (&b"bb "[..], 2, 6), (&b"cc"[..], 0, 0)]);
     }
 
-    #[test]
-    fn panel_text_decodes_words_spacing_and_escapes() {
+    /// A file of one cell holding `text`, its local dictionary the global
+    /// words `words` in order; with the cell's and the dictionary's offsets.
+    fn one_cell_file(words: &[&[u8]], text: &[u8]) -> (Vec<u8>, u32, u32) {
         let mut f = vec![0u8; HEADER_SIZE];
         f[..3].copy_from_slice(MAGIC);
         f[3] = FLAG_INF;
         f[4..6].copy_from_slice(&(HEADER_SIZE as u16).to_le_bytes());
-        // Dictionary: "Hello", "World", "a.b".
         let dict_at = f.len() as u32;
-        for w in [&b"Hello"[..], b"World", b"a.b"] { f.push(w.len() as u8 + 1); f.extend_from_slice(w); }
+        for w in words { f.push(w.len() as u8 + 1); f.extend_from_slice(w); }
         let dict_size = f.len() as u32 - dict_at;
-        // Cell 0: Hello World <para> <toggle>a.b<toggle>... with an escape.
-        let text = [0u8, 1, TEXT_PARAGRAPH, TEXT_TOGGLE_SPACING, 2, TEXT_SPACE, TEXT_ESCAPE, 3, 0x0B, 0xAA, 1,
-                    TEXT_LINE_BREAK, TEXT_CENTER, 0];
         let cell_at = f.len() as u32;
         let local_at = cell_at + CELL_FIXED as u32 + text.len() as u32;
         f.push(0);
         f.extend_from_slice(&local_at.to_le_bytes());
-        f.push(3);
+        f.push(words.len() as u8);
         f.extend_from_slice(&(text.len() as u16).to_le_bytes());
-        f.extend_from_slice(&text);
-        for g in [0u16, 1, 2] { f.extend_from_slice(&g.to_le_bytes()); }
+        f.extend_from_slice(text);
+        for g in 0..words.len() as u16 { f.extend_from_slice(&g.to_le_bytes()); }
         let table = f.len() as u32;
         f.extend_from_slice(&cell_at.to_le_bytes());
         f[62..64].copy_from_slice(&1u16.to_le_bytes());
         f[64..68].copy_from_slice(&table.to_le_bytes());
         f[68..72].copy_from_slice(&dict_size.to_le_bytes());
-        f[72..74].copy_from_slice(&3u16.to_le_bytes());
+        f[72..74].copy_from_slice(&(words.len() as u16).to_le_bytes());
         f[74..78].copy_from_slice(&dict_at.to_le_bytes());
+        (f, cell_at, dict_at)
+    }
+
+    #[test]
+    fn panel_lines_decode_words_spacing_and_escapes() {
+        // Hello World <para> <toggle>a.b<toggle>... with an escape.
+        let text = [0u8, 1, TEXT_PARAGRAPH, TEXT_TOGGLE_SPACING, 2, TEXT_SPACE, TEXT_ESCAPE, 3, 0x0B, 0xAA, 1,
+                    TEXT_LINE_BREAK, TEXT_CENTER, 0];
+        let (f, cell_at, dict_at) = one_cell_file(&[b"Hello", b"World", b"a.b"], &text);
         let h = parse_header(&f).unwrap();
         let dict = parse_dictionary(&f, &h).unwrap();
         assert_eq!(dict, vec![&b"Hello"[..], b"World", b"a.b"]);
         let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, cells: vec![0], title: vec![] };
-        assert_eq!(panel_text(&f, &h, &dict, &entry).unwrap(), b"Hello World\n\na.b World\nHello\n");
+        let lines = panel_lines(&f, &h, &dict, &entry).unwrap();
+        // 0x0B begins an example: a line of its own.
+        assert_eq!(lines_text(&lines), b"Hello World\r\n\r\na.b\r\nWorld\r\nHello\r\n");
         // Hostile: a word past the local dictionary, a cell past the table,
         // a dictionary past the end, a zero-length word.
-        let bad_word = TocEntry { cells: vec![0], ..entry.clone() };
         let mut g = f.clone();
         g[cell_at as usize + CELL_FIXED] = 9;
-        assert_eq!(panel_text(&g, &h, &dict, &bad_word), Err(IpfError::Malformed("word index")));
+        assert_eq!(panel_lines(&g, &h, &dict, &entry), Err(IpfError::Malformed("word index")));
         assert_eq!(parse_cell(&f, &h, 1), Err(IpfError::Malformed("cell index")));
         let big = IpfHeader { dict_size: u32::MAX, ..h.clone() };
         assert_eq!(parse_dictionary(&f, &big), Err(IpfError::Malformed("dictionary")));
         let mut z = f.clone();
         z[dict_at as usize] = 0;
         assert_eq!(parse_dictionary(&z, &h), Err(IpfError::Malformed("dictionary word")));
+    }
+
+    /// Code review 2026-12-08: a panel of the most cells, each the longest
+    /// cell of the longest word, expanded to about 2 GB of text; it stops
+    /// at `MAX_PANEL_TEXT` now.
+    #[test]
+    fn a_panels_text_is_bounded() {
+        let word = [b'w'; 254];
+        let text = vec![0u8; u16::MAX as usize - CELL_FIXED - 2];
+        let (f, _, _) = one_cell_file(&[&word], &text);
+        let h = parse_header(&f).unwrap();
+        let dict = parse_dictionary(&f, &h).unwrap();
+        // The most cells a TOC entry's size byte allows, all the same one.
+        let entry = TocEntry { level: 1, hidden: false, has_children: false, extended: false, cells: vec![0; 126], title: vec![] };
+        let lines = panel_lines(&f, &h, &dict, &entry).unwrap();
+        let bytes: usize = lines.iter().flat_map(|l| &l.spans).map(|s| s.text.len()).sum();
+        assert!(bytes > 0 && bytes <= MAX_PANEL_TEXT, "{bytes} bytes");
     }
 
     #[test]

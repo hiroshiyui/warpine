@@ -66,7 +66,7 @@ pub const WRPBUS_NAME_SIZE: u32 = 256;
 const WRPBUSMSG_SIZE: u32 = 8 + 5 * WRPBUS_NAME_SIZE;
 /// A call's timeout when the caller gives 0, and the longest it may give.
 const DEFAULT_CALL_TIMEOUT: Duration = Duration::from_secs(5);
-const MAX_CALL_TIMEOUT: Duration = Duration::from_secs(60);
+const MAX_CALL_TIMEOUT: Duration = crate::bus::proto::MAX_CALL_WAIT;
 /// `SEM_INDEFINITE_WAIT`.
 const INDEFINITE: u32 = 0xFFFF_FFFF;
 
@@ -95,6 +95,9 @@ const ACTIVATION_POLL: Duration = Duration::from_millis(100);
 /// Where installed packages are (ADR-0165, step 5).
 use crate::bus::launcher::APPS_DIR;
 
+
+/// The most values one encoding or freeing walks (the broker's bound).
+fn steps_budget() -> usize { types::MAX_CHECK_STEPS }
 
 /// The C layout of `t` in the SDK's i386 compilers: size and alignment.
 fn c_layout(t: &Type) -> (u32, u32) {
@@ -326,7 +329,7 @@ impl super::Loader {
             type_of(&som.typecodes.recs, tc, 0).ok_or(ERROR_INVALID_PARAMETER)?
         };
         let mut w = CdrWriter::default();
-        if t != Type::Void { self.bus_put(&t, value, &mut w, 0)?; }
+        if t != Type::Void { self.bus_put(&t, value, &mut w, 0, &mut steps_budget())?; }
         let mut signature = Vec::new();
         types::encode_type(&t, &mut signature);
         let args = Args { signature, body: w.bytes };
@@ -334,9 +337,13 @@ impl super::Loader {
         Ok(args)
     }
 
-    /// Encode the value of type `t` at guest `at`.
-    fn bus_put(&self, t: &Type, at: u32, w: &mut CdrWriter, level: u32) -> Result<(), u32> {
+    /// Encode the value of type `t` at guest `at`, visiting at most
+    /// `steps` values (as the broker's check, `types::MAX_CHECK_STEPS`):
+    /// values that take no bytes (`seq<seq<struct{}>>`) cannot keep the
+    /// thread walking for billions of steps.
+    fn bus_put(&self, t: &Type, at: u32, w: &mut CdrWriter, level: u32, steps: &mut usize) -> Result<(), u32> {
         if level > types::MAX_DEPTH || w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
+        *steps = steps.checked_sub(1).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
         let bad = ERROR_INVALID_PARAMETER;
         match t {
             Type::Void => {}
@@ -370,7 +377,7 @@ impl super::Loader {
                 let (size, _) = c_layout(e);
                 w.u32(len);
                 for i in 0..len {
-                    self.bus_put(e, buffer.wrapping_add(i.wrapping_mul(size)), w, level + 1)?;
+                    self.bus_put(e, buffer.wrapping_add(i.wrapping_mul(size)), w, level + 1, steps)?;
                     if w.bytes.len() > types::MAX_BODY { return Err(ERROR_NOT_ENOUGH_MEMORY); }
                 }
             }
@@ -379,7 +386,7 @@ impl super::Loader {
                 for (_, m) in members {
                     let (s, a) = c_layout(m);
                     off = off.div_ceil(a) * a;
-                    self.bus_put(m, at.wrapping_add(off), w, level + 1)?;
+                    self.bus_put(m, at.wrapping_add(off), w, level + 1, steps)?;
                     off += s;
                 }
             }
@@ -425,7 +432,7 @@ impl super::Loader {
             let at = self.som_malloc(size.max(1)).ok_or(ERROR_NOT_ENOUGH_MEMORY)?;
             let mut r = CdrReader::new(&args.body);
             if self.bus_take(&t, &mut r, at, 0).is_none() {
-                self.bus_free_value(&t, at, 0);
+                self.bus_free_value(&t, at, 0, &mut steps_budget());
                 self.som_free_mem(at);
                 self.tc_free(tc);
                 return Err(ERROR_NOT_ENOUGH_MEMORY);
@@ -491,9 +498,13 @@ impl super::Loader {
     }
 
     /// Free what `bus_take` allocated inside the value of `t` at `at` (not
-    /// the value's own block).
-    fn bus_free_value(&self, t: &Type, at: u32, level: u32) {
+    /// the value's own block), visiting at most `steps` values: what
+    /// `bus_take` made never needs more, and a value the program built
+    /// itself cannot keep the thread walking (a block past them leaks).
+    fn bus_free_value(&self, t: &Type, at: u32, level: u32, steps: &mut usize) {
         if level > types::MAX_DEPTH { return; }
+        let Some(left) = steps.checked_sub(1) else { return };
+        *steps = left;
         match t {
             Type::String(_) => {
                 if let Some(p) = self.guest_read::<u32>(at).filter(|&p| p != 0) { self.som_free_mem(p); }
@@ -502,7 +513,10 @@ impl super::Loader {
                 let (Some(len), Some(buffer)) = (self.guest_read::<u32>(at.wrapping_add(4)), self.guest_read::<u32>(at.wrapping_add(8))) else { return };
                 if buffer == 0 { return; }
                 let (esize, _) = c_layout(e);
-                for i in 0..len.min(types::MAX_BODY as u32) { self.bus_free_value(e, buffer.wrapping_add(i.wrapping_mul(esize)), level + 1); }
+                for i in 0..len.min(types::MAX_BODY as u32) {
+                    if *steps == 0 { break; }
+                    self.bus_free_value(e, buffer.wrapping_add(i.wrapping_mul(esize)), level + 1, steps);
+                }
                 self.som_free_mem(buffer);
             }
             Type::Struct(_, members) => {
@@ -510,7 +524,7 @@ impl super::Loader {
                 for (_, m) in members {
                     let (s, a) = c_layout(m);
                     off = off.div_ceil(a) * a;
-                    self.bus_free_value(m, at.wrapping_add(off), level + 1);
+                    self.bus_free_value(m, at.wrapping_add(off), level + 1, steps);
                     off += s;
                 }
             }
@@ -527,7 +541,7 @@ impl super::Loader {
         let t = { let som = self.shared.som.lock_or_recover(); type_of(&som.typecodes.recs, tc, 0) };
         let Some(t) = t else { return ERROR_INVALID_PARAMETER };
         if value != 0 {
-            self.bus_free_value(&t, value, 0);
+            self.bus_free_value(&t, value, 0, &mut steps_budget());
             self.som_free_mem(value);
         }
         self.tc_free(tc);
@@ -781,6 +795,37 @@ mod tests {
             l.guest_write::<u32>(value, bad).unwrap();
             assert_eq!(l.bus_encode_any(any), Err(ERROR_INVALID_PARAMETER), "{bad}");
         }
+    }
+
+    /// A value whose elements take no bytes (`seq<seq<struct{}>>`, 16384
+    /// inner sequences of 65535 each) is refused after the step budget,
+    /// not walked a billion times (review finding 8a, the program's side).
+    #[test]
+    fn values_of_empty_elements_are_refused_quickly() {
+        let l = Loader::new_mock();
+        let t = Type::Sequence(Box::new(Type::Sequence(Box::new(Type::Struct("E".into(), vec![])), 0)), 0);
+        let tc = l.bus_typecode(&t).expect("a TypeCode");
+        let inner_count = 16384u32;
+        let (seq_size, _) = c_layout(&Type::Sequence(Box::new(Type::Octet), 0));
+        let buffer = l.alloc_zeroed(inner_count * seq_size).expect("guest memory");
+        for i in 0..inner_count {
+            let at = buffer + i * seq_size;
+            l.guest_write::<u32>(at, 0xFFFF).unwrap();
+            l.guest_write::<u32>(at + 4, 0xFFFF).unwrap();
+            l.guest_write::<u32>(at + 8, buffer).unwrap();
+        }
+        let (value, any) = (0x5000, 0x5100);
+        l.guest_write::<u32>(value, inner_count).unwrap();
+        l.guest_write::<u32>(value + 4, inner_count).unwrap();
+        l.guest_write::<u32>(value + 8, buffer).unwrap();
+        l.guest_write::<u32>(any, tc).unwrap();
+        l.guest_write::<u32>(any + 4, value).unwrap();
+        let started = std::time::Instant::now();
+        assert_eq!(l.bus_encode_any(any), Err(ERROR_NOT_ENOUGH_MEMORY));
+        let mut steps = steps_budget();
+        l.bus_free_value(&t, value, 0, &mut steps);
+        assert_eq!(steps, 0, "the walk stopped at the budget");
+        assert!(started.elapsed() < std::time::Duration::from_secs(10), "{:?}", started.elapsed());
     }
 
     /// Activation (step 5): the Shell provides its services; a package

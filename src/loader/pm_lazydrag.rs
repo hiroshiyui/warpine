@@ -22,6 +22,13 @@
 //!   `DM_DROPNOTIFY(pdinfo, 0)`.
 //! - **The pointer** is an arrow with a case at its lower right while the
 //!   drag runs (`lazy_pointer`).
+//! - **Cleaned up** (code review 2026-12-08): the drag ends without a drop
+//!   when its source window is destroyed (`DM_DRAGLEAVE` to the target;
+//!   no `DM_DROPNOTIFY`, as there is no source left), also when its
+//!   thread ends and takes its windows; when its `DRAGINFO` is freed
+//!   (`DrgFreeDraginfo`; `DrgReallocDraginfo` moves the drag to the new
+//!   one). A destroyed target is only forgotten. The pointer the windows
+//!   set comes back. The drag is the process's, so it ends with it.
 //!
 //! Only this program's windows are targets (the GUI thread sees only their
 //! pointer input); containers' `CN_PICKUP` is not made (`doc/TODOs.md`).
@@ -130,6 +137,51 @@ pub fn lazy_pointer() -> PointerShape {
 }
 
 impl WindowManager {
+    /// End the lazy drag without a drop because what it needs went away:
+    /// the pointer the windows set is shown again. Returns the drag.
+    fn abandon_lazy_drag(&mut self) -> Option<LazyDrag> {
+        let l = self.drag.lazy.take()?;
+        let shape = self.drag.lazy_restore.take().unwrap_or_else(|| super::pm_pointer::system_shape(SPTR_ARROW));
+        if let Some(tx) = &self.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetPointer(Some(shape))); }
+        Some(l)
+    }
+
+    /// Windows `doomed` are destroyed: a lazy drag from one of them ends
+    /// (`DM_DRAGLEAVE` to its target, if that stays); a target among them
+    /// is forgotten.
+    pub fn lazy_drag_windows_gone(&mut self, doomed: &[u32]) {
+        let Some(l) = self.drag.lazy else { return };
+        if doomed.contains(&l.source) {
+            let Some(l) = self.abandon_lazy_drag() else { return };
+            if l.target != 0 && !doomed.contains(&l.target) {
+                self.queue_lazy(l.target, LAZY_LEAVE, l.pdinfo, l.pos, DO_DEFAULT);
+            }
+        } else if doomed.contains(&l.target) {
+            self.drag.lazy = Some(LazyDrag { target: 0, reply: DOR_NODROP, over_pending: false, ..l });
+        }
+    }
+
+    /// Forget `DRAGINFO` `pdinfo` (it is being freed): a lazy drag of it
+    /// ends, as its steps would find it gone. Whether it was known.
+    pub fn forget_draginfo(&mut self, pdinfo: u32) -> bool {
+        if self.drag.lazy.is_some_and(|l| l.pdinfo == pdinfo) {
+            self.abandon_lazy_drag();
+        }
+        self.drag.infos.remove(&pdinfo).is_some()
+    }
+
+    /// `DrgReallocDraginfo` replaced `DRAGINFO` `old` by `new`: a lazy drag
+    /// of it goes on with the new one, its target asked again (a step
+    /// waiting with the old one would find it gone).
+    pub fn lazy_drag_info_moved(&mut self, old: u32, new: u32) {
+        let Some(l) = self.drag.lazy.filter(|l| l.pdinfo == old) else { return };
+        self.drag.lazy = Some(LazyDrag { pdinfo: new, reply: DOR_NODROP, over_pending: false, ..l });
+        if l.target != 0 {
+            let over = self.queue_lazy(l.target, LAZY_OVER, new, l.pos, DO_DEFAULT);
+            if let Some(l) = self.drag.lazy.as_mut() { l.over_pending = over; }
+        }
+    }
+
     /// Queue step `stage` of the lazy drag for window `hwnd`, the pointer
     /// at desktop `pos`, as a sent message of its thread; `op` the drop's
     /// `usOperation` (`DO_DEFAULT`: keep the `DRAGINFO`'s). Whether it was
@@ -165,6 +217,7 @@ impl WindowManager {
         let under = self.window_under(pos.0, pos.1).map_or(0, |w| w.0);
         if under == 0 || under != l.target || l.reply & 0xFFFF != DOR_DROP { return false; }
         self.drag.lazy = None;
+        self.drag.lazy_restore = None;
         self.queue_lazy(under, LAZY_DROP, l.pdinfo, pos, op)
     }
 }
@@ -186,6 +239,12 @@ impl Loader {
     /// new one) and return TRUE at once; FALSE for a `DRAGINFO` or window
     /// that is not one, or while `DrgDrag` runs. The images are not shown.
     pub(crate) fn drg_lazy_drag(&self, vcpu: u32, source: u32, pdinfo: u32) -> ApiResult {
+        // The pointer to show again when the drag ends (the pointers'
+        // lock before the window manager's).
+        let restore = {
+            let mgr = self.shared.pointers.lock_or_recover();
+            mgr.shape(mgr.current()).unwrap_or(super::pm_pointer::system_shape(SPTR_ARROW))
+        };
         let start = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if !wm.drag.infos.contains_key(&pdinfo) || !wm.is_window(source) {
@@ -198,6 +257,7 @@ impl Loader {
                 // A target keeps its place; it is asked again about the
                 // new drag set.
                 let (target, _) = wm.drag.lazy.map_or((0, 0), |l| (l.target, l.reply));
+                if !again { wm.drag.lazy_restore = Some(restore); }
                 wm.drag.lazy = Some(LazyDrag { source, pdinfo, target, reply: DOR_NODROP, pos, over_pending: false });
                 if target != 0 {
                     // The window under the pointer is asked at once.
@@ -228,6 +288,7 @@ impl Loader {
         let ended = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let l = wm.drag.lazy.take();
+            wm.drag.lazy_restore = None;
             if let Some(l) = l {
                 if l.target != 0 { wm.queue_lazy(l.target, LAZY_LEAVE, l.pdinfo, l.pos, DO_DEFAULT); }
                 wm.post_msg(l.source, DM_DROPNOTIFY, l.pdinfo, 0);
@@ -260,6 +321,7 @@ impl Loader {
                 Some(_) if !wm.is_window(target) => Err(PMERR_INVALID_HWND),
                 Some(l) => {
                     wm.drag.lazy = None;
+                    wm.drag.lazy_restore = None;
                     if l.target != 0 && l.target != target {
                         wm.queue_lazy(l.target, LAZY_LEAVE, l.pdinfo, (x, y), DO_DEFAULT);
                     }

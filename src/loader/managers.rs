@@ -398,13 +398,15 @@ impl ProcessManager {
         self.relay_threads.remove(&pid)
     }
 
-    /// Try to wait on any child (for DosWaitChild with DCWA_PROCESSTREE).
-    /// Returns (pid, exit_code) for the first finished child found.
-    /// A child that ended: its OS/2 pid, host pid and status (its exit
-    /// code comes from `SharedState::child_exit_code`).
+    /// A child that ended and whose result is kept (`EXEC_ASYNCRESULT`),
+    /// for DosWaitChild with pid 0: its OS/2 pid, host pid and status (its
+    /// exit code comes from `SharedState::child_exit_code`). Children whose
+    /// result is discarded are left for [`Self::reap_discarded`] (code
+    /// review 2026-12-08: DosWaitChild returned them).
     pub fn wait_any(&mut self) -> Option<(u32, u32, std::process::ExitStatus)> {
         let mut finished = None;
         for (&pid, child) in self.children.iter_mut() {
+            if self.discarded.contains(&pid) { continue; }
             if let Ok(Some(status)) = child.try_wait() {
                 finished = Some((pid, child.id(), status));
                 break;

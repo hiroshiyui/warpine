@@ -13,7 +13,11 @@
  *     or purge it (ERROR_QUE_PROC_NOT_OWNED);
  *   - closes it, and reports its checks in named shared memory.
  * The parent reads the element: REQUESTDATA names the child and event 77,
- * and the data reads "hello" at the address the child gave.
+ * and the data reads "hello" at the address the child gave. Then it
+ * creates named queues until Warpine's bound of 64 named queues a process
+ * refuses one with ERROR_QUE_NO_MEMORY (a full session table never pushes
+ * out another program's name, code review 2026-12-08), and finds room
+ * again once it closed them.
  *
  * Each check is written to stdout:
  *
@@ -30,6 +34,10 @@
 
 #define QNAME  "\\QUEUES\\XQUEUE_TEST"
 #define SHNAME "\\SHAREMEM\\XQUEUE_TEST"
+/* Warpine's bound on the named queues one process holds (queue_remote.rs). */
+#define MAX_PER_PROCESS 64
+
+static HQUEUE extra[MAX_PER_PROCESS + 8];
 
 typedef struct {
     LONG done, queried;
@@ -145,6 +153,24 @@ int main( void )
     check( "  DosPurgeQueue: not its queue", r->purge_rc, ERROR_QUE_PROC_NOT_OWNED );
     check( "  DosCloseQueue", r->close_rc, NO_ERROR );
     check( "  it ran to the end", r->done, 1 );
+
+    {
+        char name[48];
+        int  n = 0;
+        rc = NO_ERROR;
+        while( n < MAX_PER_PROCESS + 8 ) {
+            sprintf( name, "\\QUEUES\\XQUEUE_TEST\\CAP%d", n );
+            rc = DosCreateQueue( &extra[n], QUE_FIFO, (PSZ)name );
+            if( rc != NO_ERROR ) break;
+            n++;
+        }
+        check( "named queues one process holds (Warpine's bound)", n + 1, MAX_PER_PROCESS );
+        check( "  the next: ERROR_QUE_NO_MEMORY", rc, ERROR_QUE_NO_MEMORY );
+        while( n > 0 ) DosCloseQueue( extra[--n] );
+        rc = DosCreateQueue( &extra[0], QUE_FIFO, (PSZ)"\\QUEUES\\XQUEUE_TEST\\AGAIN" );
+        check( "  closed ones make room again", rc, NO_ERROR );
+        if( rc == NO_ERROR ) DosCloseQueue( extra[0] );
+    }
     check( "DosCloseQueue", DosCloseQueue( hq ), NO_ERROR );
 
     printf( "xqueue_test: done %d/%d\n", n_passed, n_checks );

@@ -160,11 +160,28 @@ pub struct SwitchList {
     next: u32,
     /// This process's id (`idProcess` 0 means it).
     pub own_process: u32,
+    /// What the window manager has for the session's switch list (frames'
+    /// entries added and forgotten), sent once its lock is let go
+    /// ([`send_switch_notes`]): the desktop link is never used under it
+    /// (code review 2026-12-08).
+    notes: Vec<WinCall>,
 }
 
 impl Default for SwitchList {
     fn default() -> Self {
-        SwitchList { entries: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, own_process: PROCESS_ID }
+        SwitchList { entries: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, own_process: PROCESS_ID, notes: Vec::new() }
+    }
+}
+
+/// Send what the window manager kept for the session's switch list
+/// ([`WindowManager::take_switch_notes`]), outside its lock. Called after
+/// every API call (`Loader::report_activation`) and where the GUI thread
+/// or another program's call changed windows.
+pub fn send_switch_notes(shared: &super::SharedState) {
+    let notes = shared.window_mgr.lock_or_recover().take_switch_notes();
+    if notes.is_empty() { return; }
+    if let Some(link) = shared.desktop_link.get() {
+        for n in notes { link.notify(SERVER_ADDRESS, n); }
     }
 }
 
@@ -286,6 +303,7 @@ pub fn switch_to_other_program(shared: &super::SharedState, hwnd: u32) -> bool {
 /// API call), without waiting; the link is not used under the window
 /// manager's lock.
 pub fn report_host_change(shared: &super::SharedState) {
+    send_switch_notes(shared);
     let report = shared.window_mgr.lock_or_recover().take_report();
     if let (Some(report), Some(link)) = (report, shared.desktop_link.get()) {
         link.notify(SERVER_ADDRESS, report);
@@ -324,12 +342,12 @@ impl WindowManager {
     /// told without waiting). A full list leaves the frame without one.
     pub fn add_frame_switch(&mut self, frame: u32, title: Vec<u8>, text: String) {
         match &self.session_link {
-            Some(link) => {
+            Some(_) => {
                 let entry = SwitchEntry {
                     hwnd: frame, visibility: SWL_VISIBLE, jump: SWL_JUMPABLE, prog_type: PROG_PM,
                     process: self.switch_list.own_process, title: text, ..Default::default()
                 };
-                link.notify(SERVER_ADDRESS, WinCall::SwitchAdd { entry, auto: true });
+                self.switch_list.notes.push(WinCall::SwitchAdd { entry, auto: true });
             }
             None => { let _ = self.switch_list.add_frame(frame, title); }
         }
@@ -338,11 +356,20 @@ impl WindowManager {
     /// Windows `doomed` are destroyed: their `FCF_TASKLIST` entries go.
     pub fn forget_switch_windows(&mut self, doomed: &[u32]) {
         self.switch_list.forget_windows(doomed);
-        if let Some(link) = &self.session_link {
+        if self.session_link.is_some() {
+            // An entry noted and not sent yet goes without a word.
+            let notes = &mut self.switch_list.notes;
+            notes.retain(|n| !matches!(n, WinCall::SwitchAdd { entry, .. } if doomed.contains(&entry.hwnd)));
             for chunk in doomed.chunks(MAX_HANDLES) {
-                link.notify(SERVER_ADDRESS, WinCall::SwitchForget { hwnds: chunk.to_vec() });
+                notes.push(WinCall::SwitchForget { hwnds: chunk.to_vec() });
             }
         }
+    }
+
+    /// What the session's switch list is to be told, oldest first
+    /// ([`send_switch_notes`]).
+    pub fn take_switch_notes(&mut self) -> Vec<WinCall> {
+        std::mem::take(&mut self.switch_list.notes)
     }
 }
 
@@ -648,6 +675,45 @@ mod tests {
     fn ctl(hwnd: u32, title: &str) -> SwControl {
         SwControl { hwnd, title: title.as_bytes().to_vec(), visibility: SWL_VISIBLE, jump: SWL_JUMPABLE,
                     ..Default::default() }
+    }
+
+    /// Code review 2026-12-08: a frame's session switch entry was sent on
+    /// the desktop link under the window manager's lock. It is kept and
+    /// sent once the lock is let go; one forgotten before it went is
+    /// dropped.
+    #[test]
+    fn session_switch_entries_go_out_after_the_lock() {
+        use crate::desktop::client::DesktopLink;
+        use crate::desktop::proto::{ClientMsg, ServerMsg, PROTOCOL_VERSION};
+        use crate::desktop::transport::Conn;
+        let (client, server) = Conn::pair().unwrap();
+        let t = std::thread::spawn(move || {
+            let _ = server.recv().unwrap().unwrap(); // Hello
+            server.send(&ServerMsg::Welcome { version: PROTOCOL_VERSION, slot: 4, width: 800, height: 600,
+                                              frame_ns: 16_666_667, scale: 1000, text_scale: 1000 }.encode(), None).unwrap();
+            server
+        });
+        let link = DesktopLink::handshake(client).unwrap();
+        let server = t.join().unwrap();
+        server.set_recv_timeout(Some(std::time::Duration::from_millis(100))).unwrap();
+        let l = Loader::new_mock();
+        let _ = l.shared.desktop_link.set(link.clone());
+        {
+            let mut wm = l.shared.window_mgr.lock_or_recover();
+            wm.session_link = Some(link);
+            wm.add_frame_switch(0x4_1000, b"gone".to_vec(), "gone".into());
+            wm.add_frame_switch(0x4_2000, b"kept".to_vec(), "kept".into());
+            wm.forget_switch_windows(&[0x4_1000]);
+        }
+        assert!(server.recv().is_err(), "nothing sent under the lock");
+        send_switch_notes(&l.shared);
+        let mut got = Vec::new();
+        while let Ok(Some((p, _))) = server.recv() {
+            if let Ok(ClientMsg::Call { call, .. }) = ClientMsg::decode(&p) { got.push(call); }
+        }
+        assert!(matches!(&got[..], [WinCall::SwitchAdd { entry, .. }, WinCall::SwitchForget { hwnds }]
+                         if entry.title == "kept" && hwnds == &[0x4_1000]), "{got:?}");
+        assert!(l.shared.window_mgr.lock_or_recover().take_switch_notes().is_empty());
     }
 
     #[test]

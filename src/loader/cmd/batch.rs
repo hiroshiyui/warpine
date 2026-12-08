@@ -245,7 +245,7 @@ impl CmdShell {
             IfCondition::Exist(name) => self.exists(name),
             IfCondition::Equal(a, b) => a == b,
         };
-        if holds != cmd.not { self.execute_segment(&cmd.command) } else { None }
+        if holds != cmd.not { self.execute_nested(&cmd.command) } else { None }
     }
 
     /// Whether a file or directory matches `pattern` (wildcards allowed).
@@ -279,7 +279,7 @@ impl CmdShell {
         for item in items {
             if self.shared.exit_requested.load(Ordering::Relaxed) || self.jumped() { break; }
             let command = cmd.command.replace(&var, &item);
-            exit = self.execute_segment(&command);
+            exit = self.execute_nested(&command);
             if exit.is_some() { break; }
         }
         self.feeds_next.set(outer_feeds);

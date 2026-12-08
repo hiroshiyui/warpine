@@ -43,6 +43,75 @@ const MAX_CONVERSION: u32 = 16 * 1024 * 1024;
 /// UTF-8's OS/2 codepage number, as a process codepage.
 const CP_UTF8_NUMBER: u32 = 1208;
 
+// ── Streaming conversion ─────────────────────────────────────────────────────
+
+/// The longest byte sequence that makes one character in any codepage
+/// Warpine converts (UTF-8's four bytes; DBCS codepages take two).
+const MAX_CHAR_BYTES: usize = 4;
+
+/// `bytes` decoded strictly from codepage `cp` (or UTF-8): `None` for a
+/// sequence the codepage does not have, or one cut short.
+fn decode_strict(bytes: &[u8], cp: u32) -> Option<String> {
+    if cp == CP_UTF8 { std::str::from_utf8(bytes).ok().map(str::to_owned) } else { cp_decode_strict(bytes, cp) }
+}
+
+/// The first character of `bytes` in codepage `cp`: its length in bytes and
+/// its text; `None` when no sequence of up to [`MAX_CHAR_BYTES`] makes one.
+fn first_char(bytes: &[u8], cp: u32) -> Option<(usize, String)> {
+    (1..=bytes.len().min(MAX_CHAR_BYTES))
+        .find_map(|len| decode_strict(&bytes[..len], cp).filter(|t| !t.is_empty()).map(|t| (len, t)))
+}
+
+/// `UniUconvToUcs`'s conversion of `bytes` from codepage `cp` into at most
+/// `out_left` UniChars, as the UCONV interface streams it: the bytes it
+/// took, the UniChars it made, and `ULS_SUCCESS` when it took them all,
+/// else `ULS_ILLEGALSEQUENCE` at a sequence the codepage does not have (or
+/// one cut short at the end) or `ULS_BUFFERFULL` at a character that does
+/// not fit; what came before is converted.
+fn to_ucs_part(bytes: &[u8], cp: u32, out_left: usize) -> (usize, Vec<u16>, u32) {
+    // All of it at once, as it usually is.
+    if let Some(text) = decode_strict(bytes, cp) {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        if units.len() <= out_left { return (bytes.len(), units, ULS_SUCCESS); }
+    }
+    // Else a character at a time, up to where it stops.
+    let (mut at, mut units) = (0, Vec::new());
+    while at < bytes.len() {
+        let Some((len, text)) = first_char(&bytes[at..], cp) else { return (at, units, ULS_ILLEGALSEQUENCE) };
+        let before = units.len();
+        units.extend(text.encode_utf16());
+        if units.len() > out_left {
+            units.truncate(before);
+            return (at, units, ULS_BUFFERFULL);
+        }
+        at += len;
+    }
+    (at, units, ULS_SUCCESS)
+}
+
+/// `UniUconvFromUcs`'s conversion of the UniChars `wchars` into at most
+/// `out_left` bytes of codepage `cp`, as [`to_ucs_part`] streams: the
+/// UniChars it took, the bytes it made, the characters the codepage lacks
+/// (each its substitution byte) and the return code; a lone surrogate is
+/// `ULS_ILLEGALSEQUENCE`.
+fn from_ucs_part(wchars: &[u16], cp: u32, out_left: usize) -> (usize, Vec<u8>, usize, u32) {
+    let encode = |text: String| if cp == CP_UTF8 { (text.into_bytes(), 0) } else { cp_encode_counted(&text, cp) };
+    if let Ok(text) = String::from_utf16(wchars) {
+        let (bytes, subs) = encode(text);
+        if bytes.len() <= out_left { return (wchars.len(), bytes, subs, ULS_SUCCESS); }
+    }
+    let (mut at, mut out, mut subs) = (0, Vec::new(), 0);
+    for c in char::decode_utf16(wchars.iter().copied()) {
+        let Ok(c) = c else { return (at, out, subs, ULS_ILLEGALSEQUENCE) };
+        let (bytes, n) = encode(c.to_string());
+        if out.len() + bytes.len() > out_left { return (at, out, subs, ULS_BUFFERFULL); }
+        out.extend_from_slice(&bytes);
+        subs += n;
+        at += c.len_utf16();
+    }
+    (at, out, subs, ULS_SUCCESS)
+}
+
 // ── UconvManager ─────────────────────────────────────────────────────────────
 
 /// The attributes `UniSetUconvObject` may change (`uconv_attribute_t`);
@@ -237,27 +306,16 @@ impl super::Loader {
         if in_left > MAX_CONVERSION { return ULS_INVALID; }
         let Some(bytes) = self.guest_read_buffer(in_ptr, in_left as usize) else { return ULS_INVALID };
 
-        // Decode to internal UTF-8; input not valid in the codepage is
-        // ULS_ILLEGALSEQUENCE, not replaced.
-        let decoded = if cp == CP_UTF8 {
-            String::from_utf8(bytes.clone()).ok()
-        } else {
-            cp_decode_strict(&bytes, cp)
-        };
-        let Some(text) = decoded else { return ULS_ILLEGALSEQUENCE };
-
-        // Encode as UCS-2 (UTF-16LE, UniChar = u16).
-        let ucs2: Vec<u16> = text.encode_utf16().collect();
-
-        if ucs2.len() > out_left as usize {
-            return ULS_BUFFERFULL;
-        }
+        // As much as converts and fits (code review 2026-12-08: the call was
+        // all or nothing): the pointers and counts advance past it, and an
+        // invalid sequence or a full buffer stops it there.
+        let (consumed, ucs2, rc) = to_ucs_part(&bytes, cp, out_left as usize);
 
         // The output in one write, which must succeed before anything is
         // reported consumed; pointers advance without wrapping (code review
         // 2026-12-04: a failed write still returned ULS_SUCCESS).
         let out: Vec<u8> = ucs2.iter().flat_map(|w| w.to_le_bytes()).collect();
-        let consumed = bytes.len() as u32;
+        let consumed = consumed as u32;
         let produced = ucs2.len() as u32;
         let (Some(in_end), Some(out_end)) = (in_ptr.checked_add(consumed), out_ptr.checked_add(produced * 2)) else {
             return ULS_INVALID;
@@ -266,12 +324,12 @@ impl super::Loader {
 
         // Update caller's pointers and counts.
         let _ = self.guest_write::<u32>(pp_in,   in_end);
-        let _ = self.guest_write::<u32>(p_in_left, 0);
+        let _ = self.guest_write::<u32>(p_in_left, in_left - consumed);
         let _ = self.guest_write::<u32>(pp_out,  out_end);
         let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
         if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, 0); }
 
-        ULS_SUCCESS
+        rc
     }
 
     // ── UniUconvFromUcs (ordinal 3) ───────────────────────────────────────────
@@ -320,22 +378,10 @@ impl super::Loader {
         let Some(raw) = self.guest_read_buffer(in_ptr, in_left as usize * 2) else { return ULS_INVALID };
         let wchars: Vec<u16> = raw.as_chunks::<2>().0.iter().map(|&b| u16::from_le_bytes(b)).collect();
 
-        // Decode UCS-2 to internal UTF-8; a lone surrogate is invalid.
-        let Ok(text) = String::from_utf16(&wchars) else { return ULS_ILLEGALSEQUENCE };
+        // As much as converts and fits, as UniUconvToUcs.
+        let (consumed, bytes, subs, rc) = from_ucs_part(&wchars, cp, out_left as usize);
 
-        // Encode to codepage bytes; characters the codepage lacks become
-        // its substitution byte, counted in *pNumSubs.
-        let (bytes, subs) = if cp == CP_UTF8 {
-            (text.into_bytes(), 0)
-        } else {
-            cp_encode_counted(&text, cp)
-        };
-
-        if bytes.len() > out_left as usize {
-            return ULS_BUFFERFULL;
-        }
-
-        let consumed = wchars.len() as u32;
+        let consumed = consumed as u32;
         let produced = bytes.len() as u32;
         let (Some(in_end), Some(out_end)) = (in_ptr.checked_add(consumed * 2), out_ptr.checked_add(produced)) else {
             return ULS_INVALID;
@@ -343,12 +389,12 @@ impl super::Loader {
         if !bytes.is_empty() && self.guest_write_bytes(out_ptr, &bytes).is_none() { return ULS_INVALID; }
 
         let _ = self.guest_write::<u32>(pp_in,   in_end);
-        let _ = self.guest_write::<u32>(p_in_left, 0);
+        let _ = self.guest_write::<u32>(p_in_left, in_left - consumed);
         let _ = self.guest_write::<u32>(pp_out,  out_end);
         let _ = self.guest_write::<u32>(p_out_left, out_left - produced);
         if p_subs != 0 { let _ = self.guest_write::<u32>(p_subs, subs as u32); }
 
-        ULS_SUCCESS
+        rc
     }
 
     // ── UniMapCpToUcsCp (ordinal 10)──────────────────────────────────────────
@@ -895,6 +941,66 @@ mod tests {
         assert_eq!(loader.guest_read::<u32>(subs), Some(1));
         // A count beyond what a call may take is refused.
         assert_eq!(loader.uni_uconv_to_ucs(utf8, cell(input), cell(u32::MAX), cell(out), cell(16), 0), ULS_INVALID);
+    }
+
+    /// Code review 2026-12-08: a conversion streams. It converts what it
+    /// can, advances the pointers and counts past it, and stops with
+    /// ULS_ILLEGALSEQUENCE at a bad sequence or ULS_BUFFERFULL at a
+    /// character that does not fit, so the caller goes on from there.
+    #[test]
+    fn conversions_stop_part_way_and_advance() {
+        use super::{to_ucs_part, from_ucs_part, CP_UTF8};
+        let a = |s: &str| s.encode_utf16().collect::<Vec<u16>>();
+        // UTF-8: "aé" then a bad byte; a 3-byte character that does not fit.
+        assert_eq!(to_ucs_part(b"a\xC3\xA9\xFFb", CP_UTF8, 10), (3, a("aé"), ULS_ILLEGALSEQUENCE));
+        assert_eq!(to_ucs_part("ab\u{20AC}".as_bytes(), CP_UTF8, 2), (2, a("ab"), ULS_BUFFERFULL));
+        assert_eq!(to_ucs_part(b"a\xC3", CP_UTF8, 10), (1, a("a"), ULS_ILLEGALSEQUENCE), "cut short");
+        // U+1F600 takes two UniChars: with one left it does not fit.
+        assert_eq!(to_ucs_part("x\u{1F600}".as_bytes(), CP_UTF8, 2), (1, a("x"), ULS_BUFFERFULL));
+        assert_eq!(to_ucs_part("x\u{1F600}".as_bytes(), CP_UTF8, 3), (5, a("x\u{1F600}"), ULS_SUCCESS));
+        // A DBCS codepage (932, Shift-JIS): "A" and U+3042 (82 A0) fit in
+        // two, the next does not.
+        assert_eq!(to_ucs_part(b"A\x82\xA0\x82\xA2", 932, 2), (3, a("A\u{3042}"), ULS_BUFFERFULL));
+        // From UCS: a lone surrogate stops it; a full buffer too.
+        let w = [0x61u16, 0xD800, 0x62];
+        assert_eq!(from_ucs_part(&w, CP_UTF8, 10), (1, b"a".to_vec(), 0, ULS_ILLEGALSEQUENCE));
+        assert_eq!(from_ucs_part(&a("a\u{e9}b"), CP_UTF8, 2), (1, b"a".to_vec(), 0, ULS_BUFFERFULL));
+        assert_eq!(from_ucs_part(&a("a\u{e9}b"), 850, 2), (2, vec![b'a', 0x82], 0, ULS_BUFFERFULL));
+        assert_eq!(from_ucs_part(&a("a\u{2500}\u{263A}"), 1252, 2), (2, b"a?".to_vec(), 1, ULS_BUFFERFULL));
+    }
+
+    /// The API advances the caller's pointers and counts by what it
+    /// converted when it stops part-way.
+    #[test]
+    fn a_full_buffer_advances_the_pointers() {
+        let loader = Loader::new_mock();
+        let n = alloc(&loader, 32);
+        write_ucs2(&loader, n, "UTF-8");
+        let h = alloc(&loader, 4);
+        assert_eq!(loader.uni_create_uconv_object(n, h), ULS_SUCCESS);
+        let uobj = loader.guest_read::<u32>(h).unwrap();
+        let cell = |v: u32| { let p = alloc(&loader, 4); loader.guest_write::<u32>(p, v); p };
+        let input = alloc(&loader, 8);
+        loader.guest_write_bytes(input, b"abc\xFFd").unwrap();
+        let out = alloc(&loader, 16);
+        let (pp_in, in_left, pp_out, out_left) = (cell(input), cell(5), cell(out), cell(2));
+        assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_BUFFERFULL);
+        assert_eq!((loader.guest_read::<u32>(pp_in), loader.guest_read::<u32>(in_left)), (Some(input + 2), Some(3)));
+        assert_eq!((loader.guest_read::<u32>(pp_out), loader.guest_read::<u32>(out_left)), (Some(out + 4), Some(0)));
+        // Going on with more room: "c", then the bad byte.
+        loader.guest_write::<u32>(out_left, 8).unwrap();
+        assert_eq!(loader.uni_uconv_to_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_ILLEGALSEQUENCE);
+        assert_eq!((loader.guest_read::<u32>(pp_in), loader.guest_read::<u32>(in_left)), (Some(input + 3), Some(2)));
+        assert_eq!(loader.guest_read::<u32>(out_left), Some(7));
+        assert_eq!(loader.guest_read::<u16>(out + 4), Some(u16::from(b'c')));
+        // From UCS: two of three characters fit.
+        let ucs = alloc(&loader, 8);
+        for (i, wc) in [0x78u16, 0x79, 0x7A].iter().enumerate() { loader.guest_write::<u16>(ucs + i as u32 * 2, *wc); }
+        let (pp_in, in_left, pp_out, out_left) = (cell(ucs), cell(3), cell(out), cell(2));
+        assert_eq!(loader.uni_uconv_from_ucs(uobj, pp_in, in_left, pp_out, out_left, 0), ULS_BUFFERFULL);
+        assert_eq!((loader.guest_read::<u32>(pp_in), loader.guest_read::<u32>(in_left)), (Some(ucs + 4), Some(1)));
+        assert_eq!((loader.guest_read::<u32>(pp_out), loader.guest_read::<u32>(out_left)), (Some(out + 2), Some(0)));
+        assert_eq!(loader.guest_read_bytes(out, 2).unwrap(), b"xy");
     }
 
     #[test]

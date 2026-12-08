@@ -601,7 +601,8 @@ impl super::Loader {
                     .unwrap_or_else(|| SUB_DISPATCHED.contains(&mod_name.as_str())
                         || super::constants::module_base(&mod_name)
                             .is_some_and(|base| super::api_registry::find(base + ordinal).is_some()));
-                known.then(|| self.resolve_import(&mod_name, ordinal) as u32)
+                // 0: past the module's ordinals (resolve_import).
+                known.then(|| self.resolve_import(&mod_name, ordinal) as u32).filter(|&a| a != 0)
             } else if !name.is_empty() {
                 // By name: the module's name table or the registry (0 = unknown).
                 Some(self.resolve_import_by_name(&mod_name, &name) as u32).filter(|&a| a != 0)

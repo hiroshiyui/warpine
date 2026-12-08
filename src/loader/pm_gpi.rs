@@ -1169,7 +1169,7 @@ impl super::Loader {
                 let end = (off as usize + max).min(cb as usize);
                 let n = s.len().min(end - off as usize);
                 if let Some(mut slice) = self.guest_slice_mut(addr.wrapping_add(off), max.min(cb as usize - off as usize)) {
-                    slice[..n].copy_from_slice(&s[..n]);
+                    slice.copy_from_slice(&s[..n]);
                 }
             }
         };

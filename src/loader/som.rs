@@ -613,8 +613,9 @@ pub struct SomRuntime {
     /// The `Repository` the kernel made for itself to read `dllname`
     /// modifiers (never handed out); 0 until then.
     pub own_repository: u32,
-    /// The buffers of the live `somVaBuf`s.
-    pub va_buffers: HashMap<u32, u32>,
+    /// The buffers of the live `somVaBuf`s: each one's record
+    /// (`som_dispatch.rs`), the kernel's, never the header's words.
+    pub va_buffers: HashMap<u32, super::som_dispatch::VaBufRecord>,
     /// `somSubstituteClass`: the class a lookup by an old class's name
     /// gives instead of it.
     pub substitutes: HashMap<String, u32>,

@@ -107,6 +107,15 @@ pub struct StartOptions {
     pub title: Option<Vec<u8>>,
 }
 
+/// `swpInitial` with its place and size bounded as `WinSetWindowPos`
+/// bounds them (`bound_window_geometry`): the first frame takes them
+/// directly, and `x + cx` must not overflow (code review 2026-12-08).
+fn bounded_swp(fl: u32, x: i64, y: i64, cx: i64, cy: i64) -> (u32, i32, i32, i32, i32) {
+    let v = |n: i64| n.clamp(i64::from(i32::MIN), i64::from(i32::MAX)) as i32;
+    let (x, y, cx, cy) = super::pm_win::bound_window_geometry(v(x), v(y), v(cx), v(cy));
+    (fl, x, y, cx, cy)
+}
+
 impl StartOptions {
     /// As `START_ENV` holds them.
     pub fn encode(&self) -> std::ffi::OsString {
@@ -127,7 +136,7 @@ impl StartOptions {
         let swp = if swp_text.is_empty() { None } else {
             let n: Vec<i64> = swp_text.split(',').map(|p| p.parse().ok()).collect::<Option<_>>()?;
             let [fl, x, y, cx, cy] = n[..] else { return None };
-            Some((fl as u32, x as i32, y as i32, cx as i32, cy as i32))
+            Some(bounded_swp(fl as u32, x, y, cx, cy))
         };
         let title = parts.next().filter(|t| !t.is_empty())
             .map(|t| inherit::unescape(std::ffi::OsStr::from_bytes(t)));
@@ -306,7 +315,8 @@ impl super::Loader {
         let length = field(0);
         let swp = (length >= PD_WITH_SWP).then(|| self.guest_read_bytes(p_details.wrapping_add(PD_SWP), 20)).flatten().map(|b| {
             let w = |i: usize| u32::from_le_bytes(b[4 * i..4 * i + 4].try_into().unwrap_or([0; 4]));
-            (w(0), w(4) as i32, w(3) as i32, w(2) as i32, w(1) as i32)
+            bounded_swp(w(0), i64::from(w(4) as i32), i64::from(w(3) as i32), i64::from(w(2) as i32),
+                        i64::from(w(1) as i32))
         });
         let start = StartOptions { options: options & (SAF_MAXIMIZED | SAF_MINIMIZED | SAF_BACKGROUND), swp, title };
         let env_ptr = field(PD_ENVIRONMENT);
@@ -340,6 +350,8 @@ impl super::Loader {
         // A session of its own: nothing of this process's start-up or
         // handles, only what is set here.
         inherit::clear_parent_vars(&mut cmd);
+        // A session of its own is not detached, whoever starts it.
+        cmd.env_remove(super::signals::DETACHED_ENV);
         // A scripted session (tests) drives this process's desktop only.
         cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
         cmd.env(START_ENV, start.encode());
@@ -428,6 +440,18 @@ mod tests {
         assert_eq!(StartOptions::decode(&none.encode()), Some(none));
         assert_eq!(StartOptions::decode(std::ffi::OsStr::new("x;;")), None);
         assert_eq!(StartOptions::decode(std::ffi::OsStr::new("1;2,3;")), None);
+    }
+
+    /// Code review 2026-12-08: an inherited `swpInitial` far out of range
+    /// is bounded, so the first frame's `x + cx` cannot overflow.
+    #[test]
+    fn an_inherited_initial_place_is_bounded() {
+        use super::super::constants::MAX_WINDOW_COORD as M;
+        let text = format!("0;3,{},{},{},{};", i64::from(i32::MAX), i64::MIN, i64::from(i32::MAX), -7);
+        let s = StartOptions::decode(std::ffi::OsStr::new(&text)).unwrap();
+        assert_eq!(s.swp, Some((3, M, -M, M, 0)));
+        let (_, x, _, cx, _) = s.swp.unwrap();
+        assert!(x.checked_add(cx).is_some());
     }
 
     #[test]

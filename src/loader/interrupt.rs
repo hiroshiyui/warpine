@@ -93,7 +93,22 @@ pub(crate) fn call_interrupted(shared: &super::SharedState) -> bool {
     signals.termination_pending() || (call.signals && signals.deliverable())
 }
 
+/// Whether the calling thread's call should stop because its thread was
+/// killed (`DosKillThread`), signals aside: for a call that cannot give up
+/// to be made again once it changed something.
+pub(crate) fn call_killed(shared: &super::SharedState) -> bool {
+    let call = CALL.with(Cell::get);
+    call.tid != 0 && shared.threads.table.lock_or_recover().is_killed(call.tid)
+}
+
 impl super::Loader {
+    /// The calling thread was killed or the process ends: what stops a call
+    /// that signals may not interrupt (a write already partly done, a
+    /// request another process may already have taken).
+    pub(crate) fn killed_or_ending(&self) -> bool {
+        self.shutting_down() || call_killed(&self.shared)
+    }
+
     /// Whether the call the calling thread is blocked in should stop: its
     /// thread was killed, or — thread 1 — a signal or a termination waits
     /// (not inside a must-complete section).
@@ -239,6 +254,57 @@ mod tests {
         // A reader gone: a broken pipe.
         drop(r);
         assert_eq!(loader.write_fd_steps(wfd, &data, true), Err(Some(libc::EPIPE)));
+    }
+
+    /// Fill pipe `wfd` (non-blocking for the moment).
+    fn fill_pipe(wfd: std::os::fd::RawFd) {
+        // SAFETY: fcntl and write on a descriptor owned by the caller, from
+        // a buffer owned here.
+        unsafe {
+            let fl = libc::fcntl(wfd, libc::F_GETFL);
+            libc::fcntl(wfd, libc::F_SETFL, fl | libc::O_NONBLOCK);
+            let block = [7u8; 4096];
+            while libc::write(wfd, block.as_ptr() as *const libc::c_void, block.len()) > 0 {}
+            libc::fcntl(wfd, libc::F_SETFL, fl);
+        }
+    }
+
+    /// Code review 2026-12-08: a console write (no short writes) still
+    /// stops once its thread is killed after its first chunk went, rather
+    /// than waiting for ever for a reader that stopped reading.
+    #[test]
+    fn a_killed_thread_stops_a_write_after_its_first_chunk() {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let loader = Loader::new_mock();
+        let (mut r, w) = std::io::pipe().unwrap();
+        fill_pipe(w.as_raw_fd());
+        // Room for one chunk.
+        let mut buf = vec![0u8; 4096];
+        r.read_exact(&mut buf).unwrap();
+        loader.shared.threads.table.lock_or_recover().start(2, ThreadMemory { stack: 0x1000, tib: 0x2000, paging: 0 });
+        begin_call(2, false);
+        assert_eq!(loader.dos_kill_thread(MAIN_VCPU_FOR_TEST, 2), NO_ERROR);
+        assert!(loader.killed_or_ending());
+        let data = vec![1u8; 3 * 4096];
+        assert_eq!(loader.write_fd_steps(w.as_raw_fd(), &data, false), Ok(4096), "the chunk that went, then stopped");
+        end_call();
+        assert!(!loader.killed_or_ending(), "outside the call");
+    }
+
+    /// Code review 2026-12-08: a chunk is written without waiting, so a
+    /// pipe another writer filled after `poll` found room never holds the
+    /// thread: the write fails with `EAGAIN` (or, where the host has no
+    /// such write for pipes, `EOPNOTSUPP`, and a plain write is used).
+    #[test]
+    fn a_full_pipe_is_never_written_to_blocking() {
+        use std::os::fd::AsRawFd;
+        let (_r, w) = std::io::pipe().unwrap();
+        fill_pipe(w.as_raw_fd());
+        let chunk = [1u8; 512];
+        assert_eq!(super::super::doscalls::write_nowait(w.as_raw_fd(), &chunk), -1);
+        let err = std::io::Error::last_os_error().raw_os_error();
+        assert!(err == Some(libc::EAGAIN) || err == Some(libc::EOPNOTSUPP), "{err:?}");
     }
 
     const MAIN_VCPU_FOR_TEST: u32 = super::super::threads::MAIN_VCPU_ID;

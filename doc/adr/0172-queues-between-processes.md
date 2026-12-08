@@ -1,6 +1,6 @@
 # ADR-0172: Queues between processes
 
-- **Status:** Accepted (2026-12-08), implemented 2026-12-08
+- **Status:** Accepted (2026-12-08), implemented 2026-12-08; its limits and its package choice amended by the 2026-12-08 addendum (code review)
 - **Date:** 2026-12-08
 - **Amends:** ADR-0049 (the shared arena carries an element's data), ADR-0090 (the session records name a writer)
 - **Sources:**
@@ -29,10 +29,26 @@ The data already reaches the owner: giveable shared memory lives in the session'
 - A queue is found across the whole session directory (the login's, ADR-0163), not only among a process's relatives.
 - The limits: 1024 named queues in the table, 64 writers at once per owner, a 5-s wait for the owner's answer, names of at most 260 bytes.
 - `DosQueryQueue` on another process's queue is allowed (the references list only reading, peeking and purging as the owner's).
-- A package's process opens and writes to other programs' queues as it reaches their named pipes; the table is a file every process of the session may write, so a package could remove another program's line or record a name first (it gains no other program's elements: each writer checks the owner's socket).
+- *(Replaced by the 2026-12-08 addendum: a package's process opens only its own package's queues.)* A package's process opens and writes to other programs' queues as it reaches their named pipes; the table is a file every process of the session may write, so a package could remove another program's line or record a name first (it gains no other program's elements: each writer checks the owner's socket).
 
 ## Consequences
 
 - Servers and clients in separate OS/2 processes work as on OS/2.
 - 16-bit programs share the same tables through `ne_que16.rs`.
-- Tests: `queue_remote.rs` (the table, the frames, a writer reaching an owner through its socket, an impostor's socket refused); `samples/xqueue_test` (21 checks: open, duplicate name, write with given memory, count, the owner-only calls, the owner reading the child's element).
+- Tests: `queue_remote.rs` (the table, the frames, a writer reaching an owner through its socket, an impostor's socket refused); `samples/xqueue_test` (21 checks, 24 since the 2026-12-08 addendum: open, duplicate name, write with given memory, count, the owner-only calls, the owner reading the child's element).
+
+## Addendum (2026-12-08): limits and packages (code review)
+
+**Context.** The code review of 2026-12-08 found that a full table pushed out its oldest line, whoever's it was, so a package could free a live program's name and take it; that idle writers could hold all 64 of an owner's places; that a writer sent a request again after any failure, a late answer included, so an element could go in twice; and that a package's process opened any program's queue.
+
+**Decision.**
+- **The table never pushes out a live owner's line.** `queue_remote::add_named` returns `ERROR_QUE_NO_MEMORY` when the table is full (1024) or the owner holds 64 names already (`MAX_QUEUES_PER_OWNER`); only dead owners' lines are dropped, and an owner's own stale line of the same name is replaced.
+- **Connections.** An owner serves at most 64 connections, 8 from one writer process (by `SO_PEERCRED` pid), closes one idle for 30 s (`WRITER_IDLE`) and gives up a reply write after 5 s; a refused connection is closed at once. The writer connects again when it next asks and finds a stale cached connection with `poll`.
+- **A request is sent once.** It goes again only on a connection the owner closed before taking it (end of file or reset with nothing answered, `EPIPE` on sending); a late or broken answer is `ERROR_QUE_INVALID_HANDLE`, not a resend. A frame is sent in one write. The wait runs in 100 ms steps and ends with `ERROR_INTERRUPT` when the thread is killed or the process ends (`Loader::killed_or_ending`); signals do not end it, since the owner may already hold the element.
+- **Packages.** Table lines name the owner's package (`<pid> <start> <os2pid> <package> <name>`, `-` outside packages). A package's process (`inherit::confining_package`) opens only its own package's queues (`may_reach`), else `ERROR_QUE_NAME_NOT_EXIST`: the rule of `DesktopLink::confine`, checked in the writer's own process. This replaces the choice "a package's process opens and writes to other programs' queues as it reaches their named pipes"; a package can still record a name first.
+
+**Warpine's choices (unverified):** the limits (64 names a process, 8 connections a writer process, 30 s idle), `ERROR_QUE_NO_MEMORY` for a full table, `ERROR_QUE_INVALID_HANDLE` for a late answer, `ERROR_QUE_NAME_NOT_EXIST` for a package.
+
+**Not yet (`doc/TODOs.md`):** the owner does not check its writers' packages; a package with 8 or more busy processes can still fill an owner's places.
+
+**Tests:** `queue_remote.rs` `a_full_table_refuses_new_names_and_keeps_the_old`, `idle_and_excess_writers_are_let_go`, `writer_places_are_counted_per_process`, `a_late_answer_is_not_asked_twice_and_a_wait_can_stop`, `a_package_reaches_only_its_own_packages_queues`; `samples/xqueue_test` now has 24 checks (64 names a process, then `ERROR_QUE_NO_MEMORY`, then room again once they are closed).

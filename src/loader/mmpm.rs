@@ -972,7 +972,9 @@ impl super::Loader {
                 }
             }
             let shared = Arc::clone(&self.shared);
-            std::thread::spawn(move || {
+            // A thread the host refuses leaves the play without its
+            // notification rather than aborting the process.
+            let notifier = std::thread::Builder::new().spawn(move || {
                 let code = match shared.audio.wait(voice, Some(&cancel_clone), max_wait) {
                     WaitEnd::Cancelled => MCI_NOTIFY_SUPERSEDED,
                     WaitEnd::Finished | WaitEnd::TimedOut => {
@@ -989,6 +991,9 @@ impl super::Loader {
                 };
                 post_pm_msg(&shared, hwnd_callback, MM_MCINOTIFY, notify_mp1(code, user_parm), notify_mp2(device_id, MCI_PLAY));
             });
+            if let Err(e) = notifier {
+                warn!("mciPlay: no thread for its notification: {e}");
+            }
         }
 
         debug!("mciPlay: device {} playing voice {}", device_id, voice);

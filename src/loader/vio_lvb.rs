@@ -55,10 +55,17 @@ fn changed_cells(seen: &[Cell], screen: &[Cell]) -> Vec<(usize, Cell)> {
         .collect()
 }
 
+/// The most bytes the buffer holds: whole cells within a tile whose length
+/// a USHORT (`VioGetBuf`'s `pcbLVB`) can give (code review 2026-12-08: a
+/// screen of 32,768 cells or more filled the tile, 65,536 bytes, and its
+/// length was given as 0).
+const MAX_LVB_BYTES: u32 = u16::MAX as u32 & !1;
+const _: () = assert!(MAX_LVB_BYTES <= TILE_SIZE);
+
 /// The buffer's length for a screen of `cells` cells: two bytes a cell, at
-/// most one tile.
+/// most [`MAX_LVB_BYTES`].
 fn lvb_bytes(cells: usize) -> u32 {
-    (cells as u32).saturating_mul(2).min(TILE_SIZE)
+    u32::try_from(cells).unwrap_or(u32::MAX).saturating_mul(2).min(MAX_LVB_BYTES)
 }
 
 /// The cells `off..off + cb` of a buffer of `len` bytes, as the range of
@@ -108,7 +115,7 @@ impl super::Loader {
         let screen: Vec<Cell> = console.raw_bytes.iter().zip(&console.buffer).map(|(&b, &(_, a))| (b, a)).collect();
         let Some(lvb) = console.lvb.as_mut() else { return };
         let resized = lvb.seen.len() != screen.len();
-        let max_cells = (TILE_SIZE / 2) as usize;
+        let max_cells = (MAX_LVB_BYTES / 2) as usize;
         for (i, (ch, attr)) in changed_cells(&lvb.seen, &screen) {
             if i >= max_cells { break; }
             self.guest_write::<u16>(lvb.base.wrapping_add((i as u32).wrapping_mul(2)), u16::from_le_bytes([ch, attr]));
@@ -169,7 +176,12 @@ mod tests {
     #[test]
     fn the_buffer_is_two_bytes_a_cell_within_a_tile() {
         assert_eq!(lvb_bytes(80 * 25), 4000);
-        assert_eq!(lvb_bytes(1 << 20), TILE_SIZE);
+        assert_eq!(lvb_bytes(32_767), 65_534);
+        // Its length fits pcbLVB's USHORT, and is never 0 for a screen.
+        for cells in [32_768, 200 * 200, 1 << 20, usize::MAX] {
+            assert_eq!(lvb_bytes(cells), 65_534, "{cells} cells");
+            assert_ne!(lvb_bytes(cells) as u16, 0);
+        }
     }
 
     #[test]

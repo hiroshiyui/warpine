@@ -66,3 +66,7 @@ Each program is still its own process with its own memory, so the shared tables 
 - **Lifetime.** The tables live as long as the desktop server, which is as long as the session has a PM program, plus its linger.
 - **Costs.** Each switch-list and system-atom call is a round trip to the server. A DDE initiation costs one call per other program plus a waited send per window that takes DDE.
 - **Still missing then**, done since by ADR-0057: drag and drop between programs, the rest of ADR-0052's phase C.
+
+## Addendum (2026-12-08): a package's atoms and string handles (code review)
+
+The session's atom table and drag string handles had no bound for a package. `desktop::services` now counts the names a confined client (ADR-0169 addendum) adds per package, keyed by its mount namespace (or the client itself when that is unknown): at most 1024 distinct atoms (`MAX_CONFINED_ATOMS`) and 8192 string handles (`MAX_CONFINED_STRINGS`). Past them the use just added is taken back and the call fails (`PMERR_HEAP_OUT_OF_MEMORY` / `PMERR_INSUFFICIENT_MEMORY`). A confined client deletes only names its package holds (`PMERR_INVALID_ATOM` / 0). When the package's last client leaves, all it holds is released. Unconfined programs are unchanged: their names stay, as in PM. Warpine's choices (unverified): the limits and the release. Test: `desktop::services` `a_packages_names_are_bounded_and_its_own`.

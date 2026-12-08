@@ -103,3 +103,7 @@ With packages (ADR-0165), modules a user downloads are ordinary input, and they 
 
 Until then a deterministic test stands in: `damaged_modules_load_or_fail_without_a_panic` (`lx_loader.rs`) makes 3000 damaged copies each of `samples/dll_noinit/noinit.dll` and `samples/hello/hello.exe`. Three in four changes fall in the loader and fixup tables, as random bytes or edge values (0, 1, 0x7F, 0xFFFF, 0x1_0000, 0x7FFF_FFFF, 0xFFFF_FFFE, 0xFFFF_FFFF). Each copy loads into a mock loader, a fresh one every 100 copies, and the test holds that none panics. A panicking copy is kept in the temporary directory. About a fifth of the DLLs load completely. A one-off run of 100,000 copies each found nothing. The 16-bit NE loader is not covered.
 
+
+## Addendum (2026-12-08): LX fixups fuzzed
+
+LX fixup application is a module without a `Loader` (`src/loader/lx_fixup.rs`, `apply_fixups(lx, bases, &impl FixupHost)`; the loader's part — imports, far16 / far32 selectors, guest writes — behind the `FixupHost` trait, implemented by `lx_loader.rs`), included by `#[path]` in the fuzz target `lx_fixup`. The target parses an LX file as `lx_parse` does, places its objects at their base addresses or in tiles, and asserts that every write lies in an object and inside the 32-bit address space; `fuzz/seed.sh` copies the built MZ files into its corpus. Writing it showed a fixup source on an object placed high could wrap past 4 GB, now refused. The rest of the loader (page loading, DLL dependencies, NE fixups) still waits for Warpine as a library (`doc/TODOs.md`).

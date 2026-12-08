@@ -2,8 +2,9 @@
 //
 // Builtin CMD.EXE — host-Rust command shell for Warpine.
 //
-// Invoked by `Loader::run_builtin_cmd()` whenever `DosExecPgm` targets
-// "CMD.EXE" or "OS2SHELL.EXE".  The shell runs entirely on the host; it uses
+// Invoked by `Loader::run_builtin_cmd()` when `DosExecPgm` synchronously targets
+// "CMD.EXE" or "OS2SHELL.EXE" (an asynchronous start runs `warpine CMD.EXE`
+// as a child process, process.rs).  The shell runs entirely on the host; it uses
 // the existing `VioManager` for output and `kbd_queue` / termios for input so
 // it works identically in SDL text-mode and headless terminal sessions.
 //
@@ -139,6 +140,8 @@ struct CmdShell {
     depth: usize,
     /// How many groups `( … )` deep the command running now is.
     depth_of_groups: Cell<usize>,
+    /// How many IF / FOR commands deep the command running now is.
+    depth_of_commands: Cell<usize>,
     /// The command running now feeds the next one in its pipeline: a
     /// program it starts writes into a pipe instead of the output.
     feeds_next: Cell<bool>,
@@ -154,6 +157,10 @@ struct CmdShell {
 /// The most groups `( … )` inside one another: each is a nested call on
 /// the host's stack.
 const MAX_GROUP_DEPTH: usize = 64;
+/// The most IF and FOR commands running their commands inside one
+/// another (`IF a==a IF a==a …`): each is a nested call on the host's
+/// stack and a copy of the rest of the line (a limit of Warpine's).
+const MAX_COMMAND_DEPTH: usize = 64;
 
 /// The inside of `line` when all of it is one group `( … )` (the first
 /// parenthesis closing at the end, outside quotes).
@@ -198,6 +205,7 @@ impl CmdShell {
             batch: RefCell::new(None),
             depth: 0,
             depth_of_groups: Cell::new(0),
+            depth_of_commands: Cell::new(0),
             feeds_next: Cell::new(false),
             piped_out: RefCell::new(None),
             running: RefCell::new(Vec::new()),
@@ -532,6 +540,20 @@ impl CmdShell {
         result
     }
 
+    /// Run the command an IF or a FOR runs, one level deeper, within
+    /// [`MAX_COMMAND_DEPTH`]: past it, an error and `RC_BUILTIN_FAILED`.
+    fn execute_nested(&mut self, command: &str) -> Option<u32> {
+        if self.depth_of_commands.get() >= MAX_COMMAND_DEPTH {
+            self.error("Too many IF and FOR commands inside one another.");
+            self.last_rc.set(RC_BUILTIN_FAILED);
+            return None;
+        }
+        self.depth_of_commands.set(self.depth_of_commands.get() + 1);
+        let result = self.execute_segment(command);
+        self.depth_of_commands.set(self.depth_of_commands.get() - 1);
+        result
+    }
+
     /// Execute a single (non-pipeline) command segment.
     fn execute_segment(&mut self, line: &str) -> Option<u32> {
         // A group: its inside is a command line of its own, already
@@ -647,7 +669,7 @@ impl super::Loader {
     ///
     /// `p_arg` — double-null-terminated argument string (guest address, may be 0)
     /// `p_res` — RESULTCODES pointer (guest address, may be 0)
-    pub fn run_builtin_cmd(&self, p_arg: u32, p_res: u32) -> u32 {
+    pub fn run_builtin_cmd(&self, p_arg: u32, p_env: u32, p_res: u32) -> u32 {
         let args = if p_arg != 0 {
             self.parse_double_null_string(p_arg)
         } else {
@@ -655,9 +677,10 @@ impl super::Loader {
         };
         debug!("run_builtin_cmd: args={:?}", args);
 
-        // The calling program's environment (DosExecPgm with a NULL pEnv
-        // gives the parent's; Warpine does not yet pass pEnv to the shell).
-        let env_ptr = self.guest_read::<u32>(PIB_BASE + 0x10).unwrap_or(0);
+        // The environment DosExecPgm was given (`pEnv`), else the calling
+        // program's own ("the child process will inherit the environment
+        // of its parent", CP Reference).
+        let env_ptr = if p_env != 0 { p_env } else { self.guest_read::<u32>(PIB_BASE + 0x10).unwrap_or(0) };
         let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let strings: Vec<String> = if env_ptr != 0 { self.read_env_block(env_ptr) } else { Vec::new() }
             .iter().map(|s| super::codepage::cp_decode(s, codepage)).collect();
@@ -697,13 +720,20 @@ impl super::Loader {
         // args[0] = program name (ignored by run()), args[1..] = shell args/flags.
         // OS/2 passes one argument string: the host's arguments (`/C`,
         // `DIR C:\`) joined by blanks, as a shell would have typed them.
+        // A parent's DosExecPgm passes its argument string instead
+        // (`WARPINE_OS2ARGS`), whole, as the program reads it.
+        let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         let mut args: Vec<String> = vec!["CMD.EXE".to_string()];
-        if !host_args.is_empty() { args.push(host_args.join(" ")); }
+        if super::inherit::StartupInfo::from_parent() {
+            let given = self.shared.startup.lock_or_recover().args.clone();
+            if !given.is_empty() { args.push(super::codepage::cp_decode(&given, codepage)); }
+        } else if !host_args.is_empty() {
+            args.push(host_args.join(" "));
+        }
         debug!("run_builtin_cmd: args={:?}", args);
 
         // The OS/2 environment a parent passed, else Warpine's default —
         // never the host's.
-        let codepage = self.shared.active_codepage.load(std::sync::atomic::Ordering::Relaxed);
         // The parent's environment, else CONFIG.SYS's (`config_sys.rs`).
         let given = self.shared.startup.lock_or_recover().env.clone();
         let env = given.unwrap_or_else(|| self.shared.initial_environment());
@@ -754,7 +784,7 @@ mod tests {
             // exit
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR);
         let screen = screen_text(&loader);
         assert!(screen.contains("Warpine"), "screen should contain 'Warpine': {:?}", &screen[..80]);
@@ -779,7 +809,7 @@ mod tests {
             key_char(b' '), key_char(b'H'), key_char(b'i'), key_enter(),
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR);
         let screen = screen_text(&loader);
         assert!(screen.contains('H') && screen.contains('i'),
@@ -797,7 +827,7 @@ mod tests {
         let p_res = 0x3000u32;
         loader.guest_write::<u32>(p_res, 0xDEAD).unwrap();
         loader.guest_write::<u32>(p_res.wrapping_add(4), 0xDEAD).unwrap();
-        let rc = loader.run_builtin_cmd(0, p_res);
+        let rc = loader.run_builtin_cmd(0, 0, p_res);
         assert_eq!(rc, NO_ERROR);
         assert_eq!(loader.guest_read::<u32>(p_res), Some(0));
         assert_eq!(loader.guest_read::<u32>(p_res.wrapping_add(4)), Some(42));
@@ -812,7 +842,7 @@ mod tests {
             KbdKeyInfo { ch: 0x08, scan: SCAN_BACKSPACE, state: 0 },
             key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR, "corrected 'exit' should run and return NO_ERROR");
     }
 
@@ -826,7 +856,7 @@ mod tests {
             key_enter(),          // run it again
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR);
         let screen = screen_text(&loader);
         // "Warpine" should appear twice (two ver runs)
@@ -844,7 +874,7 @@ mod tests {
             key_enter(),
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR, "REM line should not cause an error");
     }
 
@@ -867,7 +897,7 @@ mod tests {
             key_char(b'x'), key_char(b'y'), key_char(b'z'), key_char(b'z'), key_enter(),
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR, "unknown command should not crash the shell");
         let screen = screen_text(&loader);
         assert!(screen.contains("not recognized"), "should show error for unknown command");
@@ -887,7 +917,7 @@ mod tests {
             key_enter(),
             key_char(b'e'), key_char(b'x'), key_char(b'i'), key_char(b't'), key_enter(),
         ]);
-        let rc = loader.run_builtin_cmd(0, 0);
+        let rc = loader.run_builtin_cmd(0, 0, 0);
         assert_eq!(rc, NO_ERROR);
         let screen = screen_text(&loader);
         assert!(
@@ -1284,6 +1314,31 @@ mod tests {
         let deep = format!("{}echo deep{}", "(".repeat(MAX_GROUP_DEPTH + 1), ")".repeat(MAX_GROUP_DEPTH + 1));
         shell.execute_line(&deep);
         assert!(buffered(&shell).contains("Too many groups"));
+    }
+
+    /// A line nesting IF 10,000 times (or FOR) ends with an error at
+    /// `MAX_COMMAND_DEPTH` instead of using gigabytes and aborting (review
+    /// finding 8c); nesting within it still runs.
+    #[test]
+    fn deeply_nested_if_and_for_end_with_an_error() {
+        let (loader, _drive) = loader_with_drive_c();
+        let mut shell = CmdShell::new(Arc::clone(&loader.shared), Vec::new());
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        let started = std::time::Instant::now();
+        shell.execute_line(&format!("{}echo too-deep", "if a==a ".repeat(10_000)));
+        let text = buffered(&shell);
+        assert!(text.contains("Too many IF and FOR") && !text.contains("too-deep"), "{text}");
+        assert_eq!(shell.last_rc.get(), RC_BUILTIN_FAILED);
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        // FORs count with IFs: each FOR a variable of its own.
+        let fors: String = ('a'..='z').map(|v| format!("for %{v} in (x) do ")).collect();
+        shell.execute_line(&format!("{fors}{}echo too-deep", "if a==a ".repeat(MAX_COMMAND_DEPTH)));
+        let text = buffered(&shell);
+        assert!(text.contains("Too many IF and FOR") && !text.contains("too-deep"), "{text}");
+        assert!(started.elapsed() < std::time::Duration::from_secs(20), "{:?}", started.elapsed());
+        *shell.output_sink.borrow_mut() = OutputSink::Buffer(Vec::new());
+        shell.execute_line(&format!("{}echo deep-enough", "if a==a ".repeat(MAX_COMMAND_DEPTH)));
+        assert!(buffered(&shell).contains("deep-enough"));
     }
 
     /// START refuses DOS sessions, unknown switches and a missing program

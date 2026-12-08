@@ -689,6 +689,16 @@ pub fn guest_read_only() -> bool {
     GUEST_READ_ONLY.lock_or_recover().is_some()
 }
 
+/// The package this process is confined to (a package's process or one
+/// it started, [`guest_read_only`]): `Some` of its ID, taken from its data
+/// folder, or `Some("")` when that cannot be told; `None` outside packages.
+/// Queues and the signal focus keep a package's processes apart from other
+/// programs with it (code review 2026-12-08).
+pub fn confining_package() -> Option<String> {
+    let folders = GUEST_READ_ONLY.lock_or_recover().clone()?;
+    Some(super::vfs_package::starter_package(&folders).unwrap_or_default())
+}
+
 /// The folders a parent kept from its guest (`GUEST_READ_ONLY_ENV`),
 /// kept from this process's too. A process that cannot keep them ends
 /// before running guest code.

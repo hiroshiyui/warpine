@@ -66,17 +66,26 @@ pub fn valid_hwnd(wm: &WindowManager, hwnd: u32) -> bool {
 /// enforced only where Warpine knows `cbWindowData`: windows of a class the
 /// program registered, except frames (Warpine gives a standard frame its
 /// client's class, but a frame's words are the frame class's `QWS_FLAGS`
-/// ... `QWL_PSTATBLK`).
+/// ... `QWL_PSTATBLK`). Where it is not known — frames and the built-in
+/// classes — the words end at [`MAX_UNKNOWN_WINDOW_DATA`], so a program
+/// cannot add a word for every index (code review 2026-12-08).
 pub fn window_word_in_range(wm: &WindowManager, hwnd: u32, index: i32, size: u32) -> bool {
     if index < 0 {
         return index >= if size == 4 { QWL_MIN } else { QWS_MIN };
     }
-    if wm.frame_to_client.contains_key(&hwnd) { return true; }
+    let end = index as u64 + size as u64;
+    if wm.frame_to_client.contains_key(&hwnd) { return end <= MAX_UNKNOWN_WINDOW_DATA; }
     let cb = wm.get_window(hwnd)
         .and_then(|w| wm.get_class(&w.class_name))
         .and_then(|c| c.cb_window_data);
-    cb.is_none_or(|cb| index as u64 + size as u64 <= cb as u64)
+    end <= cb.map_or(MAX_UNKNOWN_WINDOW_DATA, |cb| cb as u64)
 }
+
+/// The bytes of window words a window has where Warpine does not know its
+/// class's `cbWindowData` (frames, the built-in classes): the program's
+/// own words at non-negative indices end there (Warpine's bound,
+/// unverified; PM gives these classes a fixed, small `cbWindowData`).
+pub const MAX_UNKNOWN_WINDOW_DATA: u64 = 1024;
 
 impl super::Loader {
     /// Record `PMERR_*` `code` as the last error of thread `tid`.
@@ -464,8 +473,11 @@ mod tests {
         assert_eq!(call(&loader, 0, ORD_WIN_QUERY_WINDOW_ULONG, &[hwnd, 4]), 0xCAFE, "unchanged");
     }
 
+    /// Frames and built-in windows take words without their class's
+    /// `cbWindowData`, up to `MAX_UNKNOWN_WINDOW_DATA` (code review
+    /// 2026-12-08: any index added a word, without limit).
     #[test]
-    fn frame_and_builtin_window_words_are_not_bounded() {
+    fn frame_and_builtin_window_words_end_at_a_bound() {
         let loader = Loader::new_mock();
         let name = 0x3000;
         loader.guest_write_bytes(name, b"Client\0");
@@ -481,6 +493,19 @@ mod tests {
         assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_USHORT, &[frame, QWS_CXRESTORE as u32, 300]), 1);
         assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_ULONG, &[control, 0, 1]), 1);
         assert_eq!(last_error(&loader, 0), 0);
+        let last = (MAX_UNKNOWN_WINDOW_DATA - 4) as u32;
+        for hwnd in [frame, control] {
+            assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_ULONG, &[hwnd, last, 7]), 1);
+            assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_ULONG, &[hwnd, last + 1, 7]), 0);
+            assert_eq!(last_error(&loader, 0), err(PMERR_PARAMETER_OUT_OF_RANGE));
+            assert_eq!(call(&loader, 0, ORD_WIN_SET_WINDOW_USHORT, &[hwnd, 0x7FFF_FFFF, 7]), 0);
+        }
+        // Setting every index the guest may name adds a bounded number of words.
+        for index in (0..0x4000u32).step_by(4) {
+            call(&loader, 0, ORD_WIN_SET_WINDOW_ULONG, &[control, index, 1]);
+        }
+        let words = loader.shared.window_mgr.lock_or_recover().get_window(control).unwrap().window_ulong.len();
+        assert!(words <= MAX_UNKNOWN_WINDOW_DATA as usize / 4 + 1, "{words} words");
     }
 
     #[test]

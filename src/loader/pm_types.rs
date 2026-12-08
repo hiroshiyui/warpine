@@ -2334,6 +2334,7 @@ impl WindowManager {
                 if *slot == h { *slot = 0; }
             }
         }
+        self.lazy_drag_windows_gone(&doomed);
         self.help.forget_windows(&doomed);
         self.help_views.forget_windows(&doomed);
         self.std_dialogs.forget_windows(&doomed);

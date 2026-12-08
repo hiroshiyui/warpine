@@ -171,7 +171,9 @@ pub fn kick_thread(tid: i32) {
 }
 
 /// Send OS/2 signal exception `os2_signal` to host process `host_pid` (a
-/// child Warpine process). False: no such process, or no host signal for it.
+/// child Warpine process) by its pid: the caller must know it is not yet
+/// reaped (holding the table of children), else a [`ProcessHandle`] is the
+/// way. False: no such process, or no host signal for it.
 pub fn send_to_process(host_pid: u32, os2_signal: u32) -> bool {
     let Some(sig) = host_signal_for(os2_signal) else { return false };
     let Ok(pid) = i32::try_from(host_pid) else { return false };

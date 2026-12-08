@@ -45,3 +45,9 @@ ADR-0023 stops a thread that runs guest code. A thread blocked inside an API cal
 **Decision.** `Loader::write_fd_steps` writes in chunks of at most `PIPE_BUF` bytes, each after `poll(POLLOUT)` waits of at most 100 ms that look at `stop_or_restart` / `interrupted`. Nothing written yet: the call is made again (the second outcome above). Some bytes written: an anonymous pipe's `DosWrite` returns with that count (a short write, which `cbActual` reports); the console's output goes on to its end unless the process ends, since its bytes become UTF-8 on the way and a count of the program's bytes could not be given. A FIFO or device the host put in a drive still blocks in its open, reads and writes (the drive's I/O runs in the backend, which knows nothing of signals; `file_thread_test` reads such a FIFO on purpose, ADR-0168): `doc/TODOs.md`.
 
 **Warpine's choices (unverified):** the short write on a signal. Tests: `interrupt.rs` `a_signal_stops_a_write_to_a_full_pipe`, `samples/pipe_block_test` (8 checks: a killed writer ends, a writer whose reader closes gets `ERROR_BROKEN_PIPE`).
+
+## Addendum (2026-12-08): killed console writes, writers sharing a pipe (code review)
+
+**Decision.** A write in steps also stops after its first chunk when its thread is killed or the process ends (`interrupt::call_killed`), the console's output too. Each chunk is written with `pwritev2(…, RWF_NOWAIT)` where the host allows it (pipes; `doscalls::write_nowait`), so another writer that took the room `poll` saw gives `EAGAIN` and the loop waits again instead of blocking the thread. Where the host refuses (`EOPNOTSUPP`: terminals, kernels without `FMODE_NOWAIT` on pipes) a plain `write` is used, and the race between two writers stays there.
+
+**Tests:** `interrupt.rs` `a_killed_thread_stops_a_write_after_its_first_chunk`, `a_full_pipe_is_never_written_to_blocking`; `test_pipe_block` still passes.

@@ -74,36 +74,102 @@ use super::{ApiResult, FaultContext, SharedState};
 use log::{debug, warn};
 
 /// The session table naming each screen group's signal focus (ADR-0093
-/// addendum): lines `<process group> <host pid> <start time>`.
+/// addendum): lines `<process group> <package> <host pid> <start time>`.
 pub const SIGNAL_FOCUS_TABLE: &str = "sigfocus";
 /// Most screen groups the table names (the oldest are dropped beyond).
 pub const MAX_FOCUS_ENTRIES: usize = 256;
-/// The table's largest size: a line is at most three 20-digit numbers.
-const MAX_FOCUS_TABLE: usize = MAX_FOCUS_ENTRIES * 64;
+/// The table's largest size: a line is at most three 20-digit numbers and
+/// a package ID.
+const MAX_FOCUS_TABLE: usize = MAX_FOCUS_ENTRIES * (64 + crate::wap::manifest::MAX_ID);
+/// Set for a detached process (`DosExecPgm`'s `EXEC_BACKGROUND`) and what
+/// it starts: it belongs to no screen group, so it never takes the
+/// terminal's signal focus (code review 2026-12-08).
+pub const DETACHED_ENV: &str = "WARPINE_DETACHED";
+
+/// A screen group, as the focus table names it: the host process group
+/// (which a terminal sends Ctrl+C to as a whole and `DosExecPgm`'s
+/// children share) and the package of its processes (`-` outside
+/// packages): a package's processes are a screen group of their own,
+/// apart from the program that started them (code review 2026-12-08: a
+/// package took Ctrl+C from the terminal's program).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FocusKey {
+    pub group: i32,
+    pub package: String,
+}
 
 /// The entries of a signal-focus table (malformed lines skipped, at most
 /// `MAX_FOCUS_ENTRIES`; it is read from a file other processes write).
-pub fn parse_focus_table(bytes: &[u8]) -> Vec<(i32, super::session_threads::Identity)> {
+pub fn parse_focus_table(bytes: &[u8]) -> Vec<(FocusKey, super::session_threads::Identity)> {
     let text = String::from_utf8_lossy(bytes);
     text.lines().filter_map(|l| {
         let mut f = l.split(' ');
         let group = f.next()?.parse().ok()?;
+        let package = f.next().filter(|p| !p.is_empty())?.to_string();
         let pid = f.next()?.parse().ok()?;
         let start = f.next()?.parse().ok()?;
-        f.next().is_none().then_some((group, super::session_threads::Identity { pid, start }))
+        f.next().is_none().then_some((FocusKey { group, package }, super::session_threads::Identity { pid, start }))
     }).take(MAX_FOCUS_ENTRIES).collect()
 }
 
 /// The table holding `entries`.
-pub fn format_focus_table(entries: &[(i32, super::session_threads::Identity)]) -> Vec<u8> {
-    entries.iter().map(|(g, w)| format!("{g} {} {}\n", w.pid, w.start)).collect::<String>().into_bytes()
+pub fn format_focus_table(entries: &[(FocusKey, super::session_threads::Identity)]) -> Vec<u8> {
+    entries.iter().map(|(k, w)| format!("{} {} {} {}\n", k.group, k.package, w.pid, w.start))
+        .collect::<String>().into_bytes()
 }
 
-/// This process's screen group: its host process group, which a terminal
-/// sends Ctrl+C to as a whole and `DosExecPgm`'s children share.
-fn screen_group() -> i32 {
+/// The process group whose screen group a process of process group `own`
+/// is in, `foreground` being its controlling terminal's foreground process
+/// group (`None` without one): `None` for a process in the background,
+/// whom the terminal's Ctrl+C does not reach.
+pub fn focus_group(own: i32, foreground: Option<i32>) -> Option<i32> {
+    match foreground {
+        Some(fg) if fg != own => None,
+        _ => Some(own),
+    }
+}
+
+/// The foreground process group of this process's controlling terminal,
+/// as one of its standard handles shows it (`None`: none is a terminal).
+fn terminal_foreground() -> Option<i32> {
+    (0..=2).find_map(|fd| {
+        // SAFETY: tcgetpgrp takes a plain descriptor; one that is not this
+        // process's controlling terminal gives -1.
+        let g = unsafe { libc::tcgetpgrp(fd) };
+        (g > 0).then_some(g)
+    })
+}
+
+#[cfg(test)]
+thread_local! {
+    /// The screen group a test's mock processes are in (`screen_group`).
+    static TEST_SCREEN_GROUP: std::cell::RefCell<Option<FocusKey>> = const { std::cell::RefCell::new(None) };
+}
+
+/// How a `DosSetSignalExceptionFocus` that left the count at `count`
+/// changes the screen group's focus: a set takes it (`Some(true)`), the
+/// unset that brings the count to 0 lets it go (`Some(false)`), another
+/// unset leaves it where it is (`None`).
+pub fn focus_change(setting: bool, count: u32) -> Option<bool> {
+    if setting { Some(true) } else if count == 0 { Some(false) } else { None }
+}
+
+/// This process's screen group: `None` for a detached process, one in the
+/// background of its terminal, or a package's process whose package cannot
+/// be told.
+fn screen_group() -> Option<FocusKey> {
+    #[cfg(test)]
+    if let Some(key) = TEST_SCREEN_GROUP.with(|k| k.borrow().clone()) { return Some(key); }
+    if std::env::var_os(DETACHED_ENV).is_some() { return None; }
     // SAFETY: getpgrp takes no arguments and cannot fail.
-    unsafe { libc::getpgrp() }
+    let own = unsafe { libc::getpgrp() };
+    let group = focus_group(own, terminal_foreground())?;
+    let package = match super::inherit::confining_package() {
+        None => "-".to_string(),
+        Some(id) if id.is_empty() => return None,
+        Some(id) => id,
+    };
+    Some(FocusKey { group, package })
 }
 
 /// Highest signal-focus count (`DosSetSignalExceptionFocus`).
@@ -445,7 +511,8 @@ impl super::Loader {
         }
         let mut signals = self.shared.threads.signals.lock_or_recover();
         let mut next = *signals;
-        let count = match next.set_focus(flag != SIG_UNSETFOCUS) {
+        let setting = flag != SIG_UNSETFOCUS;
+        let count = match next.set_focus(setting) {
             Ok(c) => c,
             Err(e) => return e,
         };
@@ -455,12 +522,16 @@ impl super::Loader {
         *signals = next;
         drop(signals);
         debug!("  DosSetSignalExceptionFocus({}) -> count {}", flag, count);
-        // The screen group's focus is this process while its count is
-        // above 0 (the Programming Guide: "it remains the signal focus for
-        // its screen group until ... or until another process in the
-        // screen group makes a call to the same function with Flag set to
-        // ON").
-        self.record_signal_focus(count > 0);
+        // The Programming Guide: "it remains the signal focus for its
+        // screen group until ... or until another process in the screen
+        // group makes a call to the same function with Flag set to ON".
+        // Each SIG_SETFOCUS takes the focus; only the SIG_UNSETFOCUS that
+        // brings the count to 0 lets it go (code review 2026-12-08: an
+        // unset leaving the count above 0 took it back from the process
+        // that had set it since).
+        if let Some(holds) = focus_change(setting, count) {
+            self.record_signal_focus(holds);
+        }
         NO_ERROR
     }
 
@@ -468,14 +539,15 @@ impl super::Loader {
     /// group's signal focus (`holds`) or no longer does; nothing without a
     /// shared session directory.
     fn record_signal_focus(&self, holds: bool) {
+        let Some(group) = screen_group() else { return };
         let slots = self.shared.thread_slots.lock_or_recover();
         let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
-        let (group, me) = (screen_group(), t.me());
+        let me = t.me();
         let all = t.read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).ok().flatten()
             .map(|b| parse_focus_table(&b)).unwrap_or_default();
         // Other groups' live holders stay; gone ones go.
-        let mut entries: Vec<_> = all.iter().copied().filter(|(g, w)| *g != group && t.is_alive(*w)).collect();
-        let held = all.iter().copied().find(|(g, _)| *g == group);
+        let mut entries: Vec<_> = all.iter().filter(|(g, w)| *g != group && t.is_alive(*w)).cloned().collect();
+        let held = all.into_iter().find(|(g, _)| *g == group);
         if holds {
             entries.push((group, me));
             if entries.len() > MAX_FOCUS_ENTRIES { entries.remove(0); }
@@ -492,8 +564,8 @@ impl super::Loader {
     /// screen group's signal focus, if any.
     pub(crate) fn signal_focus_elsewhere(&self) -> Option<super::session_threads::Identity> {
         let slots = self.shared.thread_slots.lock_or_recover();
+        let group = screen_group()?;
         let t = slots.session()?.tables().ok()?;
-        let group = screen_group();
         let (_, holder) = parse_focus_table(&t.read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).ok()??).into_iter()
             .find(|(g, _)| *g == group)?;
         (holder != t.me() && t.is_alive(holder)).then_some(holder)
@@ -533,12 +605,26 @@ impl super::Loader {
         let child = {
             let mut procs = self.shared.process_mgr.lock_or_recover();
             // A child that has ended cannot be signalled (its status stays
-            // for DosWaitChild).
-            procs.children.get_mut(&pid).map(|child| matches!(child.try_wait(), Ok(None)).then(|| child.id()))
+            // for DosWaitChild). The signal goes through a pidfd taken
+            // while the child is known not to be reaped, so it never
+            // reaches a process that reused its pid after the lock is let
+            // go (code review 2026-12-08); without pidfds (Linux before
+            // 5.3) it is sent at once, under the lock.
+            procs.children.get_mut(&pid).map(|child| match child.try_wait() {
+                Ok(None) => match ProcessHandle::open(child.id()) {
+                    Some(handle) => Ok(handle),
+                    None => Err(super::host_signal::send_to_process(child.id(), signal)),
+                },
+                _ => Err(false),
+            })
         };
         match child {
-            Some(Some(host_pid)) if super::host_signal::send_to_process(host_pid, signal) => NO_ERROR,
-            Some(_) => ERROR_INVALID_PROCID,
+            Some(Ok(handle)) => {
+                let sent = super::host_signal::host_signal_for(signal).is_some_and(|sig| handle.send(sig));
+                if sent { NO_ERROR } else { ERROR_INVALID_PROCID }
+            }
+            Some(Err(true)) => NO_ERROR,
+            Some(Err(false)) => ERROR_INVALID_PROCID,
             // Another process of the session: the parent or any other
             // (ADR-0090), found by its session record.
             None => {
@@ -798,13 +884,37 @@ mod tests {
         l
     }
 
+    /// The test's mock processes are in screen group `key` from now on
+    /// (this thread only; the real one depends on how the tests run).
+    fn in_group(key: Option<FocusKey>) {
+        TEST_SCREEN_GROUP.with(|k| *k.borrow_mut() = key);
+    }
+
+    fn key(group: i32, package: &str) -> FocusKey {
+        FocusKey { group, package: package.into() }
+    }
+
+    /// This process's identity, and a second live process's (a `sleep`
+    /// child, to be killed by the caller).
+    fn two_processes() -> (super::super::session_threads::Identity, super::super::session_threads::Identity, std::process::Child) {
+        use super::super::session_threads::{Identity, proc_start_time};
+        let pid = std::process::id();
+        let a_id = Identity { pid, start: proc_start_time(pid).unwrap() };
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let cpid = child.id();
+        let b_id = (0..100).find_map(|_| proc_start_time(cpid).or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(10)); None
+        })).map(|start| Identity { pid: cpid, start }).unwrap();
+        (a_id, b_id, child)
+    }
+
     #[test]
     fn the_focus_table_reads_what_it_writes_and_skips_the_rest() {
         use super::super::session_threads::Identity;
-        let e = vec![(12, Identity { pid: 34, start: 56 }), (-1, Identity { pid: 7, start: 8 })];
+        let e = vec![(key(12, "-"), Identity { pid: 34, start: 56 }), (key(-1, "org.example.a"), Identity { pid: 7, start: 8 })];
         assert_eq!(parse_focus_table(&format_focus_table(&e)), e);
-        assert_eq!(parse_focus_table(b"1 2\nx 1 2\n1 2 3 4\n5 6 7\n"), [(5, Identity { pid: 6, start: 7 })]);
-        let many: String = (0..1000).map(|i| format!("{i} 1 1\n")).collect();
+        assert_eq!(parse_focus_table(b"1 - 2\nx - 1 2\n1 - 2 3 4\n1 2 3\n5 - 6 7\n"), [(key(5, "-"), Identity { pid: 6, start: 7 })]);
+        let many: String = (0..1000).map(|i| format!("{i} - 1 1\n")).collect();
         assert_eq!(parse_focus_table(many.as_bytes()).len(), MAX_FOCUS_ENTRIES);
     }
 
@@ -816,16 +926,9 @@ mod tests {
     /// process takes Ctrl+C as before.
     #[test]
     fn only_the_screen_groups_focus_takes_ctrl_c_from_the_terminal() {
-        use super::super::session_threads::{Identity, proc_start_time};
         let dir = tempfile::tempdir().unwrap();
-        let pid = std::process::id();
-        let a_id = Identity { pid, start: proc_start_time(pid).unwrap() };
-        // A second process of the same process group.
-        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
-        let cpid = child.id();
-        let b_id = (0..100).find_map(|_| proc_start_time(cpid).or_else(|| {
-            std::thread::sleep(std::time::Duration::from_millis(10)); None
-        })).map(|start| Identity { pid: cpid, start }).unwrap();
+        let (a_id, b_id, mut child) = two_processes();
+        in_group(Some(key(77, "-")));
         let (a, b) = (in_session(dir.path(), a_id), in_session(dir.path(), b_id));
         let pending = |l: &Loader| l.shared.threads.signal_pending.swap(false, Ordering::AcqRel);
         assert_eq!(a.signal_focus_elsewhere(), None, "nobody holds it");
@@ -856,6 +959,89 @@ mod tests {
         let t = a.shared.thread_slots.lock_or_recover();
         let table = t.session().unwrap().tables().unwrap().read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).unwrap();
         assert_eq!(table.map(|b| parse_focus_table(&b)), Some(vec![]));
+        in_group(None);
+    }
+
+    /// Code review 2026-12-08: only a set takes the focus and only the
+    /// unset that brings the count to 0 lets it go. A process whose count
+    /// was 2 and that unsets once, after another took the focus, leaves it
+    /// with the other (it took it back before).
+    #[test]
+    fn nested_focus_counts_do_not_take_the_focus_back() {
+        assert_eq!(focus_change(true, 1), Some(true));
+        assert_eq!(focus_change(true, 2), Some(true));
+        assert_eq!(focus_change(false, 1), None);
+        assert_eq!(focus_change(false, 0), Some(false));
+        let dir = tempfile::tempdir().unwrap();
+        let (a_id, b_id, mut child) = two_processes();
+        in_group(Some(key(78, "-")));
+        let (a, b) = (in_session(dir.path(), a_id), in_session(dir.path(), b_id));
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(b.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), Some(b_id));
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_UNSETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), Some(b_id), "count 1: B keeps it");
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_UNSETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), Some(b_id), "count 0: B keeps it");
+        assert_eq!(b.dos_set_signal_exception_focus(SIG_UNSETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), None, "B let it go");
+        // A sets it twice and unsets once: it still holds it.
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_UNSETFOCUS, 0), NO_ERROR);
+        assert_eq!(b.signal_focus_elsewhere(), Some(a_id));
+        child.kill().unwrap();
+        child.wait().unwrap();
+        in_group(None);
+    }
+
+    /// Code review 2026-12-08: a package's processes, and detached ones,
+    /// are not in the screen group of the terminal's program. A package
+    /// holding its focus keeps Ctrl+C from no program outside it; a
+    /// process in the background of its terminal has no screen group.
+    #[test]
+    fn a_package_takes_no_focus_from_the_terminals_program() {
+        let dir = tempfile::tempdir().unwrap();
+        let (a_id, p_id, mut child) = two_processes();
+        let (a, p) = (in_session(dir.path(), a_id), in_session(dir.path(), p_id));
+        in_group(Some(key(79, "org.example.p")));
+        assert_eq!(p.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        in_group(Some(key(79, "-")));
+        assert_eq!(a.signal_focus_elsewhere(), None, "the package's focus is not the program's");
+        a.terminal_signal(XCPT_SIGNAL_INTR);
+        assert!(a.shared.threads.signal_pending.swap(false, Ordering::AcqRel), "the program takes Ctrl+C");
+        in_group(Some(key(79, "org.example.p")));
+        assert_eq!(a.signal_focus_elsewhere(), Some(p_id), "its own package's processes see it");
+        child.kill().unwrap();
+        child.wait().unwrap();
+        in_group(None);
+        // Background processes of a terminal are in no screen group.
+        assert_eq!(focus_group(5, Some(5)), Some(5));
+        assert_eq!(focus_group(5, Some(6)), None);
+        assert_eq!(focus_group(5, None), Some(5), "no terminal: its process group");
+    }
+
+    /// Ctrl+C typed to a process (its console, a VIO window) goes on to the
+    /// screen group's signal focus when another process holds it: here a
+    /// `sleep` holding it, which the host signal for `XCPT_SIGNAL_INTR`
+    /// ends (it has no handler for it); this process takes none.
+    #[test]
+    fn typed_ctrl_c_goes_on_to_the_focus() {
+        use std::os::unix::process::ExitStatusExt;
+        let dir = tempfile::tempdir().unwrap();
+        let (a_id, b_id, mut child) = two_processes();
+        in_group(Some(key(80, "-")));
+        let (a, b) = (in_session(dir.path(), a_id), in_session(dir.path(), b_id));
+        assert_eq!(b.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert!(a.keyboard_signal(0x03), "Ctrl+C");
+        let status = child.wait().unwrap();
+        assert_eq!(status.signal(), super::super::host_signal::host_signal_for(XCPT_SIGNAL_INTR), "sent on to the focus");
+        assert!(!a.shared.threads.signal_pending.load(Ordering::Acquire), "not taken here");
+        // The holder gone: typed Ctrl+C is this process's again.
+        assert!(a.keyboard_signal(0x03));
+        assert!(a.shared.threads.signal_pending.swap(false, Ordering::AcqRel));
+        in_group(None);
     }
 
     #[test]
@@ -943,6 +1129,21 @@ mod tests {
         child.wait().unwrap();
         let pid = loader.shared.process_mgr.lock_or_recover().add_child(child);
         assert_eq!(loader.dos_send_signal_exception(pid, XCPT_SIGNAL_BREAK), ERROR_INVALID_PROCID);
+    }
+
+    /// Code review 2026-12-08: a running child gets the signal through a
+    /// pidfd taken while it is known not to be reaped (a reused pid is
+    /// never reached); here a `sleep`, which the host signal ends.
+    #[test]
+    fn a_child_is_signalled_through_its_pidfd() {
+        use std::os::unix::process::ExitStatusExt;
+        let loader = Loader::new_mock();
+        let child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let pid = loader.shared.process_mgr.lock_or_recover().add_child(child);
+        assert_eq!(loader.dos_send_signal_exception(pid, XCPT_SIGNAL_INTR), NO_ERROR);
+        let status = loader.shared.process_mgr.lock_or_recover().children.get_mut(&pid).unwrap().wait().unwrap();
+        assert_eq!(status.signal(), super::super::host_signal::host_signal_for(XCPT_SIGNAL_INTR));
+        assert_eq!(loader.dos_send_signal_exception(pid, XCPT_SIGNAL_INTR), ERROR_INVALID_PROCID, "it ended");
     }
 
     /// A vCPU of thread 1 in 32-bit code with a stack at `esp`.

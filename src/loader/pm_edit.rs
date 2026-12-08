@@ -150,7 +150,25 @@ pub struct EditBuffer {
     /// What the measuring depends on besides the text (the font and tab
     /// stop), when the caller names it: the rows of each line are then
     /// kept in [`WRAP_CACHE`] and not measured again.
-    wrap_key: Option<u64>,
+    wrap_key: Option<MeasureKey>,
+}
+
+/// Everything an edit control's text measuring depends on besides the
+/// text: its font, with its CJK region resolved (`font::resolved_region`:
+/// an `Auto` face measures by the active codepage), and its tab stop. Kept
+/// whole in the line caches, not as a hash (code review 2026-12-08: the
+/// region was left out, and two keys with one hash shared their lines).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct MeasureKey {
+    face: crate::gui::font::FontSpec,
+    stop: i32,
+}
+
+impl MeasureKey {
+    pub fn new(face: crate::gui::font::FontSpec, stop: i32) -> MeasureKey {
+        let cjk = crate::gui::font::resolved_region(face.cjk);
+        MeasureKey { face: crate::gui::font::FontSpec { cjk, ..face }, stop }
+    }
 }
 
 impl std::fmt::Debug for EditBuffer {
@@ -206,7 +224,7 @@ impl EditBuffer {
     /// besides the text (equal keys measure alike): each line's rows are
     /// then kept and found again by its text, so a large text is measured
     /// once, and after an edit only the lines that changed.
-    pub fn set_wrap_cached(&mut self, width: i32, key: u64, measure: impl Fn(&str) -> i32 + 'static) {
+    pub fn set_wrap_cached(&mut self, width: i32, key: MeasureKey, measure: impl Fn(&str) -> i32 + 'static) {
         self.set_wrap(width, measure);
         if self.multiline { self.wrap_key = Some(key); }
     }
@@ -545,7 +563,7 @@ type KeptLine<T> = (Box<[char]>, T);
 type Rows = Vec<Range<usize>>;
 
 struct WrapCache {
-    rows: std::collections::HashMap<(u64, i32, u64), KeptLine<Rows>>,
+    rows: std::collections::HashMap<(MeasureKey, i32, u64), KeptLine<Rows>>,
     chars: usize,
 }
 
@@ -560,7 +578,7 @@ static WRAP_CACHE: std::sync::LazyLock<std::sync::Mutex<WrapCache>> =
 
 /// [`wrap_rows`] through [`WRAP_CACHE`]: the rows of `chars[range]` as
 /// measured under `key` at `width`, measured only the first time.
-fn cached_rows(chars: &[char], range: Range<usize>, width: i32, key: u64, measure: &dyn Fn(&str) -> i32)
+fn cached_rows(chars: &[char], range: Range<usize>, width: i32, key: MeasureKey, measure: &dyn Fn(&str) -> i32)
     -> Vec<Range<usize>> {
     use std::hash::{Hash, Hasher};
     use super::mutex_ext::MutexExt;
@@ -593,7 +611,7 @@ fn cached_rows(chars: &[char], range: Range<usize>, width: i32, key: u64, measur
 /// (by what measured them and the text's hash, with the text): an MLE's
 /// widest line is found at each paint without measuring every line again.
 struct WidthCache {
-    widths: std::collections::HashMap<(u64, u64), KeptLine<i32>>,
+    widths: std::collections::HashMap<(MeasureKey, u64), KeptLine<i32>>,
     chars: usize,
 }
 
@@ -603,7 +621,7 @@ static WIDTH_CACHE: std::sync::LazyLock<std::sync::Mutex<WidthCache>> =
 /// The width of `line` as `measure` gives it, `key` naming what it depends
 /// on besides the text; kept in [`WIDTH_CACHE`] for lines of
 /// [`WRAP_CACHE_MIN_CHARS`] characters or more.
-pub fn cached_width(line: &[char], key: u64, measure: &dyn Fn(&str) -> i32) -> i32 {
+pub fn cached_width(line: &[char], key: MeasureKey, measure: &dyn Fn(&str) -> i32) -> i32 {
     use std::hash::{Hash, Hasher};
     use super::mutex_ext::MutexExt;
     if line.len() < WRAP_CACHE_MIN_CHARS {
@@ -912,6 +930,19 @@ mod tests {
 
     // ── EditBuffer: multi-line ───────────────────────────────────────────────
 
+    /// Code review 2026-12-08: the line caches' key left out the CJK
+    /// region (an `Auto` face measures by the active codepage) and was
+    /// only a hash; it is the whole font, its region resolved, now.
+    #[test]
+    fn measure_keys_tell_cjk_regions_apart() {
+        use crate::gui::font::{resolved_region, CjkRegion, FontSpec};
+        let face = |cjk| FontSpec { cjk, ..FontSpec::SYSTEM };
+        assert_ne!(MeasureKey::new(face(CjkRegion::Japanese), 0), MeasureKey::new(face(CjkRegion::Korean), 0));
+        assert_eq!(MeasureKey::new(face(CjkRegion::Auto), 8), MeasureKey::new(face(resolved_region(CjkRegion::Auto)), 8),
+                   "Auto is the active codepage's region");
+        assert_ne!(MeasureKey::new(face(CjkRegion::Korean), 8), MeasureKey::new(face(CjkRegion::Korean), 9));
+    }
+
     /// Wrapped lines and line widths are kept by their text: measured the
     /// first time, found again after (an edit elsewhere leaves them), and
     /// measured anew for another key or width; the rows are those
@@ -926,7 +957,7 @@ mod tests {
             move |s: &str| { c.set(c.get() + 1); s.chars().count() as i32 * 7 }
         };
         // A key no other test uses: the caches are shared.
-        let key = 0x5EED_0000_0000_0001;
+        let key = MeasureKey::new(crate::gui::font::FontSpec { px: 977, ..crate::gui::font::FontSpec::SYSTEM }, 0x5EED);
         let para = "the quick brown fox jumps over the lazy dog again and again";
         let text = format!("{para}\nshort\n{para}");
         let mut b = EditBuffer::new(&text, 0, true);
@@ -958,7 +989,7 @@ mod tests {
         assert_eq!(cached_width(&line, key, &m), para.len() as i32);
         assert_eq!(cached_width(&line, key, &m), para.len() as i32);
         assert_eq!(n.get(), 1, "measured once");
-        assert_eq!(cached_width(&line, key + 1, &m), para.len() as i32);
+        assert_eq!(cached_width(&line, MeasureKey { stop: key.stop + 1, ..key }, &m), para.len() as i32);
         assert_eq!(n.get(), 2, "another key measures again");
     }
 

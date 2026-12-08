@@ -34,9 +34,13 @@ impl KvmVmBackend {
     pub fn new() -> Self {
         let kvm = Kvm::new().expect("Failed to open /dev/kvm");
         let vm  = Arc::new(kvm.create_vm().expect("Failed to create KVM VM"));
-        if !kvm.check_extension(Cap::ImmediateExit) {
-            log::warn!("KVM_CAP_IMMEDIATE_EXIT is missing: a thread spinning in guest code may miss a kick");
-        }
+        // Without it a kick can miss a vCPU about to enter guest code, and
+        // a TLB shootdown (ADR-0114 addendum) or a thread's end then waits
+        // on a thread spinning there: Warpine does not start (security
+        // review 2026-12-08; Linux has had it since 4.11, and Landlock
+        // already needs 5.13).
+        assert!(kvm.check_extension(Cap::ImmediateExit),
+                "KVM_CAP_IMMEDIATE_EXIT is missing: this kernel's KVM is too old for Warpine");
         host_signal::install_kick_handler();
         KvmVmBackend { _kvm: kvm, vm }
     }

@@ -511,13 +511,23 @@ pub fn grants_reach_keys(granted: &[(std::path::PathBuf, bool)], keys: &std::pat
 /// folder holding `guarded` becomes a read grant of it and write grants of
 /// each of its entries but the one on the way to `guarded`, in turn
 /// split; entries made later, and new files beside that way, are not
-/// writable. Other grants (the package's data folder inside `guarded`)
-/// stay as they are.
-pub fn keep_writes_from(granted: Vec<(std::path::PathBuf, bool)>, guarded: &std::path::Path) -> Vec<(std::path::PathBuf, bool)> {
+/// writable. A write grant inside `guarded` becomes read-only, except
+/// `own` (the package's data folder) and what lies in it (code review
+/// 2026-12-08: a grant of `C:\WARPINE\SHELL`, or of another drive whose
+/// root is that folder on the host, kept Landlock's write access to
+/// programs that unconfined processes run). Other grants stay as they are.
+pub fn keep_writes_from(granted: Vec<(std::path::PathBuf, bool)>, guarded: &std::path::Path, own: Option<&std::path::Path>)
+    -> Vec<(std::path::PathBuf, bool)> {
     let guarded = super::vfs::canonical_as_far_as_exists(guarded);
+    let own = own.map(super::vfs::canonical_as_far_as_exists);
     let mut out = Vec::new();
     for (path, read_only) in granted {
         let canonical = path.canonicalize().unwrap_or_else(|_| path.clone());
+        if !read_only && canonical.starts_with(&guarded) && canonical != guarded {
+            let in_own = own.as_ref().is_some_and(|o| canonical.starts_with(o));
+            out.push((path, !in_own));
+            continue;
+        }
         if read_only || !guarded.starts_with(&canonical) {
             out.push((path, read_only));
             continue;
@@ -1140,14 +1150,44 @@ mod tests {
         std::fs::write(c.path().join("NOTE.TXT"), b"x").unwrap();
         let root = c.path().canonicalize().unwrap();
         let data = root.join("WARPINE/DATA/my.app");
-        let out = keep_writes_from(vec![(root.clone(), false), (data.clone(), false), (root.join("DOCS"), true)], &root.join("WARPINE"));
+        let out = keep_writes_from(vec![(root.clone(), false), (data.clone(), false), (root.join("DOCS"), true)], &root.join("WARPINE"), Some(&data));
         let writable = |p: &std::path::Path| out.iter().any(|(g, ro)| !ro && p.starts_with(g));
         assert!(writable(&root.join("DOCS/A.TXT")) && writable(&root.join("NOTE.TXT")) && writable(&root.join("OS2")));
         assert!(!writable(&root.join("WARPINE/SHELL/WPSHELL.EXE")) && !writable(&root.join("NEW.TXT")));
         assert!(writable(&data.join("NOTES")), "its data folder");
         assert!(out.contains(&(root.clone(), true)) && out.contains(&(root.join("DOCS"), true)));
-        let narrow = keep_writes_from(vec![(root.join("DOCS"), false)], &root.join("WARPINE"));
+        let narrow = keep_writes_from(vec![(root.join("DOCS"), false)], &root.join("WARPINE"), Some(&data));
         assert_eq!(narrow, vec![(root.join("DOCS"), false)], "a grant beside it is kept");
+    }
+
+    /// Code review 2026-12-08: a write grant inside `C:\WARPINE` (refused
+    /// in a manifest, but reachable through another drive whose root is
+    /// that folder on the host, or a host link) becomes read-only; the
+    /// package's own data folder stays writable.
+    #[test]
+    fn write_grants_inside_warpines_folder_become_read_only() {
+        let c = tempfile::tempdir().unwrap();
+        for d in ["WARPINE/SHELL", "WARPINE/BIN", "WARPINE/DATA/my.app/SUB", "DOCS"] { std::fs::create_dir_all(c.path().join(d)).unwrap(); }
+        let root = c.path().canonicalize().unwrap();
+        let data = root.join("WARPINE/DATA/my.app");
+        std::os::unix::fs::symlink(root.join("WARPINE/BIN"), root.join("DOCS/BINLINK")).unwrap();
+        let granted = vec![
+            (root.join("WARPINE/SHELL"), false),
+            (root.join("DOCS/BINLINK"), false),
+            (data.clone(), false),
+            (data.join("SUB"), false),
+            (root.join("WARPINE/BIN"), true),
+        ];
+        let out = keep_writes_from(granted, &root.join("WARPINE"), Some(&data));
+        assert_eq!(out, vec![
+            (root.join("WARPINE/SHELL"), true),
+            (root.join("DOCS/BINLINK"), true),
+            (data.clone(), false),
+            (data.join("SUB"), false),
+            (root.join("WARPINE/BIN"), true),
+        ]);
+        let none = keep_writes_from(vec![(data.clone(), false)], &root.join("WARPINE"), None);
+        assert_eq!(none, vec![(data, true)], "without a data folder nothing inside is writable");
     }
 
     /// Code review 2026-12-06: a package's process wrote an unsigned

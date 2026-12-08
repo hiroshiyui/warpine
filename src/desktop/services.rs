@@ -22,21 +22,49 @@
 //!   counted, a string added again gets its handle back; handles stay when
 //!   the program that added them leaves, as system atoms do.
 //!
+//! - **Confined programs** (a package's processes, code review
+//!   2026-12-08): the atoms and string handles they add are counted per
+//!   package (its mount namespace; a confined client without one, per
+//!   client), at most [`MAX_CONFINED_ATOMS`] atoms and
+//!   [`MAX_CONFINED_STRINGS`] string handles each, so a package cannot
+//!   fill the session's tables. They delete only what they added, and
+//!   what they hold goes when the package's last client leaves.
+//!
 //! Warpine's choices (unverified against OS/2): only an entry's own program
 //! may change or remove it (`PMERR_INVALID_SWITCH_HANDLE` for another);
-//! the limits above; string handles outliving their program.
+//! the limits above; string handles outliving their program; a package's
+//! names going with it.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use super::model::ClientId;
 use super::proto::{SwitchEntry, WinCall, WinReply, MAX_SWITCHES};
-use crate::loader::pm_atom::{AtomName, AtomTable};
+use crate::loader::pm_atom::{AtomName, AtomTable, MAX_INTEGER_ATOM, PMERR_INVALID_ATOM};
 use crate::loader::pm_drag::StrHandles;
-use crate::loader::constants::PMERR_INSUFFICIENT_MEMORY;
+use crate::loader::constants::{PMERR_HEAP_OUT_OF_MEMORY, PMERR_INSUFFICIENT_MEMORY};
 use crate::loader::pm_switch::{PMERR_INVALID_SWITCH_HANDLE, PMERR_NO_HANDLE, PMERR_NO_SPACE};
 
 /// Most switch-list entries one program may have.
 pub const MAX_SWITCHES_PER_CLIENT: usize = 64;
+/// Most system atoms one package may hold (of the table's 16384).
+pub const MAX_CONFINED_ATOMS: usize = 1024;
+/// Most drag string handles one package may hold (of the table's 65536).
+pub const MAX_CONFINED_STRINGS: usize = 8192;
+
+/// A mount namespace: its device and inode (as the bus knows it).
+pub type Namespace = crate::bus::broker::Namespace;
+
+/// Whom a confined client's session-wide names are counted for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Holder {
+    /// A package's processes, by their mount namespace.
+    Package(Namespace),
+    /// A confined client whose namespace is not known.
+    Client(ClientId),
+}
+
+/// A session-wide name: a system atom, or a drag string handle (`true`).
+type NameKey = (bool, u32);
 /// The first switch handle handed out.
 const FIRST_SWITCH_HANDLE: u32 = 0x0001_0001;
 
@@ -56,12 +84,16 @@ pub struct Services {
     next: u32,
     atoms: AtomTable,
     strings: StrHandles,
+    /// The confined clients, with whom their names are counted for.
+    confined: HashMap<ClientId, Holder>,
+    /// What each holder added and has not deleted: how often each name.
+    held: HashMap<Holder, HashMap<NameKey, u32>>,
 }
 
 impl Default for Services {
     fn default() -> Self {
         Services { switches: BTreeMap::new(), next: FIRST_SWITCH_HANDLE, atoms: AtomTable::default(),
-                   strings: StrHandles::default() }
+                   strings: StrHandles::default(), confined: HashMap::new(), held: HashMap::new() }
     }
 }
 
@@ -70,9 +102,65 @@ impl Services {
         Services::default()
     }
 
+    /// Client `c` is confined from now on, a process of the package of
+    /// mount namespace `namespace` when it is known.
+    pub fn confine(&mut self, c: ClientId, namespace: Option<Namespace>) {
+        self.confined.entry(c).or_insert(namespace.map_or(Holder::Client(c), Holder::Package));
+    }
+
     /// Answer client `caller`'s `call` on the session's services; `Failed`
     /// for a call that is not about them.
     pub fn answer(&mut self, caller: ClientId, call: &WinCall) -> WinReply {
+        match self.confined.get(&caller).copied() {
+            Some(holder) => self.answer_confined(holder, caller, call),
+            None => self.answer_open(caller, call),
+        }
+    }
+
+    /// A confined client's call: the names it adds are counted for its
+    /// holder, within the bounds; it deletes only names it holds.
+    fn answer_confined(&mut self, holder: Holder, caller: ClientId, call: &WinCall) -> WinReply {
+        let (kind, limit) = match call {
+            WinCall::AtomAdd { .. } => (false, MAX_CONFINED_ATOMS),
+            WinCall::StrAdd { .. } => (true, MAX_CONFINED_STRINGS),
+            WinCall::AtomDelete { atom } => {
+                if !self.release(holder, (false, *atom)) { return WinReply::Error(PMERR_INVALID_ATOM); }
+                return self.answer_open(caller, call);
+            }
+            WinCall::StrDelete { handle } => {
+                if !self.release(holder, (true, *handle)) { return WinReply::Value(0); }
+                return self.answer_open(caller, call);
+            }
+            _ => return self.answer_open(caller, call),
+        };
+        let reply = self.answer_open(caller, call);
+        // Integer atoms are no table's.
+        let WinReply::Value(h) = reply else { return reply };
+        if !kind && h <= MAX_INTEGER_ATOM { return reply; }
+        let names = self.held.entry(holder).or_default();
+        let distinct = names.keys().filter(|(k, _)| *k == kind).count();
+        if !names.contains_key(&(kind, h)) && distinct >= limit {
+            // Over its bound: the use just added is taken back.
+            if kind { self.strings.delete(h); } else { let _ = self.atoms.delete(h); }
+            return if kind { WinReply::Error(PMERR_INSUFFICIENT_MEMORY) } else { WinReply::Error(PMERR_HEAP_OUT_OF_MEMORY) };
+        }
+        *names.entry((kind, h)).or_default() += 1;
+        reply
+    }
+
+    /// One use of `name` that `holder` added, given back: false when it
+    /// holds none.
+    fn release(&mut self, holder: Holder, name: NameKey) -> bool {
+        let Some(names) = self.held.get_mut(&holder) else { return false };
+        match names.get_mut(&name) {
+            Some(n) if *n > 1 => *n -= 1,
+            Some(_) => { names.remove(&name); }
+            None => return false,
+        }
+        true
+    }
+
+    fn answer_open(&mut self, caller: ClientId, call: &WinCall) -> WinReply {
         let value = |r: Result<u32, u32>| r.map_or_else(WinReply::Error, WinReply::Value);
         match call {
             // An entry names one of the caller's own windows, or none (code
@@ -116,9 +204,17 @@ impl Services {
         }
     }
 
-    /// Client `c` left: its switch entries go.
+    /// Client `c` left: its switch entries go; with a package's last
+    /// client, the atoms and string handles the package holds.
     pub fn client_gone(&mut self, c: ClientId) {
         self.switches.retain(|_, o| o.owner != c);
+        let Some(holder) = self.confined.remove(&c) else { return };
+        if self.confined.values().any(|h| *h == holder) { return; }
+        for ((kind, h), n) in self.held.remove(&holder).unwrap_or_default() {
+            for _ in 0..n {
+                if kind { self.strings.delete(h); } else { let _ = self.atoms.delete(h); }
+            }
+        }
     }
 
     /// Entries in the list.
@@ -167,7 +263,6 @@ fn names_own_window(caller: ClientId, entry: &SwitchEntry) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::loader::pm_atom::PMERR_INVALID_ATOM;
 
     fn entry(hwnd: u32, process: u32, title: &str) -> SwitchEntry {
         SwitchEntry { hwnd, process, title: title.into(), ..Default::default() }
@@ -261,6 +356,45 @@ mod tests {
         s.answer(2, &WinCall::AtomDelete { atom });
         assert_eq!(s.answer(2, &WinCall::AtomUsage { atom }), WinReply::Error(PMERR_INVALID_ATOM));
         assert_eq!(s.answer(2, &WinCall::Describe), WinReply::Failed);
+    }
+
+    /// Code review 2026-12-08: a package could fill the session's atom and
+    /// string tables and delete other programs' names. Its names are
+    /// counted per package (by namespace, over its clients), bounded, its
+    /// own to delete, and go with its last client.
+    #[test]
+    fn a_packages_names_are_bounded_and_its_own() {
+        use crate::loader::constants::PMERR_ATOM_NAME_NOT_FOUND;
+        let mut s = Services::new();
+        let ns = (1, 2);
+        s.confine(1, Some(ns));
+        s.confine(2, Some(ns)); // another process of the same package
+        let others = handle(s.answer(9, &WinCall::AtomAdd { name: "shared".into() }));
+        assert_eq!(s.answer(1, &WinCall::AtomDelete { atom: others }), WinReply::Error(PMERR_INVALID_ATOM),
+                   "not its atom");
+        assert_eq!(s.answer(9, &WinCall::AtomUsage { atom: others }), WinReply::Value(1));
+        let other_str = handle(s.answer(9, &WinCall::StrAdd { text: "another's".into() }));
+        assert_eq!(s.answer(1, &WinCall::StrDelete { handle: other_str }), WinReply::Value(0));
+        // Its bound, over both of its clients.
+        for i in 0..MAX_CONFINED_ATOMS {
+            handle(s.answer(1 + (i % 2) as u32, &WinCall::AtomAdd { name: format!("a{i}") }));
+        }
+        assert_eq!(s.answer(2, &WinCall::AtomAdd { name: "one more".into() }), WinReply::Error(PMERR_HEAP_OUT_OF_MEMORY));
+        assert_eq!(s.answer(9, &WinCall::AtomFind { name: "one more".into() }),
+                   WinReply::Error(PMERR_ATOM_NAME_NOT_FOUND), "taken back");
+        assert!(matches!(s.answer(2, &WinCall::AtomAdd { name: "a0".into() }), WinReply::Value(_)), "one it holds");
+        assert_eq!(s.answer(1, &WinCall::AtomAdd { name: "#5".into() }), WinReply::Value(5), "integer atoms are free");
+        let mine = handle(s.answer(2, &WinCall::StrAdd { text: "mine".into() }));
+        assert_eq!(s.answer(1, &WinCall::StrDelete { handle: mine }), WinReply::Value(1), "the package's own");
+        let mine = handle(s.answer(2, &WinCall::StrAdd { text: "mine".into() }));
+        // Its last client leaves: its names go, the others' stay.
+        s.client_gone(1);
+        assert_eq!(s.answer(9, &WinCall::StrName { handle: mine }), WinReply::Text("mine".into()), "one client left");
+        s.client_gone(2);
+        assert_eq!(s.answer(9, &WinCall::StrName { handle: mine }), WinReply::Failed);
+        assert_eq!(s.answer(9, &WinCall::AtomFind { name: "a7".into() }), WinReply::Error(PMERR_ATOM_NAME_NOT_FOUND));
+        assert_eq!(s.answer(9, &WinCall::AtomUsage { atom: others }), WinReply::Value(1));
+        assert_eq!(s.answer(9, &WinCall::StrName { handle: other_str }), WinReply::Text("another's".into()));
     }
 
     #[test]

@@ -103,7 +103,9 @@ pub fn protected(offset: u32, len: usize) -> bool {
 ///
 /// `Send + Sync` is safe because:
 /// - All public methods perform bounds checking before dereferencing.
-/// - The `*mut u8` field is never exposed to callers.
+/// - The `*mut u8` field is never exposed to callers; a pointer into it
+///   only for a range checked first (`GuestSlice::as_mut_ptr`), and no
+///   `&mut [u8]` into it at all.
 /// - The allocation is exclusively owned by this type; no other object holds a
 ///   live pointer to the same region (the KVM kernel side accesses it via the
 ///   mapped physical region, which is controlled by the hypervisor, not a raw
@@ -126,20 +128,67 @@ pub type HeldBlock = (u32, u32, bool);
 /// ends ([`GuestMemory::arena_access`]).
 pub struct ArenaPin<'a>(#[allow(dead_code)] Option<std::sync::RwLockReadGuard<'a, Option<ArenaGuard>>>);
 
-/// A mutable view of guest memory ([`GuestMemory::slice_mut`]), pinned as
-/// [`ArenaPin`] says for as long as it lives.
+/// A writable range of guest memory ([`GuestMemory::slice_mut`]), pinned
+/// as [`ArenaPin`] says for as long as it lives.
+///
+/// It hands out no Rust reference to the bytes (code review 2026-12-08):
+/// guest memory is shared with the guest's vCPUs and with every other
+/// host thread, and two views of one range may exist at once, so a
+/// `&mut [u8]` from safe code would alias. Its methods copy in and out
+/// through the raw pointer instead, and the range was checked once, when
+/// it was made.
 pub struct GuestSlice<'a> {
-    bytes: &'a mut [u8],
+    ptr: *mut u8,
+    len: usize,
     _pin: ArenaPin<'a>,
+    _mem: std::marker::PhantomData<&'a GuestMemory>,
 }
 
-impl std::ops::Deref for GuestSlice<'_> {
-    type Target = [u8];
-    fn deref(&self) -> &[u8] { self.bytes }
-}
+impl GuestSlice<'_> {
+    /// Its length in bytes.
+    pub fn len(&self) -> usize { self.len }
 
-impl std::ops::DerefMut for GuestSlice<'_> {
-    fn deref_mut(&mut self) -> &mut [u8] { self.bytes }
+    /// Whether it is empty.
+    pub fn is_empty(&self) -> bool { self.len == 0 }
+
+    /// Set every byte to `byte`.
+    pub fn fill(&mut self, byte: u8) {
+        // SAFETY: `slice_mut` checked that `len` bytes from `ptr` lie in
+        // the mapping, which outlives `'a`; a raw write makes no reference
+        // that another view of the bytes could alias.
+        unsafe { std::ptr::write_bytes(self.ptr, byte, self.len) }
+    }
+
+    /// Copy `src` to its start: as many bytes as both have.
+    pub fn copy_from_slice(&mut self, src: &[u8]) {
+        let n = src.len().min(self.len);
+        // SAFETY: `n` bytes from `ptr` lie in the mapping (see `fill`);
+        // `src` is a host buffer of at least `n` bytes; `copy` allows an
+        // overlap.
+        unsafe { std::ptr::copy(src.as_ptr(), self.ptr, n) }
+    }
+
+    /// Its bytes, copied out.
+    pub fn to_vec(&self) -> Vec<u8> {
+        let mut out = vec![0u8; self.len];
+        // SAFETY: `len` bytes from `ptr` lie in the mapping (see `fill`);
+        // `out` is a new buffer of `len` bytes.
+        unsafe { std::ptr::copy(self.ptr, out.as_mut_ptr(), self.len) }
+        out
+    }
+
+    /// Fill it with exactly its length from `reader`, through a host
+    /// buffer (`Read::read_exact`); on an error some bytes may be written.
+    pub fn read_exact_from(&mut self, reader: &mut (impl std::io::Read + ?Sized)) -> std::io::Result<()> {
+        let mut buf = vec![0u8; self.len];
+        reader.read_exact(&mut buf)?;
+        self.copy_from_slice(&buf);
+        Ok(())
+    }
+
+    /// The address of its first byte, for a system call that writes into
+    /// it (at most [`Self::len`] bytes).
+    pub fn as_mut_ptr(&mut self) -> *mut u8 { self.ptr }
 }
 
 /// What [`GuestMemory`] knows of this process's holds in the shared arena.
@@ -411,25 +460,19 @@ impl GuestMemory {
         Some(unsafe { std::slice::from_raw_parts(p, len) }.to_vec())
     }
 
-    /// A mutable byte slice into guest memory at `offset..offset+len`,
-    /// pinned while it lives ([`ArenaPin`]); `None` if the range would be
-    /// out of bounds, in Warpine's protected memory or in a shared block
-    /// not held writable. Keep it no longer than the access: letting a
-    /// shared block go waits for it.
-    ///
-    /// # Safety
-    ///
-    /// This uses interior mutability through a raw pointer.  The caller must
-    /// ensure no other live mutable reference into the same region exists.
+    /// A writable range of guest memory at `offset..offset+len`, pinned
+    /// while it lives ([`ArenaPin`]); `None` if the range would be out of
+    /// bounds, in Warpine's protected memory or in a shared block not held
+    /// writable. Keep it no longer than the access: letting a shared block
+    /// go waits for it. It gives no `&mut [u8]` ([`GuestSlice`]), so views
+    /// of the same bytes never alias.
     pub fn slice_mut(&self, offset: u32, len: usize) -> Option<GuestSlice<'_>> {
         if protected(offset, len) {
             return None;
         }
         let pin = self.arena_access(offset, len, true)?;
-        let p = self.ptr_at(offset, len)?;
-        // SAFETY: `ptr_at` checked that `len` bytes from `p` lie inside the
-        // mapping, which lives as long as `self`.
-        Some(GuestSlice { bytes: unsafe { std::slice::from_raw_parts_mut(p, len) }, _pin: pin })
+        let ptr = self.ptr_at(offset, len)?;
+        Some(GuestSlice { ptr, len, _pin: pin, _mem: std::marker::PhantomData })
     }
 }
 
@@ -726,7 +769,7 @@ mod tests {
         // The same block again, cleared.
         let b = l.alloc_zeroed(5000).unwrap();
         assert_eq!(b, a);
-        assert!(l.guest_slice_mut(b, 8192).unwrap().iter().all(|&x| x == 0));
+        assert!(l.guest_slice_mut(b, 8192).unwrap().to_vec().iter().all(|&x| x == 0));
         assert_eq!(l.shared.mem_mgr.lock_or_recover().alloc_reporting(4096).map(|r| r.1), Some(0), "fresh memory");
         // DosAllocMem the same way.
         l.guest_write_bytes(b, &[0xCD; 16]).unwrap();
@@ -734,7 +777,7 @@ mod tests {
         assert_eq!(l.dos_alloc_mem(0x3000, 16, super::super::constants::PAG_COMMIT | super::super::constants::PAG_READ | super::super::constants::PAG_WRITE), 0);
         let c = l.guest_read::<u32>(0x3000).unwrap();
         assert_eq!(c, b);
-        assert!(l.guest_slice_mut(c, 16).unwrap().iter().all(|&x| x == 0));
+        assert!(l.guest_slice_mut(c, 16).unwrap().to_vec().iter().all(|&x| x == 0));
     }
 
     #[test]
@@ -772,6 +815,25 @@ mod tests {
         }
         // Little-endian: bytes [01 02 03 04] → u32 0x04030201
         assert_eq!(loader.guest_read::<u32>(0x400), Some(0x0403_0201));
+    }
+
+    /// Two writable views of the same bytes may live at once (code review
+    /// 2026-12-08: no `&mut [u8]` is made, so they do not alias); each
+    /// copies in and out, a longer source is cut, a reader fills one.
+    #[test]
+    fn overlapping_guest_slices_copy_in_and_out() {
+        let loader = Loader::new_mock();
+        let mut a = loader.guest_slice_mut(0x500, 8).unwrap();
+        let mut b = loader.guest_slice_mut(0x504, 8).unwrap();
+        a.fill(0x11);
+        b.copy_from_slice(&[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]);
+        assert_eq!(a.to_vec(), [0x11, 0x11, 0x11, 0x11, 1, 2, 3, 4]);
+        assert_eq!((b.len(), b.is_empty()), (8, false));
+        let mut src: &[u8] = &[9; 8];
+        a.read_exact_from(&mut src).unwrap();
+        assert_eq!(b.to_vec(), [9, 9, 9, 9, 5, 6, 7, 8]);
+        let mut short: &[u8] = &[1, 2];
+        assert!(a.read_exact_from(&mut short).is_err(), "too few bytes");
     }
 
     #[test]

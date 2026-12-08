@@ -1291,9 +1291,9 @@ impl super::Loader {
                 // WinSetWindowPos(HWND hwnd, HWND hwndInsertBehind, LONG x, LONG y, LONG cx, LONG cy, ULONG fl)
                 let hwnd         = read_stack(4);
                 let hwnd_behind  = read_stack(8);
-                let (x, y, cx, cy) = bound_window_geometry(
-                    read_stack(12) as i32, read_stack(16) as i32,
-                    read_stack(20) as i32, read_stack(24) as i32);
+                // Bounded in set_window_pos (pm_frame.rs).
+                let (x, y, cx, cy) = (read_stack(12) as i32, read_stack(16) as i32,
+                                      read_stack(20) as i32, read_stack(24) as i32);
                 let fl = read_stack(28);
                 debug!("  [VCPU {}] WinSetWindowPos hwnd={} behind={} x={} y={} cx={} cy={} fl=0x{:04X}",
                        vcpu_id, hwnd, hwnd_behind, x, y, cx, cy, fl);

@@ -25,7 +25,10 @@
  *   picks up again and clicks "Cancel": DM_DROPNOTIFY with no target;
  *   picks up again and clicks "Drop": DM_DROP with DO_MOVE on the target
  *   and DM_DROPNOTIFY naming it;
- *   closes the window with Alt+F4.
+ *   closes the window with Alt+F4. Before it ends, the program starts two
+ *   lazy drags of its own and checks that each ends when what it needs
+ *   goes (code review 2026-12-08): one from a window it then destroys,
+ *   one whose DRAGINFO it then frees.
  *
  * Each check is written to stdout:
  *
@@ -143,6 +146,21 @@ static void pickup( MPARAM mp1 )
     status_lazy = DrgQueryDragStatus();
 }
 
+/* A lazy drag ends with its source window and with its DRAGINFO. */
+static void cleanup_checks( void )
+{
+    PDRAGINFO p = DrgAllocDraginfo( 1 );
+    HWND      src = WinCreateWindow( client, WC_STATIC, "", 0, 0, 0, 10, 10, client, HWND_TOP, 99, NULL, NULL );
+    check( "a lazy drag from a window", DrgLazyDrag( src, p, NULL, 0, NULL ), TRUE );
+    check( "... runs", (LONG)DrgQueryDragStatus(), DGS_LAZYDRAGINPROGRESS );
+    WinDestroyWindow( src );
+    check( "... ends when the window is destroyed", (LONG)DrgQueryDragStatus(), 0 );
+    DrgFreeDraginfo( p );
+    p = DrgAllocDraginfo( 1 );
+    check( "a lazy drag whose DRAGINFO is freed", DrgLazyDrag( client, p, NULL, 0, NULL ), TRUE );
+    check( "... ends with it", DrgFreeDraginfo( p ) && DrgQueryDragStatus() == 0, TRUE );
+}
+
 static void final_checks( void )
 {
     check( "WM_PICKUP for each Alt+button 2", n_pickups, 4 );
@@ -251,6 +269,7 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     case WM_CLOSE:
         status_after = DrgQueryDragStatus();
         final_checks();
+        cleanup_checks();
         WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         return 0;
     }

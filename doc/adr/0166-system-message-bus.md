@@ -172,3 +172,11 @@ OS/2 had no such bus, and DSOM (distributed SOM) has no public specification War
 ## Addendum: C++ bindings (2026-12-07)
 
 `somidl -s xbus` writes `<stem>_bus.xh`: the same proxies, signal senders and skeleton as `-s bus`, over the C++ usage bindings (`<stem>.xh`). The skeleton calls the object's member functions (`somSelf->Twice( &ev, in->n )`; without `ev` for an OIDL class), and a class `<Class>_BusProxy( hbus, destination, path, timeout = 0 )` has a member per call (not per signal), each the `_BusCall_` function without its first four arguments. `samples/som_bus_test` builds `som_bus_cxx.exe` from `calcxx.cpp` and `mainxx.cpp` with `$(OS2_CXX)`, and `som_interfaces_cross_the_bus_through_somidl_bindings` runs it from GCC and clang. Writing it showed `os2/warpine.h`, `os2/uconv.h`, `os2/pmctl.h`, `errno.h` and `assert.h` declaring their calls without C linkage for C++; they have it now. Warpine's choices (unverified): the emitter's name, the header's name, the proxy class and its members.
+
+## Addendum (2026-12-08): bounded checks and calls, Warpine's interfaces (code review)
+
+- **Checking a body.** `types::check` refuses a non-empty sequence of elements that take no bytes (`void`, structs of such members: `takes_no_bytes`) and visits at most 8 × `MAX_BODY` values per body (`MAX_CHECK_STEPS`), so `seq<seq<struct{}>>` and wide structs of empty members are refused at once; a program's own `WrpBus*` calls (`bus_put`, `bus_free_value`) use the same budget.
+- **The event queue** is a `sync_channel` of `MAX_EVENTS` (4096): a flooding client's reader waits instead of growing the broker's memory.
+- **Signals on Warpine's interfaces.** A package's process may not emit on an interface under `org.warpine` (`Broker::may_emit`); such a signal reaches nobody. Programs outside packages are unchanged.
+- **Calls.** `proto::MAX_CALL_WAIT` (60 s) is the one bound: `WrpBusCall`'s longest timeout, and the broker keeps an unanswered call for it + 10 s (`CALL_LIFETIME`, was 30 s), so a late reply is no longer dropped.
+- **Tests:** `bus::types` `large_bodies_of_empty_or_wide_values_are_refused_quickly`, `bus_api` `values_of_empty_elements_are_refused_quickly`, `bus::broker` `a_package_keeps_to_its_policy`, `hello_comes_first_and_limits_hold`.

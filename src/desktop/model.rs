@@ -336,6 +336,9 @@ impl DesktopModel {
     /// The client holding the pointer capture.
     pub fn capture(&self) -> Option<ClientId> { self.capture }
 
+    /// The client a held button belongs to.
+    pub fn held_by(&self) -> Option<ClientId> { self.held_by }
+
     /// Client `c` asks to keep (or let go of) the pointer.
     pub fn set_capture(&mut self, c: ClientId, on: bool) {
         if on { self.capture = Some(c); } else if self.capture == Some(c) { self.capture = None; }

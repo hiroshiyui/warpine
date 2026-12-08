@@ -1,6 +1,6 @@
 # ADR-0124: A seccomp deny list per process role, behind Landlock
 
-- **Status:** Accepted; adds a third layer to ADR-0066 and ADR-0111
+- **Status:** Accepted; adds a third layer to ADR-0066 and ADR-0111 (addendum 2026-12-08: a package's `network = "none"` filter is an allow list)
 - **Date:** 2026-11-24
 - **Sources:**
   - The Linux kernel's seccomp documentation (`Documentation/userspace-api/seccomp_filter.rst`) and `seccomp(2)`: classic-BPF filters over `struct seccomp_data`, `SECCOMP_RET_ERRNO` / `KILL_PROCESS` / `ALLOW`, `SECCOMP_FILTER_FLAG_TSYNC`, `no_new_privs`, inheritance across `fork` and `execve`, the architecture check and the x32 bit.
@@ -45,3 +45,7 @@ Warpine has two kinds of process: guest processes (LX and NE programs, CMD.EXE),
 - **Tests:**
   - `syscall_filter.rs`: a BPF interpreter runs the program for each role over the denied calls, ordinary calls, other ABIs, `clone` flags, `clone3`, the terminal and KVM ioctls (a 32-bit request with high bits set too), `execve`, and checks the jumps stay inside the program;
   - `integration.rs`: `the_syscall_filter_is_installed_per_role`; every other integration test runs filtered.
+
+## Addendum (2026-12-08): a package's network filter is an allow list (code review)
+
+The second filter a package's process takes for its manifest's network (ADR-0165 step 6, `syscall_filter::network_program`) refused `AF_INET` / `AF_INET6` sockets for `network = "none"`, a deny list that left netlink, `AF_VSOCK`, packet, Bluetooth and `AF_ALG` sockets open. For `none` it is now an allow list: `socket` only for `AF_UNIX`, anything else `EPERM`. `network = "client"` also refuses `AF_VSOCK` (netlink stays: the resolver's interface query). Test: `syscall_filter.rs` `a_packages_network_is_narrowed`.

@@ -1,6 +1,6 @@
 # ADR-0090: Whole exit codes and signals across a session's processes
 
-- **Status:** Accepted
+- **Status:** Accepted (addendum 2026-12-08: `DosWaitChild`'s rules)
 - **Date:** 2026-11-20
 - **Sources:**
   - IBM's *Control Program Programming Reference*: `DosExit` (`ulResult`, a ULONG), `DosExecPgm` / `DosWaitChild` (`RESULTCODES.codeResult`), `DosSendSignalException`.
@@ -54,3 +54,7 @@ Every OS/2 process is a host process of its own (ADR-0020), and that causes two 
   - unit tests in `exit_report.rs` (parsing, the report's use and fallbacks, only a writable pipe believed) and `session_threads.rs` (`a_session_process_is_found_by_its_os2_id`);
   - `tests/integration.rs` `test_whole_exit_codes_and_signals_between_processes`: `proc_test`, 19 checks.
 - **The TODO "`DosWaitChild` after `DosKillProcess`"** was already covered by `kill_test`, which checks `TC_KILLPROCESS` after a kill; it is removed.
+
+## Addendum (2026-12-08): `DosWaitChild`'s rules (code review)
+
+`DosWaitChild` could return another child than the one named. It is now one loop: with `pid` not 0, either action waits for that child only (`DCWA_PROCESSTREE` waits for the named child, not its descendants, which are not tracked across host processes); with `pid` 0 it returns only children started with `EXEC_ASYNCRESULT` ("executed with a return code", the Control Program Reference), `ProcessManager::wait_any` skipping the others, which are reaped first (`inherit::live_children`), so `ERROR_WAIT_NO_CHILDREN` comes once only they are left. An action or option other than 0 / 1 is `ERROR_INVALID_PARAMETER` (`DCWA_PROCESS` / `DCWA_PROCESSTREE` in `constants.rs`). Warpine's choices (unverified): the named child only for `DCWA_PROCESSTREE`, the parameter errors. Tests: `process.rs` `dos_wait_child_waits_for_the_child_it_names`; `samples/proc_test` (35 checks).
