@@ -397,7 +397,14 @@ impl super::Loader {
             if hwnd != 0 { self.hear_local_notes(); }
             let keys = actions.iter().map(|(k, _)| k.clone()).collect();
             let (rc, id) = notifier::show_here(&summary, &body, image.as_ref(), &actions);
-            if let Some(id) = id.filter(|_| hwnd != 0) { LOCAL_NOTES.lock_or_recover().watched.watch(id, (hwnd, user), keys); }
+            if let Some(id) = id.filter(|_| hwnd != 0) {
+                // Events the server reported before its id was known here.
+                let early = LOCAL_NOTES.lock_or_recover().watched.watch(id, (hwnd, user), keys);
+                let wm = self.shared.window_mgr.lock_or_recover();
+                for ((hwnd, user), kind, value) in early {
+                    wm.post_msg(hwnd, notifier::WM_WRPHOSTNOTE, user, notifier::host_note_mp2(kind, value));
+                }
+            }
             rc
         };
         target.answer(rc)

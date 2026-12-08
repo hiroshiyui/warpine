@@ -232,6 +232,11 @@ pub const MAX_ACTION_TEXT: usize = 64;
 /// How many notifications' events are waited for at once; past it the
 /// oldest is forgotten.
 pub const MAX_WATCHED: usize = 64;
+/// How many events of notifications not watched yet are kept: the server
+/// may report an event before the program has recorded the notification's
+/// id (the reply to `Notify` and the signal travel apart), and the signals
+/// of other programs' notifications arrive too.
+pub const MAX_EARLY_EVENTS: usize = 16;
 
 /// `WM_WRPHOSTNOTE` (ADR-0171 addendum): an event of a notification shown
 /// by `WrpShowHostNotificationEx`; `mp1` its `ulUser`, `mp2` its kind and
@@ -256,18 +261,28 @@ const REASON_UNDEFINED: u32 = 4;
 pub struct Watched<T> {
     order: VecDeque<u32>,
     by_id: HashMap<u32, (T, Vec<String>)>,
+    /// Events of notifications not watched (yet), the newest
+    /// [`MAX_EARLY_EVENTS`].
+    early: VecDeque<NoteEvent>,
 }
 
 impl<T: Clone> Default for Watched<T> {
-    fn default() -> Self { Watched { order: VecDeque::new(), by_id: HashMap::new() } }
+    fn default() -> Self { Watched { order: VecDeque::new(), by_id: HashMap::new(), early: VecDeque::new() } }
 }
 
 impl<T: Clone> Watched<T> {
-    pub fn watch(&mut self, id: u32, token: T, keys: Vec<String>) {
+    /// Wait for the events of notification `id`; those heard already
+    /// (before its id was known here) are returned, as [`Self::event`]
+    /// gives them.
+    pub fn watch(&mut self, id: u32, token: T, keys: Vec<String>) -> Vec<(T, u16, u16)> {
         if self.by_id.insert(id, (token, keys)).is_none() { self.order.push_back(id); }
         while self.order.len() > MAX_WATCHED {
             if let Some(old) = self.order.pop_front() { self.by_id.remove(&old); }
         }
+        let (mine, others): (VecDeque<NoteEvent>, VecDeque<NoteEvent>) =
+            std::mem::take(&mut self.early).into_iter().partition(|ev| event_id(ev) == id);
+        self.early = others;
+        mine.iter().filter_map(|ev| self.event(ev)).collect()
     }
 
     /// Forget the notifications whose token `gone` names (a program that
@@ -278,8 +293,14 @@ impl<T: Clone> Watched<T> {
         self.order.retain(|id| by_id.contains_key(id));
     }
 
-    /// The token, kind and value of an event of a watched notification.
+    /// The token, kind and value of an event of a watched notification;
+    /// an event of another is kept for a while ([`Self::watch`]).
     pub fn event(&mut self, ev: &NoteEvent) -> Option<(T, u16, u16)> {
+        if !self.by_id.contains_key(&event_id(ev)) {
+            if self.early.len() >= MAX_EARLY_EVENTS { self.early.pop_front(); }
+            self.early.push_back(ev.clone());
+            return None;
+        }
         match ev {
             NoteEvent::Action { id, key } => {
                 let (token, keys) = self.by_id.get(id)?;
@@ -293,6 +314,13 @@ impl<T: Clone> Watched<T> {
                 Some((token, WRPNOTE_CLOSED, reason as u16))
             }
         }
+    }
+}
+
+/// The notification an event is of.
+fn event_id(ev: &NoteEvent) -> u32 {
+    match ev {
+        NoteEvent::Action { id, .. } | NoteEvent::Closed { id, .. } => *id,
     }
 }
 
@@ -331,13 +359,30 @@ mod tests {
         assert_eq!(w.event(&NoteEvent::Action { id: 8, key: "ok".into() }), None);
         assert_eq!(w.event(&NoteEvent::Closed { id: 7, reason: 99 }), Some((70, WRPNOTE_CLOSED, 4)));
         assert_eq!(w.event(&NoteEvent::Closed { id: 7, reason: 2 }), None, "forgotten once closed");
-        for id in 0..MAX_WATCHED as u32 + 1 { w.watch(id, id, Vec::new()); }
-        assert_eq!(w.event(&NoteEvent::Closed { id: 0, reason: 1 }), None, "the oldest went");
-        assert_eq!(w.event(&NoteEvent::Closed { id: 1, reason: 1 }), Some((1, WRPNOTE_CLOSED, 1)));
-        w.forget(|t| *t == 2);
-        assert_eq!(w.event(&NoteEvent::Closed { id: 2, reason: 1 }), None);
-        assert_eq!(w.event(&NoteEvent::Closed { id: 3, reason: 3 }), Some((3, WRPNOTE_CLOSED, 3)));
+        // The host never gives an id twice: new ones from 10.
+        for id in 10..MAX_WATCHED as u32 + 11 { w.watch(id, id, Vec::new()); }
+        assert_eq!(w.event(&NoteEvent::Closed { id: 10, reason: 1 }), None, "the oldest went");
+        assert_eq!(w.event(&NoteEvent::Closed { id: 11, reason: 1 }), Some((11, WRPNOTE_CLOSED, 1)));
+        w.forget(|t| *t == 12);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 12, reason: 1 }), None);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 13, reason: 3 }), Some((13, WRPNOTE_CLOSED, 3)));
         assert_eq!(host_note_mp2(WRPNOTE_CLOSED, 3), 0x0003_0002);
+    }
+
+    /// Events heard before their notification is watched (the signal came
+    /// before the reply to `Notify` was handled) are given once it is, in
+    /// order; only the newest few are kept.
+    #[test]
+    fn events_before_the_watch_are_kept_for_it() {
+        let mut w: Watched<u32> = Watched::default();
+        assert_eq!(w.event(&NoteEvent::Action { id: 100, key: "ok".into() }), None);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 100, reason: 2 }), None);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 101, reason: 1 }), None, "another program's");
+        assert_eq!(w.watch(100, 5, vec!["ok".into()]), [(5, WRPNOTE_ACTION, 1), (5, WRPNOTE_CLOSED, 2)]);
+        assert_eq!(w.event(&NoteEvent::Closed { id: 100, reason: 2 }), None, "closed: forgotten");
+        for n in 0..MAX_EARLY_EVENTS as u32 { w.event(&NoteEvent::Closed { id: 200 + n, reason: 1 }); }
+        assert!(w.watch(101, 6, Vec::new()).is_empty(), "pushed out by newer ones");
+        assert_eq!(w.watch(200 + MAX_EARLY_EVENTS as u32 - 1, 7, Vec::new()), [(7, WRPNOTE_CLOSED, 1)]);
     }
 
     #[test]

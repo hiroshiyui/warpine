@@ -680,7 +680,12 @@ impl Server {
             }
             Incoming::Notified { slot, id, rc, watch } => {
                 if let Some((host_id, target, keys)) = watch && self.clients.contains_key(&slot) {
-                    self.watched.watch(host_id, target, keys);
+                    // Events the server reported before this answer came.
+                    for ((slot, hwnd, user), kind, value) in self.watched.watch(host_id, target, keys) {
+                        if let Some(c) = self.clients.get(&slot) {
+                            c.send(&ServerMsg::HostNote { hwnd, user, kind, value });
+                        }
+                    }
                 }
                 if self.notifying.remove(&(slot, id))
                     && let Some(c) = self.clients.get(&slot) {

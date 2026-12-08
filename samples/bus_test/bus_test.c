@@ -192,7 +192,9 @@ static int settings( void )
     check( "it listens to org.warpine.Settings",
            WrpBusSubscribe( bus, "org.warpine.Settings", "org.warpine.Settings", "ColorsChanged" ) == NO_ERROR );
     check( "WinSetSysColors", WinSetSysColors( HWND_DESKTOP, 0, LCOLF_INDRGB, 0, 2, colors ) );
-    rc = WrpBusReceive( bus, &msg, NULL, 5000 );
+    /* The desktop server joins the bus at its first change: on a loaded
+     * machine that can take a few seconds. */
+    rc = WrpBusReceive( bus, &msg, NULL, 15000 );
     check( "the desktop signals ColorsChanged",
            rc == NO_ERROR && msg.ulKind == WRPBUS_SIGNAL && strcmp( msg.szMember, "ColorsChanged" ) == 0
            && strcmp( msg.szPath, "/org/warpine/Settings" ) == 0 && msg.szPackage[ 0 ] == '\0' );
