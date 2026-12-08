@@ -1496,7 +1496,9 @@ fn test_sockets_over_loopback() {
                  "PASS  os2_select(srv readable, cli writable)", "PASS  os2_select(timeout gives 0)",
                  "PASS  os2_select(not ready set to -1)", "PASS  os2_select(no socket fails)",
                  "PASS  gethostbyname(localhost)", "PASS  getservbyname(http/tcp)",
-                 "46 passed, 0 failed"] {
+                 "PASS  ... the next recv ends with SOCEINTR", "PASS  ... wakes it: -1 and SOCEINTR",
+                 "PASS  removesocketfromlist()", "PASS  ... not twice",
+                 "59 passed, 0 failed"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();

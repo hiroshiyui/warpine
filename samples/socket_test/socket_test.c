@@ -6,7 +6,9 @@
  * by TCP/IP 4.0's public ordinals (ADR-0173).
  * Exercises: sock_init, socket, setsockopt, getsockopt, bind, getsockname,
  *            listen, select, os2_select, connect, accept, send, recv,
- *            soclose, gethostbyname, getservbyname, sock_errno.
+ *            so_cancel (with and without a thread blocked in recv),
+ *            addsockettolist / removesocketfromlist, soclose,
+ *            gethostbyname, getservbyname, sock_errno.
  *
  * Build: make -C samples/socket_test
  * Run:   cargo run -- samples/socket_test/socket_test.exe
@@ -108,6 +110,22 @@ typedef int   (_System *PFN_send)(SOCKET, const char *, int, int);
 typedef int   (_System *PFN_recv)(SOCKET, char *, int, int);
 typedef int   (_System *PFN_select)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
 typedef int   (_System *PFN_os2_select)(int *, int, int, int, long);
+typedef int   (_System *PFN_one)(SOCKET);
+
+/* so_cancel's thread: blocked in recv on `blocked_sock` until cancelled. */
+#define SOCEINTR 10004
+static PFN_one  p_so_cancel_g;
+static int (_System *p_recv_g)(SOCKET, char *, int, int);
+static int (_System *p_errno_g)(void);
+static SOCKET   blocked_sock;
+static volatile int blocked_rc = 0, blocked_err = 0;
+static void _System blocked_recv( ULONG arg )
+{
+    char buf[4];
+    (void)arg;
+    blocked_rc = p_recv_g( blocked_sock, buf, sizeof( buf ), 0 );
+    blocked_err = p_errno_g();
+}
 typedef int   (_System *PFN_getsockname)(SOCKET, struct sockaddr_in *, int *);
 typedef int   (_System *PFN_setsockopt)(SOCKET, int, int, const char *, int);
 typedef int   (_System *PFN_getsockopt)(SOCKET, int, int, char *, int *);
@@ -161,6 +179,7 @@ int main(void)
     PFN_recv         p_recv;
     PFN_select       p_select;
     PFN_os2_select   p_os2_select;
+    PFN_one          p_so_cancel, p_addsock, p_removesock;
     PFN_getsockname  p_getsockname;
     PFN_setsockopt   p_setsockopt;
     PFN_getsockopt   p_getsockopt;
@@ -202,6 +221,9 @@ int main(void)
     RESOLVE(p_recv,          10);
     RESOLVE(p_select,       100);
     RESOLVE(p_os2_select,    12);
+    RESOLVE(p_so_cancel,     18);
+    RESOLVE(p_addsock,       27);
+    RESOLVE(p_removesock,    28);
     RESOLVE(p_getsockname,    6);
     RESOLVE(p_setsockopt,    15);
     RESOLVE(p_getsockopt,     7);
@@ -327,6 +349,33 @@ int main(void)
         int got = p_recv(acc, buf, sizeof(buf) - 1, 0);
         check("recv(5 bytes)", got == 5 && memcmp(buf, msg, 5) == 0);
     }
+
+    /* 13b. so_cancel: with no thread waiting, the next waiting call on the
+     * socket (a blocking recv with nothing to read) ends with SOCEINTR;
+     * then a thread blocked in recv is woken the same way. */
+    {
+        char buf[4];
+        TID  tid;
+        check("so_cancel()", p_so_cancel(acc) == 0);
+        check("... the next recv ends with SOCEINTR", p_recv(acc, buf, sizeof(buf), 0) == -1 && p_sock_errno() == SOCEINTR);
+        p_so_cancel_g = p_so_cancel;
+        p_recv_g = p_recv;
+        p_errno_g = p_sock_errno;
+        blocked_sock = acc;
+        rc = DosCreateThread(&tid, blocked_recv, 0, 0, 65536);
+        check("a thread blocked in recv", rc == 0);
+        DosSleep(300);
+        check("... so_cancel from another thread", p_so_cancel(acc) == 0);
+        rc = DosWaitThread(&tid, DCWW_WAIT);
+        check("... wakes it: -1 and SOCEINTR", rc == 0 && blocked_rc == -1 && blocked_err == SOCEINTR);
+        check("so_cancel(no socket) fails", p_so_cancel(0x1234) == -1);
+    }
+
+    /* 13c. The process's socket list. */
+    check("removesocketfromlist()", p_removesock(acc) == 1);
+    check("... not twice", p_removesock(acc) == 0);
+    check("addsockettolist()", p_addsock(acc) == 1);
+    check("addsockettolist(no socket)", p_addsock(0x1234) == 0);
 
     /* 14. gethostbyname("localhost") */
     {

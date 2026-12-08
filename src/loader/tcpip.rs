@@ -268,6 +268,13 @@ pub struct SocketManager {
     /// Handles whose raw ICMP socket is a Linux ping socket
     /// (`tcpip_icmp.rs`, ADR-0152).
     pub ping: HashMap<u32, super::tcpip_icmp::PingSocket>,
+    /// Descriptors `so_cancel` was called for: the next wait on one (a
+    /// blocked call, or `select` / `os2_select` holding it) ends with
+    /// `SOCEINTR` and clears it.
+    cancelled: std::collections::HashSet<i32>,
+    /// Handles `removesocketfromlist` took off the process's socket list
+    /// (`addsockettolist` puts them back).
+    unlisted: std::collections::HashSet<u32>,
 }
 
 impl Default for SocketManager {
@@ -292,6 +299,8 @@ impl SocketManager {
             networks: None,
             net_cursor: 0,
             ping: HashMap::new(),
+            cancelled: std::collections::HashSet::new(),
+            unlisted: std::collections::HashSet::new(),
         }
     }
 
@@ -315,7 +324,33 @@ impl SocketManager {
     /// (see [`close_socket`]).
     pub fn remove(&mut self, h: u32) -> Option<Arc<OwnedFd>> {
         self.ping.remove(&h);
-        self.sockets.remove(&h)
+        self.unlisted.remove(&h);
+        let fd = self.sockets.remove(&h);
+        // A later socket may get the same descriptor number.
+        if let Some(fd) = &fd { self.cancelled.remove(&fd.as_raw_fd()); }
+        fd
+    }
+
+    /// `so_cancel`: mark socket `h`'s descriptor; FALSE when `h` is no
+    /// socket.
+    pub fn cancel(&mut self, h: u32) -> bool {
+        let Some(fd) = self.sockets.get(&h).map(|f| f.as_raw_fd()) else { return false };
+        self.cancelled.insert(fd);
+        true
+    }
+
+    /// Whether descriptor `fd` was cancelled (`so_cancel`); the mark is
+    /// taken, so one waiting call ends.
+    pub fn take_cancel(&mut self, fd: i32) -> bool {
+        self.cancelled.remove(&fd)
+    }
+
+    /// `removesocketfromlist` (TRUE) / `addsockettolist` (FALSE) for socket
+    /// `h`: whether it was done (`h` a socket of this process, and on the
+    /// list before a removal).
+    pub fn set_listed(&mut self, h: u32, remove: bool) -> bool {
+        if !self.sockets.contains_key(&h) { return false; }
+        if remove { self.unlisted.insert(h) } else { self.unlisted.remove(&h); true }
     }
 
     /// Whether handle `h` is a raw ICMP socket kept as a ping socket.
@@ -593,6 +628,41 @@ impl super::Loader {
         SOCK_SUCCESS
     }
 
+    // ── so_cancel (ordinal 18) ────────────────────────────────────────────────
+    //
+    // so_cancel(int s): a thread blocked in a call on `s` returns -1 with
+    // SOCEINTR (one thread, when several wait); with none, the next call on
+    // it that waits, or a select / os2_select holding it, does (TCP/IP
+    // Programming Reference). 0, or -1 with SOCENOTSOCK.
+    //
+    //   Warpine's own (unverified, ADR-0173 addendum): a call that does not
+    //   wait (data already there, getsockopt …) does not take the mark.
+    pub fn so_cancel(&self, s: u32) -> u32 {
+        debug!("so_cancel(s=0x{:X})", s);
+        let mut mgr = self.shared.socket_mgr.lock_or_recover();
+        if mgr.cancel(s) {
+            mgr.clear_errno();
+            SOCK_SUCCESS
+        } else {
+            mgr.set_errno(SOCE_NOTSOCK);
+            SOCK_ERROR
+        }
+    }
+
+    // ── addsockettolist / removesocketfromlist (ordinals 27, 28) ─────────────
+    //
+    // The process's list of owned sockets, which its end closes (TCP/IP
+    // Programming Reference): 1 when done, 0 for a socket that is not this
+    // process's (and, for a removal, one already off the list).
+    //
+    //   Warpine's own (unverified, ADR-0173 addendum): a socket belongs to
+    //   one process (its host descriptor), so the list only records the
+    //   calls; the process's end closes every socket either way.
+    pub fn so_set_listed(&self, s: u32, remove: bool) -> u32 {
+        debug!("{}(s=0x{:X})", if remove { "removesocketfromlist" } else { "addsockettolist" }, s);
+        self.shared.socket_mgr.lock_or_recover().set_listed(s, remove) as u32
+    }
+
     /// Read a `sockaddr_in` of `len` bytes at guest `ptr` for `bind`,
     /// `connect` or `sendto`: exactly `SOCKADDR_IN_LEN` bytes of an
     /// `AF_INET` address (see [`check_sockaddr_in`]).
@@ -745,6 +815,10 @@ impl super::Loader {
     /// signal, a kill or the process end stops the call.
     fn so_poll(&self, fd: i32, events: i16) -> Result<(), i32> {
         loop {
+            // so_cancel: this wait ends (TCP/IP Programming Reference).
+            if self.shared.socket_mgr.lock_or_recover().take_cancel(fd) {
+                return Err(SOCE_INTR);
+            }
             let mut p = libc::pollfd { fd, events, revents: 0 };
             // SAFETY: one live pollfd for the duration of the call.
             let n = unsafe { libc::poll(&mut p, 1, SELECT_POLL_SLICE.as_millis() as i32) };
@@ -1398,6 +1472,14 @@ impl super::Loader {
 
         let deadline = timeout.map(|t| std::time::Instant::now() + t);
         loop {
+            // A socket so_cancel was called for ends the wait (TCP/IP
+            // Programming Reference: also select on a non-blocking one).
+            {
+                let mut mgr = self.shared.socket_mgr.lock_or_recover();
+                if polls.iter().any(|p| mgr.take_cancel(p.fd)) {
+                    return Err(SOCE_INTR);
+                }
+            }
             let slice = match deadline {
                 Some(d) => d.saturating_duration_since(std::time::Instant::now()).min(SELECT_POLL_SLICE),
                 None => SELECT_POLL_SLICE,
@@ -2190,6 +2272,38 @@ mod tests {
         let full: Vec<u32> = (0..80).collect();
         assert_eq!(read_fd_list(&write_fd_list(&full)).map(|v| v.len()), Some(OS2_FD_SETSIZE));
         assert_eq!(read_fd_list(&[1]), None, "short buffer");
+    }
+
+    /// so_cancel (TCP/IP Programming Reference): a socket's next wait
+    /// (a blocking recv, a select holding it) ends with SOCEINTR once, then
+    /// waits again; an unknown socket is SOCENOTSOCK. The process's socket
+    /// list: removed once, added back; another number is not on it.
+    #[test]
+    fn so_cancel_ends_the_next_wait_once_and_sockets_are_listed() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::unix::io::IntoRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let loader = Loader::new_mock();
+        let s = loader.shared.socket_mgr.lock_or_recover().alloc(client.into_raw_fd());
+        let buf = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
+        assert_eq!(loader.so_cancel(s), 0);
+        assert_eq!(loader.so_recv(s, buf, 4, 0), SOCK_ERROR, "the blocked recv ends");
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_INTR as u32);
+        // The mark is gone: os2_select waits its timeout and finds nothing.
+        loader.guest_write::<u32>(buf, s).unwrap();
+        assert_eq!(loader.so_os2_select(buf, 1, 0, 0, 0), 0);
+        assert_eq!(loader.so_cancel(s), 0);
+        assert_eq!(loader.so_os2_select(buf, 1, 0, 0, 1000), SOCK_ERROR, "select holding it ends");
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_INTR as u32);
+        assert_eq!(loader.so_cancel(0x1234), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_NOTSOCK as u32);
+        assert_eq!((loader.so_set_listed(s, true), loader.so_set_listed(s, true)), (1, 0), "removed once");
+        assert_eq!((loader.so_set_listed(s, false), loader.so_set_listed(0x1234, false)), (1, 0));
+        // A closed socket takes its mark with it.
+        assert_eq!(loader.so_cancel(s), 0);
+        assert_eq!(loader.so_close(s), 0);
+        assert!(loader.shared.socket_mgr.lock_or_recover().cancelled.is_empty());
     }
 
     /// os2_select() takes one array of read, write and exception socket

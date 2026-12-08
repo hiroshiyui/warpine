@@ -77,6 +77,12 @@ int APIENTRY setsockopt(int s, int level, int optname, char *optval, int optlen)
 int APIENTRY shutdown(int s, int how);
 int APIENTRY socket(int domain, int type, int protocol);
 int APIENTRY soclose(int s);
+/* A thread blocked on s, or the next waiting call or select on it, ends
+ * with SOCEINTR. */
+int APIENTRY so_cancel(int s);
+/* The process's list of owned sockets (1 done, 0 not). */
+int APIENTRY addsockettolist(int s);
+int APIENTRY removesocketfromlist(int s);
 int APIENTRY sock_errno(void);
 void APIENTRY psock_errno(char *s);
 int APIENTRY sock_init(void);

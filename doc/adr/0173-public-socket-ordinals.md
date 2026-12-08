@@ -45,3 +45,16 @@ The public numbers clash with Warpine's own (`recvfrom` was 12, the public `os2_
   - **`bsdselect` (SO32DLL 32).** Its BSD bit mask cannot hold Warpine's socket numbers, which start at `0xA000`. It needs sockets numbered from a small number first.
   - **TCPIP32.DLL** (TCP/IP 4.21, BSD 4.4). Open Watcom's `tcpip32.lib` imports from it, so an Open Watcom program linked the usual way names TCPIP32. Serving it is a module of its own.
   - **Public calls Warpine lacks:** `so_cancel`, `soabort`, `recvmsg` / `sendmsg`, `addsockettolist` / `removesocketfromlist`, `getinetversion`, `dn_find`, `rexec`, the `*_r` lookups, the SOCKS `R*` calls, and the `h_errno` / `_res` data exports.
+
+## Addendum (2026-12-09): so_cancel and the socket list
+
+Three of the public calls this record left out are described by the TCP/IP Programming Reference, and now sit at their 4.0 ordinals:
+- [`so_cancel`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/204_L2_so_cancel.html) (SO32DLL 18): a thread blocked in a call on the socket returns -1 with `SOCEINTR`, one thread when several wait. With none waiting, the next waiting call on it does, or the next `select` / `os2_select` holding it. The socket table keeps a mark per descriptor, taken by the first wait that sees it: the blocking calls' 100 ms poll slices and `select`'s wait both check it. Closing the socket drops the mark.
+- [`addsockettolist`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/181_L2_addsockettolist.html) / [`removesocketfromlist`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/196_L2_removesocketfromlist.html) (27 / 28): the process's list of owned sockets, 1 when done, 0 for a socket that is not the process's (and for a second removal).
+
+**Warpine's own (unverified):**
+- a call that does not wait (data already there, `getsockopt` …) leaves the mark for a later one;
+- a socket belongs to one process, its host descriptor, so the list only records the calls: no socket passes to another process this way, and the process's end closes all of its sockets either way.
+
+`soabort`, `getinetversion` and the `*_r` lookups are in the export lists but not in the reference, so they stay out.
+

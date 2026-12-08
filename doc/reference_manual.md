@@ -784,13 +784,15 @@ DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryC
 - `DosQueryCollate` returns 256 sort weights. IBM's tables (COUNTRY.SYS) are not published: Warpine weighs each byte as its uppercase form, so letters sort without regard to case.
 - The 16-bit `DOS16*` calls (NLS 1–4) are not implemented.
 
-### Sockets (SO32DLL 24, TCP32DLL 47 APIs)
+### Sockets (SO32DLL 27, TCP32DLL 47 APIs)
 
 BSD socket calls on Linux sockets. `sock_errno` returns `SOCBASEERR` (10000) plus the BSD error number, as `<nerrno.h>` defines the `SOCE*` codes (`SOCEWOULDBLOCK` 10035). C programs built with the SDK declare the calls through its TCP/IP headers (`<sys/socket.h>` …; TCP/IP 4.0 layouts). Socket options use OS/2's BSD numbering (`SOL_SOCKET` 0xFFFF, `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_LINGER`, `SO_SNDBUF` / `SO_RCVBUF`, `SO_ERROR`, `SO_TYPE`, …, and `TCP_NODELAY`) and are translated; `SO_SNDTIMEO` / `SO_RCVTIMEO` and IP-level options fail with `SOCENOPROTOOPT`.
 
 `select` takes the OS/2 TCP/IP `fd_set` of Open Watcom's `<types.h>`: a count (`u_short fd_count`, then 2 bytes of padding) and an array of up to 64 socket numbers (`int fd_array[64]`), not a bit mask, so any socket number fits (Warpine's start at `0xA000`). Every number must be an open socket (else `SOCENOTSOCK`); a count above 64 or a timeout with negative seconds or microseconds of 1 000 000 or more is `SOCEINVAL`; `nfds` is ignored. On return each set holds the ready sockets in their original order, and the result is their total (0 after the timeout). A socket counts as readable or writable also after an error or a hang-up. A signal interrupts the wait with `SOCEINTR`. This `select` is at Warpine's own SO32DLL 100: TCP/IP 4.0's SO32DLL has no such entry (ADR-0173).
 
 `os2_select` (SO32DLL 12) takes one array of socket numbers: `noreads` to check for reading, then `nowrites` for writing, then `noexcepts` for out-of-band data; `timeout` is in milliseconds (0 does not wait, -1 waits until a socket is ready). The result is the number of ready sockets (0 after the timeout); when it is above 0, each number that was not ready is set to -1, as the TCP/IP Programming Reference says. Warpine's choices (unverified, ADR-0173): a negative count, a timeout below -1 or more than 2048 sockets in all is `SOCEINVAL`; a number that is no open socket, a -1 from an earlier call included, is `SOCENOTSOCK`; a NULL array with a count is `SOCEFAULT`; a timeout leaves the array as it was. `bsdselect` (SO32DLL 32, a BSD bit mask) is not provided: the mask cannot hold Warpine's socket numbers.
+
+`so_cancel` (SO32DLL 18) ends a call blocked on the socket with -1 and `SOCEINTR` (one thread when several wait); with none waiting, the next call on it that waits, or a `select` / `os2_select` holding it, does; a socket that is not one is `SOCENOTSOCK`. `addsockettolist` / `removesocketfromlist` (27 / 28) keep the process's list of owned sockets (1 done, 0 not this process's socket or, for a removal, already off the list); a socket stays its own process's (unverified, ADR-0173 addendum).
 
 **Ordinals** (ADR-0173): both modules have TCP/IP 4.0's public numbers (bitwiseworks libc's import lists, agreeing with Open Watcom's `tcpip32.lib`), each call in the module that exports it: SO32DLL accept 1, bind 2, connect 3, gethostid 4, getpeername 5, getsockname 6, getsockopt 7, ioctl 8, listen 9, recv 10, recvfrom 11, os2_select 12, send 13, sendto 14, setsockopt 15, socket 16, soclose 17, sock_errno 20, readv 23, writev 24, shutdown 25, sock_init 26, psock_errno 30; TCP32DLL gethostbyname 11, gethostbyaddr 12, getprotobyname 21, getprotobynumber 22, getservbyport 23, getservbyname 24, gethostname 44, and the routines below. Warpine's own start at 100.
 
@@ -1433,7 +1435,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 633 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 465 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 636 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 465 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1443,7 +1445,7 @@ Counts are taken from the static registry (`api_registry.rs`, 633 entries) and t
 | MSG | registry | 4 | 0 | 4 |
 | MDM (MMPM/2) | registry | 6 | 0 | 6 |
 | UCONV | registry | 9 | 0 | 9 |
-| SO32DLL (sockets) | registry | 24 | 0 | 24 |
+| SO32DLL (sockets) | registry | 27 | 0 | 27 |
 | TCP32DLL (resolver, utilities) | registry | 47 | 0 | 47 |
 | VIOCALLS | sub-dispatcher | 45 | 0 | 45 |
 | KBDCALLS | sub-dispatcher | 20 | 0 | 20 |

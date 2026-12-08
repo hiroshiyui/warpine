@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`so_cancel`, `addsockettolist`, `removesocketfromlist`** (SO32DLL 18, 27, 28; ADR-0173 addendum): as the TCP/IP Programming Reference describes them, `so_cancel` wakes a thread blocked on a socket with `SOCEINTR` (or ends the next waiting call or `select` on it), and the two list calls keep the process's list of owned sockets. `socket_test` (59 checks, a thread woken from `recv`).
+
 - **An MLE undo history** (ADR-0174): Warpine's own `MLM_WRPSETUNDOLEVELS`, `MLM_WRPQUERYUNDOLEVELS`, `MLM_WRPREDO` and `MLM_WRPQUERYREDO` (`<os2/warpine.h>`) let a program keep up to 1000 changes: `MLM_UNDO` then steps back one change at a time and `MLM_WRPREDO` steps forward again; OS/2's single undo stays the default. The Text Editor keeps 100, so its Undo and Redo go back and forth through them. `pm_mleundo_test` (16 checks).
 
 - **Replace in the Text Editor** (ADR-0148 addendum): Edit > Replace (Ctrl+H, and a toolbar button) opens a dialog that stays open, with Find next, Replace (the selected match, then the next is selected) and Replace all (every match, through the MLE's `MLFSEARCH_CHANGEALL`, one change for Undo, with a count), and Match case shared with Find. The help panel "Finding and replacing text" and the README's screenshot follow.

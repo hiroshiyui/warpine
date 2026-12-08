@@ -708,11 +708,14 @@ SO32DLL.14    sendto
 SO32DLL.15    setsockopt
 SO32DLL.16    socket
 SO32DLL.17    soclose
+SO32DLL.18    so_cancel
 SO32DLL.20    sock_errno
 SO32DLL.23    readv
 SO32DLL.24    writev
 SO32DLL.25    shutdown
 SO32DLL.26    sock_init
+SO32DLL.27    addsockettolist
+SO32DLL.28    removesocketfromlist
 SO32DLL.30    psock_errno
 SO32DLL.100   select   # NOTE: Warpine's own ordinal (ADR-0123)
 
