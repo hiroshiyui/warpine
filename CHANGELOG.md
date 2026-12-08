@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Polygon and outline drag images** (PMDRAG): a `DRAGIMAGE` with `DRG_POLYGON` is drawn as lines through its `cptl` points (`hImage` points to them, the first at (0,0)), closed with `DRG_CLOSED`, and `DRG_ICON` with `DRG_TRANSPARENT` as the icon's outline, as the PM Reference's `DRAGIMAGE` page describes. `pm_drag_test` drags with both.
 - **`somConstructClass`** (SOM, ADR-0070 addendum): no longer a stub. As IBM's OS/2 2.0 Toolkit `SOM.H` declares it, a generated `<Class>NewClass` calls it to build its class atomically: it calls the class init routine with the parent class and the metaclass unless the class data structure already holds the class, and another thread asking meanwhile waits until it is built. `som_ordinal_test` (42 checks).
 - **Minimized titles on two lines** (PMWIN): a minimized frame's title wraps onto a second line under its icon at a word, the rest shortened to the icon's width; the icon is 96 × 73 pels. `pm_minmax_test`'s golden picture is regenerated.
 - **An embedded dialog moves by its title bar** (PMWIN, ADR-0069 addendum): `WinDefDlgProc` lets button 1 on an embedded dialog's title bar drag the dialog within the window it lies in, the pointer captured until the release. `pm_embdlg_test` (16 checks).

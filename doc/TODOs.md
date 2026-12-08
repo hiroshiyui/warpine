@@ -91,7 +91,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
   - [ ] 🚧 `DrgQueryFormat` (marked undocumented).
   - [ ] Lazy drag: `DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`.
-  - [ ] `DRG_POLYGON` / `DRG_TRANSPARENT` images.
+  - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`.
   - [ ] `WM_BEGINDRAG` from the keyboard.
   - [ ] Host drop positions on real displays.

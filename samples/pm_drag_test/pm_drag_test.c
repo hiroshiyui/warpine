@@ -129,16 +129,27 @@ static PDRAGINFO make_draginfo( HWND source, PSZ name )
     return pdi;
 }
 
+/* The drag picture: the file icon's outline (DRG_TRANSPARENT, as IBM's
+ * dragdrag.c sample has it) inside a closed polygon frame (DRG_POLYGON,
+ * DRG_CLOSED: points from (0,0), the first, onwards). */
+static POINTL frame_pts[] = { { 0, 0 }, { 40, 0 }, { 40, 40 }, { 0, 40 } };
+
 static HWND drag( HWND source, PSZ name )
 {
-    DRAGIMAGE img;
+    DRAGIMAGE img[2];
     PDRAGINFO pdi = make_draginfo( source, name );
     HWND      target;
-    memset( &img, 0, sizeof( img ) );
-    img.cb = sizeof( img );
-    img.hImage = WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE );
-    img.fl = DRG_ICON;
-    target = DrgDrag( source, pdi, &img, 1, VK_ENDDRAG, NULL );
+    memset( img, 0, sizeof( img ) );
+    img[0].cb = sizeof( img[0] );
+    img[0].hImage = WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE );
+    img[0].fl = DRG_ICON | DRG_TRANSPARENT;
+    img[1].cb = sizeof( img[1] );
+    img[1].cptl = 4;
+    img[1].hImage = (LHANDLE)frame_pts;
+    img[1].fl = DRG_POLYGON | DRG_CLOSED;
+    img[1].cxOffset = -4;
+    img[1].cyOffset = -4;
+    target = DrgDrag( source, pdi, img, 2, VK_ENDDRAG, NULL );
     DrgFreeDraginfo( pdi );
     return target;
 }

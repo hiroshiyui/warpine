@@ -2243,7 +2243,7 @@ mod tests {
         l.guest_write::<u32>(img.wrapping_add(DIM_HIMAGE), hptr).unwrap();
         l.guest_write::<u32>(img.wrapping_add(DIM_FL), DRG_ICON).unwrap();
         l.guest_write::<i16>(img.wrapping_add(DIM_CX_OFFSET), 16).unwrap();
-        // Polygons are not drawn: alone they make no picture.
+        // A polygon without points makes no picture.
         l.guest_write::<u32>(img + DRAGIMAGE_SIZE + DIM_FL, DRG_POLYGON).unwrap();
         assert!(l.drag_image(img + DRAGIMAGE_SIZE, 1).is_none());
         l.shared.drag_channel.arm(DRAG_BUTTON, (ox + 150, oy + 50));
