@@ -68,7 +68,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 ## Kernel and processes
 
 - [ ] **Host paths handed out of the drive backend** (ADR-0009 addendum): `VfsBackend::to_host_path` / `to_host_path_for_create` give checked host paths to other modules (DLL loading, `read_whole_file` users, help and message files, the profiles), which then open them by name; a link swapped in between could still lead those reads out of the drive. Give them a descriptor (or a `RootDir` read) instead (code review 2026-12-08).
-- [ ] **Host threads started for a guest** still use `std::thread::spawn` and abort the process when the host refuses one: `mmpm.rs` (an `MCI_NOTIFY` waiter per play), `cmd/external.rs` (CMD.EXE's detached-child poller and pipe feeders), `npipe_api.rs`. They should move to `thread::Builder::spawn` and fail the call, as `DosCreateThread` does (code review 2026-12-08).
 - [ ] **Processes** (ADR-0090)
   - [ ] `DosWaitChild` with `DCWA_PROCESSTREE`: wait for the child's descendants too. Warpine waits for the named child only, because a child's own children are not tracked across host processes (perhaps `PR_SET_CHILD_SUBREAPER`, or the session's process table).
   - [ ] A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input (only output is relayed); that is why `EXEC_SYNC` CMD.EXE stays in the parent's process (ADR-0014 addendum).
