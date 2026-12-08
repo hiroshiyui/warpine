@@ -94,7 +94,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`.
   - [ ] `WM_BEGINDRAG` from the keyboard.
   - [ ] Host drop positions on real displays.
-- [ ] **Sliders, value sets**: `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference's value set `WM_DRAWITEM` ([syntax](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/3910_L3H_WM_DRAWITEMinValueSe.html), [remarks](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/3911_L3H_WM_DRAWITEMinValueSe.html)) says when: for a `VS_OWNERDRAW` value set's background ("the area between the items") and "the area surrounding the value set (the area on the top and right sides ... left over when the value set calculates its size)", `rclItem` in window coordinates; the exact rectangles and the order would be Warpine's own.
 - [ ] **MLE**
   - [ ] `MLN_OVERFLOW` (an `MLEOVERFLOW` the owner reads) for messages that would overflow the format rectangle (`MLM_SETFONT`, `MLM_INSERT`, undo), and `MLN_TEXTOVERFLOW` at the text limit.
   - [ ] More than one level of undo.

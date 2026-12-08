@@ -8307,7 +8307,7 @@ const SLIDER_VALUESET_STEPS: &str = "\
 fn gui_pm_slider_valueset_test_drags_steps_and_selects() {
     let steps = format!("{SLIDER_VALUESET_STEPS}4000 key alt+f4\n7000 quit\n");
     assert_scripted_checks_pass("samples/pm_slider_valueset_test/pm_slider_valueset_test.exe",
-                                "pm_slider_valueset_test", 68, &steps);
+                                "pm_slider_valueset_test", 76, &steps);
 }
 
 /// pm_slider_valueset_test after the session: slider 10 on its detent at

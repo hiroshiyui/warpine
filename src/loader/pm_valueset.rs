@@ -34,13 +34,23 @@
 //! item, PageUp / PageDown to the top / bottom row; left and right are
 //! mirrored with `VS_RIGHTTOLEFT` (PM Guide).
 //!
-//! Owner drawing (`pm_owner.rs`): a `VIA_OWNERDRAW` item is drawn by the
-//! owner (`WM_DRAWITEM`, `idItem` = `VDA_ITEM`, `hItem` =
-//! `MPFROM2SHORT(row, column)`, `rclItem` = the item); a `VS_OWNERDRAW`
-//! value set asks the owner for its background (`VDA_BACKGROUND`, the whole
-//! window). TRUE keeps the owner's drawing; FALSE has the control draw it.
+//! Owner drawing (`pm_owner.rs`; the PM Reference's value set
+//! `WM_DRAWITEM`): the owner gets `WM_DRAWITEM` with an `OWNERITEM` whose
+//! `fsState` holds the value set's style flags, `fsAttribute` the item's
+//! attributes, `rclItem` the part in window coordinates and `idItem` the
+//! part. A `VS_OWNERDRAW` value set asks for the area its grid leaves over
+//! on the top and right sides (`VDA_SURROUNDING`, one call per strip), its
+//! background between the items (`VDA_BACKGROUND`, the grid) and each
+//! item's background (`VDA_ITEMBACKGROUND`, the item's cell, `hItem` =
+//! `MPFROM2SHORT(row, column)`); a `VIA_OWNERDRAW` item is drawn by the
+//! owner (`VDA_ITEM`, the item). TRUE keeps the owner's drawing; FALSE has
+//! the control draw it. The grid lies at the bottom left inside the border.
 //!
-//! Unverified (the documents are silent): the emphasis sizes and colours,
+//! Unverified (the documents are silent): the surrounding as two strips (the
+//! top across the whole width, the right one the grid's height), the order
+//! of the calls (surrounding, background, then each item's background and
+//! the item), an item's background being its cell with the emphasis room,
+//! the emphasis sizes and colours,
 //! the border width, the 1 × 1 grid without `VSCDATA`, `VN_SELECT` also
 //! for `VM_SELECTITEM` and for every click on an enabled item, Enter going
 //! on to the owner after `VN_ENTER`, no wrapping of the arrow keys at the
@@ -71,6 +81,9 @@ const BORDER_W: i32 = 2;
 const MAX_ITEM_TEXT: usize = 256;
 /// Line mask of the dotted cursor outline.
 const DOTTED: u16 = 0xAAAA;
+/// The parts of the area surrounding the grid ([`Layout::surrounding`]).
+pub(super) const SURROUNDING_TOP: u8 = 0;
+pub(super) const SURROUNDING_RIGHT: u8 = 1;
 /// The type attributes; exactly one is set on an item.
 const TYPE_ATTRS: u16 = VIA_BITMAP | VIA_ICON | VIA_TEXT | VIA_RGB | VIA_COLORINDEX;
 
@@ -231,6 +244,7 @@ pub fn moved((row, col): (u16, u16), rows: u16, cols: u16, rtl: bool, m: Move) -
 /// origin bottom-left).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Layout {
+    pub cx: i32,
     pub cy: i32,
     pub border: i32,
     pub rows: u16,
@@ -252,24 +266,70 @@ impl Layout {
             ((cell(cx, cols, sx) - 2 * EMPHASIS).max(MIN_ITEM_SIZE as i32),
              (cell(cy, rows, sy) - 2 * EMPHASIS).max(MIN_ITEM_SIZE as i32))
         });
-        Layout { cy, border, rows: s.rows, cols: s.cols, rtl: style & VS_RIGHTTOLEFT != 0,
+        Layout { cx, cy, border, rows: s.rows, cols: s.cols, rtl: style & VS_RIGHTTOLEFT != 0,
                  item_w, item_h, sx, sy }
     }
 
     fn cell_w(&self) -> i32 { self.item_w + 2 * EMPHASIS }
     fn cell_h(&self) -> i32 { self.item_h + 2 * EMPHASIS }
 
+    /// Width and height of the grid: every cell and the spacing between.
+    fn grid_size(&self) -> (i32, i32) {
+        let (cols, rows) = (self.cols.max(1) as i32, self.rows.max(1) as i32);
+        (cols * self.cell_w() + (cols - 1) * self.sx, rows * self.cell_h() + (rows - 1) * self.sy)
+    }
+
+    /// The top of the grid. It sits at the bottom left inside the border:
+    /// what its size leaves over lies "on the top and right sides" (the PM
+    /// Reference's value set `WM_DRAWITEM`); a grid taller than the window
+    /// keeps its top rows in it.
+    fn grid_top(&self) -> i32 {
+        (self.border + self.grid_size().1).min(self.cy - self.border)
+    }
+
+    /// The grid as `(left, bottom, right, top)`, right and top exclusive:
+    /// the value set's background, the area between the items.
+    pub fn grid(&self) -> (i32, i32, i32, i32) {
+        let (w, h) = self.grid_size();
+        let top = self.grid_top();
+        (self.border, top - h, self.border + w, top)
+    }
+
+    /// Part `part` of the area surrounding the grid (`VDA_SURROUNDING`),
+    /// `(left, bottom, right, top)`, right and top exclusive: the strip
+    /// above the grid ([`SURROUNDING_TOP`], the whole width inside the
+    /// border) or right of it ([`SURROUNDING_RIGHT`], the grid's height).
+    /// `None` when the grid leaves none there.
+    pub fn surrounding(&self, part: u8) -> Option<(i32, i32, i32, i32)> {
+        let (_, b, r, t) = self.grid();
+        let (right, top) = (self.cx - self.border, self.cy - self.border);
+        let rect = match part {
+            SURROUNDING_TOP => (self.border, t, right, top),
+            SURROUNDING_RIGHT => (r, b.max(self.border), right, t),
+            _ => return None,
+        };
+        (rect.0 < rect.2 && rect.1 < rect.3).then_some(rect)
+    }
+
     /// The item `(row, col)` as `(x, y, w, h)` in the control.
     pub fn item_rect(&self, (row, col): (u16, u16)) -> (i32, i32, i32, i32) {
         let vis = if self.rtl { self.cols as i32 - col as i32 } else { col as i32 - 1 };
         let x = self.border + vis * (self.cell_w() + self.sx) + EMPHASIS;
-        let top = self.cy - self.border - (row as i32 - 1) * (self.cell_h() + self.sy) - EMPHASIS;
+        let top = self.grid_top() - (row as i32 - 1) * (self.cell_h() + self.sy) - EMPHASIS;
         (x, top - self.item_h, self.item_w, self.item_h)
+    }
+
+    /// The cell of item `(row, col)` (the item and its emphasis room) as
+    /// `(left, bottom, right, top)`, right and top exclusive: its
+    /// background (`VDA_ITEMBACKGROUND`).
+    pub fn cell_rect(&self, at: (u16, u16)) -> (i32, i32, i32, i32) {
+        let (x, y, w, h) = self.item_rect(at);
+        (x - EMPHASIS, y - EMPHASIS, x + w + EMPHASIS, y + h + EMPHASIS)
     }
 
     /// The item whose cell (item and emphasis room) holds `(x, y)`.
     pub fn item_at(&self, (x, y): (i32, i32)) -> Option<(u16, u16)> {
-        let (dx, dy) = (x - self.border, self.cy - self.border - 1 - y);
+        let (dx, dy) = (x - self.border, self.grid_top() - 1 - y);
         if dx < 0 || dy < 0 {
             return None;
         }
@@ -552,25 +612,18 @@ impl Loader {
         false
     }
 
-    /// The rectangle (control coordinates, right and top exclusive) of item
-    /// `at` of value set `hwnd`.
-    pub(super) fn valueset_item_rect(&self, hwnd: u32, at: (u16, u16)) -> Option<(i32, i32, i32, i32)> {
-        let (style, cx, cy, s) = self.valueset_info(hwnd)?;
-        s.index(at)?;
-        let (x, y, w, h) = Layout::new(&s, style, cx, cy).item_rect(at);
-        Some((x, y, x + w, y + h))
-    }
-
-    /// `(selected, attributes)` of item `at` of `hwnd`.
-    pub(super) fn valueset_item_state(&self, hwnd: u32, at: (u16, u16)) -> Option<(bool, u16)> {
+    /// The attributes of item `at` of `hwnd`.
+    pub(super) fn valueset_item_attr(&self, hwnd: u32, at: (u16, u16)) -> Option<u16> {
         let (_, _, _, s) = self.valueset_info(hwnd)?;
-        Some((s.selected == at, s.item(at)?.attr))
+        Some(s.item(at)?.attr)
     }
 
     /// WC_VALUESET: background, border and every item with its emphasis;
-    /// owner-drawn parts are queued for the owner.
+    /// owner-drawn parts are queued for the owner: with `VS_OWNERDRAW` the
+    /// area surrounding the grid, the grid's background and each item's
+    /// background, then every `VIA_OWNERDRAW` item.
     pub(super) fn paint_valueset(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32)) {
-        let Some((style, _, _, s)) = self.valueset_info(hwnd) else { return };
+        let Some((style, wcx, wcy, s)) = self.valueset_info(hwnd) else { return };
         p.fill((x, y, x + cx - 1, y + cy - 1), self.control_background(hwnd));
         let border = self.valueset_colors(hwnd).0;
         if style & VS_BORDER != 0 {
@@ -578,28 +631,36 @@ impl Loader {
                                fill: false, mix: Mix::Overpaint });
         }
         if style & VS_OWNERDRAW != 0 {
-            self.shared.window_mgr.lock_or_recover().queue_owner_call(super::pm_owner::OwnerCall {
-                control: hwnd, kind: super::pm_owner::OwnerCallKind::ValueSetBackground,
-            });
+            let lay = Layout::new(&s, style, wcx, wcy);
+            let mut parts: Vec<VsPart> = [SURROUNDING_TOP, SURROUNDING_RIGHT].into_iter()
+                .filter(|&part| lay.surrounding(part).is_some()).map(VsPart::Surrounding).collect();
+            parts.push(VsPart::Background);
+            self.queue_valueset_parts(hwnd, parts);
         }
-        self.paint_valueset_items(p, hwnd, (x, y), &s, style);
-    }
-
-    /// Every item of `s` and its emphasis (owner-drawn items queued).
-    fn paint_valueset_items(&self, p: &Painter, hwnd: u32, (x, y): (i32, i32), s: &ValueSetState, style: u32) {
         for row in 1..=s.rows {
             for col in 1..=s.cols {
-                self.paint_valueset_item(p, hwnd, (x, y), s, style, (row, col), true);
+                self.paint_valueset_item(p, hwnd, (x, y), &s, style, (row, col), ItemPaint::Queue);
             }
         }
     }
 
-    /// Item `at` of `s` (at `(x, y)` in the surface): its cell cleared, its
-    /// contents (or an owner call for them when `owner` allows), its border,
-    /// disabled halftone, selection box and cursor.
+    /// Queue owner calls for `parts` of value set `hwnd`.
+    fn queue_valueset_parts(&self, hwnd: u32, parts: impl IntoIterator<Item = VsPart>) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        for part in parts {
+            wm.queue_owner_call(super::pm_owner::OwnerCall {
+                control: hwnd, kind: super::pm_owner::OwnerCallKind::ValueSet { part },
+            });
+        }
+    }
+
+    /// Item `at` of `s` (at `(x, y)` in the surface), as `how` says: its
+    /// cell cleared (not for [`ItemPaint::Foreground`]), its contents, its
+    /// border, disabled halftone, selection box and cursor; with
+    /// [`ItemPaint::Queue`] the owner's calls for it are queued too.
     #[allow(clippy::too_many_arguments)]
     fn paint_valueset_item(&self, p: &Painter, hwnd: u32, (x, y): (i32, i32), s: &ValueSetState, style: u32,
-                           at: (u16, u16), owner: bool) {
+                           at: (u16, u16), how: ItemPaint) {
         let Some(item) = s.item(at) else { return };
         let (cx, cy) = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or((0, 0), |w| (w.cx, w.cy));
         let lay = Layout::new(s, style, cx, cy);
@@ -612,13 +673,20 @@ impl Loader {
         let (ix, iy) = (x + ix, y + iy);
         let bg = self.control_background(hwnd);
         let (border, selection) = self.valueset_colors(hwnd);
-        p.fill((ix - EMPHASIS, iy - EMPHASIS, ix + iw + EMPHASIS - 1, iy + ih + EMPHASIS - 1), bg);
-        let disabled = item.attr & VIA_DISABLED != 0;
-        if item.attr & VIA_OWNERDRAW != 0 && owner {
-            self.shared.window_mgr.lock_or_recover().queue_owner_call(super::pm_owner::OwnerCall {
-                control: hwnd, kind: super::pm_owner::OwnerCallKind::ValueSetItem { row: at.0, col: at.1 },
-            });
+        if how != ItemPaint::Foreground {
+            p.fill((ix - EMPHASIS, iy - EMPHASIS, ix + iw + EMPHASIS - 1, iy + ih + EMPHASIS - 1), bg);
         }
+        if how == ItemPaint::Queue {
+            let mut parts = Vec::new();
+            if style & VS_OWNERDRAW != 0 {
+                parts.push(VsPart::ItemBackground(at));
+            }
+            if item.attr & VIA_OWNERDRAW != 0 {
+                parts.push(VsPart::Item(at));
+            }
+            self.queue_valueset_parts(hwnd, parts);
+        }
+        let disabled = item.attr & VIA_DISABLED != 0;
         self.paint_valueset_contents(p, item, style, (ix, iy, iw, ih));
         let outline = |inset: i32, color: u32, style: u16| {
             let (x1, y1, x2, y2) = (ix - inset, iy - inset, ix + iw - 1 + inset, iy + ih - 1 + inset);
@@ -734,11 +802,31 @@ impl Loader {
         }
     }
 
-    /// The owner drew (`drawn`) or left part `part` of value set `hwnd`:
-    /// the item `at` (`VDA_ITEM`) or the background (`VDA_BACKGROUND`).
-    /// A left item is drawn by the control; after a background the owner
-    /// drew, the items are drawn over it again.
-    pub(super) fn valueset_owner_done(&self, hwnd: u32, at: Option<(u16, u16)>, drawn: bool) {
+    /// The rectangle of part `part` of value set `hwnd` (control
+    /// coordinates, right and top exclusive), `None` when it has none.
+    pub(super) fn valueset_part_rect(&self, hwnd: u32, part: VsPart) -> Option<(i32, i32, i32, i32)> {
+        let (style, cx, cy, s) = self.valueset_info(hwnd)?;
+        let lay = Layout::new(&s, style, cx, cy);
+        match part {
+            VsPart::Surrounding(n) => lay.surrounding(n),
+            VsPart::Background => Some(lay.grid()),
+            VsPart::ItemBackground(at) => s.index(at).map(|_| lay.cell_rect(at)),
+            VsPart::Item(at) => {
+                s.index(at)?;
+                let (x, y, w, h) = lay.item_rect(at);
+                Some((x, y, x + w, y + h))
+            }
+        }
+    }
+
+    /// The owner drew (`drawn`) or left part `part` of value set `hwnd`.
+    /// After a background the owner drew, the items are drawn over it
+    /// again; an item background it left is cleared by the control and
+    /// one it drew keeps its drawing under the item; an item it left is
+    /// drawn by the control (its contents were drawn already, so only the
+    /// item is drawn again, keeping its background). A part of the
+    /// surrounding it left keeps the control's background.
+    pub(super) fn valueset_owner_done(&self, hwnd: u32, part: VsPart, drawn: bool) {
         let Some((style, _, _, s)) = self.valueset_info(hwnd) else { return };
         let (frame, rect) = {
             let wm = self.shared.window_mgr.lock_or_recover();
@@ -746,18 +834,58 @@ impl Loader {
         };
         let (x, y, _, _) = rect;
         let p = Painter::new(self, frame, hwnd).clipped_to(rect);
-        match at {
-            Some(at) if !drawn => self.paint_valueset_item(&p, hwnd, (x, y), &s, style, at, false),
-            None if drawn => {
+        let item = |at, how| self.paint_valueset_item(&p, hwnd, (x, y), &s, style, at, how);
+        match part {
+            VsPart::Background if drawn => {
                 for row in 1..=s.rows {
                     for col in 1..=s.cols {
-                        self.paint_valueset_item(&p, hwnd, (x, y), &s, style, (row, col), false);
+                        item((row, col), ItemPaint::Foreground);
                     }
                 }
             }
+            VsPart::ItemBackground(at) => item(at, if drawn { ItemPaint::Foreground } else { ItemPaint::Whole }),
+            VsPart::Item(at) if !drawn => item(at, ItemPaint::Foreground),
             _ => {}
         }
     }
+}
+
+/// A part of a value set its owner may draw (`WM_DRAWITEM`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VsPart {
+    /// `VDA_SURROUNDING`: a part ([`SURROUNDING_TOP`] / [`SURROUNDING_RIGHT`])
+    /// of the area the grid leaves over.
+    Surrounding(u8),
+    /// `VDA_BACKGROUND`: the grid, the area between the items.
+    Background,
+    /// `VDA_ITEMBACKGROUND`: the cell of an item.
+    ItemBackground((u16, u16)),
+    /// `VDA_ITEM`: a `VIA_OWNERDRAW` item.
+    Item((u16, u16)),
+}
+
+impl VsPart {
+    /// `OWNERITEM.idItem` and `hItem` (`MPFROM2SHORT(row, column)` for an
+    /// item or its background, else reserved: 0).
+    pub fn ids(self) -> (u32, u32) {
+        match self {
+            VsPart::Surrounding(_) => (VDA_SURROUNDING, 0),
+            VsPart::Background => (VDA_BACKGROUND, 0),
+            VsPart::ItemBackground(at) => (VDA_ITEMBACKGROUND, rc(at)),
+            VsPart::Item(at) => (VDA_ITEM, rc(at)),
+        }
+    }
+}
+
+/// How [`Loader::paint_valueset_item`] draws an item.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ItemPaint {
+    /// Whole, queueing the owner's calls for it.
+    Queue,
+    /// Whole, without owner calls.
+    Whole,
+    /// The item over its cell as it is.
+    Foreground,
 }
 
 /// Draw a `sw` × `sh` picture whose pel at `(sx, sy)` (bottom-left origin)
@@ -901,10 +1029,16 @@ mod tests {
         fixed.item_size = Some((20, 10));
         fixed.spacing = (6, 2);
         let lay = Layout::new(&fixed, VS_BORDER, 200, 100);
-        assert_eq!(lay.item_rect((1, 2)), (BORDER_W + 28 + 6 + EMPHASIS, 100 - BORDER_W - EMPHASIS - 10, 20, 10));
-        assert_eq!(lay.item_at((BORDER_W + 28 + 2, 90)), None, "in the spacing");
-        assert_eq!(lay.item_at((BORDER_W + 28 + 6, 90)), Some((1, 2)));
-        assert_eq!(lay.item_at((BORDER_W + 1000, 90)), None);
+        // The grid (4 × 28 + 3 × 6 by 2 × 18 + 2) lies at the bottom left.
+        let top = BORDER_W + 38;
+        assert_eq!(lay.item_rect((1, 2)), (BORDER_W + 28 + 6 + EMPHASIS, top - EMPHASIS - 10, 20, 10));
+        assert_eq!(lay.item_at((BORDER_W + 28 + 2, 30)), None, "in the spacing");
+        assert_eq!(lay.item_at((BORDER_W + 28 + 6, 30)), Some((1, 2)));
+        assert_eq!(lay.item_at((BORDER_W + 28 + 6, 90)), None, "above the grid");
+        assert_eq!(lay.item_at((BORDER_W + 1000, 30)), None);
+        assert_eq!(lay.grid(), (BORDER_W, BORDER_W, BORDER_W + 130, top));
+        assert_eq!(lay.surrounding(SURROUNDING_TOP), Some((BORDER_W, top, 200 - BORDER_W, 100 - BORDER_W)));
+        assert_eq!(lay.surrounding(SURROUNDING_RIGHT), Some((BORDER_W + 130, BORDER_W, 200 - BORDER_W, top)));
         // A tiny window keeps items of the smallest size.
         let tiny = Layout::new(&s, 0, 4, 4);
         assert_eq!((tiny.item_w, tiny.item_h), (MIN_ITEM_SIZE as i32, MIN_ITEM_SIZE as i32));
@@ -1157,17 +1291,65 @@ mod tests {
     }
 
     #[test]
-    fn owner_drawn_items_and_background_are_queued() {
+    fn owner_drawn_parts_are_queued_in_order_with_their_rectangles() {
+        use crate::loader::pm_owner::{OwnerCallKind, OwnerSetup};
         let f = fixture(VS_RGB | VS_OWNERDRAW);
+        // The owner has a window procedure, so owner calls are made.
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(f.client).unwrap().pfn_wp = 0x1_0000;
         f.send(VM_SETITEMATTR, rc((1, 3)), (1 << 16) | VIA_OWNERDRAW as u32);
+        // 30 × 20 items: cells of 38 × 28, a grid of 152 × 56 at the bottom
+        // left, leaving 44 pels above it and 48 right of it.
+        f.send(VM_SETMETRICS, VMA_ITEMSIZE, 30 | (20 << 16));
         f.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
         f.send(WM_PAINT, 0, 0);
-        use crate::loader::pm_owner::OwnerCallKind;
-        let kinds: Vec<OwnerCallKind> = f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter()
-            .filter(|c| c.control == f.vs).map(|c| c.kind).collect();
-        assert_eq!(kinds, vec![OwnerCallKind::ValueSetBackground, OwnerCallKind::ValueSetItem { row: 1, col: 3 }]);
-        assert_eq!(f.loader.valueset_item_rect(f.vs, (1, 3)), Some((104, 54, 146, 96)));
-        assert_eq!(f.loader.valueset_item_state(f.vs, (1, 1)), Some((true, VIA_RGB)));
+        let parts: Vec<VsPart> = f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter()
+            .filter(|c| c.control == f.vs)
+            .map(|c| match c.kind { OwnerCallKind::ValueSet { part } => part, other => panic!("{other:?}") })
+            .collect();
+        let mut want = vec![VsPart::Surrounding(SURROUNDING_TOP), VsPart::Surrounding(SURROUNDING_RIGHT),
+                            VsPart::Background];
+        for row in 1..=2 {
+            for col in 1..=4 {
+                want.push(VsPart::ItemBackground((row, col)));
+                if (row, col) == (1, 3) {
+                    want.push(VsPart::Item((1, 3)));
+                }
+            }
+        }
+        assert_eq!(parts, want);
+        let rect = |part| f.loader.valueset_part_rect(f.vs, part);
+        assert_eq!(rect(VsPart::Surrounding(SURROUNDING_TOP)), Some((0, 56, 200, 100)));
+        assert_eq!(rect(VsPart::Surrounding(SURROUNDING_RIGHT)), Some((152, 0, 200, 56)));
+        assert_eq!(rect(VsPart::Background), Some((0, 0, 152, 56)));
+        assert_eq!(rect(VsPart::ItemBackground((1, 3))), Some((76, 28, 114, 56)));
+        assert_eq!(rect(VsPart::Item((1, 3))), Some((80, 32, 110, 52)));
+        assert_eq!(rect(VsPart::Item((3, 1))), None);
+        // The OWNERITEM: fsState the style flags, fsAttribute the item's,
+        // the old ones reserved, rclItem, idItem and hItem.
+        let setup = f.loader.owner_call_setup(&crate::loader::pm_owner::OwnerCall {
+            control: f.vs, kind: OwnerCallKind::ValueSet { part: VsPart::ItemBackground((1, 3)) },
+        });
+        let OwnerSetup::Call { msg, mp1, block, .. } = setup else { panic!("no call") };
+        assert_eq!((msg, mp1), (WM_DRAWITEM, ID));
+        assert_eq!(block[2..], [(VS_RGB | VS_OWNERDRAW) & 0xFFFF, (VIA_RGB | VIA_OWNERDRAW) as u32, 0, 0,
+                                76, 28, 114, 56, VDA_ITEMBACKGROUND, rc((1, 3))]);
+        let setup = f.loader.owner_call_setup(&crate::loader::pm_owner::OwnerCall {
+            control: f.vs, kind: OwnerCallKind::ValueSet { part: VsPart::Surrounding(SURROUNDING_RIGHT) },
+        });
+        let OwnerSetup::Call { block, .. } = setup else { panic!("no call") };
+        assert_eq!(block[3..], [0, 0, 0, 152, 0, 200, 56, VDA_SURROUNDING, 0]);
+        // Without VS_OWNERDRAW only the owner-drawn item is asked for.
+        let g = fixture(VS_RGB);
+        g.send(VM_SETITEMATTR, rc((2, 2)), (1 << 16) | VIA_OWNERDRAW as u32);
+        g.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        g.send(WM_PAINT, 0, 0);
+        let kinds: Vec<OwnerCallKind> = g.loader.shared.window_mgr.lock_or_recover().owner_calls.iter()
+            .filter(|c| c.control == g.vs).map(|c| c.kind).collect();
+        assert_eq!(kinds, vec![OwnerCallKind::ValueSet { part: VsPart::Item((2, 2)) }]);
+        // A grid filling the window leaves no surrounding.
+        let (style, cx, cy, s) = g.loader.valueset_info(g.vs).unwrap();
+        let lay = Layout::new(&s, style, cx, cy);
+        assert_eq!((lay.surrounding(SURROUNDING_TOP), lay.surrounding(SURROUNDING_RIGHT)), (None, None));
     }
 
     #[test]

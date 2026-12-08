@@ -18,8 +18,10 @@
  *              240 x 100: eight colours
  *   valueset 21 VS_TEXT | VS_RIGHTTOLEFT, 1 x 3, at (280, 40) 180 x 40:
  *              One Two Three, item 2 disabled
- *   valueset 22 VS_COLORINDEX, 1 x 4, at (280, 100) 180 x 40: item 2 drawn
- *              by the owner
+ *   valueset 22 VS_COLORINDEX | VS_OWNERDRAW, 1 x 4, at (280, 100)
+ *              180 x 40, items of 30 x 24: item 2 drawn by the owner, the
+ *              area the grid leaves on the top and right drawn dark green,
+ *              item 4's background pink
  *
  * main() checks the messages first; the integration test then clicks the
  * shaft of slider 10 right of its arm, drags the arm, clicks its right
@@ -65,6 +67,8 @@ static int   n_draw_arm, n_draw_other, n_draw_item;
 static LONG  arm_width = -1;
 static ULONG drawn_hitem = 0;
 static LONG  drawn_item_width = -1;
+static int   n_draw_bg, n_item_bg, item4_bg, style_seen;
+static LONG  top_w = -1, top_h = -1, right_w = -1;
 
 static const ULONG rgb[8] = { 0xFF0000, 0x00FF00, 0x0000FF, 0xFFFF00,
                               0xFF00FF, 0x00FFFF, 0x808080, 0x000000 };
@@ -142,6 +146,32 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             inner.xLeft += 6; inner.xRight -= 6; inner.yBottom += 6; inner.yTop -= 6;
             WinFillRect( poi->hps, &inner, CLR_YELLOW );
             return (MRESULT)TRUE;
+        }
+        if( SHORT1FROMMP( mp1 ) == ID_INDICES ) {
+            if( poi->fsState & VS_OWNERDRAW )
+                style_seen = 1;
+            switch( poi->idItem ) {
+            case VDA_SURROUNDING:           /* the strip above or right */
+                if( poi->rclItem.yBottom > 0 ) {
+                    top_w = poi->rclItem.xRight - poi->rclItem.xLeft;
+                    top_h = poi->rclItem.yTop - poi->rclItem.yBottom;
+                } else {
+                    right_w = poi->rclItem.xRight - poi->rclItem.xLeft;
+                }
+                WinFillRect( poi->hps, &poi->rclItem, CLR_DARKGREEN );
+                return (MRESULT)TRUE;
+            case VDA_BACKGROUND:
+                n_draw_bg++;
+                return (MRESULT)FALSE;      /* the value set draws it */
+            case VDA_ITEMBACKGROUND:
+                n_item_bg++;
+                if( poi->hItem == (ULONG)MPFROM2SHORT( 1, 4 ) ) {
+                    item4_bg = 1;
+                    WinFillRect( poi->hps, &poi->rclItem, CLR_PINK );
+                    return (MRESULT)TRUE;
+                }
+                return (MRESULT)FALSE;
+            }
         }
         break;
     }
@@ -330,6 +360,8 @@ static void check_valuesets( void )
            (LONG)WinSendMsg( indices, VM_SETITEMATTR, MPFROM2SHORT( 1, 2 ), MPFROM2SHORT( VIA_OWNERDRAW, TRUE ) ), TRUE );
     check( "  attributes", (LONG)WinSendMsg( indices, VM_QUERYITEMATTR, MPFROM2SHORT( 1, 2 ), 0 ),
            VIA_COLORINDEX | VIA_OWNERDRAW );
+    check( "VM_SETMETRICS item size",
+           (LONG)WinSendMsg( indices, VM_SETMETRICS, MPFROMSHORT( VMA_ITEMSIZE ), MPFROM2SHORT( 30, 24 ) ), TRUE );
     check( "VM_SETITEMATTR two types refused",
            (LONG)WinSendMsg( indices, VM_SETITEMATTR, MPFROM2SHORT( 1, 3 ), MPFROM2SHORT( VIA_RGB | VIA_TEXT, TRUE ) ), FALSE );
 }
@@ -359,7 +391,14 @@ static void check_session( void )
     check( "  rclItem is the arm", arm_width, 10 );
     check( "owner-drawn value set item", n_draw_item > 0, TRUE );
     check( "  hItem = row 1, column 2", drawn_hitem, (ULONG)MPFROM2SHORT( 1, 2 ) );
-    check( "  rclItem width", drawn_item_width > 20, TRUE );
+    check( "  rclItem width", drawn_item_width, 30 );
+    check( "  fsState holds VS_OWNERDRAW", style_seen, 1 );
+    check( "owner-drawn surrounding: top strip width", top_w, 180 );
+    check( "  height", top_h, 40 - 32 );
+    check( "  right strip width", right_w, 180 - 4 * 38 );
+    check( "owner-drawn value set: background offered", n_draw_bg > 0, TRUE );
+    check( "  item backgrounds offered", n_item_bg >= 4, TRUE );
+    check( "  item 4's background", item4_bg, 1 );
 }
 
 int main( void )
@@ -383,7 +422,7 @@ int main( void )
     ownslider = make_slider( SLS_OWNERDRAW, 20, 220, 300, 50, ID_OWNSLIDER, 5, 0, 0, 0 );
     colors    = make_valueset( VS_RGB | VS_BORDER | VS_ITEMBORDER | WS_TABSTOP, 20, 40, 240, 100, ID_COLORS, 2, 4 );
     texts     = make_valueset( VS_TEXT | VS_RIGHTTOLEFT, 280, 40, 180, 40, ID_TEXTS, 1, 3 );
-    indices   = make_valueset( VS_COLORINDEX, 280, 100, 180, 40, ID_INDICES, 1, 4 );
+    indices   = make_valueset( VS_COLORINDEX | VS_OWNERDRAW, 280, 100, 180, 40, ID_INDICES, 1, 4 );
     check( "WinCreateWindow", slider && vslider && progress && ownslider && colors && texts && indices, TRUE );
 
     check_sliders();

@@ -102,10 +102,8 @@ pub enum OwnerCallKind {
     SyncPaint,
     /// `WM_DRAWITEM` for part `part` (`SDA_*`) of an `SLS_OWNERDRAW` slider.
     SliderPart { part: u32 },
-    /// `WM_DRAWITEM` (`VDA_ITEM`) for a `VIA_OWNERDRAW` value set item.
-    ValueSetItem { row: u16, col: u16 },
-    /// `WM_DRAWITEM` (`VDA_BACKGROUND`) for a `VS_OWNERDRAW` value set.
-    ValueSetBackground,
+    /// `WM_DRAWITEM` for part `part` of a value set (`pm_valueset.rs`).
+    ValueSet { part: super::pm_valueset::VsPart },
     /// `WM_CONTROL(BKN_PAGESELECTEDPENDING)` with a `PAGESELECTNOTIFY`:
     /// the notebook is about to turn from page `cur` to page `new`, which
     /// it does when the owner leaves `ulPageIdNew` non-zero.
@@ -443,21 +441,20 @@ impl Loader {
                 let block = vec![call.control, hps, 0, 0, 0, 0, l as u32, b as u32, r as u32, t as u32, part, 0];
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
-            OwnerCallKind::ValueSetItem { row, col } => {
-                let (Some((l, b, r, t)), Some((selected, attr))) = (self.valueset_item_rect(call.control, (row, col)),
-                                                                   self.valueset_item_state(call.control, (row, col)))
-                else { return OwnerSetup::Skip };
+            OwnerCallKind::ValueSet { part } => {
+                let Some((l, b, r, t)) = self.valueset_part_rect(call.control, part) else { return OwnerSetup::Skip };
+                let attr = match part {
+                    super::pm_valueset::VsPart::Item(at) | super::pm_valueset::VsPart::ItemBackground(at) => {
+                        self.valueset_item_attr(call.control, at).unwrap_or(0)
+                    }
+                    _ => 0,
+                };
                 let hps = self.owner_ps(call.control);
-                let (state, attr) = (selected as u32, attr as u32);
-                let block = vec![call.control, hps, state, attr, state, attr, l as u32, b as u32, r as u32, t as u32,
-                                 VDA_ITEM, row as u32 | (col as u32) << 16];
-                OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
-            }
-            OwnerCallKind::ValueSetBackground => {
-                let Some((cx, cy)) = self.shared.window_mgr.lock_or_recover().get_window(call.control)
-                    .map(|w| (w.cx, w.cy)) else { return OwnerSetup::Skip };
-                let hps = self.owner_ps(call.control);
-                let block = vec![call.control, hps, 0, 0, 0, 0, 0, 0, cx as u32, cy as u32, VDA_BACKGROUND, 0];
+                // fsState: the value set's style flags; the old state and
+                // attributes are reserved (the PM Reference).
+                let (id_item, h_item) = part.ids();
+                let block = vec![call.control, hps, style & 0xFFFF, u32::from(attr), 0, 0,
+                                 l as u32, b as u32, r as u32, t as u32, id_item, h_item];
                 OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: id & 0xFFFF, mp2: 0, block, hps }
             }
             OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::EraseBackground | OwnerCallKind::MeasureMenuItem { .. }
@@ -599,11 +596,7 @@ impl Loader {
             OwnerCallKind::UserButton => self.shared.window_mgr.lock_or_recover()
                 .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             OwnerCallKind::SliderPart { part } if result != 0 => self.slider_part_rect(call.control, part),
-            OwnerCallKind::ValueSetItem { row, col } if result != 0 => {
-                self.valueset_item_rect(call.control, (row, col))
-            }
-            OwnerCallKind::ValueSetBackground if result != 0 => self.shared.window_mgr.lock_or_recover()
-                .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
+            OwnerCallKind::ValueSet { part } if result != 0 => self.valueset_part_rect(call.control, part),
             OwnerCallKind::ContainerDrawItem { rec, fi, part } if result != 0 => {
                 self.container_item_rect(call.control, rec, fi, part)
             }
@@ -644,10 +637,7 @@ impl Loader {
                 }
             }
             OwnerCallKind::SliderPart { part } => self.slider_owner_done(call.control, part, result != 0),
-            OwnerCallKind::ValueSetItem { row, col } => {
-                self.valueset_owner_done(call.control, Some((row, col)), result != 0);
-            }
-            OwnerCallKind::ValueSetBackground => self.valueset_owner_done(call.control, None, result != 0),
+            OwnerCallKind::ValueSet { part } => self.valueset_owner_done(call.control, part, result != 0),
             // FALSE: the container draws the item itself.
             OwnerCallKind::ContainerDrawItem { rec, fi, part } if result == 0 => {
                 let (frame, rect) = {
