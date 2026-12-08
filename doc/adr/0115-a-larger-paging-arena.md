@@ -51,3 +51,16 @@ The 4 MB after the TLM table's (`0x01C00000`–`0x02000000`, up to the allocator
 ## Addendum (2026-11-24): 736 threads
 
 The shared arena's eight page tables (ADR-0049 addendum) follow the allocator's in the process tables, before the paging blocks: 480 blocks after them, 736 in all (`PAGING_BLOCKS`), so a process can have 736 threads (`a_process_gets_736_threads`).
+
+## Addendum (2026-12-08, Proposed): past 751 threads
+
+**Status: Proposed** — waiting for a decision on where the memory comes from; nothing is implemented.
+
+**Context.** A process can have 751 threads (ADR-0131), the session up to `THREADS=`'s 4095. Two fixed ranges cap it: the paging arena (4 pages a thread: 751 blocks in its two chunks) and the PDPT area (`PDPT_AREA_BASE`, 4 MB, one page a thread: at most 1024 threads, ADR-0131 addendum). Reaching 4095 takes about (4095 − 751) × 20 KB ≈ 66 MB more supervisor-only memory. Both ranges are constants that `supervisor_only`, `valid_block` and `guest_mem::protected` check without a lookup; the earlier *Alternatives considered* turned down blocks taken from the allocator one by one for that reason.
+
+**Options.**
+1. **Grow guest memory past 256 MB** (`GUEST_MEM_SIZE`) and place a third paging chunk and a second PDPT area above `SHARED_ARENA_BASE + 32 MB`, mapped supervisor-only in every directory like `ARENA_CHUNK`. The allocator keeps its 188 MB; the ranges stay constants (two more). Host memory is used only by the pages touched (the guest memory is a memfd), but every process's VM is larger, and the 4 GB PAE layout must keep room for later regions.
+2. **Take the top of the allocator** (`DYNAMIC_ALLOC_END` lowered by ~66 MB) for the same chunks. No change to guest memory, but every program loses that much of its allocation space, used or not.
+3. **Blocks from the allocator on demand** (the alternative turned down before): no fixed cost, but the guard of guest isolation becomes a lookup.
+
+**Recommendation.** Option 1: it keeps the protected ranges constant, costs programs nothing they can see, and touches host memory only for threads that exist. It needs `GUEST_MEM_SIZE`, the KVM memory slot, the shared arena's mapping and the crash-dump and GDB views of memory reviewed, and `threads_limit_test cap` raised to the new limit.
