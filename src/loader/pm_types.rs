@@ -576,6 +576,44 @@ pub fn menu_label(text: &str) -> String {
 
 /// Pixel width a top-level item occupies in the menu bar: its label in
 /// `face` (the menu's, [`menu_face`]) plus padding.
+/// Where a pull-down row's text starts from the pull-down's left edge:
+/// about 6 pels inside the selection's sunken frame (which starts 2 pels
+/// in), as OS/2 Warp 3 leaves room around the selected item's text.
+pub const PULLDOWN_TEXT_X: i32 = 9;
+/// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark
+/// (or a submenu's arrow).
+pub const PULLDOWN_CHECK_X: i32 = 14;
+/// Room between a pull-down row's accelerator text and the check mark's
+/// place.
+pub const PULLDOWN_ACCEL_GAP: i32 = 4;
+/// The least room between a pull-down row's label and its accelerator
+/// text (Warpine's own).
+pub const PULLDOWN_LABEL_GAP: i32 = 12;
+
+/// A pull-down item's text split at its first tab: the label, and the
+/// accelerator text shown at the right.
+pub fn pulldown_text(text: &str) -> (&str, &str) {
+    text.split_once('\t').unwrap_or((text, ""))
+}
+
+/// The width of the pull-down listing `parent`'s items in `face`: its
+/// widest row, never less than `MENU_DROPDOWN_W` nor more than a surface.
+/// A text row is its label, its accelerator text and their room; an
+/// `MIS_OWNERDRAW` row is the width its owner measured (`parent.col_w`)
+/// and the pull-down's edges. As OS/2 sizes a pull-down to its items; the
+/// room is Warpine's own (unverified).
+pub fn pulldown_w(parent: &crate::loader::res_templates::MenuItem, face: crate::gui::font::FontSpec) -> i32 {
+    use super::constants::{MENU_DROPDOWN_W, MIS_OWNERDRAW, MIS_SEPARATOR};
+    use crate::gui::font::text_width;
+    let widest = parent.children.iter().filter(|c| c.style & MIS_SEPARATOR == 0).map(|c| {
+        if c.style & MIS_OWNERDRAW != 0 { return parent.col_w.saturating_add(2); }
+        let (label, accel) = pulldown_text(&c.text);
+        let accel_w = if accel.is_empty() { 0 } else { PULLDOWN_LABEL_GAP + text_width(accel, face) + PULLDOWN_ACCEL_GAP };
+        PULLDOWN_TEXT_X + text_width(&menu_label(label), face) + accel_w + PULLDOWN_CHECK_X
+    }).max().unwrap_or(0);
+    widest.clamp(MENU_DROPDOWN_W, crate::gui::surface::MAX_SURFACE_DIM as i32)
+}
+
 pub fn menu_bar_item_width(text: &str, face: crate::gui::font::FontSpec) -> i32 {
     use super::constants::MENU_BAR_ITEM_PAD;
     crate::gui::font::text_width(&menu_label(text), face) + MENU_BAR_ITEM_PAD
@@ -2508,6 +2546,32 @@ impl WindowManager {
 
 #[cfg(test)]
 mod tests {
+    /// A pull-down is as wide as its widest row (label, accelerator text,
+    /// their room), never narrower than MENU_DROPDOWN_W; owner-drawn rows
+    /// take the width their owner measured.
+    #[test]
+    fn pulldowns_are_as_wide_as_their_items() {
+        use super::*;
+        use crate::gui::font::{text_width, FontSpec};
+        use crate::loader::constants::{MENU_DROPDOWN_W, MIS_OWNERDRAW, MIS_SEPARATOR};
+        use crate::loader::res_templates::MenuItem;
+        let item = |text: &str, style| MenuItem { id: 1, style, attr: 0, text: text.into(), children: vec![], image: None,
+                                                 row_h: 0, col_w: 0, handle: 0 };
+        let parent = |children| MenuItem { children, ..item("P", 0) };
+        let face = FontSpec::SYSTEM;
+        assert_eq!(pulldown_w(&parent(vec![item("~New", 0)]), face), MENU_DROPDOWN_W, "short items: the least width");
+        let long = "~Replace a long piece of text\tCtrl+Shift+H";
+        let want = PULLDOWN_TEXT_X + text_width("Replace a long piece of text", face) + PULLDOWN_LABEL_GAP
+            + text_width("Ctrl+Shift+H", face) + PULLDOWN_ACCEL_GAP + PULLDOWN_CHECK_X;
+        assert!(want > MENU_DROPDOWN_W);
+        assert_eq!(pulldown_w(&parent(vec![item("~New", 0), item(long, 0)]), face), want);
+        let mut owner = parent(vec![item("", MIS_OWNERDRAW)]);
+        owner.col_w = 300;
+        assert_eq!(pulldown_w(&owner, face), 302, "the owner's width and the two edges");
+        let sep = parent(vec![item("", MIS_SEPARATOR)]);
+        assert_eq!(pulldown_w(&sep, face), MENU_DROPDOWN_W);
+    }
+
     /// Stopping a timer wakes its sleeping thread at once (WinStopTimer used
     /// to block for the rest of the period).
     #[test]

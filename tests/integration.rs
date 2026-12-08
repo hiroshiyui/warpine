@@ -8229,6 +8229,33 @@ fn gui_pm_lazydrag_test_on_the_local_desktop() {
                                     LAZYDRAG_STEPS, &[("WARPINE_DESKTOP", "local")]);
 }
 
+/// pm_widemenu_test: pull-downs as wide as their items (PM Reference:
+/// WM_MEASUREITEM gives "the height and width of an item"). The "Wide"
+/// menu (screen 125, 298) opens a pull-down of a long text item and an
+/// owner-drawn one measured 260 pels wide; a click on the long item at
+/// x 370, far past where a 120-pel pull-down ended, chooses it.
+#[test]
+fn gui_pm_widemenu_test_sizes_pulldowns_to_their_items() {
+    assert_scripted_checks_pass("samples/pm_widemenu_test/pm_widemenu_test.exe", "pm_widemenu_test", 4,
+                                "1200 click 125 298\n1700 click 370 318\n2400 key alt+f4\n3500 quit\n");
+}
+
+/// pm_widemenu_test on the in-process desktop (`WARPINE_DESKTOP=local`).
+#[test]
+fn gui_pm_widemenu_test_on_the_local_desktop() {
+    assert_scripted_checks_pass_env("samples/pm_widemenu_test/pm_widemenu_test.exe", "pm_widemenu_test", 4,
+                                    "1200 click 125 298\n1700 click 370 318\n2400 key alt+f4\n3500 quit\n",
+                                    &[("WARPINE_DESKTOP", "local")]);
+}
+
+/// pm_widemenu_test's picture: the open "Wide" pull-down as wide as its
+/// long item with its key text, the owner's teal bar across it.
+#[test]
+fn gui_pm_widemenu_test_matches_golden() {
+    check_gui_golden("pm_widemenu_test", "samples/pm_widemenu_test/pm_widemenu_test.exe",
+                     "1200 click 125 298\n1800 dump {dump}\n1900 quit\n");
+}
+
 /// pm_mleundo_test: an MLE's undo history (ADR-0174): OS/2's single undo
 /// by default (a second MLM_UNDO redoes), and with MLM_WRPSETUNDOLEVELS
 /// three changes stepped back and forward (MLM_WRPREDO), a new change

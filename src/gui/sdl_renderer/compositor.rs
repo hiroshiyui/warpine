@@ -35,7 +35,7 @@ use sdl3::render::ScaleMode;
 use crate::gui::damage::{Damage, Rect, blit_clipped, fill_clipped};
 use crate::gui::surface::{MAX_SURFACE_DIM, SharedSurface};
 use crate::loader::MutexExt;
-use super::{ChromeCache, FramePlacement, desktop_bg, MENU_DROPDOWN_W, draw_placed_frame};
+use super::{ChromeCache, FramePlacement, desktop_bg, draw_placed_frame};
 
 mod remote;
 pub(super) use remote::RemoteDesktop;
@@ -728,12 +728,12 @@ fn menu_texture(creator: &'static TextureCreator<WindowContext>, slot: &mut Opti
     match pd {
         None => *slot = None,
         Some(pd) if stale || slot.as_ref().is_none_or(|(_, h)| *h != pd.h) => {
-            *slot = xrgb_texture(creator, MENU_DROPDOWN_W as u32, pd.h as u32)
+            *slot = xrgb_texture(creator, pd.w as u32, pd.h as u32)
                 .map_err(|e| warn!("[GUI] no pull-down texture: {e}"))
                 .ok()
                 .and_then(|mut t| {
-                    upload(&mut t, (0, 0), &pd.pixels, MENU_DROPDOWN_W as usize,
-                           Rect::at(0, 0, MENU_DROPDOWN_W, pd.h))
+                    upload(&mut t, (0, 0), &pd.pixels, pd.w as usize,
+                           Rect::at(0, 0, pd.w, pd.h))
                         .map_err(|e| warn!("[GUI] pull-down upload failed: {e}"))
                         .ok()?;
                     Some((t, pd.h))
@@ -1340,7 +1340,7 @@ mod tests {
 
     #[test]
     fn moving_a_placement_keeps_its_layout_and_drops_the_pulldown() {
-        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_BORDER, 0), true, Some((5, 30)), (96, 40), 600);
+        let p = place_frame(1, 10, 10, 100, 80, (FCF_TITLEBAR | FCF_BORDER, 0), true, Some((5, 120, 30)), (96, 40), 600);
         assert!(!p.pulldown.is_empty());
         let m = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
         assert_eq!((m.frame.x0, m.frame.y0), (0, 0));

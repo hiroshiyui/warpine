@@ -158,13 +158,13 @@ mod tests {
     }
 
     fn cond_disabled() -> MenuItem {
-        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
         MenuItem { children: vec![item(30, "~Icon"), item(31, "~Tree")], style: MIS_SUBMENU, ..item(14, "~View") }
     }
 
     #[test]
     fn menu_templates_become_popup_items() {
-        let item = |id, style, attr, text: &str| MenuItem { id, style, attr, text: text.into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        let item = |id, style, attr, text: &str| MenuItem { id, style, attr, text: text.into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
         let mut more = item(13, MIS_SUBMENU, 0, "~More");
         more.children = vec![item(20, 0, 0, "~First"), item(21, 0, MIA_DISABLED, "~Second")];
         let mut cond = item(14, MIS_SUBMENU, 0, "~View");

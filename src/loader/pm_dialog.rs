@@ -117,12 +117,12 @@ pub(crate) fn embedded_system_menu_items(close_enabled: bool) -> Vec<super::pm_t
     crate::gui::system_menu::window_items(0, 0).into_iter().map(|p| {
         if p.separator {
             return MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![],
-                              image: None, row_h: 0, handle: 0 };
+                              image: None, row_h: 0, col_w: 0, handle: 0 };
         }
         let enabled = match p.id { SC_MOVE => true, SC_CLOSE => close_enabled, _ => false };
         let text = if p.accel.is_empty() { p.text.clone() } else { format!("{}\t{}", p.text, p.accel) };
         MenuItem { id: p.id as u16, style: MIS_TEXT | MIS_SYSCOMMAND, attr: if enabled { 0 } else { MIA_DISABLED },
-                   text, children: vec![], image: None, row_h: 0, handle: 0 }
+                   text, children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 }
     }).collect()
 }
 

@@ -265,8 +265,8 @@ mod tests {
             let hmq = wm.tid_to_hmq[&0];
             let menu = wm.create_window("#Menu".into(), HWND_DESKTOP, hmq);
             wm.get_window_mut(menu).unwrap().menu_items = vec![
-                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, handle: 0 },
-                MenuItem { id: 8, style: 0, attr: 0, text: "~Save".into(), children: vec![], image: None, row_h: 0, handle: 0 },
+                MenuItem { id: 7, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
+                MenuItem { id: 8, style: 0, attr: 0, text: "~Save".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 },
             ];
             menu
         };
@@ -307,7 +307,7 @@ mod tests {
     fn popup_menu_carries_cascades_and_the_conditional_default() {
         let loader = Loader::new_mock();
         let (_frame, client, rx) = frame(&loader, STD);
-        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        let item = |id, text: &str| MenuItem { id, style: 0, attr: 0, text: text.into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
         let menu = {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
             let hmq = wm.tid_to_hmq[&0];

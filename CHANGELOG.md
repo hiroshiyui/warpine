@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Pull-downs as wide as their items**: a menu bar's pull-downs and their cascades were all 120 pels wide, so longer items and key texts were cut off; each is now as wide as its widest item (at least 120 pels). An owner-drawn item's width comes from `WM_MEASUREITEM` (`rclItem.xRight`, "the height and width of an item" in the PM Reference), and its owner draws it at the pull-down's width. `pm_widemenu_test` (4 checks on both desktops, a golden picture).
+
 - **`recvmsg` and `sendmsg`** (SO32DLL 21, 22; ADR-0173 addendum): one receive or send over a message header's `iovec`s, to or from its address, with the `iovec`s moved past what was done, as the TCP/IP Programming Reference describes; the SDK's `<sys/uio.h>` declares TCP/IP 4.0's `msghdr`. `netutil_test` (45 checks).
 
 - **`so_cancel`, `addsockettolist`, `removesocketfromlist`** (SO32DLL 18, 27, 28; ADR-0173 addendum): as the TCP/IP Programming Reference describes them, `so_cancel` wakes a thread blocked on a socket with `SOCEINTR` (or ends the next waiting call or `select` on it), and the two list calls keep the process's list of owned sockets. `socket_test` (59 checks, a thread woken from `recv`).

@@ -103,13 +103,13 @@ pub fn menu_at<'a>(pulldown: &'a MenuItem, chain: &[Cascade], depth: usize) -> O
 /// Where each open cascade of `chain` lies: its top-left corner, frame
 /// pels from the top-left (y down), and its menu; the pull-down's corner
 /// is `at` in a frame `frame` (width, height).
-pub fn cascade_places<'a>(pulldown: &'a MenuItem, chain: &[Cascade], at: (i32, i32), frame: (i32, i32))
-        -> Vec<((i32, i32), &'a MenuItem)> {
+pub fn cascade_places<'a>(pulldown: &'a MenuItem, chain: &[Cascade], at: (i32, i32), frame: (i32, i32),
+                          face: crate::gui::font::FontSpec) -> Vec<((i32, i32), &'a MenuItem)> {
     let mut out = Vec::new();
     let (mut parent, mut corner) = (pulldown, at);
     for c in chain {
         let Some(sub) = parent.children.get(c.row) else { break };
-        let (dx, dy) = cascade_offset(corner, parent, c.row, frame);
+        let (dx, dy) = cascade_offset(corner, parent, c.row, frame, face);
         corner = (corner.0 + dx, corner.1 + dy);
         out.push((corner, sub));
         parent = sub;
@@ -244,11 +244,14 @@ impl Cascade {
 /// the pull-down, overlapping it by [`CASCADE_OVERLAP`], or to its left
 /// when the frame has no room on the right, level with its row, moved up
 /// when it would leave the frame at the bottom (never above the
-/// pull-down's top): the frame takes the clicks on it. TODO(unverified): where PM puts a cascade.
-pub fn cascade_offset(at: (i32, i32), parent: &MenuItem, row: usize, frame: (i32, i32)) -> (i32, i32) {
+/// pull-down's top): the frame takes the clicks on it. The pull-downs are
+/// as wide as their items in `face` (`pulldown_w`). TODO(unverified): where PM puts a cascade.
+pub fn cascade_offset(at: (i32, i32), parent: &MenuItem, row: usize, frame: (i32, i32),
+                      face: crate::gui::font::FontSpec) -> (i32, i32) {
     let Some(sub) = parent.children.get(row) else { return (0, 0) };
-    let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
-    let dx = if at.0 + w + MENU_DROPDOWN_W <= frame.0 || at.0 < w { w } else { -w };
+    let (parent_w, sub_w) = (super::pm_types::pulldown_w(parent, face), super::pm_types::pulldown_w(sub, face));
+    let (right, left) = (parent_w - CASCADE_OVERLAP, sub_w - CASCADE_OVERLAP);
+    let dx = if at.0 + right + sub_w <= frame.0 || at.0 < left { right } else { -left };
     // Its rows, the pad below them and the bottom edge (the renderer's
     // pull-down height).
     let h = sub.children.len() as i32 * sub.row_h() + MENU_BOTTOM_PAD + 1;
@@ -754,10 +757,11 @@ impl Loader {
     /// row). `None` off them all.
     pub(super) fn menu_row_at(&self, menu: u32, parent: &MenuItem, chain: &[Cascade], drop: (i32, i32),
                               (px, py): (i32, i32)) -> Option<(usize, Option<usize>)> {
+        let face = self.shared.window_mgr.lock_or_recover().menu_face(menu);
         let row_at = |p: &MenuItem, left: i32, top: i32| -> Option<Option<usize>> {
             let h = p.row_h();
             let bottom = top - p.children.len() as i32 * h;
-            if h <= 0 || px < left || px >= left + MENU_DROPDOWN_W || py >= top || py < bottom {
+            if h <= 0 || px < left || px >= left + super::pm_types::pulldown_w(p, face) || py >= top || py < bottom {
                 return None;
             }
             let r = ((top - 1 - py) / h) as usize;
@@ -802,7 +806,8 @@ impl Loader {
             let wm = self.shared.window_mgr.lock_or_recover();
             match wm.get_window(wm.find_frame_for_hwnd(menu)) { Some(f) => (f.cx, f.cy), None => return Vec::new() }
         };
-        cascade_places(parent, chain, (drop.0, frame.1 - drop.1), frame).into_iter()
+        let face = self.shared.window_mgr.lock_or_recover().menu_face(menu);
+        cascade_places(parent, chain, (drop.0, frame.1 - drop.1), frame, face).into_iter()
             .map(|((x, y), m)| (x, frame.1 - y, m)).collect()
     }
 
@@ -1026,7 +1031,7 @@ mod tests {
 
     fn item(id: u16, text: &str, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr: 0,
-                   text: text.into(), children, image: None, row_h: 0, handle: 0 }
+                   text: text.into(), children, image: None, row_h: 0, col_w: 0, handle: 0 }
     }
 
     fn bar() -> Vec<MenuItem> {
@@ -1105,7 +1110,7 @@ mod tests {
                    "the second level asks its owner first");
         assert_eq!(highlighted(&b, deep(&[2, 1])).map(|i| i.id), Some(47));
         let view = &b[1];
-        let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480));
+        let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480), crate::gui::font::FontSpec::SYSTEM);
         let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
         assert_eq!(places.iter().map(|(at, m)| (*at, m.id)).collect::<Vec<_>>(),
                    vec![((50 + w, 40 + view.row_h()), 42), ((50 + 2 * w, 40 + view.row_h() + 2 * view.children[1].row_h()), 45)]);
@@ -1126,13 +1131,13 @@ mod tests {
         let b = cascading();
         let view = &b[1];
         let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, view.row_h());
-        assert_eq!(cascade_offset((50, 40), view, 1, (640, 480)), (w, rh), "right, level with its row");
-        assert_eq!(cascade_offset((500, 40), view, 1, (640, 480)), (-w, rh), "left without room on the right");
+        assert_eq!(cascade_offset((50, 40), view, 1, (640, 480), crate::gui::font::FontSpec::SYSTEM), (w, rh), "right, level with its row");
+        assert_eq!(cascade_offset((500, 40), view, 1, (640, 480), crate::gui::font::FontSpec::SYSTEM), (-w, rh), "left without room on the right");
         // Its height: two rows, the pad below them and the bottom edge.
         let h = 2 * view.children[1].row_h() + MENU_BOTTOM_PAD + 1;
-        assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5)), (w, rh - 5),
+        assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5), crate::gui::font::FontSpec::SYSTEM), (w, rh - 5),
                    "moved up to stay inside the frame");
-        assert_eq!(cascade_offset((50, 40), view, 1, (640, 41)), (w, 0), "but never above the pull-down");
+        assert_eq!(cascade_offset((50, 40), view, 1, (640, 41), crate::gui::font::FontSpec::SYSTEM), (w, 0), "but never above the pull-down");
     }
 
     #[test]

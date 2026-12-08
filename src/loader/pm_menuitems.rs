@@ -122,17 +122,35 @@ pub fn pulldown_row_h(items: &[MenuItem], id: u16) -> i32 {
     parent_row_h(items, id).unwrap_or(MENU_DROPDOWN_ITEM_H)
 }
 
+/// The pull-down item `id` sits in (its parent item), if any.
+pub fn pulldown_of(items: &[MenuItem], id: u16) -> Option<&MenuItem> {
+    items.iter().find_map(|item| if item.children.iter().any(|c| c.id == id) {
+        Some(item)
+    } else {
+        pulldown_of(&item.children, id)
+    })
+}
+
+/// The width an `MIS_OWNERDRAW` item `id` is drawn at: the inside of the
+/// pull-down it sits in (`pm_types::pulldown_w` in `face`, less its two
+/// edges); `owner_menu_item_w()` when it sits in none.
+pub fn owner_item_w(items: &[MenuItem], id: u16, face: crate::gui::font::FontSpec) -> i32 {
+    pulldown_of(items, id).map_or_else(super::pm_types::owner_menu_item_w, |p| super::pm_types::pulldown_w(p, face) - 2)
+}
+
 /// Item `id` measured `h` pels high (`WM_MEASUREITEM`): the rows of the
 /// pull-down it sits in take the tallest measure, never less than the
 /// default (PM Reference: every item of a menu has one height, at least
 /// the font's), and at most [`MAX_MENU_ROW_H`].
-pub fn measured(items: &mut [MenuItem], id: u16, h: i32) {
+pub fn measured(items: &mut [MenuItem], id: u16, h: i32, w: i32) {
     for item in items.iter_mut() {
         if item.children.iter().any(|c| c.id == id) {
             item.row_h = item.row_h().max(h).clamp(MENU_DROPDOWN_ITEM_H, MAX_MENU_ROW_H);
+            // Its width, as wide as the widest owner-drawn item measured.
+            item.col_w = item.col_w.max(w.clamp(0, crate::gui::surface::MAX_SURFACE_DIM as i32));
             return;
         }
-        measured(&mut item.children, id, h);
+        measured(&mut item.children, id, h, w);
     }
 }
 
@@ -182,14 +200,14 @@ pub fn is_valid(items: &[MenuItem], id: u16, deep: bool) -> bool {
 pub fn system_menu_items(frame_flags: u32) -> Vec<MenuItem> {
     let children = crate::gui::system_menu::frame_system_menu_items(frame_flags, 0).into_iter().map(|p| {
         if p.separator {
-            MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![], image: None, row_h: 0, handle: 0 }
+            MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 }
         } else {
             MenuItem { id: p.id as u16, style: MIS_TEXT | MIS_SYSCOMMAND, attr: 0, text: p.text, children: vec![],
-                       image: None, row_h: 0, handle: 0 }
+                       image: None, row_h: 0, col_w: 0, handle: 0 }
         }
     }).collect();
     vec![MenuItem { id: SC_SYSMENU as u16, style: MIS_SUBMENU | MIS_BITMAP, attr: 0, text: String::new(), children,
-                    image: None, row_h: 0, handle: 0 }]
+                    image: None, row_h: 0, col_w: 0, handle: 0 }]
 }
 
 impl WindowManager {
@@ -609,7 +627,7 @@ impl Loader {
                         let parent = &w.menu_items[i];
                         let (x, h) = (self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu)), parent.row_h());
                         let y = -(r as i32) * h;
-                        Some([x, y - h, x + MENU_DROPDOWN_W, y])
+                        Some([x, y - h, x + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), y])
                     }
                     (false, &[r]) => Some([0, top - (r as i32 + 1) * MENU_DROPDOWN_ITEM_H, w.cx, top - r as i32 * MENU_DROPDOWN_ITEM_H]),
                     (true, &[i, ref rows @ ..]) => {
@@ -621,13 +639,13 @@ impl Loader {
                         let below_bar = frame.1 - (w.y + w.cy) + MENU_BAR_HEIGHT as i32;
                         let (mut parent, mut corner) = (&w.menu_items[i], (w.x + x, below_bar));
                         for &r in &rows[..rows.len() - 1] {
-                            let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame);
+                            let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame, wm.menu_face(menu));
                             corner = (corner.0 + dx, corner.1 + dy);
                             parent = parent.children.get(r)?;
                         }
                         let (h, r) = (parent.row_h(), *rows.last()? as i32);
                         let (left, top) = (corner.0 - w.x, -(corner.1 - below_bar) - r * h);
-                        Some([left, top - h, left + MENU_DROPDOWN_W, top])
+                        Some([left, top - h, left + super::pm_types::pulldown_w(parent, wm.menu_face(menu)), top])
                     }
                     _ => None,
                 }
@@ -657,7 +675,7 @@ impl Loader {
         let Some(l) = wm.menu_list_mut(menu) else { return MIT_ERROR_REPLY };
         let at = if pos == MIT_END || pos < 0 { l.len() } else { (pos as usize).min(l.len()) };
         let handle = u32::from_le_bytes(raw[MENUITEM_HANDLE..MENUITEM_HANDLE + 4].try_into().unwrap_or([0; 4]));
-        l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, handle });
+        l.insert(at, MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle });
         let frame = wm.find_frame_for_hwnd(root);
         wm.mark_dirty(frame);
         at as u32
@@ -670,7 +688,7 @@ mod tests {
 
     fn item(id: u16, attr: u16, children: Vec<MenuItem>) -> MenuItem {
         MenuItem { id, style: MIS_TEXT | if children.is_empty() { 0 } else { MIS_SUBMENU }, attr,
-                   text: format!("~Item {id}"), children, image: None, row_h: 0, handle: 0 }
+                   text: format!("~Item {id}"), children, image: None, row_h: 0, col_w: 0, handle: 0 }
     }
 
     fn bar() -> Vec<MenuItem> {
@@ -681,13 +699,13 @@ mod tests {
     fn a_pull_downs_rows_take_the_tallest_measure() {
         let mut b = bar();
         assert_eq!(pulldown_row_h(&b, 11), MENU_DROPDOWN_ITEM_H, "not measured yet");
-        measured(&mut b, 11, 30);
-        measured(&mut b, 12, 24);
+        measured(&mut b, 11, 30, 0);
+        measured(&mut b, 12, 24, 0);
         assert_eq!(pulldown_row_h(&b, 12), 30, "every row of the pull-down");
         assert_eq!(pulldown_row_h(&b, 21), MENU_DROPDOWN_ITEM_H, "another pull-down keeps its own");
-        measured(&mut b, 21, 4);
+        measured(&mut b, 21, 4, 0);
         assert_eq!(pulldown_row_h(&b, 21), MENU_DROPDOWN_ITEM_H, "never below the font's");
-        measured(&mut b, 21, 10_000);
+        measured(&mut b, 21, 10_000, 0);
         assert_eq!(pulldown_row_h(&b, 21), MAX_MENU_ROW_H);
     }
 
@@ -831,7 +849,7 @@ mod tests {
         assert_eq!(total(&l), before + 1, "the item, but not a copy of its own menu");
         // A chain of nested items stops at MAX_MENU_DEPTH.
         let deep = (0..40u16).fold(Vec::new(), |inner, i| vec![MenuItem { id: 500 + i, style: MIS_TEXT, attr: 0,
-            text: String::new(), children: inner, image: None, row_h: 0, handle: 0 }]);
+            text: String::new(), children: inner, image: None, row_h: 0, col_w: 0, handle: 0 }]);
         {
             let wm = l.shared.window_mgr.lock_or_recover();
             assert!(!wm.menu_has_room(sub, &deep, 1, 0), "too deep");

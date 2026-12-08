@@ -22,7 +22,7 @@ use crate::loader::{SharedState, OS2Message, MutexExt,
     WM_ACTIVATE, WM_SYSCOMMAND, SC_MINIMIZE, SC_MAXIMIZE, SC_RESTORE, SC_CLOSE, SC_HIDE, SC_TASKMANAGER,
     WS_MINIMIZED, WS_MAXIMIZED, CMDSRC_MENU, CMDSRC_OTHER};
 use crate::loader::constants::{
-    MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_BAR_ITEM_PAD, MENU_DROPDOWN_W,
+    MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_BAR_ITEM_PAD,
     MIA_CHECKED, MIA_DISABLED, MIS_SEPARATOR, MIS_SYSCOMMAND, MIS_HELP, SC_MOVE, SC_SIZE, WM_COMMAND, WM_HELP};
 #[cfg(test)]
 use crate::loader::constants::MENU_DROPDOWN_ITEM_H;
@@ -32,7 +32,7 @@ use crate::loader::pm_minmax::WinRect;
 use super::popup_menu::{PopupAction, PopupKey, PopupMenu};
 use crate::loader::{OwnerCall, OwnerCallKind};
 use super::vio_window::system_menu_items;
-use crate::loader::pm_types::{MenuItem, WindowManager, menu_label, menu_bar_item_width, owner_menu_item_w};
+use crate::loader::pm_types::{MenuItem, WindowManager, menu_label, menu_bar_item_width};
 use crate::loader::pm_input::InputEvent;
 use crate::loader::pm_menubar as menubar;
 use std::time::{Duration, Instant};
@@ -519,21 +519,7 @@ const GLYPH_H: i32 = font::SYSTEM_FONT_PX as i32;
 use super::popup_menu::{MENU_EDGE_COLOR, SUBMENU_ARROW_X, draw_submenu_arrow};
 #[cfg(test)]
 use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_DISABLED_TEXT};
-/// Room at the right of a pull-down row for an `MIA_CHECKED` item's mark.
-const PULLDOWN_CHECK_X: i32 = 14;
-/// Where a pull-down item's text starts, from the pull-down's left edge:
-/// about 6 pels inside the selection's sunken frame (which starts 2 pels
-/// in), as OS/2 Warp 3 leaves room around the selected item's text.
-const PULLDOWN_TEXT_X: i32 = 9;
-/// Room between a pull-down row's accelerator text and the check mark's
-/// place.
-const PULLDOWN_ACCEL_GAP: i32 = 4;
-
-/// A pull-down item's text split at its first tab: the label, and the
-/// accelerator text shown at the row's right ("~New\tCtrl+N").
-fn pulldown_text(text: &str) -> (&str, &str) {
-    text.split_once('\t').unwrap_or((text, ""))
-}
+use crate::loader::pm_types::{pulldown_text, pulldown_w, PULLDOWN_ACCEL_GAP, PULLDOWN_CHECK_X, PULLDOWN_TEXT_X};
 
 /// What a PM program says on stderr when its desktop server is gone.
 pub const DESKTOP_LOST_NOTICE: &str =
@@ -552,7 +538,7 @@ fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w:
     let open_x = draw_menu_bar(buf, buf_w, x0, bar_top, bar_w, items, open_item, FontSpec::SYSTEM, &colors);
     if let (Some(drop_x), Some(parent)) = (open_x, menubar::drawn_pulldown(open_item).and_then(|i| items.get(i))) {
         draw_menu_pulldown(buf, buf_w, drop_x, bar_top + MENU_BAR_HEIGHT as i32, parent,
-                           menubar::drawn_row(open_item), FontSpec::SYSTEM, &colors);
+                           pulldown_w(parent, FontSpec::SYSTEM), menubar::drawn_row(open_item), FontSpec::SYSTEM, &colors);
     }
 }
 
@@ -611,13 +597,13 @@ fn pulldown_h(parent: &MenuItem) -> i32 {
 
 /// Draw the pull-down of `parent` with its top-left corner at
 /// `(drop_x, bar_bot)`, row `hilite` highlighted (keyboard menu mode); it
-/// is `MENU_DROPDOWN_W` × `pulldown_h(parent)`.
+/// is `w` (`pulldown_w(parent, face)`) × `pulldown_h(parent)`.
 #[allow(clippy::too_many_arguments)]
-fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, parent: &MenuItem,
+fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, parent: &MenuItem, w: i32,
                       hilite: Option<usize>, face: FontSpec, colors: &super::popup_menu::MenuColors) {
     let buf_h = buf.len() / buf_w.max(1);
     let drop_h = pulldown_h(parent);
-    let (dx1, dy1) = (drop_x + MENU_DROPDOWN_W, bar_bot + drop_h);
+    let (dx1, dy1) = (drop_x + w, bar_bot + drop_h);
     draw_filled_rect(buf, buf_w, drop_x, bar_bot, dx1, dy1, MENU_EDGE_COLOR);
     draw_filled_rect(buf, buf_w, drop_x + 1, bar_bot, dx1 - 1, dy1 - 1, colors.bg);
     // Rows are the owner's measured height when it measured them
@@ -635,8 +621,9 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
             let sep_y = row_top + row_h / 2;
             draw_filled_rect(buf, buf_w, drop_x + 2, sep_y, dx1 - 2, sep_y + 1, MENU_EDGE_COLOR);
         } else if let Some(image) = &child.image {
-            // MIS_OWNERDRAW: what the owner drew (pm_owner.rs), rows top down.
-            let w = owner_menu_item_w() as usize;
+            // MIS_OWNERDRAW: what the owner drew (pm_owner.rs), rows top
+            // down, as wide as the pull-down was when it drew.
+            let w = (image.len() / row_h.max(1) as usize).max(1);
             for (r, row) in image.chunks(w).enumerate() {
                 let y = row_top + r as i32;
                 if y < 0 || y as usize >= buf_h { continue; }
@@ -730,10 +717,11 @@ fn draw_filled_rect(buf: &mut [u32], buf_w: usize,
 
 // ── Compositor: chrome cache, frame placement, damage ─────────────────────
 
-/// An open pull-down, pre-rendered (`MENU_DROPDOWN_W` × `h`).
+/// An open pull-down, pre-rendered (`w` × `h`; `pm_types::pulldown_w`).
 struct Pulldown {
     /// Offset of its left edge from the menu bar's left edge.
     dx: i32,
+    w: i32,
     h: i32,
     pixels: Vec<u32>,
 }
@@ -754,6 +742,9 @@ struct MenuChrome {
     /// Their pictures, level by level, each with the row it opens from
     /// (`dx` unused).
     cascade_pd: Vec<(usize, Pulldown)>,
+    /// The face its items are drawn and measured in (the pull-downs'
+    /// widths follow it).
+    face: FontSpec,
 }
 
 /// Pre-rendered chrome of one frame: title bar, menu bar and open pull-down.
@@ -819,7 +810,7 @@ impl ChromeCache {
             (menu, _) => {
                 self.menu = menu.map(|(items, open_item, cascade)| MenuChrome {
                     items: items.to_vec(), open_item, bar_w, bar_px: Vec::new(), pulldown: None,
-                    cascade, cascade_pd: Vec::new(),
+                    cascade, cascade_pd: Vec::new(), face: FontSpec::SYSTEM_BOLD,
                 });
                 changed = true;
             }
@@ -882,6 +873,7 @@ impl ChromeCache {
         }
         let menu_face = FontSpec { cjk: self.cjk, ..self.fonts.menu };
         let Some(m) = &mut self.menu else { return };
+        m.face = menu_face;
         let bw = m.bar_w.max(0) as usize;
         m.bar_px = vec![0; bw * MENU_BAR_HEIGHT as usize];
         let open_x = if bw > 0 {
@@ -889,11 +881,11 @@ impl ChromeCache {
         } else { None };
         m.pulldown = match (open_x, menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i))) {
             (Some(dx), Some(parent)) if pulldown_h(parent) > 0 => {
-                let h = pulldown_h(parent);
-                let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
-                draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, parent,
+                let (w, h) = (pulldown_w(parent, menu_face), pulldown_h(parent));
+                let mut pixels = vec![0; w as usize * h as usize];
+                draw_menu_pulldown(&mut pixels, w as usize, 0, 0, parent, w,
                                    menubar::drawn_row(m.open_item), menu_face, &self.colors.menu);
-                Some(Pulldown { dx, h, pixels })
+                Some(Pulldown { dx, w, h, pixels })
             }
             _ => None,
         };
@@ -902,10 +894,10 @@ impl ChromeCache {
         let mut parent = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)).filter(|_| m.pulldown.is_some());
         for c in m.cascade.iter().map_while(|&v| menubar::Cascade::decode(v)) {
             let Some(sub) = parent.and_then(|p| p.children.get(c.row)).filter(|s| pulldown_h(s) > 0) else { break };
-            let h = pulldown_h(sub);
-            let mut pixels = vec![0; MENU_DROPDOWN_W as usize * h as usize];
-            draw_menu_pulldown(&mut pixels, MENU_DROPDOWN_W as usize, 0, 0, sub, c.hilite, menu_face, &self.colors.menu);
-            m.cascade_pd.push((c.row, Pulldown { dx: 0, h, pixels }));
+            let (w, h) = (pulldown_w(sub, menu_face), pulldown_h(sub));
+            let mut pixels = vec![0; w as usize * h as usize];
+            draw_menu_pulldown(&mut pixels, w as usize, 0, 0, sub, w, c.hilite, menu_face, &self.colors.menu);
+            m.cascade_pd.push((c.row, Pulldown { dx: 0, w, h, pixels }));
             parent = Some(sub);
         }
     }
@@ -947,7 +939,7 @@ impl FramePlacement {
 /// frame buffer's size.
 #[allow(clippy::too_many_arguments)]
 fn place_frame(hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, (frame_flags, state): (u32, u32), has_menu: bool,
-               pulldown: Option<(i32, i32)>, fb: (u32, u32), desktop_h: i32) -> FramePlacement {
+               pulldown: Option<(i32, i32, i32)>, fb: (u32, u32), desktop_h: i32) -> FramePlacement {
     let top = desktop_h - y - cy;
     let th = chrome_title_h(frame_flags, state);
     let bw = frame_border_px(frame_flags);
@@ -960,7 +952,7 @@ fn place_frame(hwnd: u32, x: i32, y: i32, cx: i32, cy: i32, (frame_flags, state)
         title: Rect::at(x, top, cx, th),
         menu_bar: if has_menu { Rect::at(x + bw, top + th, cx - 2 * bw, mh) } else { Rect::EMPTY },
         pulldown: pulldown
-            .map(|(dx, h)| Rect::at(x + bw + dx, top + th + mh, MENU_DROPDOWN_W, h))
+            .map(|(dx, w, h)| Rect::at(x + bw + dx, top + th + mh, w, h))
             .unwrap_or(Rect::EMPTY),
         cascades: [Rect::EMPTY; menubar::MAX_CASCADE_DEPTH],
         client,
@@ -977,9 +969,9 @@ fn cascade_rects(p: &FramePlacement, menu: Option<&MenuChrome>) -> [Rect; menuba
     let Some(parent) = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)) else { return out };
     let chain: Vec<menubar::Cascade> = m.cascade.iter().map_while(|&v| menubar::Cascade::decode(v)).collect();
     let at = (p.pulldown.x0 - p.frame.x0, p.pulldown.y0 - p.frame.y0);
-    let places = menubar::cascade_places(parent, &chain, at, (p.frame.width(), p.frame.height()));
+    let places = menubar::cascade_places(parent, &chain, at, (p.frame.width(), p.frame.height()), m.face);
     for ((k, ((x, y), _)), (_, pd)) in places.into_iter().enumerate().zip(&m.cascade_pd) {
-        out[k] = Rect::at(p.frame.x0 + x, p.frame.y0 + y, MENU_DROPDOWN_W, pd.h);
+        out[k] = Rect::at(p.frame.x0 + x, p.frame.y0 + y, pd.w, pd.h);
     }
     out
 }
@@ -1000,10 +992,10 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     if let Some(m) = &chrome.menu {
         blit(buf, &m.bar_px, m.bar_w, p.menu_bar);
         if let Some(pd) = &m.pulldown {
-            blit(buf, &pd.pixels, MENU_DROPDOWN_W, p.pulldown);
+            blit(buf, &pd.pixels, pd.w, p.pulldown);
         }
         for ((_, c), r) in m.cascade_pd.iter().zip(&p.cascades) {
-            if !r.is_empty() { blit(buf, &c.pixels, MENU_DROPDOWN_W, *r); }
+            if !r.is_empty() { blit(buf, &c.pixels, c.w, *r); }
         }
     }
 }
@@ -2259,7 +2251,7 @@ impl SdlRenderer {
                 (fb.width, fb.height)
             };
             let pulldown = self.chrome[&s.hwnd].menu.as_ref()
-                .and_then(|m| m.pulldown.as_ref().map(|p| (p.dx, p.h)));
+                .and_then(|m| m.pulldown.as_ref().map(|p| (p.dx, p.w, p.h)));
             let mut p = place_frame(s.hwnd, s.x, s.y, s.cx, s.cy, (s.frame_flags, s.state), s.has_menu, pulldown,
                                     fb, dh);
             p.cascades = cascade_rects(&p, self.chrome[&s.hwnd].menu.as_ref());
@@ -4079,6 +4071,7 @@ fn sdl_keycode_to_char(kc: Keycode) -> u32 {
 
 #[cfg(test)]
 mod tests {
+    use crate::loader::constants::MENU_DROPDOWN_W;
     use super::{sdl_keycode_to_char, sdl_keycode_to_vk, sdl_scancode_to_os2, build_wm_char,
         kc_modifiers, mouse_mp2};
     use super::{wait_timeout, is_wake_event, driver_can_wait, Event, Duration, Instant,
@@ -4138,14 +4131,14 @@ mod tests {
     use super::{display_flags, frame_chrome_hit, ChromeHit};
     use super::{draw_menu_chrome, menu_bar_item_width, MenuItem,
                 MENU_BG_COLOR, MENU_EDGE_COLOR,
-                MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_DROPDOWN_W, MENU_DROPDOWN_ITEM_H, MIS_SEPARATOR};
+                MENU_BAR_HEIGHT, MENU_BAR_ITEM_INSET, MENU_DROPDOWN_ITEM_H, MIS_SEPARATOR};
     use crate::gui::font::FontSpec;
     use crate::gui::popup_menu::{MENU_SUNKEN_DARK, MENU_SUNKEN_LIGHT};
     use crate::loader::constants::{MIS_TEXT, MIS_SUBMENU};
     use sdl3::keyboard::{Keycode, Mod as KeyMod, Scancode};
 
     fn menu_item(text: &str, style: u16, children: Vec<MenuItem>) -> MenuItem {
-        MenuItem { id: 0, style, attr: 0, text: text.to_string(), children, image: None, row_h: 0, handle: 0 }
+        MenuItem { id: 0, style, attr: 0, text: text.to_string(), children, image: None, row_h: 0, col_w: 0, handle: 0 }
     }
 
     #[test]
@@ -5092,6 +5085,7 @@ mod script_tests {
 #[cfg(test)]
 mod compositor_tests {
     use super::*;
+    use crate::loader::constants::MENU_DROPDOWN_W;
     /// What closes a pull-down below its rows: the pad and the bottom edge.
     const PULLDOWN_CLOSE: i32 = crate::gui::popup_menu::MENU_BOTTOM_PAD + 1;
 
@@ -5116,7 +5110,7 @@ mod compositor_tests {
         // The client reaches the frame's bottom edge (the bottom border is
         // drawn over it), so a covering frame buffer is 150 - title - menu tall.
         let fb_h = (150 - CHROME_TITLE_H - MENU_BAR_HEIGHT as i32) as u32;
-        let p = place_frame(7, 10, 20, 200, 150, (flags, 0), true, Some((30, 48)), (196, fb_h), 600);
+        let p = place_frame(7, 10, 20, 200, 150, (flags, 0), true, Some((30, 120, 48)), (196, fb_h), 600);
         let mh = MENU_BAR_HEIGHT as i32;
         assert_eq!(p.frame, Rect::at(10, 430, 200, 150));
         assert_eq!(p.title, Rect::at(10, 430, 200, CHROME_TITLE_H));
@@ -5137,8 +5131,8 @@ mod compositor_tests {
     }
 
     fn items() -> Vec<MenuItem> {
-        let child = MenuItem { id: 11, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, handle: 0 };
-        vec![MenuItem { id: 1, style: 0, attr: 0, text: "~File".into(), children: vec![child.clone(), child], image: None, row_h: 0, handle: 0 }]
+        let child = MenuItem { id: 11, style: 0, attr: 0, text: "~Open".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
+        vec![MenuItem { id: 1, style: 0, attr: 0, text: "~File".into(), children: vec![child.clone(), child], image: None, row_h: 0, col_w: 0, handle: 0 }]
     }
 
     #[test]
@@ -5178,7 +5172,7 @@ mod compositor_tests {
     #[test]
     fn chrome_cache_follows_the_cjk_face() {
         let mut c = ChromeCache::new();
-        let items = vec![MenuItem { id: 1, style: 0, attr: 0, text: "直骨".into(), children: vec![], image: None, row_h: 0, handle: 0 }];
+        let items = vec![MenuItem { id: 1, style: 0, attr: 0, text: "直骨".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 }];
         assert!(!c.set_cjk(CjkRegion::Auto), "unchanged");
         c.set_cjk(CjkRegion::Japanese);
         c.sync("直骨", 200, FCF_TITLEBAR, 0, true, Some((&items, 0, [0; menubar::MAX_CASCADE_DEPTH])), 196);
@@ -5274,7 +5268,7 @@ mod compositor_tests {
     #[test]
     fn chrome_cache_renders_an_open_cascade_beside_its_row() {
         let mut items = items();
-        let leaf = |id| MenuItem { id, style: crate::loader::constants::MIS_TEXT, attr: 0, text: "Leaf".into(), children: vec![], image: None, row_h: 0, handle: 0 };
+        let leaf = |id| MenuItem { id, style: crate::loader::constants::MIS_TEXT, attr: 0, text: "Leaf".into(), children: vec![], image: None, row_h: 0, col_w: 0, handle: 0 };
         let row = items[0].children.len() - 1;
         items[0].children[row].style |= crate::loader::constants::MIS_SUBMENU;
         items[0].children[row].children = vec![leaf(901), leaf(902), leaf(903)];
@@ -5291,7 +5285,7 @@ mod compositor_tests {
         assert_eq!(m.cascade_pd.iter().map(|(r, cd)| (*r, cd.h)).collect::<Vec<_>>(),
                    vec![(row, 3 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE), (1, 2 * MENU_DROPDOWN_ITEM_H + PULLDOWN_CLOSE)],
                    "both levels drawn");
-        let p = place_frame(1, 0, 0, 400, 300, (FCF_TITLEBAR, 0), true, Some((m.pulldown.as_ref().unwrap().dx, m.pulldown.as_ref().unwrap().h)), (400, 300), 300);
+        let p = place_frame(1, 0, 0, 400, 300, (FCF_TITLEBAR, 0), true, Some((m.pulldown.as_ref().unwrap().dx, m.pulldown.as_ref().unwrap().w, m.pulldown.as_ref().unwrap().h)), (400, 300), 300);
         let r = cascade_rects(&p, c.menu.as_ref());
         assert_eq!((r[0].x0, r[0].y0), (p.pulldown.x0 + MENU_DROPDOWN_W - menubar::CASCADE_OVERLAP,
                                         p.pulldown.y0 + row as i32 * MENU_DROPDOWN_ITEM_H));

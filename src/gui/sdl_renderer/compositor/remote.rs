@@ -26,7 +26,7 @@ use crate::gui::damage::Rect;
 use crate::loader::MutexExt;
 
 use super::{copy_rect, cursor_clip, painted_parts, partial_upload, Scene, SceneFrame};
-use super::super::{draw_placed_frame, desktop_bg, MENU_DROPDOWN_W};
+use super::super::{draw_placed_frame, desktop_bg};
 
 /// A pixmap this process shares with the server, by id.
 struct Shared {
@@ -43,9 +43,9 @@ struct FrameLayer {
     cursor: Option<CursorMark>,
     parts: Vec<Rect>,
     /// The open pull-down's picture and its height.
-    pulldown: Option<(Shared, i32)>,
+    pulldown: Option<(Shared, (i32, i32))>,
     /// The open cascades' pictures and heights, level by level.
-    cascade: Vec<Option<(Shared, i32)>>,
+    cascade: Vec<Option<(Shared, (i32, i32))>>,
 }
 
 /// The process's side of the shared desktop.
@@ -218,24 +218,24 @@ impl RemoteDesktop {
     /// Bring a pull-down's or cascade's picture in `slot` up to date with
     /// `pd`, and add its item at `rect` (of frame `hwnd`).
     #[allow(clippy::too_many_arguments)]
-    fn sync_menu_picture(&mut self, slot: &mut Option<(Shared, i32)>, pd: Option<&super::super::Pulldown>,
+    fn sync_menu_picture(&mut self, slot: &mut Option<(Shared, (i32, i32))>, pd: Option<&super::super::Pulldown>,
                          reusable: bool, rect: Rect, hwnd: u32, items: &mut Vec<Item>,
                          damage: &mut Vec<(u32, Area)>) {
         let Some(pd) = pd else {
             if let Some((s, _)) = slot.take() { self.drop_pixmap(s); }
             return;
         };
-        if !reusable || slot.as_ref().is_none_or(|(_, h)| *h != pd.h) {
+        if !reusable || slot.as_ref().is_none_or(|(_, wh)| *wh != (pd.w, pd.h)) {
             if let Some((s, _)) = slot.take() { self.drop_pixmap(s); }
-            if pd.h > 0 && let Some(s) = self.new_pixmap(MENU_DROPDOWN_W, pd.h) {
-                write_rect(&s.pix, Rect::at(0, 0, MENU_DROPDOWN_W, pd.h), &pd.pixels);
-                damage.push((s.id, Area::new(0, 0, MENU_DROPDOWN_W, pd.h)));
-                *slot = Some((s, pd.h));
+            if pd.h > 0 && let Some(s) = self.new_pixmap(pd.w, pd.h) {
+                write_rect(&s.pix, Rect::at(0, 0, pd.w, pd.h), &pd.pixels);
+                damage.push((s.id, Area::new(0, 0, pd.w, pd.h)));
+                *slot = Some((s, (pd.w, pd.h)));
             }
         }
-        if let Some((s, h)) = slot.as_ref() && !rect.is_empty() {
+        if let Some((s, (w, h))) = slot.as_ref() && !rect.is_empty() {
             items.push(Item { frame: hwnd, pixmap: s.id, x: rect.x0, y: rect.y0,
-                              parts: vec![Area::new(0, 0, MENU_DROPDOWN_W, *h)] });
+                              parts: vec![Area::new(0, 0, *w, *h)] });
         }
     }
 

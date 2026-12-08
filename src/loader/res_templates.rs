@@ -336,13 +336,17 @@ pub struct MenuItem {
     /// Nested items for `MIS_SUBMENU` entries.
     pub children: Vec<MenuItem>,
     /// What the owner drew for a `MIS_OWNERDRAW` pull-down item
-    /// (`pm_owner.rs`): `owner_menu_item_w()` × `MENU_DROPDOWN_ITEM_H`
+    /// (`pm_owner.rs`): the pull-down's inside × its row height
     /// pels, rows top down; `None` = drawn as text.
     pub image: Option<std::sync::Arc<Vec<u32>>>,
     /// For an item with a submenu: the height of its pull-down's rows, as
     /// the owner measured its `MIS_OWNERDRAW` items (`WM_MEASUREITEM`,
     /// `pm_owner.rs`); 0 = not measured, the default height.
     pub row_h: i32,
+    /// For an item with a submenu: the widest of its `MIS_OWNERDRAW` items,
+    /// as the owner measured them (`WM_MEASUREITEM`'s `rclItem.xRight`,
+    /// `pm_owner.rs`); 0 = not measured.
+    pub col_w: i32,
     /// The item handle (`hItem`): a bitmap for `MIS_BITMAP`, the
     /// program's own value for `MIS_OWNERDRAW` (`MM_SETITEMHANDLE`).
     pub handle: u32,
@@ -411,7 +415,7 @@ fn parse_menu_items(data: &[u8], offset: &mut usize, count: usize, codepage: u32
             Vec::new()
         };
 
-        items.push(MenuItem { id, style, attr, text, children, image: None, row_h: 0, handle: 0 });
+        items.push(MenuItem { id, style, attr, text, children, image: None, row_h: 0, col_w: 0, handle: 0 });
         if use_count { remaining -= 1; }
         if is_last { break; }
     }
