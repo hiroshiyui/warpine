@@ -38,6 +38,11 @@
  *      the client, is posted DM_DROPHELP with the drag's DRAGINFO, which
  *      it can still read after the source freed it; WinDefWindowProc
  *      frees it.
+ *   5. from the client's left half (152, 467) onto the value set's second
+ *      item (239, 367) over 2 s, F1 pressed near the end over that item:
+ *      the value set passes the drop help to its owner as
+ *      WM_CONTROL(VN_DROPHELP) with a VSDRAGINFO naming row 1, column 2
+ *      and the drag's DRAGINFO; DrgDrag returns NULLHANDLE.
  *
  * and closes the window with Alt+F4: the counts and results are checked.
  * Each check is written to stdout:
@@ -79,6 +84,11 @@ static ULONG       set_image = 0;
 static int         n_vs_init = 0, n_vs_over_none = 0, n_vs_over_item = 0, n_vs_drop = 0;
 static ULONG       vs_init_at = 0, vs_drop_at = 0;
 static HWND        drag3_result = (HWND)-1;
+static HWND        drag5_result = (HWND)-1;
+static int         n_vs_help = 0;
+static ULONG       vs_help_at = 0;
+static BOOL        vs_help_access = FALSE;
+static HWND        vs_help_source = NULLHANDLE;
 
 static char *append_str( char *p, const char *s )
 {
@@ -189,7 +199,7 @@ static void insert_record( PSZ name )
 
 static void final_checks( void )
 {
-    check( "WM_BEGINDRAG on the client, twice", n_begin, 2 );
+    check( "WM_BEGINDRAG on the client, three times", n_begin, 3 );
     check( "drag 1 returns the container", drag1_result == cnr, TRUE );
     check( "CN_DRAGAFTER asked the owner", n_cnr_over > 0, TRUE );
     check( "... before the first record", after_rec == (PRECORDCORE)CMA_FIRST, TRUE );
@@ -215,6 +225,11 @@ static void final_checks( void )
     check( "DM_DROPHELP posted to the client", n_drophelp, 1 );
     check( "... its DRAGINFO still readable", (LONG)help_access, TRUE );
     check( "... the drag's own (hwndSource)", (LONG)help_source, (LONG)client );
+    check( "drag 5 (F1 over the value set) returns NULLHANDLE", drag5_result == NULLHANDLE, TRUE );
+    check( "VN_DROPHELP to the value set's owner", n_vs_help, 1 );
+    check( "... names row 1, column 2", (LONG)vs_help_at, (LONG)MPFROM2SHORT( 1, 2 ) );
+    check( "... its DRAGINFO readable", (LONG)vs_help_access, TRUE );
+    check( "... the drag's own (hwndSource)", (LONG)vs_help_source, (LONG)client );
     check( "no drag in progress", (LONG)DrgQueryDragStatus(), 0 );
 }
 
@@ -234,8 +249,10 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
     case WM_BEGINDRAG:
         if( ++n_begin == 1 )
             drag1_result = drag( hwnd, "dropped.txt" );
-        else
+        else if( n_begin == 2 )
             drag4_result = drag( hwnd, "help.txt" );
+        else
+            drag5_result = drag( hwnd, "vshelp.txt" );
         return (MRESULT)TRUE;
     case DM_DRAGOVER:
         /* Only the right half takes drops; the left half never does. */
@@ -291,6 +308,14 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
             PVSDRAGINFO pi = (PVSDRAGINFO)mp2;
             n_vs_drop++;
             vs_drop_at = (ULONG)MPFROM2SHORT( pi->usRow, pi->usColumn );
+            return 0;
+        }
+        case VN_DROPHELP: {
+            PVSDRAGINFO pi = (PVSDRAGINFO)mp2;
+            n_vs_help++;
+            vs_help_at = (ULONG)MPFROM2SHORT( pi->usRow, pi->usColumn );
+            vs_help_access = DrgAccessDraginfo( pi->pDragInfo );
+            if( vs_help_access ) vs_help_source = pi->pDragInfo->hwndSource;
             return 0;
         }
         case CN_DROP: {

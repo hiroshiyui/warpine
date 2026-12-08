@@ -23,6 +23,11 @@
  *     access to the DRAGINFO;
  *   - returns B's client to A, which frees the DRAGINFO.
  *
+ * A second drag from A to B, with F1 pressed over B, asks for drop help:
+ * DrgDrag returns NULLHANDLE and B, in the other program, is posted
+ * DM_DROPHELP with the drag's DRAGINFO, which it can still read after A
+ * freed it; WinDefWindowProc frees it there.
+ *
  * Each check is written to stdout:
  *
  *   pm_xdrag_test: <name>: ok
@@ -69,6 +74,12 @@ typedef struct {
     LONG  render_reply;
     LONG  transfer_freed;
     LONG  info_freed;
+    /* At DM_DROPHELP. */
+    LONG  help_count;
+    LONG  help_access;
+    LONG  help_items;
+    LONG  help_source_foreign;
+    LONG  help_posted;
 } SHARED;
 
 static HAB     hab;
@@ -84,6 +95,10 @@ static HWND    drag_target = NULLHANDLE;
 static LONG    own_over = 0, own_leave = 0;
 static LONG    render_seen = 0, render_names = 0, render_in_send = 0;
 static ULONG   free_ok = 0, status_after = 1, type_len_after = 99;
+/* The second drag, ended by F1. */
+static int     help_dragged = 0;
+static HWND    help_target = (HWND)1;
+static ULONG   help_free_ok = 0, help_status_after = 1;
 
 static void write_stdout( const char *s )
 {
@@ -190,6 +205,51 @@ static void begin_drag( HWND hwnd )
     free_ok = DrgFreeDraginfo( pdinfo );
 }
 
+/* A's second WM_BEGINDRAG: dragged until F1 asks for drop help. */
+static void begin_help_drag( HWND hwnd )
+{
+    PDRAGINFO pdinfo;
+    DRAGITEM  item;
+    DRAGIMAGE img;
+
+    pdinfo = DrgAllocDraginfo( 1 );
+    if( pdinfo == NULL ) return;
+    memset( &item, 0, sizeof( item ) );
+    item.hwndItem          = hwnd;
+    item.ulItemID          = 2;
+    item.hstrType          = DrgAddStrHandle( TYPE );
+    item.hstrRMF           = DrgAddStrHandle( RMF );
+    item.hstrContainerName = DrgAddStrHandle( "C:\\" );
+    item.hstrSourceName    = DrgAddStrHandle( "help.txt" );
+    item.hstrTargetName    = DrgAddStrHandle( "help.txt" );
+    item.fsSupportedOps    = DO_COPYABLE;
+    DrgSetDragitem( pdinfo, &item, sizeof( item ), 0 );
+    memset( &img, 0, sizeof( img ) );
+    img.cb     = sizeof( img );
+    img.hImage = WinQuerySysPointer( HWND_DESKTOP, SPTR_FILE, FALSE );
+    img.fl     = DRG_ICON;
+    help_dragged = 1;
+    help_target = DrgDrag( hwnd, pdinfo, &img, 1, VK_ENDDRAG, NULL );
+    help_status_after = DrgQueryDragStatus();
+    help_free_ok = DrgFreeDraginfo( pdinfo );
+}
+
+/* B's DM_DROPHELP: the DRAGINFO is still readable here. */
+static void drop_help( PDRAGINFO pdinfo )
+{
+    PID pid = 0;
+    TID tid = 0;
+
+    sh->help_access = DrgAccessDraginfo( pdinfo );
+    if( sh->help_access ) {
+        sh->help_items = DrgQueryDragitemCount( pdinfo );
+        WinQueryWindowProcess( pdinfo->hwndSource, &pid, &tid );
+        sh->help_source_foreign = pid != 0 && pid != own_pid();
+    }
+    sh->help_posted = !WinInSendMsg( hab );
+    sh->help_count++;
+}
+
 /* A's DM_RENDER from B: the DRAGTRANSFER names what to render. */
 static MRESULT render( PDRAGTRANSFER pdxfer )
 {
@@ -292,11 +352,24 @@ static void parent_poll( void )
         check( "the item's string handles are gone for the source too", (LONG)type_len_after, 0 );
         check( "DrgQueryDragStatus after the drop", (LONG)status_after, 0 );
         check( "the source freed the DRAGINFO", (LONG)free_ok, TRUE );
-        sh->stop = 1;
         step = 2;
         waited = 0;
         return;
-    case 2:                                     /* the child ends */
+    case 2:                                     /* the script drags again, F1 over B */
+        if( !( help_dragged && sh->help_count ) && waited <= DRAG_POLLS ) return;
+        check( "drag 2 (F1 over the other program) returns NULLHANDLE", help_target == NULLHANDLE, TRUE );
+        check( "DrgQueryDragStatus after drop help", (LONG)help_status_after, 0 );
+        check( "the source freed the DRAGINFO", (LONG)help_free_ok, TRUE );
+        check( "the other program got DM_DROPHELP", sh->help_count, 1 );
+        check( "  posted, not sent", sh->help_posted, TRUE );
+        check( "  DrgAccessDraginfo on the source's DRAGINFO", sh->help_access, TRUE );
+        check( "  DrgQueryDragitemCount", sh->help_items, 1 );
+        check( "  hwndSource is another process's window", sh->help_source_foreign, TRUE );
+        sh->stop = 1;
+        step = 3;
+        waited = 0;
+        return;
+    case 3:                                     /* the child ends */
         if( !sh->child_done && waited <= WAIT_POLLS ) return;
         check( "the child ended", sh->child_done, 1 );
         finish();
@@ -309,6 +382,7 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     switch( msg ) {
     case WM_BEGINDRAG:
         if( !is_child && !dragged ) begin_drag( hwnd );
+        else if( !is_child && step == 2 && !help_dragged ) begin_help_drag( hwnd );
         return (MRESULT)TRUE;
     case DM_DRAGOVER:
         if( !is_child ) {
@@ -323,6 +397,9 @@ MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     case DM_DROP:
         if( is_child ) drop( hwnd, (PDRAGINFO)mp1 );
         return 0;
+    case DM_DROPHELP:
+        if( is_child ) drop_help( (PDRAGINFO)mp1 );
+        return WinDefWindowProc( hwnd, msg, mp1, mp2 );
     case DM_RENDER:
         if( !is_child ) return render( (PDRAGTRANSFER)mp1 );
         return (MRESULT)FALSE;

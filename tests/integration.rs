@@ -7511,11 +7511,15 @@ fn gui_pm_paint_input_test_routes_pointer_input_and_paints_regions() {
 /// blocks and handles freed on both sides. The drag takes 2 s, as a hand
 /// would: in a 100-ms drag a loaded machine could start DrgDrag only after
 /// the pointer had left the source, which then rightly saw neither
-/// DM_DRAGOVER nor DM_DRAGLEAVE (a flake seen 2026-12-05).
+/// DM_DRAGOVER nor DM_DRAGLEAVE (a flake seen 2026-12-05). A second drag
+/// the same way, with F1 pressed near its end over the child's client,
+/// ends with drop help: DrgDrag returns NULLHANDLE and the child is
+/// posted DM_DROPHELP with a DRAGINFO it can still read.
 #[test]
 fn gui_pm_xdrag_test_drags_between_programs() {
-    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 23,
-                                "7000 rdrag 190 290 650 290 2000\n20000 quit\n");
+    assert_scripted_checks_pass("samples/pm_xdrag_test/pm_xdrag_test.exe", "pm_xdrag_test", 31,
+                                "7000 rdrag 190 290 650 290 2000\n11000 rdrag 190 290 650 290 2000\n\
+                                 12800 dragkey f1\n25000 quit\n");
 }
 
 /// The desktop kept in the process (`WARPINE_DESKTOP=local`, no desktop
@@ -8023,7 +8027,9 @@ fn gui_pm_subclass_test_matches_golden() {
 /// during the drop), from that record onto the client's left half
 /// (CN_INITDRAG, DOR_NEVERDROP, DM_DRAGLEAVE, NULLHANDLE), and in a value set
 /// from its draggable item onto its droponable one (VN_INITDRAG,
-/// VN_DRAGOVER, VN_DROP with the items' rows and columns).
+/// VN_DRAGOVER, VN_DROP with the items' rows and columns). The full run
+/// adds two drags ended by F1: DM_DROPHELP on the client, and
+/// VN_DROPHELP from the value set to its owner.
 const DRAG_STEPS: &str = "\
     1000 rdrag 152 467 352 467\n\
     1800 rdrag 322 319 130 520\n\
@@ -8035,8 +8041,9 @@ const DRAG_STEPS: &str = "\
 /// DRAGINFO, which it reads after the source freed it.
 #[test]
 fn gui_pm_drag_test_drags_and_drops() {
-    let steps = format!("{DRAG_STEPS}3200 rdrag 152 467 182 467 2000\n3800 dragkey f1\n6000 key alt+f4\n8500 quit\n");
-    assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 45, &steps);
+    let steps = format!("{DRAG_STEPS}3200 rdrag 152 467 182 467 2000\n3800 dragkey f1\n\
+                         6000 rdrag 152 467 239 367 2000\n7800 dragkey f1\n10000 key alt+f4\n12500 quit\n");
+    assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 50, &steps);
 }
 
 /// pm_drag_test's picture: the dark source half of the client with the
