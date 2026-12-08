@@ -11,7 +11,7 @@
 // - Proper OS/2 error codes for all failure modes
 
 use std::collections::HashMap;
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, File};
 use std::io::{Read, Write, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
@@ -534,6 +534,10 @@ fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
 /// the VfsBackend trait contract.
 pub struct HostDirBackend {
     root: PathBuf,
+    /// The root held open: every open, listing, copy, rename, delete and
+    /// new folder walks from it beneath the root (`vfs_beneath.rs`), so a
+    /// link swapped in after a path was checked cannot lead out.
+    beneath: super::vfs_beneath::RootDir,
     /// Open files, each shared with the calls using it: a call takes its
     /// `Arc` under the lock and does its I/O after (ADR-0168).
     files: Mutex<HashMap<u64, Arc<OpenFileState>>>,
@@ -570,8 +574,10 @@ impl HostDirBackend {
         if !has_xattr {
             debug!("xattr not supported on {}, using sidecar .os2ea/ for EAs", root.display());
         }
+        let beneath = super::vfs_beneath::RootDir::open(&root).map_err(|_| Os2Error::PATH_NOT_FOUND)?;
         Ok(HostDirBackend {
             root,
+            beneath,
             files: Mutex::new(HashMap::new()),
             finds: Mutex::new(HashMap::new()),
             sharing: Mutex::new(SharingTable::new()),
@@ -769,8 +775,8 @@ impl HostDirBackend {
         if self.xattr_supported.load(Ordering::Relaxed) { return; }
         for (from, to) in Self::sidecars(old).into_iter().zip(Self::sidecars(new)) {
             if let (Some(from), Some(to)) = (from, to) && from.is_file() {
-                if let Some(dir) = to.parent() { let _ = fs::create_dir_all(dir); }
-                let _ = fs::rename(&from, &to);
+                if let Some(dir) = to.parent() && !dir.is_dir() { let _ = self.beneath.mkdir(dir, 0o777); }
+                let _ = self.beneath.rename(&from, &to);
             }
         }
     }
@@ -779,7 +785,7 @@ impl HostDirBackend {
     fn remove_sidecars(&self, host: &Path) {
         if self.xattr_supported.load(Ordering::Relaxed) { return; }
         for side in Self::sidecars(host).into_iter().flatten() {
-            let _ = fs::remove_file(side);
+            if side.symlink_metadata().is_ok() { let _ = self.beneath.unlink(&side, false); }
         }
     }
 
@@ -992,34 +998,24 @@ impl VfsBackend for HostDirBackend {
             sharing_table.check_and_add(&host_path, handle_id, mode, sharing)?;
         }
 
-        // Build OpenOptions
-        let mut opts = OpenOptions::new();
-        match mode {
-            OpenMode::ReadOnly => { opts.read(true); }
-            OpenMode::WriteOnly => { opts.write(true); }
-            OpenMode::ReadWrite => { opts.read(true).write(true); }
-        }
-        if action == OpenAction::Created {
-            opts.create(true);
-            // Creating a file requires write permission on Linux
-            opts.write(true);
-        }
-        if action == OpenAction::Replaced {
-            opts.truncate(true).create(true);
-            // Truncating requires write permission on Linux
-            opts.write(true);
-        }
+        // The open flags: creating or truncating needs write access on
+        // Linux.
+        let writes = mode != OpenMode::ReadOnly || action != OpenAction::Existed;
+        let mut flags = match (mode, writes) {
+            (OpenMode::WriteOnly, _) => libc::O_WRONLY,
+            (OpenMode::ReadOnly, false) => libc::O_RDONLY,
+            _ => libc::O_RDWR,
+        };
+        if action == OpenAction::Created { flags |= libc::O_CREAT; }
+        if action == OpenAction::Replaced { flags |= libc::O_CREAT | libc::O_TRUNC; }
 
-        // The checked canonical path, its last part not followed if it is
-        // a link: a link swapped in after the check cannot lead outside
-        // the drive (code review 2026-12-03). A link the check already
-        // followed is opened at its target.
+        // The checked canonical path, opened beneath the drive's root with
+        // its last part not followed if it is a link: a link swapped in
+        // after the check cannot lead outside the drive (code review
+        // 2026-12-03; vfs_beneath.rs). A link the check already followed
+        // is opened at its target.
         let open_path = self.sandboxed_path(&host_path).unwrap_or_else(|_| host_path.clone());
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.custom_flags(libc::O_NOFOLLOW);
-        }
-        let file = opts.open(&open_path).map_err(|e| {
+        let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| {
             // Clean up sharing table on failure
             let mut sharing_table = self.sharing.lock().unwrap();
             sharing_table.remove(&host_path, handle_id);
@@ -1110,20 +1106,20 @@ impl VfsBackend for HostDirBackend {
             return Err(Os2Error::PATH_NOT_FOUND);
         }
 
-        // Collect all matching entries (wildcard + attribute filter)
-        let read_dir = fs::read_dir(&dir_path).map_err(|e| Self::map_io_error(&e))?;
+        // Collect all matching entries (wildcard + attribute filter), the
+        // folder read beneath the drive's root (vfs_beneath.rs).
+        let canon_dir = self.sandboxed_path(&dir_path)?;
+        let listed = self.beneath.read_dir(&canon_dir).map_err(|e| Self::map_io_error(&e))?;
         let mut entries = Vec::new();
 
-        for entry in read_dir.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
+        for (name, meta) in listed {
             // The sidecar folder is never listed.
             if name.eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR) { continue; }
-            if wildcard_match(file_pattern, &name)
-                && let Ok(meta) = entry.metadata() {
-                    let status = self.status_at(&entry.path(), &meta);
-                    if attributes_match(status.attributes, attr_filter) {
-                        entries.push(DirEntry { name, status });
-                    }
+            if wildcard_match(file_pattern, &name) {
+                let status = self.status_at(&dir_path.join(&name), &meta);
+                if attributes_match(status.attributes, attr_filter) {
+                    entries.push(DirEntry { name, status });
+                }
             }
         }
 
@@ -1192,7 +1188,7 @@ impl VfsBackend for HostDirBackend {
 
     fn create_dir(&self, path: &str) -> VfsResult<()> {
         let host_path = self.resolve_for_create(path)?;
-        let result = fs::create_dir(&host_path).map_err(|e| Self::map_io_error(&e));
+        let result = self.beneath.mkdir(&host_path, 0o777).map_err(|e| Self::map_io_error(&e));
         if result.is_ok()
             && let Some(parent) = host_path.parent() { self.dir_cache.invalidate(parent); }
         result
@@ -1203,16 +1199,17 @@ impl VfsBackend for HostDirBackend {
         // A folder holding only the sidecar folder is empty to OS/2: the
         // sidecars go first (only files, which are Warpine's).
         let side = host_path.join(super::file_attrs::SIDECAR_DIR);
-        let only_sidecars = fs::read_dir(&host_path).is_ok_and(|d| {
-            d.flatten().all(|e| e.file_name().eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR))
+        let canon = self.sandboxed_path(&host_path)?;
+        let only_sidecars = self.beneath.read_dir(&canon).is_ok_and(|d| {
+            d.iter().all(|e| e.0.eq_ignore_ascii_case(super::file_attrs::SIDECAR_DIR))
         });
         if only_sidecars && side.is_dir() && !side.is_symlink() {
-            for f in fs::read_dir(&side).into_iter().flatten().flatten() {
-                if f.file_type().is_ok_and(|t| t.is_file()) { let _ = fs::remove_file(f.path()); }
+            for (name, meta) in self.beneath.read_dir(&canon.join(super::file_attrs::SIDECAR_DIR)).into_iter().flatten() {
+                if meta.is_file() { let _ = self.beneath.unlink(&side.join(name), false); }
             }
-            let _ = fs::remove_dir(&side);
+            let _ = self.beneath.unlink(&side, true);
         }
-        let result = fs::remove_dir(&host_path).map_err(|e| Self::map_io_error(&e));
+        let result = self.beneath.unlink(&host_path, true).map_err(|e| Self::map_io_error(&e));
         if result.is_ok() {
             self.remove_sidecars(&host_path);
             if let Some(parent) = host_path.parent() { self.dir_cache.invalidate(parent); }
@@ -1228,7 +1225,7 @@ impl VfsBackend for HostDirBackend {
         if fs::symlink_metadata(&host_path).is_ok_and(|m| m.is_file() && m.permissions().readonly()) {
             return Err(Os2Error::ACCESS_DENIED);
         }
-        let result = fs::remove_file(&host_path).map_err(|e| Self::map_io_error(&e));
+        let result = self.beneath.unlink(&host_path, false).map_err(|e| Self::map_io_error(&e));
         if result.is_ok() {
             self.remove_sidecars(&host_path);
             if let Some(parent) = host_path.parent() { self.dir_cache.invalidate(parent); }
@@ -1249,7 +1246,7 @@ impl VfsBackend for HostDirBackend {
             None => self.resolve_for_create(new_path)?,
         };
         self.enforce_sandbox(&new_host)?;
-        let result = fs::rename(&old_host, &new_host).map_err(|e| Self::map_io_error(&e));
+        let result = self.beneath.rename(&old_host, &new_host).map_err(|e| Self::map_io_error(&e));
         if result.is_ok() {
             // EAs and attributes go with it (extended attributes do anyway).
             self.move_sidecars(&old_host, &new_host);
@@ -1262,7 +1259,7 @@ impl VfsBackend for HostDirBackend {
     fn copy(&self, src_path: &str, dst_path: &str) -> VfsResult<()> {
         let src_host = self.resolve_existing(src_path)?;
         let dst_host = self.resolve_for_create(dst_path)?;
-        fs::copy(&src_host, &dst_host).map_err(|e| Self::map_io_error(&e))?;
+        self.beneath.copy(&src_host, &dst_host).map_err(|e| Self::map_io_error(&e))?;
         if let Some(parent) = dst_host.parent() { self.dir_cache.invalidate(parent); }
         Ok(())
     }

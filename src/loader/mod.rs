@@ -65,6 +65,7 @@ mod pm_enum;
 pub mod pm_keystate;
 pub mod pm_syscolor;
 pub mod vfs;
+pub mod vfs_beneath;
 pub mod vfs_hostdir;
 pub mod vfs_package;
 pub mod vm_backend;

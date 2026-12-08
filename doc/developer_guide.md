@@ -1926,6 +1926,7 @@ The `HostDirBackend` enforces that all path resolution stays within its volume r
 2. Canonicalize via `realpath()` (resolves symlinks)
 3. Verify the result starts with the volume root prefix
 4. Reject with `ERROR_ACCESS_DENIED` (5) if it escapes; a path that cannot be canonicalized, or a new file whose parent does not exist, gets `ERROR_PATH_NOT_FOUND` (3)
+5. Use it beneath the root (ADR-0009 addendum, `vfs_beneath.rs`): the backend holds the root open (`RootDir`), and opens, folder listings (`read_dir`: `fdopendir` on a folder opened beneath, each entry's metadata from an `O_PATH | O_NOFOLLOW` descriptor), copies, renames, deletes and new folders walk the checked path again from it with `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS)`, the last name of a delete, rename or new folder through its parent's descriptor (`unlinkat`, `renameat`, `mkdirat`), never followed. A link the host user swapped in after step 3 is refused by the kernel (`EXDEV` / `ELOOP`, reported as `ERROR_ACCESS_DENIED`); without `openat2` (Linux before 5.6) a walk with `O_NOFOLLOW` at every name stands in. Reading a path's status, attributes and EAs still goes by the checked path.
 
 A file that does not exist yet is resolved through its parent directory (`resolve_for_create`), which must exist and canonicalize inside the root; a name that exists in another case is that entry, so names stay unique without regard to case (ADR-0079). The directory cache re-reads a directory when its fresh listing lacks a name, so files made outside the backend are found at once. A name that is a dangling symbolic link is refused with `ERROR_ACCESS_DENIED` (5): creating it would place the file at the link's target. The built-in CMD.EXE resolves its redirection targets the same way (`DriveManager::resolve_new_host_path`, ADR-0075).
 
@@ -2304,7 +2305,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3137: 2977 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3140: 2980 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2669,7 +2670,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3137 unit tests (2977 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 340 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3140 unit tests (2980 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 340 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

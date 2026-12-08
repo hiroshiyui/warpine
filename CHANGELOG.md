@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Security
 
+- **A drive's files are reached beneath its root** (ADR-0009 addendum): opening a file, listing a folder, copying, renaming, deleting and making folders checked a host path and then used it by name, so a symbolic link the host user put in place of a folder between the two could lead out of the drive. Each now walks from a descriptor of the drive's root with `openat2(RESOLVE_BENEATH)` and the `*at` calls (`vfs_beneath.rs`): the kernel refuses a walk out of the drive, and the last name of a delete or rename is never followed. Reading a file's status and EAs by path is still to follow (`doc/TODOs.md`).
+
 - **A package's shadow of a file opens as `OpenFile` would** (ADR-0170 addendum): `org.warpine.Shell.OpenObject` of a package's shadow opened the file with whatever program the user associated with it; now only with a program in `C:\WARPINE\APPS`, its grant asked again, so a package cannot start other programs on files it may read.
 - **`serde_json` 1.0.157** (through `tracing-subscriber`): 1.0.149 is affected by a RustSec advisory on `RawValue` read from a `Map` (serde-rs/json issue 1382); Warpine does not use `RawValue`, but `cargo deny`'s advisories check failed CI.
 - **A package can no longer rename a file through its shadow** (ADR-0170 step 1 fix): `org.warpine.Shell.SetObjectData` with `TITLE` on a package's shadow renamed the shadowed file (`wpSetTitle` passes a shadow's title to its object), though the package's grant could be read-only. The Shell refuses a package's `TITLE` on its shadow now.
