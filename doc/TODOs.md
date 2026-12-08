@@ -292,7 +292,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] A layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`.
   - [ ] Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes.
 - [ ] **Packed executables**: EXEPACK (iterated) and EXEPACK2 (compressed) LX pages are refused; a decompressor from the LX description would load them.
-- [ ] **Ported software**: 🚧 bitwiseworks GCC / LIBCn / LIBCx as regression inputs (licences first); the DOSCALLS ordinals they import; their current versions and debug formats.
+- [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause): bitwiseworks GCC / LIBCn / LIBCx as regression inputs, pinned and checked by SHA-256; the DOSCALLS ordinals they import (from their sources and import lists); their current versions and debug formats.
 
 ## Blockers
 
@@ -301,7 +301,6 @@ Each waits on a permissive public source; where none turns up and the original c
 - **Unpublished formats**: binary OS/2 INI, `ERRINFO`.
 - **Missing export lists**: DIVE, OpenGL / PGL, dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
 - **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED` (only an unofficial source); `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `WinQueryWindowPos` / `WinCreateWindow` errors.
-- **Third-party binaries**: bitwiseworks GCC / LIBCn / LIBCx (licences).
 
 ## Long-term: Warpine as a Wayland compositor
 
