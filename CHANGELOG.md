@@ -122,6 +122,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **An MLE measures each line once** (PMWIN): every message and paint of a word-wrapped MLE wrapped its whole text again, measuring a growing row for every character, and every paint measured every line to find the widest; a large text made typing and scrolling slow. Each line's rows and width are now kept by its text, font, tab stop and wrap width (at most 4 M characters, shared by the process), so only the lines an edit changes are measured again: re-wrapping 2000 paragraphs went from about 120 ms to under 1 ms in a release build.
+
 - **Minimized frames are icons on the desktop** (PMWIN): a minimized frame shows as its icon (or the system program icon) with its title below, 96 × 57 pels in the icon area, instead of a small title bar; hit-testing, the system menu and restoring are unchanged.
 - **DDE works between a package and other programs again** (ADR-0165 addendum): the DDE messages (`WM_DDE_FIRST`..`WM_DDE_LAST`) pass the block on a package's messages; a program answers them only by choice.
 

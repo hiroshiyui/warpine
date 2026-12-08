@@ -147,6 +147,10 @@ pub struct EditBuffer {
     page_lines: usize,
     /// Word wrap: the row width in pixels and the function measuring text.
     wrap: Option<(i32, Measure)>,
+    /// What the measuring depends on besides the text (the font and tab
+    /// stop), when the caller names it: the rows of each line are then
+    /// kept in [`WRAP_CACHE`] and not measured again.
+    wrap_key: Option<u64>,
 }
 
 impl std::fmt::Debug for EditBuffer {
@@ -172,7 +176,8 @@ impl EditBuffer {
     /// Build a buffer with the selection from `anchor` to `caret` (both
     /// clamped to the text).
     pub fn with_selection(text: &str, anchor: usize, caret: usize, multiline: bool) -> Self {
-        let mut buf = EditBuffer { chars: text.chars().collect(), caret: 0, anchor: 0, multiline, page_lines: 1, wrap: None };
+        let mut buf = EditBuffer { chars: text.chars().collect(), caret: 0, anchor: 0, multiline, page_lines: 1, wrap: None,
+                                   wrap_key: None };
         buf.set_selection(anchor, caret);
         buf
     }
@@ -193,7 +198,17 @@ impl EditBuffer {
     pub fn set_wrap(&mut self, width: i32, measure: impl Fn(&str) -> i32 + 'static) {
         if self.multiline {
             self.wrap = Some((width, std::rc::Rc::new(measure)));
+            self.wrap_key = None;
         }
+    }
+
+    /// [`Self::set_wrap`] with `key` naming everything `measure` depends on
+    /// besides the text (equal keys measure alike): each line's rows are
+    /// then kept and found again by its text, so a large text is measured
+    /// once, and after an edit only the lines that changed.
+    pub fn set_wrap_cached(&mut self, width: i32, key: u64, measure: impl Fn(&str) -> i32 + 'static) {
+        self.set_wrap(width, measure);
+        if self.multiline { self.wrap_key = Some(key); }
     }
 
     /// The selection anchor (the end of the selection the caret is not at).
@@ -323,9 +338,10 @@ impl EditBuffer {
     /// single-line buffer is one line throughout.
     pub fn lines(&self) -> Vec<Range<usize>> {
         let mut out = Vec::new();
-        let mut push = |range: Range<usize>| match &self.wrap {
-            Some((width, measure)) => out.extend(wrap_rows(&self.chars, range, *width, &**measure)),
-            None => out.push(range),
+        let mut push = |range: Range<usize>| match (&self.wrap, self.wrap_key) {
+            (Some((width, measure)), Some(key)) => out.extend(cached_rows(&self.chars, range, *width, key, &**measure)),
+            (Some((width, measure)), None) => out.extend(wrap_rows(&self.chars, range, *width, &**measure)),
+            (None, _) => out.push(range),
         };
         let (mut start, mut i) = (0, 0);
         while i < self.chars.len() {
@@ -514,6 +530,108 @@ impl EditBuffer {
                                    | EditKey::Backspace | EditKey::Delete);
         self.anchor = if moved && extend { anchor } else { self.caret };
         Some(changed)
+    }
+}
+
+/// Lines of text already wrapped, by what measured them, the width and the
+/// text's hash: the line's characters (to tell lines with equal hashes
+/// apart) and its rows, relative to its start. Shared by every thread; at
+/// most [`WRAP_CACHE_CHARS`] characters of lines are kept, then it starts
+/// over.
+/// A line kept in a cache: its characters (to tell lines whose hashes are
+/// equal apart) and what was measured for it.
+type KeptLine<T> = (Box<[char]>, T);
+/// A line's rows, relative to its start.
+type Rows = Vec<Range<usize>>;
+
+struct WrapCache {
+    rows: std::collections::HashMap<(u64, i32, u64), KeptLine<Rows>>,
+    chars: usize,
+}
+
+/// How many characters of wrapped lines [`WRAP_CACHE`] keeps at most.
+pub const WRAP_CACHE_CHARS: usize = 4 << 20;
+/// Lines shorter than this are wrapped directly: looking them up would cost
+/// about as much.
+const WRAP_CACHE_MIN_CHARS: usize = 16;
+
+static WRAP_CACHE: std::sync::LazyLock<std::sync::Mutex<WrapCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(WrapCache { rows: Default::default(), chars: 0 }));
+
+/// [`wrap_rows`] through [`WRAP_CACHE`]: the rows of `chars[range]` as
+/// measured under `key` at `width`, measured only the first time.
+fn cached_rows(chars: &[char], range: Range<usize>, width: i32, key: u64, measure: &dyn Fn(&str) -> i32)
+    -> Vec<Range<usize>> {
+    use std::hash::{Hash, Hasher};
+    use super::mutex_ext::MutexExt;
+    let line = &chars[range.clone()];
+    if line.len() < WRAP_CACHE_MIN_CHARS {
+        return wrap_rows(chars, range, width, measure);
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    line.hash(&mut h);
+    let id = (key, width, h.finish());
+    let at = range.start;
+    if let Some((text, rows)) = WRAP_CACHE.lock_or_recover().rows.get(&id) && **text == *line {
+        return rows.iter().map(|r| r.start + at..r.end + at).collect();
+    }
+    let rows = wrap_rows(chars, range, width, measure);
+    let mut cache = WRAP_CACHE.lock_or_recover();
+    if cache.chars + line.len() > WRAP_CACHE_CHARS {
+        cache.rows.clear();
+        cache.chars = 0;
+    }
+    if line.len() <= WRAP_CACHE_CHARS {
+        cache.chars += line.len();
+        let relative = rows.iter().map(|r| r.start - at..r.end - at).collect();
+        if let Some((old, _)) = cache.rows.insert(id, (line.into(), relative)) { cache.chars -= old.len(); }
+    }
+    rows
+}
+
+/// Widths of lines already measured, kept as [`WRAP_CACHE`] keeps rows
+/// (by what measured them and the text's hash, with the text): an MLE's
+/// widest line is found at each paint without measuring every line again.
+struct WidthCache {
+    widths: std::collections::HashMap<(u64, u64), KeptLine<i32>>,
+    chars: usize,
+}
+
+static WIDTH_CACHE: std::sync::LazyLock<std::sync::Mutex<WidthCache>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(WidthCache { widths: Default::default(), chars: 0 }));
+
+/// The width of `line` as `measure` gives it, `key` naming what it depends
+/// on besides the text; kept in [`WIDTH_CACHE`] for lines of
+/// [`WRAP_CACHE_MIN_CHARS`] characters or more.
+pub fn cached_width(line: &[char], key: u64, measure: &dyn Fn(&str) -> i32) -> i32 {
+    use std::hash::{Hash, Hasher};
+    use super::mutex_ext::MutexExt;
+    if line.len() < WRAP_CACHE_MIN_CHARS {
+        return measure(&line.iter().collect::<String>());
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    line.hash(&mut h);
+    let id = (key, h.finish());
+    if let Some((text, w)) = WIDTH_CACHE.lock_or_recover().widths.get(&id) && **text == *line {
+        return *w;
+    }
+    let w = measure(&line.iter().collect::<String>());
+    let mut cache = WIDTH_CACHE.lock_or_recover();
+    if cache.chars + line.len() > WRAP_CACHE_CHARS {
+        cache.widths.clear();
+        cache.chars = 0;
+    }
+    if line.len() <= WRAP_CACHE_CHARS {
+        cache.chars += line.len();
+        if let Some((old, _)) = cache.widths.insert(id, (line.into(), w)) { cache.chars -= old.len(); }
+    }
+    w
+}
+
+impl EditBuffer {
+    /// The characters of `range` (a line of [`EditBuffer::lines`]).
+    pub fn line_chars(&self, range: Range<usize>) -> &[char] {
+        &self.chars[range.start.min(self.chars.len())..range.end.min(self.chars.len())]
     }
 }
 
@@ -793,6 +911,56 @@ mod tests {
     }
 
     // ── EditBuffer: multi-line ───────────────────────────────────────────────
+
+    /// Wrapped lines and line widths are kept by their text: measured the
+    /// first time, found again after (an edit elsewhere leaves them), and
+    /// measured anew for another key or width; the rows are those
+    /// `wrap_rows` gives, wherever the line lies in the text.
+    #[test]
+    fn wrapped_lines_and_widths_are_measured_once() {
+        use std::cell::Cell;
+        use std::rc::Rc;
+        let calls = Rc::new(Cell::new(0));
+        let counting = |calls: &Rc<Cell<u32>>| {
+            let c = Rc::clone(calls);
+            move |s: &str| { c.set(c.get() + 1); s.chars().count() as i32 * 7 }
+        };
+        // A key no other test uses: the caches are shared.
+        let key = 0x5EED_0000_0000_0001;
+        let para = "the quick brown fox jumps over the lazy dog again and again";
+        let text = format!("{para}\nshort\n{para}");
+        let mut b = EditBuffer::new(&text, 0, true);
+        b.set_wrap_cached(100, key, counting(&calls));
+        let first = b.lines();
+        assert!(calls.get() > 0);
+        let mut plain = EditBuffer::new(&text, 0, true);
+        plain.set_wrap(100, |s: &str| s.chars().count() as i32 * 7);
+        assert_eq!(first, plain.lines(), "the same rows as without the cache");
+        // Again, and after an edit of the short line: no long line measured.
+        calls.set(0);
+        assert_eq!(b.lines(), first);
+        let edited = format!("{para}\nshorter!\n{para}");
+        let mut e = EditBuffer::new(&edited, 0, true);
+        e.set_wrap_cached(100, key, counting(&calls));
+        let rows = e.lines();
+        assert!(calls.get() < 20, "only the short line was measured ({} calls)", calls.get());
+        assert_eq!(rows.last().unwrap().end, edited.chars().count());
+        // Another width: measured anew.
+        calls.set(0);
+        let mut w = EditBuffer::new(&text, 0, true);
+        w.set_wrap_cached(140, key, counting(&calls));
+        w.lines();
+        assert!(calls.get() > 20);
+        // Widths too.
+        let line: Vec<char> = para.chars().collect();
+        let n = Cell::new(0);
+        let m = |s: &str| { n.set(n.get() + 1); s.len() as i32 };
+        assert_eq!(cached_width(&line, key, &m), para.len() as i32);
+        assert_eq!(cached_width(&line, key, &m), para.len() as i32);
+        assert_eq!(n.get(), 1, "measured once");
+        assert_eq!(cached_width(&line, key + 1, &m), para.len() as i32);
+        assert_eq!(n.get(), 2, "another key measures again");
+    }
 
     #[test]
     fn lines_split_on_lf_and_crlf() {

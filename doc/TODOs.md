@@ -95,7 +95,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Host drop positions on real displays.
 - [ ] **MLE**
   - [ ] More than one level of undo.
-  - [ ] The lines are measured again at each paint (slow for very large texts).
 - [ ] **Text Editor** (ADR-0148, 0150): printing.
 
 **Dialogs, menus, message boxes**

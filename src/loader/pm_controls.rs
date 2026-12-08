@@ -309,7 +309,10 @@ pub(super) fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, fac
             Some((fcx, _, flags)) if flags & MLFFMTRECT_LIMITHORZ != 0 => fcx,
             _ => cx - 2 * CONTROL_TEXT_INSET,
         };
-        buf.set_wrap(width - CARET_W, edit_measure(win, true, face));
+        // The rows of each line are kept by the font and tab stop that
+        // measure them (pm_edit.rs WRAP_CACHE).
+        let key = measure_key(face, super::pm_mle::tab_stop(win));
+        buf.set_wrap_cached(width - CARET_W, key, edit_measure(win, true, face));
     }
     buf
 }
@@ -318,7 +321,19 @@ pub(super) fn edit_buffer(win: &super::pm_types::OS2Window, multiline: bool, fac
 /// after it: how far its view can scroll right.
 pub(super) fn mle_widest(buf: &EditBuffer, face: FontSpec, stop: i32) -> i32 {
     let width = measure_tabbed(face, stop);
-    buf.lines().into_iter().map(|l| width(&buf.slice(l))).max().unwrap_or(0) + CARET_W
+    let key = measure_key(face, stop);
+    // Each line's width is kept by its text (pm_edit.rs WIDTH_CACHE).
+    buf.lines().into_iter().map(|l| super::pm_edit::cached_width(buf.line_chars(l), key, &width))
+        .max().unwrap_or(0) + CARET_W
+}
+
+/// What an MLE's text measuring depends on besides the text: its font and
+/// tab stop, as one key for the line caches of `pm_edit.rs`.
+fn measure_key(face: FontSpec, stop: i32) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (face, stop).hash(&mut h);
+    h.finish()
 }
 
 /// Whether an entry field (`ES_READONLY`) / MLE (`MLS_READONLY`) is
