@@ -835,6 +835,11 @@ impl Loader {
         let is_std_frame = wm.frame_to_client.contains_key(&hwnd);
         let size_target = wm.frame_msg_target(hwnd);
         let old_size = wm.get_window(size_target).map(|w| (w.cx, w.cy));
+        // A window drawn into its frame's surface (not a frame, not on the
+        // desktop) that moves: where it was and where it goes repaint.
+        let moved_child = (fl & SWP_MOVE != 0 && !wm.is_frame_window(hwnd)).then(|| wm.get_window(hwnd)).flatten()
+            .filter(|w| w.parent != HWND_DESKTOP && w.parent != 0 && (w.x, w.y) != (x, y))
+            .map(|w| (w.parent, Rectl::new(w.x, w.y, w.x + w.cx, w.y + w.cy)));
 
         // Update the OS2Window position/size state.
         if let Some(win) = wm.get_window_mut(hwnd) {
@@ -897,6 +902,13 @@ impl Loader {
         }
         if fl & (SWP_SHOW | SWP_HIDE) != 0 {
             wm.frame_visibility_changed(hwnd);
+        }
+        // What a move uncovers repaints, as WinSetWindowPos does: the
+        // parent (with its other children) where the window was, and the
+        // window with its children where it now is.
+        if let Some((parent, old)) = moved_child && wm.is_window_visible(hwnd) {
+            wm.invalidate(parent, Some(old), true);
+            wm.invalidate(hwnd, None, true);
         }
         minmax
     }
@@ -976,6 +988,36 @@ mod tests {
 
     fn read_rect(loader: &Loader, at: u32) -> [i32; 4] {
         std::array::from_fn(|i| loader.guest_read::<i32>(at + 4 * i as u32).unwrap())
+    }
+
+    /// A child window moved with `WinSetWindowPos` repaints: its parent
+    /// where it was (the uncovered area), and itself where it now is. A
+    /// move to where it already is repaints nothing.
+    #[test]
+    fn a_moved_child_window_repaints_where_it_was_and_where_it_is() {
+        let loader = Loader::new_mock();
+        let (_, client) = std_frame(&loader, FCF_TITLEBAR);
+        let child = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.tid_to_hmq[&0];
+            let child = wm.create_window("App".into(), client, hmq);
+            let w = wm.get_window_mut(child).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (10, 10, 50, 30, true);
+            wm.get_window_mut(client).unwrap().visible = true;
+            for h in [client, child] { wm.get_window_mut(h).unwrap().update = crate::gui::region::Region::empty(); }
+            child
+        };
+        let updates = || {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            (wm.get_window(client).unwrap().update.clone(), wm.get_window(child).unwrap().update.clone())
+        };
+        loader.set_window_pos(child, 0, 10, 10, 0, 0, SWP_MOVE);
+        let (c, w) = updates();
+        assert!(c.is_empty() && w.is_empty(), "not moved, nothing to repaint");
+        loader.set_window_pos(child, 0, 100, 60, 0, 0, SWP_MOVE);
+        let (c, w) = updates();
+        assert!(c.contains(20, 20), "the parent repaints where the child was");
+        assert!(w.contains(5, 5), "the child repaints where it is");
     }
 
     #[test]
