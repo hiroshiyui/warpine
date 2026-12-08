@@ -509,18 +509,76 @@ impl Loader {
             .and_then(|n| n.buttons.iter().find(|b| b.hwnd == hwnd)).map_or(0, |b| b.image)
     }
 
+    /// The picture of a picture push button: an icon at the system icon
+    /// size (`BS_ICON`), at half of it (`BS_MINIICON`) or a bit map at its
+    /// own size (`BS_BITMAP`), centred and clipped to the button's inside;
+    /// with `with_text` (`BS_TEXT`) the picture above and the label on the
+    /// line below. Held down, both move as a label does; disabled, both are
+    /// stippled. Unverified: PM's exact placement.
+    #[allow(clippy::too_many_arguments)]
+    fn paint_button_picture(&self, p: &Painter, (x, y, cx, cy): (i32, i32, i32, i32), kind: u32, image: u32,
+                            with_text: bool, shift: i32, text: &str) {
+        let inner = (cx - 2 * BUTTON_IMAGE_INSET).max(0);
+        let text_h = if with_text { CONTROL_LINE_H } else { 0 };
+        let room_h = (cy - 2 * BUTTON_IMAGE_INSET - text_h).max(0);
+        let side = match kind {
+            BS_MINIICON => crate::gui::assets::MINI_ICON_SIZE as i32,
+            BS_ICON => super::pm_msgbox::MSGBOX_ICON_SIZE,
+            _ => i32::MAX,
+        };
+        let (w, h) = (side.min(inner), side.min(room_h));
+        // Centred in the room above the label (the whole inside without one).
+        let px = x + (cx - w) / 2 + shift;
+        let py = y + BUTTON_IMAGE_INSET + text_h + (room_h - h) / 2 - shift;
+        let rect = (px, py, w, h);
+        let drawn = if kind == BS_BITMAP {
+            let room = (x + BUTTON_IMAGE_INSET + shift, y + BUTTON_IMAGE_INSET + text_h - shift, inner, room_h);
+            self.paint_bitmap_handle(p, room, image, false)
+        } else {
+            self.paint_icon_handle(p, rect, image, true)
+        };
+        if drawn && p.stipple {
+            super::stipple(p, (px, py, px + w - 1, py + h - 1), p.face_color());
+        }
+        if with_text {
+            let max_w = cx - 2 * CONTROL_TEXT_INSET;
+            let (shown, _) = super::pm_dialog::mnemonic_label(text);
+            let tw = font::text_width(font::fit_text(&shown, max_w, p.font()), p.font());
+            super::control_label(p, x + (cx - tw) / 2 + shift, y + BUTTON_IMAGE_INSET - shift, text, max_w);
+        }
+    }
+
     pub(super) fn paint_button(&self, p: &Painter, hwnd: u32,
                                (x, y, cx, cy): (i32, i32, i32, i32), text: &str) {
-        let (push, pressed, default, focused) = {
+        let (push, pressed, default, focused, style, picture) = {
             let wm = self.shared.window_mgr.lock_or_recover();
-            let style = wm.get_window(hwnd).map_or(0, |w| w.style);
+            let (style, picture) = wm.get_window(hwnd).map_or((0, 0), |w| (w.style, w.button_image));
             (wm.is_push_button(hwnd), wm.button_highlighted(hwnd),
-             style & BS_DEFAULT != 0, wm.focus_hwnd == hwnd)
+             style & BS_DEFAULT != 0, wm.focus_hwnd == hwnd, style, picture)
         };
         let push = |flag: bool| push && flag;
         let face = self.button_face(hwnd).unwrap_or_else(|| p.face_color());
-        super::warp3_push_button(p, (x, y, cx, cy), face, push(default), push(pressed), self.control_background(hwnd));
+        if push(style & BS_NOBORDER != 0) {
+            // BS_NOBORDER: the face alone (darker while held down).
+            let fill = if pressed { super::CONTROL_PRESSED_COLOR } else { face };
+            p.op(DrawOp::Box { x1: x, y1: y, x2: x + cx, y2: y + cy, color: fill, fill: true,
+                               mix: crate::gui::surface::Mix::Overpaint });
+        } else {
+            super::warp3_push_button(p, (x, y, cx, cy), face, push(default), push(pressed), self.control_background(hwnd));
+        }
         let shift = if push(pressed) { BUTTON_PRESSED_SHIFT } else { 0 };
+        // A picture push button (BS_ICON / BS_MINIICON / BS_BITMAP): the
+        // picture in place of the text, or above it with BS_TEXT.
+        if let Some(kind) = super::pm_button::picture_kind(style).filter(|_| picture != 0) {
+            self.paint_button_picture(p, (x, y, cx, cy), kind, picture, style & BS_TEXT != 0, shift, text);
+            if push(focused) {
+                let i = BUTTON_FOCUS_INSET;
+                p.op(DrawOp::Box { x1: x + i, y1: y + i, x2: x + cx - i, y2: y + cy - i,
+                                   color: CONTROL_EMPHASIS_COLOR, fill: false,
+                                   mix: crate::gui::surface::Mix::Overpaint });
+            }
+            return;
+        }
         // A notebook button's picture (NOTEBOOKBUTTON.hImage, pm_notebook.rs):
         // a square at its left, the text in the rest.
         let image = self.notebook_button_image(hwnd);

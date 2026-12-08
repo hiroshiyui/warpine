@@ -191,6 +191,9 @@ pub struct OS2Window {
     pub mle: super::pm_mle::MleState,
     /// The `BDS_*` state a user button was last painted in (`fsStateOld`).
     pub drawn_state: u32,
+    /// A picture push button's icon or bit map (`BTNCDATA.hImage`, with
+    /// `BS_ICON` / `BS_MINIICON` / `BS_BITMAP`); 0 for none.
+    pub button_image: u32,
     /// A combination box's parts and state (`pm_combo.rs`).
     pub combo: Option<super::pm_combo::ComboState>,
     /// A spin button's values and state (`pm_spin.rs`).
@@ -1077,6 +1080,7 @@ impl WindowManager {
             text_limit: 0,
             mle: Default::default(),
             drawn_state: 0,
+            button_image: 0,
             combo: None,
             spin: None,
             pres_params: Default::default(),

@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Picture push buttons** (PM Reference): `BS_ICON`, `BS_MINIICON` and `BS_BITMAP` push buttons show the icon or bit map in `BTNCDATA.hImage` (from `WinCreateWindow`'s control data or a dialog item's) in place of their text, above it with `BS_TEXT`; a disabled one's picture is stippled. `BS_NOBORDER` draws a push button without its border. The SDK gains the styles and `BTNCDATA`. `pm_picbutton_test` (7 checks and a golden picture).
+
 - **The container's lazy drag** (ADR-0045 addendum): a container posted `WM_PICKUP` (Alt+button 2) tells its owner `CN_PICKUP` with a `CNRDRAGINIT` (the record under the pointer, or NULL over white space), and a lazy drop on a container tells its owner `CN_DROPNOTIFY` with a `CNRLAZYDRAGINFO` (the `DRAGINFO`, the record dropped on, the container) in place of `CN_DROP`, as the PM Reference describes. `CRA_PICKED` is kept as an emphasis (not drawn). The constants and `CNRLAZYDRAGINFO` are in the SDK. `pm_cnrlazy_test` (15 checks on both desktops).
 
 - **`os2_select`** (SO32DLL 12, ADR-0173): the TCP/IP Programming Reference's socket wait on one array of read, write and exception socket numbers, a timeout in milliseconds (-1: none), and -1 written over each socket not ready; `<sys/socket.h>` declares it.

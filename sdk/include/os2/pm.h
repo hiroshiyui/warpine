@@ -607,8 +607,13 @@ typedef struct _MB2INFO {
 #define BS_PRIMARYSTYLES    0x000F
 #define BS_HELP             0x0100
 #define BS_SYSCOMMAND       0x0200
+#define BS_TEXT             0x0010
+#define BS_MINIICON         0x0020
+#define BS_BITMAP           0x0040
+#define BS_ICON             0x0080
 #define BS_DEFAULT          0x0400
 #define BS_NOPOINTERFOCUS   0x0800
+#define BS_NOBORDER         0x1000
 #define BS_NOCURSORSELECT   0x2000
 #define BM_CLICK            0x0120
 #define BM_QUERYCHECKINDEX  0x0121

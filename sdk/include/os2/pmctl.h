@@ -1208,6 +1208,15 @@ typedef struct _USERBUTTON {
     ULONG fsStateOld;
 } USERBUTTON, *PUSERBUTTON;
 
+/* A button's control data (WinCreateWindow's pCtlData): the picture of a
+ * BS_ICON / BS_MINIICON / BS_BITMAP push button is hImage. */
+typedef struct _BTNCDATA {
+    USHORT  cb;
+    USHORT  fsCheckState;
+    USHORT  fsHiliteState;
+    LHANDLE hImage;
+} BTNCDATA, *PBTNCDATA;
+
 /* Button and dialog helpers. */
 #define WinCheckButton(hwndDlg, id, usCheckState) \
     ((ULONG)WinSendDlgItemMsg(hwndDlg, id, BM_SETCHECK, MPFROMSHORT(usCheckState), (MPARAM)NULL))

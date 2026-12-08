@@ -1904,6 +1904,20 @@ pub const BS_PRIMARYSTYLES:  u32 = 0x000F;
 pub const BS_HELP:           u32 = 0x0100; // click posts WM_HELP
 pub const BS_SYSCOMMAND:     u32 = 0x0200; // click posts WM_SYSCOMMAND
 pub const BS_DEFAULT:        u32 = 0x0400; // default push button (Enter in a dialog)
+/// Push button pictures (PM Reference, "Button Control Styles"; values from
+/// `<pmwin.h>`): text with the picture, a mini-icon (half an icon's size),
+/// a bit map or an icon in place of the text. The picture is
+/// `BTNCDATA.hImage`.
+pub const BS_TEXT:           u32 = 0x0010;
+pub const BS_MINIICON:       u32 = 0x0020;
+pub const BS_BITMAP:         u32 = 0x0040;
+pub const BS_ICON:           u32 = 0x0080;
+/// A push button drawn without a border around it.
+pub const BS_NOBORDER:       u32 = 0x1000;
+/// `BTNCDATA` (`<pmwin.h>`, packed to 2): `cb`, `fsCheckState`,
+/// `fsHiliteState` (USHORTs), then `hImage`.
+pub const BTNCDATA_HIMAGE: u32 = 6;
+pub const BTNCDATA_SIZE: u32 = 10;
 
 // Dialog codes (`<pmwin.h>`): what `WM_QUERYDLGCODE` answers.
 pub const WM_SETFOCUS:       u32 = 0x000F;

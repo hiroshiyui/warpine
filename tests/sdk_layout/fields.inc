@@ -747,6 +747,10 @@
     P("OWNERITEM.rclItem", offsetof(OWNERITEM, rclItem));
     P("OWNERITEM.idItem", offsetof(OWNERITEM, idItem));
     P("OWNERITEM.hItem", offsetof(OWNERITEM, hItem));
+    P("BTNCDATA", sizeof(BTNCDATA));
+    P("BTNCDATA.fsCheckState", offsetof(BTNCDATA, fsCheckState));
+    P("BTNCDATA.fsHiliteState", offsetof(BTNCDATA, fsHiliteState));
+    P("BTNCDATA.hImage", offsetof(BTNCDATA, hImage));
     P("USERBUTTON", sizeof(USERBUTTON));
     P("USERBUTTON.hwnd", offsetof(USERBUTTON, hwnd));
     P("USERBUTTON.hps", offsetof(USERBUTTON, hps));

@@ -61,6 +61,24 @@ pub(crate) fn is_push_kind(style: u32) -> bool {
     matches!(kind(style), BS_PUSHBUTTON | BS_NOTEBOOKBUTTON)
 }
 
+/// The picture style of a push button of `style` (`BS_ICON`, `BS_MINIICON`
+/// or `BS_BITMAP`, the first set in that order), else `None`: the PM
+/// Reference gives these to push buttons only.
+pub(crate) fn picture_kind(style: u32) -> Option<u32> {
+    if !is_push_kind(style) { return None; }
+    [BS_ICON, BS_MINIICON, BS_BITMAP].into_iter().find(|&k| style & k != 0)
+}
+
+/// `BTNCDATA.hImage` from a button's control data `ctl` (`cb`, two
+/// states, then the handle, packed to 2); 0 when it is too short or its
+/// `cb` says so.
+pub(super) fn btncdata_image(ctl: &[u8]) -> u32 {
+    let field = |at: usize, n: usize| ctl.get(at..at + n);
+    let cb = field(0, 2).map_or(0, |b| u32::from(u16::from_le_bytes([b[0], b[1]])));
+    if cb < BTNCDATA_SIZE { return 0; }
+    field(BTNCDATA_HIMAGE as usize, 4).map_or(0, |b| u32::from_le_bytes([b[0], b[1], b[2], b[3]]))
+}
+
 /// Whether a button of `style` can be the default button (`BM_SETDEFAULT`):
 /// a push button or a user button.
 pub(super) fn can_be_default(style: u32) -> bool {
@@ -105,6 +123,16 @@ fn check_state_from(mp1: u32) -> u32 {
 
 
 impl WindowManager {
+    /// A picture push button (`BS_ICON`, `BS_MINIICON`, `BS_BITMAP`) takes
+    /// its picture from its control data's `BTNCDATA.hImage`; other
+    /// windows are left alone.
+    pub fn build_picture_button(&mut self, hwnd: u32, ctl: &[u8]) {
+        let Some(w) = self.get_window_mut(hwnd) else { return };
+        if w.class_name == "WC_BUTTON" && picture_kind(w.style).is_some() {
+            w.button_image = btncdata_image(ctl);
+        }
+    }
+
     /// The style of `hwnd` if it is a `WC_BUTTON` with a check state.
     fn check_button_style(&self, hwnd: u32) -> Option<u32> {
         self.get_window(hwnd)
@@ -223,6 +251,17 @@ impl WindowManager {
 }
 
 impl Loader {
+    /// `WinCreateWindow`'s control data `pctl` for a picture push button:
+    /// its `BTNCDATA` read and its picture kept ([`WindowManager::build_picture_button`]).
+    pub(super) fn init_picture_button(&self, hwnd: u32, pctl: u32) {
+        if pctl == 0 { return; }
+        let wanted = self.shared.window_mgr.lock_or_recover().get_window(hwnd)
+            .is_some_and(|w| w.class_name == "WC_BUTTON" && picture_kind(w.style).is_some());
+        if !wanted { return; }
+        let ctl = self.guest_read_bytes(pctl, BTNCDATA_SIZE as usize).unwrap_or_default();
+        self.shared.window_mgr.lock_or_recover().build_picture_button(hwnd, &ctl);
+    }
+
     /// `BM_SETCHECK` / `BM_QUERYCHECK` / `BM_QUERYCHECKINDEX` / `BM_CLICK` /
     /// `BM_SETHILITE` / `BM_QUERYHILITE` / `BM_SETDEFAULT` sent to button
     /// `hwnd`. Only the low word of mp1 counts (a USHORT in the reference).
@@ -804,6 +843,68 @@ mod tests {
         // No notifications.
         b.loader.shared.window_mgr.lock_or_recover().pressed_control = 0;
         assert!(b.take_messages().is_empty());
+    }
+
+    /// `BTNCDATA.hImage` (packed to 2, at offset 6) is read only when `cb`
+    /// covers it; the picture styles are push buttons' alone (PM Reference).
+    #[test]
+    fn btncdata_gives_the_picture_of_push_buttons_only() {
+        let ctl = |cb: u16, h: u32| [&cb.to_le_bytes()[..], &[0, 0, 0, 0], &h.to_le_bytes()].concat();
+        assert_eq!(btncdata_image(&ctl(10, 0x1234)), 0x1234);
+        assert_eq!(btncdata_image(&ctl(8, 0x1234)), 0, "cb too small");
+        assert_eq!(btncdata_image(&ctl(10, 0x1234)[..8]), 0, "too short");
+        assert_eq!(picture_kind(BS_PUSHBUTTON | BS_ICON), Some(BS_ICON));
+        assert_eq!(picture_kind(BS_PUSHBUTTON | BS_MINIICON | BS_TEXT), Some(BS_MINIICON));
+        assert_eq!(picture_kind(BS_PUSHBUTTON | BS_BITMAP), Some(BS_BITMAP));
+        assert_eq!(picture_kind(BS_PUSHBUTTON), None);
+        assert_eq!(picture_kind(BS_CHECKBOX | BS_ICON), None, "not a push button");
+        let b = buttons();
+        let mut wm = b.loader.shared.window_mgr.lock_or_recover();
+        wm.get_window_mut(b.push).unwrap().style |= BS_MINIICON;
+        wm.build_picture_button(b.push, &ctl(10, 77));
+        wm.build_picture_button(b.check, &ctl(10, 77));
+        assert_eq!((wm.get_window(b.push).unwrap().button_image, wm.get_window(b.check).unwrap().button_image), (77, 0));
+    }
+
+    /// A BS_MINIICON push button draws its icon (16 × 16) in place of the
+    /// label; with BS_TEXT the label too; BS_NOBORDER leaves the 3-D border
+    /// out.
+    #[test]
+    fn picture_buttons_draw_their_icon() {
+        let b = buttons();
+        let icon = super::super::pm_pointer::PointerManager::system_handle(SPTR_ICONINFORMATION);
+        let set = |style: u32| {
+            let mut wm = b.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(b.push).unwrap();
+            w.style = WS_VISIBLE | BS_PUSHBUTTON | style;
+            w.button_image = icon;
+        };
+        let blits = |ops: &[DrawOp]| ops.iter().filter_map(|o| match o {
+            DrawOp::BlitAlpha { w, h, .. } => Some((*w, *h)), _ => None }).collect::<Vec<_>>();
+        // A toolbar's size: the icon and its inset, a line of text below.
+        let paint_ops = |b: &Buttons, hwnd: u32| {
+            let ops = paint_ops(b, hwnd);
+            drop(ops);
+            b.loader.shared.window_mgr.lock_or_recover().get_window_mut(hwnd).unwrap().cy = 48;
+            let frame = b.loader.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(hwnd);
+            let surface = b.loader.shared.window_mgr.lock_or_recover().frame_surface(frame).unwrap();
+            surface.lock_or_recover().record = Some(Vec::new());
+            b.loader.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0);
+            surface.lock_or_recover().record.take().unwrap()
+        };
+        set(BS_MINIICON);
+        let ops = paint_ops(&b, b.push);
+        assert_eq!(blits(&ops), vec![(16, 16)]);
+        assert!(text_of(&ops).is_empty(), "the picture in place of the text");
+        set(BS_MINIICON | BS_TEXT);
+        let ops = paint_ops(&b, b.push);
+        assert_eq!(text_of(&ops).concat(), "Option");
+        let border = |ops: &[DrawOp]| ops.iter().filter(|o| matches!(o, DrawOp::Line { .. })).count();
+        assert!(border(&paint_ops(&b, b.push)) > 0);
+        set(BS_MINIICON | BS_NOBORDER);
+        let ops = paint_ops(&b, b.push);
+        assert_eq!(border(&ops), 0, "no border");
+        assert_eq!(blits(&ops).len(), 1);
     }
 
     #[test]

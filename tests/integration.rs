@@ -8192,6 +8192,31 @@ fn gui_pm_lazydrag_test_on_the_local_desktop() {
                                     LAZYDRAG_STEPS, &[("WARPINE_DESKTOP", "local")]);
 }
 
+/// pm_picbutton_test: push buttons with pictures (PM Reference: BS_ICON,
+/// BS_MINIICON, BS_BITMAP, BS_TEXT, BS_NOBORDER; BTNCDATA.hImage). Clicks
+/// on the icon button (screen 146, 363) and the borderless one (364, 375)
+/// give WM_COMMAND, the second taking no focus; the disabled one (404, 375)
+/// gives none.
+const PICBUTTON_STEPS: &str = "\
+    800 click 146 363\n\
+    1100 click 364 375\n\
+    1400 click 404 375\n";
+
+#[test]
+fn gui_pm_picbutton_test_clicks_picture_buttons() {
+    assert_scripted_checks_pass("samples/pm_picbutton_test/pm_picbutton_test.exe", "pm_picbutton_test", 7,
+                                &format!("{PICBUTTON_STEPS}1900 key alt+f4\n3500 quit\n"));
+}
+
+/// pm_picbutton_test's picture: the information icon, the warning
+/// mini-icon above "Warn", the red-square bit map, the borderless question
+/// mini-icon and the stippled (disabled) error mini-icon.
+#[test]
+fn gui_pm_picbutton_test_matches_golden() {
+    check_gui_golden("pm_picbutton_test", "samples/pm_picbutton_test/pm_picbutton_test.exe",
+        &format!("{PICBUTTON_STEPS}1700 dump {{dump}}\n1900 quit\n"));
+}
+
 /// pm_cnrlazy_test: the lazy drag between containers (PM Reference,
 /// ADR-0045 addendum). Alt+button 2 over the source container's "alpha"
 /// (screen 140, 315) and over its white space (140, 440) give the owner

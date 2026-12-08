@@ -1494,6 +1494,8 @@ impl super::Loader {
                 // A slider's scales (SLDCDATA), a value set's rows and
                 // columns (VSCDATA), a notebook's (empty) pages.
                 self.init_slider_or_valueset(hwnd, p_ctl_data);
+                // A picture push button's BTNCDATA.hImage.
+                self.init_picture_button(hwnd, p_ctl_data);
                 self.shared.window_mgr.lock_or_recover().build_notebook(hwnd);
                 self.shared.window_mgr.lock_or_recover().build_container(hwnd);
                 // The parts of a combination box / spin button.
@@ -2306,6 +2308,7 @@ impl super::Loader {
                 // of a slider / value set (from the item's control data).
                 wm.build_combo_or_spin(ch);
                 wm.build_slider_or_valueset(ch, &item.ctl_data);
+                wm.build_picture_button(ch, &item.ctl_data);
                 wm.build_notebook(ch);
                 wm.build_container(ch);
                 controls.push(ch);
