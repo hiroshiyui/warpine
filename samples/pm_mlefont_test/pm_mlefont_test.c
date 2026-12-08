@@ -10,7 +10,12 @@
  * owner makes the rectangle a row taller and answers TRUE, so it is typed
  * after all; the next one finds no more room. A rectangle the text
  * already passes is refused (MLM_SETFORMATRECT FALSE, with the
- * overflow). Prints one ok / FAIL line per check, then
+ * overflow). After the typing, messages past the limits are refused and
+ * the owner told: MLM_SETFONT with a font whose rows no longer fit
+ * (MLN_OVERFLOW, MLFEFR_FONT), MLM_IMPORT past the text limit
+ * (MLFETL_TEXTBYTES), and a WM_CHAR past it (MLN_TEXTOVERFLOW with the
+ * bytes over, sent while the key is handled). Prints one ok / FAIL line
+ * per check, then
  * "pm_mlefont_test: done <passed>/<total>". */
 #define INCL_WIN
 #define INCL_GPI
@@ -25,6 +30,11 @@
 
 static int  passed, total, ticks, overflows;
 static LONG overflow_pels;
+static int   text_overflows;
+static LONG  text_over;
+static ULONG overflow_causes;
+static LONG  font_vert_over = -1, import_bytes_over = -1;
+static char  transfer[ 16 ];
 static HWND mle;
 
 static void check( const char *what, int ok )
@@ -78,6 +88,36 @@ static void font_checks( void )
     check( "  yellow as an index", SEND( MLM_QUERYBACKCOLOR, MLE_INDEX, 0 ) == CLR_YELLOW );
 }
 
+/* Messages past the format rectangle and the text limit: refused, and
+ * the owner told. */
+static void limit_checks( void )
+{
+    FATTRS fat;
+    LONG   len = SEND( MLM_QUERYTEXTLENGTH, 0, 0 );
+    IPT    ipt = 0;
+
+    memset( &fat, 0, sizeof( fat ) );
+    fat.usRecordLength = sizeof( fat );
+    strcpy( fat.szFacename, "Courier" );
+    fat.lMaxBaselineExt = 32;
+    check( "MLM_SETFONT whose rows do not fit is refused",
+           (LONG)WinSendMsg( mle, MLM_SETFONT, MPFROMP( &fat ), 0 ) == FALSE );
+    check( "  the system font kept", (LONG)WinSendMsg( mle, MLM_QUERYFONT, MPFROMP( &fat ), 0 ) == TRUE );
+
+    SEND( MLM_SETTEXTLIMIT, len, 0 );
+    SEND( MLM_SETSEL, 0, 0 );
+    check( "a key past the text limit is taken",
+           (LONG)WinSendMsg( mle, WM_CHAR, MPFROMSH2CH( KC_CHAR, 1, 0 ), MPFROM2SHORT( 'q', 0 ) ) == TRUE );
+    check( "  the owner heard MLN_TEXTOVERFLOW", text_overflows == 1 );
+    check( "  one byte over", text_over == 1 );
+    check( "  the text unchanged", SEND( MLM_QUERYTEXTLENGTH, 0, 0 ) == len );
+
+    memcpy( transfer, "yy", 2 );
+    SEND( MLM_SETIMPORTEXPORT, (ULONG)transfer, sizeof( transfer ) );
+    SEND( MLM_FORMAT, MLFIE_NOTRANS, 0 );
+    check( "MLM_IMPORT past the text limit is refused", SEND( MLM_IMPORT, (ULONG)&ipt, 2 ) == 0 );
+}
+
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
@@ -93,6 +133,17 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
                 return( (MRESULT)TRUE );
             }
         }
+        if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_TEXTOVERFLOW ) {
+            text_overflows++;
+            text_over = LONGFROMMP( mp2 );
+            return( (MRESULT)FALSE );       /* the key stays refused */
+        }
+        if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_OVERFLOW ) {
+            POVERFLOW po = (POVERFLOW)PVOIDFROMMP( mp2 );
+            overflow_causes |= po->afErrInd;
+            if( po->afErrInd & MLFEFR_FONT ) font_vert_over = po->pixVertOver;
+            if( po->afErrInd & MLFETL_TEXTBYTES ) import_bytes_over = po->nBytesOver;
+        }
         return( 0 );
     case WM_TIMER:
         if( ++ticks == 4 ) {
@@ -102,6 +153,12 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             check( "three rows: the owner made room, the fourth refused", SEND( MLM_QUERYLINECOUNT, 0, 0 ) == 3 );
             check( "MLN_PIXVERTOVERFLOW to the owner twice", overflows == 2 );
             check( "  by the pels past the rectangle", overflow_pels == 4 * 16 - ( LIMIT_H + 16 ) );
+            limit_checks();
+        } else if( ticks == 5 ) {
+            check( "MLN_OVERFLOW for the font (MLFEFR_FONT)", ( overflow_causes & MLFEFR_FONT ) != 0 );
+            check( "  pixVertOver: the taller rows past the rectangle", font_vert_over > 0 );
+            check( "MLN_OVERFLOW for the import (MLFETL_TEXTBYTES)", ( overflow_causes & MLFETL_TEXTBYTES ) != 0 );
+            check( "  nBytesOver", import_bytes_over == 2 );
             printf( "pm_mlefont_test: done %d/%d\n", passed, total );
             fflush( stdout );
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );

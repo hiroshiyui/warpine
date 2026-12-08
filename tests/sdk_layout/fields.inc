@@ -1204,6 +1204,11 @@
     P("linger", sizeof(struct linger));
     P("linger.l_onoff", offsetof(struct linger, l_onoff));
     P("linger.l_linger", offsetof(struct linger, l_linger));
+    P("MLEOVERFLOW", sizeof(MLEOVERFLOW));
+    P("MLEOVERFLOW.afErrInd", offsetof(MLEOVERFLOW, afErrInd));
+    P("MLEOVERFLOW.nBytesOver", offsetof(MLEOVERFLOW, nBytesOver));
+    P("MLEOVERFLOW.pixHorzOver", offsetof(MLEOVERFLOW, pixHorzOver));
+    P("MLEOVERFLOW.pixVertOver", offsetof(MLEOVERFLOW, pixVertOver));
     P("MLE_SEARCHDATA", sizeof(MLE_SEARCHDATA));
     P("MLE_SEARCHDATA.pchFind", offsetof(MLE_SEARCHDATA, pchFind));
     P("MLE_SEARCHDATA.pchReplace", offsetof(MLE_SEARCHDATA, pchReplace));

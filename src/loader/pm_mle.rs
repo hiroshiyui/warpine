@@ -61,6 +61,14 @@
 //!   whose limits the text already passes is refused (FALSE, its size
 //!   replaced by the overflow). `MLFFMTRECT_MATCHWINDOW` makes it follow
 //!   the window again.
+//! * Messages taking the text past the format rectangle's limits are
+//!   refused and the owner sent `MLN_OVERFLOW` with an `MLEOVERFLOW`
+//!   (`mle_change_fits`): `MLM_SETFONT` (`MLFEFR_FONT`), `MLM_SETTABSTOP`
+//!   (`MLFEFR_TABSTOP`), `MLM_SETWRAP` (`MLFEFR_WORDWRAP`), `MLM_IMPORT`,
+//!   `MLM_DELETE`, `MLM_CUT`, `MLM_PASTE`, `MLM_UNDO` (`MLFEFR_TEXT`); past
+//!   the text limit `MLM_IMPORT`, `MLM_PASTE` and `MLM_UNDO` send
+//!   `MLFETL_TEXTBYTES` with the bytes over, and a key `MLN_TEXTOVERFLOW`
+//!   (TRUE types it again), as the PM Reference's MLE `WM_CONTROL` says.
 //! * Tab characters are drawn at the tab stops, and the Tab key types one
 //!   unless the MLE has `MLS_IGNORETAB` (then the key goes to the owner).
 //! * `MLM_SETFONT` / `MLM_QUERYFONT`: mp1 a `FATTRS`; the font is the MLE's
@@ -82,7 +90,8 @@
 //! that tab stops count from each row's start; a key retried once after
 //! the owner's TRUE (refused without another notification should it
 //! overflow again), the notification posted when the owner has no
-//! procedure, and no `MLN_OVERFLOW` for messages; the font and colour messages kept as
+//! procedure; `MLN_OVERFLOW` queued after the message refused, a refused
+//! text change, `nBytesOver` in characters (see `doc/unverified.md`); the font and colour messages kept as
 //! presentation parameters (`WM_PRESPARAMCHANGED` not sent), the colour
 //! index answered for an RGB colour, a smaller font keeping the system
 //! font's rows.
@@ -134,6 +143,31 @@ impl Snapshot {
     }
 }
 
+/// What a change an MLE refuses for overflowing puts back: its text,
+/// selection, style, presentation parameters and MLE state.
+pub struct Saved {
+    text: String,
+    sel: (usize, usize),
+    style: u32,
+    pres_params: super::pm_presparam::PresParams,
+    mle: MleState,
+}
+
+impl Saved {
+    pub fn of(win: &OS2Window) -> Saved {
+        Saved { text: win.text.clone(), sel: (win.edit_anchor, win.edit_caret), style: win.style,
+                pres_params: win.pres_params.clone(), mle: win.mle.clone() }
+    }
+
+    pub fn restore(self, win: &mut OS2Window) {
+        win.text = self.text;
+        (win.edit_anchor, win.edit_caret) = self.sel;
+        win.style = self.style;
+        win.pres_params = self.pres_params;
+        win.mle = self.mle;
+    }
+}
+
 /// An MLE's changed flag, undo state and view.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MleState {
@@ -158,8 +192,8 @@ pub struct MleState {
     pub tab_stop: i32,
     /// `MLM_SETFORMATRECT`'s size and flags, when one was set.
     pub format_rect: Option<(i32, i32, u32)>,
-    /// The overflow (`MLN_PIX*OVERFLOW`, pels) the last typed key was
-    /// refused for, until its owner is told.
+    /// The overflow the last key was refused for (`MLN_PIX*OVERFLOW` and
+    /// pels, `MLN_TEXTOVERFLOW` and characters), until its owner is told.
     pub overflow: Option<(u32, u32)>,
 }
 
@@ -343,11 +377,7 @@ impl super::Loader {
             }),
             MLM_QUERYUNDO => self.with_mle(hwnd, |w| w.mle.can_undo() as u32),
             MLM_RESETUNDO => self.with_mle(hwnd, |w| { w.mle.reset_undo(); 1 }),
-            MLM_UNDO => {
-                let done = self.with_mle(hwnd, |w| undo(w) as u32) != 0;
-                if done { self.mle_changed(hwnd); }
-                done as u32
-            }
+            MLM_UNDO => self.mle_undo(hwnd),
             MLM_QUERYTEXTLENGTH => {
                 let cp = self.window_codepage(hwnd);
                 self.with_mle(hwnd, |w| super::codepage::cp_encode(&w.text, cp).len() as u32)
@@ -378,11 +408,17 @@ impl super::Loader {
             MLM_QUERYFORMATTEXTLENGTH => self.mle_formatted_len(hwnd, mp1 as usize, Some(mp2 as usize)),
             MLM_QUERYFORMATLINELENGTH => self.mle_formatted_len(hwnd, mp1 as usize, None),
             MLM_QUERYSELTEXT => self.mle_query_sel_text(hwnd, mp1),
-            MLM_SETTABSTOP => self.with_mle(hwnd, |w| {
+            MLM_SETTABSTOP => {
                 let pels = (mp1 & 0xFFFF) as i16 as i32;
-                if pels > 0 { w.mle.tab_stop = pels; }
-                tab_stop(w) as u32
-            }),
+                if pels > 0 {
+                    let (saved, before) = self.mle_before_change(hwnd);
+                    self.with_mle(hwnd, |w| { w.mle.tab_stop = pels; 0 });
+                    if saved.is_some_and(|saved| self.mle_change_fits(hwnd, saved, before, MLFEFR_TABSTOP)) {
+                        self.repaint_control(hwnd);
+                    }
+                }
+                self.with_mle(hwnd, |w| tab_stop(w) as u32)
+            }
             MLM_QUERYTABSTOP => self.with_mle(hwnd, |w| tab_stop(w) as u32),
             MLM_DISABLEREFRESH => {
                 self.shared.window_mgr.lock_or_recover().update_disabled.insert(hwnd);
@@ -418,6 +454,7 @@ impl super::Loader {
             let Some(b) = self.guest_read_bytes(pfat, FATTRS_SIZE) else { return 0 };
             Some(super::pm_fontdlg::choice_from_fattrs(&b).pres_param())
         };
+        let (Some(saved), before) = self.mle_before_change(hwnd) else { return 0 };
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window_mut(hwnd) else { return 0 };
@@ -428,7 +465,82 @@ impl super::Loader {
             // The rows follow the font: the view is placed again.
             w.mle.followed = None;
         }
+        // A font the text would no longer fit the format rectangle's
+        // limits in is refused (MLN_OVERFLOW, MLFEFR_FONT).
+        if !self.mle_change_fits(hwnd, saved, before, MLFEFR_FONT) {
+            return 0;
+        }
         self.repaint_control(hwnd);
+        1
+    }
+
+    /// MLE `hwnd` as it is before a change that may overflow: its state to
+    /// put back and its overflow now ([`Self::mle_change_fits`]).
+    pub(super) fn mle_before_change(&self, hwnd: u32) -> (Option<Saved>, (i32, i32)) {
+        (self.with_mle_value(hwnd, |w| Some(Saved::of(w))), self.mle_overflow_now(hwnd))
+    }
+
+    /// By how many pels MLE `hwnd`'s text passes its own format
+    /// rectangle's limits, `(across, down)`; `(0, 0)` without limits.
+    pub(super) fn mle_overflow_now(&self, hwnd: u32) -> (i32, i32) {
+        match self.with_mle_value(hwnd, |w| w.mle.format_rect) {
+            Some(r) if r.2 & (MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT) != 0 => self.format_rect_overflow(hwnd, r),
+            _ => (0, 0),
+        }
+    }
+
+    /// Check a change just made to MLE `hwnd` by a message (`saved` the
+    /// state before it, `before` its overflow then): when its text now
+    /// passes its format rectangle's limits further than before, the
+    /// change is undone and the owner told `MLN_OVERFLOW` with `cause`
+    /// (the PM Reference: the change "is rejected"). Whether it stands.
+    pub(super) fn mle_change_fits(&self, hwnd: u32, saved: Saved, before: (i32, i32), cause: u32) -> bool {
+        let after = self.mle_overflow_now(hwnd);
+        if after.0 <= before.0 && after.1 <= before.1 {
+            return true;
+        }
+        self.with_mle(hwnd, |w| { saved.restore(w); 0 });
+        self.mle_overflow_message(hwnd, cause, 0, after);
+        false
+    }
+
+    /// Tell MLE `hwnd`'s owner `MLN_OVERFLOW` with an `MLEOVERFLOW`:
+    /// `cause` (`MLFEFR_*` / `MLFETL_TEXTBYTES`), the bytes over the text
+    /// limit and the pels over the format rectangle's width and height.
+    pub(super) fn mle_overflow_message(&self, hwnd: u32, cause: u32, bytes: u32, (across, down): (i32, i32)) {
+        self.shared.window_mgr.lock_or_recover().queue_owner_call(super::pm_owner::OwnerCall {
+            control: hwnd,
+            kind: super::pm_owner::OwnerCallKind::MleOverflow { block: [cause, bytes, across as u32, down as u32] },
+        });
+    }
+
+    /// `MLM_UNDO`: the last change undone, unless that takes the text past
+    /// its text limit (`MLFETL_TEXTBYTES`) or its format rectangle's limits
+    /// (`MLFEFR_TEXT`): then it stays and the owner is told `MLN_OVERFLOW`.
+    fn mle_undo(&self, hwnd: u32) -> u32 {
+        let (Some(saved), before) = self.mle_before_change(hwnd) else { return 0 };
+        let over = std::cell::Cell::new(0);
+        let done = self.with_mle(hwnd, |w| {
+            let len = w.text.chars().count();
+            if !undo(w) { return 0; }
+            let now = w.text.chars().count();
+            if w.text_limit > 0 && now > w.text_limit && now > len {
+                over.set(now - w.text_limit);
+            }
+            1
+        }) != 0;
+        if !done {
+            return 0;
+        }
+        if over.get() > 0 {
+            self.with_mle(hwnd, |w| { saved.restore(w); 0 });
+            self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over.get() as u32, (0, 0));
+            return 0;
+        }
+        if !self.mle_change_fits(hwnd, saved, before, MLFEFR_TEXT) {
+            return 0;
+        }
+        self.mle_changed(hwnd);
         1
     }
 
@@ -532,7 +644,7 @@ impl super::Loader {
         // The selection stays on its text, moved past the import when after it.
         let (a, c) = self.edit_selection(hwnd, true);
         let shift = |p: usize| if p >= at { p + text.len() } else { p };
-        if !self.mle_replace(hwnd, at, at, &text, (shift(a), shift(c))) { return 0; }
+        if !self.mle_replace(hwnd, at, at, &text, (shift(a), shift(c)), true) { return 0; }
         let _ = self.guest_write::<u32>(pipt, (at + text.len()) as u32);
         cb
     }
@@ -647,8 +759,13 @@ impl super::Loader {
     }
 
     /// Replace MLE `hwnd`'s characters `from..to` with `with`, selecting
-    /// `sel` afterwards, as one change.
-    fn mle_replace(&self, hwnd: u32, from: usize, to: usize, with: &[char], sel: (usize, usize)) -> bool {
+    /// `sel` afterwards, as one change. A change past the text limit is
+    /// refused; with `checked` (the messages the PM Reference names for
+    /// `MLN_OVERFLOW`: `MLM_IMPORT`, `MLM_DELETE`) so is one taking the text
+    /// past the format rectangle's limits, and the owner is told.
+    fn mle_replace(&self, hwnd: u32, from: usize, to: usize, with: &[char], sel: (usize, usize), checked: bool) -> bool {
+        let (saved, before) = if checked { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
+        let over = std::cell::Cell::new(0);
         let done = self.with_mle(hwnd, |w| {
             if w.style & MLS_READONLY != 0 { return 0; }
             let chars: Vec<char> = w.text.chars().collect();
@@ -656,7 +773,10 @@ impl super::Loader {
             let mut new: Vec<char> = chars[..from].to_vec();
             new.extend_from_slice(with);
             new.extend_from_slice(&chars[to.max(from)..]);
-            if w.text_limit > 0 && new.len() > w.text_limit && new.len() > chars.len() { return 0; }
+            if w.text_limit > 0 && new.len() > w.text_limit && new.len() > chars.len() {
+                over.set(new.len() - w.text_limit);
+                return 0;
+            }
             if new.len() > MAX_MLE_CHARS && new.len() > chars.len() { return 0; }
             let before = Snapshot::of(w);
             w.text = new.into_iter().collect();
@@ -665,6 +785,10 @@ impl super::Loader {
             w.mle.changed(before, false);
             1
         }) != 0;
+        if checked && over.get() > 0 {
+            self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over.get() as u32, (0, 0));
+        }
+        let done = done && saved.is_none_or(|saved| self.mle_change_fits(hwnd, saved, before, MLFEFR_TEXT));
         if done { self.mle_changed(hwnd); }
         done
     }
@@ -676,7 +800,7 @@ impl super::Loader {
         let (a, c) = self.edit_selection(hwnd, true);
         let (from, to) = (a.min(c), a.max(c));
         let end = from + text.len();
-        if self.mle_replace(hwnd, from, to, &text, (end, end)) { bytes.len() as u32 } else { 0 }
+        if self.mle_replace(hwnd, from, to, &text, (end, end), false) { bytes.len() as u32 } else { 0 }
     }
 
     /// `MLM_DELETE`: `count` characters from `at`; how many went.
@@ -684,7 +808,7 @@ impl super::Loader {
         let len = self.with_mle(hwnd, |w| w.text.chars().count() as u32) as usize;
         let to = at.saturating_add(count).min(len);
         if at >= to { return 0; }
-        if self.mle_replace(hwnd, at, to, &[], (at, at)) { (to - at) as u32 } else { 0 }
+        if self.mle_replace(hwnd, at, to, &[], (at, at), true) { (to - at) as u32 } else { 0 }
     }
 
     /// A string of `MLE_SEARCHDATA`: `cch` bytes at `ptr`, or up to its NUL
@@ -722,7 +846,7 @@ impl super::Loader {
             let Some((new, n)) = replace_all(&chars, &pat, &with, start, stop, case, limit) else { return 0 };
             if n == 0 { return 0; }
             let len = new.len();
-            return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start))) as u32;
+            return self.mle_replace(hwnd, 0, chars.len(), &new, (len.min(start), len.min(start)), false) as u32;
         }
         let Some(at) = find(&chars, &pat, start, stop, case) else { return 0 };
         let _ = self.guest_write_bytes(pdata.wrapping_add(SEARCH_START), &(at as i32).to_le_bytes());

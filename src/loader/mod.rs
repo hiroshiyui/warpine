@@ -1426,7 +1426,7 @@ impl Loader {
                     EM_PASTE | MLM_PASTE => pm_controls::ClipboardCmd::Paste,
                     _ => pm_controls::ClipboardCmd::Clear,
                 };
-                let changed = self.edit_clipboard(hwnd, class_name == pm_controls::CLASS_MLE, cmd);
+                let changed = self.edit_clipboard(hwnd, class_name == pm_controls::CLASS_MLE, cmd, false);
                 ApiResult::Normal(changed as u32)
             }
 

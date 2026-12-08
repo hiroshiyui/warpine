@@ -424,13 +424,27 @@ typedef struct _SEARCH {
     USHORT cchFound;
 } MLE_SEARCHDATA, *PMLE_SEARCHDATA;
 #pragma pack(pop)
+#define MLN_OVERFLOW       0x0001
 #define MLN_PIXHORZOVERFLOW 0x0002
 #define MLN_PIXVERTOVERFLOW 0x0003
+#define MLN_TEXTOVERFLOW   0x0004
 #define MLN_VSCROLL        0x0005
 #define MLN_HSCROLL        0x0006
 #define MLN_CHANGE         0x0007
 #define MLN_SETFOCUS       0x0008
 #define MLN_KILLFOCUS      0x0009
+#define MLFEFR_RESIZE      0x01
+#define MLFEFR_TABSTOP     0x02
+#define MLFEFR_FONT        0x04
+#define MLFEFR_TEXT        0x08
+#define MLFEFR_WORDWRAP    0x10
+#define MLFETL_TEXTBYTES   0x20
+typedef struct _MLEOVERFLOW {
+    ULONG afErrInd;
+    LONG  nBytesOver;
+    LONG  pixHorzOver;
+    LONG  pixVertOver;
+} MLEOVERFLOW, *POVERFLOW;
 #define SBM_SETSCROLLBAR   0x01A0
 #define SBM_SETPOS         0x01A1
 #define SBM_QUERYPOS       0x01A2

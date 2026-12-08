@@ -688,11 +688,31 @@ pub const MLN_PIXVERTOVERFLOW: u32 = 0x0003;
 /// Typing would take an MLE's line past its format rectangle's width
 /// (`MLFFMTRECT_LIMITHORZ` without word wrap); mp2 the pels it overflows by.
 pub const MLN_PIXHORZOVERFLOW: u32 = 0x0002;
+/// An action other than a key stroke (a message, a resize) would take an
+/// MLE's text past its format rectangle's limits or its text limit; mp2
+/// points to an `MLEOVERFLOW`.
+pub const MLN_OVERFLOW:  u32 = 0x0001;
+/// A key stroke would take an MLE's text past its text limit; mp2 the
+/// bytes that do not fit.
+pub const MLN_TEXTOVERFLOW: u32 = 0x0004;
 pub const MLN_VSCROLL:   u32 = 0x0005;
 pub const MLN_HSCROLL:   u32 = 0x0006;
 pub const MLN_CHANGE:    u32 = 0x0007;
 pub const MLN_SETFOCUS:  u32 = 0x0008;
 pub const MLN_KILLFOCUS: u32 = 0x0009;
+// MLEOVERFLOW.afErrInd: what an MLN_OVERFLOW was caused by.
+/// The window's resizing (a format rectangle following the window).
+pub const MLFEFR_RESIZE:    u32 = 0x01;
+/// A tab stop change (refused).
+pub const MLFEFR_TABSTOP:   u32 = 0x02;
+/// A font change (refused).
+pub const MLFEFR_FONT:      u32 = 0x04;
+/// A text change by a message past a format rectangle limit (refused).
+pub const MLFEFR_TEXT:      u32 = 0x08;
+/// A word-wrap change (refused).
+pub const MLFEFR_WORDWRAP:  u32 = 0x10;
+/// A text change by a message past the text limit (refused).
+pub const MLFETL_TEXTBYTES: u32 = 0x20;
 
 // WM_CHAR packing (CHRMSG in <pmwin.h>):
 //   mp1 = fs (KC_* flags, low word) | cRepeat << 16 | scancode << 24

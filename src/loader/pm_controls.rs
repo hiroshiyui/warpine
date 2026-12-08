@@ -1037,7 +1037,7 @@ impl Loader {
         let handled = enabled && if let Some(cmd) = clipboard_key(class, mp1, mp2) {
             // CUA clipboard keys; the release of the chord is swallowed too.
             if mp1 & KC_KEYUP == 0 {
-                self.edit_clipboard(hwnd, class == CLASS_MLE, cmd);
+                self.edit_clipboard(hwnd, class == CLASS_MLE, cmd, true);
             }
             true
         } else if class == CLASS_MLE && is_plain_tab(mp1, mp2) && !self.mle_ignores_tab(hwnd) {
@@ -1076,7 +1076,9 @@ impl Loader {
     /// the PM clipboard (`CF_TEXT`) and the host clipboard; pasted text comes
     /// from it. The owner is notified when the text changed. Returns whether
     /// the text changed.
-    pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd) -> bool {
+    pub(super) fn edit_clipboard(&self, hwnd: u32, multiline: bool, cmd: ClipboardCmd, by_key: bool) -> bool {
+        let (saved, before) = if multiline { self.mle_before_change(hwnd) } else { (None, (0, 0)) };
+        let mut over_limit = 0;
         let changed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let paste = wm.clipboard_text.clone();
@@ -1088,11 +1090,20 @@ impl Loader {
             let copied = matches!(cmd, ClipboardCmd::Cut | ClipboardCmd::Copy)
                 .then(|| buf.selected_text()).filter(|t| !t.is_empty());
             let before = super::pm_mle::Snapshot::of(win);
-            let changed = match cmd {
+            let mut changed = match cmd {
                 ClipboardCmd::Cut | ClipboardCmd::Clear => buf.delete_selection(),
                 ClipboardCmd::Paste => buf.replace_selection(&paste),
                 ClipboardCmd::Copy => false,
             };
+            // The text limit holds for pasting too: an MLE's owner hears
+            // by how much (MLN_TEXTOVERFLOW for Shift+Ins, MLN_OVERFLOW for
+            // MLM_PASTE), an entry field refuses it.
+            let (len, old) = (buf.chars().len(), win.text.chars().count());
+            if changed && win.text_limit > 0 && len > win.text_limit && len > old {
+                over_limit = len - win.text_limit;
+                changed = false;
+                buf = edit_buffer(win, multiline, face);
+            }
             if changed {
                 win.text = buf.text();
                 win.mle.changed(before, false);
@@ -1108,6 +1119,33 @@ impl Loader {
             }
             changed
         };
+        if multiline && over_limit > 0 {
+            if by_key {
+                if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
+                    w.mle.overflow = Some((MLN_TEXTOVERFLOW, over_limit as u32));
+                }
+            } else {
+                self.mle_overflow_message(hwnd, MLFETL_TEXTBYTES, over_limit as u32, (0, 0));
+            }
+        }
+        // A cut or paste taking the text past the format rectangle's
+        // limits is refused: a key's like typing (MLN_PIX*OVERFLOW), a
+        // message's with MLN_OVERFLOW (MLFEFR_TEXT).
+        if changed && let Some(saved) = saved {
+            if by_key {
+                let after = self.mle_overflow_now(hwnd);
+                if after.0 > before.0 || after.1 > before.1 {
+                    let over = if after.1 > before.1 { (MLN_PIXVERTOVERFLOW, after.1) } else { (MLN_PIXHORZOVERFLOW, after.0) };
+                    if let Some(w) = self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd) {
+                        saved.restore(w);
+                        w.mle.overflow = Some((over.0, over.1 as u32));
+                    }
+                    return true;
+                }
+            } else if !self.mle_change_fits(hwnd, saved, before, MLFEFR_TEXT) {
+                return false;
+            }
+        }
         if changed {
             self.repaint_control(hwnd);
             if multiline {
@@ -1175,9 +1213,13 @@ impl Loader {
             if changed && is_read_only(win) {
                 return true;
             }
-            // EM_SETTEXTLIMIT: typing stops at the limit.
+            // EM_SETTEXTLIMIT: typing stops at the limit; an MLE's owner
+            // hears by how much (MLN_TEXTOVERFLOW, control_char).
             if changed && win.text_limit > 0 && buf.chars().len() > win.text_limit
                 && buf.chars().len() > win.text.chars().count() {
+                if multiline {
+                    win.mle.overflow = Some((MLN_TEXTOVERFLOW, (buf.chars().len() - win.text_limit) as u32));
+                }
                 return true;
             }
             if changed {
@@ -1368,13 +1410,20 @@ impl Loader {
 
     /// EM_SETREADONLY / MLM_SETREADONLY: mp1 = TRUE makes the control
     /// read-only. Returns the previous state.
-    /// MLM_SETWRAP: switch word wrap on or off and repaint. Returns TRUE.
+    /// MLM_SETWRAP: switch word wrap on or off and repaint. Returns TRUE;
+    /// FALSE when the text, wrapped the new way, would pass the format
+    /// rectangle's limits (the owner is told `MLN_OVERFLOW`,
+    /// `MLFEFR_WORDWRAP`).
     pub(super) fn mle_set_wrap(&self, hwnd: u32, wrap: bool) -> ApiResult {
+        let (Some(saved), before) = self.mle_before_change(hwnd) else { return ApiResult::Normal(0) };
         {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             let Some(win) = wm.get_window_mut(hwnd) else { return ApiResult::Normal(0) };
             if wrap { win.style |= MLS_WORDWRAP } else { win.style &= !MLS_WORDWRAP }
             win.edit_scroll = 0;
+        }
+        if !self.mle_change_fits(hwnd, saved, before, MLFEFR_WORDWRAP) {
+            return ApiResult::Normal(0);
         }
         self.repaint_control(hwnd);
         ApiResult::Normal(1)
@@ -2131,6 +2180,115 @@ mod tests {
         let back = fx.loader.guest_read_bytes(rcl, 16).unwrap();
         assert_eq!(i32::from_le_bytes(back[12..16].try_into().unwrap()), 2 * CONTROL_LINE_H - 20);
         assert_eq!(fx.with(mle, |win| win.mle.format_rect), None, "not applied");
+    }
+
+    /// The MLN_OVERFLOW notifications MLE `mle`'s owner has waiting, as
+    /// their `MLEOVERFLOW`s.
+    fn mle_overflows(fx: &Fixture, mle: u32) -> Vec<[u32; 4]> {
+        fx.loader.shared.window_mgr.lock_or_recover().owner_calls.drain(..).filter(|c| c.control == mle)
+            .filter_map(|c| match c.kind {
+                super::super::pm_owner::OwnerCallKind::MleOverflow { block } => Some(block),
+                _ => None,
+            }).collect()
+    }
+
+    /// The text limit: a typed key past it is refused and the owner hears
+    /// MLN_TEXTOVERFLOW with the characters over (its TRUE types the key
+    /// again); Shift+Ins too; MLM_PASTE, MLM_IMPORT and MLM_UNDO past it
+    /// are refused with MLN_OVERFLOW (MLFETL_TEXTBYTES).
+    #[test]
+    fn mle_text_limit_overflows_tell_the_owner() {
+        let fx = fixture();
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "");
+        fx.click(mle, 5, 40);
+        fx.send(mle, MLM_SETTEXTLIMIT, 3, 0);
+        fx.type_text(mle, "abc");
+        fx.posted();
+        assert_eq!(fx.send(mle, WM_CHAR, KC_CHAR | KC_SCANCODE, b'd' as u32), 1, "the key is taken");
+        assert_eq!(fx.text(mle), "abc");
+        assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_TEXTOVERFLOW), 1)));
+        // The owner raised the limit and answered TRUE.
+        fx.send(mle, MLM_SETTEXTLIMIT, 4, 0);
+        fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'd' as u32), 1);
+        assert_eq!(fx.text(mle), "abcd");
+        // Shift+Ins pasting three characters past the limit.
+        fx.loader.shared.window_mgr.lock_or_recover().clipboard_text = "xyz".into();
+        fx.posted();
+        assert_eq!(fx.send(mle, WM_CHAR, KC_VIRTUALKEY | KC_SHIFT, VK_INSERT << WM_CHAR_VKEY_SHIFT), 1);
+        assert_eq!(fx.text(mle), "abcd");
+        assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_TEXTOVERFLOW), 3)));
+        // MLM_PASTE: refused, MLN_OVERFLOW with the bytes over.
+        mle_overflows(&fx, mle);
+        assert_eq!(fx.send(mle, MLM_PASTE, 0, 0), 0);
+        assert_eq!(fx.text(mle), "abcd");
+        assert_eq!(mle_overflows(&fx, mle), [[MLFETL_TEXTBYTES, 3, 0, 0]]);
+        // MLM_UNDO bringing back more than a lowered limit allows.
+        assert_eq!(fx.send(mle, MLM_DELETE, 0, 4), 4);
+        fx.send(mle, MLM_SETTEXTLIMIT, 2, 0);
+        mle_overflows(&fx, mle);
+        assert_eq!(fx.send(mle, MLM_UNDO, 0, 0), 0);
+        assert_eq!(fx.text(mle), "");
+        assert_eq!(mle_overflows(&fx, mle), [[MLFETL_TEXTBYTES, 2, 0, 0]]);
+        assert_eq!(fx.send(mle, MLM_QUERYUNDO, 0, 0), 1, "the undo step is kept");
+        // An entry field refuses a paste past its limit too.
+        let ef = fx.add(CLASS_ENTRYFIELD, 77, (10, 100, 100, 20), "ab");
+        fx.with(ef, |w| w.text_limit = 3);
+        assert_eq!(fx.send(ef, EM_PASTE, 0, 0), 0);
+        assert_eq!(fx.text(ef), "ab");
+    }
+
+    /// Messages taking an MLE's text past its format rectangle's limits
+    /// are refused and its owner told MLN_OVERFLOW with the cause and the
+    /// pels over: MLM_DELETE joining two lines (MLFEFR_TEXT), MLM_SETTABSTOP
+    /// (MLFEFR_TABSTOP), MLM_SETWRAP (MLFEFR_WORDWRAP), MLM_SETFONT
+    /// (MLFEFR_FONT), MLM_CUT (MLFEFR_TEXT).
+    #[test]
+    fn mle_messages_past_the_format_rectangle_are_refused() {
+        use super::super::pm_fontdlg::{fattrs_for, FontChoice, FATTRS_SIZE};
+        let fx = fixture();
+        let w = system_width("aaaa");
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "aaaa
+bbbb");
+        fx.with(mle, |win| win.mle.format_rect = Some((w, 0, MLFFMTRECT_LIMITHORZ)));
+        assert_eq!(fx.send(mle, MLM_DELETE, 4, 1), 0, "joining the lines is too wide");
+        assert_eq!(fx.text(mle), "aaaa
+bbbb");
+        assert_eq!(mle_overflows(&fx, mle), [[MLFEFR_TEXT, 0, (system_width("aaaabbbb") - w) as u32, 0]]);
+        assert_eq!(fx.send(mle, MLM_DELETE, 0, 1), 1, "a change that fits is made");
+        assert!(mle_overflows(&fx, mle).is_empty());
+        // A tab stop the tabbed line no longer fits at.
+        fx.with(mle, |win| { win.text = "a\tb".into(); win.mle.format_rect = Some((80, 0, MLFFMTRECT_LIMITHORZ)); });
+        assert_eq!(fx.send(mle, MLM_SETTABSTOP, 150, 0), 64, "refused: the old interval");
+        assert_eq!(mle_overflows(&fx, mle)[0][0], MLFEFR_TABSTOP);
+        // Word wrap that would take the text below a one-row rectangle.
+        fx.with(mle, |win| {
+            win.text = "aaaa bbbb cccc".into();
+            win.mle.format_rect = Some((w + 4, CONTROL_LINE_H, MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT));
+        });
+        assert_eq!(fx.send(mle, MLM_SETWRAP, 1, 0), 0);
+        assert_eq!(fx.with(mle, |win| win.style & MLS_WORDWRAP), 0, "word wrap stays off");
+        let [o] = mle_overflows(&fx, mle)[..] else { panic!("one notification") };
+        assert_eq!((o[0], o[3]), (MLFEFR_WORDWRAP, 2 * CONTROL_LINE_H as u32));
+        // A font whose rows no longer fit the rectangle's height.
+        fx.with(mle, |win| { win.text = "x\ny".into(); win.mle.format_rect = Some((180, 2 * CONTROL_LINE_H, MLFFMTRECT_LIMITVERT)); });
+        let choice = FontChoice { family: crate::gui::font::FontFamily::Serif, bold: false, italic: false,
+                                  emphasis: 0, points: 24 };
+        let buf = fx.loader.shared.mem_mgr.lock_or_recover().alloc(FATTRS_SIZE as u32).unwrap();
+        fx.loader.guest_write_bytes(buf, &fattrs_for(&choice, 437)).unwrap();
+        assert_eq!(fx.send(mle, MLM_SETFONT, buf, 0), 0);
+        assert!(fx.with(mle, |win| win.pres_params.get(super::super::pm_presparam::PP_FONTNAMESIZE).is_none()),
+                "the font is not set");
+        let [o] = mle_overflows(&fx, mle)[..] else { panic!("one notification") };
+        assert_eq!((o[0], o[2]), (MLFEFR_FONT, 0));
+        assert!(o[3] > 0, "{o:?}");
+        // MLM_CUT of a line end joining two lines past the width.
+        fx.with(mle, |win| { win.text = "aaaa
+bbbb".into(); win.mle.format_rect = Some((w, 0, MLFFMTRECT_LIMITHORZ)); });
+        fx.send(mle, MLM_SETSEL, 4, 5);
+        assert_eq!(fx.send(mle, MLM_CUT, 0, 0), 0);
+        assert_eq!(fx.text(mle), "aaaa
+bbbb");
+        assert_eq!(mle_overflows(&fx, mle)[0][0], MLFEFR_TEXT);
     }
 
     /// An MLE whose font is larger than the system font has rows as high
