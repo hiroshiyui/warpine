@@ -58,3 +58,11 @@ Three of the public calls this record left out are described by the TCP/IP Progr
 
 `soabort`, `getinetversion` and the `*_r` lookups are in the export lists but not in the reference, so they stay out.
 
+## Addendum (2026-12-09): IBM's capital export names
+
+The Apache Portable Runtime's OS/2 port ([`network_io/os2/os2calls.c`](https://apache.googlesource.com/apr/+/1.2.x/network_io/os2/os2calls.c), Apache-2.0) loads its socket calls from SO32DLL by name with `DosQueryProcAddr`: `SOCKET`, `SELECT`, `SOCK_ERRNO`, `WRITEV` …. So IBM's export names are in capitals, and `SELECT` is the OS/2-form select: APR declares it `int (*)(int *, int, int, int, long)`. Warpine's lookups compared names exactly against its own lower-case names, so every such lookup failed. Had they matched without regard to case, `SELECT` would have given the SDK's `fd_set` select (Warpine's own 100).
+
+- `DosQueryProcAddr` by name in SO32DLL and TCP32DLL finds an export by Warpine's own name first, then by an alias of IBM's (`SELECT` is ordinal 12, the OS/2-form select), then by its name in any case (`api_registry::find_by_module_and_name`). Other modules keep exact names.
+- Unverified: that TCP32DLL's names are in capitals too.
+- Test: `so32dll_exports_are_found_by_ibms_capital_names`; `socket_test` finds `SOCKET` and `SELECT` by name (61 checks).
+

@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **SO32DLL's calls by IBM's names** (ADR-0173 addendum): `DosQueryProcAddr` by name found only Warpine's lower-case names, so a program loading `SOCKET`, `SELECT`, `SOCK_ERRNO` … from SO32DLL, as the Apache Portable Runtime does, found nothing. Both are found now, and `SELECT` is the OS/2-form select (`os2_select`), not the SDK's `fd_set` one. `socket_test` (61 checks).
+
 - **`WinGetErrorInfo`'s message and `WinFreeErrorInfo`'s thread**: the first-level message was `PM error 0x1001`; it now has the PM Reference's form `xxxnnnns` (`WRP1001E`: Warpine's product identifier, the `PMERR_*` code, the severity letter; the SDK gains `MAKEERRORID`). `WinFreeErrorInfo` freed a block given to any thread; it now returns FALSE for another thread's block, as the reference says. `pm_winutil_test` (97 checks).
 
 ### Added

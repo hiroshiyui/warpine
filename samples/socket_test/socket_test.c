@@ -233,6 +233,17 @@ int main(void)
     RESOLVE_TCP(p_gethostbyname, 11);
     RESOLVE_TCP(p_getservbyname, 24);
 
+    /* 2b. By IBM's capital export names, as the Apache Portable Runtime
+     * finds them: SOCKET is socket, SELECT the OS/2-form select (os2_select,
+     * 12), not the fd_set one. */
+    {
+        PFN pf;
+        check("DosQueryProcAddr(\"SOCKET\") is socket",
+              DosQueryProcAddr(hSo, 0, "SOCKET", &pf) == 0 && pf == (PFN)p_socket);
+        check("DosQueryProcAddr(\"SELECT\") is the OS/2-form select",
+              DosQueryProcAddr(hSo, 0, "SELECT", &pf) == 0 && pf == (PFN)p_os2_select);
+    }
+
     /* 3. sock_init */
     check("sock_init()", p_sock_init() == 0);
 

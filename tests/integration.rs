@@ -1498,7 +1498,9 @@ fn test_sockets_over_loopback() {
                  "PASS  gethostbyname(localhost)", "PASS  getservbyname(http/tcp)",
                  "PASS  ... the next recv ends with SOCEINTR", "PASS  ... wakes it: -1 and SOCEINTR",
                  "PASS  removesocketfromlist()", "PASS  ... not twice",
-                 "59 passed, 0 failed"] {
+                 "PASS  DosQueryProcAddr(\"SOCKET\") is socket",
+                 "PASS  DosQueryProcAddr(\"SELECT\") is the OS/2-form select",
+                 "61 passed, 0 failed"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();

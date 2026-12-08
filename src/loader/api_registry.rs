@@ -80,10 +80,27 @@ pub fn find(ordinal: u32) -> Option<&'static ApiEntry> {
 /// takes), `None` if not found.
 pub fn find_by_module_and_name(module: &str, name: &str) -> Option<u32> {
     let base = module_base(module)?;
-    REGISTRY.iter()
-        .find(|e| e.module == module && e.name == name)
-        .map(|e| e.ordinal - base)
+    let found = |same: &dyn Fn(&str) -> bool| REGISTRY.iter()
+        .find(|e| e.module == module && same(e.name))
+        .map(|e| e.ordinal - base);
+    found(&|n| n == name)
+        .or_else(|| EXPORT_NAME_ALIASES.iter().find(|a| a.0 == module && a.1 == name).map(|a| a.2))
+        .or_else(|| CAPITAL_EXPORTS.contains(&module).then(|| found(&|n| n.eq_ignore_ascii_case(name))).flatten())
 }
+
+/// Modules whose exports IBM names in capitals, so a program finds them
+/// with `DosQueryProcAddr` by those names (the Apache Portable Runtime
+/// loads `SOCKET`, `SELECT`, `SOCK_ERRNO` … from SO32DLL by name). Warpine's
+/// own names for them are lower case (the SDK's link names), and both
+/// are found. TCP32DLL's capitals are unverified.
+const CAPITAL_EXPORTS: &[&str] = &["SO32DLL", "TCP32DLL"];
+
+/// IBM's export names that are not Warpine's name of the same call in
+/// another case: (module, name, ordinal). SO32DLL's `SELECT` is TCP/IP
+/// 4.0's OS/2-form select (an array of socket numbers, as APR declares it),
+/// Warpine's `os2_select` at 12; Warpine's lower-case `select` (100) is
+/// the count-and-array `fd_set` one of the SDK (ADR-0173).
+const EXPORT_NAME_ALIASES: &[(&str, &str, u32)] = &[("SO32DLL", "SELECT", 12)];
 
 /// Iterate all registered entries (for compatibility reports, tests, etc.).
 pub fn all() -> &'static [ApiEntry] {
@@ -1625,6 +1642,22 @@ pub fn compat_report() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// SO32DLL's exports by IBM's capital names (APR's lookups) and by
+    /// Warpine's own: SELECT is the OS/2-form select at 12, select the
+    /// SDK's at 100; other modules stay exact.
+    #[test]
+    fn so32dll_exports_are_found_by_ibms_capital_names() {
+        assert_eq!(find_by_module_and_name("SO32DLL", "SOCKET"), Some(16));
+        assert_eq!(find_by_module_and_name("SO32DLL", "socket"), Some(16));
+        assert_eq!(find_by_module_and_name("SO32DLL", "SOCK_ERRNO"), Some(20));
+        assert_eq!(find_by_module_and_name("SO32DLL", "SELECT"), Some(12));
+        assert_eq!(find_by_module_and_name("SO32DLL", "select"), Some(100));
+        assert_eq!(find_by_module_and_name("SO32DLL", "WRITEV"), Some(24));
+        assert_eq!(find_by_module_and_name("TCP32DLL", "INET_ADDR"), Some(5));
+        assert_eq!(find_by_module_and_name("DOSCALLS", "DOSEXIT"), None, "other modules: exact names");
+        assert_eq!(find_by_module_and_name("SO32DLL", "NOSUCHCALL"), None);
+    }
     use crate::loader::api_trace;
 
     // ── compat_report ────────────────────────────────────────────────────────
