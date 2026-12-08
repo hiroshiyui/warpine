@@ -4,8 +4,10 @@
  *
  * A standard frame whose client holds an MLE. File: New, Open..., Save,
  * Save as... (the standard file dialog), Exit, each asking to save
- * changed text first; Edit: Undo, Cut, Copy, Paste, Delete, Select all,
- * Find... and Find next (MLM_SEARCH); Options: Word wrap, Font... (the
+ * changed text first; Edit: Undo, Redo, Cut, Copy, Paste, Delete, Select all,
+ * Find... and Find next (MLM_SEARCH), Replace... (a dialog that stays
+ * open: Find next, Replace, and Replace all through MLFSEARCH_CHANGEALL,
+ * one change to undo); Options: Word wrap, Font... (the
  * standard font dialog, applied as PP_FONTNAMESIZE), Show toolbar; Help: General help,
  * Keys help, Help index and About, from TEXTEDIT.HLP beside the program
  * (ADR-0150; F1 too, through the help table).
@@ -54,6 +56,7 @@
 static HWND frame = NULLHANDLE, client = NULLHANDLE, mle = NULLHANDLE;
 static char file_name[CCHMAXPATH] = "";
 static char find_text[256] = "";
+static char replace_text[256] = "";
 static BOOL find_case = FALSE;
 
 /* The encodings of Options > Encoding (IDM_ENC_FIRST on): UCONV's names,
@@ -82,6 +85,7 @@ static const struct { USHORT id; const char *icon; const char *name; BOOL group;
     { IDM_COPY,  "edit-copy",     "Copy",  FALSE },
     { IDM_PASTE, "edit-paste",    "Paste", FALSE },
     { IDM_FIND,  "edit-find",     "Find",  TRUE },
+    { IDM_REPLACE, "edit-find-replace", "Replace", FALSE },
 };
 #define N_TOOLS ( sizeof( tools ) / sizeof( tools[0] ) )
 static HWND     tool_buttons[N_TOOLS];
@@ -553,23 +557,110 @@ static BOOL may_discard( void )
 /* ---- Find ---- */
 
 /* Look for the find text after the selection; select it when found. */
-static void find_next( void )
+/* MLM_SEARCH for find_text from `from` (MLE_SEARCHDATA's iptStart) with
+ * `flags` (the case flag added as chosen); the match's start in *at, -1
+ * for none. */
+static BOOL search( LONG from, ULONG flags, LONG *at )
 {
     MLE_SEARCHDATA sd;
-    LONG           from;
-    if( !*find_text ) return;
-    from = (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 );
+    BOOL           found;
     memset( &sd, 0, sizeof( sd ) );
     sd.cb = sizeof( sd );
     sd.pchFind = find_text;
     sd.cchFind = -1;
+    sd.pchReplace = replace_text;
+    sd.cchReplace = -1;
     sd.iptStart = from;
     sd.iptStop = -1;
-    if( !WinSendMsg( mle, MLM_SEARCH, MPFROMLONG( MLFSEARCH_SELECTMATCH | ( find_case ? MLFSEARCH_CASESENSITIVE : 0 ) ),
-                     MPFROMP( &sd ) ) ) {
-        message( "The text was not found.", MB_OK | MB_INFORMATION );
-    }
+    found = (BOOL)WinSendMsg( mle, MLM_SEARCH, MPFROMLONG( flags | ( find_case ? MLFSEARCH_CASESENSITIVE : 0 ) ),
+                              MPFROMP( &sd ) );
+    if( at ) *at = found ? sd.iptStart : -1;
+    return( found );
+}
+
+/* The next match after the selection selected; FALSE (and a message over
+ * `owner`) when there is none. */
+static BOOL select_next( HWND owner )
+{
+    if( !*find_text ) return( FALSE );
+    if( search( (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 ), MLFSEARCH_SELECTMATCH, NULL ) )
+        return( TRUE );
+    WinMessageBox( HWND_DESKTOP, owner, (PSZ)"The text was not found.", (PSZ)APP_TITLE, 0,
+                   MB_OK | MB_INFORMATION | MB_MOVEABLE );
+    return( FALSE );
+}
+
+static void find_next( void )
+{
+    select_next( frame );
     WinSetFocus( HWND_DESKTOP, mle );
+}
+
+/* Whether the selection is a match of find_text (case as chosen). */
+static BOOL selection_matches( void )
+{
+    char  sel[sizeof( find_text )];
+    LONG  a = (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MINSEL ), 0 );
+    LONG  b = (LONG)WinSendMsg( mle, MLM_QUERYSEL, MPFROMSHORT( MLFQS_MAXSEL ), 0 );
+    LONG  at;
+    if( !*find_text || b - a != (LONG)strlen( find_text ) || b - a >= (LONG)sizeof( sel ) ) return( FALSE );
+    /* A match found from the selection's start begins there. */
+    return( search( a, 0, &at ) && at == a && WinSendMsg( mle, MLM_QUERYSELTEXT, MPFROMP( sel ), 0 ) != 0 );
+}
+
+/* Replace: the selected match becomes replace_text, then the next match is
+ * selected. */
+static void replace_one( HWND owner )
+{
+    if( selection_matches() ) WinSendMsg( mle, MLM_INSERT, MPFROMP( replace_text ), 0 );
+    select_next( owner );
+}
+
+/* Replace all: every match from the start, through MLFSEARCH_CHANGEALL (one
+ * change, taken back by one Undo); how many, in a message over `owner`. */
+static void replace_all( HWND owner )
+{
+    char  text[64];
+    LONG  at = 0, n = 0, step = (LONG)strlen( find_text );
+    if( !*find_text ) return;
+    while( search( at, 0, &at ) ) {
+        n++;
+        at += step;
+    }
+    if( n > 0 ) search( 0, MLFSEARCH_CHANGEALL, NULL );
+    if( n == 0 ) strcpy( text, "The text was not found." );
+    else snprintf( text, sizeof( text ), "%ld replaced.", (long)n );
+    WinMessageBox( HWND_DESKTOP, owner, (PSZ)text, (PSZ)APP_TITLE, 0, MB_OK | MB_INFORMATION | MB_MOVEABLE );
+}
+
+/* The Replace dialog's fields into find_text, replace_text, find_case. */
+static void read_replace_fields( HWND hwnd )
+{
+    WinQueryDlgItemText( hwnd, IDD_REPL_FIND, sizeof( find_text ), find_text );
+    WinQueryDlgItemText( hwnd, IDD_REPL_WITH, sizeof( replace_text ), replace_text );
+    find_case = (BOOL)WinSendDlgItemMsg( hwnd, IDD_REPL_CASE, BM_QUERYCHECK, 0, 0 );
+}
+
+static MRESULT EXPENTRY ReplaceDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
+{
+    switch( msg ) {
+    case WM_INITDLG:
+        WinSetDlgItemText( hwnd, IDD_REPL_FIND, find_text );
+        WinSetDlgItemText( hwnd, IDD_REPL_WITH, replace_text );
+        WinSendDlgItemMsg( hwnd, IDD_REPL_CASE, BM_SETCHECK, MPFROMSHORT( find_case ), 0 );
+        WinSetFocus( HWND_DESKTOP, WinWindowFromID( hwnd, IDD_REPL_FIND ) );
+        return( (MRESULT)TRUE );
+    case WM_COMMAND:
+        switch( SHORT1FROMMP( mp1 ) ) {
+        case IDD_REPL_NEXT: read_replace_fields( hwnd ); select_next( hwnd ); return( 0 );
+        case IDD_REPL_ONE:  read_replace_fields( hwnd ); replace_one( hwnd ); return( 0 );
+        case IDD_REPL_ALL:  read_replace_fields( hwnd ); replace_all( hwnd ); return( 0 );
+        }
+        read_replace_fields( hwnd );
+        WinDismissDlg( hwnd, SHORT1FROMMP( mp1 ) );
+        return( 0 );
+    }
+    return( WinDefDlgProc( hwnd, msg, mp1, mp2 ) );
 }
 
 static MRESULT EXPENTRY FindDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
@@ -667,6 +758,10 @@ static void command( USHORT id )
         if( WinDlgBox( HWND_DESKTOP, frame, FindDlgProc, NULLHANDLE, ID_FIND, NULL ) == DID_OK ) find_next();
         break;
     case IDM_FINDNEXT: find_next(); break;
+    case IDM_REPLACE:
+        WinDlgBox( HWND_DESKTOP, frame, ReplaceDlgProc, NULLHANDLE, ID_REPLACE, NULL );
+        WinSetFocus( HWND_DESKTOP, mle );
+        break;
     case IDM_WRAP:   toggle_wrap(); break;
     case IDM_FONT:   choose_font(); break;
     case IDM_TOOLBAR: toggle_toolbar(); break;

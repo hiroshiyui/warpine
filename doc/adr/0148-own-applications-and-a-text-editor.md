@@ -99,3 +99,13 @@ The project's owner asked for a toolbar with the common commands of a plain text
 - **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` types, undoes, redoes and saves from the toolbar, then undoes before a save. The `textedit_help` golden shows the toolbar, and the README's screenshot is retaken.
 - **Warpine's own (unverified):** the strip's look and size, the buttons' order and groups, the icons chosen, one level of Redo. Undo with more than one level is a separate decision (an MLE extension, its own ADR).
 
+## Addendum (2026-12-09): Replace
+
+The project's owner asked for search and replace. Find (Ctrl+F) and Find next (F3) were there already. Edit > Replace (Ctrl+H, and a toolbar button after Find with Breeze's `edit-find-replace`) opens a dialog that stays open while the user works: Find what, Replace with, Match case, and the buttons Find next, Replace, Replace all and Close. The texts and the case setting are shared with Find.
+
+- **Find next** selects the next match after the selection (`MLM_SEARCH` with `MLFSEARCH_SELECTMATCH`).
+- **Replace** replaces the selection with `MLM_INSERT` when the selection is a match, then selects the next one.
+- **Replace all** counts the matches from the start, then replaces them all with `MLFSEARCH_CHANGEALL` (the PM Reference's `MLE_SEARCHDATA` `pchReplace`), and reports how many in a message. The MLE makes that one change, so one Undo takes it all back.
+- **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` runs Replace all in any case, undoes it, and runs Find next and Replace with Match case.
+- **Warpine's own (unverified):** the dialog's layout and its staying open; Replace all from the start of the text (not from the cursor); the count message.
+

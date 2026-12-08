@@ -16,7 +16,7 @@ means the text has changed since it was last saved.
 :ul compact.
 :li.:link reftype=hd res=10.Opening and saving files:elink.
 :li.:link reftype=hd res=11.Editing text:elink.
-:li.:link reftype=hd res=12.Finding text:elink.
+:li.:link reftype=hd res=12.Finding and replacing text:elink.
 :li.:link reftype=hd res=13.Word wrap, fonts and encodings:elink.
 :li.:link reftype=hd res=2.Keys:elink.
 :eul.
@@ -46,6 +46,8 @@ means the text has changed since it was last saved.
 :dd.Find text.
 :dt.F3
 :dd.Find the same text again.
+:dt.Ctrl+H
+:dd.Replace text.
 :dt.Ctrl+Home
 :dd.Go to the start of the text.
 :dt.Ctrl+End
@@ -73,17 +75,28 @@ selected text. :hp2.Undo:ehp2. takes back the last change, and
 :p.The toolbar below the menu bar has buttons for the commands used most:
 :hp2.New:ehp2., :hp2.Open:ehp2. and :hp2.Save:ehp2.; :hp2.Undo:ehp2. and
 :hp2.Redo:ehp2.; :hp2.Cut:ehp2., :hp2.Copy:ehp2. and :hp2.Paste:ehp2.;
-and :hp2.Find:ehp2.. A button that cannot be used at the moment is
+:hp2.Find:ehp2. and :hp2.Replace:ehp2.. A button that cannot be used at the moment is
 greyed. Clicking a button leaves the cursor in the text.
 :p.Scroll through a long text with the scroll bars or the mouse wheel;
 the cursor stays where it was until you click or type.
-:h1 res=12 name=FINDING.Finding text
+:h1 res=12 name=FINDING.Finding and replacing text
 :i1.finding text
 :p.Choose :hp2.Find:ehp2. from the :hp2.Edit:ehp2. menu, type the text
 to look for and select :hp2.Find:ehp2.. Text Editor selects the next
 place it appears after the cursor. Check :hp2.Match case:ehp2. to find
 only text with the same capitals.
 :p.:hp2.Find next:ehp2. (F3) looks for the same text again.
+:p.:hp2.Replace:ehp2. (Ctrl+H) opens a window that stays open while you
+work. Type the text to look for and the text to put in its place:
+:ul compact.
+:li.:hp2.Find next:ehp2. selects the next place the text appears.
+:li.:hp2.Replace:ehp2. replaces the selected text and selects the next
+place.
+:li.:hp2.Replace all:ehp2. replaces it everywhere in the text and tells
+how many places were replaced. :hp2.Undo:ehp2. takes all of them back
+at once.
+:eul.
+:p.:hp2.Match case:ehp2. works here as it does for :hp2.Find:ehp2..
 :h1 res=13 name=OPTIONS.Word wrap, fonts and encodings
 :i1.word wrap
 :i1.fonts

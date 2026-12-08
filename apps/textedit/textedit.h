@@ -2,6 +2,7 @@
 /* textedit.h - Text Editor's resource ids (ADR-0148) */
 #define ID_MAIN        1
 #define ID_FIND        2
+#define ID_REPLACE     3
 
 #define IDM_FILE       100
 #define IDM_NEW        101
@@ -25,6 +26,7 @@
 #define IDM_FIND       207
 #define IDM_FINDNEXT   208
 #define IDM_REDO       209
+#define IDM_REPLACE    210
 
 #define IDM_OPTIONS    300
 #define IDM_WRAP       301
@@ -62,3 +64,13 @@
 #define IDD_FIND_TEXT  20
 #define IDD_FIND_CASE  21
 #define IDD_FIND_LABEL 22
+
+/* The Replace dialog. */
+#define IDD_REPL_FIND       30
+#define IDD_REPL_WITH       31
+#define IDD_REPL_CASE       32
+#define IDD_REPL_FIND_LABEL 33
+#define IDD_REPL_WITH_LABEL 34
+#define IDD_REPL_NEXT       35
+#define IDD_REPL_ONE        36
+#define IDD_REPL_ALL        37

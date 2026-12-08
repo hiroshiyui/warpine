@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Replace in the Text Editor** (ADR-0148 addendum): Edit > Replace (Ctrl+H, and a toolbar button) opens a dialog that stays open, with Find next, Replace (the selected match, then the next is selected) and Replace all (every match, through the MLE's `MLFSEARCH_CHANGEALL`, one change for Undo, with a count), and Match case shared with Find. The help panel "Finding and replacing text" and the README's screenshot follow.
+
 - **The Text Editor's toolbar** (ADR-0148 addendum): New, Open, Save, Undo, Redo, Cut, Copy, Paste and Find as picture push buttons with the icon library's icons, below the menu bar; they leave the focus in the text and are greyed when they cannot act. Edit > Redo (Ctrl+Y) takes back an Undo (one level, the MLE's). Options > Show toolbar hides it, remembered in the user profile. The help panels describe both; the README's screenshot is retaken.
 
 - **Picture push buttons** (PM Reference): `BS_ICON`, `BS_MINIICON` and `BS_BITMAP` push buttons show the icon or bit map in `BTNCDATA.hImage` (from `WinCreateWindow`'s control data or a dialog item's) in place of their text, above it with `BS_TEXT`; a disabled one's picture is stippled. `BS_NOBORDER` draws a push button without its border. The SDK gains the styles and `BTNCDATA`. `pm_picbutton_test` (7 checks and a golden picture).

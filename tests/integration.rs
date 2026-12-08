@@ -4083,6 +4083,23 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text D\n1800 click 168 362\n2100 click 133 362\n\
                                       2500 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: the D undone before the save");
+        // Edit > Replace (Ctrl+H, ADR-0148 addendum): Replace all (Alt+A)
+        // changes every match, any case ("Cat" too), then reports how many
+        // (Enter closes the message); one Undo takes all of it back.
+        std::fs::write(drive_c.join("REPL.TXT"), b"cat cat dog Cat").unwrap();
+        let replace_all = "1200 key ctrl+h\n1600 text cat\n1800 key tab\n2000 text bird\n2300 key alt+a\n\
+                           2900 key enter\n3200 key esc\n";
+        run_with(&["C:\\REPL.TXT"], &format!("{replace_all}3600 key ctrl+s\n4000 key alt+f4\n20000 quit\n"));
+        assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"bird bird dog bird", "{compiler}: replaced all");
+        std::fs::write(drive_c.join("REPL.TXT"), b"cat cat dog Cat").unwrap();
+        run_with(&["C:\\REPL.TXT"], &format!("{replace_all}3600 key ctrl+z\n3900 key ctrl+s\n4300 key alt+f4\n20000 quit\n"));
+        assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"cat cat dog Cat", "{compiler}: one Undo");
+        // Find next (Enter) selects the first match, Replace (Alt+R)
+        // changes it and selects the next; Match case (Alt+M) keeps "A".
+        std::fs::write(drive_c.join("REPL.TXT"), b"a A b a").unwrap();
+        run_with(&["C:\\REPL.TXT"], "1200 key ctrl+h\n1600 text a\n1800 key tab\n2000 text x\n2200 key alt+m\n\
+                                      2500 key enter\n2900 key alt+r\n3300 key esc\n3700 key ctrl+s\n4100 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("REPL.TXT")).unwrap(), b"x A b a", "{compiler}: replaced one, case kept");
         assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
                 "{compiler}: saved through the prompt");
         // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8

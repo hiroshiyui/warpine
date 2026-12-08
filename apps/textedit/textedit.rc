@@ -28,6 +28,7 @@ BEGIN
         MENUITEM SEPARATOR
         MENUITEM "~Find...\tCtrl+F", IDM_FIND
         MENUITEM "Find ~next\tF3", IDM_FINDNEXT
+        MENUITEM "R~eplace...\tCtrl+H", IDM_REPLACE
     END
     SUBMENU "~Options", IDM_OPTIONS
     BEGIN
@@ -68,6 +69,7 @@ BEGIN
     HELPSUBITEM IDM_SAVEAS, PANEL_FILES
     HELPSUBITEM IDM_FIND, PANEL_FINDING
     HELPSUBITEM IDM_FINDNEXT, PANEL_FINDING
+    HELPSUBITEM IDM_REPLACE, PANEL_FINDING
     HELPSUBITEM IDM_WRAP, PANEL_OPTIONS
     HELPSUBITEM IDM_FONT, PANEL_OPTIONS
     HELPSUBITEM IDM_TOOLBAR, PANEL_OPTIONS
@@ -87,6 +89,7 @@ BEGIN
     "y", IDM_REDO, CONTROL
     "a", IDM_SELECTALL, CONTROL
     "f", IDM_FIND, CONTROL
+    "h", IDM_REPLACE, CONTROL
     VK_F3, IDM_FINDNEXT, VIRTUALKEY
 END
 
@@ -101,3 +104,22 @@ BEGIN
         PUSHBUTTON    "Cancel",          DID_CANCEL,   64,  6,  50, 14, WS_TABSTOP
     END
 END
+
+/* Edit > Replace: stays open; Find next, Replace and Replace all act on
+ * the text behind it. */
+DLGTEMPLATE ID_REPLACE
+BEGIN
+    DIALOG "Replace", ID_REPLACE, 40, 40, 236, 92, WS_VISIBLE, FCF_TITLEBAR | FCF_SYSMENU
+    BEGIN
+        LTEXT         "Find ~what:",    IDD_REPL_FIND_LABEL, 8, 64, 60, 10
+        ENTRYFIELD    "",               IDD_REPL_FIND,      70, 64, 156, 10, ES_MARGIN | WS_TABSTOP
+        LTEXT         "Replace w~ith:", IDD_REPL_WITH_LABEL, 8, 48, 60, 10
+        ENTRYFIELD    "",               IDD_REPL_WITH,      70, 48, 156, 10, ES_MARGIN | WS_TABSTOP
+        AUTOCHECKBOX  "~Match case",    IDD_REPL_CASE,       8, 30, 100, 10, WS_TABSTOP
+        DEFPUSHBUTTON "~Find next",     IDD_REPL_NEXT,       8,  6,  50, 14, WS_TABSTOP
+        PUSHBUTTON    "~Replace",       IDD_REPL_ONE,       62,  6,  50, 14, WS_TABSTOP
+        PUSHBUTTON    "Replace ~all",   IDD_REPL_ALL,      116,  6,  58, 14, WS_TABSTOP
+        PUSHBUTTON    "Close",          DID_CANCEL,        178,  6,  50, 14, WS_TABSTOP
+    END
+END
+
