@@ -959,6 +959,10 @@ impl Loader {
         mp1: u32,
         mp2: u32,
     ) -> ApiResult {
+        // Drop help asked over a built-in window (pm_drag.rs).
+        if msg == pm_drag::DM_DROPHELP {
+            return self.builtin_drop_help(hwnd, mp1);
+        }
         // A window of DrgAcceptDroppedFiles: its file drops (pm_drag.rs).
         if matches!(msg, pm_drag::DM_DRAGOVER | pm_drag::DM_DROP) {
             let tid = interrupt::current_vcpu().unwrap_or(0);

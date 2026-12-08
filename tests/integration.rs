@@ -8019,10 +8019,14 @@ const DRAG_STEPS: &str = "\
     1800 rdrag 322 319 130 520\n\
     2400 rdrag 154 367 239 367\n";
 
+/// A fourth drag within the client's left half, F1 pressed during it
+/// (`dragkey`, which does not wait for the drag to end): it
+/// ends without a drop and the client is posted DM_DROPHELP with the
+/// DRAGINFO, which it reads after the source freed it.
 #[test]
 fn gui_pm_drag_test_drags_and_drops() {
-    let steps = format!("{DRAG_STEPS}3200 key alt+f4\n5500 quit\n");
-    assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 41, &steps);
+    let steps = format!("{DRAG_STEPS}3200 rdrag 152 467 182 467 2000\n3800 dragkey f1\n6000 key alt+f4\n8500 quit\n");
+    assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 45, &steps);
 }
 
 /// pm_drag_test's picture: the dark source half of the client with the

@@ -134,6 +134,7 @@ extern "C" {
 #define CN_DRAGLEAVE                  0x0066
 #define CN_DRAGOVER                   0x0067
 #define CN_DROP                       0x0068
+#define CN_DROPHELP                   0x0069
 #define CN_ENTER                      0x006A
 #define CN_INITDRAG                   0x006B
 #define CN_EMPHASIS                   0x006C
@@ -325,6 +326,7 @@ extern "C" {
 #define VN_DRAGLEAVE          0x007A
 #define VN_DRAGOVER           0x007B
 #define VN_DROP               0x007C
+#define VN_DROPHELP           0x007D
 #define VN_INITDRAG           0x007E
 #define VN_SETFOCUS           0x007F
 #define VN_KILLFOCUS          0x0080

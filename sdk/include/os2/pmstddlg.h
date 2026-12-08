@@ -118,6 +118,7 @@ typedef LHANDLE HSTR, *PHSTR;
 
 #define DM_RENDERCOMPLETE  0x0328
 #define DM_RENDER          0x0329
+#define DM_DROPHELP        0x032C
 #define DM_DRAGLEAVE       0x032D
 #define DM_DRAGOVER        0x032E
 #define DM_DROP            0x032F

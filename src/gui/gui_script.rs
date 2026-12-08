@@ -67,6 +67,9 @@
 //!   `key ctrl+shift+tab`. A character that needs Shift on a US keyboard
 //!   (`key A`, `key ?`) implies `shift+`. Modifier keys are pressed before
 //!   and released after the key, as on a real keyboard.
+//! * `dragkey [MOD+]...NAME` — the same, at its own time even inside a
+//!   drag (whose events otherwise run to completion first): Esc or F1
+//!   pressed while a button is held.
 //! * `text STRING` — type the rest of the line, one character every
 //!   [`TEXT_CHAR_MS`]. An ASCII character is the US-layout keystroke that
 //!   produces it plus the text-input event carrying the character; any other
@@ -260,6 +263,8 @@ pub enum Action {
     /// as a file manager drops it.
     Drop { x: i32, y: i32, path: PathBuf },
     Key { key: Key, mods: Mods },
+    /// A key pressed at its own time, inside a drag too (`dragkey NAME`).
+    DragKey { key: Key, mods: Mods },
     Text(String),
     /// `dump PATH` (`false`), or `pdump PATH` (`true`: the pointer drawn in).
     Dump(PathBuf, bool),
@@ -419,7 +424,7 @@ impl Action {
             Action::Drop { x, y, path } => {
                 out.push((at, Input::Drop { x: *x, y: *y, path: path.to_string_lossy().into_owned() }));
             }
-            &Action::Key { key, mods } => push_keystroke(&mut out, at, key, mods, None),
+            &Action::Key { key, mods } | &Action::DragKey { key, mods } => push_keystroke(&mut out, at, key, mods, None),
             Action::Text(text) => {
                 for (i, c) in text.chars().enumerate() {
                     let t = at + i as u64 * TEXT_CHAR_MS;
@@ -534,14 +539,14 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                     _ => return Err(err("drop needs X Y and a host file path")),
                 }
             }
-            "key" => {
+            "key" | "dragkey" => {
                 if args.is_empty() || args.contains(char::is_whitespace) {
                     return Err(err("key needs one key name"));
                 }
                 let (key, mods) = parse_key_spec(args).ok_or_else(|| err(
                     "unknown key (expected [shift+|ctrl+|alt+]NAME, NAME a key name such as \
                      enter, esc, left, f1 or one printable ASCII character)"))?;
-                Action::Key { key, mods }
+                if name == "key" { Action::Key { key, mods } } else { Action::DragKey { key, mods } }
             }
             // The text and the path are the rest of the line, so they may
             // contain spaces.
@@ -553,7 +558,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "quit" if args.is_empty() => Action::Quit,
             "quit" => return Err(err("unexpected extra arguments")),
             _ => return Err(err(
-                "unknown action (expected click, MOD+click, rclick, dblclick, drag, key, text, dump or quit)")),
+                "unknown action (expected click, MOD+click, rclick, dblclick, drag, key, dragkey, text, dump or quit)")),
         };
         steps.push(Step { at_ms, action });
     }
@@ -581,7 +586,7 @@ impl GuiScript {
         // everything else in order.
         let mut busy_until = 0;
         for step in steps {
-            if matches!(step.action, Action::Dump(..)) {
+            if matches!(step.action, Action::Dump(..) | Action::DragKey { .. }) {
                 pending.extend(step.action.expand(step.at_ms));
                 continue;
             }
@@ -759,6 +764,23 @@ mod tests {
         assert_eq!(script.next_due(), None, "exhausted");
     }
 
+    /// A `key` waits for a drag before it to end; a `dragkey` comes at its
+    /// own time, among the drag's moves.
+    #[test]
+    fn a_dragkey_lands_inside_a_drag() {
+        let times = |text: &str| -> (u64, u64) {
+            let mut s = GuiScript::new(parse(text).unwrap());
+            let events: Vec<(u64, Input)> = s.pending.drain(..).collect();
+            let up = events.iter().find(|e| matches!(e.1, Input::MouseUp { .. })).unwrap().0;
+            let key = events.iter().find(|e| matches!(e.1, Input::KeyDown { .. })).unwrap().0;
+            (key, up)
+        };
+        let (key, up) = times("0 rdrag 0 0 100 0 1000\n200 key f1\n");
+        assert!(key >= up, "key after the release: {key} {up}");
+        let (key, up) = times("0 rdrag 0 0 100 0 1000\n200 dragkey f1\n");
+        assert!(key < up, "dragkey inside the drag: {key} {up}");
+    }
+
     #[test]
     fn rdrag_holds_the_right_button() {
         let steps = parse("100 rdrag 10 20 50 60\n").unwrap();
@@ -830,7 +852,7 @@ mod tests {
         assert!(parse("1 drag 1 2").unwrap_err().contains("drag needs X1 Y1 X2 Y2"));
         assert!(parse("1 rclick 1").unwrap_err().contains("rclick needs X and Y"));
         assert!(parse("1 text").unwrap_err().contains("text needs a string"));
-        assert!(parse("1 fly").unwrap_err().contains("rclick, dblclick, drag, key, text"));
+        assert!(parse("1 fly").unwrap_err().contains("rclick, dblclick, drag, key, dragkey, text"));
         assert!(parse("1 super+click 1 2").unwrap_err().contains("unknown modifier"));
     }
 

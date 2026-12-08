@@ -84,6 +84,8 @@ pub const CN_DRAGAFTER: u32 = 101;
 pub const CN_DRAGLEAVE: u32 = 102;
 pub const CN_DRAGOVER: u32 = 103;
 pub const CN_DROP: u32 = 104;
+/// Drop help asked over the container (mp2 → a `CNRDRAGINFO`).
+pub const CN_DROPHELP: u32 = 105;
 pub const CN_ENTER: u32 = 106;
 pub const CN_INITDRAG: u32 = 107;
 pub const CN_EMPHASIS: u32 = 108;

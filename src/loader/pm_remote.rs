@@ -80,7 +80,7 @@ use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_hook::{CallChain, CallStep, ChainEnd, ChainThen, CHAIN_BLOCK_BYTES};
 use super::pm_minmax::{minmax_swp, WinRect, SWP_STRUCT_SIZE};
-use super::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER, DOR_NEVERDROP};
+use super::pm_drag::{DM_DRAGLEAVE, DM_DRAGOVER, DM_DROPHELP, DOR_NEVERDROP};
 use super::pm_error::window_word_in_range;
 use super::pm_types::{handle_in_slot, WindowManager};
 use super::pm_win::bound_window_geometry;
@@ -924,6 +924,12 @@ impl Loader {
             }
             WinCall::SetPos { behind, x, y, cx, cy, fl } => {
                 return self.set_pos_for_other(id, hwnd, behind, x, y, cx, cy, fl);
+            }
+            // Drop help: posted once the source's drag ended (pm_drag.rs).
+            WinCall::Drag { msg: DM_DROPHELP, pdinfo, .. } => {
+                if !self.accept_draginfo(pdinfo) { return Some(WinReply::Value(0)); }
+                let posted = self.shared.window_mgr.lock_or_recover().post_msg(hwnd, DM_DROPHELP, pdinfo, 0);
+                return Some(if posted { WinReply::Value(0) } else { WinReply::Failed });
             }
             WinCall::Drag { msg, pdinfo, x, y } => {
                 // The target reads the DRAGINFO the source gave it.

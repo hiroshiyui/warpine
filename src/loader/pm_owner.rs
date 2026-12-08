@@ -120,6 +120,10 @@ pub enum OwnerCallKind {
     /// `WM_CONTROL(MLN_OVERFLOW)` with an `MLEOVERFLOW` (`pm_mle.rs`): a
     /// message's change was refused for overflowing the MLE's limits.
     MleOverflow { block: [u32; 4] },
+    /// `WM_CONTROL(code)` (`CN_DROPHELP` / `VN_DROPHELP`) with a
+    /// `CNRDRAGINFO` / `VSDRAGINFO` (`pm_drag.rs`); the `DRAGINFO` is let
+    /// go of afterwards.
+    DropHelp { code: u32, block: [u32; 2] },
     /// `WM_CONTROL(code)` from a container with a plain mp2 (a record:
     /// `CN_EXPANDTREE`, `CN_COLLAPSETREE`).
     ContainerValue { code: u16, mp2: u32 },
@@ -396,6 +400,10 @@ impl Loader {
                 mp1: (u32::from(code) << 16) | (id & 0xFFFF), mp2: 0,
                 block: block.to_vec(), hps: 0,
             },
+            OwnerCallKind::DropHelp { code, block } => OwnerSetup::Call {
+                wnd_proc, owner, msg: WM_CONTROL, mp1: (code << 16) | (id & 0xFFFF), mp2: 0,
+                block: block.to_vec(), hps: 0,
+            },
             OwnerCallKind::MleOverflow { block } => OwnerSetup::Call {
                 wnd_proc, owner, msg: WM_CONTROL,
                 mp1: (MLN_OVERFLOW << 16) | (id & 0xFFFF), mp2: 0,
@@ -658,6 +666,7 @@ impl Loader {
             OwnerCallKind::ContainerDrawItem { .. } => {}
             OwnerCallKind::ContainerBackground => self.container_background_done(call.control, result != 0),
             OwnerCallKind::CircSliderBackground => self.circslider_background_answered(call.control, result),
+            OwnerCallKind::DropHelp { block, .. } => self.drop_help_default(block[0]),
             OwnerCallKind::UserButton | OwnerCallKind::DrawMenuItem { .. } | OwnerCallKind::MeasureMenuItem { .. }
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::ShowPopup

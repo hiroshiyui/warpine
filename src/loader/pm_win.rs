@@ -2428,6 +2428,12 @@ impl super::Loader {
     pub(crate) fn def_window_proc(&self, vcpu_id: u32, hwnd: u32, msg: u32, mp1: u32, mp2: u32) -> ApiResult {
         // A DDEINIT from another program nobody takes up (pm_dde.rs).
         self.dde_default(msg, mp2);
+        // DM_DROPHELP: the DRAGINFO's string handles deleted and the
+        // DRAGINFO freed, 0 (the PM Reference's default processing).
+        if msg == super::pm_drag::DM_DROPHELP {
+            self.drop_help_default(mp1);
+            return ApiResult::Normal(0);
+        }
         // A window of DrgAcceptDroppedFiles leaving its drops to the
         // default procedure: Warpine takes them (pm_drag.rs).
         if matches!(msg, super::pm_drag::DM_DRAGOVER | super::pm_drag::DM_DROP)

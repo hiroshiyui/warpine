@@ -91,7 +91,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.
   - [ ] Lazy drag: `DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`.
   - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
-  - [ ] `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`.
   - [ ] `WM_BEGINDRAG` from the keyboard.
   - [ ] Host drop positions on real displays.
 - [ ] **MLE**

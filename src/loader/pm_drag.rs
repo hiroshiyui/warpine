@@ -44,6 +44,11 @@
 //!   window under the pointer as a [`SentKind::HostDrop`]: `DM_DRAGOVER`,
 //!   then `DM_DROP` when it answers `DOR_DROP`, else `DM_DRAGLEAVE`. Only
 //!   files inside the process's drives are named; others are left out.
+//! - **Drop help**: F1 during a drag ends it as Esc does (`DM_DRAGLEAVE`,
+//!   NULLHANDLE) and posts the window under the pointer `DM_DROPHELP`
+//!   afterwards ([`Loader::post_drop_help`]); a container or value set
+//!   tells its owner `CN_DROPHELP` / `VN_DROPHELP`; the `DRAGINFO` is held
+//!   for both the source and the target ([`DragTable`]'s `help_holds`).
 //! - **The operation**: Ctrl, Shift and Ctrl+Shift held during a drag make
 //!   `usOperation` `DO_COPY`, `DO_MOVE` and `DO_LINK` (the CUA keys;
 //!   [`operation_for`]), and a change of them sends `DM_DRAGOVER` again.
@@ -111,6 +116,9 @@ pub const FILE_OPS: u16 = DO_COPYABLE | DO_MOVEABLE;
 /// Most host drops waiting for their window's thread (Warpine's bound).
 pub const MAX_HOST_DROPS: usize = 8;
 
+/// F1 during a drag: help for dropping there, posted to the target as the
+/// drag is cancelled (mp1 the `DRAGINFO`).
+pub const DM_DROPHELP: u32 = 0x032c;
 pub const DM_DROP: u32 = 0x032f;
 pub const DM_DRAGOVER: u32 = 0x032e;
 pub const DM_DRAGLEAVE: u32 = 0x032d;
@@ -375,6 +383,13 @@ pub struct DragTable {
     /// directory.
     pub host_drops: HashMap<u32, Vec<(String, bool)>>,
     next_drop: u32,
+    /// F1 was pressed over this window (of program `pid`, 0 this one):
+    /// once the drag ends it is posted `DM_DROPHELP`.
+    help: Option<(u32, u32)>,
+    /// `DRAGINFO`s posted with `DM_DROPHELP` to a window of this program:
+    /// the first of the source and the target to free one only lets go of
+    /// it, the second frees it.
+    help_holds: std::collections::HashSet<u32>,
 }
 
 /// `usOperation` for the modifier keys held: Ctrl copies, Shift moves,
@@ -420,6 +435,8 @@ pub struct DragFeed {
     pub moved: bool,
     pub released: Option<u8>,
     pub cancelled: bool,
+    /// F1: the drag ends and its target is asked for drop help.
+    pub help: bool,
     /// `usOperation` for the keys held at the last move or release (0: not
     /// known yet), so input that came before `DrgDrag` looked keeps the
     /// keys it came with.
@@ -505,6 +522,17 @@ impl DragChannel {
         true
     }
 
+    /// F1: the running drag ends without a drop, and the window under the
+    /// pointer is posted `DM_DROPHELP` (the PM Reference). Kept while
+    /// armed, as a release is: `DrgDrag` may start after it.
+    pub fn help(&self) -> bool {
+        let mut f = self.feed.lock_or_recover();
+        if !f.active && f.armed.is_none() { return false; }
+        f.help = true;
+        self.cond.notify_all();
+        true
+    }
+
     /// `WM_BEGINDRAG` was posted at `pos` for a press of `button`.
     pub fn arm(&self, button: u8, pos: (i32, i32)) {
         let mut f = self.feed.lock_or_recover();
@@ -519,6 +547,7 @@ enum FeedStep {
     Move((i32, i32)),
     Release(u8),
     Cancel,
+    Help,
     /// The call should stop (thread killed, signal).
     Interrupted,
     /// Another program sent the dragging thread a message.
@@ -785,6 +814,8 @@ impl Loader {
     /// string handles (if it still has it: the target may have freed it).
     pub(super) fn discard_draginfo(&self, pdinfo: u32) {
         let Some(n) = self.info_items(pdinfo) else { return };
+        // Posted with DM_DROPHELP: the window it went to frees it.
+        if self.shared.window_mgr.lock_or_recover().drag.help_holds.remove(&pdinfo) { return; }
         let mut handles = Vec::new();
         for i in 0..n {
             let item = pdinfo.wrapping_add(DRAGINFO_SIZE).wrapping_add(i.wrapping_mul(DRAGITEM_SIZE));
@@ -876,6 +907,64 @@ impl Loader {
         r
     }
 
+    /// Post `DM_DROPHELP` (mp1 `pdinfo`) to window `hwnd` of program `pid`
+    /// (0: this one) after the drag it was asked in ended. In this program
+    /// the `DRAGINFO` is then held for the target too
+    /// ([`DragTable::help_holds`]); another program is given it and posts
+    /// the message itself (`pm_remote.rs`).
+    fn post_drop_help(&self, hwnd: u32, pid: u32, pdinfo: u32) {
+        if pid == 0 {
+            let mut wm = self.shared.window_mgr.lock_or_recover();
+            if wm.post_msg(hwnd, DM_DROPHELP, pdinfo, 0) {
+                wm.drag.help_holds.insert(pdinfo);
+            }
+        } else if let Some(link) = self.shared.desktop_link.get() {
+            let _ = self.give_drag_block(pdinfo, pid);
+            let _ = link.call(hwnd, WinCall::Drag { msg: DM_DROPHELP, pdinfo, x: 0, y: 0 });
+        }
+    }
+
+    /// A built-in window was posted `DM_DROPHELP` (mp1 `pdinfo`): a
+    /// container tells its owner `CN_DROPHELP` with a `CNRDRAGINFO`, a
+    /// value set `VN_DROPHELP` with a `VSDRAGINFO` (the record or item at
+    /// the drop point, the `DRAGINFO`'s `xDrop` / `yDrop`); after that, and
+    /// for other windows at once, the default processing
+    /// ([`Self::drop_help_default`]). Returns 0.
+    pub(super) fn builtin_drop_help(&self, hwnd: u32, pdinfo: u32) -> ApiResult {
+        let x = i32::from(self.guest_read::<i16>(pdinfo.wrapping_add(DI_X_DROP)).unwrap_or(0));
+        let y = i32::from(self.guest_read::<i16>(pdinfo.wrapping_add(DI_Y_DROP)).unwrap_or(0));
+        let (class, local) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let local = wm.window_under(x, y).filter(|w| w.0 == hwnd).map_or((0, 0), |w| (w.1, w.2));
+            (wm.get_window(hwnd).map(|w| w.class_name.clone()).unwrap_or_default(), local)
+        };
+        let ask = if class == super::pm_valueset::CLASS_VALUESET {
+            Some((VN_DROPHELP, self.valueset_drop_item(hwnd, local)))
+        } else if class == super::pm_container::CLASS_CONTAINER {
+            Some((super::pm_container::CN_DROPHELP, self.container_record_at(hwnd, local)))
+        } else {
+            None
+        };
+        let queued = ask.is_some_and(|(code, item)| {
+            self.shared.window_mgr.lock_or_recover().queue_owner_call(super::pm_owner::OwnerCall {
+                control: hwnd, kind: super::pm_owner::OwnerCallKind::DropHelp { code, block: [pdinfo, item] },
+            })
+        });
+        if !queued {
+            self.drop_help_default(pdinfo);
+        }
+        ApiResult::Normal(0)
+    }
+
+    /// `DM_DROPHELP`'s default processing (`WinDefWindowProc`): the
+    /// `DRAGINFO`'s string handles deleted and the `DRAGINFO` freed
+    /// (`DrgDeleteDraginfoStrHandles`, `DrgFreeDraginfo`); held for the
+    /// source too, it is only let go of.
+    pub(super) fn drop_help_default(&self, pdinfo: u32) {
+        if self.shared.window_mgr.lock_or_recover().drag.in_drag(pdinfo) { return; }
+        self.discard_draginfo(pdinfo);
+    }
+
     /// `DrgFreeDraginfo(pdinfo)`. Within the process that is dragging it,
     /// before `DrgDrag` returns, it fails with `PMERR_SOURCE_SAME_AS_TARGET`
     /// (the source frees it afterwards). A `DRAGINFO` in the session's
@@ -884,6 +973,8 @@ impl Loader {
         let freed = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             if wm.drag.in_drag(pdinfo) { drop(wm); return self.pm_fail(vcpu, PMERR_SOURCE_SAME_AS_TARGET); }
+            // Posted with DM_DROPHELP: the other of source and target frees it.
+            if wm.drag.help_holds.remove(&pdinfo) { drop(wm); return self.drag_ok(vcpu, true, PMERR_INVALID_PARAMETERS); }
             wm.drag.infos.remove(&pdinfo).is_some()
         };
         if freed { self.drag_block_free(pdinfo); }
@@ -1401,6 +1492,7 @@ impl Loader {
         let mut f = ch.feed.lock_or_recover();
         loop {
             if f.cancelled { f.cancelled = false; return FeedStep::Cancel; }
+            if f.help { f.help = false; return FeedStep::Help; }
             if f.moved { f.moved = false; return FeedStep::Move(f.pos); }
             if let Some(b) = f.released.take() {
                 if b == button { return FeedStep::Release(b); }
@@ -1524,16 +1616,19 @@ impl Loader {
 
     /// End the drag: no session, input routed again, the pointer back.
     fn drag_end(&self, result: u32) -> ApiResult {
-        let session = {
+        let (session, help) = {
             let mut wm = self.shared.window_mgr.lock_or_recover();
             wm.drag.run = DragRun::default();
             wm.drag.image = None;
             wm.drag.cnr_pending = None;
-            wm.drag.session.take()
+            (wm.drag.session.take(), wm.drag.help.take())
         };
         if let Some(s) = session { self.set_container_target(s.target, None); }
         *self.shared.drag_channel.feed.lock_or_recover() = DragFeed::default();
         self.drag_feedback(true, 0);
+        if let (Some(s), Some((hwnd, pid))) = (session, help) {
+            self.post_drop_help(hwnd, pid, s.pdinfo);
+        }
         // DrgDragFiles lets its DRAGINFO go and says whether it dropped.
         if let Some(s) = session.filter(|s| s.files) {
             self.discard_draginfo(s.pdinfo);
@@ -1603,6 +1698,19 @@ impl Loader {
                     return self.drag_leave_and_end(s);
                 }
                 FeedStep::Cancel => return self.drag_leave_and_end(s),
+                FeedStep::Help => {
+                    // F1 before the first DM_DRAGOVER: the window under the
+                    // pointer all the same.
+                    let (hwnd, pid) = if s.target != 0 { (s.target, s.target_pid) } else {
+                        let pos = self.shared.drag_channel.feed.lock_or_recover().pos;
+                        let (h, _, p) = self.drag_target_at(pos);
+                        (h, p)
+                    };
+                    if hwnd != 0 {
+                        self.shared.window_mgr.lock_or_recover().drag.help = Some((hwnd, pid));
+                    }
+                    return self.drag_leave_and_end(s);
+                }
                 FeedStep::Interrupted => return self.drag_end(0),
                 FeedStep::Sent(m) => return self.run_sent(s.tid, m, super::pm_remote::AfterSent::Drag),
             }
@@ -2227,6 +2335,57 @@ mod tests {
         leave.returned(0, false);
         assert_eq!(l.finish_chain(&leave), ChainEnd::Return(0));
         assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
+    }
+
+    /// F1 during a drag: it ends without a drop (DM_DRAGLEAVE, NULLHANDLE)
+    /// and the window under the pointer is posted DM_DROPHELP with the
+    /// DRAGINFO, which stays until both the source and the target let go of
+    /// it; a container posted it tells its owner CN_DROPHELP.
+    #[test]
+    fn f1_ends_the_drag_and_posts_drop_help_to_the_target() {
+        use super::super::pm_container::CN_DROPHELP;
+        let l = Loader::new_mock();
+        let (frame, client, cnr) = desk(&l);
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        assert!(!l.shared.drag_channel.help(), "no drag armed or running");
+        l.shared.drag_channel.arm(DRAG_BUTTON, (ox + 150, oy + 50));
+        let asked = std::cell::Cell::new(false);
+        let (calls, target) = run(&l, l.drg_drag(0, frame, pd, 0, 0, VK_ENDDRAG), &|c| {
+            if c[1] == DM_DRAGOVER && !asked.replace(true) {
+                assert!(l.shared.drag_channel.help());
+            }
+            DOR_DROP
+        });
+        assert_eq!(target, 0, "no drop");
+        let msgs: Vec<u32> = calls.iter().map(|c| c[1]).collect();
+        assert_eq!(msgs, [DM_DRAGOVER, DM_DRAGLEAVE]);
+        let posted: Vec<(u32, u32, u32)> = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let hmq = wm.get_window(client).unwrap().hmq;
+            wm.get_mq(hmq).unwrap().lock_or_recover().messages.iter().map(|m| (m.hwnd, m.msg, m.mp1)).collect()
+        };
+        assert!(posted.contains(&(client, DM_DROPHELP, pd)), "{posted:?}");
+        // The source frees it first: only let go of; the target's default
+        // processing frees it.
+        assert_eq!(ok(l.drg_free_draginfo(0, pd)), 1);
+        assert_eq!(ok(l.drg_access_draginfo(0, pd)), 1, "still the target's");
+        assert_eq!(ok(l.def_window_proc(0, client, DM_DROPHELP, pd, 0)), 0);
+        assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0, "freed");
+        // Posted to a container: its owner hears CN_DROPHELP with a
+        // CNRDRAGINFO (no record under the point); the DRAGINFO goes after.
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        l.guest_write::<i16>(pd.wrapping_add(DI_X_DROP), (ox + 20) as i16).unwrap();
+        l.guest_write::<i16>(pd.wrapping_add(DI_Y_DROP), (oy + 20) as i16).unwrap();
+        l.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        assert_eq!(ok(l.dispatch_builtin_control(cnr, DM_DROPHELP, pd, 0)), 0);
+        let calls = l.shared.window_mgr.lock_or_recover().owner_calls.clone();
+        let [call] = calls[..] else { panic!("{calls:?}") };
+        assert_eq!(call.kind, super::super::pm_owner::OwnerCallKind::DropHelp { code: CN_DROPHELP, block: [pd, 0] });
+        let super::super::pm_owner::OwnerSetup::Call { msg, mp1, .. } = l.owner_call_setup(&call) else { panic!() };
+        assert_eq!((msg, mp1), (WM_CONTROL, (CN_DROPHELP << 16) | 5));
+        l.owner_call_finish(&call, 0, 0, &[]);
+        assert_eq!(ok(l.drg_access_draginfo(0, pd)), 0, "freed after the owner's answer");
     }
 
     #[test]

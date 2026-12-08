@@ -581,6 +581,8 @@ pub const VN_ENTER:     u32 = 121;
 pub const VN_DRAGLEAVE: u32 = 122;
 pub const VN_DRAGOVER:  u32 = 123;
 pub const VN_DROP:      u32 = 124;
+/// Drop help asked over the value set (mp2 → a `VSDRAGINFO`).
+pub const VN_DROPHELP:  u32 = 125;
 pub const VN_INITDRAG:  u32 = 126;
 pub const VN_SETFOCUS:  u32 = 127;
 pub const VN_KILLFOCUS: u32 = 128;

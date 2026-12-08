@@ -2535,6 +2535,9 @@ impl SdlRenderer {
             // the keyboard too.
             // Esc ends a running drag without a drop (pm_drag.rs).
             Event::KeyDown { keycode: Some(Keycode::Escape), .. } if shared.drag_channel.cancel() => {}
+            // F1 ends it too and asks the window under the pointer for
+            // drop help (DM_DROPHELP).
+            Event::KeyDown { keycode: Some(Keycode::F1), .. } if shared.drag_channel.help() => {}
             // Ctrl+Esc with the VIO window hidden, or nothing here active:
             // its window list, which can bring the window back.
             Event::KeyDown { keycode: Some(Keycode::Escape), keymod, .. }
