@@ -8204,7 +8204,8 @@ fn gui_pm_ctlpp_test_colours_a_slider_and_a_value_set() {
 
 /// pm_chrome_font_test: a title bar's and a menu bar's PP_FONTNAMESIZE
 /// (the menu's items laid out in its font) and a WinPopupMenu menu in its
-/// own PP_MENUBACKGROUNDCOLOR, counted in a screen dump while it is open.
+/// own PP_MENUBACKGROUNDCOLOR (counted in a screen dump while it is open)
+/// and PP_FONTNAMESIZE.
 #[test]
 fn gui_pm_chrome_font_test_fonts_the_bars_and_colours_a_popup() {
     let sample = "samples/pm_chrome_font_test/pm_chrome_font_test.exe";
@@ -8214,7 +8215,7 @@ fn gui_pm_chrome_font_test_fonts_the_bars_and_colours_a_popup() {
     let script = dir.path().join("session.script");
     std::fs::write(&script, format!("2000 dump {}\n2200 quit\n", dump.display())).unwrap();
     let out = run_gui_script(sample, &script, true);
-    assert!(!out.contains("FAIL") && out.contains("pm_chrome_font_test: done 6/6"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_chrome_font_test: done 7/7"), "{out}");
     let desktop = parse_ppm(&std::fs::read(&dump).expect("the screen dump"));
     let green = (0..desktop.1).flat_map(|y| (0..desktop.0).map(move |x| (x, y)))
         .filter(|&(x, y)| gui_pixel(&desktop, x, y) == 0x00C000).count();

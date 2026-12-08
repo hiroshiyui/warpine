@@ -46,6 +46,9 @@ pub struct PopupRequest {
     pub menu: u32,
     /// The menu's top-level items.
     pub items: Vec<crate::loader::pm_types::MenuItem>,
+    /// The face its items are drawn in: the menu's `PP_FONTNAMESIZE`
+    /// (inherited, `WindowManager::menu_face`) in its owner's codepage.
+    pub face: crate::gui::font::FontSpec,
     /// Where it opens: desktop point, bottom-left origin (PM coordinates).
     pub x: i32,
     pub y: i32,

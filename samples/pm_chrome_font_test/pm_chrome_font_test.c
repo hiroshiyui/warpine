@@ -3,7 +3,7 @@
  * colours of a pop-up menu, from presentation parameters: PP_FONTNAMESIZE
  * on the frame (its title bar inherits it) and on its menu, whose items
  * are then laid out in that font (MM_QUERYITEMRECT); then a WinPopupMenu
- * menu with its own PP_MENUBACKGROUNDCOLOR. Prints one ok / FAIL line per
+ * menu with its own PP_MENUBACKGROUNDCOLOR and PP_FONTNAMESIZE. Prints one ok / FAIL line per
  * check, then "pm_chrome_font_test: done <passed>/<total>"; the
  * integration test dumps the screen while the pop-up is open and counts
  * its green pels. */
@@ -102,10 +102,12 @@ int main( void )
 
     popup = WinCreateMenu( client, NULL );
     add_item( popup, ID_POP1, "Green" );
-    add_item( popup, ID_POP2, "Pop-up" );
+    add_item( popup, ID_POP2, "Pop-up menu" );
     rgb = POPUP_GREEN;
     check( "PP_MENUBACKGROUNDCOLOR on the pop-up",
            WinSetPresParam( popup, PP_MENUBACKGROUNDCOLOR, sizeof( rgb ), &rgb ) );
+    check( "PP_FONTNAMESIZE on the pop-up",
+           WinSetPresParam( popup, PP_FONTNAMESIZE, strlen( menu_font ) + 1, menu_font ) );
     check( "WinPopupMenu", WinPopupMenu( client, client, popup, 40, 120, ID_POP1,
                                          PU_HCONSTRAIN | PU_VCONSTRAIN | PU_MOUSEBUTTON1 | PU_KEYBOARD ) );
 

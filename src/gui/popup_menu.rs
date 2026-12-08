@@ -231,8 +231,7 @@ impl Level {
 /// menu of very many or very long items must not make it gigabytes large.
 /// What lies beyond the desktop would not show anyway (the menu is moved
 /// onto it); a menu that fits keeps its natural size.
-fn menu_size(items: &[PopupItem], desktop: (i32, i32)) -> (i32, i32) {
-    let spec = FontSpec::SYSTEM;
+fn menu_size(items: &[PopupItem], desktop: (i32, i32), spec: FontSpec) -> (i32, i32) {
     let text_w = items.iter().filter(|i| !i.separator)
         .map(|i| font::text_width(&menu_label(&i.text), spec)).max().unwrap_or(0);
     let accel_w = items.iter().map(|i| font::text_width(&i.accel, spec)).max().unwrap_or(0);
@@ -265,6 +264,9 @@ pub struct PopupMenu {
     pixels: Vec<u32>,
     stale: bool,
     colors: MenuColors,
+    /// The face the items are measured and drawn in (the menu's
+    /// `PP_FONTNAMESIZE`, fitted to a row; the system font by default).
+    face: FontSpec,
 }
 
 impl PopupMenu {
@@ -273,13 +275,20 @@ impl PopupMenu {
     /// `select_first` (opened from the keyboard) the first item that can be
     /// chosen is highlighted.
     pub fn new(items: Vec<PopupItem>, x: i32, y: i32, desktop: (i32, i32), select_first: bool) -> PopupMenu {
-        let (w, h) = menu_size(&items, desktop);
+        Self::with_face(items, x, y, desktop, select_first, FontSpec::SYSTEM)
+    }
+
+    /// [`PopupMenu::new`] with its items in `face` (at most a row high).
+    pub fn with_face(items: Vec<PopupItem>, x: i32, y: i32, desktop: (i32, i32), select_first: bool,
+                     face: FontSpec) -> PopupMenu {
+        let face = FontSpec { px: face.px.min(POPUP_ITEM_H as u16), ..face };
+        let (w, h) = menu_size(&items, desktop, face);
         let x = x.min(desktop.0 - w).max(0);
         let y = y.min(desktop.1 - h).max(0);
         let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
         let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0 };
         PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true,
-                    colors: MenuColors::default() }
+                    colors: MenuColors::default(), face }
     }
 
     /// Draw the menu in `colors` from now on (redrawn when they changed).
@@ -388,7 +397,7 @@ impl PopupMenu {
         let parent = &self.levels[level];
         let items = parent.items[index].submenu.clone();
         if items.is_empty() || level >= POPUP_MAX_CASCADES { return; }
-        let (w, h) = menu_size(&items, self.desktop);
+        let (w, h) = menu_size(&items, self.desktop, self.face);
         let mut x = parent.rect.x1;
         if x + w > self.desktop.0 { x = parent.rect.x0 - w; }
         let x = x.min(self.desktop.0 - w).max(0);
@@ -539,14 +548,16 @@ impl PopupMenu {
         let (bw, bh) = (bounds.width() as usize, bounds.height() as usize);
         let mut px = vec![MENU_EDGE_COLOR; bw * bh];
         for level in &self.levels {
-            render_level(&mut px, bw, bh, level, (level.rect.x0 - bounds.x0, level.rect.y0 - bounds.y0), &self.colors);
+            render_level(&mut px, bw, bh, level, (level.rect.x0 - bounds.x0, level.rect.y0 - bounds.y0), &self.colors,
+                         self.face);
         }
         self.pixels = px;
     }
 }
 
 /// Draw `level` into `px` (`bw` × `bh`) with its top-left corner at `at`.
-fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i32), colors: &MenuColors) {
+fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i32), colors: &MenuColors,
+                spec: FontSpec) {
     let (ox, oy) = at;
     let (w, h) = (level.rect.width(), level.rect.height());
     let fill = |px: &mut [u32], r: Rect, c: u32| {
@@ -555,7 +566,6 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
     };
     fill(px, Rect::new(0, 0, w, h), MENU_EDGE_COLOR);
     fill(px, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), colors.bg);
-    let spec = FontSpec::SYSTEM;
     let ascent = font::metrics(spec).ascent;
     // A running top (not `item_top` per item, quadratic in the items), and
     // nothing drawn below the level's bottom edge: a menu clipped to the
@@ -624,6 +634,18 @@ pub(super) fn draw_check(px: &mut [u32], w: usize, x: i32, y: i32, color: u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A menu in a face: sized to its items in it (a wider face, a wider
+    /// menu), the face no higher than a row, the rows as they were.
+    #[test]
+    fn a_menu_in_a_face_is_sized_in_it() {
+        let mono = FontSpec::from_facename("Courier", false, false, 40);
+        let sys = PopupMenu::new(items(), 10, 10, (800, 600), false);
+        let m = PopupMenu::with_face(items(), 10, 10, (800, 600), false, mono);
+        assert_eq!(m.face.px, POPUP_ITEM_H as u16, "fitted to a row");
+        assert_ne!(m.rect().width(), sys.rect().width());
+        assert_eq!(m.rect().height(), sys.rect().height(), "the rows keep their height");
+    }
 
     fn items() -> Vec<PopupItem> {
         vec![

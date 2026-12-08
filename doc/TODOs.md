@@ -146,7 +146,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] `WM_SETFOCUS` sent, not posted.
   - [ ] Dialogs under a client placed frame-relative.
 - [ ] **Presentation parameters**
-  - [ ] Title and menu bars growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' heights); pop-up menus' fonts.
+  - [ ] Title and menu bars, and pop-up menus' rows, growing with a larger `PP_FONTNAMESIZE` (their fonts are fitted to the bars' and rows' heights).
   - [ ] A circular slider's `PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR` and disabled light / dark borders: the PM Guide's table names them but not which part of the dial they edge.
   - [ ] `WM_PRESPARAMCHANGED` sent (not posted) to other threads' windows.
   - [ ] Row heights following `PP_FONTNAMESIZE` in containers.

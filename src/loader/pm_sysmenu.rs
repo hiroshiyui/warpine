@@ -107,8 +107,10 @@ impl Loader {
         let Some((items, default)) = wm.popup_items(hwnd_menu) else { return ApiResult::Normal(0) };
         let item = (fs & (PU_POSITIONONITEM | PU_SELECTITEM) != 0).then_some(id_item & 0xFFFF);
         if wm.gui_tx.is_none() { return ApiResult::Normal(0); }
+        let cjk = wm.queue_codepage(owner).map_or(crate::gui::font::CjkRegion::Auto, crate::gui::font::CjkRegion::from_codepage);
+        let face = crate::gui::font::FontSpec { cjk, ..wm.menu_face(hwnd_menu) };
         let request = PopupRequest {
-            owner, menu: hwnd_menu, items, x: ox + x as i32, y: oy + y as i32,
+            owner, menu: hwnd_menu, items, face, x: ox + x as i32, y: oy + y as i32,
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
             buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0,
         };

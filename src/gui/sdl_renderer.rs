@@ -1471,14 +1471,15 @@ impl SdlRenderer {
         let items = menu_popup_items(&req.items, req.default);
         let mut styles = HashMap::new();
         collect_styles(&req.items, &mut styles);
+        let face = req.face;
         // The menu's height, then where its top goes (screen rows from the top).
-        let probe = PopupMenu::new(items.clone(), 0, 0, (dw, dh), false);
+        let probe = PopupMenu::with_face(items.clone(), 0, 0, (dw, dh), false, face);
         let screen_y = dh - 1 - req.y;
         let top = match req.item.filter(|_| req.position_on_item).and_then(|id| probe.item_middle(id)) {
             Some(middle) => screen_y - middle,
             None => screen_y + 1 - probe.rect().height(),
         };
-        let mut menu = PopupMenu::new(items, req.x, top, (dw, dh), false);
+        let mut menu = PopupMenu::with_face(items, req.x, top, (dw, dh), false, face);
         if let Some(id) = req.item {
             menu.highlight(id);
         }
