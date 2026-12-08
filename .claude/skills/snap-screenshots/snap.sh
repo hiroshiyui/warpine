@@ -17,6 +17,8 @@
 #
 # Environment: WARPINE_BIN overrides the binary (default target/debug/warpine).
 #   SNAP_ARGS     arguments for the program (e.g. "dragview").
+#   SNAP_DRIVE_C  a host folder whose files are copied onto drive C first
+#                 (e.g. a text file the program opens as C:\\UDHR.TXT).
 #   SNAP_ANIMATE  "START END EVERY" (milliseconds): an animated image instead
 #                 of a still one — a frame every EVERY ms from START to END,
 #                 each with the pointer drawn in (the script's `pdump`), all
@@ -72,6 +74,10 @@ fi
 # ($XDG_RUNTIME_DIR) live in the work directory, never the user's own: some
 # samples create files on drive C.
 mkdir -m 700 "$work/home"
+if [ -n "${SNAP_DRIVE_C:-}" ]; then
+    mkdir -p "$work/home/warpine/drive_c"
+    cp -r "$SNAP_DRIVE_C"/. "$work/home/warpine/drive_c/"
+fi
 XDG_DATA_HOME="$work/home" XDG_RUNTIME_DIR="$work/home" \
 SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy RUST_LOG=error WARPINE_COUNTRY=1 WARPINE_CODEPAGE=437 \
 WARPINE_GUI_SCRIPT="$work/session.script" \

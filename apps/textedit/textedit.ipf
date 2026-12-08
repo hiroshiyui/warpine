@@ -31,7 +31,9 @@ means the text has changed since it was last saved.
 :dt.Ctrl+S
 :dd.Save the text.
 :dt.Ctrl+Z
-:dd.Undo the last change; again to redo it.
+:dd.Undo the last change.
+:dt.Ctrl+Y
+:dd.Redo the change Undo took back.
 :dt.Shift+Del
 :dd.Cut the selected text to the clipboard.
 :dt.Ctrl+Ins
@@ -66,7 +68,13 @@ saved; choose one to open it again.
 :p.Type to add text where the cursor is. Select text with the mouse, or
 hold Shift while you move the cursor, and type to replace it.
 :p.The :hp2.Edit:ehp2. menu cuts, copies, pastes and deletes the
-selected text, and :hp2.Undo:ehp2. takes back the last change.
+selected text. :hp2.Undo:ehp2. takes back the last change, and
+:hp2.Redo:ehp2. puts it back again; Text Editor keeps one change.
+:p.The toolbar below the menu bar has buttons for the commands used most:
+:hp2.New:ehp2., :hp2.Open:ehp2. and :hp2.Save:ehp2.; :hp2.Undo:ehp2. and
+:hp2.Redo:ehp2.; :hp2.Cut:ehp2., :hp2.Copy:ehp2. and :hp2.Paste:ehp2.;
+and :hp2.Find:ehp2.. A button that cannot be used at the moment is
+greyed. Clicking a button leaves the cursor in the text.
 :p.Scroll through a long text with the scroll bars or the mouse wheel;
 the cursor stays where it was until you click or type.
 :h1 res=12 name=FINDING.Finding text
@@ -83,9 +91,11 @@ only text with the same capitals.
 :p.With :hp2.Word wrap:ehp2. on, long lines are shown on as many rows as
 they need, broken between words. The file itself is not changed.
 :p.:hp2.Font:ehp2. chooses the font the text is shown in.
+:p.:hp2.Show toolbar:ehp2. shows or hides the toolbar.
 :p.:hp2.Encoding:ehp2. chooses how files are read and written:
 in the system's code page, as they are, or in UTF-8, IBM-850 or
 Windows-1252, converted to and from the system's code page. Characters
 the system's code page does not have are replaced. Text Editor
-remembers the encoding and the recent files.
+remembers the encoding, the recent files and whether the toolbar is
+shown.
 :euserdoc.

@@ -78,3 +78,24 @@ Each is checked by an Open Watcom sample. This step is a commit of its own, befo
 - **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` chooses UTF-8, edits a UTF-8 file, reopens it from the recent files and saves it in codepage 437.
 - **Warpine's own (unverified):** the four entries, the profile keys, the encodings offered.
 
+## Addendum (2026-12-09): the toolbar, and Redo
+
+The project's owner asked for a toolbar with the common commands of a plain text editor, at least New, Open, Save, Undo and Redo.
+
+- **The toolbar** is a strip 30 pels high along the top of the client, with the MLE below it. It holds a row of push buttons with pictures, 26 × 26 pels (ADR-0164's icons through `WrpLoadIcon`, as `BTNCDATA.hImage`), in groups:
+  - New, Open, Save (`document-new`, `document-open`, `document-save`);
+  - Undo, Redo (`edit-undo`, `edit-redo`);
+  - Cut, Copy, Paste (`edit-cut`, `edit-copy`, `edit-paste`);
+  - Find (`edit-find`).
+- **The buttons** are `BS_PUSHBUTTON | BS_MINIICON | BS_NOPOINTERFOCUS`: plain PM controls, so a click leaves the focus in the text. Each button's ID is its menu item's command, so `WM_COMMAND` reaches the same code, and F1 on a button finds the item's help panel. The client paints the strip in `SYSCLR_BUTTONMIDDLE`, with a `SYSCLR_BUTTONDARK` line below it.
+- **Show toolbar** (Options) hides or shows the toolbar, kept in the user profile (key `Toolbar`).
+- **Redo** (Edit, Ctrl+Y) takes back an Undo. The MLE keeps one change, and a second `MLM_UNDO` redoes it, so the editor tracks whether the last `MLM_UNDO` took a change back:
+  - Undo is enabled while there is a change to take back, Redo while one was taken back;
+  - a change the user makes ends Redo;
+  - the menu items and the buttons are greyed alike;
+  - Ctrl+Z no longer redoes; Ctrl+Y does.
+  
+  The MLE's `MLN_CHANGE` from the editor's own `MLM_UNDO` can come after the call returns. A `WM_USER + 1` posted after it marks the end of the editor's own change.
+- **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` types, undoes, redoes and saves from the toolbar, then undoes before a save. The `textedit_help` golden shows the toolbar, and the README's screenshot is retaken.
+- **Warpine's own (unverified):** the strip's look and size, the buttons' order and groups, the icons chosen, one level of Redo. Undo with more than one level is a separate decision (an MLE extension, its own ADR).
+

@@ -57,7 +57,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Notifications' actions and closing for packages: `org.warpine.Shell`'s `Notify` has no actions and returns nothing; it needs a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only (`wrpsvc.idl`, an addendum first). Programs have them through `WrpShowHostNotificationEx`.
 - [ ] **The icon library in use** (ADR-0164)
   - [ ] 24-, 48- and 64-pel renders when HiDPI (ADR-0159) needs them.
-  - [ ] Menu and toolbar pictures, if Warpine's applications get toolbars.
+  - [ ] Menu pictures (owner-drawn menu items) for Warpine's applications; the Text Editor's toolbar uses the library (ADR-0148 addendum).
 - [ ] **`.WAP` packages, what is left** (ADR-0165, all eight steps built; the addenda say what each step left)
   - [ ] The `serial` and `printer` grants, once Warpine has serial ports and printers (`sound` is enforced).
   - [ ] Drags from a package to other programs: the target must read a copy the package can no longer change (today a package's drags count as no drop over other programs' windows, and its messages reach none of them but DDE's).

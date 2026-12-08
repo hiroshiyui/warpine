@@ -6,7 +6,7 @@
  * Save as... (the standard file dialog), Exit, each asking to save
  * changed text first; Edit: Undo, Cut, Copy, Paste, Delete, Select all,
  * Find... and Find next (MLM_SEARCH); Options: Word wrap, Font... (the
- * standard font dialog, applied as PP_FONTNAMESIZE); Help: General help,
+ * standard font dialog, applied as PP_FONTNAMESIZE), Show toolbar; Help: General help,
  * Keys help, Help index and About, from TEXTEDIT.HLP beside the program
  * (ADR-0150; F1 too, through the help table).
  *
@@ -18,6 +18,12 @@
  * UniUconvToUcs / UniUconvFromUcs. The File menu lists the last files
  * opened or saved. Both are kept in the user profile (application
  * "TextEditor"). A file named on the command line is opened at start.
+ *
+ * The toolbar (ADR-0148 addendum) above the text: picture push buttons
+ * (BS_MINIICON, BS_NOPOINTERFOCUS, so the text keeps the focus) with
+ * icons from Warpine's icon library, each sending its menu item's command.
+ * Redo takes back an Undo: the MLE keeps one level, a second MLM_UNDO
+ * redoes, so Undo and Redo are greyed by turns.
  */
 #define INCL_WIN
 #define INCL_DOS
@@ -41,6 +47,7 @@
 #define PRF_APP      "TextEditor"
 #define PRF_RECENT   "Recent"
 #define PRF_ENCODING "Encoding"
+#define PRF_TOOLBAR  "Toolbar"
 /* A UTF-8 character of the Basic Multilingual Plane takes 3 bytes. */
 #define MAX_BYTES_PER_CHAR 3
 
@@ -57,6 +64,36 @@ static ULONG encoding = 0;
 
 static char recent[RECENT_MAX][CCHMAXPATH];
 static int  n_recent = 0;
+
+/* ---- The toolbar's buttons: commands, icons (Breeze names, ADR-0164),
+ * names, and a wider gap before each group ---- */
+#define TOOLBAR_H      30
+#define TOOL_SIZE      26
+#define TOOL_GAP       2
+#define TOOL_GROUP_GAP 10
+#define TOOL_ICON_SIZE 16
+static const struct { USHORT id; const char *icon; const char *name; BOOL group; } tools[] = {
+    { IDM_NEW,   "document-new",  "New",   FALSE },
+    { IDM_OPEN,  "document-open", "Open",  FALSE },
+    { IDM_SAVE,  "document-save", "Save",  FALSE },
+    { IDM_UNDO,  "edit-undo",     "Undo",  TRUE },
+    { IDM_REDO,  "edit-redo",     "Redo",  FALSE },
+    { IDM_CUT,   "edit-cut",      "Cut",   TRUE },
+    { IDM_COPY,  "edit-copy",     "Copy",  FALSE },
+    { IDM_PASTE, "edit-paste",    "Paste", FALSE },
+    { IDM_FIND,  "edit-find",     "Find",  TRUE },
+};
+#define N_TOOLS ( sizeof( tools ) / sizeof( tools[0] ) )
+static HWND     tool_buttons[N_TOOLS];
+static HPOINTER tool_icons[N_TOOLS];
+static BOOL     toolbar_shown = TRUE;
+
+/* Undo and Redo: the last MLM_UNDO took a change back (another would redo
+ * it); `undoing` from our own MLM_UNDO until WM_UNDONE, posted after it,
+ * comes: its MLN_CHANGE may come after the call returns, but before that. */
+#define WM_UNDONE ( WM_USER + 1 )
+static BOOL undone = FALSE;
+static BOOL undoing = FALSE;
 
 /* ---- Small helpers ---- */
 
@@ -79,6 +116,87 @@ static void update_title( void )
 static void message( const char *text, ULONG style )
 {
     WinMessageBox( HWND_DESKTOP, frame, (PSZ)text, (PSZ)APP_TITLE, 0, style | MB_MOVEABLE );
+}
+
+/* ---- Undo, Redo and the toolbar ---- */
+
+static HWND tool_button( USHORT id )
+{
+    size_t i;
+    for( i = 0; i < N_TOOLS; i++ ) if( tools[i].id == id ) return( tool_buttons[i] );
+    return( NULLHANDLE );
+}
+
+/* Undo and Redo enabled as they can act, in the menu and the toolbar. */
+static void update_undo( void )
+{
+    HWND menu = WinWindowFromID( frame, FID_MENU );
+    BOOL can = (BOOL)WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 );
+    WinEnableMenuItem( menu, IDM_UNDO, can && !undone );
+    WinEnableMenuItem( menu, IDM_REDO, can && undone );
+    if( tool_button( IDM_UNDO ) ) WinEnableWindow( tool_button( IDM_UNDO ), can && !undone );
+    if( tool_button( IDM_REDO ) ) WinEnableWindow( tool_button( IDM_REDO ), can && undone );
+}
+
+/* MLM_UNDO for Undo (`redo` FALSE) or Redo, when it applies. */
+static void undo( BOOL redo )
+{
+    if( !(BOOL)WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 ) || undone != redo ) return;
+    undoing = TRUE;
+    WinSendMsg( mle, MLM_UNDO, 0, 0 );
+    undone = !redo;
+    WinPostMsg( client, WM_UNDONE, 0, 0 );
+    update_undo();
+}
+
+/* A new text (New, Open): nothing to undo. */
+static void reset_undo( void )
+{
+    WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
+    undone = FALSE;
+    update_undo();
+}
+
+/* The toolbar's buttons, each with its mini-icon as BTNCDATA.hImage. */
+static void create_toolbar( void )
+{
+    size_t   i;
+    BTNCDATA bc;
+    for( i = 0; i < N_TOOLS; i++ ) {
+        tool_icons[i] = WrpLoadIcon( (PCSZ)tools[i].icon, TOOL_ICON_SIZE );
+        memset( &bc, 0, sizeof( bc ) );
+        bc.cb = sizeof( bc );
+        bc.hImage = tool_icons[i];
+        tool_buttons[i] = WinCreateWindow( client, WC_BUTTON, (PSZ)tools[i].name,
+                                           BS_PUSHBUTTON | BS_MINIICON | BS_NOPOINTERFOCUS,
+                                           0, 0, TOOL_SIZE, TOOL_SIZE, client, HWND_TOP, tools[i].id, &bc, NULL );
+    }
+}
+
+/* The text below the toolbar (the whole client without it), the buttons
+ * in a row along its top. */
+static void layout( LONG cx, LONG cy )
+{
+    size_t i;
+    LONG   x = TOOL_GAP, bar = toolbar_shown ? TOOLBAR_H : 0;
+    for( i = 0; i < N_TOOLS; i++ ) {
+        if( tools[i].group && i > 0 ) x += TOOL_GROUP_GAP - TOOL_GAP;
+        WinSetWindowPos( tool_buttons[i], HWND_TOP, x, cy - TOOLBAR_H + ( TOOLBAR_H - TOOL_SIZE ) / 2,
+                         TOOL_SIZE, TOOL_SIZE, SWP_MOVE | SWP_SIZE | ( toolbar_shown ? SWP_SHOW : SWP_HIDE ) );
+        x += TOOL_SIZE + TOOL_GAP;
+    }
+    WinSetWindowPos( mle, HWND_TOP, 0, 0, cx, cy - bar > 0 ? cy - bar : 0, SWP_MOVE | SWP_SIZE );
+}
+
+static void toggle_toolbar( void )
+{
+    RECTL r;
+    toolbar_shown = !toolbar_shown;
+    WinCheckMenuItem( WinWindowFromID( frame, FID_MENU ), IDM_TOOLBAR, toolbar_shown );
+    PrfWriteProfileData( HINI_USERPROFILE, PRF_APP, PRF_TOOLBAR, &toolbar_shown, sizeof( toolbar_shown ) );
+    WinQueryWindowRect( client, &r );
+    layout( r.xRight, r.yTop );
+    WinInvalidateRect( client, NULL, FALSE );
 }
 
 /* ---- Help (ADR-0150) ---- */
@@ -347,7 +465,7 @@ static BOOL load_file( const char *name )
     free( text );
     WinSendMsg( mle, MLM_SETSEL, 0, 0 );
     WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
-    WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
+    reset_undo();
     strncpy( file_name, name, sizeof( file_name ) - 1 );
     update_title();
     add_recent( file_name );
@@ -526,7 +644,7 @@ static void command( USHORT id )
         if( !may_discard() ) return;
         WinSetWindowText( mle, "" );
         WinSendMsg( mle, MLM_SETCHANGED, MPFROMSHORT( FALSE ), 0 );
-        WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
+        reset_undo();
         file_name[0] = '\0';
         update_title();
         break;
@@ -536,7 +654,8 @@ static void command( USHORT id )
     case IDM_SAVE:   save( FALSE ); break;
     case IDM_SAVEAS: save( TRUE ); break;
     case IDM_EXIT:   WinPostMsg( frame, WM_CLOSE, 0, 0 ); break;
-    case IDM_UNDO:   WinSendMsg( mle, MLM_UNDO, 0, 0 ); break;
+    case IDM_UNDO:   undo( FALSE ); break;
+    case IDM_REDO:   undo( TRUE ); break;
     case IDM_CUT:    WinSendMsg( mle, MLM_CUT, 0, 0 ); break;
     case IDM_COPY:   WinSendMsg( mle, MLM_COPY, 0, 0 ); break;
     case IDM_PASTE:  WinSendMsg( mle, MLM_PASTE, 0, 0 ); break;
@@ -550,6 +669,7 @@ static void command( USHORT id )
     case IDM_FINDNEXT: find_next(); break;
     case IDM_WRAP:   toggle_wrap(); break;
     case IDM_FONT:   choose_font(); break;
+    case IDM_TOOLBAR: toggle_toolbar(); break;
     case IDM_HELPGENERAL: show_help( HM_DISPLAY_HELP, PANEL_GENERAL ); break;
     case IDM_HELPKEYS:    show_help( HM_DISPLAY_HELP, PANEL_KEYS ); break;
     case IDM_HELPINDEX:   show_help( HM_HELP_INDEX, 0 ); break;
@@ -564,16 +684,41 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
 {
     switch( msg ) {
     case WM_SIZE:
-        WinSetWindowPos( mle, HWND_TOP, 0, 0, SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ), SWP_MOVE | SWP_SIZE );
+        layout( SHORT1FROMMP( mp2 ), SHORT2FROMMP( mp2 ) );
         return( 0 );
+    case WM_PAINT: {
+        /* The toolbar's strip (the text covers the rest), a line below it. */
+        RECTL r, line;
+        HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &r );
+        WinQueryWindowRect( hwnd, &r );
+        if( toolbar_shown ) {
+            line = r;
+            r.yBottom = r.yTop - TOOLBAR_H;
+            WinFillRect( hps, &r, SYSCLR_BUTTONMIDDLE );
+            line.yBottom = r.yBottom;
+            line.yTop = r.yBottom + 1;
+            WinFillRect( hps, &line, SYSCLR_BUTTONDARK );
+        }
+        WinEndPaint( hps );
+        return( 0 );
+    }
     case WM_SETFOCUS:
         if( SHORT1FROMMP( mp2 ) ) WinPostMsg( hwnd, WM_USER, 0, 0 );
         return( 0 );
     case WM_USER:
         WinSetFocus( HWND_DESKTOP, mle );
         return( 0 );
+    case WM_UNDONE:
+        undoing = FALSE;
+        update_undo();
+        return( 0 );
     case WM_CONTROL:
-        if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_CHANGE ) update_title();
+        if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_CHANGE ) {
+            /* A change of the user's own: no Redo after it. */
+            if( !undoing ) undone = FALSE;
+            update_title();
+            update_undo();
+        }
         return( 0 );
     case WM_COMMAND:
         command( SHORT1FROMMP( mp1 ) );
@@ -609,6 +754,15 @@ int main( int argc, char **argv )
     mle = WinCreateWindow( client, WC_MLE, "", WS_VISIBLE | MLS_VSCROLL | MLS_HSCROLL, 0, 0, r.xRight, r.yTop,
                            client, HWND_TOP, ID_MLE, NULL, NULL );
     WinSendMsg( mle, MLM_SETTEXTLIMIT, MPFROMLONG( 0 ), 0 );
+    create_toolbar();
+    {
+        ULONG len = sizeof( toolbar_shown );
+        if( !PrfQueryProfileData( HINI_USERPROFILE, PRF_APP, PRF_TOOLBAR, &toolbar_shown, &len )
+            || len != sizeof( toolbar_shown ) ) toolbar_shown = TRUE;
+        toolbar_shown = toolbar_shown != FALSE;
+        WinCheckMenuItem( WinWindowFromID( frame, FID_MENU ), IDM_TOOLBAR, toolbar_shown );
+    }
+    update_undo();
     create_help( hab );
     {
         ULONG len = sizeof( encoding );
@@ -628,6 +782,10 @@ int main( int argc, char **argv )
 
     if( help ) WinDestroyHelpInstance( help );
     WinDestroyWindow( frame );
+    {
+        size_t i;
+        for( i = 0; i < N_TOOLS; i++ ) if( tool_icons[i] ) WinDestroyPointer( tool_icons[i] );
+    }
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );
     return( 0 );

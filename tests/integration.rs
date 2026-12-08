@@ -4073,6 +4073,16 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         assert_eq!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap(), b"First line\r\nSecond line\r\nThird line",
                    "{compiler}: appended and saved");
         run("1200 text Zero\n1600 key alt+f4\n2400 key enter\n20000 quit\n");
+        // The toolbar (ADR-0148 addendum; screen y 362, Save x 133, Undo
+        // 168, Redo 198): typed text taken back by Undo, put back by Redo,
+        // saved by Save; then Undo once more and Save keep it taken back.
+        std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
+        run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text ABC\n1800 click 168 362\n2100 click 198 362\n\
+                                      2400 click 133 362\n2800 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: undone, redone, saved");
+        run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text D\n1800 click 168 362\n2100 click 133 362\n\
+                                      2500 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: the D undone before the save");
         assert!(std::fs::read(drive_c.join("NOTE.TXT")).unwrap().starts_with(b"ZeroFirst line"),
                 "{compiler}: saved through the prompt");
         // Options > Encoding > UTF-8 (kept in the user profile): a UTF-8

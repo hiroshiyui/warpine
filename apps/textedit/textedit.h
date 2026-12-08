@@ -24,10 +24,12 @@
 #define IDM_SELECTALL  206
 #define IDM_FIND       207
 #define IDM_FINDNEXT   208
+#define IDM_REDO       209
 
 #define IDM_OPTIONS    300
 #define IDM_WRAP       301
 #define IDM_FONT       302
+#define IDM_TOOLBAR    303
 #define IDM_ENCODING   310
 /* Options > Encoding: one item per entry of the editor's encodings. */
 #define IDM_ENC_FIRST  311
