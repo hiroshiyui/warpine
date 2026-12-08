@@ -390,6 +390,8 @@ pub struct DragTable {
     /// the first of the source and the target to free one only lets go of
     /// it, the second frees it.
     help_holds: std::collections::HashSet<u32>,
+    /// The running lazy drag (`pm_lazydrag.rs`, ADR-0045 addendum).
+    pub lazy: Option<super::pm_lazydrag::LazyDrag>,
 }
 
 /// `usOperation` for the modifier keys held: Ctrl copies, Shift moves,
@@ -1387,7 +1389,9 @@ impl Loader {
 
     /// `DrgQueryDragStatus()`.
     pub(crate) fn drg_query_drag_status(&self) -> ApiResult {
-        ApiResult::Normal(if self.shared.window_mgr.lock_or_recover().drag.session.is_some() { DGS_DRAGINPROGRESS } else { 0 })
+        let wm = self.shared.window_mgr.lock_or_recover();
+        ApiResult::Normal(if wm.drag.session.is_some() { DGS_DRAGINPROGRESS }
+                          else if wm.drag.lazy.is_some() { super::pm_lazydrag::DGS_LAZYDRAGINPROGRESS } else { 0 })
     }
 
     /// `DrgSetDragPointer(pdinfo, hptr)`: the pointer shown over a target
@@ -1458,7 +1462,11 @@ impl Loader {
                 drop(wm);
                 return self.pm_fail(vcpu, PMERR_INVALID_PARAMETERS);
             }
-            if wm.drag.session.is_some() { drop(wm); return self.pm_fail(vcpu, PMERR_ALREADY_DRAGGING); }
+            // Not during another drag, modal or lazy (ADR-0045 addendum).
+            if wm.drag.session.is_some() || wm.drag.lazy.is_some() {
+                drop(wm);
+                return self.pm_fail(vcpu, PMERR_ALREADY_DRAGGING);
+            }
             // Chains are keyed by vCPU, as WinSendMsg's are.
             wm.drag.session = Some(DragSession { source, pdinfo, button, target: 0, reply: DOR_NODROP, never: false,
                                                  pointer, tid: vcpu, target_pid: 0, awaiting: false, files });
@@ -2670,6 +2678,89 @@ mod tests {
         }
         assert!(matches!(l.finish_chain(&chain), ChainEnd::Rerun(0)));
         calls
+    }
+
+    /// A lazy drag (ADR-0045 addendum): `DrgLazyDrag` returns at once and
+    /// asks the window under the pointer on its thread; while one
+    /// `DM_DRAGOVER` waits, moves only update the position, which is asked
+    /// about once the reply comes; a drop key over a window that answered
+    /// `DOR_DROP` queues `DM_DROP` with the operation and ends the drag, and
+    /// the source is posted `DM_DROPNOTIFY(pdinfo, target)`.
+    /// `DrgCancelLazyDrag` leaves the target and posts `DM_DROPNOTIFY(pdinfo,
+    /// 0)`. `DrgDrag` is refused meanwhile, and a second `DrgLazyDrag`
+    /// (after `DrgReallocDraginfo`) takes the new `DRAGINFO`.
+    #[test]
+    fn a_lazy_drag_follows_the_pointer_and_drops_with_a_key() {
+        use super::super::pm_lazydrag::*;
+        use super::super::pm_remote::{AfterSent, SentKind};
+        let l = Loader::new_mock();
+        let (_frame, client, _cnr) = desk(&l);
+        let (ox, oy) = l.shared.window_mgr.lock_or_recover().window_origin(client).unwrap();
+        let next = |l: &Loader| {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            wm.thread_queue(0).and_then(|h| wm.take_sent(h))
+        };
+        let posted = |l: &Loader| -> Vec<(u32, u32, u32, u32)> {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let mq = wm.get_mq(wm.thread_queue(0).unwrap()).unwrap();
+            let mut q = mq.lock_or_recover();
+            q.messages.drain(..).filter(|m| m.msg == DM_DROPNOTIFY).map(|m| (m.hwnd, m.msg, m.mp1, m.mp2)).collect()
+        };
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        l.shared.window_mgr.lock_or_recover().key_state.pointer = (ox + 150, oy + 50);
+        assert_eq!(ok(l.drg_lazy_drag(0, client, pd)), 1, "it returns at once");
+        assert_eq!(ok(l.drg_query_drag_status()), DGS_LAZYDRAGINPROGRESS);
+        assert_eq!(l.guest_read::<u32>(pd.wrapping_add(DI_HWND_SOURCE)), Some(client));
+        assert!(matches!(l.drg_drag(0, client, pd, 0, 0, VK_ENDDRAG), ApiResult::Normal(0)), "no DrgDrag meanwhile");
+        let s = next(&l).expect("the window under the pointer is asked on its thread");
+        assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_OVER, .. }));
+        assert_eq!(s.hwnd, client);
+        // A move while it waits: no second DM_DRAGOVER yet.
+        l.shared.window_mgr.lock_or_recover().lazy_drag_moved((ox + 160, oy + 60));
+        assert!(next(&l).is_none());
+        let over = run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), DOR_DROP);
+        assert_eq!((over[0][0], over[0][1], over[0][2]), (client, DM_DRAGOVER, pd));
+        assert_eq!(l.guest_read::<i16>(pd.wrapping_add(DI_X_DROP)), Some((ox + 150) as i16));
+        // The reply came: the latest position is asked about.
+        let s = next(&l).expect("asked again where the pointer went");
+        assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_OVER, x, .. } if x == ox + 160));
+        run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), DOR_DROP);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().drag.lazy.map(|d| d.reply), Some(DOR_DROP));
+        // Ctrl with button 2 over it: DM_DROP with DO_COPY; the drag is over.
+        assert!(l.shared.window_mgr.lock_or_recover().lazy_drag_drop((ox + 160, oy + 60), DO_COPY));
+        assert_eq!(ok(l.drg_query_drag_status()), 0);
+        let s = next(&l).expect("the drop");
+        let drop = run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), 0);
+        assert_eq!((drop[0][1], drop[0][2]), (DM_DROP, pd));
+        assert_eq!(l.guest_read::<u16>(pd.wrapping_add(DI_OPERATION)), Some(DO_COPY));
+        assert_eq!(posted(&l), [(client, DM_DROPNOTIFY, pd, client)], "the source hears of the drop");
+
+        // Again, cancelled; a second DrgLazyDrag with a new DRAGINFO.
+        let pd2 = ok(l.drg_alloc_draginfo(0, 1));
+        assert_eq!(ok(l.drg_lazy_drag(0, client, pd)), 1);
+        let s = next(&l).unwrap();
+        run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), DOR_NODROP);
+        assert_eq!(ok(l.drg_lazy_drag(0, client, pd2)), 1, "the drag set changed");
+        assert_eq!(l.shared.window_mgr.lock_or_recover().drag.lazy.map(|d| d.pdinfo), Some(pd2));
+        let s = next(&l).expect("the target is asked about the new set");
+        run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), DOR_NODROP);
+        assert!(!l.shared.window_mgr.lock_or_recover().lazy_drag_drop((ox + 150, oy + 50), DO_MOVE),
+                "no drop where it was refused");
+        assert_eq!(ok(l.drg_cancel_lazy_drag(0)), 1);
+        let s = next(&l).expect("the target is left");
+        assert_eq!(run_sent_chain(&l, l.run_sent(0, s, AfterSent::Rerun(0)), 0)[0][1], DM_DRAGLEAVE);
+        assert_eq!(posted(&l), [(client, DM_DROPNOTIFY, pd2, 0)], "cancelled: no target");
+        assert_eq!(ok(l.drg_cancel_lazy_drag(0)), 0, "none to cancel");
+        // DrgLazyDrop: on the window a program names, at a point it gives.
+        assert_eq!(ok(l.drg_lazy_drag(0, client, pd)), 1);
+        let _ = next(&l);
+        let pt = 0x9000;
+        let _ = l.guest_write::<i32>(pt, ox + 20);
+        let _ = l.guest_write::<i32>(pt + 4, oy + 30);
+        assert_eq!(ok(l.drg_lazy_drop(0, client, u32::from(DO_MOVE), pt)), 1);
+        let s = next(&l).expect("the drop");
+        assert!(matches!(s.kind, SentKind::LazyDrag { stage: LAZY_DROP, .. }));
+        assert_eq!(ok(l.drg_lazy_drop(0, client, u32::from(DO_MOVE), pt)), 0, "no lazy drag any more");
     }
 
     #[test]

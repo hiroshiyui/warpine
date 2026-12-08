@@ -8053,6 +8053,40 @@ fn gui_pm_drag_test_drags_and_drops() {
     assert_scripted_checks_pass("samples/pm_drag_test/pm_drag_test.exe", "pm_drag_test", 50, &steps);
 }
 
+/// pm_lazydrag_test: the lazy drag (ADR-0045 addendum). The client
+/// (screen (102, 567) its (0, 0)) picks objects up on Alt+button 2
+/// (WM_PICKUP, DrgLazyDrag, DrgReallocDraginfo for the second); the
+/// pointer then moves freely over the "Target" window (screen x 352–472,
+/// y 367–517), which gets DM_DRAGOVER and WM_MOUSEMOVE; Ctrl+button 2
+/// drops there (DM_DROP with DO_COPY, DM_DROPNOTIFY to the source); a
+/// third pick-up is cancelled with the "Cancel" button (DrgCancelLazyDrag)
+/// and a fourth dropped with "Drop" (DrgLazyDrop, DO_MOVE).
+const LAZYDRAG_STEPS: &str = "\
+    1000 alt+rclick 152 417\n\
+    1300 alt+rclick 162 427\n\
+    1600 move 300 300\n\
+    1800 move 412 442\n\
+    2000 move 415 445\n\
+    2400 ctrl+rclick 415 445\n\
+    2800 alt+rclick 152 417\n\
+    3000 click 162 532\n\
+    3300 alt+rclick 152 417\n\
+    3500 click 252 532\n\
+    4000 key alt+f4\n\
+    5500 quit\n";
+
+#[test]
+fn gui_pm_lazydrag_test_picks_up_and_drops() {
+    assert_scripted_checks_pass("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 24, LAZYDRAG_STEPS);
+}
+
+/// pm_lazydrag_test on the in-process desktop (`WARPINE_DESKTOP=local`).
+#[test]
+fn gui_pm_lazydrag_test_on_the_local_desktop() {
+    assert_scripted_checks_pass_env("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 24,
+                                    LAZYDRAG_STEPS, &[("WARPINE_DESKTOP", "local")]);
+}
+
 /// pm_drag_test's picture: the dark source half of the client with the
 /// value set, and the container holding the dropped "dropped.txt" record.
 #[test]

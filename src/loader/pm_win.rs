@@ -2441,6 +2441,10 @@ impl super::Loader {
             self.drop_help_default(mp1);
             return ApiResult::Normal(0);
         }
+        // WM_PICKUP: TRUE; DM_DROPNOTIFY: 0 (the PM Reference's default
+        // processing, ADR-0045 addendum).
+        if msg == super::pm_lazydrag::WM_PICKUP { return ApiResult::Normal(1); }
+        if msg == super::pm_lazydrag::DM_DROPNOTIFY { return ApiResult::Normal(0); }
         // A window of DrgAcceptDroppedFiles leaving its drops to the
         // default procedure: Warpine takes them (pm_drag.rs).
         if matches!(msg, super::pm_drag::DM_DRAGOVER | super::pm_drag::DM_DROP)

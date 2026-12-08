@@ -148,6 +148,10 @@ pub enum SentKind {
     /// step `stage` (`HOST_DROP_*`); the first makes the `DRAGINFO` of drop
     /// `drop`, the later ones carry it (`pdinfo`).
     HostDrop { drop: u32, x: i32, y: i32, stage: u8, pdinfo: u32 },
+    /// Step `stage` (`LAZY_*`) of a lazy drag (ADR-0045 addendum) for the
+    /// window, the pointer at desktop point `(x, y)`; `op` a drop's
+    /// `usOperation` (`DO_DEFAULT`: the `DRAGINFO`'s).
+    LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32, op: u16 },
 }
 
 /// A message another program sent to one of this program's windows, waiting
@@ -180,6 +184,8 @@ pub(crate) enum SentFinish {
     Drag { msg: u32 },
     /// Step `stage` of a host drop with `DRAGINFO` `pdinfo` at `(x, y)`.
     HostDrop { stage: u8, pdinfo: u32, x: i32, y: i32 },
+    /// Step `stage` of a lazy drag with `DRAGINFO` `pdinfo` at `(x, y)`.
+    LazyDrag { stage: u8, pdinfo: u32, x: i32, y: i32 },
 }
 
 /// What a thread does once it has run a [`SentMessage`].
@@ -609,6 +615,10 @@ impl Loader {
                 };
                 (steps, SentFinish::HostDrop { stage, pdinfo, x, y })
             }
+            SentKind::LazyDrag { stage, pdinfo, x, y, op } => {
+                let steps = self.lazy_drag_step(s.hwnd, stage, pdinfo, (x, y), op).into_iter().collect();
+                (steps, SentFinish::LazyDrag { stage, pdinfo, x, y })
+            }
         };
         let calls = steps.len() as u32;
         let mut chain = CallChain::new(tid, steps, false,
@@ -638,6 +648,12 @@ impl Loader {
                 let took_part = complete && calls > 0;
                 let reply = if took_part { chain.last } else { DOR_NEVERDROP };
                 self.host_drop_step_done(hwnd, stage, pdinfo, (x, y), reply, took_part);
+                WinReply::Value(reply)
+            }
+            SentFinish::LazyDrag { stage, pdinfo, x, y } => {
+                let took_part = complete && calls > 0;
+                let reply = if took_part { chain.last } else { DOR_NEVERDROP };
+                self.lazy_drag_step_done(hwnd, stage, pdinfo, (x, y), reply, took_part);
                 WinReply::Value(reply)
             }
             SentFinish::MinMax { op, target } => {

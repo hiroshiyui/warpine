@@ -34,6 +34,8 @@
 //!   after the release.
 //! * `move X Y` — the pointer moves to `(X, Y)`, no button held.
 //! * `rclick X Y` — right button press and release at `(X, Y)`.
+//! * `[MOD+]...rclick X Y` — the same with modifier keys held: `alt+rclick`
+//!   picks up for a lazy drag (`WM_PICKUP`), `ctrl+rclick` drops one.
 //! * `wheel X Y N` — the mouse wheel turned `N` notches (up positive,
 //!   within ±64) with the pointer at `(X, Y)`.
 //! * `dblclick X Y` — two left clicks at `(X, Y)`, the second press
@@ -242,6 +244,9 @@ pub enum Action {
     Move { x: i32, y: i32 },
     /// A left click with modifier keys held (`shift+click X Y`).
     ModClick { x: i32, y: i32, mods: Mods },
+    /// `MOD+rclick`: the right button clicked with modifier keys held
+    /// (Alt picks up for a lazy drag, Ctrl / Shift drops one).
+    ModRClick { x: i32, y: i32, mods: Mods },
     RClick { x: i32, y: i32 },
     /// The wheel turned `steps` notches at `(x, y)` (`wheel X Y N`).
     Wheel { x: i32, y: i32, steps: i32 },
@@ -400,6 +405,10 @@ impl Action {
                 out.push((at, Input::MouseUp { button: Button::Left, x, y }));
             }),
             &Action::RClick { x, y } => press_release(Button::Right, x, y),
+            &Action::ModRClick { x, y, mods } => push_with_mods(&mut out, at, mods, |out| {
+                out.push((at, Input::MouseDown { button: Button::Right, x, y }));
+                out.push((at, Input::MouseUp { button: Button::Right, x, y }));
+            }),
             &Action::Wheel { x, y, steps } => out.push((at, Input::Wheel { x, y, steps })),
             &Action::DblClick { x, y } => {
                 let button = Button::Left;
@@ -498,6 +507,12 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
                 .ok_or_else(|| err("click needs X and Y"))?,
             "move" => coords(args).map(|[x, y]| Action::Move { x, y })
                 .ok_or_else(|| err("move needs X and Y"))?,
+            _ if name.ends_with("+rclick") => {
+                let mods = parse_mods(&name[..name.len() - "+rclick".len()])
+                    .ok_or_else(|| err("unknown modifier (expected shift, ctrl or alt)"))?;
+                coords(args).map(|[x, y]| Action::ModRClick { x, y, mods })
+                    .ok_or_else(|| err("rclick needs X and Y"))?
+            }
             _ if name.ends_with("+click") => {
                 let mods = parse_mods(&name[..name.len() - "+click".len()])
                     .ok_or_else(|| err("unknown modifier (expected shift, ctrl or alt)"))?;
@@ -558,7 +573,7 @@ pub fn parse(text: &str) -> Result<Vec<Step>, String> {
             "quit" if args.is_empty() => Action::Quit,
             "quit" => return Err(err("unexpected extra arguments")),
             _ => return Err(err(
-                "unknown action (expected click, MOD+click, rclick, dblclick, drag, key, dragkey, text, dump or quit)")),
+                "unknown action (expected click, MOD+click, rclick, MOD+rclick, dblclick, drag, key, dragkey, text, dump or quit)")),
         };
         steps.push(Step { at_ms, action });
     }
@@ -841,7 +856,7 @@ mod tests {
                     "10 key shift+", "10 key f0", "10 key f13", "10 key f01", "10 key é",
                     "10 key ab", "10 key shift+ctrl",
                     "10 text", "10 text   ", "10 doubleclick 1 2", "-5 quit",
-                    "10 shift+click 1", "10 super+click 1 2", "10 +click 1 2", "10 shift+rclick 1 2"] {
+                    "10 shift+click 1", "10 super+click 1 2", "10 +click 1 2", "10 shift+rclick 1", "10 super+rclick 1 2"] {
             let err = parse(&format!("5 quit\n{bad}\n")).unwrap_err();
             assert!(err.starts_with("line 2:"), "{bad:?} → {err}");
             assert!(err.contains(bad.trim()), "the line is quoted: {err}");
@@ -868,6 +883,17 @@ mod tests {
             (50, Input::MouseDown { button: Button::Left, x: 3, y: 4 }),
             (50, Input::MouseUp { button: Button::Left, x: 3, y: 4 }),
             (50, Input::KeyUp { key: Key::Shift, mods: none }),
+        ]);
+        // The right button too (a lazy drag's pick-up and drop).
+        let alt = mods(false, false, true);
+        assert_eq!(parse("30 alt+rclick 7 8").unwrap(), vec![
+            Step { at_ms: 30, action: Action::ModRClick { x: 7, y: 8, mods: alt } },
+        ]);
+        assert_eq!(Action::ModRClick { x: 7, y: 8, mods: alt }.expand(60), vec![
+            (60, Input::KeyDown { key: Key::Alt, mods: alt }),
+            (60, Input::MouseDown { button: Button::Right, x: 7, y: 8 }),
+            (60, Input::MouseUp { button: Button::Right, x: 7, y: 8 }),
+            (60, Input::KeyUp { key: Key::Alt, mods: none }),
         ]);
     }
 

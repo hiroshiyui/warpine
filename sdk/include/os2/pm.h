@@ -143,6 +143,7 @@ typedef struct _SIZEL  { LONG cx; LONG cy; } SIZEL, *PSIZEL;
 #define WM_BEGINDRAG           0x0420
 #define WM_ENDDRAG             0x0421
 #define WM_CONTEXTMENU         0x0424
+#define WM_PICKUP              0x0429
 #define WM_DESTROYCLIPBOARD    0x0062
 #define WM_DRAWCLIPBOARD       0x0067
 #define WM_USER                0x1000

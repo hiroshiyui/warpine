@@ -117,6 +117,7 @@ MRESULT EXPENTRY WinDefFontDlgProc(HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2)
 /* ── Drag and drop ──────────────────────────────────────────────────── */
 typedef LHANDLE HSTR, *PHSTR;
 
+#define DM_DROPNOTIFY      0x031E
 #define DM_RENDERCOMPLETE  0x0328
 #define DM_RENDER          0x0329
 #define DM_DROPHELP        0x032C
@@ -210,6 +211,9 @@ PDRAGINFO     APIENTRY DrgQueryDraginfoPtr(PDRAGINFO pRsvd);
 PDRAGINFO     APIENTRY DrgQueryDraginfoPtrFromHwnd(HWND hwndSource);
 PDRAGINFO     APIENTRY DrgQueryDraginfoPtrFromDragitem(PDRAGITEM pditem);
 ULONG         APIENTRY DrgQueryDragStatus(void);
+/* DrgQueryDragStatus: a drag (DrgDrag) or a lazy drag (DrgLazyDrag) runs. */
+#define DGS_DRAGINPROGRESS      0x0001
+#define DGS_LAZYDRAGINPROGRESS  0x0002
 HSTR          APIENTRY DrgAddStrHandle(PCSZ psz);
 BOOL          APIENTRY DrgDeleteStrHandle(HSTR hstr);
 ULONG         APIENTRY DrgQueryStrName(HSTR hstr, ULONG cbBuffer, PSZ pBuffer);
@@ -218,6 +222,11 @@ PDRAGTRANSFER APIENTRY DrgAllocDragtransfer(ULONG cdxfer);
 BOOL          APIENTRY DrgFreeDragtransfer(PDRAGTRANSFER pdxfer);
 HWND          APIENTRY DrgDrag(HWND hwndSource, PDRAGINFO pdinfo, PDRAGIMAGE pdimg, ULONG cdimg, LONG vkTerminate,
                                PVOID pRsvd);
+/* The lazy drag: button 2 with Alt (WM_PICKUP) picks objects up, the
+ * pointer stays free, button 2 with Ctrl / Shift drops (DM_DROPNOTIFY). */
+BOOL          APIENTRY DrgLazyDrag(HWND hwndSource, PDRAGINFO pdinfo, PDRAGIMAGE pdimg, ULONG cdimg, PVOID pRsvd);
+BOOL          APIENTRY DrgLazyDrop(HWND hwndTarget, ULONG ulOperation, PPOINTL pptlDrop);
+BOOL          APIENTRY DrgCancelLazyDrag(void);
 BOOL          APIENTRY DrgDragFiles(HWND hwnd, PCSZ *apszFiles, PCSZ *apszTypes, PCSZ *apszTargets, ULONG cFiles,
                                     HPOINTER hptrDrag, ULONG vkTerm, BOOL fSourceRender, ULONG ulRsvd);
 BOOL          APIENTRY DrgAcceptDroppedFiles(HWND hwnd, PCSZ pszPath, PCSZ pszTypes, ULONG ulDefaultOp, ULONG ulRsvd);

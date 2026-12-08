@@ -1263,6 +1263,9 @@ pub struct SdlRenderer {
     /// the pointer moves `DRAG_THRESHOLD` pels with the button held
     /// (`pm_drag.rs`).
     drag_press: Option<DragPress>,
+    /// Ctrl, Shift and Alt as the last key event left them: button 2's
+    /// lazy drag gestures (ADR-0045 addendum).
+    held_mods: (bool, bool, bool),
     /// Active resize operation (VDR-C5); `None` when no resize is in progress.
     resize_state: Option<ResizeState>,
     /// A frame given a new size, waiting for its repaint since then
@@ -1964,6 +1967,7 @@ impl SdlRenderer {
             stats: FrameStats::new(now),
             drag_state: None,
             drag_press: None,
+            held_mods: (false, false, false),
             resize_state: None,
             resize_sync: None,
             paint_gate: PaintGate::default(),
@@ -2485,8 +2489,10 @@ impl SdlRenderer {
         track_physical_input(shared, &event, dh as i32);
         // Ctrl and Shift choose a drag's operation (DO_COPY / DO_MOVE / DO_LINK).
         if let Event::KeyDown { keymod, .. } | Event::KeyUp { keymod, .. } = &event {
-            shared.drag_channel.modifiers(keymod.intersects(KeyMod::LCTRLMOD | KeyMod::RCTRLMOD),
-                                          keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD));
+            let ctrl = keymod.intersects(KeyMod::LCTRLMOD | KeyMod::RCTRLMOD);
+            let shift = keymod.intersects(KeyMod::LSHIFTMOD | KeyMod::RSHIFTMOD);
+            shared.drag_channel.modifiers(ctrl, shift);
+            self.held_mods = (ctrl, shift, keymod.intersects(KeyMod::LALTMOD | KeyMod::RALTMOD));
         }
         // A windowed VIO program's mouse (MOUCALLS) sees the pointer over
         // its cells; PM handling (activation, chrome, drags) goes on below.
@@ -2644,6 +2650,11 @@ impl SdlRenderer {
             return true;
         }
         shared.drag_channel.moved(pm);
+        // A lazy drag follows the pointer without taking it.
+        {
+            let mut wm = shared.window_mgr.lock_or_recover();
+            if wm.drag.lazy.is_some() { wm.lazy_drag_moved(pm); }
+        }
         if let Some(p) = self.drag_press.as_mut()
             && !p.fired
             && ((pm.0 - p.x).abs() >= loader_drag::DRAG_THRESHOLD || (pm.1 - p.y).abs() >= loader_drag::DRAG_THRESHOLD)
@@ -2727,6 +2738,16 @@ impl SdlRenderer {
         // No clicks reach windows while a drag runs.
         if shared.drag_channel.active() {
             return true;
+        }
+        // Button 2 with Alt picks up for a lazy drag (WM_PICKUP), with
+        // Ctrl / Shift during one drops (ADR-0045 addendum).
+        if mouse_btn == sdl3::mouse::MouseButton::Right && self.popup.is_none() {
+            let (ctrl, shift, alt) = self.held_mods;
+            if crate::loader::pm_lazydrag::lazy_drag_button(shared, (x, os2_y), ctrl, shift, alt) {
+                self.drag_press = None;
+                self.swallow_release = true;
+                return true;
+            }
         }
         if mouse_btn == sdl3::mouse::MouseButton::Right {
             shared.drag_channel.reset_if_idle();
