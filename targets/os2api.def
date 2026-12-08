@@ -481,6 +481,7 @@ PMGPI.422     GpiQueryArcParams
 PMGPI.424     GpiQueryBackColor
 PMGPI.425     GpiQueryBackMix
 PMGPI.429     GpiQueryCharAngle
+PMGPI.430     GpiQueryCharBox
 PMGPI.431     GpiQueryCharDirection
 PMGPI.432     GpiQueryCharMode
 PMGPI.434     GpiQueryCharShear

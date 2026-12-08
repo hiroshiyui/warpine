@@ -391,6 +391,9 @@ pub struct PresentationSpace {
     pub char_set: u32,
     /// Character box in world units (cx, cy); 0 means use default font metrics.
     pub char_box: (i32, i32),
+    /// `GpiSetCharBox`'s box as given (FIXED 16.16 width and height), for
+    /// `GpiQueryCharBox`; `None` until it is set.
+    pub char_box_fx: Option<(i32, i32)>,
     /// Logical fonts created by `GpiCreateLogFont`, keyed by LCID.
     pub log_fonts: HashMap<u32, FontSpec>,
     pub current_pos: (i32, i32),
@@ -459,6 +462,7 @@ impl PresentationSpace {
             back_mix: super::constants::BM_LEAVEALONE,
             char_set: 0,
             char_box: (0, 0),
+            char_box_fx: None,
             log_fonts: HashMap::new(),
             current_pos: (0, 0),
             codepage,

@@ -171,7 +171,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`.
   - [ ] Elliptic, rounded and polygon regions; segments.
   - [ ] A cheaper wide brush in region scan conversion (row runs): `MAX_RASTER_STEPS` bounds the time of a wide brush along long edges (about 64 M span pushes), but does not make it small (code review 2026-12-08).
-  - [ ] `GpiTabbedCharStringAt`, `GpiQueryCharBox`, char-box width scaling; outline text in paths and areas; GPOS pair kerning.
+  - [ ] `GpiTabbedCharStringAt`, char-box width scaling; outline text in paths and areas; GPOS pair kerning.
   - [ ] Transforms for geometric line widths, glyphs, the char box and blits.
   - [ ] Per-primitive colour and mix; window origins for child-window PSs.
 - [ ] **Printing**: printer and metafile DCs (only `OD_MEMORY` / `OD_INFO` now), a real spooler (PostScript / PDF).

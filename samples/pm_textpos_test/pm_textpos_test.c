@@ -152,6 +152,17 @@ static void run_checks( HPS hps )
     GpiErase( hps );
     reset_text( hps );
 
+    /* GpiQueryCharBox gives the box GpiSetCharBox set, its fraction kept. */
+    {
+        SIZEF set, got;
+        set.cx = MAKEFIXED( 12, 0x8000 );
+        set.cy = MAKEFIXED( 20, 0 );
+        GpiSetCharBox( hps, &set );
+        check( "GpiQueryCharBox", GpiQueryCharBox( hps, &got ), TRUE );
+        check( "... the box as set", got.cx == set.cx && got.cy == set.cy, TRUE );
+        reset_text( hps );
+    }
+
     /* Positions with an increment vector. */
     start.x = 40; start.y = 300;
     adx[0] = 20; adx[1] = 30;

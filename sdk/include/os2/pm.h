@@ -1556,6 +1556,7 @@ BOOL    APIENTRY GpiSetCharSet(HPS hps, LONG llcid);
 BOOL    APIENTRY GpiDeleteSetId(HPS hps, LONG lLcid);
 BOOL    APIENTRY GpiQueryFontMetrics(HPS hps, LONG lMetricsLength, PFONTMETRICS pfmMetrics);
 BOOL    APIENTRY GpiSetCharBox(HPS hps, PSIZEF psizfxBox);
+BOOL    APIENTRY GpiQueryCharBox(HPS hps, PSIZEF psizfxSize);
 BOOL    APIENTRY GpiSetCharAngle(HPS hps, PGRADIENTL pgradlAngle);
 BOOL    APIENTRY GpiSetCharMode(HPS hps, LONG lMode);
 ULONG   APIENTRY GpiQueryCp(HPS hps);

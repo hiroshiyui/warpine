@@ -486,6 +486,7 @@ impl super::Loader {
                     if let Some(ps) = wm.ps_map.get_mut(&hps) {
                         // Convert 16.16 fixed-point to integer world units.
                         ps.char_box = (cx_fixed >> 16, cy_fixed >> 16);
+                        ps.char_box_fx = Some((cx_fixed, cy_fixed));
                     }
                 }
                 ApiResult::Normal(1)
@@ -640,6 +641,27 @@ impl super::Loader {
             }
             623 => {
                 // GpiUnloadPublicFonts(HAB hab, PSZ pszFilename) → BOOL  (stub)
+                ApiResult::Normal(1)
+            }
+
+            430 => {
+                // GpiQueryCharBox(HPS hps, PSIZEF psizfxSize) → BOOL: the box
+                // GpiSetCharBox set, as given; before one is set, the current
+                // font's lEmInc × lEmHeight, which the PM Reference makes equal
+                // to the character box (GpiSetCharBox's remarks; unverified as
+                // the default). FALSE with PMERR_INV_HPS for no PS.
+                let hps = read_stack(4);
+                let psizf = read_stack(8);
+                let Some(set) = self.shared.window_mgr.lock_or_recover().ps_map.get(&hps).map(|ps| ps.char_box_fx) else {
+                    return self.pm_fail(vcpu_id, PMERR_INV_HPS);
+                };
+                let (cx, cy) = set.unwrap_or_else(|| {
+                    let m = font::metrics(self.ps_font(hps));
+                    (m.max_char_width << 16, m.line_height << 16)
+                });
+                if self.guest_write::<i32>(psizf, cx).is_none() || self.guest_write::<i32>(psizf.wrapping_add(4), cy).is_none() {
+                    return self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS);
+                }
                 ApiResult::Normal(1)
             }
 
@@ -1868,6 +1890,25 @@ mod tests {
         assert_eq!(call_gpi(&loader, 378, &[hps, 7]), 1);
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.ps_map[&hps].current_font(), FontSpec::SYSTEM);
+    }
+
+    /// GpiQueryCharBox: the box GpiSetCharBox set, its fraction kept;
+    /// before that, the current font's lEmInc × lEmHeight; FALSE for no PS.
+    #[test]
+    fn gpi_query_char_box_gives_the_box_set() {
+        let loader = Loader::new_mock();
+        let (_, hps, _) = window_ps(&loader);
+        let out: u32 = 0x3000;
+        let read = |l: &Loader| (l.guest_read::<i32>(out).unwrap(), l.guest_read::<i32>(out + 4).unwrap());
+        assert_eq!(call_gpi(&loader, 430, &[hps, out]), 1);
+        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
+        assert_eq!(read(&loader), (m.max_char_width << 16, m.line_height << 16), "the font's em box");
+        loader.guest_write::<i32>(0x3100, (12 << 16) | 0x8000).unwrap();
+        loader.guest_write::<i32>(0x3104, 20 << 16).unwrap();
+        assert_eq!(call_gpi(&loader, 510, &[hps, 0x3100]), 1);
+        assert_eq!(call_gpi(&loader, 430, &[hps, out]), 1);
+        assert_eq!(read(&loader), ((12 << 16) | 0x8000, 20 << 16), "as set, 12.5 by 20");
+        assert_eq!(call_gpi(&loader, 430, &[0xDEAD, out]), 0, "no PS");
     }
 
     /// A GpiSetCharBox character box resizes the current font.

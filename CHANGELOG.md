@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`GpiQueryCharBox`** (PMGPI 430): the character box `GpiSetCharBox` set, as given (its fraction kept); before one is set, the current font's `lEmInc` × `lEmHeight`, which the PM Reference makes equal to the character box. `pm_textpos_test` (38 checks).
+
 - **Pictures in the Text Editor's menus** (ADR-0148 addendum): the File and Edit menus are drawn by the editor (`MIS_OWNERDRAW`), each command with its icon library picture beside it, its mnemonic underlined and its key text at the right, highlighted and greyed as the system's rows are; the mnemonics still choose. A golden picture of the open Edit menu.
 
 - **Pull-downs as wide as their items**: a menu bar's pull-downs and their cascades were all 120 pels wide, so longer items and key texts were cut off; each is now as wide as its widest item (at least 120 pels). An owner-drawn item's width comes from `WM_MEASUREITEM` (`rclItem.xRight`, "the height and width of an item" in the PM Reference), and its owner draws it at the pull-down's width. `pm_widemenu_test` (4 checks on both desktops, a golden picture).
