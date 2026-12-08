@@ -784,7 +784,7 @@ DosQueryCtryInfo (NLS 5), DosQueryDBCSEnv (NLS 6), DosMapCase (NLS 7), DosQueryC
 - `DosQueryCollate` returns 256 sort weights. IBM's tables (COUNTRY.SYS) are not published: Warpine weighs each byte as its uppercase form, so letters sort without regard to case.
 - The 16-bit `DOS16*` calls (NLS 1–4) are not implemented.
 
-### Sockets (SO32DLL 27, TCP32DLL 47 APIs)
+### Sockets (SO32DLL 29, TCP32DLL 47 APIs)
 
 BSD socket calls on Linux sockets. `sock_errno` returns `SOCBASEERR` (10000) plus the BSD error number, as `<nerrno.h>` defines the `SOCE*` codes (`SOCEWOULDBLOCK` 10035). C programs built with the SDK declare the calls through its TCP/IP headers (`<sys/socket.h>` …; TCP/IP 4.0 layouts). Socket options use OS/2's BSD numbering (`SOL_SOCKET` 0xFFFF, `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_LINGER`, `SO_SNDBUF` / `SO_RCVBUF`, `SO_ERROR`, `SO_TYPE`, …, and `TCP_NODELAY`) and are translated; `SO_SNDTIMEO` / `SO_RCVTIMEO` and IP-level options fail with `SOCENOPROTOOPT`.
 
@@ -801,7 +801,7 @@ BSD socket calls on Linux sockets. `sock_errno` returns `SOCBASEERR` (10000) plu
 **ICMP without privileges** (ADR-0152, `tcpip_icmp.rs`). `socket(AF_INET, SOCK_RAW, IPPROTO_ICMP)` that the kernel refuses (no `CAP_NET_RAW`) is served by a Linux ping socket: echo requests go out as written; `recv` / `recvfrom` return each echo reply as a raw socket would, an IPv4 header (version 4, 20 bytes, the kernel's TTL, protocol 1, the sender, the socket's own address) before the ICMP message, the identifier the program sent put back. The SDK has `<netinet/in_systm.h>`, `<netinet/ip.h>` (`struct ip`) and `<netinet/ip_icmp.h>` (`struct icmp`, `ICMP_*`). Where the host allows no ping sockets (`net.ipv4.ping_group_range`), the call fails as before. `apps/ping` is Warpine's `PING.EXE`.
 
 **Utility routines** (`tcpip_util.rs`; TCP/IP 4.0's ordinals, ADR-0173):
-- SO32DLL: ioctl (8; `FIONBIO`, `FIONREAD`, `SIOCATMARK`, others `SOCEINVAL`), readv (23), writev (24) (at most 1024 vectors and 64 KB, one receive or send).
+- SO32DLL: ioctl (8; `FIONBIO`, `FIONREAD`, `SIOCATMARK`, others `SOCEINVAL`), readv (23), writev (24) (at most 1024 vectors and 64 KB, one receive or send), recvmsg (21) and sendmsg (22) (TCP/IP 4.0's BSD 4.3 `msghdr`, `<sys/uio.h>`: the same limits, to or from `msg_name` when given, the sender written there cut to `msg_namelen`, which then holds its length; the `iovec`s moved past what was received or sent; access rights not passed, `SOCEOPNOTSUPP` for a send with some, unverified).
 - TCP32DLL: inet_addr (5; `a`, `a.b`, `a.b.c`, `a.b.c.d`, decimal / octal / hex parts, `INADDR_NONE` for a bad string), inet_network (9), inet_ntoa (10; one buffer per process, overwritten by the next call), inet_makeaddr (8), inet_lnaof (6), inet_netof (7), bswap (4), lswap (3), htonl (100), htons (101), ntohl (102), ntohs (103; these four Warpine's own), dn_comp (32; no compression, the name is written in full and added to `dnptrs`), dn_expand (31; pointers must point backwards), dn_skipname (33), _getshort (35), _getlong (36), putshort (37), putlong (38), setprotoent (18), getprotoent (20), endprotoent (19), setservent (25), getservent (27; `%ETC%\SERVICES` when the program has one, else the host's services database, read once), endservent (26), tcp_h_errno (51; `HOST_NOT_FOUND` after a failed `gethostbyname` / `gethostbyaddr`, the `h_errno` macro of the SDK's `<netdb.h>`), sethostent / gethostent / endhostent (28, 30, 29; `%ETC%\HOSTS`, else the host's `/etc/hosts`, IPv4 entries, each with its first name and no aliases), setnetent / getnetent / endnetent (15, 17, 16) and getnetbyname / getnetbyaddr (13, 14; `%ETC%\NETWORKS`, else the host's `/etc/networks`, `AF_INET`), res_init (39; reads nothing ahead), res_mkquery (40; `QUERY` only, recursion desired; its length or -1), res_send (41; UDP to the name servers of the program's `%ETC%\RESOLV2` (the format of `resolv.conf`: `nameserver`, `domain`, `search`) when it names one, else of the host's `/etc/resolv.conf`, port 53, two rounds of five seconds a server; an answer with TC set asked for again over TCP, RFC 1035 §4.2.2, up to 65535 bytes; the answer cut to the buffer, its whole length or -1), res_query (53), res_search (52; the search list for a name without a dot) and res_querydomain (54; `name.domain`), which set `h_errno` (`HOST_NOT_FOUND` for NXDOMAIN, `NO_DATA` for no answer of the type, `TRY_AGAIN` without an answer or for SERVFAIL, `NO_RECOVERY` for FORMERR, NOTIMP and REFUSED). `gethostbyname` / `gethostbyaddr` ask the host's resolver on a thread of their own, so a signal ends the wait. The records come back in one per-process buffer with a region each for the last hostent, servent and netent (names cut to fit). `%ETC%` is the directory the program's `ETC` variable names (CONFIG.SYS's `SET ETC=`); `gethostbyname` / `gethostbyaddr` look in its `HOSTS` first (a name or an alias, any case), then ask the host's resolver; `getservbyname` / `getservbyport` read only its `SERVICES` when it has one. Warpine's choices (unverified): the host's databases when `%ETC%` has none of these files; `HOSTS` before the resolver; no `_res` resolver state.
 - The protocol database (`getprotobyname`, `getprotobynumber`, `getprotoent`) is the program's `%ETC%\PROTOCOL` (`name number aliases`; the first alias kept, names of at most 20 bytes) when it has one, else Warpine's own — ip 0, icmp 1, tcp 6, udp 17, each with its upper-case alias.
 
@@ -1437,7 +1437,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 636 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 465 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 638 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 465 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1447,7 +1447,7 @@ Counts are taken from the static registry (`api_registry.rs`, 636 entries) and t
 | MSG | registry | 4 | 0 | 4 |
 | MDM (MMPM/2) | registry | 6 | 0 | 6 |
 | UCONV | registry | 9 | 0 | 9 |
-| SO32DLL (sockets) | registry | 27 | 0 | 27 |
+| SO32DLL (sockets) | registry | 29 | 0 | 29 |
 | TCP32DLL (resolver, utilities) | registry | 47 | 0 | 47 |
 | VIOCALLS | sub-dispatcher | 45 | 0 | 45 |
 | KBDCALLS | sub-dispatcher | 20 | 0 | 20 |

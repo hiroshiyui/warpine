@@ -238,7 +238,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] MORE.EXE: keys other than "next screenful" (one line, quit), and a test of it going on after a key — in a VIO window (stdout a terminal) a program's standard input redirected from a host file (`warpine more.exe < file`) does not reach it as handle 0, and headless the keyboard and the input are one stream.
 - [ ] **TCP/IP** (Warpine's ordinals, ADR-0123)
   - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
-  - [ ] `sendmsg` / `recvmsg` (SO32DLL 22 / 21), `rexec` (TCP32DLL 45).
+  - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
   - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
   - [ ] `bsdselect` (SO32DLL 32, ADR-0173): a BSD bit mask of `nfds` bits (`stack16/sys/select.h`: 2048), which cannot hold Warpine's socket numbers from `0xA000`; it needs sockets numbered from a small number (as OS/2's are) first, an ADR (ADR-0041 chose `0xA000`).
   - [ ] TCPIP32.DLL (TCP/IP 4.21, BSD 4.4): Open Watcom's `tcpip32.lib` imports from it (its ordinals: the socket calls at SO32DLL's numbers, the utility routines at TCP32DLL's plus 100), so an Open Watcom program linked the usual way needs it; a module of its own (an ADR: a base, BSD 4.4 layouts such as `sockaddr`'s length byte, `select` 32 on the count-and-array `fd_set`).

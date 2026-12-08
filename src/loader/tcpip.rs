@@ -90,7 +90,7 @@ pub(crate) const MAX_MESSAGE: u32 = 65535;
 // OS/2 socket success value
 const SOCK_SUCCESS: u32 = 0;
 // OS/2 socket error sentinel (returned from socket API on error)
-const SOCK_ERROR: u32 = u32::MAX; // -1 as u32
+pub(crate) const SOCK_ERROR: u32 = u32::MAX; // -1 as u32
 
 // ── Socket option numbers (OS/2 toolkit <sys/socket.h>, <netinet/in.h>,
 //    <netinet/tcp.h>; BSD numbering, unlike Linux's) ──────────────────────────
@@ -663,6 +663,11 @@ impl super::Loader {
         self.shared.socket_mgr.lock_or_recover().set_listed(s, remove) as u32
     }
 
+    /// [`Self::read_sockaddr_in`] for `tcpip_util.rs` (`sendmsg`).
+    pub(crate) fn sockaddr_in_for(&self, ptr: u32, len: u32) -> Result<Vec<u8>, i32> {
+        self.read_sockaddr_in(ptr, len)
+    }
+
     /// Read a `sockaddr_in` of `len` bytes at guest `ptr` for `bind`,
     /// `connect` or `sendto`: exactly `SOCKADDR_IN_LEN` bytes of an
     /// `AF_INET` address (see [`check_sockaddr_in`]).
@@ -860,19 +865,65 @@ impl super::Loader {
     /// `recv` does it (`readv`; a ping socket's datagram with its IP
     /// header); `Err` holds the call's result.
     pub(crate) fn socket_recv_bytes(&self, s: u32, len: usize) -> Result<Vec<u8>, u32> {
+        self.socket_recv_from(s, len, 0).map(|(data, _)| data)
+    }
+
+    /// `sendmsg`'s send (`tcpip_util.rs`): host bytes `data` on socket `s`
+    /// with `flags`, to `addr` (a checked `sockaddr_in`) or the connected
+    /// peer, waiting only on a blocking socket; the bytes sent, or -1.
+    pub(crate) fn socket_send_to(&self, s: u32, data: &[u8], flags: u32, addr: Option<&[u8]>) -> u32 {
+        let flags = guest_msg_flags(flags);
+        let Some(sock) = self.so_fd(s) else { return SOCK_ERROR; };
+        let fd = sock.as_raw_fd();
+        if let Err(e) = self.so_wait(fd, libc::POLLOUT, flags) { return self.so_fail(e); }
+        self.note_ping_ident(s, data);
+        // SAFETY: `data` and `addr` are host buffers whose own lengths are
+        // passed, so the host never reads past them.
+        let sent = unsafe {
+            match addr {
+                Some(a) => libc::sendto(fd, data.as_ptr() as *const libc::c_void, data.len(), flags as i32,
+                                        a.as_ptr() as *const libc::sockaddr, a.len() as libc::socklen_t),
+                None => libc::send(fd, data.as_ptr() as *const libc::c_void, data.len(), flags as i32),
+            }
+        };
+        if sent < 0 { return self.so_fail(errno_to_soce(last_errno())); }
+        self.shared.socket_mgr.lock_or_recover().clear_errno();
+        sent as u32
+    }
+
+    /// `recv` / `recvmsg` of up to `len` bytes on socket `s` with `flags`
+    /// into a host buffer: the bytes and the sender's address as a
+    /// `sockaddr` (empty when the host gives none); a ping socket's datagram
+    /// with its IP header. `Err` holds the call's result.
+    pub(crate) fn socket_recv_from(&self, s: u32, len: usize, flags: u32) -> Result<(Vec<u8>, Vec<u8>), u32> {
+        let flags = guest_msg_flags(flags);
         let Some(sock) = self.so_fd(s) else { return Err(SOCK_ERROR); };
         let fd = sock.as_raw_fd();
-        if let Err(e) = self.so_wait(fd, libc::POLLIN, 0) { return Err(self.so_fail(e)); }
+        if let Err(e) = self.so_wait(fd, libc::POLLIN, flags) { return Err(self.so_fail(e)); }
         if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
-            return self.ping_datagram(s, fd, len.min(MAX_SOCKET_BUF), 0).map(|(d, _)| d);
+            let (data, from) = self.ping_datagram(s, fd, len.min(MAX_SOCKET_BUF), flags)?;
+            let mut addr = vec![0u8; SOCKADDR_IN_LEN];
+            addr[..2].copy_from_slice(&(AF_INET as u16).to_le_bytes());
+            addr[4..8].copy_from_slice(&from);
+            return Ok((data, addr));
         }
         let mut buf = vec![0u8; len.min(MAX_SOCKET_BUF)];
-        // SAFETY: `buf` is a host buffer whose own length is passed.
-        let n = unsafe { libc::recv(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), 0) };
+        // SAFETY: zeroed plain-old-data storage.
+        let mut storage: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+        let mut from_len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+        // SAFETY: `buf` and `storage` are host buffers whose own lengths are
+        // passed.
+        let n = unsafe {
+            libc::recvfrom(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags as i32,
+                           &mut storage as *mut _ as *mut libc::sockaddr, &mut from_len)
+        };
         if n < 0 { return Err(self.so_fail(errno_to_soce(last_errno()))); }
         self.shared.socket_mgr.lock_or_recover().clear_errno();
         buf.truncate(n as usize);
-        Ok(buf)
+        let from_len = (from_len as usize).min(std::mem::size_of::<libc::sockaddr_storage>());
+        // SAFETY: `storage` is a live local of at least `from_len` bytes.
+        let addr = unsafe { std::slice::from_raw_parts(&storage as *const _ as *const u8, from_len) }.to_vec();
+        Ok((buf, addr))
     }
 
     pub fn so_accept(&self, s: u32, addr_ptr: u32, addrlen_ptr: u32) -> u32 {

@@ -66,3 +66,19 @@ The Apache Portable Runtime's OS/2 port ([`network_io/os2/os2calls.c`](https://a
 - Unverified: that TCP32DLL's names are in capitals too.
 - Test: `so32dll_exports_are_found_by_ibms_capital_names`; `socket_test` finds `SOCKET` and `SELECT` by name (61 checks).
 
+## Addendum (2026-12-09): recvmsg and sendmsg
+
+[`recvmsg`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/195_L2_recvmsg.html) and [`sendmsg`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/200_L2_sendmsg.html) (SO32DLL 21 / 22) now follow the TCP/IP Programming Reference:
+- one receive or send of the `msg_iov` buffers, to or from `msg_name` when it is given;
+- the `iovec`s moved past what was received or sent, as the reference says TCP/IP leaves them (`iov_base` at the next byte, `iov_len` less what was done);
+- `recvmsg` writes the sender to `msg_name`, cut to `msg_namelen`, which then holds the whole length.
+
+The reference prints 4.21's BSD 4.4 `msghdr` (with `msg_control` and `msg_flags`). SO32DLL is TCP/IP 4.0's, whose `msghdr` is BSD 4.3's, 24 bytes: `msg_name`, `msg_namelen`, `msg_iov`, `msg_iovlen`, `msg_accrights`, `msg_accrightslen` (bitwiseworks libc's [`<sys/socket.h>`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/include/sys/socket.h) with `TCPV40HDRS`). The SDK's `<sys/uio.h>` declares that layout. Open Watcom's `<sys/socket.h>` has 4.21's, so the layout test does not compare it.
+
+**Warpine's own (unverified):**
+- access rights are not passed: `sendmsg` with a `msg_accrightslen` is `SOCEOPNOTSUPP`, and `recvmsg` sets it to 0;
+- the `iovec` updates follow the 4.21 reference for 4.0's calls too;
+- as with `readv` / `writev`, at most 1024 `iovec`s and 64 KB a call.
+
+Tests: `sendmsg_and_recvmsg_move_their_iovecs` (TCP and UDP); `netutil_test` (45 checks).
+

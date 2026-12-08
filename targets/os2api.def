@@ -710,6 +710,8 @@ SO32DLL.16    socket
 SO32DLL.17    soclose
 SO32DLL.18    so_cancel
 SO32DLL.20    sock_errno
+SO32DLL.21    recvmsg
+SO32DLL.22    sendmsg
 SO32DLL.23    readv
 SO32DLL.24    writev
 SO32DLL.25    shutdown

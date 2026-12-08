@@ -128,6 +128,16 @@ const LINUX_SIOCATMARK: libc::Ioctl = 0x8905;
 
 /// The most `iovec`s `readv` / `writev` take (BSD's `UIO_MAXIOV`).
 pub const MAX_IOVEC: u32 = 1024;
+/// TCP/IP 4.0's `struct msghdr` (BSD 4.3; bitwiseworks libc's
+/// `<sys/socket.h>` with `TCPV40HDRS`): `msg_name`, `msg_namelen`,
+/// `msg_iov`, `msg_iovlen`, `msg_accrights`, `msg_accrightslen`, a 32-bit
+/// word each.
+const MSGHDR_NAME: u32 = 0;
+const MSGHDR_NAMELEN: u32 = 4;
+const MSGHDR_IOV: u32 = 8;
+const MSGHDR_IOVLEN: u32 = 12;
+const MSGHDR_ACCRIGHTSLEN: u32 = 20;
+const MSGHDR_SIZE: usize = 24;
 /// `struct iovec`: `iov_base`, `iov_len`.
 const IOVEC_SIZE: u32 = 8;
 /// The guest buffer for `inet_ntoa`'s text ("255.255.255.255" and NUL).
@@ -634,6 +644,98 @@ impl super::Loader {
         self.socket_send_bytes(s, &data)
     }
 
+    /// The `msghdr` at `msg` (TCP/IP 4.0's layout): its words, or `None`
+    /// when it cannot be read.
+    fn net_msghdr(&self, msg: u32) -> Option<[u32; MSGHDR_SIZE / 4]> {
+        let b = self.guest_read_bytes(msg, MSGHDR_SIZE)?;
+        let mut w = [0u32; MSGHDR_SIZE / 4];
+        for (i, c) in b.as_chunks::<4>().0.iter().enumerate() { w[i] = u32::from_le_bytes(*c); }
+        Some(w)
+    }
+
+    /// The `iovec`s at `iov` moved past `done` bytes, as the TCP/IP
+    /// Programming Reference says `sendmsg` / `recvmsg` leave them: each
+    /// `iov_base` at the next byte not yet sent or received, each `iov_len`
+    /// less what was. FALSE when they cannot be written.
+    fn net_advance_iovecs(&self, iov: u32, vecs: &[(u32, u32)], mut done: u32) -> bool {
+        for (i, &(base, len)) in vecs.iter().enumerate() {
+            let taken = done.min(len);
+            if taken == 0 { break; }
+            let at = iov.wrapping_add(i as u32 * IOVEC_SIZE);
+            if self.guest_write::<u32>(at, base.wrapping_add(taken)).is_none()
+                || self.guest_write::<u32>(at.wrapping_add(4), len - taken).is_none() { return false; }
+            done -= taken;
+        }
+        true
+    }
+
+    /// sendmsg (TCP/IP Programming Reference; TCP/IP 4.0's `msghdr`): the
+    /// `msg_iov` bytes as one send, to `msg_name` (a `sockaddr_in`) when it
+    /// is given, else to the connected peer; the `iovec`s are moved past
+    /// what was sent. Warpine's own (unverified): access rights
+    /// (`msg_accrightslen` not 0) are `SOCEOPNOTSUPP`.
+    pub fn net_sendmsg(&self, s: u32, msg: u32, flags: u32) -> u32 {
+        use super::tcpip::{SOCE_FAULT, SOCE_INVAL, SOCE_OPNOTSUPP};
+        let Some(m) = self.net_msghdr(msg) else { return self.socket_failure(SOCE_FAULT) };
+        let w = |off: u32| m[(off / 4) as usize];
+        if w(MSGHDR_ACCRIGHTSLEN) != 0 { return self.socket_failure(SOCE_OPNOTSUPP); }
+        let (iov, count) = (w(MSGHDR_IOV), w(MSGHDR_IOVLEN));
+        let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(SOCE_INVAL) };
+        let mut data = Vec::new();
+        for &(base, len) in &vecs {
+            let Some(part) = self.guest_read_buffer(base, len as usize) else { return self.socket_failure(SOCE_FAULT) };
+            data.extend_from_slice(&part);
+        }
+        let addr = if w(MSGHDR_NAME) != 0 && w(MSGHDR_NAMELEN) > 0 {
+            match self.sockaddr_in_for(w(MSGHDR_NAME), w(MSGHDR_NAMELEN)) {
+                Ok(a) => Some(a),
+                Err(e) => return self.socket_failure(e),
+            }
+        } else { None };
+        let sent = self.socket_send_to(s, &data, flags, addr.as_deref());
+        if sent != super::tcpip::SOCK_ERROR && !self.net_advance_iovecs(iov, &vecs, sent) {
+            return self.socket_failure(SOCE_FAULT);
+        }
+        sent
+    }
+
+    /// recvmsg (TCP/IP Programming Reference; TCP/IP 4.0's `msghdr`): one
+    /// receive of up to the `iovec`s' total, spread over them and moving
+    /// them past it; the sender written to `msg_name` (cut to
+    /// `msg_namelen`, which then holds the whole length) when it is given.
+    /// Warpine's own (unverified): no access rights are received
+    /// (`msg_accrightslen` set to 0).
+    pub fn net_recvmsg(&self, s: u32, msg: u32, flags: u32) -> u32 {
+        use super::tcpip::{SOCE_FAULT, SOCE_INVAL};
+        let Some(m) = self.net_msghdr(msg) else { return self.socket_failure(SOCE_FAULT) };
+        let w = |off: u32| m[(off / 4) as usize];
+        let (iov, count) = (w(MSGHDR_IOV), w(MSGHDR_IOVLEN));
+        let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(SOCE_INVAL) };
+        let total: u32 = vecs.iter().map(|v| v.1).sum();
+        let (data, from) = match self.socket_recv_from(s, total as usize, flags) {
+            Ok(r) => r,
+            Err(rc) => return rc,
+        };
+        let mut rest = data.as_slice();
+        for &(base, len) in &vecs {
+            let (part, tail) = rest.split_at(rest.len().min(len as usize));
+            if self.guest_write_bytes(base, part).is_none() { return self.socket_failure(SOCE_FAULT); }
+            rest = tail;
+            if rest.is_empty() { break; }
+        }
+        if !self.net_advance_iovecs(iov, &vecs, data.len() as u32) { return self.socket_failure(SOCE_FAULT); }
+        let (name, namelen) = (w(MSGHDR_NAME), w(MSGHDR_NAMELEN));
+        if name != 0 {
+            let cut = from.len().min(namelen as usize);
+            if self.guest_write_bytes(name, &from[..cut]).is_none()
+                || self.guest_write::<u32>(msg.wrapping_add(MSGHDR_NAMELEN), from.len() as u32).is_none() {
+                return self.socket_failure(SOCE_FAULT);
+            }
+        }
+        let _ = self.guest_write::<u32>(msg.wrapping_add(MSGHDR_ACCRIGHTSLEN), 0);
+        data.len() as u32
+    }
+
     /// readv: one `recv` of up to the `iovec`s' total, spread over them.
     pub fn net_readv(&self, s: u32, iov: u32, count: u32) -> u32 {
         let Some(vecs) = self.net_iovecs(iov, count) else { return self.socket_failure(super::tcpip::SOCE_INVAL) };
@@ -656,6 +758,71 @@ impl super::Loader {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// sendmsg / recvmsg on TCP/IP 4.0's msghdr (TCP/IP Programming
+    /// Reference): gathered and scattered over the iovecs, which move past
+    /// what was sent or received; over UDP the address comes with it, cut
+    /// to msg_namelen; access rights are refused.
+    #[test]
+    fn sendmsg_and_recvmsg_move_their_iovecs() {
+        use std::net::{TcpListener, TcpStream, UdpSocket};
+        use std::os::unix::io::IntoRawFd;
+        let l = super::super::Loader::new_mock();
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let a = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let b = listener.accept().unwrap().0;
+        let (sa, sb) = {
+            let mut m = l.shared.socket_mgr.lock_or_recover();
+            (m.alloc(a.into_raw_fd()), m.alloc(b.into_raw_fd()))
+        };
+        let mem = l.shared.mem_mgr.lock_or_recover().alloc(0x400).unwrap();
+        let (msg, iov, data) = (mem, mem + 0x40, mem + 0x100);
+        let w = |at: u32, v: u32| l.guest_write::<u32>(at, v).unwrap();
+        let r = |at: u32| l.guest_read::<u32>(at).unwrap();
+        l.guest_write_bytes(data, b"hello world").unwrap();
+        // Two pieces: "hello " and "world"; no address (connected).
+        for (i, v) in [data, 6, data + 6, 5].into_iter().enumerate() { w(iov + 4 * i as u32, v); }
+        for (i, v) in [0, 0, iov, 2, 0, 0].into_iter().enumerate() { w(msg + 4 * i as u32, v); }
+        assert_eq!(l.net_sendmsg(sa, msg, 0), 11);
+        assert_eq!((r(iov), r(iov + 4), r(iov + 8), r(iov + 12)), (data + 6, 0, data + 11, 0), "moved past");
+        // Received into 4 + 16 bytes: "hell" and "o world".
+        let into = mem + 0x200;
+        for (i, v) in [into, 4, into + 0x10, 16].into_iter().enumerate() { w(iov + 4 * i as u32, v); }
+        for (i, v) in [0, 0, iov, 2, 0, 9].into_iter().enumerate() { w(msg + 4 * i as u32, v); }
+        assert_eq!(l.net_recvmsg(sb, msg, 0), 11);
+        assert_eq!(l.guest_read_bytes(into, 4).unwrap(), b"hell");
+        assert_eq!(l.guest_read_bytes(into + 0x10, 7).unwrap(), b"o world");
+        assert_eq!((r(iov), r(iov + 4), r(iov + 8), r(iov + 12)), (into + 4, 0, into + 0x17, 9));
+        assert_eq!(r(msg + 20), 0, "no access rights received");
+        // Access rights are refused.
+        for (i, v) in [0, 0, iov, 1, 0, 4].into_iter().enumerate() { w(msg + 4 * i as u32, v); }
+        assert_eq!(l.net_sendmsg(sa, msg, 0), u32::MAX);
+        assert_eq!(l.so_sock_errno(), super::super::tcpip::SOCBASEERR + super::super::tcpip::SOCE_OPNOTSUPP as u32);
+        // UDP: sent to msg_name, received with the sender cut to 8 bytes.
+        let (u1, u2) = (UdpSocket::bind("127.0.0.1:0").unwrap(), UdpSocket::bind("127.0.0.1:0").unwrap());
+        let port = u2.local_addr().unwrap().port();
+        let (s1, s2) = {
+            let mut m = l.shared.socket_mgr.lock_or_recover();
+            (m.alloc(u1.into_raw_fd()), m.alloc(u2.into_raw_fd()))
+        };
+        let name = mem + 0x300;
+        let mut sin = [0u8; 16];
+        sin[..2].copy_from_slice(&2u16.to_le_bytes());
+        sin[2..4].copy_from_slice(&port.to_be_bytes());
+        sin[4..8].copy_from_slice(&[127, 0, 0, 1]);
+        l.guest_write_bytes(name, &sin).unwrap();
+        for (i, v) in [data, 5].into_iter().enumerate() { w(iov + 4 * i as u32, v); }
+        for (i, v) in [name, 16, iov, 1, 0, 0].into_iter().enumerate() { w(msg + 4 * i as u32, v); }
+        assert_eq!(l.net_sendmsg(s1, msg, 0), 5);
+        for (i, v) in [into, 32].into_iter().enumerate() { w(iov + 4 * i as u32, v); }
+        let from = mem + 0x380;
+        for (i, v) in [from, 8, iov, 1, 0, 0].into_iter().enumerate() { w(msg + 4 * i as u32, v); }
+        assert_eq!(l.net_recvmsg(s2, msg, 0), 5);
+        assert_eq!(l.guest_read_bytes(into, 5).unwrap(), b"hello");
+        assert_eq!(r(msg + 4), 16, "the whole address length");
+        assert_eq!(l.guest_read::<u16>(from).unwrap(), 2, "AF_INET");
+        assert_eq!(l.guest_read_bytes(from + 4, 4).unwrap(), [127, 0, 0, 1]);
+    }
 
     /// Service lookups from many threads at once each get a whole, own
     /// answer (security audit 2026-11-25: libc's result is shared static

@@ -71,6 +71,12 @@ typedef int    (_System *PFN_SOCKADDR)(int, struct sockaddr_in *, int);
 typedef int    (_System *PFN_GETNAME)(int, struct sockaddr_in *, int *);
 typedef int    (_System *PFN_IOCTL)(int, u_long, char *, int);
 typedef int    (_System *PFN_IOV)(int, struct iovec *, int);
+/* TCP/IP 4.0's message header (BSD 4.3: no msg_control / msg_flags). */
+struct msghdr40 {
+    char *msg_name; int msg_namelen; struct iovec *msg_iov; int msg_iovlen;
+    char *msg_accrights; int msg_accrightslen;
+};
+typedef int    (_System *PFN_MSG)(int, struct msghdr40 *, int);
 typedef int    (_System *PFN_RECV)(int, char *, int, int);
 typedef int    (_System *PFN_VOID)(void);
 typedef int    (_System *PFN_CLOSE)(int);
@@ -303,11 +309,16 @@ static void socket_checks(void)
     PFN_RECV recv = (PFN_RECV)find(so, "recv");
     PFN_VOID sock_errno = (PFN_VOID)find(so, "sock_errno");
     PFN_CLOSE soclose = (PFN_CLOSE)find(so, "soclose");
+    PFN_MSG sendmsg = (PFN_MSG)find(so, "sendmsg");
+    PFN_MSG recvmsg = (PFN_MSG)find(so, "recvmsg");
+    struct msghdr40 mh;
+    struct sockaddr_in from;
     struct sockaddr_in sa;
     struct iovec iov[2];
     char a[8], b[8], buf[4];
     int s, len = sizeof(sa), on = 1, waiting = 0;
-    if (!socket || !bind || !connect || !getsockname || !ioctl || !writev || !readv || !recv || !sock_errno || !soclose) return;
+    if (!socket || !bind || !connect || !getsockname || !ioctl || !writev || !readv || !recv || !sock_errno || !soclose
+        || !sendmsg || !recvmsg) return;
 
     s = socket(AF_INET, SOCK_DGRAM, 0);
     memset(&sa, 0, sizeof(sa));
@@ -327,6 +338,28 @@ static void socket_checks(void)
     iov[1].iov_base = b; iov[1].iov_len = 7;
     check("readv", readv(s, iov, 2) == 11 && memcmp(a, "hell", 4) == 0 && memcmp(b, "o world", 7) == 0);
     check("ioctl with an unknown request", ioctl(s, 0x40046601UL, (char *)&waiting, sizeof(waiting)) == -1);
+    /* sendmsg to the socket's own address, recvmsg with the sender; both
+     * move their iovecs past what they sent or received. */
+    iov[0].iov_base = "abc"; iov[0].iov_len = 3;
+    iov[1].iov_base = "de";  iov[1].iov_len = 2;
+    memset(&mh, 0, sizeof(mh));
+    mh.msg_name = (char *)&sa; mh.msg_namelen = sizeof(sa);
+    mh.msg_iov = iov; mh.msg_iovlen = 2;
+    check("sendmsg", sendmsg(s, &mh, 0) == 5);
+    check("... moves its iovecs", iov[0].iov_len == 0 && iov[1].iov_len == 0);
+    DosSleep(50);
+    memset(a, 0, sizeof(a)); memset(b, 0, sizeof(b));
+    iov[0].iov_base = a; iov[0].iov_len = 2;
+    iov[1].iov_base = b; iov[1].iov_len = 6;
+    memset(&mh, 0, sizeof(mh));
+    memset(&from, 0, sizeof(from));
+    mh.msg_name = (char *)&from; mh.msg_namelen = sizeof(from);
+    mh.msg_iov = iov; mh.msg_iovlen = 2;
+    check("recvmsg", recvmsg(s, &mh, 0) == 5 && memcmp(a, "ab", 2) == 0 && memcmp(b, "cde", 3) == 0);
+    check("... the sender", from.sin_family == AF_INET && from.sin_addr == 0x0100007FUL && mh.msg_namelen == sizeof(from));
+    check("... moves its iovecs", iov[0].iov_len == 0 && iov[1].iov_len == 3 && iov[1].iov_base == b + 3);
+    mh.msg_accrightslen = 4;
+    check("sendmsg with access rights is refused", sendmsg(s, &mh, 0) == -1);
     soclose(s);
 }
 
