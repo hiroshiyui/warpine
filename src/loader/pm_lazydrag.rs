@@ -30,8 +30,15 @@
 //!   one). A destroyed target is only forgotten. The pointer the windows
 //!   set comes back. The drag is the process's, so it ends with it.
 //!
+//! - **Containers** (ADR-0045 addendum, 2026-12-09): a container posted
+//!   `WM_PICKUP` tells its owner `CN_PICKUP` with a `CNRDRAGINIT` (the
+//!   record under the pointer or NULL); a lazy drop on one tells its owner
+//!   `CN_DROPNOTIFY` with a `CNRLAZYDRAGINFO` (the `DRAGINFO`, the record
+//!   dropped on or NULL for white space, the container) in place of
+//!   `CN_DROP` (`pm_container.rs`, `pm_drag.rs`).
+//!
 //! Only this program's windows are targets (the GUI thread sees only their
-//! pointer input); containers' `CN_PICKUP` is not made (`doc/TODOs.md`).
+//! pointer input).
 //!
 //! [`SentKind::LazyDrag`]: super::pm_remote::SentKind::LazyDrag
 
@@ -358,7 +365,7 @@ impl Loader {
         if msg == DM_DROP && op != DO_DEFAULT {
             let _ = self.guest_write::<u16>(pdinfo.wrapping_add(DI_OPERATION), op);
         }
-        self.drag_step(hwnd, msg, pdinfo, pos, local)
+        self.drag_step(hwnd, msg, pdinfo, pos, local, true)
     }
 
     /// Lazy drag step `stage` for window `hwnd` ran (`took_part`: the window

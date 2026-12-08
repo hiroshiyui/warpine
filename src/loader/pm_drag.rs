@@ -1522,9 +1522,11 @@ impl Loader {
 
     /// How the window under the pointer takes part: its procedure is
     /// called (a guest window), its owner is asked (a container: `CN_*`), or
-    /// it never accepts (other built-in controls, a frame's chrome).
-    pub(super) fn drag_step(&self, target: u32, msg: u32, pdinfo: u32, pos: (i32, i32), local: (i32, i32))
-        -> Option<CallStep> {
+    /// it never accepts (other built-in controls, a frame's chrome). `lazy`:
+    /// the step of a lazy drag, whose drop a container tells its owner as
+    /// `CN_DROPNOTIFY` with a `CNRLAZYDRAGINFO` in place of `CN_DROP`.
+    pub(super) fn drag_step(&self, target: u32, msg: u32, pdinfo: u32, pos: (i32, i32), local: (i32, i32),
+                            lazy: bool) -> Option<CallStep> {
         let (pfn, class, owner_proc, owner, id) = {
             let wm = self.shared.window_mgr.lock_or_recover();
             let w = wm.get_window(target)?;
@@ -1566,12 +1568,15 @@ impl Loader {
             }
             _ => {
                 self.set_container_target(target, None);
-                (super::pm_container::CN_DROP, self.container_record_at(target, local))
+                let code = if lazy { super::pm_container::CN_DROPNOTIFY } else { super::pm_container::CN_DROP };
+                (code, self.container_record_at(target, local))
             }
         };
+        // CN_DROPNOTIFY's CNRLAZYDRAGINFO adds the window dropped on.
+        let block = if code == super::pm_container::CN_DROPNOTIFY { vec![pdinfo, rec, target] } else { vec![pdinfo, rec] };
         Some(CallStep::Guest {
             proc_addr: owner_proc, args: vec![owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), 0],
-            block: vec![pdinfo, rec], block_arg: 3, stop_on_true: false, window: owner,
+            block, block_arg: 3, stop_on_true: false, window: owner,
         })
     }
 
@@ -1615,7 +1620,7 @@ impl Loader {
     fn drag_action(&self, target: u32, pid: u32, msg: u32, pdinfo: u32, pos: (i32, i32), local: (i32, i32))
         -> Option<DragAction> {
         if pid == 0 {
-            return self.drag_step(target, msg, pdinfo, pos, local).map(DragAction::Local);
+            return self.drag_step(target, msg, pdinfo, pos, local, false).map(DragAction::Local);
         }
         if msg != DM_DRAGLEAVE {
             let given = self.shared.window_mgr.lock_or_recover().drag.run.given.contains(&pid);
@@ -2088,7 +2093,7 @@ mod tests {
         assert_eq!(over(pd), DOR_NODROPOP);
         let other = l.file_draginfo(0, &[file("Bitmap")], 0).unwrap();
         assert_eq!(over(other), DOR_NEVERDROP);
-        assert!(matches!(l.drag_step(win, DM_DRAGOVER, pd, (0, 0), (0, 0)), Some(CallStep::Builtin { .. })));
+        assert!(matches!(l.drag_step(win, DM_DRAGOVER, pd, (0, 0), (0, 0), false), Some(CallStep::Builtin { .. })));
         assert!(l.accepted_files_message(0, 0x4242, DM_DRAGOVER, pd).is_none(), "another window");
         assert_eq!(join_dir("C:\\IN", "A"), "C:\\IN\\A");
         assert_eq!(join_dir("C:\\", "A"), "C:\\A");
@@ -2235,6 +2240,23 @@ mod tests {
         let (calls, target) = run(&l, l.drg_drag(0, frame, pd, 0, 0, VK_ENDDRAG), &|_| DOR_NODROP);
         assert_eq!(target, 0);
         assert_eq!(calls.iter().map(|c| c[1]).collect::<Vec<_>>(), vec![DM_DRAGOVER, DM_DRAGLEAVE]);
+    }
+
+    /// A lazy drag's drop on a container tells its owner CN_DROPNOTIFY with
+    /// a CNRLAZYDRAGINFO (the DRAGINFO, the record or NULL, the container)
+    /// in place of CN_DROP (PM Reference; ADR-0045 addendum).
+    #[test]
+    fn a_lazy_drop_on_a_container_is_cn_dropnotify() {
+        use super::super::pm_container::{CN_DROP, CN_DROPNOTIFY};
+        let l = Loader::new_mock();
+        let (_frame, client, cnr) = desk(&l);
+        let pd = ok(l.drg_alloc_draginfo(0, 1));
+        let step = |lazy| match l.drag_step(cnr, DM_DROP, pd, (0, 0), (20, 20), lazy) {
+            Some(CallStep::Guest { args, block, .. }) => (args[0], args[1], args[2] >> 16, block),
+            _ => panic!("the owner is not asked"),
+        };
+        assert_eq!(step(false), (client, WM_CONTROL, CN_DROP, vec![pd, 0]));
+        assert_eq!(step(true), (client, WM_CONTROL, CN_DROPNOTIFY, vec![pd, 0, cnr]));
     }
 
     #[test]

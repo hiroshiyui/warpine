@@ -8192,6 +8192,36 @@ fn gui_pm_lazydrag_test_on_the_local_desktop() {
                                     LAZYDRAG_STEPS, &[("WARPINE_DESKTOP", "local")]);
 }
 
+/// pm_cnrlazy_test: the lazy drag between containers (PM Reference,
+/// ADR-0045 addendum). Alt+button 2 over the source container's "alpha"
+/// (screen 140, 315) and over its white space (140, 440) give the owner
+/// CN_PICKUP with the record and with NULL; the owner marks the record
+/// CRA_PICKED and calls DrgLazyDrag; over the target container's "bin"
+/// (342, 315) it answers CN_DRAGOVER with DOR_DROP; Shift+button 2 drops
+/// there: CN_DROPNOTIFY (not CN_DROP) with the CNRLAZYDRAGINFO, then
+/// DM_DROPNOTIFY to the source.
+const CNRLAZY_STEPS: &str = "\
+    1000 alt+rclick 140 315\n\
+    1300 alt+rclick 140 440\n\
+    1600 move 300 300\n\
+    1800 move 340 314\n\
+    2000 move 342 315\n\
+    2400 shift+rclick 342 315\n\
+    3000 key alt+f4\n\
+    4500 quit\n";
+
+#[test]
+fn gui_pm_cnrlazy_test_picks_up_from_and_drops_on_containers() {
+    assert_scripted_checks_pass("samples/pm_cnrlazy_test/pm_cnrlazy_test.exe", "pm_cnrlazy_test", 15, CNRLAZY_STEPS);
+}
+
+/// pm_cnrlazy_test on the in-process desktop (`WARPINE_DESKTOP=local`).
+#[test]
+fn gui_pm_cnrlazy_test_on_the_local_desktop() {
+    assert_scripted_checks_pass_env("samples/pm_cnrlazy_test/pm_cnrlazy_test.exe", "pm_cnrlazy_test", 15,
+                                    CNRLAZY_STEPS, &[("WARPINE_DESKTOP", "local")]);
+}
+
 /// pm_drag_test's picture: the dark source half of the client with the
 /// value set, and the container holding the dropped "dropped.txt" record.
 #[test]

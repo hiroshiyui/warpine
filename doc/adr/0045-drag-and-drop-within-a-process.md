@@ -61,7 +61,7 @@ In Warpine, pointer input arrives on the GUI thread, while `DrgDrag` runs on the
 
 **Warpine's choices (unverified):** `WM_PICKUP`'s `mp1` as the pointer's window coordinates in two `SHORT`s (as the button messages carry it), the button press and release that make it or a drop delivered to no window, `WM_PICKUP` and the drop keys acting only on button 2 (the direct-manipulation button), the first `DM_DRAGOVER` sent at once from where the pointer is when `DrgLazyDrag` returns, a drop over a window whose last reply was not `DOR_DROP` ignored (the lazy drag goes on), `DrgLazyDrop` dropping without asking, the two kinds of drag refusing each other, the pointer's picture.
 
-**Not yet (`doc/TODOs.md`):** a lazy drag over another program's windows (only this program's windows are targets: the GUI thread sees only their pointer input), and the container's part (`CN_PICKUP`, `CN_DROPNOTIFY`, `CRA_PICKED`, `CNRLAZYDRAGINFO`).
+**Not yet (`doc/TODOs.md`):** a lazy drag over another program's windows (only this program's windows are targets: the GUI thread sees only their pointer input). The container's part was added on 2026-12-09 (addendum below).
 
 ## Addendum (2026-12-08): a lazy drag cut short (code review)
 
@@ -71,3 +71,20 @@ A lazy drag outlived its source: a destroyed source window, a freed `DRAGINFO` o
 - The pointer the windows set comes back: `DragTable::lazy_restore`, kept current by `update_host_pointer`, lets the window manager restore it without the pointers' lock.
 
 Warpine's choices (unverified): the messages left out above. Tests: `pm_drag.rs` `a_lazy_drag_ends_with_its_source_window_draginfo_or_thread`; `samples/pm_lazydrag_test` (29 checks: a drag from a destroyed window, a drag whose `DRAGINFO` is freed).
+
+## Addendum (2026-12-09): the container's lazy drag
+
+The PM Reference gives a container two notifications for the lazy drag. [`CN_PICKUP`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/569_L3H_CN_PICKUPSyntax.html) is sent to its owner "when a pickup and drop operation is initiated over a container" (the container receives `WM_PICKUP`), with a `CNRDRAGINIT` "the same as the one used for standard drag notifications". [`CN_DROPNOTIFY`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/472_L3H_CN_DROPNOTIFYSyntax.html) is sent "when a pickup set is dropped over the container" (the container receives `DM_DROP`), with a [`CNRLAZYDRAGINFO`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm4/207_L2_CNRLAZYDRAGINFO.html): the `DRAGINFO`, the record dropped on or NULL for white space, and the target window. Per [its remarks](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/570_L3H_CN_PICKUPRemarks.html), the owner (the shell) builds the drag set and sets `CRA_PICKED` on the picked records. The values (`CN_PICKUP` 135, `CN_DROPNOTIFY` 136, `CRA_PICKED` 0x200) are in Open Watcom's `pmstddlg.h`.
+
+- **`WM_PICKUP` to a container** tells its owner `CN_PICKUP` with a `CNRDRAGINIT` built as for `CN_INITDRAG`: the container, the record under the pointer or NULL, the pointer in desktop coordinates, and its offset to the record. The container answers TRUE.
+- **A lazy drag's drop on a container** (its `DM_DROP`, from the drop keys or `DrgLazyDrop`) tells its owner `CN_DROPNOTIFY` with a `CNRLAZYDRAGINFO`: the `DRAGINFO`, the record at the drop point or NULL, and the container as `hwndTarget`. `drag_step` takes a `lazy` flag for this; `DM_DRAGOVER` / `DM_DRAGLEAVE` still go to the owner as `CN_DRAGOVER` / `CN_DRAGLEAVE`.
+- **`CRA_PICKED`** is an emphasis like the others: `CM_SETRECORDEMPHASIS` sets it and `CM_QUERYRECORDEMPHASIS` finds it.
+
+**Warpine's choices (unverified):**
+- `CN_DROPNOTIFY` comes in place of `CN_DROP`, not after it, so an owner does not act on one drop twice;
+- `hwndTarget` is the container itself;
+- `CRA_PICKED` is not drawn, as no public page shows how a picked record looks;
+- the source container is not told anything more: `DM_DROPNOTIFY` goes to the `DRAGINFO`'s `hwndSource` as before.
+
+Tests: `pm_container.rs` `a_pickup_tells_the_owner_cn_pickup`, `pm_drag.rs` `a_lazy_drop_on_a_container_is_cn_dropnotify`, `samples/pm_cnrlazy_test` (15 checks, on both desktops).
+

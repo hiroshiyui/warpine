@@ -147,6 +147,8 @@ extern "C" {
 #define CN_COLLAPSETREE               0x0074
 #define CN_EXPANDTREE                 0x0075
 #define CN_GRIDRESIZED                0x0089
+#define CN_PICKUP                     0x0087
+#define CN_DROPNOTIFY                 0x0088
 #define CN_HELP                       0x0076
 #define CN_CONTEXTMENU                0x0077
 #define CRA_SELECTED                  0x0001
@@ -157,6 +159,7 @@ extern "C" {
 #define CRA_RECORDREADONLY            0x0040
 #define CRA_EXPANDED                  0x0080
 #define CRA_COLLAPSED                 0x0100
+#define CRA_PICKED                    0x0200
 #define CRA_DISABLED                  0x1000
 #define CV_TEXT                       0x0001
 #define CV_NAME                       0x0002
@@ -1285,6 +1288,14 @@ typedef struct _CNRDRAGINFO {
     PDRAGINFO   pDragInfo;
     PRECORDCORE pRecord;
 } CNRDRAGINFO, *PCNRDRAGINFO;
+
+/* What CN_DROPNOTIFY gives (mp2): a lazy drag set dropped on the
+ * container, on pRecord (NULL: white space). */
+typedef struct _CNRLAZYDRAGINFO {
+    PDRAGINFO   pDragInfo;
+    PRECORDCORE pRecord;
+    HWND        hwndTarget;
+} CNRLAZYDRAGINFO, *PCNRLAZYDRAGINFO;
 
 typedef struct _CNRDRAGINIT {
     HWND        hwndCnr;

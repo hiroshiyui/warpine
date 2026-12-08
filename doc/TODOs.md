@@ -100,7 +100,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.
   - [ ] Lazy drag (ADR-0045 addendum), what is left:
     - over another program's windows (today only the program's own windows are targets: its GUI thread sees only their pointer input; the desktop server would have to feed the source's program the moves and route `DM_*` as for `DrgDrag`, ADR-0057);
-    - containers: [`CN_PICKUP`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/570_L3H_CN_PICKUPRemarks.html) (the record under the pointer, or every selected one; `CRA_PICKED`), [`CN_DROPNOTIFY`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/473_L3H_CN_DROPNOTIFYRemarks.html), [`CNRLAZYDRAGINFO`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm4/207_L2_CNRLAZYDRAGINFO.html).
+    - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
   - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] Host drop positions on real displays.
 - [ ] **MLE**

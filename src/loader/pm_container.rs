@@ -98,6 +98,12 @@ pub const CN_SCROLL: u32 = 110;
 pub const CN_COLLAPSETREE: u32 = 116;
 pub const CN_EXPANDTREE: u32 = 117;
 pub const CN_GRIDRESIZED: u32 = 137;
+/// A lazy drag began over the container (`WM_PICKUP`; mp2 → a
+/// `CNRDRAGINIT`, as for `CN_INITDRAG`).
+pub const CN_PICKUP: u32 = 135;
+/// A lazy drag set was dropped over the container (its `DM_DROP`; mp2 → a
+/// `CNRLAZYDRAGINFO`: the `DRAGINFO`, the record or NULL, the container).
+pub const CN_DROPNOTIFY: u32 = 136;
 /// `CM_ARRANGE`'s pattern of the available grid squares, and a square's
 /// marks (`GRIDSQUARE.ulState`).
 pub const CMA_USER: u32 = 0x0020;
@@ -154,6 +160,10 @@ pub const CRA_RECORDREADONLY: u32 = 0x0000_0040;
 pub const CRA_DISABLED: u32 = 0x0000_1000;
 pub const CRA_EXPANDED: u32 = 0x0000_0080;
 pub const CRA_COLLAPSED: u32 = 0x0000_0100;
+/// A record in a lazy drag set: the owner sets it on `CN_PICKUP` (PM
+/// Reference; how it looks is not described, so it is kept, not drawn).
+#[cfg_attr(not(test), allow(dead_code))]
+pub const CRA_PICKED: u32 = 0x0000_0200;
 
 /// The id of a container's vertical scroll bar (`<pmstddlg.h>`).
 pub const CID_VSCROLL: u32 = 0x7FF9;
@@ -1901,7 +1911,10 @@ impl Loader {
             }
             // The drag button pressed and moved over the container: the owner
             // hears CN_INITDRAG (a CNRDRAGINIT) and may start the drag.
-            super::pm_drag::WM_BEGINDRAG => ok(self.cnr_init_drag(hwnd, mp1)),
+            super::pm_drag::WM_BEGINDRAG => ok(self.cnr_init_drag(hwnd, mp1, CN_INITDRAG)),
+            // Button 2 with Alt, the lazy drag's pick-up: the owner hears
+            // CN_PICKUP (a CNRDRAGINIT) and builds or extends the drag set.
+            super::pm_lazydrag::WM_PICKUP => ok(self.cnr_init_drag(hwnd, mp1, CN_PICKUP)),
             _ => return None,
         })
     }
@@ -2955,10 +2968,10 @@ impl Loader {
         }
     }
 
-    /// `CN_INITDRAG` for a drag starting at container point `mp1`: the
-    /// record there (or NULL), the pointer in desktop coordinates and its
-    /// offset to the record's origin.
-    fn cnr_init_drag(&self, hwnd: u32, mp1: u32) -> bool {
+    /// `CN_INITDRAG` (`code`; or `CN_PICKUP` for a lazy drag) for a drag
+    /// starting at container point `mp1`: the record there (or NULL), the
+    /// pointer in desktop coordinates and its offset to the record's origin.
+    fn cnr_init_drag(&self, hwnd: u32, mp1: u32, code: u32) -> bool {
         let at = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
         let Some(snap) = self.snapshot(hwnd) else { return false };
         let font = Painter::new(self, 0, hwnd).font();
@@ -2969,7 +2982,7 @@ impl Loader {
         let block = [hwnd, rec, (ox + at.0) as u32, (oy + at.1) as u32,
                      (origin.0 - at.0) as u32, (origin.1 - at.1) as u32];
         self.shared.window_mgr.lock_or_recover().queue_owner_call(OwnerCall {
-            control: hwnd, kind: OwnerCallKind::InitDrag { code: CN_INITDRAG, block },
+            control: hwnd, kind: OwnerCallKind::InitDrag { code, block },
         });
         true
     }
@@ -3784,6 +3797,30 @@ mod tests {
             assert_eq!(f.send(CM_FREERECORD, f.array(chunk), chunk.len() as u32), 1);
         }
         assert_eq!(f.loader.shared.mem_mgr.lock_or_recover().next_free, before);
+    }
+
+    /// Button 2 with Alt (`WM_PICKUP`, mp1 the pointer in the container)
+    /// tells the owner CN_PICKUP with a CNRDRAGINIT, as CN_INITDRAG: the
+    /// record under the pointer, or NULL over white space (PM Reference;
+    /// ADR-0045 addendum). CRA_PICKED is an emphasis the owner sets.
+    #[test]
+    fn a_pickup_tells_the_owner_cn_pickup() {
+        let f = fixture(0);
+        let r = f.alloc(1, 0);
+        assert_eq!(f.insert(r[0], 1, CMA_END, 0), 1);
+        let on = (0..200).step_by(2).flat_map(|y| (0..300).step_by(2).map(move |x| (x, y)))
+            .find(|&p| f.loader.container_record_at(f.cnr, p) == r[0]).expect("the record is shown");
+        f.loader.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        assert_eq!(f.send(super::super::pm_lazydrag::WM_PICKUP, Fx::at(on.0, on.1), 0), 1);
+        assert_eq!(f.send(super::super::pm_lazydrag::WM_PICKUP, Fx::at(295, 5), 0), 1);
+        let picks: Vec<(u32, u32, u32)> = f.loader.shared.window_mgr.lock_or_recover().owner_calls.iter()
+            .filter_map(|c| match c.kind {
+                OwnerCallKind::InitDrag { code, block } => Some((code, block[0], block[1])),
+                _ => None,
+            }).collect();
+        assert_eq!(picks, vec![(CN_PICKUP, f.cnr, r[0]), (CN_PICKUP, f.cnr, 0)]);
+        f.send(CM_SETRECORDEMPHASIS, r[0], 1 | CRA_PICKED << 16);
+        assert_eq!(f.send(CM_QUERYRECORDEMPHASIS, CMA_FIRST, CRA_PICKED), r[0]);
     }
 
     #[test]

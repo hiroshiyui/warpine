@@ -762,6 +762,10 @@
     P("CNRDRAGINFO", sizeof(CNRDRAGINFO));
     P("CNRDRAGINFO.pDragInfo", offsetof(CNRDRAGINFO, pDragInfo));
     P("CNRDRAGINFO.pRecord", offsetof(CNRDRAGINFO, pRecord));
+    P("CNRLAZYDRAGINFO", sizeof(CNRLAZYDRAGINFO));
+    P("CNRLAZYDRAGINFO.pDragInfo", offsetof(CNRLAZYDRAGINFO, pDragInfo));
+    P("CNRLAZYDRAGINFO.pRecord", offsetof(CNRLAZYDRAGINFO, pRecord));
+    P("CNRLAZYDRAGINFO.hwndTarget", offsetof(CNRLAZYDRAGINFO, hwndTarget));
     P("CNRDRAGINIT", sizeof(CNRDRAGINIT));
     P("CNRDRAGINIT.hwndCnr", offsetof(CNRDRAGINIT, hwndCnr));
     P("CNRDRAGINIT.pRecord", offsetof(CNRDRAGINIT, pRecord));

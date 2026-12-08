@@ -597,7 +597,7 @@ impl Loader {
             SentKind::Drag { msg, pdinfo, x, y } => {
                 let local = self.shared.window_mgr.lock_or_recover().window_under(x, y)
                     .filter(|w| w.0 == s.hwnd).map_or((0, 0), |w| (w.1, w.2));
-                let steps = self.drag_step(s.hwnd, msg, pdinfo, (x, y), local).into_iter().collect();
+                let steps = self.drag_step(s.hwnd, msg, pdinfo, (x, y), local, false).into_iter().collect();
                 (steps, SentFinish::Drag { msg })
             }
             SentKind::HostDrop { drop, x, y, stage, pdinfo } => {
@@ -611,7 +611,7 @@ impl Loader {
                 let local = self.shared.window_mgr.lock_or_recover().window_under(x, y)
                     .filter(|w| w.0 == s.hwnd).map_or((0, 0), |w| (w.1, w.2));
                 let steps = if pdinfo == 0 { Vec::new() } else {
-                    self.drag_step(s.hwnd, msg, pdinfo, (x, y), local).into_iter().collect()
+                    self.drag_step(s.hwnd, msg, pdinfo, (x, y), local, false).into_iter().collect()
                 };
                 (steps, SentFinish::HostDrop { stage, pdinfo, x, y })
             }
