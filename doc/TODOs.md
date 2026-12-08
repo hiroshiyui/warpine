@@ -283,7 +283,6 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] Undeclared entries (`gen_api -- check-headers`).
   - [ ] Float and long double math.
 - [ ] **CI and C++** (ADR-0101–0110)
-  - [ ] Cache the crates in CI.
   - [ ] C++ exceptions through Warpine's callbacks; clang ignores `-fnon-call-exceptions` (ADR-0110).
   - [ ] A C++ standard library.
 - [ ] **Rust as a first-class SDK language**: complete the guest crates (`warpine-os2-sys` / `-rt` / `warpine-os2`) to the C SDK's coverage, PM included, for memory safety inside the guest.

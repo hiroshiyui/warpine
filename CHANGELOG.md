@@ -41,6 +41,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 ### Changed
 
 - **CI keeps the crates between runs** (ADR-0106 addendum): GitHub's own `actions/cache`, pinned by its full commit, the workflow's only action, keeps cargo's registry; cargo still checks every crate against `Cargo.lock`.
+- **CI's entries in parallel** (ADR-0106 addendum): Open Watcom's tests, the checks (`lint`) and the fuzzing (three shares) are entries of their own, so a run takes about as long as the tests rather than the tests and the fuzzing together.
 - **SO32DLL and TCP32DLL at TCP/IP 4.0's public ordinals** (ADR-0173): bitwiseworks libc's import lists give every export of both DLLs, and Open Watcom's `tcpip32.lib` agrees with them, so Warpine's own numbers (ADR-0041, ADR-0123) give way: each call is now in the DLL that exports it (the host and service lookups and `gethostname` in TCP32DLL only, the socket calls in SO32DLL only), and Warpine's own numbers start at 100 (`select`, the byte-order calls). Programs built with Warpine's tools before this change must be relinked.
 
 ## [0.0.30] - 2026-12-08

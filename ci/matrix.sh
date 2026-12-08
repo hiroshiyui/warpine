@@ -3,22 +3,27 @@
 # ci/matrix.sh - one entry of the CI matrix (ADR-0106), run in the image
 # vendor/setup_ci_image.sh builds (ci/run.sh starts it there):
 #
-#   ci/matrix.sh watcom   # Open Watcom's samples: every test, clippy, the generators, cargo deny, fuzzing
+#   ci/matrix.sh watcom   # Open Watcom's samples: every unit and integration test
+#   ci/matrix.sh lint     # clippy, the generators, cargo deny with advisories (no KVM)
+#   ci/matrix.sh fuzz-1   # a third of the fuzz targets for a minute each (fuzz-2, fuzz-3 the rest)
 #   ci/matrix.sh gcc      # every C sample from the pinned GCC, the integration tests on them
 #   ci/matrix.sh clang    # the same with the pinned clang
 #   ci/matrix.sh fuzz     # every fuzz target for FUZZ_SECONDS (default 600), seeded from Open Watcom's and GCC's samples
+#
+# The entries run in parallel on GitHub (ADR-0106 addendum, 2026-12-09:
+# the slowest decides how long a run takes); ci/run.sh runs them in turn.
 #
 # CI_JOBS (default 2) sets cargo's jobs and the test threads. Each Warpine
 # a test starts runs under the tests' own timeouts; the entry fails if any
 # is left when the tests end.
 set -euo pipefail
 
-MODE=${1:?usage: ci/matrix.sh watcom|gcc|clang|fuzz}
+MODE=${1:?usage: ci/matrix.sh watcom|lint|fuzz-1|fuzz-2|fuzz-3|gcc|clang|fuzz|probe}
 JOBS=${CI_JOBS:-2}
 ROOT=$(cd "$(dirname "$(readlink -f "$0")")/.." && pwd)
 cd "$ROOT"
 
-[ -c /dev/kvm ] || { echo "ci/matrix.sh: /dev/kvm is missing; the tests would skip" >&2; exit 1; }
+[ "$MODE" = lint ] || [ -c /dev/kvm ] || { echo "ci/matrix.sh: /dev/kvm is missing; the tests would skip" >&2; exit 1; }
 
 export CARGO_BUILD_JOBS=$JOBS CARGO_TERM_COLOR=never
 export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
@@ -33,13 +38,19 @@ export XDG_DATA_HOME="$SCRATCH" XDG_RUNTIME_DIR="$SCRATCH"
 
 step() { echo; echo "=== $* ==="; }
 
-# Every fuzz target for $1 seconds, seeded from the samples built (fuzz/).
-# A crash prints its input to rerun.
+# The fuzz targets CI runs, in the three shares fuzz-1, fuzz-2 and fuzz-3
+# (every third one, from the first, second or third).
+FUZZ_TARGETS=(desktop_proto lx_parse ne_parse msgfile os2rc somidl lx_link bitmap res_templates pointer wav config_sys profile resolver wps_setup fea2_list ipf_file ipf_bitmap)
+
+# fuzz_all SECONDS TARGET...: each target for SECONDS, seeded from the
+# samples built (fuzz/). A crash prints its input to rerun.
 fuzz_all() {
-    step "fuzzing, $1 s per target"
+    local seconds=$1
+    shift
+    step "fuzzing, $seconds s per target: $*"
     fuzz/seed.sh
-    for target in desktop_proto lx_parse ne_parse msgfile os2rc somidl lx_link bitmap res_templates pointer wav config_sys profile resolver wps_setup fea2_list ipf_file ipf_bitmap; do
-        if ! FUZZ_TARGET_DIR="$CARGO_TARGET_DIR/fuzz" fuzz/run.sh "$target" "$1" >"$CARGO_TARGET_DIR/fuzz-$target.log" 2>&1; then
+    for target in "$@"; do
+        if ! FUZZ_TARGET_DIR="$CARGO_TARGET_DIR/fuzz" fuzz/run.sh "$target" "$seconds" >"$CARGO_TARGET_DIR/fuzz-$target.log" 2>&1; then
             tail -40 "$CARGO_TARGET_DIR/fuzz-$target.log"
             for crash in fuzz/artifacts/"$target"/*; do
                 [ -f "$crash" ] && { echo "input $crash (base64):"; base64 -w 76 "$crash"; }
@@ -62,8 +73,10 @@ for p in /sys/module/kvm_amd/parameters/npt /sys/module/kvm_amd/parameters/neste
 done
 true
 
-step "build"
-cargo build --bins
+if [ "$MODE" != lint ]; then
+    step "build"
+    cargo build --bins
+fi
 
 case "$MODE" in
     watcom)
@@ -72,6 +85,8 @@ case "$MODE" in
         make -C samples
         step "unit and integration tests"
         cargo test -- --test-threads="$JOBS"
+        ;;
+    lint)
         step "clippy"
         cargo clippy --all-targets -- -D warnings
         step "generators"
@@ -84,8 +99,19 @@ case "$MODE" in
         step "dependency policy (cargo deny, with advisories)"
         cargo deny --log-level error check
         (cd fuzz && cargo deny --log-level error check)
-        # The parsers that read untrusted input, for a minute each.
-        fuzz_all "${FUZZ_SECONDS:-60}"
+        ;;
+    fuzz-1|fuzz-2|fuzz-3)
+        # The parsers that read untrusted input, for a minute each: this
+        # entry's third of them, seeded from Open Watcom's samples.
+        step "Open Watcom (pinned snapshot) and its samples, for the seeds"
+        ./vendor/setup_watcom.sh
+        make -C samples
+        share=${MODE#fuzz-}
+        mine=()
+        for i in "${!FUZZ_TARGETS[@]}"; do
+            [ $((i % 3 + 1)) = "$share" ] && mine+=("${FUZZ_TARGETS[$i]}")
+        done
+        fuzz_all "${FUZZ_SECONDS:-60}" "${mine[@]}"
         ;;
     fuzz)
         # The weekly long runs (.github/workflows/fuzz.yml): seeds from
@@ -95,7 +121,7 @@ case "$MODE" in
         ./vendor/setup_watcom.sh
         make -C samples
         OUT_TAG=ci-gcc samples/build_sdk.sh gcc
-        fuzz_all "${FUZZ_SECONDS:-600}"
+        fuzz_all "${FUZZ_SECONDS:-600}" "${FUZZ_TARGETS[@]}"
         ;;
     probe)
         # A quick check of PAE guests on this runner (ADR-0131 addendum,
@@ -122,7 +148,7 @@ case "$MODE" in
         WARPINE_SAMPLES="ci-$MODE" cargo test --test integration -- --test-threads="$JOBS"
         ;;
     *)
-        echo "ci/matrix.sh: unknown entry $MODE (watcom, gcc, clang, fuzz or probe)" >&2
+        echo "ci/matrix.sh: unknown entry $MODE (watcom, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang, fuzz or probe)" >&2
         exit 2
         ;;
 esac

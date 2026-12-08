@@ -3,7 +3,7 @@
 # ci/run.sh - run CI matrix entries in the pinned image (ADR-0106), on a
 # workstation as on the CI runner:
 #
-#   ci/run.sh watcom gcc clang    # (default: all three)
+#   ci/run.sh watcom gcc clang    # (default: every entry of ci.yml, in turn)
 #   FUZZ_SECONDS=600 ci/run.sh fuzz   # the weekly long fuzz runs
 #
 # Builds the image if needed (vendor/setup_ci_image.sh; with
@@ -26,7 +26,7 @@ else
     "$ROOT/vendor/setup_ci_image.sh"
 fi
 IMAGE=$("$ROOT/vendor/setup_ci_image.sh" --print-image)
-[ $# -gt 0 ] || set -- watcom gcc clang
+[ $# -gt 0 ] || set -- watcom lint fuzz-1 fuzz-2 fuzz-3 gcc clang
 for mode in "$@"; do
     echo "##### $mode #####"
     podman run --rm --device /dev/kvm --userns=keep-id --security-opt label=disable \

@@ -27,13 +27,16 @@ concurrency:
 
 jobs:
   test:
-    name: samples from ${{ matrix.samples }}
+    name: ${{ matrix.entry }}
     runs-on: ubuntu-24.04
     timeout-minutes: 150
     strategy:
       fail-fast: false
       matrix:
-        samples: [watcom, gcc, clang]
+        # In parallel (ADR-0106 addendum, 2026-12-09): the slowest entry
+        # decides how long a run takes, so the tests, the checks and the
+        # fuzzing are entries of their own.
+        entry: [watcom, lint, fuzz-1, fuzz-2, fuzz-3, gcc, clang]
     steps:
       - name: Check out the commit (plain git)
         env:
@@ -74,9 +77,9 @@ jobs:
 
       - name: Run the matrix entry in the pinned image
         env:
-          SAMPLES: ${{ matrix.samples }}
+          ENTRY: ${{ matrix.entry }}
           CI_JOBS: "4"
           CI_IMAGE_PULL: "1"
           CI_CARGO_HOME: ${{ github.workspace }}/target/ci-cargo-home
-        run: ci/run.sh "$SAMPLES"
+        run: ci/run.sh "$ENTRY"
 

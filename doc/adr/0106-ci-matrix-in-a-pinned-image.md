@@ -77,3 +77,15 @@ Each job fetched every crate `Cargo.lock` pins on every run. The project's owner
 **Warpine's choices (unverified):** what is kept, and the key.
 
 **Consequences.** A restored cache is trusted as cargo trusts its own: every crate is checked against `Cargo.lock`'s checksum when it is used, so a tampered cache fails the build rather than changing it. The cache saves the downloads, not the compiling. A workstation's `ci/run.sh` is unchanged unless it sets `CI_CARGO_HOME`.
+
+## Addendum (2026-12-09): the matrix split so its entries take about as long
+
+A run took as long as its slowest entry, `watcom`, about 30 minutes; `gcc` and `clang` took 9. Most of `watcom` was its 18 fuzz targets, a minute each, one after another. Its work is now four kinds of entries, run in parallel:
+- `watcom`: Open Watcom's samples, every unit and integration test;
+- `lint`: clippy, the generators' checks and `cargo deny` with advisories (the only entry that does not need `/dev/kvm`);
+- `fuzz-1`, `fuzz-2`, `fuzz-3`: every third target of the same 18 (from the first, second or third), still a minute each, seeded from Open Watcom's samples;
+- `gcc` and `clang` as before.
+
+**Warpine's choices (unverified):** the shares by position in the list, not by measured time.
+
+**Consequences.** A run should take about as long as `watcom`'s tests, some 12 minutes. Each entry builds Warpine itself, so a run uses more runner time in all (the crate cache spares the downloads). The weekly `fuzz` entry and `probe` are unchanged; `ci/run.sh` with no arguments runs every entry of `ci.yml` in turn. The jobs are named after their entries (`watcom`, `lint` …), not "samples from …".
