@@ -89,13 +89,18 @@ fn accept_loop(listener: &Listener, tx: Sender<Event>, ids: &std::sync::atomic::
         let Ok(conn) = listener.accept() else { return };
         if conn.peer_uid().ok() != Some(uid) { continue; }
         let id = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
-        let (conn, out) = spawn_client(conn, id, &tx);
-        if tx.send(Event::Connected(id, conn, out)).is_err() { return; }
+        let (conn, out) = spawn_client(conn);
+        // The broker must know the client before its first message: the
+        // reader starts only once `Connected` is queued, as a `Hello` read
+        // earlier would reach the broker first and be dropped.
+        if tx.send(Event::Connected(id, conn.clone(), out)).is_err() { return; }
+        spawn_reader(conn, id, &tx);
     }
 }
 
-/// A client's writer and reader threads; its connection and its queue.
-fn spawn_client(conn: Conn, id: ClientId, tx: &Sender<Event>) -> (Arc<Conn>, SyncSender<Out>) {
+/// A client's writer thread; its connection and its queue. Its reader
+/// starts with `spawn_reader` once the broker knows the client.
+fn spawn_client(conn: Conn) -> (Arc<Conn>, SyncSender<Out>) {
     let conn = Arc::new(conn);
     let (out_tx, out_rx) = mpsc::sync_channel::<Out>(MAX_QUEUED);
     let writer = conn.clone();
@@ -105,8 +110,12 @@ fn spawn_client(conn: Conn, id: ClientId, tx: &Sender<Event>) -> (Arc<Conn>, Syn
             if writer.send(&packet, fd.as_ref().map(|f| f.as_fd())).is_err() { writer.shutdown(); return; }
         }
     });
+    (conn, out_tx)
+}
+
+/// A client's reader thread, passing its messages to the broker.
+fn spawn_reader(reader: Arc<Conn>, id: ClientId, tx: &Sender<Event>) {
     let reader_tx = tx.clone();
-    let reader = conn.clone();
     let _ = std::thread::Builder::new().name("bus-read".into()).spawn(move || {
         loop {
             // Only `Hello` and `RegisterNamespace` carry a descriptor: a
@@ -128,7 +137,6 @@ fn spawn_client(conn: Conn, id: ClientId, tx: &Sender<Event>) -> (Arc<Conn>, Syn
             }
         }
     });
-    (conn, out_tx)
 }
 
 /// Read the launcher's answers; anything else ends the pair.
@@ -204,8 +212,9 @@ fn serve(dir: &Path, rx: Receiver<Event>, tx: Sender<Event>, ids: &std::sync::at
                     Some((ours, theirs)) => {
                         let new = ids.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1;
                         if broker.adopt(new, id) {
-                            let (conn, out) = spawn_client(ours, new, &tx);
-                            peers.insert(new, Peer { conn, out });
+                            let (conn, out) = spawn_client(ours);
+                            peers.insert(new, Peer { conn: conn.clone(), out });
+                            spawn_reader(conn, new, &tx);
                             if let Some(p) = peers.get(&id) {
                                 let _ = p.out.try_send((super::proto::ServerMsg::Done { serial, code: super::proto::DONE_OK }.encode(),
                                                         Some(theirs.into_fd())));
@@ -311,5 +320,36 @@ mod tests {
         assert_eq!(namespace_of_fd(&file), None);
         let file: std::os::fd::OwnedFd = std::fs::File::open("/proc/self/ns/mnt").unwrap().into();
         assert_eq!(namespace_of_fd(&file), Some(own));
+    }
+
+    /// A client's first message reaches the broker after the client: a
+    /// `Hello` sent at once never comes before `Connected` (it was dropped
+    /// when its reader won the race, and the client waited for nothing).
+    /// The old order failed only when the accept thread was preempted
+    /// between the two (a loaded CI runner), so this rarely catches a
+    /// regression on an idle machine.
+    #[test]
+    fn a_client_is_known_before_its_first_message() {
+        let name = format!("warpine-bus-test-{}-{:?}", std::process::id(), std::time::Instant::now());
+        let listener = Arc::new(Listener::bind_abstract(&name).unwrap());
+        let (tx, rx) = mpsc::channel();
+        let l2 = listener.clone();
+        std::thread::spawn(move || accept_loop(&l2, tx, &std::sync::atomic::AtomicU64::new(0)));
+        let hello = ClientMsg::Hello { version: super::super::proto::PROTOCOL_VERSION, policy: None }.encode();
+        let mut clients = Vec::new();
+        for _ in 0..32 {
+            let c = Conn::connect_abstract(&name).unwrap();
+            c.send(&hello, None).unwrap();
+            clients.push(c);
+        }
+        let mut known = std::collections::HashSet::new();
+        for _ in 0..64 {
+            match rx.recv_timeout(Duration::from_secs(10)).expect("an event") {
+                Event::Connected(id, ..) => { known.insert(id); }
+                Event::Message(id, ClientMsg::Hello { .. }, _) => assert!(known.contains(&id), "a Hello before its client"),
+                _ => panic!("an unexpected event"),
+            }
+        }
+        listener.shutdown();
     }
 }
