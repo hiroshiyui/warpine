@@ -524,7 +524,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 1024 + 9,  module: "QUECALLS", name: "DosReadQueue",   argc: 8,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_read_queue(a[0],a[1],a[2],a[3],a[4],a[5],a[6],a[7])) },
     ApiEntry { ordinal: 1024 + 10, module: "QUECALLS", name: "DosPurgeQueue",  argc: 1,
-               handler: |l,_v,_i,a| { l.dos_purge_queue(a[0]); ApiResult::Normal(0) } },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_purge_queue(a[0])) },
     ApiEntry { ordinal: 1024 + 11, module: "QUECALLS", name: "DosCloseQueue",  argc: 1,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_close_queue(a[0])) },
     ApiEntry { ordinal: 1024 + 12, module: "QUECALLS", name: "DosQueryQueue",  argc: 2,

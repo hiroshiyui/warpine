@@ -975,6 +975,10 @@ impl NamedPipes {
             }
         }
         self.pipes.clear();
+        // This process's queue listener's socket (queue_remote.rs).
+        if let Some(p) = self.dir.path() {
+            let _ = std::fs::remove_file(super::queue_remote::socket_path(p, std::process::id()));
+        }
         self.dir.remove_if_empty();
     }
 

@@ -768,6 +768,8 @@ DosDebug (317), DosShutdown (415), DOS16REQUESTVDD (267), DosFSCtl (285)
 
 DosCreateQueue (1040), DosOpenQueue (1039), DosCloseQueue (1035), DosReadQueue (1033), DosWriteQueue (1038), DosPurgeQueue (1034), DosQueryQueue (1036), DosPeekQueue (1037)
 
+**Between processes** (ADR-0172). A named queue is found by every process of the session: `DosOpenQueue` gives another process's queue and its owner's process id, `DosWriteQueue` hands the owner an element (its data should be giveable shared memory given to the owner, `DosGiveSharedMem`, as on OS/2; the address travels as it is), `DosQueryQueue` counts its elements, and `DosReadQueue`, `DosPeekQueue` and `DosPurgeQueue` are the owner's alone (`ERROR_QUE_PROC_NOT_OWNED`). A name another live process holds is `ERROR_QUE_DUPLICATE`. `REQUESTDATA.pid` is the writer's process id, taken from the socket's peer, not from anything the writer says.
+
 Each element is the writer's address and count, given to the reader as they are (nothing is copied; a value passed with a count of 0 comes back unchanged), with `REQUESTDATA` holding the writer's process id and event code. Each element has an element code. `DosPeekQueue` returns the first element (`*pElement` 0), or the one after the code given, without removing it, and returns its code. `DosReadQueue` takes the first element, or the one a code names (`ERROR_QUE_ELEMENT_NOT_EXIST` when it is gone). With `DCWW_WAIT` both wait for an element; with `DCWW_NOWAIT` they return `ERROR_QUE_EMPTY` at once.
 
 ### NLS (4 APIs)

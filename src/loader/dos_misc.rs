@@ -220,7 +220,11 @@ impl super::Loader {
     #[allow(clippy::too_many_arguments)]
     pub fn dos_peek_queue(&self, hq: u32, preq: u32, pcb: u32, ppbuf: u32, pelem: u32, wait: u32, pprio: u32) -> u32 {
         let after = self.guest_read::<u32>(pelem).unwrap_or(0);
-        let Some(q_arc) = self.shared.queue_mgr.lock_or_recover().get(hq) else { return ERROR_QUE_INVALID_HANDLE };
+        let Some(q_arc) = self.shared.queue_mgr.lock_or_recover().get(hq) else {
+            // Only the owner peeks at its queue (ADR-0172).
+            return if self.shared.queue_mgr.lock_or_recover().get_remote(hq).is_some() { ERROR_QUE_PROC_NOT_OWNED }
+                   else { ERROR_QUE_INVALID_HANDLE };
+        };
         let (cond, cond_lock) = {
             let q = q_arc.lock_or_recover();
             (std::sync::Arc::clone(&q.cond), std::sync::Arc::clone(&q.cond_lock))

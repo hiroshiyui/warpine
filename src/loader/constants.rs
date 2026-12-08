@@ -1166,6 +1166,8 @@ pub const ERROR_INIT_ROUTINE_FAILED: u32 = 295;
 pub const ERROR_QUE_NO_MEMORY: u32 = 334;
 /// The queue errors of `<bseerr.h>`.
 pub const ERROR_QUE_DUPLICATE: u32 = 332;
+/// A queue another process owns: only its owner reads, peeks or purges it.
+pub const ERROR_QUE_PROC_NOT_OWNED: u32 = 330;
 pub const ERROR_QUE_ELEMENT_NOT_EXIST: u32 = 333;
 pub const ERROR_QUE_INVALID_NAME: u32 = 335;
 pub const ERROR_QUE_INVALID_PRIORITY: u32 = 336;

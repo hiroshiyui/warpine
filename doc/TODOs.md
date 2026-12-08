@@ -62,7 +62,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 ## Kernel and processes
 
-- [ ] **Queues between processes**: a queue is its creating process's own, so `DosOpenQueue` from another process never finds it (OS/2's main use of queues); a session table like the shared arena's (ADR-0049), with the elements' memory given to the reader, needs an ADR.
 - [ ] **Host file access beneath the drive's root** (ADR-0009 addendum): opens, listings, copies, renames, deletes and new folders walk from the root descriptor (`vfs_beneath.rs`); reading a path's status, attributes and EAs (`fs::metadata`, `getxattr`, the sidecars' reads) still goes by the checked path, so a swapped link could still let it read those of a host file outside the drive.
 - [ ] **Signals** (ADR-0035, 0093)
   - [ ] Interrupting host I/O on FIFOs and devices the host put in a drive: their open, reads and writes run in the drive backend, which cannot look for a signal (anonymous-pipe and console writes are done, ADR-0035 addendum; `file_thread_test` reads such a FIFO on purpose, ADR-0168).

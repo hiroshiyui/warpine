@@ -807,6 +807,16 @@ impl SessionTables<'_> {
         Ok(None)
     }
 
+    /// The OS/2 id of live session process `host_pid` (its `p-` record),
+    /// or `None`.
+    pub fn os2_of_host(&self, host_pid: u32) -> std::io::Result<Option<u32>> {
+        let name = process_name(host_pid);
+        Ok(match self.l.read(&name)? {
+            Some(Some(rec)) if rec.who.pid == host_pid && self.session.is_alive(rec.who) => Some(rec.os2pid),
+            _ => None,
+        })
+    }
+
     /// Whether process `who` still runs (the same start time).
     pub fn is_alive(&self, who: Identity) -> bool {
         self.session.is_alive(who)

@@ -80,7 +80,7 @@ impl super::Loader {
                 })?
             }
             // DosPurgeQueue(HQUEUE) / DosCloseQueue(HQUEUE)
-            2 => { self.dos_purge_queue(u32::from(a.w(0))); NO_ERROR }
+            2 => self.dos_purge_queue(u32::from(a.w(0))),
             3 => self.dos_close_queue(u32::from(a.w(0))),
             // DosQueryQueue(HQUEUE, PUSHORT)
             4 => {

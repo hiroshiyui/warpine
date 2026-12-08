@@ -791,7 +791,12 @@ pub struct OS2Queue {
 
 pub struct QueueManager {
     queues: HashMap<u32, Arc<Mutex<OS2Queue>>>,
+    /// Queues of other processes opened here (`queue_remote.rs`): their
+    /// handles come from the same numbers.
+    remote: HashMap<u32, Arc<super::queue_remote::RemoteQueue>>,
     next_handle: u32,
+    /// This process's queue listener runs (`queue_remote::start_listener`).
+    pub listening: bool,
 }
 
 impl Default for QueueManager {
@@ -800,7 +805,7 @@ impl Default for QueueManager {
 
 impl QueueManager {
     pub fn new() -> Self {
-        QueueManager { queues: HashMap::new(), next_handle: 1 }
+        QueueManager { queues: HashMap::new(), remote: HashMap::new(), next_handle: 1, listening: false }
     }
     /// A new queue named `name` (canonical: upper case), its handle;
     /// `ERROR_QUE_INVALID_NAME` for a name without the `\QUEUES\`
@@ -829,8 +834,22 @@ impl QueueManager {
     pub fn get(&self, h: u32) -> Option<Arc<Mutex<OS2Queue>>> {
         self.queues.get(&h).cloned()
     }
-    pub fn close(&mut self, h: u32) -> bool {
-        self.queues.remove(&h).is_some()
+    /// A handle for another process's queue.
+    pub fn open_remote(&mut self, q: super::queue_remote::RemoteQueue) -> u32 {
+        let h = self.next_handle;
+        self.remote.insert(h, Arc::new(q));
+        self.next_handle += 1;
+        h
+    }
+    /// The other process's queue handle `h` stands for.
+    pub fn get_remote(&self, h: u32) -> Option<Arc<super::queue_remote::RemoteQueue>> {
+        self.remote.get(&h).cloned()
+    }
+    /// Close handle `h`: the name of the queue it closed when it was this
+    /// process's own (to leave the session's table), else empty.
+    pub fn close(&mut self, h: u32) -> Option<String> {
+        if let Some(q) = self.queues.remove(&h) { return Some(q.lock_or_recover().name.clone()); }
+        self.remote.remove(&h).map(|_| String::new())
     }
     pub fn find_by_name(&self, name: &str) -> Option<u32> {
         for (&h, q_arc) in &self.queues {

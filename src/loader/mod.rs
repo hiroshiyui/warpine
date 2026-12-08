@@ -64,6 +64,7 @@ mod pm_remote;
 mod pm_enum;
 pub mod pm_keystate;
 pub mod pm_syscolor;
+pub mod queue_remote;
 pub mod vfs;
 pub mod vfs_beneath;
 pub mod vfs_hostdir;

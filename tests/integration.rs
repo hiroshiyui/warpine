@@ -2420,6 +2420,20 @@ fn test_mutex() {
     assert!(out.contains("Child: Got mutex!"),  "child lock:\n{out}");
 }
 
+/// xqueue_test: a queue between processes (ADR-0172). The child opens the
+/// parent's queue, writes an element pointing at shared memory it gave the
+/// parent, counts it, and may not read, peek at or purge it; the parent
+/// reads it with the child's process id and the data at the given address.
+#[test]
+fn test_queue_between_processes() {
+    const SAMPLE: &str = "samples/xqueue_test/xqueue_test.exe";
+    if !can_run(SAMPLE) { return; }
+    let (out, code) = run_sample(SAMPLE, 30);
+    assert_eq!(code, 0, "xqueue_test exited with {code}\nstdout:\n{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert!(out.contains("xqueue_test: done 21/21"), "{out}");
+}
+
 /// queue_test: DosCreateQueue, DosWriteQueue, DosReadQueue.
 #[test]
 fn test_queue() {

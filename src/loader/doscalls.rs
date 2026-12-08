@@ -2043,8 +2043,9 @@ impl super::Loader {
     }
 
     /// DosCreateQueue: a queue of this process, read in the order `attr`
-    /// asks (QUE_FIFO / QUE_LIFO / QUE_PRIORITY). Queues are the process's
-    /// own: another process cannot open them yet (doc/TODOs.md).
+    /// asks (QUE_FIFO / QUE_LIFO / QUE_PRIORITY), its name recorded for
+    /// the session's other processes, which open it and write to it
+    /// through this process (ADR-0172, `queue_remote.rs`).
     pub fn dos_create_queue(&self, phq_ptr: u32, attr: u32, psz_name_ptr: u32) -> u32 {
         if !self.guest_output_ok(phq_ptr, 4) { return ERROR_INVALID_PARAMETER; }
         let name = self.read_guest_string(psz_name_ptr);
@@ -2052,24 +2053,42 @@ impl super::Loader {
             Ok(h) => h,
             Err(e) => return e,
         };
+        if let Err(e) = self.register_queue(&name.to_ascii_uppercase()) {
+            self.shared.queue_mgr.lock_or_recover().close(h);
+            return e;
+        }
         self.guest_write::<u32>(phq_ptr, h);
         NO_ERROR
     }
 
-    /// DosOpenQueue: the queue of that name, and its owner's process id at
-    /// `ppid` (this process: queues are its own).
+    /// DosOpenQueue: the queue of that name — this process's, or another
+    /// process's of the session (ADR-0172) — and its owner's process id at
+    /// `ppid`.
     pub fn dos_open_queue(&self, ppid_ptr: u32, phq_ptr: u32, psz_name_ptr: u32) -> u32 {
         let name = self.read_guest_string(psz_name_ptr);
         let found = self.shared.queue_mgr.lock_or_recover().find_by_name(&name);
-        let Some(h) = found else { return ERROR_QUE_NAME_NOT_EXIST };
+        let (h, owner) = match found {
+            Some(h) => (h, self.shared.process_id()),
+            None => {
+                let Some(remote) = self.find_remote_queue(&name) else { return ERROR_QUE_NAME_NOT_EXIST };
+                let owner = remote.named.os2pid;
+                (self.shared.queue_mgr.lock_or_recover().open_remote(remote), owner)
+            }
+        };
         if self.guest_write::<u32>(phq_ptr, h).is_none()
-            || (ppid_ptr != 0 && self.guest_write::<u32>(ppid_ptr, self.shared.process_id()).is_none()) {
+            || (ppid_ptr != 0 && self.guest_write::<u32>(ppid_ptr, owner).is_none()) {
+            self.shared.queue_mgr.lock_or_recover().close(h);
             return ERROR_INVALID_PARAMETER;
         }
         NO_ERROR
     }
 
     pub fn dos_write_queue(&self, hq: u32, event: u32, len: u32, buf_ptr: u32, priority: u32) -> u32 {
+        // Another process's queue: its owner takes the element (ADR-0172).
+        let remote = self.shared.queue_mgr.lock_or_recover().get_remote(hq);
+        if let Some(q) = remote {
+            return super::queue_remote::write_remote(&q, event, len, buf_ptr, priority);
+        }
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
         if let Some(q_arc) = queue_mgr.get(hq) {
             let mut q = q_arc.lock_or_recover();
@@ -2118,6 +2137,9 @@ impl super::Loader {
                 let cond_lock = Arc::clone(&q.cond_lock);
                 drop(q);
                 (q_arc, cond, cond_lock)
+            } else if queue_mgr.get_remote(hq).is_some() {
+                // Only the owner reads its queue.
+                return ERROR_QUE_PROC_NOT_OWNED;
             } else { return ERROR_QUE_INVALID_HANDLE; }
         };
 
@@ -2146,19 +2168,35 @@ impl super::Loader {
     }
 
     pub fn dos_close_queue(&self, hq: u32) -> u32 {
-        if self.shared.queue_mgr.lock_or_recover().close(hq) { 0 }
-        else { 337 }
+        let closed = self.shared.queue_mgr.lock_or_recover().close(hq);
+        match closed {
+            // This process's own queue leaves the session's table.
+            Some(name) if !name.is_empty() => { self.unregister_queue(&name); NO_ERROR }
+            Some(_) => NO_ERROR,
+            None => ERROR_QUE_INVALID_HANDLE,
+        }
     }
 
-    pub fn dos_purge_queue(&self, hq: u32) {
+    /// DosPurgeQueue: only the owner (`ERROR_QUE_PROC_NOT_OWNED` for
+    /// another process's queue).
+    pub fn dos_purge_queue(&self, hq: u32) -> u32 {
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
         if let Some(q_arc) = queue_mgr.get(hq) {
             let mut q = q_arc.lock_or_recover();
             q.items.clear();
+            return NO_ERROR;
         }
+        if queue_mgr.get_remote(hq).is_some() { ERROR_QUE_PROC_NOT_OWNED } else { ERROR_QUE_INVALID_HANDLE }
     }
 
     pub fn dos_query_queue(&self, hq: u32, pcb_ptr: u32) -> u32 {
+        let remote = self.shared.queue_mgr.lock_or_recover().get_remote(hq);
+        if let Some(q) = remote {
+            return match super::queue_remote::query_remote(&q) {
+                Ok(n) => { self.guest_write::<u32>(pcb_ptr, n); NO_ERROR }
+                Err(rc) => rc,
+            };
+        }
         let queue_mgr = self.shared.queue_mgr.lock_or_recover();
         if let Some(q_arc) = queue_mgr.get(hq) {
             let q = q_arc.lock_or_recover();

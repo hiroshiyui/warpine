@@ -107,9 +107,15 @@
 #define ERROR_TS_NOTIMER              324
 #define ERROR_TS_HANDLE               326
 #define ERROR_TS_DATETIME             327
+#define ERROR_QUE_PROC_NOT_OWNED      330
+#define ERROR_QUE_DUPLICATE           332
 #define ERROR_QUE_ELEMENT_NOT_EXIST   333
+#define ERROR_QUE_NO_MEMORY           334
+#define ERROR_QUE_INVALID_NAME        335
+#define ERROR_QUE_INVALID_PRIORITY    336
 #define ERROR_QUE_INVALID_HANDLE      337
 #define ERROR_QUE_EMPTY               342
+#define ERROR_QUE_NAME_NOT_EXIST      343
 #define ERROR_VIO_ROW                 358
 #define ERROR_VIO_COL                 359
 #define ERROR_KBD_NO_DEVICE           374
