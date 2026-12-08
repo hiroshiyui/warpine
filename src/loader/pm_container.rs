@@ -838,9 +838,10 @@ pub fn tree_lines(depths: &[u16]) -> Vec<(u64, bool)> {
 }
 
 /// Warpine's grid square for icons of `(iw, ih)`: room for the icon and
-/// two lines of text, at least 64 pels across, with the arrangement gap.
-pub fn default_grid((iw, ih): (i32, i32)) -> (i32, i32) {
-    (iw.max(64) + ARRANGE_GAP, ih + icon_text_h(2) + ARRANGE_GAP)
+/// two lines of text `line_h` high, at least 64 pels across, with the
+/// arrangement gap.
+pub fn default_grid((iw, ih): (i32, i32), line_h: i32) -> (i32, i32) {
+    (iw.max(64) + ARRANGE_GAP, ih + icon_text_h(2, line_h) + ARRANGE_GAP)
 }
 
 /// `CM_ARRANGE`'s patterns.
@@ -1198,35 +1199,37 @@ pub fn picture_fields(attr: u32, mini_records: bool) -> (&'static [u32], bool) {
     }
 }
 
-/// The height of an icon-view text of `lines` lines.
-pub fn icon_text_h(lines: usize) -> i32 {
-    lines.clamp(1, 64) as i32 * LINE_H + 2 * ROW_PAD
+/// The height of an icon-view text of `lines` lines `line_h` high (the
+/// container's font's, [`text_line_h`]).
+pub fn icon_text_h(lines: usize, line_h: i32) -> i32 {
+    lines.clamp(1, 64) as i32 * line_h.clamp(LINE_H, MAX_ICON_SIZE) + 2 * ROW_PAD
 }
 
 /// An icon-view item in window coordinates: the icon at `ptlIcon` (its
 /// lower-left corner; the reference does not say which point it is)
 /// moved by the work area's origin, the text centred under it.
 pub fn icon_item(ptl: (i32, i32), origin: (i32, i32), rows: (i32, i32), (iw, ih): (i32, i32),
-                 text_w: i32, lines: usize) -> (Rect, Rect) {
+                 text_w: i32, (lines, line_h): (usize, i32)) -> (Rect, Rect) {
     let x = rows.0.saturating_add(ptl.0.saturating_sub(origin.0));
     let y = rows.1.saturating_add(ptl.1.saturating_sub(origin.1));
     let tw = text_w.saturating_add(2 * CELL_PAD);
-    let th = icon_text_h(lines);
+    let th = icon_text_h(lines, line_h);
     let tx = x.saturating_add(iw / 2).saturating_sub(tw / 2);
     ((x, y, iw, ih), (tx, y.saturating_sub(th), tw, th))
 }
 
-/// `CM_ARRANGE`: the `ptlIcon` of each item (`(text width, lines)` each)
+/// `CM_ARRANGE`: the `ptlIcon` of each item (`(text width, lines)` each,
+/// lines `line_h` high)
 /// placed in rows from the upper left of a `width` × `height` work area,
 /// left to right, a new row when the next one does not fit (spacing:
 /// `ARRANGE_GAP`, Warpine's own; the reference only says CUA spacing).
-pub fn arrange_icons(items: &[(i32, usize)], (iw, ih): (i32, i32), width: i32, height: i32, spacing: i32)
-                     -> Vec<(i32, i32)> {
+pub fn arrange_icons(items: &[(i32, usize)], (iw, ih): (i32, i32), width: i32, height: i32, spacing: i32,
+                     line_h: i32) -> Vec<(i32, i32)> {
     let mut out = Vec::with_capacity(items.len());
     let (mut x, mut top, mut row_h) = (ARRANGE_GAP, height - ARRANGE_GAP, 0);
     for &(tw, lines) in items {
         let w = iw.max(tw.saturating_add(2 * CELL_PAD)).min(width.max(iw));
-        let h = ih + icon_text_h(lines);
+        let h = ih + icon_text_h(lines, line_h);
         if x > ARRANGE_GAP && x.saturating_add(w) > width - ARRANGE_GAP {
             top = top.saturating_sub(row_h + ARRANGE_GAP + spacing.clamp(0, 64));
             x = ARRANGE_GAP;
@@ -1574,7 +1577,7 @@ impl Loader {
                 let ptl = (rd(RC_PTLX), rd(RC_PTLY));
                 let text = self.record_text(hwnd, r, View::Icon, mini);
                 let lines: Vec<String> = text.split('\n').map(|l| l.trim_end_matches('\r').to_string()).take(64).collect();
-                let lo = ptl.1.saturating_sub(icon_text_h(lines.len()));
+                let lo = ptl.1.saturating_sub(icon_text_h(lines.len(), text_line_h(font)));
                 let hi = ptl.1.saturating_add(ih);
                 span = Some(span.map_or((lo, hi), |(a, b)| (a.min(lo), b.max(hi))));
                 // Across: the icon and its text centred under it.
@@ -1716,7 +1719,7 @@ impl Loader {
         snap.z.iter().filter_map(|&i| {
             let (ptl, lines) = snap.icons.get(i)?;
             let tw = lines.iter().map(|l| crate::gui::font::text_width(l, font)).max().unwrap_or(0);
-            let (a, b) = icon_item(*ptl, snap.origin(), (f.rows.0, f.rows.1), icon, tw, lines.len());
+            let (a, b) = icon_item(*ptl, snap.origin(), (f.rows.0, f.rows.1), icon, tw, (lines.len(), snap.line_h));
             Some((i, a, b))
         }).collect()
     }
@@ -2593,7 +2596,7 @@ impl Loader {
         let rows = snap.plain_frame().rows;
         let places = match pattern {
             Arrange::Grid => {
-                let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(icon));
+                let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(icon, snap.line_h));
                 arrange_grid(recs.len(), icon, square, rows.2 - SCROLLBAR_W, rows.3)
             }
             // The available grid squares in their order, the squares past
@@ -2606,7 +2609,8 @@ impl Loader {
                     (l + (g.square.0 - icon.0) / 2, t - ARRANGE_GAP / 2 - icon.1)
                 }).collect()
             }
-            Arrange::Standard => arrange_icons(&items, icon, rows.2 - SCROLLBAR_W, rows.3, snap.info.line_spacing as i32),
+            Arrange::Standard => arrange_icons(&items, icon, rows.2 - SCROLLBAR_W, rows.3, snap.info.line_spacing as i32,
+                                               snap.line_h),
         };
         for (&r, &(px, py)) in recs.iter().zip(&places) {
             let _ = self.guest_write::<u32>(r.wrapping_add(RC_PTLX), px as u32);
@@ -2621,7 +2625,7 @@ impl Loader {
     /// area, and the work area's height.
     fn cnr_grid(&self, hwnd: u32) -> Option<Grid> {
         let snap = self.snapshot(hwnd)?;
-        let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(snap.icon()));
+        let square = self.with_cnr(hwnd, |s, _| s.grid).flatten().unwrap_or_else(|| default_grid(snap.icon(), snap.line_h));
         let rows = snap.frame().rows;
         let (r, c) = grid_dims(square, rows.2, rows.3);
         Some(Grid { square, rows: r, cols: c, height: rows.3 })
@@ -3447,7 +3451,7 @@ impl Loader {
                 if selected { rp.fill((l, b, r, t), p.hilite_bg); }
                 for (k, line) in snap.icons[i].1.iter().enumerate() {
                     let lw = crate::gui::font::text_width(line, font);
-                    rp.text(l + (r - l + 1 - lw) / 2, t + 1 - ROW_PAD - (k as i32 + 1) * LINE_H, line, color);
+                    rp.text(l + (r - l + 1 - lw) / 2, t + 1 - ROW_PAD - (k as i32 + 1) * snap.line_h, line, color);
                 }
                 if focused && a & CRA_CURSORED != 0 { super::pm_button::focus_mark(&rp, (l, b, r, t), color); }
             }
@@ -4230,16 +4234,16 @@ mod tests {
     #[test]
     fn icon_items_and_arrangement_are_placed_from_the_upper_left() {
         // The icon at ptlIcon less the origin, the text centred under it.
-        let (icon, text) = icon_item((40, 100), (0, 20), (1, 1), (32, 32), 50, 2);
+        let (icon, text) = icon_item((40, 100), (0, 20), (1, 1), (32, 32), 50, (2, LINE_H));
         assert_eq!(icon, (41, 81, 32, 32));
         assert_eq!(text, (41 + 16 - 29, 81 - (2 * LINE_H + 2), 58, 2 * LINE_H + 2));
         assert_eq!(union((0, 0, 10, 10), (5, -5, 10, 10)), (0, -5, 15, 15));
         // Rows from the top left, a new row when the next one is too wide.
-        let places = arrange_icons(&[(10, 1), (100, 1), (10, 1)], (32, 32), 200, 150, 0);
+        let places = arrange_icons(&[(10, 1), (100, 1), (10, 1)], (32, 32), 200, 150, 0, LINE_H);
         assert_eq!(places[0], (ARRANGE_GAP, 150 - ARRANGE_GAP - 32));
         let w1 = 100 + 2 * CELL_PAD;
         assert_eq!(places[1], (ARRANGE_GAP + 32 + ARRANGE_GAP + (w1 - 32) / 2, 150 - ARRANGE_GAP - 32));
-        let row_h = 32 + icon_text_h(1);
+        let row_h = 32 + icon_text_h(1, LINE_H);
         assert_eq!(places[2], (ARRANGE_GAP, 150 - ARRANGE_GAP - row_h - ARRANGE_GAP - 32), "wrapped");
         // The workspace spans the items and the work area.
         assert_eq!(icon_extent(Some((-50, 80)), 100), (-50, 100));
@@ -4274,7 +4278,7 @@ mod tests {
         };
         assert_eq!(rect(CMA_ICON), vec![11, 101, 43, 133]);
         let text = rect(CMA_TEXT);
-        assert_eq!((text[1], text[3]), (101 - icon_text_h(1), 101));
+        assert_eq!((text[1], text[3]), (101 - icon_text_h(1, LINE_H), 101));
         assert_eq!(rect(CMA_ICON | CMA_TEXT)[3], 133);
         // CM_QUERYRECORDFROMRECT: partly inside, item order and z-order.
         let from = |after: u32, (l, b, rt, t): (i32, i32, i32, i32), search: u32| {
@@ -4330,7 +4334,7 @@ mod tests {
         // Workspace from -300 - text to 198 (the work area's top); none above.
         let (pos, max) = snap.icon_scroll();
         assert_eq!(pos, 0);
-        assert_eq!(max, 300 + icon_text_h(1));
+        assert_eq!(max, 300 + icon_text_h(1, LINE_H));
         f.send(WM_VSCROLL, CID_VSCROLL, SB_LINEDOWN << 16);
         let scrolls: Vec<[u32; 3]> = std::mem::take(&mut f.loader.shared.window_mgr.lock_or_recover().owner_calls)
             .into_iter().filter_map(|c| match c.kind {
@@ -4370,6 +4374,19 @@ mod tests {
         assert_eq!(snap.line_h, 32, "20 points");
         assert_eq!(snap.frame().row_h, 32 + 2 * ROW_PAD);
         assert_eq!(text_line_h(crate::gui::font::FontSpec { px: 10, ..crate::gui::font::FontSpec::SYSTEM }), LINE_H);
+        // The icon view: each label line as high as the font's line.
+        f.set_view(CV_ICON);
+        let snap = f.loader.snapshot(f.cnr).unwrap();
+        let font = super::super::Painter::new(&f.loader, 0, f.cnr).font();
+        let items = f.loader.icon_items(&snap, font);
+        assert!(!items.is_empty());
+        for (_, _, text) in items {
+            assert_eq!(text.3, 32 + 2 * ROW_PAD, "one line of the 20-point font");
+        }
+        assert_eq!(icon_text_h(2, 32), 2 * 32 + 2 * ROW_PAD);
+        assert_eq!(default_grid((32, 32), 32).1, 32 + icon_text_h(2, 32) + ARRANGE_GAP);
+        let places = arrange_icons(&[(10, 1), (10, 1)], (32, 32), 60, 400, 0, 32);
+        assert_eq!(places[0].1 - places[1].1, 32 + icon_text_h(1, 32) + ARRANGE_GAP, "rows as tall as the labels");
     }
 
     #[test]
@@ -5152,7 +5169,7 @@ mod tests {
         assert_eq!(p[0], ((80 - 32) / 2, 200 - ARRANGE_GAP / 2 - 32));
         assert_eq!(p[1].0, 80 + (80 - 32) / 2);
         assert_eq!((p[3].0, p[3].1), (p[0].0, p[0].1 - 70), "three squares a row in 250 pels");
-        let (gx, gy) = default_grid((32, 32));
+        let (gx, gy) = default_grid((32, 32), LINE_H);
         assert!(gx >= 64 && gy > 32);
     }
 

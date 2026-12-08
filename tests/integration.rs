@@ -7901,7 +7901,8 @@ fn gui_pm_cnrgrid_test_matches_golden() {
 /// PMERR_RECORD_CURRENTLY_INSERTED; the steps click row 1, shift+click
 /// row 3 (three selected), double click row 0 (CN_ENTER from the mouse),
 /// press Down and Enter (CN_ENTER from the keyboard); at the end a 20-point
-/// PP_FONTNAMESIZE makes the rows 34 pels high.
+/// PP_FONTNAMESIZE makes the rows 34 pels high, and in the icon view a
+/// one-line label too.
 const CONTAINER_STEPS: &str = "\
     1000 click 140 376\n\
     1300 shift+click 140 412\n\
@@ -7912,7 +7913,7 @@ const CONTAINER_STEPS: &str = "\
 #[test]
 fn gui_pm_container_test_selects_and_notifies() {
     let steps = format!("{CONTAINER_STEPS}2400 key alt+f4\n4500 quit\n");
-    assert_scripted_checks_pass("samples/pm_container_test/pm_container_test.exe", "pm_container_test", 48, &steps);
+    assert_scripted_checks_pass("samples/pm_container_test/pm_container_test.exe", "pm_container_test", 49, &steps);
 }
 
 /// pm_container_test's picture: the "Files" title, the column titles over

@@ -150,6 +150,16 @@ static void final_checks( void )
         qrr.fsExtent = CMA_TEXT;
         WinSendMsg( cnr, CM_QUERYRECORDRECT, MPFROMP( &r ), MPFROMP( &qrr ) );
         check( "a 20-point font: rows of its line", r.yTop - r.yBottom, 34 );
+        {
+            /* The icon view: each label line as high as the font's line. */
+            CNRINFO ci;
+            memset( &ci, 0, sizeof( ci ) );
+            ci.cb = sizeof( ci );
+            ci.flWindowAttr = CV_ICON;
+            WinSendMsg( cnr, CM_SETCNRINFO, MPFROMP( &ci ), MPFROMLONG( CMA_FLWINDOWATTR ) );
+            WinSendMsg( cnr, CM_QUERYRECORDRECT, MPFROMP( &r ), MPFROMP( &qrr ) );
+            check( "... the icon view's one-line label", r.yTop - r.yBottom, 34 );
+        }
     }
 }
 
