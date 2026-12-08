@@ -24,6 +24,10 @@
  * The toolbar (ADR-0148 addendum) above the text: picture push buttons
  * (BS_MINIICON, BS_NOPOINTERFOCUS, so the text keeps the focus) with
  * icons from Warpine's icon library, each sending its menu item's command.
+ * The File and Edit menus are drawn by the editor (MIS_OWNERDRAW,
+ * WM_MEASUREITEM, WM_DRAWITEM): each row as the system draws a menu row,
+ * with the icon library's picture of its command at the left.
+ *
  * Undo and Redo step through the MLE's undo history of UNDO_LEVELS
  * changes (ADR-0174: MLM_WRPSETUNDOLEVELS, MLM_WRPREDO), each greyed when
  * it cannot act.
@@ -92,6 +96,34 @@ static const struct { USHORT id; const char *icon; const char *name; BOOL group;
 static HWND     tool_buttons[N_TOOLS];
 static HPOINTER tool_icons[N_TOOLS];
 static BOOL     toolbar_shown = TRUE;
+
+/* ---- The File and Edit menus' pictures (ADR-0148 addendum) ---- */
+#define MENU_ROW_H     20   /* a 16-pel icon and 2 pels above and below */
+#define MENU_ICON_X    5
+#define MENU_TEXT_X    26
+#define MENU_LABEL_GAP 16   /* between the label and its key text */
+#define MENU_RIGHT     18   /* after the key text: the check mark's place */
+/* Each owner-drawn item's text (as in textedit.rc) and picture (NULL for
+ * none); the recent files are drawn from `recent`. */
+static const struct { USHORT id; const char *text; const char *icon; } menu_pics[] = {
+    { IDM_NEW,       "~New\tCtrl+N",        "document-new" },
+    { IDM_OPEN,      "~Open...\tCtrl+O",    "document-open" },
+    { IDM_SAVE,      "~Save\tCtrl+S",       "document-save" },
+    { IDM_SAVEAS,    "Save ~as...",         "document-save-as" },
+    { IDM_EXIT,      "E~xit",               "application-exit" },
+    { IDM_UNDO,      "~Undo\tCtrl+Z",       "edit-undo" },
+    { IDM_REDO,      "~Redo\tCtrl+Y",       "edit-redo" },
+    { IDM_CUT,       "Cu~t\tShift+Del",     "edit-cut" },
+    { IDM_COPY,      "~Copy\tCtrl+Ins",     "edit-copy" },
+    { IDM_PASTE,     "~Paste\tShift+Ins",   "edit-paste" },
+    { IDM_DELETE,    "~Delete\tDel",        "edit-delete" },
+    { IDM_SELECTALL, "Select ~all\tCtrl+A", "edit-select-all" },
+    { IDM_FIND,      "~Find...\tCtrl+F",    "edit-find" },
+    { IDM_FINDNEXT,  "Find ~next\tF3",      NULL },
+    { IDM_REPLACE,   "R~eplace...\tCtrl+H", "edit-find-replace" },
+};
+#define N_MENU_PICS ( sizeof( menu_pics ) / sizeof( menu_pics[0] ) )
+static HPOINTER menu_icons[N_MENU_PICS];
 
 /* The changes Undo can take back (ADR-0174). */
 #define UNDO_LEVELS 100
@@ -194,6 +226,134 @@ static void toggle_toolbar( void )
     WinQueryWindowRect( client, &r );
     layout( r.xRight, r.yTop );
     WinInvalidateRect( client, NULL, FALSE );
+}
+
+/* ---- The menus' pictures ---- */
+
+/* Owner-drawn item `id`'s text into `buf` and its picture (NULLHANDLE for
+ * none); FALSE for an item that is not one of ours. */
+static BOOL menu_item_text( USHORT id, char *buf, size_t len, HPOINTER *icon )
+{
+    size_t i;
+    *icon = NULLHANDLE;
+    if( id >= IDM_RECENT && id < IDM_RECENT + RECENT_MAX ) {
+        if( id - IDM_RECENT >= n_recent ) return( FALSE );
+        snprintf( buf, len, "~%d %s", id - IDM_RECENT + 1, recent[id - IDM_RECENT] );
+        return( TRUE );
+    }
+    for( i = 0; i < N_MENU_PICS; i++ ) {
+        if( menu_pics[i].id != id ) continue;
+        snprintf( buf, len, "%s", menu_pics[i].text );
+        *icon = menu_icons[i];
+        return( TRUE );
+    }
+    return( FALSE );
+}
+
+/* The width of `len` bytes of `text` in `hps`'s font. */
+static LONG text_w( HPS hps, const char *text, LONG len )
+{
+    POINTL box[TXTBOX_COUNT];
+    if( len <= 0 || !GpiQueryTextBox( hps, len, (PCH)text, TXTBOX_COUNT, box ) ) return( 0 );
+    return( box[TXTBOX_CONCAT].x );
+}
+
+/* A menu label without its "~", the mnemonic's place in it (-1: none). */
+static int strip_mnemonic( const char *label, size_t len, char *out, size_t size )
+{
+    size_t i, n = 0;
+    int    at = -1;
+    for( i = 0; i < len && n + 1 < size; i++ ) {
+        if( label[i] == '~' && at < 0 ) { at = (int)n; continue; }
+        out[n++] = label[i];
+    }
+    out[n] = '\0';
+    return( at );
+}
+
+/* WM_MEASUREITEM: a row MENU_ROW_H high, as wide as the picture's place,
+ * the label, the key text and the room around them. */
+static MRESULT measure_menu_item( POWNERITEM oi )
+{
+    char     text[CCHMAXPATH + 8], label[CCHMAXPATH + 8];
+    HPOINTER icon;
+    HPS      hps;
+    char    *tab;
+    LONG     w;
+    if( !menu_item_text( (USHORT)oi->idItem, text, sizeof( text ), &icon ) ) return( 0 );
+    tab = strchr( text, '\t' );
+    strip_mnemonic( text, tab ? (size_t)( tab - text ) : strlen( text ), label, sizeof( label ) );
+    hps = WinGetPS( client );
+    w = MENU_TEXT_X + text_w( hps, label, (LONG)strlen( label ) ) + MENU_RIGHT;
+    if( tab ) w += MENU_LABEL_GAP + text_w( hps, tab + 1, (LONG)strlen( tab + 1 ) );
+    WinReleasePS( hps );
+    oi->rclItem.xRight = oi->rclItem.xLeft + w;
+    oi->rclItem.yTop = oi->rclItem.yBottom + MENU_ROW_H;
+    return( MRFROMSHORT( MENU_ROW_H ) );
+}
+
+/* RGB colour `sysclr` of the system colour table. */
+static LONG sys_rgb( LONG sysclr )
+{
+    return( WinQuerySysColor( HWND_DESKTOP, sysclr, 0 ) );
+}
+
+/* WM_DRAWITEM: the row as the system draws one (the face, or the
+ * highlight with its sunken frame), the picture, the label with its
+ * mnemonic underlined and the key text at the right; greyed when disabled. */
+static MRESULT draw_menu_item( POWNERITEM oi )
+{
+    char        text[CCHMAXPATH + 8], label[CCHMAXPATH + 8];
+    HPOINTER    icon;
+    HPS         hps = oi->hps;
+    RECTL       r = oi->rclItem, edge;
+    BOOL        lit = ( oi->fsAttribute & MIA_HILITED ) != 0;
+    BOOL        off = ( oi->fsAttribute & MIA_DISABLED ) != 0;
+    FONTMETRICS fm;
+    POINTL      pt;
+    char       *tab;
+    int         mn;
+    LONG        y, h = r.yTop - r.yBottom;
+    if( !menu_item_text( (USHORT)oi->idItem, text, sizeof( text ), &icon ) ) return( (MRESULT)FALSE );
+    GpiCreateLogColorTable( hps, 0, LCOLF_RGB, 0, 0, NULL );
+    WinFillRect( hps, &r, sys_rgb( SYSCLR_MENU ) );
+    if( lit ) {
+        edge = r;
+        edge.xLeft += 1;
+        edge.xRight -= 1;
+        WinFillRect( hps, &edge, sys_rgb( SYSCLR_MENUHILITEBGND ) );
+        /* The sunken frame: dark above and at the left, light below and
+         * at the right. */
+        GpiSetColor( hps, sys_rgb( SYSCLR_BUTTONDARK ) );
+        pt.x = edge.xLeft; pt.y = edge.yBottom; GpiMove( hps, &pt );
+        pt.y = edge.yTop - 1; GpiLine( hps, &pt );
+        pt.x = edge.xRight - 1; GpiLine( hps, &pt );
+        GpiSetColor( hps, sys_rgb( SYSCLR_BUTTONLIGHT ) );
+        pt.y = edge.yBottom; GpiLine( hps, &pt );
+        pt.x = edge.xLeft + 1; GpiLine( hps, &pt );
+    }
+    if( icon ) WinDrawPointer( hps, r.xLeft + MENU_ICON_X, r.yBottom + ( h - 16 ) / 2, icon, off ? DP_HALFTONED : DP_NORMAL );
+    GpiSetColor( hps, sys_rgb( off ? SYSCLR_MENUDISABLEDTEXT : lit ? SYSCLR_MENUHILITE : SYSCLR_MENUTEXT ) );
+    GpiQueryFontMetrics( hps, sizeof( fm ), &fm );
+    y = r.yBottom + ( h - fm.lMaxBaselineExt ) / 2 + fm.lMaxDescender;
+    tab = strchr( text, '\t' );
+    mn = strip_mnemonic( text, tab ? (size_t)( tab - text ) : strlen( text ), label, sizeof( label ) );
+    pt.x = r.xLeft + MENU_TEXT_X; pt.y = y;
+    GpiCharStringAt( hps, &pt, (LONG)strlen( label ), label );
+    if( mn >= 0 && label[mn] ) {
+        POINTL u;
+        u.x = r.xLeft + MENU_TEXT_X + text_w( hps, label, mn );
+        u.y = y - 2;
+        GpiMove( hps, &u );
+        u.x += text_w( hps, label + mn, 1 ) - 1;
+        GpiLine( hps, &u );
+    }
+    if( tab ) {
+        pt.x = r.xRight - MENU_RIGHT - text_w( hps, tab + 1, (LONG)strlen( tab + 1 ) );
+        pt.y = y;
+        GpiCharStringAt( hps, &pt, (LONG)strlen( tab + 1 ), tab + 1 );
+    }
+    return( (MRESULT)TRUE );
 }
 
 /* ---- Help (ADR-0150) ---- */
@@ -370,7 +530,7 @@ static void show_recent( void )
     for( i = 0; i < n_recent; i++ ) {
         snprintf( text, sizeof( text ), "~%d %s", i + 1, recent[i] );
         mi.iPosition = at++;
-        mi.afStyle = MIS_TEXT;
+        mi.afStyle = MIS_TEXT | MIS_OWNERDRAW;
         mi.id = IDM_RECENT + i;
         WinSendMsg( file, MM_INSERTITEM, MPFROMP( &mi ), MPFROMP( text ) );
     }
@@ -806,6 +966,10 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     case WM_COMMAND:
         command( SHORT1FROMMP( mp1 ) );
         return( 0 );
+    case WM_MEASUREITEM:
+        return( measure_menu_item( (POWNERITEM)mp2 ) );
+    case WM_DRAWITEM:
+        return( draw_menu_item( (POWNERITEM)mp2 ) );
     case WM_CLOSE:
         if( may_discard() ) WinPostMsg( hwnd, WM_QUIT, 0, 0 );
         return( 0 );
@@ -840,6 +1004,11 @@ int main( int argc, char **argv )
     WinSendMsg( mle, MLM_WRPSETUNDOLEVELS, MPFROMLONG( UNDO_LEVELS ), 0 );
     create_toolbar();
     {
+        size_t i;
+        for( i = 0; i < N_MENU_PICS; i++ )
+            menu_icons[i] = menu_pics[i].icon ? WrpLoadIcon( (PCSZ)menu_pics[i].icon, 16 ) : NULLHANDLE;
+    }
+    {
         ULONG len = sizeof( toolbar_shown );
         if( !PrfQueryProfileData( HINI_USERPROFILE, PRF_APP, PRF_TOOLBAR, &toolbar_shown, &len )
             || len != sizeof( toolbar_shown ) ) toolbar_shown = TRUE;
@@ -869,6 +1038,7 @@ int main( int argc, char **argv )
     {
         size_t i;
         for( i = 0; i < N_TOOLS; i++ ) if( tool_icons[i] ) WinDestroyPointer( tool_icons[i] );
+        for( i = 0; i < N_MENU_PICS; i++ ) if( menu_icons[i] ) WinDestroyPointer( menu_icons[i] );
     }
     WinDestroyMsgQueue( hmq );
     WinTerminate( hab );

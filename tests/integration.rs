@@ -4087,6 +4087,12 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text D\n1800 click 168 362\n2100 click 133 362\n\
                                       2500 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: the D undone before the save");
+        // The File and Edit menus are owner-drawn (ADR-0148 addendum); their
+        // mnemonics still choose: Edit > Select all, then Edit > Cut.
+        std::fs::write(drive_c.join("TOOL.TXT"), b"gone").unwrap();
+        run_with(&["C:\\TOOL.TXT"], "1200 key f10\n1300 text e\n1500 text a\n1800 key f10\n1900 text e\n2100 text t\n\
+                                      2500 key ctrl+s\n2900 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"", "{compiler}: selected all and cut");
         // The undo history (ADR-0174): typing (one change) and a Backspace
         // (another), both undone by two Ctrl+Z, the first redone by Ctrl+Y.
         std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
@@ -4151,6 +4157,12 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         let exe = installed.join("TEXTEDIT.EXE");
         let home = home.to_str().unwrap();
         check_gui_golden_with("textedit_help", exe.to_str().unwrap(), "1500 key f1\n3000 dump {dump}\n3100 quit\n",
+                              &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], compiler == "gcc");
+        // The Edit menu drawn by the editor: each command's picture, the
+        // mnemonics underlined, Undo and Redo greyed, Paste highlighted.
+        check_gui_golden_with("textedit_edit_menu", exe.to_str().unwrap(),
+                              "1200 key f10\n1400 key right\n1600 key down\n1800 key down\n1900 key down\n\
+                               2400 dump {dump}\n2500 quit\n",
                               &[("XDG_DATA_HOME", home), ("XDG_STATE_HOME", home)], compiler == "gcc");
         // ADR-0165, step 8: built as a package, run in place, the same help
         // panel from the help library inside it.

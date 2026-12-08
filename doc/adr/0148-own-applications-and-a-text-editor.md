@@ -113,3 +113,14 @@ The project's owner asked for search and replace. Find (Ctrl+F) and Find next (F
 
 ADR-0174 gives the MLE an undo history as Warpine's own messages. The Text Editor asks for 100 levels: Undo is `MLM_UNDO` and Redo `MLM_WRPREDO`, each greyed by `MLM_QUERYUNDO` / `MLM_WRPQUERYREDO`. The toolbar addendum's one-level bookkeeping (the "undone" state and its posted `WM_USER + 1`) is gone.
 
+## Addendum (2026-12-09): pictures in the File and Edit menus
+
+Pull-downs now size to their items, an owner-drawn item to the width its owner measures. So the File and Edit menus show the icon library's picture of each command, as the toolbar does.
+
+- **Owner-drawn items.** Every item of the two menus is `MIS_TEXT | MIS_OWNERDRAW` (in `textedit.rc`, and the recent files as they are inserted), so labels line up whether a row has a picture or not. The item keeps its text, so its mnemonic still chooses it.
+- **`WM_MEASUREITEM`.** A row is 20 pels high (a 16-pel picture and 2 pels around). It is as wide as the picture's place, the label (`GpiQueryTextBox`), its key text and the room around them.
+- **`WM_DRAWITEM`.** The row is drawn as Warpine draws a native one: the menu's face, or when highlighted `SYSCLR_MENUHILITEBGND` in a one-pel sunken frame. Then come the picture (half-toned when disabled), the label with its mnemonic underlined, and the key text at the right, in the menu's text colours.
+- **Pictures:** `document-new`, `document-open`, `document-save`, `document-save-as`, `application-exit`, `edit-undo`, `edit-redo`, `edit-cut`, `edit-copy`, `edit-paste`, `edit-delete`, `edit-select-all`, `edit-find`, `edit-find-replace`. Find next and the recent files have none.
+- **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` chooses Edit > Select all and Edit > Cut by their mnemonics. The `textedit_edit_menu` golden shows the open Edit menu.
+- **Warpine's own (unverified):** the row height, the picture's and the text's places, the pictures chosen.
+

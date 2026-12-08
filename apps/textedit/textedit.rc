@@ -4,31 +4,33 @@
 #include <os2.h>
 #include "textedit.h"
 
+/* File and Edit are drawn by the editor, with the icon library's pictures
+ * (MIS_OWNERDRAW: WM_MEASUREITEM, WM_DRAWITEM; ADR-0148 addendum). */
 MENU ID_MAIN
 BEGIN
     SUBMENU "~File", IDM_FILE
     BEGIN
-        MENUITEM "~New\tCtrl+N", IDM_NEW
-        MENUITEM "~Open...\tCtrl+O", IDM_OPEN
-        MENUITEM "~Save\tCtrl+S", IDM_SAVE
-        MENUITEM "Save ~as...", IDM_SAVEAS
+        MENUITEM "~New\tCtrl+N", IDM_NEW, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "~Open...\tCtrl+O", IDM_OPEN, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "~Save\tCtrl+S", IDM_SAVE, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "Save ~as...", IDM_SAVEAS, MIS_TEXT | MIS_OWNERDRAW
         MENUITEM SEPARATOR
-        MENUITEM "E~xit", IDM_EXIT
+        MENUITEM "E~xit", IDM_EXIT, MIS_TEXT | MIS_OWNERDRAW
     END
     SUBMENU "~Edit", IDM_EDIT
     BEGIN
-        MENUITEM "~Undo\tCtrl+Z", IDM_UNDO
-        MENUITEM "~Redo\tCtrl+Y", IDM_REDO
+        MENUITEM "~Undo\tCtrl+Z", IDM_UNDO, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "~Redo\tCtrl+Y", IDM_REDO, MIS_TEXT | MIS_OWNERDRAW
         MENUITEM SEPARATOR
-        MENUITEM "Cu~t\tShift+Del", IDM_CUT
-        MENUITEM "~Copy\tCtrl+Ins", IDM_COPY
-        MENUITEM "~Paste\tShift+Ins", IDM_PASTE
-        MENUITEM "~Delete\tDel", IDM_DELETE
-        MENUITEM "Select ~all\tCtrl+A", IDM_SELECTALL
+        MENUITEM "Cu~t\tShift+Del", IDM_CUT, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "~Copy\tCtrl+Ins", IDM_COPY, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "~Paste\tShift+Ins", IDM_PASTE, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "~Delete\tDel", IDM_DELETE, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "Select ~all\tCtrl+A", IDM_SELECTALL, MIS_TEXT | MIS_OWNERDRAW
         MENUITEM SEPARATOR
-        MENUITEM "~Find...\tCtrl+F", IDM_FIND
-        MENUITEM "Find ~next\tF3", IDM_FINDNEXT
-        MENUITEM "R~eplace...\tCtrl+H", IDM_REPLACE
+        MENUITEM "~Find...\tCtrl+F", IDM_FIND, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "Find ~next\tF3", IDM_FINDNEXT, MIS_TEXT | MIS_OWNERDRAW
+        MENUITEM "R~eplace...\tCtrl+H", IDM_REPLACE, MIS_TEXT | MIS_OWNERDRAW
     END
     SUBMENU "~Options", IDM_OPTIONS
     BEGIN
