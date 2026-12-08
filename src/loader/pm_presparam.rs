@@ -57,6 +57,17 @@ pub const PP_BUTTONBACKGROUNDCOLOR: u32 = 58;
 /// (`PP_ARROWCOLOR`), after the PM Guide's slider table.
 pub const PP_BORDER2DARKCOLOR: u32 = 55;
 pub const PP_ARROWCOLOR: u32 = 61;
+/// 3D edges (`PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR`), a disabled
+/// border and its light edge (`PP_BORDER2COLOR` / `PP_BORDER2LIGHTCOLOR`),
+/// buttons' edges and a disabled arrow (the PM Guide's slider and circular
+/// slider tables).
+pub const PP_BORDERLIGHTCOLOR: u32 = 51;
+pub const PP_BORDERDARKCOLOR: u32 = 52;
+pub const PP_BORDER2COLOR: u32 = 53;
+pub const PP_BORDER2LIGHTCOLOR: u32 = 54;
+pub const PP_BUTTONBORDERLIGHTCOLOR: u32 = 59;
+pub const PP_BUTTONBORDERDARKCOLOR: u32 = 60;
+pub const PP_ARROWDISABLEDCOLOR: u32 = 64;
 /// A frame's title bar: its colours when active and inactive, its text's.
 pub const PP_ACTIVECOLOR: u32 = 18;
 pub const PP_INACTIVECOLOR: u32 = 20;

@@ -432,7 +432,10 @@ impl Loader {
     pub(super) fn paint_circslider(&self, p: &Painter, hwnd: u32, (x, y, cx, cy): (i32, i32, i32, i32), text: &str) {
         let Some((style, _, _, s)) = self.circ_info(hwnd) else { return };
         let g = Geometry::new(style, cx, cy);
-        let focused = self.shared.window_mgr.lock_or_recover().focus_hwnd == hwnd;
+        let (focused, colors) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            (wm.focus_hwnd == hwnd, CircColors::of(&wm, hwnd, style & WS_DISABLED != 0))
+        };
         p.fill((x, y, x + cx - 1, y + cy - 1), s.background.unwrap_or_else(|| self.control_background(hwnd)));
         {
             use super::pm_owner::{OwnerCall, OwnerCallKind};
@@ -443,7 +446,7 @@ impl Loader {
         let at = |a: f32, d: f32| { let (px, py) = g.at(a, d); (x + px, y + py) };
         // The dial.
         // Anti-aliased (ADR-0140 addendum): the edge, then the face inside it.
-        let edge = if focused { CONTROL_EMPHASIS_COLOR } else { CONTROL_BORDER_COLOR };
+        let edge = if focused { CONTROL_EMPHASIS_COLOR } else { colors.border };
         let edge_w = if focused { 2.0 } else { 1.0 };
         let (ccx, ccy) = (x + g.center.0, y + g.center.1);
         super::smooth_disc(p, (ccx, ccy), g.radius as f32, edge);
@@ -462,11 +465,11 @@ impl Loader {
                 let (x2, y2) = at(a, (g.radius + 1 + l) as f32);
                 let f = |v: i32| v as f32 + 0.5;
                 super::smooth(p, crate::gui::surface::SmoothShape::Stroke { x1: f(x1), y1: f(y1), x2: f(x2), y2: f(y2), width: 1.2 },
-                              CONTROL_TEXT_COLOR);
+                              colors.arrow);
             }
         }
         // The knob, and the value in the middle.
-        let knob = CONTROL_TEXT_COLOR;
+        let knob = colors.arrow;
         let (kx, ky) = g.at(g.angle(&s, s.value), (g.radius - KNOB_INSET) as f32);
         super::smooth_disc(p, (x + kx, y + ky), KNOB_R as f32, knob);
         if style & CSS_NONUMBER == 0 {
@@ -479,7 +482,8 @@ impl Loader {
             let (bx, by, bw, bh) = rect;
             if bw <= 0 { continue; }
             let pressed = s.held == Some(Held::Button { up, over: true });
-            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), p.face_color(), pressed);
+            super::raised_box_edged(p, (x + bx, y + by, bw - 1, bh - 1), colors.button.unwrap_or_else(|| p.face_color()),
+                                    pressed, colors.button_edges);
             // CSM_SETBITMAPDATA's picture for this button and state,
             // stretched to it (the reference: "other bit maps are
             // stretched"), else the − / + glyph.
@@ -488,9 +492,9 @@ impl Loader {
                 continue;
             }
             let (mx, my) = (x + bx + bw / 2, y + by + bh / 2);
-            p.fill((mx - 3, my, mx + 3, my), CONTROL_TEXT_COLOR);
+            p.fill((mx - 3, my, mx + 3, my), colors.arrow);
             if up {
-                p.fill((mx, my - 3, mx, my + 3), CONTROL_TEXT_COLOR);
+                p.fill((mx, my - 3, mx, my + 3), colors.arrow);
             }
         }
         // The window text, centred under the dial.
@@ -498,6 +502,35 @@ impl Loader {
             let label = font::fit_text(text, cx, p.font());
             let w = font::text_width(label, p.font());
             control_text(p, x + (cx - w) / 2, y, label);
+        }
+    }
+}
+
+/// A circular slider's colours from presentation parameters (inherited),
+/// after the PM Guide's circular slider table, over Warpine's defaults:
+/// the dial's edge (`PP_BORDERCOLOR`, disabled `PP_BORDER2COLOR`), the
+/// tick marks, knob and button glyphs (`PP_ARROWCOLOR`, disabled
+/// `PP_ARROWDISABLEDCOLOR`), the buttons' face and edges
+/// (`PP_BUTTONBACKGROUNDCOLOR`, `PP_BUTTONBORDERLIGHTCOLOR` /
+/// `PP_BUTTONBORDERDARKCOLOR`).
+struct CircColors {
+    border: u32,
+    arrow: u32,
+    button: Option<u32>,
+    button_edges: (Option<u32>, Option<u32>),
+}
+
+impl CircColors {
+    fn of(wm: &super::pm_types::WindowManager, hwnd: u32, disabled: bool) -> CircColors {
+        use super::pm_presparam::*;
+        let border = wm.pres_color_or(hwnd, PP_BORDERCOLOR, CONTROL_BORDER_COLOR);
+        let arrow = wm.pres_color_or(hwnd, PP_ARROWCOLOR, CONTROL_TEXT_COLOR);
+        CircColors {
+            border: if disabled { wm.pres_color_or(hwnd, PP_BORDER2COLOR, border) } else { border },
+            arrow: if disabled { wm.pres_color_or(hwnd, PP_ARROWDISABLEDCOLOR, arrow) } else { arrow },
+            button: wm.pres_color(hwnd, PP_BUTTONBACKGROUNDCOLOR, false),
+            button_edges: (wm.pres_color(hwnd, PP_BUTTONBORDERLIGHTCOLOR, false),
+                           wm.pres_color(hwnd, PP_BUTTONBORDERDARKCOLOR, false)),
         }
     }
 }
@@ -562,6 +595,26 @@ mod tests {
         assert_eq!(bg(&l), Some(0x00FF_0000), "a colour index, as RGB");
         l.circslider_background_answered(h, 0);
         assert_eq!(bg(&l), None, "0: the default background");
+    }
+
+    #[test]
+    fn presentation_parameters_colour_the_dial_and_buttons() {
+        use super::super::pm_presparam::*;
+        let l = Loader::new_mock();
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        let hmq = wm.create_mq(437);
+        let h = wm.create_window(CLASS_CIRCSLIDER.into(), 0, hmq);
+        let c = CircColors::of(&wm, h, false);
+        assert_eq!((c.border, c.arrow, c.button, c.button_edges), (CONTROL_BORDER_COLOR, CONTROL_TEXT_COLOR, None, (None, None)));
+        let w = wm.get_window_mut(h).unwrap();
+        for (id, rgb) in [(PP_BORDERCOLOR, 1u32), (PP_BORDER2COLOR, 2), (PP_ARROWCOLOR, 3), (PP_ARROWDISABLEDCOLOR, 4),
+                          (PP_BUTTONBACKGROUNDCOLOR, 5), (PP_BUTTONBORDERLIGHTCOLOR, 6), (PP_BUTTONBORDERDARKCOLOR, 7)] {
+            w.pres_params.set(id, &rgb.to_le_bytes());
+        }
+        let c = CircColors::of(&wm, h, false);
+        assert_eq!((c.border, c.arrow, c.button, c.button_edges), (1, 3, Some(5), (Some(6), Some(7))));
+        let d = CircColors::of(&wm, h, true);
+        assert_eq!((d.border, d.arrow), (2, 4), "the disabled colours");
     }
 
     #[test]

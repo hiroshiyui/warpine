@@ -8175,9 +8175,10 @@ fn gui_pm_presparam_test_checks_presentation_parameters_and_painting() {
     assert_sample_checks_pass("samples/pm_presparam_test/pm_presparam_test.exe", "pm_presparam_test", 56);
 }
 
-/// pm_ctlpp_test: a slider's ribbon strip and button arrows and a value
-/// set's item borders and selection box in their presentation parameters
-/// (the PM Guide's tables), counted in a screen dump.
+/// pm_ctlpp_test: a slider's ribbon strip, button arrows and shaft and arm
+/// edges, a value set's item borders and selection box, and a circular
+/// slider's ticks, knob and buttons in their presentation parameters (the
+/// PM Guide's tables), counted in a screen dump.
 #[test]
 fn gui_pm_ctlpp_test_colours_a_slider_and_a_value_set() {
     let sample = "samples/pm_ctlpp_test/pm_ctlpp_test.exe";
@@ -8187,7 +8188,7 @@ fn gui_pm_ctlpp_test_colours_a_slider_and_a_value_set() {
     let script = dir.path().join("session.script");
     std::fs::write(&script, format!("2000 dump {}\n2200 quit\n", dump.display())).unwrap();
     let out = run_gui_script(sample, &script, true);
-    assert!(!out.contains("FAIL") && out.contains("pm_ctlpp_test: done 5/5"), "{out}");
+    assert!(!out.contains("FAIL") && out.contains("pm_ctlpp_test: done 9/9"), "{out}");
     let desktop = parse_ppm(&std::fs::read(&dump).expect("the screen dump"));
     let count = |rgb: u32| (0..desktop.1).flat_map(|y| (0..desktop.0).map(move |x| (x, y)))
         .filter(|&(x, y)| gui_pixel(&desktop, x, y) == rgb).count();
@@ -8195,6 +8196,10 @@ fn gui_pm_ctlpp_test_colours_a_slider_and_a_value_set() {
     assert!(count(0xFF0000) > 6, "the arrows: {} red pels", count(0xFF0000));
     assert!(count(0x0000FF) > 1000, "the borders: {} blue pels", count(0x0000FF));
     assert!(count(0xFF00FF) > 200, "the selection: {} magenta pels", count(0xFF00FF));
+    assert!(count(0xFFFF00) > 100 && count(0x000080) > 100, "the slider's edges: {} yellow, {} navy pels",
+            count(0xFFFF00), count(0x000080));
+    assert!(count(0xFF8000) > 20, "the circular slider's ticks and knob: {} orange pels", count(0xFF8000));
+    assert!(count(0x00FFFF) > 50, "its buttons: {} cyan pels", count(0x00FFFF));
 }
 
 /// pm_chrome_font_test: a title bar's and a menu bar's PP_FONTNAMESIZE

@@ -1881,6 +1881,32 @@ fn raised_box(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool)
     bevel_box(p, rect, fill, rings);
 }
 
+/// [`raised_box`] with its edges in `light` / `dark` where a program set
+/// them (`PP_BUTTONBORDERLIGHTCOLOR` / `PP_BUTTONBORDERDARKCOLOR`); with
+/// neither, `raised_box` itself.
+fn raised_box_edged(p: &Painter, rect: (i32, i32, i32, i32), face: u32, pressed: bool,
+                    (light, dark): (Option<u32>, Option<u32>)) {
+    if light.is_none() && dark.is_none() {
+        return raised_box(p, rect, face, pressed);
+    }
+    let (l, d) = (light.unwrap_or(BEVEL_LIGHT_COLOR), dark.unwrap_or(BEVEL_DARK_COLOR));
+    let (fill, rings) = if pressed { (CONTROL_PRESSED_COLOR, [(d, l), (CONTROL_PRESSED_COLOR, CONTROL_PRESSED_COLOR)]) }
+        else { (face, [(l, d), (face, d)]) };
+    bevel_box(p, rect, fill, rings);
+}
+
+/// [`control_box`] with a 3D edge in `light` / `dark` where a program set
+/// them (`PP_BORDERLIGHTCOLOR` / `PP_BORDERDARKCOLOR`): raised, or sunken
+/// (`sunken`: dark at the top and left); with neither, `control_box`.
+fn edged_box(p: &Painter, rect: (i32, i32, i32, i32), fill: u32, (light, dark): (Option<u32>, Option<u32>), sunken: bool) {
+    if light.is_none() && dark.is_none() {
+        return control_box(p, rect, fill);
+    }
+    let (l, d) = (light.unwrap_or(BEVEL_LIGHT_COLOR), dark.unwrap_or(BEVEL_DARK_COLOR));
+    let ring = if sunken { (d, l) } else { (l, d) };
+    bevel_box(p, rect, fill, [ring, (fill, fill)]);
+}
+
 /// A push button as OS/2 Warp 3 draws it (ADR-0149 addendum), in the
 /// inclusive box `(x, y)`–`(x + cx, y + cy)` (y grows upwards):
 /// - a default button's black outer ring (`SYSCLR_BUTTONDEFAULT`), its

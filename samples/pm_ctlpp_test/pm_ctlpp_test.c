@@ -3,7 +3,10 @@
  * after the PM Guide's tables: the slider's ribbon strip in
  * PP_HILITEBACKGROUNDCOLOR, its button arrows in PP_ARROWCOLOR; the value
  * set's item borders in PP_BORDERCOLOR and its selection box in
- * PP_HILITEBACKGROUNDCOLOR. Prints one ok / FAIL line per check, then
+ * PP_HILITEBACKGROUNDCOLOR; the slider's shaft and arm edges in
+ * PP_BORDERLIGHTCOLOR / PP_BORDERDARKCOLOR; a circular slider's tick
+ * marks, knob and button glyphs in PP_ARROWCOLOR and its buttons in
+ * PP_BUTTONBACKGROUNDCOLOR. Prints one ok / FAIL line per check, then
  * "pm_ctlpp_test: done <passed>/<total>"; the integration test dumps the
  * screen and counts the colours. */
 #define INCL_WIN
@@ -19,6 +22,12 @@
 #define ID_SLIDER    10
 #define ID_VALUESET  11
 #define ID_TIMER     1
+
+#define EDGE_YELLOW  0x00FFFF00L
+#define EDGE_NAVY    0x00000080L
+#define CIRC_ORANGE  0x00FF8000L
+#define BUTTON_CYAN  0x0000FFFFL
+#define ID_CIRC      12
 
 #ifndef PP_ARROWCOLOR
 #define PP_ARROWCOLOR 61L
@@ -61,7 +70,7 @@ int main( void )
     HAB      hab = WinInitialize( 0 );
     HMQ      hmq = WinCreateMsgQueue( hab, 0 );
     ULONG    fl = FCF_TITLEBAR | FCF_SYSMENU | FCF_BORDER;
-    HWND     frame, client, slider, vs;
+    HWND     frame, client, slider, vs, circ;
     SLDCDATA sd;
     VSCDATA  vd;
     ULONG    id, rgb;
@@ -81,6 +90,8 @@ int main( void )
     WinSendMsg( slider, SLM_SETSLIDERINFO, MPFROM2SHORT( SMA_SLIDERARMPOSITION, SMA_INCREMENTVALUE ), MPFROMSHORT( 8 ) );
     check( "PP_HILITEBACKGROUNDCOLOR on the slider", set_rgb( slider, PP_HILITEBACKGROUNDCOLOR, RIBBON_GREEN ) );
     check( "PP_ARROWCOLOR on the slider", set_rgb( slider, PP_ARROWCOLOR, ARROW_RED ) );
+    check( "PP_BORDERLIGHTCOLOR on the slider", set_rgb( slider, PP_BORDERLIGHTCOLOR, EDGE_YELLOW ) );
+    check( "PP_BORDERDARKCOLOR on the slider", set_rgb( slider, PP_BORDERDARKCOLOR, EDGE_NAVY ) );
     rgb = 0;
     check( "  read back", WinQueryPresParam( slider, PP_ARROWCOLOR, 0, &id, sizeof( rgb ), &rgb, QPF_NOINHERIT )
                           == sizeof( rgb ) && rgb == ARROW_RED );
@@ -97,6 +108,11 @@ int main( void )
     WinSendMsg( vs, VM_SELECTITEM, MPFROM2SHORT( 1, 2 ), 0 );
     check( "PP_BORDERCOLOR on the value set", set_rgb( vs, PP_BORDERCOLOR, BORDER_BLUE ) );
     check( "PP_HILITEBACKGROUNDCOLOR on the value set", set_rgb( vs, PP_HILITEBACKGROUNDCOLOR, SELECT_MAG ) );
+
+    circ = WinCreateWindow( client, WC_CIRCULARSLIDER, "", WS_VISIBLE, 280, 10, 120, 120, client, HWND_TOP,
+                            ID_CIRC, NULL, NULL );
+    check( "PP_ARROWCOLOR on the circular slider", set_rgb( circ, PP_ARROWCOLOR, CIRC_ORANGE ) );
+    check( "PP_BUTTONBACKGROUNDCOLOR on the circular slider", set_rgb( circ, PP_BUTTONBACKGROUNDCOLOR, BUTTON_CYAN ) );
 
     printf( "pm_ctlpp_test: done %d/%d\n", passed, total );
     fflush( stdout );

@@ -52,7 +52,7 @@
 
 use super::constants::*;
 use super::pm_types::WindowManager;
-use super::{control_box, control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
+use super::{control_text, ApiResult, Loader, MutexExt, Painter, CONTROL_BORDER_COLOR,
             CONTROL_LINE_H, CONTROL_PRESSED_COLOR,
             CONTROL_TEXT_COLOR};
 use crate::gui::font;
@@ -857,8 +857,8 @@ impl Loader {
         let fill = |(rx, ry, w, h): (i32, i32, i32, i32), color: u32| if w > 0 && h > 0 {
             p.fill((x + rx, y + ry, x + rx + w - 1, y + ry + h - 1), color);
         };
-        let boxed = |(rx, ry, w, h): (i32, i32, i32, i32), color: u32| if w > 0 && h > 0 {
-            control_box(p, (x + rx, y + ry, w - 1, h - 1), color);
+        let boxed = |(rx, ry, w, h): (i32, i32, i32, i32), color: u32, sunken: bool| if w > 0 && h > 0 {
+            super::edged_box(p, (x + rx, y + ry, w - 1, h - 1), color, colors.edges, sunken);
         };
         match part {
             SDA_BACKGROUND => {
@@ -867,7 +867,7 @@ impl Loader {
             }
             SDA_SLIDERSHAFT => {
                 let r = g.rect(g.shaft_t, g.shaft_len, g.shaft_c, g.shaft_b);
-                boxed(r, p.field_color());
+                boxed(r, p.field_color(), true);
             }
             SDA_RIBBONSTRIP if style & SLS_RIBBONSTRIP != 0 => {
                 let (t0, t1) = ribbon_span(&g, s.arm);
@@ -877,7 +877,7 @@ impl Loader {
             SDA_SLIDERARM => {
                 let (t, c) = g.arm_at(s.arm);
                 let face = if matches!(s.held, Some(Held::Arm { .. })) { CONTROL_PRESSED_COLOR } else { p.face_color() };
-                boxed(g.rect(t, g.arm_len, c, g.arm_b), face);
+                boxed(g.rect(t, g.arm_len, c, g.arm_b), face, false);
                 if focused {
                     let (mt, mc) = (t + (g.arm_len - FOCUS_MARK) / 2, g.mid_c - FOCUS_MARK / 2);
                     fill(g.rect(mt, FOCUS_MARK, mc, FOCUS_MARK), colors.focus);
@@ -903,6 +903,10 @@ impl Loader {
             if len > 0 {
                 let c0 = if sign > 0 { base } else { base - len + 1 };
                 fill(g.rect(mt, 1, c0, len), colors.ticks);
+                // An etched tick: its light edge beside it.
+                if let Some(light) = colors.ticks_light {
+                    fill(g.rect(mt + 1, 1, c0, len), light);
+                }
             }
             let Some(text) = s.texts.get(i as usize).filter(|t| !t.is_empty()) else { continue };
             let w = font::text_width(text, p.font());
@@ -925,7 +929,8 @@ impl Loader {
             let Some((t, c)) = g.button(dir) else { continue };
             let pressed = held == Some(Held::Button { dir, over: true });
             let (bx, by, bw, bh) = g.rect(t, BUTTON_SIZE, c, BUTTON_SIZE);
-            super::raised_box(p, (x + bx, y + by, bw - 1, bh - 1), colors.button.unwrap_or_else(|| p.face_color()), pressed);
+            super::raised_box_edged(p, (x + bx, y + by, bw - 1, bh - 1), colors.button.unwrap_or_else(|| p.face_color()),
+                                    pressed, colors.button_edges);
             super::pm_scrollbar::draw_arrow(p, (x + bx, y + by, bw, bh), g.vertical,
                                             // The low button points to the low end: left / down.
                                             (dir == Dir::Low) != g.vertical, glyph);
@@ -960,6 +965,12 @@ impl Loader {
 /// (`PP_BUTTONBACKGROUNDCOLOR`) and their arrows (`PP_ARROWCOLOR`).
 struct SliderColors {
     ticks: u32,
+    /// The light edge beside each tick (`PP_BORDER2LIGHTCOLOR`), if set.
+    ticks_light: Option<u32>,
+    /// The shaft's and arm's 3D edges, if set.
+    edges: (Option<u32>, Option<u32>),
+    /// The buttons' edges, if set.
+    button_edges: (Option<u32>, Option<u32>),
     detents: u32,
     ribbon: u32,
     focus: u32,
@@ -972,6 +983,10 @@ impl SliderColors {
         use super::pm_presparam::*;
         SliderColors {
             ticks: wm.pres_color_or(hwnd, PP_BORDER2DARKCOLOR, CONTROL_TEXT_COLOR),
+            ticks_light: wm.pres_color(hwnd, PP_BORDER2LIGHTCOLOR, false),
+            edges: (wm.pres_color(hwnd, PP_BORDERLIGHTCOLOR, false), wm.pres_color(hwnd, PP_BORDERDARKCOLOR, false)),
+            button_edges: (wm.pres_color(hwnd, PP_BUTTONBORDERLIGHTCOLOR, false),
+                           wm.pres_color(hwnd, PP_BUTTONBORDERDARKCOLOR, false)),
             detents: wm.pres_color_or(hwnd, PP_FOREGROUNDCOLOR, CONTROL_BORDER_COLOR),
             ribbon: wm.pres_color_or(hwnd, PP_HILITEBACKGROUNDCOLOR, RIBBON_COLOR),
             focus: wm.pres_color_or(hwnd, PP_BORDERCOLOR, CONTROL_TEXT_COLOR),
@@ -1411,6 +1426,35 @@ mod tests {
         let s = f.loader.shared.window_mgr.lock_or_recover().surfaces.get(&frame).unwrap().clone();
         let g = f.geometry();
         assert_eq!(s.lock_or_recover().pel(20 + g.shaft_t + 10, 20 + g.mid_c).unwrap(), 0x0000_C000, "the ribbon");
+    }
+
+    /// PP_BORDERLIGHTCOLOR / PP_BORDERDARKCOLOR give the shaft a sunken
+    /// edge and the arm a raised one; PP_BUTTONBORDER* the buttons' edges.
+    #[test]
+    fn presentation_parameters_edge_the_shaft_and_arm() {
+        use super::super::pm_presparam::{PP_BORDERDARKCOLOR, PP_BORDERLIGHTCOLOR};
+        let f = fixture(0);
+        f.send(SLM_SETSLIDERINFO, info(SMA_SLIDERARMPOSITION, SMA_INCREMENTVALUE), 3);
+        {
+            let mut wm = f.loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(f.slider).unwrap();
+            w.pres_params.set(PP_BORDERLIGHTCOLOR, &0x00FF_FF00u32.to_le_bytes());
+            w.pres_params.set(PP_BORDERDARKCOLOR, &0x0000_00C0u32.to_le_bytes());
+        }
+        let frame = f.loader.shared.window_mgr.lock_or_recover().find_frame_for_hwnd(f.slider);
+        f.loader.shared.window_mgr.lock_or_recover().resize_surface(frame, 400, 300);
+        f.send(WM_PAINT, 0, 0);
+        let s = f.loader.shared.window_mgr.lock_or_recover().surfaces.get(&frame).unwrap().clone();
+        let g = f.geometry();
+        let pel = |x: i32, y: i32| s.lock_or_recover().pel(x, y).unwrap();
+        let (sx, sy) = (20, 20);
+        let (st, sl, sc, sb) = (g.shaft_t, g.shaft_len, g.shaft_c, g.shaft_b);
+        // The shaft (horizontal): its top edge dark, its bottom edge light.
+        assert_eq!(pel(sx + st + sl - 4, sy + sc + sb - 1), 0x0000_00C0, "the shaft's top: dark");
+        assert_eq!(pel(sx + st + sl - 4, sy + sc), 0x00FF_FF00, "the shaft's bottom: light");
+        let (t, c) = g.arm_at(60);
+        assert_eq!(pel(sx + t + 2, sy + c + g.arm_b - 1), 0x00FF_FF00, "the arm's top: light");
+        assert_eq!(pel(sx + t + 2, sy + c), 0x0000_00C0, "the arm's bottom: dark");
     }
 
     #[test]
