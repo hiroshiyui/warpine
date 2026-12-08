@@ -91,7 +91,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Compatibility chart** (ADR-0033)
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
-  - [ ] The SO32DLL / TCP32DLL universe rebuilt from TCP/IP 4.0's export lists (bitwiseworks libc's, ADR-0173) in place of the reference's chapters.
   - [ ] Chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI, TCPIP32.
 
 ## Presentation Manager

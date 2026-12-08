@@ -525,8 +525,13 @@ MDM 2/8 (`mciSendCommand`, `mciSendString`), SO32DLL 20/28, TCP32DLL 6/55.
 1. **SO32DLL vs TCP32DLL split is by chapter, not by an export list.**
    (2026-12-09: bitwiseworks libc's import lists, ADR-0173, now give both
    DLLs' exports and ordinals, `gethostid` in SO32DLL and `gethostname` in
-   TCP32DLL among them. Warpine now maps each call in its own DLL only; this
-   universe is not yet rebuilt from those lists.)
+   TCP32DLL among them. Warpine now maps each call in its own DLL only.
+   Checked against them the same day: every name of this universe is in
+   its DLL's list, `ioctl`, `readv`, `writev` and SO32DLL's `select` under
+   libc's names for them (`os2_ioctl`, `so_readv`, `so_writev`,
+   `os2_select`, the same ordinals), but `htonl` / `htons` / `ntohl` /
+   `ntohs`, which are in neither list and stay `unknown`. The split by
+   chapter holds.)
    Before them, no public source listed either DLL's exports or ordinals. Warpine maps most
    socket calls in both DLLs and the netdb calls in both; only the copy in the
    chapter's DLL is in the universe (the others are listed in
