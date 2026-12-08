@@ -34,6 +34,7 @@ DOSCALLS.75   DosQueryFileMode16  # NOTE: OW lib names this DOS16QFILEMODE (16-b
 DOSCALLS.84   DosSetFileMode
 DOSCALLS.110  DosForceDelete
 DOSCALLS.111  DosKillThread
+DOSCALLS.113  DosDumpProcess
 DOSCALLS.209  DosSetMaxFH
 DOSCALLS.210  DosSetVerify
 DOSCALLS.211  DosErrClass
@@ -116,6 +117,7 @@ DOSCALLS.303  DosGiveSharedMem
 DOSCALLS.304  DosFreeMem
 DOSCALLS.305  DosSetMem
 DOSCALLS.306  DosQueryMem
+DOSCALLS.307  DosQueryMemState   # NOTE: ordinal from bitwiseworks LIBCn's dos.imp (ADR-0175)
 DOSCALLS.311  DosCreateThread
 DOSCALLS.312  DosGetInfoBlocks
 DOSCALLS.317  DosDebug

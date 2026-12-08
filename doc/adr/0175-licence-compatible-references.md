@@ -45,3 +45,12 @@ The clean-room rules stand alongside this:
   - reading their debug format for `--gdb`.
 - A new piece of ported software is checked the same way before use, and the skipped files are never read for facts either.
 - This record states the project's reading of these licences, not legal advice. A licence that changes, or a file found to be under another licence, is checked again.
+
+## Addendum (2026-12-09): what LIBCn and LIBCx call
+
+LIBCn (pinned at `a505565`) and LIBCx (`6b609c5`) were read for the `Dos*` calls they make, leaving out their own helpers with system-like names (the `…Ex` wrappers). All but these are in Warpine:
+- `DosQueryMemState` (its `fork`): implemented, at ordinal 307 from LIBCn's [`libos2/dos.imp`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/libos2/dos.imp), the only public source of that number;
+- `DosDumpProcess` (its panic path): implemented, ordinal 113 (Open Watcom's list agrees with `dos.imp`);
+- `DosFlagProcess` and `DosSetSigHandler` (its signals): 16-bit calls of the 1.x reference, reached through Far16 thunks that Warpine does not yet serve to 32-bit programs (`doc/TODOs.md`);
+- `DosSysCtl`: no public description, so blocked.
+

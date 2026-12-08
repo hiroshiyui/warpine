@@ -124,6 +124,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| { debug!("DosForceDelete stub"); ApiResult::Normal(l.dos_delete(a[0])) } },
     ApiEntry { ordinal: 111, module: "DOSCALLS", name: "DosKillThread",    argc: 1,
                handler: |l,_v,id,a| ApiResult::Normal(l.dos_kill_thread(id,a[0])) },
+    ApiEntry { ordinal: 113, module: "DOSCALLS", name: "DosDumpProcess",   argc: 3,
+               handler: |l,v,id,a| ApiResult::Normal(l.dos_dump_process(v,id,a[0],a[2])) },
 
     // ── DOSCALLS — init / control ─────────────────────────────────────────
     ApiEntry { ordinal: 209, module: "DOSCALLS", name: "DosSetMaxFH",      argc: 1,
@@ -322,6 +324,8 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_mem(a[0],a[1],a[2])) },
     ApiEntry { ordinal: 306, module: "DOSCALLS", name: "DosQueryMem",      argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_mem(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: 307, module: "DOSCALLS", name: "DosQueryMemState", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_mem_state(a[0],a[1],a[2])) },
 
     // ── DOSCALLS — threading ──────────────────────────────────────────────
     // DosCreateThread: ptid, pfn, param, flags (CREATE_SUSPENDED), cbStack
@@ -1747,7 +1751,7 @@ mod tests {
             assert!(!super::STUB_ORDINALS.contains(&ord), "ordinal {ord} is implemented");
         }
         let report = super::compat_report();
-        assert!(report.contains("DOSCALLS  (172 implemented, 4 stub)"), "{report}");
+        assert!(report.contains("DOSCALLS  (174 implemented, 4 stub)"), "{report}");
     }
 
     // ── registry ─────────────────────────────────────────────────────────────

@@ -725,6 +725,32 @@ impl super::Loader {
         NO_ERROR
     }
 
+    /// DosQueryMemState (DOSCALLS 307; the Toolkit's addendum, ordinal from
+    /// bitwiseworks LIBCn's `dos.imp`, ADR-0175): the state of the pages
+    /// from `pmem` (rounded down to a page), up to `*psize` bytes (rounded up),
+    /// as `DosQueryMem` finds them — the first page's state, `*psize` set to
+    /// the run of pages that share it. Committed memory is
+    /// `PAG_PRESENT | PAG_SWAPPABLE`; reserved or free memory `PAG_NPOUT`
+    /// (`PAG_INVALID`). Warpine's own (unverified): those two states, the
+    /// run's length as the size. An address beyond guest memory is
+    /// `ERROR_INVALID_ADDRESS`; an unreadable size or a zero one
+    /// `ERROR_INVALID_PARAMETER`.
+    pub fn dos_query_mem_state(&self, pmem: u32, psize: u32, pstate: u32) -> u32 {
+        const PAG_PRESENT: u32 = 0x0001;
+        const PAG_SWAPPABLE: u32 = 0x0020;
+        const PAG_NPOUT: u32 = 0x0000;
+        if pmem >= GUEST_MEM_SIZE { return ERROR_INVALID_ADDRESS; }
+        let Some(cb) = self.guest_read::<u32>(psize).filter(|&cb| cb != 0) else { return ERROR_INVALID_PARAMETER };
+        let cb = cb.min(GUEST_MEM_SIZE - (pmem & !(PAGE_SIZE - 1)));
+        let tracked = self.shared.vmem.lock_or_recover().query(pmem, cb);
+        let (size, flags) = tracked.unwrap_or_else(|| self.query_untracked(pmem, cb));
+        let state = if flags & PAG_COMMIT != 0 { PAG_PRESENT | PAG_SWAPPABLE } else { PAG_NPOUT };
+        if self.guest_write::<u32>(psize, size).is_none() || self.guest_write::<u32>(pstate, state).is_none() {
+            return ERROR_INVALID_PARAMETER;
+        }
+        NO_ERROR
+    }
+
     /// Whether an exception no handler took goes on by default: a guard
     /// page violation, whose guard is gone (Control Program Reference).
     pub(crate) fn continues_by_default(&self, exc_report: u32) -> bool {
@@ -970,6 +996,30 @@ mod tests {
     /// page the base, the run ending at the next block; free pages
     /// PAG_FREE; a read-only page read-only; a code object's page
     /// PAG_EXECUTE until its module is freed.
+    /// DosQueryMemState (the Toolkit's addendum): committed pages present and
+    /// swappable, reserved ones not present, the size the run sharing the
+    /// first page's state; beyond guest memory ERROR_INVALID_ADDRESS.
+    #[test]
+    fn query_mem_state_reports_the_first_pages_run() {
+        let l = super::super::Loader::new_mock();
+        l.ensure_process_tables();
+        let (ppb, psize, pstate) = (0x3000, 0x3004, 0x3008);
+        let state = |pb: u32, cb: u32| {
+            l.guest_write::<u32>(psize, cb).unwrap();
+            assert_eq!(l.dos_query_mem_state(pb, psize, pstate), NO_ERROR);
+            (l.guest_read::<u32>(psize).unwrap(), l.guest_read::<u32>(pstate).unwrap())
+        };
+        assert_eq!(l.dos_alloc_mem(ppb, 4 * PAGE_SIZE, PAG_READ | PAG_WRITE), NO_ERROR, "reserved");
+        let pb = l.guest_read::<u32>(ppb).unwrap();
+        assert_eq!(l.dos_set_mem(pb, 2 * PAGE_SIZE, PAG_COMMIT | PAG_DEFAULT), NO_ERROR, "two pages committed");
+        assert_eq!(state(pb + 10, 4 * PAGE_SIZE), (2 * PAGE_SIZE, 0x21), "present and swappable, the committed run");
+        assert_eq!(state(pb + 2 * PAGE_SIZE, 2 * PAGE_SIZE).1, 0, "reserved: not present");
+        l.guest_write::<u32>(psize, PAGE_SIZE).unwrap();
+        assert_eq!(l.dos_query_mem_state(GUEST_MEM_SIZE, psize, pstate), ERROR_INVALID_ADDRESS);
+        l.guest_write::<u32>(psize, 0).unwrap();
+        assert_eq!(l.dos_query_mem_state(pb, psize, pstate), ERROR_INVALID_PARAMETER, "a zero size");
+    }
+
     #[test]
     fn query_mem_answers_untracked_memory_from_the_page_tables() {
         let l = super::super::Loader::new_mock();

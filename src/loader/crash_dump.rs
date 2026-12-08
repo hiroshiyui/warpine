@@ -10,6 +10,7 @@
 use super::{GuestRegs, GuestSregs, Loader, ApiCallRecord};
 use super::mutex_ext::MutexExt;
 use super::vm_backend::VcpuBackend;
+use super::constants::{ERROR_INVALID_PARAMETER, NO_ERROR};
 use std::fmt::Write as FmtWrite;
 use std::io::Write as IoWrite;
 
@@ -34,6 +35,9 @@ pub enum CrashContext {
     KvmRunError { description: String },
     /// A software breakpoint at an address Warpine did not install.
     UnexpectedBreakpoint,
+    /// The program asked for its own dump (`DosDumpProcess` with
+    /// `DDP_PERFORMPROCDUMP`); the process goes on.
+    Requested,
     /// An exception every handler of the program's chain passed on
     /// (`XCPT_CONTINUE_SEARCH` to its end; ADR-0151 addendum): its
     /// `XCPT_*` number and the address it was raised at. The report's
@@ -169,6 +173,38 @@ impl Loader {
     }
 }
 
+/// `DosDumpProcess` flags (Control Program Reference addendum).
+pub const DDP_DISABLEPROCDUMP: u32 = 0;
+pub const DDP_ENABLEPROCDUMP: u32 = 1;
+pub const DDP_PERFORMPROCDUMP: u32 = 2;
+
+impl Loader {
+    /// DosDumpProcess (DOSCALLS 113; the Toolkit's addendum): turn this
+    /// process's dumps on (`DDP_ENABLEPROCDUMP`; the drive is not used:
+    /// dumps go to [`crash_dir`]) or off, or take one now
+    /// (`DDP_PERFORMPROCDUMP`) — a crash report of the calling thread,
+    /// written as a crash is, and the process goes on. As OS/2 without
+    /// `PROCDUMP ON`, a dump while they are off is `ERROR_INVALID_PARAMETER`,
+    /// as is another process (Warpine's own: it dumps only its own process,
+    /// unverified) or another flag.
+    pub fn dos_dump_process(&self, vcpu: &dyn VcpuBackend, vcpu_id: u32, flag: u32, pid: u32) -> u32 {
+        use std::sync::atomic::Ordering;
+        match flag {
+            DDP_DISABLEPROCDUMP | DDP_ENABLEPROCDUMP => {
+                self.shared.proc_dump_enabled.store(flag == DDP_ENABLEPROCDUMP, Ordering::Relaxed);
+                NO_ERROR
+            }
+            DDP_PERFORMPROCDUMP if (pid == 0 || pid == self.shared.process_id())
+                && self.shared.proc_dump_enabled.load(Ordering::Relaxed) => {
+                let report = self.collect_crash_report(vcpu, vcpu_id, CrashContext::Requested);
+                self.dump_crash_report(&report);
+                NO_ERROR
+            }
+            _ => ERROR_INVALID_PARAMETER,
+        }
+    }
+}
+
 /// Where crash dumps go (ADR-0111): `$XDG_STATE_HOME/warpine`, else
 /// `~/.local/state/warpine`, else the current directory. Not the current
 /// directory first: the sandbox (`src/sandbox.rs`) may write only here.
@@ -226,6 +262,9 @@ fn format_crash_report(r: &CrashReport) -> String {
         }
         CrashContext::UnexpectedBreakpoint => {
             let _ = writeln!(out, "Context : Unexpected breakpoint at EIP=0x{:08X}", regs.rip);
+        }
+        CrashContext::Requested => {
+            let _ = writeln!(out, "Context : Process dump the program asked for (DosDumpProcess); it goes on");
         }
         CrashContext::PassedOn { exception, address } => {
             let _ = writeln!(out, "Context : Exception 0x{:08X} — {}, passed on by every handler",
@@ -420,6 +459,23 @@ mod tests {
     }
 
     use super::*;
+
+    /// DosDumpProcess: off at first, so a dump is ERROR_INVALID_PARAMETER
+    /// (as OS/2 without PROCDUMP ON); the enable and disable flags switch
+    /// it; another process or flag is refused.
+    #[test]
+    fn dos_dump_process_is_off_until_enabled() {
+        use super::super::vm_backend::mock::MockVcpu;
+        let l = Loader::new_mock();
+        let vcpu = MockVcpu::new();
+        assert_eq!(l.dos_dump_process(&vcpu, 0, DDP_PERFORMPROCDUMP, 0), ERROR_INVALID_PARAMETER, "off");
+        assert_eq!(l.dos_dump_process(&vcpu, 0, DDP_ENABLEPROCDUMP, 0), NO_ERROR);
+        assert!(l.shared.proc_dump_enabled.load(std::sync::atomic::Ordering::Relaxed));
+        assert_eq!(l.dos_dump_process(&vcpu, 0, DDP_PERFORMPROCDUMP, 0xBEEF), ERROR_INVALID_PARAMETER, "another process");
+        assert_eq!(l.dos_dump_process(&vcpu, 0, 7, 0), ERROR_INVALID_PARAMETER, "another flag");
+        assert_eq!(l.dos_dump_process(&vcpu, 0, DDP_DISABLEPROCDUMP, 0), NO_ERROR);
+        assert!(!l.shared.proc_dump_enabled.load(std::sync::atomic::Ordering::Relaxed));
+    }
     use crate::loader::Loader;
 
     fn make_report(context: CrashContext) -> CrashReport {

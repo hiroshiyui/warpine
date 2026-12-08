@@ -583,6 +583,9 @@ pub struct SharedState {
     /// so `run_vio_session` can show the other display (`gui::vio_window`).
     pub vio_switch_requested: AtomicBool,
     pub exit_code: AtomicI32,
+    /// `DosDumpProcess`'s process dumps are on (`DDP_ENABLEPROCDUMP`); off
+    /// at the start, as OS/2's are until `PROCDUMP ON`.
+    pub proc_dump_enabled: AtomicBool,
     pub locale: locale::Os2Locale,
     /// Active process codepage — updated by DosSetProcessCp; read by DosQueryCp.
     /// Starts as `locale.codepage` (host locale or `WARPINE_CODEPAGE`).
@@ -785,6 +788,7 @@ impl Loader {
             vio_switchable: AtomicBool::new(false),
             vio_switch_requested: AtomicBool::new(false),
             exit_code: AtomicI32::new(0),
+            proc_dump_enabled: AtomicBool::new(false),
             active_codepage: AtomicU32::new(locale.codepage),
             locale,
             kbd_queue: Mutex::new(VecDeque::new()),
@@ -924,6 +928,7 @@ impl Loader {
             vio_switchable: AtomicBool::new(false),
             vio_switch_requested: AtomicBool::new(false),
             exit_code:    AtomicI32::new(0),
+            proc_dump_enabled: AtomicBool::new(false),
             // Pinned to the default country / codepage so tests do not
             // depend on the host's locale.
             locale:       {

@@ -14,6 +14,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`DosQueryMemState` and `DosDumpProcess`** (DOSCALLS 307, 113; the Toolkit's addendum): page states of a memory range, and a process dump on request (off until enabled, as OS/2's `PROCDUMP`), both called by bitwiseworks LIBCn, whose `dos.imp` gives `DosQueryMemState`'s ordinal (ADR-0175 addendum). `mem_protect_test` (48 checks).
+
 - **`GpiQueryCharBox`** (PMGPI 430): the character box `GpiSetCharBox` set, as given (its fraction kept); before one is set, the current font's `lEmInc` × `lEmHeight`, which the PM Reference makes equal to the character box. `pm_textpos_test` (38 checks).
 
 - **Pictures in the Text Editor's menus** (ADR-0148 addendum): the File and Edit menus are drawn by the editor (`MIS_OWNERDRAW`), each command with its icon library picture beside it, its mnemonic underlined and its key text at the right, highlighted and greyed as the system's rows are; the mnemonics still choose. A golden picture of the open Edit menu.

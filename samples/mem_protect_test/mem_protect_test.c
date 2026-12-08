@@ -39,6 +39,13 @@
 
 static int passed = 0, total = 0;
 
+/* DosQueryMemState and DosDumpProcess (the Toolkit's addendum), found in
+ * DOSCALLS by ordinal: Open Watcom's import library has neither. */
+typedef APIRET (APIENTRY *PFN_MEMSTATE)(PVOID, PULONG, PULONG);
+typedef APIRET (APIENTRY *PFN_DUMP)(ULONG, ULONG, PID);
+#define ORD_DOSDUMPPROCESS   113
+#define ORD_DOSQUERYMEMSTATE 307
+
 static void say(const char *s)
 {
     ULONG n;
@@ -164,6 +171,27 @@ int main(void)
     check("nor written", faults(write_at, p + PAGE));
     check("DosSetMem commits a page", DosSetMem(p + PAGE, PAGE, PAG_COMMIT | PAG_DEFAULT) == NO_ERROR);
     check("DosQueryMem: committed, not the base", query_is(p + PAGE, 3 * PAGE, PAGE, RW | PAG_COMMIT));
+    {
+        HMODULE      dos;
+        PFN_MEMSTATE memstate = NULL;
+        PFN_DUMP     dump = NULL;
+        ULONG        size, state;
+        if (DosQueryModuleHandle("DOSCALLS", &dos) == NO_ERROR) {
+            DosQueryProcAddr(dos, ORD_DOSQUERYMEMSTATE, NULL, (PFN *)&memstate);
+            DosQueryProcAddr(dos, ORD_DOSDUMPPROCESS, NULL, (PFN *)&dump);
+        }
+        size = 3 * PAGE;
+        check("DosQueryMemState: the committed page present, its run alone",
+              memstate && memstate(p + PAGE, &size, &state) == NO_ERROR && size == PAGE && (state & 3) == 1);
+        size = PAGE;
+        check("DosQueryMemState: a reserved page not present",
+              memstate && memstate(p, &size, &state) == NO_ERROR && (state & 3) == 0);
+        check("DosDumpProcess: no dump while process dumps are off",
+              dump && dump(DDP_PERFORMPROCDUMP, 0, 0) == ERROR_INVALID_PARAMETER);
+        check("DosDumpProcess: a dump once they are on",
+              dump && dump(1, 0, 0) == NO_ERROR && dump(DDP_PERFORMPROCDUMP, 0, 0) == NO_ERROR
+              && dump(0, 0, 0) == NO_ERROR);
+    }
     zero = 1;
     for (i = 0; i < PAGE; i++) zero &= p[PAGE + i] == 0;
     check("a committed page starts zeroed", zero);

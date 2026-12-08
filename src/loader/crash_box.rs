@@ -52,6 +52,8 @@ pub fn crash_summary(exe: &str, context: &CrashContext, dump_path: &str) -> Stri
         CrashContext::TripleFault => "a triple fault".to_string(),
         CrashContext::UnhandledVmexit { description } | CrashContext::KvmRunError { description } => description.clone(),
         CrashContext::UnexpectedBreakpoint => "an unexpected breakpoint".to_string(),
+        // Never shown: a requested dump ends nothing (DosDumpProcess).
+        CrashContext::Requested => "a process dump it asked for".to_string(),
         CrashContext::PassedOn { exception, address } => format!(
             "{} (0x{exception:08X}) at {address:08X}, which its exception handlers passed on",
             super::crash_dump::xcpt_name(*exception)),

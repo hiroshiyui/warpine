@@ -376,6 +376,23 @@ APIRET APIENTRY DosAllocMem(PPVOID ppb, ULONG cb, ULONG flag);
 APIRET APIENTRY DosFreeMem(PVOID pb);
 APIRET APIENTRY DosSetMem(PVOID pb, ULONG cb, ULONG flag);
 APIRET APIENTRY DosQueryMem(PVOID pb, PULONG pcb, PULONG pFlag);
+/* The state of a range of pages (the Toolkit's addendum): the first
+ * page's, *size set to the run of pages sharing it. */
+#define PAG_NPOUT      0x00000000
+#define PAG_PRESENT    0x00000001
+#define PAG_NPIN       0x00000002
+#define PAG_PRESMASK   0x00000003
+#define PAG_INVALID    0x00000000
+#define PAG_RESIDENT   0x00000010
+#define PAG_SWAPPABLE  0x00000020
+#define PAG_DISCARDABLE 0x00000030
+#define PAG_TYPEMASK   0x00000030
+APIRET APIENTRY DosQueryMemState(PVOID pMem, PULONG size, PULONG state);
+/* A process dump (the Toolkit's addendum). */
+#define DDP_DISABLEPROCDUMP 0x00000000L
+#define DDP_ENABLEPROCDUMP  0x00000001L
+#define DDP_PERFORMPROCDUMP 0x00000002L
+APIRET APIENTRY DosDumpProcess(ULONG Flag, ULONG Drive, PID Pid);
 APIRET APIENTRY DosAllocSharedMem(PPVOID ppb, PCSZ pszName, ULONG cb, ULONG flag);
 APIRET APIENTRY DosGetSharedMem(PVOID pb, ULONG flag);
 APIRET APIENTRY DosGetNamedSharedMem(PPVOID ppb, PCSZ pszName, ULONG flag);

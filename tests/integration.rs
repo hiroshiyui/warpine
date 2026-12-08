@@ -2080,7 +2080,7 @@ fn a_programs_breakpoint_raises_xcpt_breakpoint() {
 /// memory cannot be read.
 #[test]
 fn page_states_of_allocated_memory_hold() {
-    text_checks_pass_env("samples/mem_protect_test/mem_protect_test.exe", "mem_protect_test", 44, &[]);
+    text_checks_pass_env("samples/mem_protect_test/mem_protect_test.exe", "mem_protect_test", 48, &[]);
 }
 
 /// stack_grow_test (ADR-0114): a thread's stack is sparse, grows as it is
