@@ -473,10 +473,11 @@ impl Loader {
         out
     }
 
-    /// The check state of check box `id` of dialog `dlg` (false without one).
-    pub(super) fn std_checked(&self, dlg: u32, id: u32) -> bool {
+    /// The check state (0, 1 or 2 for indeterminate) of check box `id` of
+    /// dialog `dlg` (0 without one).
+    pub(super) fn std_check_state(&self, dlg: u32, id: u32) -> u32 {
         let wm = self.shared.window_mgr.lock_or_recover();
-        wm.find_child_by_id(dlg, id).and_then(|h| wm.get_window(h)).is_some_and(|w| w.check_state == 1)
+        wm.find_child_by_id(dlg, id).and_then(|h| wm.get_window(h)).map_or(0, |w| w.check_state)
     }
 
     /// Start standard dialog `hwnd` (its state registered): `QWL_USER` =

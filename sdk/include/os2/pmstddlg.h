@@ -62,6 +62,7 @@ BOOL    APIENTRY WinRegisterCircularSlider(VOID);
 /* ── The font dialog ────────────────────────────────────────────────── */
 #define FNTS_CENTER            0x00000001
 #define FNTS_CUSTOM            0x00000002
+#define FNTS_OWNERDRAWPREVIEW  0x00000004
 #define FNTS_HELPBUTTON        0x00000008
 #define FNTS_APPLYBUTTON       0x00000010
 #define FNTS_RESETBUTTON       0x00000020

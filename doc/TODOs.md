@@ -103,7 +103,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Message boxes**: `MB_SYSTEMMODAL` over other programs' windows (today only this process's are disabled).
 - [ ] **Standard dialogs**
-  - [ ] `FNTS_OWNERDRAWPREVIEW`: the PM Reference's font dialog `WM_DRAWITEM` ([os2tk45 pm3/1058](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/1058_L3H_WM_DRAWITEMinFontDia.html)) and `FONTDLG.fl` describe it: `WM_DRAWITEM` to the owner for the sample area (`DID_SAMPLE`), TRUE when the owner drew it; three-state style check boxes; `clrFore` may be `CLR_NOINDEX`.
   - [ ] 🚧 `FNTM_COLORCHANGED`: only its parameters are public (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`), not when it is sent.
   - [ ] 🚧 The file dialog's read-only check box (`DID_READ_ONLY`, 269): only its value is public, not what it sets.
   - [ ] The sample's outline emphasis (Warpine draws no outline glyphs).

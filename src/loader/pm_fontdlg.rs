@@ -52,8 +52,16 @@
 //! `FNTM_FILTERLIST` font-type bits and the `STYLECHANGE` layout (taken
 //! from the PM Reference; `<pmstddlg.h>` of Open Watcom lacks it).
 //!
-//! Not supported: `FNTS_OWNERDRAWPREVIEW` (Warpine still draws the
-//! sample after `FNTM_UPDATEPREVIEW`), colour choices
+//! `FNTS_OWNERDRAWPREVIEW` (`FONTDLG.fl`, the PM Reference's font dialog
+//! `WM_DRAWITEM`): the dialog's owner gets `WM_DRAWITEM` (mp1
+//! `DID_SAMPLE`, `OWNERITEM.hwnd` the sample, `rclItem` its rectangle)
+//! whenever the sample is drawn, after Warpine drew it, TRUE keeping the
+//! owner's drawing; the emphasis check boxes are three-state, those
+//! `flStyleMask` leaves out starting indeterminate, and OK writes back the
+//! bits the user set (`flStyleMask`; the style list's always); `clrFore`
+//! may be `CLR_NOINDEX` (the default text colour).
+//!
+//! Not supported: colour choices
 //! (`FNTM_COLORCHANGED`: no public description at hand of when it is
 //! sent), printer fonts (`hpsPrinter`, `FNTS_*FILTER`), and
 //! `FNTS_BITMAPONLY` (all of Warpine's fonts are outline fonts that scale
@@ -64,6 +72,7 @@ use crate::gui::font::{self, FontFamily, FontSpec};
 use super::constants::*;
 use super::mutex_ext::MutexExt;
 use super::pm_presparam::{MAX_FONT_POINTS, PP_BACKGROUNDCOLOR, PP_FONTNAMESIZE, PP_FOREGROUNDCOLOR};
+use super::pm_button::{CHECK_INDETERMINATE, CHECK_ON};
 use super::pm_stddlg::*;
 use super::{ApiResult, Loader};
 
@@ -71,6 +80,8 @@ use super::{ApiResult, Loader};
 
 pub const FNTS_CENTER: u32 = 0x0000_0001;
 pub const FNTS_CUSTOM: u32 = 0x0000_0002;
+/// The owner draws the sample; the emphasis check boxes are three-state.
+pub const FNTS_OWNERDRAWPREVIEW: u32 = 0x0000_0004;
 pub const FNTS_HELPBUTTON: u32 = 0x0000_0008;
 pub const FNTS_APPLYBUTTON: u32 = 0x0000_0010;
 pub const FNTS_RESETBUTTON: u32 = 0x0000_0020;
@@ -149,6 +160,7 @@ const FN_FL: usize = 36;
 const FN_FL_FLAGS: u32 = 40;
 const FN_FL_TYPE: u32 = 44;
 const FN_FL_STYLE: usize = 52;
+const FN_FL_STYLE_MASK: u32 = 56;
 const FN_CLR_FORE: usize = 60;
 const FN_CLR_BACK: usize = 64;
 const FN_LRETURN: u32 = 72;
@@ -341,6 +353,7 @@ pub struct FontDlgIn {
     pub fx_point_size: u32,
     pub fl: u32,
     pub fl_style: u32,
+    pub fl_style_mask: u32,
     pub clr_fore: u32,
     pub clr_back: u32,
     pub hmod: u32,
@@ -377,6 +390,7 @@ pub fn parse_fontdlg(b: &[u8]) -> Option<FontDlgIn> {
         fx_point_size: le32(b, FN_FX_POINT_SIZE),
         fl: le32(b, FN_FL),
         fl_style: le32(b, FN_FL_STYLE),
+        fl_style_mask: le32(b, FN_FL_STYLE_MASK as usize),
         clr_fore: le32(b, FN_CLR_FORE),
         clr_back: le32(b, FN_CLR_BACK),
         hmod: le32(b, FN_HMOD),
@@ -440,7 +454,10 @@ pub fn layout(fl: u32) -> ((i32, i32), Vec<StdControl>) {
     v.push(StdControl::new("WC_STATIC", "Emphasis", (x0, y, content_w, emph_h), DID_EMPHASIS_GROUPBOX, SS_GROUPBOX));
     for (i, (id, text)) in [(DID_OUTLINE, "Outline"), (DID_UNDERSCORE, "Underscore"), (DID_STRIKEOUT, "Strikeout")]
         .into_iter().enumerate() {
-        let style = BS_AUTOCHECKBOX | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 };
+        // FNTS_OWNERDRAWPREVIEW makes them three-state, "enabling the
+        // user to leave certain style attributes unchanged" (FONTDLG.fl).
+        let kind = if fl & FNTS_OWNERDRAWPREVIEW != 0 { BS_AUTO3STATE } else { BS_AUTOCHECKBOX };
+        let style = kind | WS_TABSTOP | if i == 0 { WS_GROUP } else { 0 };
         v.push(StdControl::new("WC_BUTTON", text, (x0 + GROUP_PAD + i as i32 * CHECK_W, y + GROUP_PAD / 2, CHECK_W, e),
                                id, style));
     }
@@ -491,6 +508,19 @@ pub struct FontDlgState {
     pub colors: (u32, u32),
     pub committed: bool,
     pub modeless: bool,
+    /// With `FNTS_OWNERDRAWPREVIEW`: the emphasis bits the user set or
+    /// cleared (`flStyleMask`); the others' check boxes are indeterminate.
+    pub mask: u16,
+    /// [`Self::mask`] as the dialog started (Reset).
+    pub initial_mask: u16,
+}
+
+impl FontDlgState {
+    /// Whether the owner draws the sample and the emphasis check boxes have
+    /// three states (`FNTS_OWNERDRAWPREVIEW`).
+    pub fn three_state(&self) -> bool {
+        self.fl & FNTS_OWNERDRAWPREVIEW != 0
+    }
 }
 
 /// The `STYLECHANGE` of a change from `old` to `new`: weight, width, type
@@ -538,6 +568,9 @@ pub fn change_notifications(old: &FontChoice, new: &FontChoice) -> Vec<StdSend> 
 /// RGB of the sample's colours `clrFore` / `clrBack` (`CLR_*` indices or
 /// RGB); black on white when they would be the same.
 pub fn sample_colors(fore: u32, back: u32) -> (u32, u32) {
+    // CLR_NOINDEX leaves the foreground "as is" (FONTDLG.clrFore, with
+    // FNTS_OWNERDRAWPREVIEW): the default text colour.
+    let fore = if fore as i32 == CLR_NOINDEX { CLR_DEFAULT as u32 } else { fore };
     let (f, b) = (super::pm_types::default_color(fore), super::pm_types::default_color(back));
     if f == b { (0x000000, 0xFF_FFFF) } else { (f, b) }
 }
@@ -596,6 +629,7 @@ impl Loader {
             pfontdlg: pfntd, fl: fd.fl, cp, families: offered.clone(), styles: (0..STYLES.len()).collect(),
             sizes: sizes.clone(), choice,
             initial: choice, colors: sample_colors(fd.clr_fore, fd.clr_back), committed: false, modeless,
+            mask: fd.fl_style_mask as u16 & EMPHASIS, initial_mask: fd.fl_style_mask as u16 & EMPHASIS,
         };
         self.shared.window_mgr.lock_or_recover().std_dialogs.insert(hwnd, StdDialog::Font(Box::new(state)));
 
@@ -650,8 +684,10 @@ impl Loader {
         for (id, bit) in [(DID_OUTLINE, FATTR_SEL_OUTLINE), (DID_UNDERSCORE, FATTR_SEL_UNDERSCORE),
                           (DID_STRIKEOUT, FATTR_SEL_STRIKEOUT)] {
             let h = self.shared.window_mgr.lock_or_recover().find_child_by_id(hwnd, id);
+            // A three-state box the mask leaves out: indeterminate.
+            let state = if s.three_state() && s.mask & bit == 0 { CHECK_INDETERMINATE } else { u32::from(choice.emphasis & bit != 0) };
             if let Some(h) = h {
-                self.dispatch_builtin_control(h, BM_SETCHECK, u32::from(choice.emphasis & bit != 0), 0);
+                self.dispatch_builtin_control(h, BM_SETCHECK, state, 0);
             }
         }
         self.font_dlg_preview(hwnd);
@@ -670,6 +706,38 @@ impl Loader {
             h
         };
         self.repaint_control(sample);
+    }
+
+    /// The sample static `sample` was drawn: in a dialog with
+    /// `FNTS_OWNERDRAWPREVIEW` its owner is asked to draw it
+    /// (`WM_DRAWITEM`, the PM Reference's font dialog page), its TRUE
+    /// keeping its drawing.
+    pub(super) fn font_dlg_sample_drawn(&self, sample: u32) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let Some(w) = wm.get_window(sample) else { return };
+        if w.id != DID_SAMPLE { return; }
+        let dialog = w.parent;
+        if !wm.std_dialogs.font(dialog).is_some_and(FontDlgState::three_state) { return; }
+        wm.queue_owner_call(super::pm_owner::OwnerCall { control: sample, kind: super::pm_owner::OwnerCallKind::FontPreview });
+    }
+
+    /// The owner call for the sample `sample` of a font dialog: `WM_DRAWITEM`
+    /// to the dialog's owner, mp1 `DID_SAMPLE`, an `OWNERITEM` with the
+    /// sample, a presentation space and the sample's rectangle (the other
+    /// fields reserved: 0).
+    pub(super) fn font_preview_setup(&self, sample: u32) -> super::pm_owner::OwnerSetup {
+        use super::pm_owner::OwnerSetup;
+        let (owner, wnd_proc, cx, cy) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window(sample) else { return OwnerSetup::Skip };
+            let owner = wm.get_window(w.parent).map_or(0, |d| d.owner);
+            let wnd_proc = wm.get_window(owner).map_or(0, |o| o.pfn_wp);
+            (owner, wnd_proc, w.cx, w.cy)
+        };
+        if wnd_proc == 0 { return OwnerSetup::Skip; }
+        let hps = self.owner_ps(sample);
+        OwnerSetup::Call { wnd_proc, owner, msg: WM_DRAWITEM, mp1: DID_SAMPLE, mp2: 0,
+                           block: vec![sample, hps, 0, 0, 0, 0, 0, 0, cx as u32, cy as u32, 0, 0], hps }
     }
 
     /// Change the choice with `f` and show it; a dialog procedure is told
@@ -776,7 +844,13 @@ impl Loader {
                             DID_UNDERSCORE => FATTR_SEL_UNDERSCORE,
                             _ => FATTR_SEL_STRIKEOUT,
                         };
-                        let on = self.std_checked(hwnd, id);
+                        let state = self.std_check_state(hwnd, id);
+                        // Indeterminate: the attribute is left as it is
+                        // (out of flStyleMask).
+                        if let Some(st) = self.shared.window_mgr.lock_or_recover().std_dialogs.font_mut(hwnd) {
+                            if state == CHECK_INDETERMINATE { st.mask &= !bit } else { st.mask |= bit }
+                        }
+                        let on = state == CHECK_ON;
                         self.font_dlg_change(hwnd, |c| if on { c.emphasis |= bit } else { c.emphasis &= !bit });
                     }
                     _ => {}
@@ -790,6 +864,7 @@ impl Loader {
                     DID_RESET_BUTTON => {
                         if let Some(st) = self.shared.window_mgr.lock_or_recover().std_dialogs.font_mut(hwnd) {
                             st.choice = st.initial;
+                            st.mask = st.initial_mask;
                         }
                         self.font_dlg_show(hwnd, &s.initial);
                     }
@@ -843,6 +918,12 @@ impl Loader {
         let m = font::metrics(c.spec());
         let _ = self.guest_write::<u32>(p.wrapping_add(FN_FX_POINT_SIZE as u32), c.points << 16);
         let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_STYLE as u32), c.selection() as u32);
+        if s.three_state() {
+            // The bits the user chose: the style list's always, the
+            // emphasis the check boxes not left indeterminate.
+            let mask = u32::from(s.mask) | u32::from(FATTR_SEL_BOLD | FATTR_SEL_ITALIC);
+            let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_STYLE_MASK), mask);
+        }
         let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_TYPE), if c.italic { FTYPE_ITALIC } else { 0 });
         let _ = self.guest_write::<u32>(p.wrapping_add(FN_FL_FLAGS), FNTF_SCREENFONTSELECTED);
         let _ = self.guest_write::<i32>(p.wrapping_add(FN_LEM_HEIGHT), m.line_height);
@@ -1073,6 +1154,64 @@ mod tests {
         let name_entry = wm.find_child_by_id(dlg, DID_NAME).and_then(|h| wm.get_window(h)).unwrap().combo.unwrap().entry;
         assert_eq!(wm.focus_hwnd, name_entry, "the focus on the name list");
         assert_eq!(wm.get_window(dlg).unwrap().text, "Font");
+    }
+
+    /// FNTS_OWNERDRAWPREVIEW: drawing the sample asks the dialog's owner
+    /// (WM_DRAWITEM, DID_SAMPLE, the sample's rectangle); the emphasis check
+    /// boxes are three-state, those flStyleMask leaves out indeterminate,
+    /// and OK writes back the mask of what the user set; clrFore may be
+    /// CLR_NOINDEX.
+    #[test]
+    fn an_owner_drawn_preview_and_three_state_emphasis() {
+        use super::super::pm_owner::{OwnerCallKind, OwnerSetup};
+        let (l, frame) = session();
+        l.shared.window_mgr.lock_or_recover().get_window_mut(frame).unwrap().pfn_wp = 0x1_0000;
+        fontdlg(&l, FNTS_OWNERDRAWPREVIEW, "Helvetica", 12, FATTR_SEL_UNDERSCORE);
+        // flStyleMask: only underscore is the user's to change.
+        l.guest_write::<u32>(FD + FN_FL_STYLE_MASK, u32::from(FATTR_SEL_UNDERSCORE)).unwrap();
+        l.guest_write::<i32>(FD + FN_CLR_FORE as u32, CLR_NOINDEX).unwrap();
+        let dlg = open(&l, frame);
+        assert_eq!(l.shared.window_mgr.lock_or_recover().std_dialogs.font(dlg).unwrap().colors.0, 0x000000,
+                   "CLR_NOINDEX: the default text colour");
+        assert_eq!(l.std_check_state(dlg, DID_UNDERSCORE), CHECK_ON);
+        assert_eq!(l.std_check_state(dlg, DID_STRIKEOUT), CHECK_INDETERMINATE, "left as it is");
+        let (sample, (cx, cy)) = {
+            let wm = l.shared.window_mgr.lock_or_recover();
+            let h = wm.find_child_by_id(dlg, DID_SAMPLE).unwrap();
+            (h, wm.get_window(h).map(|w| (w.cx, w.cy)).unwrap())
+        };
+        l.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        l.repaint_control(sample);
+        let calls = l.shared.window_mgr.lock_or_recover().owner_calls.clone();
+        assert!(calls.iter().any(|c| c.control == sample && c.kind == OwnerCallKind::FontPreview), "{calls:?}");
+        let OwnerSetup::Call { owner, msg, mp1, block, .. } =
+            l.owner_call_setup(&super::super::pm_owner::OwnerCall { control: sample, kind: OwnerCallKind::FontPreview })
+        else { panic!("no call") };
+        assert_eq!((owner, msg, mp1), (frame, WM_DRAWITEM, DID_SAMPLE));
+        assert_eq!((block[0], block[6..10].to_vec()), (sample, vec![0, 0, cx as u32, cy as u32]));
+        // The strikeout box set by the user, the underscore box cleared:
+        // both in the mask now.
+        let set = |id: u32, state: u32| {
+            let h = l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, id).unwrap();
+            l.dispatch_builtin_control(h, BM_SETCHECK, state, 0);
+            l.font_dlg_message(dlg, WM_CONTROL, (BN_CLICKED << 16) | id, 0);
+        };
+        set(DID_STRIKEOUT, CHECK_ON);
+        set(DID_UNDERSCORE, super::super::pm_button::CHECK_OFF);
+        set(DID_OUTLINE, CHECK_INDETERMINATE);
+        l.font_dlg_commit(dlg, DID_OK);
+        assert_eq!(l.guest_read::<u32>(FD + FN_FL_STYLE as u32), Some(u32::from(FATTR_SEL_STRIKEOUT)));
+        assert_eq!(l.guest_read::<u32>(FD + FN_FL_STYLE_MASK),
+                   Some(u32::from(FATTR_SEL_UNDERSCORE | FATTR_SEL_STRIKEOUT | FATTR_SEL_BOLD | FATTR_SEL_ITALIC)));
+        // Without the flag the boxes are plain and nobody is asked.
+        let (l, frame) = session();
+        fontdlg(&l, 0, "Helvetica", 12, 0);
+        let dlg = open(&l, frame);
+        let sample = l.shared.window_mgr.lock_or_recover().find_child_by_id(dlg, DID_SAMPLE).unwrap();
+        l.shared.window_mgr.lock_or_recover().owner_calls.clear();
+        l.repaint_control(sample);
+        assert!(l.shared.window_mgr.lock_or_recover().owner_calls.iter().all(|c| c.kind != OwnerCallKind::FontPreview));
+        assert_eq!(l.std_check_state(dlg, DID_STRIKEOUT), super::super::pm_button::CHECK_OFF);
     }
 
     #[test]

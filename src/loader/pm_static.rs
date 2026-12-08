@@ -153,6 +153,12 @@ struct Picture {
 impl Loader {
     /// Paint static control `hwnd` at `rect` (frame surface coordinates).
     pub(super) fn paint_static(&self, p: &Painter, hwnd: u32, rect: (i32, i32, i32, i32), text: &str) {
+        self.paint_static_parts(p, hwnd, rect, text);
+        // A font dialog's sample its owner may draw (pm_fontdlg.rs).
+        self.font_dlg_sample_drawn(hwnd);
+    }
+
+    fn paint_static_parts(&self, p: &Painter, hwnd: u32, rect: (i32, i32, i32, i32), text: &str) {
         let style = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or(0, |w| w.style);
         let (x, y, cx, cy) = rect;
         let bg = self.control_background(hwnd);

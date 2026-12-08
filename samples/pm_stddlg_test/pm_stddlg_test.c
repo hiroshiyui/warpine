@@ -15,6 +15,11 @@
  *      Enter; the dialog returns "C:\STDDLG\BETA.TXT" (the case on disk).
  *   2. WinFontDlg on "IBM Plex Sans" 12 pt; the test presses Down (the
  *      next family, IBM Plex Serif) and Enter.
+ *   3. WinFontDlg with FNTS_OWNERDRAWPREVIEW, owned by the client, which
+ *      draws the preview (WM_DRAWITEM, DID_SAMPLE) in yellow; flStyleMask
+ *      names only underscore (the other emphasis check boxes start
+ *      indeterminate) and clrFore is CLR_NOINDEX. The test presses Enter;
+ *      OK writes flStyleMask back.
  *
  * With no session (WARPINE_HEADLESS, no script) the dialogs wait. Each
  * check is written to stdout:
@@ -316,10 +321,50 @@ static void check_font_dialog( void )
     WinReleasePS( hps );
 }
 
+/* The owner-drawn preview: what WM_DRAWITEM brought. */
+static int  n_preview;
+static HWND preview_hwnd;
+static LONG preview_w;
+
+static void check_owner_drawn_font_dialog( void )
+{
+    FONTDLG fd;
+    char    family[FACESIZE];
+    HWND    rc;
+
+    memset( &fd, 0, sizeof( fd ) );
+    strcpy( family, "IBM Plex Sans" );
+    fd.cbSize = sizeof( fd );
+    fd.fl = FNTS_CENTER | FNTS_OWNERDRAWPREVIEW;
+    fd.pszFamilyname = family;
+    fd.usFamilyBufLen = sizeof( family );
+    fd.fxPointSize = MAKEFIXED( 12, 0 );
+    fd.flStyle = FATTR_SEL_UNDERSCORE;
+    fd.flStyleMask = FATTR_SEL_UNDERSCORE;
+    fd.clrFore = CLR_NOINDEX;
+    fd.clrBack = CLR_WHITE;
+    rc = WinFontDlg( HWND_DESKTOP, client, &fd );
+    check( "owner-drawn preview: WinFontDlg returns TRUE", (LONG)rc, TRUE );
+    check( "  WM_DRAWITEM for the sample", n_preview > 0, TRUE );
+    check( "  OWNERITEM names the sample", preview_hwnd != NULLHANDLE, TRUE );
+    check( "  rclItem is the sample's", preview_w > 100, TRUE );
+    check( "  flStyle kept", fd.flStyle, FATTR_SEL_UNDERSCORE );
+    check( "  flStyleMask: underscore and the style list's",
+           fd.flStyleMask, FATTR_SEL_UNDERSCORE | FATTR_SEL_BOLD | FATTR_SEL_ITALIC );
+}
+
 /* ---------- the client ---------- */
 
 static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
+    if( msg == WM_DRAWITEM && SHORT1FROMMP( mp1 ) == DID_SAMPLE ) {
+        POWNERITEM poi = (POWNERITEM)mp2;
+        n_preview++;
+        preview_hwnd = poi->hwnd;
+        preview_w = poi->rclItem.xRight - poi->rclItem.xLeft;
+        WinFillRect( poi->hps, &poi->rclItem, CLR_YELLOW );
+        return (MRESULT)TRUE;
+    }
     if( msg == WM_PAINT ) {
         RECTL rc;
         HPS   hps = WinBeginPaint( hwnd, NULLHANDLE, &rc );
@@ -353,6 +398,7 @@ int main( void )
     check_file_dialog();
     check_save_as();
     check_font_dialog();
+    check_owner_drawn_font_dialog();
 
     p = append_str( line, "pm_stddlg_test: done " );
     p = append_long( p, n_passed );

@@ -120,6 +120,9 @@ pub enum OwnerCallKind {
     /// `WM_CONTROL(MLN_OVERFLOW)` with an `MLEOVERFLOW` (`pm_mle.rs`): a
     /// message's change was refused for overflowing the MLE's limits.
     MleOverflow { block: [u32; 4] },
+    /// `WM_DRAWITEM` for the sample of a font dialog with
+    /// `FNTS_OWNERDRAWPREVIEW`, to the dialog's owner (`pm_fontdlg.rs`).
+    FontPreview,
     /// `WM_CONTROL(code)` (`CN_DROPHELP` / `VN_DROPHELP`) with a
     /// `CNRDRAGINFO` / `VSDRAGINFO` (`pm_drag.rs`); the `DRAGINFO` is let
     /// go of afterwards.
@@ -347,6 +350,7 @@ impl Loader {
             OwnerCallKind::SyncPaint => return self.sync_paint_setup(call.control),
             OwnerCallKind::FrameFormat { count } => return self.frame_format_setup(call.control, count),
             OwnerCallKind::ContainerBackground => return self.container_background_setup(call.control),
+            OwnerCallKind::FontPreview => return self.font_preview_setup(call.control),
             _ => {}
         }
         let (owner, wnd_proc, id, style, item) = {
@@ -477,7 +481,7 @@ impl Loader {
             | OwnerCallKind::MenuInit { .. } | OwnerCallKind::MenuSelect { .. } | OwnerCallKind::MenuEnd { .. }
             | OwnerCallKind::ShowPopup
             | OwnerCallKind::SyncPaint | OwnerCallKind::FrameFormat { .. }
-            | OwnerCallKind::ContainerBackground => OwnerSetup::Skip,
+            | OwnerCallKind::ContainerBackground | OwnerCallKind::FontPreview => OwnerSetup::Skip,
         }
     }
 
@@ -613,6 +617,8 @@ impl Loader {
                 .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             OwnerCallKind::SliderPart { part } if result != 0 => self.slider_part_rect(call.control, part),
             OwnerCallKind::ValueSet { part } if result != 0 => self.valueset_part_rect(call.control, part),
+            OwnerCallKind::FontPreview if result != 0 => self.shared.window_mgr.lock_or_recover()
+                .get_window(call.control).map(|w| (0, 0, w.cx, w.cy)),
             OwnerCallKind::ContainerDrawItem { rec, fi, part } if result != 0 => {
                 self.container_item_rect(call.control, rec, fi, part)
             }
@@ -674,7 +680,7 @@ impl Loader {
             | OwnerCallKind::NotebookSelected { .. } | OwnerCallKind::NotebookDeleted { .. }
             | OwnerCallKind::NotebookPending { .. }
             | OwnerCallKind::ContainerNotify { .. } | OwnerCallKind::ContainerValue { .. }
-            | OwnerCallKind::MleOverflow { .. }
+            | OwnerCallKind::MleOverflow { .. } | OwnerCallKind::FontPreview
             | OwnerCallKind::InitDrag { .. } | OwnerCallKind::ContainerEdit { .. }
             | OwnerCallKind::FrameFormat { .. } | OwnerCallKind::ControlPointer { .. } => {}
         }
