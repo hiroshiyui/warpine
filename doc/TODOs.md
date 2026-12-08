@@ -89,13 +89,13 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): records shared between containers.
 - [ ] **Embedded dialogs** (ADR-0042, 0069): a title bar's system menu and buttons, and moving one from the keyboard (its title bar moves it with the mouse).
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
-  - [ ] 🚧 `DrgQueryFormat` (marked undocumented).
+  - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.
   - [ ] Lazy drag: `DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`.
   - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] `DM_DROPHELP` / `CN_DROPHELP` / `VN_DROPHELP`.
   - [ ] `WM_BEGINDRAG` from the keyboard.
   - [ ] Host drop positions on real displays.
-- [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
+- [ ] **Sliders, value sets**: `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference's value set `WM_DRAWITEM` ([syntax](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/3910_L3H_WM_DRAWITEMinValueSe.html), [remarks](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/3911_L3H_WM_DRAWITEMinValueSe.html)) says when: for a `VS_OWNERDRAW` value set's background ("the area between the items") and "the area surrounding the value set (the area on the top and right sides ... left over when the value set calculates its size)", `rclItem` in window coordinates; the exact rectangles and the order would be Warpine's own.
 - [ ] **MLE**
   - [ ] `MLN_OVERFLOW` (an `MLEOVERFLOW` the owner reads) for messages that would overflow the format rectangle (`MLM_SETFONT`, `MLM_INSERT`, undo), and `MLN_TEXTOVERFLOW` at the text limit.
   - [ ] More than one level of undo.
@@ -107,8 +107,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Frame controls as windows** (ADR-0142, option B done): painting by a subclassed control (option A, a later ADR).
 - [ ] **Message boxes**: `MB_SYSTEMMODAL` over other programs' windows (today only this process's are disabled).
 - [ ] **Standard dialogs**
-  - [ ] 🚧 `FNTM_COLORCHANGED` and `FNTS_OWNERDRAWPREVIEW`'s drawing by the application: no public description at hand of when the message is sent or what owner drawing changes.
-  - [ ] 🚧 The file dialog's read-only check box (`DID_READ_ONLY`): no public description at hand of what it sets.
+  - [ ] `FNTS_OWNERDRAWPREVIEW`: the PM Reference's font dialog `WM_DRAWITEM` ([os2tk45 pm3/1058](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm3/1058_L3H_WM_DRAWITEMinFontDia.html)) and `FONTDLG.fl` describe it: `WM_DRAWITEM` to the owner for the sample area (`DID_SAMPLE`), TRUE when the owner drew it; three-state style check boxes; `clrFore` may be `CLR_NOINDEX`.
+  - [ ] 🚧 `FNTM_COLORCHANGED`: only its parameters are public (`pmstddlg.h`: mp1 the colour, mp2 `codeClr`), not when it is sent.
+  - [ ] 🚧 The file dialog's read-only check box (`DID_READ_ONLY`, 269): only its value is public, not what it sets.
   - [ ] The sample's outline emphasis (Warpine draws no outline glyphs).
 - [ ] **Help viewer** (ADR-0146 phase 2: the viewer draws a panel's styles, colours and fonts and follows its links)
   - [ ] Links into other libraries by panel number (wipfc crashes on `res=` with `database=`).
@@ -130,9 +131,9 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The horizontal wheel.
   - [ ] `WM_HITTEST` for frame-chrome clicks. This needs an ADR first: the GUI thread handles clicks on a frame's chrome at once and never queues them (ADR-0058), so asking the frame's procedure would route those clicks through the input queue and wait for its answer.
 - [ ] **PM errors**
-  - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors.
+  - [ ] 🚧 `PMERR_INVALID_FLAG` from `WinQueryWindowPos` and `WinCreateWindow`'s parameter errors: the PM Reference lists the error for both but names no parameter.
   - [ ] `PMERR_CANNOT_SET_FOCUS`.
-  - [ ] 🚧 `WinGetErrorInfo` / `WinFreeErrorInfo`.
+  - [ ] `WinGetErrorInfo` / `WinFreeErrorInfo`: the PM Reference describes them and `ERRINFO` ([os2tk45 pm4/361](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/pm4/361_L2_ERRINFO.html); `pmwin.h`): one private block holding the structure, its strings at offsets, a first-level message `xxxnnnns`, NULL when there is no error; the message texts are IBM's own (Warpine's would be its own).
 - [ ] **Hooks**
   - [ ] `MSGF_TRACK` and `HK_INPUT` in modal loops.
   - [ ] Journal and other hook types (stored, never called); hooks across processes.
@@ -150,11 +151,11 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] An icon-view container's label lines following its `PP_FONTNAMESIZE` (its rows and title band do).
   - [ ] `SS_ICON` / `SS_BITMAP` from the dialog's module; locking one window.
   - [ ] `WS_CLIPSIBLINGS` / `WS_PARENTCLIP`, `CS_MOVENOTIFY` / `WM_MOVE`.
-  - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`.
+  - [ ] 🚧 `DB_RAISED` / `DB_DEPRESSED`: only an unofficial source names them (Rick Papo's *Undocumented Features of OS/2*, OS2World/DEV-SAMPLES-CPI-UnDoc: 0x0400 raised, 0x0800 sunken, "not official"), not how they draw.
 - [ ] **Applications, switch list**
   - [ ] `WinStartApp`'s `pszIcon`; `SAF_STARTCHILDAPP` children ending with the parent.
   - [ ] `WinSwitchToProgram` restoring minimized frames; titles following `WinSetWindowText`.
-  - [ ] 🚧 `WinSwitchProgramRegister` (no public description).
+  - [ ] 🚧 `WinSwitchProgramRegister`: only its trace points (Redbook SG24-4640, PMSHAPI: `pfnwp`, `hmq`, `hwnd`) and ordinals (`bseord.h`: 16-bit 70, 32-bit 156) are public, not what it does.
   - [ ] Real `.MSG` files; a real Window List window.
 - [ ] **Desktop server** (ADR-0052–0057)
   - [ ] Text-mode programs keep their own window.
@@ -236,10 +237,11 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
   - [ ] `sendmsg` / `recvmsg`, `so_cancel`, `addsockettolist` / `removesocketfromlist`, `rexec`.
   - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
-  - [ ] 🚧 `select`, `bsdselect`, `os2_select` ordinals and layouts (ADR-0041).
+  - [ ] `select`, `bsdselect`, `os2_select` (ADR-0041): the Toolkit headers give the layouts (`stack16/sys/select.h`: `fd_set` of 2048 bits in `unsigned int`s, `select` as `bsdselect` with `BSD_SELECT`; `unistd.h`: `os2_select(int *, int, int, int, long)`), the TCP/IP Programming Reference `os2_select`'s semantics ([tcppr/190](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/190_L2_os2_select.html)), and import lists converted from IBM's import libraries (bitwiseworks/libc `socket_tcpipv4.imp`) the ordinals: `os2_select` 12, `bsdselect` 32.
 - [ ] **KBD**
   - [ ] The other layouts of the Command Reference's table (ADR-0139).
-  - [ ] 🚧 Alternate subcountries (FR 120, UK 168, IT 142 …) and dead keys as an interim state: no public description of either.
+  - [ ] Dead keys: the Control Program Reference's `KBD_SETTRANSTABLE` ([cp2/1315](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2/1315_L3H_KBD_SETTRANSTABLE50h.html)) describes them (AccentKey `0Bh`, the `AccentTbl`, the next key's mapping or the `NonAccent` character followed by it) and lists the layout and subcountry IDs (FR 120 / 189, UK 166 / 168, IT 141 / 142 …).
+  - [ ] 🚧 The alternate subcountries' key tables (FR 120, UK 168, IT 142): no public table.
   - [ ] Reading `KbdSetCustXt`'s table (its format, the Set Code Page IOCTL's, has no public description at hand).
 - [ ] **VIO**
   - [ ] Fonts of other cell sizes (`VioGetFont` / `VioSetFont` take 8 × 16 only; another free font with native sizes, ADR-0012 addenda).
@@ -292,7 +294,7 @@ Each waits on a permissive public source; where none turns up and the original c
 
 - **Unpublished formats**: binary OS/2 INI, `ERRINFO`, the `select` family's ordinals and layouts.
 - **Missing export lists**: DIVE, OpenGL / PGL, the SO32DLL / TCP32DLL split, dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
-- **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED`; `THREADS=`'s lower bound and clamping (IBM's Command Reference, now read, gives neither); `WinQueryWindowPos` / `WinCreateWindow` errors.
+- **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED` (only an unofficial source); `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `WinQueryWindowPos` / `WinCreateWindow` errors.
 - **Third-party binaries**: bitwiseworks GCC / LIBCn / LIBCx (licences).
 
 ## Long-term: Warpine as a Wayland compositor
