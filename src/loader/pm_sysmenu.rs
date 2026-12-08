@@ -112,7 +112,7 @@ impl Loader {
         let request = PopupRequest {
             owner, menu: hwnd_menu, items, face, x: ox + x as i32, y: oy + y as i32,
             position_on_item: fs & PU_POSITIONONITEM != 0, item, default,
-            buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0,
+            buttons: popup_buttons(fs), button1_down: fs & PU_MOUSEBUTTON1DOWN != 0, drops_down: false,
         };
         let id = wm.get_window(hwnd_menu).map_or(0, |m| m.id) as u16;
         drop(wm);

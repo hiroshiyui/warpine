@@ -7749,25 +7749,32 @@ const EMBDLG_STEPS: &str = "\
     2500 key space\n";
 
 /// pm_embdlg_test: the dialog dragged by its title bar, then (SC_MOVE,
-/// posted by its procedure after the release) moved with the keyboard.
+/// posted by its procedure after the release) moved with the keyboard;
+/// then its title bar's system-menu button (Move, by its mnemonic, and a
+/// step left) and Close button (ADR-0069 addendum).
 const EMBDLG_MOVES: &str = "\
     2600 drag 222 357 252 377\n\
     3000 key right\n\
     3100 key right\n\
     3200 key up\n\
-    3300 key enter\n";
+    3300 key enter\n\
+    3500 click 180 369\n\
+    3800 text m\n\
+    4000 key left\n\
+    4100 key enter\n\
+    4400 click 447 369\n";
 
 #[test]
 fn gui_pm_embdlg_test_draws_chrome_and_tabs_across_the_dialog() {
-    let steps = format!("{EMBDLG_STEPS}{EMBDLG_MOVES}3800 key alt+f4\n5500 quit\n");
-    assert_scripted_checks_pass("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 18, &steps);
+    let steps = format!("{EMBDLG_STEPS}{EMBDLG_MOVES}4800 key alt+f4\n6500 quit\n");
+    assert_scripted_checks_pass("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 23, &steps);
 }
 
 /// pm_embdlg_test on the in-process desktop (`WARPINE_DESKTOP=local`).
 #[test]
 fn gui_pm_embdlg_test_on_the_local_desktop() {
-    let steps = format!("{EMBDLG_STEPS}{EMBDLG_MOVES}3800 key alt+f4\n5500 quit\n");
-    assert_scripted_checks_pass_env("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 18, &steps,
+    let steps = format!("{EMBDLG_STEPS}{EMBDLG_MOVES}4800 key alt+f4\n6500 quit\n");
+    assert_scripted_checks_pass_env("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 23, &steps,
                                     &[("WARPINE_DESKTOP", "local")]);
 }
 

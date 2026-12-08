@@ -32,6 +32,15 @@
  *   release the dialog procedure posts itself WM_SYSCOMMAND(SC_MOVE), a
  *   keyboard move: Right, Right, Up and Enter move it two steps right
  *   and one up (8 pels a step), and the focus returns to its button;
+ *   clicks the system-menu button at the left of the dialog's title bar
+ *   (dialog (12, 190), screen 180, 369): its system menu opens below it,
+ *   and "m" chooses Move, posted to the dialog as
+ *   WM_SYSCOMMAND(SC_MOVE, CMDSRC_MENU): Left and Enter move it a step
+ *   left;
+ *   clicks Close at the right of its title bar (dialog (287, 190),
+ *   screen 447, 369): WM_SYSCOMMAND(SC_CLOSE, CMDSRC_PUSHBUTTON), which
+ *   WinDefDlgProc turns into WM_CLOSE (kept from dismissing the dialog
+ *   here);
  *   closes the window with Alt+F4.
  *
  * Checked before the input: WinWindowFromPoint finds the pad from the
@@ -119,6 +128,9 @@ static MRESULT EXPENTRY PadProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 /* Where the title bar drag left the dialog. */
 static int  n_title_ups;
 static LONG drag_x = -1, drag_y = -1;
+/* The title bar's system menu and Close button. */
+static int  n_menu_moves, n_close_buttons, n_closes;
+static LONG menu_x = -1, menu_y = -1;
 
 static MRESULT EXPENTRY InnerDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
@@ -133,13 +145,30 @@ static MRESULT EXPENTRY InnerDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM m
             WinPostMsg( hwnd, WM_SYSCOMMAND, MPFROMSHORT( SC_MOVE ), MPFROM2SHORT( CMDSRC_OTHER, FALSE ) );
         }
         break;
+    case WM_SYSCOMMAND:
+        if( SHORT1FROMMP( mp1 ) == SC_MOVE && SHORT1FROMMP( mp2 ) == CMDSRC_MENU ) {
+            SWP swp;
+            WinQueryWindowPos( hwnd, &swp );
+            menu_x = swp.x;
+            menu_y = swp.y;
+            n_menu_moves++;
+        }
+        if( SHORT1FROMMP( mp1 ) == SC_CLOSE && SHORT1FROMMP( mp2 ) == CMDSRC_PUSHBUTTON ) n_close_buttons++;
+        break;
+    case WM_CLOSE:
+        /* Not WinDefDlgProc: that would dismiss (hide) the dialog. */
+        n_closes++;
+        return 0;
     case WM_COMMAND:
         /* Not WinDefDlgProc: that would dismiss (hide) the dialog. */
         if( SHORT1FROMMP( mp1 ) == ID_PRESS ) pressed++;
         return 0;
     case WM_BUTTON1DOWN:
-        dlg_click_x = SHORT1FROMMP( mp1 );
-        dlg_click_y = SHORT2FROMMP( mp1 );
+        /* The first click, on the title bar's middle. */
+        if( dlg_click_x < 0 ) {
+            dlg_click_x = SHORT1FROMMP( mp1 );
+            dlg_click_y = SHORT2FROMMP( mp1 );
+        }
         break;
     }
     return WinDefDlgProc( hwnd, msg, mp1, mp2 );
@@ -171,9 +200,14 @@ static void final_checks( void )
         WinQueryWindowPos( dlg, &swp );
         check( "the title bar moved the dialog: x", drag_x, 50 );
         check( "... and y", drag_y, 0 );
-        check( "the keyboard moved it on: x", swp.x, 50 + 2 * 8 );
+        check( "the keyboard moved it on: x", menu_x, 50 + 2 * 8 );
+        check( "... and y", menu_y, 8 );
+        check( "Move in its system menu: WM_SYSCOMMAND(SC_MOVE, CMDSRC_MENU)", n_menu_moves, 1 );
+        check( "... then Left moved it a step: x", swp.x, 50 + 8 );
         check( "... and y", swp.y, 8 );
     }
+    check( "its Close button: WM_SYSCOMMAND(SC_CLOSE, CMDSRC_PUSHBUTTON)", n_close_buttons, 1 );
+    check( "... which WinDefDlgProc made WM_CLOSE", n_closes, 1 );
 }
 
 static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )

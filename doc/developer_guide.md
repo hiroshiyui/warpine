@@ -1665,7 +1665,7 @@ Tests: `shared_arena.rs` (allocation and reuse, holders, per-holder access, lost
 - **Controls:** `builtin_control_descendants` still stops at every dialog (its controls paint with it). `hit_controls` adds the controls of visible embedded dialogs above the ones they cover, for `control_at`. `embedded_dialog_at` finds the dialog under a point for clicks on its own area (`control_under`).
 - **Creation:** `create_dialog` places an embedded dialog relative to its parent and shows it only with `WS_VISIBLE`, without Z-order, activation or focus.
 - **Painting:** the dialog paints its face with a `Painter` on the enclosing frame, clipped to its rectangle. `WinEndPaint`, and a dialog's own paint, invalidate the dialogs embedded in the window so they paint over it again. A built-in `WM_PAINT` of a window in a hidden embedded dialog draws nothing (`in_hidden_embedded_dialog`: a page turned away).
-- **Chrome (ADR-0069):** after its face, the dialog draws the title bar and border of its `frame_flags` inside its rectangle (`Loader::paint_embedded_dialog_chrome`), with the compositor's geometry and the chrome colours of `constants.rs`.
+- **Chrome (ADR-0069):** after its face, the dialog draws the title bar and border of its `frame_flags` inside its rectangle (`Loader::paint_embedded_dialog_chrome`), with the compositor's geometry and the chrome colours of `constants.rs`. With `FCF_SYSMENU` its title bar has a system-menu icon and a Close button, drawn as the compositor draws a frame's (`title_buttons` places them, `paint_title_button` draws them, `WinDefDlgProc`'s `embedded_title_drag` hit-tests them before a drag). The system menu is a `WinPopupMenu`-style request of Warpine's own (`embedded_system_menu`: `PopupRequest` with `menu` 0 and `drops_down`, so the renderer hangs it below the icon and posts the chosen `MIS_SYSCOMMAND` item to the dialog as `WM_SYSCOMMAND`), opened by a click on the icon or by `SC_SYSMENU`.
 - **Tab (ADR-0069):** `tab_scope` of a dialog chain whose outermost dialog is embedded in a client is that client (`control_root` of its frame), so `next_tab_stop` leaves the dialog for the client's controls. The other way, `def_window_proc` asks `WindowManager::tab_around_embedded_dialogs` for Tab / Shift+Tab reaching a window that is not a dialog, holds a shown embedded dialog and has the focus on one of its `tab_items`.
 - **Pointer:** `window_under_pointer` (ADR-0051) and `window_from_point` walk into embedded dialogs like any child, so windows of the program's own classes in them get pointer messages.
 - **Tests:** `pm_dialog.rs` `a_dialog_in_a_client_is_embedded`, `an_embedded_dialog_draws_its_own_chrome`, `pm_types.rs` `tab_crosses_between_a_client_and_its_embedded_dialog`, `pm_window.rs` `def_window_proc_tabs_into_an_embedded_dialog`, `pm_win.rs` `test_create_dialog_scales_dialog_units_to_pixels`, `samples/pm_child_dialog_test` and `samples/pm_embdlg_test` with golden pictures.
@@ -2303,7 +2303,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3131: 2971 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3132: 2972 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 23 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2668,7 +2668,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3131 unit tests (2971 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 338 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3132 unit tests (2972 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 23 wap + 6 gen_arch + 15 gen_compat), 338 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

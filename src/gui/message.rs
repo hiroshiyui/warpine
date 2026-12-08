@@ -66,6 +66,10 @@ pub struct PopupRequest {
     /// `PU_MOUSEBUTTON1DOWN`: button 1 is down as it opens, so its release
     /// chooses the item under the pointer.
     pub button1_down: bool,
+    /// The menu hangs below `(x, y)` (its top-left corner just under that
+    /// point), as a system menu below its icon; else `(x, y)` is its
+    /// bottom-left corner.
+    pub drops_down: bool,
 }
 
 /// Hook a renderer installs so other threads can interrupt its wait.

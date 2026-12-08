@@ -33,6 +33,99 @@ use super::{pm_button, ApiResult, Loader, MutexExt};
 /// frame's title bar without a system-menu button.
 const TITLE_TEXT_INSET: i32 = 4;
 
+/// Pels between an embedded dialog's system-menu button and its title
+/// text, as the compositor leaves in a frame's (`TITLE_TEXT_GAP`).
+const TITLE_TEXT_GAP: i32 = 11;
+
+/// Pels between the top of a title bar and its buttons, as in a frame's
+/// (`CHROME_BTN_INSET_Y` in the compositor).
+const TITLE_BTN_INSET_Y: i32 = 2;
+
+/// The ink of a title-bar button's pictogram, as the compositor's.
+const TITLE_BTN_INK: u32 = 0x0000_0000;
+
+/// A button on an embedded dialog's title bar (ADR-0069 addendum).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum TitleButton {
+    /// The system menu, at the left, for `FCF_SYSMENU`.
+    SysMenu,
+    /// Close, at the right, for `FCF_SYSMENU` (Warpine's own: a frame
+    /// always has one).
+    Close,
+}
+
+/// The buttons on the title bar of an embedded dialog with `flags` whose
+/// rectangle is `(x, y, cx, cy)`, each with its rectangle `(left, bottom,
+/// right, top)` in the same coordinates, inclusive: none without
+/// `FCF_TITLEBAR` and `FCF_SYSMENU`. Placed as a frame's are: the system
+/// menu `SYSMENU_ICON_X` inside the left border, Close `CHROME_BTN_MARGIN`
+/// inside the right one, both `TITLE_BTN_INSET_Y` below the top.
+pub(crate) fn title_buttons(flags: u32, (x, y, cx, cy): (i32, i32, i32, i32)) -> Vec<(TitleButton, (i32, i32, i32, i32))> {
+    if flags & FCF_TITLEBAR == 0 || flags & FCF_SYSMENU == 0 { return Vec::new(); }
+    let bw = frame_border_width(flags);
+    let top = y + cy - 1 - TITLE_BTN_INSET_Y;
+    let bottom = top + 1 - (CHROME_TITLE_H - 2 * TITLE_BTN_INSET_Y - 1);
+    let menu_left = x + bw + SYSMENU_ICON_X;
+    let close_right = x + cx - 1 - bw - CHROME_BTN_MARGIN;
+    let mut buttons = vec![(TitleButton::SysMenu, (menu_left, bottom, menu_left + CHROME_BTN_W - 1, top))];
+    // Close only where it does not cover the system menu.
+    if close_right + 1 - CHROME_BTN_W > menu_left + CHROME_BTN_W {
+        buttons.push((TitleButton::Close, (close_right + 1 - CHROME_BTN_W, bottom, close_right, top)));
+    }
+    buttons
+}
+
+/// Draw title-bar button `kind` in `(left, bottom, right, top)` as the
+/// compositor draws a frame's (ADR-0140): the system menu a flat
+/// mini-icon of a window (a white window with a grey title stripe), Close
+/// a raised button with a diagonal cross.
+fn paint_title_button(d: &super::Painter, kind: TitleButton, (l, b, r, t): (i32, i32, i32, i32)) {
+    use crate::gui::surface::{DrawOp, SmoothShape};
+    match kind {
+        TitleButton::SysMenu => {
+            let (x0, y0, x1, y1) = (l + 2, b + 1, r - 2, t - 2);
+            d.fill((x0, y0, x1, y1), CHROME_LIGHT_COLOR);
+            d.fill((x0, y1, x1, y1), TITLE_BTN_INK);
+            d.fill((x0, y0, x1, y0), TITLE_BTN_INK);
+            d.fill((x0, y0, x0, y1), TITLE_BTN_INK);
+            d.fill((x1, y0, x1, y1), TITLE_BTN_INK);
+            d.fill((x0 + 1, y1 - 3, x1 - 1, y1 - 1), CHROME_SHADOW_COLOR);
+        }
+        TitleButton::Close => {
+            d.fill((l, b, r, t), CHROME_FACE_COLOR);
+            d.fill((l, t, r, t), CHROME_LIGHT_COLOR);
+            d.fill((l, b, l, t), CHROME_LIGHT_COLOR);
+            d.fill((l, b, r, b), CHROME_SHADOW_COLOR);
+            d.fill((r, b, r, t), CHROME_SHADOW_COLOR);
+            // The cross in the button less a 4-pel margin, square.
+            let n = (r - l + 1 - 8).min(t - b + 1 - 8).max(1) as f32;
+            let (x0, y0) = (l as f32 + 4.5, t as f32 - 3.5);
+            for (xa, xb) in [(x0, x0 + n - 1.0), (x0 + n - 1.0, x0)] {
+                d.op(DrawOp::Smooth { shape: SmoothShape::Stroke { x1: xa, y1: y0, x2: xb, y2: y0 - (n - 1.0), width: 1.3 },
+                                      color: TITLE_BTN_INK });
+            }
+        }
+    }
+}
+
+/// The items of an embedded dialog's system menu (Warpine's own): Move
+/// and Close of a frame's, the rest greyed (it cannot be sized, minimized
+/// or maximized), no Window list; chosen, each is posted to the dialog as
+/// `WM_SYSCOMMAND`. A disabled Close (`close_disabled`) is greyed.
+pub(crate) fn embedded_system_menu_items(close_enabled: bool) -> Vec<super::pm_types::MenuItem> {
+    use super::pm_types::MenuItem;
+    crate::gui::system_menu::window_items(0, 0).into_iter().map(|p| {
+        if p.separator {
+            return MenuItem { id: 0xFFFF, style: MIS_SEPARATOR, attr: 0, text: String::new(), children: vec![],
+                              image: None, row_h: 0, handle: 0 };
+        }
+        let enabled = match p.id { SC_MOVE => true, SC_CLOSE => close_enabled, _ => false };
+        let text = if p.accel.is_empty() { p.text.clone() } else { format!("{}\t{}", p.text, p.accel) };
+        MenuItem { id: p.id as u16, style: MIS_TEXT | MIS_SYSCOMMAND, attr: if enabled { 0 } else { MIA_DISABLED },
+                   text, children: vec![], image: None, row_h: 0, handle: 0 }
+    }).collect()
+}
+
 // ── DLGTEMPLATE (parsed in res_templates.rs) ─────────────────────────────────
 
 pub(super) use super::res_templates::{DlgTemplate, MAX_DLG_CTL_DATA};
@@ -213,6 +306,24 @@ impl Loader {
         let mut wm = self.shared.window_mgr.lock_or_recover();
         match msg {
             WM_BUTTON1DOWN => {
+                // Its title bar's buttons first (ADR-0069 addendum).
+                let button = wm.get_window(hwnd).filter(|_| wm.is_embedded_dialog(hwnd)).and_then(|w| {
+                    title_buttons(w.frame_flags, (0, 0, w.cx, w.cy)).into_iter()
+                        .find(|(_, (l, b, r, t))| (*l..=*r).contains(&px) && (*b..=*t).contains(&py)).map(|(k, _)| k)
+                });
+                match button {
+                    Some(TitleButton::SysMenu) => {
+                        drop(wm);
+                        self.embedded_system_menu(hwnd, false);
+                        return true;
+                    }
+                    Some(TitleButton::Close) => {
+                        drop(wm);
+                        self.post_to_window(hwnd, WM_SYSCOMMAND, SC_CLOSE, (1 << 16) | CMDSRC_PUSHBUTTON);
+                        return true;
+                    }
+                    None => {}
+                }
                 let on_title = wm.is_embedded_dialog(hwnd) && wm.get_window(hwnd)
                     .is_some_and(|w| w.frame_flags & FCF_TITLEBAR != 0 && py >= w.cy - CHROME_TITLE_H && py < w.cy
                         && px >= 0 && px < w.cx);
@@ -238,6 +349,34 @@ impl Loader {
                 true
             }
         }
+    }
+
+    /// Open the system menu of embedded dialog `hwnd` (`FCF_SYSMENU`) below
+    /// its system-menu button (ADR-0069 addendum): from the keyboard
+    /// (`SC_SYSMENU` from the keyboard, Move highlighted) or as button 1
+    /// goes down on the button (its release chooses). A chosen item is
+    /// posted to the dialog as `WM_SYSCOMMAND`. Whether it opened.
+    fn embedded_system_menu(&self, hwnd: u32, keyboard: bool) -> bool {
+        let wm = self.shared.window_mgr.lock_or_recover();
+        let Some(w) = wm.get_window(hwnd).filter(|_| wm.is_embedded_dialog(hwnd)) else { return false };
+        let Some((_, (left, ..))) = title_buttons(w.frame_flags, (0, 0, w.cx, w.cy)).into_iter()
+            .find(|(k, _)| *k == TitleButton::SysMenu) else { return false };
+        let frame = wm.find_frame_for_hwnd(hwnd);
+        let Some(f) = wm.get_window(frame).filter(|_| wm.is_frame(frame)) else { return false };
+        let Some(tx) = wm.gui_tx.as_ref() else { return false };
+        // The dialog's place on the desktop, as WinPopupMenu finds a
+        // parent's: its frame's surface starts inside the left border.
+        let (px, py, _, _) = wm.get_abs_rect_in_frame(hwnd);
+        let (ox, oy) = (f.x + frame_border_width(f.frame_flags) + px, f.y + py);
+        let cjk = wm.queue_codepage(hwnd).map_or(crate::gui::font::CjkRegion::Auto, crate::gui::font::CjkRegion::from_codepage);
+        let request = crate::gui::message::PopupRequest {
+            owner: hwnd, menu: 0, items: embedded_system_menu_items(!wm.close_disabled(hwnd)),
+            face: crate::gui::font::FontSpec { cjk, ..crate::gui::font::FontSpec::SYSTEM },
+            x: ox + left, y: oy + w.cy - CHROME_TITLE_H, position_on_item: false,
+            item: keyboard.then_some(SC_MOVE), default: None, buttons: 1, button1_down: !keyboard, drops_down: true,
+        };
+        let _ = tx.send(crate::gui::GUIMessage::PopupMenu(request));
+        true
     }
 
     /// Move embedded dialog `hwnd` by `(dx, dy)` within its parent, kept
@@ -312,7 +451,8 @@ impl Loader {
     /// draws a dialog frame's: a title bar with the dialog's text along its
     /// top for `FCF_TITLEBAR`, a border for `FCF_BORDER` / `FCF_DLGBORDER` /
     /// `FCF_SIZEBORDER`. An embedded dialog is never the active window, so
-    /// its title bar has the inactive colours, and it has no buttons.
+    /// its title bar has the inactive colours; with `FCF_SYSMENU` it has a
+    /// system-menu and a Close button (`title_buttons`).
     pub(crate) fn paint_embedded_dialog_chrome(&self, d: &super::Painter, hwnd: u32,
                                                (x, y, cx, cy): (i32, i32, i32, i32)) {
         use crate::gui::font::{self, FontSpec};
@@ -330,11 +470,21 @@ impl Loader {
             d.fill((x, bottom, right, top), title_bg);
             // The hairline between the title bar and what lies below it.
             d.fill((x, bottom, right, bottom), CHROME_SHADOW_COLOR);
+            let buttons = title_buttons(flags, (x, y, cx, cy));
+            let mut text_left = x + TITLE_TEXT_INSET;
+            let mut text_right = right + 1 - TITLE_TEXT_INSET;
+            for &(kind, rect) in &buttons {
+                paint_title_button(d, kind, rect);
+                match kind {
+                    TitleButton::SysMenu => text_left = rect.2 + 1 + TITLE_TEXT_GAP,
+                    TitleButton::Close => text_right = rect.0 - TITLE_TEXT_INSET,
+                }
+            }
             let face = FontSpec { cjk: d.cjk, ..FontSpec::SYSTEM_BOLD };
             let line_h = font::SYSTEM_FONT_PX as i32;
             let line_bottom = bottom + (CHROME_TITLE_H - line_h + 1) / 2;
-            let text = font::fit_text(&title, (cx - 2 * TITLE_TEXT_INSET).max(0), face).to_string();
-            d.op(DrawOp::TextFont { x: x + TITLE_TEXT_INSET, y: line_bottom + font::metrics(face).descent,
+            let text = font::fit_text(&title, (text_right - text_left).max(0), face).to_string();
+            d.op(DrawOp::TextFont { x: text_left, y: line_bottom + font::metrics(face).descent,
                                     text, color: title_fg, font: face, mix: Mix::Overpaint });
         }
         if frame_border_width(flags) == 0 { return; }
@@ -617,6 +767,9 @@ impl Loader {
             // An embedded dialog moves with the keyboard (ADR-0069
             // addendum); a dialog of its own is a frame (below).
             WM_SYSCOMMAND if mp1 & 0xFFFF == SC_MOVE && self.embedded_key_move_start(hwnd) => ApiResult::Normal(0),
+            // Its system menu, below its title bar's button (ADR-0069
+            // addendum); mp2's high word says whether the pointer asked.
+            WM_SYSCOMMAND if mp1 & 0xFFFF == SC_SYSMENU && self.embedded_system_menu(hwnd, mp2 >> 16 == 0) => ApiResult::Normal(0),
             // F10 or a lone Alt: keyboard menu mode on the dialog's menu
             // bar, if it has one (pm_menubar.rs).
             WM_SYSCOMMAND if mp1 & 0xFFFF == SC_APPMENU => {
@@ -1313,8 +1466,82 @@ pub(super) mod tests {
         assert_eq!(wm.control_at(d.dlg, lx + 1, ly + 1), None);
     }
 
-    /// An embedded dialog draws the title bar and border its template asks
-    /// for inside its own rectangle (ADR-0069); one asking for none has none.
+    /// An embedded dialog with `FCF_SYSMENU` has a system-menu button at
+    /// the left of its title bar and Close at the right (ADR-0069
+    /// addendum): button 1 on the first opens its system menu below it
+    /// (Move and Close usable, the rest greyed, no Window list), on the
+    /// second posts `WM_SYSCOMMAND(SC_CLOSE)`; `SC_SYSMENU` from the
+    /// keyboard opens it with Move highlighted. Without `FCF_SYSMENU`
+    /// neither button is there.
+    #[test]
+    fn an_embedded_dialogs_title_bar_has_a_system_menu_and_close() {
+        use crate::gui::GUIMessage;
+        assert!(title_buttons(FCF_TITLEBAR, (0, 0, 200, 120)).is_empty());
+        assert!(title_buttons(FCF_SYSMENU, (0, 0, 200, 120)).is_empty(), "no title bar, no buttons");
+        let b = title_buttons(FCF_TITLEBAR | FCF_SYSMENU | FCF_DLGBORDER, (0, 0, 200, 120));
+        let bw = frame_border_width(FCF_DLGBORDER);
+        assert_eq!(b[0], (TitleButton::SysMenu, (bw + SYSMENU_ICON_X, 103, bw + SYSMENU_ICON_X + CHROME_BTN_W - 1, 117)));
+        assert_eq!(b[1].0, TitleButton::Close);
+        assert_eq!(b[1].1.2, 199 - bw - CHROME_BTN_MARGIN);
+
+        let loader = Loader::new_mock();
+        let (tx, rx) = crate::gui::create_gui_channel();
+        let (client, hmq) = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            wm.gui_tx = Some(tx);
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let frame = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            let client = wm.create_window("App".into(), frame, hmq);
+            wm.frame_to_client.insert(frame, client);
+            for h in [frame, client] {
+                let w = wm.get_window_mut(h).unwrap();
+                (w.cx, w.cy, w.visible) = (300, 200, true);
+            }
+            let f = wm.get_window_mut(frame).unwrap();
+            (f.x, f.y) = (100, 50);
+            (client, hmq)
+        };
+        let mut t = parse_dlg_template(ABOUT_DIALOG, 437).unwrap();
+        t.frame_flags = FCF_TITLEBAR | FCF_SYSMENU;
+        t.items.clear();
+        let (dlg, _, _) = loader.create_dialog(0, client, client, 0, Some(t));
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(dlg).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (10, 10, 200, 120, true);
+        }
+        let pt = |x: i32, y: i32| (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16);
+        let popup = || rx.try_iter().find_map(|m| match m { GUIMessage::PopupMenu(r) => Some(r), _ => None });
+        // Button 1 on the system-menu button: the menu, below the title bar.
+        assert!(matches!(loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(SYSMENU_ICON_X + 2, 110), 0), ApiResult::Normal(1)));
+        let r = popup().expect("the system menu");
+        let (dx, dy) = { let wm = loader.shared.window_mgr.lock_or_recover(); let (x, y, _, _) = wm.get_abs_rect_in_frame(dlg); (x, y) };
+        assert_eq!((r.owner, r.menu, r.drops_down, r.button1_down, r.item), (dlg, 0, true, true, None));
+        assert_eq!((r.x, r.y), (100 + dx + SYSMENU_ICON_X, 50 + dy + 120 - CHROME_TITLE_H));
+        let usable: Vec<u32> = r.items.iter().filter(|i| i.style & MIS_SEPARATOR == 0 && i.attr & MIA_DISABLED == 0)
+            .map(|i| u32::from(i.id)).collect();
+        assert_eq!(usable, [SC_MOVE, SC_CLOSE]);
+        assert!(r.items.iter().all(|i| i.style & MIS_SEPARATOR != 0 || i.style & MIS_SYSCOMMAND != 0));
+        assert!(!r.items.iter().any(|i| u32::from(i.id) == SC_TASKMANAGER), "no Window list");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().dialog_drag, None, "not a drag");
+        // From the keyboard: Move highlighted.
+        loader.def_dlg_proc(dlg, WM_SYSCOMMAND, SC_SYSMENU, CMDSRC_ACCELERATOR);
+        let r = popup().expect("the system menu from the keyboard");
+        assert_eq!((r.item, r.button1_down), (Some(SC_MOVE), false));
+        // Button 1 on Close: WM_SYSCOMMAND(SC_CLOSE) posted to the dialog.
+        loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap().lock_or_recover().messages.clear();
+        loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(200 - CHROME_BTN_MARGIN - 4, 110), 0);
+        let posted: Vec<(u32, u32, u32)> = loader.shared.window_mgr.lock_or_recover().get_mq(hmq).unwrap()
+            .lock_or_recover().messages.iter().map(|m| (m.hwnd, m.msg, m.mp1)).collect();
+        assert_eq!(posted, [(dlg, WM_SYSCOMMAND, SC_CLOSE)]);
+        // The rest of the title bar still drags it.
+        loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(100, 110), 0);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().dialog_drag.map(|d| d.0), Some(dlg));
+    }
+
+    /// An embedded dialog's title bar moves it with the pointer and, after
+    /// `SC_MOVE`, with the keyboard (ADR-0069 addenda).
     #[test]
     fn an_embedded_dialogs_title_bar_moves_it() {
         let loader = Loader::new_mock();

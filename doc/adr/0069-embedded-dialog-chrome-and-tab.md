@@ -71,3 +71,15 @@ There is no change. The sample checks that `WinWindowFromPoint` finds such a win
 ## Addendum (2026-12-08): moving it with the keyboard
 
 `WinDefDlgProc` answers `WM_SYSCOMMAND(SC_MOVE)` on an embedded dialog with `FCF_TITLEBAR` with a keyboard move, as a frame's (`pm_dialog.rs` `embedded_key_move_start` / `embedded_key_move_char`, `WindowManager::dialog_key_move`): the dialog takes the focus, each arrow moves it `FRAME_TRACK_STEP` (8) pels within its parent under the same limits as the title-bar drag, Enter keeps it there, Esc puts it back where it was, and the focus returns to the window that had it. A dialog of its own is a frame and moves as one. Warpine's choices (unverified): the step, keys other than these swallowed while it moves, Alt+F7 still moving the frame around it (the GUI thread takes the frame's keys first), so a program starts the move with `SC_MOVE`. The title bar's system menu and buttons are still not drawn. `pm_embdlg_test` moves it so (18 checks).
+
+## Addendum (2026-12-08): the system menu and Close button
+
+An embedded dialog with `FCF_SYSMENU` has a system-menu icon at the left of its title bar and a Close button at the right, drawn by `paint_embedded_dialog_chrome` as the compositor draws a frame's (ADR-0140), with the title text between them (`pm_dialog.rs` `title_buttons`, `paint_title_button`).
+
+- **The system menu** is not a window of the renderer's frame menus (those belong to frames) but a pop-up request like `WinPopupMenu`'s, made by Warpine (`embedded_system_menu`): owner the dialog, no menu window (`menu` 0, so the choice is posted), its items `MIS_SYSCOMMAND`, and a new `PopupRequest::drops_down` that hangs it below the icon as a frame's system menu hangs below its own. Button 1 on the icon opens it (the menu opens pressed, so a drag onto an item and release chooses it, a click leaves it open); `WM_SYSCOMMAND(SC_SYSMENU)` to the dialog opens it too, with Move highlighted when it came from the keyboard.
+- **Its items** are a frame's window items: Move and Close usable (Close greyed when the dialog's Close is disabled), Restore, Size, Minimize, Maximize and Hide greyed, and no Window list. Move starts the keyboard move of the addendum above.
+- **Close** posts `WM_SYSCOMMAND(SC_CLOSE, MPFROM2SHORT(CMDSRC_PUSHBUTTON, TRUE))` to the dialog, which `WinDefDlgProc` turns into `WM_CLOSE`.
+
+Warpine's choices (unverified): the buttons only with `FCF_SYSMENU` (a frame always has Close); no minimize, maximize or hide buttons, as an embedded dialog cannot take those states; the menu's items and place; the command source of Close. Alt+Space and Shift+Esc still open the system menu of the frame around the dialog, since the GUI thread takes the frame's keys first.
+
+This also brought to light that a child window moved with `WinSetWindowPos` was not repainted (fixed in `set_window_pos`: its parent repaints where it was, the window where it is), which every move of an embedded dialog showed. `pm_embdlg_test` opens the menu, chooses Move and clicks Close (23 checks, golden picture with the buttons); `pm_dialog.rs` `an_embedded_dialogs_title_bar_has_a_system_menu_and_close`.

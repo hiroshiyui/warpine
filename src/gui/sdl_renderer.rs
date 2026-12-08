@@ -1497,6 +1497,7 @@ impl SdlRenderer {
         let screen_y = dh - 1 - req.y;
         let top = match req.item.filter(|_| req.position_on_item).and_then(|id| probe.item_middle(id)) {
             Some(middle) => screen_y - middle,
+            None if req.drops_down => screen_y + 1,
             None => screen_y + 1 - probe.rect().height(),
         };
         let mut menu = PopupMenu::with_face(items, req.x, top, (dw, dh), false, face);

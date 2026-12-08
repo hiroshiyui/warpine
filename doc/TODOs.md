@@ -86,7 +86,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Controls**
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): records shared between containers.
-- [ ] **Embedded dialogs** (ADR-0042, 0069): a title bar's system menu and buttons (its title bar moves it with the mouse, `SC_MOVE` with the keyboard); needs a pop-up system menu for a child window, which the renderer's frame menus are not.
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
   - [ ] 🚧 `DrgQueryFormat`: only its declaration is public (`pmstddlg.h`: `ULONG DrgQueryFormat(PDRAGITEM, PSZ pszAppMech, ULONG cbBuffer, PSZ pBuffer, ULONG ulFMTIndex)`, PMDRAG.107), not what it does.
   - [ ] Lazy drag (needs an ADR addendum to ADR-0045 / 0057 first: the drag is non-modal, so `DM_DRAGOVER` must follow the pointer while the program's input keeps flowing, which the modal `DrgDrag` loop does not do). The PM Reference describes it fully:
