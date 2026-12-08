@@ -1,6 +1,6 @@
 # ADR-0041: Read select()'s fd_set as OS/2 TCP/IP's count-and-array layout; wait with poll(2)
 
-- **Status:** Accepted
+- **Status:** Accepted; its ordinals superseded by ADR-0173 (2026-12-09)
 - **Date:** 2026-11-18
 - **Sources:** `src/loader/tcpip.rs` (`so_select`, `read_fd_list`, `write_fd_list`); `samples/socket_test`; Open Watcom `h/os2/types.h` (`fd_set`, `FD_SET`, `FD_SETSIZE` 64, `MAXSOCKETS` 32768) and `h/os2/tcpustd.h` (`select`, `os2_select`); bitwiseworks libc `doc/ReleaseNotes.os2` and `src/emx/include/sys/select.h` (the emx/BSD bit mask, `bsdselect`, and the statement that OS/2 TCP/IP v5.0 uses another layout)
 
@@ -27,3 +27,7 @@
 ## Addendum (2026-11-24): own ordinals by policy
 
 ADR-0123 makes Warpine's own SO32DLL / TCP32DLL ordinals the policy where no public source gives them: documented calls are implemented at numbers of Warpine's (SO32DLL and TCP32DLL from 50, marked in the def), and programs built with Warpine's tools link them by name. The ordinals above stay unverified.
+
+## Addendum (2026-12-09): public ordinals
+
+ADR-0173 replaces these numbers with TCP/IP 4.0's public ones (bitwiseworks libc's import lists, agreeing with Open Watcom's `tcpip32.lib`). SO32DLL 12 is `os2_select`, now provided, and 32 is `bsdselect`, still not provided (a bit mask cannot hold sockets numbered from `0xA000`). This record's `select` moves to Warpine's own SO32DLL 100.

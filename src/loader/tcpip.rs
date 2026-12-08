@@ -165,6 +165,25 @@ pub const OS2_FD_SET_BYTES: usize = OS2_FD_ARRAY_OFFSET + 4 * OS2_FD_SETSIZE;
 /// How long one poll(2) waits before `select` checks for an interrupt.
 const SELECT_POLL_SLICE: std::time::Duration = std::time::Duration::from_millis(100);
 
+/// `os2_select`'s timeout that waits until a socket is ready (TCP/IP
+/// Programming Reference).
+const OS2_SELECT_WAIT_FOREVER: i32 = -1;
+
+/// What `os2_select` writes over a socket number that was not ready.
+const OS2_SELECT_NOT_READY: i32 = -1;
+
+/// The most sockets one `os2_select` takes, read, write and exception lists
+/// together: the 2048 of TCP/IP 4.0's BSD `FD_SETSIZE` (`stack16/sys/select.h`);
+/// Warpine's bound, unverified (ADR-0173).
+pub const OS2_SELECT_MAX: usize = 2048;
+
+/// The number of sockets `os2_select`'s three counts add up to, or `None`
+/// for a negative count or more than [`OS2_SELECT_MAX`].
+fn os2_select_total(counts: [i32; 3]) -> Option<usize> {
+    let total = counts.iter().try_fold(0usize, |sum, &c| sum.checked_add(usize::try_from(c).ok()?))?;
+    (total <= OS2_SELECT_MAX).then_some(total)
+}
+
 /// The socket numbers of an `fd_set` (`OS2_FD_SET_BYTES` bytes); `None`
 /// when `fd_count` is above `FD_SETSIZE`.
 pub fn read_fd_list(bytes: &[u8]) -> Option<Vec<u32>> {
@@ -1217,7 +1236,7 @@ impl super::Loader {
         SOCK_SUCCESS
     }
 
-    // ── select (ordinal 13) ───────────────────────────────────────────────────
+    // ── select (Warpine's own ordinal 100) ────────────────────────────────────
     //
     // select(int nfds, struct fd_set *readfds, struct fd_set *writefds,
     //        struct fd_set *exceptfds, struct timeval *timeout)
@@ -1231,14 +1250,21 @@ impl super::Loader {
     //   holds the ready sockets in their original order, and the result is
     //   their total count (0 = timed out).
     //
-    //   Unverified: the SO32DLL / TCP32DLL ordinal of `select` (13 here) and
-    //   whether the BSD 4.3 stack's `select` takes a bit mask instead
-    //   (`bsdselect` / `os2_select` are not provided).
+    //   TCP/IP 4.0's SO32DLL has no such entry (its ordinal 32 is
+    //   `bsdselect`, a BSD bit mask): this `select` sits at Warpine's own
+    //   ordinal for programs built with Warpine's SDK (ADR-0173).
     pub fn so_select(&self, nfds: u32, rfds_ptr: u32, wfds_ptr: u32,
                      efds_ptr: u32, timeout_ptr: u32) -> u32 {
         debug!("select(nfds={}, rfds=0x{:X}, wfds=0x{:X}, efds=0x{:X}, timeout=0x{:X})",
                nfds, rfds_ptr, wfds_ptr, efds_ptr, timeout_ptr);
-        match self.select_sockets([rfds_ptr, wfds_ptr, efds_ptr], timeout_ptr) {
+        let result = self.select_sockets([rfds_ptr, wfds_ptr, efds_ptr], timeout_ptr);
+        self.so_select_result(result)
+    }
+
+    /// Sets the thread's socket error from a select call's outcome and gives
+    /// its return value.
+    fn so_select_result(&self, result: Result<u32, i32>) -> u32 {
+        match result {
             Ok(n) => {
                 self.shared.socket_mgr.lock_or_recover().clear_errno();
                 n
@@ -1271,6 +1297,89 @@ impl super::Loader {
             Some(std::time::Duration::from_secs(sec as u64) + std::time::Duration::from_micros(usec as u64))
         };
 
+        let kinds: [&[u32]; 3] = [
+            lists[0].as_deref().unwrap_or(&[]),
+            lists[1].as_deref().unwrap_or(&[]),
+            lists[2].as_deref().unwrap_or(&[]),
+        ];
+        let ready = self.wait_for_sockets(kinds, timeout)?;
+
+        // Write back each set with only its ready sockets.
+        let mut ready_total = 0u32;
+        let mut flags = ready.iter();
+        for (list, &ptr) in lists.iter().zip(&set_ptrs) {
+            let Some(list) = list else { continue };
+            let ready: Vec<u32> = list.iter().copied().filter(|_| flags.next() == Some(&true)).collect();
+            ready_total += ready.len() as u32;
+            self.guest_write_bytes(ptr, &write_fd_list(&ready)).ok_or(SOCE_FAULT)?;
+        }
+        Ok(ready_total)
+    }
+
+    // ── os2_select (ordinal 12) ───────────────────────────────────────────────
+    //
+    // os2_select(int *s, int noreads, int nowrites, int noexcepts, long timeout)
+    //
+    //   The TCP/IP Programming Reference's `os2_select`: `s` holds `noreads`
+    //   socket numbers to check for reading, then `nowrites` for writing, then
+    //   `noexcepts` for out-of-band data; `timeout` is in milliseconds, 0 does
+    //   not wait and -1 waits until a socket is ready. The result is the
+    //   number of ready sockets (0 after the timeout); when it is above 0,
+    //   every number in `s` that was not ready is set to -1. A signal
+    //   interrupts the wait with `SOCEINTR`.
+    //
+    //   Warpine's own (unverified, ADR-0173): a negative count, a timeout below
+    //   -1, or more than `OS2_SELECT_MAX` sockets in all is `SOCEINVAL`; a
+    //   number that is no open socket (-1 left from an earlier call too) is
+    //   `SOCENOTSOCK`; `s` may be NULL when all three counts are 0, which then
+    //   waits for the timeout alone.
+    pub fn so_os2_select(&self, s_ptr: u32, noreads: u32, nowrites: u32,
+                         noexcepts: u32, timeout: u32) -> u32 {
+        debug!("os2_select(s=0x{:X}, reads={}, writes={}, excepts={}, timeout={})",
+               s_ptr, noreads as i32, nowrites as i32, noexcepts as i32, timeout as i32);
+        let result = self.os2_select_sockets(s_ptr, [noreads as i32, nowrites as i32, noexcepts as i32], timeout as i32);
+        self.so_select_result(result)
+    }
+
+    /// The body of `os2_select`: the ready count, or a `SOCE*` error.
+    fn os2_select_sockets(&self, s_ptr: u32, counts: [i32; 3], timeout_ms: i32) -> Result<u32, i32> {
+        let total = os2_select_total(counts).ok_or(SOCE_INVAL)?;
+        let timeout = match timeout_ms {
+            OS2_SELECT_WAIT_FOREVER => None,
+            ms if ms < 0 => return Err(SOCE_INVAL),
+            ms => Some(std::time::Duration::from_millis(ms as u64)),
+        };
+        let numbers: Vec<i32> = if total == 0 {
+            Vec::new()
+        } else if s_ptr == 0 {
+            return Err(SOCE_FAULT);
+        } else {
+            let bytes = self.guest_read_bytes(s_ptr, total * 4).ok_or(SOCE_FAULT)?;
+            bytes.as_chunks::<4>().0.iter().map(|c| i32::from_le_bytes(*c)).collect()
+        };
+        // A negative number is no socket: map it to one no socket has.
+        let sockets: Vec<u32> = numbers.iter().map(|&n| u32::try_from(n).unwrap_or(0)).collect();
+        let (reads, rest) = sockets.split_at(counts[0] as usize);
+        let (writes, excepts) = rest.split_at(counts[1] as usize);
+        let ready = self.wait_for_sockets([reads, writes, excepts], timeout)?;
+
+        let ready_total = ready.iter().filter(|&&r| r).count() as u32;
+        if ready_total > 0 {
+            let marked: Vec<u8> = numbers.iter().zip(&ready)
+                .flat_map(|(&n, &r)| if r { n } else { OS2_SELECT_NOT_READY }.to_le_bytes())
+                .collect();
+            self.guest_write_bytes(s_ptr, &marked).ok_or(SOCE_FAULT)?;
+        }
+        Ok(ready_total)
+    }
+
+    /// Waits until one of the sockets is ready or the timeout passes (`None`:
+    /// no timeout), and tells for each socket, in the order given (read,
+    /// write, exception), whether it is ready. Every number must be an open
+    /// socket (`SOCENOTSOCK`). The wait is polled in slices so that a signal
+    /// interrupts it (`SOCEINTR`, ADR-0035); when the timeout passes, or the
+    /// process ends, nothing is ready.
+    fn wait_for_sockets(&self, kinds: [&[u32]; 3], timeout: Option<std::time::Duration>) -> Result<Vec<bool>, i32> {
         // One pollfd per socket and kind; every number must be an open socket.
         const EVENTS: [libc::c_short; 3] = [libc::POLLIN, libc::POLLOUT, libc::POLLPRI];
         let mut polls: Vec<libc::pollfd> = Vec::new();
@@ -1278,9 +1387,9 @@ impl super::Loader {
         let mut held: Vec<Arc<OwnedFd>> = Vec::new();
         {
             let mgr = self.shared.socket_mgr.lock_or_recover();
-            for (list, events) in lists.iter().zip(EVENTS) {
-                for &s in list.iter().flatten() {
-                    let sock = mgr.sockets.get(&s).ok_or(SOCE_NOTSOCK)?.clone();
+            for (list, events) in kinds.iter().zip(EVENTS) {
+                for s in list.iter() {
+                    let sock = mgr.sockets.get(s).ok_or(SOCE_NOTSOCK)?.clone();
                     polls.push(libc::pollfd { fd: sock.as_raw_fd(), events, revents: 0 });
                     held.push(sock);
                 }
@@ -1294,7 +1403,8 @@ impl super::Loader {
                 None => SELECT_POLL_SLICE,
             };
             // SAFETY: `polls` is a live, initialised array of `polls.len()`
-            // pollfds for the duration of the call.
+            // pollfds for the duration of the call (none when it is empty:
+            // poll then only sleeps).
             let n = unsafe { libc::poll(polls.as_mut_ptr(), polls.len() as libc::nfds_t, slice.as_millis() as i32) };
             if n < 0 {
                 let e = last_errno();
@@ -1313,19 +1423,7 @@ impl super::Loader {
                 break;
             }
         }
-
-        // Write back each set with only its ready sockets.
-        let mut ready_total = 0u32;
-        let mut polled = polls.iter();
-        for (list, &ptr) in lists.iter().zip(&set_ptrs) {
-            let Some(list) = list else { continue };
-            let ready: Vec<u32> = list.iter().copied()
-                .filter(|_| polled.next().is_some_and(select_ready))
-                .collect();
-            ready_total += ready.len() as u32;
-            self.guest_write_bytes(ptr, &write_fd_list(&ready)).ok_or(SOCE_FAULT)?;
-        }
-        Ok(ready_total)
+        Ok(polls.iter().map(select_ready).collect())
     }
 
     // ── gethostid (ordinal 4) ─────────────────────────────────────────────────
@@ -2092,6 +2190,66 @@ mod tests {
         let full: Vec<u32> = (0..80).collect();
         assert_eq!(read_fd_list(&write_fd_list(&full)).map(|v| v.len()), Some(OS2_FD_SETSIZE));
         assert_eq!(read_fd_list(&[1]), None, "short buffer");
+    }
+
+    /// os2_select() takes one array of read, write and exception socket
+    /// numbers, sets those not ready to -1 when one is, leaves the array as
+    /// it was on a timeout, and refuses bad counts, timeouts and numbers
+    /// (TCP/IP Programming Reference, ADR-0173).
+    #[test]
+    fn os2_select_marks_sockets_not_ready() {
+        use std::net::{TcpListener, TcpStream};
+        use std::os::unix::io::IntoRawFd;
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let idle = TcpListener::bind("127.0.0.1:0").unwrap();
+        let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let loader = Loader::new_mock();
+        let srv = loader.shared.socket_mgr.lock_or_recover().alloc(listener.into_raw_fd());
+        let quiet = loader.shared.socket_mgr.lock_or_recover().alloc(idle.into_raw_fd());
+        let s = loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
+        let put = |v: &[u32]| for (i, &n) in v.iter().enumerate() { loader.guest_write::<u32>(s + 4 * i as u32, n).unwrap(); };
+        let get = |n: u32| (0..n).map(|i| loader.guest_read::<i32>(s + 4 * i).unwrap()).collect::<Vec<_>>();
+
+        // Two to read: only the one with a connection stays.
+        put(&[quiet, srv]);
+        assert_eq!(loader.so_os2_select(s, 2, 0, 0, 2000), 1);
+        assert_eq!(get(2), vec![-1, srv as i32]);
+
+        // A timeout leaves the array as it was.
+        put(&[quiet]);
+        assert_eq!(loader.so_os2_select(s, 1, 0, 0, 0), 0);
+        assert_eq!(get(1), vec![quiet as i32]);
+
+        // The write list follows the read list: a listening socket is never
+        // writable, so the read one alone is ready.
+        put(&[srv, quiet]);
+        assert_eq!(loader.so_os2_select(s, 1, 1, 0, 1000), 1);
+        assert_eq!(get(2), vec![srv as i32, -1]);
+
+        // No sockets: a wait for the timeout alone, even with a NULL array.
+        assert_eq!(loader.so_os2_select(0, 0, 0, 0, 0), 0);
+
+        // A -1 from an earlier call is no socket; bad counts and timeouts.
+        put(&[u32::MAX]);
+        assert_eq!(loader.so_os2_select(s, 1, 0, 0, 0), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_NOTSOCK as u32);
+        assert_eq!(loader.so_os2_select(s, u32::MAX, 0, 0, 0), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_INVAL as u32);
+        put(&[srv]);
+        assert_eq!(loader.so_os2_select(s, 1, 0, 0, -2i32 as u32), SOCK_ERROR);
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_INVAL as u32);
+        assert_eq!(loader.so_os2_select(0, 1, 0, 0, 0), SOCK_ERROR, "a NULL array with a count");
+        assert_eq!(loader.so_sock_errno(), super::SOCBASEERR + super::SOCE_FAULT as u32);
+    }
+
+    #[test]
+    fn os2_select_total_bounds_the_counts() {
+        use super::{os2_select_total, OS2_SELECT_MAX};
+        assert_eq!(os2_select_total([1, 2, 3]), Some(6));
+        assert_eq!(os2_select_total([OS2_SELECT_MAX as i32, 0, 0]), Some(OS2_SELECT_MAX));
+        assert_eq!(os2_select_total([OS2_SELECT_MAX as i32, 1, 0]), None);
+        assert_eq!(os2_select_total([0, -1, 0]), None);
+        assert_eq!(os2_select_total([i32::MAX, i32::MAX, i32::MAX]), None);
     }
 
     /// select() reports a listening socket with a waiting connection (it used

@@ -66,6 +66,10 @@ int APIENTRY getsockopt(int s, int level, int optname, char *optval, int *optlen
 int APIENTRY listen(int s, int backlog);
 int APIENTRY recv(int s, char *buf, int len, int flags);
 int APIENTRY recvfrom(int s, char *buf, int len, int flags, struct sockaddr *name, int *namelen);
+/* The OS/2 form: s holds noreads, then nowrites, then noexcepts socket
+ * numbers; timeout in milliseconds (0: no wait, -1: none); those not
+ * ready become -1 when one is. */
+int APIENTRY os2_select(int *s, int noreads, int nowrites, int noexcepts, long timeout);
 int APIENTRY select(int nfds, fd_set *readfds, fd_set *writefds, fd_set *exceptfds, struct timeval *timeout);
 int APIENTRY send(int s, char *msg, int len, int flags);
 int APIENTRY sendto(int s, char *msg, int len, int flags, struct sockaddr *to, int tolen);

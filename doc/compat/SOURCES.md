@@ -522,8 +522,12 @@ MDM 2/8 (`mciSendCommand`, `mciSendString`), SO32DLL 20/28, TCP32DLL 6/55.
 
 #### (d) Weak spots
 
-1. **SO32DLL vs TCP32DLL split is by chapter, not by an export list.** No
-   public source lists either DLL's exports or ordinals. Warpine maps most
+1. **SO32DLL vs TCP32DLL split is by chapter, not by an export list.**
+   (2026-12-09: bitwiseworks libc's import lists, ADR-0173, now give both
+   DLLs' exports and ordinals, `gethostid` in SO32DLL and `gethostname` in
+   TCP32DLL among them. Warpine now maps each call in its own DLL only; this
+   universe is not yet rebuilt from those lists.)
+   Before them, no public source listed either DLL's exports or ordinals. Warpine maps most
    socket calls in both DLLs and the netdb calls in both; only the copy in the
    chapter's DLL is in the universe (the others are listed in
    `excluded.tsv`). The chart's TCP/IP row sums both DLLs, so only a call's

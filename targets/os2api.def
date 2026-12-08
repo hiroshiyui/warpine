@@ -690,103 +690,80 @@ MDM.10        mciSetSysValue
 MDM.11        mciQuerySysValue
 MDM.16        mciGetDeviceID
 
-# ── SO32DLL (TCP/IP socket API — ordinal relative to module) ─────────────────
+# ── SO32DLL (TCP/IP 4.0 socket calls; public ordinals, ADR-0173) ──────────────
 SO32DLL.1     accept
 SO32DLL.2     bind
 SO32DLL.3     connect
 SO32DLL.4     gethostid
-SO32DLL.5     gethostname
-SO32DLL.6     getpeername
-SO32DLL.7     getsockname
-SO32DLL.8     getsockopt
-SO32DLL.10    listen
-SO32DLL.11    recv
-SO32DLL.12    recvfrom
-SO32DLL.13    select
-SO32DLL.14    send
-SO32DLL.15    sendto
-SO32DLL.16    setsockopt
-SO32DLL.17    shutdown
-SO32DLL.18    sock_errno
-SO32DLL.19    socket
-SO32DLL.20    soclose
-SO32DLL.21    psock_errno
-SO32DLL.22    sock_init
-SO32DLL.40    gethostbyname
-SO32DLL.41    gethostbyaddr
-SO32DLL.42    getservbyname
-SO32DLL.43    getservbyport
-SO32DLL.44    getprotobyname
-SO32DLL.45    getprotobynumber
-SO32DLL.50    ioctl   # NOTE: Warpine's own ordinal (ADR-0123)
-SO32DLL.51    readv   # NOTE: Warpine's own ordinal (ADR-0123)
-SO32DLL.52    writev   # NOTE: Warpine's own ordinal (ADR-0123)
+SO32DLL.5     getpeername
+SO32DLL.6     getsockname
+SO32DLL.7     getsockopt
+SO32DLL.8     ioctl
+SO32DLL.9     listen
+SO32DLL.10    recv
+SO32DLL.11    recvfrom
+SO32DLL.12    os2_select
+SO32DLL.13    send
+SO32DLL.14    sendto
+SO32DLL.15    setsockopt
+SO32DLL.16    socket
+SO32DLL.17    soclose
+SO32DLL.20    sock_errno
+SO32DLL.23    readv
+SO32DLL.24    writev
+SO32DLL.25    shutdown
+SO32DLL.26    sock_init
+SO32DLL.30    psock_errno
+SO32DLL.100   select   # NOTE: Warpine's own ordinal (ADR-0123)
 
-# ── TCP32DLL (re-export layer — same ordinals as SO32DLL) ────────────────────
-TCP32DLL.1    accept
-TCP32DLL.2    bind
-TCP32DLL.3    connect
-TCP32DLL.6    getpeername
-TCP32DLL.7    getsockname
-TCP32DLL.8    getsockopt
-TCP32DLL.10   listen
-TCP32DLL.11   recv
-TCP32DLL.12   recvfrom
-TCP32DLL.13   select
-TCP32DLL.14   send
-TCP32DLL.15   sendto
-TCP32DLL.16   setsockopt
-TCP32DLL.17   shutdown
-TCP32DLL.18   sock_errno
-TCP32DLL.19   socket
-TCP32DLL.20   soclose
-TCP32DLL.22   sock_init
-TCP32DLL.40   gethostbyname
-TCP32DLL.41   gethostbyaddr
-TCP32DLL.42   getservbyname
-TCP32DLL.43   getservbyport
-TCP32DLL.44   getprotobyname
-TCP32DLL.45   getprotobynumber
-TCP32DLL.50   inet_addr   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.51   inet_network   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.52   inet_ntoa   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.53   inet_makeaddr   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.54   inet_lnaof   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.55   inet_netof   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.56   bswap   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.57   lswap   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.58   htonl   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.59   htons   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.60   ntohl   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.61   ntohs   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.62   dn_comp   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.63   dn_expand   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.64   dn_skipname   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.65   _getshort   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.66   _getlong   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.67   putshort   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.68   putlong   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.69   setprotoent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.70   getprotoent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.71   endprotoent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.72   setservent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.73   getservent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.74   endservent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.75   tcp_h_errno   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.76   sethostent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.77   gethostent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.78   endhostent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.79   setnetent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.80   getnetent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.81   endnetent   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.82   getnetbyname   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.83   getnetbyaddr   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.84   res_init   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.85   res_mkquery   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.86   res_send   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.87   res_query   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.88   res_search   # NOTE: Warpine's own ordinal (ADR-0123)
-TCP32DLL.89   res_querydomain   # NOTE: Warpine's own ordinal (ADR-0123)
+# ── TCP32DLL (TCP/IP 4.0 network utility routines; public ordinals, ADR-0173) ─
+TCP32DLL.3    lswap
+TCP32DLL.4    bswap
+TCP32DLL.5    inet_addr
+TCP32DLL.6    inet_lnaof
+TCP32DLL.7    inet_netof
+TCP32DLL.8    inet_makeaddr
+TCP32DLL.9    inet_network
+TCP32DLL.10   inet_ntoa
+TCP32DLL.11   gethostbyname
+TCP32DLL.12   gethostbyaddr
+TCP32DLL.13   getnetbyname
+TCP32DLL.14   getnetbyaddr
+TCP32DLL.15   setnetent
+TCP32DLL.16   endnetent
+TCP32DLL.17   getnetent
+TCP32DLL.18   setprotoent
+TCP32DLL.19   endprotoent
+TCP32DLL.20   getprotoent
+TCP32DLL.21   getprotobyname
+TCP32DLL.22   getprotobynumber
+TCP32DLL.23   getservbyport
+TCP32DLL.24   getservbyname
+TCP32DLL.25   setservent
+TCP32DLL.26   endservent
+TCP32DLL.27   getservent
+TCP32DLL.28   sethostent
+TCP32DLL.29   endhostent
+TCP32DLL.30   gethostent
+TCP32DLL.31   dn_expand
+TCP32DLL.32   dn_comp
+TCP32DLL.33   dn_skipname
+TCP32DLL.35   _getshort
+TCP32DLL.36   _getlong
+TCP32DLL.37   putshort
+TCP32DLL.38   putlong
+TCP32DLL.39   res_init
+TCP32DLL.40   res_mkquery
+TCP32DLL.41   res_send
+TCP32DLL.44   gethostname
+TCP32DLL.51   tcp_h_errno
+TCP32DLL.52   res_search
+TCP32DLL.53   res_query
+TCP32DLL.54   res_querydomain
+TCP32DLL.100  htonl   # NOTE: Warpine's own ordinal (ADR-0123)
+TCP32DLL.101  htons   # NOTE: Warpine's own ordinal (ADR-0123)
+TCP32DLL.102  ntohl   # NOTE: Warpine's own ordinal (ADR-0123)
+TCP32DLL.103  ntohs   # NOTE: Warpine's own ordinal (ADR-0123)
 
 # ── MOUCALLS (ordinals from Open Watcom os2386.lib MOU16* imports) ──────────
 MOUCALLS.1    MouGetPtrShape

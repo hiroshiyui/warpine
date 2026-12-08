@@ -1445,8 +1445,8 @@ fn test_uconv_ordinals_and_round_trip() {
 
 /// netutil_test: the TCP/IP utility routines (address conversion, byte
 /// order, the resolver's name packing, the protocol database) and SO32DLL's
-/// ioctl / readv / writev, every call found by name (Warpine's own
-/// ordinals, ADR-0123).
+/// ioctl / readv / writev, every call found by name (as a program linked
+/// by name finds them, ADR-0123 / ADR-0173).
 #[test]
 fn test_tcpip_utility_routines_by_name() {
     if !can_run("samples/netutil_test/netutil_test.exe") { return; }
@@ -1482,15 +1482,21 @@ fn tcpip_database_files_in_etc() {
     assert!(out.contains("etc_files_test: 18 passed, 0 failed"), "etc_files_test did not run every check:\n{out}");
 }
 
-/// socket_test: SO32DLL loaded at run time, sockets over loopback, with
-/// `select` on the OS/2 TCP/IP `fd_set` (a count and socket numbers).
+/// socket_test: SO32DLL and TCP32DLL loaded at run time and their calls
+/// found by TCP/IP 4.0's public ordinals (ADR-0173), sockets over loopback,
+/// with `select` on the OS/2 TCP/IP `fd_set` (a count and socket numbers)
+/// and `os2_select` on an array of socket numbers.
 #[test]
 fn test_sockets_over_loopback() {
     if !kvm_available() || !sample_exists("samples/socket_test/socket_test.exe") { return; }
     let (out, _code) = run_sample("samples/socket_test/socket_test.exe", 20);
     for line in ["PASS  setsockopt(SO_REUSEADDR)", "PASS  getsockopt(SO_TYPE)",
                  "PASS  connect(loopback)", "PASS  accept()", "PASS  select(srv readable)",
-                 "PASS  select(fd_count is the ready count)"] {
+                 "PASS  select(fd_count is the ready count)",
+                 "PASS  os2_select(srv readable, cli writable)", "PASS  os2_select(timeout gives 0)",
+                 "PASS  os2_select(not ready set to -1)", "PASS  os2_select(no socket fails)",
+                 "PASS  gethostbyname(localhost)", "PASS  getservbyname(http/tcp)",
+                 "46 passed, 0 failed"] {
         assert!(out.contains(line), "missing '{line}':\n{out}");
     }
     let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
@@ -2885,7 +2891,7 @@ fn test_c_socket_headers_from_gcc_and_clang() {
         let (out, code) = run_sample(exe.to_str().unwrap(), 30);
         let failures: Vec<&str> = out.lines().filter(|l| l.contains("FAIL")).collect();
         assert!(failures.is_empty(), "{compiler}: {failures:?}\n{out}");
-        assert!(out.contains("c_socket_test: done 22/22"), "{compiler}:\n{out}");
+        assert!(out.contains("c_socket_test: done 23/23"), "{compiler}:\n{out}");
         assert_eq!(code, 0, "{compiler}:\n{out}");
     }
 }

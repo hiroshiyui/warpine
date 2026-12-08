@@ -89,7 +89,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Compatibility chart** (ADR-0033)
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
-  - [ ] 🚧 The SO32DLL / TCP32DLL split.
+  - [ ] The SO32DLL / TCP32DLL universe rebuilt from TCP/IP 4.0's export lists (bitwiseworks libc's, ADR-0173) in place of the reference's chapters.
   - [ ] Chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI, TCPIP32.
 
 ## Presentation Manager
@@ -242,7 +242,9 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] The resolver: `_res` state and options, `res_mkquery`'s other ops, `dn_find`, `dn_comp` compression, `gethostbyname` through `%ETC%\RESOLV2`'s servers (today only the `res_*` calls use them).
   - [ ] `sendmsg` / `recvmsg`, `so_cancel`, `addsockettolist` / `removesocketfromlist`, `rexec`.
   - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
-  - [ ] `select`, `bsdselect`, `os2_select` (ADR-0041): the Toolkit headers give the layouts (`stack16/sys/select.h`: `fd_set` of 2048 bits in `unsigned int`s, `select` as `bsdselect` with `BSD_SELECT`; `unistd.h`: `os2_select(int *, int, int, int, long)`), the TCP/IP Programming Reference `os2_select`'s semantics ([tcppr/190](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/190_L2_os2_select.html)), and import lists converted from IBM's import libraries (bitwiseworks/libc `socket_tcpipv4.imp`) the ordinals: `os2_select` 12, `bsdselect` 32.
+  - [ ] `bsdselect` (SO32DLL 32, ADR-0173): a BSD bit mask of `nfds` bits (`stack16/sys/select.h`: 2048), which cannot hold Warpine's socket numbers from `0xA000`; it needs sockets numbered from a small number (as OS/2's are) first, an ADR (ADR-0041 chose `0xA000`).
+  - [ ] TCPIP32.DLL (TCP/IP 4.21, BSD 4.4): Open Watcom's `tcpip32.lib` imports from it (its ordinals: the socket calls at SO32DLL's numbers, the utility routines at TCP32DLL's plus 100), so an Open Watcom program linked the usual way needs it; a module of its own (an ADR: a base, BSD 4.4 layouts such as `sockaddr`'s length byte, `select` 32 on the count-and-array `fd_set`).
+  - [ ] The other public calls of TCP/IP 4.0 (ADR-0173's lists): `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`, the `h_errno` and `_res` data exports.
 - [ ] **KBD**
   - [ ] The other layouts of the Command Reference's table (ADR-0139).
   - [ ] Dead keys: the Control Program Reference's `KBD_SETTRANSTABLE` ([cp2/1315](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2/1315_L3H_KBD_SETTRANSTABLE50h.html)) describes them (AccentKey `0Bh`, the `AccentTbl`, the next key's mapping or the `NonAccent` character followed by it) and lists the layout and subcountry IDs (FR 120 / 189, UK 166 / 168, IT 141 / 142 …).
@@ -297,8 +299,8 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
 
 Each waits on a permissive public source; where none turns up and the original cannot be rebuilt, a design of Warpine's own may close it, agreed first and recorded in an ADR naming the compatibility given up. Most valuable: the SOM ordinals, then the DIVE / PGL export lists (the IPF format has a route now, ADR-0132).
 
-- **Unpublished formats**: binary OS/2 INI, `ERRINFO`, the `select` family's ordinals and layouts.
-- **Missing export lists**: DIVE, OpenGL / PGL, the SO32DLL / TCP32DLL split, dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
+- **Unpublished formats**: binary OS/2 INI, `ERRINFO`.
+- **Missing export lists**: DIVE, OpenGL / PGL, dates of `unknown` exports, SOM.DLL 48+ (and with them IBM-built SOM classes, Stage B2/B3, and WPS compatibility).
 - **Undocumented behaviour**: `DB_RAISED` / `DB_DEPRESSED` (only an unofficial source); `THREADS=`'s lower bound and clamping (IBM's Command Reference gives neither; a GitHub search, 2026-12-08, found nothing more); `WinQueryWindowPos` / `WinCreateWindow` errors.
 - **Third-party binaries**: bitwiseworks GCC / LIBCn / LIBCx (licences).
 

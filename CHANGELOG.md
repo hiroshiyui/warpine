@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`os2_select`** (SO32DLL 12, ADR-0173): the TCP/IP Programming Reference's socket wait on one array of read, write and exception socket numbers, a timeout in milliseconds (-1: none), and -1 written over each socket not ready; `<sys/socket.h>` declares it.
+
+### Changed
+
+- **SO32DLL and TCP32DLL at TCP/IP 4.0's public ordinals** (ADR-0173): bitwiseworks libc's import lists give every export of both DLLs, and Open Watcom's `tcpip32.lib` agrees with them, so Warpine's own numbers (ADR-0041, ADR-0123) give way: each call is now in the DLL that exports it (the host and service lookups and `gethostname` in TCP32DLL only, the socket calls in SO32DLL only), and Warpine's own numbers start at 100 (`select`, the byte-order calls). Programs built with Warpine's tools before this change must be relinked.
+
 ## [0.0.30] - 2026-12-08
 
 ### Security

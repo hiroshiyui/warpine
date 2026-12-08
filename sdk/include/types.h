@@ -2,8 +2,8 @@
 /* types.h - the TCP/IP types of OS/2's TCP/IP 4.0 programming interface
  * (IBM's TCP/IP Programming Reference), for GCC and clang. A socket
  * program includes it before <sys/socket.h>. The socket calls are in
- * SO32DLL and TCP32DLL; Warpine's ordinals for them are its own, linked by
- * name (ADR-0123). */
+ * SO32DLL and TCP32DLL, at TCP/IP 4.0's public ordinals (ADR-0173); lx-link
+ * links them by name. */
 #ifndef WARPINE_TCP_TYPES_H
 #define WARPINE_TCP_TYPES_H
 

@@ -60,6 +60,7 @@ static void socket_checks(void)
     fd_set rd;
     char a[8], b[8], buf[16];
     int srv, cli, conn, len = sizeof(sa), on = 1, waiting = 0;
+    int socks[2];
 
     check("sock_init", sock_init() == 0);
     srv = socket(PF_INET, SOCK_STREAM, 0);
@@ -82,6 +83,9 @@ static void socket_checks(void)
     FD_SET(conn, &rd);
     tv.tv_sec = 2; tv.tv_usec = 0;
     check("select sees the data", select(0, &rd, NULL, NULL, &tv) == 1 && FD_ISSET(conn, &rd));
+    socks[0] = cli; socks[1] = conn;
+    check("os2_select: the data to read, not the other end", os2_select(socks, 2, 0, 0, 2000L) == 1
+          && socks[0] == -1 && socks[1] == conn);
     DosSleep(50);
     check("ioctl FIONREAD", ioctl(conn, FIONREAD, (char *)&waiting, sizeof(waiting)) == 0 && waiting == 11);
     memset(a, 0, sizeof(a)); memset(b, 0, sizeof(b));

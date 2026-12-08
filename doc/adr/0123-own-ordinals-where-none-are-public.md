@@ -1,6 +1,6 @@
 # ADR-0123: Source-level compatibility; Warpine's own ordinals where no public source gives them
 
-- **Status:** Accepted
+- **Status:** Accepted; SO32DLL and TCP32DLL left it for public ordinals by ADR-0173 (2026-12-09)
 - **Date:** 2026-11-24
 - **Sources:**
   - the maintainer's decision (2026-11-24) that source-level compatibility is enough where ordinals cannot be known;
@@ -33,3 +33,7 @@ Warpine's goal is API compatibility, not a clone of OS/2. A program built from s
 ## Warpine's choices (unverified)
 
 - The ordinals themselves: SO32DLL 50–52, TCP32DLL 50–71 (`targets/os2api.def`), as well as the earlier SO32DLL / TCP32DLL numbers ADR-0041 already marked unverified.
+
+## Addendum (2026-12-09): SO32DLL and TCP32DLL have a public list
+
+bitwiseworks libc's import lists give every SO32DLL and TCP32DLL export of TCP/IP 4.0, and Open Watcom's `tcpip32.lib` agrees with them. ADR-0173 moves both modules to those numbers, as this record foresaw. Warpine's own numbers in them now start at 100: SO32DLL `select`, and TCP32DLL `htonl`, `htons`, `ntohl` and `ntohs`. SOM above 47 keeps its own ordinals.

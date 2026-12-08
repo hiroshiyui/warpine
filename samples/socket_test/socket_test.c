@@ -2,10 +2,11 @@
 /*
  * socket_test.c — OS/2 TCP/IP socket API smoke test for Warpine
  *
- * Tests SO32DLL.DLL via DosLoadModule / DosQueryProcAddr.
+ * Tests SO32DLL.DLL and TCP32DLL.DLL via DosLoadModule / DosQueryProcAddr,
+ * by TCP/IP 4.0's public ordinals (ADR-0173).
  * Exercises: sock_init, socket, setsockopt, getsockopt, bind, getsockname,
- *            listen, select, connect, accept, send, recv, soclose,
- *            gethostbyname, getservbyname, sock_errno.
+ *            listen, select, os2_select, connect, accept, send, recv,
+ *            soclose, gethostbyname, getservbyname, sock_errno.
  *
  * Build: make -C samples/socket_test
  * Run:   cargo run -- samples/socket_test/socket_test.exe
@@ -106,6 +107,7 @@ typedef int   (_System *PFN_connect)(SOCKET, struct sockaddr_in *, int);
 typedef int   (_System *PFN_send)(SOCKET, const char *, int, int);
 typedef int   (_System *PFN_recv)(SOCKET, char *, int, int);
 typedef int   (_System *PFN_select)(int, fd_set *, fd_set *, fd_set *, struct timeval *);
+typedef int   (_System *PFN_os2_select)(int *, int, int, int, long);
 typedef int   (_System *PFN_getsockname)(SOCKET, struct sockaddr_in *, int *);
 typedef int   (_System *PFN_setsockopt)(SOCKET, int, int, const char *, int);
 typedef int   (_System *PFN_getsockopt)(SOCKET, int, int, char *, int *);
@@ -142,7 +144,7 @@ static u_long htonl(u_long v)
 
 int main(void)
 {
-    HMODULE hSo;
+    HMODULE hSo, hTcp;
     char    szFail[64];
     APIRET  rc;
 
@@ -158,6 +160,7 @@ int main(void)
     PFN_send         p_send;
     PFN_recv         p_recv;
     PFN_select       p_select;
+    PFN_os2_select   p_os2_select;
     PFN_getsockname  p_getsockname;
     PFN_setsockopt   p_setsockopt;
     PFN_getsockopt   p_getsockopt;
@@ -175,27 +178,38 @@ int main(void)
         return 1;
     }
 
-    /* 2. Resolve ordinals */
+    rc = DosLoadModule(szFail, sizeof(szFail), "TCP32DLL", &hTcp);
+    check("DosLoadModule(TCP32DLL)", rc == 0);
+    if (rc != 0) {
+        return 1;
+    }
+
+    /* 2. Resolve ordinals: TCP/IP 4.0's (bitwiseworks libc's import lists),
+     * select at Warpine's own 100 (ADR-0173). */
 #define RESOLVE(var, ord) \
     rc = DosQueryProcAddr(hSo, ord, NULL, (PFN *)&var); \
     check("DosQueryProcAddr(" #ord ")", rc == 0)
 
-    RESOLVE(p_sock_init,     22);
-    RESOLVE(p_sock_errno,    18);
-    RESOLVE(p_socket,        19);
-    RESOLVE(p_soclose,       20);
+    RESOLVE(p_sock_init,     26);
+    RESOLVE(p_sock_errno,    20);
+    RESOLVE(p_socket,        16);
+    RESOLVE(p_soclose,       17);
     RESOLVE(p_bind,           2);
-    RESOLVE(p_listen,        10);
+    RESOLVE(p_listen,         9);
     RESOLVE(p_accept,         1);
     RESOLVE(p_connect,        3);
-    RESOLVE(p_send,          14);
-    RESOLVE(p_recv,          11);
-    RESOLVE(p_select,        13);
-    RESOLVE(p_getsockname,    7);
-    RESOLVE(p_setsockopt,    16);
-    RESOLVE(p_getsockopt,     8);
-    RESOLVE(p_gethostbyname, 40);
-    RESOLVE(p_getservbyname, 42);
+    RESOLVE(p_send,          13);
+    RESOLVE(p_recv,          10);
+    RESOLVE(p_select,       100);
+    RESOLVE(p_os2_select,    12);
+    RESOLVE(p_getsockname,    6);
+    RESOLVE(p_setsockopt,    15);
+    RESOLVE(p_getsockopt,     7);
+#define RESOLVE_TCP(var, ord) \
+    rc = DosQueryProcAddr(hTcp, ord, NULL, (PFN *)&var); \
+    check("DosQueryProcAddr(TCP32DLL " #ord ")", rc == 0)
+    RESOLVE_TCP(p_gethostbyname, 11);
+    RESOLVE_TCP(p_getservbyname, 24);
 
     /* 3. sock_init */
     check("sock_init()", p_sock_init() == 0);
@@ -272,6 +286,33 @@ int main(void)
         check("select(fd_count is the ready count)", rfds.fd_count == 1);
     }
 
+    /* 11b. os2_select(): read list, then write list; the connected client
+     * is writable, the listening socket readable; nothing is set to -1. */
+    {
+        int socks[2];
+        socks[0] = (int)srv;
+        socks[1] = (int)cli;
+        int nready = p_os2_select(socks, 1, 1, 0, 1000L);
+        check("os2_select(srv readable, cli writable)", nready == 2);
+        check("os2_select(ready numbers kept)", socks[0] == (int)srv && socks[1] == (int)cli);
+
+        /* Only the client to read: nothing arrives, the timeout passes and
+         * the array is left as it was. */
+        socks[0] = (int)cli;
+        nready = p_os2_select(socks, 1, 0, 0, 0L);
+        check("os2_select(timeout gives 0)", nready == 0 && socks[0] == (int)cli);
+
+        /* The listening socket to read with the client to read too: the
+         * client is not ready, so it becomes -1. */
+        socks[0] = (int)cli;
+        socks[1] = (int)srv;
+        nready = p_os2_select(socks, 2, 0, 0, 1000L);
+        check("os2_select(not ready set to -1)", nready == 1 && socks[0] == -1 && socks[1] == (int)srv);
+
+        socks[0] = 0x1234;
+        check("os2_select(no socket fails)", p_os2_select(socks, 1, 0, 0, 0L) == -1);
+    }
+
     /* 12. Accept */
     SOCKET acc = p_accept(srv, 0, 0);
     check("accept()", acc != (SOCKET)-1);
@@ -321,6 +362,7 @@ int main(void)
     /* 18. Free module */
     rc = DosFreeModule(hSo);
     check("DosFreeModule(SO32DLL)", rc == 0);
+    check("DosFreeModule(TCP32DLL)", DosFreeModule(hTcp) == 0);
 
     /* Results */
     printf("\n%d passed, %d failed\n", g_pass, g_fail);
