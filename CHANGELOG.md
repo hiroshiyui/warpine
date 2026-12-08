@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Minimized titles on two lines** (PMWIN): a minimized frame's title wraps onto a second line under its icon at a word, the rest shortened to the icon's width; the icon is 96 × 73 pels. `pm_minmax_test`'s golden picture is regenerated.
 - **An embedded dialog moves by its title bar** (PMWIN, ADR-0069 addendum): `WinDefDlgProc` lets button 1 on an embedded dialog's title bar drag the dialog within the window it lies in, the pointer captured until the release. `pm_embdlg_test` (16 checks).
 - **Container rows follow the font** (PMCTLS): a container whose `PP_FONTNAMESIZE` is larger than the system font has rows, and title and column-title bands, as high as its line, in every view but the icon view's labels (the PM Guide: "all the controls that display text strings use the font set by `PP_FONTNAMESIZE`"). `pm_container_test` (48 checks).
 - **Run-in help pictures and selected picture links** (HELPMGR, ADR-0146 addendum): `:artwork runin.` takes no row of its own; the text after it runs beside it until it has passed the picture's height. A picture link selected with Tab is outlined, its hot spot or the whole picture. `pm_helpart_test`'s library has a run-in picture.

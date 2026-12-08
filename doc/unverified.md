@@ -99,7 +99,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
   - `WM_SYSCOMMAND` mp2 of chrome actions;
   - the `SWP` of `WM_MINMAXFRAME` (client changes ignored);
   - restoring a frame that was maximized and then minimized;
-  - the minimized look (a 96 × 57 icon at the bottom left: the frame's icon or `SPTR_PROGRAM` at 32 pels, the title below, on the title colours while active);
+  - the minimized look (a 96 × 73 icon at the bottom left: the frame's icon or `SPTR_PROGRAM` at 32 pels, the title below on up to two lines, wrapped at a word and the rest shortened, on the title colours while active);
   - activation moving on minimize / hide;
   - `SWP_ACTIVATE` / `SWP_DEACTIVATE` for frames only;
   - `WM_SIZE` posted, and none for an unchanged size;

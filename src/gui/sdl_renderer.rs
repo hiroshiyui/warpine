@@ -112,7 +112,7 @@ fn wait_timeout(now: Instant, next_frame: Instant, busy: bool,
 use crate::loader::constants::{CHROME_BORDER_W, CHROME_TITLE_H, CHROME_TITLE_ACTIVE, CHROME_TITLE_INACTIVE,
                                CHROME_TEXT_COLOR, CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR,
                                CHROME_BTN_W, SYSMENU_ICON_X, CHROME_BTN_GAP, CHROME_BTN_MARGIN,
-                               MINIMIZED_CY, MINIMIZED_ICON, MINIMIZED_PAD, MINIMIZED_TEXT_H};
+                               MINIMIZED_CY, MINIMIZED_ICON, MINIMIZED_PAD};
 /// About half the VIO window list's width, to centre it (as
 /// `pm_switch.rs` centres a PM program's).
 const VIO_WINDOW_LIST_HALF_WIDTH: i32 = 100;
@@ -403,15 +403,35 @@ fn draw_minimized_icon(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         },
     }
     let face = FontSpec { cjk: c.cjk, ..FontSpec::SYSTEM };
-    let title = font::fit_text(c.title, c.cx - 4, face);
-    let w = font::text_width(title, face);
-    let text_top = icon_y + MINIMIZED_ICON + MINIMIZED_PAD;
-    let text_x = c.x + (c.cx - w) / 2;
     let (fg, bg) = if c.focused { (c.colors.active_text, Some(c.colors.active)) } else { (c.colors.desktop_text, None) };
-    if let Some(bg) = bg {
-        draw_filled_rect(buf, buf_w, text_x - 2, text_top, text_x + w + 2, text_top + MINIMIZED_TEXT_H, bg);
+    let text_top = icon_y + MINIMIZED_ICON + MINIMIZED_PAD;
+    for (k, line) in minimized_title_lines(c.title, c.cx - 4, face).into_iter().enumerate() {
+        let w = font::text_width(&line, face);
+        let (text_x, top) = (c.x + (c.cx - w) / 2, text_top + k as i32 * GLYPH_H);
+        if let Some(bg) = bg {
+            draw_filled_rect(buf, buf_w, text_x - 2, top, text_x + w + 2, top + GLYPH_H, bg);
+        }
+        draw_text_screen(buf, buf_w, buf_h, text_x, top, &line, fg, face);
     }
-    draw_text_screen(buf, buf_w, buf_h, text_x, text_top + (MINIMIZED_TEXT_H - GLYPH_H) / 2, title, fg, face);
+}
+
+/// A minimized frame's title in at most two lines `width` pels wide: the
+/// words that fit on the first, the rest on the second, shortened to it
+/// (a first word too long for a line is shortened alone). Warpine's own.
+fn minimized_title_lines(title: &str, width: i32, face: FontSpec) -> Vec<String> {
+    let title = title.trim();
+    if font::text_width(title, face) <= width {
+        return vec![title.to_string()];
+    }
+    // The longest run of whole words that fits on the first line.
+    let mut cut = None;
+    for (i, ch) in title.char_indices() {
+        if ch == ' ' && font::text_width(&title[..i], face) <= width { cut = Some(i); }
+    }
+    match cut {
+        Some(i) => vec![title[..i].to_string(), font::fit_text(title[i..].trim_start(), width, face).to_string()],
+        None => vec![font::fit_text(title, width, face).to_string()],
+    }
 }
 
 /// Draw a frame's title bar (with system-menu, minimise, maximise and close
@@ -4193,6 +4213,19 @@ mod tests {
         assert_eq!(px(150, 10), MENU_BG_COLOR);
         assert_eq!(px(150, 10 + MENU_BAR_HEIGHT as usize - 1), MENU_EDGE_COLOR, "bottom rule");
         assert_eq!(px(10, 10 + MENU_BAR_HEIGHT as usize), 0xFFFF_FFFF, "no pull-down when closed");
+    }
+
+    /// A long minimized title wraps onto a second line at a word; a first
+    /// word too long for a line is shortened alone; a short title is one
+    /// line.
+    #[test]
+    fn a_minimized_title_takes_two_lines() {
+        let face = FontSpec::SYSTEM;
+        assert_eq!(super::minimized_title_lines("Notes", 92, face), ["Notes"]);
+        let two = super::minimized_title_lines("Settings of the notebook", 92, face);
+        assert_eq!(two.len(), 2, "{two:?}");
+        assert!(crate::gui::font::text_width(&two[0], face) <= 92 && "Settings of the notebook".starts_with(&two[0]));
+        assert_eq!(super::minimized_title_lines("Supercalifragilisticexpialidocious", 92, face).len(), 1);
     }
 
     /// A menu bar in the menu's face: its items are as wide as their labels

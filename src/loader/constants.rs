@@ -1678,7 +1678,8 @@ pub const MINIMIZED_CX: i32 = 96;
 pub const MINIMIZED_ICON: i32 = 32;
 /// Pels above the picture and between it and the title.
 pub const MINIMIZED_PAD: i32 = 3;
-pub const MINIMIZED_TEXT_H: i32 = 16;
+/// Two lines of the system font: a long title wraps onto a second line.
+pub const MINIMIZED_TEXT_H: i32 = 32;
 pub const MINIMIZED_CY: i32 = MINIMIZED_PAD + MINIMIZED_ICON + MINIMIZED_PAD + MINIMIZED_TEXT_H + MINIMIZED_PAD;
 /// Gap between minimized frames in the icon area along the bottom of the
 /// desktop, and between them and the desktop's edges.

@@ -120,7 +120,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Frames, input, messages**
 - [ ] **Frames**
   - [ ] Min / max for dialogs (`WinSetWindowPos` minimizes and maximizes standard frames only: a dialog has no client to tell).
-  - [ ] Minimized frames' icons arranged by the user (Arrange on the desktop) and their title on more than one line.
+  - [ ] Minimized frames' icons arranged by the user (an Arrange command on the desktop: no public description of where it is offered).
   - [ ] `WinSetActiveWindow` on minimized or disabled frames.
   - [ ] `SWP_ZORDER` in a subclassed `WM_FORMATFRAME`; `QWS_FLAGS`; `WM_MINMAXFRAME` from `WinSetMultWindowPos`.
 - [ ] **System and pop-up menus**
