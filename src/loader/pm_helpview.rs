@@ -37,7 +37,7 @@ use std::collections::HashMap;
 
 use super::constants::*;
 use super::mutex_ext::MutexExt;
-use super::ipf_file::{Line, Link, ART_CENTER, ART_FIT, ART_RIGHT, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
+use super::ipf_file::{Line, Link, ART_CENTER, ART_FIT, ART_RIGHT, ART_RUNIN, STYLE_BOLD, STYLE_ITALIC, STYLE_MONO, STYLE_UNDERLINE};
 use super::pm_types::default_color;
 use crate::gui::font::{self, FontFamily, FontSpec};
 
@@ -86,6 +86,9 @@ pub struct Row {
     /// from its lower-left corner; `None` the whole bitmap) and its index
     /// in the view's links.
     pub areas: Vec<(Option<super::ipf_file::HotSpot>, usize)>,
+    /// A run-in picture (`:artwork runin.`): it takes no height of its
+    /// own, the text after it running beside it.
+    pub beside: bool,
 }
 
 /// Where a picture of `bw` × `bh` pels lies in a text area `width` wide
@@ -108,6 +111,10 @@ pub fn image_box(flags: u8, margin: i32, (bw, bh): (i32, i32), width: i32, avail
         else if flags & ART_RIGHT != 0 { width - w } else { margin };
     (x.max(0), w, h)
 }
+
+/// A selected picture link's dotted outline (Warpine's own look).
+const SELECTED_OUTLINE_COLOR: u32 = 0x0000_0000;
+const SELECTED_OUTLINE_DOTS: u16 = 0xAAAA;
 
 /// The largest side a fitted picture is scaled to.
 const MAX_FIT_SIDE: i64 = 4096;
@@ -168,20 +175,58 @@ pub fn row_height() -> i32 {
 /// (each span with a link gets its own index, kept across the rows it
 /// wraps over). `decode` turns a span's bytes into text, `measure` gives
 /// text's width in a style.
+#[cfg(test)]
 pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> String,
               measure: &dyn Fn(&str, u8, u8) -> i32) -> (Vec<Row>, Vec<Link>) {
+    layout_with(lines, width, cell, decode, measure, &|_| None)
+}
+
+/// [`layout`] with run-in pictures: `runin` gives a run-in picture's size
+/// (`None` for any other). Such a picture is a row of no height, and the
+/// rows after it start past its right edge until they have covered its
+/// height (each counted as a row of the system font; Warpine's own),
+/// empty rows filling what text does not before the next picture or the
+/// page's end.
+pub fn layout_with(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> String,
+                   measure: &dyn Fn(&str, u8, u8) -> i32,
+                   runin: &dyn Fn(super::ipf_file::ImageRef) -> Option<(i32, i32)>) -> (Vec<Row>, Vec<Link>) {
     let mut rows = Vec::new();
     let mut links = Vec::new();
+    // A run-in picture's indent and the height it still needs covered.
+    let mut float: Option<(i32, i32)> = None;
+    let row_step = row_height();
+    let push = |rows: &mut Vec<Row>, row: Row, float: &mut Option<(i32, i32)>| {
+        rows.push(row);
+        if let Some((_, left)) = float {
+            *left -= row_step;
+            if *left <= 0 { *float = None; }
+        }
+    };
+    let fill_float = |rows: &mut Vec<Row>, float: &mut Option<(i32, i32)>| {
+        while let Some((indent, left)) = *float {
+            rows.push(Row::default());
+            let left = left - row_step;
+            *float = (left > 0).then_some((indent, left));
+        }
+    };
     for line in lines {
-        let margin = line.indent as i32 * cell;
+        let base = line.indent as i32 * cell;
         if let Some(image) = line.image {
+            fill_float(&mut rows, &mut float);
+            let margin = base;
             let areas = line.art_links.iter().map(|a| {
                 links.push(a.link.clone());
                 (a.area, links.len() - 1)
             }).collect();
-            rows.push(Row { image: Some((image, margin)), areas, ..Row::default() });
+            let size = runin(image);
+            rows.push(Row { image: Some((image, margin)), areas, beside: size.is_some(), ..Row::default() });
+            if let Some((w, h)) = size {
+                float = Some((margin + w + IMAGE_GAP, h + 2 * IMAGE_GAP));
+            }
             continue;
         }
+        let margin_now = |float: &Option<(i32, i32)>| float.map_or(base, |(indent, _)| indent.max(base));
+        let mut margin = margin_now(&float);
         let mono = !line.spans.is_empty() && line.spans.iter().all(|s| s.style & STYLE_MONO != 0);
         let mut row = Row::default();
         let mut x = margin;
@@ -198,7 +243,8 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
                 let w = measure(piece, span.style, span.font);
                 let word_w = measure(word, span.style, span.font);
                 if !mono && !row.runs.is_empty() && x + word_w > width {
-                    rows.push(finish_row(std::mem::take(&mut row), measure));
+                    push(&mut rows, finish_row(std::mem::take(&mut row), measure), &mut float);
+                    margin = margin_now(&float);
                     x = margin;
                     if word.is_empty() { continue; }
                 }
@@ -215,8 +261,9 @@ pub fn layout(lines: &[Line], width: i32, cell: i32, decode: &dyn Fn(&[u8]) -> S
                 x += w;
             }
         }
-        rows.push(finish_row(row, measure));
+        push(&mut rows, finish_row(row, measure), &mut float);
     }
+    fill_float(&mut rows, &mut float);
     (rows, links)
 }
 
@@ -326,7 +373,11 @@ impl HelpView {
         let decode = |b: &[u8]| super::codepage::cp_decode(b, cp);
         let fonts = self.page.fonts.clone();
         let measure = |t: &str, style: u8, f: u8| font::text_width(t, run_font(style, f, &fonts));
-        (self.rows, self.links) = layout(&self.page.lines, width, cell_width(), &decode, &measure);
+        let images = &self.page.images;
+        let runin = |image: super::ipf_file::ImageRef| (image.flags & ART_RUNIN != 0).then(|| {
+            images.iter().find(|(o, _)| *o == image.offset).map(|(_, b)| (b.width as i32, b.height as i32))
+        }).flatten();
+        (self.rows, self.links) = layout_with(&self.page.lines, width, cell_width(), &decode, &measure, &runin);
         self.width = width;
         let system = font::metrics(FontSpec::SYSTEM);
         let mut y = 0;
@@ -335,7 +386,7 @@ impl HelpView {
             if let Some((image, margin)) = row.image {
                 let h = self.page.images.iter().find(|(o, _)| *o == image.offset)
                     .map_or(0, |(_, b)| image_box(image.flags, margin, (b.width as i32, b.height as i32), width, self.avail).2);
-                (row.h, row.descent) = ((h + 2 * IMAGE_GAP).max(row_height()), 0);
+                (row.h, row.descent) = if row.beside { (0, 0) } else { ((h + 2 * IMAGE_GAP).max(row_height()), 0) };
                 y += row.h;
                 self.tops.push(y);
                 continue;
@@ -353,7 +404,7 @@ impl HelpView {
 
     /// The height of row `i` (the system font's line before the layout).
     pub fn row_h(&self, i: usize) -> i32 {
-        self.rows.get(i).map_or(row_height(), |r| if r.h > 0 { r.h } else { row_height() })
+        self.rows.get(i).map_or(row_height(), |r| if r.beside { 0 } else if r.h > 0 { r.h } else { row_height() })
     }
 
     /// Where row `i` starts, in pels from the page's top.
@@ -400,6 +451,13 @@ impl HelpView {
     pub fn link_at(&self, x: i32, y: i32) -> Option<usize> {
         if y < 0 { return None; }
         let target = self.row_y(self.page.top) + y;
+        // A run-in picture lies over the rows beside it.
+        for (i, r) in self.rows.iter().enumerate().skip(self.page.top).filter(|(_, r)| r.beside) {
+            if let Some((image, margin)) = r.image
+                && let Some(link) = self.image_link_at(i, image, margin, x, target - self.row_y(i)) {
+                return Some(link);
+            }
+        }
         let row = (self.page.top..self.rows.len()).find(|&i| target < self.row_y(i) + self.row_h(i))?;
         if let Some((image, margin)) = self.rows.get(row)?.image {
             return self.image_link_at(row, image, margin, x, target - self.row_y(row));
@@ -568,6 +626,19 @@ impl super::Loader {
                         (0..shown_w as usize).map(move |c| (sr, c * bw as usize / w as usize))
                     }).map(|(sr, sc)| bmp.rgb[sr * bw as usize + sc] | 0xFF00_0000).collect();
                     p.op(DrawOp::BlitAlpha { x: ix, y: row_top - IMAGE_GAP - h, w: shown_w as u32, h: h as u32, argb });
+                }
+                // The selected link's hot spot (else the whole picture),
+                // dotted round as a selected text link is underlined.
+                if let Some(&(area, _)) = row.areas.iter().find(|&&(_, i)| Some(i) == view.selected)
+                    && bw > 0 && bh > 0 {
+                    let bottom = row_top - IMAGE_GAP - h;
+                    let (ax, ay, acx, acy) = area.map_or((0, 0, bw, bh), |(a, b, c, d)| (a as i32, b as i32, c as i32, d as i32));
+                    let (x1, y1) = (ix + ax * w / bw, bottom + ay * h / bh);
+                    let (x2, y2) = (ix + (ax + acx) * w / bw - 1, bottom + (ay + acy) * h / bh - 1);
+                    for (a, b, c, d) in [(x1, y1, x2, y1), (x2, y1, x2, y2), (x2, y2, x1, y2), (x1, y2, x1, y1)] {
+                        p.op(DrawOp::Line { x1: a, y1: b, x2: c, y2: d, color: SELECTED_OUTLINE_COLOR, mix: Mix::Overpaint,
+                                            style: SELECTED_OUTLINE_DOTS });
+                    }
                 }
                 continue;
             }
@@ -823,6 +894,29 @@ mod tests {
         rows.iter().map(|r| r.runs.iter().map(|x| x.text.as_str()).collect::<Vec<_>>().join("|")).collect()
     }
 
+    /// A run-in picture takes no height; the rows after it start past its
+    /// right edge until they cover its height, then at the margin again;
+    /// text ending sooner leaves empty rows before the next picture.
+    #[test]
+    fn a_run_in_pictures_text_runs_beside_it() {
+        use super::super::ipf_file::ImageRef;
+        let pic = |flags| Line { image: Some(ImageRef { offset: 0, flags }), art_links: Vec::new(), indent: 0, spans: vec![] };
+        let words = Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("aa bb cc dd ee ff gg hh", 0, None)] };
+        let decode = |b: &[u8]| b.iter().map(|&c| c as char).collect::<String>();
+        let measure = |t: &str, _, _| 10 * t.chars().count() as i32;
+        let runin = |i: ImageRef| (i.flags & ART_RUNIN != 0).then_some((40, 2 * row_height() - 2 * IMAGE_GAP));
+        let (rows, _) = layout_with(&[pic(ART_RUNIN), words.clone()], 100, 10, &decode, &measure, &runin);
+        assert!(rows[0].beside && rows[0].image.is_some());
+        let xs: Vec<i32> = rows[1..].iter().map(|r| r.runs[0].x).collect();
+        assert_eq!(&xs[..2], &[40 + IMAGE_GAP, 40 + IMAGE_GAP], "beside the picture for its height");
+        assert!(xs[2..].iter().all(|&x| x == 0), "then at the margin: {xs:?}");
+        // Text shorter than the picture: empty rows up to the next one.
+        let short = Line { image: None, art_links: Vec::new(), indent: 0, spans: vec![span("aa", 0, None)] };
+        let (rows, _) = layout_with(&[pic(ART_RUNIN), short, pic(0)], 100, 10, &decode, &measure, &runin);
+        assert_eq!(rows.len(), 4, "the picture, its text, an empty row, the next picture");
+        assert!(rows[2].runs.is_empty() && rows[3].image.is_some() && !rows[3].beside);
+    }
+
     /// `ART_FIT` scales a picture, keeping its proportions, to the text's
     /// width or the view's height, whichever is reached first, centred.
     #[test]
@@ -940,6 +1034,14 @@ mod tests {
         }).collect();
         let width = 400 - 2 * HELP_VIEW_PAD;
         assert_eq!(blits.first().copied(), Some((HELP_VIEW_PAD, width as u32, width as u32)), "{blits:?}");
+        // Tab selects the hypergraphic picture's first link: its hot spot
+        // is outlined.
+        l.shared.window_mgr.lock_or_recover().help_views.get_mut(view).unwrap().select_next(true, 10);
+        s.lock_or_recover().record = Some(Vec::new());
+        l.dispatch_builtin_control(view, WM_PAINT, 0, 0);
+        let ops = s.lock_or_recover().record.take().unwrap();
+        let dots = ops.iter().filter(|o| matches!(o, DrawOp::Line { style: SELECTED_OUTLINE_DOTS, .. })).count();
+        assert_eq!(dots, 4, "a dotted box round the hot spot");
     }
 
     #[test]
