@@ -12,6 +12,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **An MLE undo history** (ADR-0174): Warpine's own `MLM_WRPSETUNDOLEVELS`, `MLM_WRPQUERYUNDOLEVELS`, `MLM_WRPREDO` and `MLM_WRPQUERYREDO` (`<os2/warpine.h>`) let a program keep up to 1000 changes: `MLM_UNDO` then steps back one change at a time and `MLM_WRPREDO` steps forward again; OS/2's single undo stays the default. The Text Editor keeps 100, so its Undo and Redo go back and forth through them. `pm_mleundo_test` (16 checks).
+
 - **Replace in the Text Editor** (ADR-0148 addendum): Edit > Replace (Ctrl+H, and a toolbar button) opens a dialog that stays open, with Find next, Replace (the selected match, then the next is selected) and Replace all (every match, through the MLE's `MLFSEARCH_CHANGEALL`, one change for Undo, with a count), and Match case shared with Find. The help panel "Finding and replacing text" and the README's screenshot follow.
 
 - **The Text Editor's toolbar** (ADR-0148 addendum): New, Open, Save, Undo, Redo, Cut, Copy, Paste and Find as picture push buttons with the icon library's icons, below the menu bar; they leave the focus in the text and are greyed when they cannot act. Edit > Redo (Ctrl+Y) takes back an Undo (one level, the MLE's). Options > Show toolbar hides it, remembered in the user profile. The help panels describe both; the README's screenshot is retaken.

@@ -109,3 +109,7 @@ The project's owner asked for search and replace. Find (Ctrl+F) and Find next (F
 - **Test.** `text_editor_built_by_gcc_and_clang_edits_and_saves` runs Replace all in any case, undoes it, and runs Find next and Replace with Match case.
 - **Warpine's own (unverified):** the dialog's layout and its staying open; Replace all from the start of the text (not from the cursor); the count message.
 
+## Addendum (2026-12-09): Undo and Redo through the MLE's history
+
+ADR-0174 gives the MLE an undo history as Warpine's own messages. The Text Editor asks for 100 levels: Undo is `MLM_UNDO` and Redo `MLM_WRPREDO`, each greyed by `MLM_QUERYUNDO` / `MLM_WRPQUERYREDO`. The toolbar addendum's one-level bookkeeping (the "undone" state and its posted `WM_USER + 1`) is gone.
+

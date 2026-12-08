@@ -4083,6 +4083,12 @@ fn text_editor_built_by_gcc_and_clang_edits_and_saves() {
         run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text D\n1800 click 168 362\n2100 click 133 362\n\
                                       2500 key alt+f4\n20000 quit\n");
         assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: the D undone before the save");
+        // The undo history (ADR-0174): typing (one change) and a Backspace
+        // (another), both undone by two Ctrl+Z, the first redone by Ctrl+Y.
+        std::fs::write(drive_c.join("TOOL.TXT"), b"x").unwrap();
+        run_with(&["C:\\TOOL.TXT"], "1200 key ctrl+end\n1400 text ABC\n1700 key backspace\n1900 key ctrl+z\n\
+                                      2100 key ctrl+z\n2300 key ctrl+y\n2600 key ctrl+s\n3000 key alt+f4\n20000 quit\n");
+        assert_eq!(std::fs::read(drive_c.join("TOOL.TXT")).unwrap(), b"xABC", "{compiler}: two undone, one redone");
         // Edit > Replace (Ctrl+H, ADR-0148 addendum): Replace all (Alt+A)
         // changes every match, any case ("Cat" too), then reports how many
         // (Enter closes the message); one Undo takes all of it back.
@@ -8217,6 +8223,15 @@ fn gui_pm_lazydrag_test_picks_up_and_drops() {
 fn gui_pm_lazydrag_test_on_the_local_desktop() {
     assert_scripted_checks_pass_env("samples/pm_lazydrag_test/pm_lazydrag_test.exe", "pm_lazydrag_test", 29,
                                     LAZYDRAG_STEPS, &[("WARPINE_DESKTOP", "local")]);
+}
+
+/// pm_mleundo_test: an MLE's undo history (ADR-0174): OS/2's single undo
+/// by default (a second MLM_UNDO redoes), and with MLM_WRPSETUNDOLEVELS
+/// three changes stepped back and forward (MLM_WRPREDO), a new change
+/// ending redo, MLM_RESETUNDO forgetting it all.
+#[test]
+fn gui_pm_mleundo_test_keeps_an_undo_history() {
+    assert_sample_checks_pass("samples/pm_mleundo_test/pm_mleundo_test.exe", "pm_mleundo_test", 16);
 }
 
 /// pm_picbutton_test: push buttons with pictures (PM Reference: BS_ICON,

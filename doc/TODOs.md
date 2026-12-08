@@ -105,8 +105,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
     - `CRA_PICKED` drawn (`CN_PICKUP` / `CN_DROPNOTIFY` are done, ADR-0045 addendum 2026-12-09): no public page shows how a picked record looks.
   - [ ] 🚧 `DRG_MINIBITMAP` images: only its value is public (`pmstddlg.h`).
   - [ ] Host drop positions on real displays.
-- [ ] **MLE**
-  - [ ] More than one level of undo.
 - [ ] **Text Editor** (ADR-0148, 0150): printing.
 
 **Dialogs, menus, message boxes**

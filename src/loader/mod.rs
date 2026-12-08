@@ -1493,6 +1493,9 @@ impl Loader {
             | MLM_QUERYTABSTOP | MLM_DISABLEREFRESH | MLM_ENABLEREFRESH | MLM_SETFORMATRECT | MLM_QUERYFORMATRECT
             | MLM_SETFONT | MLM_QUERYFONT | MLM_SETTEXTCOLOR | MLM_QUERYTEXTCOLOR | MLM_SETBACKCOLOR
             | MLM_QUERYBACKCOLOR
+            // Warpine's own: the undo history (ADR-0174).
+            | pm_mle::MLM_WRPSETUNDOLEVELS | pm_mle::MLM_WRPQUERYUNDOLEVELS | pm_mle::MLM_WRPREDO
+            | pm_mle::MLM_WRPQUERYREDO
                 if class_name == pm_controls::CLASS_MLE =>
             {
                 ApiResult::Normal(self.mle_message(hwnd, msg, mp1, mp2).unwrap_or(0))

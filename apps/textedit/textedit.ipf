@@ -71,7 +71,9 @@ saved; choose one to open it again.
 hold Shift while you move the cursor, and type to replace it.
 :p.The :hp2.Edit:ehp2. menu cuts, copies, pastes and deletes the
 selected text. :hp2.Undo:ehp2. takes back the last change, and
-:hp2.Redo:ehp2. puts it back again; Text Editor keeps one change.
+:hp2.Redo:ehp2. puts it back again. Text Editor keeps the last 100
+changes: undo them one by one, and redo them as long as you have not
+changed the text since.
 :p.The toolbar below the menu bar has buttons for the commands used most:
 :hp2.New:ehp2., :hp2.Open:ehp2. and :hp2.Save:ehp2.; :hp2.Undo:ehp2. and
 :hp2.Redo:ehp2.; :hp2.Cut:ehp2., :hp2.Copy:ehp2. and :hp2.Paste:ehp2.;

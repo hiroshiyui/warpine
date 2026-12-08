@@ -24,8 +24,9 @@
  * The toolbar (ADR-0148 addendum) above the text: picture push buttons
  * (BS_MINIICON, BS_NOPOINTERFOCUS, so the text keeps the focus) with
  * icons from Warpine's icon library, each sending its menu item's command.
- * Redo takes back an Undo: the MLE keeps one level, a second MLM_UNDO
- * redoes, so Undo and Redo are greyed by turns.
+ * Undo and Redo step through the MLE's undo history of UNDO_LEVELS
+ * changes (ADR-0174: MLM_WRPSETUNDOLEVELS, MLM_WRPREDO), each greyed when
+ * it cannot act.
  */
 #define INCL_WIN
 #define INCL_DOS
@@ -92,12 +93,8 @@ static HWND     tool_buttons[N_TOOLS];
 static HPOINTER tool_icons[N_TOOLS];
 static BOOL     toolbar_shown = TRUE;
 
-/* Undo and Redo: the last MLM_UNDO took a change back (another would redo
- * it); `undoing` from our own MLM_UNDO until WM_UNDONE, posted after it,
- * comes: its MLN_CHANGE may come after the call returns, but before that. */
-#define WM_UNDONE ( WM_USER + 1 )
-static BOOL undone = FALSE;
-static BOOL undoing = FALSE;
+/* The changes Undo can take back (ADR-0174). */
+#define UNDO_LEVELS 100
 
 /* ---- Small helpers ---- */
 
@@ -135,21 +132,18 @@ static HWND tool_button( USHORT id )
 static void update_undo( void )
 {
     HWND menu = WinWindowFromID( frame, FID_MENU );
-    BOOL can = (BOOL)WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 );
-    WinEnableMenuItem( menu, IDM_UNDO, can && !undone );
-    WinEnableMenuItem( menu, IDM_REDO, can && undone );
-    if( tool_button( IDM_UNDO ) ) WinEnableWindow( tool_button( IDM_UNDO ), can && !undone );
-    if( tool_button( IDM_REDO ) ) WinEnableWindow( tool_button( IDM_REDO ), can && undone );
+    BOOL can_undo = (BOOL)WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 );
+    BOOL can_redo = (BOOL)WinSendMsg( mle, MLM_WRPQUERYREDO, 0, 0 );
+    WinEnableMenuItem( menu, IDM_UNDO, can_undo );
+    WinEnableMenuItem( menu, IDM_REDO, can_redo );
+    if( tool_button( IDM_UNDO ) ) WinEnableWindow( tool_button( IDM_UNDO ), can_undo );
+    if( tool_button( IDM_REDO ) ) WinEnableWindow( tool_button( IDM_REDO ), can_redo );
 }
 
-/* MLM_UNDO for Undo (`redo` FALSE) or Redo, when it applies. */
+/* Undo (`redo` FALSE) or Redo one change of the history. */
 static void undo( BOOL redo )
 {
-    if( !(BOOL)WinSendMsg( mle, MLM_QUERYUNDO, 0, 0 ) || undone != redo ) return;
-    undoing = TRUE;
-    WinSendMsg( mle, MLM_UNDO, 0, 0 );
-    undone = !redo;
-    WinPostMsg( client, WM_UNDONE, 0, 0 );
+    WinSendMsg( mle, redo ? MLM_WRPREDO : MLM_UNDO, 0, 0 );
     update_undo();
 }
 
@@ -157,7 +151,6 @@ static void undo( BOOL redo )
 static void reset_undo( void )
 {
     WinSendMsg( mle, MLM_RESETUNDO, 0, 0 );
-    undone = FALSE;
     update_undo();
 }
 
@@ -803,14 +796,9 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
     case WM_USER:
         WinSetFocus( HWND_DESKTOP, mle );
         return( 0 );
-    case WM_UNDONE:
-        undoing = FALSE;
-        update_undo();
-        return( 0 );
+
     case WM_CONTROL:
         if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_CHANGE ) {
-            /* A change of the user's own: no Redo after it. */
-            if( !undoing ) undone = FALSE;
             update_title();
             update_undo();
         }
@@ -849,6 +837,7 @@ int main( int argc, char **argv )
     mle = WinCreateWindow( client, WC_MLE, "", WS_VISIBLE | MLS_VSCROLL | MLS_HSCROLL, 0, 0, r.xRight, r.yTop,
                            client, HWND_TOP, ID_MLE, NULL, NULL );
     WinSendMsg( mle, MLM_SETTEXTLIMIT, MPFROMLONG( 0 ), 0 );
+    WinSendMsg( mle, MLM_WRPSETUNDOLEVELS, MPFROMLONG( UNDO_LEVELS ), 0 );
     create_toolbar();
     {
         ULONG len = sizeof( toolbar_shown );

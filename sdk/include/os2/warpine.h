@@ -178,6 +178,19 @@ APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTE
 #define WRPNOTE_ACTION      1       /* an action chosen; its number in mp2's high word */
 #define WRPNOTE_CLOSED      2       /* it closed; the reason in mp2's high word */
 
+/* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
+ * the default, MLM_UNDO undoes the last change and undoing again redoes it,
+ * as on OS/2. MLM_WRPSETUNDOLEVELS (mp1 the levels, 1 to 1000) keeps that
+ * many changes: MLM_UNDO then steps back one at a time, MLM_WRPREDO steps
+ * forward again (TRUE when it did), MLM_WRPQUERYREDO tells whether it can,
+ * and a new change ends what could be redone. It returns the levels before;
+ * MLM_WRPQUERYUNDOLEVELS gives them. The history keeps at most 64 MB of
+ * text; the oldest changes go first. */
+#define MLM_WRPSETUNDOLEVELS   0x0FB2
+#define MLM_WRPQUERYUNDOLEVELS 0x0FB3
+#define MLM_WRPREDO            0x0FB4
+#define MLM_WRPQUERYREDO       0x0FB5
+
 /* The return address of an exception handler Warpine calls (ADR-0110).
  * An unwinder that reaches it steps from the handler into the context the
  * handler was called for: its arguments are the report record, the

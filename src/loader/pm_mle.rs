@@ -10,6 +10,14 @@
 //!   `MLM_UNDO` puts back the text and selection from before the last
 //!   change; undoing again redoes it. Characters typed one after another are
 //!   one change.
+//! * Warpine's own (ADR-0174, `<os2/warpine.h>`): `MLM_WRPSETUNDOLEVELS`
+//!   (mp1 the levels, 1 to `MAX_UNDO_LEVELS`; returns the previous) keeps a
+//!   history of that many changes: `MLM_UNDO` then steps back one change at
+//!   a time (it no longer redoes), `MLM_WRPREDO` steps forward again,
+//!   `MLM_WRPQUERYREDO` tells whether it can, and a new change ends what
+//!   could be redone. `MLM_WRPQUERYUNDOLEVELS` gives the levels. The history
+//!   keeps at most `MAX_UNDO_BYTES` of text; the oldest changes go first. One
+//!   level, the default, is OS/2's undo above.
 //! * `MLM_QUERYTEXTLENGTH`: the text's length in bytes of the window's
 //!   codepage, line ends as stored.
 //! * `MLM_SETTEXTLIMIT` / `MLM_QUERYTEXTLIMIT`: the most characters the
@@ -129,6 +137,19 @@ const MAX_MLE_TEXT: usize = 1 << 20;
 /// without bound).
 pub const MAX_MLE_CHARS: usize = 16 << 20;
 
+/// Warpine's own MLE messages (ADR-0174): an undo history of more than one
+/// change, and redo. In the range of Warpine's own messages (`WM_WRPBUS`
+/// 0x0FB0, `WM_WRPHOSTNOTE` 0x0FB1).
+pub const MLM_WRPSETUNDOLEVELS: u32 = 0x0FB2;
+pub const MLM_WRPQUERYUNDOLEVELS: u32 = 0x0FB3;
+pub const MLM_WRPREDO: u32 = 0x0FB4;
+pub const MLM_WRPQUERYREDO: u32 = 0x0FB5;
+/// The most changes an MLE's undo history keeps (ADR-0174).
+pub const MAX_UNDO_LEVELS: usize = 1000;
+/// The most text, in bytes, an MLE's undo and redo histories keep together;
+/// the oldest changes go first (ADR-0174).
+pub const MAX_UNDO_BYTES: usize = 64 << 20;
+
 /// The text and selection before a change.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Snapshot {
@@ -172,7 +193,13 @@ impl Saved {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MleState {
     pub changed: bool,
-    undo: Option<Snapshot>,
+    /// The changes to undo, the last on top (at most one with one level),
+    /// and those undone to redo (ADR-0174). Shared, so saving the state
+    /// before a change copies no text.
+    undo: Vec<std::sync::Arc<Snapshot>>,
+    redo: Vec<std::sync::Arc<Snapshot>>,
+    /// `MLM_WRPSETUNDOLEVELS`'s levels; 0 (the default) is 1, OS/2's.
+    levels: usize,
     /// The last change was a typed character (the next one joins it).
     typing: bool,
     /// Its scroll bars (`MLS_VSCROLL`, `MLS_HSCROLL`; 0: none).
@@ -227,43 +254,99 @@ pub fn soft_breaks(lines: &[std::ops::Range<usize>]) -> std::collections::HashSe
 pub type ViewKey = (usize, usize, usize);
 
 impl MleState {
+    /// The changes kept: 1 (OS/2's) unless `MLM_WRPSETUNDOLEVELS` set more.
+    pub fn levels(&self) -> usize {
+        self.levels.max(1)
+    }
+
+    /// `MLM_WRPSETUNDOLEVELS`: keep `n` changes (clamped to 1 ..=
+    /// `MAX_UNDO_LEVELS`); the oldest go, and with one level nothing can be
+    /// redone. Returns the levels before.
+    pub fn set_levels(&mut self, n: usize) -> usize {
+        let old = self.levels();
+        self.levels = n.clamp(1, MAX_UNDO_LEVELS);
+        if self.levels == 1 { self.redo.clear(); }
+        self.trim();
+        old
+    }
+
     /// The text changed from `before`; `typed` for a typed character, which
-    /// joins a run of them in one undo step.
+    /// joins a run of them in one undo step. A new change ends what could be
+    /// redone.
     pub fn changed(&mut self, before: Snapshot, typed: bool) {
         self.changed = true;
-        if !(typed && self.typing && self.undo.is_some()) {
-            self.undo = Some(before);
+        if !(typed && self.typing && !self.undo.is_empty()) {
+            self.undo.push(std::sync::Arc::new(before));
+            self.redo.clear();
+            self.trim();
         }
         self.typing = typed;
     }
 
+    /// The histories within their levels and `MAX_UNDO_BYTES`, the oldest
+    /// changes dropped first (the redo history's farthest before them).
+    fn trim(&mut self) {
+        let excess = self.undo.len().saturating_sub(self.levels());
+        self.undo.drain(..excess);
+        let bytes = |v: &[std::sync::Arc<Snapshot>]| v.iter().map(|s| s.text.len()).sum::<usize>();
+        let mut total = bytes(&self.undo) + bytes(&self.redo);
+        while total > MAX_UNDO_BYTES {
+            let gone = if let Some(s) = self.redo.first().cloned() { self.redo.remove(0); s }
+                       else if self.undo.len() > 1 { self.undo.remove(0) }
+                       else { break };
+            total -= gone.text.len();
+        }
+    }
+
     pub fn can_undo(&self) -> bool {
-        self.undo.is_some()
+        !self.undo.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo.is_empty()
     }
 
     pub fn reset_undo(&mut self) {
-        self.undo = None;
+        self.undo.clear();
+        self.redo.clear();
         self.typing = false;
     }
+}
+
+/// Put snapshot `s`'s text and selection into `win`.
+fn apply(win: &mut OS2Window, s: &Snapshot) {
+    win.text = s.text.clone();
+    win.edit_anchor = s.anchor;
+    win.edit_caret = s.caret;
+    win.mle.typing = false;
+    win.mle.changed = true;
+}
+
+/// Undo `win`'s last change: its text and selection as before it. With one
+/// level (OS/2's) the present ones are kept to undo again, which redoes
+/// it; with more, they go to the redo history. Returns whether there was
+/// one.
+pub fn undo(win: &mut OS2Window) -> bool {
+    let Some(before) = win.mle.undo.pop() else { return false };
+    let now = std::sync::Arc::new(Snapshot::of(win));
+    apply(win, &before);
+    if win.mle.levels() == 1 { win.mle.undo.push(now) } else { win.mle.redo.push(now) }
+    true
+}
+
+/// Redo the change `win`'s last undo took back (ADR-0174); FALSE when
+/// there is none.
+pub fn redo(win: &mut OS2Window) -> bool {
+    let Some(after) = win.mle.redo.pop() else { return false };
+    let now = std::sync::Arc::new(Snapshot::of(win));
+    apply(win, &after);
+    win.mle.undo.push(now);
+    true
 }
 
 /// MLE `win`'s tab interval in pels.
 pub fn tab_stop(win: &OS2Window) -> i32 {
     if win.mle.tab_stop > 0 { win.mle.tab_stop } else { DEFAULT_TAB_STOP }
-}
-
-/// Undo `win`'s last change: its text and selection as before it, the
-/// present ones kept to redo. Returns whether there was one.
-pub fn undo(win: &mut OS2Window) -> bool {
-    let Some(before) = win.mle.undo.take() else { return false };
-    let now = Snapshot::of(win);
-    win.text = before.text;
-    win.edit_anchor = before.anchor;
-    win.edit_caret = before.caret;
-    win.mle.undo = Some(now);
-    win.mle.typing = false;
-    win.mle.changed = true;
-    true
 }
 
 /// Width of an MLE's scroll bars: the frame's.
@@ -377,7 +460,11 @@ impl super::Loader {
             }),
             MLM_QUERYUNDO => self.with_mle(hwnd, |w| w.mle.can_undo() as u32),
             MLM_RESETUNDO => self.with_mle(hwnd, |w| { w.mle.reset_undo(); 1 }),
-            MLM_UNDO => self.mle_undo(hwnd),
+            MLM_UNDO => self.mle_undo(hwnd, false),
+            MLM_WRPREDO => self.mle_undo(hwnd, true),
+            MLM_WRPQUERYREDO => self.with_mle(hwnd, |w| w.mle.can_redo() as u32),
+            MLM_WRPSETUNDOLEVELS => self.with_mle(hwnd, |w| w.mle.set_levels(mp1 as usize) as u32),
+            MLM_WRPQUERYUNDOLEVELS => self.with_mle(hwnd, |w| w.mle.levels() as u32),
             MLM_QUERYTEXTLENGTH => {
                 let cp = self.window_codepage(hwnd);
                 self.with_mle(hwnd, |w| super::codepage::cp_encode(&w.text, cp).len() as u32)
@@ -514,15 +601,16 @@ impl super::Loader {
         });
     }
 
-    /// `MLM_UNDO`: the last change undone, unless that takes the text past
-    /// its text limit (`MLFETL_TEXTBYTES`) or its format rectangle's limits
+    /// `MLM_UNDO` (`redo_it` FALSE) or Warpine's `MLM_WRPREDO`: the change
+    /// undone or redone, unless that takes the text past its text limit
+    /// (`MLFETL_TEXTBYTES`) or its format rectangle's limits
     /// (`MLFEFR_TEXT`): then it stays and the owner is told `MLN_OVERFLOW`.
-    fn mle_undo(&self, hwnd: u32) -> u32 {
+    fn mle_undo(&self, hwnd: u32, redo_it: bool) -> u32 {
         let (Some(saved), before) = self.mle_before_change(hwnd) else { return 0 };
         let over = std::cell::Cell::new(0);
         let done = self.with_mle(hwnd, |w| {
             let len = w.text.chars().count();
-            if !undo(w) { return 0; }
+            if !(if redo_it { redo(w) } else { undo(w) }) { return 0; }
             let now = w.text.chars().count();
             if w.text_limit > 0 && now > w.text_limit && now > len {
                 over.set(now - w.text_limit);
@@ -1120,6 +1208,52 @@ mod tests {
         assert_eq!(w.text, "abcd", "undone again: redone");
         w.mle.reset_undo();
         assert!(!undo(w));
+    }
+
+    /// ADR-0174: with more than one level, MLM_UNDO steps back a change at
+    /// a time and no longer redoes; redo steps forward; a new change ends
+    /// what could be redone; the oldest changes go past the levels.
+    #[test]
+    fn more_undo_levels_step_back_and_redo_steps_forward() {
+        let l = super::super::Loader::new_mock();
+        let mut wm = l.shared.window_mgr.lock_or_recover();
+        let h = wm.create_window(super::super::pm_controls::CLASS_MLE.into(), HWND_DESKTOP, 0);
+        let w = wm.get_window_mut(h).unwrap();
+        assert_eq!((w.mle.levels(), w.mle.set_levels(3), w.mle.levels()), (1, 1, 3));
+        let edit = |w: &mut OS2Window, t: &str| {
+            let before = Snapshot::of(w);
+            w.text = t.into();
+            w.mle.changed(before, false);
+        };
+        for t in ["a", "ab", "abc", "abcd"] { edit(w, t); }
+        assert!(undo(w) && undo(w) && undo(w));
+        assert_eq!(w.text, "a", "three levels back");
+        assert!(!undo(w), "the oldest change went past the levels");
+        assert!(w.mle.can_redo());
+        assert!(redo(w) && redo(w));
+        assert_eq!(w.text, "abc");
+        edit(w, "abcX");
+        assert!(!w.mle.can_redo() && !redo(w), "a new change ends redo");
+        assert!(undo(w));
+        assert_eq!(w.text, "abc");
+        // Back to one level: OS/2's toggle, nothing to redo.
+        assert_eq!(w.mle.set_levels(0), 3, "0 is clamped to 1");
+        assert!(!w.mle.can_redo());
+        assert_eq!(w.mle.set_levels(MAX_UNDO_LEVELS + 5), 1);
+        assert_eq!(w.mle.levels(), MAX_UNDO_LEVELS);
+    }
+
+    /// The histories keep at most MAX_UNDO_BYTES of text; the oldest
+    /// changes go first, the last always stays.
+    #[test]
+    fn the_undo_history_is_bounded_in_bytes() {
+        let mut m = MleState::default();
+        m.set_levels(100);
+        let big = "x".repeat(MAX_UNDO_BYTES / 3 + 1);
+        for _ in 0..5 { m.changed(Snapshot { text: big.clone(), anchor: 0, caret: 0 }, false); }
+        assert_eq!(m.undo.len(), 2, "two fit in the bytes allowed");
+        m.changed(Snapshot { text: "x".repeat(MAX_UNDO_BYTES + 1), anchor: 0, caret: 0 }, false);
+        assert_eq!(m.undo.len(), 1, "the last change stays, however large");
     }
 
     #[test]
