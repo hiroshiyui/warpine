@@ -28,7 +28,10 @@
  *   Shift+Tab (back into the dialog, its button) and Space: the dialog
  *   procedure gets WM_COMMAND(ID_PRESS);
  *   drags the dialog's title bar 30 pels right and 20 down (screen
- *   222, 357 to 252, 377): it moves within the client;
+ *   222, 357 to 252, 377): it moves within the client; after the
+ *   release the dialog procedure posts itself WM_SYSCOMMAND(SC_MOVE), a
+ *   keyboard move: Right, Right, Up and Enter move it two steps right
+ *   and one up (8 pels a step), and the focus returns to its button;
  *   closes the window with Alt+F4.
  *
  * Checked before the input: WinWindowFromPoint finds the pad from the
@@ -113,9 +116,23 @@ static MRESULT EXPENTRY PadProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
     return WinDefWindowProc( hwnd, msg, mp1, mp2 );
 }
 
+/* Where the title bar drag left the dialog. */
+static int  n_title_ups;
+static LONG drag_x = -1, drag_y = -1;
+
 static MRESULT EXPENTRY InnerDlgProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
 {
     switch( msg ) {
+    case WM_BUTTON1UP:
+        /* The second release ends the drag: then a keyboard move. */
+        if( ++n_title_ups == 2 ) {
+            SWP swp;
+            WinQueryWindowPos( hwnd, &swp );
+            drag_x = swp.x;
+            drag_y = swp.y;
+            WinPostMsg( hwnd, WM_SYSCOMMAND, MPFROMSHORT( SC_MOVE ), MPFROM2SHORT( CMDSRC_OTHER, FALSE ) );
+        }
+        break;
     case WM_COMMAND:
         /* Not WinDefDlgProc: that would dismiss (hide) the dialog. */
         if( SHORT1FROMMP( mp1 ) == ID_PRESS ) pressed++;
@@ -148,11 +165,14 @@ static void final_checks( void )
            WinQueryFocus( HWND_DESKTOP ) == WinWindowFromID( dlg, ID_PRESS ), TRUE );
     check( "the frame is still the active window", WinQueryActiveWindow( HWND_DESKTOP ) == frame, TRUE );
     {
-        /* Dragged by its title bar 30 pels right and 20 down. */
+        /* Dragged by its title bar 30 pels right and 20 down, then moved
+         * with the keyboard two steps right and one up. */
         SWP swp;
         WinQueryWindowPos( dlg, &swp );
-        check( "the title bar moved the dialog: x", swp.x, 50 );
-        check( "... and y", swp.y, 0 );
+        check( "the title bar moved the dialog: x", drag_x, 50 );
+        check( "... and y", drag_y, 0 );
+        check( "the keyboard moved it on: x", swp.x, 50 + 2 * 8 );
+        check( "... and y", swp.y, 8 );
     }
 }
 

@@ -706,6 +706,9 @@ pub struct WindowManager {
     /// An embedded dialog moved by its title bar (ADR-0069 addendum): the
     /// dialog and where in it the pointer took hold.
     pub dialog_drag: Option<(u32, i32, i32)>,
+    /// An embedded dialog moved with the keyboard (`SC_MOVE`): the dialog,
+    /// where it was (Esc puts it back) and the window that had the focus.
+    pub dialog_key_move: Option<(u32, (i32, i32), u32)>,
     /// Where the pointer last was over `pressed_control` while it is held,
     /// relative to the control's bottom-left corner: the drag scroll timer
     /// (`WM_TIMER(TID_SCROLL)`) replays it while the pointer rests outside.
@@ -955,6 +958,7 @@ impl WindowManager {
             focus_hwnd: 0,
             pressed_control: 0,
             dialog_drag: None,
+            dialog_key_move: None,
             drag_pointer: (0, 0),
             cursor_rate_ms: super::constants::CARET_BLINK_MS as u32,
             first_scroll_rate_ms: super::constants::DRAG_SCROLL_MS as u32,

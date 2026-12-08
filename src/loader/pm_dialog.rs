@@ -223,19 +223,9 @@ impl Loader {
                 true
             }
             WM_MOUSEMOVE => {
-                let Some((h, ax, ay)) = wm.dialog_drag.filter(|d| d.0 == hwnd) else { return false };
-                let (parent, x, y, cx, cy) = match wm.get_window(h) {
-                    Some(w) => (w.parent, w.x, w.y, w.cx, w.cy),
-                    None => return false,
-                };
-                // Kept inside the parent, its title bar reachable.
-                let (pcx, pcy) = wm.get_window(parent).map_or((cx, cy), |p| (p.cx, p.cy));
-                let nx = (x + px - ax).clamp(-(cx - CHROME_TITLE_H).max(0), (pcx - CHROME_TITLE_H).max(0));
-                let ny = (y + py - ay).clamp(-(cy - CHROME_TITLE_H).max(0), (pcy - cy).max(0));
-                if (nx, ny) != (x, y) {
-                    drop(wm);
-                    self.set_window_pos(hwnd, 0, nx, ny, 0, 0, SWP_MOVE);
-                }
+                let Some((_, ax, ay)) = wm.dialog_drag.filter(|d| d.0 == hwnd) else { return false };
+                drop(wm);
+                self.move_embedded_dialog(hwnd, (px - ax, py - ay));
                 true
             }
             _ => {
@@ -248,6 +238,73 @@ impl Loader {
                 true
             }
         }
+    }
+
+    /// Move embedded dialog `hwnd` by `(dx, dy)` within its parent, kept
+    /// inside it so that its title bar stays in reach (Warpine's own).
+    fn move_embedded_dialog(&self, hwnd: u32, (dx, dy): (i32, i32)) {
+        let (nx, ny, x, y) = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let Some(w) = wm.get_window(hwnd) else { return };
+            let (x, y, cx, cy) = (w.x, w.y, w.cx, w.cy);
+            let (pcx, pcy) = wm.get_window(w.parent).map_or((cx, cy), |p| (p.cx, p.cy));
+            ((x + dx).clamp(-(cx - CHROME_TITLE_H).max(0), (pcx - CHROME_TITLE_H).max(0)),
+             (y + dy).clamp(-(cy - CHROME_TITLE_H).max(0), (pcy - cy).max(0)), x, y)
+        };
+        if (nx, ny) != (x, y) {
+            self.set_window_pos(hwnd, 0, nx, ny, 0, 0, SWP_MOVE);
+        }
+    }
+
+    /// `SC_MOVE` on embedded dialog `hwnd` with a title bar: a keyboard
+    /// move, as a frame's (ADR-0069 addendum). The dialog takes the focus;
+    /// the arrows move it `FRAME_TRACK_STEP` pels, Enter keeps it there,
+    /// Esc puts it back, and the focus returns. Whether it started.
+    fn embedded_key_move_start(&self, hwnd: u32) -> bool {
+        let start = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            // A move whose dialog went away no longer counts.
+            wm.is_embedded_dialog(hwnd) && wm.dialog_key_move.is_none_or(|m| !wm.is_window(m.0))
+                && wm.get_window(hwnd).is_some_and(|w| w.frame_flags & FCF_TITLEBAR != 0)
+        };
+        if !start { return false; }
+        let at = self.shared.window_mgr.lock_or_recover().get_window(hwnd).map_or((0, 0), |w| (w.x, w.y));
+        let before = self.set_focus_window(hwnd);
+        self.shared.window_mgr.lock_or_recover().dialog_key_move = Some((hwnd, at, before));
+        true
+    }
+
+    /// A key during embedded dialog `hwnd`'s keyboard move: whether the
+    /// move took it (every key does while it runs; its release too).
+    fn embedded_key_move_char(&self, hwnd: u32, mp1: u32, mp2: u32) -> bool {
+        use super::track::{TrackKey, FRAME_TRACK_STEP};
+        let Some((_, (x0, y0), before)) = self.shared.window_mgr.lock_or_recover().dialog_key_move.filter(|m| m.0 == hwnd)
+        else { return false };
+        if mp1 & KC_KEYUP != 0 || mp1 & KC_VIRTUALKEY == 0 { return true; }
+        let key = match mp2 >> WM_CHAR_VKEY_SHIFT {
+            VK_LEFT => TrackKey::Left,
+            VK_RIGHT => TrackKey::Right,
+            VK_UP => TrackKey::Up,
+            VK_DOWN => TrackKey::Down,
+            VK_ENTER | VK_NEWLINE => TrackKey::Enter,
+            VK_ESC => TrackKey::Esc,
+            _ => return true,
+        };
+        let s = FRAME_TRACK_STEP;
+        match key {
+            TrackKey::Left => self.move_embedded_dialog(hwnd, (-s, 0)),
+            TrackKey::Right => self.move_embedded_dialog(hwnd, (s, 0)),
+            TrackKey::Up => self.move_embedded_dialog(hwnd, (0, s)),
+            TrackKey::Down => self.move_embedded_dialog(hwnd, (0, -s)),
+            TrackKey::Enter | TrackKey::Esc => {
+                if key == TrackKey::Esc {
+                    self.set_window_pos(hwnd, 0, x0, y0, 0, 0, SWP_MOVE);
+                }
+                self.shared.window_mgr.lock_or_recover().dialog_key_move = None;
+                self.set_focus_window(before);
+            }
+        }
+        true
     }
 
     /// The chrome of embedded dialog `hwnd` (ADR-0069), drawn inside its
@@ -540,6 +597,8 @@ impl Loader {
             // FALSE: the focus chosen when the dialog was created stays.
             WM_INITDLG => ApiResult::Normal(0),
             WM_PAINT => self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0),
+            // A keyboard move of an embedded dialog takes the keys first.
+            WM_CHAR if self.embedded_key_move_char(hwnd, mp1, mp2) => ApiResult::Normal(1),
             WM_CHAR => self.dialog_char_result(hwnd, mp1, mp2),
             // An embedded dialog's title bar moves it (ADR-0069 addendum).
             WM_BUTTON1DOWN | WM_MOUSEMOVE | WM_BUTTON1UP if self.embedded_title_drag(hwnd, msg, mp1) => ApiResult::Normal(1),
@@ -555,6 +614,9 @@ impl Loader {
                 }
                 ApiResult::Normal(0)
             }
+            // An embedded dialog moves with the keyboard (ADR-0069
+            // addendum); a dialog of its own is a frame (below).
+            WM_SYSCOMMAND if mp1 & 0xFFFF == SC_MOVE && self.embedded_key_move_start(hwnd) => ApiResult::Normal(0),
             // F10 or a lone Alt: keyboard menu mode on the dialog's menu
             // bar, if it has one (pm_menubar.rs).
             WM_SYSCOMMAND if mp1 & 0xFFFF == SC_APPMENU => {
@@ -1291,8 +1353,31 @@ pub(super) mod tests {
         loader.def_dlg_proc(dlg, WM_MOUSEMOVE, pt(900, 115), 0);
         assert_eq!(pos().0, 300 - CHROME_TITLE_H);
         loader.def_dlg_proc(dlg, WM_BUTTON1UP, pt(20, 115), 0);
-        let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!((wm.capture_hwnd, wm.dialog_drag), (0, None), "let go");
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            assert_eq!((wm.capture_hwnd, wm.dialog_drag), (0, None), "let go");
+        }
+        // SC_MOVE: a keyboard move. The dialog takes the focus; the arrows
+        // move it a step, Esc puts it back, Enter keeps where it is.
+        use super::super::track::FRAME_TRACK_STEP as STEP;
+        loader.shared.window_mgr.lock_or_recover().focus_hwnd = client;
+        loader.set_window_pos(dlg, 0, 50, 30, 0, 0, SWP_MOVE);
+        let key = |vk: u32| loader.def_dlg_proc(dlg, WM_CHAR, KC_VIRTUALKEY, vk << WM_CHAR_VKEY_SHIFT);
+        loader.def_dlg_proc(dlg, WM_SYSCOMMAND, SC_MOVE, 0);
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, dlg);
+        assert!(matches!(key(VK_RIGHT), ApiResult::Normal(1)));
+        key(VK_UP);
+        assert_eq!(pos(), (50 + STEP, 30 + STEP));
+        key(VK_ESC);
+        assert_eq!(pos(), (50, 30), "Esc: back where it was");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().focus_hwnd, client, "the focus returns");
+        loader.def_dlg_proc(dlg, WM_SYSCOMMAND, SC_MOVE, 0);
+        key(VK_LEFT);
+        key(VK_DOWN);
+        key(VK_ENTER);
+        assert_eq!(pos(), (50 - STEP, 30 - STEP), "Enter: kept");
+        assert!(!matches!(key(VK_LEFT), ApiResult::Normal(1)) || pos() == (50 - STEP, 30 - STEP), "over");
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().dialog_key_move, None);
     }
 
     #[test]
