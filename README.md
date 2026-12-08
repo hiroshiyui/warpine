@@ -109,7 +109,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3118 unit tests and 338 integration tests (these need /dev/kvm)
+cargo test                                  # 3119 unit tests and 338 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -159,6 +159,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 
 **Other sources**
 - [Open Watcom](https://github.com/open-watcom/open-watcom-v2) — its OS/2 headers and import libraries give the ordinal table ([`doc/os2_ordinals.md`](doc/os2_ordinals.md)); its compiler builds the test programs; its IPF compiler's [`wipfc` sources](https://github.com/open-watcom/open-watcom-v2/tree/master/bld/wipfc/cpp) and output give the INF / HLP layouts (ADR-0132, ADR-0146).
+- IBM's OS/2 2.0 Toolkit headers as kept by [OS2World/DEV-SAMPLES-IBM_OS2_2-0_Toolkit](https://github.com/OS2World/DEV-SAMPLES-IBM_OS2_2-0_Toolkit) — [`SOM.H`](https://github.com/OS2World/DEV-SAMPLES-IBM_OS2_2-0_Toolkit/blob/eefd859f3f9a73c27387641ffb1e47c3dbd3970f/C/OS2H/SOM.H) and `SOMTYPES.H` give `somConstructClass`'s arguments and purpose (ADR-0070 addendum); only the headers are read.
 - [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](doc/adr/0070-som-ordinals-from-osfree.md)); nothing else of it is used.
 - IBM's rxSock documentation, `RXSOCK.DOC` (1.0, in the [archive EDM/2 links](https://www.edm2.com/index.php/RxSock)) — REXX sockets (ADR-0153); only the documentation is read.
 - IBM's [*OS/2 Procedures Language 2/REXX* reference](https://www.os2.kr/komh/os2books/rexx/index.html) (os2.kr) — REXXUTIL's screen, keyboard, EA, INI and Workplace Shell functions (ADR-0084 addenda).

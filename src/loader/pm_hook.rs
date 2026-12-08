@@ -349,6 +349,9 @@ pub(crate) enum ChainThen {
     StartProcess,
     /// `somFree` called the object's `somUninit` (`som.rs`): free it.
     SomFree { obj: u32 },
+    /// `somConstructClass` called the class init routine for class data
+    /// structure `cds` (`som.rs`): it is no longer being built.
+    SomConstructed { cds: u32 },
     /// A root method applied (`som_dispatch.rs`): its result word to `at`
     /// (0: none), TRUE returned.
     SomStoreLast { at: u32 },
@@ -527,6 +530,7 @@ impl Loader {
             ChainThen::Drag => self.drag_chain_done(chain.last),
             ChainThen::LoadModule { hmod, phmod } => ChainEnd::Return(self.dll_inits_done(hmod, phmod, chain)),
             ChainThen::SomFree { obj } => ChainEnd::Return(self.som_free_done(obj)),
+            ChainThen::SomConstructed { cds } => ChainEnd::Return(self.som_constructed(cds)),
             ChainThen::SomStoreLast { at } => ChainEnd::Return(self.som_store_last(at, chain.last)),
             ChainThen::SomReturnScratch { at } => ChainEnd::Return(self.som_return_scratch(at)),
             ChainThen::SomWalkDone { ctrl, obj, result } => ChainEnd::Return(self.som_walk_done(ctrl, obj, result)),

@@ -1541,9 +1541,7 @@ const STUB_ORDINALS: &[u32] = &[
     285,  // DosFSCtl
     317,  // DosDebug
     415,  // DosShutdown
-    // SOM entries no source describes (metrics), and somConstructClass
-    // until classes are built from IBM's static class data (ADR-0072).
-    SOM_BASE + 28,  // somConstructClass
+    // SOM entries no source describes (metrics).
     SOM_BASE + 38,  // somSaveMetrics
     SOM_BASE + 46,  // somWriteMetrics
     // The REXX macro space is not there (ADR-0085).

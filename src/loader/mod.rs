@@ -490,6 +490,9 @@ pub struct SharedState {
     pub drag_channel: pm_drag::DragChannel,
     /// The SOM runtime (`som.rs`; its lock is taken alone or before `mem_mgr`).
     pub som: Mutex<som::SomRuntime>,
+    /// Signalled when `somConstructClass` finishes building a class
+    /// (`som.rs`; waited on with the `som` lock).
+    pub som_constructed: std::sync::Condvar,
     /// The REXX API's registrations, queues and running programs
     /// (`rexxapi.rs`; its lock is taken alone).
     pub rexx_api: Mutex<rexxapi::RexxApi>,
@@ -765,6 +768,7 @@ impl Loader {
             infoseg_refresher: AtomicBool::new(false),
             drag_channel: Default::default(),
             som: Default::default(),
+            som_constructed: Default::default(),
             rexx_api: Default::default(),
             exit_requested: AtomicBool::new(false),
             verify: AtomicBool::new(false),
@@ -903,6 +907,7 @@ impl Loader {
             infoseg_refresher: AtomicBool::new(false),
             drag_channel: Default::default(),
             som: Default::default(),
+            som_constructed: Default::default(),
             rexx_api: Default::default(),
             exit_requested: AtomicBool::new(false),
             verify: AtomicBool::new(false),

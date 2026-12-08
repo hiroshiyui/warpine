@@ -465,7 +465,8 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **SOM ordinals** (ADR-0070):
   - osFree's numbers for ordinals 1–47 being IBM's, data at 1–19;
   - every version accepted by `<Class>NewClass`;
-  - `somConstructClass`, `somSaveMetrics`, `somWriteMetrics` doing nothing.
+  - `somSaveMetrics`, `somWriteMetrics` doing nothing;
+  - `somConstructClass` (IBM's OS/2 2.0 Toolkit `SOM.H` gives its arguments and purpose): another thread asking for a class being built waits at most 30 s, then builds it itself; the building thread asking again returns at once.
 - **SOM sequences and affinity groups** (ADR-0072 addendum, 2026-11-24): the ordinals 3338, 3339 and 3409; the sequences' buffers coming from `SOMMalloc` with `_maximum` equal to `_length`, and an empty sequence with a NULL buffer; `_get_somInstanceDataOffsets` in the order the kernel lays out the parts (`SOMObject` first, the class itself last); the first element of `somGetRelatedClasses` when the class that loaded the module is unknown (the oldest of the group).
 - **The folder menu bar** (ADR-0129 addendum, 2026-12-04): the `MENUBAR_*` values; `MENUBAR_DEFAULT` and the default being off; the pull-downs' items; the Selected items' `0x5000` offset and the bar items' ids from `0x4F00`.
 - **The File pages and Template** (ADR-0144 addendum, 2026-12-04): the pages' layouts and what goes on which page; the subject's 40-character limit; dates as `YYYY-MM-DD HH:MM:SS`; `.COMMENTS` written as a one-entry `EAT_MVMT`.

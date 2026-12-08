@@ -328,7 +328,7 @@ fn test_som_imports_by_ibm_ordinal() {
     let (out, code) = run_sample("samples/som_ordinal_test/somord.exe", 15);
     let checks: Vec<&str> = out.lines()
         .filter(|l| l.starts_with("som_ordinal_test: ") && !l.starts_with("som_ordinal_test: done")).collect();
-    assert!(checks.len() >= 26, "every check reported:\n{out}");
+    assert!(checks.len() >= 30, "every check reported:\n{out}");
     let failed: Vec<&&str> = checks.iter().filter(|l| !l.ends_with(": ok")).collect();
     assert!(failed.is_empty(), "failed checks: {failed:#?}");
     assert!(out.contains(&format!("som_ordinal_test: done {n}/{n}", n = checks.len())), "{out}");

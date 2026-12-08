@@ -52,6 +52,13 @@ SOMEXTERN unsigned long   SOMLINK somTotalRegIds( void );
 SOMEXTERN void            SOMLINK somSetExpectedIds( unsigned long n );
 SOMEXTERN void            SOMLINK somBeginPersistentIds( void );
 SOMEXTERN void            SOMLINK somEndPersistentIds( void );
+/* IBM's OS/2 2.0 Toolkit SOM.H: the class data structure begins with the
+ * class object; the init routine takes the parent class and the
+ * metaclass; somConstructClass makes building a class atomic. */
+typedef struct { SOMClass *classObject; } somClassDataStructure;
+typedef void SOMLINK somTD_classInitRoutine( SOMClass *, SOMClass * );
+SOMEXTERN void SOMLINK somConstructClass( somTD_classInitRoutine *classInitRoutine, SOMClass *parentClass,
+                                          SOMClass *metaClass, somClassDataStructure *cds );
 SOMEXTERN void            SOMLINK somPrefixLevel( long level );
 SOMEXTERN long            SOMLINK somLPrintf( long level, char *fmt, ... );
 SOMEXTERN long            SOMLINK somVprintf( char *fmt, va_list ap );
@@ -104,6 +111,19 @@ static void write_stdout( const char *s )
 {
     ULONG written;
     DosWrite( 1, (PVOID)s, strlen( s ), &written );
+}
+
+/* somConstructClass's class init routine: counts its calls and builds
+ * the "class" (here the parent itself) into the class data structure. */
+static somClassDataStructure built_cds;
+static int    init_calls;
+static SOMClass *init_parent, *init_meta;
+static void SOMLINK class_init( SOMClass *parent, SOMClass *meta )
+{
+    init_calls++;
+    init_parent = parent;
+    init_meta = meta;
+    built_cds.classObject = parent;
 }
 
 static void check( const char *what, long got, long want )
@@ -248,6 +268,16 @@ int main( void )
     check( "somVprintf's count", vprint( "%d-%s", 42, "x" ), 4 );
     caught_is( "somVprintf's text", "42-x" );
     somSetOutChar( 0 );
+
+    /* somConstructClass runs the init routine once per class. */
+    somConstructClass( class_init, (SOMClass *)SOMObjectClassData.classObject,
+                       (SOMClass *)SOMClassClassData.classObject, &built_cds );
+    check( "somConstructClass called the init routine", init_calls, 1 );
+    check( "... with the parent class", init_parent == (SOMClass *)SOMObjectClassData.classObject, 1 );
+    check( "... and the metaclass", init_meta == (SOMClass *)SOMClassClassData.classObject, 1 );
+    somConstructClass( class_init, (SOMClass *)SOMObjectClassData.classObject,
+                       (SOMClass *)SOMClassClassData.classObject, &built_cds );
+    check( "a built class is not built again", init_calls, 1 );
 
     append_str( append_long( append_str( append_long( append_str( line, "som_ordinal_test: done " ),
                 n_passed ), "/" ), n_checks ), "\r\n" );

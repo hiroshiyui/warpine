@@ -64,10 +64,15 @@
 //! `somParentMtabStruct` left 0, the resolution rule of multiple
 //! inheritance, the derived metaclass's name, what `somPrintSelf`,
 //! `somDumpSelf` and a kept `somAssert` print, the indentation of
-//! `somPrefixLevel`, `somCheckArgs`'s levels, and `somConstructClass`,
-//! `somSaveMetrics` and `somWriteMetrics`, which do nothing.
+//! `somPrefixLevel`, `somCheckArgs`'s levels, `somConstructClass`'s wait
+//! for another thread (30 s at most), and `somSaveMetrics` and
+//! `somWriteMetrics`, which do nothing.
 
 use std::collections::{HashMap, HashSet};
+
+/// How long `somConstructClass` waits for another thread building the same
+/// class before building it itself (Warpine's own).
+const CONSTRUCT_WAIT: std::time::Duration = std::time::Duration::from_secs(30);
 
 use super::constants::{MAGIC_API_BASE, SOM_BASE, STDOUT_HANDLE};
 use super::pm_hook::{CallChain, CallStep, ChainThen};
@@ -600,6 +605,9 @@ pub struct SomRuntime {
     /// cannot be overridden; a descendant adding a method of the same
     /// name reintroduces it, with a token of its own.
     pub nonstatic: HashSet<u32>,
+    /// `somConstructClass`: the class data structures whose class is being
+    /// built, by the thread building it.
+    pub constructing: HashMap<u32, u32>,
     /// `_set_somInterfaceRepository`'s object (ADR-0145); 0 for none.
     pub interface_repository: u32,
     /// The `Repository` the kernel made for itself to read `dllname`
@@ -2545,6 +2553,51 @@ impl Loader {
 
     /// A SOM function or root-class method by module ordinal `ord`, with
     /// its arguments `a` (the receiver first for methods).
+    /// `somConstructClass(classInitRoutine, parentClass, metaClass, cds)`
+    /// (IBM's OS/2 2.0 Toolkit `SOM.H`: "used to make class object creation
+    /// an atomic operation, this is called by the generated <class
+    /// name>NewClass routine"; `somTD_classInitRoutine` takes the parent
+    /// class and the metaclass; `somClassDataStructure` begins with
+    /// `classObject`). A class whose `cds->classObject` is set is built:
+    /// nothing happens. Otherwise the routine is called with `parentClass`
+    /// and `metaClass` on the calling thread; another thread asking for the
+    /// same class meanwhile waits until it is done (at most
+    /// `CONSTRUCT_WAIT`), then finds it built. The building thread asking
+    /// again (from inside the routine) returns at once.
+    fn som_construct_class(&self, vcpu: u32, [init, parent, meta, cds]: [u32; 4]) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        if init == 0 || cds == 0 { return ApiResult::Normal(0); }
+        let built = |l: &Self| l.guest_read::<u32>(cds).unwrap_or(0) != 0;
+        let deadline = std::time::Instant::now() + CONSTRUCT_WAIT;
+        let mut som = self.shared.som.lock_or_recover();
+        loop {
+            if built(self) { return ApiResult::Normal(0); }
+            match som.constructing.get(&cds) {
+                None => break,
+                Some(&t) if t == vcpu => return ApiResult::Normal(0),
+                Some(_) => {
+                    let left = deadline.saturating_duration_since(std::time::Instant::now());
+                    if left.is_zero() { break; }
+                    som = self.shared.som_constructed.wait_timeout(som, left)
+                        .unwrap_or_else(|e| e.into_inner()).0;
+                }
+            }
+        }
+        som.constructing.insert(cds, vcpu);
+        drop(som);
+        let step = CallStep::hook(init, vec![parent, meta], false);
+        self.start_chain(CallChain::new(vcpu, vec![step], false, ChainThen::SomConstructed { cds }))
+    }
+
+    /// The class init routine `somConstructClass` called for `cds` returned:
+    /// the class is no longer being built, and the threads waiting for it go
+    /// on.
+    pub(crate) fn som_constructed(&self, cds: u32) -> u32 {
+        self.shared.som.lock_or_recover().constructing.remove(&cds);
+        self.shared.som_constructed.notify_all();
+        0
+    }
+
     pub(crate) fn som_call(&self, vcpu: u32, ord: u32, a: &[u32; 10]) -> ApiResult {
         self.som_init();
         let ok = ApiResult::Normal;
@@ -2748,9 +2801,9 @@ impl Loader {
                     None => self.som_call(vcpu, 3213, &[a[0], a[1], 0, 0, 0, 0, 0, 0, 0, 0]),
                 }
             }
-            // Entries no source describes (metrics), and somConstructClass,
-            // left to the class-building stage: accepted, no effect.
-            SOM_SAVE_METRICS | SOM_WRITE_METRICS | SOM_CONSTRUCT_CLASS => {
+            SOM_CONSTRUCT_CLASS => self.som_construct_class(vcpu, [a[0], a[1], a[2], a[3]]),
+            // Entries no source describes (metrics): accepted, no effect.
+            SOM_SAVE_METRICS | SOM_WRITE_METRICS => {
                 log::debug!("SOM: undocumented entry {ord} accepted, no effect");
                 ok(0)
             }
@@ -4214,8 +4267,45 @@ mod tests {
         assert_eq!(ok(call(&l, SOM_PARENT_RESOLVE, &[obj_pm, init])), thunk(SOM_METHOD_ERROR), "SOMObject has none");
     }
 
+    /// `somConstructClass` (IBM's OS/2 2.0 Toolkit `SOM.H`) calls the class
+    /// init routine with the parent and metaclass once: not when the class
+    /// data structure holds a class, not again while it is being built by
+    /// the same thread; another thread waits until it is built.
+    #[test]
+    fn som_construct_class_runs_the_init_routine_once() {
+        use super::super::pm_hook::{CallStep, ChainThen};
+        let l = Loader::new_mock();
+        let cds = l.shared.mem_mgr.lock_or_recover().alloc(4).unwrap();
+        l.guest_write::<u32>(cds, 0).unwrap();
+        let (init, parent, meta) = (0x0061_0000, 0x1111, 0x2222);
+        let ApiResult::CallChain(c) = call(&l, SOM_CONSTRUCT_CLASS, &[init, parent, meta, cds]) else { panic!("a call") };
+        let Some(CallStep::Guest { proc_addr, args, .. }) = c.steps.front() else { panic!("the init routine") };
+        assert_eq!((*proc_addr, args.as_slice()), (init, &[parent, meta][..]));
+        assert!(matches!(c.then, ChainThen::SomConstructed { cds: d } if d == cds));
+        // Asked again on the same thread meanwhile (from the routine): done.
+        assert!(matches!(call(&l, SOM_CONSTRUCT_CLASS, &[init, parent, meta, cds]), ApiResult::Normal(0)));
+        // Another thread waits until the routine has returned and built it.
+        let waiter = std::thread::scope(|s| {
+            let h = s.spawn(|| {
+                let mut a = [0u32; 10];
+                a[..4].copy_from_slice(&[init, parent, meta, cds]);
+                l.som_call(7, SOM_CONSTRUCT_CLASS, &a)
+            });
+            std::thread::sleep(std::time::Duration::from_millis(50));
+            l.guest_write::<u32>(cds, 0x3333).unwrap();
+            l.som_constructed(cds);
+            h.join().unwrap()
+        });
+        assert!(matches!(waiter, ApiResult::Normal(0)), "the class built: no second call");
+        assert!(l.shared.som.lock_or_recover().constructing.is_empty());
+        // Built: nothing to do; no routine or no structure: nothing either.
+        assert!(matches!(call(&l, SOM_CONSTRUCT_CLASS, &[init, parent, meta, cds]), ApiResult::Normal(0)));
+        assert!(matches!(call(&l, SOM_CONSTRUCT_CLASS, &[0, parent, meta, cds]), ApiResult::Normal(0)));
+    }
+
     /// The id registry: `somCheckId`, `somRegisterId`, `somUniqueKey`,
-    /// `somTotalRegIds`; the hints, the metrics and somConstructClass do nothing.
+    /// `somTotalRegIds`; the hints and the metrics do nothing
+    /// (`somConstructClass` without a class data structure neither).
     #[test]
     fn ids_are_registered_and_counted() {
         let l = Loader::new_mock();

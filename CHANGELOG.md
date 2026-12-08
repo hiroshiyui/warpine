@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`somConstructClass`** (SOM, ADR-0070 addendum): no longer a stub. As IBM's OS/2 2.0 Toolkit `SOM.H` declares it, a generated `<Class>NewClass` calls it to build its class atomically: it calls the class init routine with the parent class and the metaclass unless the class data structure already holds the class, and another thread asking meanwhile waits until it is built. `som_ordinal_test` (42 checks).
 - **Minimized titles on two lines** (PMWIN): a minimized frame's title wraps onto a second line under its icon at a word, the rest shortened to the icon's width; the icon is 96 × 73 pels. `pm_minmax_test`'s golden picture is regenerated.
 - **An embedded dialog moves by its title bar** (PMWIN, ADR-0069 addendum): `WinDefDlgProc` lets button 1 on an embedded dialog's title bar drag the dialog within the window it lies in, the pointer captured until the release. `pm_embdlg_test` (16 checks).
 - **Container rows follow the font** (PMCTLS): a container whose `PP_FONTNAMESIZE` is larger than the system font has rows, and title and column-title bands, as high as its line, in every view but the icon view's labels (the PM Guide: "all the controls that display text strings use the font set by `PP_FONTNAMESIZE`"). `pm_container_test` (48 checks).

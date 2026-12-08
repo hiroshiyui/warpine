@@ -20,6 +20,7 @@ import SOMObjectNewClass       SOM.22
 import somBeginPersistentIds   SOM.24
 import somCheckId              SOM.26
 import somCompareIds           SOM.27
+import somConstructClass       SOM.28
 import somEndPersistentIds     SOM.29
 import somEnvironmentNew       SOM.30
 import somIdFromString         SOM.31
