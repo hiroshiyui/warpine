@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.30] - 2026-12-08
+
 ### Security
 
 - **A drive's files are reached beneath its root** (ADR-0009 addendum): opening a file, listing a folder, copying, renaming, deleting and making folders checked a host path and then used it by name, so a symbolic link the host user put in place of a folder between the two could lead out of the drive. Each now walks from a descriptor of the drive's root with `openat2(RESOLVE_BENEATH)` and the `*at` calls (`vfs_beneath.rs`): the kernel refuses a walk out of the drive, and the last name of a delete or rename is never followed. A file's status, permissions, times and extended attributes are read and changed through a descriptor opened beneath the root too (`RootDir::node`, reached as `/proc/self/fd/<n>`), and so are the case-insensitive lookup and the path check itself (`RootDir::canonical`); without `openat2` a walk that follows no link stands in, chosen once per drive (code review 2026-12-08).
