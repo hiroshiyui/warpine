@@ -19,8 +19,12 @@
  * "host_notify_test nowhere", with WARPINE_NOTIFICATIONS=host and no
  * session bus: ERROR_GEN_FAILURE (shown nowhere, ADR-0171 step 3).
  *
- * "host_notify_test one", on a real desktop (ci/check_desktop.sh): one
- * notification, shown. */
+ * "host_notify_test one", on a real desktop (ci/check_desktop.sh): a
+ * notification, one with an icon (utilities-terminal) and one with two
+ * actions, Open and Later; it then waits up to 30 s for the person at the
+ * desktop to choose one or close it, and prints what came back
+ * ("host_notify_test: event: ...", or "no event"): not a check, as the
+ * script cannot click. */
 #define INCL_DOS
 #define INCL_WIN
 #include <os2.h>
@@ -79,6 +83,43 @@ static void action_checks( HAB hab )
     WinDestroyWindow( hwnd );
 }
 
+/* On a real desktop: a notification with actions, and what the person
+ * at it does with it, printed (ci/check_desktop.sh's summary keeps it). */
+#define DESKTOP_WAIT_MS 30000
+static void desktop_actions( HAB hab )
+{
+    static const char *labels[] = { "?", "Open", "Later" };
+    static const char *reasons[] = { "?", "expired", "dismissed", "closed by the program", "other" };
+    HWND  hwnd;
+    QMSG  qmsg;
+    ULONG i;
+    APIRET rc;
+    WinRegisterClass( hab, "NoteEvents", note_proc, 0, 0 );
+    hwnd = WinCreateWindow( HWND_OBJECT, "NoteEvents", "", 0, 0, 0, 0, 0, NULLHANDLE, HWND_TOP, 0, NULL, NULL );
+    rc = WrpShowHostNotificationEx( "Warpine", "Choose Open or Later (ci/check_desktop.sh waits 30 s)", NULLHANDLE,
+                                    "open\0Open\0later\0Later\0", hwnd, 55 );
+    printf( "host_notify_test: WrpShowHostNotificationEx gave %lu\n", rc );
+    check( "the host shows one with actions", rc == NO_ERROR );
+    fflush( stdout );
+    if( rc == NO_ERROR ) {
+        WinStartTimer( hab, hwnd, 1, DESKTOP_WAIT_MS );
+        while( events < 2 && WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
+        WinStopTimer( hab, hwnd, 1 );
+        if( events == 0 ) printf( "host_notify_test: event: none in 30 s\n" );
+        for( i = 0; i < events; i++ ) {
+            if( ev_kind[i] == WRPNOTE_ACTION )
+                printf( "host_notify_test: event: action %lu chosen (%s)\n", ev_value[i],
+                        labels[ ev_value[i] < 3 ? ev_value[i] : 0 ] );
+            else if( ev_kind[i] == WRPNOTE_CLOSED )
+                printf( "host_notify_test: event: closed, reason %lu (%s)\n", ev_value[i],
+                        reasons[ ev_value[i] < 5 ? ev_value[i] : 0 ] );
+            else
+                printf( "host_notify_test: event: kind %lu, value %lu\n", ev_kind[i], ev_value[i] );
+        }
+    }
+    WinDestroyWindow( hwnd );
+}
+
 static void check( const char *what, int ok )
 {
     total++;
@@ -107,6 +148,16 @@ int main( int argc, char **argv )
         rc = WrpShowHostNotification( "Warpine", "A notification from host_notify_test (ci/check_desktop.sh)" );
         printf( "host_notify_test: WrpShowHostNotification gave %lu\n", rc );
         check( "the host shows a notification", rc == NO_ERROR );
+        {
+            HPOINTER icon = WrpLoadIcon( "utilities-terminal", 32 );
+            rc = icon != NULLHANDLE
+               ? WrpShowHostNotificationIcon( "Warpine", "With an icon: a terminal (ci/check_desktop.sh)", icon )
+               : ERROR_FILE_NOT_FOUND;
+            printf( "host_notify_test: WrpShowHostNotificationIcon gave %lu\n", rc );
+            check( "the host shows one with an icon", rc == NO_ERROR );
+            if( icon != NULLHANDLE ) WinDestroyPointer( icon );
+        }
+        desktop_actions( hab );
     } else {
         /* "Grö\xE1e" in codepage 437: o-umlaut 0x94, sharp s 0xE1. */
         check( "a notification is shown",

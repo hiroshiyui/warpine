@@ -49,10 +49,14 @@ WPS="$OUT/wps"
 # pkg-local on a display of its own (WARPINE_DESKTOP=local: Wayland's or
 # X11's socket mounted in).
 #
-# host-notify (ADR-0171 step 3): host_notify_test, built by GCC, shows one
-# notification on the session's desktop through the desktop server
-# (WARPINE_NOTIFICATIONS=host, so a failure is a FAIL line, not a window
-# on Warpine's desktop); one notification appears per run.
+# host-notify (ADR-0171 step 3 and addendum): host_notify_test, built by
+# GCC, shows three notifications on the session's desktop through the
+# desktop server (WARPINE_NOTIFICATIONS=host, so a failure is a FAIL line,
+# not a window on Warpine's desktop): a plain one, one with an icon (a
+# terminal) and one with the actions Open and Later. Each run then waits
+# up to 30 s: choose an action (or close the notification) and the summary
+# shows what came back to the program ("event: ..."). Look at the icon and
+# the buttons too: the script cannot see them.
 PKG="$OUT/pkg"
 CHECKS=(
     "pm-window|samples/pm_bench/pm_bench.exe|5000 quit|pm_bench: done"
@@ -60,7 +64,7 @@ CHECKS=(
     "vio-window|samples/hello/hello.exe|3000 quit|SDL video driver"
     "vio-audio|samples/audio_test/audio_test.exe|10000 quit|SDL audio driver"
     "wps-shell|$WPS/wps_shell_test.exe||wps_shell_test: done 16/16"
-    "host-notify|$WPS/host_notify_test.exe|10000 quit|host_notify_test: done 4/4"
+    "host-notify|$WPS/host_notify_test.exe|45000 quit|host_notify_test: done 6/6"
     "pkg-audio|$PKG/AUDIO.WAP|15000 quit|pm_audio_test: done"
     "pkg-local|$PKG/LOCAL.WAP|5000 quit|pm_bench: done"
 )
@@ -235,6 +239,11 @@ for check in "${CHECKS[@]}"; do
         warns=$(logs "$name" "$mode" | grep -cE '\b(WARN|ERROR)\b')
         fails=$(grep -cE '\bFAIL' "$log")
         echo "  $mode: exit $(cat "$OUT/$name.$mode.rc"), marker ${got}x, $fails FAIL lines, drivers [$drivers], $warns warnings/errors" | tee -a "$SUMMARY.tmp"
+        # What the person at the desktop did with the notification's actions.
+        if [ "$name" = host-notify ]; then
+            { grep -E 'host_notify_test: event:' "$log" || echo "host_notify_test: event: (none printed)"; } \
+                | sed "s/^host_notify_test: /    $mode: /" | tee -a "$SUMMARY.tmp"
+        fi
     done
     o_drv=$(logs "$name" open | grep -oE '(video|audio) driver [a-z0-9_]+' | sort -u)
     c_drv=$(logs "$name" confined | grep -oE '(video|audio) driver [a-z0-9_]+' | sort -u)

@@ -3686,6 +3686,17 @@ fn notifications_reach_the_hosts_desktop() {
     assert!(kept.lock().unwrap().is_empty(), "the host was asked");
     let text = run(None, &nobody, Some("nowhere"), "host");
     assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 4/4"), "host:\n{text}");
+    // ci/check_desktop.sh's mode: a plain one, one with an icon, one with
+    // actions, and what came back (the fake host chooses the first, then
+    // closes it, dismissed).
+    let socket = build.path().join("bus-one");
+    let kept = fake_host_bus(&socket, &["body"]);
+    let text = run(None, &format!("unix:path={}", socket.display()), Some("one"), "host");
+    assert!(!text.contains("FAIL") && text.contains("host_notify_test: done 6/6"), "one:\n{text}");
+    assert!(text.contains("event: action 1 chosen (Open)") && text.contains("event: closed, reason 2 (dismissed)"), "one:\n{text}");
+    let kept = kept.lock().unwrap();
+    assert_eq!(kept.len(), 3, "one:\n{text}");
+    assert_eq!(kept[1].3, Some((32, 32, 32 * 32 * 4)), "the icon");
 }
 
 /// bus_test (ADR-0166, step 1): the system message bus from GCC and

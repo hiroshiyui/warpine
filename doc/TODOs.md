@@ -50,7 +50,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] The user's own choice, in a dialog as "Open as" offers it, of the program that opens a package's file (the package can choose with `QueryOpeners` / `OpenFileWith`, ADR-0167 addendum).
   - [ ] Notifications on the host (ADR-0171): the XDG portal when Warpine runs in a Flatpak.
   - [ ] Notifications' actions and closing for packages: `org.warpine.Shell`'s `Notify` has no actions and returns nothing; it needs a `Notify` with actions returning an id, and `ActionInvoked` / `Closed` signals to the caller only (`wrpsvc.idl`, an addendum first). Programs have them through `WrpShowHostNotificationEx`.
-  - [ ] Check the notifications' icon and actions on a real desktop (`ci/check_desktop.sh host-notify` shows one with neither).
 - [ ] **The icon library in use** (ADR-0164)
   - [ ] 24-, 48- and 64-pel renders when HiDPI (ADR-0159) needs them.
   - [ ] Menu and toolbar pictures, if Warpine's applications get toolbars.
