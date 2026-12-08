@@ -7375,24 +7375,43 @@ fn test_no_execute_memory() {
     assert_eq!(code, 0, "{out}");
 }
 
-/// threads_limit_test's `cap` mode with the session's limit above a
-/// process's own (ADR-0115, ADR-0131): a process gets 751 threads, thread 1
-/// and 750 more, each on its own paging block; the next DosCreateThread fails with
+/// threads_limit_test's `cap` mode (ADR-0115 2026-12-08 addendum): one
+/// process gets 1200 threads, thread 1 and 1199 more, past the old caps of
+/// the paging arena (751) and the PDPT area (1024), each on its own paging
+/// block, until the session's `THREADS=1200` stops it with
 /// ERROR_MAX_THRDS_REACHED (164); ended threads give their blocks back, so
-/// a second round gets as many.
+/// a second round gets as many. (A process's own cap, 4096 blocks, is
+/// checked by `paging.rs` and `session_threads.rs`: reaching it would take
+/// more host threads than the test's scope allows.)
 #[test]
-fn a_process_gets_751_threads() {
+fn a_process_gets_more_threads_than_the_old_caps() {
     const SAMPLE: &str = "samples/threads_limit_test/threads_limit_test.exe";
     if !kvm_available() || !sample_exists(SAMPLE) { return; }
     let run = tempfile::tempdir().unwrap();
-    let (out, code) = run_sample_args(SAMPLE, &["cap"], 120, &[
-        ("WARPINE_THREADS", "4095"),
+    let (out, code) = run_sample_args(SAMPLE, &["cap"], 240, &[
+        ("WARPINE_THREADS", "1200"),
         ("XDG_RUNTIME_DIR", run.path().to_str().unwrap()),
     ]);
+    // A kernel allowing fewer vCPUs a VM ends the round sooner, with the
+    // same code: then only the code is checked.
+    let max_vcpus = kvm_max_vcpus();
     assert_eq!(code, 0, "stdout:\n{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_eq!(out.matches("ok process cap rc=164").count(), 2, "{out}");
-    assert_eq!(out.matches("ok process cap: created threads=750").count(), 2, "{out}");
+    if max_vcpus.is_none_or(|m| m >= 1200) {
+        assert_eq!(out.matches("ok process cap: created threads=1199").count(), 2, "{out}");
+    }
+}
+
+/// `KVM_CAP_MAX_VCPUS` of this machine's KVM, if it can be asked.
+fn kvm_max_vcpus() -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    const KVM_CHECK_EXTENSION: libc::c_ulong = 0xAE03;
+    const KVM_CAP_MAX_VCPUS: libc::c_int = 66;
+    let kvm = std::fs::File::open("/dev/kvm").ok()?;
+    // SAFETY: KVM_CHECK_EXTENSION on an open /dev/kvm takes an integer.
+    let n = unsafe { libc::ioctl(kvm.as_raw_fd(), KVM_CHECK_EXTENSION, KVM_CAP_MAX_VCPUS) };
+    (n > 0).then_some(n as u32)
 }
 
 /// A process joining a session whose threads are all in use ends with

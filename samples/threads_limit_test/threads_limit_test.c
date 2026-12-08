@@ -18,11 +18,11 @@
  *   4. ends its threads, waits for the children and runs a child that ends
  *      with 7: the slots of ended threads and processes come back.
  *
- * Run as "threads_limit_test cap" with a limit above a process's own
- * (WARPINE_THREADS=4095), it creates threads until DosCreateThread fails,
- * twice, and writes "process cap: created <n> rc=<rc>" each time: Warpine
- * gives a process at most 751 threads (thread 1 and 750 more, ADR-0115, ADR-0131),
- * and the failure is ERROR_MAX_THRDS_REACHED (164).
+ * Run as "threads_limit_test cap", it creates threads until DosCreateThread
+ * fails, twice, and writes "process cap: created <n> rc=<rc>" each time:
+ * a process gets as many as the session's THREADS= allows, up to 4096
+ * with thread 1 (ADR-0115 2026-12-08 addendum; the integration test sets
+ * WARPINE_THREADS=1200), and the failure is ERROR_MAX_THRDS_REACHED (164).
  *
  * One "ok ..." or "FAIL ..." line per check; exit code 0 when all passed.
  *

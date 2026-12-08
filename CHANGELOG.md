@@ -128,6 +128,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- **A process can have 4096 threads** (ADR-0115 addendum): the cap was 751 (the paging arena) and could not pass 1024 (the PDPT area); 56 MB more paging blocks and a 16 MB PDPT area, both supervisor-only, now give a process as many threads as `THREADS=` allows. The memory comes from the top of the allocator, which keeps 120 MB of its 188 MB (`DYNAMIC_ALLOC_END` is `0x09800000`): a program allocating more than that now gets `ERROR_NOT_ENOUGH_MEMORY` sooner. `threads_limit_test cap` checks 1199 threads beside thread 1.
 - **An MLE measures each line once** (PMWIN): every message and paint of a word-wrapped MLE wrapped its whole text again, measuring a growing row for every character, and every paint measured every line to find the widest; a large text made typing and scrolling slow. Each line's rows and width are now kept by its text, font, tab stop and wrap width (at most 4 M characters, shared by the process), so only the lines an edit changes are measured again: re-wrapping 2000 paragraphs went from about 120 ms to under 1 ms in a release build.
 
 - **Minimized frames are icons on the desktop** (PMWIN): a minimized frame shows as its icon (or the system program icon) with its title below, 96 × 57 pels in the icon area, instead of a small title bar; hit-testing, the system menu and restoring are unchanged.

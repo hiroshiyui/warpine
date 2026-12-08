@@ -78,14 +78,14 @@ fn tlm_translate(offset: u32, len: usize) -> u32 {
 /// thread-local page is translated: `TLM_PAGE` stays writable, its backing
 /// page in the arena does not.
 pub fn protected(offset: u32, len: usize) -> bool {
-    use super::constants::{MAGIC_API_BASE, PDPT_AREA_BASE, SHARED_ARENA_BASE, STUB_AREA_SIZE, SYSTEM_AREA_BASE, TIB_BASE};
+    use super::constants::{MAGIC_API_BASE, PAGING_HIGH_BASE, SHARED_ARENA_BASE, STUB_AREA_SIZE, SYSTEM_AREA_BASE, TIB_BASE};
     use super::paging::{PAGING_ARENA_BASE, PAGING_ARENA_END, PAGING_EXTRA_END, PROCESS_TABLES};
     let start = u64::from(offset);
     let end = start + len.max(1) as u64;
     let overlaps = |lo: u32, hi: u32| start < u64::from(hi) && end > u64::from(lo);
     overlaps(SYSTEM_AREA_BASE, TIB_BASE) || overlaps(PAGING_ARENA_BASE, PAGING_ARENA_END)
         || overlaps(MAGIC_API_BASE as u32, MAGIC_API_BASE as u32 + STUB_AREA_SIZE)
-        || overlaps(PROCESS_TABLES, PAGING_EXTRA_END) || overlaps(PDPT_AREA_BASE, SHARED_ARENA_BASE)
+        || overlaps(PROCESS_TABLES, PAGING_EXTRA_END) || overlaps(PAGING_HIGH_BASE, SHARED_ARENA_BASE)
 }
 
 // ── GuestMemory ───────────────────────────────────────────────────────────────
@@ -802,9 +802,10 @@ mod tests {
 
     #[test]
     fn a_c_string_next_to_protected_memory_is_found() {
-        use super::super::constants::PDPT_AREA_BASE;
+        use super::super::constants::PAGING_HIGH_BASE;
         let loader = Loader::new_mock();
-        let at = PDPT_AREA_BASE - 6;
+        // The last bytes of the allocator, before the paging blocks.
+        let at = PAGING_HIGH_BASE - 6;
         loader.guest_write_bytes(at, b"hello\0").unwrap();
         assert_eq!(loader.guest_cstr(at, 1 << 20).as_deref(), Some(&b"hello"[..]));
         loader.guest_write_bytes(at, b"hellos").unwrap();

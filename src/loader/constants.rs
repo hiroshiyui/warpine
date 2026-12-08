@@ -18,11 +18,19 @@ pub const SHARED_ARENA_BASE: u32 = 0x0E00_0000;
 pub const SHARED_ARENA_SIZE: u32 = 0x0200_0000; // 32 MB
 /// The threads' PDPTs, one 4 KB page each, supervisor-only, just below
 /// the shared arena (ADR-0131 addendum): a page of its own per PDPT, which
-/// nothing else uses and nothing writes while its thread runs.
+/// nothing else uses and nothing writes while its thread runs. 16 MB: a
+/// page for each of a process's 4096 paging blocks (ADR-0115 2026-12-08
+/// addendum).
 pub const PDPT_AREA_BASE: u32 = SHARED_ARENA_BASE - PDPT_AREA_SIZE;
-pub const PDPT_AREA_SIZE: u32 = 0x0040_0000; // 4 MB
-/// The end of private allocations (`MemoryManager`).
-pub const DYNAMIC_ALLOC_END: u32 = PDPT_AREA_BASE;
+pub const PDPT_AREA_SIZE: u32 = 0x0100_0000; // 16 MB
+/// More paging blocks, supervisor-only, below the PDPT area (ADR-0115
+/// 2026-12-08 addendum): taken from the top of the allocator so a process
+/// can have as many threads as `THREADS=` allows (4095).
+pub const PAGING_HIGH_BASE: u32 = PDPT_AREA_BASE - PAGING_HIGH_SIZE;
+pub const PAGING_HIGH_SIZE: u32 = 0x0380_0000; // 56 MB
+/// The end of private allocations (`MemoryManager`): 120 MB from
+/// `DYNAMIC_ALLOC_BASE`.
+pub const DYNAMIC_ALLOC_END: u32 = PAGING_HIGH_BASE;
 /// The access flags `DosGetSharedMem` / `DosGetNamedSharedMem` /
 /// `DosGiveSharedMem` take.
 pub const SHARED_ACCESS_FLAGS: u32 = PAG_READ | PAG_WRITE | PAG_EXECUTE | PAG_GUARD;

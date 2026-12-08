@@ -54,7 +54,7 @@ The shared arena's eight page tables (ADR-0049 addendum) follow the allocator's 
 
 ## Addendum (2026-12-08, Proposed): past 751 threads
 
-**Status: Proposed** — waiting for a decision on where the memory comes from; nothing is implemented.
+**Status: Accepted (2026-12-08), option 2, implemented** — the user chose to take the memory from the allocator.
 
 **Context.** A process can have 751 threads (ADR-0131), the session up to `THREADS=`'s 4095. Two fixed ranges cap it: the paging arena (4 pages a thread: 751 blocks in its two chunks) and the PDPT area (`PDPT_AREA_BASE`, 4 MB, one page a thread: at most 1024 threads, ADR-0131 addendum). Reaching 4095 takes about (4095 − 751) × 20 KB ≈ 66 MB more supervisor-only memory. Both ranges are constants that `supervisor_only`, `valid_block` and `guest_mem::protected` check without a lookup; the earlier *Alternatives considered* turned down blocks taken from the allocator one by one for that reason.
 
@@ -64,3 +64,5 @@ The shared arena's eight page tables (ADR-0049 addendum) follow the allocator's 
 3. **Blocks from the allocator on demand** (the alternative turned down before): no fixed cost, but the guard of guest isolation becomes a lookup.
 
 **Recommendation.** Option 1: it keeps the protected ranges constant, costs programs nothing they can see, and touches host memory only for threads that exist. It needs `GUEST_MEM_SIZE`, the KVM memory slot, the shared arena's mapping and the crash-dump and GDB views of memory reviewed, and `threads_limit_test cap` raised to the new limit.
+
+**Decision (2026-12-08): option 2.** The top of the allocator becomes 56 MB of paging blocks (`PAGING_HIGH_BASE` = `0x09800000`, `HIGH_CHUNKS`, 3584 blocks) and the PDPT area grows to 16 MB (`0x0D000000`, 4096 pages); the allocator keeps 120 MB (`DYNAMIC_ALLOC_END` = `PAGING_HIGH_BASE`). Both new ranges are supervisor-only large pages in every directory and constants in `supervisor_only` and `guest_mem::protected` (one range from `PAGING_HIGH_BASE` to the shared arena). `PAGING_BLOCKS` is the smaller of the blocks held (4335) and the PDPT pages (4096): 4096 threads a process, thread 1 and `THREADS=`'s 4095; `block_slot` refuses the blocks past it. KVM's own limit of vCPUs a VM (4096 on the development machine) ends `DosCreateThread` with `ERROR_MAX_THRDS_REACHED` too where it is lower. Tests: `paging.rs` (the new blocks, their PDPT pages and protection), `dos_create_thread_fails_when_the_paging_arena_is_full` (4096 blocks), `a_process_gets_more_threads_than_the_old_caps` (`threads_limit_test cap` under `THREADS=1200`: 1199 threads beside thread 1, past both old caps; the full 4096 would take more host threads than the test's scope allows).

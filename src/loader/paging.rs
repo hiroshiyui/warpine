@@ -139,9 +139,21 @@ pub const PAGING_EXTRA_END: u32 = EXTRA_CHUNKS.end << LARGE_PAGE_SHIFT;
 const _: () = assert!(PAGING_EXTRA_END == SYSTEM_AREA_BASE && PAGING_EXTRA_BASE == PROCESS_TABLES_END);
 /// Blocks in the extra 4 MB (256).
 const EXTRA_BLOCKS: u32 = (PAGING_EXTRA_END - PAGING_EXTRA_BASE) / PAGING_BLOCK_SIZE;
-/// Blocks the arena holds: the most threads a process can have (751).
-pub const PAGING_BLOCKS: u32 = MAIN_BLOCKS + EXTRA_BLOCKS;
-const _: () = assert!(PAGING_BLOCKS >= 736);
+/// The 2 MB chunks below the PDPT area (ADR-0115 2026-12-08 addendum):
+/// the rest of the paging blocks, supervisor-only large pages in every
+/// directory.
+const HIGH_CHUNKS: std::ops::Range<u32> = PAGING_HIGH_BASE >> LARGE_PAGE_SHIFT..PDPT_AREA_BASE >> LARGE_PAGE_SHIFT;
+/// Blocks below the PDPT area (3584).
+const HIGH_BLOCKS: u32 = PAGING_HIGH_SIZE / PAGING_BLOCK_SIZE;
+const _: () = assert!(PAGING_HIGH_BASE.trailing_zeros() >= LARGE_PAGE_SHIFT && PAGING_HIGH_BASE == DYNAMIC_ALLOC_END);
+/// Blocks a process may use: the most threads it can have, one PDPT page
+/// each (4096: thread 1 and the 4095 `THREADS=` allows at most).
+pub const PAGING_BLOCKS: u32 = {
+    let held = MAIN_BLOCKS + EXTRA_BLOCKS + HIGH_BLOCKS;
+    let pdpts = PDPT_AREA_SIZE / PAGE_SIZE;
+    if held < pdpts { held } else { pdpts }
+};
+const _: () = assert!(PAGING_BLOCKS == 4096);
 /// The 2 MB holding the API thunks (`MAGIC_API_BASE`) and the exit trap:
 /// read-only, so no guest rewrites a thunk (at ring 0 too, with CR0.WP),
 /// and executable.
@@ -163,7 +175,7 @@ pub fn supervisor_only(page: u32) -> bool {
         || page == RING0_WINDOW
         || (PAGING_ARENA_BASE..PAGING_ARENA_END).contains(&page)
         || (PROCESS_TABLES..PAGING_EXTRA_END).contains(&page)
-        || (PDPT_AREA_BASE..SHARED_ARENA_BASE).contains(&page)
+        || (PAGING_HIGH_BASE..SHARED_ARENA_BASE).contains(&page)
 }
 
 /// Whether the page at linear `page` holds Warpine's ring-0 code, the
@@ -385,7 +397,8 @@ pub fn paging_block(base: u32, tib: u32, nx: bool) -> Vec<u8> {
             table(PROCESS_TABLES + i * PAGE_SIZE)
         } else if i == STUB_CHUNK {
             large(i) | PDE_READ_ONLY
-        } else if i == TABLES_CHUNK || EXTRA_CHUNKS.contains(&i) || ARENA_CHUNKS.contains(&i) || PDPT_CHUNKS.contains(&i) {
+        } else if i == TABLES_CHUNK || EXTRA_CHUNKS.contains(&i) || ARENA_CHUNKS.contains(&i)
+            || HIGH_CHUNKS.contains(&i) || PDPT_CHUNKS.contains(&i) {
             large(i) | PTE_SUPERVISOR | xd
         } else if (ALLOC_FIRST_CHUNK..ALLOC_FIRST_CHUNK + ALLOC_CHUNKS).contains(&i) {
             table(ALLOC_TABLES + (i - ALLOC_FIRST_CHUNK) * PAGE_SIZE)
@@ -444,12 +457,15 @@ pub fn block_of_cr3(cr3: u64) -> Option<u32> {
 }
 
 /// The address of block `slot`: the first [`MAIN_BLOCKS`] after the
-/// process tables, the rest in the extra 4 MB.
+/// process tables, the next [`EXTRA_BLOCKS`] in the extra 4 MB, the rest
+/// below the PDPT area.
 fn block_base(slot: u32) -> u32 {
     if slot < MAIN_BLOCKS {
         PAGING_BLOCKS_BASE + slot * PAGING_BLOCK_SIZE
-    } else {
+    } else if slot < MAIN_BLOCKS + EXTRA_BLOCKS {
         PAGING_EXTRA_BASE + (slot - MAIN_BLOCKS) * PAGING_BLOCK_SIZE
+    } else {
+        PAGING_HIGH_BASE + (slot - MAIN_BLOCKS - EXTRA_BLOCKS) * PAGING_BLOCK_SIZE
     }
 }
 
@@ -458,7 +474,11 @@ fn block_slot(base: u32) -> Option<u32> {
     let within = |start: u32, count: u32| base.checked_sub(start)
         .filter(|off| off.is_multiple_of(PAGING_BLOCK_SIZE) && off / PAGING_BLOCK_SIZE < count)
         .map(|off| off / PAGING_BLOCK_SIZE);
-    within(PAGING_BLOCKS_BASE, MAIN_BLOCKS).or_else(|| within(PAGING_EXTRA_BASE, EXTRA_BLOCKS).map(|i| MAIN_BLOCKS + i))
+    within(PAGING_BLOCKS_BASE, MAIN_BLOCKS)
+        .or_else(|| within(PAGING_EXTRA_BASE, EXTRA_BLOCKS).map(|i| MAIN_BLOCKS + i))
+        .or_else(|| within(PAGING_HIGH_BASE, HIGH_BLOCKS).map(|i| MAIN_BLOCKS + EXTRA_BLOCKS + i))
+        // Only as many as there are PDPT pages for.
+        .filter(|&slot| slot < PAGING_BLOCKS)
 }
 
 /// Whether `base` can be a paging block: one of the paging arena's
@@ -709,7 +729,8 @@ mod tests {
             let e = pde(&b, i);
             assert_eq!(e & ADDRESS, u64::from(i) << LARGE_PAGE_SHIFT, "directory entry {i}");
             let flags = if i == STUB_CHUNK { PDE_READ_ONLY }
-                        else if i == TABLES_CHUNK || EXTRA_CHUNKS.contains(&i) || ARENA_CHUNKS.contains(&i) || PDPT_CHUNKS.contains(&i) { PTE_SUPERVISOR | PTE_XD }
+                        else if i == TABLES_CHUNK || EXTRA_CHUNKS.contains(&i) || ARENA_CHUNKS.contains(&i)
+                            || HIGH_CHUNKS.contains(&i) || PDPT_CHUNKS.contains(&i) { PTE_SUPERVISOR | PTE_XD }
                         else { PTE_FLAGS | PTE_XD };
             assert_eq!(e & !ADDRESS, flags | PDE_LARGE, "directory entry {i}");
         }
@@ -819,6 +840,18 @@ mod tests {
         assert_eq!((0..PAGING_BLOCKS).map(|i| block_slot(block_base(i))).collect::<Vec<_>>(),
                    (0..PAGING_BLOCKS).map(Some).collect::<Vec<_>>());
         assert_eq!((block_base(MAIN_BLOCKS - 1), block_base(MAIN_BLOCKS)), (last_main, PAGING_EXTRA_BASE));
+        // The blocks below the PDPT area (ADR-0115 2026-12-08 addendum):
+        // as many as there are PDPT pages, all supervisor-only.
+        let first_high = MAIN_BLOCKS + EXTRA_BLOCKS;
+        assert_eq!(block_base(first_high), PAGING_HIGH_BASE);
+        let last_high = block_base(PAGING_BLOCKS - 1);
+        assert!(valid_block(PAGING_HIGH_BASE) && valid_block(last_high) && last_high + PAGING_BLOCK_SIZE <= PDPT_AREA_BASE);
+        assert!(!valid_block(last_high + PAGING_BLOCK_SIZE), "no block without a PDPT page");
+        assert!(supervisor_only(PAGING_HIGH_BASE) && supervisor_only(PDPT_AREA_BASE - PAGE_SIZE)
+                && !supervisor_only(PAGING_HIGH_BASE - PAGE_SIZE), "the allocator ends below them");
+        assert!(crate::loader::guest_mem::protected(PAGING_HIGH_BASE, 1) && !crate::loader::guest_mem::protected(PAGING_HIGH_BASE - 4, 4));
+        assert_eq!(cr3_of_block(last_high), Some(PDPT_AREA_BASE + (PAGING_BLOCKS - 1) * PAGE_SIZE));
+        assert_eq!(block_of_cr3(u64::from(PDPT_AREA_BASE + (PAGING_BLOCKS - 1) * PAGE_SIZE)), Some(last_high));
         for bad in [0, TLM_PAGE, PROCESS_TABLES, PAGING_BLOCKS_BASE - PAGE_SIZE,
                     PAGING_BLOCKS_BASE + PAGE_SIZE, PAGING_BLOCKS_BASE + 1,
                     last_main + PAGING_BLOCK_SIZE, PAGING_ARENA_END, DYNAMIC_ALLOC_BASE,

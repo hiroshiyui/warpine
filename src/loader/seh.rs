@@ -501,7 +501,8 @@ mod tests {
         while l.shared.mem_mgr.lock_or_recover().alloc(0x10_0000).is_some() {}
         while l.shared.mem_mgr.lock_or_recover().alloc(PAGE_SIZE).is_some() {}
         assert!(l.alloc_exception_records(&fault, XCPT_ACCESS_VIOLATION, 0, 0, &[]).is_none());
-        assert!(l.plausible_registration(0x0C00_0000), "above 128 MB, inside guest memory");
+        assert!(l.plausible_registration(0x0900_0000), "above 128 MB, inside the allocator");
+        assert!(!l.plausible_registration(PAGING_HIGH_BASE), "the paging blocks below the PDPTs");
         assert!(!l.plausible_registration(0));
         assert!(!l.plausible_registration(XCPT_CHAIN_END));
         assert!(!l.plausible_registration(GDT_BASE), "protected memory");

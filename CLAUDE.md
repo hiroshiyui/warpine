@@ -53,7 +53,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 
 1. **Execution:** `main.rs` parses the executable (`src/lx/`, `src/ne/`); `Loader::load` maps it and applies fixups; `Loader::run` sets up TIB / PIB and runs a vCPU (`vcpu.rs`). API calls are INT 3 thunks at `MAGIC_API_BASE` + ordinal; the VMEXIT goes to `api_dispatch.rs`: the registry (`api_registry.rs`, 656 entries) or a sub-dispatcher (VIOCALLS / KBDCALLS / MOUCALLS / PMWIN / PMGPI, 465 ordinals) — 1121 entry points (`--compat`).
 2. **Threads:** one OS/2 thread = one host thread with its own vCPU.
-   - All threads run paged at ring 3 (`ring.rs`, ADR-0113: DPL-3 descriptors, a TSS and ring-0 stack per thread). 32-bit threads have their own page tables, identity-mapped except the thread-local page (`paging.rs`, ADR-0088; host accesses there go to the running thread's page, `guest_mem.rs`), PAE with `EFER.NXE` (ADR-0131: only code objects, `PAG_EXECUTE` memory, the thunks and the IDT stubs are executable; `WARPINE_NX=off` turns it off; 16-bit processes run without it). GDT, IDT, ring-0 window, process tables and the paging arena (≤ 751 threads, ADR-0115) are supervisor-only, thunks read-only, CR0.WP set. No guest ring 0, no paging watch.
+   - All threads run paged at ring 3 (`ring.rs`, ADR-0113: DPL-3 descriptors, a TSS and ring-0 stack per thread). 32-bit threads have their own page tables, identity-mapped except the thread-local page (`paging.rs`, ADR-0088; host accesses there go to the running thread's page, `guest_mem.rs`), PAE with `EFER.NXE` (ADR-0131: only code objects, `PAG_EXECUTE` memory, the thunks and the IDT stubs are executable; `WARPINE_NX=off` turns it off; 16-bit processes run without it). GDT, IDT, ring-0 window, process tables and the paging arena (≤ 4096 threads, ADR-0115 and its 2026-12-08 addendum) are supervisor-only, thunks read-only, CR0.WP set. No guest ring 0, no paging watch.
    - Warpine never writes its protected memory (GDT, IDT, stubs, thunks, process tables, paging arena, PDPTs) through a guest-given address: `guest_write` / `guest_write_bytes` / `guest_slice_mut` refuse it (`guest_mem::protected`); only Warpine's setup uses `system_write` / `system_write_bytes`, as must any new structure there. Reads of guest-named memory never read it either (`guest_read`, `guest_read_bytes` / `guest_read_buffer`, guest strings); Warpine's own reads of its structures use `system_read`. Before an API runs, the stack must take the largest frame the host builds below it (`frame_fits`, `MAX_HOST_FRAME_BYTES`), else the process ends as by a fault.
    - The host never walks guest page tables; spinning past RAM ends as a trap. After an MMIO exit `finish_mmio` completes the access before registers change.
    - OS/2 page states (`vmem.rs`, ADR-0114): `DosAllocMem` / `DosSetMem` reserve, commit, decommit, read-only and guard pages (`XCPT_GUARD_PAGE_VIOLATION`) in shared process tables. Thread stacks (main too: `STACKSIZE` below the entry ESP, `MainStack`) are committed as touched, `XCPT_UNABLE_TO_GROW_STACK` near the bottom (`allocate_stack`, `grow_stack`). `DosQueryMem` reports `PAG_EXECUTE` for executable objects. Lost access flushes every vCPU's TLB (`flush_tlbs`). Objects without the LX write flag are read-only (`protect_objects`). Free memory is not present (`sync_allocations` before each vCPU runs guest code).
@@ -72,15 +72,16 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 | `EXE_AREA_START` – `EXE_AREA_END` | `0x10000` – `0x01000000` | Program area; an EXE's objects must fit without overlap (ADR-0094) |
 | `MAGIC_API_BASE` / `EXIT_TRAP_ADDR` | `0x01000000` / `0x010003FF` | API thunks / exit trap |
 | `PROCESS_TABLES` | `0x01200000` (2 MB) | Supervisor-only: the process's page tables (8 + 96 + 16: program area, allocator, shared arena) the three directories of 1–4 GB (ADR-0114, ADR-0131) |
-| `PAGING_EXTRA_BASE` – `_END` | `0x01400000` – `0x01800000` | Supervisor-only large pages: 256 more paging blocks (751 threads, ADR-0115) |
+| `PAGING_EXTRA_BASE` – `_END` | `0x01400000` – `0x01800000` | Supervisor-only large pages: 256 more paging blocks (ADR-0115) |
 | `SYSTEM_AREA_BASE` | `0x01800000` (256 KB) | GDT, LDT (16-bit tiles `((addr >> 16) << 3) \| 7`, ADR-0134), IDT, TIB, PIB, environment, `TLM_PAGE`, info segments (ADR-0094) |
 | `TIB_BASE` / `PIB_BASE` | `0x01810000` / `0x01811000` | Thread 1's TIB, the PIB |
 | `TLM_PAGE` | `0x0181F000` | Thread-local page, mapped per 32-bit thread (ADR-0088) |
 | `FS_WINDOW` | `0x01840000` | Each thread's TIB; selector `0x18`'s base (ADR-0110); low 64 KB not present (NULL traps) |
 | `RING0_WINDOW` | `0x01841000` | Each thread's TSS (`TSS_SEL`) and ring-0 stack (ADR-0113) |
 | `PAGING_ARENA_BASE` – `_END` | `0x01842000` – `0x02000000` | Supervisor-only: 495 threads' paging blocks (4 pages each: directory, TLM table, thread-local page, ring-0 page with the TSS; ADR-0131); the last 6 MB large pages |
-| `DYNAMIC_ALLOC_BASE` | `0x02000000` | Allocations, up to `DYNAMIC_ALLOC_END` (`0x0DC00000`) |
-| `PDPT_AREA_BASE` | `0x0DC00000` (4 MB) | Supervisor-only: each thread's PDPT in a page of its own (ADR-0131 addendum) |
+| `DYNAMIC_ALLOC_BASE` | `0x02000000` | Allocations, up to `DYNAMIC_ALLOC_END` (`0x09800000`, 120 MB) |
+| `PAGING_HIGH_BASE` | `0x09800000` (56 MB) | Supervisor-only large pages: 3584 more paging blocks, taken from the allocator (4096 threads a process, ADR-0115 2026-12-08 addendum) |
+| `PDPT_AREA_BASE` | `0x0D000000` (16 MB) | Supervisor-only: each thread's PDPT in a page of its own, 4096 (ADR-0131 addendum) |
 | `SHARED_ARENA_BASE` | `0x0E000000` | The session's shared arena (32 MB); pages present only for blocks the process holds |
 | `GUEST_MEM_SIZE` | 256 MB | Guest memory |
 
