@@ -9060,7 +9060,9 @@ fn dos_wait_child_and_cmd_exe_starts() {
 fn gui_a_modal_dialog_at_the_nesting_limit_ends_with_did_error() {
     let sample = "samples/pm_sendnest_test/pm_sendnest_test.exe";
     if !can_run(sample) { return; }
-    let (out, code) = run_sample(sample, 15);
+    // SDL's dummy driver, as for every PM test: on a real display the
+    // test's fresh session hung (the pre-commit hook sets no driver).
+    let (out, code) = run_sample_env(sample, 15, &[("SDL_VIDEODRIVER", "dummy")]);
     for line in ["a modal dialog at the deepest level ends with DID_ERROR: ok",
                  "a modal dialog at the top level is dismissed by its procedure: ok"] {
         assert!(out.contains(line), "missing '{line}' (exit {code}):\n{out}");
