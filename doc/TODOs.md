@@ -169,9 +169,11 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **GPI**
   - [ ] `GpiSetPatternSet`; palettes (`GpiCreatePalette`, `LCOLF_PALETTE`).
   - [ ] 16-bit and `BCA_HUFFMAN1D` bitmaps, compressed `GpiQueryBitmapBits`.
-  - [ ] Elliptic, rounded and polygon regions; segments.
+  - [ ] 🚧 Elliptic, rounded and polygon regions (`GpiCreateEllipticRegion`, `GpiCreateRoundRectRegion`, `GpiCreatePolygonRegion`, PMGPI 662 / 661 / 663): only their declarations are public; EDM/2 lists them as not documented (S13).
+  - [ ] Segments.
   - [ ] A cheaper wide brush in region scan conversion (row runs): `MAX_RASTER_STEPS` bounds the time of a wide brush along long edges (about 64 M span pushes), but does not make it small (code review 2026-12-08).
-  - [ ] `GpiTabbedCharStringAt`, char-box width scaling; outline text in paths and areas; GPOS pair kerning.
+  - [ ] 🚧 `GpiTabbedCharStringAt` (PMGPI 659) and `GpiQueryTabbedTextExtent`: only their declarations are public (Open Watcom's `pmgpi.h`); EDM/2 lists them as not documented (doc/compat/SOURCES.md S13).
+  - [ ] Char-box width scaling; outline text in paths and areas; GPOS pair kerning.
   - [ ] Transforms for geometric line widths, glyphs, the char box and blits.
   - [ ] Per-primitive colour and mix; window origins for child-window PSs.
 - [ ] **Printing**: printer and metafile DCs (only `OD_MEMORY` / `OD_INFO` now), a real spooler (PostScript / PDF).
