@@ -7732,15 +7732,15 @@ const EMBDLG_STEPS: &str = "\
 
 #[test]
 fn gui_pm_embdlg_test_draws_chrome_and_tabs_across_the_dialog() {
-    let steps = format!("{EMBDLG_STEPS}2800 key alt+f4\n4500 quit\n");
-    assert_scripted_checks_pass("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 14, &steps);
+    let steps = format!("{EMBDLG_STEPS}2600 drag 222 357 252 377\n3200 key alt+f4\n4500 quit\n");
+    assert_scripted_checks_pass("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 16, &steps);
 }
 
 /// pm_embdlg_test on the in-process desktop (`WARPINE_DESKTOP=local`).
 #[test]
 fn gui_pm_embdlg_test_on_the_local_desktop() {
-    let steps = format!("{EMBDLG_STEPS}2800 key alt+f4\n4500 quit\n");
-    assert_scripted_checks_pass_env("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 14, &steps,
+    let steps = format!("{EMBDLG_STEPS}2600 drag 222 357 252 377\n3200 key alt+f4\n4500 quit\n");
+    assert_scripted_checks_pass_env("samples/pm_embdlg_test/pm_embdlg_test.exe", "pm_embdlg_test", 16, &steps,
                                     &[("WARPINE_DESKTOP", "local")]);
 }
 

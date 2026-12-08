@@ -203,6 +203,53 @@ fn vkey_down(mp1: u32, mp2: u32) -> Option<u32> {
 }
 
 impl Loader {
+    /// Button 1 on embedded dialog `hwnd`'s title bar (`FCF_TITLEBAR`, the
+    /// top `CHROME_TITLE_H` pels): the pointer is captured and the dialog
+    /// follows it within its parent while the button is held, as a frame
+    /// moves by its title bar; the release lets it go. `mp1` is the pointer
+    /// in the dialog's coordinates. Returns whether the message was used.
+    fn embedded_title_drag(&self, hwnd: u32, msg: u32, mp1: u32) -> bool {
+        let (px, py) = ((mp1 & 0xFFFF) as i16 as i32, (mp1 >> 16) as i16 as i32);
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        match msg {
+            WM_BUTTON1DOWN => {
+                let on_title = wm.is_embedded_dialog(hwnd) && wm.get_window(hwnd)
+                    .is_some_and(|w| w.frame_flags & FCF_TITLEBAR != 0 && py >= w.cy - CHROME_TITLE_H && py < w.cy
+                        && px >= 0 && px < w.cx);
+                if !on_title { return false; }
+                wm.dialog_drag = Some((hwnd, px, py));
+                wm.capture_hwnd = hwnd;
+                if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetMouseCapture(hwnd)); }
+                true
+            }
+            WM_MOUSEMOVE => {
+                let Some((h, ax, ay)) = wm.dialog_drag.filter(|d| d.0 == hwnd) else { return false };
+                let (parent, x, y, cx, cy) = match wm.get_window(h) {
+                    Some(w) => (w.parent, w.x, w.y, w.cx, w.cy),
+                    None => return false,
+                };
+                // Kept inside the parent, its title bar reachable.
+                let (pcx, pcy) = wm.get_window(parent).map_or((cx, cy), |p| (p.cx, p.cy));
+                let nx = (x + px - ax).clamp(-(cx - CHROME_TITLE_H).max(0), (pcx - CHROME_TITLE_H).max(0));
+                let ny = (y + py - ay).clamp(-(cy - CHROME_TITLE_H).max(0), (pcy - cy).max(0));
+                if (nx, ny) != (x, y) {
+                    drop(wm);
+                    self.set_window_pos(hwnd, 0, nx, ny, 0, 0, SWP_MOVE);
+                }
+                true
+            }
+            _ => {
+                if wm.dialog_drag.is_none_or(|d| d.0 != hwnd) { return false; }
+                wm.dialog_drag = None;
+                if wm.capture_hwnd == hwnd {
+                    wm.capture_hwnd = 0;
+                    if let Some(tx) = &wm.gui_tx { let _ = tx.send(crate::gui::GUIMessage::SetMouseCapture(0)); }
+                }
+                true
+            }
+        }
+    }
+
     /// The chrome of embedded dialog `hwnd` (ADR-0069), drawn inside its
     /// rectangle `(x, y, cx, cy)` in the frame's surface as the compositor
     /// draws a dialog frame's: a title bar with the dialog's text along its
@@ -494,6 +541,8 @@ impl Loader {
             WM_INITDLG => ApiResult::Normal(0),
             WM_PAINT => self.dispatch_builtin_control(hwnd, WM_PAINT, 0, 0),
             WM_CHAR => self.dialog_char_result(hwnd, mp1, mp2),
+            // An embedded dialog's title bar moves it (ADR-0069 addendum).
+            WM_BUTTON1DOWN | WM_MOUSEMOVE | WM_BUTTON1UP if self.embedded_title_drag(hwnd, msg, mp1) => ApiResult::Normal(1),
             // Any command ends the dialog with the command value as result.
             WM_COMMAND => {
                 self.dismiss_dialog(hwnd, mp1 & 0xFFFF);
@@ -1204,6 +1253,48 @@ pub(super) mod tests {
 
     /// An embedded dialog draws the title bar and border its template asks
     /// for inside its own rectangle (ADR-0069); one asking for none has none.
+    #[test]
+    fn an_embedded_dialogs_title_bar_moves_it() {
+        let loader = Loader::new_mock();
+        let client = {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.create_mq(437);
+            wm.tid_to_hmq.insert(0, hmq);
+            let frame = wm.create_window("App".into(), HWND_DESKTOP, hmq);
+            let client = wm.create_window("App".into(), frame, hmq);
+            wm.frame_to_client.insert(frame, client);
+            for h in [frame, client] {
+                let w = wm.get_window_mut(h).unwrap();
+                (w.cx, w.cy, w.visible) = (300, 200, true);
+            }
+            client
+        };
+        let mut t = parse_dlg_template(ABOUT_DIALOG, 437).unwrap();
+        t.frame_flags = FCF_TITLEBAR;
+        t.items.clear();
+        let (dlg, _, _) = loader.create_dialog(0, client, client, 0, Some(t));
+        {
+            let mut wm = loader.shared.window_mgr.lock_or_recover();
+            let w = wm.get_window_mut(dlg).unwrap();
+            (w.x, w.y, w.cx, w.cy, w.visible) = (10, 10, 200, 120, true);
+        }
+        let pt = |x: i32, y: i32| (x as u32 & 0xFFFF) | ((y as u32 & 0xFFFF) << 16);
+        let pos = || { let wm = loader.shared.window_mgr.lock_or_recover(); let w = wm.get_window(dlg).unwrap(); (w.x, w.y) };
+        // Below the title bar: not taken.
+        assert!(!loader.embedded_title_drag(dlg, WM_BUTTON1DOWN, pt(20, 50)));
+        // On it: held, the pointer captured; the dialog follows it.
+        assert!(matches!(loader.def_dlg_proc(dlg, WM_BUTTON1DOWN, pt(20, 115), 0), ApiResult::Normal(1)));
+        assert_eq!(loader.shared.window_mgr.lock_or_recover().capture_hwnd, dlg);
+        loader.def_dlg_proc(dlg, WM_MOUSEMOVE, pt(50, 105), 0);
+        assert_eq!(pos(), (40, 0), "30 right, 10 down");
+        // Not past the parent's right edge: its title bar stays in reach.
+        loader.def_dlg_proc(dlg, WM_MOUSEMOVE, pt(900, 115), 0);
+        assert_eq!(pos().0, 300 - CHROME_TITLE_H);
+        loader.def_dlg_proc(dlg, WM_BUTTON1UP, pt(20, 115), 0);
+        let wm = loader.shared.window_mgr.lock_or_recover();
+        assert_eq!((wm.capture_hwnd, wm.dialog_drag), (0, None), "let go");
+    }
+
     #[test]
     fn an_embedded_dialog_draws_its_own_chrome() {
         let pels = |frame_flags: u32| {

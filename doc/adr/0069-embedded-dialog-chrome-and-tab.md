@@ -63,3 +63,7 @@ There is no change. The sample checks that `WinWindowFromPoint` finds such a win
   - `pm_types.rs`: `tab_crosses_between_a_client_and_its_embedded_dialog`;
   - `pm_window.rs`: `def_window_proc_tabs_into_an_embedded_dialog`;
   - `samples/pm_embdlg_test`: 14 checks on both desktops, with a golden picture.
+
+## Addendum (2026-12-08): the title bar moves the dialog
+
+`WinDefDlgProc` now moves an embedded dialog by its title bar: button 1 pressed on the top `CHROME_TITLE_H` pels of one with `FCF_TITLEBAR` captures the pointer, each move then shifts the dialog by the pointer's travel (`WinSetWindowPos`, `SWP_MOVE`) within its parent, and the release lets it go (`WindowManager::dialog_drag`, `pm_dialog.rs` `embedded_title_drag`). The dialog procedure still sees the press first, as before. Warpine's choices (unverified): the dialog kept inside its parent so that its title bar stays in reach (at most all but `CHROME_TITLE_H` pels off the left edge, never above the top); no system menu or other buttons, and no moving from the keyboard, as before. `pm_embdlg_test` drags it (16 checks).

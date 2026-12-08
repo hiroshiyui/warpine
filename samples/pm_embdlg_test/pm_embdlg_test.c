@@ -27,6 +27,8 @@
  *   field), types "q";
  *   Shift+Tab (back into the dialog, its button) and Space: the dialog
  *   procedure gets WM_COMMAND(ID_PRESS);
+ *   drags the dialog's title bar 30 pels right and 20 down (screen
+ *   222, 357 to 252, 377): it moves within the client;
  *   closes the window with Alt+F4.
  *
  * Checked before the input: WinWindowFromPoint finds the pad from the
@@ -145,6 +147,13 @@ static void final_checks( void )
     check( "the dialog's button has the focus",
            WinQueryFocus( HWND_DESKTOP ) == WinWindowFromID( dlg, ID_PRESS ), TRUE );
     check( "the frame is still the active window", WinQueryActiveWindow( HWND_DESKTOP ) == frame, TRUE );
+    {
+        /* Dragged by its title bar 30 pels right and 20 down. */
+        SWP swp;
+        WinQueryWindowPos( dlg, &swp );
+        check( "the title bar moved the dialog: x", swp.x, 50 );
+        check( "... and y", swp.y, 0 );
+    }
 }
 
 static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )

@@ -703,6 +703,9 @@ pub struct WindowManager {
     /// receives the pointer's moves and the release wherever the pointer
     /// is — a button pops up, a text control extends its selection.
     pub pressed_control: u32,
+    /// An embedded dialog moved by its title bar (ADR-0069 addendum): the
+    /// dialog and where in it the pointer took hold.
+    pub dialog_drag: Option<(u32, i32, i32)>,
     /// Where the pointer last was over `pressed_control` while it is held,
     /// relative to the control's bottom-left corner: the drag scroll timer
     /// (`WM_TIMER(TID_SCROLL)`) replays it while the pointer rests outside.
@@ -951,6 +954,7 @@ impl WindowManager {
             focused_hwnd: 0,
             focus_hwnd: 0,
             pressed_control: 0,
+            dialog_drag: None,
             drag_pointer: (0, 0),
             cursor_rate_ms: super::constants::CARET_BLINK_MS as u32,
             first_scroll_rate_ms: super::constants::DRAG_SCROLL_MS as u32,

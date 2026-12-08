@@ -88,7 +88,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 **Controls**
 - [ ] **Containers** (ADR-0043–0046, 0065, 0067): records shared between containers.
-- [ ] **Embedded dialogs** (ADR-0042, 0069): a working title bar.
+- [ ] **Embedded dialogs** (ADR-0042, 0069): a title bar's system menu and buttons, and moving one from the keyboard (its title bar moves it with the mouse).
 - [ ] **Drag and drop** (ADR-0045, 0057, 0068)
   - [ ] 🚧 `DrgQueryFormat` (marked undocumented).
   - [ ] Lazy drag: `DrgLazyDrag`, `DrgLazyDrop`, `DrgCancelLazyDrag`, `CN_PICKUP`, `CN_DROPNOTIFY`.
