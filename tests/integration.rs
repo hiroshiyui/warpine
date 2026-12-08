@@ -6556,10 +6556,12 @@ fn gui_pm_wcmenu_test_makes_a_menu_bar_from_a_template() {
 /// pm_mlefont_test: an MLE's font (MLM_SETFONT / MLM_QUERYFONT), its
 /// colours in MLE_INDEX and MLE_RGB modes, and MLFFMTRECT_LIMITVERT; a
 /// click and a typed Tab, "x" and three Enters: the Tab goes into the
-/// text and the third Enter is refused with MLN_PIXVERTOVERFLOW.
+/// text; the second Enter overflows, its owner makes room and answers
+/// TRUE so it is typed after all, and the third is refused
+/// (MLN_PIXVERTOVERFLOW twice); a rectangle the text passes is refused.
 #[test]
 fn gui_pm_mlefont_test_sets_fonts_colours_tabs_and_the_vertical_limit() {
-    assert_scripted_checks_pass("samples/pm_mlefont_test/pm_mlefont_test.exe", "pm_mlefont_test", 20,
+    assert_scripted_checks_pass("samples/pm_mlefont_test/pm_mlefont_test.exe", "pm_mlefont_test", 22,
         "1200 click 200 380\n1500 key tab\n1700 text x\n1900 key enter\n2100 key enter\n2300 key enter\n9000 quit\n");
 }
 

@@ -424,6 +424,7 @@ typedef struct _SEARCH {
     USHORT cchFound;
 } MLE_SEARCHDATA, *PMLE_SEARCHDATA;
 #pragma pack(pop)
+#define MLN_PIXHORZOVERFLOW 0x0002
 #define MLN_PIXVERTOVERFLOW 0x0003
 #define MLN_VSCROLL        0x0005
 #define MLN_HSCROLL        0x0006

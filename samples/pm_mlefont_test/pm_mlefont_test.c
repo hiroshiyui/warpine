@@ -5,9 +5,12 @@
  * MLE_RGB modes (kept as its PP_FOREGROUNDCOLOR / PP_BACKGROUNDCOLOR),
  * and MLM_SETFORMATRECT with MLFFMTRECT_LIMITVERT. A GUI script then
  * clicks into the MLE (screen (200, 380)) and types Tab, "x" and three
- * Enters: the Tab goes into the text, and the Enter that would take the
- * text below the 40-pel format rectangle is refused with
- * MLN_PIXVERTOVERFLOW. Prints one ok / FAIL line per check, then
+ * Enters: the Tab goes into the text; the Enter that would take the text
+ * below the 40-pel format rectangle sends MLN_PIXVERTOVERFLOW, whose
+ * owner makes the rectangle a row taller and answers TRUE, so it is typed
+ * after all; the next one finds no more room. A rectangle the text
+ * already passes is refused (MLM_SETFORMATRECT FALSE, with the
+ * overflow). Prints one ok / FAIL line per check, then
  * "pm_mlefont_test: done <passed>/<total>". */
 #define INCL_WIN
 #define INCL_GPI
@@ -82,6 +85,13 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
         if( SHORT1FROMMP( mp1 ) == ID_MLE && SHORT2FROMMP( mp1 ) == MLN_PIXVERTOVERFLOW ) {
             overflows++;
             overflow_pels = LONGFROMMP( mp2 );
+            /* The first time, room for one more row, and the key again. */
+            if( overflows == 1 ) {
+                RECTL rcl;
+                rcl.xLeft = 0; rcl.yBottom = 0; rcl.xRight = 300; rcl.yTop = LIMIT_H + 16;
+                WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) );
+                return( (MRESULT)TRUE );
+            }
         }
         return( 0 );
     case WM_TIMER:
@@ -89,9 +99,9 @@ static MRESULT EXPENTRY ClientWndProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM 
             char text[ 64 ];
             WinQueryWindowText( mle, sizeof( text ), text );
             check( "the typed Tab is in the text", strncmp( text, "a\tx", 3 ) == 0 );
-            check( "two rows: the third Enter refused", SEND( MLM_QUERYLINECOUNT, 0, 0 ) == 2 );
-            check( "MLN_PIXVERTOVERFLOW to the owner", overflows >= 1 );
-            check( "  by the pels past the rectangle", overflow_pels == 3 * 16 - LIMIT_H );
+            check( "three rows: the owner made room, the fourth refused", SEND( MLM_QUERYLINECOUNT, 0, 0 ) == 3 );
+            check( "MLN_PIXVERTOVERFLOW to the owner twice", overflows == 2 );
+            check( "  by the pels past the rectangle", overflow_pels == 4 * 16 - ( LIMIT_H + 16 ) );
             printf( "pm_mlefont_test: done %d/%d\n", passed, total );
             fflush( stdout );
             WinPostMsg( hwnd, WM_QUIT, 0, 0 );
@@ -124,6 +134,10 @@ int main( void )
                            ID_MLE, NULL, NULL );
     font_checks();
 
+    rcl.xLeft = 0; rcl.yBottom = 0; rcl.xRight = 300; rcl.yTop = 8;
+    check( "a rectangle the text passes is refused",
+           (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) ) == FALSE );
+    check( "  its height replaced by the overflow", rcl.yTop == 16 - 8 );
     rcl.xLeft = 0; rcl.yBottom = 0; rcl.xRight = 300; rcl.yTop = LIMIT_H;
     check( "MLM_SETFORMATRECT with MLFFMTRECT_LIMITVERT",
            (LONG)WinSendMsg( mle, MLM_SETFORMATRECT, MPFROMP( &rcl ), MPFROMLONG( MLFFMTRECT_LIMITVERT ) ) == TRUE );

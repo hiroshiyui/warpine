@@ -245,6 +245,35 @@ fn draw_edit_line(p: &Painter, (x, y): (i32, i32), view_w: i32, chars: &[char],
     Some(caret_x)
 }
 
+/// The width an MLE's lines may not pass: its format rectangle's with
+/// `MLFFMTRECT_LIMITHORZ` and no word wrap (with word wrap the lines break
+/// at it instead; the PM Reference).
+fn horizontal_limit(win: &super::pm_types::OS2Window) -> Option<i32> {
+    match win.mle.format_rect {
+        Some((fcx, _, flags)) if flags & MLFFMTRECT_LIMITHORZ != 0 && win.style & MLS_WORDWRAP == 0 => Some(fcx),
+        _ => None,
+    }
+}
+
+/// How the text of `buf` (just typed into MLE `win`, which had
+/// `rows_before` rows and its widest line `widest_before` pels) overflows
+/// the format rectangle: `(MLN_PIXVERTOVERFLOW, pels below it)` past a
+/// vertical limit, `(MLN_PIXHORZOVERFLOW, pels past it)` past a horizontal
+/// one; only when the text grew that way.
+fn typing_overflow(win: &super::pm_types::OS2Window, buf: &EditBuffer, face: FontSpec, rows_before: usize,
+                   widest_before: i32) -> Option<(u32, u32)> {
+    let (_, fcy, flags) = win.mle.format_rect?;
+    if flags & MLFFMTRECT_LIMITVERT != 0 {
+        let rows = buf.lines().len();
+        let h = rows as i32 * mle_row_h(face);
+        if rows > rows_before && h > fcy { return Some((MLN_PIXVERTOVERFLOW, (h - fcy) as u32)); }
+    }
+    let limit = horizontal_limit(win)?;
+    // The text's widest line, without the caret's room after it.
+    let widest = mle_widest(buf, face, super::pm_mle::tab_stop(win)) - CARET_W;
+    (widest > widest_before && widest > limit).then(|| (MLN_PIXHORZOVERFLOW, (widest - limit) as u32))
+}
+
 /// Whether a `WM_CHAR` is the Tab key alone (not Shift+Tab, no Ctrl or Alt).
 fn is_plain_tab(mp1: u32, mp2: u32) -> bool {
     mp1 & KC_VIRTUALKEY != 0 && mp1 & (KC_SHIFT | KC_CTRL | KC_ALT) == 0
@@ -949,6 +978,57 @@ impl Loader {
     /// WM_CHAR on an entry field, MLE or list box. Keys the control does not
     /// use are passed on to its owner, as PM controls do.
     pub(super) fn control_char(&self, hwnd: u32, class: &str, mp1: u32, mp2: u32) -> ApiResult {
+        let handled = self.control_char_once(hwnd, class, mp1, mp2);
+        match self.take_mle_overflow(hwnd) {
+            Some((code, pels)) => self.mle_overflow_notice(hwnd, (code, pels), (mp1, mp2)),
+            None => ApiResult::Normal(handled as u32),
+        }
+    }
+
+    /// The overflow the last key typed into MLE `hwnd` was refused for.
+    fn take_mle_overflow(&self, hwnd: u32) -> Option<(u32, u32)> {
+        self.shared.window_mgr.lock_or_recover().get_window_mut(hwnd).and_then(|w| w.mle.overflow.take())
+    }
+
+    /// Tell MLE `hwnd`'s owner that the key `(mp1, mp2)` was refused for
+    /// overflowing its format rectangle (`code`, by `pels`): sent to its
+    /// procedure, and when it answers TRUE (having made room, the PM
+    /// Reference) the key is typed again (`mle_overflow_done`). An owner
+    /// without a procedure, or a call from no guest thread, has it posted.
+    fn mle_overflow_notice(&self, hwnd: u32, (code, pels): (u32, u32), (mp1, mp2): (u32, u32)) -> ApiResult {
+        use super::pm_hook::{CallChain, CallStep, ChainThen};
+        let target = {
+            let wm = self.shared.window_mgr.lock_or_recover();
+            let owner = wm.notify_target(hwnd);
+            let id = wm.get_window(hwnd).map_or(0, |w| w.id);
+            wm.get_window(owner).filter(|_| owner != hwnd).map(|o| (owner, o.pfn_wp, id))
+        };
+        match (target, super::interrupt::current_vcpu()) {
+            (Some((owner, pfn, id)), Some(tid)) if pfn != 0 => {
+                let step = CallStep::send(pfn, owner, WM_CONTROL, (code << 16) | (id & 0xFFFF), pels);
+                self.start_chain(CallChain::new(tid, vec![step], false, ChainThen::MleOverflow { hwnd, mp1, mp2 }))
+            }
+            _ => {
+                self.notify_owner(hwnd, code, pels);
+                ApiResult::Normal(1)
+            }
+        }
+    }
+
+    /// The owner of MLE `hwnd` answered an overflow notification (`last`):
+    /// TRUE types the key `(mp1, mp2)` again; should it overflow once
+    /// more, it is refused without another notification.
+    pub(crate) fn mle_overflow_done(&self, hwnd: u32, (mp1, mp2): (u32, u32), last: u32) -> super::pm_hook::ChainEnd {
+        if last != 0 {
+            self.control_char_once(hwnd, CLASS_MLE, mp1, mp2);
+            self.take_mle_overflow(hwnd);
+        }
+        super::pm_hook::ChainEnd::Return(1)
+    }
+
+    /// [`Self::control_char`] without the overflow notification: whether
+    /// the control took the key.
+    fn control_char_once(&self, hwnd: u32, class: &str, mp1: u32, mp2: u32) -> bool {
         self.show_caret(hwnd);
         // Characters arrive in the codepage of the control's message queue.
         let codepage = self.window_codepage(hwnd);
@@ -984,7 +1064,7 @@ impl Loader {
                 self.post_control_message(owner, WM_CHAR, mp1, mp2);
             }
         }
-        ApiResult::Normal(handled as u32)
+        handled
     }
 
     /// Whether MLE `hwnd` has `MLS_IGNORETAB`.
@@ -1075,24 +1155,19 @@ impl Loader {
             let mut buf = edit_buffer(win, multiline, face);
             let (line_before, _) = buf.caret_line();
             let rows_before = buf.lines().len();
+            let widest_before = if multiline && horizontal_limit(win).is_some() {
+                mle_widest(&buf, face, super::pm_mle::tab_stop(win)) - CARET_W
+            } else { 0 };
             let Some(changed) = buf.apply(key, extend, &edit_measure(win, multiline, face)) else { return false };
             if key_up {
                 return true;
             }
-            // MLFFMTRECT_LIMITVERT: typing that would take the text below
-            // the format rectangle is refused, and the owner hears by how
-            // many pels (MLN_PIXVERTOVERFLOW; its TRUE to retry is not
-            // waited for, Warpine's own).
-            let over = match win.mle.format_rect {
-                Some((_, fcy, flags)) if multiline && changed && flags & MLFFMTRECT_LIMITVERT != 0 => {
-                    let rows = buf.lines().len();
-                    let h = rows as i32 * mle_row_h(face);
-                    (rows > rows_before && h > fcy).then_some(h - fcy)
-                }
-                _ => None,
-            };
-            if let Some(over) = over {
-                wm.notify_owner(hwnd, MLN_PIXVERTOVERFLOW, over as u32);
+            // The format rectangle's limits: typing that would take the
+            // text below it (MLFFMTRECT_LIMITVERT) or a line past its
+            // width without word wrap (MLFFMTRECT_LIMITHORZ) is refused,
+            // and the owner hears by how many pels (control_char).
+            if let Some(over) = typing_overflow(win, &buf, face, rows_before, widest_before).filter(|_| multiline && changed) {
+                win.mle.overflow = Some(over);
                 return true;
             }
             // A read-only control takes the key but keeps its text and
@@ -2019,6 +2094,43 @@ mod tests {
                                   (3 * CONTROL_LINE_H - 40) as u32)), "{posted:?}");
         fx.type_text(mle, "x");
         assert_eq!(fx.text(mle), "\nx", "text on a row that fits is typed");
+    }
+
+    /// MLFFMTRECT_LIMITHORZ without word wrap: typing past the width is
+    /// refused (MLN_PIXHORZOVERFLOW to the owner); the owner's TRUE, after
+    /// it made room, types the key again; a rectangle the text already
+    /// passes is refused with the overflow.
+    #[test]
+    fn mle_horizontal_limit_and_the_owners_retry() {
+        let fx = fixture();
+        let mle = fx.add(CLASS_MLE, ID_MLE, MLE_RECT, "");
+        let w = system_width("ab");
+        fx.with(mle, |win| win.mle.format_rect = Some((w, 0, MLFFMTRECT_LIMITHORZ)));
+        fx.click(mle, 5, 40);
+        fx.type_text(mle, "ab");
+        fx.posted();
+        assert_eq!(fx.send(mle, WM_CHAR, KC_CHAR | KC_SCANCODE, b'c' as u32), 1, "the key is taken");
+        assert_eq!(fx.text(mle), "ab", "past the width");
+        let over = (system_width("abc") - w) as u32;
+        assert!(fx.posted().contains(&(fx.client, WM_CONTROL, control_msg(ID_MLE, MLN_PIXHORZOVERFLOW), over)));
+        // The owner widened the rectangle and answered TRUE.
+        fx.with(mle, |win| win.mle.format_rect = Some((w + 100, 0, MLFFMTRECT_LIMITHORZ)));
+        fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'c' as u32), 1);
+        assert_eq!(fx.text(mle), "abc", "typed again");
+        // FALSE: the key stays refused.
+        fx.with(mle, |win| win.mle.format_rect = Some((w, 0, MLFFMTRECT_LIMITHORZ)));
+        fx.loader.mle_overflow_done(mle, (KC_CHAR | KC_SCANCODE, b'd' as u32), 0);
+        assert_eq!(fx.text(mle), "abc");
+        // MLM_SETFORMATRECT with a height the two rows pass: FALSE, the
+        // height replaced by the overflow, the old rectangle kept.
+        fx.with(mle, |win| { win.text = "x\ny".into(); win.mle.format_rect = None; });
+        let rcl = fx.loader.shared.mem_mgr.lock_or_recover().alloc(16).unwrap();
+        let rect: Vec<u8> = [0i32, 0, 100, 20].iter().flat_map(|v| v.to_le_bytes()).collect();
+        fx.loader.guest_write_bytes(rcl, &rect).unwrap();
+        assert_eq!(fx.send(mle, MLM_SETFORMATRECT, rcl, MLFFMTRECT_LIMITVERT), 0);
+        let back = fx.loader.guest_read_bytes(rcl, 16).unwrap();
+        assert_eq!(i32::from_le_bytes(back[12..16].try_into().unwrap()), 2 * CONTROL_LINE_H - 20);
+        assert_eq!(fx.with(mle, |win| win.mle.format_rect), None, "not applied");
     }
 
     /// An MLE whose font is larger than the system font has rows as high

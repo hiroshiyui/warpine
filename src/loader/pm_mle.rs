@@ -54,9 +54,13 @@
 //!   and height are the format rectangle, mp2 the `MLFFMTRECT_*` flags:
 //!   with `MLFFMTRECT_LIMITHORZ` word wrap breaks lines at its width;
 //!   with `MLFFMTRECT_LIMITVERT` typing that would take the text below its
-//!   height is refused and the owner told `MLN_PIXVERTOVERFLOW` (mp2 the
-//!   pels it overflows by); `MLFFMTRECT_MATCHWINDOW` makes it follow the
-//!   window again.
+//!   height is refused and the owner sent `MLN_PIXVERTOVERFLOW` (mp2 the
+//!   pels it overflows by), `MLN_PIXHORZOVERFLOW` for a line past the
+//!   width with `MLFFMTRECT_LIMITHORZ` and no word wrap; an owner that
+//!   answers TRUE (having made room) has the key typed again. A rectangle
+//!   whose limits the text already passes is refused (FALSE, its size
+//!   replaced by the overflow). `MLFFMTRECT_MATCHWINDOW` makes it follow
+//!   the window again.
 //! * Tab characters are drawn at the tab stops, and the Tab key types one
 //!   unless the MLE has `MLS_IGNORETAB` (then the key goes to the owner).
 //! * `MLM_SETFONT` / `MLM_QUERYFONT`: mp1 a `FATTRS`; the font is the MLE's
@@ -75,9 +79,10 @@
 //! counted in characters; `MLM_EXPORT`'s and `MLM_QUERYFORMAT*`'s counts in
 //! bytes of the window's codepage, the selection kept (moved with the text)
 //! by `MLM_IMPORT`, `MLM_QUERYSELTEXT`'s NUL, the default tab interval and
-//! that tab stops count from each row's start; `MLN_PIXVERTOVERFLOW` posted
-//! with its TRUE (retry) not waited for, and only for typing (no
-//! `MLN_OVERFLOW` for messages); the font and colour messages kept as
+//! that tab stops count from each row's start; a key retried once after
+//! the owner's TRUE (refused without another notification should it
+//! overflow again), the notification posted when the owner has no
+//! procedure, and no `MLN_OVERFLOW` for messages; the font and colour messages kept as
 //! presentation parameters (`WM_PRESPARAMCHANGED` not sent), the colour
 //! index answered for an RGB colour, a smaller font keeping the system
 //! font's rows.
@@ -153,6 +158,9 @@ pub struct MleState {
     pub tab_stop: i32,
     /// `MLM_SETFORMATRECT`'s size and flags, when one was set.
     pub format_rect: Option<(i32, i32, u32)>,
+    /// The overflow (`MLN_PIX*OVERFLOW`, pels) the last typed key was
+    /// refused for, until its owner is told.
+    pub overflow: Option<(u32, u32)>,
 }
 
 /// The text `MLM_EXPORT` writes for the stored character at `i` (a CR LF
@@ -577,7 +585,20 @@ impl super::Loader {
             let Some(r) = self.guest_read_bytes(prcl, 16) else { return 0 };
             let at = |i: usize| i32::from_le_bytes(r[i..i + 4].try_into().expect("4 bytes"));
             let (cx, cy) = ((at(8) - at(0)).max(0), (at(12) - at(4)).max(0));
-            self.with_mle(hwnd, |w| { w.mle.format_rect = Some((cx, cy, flags & (MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT))); 1 });
+            let limits = flags & (MLFFMTRECT_LIMITHORZ | MLFFMTRECT_LIMITVERT);
+            // A rectangle with limits the text already passes is refused:
+            // FALSE, the rectangle's size replaced with the overflow (the
+            // PM Reference).
+            let (hover, vover) = self.format_rect_overflow(hwnd, (cx, cy, limits));
+            if hover > 0 || vover > 0 {
+                let (left, bottom) = (at(0), at(4));
+                let mut out = r.clone();
+                out[8..12].copy_from_slice(&left.saturating_add(hover).to_le_bytes());
+                out[12..16].copy_from_slice(&bottom.saturating_add(vover).to_le_bytes());
+                let _ = self.guest_write_bytes(prcl, &out);
+                return 0;
+            }
+            self.with_mle(hwnd, |w| { w.mle.format_rect = Some((cx, cy, limits)); 1 });
         }
         self.repaint_control(hwnd);
         1
@@ -585,6 +606,27 @@ impl super::Loader {
 
     /// `MLM_QUERYFORMATRECT`: the format rectangle at `prcl` (the text
     /// area's size when none was set) and its flags at `pfl`.
+    /// By how many pels MLE `hwnd`'s text, as it stands, passes a format
+    /// rectangle `(cx, cy, limits)`: `(across, down)`, 0 where it fits or
+    /// that way is not limited (across only without word wrap).
+    fn format_rect_overflow(&self, hwnd: u32, (cx, cy, limits): (i32, i32, u32)) -> (i32, i32) {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let face = self.control_face(&wm, hwnd);
+        let Some(w) = wm.get_window_mut(hwnd) else { return (0, 0) };
+        // Laid out under the new rectangle (word wrap follows its width),
+        // the old one put back.
+        let old = w.mle.format_rect.replace((cx, cy, limits));
+        let buf = super::pm_controls::edit_buffer(w, true, face);
+        w.mle.format_rect = old;
+        let down = if limits & MLFFMTRECT_LIMITVERT != 0 {
+            (buf.lines().len() as i32 * super::pm_controls::mle_row_h(face) - cy).max(0)
+        } else { 0 };
+        let across = if limits & MLFFMTRECT_LIMITHORZ != 0 && w.style & MLS_WORDWRAP == 0 {
+            (super::pm_controls::mle_widest(&buf, face, tab_stop(w)) - super::pm_edit::CARET_W - cx).max(0)
+        } else { 0 };
+        (across, down)
+    }
+
     fn mle_query_format_rect(&self, hwnd: u32, prcl: u32, pfl: u32) -> u32 {
         let Some((cx, cy, flags)) = self.with_mle_value(hwnd, |w| Some(w.mle.format_rect.unwrap_or_else(|| {
             let [(_, _, cx, cy), ..] = mle_layout(w.style, w.cx, w.cy);

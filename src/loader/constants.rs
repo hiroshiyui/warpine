@@ -685,6 +685,9 @@ pub const MLFQS_CURSORSEL: u32 = 4;
 /// Typing would take an MLE's text past its format rectangle's height
 /// (`MLFFMTRECT_LIMITVERT`); mp2 the pels it overflows by.
 pub const MLN_PIXVERTOVERFLOW: u32 = 0x0003;
+/// Typing would take an MLE's line past its format rectangle's width
+/// (`MLFFMTRECT_LIMITHORZ` without word wrap); mp2 the pels it overflows by.
+pub const MLN_PIXHORZOVERFLOW: u32 = 0x0002;
 pub const MLN_VSCROLL:   u32 = 0x0005;
 pub const MLN_HSCROLL:   u32 = 0x0006;
 pub const MLN_CHANGE:    u32 = 0x0007;

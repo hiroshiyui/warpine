@@ -333,6 +333,9 @@ pub(crate) enum ChainThen {
     /// `WM_MATCHMNEMONIC` (`pm_dialog.rs`): the one that said TRUE takes
     /// the focus; returns whether one did.
     DialogMnemonic { dlg: u32 },
+    /// An MLE's owner answered its overflow notification (`pm_controls.rs`):
+    /// TRUE types the refused key `(mp1, mp2)` again.
+    MleOverflow { hwnd: u32, mp1: u32, mp2: u32 },
     /// Messages of `DrgDrag`'s conversation (`pm_drag.rs`): go on with the
     /// step's next messages, or record the `DM_DRAGOVER` reply and wait
     /// for the next input, or end.
@@ -520,6 +523,7 @@ impl Loader {
             ChainThen::ContainerSort { hwnd, job, ret, keep } => self.container_sort_step(hwnd, job, ret, keep, chain.last),
             ChainThen::ContainerFilter { hwnd, job } => self.container_filter_done(hwnd, job, &chain.results),
             ChainThen::DialogMnemonic { dlg } => self.dialog_mnemonic_done(dlg, chain),
+            ChainThen::MleOverflow { hwnd, mp1, mp2 } => self.mle_overflow_done(hwnd, (mp1, mp2), chain.last),
             ChainThen::Drag => self.drag_chain_done(chain.last),
             ChainThen::LoadModule { hmod, phmod } => ChainEnd::Return(self.dll_inits_done(hmod, phmod, chain)),
             ChainThen::SomFree { obj } => ChainEnd::Return(self.som_free_done(obj)),

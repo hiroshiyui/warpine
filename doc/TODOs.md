@@ -98,7 +98,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Host drop positions on real displays.
 - [ ] **Sliders, value sets**: 🚧 `VDA_ITEMBACKGROUND` / `VDA_SURROUNDING` — the PM Reference names them ("the background of an item", "the area surrounding the value set") but not when they are sent or their rectangles.
 - [ ] **MLE**
-  - [ ] Overflow: `MLN_PIXVERTOVERFLOW`'s TRUE (retry) answer, `MLN_PIXHORZOVERFLOW`, and `MLN_OVERFLOW` for messages (`MLM_SETFONT`, `MLM_SETFORMATRECT`, undo) that would overflow the format rectangle; `MLM_SETFORMATRECT`'s FALSE with the overflow amounts.
+  - [ ] `MLN_OVERFLOW` (an `MLEOVERFLOW` the owner reads) for messages that would overflow the format rectangle (`MLM_SETFONT`, `MLM_INSERT`, undo), and `MLN_TEXTOVERFLOW` at the text limit.
   - [ ] More than one level of undo.
   - [ ] The lines are measured again at each paint (slow for very large texts).
 - [ ] **Text Editor** (ADR-0148, 0150): printing.
