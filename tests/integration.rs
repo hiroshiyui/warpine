@@ -1624,6 +1624,57 @@ fn test_ctrl_c_from_the_keyboard_is_a_signal() {
     assert_eq!(code, 0, "{out}");
 }
 
+/// Ctrl+C at the terminal reaches every process of its process group (the
+/// screen group); only the one holding the group's signal focus takes it
+/// (ADR-0093 addendum, `DosSetSignalExceptionFocus`): kill_test's "focus"
+/// parent, without the focus, survives the SIGINT and sees its child, which
+/// set the focus, take XCPT_SIGNAL_INTR and end by itself. Before, the
+/// parent was ended by the default action.
+#[test]
+fn test_ctrl_c_at_the_terminal_goes_to_the_signal_focus() {
+    use std::os::unix::process::CommandExt;
+    if !kvm_available() || !sample_exists(KILL_TEST) { return; }
+    let data_home = tempfile::tempdir().expect("tempdir");
+    let mut child = Command::new(warpine())
+        .arg(sample_path(KILL_TEST))
+        .env("WARPINE_HEADLESS", "1")
+        .env("WARPINE_OS2ARGS", "child focus")
+        .env("XDG_DATA_HOME", data_home.path())
+        .env("XDG_STATE_HOME", data_home.path())
+        .env("XDG_RUNTIME_DIR", data_home.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        // A process group of its own, as a terminal's foreground job.
+        .process_group(0)
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let group = child.id() as i32;
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    while drive_c_file(data_home.path(), "KT_FOCUS.RDY").is_none() {
+        if std::time::Instant::now() >= deadline || child.try_wait().unwrap().is_some() {
+            // SAFETY: killpg on the group this test made.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            panic!("the processes never got ready");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // SAFETY: killpg on the group this test made.
+    assert_eq!(unsafe { libc::killpg(group, libc::SIGINT) }, 0);
+    let deadline = std::time::Instant::now() + Duration::from_secs(30);
+    let status = loop {
+        if let Some(s) = child.try_wait().unwrap() { break s; }
+        if std::time::Instant::now() >= deadline {
+            // SAFETY: as above.
+            unsafe { libc::killpg(group, libc::SIGKILL) };
+            panic!("kill_test focus did not end");
+        }
+        std::thread::sleep(Duration::from_millis(50));
+    };
+    assert_eq!(drive_c_file(data_home.path(), "KT_FOCUSCHILD.OUT").as_deref(), Some("intr;"), "the focus took it");
+    assert_eq!(drive_c_file(data_home.path(), "KT_FOCUS.OUT").as_deref(), Some("parent:0;"), "the parent lived on");
+    assert_eq!(status.code(), Some(0));
+}
+
 /// The end of piped keyboard input ends the process like DosExit: its exit
 /// list runs with TC_EXIT.
 #[test]

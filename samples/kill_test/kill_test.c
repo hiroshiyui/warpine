@@ -27,6 +27,13 @@
  *             C:\KT_BRK.OUT for XCPT_SIGNAL_BREAK
  *   eof       (integration test, empty piped input) an exit-list routine
  *             runs with TC_EXIT when KbdCharIn finds the end of input
+ *   focus     (integration test) starts "focuschild" and waits for it,
+ *             then writes "parent:<its exit code>;" to C:\KT_FOCUS.OUT; it
+ *             has no signal focus, so Ctrl+C at the terminal (SIGINT to
+ *             the whole process group) is the child's, not its own
+ *   focuschild sets the signal focus with a handler that continues, and
+ *             writes "intr;" to C:\KT_FOCUSCHILD.OUT once XCPT_SIGNAL_INTR
+ *             came (ADR-0093 addendum: the screen group's focus)
  *   win       (integration test, VIO window under a GUI script) records
  *             XCPT_SIGNAL_INTR from Ctrl+C and the exit list's termination
  *             code when the window is closed, in C:\KT_WIN.OUT
@@ -335,6 +342,30 @@ static int child_main( const char *mode )
         ready( mode );
         while( got_signal == 0 ) DosSleep( 50 );
         append_file( out_name, got_signal == XCPT_SIGNAL_BREAK ? "break;" : "other;" );
+        DosUnsetExceptionHandler( &rec );
+        return 0;
+    }
+    if( strcmp( mode, "focus" ) == 0 ) {
+        PID         kid, ended;
+        RESULTCODES res;
+        char        name[32];
+        if( start_child( "focuschild", &kid ) != NO_ERROR ) return 30;
+        file_name( name, "focuschild", "RDY" );
+        if( !wait_file( name, 10000 ) ) return 31;
+        ready( mode );
+        DosWaitChild( DCWA_PROCESS, DCWW_WAIT, &res, &ended, kid );
+        p = append_str( line, "parent:" );
+        p = append_long( p, (LONG)res.codeResult );
+        append_str( p, ";" );
+        append_file( out_name, line );
+        return 0;
+    }
+    if( strcmp( mode, "focuschild" ) == 0 ) {
+        DosSetExceptionHandler( &rec );
+        DosSetSignalExceptionFocus( SIG_SETFOCUS, &times );
+        ready( mode );
+        while( got_signal == 0 ) DosSleep( 50 );
+        append_file( out_name, got_signal == XCPT_SIGNAL_INTR ? "intr;" : "other;" );
         DosUnsetExceptionHandler( &rec );
         return 0;
     }

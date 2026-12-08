@@ -69,3 +69,17 @@ ADR-0035 made the common blocking calls interruptible. Three gaps were left:
 The *Control Program Guide and Reference* (`DosSetSignalExceptionFocus`, its notes) says a Presentation Manager program cannot take the signal focus and gets `ERROR_INVALID_PROCID`. Warpine follows it: a program importing PMWIN or PMGPI (`SharedState::pm_app`, set before its first thread runs) gets 303 and its focus count stays as it was.
 
 Warpine ends a process that has no focus when INTR or BREAK arrives, without running its handlers. A PM program could then never handle a signal sent to it with `DosSendSignalException`, which the reference allows. So a PM program's handlers always get INTR and BREAK; when none continues, the process ends as before. This is Warpine's choice (unverified, `doc/unverified.md`). The focus is still per process, not shared across the session (`doc/TODOs.md`).
+
+## Addendum (2026-12-08): the screen group's signal focus
+
+**Context.** The Programming Guide ([Handling Signal Exceptions](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp2/814_L4_HandlingSignalExcept.html)) says a process that calls `DosSetSignalExceptionFocus(SIG_SETFOCUS)` "remains the signal focus for its screen group until it calls DosSetSignalExceptionFocus again with the Flag parameter set to OFF, or until another process in the screen group makes a call to the same function with Flag set to ON", and the [function's remarks](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/cp1/1760_L2H_DosSetSignalExceptio.html) that it "causes the calling process to become the signal focus for its screen group". Warpine kept only each process's own count: Ctrl+C at a terminal, which reaches every process of the terminal's process group, ended each process without a focus, so a program that took the focus could not keep the shell or parent that started it alive.
+
+**Decision.**
+- **The screen group** is the host process group (`getpgrp`): a terminal sends Ctrl+C to it as a whole, and `DosExecPgm`'s children share it.
+- **Who holds the focus.** A session table, `sigfocus` beside the session records (ADR-0090), names each group's holder by host pid and start time. `DosSetSignalExceptionFocus` writes this process there while its count is above 0, taking the focus over from any other, and takes its own entry out when the count returns to 0.
+- **Ctrl+C and Ctrl+\\ from the terminal** arrive as their own kind of request (`HostRequest::Terminal`). A process drops one when a live other process holds its group's focus; the holder takes it. A Ctrl+C read from the keyboard (raw input) by a process that does not hold the focus is sent to the holder. Without a holder, every process takes it as before.
+- `DosSendSignalException` names its target and is not redirected; the count still decides whether that process's handlers see it.
+
+**Warpine's choices (unverified):** the screen group as the host process group; the focus held while the count is above 0 (the Guide's single "OFF" read as the count returning to 0); a dead holder (another start time) counting as none.
+
+**Tests:** `signals.rs` `only_the_screen_groups_focus_takes_ctrl_c_from_the_terminal` and `the_focus_table_reads_what_it_writes_and_skips_the_rest`; `test_ctrl_c_at_the_terminal_goes_to_the_signal_focus` (kill_test's `focus` parent survives a `SIGINT` to its process group while its child, the focus, takes it).

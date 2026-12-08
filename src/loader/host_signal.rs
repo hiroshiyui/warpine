@@ -51,23 +51,31 @@ const KILL_TREE_OFFSET: i32 = 6;
 pub enum HostRequest {
     /// An OS/2 signal exception (`XCPT_SIGNAL_*`).
     Signal(u32),
+    /// Ctrl+C or Ctrl+\\ at the terminal (`SIGINT`, `SIGQUIT`): the OS/2
+    /// signal it stands for, sent by the terminal to every process of its
+    /// process group, which only the session's signal focus takes
+    /// (`signals.rs`, `DosSetSignalExceptionFocus`).
+    Terminal(u32),
     /// `DosKillProcess(DKP_PROCESSTREE)`: end this process and its
     /// descendants.
     KillTree,
 }
 
 /// Every request, in the order the listener hands them on.
-const REQUESTS: [HostRequest; 4] = [
+const REQUESTS: [HostRequest; 6] = [
     HostRequest::Signal(XCPT_SIGNAL_INTR),
     HostRequest::Signal(XCPT_SIGNAL_KILLPROC),
     HostRequest::Signal(XCPT_SIGNAL_BREAK),
     HostRequest::KillTree,
+    HostRequest::Terminal(XCPT_SIGNAL_INTR),
+    HostRequest::Terminal(XCPT_SIGNAL_BREAK),
 ];
 
 /// Bit of `request` in the pending set (signal numbers are 1 … 4).
 const fn request_bit(request: HostRequest) -> u32 {
     match request {
         HostRequest::Signal(s) => 1 << (s & 0xF),
+        HostRequest::Terminal(s) => 1 << (8 + (s & 0xF)),
         HostRequest::KillTree => 1 << 16,
     }
 }
@@ -84,7 +92,7 @@ pub fn request_signal(request: HostRequest) -> Option<i32> {
         HostRequest::Signal(XCPT_SIGNAL_BREAK) => BREAK_OFFSET,
         HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => KILLPROC_OFFSET,
         HostRequest::KillTree => KILL_TREE_OFFSET,
-        HostRequest::Signal(_) => return None,
+        HostRequest::Signal(_) | HostRequest::Terminal(_) => return None,
     };
     Some(libc::SIGRTMIN() + offset)
 }
@@ -100,8 +108,8 @@ pub fn host_signal_for(os2_signal: u32) -> Option<i32> {
 /// arithmetic only).
 pub fn request_for(host_signal: i32) -> Option<HostRequest> {
     match host_signal {
-        libc::SIGINT => return Some(HostRequest::Signal(XCPT_SIGNAL_INTR)),
-        libc::SIGQUIT => return Some(HostRequest::Signal(XCPT_SIGNAL_BREAK)),
+        libc::SIGINT => return Some(HostRequest::Terminal(XCPT_SIGNAL_INTR)),
+        libc::SIGQUIT => return Some(HostRequest::Terminal(XCPT_SIGNAL_BREAK)),
         libc::SIGTERM => return Some(HostRequest::Signal(XCPT_SIGNAL_KILLPROC)),
         _ => {}
     }
@@ -334,18 +342,19 @@ mod tests {
     #[test]
     fn signal_numbers_are_distinct_real_time_signals() {
         let kick = kick_signal();
-        let mut sigs: Vec<i32> = REQUESTS.into_iter().map(|r| request_signal(r).unwrap()).collect();
+        let mut sigs: Vec<i32> = REQUESTS.into_iter().filter_map(request_signal).collect();
         sigs.push(kick);
         for (i, a) in sigs.iter().enumerate() {
             assert!(*a >= libc::SIGRTMIN() && *a <= libc::SIGRTMAX());
             assert!(sigs[i + 1..].iter().all(|b| b != a), "{sigs:?}");
         }
-        for r in REQUESTS {
+        for r in REQUESTS.into_iter().filter(|r| !matches!(r, HostRequest::Terminal(_))) {
             assert_eq!(request_for(request_signal(r).unwrap()), Some(r));
         }
         assert_eq!(request_for(kick), None);
-        assert_eq!(request_for(libc::SIGINT), Some(HostRequest::Signal(XCPT_SIGNAL_INTR)));
-        assert_eq!(request_for(libc::SIGQUIT), Some(HostRequest::Signal(XCPT_SIGNAL_BREAK)));
+        assert_eq!(request_for(libc::SIGINT), Some(HostRequest::Terminal(XCPT_SIGNAL_INTR)));
+        assert_eq!(request_for(libc::SIGQUIT), Some(HostRequest::Terminal(XCPT_SIGNAL_BREAK)));
+        assert_eq!(request_signal(HostRequest::Terminal(XCPT_SIGNAL_INTR)), None, "never sent between processes");
         assert_eq!(request_for(libc::SIGTERM), Some(HostRequest::Signal(XCPT_SIGNAL_KILLPROC)));
         assert_eq!(request_for(libc::SIGHUP), None);
         assert_eq!(host_signal_for(2), None);

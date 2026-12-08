@@ -73,6 +73,39 @@ use super::vm_backend::VcpuBackend;
 use super::{ApiResult, FaultContext, SharedState};
 use log::{debug, warn};
 
+/// The session table naming each screen group's signal focus (ADR-0093
+/// addendum): lines `<process group> <host pid> <start time>`.
+pub const SIGNAL_FOCUS_TABLE: &str = "sigfocus";
+/// Most screen groups the table names (the oldest are dropped beyond).
+pub const MAX_FOCUS_ENTRIES: usize = 256;
+/// The table's largest size: a line is at most three 20-digit numbers.
+const MAX_FOCUS_TABLE: usize = MAX_FOCUS_ENTRIES * 64;
+
+/// The entries of a signal-focus table (malformed lines skipped, at most
+/// `MAX_FOCUS_ENTRIES`; it is read from a file other processes write).
+pub fn parse_focus_table(bytes: &[u8]) -> Vec<(i32, super::session_threads::Identity)> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines().filter_map(|l| {
+        let mut f = l.split(' ');
+        let group = f.next()?.parse().ok()?;
+        let pid = f.next()?.parse().ok()?;
+        let start = f.next()?.parse().ok()?;
+        f.next().is_none().then_some((group, super::session_threads::Identity { pid, start }))
+    }).take(MAX_FOCUS_ENTRIES).collect()
+}
+
+/// The table holding `entries`.
+pub fn format_focus_table(entries: &[(i32, super::session_threads::Identity)]) -> Vec<u8> {
+    entries.iter().map(|(g, w)| format!("{g} {} {}\n", w.pid, w.start)).collect::<String>().into_bytes()
+}
+
+/// This process's screen group: its host process group, which a terminal
+/// sends Ctrl+C to as a whole and `DosExecPgm`'s children share.
+fn screen_group() -> i32 {
+    // SAFETY: getpgrp takes no arguments and cannot fail.
+    unsafe { libc::getpgrp() }
+}
+
 /// Highest signal-focus count (`DosSetSignalExceptionFocus`).
 pub const MAX_SIGNAL_FOCUS: u32 = 65535;
 /// Exit code of a process ended by a signal exception.
@@ -420,8 +453,62 @@ impl super::Loader {
             return ERROR_INVALID_PARAMETER;
         }
         *signals = next;
+        drop(signals);
         debug!("  DosSetSignalExceptionFocus({}) -> count {}", flag, count);
+        // The screen group's focus is this process while its count is
+        // above 0 (the Programming Guide: "it remains the signal focus for
+        // its screen group until ... or until another process in the
+        // screen group makes a call to the same function with Flag set to
+        // ON").
+        self.record_signal_focus(count > 0);
         NO_ERROR
+    }
+
+    /// Record in the session's table that this process holds its screen
+    /// group's signal focus (`holds`) or no longer does; nothing without a
+    /// shared session directory.
+    fn record_signal_focus(&self, holds: bool) {
+        let slots = self.shared.thread_slots.lock_or_recover();
+        let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
+        let (group, me) = (screen_group(), t.me());
+        let all = t.read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).ok().flatten()
+            .map(|b| parse_focus_table(&b)).unwrap_or_default();
+        // Other groups' live holders stay; gone ones go.
+        let mut entries: Vec<_> = all.iter().copied().filter(|(g, w)| *g != group && t.is_alive(*w)).collect();
+        let held = all.iter().copied().find(|(g, _)| *g == group);
+        if holds {
+            entries.push((group, me));
+            if entries.len() > MAX_FOCUS_ENTRIES { entries.remove(0); }
+        } else if let Some((g, w)) = held && w != me && t.is_alive(w) {
+            // Another process of the group took the focus since: it keeps it.
+            entries.push((g, w));
+        }
+        if let Err(e) = t.write(SIGNAL_FOCUS_TABLE, &format_focus_table(&entries)) {
+            debug!("the signal focus could not be recorded: {e}");
+        }
+    }
+
+    /// The live process other than this one that holds this process's
+    /// screen group's signal focus, if any.
+    pub(crate) fn signal_focus_elsewhere(&self) -> Option<super::session_threads::Identity> {
+        let slots = self.shared.thread_slots.lock_or_recover();
+        let t = slots.session()?.tables().ok()?;
+        let group = screen_group();
+        let (_, holder) = parse_focus_table(&t.read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).ok()??).into_iter()
+            .find(|(g, _)| *g == group)?;
+        (holder != t.me() && t.is_alive(holder)).then_some(holder)
+    }
+
+    /// Ctrl+C / Ctrl+Break from the terminal, which every process of the
+    /// screen group heard: only the group's signal focus takes it; without
+    /// one, each process does (as before: the signal, or the end of a
+    /// process without the focus).
+    pub(crate) fn terminal_signal(&self, signal: u32) {
+        if self.signal_focus_elsewhere().is_some() {
+            debug!("  Ctrl+C at the terminal: another process of the screen group has the signal focus");
+            return;
+        }
+        self.post_signal(signal);
     }
 
     /// DosAcknowledgeSignalException (ordinal 418).
@@ -554,7 +641,12 @@ impl super::Loader {
     pub(crate) fn keyboard_signal(&self, byte: u8) -> bool {
         let Some(signal) = keyboard_byte_signal(byte) else { return false };
         debug!("  Ctrl+C typed: XCPT_SIGNAL_INTR");
-        self.post_signal(signal);
+        // Typed to this process, it goes to the screen group's signal
+        // focus when another process holds it.
+        match self.signal_focus_elsewhere() {
+            Some(w) if super::host_signal::send_to_identity(w.pid, w.start, signal) => {}
+            _ => self.post_signal(signal),
+        }
         true
     }
 
@@ -568,6 +660,7 @@ impl super::Loader {
             match request {
                 HostRequest::Signal(XCPT_SIGNAL_KILLPROC) => end_session(&shared),
                 HostRequest::Signal(signal) => loader.post_signal(signal),
+                HostRequest::Terminal(signal) => loader.terminal_signal(signal),
                 HostRequest::KillTree => {
                     // The descendants first: this process may be gone soon.
                     loader.kill_children();
@@ -693,6 +786,77 @@ mod tests {
     use super::super::Loader;
     use super::super::threads::{MAIN_VCPU_ID, ThreadMemory};
     use super::super::vm_backend::mock::MockVcpu;
+
+    /// A mock loader that is process `who` of the session at `dir`.
+    fn in_session(dir: &std::path::Path, who: super::super::session_threads::Identity) -> Loader {
+        use super::super::session_threads::{ThreadSession, ThreadSlots, SessionDir, proc_start_time};
+        let l = Loader::new_mock();
+        let mut s = ThreadSession::new(SessionDir::at(dir.join("s")), 64, who, Arc::new(proc_start_time))
+            .with_os2pid(who.pid);
+        s.join(None).unwrap();
+        *l.shared.thread_slots.lock_or_recover() = ThreadSlots::Session(Box::new(s));
+        l
+    }
+
+    #[test]
+    fn the_focus_table_reads_what_it_writes_and_skips_the_rest() {
+        use super::super::session_threads::Identity;
+        let e = vec![(12, Identity { pid: 34, start: 56 }), (-1, Identity { pid: 7, start: 8 })];
+        assert_eq!(parse_focus_table(&format_focus_table(&e)), e);
+        assert_eq!(parse_focus_table(b"1 2\nx 1 2\n1 2 3 4\n5 6 7\n"), [(5, Identity { pid: 6, start: 7 })]);
+        let many: String = (0..1000).map(|i| format!("{i} 1 1\n")).collect();
+        assert_eq!(parse_focus_table(many.as_bytes()).len(), MAX_FOCUS_ENTRIES);
+    }
+
+    /// The screen group's signal focus (ADR-0093 addendum): the process
+    /// that last set it holds it while its count is above 0; Ctrl+C from
+    /// the terminal, which every process of the group hears, is taken only
+    /// by the holder; another process setting it takes it over; a holder
+    /// that unsets it or ends leaves the group without one, and then every
+    /// process takes Ctrl+C as before.
+    #[test]
+    fn only_the_screen_groups_focus_takes_ctrl_c_from_the_terminal() {
+        use super::super::session_threads::{Identity, proc_start_time};
+        let dir = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let a_id = Identity { pid, start: proc_start_time(pid).unwrap() };
+        // A second process of the same process group.
+        let mut child = std::process::Command::new("sleep").arg("30").spawn().unwrap();
+        let cpid = child.id();
+        let b_id = (0..100).find_map(|_| proc_start_time(cpid).or_else(|| {
+            std::thread::sleep(std::time::Duration::from_millis(10)); None
+        })).map(|start| Identity { pid: cpid, start }).unwrap();
+        let (a, b) = (in_session(dir.path(), a_id), in_session(dir.path(), b_id));
+        let pending = |l: &Loader| l.shared.threads.signal_pending.swap(false, Ordering::AcqRel);
+        assert_eq!(a.signal_focus_elsewhere(), None, "nobody holds it");
+        b.terminal_signal(XCPT_SIGNAL_INTR);
+        assert!(pending(&b), "without a focus every process takes it");
+
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(b.signal_focus_elsewhere(), Some(a_id));
+        assert_eq!(a.signal_focus_elsewhere(), None, "its own");
+        b.terminal_signal(XCPT_SIGNAL_INTR);
+        assert!(!pending(&b), "the holder's, not B's");
+        a.terminal_signal(XCPT_SIGNAL_INTR);
+        assert!(pending(&a));
+        a.shared.threads.signals.lock_or_recover().take();
+
+        // B takes it over; A letting go of its own leaves B's.
+        assert_eq!(b.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), Some(b_id));
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_UNSETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.signal_focus_elsewhere(), Some(b_id));
+        // B ends: nobody holds it any more.
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(a.signal_focus_elsewhere(), None);
+        // A holds it again, then lets go: none.
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_SETFOCUS, 0), NO_ERROR);
+        assert_eq!(a.dos_set_signal_exception_focus(SIG_UNSETFOCUS, 0), NO_ERROR);
+        let t = a.shared.thread_slots.lock_or_recover();
+        let table = t.session().unwrap().tables().unwrap().read(SIGNAL_FOCUS_TABLE, MAX_FOCUS_TABLE).unwrap();
+        assert_eq!(table.map(|b| parse_focus_table(&b)), Some(vec![]));
+    }
 
     #[test]
     fn focus_counts_and_its_limits() {

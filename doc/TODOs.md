@@ -66,7 +66,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Host file access beneath the drive's root** (ADR-0009 addendum): opens, listings, copies, renames, deletes and new folders walk from the root descriptor (`vfs_beneath.rs`); reading a path's status, attributes and EAs (`fs::metadata`, `getxattr`, the sidecars' reads) still goes by the checked path, so a swapped link could still let it read those of a host file outside the drive.
 - [ ] **Signals** (ADR-0035, 0093)
   - [ ] Interrupting host I/O on FIFOs and devices the host put in a drive: their open, reads and writes run in the drive backend, which cannot look for a signal (anonymous-pipe and console writes are done, ADR-0035 addendum; `file_thread_test` reads such a FIFO on purpose, ADR-0168).
-  - [ ] Signal focus across the session (today a process's own count).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Threads**: the paging arena caps a process at 751 threads (ADR-0115), below `THREADS=`'s 4095; allocator blocks would lift it.
 - [ ] **Asynchronous I/O**: a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.

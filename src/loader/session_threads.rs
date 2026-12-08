@@ -807,6 +807,16 @@ impl SessionTables<'_> {
         Ok(None)
     }
 
+    /// Whether process `who` still runs (the same start time).
+    pub fn is_alive(&self, who: Identity) -> bool {
+        self.session.is_alive(who)
+    }
+
+    /// This process.
+    pub fn me(&self) -> Identity {
+        self.session.me
+    }
+
     /// The OS/2 process ids of the session's live processes and of the
     /// children being started (their reservations).
     pub fn live_processes(&self) -> std::io::Result<HashSet<u32>> {
