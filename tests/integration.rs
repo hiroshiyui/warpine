@@ -8047,14 +8047,16 @@ fn gui_pm_drag_test_matches_golden() {
 /// drag with Ctrl held from the left half to the right (DrgDragFiles,
 /// DO_COPY, TRUE); click button 2 on a child window and drag inside it
 /// (WM_CONTEXTMENU, WM_BEGINDRAG and WM_ENDDRAG passed on to its owner by
-/// WinDefWindowProc). `{c}` is drive C's host directory.
+/// WinDefWindowProc); press Alt+F8, set as SV_BEGINDRAGKB (WM_BEGINDRAG
+/// with fPointer FALSE). `{c}` is drive C's host directory.
 const DROPFILES_STEPS: &str = "\
     1000 drop 352 467 {c}/DROPME.TXT\n\
     1300 drop 352 467 /etc\n\
     1600 drop 152 467 {c}/DROPME.TXT\n\
     2000 ctrl+rdrag 152 467 352 467\n\
     2600 rclick 170 340\n\
-    2900 rdrag 150 340 200 335\n";
+    2900 rdrag 150 340 200 335\n\
+    3300 key alt+f8\n";
 
 /// Run pm_dropfiles_test's session with drive C holding DROPME.TXT, with
 /// extra environment `env`.
@@ -8064,10 +8066,10 @@ fn run_dropfiles_session(env: &[(&str, &str)]) {
     std::fs::create_dir_all(&drive_c).unwrap();
     std::fs::write(drive_c.join("DROPME.TXT"), "dropped!").unwrap();
     let steps = DROPFILES_STEPS.replace("{c}", drive_c.to_str().unwrap());
-    let steps = format!("{steps}3500 key alt+f4\n5500 quit\n");
+    let steps = format!("{steps}3700 key alt+f4\n5700 quit\n");
     let mut env = env.to_vec();
     env.push(("XDG_DATA_HOME", home.path().to_str().unwrap()));
-    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 57,
+    assert_scripted_checks_pass_env("samples/pm_dropfiles_test/pm_dropfiles_test.exe", "pm_dropfiles_test", 62,
                                     &steps, &env);
 }
 

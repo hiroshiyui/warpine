@@ -1821,6 +1821,11 @@ pub const SV_INSERTMODE:   i32 = 59;
 pub const SV_MENUROLLDOWNDELAY: i32 = 64;
 pub const SV_MENUROLLUPDELAY:   i32 = 65;
 pub const SV_ANIMATION:    i32 = 93;
+/// The keyboard's begin-drag key: low word the `VK_*` key, high word the
+/// `KC_*` shift keys (the PM Reference's `WinQuerySysValue`).
+pub const SV_BEGINDRAGKB:  i32 = 84;
+/// The keyboard's pop-up menu key, encoded as `SV_BEGINDRAGKB`.
+pub const SV_CONTEXTMENUKB: i32 = 88;
 /// One past the last system value index.
 pub const SV_CSYSVALUES:   i32 = 108;
 

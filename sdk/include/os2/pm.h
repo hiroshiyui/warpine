@@ -464,6 +464,8 @@ typedef struct _MB2INFO {
 #define SV_MENUROLLDOWNDELAY 64
 #define SV_MENUROLLUPDELAY 65
 #define SV_ANIMATION     93
+#define SV_BEGINDRAGKB   84
+#define SV_CONTEXTMENUKB 88
 #define SV_CSYSVALUES    108
 
 /* System pointers */

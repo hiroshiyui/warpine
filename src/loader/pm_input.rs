@@ -58,8 +58,8 @@ use std::collections::VecDeque;
 use super::constants::{
     KC_CHAR, WS_DISABLED, WM_ACTIVATE, WM_BUTTON1DBLCLK, WM_BUTTON1DOWN, WM_BUTTON1UP, WM_BUTTON2DBLCLK,
     WM_BUTTON2DOWN, WM_BUTTON3DBLCLK, WM_BUTTON3DOWN, WM_CHAR, WM_CHAR_REPEAT_SHIFT, WM_MOUSEMOVE,
-    WM_PAINT, WM_TIMER, KC_VIRTUALKEY, KC_KEYUP, KC_SHIFT, KC_CTRL, KC_ALT, WM_CHAR_VKEY_SHIFT, VK_F10,
-    WM_VSCROLL,
+    WM_PAINT, WM_TIMER, KC_VIRTUALKEY, KC_KEYUP, KC_SHIFT, KC_CTRL, KC_ALT, WM_CHAR_VKEY_SHIFT,
+    WM_VSCROLL, SV_BEGINDRAGKB, SV_CONTEXTMENUKB,
 };
 use super::mutex_ext::MutexExt;
 use super::pm_types::{OS2Message, WindowManager};
@@ -94,11 +94,15 @@ pub const WM_CONTEXTMENU: u32 = 0x0424;
 /// send; Warp 4 has no wheel message).
 pub const WHEEL_LINES: i32 = 3;
 
-/// Whether `WM_CHAR` parameters `(mp1, mp2)` are Shift+F10 pressed.
-pub fn is_context_key(mp1: u32, mp2: u32) -> bool {
+/// Whether the `WM_CHAR` `(mp1, mp2)` presses the key system value
+/// `spec` names (`SV_CONTEXTMENUKB`, `SV_BEGINDRAGKB`: low word the `VK_*`
+/// key, high word the `KC_SHIFT` / `KC_CTRL` / `KC_ALT` held, the others
+/// not); 0 names none.
+pub fn is_system_key(spec: i32, mp1: u32, mp2: u32) -> bool {
+    let (vk, kc) = (spec as u32 & 0xFFFF, (spec as u32 >> 16) & (KC_SHIFT | KC_CTRL | KC_ALT));
     let fs = mp1 & 0xFFFF;
-    fs & KC_VIRTUALKEY != 0 && fs & KC_KEYUP == 0 && fs & KC_SHIFT != 0 && fs & (KC_CTRL | KC_ALT) == 0
-        && mp2 >> WM_CHAR_VKEY_SHIFT == VK_F10
+    vk != 0 && fs & KC_VIRTUALKEY != 0 && fs & KC_KEYUP == 0 && fs & (KC_SHIFT | KC_CTRL | KC_ALT) == kc
+        && mp2 >> WM_CHAR_VKEY_SHIFT == vk
 }
 
 /// The `WM_CHAR` parameters `(mp1, mp2)` of typed character `ch` in
@@ -488,9 +492,16 @@ impl WindowManager {
             };
         }
         let (hwnd, msg, mp1, mp2) = match *ev {
-            // Shift+F10, the context-menu key, is WM_CONTEXTMENU (mp2 FALSE:
-            // not from the pointer) for the focus window.
-            InputEvent::Key { mp1, mp2 } if is_context_key(mp1, mp2) => (self.key_target(), WM_CONTEXTMENU, 0, 0),
+            // The context-menu key (SV_CONTEXTMENUKB, Shift+F10) is
+            // WM_CONTEXTMENU, and the begin-drag key (SV_BEGINDRAGKB, none
+            // at first) WM_BEGINDRAG, for the focus window, mp2 FALSE: not
+            // from the pointer (the PM Reference's fPointer).
+            InputEvent::Key { mp1, mp2 } if is_system_key(self.sys_value(SV_CONTEXTMENUKB), mp1, mp2) => {
+                (self.key_target(), WM_CONTEXTMENU, 0, 0)
+            }
+            InputEvent::Key { mp1, mp2 } if is_system_key(self.sys_value(SV_BEGINDRAGKB), mp1, mp2) => {
+                (self.key_target(), super::pm_drag::WM_BEGINDRAG, 0, 0)
+            }
             InputEvent::Key { mp1, mp2 } => (self.key_target(), WM_CHAR, mp1, mp2),
             InputEvent::Char(_) => (self.key_target(), WM_CHAR, 0, 0),
             InputEvent::Window { hwnd, msg, mp1, mp2 } => (hwnd, msg, mp1, mp2),
@@ -828,6 +839,7 @@ pub type InputQueue = VecDeque<QueuedInput>;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use super::super::constants::VK_F10;
     use crate::desktop::proto::Activation;
     use crate::loader::constants::WM_BUTTON2UP;
 
@@ -1286,12 +1298,37 @@ mod tests {
     fn shift_f10_is_the_context_menu_key() {
         let (mut wm, [q1, _], [_, c1, ..], _) = two_frames();
         let f10 = VK_F10 << WM_CHAR_VKEY_SHIFT;
-        assert!(is_context_key(KC_VIRTUALKEY | KC_SHIFT, f10));
-        assert!(!is_context_key(KC_VIRTUALKEY, f10), "F10 alone is the menu key");
-        assert!(!is_context_key(KC_VIRTUALKEY | KC_SHIFT | KC_KEYUP, f10));
-        assert!(!is_context_key(KC_VIRTUALKEY | KC_SHIFT | KC_CTRL, f10));
+        assert!(is_system_key(wm.sys_value(SV_CONTEXTMENUKB), KC_VIRTUALKEY | KC_SHIFT, f10));
+        assert!(!is_system_key(wm.sys_value(SV_CONTEXTMENUKB), KC_VIRTUALKEY, f10), "F10 alone is the menu key");
+        assert!(!is_system_key(wm.sys_value(SV_CONTEXTMENUKB), KC_VIRTUALKEY | KC_SHIFT | KC_KEYUP, f10));
+        assert!(!is_system_key(wm.sys_value(SV_CONTEXTMENUKB), KC_VIRTUALKEY | KC_SHIFT | KC_CTRL, f10));
         wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_SHIFT, mp2: f10 });
         assert_eq!(take(&mut wm, q1), Some((c1, WM_CONTEXTMENU, 0, 0)), "not from the pointer");
+    }
+
+    /// SV_BEGINDRAGKB names no key at first; once set, its key is
+    /// WM_BEGINDRAG for the focus window with fPointer FALSE, and the
+    /// context-menu key follows SV_CONTEXTMENUKB.
+    #[test]
+    fn the_begin_drag_key_follows_its_system_value() {
+        let (mut wm, [q1, _], [_, c1, ..], _) = two_frames();
+        use super::super::constants::{VK_F8, VK_F9};
+        let f8 = VK_F8 << WM_CHAR_VKEY_SHIFT;
+        assert_eq!(wm.sys_value(SV_BEGINDRAGKB), 0);
+        wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_ALT, mp2: f8 });
+        assert_eq!(take(&mut wm, q1).map(|m| m.1), Some(WM_CHAR), "no drag key yet");
+        wm.sys_values.insert(SV_BEGINDRAGKB, (VK_F8 | (KC_ALT << 16)) as i32);
+        wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_ALT, mp2: f8 });
+        assert_eq!(take(&mut wm, q1), Some((c1, super::super::pm_drag::WM_BEGINDRAG, 0, 0)));
+        wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_ALT | KC_SHIFT, mp2: f8 });
+        assert_eq!(take(&mut wm, q1).map(|m| m.1), Some(WM_CHAR), "other shift keys");
+        assert!(!is_system_key(0, KC_VIRTUALKEY, 0), "0 names no key");
+        // Another pop-up menu key: Shift+F10 is then a key like others.
+        wm.sys_values.insert(SV_CONTEXTMENUKB, (VK_F9 | (KC_CTRL << 16)) as i32);
+        wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_CTRL, mp2: VK_F9 << WM_CHAR_VKEY_SHIFT });
+        assert_eq!(take(&mut wm, q1).map(|m| m.1), Some(WM_CONTEXTMENU));
+        wm.post_input(InputEvent::Key { mp1: KC_VIRTUALKEY | KC_SHIFT, mp2: VK_F10 << WM_CHAR_VKEY_SHIFT });
+        assert_eq!(take(&mut wm, q1).map(|m| m.1), Some(WM_CHAR));
     }
 
     #[test]

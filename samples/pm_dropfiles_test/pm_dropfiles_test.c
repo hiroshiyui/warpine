@@ -34,6 +34,9 @@
  *   6. drags with button 2 inside the child: WM_BEGINDRAG reaches the
  *      client the same way, which starts no drag; the release brings
  *      WM_ENDDRAG to the child and from it to the client;
+ *   7. presses Alt+F8, which main() made the begin-drag key
+ *      (SV_BEGINDRAGKB, no key at first): WM_BEGINDRAG for the client with
+ *      fPointer FALSE;
  *
  * and closes the window with Alt+F4: the counts and results are checked.
  * Each check is written to stdout:
@@ -70,6 +73,7 @@ static BOOL  files_result = 2;
 static int   n_child_ctx = 0, n_client_ctx = 0, n_child_begin = 0, n_begin_forwarded = 0;
 static int   n_child_end = 0, n_end_forwarded = 0;
 static int   child_forwarding = 0;
+static int   n_kb_begin = 0;
 
 static char *append_str( char *p, const char *s )
 {
@@ -161,6 +165,7 @@ static void final_checks( void )
     check( "... reaches its owner", n_begin_forwarded, 1 );
     check( "WM_ENDDRAG on the child", n_child_end, 1 );
     check( "... reaches its owner", n_end_forwarded, 1 );
+    check( "WM_BEGINDRAG from the begin-drag key (fPointer FALSE)", n_kb_begin, 1 );
     check( "no drag in progress", (LONG)DrgQueryDragStatus(), 0 );
 }
 
@@ -214,6 +219,10 @@ static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2
         PCSZ files[1], types[1];
         if( child_forwarding ) {
             n_begin_forwarded++;
+            return (MRESULT)TRUE;
+        }
+        if( SHORT1FROMMP( mp2 ) == FALSE ) {   /* fPointer: from the keyboard */
+            n_kb_begin++;
             return (MRESULT)TRUE;
         }
         n_begin++;
@@ -463,6 +472,12 @@ int main( void )
     child = WinCreateWindow( client, "Child", "", WS_VISIBLE, 20, 200, 100, 60, client, HWND_TOP, 1, NULL, NULL );
     data_checks();
     accept_checks();
+    check( "SV_BEGINDRAGKB names no key at first", WinQuerySysValue( HWND_DESKTOP, SV_BEGINDRAGKB ), 0 );
+    check( "SV_CONTEXTMENUKB is Shift+F10", WinQuerySysValue( HWND_DESKTOP, SV_CONTEXTMENUKB ),
+           MAKELONG( VK_F10, KC_SHIFT ) );
+    check( "WinSetSysValue SV_BEGINDRAGKB Alt+F8",
+           WinSetSysValue( HWND_DESKTOP, SV_BEGINDRAGKB, MAKELONG( VK_F8, KC_ALT ) ), TRUE );
+    check( "... reads back", WinQuerySysValue( HWND_DESKTOP, SV_BEGINDRAGKB ), MAKELONG( VK_F8, KC_ALT ) );
 
     while( WinGetMsg( hab, &qmsg, NULLHANDLE, 0, 0 ) ) WinDispatchMsg( hab, &qmsg );
 
