@@ -1051,10 +1051,12 @@ pub struct Frame {
 }
 
 impl Frame {
-    /// `item_h`: the height of a row's picture (0 = text only).
-    pub fn new(attr: u32, line_spacing: i32, item_h: i32, cx: i32, cy: i32) -> Frame {
-        let row_h = LINE_H.max(item_h.clamp(0, MAX_ICON_SIZE)) + 2 * ROW_PAD + line_spacing.clamp(0, 64);
-        let band = LINE_H + 2 * ROW_PAD;
+    /// `item_h`: the height of a row's picture (0 = text only); `line_h`:
+    /// a line of the container's text (its font's, `text_line_h`).
+    pub fn new(attr: u32, line_spacing: i32, (item_h, line_h): (i32, i32), cx: i32, cy: i32) -> Frame {
+        let line_h = line_h.clamp(LINE_H, MAX_ICON_SIZE);
+        let row_h = line_h.max(item_h.clamp(0, MAX_ICON_SIZE)) + 2 * ROW_PAD + line_spacing.clamp(0, 64);
+        let band = line_h + 2 * ROW_PAD;
         let (x, w) = (BORDER, (cx - 2 * BORDER).max(0));
         let mut top = cy - BORDER;
         let mut take = |h: i32| { top -= h; Some((x, top, w, h)) };
@@ -1315,6 +1317,15 @@ struct Snapshot {
     tree_pics: Vec<Option<(u32, bool)>>,
     /// Records erased from the view (`CM_ERASERECORD`).
     erased: HashSet<u32>,
+    /// A line of the container's text: its `PP_FONTNAMESIZE` face's, at
+    /// least the system font's ([`text_line_h`]).
+    line_h: i32,
+}
+
+/// A line of text in `face` in a container: the system font's line, or a
+/// larger face's (Warpine's own; a smaller face keeps the system line).
+fn text_line_h(face: crate::gui::font::FontSpec) -> i32 {
+    LINE_H.max(face.px as i32)
 }
 
 impl Snapshot {
@@ -1427,7 +1438,7 @@ impl Snapshot {
 
     fn plain_frame(&self) -> Frame {
         let item_h = if self.pictures() && self.view() != View::Icon { self.icon().1 } else { 0 };
-        Frame::new(self.info.window_attr, self.info.line_spacing as i32, item_h, self.cx, self.cy)
+        Frame::new(self.info.window_attr, self.info.line_spacing as i32, (item_h, self.line_h), self.cx, self.cy)
     }
 
     /// The view's frame, the rows narrowed by the vertical scroll bar and
@@ -1602,7 +1613,8 @@ impl Loader {
             }).collect()
         } else { Vec::new() };
         let mut snap = Snapshot { cx, cy, info, mini, top, rows, tree, fields, icons, span, xspan,
-                                  cols: Vec::new(), left_cols: None, hscroll, z, tree_pics, erased };
+                                  cols: Vec::new(), left_cols: None, hscroll, z, tree_pics, erased,
+                                  line_h: text_line_h(font) };
         if snap.view() == View::Detail {
             snap.cols = self.column_widths(hwnd, &snap, font);
             snap.left_cols = (info.field_last != 0)
@@ -3508,7 +3520,7 @@ impl Loader {
                     }
                 }
                 let l = l + snap.text_inset(i);
-                let ty = if snap.pictures() { b + (r.3 - LINE_H) / 2 } else { b + ROW_PAD };
+                let ty = if snap.pictures() { b + (r.3 - snap.line_h) / 2 } else { b + ROW_PAD };
                 if full && view == View::Tree && snap.tree[i].1
                     && let Some((h, bitmap)) = snap.tree_pics.get(i).copied().flatten() {
                     // The expander as the record's (or CNRINFO's) picture.
@@ -4341,6 +4353,23 @@ mod tests {
         assert_eq!(w.scrollbar.last, max as i16);
     }
 
+    /// A container whose PP_FONTNAMESIZE is larger than the system font
+    /// has rows (and title band) as high as its line; the system font's
+    /// keep their height.
+    #[test]
+    fn rows_follow_the_containers_font() {
+        let f = fixture(0);
+        f.named(&["one", "two"], 0);
+        f.set_view(CV_TEXT);
+        assert_eq!(f.loader.snapshot(f.cnr).unwrap().frame().row_h, LINE_H + 2 * ROW_PAD);
+        f.loader.shared.window_mgr.lock_or_recover().get_window_mut(f.cnr).unwrap()
+            .pres_params.set(super::super::pm_presparam::PP_FONTNAMESIZE, b"20.Helv\0");
+        let snap = f.loader.snapshot(f.cnr).unwrap();
+        assert_eq!(snap.line_h, 32, "20 points");
+        assert_eq!(snap.frame().row_h, 32 + 2 * ROW_PAD);
+        assert_eq!(text_line_h(crate::gui::font::FontSpec { px: 10, ..crate::gui::font::FontSpec::SYSTEM }), LINE_H);
+    }
+
     #[test]
     fn name_tree_and_detail_views_draw_pictures() {
         let f = fixture(0);
@@ -4718,18 +4747,18 @@ mod tests {
 
     #[test]
     fn frames_stack_title_header_and_rows() {
-        let f = Frame::new(CV_DETAIL | CA_DETAILSVIEWTITLES | CA_CONTAINERTITLE | CA_TITLESEPARATOR, 0, 0, 200, 100);
+        let f = Frame::new(CV_DETAIL | CA_DETAILSVIEWTITLES | CA_CONTAINERTITLE | CA_TITLESEPARATOR, 0, (0, LINE_H), 200, 100);
         assert_eq!(f.title, Some((1, 80, 198, 19)));
         assert_eq!(f.header, Some((1, 61, 198, 19)));
         assert_eq!(f.rows, (1, 1, 198, 60));
         assert_eq!(f.capacity(), 3);
-        let plain = Frame::new(CV_TEXT | CA_DETAILSVIEWTITLES, 2, 0, 200, 100);
+        let plain = Frame::new(CV_TEXT | CA_DETAILSVIEWTITLES, 2, (0, LINE_H), 200, 100);
         assert_eq!((plain.title, plain.header, plain.row_h), (None, None, 20));
     }
 
     #[test]
     fn lists_place_rows_or_flowed_columns() {
-        let f = Frame::new(CV_TEXT, 0, 0, 200, 56);
+        let f = Frame::new(CV_TEXT, 0, (0, LINE_H), 200, 56);
         assert_eq!(f.capacity(), 3);
         let one = place_list(&f, &[0; 5], 1, false);
         assert_eq!(one.iter().map(|p| p.0).collect::<Vec<_>>(), vec![1, 2, 3]);

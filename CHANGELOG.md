@@ -31,6 +31,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Container rows follow the font** (PMCTLS): a container whose `PP_FONTNAMESIZE` is larger than the system font has rows, and title and column-title bands, as high as its line, in every view but the icon view's labels (the PM Guide: "all the controls that display text strings use the font set by `PP_FONTNAMESIZE`"). `pm_container_test` (48 checks).
 - **Run-in help pictures and selected picture links** (HELPMGR, ADR-0146 addendum): `:artwork runin.` takes no row of its own; the text after it runs beside it until it has passed the picture's height. A picture link selected with Tab is outlined, its hot spot or the whole picture. `pm_helpart_test`'s library has a run-in picture.
 - **MLE overflow notifications** (PMWIN): typing past an MLE's format rectangle sends its owner `MLN_PIXVERTOVERFLOW` (`MLFFMTRECT_LIMITVERT`) or `MLN_PIXHORZOVERFLOW` (`MLFFMTRECT_LIMITHORZ` without word wrap) with the pels it overflows by, and an owner that answers TRUE, having made room, has the key typed again (EDM2's PM Reference); `MLM_SETFORMATRECT` refuses a rectangle the text already passes (FALSE, its size replaced by the overflow). `pm_mlefont_test` (22 checks).
 - **Pop-up menu fonts** (PMWIN): a `WinPopupMenu` menu measures and draws its items, and its cascades, in the menu's `PP_FONTNAMESIZE` face (inherited from its owner), fitted to its rows as a menu bar's is. `pm_chrome_font_test` (7 checks).

@@ -138,6 +138,19 @@ static void final_checks( void )
     check( "... from the mouse", n_enter > 0 ? (LONG)enter_key[0] : -1, FALSE );
     check( "Enter: alpha.txt", n_enter > 1 && enter_rec[1] == &rec[0]->core, TRUE );
     check( "... from the keyboard", n_enter > 1 ? (LONG)enter_key[1] : -1, TRUE );
+    {
+        /* A larger font: the rows grow to its line. */
+        static char font[] = "20.Helv";
+        QUERYRECORDRECT qrr;
+        RECTL           r;
+        WinSetPresParam( cnr, PP_FONTNAMESIZE, sizeof( font ), font );
+        qrr.cb = sizeof( qrr );
+        qrr.pRecord = &rec[0]->core;
+        qrr.fRightSplitWindow = FALSE;
+        qrr.fsExtent = CMA_TEXT;
+        WinSendMsg( cnr, CM_QUERYRECORDRECT, MPFROMP( &r ), MPFROMP( &qrr ) );
+        check( "a 20-point font: rows of its line", r.yTop - r.yBottom, 34 );
+    }
 }
 
 static MRESULT EXPENTRY ClientProc( HWND hwnd, ULONG msg, MPARAM mp1, MPARAM mp2 )
