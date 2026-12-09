@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.31] - 2026-12-09
+
 ### Fixed
 
 - **Imports by name from a program's DLLs keep their case** (code review 2026-12-09): export names were stored upper-cased, so two that differ only in case became one; a name is now found as written, and in another case only when one export matches it.
