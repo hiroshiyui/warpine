@@ -193,8 +193,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
-- [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1 and 2a done)
-  - [ ] Step 2b, drawing in host pixels: part 1 done (2026-12-09) as a copy in host pixels beside the pels (ADR-0159 addendum), which also covers part 2 (programs read pels). Part 3 done (2026-12-09: the desktop server's pixmaps in host pixels, protocol 19, both server compositors; the in-process desktop's two compositors too) and step 4 (chrome at the scale on a `Canvas`). Left: part 4, VIO cells from the font at the scale.
+- [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1–4 and 7 done, 2026-12-09)
+  - [ ] VIO text from a font with native sizes at the scale (today the 8 × 16 Unifont cells are enlarged at whole scales and drawn at the next whole one and reduced at fractional ones, ADR-0159 addendum; with "Fonts of other cell sizes" under Console).
   - [ ] Step 5: icons, pointers and bitmaps at the scale (24-, 48- and 64-pel renders, below).
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)

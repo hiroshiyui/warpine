@@ -301,6 +301,48 @@ pub fn render_cells(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], win
     render_cells_sized(buf, blink_on, pixels, win_w, win_h, (GLYPH_W, GLYPH_H));
 }
 
+/// `src` (`sw` × `sh` pixels, rows from the top) reduced to `dw` × `dh`
+/// (no larger) by averaging the source pixels each destination pixel
+/// covers, partly covered ones by their share: the smooth reduction of a
+/// VIO window's text drawn at the next whole scale (ADR-0159 step 2b
+/// part 4).
+pub fn reduce_smoothly(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, usize)) -> Vec<u32> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh { return vec![0; dw * dh]; }
+    // The source spans of destination pixel i out of n: (index, weight) pairs.
+    let spans = |n: usize, s: usize| -> Vec<Vec<(usize, f32)>> {
+        let step = s as f32 / n as f32;
+        (0..n).map(|i| {
+            let (a, b) = (i as f32 * step, ((i + 1) as f32 * step).min(s as f32));
+            let mut v = Vec::new();
+            let mut k = a.floor() as usize;
+            while (k as f32) < b && k < s {
+                let w = (b.min(k as f32 + 1.0) - a.max(k as f32)).max(0.0);
+                if w > 0.0 { v.push((k, w)); }
+                k += 1;
+            }
+            v
+        }).collect()
+    };
+    let (xs, ys) = (spans(dw, sw), spans(dh, sh));
+    let channel = |p: u32, c: u32| ((p >> c) & 0xFF) as f32;
+    let mut out = vec![0u32; dw * dh];
+    for (dy, ys) in ys.iter().enumerate() {
+        for (dx, xs) in xs.iter().enumerate() {
+            let (mut acc, mut total) = ([0f32; 3], 0f32);
+            for &(sy, wy) in ys {
+                for &(sx, wx) in xs {
+                    let (p, w) = (src[sy * sw + sx], wx * wy);
+                    for (k, c) in [16, 8, 0].into_iter().enumerate() { acc[k] += channel(p, c) * w; }
+                    total += w;
+                }
+            }
+            let v = |k: usize| ((acc[k] / total.max(f32::EPSILON)).round().clamp(0.0, 255.0)) as u32;
+            out[dy * dw + dx] = 0xFF00_0000 | v(0) << 16 | v(1) << 8 | v(2);
+        }
+    }
+    out
+}
+
 /// Width and height of a Unifont glyph (a DBCS glyph is twice as wide).
 const GLYPH_W: usize = 8;
 const GLYPH_H: usize = 16;
@@ -961,6 +1003,17 @@ impl TextModeRenderer for HeadlessTextRenderer {
 
 #[cfg(test)]
 mod tests {
+
+    /// Smooth reduction averages what each pixel covers: two pixels into
+    /// one take their mean; 3 into 2 share the middle one.
+    #[test]
+    fn reduction_averages_what_a_pixel_covers() {
+        assert_eq!(reduce_smoothly(&[0x000000, 0xFEFEFE], (2, 1), (1, 1)), vec![0xFF7F_7F7F]);
+        let out = reduce_smoothly(&[0x000000, 0xFFFFFF, 0x000000], (3, 1), (2, 1));
+        assert_eq!(out, vec![0xFF55_5555, 0xFF55_5555], "each takes a third of white");
+        assert_eq!(reduce_smoothly(&[0x123456; 4], (2, 2), (2, 2)), vec![0xFF12_3456; 4], "same size: a copy");
+    }
+
 
     fn one_cell(ch: char, cursor: bool) -> VgaTextBuffer {
         VgaTextBuffer {

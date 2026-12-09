@@ -812,6 +812,30 @@ impl Surface {
 
     /// Overwrite PM row `y` from column `x` with `pels`, clipped to the
     /// surface (the VIO window writes its text screen this way).
+    /// Pels `r` (screen coordinates, top row first) as drawn at the scale
+    /// elsewhere: `pixels` (rows `pw` long) into the copy in host pixels
+    /// over `r`'s cells, as many as both hold, and `r`'s pels taken as they
+    /// are, so they are not enlarged over it. A surface without a copy
+    /// ignores it. The VIO window's text (ADR-0159 step 2b part 4).
+    pub fn put_hires(&mut self, r: Rect, pixels: &[u32], pw: usize) {
+        if self.hires.is_none() { return; }
+        // Pels changed elsewhere first, then this.
+        self.sync_hires(r);
+        let hr = self.hires_rect(r);
+        let Some(h) = self.hires.as_mut() else { return };
+        let hw = h.surface.width as usize;
+        let ph = pixels.len() / pw.max(1);
+        let (w, rows) = (hr.width().max(0) as usize, hr.height().max(0) as usize);
+        let (w, rows) = (w.min(pw), rows.min(ph));
+        for y in 0..rows {
+            let to = (hr.y0 as usize + y) * hw + hr.x0 as usize;
+            h.surface.buffer[to..to + w].copy_from_slice(&pixels[y * pw..y * pw + w]);
+        }
+        self.snap_hires(r);
+        self.generation += 1;
+        self.note_change(r.intersect(&self.bounds()));
+    }
+
     pub fn put_span(&mut self, x: i32, y: i32, pels: &[u32]) {
         if y < 0 || y >= self.height as i32 || x >= self.width as i32 { return; }
         let skip = (-x).max(0) as usize;
@@ -1392,6 +1416,23 @@ mod tests {
         s.scroll(0, 0, 8, 4, 2, 0);
         assert_eq!((host_at(&mut s, 4, 0), host_at(&mut s, 5, 1)), (0xFF0000, 0xFF0000));
         assert_eq!(s.pel(2, 0), Some(0xFF0000));
+    }
+
+    /// Host pixels put over pels stay: the pels written directly there
+    /// are not enlarged over them; other pels still are.
+    #[test]
+    fn host_pixels_put_over_pels_stay() {
+        let mut s = Surface::new(4, 2);
+        s.set_dp(1.5);
+        s.put_span(0, 1, &[0x112233; 4]);
+        s.put_span(0, 0, &[0x445566; 4]);
+        let r = Rect::at(0, 0, 2, 1);
+        let hr = s.hires_rect(r);
+        s.put_hires(r, &vec![0x00ABCD; (hr.width() * hr.height()) as usize], hr.width() as usize);
+        let h = s.hires().expect("a copy");
+        assert_eq!(h.buffer[(hr.y0 * h.width as i32 + hr.x0) as usize] & RGB_MASK, 0x00ABCD);
+        assert_eq!(h.buffer[((h.height - 1) * h.width) as usize] & RGB_MASK, 0x445566, "the bottom row enlarged");
+        assert!(s.take_changes().iter().any(|c| !c.intersect(&r).is_empty()), "a change to show");
     }
 
     #[test]

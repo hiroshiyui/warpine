@@ -165,3 +165,14 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** the in-process desktop draws frames on the desktop's grid (the server, on each pixmap's), so at fractional scales a frame's cells may differ by a pixel between the two.
 
 **Tests:** `canvas.rs`'s `images_and_host_pixels_are_clipped_in_pels`; `gui_in_process_desktop_at_scale_two_matches_the_golden` (the software compositor against the pel and host goldens, the layered one against the pel golden), `gui_in_process_desktop_at_a_fractional_scale_matches_the_golden`, `gui_in_process_popup_cascades_at_scale_two_match_the_golden`: the server's goldens hold in-process.
+
+## Addendum (2026-12-09): step 2b part 4, VIO windows
+
+- **At whole scales** a VIO window's cells, 8 × 16 Unifont bitmaps resampled to the window's Font Size, enlarged into their cells are the picture drawing them at the scale would give: the pels go on being enlarged.
+- **At fractional scales** the text view is rendered again with cells `ceil(dp)` times their size (the cursor and the mark with it), its part shown in the view reduced smoothly (each host pixel the average of the pixels it covers, `text_renderer::reduce_smoothly`) to the view's host cells, and written into the surface's copy in host pixels (`Surface::put_hires`, which takes those pels as drawn, so they are not enlarged over it). Strokes then keep one width across the window instead of alternating between one and two pixels. The scroll bars stay enlarged pels.
+- The console's direct writes stay on the pels (the design's "through the cell grid" was for a surface of host pixels alone, which part 1 did not build).
+- **Not yet:** a font with native sizes (TODO "Fonts of other cell sizes").
+
+**Warpine's own (unverified):** the next whole scale and an area average as the reduction; the whole screen rendered again at each change at fractional scales.
+
+**Tests:** `surface.rs`'s `host_pixels_put_over_pels_stay`; `text_renderer.rs`'s `reduction_averages_what_a_pixel_covers`; `vio_window_text_is_reduced_smoothly_at_a_fractional_scale` (CMD.EXE at 1.5: its text view holds the greys between black and its text's light grey, none without the reduction), looked at in host pixels.

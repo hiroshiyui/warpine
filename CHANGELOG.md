@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI step 2b, part 4** (ADR-0159 addendum): at fractional scales a VIO window's text is drawn at the next whole scale and reduced smoothly into its host pixels, so its strokes keep one width instead of alternating between one and two pixels.
 - **HiDPI in the in-process desktop** (ADR-0159 addendum): `WARPINE_DESKTOP=local` now shows windows at the display scale as the desktop server does: client areas from their host-pixel copies and the chrome drawn at the scale, with both of its compositors.
 - **HiDPI step 4** (ADR-0159 addendum): Warpine's chrome — title bars and their buttons, frame borders, menu bars, pull-downs, pop-up and system menus — is drawn at the display scale through the desktop server, with text in its face at the scale, so at 2× and at fractional scales it is as crisp as the client areas. The in-process desktop still enlarges it; icons and pointers come with step 5.
 - **Host-pixel goldens for HiDPI** (ADR-0159 addendum): the scaled golden tests also compare the desktop server's host pixels, counting per tile the differences inside pel cells, so a picture enlarged from pels again no longer passes for one drawn at the scale.

@@ -505,6 +505,20 @@ impl VioWindow {
                 s.put_span(border, top - r as i32, row);
             }
             self.written.0 = to;
+            // At a fractional scale the text view's cells are drawn at the
+            // next whole scale and reduced smoothly into the surface's host
+            // pixels (ADR-0159 step 2b part 4); at a whole scale its pels
+            // enlarged are the same picture.
+            let dp = f64::from(s.dp());
+            if dp != 1.0 && dp.fract() != 0.0 {
+                let view = super::damage::Rect::at(border, 0, layout.view_w.min(cw as i32), layout.view_h.min(ch as i32));
+                let hr = s.hires_rect(view);
+                if !hr.is_empty() {
+                    let block = text_view_at_scale(&buf, blink_on, self.mark(), &layout, self.origin, dp,
+                                                   (hr.width() as usize, hr.height() as usize));
+                    s.put_hires(view, &block, hr.width() as usize);
+                }
+            }
         }
         self.written.1.clone_from(&self.client_px);
         shared.window_mgr.lock_or_recover().mark_dirty(self.frame);
@@ -807,6 +821,29 @@ impl VioWindow {
 
 /// Invert the cells of `rect` in `pixels`, a rendered screen `w` pels wide
 /// of `cw × ch` cells.
+/// The text view of `layout` scrolled to `origin`, `size` host pixels at
+/// the fractional scale `dp`: the screen rendered with cells `ceil(dp)`
+/// times their size (the mark inverted), the view's part of it reduced
+/// smoothly to `size` (ADR-0159 step 2b part 4).
+fn text_view_at_scale(buf: &VgaTextBuffer, blink_on: bool, mark: Option<CellRect>, layout: &VioLayout,
+                      origin: (i32, i32), dp: f64, size: (usize, usize)) -> Vec<u32> {
+    let k = dp.ceil().clamp(1.0, 4.0) as usize;
+    let cell = (layout.cell.0.max(1) as usize * k, layout.cell.1.max(1) as usize * k);
+    let (w, h) = (buf.cols as usize * cell.0, buf.rows as usize * cell.1);
+    let mut big = vec![VIO_BLANK; w * h];
+    render_cells_sized(buf, blink_on, &mut big, w, h, cell);
+    if let Some(r) = mark { invert_cells(&mut big, w, r, cell); }
+    // The view's part, as large as the view at the whole scale.
+    let (sx, sy) = (origin.0.max(0) as usize * cell.0, origin.1.max(0) as usize * cell.1);
+    let (vw, vh) = (layout.view_w.max(0) as usize * k, layout.view_h.max(0) as usize * k);
+    let mut view = vec![VIO_BLANK; vw * vh];
+    for r in 0..vh.min(h.saturating_sub(sy)) {
+        let n = vw.min(w.saturating_sub(sx));
+        view[r * vw..r * vw + n].copy_from_slice(&big[(sy + r) * w + sx..(sy + r) * w + sx + n]);
+    }
+    super::text_renderer::reduce_smoothly(&view, (vw, vh), size)
+}
+
 fn invert_cells(pixels: &mut [u32], w: usize, rect: CellRect, (cw, ch): (usize, usize)) {
     let h = pixels.len() / w.max(1);
     let x0 = rect.col0.max(0) as usize * cw;
