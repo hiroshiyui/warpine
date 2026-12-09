@@ -2117,10 +2117,12 @@ fn text_checks_pass_env(sample: &str, prefix: &str, min: usize, env: &[(&str, &s
 /// An exception in 16-bit code reaches a 32-bit handler in flat mode
 /// (ADR-0110 addendum): the handler runs with the flat code selector,
 /// sees the 16-bit selector in its context record, and continuing
-/// restores it, so the 16-bit code returns to its caller.
+/// restores it, so the 16-bit code returns to its caller. A guard page
+/// touched from 16-bit code that no handler takes goes on there with the
+/// 16-bit segments (code review 2026-12-09).
 #[test]
 fn exceptions_in_16_bit_code_reach_flat_handlers() {
-    text_checks_pass_env("samples/xcpt16_test/xcpt16_test.exe", "xcpt16_test", 4, &[]);
+    text_checks_pass_env("samples/xcpt16_test/xcpt16_test.exe", "xcpt16_test", 6, &[]);
 }
 
 /// Ported software as regression inputs (ADR-0175 addendum): the tools of

@@ -1038,9 +1038,7 @@ impl super::Loader {
                             let addr = sregs.cr2 as u32;
                             match self.page_fault_kind(addr, write, fetch) {
                                 Some(super::vmem::FaultKind::Retry) => {
-                                    let mut r = vcpu.get_regs().unwrap();
-                                    resume_at(&mut r, &fault_ctx);
-                                    vcpu.set_regs(&r).unwrap();
+                                    self.resume_fault(vcpu, &fault_ctx);
                                     continue;
                                 }
                                 Some(super::vmem::FaultKind::Guard) => {
@@ -1056,9 +1054,7 @@ impl super::Loader {
     }
 }
                                     } else {
-                                        let mut r = vcpu.get_regs().unwrap();
-                                        resume_at(&mut r, &fault_ctx);
-                                        vcpu.set_regs(&r).unwrap();
+                                        self.resume_fault(vcpu, &fault_ctx);
                                     }
                                     continue;
                                 }
@@ -1092,9 +1088,7 @@ impl super::Loader {
                                 // is in the tables.
                                 None if error_code & PF_ERROR_PRESENT == 0 && self.allocated_and_present(addr) => {
                                     debug!("  [VCPU {}] #PF at 0x{:08X}: allocated meanwhile, again", vcpu_id, addr);
-                                    let mut r = vcpu.get_regs().unwrap();
-                                    resume_at(&mut r, &fault_ctx);
-                                    vcpu.set_regs(&r).unwrap();
+                                    self.resume_fault(vcpu, &fault_ctx);
                                     continue;
                                 }
                                 Some(super::vmem::FaultKind::Violation) | None => {}
@@ -1411,6 +1405,9 @@ impl super::Loader {
                                                     self.free_exception_records(guest_allocs);
                                                     resume_at(&mut regs, &saved);
                                                     vcpu.set_regs(&regs).unwrap();
+                                                    // The handlers ran flat: the fault's own
+                                                    // segments again (16-bit code's).
+                                                    self.load_context_segments(vcpu, &saved);
                                                     continue;
                                                 }
                                                 warn!("  [VCPU {}] SEH: unhandled exception (chain exhausted)", vcpu_id);
@@ -2112,6 +2109,18 @@ fn flush_tlb(vcpu: &mut dyn VcpuBackend) -> Result<(), String> {
     }
     sregs.cr3 ^= super::paging::CR3_PWT;
     vcpu.set_sregs(&sregs)
+}
+
+impl super::Loader {
+    /// The thread goes on where it faulted, at `ctx`: its registers and
+    /// its segments (16-bit code's; code review 2026-12-09, a guard
+    /// page's default action resumed 16-bit code with the flat ones).
+    fn resume_fault(&self, vcpu: &mut dyn VcpuBackend, ctx: &FaultContext) {
+        let mut r = vcpu.get_regs().unwrap();
+        resume_at(&mut r, ctx);
+        vcpu.set_regs(&r).unwrap();
+        self.load_context_segments(vcpu, ctx);
+    }
 }
 
 /// Point `regs` at `ctx`: the thread goes on where it faulted, with the
