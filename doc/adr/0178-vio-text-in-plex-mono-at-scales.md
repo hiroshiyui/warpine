@@ -38,4 +38,4 @@ Plex Mono's box lines joined only where a cell was no taller than its line, so a
 
 **Warpine's own (unverified):** the thickness, the spacing of double lines, the meeting rules' details, shades as blends.
 
-**Tests:** `text_renderer.rs`'s `box_drawing_closes_at_any_cell_size` (single and double boxes, grids and mixed corners enclose their areas at 12 × 24, 10 × 20 and 7 × 30; the half blocks).
+**Tests:** `gui_vio_box_drawing_matches_the_goldens` (`samples/vio_box_test`: the frames, blocks and shades in a window at 1× and at 1.5×, goldens `vio_box.sig` and `vio_box_scale15.host.sig`, looked at); `text_renderer.rs`'s `box_drawing_closes_at_any_cell_size` (single and double boxes, grids and mixed corners enclose their areas at 12 × 24, 10 × 20 and 7 × 30; the half blocks).

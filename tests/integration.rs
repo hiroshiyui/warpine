@@ -528,6 +528,40 @@ fn gui_vio_dbcs_screen() {
     assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
 }
 
+/// vio_box_test (ADR-0178 and its addendum): code page 437's frames —
+/// double, single and both mixed kinds — and its blocks and shades,
+/// written with VioWrtCharStr and read back. In a window at 1× (GNU
+/// Unifont) the screen matches `vio_box.sig`; at 1.5× (IBM Plex Mono, the
+/// frames drawn as shapes) the host pixels match `vio_box_scale15.host.sig`.
+/// Both looked at.
+#[test]
+fn gui_vio_box_drawing_matches_the_goldens() {
+    let sample = "samples/vio_box_test/vio_box_test.exe";
+    if !sample_exists(sample) { return; }
+    let Some(mut frames) = run_vio_script(sample, Some("window"), &["screen"], |d| {
+        format!("2500 dump {}\n2600 quit\n", d[0].display())
+    }) else { return };
+    let (w, h, rgb) = frames.remove(0);
+    let sig = tile_signature(w, h, &rgb);
+    let golden_path = Path::new("tests/golden/vio_box.sig");
+    if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
+        std::fs::write(golden_path, signature_to_text(w, h, &sig)).unwrap();
+    } else {
+        let golden = std::fs::read_to_string(golden_path).expect("missing tests/golden/vio_box.sig");
+        let (_, _, gsig) = signature_from_text(&golden);
+        let diff = differing_tiles(&sig, &gsig);
+        assert!(diff.is_empty(), "{} tiles differ from {}: {:?}", diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host = dir.path().join("host.ppm");
+    let env = [("WARPINE_SCALE", "1.5"), ("WARPINE_HOST_DUMP", host.to_str().unwrap())];
+    let Some(_) = run_vio_script_env(sample, Some("window"), &env, &["screen"], |d| {
+        format!("2500 dump {}\n2600 quit\n", d[0].display())
+    }) else { return };
+    let (hw, hh, hrgb) = parse_ppm(&std::fs::read(&host).expect("a host-pixel dump"));
+    assert_host_golden("vio_box_scale15", hw, hh, &hrgb, 1.5);
+}
+
 /// ansi_test: ANSI escape sequences written with VioWrtTTY and DosWrite,
 /// read back with VioReadCellStr / VioGetCurPos, and the cursor position
 /// report (ESC[6n) read with KbdCharIn. Headless with a piped
@@ -5702,10 +5736,17 @@ fn check_gui_golden_scaled(name: &str, sample: &str, steps: &str, env: &[(&str, 
 
     let ppm = std::fs::read(&host_dump).unwrap_or_else(|e| panic!("{name}: no host-pixel dump: {e}"));
     let (w, h, rgb) = parse_ppm(&ppm);
-    let sig = host_detail_signature(w, h, &rgb, dp);
+    if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() && !writes { return; }
+    assert_host_golden(name, w, h, &rgb, dp);
+}
+
+/// Compare host pixels `rgb` (`w` × `h`, at scale `dp`) with
+/// `tests/golden/<name>.host.sig` by detail per tile, or rewrite it under
+/// `WARPINE_UPDATE_GOLDEN`.
+fn assert_host_golden(name: &str, w: usize, h: usize, rgb: &[u8], dp: f64) {
+    let sig = host_detail_signature(w, h, rgb, dp);
     let golden_path = Path::new("tests/golden").join(format!("{name}.host.sig"));
     if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
-        if !writes { return; }
         std::fs::write(&golden_path, host_signature_to_text(w, h, &sig)).unwrap();
         eprintln!("updated {}", golden_path.display());
         return;
