@@ -216,6 +216,8 @@ A VIO program, and CMD.EXE (Warpine's own code), writes the screen without wakin
 
 **Later (2026-12-09):** traced per thread (`strace -f`), the idle CMD.EXE window had two more sources of wake-ups: the shell's line editor waited for a key with a 50 ms timeout to look at the process's end, which notifies its condition variable anyway; it now waits up to a second (`cmd/input.rs`, `KEY_WAIT_SAFETY`), and an idle prompt wakes about once a second instead of 20 times (0.6–0.7% of a CPU). A thread sleeping 50 ms at a time turned out to be the kill-grace watcher (`signals::exit_after`), which runs only while the process ends. `KbdCharIn` and `DosRead` of the keyboard then kept their 50 ms waits; they look only at the process's end, a signal for thread 1 (both notify `kbd_cond`) and `DosKillThread`, which now notifies it too, so they wait up to a second as well (`kbdcalls::KEY_WAIT_SAFETY`, shared with the shell).
 
+
+**Measured again (2026-12-10, release build):** headless, CMD.EXE idle at its prompt in a window, 10 s: 2 ms of CPU a second (0.2% of a CPU; 7 ms in a debug build). The GUI loop makes 12 passes a second (the 100 ms poll and the cursor's blink) and 2 composites a second, the blink's, at 0.3 ms each, nearly all of it the present (`RUST_LOG=warpine::gui=debug`'s report). No pass does work it could skip: the composites redraw only the cursor's cell, and the rest of a pass is about 0.1 ms. Left open is the same measurement on a real display, where a present costs what the driver makes it cost.
 **Warpine's own (unverified):** the 100 ms idle pace and the one second of fast pace.
 
 **Tests:** `vio_window.rs`'s `the_poll_slows_down_when_the_screen_is_quiet`; the VIO window's integration tests (scripted text and dumps) as before.

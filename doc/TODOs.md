@@ -181,7 +181,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)
   - [ ] A debug build scrolls an MLE by the wheel at 16-ms frames at the median but 24 ms at the 95th percentile, missing 7 refreshes in 5 s (real display, 2026-12-05; ADR-0161 addendum; a release build keeps up).
-  - [ ] Idle CPU on a real display (headless, 2026-12-05: an idle PM program 0.1–0.3% of a CPU; an idle CMD.EXE window 1.0% in a debug build, 0.6–0.7% since its poll slows when quiet and its keyboard waits have no timer, 2026-12-09: what remains is the GUI loop's own pass, about 20 a second at 0.3 ms each in a debug build).
+  - [ ] Idle CPU on a real display (headless: an idle PM program 0.1–0.3% of a CPU, 2026-12-05; an idle CMD.EXE window 0.2% in a release build, 12 loop passes and 2 composites, the cursor's blink, a second, nothing left worth skipping, 2026-12-10, ADR-0052 addendum). Only a real display's present is unmeasured.
   - [ ] A shared glyph atlas, if profiling asks for it.
 - [ ] **The desktop server's GPU path on other drivers** (ADR-0161; measured on the developer's Wayland / OpenGL desktop, ADR-0161 addendum)
   - [ ] `ci/measure_smoothness.sh` on other GPU drivers and X11.
