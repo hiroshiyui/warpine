@@ -5,9 +5,19 @@ rendered at 16 and 32 pels into one indexed pack that Warpine embeds.
 
     breeze_library.py TARBALL OUT.pack [SIZE]
 
-With SIZE (64 for HiDPI, ADR-0164 addendum), every name has one image at
-that size, which both of its entry's image numbers name; the format is the
-same, so the same reader opens it.
+With SIZE, every name has one image at that size, which both of its
+entry's image numbers name; the format is the same, so the same reader
+opens it.
+
+    breeze_library.py TARBALL OUT.pack --svg
+
+writes the sources instead, for rendering on demand (ADR-0177):
+    b"WRPSVG01", u32 names, u32 sources, u32 svgs
+    names   x (u32 name offset, u32 name length, u32 first source, u16 sources, u16 flags), sorted by name
+              (flags bit 0: a colour category, whose small icons come from a source of at least COLOUR_SOURCE)
+    sources x (u16 Breeze size, u16 0, u32 svg), each name's sorted by size
+    svgs    x (u32 offset, u32 deflated length, u32 length)
+    the names' bytes, then the SVGs, each deflated (raw DEFLATE, no header).
 
 TARBALL is breeze-icons' archive at the pinned commit (assets/src/breeze.sh
 fetches and checks it). For each icon name and each size the source drawn
@@ -40,6 +50,8 @@ MAX_LINKS = 16
 # at least COLOUR_SOURCE pels, as ADR-0147 does for the system's mini icons.
 COLOUR_CATEGORIES = ("places", "devices", "mimetypes", "apps")
 COLOUR_SOURCE = 32
+# The smallest render on demand (ADR-0177): a 16-pel icon at 1.25×.
+MIN_RENDER = 20
 
 
 def members(tar):
@@ -97,8 +109,59 @@ def choose(by_size, target):
     return by_size[above[0] if above else max(by_size)][1]
 
 
+def write_svg_pack(tar, entries, names, out):
+    """The sources pack (ADR-0177)."""
+    import zlib
+    prefix = tar.getnames()[0].split("/", 1)[0]
+    svg_of = {}                          # file -> index
+    blobs = []
+    table = []
+    sources = []
+    for name in sorted(names, key=lambda n: n.encode()):
+        by_size = names[name]
+        best = min(rank for rank, _ in by_size.values())
+        colour = CATEGORIES[best] in COLOUR_CATEGORIES
+        first = len(sources)
+        # Renders are at least MIN_RENDER pels (16 at 1.25×): a smaller
+        # source, or one below COLOUR_SOURCE of a colour category, is never
+        # chosen while a larger one exists.
+        floor = COLOUR_SOURCE if colour and any(s >= COLOUR_SOURCE for s in by_size) else MIN_RENDER
+        kept = [s for s in sorted(by_size) if s >= floor] or [max(by_size)]
+        for size in kept:
+            f = by_size[size][1]
+            if f not in svg_of:
+                data = tar.extractfile(f"{prefix}/{f}").read()
+                c = zlib.compressobj(9, zlib.DEFLATED, -15)
+                blobs.append((c.compress(data) + c.flush(), len(data)))
+                svg_of[f] = len(blobs) - 1
+            sources.append((size, svg_of[f]))
+        table.append((name, first, len(sources) - first, 1 if colour else 0))
+    header = 20 + 16 * len(table) + 8 * len(sources) + 12 * len(blobs)
+    strings = b"".join(n.encode() for n, *_ in table)
+    blob = bytearray(b"WRPSVG01" + struct.pack("<III", len(table), len(sources), len(blobs)))
+    at = header
+    for name, first, count, flags in table:
+        blob += struct.pack("<IIIHH", at, len(name.encode()), first, count, flags)
+        at += len(name.encode())
+    for size, svg in sources:
+        blob += struct.pack("<HHI", size, 0, svg)
+    at = header + len(strings)
+    for data, raw in blobs:
+        blob += struct.pack("<III", at, len(data), raw)
+        at += len(data)
+    blob += strings + b"".join(d for d, _ in blobs)
+    with open(out, "wb") as fh:
+        fh.write(blob)
+    print(f"{out}: {len(table)} names, {len(sources)} sources, {len(blobs)} SVGs, {len(blob)} bytes")
+
+
 def main():
     tarball, out = sys.argv[1], sys.argv[2]
+    if len(sys.argv) > 3 and sys.argv[3] == "--svg":
+        with tarfile.open(tarball) as tar:
+            entries = members(tar)
+            write_svg_pack(tar, entries, sources(entries), out)
+        return
     sizes = (int(sys.argv[3]),) if len(sys.argv) > 3 else SIZES
     with tarfile.open(tarball) as tar, tempfile.TemporaryDirectory() as tmp:
         entries = members(tar)

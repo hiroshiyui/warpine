@@ -17,8 +17,10 @@ ignore = []
 version = 2
 confidence-threshold = 0.9
 # Permissive licences compatible with Warpine's GPL-3.0-or-later. A new one
-# needs a look before it is added here.
-allow = ["0BSD", "Apache-2.0", "BSD-3-Clause", "MIT", "Unicode-3.0", "Unlicense", "Zlib"]
+# needs a look before it is added here. BSD-2-Clause (2026-12-09, for
+# `arrayref` under resvg's tiny-skia, ADR-0177): the FSF lists it as free and
+# GPL-compatible, as BSD-3-Clause.
+allow = ["0BSD", "Apache-2.0", "BSD-2-Clause", "BSD-3-Clause", "MIT", "Unicode-3.0", "Unlicense", "Zlib"]
 
 # Warpine itself.
 exceptions = [{ crate = "warpine", allow = ["GPL-3.0-or-later"] }]

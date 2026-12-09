@@ -31,6 +31,9 @@ png = "0.18.1"
 # Deflate and inflate of Warpine Application Packages (src/wap/zip.rs,
 # ADR-0165); already in the tree through png.
 miniz_oxide = "=0.9.1"
+# SVG rendering of the icon library at display scales (ADR-0177): no text,
+# fonts or raster images, so it reads no file.
+resvg = { version = "=0.51.0", default-features = false }
 # Signatures of Warpine Application Packages (src/wap/sig.rs, ADR-0165
 # step 7): Ed25519 over a SHA-256 digest of the entries.
 ed25519-dalek = { version = "=3.0.0", default-features = false, features = ["zeroize"] }

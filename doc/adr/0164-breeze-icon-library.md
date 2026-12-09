@@ -68,6 +68,8 @@ The SDK's Workplace classes (`libwps`) take their icons from the library:
 
 ## Addendum (2026-12-09): 64-pel renders for display scales
 
+**Superseded the same day by [ADR-0177](0177-icons-rendered-on-demand.md)** for the library's icons: they are rendered from their SVG sources on demand, and `breeze-64.pack` is gone. The system icons' mini forms keep their 64-pel renders.
+
 HiDPI step 5 (ADR-0159) draws the system icons from 64-pel renders at a display scale; the icon library's icons were still their pels enlarged.
 
 - **A second pack**, `assets/icons/breeze-64.pack`: every name of the library at 64 pels, rendered by `breeze_library.py` with a size argument from the same pinned archive (the source Breeze draws nearest at or above 64, else its largest). It has the format of `breeze.pack`, with one image a name that both image numbers of its entry name, so the same reader opens it. It holds 3,247 images in 5.3 MB, embedded next to the 4.2 MB pack.
