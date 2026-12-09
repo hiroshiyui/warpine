@@ -63,17 +63,22 @@ jobs:
           echo "$TOKEN" | podman login ghcr.io -u "$ACTOR" --password-stdin \
             || echo "No registry login, so the image will be built"
 
-      # The crates Cargo.lock pins, as cargo keeps them (its registry and
-      # git checkouts in CI_CARGO_HOME), keyed by Cargo.lock and the
-      # fuzz targets' lock; actions/cache v6.1.0 by its commit.
+      # The crates Cargo.lock pins, as cargo keeps them in CI_CARGO_HOME,
+      # keyed by Cargo.lock and the fuzz targets' lock; actions/cache
+      # v6.1.0 by its commit. Only what cargo checks again when it uses it:
+      # the downloaded .crate files (against Cargo.lock's checksums) and
+      # the index, and git's object databases (by commit), never the
+      # sources they were unpacked to, which cargo does not check, and a
+      # job that ran a pull request's code saved (code review 2026-12-09).
       - name: Keep the crates between runs
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
         with:
           path: |
-            target/ci-cargo-home/registry
-            target/ci-cargo-home/git
-          key: crates-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
-          restore-keys: crates-
+            target/ci-cargo-home/registry/cache
+            target/ci-cargo-home/registry/index
+            target/ci-cargo-home/git/db
+          key: crates-v2-${{ hashFiles('Cargo.lock', 'fuzz/Cargo.lock') }}
+          restore-keys: crates-v2-
 
       - name: Run the matrix entry in the pinned image
         env:

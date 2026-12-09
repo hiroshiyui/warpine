@@ -39,8 +39,10 @@ export XDG_DATA_HOME="$SCRATCH" XDG_RUNTIME_DIR="$SCRATCH"
 step() { echo; echo "=== $* ==="; }
 
 # The fuzz targets CI runs, in the three shares fuzz-1, fuzz-2 and fuzz-3
-# (every third one, from the first, second or third).
-FUZZ_TARGETS=(desktop_proto lx_parse ne_parse msgfile os2rc somidl lx_link bitmap res_templates pointer wav config_sys profile resolver wps_setup fea2_list ipf_file ipf_bitmap lx_exepack)
+# (every third one, from the first, second or third): every target of
+# fuzz/, so a new one is never left out (code review 2026-12-09: a list
+# here had left out 13, lx_fixup among them).
+mapfile -t FUZZ_TARGETS < <(ls fuzz/fuzz_targets | sed -n 's/\.rs$//p' | sort)
 
 # fuzz_all SECONDS TARGET...: each target for SECONDS, seeded from the
 # samples built (fuzz/). A crash prints its input to rerun.
@@ -105,7 +107,7 @@ case "$MODE" in
         (cd fuzz && cargo deny --log-level error check)
         ;;
     fuzz-1|fuzz-2|fuzz-3)
-        # The parsers that read untrusted input, for a minute each: this
+        # The parsers that read untrusted input, for 40 s each: this
         # entry's third of them, seeded from Open Watcom's samples.
         step "Open Watcom (pinned snapshot) and its samples, for the seeds"
         ./vendor/setup_watcom.sh
@@ -115,7 +117,9 @@ case "$MODE" in
         for i in "${!FUZZ_TARGETS[@]}"; do
             [ $((i % 3 + 1)) = "$share" ] && mine+=("${FUZZ_TARGETS[$i]}")
         done
-        fuzz_all "${FUZZ_SECONDS:-60}" "${mine[@]}"
+        # 40 s each keeps an entry as long as the minute each did with
+        # fewer targets.
+        fuzz_all "${FUZZ_SECONDS:-40}" "${mine[@]}"
         ;;
     fuzz)
         # The weekly long runs (.github/workflows/fuzz.yml): seeds from

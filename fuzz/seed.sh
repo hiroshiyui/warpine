@@ -12,7 +12,7 @@
 # inputs, setup strings for wps_setup, an EA list for fea2_list, and
 # console output with escape sequences for ansi, and a DosFileIO command
 # list for fileio16, the samples' REXX scripts for rexx_compile, and
-# the samples' first pages for lx_exepack.
+# the samples' first pages and small programs whole for lx_exepack.
 # desktop_proto starts from nothing;
 # libFuzzer finds its tags quickly.
 set -euo pipefail
@@ -124,6 +124,10 @@ cp -- "$ROOT/tests/ipf/artwork.hlp" corpus/ipf_bitmap/artwork.hlp
 while IFS= read -r -d '' f; do
     { printf '\0'; head -c 4096 -- "$f"; } > "corpus/lx_exepack/$(sha256sum -- "$f" | cut -c1-16)"
 done < <(find ../samples -maxdepth 2 -type f -name '*.exe' -size -2048k -print0)
+# ... and the picker byte 2, then a whole small program, for repack.
+while IFS= read -r -d '' f; do
+    { printf '\2'; cat -- "$f"; } > "corpus/lx_exepack/repack-$(sha256sum -- "$f" | cut -c1-16)"
+done < <(find ../samples -maxdepth 2 -type f -name '*.exe' -size -64k -print0)
 cp -- "$ROOT/tests/ipf/artlink.hlp" corpus/ipf_file/artlink.hlp
 # A shared suballocation table: two pools, two processes, free ranges.
 printf 'warpine-suballoc 1\n234881024 4096 0 1:1,2:3 234881152:3968\n234889216 72 1 5:1 -\n' > corpus/suballoc_table/seed
