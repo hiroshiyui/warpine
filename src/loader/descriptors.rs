@@ -203,6 +203,11 @@ impl super::Loader {
         // Module names in any case, as OS/2's (LIBCN0.DLL imports `doscalls`).
         let module = module.to_ascii_uppercase();
         let module = module.as_str();
+        // DOSCALLS' absolute symbol DOS32TIB: its value, the TIB's
+        // selector, not a thunk.
+        if module == "DOSCALLS" && ordinal == DOSCALLS_DOS32TIB {
+            return u64::from(TIB_SEL);
+        }
         // SOM.DLL exports data too: their addresses, not thunks (som.rs).
         if module == "SOM" && let Some(at) = self.som_data_address(ordinal) {
             return at as u64;
@@ -375,6 +380,17 @@ mod tests {
         assert_eq!(l.resolve_import("SOM", 4000), MAGIC_API_BASE + (SOM_BASE + 4000) as u64);
         assert_eq!(l.resolve_import("SOM", SOM_ORDINALS), 0);
         assert_eq!(builtin_ordinal_limit("VIOCALLS"), 1024);
+    }
+
+    /// DOS32TIB (DOSCALLS 419) is an absolute symbol: an import gets the
+    /// TIB's selector, the one in FS, not a thunk (bitwiseworks LIBCn
+    /// loads it into FS); in any case of the module's name.
+    #[test]
+    fn dos32tib_imports_the_tib_selector() {
+        let l = crate::loader::Loader::new_mock();
+        assert_eq!(l.resolve_import("DOSCALLS", DOSCALLS_DOS32TIB), u64::from(TIB_SEL));
+        assert_eq!(l.resolve_import("doscalls", 419), 0x1B);
+        assert_eq!(l.resolve_import("doscalls", 418), MAGIC_API_BASE + 418, "its neighbours stay calls");
     }
 
     #[test]

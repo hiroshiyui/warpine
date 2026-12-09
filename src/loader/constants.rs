@@ -196,6 +196,16 @@ pub const GDT_BASE: u32 = SYSTEM_AREA_BASE;
 // 16-bit data, a 16-bit program's segments and every 16-bit selector
 // handed out are LDT tiles with OS/2's arithmetic (ADR-0134).
 pub const TILE_SIZE: u32 = 0x10000;             // 64KB per tile
+/// The selectors of a 32-bit thread's flat code and data and of its TIB
+/// (GDT 1, 2 and 3 at RPL 3, `ring.rs`; the TIB's is FS, ADR-0110).
+pub const FLAT_CODE_SEL: u16 = 0x0B;
+pub const FLAT_DATA_SEL: u16 = 0x13;
+pub const TIB_SEL: u16 = 0x1B;
+/// DOSCALLS 419, `DOS32TIB` (the Toolkit's `bseord.h`: `ORD_DOS32TIB`):
+/// an absolute symbol, not a call; its value is the TIB's selector
+/// (bitwiseworks LIBCn's `dos-data.imp` imports it as data and loads it
+/// into FS to read the TIB).
+pub const DOSCALLS_DOS32TIB: u32 = 419;
 pub const NUM_TILES: u32 = 4096;                // 256MB / 64KB: the LDT's entries
 // Code tiles: execute/read descriptors over the first 128 MB, for 16:16
 // far JMP/CALL fixups into 32-bit programs' executable objects.

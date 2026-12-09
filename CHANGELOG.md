@@ -18,6 +18,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`DOS32TIB`** (DOSCALLS 419): an import of the absolute symbol gets the TIB's selector instead of a call stub, as bitwiseworks LIBCn loads it into FS to read the thread's TIB.
 - **Packed pages (EXEPACK)** (ADR-0176): LX programs and DLLs with iterated (`/EXEPACK`) or compressed (`/EXEPACK:2`) pages load, and NE iterated segments expand; the records follow kStuff's and 2ine's readers, with overlapping copies made a byte at a time, which bitwiseworks LIBCn's packed tools confirm. `lx-link --exepack 1|2` packs what it links, `--repack IN -o OUT` an existing program. Fuzz target `lx_exepack`; `samples/exepack_test` (8 checks, as linked and packed both ways).
 
 - **`DosQueryMemState` and `DosDumpProcess`** (DOSCALLS 307, 113; the Toolkit's addendum): page states of a memory range, and a process dump on request (off until enabled, as OS/2's `PROCDUMP`), both called by bitwiseworks LIBCn, whose `dos.imp` gives `DosQueryMemState`'s ordinal (ADR-0175 addendum). `mem_protect_test` (48 checks).

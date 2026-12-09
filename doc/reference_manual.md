@@ -646,6 +646,8 @@ Suballocation: `DosSubSetMem` with `DOSSUB_INIT` makes a pool of at least 72 byt
 **Threading:**
 DosCreateThread (311), DosWaitThread (349), DosGetInfoBlocks (312), DosSleep (229), DosKillThread (111), DosSuspendThread (238), DosResumeThread (237), DosEnterCritSec (232), DosExitCritSec (233)
 
+`DOS32TIB` (DOSCALLS 419; the Toolkit's `bseord.h`, imported as data in bitwiseworks LIBCn's [`dos-data.imp`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/libos2/dos-data.imp)) is an absolute symbol, not a call: an import of it gets the TIB's selector (0x1B, the one in FS), which LIBCn loads into FS to read the TIB (unverified: the value, OS/2's own selector differs; `DosQueryProcAddr` for 419 still gives a call stub). LIBCn's other data imports from DOSCALLS (`DosLocalInfo` 216, `DosGlobalInfo` 217) are not given (`doc/TODOs.md`).
+
 Critical sections: while a thread is inside `DosEnterCritSec` … `DosExitCritSec`, the process's other threads do not run. The section nests up to 65535 levels (`ERROR_CRITSEC_OVERFLOW` beyond, the count unchanged); `DosExitCritSec` outside a section is `ERROR_CRITSEC_UNDERFLOW`. A thread running guest code is stopped at once (its vCPU is made to leave the guest); one blocked in a system call stops when the call returns. Warpine's own choices (unverified): a thread that ends inside a section ends the section; held threads end when the process ends or they are killed; `ERROR_INVALID_THREADID` (calls from signal or exception handlers) is never returned.
 
 **Timers:**

@@ -292,6 +292,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes.
 - [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause): bitwiseworks GCC / LIBCn / LIBCx as regression inputs, pinned and checked by SHA-256; the DOSCALLS ordinals they import (from their sources and import lists); their current versions and debug formats.
   - [ ] LIBCn's signals between processes use the 16-bit `DosFlagProcess` and `DosSetSigHandler` (the 1.x Programming Reference) through Far16 thunks, which a 32-bit program cannot reach in Warpine yet (`Far16` calls are bypassed); its `fork` reads pages with `DosQueryMemState` (done, 2026-12-09).
+  - [ ] LIBCn's other data imports from DOSCALLS: `DosLocalInfo` (216) and `DosGlobalInfo` (217), the info segments' selectors, which need the segments built before `DosGetInfoSeg` is called (`DOS32TIB`, 419, is given).
   - [ ] 🚧 `DosSysCtl` (DOSCALLS 876; LIBCn asks it whether it is being debugged): no public description.
 
 ## Blockers
