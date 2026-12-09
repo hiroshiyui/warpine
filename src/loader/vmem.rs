@@ -639,8 +639,29 @@ impl super::Loader {
         }
     }
 
+    /// Make the LDT tiles of a loaded module's executable objects 16-bit
+    /// code (execute/read) descriptors: `DosFlatToSel` of a code address
+    /// then gives a selector a far return or jump can load, as on OS/2,
+    /// where emx's and LIBCn's Far16 thunk (`_libc_thunk1`) returns to its
+    /// own 16-bit stub that way. Only tiles an executable object starts or
+    /// covers and no other object of the module shares; `objects` as for
+    /// [`protect_objects`].
+    pub(crate) fn set_code_tiles(&self, objects: &[(u32, u32, u32)]) {
+        for &(base, bytes, flags) in objects {
+            if flags & LX_OBJECT_EXEC == 0 || base % TILE_SIZE != 0 || bytes == 0 { continue; }
+            let end = u64::from(base) + u64::from(bytes);
+            for tile in (u64::from(base)..end).step_by(TILE_SIZE as usize) {
+                let tile_end = tile + u64::from(TILE_SIZE);
+                let shared = objects.iter().any(|&(b, n, f)| f & LX_OBJECT_EXEC == 0
+                    && u64::from(b) < tile_end && u64::from(b) + u64::from(n) > tile);
+                if !shared && tile < u64::from(GUEST_MEM_SIZE) { self.set_ldt_tile(tile as u32, 0xFFFF, true); }
+            }
+        }
+    }
+
     /// Free a module's objects (from the allocator): their pages are
-    /// present and writable again before the memory can be handed out.
+    /// present and writable again before the memory can be handed out,
+    /// and the whole tiles they held data tiles again (`set_code_tiles`).
     pub(crate) fn free_module_objects(&self, bases: impl IntoIterator<Item = u32>) {
         for base in bases {
             self.shared.vmem.lock_or_recover().forget_executable(base);
@@ -648,6 +669,11 @@ impl super::Loader {
             if let Some(size) = size {
                 let changes: Vec<Change> = (0..size / PAGE_SIZE).map(|i| (base + i * PAGE_SIZE, PageAccess::ReadWrite)).collect();
                 self.apply_page_changes(&changes);
+                if base % TILE_SIZE == 0 {
+                    for tile in (base..base.saturating_add(size)).step_by(TILE_SIZE as usize) {
+                        if tile.saturating_add(TILE_SIZE) <= base.saturating_add(size) { self.set_ldt_tile(tile, 0xFFFF, false); }
+                    }
+                }
             }
             self.shared.mem_mgr.lock_or_recover().free(base);
         }
@@ -996,6 +1022,27 @@ mod tests {
     /// page the base, the run ending at the next block; free pages
     /// PAG_FREE; a read-only page read-only; a code object's page
     /// PAG_EXECUTE until its module is freed.
+    /// An executable object's whole tiles become 16-bit code descriptors
+    /// (a far return to a `DosFlatToSel` code address works, as LIBCn's
+    /// Far16 thunk needs); a tile a data object shares stays data; the
+    /// start-up's LDT fill keeps them; freeing the object makes them data.
+    #[test]
+    fn executable_objects_get_code_tiles() {
+        let l = super::super::Loader::new_mock();
+        let is_code = |addr: u32| l.descriptor(ldt_selector(addr)) >> 40 & 0x18 == 0x18;
+        let base = l.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(3 * TILE_SIZE).unwrap();
+        let objects = [(base, 2 * TILE_SIZE + 0x100, LX_OBJECT_EXEC | 0x2001), (base + 2 * TILE_SIZE + 0x1000, 0x1000, 0x2003)];
+        l.set_code_tiles(&objects);
+        assert!(is_code(base) && is_code(base + TILE_SIZE), "the code's own tiles");
+        assert!(!is_code(base + 2 * TILE_SIZE), "a tile the data object shares");
+        // The fill at start-up (setup_idt) keeps what the loader wrote.
+        l.system_write::<u64>(LDT_BASE + (base / TILE_SIZE + 2) * 8, 0).unwrap();
+        l.setup_idt();
+        assert!(is_code(base) && is_code(base + TILE_SIZE) && !is_code(base + 2 * TILE_SIZE));
+        l.free_module_objects([base]);
+        assert!(!is_code(base) && !is_code(base + TILE_SIZE), "data tiles again");
+    }
+
     /// DosQueryMemState (the Toolkit's addendum): committed pages present and
     /// swappable, reserved ones not present, the size the run sharing the
     /// first page's state; beyond guest memory ERROR_INVALID_ADDRESS.

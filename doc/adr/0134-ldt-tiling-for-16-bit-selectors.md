@@ -46,3 +46,18 @@ MOUCALLS was missing from the 16-bit modules (`thunk_offset_16`): a 16-bit progr
 Tests: `far16_targets_pick_their_selector`, `sixteen_bit_entry_points_have_thunk_offsets`; `samples/far16_test` (12 checks: `DOS16GETINFOSEG`, `DOS16GETVERSION`, `DOS16GETPID`, `VIO16GETCURPOS`); `bigdata_test`'s `DOS16GETINFOSEG` now runs instead of being skipped.
 
 Warpine's own choices (unverified): the thunk tile at a fixed place in the program area, given up when the program's objects are there; GDT code tiles (over the first 128 MB) for 16-bit code in executable objects.
+
+## Addendum (2026-12-09): code tiles for executable objects
+
+emx's and bitwiseworks LIBCn's Far16 thunk, [`_libc_thunk1`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/lib/sys/386/thunk1.s), works differently from Open Watcom's: it converts the address of a 16-bit stub inside its own 32-bit code object, and its stack, with `DosFlatToSel`, switches to the tiled stack and makes a far return to the stub's tiled selector, which then far-calls the 16-bit API. That needs the LDT tile of a code address to be a code descriptor, as it is on OS/2, where each object starts on a 64 KB boundary and its tiles take its kind. Warpine's tiles were data, so the far return faulted (and LIBCn's start-up, which sets its signal handler with the 16-bit `DosSetSigHandler`, ended there).
+
+- **Executable objects get code tiles** (`vmem::set_code_tiles`, after the fixups): every tile an executable object starts or covers, and no data object of the module shares, is a 16-bit execute/read descriptor (DPL 3, limit 64 KB − 1).
+- **A DLL's executable objects take whole tiles** (`load_dll`): allocated tile-aligned and rounded up to 64 KB, so no other block shares their tiles. An EXE's objects are where its linker put them; a tile its code shares with data stays data.
+- **The start-up's LDT fill keeps them** (`setup_idt`, after the program and its DLLs are loaded): a present entry is one the loader wrote.
+- **Freeing a module's objects** makes their whole tiles data again.
+- `thunk_offset_16` matches module names in any case (LIBCN0.DLL imports its 16-bit calls from `doscalls`), so those far pointers reach the thunk tile.
+
+Warpine's choices (unverified): code tiles only where no data object of the module shares the tile; the GDT code tiles of the first 128 MB stay for 16:16 fixups (`far16_target`). Still open (`doc/TODOs.md`): an exception raised in 16-bit code is dispatched to 32-bit handlers with the 16-bit CS and SS.
+
+Tests: `executable_objects_get_code_tiles`; `ported_libcn_tools_load` (LIBCn's 17 tools run to their end, and `emxexp` lists an Open Watcom object's exports).
+

@@ -249,7 +249,7 @@ impl super::Loader {
                      else if error_code & PF_ERROR_WRITE != 0 { XCPT_WRITE_ACCESS } else { XCPT_READ_ACCESS };
         let pf_params = [access, fault_addr];
         let params: &[u32] = if vector == 14 { &pf_params } else { &[] };
-        debug!("SEH: hardware exception vector={}", vector);
+        debug!("SEH: hardware exception vector={vector} at {:04X}:{:08X}, error code {error_code:#x}", fault.cs, fault.eip);
         self.chain_dispatch(vcpu_id, fault, xcpt_code, flags, params)
     }
 

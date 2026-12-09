@@ -108,7 +108,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3259 unit tests and 359 integration tests (these need /dev/kvm)
+cargo test                                  # 3260 unit tests and 359 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)
@@ -163,6 +163,7 @@ Warpine follows a near-clean-room policy: API behaviour comes from public docume
 - [osFree](https://github.com/osfree-project/osfree) (BSD-3-Clause) — its `SOM/som/makefile` exports give `SOM.DLL`'s ordinals 1–47 ([ADR-0070](doc/adr/0070-som-ordinals-from-osfree.md)); nothing else of it is used.
 - IBM's rxSock documentation, `RXSOCK.DOC` (1.0, in the [archive EDM/2 links](https://www.edm2.com/index.php/RxSock)) — REXX sockets (ADR-0153); only the documentation is read.
 - IBM's [*OS/2 Procedures Language 2/REXX* reference](https://www.os2.kr/komh/os2books/rexx/index.html) (os2.kr) — REXXUTIL's screen, keyboard, EA, INI and Workplace Shell functions (ADR-0084 addenda).
+- emx's and bitwiseworks LIBCn's Far16 thunk [`thunk1.s`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/lib/sys/386/thunk1.s) — how 32-bit code calls 16-bit APIs through `DosFlatToSel` (ADR-0134 addendum).
 - bitwiseworks' package repository [rpm.netlabs.org](https://rpm.netlabs.org/release/00/) — LIBCn 0.1.14, LIBCx 0.7.5 and GCC 9.2.0's runtime as pinned regression inputs (`vendor/setup_ported.sh`, ADR-0175 addendum); run, never disassembled.
 - bitwiseworks LIBCn's [`dos-data.imp`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/libos2/dos-data.imp) — DOSCALLS 419 `DOS32TIB` as an absolute symbol (with Open Watcom's `bseord.h`: `ORD_DOS32TIB`).
 - Knut St. Osmundsen's kStuff, [`kLdrModLX.c`](https://github.com/VirtualMonitor/VirtualMonitor/blob/71d1bf9b1e7b392a7bd0c73dc217138dc5865651/src/libs/kStuff/kStuff/kLdr/kLdrModLX.c) (MIT), and icculus's 2ine, [`lx_loader.c`](https://github.com/icculus/2ine/blob/1ca194f39b6322d5c6cc1006616ed6a62f74c193/lx_loader.c) (zlib) — the records of packed LX pages (EXEPACK) and NE's iterated segments ([ADR-0176](doc/adr/0176-exepack-pages.md)); Open Watcom's [`exeos2.h`](https://github.com/open-watcom/open-watcom-v2/blob/66f2a394f009f609b1ee29c62d268946ec8a5ce5/bld/watcom/h/exeos2.h) — `SEG_ITERATED`.

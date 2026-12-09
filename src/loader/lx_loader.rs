@@ -299,6 +299,7 @@ impl super::Loader {
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().zip(&object_bases)
             .map(|(o, &b)| (b, o.size.max(o.page_count.saturating_mul(PAGE_SIZE)), o.flags)).collect();
         self.protect_objects(&objects);
+        self.set_code_tiles(&objects);
         Ok(())
     }
 
@@ -413,9 +414,17 @@ impl super::Loader {
         for obj in &lx_file.object_table {
             let pages = obj.page_count.saturating_mul(PAGE_SIZE);
             let size = obj.size.max(pages).max(PAGE_SIZE);
+            // An executable object takes whole tiles, as on OS/2, where
+            // objects start on 64 KB boundaries: its tiles become code
+            // (`set_code_tiles`), and no other block may share them.
+            let exec = obj.flags & super::vmem::LX_OBJECT_EXEC != 0;
             // A 16-bit object (no OBJBIGDEF) starts a tile, so that one
             // tiled selector reaches all of it (16:16 entries, ADR-0138).
-            let addr = if obj.flags & super::vmem::LX_OBJECT_BIG == 0 && size <= TILE_SIZE {
+            let addr = if exec {
+                let whole = size.checked_next_multiple_of(TILE_SIZE).unwrap_or(size);
+                self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(whole)
+                    .filter(|&a| self.guest_write_bytes(a, &vec![0u8; whole as usize]).is_some())
+            } else if obj.flags & super::vmem::LX_OBJECT_BIG == 0 && size <= TILE_SIZE {
                 self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(size)
                     .filter(|&a| self.guest_write_bytes(a, &vec![0u8; size as usize]).is_some())
             } else {
@@ -453,6 +462,7 @@ impl super::Loader {
         let objects: Vec<(u32, u32, u32)> = lx_file.object_table.iter().enumerate()
             .map(|(i, o)| (object_bases[i], object_bytes[i], o.flags)).collect();
         self.protect_objects(&objects);
+        self.set_code_tiles(&objects);
 
         // 5. Build export map from entry table + resident and non-resident
         // names tables

@@ -303,10 +303,15 @@ impl super::Loader {
         // selector (i << 3) | 7 — OS/2's tiling. 16-bit read/write data,
         // DPL 3, accessed bit set (the processor never writes the table);
         // a 16-bit program's code segments get code descriptors later
-        // (`set_ldt_tile`).
+        // (`set_ldt_tile`). The code tiles of the 32-bit modules loaded
+        // before this runs (`set_code_tiles`) stay: the table starts
+        // zeroed, so a present entry is one the loader wrote.
+        const PRESENT: u64 = 1 << 47;
         for i in 0..NUM_TILES {
+            let at = LDT_BASE + i * 8;
+            if self.system_read::<u64>(at).unwrap_or(0) & PRESENT != 0 { continue; }
             let entry = Self::make_gdt_entry(i * TILE_SIZE, 0xFFFF, user_data, 0x00);
-            self.system_write::<u64>(LDT_BASE + i * 8, entry).expect("setup_idt: LDT descriptor OOB");
+            self.system_write::<u64>(at, entry).expect("setup_idt: LDT descriptor OOB");
         }
         const LDT_DESCRIPTOR_ACCESS: u8 = 0x82; // present, DPL 0, system, type 2 (LDT)
         self.system_write::<u64>(GDT_BASE + u32::from(LDT_SEL),

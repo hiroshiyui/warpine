@@ -16,7 +16,9 @@ use log::{info, debug, error, warn};
 pub(crate) fn thunk_offset_16(module: &str, ordinal: u16) -> Option<u16> {
     /// The thunks of a module with a full range.
     const MODULE_ORDINALS: u32 = 1024;
-    let (base, ordinals) = match module {
+    // Module names in any case, as OS/2's (bitwiseworks' LIBCN0.DLL
+    // imports its 16-bit calls from `doscalls`).
+    let (base, ordinals) = match module.to_ascii_uppercase().as_str() {
         "DOSCALLS" => (0, QUECALLS_BASE),
         // In the DOSCALLS range, past its 16-bit ordinals (ne_que16.rs).
         "QUECALLS" => (QUECALLS_BASE, QUECALLS_16),
@@ -979,6 +981,9 @@ mod tests {
         // VIOCALLS base: ordinal 19 maps to VIOCALLS_BASE + 19
         let expected = VIOCALLS_BASE as u16 + 19;
         assert_eq!(super::thunk_offset_16("VIOCALLS", 19), Some(expected));
+        // Module names in any case (bitwiseworks' LIBCN0.DLL: `doscalls`).
+        assert_eq!(super::thunk_offset_16("doscalls", 14), super::thunk_offset_16("DOSCALLS", 14));
+        assert_eq!(super::thunk_offset_16("VioCalls", 19), Some(expected));
         // Code review 2026-12-08: an ordinal past a module's thunks is none
         // of its entry points, not the next module's.
         assert_eq!(super::thunk_offset_16("DOSCALLS", QUECALLS_BASE as u16 + 1), None);

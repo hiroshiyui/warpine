@@ -2117,23 +2117,23 @@ fn text_checks_pass_env(sample: &str, prefix: &str, min: usize, env: &[(&str, &s
 /// Ported software as regression inputs (ADR-0175 addendum): the tools of
 /// bitwiseworks' LIBCn package (`vendor/setup_ported.sh`; the test skips
 /// without them, CI's watcom entry fetches them). Each loads with every
-/// module it needs: its pages packed with EXEPACK:2 by another linker,
+/// module it needs (pages packed with EXEPACK:2 by another linker,
 /// LIBCN0.DLL without an MZ stub, fixup records with source lists and
-/// selectors, imports from `doscalls` in lower case and of DOS32TIB.
-/// Then LIBCn's start-up runs and calls DOSCALLS; it stops at its first
-/// 16-bit call (`doc/TODOs.md`, Far16 from 32-bit programs), so the test
-/// asks for the start-up, not the tools' output.
+/// selectors, imports from `doscalls`, by name and of DOS32TIB) and runs
+/// to its end without a crash: LIBCn's start-up calls 16-bit APIs through
+/// its Far16 thunk, which needs code tiles. Run without arguments, each
+/// says how to use it, or ends with 0; `emxexp` given an Open Watcom
+/// object lists its exports.
 #[test]
 fn ported_libcn_tools_load() {
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ported/bin");
     if !kvm_available() || !bin.join("libcn0.dll").exists() { return; }
-    let mut tools: Vec<_> = std::fs::read_dir(&bin).unwrap().filter_map(|e| e.ok().map(|e| e.path()))
-        .filter(|p| p.extension().is_some_and(|x| x == "exe")).collect();
-    tools.sort();
-    assert!(tools.len() >= 18, "LIBCn's and LIBCx's tools: {tools:?}");
-    for tool in tools {
+    let run = |tool: &Path, args: &[&str], files: &[(&str, &[u8])]| {
         let home = tempfile::tempdir().expect("tempdir");
-        let mut child = Command::new(warpine()).arg(&tool)
+        let drive_c = home.path().join("warpine/drive_c");
+        std::fs::create_dir_all(&drive_c).unwrap();
+        for (name, data) in files { std::fs::write(drive_c.join(name), data).unwrap(); }
+        let mut child = Command::new(warpine()).arg(tool).args(args)
             .env("WARPINE_HEADLESS", "1").env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path())
             .env("XDG_RUNTIME_DIR", home.path()).envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "warn")
             .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().expect("run warpine");
@@ -2143,7 +2143,17 @@ fn ported_libcn_tools_load() {
             std::thread::sleep(Duration::from_millis(50));
         }
         let out = child.wait_with_output().unwrap();
-        let (stdout, stderr) = (String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+        let crashed = std::fs::read_dir(home.path().join("warpine")).into_iter().flatten().flatten()
+            .any(|e| e.file_name().to_string_lossy().starts_with("warpine-crash"));
+        (String::from_utf8_lossy(&out.stdout).into_owned(), String::from_utf8_lossy(&out.stderr).into_owned(),
+         out.status.code(), crashed)
+    };
+    let mut tools: Vec<_> = std::fs::read_dir(&bin).unwrap().filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x == "exe")).collect();
+    tools.sort();
+    assert!(tools.len() >= 18, "LIBCn's and LIBCx's tools: {tools:?}");
+    for tool in &tools {
+        let (stdout, stderr, code, crashed) = run(tool, &[], &[]);
         let name = tool.file_name().unwrap().to_string_lossy();
         // ld.exe's stack object is 24 MB, past the 16 MB program area
         // (ADR-0094; doc/TODOs.md): the one refusal expected, until then.
@@ -2153,16 +2163,24 @@ fn ported_libcn_tools_load() {
         }
         // LIBCX0.DLL imports TCPIP32, a module Warpine does not have yet
         // (doc/TODOs.md): the one unknown module allowed.
-        let stderr_known: String = stderr.lines().filter(|l| !l.contains("TCPIP32")).collect::<Vec<_>>().join("\n");
+        let known: String = stderr.lines().filter(|l| !l.contains("TCPIP32")).collect::<Vec<_>>().join("\n");
         for refused in ["Failed to load executable", "' failed:", "Unknown import module", "no such ordinal", "resolve_import_by_name"] {
-            assert!(!stderr_known.contains(refused), "{name}: {refused}\n{stderr}");
+            assert!(!known.contains(refused), "{name}: {refused}\n{stderr}");
         }
-        let dumps: String = std::fs::read_dir(home.path().join("warpine")).into_iter().flatten().flatten()
-            .filter_map(|e| std::fs::read_to_string(e.path()).ok()).collect();
+        assert!(!crashed, "{name} crashed\n{stderr}");
         // dllar.exe runs the REXX script it carries, as far as REXX's
         // DIRECTORY(), which Warpine lacks (doc/TODOs.md).
-        let rexx_ran = stderr.contains("REX0043") && stderr.contains("DIRECTORY") || stderr.contains("directory()");
-        assert!(!stdout.is_empty() || rexx_ran || dumps.contains("DOSCALLS.Dos"), "{name}: LIBCn's start-up ran\n{stderr}");
+        if name == "dllar.exe" {
+            assert!(stderr.contains("REX0043"), "dllar.exe runs DIRECTORY() now: drop this case\n{stderr}");
+            continue;
+        }
+        assert!(!(stdout.trim().is_empty() && stderr.trim().is_empty()) || code == Some(0), "{name}: neither output nor success\n{stderr}");
+    }
+    let obj = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/dll_noinit/noinit.obj"));
+    if let Ok(obj) = obj {
+        let (stdout, stderr, code, _) = run(&bin.join("emxexp.exe"), &["C:\\NOINIT.OBJ"], &[("NOINIT.OBJ", &obj)]);
+        let exports: Vec<&str> = stdout.lines().filter_map(|l| l.trim().strip_prefix('"')?.split('"').next()).collect();
+        assert_eq!((exports, code), (vec!["NoInitAdd", "NoInitTwice", "NoInitAnswer"], Some(0)), "{stdout}{stderr}");
     }
 }
 
