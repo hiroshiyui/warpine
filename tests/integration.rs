@@ -5543,6 +5543,121 @@ fn check_gui_golden_with(name: &str, sample: &str, steps: &str, env: &[(&str, &s
         &diff[..diff.len().min(12)]);
 }
 
+// ── Host-pixel goldens (ADR-0159) ────────────────────────────────────────────
+//
+// The pel golden of a session at a scale reads the cells' centres back, so a
+// picture enlarged from pels and one drawn at the scale can sample alike.
+// The host golden measures the difference: per HOST_TILE × HOST_TILE tile of
+// the host pixels (`WARPINE_HOST_DUMP`), how many neighbouring pixels inside
+// one pel cell (`round(i·dp)` grid) differ. An enlarged pel fills its cell
+// with one colour, so it counts none; drawing at the scale counts some.
+
+const HOST_TILE: usize = 32;
+/// Largest difference of a tile's count that still counts as equal.
+const HOST_TOLERANCE: i32 = 8;
+
+/// Per tile, the pairs of neighbouring host pixels in one pel cell that differ.
+fn host_detail_signature(w: usize, h: usize, rgb: &[u8], dp: f64) -> Vec<Vec<u16>> {
+    // The cell each host coordinate falls in: cell i spans round(i·dp) .. round((i+1)·dp).
+    let cells = |n: usize| -> Vec<usize> {
+        let mut out = Vec::with_capacity(n);
+        let mut i = 0usize;
+        for x in 0..n {
+            while ((i + 1) as f64 * dp).round() as usize <= x { i += 1; }
+            out.push(i);
+        }
+        out
+    };
+    let (cx, cy) = (cells(w), cells(h));
+    let px = |x: usize, y: usize| &rgb[(y * w + x) * 3..(y * w + x) * 3 + 3];
+    let mut sig = vec![vec![0u16; w.div_ceil(HOST_TILE)]; h.div_ceil(HOST_TILE)];
+    for y in 0..h {
+        for x in 0..w {
+            let n = (x + 1 < w && cx[x + 1] == cx[x] && px(x, y) != px(x + 1, y)) as u16
+                  + (y + 1 < h && cy[y + 1] == cy[y] && px(x, y) != px(x, y + 1)) as u16;
+            let t = &mut sig[y / HOST_TILE][x / HOST_TILE];
+            *t = t.saturating_add(n);
+        }
+    }
+    sig
+}
+
+fn host_signature_to_text(w: usize, h: usize, sig: &[Vec<u16>]) -> String {
+    let mut out = format!("{w} {h} {HOST_TILE} host\n");
+    for row in sig {
+        for t in row { out.push_str(&format!("{t:04x}")); }
+        out.push('\n');
+    }
+    out
+}
+
+fn host_signature_from_text(text: &str) -> (usize, usize, Vec<Vec<u16>>) {
+    let mut lines = text.lines();
+    let head: Vec<&str> = lines.next().unwrap_or("").split_whitespace().collect();
+    assert_eq!(head.get(2..), Some(&[&*HOST_TILE.to_string(), "host"][..]), "not a host golden of {HOST_TILE}-pixel tiles");
+    let rows = lines.map(|l| l.as_bytes().chunks(4)
+        .map(|c| u16::from_str_radix(std::str::from_utf8(c).unwrap(), 16).expect("bad host golden tile"))
+        .collect()).collect();
+    (head[0].parse().unwrap(), head[1].parse().unwrap(), rows)
+}
+
+/// [`check_gui_golden_with`] for a session at the scale `dp` (in `env`):
+/// the pel golden `<name>.sig`, and the host golden `<name>.host.sig` from
+/// the desktop server's host pixels at the same dump. Both are written by a
+/// `WARPINE_UPDATE_GOLDEN` run.
+fn check_gui_golden_scaled(name: &str, sample: &str, steps: &str, env: &[(&str, &str)], dp: f64) {
+    if !kvm_available() || !sample_exists(sample) {
+        eprintln!("skipping {name}: KVM or {sample} not available");
+        return;
+    }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let host_dump = dir.path().join("host.ppm");
+    let mut env = env.to_vec();
+    env.push(("WARPINE_HOST_DUMP", host_dump.to_str().unwrap()));
+    check_gui_golden_with(name, sample, steps, &env, true);
+
+    let ppm = std::fs::read(&host_dump).unwrap_or_else(|e| panic!("{name}: no host-pixel dump: {e}"));
+    let (w, h, rgb) = parse_ppm(&ppm);
+    let sig = host_detail_signature(w, h, &rgb, dp);
+    let golden_path = Path::new("tests/golden").join(format!("{name}.host.sig"));
+    if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
+        std::fs::write(&golden_path, host_signature_to_text(w, h, &sig)).unwrap();
+        eprintln!("updated {}", golden_path.display());
+        return;
+    }
+    let golden = std::fs::read_to_string(&golden_path).unwrap_or_else(|_| panic!(
+        "missing {}; create it with WARPINE_UPDATE_GOLDEN=1", golden_path.display()));
+    let (gw, gh, gsig) = host_signature_from_text(&golden);
+    assert_eq!((w, h), (gw, gh), "{name}: host desktop size changed");
+    let diff: Vec<(usize, usize, u16, u16)> = sig.iter().zip(&gsig).enumerate().flat_map(|(ty, (r, g))| {
+        r.iter().zip(g).enumerate().filter(|(_, (a, b))| (**a as i32 - **b as i32).abs() > HOST_TOLERANCE)
+            .map(move |(tx, (a, b))| (tx, ty, *a, *b))
+    }).collect();
+    assert!(diff.is_empty(),
+        "{name}: {} host tiles differ in detail from {} (tile x, y of {HOST_TILE}px, now, golden: {:?}). \
+         If the change is intended, regenerate with WARPINE_UPDATE_GOLDEN=1.",
+        diff.len(), golden_path.display(), &diff[..diff.len().min(12)]);
+}
+
+/// The detail count: an enlarged picture has none, one drawn inside the
+/// cells has some, and the cells follow the fractional grid.
+#[test]
+fn host_detail_counts_differences_inside_pel_cells() {
+    // 4×2 host pixels at 2: two cells across, one down.
+    let flat = [[9u8, 9, 9]; 8].concat();
+    assert_eq!(host_detail_signature(4, 2, &flat, 2.0), vec![vec![0]]);
+    let mut enlarged = flat.clone();
+    for y in 0..2 { for x in 2..4 { enlarged[(y * 4 + x) * 3] = 200; } }
+    assert_eq!(host_detail_signature(4, 2, &enlarged, 2.0), vec![vec![0]], "a cell edge is not detail");
+    let mut sharp = flat.clone();
+    sharp[0] = 200; // one host pixel inside the first cell
+    assert_eq!(host_detail_signature(4, 2, &sharp, 2.0), vec![vec![2]]);
+    // At 1.5 the cells are 0..2, 2..3, 3..5: pixels 2 and 3 are in different cells.
+    let mut frac = [[9u8, 9, 9]; 5].concat();
+    frac[3 * 3] = 200;
+    assert_eq!(host_detail_signature(5, 1, &frac, 1.5), vec![vec![1]], "only the pair 3,4 is inside a cell");
+}
+
 /// A scripted VIO session that ends with `quit` closes the program's window
 /// or screen: a guest program gets `XCPT_SIGNAL_KILLPROC` and runs its exit
 /// list (ADR-0034), and its own handler chooses the exit code.
@@ -9078,8 +9193,8 @@ fn independent_programs_get_their_own_process_ids() {
 #[test]
 fn gui_at_scale_two_matches_the_golden() {
     // The scale's own golden: this run writes it under WARPINE_UPDATE_GOLDEN.
-    check_gui_golden_with("pm_font_test_scale2", "samples/pm_font_test/pm_font_test.exe",
-        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], true);
+    check_gui_golden_scaled("pm_font_test_scale2", "samples/pm_font_test/pm_font_test.exe",
+        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
 }
 
 /// The GPU paths read the frame back in pels (code review 2026-12-05):
@@ -9096,8 +9211,8 @@ fn gui_at_a_fractional_scale_takes_clicks_in_pels() {
     // The text scale enlarges the system font and the title and menu bars
     // (ADR-0159 step 3), so the picture is the scales' own golden; the
     // click in pels still opens the File pull-down.
-    check_gui_golden_with("pm_menu_pulldown_scaled", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
-        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")], true);
+    check_gui_golden_scaled("pm_menu_pulldown_scaled", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
+        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")], 1.5);
 }
 
 // ── The icon library (ADR-0164) ──────────────────────────────────────────────

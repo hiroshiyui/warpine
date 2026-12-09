@@ -521,6 +521,10 @@ use super::popup_menu::{MENU_EDGE_COLOR, SUBMENU_ARROW_X, draw_submenu_arrow};
 use super::popup_menu::{MENU_BG_COLOR, MENU_TEXT_COLOR, MENU_DISABLED_TEXT};
 use crate::loader::pm_types::{pulldown_text, pulldown_w, PULLDOWN_ACCEL_GAP, PULLDOWN_CHECK_X, PULLDOWN_TEXT_X};
 
+/// `WARPINE_HOST_DUMP=<file>`: the desktop server's CPU compositor writes
+/// its host pixels there (PPM) with each dump (HiDPI, ADR-0159).
+pub const HOST_DUMP_ENV: &str = "WARPINE_HOST_DUMP";
+
 /// What a PM program says on stderr when its desktop server is gone.
 pub const DESKTOP_LOST_NOTICE: &str =
     "warpine: the desktop server has ended; this program's windows are gone, so it ends too";

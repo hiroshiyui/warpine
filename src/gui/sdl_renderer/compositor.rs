@@ -546,7 +546,7 @@ impl CpuPixmapCompositor {
             Some(d) => {
                 // `WARPINE_HOST_DUMP=<file>`: the host pixels too, as a PPM
                 // (a debugging aid for HiDPI, ADR-0159).
-                if let Some(path) = std::env::var_os("WARPINE_HOST_DUMP") {
+                if let Some(path) = std::env::var_os(super::HOST_DUMP_ENV) {
                     let mut ppm = format!("P6\n{} {}\n255\n", d.w, d.h).into_bytes();
                     ppm.extend(d.buffer.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
                     if let Err(e) = std::fs::write(&path, ppm) { warn!("[desktop] WARPINE_HOST_DUMP: {e}"); }

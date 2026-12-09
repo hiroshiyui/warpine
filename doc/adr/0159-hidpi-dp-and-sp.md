@@ -137,3 +137,10 @@ The design of 2026-12-05 made a surface's one buffer host pixels and had every r
 
 **Tests:** `font.rs`'s `the_text_scale_enlarges_system_sizes`; `gui_at_a_fractional_scale_takes_clicks_in_pels`.
 
+## Addendum (2026-12-09): a golden check in host pixels
+
+The pel golden of a session at a scale samples the cells' centres, so a regression that enlarges pels again (blocky text) can sample alike. Each scaled golden test (`check_gui_golden_scaled`) now also writes the desktop server's host pixels (`WARPINE_HOST_DUMP`, which the sandbox lets the server write beside the dump) and compares a host golden, `<name>.host.sig`: per 32-pixel tile, the number of neighbouring host pixels inside one pel cell (the `round(i·dp)` grid) that differ. A pel enlarged into its cell counts none; anything drawn at the scale counts some. Chrome enlarged from pels counts none today, so step 4 changes these goldens by design.
+
+**Warpine's own (unverified):** the measure, its 32-pixel tiles and a tolerance of 8 a tile.
+
+**Tests:** `host_detail_counts_differences_inside_pel_cells`; `gui_at_scale_two_matches_the_golden` (`pm_font_test_scale2.host.sig`: the client's text has detail, the chrome none) and `gui_at_a_fractional_scale_takes_clicks_in_pels` (`pm_menu_pulldown_scaled.host.sig`: an empty client, enlarged chrome, none).

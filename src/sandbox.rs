@@ -210,6 +210,10 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
     if let Some(log) = env(crate::desktop::client::DESKTOP_LOG_ENV) {
         p.read_write.extend(log.parent().map(Path::to_path_buf));
     }
+    // The desktop server's host-pixel dump (HiDPI, ADR-0159).
+    if let Some(dump) = env(crate::gui::sdl_renderer::HOST_DUMP_ENV) {
+        p.read_write.extend(dump.parent().map(Path::to_path_buf));
+    }
     if let Some(script) = env(crate::gui::gui_script::SCRIPT_ENV) {
         p.read.push(script.clone());
         if let Ok(text) = std::fs::read_to_string(&script)
