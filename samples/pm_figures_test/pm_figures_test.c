@@ -9,7 +9,9 @@
  * (FM_XOR): one drawn once across a filled box and white, one drawn twice,
  * which leaves no trace; then text, half of it inverted by a GpiBitBlt
  * with ROP_DSTINVERT, and the whole copied beside it by a GpiBitBlt from
- * the window to itself (ROP_SRCCOPY). On the first WM_PAINT it reads pels back with
+ * the window to itself (ROP_SRCCOPY); and text at a character angle
+ * (GpiSetCharAngle) and with a shear (GpiSetCharShear) below the results.
+ * On the first WM_PAINT it reads pels back with
  * GpiQueryPel; each check is shown in the window and written to stdout:
  *
  *   pm_figures_test: <name>: ok
@@ -194,6 +196,24 @@ static void draw_picture( HPS hps, LONG top )
         apt[1].x = x0 + 230; apt[1].y = top - 236;
         apt[2].x = x0 + 10;  apt[2].y = top - 262;
         GpiBitBlt( hps, hps, 3, apt, ROP_SRCCOPY, BBO_IGNORE );
+    }
+
+    /* Rotated and sheared text under the results. */
+    {
+        GRADIENTL angle;
+        POINTL    pt, shear;
+        angle.x = 1; angle.y = 1;
+        GpiSetCharAngle( hps, &angle );
+        pt.x = 30; pt.y = top - 330;
+        GpiCharStringAt( hps, &pt, 7, "Rotated" );
+        angle.x = 1; angle.y = 0;
+        GpiSetCharAngle( hps, &angle );
+        shear.x = 1; shear.y = 2;
+        GpiSetCharShear( hps, &shear );
+        pt.x = 150; pt.y = top - 300;
+        GpiCharStringAt( hps, &pt, 7, "Sheared" );
+        shear.x = 0; shear.y = 1;
+        GpiSetCharShear( hps, &shear );
     }
 }
 

@@ -285,4 +285,12 @@ Drawings with another mix than overpaint (XOR rubber bands and tracking rectangl
 
 **Tests:** `surface.rs`'s `blits_at_a_scale_are_applied_to_the_host_pixels` (DSTINVERT over a diagonal drawn at the scale inverts each host pixel and twice puts it back, at 1.5× and 2×; a source's host pixels copied as they are, ones of the wrong size ignored) and `host_blocks_are_taken_at_whole_scales_only`; `pm_figures_test` (text inverted by `ROP_DSTINVERT` and copied by `ROP_SRCCOPY` from the window to itself) and its goldens, looked at.
 
+## Addendum (2026-12-10): transformed text at the scale
+
+**Context.** Upright glyph runs were drawn again at the scale, but text under a character angle (`GpiSetCharAngle`), shear (`GpiSetCharShear`) or a transform with rotation was enlarged from its pels.
+
+**Decision.** A `DrawOp::GlyphRun` with any matrix is drawn again in host pixels as an upright one is: its glyph origins mapped into their cells, its font at the scaled size, the same matrix. The matrix is linear in glyph units, so the result is the pels' glyphs times dp, rasterised from the outlines (`glyph_transform.rs`); Unifont fallbacks are mapped pel by pel at the scaled cell size.
+
+**Tests:** `surface.rs`'s `transformed_text_is_drawn_again_at_the_scale` (a rotation and a shear: the pels as at 1×, the host cells along the glyphs' edges split; fails with the old upright-only rule); `pm_figures_test`'s rotated and sheared words in its goldens, looked at.
+
 **Sample goldens (2026-12-09):** `samples/pm_figures_test` draws the addenda's figures through a program: a pie through an area, an arch filled and outlined through paths with an arc, a dashed circle and XOR bands (one drawn twice); `gui_pm_figures_test_checks_areas_paths_and_xor_at_both_scales` checks its pels at 1× and 2×, `gui_pm_figures_test_matches_the_goldens_at_one_and_two` compares its picture (`pm_figures_test`, `pm_figures_test_scale2`), both looked at.

@@ -835,7 +835,10 @@ impl Surface {
                 let font = FontSpec { px: scaled_px(font.px, h.dp), ..font };
                 vec![DrawOp::TextFont { x: h.g(x), y: h.g(y), text: text.clone(), color, font, mix }]
             }
-            DrawOp::GlyphRun { ref glyphs, color, font, mix, matrix } if matrix == glyph_transform::IDENTITY => {
+            // Rotated and sheared text too: the matrix is linear, so the
+            // glyphs at the scaled size under it are the pels' glyphs times
+            // dp (ADR-0159 addendum).
+            DrawOp::GlyphRun { ref glyphs, color, font, mix, matrix } => {
                 let font = FontSpec { px: scaled_px(font.px, h.dp), ..font };
                 let glyphs = glyphs.iter().map(|&(c, x, y)| (c, h.g(x), h.g(y))).collect();
                 vec![DrawOp::GlyphRun { glyphs, color, font, mix, matrix }]
@@ -1812,6 +1815,35 @@ mod tests {
         assert!(pels > 0 && host > 2 * pels && host != 4 * pels, "drawn again, not enlarged: {pels} pels, {host} host pixels");
         let (tall, taller) = (rows(&one.buffer, 40), rows(&h.buffer, 80));
         assert!(taller.abs_diff(2 * tall) <= 2, "twice as tall: {tall} pel rows, {taller} host rows");
+    }
+
+    /// Rotated and sheared text at a scale is drawn again at the scaled
+    /// size under its matrix (ADR-0159 addendum), not its pels enlarged:
+    /// the cells along the glyphs' edges hold more than one value, and
+    /// the pels are as at dp 1.
+    #[test]
+    fn transformed_text_is_drawn_again_at_the_scale() {
+        let (c, s45) = (std::f32::consts::FRAC_1_SQRT_2, std::f32::consts::FRAC_1_SQRT_2);
+        for matrix in [[c, -s45, s45, c], [1.0, 0.5, 0.0, 1.0]] {
+            let mut one = Surface::new(40, 30);
+            let mut two = Surface::new(40, 30);
+            two.set_dp(2.0);
+            let run = DrawOp::GlyphRun { glyphs: vec![('W', 8, 8), ('x', 18, 14)], color: 0, font: FontSpec::system(),
+                                         mix: Mix::Overpaint, matrix };
+            for s in [&mut one, &mut two] {
+                s.draw(DrawOp::Box { x1: 0, y1: 0, x2: 39, y2: 29, color: 0xFFFFFF, fill: true, mix: Mix::Overpaint });
+                s.draw(run.clone());
+            }
+            assert_eq!(one.buffer, two.buffer, "{matrix:?}: the pels as at dp 1");
+            assert!(one.buffer.iter().any(|&p| p & RGB_MASK != 0xFFFFFF), "{matrix:?}: drawn");
+            let h = two.hires().unwrap();
+            let at = |x: usize, y: usize| h.buffer[y * 80 + x] & RGB_MASK;
+            let split = (0..40).flat_map(|px| (0..30).map(move |py| (px, py))).filter(|&(px, py)| {
+                let v = [at(2 * px, 2 * py), at(2 * px + 1, 2 * py), at(2 * px, 2 * py + 1), at(2 * px + 1, 2 * py + 1)];
+                v.iter().any(|&x| x != v[0])
+            }).count();
+            assert!(split > 10, "{matrix:?}: drawn again inside the cells ({split} cells split)");
+        }
     }
 
     #[test]

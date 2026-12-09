@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Rotated and sheared text at display scales** (ADR-0159 addendum): text under a character angle, a shear or a rotating transform is drawn again from the glyph outlines at the scaled size at 1.5× or 2×, as upright text already was, instead of its pels enlarged.
 - **Raster-operation blits at display scales** (ADR-0159 addendum): `GpiBitBlt`'s raster operations are applied to each host pixel at 1.5× or 2×, so a selection inverted with `ROP_DSTINVERT` or a masked blit keeps the crisp text under it, and a window's text copied unstretched within or between windows (`ROP_SRCCOPY`) stays crisp at whole scales, instead of turning into enlarged pels.
 - **XOR and the other mixes at display scales** (ADR-0159 addendum): rubber bands, tracking rectangles, inverted selections and other drawing with an `FM_*` mix are drawn again in host pixels at 1.5× or 2× rather than their pels enlarged; XOR drawn twice still puts everything back. Sample `pm_figures_test` (a pie through an area, an arch through paths, a dashed circle, XOR bands) checks its pels at 1× and 2× and has goldens at both.
 - **Patterns and dotted lines at display scales** (ADR-0159 addendum): patterned areas and styled lines (a dotted focus frame, dashed GPI lines, a disabled button's halftone) are drawn again in host pixels at 1.5× or 2×, their patterns keeping their pel spacing, instead of their pels enlarged. A styled outline keeps its dashes' length.
