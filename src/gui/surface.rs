@@ -805,6 +805,78 @@ impl Surface {
         })
     }
 
+    /// `op`, a [`DrawOp::Shape`] or [`DrawOp::Figures`] with a solid
+    /// outline and a solid fill (overpaint), drawn again into the copy at
+    /// the scale (HiDPI, ADR-0159 addendum): its points mapped into their
+    /// cells (cell centres where the inside is by pel centres, the cells'
+    /// corners where it is by the top-left rule), its outline and boundary
+    /// `round(width · dp)` wide. Drawn in a scratch surface of the touched
+    /// cells, `clip` (host rows from the top), so nothing lands past them.
+    /// False (then the pels are enlarged) for any other operation.
+    fn figures_at_scale(h: &mut HiRes, op: &DrawOp, clip: Rect) -> bool {
+        /// What `figures` is given for `op`; `centres`: the inside by pel
+        /// centres (else the top-left rule).
+        struct Parts<'a> {
+            figures: Vec<(&'a [(i32, i32)], bool)>,
+            rule: Option<FillRule>,
+            centres: bool,
+            boundary: u32,
+            fill: Option<AreaFill>,
+            stroke: Option<Stroke>,
+        }
+        let Parts { figures, rule, centres, boundary, fill, stroke } = match op {
+            DrawOp::Shape { points, closed, fill, stroke } => Parts {
+                figures: vec![(points.as_slice(), *closed)], rule: closed.then_some(FillRule::Alternate), centres: true,
+                boundary: Self::shape_boundary(*fill, *stroke), fill: *fill, stroke: *stroke,
+            },
+            DrawOp::Figures { figures, rule, boundary, fill, stroke } => Parts {
+                figures: Self::figure_slices(figures), rule: *rule, centres: *boundary != 0,
+                boundary: *boundary, fill: *fill, stroke: *stroke,
+            },
+            _ => return false,
+        };
+        let solid_fill = fill.is_none_or(|f| f.pattern.rows == [0xFF; 8] && f.mix == Mix::Overpaint);
+        let solid_stroke = stroke.is_none_or(|s| s.style == SOLID_LINE && matches!(s.mix, Mix::Overpaint | Mix::LeaveAlone));
+        if !solid_fill || !solid_stroke || clip.is_empty() { return false; }
+        let wide = |w: u32| (f64::from(w.max(1)) * h.dp).round() as u32;
+        let stroke = stroke.map(|s| Stroke { width: wide(s.width), ..s });
+        let boundary = if boundary == 0 { 0 } else { wide(boundary) };
+        if stroke.is_some_and(|s| s.width > MAX_STROKE_WIDTH) || boundary > MAX_BOUNDARY_WIDTH { return false; }
+        // Host PM coordinates of the scratch surface: x from the clip's
+        // left, y from its bottom row.
+        let hh = h.surface.height as i32;
+        let (ox, oy) = (clip.x0, hh - clip.y1);
+        // The cell's centre, rounded down: a brush `w` wide around it then
+        // covers the cell at a whole scale (`round` put an even one a pixel
+        // into the next cell).
+        let centre = |v: i32| ((f64::from(v) + 0.5) * h.dp - 0.5).floor().clamp(-1e7, 1e7) as i32;
+        // By the top-left rule a pel area keeps the columns x1..x2 but the
+        // first and the rows above y1 up to y2 (PM rows; the screen's bottom
+        // edge is left out): their cells are g(x1)..g(x2) and g(y1 + 1)..
+        // g(y2 + 1), which the same rule keeps of these corners.
+        let map = |(x, y): (i32, i32)| if centres {
+            (centre(x), centre(y))
+        } else {
+            (h.g(x), h.g(y.saturating_add(1)) - 1)
+        };
+        let mapped: Vec<(Vec<(i32, i32)>, bool)> = figures.iter()
+            .map(|(pts, closed)| (pts.iter().map(|&p| { let (x, y) = map(p); (x - ox, y - oy) }).collect(), *closed))
+            .collect();
+        let (cw, ch, hw) = (clip.width() as usize, clip.height() as usize, h.surface.width as usize);
+        let mut scratch = Surface::new(cw as u32, ch as u32);
+        for r in 0..ch {
+            let at = (clip.y0 as usize + r) * hw + clip.x0 as usize;
+            scratch.buffer[r * cw..(r + 1) * cw].copy_from_slice(&h.surface.buffer[at..at + cw]);
+        }
+        let edges = if centres { region::Edges::Centres } else { region::Edges::TopLeft };
+        scratch.figures(&Self::figure_slices(&mapped), rule, edges, boundary, fill, stroke);
+        for r in 0..ch {
+            let at = (clip.y0 as usize + r) * hw + clip.x0 as usize;
+            h.surface.buffer[at..at + cw].copy_from_slice(&scratch.buffer[r * cw..(r + 1) * cw]);
+        }
+        true
+    }
+
     /// The areas changed since the last call (screen coordinates, inside
     /// the surface, apart from one another), and start anew. A compositor
     /// that keeps a copy of the surface (the layered compositor's frame
@@ -1053,13 +1125,14 @@ impl Surface {
         self.apply(&op);
         // The copy in host pixels: drawn again at the scale, or the pels
         // the operation changed enlarged.
+        let host_touched = self.hires_rect(touched);
         if let Some(mut h) = self.hires.take() {
-            let scaled = Self::scaled_ops(&h, &op);
-            if let Some(ops) = &scaled {
-                for o in ops { h.surface.apply(o); }
-            }
+            let scaled = match Self::scaled_ops(&h, &op) {
+                Some(ops) => { for o in &ops { h.surface.apply(o); } true }
+                None => Self::figures_at_scale(&mut h, &op, host_touched),
+            };
             self.hires = Some(h);
-            if scaled.is_some() { self.snap_hires(touched) } else { self.sync_hires(touched) }
+            if scaled { self.snap_hires(touched) } else { self.sync_hires(touched) }
         }
         self.note_change(touched);
         self.generation += 1;
@@ -1707,6 +1780,66 @@ mod tests {
         let hi = Arc::new(HostImage { w: 2, h: 2, argb: vec![0xFFFF_0000; 4] });
         s.draw(DrawOp::BlitAlpha { x: -4000, y: -4000, w: 8192, h: 8192, argb: Vec::new(), hi: Some(hi) });
         assert_eq!(host_at(&mut s, 15, 15), 0xFF0000);
+    }
+
+    /// Shapes and figures with solid outlines and fills are drawn again at
+    /// the scale (ADR-0159 addendum): a slanted edge steps inside cells; a
+    /// rectangle by the top-left rule fills exactly its pels' cells;
+    /// nothing lands past the cells the pels changed; a patterned fill is
+    /// its pels enlarged.
+    #[test]
+    fn shapes_and_figures_are_drawn_at_the_scale() {
+        let solid = Some(AreaFill { pattern: Pattern { rows: [0xFF; 8], fg: 0xFF0000, bg: 0, origin: (0, 0) },
+                                    mix: Mix::Overpaint, back_mix: None });
+        let tri = vec![(1, 1), (14, 1), (1, 12)];
+        let mut s = Surface::new(16, 16);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Shape { points: tri.clone(), closed: true, fill: solid, stroke: None });
+        let h = s.hires().expect("a copy");
+        let (hw, hh, buf) = (h.width as i32, h.height as i32, h.buffer.clone());
+        let red = |x: i32, y: i32| buf[(hh - 1 - y) as usize * hw as usize + x as usize] & RGB_MASK == 0xFF0000;
+        // Some cell along the slanted edge is split: drawn at the scale.
+        let split = (0..16).any(|py| (0..16).any(|px| {
+            let n = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().filter(|(dx, dy)| red(2 * px + dx, 2 * py + dy)).count();
+            n == 1 || n == 2 || n == 3
+        }));
+        assert!(split, "the edge steps inside cells");
+        // Nothing past the cells the shape can touch (its box and the
+        // brush's reach, pels 0 to 15 across and 0 to 13 up), and about the
+        // pels' area (a slanted edge's brush lies a half pel to one side).
+        let red_pels = (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).filter(|&(x, y)| s.pel(x, y) == Some(0xFF0000)).count();
+        let mut red_host = 0;
+        for y in 0..hh { for x in 0..hw {
+            if red(x, y) {
+                red_host += 1;
+                assert!(x / 2 <= 15 && y / 2 <= 13, "host {x},{y} past the shape's cells");
+            }
+        } }
+        assert!(red_host * 100 >= red_pels * 4 * 85 && red_host * 100 <= red_pels * 4 * 115, "{red_host} host pixels for {red_pels} pels");
+        // A rectangle by the top-left rule: exactly its pels' cells.
+        let mut r = Surface::new(8, 8);
+        r.set_dp(1.5);
+        let rect = vec![(1, 1), (5, 1), (5, 4), (1, 4)];
+        r.draw(DrawOp::Figures { figures: vec![(rect, true)], rule: Some(FillRule::Alternate), boundary: 0, fill: solid, stroke: None });
+        let pels: Vec<Option<u32>> = (0..8).flat_map(|y| (0..8).map(move |x| (x, y))).map(|(x, y)| r.pel(x, y)).collect();
+        let host = r.hires().expect("a copy");
+        let g = |i: i32| (f64::from(i) * 1.5).round() as i32;
+        for py in 0..8 { for px in 0..8 {
+            let want = pels[(py * 8 + px) as usize].unwrap();
+            for y in g(py)..g(py + 1) { for x in g(px)..g(px + 1) {
+                assert_eq!(host.buffer[(host.height as i32 - 1 - y) as usize * host.width as usize + x as usize] & RGB_MASK,
+                           want, "pel {px},{py}");
+            } }
+        } }
+        // A patterned fill: its pels enlarged, each cell one colour.
+        let mut p = Surface::new(16, 16);
+        p.set_dp(2.0);
+        let checker = Some(AreaFill { pattern: Pattern { rows: [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55], fg: 0xFF0000, bg: 0, origin: (0, 0) },
+                                      mix: Mix::Overpaint, back_mix: None });
+        p.draw(DrawOp::Shape { points: tri, closed: true, fill: checker, stroke: None });
+        let h = p.hires().expect("a copy");
+        let at = |x: i32, y: i32| h.buffer[(h.height as i32 - 1 - y) as usize * h.width as usize + x as usize];
+        assert!((0..16).all(|py| (0..16).all(|px| (0..2).all(|d| at(2 * px + d, 2 * py) == at(2 * px, 2 * py + d)))));
     }
 
     /// Resampling averages by alpha: a transparent pixel lends no colour.

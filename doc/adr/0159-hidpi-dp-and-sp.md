@@ -220,3 +220,16 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** lines at fractional scales alternate between `floor(dp)` and `round(dp)` pixels with their cells.
 
 **Tests:** `surface.rs`'s `pels_put_before_a_drawing_reach_the_copy`, `one_pel_lines_stay_in_their_cells_at_a_fractional_scale` and `pictures_are_resampled_only_where_they_land`; `compositor.rs`'s `frames_at_a_scale_fit_the_largest_texture`; `text_renderer.rs`'s `a_window_of_the_screen_matches_that_part_of_a_full_render`.
+
+## Addendum (2026-12-09): arcs, areas and wide lines at the scale
+
+`DrawOp::Shape` (arcs, patterned areas, wide lines) and `DrawOp::Figures` (GPI areas, paths, polygons) were their pels enlarged.
+
+- **Drawn again in host pixels** when the outline is solid (overpaint or leave-alone) and the fill solid overpaint: the same figures, by the same rasteriser (`Surface::figures`), with each point mapped into its cell and the outline and boundary `round(width · dp)` wide (`Surface::figures_at_scale`).
+- **The mapping:** where the inside is by pel centres (shapes, figures with a boundary), a point goes to its cell's centre, rounded down, so a brush covers the cell at a whole scale; where it is by the top-left rule (figures without a boundary), x goes to its cell's left edge `g(x)` and y to `g(y + 1) − 1`, so a pel rectangle fills exactly its pels' cells.
+- **Never past the touched cells:** the figures are drawn in a scratch surface holding the copy's block under the pels the operation can touch, and copied back; a slanted outline's brush may lie half a pel to one side of the enlarged one inside that block.
+- **Still enlarged:** patterned outlines and fills, other mixes (their pels would not match). The points are GPI's, in pels: a large arc is a polygon whose corners show at the scale.
+
+**Warpine's own (unverified):** the cell-centre and corner mappings, centres rounded down, widths `round(width · dp)`.
+
+**Tests:** `surface.rs`'s `shapes_and_figures_are_drawn_at_the_scale` (a slanted edge stepping inside cells, nothing past the shape's cells, a top-left rectangle exactly its cells at 1.5, a patterned fill enlarged); `gui_pm_shapes_test_at_scale_two_matches_the_golden` (`pm_shapes_test_scale2`), looked at in host pixels.

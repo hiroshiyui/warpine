@@ -6746,6 +6746,16 @@ fn gui_pm_shapes_test_matches_golden() {
         "2500 dump {dump}\n2600 quit\n");
 }
 
+/// The same at a display scale of 2 (ADR-0159 addendum): the circle, the
+/// ellipse, the wedge and the wide lines drawn again in host pixels, their
+/// edges stepping inside the pels' cells; the patterned swatches still
+/// their pels enlarged. Looked at in host pixels.
+#[test]
+fn gui_pm_shapes_test_at_scale_two_matches_the_golden() {
+    check_gui_golden_scaled("pm_shapes_test_scale2", "samples/pm_shapes_test/pm_shapes_test.exe",
+        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 /// pm_xform_test: model transforms (GpiTranslate / GpiScale / GpiRotate,
 /// TRANSFORM_ADD), GpiConvert / GpiConvertWithMatrix, the page viewport,
 /// PU_LOENGLISH page units, clip rectangles and viewing limits in world
