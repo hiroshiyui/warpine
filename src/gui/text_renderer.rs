@@ -441,6 +441,100 @@ impl OutlineCells {
     }
 }
 
+/// The arms of a box-drawing character of code page 437 (left, right, up,
+/// down; 0 none, 1 single, 2 double), from the Unicode chart of U+2500–
+/// U+257F (ADR-0178 addendum).
+fn box_arms(ch: char) -> Option<[u8; 4]> {
+    Some(match ch {
+        '─' => [1, 1, 0, 0], '│' => [0, 0, 1, 1], '┌' => [0, 1, 0, 1], '┐' => [1, 0, 0, 1],
+        '└' => [0, 1, 1, 0], '┘' => [1, 0, 1, 0], '├' => [0, 1, 1, 1], '┤' => [1, 0, 1, 1],
+        '┬' => [1, 1, 0, 1], '┴' => [1, 1, 1, 0], '┼' => [1, 1, 1, 1],
+        '═' => [2, 2, 0, 0], '║' => [0, 0, 2, 2], '╒' => [0, 2, 0, 1], '╓' => [0, 1, 0, 2],
+        '╔' => [0, 2, 0, 2], '╕' => [2, 0, 0, 1], '╖' => [1, 0, 0, 2], '╗' => [2, 0, 0, 2],
+        '╘' => [0, 2, 1, 0], '╙' => [0, 1, 2, 0], '╚' => [0, 2, 2, 0], '╛' => [2, 0, 1, 0],
+        '╜' => [1, 0, 2, 0], '╝' => [2, 0, 2, 0], '╞' => [0, 2, 1, 1], '╟' => [0, 1, 2, 2],
+        '╠' => [0, 2, 2, 2], '╡' => [2, 0, 1, 1], '╢' => [1, 0, 2, 2], '╣' => [2, 0, 2, 2],
+        '╤' => [2, 2, 0, 1], '╥' => [1, 1, 0, 2], '╦' => [2, 2, 0, 2], '╧' => [2, 2, 1, 0],
+        '╨' => [1, 1, 2, 0], '╩' => [2, 2, 2, 0], '╪' => [2, 2, 1, 1], '╫' => [1, 1, 2, 2],
+        '╬' => [2, 2, 2, 2],
+        _ => return None,
+    })
+}
+
+/// Draw box-drawing arms `[left, right, up, down]` in a `w` × `h` cell:
+/// lines `t` pixels thick (one Unifont pel's height, scaled), a double
+/// line two of them `t` apart, meeting as the chart draws them (ADR-0178
+/// addendum):
+/// - a line of a double arm whose own side's perpendicular arm is double
+///   stops on that arm's near line (an inner corner, ╔'s inner lines);
+///   otherwise, beside a double perpendicular arm, it runs to its far line
+///   (the outer corner); else it meets a single one at its middle;
+/// - a single arm runs on through when the arm opposite it is there (─ in
+///   ╫, │ in ╪); beside a double arm on both sides it stops on the near
+///   line (╟), beside one turning one way it runs to the far line (╓, ╒).
+fn draw_box_arms(cell: &mut [u32], (w, h): (usize, usize), [l, r, u, d]: [u8; 4], fg: u32) {
+    let (w_, h_) = (w as i32, h as i32);
+    let t = ((h as f32 / 16.0).round() as i32).max(1);
+    let (cx, cy) = (w_ / 2, h_ / 2);
+    let mut fill = |x0: i32, x1: i32, y0: i32, y1: i32| {
+        for y in y0.max(0)..y1.min(h_) {
+            for x in x0.max(0)..x1.min(w_) { cell[y as usize * w + x as usize] = fg; }
+        }
+    };
+    // A line centred on `p` spans lo(p) .. hi(p).
+    let lo = |p: i32| p - t / 2;
+    let hi = |p: i32| p - t / 2 + t;
+    // How far towards the centre a line of an arm reaches, as an offset
+    // from the centre in the arm's direction: -t past the centre's far
+    // line, +t to the near line, 0 the middle. `side` is the line's offset
+    // (-1, 0, 1, towards `pn`'s side), `pn` / `pf` the perpendicular arms
+    // on its side and the other, `opp` the arm opposite.
+    let reach = |side: i32, pn: u8, pf: u8, opp: u8| -> i32 {
+        if side != 0 {
+            if pn == 2 { t } else if pf == 2 { -t } else { 0 }
+        } else if opp != 0 || pn.max(pf) < 2 {
+            0
+        } else if pn != 0 && pf != 0 { t } else { -t }
+    };
+    for (arm, opp, forward) in [(r, l, true), (l, r, false)] {
+        let sides: &[i32] = match arm { 1 => &[0], 2 => &[-1, 1], _ => &[] };
+        for &side in sides {
+            let (pn, pf) = if side < 0 { (u, d) } else { (d, u) };
+            let y = cy + side * t;
+            let k = reach(side, pn, pf, opp);
+            if forward { fill(lo(cx + k), w_, lo(y), hi(y)); } else { fill(0, hi(cx - k), lo(y), hi(y)); }
+        }
+    }
+    for (arm, opp, forward) in [(d, u, true), (u, d, false)] {
+        let sides: &[i32] = match arm { 1 => &[0], 2 => &[-1, 1], _ => &[] };
+        for &side in sides {
+            let (pn, pf) = if side < 0 { (l, r) } else { (r, l) };
+            let x = cx + side * t;
+            let k = reach(side, pn, pf, opp);
+            if forward { fill(lo(x), hi(x), lo(cy + k), h_); } else { fill(lo(x), hi(x), 0, hi(cy - k)); }
+        }
+    }
+}
+
+/// Draw a block or shade character of code page 437 in a `w` × `h` cell;
+/// false for any other character. Shades are the foreground blended over
+/// the background by their density.
+fn draw_block(cell: &mut [u32], (w, h): (usize, usize), ch: char, fg: u32, bg: u32) -> bool {
+    let (x0, x1, y0, y1) = match ch {
+        '█' => (0, w, 0, h), '▀' => (0, w, 0, h / 2), '▄' => (0, w, h / 2, h),
+        '▌' => (0, w / 2, 0, h), '▐' => (w / 2, w, 0, h),
+        '░' | '▒' | '▓' => {
+            let a = match ch { '░' => 64, '▒' => 128, _ => 192 };
+            let c = super::font::blend(bg, fg, a);
+            cell.iter_mut().for_each(|p| *p = c);
+            return true;
+        }
+        _ => return false,
+    };
+    for y in y0..y1 { cell[y * w + x0..y * w + x1].fill(fg); }
+    true
+}
+
 /// The screen's rows `rows` drawn into `pixels` (`width` pixels wide) with
 /// `font`, each cell in its own rectangle: column `col0 + i` spans pixels
 /// `xs[i]..xs[i + 1]`, row `row0 + j` rows `ys[j]..ys[j + 1]` (the cells
@@ -493,7 +587,13 @@ pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u3
                     }),
                     _ => None,
                 };
-                match bitmap.unwrap_or_else(|| glyph_shape(ch, font.spec)) {
+                // Box-drawing and block characters as shapes, cell-exact,
+                // so they join at any cell size (ADR-0178 addendum).
+                let drawn = bitmap.is_none() && kind == CellKind::Sbcs && match box_arms(ch) {
+                    Some(arms) => { draw_box_arms(&mut cell_buf, (w, h), arms, fg); true }
+                    None => draw_block(&mut cell_buf, (w, h), ch, fg, bg),
+                };
+                if !drawn { match bitmap.unwrap_or_else(|| glyph_shape(ch, font.spec)) {
                     GlyphShape::Narrow(g) =>
                         draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), GLYPH_W, |x, y| g[y] & (0x80 >> x) != 0, fg, bg),
                     GlyphShape::Wide(g) =>
@@ -509,7 +609,7 @@ pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u3
                         draw_text(&mut cell_buf, w, h, left, top + font.above, &s, fg, font.spec);
                     }
                     GlyphShape::Blank => {}
-                }
+                } }
                 // Into the view, cut at its edges.
                 for r in 0..h {
                     for c in 0..w {
@@ -1609,6 +1709,55 @@ mod tests {
         for y in 0..wh {
             assert_eq!(&part[y * ww..(y + 1) * ww], &full[(oy + y) * w + ox..(oy + y) * w + ox + ww], "row {y}");
         }
+    }
+
+    /// Box-drawing characters as shapes join at any cell size (ADR-0178
+    /// addendum): a double box encloses two separate areas (between its
+    /// lines and inside), a single one one, a crossing of double lines
+    /// (╬) four, at 12 × 24, 10 × 20 and a tall 7 × 30.
+    #[test]
+    fn box_drawing_closes_at_any_cell_size() {
+        // How many separate background areas a grid of characters leaves
+        // (4-connected), the outside included.
+        let areas = |rows: &[&str], (cw, ch): (usize, usize)| -> usize {
+            let cols = rows[0].chars().count();
+            let (w, h) = (cols * cw + 2, rows.len() * ch + 2);
+            let mut lit = vec![false; w * h];
+            for (r, line) in rows.iter().enumerate() {
+                for (c, chr) in line.chars().enumerate() {
+                    let mut cell = vec![0u32; cw * ch];
+                    if let Some(a) = box_arms(chr) { draw_box_arms(&mut cell, (cw, ch), a, 1); }
+                    for y in 0..ch { for x in 0..cw { lit[(1 + r * ch + y) * w + 1 + c * cw + x] = cell[y * cw + x] != 0; } }
+                }
+            }
+            let mut seen = lit.clone();
+            let mut count = 0;
+            for start in 0..w * h {
+                if seen[start] { continue; }
+                count += 1;
+                let mut todo = vec![start];
+                seen[start] = true;
+                while let Some(i) = todo.pop() {
+                    let (x, y) = (i % w, i / w);
+                    for (nx, ny) in [(x.wrapping_sub(1), y), (x + 1, y), (x, y.wrapping_sub(1)), (x, y + 1)] {
+                        if nx < w && ny < h && !seen[ny * w + nx] { seen[ny * w + nx] = true; todo.push(ny * w + nx); }
+                    }
+                }
+            }
+            count
+        };
+        for cell in [(12, 24), (10, 20), (7, 30)] {
+            assert_eq!(areas(&["╔═╗", "║ ║", "╚═╝"], cell), 3, "double box at {cell:?}");
+            assert_eq!(areas(&["┌─┐", "│ │", "└─┘"], cell), 2, "single box at {cell:?}");
+            assert_eq!(areas(&["╔═╦═╗", "║ ║ ║", "╠═╬═╣", "║ ║ ║", "╚═╩═╝"], cell), 6, "double grid at {cell:?}");
+            // The two boxes, and the strip between each pair of double lines.
+            assert_eq!(areas(&["╒═╤═╕", "│ │ │", "╘═╧═╛"], cell), 5, "double across, single down at {cell:?}");
+            assert_eq!(areas(&["╓─╥─╖", "║ ║ ║", "╙─╨─╜"], cell), 6, "single across, double down at {cell:?}");
+        }
+        assert!(box_arms('A').is_none());
+        let mut cell = vec![0u32; 10 * 20];
+        assert!(draw_block(&mut cell, (10, 20), '▀', 1, 0));
+        assert!(cell[..100].iter().all(|&p| p == 1) && cell[100..].iter().all(|&p| p == 0), "upper half");
     }
 
     /// The full-screen console's cells (ADR-0178): IBM Plex Mono at a

@@ -27,3 +27,15 @@ A VIO screen's cells are 8 × 16 pels of GNU Unifont. At a whole display scale i
 **Warpine's own (unverified):** Plex Mono at fractional scales only by default; the advance rounded up to the cell; the box lines' span centred; the full-screen cells `floor(8 · fill)` × `floor(16 · fill)`; the setting's values.
 
 **Tests:** `text_renderer.rs`'s `outline_cells_join_box_lines_and_keep_to_their_cells` and `full_screen_cells_follow_the_fill_scale`; `vio_window.rs`'s `plex_mono_is_chosen_by_scale_and_setting`; `vio_window_text_is_smooth_at_a_fractional_scale_in_either_font` (CMD.EXE at 1.5× in Plex Mono and in Unifont reduced: smooth, and different); CMD.EXE at 1.5× looked at in host pixels.
+
+## Addendum (2026-12-09): box-drawing characters as shapes
+
+Plex Mono's box lines joined only where a cell was no taller than its line, so a narrow, tall Font Size left gaps above and below its vertical lines.
+
+- **Code page 437's box-drawing characters** (the 40 of U+2500–U+256C it has) are drawn as rectangles in their cells, from each character's arms (left, right, up, down: none, single or double, after the Unicode chart): lines one Unifont pel's height thick, scaled (`round(h / 16)`, at least 1), a double line two of them that far apart. A double arm's line stops on the near line of a double arm across it on its own side (an inner corner) and otherwise runs to its far line (the outer one); a single arm runs on through when the opposite arm is there (─ in ╫, │ in ╪), stops on the near line between two double arms (╟) and runs to the far line of a double corner (╓, ╒).
+- **Blocks and shades** (█ ▀ ▄ ▌ ▐, ░ ▒ ▓) fill their parts of the cell exactly; a shade is the foreground over the background at a quarter, a half and three quarters.
+- Other characters, the rest of U+2500–U+259F among them, are Plex Mono's glyphs as before. A program's own font (`VioSetFont`) keeps its bitmaps.
+
+**Warpine's own (unverified):** the thickness, the spacing of double lines, the meeting rules' details, shades as blends.
+
+**Tests:** `text_renderer.rs`'s `box_drawing_closes_at_any_cell_size` (single and double boxes, grids and mixed corners enclose their areas at 12 × 24, 10 × 20 and 7 × 30; the half blocks).
