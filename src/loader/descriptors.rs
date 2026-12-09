@@ -218,6 +218,12 @@ impl super::Loader {
         if module == "DOSCALLS" && ordinal == DOSCALLS_DOS32TIB {
             return u64::from(TIB_SEL);
         }
+        // DosLocalInfo and DosGlobalInfo: the information segments'
+        // selectors, the segments built for the import.
+        if module == "DOSCALLS" && (ordinal == DOSCALLS_DOSLOCALINFO || ordinal == DOSCALLS_DOSGLOBALINFO) {
+            let (global, local) = self.info_seg_selectors();
+            return u64::from(if ordinal == DOSCALLS_DOSGLOBALINFO { global } else { local });
+        }
         // SOM.DLL exports data too: their addresses, not thunks (som.rs).
         if module == "SOM" && let Some(at) = self.som_data_address(ordinal) {
             return at as u64;
@@ -428,6 +434,20 @@ mod tests {
         assert_eq!(l.resolve_import("DOSCALLS", DOSCALLS_DOS32TIB), u64::from(TIB_SEL));
         assert_eq!(l.resolve_import("doscalls", 419), 0x1B);
         assert_eq!(l.resolve_import("doscalls", 418), MAGIC_API_BASE + 418, "its neighbours stay calls");
+    }
+
+    /// DosGlobalInfo (217) and DosLocalInfo (216) are absolute symbols:
+    /// the information segments' selectors, the segments built for the
+    /// import (the global one has the time, the local one the process).
+    #[test]
+    fn info_seg_imports_are_their_selectors() {
+        use super::super::infoseg::{tile_selector, GINFOSEG_ADDR, LINFOSEG_ADDR};
+        let l = crate::loader::Loader::new_mock();
+        let global = l.resolve_import("DOSCALLS", DOSCALLS_DOSGLOBALINFO) as u16;
+        let local = l.resolve_import("doscalls", DOSCALLS_DOSLOCALINFO) as u16;
+        assert_eq!((global, local), (tile_selector(GINFOSEG_ADDR), tile_selector(LINFOSEG_ADDR)));
+        assert_ne!(l.guest_read::<u32>(GINFOSEG_ADDR).unwrap(), 0, "the time is in");
+        assert_eq!(l.guest_read::<u16>(LINFOSEG_ADDR).unwrap(), l.shared.process_id() as u16, "the process is in");
     }
 
     #[test]

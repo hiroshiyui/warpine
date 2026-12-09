@@ -212,33 +212,47 @@ impl super::Loader {
         if p_global_sel == 0 || p_local_sel == 0 {
             return ERROR_INVALID_PARAMETER;
         }
-        let Some(t) = info_time(&self.shared) else { return ERROR_INVALID_PARAMETER };
+        let tid = super::threads::tid_of_vcpu(vcpu_id) as u16;
+        let written = self.build_info_segs(tid)
+            .and_then(|_| self.guest_write::<u16>(p_global_sel, tile_selector(GINFOSEG_ADDR)))
+            .and_then(|_| self.guest_write::<u16>(p_local_sel, tile_selector(LINFOSEG_ADDR)));
+        if written.is_none() { ERROR_INVALID_PARAMETER } else { NO_ERROR }
+    }
+
+    /// The selectors of the global and local information segments, the
+    /// values of DOSCALLS' absolute symbols `DosGlobalInfo` (217) and
+    /// `DosLocalInfo` (216): the segments built first, for thread 1,
+    /// as a program that imports them may read them before any call.
+    pub(crate) fn info_seg_selectors(&self) -> (u16, u16) {
+        let _ = self.build_info_segs(1);
+        (tile_selector(GINFOSEG_ADDR), tile_selector(LINFOSEG_ADDR))
+    }
+
+    /// Write both information segments for thread `tid` and start the
+    /// `GINFOSEG` refresher on the first call.
+    fn build_info_segs(&self, tid: u16) -> Option<()> {
+        let t = info_time(&self.shared)?;
         let pid = self.shared.process_id() as u16;
         let g = build_ginfoseg(&t, pid);
         let (env_selector, cmdline_offset) = self.environment16();
         let local = LocalInfo {
             pid,
             ppid: self.shared.parent_process_id() as u16,
-            tid: super::threads::tid_of_vcpu(vcpu_id) as u16,
+            tid,
             process_type: self.guest_read::<u32>(PIB_BASE + PIB_ULTYPE_OFFSET).unwrap_or(0) as u8,
             env_selector,
             cmdline_offset,
             hmod: self.guest_read::<u32>(PIB_BASE + PIB_HMTE_OFFSET).unwrap_or(0) as u16,
         };
-        let written = self.guest_write_bytes(GINFOSEG_ADDR, &g)
-            .and_then(|_| self.guest_write_bytes(LINFOSEG_ADDR, &build_linfoseg(&local)))
-            .and_then(|_| self.guest_write::<u16>(p_global_sel, tile_selector(GINFOSEG_ADDR)))
-            .and_then(|_| self.guest_write::<u16>(p_local_sel, tile_selector(LINFOSEG_ADDR)));
-        if written.is_none() {
-            return ERROR_INVALID_PARAMETER;
-        }
+        self.guest_write_bytes(GINFOSEG_ADDR, &g)
+            .and_then(|_| self.guest_write_bytes(LINFOSEG_ADDR, &build_linfoseg(&local)))?;
         if !self.shared.infoseg_refresher.swap(true, Ordering::AcqRel) {
             let shared = Arc::clone(&self.shared);
             if std::thread::Builder::new().name("infoseg".into()).spawn(move || refresh_ginfoseg(shared)).is_err() {
                 self.shared.infoseg_refresher.store(false, Ordering::Release);
             }
         }
-        NO_ERROR
+        Some(())
     }
 }
 

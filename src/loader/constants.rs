@@ -206,6 +206,12 @@ pub const TIB_SEL: u16 = 0x1B;
 /// (bitwiseworks LIBCn's `dos-data.imp` imports it as data and loads it
 /// into FS to read the TIB).
 pub const DOSCALLS_DOS32TIB: u32 = 419;
+/// DOSCALLS 216 and 217, `DosLocalInfo` and `DosGlobalInfo` (the
+/// Toolkit's `bseord.h`: `ORD_DOSLOCALINFO`, `ORD_DOSGLOBALINFO`):
+/// absolute symbols too (LIBCn's `dos-data.imp` imports them as data),
+/// the selectors of the local and global information segments.
+pub const DOSCALLS_DOSLOCALINFO: u32 = 216;
+pub const DOSCALLS_DOSGLOBALINFO: u32 = 217;
 pub const NUM_TILES: u32 = 4096;                // 256MB / 64KB: the LDT's entries
 // Code tiles: execute/read descriptors over the first 128 MB, for 16:16
 // far JMP/CALL fixups into 32-bit programs' executable objects.

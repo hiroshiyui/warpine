@@ -300,7 +300,6 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] **TCPIP32.DLL**: LIBCX0.DLL imports it (see the Blockers' TCP/IP entry).
   - [ ] **Their debug format for `--gdb`** (looked into 2026-12-09): bitwiseworks' GCC writes IBM's HLL format (emxomf's `stabshll.c`, GPL-2.0-or-later, converts GCC's stabs to "HLL 3"), and their `*-debuginfo` packages ship it as separate `.dbg` files with `NB04` at both ends (LIBCx 0.7.2's `libcx0.dbg`; none for the pinned LIBCn 0.1.14 or LIBCx 0.7.5). `--gdb` reads only Warpine's own ELF/DWARF companions (ADR-0102): serving them means an HLL reader that writes a DWARF companion, an own design (ADR first) after emxomf's writer.
   - [ ] LIBCn's signals between processes use the 16-bit `DosFlagProcess` and `DosSetSigHandler` (the 1.x Programming Reference) through its Far16 thunk, which reaches them now (2026-12-09); `DosFlagProcess` to another process is not served yet (`ne_signal16.rs`: this process only). Its `fork` reads pages with `DosQueryMemState` (done).
-  - [ ] LIBCn's other data imports from DOSCALLS: `DosLocalInfo` (216) and `DosGlobalInfo` (217), the info segments' selectors, which need the segments built before `DosGetInfoSeg` is called (`DOS32TIB`, 419, is given).
   - [ ] 🚧 `DosSysCtl` (DOSCALLS 876; LIBCn asks it whether it is being debugged): no public description.
 
 ## Blockers
