@@ -354,6 +354,8 @@ impl super::Loader {
         cmd.env_remove(super::signals::DETACHED_ENV);
         // A scripted session (tests) drives this process's desktop only.
         cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
+        // Nor writes its host-pixel dump (code review 2026-12-09).
+        cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
         cmd.env(START_ENV, start.encode());
         cmd.env(inherit::ARG0_ENV, inherit::escape(&exe));
         cmd.env(inherit::ARGS_ENV, inherit::escape(&params));

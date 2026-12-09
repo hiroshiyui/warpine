@@ -290,6 +290,8 @@ impl CmdShell {
         // A session of its own: no GUI script of this one's (tests), the
         // console as it is, no input of this shell's.
         cmd.env_remove(crate::gui::gui_script::SCRIPT_ENV);
+        // Nor writes its host-pixel dump (code review 2026-12-09).
+        cmd.env_remove(crate::gui::sdl_renderer::HOST_DUMP_ENV);
         cmd.env(crate::gui::vio_window::VIO_ENV, if fullscreen { "fullscreen" } else { "window" });
         cmd.stdin(std::process::Stdio::null());
         let _ = self.start_in_background(cmd, slot, word);

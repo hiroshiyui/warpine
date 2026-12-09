@@ -167,6 +167,13 @@ pub fn runtime_dir(env: &dyn Fn(&str) -> Option<PathBuf>) -> PathBuf {
 
 /// The policy for a process with `drives`, running `program` (None: the
 /// desktop server, CMD.EXE).
+/// The directory a test aid's file `path` is made in, to be writable:
+/// an absolute one other than the root (a relative path or one in `/`
+/// would open the working directory or every path).
+fn aid_dir(path: &Path) -> Option<PathBuf> {
+    path.parent().filter(|d| d.is_absolute() && d.parent().is_some()).map(Path::to_path_buf)
+}
+
 pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> Option<PathBuf>) -> Policy {
     let mut p = Policy::default();
     for (dir, read_only) in drives {
@@ -206,13 +213,16 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
         if matches!(program, Some(Program::Package(_))) { p.read.push(keys) } else { p.read_write.push(keys) }
     }
     // Test and automation aids: the desktop server's log, a GUI script's
-    // dumps (their directories, where the files are made).
+    // dumps (their directories, where the files are made; never the root,
+    // which would open every path: code review 2026-12-09).
     if let Some(log) = env(crate::desktop::client::DESKTOP_LOG_ENV) {
-        p.read_write.extend(log.parent().map(Path::to_path_buf));
+        p.read_write.extend(aid_dir(&log));
     }
-    // The desktop server's host-pixel dump (HiDPI, ADR-0159).
-    if let Some(dump) = env(crate::gui::sdl_renderer::HOST_DUMP_ENV) {
-        p.read_write.extend(dump.parent().map(Path::to_path_buf));
+    // The desktop's host-pixel dump (HiDPI, ADR-0159): a package's process
+    // never writes it (it cannot start the desktop server, and runs no
+    // desktop of its own in tests), so it is not widened for one.
+    if !package && let Some(dump) = env(crate::gui::sdl_renderer::HOST_DUMP_ENV) {
+        p.read_write.extend(aid_dir(&dump));
     }
     if let Some(script) = env(crate::gui::gui_script::SCRIPT_ENV) {
         p.read.push(script.clone());
@@ -220,7 +230,7 @@ pub fn policy(drives: &[Drive], program: Option<Program>, env: &dyn Fn(&str) -> 
             && let Ok(steps) = crate::gui::gui_script::parse(&text) {
             for step in steps {
                 if let crate::gui::gui_script::Action::Dump(path, _) = step.action {
-                    p.read_write.extend(path.parent().map(Path::to_path_buf));
+                    p.read_write.extend(aid_dir(&path));
                 }
             }
         }
@@ -452,6 +462,28 @@ mod tests {
         let other = policy(&[], Some(Program::Exe(Path::new("/x/p.exe"))), &no_sound);
         assert!(other.read_write.contains(&PathBuf::from("/dev")) && other.read.contains(&PathBuf::from("/run")));
         assert!(other.read.contains(&PathBuf::from("/home/u/.config/pulse")) && other.read.contains(&PathBuf::from("/home/u/.Xauthority-other")));
+    }
+
+    /// The test aids' files open their directories, but never the root
+    /// or a relative one, and the host-pixel dump's not to a package's
+    /// process (code review 2026-12-09).
+    #[test]
+    fn test_aids_open_their_directories_but_never_the_root() {
+        let env = |dump: &'static str| move |name: &str| match name {
+            "WARPINE_HOST_DUMP" => Some(PathBuf::from(dump)),
+            "WARPINE_DESKTOP_LOG" => Some(PathBuf::from("/x.log")),
+            _ => None,
+        };
+        let exe = Some(Program::Exe(Path::new("/x/p.exe")));
+        let p = policy(&[], exe, &env("/tmp/t/host.ppm"));
+        assert!(p.read_write.contains(&PathBuf::from("/tmp/t")));
+        assert!(!p.read_write.contains(&PathBuf::from("/")), "never the root: {:?}", p.read_write);
+        for dump in ["/host.ppm", "host.ppm", "a/host.ppm"] {
+            let p = policy(&[], exe, &env(dump));
+            assert!(p.read_write.iter().all(|d| d.is_absolute() && d != Path::new("/")), "{dump}: {:?}", p.read_write);
+        }
+        let p = policy(&[], Some(Program::Package(Path::new("/home/u/x.wap"))), &env("/tmp/t/host.ppm"));
+        assert!(!p.read_write.contains(&PathBuf::from("/tmp/t")), "not for a package");
     }
 
     #[test]
