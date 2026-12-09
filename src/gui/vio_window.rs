@@ -49,7 +49,18 @@ use super::frame_track::{KeyTrack, TrackOutcome};
 pub use super::frame_track::TrackKey;
 use super::popup_menu::PopupItem;
 use super::system_menu::{can_track, window_items};
-use super::text_renderer::{render_cells_sized, render_rows_sized, VgaTextBuffer};
+use super::text_renderer::{render_cells_sized, render_rows_from, render_rows_sized, VgaTextBuffer};
+
+/// What a VIO window's view at the whole scale was rendered for: the
+/// screen's size in cells, the scale, and the view's place and size there
+/// (pixels at that scale).
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+struct BigKey {
+    screen: (u16, u16),
+    k: usize,
+    from: (usize, usize),
+    size: (usize, usize),
+}
 pub use super::vio_view::ViewKey;
 use super::vio_view::{follow_cursor, mark_key, paste_keys, rect_text, BarHit, CellRect, ScrollBar, VioLayout};
 
@@ -290,11 +301,13 @@ pub struct VioWindow {
     pixels: Vec<u32>,
     /// The client area composed from the visible part and the scroll bars.
     client_px: Vec<u32>,
-    /// At a fractional scale, the whole screen rendered at the next whole
-    /// one (ADR-0159 step 2b part 4), kept so a cursor's rows are drawn
-    /// again alone; its width, height and scale (`None`: out of date).
+    /// At a fractional scale, the text view rendered at the next whole
+    /// one (ADR-0159 step 2b part 4; only the view, code review
+    /// 2026-12-09: the whole screen of a large mode reached gigabytes),
+    /// kept so a cursor's rows are drawn again alone; what it was
+    /// rendered for (`None`: out of date).
     big: Vec<u32>,
-    big_key: Option<(usize, usize, usize)>,
+    big_key: Option<BigKey>,
     /// The client area as last written into the surface (its width and
     /// pels): only rows that differ from it are written again, so a cursor
     /// blink changes a few rows of the surface, not the whole window.
@@ -522,23 +535,28 @@ impl VioWindow {
             if dp != 1.0 && dp.fract() != 0.0 && !hv.is_empty() {
                 let k = dp.ceil().clamp(1.0, 4.0) as usize;
                 let cell = (cell_px.0 * k, cell_px.1 * k);
-                let (bw, bh) = (buf.cols as usize * cell.0, buf.rows as usize * cell.1);
-                // The screen at the whole scale: only the cursor's rows when
-                // nothing else changed, as with the pels.
-                let rows = drawn_rows.filter(|_| self.big_key == Some((bw, bh, k)));
+                // The view at the whole scale, blank past the screen: only
+                // the cursor's rows when nothing else changed, as with the pels.
+                let key = BigKey {
+                    screen: (buf.cols, buf.rows), k,
+                    from: (self.origin.0.max(0) as usize * cell.0, self.origin.1.max(0) as usize * cell.1),
+                    size: (layout.view_w.max(0) as usize * k, layout.view_h.max(0) as usize * k),
+                };
+                let size = key.size;
+                let rows = drawn_rows.filter(|_| self.big_key == Some(key));
                 match &rows {
                     Some(rows) => for &row in rows {
-                        render_rows_sized(&buf, blink_on, &mut self.big, bw, bh, cell, row..row + 1);
+                        render_rows_from(&buf, blink_on, &mut self.big, size, cell, row..row + 1, key.from);
                     },
                     None => {
                         self.big.clear();
-                        self.big.resize(bw * bh, VIO_BLANK);
-                        render_cells_sized(&buf, blink_on, &mut self.big, bw, bh, cell);
-                        if let Some(r) = self.mark() { invert_cells(&mut self.big, bw, r, cell); }
-                        self.big_key = Some((bw, bh, k));
+                        self.big.resize(size.0 * size.1, VIO_BLANK);
+                        render_rows_from(&buf, blink_on, &mut self.big, size, cell, 0..buf.rows as usize, key.from);
+                        if let Some(r) = self.mark() { invert_cells_from(&mut self.big, size.0, r, cell, key.from); }
+                        self.big_key = Some(key);
                     }
                 }
-                let (src, size) = view_at_scale(&self.big, (bw, bh), &layout, self.origin, cell, k);
+                let src = &self.big;
                 let dst = (hv.width() as usize, hv.height() as usize);
                 // The view's host rows to draw: all, or the cursor's rows'.
                 let parts = match rows {
@@ -548,7 +566,7 @@ impl VioWindow {
                 for r in parts {
                     let hr = s.hires_rect(r);
                     let span = (hr.y0 - hv.y0).max(0) as usize..(hr.y1 - hv.y0).max(0) as usize;
-                    let block = super::text_renderer::reduce_smoothly_rows(&src, size, dst, span);
+                    let block = super::text_renderer::reduce_smoothly_rows(src, size, dst, span);
                     s.put_hires(r, &block, dst.0);
                 }
             } else {
@@ -866,30 +884,20 @@ fn row_bands(rows: &[usize], top: i32, cell_h: i32, view: super::damage::Rect) -
     }).collect()
 }
 
-/// The text view of `layout` scrolled to `origin` cut from `big`, the
-/// screen rendered at the whole scale `k` (`bw` × `bh`, cells `cell`):
-/// the pixels and their size, blank past the screen (ADR-0159 step 2b
-/// part 4).
-fn view_at_scale(big: &[u32], (bw, bh): (usize, usize), layout: &VioLayout, origin: (i32, i32),
-                 cell: (usize, usize), k: usize) -> (Vec<u32>, (usize, usize)) {
-    let (sx, sy) = (origin.0.max(0) as usize * cell.0, origin.1.max(0) as usize * cell.1);
-    let (vw, vh) = (layout.view_w.max(0) as usize * k, layout.view_h.max(0) as usize * k);
-    let mut view = vec![VIO_BLANK; vw * vh];
-    for r in 0..vh.min(bh.saturating_sub(sy)) {
-        let n = vw.min(bw.saturating_sub(sx));
-        view[r * vw..r * vw + n].copy_from_slice(&big[(sy + r) * bw + sx..(sy + r) * bw + sx + n]);
-    }
-    (view, (vw, vh))
-}
-
 /// Invert the cells of `rect` in `pixels`, a rendered screen `w` pels wide
 /// of `cw × ch` cells.
-fn invert_cells(pixels: &mut [u32], w: usize, rect: CellRect, (cw, ch): (usize, usize)) {
+fn invert_cells(pixels: &mut [u32], w: usize, rect: CellRect, cell: (usize, usize)) {
+    invert_cells_from(pixels, w, rect, cell, (0, 0));
+}
+
+/// [`invert_cells`] in a window of the screen that starts at its pixel
+/// `(ox, oy)`.
+fn invert_cells_from(pixels: &mut [u32], w: usize, rect: CellRect, (cw, ch): (usize, usize), (ox, oy): (usize, usize)) {
     let h = pixels.len() / w.max(1);
-    let x0 = rect.col0.max(0) as usize * cw;
-    let x1 = ((rect.col1 + 1).max(0) as usize * cw).min(w);
-    let y0 = rect.row0.max(0) as usize * ch;
-    let y1 = ((rect.row1 + 1).max(0) as usize * ch).min(h);
+    let x0 = (rect.col0.max(0) as usize * cw).saturating_sub(ox).min(w);
+    let x1 = ((rect.col1 + 1).max(0) as usize * cw).saturating_sub(ox).min(w);
+    let y0 = (rect.row0.max(0) as usize * ch).saturating_sub(oy).min(h);
+    let y1 = ((rect.row1 + 1).max(0) as usize * ch).saturating_sub(oy).min(h);
     for y in y0..y1 {
         for p in &mut pixels[y * w + x0.min(x1)..y * w + x1] {
             *p ^= 0x00FF_FFFF;

@@ -209,3 +209,14 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** `DP_HALFTONED` / `DP_INVERTED` drawings and cropped blits keep the enlarged pels.
 
 **Tests:** `pm_winutil.rs`'s `system_icons_carry_their_larger_render_to_a_scaled_surface`; `gui_icons_from_handles_at_scale_two_match_the_golden` (`pm_cnricon_test_scale2`, `pm_picbutton_test_scale2`), looked at in host pixels.
+
+## Addendum (2026-12-09): fixes from the v0.0.31 review
+
+- **Pels written past the operations** (`put_span`, `put_row`) are enlarged into the copy before an operation over the same area takes it into its snapshot, before a clipped drawing saves the copy's block, and before a scroll moves the copy; they were left out of the copy for good where a text band or a scroll passed over them.
+- **A one-pel line or outline is at most its cell's host pixels thick** (`HiRes::thickness_in`): at 1.5 the cells are 2 and 1 pixels wide, and a line 2 wide spilled into the next cell, past the area synced and clipped. A diagonal line's brush is at most its last cells' size.
+- **Frames' sizes:** a frame's pel size is limited so its host pixels fit the largest texture or pixmap (`pels_within`: `floor(8192 / dp)`).
+- **Memory at large scales:** a picture with a larger render is resampled only where it lands on the surface or canvas (`resample_argb_part`), and a VIO window's view at the whole scale is rendered alone, not the whole screen (`text_renderer::render_rows_from`). Resampling weighs each source pixel by its share of the destination pixel, so a large enlargement no longer comes out nearly transparent.
+
+**Warpine's own (unverified):** lines at fractional scales alternate between `floor(dp)` and `round(dp)` pixels with their cells.
+
+**Tests:** `surface.rs`'s `pels_put_before_a_drawing_reach_the_copy`, `one_pel_lines_stay_in_their_cells_at_a_fractional_scale` and `pictures_are_resampled_only_where_they_land`; `compositor.rs`'s `frames_at_a_scale_fit_the_largest_texture`; `text_renderer.rs`'s `a_window_of_the_screen_matches_that_part_of_a_full_render`.

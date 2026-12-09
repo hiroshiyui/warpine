@@ -368,14 +368,14 @@ fn source_span(i: usize, src: usize, dst: usize) -> (usize, usize) {
 /// Draw a `src_w` × 16 glyph (`bit(x, y)`: whether that pel is set) as a
 /// `cw` × `ch` cell at `(x0, y0)` in `fg` on `bg`.
 #[allow(clippy::too_many_arguments)]
-fn draw_glyph(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (usize, usize),
+fn draw_glyph(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (isize, isize),
               (cw, ch): (usize, usize), src_w: usize, bit: impl Fn(usize, usize) -> bool, fg: u32, bg: u32) {
     for y in 0..ch {
-        let py = y0 + y;
+        let Ok(py) = usize::try_from(y0 + y as isize) else { continue };
         if py >= win_h { break; }
         let (sy0, sy1) = source_span(y, GLYPH_H, ch);
         for x in 0..cw {
-            let px = x0 + x;
+            let Ok(px) = usize::try_from(x0 + x as isize) else { continue };
             if px >= win_w { break; }
             let (sx0, sx1) = source_span(x, src_w, cw);
             let set = (sy0..sy1).any(|sy| (sx0..sx1).any(|sx| bit(sx, sy)));
@@ -389,13 +389,14 @@ fn draw_glyph(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (usi
 /// whatever the cell's colours (including black-on-black attr=0x00). An
 /// inverted or degenerate shape from the guest draws the usual underline.
 #[allow(clippy::too_many_arguments)]
-fn invert_cursor(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (usize, usize),
+fn invert_cursor(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (isize, isize),
                  w: usize, ch: usize, start: u8, end: u8) {
     let (start, end) = (start as usize, (end as usize).min(GLYPH_H - 1));
     let (start, end) = if start <= end { (start, end) } else { (GLYPH_H - 2, GLYPH_H - 1) };
     let (from, to) = (start * ch / GLYPH_H, ((end + 1) * ch).div_ceil(GLYPH_H).max(start * ch / GLYPH_H + 1));
-    for py in (y0 + from..y0 + to.min(ch)).take_while(|&py| py < win_h) {
-        for px in (x0..x0 + w).take_while(|&px| px < win_w) {
+    let inside = |at: isize, n: usize, lim: usize| (at.max(0) as usize)..((at + n as isize).max(0) as usize).min(lim);
+    for py in inside(y0 + from as isize, to.min(ch).saturating_sub(from), win_h) {
+        for px in inside(x0, w, win_w) {
             let old = pixels[py * win_w + px];
             pixels[py * win_w + px] = (old ^ 0x00_FF_FF_FF) | 0xFF_00_00_00;
         }
@@ -413,9 +414,19 @@ pub fn render_cells_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32
 /// [`render_cells_sized`] for screen rows `rows` only, leaving the others'
 /// pels as they are: a cursor that blinks or moves redraws its rows alone.
 pub fn render_rows_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], win_w: usize, win_h: usize,
-                         (cw, ch): (usize, usize), rows: std::ops::Range<usize>) {
+                         cell: (usize, usize), rows: std::ops::Range<usize>) {
+    render_rows_from(buf, blink_on, pixels, (win_w, win_h), cell, rows, (0, 0));
+}
+
+/// [`render_rows_sized`] into a window of the screen: `pixels` (`win_w` ×
+/// `win_h`) holds the screen's pixels from `(ox, oy)` on, and the cells
+/// outside it are skipped (a VIO window's view at a scale renders only
+/// what it shows; code review 2026-12-09).
+pub fn render_rows_from(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], (win_w, win_h): (usize, usize),
+                        (cw, ch): (usize, usize), rows: std::ops::Range<usize>, (ox, oy): (usize, usize)) {
     let cols = buf.cols as usize;
     let win = (win_w, win_h);
+    let rows = rows.start.max(oy / ch.max(1))..rows.end.min((oy + win_h).div_ceil(ch.max(1)));
     let cursor_at = |row: usize, col: usize| buf.cursor_visible && blink_on
         && row as u16 == buf.cursor_row && col as u16 == buf.cursor_col;
 
@@ -430,7 +441,9 @@ pub fn render_rows_sized(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32]
             let bg = buf.palette[bg_index as usize];
             // A blinking character shows in the blink phase only.
             let fg = if buf.blink_mode && attr & 0x80 != 0 && !blink_on { bg } else { buf.palette[(attr & 0x0F) as usize] };
-            let base = (col * cw, row * ch);
+            let base = ((col * cw) as isize - ox as isize, (row * ch) as isize - oy as isize);
+            // A cell (two for a DBCS character) wholly left or right of the window.
+            if base.0 >= win_w as isize || base.0 + 2 * cw as isize <= 0 { col += 1; continue; }
 
             match kind {
                 CellKind::DbcsLead => {
@@ -1361,6 +1374,38 @@ mod tests {
             } else {
                 assert!(row.iter().all(|&p| p == marker), "pel row {y} untouched");
             }
+        }
+    }
+
+    /// A window of the screen renders as the same part of a full render,
+    /// a DBCS character cut by its left edge and the cursor included (a
+    /// VIO view at a scale renders only what it shows; code review
+    /// 2026-12-09).
+    #[test]
+    fn a_window_of_the_screen_matches_that_part_of_a_full_render() {
+        let shared = make_shared();
+        {
+            let mut vio = shared.console_mgr.lock().unwrap();
+            let n = vio.buffer.len();
+            for (i, c) in vio.buffer.iter_mut().enumerate().take(n) { *c = (char::from(b'A' + (i % 26) as u8), 0x1E); }
+            vio.cursor_row = 3;
+            vio.cursor_col = 6;
+        }
+        let mut buf = VgaTextBuffer::snapshot(&shared);
+        let cols = buf.cols as usize;
+        // A wide character on row 3, columns 4 and 5.
+        buf.cells[3 * cols + 4] = ('\u{3042}', 0x1E);
+        buf.cell_kind[3 * cols + 4] = CellKind::DbcsLead;
+        buf.cell_kind[3 * cols + 5] = CellKind::DbcsTail;
+        let (w, h) = (cols * 16, buf.rows as usize * 32);
+        let mut full = vec![0u32; w * h];
+        render_cells_sized(&buf, true, &mut full, w, h, (16, 32));
+        // From the middle of column 5 (the wide character's right half), 7 columns and 3 rows.
+        let (ox, oy, ww, wh) = (5 * 16 + 8, 2 * 32 + 5, 7 * 16, 3 * 32);
+        let mut part = vec![0u32; ww * wh];
+        render_rows_from(&buf, true, &mut part, (ww, wh), (16, 32), 0..buf.rows as usize, (ox, oy));
+        for y in 0..wh {
+            assert_eq!(&part[y * ww..(y + 1) * ww], &full[(oy + y) * w + ox..(oy + y) * w + ox + ww], "row {y}");
         }
     }
 

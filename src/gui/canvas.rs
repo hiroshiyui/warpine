@@ -179,13 +179,15 @@ impl Canvas<'_> {
         let r = self.host_rect(Rect::at(x, y, size, size));
         if r.is_empty() { return; }
         let (w, h) = (r.width() as usize, r.height() as usize);
-        let px = super::surface::resample_argb(&img.argb, (img.w as usize, img.h as usize), (w, h));
-        for (dy, row) in px.chunks(w).enumerate() {
-            let hy = r.y0 + dy as i32;
-            if hy < 0 || hy >= self.h as i32 { continue; }
+        // Only the part inside the buffer is resampled.
+        let v = r.intersect(&Rect::at(0, 0, self.w as i32, self.h as i32));
+        if v.is_empty() { return; }
+        let part = ((v.x0 - r.x0) as usize..(v.x1 - r.x0) as usize, (v.y0 - r.y0) as usize..(v.y1 - r.y0) as usize);
+        let px = super::surface::resample_argb_part(&img.argb, (img.w as usize, img.h as usize), (w, h), part);
+        for (dy, row) in px.chunks(v.width() as usize).enumerate() {
+            let hy = v.y0 + dy as i32;
             for (dx, &p) in row.iter().enumerate() {
-                let hx = r.x0 + dx as i32;
-                if hx < 0 || hx >= self.w as i32 { continue; }
+                let hx = v.x0 + dx as i32;
                 let at = hy as usize * self.w + hx as usize;
                 self.buf[at] = 0xFF00_0000 | super::surface::blend_over(p, self.buf[at] & 0x00FF_FFFF);
             }

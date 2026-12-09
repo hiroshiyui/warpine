@@ -134,7 +134,8 @@ impl RemoteDesktop {
     /// items and damage.
     fn update_frame(&mut self, f: &SceneFrame, redraw: bool, items: &mut Vec<Item>, damage: &mut Vec<(u32, Area)>) {
         let p = f.placement;
-        let (w, h) = (p.frame.width().min(MAX_PIXMAP_DIM as i32), p.frame.height().min(MAX_PIXMAP_DIM as i32));
+        let limit = super::pels_within(MAX_PIXMAP_DIM as i32, self.dp);
+        let (w, h) = (p.frame.width().min(limit), p.frame.height().min(limit));
         if w <= 0 || h <= 0 {
             if let Some(l) = self.frames.remove(&p.hwnd) { self.drop_pixmap(l.pixmap); }
             return;

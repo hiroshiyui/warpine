@@ -677,6 +677,14 @@ fn grid(i: i32, dp: f64) -> i32 {
     (f64::from(i) * dp).round().clamp(-1e7, 1e7) as i32
 }
 
+/// The most pels whose host pixels at `dp` fit in `max_host`: a frame's
+/// texture or pixmap holds host pixels, so its pel size is limited to
+/// that (code review 2026-12-09: at dp 2 a frame of 8192 pels asked for
+/// 16384 and got no picture). `round(floor(m / dp) · dp) ≤ m`.
+fn pels_within(max_host: i32, dp: f64) -> i32 {
+    (f64::from(max_host) / dp.max(1.0)).floor() as i32
+}
+
 /// The host pixels under pel rectangle `r` at `dp`.
 fn grid_rect(r: Rect, dp: f64) -> Rect {
     Rect::new(grid(r.x0, dp), grid(r.y0, dp), grid(r.x1, dp), grid(r.y1, dp))
@@ -804,7 +812,8 @@ pub(super) fn cursor_clip(p: &FramePlacement) -> Rect {
 /// A frame's texture and what it was rendered from.
 struct Layer {
     texture: Texture<'static>,
-    /// Frame size the texture holds (clamped to [`MAX_LAYER_DIM`]).
+    /// Frame size the texture holds, in pels (clamped so its host pixels
+    /// fit in [`MAX_LAYER_DIM`]).
     size: (i32, i32),
     /// Client surface generation and size it holds.
     generation: u64,
@@ -937,7 +946,8 @@ impl LayeredCompositor {
     /// drawn.
     fn update_layer(&mut self, f: &SceneFrame, full: bool, chrome_changed: bool) -> bool {
         let p = f.placement;
-        let (w, h) = (p.frame.width().min(MAX_LAYER_DIM), p.frame.height().min(MAX_LAYER_DIM));
+        let limit = pels_within(MAX_LAYER_DIM, self.dp);
+        let (w, h) = (p.frame.width().min(limit), p.frame.height().min(limit));
         if w == 0 || h == 0 {
             self.layers.remove(&p.hwnd);
             return false;
@@ -1411,6 +1421,17 @@ mod tests {
         assert!(over_budget(&t, 9, 400).is_empty(), "within the budget");
         assert_eq!(over_budget(&t, 9, 250), [(1, 2), (2, 2)], "the oldest first");
         assert_eq!(over_budget(&t, 9, 0), [(1, 2), (2, 2), (1, 1)], "never one drawn now");
+    }
+
+    /// A frame's pel size is limited so its host pixels fit (code review
+    /// 2026-12-09): the most pels whose grid fits, and one more does not.
+    #[test]
+    fn frames_at_a_scale_fit_the_largest_texture() {
+        for dp in [1.0, 1.25, 1.5, 1.75, 2.0, 3.0, 4.0] {
+            let n = pels_within(MAX_LAYER_DIM, dp);
+            assert!(grid(n, dp) <= MAX_LAYER_DIM && grid(n + 1, dp) > MAX_LAYER_DIM, "dp {dp}: {n}");
+        }
+        assert_eq!(pels_within(MAX_LAYER_DIM, 2.0), MAX_LAYER_DIM / 2);
     }
 
     /// A texture's changed areas accumulate until it is drawn; past

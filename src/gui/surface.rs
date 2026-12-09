@@ -499,24 +499,41 @@ pub struct HostImage {
 /// covered pixels by their share (a smooth reduction; enlarging takes the
 /// pixel under each).
 pub fn resample_argb(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, usize)) -> Vec<u32> {
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh { return vec![0; dw * dh]; }
-    if (sw, sh) == (dw, dh) { return src[..sw * sh].to_vec(); }
-    let spans = |n: usize, s: usize| -> Vec<Vec<(usize, f32)>> {
+    resample_argb_part(src, (sw, sh), (dw, dh), (0..dw, 0..dh))
+}
+
+/// The part `cols` × `rows` (top row first) of [`resample_argb`]'s
+/// result, computed alone: a picture partly off a surface is resampled
+/// only where it lands (code review 2026-12-09: an item of 8192 pels at
+/// dp 4 asked for gigabytes).
+pub fn resample_argb_part(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, usize),
+                          (cols, rows): (std::ops::Range<usize>, std::ops::Range<usize>)) -> Vec<u32> {
+    let (cols, rows) = (cols.start.min(dw)..cols.end.min(dw), rows.start.min(dh)..rows.end.min(dh));
+    let (pw, ph) = (cols.len(), rows.len());
+    if sw == 0 || sh == 0 || pw == 0 || ph == 0 || src.len() < sw * sh { return vec![0; pw * ph]; }
+    if (sw, sh) == (dw, dh) {
+        return rows.flat_map(|y| src[y * sw..][cols.clone()].iter().copied()).collect();
+    }
+    let spans = |n: usize, s: usize, part: std::ops::Range<usize>| -> Vec<Vec<(usize, f32)>> {
         let step = s as f32 / n as f32;
-        (0..n).map(|i| {
+        part.map(|i| {
             let (a, b) = (i as f32 * step, ((i + 1) as f32 * step).min(s as f32));
             let mut v = Vec::new();
             let mut k = a.floor() as usize;
             while (k as f32) < b && k < s {
-                let w = b.min(k as f32 + 1.0) - a.max(k as f32);
+                // Shares of the destination pixel, so a pixel's weights add
+                // up to about 1 however large the enlargement (they were
+                // source pixels' fractions, and below f32::EPSILON squared
+                // past an enlargement of about 3000: nearly transparent).
+                let w = (b.min(k as f32 + 1.0) - a.max(k as f32)) / step;
                 if w > 0.0 { v.push((k, w)); }
                 k += 1;
             }
             v
         }).collect()
     };
-    let (xs, ys) = (spans(dw, sw), spans(dh, sh));
-    let mut out = vec![0u32; dw * dh];
+    let (xs, ys) = (spans(dw, sw, cols), spans(dh, sh, rows));
+    let mut out = vec![0u32; pw * ph];
     for (dy, ys) in ys.iter().enumerate() {
         for (dx, xs) in xs.iter().enumerate() {
             // Premultiplied sums, so transparent pixels lend no colour.
@@ -530,10 +547,10 @@ pub fn resample_argb(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, us
                     total += w;
                 }
             }
-            if a <= 0.0 { continue; }
+            if a <= 0.0 || total <= 0.0 { continue; }
             let ch = |k: usize| (c[k] / a).round().clamp(0.0, 255.0) as u32;
-            let alpha = (a / total.max(f32::EPSILON) * 255.0).round().clamp(0.0, 255.0) as u32;
-            out[dy * dw + dx] = alpha << 24 | ch(0) << 16 | ch(1) << 8 | ch(2);
+            let alpha = (a / total * 255.0).round().clamp(0.0, 255.0) as u32;
+            out[dy * pw + dx] = alpha << 24 | ch(0) << 16 | ch(1) << 8 | ch(2);
         }
     }
     out
@@ -553,6 +570,15 @@ impl HiRes {
     /// A one-pel line's thickness in host pixels.
     fn thickness(&self) -> i32 {
         (self.dp.round() as i32).max(1)
+    }
+
+    /// A one-pel line's thickness in pel cell `i`: [`Self::thickness`],
+    /// at most the cell's own host pixels, so a line stays inside the
+    /// pels it changes (code review 2026-12-09: at 1.5 the cells are 2
+    /// and 1 host pixels wide, and a line 2 wide spilled into the next
+    /// cell, past the area synced and clipped).
+    fn thickness_in(&self, i: i32) -> i32 {
+        self.thickness().min(self.g(i.saturating_add(1)) - self.g(i)).max(1)
     }
 }
 
@@ -695,7 +721,6 @@ impl Surface {
     /// `op` drawn again in host pixels, or `None` when it is enlarged from
     /// the pels it changes instead.
     fn scaled_ops(h: &HiRes, op: &DrawOp) -> Option<Vec<DrawOp>> {
-        let t = h.thickness();
         let cell = |lo: i32, hi: i32| (h.g(lo), h.g(hi.saturating_add(1)) - 1);
         Some(match *op {
             DrawOp::Clear => vec![DrawOp::Clear],
@@ -712,24 +737,28 @@ impl Surface {
                     let (xl, xr, yb, yt) = (h.g(x1.min(x2)), h.g(x1.max(x2)), h.g(y1.min(y2)), h.g(y1.max(y2)));
                     let side = |x1, y1, x2, y2| DrawOp::Box { x1, y1, x2, y2, color, fill: true, mix };
                     if mix != Mix::Overpaint && mix != Mix::LeaveAlone { return None; }
-                    vec![side(l, yb, r, yb + t - 1), side(l, yt, r, yt + t - 1),
-                         side(xl, b, xl + t - 1, tp), side(xr, b, xr + t - 1, tp)]
+                    let (tb, tt) = (h.thickness_in(y1.min(y2)), h.thickness_in(y1.max(y2)));
+                    let (tl, tr) = (h.thickness_in(x1.min(x2)), h.thickness_in(x1.max(x2)));
+                    vec![side(l, yb, r, yb + tb - 1), side(l, yt, r, yt + tt - 1),
+                         side(xl, b, xl + tl - 1, tp), side(xr, b, xr + tr - 1, tp)]
                 }
             }
             DrawOp::Line { x1, y1, x2, y2, color, mix, style } if style == 0xFFFF && (x1 == x2 || y1 == y2) => {
                 let ((l, r), (b, tp)) = if y1 == y2 {
-                    (cell(x1.min(x2), x1.max(x2)), (h.g(y1), h.g(y1) + t - 1))
+                    (cell(x1.min(x2), x1.max(x2)), (h.g(y1), h.g(y1) + h.thickness_in(y1) - 1))
                 } else {
-                    ((h.g(x1), h.g(x1) + t - 1), cell(y1.min(y2), y1.max(y2)))
+                    ((h.g(x1), h.g(x1) + h.thickness_in(x1) - 1), cell(y1.min(y2), y1.max(y2)))
                 };
                 vec![DrawOp::Box { x1: l, y1: b, x2: r, y2: tp, color, fill: true, mix }]
             }
             // A solid diagonal line: the same line between the cells' corners,
-            // drawn with a square brush `round(dp)` wide (HiDPI, ADR-0159).
+            // drawn with a brush `round(dp)` wide (HiDPI, ADR-0159), no
+            // wider than the last cells, so it ends inside them.
             DrawOp::Line { x1, y1, x2, y2, color, mix, style }
                 if style == SOLID_LINE && matches!(mix, Mix::Overpaint | Mix::LeaveAlone) => {
+                let (tx, ty) = (h.thickness_in(x1.max(x2)), h.thickness_in(y1.max(y2)));
                 let (x1, y1, x2, y2) = (h.g(x1), h.g(y1), h.g(x2), h.g(y2));
-                (0..t).flat_map(|dx| (0..t).map(move |dy| DrawOp::Line {
+                (0..tx).flat_map(|dx| (0..ty).map(move |dy| DrawOp::Line {
                     x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy, color, mix, style }))
                     .collect()
             }
@@ -760,9 +789,17 @@ impl Surface {
                 let (hx, hy) = (h.g(x), h.g(y));
                 let (hw, hh) = (h.g(x.saturating_add(w as i32)) - hx, h.g(y.saturating_add(ph as i32)) - hy);
                 if hw <= 0 || hh <= 0 { return None; }
-                let top_first = resample_argb(&img.argb, (img.w as usize, img.h as usize), (hw as usize, hh as usize));
-                let argb = top_first.chunks(hw as usize).rev().flatten().copied().collect();
-                vec![DrawOp::BlitAlpha { x: hx, y: hy, w: hw as u32, h: hh as u32, argb, hi: None }]
+                // Only the part on the copy (PM rows, from the bottom).
+                let (sw, sh) = (h.surface.width as i32, h.surface.height as i32);
+                let (vx0, vx1) = (hx.max(0), hx.saturating_add(hw).min(sw));
+                let (vy0, vy1) = (hy.max(0), hy.saturating_add(hh).min(sh));
+                if vx0 >= vx1 || vy0 >= vy1 { return Some(Vec::new()); }
+                let top = hy + hh;
+                let part = ((vx0 - hx) as usize..(vx1 - hx) as usize, (top - vy1) as usize..(top - vy0) as usize);
+                let top_first = resample_argb_part(&img.argb, (img.w as usize, img.h as usize), (hw as usize, hh as usize), part);
+                let vw = (vx1 - vx0) as usize;
+                let argb = top_first.chunks(vw).rev().flatten().copied().collect();
+                vec![DrawOp::BlitAlpha { x: vx0, y: vy0, w: vw as u32, h: (vy1 - vy0) as u32, argb, hi: None }]
             }
             _ => return None,
         })
@@ -955,6 +992,15 @@ impl Surface {
         let (w, h) = (self.width as i32, self.height as i32);
         let (x0, y0, x1, y1) = (x0.max(0), y0.max(0), x1.min(w), y1.min(h));
         if x0 >= x1 || y0 >= y1 { return; }
+        // The copy up to date where it moves from and to (pels written
+        // past the operations there; code review 2026-12-09): a pel whose
+        // source is off the surface stays, and its cell with it.
+        if self.hires.is_some() {
+            let (sx0, sy0) = (x0.saturating_sub(dx), y0.saturating_sub(dy));
+            let (sx1, sy1) = (x1.saturating_sub(dx), y1.saturating_sub(dy));
+            self.sync_hires(Rect::new(sx0, h.saturating_sub(sy1), sx1, h.saturating_sub(sy0)));
+            self.sync_hires(Rect::new(x0, h - y1, x1, h - y0));
+        }
         // The sources, read before anything is written (the areas overlap).
         let src: Vec<Vec<Option<u32>>> = (y0..y1).map(|y| {
             (x0..x1).map(|x| self.pel(x.saturating_sub(dx), y.saturating_sub(dy))).collect()
@@ -1000,6 +1046,10 @@ impl Surface {
     /// Apply `op`.
     pub fn draw(&mut self, op: DrawOp) {
         let touched = self.op_bounds(&op);
+        // Pels written past the operations (`put_span`, `put_pixels` …)
+        // into the copy first: what the operation leaves of them must not
+        // be taken into the snapshot unenlarged (code review 2026-12-09).
+        self.sync_hires(touched);
         self.apply(&op);
         // The copy in host pixels: drawn again at the scale, or the pels
         // the operation changed enlarged.
@@ -1040,6 +1090,8 @@ impl Surface {
             region::Overlap::Outside => return,
             region::Overlap::Partial => {}
         }
+        // The copy up to date before its block is saved (as in `draw`).
+        self.sync_hires(touched);
         let (w, tw) = (self.width as usize, touched.width() as usize);
         let saved: Vec<u32> = (touched.y0..touched.y1)
             .flat_map(|sy| self.buffer[sy as usize * w + touched.x0 as usize..][..tw].iter().copied())
@@ -1580,6 +1632,81 @@ mod tests {
         assert!((0..16).all(|x| (0..16).filter(|&y| red(x, y)).count() >= 2));
         assert!(tops.windows(2).any(|w| w[0] != w[1]) && tops.windows(2).any(|w| w[0] == w[1]));
         assert!(tops.iter().enumerate().any(|(x, &t)| x % 2 == 1 && t != tops[x - 1]), "a step inside a cell: {tops:?}");
+    }
+
+    /// Pels written past the operations are enlarged into the copy before
+    /// an operation over the same rows takes them into its snapshot (code
+    /// review 2026-12-09: a text band left them out of the copy for good).
+    #[test]
+    fn pels_put_before_a_drawing_reach_the_copy() {
+        for clip in [None, Some(Region::rect(region::RRect::new(0, 0, 3, 4)))] {
+            let mut s = Surface::new(8, 4);
+            s.set_dp(2.0);
+            s.put_span(6, 2, &[0x00ABCD; 2]);
+            s.draw_clipped(DrawOp::Text { x: 0, y: 1, text: "i".into(), color: 0, cjk: CjkRegion::Auto }, clip.as_ref());
+            assert_eq!(host_at(&mut s, 13, 5), 0x00ABCD, "clipped: {}", clip.is_some());
+        }
+        // And before a scroll moves them, at a whole scale.
+        let mut s = Surface::new(8, 4);
+        s.set_dp(2.0);
+        s.put_span(0, 0, &[0x00ABCD; 2]);
+        s.scroll(0, 0, 8, 4, 0, 2);
+        assert_eq!(host_at(&mut s, 1, 5), 0x00ABCD);
+    }
+
+    /// At 1.5 the cells are 2 and 1 host pixels wide: a one-pel line or
+    /// outline stays inside its own cells (code review 2026-12-09).
+    #[test]
+    fn one_pel_lines_stay_in_their_cells_at_a_fractional_scale() {
+        let mut s = Surface::new(4, 4);
+        s.set_dp(1.5);
+        // Pel 1 is host pixel 2 alone (g: 0, 2, 3, 5, 6).
+        s.draw(DrawOp::Line { x1: 0, y1: 1, x2: 3, y2: 1, color: 0xFF0000, mix: Mix::Overpaint, style: SOLID_LINE });
+        s.draw(DrawOp::Line { x1: 1, y1: 0, x2: 1, y2: 0, color: 0x00FF00, mix: Mix::Overpaint, style: SOLID_LINE });
+        s.draw(DrawOp::Box { x1: 0, y1: 0, x2: 1, y2: 3, color: 0x0000FF, fill: false, mix: Mix::Overpaint });
+        s.draw(DrawOp::Line { x1: 2, y1: 2, x2: 3, y2: 3, color: 0xFFFF00, mix: Mix::Overpaint, style: SOLID_LINE });
+        let h = s.hires().expect("a copy");
+        let (hw, hh, buf) = (h.width as i32, h.height as i32, h.buffer.clone());
+        let at = |x: i32, y: i32| buf[(hh - 1 - y) as usize * hw as usize + x as usize] & RGB_MASK;
+        // The line on pel row 1 is host row 2; host row 3 is pel row 2's.
+        assert_eq!(at(4, 2), 0xFF0000);
+        assert_ne!(at(4, 3), 0xFF0000, "row 2's cell");
+        // The box's right side on pel column 1 is host column 2 alone.
+        assert_eq!(at(2, 4), 0x0000FF);
+        assert_ne!(at(3, 4), 0x0000FF, "column 2's cell");
+        // The diagonal ends in pel (3, 3): host 5, 5 alone, the edge.
+        assert!((0..hw).all(|x| (0..hh).all(|y| at(x, y) != 0xFFFF00 || (x >= 3 && y >= 3))));
+        // Every host pixel matches its pel: nothing spilled.
+        for py in 0..4 {
+            for px in 0..4 {
+                let p = s.pel(px, py).expect("inside");
+                let g = |i: i32| (f64::from(i) * 1.5).round() as i32;
+                for hy in g(py)..g(py + 1) {
+                    for hx in g(px)..g(px + 1) {
+                        if p != 0xFFFF00 && at(hx, hy) == 0xFFFF00 { panic!("spill at {hx},{hy}"); }
+                    }
+                }
+            }
+        }
+    }
+
+    /// A part of a resampling is that part of the whole; a picture far
+    /// larger than the surface is resampled only where it lands (code
+    /// review 2026-12-09).
+    #[test]
+    fn pictures_are_resampled_only_where_they_land() {
+        let src: Vec<u32> = (0..64).map(|i| 0xFF00_0000 | (i * 0x0003_0405)).collect();
+        let whole = resample_argb(&src, (8, 8), (13, 11));
+        let part = resample_argb_part(&src, (8, 8), (13, 11), (3..9, 2..7));
+        let cut: Vec<u32> = (2..7).flat_map(|y| whole[y * 13 + 3..y * 13 + 9].iter().copied()).collect();
+        assert_eq!(part, cut);
+        assert_eq!(resample_argb_part(&src, (8, 8), (8, 8), (1..3, 0..1)), src[1..3].to_vec());
+        // 8192 pels at dp 4 would be 32768² host pixels: only the surface's are made.
+        let mut s = Surface::new(4, 4);
+        s.set_dp(4.0);
+        let hi = Arc::new(HostImage { w: 2, h: 2, argb: vec![0xFFFF_0000; 4] });
+        s.draw(DrawOp::BlitAlpha { x: -4000, y: -4000, w: 8192, h: 8192, argb: Vec::new(), hi: Some(hi) });
+        assert_eq!(host_at(&mut s, 15, 15), 0xFF0000);
     }
 
     /// Resampling averages by alpha: a transparent pixel lends no colour.
