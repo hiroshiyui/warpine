@@ -35,3 +35,7 @@ Icons are drawn with their alpha: the assets pack keeps each system icon as ARGB
 ## Addendum (2026-12-05): the whole set as a library (ADR-0164)
 
 Every icon of the same Breeze Icons commit is now also in Warpine's icon library (`assets/icons/breeze.pack`, ADR-0164), at 16 and 32 pels, by its Breeze name. The system icons above keep their own files.
+
+## Addendum (2026-12-09): 64-pel renders for display scales (ADR-0159)
+
+The eight system icons are also rendered at 64 × 64 from the same SVGs (`assets/icons/64/`, `assets/src/breeze.sh`), with their alpha, for windows at a display scale: HiDPI step 5 draws them in place of the 32-pel icons there. The pointers and the mini icons have no larger renders yet.

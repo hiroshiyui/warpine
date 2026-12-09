@@ -30,10 +30,14 @@ fetch() {
     echo "$3  $2" | sha256sum -c --quiet -
 }
 
-# icon NAME PATH SHA256: icons/NAME.png from breeze-icons' PATH.
+# icon NAME PATH SHA256: icons/NAME.png from breeze-icons' PATH, and
+# icons/64/NAME.png, its render for a display scale (HiDPI step 5,
+# ADR-0159).
 icon() {
     fetch "$ICONS_URL/$2" "$SRC/icons/$1.svg" "$3"
     inkscape -w $SIZE -h $SIZE "$SRC/icons/$1.svg" -o "assets/icons/$1.png" 2>/dev/null
+    mkdir -p assets/icons/64
+    inkscape -w 64 -h 64 "$SRC/icons/$1.svg" -o "assets/icons/64/$1.png" 2>/dev/null
 }
 
 # pointer NAME CURSOR SVG SHA256: pointers/NAME.png from Breeze cursor

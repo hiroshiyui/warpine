@@ -167,6 +167,28 @@ impl Canvas<'_> {
     }
 }
 
+impl Canvas<'_> {
+    /// `img` resampled into the `size` × `size` pel square at `(x, y)`'s
+    /// host pixels and blended over them (a larger render of an icon,
+    /// HiDPI step 5).
+    pub fn picture(&mut self, x: i32, y: i32, size: i32, img: &super::surface::HostImage) {
+        let r = self.host_rect(Rect::at(x, y, size, size));
+        if r.is_empty() { return; }
+        let (w, h) = (r.width() as usize, r.height() as usize);
+        let px = super::surface::resample_argb(&img.argb, (img.w as usize, img.h as usize), (w, h));
+        for (dy, row) in px.chunks(w).enumerate() {
+            let hy = r.y0 + dy as i32;
+            if hy < 0 || hy >= self.h as i32 { continue; }
+            for (dx, &p) in row.iter().enumerate() {
+                let hx = r.x0 + dx as i32;
+                if hx < 0 || hx >= self.w as i32 { continue; }
+                let at = hy as usize * self.w + hx as usize;
+                self.buf[at] = 0xFF00_0000 | super::surface::blend_over(p, self.buf[at] & 0x00FF_FFFF);
+            }
+        }
+    }
+}
+
 /// A font's pixel size at `dp`, at least 1.
 pub fn scaled_px(px: u16, dp: f64) -> u16 {
     if dp == 1.0 { return px; }
@@ -228,6 +250,16 @@ mod tests {
         let src = [10, 11, 12, 13, 14, 15];
         Canvas::new(&mut buf, 8, 2.0).host_pixels((1, 0), &src, 6, (1, 0), Rect::at(0, 0, 3, 1));
         assert_eq!(buf, [0, 0, 11, 12, 13, 14, 0, 0], "from pel 1 (pixel 2) to the clip's end (pixel 6)");
+    }
+
+    /// A larger render fills its square's host pixels, blended over them.
+    #[test]
+    fn pictures_fill_their_square_blended() {
+        let img = super::super::surface::HostImage { w: 2, h: 2, argb: vec![0xFFFF_0000, 0x0000_0000, 0xFFFF_0000, 0xFFFF_0000] };
+        let mut buf = vec![0xFF00_00FFu32; 4 * 4];
+        Canvas::new(&mut buf, 4, 2.0).picture(0, 0, 1, &img);
+        assert_eq!(&buf[..2], &[0xFFFF_0000, 0xFF00_00FF], "opaque red; the transparent pixel keeps blue");
+        assert_eq!(buf[2], 0xFF00_00FF, "outside the square");
     }
 
     /// The clip is in pels too.

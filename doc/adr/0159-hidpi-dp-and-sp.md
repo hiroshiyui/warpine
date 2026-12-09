@@ -176,3 +176,14 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** the next whole scale and an area average as the reduction; the whole screen rendered again at each change at fractional scales.
 
 **Tests:** `surface.rs`'s `host_pixels_put_over_pels_stay`; `text_renderer.rs`'s `reduction_averages_what_a_pixel_covers`; `vio_window_text_is_reduced_smoothly_at_a_fractional_scale` (CMD.EXE at 1.5: its text view holds the greys between black and its text's light grey, none without the reduction), looked at in host pixels.
+
+## Addendum (2026-12-09): step 5, system icons at the scale (first part)
+
+- **Larger renders:** the system icons at 64 × 64 (ADR-0147 addendum), `assets::icon_host_image`.
+- **A picture's larger render travels with it:** `DrawOp::BlitAlpha` carries an optional `HostImage`; a surface at a scale draws that, resampled to the blit's cells (an alpha-weighted area average, `surface::resample_argb`), into its host-pixel copy instead of enlarging the pels; programs still read the 32-pel pels.
+- **Where:** a message box's system icon, a system-icon static control drawn whole (`SS_SYSICON`), and the chrome's default icon of a minimized frame (`Canvas::picture`).
+- **Not yet:** icons drawn through pointer handles (`WinDrawPointer`, buttons, containers, value sets, a frame's own icon) and mini icons stay enlarged; the icon library has 16 and 32 pels only; the host pointer keeps its 32-pel image (SDL's alternate cursor images are outside the safe `sdl3` API).
+
+**Warpine's own (unverified):** 64 pels as the one larger size, resampled to every scale; the larger render only for a picture drawn whole.
+
+**Tests:** `assets.rs`'s `every_icon_has_a_render_for_display_scales`; `surface.rs`'s `pictures_with_a_larger_render_draw_it_at_a_scale` and `resampling_weighs_colours_by_alpha`; `canvas.rs`'s `pictures_fill_their_square_blended`; `gui_pm_msgbox_test_at_scale_two_matches_the_golden` (`pm_msgbox_test_scale2`, the information icon from its 64-pel render), looked at in host pixels.

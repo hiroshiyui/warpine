@@ -917,7 +917,7 @@ fn scaled_blit((x, y, w, h): (i32, i32, i32, i32), (sw, sh): (i32, i32), scale: 
             pel(ox + c, oy + r)
         }
     }).collect();
-    Some(DrawOp::BlitAlpha { x: bx + c0, y: by + r0, w: (c1 - c0) as u32, h: (r1 - r0) as u32, argb })
+    Some(DrawOp::BlitAlpha { x: bx + c0, y: by + r0, w: (c1 - c0) as u32, h: (r1 - r0) as u32, argb, hi: None })
 }
 
 /// The offsets `lo..hi` (within `0..len`) of a run of `len` pels starting
@@ -940,7 +940,7 @@ mod tests {
     #[test]
     fn scaled_pictures_are_made_only_on_the_surface() {
         let max = crate::gui::surface::MAX_SURFACE_DIM;
-        let Some(DrawOp::BlitAlpha { x, y, w, h, argb }) =
+        let Some(DrawOp::BlitAlpha { x, y, w, h, argb, .. }) =
             scaled_blit((0, 0, 1_000_000, 1_000_000), (2, 2), true, |sx, sy| (sx + 2 * sy) as u32) else { panic!("a blit") };
         assert_eq!((x, y, w, h), (0, 0, max, max));
         assert_eq!(argb.len(), (max * max) as usize);

@@ -357,6 +357,9 @@ fn draw_minimized_icon(cv: &mut Canvas, c: &FrameChrome) {
         Some(icon) => cv.icon(icon_x, icon_y, MINIMIZED_ICON, icon),
         // The system program icon (SPTR_PROGRAM), as a program object
         // without an icon of its own shows.
+        // At a scale, its larger render (HiDPI step 5).
+        None if cv.dp() != 1.0 && let Some(img) = super::assets::icon_host_image(crate::loader::constants::SPTR_PROGRAM) =>
+            cv.picture(icon_x, icon_y, super::assets::ICON_SIZE as i32, &img),
         None => if let Some(pels) = super::assets::icon(crate::loader::constants::SPTR_PROGRAM) {
             let side = super::assets::ICON_SIZE as i32;
             for (i, pel) in pels.iter().enumerate() {

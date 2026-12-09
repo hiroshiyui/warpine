@@ -47,6 +47,7 @@ its SHA-256, and listed below with their source.
 | `icons/folder.png` | `SPTR_FOLDER`: Breeze `places/32/folder` | `src/breeze.sh` |
 | `icons/program.png` | `SPTR_PROGRAM`, `SPTR_APPICON`: Breeze `mimetypes/32/application-x-executable` | `src/breeze.sh` |
 | `icons/16/*.png` | The same icons at 16 × 16 (mini icons): Breeze `status/16/dialog-*` (`data-*`); file, several files, folder and program rendered from their 32-pel SVGs | `src/breeze.sh` |
+| `icons/64/*.png` | The same icons at 64 × 64 with their alpha, drawn in place of the 32-pel ones by a window at a display scale (HiDPI step 5, ADR-0159): rendered from the same SVGs | `src/breeze.sh` |
 | `pointers/arrow.png` | `SPTR_ARROW`: Breeze cursor `default`, hot spot (4, 4) | `src/breeze.sh` |
 | `pointers/text.png` | `SPTR_TEXT`: Breeze cursor `text` | `src/breeze.sh` |
 | `pointers/wait.png`, `wait-02.png` … `wait-23.png` | `SPTR_WAIT`: Breeze cursor `wait`, its 23 frames, shown in turn every 30 ms | `src/breeze.sh` |

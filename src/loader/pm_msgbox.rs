@@ -439,7 +439,9 @@ impl Loader {
         // The blit takes the bottom row first; the icon's alpha is kept.
         let argb = pels.chunks(n).rev().flatten().copied().collect();
         // The surface starts inside the left border (as the controls do).
-        d.op(DrawOp::BlitAlpha { x: x - border, y, w: n as u32, h: n as u32, argb });
+        // A system icon's larger render, for a surface at a scale (HiDPI step 5).
+        let hi = if hicon != 0 { None } else { crate::gui::assets::icon_host_image(sptr) };
+        d.op(DrawOp::BlitAlpha { x: x - border, y, w: n as u32, h: n as u32, argb, hi });
     }
 
     /// The `MSGBOX_ICON_SIZE`² pels of pointer `hptr` as a message-box

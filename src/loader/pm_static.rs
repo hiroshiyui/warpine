@@ -148,6 +148,8 @@ struct Picture {
     h: u32,
     /// ARGB, top row first (alpha in the high byte; 0 transparent).
     pels: Vec<u32>,
+    /// The same picture larger, for a surface at a scale (HiDPI step 5).
+    hi: Option<std::sync::Arc<crate::gui::surface::HostImage>>,
 }
 
 impl Loader {
@@ -251,7 +253,9 @@ impl Loader {
                 let argb: Vec<u32> = (0..h).rev()
                     .flat_map(|row| pic.pels[(row * pic.w) as usize..][..w as usize].iter().copied())
                     .collect();
-                p.op(DrawOp::BlitAlpha { x, y: y + cy - h as i32, w, h, argb });
+                // The larger render only for the whole picture.
+                let hi = pic.hi.filter(|_| (w, h) == (pic.w, pic.h));
+                p.op(DrawOp::BlitAlpha { x, y: y + cy - h as i32, w, h, argb, hi });
             }
         }
     }
@@ -328,13 +332,13 @@ impl Loader {
                     .find(EXE_RESOURCE_MODULE, crate::lx::header::RT_POINTER, id)?;
                 let bytes = self.guest_read_bytes(res.0, res.1 as usize)?;
                 let img = super::pm_pointer::decode_pointer_resource(&bytes)?;
-                Some(Picture { w: img.width, h: img.height, pels: crate::gui::assets::rgba_to_argb(&img.rgba) })
+                Some(Picture { w: img.width, h: img.height, pels: crate::gui::assets::rgba_to_argb(&img.rgba), hi: None })
             }
             StaticKind::SysIcon => {
                 let pels = crate::gui::assets::icon_argb(id as u32)?.to_vec();
                 let n = super::pm_msgbox::MSGBOX_ICON_SIZE as u32;
                 // Top row first, as a Picture.
-                Some(Picture { w: n, h: n, pels })
+                Some(Picture { w: n, h: n, pels, hi: crate::gui::assets::icon_host_image(id as u32) })
             }
             StaticKind::Bitmap => {
                 let res = self.shared.resource_mgr.lock_or_recover()
@@ -347,7 +351,7 @@ impl Loader {
                     let r = s.row_pels(row)?;
                     pels.extend(r[..w as usize].iter().map(|&c| 0xFF00_0000 | c));
                 }
-                Some(Picture { w, h, pels })
+                Some(Picture { w, h, pels, hi: None })
             }
             _ => None,
         }

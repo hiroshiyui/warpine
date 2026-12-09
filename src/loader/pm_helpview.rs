@@ -651,7 +651,7 @@ impl super::Loader {
                         let sr = r * bh as usize / h as usize;
                         (0..shown_w as usize).map(move |c| (sr, c * bw as usize / w as usize))
                     }).map(|(sr, sc)| bmp.rgb[sr * bw as usize + sc] | 0xFF00_0000).collect();
-                    p.op(DrawOp::BlitAlpha { x: ix, y: row_top - IMAGE_GAP - h, w: shown_w as u32, h: h as u32, argb });
+                    p.op(DrawOp::BlitAlpha { x: ix, y: row_top - IMAGE_GAP - h, w: shown_w as u32, h: h as u32, argb, hi: None });
                 }
                 // The selected link's hot spot (else the whole picture),
                 // dotted round as a selected text link is underlined.

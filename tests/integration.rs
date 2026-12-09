@@ -6905,6 +6905,14 @@ fn gui_pm_msgbox_test_matches_golden() {
         &format!("{MSGBOX_TEST_STEPS}3600 dump {{dump}}\n3700 quit\n"));
 }
 
+/// The message box at 2x (ADR-0159 step 5): its information icon drawn
+/// from the 64-pel render, its text and chrome at the scale.
+#[test]
+fn gui_pm_msgbox_test_at_scale_two_matches_the_golden() {
+    check_gui_golden_scaled("pm_msgbox_test_scale2", "samples/pm_msgbox_test/pm_msgbox_test.exe",
+        &format!("{MSGBOX_TEST_STEPS}3600 dump {{dump}}\n3700 quit\n"), &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 /// pm_error_test: failing PM calls leave their PMERR_* code (with
 /// SEVERITY_ERROR) for WinGetLastError, which resets it; a later success
 /// keeps it; each thread has its own last error. Covers PMERR_INVALID_HWND

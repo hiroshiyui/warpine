@@ -269,8 +269,9 @@ pub enum DrawOp {
     Blit { x: i32, y: i32, w: u32, h: u32, src: Option<Vec<Option<u32>>>, rop: u8, pattern: Pattern },
     /// `w` × `h` ARGB pels (bottom row first, alpha in the high byte)
     /// blended over the surface, source over (icons with soft edges,
-    /// ADR-0147 addendum).
-    BlitAlpha { x: i32, y: i32, w: u32, h: u32, argb: Vec<u32> },
+    /// ADR-0147 addendum). `hi`: the same picture larger, which a surface
+    /// at a scale draws in host pixels (HiDPI step 5).
+    BlitAlpha { x: i32, y: i32, w: u32, h: u32, argb: Vec<u32>, hi: Option<Arc<HostImage>> },
     /// Fill the whole surface with [`SURFACE_BLANK`].
     Clear,
     /// An anti-aliased shape of the built-in controls and pictograms
@@ -465,6 +466,60 @@ pub struct HiRes {
     /// The pels as this copy last took them: one that differs was written
     /// past the drawing operations and is enlarged when the copy is read.
     snapshot: Vec<u32>,
+}
+
+/// A picture larger than the pels it is drawn as (HiDPI step 5): `w` ×
+/// `h` ARGB pixels, top row first, alpha in the high byte.
+#[derive(Debug, PartialEq)]
+pub struct HostImage {
+    pub w: u32,
+    pub h: u32,
+    pub argb: Vec<u32>,
+}
+
+/// `src` (`sw` × `sh` ARGB, top row first) resampled to `dw` × `dh`: each
+/// pixel the alpha-weighted average of the source it covers, partly
+/// covered pixels by their share (a smooth reduction; enlarging takes the
+/// pixel under each).
+pub fn resample_argb(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, usize)) -> Vec<u32> {
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh { return vec![0; dw * dh]; }
+    if (sw, sh) == (dw, dh) { return src[..sw * sh].to_vec(); }
+    let spans = |n: usize, s: usize| -> Vec<Vec<(usize, f32)>> {
+        let step = s as f32 / n as f32;
+        (0..n).map(|i| {
+            let (a, b) = (i as f32 * step, ((i + 1) as f32 * step).min(s as f32));
+            let mut v = Vec::new();
+            let mut k = a.floor() as usize;
+            while (k as f32) < b && k < s {
+                let w = b.min(k as f32 + 1.0) - a.max(k as f32);
+                if w > 0.0 { v.push((k, w)); }
+                k += 1;
+            }
+            v
+        }).collect()
+    };
+    let (xs, ys) = (spans(dw, sw), spans(dh, sh));
+    let mut out = vec![0u32; dw * dh];
+    for (dy, ys) in ys.iter().enumerate() {
+        for (dx, xs) in xs.iter().enumerate() {
+            // Premultiplied sums, so transparent pixels lend no colour.
+            let (mut c, mut a, mut total) = ([0f32; 3], 0f32, 0f32);
+            for &(sy, wy) in ys {
+                for &(sx, wx) in xs {
+                    let (p, w) = (src[sy * sw + sx], wx * wy);
+                    let pa = (p >> 24) as f32 / 255.0;
+                    for (k, sh) in [16u32, 8, 0].into_iter().enumerate() { c[k] += ((p >> sh) & 0xFF) as f32 * pa * w; }
+                    a += pa * w;
+                    total += w;
+                }
+            }
+            if a <= 0.0 { continue; }
+            let ch = |k: usize| (c[k] / a).round().clamp(0.0, 255.0) as u32;
+            let alpha = (a / total.max(f32::EPSILON) * 255.0).round().clamp(0.0, 255.0) as u32;
+            out[dy * dw + dx] = alpha << 24 | ch(0) << 16 | ch(1) << 8 | ch(2);
+        }
+    }
+    out
 }
 
 /// A font's pixel size at `dp`, at least 1.
@@ -666,6 +721,16 @@ impl Surface {
                 let font = FontSpec { px: scaled_px(font.px, h.dp), ..font };
                 let glyphs = glyphs.iter().map(|&(c, x, y)| (c, h.g(x), h.g(y))).collect();
                 vec![DrawOp::GlyphRun { glyphs, color, font, mix, matrix }]
+            }
+            // A picture with a larger version: that one, resampled to the
+            // cells (HiDPI step 5).
+            DrawOp::BlitAlpha { x, y, w, h: ph, hi: Some(ref img), .. } => {
+                let (hx, hy) = (h.g(x), h.g(y));
+                let (hw, hh) = (h.g(x.saturating_add(w as i32)) - hx, h.g(y.saturating_add(ph as i32)) - hy);
+                if hw <= 0 || hh <= 0 { return None; }
+                let top_first = resample_argb(&img.argb, (img.w as usize, img.h as usize), (hw as usize, hh as usize));
+                let argb = top_first.chunks(hw as usize).rev().flatten().copied().collect();
+                vec![DrawOp::BlitAlpha { x: hx, y: hy, w: hw as u32, h: hh as u32, argb, hi: None }]
             }
             _ => return None,
         })
@@ -1066,7 +1131,7 @@ impl Surface {
                     }
                 }
             }
-            DrawOp::BlitAlpha { x, y, w, h, ref argb } => {
+            DrawOp::BlitAlpha { x, y, w, h, ref argb, .. } => {
                 if argb.len() != w as usize * h as usize { return; }
                 let cols = (-(x as i64)).max(0)..(w as i64).min(self.width as i64 - x as i64);
                 let rows = (-(y as i64)).max(0)..(h as i64).min(self.height as i64 - y as i64);
@@ -1435,6 +1500,30 @@ mod tests {
         assert!(s.take_changes().iter().any(|c| !c.intersect(&r).is_empty()), "a change to show");
     }
 
+    /// A picture with a larger render is drawn from it at a scale: its
+    /// host pixels are the render's, not the pels enlarged; without one,
+    /// the pels are enlarged.
+    #[test]
+    fn pictures_with_a_larger_render_draw_it_at_a_scale() {
+        let hi = Arc::new(HostImage { w: 2, h: 2, argb: vec![0xFFFF_0000, 0xFF00_FF00, 0xFF00_00FF, 0xFFFF_FFFF] });
+        let mut s = Surface::new(2, 2);
+        s.set_dp(2.0);
+        s.draw(DrawOp::BlitAlpha { x: 0, y: 0, w: 1, h: 1, argb: vec![0xFF12_3456], hi: Some(hi) });
+        assert_eq!(s.pel(0, 0), Some(0x123456), "the pels as before");
+        // The render's top row at the cell's top, host row 1 from the bottom.
+        assert_eq!((host_at(&mut s, 0, 1), host_at(&mut s, 1, 1)), (0xFF0000, 0x00FF00));
+        assert_eq!((host_at(&mut s, 0, 0), host_at(&mut s, 1, 0)), (0x0000FF, 0xFFFFFF));
+        s.draw(DrawOp::BlitAlpha { x: 1, y: 1, w: 1, h: 1, argb: vec![0xFF65_4321], hi: None });
+        assert_eq!((host_at(&mut s, 2, 2), host_at(&mut s, 3, 3)), (0x654321, 0x654321), "enlarged");
+    }
+
+    /// Resampling averages by alpha: a transparent pixel lends no colour.
+    #[test]
+    fn resampling_weighs_colours_by_alpha() {
+        assert_eq!(resample_argb(&[0xFFFF_0000, 0x0000_00FF], (2, 1), (1, 1)), vec![0x80FF_0000]);
+        assert_eq!(resample_argb(&[0xFF10_2030], (1, 1), (2, 2)), vec![0xFF10_2030; 4], "enlarged: the pixel under each");
+    }
+
     #[test]
     fn scale_one_keeps_no_copy() {
         let mut s = Surface::new(4, 4);
@@ -1454,10 +1543,10 @@ mod tests {
         assert_eq!(blend_over(0x80FF_FFFF, 0x0000_0000), 0x0080_8080);
         let mut s = Surface::new(2, 1);
         s.buffer.fill(0x0000_0000);
-        s.apply(&DrawOp::BlitAlpha { x: 0, y: 0, w: 2, h: 1, argb: vec![0xFFFF_FFFF, 0x80FF_FFFF] });
+        s.apply(&DrawOp::BlitAlpha { x: 0, y: 0, w: 2, h: 1, argb: vec![0xFFFF_FFFF, 0x80FF_FFFF], hi: None });
         assert_eq!((s.pel(0, 0), s.pel(1, 0)), (Some(0x00FF_FFFF), Some(0x0080_8080)));
         // A short buffer draws nothing.
-        s.apply(&DrawOp::BlitAlpha { x: 0, y: 0, w: 2, h: 1, argb: vec![0xFF00_0000] });
+        s.apply(&DrawOp::BlitAlpha { x: 0, y: 0, w: 2, h: 1, argb: vec![0xFF00_0000], hi: None });
         assert_eq!(s.pel(0, 0), Some(0x00FF_FFFF));
     }
 

@@ -15,6 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use super::audio::PcmSpec;
 use super::pointer::{PointerImage, SystemPointer};
+use super::surface::HostImage;
 
 use crate::loader::constants::{
     SPTR_APPICON, SPTR_FILE, SPTR_FOLDER, SPTR_ICONERROR, SPTR_ICONINFORMATION, SPTR_ICONQUESTION,
@@ -98,6 +99,35 @@ pub fn icon_argb(sptr: u32) -> Option<&'static [u32]> {
         (w == ICON_SIZE && h == ICON_SIZE).then(|| rgba_to_argb(&rgba))
     }).collect());
     all[at].as_deref()
+}
+
+/// The size of the system icons' larger renders (HiDPI step 5, ADR-0159).
+pub const HOST_ICON_SIZE: u32 = 64;
+/// The system icons at [`HOST_ICON_SIZE`], in [`ICONS`]' order: Breeze's
+/// SVGs rendered larger (`assets/src/breeze.sh`).
+static HOST_ICONS: [(u32, &[u8]); 9] = [
+    (SPTR_ICONERROR, asset!("icons/64/error.png")),
+    (SPTR_ICONINFORMATION, asset!("icons/64/information.png")),
+    (SPTR_ICONQUESTION, asset!("icons/64/question.png")),
+    (SPTR_ICONWARNING, asset!("icons/64/warning.png")),
+    (SPTR_FILE, asset!("icons/64/file.png")),
+    (SPTR_MULTFILE, asset!("icons/64/multfile.png")),
+    (SPTR_FOLDER, asset!("icons/64/folder.png")),
+    (SPTR_PROGRAM, asset!("icons/64/program.png")),
+    (SPTR_APPICON, asset!("icons/64/program.png")),
+];
+static DECODED_HOST: OnceLock<Vec<Option<Arc<HostImage>>>> = OnceLock::new();
+
+/// System icon `sptr` at [`HOST_ICON_SIZE`], drawn in its place by a
+/// surface at a display scale (HiDPI step 5); `None` when the pack has
+/// none.
+pub fn icon_host_image(sptr: u32) -> Option<Arc<HostImage>> {
+    let at = HOST_ICONS.iter().position(|&(s, _)| s == sptr)?;
+    let all = DECODED_HOST.get_or_init(|| HOST_ICONS.iter().map(|&(_, png)| {
+        let (w, h, rgba) = decode_rgba(png)?;
+        (w == HOST_ICON_SIZE && h == HOST_ICON_SIZE).then(|| Arc::new(HostImage { w, h, argb: rgba_to_argb(&rgba) }))
+    }).collect());
+    all[at].clone()
 }
 
 /// RGBA bytes as ARGB pels.
@@ -244,6 +274,25 @@ mod tests {
         }
         assert_eq!(mini_icon_argb(SPTR_APPICON), mini_icon_argb(SPTR_PROGRAM));
         assert_ne!(mini_icon_argb(SPTR_FILE), mini_icon_argb(SPTR_FOLDER));
+    }
+
+    /// Every system icon has a 64 × 64 render for display scales, with
+    /// soft edges, whose reduction to 32 looks like the 32-pel icon.
+    #[test]
+    fn every_icon_has_a_render_for_display_scales() {
+        for &(sptr, _) in &ICONS {
+            let img = icon_host_image(sptr).unwrap_or_else(|| panic!("64-pel icon {sptr}"));
+            assert_eq!((img.w, img.h, img.argb.len()), (HOST_ICON_SIZE, HOST_ICON_SIZE, 64 * 64));
+            assert_eq!(img.argb[0] >> 24, 0, "icon {sptr}: a transparent corner");
+            assert!(img.argb.iter().any(|p| (1..0xFF).contains(&(p >> 24))), "icon {sptr}: soft edges");
+            // Reduced to 32, about as opaque as the 32-pel icon.
+            let small = super::super::surface::resample_argb(&img.argb, (64, 64), (32, 32));
+            let opaque = |px: &[u32]| px.iter().filter(|p| *p >> 24 >= 0x80).count() as i64;
+            let want = opaque(icon_argb(sptr).expect("32-pel icon"));
+            assert!((opaque(&small) - want).abs() <= want / 8 + 8, "icon {sptr}: {} vs {want}", opaque(&small));
+        }
+        assert!(Arc::ptr_eq(&icon_host_image(SPTR_FOLDER).unwrap(), &icon_host_image(SPTR_FOLDER).unwrap()), "decoded once");
+        assert!(icon_host_image(0).is_none());
     }
 
     /// Every icon of the manifest decodes to 32 × 32 pels with transparent
