@@ -49,11 +49,36 @@ use super::frame_track::{KeyTrack, TrackOutcome};
 pub use super::frame_track::TrackKey;
 use super::popup_menu::PopupItem;
 use super::system_menu::{can_track, window_items};
-use super::text_renderer::{render_cells_sized, render_rows_from, render_rows_sized, VgaTextBuffer};
+use super::text_renderer::{render_cells_sized, render_rows_from, render_rows_outline, render_rows_sized, OutlineCells, VgaTextBuffer};
+
+/// Environment variable choosing a VIO window's font at a display scale
+/// (ADR-0178): `unifont` keeps the 8 × 16 bitmaps everywhere; `plex` draws
+/// IBM Plex Mono at every scale above 1; otherwise (the default) Plex Mono
+/// at fractional scales, Unifont's pels enlarged at whole ones.
+pub const VIO_FONT_ENV: &str = "WARPINE_VIO_FONT";
+
+/// Whether a VIO window at scale `dp` draws its text in IBM Plex Mono,
+/// by `choice` (the value of [`VIO_FONT_ENV`]).
+pub fn outline_text(dp: f64, choice: Option<&str>) -> bool {
+    if (dp - 1.0).abs() < 1e-6 { return false; }
+    match choice {
+        Some("unifont") => false,
+        Some("plex") => true,
+        _ => dp.fract() != 0.0,
+    }
+}
+
+/// [`VIO_FONT_ENV`]'s value, read once.
+pub fn vio_font_choice() -> Option<&'static str> {
+    static CHOICE: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+    CHOICE.get_or_init(|| std::env::var(VIO_FONT_ENV).ok()).as_deref()
+}
 
 /// What a VIO window's view at the whole scale was rendered for: the
 /// screen's size in cells, the scale, and the view's place and size there
-/// (pixels at that scale).
+/// (pixels at that scale). With `k` 0 the view was drawn in IBM Plex Mono
+/// at the host pixels (ADR-0178): `from` holds the first cell's column and
+/// its row plus the face's size times 0x10000, `size` the view's host size.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 struct BigKey {
     screen: (u16, u16),
@@ -560,7 +585,47 @@ impl VioWindow {
             let dp = f64::from(s.dp());
             let view = super::damage::Rect::at(border, 0, layout.view_w.min(cw as i32), layout.view_h.min(ch as i32));
             let hv = s.hires_rect(view);
-            if dp != 1.0 && dp.fract() != 0.0 && !hv.is_empty() {
+            if !hv.is_empty() && outline_text(dp, vio_font_choice()) {
+                // IBM Plex Mono at the host pixels (ADR-0178): each cell in
+                // the rectangle the surface's grid gives it.
+                let font = OutlineCells::plex_mono(cell_px.0 as f64 * dp);
+                let (cw_p, ch_p) = (cell_px.0 as i32, cell_px.1 as i32);
+                let ncols = (view.width() as usize).div_ceil(cell_px.0.max(1));
+                let nrows = (view.height() as usize).div_ceil(cell_px.1.max(1));
+                let xs: Vec<usize> = (0..=ncols).map(|i| if i == 0 { 0 } else {
+                    let r = super::damage::Rect::new(view.x0, view.y0, (view.x0 + i as i32 * cw_p).min(view.x1), view.y0 + 1);
+                    (s.hires_rect(r).x1 - hv.x0).max(0) as usize
+                }).collect();
+                let ys: Vec<usize> = (0..=nrows).map(|j| if j == 0 { 0 } else {
+                    let r = super::damage::Rect::new(view.x0, view.y0, view.x0 + 1, (view.y0 + j as i32 * ch_p).min(view.y1));
+                    (s.hires_rect(r).y1 - hv.y0).max(0) as usize
+                }).collect();
+                let dst = (hv.width() as usize, hv.height() as usize);
+                let origin = (self.origin.0.max(0) as usize, self.origin.1.max(0) as usize);
+                let key = BigKey { screen: (buf.cols, buf.rows), k: 0, from: (origin.0, origin.1 + usize::from(font.spec.px) * 0x1_0000), size: dst };
+                let rows = drawn_rows.filter(|_| self.big_key == Some(key));
+                match &rows {
+                    Some(rows) => for &row in rows {
+                        render_rows_outline(&buf, blink_on, &mut self.big, dst.0, (origin.0, &xs), (origin.1, &ys), row..row + 1, &font);
+                    },
+                    None => {
+                        self.big.clear();
+                        self.big.resize(dst.0 * dst.1, VIO_BLANK);
+                        render_rows_outline(&buf, blink_on, &mut self.big, dst.0, (origin.0, &xs), (origin.1, &ys), 0..buf.rows as usize, &font);
+                        if let Some(r) = self.mark() { invert_cells_at(&mut self.big, dst.0, r, (origin.0, &xs), (origin.1, &ys)); }
+                        self.big_key = Some(key);
+                    }
+                }
+                let parts = match rows {
+                    None => vec![view],
+                    Some(rows) => row_bands(&rows, self.origin.1, ch_p, view),
+                };
+                for r in parts {
+                    let hr = s.hires_rect(r);
+                    let (a, b) = ((hr.y0 - hv.y0).max(0) as usize, (hr.y1 - hv.y0).max(0) as usize);
+                    s.put_hires(r, &self.big[a * dst.0..b.min(dst.1) * dst.0], dst.0);
+                }
+            } else if dp != 1.0 && dp.fract() != 0.0 && !hv.is_empty() {
                 let k = dp.ceil().clamp(1.0, 4.0) as usize;
                 let cell = (cell_px.0 * k, cell_px.1 * k);
                 // The view at the whole scale, blank past the screen: only
@@ -918,6 +983,24 @@ fn invert_cells(pixels: &mut [u32], w: usize, rect: CellRect, cell: (usize, usiz
     invert_cells_from(pixels, w, rect, cell, (0, 0));
 }
 
+/// [`invert_cells`] in a view drawn cell by cell at a scale: column
+/// `col0 + i` spans pixels `xs[i]..xs[i + 1]`, row `row0 + j` rows
+/// `ys[j]..ys[j + 1]` (ADR-0178).
+fn invert_cells_at(pixels: &mut [u32], w: usize, rect: CellRect, (col0, xs): (usize, &[usize]), (row0, ys): (usize, &[usize])) {
+    let edge = |v: i32, first: usize, edges: &[usize]| -> usize {
+        let i = (v.max(0) as usize).saturating_sub(first).min(edges.len().saturating_sub(1));
+        edges.get(i).copied().unwrap_or(0)
+    };
+    let (x0, x1) = (edge(rect.col0, col0, xs), edge(rect.col1 + 1, col0, xs).min(w));
+    let (y0, y1) = (edge(rect.row0, row0, ys), edge(rect.row1 + 1, row0, ys));
+    let h = pixels.len() / w.max(1);
+    for y in y0..y1.min(h) {
+        for p in &mut pixels[y * w + x0.min(x1)..y * w + x1] {
+            *p ^= 0x00FF_FFFF;
+        }
+    }
+}
+
 /// [`invert_cells`] in a window of the screen that starts at its pixel
 /// `(ox, oy)`.
 fn invert_cells_from(pixels: &mut [u32], w: usize, rect: CellRect, (cw, ch): (usize, usize), (ox, oy): (usize, usize)) {
@@ -959,6 +1042,16 @@ fn compose_client(out: &mut Vec<u32>, (cw, ch): (usize, usize), pixels: &[u32], 
 
 #[cfg(test)]
 mod tests {
+
+    /// The font at a display scale (ADR-0178): Plex Mono at fractional
+    /// scales by default, at every scale above 1 with `plex`, never with
+    /// `unifont`; Unifont at 1× always.
+    #[test]
+    fn plex_mono_is_chosen_by_scale_and_setting() {
+        assert!(outline_text(1.5, None) && outline_text(1.25, Some("auto")));
+        assert!(!outline_text(2.0, None) && !outline_text(1.0, Some("plex")));
+        assert!(outline_text(2.0, Some("plex")) && !outline_text(1.5, Some("unifont")));
+    }
 
     /// The poll's pace (measured 2026-12-09: an idle window woke 33 times
     /// a second): fast after a change or input, slower once quiet, and

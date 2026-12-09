@@ -403,6 +403,131 @@ fn invert_cursor(pixels: &mut [u32], (win_w, win_h): (usize, usize), (x0, y0): (
     }
 }
 
+/// How a VIO screen's cells are drawn in an outline font at a display
+/// scale (ADR-0178): the face's size, its advance, and how far its
+/// box-drawing lines reach above and below the baseline (`│`'s span),
+/// which is centred on each cell so they join from cell to cell.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct OutlineCells {
+    pub spec: super::font::FontSpec,
+    pub advance: f32,
+    pub above: i32,
+    pub below: i32,
+}
+
+impl OutlineCells {
+    /// IBM Plex Mono Regular sized so its advance fills a cell `cw` pixels
+    /// wide (rounded up: a box-drawing line then reaches the next cell;
+    /// the glyph is clipped to its cell).
+    pub fn plex_mono(cw: f64) -> OutlineCells {
+        use super::font::{char_advance, metrics, CjkRegion, FontFamily, FontSpec};
+        const PROBE: u16 = 100;
+        let probe = FontSpec { family: FontFamily::Mono, bold: false, italic: false, px: PROBE, cjk: CjkRegion::Auto };
+        let per_px = (char_advance('M', probe) / f32::from(PROBE)).max(0.1);
+        let px = (cw as f32 / per_px).ceil().clamp(4.0, 400.0) as u16;
+        let spec = FontSpec { px, ..probe };
+        // Where `│` reaches: Plex's box lines span its full line, which sits
+        // a little apart from the line box `metrics` gives.
+        let (n, base) = (usize::from(px) * 3, i32::from(px) * 2);
+        let mut probe_buf = vec![0u32; n * n];
+        super::font::draw_text(&mut probe_buf, n, n, 0, base, "\u{2502}", 0xFF_FFFF, spec);
+        let lit: Vec<i32> = (0..n).filter(|&y| probe_buf[y * n..(y + 1) * n].iter().any(|&p| p & 0xFF >= 0x80)).map(|y| y as i32).collect();
+        let m = metrics(spec);
+        let (above, below) = match (lit.first(), lit.last()) {
+            (Some(&top), Some(&bottom)) => (base - top, bottom + 1 - base),
+            _ => (m.ascent, m.descent),
+        };
+        OutlineCells { spec, advance: char_advance('M', spec), above, below }
+    }
+}
+
+/// The screen's rows `rows` drawn into `pixels` (`width` pixels wide) with
+/// `font`, each cell in its own rectangle: column `col0 + i` spans pixels
+/// `xs[i]..xs[i + 1]`, row `row0 + j` rows `ys[j]..ys[j + 1]` (the cells
+/// a display scale's grid gives, ADR-0178). The cursor, blinking and a
+/// program's own font (`VioSetFont`, its bitmaps scaled) as in
+/// [`render_rows_sized`]; characters the face lacks come from Plex's CJK
+/// faces, else Unifont's bitmaps scaled to the cell.
+#[allow(clippy::too_many_arguments)]
+pub fn render_rows_outline(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], width: usize,
+                           (col0, xs): (usize, &[usize]), (row0, ys): (usize, &[usize]),
+                           rows: std::ops::Range<usize>, font: &OutlineCells) {
+    use super::font::{draw_text, glyph_shape, GlyphShape};
+    let cols = buf.cols as usize;
+    let height = pixels.len() / width.max(1);
+    let (ncols, nrows) = (xs.len().saturating_sub(1), ys.len().saturating_sub(1));
+    let cursor_at = |row: usize, col: usize| buf.cursor_visible && blink_on
+        && row as u16 == buf.cursor_row && col as u16 == buf.cursor_col;
+    let mut cell_buf: Vec<u32> = Vec::new();
+    for row in rows.start.max(row0)..rows.end.min(row0 + nrows).min(buf.rows as usize) {
+        let (y0, y1) = (ys[row - row0], ys[row - row0 + 1].min(height));
+        if y0 >= y1 { continue; }
+        let h = y1 - y0;
+        // A wide character whose lead is left of the view draws from there.
+        let mut col = col0.saturating_sub(1);
+        while col < (col0 + ncols).min(cols) {
+            let idx = row * cols + col;
+            let (ch, attr) = buf.cells.get(idx).copied().unwrap_or((' ', 0x07));
+            let kind = buf.cell_kind.get(idx).copied().unwrap_or(CellKind::Sbcs);
+            let span = if kind == CellKind::DbcsLead { 2 } else { 1 };
+            // The cell's columns, x0 possibly left of the view (a lead cell
+            // before it), x1 at most the view's right edge.
+            let edge = |c: usize| -> isize {
+                if c < col0 { xs[0] as isize - (col0 - c) as isize * (xs[1] as isize - xs[0] as isize) }
+                else { xs[(c - col0).min(ncols)] as isize }
+            };
+            let (x0, x1) = (edge(col), edge(col + span));
+            if col < col0 && kind != CellKind::DbcsLead { col += 1; continue; }
+            let bg_index = if buf.blink_mode { (attr >> 4) & 0x07 } else { attr >> 4 };
+            let bg = buf.palette[bg_index as usize];
+            let fg = if buf.blink_mode && attr & 0x80 != 0 && !blink_on { bg } else { buf.palette[(attr & 0x0F) as usize] };
+            let w = (x1 - x0).max(0) as usize;
+            if kind != CellKind::DbcsTail && w > 0 {
+                cell_buf.clear();
+                cell_buf.resize(w * h, bg);
+                let bitmap = match (&buf.font, buf.raw_bytes.get(idx)) {
+                    (Some(f), Some(&b)) if kind == CellKind::Sbcs => f.get(b as usize * 16..b as usize * 16 + 16).map(|g| {
+                        let mut rows16 = [0u8; 16];
+                        rows16.copy_from_slice(g);
+                        GlyphShape::Narrow(rows16)
+                    }),
+                    _ => None,
+                };
+                match bitmap.unwrap_or_else(|| glyph_shape(ch, font.spec)) {
+                    GlyphShape::Narrow(g) =>
+                        draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), GLYPH_W, |x, y| g[y] & (0x80 >> x) != 0, fg, bg),
+                    GlyphShape::Wide(g) =>
+                        draw_glyph(&mut cell_buf, (w, h), (0, 0), (w, h), 2 * GLYPH_W, |x, y| g[y * 2 + x / 8] & (0x80 >> (x % 8)) != 0, fg, bg),
+                    GlyphShape::Outline { .. } => {
+                        // The box lines' span centred on the cell, the
+                        // glyph on its columns; clipped to the cell.
+                        let adv = if span == 2 { super::font::char_advance(ch, font.spec) } else { font.advance };
+                        let left = ((w as f32 - adv) / 2.0).round() as i32;
+                        let top = (h as i32 - (font.above + font.below)) / 2;
+                        let mut s = String::new();
+                        s.push(ch);
+                        draw_text(&mut cell_buf, w, h, left, top + font.above, &s, fg, font.spec);
+                    }
+                    GlyphShape::Blank => {}
+                }
+                // Into the view, cut at its edges.
+                for r in 0..h {
+                    for c in 0..w {
+                        let x = x0 + c as isize;
+                        if x < 0 || x as usize >= width { continue; }
+                        pixels[(y0 + r) * width + x as usize] = cell_buf[r * w + c];
+                    }
+                }
+            }
+            if cursor_at(row, col) {
+                // A lead cell's cursor covers both halves; a tail's its own.
+                invert_cursor(pixels, (width, height), (x0, y0 as isize), w, h, buf.cursor_start, buf.cursor_end);
+            }
+            col += span;
+        }
+    }
+}
+
 /// [`render_cells`] with cells of `cell` pels (the VIO window's Font
 /// Size): each glyph is resampled from its 8 × 16 Unifont bitmap
 /// ([`source_span`]) and the cursor's scan lines are scaled with it.
@@ -522,6 +647,34 @@ pub struct SdlTextRenderer {
     current_rows: u16,
     /// The GUI script being replayed (`WARPINE_GUI_SCRIPT`), if any.
     script: Option<super::gui_script::GuiScript>,
+    /// The screen drawn in IBM Plex Mono at the display's own size, when it
+    /// fills the display by a fractional scale (ADR-0178); `None` while the
+    /// 8 × 16 cells are scaled by whole multiples.
+    plex: Option<PlexScreen>,
+}
+
+/// A full-screen text screen in IBM Plex Mono (ADR-0178): cells of `cell`
+/// pixels, the output size and screen it was made for, its texture and
+/// pixels.
+struct PlexScreen {
+    font: OutlineCells,
+    cell: (usize, usize),
+    made_for: ((u32, u32), (u16, u16)),
+    texture: sdl3::render::Texture<'static>,
+    pixels: Vec<u32>,
+}
+
+/// The cells, in pixels, of a `cols × rows` screen filling an output of
+/// `out` pixels in IBM Plex Mono, when that is how it is drawn: the fill
+/// scale is not whole and [`super::vio_window::outline_text`] chooses it
+/// (`choice`); `None` keeps the 8 × 16 cells scaled by whole multiples.
+pub fn plex_cells(out: (u32, u32), (cols, rows): (u16, u16), choice: Option<&str>) -> Option<(usize, usize)> {
+    let (w, h) = text_screen_px(cols, rows);
+    if out.0 == 0 || out.1 == 0 || w == 0 || h == 0 { return None; }
+    let fill = (f64::from(out.0) / f64::from(w)).min(f64::from(out.1) / f64::from(h));
+    if !super::vio_window::outline_text(fill, choice) { return None; }
+    let cw = (f64::from(CELL_W) * fill).floor().max(4.0) as usize;
+    Some((cw, (f64::from(CELL_H) * fill).floor().max(8.0) as usize))
 }
 
 /// The text display's SDL window while the other display of a VIO session
@@ -624,6 +777,7 @@ impl SdlTextRenderer {
             current_cols: cols,
             current_rows: rows,
             script: parked.take_script(),
+            plex: None,
         }
     }
 
@@ -652,6 +806,14 @@ impl SdlTextRenderer {
         if let Err(e) = super::gui_script::write_ppm(path, &self.pixels, w, h) {
             eprintln!("warpine: cannot write {}: {e}", path.display());
         }
+        // The screen as shown in IBM Plex Mono too (ADR-0178), as the
+        // desktop's host pixels are (`WARPINE_HOST_DUMP`).
+        if let (Some(p), Some(host)) = (&self.plex, std::env::var_os(super::sdl_renderer::HOST_DUMP_ENV)) {
+            let (tw, th) = (p.cell.0 * self.current_cols as usize, p.cell.1 * self.current_rows as usize);
+            if let Err(e) = super::gui_script::write_ppm(std::path::Path::new(&host), &p.pixels, tw as u32, th as u32) {
+                eprintln!("warpine: cannot write {}: {e}", std::path::Path::new(&host).display());
+            }
+        }
     }
 
     /// The text cell (row, column) nearest to window point (`x`, `y`).
@@ -661,9 +823,15 @@ impl SdlTextRenderer {
 
     /// Upload the pixel buffer to the texture and blit to the screen.
     fn present(&mut self, border: u32) {
-        let w = text_screen_px(self.current_cols, self.current_rows).0 as usize;
-        let pixels = &self.pixels;
-        self.texture.with_lock(None, |data: &mut [u8], pitch: usize| {
+        let w = match &self.plex {
+            Some(p) => p.cell.0 * self.current_cols as usize,
+            None => text_screen_px(self.current_cols, self.current_rows).0 as usize,
+        };
+        let (texture, pixels) = match self.plex.as_mut() {
+            Some(p) => (&mut p.texture, &p.pixels),
+            None => (&mut self.texture, &self.pixels),
+        };
+        texture.with_lock(None, |data: &mut [u8], pitch: usize| {
             for (y, row) in pixels.chunks(w).enumerate() {
                 let dst = &mut data[y * pitch..y * pitch + w * 4];
                 dst.copy_from_slice(bytemuck::cast_slice(row));
@@ -674,7 +842,8 @@ impl SdlTextRenderer {
         let [b, g, r, _] = border.to_le_bytes();
         self.canvas.set_draw_color(sdl3::pixels::Color::RGB(r, g, b));
         self.canvas.clear();
-        self.canvas.copy(&self.texture, None::<sdl3::render::FRect>, None::<sdl3::render::FRect>)
+        let texture = self.plex.as_ref().map_or(&self.texture, |p| &p.texture);
+        self.canvas.copy(texture, None::<sdl3::render::FRect>, None::<sdl3::render::FRect>)
             .expect("canvas copy failed");
         self.canvas.present();
     }
@@ -708,6 +877,39 @@ impl TextModeRenderer for SdlTextRenderer {
 
         let (win_w, win_h) = (self.current_cols as usize * 8, self.current_rows as usize * 16);
         render_cells(buf, blink_on, &mut self.pixels, win_w, win_h);
+
+        // At a fractional fill scale, IBM Plex Mono at the display's size
+        // (ADR-0178); else the cells scaled by whole multiples.
+        let out = self.canvas.output_size().unwrap_or((0, 0));
+        let screen = (self.current_cols, self.current_rows);
+        match plex_cells(out, screen, super::vio_window::vio_font_choice()) {
+            Some(cell) => {
+                if self.plex.as_ref().is_none_or(|p| p.made_for != (out, screen) || p.cell != cell) {
+                    let (tw, th) = (cell.0 * screen.0 as usize, cell.1 * screen.1 as usize);
+                    let mut texture = text_texture(self.texture_creator, tw as u32, th as u32);
+                    texture.set_scale_mode(sdl3::render::ScaleMode::Linear);
+                    self.plex = Some(PlexScreen { font: OutlineCells::plex_mono(cell.0 as f64), cell, made_for: (out, screen),
+                                                  texture, pixels: vec![0xFF00_0000; tw * th] });
+                    log::info!("[TEXT] IBM Plex Mono cells {}x{} for an output of {}x{} (ADR-0178)", cell.0, cell.1, out.0, out.1);
+                    // Fitted, not by whole multiples: the texture is near the fill size.
+                    let (w, h) = text_screen_px(screen.0, screen.1);
+                    if let Err(e) = self.canvas.set_logical_size(w, h, sdl3::sys::render::SDL_LOGICAL_PRESENTATION_LETTERBOX) {
+                        log::warn!("[TEXT] letterboxed presentation refused ({e})");
+                    }
+                }
+                if let Some(p) = self.plex.as_mut() {
+                    let tw = p.cell.0 * screen.0 as usize;
+                    let xs: Vec<usize> = (0..=screen.0 as usize).map(|i| i * p.cell.0).collect();
+                    let ys: Vec<usize> = (0..=screen.1 as usize).map(|j| j * p.cell.1).collect();
+                    render_rows_outline(buf, blink_on, &mut p.pixels, tw, (0, &xs), (0, &ys), 0..screen.1 as usize, &p.font);
+                }
+            }
+            None if self.plex.take().is_some() => {
+                let (w, h) = text_screen_px(screen.0, screen.1);
+                let _ = self.canvas.set_logical_size(w, h, TEXT_PRESENTATION);
+            }
+            None => {}
+        }
 
         self.present(buf.border);
     }
@@ -1407,6 +1609,61 @@ mod tests {
         for y in 0..wh {
             assert_eq!(&part[y * ww..(y + 1) * ww], &full[(oy + y) * w + ox..(oy + y) * w + ox + ww], "row {y}");
         }
+    }
+
+    /// The full-screen console's cells (ADR-0178): IBM Plex Mono at a
+    /// fractional fill scale, the cells filling it; whole fill scales keep
+    /// the 8 × 16 cells scaled by whole multiples (unless `plex`).
+    #[test]
+    fn full_screen_cells_follow_the_fill_scale() {
+        assert_eq!(plex_cells((640, 400), (80, 25), None), None, "1: as drawn");
+        assert_eq!(plex_cells((1920, 1080), (80, 25), None), Some((21, 43)), "2.7: Plex Mono filling it");
+        assert_eq!(plex_cells((1280, 800), (80, 25), None), None, "2: whole multiples");
+        assert_eq!(plex_cells((1280, 800), (80, 25), Some("plex")), Some((16, 32)));
+        assert_eq!(plex_cells((1920, 1080), (80, 25), Some("unifont")), None);
+        assert_eq!(plex_cells((0, 0), (80, 25), None), None, "no output size");
+        let (cw, ch) = plex_cells((2560, 1440), (80, 50), None).expect("fractional");
+        assert!(cw * 80 <= 2560 && ch * 50 <= 1440, "{cw}x{ch} fits");
+    }
+
+    /// IBM Plex Mono in cells at a display scale (ADR-0178): box lines join
+    /// across cells both ways, a glyph stays in its cell, and the cursor
+    /// inverts its scan lines.
+    #[test]
+    fn outline_cells_join_box_lines_and_keep_to_their_cells() {
+        let shared = make_shared();
+        let mut buf = VgaTextBuffer::snapshot(&shared);
+        let cols = buf.cols as usize;
+        for c in buf.cells.iter_mut() { *c = (' ', 0x07); }
+        buf.cursor_visible = false;
+        // Row 0: ─┼─ then M and a blank; rows 0–2 of column 1: ┼ │ │.
+        for (i, ch) in ['─', '┼', '─', 'M', ' '].into_iter().enumerate() { buf.cells[i] = (ch, 0x07); }
+        buf.cells[cols + 1] = ('│', 0x07);
+        buf.cells[2 * cols + 1] = ('│', 0x07);
+        let font = OutlineCells::plex_mono(12.0);
+        let (xs, ys): (Vec<usize>, Vec<usize>) = ((0..=5).map(|i| i * 12).collect(), (0..=3).map(|j| j * 24).collect());
+        let w = 60;
+        let mut px = vec![0u32; w * 72];
+        render_rows_outline(&buf, true, &mut px, w, (0, &xs), (0, &ys), 0..3, &font);
+        let fg = buf.palette[7];
+        // Lit: at least a third of the foreground (lines are anti-aliased,
+        // and may fall between pixel rows).
+        let lit = |x: usize, y: usize| (px[y * w + x] >> 8 & 0xFF) * 3 >= (fg >> 8 & 0xFF);
+        // The horizontal line: some pixel row lit across the three cells.
+        assert!((0..24).any(|y| (0..36).all(|x| lit(x, y))), "─┼─ joins");
+        // The vertical line: some pixel column lit through rows 0 to 2 below
+        // the cross's middle.
+        assert!((12..24).any(|x| (12..72).all(|y| lit(x, y))), "┼││ joins");
+        // M stays in its cell: the blank cell after it is all background.
+        assert!((0..24).all(|y| (48..60).all(|x| px[y * w + x] == buf.palette[0])), "nothing past M's cell");
+        assert!((0..24).any(|y| (36..48).any(|x| lit(x, y))), "M drawn");
+        // The cursor on the blank cell inverts its bottom scan lines.
+        buf.cursor_visible = true;
+        buf.cursor_row = 0;
+        buf.cursor_col = 4;
+        let (s, e) = (buf.cursor_start, buf.cursor_end);
+        render_rows_outline(&buf, true, &mut px, w, (0, &xs), (0, &ys), 0..1, &font);
+        assert!((0..24).any(|y| (48..60).all(|x| px[y * w + x] != buf.palette[0])), "cursor {s}..{e} shown");
     }
 
     #[test]

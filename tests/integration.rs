@@ -9336,31 +9336,40 @@ fn gui_in_process_popup_cascades_at_scale_two_match_the_golden() {
         &[("WARPINE_SCALE", "2"), ("WARPINE_DESKTOP", "local"), ("WARPINE_COMPOSITOR", "layered")]);
 }
 
-/// A VIO window's text at a fractional scale (ADR-0159 step 2b part 4):
-/// drawn at the next whole scale and reduced smoothly into the host
-/// pixels, so its text view holds the greys between the screen's black
-/// and its light grey text; enlarged pels would hold those two alone.
+/// A VIO window's text at a fractional scale: by default in IBM Plex Mono
+/// at the host pixels (ADR-0178), with `WARPINE_VIO_FONT=unifont` Unifont
+/// drawn at the next whole scale and reduced (ADR-0159 step 2b part 4).
+/// Either way the text view holds the greys between the screen's black and
+/// its light grey text (enlarged pels would hold those two alone), and the
+/// two fonts give different pictures.
 #[test]
-fn vio_window_text_is_reduced_smoothly_at_a_fractional_scale() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let host = dir.path().join("host.ppm");
-    let env = [("WARPINE_SCALE", "1.5"), ("WARPINE_HOST_DUMP", host.to_str().unwrap())];
-    let Some(frames) = run_vio_script_env("CMD.EXE", None, &env, &["screen"], |d| {
-        format!("1500 text ver\n1700 key enter\n3000 dump {}\n3100 quit\n", d[0].display())
-    }) else { return };
-    let (w, h, rgb) = &frames[0];
-    // The text: its light grey pels' bounding box, in pels.
-    let grey = |x: usize, y: usize| rgb[(y * w + x) * 3..(y * w + x) * 3 + 3] == [0xAA, 0xAA, 0xAA];
-    let (mut x0, mut y0, mut x1, mut y1) = (*w, *h, 0, 0);
-    for y in 0..*h { for x in 0..*w { if grey(x, y) { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); } } }
-    assert!(x0 < x1 && y0 < y1, "the shell's text shows");
-    let (hw, _, hrgb) = parse_ppm(&std::fs::read(&host).expect("a host-pixel dump"));
-    let levels: std::collections::HashSet<u8> = ((y0 * 3 / 2)..=(y1 * 3 / 2))
-        .flat_map(|y| ((x0 * 3 / 2)..=(x1 * 3 / 2)).map(move |x| (x, y)))
-        .map(|(x, y)| &hrgb[(y * hw + x) * 3..(y * hw + x) * 3 + 3])
-        .filter(|p| p[0] == p[1] && p[1] == p[2] && p[0] > 0 && p[0] < 0xAA)
-        .map(|p| p[0]).collect();
-    assert!(levels.len() >= 4, "greys between black and the text's: {levels:?}");
+fn vio_window_text_is_smooth_at_a_fractional_scale_in_either_font() {
+    let text_at = |font: &str| -> Option<(std::collections::HashSet<u8>, Vec<u8>)> {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let host = dir.path().join("host.ppm");
+        let env = [("WARPINE_SCALE", "1.5"), ("WARPINE_HOST_DUMP", host.to_str().unwrap()), ("WARPINE_VIO_FONT", font)];
+        let frames = run_vio_script_env("CMD.EXE", None, &env, &["screen"], |d| {
+            format!("1500 text ver\n1700 key enter\n3000 dump {}\n3100 quit\n", d[0].display())
+        })?;
+        let (w, h, rgb) = &frames[0];
+        // The text: its light grey pels' bounding box, in pels.
+        let grey = |x: usize, y: usize| rgb[(y * w + x) * 3..(y * w + x) * 3 + 3] == [0xAA, 0xAA, 0xAA];
+        let (mut x0, mut y0, mut x1, mut y1) = (*w, *h, 0, 0);
+        for y in 0..*h { for x in 0..*w { if grey(x, y) { x0 = x0.min(x); y0 = y0.min(y); x1 = x1.max(x); y1 = y1.max(y); } } }
+        assert!(x0 < x1 && y0 < y1, "{font}: the shell's text shows");
+        let (hw, _, hrgb) = parse_ppm(&std::fs::read(&host).expect("a host-pixel dump"));
+        let area: Vec<(usize, usize)> = ((y0 * 3 / 2)..=(y1 * 3 / 2)).flat_map(|y| ((x0 * 3 / 2)..=(x1 * 3 / 2)).map(move |x| (x, y))).collect();
+        let levels = area.iter().map(|&(x, y)| &hrgb[(y * hw + x) * 3..(y * hw + x) * 3 + 3])
+            .filter(|p| p[0] == p[1] && p[1] == p[2] && p[0] > 0 && p[0] < 0xAA)
+            .map(|p| p[0]).collect();
+        let picture = area.iter().flat_map(|&(x, y)| hrgb[(y * hw + x) * 3..(y * hw + x) * 3 + 3].to_vec()).collect();
+        Some((levels, picture))
+    };
+    let Some((plex, plex_picture)) = text_at("auto") else { return };
+    let Some((unifont, unifont_picture)) = text_at("unifont") else { return };
+    assert!(plex.len() >= 4, "Plex Mono: greys between black and the text's: {plex:?}");
+    assert!(unifont.len() >= 4, "Unifont reduced: greys between black and the text's: {unifont:?}");
+    assert_ne!(plex_picture, unifont_picture, "the two fonts draw differently");
 }
 
 /// The pop-up menu and its cascades at 2x: the desktop server's overlay

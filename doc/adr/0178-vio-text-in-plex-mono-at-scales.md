@@ -1,0 +1,29 @@
+# ADR-0178: VIO text in IBM Plex Mono at fractional display scales
+
+- **Status:** Accepted, implemented 2026-12-09 (the full-screen console's presentation not yet tried on a real display)
+- **Date:** 2026-12-09
+- **Amends:** ADR-0159 (step 2b part 4: VIO windows at fractional scales), ADR-0014 (the full-screen text display)
+- **Sources:** IBM Plex Mono (SIL Open Font License 1.1), already embedded for PM text (`vendor/ibm-plex`, `src/gui/font.rs`); GNU Unifont's bitmaps (`text_renderer.rs`) as the fallback.
+
+## Context
+
+A VIO screen's cells are 8 × 16 pels of GNU Unifont. At a whole display scale its pels are enlarged, crisp. At a fractional one (1.25×, 1.5×, 1.75×) a VIO window drew the screen at the next whole scale and reduced it smoothly into the host pixels (ADR-0159 addendum): no blocks, but soft, a bitmap face resampled. The full-screen console scales its 640 × 400 screen by whole multiples with black bars, so on a 1920 × 1080 display it shows 1280 × 800. The user asked for IBM Plex Mono Regular there, so that text looks good when the scale is not whole. Plex Mono is already embedded; it has every box-drawing, shade and block character (U+2500–U+259F) of code page 437, but not 42 of its other characters (Greek, the card suits, some arrows), and no CJK.
+
+## Decision
+
+- **A VIO window at a fractional scale** draws each cell in IBM Plex Mono Regular at the host pixels, in the rectangle the surface's grid gives the cell (its edges at the host pixels of the pel grid, so the frame and the text line up); the drawing goes into the surface's host-pixel copy as before (`Surface::put_hires`), the cursor's rows alone when only it changed. At whole scales the Unifont pels stay enlarged.
+- **The full-screen console** at a fractional fill scale (the display over 640 × 400 for 80 × 25, say 2.7) draws the screen in Plex Mono with cells of `floor(8 · fill)` × `floor(16 · fill)` pixels, presented fitted (SDL's letterbox presentation, linear filtering, nearly 1:1) rather than by whole multiples. The logical 8 × 16 screen stays what the pointer maps to and what a GUI script's `dump` writes; `WARPINE_HOST_DUMP` writes the Plex screen as well. At a whole fill scale nothing changes.
+- **Sizing:** Plex Mono's size is chosen so its advance is at least the cell's width (`OutlineCells::plex_mono`); the span its `│` covers is centred on each cell. A monospace face's box-drawing and block glyphs span its whole advance and line, so with both at least the cell's they join from cell to cell; every glyph is clipped to its cell (two for a DBCS character).
+- **Fallbacks:** characters Plex Mono lacks come from Plex's CJK faces (Greek, the suits, DBCS text across its two cells), then GNU Unifont's bitmaps scaled to the cell, as PM text falls back (`font::glyph_shape`). A program's own font (`VioSetFont`) is drawn from its bitmaps, scaled.
+- **`WARPINE_VIO_FONT`:** `unifont` keeps the bitmaps everywhere (the window then reduces as before); `plex` uses Plex Mono at every scale above 1, whole ones too; otherwise Plex Mono at fractional scales only.
+
+## Consequences
+
+- Text at 1.25×, 1.5× and 1.75× is drawn at its size, not resampled; the full-screen console fills the display.
+- Box lines join only where the cell's height is at most Plex Mono's line at that width (8 × 16 cells and the like); a much taller cell (a "Font Size" of a narrow, tall cell) leaves a gap above and below its vertical lines.
+- The glyphs the face lacks look different from its own (Plex Sans JP's Greek, Unifont's bitmaps).
+- The full-screen console's presentation needs a real display to be seen: SDL's dummy driver keeps the window at 640 × 400, so tests take the whole-multiple path.
+
+**Warpine's own (unverified):** Plex Mono at fractional scales only by default; the advance rounded up to the cell; the box lines' span centred; the full-screen cells `floor(8 · fill)` × `floor(16 · fill)`; the setting's values.
+
+**Tests:** `text_renderer.rs`'s `outline_cells_join_box_lines_and_keep_to_their_cells` and `full_screen_cells_follow_the_fill_scale`; `vio_window.rs`'s `plex_mono_is_chosen_by_scale_and_setting`; `vio_window_text_is_smooth_at_a_fractional_scale_in_either_font` (CMD.EXE at 1.5× in Plex Mono and in Unifont reduced: smooth, and different); CMD.EXE at 1.5× looked at in host pixels.
