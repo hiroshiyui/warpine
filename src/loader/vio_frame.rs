@@ -26,7 +26,7 @@
 //! here at once ([`WindowManager::vio_minmax`]) rather than posted.
 
 use super::constants::{
-    default_frame_pos, desktop_size, frame_border_width, CHROME_TITLE_H, FCF_MAXBUTTON,
+    default_frame_pos, desktop_size, frame_border_width, chrome_title_height, FCF_MAXBUTTON,
     FCF_MINBUTTON, FCF_SIZEBORDER, FCF_SYSMENU, FCF_TITLEBAR, HWND_DESKTOP, QWS_CXRESTORE,
     QWS_CYRESTORE, QWS_XRESTORE, QWS_YRESTORE, SWP_MAXIMIZE, SWP_RESTORE, WS_MAXIMIZED,
     WS_MINIMIZED,
@@ -69,13 +69,13 @@ pub const VIO_MIN_CLIENT_CY: i32 = 3 * VIO_SCROLLBAR_W;
 /// title bar on top (which the top border is part of).
 pub fn vio_frame_size(cols: u16, rows: u16, cell: CellSize) -> (i32, i32) {
     let bw = frame_border_width(VIO_FRAME_FLAGS);
-    (cols as i32 * cell.0 + 2 * bw, rows as i32 * cell.1 + CHROME_TITLE_H + bw)
+    (cols as i32 * cell.0 + 2 * bw, rows as i32 * cell.1 + chrome_title_height() + bw)
 }
 
 /// The client area (text view plus scroll bars) of a VIO frame `cx × cy`.
 pub fn vio_client_size(cx: i32, cy: i32) -> (i32, i32) {
     let bw = frame_border_width(VIO_FRAME_FLAGS);
-    ((cx - 2 * bw).max(0), (cy - CHROME_TITLE_H - bw).max(0))
+    ((cx - 2 * bw).max(0), (cy - chrome_title_height() - bw).max(0))
 }
 
 /// Which scroll bars a client of `client_w × client_h` pels showing a
@@ -105,7 +105,7 @@ pub fn vio_size_limits(cols: u16, rows: u16, cell: CellSize) -> ((i32, i32), (i3
     let full = vio_frame_size(cols, rows, cell);
     let max = (full.0 + VIO_SCROLLBAR_W, full.1 + VIO_SCROLLBAR_W);
     let bw = frame_border_width(VIO_FRAME_FLAGS);
-    let min = (VIO_MIN_FRAME_CX.min(full.0), (VIO_MIN_CLIENT_CY + CHROME_TITLE_H + bw).min(full.1));
+    let min = (VIO_MIN_FRAME_CX.min(full.0), (VIO_MIN_CLIENT_CY + chrome_title_height() + bw).min(full.1));
     (min, max)
 }
 
@@ -322,7 +322,7 @@ mod tests {
         let frame = wm.create_vio_frame("Warpine — CMD.EXE", 80, 25);
         let bw = frame_border_width(VIO_FRAME_FLAGS);
         let w = wm.get_window(frame).unwrap();
-        assert_eq!((w.cx, w.cy), (640 + 2 * bw, 400 + CHROME_TITLE_H + bw));
+        assert_eq!((w.cx, w.cy), (640 + 2 * bw, 400 + chrome_title_height() + bw));
         assert_eq!(w.text, "Warpine — CMD.EXE");
         assert!(w.visible);
         assert_eq!((wm.vio_frame, wm.focused_hwnd), (frame, frame));
@@ -399,7 +399,7 @@ mod tests {
         let full = vio_frame_size(80, 25, C);
         assert_eq!(max, (full.0 + VIO_SCROLLBAR_W, full.1 + VIO_SCROLLBAR_W));
         assert_eq!(min_cx, VIO_MIN_FRAME_CX);
-        assert_eq!(min_cy, VIO_MIN_CLIENT_CY + CHROME_TITLE_H + frame_border_width(VIO_FRAME_FLAGS));
+        assert_eq!(min_cy, VIO_MIN_CLIENT_CY + chrome_title_height() + frame_border_width(VIO_FRAME_FLAGS));
         assert_eq!(clamp_vio_size(5000, 5000, 80, 25, C), full, "no larger than the whole screen");
         // Shorter than the screen: the vertical bar may take extra width.
         assert_eq!(clamp_vio_size(5000, 300, 80, 25, C), (full.0 + VIO_SCROLLBAR_W, 300));

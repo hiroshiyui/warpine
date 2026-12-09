@@ -647,7 +647,7 @@ impl super::Loader {
         wm.window_list = shown.iter().map(|(h, _)| *h).collect();
         let Some(tx) = wm.gui_tx.as_ref() else { return };
         let request = crate::gui::message::PopupRequest {
-            owner: hwnd, items, face: crate::gui::font::FontSpec::SYSTEM, x: dw as i32 / 2 - WINDOW_LIST_HALF_WIDTH, y: dh as i32 / 2,
+            owner: hwnd, items, face: crate::gui::font::FontSpec::system(), x: dw as i32 / 2 - WINDOW_LIST_HALF_WIDTH, y: dh as i32 / 2,
             position_on_item: false, item: Some(SC_WINDOWLIST_FIRST), default: None, menu: 0, buttons: 1, button1_down: false, drops_down: false,
         };
         let _ = tx.send(crate::gui::GUIMessage::PopupMenu(request));

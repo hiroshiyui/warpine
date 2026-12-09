@@ -691,7 +691,7 @@ mod tests {
         };
         let wm = || loader.shared.window_mgr.lock_or_recover();
         let f = wm().chrome_pres_fonts(frame);
-        assert_eq!((f.title, f.menu), (FontSpec::SYSTEM_BOLD, FontSpec::SYSTEM));
+        assert_eq!((f.title, f.menu), (FontSpec::system_bold(), FontSpec::system()));
         wm().get_window_mut(frame).unwrap().pres_params.set(PP_FONTNAMESIZE, b"8.Tms Rmn\0");
         wm().get_window_mut(menu).unwrap().pres_params.set(PP_FONTNAMESIZE, b"24.Courier Bold\0");
         let f = wm().chrome_pres_fonts(frame);

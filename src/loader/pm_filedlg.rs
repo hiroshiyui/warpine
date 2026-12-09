@@ -491,7 +491,7 @@ pub fn layout(fl: u32, ok_text: &str) -> ((i32, i32), Vec<StdControl>) {
     let caption = if save_as { "Save as filename:" } else { "Open filename:" };
     v.push(StdControl::new("WC_STATIC", caption, (x0, y, full_w, l), DID_FILENAME_TXT, label));
     y += l + STD_MARGIN;
-    let cy = y + CHROME_TITLE_H + b;
+    let cy = y + chrome_title_height() + b;
     // Tab order follows creation order: entry field first.
     v.reverse();
     ((cx, cy), v)
@@ -1260,7 +1260,7 @@ mod tests {
         for c in &v {
             let (x, y, w, h) = c.rect;
             assert!(x >= CHROME_BORDER_W && x + w <= cx - CHROME_BORDER_W, "{c:?}");
-            assert!(y >= CHROME_BORDER_W && y + h <= cy - CHROME_TITLE_H, "{c:?}");
+            assert!(y >= CHROME_BORDER_W && y + h <= cy - chrome_title_height(), "{c:?}");
         }
         let files = |fl| layout(fl, "OK").1.into_iter().find(|c| c.id == DID_FILES_LB).unwrap().style;
         assert_eq!(files(FDS_SAVEAS_DIALOG) & WS_DISABLED, WS_DISABLED, "Save As: file list disabled");

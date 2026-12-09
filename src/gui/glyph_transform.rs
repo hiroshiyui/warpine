@@ -200,7 +200,7 @@ mod tests {
 
     fn draw(ch: char, m: Matrix) -> Vec<(i32, i32)> {
         let mut buf = vec![BG; W * H];
-        draw_glyph(&mut buf, W, H, 60, 60, ch, FontSpec { px: 32, ..FontSpec::SYSTEM }, m,
+        draw_glyph(&mut buf, W, H, 60, 60, ch, FontSpec { px: 32, ..FontSpec::system() }, m,
                    |p, c| *p = font::blend(*p, 0, c));
         buf.iter().enumerate().filter(|&(_, &p)| p != BG)
             .map(|(i, _)| ((i % W) as i32 - 60, 60 - (i / W) as i32)).collect()
@@ -217,7 +217,7 @@ mod tests {
     /// cannot be.
     #[test]
     fn identity_matches_upright_rendering() {
-        let spec = FontSpec { px: 32, ..FontSpec::SYSTEM };
+        let spec = FontSpec { px: 32, ..FontSpec::system() };
         let mut upright = vec![BG; W * H];
         font::draw_text(&mut upright, W, H, 60, 60, "H", 0, spec);
         let upright: Vec<(i32, i32)> = upright.iter().enumerate().filter(|&(_, &p)| p != BG)
@@ -271,12 +271,12 @@ mod tests {
         assert!(draw('H', [f32::NAN, 0.0, 0.0, 1.0]).is_empty());
         // Off the buffer: clipped, no panic.
         let mut buf = vec![BG; 16];
-        draw_glyph(&mut buf, 4, 4, -500, 9000, 'H', FontSpec::SYSTEM, [0.0, -1.0, 1.0, 0.0], |p, _| *p = 0);
+        draw_glyph(&mut buf, 4, 4, -500, 9000, 'H', FontSpec::system(), [0.0, -1.0, 1.0, 0.0], |p, _| *p = 0);
     }
 
     #[test]
     fn cache_is_bounded() {
-        let spec = FontSpec::SYSTEM;
+        let spec = FontSpec::system();
         let mut buf = vec![BG; 16];
         for i in 0..(TRANSFORMED_CACHE_MAX + 10) {
             let a = 1.0 + i as f32 / 4096.0;
@@ -291,7 +291,7 @@ mod tests {
         // count, so 1024 rasters of up to a mebipel each (large, sheared
         // glyphs) held about a gigabyte per thread. It is now bounded in
         // bytes, and a raster too large to keep is drawn without caching.
-        let spec = FontSpec { px: 200, ..FontSpec::SYSTEM };
+        let spec = FontSpec { px: 200, ..FontSpec::system() };
         const BIG: usize = 1024;
         let mut big = vec![BG; BIG * BIG];
         let mut buf = vec![BG; 16];

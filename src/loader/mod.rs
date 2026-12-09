@@ -1773,7 +1773,7 @@ impl<'a> Painter<'a> {
     /// The font control text is drawn in: the presentation-parameter face,
     /// else the system font, with this painter's CJK face.
     pub fn font(&self) -> FontSpec {
-        FontSpec { cjk: self.cjk, ..self.face.unwrap_or(FontSpec::SYSTEM) }
+        FontSpec { cjk: self.cjk, ..self.face.unwrap_or(FontSpec::system()) }
     }
 
     /// One line of text in [`Painter::font`] whose line box has its bottom

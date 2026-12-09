@@ -987,15 +987,15 @@ mod tests {
         let u = units(&[10.0, 10.0]);
         let a = TextAttrs::default();
         let l = layout(&u, None, &a, FB);
-        let bands = decoration_bands(&u, &l, &a, FontSpec::SYSTEM, Decoration::Underscore);
+        let bands = decoration_bands(&u, &l, &a, FontSpec::system(), Decoration::Underscore);
         assert_eq!(bands.len(), 1);
         assert!(bands[0][0].1 < 0.0 && bands[0][0].0 == 0.0 && bands[0][1].0 == 19.0);
-        let strike = decoration_bands(&u, &l, &a, FontSpec::SYSTEM, Decoration::Strikeout);
+        let strike = decoration_bands(&u, &l, &a, FontSpec::system(), Decoration::Strikeout);
         assert!(strike[0][0].1 > 0.0);
         let tb = attrs(|a| a.direction = CHDIRN_TOPBOTTOM);
         let l = layout(&u, None, &tb, FB);
-        assert_eq!(decoration_bands(&u, &l, &tb, FontSpec::SYSTEM, Decoration::Underscore).len(), 2);
-        assert!(decoration_bands(&[], &l, &a, FontSpec::SYSTEM, Decoration::Underscore).is_empty());
+        assert_eq!(decoration_bands(&u, &l, &tb, FontSpec::system(), Decoration::Underscore).len(), 2);
+        assert!(decoration_bands(&[], &l, &a, FontSpec::system(), Decoration::Underscore).is_empty());
     }
 }
 

@@ -134,7 +134,7 @@ pub fn style_font(style: u8) -> FontSpec {
         family: if style & STYLE_MONO != 0 { FontFamily::Mono } else { FontFamily::Sans },
         bold: style & STYLE_BOLD != 0,
         italic: style & STYLE_ITALIC != 0,
-        ..FontSpec::SYSTEM
+        ..FontSpec::system()
     }
 }
 
@@ -163,12 +163,12 @@ const POINTS_TO_PX_DEN: u32 = 3;
 
 /// The width of one margin cell: the system face's digit zero.
 pub fn cell_width() -> i32 {
-    font::text_width("0", FontSpec::SYSTEM).max(1)
+    font::text_width("0", FontSpec::system()).max(1)
 }
 
 /// The height of a row.
 pub fn row_height() -> i32 {
-    font::metrics(FontSpec::SYSTEM).line_height
+    font::metrics(FontSpec::system()).line_height
 }
 
 /// Lay `lines` out to `width` pels: rows of runs, and the links they name
@@ -405,7 +405,7 @@ impl HelpView {
         }).flatten();
         (self.rows, self.links) = layout_with(&self.page.lines, width, cell_width(), &decode, &measure, &runin);
         self.width = width;
-        let system = font::metrics(FontSpec::SYSTEM);
+        let system = font::metrics(FontSpec::system());
         let mut y = 0;
         self.tops = vec![0];
         for row in &mut self.rows {
@@ -1279,7 +1279,7 @@ mod tests {
         let big = font::metrics(fonts[2]);
         assert!(v.row_h(0) >= big.line_height && v.row_h(0) > row_height(), "the tall face sets its row's height");
         assert_eq!(v.row_h(1), row_height(), "a row of the system face keeps its height");
-        assert_eq!(v.rows[0].descent, big.descent.max(font::metrics(FontSpec::SYSTEM).descent), "one baseline");
+        assert_eq!(v.rows[0].descent, big.descent.max(font::metrics(FontSpec::system()).descent), "one baseline");
         assert_eq!(v.tops, vec![0, v.row_h(0), v.row_h(0) + row_height()]);
     }
 

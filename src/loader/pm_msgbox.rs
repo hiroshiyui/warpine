@@ -157,7 +157,7 @@ pub fn icon(style: u32) -> u32 {
 /// coordinates, border included): the top-left corner of the content.
 pub fn icon_origin(cy: i32) -> (i32, i32) {
     let border = CHROME_BORDER_W;
-    (border + MSGBOX_MARGIN, cy - CHROME_TITLE_H - border - MSGBOX_MARGIN - MSGBOX_ICON_SIZE)
+    (border + MSGBOX_MARGIN, cy - chrome_title_height() - border - MSGBOX_MARGIN - MSGBOX_ICON_SIZE)
 }
 
 /// Where everything goes in a message box. Coordinates are PM's: relative
@@ -210,7 +210,7 @@ pub fn layout_spec(text: &str, spec: &BoxSpec, measure: impl Fn(&str) -> i32 + C
     let text_bottom = border + 2 * MSGBOX_MARGIN + MSGBOX_BUTTON_H;
     let text_h = lines.len() as i32 * line_h;
     let content_h = if sptr != 0 { text_h.max(MSGBOX_ICON_SIZE) } else { text_h };
-    let cy = text_bottom + content_h + MSGBOX_MARGIN + CHROME_TITLE_H + border;
+    let cy = text_bottom + content_h + MSGBOX_MARGIN + chrome_title_height() + border;
     let text_top = text_bottom + content_h - (content_h - text_h) / 2;
     let text_x = border + MSGBOX_MARGIN + icon_w;
     let rows = lines.into_iter().enumerate()
@@ -274,7 +274,7 @@ impl Loader {
         let nonmodal = spec.style & MB_NONMODAL != 0;
         let line_h = super::CONTROL_LINE_H;
         let (dw, dh) = desktop_size();
-        let max_rows = ((dh as i32 - 2 * MSGBOX_BUTTON_H - CHROME_TITLE_H) / line_h).max(1) as usize;
+        let max_rows = ((dh as i32 - 2 * MSGBOX_BUTTON_H - chrome_title_height()) / line_h).max(1) as usize;
         // The text is drawn in the CJK face of the thread's queue codepage
         // (the box's controls belong to that queue); measure it in the same.
         let face = super::pm_controls::system_font(self.thread_codepage(vcpu_id));
@@ -599,7 +599,7 @@ mod tests {
         assert!((yes.2 - right_gap).abs() <= 1, "centred: {yes:?} {right_gap}");
         assert_eq!(yes.3, border + MSGBOX_MARGIN);
         // Title bar, text, buttons and margins stack up to the height.
-        assert_eq!(lay.cy, border + 3 * MSGBOX_MARGIN + MSGBOX_BUTTON_H + 16 + CHROME_TITLE_H + border);
+        assert_eq!(lay.cy, border + 3 * MSGBOX_MARGIN + MSGBOX_BUTTON_H + 16 + chrome_title_height() + border);
     }
 
     #[test]
@@ -612,7 +612,7 @@ mod tests {
         assert_eq!((ix, iy), icon_origin(lay.cy));
         assert_eq!(ix, border + MSGBOX_MARGIN);
         // The icon's top is a margin below the title bar.
-        assert_eq!(iy + MSGBOX_ICON_SIZE, lay.cy - CHROME_TITLE_H - border - MSGBOX_MARGIN);
+        assert_eq!(iy + MSGBOX_ICON_SIZE, lay.cy - chrome_title_height() - border - MSGBOX_MARGIN);
         // and a margin above the buttons.
         assert_eq!(iy, lay.buttons[0].3 + MSGBOX_BUTTON_H + MSGBOX_MARGIN);
         // One row, taller with the icon, centred against it.

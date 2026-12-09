@@ -290,7 +290,7 @@ impl FontChoice {
 
     /// The font spec GPI draws the choice with.
     pub fn spec(&self) -> FontSpec {
-        super::pm_presparam::parse_font_name_size(&self.pres_param()).unwrap_or(FontSpec::SYSTEM)
+        super::pm_presparam::parse_font_name_size(&self.pres_param()).unwrap_or(FontSpec::system())
     }
 }
 
@@ -479,7 +479,7 @@ pub fn layout(fl: u32) -> ((i32, i32), Vec<StdControl>) {
     v.push(StdControl::new("WC_STATIC", "Style:", (x0, style_label_y, NAME_W, l), DID_STYLE_PREFIX, label));
     v.push(combo(x0, style_y, NAME_W, DID_STYLE, CBS_DROPDOWNLIST));
     y += l + STD_MARGIN;
-    let cy = y + CHROME_TITLE_H + b;
+    let cy = y + chrome_title_height() + b;
     // Creation order = tab order: the name first, the buttons last. The
     // group boxes come before what they hold (painted under it).
     let order = [DID_NAME_PREFIX, DID_NAME, DID_SIZE_PREFIX, DID_SIZE, DID_STYLE_PREFIX, DID_STYLE,
@@ -1067,7 +1067,7 @@ mod tests {
         for c in &v {
             let (x, y, w, h) = c.rect;
             assert!(x >= CHROME_BORDER_W && x + w <= cx - CHROME_BORDER_W, "{c:?}");
-            assert!(y >= CHROME_BORDER_W && y + h <= cy - CHROME_TITLE_H, "{c:?}");
+            assert!(y >= CHROME_BORDER_W && y + h <= cy - chrome_title_height(), "{c:?}");
         }
         let (_, plain) = layout(0);
         assert!(!plain.iter().any(|c| c.id == DID_RESET_BUTTON || c.id == DID_HELP_BUTTON));

@@ -2404,8 +2404,8 @@ pub(super) fn sys_value(index: i32) -> i32 {
         SV_DBLCLKTIME => DEFAULT_DBLCLK_MS,
         // The PM Reference: the system font's character width, and half
         // its character height.
-        SV_CXDBLCLK => crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).avg_char_width,
-        SV_CYDBLCLK => crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).line_height / 2,
+        SV_CXDBLCLK => crate::gui::font::metrics(crate::gui::font::FontSpec::system()).avg_char_width,
+        SV_CYDBLCLK => crate::gui::font::metrics(crate::gui::font::FontSpec::system()).line_height / 2,
         // Booleans on by default (TODO(unverified): Warpine's defaults);
         // the menu delays are 0: a cascade opens as the pointer reaches
         // its row.
@@ -2419,9 +2419,9 @@ pub(super) fn sys_value(index: i32) -> i32 {
         SV_CXSCREEN | SV_CXFULLSCREEN => dw as i32,
         SV_CYSCREEN => dh as i32,
         // The full-screen client height leaves out the title bar.
-        SV_CYFULLSCREEN => dh as i32 - CHROME_TITLE_H,
-        SV_CYTITLEBAR => CHROME_TITLE_H,
-        SV_CYMENU => MENU_BAR_HEIGHT as i32,
+        SV_CYFULLSCREEN => dh as i32 - chrome_title_height(),
+        SV_CYTITLEBAR => chrome_title_height(),
+        SV_CYMENU => menu_bar_height() as i32,
         // Frame scroll bars (pm_frame.rs).
         SV_CXVSCROLL | SV_CYHSCROLL => super::pm_frame::FRAME_SCROLLBAR_W,
         SV_CXSIZEBORDER | SV_CYSIZEBORDER | SV_CXDLGFRAME | SV_CYDLGFRAME => CHROME_BORDER_W,
@@ -2611,10 +2611,10 @@ impl super::Loader {
                 if menu_hwnd != 0 && msg != WM_BUTTON1UP {
                     let click_y = ((mp1 >> 16) & 0xFFFF) as i32;
                     // Check if click is in the menu bar or open dropdown.
-                    // Title bar occupies [frame_cy-CHROME_TITLE_H, frame_cy).
-                    // Menu bar occupies [frame_cy-CHROME_TITLE_H-MENU_BAR_HEIGHT, frame_cy-CHROME_TITLE_H).
+                    // Title bar occupies [frame_cy-chrome_title_height(), frame_cy).
+                    // Menu bar occupies [frame_cy-chrome_title_height()-menu_bar_height(), frame_cy-chrome_title_height()).
                     // Dropdown is further below; we forward any click at or below menu bar top edge.
-                    let menu_y1 = frame_cy - CHROME_TITLE_H - MENU_BAR_HEIGHT as i32;
+                    let menu_y1 = frame_cy - chrome_title_height() - menu_bar_height() as i32;
                     // Only intercept clicks that are at or above menu_y1 (in bar),
                     // or check if there's an open dropdown covering the click area.
                     let open_item = {
@@ -2679,9 +2679,9 @@ mod tests {
         assert_eq!(super::sys_value(SV_CXSCREEN), dw as i32);
         assert_eq!(super::sys_value(SV_CYSCREEN), dh as i32);
         assert_eq!(super::sys_value(SV_CXFULLSCREEN), dw as i32);
-        assert_eq!(super::sys_value(SV_CYFULLSCREEN), dh as i32 - CHROME_TITLE_H);
-        assert_eq!(super::sys_value(SV_CYTITLEBAR), CHROME_TITLE_H);
-        assert_eq!(super::sys_value(SV_CYMENU), MENU_BAR_HEIGHT as i32);
+        assert_eq!(super::sys_value(SV_CYFULLSCREEN), dh as i32 - chrome_title_height());
+        assert_eq!(super::sys_value(SV_CYTITLEBAR), chrome_title_height());
+        assert_eq!(super::sys_value(SV_CYMENU), menu_bar_height() as i32);
         assert_eq!(super::sys_value(SV_CXSIZEBORDER), CHROME_BORDER_W);
         assert_eq!(super::sys_value(SV_CYDLGFRAME), CHROME_BORDER_W);
         assert_eq!(super::sys_value(SV_CXBORDER), 1);
@@ -2771,7 +2771,7 @@ mod tests {
     #[test]
     fn test_win_create_std_window_fcf_menu_loads_menu_resource() {
         use super::super::mutex_ext::MutexExt;
-        use super::super::constants::{FCF_TITLEBAR, FCF_MENU, MENU_BAR_HEIGHT, CHROME_TITLE_H};
+        use super::super::constants::{FCF_TITLEBAR, FCF_MENU, menu_bar_height, chrome_title_height};
         let loader = Loader::new_mock();
         {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
@@ -2817,7 +2817,7 @@ mod tests {
             assert_eq!(menu.menu_items.len(), 1);
             assert_eq!(menu.menu_items[0].text, "File");
             assert_eq!(wm.get_window(client).unwrap().cy,
-                       480 - CHROME_TITLE_H - MENU_BAR_HEIGHT as i32);
+                       480 - chrome_title_height() - menu_bar_height() as i32);
             assert_eq!(menu.y, wm.get_window(client).unwrap().cy);
         }
 
@@ -2826,7 +2826,7 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         let frame = wm.client_to_frame(client);
         assert_eq!(wm.get_window(frame).unwrap().menu_hwnd, 0);
-        assert_eq!(wm.get_window(client).unwrap().cy, 480 - CHROME_TITLE_H);
+        assert_eq!(wm.get_window(client).unwrap().cy, 480 - chrome_title_height());
     }
 
     /// Replacing a frame's menu as the PM reference describes: WinLoadMenu /
@@ -2858,7 +2858,7 @@ mod tests {
         let mut call = |ord: u32, args: &[u32]| call_pmwin(&loader, &mut vcpu, ord, args);
         let shown = || loader.shared.window_mgr.lock_or_recover().get_window(frame).unwrap().menu_hwnd;
         let client_cy = || loader.shared.window_mgr.lock_or_recover().get_window(client).unwrap().cy;
-        let full = 480 - CHROME_TITLE_H;
+        let full = 480 - chrome_title_height();
 
         let loaded = call(778, &[frame, 0, 7]);
         assert_ne!(loaded, 0);
@@ -2868,7 +2868,7 @@ mod tests {
 
         assert_eq!(call(911, &[frame, WM_UPDATEFRAME, FCF_MENU, 0]), 1);
         assert_eq!(shown(), loaded);
-        assert_eq!(client_cy(), full - MENU_BAR_HEIGHT as i32, "the client makes room for the bar");
+        assert_eq!(client_cy(), full - menu_bar_height() as i32, "the client makes room for the bar");
 
         // A second menu replaces it on the next WM_UPDATEFRAME.
         let created = call(907, &[frame, base]);
@@ -3054,7 +3054,7 @@ mod tests {
         let (hwnd_dlg, _, _) = loader.create_dialog(0, HWND_DESKTOP, 0, 0, Some(template.clone()));
         // One horizontal unit is 1/4 of the system font's average character
         // width, one vertical unit 1/8 of its 16-px line height (= 2 px).
-        let avg_w = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).avg_char_width;
+        let avg_w = crate::gui::font::metrics(crate::gui::font::FontSpec::system()).avg_char_width;
         assert_eq!(dx(4), avg_w);
         assert_eq!(dy(8), 16);
         assert!(dx(180) > 180 && dx(180) < 360, "dialogs are scaled, but no longer by a fixed 8-px cell");
@@ -3449,11 +3449,11 @@ mod tests {
     /// `exit_attr`): (frame, menu, client, queue).
     fn menu_fixture(loader: &Loader, exit_style: u16, exit_attr: u16) -> (u32, u32, u32, u32) {
         use super::super::mutex_ext::MutexExt;
-        use super::super::constants::{MIS_SUBMENU, MIS_TEXT, MENU_BAR_HEIGHT, CHROME_TITLE_H};
+        use super::super::constants::{MIS_SUBMENU, MIS_TEXT, menu_bar_height, chrome_title_height};
         use super::super::pm_types::MenuItem;
         // Build: frame (cy=480) → menu window (y=440, cy=20) with one SUBMENU "File"
         //        containing two children: "About" (id=201) and "Exit" (id=202).
-        //        Menu sits just below the title bar: y = frame_cy - CHROME_TITLE_H - MENU_BAR_HEIGHT.
+        //        Menu sits just below the title bar: y = frame_cy - chrome_title_height() - menu_bar_height().
         //        Also create a client window so frame_to_client resolves.
         {
             let mut wm = loader.shared.window_mgr.lock_or_recover();
@@ -3466,8 +3466,8 @@ mod tests {
             // Position frame and menu windows
             let frame_cy = 480i32;
             wm.get_window_mut(frame).unwrap().cy = frame_cy;
-            wm.get_window_mut(menu).unwrap().y = frame_cy - CHROME_TITLE_H - MENU_BAR_HEIGHT as i32;
-            wm.get_window_mut(menu).unwrap().cy = MENU_BAR_HEIGHT as i32;
+            wm.get_window_mut(menu).unwrap().y = frame_cy - chrome_title_height() - menu_bar_height() as i32;
+            wm.get_window_mut(menu).unwrap().cy = menu_bar_height() as i32;
             wm.get_window_mut(menu).unwrap().cx = 640;
             wm.get_window_mut(frame).unwrap().menu_hwnd = menu;
             // Load items: "~File" SUBMENU with two children
@@ -4085,7 +4085,7 @@ mod tests {
         drain_queue(&loader);
         let mut vcpu = MockVcpu::new();
         call_pmwin(&loader, &mut vcpu, ORD_WIN_SET_WINDOW_POS, &[frame, 0, 0, 0, 400, 300, SWP_SIZE]);
-        let title = CHROME_TITLE_H;
+        let title = chrome_title_height();
         // Shrunk, without CS_SIZEREDRAW: nothing uncovered to paint
         // (pm_paint_style.rs).
         assert_eq!(drain_queue(&loader), vec![

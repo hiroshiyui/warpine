@@ -1472,7 +1472,11 @@ pub const WC_VALUESET_ATOM:   u32 = 0xFFFF_0027;
 pub const WC_CIRCULARSLIDER_ATOM: u32 = 0xFFFF_0041;
 
 /// Height of the PM menu bar in pixels (OS/2-space units).
-pub const MENU_BAR_HEIGHT: i16 = 20;
+/// The menu bar's height: 20 pels times the session's text scale
+/// (ADR-0159 step 3), so the system font fits.
+pub fn menu_bar_height() -> i16 {
+    crate::gui::font::text_scaled(20) as i16
+}
 /// Left inset of the first top-level menu item inside the menu bar (pixels).
 pub const MENU_BAR_ITEM_INSET: i32 = 2;
 /// Horizontal padding added to a top-level item's label width (pixels),
@@ -1635,13 +1639,13 @@ pub const DLG_UNITS_PER_CHAR_H: i32 = 8;
 
 /// Convert a horizontal dialog-unit value (DLGTEMPLATE x / cx) to pixels.
 pub fn dlg_units_to_px_x(du: i16) -> i32 {
-    let avg_w = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).avg_char_width;
+    let avg_w = crate::gui::font::metrics(crate::gui::font::FontSpec::system()).avg_char_width;
     (du as i32 * avg_w + DLG_UNITS_PER_CHAR_W / 2).div_euclid(DLG_UNITS_PER_CHAR_W)
 }
 
 /// Convert a vertical dialog-unit value (DLGTEMPLATE y / cy) to pixels.
 pub fn dlg_units_to_px_y(du: i16) -> i32 {
-    let line_h = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM).line_height;
+    let line_h = crate::gui::font::metrics(crate::gui::font::FontSpec::system()).line_height;
     (du as i32 * line_h + DLG_UNITS_PER_CHAR_H / 2).div_euclid(DLG_UNITS_PER_CHAR_H)
 }
 
@@ -1682,7 +1686,11 @@ pub fn default_frame_pos(n: usize, cx: i32, cy: i32, desktop: (u32, u32)) -> (i3
 
 // VDR chrome dimensions, shared by the compositor and WinQuerySysValue.
 /// Height of the title bar chrome in desktop pixels.
-pub const CHROME_TITLE_H: i32 = 20;
+/// The title bar's height: 20 pels times the session's text scale
+/// (ADR-0159 step 3), so the bold system font fits.
+pub fn chrome_title_height() -> i32 {
+    i32::from(crate::gui::font::text_scaled(20))
+}
 /// Width of each title-bar button (close / min / max / system menu).
 pub const CHROME_BTN_W: i32 = 16;
 /// Offset of the system-menu icon from the frame's left edge.

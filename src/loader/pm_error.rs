@@ -600,7 +600,7 @@ mod tests {
         assert_eq!((query(SV_SWAPBUTTON), query(SV_ALARM), query(SV_INSERTMODE), query(SV_ANIMATION)), (0, 1, 1, 0));
         // The double-click area: the system font's character width by half
         // its height (the PM Reference).
-        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
+        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
         assert_eq!((query(SV_DBLCLKTIME), query(SV_CXDBLCLK), query(SV_CYDBLCLK)),
                    (500, m.avg_char_width as u32, (m.line_height / 2) as u32));
         assert_eq!((query(SV_MENUROLLDOWNDELAY), query(SV_MENUROLLUPDELAY)), (0, 0));

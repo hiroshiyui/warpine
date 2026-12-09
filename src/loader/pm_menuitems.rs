@@ -616,7 +616,7 @@ impl Loader {
                 let path = item_path(&w.menu_items, id, deep)?;
                 // A frame's menu bar is one, whatever its style.
                 let bar = w.style & MS_ACTIONBAR != 0 || w.id == FID_MENU;
-                let top = if bar { MENU_BAR_HEIGHT as i32 } else { w.cy };
+                let top = if bar { menu_bar_height() as i32 } else { w.cy };
                 match (bar, path.as_slice()) {
                     (true, &[i]) => {
                         let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
@@ -636,7 +636,7 @@ impl Loader {
                         // corner below the bar.
                         let frame = wm.get_window(w.parent).map_or((w.cx, w.cy), |f| (f.cx, f.cy));
                         let x = self.pulldown_x(&w.menu_items, i, 0, wm.menu_face(menu));
-                        let below_bar = frame.1 - (w.y + w.cy) + MENU_BAR_HEIGHT as i32;
+                        let below_bar = frame.1 - (w.y + w.cy) + menu_bar_height() as i32;
                         let (mut parent, mut corner) = (&w.menu_items[i], (w.x + x, below_bar));
                         for &r in &rows[..rows.len() - 1] {
                             let (dx, dy) = super::pm_menubar::cascade_offset(corner, parent, r, frame, wm.menu_face(menu));
@@ -933,7 +933,7 @@ mod tests {
         {
             let mut wm = l.shared.window_mgr.lock_or_recover();
             let w = wm.get_window_mut(menu).unwrap();
-            (w.style, w.cy) = (MS_ACTIONBAR, MENU_BAR_HEIGHT as i32);
+            (w.style, w.cy) = (MS_ACTIONBAR, menu_bar_height() as i32);
         }
         let rect = |id: u32| -> Option<[i32; 4]> {
             (send(&l, menu, MM_QUERYITEMRECT, id, pitem) == 1)
@@ -941,7 +941,7 @@ mod tests {
         };
         let first = rect(1).expect("bar item 1");
         let second = rect(2).expect("bar item 2");
-        assert_eq!((first[0], first[1], first[3]), (MENU_BAR_ITEM_INSET, 0, MENU_BAR_HEIGHT as i32));
+        assert_eq!((first[0], first[1], first[3]), (MENU_BAR_ITEM_INSET, 0, menu_bar_height() as i32));
         assert_eq!(second[0], first[2], "side by side");
         let row = rect(12 | deep).expect("a pull-down row");
         assert_eq!((row[0], row[2] - row[0], row[3]), (first[0], MENU_DROPDOWN_W, -MENU_DROPDOWN_ITEM_H), "the second row");
@@ -973,7 +973,7 @@ mod tests {
             let f = wm.get_window_mut(frame).unwrap();
             (f.cx, f.cy) = (640, 480);
             let w = wm.get_window_mut(menu).unwrap();
-            (w.style, w.y, w.cx, w.cy) = (MS_ACTIONBAR, 440, 640, MENU_BAR_HEIGHT as i32);
+            (w.style, w.y, w.cx, w.cy) = (MS_ACTIONBAR, 440, 640, menu_bar_height() as i32);
             w.menu_items[0].children[1] = item(12, 0, vec![item(121, 0, vec![]), item(122, 0, vec![])]);
         }
         let rect = |id: u32| -> Option<[i32; 4]> {

@@ -524,7 +524,7 @@ impl super::Loader {
                     (spec, FONT_MATCH)
                 } else {
                     debug!("  GpiCreateLogFont(hps={}, lcid={}) → system font", hps, lcid);
-                    (FontSpec::SYSTEM, FONT_DEFAULT)
+                    (FontSpec::system(), FONT_DEFAULT)
                 };
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.log_fonts.insert(lcid, spec); }
@@ -691,7 +691,7 @@ impl super::Loader {
                 debug!("  GpiQueryFonts(hps={}, afm=0x{:08X}, cb={})", hps, afm, cb);
                 // Report one system font.
                 if pl_req != 0 { self.guest_write::<i32>(pl_req, 0); } // 0 remaining
-                if afm != 0 && cb > 0 { self.write_font_metrics(afm, cb, FontSpec::SYSTEM); }
+                if afm != 0 && cb > 0 { self.write_font_metrics(afm, cb, FontSpec::system()); }
                 ApiResult::Normal(1) // 1 font matches
             }
 
@@ -1158,7 +1158,7 @@ impl super::Loader {
     /// Font currently selected into presentation space `hps`.
     pub(super) fn ps_font(&self, hps: u32) -> FontSpec {
         self.shared.window_mgr.lock_or_recover()
-            .ps_map.get(&hps).map_or(FontSpec::SYSTEM, |ps| ps.current_font())
+            .ps_map.get(&hps).map_or(FontSpec::system(), |ps| ps.current_font())
     }
 
     /// Write the `FONTMETRICS` of `spec` to guest memory at `addr`.
@@ -1315,7 +1315,7 @@ mod tests {
         // No logical font selected: the system font, with the CJK region
         // pinned from the codepage active at the call (CP850).
         assert_eq!(*font, crate::gui::font::FontSpec {
-            cjk: crate::gui::font::CjkRegion::Japanese, ..crate::gui::font::FontSpec::SYSTEM });
+            cjk: crate::gui::font::CjkRegion::Japanese, ..crate::gui::font::FontSpec::system() });
     }
 
     /// A PS draws text in its own codepage: its window queue's when created,
@@ -1889,7 +1889,7 @@ mod tests {
         // GpiDeleteSetId drops the logical font and falls back to the system font.
         assert_eq!(call_gpi(&loader, 378, &[hps, 7]), 1);
         let wm = loader.shared.window_mgr.lock_or_recover();
-        assert_eq!(wm.ps_map[&hps].current_font(), FontSpec::SYSTEM);
+        assert_eq!(wm.ps_map[&hps].current_font(), FontSpec::system());
     }
 
     /// GpiQueryCharBox: the box GpiSetCharBox set, its fraction kept;
@@ -1901,7 +1901,7 @@ mod tests {
         let out: u32 = 0x3000;
         let read = |l: &Loader| (l.guest_read::<i32>(out).unwrap(), l.guest_read::<i32>(out + 4).unwrap());
         assert_eq!(call_gpi(&loader, 430, &[hps, out]), 1);
-        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
+        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
         assert_eq!(read(&loader), (m.max_char_width << 16, m.line_height << 16), "the font's em box");
         loader.guest_write::<i32>(0x3100, (12 << 16) | 0x8000).unwrap();
         loader.guest_write::<i32>(0x3104, 20 << 16).unwrap();
@@ -1920,9 +1920,9 @@ mod tests {
         let hwnd = wm.create_window("Test".to_string(), 0, 0);
         let hps = wm.create_ps(hwnd);
         let ps = wm.ps_map.get_mut(&hps).unwrap();
-        assert_eq!(ps.current_font(), FontSpec::SYSTEM);
+        assert_eq!(ps.current_font(), FontSpec::system());
         ps.char_box = (0, 32);
-        assert_eq!(ps.current_font(), FontSpec { px: 32, ..FontSpec::SYSTEM });
+        assert_eq!(ps.current_font(), FontSpec { px: 32, ..FontSpec::system() });
     }
 
     /// Every `ordinal => { // ApiName(` arm in a PM sub-dispatcher must use the

@@ -126,3 +126,14 @@ The design of 2026-12-05 made a surface's one buffer host pixels and had every r
 
 **Tests:** `remote.rs`'s `pels_fill_their_cells_at_a_scale` and `client_areas_come_from_the_host_pixel_copy`; `compositor.rs`'s `pel_cells_tile_and_pixmap_sizes_come_back`; `gui_at_scale_two_matches_the_golden` writes the scale's own golden picture (`pm_font_test_scale2`, looked at in host pixels: the client's text crisp at 2×, the title bar enlarged), and `gui_server_textures_at_scale_two_match_the_golden` gives the same picture through textures.
 
+## Addendum (2026-12-09): step 3, the system font at the text scale
+
+- **The system font** is `FontSpec::system()` (and `system_bold()`), no longer a constant: IBM Plex Sans at 16 pels × sp (`font::text_scaled`), so everything sized from its metrics follows: dialog units, `CAPS_CHAR_*`, `SV_CXDBLCLK`, the controls that measure their text.
+- **The chrome sized by it:** the title bar (`constants::chrome_title_height`) and the menu bar (`menu_bar_height`) are 20 pels × sp, so the bold title and the menu items fit; other chrome (borders, scroll bars, icons) keeps its size in pels.
+- **From the first moment:** a program's process takes the session's scales when its desktop link opens (`scale::set_active`, before the program draws); an in-process desktop takes them as before.
+- At sp 1 every size is as it was, so the golden pictures at scale 1 stand. `gui_at_a_fractional_scale_takes_clicks_in_pels` (dp 1.5, sp 1.25) has a golden of its own, `pm_menu_pulldown_scaled`, looked at in host pixels: the larger title, menu bar and pull-down items fit, and the click in pels still opens the pull-down.
+
+**Warpine's own (unverified):** 20 pels × sp for the title and menu bars; the other chrome unscaled; the scale taken when the link opens.
+
+**Tests:** `font.rs`'s `the_text_scale_enlarges_system_sizes`; `gui_at_a_fractional_scale_takes_clicks_in_pels`.
+

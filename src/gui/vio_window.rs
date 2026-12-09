@@ -37,7 +37,7 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use crate::lx::header::AppType;
-use crate::loader::constants::{frame_border_width, CHROME_TITLE_H, WS_MAXIMIZED, WS_MINIMIZED};
+use crate::loader::constants::{frame_border_width, chrome_title_height, WS_MAXIMIZED, WS_MINIMIZED};
 use crate::loader::moucalls::{self, MouButton};
 use crate::loader::pm_minmax::WinRect;
 use crate::loader::constants::{SC_HIDE, SC_TASKMANAGER};
@@ -541,7 +541,7 @@ impl VioWindow {
             let wm = shared.window_mgr.lock_or_recover();
             let Some(w) = wm.get_window(self.frame) else { return };
             let bw = frame_border_width(w.frame_flags);
-            let top = desk_h - (w.y + w.cy) + CHROME_TITLE_H;
+            let top = desk_h - (w.y + w.cy) + chrome_title_height();
             let on_top = wm.z_hit_test(x, desk_h - 1 - y).is_some_and(|h| wm.is_vio_window(h));
             ((x - (w.x + bw), y - top), on_top)
         };
@@ -563,7 +563,7 @@ impl VioWindow {
         let wm = shared.window_mgr.lock_or_recover();
         let f = wm.get_window(self.frame)?;
         let border = frame_border_width(f.frame_flags);
-        let client_top = f.y + f.cy - CHROME_TITLE_H - 1;
+        let client_top = f.y + f.cy - chrome_title_height() - 1;
         Some((x - f.x - border, client_top - os2_y))
     }
 
@@ -916,7 +916,7 @@ mod tests {
         let (x0, y0) = {
             let wm = shared.window_mgr.lock_or_recover();
             let w = wm.get_window(frame).unwrap();
-            (w.x + frame_border_width(w.frame_flags), desk_h - (w.y + w.cy) + CHROME_TITLE_H)
+            (w.x + frame_border_width(w.frame_flags), desk_h - (w.y + w.cy) + chrome_title_height())
         };
         shared.mou_mgr.lock_or_recover().open(25, 80);
         let (x, y) = (x0 + 8 * 10 + 3, y0 + 16 * 5 + 2);
@@ -990,7 +990,7 @@ mod tests {
         let mut wm = shared.window_mgr.lock_or_recover();
         let f = wm.get_window(wm.vio_frame).unwrap();
         let bw = frame_border_width(f.frame_flags);
-        let r = WinRect { x: f.x, y: f.y, cx: cw + 2 * bw, cy: ch + CHROME_TITLE_H + bw };
+        let r = WinRect { x: f.x, y: f.y, cx: cw + 2 * bw, cy: ch + chrome_title_height() + bw };
         wm.set_vio_rect(r);
     }
 
@@ -999,7 +999,7 @@ mod tests {
         let wm = shared.window_mgr.lock_or_recover();
         let f = wm.get_window(wm.vio_frame).unwrap();
         let bw = frame_border_width(f.frame_flags);
-        (f.x + bw + x, f.y + f.cy - CHROME_TITLE_H - 1 - y)
+        (f.x + bw + x, f.y + f.cy - chrome_title_height() - 1 - y)
     }
 
     #[test]

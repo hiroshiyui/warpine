@@ -915,7 +915,7 @@ mod tests {
             file.children = vec![item(11, MIS_OWNERDRAW), item(12, 0)];
             let m = wm.get_window_mut(menu).unwrap();
             (m.menu_items, m.owner, m.id) = (vec![file], frame, FID_MENU);
-            (m.cx, m.cy) = (400, MENU_BAR_HEIGHT as i32);
+            (m.cx, m.cy) = (400, menu_bar_height() as i32);
             (frame, menu)
         };
         let _ = frame;
@@ -1001,7 +1001,7 @@ mod tests {
             file.children = vec![item(11, MIS_OWNERDRAW), item(12, 0)];
             let m = wm.get_window_mut(menu).unwrap();
             (m.menu_items, m.owner, m.id) = (vec![file], frame, FID_MENU);
-            (m.cx, m.cy) = (400, MENU_BAR_HEIGHT as i32);
+            (m.cx, m.cy) = (400, menu_bar_height() as i32);
             menu
         };
         fx.send(menu, WM_BUTTON1DOWN, (MENU_BAR_ITEM_INSET as u32 + 2) | (2 << 16), 0);

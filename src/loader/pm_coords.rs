@@ -679,7 +679,7 @@ mod tests {
         let [DrawOp::TextFont { x, y, .. }] = ops.as_slice() else { panic!("{ops:?}") };
         assert_eq!((*x, *y), (20, 40));
         // The advance (device pels) comes back as world units: half of it.
-        let advance = crate::gui::font::text_width("A", crate::gui::font::FontSpec::SYSTEM);
+        let advance = crate::gui::font::text_width("A", crate::gui::font::FontSpec::system());
         gpi(&l, QUERY_POS, &[hps, PTS]);
         let (px, py) = get_points(&l, 1)[0];
         assert_eq!(py, 20);

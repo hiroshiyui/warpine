@@ -275,7 +275,7 @@ impl PopupMenu {
     /// `select_first` (opened from the keyboard) the first item that can be
     /// chosen is highlighted.
     pub fn new(items: Vec<PopupItem>, x: i32, y: i32, desktop: (i32, i32), select_first: bool) -> PopupMenu {
-        Self::with_face(items, x, y, desktop, select_first, FontSpec::SYSTEM)
+        Self::with_face(items, x, y, desktop, select_first, FontSpec::system())
     }
 
     /// [`PopupMenu::new`] with its items in `face` (at most a row high).

@@ -1110,7 +1110,7 @@ mod tests {
                    "the second level asks its owner first");
         assert_eq!(highlighted(&b, deep(&[2, 1])).map(|i| i.id), Some(47));
         let view = &b[1];
-        let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480), crate::gui::font::FontSpec::SYSTEM);
+        let places = cascade_places(view, &deep(&[2, 1]).chain(), (50, 40), (640, 480), crate::gui::font::FontSpec::system());
         let w = MENU_DROPDOWN_W - CASCADE_OVERLAP;
         assert_eq!(places.iter().map(|(at, m)| (*at, m.id)).collect::<Vec<_>>(),
                    vec![((50 + w, 40 + view.row_h()), 42), ((50 + 2 * w, 40 + view.row_h() + 2 * view.children[1].row_h()), 45)]);
@@ -1131,13 +1131,13 @@ mod tests {
         let b = cascading();
         let view = &b[1];
         let (w, rh) = (MENU_DROPDOWN_W - CASCADE_OVERLAP, view.row_h());
-        assert_eq!(cascade_offset((50, 40), view, 1, (640, 480), crate::gui::font::FontSpec::SYSTEM), (w, rh), "right, level with its row");
-        assert_eq!(cascade_offset((500, 40), view, 1, (640, 480), crate::gui::font::FontSpec::SYSTEM), (-w, rh), "left without room on the right");
+        assert_eq!(cascade_offset((50, 40), view, 1, (640, 480), crate::gui::font::FontSpec::system()), (w, rh), "right, level with its row");
+        assert_eq!(cascade_offset((500, 40), view, 1, (640, 480), crate::gui::font::FontSpec::system()), (-w, rh), "left without room on the right");
         // Its height: two rows, the pad below them and the bottom edge.
         let h = 2 * view.children[1].row_h() + MENU_BOTTOM_PAD + 1;
-        assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5), crate::gui::font::FontSpec::SYSTEM), (w, rh - 5),
+        assert_eq!(cascade_offset((50, 40), view, 1, (640, 40 + rh + h - 5), crate::gui::font::FontSpec::system()), (w, rh - 5),
                    "moved up to stay inside the frame");
-        assert_eq!(cascade_offset((50, 40), view, 1, (640, 41), crate::gui::font::FontSpec::SYSTEM), (w, 0), "but never above the pull-down");
+        assert_eq!(cascade_offset((50, 40), view, 1, (640, 41), crate::gui::font::FontSpec::system()), (w, 0), "but never above the pull-down");
     }
 
     #[test]

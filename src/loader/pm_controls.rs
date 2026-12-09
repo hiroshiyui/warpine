@@ -86,7 +86,7 @@ pub(super) fn is_edit_control(class: &str) -> bool {
 /// The system font with the CJK face of `codepage`: what control text of a
 /// window whose queue uses `codepage` is drawn in (see `Painter::font`).
 pub(super) fn system_font(codepage: u32) -> FontSpec {
-    FontSpec { cjk: CjkRegion::from_codepage(codepage), ..FontSpec::SYSTEM }
+    FontSpec { cjk: CjkRegion::from_codepage(codepage), ..FontSpec::system() }
 }
 
 /// Width in pixels of text drawn in `face`: caret positions, clicks, scroll

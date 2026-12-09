@@ -618,6 +618,10 @@ fn desktop_link(shared: &Arc<loader::SharedState>) -> Option<Arc<desktop::client
     };
     match opened {
         Ok(link) => {
+            // The session's scales from the first moment, before the program
+            // draws: the system font and the chrome follow the text scale
+            // (ADR-0159 step 3).
+            gui::scale::set_active(link.scale);
             let mut wm = shared.window_mgr.lock_or_recover();
             wm.set_handle_slot(link.slot);
             // The session's switch list (ADR-0056).

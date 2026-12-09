@@ -347,8 +347,8 @@ impl WindowManager {
         Some(FrameShape {
             cx: w.cx,
             cy: w.cy,
-            title_h: if w.frame_flags & FCF_TITLEBAR != 0 { CHROME_TITLE_H } else { 0 },
-            menu_h: if w.menu_hwnd != 0 { MENU_BAR_HEIGHT as i32 } else { 0 },
+            title_h: if w.frame_flags & FCF_TITLEBAR != 0 { chrome_title_height() } else { 0 },
+            menu_h: if w.menu_hwnd != 0 { menu_bar_height() as i32 } else { 0 },
             border: frame_border_width(w.frame_flags),
             vscroll: self.frame_control(frame, FID_VERTSCROLL).is_some(),
             hscroll: self.frame_control(frame, FID_HORZSCROLL).is_some(),
@@ -967,7 +967,7 @@ mod tests {
     }
 
     fn shape(vscroll: bool, hscroll: bool) -> FrameShape {
-        FrameShape { sysmenu: false, min_slot: false, max: false, cx: 300, cy: 200, title_h: CHROME_TITLE_H, menu_h: 20, border: 2, vscroll, hscroll }
+        FrameShape { sysmenu: false, min_slot: false, max: false, cx: 300, cy: 200, title_h: chrome_title_height(), menu_h: 20, border: 2, vscroll, hscroll }
     }
 
     /// A standard frame (title bar, sizing border) with a client: (frame, client).
@@ -1066,7 +1066,7 @@ mod tests {
         let (frame, client) = std_frame(&loader, FCF_TITLEBAR | FCF_SIZEBORDER);
         write_rect(&loader, BUF, [0, 0, 300, 200]);
         assert_eq!(call(&loader, ORD_WIN_CALC_FRAME_RECT, &[frame, BUF, 1]), 1);
-        assert_eq!(read_rect(&loader, BUF), [0, 0, 300, 200 - CHROME_TITLE_H]);
+        assert_eq!(read_rect(&loader, BUF), [0, 0, 300, 200 - chrome_title_height()]);
         assert_eq!(call(&loader, ORD_WIN_CALC_FRAME_RECT, &[frame, BUF, 0]), 1);
         assert_eq!(read_rect(&loader, BUF), [0, 0, 300, 200]);
         // A frame rectangle smaller than the title bar leaves no client.
@@ -1136,7 +1136,7 @@ mod tests {
             let (t, s, m) = (r(title), r(sys), r(minmax));
             assert_eq!((t.0, t.0 + t.2), (s.0 + s.2, m.0), "{t:?} {s:?} {m:?}");
             assert!(t.2 > 0 && s.2 == CHROME_BTN_W && m.2 == 2 * CHROME_BTN_W + CHROME_BTN_GAP, "{t:?} {s:?} {m:?}");
-            assert!(t.3 == CHROME_TITLE_H && t.1 == s.1 && t.1 == m.1);
+            assert!(t.3 == chrome_title_height() && t.1 == s.1 && t.1 == m.1);
         }
         // The title bar destroyed: WM_UPDATEFRAME(FCF_TITLEBAR) drops its chrome.
         let client_cy = |l: &Loader| l.shared.window_mgr.lock_or_recover().get_window(client).unwrap().cy;
@@ -1204,7 +1204,7 @@ mod tests {
         let swp = |i: u32| loader.read_swp(BUF, i).unwrap();
         let sys = call(&loader, ORD_WIN_WINDOW_FROM_ID, &[frame, FID_SYSMENU]);
         assert_eq!([swp(0).hwnd, swp(1).hwnd, swp(2).hwnd, swp(3).hwnd], [sys, vbar, hbar, client]);
-        assert_eq!((swp(0).cx, swp(0).cy), (CHROME_BTN_W, CHROME_TITLE_H), "the system menu's square in the title bar");
+        assert_eq!((swp(0).cx, swp(0).cy), (CHROME_BTN_W, chrome_title_height()), "the system menu's square in the title bar");
         assert_eq!(swp(3).fl, SWP_SIZE | SWP_MOVE);
         let c = loader.shared.window_mgr.lock_or_recover().get_window(client).map(|w| (w.x, w.y, w.cx, w.cy)).unwrap();
         assert_eq!((swp(3).x, swp(3).y, swp(3).cx, swp(3).cy), c);
@@ -1317,7 +1317,7 @@ mod tests {
         let wm = loader.shared.window_mgr.lock_or_recover();
         assert_eq!(wm.frame_to_client.get(&frame), Some(&client));
         let c = wm.get_window(client).unwrap();
-        assert_eq!((c.cx, c.cy), (200, 150 - CHROME_TITLE_H));
+        assert_eq!((c.cx, c.cy), (200, 150 - chrome_title_height()));
         assert!(wm.surfaces.contains_key(&frame));
     }
 
@@ -1382,7 +1382,7 @@ mod tests {
             let wm = loader.shared.window_mgr.lock_or_recover();
             let f = wm.get_window(frame).unwrap();
             assert_eq!((f.x, f.y, f.cx, f.cy), (40, 50, 400, 300));
-            assert_eq!(wm.get_window(client).map(|c| (c.cx, c.cy)), Some((400, 300 - CHROME_TITLE_H)));
+            assert_eq!(wm.get_window(client).map(|c| (c.cx, c.cy)), Some((400, 300 - chrome_title_height())));
             let c = wm.get_window(child).unwrap();
             assert_eq!((c.x, c.y, c.cx, c.cy, c.visible), (5, 6, 70, 20, true));
         }

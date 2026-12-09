@@ -165,7 +165,7 @@ impl super::Loader {
     /// session's scale, ADR-0159 step 7); 0 for the rest.
     fn device_cap(&self, index: u32) -> u32 {
         let (w, h) = constants::desktop_size();
-        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
+        let m = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
         let (char_w, char_h) = (m.avg_char_width.max(1) as u32, m.line_height.max(1) as u32);
         match index {
             CAPS_WIDTH => w,

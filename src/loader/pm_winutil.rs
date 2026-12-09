@@ -131,7 +131,7 @@ impl super::Loader {
                 let (hwnd, pts, n, to_window) = (read_stack(4), read_stack(8), read_stack(12), read_stack(16) != 0);
                 if !self.pm_check_hwnd(vcpu_id, hwnd, false) { return Some(ApiResult::Normal(0)); }
                 if n > MAX_DLG_POINTS || (n > 0 && pts == 0) { return Some(self.pm_fail(vcpu_id, PMERR_INVALID_PARAMETERS)); }
-                let metrics = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
+                let metrics = crate::gui::font::metrics(crate::gui::font::FontSpec::system());
                 for k in 0..n {
                     // Wrapping: `pts` is the program's (code review 2026-12-04).
                     let at = pts.wrapping_add(k * POINTL_SIZE);

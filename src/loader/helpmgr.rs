@@ -496,7 +496,7 @@ impl super::Loader {
                     let inset = CHROME_BORDER_W + HELP_WINDOW_MARGIN;
                     // The viewer, and a vertical scroll bar at its right
                     // whose notifications reach it through the window.
-                    let text_cy = HELP_WINDOW_CY - 2 * inset - CHROME_TITLE_H;
+                    let text_cy = HELP_WINDOW_CY - 2 * inset - chrome_title_height();
                     let bar_w = super::pm_frame::FRAME_SCROLLBAR_W;
                     let sb = wm.create_window(super::pm_scrollbar::CLASS_SCROLLBAR.to_string(), w, hmq);
                     if let Some(c) = wm.get_window_mut(sb) {

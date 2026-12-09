@@ -34,6 +34,17 @@ use super::text_renderer::{get_glyph_dbcs, get_glyph_for_char};
 /// dialog units, control heights).
 pub const SYSTEM_FONT_PX: u16 = 16;
 
+/// `n` pels times the session's text scale (ADR-0159 step 3: the system
+/// font and the chrome sized by it; `scale::set_active`), at least 1.
+pub fn text_scaled(n: u16) -> u16 {
+    text_scaled_at(n, super::scale::active().sp)
+}
+
+/// `n` pels at text scale `sp`, rounded, at least 1.
+pub fn text_scaled_at(n: u16, sp: f32) -> u16 {
+    (f32::from(n) * sp).round().clamp(1.0, f32::from(u16::MAX)) as u16
+}
+
 /// Smallest and largest line height a guest may request.
 const MIN_FONT_PX: u16 = 6;
 const MAX_FONT_PX: u16 = 200;
@@ -95,15 +106,17 @@ impl CjkRegion {
 }
 
 impl FontSpec {
-    /// The PM system font: IBM Plex Sans Regular at [`SYSTEM_FONT_PX`].
-    pub const SYSTEM: FontSpec =
-        FontSpec { family: FontFamily::Sans, bold: false, italic: false, px: SYSTEM_FONT_PX,
-                   cjk: CjkRegion::Auto };
+    /// The PM system font: IBM Plex Sans Regular at [`SYSTEM_FONT_PX`]
+    /// times the session's text scale (ADR-0159 step 3, `text_scaled`).
+    pub fn system() -> FontSpec {
+        FontSpec { family: FontFamily::Sans, bold: false, italic: false, px: text_scaled(SYSTEM_FONT_PX),
+                   cjk: CjkRegion::Auto }
+    }
 
     /// Bold system font, used for window title bars.
-    pub const SYSTEM_BOLD: FontSpec =
-        FontSpec { family: FontFamily::Sans, bold: true, italic: false, px: SYSTEM_FONT_PX,
-                   cjk: CjkRegion::Auto };
+    pub fn system_bold() -> FontSpec {
+        FontSpec { bold: true, ..FontSpec::system() }
+    }
 
     /// Build a spec from an OS/2 face name (FATTRS `szFacename`) plus the
     /// requested style and line height. `px == 0` selects the system size.
@@ -903,6 +916,19 @@ pub fn draw_text_with(
 mod tests {
     use super::*;
 
+    /// The text scale (ADR-0159 step 3) enlarges the system font and the
+    /// chrome sized by it; 1 keeps every size as it was.
+    #[test]
+    fn the_text_scale_enlarges_system_sizes() {
+        assert_eq!((text_scaled_at(SYSTEM_FONT_PX, 1.0), text_scaled_at(20, 1.0)), (16, 20));
+        assert_eq!((text_scaled_at(SYSTEM_FONT_PX, 1.25), text_scaled_at(20, 1.25)), (20, 25));
+        assert_eq!(text_scaled_at(SYSTEM_FONT_PX, 2.0), 32);
+        assert_eq!(text_scaled_at(1, 0.1), 1, "at least one pel");
+        // Unscaled in the tests (the session scale is never set here).
+        assert_eq!(FontSpec::system().px, SYSTEM_FONT_PX);
+        assert!(FontSpec::system_bold().bold && FontSpec::system_bold().px == FontSpec::system().px);
+    }
+
     const W: usize = 240;
     const H: usize = 60;
     const BG: u32 = 0x00FF_FFFF;
@@ -920,8 +946,8 @@ mod tests {
 
     #[test]
     fn sans_is_proportional_and_mono_is_fixed_pitch() {
-        let sans = FontSpec::SYSTEM;
-        let mono = FontSpec { family: FontFamily::Mono, ..FontSpec::SYSTEM };
+        let sans = FontSpec::system();
+        let mono = FontSpec { family: FontFamily::Mono, ..FontSpec::system() };
         assert!(text_width("iiii", sans) < text_width("WWWW", sans));
         assert_eq!(text_width("iiii", mono), text_width("WWWW", mono));
         assert_eq!(text_width("", sans), 0);
@@ -930,14 +956,14 @@ mod tests {
     #[test]
     fn bold_and_larger_sizes_are_wider() {
         let text = "Presentation Manager";
-        let regular = text_width(text, FontSpec::SYSTEM);
-        assert!(text_width(text, FontSpec::SYSTEM_BOLD) > regular);
-        assert!(text_width(text, FontSpec { px: 32, ..FontSpec::SYSTEM }) > regular * 3 / 2);
+        let regular = text_width(text, FontSpec::system());
+        assert!(text_width(text, FontSpec::system_bold()) > regular);
+        assert!(text_width(text, FontSpec { px: 32, ..FontSpec::system() }) > regular * 3 / 2);
     }
 
     #[test]
     fn fit_text_returns_the_longest_prefix_that_fits() {
-        let spec = FontSpec::SYSTEM;
+        let spec = FontSpec::system();
         let text = "initial text — 日本語";
         assert_eq!(fit_text(text, 10_000, spec), text);
         assert_eq!(fit_text(text, 0, spec), "");
@@ -956,7 +982,7 @@ mod tests {
     #[test]
     fn metrics_fill_the_requested_line_height() {
         for px in [12u16, 16, 24, 48] {
-            let m = metrics(FontSpec { px, ..FontSpec::SYSTEM });
+            let m = metrics(FontSpec { px, ..FontSpec::system() });
             assert_eq!(m.line_height, px as i32);
             assert_eq!(m.ascent + m.descent, m.line_height);
             assert!(m.ascent > m.descent && m.descent > 0);
@@ -968,7 +994,7 @@ mod tests {
     #[test]
     fn draw_text_stays_inside_the_line_box_and_reports_its_advance() {
         let mut buf = vec![BG; W * H];
-        let spec = FontSpec::SYSTEM;
+        let spec = FontSpec::system();
         let m = metrics(spec);
         let (x, baseline) = (10, 30);
         let adv = draw_text(&mut buf, W, H, x, baseline, "Warpine jq", 0, spec);
@@ -997,7 +1023,7 @@ mod tests {
     /// font's own; CJK faces are not hinted.
     #[test]
     fn latin_glyphs_are_light_hinted() {
-        let spec = FontSpec::SYSTEM;
+        let spec = FontSpec::system();
         let f = face(spec.latin_face()).unwrap();
         let gid = f.glyph_id('z');
         let scale = scale_for(spec.latin_face(), spec);
@@ -1034,7 +1060,7 @@ mod tests {
     #[test]
     fn glyphs_follow_fractional_advances() {
         // Larger than STEM_SNAP_MAX_PX: placed at quarter pixels (ADR-0158).
-        let spec = FontSpec { px: STEM_SNAP_MAX_PX + 1, ..FontSpec::SYSTEM_BOLD };
+        let spec = FontSpec { px: STEM_SNAP_MAX_PX + 1, ..FontSpec::system_bold() };
         assert!(!snaps_stems(spec));
         let space = char_advance(' ', spec);
         assert!(space.fract() != 0.0, "the test needs a fractional advance ({space})");
@@ -1080,8 +1106,8 @@ mod tests {
             inked.iter().map(|&(x, c)| (x - first, c)).collect::<Vec<_>>()
         };
         let befores = ["", "a", "ab", "Wh", "The", "Assembly", "rights", "iiii", "mmm"];
-        for spec in [FontSpec::SYSTEM, FontSpec::SYSTEM_BOLD, FontSpec::from_facename("Courier", false, false, 16),
-                     FontSpec { px: STEM_SNAP_MAX_PX, ..FontSpec::SYSTEM }] {
+        for spec in [FontSpec::system(), FontSpec::system_bold(), FontSpec::from_facename("Courier", false, false, 16),
+                     FontSpec { px: STEM_SNAP_MAX_PX, ..FontSpec::system() }] {
             assert!(snaps_stems(spec));
             let first = stem(spec, "");
             // One column of (almost) full ink; at most a faint edge beside it
@@ -1095,7 +1121,7 @@ mod tests {
         }
         // Italic and larger text keep quarter-pixel phases: their stems
         // change with the pen's phase.
-        for spec in [FontSpec { italic: true, ..FontSpec::SYSTEM }, FontSpec { px: 40, ..FontSpec::SYSTEM }] {
+        for spec in [FontSpec { italic: true, ..FontSpec::system() }, FontSpec { px: 40, ..FontSpec::system() }] {
             assert!(!snaps_stems(spec));
             let stems: Vec<Vec<u32>> = befores.iter().map(|b| stem(spec, b).iter().map(|&(_, c)| c).collect()).collect();
             assert!(stems.windows(2).any(|p| p[0] != p[1]), "{spec:?}: rasters follow the phase");
@@ -1109,7 +1135,7 @@ mod tests {
     #[test]
     fn snapped_text_advances_by_whole_pixels() {
         const TEXT: &str = "The General Assembly, 0123456789 ilIl1|mwMW";
-        for spec in [FontSpec::SYSTEM, FontSpec::SYSTEM_BOLD, FontSpec::from_facename("Courier", false, false, 16)] {
+        for spec in [FontSpec::system(), FontSpec::system_bold(), FontSpec::from_facename("Courier", false, false, 16)] {
             let f = face(spec.latin_face()).unwrap();
             let scale = scale_for(spec.latin_face(), spec);
             let (mut hinted, mut linear) = (0.0f32, 0.0f32);
@@ -1133,7 +1159,7 @@ mod tests {
         let cell = char_advance('i', mono);
         assert!("WMil0 .".chars().all(|c| char_advance(c, mono) == cell));
         // Larger text keeps the linear advances.
-        let big = FontSpec { px: 40, ..FontSpec::SYSTEM };
+        let big = FontSpec { px: 40, ..FontSpec::system() };
         let f = face(big.latin_face()).unwrap();
         assert_eq!(char_advance('e', big), f.h_advance(f.glyph_id('e'), scale_for(big.latin_face(), big)));
     }
@@ -1141,16 +1167,16 @@ mod tests {
     #[test]
     fn draw_text_is_antialiased_and_clips_at_buffer_edges() {
         let mut buf = vec![BG; W * H];
-        draw_text(&mut buf, W, H, 4, 30, "S", 0, FontSpec { px: 40, ..FontSpec::SYSTEM });
+        draw_text(&mut buf, W, H, 4, 30, "S", 0, FontSpec { px: 40, ..FontSpec::system() });
         assert!(buf.iter().any(|&p| p != BG && p != 0), "expected partially covered edge pixels");
         // Entirely and partially off-buffer text must not panic.
-        draw_text(&mut buf, W, H, -500, -500, "clip", 0, FontSpec::SYSTEM);
-        draw_text(&mut buf, W, H, W as i32 - 3, H as i32 + 2, "clip", 0, FontSpec::SYSTEM);
+        draw_text(&mut buf, W, H, -500, -500, "clip", 0, FontSpec::system());
+        draw_text(&mut buf, W, H, W as i32 - 3, H as i32 + 2, "clip", 0, FontSpec::system());
     }
 
     #[test]
     fn cjk_text_uses_the_plex_cjk_faces_ordered_by_codepage() {
-        let spec = FontSpec::SYSTEM;
+        let spec = FontSpec::system();
         // Kana exists only in the Japanese face, Hangul only in the Korean one.
         assert_eq!(resolve('あ', spec), GlyphSource::Outline {
             face: FACE_JP, id: face(FACE_JP).unwrap().glyph_id('あ') });
@@ -1177,7 +1203,7 @@ mod tests {
     /// other tests change concurrently.
     const MIXED: &str = "Ag 中あ한 ᚠ";
     fn mixed_spec() -> FontSpec {
-        FontSpec { cjk: CjkRegion::Korean, ..FontSpec::SYSTEM }
+        FontSpec { cjk: CjkRegion::Korean, ..FontSpec::system() }
     }
 
     #[test]
@@ -1210,7 +1236,7 @@ mod tests {
     fn the_cache_hasher_spreads_nearby_keys() {
         use std::hash::{BuildHasher, BuildHasherDefault};
         let b = BuildHasherDefault::<CacheHasher>::default();
-        let spec = |px| FontSpec { px, ..FontSpec::SYSTEM };
+        let spec = |px| FontSpec { px, ..FontSpec::system() };
         let mut seen = std::collections::HashSet::new();
         for ch in 'a'..='z' {
             for px in 10..20 {
@@ -1260,24 +1286,24 @@ mod tests {
     #[test]
     fn characters_missing_from_plex_fall_back_to_unifont() {
         // Runic letters are in GNU Unifont but in no IBM Plex face.
-        let src = resolve('ᚠ', FontSpec::SYSTEM);
+        let src = resolve('ᚠ', FontSpec::system());
         assert!(matches!(src, GlyphSource::BitmapNarrow(_) | GlyphSource::BitmapWide(_)), "{src:?}");
         let mut buf = vec![BG; W * H];
-        draw_text(&mut buf, W, H, 10, 30, "ᚠ", 0, FontSpec::SYSTEM);
+        draw_text(&mut buf, W, H, 10, 30, "ᚠ", 0, FontSpec::system());
         assert!(!painted(&buf).is_empty());
         // A control character paints nothing.
         let mut buf = vec![BG; W * H];
-        draw_text(&mut buf, W, H, 10, 30, "\0", 0, FontSpec::SYSTEM);
+        draw_text(&mut buf, W, H, 10, 30, "\0", 0, FontSpec::system());
         assert!(painted(&buf).is_empty());
         // A codepoint in neither Plex nor Unifont advances like a blank narrow cell.
-        assert_eq!(resolve('\u{10FFFF}', FontSpec::SYSTEM), GlyphSource::Blank);
-        assert_eq!(text_width("\u{10FFFF}", FontSpec::SYSTEM), UNIFONT_NARROW_W);
+        assert_eq!(resolve('\u{10FFFF}', FontSpec::system()), GlyphSource::Blank);
+        assert_eq!(text_width("\u{10FFFF}", FontSpec::system()), UNIFONT_NARROW_W);
     }
 
     #[test]
     fn facenames_map_to_plex_families_and_styles() {
         let f = |name| FontSpec::from_facename(name, false, false, 0);
-        assert_eq!(f(""), FontSpec::SYSTEM);
+        assert_eq!(f(""), FontSpec::system());
         assert_eq!(f("Helv").family, FontFamily::Sans);
         assert_eq!(f("WarpSans").family, FontFamily::Sans);
         assert_eq!(f("MS Sans Serif").family, FontFamily::Sans);

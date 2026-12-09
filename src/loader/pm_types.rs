@@ -550,7 +550,7 @@ impl PresentationSpace {
     /// selected by `GpiSetCharSet` (the system font for LCID 0 or an unknown
     /// LCID), resized by a `GpiSetCharBox` character box when one is set.
     pub fn current_font(&self) -> FontSpec {
-        let mut spec = self.log_fonts.get(&self.char_set).copied().unwrap_or(FontSpec::SYSTEM);
+        let mut spec = self.log_fonts.get(&self.char_set).copied().unwrap_or(FontSpec::system());
         if self.char_box.1 > 0 {
             spec.px = crate::gui::font::clamp_px(self.char_box.1 as u32);
         }
@@ -629,7 +629,7 @@ pub fn menu_bar_item_width(text: &str, face: crate::gui::font::FontSpec) -> i32 
 /// else the system font.
 pub fn menu_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::FontSpec {
     use crate::gui::font::FontSpec;
-    pres.map_or(FontSpec::SYSTEM, |f| FontSpec { px: f.px.min(super::constants::MENU_DROPDOWN_ITEM_H as u16), ..f })
+    pres.map_or(FontSpec::system(), |f| FontSpec { px: f.px.min(super::constants::MENU_DROPDOWN_ITEM_H as u16), ..f })
 }
 
 /// The face a title bar's text is drawn in: its `PP_FONTNAMESIZE` face
@@ -637,11 +637,14 @@ pub fn menu_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::
 /// keeps its height (Warpine's own); else the bold system font.
 pub fn title_face(pres: Option<crate::gui::font::FontSpec>) -> crate::gui::font::FontSpec {
     use crate::gui::font::FontSpec;
-    pres.map_or(FontSpec::SYSTEM_BOLD, |f| FontSpec { px: f.px.min(TITLE_TEXT_MAX_PX), ..f })
+    pres.map_or(FontSpec::system_bold(), |f| FontSpec { px: f.px.min(title_text_max_px()), ..f })
 }
 
 /// The highest title text: the title bar less a pel above and below.
-const TITLE_TEXT_MAX_PX: u16 = (super::constants::CHROME_TITLE_H - 2) as u16;
+/// The largest title text that fits the title bar.
+fn title_text_max_px() -> u16 {
+    (super::constants::chrome_title_height() - 2) as u16
+}
 
 /// Bits of a window handle above the local number: the desktop slot plus
 /// one (ADR-0052). Handles without a slot (no desktop server) have none.
@@ -2014,10 +2017,10 @@ impl WindowManager {
     /// Height of the chrome stacked above a frame's client area: the title bar
     /// (when `FCF_TITLEBAR` is set) plus the menu bar (when a menu is attached).
     pub fn frame_chrome_top_h(&self, frame: u32) -> i32 {
-        use super::constants::{CHROME_TITLE_H, FCF_TITLEBAR, MENU_BAR_HEIGHT};
+        use super::constants::{chrome_title_height, FCF_TITLEBAR, menu_bar_height};
         self.windows.get(&frame).map_or(0, |w| {
-            let title_h = if w.frame_flags & FCF_TITLEBAR != 0 { CHROME_TITLE_H } else { 0 };
-            let menu_h = if w.menu_hwnd != 0 { MENU_BAR_HEIGHT as i32 } else { 0 };
+            let title_h = if w.frame_flags & FCF_TITLEBAR != 0 { chrome_title_height() } else { 0 };
+            let menu_h = if w.menu_hwnd != 0 { menu_bar_height() as i32 } else { 0 };
             title_h + menu_h
         })
     }
@@ -2574,7 +2577,7 @@ mod tests {
         let item = |text: &str, style| MenuItem { id: 1, style, attr: 0, text: text.into(), children: vec![], image: None,
                                                  row_h: 0, col_w: 0, handle: 0 };
         let parent = |children| MenuItem { children, ..item("P", 0) };
-        let face = FontSpec::SYSTEM;
+        let face = FontSpec::system();
         assert_eq!(pulldown_w(&parent(vec![item("~New", 0)]), face), MENU_DROPDOWN_W, "short items: the least width");
         let long = "~Replace a long piece of text\tCtrl+Shift+H";
         let want = PULLDOWN_TEXT_X + text_width("Replace a long piece of text", face) + PULLDOWN_LABEL_GAP
@@ -2854,22 +2857,22 @@ mod tests {
 
     #[test]
     fn layout_frame_puts_client_below_title_bar() {
-        use crate::loader::constants::{CHROME_TITLE_H, FCF_TITLEBAR};
+        use crate::loader::constants::{chrome_title_height, FCF_TITLEBAR};
         let mut wm = WindowManager::new();
         let frame = make_frame(&mut wm);
         {
             let w = wm.get_window_mut(frame).unwrap();
             w.cx = 640; w.cy = 480; w.frame_flags = FCF_TITLEBAR;
         }
-        assert_eq!(wm.frame_chrome_top_h(frame), CHROME_TITLE_H);
-        assert_eq!(wm.layout_frame(frame), (640, 480 - CHROME_TITLE_H));
+        assert_eq!(wm.frame_chrome_top_h(frame), chrome_title_height());
+        assert_eq!(wm.layout_frame(frame), (640, 480 - chrome_title_height()));
         let client = wm.frame_to_client[&frame];
-        assert_eq!(wm.get_window(client).unwrap().cy, 480 - CHROME_TITLE_H);
+        assert_eq!(wm.get_window(client).unwrap().cy, 480 - chrome_title_height());
     }
 
     #[test]
     fn attach_menu_shrinks_client_and_places_bar_above_it() {
-        use crate::loader::constants::{CHROME_TITLE_H, FCF_TITLEBAR, MENU_BAR_HEIGHT};
+        use crate::loader::constants::{chrome_title_height, FCF_TITLEBAR, menu_bar_height};
         let mut wm = WindowManager::new();
         let frame = make_frame(&mut wm);
         {
@@ -2881,36 +2884,36 @@ mod tests {
         let menu = wm.create_window("#Menu".to_string(), frame, 0);
 
         assert_eq!(wm.attach_menu(frame, menu), 0, "no previous menu");
-        let client_cy = 480 - CHROME_TITLE_H - MENU_BAR_HEIGHT as i32;
-        assert_eq!(wm.frame_chrome_top_h(frame), CHROME_TITLE_H + MENU_BAR_HEIGHT as i32);
+        let client_cy = 480 - chrome_title_height() - menu_bar_height() as i32;
+        assert_eq!(wm.frame_chrome_top_h(frame), chrome_title_height() + menu_bar_height() as i32);
         let client = wm.frame_to_client[&frame];
         assert_eq!(wm.get_window(client).unwrap().cy, client_cy);
         // The bar occupies the strip directly above the client, so they never overlap.
         let m = wm.get_window(menu).unwrap();
-        assert_eq!((m.x, m.y, m.cx, m.cy), (0, client_cy, 640, MENU_BAR_HEIGHT as i32));
+        assert_eq!((m.x, m.y, m.cx, m.cy), (0, client_cy, 640, menu_bar_height() as i32));
         assert!(wm.dirty.contains(&frame), "attaching a menu must request a recomposite");
 
         // Detaching gives the strip back to the client.
         assert_eq!(wm.attach_menu(frame, 0), menu);
-        assert_eq!(wm.get_window(client).unwrap().cy, 480 - CHROME_TITLE_H);
+        assert_eq!(wm.get_window(client).unwrap().cy, 480 - chrome_title_height());
     }
 
     #[test]
     fn menu_bar_item_width_ignores_mnemonic_marker() {
         use super::{menu_bar_item_width, menu_label};
         assert_eq!(menu_label("~File"), "File");
-        let sys = crate::gui::font::FontSpec::SYSTEM;
+        let sys = crate::gui::font::FontSpec::system();
         let mono = crate::gui::font::FontSpec::from_facename("Courier", false, false, 16);
         assert_ne!(super::menu_bar_item_width("File", mono), super::menu_bar_item_width("File", sys),
                    "measured in the menu's face");
         assert_eq!(super::menu_face(None), sys);
-        assert_eq!(super::title_face(None), crate::gui::font::FontSpec::SYSTEM_BOLD);
+        assert_eq!(super::title_face(None), crate::gui::font::FontSpec::system_bold());
         let big = crate::gui::font::FontSpec::from_facename("Helv", false, false, 40);
-        assert_eq!(super::title_face(Some(big)).px, (crate::loader::constants::CHROME_TITLE_H - 2) as u16);
+        assert_eq!(super::title_face(Some(big)).px, (crate::loader::constants::chrome_title_height() - 2) as u16);
         let menu_bar_item_width = |t: &str| menu_bar_item_width(t, sys);
         assert_eq!(menu_bar_item_width("~File"), menu_bar_item_width("File"));
         // Label width in the proportional system font, plus the fixed padding.
-        let label_w = crate::gui::font::text_width("File", crate::gui::font::FontSpec::SYSTEM);
+        let label_w = crate::gui::font::text_width("File", crate::gui::font::FontSpec::system());
         assert_eq!(menu_bar_item_width("File"), label_w + crate::loader::constants::MENU_BAR_ITEM_PAD);
         assert!(menu_bar_item_width("WWWW") > menu_bar_item_width("iiii"));
     }

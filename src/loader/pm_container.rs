@@ -4417,7 +4417,7 @@ mod tests {
         let snap = f.loader.snapshot(f.cnr).unwrap();
         assert_eq!(snap.line_h, 32, "20 points");
         assert_eq!(snap.frame().row_h, 32 + 2 * ROW_PAD);
-        assert_eq!(text_line_h(crate::gui::font::FontSpec { px: 10, ..crate::gui::font::FontSpec::SYSTEM }), LINE_H);
+        assert_eq!(text_line_h(crate::gui::font::FontSpec { px: 10, ..crate::gui::font::FontSpec::system() }), LINE_H);
         // The icon view: each label line as high as the font's line.
         f.set_view(CV_ICON);
         let snap = f.loader.snapshot(f.cnr).unwrap();

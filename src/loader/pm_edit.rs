@@ -790,7 +790,7 @@ mod tests {
     }
 
     fn system(s: &str) -> i32 {
-        font::text_width(s, FontSpec::SYSTEM)
+        font::text_width(s, FontSpec::system())
     }
 
     fn wm_char(flags: u32, chr: u32, vk: u32) -> (u32, u32) {
@@ -936,7 +936,7 @@ mod tests {
     #[test]
     fn measure_keys_tell_cjk_regions_apart() {
         use crate::gui::font::{resolved_region, CjkRegion, FontSpec};
-        let face = |cjk| FontSpec { cjk, ..FontSpec::SYSTEM };
+        let face = |cjk| FontSpec { cjk, ..FontSpec::system() };
         assert_ne!(MeasureKey::new(face(CjkRegion::Japanese), 0), MeasureKey::new(face(CjkRegion::Korean), 0));
         assert_eq!(MeasureKey::new(face(CjkRegion::Auto), 8), MeasureKey::new(face(resolved_region(CjkRegion::Auto)), 8),
                    "Auto is the active codepage's region");
@@ -957,7 +957,7 @@ mod tests {
             move |s: &str| { c.set(c.get() + 1); s.chars().count() as i32 * 7 }
         };
         // A key no other test uses: the caches are shared.
-        let key = MeasureKey::new(crate::gui::font::FontSpec { px: 977, ..crate::gui::font::FontSpec::SYSTEM }, 0x5EED);
+        let key = MeasureKey::new(crate::gui::font::FontSpec { px: 977, ..crate::gui::font::FontSpec::system() }, 0x5EED);
         let para = "the quick brown fox jumps over the lazy dog again and again";
         let text = format!("{para}\nshort\n{para}");
         let mut b = EditBuffer::new(&text, 0, true);

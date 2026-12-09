@@ -348,7 +348,7 @@ mod tests {
         assert_eq!(drawn[0].2, "Hi");
         assert_eq!(drawn[0].3, 0x00FF_0000, "clrFore");
         assert_eq!(drawn[0].0, 0, "left");
-        let m = font::metrics(FontSpec::SYSTEM);
+        let m = font::metrics(FontSpec::system());
         assert_eq!(drawn[0].1, 100 - m.ascent, "top row at yTop");
         // An explicit count.
         assert_eq!(draw(&loader, hps, 2, DT_LEFT), 2);
@@ -362,8 +362,8 @@ mod tests {
         assert!(loader.write_rectl(RC, Rectl::new(10, 10, 109, 59)));
         assert_eq!(draw(&loader, hps, -1, DT_QUERYEXTENT | DT_RIGHT | DT_BOTTOM), 4);
         assert!(texts(&surface).is_empty());
-        let w = font::text_width("Warp", FontSpec::SYSTEM);
-        let m = font::metrics(FontSpec::SYSTEM);
+        let w = font::text_width("Warp", FontSpec::system());
+        let m = font::metrics(FontSpec::system());
         assert_eq!(loader.read_rectl(RC), Some(Rectl::new(110 - w, 10, 109, 10 + m.line_height - 1)));
     }
 

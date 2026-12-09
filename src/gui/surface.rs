@@ -653,7 +653,7 @@ impl Surface {
                 vec![DrawOp::Box { x1: l, y1: b, x2: r, y2: tp, color, fill: true, mix }]
             }
             DrawOp::Text { x, y, ref text, color, cjk } => {
-                let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
+                let spec = FontSpec { cjk, ..FontSpec::system() };
                 let descent = font::metrics(spec).descent;
                 let font = FontSpec { px: scaled_px(spec.px, h.dp), ..spec };
                 vec![DrawOp::TextFont { x: h.g(x), y: h.g(y.saturating_add(descent)), text: text.clone(), color, font, mix: Mix::Overpaint }]
@@ -708,7 +708,7 @@ impl Surface {
                 None => Rect::EMPTY,
             },
             DrawOp::Text { y, cjk, .. } => {
-                let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
+                let spec = FontSpec { cjk, ..FontSpec::system() };
                 self.text_rows(y.saturating_add(font::metrics(spec).descent), spec)
             }
             DrawOp::TextFont { y, font, .. } => self.text_rows(y, font),
@@ -1009,7 +1009,7 @@ impl Surface {
                 }
             }
             DrawOp::Text { x, y, ref text, color, cjk } => {
-                let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
+                let spec = FontSpec { cjk, ..FontSpec::system() };
                 let descent = font::metrics(spec).descent;
                 self.text(x, y.saturating_add(descent), text, color, spec, Mix::Overpaint);
             }
@@ -1553,7 +1553,7 @@ mod tests {
             DrawOp::Pel { x: lo, y: hi, color: 0, mix: Mix::Overpaint },
             DrawOp::Text { x: hi, y: hi, text: "x".into(), color: 0, cjk: CjkRegion::Auto },
             DrawOp::TextFont { x: lo, y: lo, text: "x".into(), color: 0,
-                               font: FontSpec::SYSTEM, mix: Mix::Xor },
+                               font: FontSpec::system(), mix: Mix::Xor },
         ] {
             s.draw(op);
         }
@@ -1655,7 +1655,7 @@ mod tests {
             DrawOp::Line { x1: 0, y1: 29, x2: 29, y2: 3, color: 0x00FF_FFFF, mix: Mix::Xor, style: SOLID_LINE },
             DrawOp::Pel { x: 4, y: 4, color: 0x0080_8080, mix: Mix::Xor },
             DrawOp::TextFont { x: 2, y: 12, text: "XOR".into(), color: 0x00FF_FFFF,
-                               font: FontSpec::SYSTEM, mix: Mix::Xor },
+                               font: FontSpec::system(), mix: Mix::Xor },
         ];
         for op in ops.iter().chain(ops.iter()) {
             s.draw(op.clone());
@@ -1696,12 +1696,12 @@ mod tests {
     fn text_is_anti_aliased_only_when_overpainting() {
         let mut s = Surface::new(40, 30);
         s.draw(DrawOp::TextFont { x: 2, y: 8, text: "Wg".into(), color: 0,
-                                  font: FontSpec::SYSTEM, mix: Mix::Overpaint });
+                                  font: FontSpec::system(), mix: Mix::Overpaint });
         let shades = s.buffer.iter().filter(|&&p| p & RGB_MASK != 0 && p & RGB_MASK != WHITE).count();
         assert!(shades > 0, "overpainted text is blended");
         let mut s = Surface::new(40, 30);
         s.draw(DrawOp::TextFont { x: 2, y: 8, text: "Wg".into(), color: WHITE,
-                                  font: FontSpec::SYSTEM, mix: Mix::Xor });
+                                  font: FontSpec::system(), mix: Mix::Xor });
         assert!(s.buffer.iter().all(|&p| p & RGB_MASK == 0 || p & RGB_MASK == WHITE),
                 "mixed text has whole pels only");
         assert!(count(&s, 0) > 0);
@@ -1721,7 +1721,7 @@ mod tests {
         let text_font = |text: &str| {
             let mut s = Surface::new(w, h);
             s.draw(DrawOp::TextFont { x: 0, y, text: text.into(), color: 0,
-                                      font: FontSpec::SYSTEM, mix: Mix::Overpaint });
+                                      font: FontSpec::system(), mix: Mix::Overpaint });
             painted_rows(&s)
         };
         // A capital rests on PM row `y`, i.e. screen row h - 1 - y…
@@ -1731,7 +1731,7 @@ mod tests {
         // And the text is right side up: the bar of a T is above its stem.
         let mut s = Surface::new(16, 32);
         s.draw(DrawOp::TextFont { x: 0, y: 8, text: "T".into(), color: 0,
-                                  font: FontSpec::SYSTEM, mix: Mix::Overpaint });
+                                  font: FontSpec::system(), mix: Mix::Overpaint });
         let (top, bot) = painted_rows(&s);
         let dark = |row: i32| (0..16).filter(|&x| s.buffer[(row * 16 + x) as usize] & 0xFF < 0x80).count();
         assert!(dark(top) > dark((top + bot) / 2));
@@ -1813,7 +1813,7 @@ mod tests {
             DrawOp::Line { x1: -50, y1: 3, x2: 70, y2: 37, color: RED, mix: Mix::Overpaint, style: SOLID_LINE },
             DrawOp::Line { x1: 5, y1: 30, x2: 5, y2: 2, color: RED, mix: Mix::Invert, style: SOLID_LINE },
             DrawOp::Text { x: 2, y: 10, text: "Hég".into(), color: RED, cjk: CjkRegion::Auto },
-            DrawOp::TextFont { x: 30, y: 25, text: "Åy".into(), color: RED, font: FontSpec::SYSTEM, mix: Mix::Overpaint },
+            DrawOp::TextFont { x: 30, y: 25, text: "Åy".into(), color: RED, font: FontSpec::system(), mix: Mix::Overpaint },
             DrawOp::Pel { x: 63, y: 0, color: RED, mix: Mix::Overpaint },
             DrawOp::Pel { x: 64, y: 0, color: RED, mix: Mix::Overpaint },
             DrawOp::Blit { x: 50, y: 30, w: 30, h: 30, src: None, rop: 0x55, pattern: Pattern::solid(0) },

@@ -9093,8 +9093,11 @@ fn gui_server_textures_at_scale_two_match_the_golden() {
 
 #[test]
 fn gui_at_a_fractional_scale_takes_clicks_in_pels() {
-    check_gui_golden_env("pm_menu_pulldown", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
-        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")]);
+    // The text scale enlarges the system font and the title and menu bars
+    // (ADR-0159 step 3), so the picture is the scales' own golden; the
+    // click in pels still opens the File pull-down.
+    check_gui_golden_with("pm_menu_pulldown_scaled", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
+        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")], true);
 }
 
 // ── The icon library (ADR-0164) ──────────────────────────────────────────────

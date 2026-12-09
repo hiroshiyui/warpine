@@ -518,7 +518,7 @@ mod tests {
         wm.finish_minmax(frame, SWP_MAXIMIZE, target);
         assert_eq!(wm.minmax_state(frame), WS_MAXIMIZED);
         assert_eq!(rect(&wm, frame), target);
-        let client_size = (target.cx, target.cy - CHROME_TITLE_H);
+        let client_size = (target.cx, target.cy - chrome_title_height());
         assert_eq!((rect(&wm, client).cx, rect(&wm, client).cy), client_size);
         let size = |(cx, cy): (i32, i32)| cx as u32 | ((cy as u32) << 16);
         assert_eq!(drain(&wm, client), vec![(WM_SIZE, size((640, 460)), size(client_size)), (WM_PAINT, 0, 0)]);

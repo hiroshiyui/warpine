@@ -64,7 +64,7 @@ pub(crate) fn title_buttons(flags: u32, (x, y, cx, cy): (i32, i32, i32, i32)) ->
     if flags & FCF_TITLEBAR == 0 || flags & FCF_SYSMENU == 0 { return Vec::new(); }
     let bw = frame_border_width(flags);
     let top = y + cy - 1 - TITLE_BTN_INSET_Y;
-    let bottom = top + 1 - (CHROME_TITLE_H - 2 * TITLE_BTN_INSET_Y - 1);
+    let bottom = top + 1 - (chrome_title_height() - 2 * TITLE_BTN_INSET_Y - 1);
     let menu_left = x + bw + SYSMENU_ICON_X;
     let close_right = x + cx - 1 - bw - CHROME_BTN_MARGIN;
     let mut buttons = vec![(TitleButton::SysMenu, (menu_left, bottom, menu_left + CHROME_BTN_W - 1, top))];
@@ -297,7 +297,7 @@ fn vkey_down(mp1: u32, mp2: u32) -> Option<u32> {
 
 impl Loader {
     /// Button 1 on embedded dialog `hwnd`'s title bar (`FCF_TITLEBAR`, the
-    /// top `CHROME_TITLE_H` pels): the pointer is captured and the dialog
+    /// top `chrome_title_height()` pels): the pointer is captured and the dialog
     /// follows it within its parent while the button is held, as a frame
     /// moves by its title bar; the release lets it go. `mp1` is the pointer
     /// in the dialog's coordinates. Returns whether the message was used.
@@ -325,7 +325,7 @@ impl Loader {
                     None => {}
                 }
                 let on_title = wm.is_embedded_dialog(hwnd) && wm.get_window(hwnd)
-                    .is_some_and(|w| w.frame_flags & FCF_TITLEBAR != 0 && py >= w.cy - CHROME_TITLE_H && py < w.cy
+                    .is_some_and(|w| w.frame_flags & FCF_TITLEBAR != 0 && py >= w.cy - chrome_title_height() && py < w.cy
                         && px >= 0 && px < w.cx);
                 if !on_title { return false; }
                 wm.dialog_drag = Some((hwnd, px, py));
@@ -371,8 +371,8 @@ impl Loader {
         let cjk = wm.queue_codepage(hwnd).map_or(crate::gui::font::CjkRegion::Auto, crate::gui::font::CjkRegion::from_codepage);
         let request = crate::gui::message::PopupRequest {
             owner: hwnd, menu: 0, items: embedded_system_menu_items(!wm.close_disabled(hwnd)),
-            face: crate::gui::font::FontSpec { cjk, ..crate::gui::font::FontSpec::SYSTEM },
-            x: ox + left, y: oy + w.cy - CHROME_TITLE_H, position_on_item: false,
+            face: crate::gui::font::FontSpec { cjk, ..crate::gui::font::FontSpec::system() },
+            x: ox + left, y: oy + w.cy - chrome_title_height(), position_on_item: false,
             item: keyboard.then_some(SC_MOVE), default: None, buttons: 1, button1_down: !keyboard, drops_down: true,
         };
         let _ = tx.send(crate::gui::GUIMessage::PopupMenu(request));
@@ -387,8 +387,8 @@ impl Loader {
             let Some(w) = wm.get_window(hwnd) else { return };
             let (x, y, cx, cy) = (w.x, w.y, w.cx, w.cy);
             let (pcx, pcy) = wm.get_window(w.parent).map_or((cx, cy), |p| (p.cx, p.cy));
-            ((x + dx).clamp(-(cx - CHROME_TITLE_H).max(0), (pcx - CHROME_TITLE_H).max(0)),
-             (y + dy).clamp(-(cy - CHROME_TITLE_H).max(0), (pcy - cy).max(0)), x, y)
+            ((x + dx).clamp(-(cx - chrome_title_height()).max(0), (pcx - chrome_title_height()).max(0)),
+             (y + dy).clamp(-(cy - chrome_title_height()).max(0), (pcy - cy).max(0)), x, y)
         };
         if (nx, ny) != (x, y) {
             self.set_window_pos(hwnd, 0, nx, ny, 0, 0, SWP_MOVE);
@@ -466,7 +466,7 @@ impl Loader {
         };
         let (right, top) = (x + cx - 1, y + cy - 1);
         if flags & FCF_TITLEBAR != 0 {
-            let bottom = top + 1 - CHROME_TITLE_H;
+            let bottom = top + 1 - chrome_title_height();
             d.fill((x, bottom, right, top), title_bg);
             // The hairline between the title bar and what lies below it.
             d.fill((x, bottom, right, bottom), CHROME_SHADOW_COLOR);
@@ -480,9 +480,9 @@ impl Loader {
                     TitleButton::Close => text_right = rect.0 - TITLE_TEXT_INSET,
                 }
             }
-            let face = FontSpec { cjk: d.cjk, ..FontSpec::SYSTEM_BOLD };
+            let face = FontSpec { cjk: d.cjk, ..FontSpec::system_bold() };
             let line_h = font::SYSTEM_FONT_PX as i32;
-            let line_bottom = bottom + (CHROME_TITLE_H - line_h + 1) / 2;
+            let line_bottom = bottom + (chrome_title_height() - line_h + 1) / 2;
             let text = font::fit_text(&title, (text_right - text_left).max(0), face).to_string();
             d.op(DrawOp::TextFont { x: text_left, y: line_bottom + font::metrics(face).descent,
                                     text, color: title_fg, font: face, mix: Mix::Overpaint });
@@ -1518,7 +1518,7 @@ pub(super) mod tests {
         let r = popup().expect("the system menu");
         let (dx, dy) = { let wm = loader.shared.window_mgr.lock_or_recover(); let (x, y, _, _) = wm.get_abs_rect_in_frame(dlg); (x, y) };
         assert_eq!((r.owner, r.menu, r.drops_down, r.button1_down, r.item), (dlg, 0, true, true, None));
-        assert_eq!((r.x, r.y), (100 + dx + SYSMENU_ICON_X, 50 + dy + 120 - CHROME_TITLE_H));
+        assert_eq!((r.x, r.y), (100 + dx + SYSMENU_ICON_X, 50 + dy + 120 - chrome_title_height()));
         let usable: Vec<u32> = r.items.iter().filter(|i| i.style & MIS_SEPARATOR == 0 && i.attr & MIA_DISABLED == 0)
             .map(|i| u32::from(i.id)).collect();
         assert_eq!(usable, [SC_MOVE, SC_CLOSE]);
@@ -1578,7 +1578,7 @@ pub(super) mod tests {
         assert_eq!(pos(), (40, 0), "30 right, 10 down");
         // Not past the parent's right edge: its title bar stays in reach.
         loader.def_dlg_proc(dlg, WM_MOUSEMOVE, pt(900, 115), 0);
-        assert_eq!(pos().0, 300 - CHROME_TITLE_H);
+        assert_eq!(pos().0, 300 - chrome_title_height());
         loader.def_dlg_proc(dlg, WM_BUTTON1UP, pt(20, 115), 0);
         {
             let wm = loader.shared.window_mgr.lock_or_recover();
@@ -1999,7 +1999,7 @@ pub(super) mod tests {
             DrawOp::Text { x, y, text, .. } if text == "Name:" => Some((*x, *y)),
             _ => None,
         }).expect("the label without its tilde");
-        let w = crate::gui::font::text_width("N", crate::gui::font::FontSpec::SYSTEM);
+        let w = crate::gui::font::text_width("N", crate::gui::font::FontSpec::system());
         assert!(ops.iter().any(|o| matches!(o,
             DrawOp::Box { x1, y1, x2, y2, fill: true, .. }
                 if *x1 == tx && *x2 == tx + w - 1 && *y1 == *y2 && *y1 > ty)),
