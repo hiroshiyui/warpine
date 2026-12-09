@@ -273,7 +273,12 @@ pub enum DrawOp {
     /// holds the source pels bottom row first (`src[row * w + col]`); a
     /// `None` pel (outside the source) leaves the destination unchanged.
     /// Without `src`, S is 0 (for operations that ignore the source).
-    Blit { x: i32, y: i32, w: u32, h: u32, src: Option<Vec<Option<u32>>>, rop: u8, pattern: Pattern },
+    /// `hi_src`: the source's host pixels at a whole display scale (the
+    /// block under `src`'s pels, `w`·dp × `h`·dp, top row first), which a
+    /// surface at that scale takes for S in place of the pels (ADR-0159
+    /// addendum).
+    Blit { x: i32, y: i32, w: u32, h: u32, src: Option<Vec<Option<u32>>>, rop: u8, pattern: Pattern,
+           hi_src: Option<Arc<HostImage>> },
     /// `w` × `h` ARGB pels (bottom row first, alpha in the high byte)
     /// blended over the surface, source over (icons with soft edges,
     /// ADR-0147 addendum). `hi`: the same picture larger, which a surface
@@ -713,6 +718,23 @@ impl Surface {
         Rect::new(h.g(r.x0).clamp(0, hw), rows.start, h.g(r.x1).clamp(0, hw), rows.end)
     }
 
+    /// The host pixels under the `w` × `h` pels with lower-left corner
+    /// `(x, y)` (PM), top row first, when the copy is at a whole scale and
+    /// the block lies on the surface: a blit's source at the scale
+    /// (ADR-0159 addendum). `None` otherwise.
+    pub fn host_block(&mut self, x: i64, y: i64, w: i64, h: i64) -> Option<Arc<HostImage>> {
+        let dp = self.hires.as_ref()?.dp;
+        let (sw, sh) = (i64::from(self.width), i64::from(self.height));
+        if dp.fract() != 0.0 || w <= 0 || h <= 0 || x < 0 || y < 0 || x + w > sw || y + h > sh { return None; }
+        let r = Rect::new(x as i32, (sh - y - h) as i32, (x + w) as i32, (sh - y) as i32);
+        self.sync_hires(r);
+        let hr = self.hires_rect(r);
+        let hs = &self.hires.as_ref()?.surface;
+        let (hw, bw) = (hs.width as usize, hr.width() as usize);
+        let argb = (hr.y0..hr.y1).flat_map(|row| hs.buffer[row as usize * hw + hr.x0 as usize..][..bw].iter().copied()).collect();
+        Some(Arc::new(HostImage { w: bw as u32, h: hr.height() as u32, argb }))
+    }
+
     /// Host-pixel rows (from the top) of pel row `sy` (from the top).
     fn host_rows(&self, h: &HiRes, sy: i32) -> std::ops::Range<i32> {
         let (ph, hh) = (self.height as i32, h.surface.height as i32);
@@ -838,6 +860,61 @@ impl Surface {
             }
             _ => return None,
         })
+    }
+
+    /// A raster-operation blit drawn again in host pixels (ADR-0159
+    /// addendum): each host pixel of a pel's cell becomes [`rop3`]`(rop, P,
+    /// S, D)` with P the pattern's colour at the pel, S the source (its host
+    /// pixel when the blit carries the source's host copy, else its pel)
+    /// and D the host pixel itself. An operation that reads the
+    /// destination (`DSTINVERT`, a mask's AND or OR, XOR) keeps the detail
+    /// drawn at the scale under it, and one drawn twice that undoes itself
+    /// puts the copy back; one that reads only P and S gives the source's
+    /// host pixels, or its pel across the cell as enlarging it would. False
+    /// for any other operation.
+    fn blit_at_scale(h: &mut HiRes, op: &DrawOp) -> bool {
+        let DrawOp::Blit { x, y, w, h: bh, ref src, rop, pattern, ref hi_src } = *op else { return false };
+        if src.as_ref().is_some_and(|v| v.len() != w as usize * bh as usize) { return true; }
+        // The source's host copy only when it is the block's at this scale.
+        let hi_src = hi_src.as_deref().filter(|img| {
+            let k = h.dp.round() as u32;
+            h.dp.fract() == 0.0 && img.w == w.saturating_mul(k) && img.h == bh.saturating_mul(k)
+                && img.argb.len() == img.w as usize * img.h as usize
+        });
+        let (hw, hh) = (h.surface.width as i64, h.surface.height as i64);
+        // The pels whose cells lie on the copy (i64: x, y, w, h come from
+        // the guest).
+        let (pw, ph) = ((hw as f64 / h.dp).ceil() as i64, (hh as f64 / h.dp).ceil() as i64);
+        let cols = (-(x as i64)).max(0)..(w as i64).min(pw - x as i64);
+        let rows = (-(y as i64)).max(0)..(bh as i64).min(ph - y as i64);
+        let (gx, gy) = (h.g(x), h.g(y));
+        for r in rows {
+            for c in cols.clone() {
+                let s = match src {
+                    Some(v) => match v[r as usize * w as usize + c as usize] {
+                        Some(s) => s,
+                        None => continue,
+                    },
+                    None => 0,
+                };
+                let (px, py) = ((x as i64 + c) as i32, (y as i64 + r) as i32);
+                let p = pattern.color_at(px, py);
+                let (hx0, hx1) = (h.g(px).max(0), h.g(px + 1).min(hw as i32));
+                let (hy0, hy1) = (h.g(py).max(0), h.g(py + 1).min(hh as i32));
+                for hy in hy0..hy1 {
+                    let row = (hh as i32 - 1 - hy) as usize * hw as usize;
+                    for hx in hx0..hx1 {
+                        let s = match hi_src {
+                            Some(img) => img.argb[(img.h as i32 - 1 - (hy - gy)) as usize * img.w as usize + (hx - gx) as usize],
+                            None => s,
+                        };
+                        let d = &mut h.surface.buffer[row + hx as usize];
+                        *d = rop3(rop, p, s, *d);
+                    }
+                }
+            }
+        }
+        true
     }
 
     /// `op`, a [`DrawOp::Shape`], [`DrawOp::Figures`] (or [`DrawOp::Fine`])
@@ -1228,7 +1305,7 @@ impl Surface {
         if let Some(mut h) = self.hires.take() {
             let scaled = match Self::scaled_ops(&h, &op) {
                 Some(ops) => { for o in &ops { h.surface.apply(o); } true }
-                None => Self::figures_at_scale(&mut h, &op, host_touched),
+                None => Self::blit_at_scale(&mut h, &op) || Self::figures_at_scale(&mut h, &op, host_touched),
             };
             self.hires = Some(h);
             if scaled { self.snap_hires(touched) } else { self.sync_hires(touched) }
@@ -1366,7 +1443,7 @@ impl Surface {
                 self.glyph_run(glyphs, color, font, mix, matrix);
             }
             DrawOp::Pel { x, y, color, mix } => self.mix_pel(x, y, color, mix),
-            DrawOp::Blit { x, y, w, h, ref src, rop, pattern } => {
+            DrawOp::Blit { x, y, w, h, ref src, rop, pattern, .. } => {
                 if src.as_ref().is_some_and(|v| v.len() != w as usize * h as usize) { return; }
                 // Only the part of the area on the surface (i64: x, y, w, h
                 // come from the guest).
@@ -1702,7 +1779,7 @@ mod tests {
     fn other_operations_and_direct_writes_are_enlarged_from_the_pels() {
         let mut s = Surface::new(6, 6);
         s.set_dp(2.0);
-        s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x123456), Some(0x654321)]), rop: 0xCC,
+        s.draw(DrawOp::Blit { hi_src: None, x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x123456), Some(0x654321)]), rop: 0xCC,
                               pattern: Pattern::solid(0) });
         assert_eq!((host_at(&mut s, 2, 2), host_at(&mut s, 3, 3), host_at(&mut s, 4, 2)), (0x123456, 0x123456, 0x654321));
         // A pel written past the drawing operations (as the VIO console
@@ -2014,6 +2091,61 @@ mod tests {
         assert!(split, "the XOR diagonal steps inside cells");
     }
 
+    /// A raster-operation blit at a scale (ADR-0159 addendum) is applied
+    /// to each host pixel: DSTINVERT over a diagonal drawn at the scale
+    /// inverts every pixel, keeping the detail inside the cells, and twice
+    /// puts the copy back; a source's host pixels, when the blit carries
+    /// them at the scale, are copied as they are, and ones of the wrong
+    /// size are left for the pels.
+    #[test]
+    fn blits_at_a_scale_are_applied_to_the_host_pixels() {
+        for dp in [1.5f32, 2.0] {
+            let mut s = Surface::new(20, 16);
+            s.set_dp(dp);
+            s.draw(DrawOp::Line { x1: 0, y1: 0, x2: 19, y2: 7, color: 0xFF0000, mix: Mix::Overpaint, style: SOLID_LINE });
+            let rgb = |b: &[u32]| b.iter().map(|p| p & RGB_MASK).collect::<Vec<_>>();
+            let before = rgb(&s.hires().expect("a copy").buffer);
+            let invert = DrawOp::Blit { x: 0, y: 0, w: 20, h: 16, src: None, rop: 0x55, pattern: Pattern::solid(0), hi_src: None };
+            s.draw(invert.clone());
+            let once = rgb(&s.hires().expect("a copy").buffer);
+            assert!(once.iter().zip(&before).all(|(a, b)| *a == !b & RGB_MASK), "dp {dp}: every host pixel inverted");
+            s.draw(invert);
+            assert_eq!(rgb(&s.hires().expect("a copy").buffer), before, "dp {dp}: twice puts it back");
+        }
+        // At 2× the diagonal's cells hold both colours, so inverting the
+        // enlarged pels would have lost them.
+        let mut s = Surface::new(4, 4);
+        s.set_dp(2.0);
+        let img = HostImage { w: 4, h: 2, argb: (0..8).map(|i| 0x010101 * i).collect() };
+        s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x111111), Some(0x222222)]), rop: 0xCC,
+                              pattern: Pattern::solid(0), hi_src: Some(Arc::new(img)) });
+        // Host rows 2 and 3 from the bottom; the image's top row is row 3.
+        assert_eq!((2..6).map(|x| host_at(&mut s, x, 3)).collect::<Vec<_>>(), vec![0, 0x010101, 0x020202, 0x030303]);
+        assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![0x040404, 0x050505, 0x060606, 0x070707]);
+        assert_eq!(s.pel(1, 1), Some(0x111111), "the pels are the source's pels");
+        let wrong = HostImage { w: 3, h: 2, argb: vec![0x999999; 6] };
+        s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x111111), Some(0x222222)]), rop: 0xCC,
+                              pattern: Pattern::solid(0), hi_src: Some(Arc::new(wrong)) });
+        assert_eq!((2..6).map(|x| host_at(&mut s, x, 2)).collect::<Vec<_>>(), vec![0x111111, 0x111111, 0x222222, 0x222222]);
+    }
+
+    /// A window's host pixels as a blit's source: the block under the
+    /// pels at a whole scale, none at a fractional one or off the surface.
+    #[test]
+    fn host_blocks_are_taken_at_whole_scales_only() {
+        let mut s = Surface::new(6, 4);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Pel { x: 2, y: 1, color: 0xABCDEF, mix: Mix::Overpaint });
+        let b = s.host_block(2, 1, 2, 2).expect("a block");
+        assert_eq!((b.w, b.h), (4, 4));
+        assert_eq!(b.argb[2 * 4] & RGB_MASK, 0xABCDEF, "the pel's cell is the bottom-left");
+        assert!(s.host_block(5, 0, 2, 1).is_none(), "off the surface");
+        let mut f = Surface::new(6, 4);
+        f.set_dp(1.5);
+        assert!(f.host_block(0, 0, 2, 2).is_none(), "a fractional scale");
+        assert!(Surface::new(6, 4).host_block(0, 0, 2, 2).is_none(), "no copy at 1");
+    }
+
     /// A styled outline of a shape at a scale keeps its dashes' length:
     /// its brush is stamped across each segment, not along it (ADR-0159
     /// addendum).
@@ -2157,7 +2289,7 @@ mod tests {
             DrawOp::Pel { x: 4, y: 5, color: 0, mix: Mix::Overpaint },
             DrawOp::Shape { points: vec![(0, 0), (1, 1)], closed: true, fill, stroke: None },
             DrawOp::Figures { figures: vec![(vec![(2, 2)], true)], rule: None, boundary: 0, fill, stroke: None },
-            DrawOp::Blit { x: 1, y: 1, w: 1, h: 1, src: None, rop: 0, pattern: pat },
+            DrawOp::Blit { hi_src: None, x: 1, y: 1, w: 1, h: 1, src: None, rop: 0, pattern: pat },
             DrawOp::Clear,
         ];
         for op in &mut ops { op.translate(10, 20); }
@@ -2167,7 +2299,7 @@ mod tests {
         assert_eq!(ops[2], DrawOp::Shape { points: vec![(10, 20), (11, 21)], closed: true, fill: moved, stroke: None });
         assert_eq!(ops[3], DrawOp::Figures { figures: vec![(vec![(12, 22)], true)], rule: None, boundary: 0,
                                               fill: moved, stroke: None });
-        assert_eq!(ops[4], DrawOp::Blit { x: 11, y: 21, w: 1, h: 1, src: None, rop: 0,
+        assert_eq!(ops[4], DrawOp::Blit { hi_src: None, x: 11, y: 21, w: 1, h: 1, src: None, rop: 0,
                                            pattern: Pattern { origin: (11, 21), ..pat } });
         assert_eq!(ops[5], DrawOp::Clear);
         let mut far = DrawOp::Pel { x: i32::MAX - 1, y: 0, color: 0, mix: Mix::Overpaint };
@@ -2324,19 +2456,19 @@ mod tests {
         let mut s = Surface::new(4, 4);
         // A 3×2 source, bottom row first, with one hole.
         let src = vec![Some(1), Some(2), None, Some(4), Some(5), Some(6)];
-        s.draw(DrawOp::Blit { x: 2, y: 0, w: 3, h: 2, src: Some(src), rop: 0xCC, pattern: Pattern::solid(0) });
+        s.draw(DrawOp::Blit { hi_src: None, x: 2, y: 0, w: 3, h: 2, src: Some(src), rop: 0xCC, pattern: Pattern::solid(0) });
         assert_eq!(s.pel(2, 0), Some(1));
         assert_eq!(s.pel(3, 0), Some(2));
         assert_eq!(s.pel(3, 1), Some(5));
         assert_eq!(s.pel(2, 1), Some(4));
         assert_eq!(s.pel(1, 0), Some(WHITE), "left of the area");
         // No source: pattern copy, and a mismatched source is ignored.
-        s.draw(DrawOp::Blit { x: -1, y: 3, w: 9, h: 9, src: None, rop: 0xF0, pattern: Pattern::solid(RED) });
+        s.draw(DrawOp::Blit { hi_src: None, x: -1, y: 3, w: 9, h: 9, src: None, rop: 0xF0, pattern: Pattern::solid(RED) });
         assert_eq!(s.row_pels(3), Some(vec![RED; 4]));
-        s.draw(DrawOp::Blit { x: 0, y: 0, w: 2, h: 2, src: Some(vec![Some(7)]), rop: 0xCC, pattern: Pattern::solid(0) });
+        s.draw(DrawOp::Blit { hi_src: None, x: 0, y: 0, w: 2, h: 2, src: Some(vec![Some(7)]), rop: 0xCC, pattern: Pattern::solid(0) });
         assert_eq!(s.pel(0, 0), Some(WHITE));
         // Guest extremes do not overflow.
-        s.draw(DrawOp::Blit { x: i32::MIN, y: i32::MAX, w: u32::MAX, h: 1, src: None, rop: 0xF0, pattern: Pattern::solid(0) });
+        s.draw(DrawOp::Blit { hi_src: None, x: i32::MIN, y: i32::MAX, w: u32::MAX, h: 1, src: None, rop: 0xF0, pattern: Pattern::solid(0) });
     }
 
     #[test]
@@ -2544,8 +2676,8 @@ mod tests {
             DrawOp::TextFont { x: 30, y: 25, text: "Åy".into(), color: RED, font: FontSpec::system(), mix: Mix::Overpaint },
             DrawOp::Pel { x: 63, y: 0, color: RED, mix: Mix::Overpaint },
             DrawOp::Pel { x: 64, y: 0, color: RED, mix: Mix::Overpaint },
-            DrawOp::Blit { x: 50, y: 30, w: 30, h: 30, src: None, rop: 0x55, pattern: Pattern::solid(0) },
-            DrawOp::Blit { x: i32::MIN, y: i32::MAX, w: u32::MAX, h: 3, src: None, rop: 0xFF, pattern: Pattern::solid(0) },
+            DrawOp::Blit { hi_src: None, x: 50, y: 30, w: 30, h: 30, src: None, rop: 0x55, pattern: Pattern::solid(0) },
+            DrawOp::Blit { hi_src: None, x: i32::MIN, y: i32::MAX, w: u32::MAX, h: 3, src: None, rop: 0xFF, pattern: Pattern::solid(0) },
         ];
         for op in ops {
             let mut s = Surface::new(64, 40);

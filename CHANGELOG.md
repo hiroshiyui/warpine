@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Raster-operation blits at display scales** (ADR-0159 addendum): `GpiBitBlt`'s raster operations are applied to each host pixel at 1.5× or 2×, so a selection inverted with `ROP_DSTINVERT` or a masked blit keeps the crisp text under it, and a window's text copied unstretched within or between windows (`ROP_SRCCOPY`) stays crisp at whole scales, instead of turning into enlarged pels.
 - **XOR and the other mixes at display scales** (ADR-0159 addendum): rubber bands, tracking rectangles, inverted selections and other drawing with an `FM_*` mix are drawn again in host pixels at 1.5× or 2× rather than their pels enlarged; XOR drawn twice still puts everything back. Sample `pm_figures_test` (a pie through an area, an arch through paths, a dashed circle, XOR bands) checks its pels at 1× and 2× and has goldens at both.
 - **Patterns and dotted lines at display scales** (ADR-0159 addendum): patterned areas and styled lines (a dotted focus frame, dashed GPI lines, a disabled button's halftone) are drawn again in host pixels at 1.5× or 2×, their patterns keeping their pel spacing, instead of their pels enlarged. A styled outline keeps its dashes' length.
 - **Box-drawing characters as shapes in IBM Plex Mono cells** (ADR-0178 addendum): code page 437's single and double lines, blocks and shades are drawn cell-exact, so frames close at any cell size and scale, their double lines meeting as Unicode's chart draws them. Sample `vio_box_test`, with goldens at 1× and 1.5×.

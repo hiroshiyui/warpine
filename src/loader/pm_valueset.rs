@@ -702,7 +702,7 @@ impl Loader {
             // only where it lies on a surface (code review 2026-12-04).
             if let (Some((c0, c1)), Some((r0, r1))) = (on_surface(ix, iw), on_surface(iy, ih)) {
                 let src = (r0..r1).flat_map(|r| (c0..c1).map(move |c| ((r + c) % 2 == 0).then_some(bg))).collect();
-                p.op(DrawOp::Blit { x: ix + c0, y: iy + r0, w: (c1 - c0) as u32, h: (r1 - r0) as u32, src: Some(src),
+                p.op(DrawOp::Blit { hi_src: None, x: ix + c0, y: iy + r0, w: (c1 - c0) as u32, h: (r1 - r0) as u32, src: Some(src),
                                     rop: ROP_SRCCOPY as u8, pattern: Pattern::solid(0) });
             }
         }

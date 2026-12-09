@@ -7,7 +7,9 @@
  * through paths (GpiBeginPath, GpiPartialArc, GpiCloseFigure, GpiFillPath,
  * GpiOutlinePath), a dashed circle (LINETYPE_LONGDASH), and XOR rubber bands
  * (FM_XOR): one drawn once across a filled box and white, one drawn twice,
- * which leaves no trace. On the first WM_PAINT it reads pels back with
+ * which leaves no trace; then text, half of it inverted by a GpiBitBlt
+ * with ROP_DSTINVERT, and the whole copied beside it by a GpiBitBlt from
+ * the window to itself (ROP_SRCCOPY). On the first WM_PAINT it reads pels back with
  * GpiQueryPel; each check is shown in the window and written to stdout:
  *
  *   pm_figures_test: <name>: ok
@@ -178,6 +180,21 @@ static void draw_picture( HPS hps, LONG top )
     box( hps, DRO_OUTLINE, x0 + 150, top - 180, x0 + 250, top - 150 );
     box( hps, DRO_OUTLINE, x0 + 150, top - 180, x0 + 250, top - 150 );
     GpiSetMix( hps, FM_OVERPAINT );
+
+    /* Text, its left half inverted, and the whole copied to its right. */
+    {
+        POINTL apt[3];
+        GpiSetColor( hps, CLR_BLACK );
+        apt[0].x = x0 + 14; apt[0].y = top - 255;
+        GpiCharStringAt( hps, &apt[0], 9, "Warp Text" );
+        apt[0].x = x0 + 10; apt[0].y = top - 262;
+        apt[1].x = x0 + 50; apt[1].y = top - 236;
+        GpiBitBlt( hps, NULLHANDLE, 2, apt, ROP_DSTINVERT, BBO_IGNORE );
+        apt[0].x = x0 + 150; apt[0].y = top - 262;
+        apt[1].x = x0 + 230; apt[1].y = top - 236;
+        apt[2].x = x0 + 10;  apt[2].y = top - 262;
+        GpiBitBlt( hps, hps, 3, apt, ROP_SRCCOPY, BBO_IGNORE );
+    }
 }
 
 /* ---------- the checks, on the picture's pels ---------- */
@@ -185,7 +202,7 @@ static void draw_picture( HPS hps, LONG top )
 static void run_checks( HPS hps, LONG top )
 {
     LONG x0 = PICTURE_X;
-    LONG bg = pel_at( hps, x0 + 150, top - 240 );
+    LONG bg = pel_at( hps, x0 + 100, top - 115 );
 
     check( "area pie fills its sweep", pel_at( hps, x0 + 30, top - 65 ), CLR_RED );
     check( "area pie leaves the rest", pel_at( hps, x0 + 75, top - 60 ) == bg, TRUE );
@@ -195,6 +212,9 @@ static void run_checks( HPS hps, LONG top )
     check( "XOR once changes white", pel_at( hps, x0 + 200, top - 140 ) == bg, FALSE );
     check( "XOR once changes the box", pel_at( hps, x0 + 40, top - 170 ) == CLR_BLUE, FALSE );
     check( "XOR twice restores", pel_at( hps, x0 + 240, top - 150 ) == bg, TRUE );
+    check( "DSTINVERT inverts white", pel_at( hps, x0 + 12, top - 260 ) == bg, FALSE );
+    check( "DSTINVERT leaves the rest", pel_at( hps, x0 + 70, top - 260 ) == bg, TRUE );
+    check( "SRCCOPY copies the window", pel_at( hps, x0 + 152, top - 260 ), pel_at( hps, x0 + 12, top - 260 ) );
 }
 
 static void draw_results( HPS hps, LONG top )

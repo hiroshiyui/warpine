@@ -273,4 +273,16 @@ Drawings with another mix than overpaint (XOR rubber bands and tracking rectangl
 
 **Tests:** `surface.rs`'s `xor_drawings_at_a_scale_undo_themselves` (an outline, a diagonal, a filled shape and a dotted line drawn twice with XOR at 1.5× and 2× leave the copy as it was; an XOR diagonal steps inside cells).
 
+## Addendum (2026-12-09): raster-operation blits at the scale
+
+**Context.** `GpiBitBlt`'s raster operations were enlarged from the pels they changed: a selection inverted with `ROP_DSTINVERT`, a masked blit's AND and OR, or a window's text copied with `ROP_SRCCOPY` turned the crisp text under them back into enlarged pels.
+
+**Decision.**
+- A `DrawOp::Blit` at a scale is applied to each host pixel of its pels' cells (`Surface::blit_at_scale`): the pixel becomes `rop3(rop, P, S, D)` with P the pattern's colour at the pel (patterns keep their pel spacing), S the source's pel and D the host pixel itself. An operation reading the destination keeps the detail under it, and one that undoes itself (`DSTINVERT`, XOR) puts the copy back when drawn twice; one reading only P and S fills each cell with the pel's colour, as enlarging did.
+- A window as the source of an unstretched blit gives its host pixels too (`Surface::host_block`, the `hi_src` of the operation): S is then the source's host pixel, so text copied within or between windows stays crisp.
+
+**Warpine's own (unverified):** the source's host pixels only at a whole scale (at 1.5 a source's and a target's cells can differ in size) and only for an unstretched blit from a window wholly on its surface; memory bitmaps have no host copy.
+
+**Tests:** `surface.rs`'s `blits_at_a_scale_are_applied_to_the_host_pixels` (DSTINVERT over a diagonal drawn at the scale inverts each host pixel and twice puts it back, at 1.5× and 2×; a source's host pixels copied as they are, ones of the wrong size ignored) and `host_blocks_are_taken_at_whole_scales_only`; `pm_figures_test` (text inverted by `ROP_DSTINVERT` and copied by `ROP_SRCCOPY` from the window to itself) and its goldens, looked at.
+
 **Sample goldens (2026-12-09):** `samples/pm_figures_test` draws the addenda's figures through a program: a pie through an area, an arch filled and outlined through paths with an arc, a dashed circle and XOR bands (one drawn twice); `gui_pm_figures_test_checks_areas_paths_and_xor_at_both_scales` checks its pels at 1× and 2×, `gui_pm_figures_test_matches_the_goldens_at_one_and_two` compares its picture (`pm_figures_test`, `pm_figures_test_scale2`), both looked at.

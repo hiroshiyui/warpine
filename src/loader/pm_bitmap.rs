@@ -389,14 +389,22 @@ impl super::Loader {
                 s.pel(i32::try_from(sx).ok()?, i32::try_from(sy).ok()?)
             }).collect()
         };
-        let pels = match src {
-            BlitSource::None => None,
-            BlitSource::Shared(s, origin) => Some(sample(&s.lock_or_recover(), origin)),
-            BlitSource::Local(s) => Some(sample(s, (0, 0))),
+        // A window's source at a display scale also gives its host pixels
+        // when the blit copies it unstretched (ADR-0159 addendum).
+        let (pels, hi_src) = match src {
+            BlitSource::None => (None, None),
+            BlitSource::Shared(s, origin) => {
+                let mut s = s.lock_or_recover();
+                let hi = (sw == tw && sh == th).then(|| {
+                    s.host_block(sx0 + (cx0 - tx0) + origin.0, sy0 + (cy0 - ty0) + origin.1, cx1 - cx0, cy1 - cy0)
+                }).flatten();
+                (Some(sample(&s, origin)), hi)
+            }
+            BlitSource::Local(s) => (Some(sample(s, (0, 0))), None),
         };
         self.draw_ps(&pt, DrawOp::Blit {
             x: cx0 as i32, y: cy0 as i32, w: (cx1 - cx0) as u32, h: (cy1 - cy0) as u32,
-            src: pels, rop, pattern: pt.pattern,
+            src: pels, rop, pattern: pt.pattern, hi_src,
         });
         GPI_OK
     }
