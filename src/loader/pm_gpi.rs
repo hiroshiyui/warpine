@@ -152,7 +152,7 @@ const FM_SIZE:               u32 = 228;
 /// ([`DrawOp::Fine`]).
 fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
     match exact {
-        Some(points) => DrawOp::Fine { shape: Box::new(shape), points },
+        Some(points) => DrawOp::Fine { shape: Box::new(shape), points: vec![points] },
         None => shape,
     }
 }
@@ -728,11 +728,11 @@ impl super::Loader {
                 } else {
                     pm_shapes::full_arc_mapped(&t.xform.m, t.pos, t.arc_params, mult)
                 };
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::Closed(points.clone())) {
-                    return ApiResult::Normal(r);
-                }
                 let m = (!t.xform.identity).then_some(&t.xform.m);
                 let exact = pm_shapes::full_arc_exact(m, t.pos, t.arc_params, mult);
+                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::ArcClosed(points.clone(), exact.clone())) {
+                    return ApiResult::Normal(r);
+                }
                 self.draw_area_exact(&t, points, control, Some(exact));
                 ApiResult::Normal(GPI_OK)
             }
@@ -757,16 +757,17 @@ impl super::Loader {
                 } else {
                     pm_shapes::partial_arc_mapped(&t.xform.m, center, t.arc_params, mult, start, sweep)
                 };
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::To(arc.clone())) {
+                let m = (!t.xform.identity).then_some(&t.xform.m);
+                let arc_exact = pm_shapes::partial_arc_exact(m, center, t.arc_params, mult, start, sweep);
+                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::ArcTo(arc.clone(), arc_exact.clone())) {
                     if r == GPI_OK { self.set_current_pos(hps, end); }
                     return ApiResult::Normal(r);
                 }
                 let mut points = vec![t.dev(t.pos)];
                 points.extend(arc);
-                let m = (!t.xform.identity).then_some(&t.xform.m);
                 let from = t.dev(t.pos);
                 let mut exact = vec![(from.0 as f32, from.1 as f32)];
-                exact.extend(pm_shapes::partial_arc_exact(m, center, t.arc_params, mult, start, sweep));
+                exact.extend(arc_exact);
                 self.draw_path_exact(&t, points, Some(exact));
                 self.set_current_pos(hps, end);
                 ApiResult::Normal(GPI_OK)
@@ -784,15 +785,18 @@ impl super::Loader {
                 } else {
                     pm_shapes::point_arc_mapped(&t.xform.m, t.dev(t.pos), t.dev(p1), t.dev(p2), t.arc_params)
                 };
-                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::To(path.clone())) {
-                    if r == GPI_OK { self.set_current_pos(hps, p2); }
-                    return ApiResult::Normal(r);
-                }
                 let exact = if t.xform.identity {
                     pm_shapes::point_arc_exact(None, t.pos, p1, p2, t.arc_params)
                 } else {
                     pm_shapes::point_arc_exact(Some(&t.xform.m), t.dev(t.pos), t.dev(p1), t.dev(p2), t.arc_params)
                 };
+                // The figure builder adds the arc from the current position:
+                // its points after the first.
+                let rest: Vec<(f32, f32)> = exact.iter().skip(1).copied().collect();
+                if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::ArcTo(path.clone(), rest)) {
+                    if r == GPI_OK { self.set_current_pos(hps, p2); }
+                    return ApiResult::Normal(r);
+                }
                 self.draw_path_exact(&t, path, Some(exact));
                 self.set_current_pos(hps, p2);
                 ApiResult::Normal(GPI_OK)

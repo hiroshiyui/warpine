@@ -240,7 +240,9 @@ The arcs drawn again at the scale (the addendum before) went through GPI's point
 
 - **`DrawOp::Fine`:** a `DrawOp::Shape` with its points before they were rounded (`f32`, PM coordinates). It is drawn in pels, bounded and moved as its shape; a surface at a scale draws the shape again through the exact points, each mapped to the cell centre of its position (`floor((v + 0.5) · dp − 0.5)`), still in the scratch surface of the touched cells.
 - **Where:** `GpiFullArc`, `GpiPartialArc` (with the line from the current position) and `GpiPointArc` keep their exact points (`pm_shapes::*_exact`, the same points before `pel`; in device pels under a transform).
-- **Not yet:** arcs inside an area or a path, which the figure builder (`pm_area.rs`) keeps as pels (`doc/TODOs.md`).
+- **Areas and paths too** (later the same day): the figure builder (`pm_area::Figures`) keeps each figure's exact points beside its pels (an arc's from `Part::ArcTo` / `Part::ArcClosed`, a line's its pels), and an area (`GpiEndArea`) or a path filled or outlined (`GpiFillPath`, `GpiOutlinePath`) carries them as `DrawOp::Fine`, now one list per figure; mapped like the pels (cell centres, or the top-left rule's corners without a boundary). A path widened (`GpiStrokePath`, `GpiModifyPath`), a clip path and a region keep the pels.
+
+**Tests (areas):** `pm_area.rs`'s `figures_keep_their_arcs_exact_points`; `surface.rs`'s `figures_with_exact_points_are_smooth_at_the_scale`.
 
 **Warpine's own (unverified):** the exact points as `f32`, at most `MAX_SHAPE_POINTS` of them.
 

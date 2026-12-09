@@ -58,6 +58,10 @@ const MAX_CURVE_INPUT: i32 = 8190;
 /// A figure: its points and whether it is closed.
 pub type Figure = (Vec<(i32, i32)>, bool);
 
+/// Each figure's points before arcs were rounded to pels (ADR-0159
+/// addendum), one list a figure.
+pub type ExactFigures = Vec<Vec<(f32, f32)>>;
+
 /// The figures an area or path bracket is building, in device pels (each
 /// primitive maps its points with the transforms in force when it is
 /// called).
@@ -65,6 +69,12 @@ pub type Figure = (Vec<(i32, i32)>, bool);
 pub struct Figures {
     done: Vec<Figure>,
     current: Vec<(i32, i32)>,
+    /// Each figure's points before arcs were rounded to pels (the pels'
+    /// own for lines and boxes), for drawing at a display scale (ADR-0159
+    /// addendum); `curved` once an arc added some.
+    exact_done: ExactFigures,
+    exact_current: Vec<(f32, f32)>,
+    curved: bool,
     total: usize,
     /// The start of the current figure in world coordinates: where a
     /// closing line leaves the current position.
@@ -80,14 +90,26 @@ impl Figures {
     /// device pels; `from_world` in world coordinates) through `pts`; false
     /// (nothing added) when the bracket would hold too many points.
     pub fn line_to(&mut self, from: (i32, i32), from_world: (i32, i32), pts: &[(i32, i32)]) -> bool {
+        self.line_to_exact(from, from_world, pts, None)
+    }
+
+    /// [`Self::line_to`] with the points before they were rounded (an
+    /// arc's).
+    pub fn line_to_exact(&mut self, from: (i32, i32), from_world: (i32, i32), pts: &[(i32, i32)],
+                         exact: Option<&[(f32, f32)]>) -> bool {
         let start = usize::from(self.current.is_empty());
         if !self.room(start + pts.len()) { return false; }
         if self.current.is_empty() {
             self.current.push(from);
+            self.exact_current.push(as_f32(from));
             self.start_world = from_world;
         }
         for &p in pts {
             if self.current.last() != Some(&p) { self.current.push(p); }
+        }
+        match exact {
+            Some(e) => { self.exact_current.extend_from_slice(e); self.curved = true; }
+            None => self.exact_current.extend(pts.iter().copied().map(as_f32)),
         }
         self.total += start + pts.len();
         true
@@ -97,15 +119,28 @@ impl Figures {
     pub fn move_to(&mut self) {
         if !self.current.is_empty() {
             self.done.push((std::mem::take(&mut self.current), false));
+            self.exact_done.push(std::mem::take(&mut self.exact_current));
         }
+        self.exact_current.clear();
     }
 
     /// Add a complete closed figure (box, full arc).
     pub fn closed_figure(&mut self, pts: Vec<(i32, i32)>) -> bool {
+        self.closed_figure_exact(pts, None)
+    }
+
+    /// [`Self::closed_figure`] with the points before they were rounded (a
+    /// full arc's).
+    pub fn closed_figure_exact(&mut self, pts: Vec<(i32, i32)>, exact: Option<Vec<(f32, f32)>>) -> bool {
         if !self.room(pts.len()) { return false; }
         self.move_to();
         self.total += pts.len();
+        let exact = match exact {
+            Some(e) => { self.curved = true; e }
+            None => pts.iter().copied().map(as_f32).collect(),
+        };
         self.done.push((pts, true));
+        self.exact_done.push(exact);
         true
     }
 
@@ -114,6 +149,7 @@ impl Figures {
     pub fn close(&mut self) -> Option<(i32, i32)> {
         self.current.first()?;
         self.done.push((std::mem::take(&mut self.current), true));
+        self.exact_done.push(std::mem::take(&mut self.exact_current));
         Some(self.start_world)
     }
 
@@ -124,9 +160,29 @@ impl Figures {
         (first != last).then_some(self.start_world)
     }
 
-    pub fn finish(mut self) -> Vec<Figure> {
+    pub fn finish(self) -> Vec<Figure> {
+        self.finish_exact().0
+    }
+
+    /// [`Self::finish`], and each figure's exact points when an arc added
+    /// some (`None`: they are the pels).
+    pub fn finish_exact(mut self) -> (Vec<Figure>, Option<ExactFigures>) {
         self.move_to();
-        self.done
+        let exact = (self.curved && self.exact_done.len() == self.done.len()).then_some(self.exact_done);
+        (self.done, exact)
+    }
+}
+
+fn as_f32((x, y): (i32, i32)) -> (f32, f32) {
+    (x as f32, y as f32)
+}
+
+/// `op` (a `DrawOp::Figures`) with its figures' exact points, when there
+/// are some.
+pub(super) fn with_exact_figures(op: DrawOp, exact: Option<ExactFigures>) -> DrawOp {
+    match exact {
+        Some(points) => DrawOp::Fine { shape: Box::new(op), points },
+        None => op,
     }
 }
 
@@ -146,7 +202,9 @@ pub enum PathState {
     /// Between `GpiBeginPath` and `GpiEndPath`.
     Open(Figures),
     /// Defined, not used yet.
-    Defined(Vec<Figure>),
+    /// Its figures, with their exact points when an arc added some
+    /// (`Figures::finish_exact`), for filling and outlining at a scale.
+    Defined(Vec<Figure>, Option<ExactFigures>),
     /// `GpiModifyPath(MPATH_STROKE)`: the wide line along the figures.
     Stroked(Vec<Figure>, Stroke),
 }
@@ -168,6 +226,11 @@ pub(super) enum Part {
     To(Vec<(i32, i32)>),
     /// A complete closed figure.
     Closed(Vec<(i32, i32)>),
+    /// An arc from the current position through these points, with the
+    /// points before they were rounded.
+    ArcTo(Vec<(i32, i32)>, Vec<(f32, f32)>),
+    /// A full arc, with its points before they were rounded.
+    ArcClosed(Vec<(i32, i32)>, Vec<(f32, f32)>),
     /// A new figure starts (`GpiMove`).
     Move,
 }
@@ -330,6 +393,8 @@ impl Loader {
         let ok = match part {
             Part::To(pts) => figures.line_to(from, from_world, &pts),
             Part::Closed(pts) => figures.closed_figure(pts),
+            Part::ArcTo(pts, exact) => figures.line_to_exact(from, from_world, &pts, Some(&exact)),
+            Part::ArcClosed(pts, exact) => figures.closed_figure_exact(pts, Some(exact)),
             Part::Move => { figures.move_to(); true }
         };
         drop(wm);
@@ -453,15 +518,16 @@ impl Loader {
             area
         };
         let o = area.options;
-        let figures = all_closed(&area.figures.finish());
+        let (figures, exact) = area.figures.finish_exact();
+        let figures = all_closed(&figures);
         if !figures.is_empty() {
-            self.draw_ps(&t, DrawOp::Figures {
+            self.draw_ps(&t, with_exact_figures(DrawOp::Figures {
                 figures,
                 rule: Some(rule(o & BA_WINDING != 0)),
                 boundary: u32::from(o & BA_EXCL == 0),
                 fill: Some(area.fill),
                 stroke: if o & BA_BOUNDARY != 0 { t.stroke() } else { None },
-            });
+            }, exact));
         }
         GPI_OK
     }
@@ -488,7 +554,8 @@ impl Loader {
             None => PMERR_INV_HPS,
             Some(ps) => match ps.path.take() {
                 Some(PathState::Open(f)) => {
-                    ps.path = Some(PathState::Defined(f.finish()));
+                    let (figures, exact) = f.finish_exact();
+                    ps.path = Some(PathState::Defined(figures, exact));
                     return 1;
                 }
                 other => { ps.path = other; PMERR_NOT_IN_PATH }
@@ -558,7 +625,7 @@ impl Loader {
         let Some(ps) = wm.ps_map.get_mut(&hps) else { return Err(PMERR_INV_HPS) };
         if id != 1 { return Err(PMERR_INV_PATH_ID); }
         match ps.path.take() {
-            Some(p @ (PathState::Defined(_) | PathState::Stroked(..))) => Ok(p),
+            Some(p @ (PathState::Defined(..) | PathState::Stroked(..))) => Ok(p),
             other => { ps.path = other; Err(PMERR_PATH_UNKNOWN) }
         }
     }
@@ -578,18 +645,18 @@ impl Loader {
             Err(e) => return self.gpi_fail(tid, e),
         };
         let op = match (how, path) {
-            (PathUse::Fill, PathState::Defined(f)) => DrawOp::Figures {
+            (PathUse::Fill, PathState::Defined(f, exact)) => with_exact_figures(DrawOp::Figures {
                 figures: all_closed(&f),
                 rule: Some(rule(options & FPATH_WINDING != 0)),
                 boundary: u32::from(options & FPATH_EXCL == 0),
                 fill: Some(t.fill()), stroke: None,
-            },
+            }, exact),
             (PathUse::Fill, PathState::Stroked(f, how)) => stroke_op((f, how), t.fill()),
-            (PathUse::Stroke, PathState::Defined(f)) =>
+            (PathUse::Stroke, PathState::Defined(f, _)) =>
                 stroke_op(stroked(f, geom_width(t.line_width_geom), t.line_end, t.line_join), t.fill()),
-            (PathUse::Outline, PathState::Defined(f)) => DrawOp::Figures {
+            (PathUse::Outline, PathState::Defined(f, exact)) => with_exact_figures(DrawOp::Figures {
                 figures: f, rule: None, boundary: 0, fill: None, stroke: t.stroke(),
-            },
+            }, exact),
             // A modified path can only be filled or made a clip path or region.
             (_, PathState::Stroked(..)) => return self.gpi_fail(tid, PMERR_PATH_UNKNOWN),
             (_, PathState::Open(_)) => unreachable!("take_path returns defined paths"),
@@ -607,7 +674,7 @@ impl Loader {
             (geom_width(ps.line_width_geom), ps.line_end, ps.line_join)
         };
         match self.take_path(hps, id) {
-            Ok(PathState::Defined(f)) => {
+            Ok(PathState::Defined(f, _)) => {
                 let (f, how) = stroked(f, width, end, join);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
                 if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(PathState::Stroked(f, how)); }
@@ -629,7 +696,7 @@ impl Loader {
     /// outline of its wide line.
     fn path_region(path: PathState, winding: bool, excl: bool) -> Option<Region> {
         match path {
-            PathState::Defined(f) => {
+            PathState::Defined(f, _) => {
                 let figs: Vec<(&[(i32, i32)], bool)> = f.iter().map(|(p, _)| (p.as_slice(), true)).collect();
                 Region::from_figures(&figs, Some(rule(winding)), u32::from(!excl))
             }
@@ -927,6 +994,31 @@ mod tests {
         poly_line(l, hps, &[(40, 10), (40, 40), (10, 40)]);
         move_to(l, hps, (25, 25));
         poly_line(l, hps, &[(55, 25), (55, 55), (25, 55)]);
+    }
+
+    /// An area's figures keep their arcs' exact points beside the pels,
+    /// one list a figure, the pels' own for lines (ADR-0159 addendum); none
+    /// without an arc.
+    #[test]
+    fn figures_keep_their_arcs_exact_points() {
+        let mut f = super::Figures::default();
+        assert!(f.line_to((0, 0), (0, 0), &[(10, 0), (10, 10)]));
+        f.move_to();
+        let (figs, exact) = f.clone().finish_exact();
+        assert_eq!(figs.len(), 1);
+        assert!(exact.is_none(), "lines alone: the pels are exact");
+        let arc = vec![(30, 20), (28, 26), (20, 30)];
+        let arc_exact = vec![(30.0, 20.0), (27.6, 25.9), (20.3, 30.0)];
+        assert!(f.line_to_exact((20, 20), (20, 20), &arc, Some(&arc_exact)));
+        assert!(f.closed_figure_exact(vec![(50, 50), (60, 50), (55, 58)], Some(vec![(50.0, 50.0), (60.0, 50.0), (55.4, 58.2)])));
+        let (figs, exact) = f.finish_exact();
+        let exact = exact.expect("an arc gave exact points");
+        assert_eq!(figs.len(), 3);
+        assert_eq!(exact.len(), 3, "one list a figure");
+        assert_eq!(exact[0], vec![(0.0, 0.0), (10.0, 0.0), (10.0, 10.0)], "a line's are its pels");
+        assert_eq!(exact[1][0], (20.0, 20.0), "the arc starts at the current position");
+        assert_eq!(exact[1][2], (27.6, 25.9));
+        assert_eq!(exact[2][2], (55.4, 58.2));
     }
 
     #[test]
