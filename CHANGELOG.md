@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Stack objects larger than the program area** (ADR-0094 addendum): a program's stack object of zeros that reaches past the 16 MB program area is placed in the allocator, with the initial ESP and its fixups following; bitwiseworks LIBCn's `ld.exe` (24 MB of stack) loads and runs.
 - **`DosLocalInfo` and `DosGlobalInfo`** (DOSCALLS 216, 217): imports of these absolute symbols get the information segments' selectors (the segments built for the import), as bitwiseworks LIBCn imports them as data.
 - **REXX's `DIRECTORY()`** (IBM's *OS/2 Procedures Language 2/REXX*): the current directory with its drive, after changing to a given one; in CMD's scripts and in programs that run REXX through the REXX API. bitwiseworks LIBCn's `dllar.exe` runs its whole script with it.
 - **LIBCn programs run**: the Far16 thunk of emx and bitwiseworks LIBCn (`_libc_thunk1`) far-returns to a 16-bit stub through `DosFlatToSel`'s selector of a code address, which now is a code tile, as on OS/2 (ADR-0134 addendum); with it LIBCn's start-up sets its 16-bit signal handler and LIBCn's tools run to their end: `emxexp` lists an Open Watcom object's exports.

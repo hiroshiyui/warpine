@@ -2123,7 +2123,8 @@ fn text_checks_pass_env(sample: &str, prefix: &str, min: usize, env: &[(&str, &s
 /// to its end without a crash: LIBCn's start-up calls 16-bit APIs through
 /// its Far16 thunk, which needs code tiles. Run without arguments, each
 /// says how to use it, or ends with 0; `emxexp` given an Open Watcom
-/// object lists its exports. `dllar.exe` runs the REXX script it carries.
+/// object lists its exports. `dllar.exe` runs the REXX script it carries;
+/// `ld.exe`'s 24 MB stack object is placed in the allocator (ADR-0094).
 #[test]
 fn ported_libcn_tools_load() {
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ported/bin");
@@ -2155,12 +2156,6 @@ fn ported_libcn_tools_load() {
     for tool in &tools {
         let (stdout, stderr, code, crashed) = run(tool, &[], &[]);
         let name = tool.file_name().unwrap().to_string_lossy();
-        // ld.exe's stack object is 24 MB, past the 16 MB program area
-        // (ADR-0094; doc/TODOs.md): the one refusal expected, until then.
-        if name == "ld.exe" {
-            assert!(stderr.contains("lies outside the program area"), "ld.exe loads now: drop this case\n{stderr}");
-            continue;
-        }
         // LIBCX0.DLL imports TCPIP32, a module Warpine does not have yet
         // (doc/TODOs.md): the one unknown module allowed.
         let known: String = stderr.lines().filter(|l| !l.contains("TCPIP32")).collect::<Vec<_>>().join("\n");

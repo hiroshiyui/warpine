@@ -1103,7 +1103,7 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 
 /// Run a loaded 32-bit program, `module` being its file: as a PM program
 /// on the desktop, a VIO program in its window, or headless.
-fn run_lx_program(mut loader: loader::Loader, lx_file: lx::LxFile, module: loader::lx_loader::ModuleFile,
+fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: loader::lx_loader::ModuleFile,
                   gdb: Option<std::net::TcpListener>, args: &[&str]) {
     set_host_args(&loader, args);
 
@@ -1120,7 +1120,13 @@ fn run_lx_program(mut loader: loader::Loader, lx_file: lx::LxFile, module: loade
     let is_pm = loader.is_pm_app(&lx_file);
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
-    if let Err(e) = loader.load(&lx_file, &module) {
+    // A stack object past the program area, placed in the allocator
+    // (ADR-0094 addendum).
+    let placed_stack = loader.place_large_stack(&mut lx_file).unwrap_or_else(|e| {
+        eprintln!("Failed to load executable: {e}");
+        std::process::exit(1);
+    });
+    if let Err(e) = loader.load_placed(&lx_file, &module, placed_stack) {
         eprintln!("Failed to load executable: {}", e);
         std::process::exit(1);
     }

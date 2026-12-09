@@ -59,3 +59,14 @@ The rule "TIB and PIB below 1 MB, for 16-bit segment arithmetic" no longer held:
   - `tests/integration.rs` `test_large_static_data_is_the_programs_own`: `bigdata_test`, 13 checks with 1.5 MB of static data, covering its own writes, the TIB and PIB outside it, a thread, thread-local memory, `DosGetInfoSeg`, and file I/O across all of it;
   - every existing sample, 32-bit and 16-bit, on the new layout; the PM samples with resources cover resource objects;
   - `thunk_test` now checks that the TIB and PIB lie outside the program area, where it used to require Warpine's old addresses.
+
+## Addendum (2026-12-09): a stack object larger than the program area
+
+The program area ends at 16 MB, where Warpine's API stubs, process tables and system area begin. bitwiseworks LIBCn's `ld.exe` (emx's a.out linker) has a stack object of 24 MB at `0x40000`, which reaches `0x01840000`, and was refused. OS/2 gives programs far more room below its 512 MB line; Warpine's layout cannot.
+
+**Decision.** A program's stack object that reaches past the program area is placed in the allocator instead (`place_large_stack`, before the load), when it is only the stack: not the entry object, not executable, not a resource, and no page of it stored in the file. It is allocated tile-aligned and zeroed, the object table given its new base, so that the initial ESP, the stack's bounds in the TIB (`MainStack`) and every fixup naming it follow. The program-area check skips only an object Warpine placed so (`load_placed`); one a program itself declares in the allocator is refused as before.
+
+**Warpine's choices (unverified):** an object of zeros only; the allocator's memory, not a fixed address, so code that reaches its stack by a hard-coded address (no fixup) would miss it.
+
+**Consequences.** `ld.exe` loads and runs. The allocator has 24 MB fewer for such a program. Tests: `a_large_stack_object_is_placed_in_the_allocator`; `ported_libcn_tools_load`.
+

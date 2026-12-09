@@ -1535,7 +1535,7 @@ All addresses are guest physical (GPA = GVA in Warpine's flat model):
 | `0x01830000` | 30 B | `LINFOSEG` (local information segment, the next tile) |
 | `0x02000000` | ~30 MB | Dynamic allocation pool (`DosAllocMem`) |
 
-A 32-bit program whose objects leave the program area or overlap is refused at load ("Failed to load executable", exit code 1). Before ADR-0094, Warpine's structures lay at `0x80000`–`0xBFFFF`, inside any program with more than about 450 KB of static data, which then lost some of its own bytes.
+A 32-bit program whose objects leave the program area or overlap is refused at load ("Failed to load executable", exit code 1), but for a stack object of zeros only (not the entry object, no page in the file) that reaches past it: that one is placed in the allocator, tile-aligned, and the initial ESP and the fixups follow it (ADR-0094 addendum; LIBCn's `ld.exe` asks for 24 MB). Before ADR-0094, Warpine's structures lay at `0x80000`–`0xBFFFF`, inside any program with more than about 450 KB of static data, which then lost some of its own bytes.
 
 ### GDT Layout
 

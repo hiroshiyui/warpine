@@ -216,7 +216,46 @@ impl super::Loader {
         Arc::clone(&self.shared)
     }
 
+    /// A program whose stack object reaches past the program area (the
+    /// LIBCn package's `ld.exe` asks for 24 MB; ADR-0094 addendum): when
+    /// the object is the stack and no more (not the entry object, not
+    /// executable, no page of it in the file), it is placed in the
+    /// allocator instead, tile-aligned and zeroed, and `lx_file` given its
+    /// new base, so that the initial ESP, the stack's bounds and the
+    /// fixups that name it follow. Returns that base, which `load_placed`
+    /// lets past the program-area check; `None` when nothing moved.
+    pub(crate) fn place_large_stack(&self, lx_file: &mut LxFile) -> Result<Option<u32>, String> {
+        use crate::lx::header::{PAGE_INVALID, PAGE_ZEROED};
+        let index = (lx_file.header.esp_object as usize).wrapping_sub(1);
+        let Some(o) = lx_file.object_table.get(index) else { return Ok(None) };
+        let bytes = o.size.max(o.page_count.saturating_mul(PAGE_SIZE));
+        if u64::from(o.base_address) + u64::from(bytes) <= u64::from(EXE_AREA_END)
+            || o.flags & (OBJ_RESOURCE | super::vmem::LX_OBJECT_EXEC) != 0
+            || lx_file.header.eip_object == lx_file.header.esp_object {
+            return Ok(None);
+        }
+        let first = (o.page_map_index as usize).saturating_sub(1);
+        let stored = (0..o.page_count as usize).any(|p| lx_file.page_map.get(first + p)
+            .is_some_and(|pm| pm.data_size > 0 && pm.flags != PAGE_ZEROED && pm.flags != PAGE_INVALID));
+        if stored { return Ok(None); }
+        let whole = bytes.checked_next_multiple_of(TILE_SIZE).ok_or("the stack object is too large")?;
+        let addr = self.shared.mem_mgr.lock_or_recover().alloc_tile_aligned(whole)
+            .ok_or_else(|| format!("no memory for the {} MB stack object", whole >> 20))?;
+        self.guest_slice_mut(addr, whole as usize).ok_or("the stack object lies outside guest memory")?.fill(0);
+        info!("stack object {} ({} KB) placed at 0x{addr:08X}, past the program area's end", index + 1, bytes >> 10);
+        lx_file.object_table[index].base_address = addr;
+        Ok(Some(addr))
+    }
+
+    /// A program with every object where its linker put it (the tests').
+    #[cfg(test)]
     pub(crate) fn load(&mut self, lx_file: &LxFile, path: &ModuleFile) -> io::Result<()> {
+        self.load_placed(lx_file, path, None)
+    }
+
+    /// [`load`](Self::load) of a program whose stack object
+    /// `place_large_stack` placed at `placed_stack`.
+    pub(crate) fn load_placed(&mut self, lx_file: &LxFile, path: &ModuleFile, placed_stack: Option<u32>) -> io::Result<()> {
         // A program starts in its entry object, on its stack object: both
         // must be objects of the file (the parser lets 0 through, which a
         // DLL may have), or `setup_guest` could not index them.
@@ -234,8 +273,11 @@ impl super::Loader {
         // Resource objects are reached only through the resource table, never
         // by fixups: they go wherever the allocator puts them (linkers give
         // them base address 0).
-        let extents: Vec<(u32, u32, u32)> = lx_file.object_table.iter()
-            .filter(|o| o.flags & OBJ_RESOURCE == 0)
+        // A stack object `place_large_stack` placed is in the allocator.
+        let placed = |i: usize, o: &crate::lx::header::ObjectTableEntry|
+            placed_stack.is_some_and(|b| i + 1 == lx_file.header.esp_object as usize && o.base_address == b);
+        let extents: Vec<(u32, u32, u32)> = lx_file.object_table.iter().enumerate()
+            .filter(|&(i, o)| o.flags & OBJ_RESOURCE == 0 && !placed(i, o)).map(|(_, o)| o)
             .map(|o| (o.base_address, o.size, o.page_count)).collect();
         check_exe_objects(&extents).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
         let mut file = path.open(&self.shared)?;
@@ -837,6 +879,39 @@ mod tests {
             assert_eq!(err.kind(), std::io::ErrorKind::InvalidData, "{err}");
         }
         assert!(Loader::new_mock().load(&lx, &path.into()).is_ok());
+    }
+
+    /// A stack object past the program area (ld.exe's 24 MB; ADR-0094
+    /// addendum) is placed in the allocator when it is only zeros, and the
+    /// program loads; one with pages in the file, or declared there by the
+    /// program itself, is refused.
+    #[test]
+    fn a_large_stack_object_is_placed_in_the_allocator() {
+        use crate::lx::header::ObjectTableEntry;
+        use super::super::constants::{DYNAMIC_ALLOC_BASE, TILE_SIZE};
+        let path = "samples/hello/hello.exe";
+        if !std::path::Path::new(path).exists() { return; }
+        let with_stack = |page_count: u32| {
+            let mut lx = crate::lx::LxFile::open(path).unwrap();
+            lx.object_table.push(ObjectTableEntry { size: 0x0180_0000, base_address: 0x0010_0000, flags: 0x2003,
+                                                    page_map_index: 1, page_count, reserved: 0 });
+            lx.header.esp_object = lx.object_table.len() as u32;
+            lx.header.esp = 0x0180_0000;
+            lx
+        };
+        let mut lx = with_stack(0);
+        let mut loader = Loader::new_mock();
+        let placed = loader.place_large_stack(&mut lx).unwrap().expect("placed");
+        assert!(placed >= DYNAMIC_ALLOC_BASE && placed.is_multiple_of(TILE_SIZE));
+        assert_eq!(lx.object_table.last().unwrap().base_address, placed);
+        assert!(loader.load_placed(&lx, &path.into(), Some(placed)).is_ok());
+
+        let mut stored = with_stack(1);
+        assert_eq!(Loader::new_mock().place_large_stack(&mut stored).unwrap(), None, "a page in the file");
+        assert!(Loader::new_mock().load(&stored, &path.into()).is_err());
+        let mut declared = with_stack(0);
+        declared.object_table.last_mut().unwrap().base_address = DYNAMIC_ALLOC_BASE;
+        assert!(Loader::new_mock().load_placed(&declared, &path.into(), None).is_err(), "not placed by Warpine");
     }
 
     /// Load noinit.dll (samples/dll_noinit) with the mock loader; its 3 exports are registered by ordinal and by name.

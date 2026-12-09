@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 3262 unit tests (3097 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat) + 359 integration tests
+cargo test                                 # 3263 unit tests (3098 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat) + 359 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -71,7 +71,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
 
 | Constant | Value | What it is |
 |---|---|---|
-| `EXE_AREA_START` – `EXE_AREA_END` | `0x10000` – `0x01000000` | Program area; an EXE's objects must fit without overlap (ADR-0094) |
+| `EXE_AREA_START` – `EXE_AREA_END` | `0x10000` – `0x01000000` | Program area; an EXE's objects must fit without overlap (ADR-0094; a stack object of zeros past it goes to the allocator, addendum) |
 | `MAGIC_API_BASE` / `EXIT_TRAP_ADDR` | `0x01000000` / `0x010003FF` | API thunks / exit trap |
 | `PROCESS_TABLES` | `0x01200000` (2 MB) | Supervisor-only: the process's page tables (8 + 60 + 16: program area, allocator, shared arena) the three directories of 1–4 GB (ADR-0114, ADR-0131) |
 | `PAGING_EXTRA_BASE` – `_END` | `0x01400000` – `0x01800000` | Supervisor-only large pages: 256 more paging blocks (ADR-0115) |
