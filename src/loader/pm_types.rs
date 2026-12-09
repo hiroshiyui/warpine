@@ -2109,8 +2109,20 @@ impl WindowManager {
             super::constants::desktop_size()
         };
         let s = Surface::shared(w, h);
+        // A window's surface keeps a copy in host pixels at the session's
+        // scale (ADR-0159 step 2b); bitmaps stay pels.
+        s.lock_or_recover().set_dp(self.session_scale.dp);
         self.surfaces.insert(frame, s.clone());
         Some(s)
+    }
+
+    /// The session's scales (ADR-0159), once the GUI knows them: every
+    /// window surface made before keeps its copy in host pixels at them.
+    pub fn set_session_scale(&mut self, scale: crate::gui::scale::SessionScale) {
+        self.session_scale = scale;
+        for s in self.surfaces.values() {
+            s.lock_or_recover().set_dp(scale.dp);
+        }
     }
 
     /// Where presentation space `hps` draws: its selected bitmap, else the

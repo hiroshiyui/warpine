@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI step 2b, part 1** (ADR-0159 addendum): at a display scale other than 1, a window's surface keeps a copy in host pixels beside its pels: boxes, pels, solid lines and text drawn again at the scale (one-pel lines `round(dp)` thick, text at its size × dp), everything else enlarged from the pels it changed. Programs still read pels. Not shown yet: the compositors and the desktop server take the pels until part 3.
 - **Stack objects larger than the program area** (ADR-0094 addendum): a program's stack object of zeros that reaches past the 16 MB program area is placed in the allocator, with the initial ESP and its fixups following; bitwiseworks LIBCn's `ld.exe` (24 MB of stack) loads and runs.
 - **`DosLocalInfo` and `DosGlobalInfo`** (DOSCALLS 216, 217): imports of these absolute symbols get the information segments' selectors (the segments built for the import), as bitwiseworks LIBCn imports them as data.
 - **REXX's `DIRECTORY()`** (IBM's *OS/2 Procedures Language 2/REXX*): the current directory with its drive, after changing to a given one; in CMD's scripts and in programs that run REXX through the REXX API. bitwiseworks LIBCn's `dllar.exe` runs its whole script with it.

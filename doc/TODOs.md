@@ -194,7 +194,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
 - [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1 and 2a done)
-  - [ ] Step 2b, drawing in host pixels for crisp text and lines, designed in ADR-0159's addendum of 2026-12-05 in four parts: the surface in host pixels with pels outside, reading back at cell centres with memory spaces at dp 1, pixmaps in host pixels with a protocol bump, VIO cells.
+  - [ ] Step 2b, drawing in host pixels: part 1 done (2026-12-09) as a copy in host pixels beside the pels (ADR-0159 addendum), which also covers part 2 (programs read pels). Left: part 3, showing it (pixmaps in host pixels with their size in pels, a desktop protocol bump; both compositors and the in-process desktop in host pixels; chrome enlarged until step 4), and part 4, VIO cells from the font at the scale.
   - [ ] Step 3: the system font at the text scale.
   - [ ] Steps 4–5: chrome, controls and bitmaps at the scale.
   - [ ] Step 7: what programs see (`DevQueryCaps` at 96 × scale dpi).

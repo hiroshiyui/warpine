@@ -3047,8 +3047,8 @@ impl PmRenderer for SdlRenderer {
         self.stats.record_iteration();
         // The session's scales, for the loader (once).
         if let Some(scale) = self.unpublished_scale.take() {
-            debug!("[GUI] session scale {}x, text {}x (not applied to drawing yet, ADR-0159)", scale.dp, scale.sp);
-            shared.window_mgr.lock_or_recover().session_scale = scale;
+            debug!("[GUI] session scale {}x, text {}x (ADR-0159)", scale.dp, scale.sp);
+            shared.window_mgr.lock_or_recover().set_session_scale(scale);
         }
         // Audio commands from the vCPU threads (they wake this loop too).
         self.audio.pump(&shared.audio);

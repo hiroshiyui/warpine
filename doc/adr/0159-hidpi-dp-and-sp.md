@@ -1,6 +1,6 @@
 # ADR-0159: HiDPI with density-independent pels (dp) and a text scale (sp)
 
-- **Status:** Accepted (step 1, the scales, and step 2a, scaled presentation with input in pels, implemented 2026-12-05; crisp drawing in host pixels not yet; `~/.claude/plans/hidpi-dp-sp.md`)
+- **Status:** Accepted (step 1, the scales, and step 2a, scaled presentation with input in pels, implemented 2026-12-05; step 2b part 1, a copy in host pixels, 2026-12-09, not shown yet; `~/.claude/plans/hidpi-dp-sp.md`)
 - **Date:** 2026-12-04
 - **Sources:** Android's [density-independent pixels and scale-independent pixels](https://developer.android.com/training/multiscreen/screendensities); SDL3's per-display content scale
 
@@ -93,3 +93,20 @@ Step 2a enlarges a desktop drawn in pels, so text and lines are soft at 1.5 and 
 **Order:** part 1 with unit tests that compare a surface at 2 (read back at the cell centres) with the same drawing at 1, and new golden pictures at 1.5 and 2. Then part 2, part 3 (a protocol bump) and part 4. Step 3 (text at the sp scale) can follow part 1.
 
 **Warpine's own (unverified):** the rounding grid, the one-pel snap to `round(dp)` at the cell's start, memory spaces kept at dp 1, and cell-centre reads.
+
+## Addendum (2026-12-09): step 2b, part 1 done another way: a copy in host pixels beside the pels
+
+The design of 2026-12-05 made a surface's one buffer host pixels and had every reader take cell centres. About 130 places outside `surface.rs` read or write a surface's buffer directly (most of them the VIO console), and every read-back path would have changed. Part 1 is built instead as **two buffers**:
+
+- **The pels stay the surface's truth.** Drawing, `GpiQueryPel`, blits out of a window, memory presentation spaces, the VIO console's direct writes and the GUI script's dumps see exactly what they saw at scale 1. Part 2 (reading back) needs nothing more.
+- **A window's surface keeps a copy in host pixels** at the session's dp (`Surface::set_dp`, from `WindowManager::frame_surface` and `set_session_scale`; `None` at dp 1 and for bitmaps). Pel `i` covers host pixels `round(i·dp)` … `round((i+1)·dp)`, PM coordinates from the bottom-left, so cells tile without gaps.
+- **Drawn again at the scale:** pels, filled boxes, box outlines (sides `round(dp)` thick at the start of their cells), solid horizontal and vertical lines (the same), clears, and text (`Text`, `TextFont`, unrotated `GlyphRun`) at its pixel size × dp, through the same rasterisers.
+- **Enlarged from the pels:** every other operation (blits, shapes, figures, rotated text, dashed and diagonal lines) copies into the copy only the pels it changed, each filling its cell, so crisp neighbours stay crisp; and pels written past the drawing operations are found by comparing the pels with a snapshot when the copy is read (`Surface::hires`).
+- **Clipping** puts back the host pixels of every pel outside the clip, as for the pels. A scroll moves the copy at a whole scale and enlarges the moved pels at a fractional one.
+
+**Not shown yet:** the compositors and the pixmaps sent to the desktop server still take the pels (part 3); the copy is kept and tested. The cost is the second drawing of each operation at dp ≠ 1; nothing changes at dp 1.
+
+**Warpine's own (unverified):** the two buffers; which operations are drawn again; enlarging the rest cell by cell; the snapshot comparison.
+
+**Tests:** `surface.rs`: `a_surface_at_a_whole_scale_draws_crisp_boxes_lines_and_cells`, `cells_tile_the_copy_at_a_fractional_scale`, `other_operations_and_direct_writes_are_enlarged_from_the_pels`, `text_is_drawn_again_at_the_scale`, `clipping_and_scrolling_keep_the_copy_in_step`, `scale_one_keeps_no_copy`.
+

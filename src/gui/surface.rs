@@ -440,10 +440,48 @@ pub struct Surface {
     /// apart stay apart (a clock in one corner and a cursor in another do
     /// not damage the window between them), up to `MAX_DAMAGE_RECTS`.
     changed: Damage,
+    /// A window surface's copy in host pixels at the session's dp (ADR-0159
+    /// step 2b, addendum 2026-12-09); `None` at dp 1 and for memory
+    /// presentation spaces' bitmaps, which stay pels.
+    hires: Option<Box<HiRes>>,
     /// Test builds can record every operation applied, so tests can check
     /// what was drawn as well as the resulting pixels.
     #[cfg(test)]
     pub record: Option<Vec<DrawOp>>,
+}
+
+/// A surface's copy in host pixels (ADR-0159, addendum 2026-12-09). The
+/// pels stay the surface's truth (what programs read back, what the VIO
+/// console and others write directly); this copy is what a compositor
+/// shows. Pel `i` covers host pixels `round(i·dp)` up to `round((i+1)·dp)`
+/// (PM coordinates, from the bottom-left), so pels tile without gaps.
+/// Boxes, pels, solid axis-aligned lines and text are drawn again at the
+/// scale (crisp, one-pel lines `round(dp)` host pixels at the start of
+/// their cells); every other operation, and every pel written past the
+/// drawing operations, is enlarged from the pels it changed.
+pub struct HiRes {
+    pub surface: Surface,
+    dp: f64,
+    /// The pels as this copy last took them: one that differs was written
+    /// past the drawing operations and is enlarged when the copy is read.
+    snapshot: Vec<u32>,
+}
+
+/// A font's pixel size at `dp`, at least 1.
+fn scaled_px(px: u16, dp: f64) -> u16 {
+    (f64::from(px) * dp).round().clamp(1.0, f64::from(u16::MAX)) as u16
+}
+
+impl HiRes {
+    /// Pel coordinate `i` (PM, either axis) as a host-pixel coordinate.
+    fn g(&self, i: i32) -> i32 {
+        (f64::from(i) * self.dp).round().clamp(-1e7, 1e7) as i32
+    }
+
+    /// A one-pel line's thickness in host pixels.
+    fn thickness(&self) -> i32 {
+        (self.dp.round() as i32).max(1)
+    }
 }
 
 /// A surface shared between the drawing API threads and the compositor.
@@ -456,6 +494,7 @@ impl Surface {
         let n = width as usize * height as usize;
         Surface {
             buffer: vec![SURFACE_BLANK; n], width, height, generation: 0, changed: Damage::new(width as i32, height as i32),
+            hires: None,
             #[cfg(test)]
             record: None,
         }
@@ -488,6 +527,137 @@ impl Surface {
         self.generation += 1;
         self.changed = Damage::new(width as i32, height as i32);
         self.changed.add_all();
+        if let Some(dp) = self.hires.as_ref().map(|h| h.dp) {
+            self.hires = None;
+            self.set_dp(dp as f32);
+        }
+    }
+
+    /// Keep a copy in host pixels at `dp` (a window's surface, ADR-0159),
+    /// or none at dp 1. The copy starts as the pels enlarged; a surface
+    /// whose host size would pass [`MAX_SURFACE_DIM`] keeps none.
+    pub fn set_dp(&mut self, dp: f32) {
+        let dp = f64::from(dp);
+        if (dp - 1.0).abs() < 1e-3 || !(1.0..=8.0).contains(&dp) {
+            self.hires = None;
+            return;
+        }
+        if self.hires.as_ref().is_some_and(|h| (h.dp - dp).abs() < 1e-6) { return; }
+        let (hw, hh) = ((f64::from(self.width) * dp).round(), (f64::from(self.height) * dp).round());
+        if hw > f64::from(MAX_SURFACE_DIM) || hh > f64::from(MAX_SURFACE_DIM) {
+            self.hires = None;
+            return;
+        }
+        let mut snapshot = self.buffer.clone();
+        // Every pel differs from the snapshot once: the first sync enlarges all.
+        for p in &mut snapshot { *p = !*p; }
+        self.hires = Some(Box::new(HiRes { surface: Surface::new(hw as u32, hh as u32), dp, snapshot }));
+        self.sync_hires(Rect::at(0, 0, self.width as i32, self.height as i32));
+    }
+
+    /// The scale of the host-pixel copy (1 without one).
+    pub fn dp(&self) -> f32 {
+        self.hires.as_ref().map_or(1.0, |h| h.dp as f32)
+    }
+
+    /// The copy in host pixels, brought up to date with pels written past
+    /// the drawing operations; `None` at dp 1.
+    pub fn hires(&mut self) -> Option<&Surface> {
+        if self.hires.is_some() {
+            self.sync_hires(Rect::at(0, 0, self.width as i32, self.height as i32));
+        }
+        self.hires.as_ref().map(|h| &h.surface)
+    }
+
+    /// Host-pixel rows (from the top) of pel row `sy` (from the top).
+    fn host_rows(&self, h: &HiRes, sy: i32) -> std::ops::Range<i32> {
+        let (ph, hh) = (self.height as i32, h.surface.height as i32);
+        (hh - h.g(ph - sy)).max(0)..(hh - h.g(ph - 1 - sy)).min(hh)
+    }
+
+    /// Enlarge into the copy every pel of `r` (screen rows) that differs
+    /// from the snapshot, and take it into the snapshot.
+    fn sync_hires(&mut self, r: Rect) {
+        let Some(mut h) = self.hires.take() else { return };
+        let r = r.intersect(&self.bounds());
+        let (w, hw) = (self.width as usize, h.surface.width as usize);
+        for sy in r.y0..r.y1 {
+            let rows = self.host_rows(&h, sy);
+            for x in r.x0..r.x1 {
+                let i = sy as usize * w + x as usize;
+                let p = self.buffer[i];
+                if h.snapshot[i] == p { continue; }
+                h.snapshot[i] = p;
+                let (c0, c1) = (h.g(x).max(0) as usize, (h.g(x + 1) as usize).min(hw));
+                for hy in rows.clone() {
+                    h.surface.buffer[hy as usize * hw..][c0..c1].fill(p);
+                }
+            }
+        }
+        self.hires = Some(h);
+    }
+
+    /// Take `r` (screen rows) of the pels into the snapshot as they are:
+    /// the copy was drawn there at the scale.
+    fn snap_hires(&mut self, r: Rect) {
+        let Some(h) = self.hires.as_mut() else { return };
+        let r = r.intersect(&Rect::at(0, 0, self.width as i32, self.height as i32));
+        let w = self.width as usize;
+        for sy in r.y0..r.y1 {
+            let a = sy as usize * w;
+            h.snapshot[a + r.x0 as usize..a + r.x1 as usize].copy_from_slice(&self.buffer[a + r.x0 as usize..a + r.x1 as usize]);
+        }
+    }
+
+    /// `op` drawn again in host pixels, or `None` when it is enlarged from
+    /// the pels it changes instead.
+    fn scaled_ops(h: &HiRes, op: &DrawOp) -> Option<Vec<DrawOp>> {
+        let t = h.thickness();
+        let cell = |lo: i32, hi: i32| (h.g(lo), h.g(hi.saturating_add(1)) - 1);
+        Some(match *op {
+            DrawOp::Clear => vec![DrawOp::Clear],
+            DrawOp::Pel { x, y, color, mix } => {
+                let ((x1, x2), (y1, y2)) = (cell(x, x), cell(y, y));
+                vec![DrawOp::Box { x1, y1, x2, y2, color, fill: true, mix }]
+            }
+            DrawOp::Box { x1, y1, x2, y2, color, fill, mix } => {
+                let ((l, r), (b, tp)) = (cell(x1.min(x2), x1.max(x2)), cell(y1.min(y2), y1.max(y2)));
+                if fill {
+                    vec![DrawOp::Box { x1: l, y1: b, x2: r, y2: tp, color, fill: true, mix }]
+                } else {
+                    // The outline's sides at the start of their cells.
+                    let (xl, xr, yb, yt) = (h.g(x1.min(x2)), h.g(x1.max(x2)), h.g(y1.min(y2)), h.g(y1.max(y2)));
+                    let side = |x1, y1, x2, y2| DrawOp::Box { x1, y1, x2, y2, color, fill: true, mix };
+                    if mix != Mix::Overpaint && mix != Mix::LeaveAlone { return None; }
+                    vec![side(l, yb, r, yb + t - 1), side(l, yt, r, yt + t - 1),
+                         side(xl, b, xl + t - 1, tp), side(xr, b, xr + t - 1, tp)]
+                }
+            }
+            DrawOp::Line { x1, y1, x2, y2, color, mix, style } if style == 0xFFFF && (x1 == x2 || y1 == y2) => {
+                let ((l, r), (b, tp)) = if y1 == y2 {
+                    (cell(x1.min(x2), x1.max(x2)), (h.g(y1), h.g(y1) + t - 1))
+                } else {
+                    ((h.g(x1), h.g(x1) + t - 1), cell(y1.min(y2), y1.max(y2)))
+                };
+                vec![DrawOp::Box { x1: l, y1: b, x2: r, y2: tp, color, fill: true, mix }]
+            }
+            DrawOp::Text { x, y, ref text, color, cjk } => {
+                let spec = FontSpec { cjk, ..FontSpec::SYSTEM };
+                let descent = font::metrics(spec).descent;
+                let font = FontSpec { px: scaled_px(spec.px, h.dp), ..spec };
+                vec![DrawOp::TextFont { x: h.g(x), y: h.g(y.saturating_add(descent)), text: text.clone(), color, font, mix: Mix::Overpaint }]
+            }
+            DrawOp::TextFont { x, y, ref text, color, font, mix } => {
+                let font = FontSpec { px: scaled_px(font.px, h.dp), ..font };
+                vec![DrawOp::TextFont { x: h.g(x), y: h.g(y), text: text.clone(), color, font, mix }]
+            }
+            DrawOp::GlyphRun { ref glyphs, color, font, mix, matrix } if matrix == glyph_transform::IDENTITY => {
+                let font = FontSpec { px: scaled_px(font.px, h.dp), ..font };
+                let glyphs = glyphs.iter().map(|&(c, x, y)| (c, h.g(x), h.g(y))).collect();
+                vec![DrawOp::GlyphRun { glyphs, color, font, mix, matrix }]
+            }
+            _ => return None,
+        })
     }
 
     /// The areas changed since the last call (screen coordinates, inside
@@ -665,7 +835,23 @@ impl Surface {
             }
         }
         self.generation += 1;
-        self.note_change(Rect::new(x0, self.row(y1 - 1), x1, self.row(y0) + 1));
+        let moved = Rect::new(x0, self.row(y1 - 1), x1, self.row(y0) + 1);
+        self.note_change(moved);
+        // The copy in host pixels: moved as well at a whole scale, so what
+        // was drawn crisp stays so; at a fractional one the cells do not
+        // move by whole host pixels, and the moved pels are enlarged.
+        if let Some(mut h) = self.hires.take() {
+            let k = h.dp.round();
+            if (h.dp - k).abs() < 1e-6 {
+                let k = k as i32;
+                h.surface.scroll(h.g(x0), h.g(y0), h.g(x1), h.g(y1), dx.saturating_mul(k), dy.saturating_mul(k));
+                self.hires = Some(h);
+                self.snap_hires(moved);
+            } else {
+                self.hires = Some(h);
+                self.sync_hires(moved);
+            }
+        }
     }
 
     /// PM row `y` (`width` pels); `None` outside the surface.
@@ -683,6 +869,16 @@ impl Surface {
     pub fn draw(&mut self, op: DrawOp) {
         let touched = self.op_bounds(&op);
         self.apply(&op);
+        // The copy in host pixels: drawn again at the scale, or the pels
+        // the operation changed enlarged.
+        if let Some(mut h) = self.hires.take() {
+            let scaled = Self::scaled_ops(&h, &op);
+            if let Some(ops) = &scaled {
+                for o in ops { h.surface.apply(o); }
+            }
+            self.hires = Some(h);
+            if scaled.is_some() { self.snap_hires(touched) } else { self.sync_hires(touched) }
+        }
         self.note_change(touched);
         self.generation += 1;
         #[cfg(test)]
@@ -716,6 +912,17 @@ impl Surface {
         let saved: Vec<u32> = (touched.y0..touched.y1)
             .flat_map(|sy| self.buffer[sy as usize * w + touched.x0 as usize..][..tw].iter().copied())
             .collect();
+        // The copy in host pixels is clipped the same way, cell by cell:
+        // its block under the touched pels, saved.
+        let host_saved = self.hires.as_ref().map(|h| {
+            let (hw, hh) = (h.surface.width as i32, h.surface.height as i32);
+            let rows = self.host_rows(h, touched.y0).start..self.host_rows(h, touched.y1 - 1).end;
+            let cols = h.g(touched.x0).clamp(0, hw)..h.g(touched.x1).clamp(0, hw);
+            let block: Vec<u32> = rows.clone().filter(|&r| r < hh).flat_map(|r| {
+                h.surface.buffer[r as usize * hw as usize..][cols.start as usize..cols.end as usize].iter().copied()
+            }).collect();
+            (rows, cols, block)
+        });
         self.draw(op);
         for (r, sy) in (touched.y0..touched.y1).enumerate() {
             let y = self.height as i32 - 1 - sy;
@@ -728,10 +935,24 @@ impl Surface {
                 if s > x {
                     let (a, b) = ((x - touched.x0) as usize, (s - touched.x0) as usize);
                     row[a..b].copy_from_slice(&old[a..b]);
+                    if let (Some(h), Some((rows, cols, block))) = (self.hires.as_mut(), host_saved.as_ref()) {
+                        let (hh, hw) = (h.surface.height as i32, h.surface.width as usize);
+                        let bw = (cols.end - cols.start) as usize;
+                        let r = (hh - h.g(y + 1)).max(rows.start)..(hh - h.g(y)).min(rows.end);
+                        let c = h.g(x).max(cols.start)..h.g(s).min(cols.end);
+                        for hy in r {
+                            let (at, from) = (hy as usize * hw, (hy - rows.start) as usize * bw);
+                            let (c0, c1) = (c.start as usize, c.end.max(c.start) as usize);
+                            h.surface.buffer[at + c0..at + c1]
+                                .copy_from_slice(&block[from + c0 - cols.start as usize..from + c1 - cols.start as usize]);
+                        }
+                    }
                 }
                 x = x.max(e.clamp(touched.x0, touched.x1));
             }
         }
+        // The pels put back are the copy's again.
+        self.snap_hires(touched);
     }
 
     fn apply(&mut self, op: &DrawOp) {
@@ -1056,6 +1277,121 @@ impl Surface {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The host-pixel copy (ADR-0159 step 2b): pel `i`'s cell is host
+    /// pixels round(i·dp) .. round((i+1)·dp), from the bottom-left.
+    fn host_at(s: &mut Surface, hx: i32, hy_from_bottom: i32) -> u32 {
+        let h = s.hires().expect("a copy");
+        h.buffer[(h.height as i32 - 1 - hy_from_bottom) as usize * h.width as usize + hx as usize] & RGB_MASK
+    }
+
+    #[test]
+    fn a_surface_at_a_whole_scale_draws_crisp_boxes_lines_and_cells() {
+        let mut s = Surface::new(10, 8);
+        s.set_dp(2.0);
+        assert_eq!(s.hires().map(|h| (h.width, h.height)), Some((20, 16)));
+        s.draw(DrawOp::Pel { x: 3, y: 2, color: 0xFF0000, mix: Mix::Overpaint });
+        assert!((6..8).all(|x| (4..6).all(|y| host_at(&mut s, x, y) == 0xFF0000)), "a pel fills its 2×2 cell");
+        assert_ne!(host_at(&mut s, 8, 4), 0xFF0000);
+        // A one-pel line is round(dp) host pixels thick, at its cells' start.
+        s.draw(DrawOp::Line { x1: 0, y1: 6, x2: 9, y2: 6, color: 0x00FF00, mix: Mix::Overpaint, style: 0xFFFF });
+        assert!((0..20).all(|x| host_at(&mut s, x, 12) == 0x00FF00 && host_at(&mut s, x, 13) == 0x00FF00));
+        assert_ne!(host_at(&mut s, 0, 14), 0x00FF00);
+        // An outline's sides too.
+        s.draw(DrawOp::Box { x1: 1, y1: 1, x2: 5, y2: 4, color: 0x0000FF, fill: false, mix: Mix::Overpaint });
+        assert_eq!((host_at(&mut s, 2, 5), host_at(&mut s, 3, 5), host_at(&mut s, 4, 5)), (0x0000FF, 0x0000FF, s.pel(2, 2).unwrap()));
+        // The pels themselves are as at dp 1.
+        let mut one = Surface::new(10, 8);
+        for op in [DrawOp::Pel { x: 3, y: 2, color: 0xFF0000, mix: Mix::Overpaint },
+                   DrawOp::Line { x1: 0, y1: 6, x2: 9, y2: 6, color: 0x00FF00, mix: Mix::Overpaint, style: 0xFFFF },
+                   DrawOp::Box { x1: 1, y1: 1, x2: 5, y2: 4, color: 0x0000FF, fill: false, mix: Mix::Overpaint }] {
+            one.draw(op);
+        }
+        assert_eq!(s.buffer, one.buffer);
+    }
+
+    #[test]
+    fn cells_tile_the_copy_at_a_fractional_scale() {
+        let mut s = Surface::new(7, 5);
+        s.set_dp(1.5);
+        assert_eq!(s.hires().map(|h| (h.width, h.height)), Some((11, 8)));
+        // Every pel its own colour: every host pixel takes its cell's.
+        for x in 0..7 { for y in 0..5 {
+            s.draw(DrawOp::Pel { x, y, color: (x * 16 + y) as u32, mix: Mix::Overpaint });
+        } }
+        let h = s.hires().unwrap();
+        let cell = |i: i32| (f64::from(i) * 1.5).round() as i32;
+        for hx in 0..11 { for hy in 0..8 {
+            let x = (0..7).find(|&x| cell(x) <= hx && hx < cell(x + 1)).unwrap();
+            let y = (0..5).find(|&y| cell(y) <= hy && hy < cell(y + 1)).unwrap();
+            assert_eq!(h.buffer[(7 - hy) as usize * 11 + hx as usize] & RGB_MASK, (x * 16 + y) as u32, "({hx}, {hy})");
+        } }
+    }
+
+    #[test]
+    fn other_operations_and_direct_writes_are_enlarged_from_the_pels() {
+        let mut s = Surface::new(6, 6);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Blit { x: 1, y: 1, w: 2, h: 1, src: Some(vec![Some(0x123456), Some(0x654321)]), rop: 0xCC,
+                              pattern: Pattern::solid(0) });
+        assert_eq!((host_at(&mut s, 2, 2), host_at(&mut s, 3, 3), host_at(&mut s, 4, 2)), (0x123456, 0x123456, 0x654321));
+        // A pel written past the drawing operations (as the VIO console
+        // does) reaches the copy when it is read.
+        let i = s.index(5, 5).unwrap();
+        s.buffer[i] = 0xABCDEF;
+        assert_eq!(host_at(&mut s, 11, 11), 0xABCDEF);
+        s.put_row(0, &[0x111111; 6]);
+        assert_eq!(host_at(&mut s, 0, 0), 0x111111);
+    }
+
+    #[test]
+    fn text_is_drawn_again_at_the_scale() {
+        let mut one = Surface::new(40, 20);
+        let mut two = Surface::new(40, 20);
+        two.set_dp(2.0);
+        for s in [&mut one, &mut two] {
+            s.draw(DrawOp::Box { x1: 0, y1: 0, x2: 39, y2: 19, color: 0xFFFFFF, fill: true, mix: Mix::Overpaint });
+            s.draw(DrawOp::Text { x: 2, y: 4, text: "Hg".into(), color: 0, cjk: CjkRegion::Auto });
+        }
+        assert_eq!(one.buffer, two.buffer, "the pels as at dp 1");
+        let ink = |b: &[u32]| b.iter().filter(|&&p| p & RGB_MASK != 0xFFFFFF).count();
+        // The rows with ink, top to bottom.
+        let rows = |b: &[u32], w: usize| {
+            let r: Vec<usize> = b.chunks(w).enumerate().filter(|(_, row)| row.iter().any(|&p| p & RGB_MASK != 0xFFFFFF)).map(|(i, _)| i).collect();
+            r.last().unwrap() - r.first().unwrap() + 1
+        };
+        let h = two.hires().unwrap();
+        let (pels, host) = (ink(&one.buffer), ink(&h.buffer));
+        assert!(pels > 0 && host > 2 * pels && host != 4 * pels, "drawn again, not enlarged: {pels} pels, {host} host pixels");
+        let (tall, taller) = (rows(&one.buffer, 40), rows(&h.buffer, 80));
+        assert!(taller.abs_diff(2 * tall) <= 2, "twice as tall: {tall} pel rows, {taller} host rows");
+    }
+
+    #[test]
+    fn clipping_and_scrolling_keep_the_copy_in_step() {
+        let mut s = Surface::new(8, 4);
+        s.set_dp(2.0);
+        // Only the left half may be drawn.
+        let clip = Region::rect(region::RRect::new(0, 0, 4, 4));
+        s.draw_clipped(DrawOp::Box { x1: 0, y1: 0, x2: 7, y2: 3, color: 0x00FF00, fill: true, mix: Mix::Overpaint }, Some(&clip));
+        assert_eq!((host_at(&mut s, 7, 3), host_at(&mut s, 8, 3)), (0x00FF00, SURFACE_BLANK & RGB_MASK));
+        assert_eq!(s.pel(4, 1), Some(SURFACE_BLANK & RGB_MASK));
+        // A scroll at a whole scale moves the host pixels by dp per pel.
+        s.draw(DrawOp::Pel { x: 0, y: 0, color: 0xFF0000, mix: Mix::Overpaint });
+        s.scroll(0, 0, 8, 4, 2, 0);
+        assert_eq!((host_at(&mut s, 4, 0), host_at(&mut s, 5, 1)), (0xFF0000, 0xFF0000));
+        assert_eq!(s.pel(2, 0), Some(0xFF0000));
+    }
+
+    #[test]
+    fn scale_one_keeps_no_copy() {
+        let mut s = Surface::new(4, 4);
+        s.set_dp(1.0);
+        assert!(s.hires().is_none());
+        s.set_dp(2.0);
+        s.resize(5, 3);
+        assert_eq!(s.hires().map(|h| (h.width, h.height)), Some((10, 6)), "a resize keeps the scale");
+    }
 
     /// BlitAlpha blends source over: alpha 0 keeps the surface, 255
     /// replaces it, between mixes the two (icons' soft edges).
