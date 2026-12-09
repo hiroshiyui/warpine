@@ -22,6 +22,14 @@ const MAX_FLUSHED_BYTES: usize = 4096;
 const KBDHWID_SIZE: u16 = 8;
 const KBDHWID_MIN: u16 = 4;
 
+
+/// How long a wait for a key (`KbdCharIn`, `DosRead` of the keyboard)
+/// sleeps before it looks again at whether to stop: what stops it (the
+/// process's end, a signal for thread 1, `DosKillThread`) and every key
+/// notify `kbd_cond`, so this is only a safety net. An idle program
+/// waiting for a key woke 20 times a second with 50 ms (2026-12-09).
+pub(crate) const KEY_WAIT_SAFETY: Duration = Duration::from_secs(1);
+
 impl super::Loader {
     pub(crate) fn handle_kbdcalls(&self, vcpu: &mut dyn VcpuBackend, _vcpu_id: u32, ordinal: u32) -> super::ApiResult {
         let esp = vcpu.get_regs().unwrap().rsp;
@@ -132,9 +140,10 @@ impl super::Loader {
                     }
                     return NO_ERROR;
                 }
-                // IO_WAIT: sleep on condvar; recheck every 50 ms for shutdown
+                // IO_WAIT: sleep on the condvar, which a key, the process's
+                // end, a signal for thread 1 and DosKillThread all notify.
                 let (new_queue, _) = self.shared.kbd_cond
-                    .wait_timeout(queue, Duration::from_millis(50))
+                    .wait_timeout(queue, KEY_WAIT_SAFETY)
                     .unwrap();
                 queue = new_queue;
             };
@@ -720,6 +729,31 @@ mod tests {
         assert_eq!(loader.kbd_string_in(buf, sib, 0, 0), 0);
         assert_eq!(loader.guest_read::<u16>(sib.wrapping_add(2)), Some(4));
         assert_eq!(loader.guest_read_bytes(buf, 4).unwrap(), b"dir!");
+    }
+
+    /// A thread waiting in KbdCharIn returns as soon as the process ends:
+    /// the end notifies the wait, which otherwise sleeps up to a second
+    /// (an idle program waiting for a key woke 20 times a second).
+    #[test]
+    fn a_kbd_char_in_waiting_for_a_key_ends_with_the_process() {
+        let (tx, rx) = std::sync::mpsc::channel();
+        let waiter = std::thread::spawn(move || {
+            let loader = Loader::new_mock();
+            loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+            tx.send(std::sync::Arc::clone(&loader.shared)).unwrap();
+            let mut vcpu = MockVcpu::new();
+            let esp = 0x1000u32;
+            vcpu.regs.rsp = esp as u64;
+            write_stack(&loader, esp, &[0, 0, 0x2000]); // IO_WAIT
+            loader.handle_kbdcalls(&mut vcpu, 0, 4)
+        });
+        let shared = rx.recv().unwrap();
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let asked = std::time::Instant::now();
+        crate::loader::signals::request_exit(&shared, 0);
+        let result = waiter.join().unwrap();
+        assert!(matches!(result, ApiResult::Normal(ERROR_INVALID_FUNCTION)), "ended, no key");
+        assert!(asked.elapsed() < std::time::Duration::from_millis(500), "woken, not timed out");
     }
 
     #[test]

@@ -6,8 +6,9 @@
 use super::*;
 
 /// How long the line editor waits for a key before it looks again at
-/// whether the process is ending (it is woken for both).
-const KEY_WAIT_SAFETY: Duration = Duration::from_secs(1);
+/// whether the process is ending (it is woken for both): the keyboard
+/// calls' safety net.
+use super::super::kbdcalls::KEY_WAIT_SAFETY;
 
 impl CmdShell {
     // ── Keyboard input ───────────────────────────────────────────────────────

@@ -1277,8 +1277,10 @@ impl super::Loader {
         if table.kill(caller, tid) {
             table.kick(tid);
             drop(table);
-            // A thread held by the caller's critical section ends now.
+            // A thread held by the caller's critical section ends now, and
+            // one waiting for a key looks at once (it waits up to a second).
             self.shared.threads.wake_crit_waiters();
+            self.shared.kbd_cond.notify_all();
             NO_ERROR
         } else {
             ERROR_INVALID_THREADID

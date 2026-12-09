@@ -22,7 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
-- **CMD.EXE's prompt waits without a timer** (ADR-0052 addendum): the line editor's wait for a key woke every 50 ms to look for the process's end, which wakes it anyway; it now waits up to a second, so an idle prompt wakes about once a second.
+- **Waits for a key without a timer** (ADR-0052 addendum): CMD.EXE's prompt, `KbdCharIn` and `DosRead` of the keyboard woke every 50 ms to look for the process's end, a signal or `DosKillThread`, which wake them anyway (`DosKillThread` now too); they wait up to a second, so a program idle at a prompt wakes about once a second.
 - **An idle VIO window wakes less** (ADR-0052 addendum): its screen is looked at every 100 ms once it has been quiet for a second (30 ms while it changes or input comes, and always at the cursor's blink), so an idle CMD.EXE window wakes the GUI loop about 20 times a second instead of 33 (1.0% → 0.7–0.8% of a CPU in a debug build).
 
 ## [0.0.31] - 2026-12-09

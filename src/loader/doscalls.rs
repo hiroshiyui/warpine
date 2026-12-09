@@ -406,7 +406,7 @@ impl super::Loader {
                         if self.stop_or_restart() { return ERROR_INVALID_FUNCTION; }
                         if let Some(ki) = queue.pop_front() { break ki; }
                         let (new_q, _) = self.shared.kbd_cond
-                            .wait_timeout(queue, Duration::from_millis(50))
+                            .wait_timeout(queue, super::kbdcalls::KEY_WAIT_SAFETY)
                             .unwrap();
                         queue = new_q;
                     }
