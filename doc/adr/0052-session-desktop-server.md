@@ -205,3 +205,15 @@ When the desktop runs in the program's own process with the software compositor,
 Measured headless the same day, moving the cursor with the arrow keys in the Text Editor redrew 15% of the desktop per composite instead of 28%, and an average composite took 2.82 ms instead of 3.24 ms. A program that repaints its whole client, as an MLE does after each key, gains nothing.
 
 Tests: `a_frame_in_place_damages_only_its_changes_and_cursor`; the 162 GUI golden tests, which run in process on the software compositor, would show a missed area as stale pixels.
+
+## Addendum (2026-12-09): an idle VIO window's poll
+
+A VIO program, and CMD.EXE (Warpine's own code), writes the screen without waking the GUI loop, so a VIO window looked at it every 30 ms (`VIO_POLL`): an idle window woke 33 times a second and took 1.0% of a CPU in a debug build (headless, CMD.EXE at its prompt, 10 s). The console is locked in 158 places, many in host code, so no single write wakes the loop.
+
+- **The poll's pace** (`VioWindow::poll_wait`): every 30 ms while the screen changed (more than the cursor's blink) or input came within the last second (`VIO_ACTIVE_FOR`), else every 100 ms (`VIO_IDLE_POLL`); never past the cursor's next blink, so the blink keeps its beat.
+- **Input** for the window (`handle_sdl_event`'s input events, the desktop server's too) brings the fast pace back at once, so typing echoes as before; a program's output after a quiet second shows within 100 ms rather than 30.
+- **Measured:** the GUI thread wakes about 20 times a second instead of 33; the idle window takes 0.7–0.8% of a CPU in a debug build. The rest is each loop pass's own cost and another thread's 10 wake-ups a second (`doc/TODOs.md`).
+
+**Warpine's own (unverified):** the 100 ms idle pace and the one second of fast pace.
+
+**Tests:** `vio_window.rs`'s `the_poll_slows_down_when_the_screen_is_quiet`; the VIO window's integration tests (scripted text and dumps) as before.

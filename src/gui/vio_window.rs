@@ -71,9 +71,15 @@ pub const VIO_ENV: &str = "WARPINE_VIO";
 /// Half period of the cursor blink, as in the text window.
 pub const CURSOR_BLINK: Duration = Duration::from_millis(500);
 
-/// How often the GUI loop looks at the VIO buffer at most: the program
-/// writes it without waking the loop.
+/// How often the GUI loop looks at the VIO buffer while the screen is
+/// busy: the program (and CMD.EXE, in Warpine's own code) writes it
+/// without waking the loop.
 pub const VIO_POLL: Duration = Duration::from_millis(30);
+/// How often it looks once the screen has been quiet for [`VIO_ACTIVE_FOR`]
+/// (an idle window woke 33 times a second; measured 2026-12-09).
+pub const VIO_IDLE_POLL: Duration = Duration::from_millis(100);
+/// How long after a change or an input the window keeps [`VIO_POLL`].
+pub const VIO_ACTIVE_FOR: Duration = Duration::from_secs(1);
 
 /// Title prefix while the window is in Mark mode (Warpine's wording).
 pub const MARKING_PREFIX: &str = "Marking: ";
@@ -333,6 +339,8 @@ pub struct VioWindow {
     /// The state the last poll saw (`None` before one, or once a redraw is
     /// due).
     probe: Option<Probe>,
+    /// When the screen last changed or input last came (the poll's pace).
+    last_activity: Instant,
 }
 
 impl VioWindow {
@@ -342,6 +350,7 @@ impl VioWindow {
             frame, shown: None, blink_epoch: Instant::now(), pixels: Vec::new(), client_px: Vec::new(), written: Default::default(),
             origin: (0, 0), layout: None, last_cursor: None, mode: VioMode::Normal, mark: None, drag: None,
             drag_point: None, last_autoscroll: None, title: None, track: None, probe: None,
+            last_activity: Instant::now(),
             big: Vec::new(), big_key: None,
         }
     }
@@ -379,6 +388,23 @@ impl VioWindow {
         self.mark.map(|(a, b)| CellRect::spanning(a, b))
     }
 
+    /// Input came for the window: the screen will likely change, so the
+    /// poll keeps its fast pace for a while.
+    pub fn note_activity(&mut self) {
+        self.last_activity = Instant::now();
+    }
+
+    /// How long the GUI loop may wait before it looks at the screen again:
+    /// [`VIO_POLL`] while the screen changed or input came within
+    /// [`VIO_ACTIVE_FOR`], else [`VIO_IDLE_POLL`]; never past the cursor's
+    /// next blink, so the blink keeps its beat.
+    pub fn poll_wait(&self, now: Instant) -> Duration {
+        let pace = if now.saturating_duration_since(self.last_activity) < VIO_ACTIVE_FOR { VIO_POLL } else { VIO_IDLE_POLL };
+        let into = now.saturating_duration_since(self.blink_epoch).as_millis() % CURSOR_BLINK.as_millis();
+        let to_blink = CURSOR_BLINK - Duration::from_millis(into as u64);
+        pace.min(to_blink.max(Duration::from_millis(1)))
+    }
+
     /// Whether a keyboard move or size is in progress.
     pub fn tracking(&self) -> bool {
         self.track.is_some()
@@ -409,13 +435,15 @@ impl VioWindow {
         let vio = shared.console_mgr.lock_or_recover();
         let cursor = (vio.cursor_row, vio.cursor_col, vio.cursor_visible, vio.cursor_start, vio.cursor_end);
         let state = (vio.vio_state.palette, vio.vio_state.intensity, vio.vio_state.overscan);
-        if let Some(p) = &self.probe
-            && p.frame == frame && p.cols == vio.cols && p.rows == vio.rows && p.cursor == cursor
-            && p.state == state && p.codepage == vio.codepage && p.blink_on == blink_on
+        let same = self.probe.as_ref().is_some_and(|p| p.frame == frame && p.cols == vio.cols && p.rows == vio.rows
+            && p.cursor == cursor && p.state == state && p.codepage == vio.codepage
             && p.origin == origin && p.mark == mark && p.font == vio.font
-            && p.cells == vio.buffer && p.raw_bytes == vio.raw_bytes {
+            && p.cells == vio.buffer && p.raw_bytes == vio.raw_bytes);
+        if same && self.probe.as_ref().is_some_and(|p| p.blink_on == blink_on) {
             return true;
         }
+        // More than the blink changed: the poll keeps its fast pace.
+        if !same { self.last_activity = Instant::now(); }
         self.probe = Some(Probe {
             frame, cols: vio.cols, rows: vio.rows, cells: vio.buffer.clone(), raw_bytes: vio.raw_bytes.clone(),
             cursor, font: vio.font.clone(), state, codepage: vio.codepage, blink_on, origin, mark,
@@ -931,6 +959,25 @@ fn compose_client(out: &mut Vec<u32>, (cw, ch): (usize, usize), pixels: &[u32], 
 
 #[cfg(test)]
 mod tests {
+
+    /// The poll's pace (measured 2026-12-09: an idle window woke 33 times
+    /// a second): fast after a change or input, slower once quiet, and
+    /// never past the cursor's next blink.
+    #[test]
+    fn the_poll_slows_down_when_the_screen_is_quiet() {
+        let mut w = VioWindow::new(1);
+        let now = Instant::now();
+        w.blink_epoch = now;
+        w.last_activity = now;
+        assert_eq!(w.poll_wait(now), VIO_POLL, "just active");
+        w.last_activity = now - VIO_ACTIVE_FOR - Duration::from_millis(1);
+        assert_eq!(w.poll_wait(now), VIO_IDLE_POLL, "quiet");
+        // 450 ms into a blink phase: the next blink in 50 ms comes first.
+        w.blink_epoch = now - Duration::from_millis(450);
+        assert_eq!(w.poll_wait(now), Duration::from_millis(50));
+        w.note_activity();
+        assert!(w.poll_wait(Instant::now()) <= VIO_POLL, "input speeds it up");
+    }
 
     /// A cursor's rows: their cells' band and a pel row above and below,
     /// inside the view; rows scrolled out of the view give none.

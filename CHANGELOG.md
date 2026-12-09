@@ -12,6 +12,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`--gdb unix:PATH`** (ADR-0102 addendum, code review 2026-12-08): the GDB stub on a Unix socket of mode 0600 (GDB's `target remote PATH`), which a package's mount namespace does not hold, so a package's process of the same user with network access cannot attach as it can to the TCP port; the client's user from `SO_PEERCRED`, the file removed once it is in.
 - **The icon library at display scales** (ADR-0164 addendum): every Breeze icon of the library rendered at 64 pels too (`assets/icons/breeze-64.pack`), so `WrpLoadIcon`'s and packages' icons are drawn from it at 1.5× or 2× rather than enlarged, at 16 pels as at 32; the system icons' mini forms (containers' mini views, value sets) as well. Golden `pm_icon_library_scale2`.
 
+### Changed
+
+- **An idle VIO window wakes less** (ADR-0052 addendum): its screen is looked at every 100 ms once it has been quiet for a second (30 ms while it changes or input comes, and always at the cursor's blink), so an idle CMD.EXE window wakes the GUI loop about 20 times a second instead of 33 (1.0% → 0.7–0.8% of a CPU in a debug build).
+
 ## [0.0.31] - 2026-12-09
 
 ### Fixed

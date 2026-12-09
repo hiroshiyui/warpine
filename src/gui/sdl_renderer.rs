@@ -2561,6 +2561,8 @@ impl SdlRenderer {
         if matches!(event, Event::MouseMotion { .. } | Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. }
                     | Event::MouseWheel { .. } | Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. }) {
             self.stats.record_input(Instant::now());
+            // A VIO window's screen likely changes now: its poll speeds up.
+            if let Some(vio) = self.vio.as_mut() { vio.note_activity(); }
         }
         let dh = self.desktop_size().1;
         // The physical keyboard and the pointer position, whoever gets the
@@ -3343,8 +3345,8 @@ impl PmRenderer for SdlRenderer {
             timeout = timeout.min(super::audio::AUDIO_PUMP_INTERVAL);
         }
         // A VIO program writes its screen without waking the loop.
-        if self.vio.is_some() {
-            timeout = timeout.min(super::vio_window::VIO_POLL);
+        if let Some(vio) = &self.vio {
+            timeout = timeout.min(vio.poll_wait(Instant::now()));
         }
         if timeout.is_zero() {
             return;
