@@ -108,7 +108,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3285 unit tests and 368 integration tests (these need /dev/kvm)
+cargo test                                  # 3287 unit tests and 369 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

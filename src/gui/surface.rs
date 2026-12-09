@@ -298,6 +298,23 @@ pub enum SmoothShape {
 const SMOOTH_SAMPLES: i32 = 4;
 
 impl SmoothShape {
+    /// The shape with each point mapped by `point` and its radii and widths
+    /// times `k` (a shape drawn at a scale, HiDPI).
+    pub fn mapped(&self, point: impl Fn(f32, f32) -> (f32, f32), k: f32) -> SmoothShape {
+        match *self {
+            SmoothShape::Disc { cx, cy, r } => { let (cx, cy) = point(cx, cy); SmoothShape::Disc { cx, cy, r: r * k } }
+            SmoothShape::Ring { cx, cy, r, width } => {
+                let (cx, cy) = point(cx, cy);
+                SmoothShape::Ring { cx, cy, r: r * k, width: width * k }
+            }
+            SmoothShape::Polygon(ref pts) => SmoothShape::Polygon(pts.iter().map(|&(x, y)| point(x, y)).collect()),
+            SmoothShape::Stroke { x1, y1, x2, y2, width } => {
+                let ((x1, y1), (x2, y2)) = (point(x1, y1), point(x2, y2));
+                SmoothShape::Stroke { x1, y1, x2, y2, width: width * k }
+            }
+        }
+    }
+
     /// The PM-coordinate box `(x0, y0, x1, y1)` (inclusive pels) it can touch.
     fn pel_box(&self) -> (i32, i32, i32, i32) {
         let (x0, y0, x1, y1) = match self {
@@ -706,6 +723,21 @@ impl Surface {
                     ((h.g(x1), h.g(x1) + t - 1), cell(y1.min(y2), y1.max(y2)))
                 };
                 vec![DrawOp::Box { x1: l, y1: b, x2: r, y2: tp, color, fill: true, mix }]
+            }
+            // A solid diagonal line: the same line between the cells' corners,
+            // drawn with a square brush `round(dp)` wide (HiDPI, ADR-0159).
+            DrawOp::Line { x1, y1, x2, y2, color, mix, style }
+                if style == SOLID_LINE && matches!(mix, Mix::Overpaint | Mix::LeaveAlone) => {
+                let (x1, y1, x2, y2) = (h.g(x1), h.g(y1), h.g(x2), h.g(y2));
+                (0..t).flat_map(|dx| (0..t).map(move |dy| DrawOp::Line {
+                    x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy, color, mix, style }))
+                    .collect()
+            }
+            // The controls' anti-aliased shapes at the scale (never a
+            // program's drawing, which programs could read back).
+            DrawOp::Smooth { ref shape, color } => {
+                let k = h.dp as f32;
+                vec![DrawOp::Smooth { shape: shape.mapped(|x, y| (x * k, y * k), k), color }]
             }
             DrawOp::Text { x, y, ref text, color, cjk } => {
                 let spec = FontSpec { cjk, ..FontSpec::system() };
@@ -1515,6 +1547,39 @@ mod tests {
         assert_eq!((host_at(&mut s, 0, 0), host_at(&mut s, 1, 0)), (0x0000FF, 0xFFFFFF));
         s.draw(DrawOp::BlitAlpha { x: 1, y: 1, w: 1, h: 1, argb: vec![0xFF65_4321], hi: None });
         assert_eq!((host_at(&mut s, 2, 2), host_at(&mut s, 3, 3)), (0x654321, 0x654321), "enlarged");
+    }
+
+    /// The controls' anti-aliased shapes are drawn again at the scale: a
+    /// disc's soft edge is as wide as at 1, not a doubled pel.
+    #[test]
+    fn smooth_shapes_are_drawn_at_the_scale() {
+        let disc = SmoothShape::Disc { cx: 4.0, cy: 4.0, r: 3.0 };
+        let mut one = Surface::new(8, 8);
+        one.draw(DrawOp::Smooth { shape: disc.clone(), color: 0 });
+        let mut two = Surface::new(8, 8);
+        two.set_dp(2.0);
+        two.draw(DrawOp::Smooth { shape: disc, color: 0 });
+        let h = two.hires().expect("a copy");
+        let soft = |b: &[u32]| b.iter().filter(|&&p| { let p = p & RGB_MASK; p != 0 && p != SURFACE_BLANK & RGB_MASK }).count();
+        let (s1, s2) = (soft(&one.buffer), soft(&h.buffer));
+        assert!(s2 > s1 && s2 < 4 * s1, "the edge drawn again, not enlarged: {s1} pels, {s2} host pixels");
+    }
+
+    /// A solid diagonal line is drawn between the cells at the scale with
+    /// a brush as wide as a cell, not as enlarged steps.
+    #[test]
+    fn diagonal_lines_are_drawn_at_the_scale() {
+        let mut s = Surface::new(8, 8);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Line { x1: 0, y1: 0, x2: 7, y2: 3, color: 0xFF0000, mix: Mix::Overpaint, style: SOLID_LINE });
+        let h = s.hires().expect("a copy");
+        let red = |x: usize, y: usize| h.buffer[(h.height as usize - 1 - y) * h.width as usize + x] & RGB_MASK == 0xFF0000;
+        // Each host column holds the line two pixels thick, and some pair of
+        // neighbouring columns differ in height (a step half a cell high).
+        let tops: Vec<usize> = (0..16).map(|x| (0..16).filter(|&y| red(x, y)).max().expect("drawn")).collect();
+        assert!((0..16).all(|x| (0..16).filter(|&y| red(x, y)).count() >= 2));
+        assert!(tops.windows(2).any(|w| w[0] != w[1]) && tops.windows(2).any(|w| w[0] == w[1]));
+        assert!(tops.iter().enumerate().any(|(x, &t)| x % 2 == 1 && t != tops[x - 1]), "a step inside a cell: {tops:?}");
     }
 
     /// Resampling averages by alpha: a transparent pixel lends no colour.

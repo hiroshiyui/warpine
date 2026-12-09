@@ -6850,6 +6850,14 @@ fn gui_pm_button_test_checks_boxes_and_radio_buttons() {
 /// The pm_button_test dialog after [`BUTTON_TEST_STEPS`]: unchecked, ticked
 /// and indeterminate check boxes, radio buttons with and without the dot,
 /// the focus mark around the Right label.
+/// The buttons at 2x (ADR-0159): check marks and radio buttons, the
+/// controls' anti-aliased shapes, drawn at the scale.
+#[test]
+fn gui_pm_button_test_at_scale_two_matches_the_golden() {
+    check_gui_golden_scaled("pm_button_test_scale2", "samples/pm_button_test/pm_button_test.exe",
+        &format!("{BUTTON_TEST_STEPS}3400 dump {{dump}}\n3500 quit\n"), &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 #[test]
 fn gui_pm_button_test_matches_golden() {
     check_gui_golden("pm_button_test", "samples/pm_button_test/pm_button_test.exe",

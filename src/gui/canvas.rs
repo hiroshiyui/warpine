@@ -198,15 +198,7 @@ pub fn scaled_px(px: u16, dp: f64) -> u16 {
 /// `shape` with its coordinates and widths multiplied by `dp`, less the
 /// buffer's origin `(ox, oy)` (host pixels).
 fn scaled_shape(shape: &SmoothShape, dp: f32, (ox, oy): (f32, f32)) -> SmoothShape {
-    let (x, y) = (|v: f32| v * dp - ox, |v: f32| v * dp - oy);
-    match *shape {
-        SmoothShape::Disc { cx, cy, r } => SmoothShape::Disc { cx: x(cx), cy: y(cy), r: r * dp },
-        SmoothShape::Ring { cx, cy, r, width } =>
-            SmoothShape::Ring { cx: x(cx), cy: y(cy), r: r * dp, width: width * dp },
-        SmoothShape::Polygon(ref pts) => SmoothShape::Polygon(pts.iter().map(|&(px, py)| (x(px), y(py))).collect()),
-        SmoothShape::Stroke { x1, y1, x2, y2, width } =>
-            SmoothShape::Stroke { x1: x(x1), y1: y(y1), x2: x(x2), y2: y(y2), width: width * dp },
-    }
+    shape.mapped(|x, y| (x * dp - ox, y * dp - oy), dp)
 }
 
 #[cfg(test)]

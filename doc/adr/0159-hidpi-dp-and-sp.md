@@ -187,3 +187,13 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** 64 pels as the one larger size, resampled to every scale; the larger render only for a picture drawn whole.
 
 **Tests:** `assets.rs`'s `every_icon_has_a_render_for_display_scales`; `surface.rs`'s `pictures_with_a_larger_render_draw_it_at_a_scale` and `resampling_weighs_colours_by_alpha`; `canvas.rs`'s `pictures_fill_their_square_blended`; `gui_pm_msgbox_test_at_scale_two_matches_the_golden` (`pm_msgbox_test_scale2`, the information icon from its 64-pel render), looked at in host pixels.
+
+## Addendum (2026-12-09): the controls' shapes and diagonal lines at the scale
+
+- **The controls' anti-aliased shapes** (`DrawOp::Smooth`: radio buttons, check marks, arrows, the pictograms of ADR-0140's addendum) are drawn again in the host-pixel copy with their coordinates, radii and widths times dp (`SmoothShape::mapped`, which the chrome's `Canvas` shares). Programs never draw them, so nothing they read back changes.
+- **Solid diagonal lines** (`DrawOp::Line` with the solid style, overpaint or leave-alone) are drawn between the cells' corners in host pixels with a square brush `round(dp)` wide, instead of as enlarged steps.
+- **Still enlarged:** patterned lines (their 16-pel style would shrink to host pixels), other mixes, `Shape` and `Figures` (arcs, areas, paths and wide lines, whose pel-exact insides need their own mapping), raster-operation blits and transformed text.
+
+**Warpine's own (unverified):** the brush `round(dp)` wide from the cells' corners; the shapes' coordinates simply multiplied by dp.
+
+**Tests:** `surface.rs`'s `smooth_shapes_are_drawn_at_the_scale` and `diagonal_lines_are_drawn_at_the_scale`; `gui_pm_button_test_at_scale_two_matches_the_golden` (`pm_button_test_scale2`: check boxes and radio buttons at 2×), looked at in host pixels.
