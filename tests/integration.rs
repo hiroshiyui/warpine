@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -2112,6 +2112,15 @@ fn text_checks_pass_env(sample: &str, prefix: &str, min: usize, env: &[(&str, &s
     assert!(out.contains(&format!("{prefix}: done {n}/{n}", n = checks.len())), "{out}");
     assert_eq!(code, 0, "{out}");
     Some(out)
+}
+
+/// An exception in 16-bit code reaches a 32-bit handler in flat mode
+/// (ADR-0110 addendum): the handler runs with the flat code selector,
+/// sees the 16-bit selector in its context record, and continuing
+/// restores it, so the 16-bit code returns to its caller.
+#[test]
+fn exceptions_in_16_bit_code_reach_flat_handlers() {
+    text_checks_pass_env("samples/xcpt16_test/xcpt16_test.exe", "xcpt16_test", 4, &[]);
 }
 
 /// Ported software as regression inputs (ADR-0175 addendum): the tools of

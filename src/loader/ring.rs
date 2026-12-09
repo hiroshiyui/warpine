@@ -135,6 +135,45 @@ impl super::Loader {
         (segment.present == 1).then_some(segment)
     }
 
+    /// Before an exception handler is called: when the thread ran 16-bit
+    /// code or on a 16-bit stack, load the flat code, data and TIB
+    /// selectors and make ESP the flat address of SS:SP, as OS/2 calls its
+    /// 32-bit handlers (ADR-0110 addendum, 2026-12-09: a fault in LIBCn's
+    /// Far16 thunk reached its handler with the 16-bit CS and SS, which
+    /// faulted again). The fault's own segments stay in its context record.
+    pub(crate) fn enter_flat_for_handler(&self, vcpu: &mut dyn VcpuBackend) {
+        let (Ok(mut regs), Ok(mut sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return };
+        let flat_code = user_selector(0x08);
+        if sregs.cs.selector == flat_code && sregs.ss.db == 1 && sregs.ss.base == 0 { return; }
+        let (Some(code), Some(data), Some(tib)) = (self.gdt_segment(flat_code), self.gdt_segment(user_selector(0x10)),
+                                                   self.gdt_segment(user_selector(0x18))) else { return };
+        let offset = if sregs.ss.db == 1 { regs.rsp as u32 } else { u32::from(regs.rsp as u16) };
+        regs.rsp = u64::from((sregs.ss.base as u32).wrapping_add(offset));
+        sregs.cs = code;
+        sregs.ds = data.clone();
+        sregs.es = data.clone();
+        sregs.gs = data.clone();
+        sregs.ss = data;
+        sregs.fs = tib;
+        let _ = vcpu.set_sregs(&sregs).and_then(|_| vcpu.set_regs(&regs));
+    }
+
+    /// After `XCPT_CONTINUE_EXECUTION`: the segment registers of the
+    /// context record the handler returned, each a ring-3 segment of the
+    /// right kind (a guest wrote the record), else the flat one.
+    pub(crate) fn load_context_segments(&self, vcpu: &mut dyn VcpuBackend, ctx: &super::FaultContext) {
+        let Ok(mut sregs) = vcpu.get_sregs() else { return };
+        let flat = super::FaultContext::flat();
+        let code = |sel: u16| self.user_code_segment(sel).or_else(|| self.gdt_segment(flat.cs));
+        let data = |sel: u16, stack: bool, fallback: u16| self.user_data_segment(sel, stack).or_else(|| self.gdt_segment(fallback));
+        let (Some(cs), Some(ss), Some(ds), Some(es), Some(fs), Some(gs)) = (code(ctx.cs), data(ctx.ss, true, flat.ss),
+            data(ctx.ds, false, flat.ds), data(ctx.es, false, flat.es), data(ctx.fs, false, flat.fs), data(ctx.gs, false, flat.gs)) else { return };
+        if (sregs.cs.selector, sregs.ss.selector, sregs.ds.selector, sregs.es.selector, sregs.fs.selector, sregs.gs.selector)
+            == (cs.selector, ss.selector, ds.selector, es.selector, fs.selector, gs.selector) { return; }
+        sregs.cs = cs; sregs.ss = ss; sregs.ds = ds; sregs.es = es; sregs.fs = fs; sregs.gs = gs;
+        let _ = vcpu.set_sregs(&sregs);
+    }
+
     /// [`Self::gdt_segment`] for a selector a guest chose for CS: a ring-3
     /// code segment (RPL 3, DPL 3, a code descriptor), else `None` (code
     /// review 2026-12-04: Warpine's ring-0 and system descriptors were

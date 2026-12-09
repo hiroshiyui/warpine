@@ -1393,6 +1393,8 @@ impl super::Loader {
                                             regs.rdi    = ctx.edi as u64;
                                             regs.rbp    = ctx.ebp as u64;
                                             regs.rflags = super::ring::guest_eflags(ctx.eflags);
+                                            // The fault's own segments again (16-bit code's).
+                                            self.load_context_segments(vcpu, &ctx);
                                             // A signal continued is acknowledged.
                                             self.signal_continued(exc_report);
                                             self.free_exception_records(guest_allocs);
@@ -1962,6 +1964,9 @@ fn setup_exception_dispatch(
         saved, next_handler, guest_allocs,
     } = exc_dispatch else { return true };
 
+    // Handlers are 32-bit code: after a fault in 16-bit code they run with
+    // the flat selectors, on the same stack seen flat (ADR-0110 addendum).
+    loader.enter_flat_for_handler(vcpu);
     let mut regs = vcpu.get_regs().unwrap();
     // The handler's five arguments go on the guest's stack: with no room
     // there no handler can run (as on OS/2), and the caller ends the

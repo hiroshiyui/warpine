@@ -75,3 +75,15 @@ The SDK's C++ runtime also took the records of frames it unwound off the chain w
   - `seh.rs`: unwind steps, whole-chain unwinds, given and stray records, records without handlers;
   - `paging.rs`: the low table, the FS window;
   - `vcpu.rs`: abandoned frames.
+
+## Addendum (2026-12-09): exceptions in 16-bit code reach their handlers flat
+
+A 32-bit program may run 16-bit code: its own, through a tiled code selector (LIBCn's Far16 thunk, ADR-0134 addendum), or a 16-bit DLL's. A fault there was dispatched with the registers as they were: the handler, 32-bit code, ran with the 16-bit CS and, on a 16-bit stack, an ESP that was only SP, so it faulted again, 512 calls deep.
+
+- **Before a handler is called** (`Loader::enter_flat_for_handler`): when CS is not the flat code selector or SS is a 16-bit or based segment, the flat code, data and TIB selectors are loaded, and ESP becomes the flat address of SS:SP (the same memory, seen through the tile), as OS/2 calls 32-bit handlers. The fault's own registers stay in its context record.
+- **On `XCPT_CONTINUE_EXECUTION`** (`load_context_segments`): the record's segment registers come back with its general registers, each checked as a ring-3 segment of its kind (the guest wrote the record), else the flat one.
+
+Warpine's choices (unverified): the handler's stack is the faulting thread's own, seen flat, not a separate one; GS and FS are the flat data and TIB selectors.
+
+Tests: `samples/xcpt16_test` (4 checks), `exceptions_in_16_bit_code_reach_flat_handlers`.
+

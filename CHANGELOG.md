@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Exceptions in 16-bit code** (ADR-0110 addendum): a fault in 16-bit code of a 32-bit program reached its 32-bit handler with the 16-bit CS and stack still loaded, and the handler faulted again, 512 deep; handlers now run with the flat selectors on the same stack seen flat, and continuing restores the fault's segments. `samples/xcpt16_test` (4 checks).
+
 - **Imports by name from a program's DLLs**: an import by name from a loaded DLL searched only Warpine's own modules and was left unresolved; it now gets the DLL's export. Open Watcom's programs import by ordinal, so no sample showed it; bitwiseworks' LIBCN0.DLL exports most of LIBCn by name only.
 
 - **LX files without an MZ stub, and imports by module names in any case**: a program or DLL that starts with its LX header (bitwiseworks' `LIBCN0.DLL`) was refused as having no MZ signature, by the loader, `lx-link` and `--repack`; and an import from `doscalls` (as `LIBCN0.DLL` names it) found no built-in module, as module names were matched in upper case only. OS/2 matches them in any case.
