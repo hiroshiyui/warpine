@@ -36,7 +36,8 @@ use crate::loader::pm_types::{MenuItem, WindowManager, menu_label, menu_bar_item
 use crate::loader::pm_input::InputEvent;
 use crate::loader::pm_menubar as menubar;
 use std::time::{Duration, Instant};
-use super::damage::{Damage, Rect, blit_clipped, fill_clipped};
+use super::canvas::Canvas;
+use super::damage::{Damage, Rect, blit_clipped};
 use super::cursor::CursorMark;
 
 pub(crate) mod compositor;
@@ -119,17 +120,6 @@ const VIO_WINDOW_LIST_HALF_WIDTH: i32 = 100;
 /// Resize-hit zone width at each window edge (VDR-C5).
 const RESIZE_HIT_W: i32 = 6;
 
-
-/// Draw text into a desktop-space pixel buffer.
-///
-/// `sx`/`sy` are screen coordinates (y=0 at top, x=0 at left) of the top-left
-/// corner of the text's line box, which is `spec.px` pixels tall.
-#[allow(clippy::too_many_arguments)]
-fn draw_text_screen(buf: &mut [u32], buf_w: usize, buf_h: usize,
-                    sx: i32, sy: i32, text: &str, color: u32, spec: FontSpec) {
-    let baseline = sy + font::metrics(spec).ascent;
-    font::draw_text(buf, buf_w, buf_h, sx, baseline, text, color, spec);
-}
 
 // ── Frame chrome ─────────────────────────────────────────────────────────────
 
@@ -245,48 +235,24 @@ fn chrome_title_h(frame_flags: u32, state: u32) -> i32 {
     if state & WS_MINIMIZED != 0 { MINIMIZED_CY } else { title_bar_h(frame_flags) }
 }
 
-/// Fill `[x0,x1) × [y0,y1)` with `face` and give it a 1-px raised bevel:
+/// Fill `[x0,x1) × [y0,y1)` with `face` and give it a 1-pel raised bevel:
 /// `light` along the top and left edges, `shadow` along the bottom and right.
 #[allow(clippy::too_many_arguments)]
-fn draw_raised_box(buf: &mut [u32], buf_w: usize, x0: i32, y0: i32, x1: i32, y1: i32,
+fn draw_raised_box(cv: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32,
                    face: u32, light: u32, shadow: u32) {
-    draw_filled_rect(buf, buf_w, x0, y0, x1, y1, face);
-    draw_filled_rect(buf, buf_w, x0, y0, x1, y0 + 1, light);
-    draw_filled_rect(buf, buf_w, x0, y0, x0 + 1, y1, light);
-    draw_filled_rect(buf, buf_w, x0, y1 - 1, x1, y1, shadow);
-    draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, shadow);
+    cv.fill_rect(x0, y0, x1, y1, face);
+    cv.fill_rect(x0, y0, x1, y0 + 1, light);
+    cv.fill_rect(x0, y0, x0 + 1, y1, light);
+    cv.fill_rect(x0, y1 - 1, x1, y1, shadow);
+    cv.fill_rect(x1 - 1, y0, x1, y1, shadow);
 }
 
-/// A 1-px outline of `[x0,x1) × [y0,y1)` in `ink`.
-#[allow(clippy::too_many_arguments)]
-fn draw_outline(buf: &mut [u32], buf_w: usize, x0: i32, y0: i32, x1: i32, y1: i32, ink: u32) {
-    draw_filled_rect(buf, buf_w, x0, y0, x1, y0 + 1, ink);
-    draw_filled_rect(buf, buf_w, x0, y1 - 1, x1, y1, ink);
-    draw_filled_rect(buf, buf_w, x0, y0, x0 + 1, y1, ink);
-    draw_filled_rect(buf, buf_w, x1 - 1, y0, x1, y1, ink);
-}
-
-/// Draw `icon` scaled (nearest pel) into the `size` × `size` square at
-/// `(x, y)`, keeping its aspect ratio; pels at least half opaque are drawn.
-fn draw_icon_scaled(buf: &mut [u32], buf_w: usize, x: i32, y: i32, size: i32,
-                    icon: &super::pointer::PointerImage) {
-    let (iw, ih) = (icon.width as i32, icon.height as i32);
-    if size <= 0 || iw <= 0 || ih <= 0 || icon.rgba.len() < (iw * ih * 4) as usize { return; }
-    let buf_h = (buf.len() / buf_w.max(1)) as i32;
-    let side = iw.max(ih);
-    for dy in 0..size {
-        for dx in 0..size {
-            // The icon centred in a square of its longer side.
-            let sx = dx * side / size - (side - iw) / 2;
-            let sy = dy * side / size - (side - ih) / 2;
-            if sx < 0 || sy < 0 || sx >= iw || sy >= ih { continue; }
-            let i = ((sy * iw + sx) * 4) as usize;
-            let [r, g, b, a] = [icon.rgba[i], icon.rgba[i + 1], icon.rgba[i + 2], icon.rgba[i + 3]];
-            let (px, py) = (x + dx, y + dy);
-            if a < 0x80 || px < 0 || py < 0 || px >= buf_w as i32 || py >= buf_h { continue; }
-            buf[py as usize * buf_w + px as usize] = 0xFF00_0000 | u32::from(r) << 16 | u32::from(g) << 8 | u32::from(b);
-        }
-    }
+/// A 1-pel outline of `[x0,x1) × [y0,y1)` in `ink`.
+fn draw_outline(cv: &mut Canvas, x0: i32, y0: i32, x1: i32, y1: i32, ink: u32) {
+    cv.fill_rect(x0, y0, x1, y0 + 1, ink);
+    cv.fill_rect(x0, y1 - 1, x1, y1, ink);
+    cv.fill_rect(x0, y0, x0 + 1, y1, ink);
+    cv.fill_rect(x1 - 1, y0, x1, y1, ink);
 }
 
 /// Draw one title-bar control in the OS/2 Warp 4 style (ADR-0140,
@@ -295,25 +261,25 @@ fn draw_icon_scaled(buf: &mut [u32], buf_w: usize, x: i32, y: i32, size: i32,
 /// large one to maximize, a small square inside a large one to restore —
 /// and the system menu as a flat mini-icon. `(x, y)` is the control's
 /// top-left corner; it is `CHROME_BTN_W` wide and `h` tall.
-fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, glyph: ButtonGlyph,
+fn draw_chrome_button(cv: &mut Canvas, x: i32, y: i32, h: i32, glyph: ButtonGlyph,
                       icon: Option<&super::pointer::PointerImage>) {
     let w = CHROME_BTN_W;
     let ink = CHROME_DARK_COLOR;
     if let ButtonGlyph::SysMenu = glyph {
         if let Some(icon) = icon {
-            draw_icon_scaled(buf, buf_w, x + 1, y + 1, (w - 2).min(h - 1), icon);
+            cv.icon(x + 1, y + 1, (w - 2).min(h - 1), icon);
             return;
         }
         // A mini-icon of a window (no program icon yet: FCF_ICON is not
         // drawn): a white window with a grey title stripe, no button
         // around it.
         let (x0, y0, x1, y1) = (x + 2, y + 2, x + w - 2, y + h - 1);
-        draw_filled_rect(buf, buf_w, x0, y0, x1, y1, CHROME_LIGHT_COLOR);
-        draw_outline(buf, buf_w, x0, y0, x1, y1, ink);
-        draw_filled_rect(buf, buf_w, x0 + 1, y0 + 1, x1 - 1, y0 + 4, CHROME_SHADOW_COLOR);
+        cv.fill_rect(x0, y0, x1, y1, CHROME_LIGHT_COLOR);
+        draw_outline(cv, x0, y0, x1, y1, ink);
+        cv.fill_rect(x0 + 1, y0 + 1, x1 - 1, y0 + 4, CHROME_SHADOW_COLOR);
         return;
     }
-    draw_raised_box(buf, buf_w, x, y, x + w, y + h,
+    draw_raised_box(cv, x, y, x + w, y + h,
                     CHROME_FACE_COLOR, CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR);
     // Pictogram box: the button interior minus a 4-px margin.
     let (gx0, gy0, gx1, gy1) = (x + 4, y + 4, x + w - 4, y + h - 4);
@@ -321,25 +287,25 @@ fn draw_chrome_button(buf: &mut [u32], buf_w: usize, x: i32, y: i32, h: i32, gly
     match glyph {
         ButtonGlyph::Close => {
             // Two anti-aliased diagonals (ADR-0140 addendum).
-            use super::surface::{smooth_into, SmoothShape::Stroke};
+            use super::surface::SmoothShape::Stroke;
             let n = (gx1 - gx0).min(gy1 - gy0) as f32;
             let (x0, y0) = (gx0 as f32 + 0.5, gy0 as f32 + 0.5);
             for (x1, x2) in [(x0, x0 + n - 1.0), (x0 + n - 1.0, x0)] {
-                smooth_into(buf, buf_w, &Stroke { x1, y1: y0, x2, y2: y0 + n - 1.0, width: 1.3 }, ink);
+                cv.smooth(&Stroke { x1, y1: y0, x2, y2: y0 + n - 1.0, width: 1.3 }, ink);
             }
         }
-        ButtonGlyph::Maximize => draw_outline(buf, buf_w, gx0, gy0, gx1, gy1, ink),
+        ButtonGlyph::Maximize => draw_outline(cv, gx0, gy0, gx1, gy1, ink),
         ButtonGlyph::Restore => {
-            draw_outline(buf, buf_w, gx0, gy0, gx1, gy1, ink);
-            draw_outline(buf, buf_w, cx - 2, cy - 2, cx + 3, cy + 3, ink);
+            draw_outline(cv, gx0, gy0, gx1, gy1, ink);
+            draw_outline(cv, cx - 2, cy - 2, cx + 3, cy + 3, ink);
         }
         ButtonGlyph::Minimize => {
             // A small filled square: the window made small.
-            draw_filled_rect(buf, buf_w, cx - 2, cy - 2, cx + 3, cy + 3, ink);
+            cv.fill_rect(cx - 2, cy - 2, cx + 3, cy + 3, ink);
         }
         ButtonGlyph::Hide => {
             // A small hollow square: the window put away.
-            draw_outline(buf, buf_w, cx - 2, cy - 2, cx + 3, cy + 3, ink);
+            draw_outline(cv, cx - 2, cy - 2, cx + 3, cy + 3, ink);
         }
         ButtonGlyph::SysMenu => unreachable!("drawn above"),
     }
@@ -368,9 +334,10 @@ fn min_slot_glyph(frame_flags: u32) -> Option<ButtonGlyph> {
 /// Draw a frame's title bar and border into the desktop buffer.
 #[cfg(test)]
 fn draw_frame_chrome(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
-    draw_title_bar(buf, buf_w, c);
     let all = Rect::at(0, 0, buf_w as i32, (buf.len() / buf_w.max(1)) as i32);
-    draw_frame_border(buf, buf_w, c, all);
+    let cv = &mut Canvas::pels(buf, buf_w);
+    draw_title_bar(cv, c);
+    draw_frame_border(cv, c, all);
 }
 
 /// Height of a frame's title bar: `chrome_title_height()`, or 0 without `FCF_TITLEBAR`.
@@ -382,22 +349,19 @@ fn title_bar_h(frame_flags: u32) -> i32 {
 /// minimized windows shown as icons): its icon (the default mini-icon
 /// without one) centred at the top on the desktop's colour, and its title
 /// below, cut to the tile's width; on the title bar's colours while active.
-fn draw_minimized_icon(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
-    let buf_h = buf.len() / buf_w.max(1);
-    draw_filled_rect(buf, buf_w, c.x, c.top, c.x + c.cx, c.top + MINIMIZED_CY, c.colors.desktop);
+fn draw_minimized_icon(cv: &mut Canvas, c: &FrameChrome) {
+    cv.fill_rect(c.x, c.top, c.x + c.cx, c.top + MINIMIZED_CY, c.colors.desktop);
     let icon_x = c.x + (c.cx - MINIMIZED_ICON) / 2;
     let icon_y = c.top + MINIMIZED_PAD;
     match c.icon {
-        Some(icon) => draw_icon_scaled(buf, buf_w, icon_x, icon_y, MINIMIZED_ICON, icon),
+        Some(icon) => cv.icon(icon_x, icon_y, MINIMIZED_ICON, icon),
         // The system program icon (SPTR_PROGRAM), as a program object
         // without an icon of its own shows.
         None => if let Some(pels) = super::assets::icon(crate::loader::constants::SPTR_PROGRAM) {
             let side = super::assets::ICON_SIZE as i32;
-            let buf_h = (buf.len() / buf_w.max(1)) as i32;
             for (i, pel) in pels.iter().enumerate() {
-                let (px, py) = (icon_x + i as i32 % side, icon_y + i as i32 / side);
-                if let Some(rgb) = pel && px >= 0 && py >= 0 && (px as usize) < buf_w && py < buf_h {
-                    buf[py as usize * buf_w + px as usize] = *rgb;
+                if let Some(rgb) = pel {
+                    cv.pel(icon_x + i as i32 % side, icon_y + i as i32 / side, *rgb);
                 }
             }
         },
@@ -409,9 +373,9 @@ fn draw_minimized_icon(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         let w = font::text_width(&line, face);
         let (text_x, top) = (c.x + (c.cx - w) / 2, text_top + k as i32 * GLYPH_H);
         if let Some(bg) = bg {
-            draw_filled_rect(buf, buf_w, text_x - 2, top, text_x + w + 2, top + GLYPH_H, bg);
+            cv.fill_rect(text_x - 2, top, text_x + w + 2, top + GLYPH_H, bg);
         }
-        draw_text_screen(buf, buf_w, buf_h, text_x, top, &line, fg, face);
+        cv.text(text_x, top, &line, fg, face);
     }
 }
 
@@ -441,41 +405,39 @@ fn minimized_title_lines(title: &str, width: i32, face: FontSpec) -> Vec<String>
 /// `CHROME_BTN_MARGIN` from the right edge, then maximise and minimise to its
 /// left with `CHROME_BTN_GAP` between them; the system menu is 3 px from the
 /// left edge.
-fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
-    let buf_h = buf.len() / buf_w.max(1);
+fn draw_title_bar(cv: &mut Canvas, c: &FrameChrome) {
     let title_h = chrome_title_h(c.frame_flags, c.state);
 
     if title_h > 0 {
         let title_color = if c.focused { c.colors.active } else { c.colors.inactive };
         let text_color = if c.focused { c.colors.active_text } else { c.colors.inactive_text };
-        draw_filled_rect(buf, buf_w, c.x, c.top, c.x + c.cx, c.top + title_h, title_color);
+        cv.fill_rect(c.x, c.top, c.x + c.cx, c.top + title_h, title_color);
         // Hairline separating the title bar from the menu bar / client below.
-        draw_filled_rect(buf, buf_w, c.x, c.top + title_h - 1, c.x + c.cx, c.top + title_h,
-                         CHROME_SHADOW_COLOR);
+        cv.fill_rect(c.x, c.top + title_h - 1, c.x + c.cx, c.top + title_h, CHROME_SHADOW_COLOR);
 
         if c.state & WS_MINIMIZED != 0 {
-            draw_minimized_icon(buf, buf_w, c);
+            draw_minimized_icon(cv, c);
             return;
         }
         let btn_y = c.top + CHROME_BTN_INSET_Y;
         let btn_h = title_h - 2 * CHROME_BTN_INSET_Y - 1;
         let mut text_left = c.x + 4;
         if c.frame_flags & FCF_SYSMENU != 0 {
-            draw_chrome_button(buf, buf_w, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, c.icon);
+            draw_chrome_button(cv, c.x + SYSMENU_ICON_X, btn_y, btn_h, ButtonGlyph::SysMenu, c.icon);
             text_left = c.x + SYSMENU_ICON_X + CHROME_BTN_W + TITLE_TEXT_GAP;
         }
 
         // Right-side buttons: close, then maximise and minimise when present.
         let mut btn_x = c.x + c.cx - CHROME_BTN_MARGIN - CHROME_BTN_W;
-        draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, ButtonGlyph::Close, None);
+        draw_chrome_button(cv, btn_x, btn_y, btn_h, ButtonGlyph::Close, None);
         if c.frame_flags & FCF_MAXBUTTON != 0 {
             btn_x -= CHROME_BTN_W + CHROME_BTN_GAP;
             let glyph = if c.state & WS_MAXIMIZED != 0 { ButtonGlyph::Restore } else { ButtonGlyph::Maximize };
-            draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph, None);
+            draw_chrome_button(cv, btn_x, btn_y, btn_h, glyph, None);
         }
         if let Some(glyph) = min_slot_glyph(c.frame_flags) {
             btn_x -= CHROME_BTN_W + CHROME_BTN_GAP;
-            draw_chrome_button(buf, buf_w, btn_x, btn_y, btn_h, glyph, None);
+            draw_chrome_button(cv, btn_x, btn_y, btn_h, glyph, None);
         }
 
         // Title text at the left, after the system-menu button, as OS/2
@@ -485,7 +447,7 @@ fn draw_title_bar(buf: &mut [u32], buf_w: usize, c: &FrameChrome) {
         let text_y = c.top + (title_h - face.px as i32) / 2;
         let avail = btn_x - 4 - text_left;
         let title = font::fit_text(c.title, avail.max(0), face);
-        draw_text_screen(buf, buf_w, buf_h, text_left, text_y, title, text_color, face);
+        cv.text(text_left, text_y, title, text_color, face);
     }
 }
 
@@ -496,7 +458,7 @@ use crate::loader::pm_input as loader_input;
 /// Draw a frame's border, only inside `clip`. A sizing border is a raised
 /// bevel; a plain or dialog border is a dark outline with a face-coloured
 /// inner ring. Draws nothing for a frame without a border.
-fn draw_frame_border(buf: &mut [u32], buf_w: usize, c: &FrameChrome, clip: Rect) {
+fn draw_frame_border(cv: &mut Canvas, c: &FrameChrome, clip: Rect) {
     if frame_border_px(c.frame_flags) == 0 { return; }
     let (outer_lt, outer_rb) = if c.frame_flags & FCF_SIZEBORDER != 0 {
         (CHROME_LIGHT_COLOR, CHROME_SHADOW_COLOR)
@@ -507,10 +469,10 @@ fn draw_frame_border(buf: &mut [u32], buf_w: usize, c: &FrameChrome, clip: Rect)
     for (i, &(lt, rb)) in rings.iter().enumerate().take(CHROME_BORDER_W as usize) {
         let i = i as i32;
         let (x0, y0, x1, y1) = (c.x + i, c.top + i, c.x + c.cx - i, c.top + c.cy - i);
-        fill_clipped(buf, buf_w, Rect::new(x0, y0, x1, y0 + 1), clip, lt);
-        fill_clipped(buf, buf_w, Rect::new(x0, y0, x0 + 1, y1), clip, lt);
-        fill_clipped(buf, buf_w, Rect::new(x0, y1 - 1, x1, y1), clip, rb);
-        fill_clipped(buf, buf_w, Rect::new(x1 - 1, y0, x1, y1), clip, rb);
+        cv.fill(Rect::new(x0, y0, x1, y0 + 1), clip, lt);
+        cv.fill(Rect::new(x0, y0, x0 + 1, y1), clip, lt);
+        cv.fill(Rect::new(x0, y1 - 1, x1, y1), clip, rb);
+        cv.fill(Rect::new(x1 - 1, y0, x1, y1), clip, rb);
     }
 }
 
@@ -539,9 +501,10 @@ pub const DESKTOP_LOST_NOTICE: &str =
 fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i32,
                     items: &[MenuItem], open_item: u32) {
     let colors = super::popup_menu::MenuColors::default();
-    let open_x = draw_menu_bar(buf, buf_w, x0, bar_top, bar_w, items, open_item, FontSpec::system(), &colors);
+    let cv = &mut Canvas::pels(buf, buf_w);
+    let open_x = draw_menu_bar(cv, x0, bar_top, bar_w, items, open_item, FontSpec::system(), &colors);
     if let (Some(drop_x), Some(parent)) = (open_x, menubar::drawn_pulldown(open_item).and_then(|i| items.get(i))) {
-        draw_menu_pulldown(buf, buf_w, drop_x, bar_top + menu_bar_height() as i32, parent,
+        draw_menu_pulldown(cv, drop_x, bar_top + menu_bar_height() as i32, parent,
                            pulldown_w(parent, FontSpec::system()), menubar::drawn_row(open_item), FontSpec::system(), &colors);
     }
 }
@@ -550,13 +513,12 @@ fn draw_menu_chrome(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w:
 /// `open_item` (a `pm_menubar::draw_state`). Returns the x of the item
 /// whose pull-down shows, where the pull-down belongs.
 #[allow(clippy::too_many_arguments)]
-fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i32,
+fn draw_menu_bar(cv: &mut Canvas, x0: i32, bar_top: i32, bar_w: i32,
                  items: &[MenuItem], open_item: u32, face: FontSpec, colors: &super::popup_menu::MenuColors) -> Option<i32> {
-    let buf_h = buf.len() / buf_w.max(1);
     let bar_h = menu_bar_height() as i32;
     let bar_bot = bar_top + bar_h;
-    draw_filled_rect(buf, buf_w, x0, bar_top, x0 + bar_w, bar_bot, colors.bg);
-    draw_filled_rect(buf, buf_w, x0, bar_bot - 1, x0 + bar_w, bar_bot, MENU_EDGE_COLOR);
+    cv.fill_rect(x0, bar_top, x0 + bar_w, bar_bot, colors.bg);
+    cv.fill_rect(x0, bar_bot - 1, x0 + bar_w, bar_bot, MENU_EDGE_COLOR);
 
     let text_y = bar_top + (bar_h - face.px as i32) / 2;
     let mut item_x = x0 + MENU_BAR_ITEM_INSET;
@@ -568,7 +530,7 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
         if is_open {
             let item = Rect::new(item_x, bar_top, item_x + label_w, bar_bot - 1);
             for (r, c) in super::popup_menu::selection_parts(item, colors) {
-                draw_filled_rect(buf, buf_w, r.x0, r.y0, r.x1, r.y1, c);
+                cv.fill_rect(r.x0, r.y0, r.x1, r.y1, c);
             }
             if menubar::drawn_pulldown(open_item).is_some() {
                 open_x = Some(item_x);
@@ -576,8 +538,7 @@ fn draw_menu_bar(buf: &mut [u32], buf_w: usize, x0: i32, bar_top: i32, bar_w: i3
         }
         let color = if is_open { colors.hilite_text }
             else if item.attr & MIA_DISABLED != 0 { colors.disabled } else { colors.text };
-        draw_text_screen(buf, buf_w, buf_h, item_x + MENU_BAR_ITEM_PAD / 2, text_y,
-                         &menu_label(&item.text), color, face);
+        cv.text(item_x + MENU_BAR_ITEM_PAD / 2, text_y, &menu_label(&item.text), color, face);
         item_x += label_w;
     }
     open_x
@@ -603,13 +564,12 @@ fn pulldown_h(parent: &MenuItem) -> i32 {
 /// `(drop_x, bar_bot)`, row `hilite` highlighted (keyboard menu mode); it
 /// is `w` (`pulldown_w(parent, face)`) × `pulldown_h(parent)`.
 #[allow(clippy::too_many_arguments)]
-fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, parent: &MenuItem, w: i32,
+fn draw_menu_pulldown(cv: &mut Canvas, drop_x: i32, bar_bot: i32, parent: &MenuItem, w: i32,
                       hilite: Option<usize>, face: FontSpec, colors: &super::popup_menu::MenuColors) {
-    let buf_h = buf.len() / buf_w.max(1);
     let drop_h = pulldown_h(parent);
     let (dx1, dy1) = (drop_x + w, bar_bot + drop_h);
-    draw_filled_rect(buf, buf_w, drop_x, bar_bot, dx1, dy1, MENU_EDGE_COLOR);
-    draw_filled_rect(buf, buf_w, drop_x + 1, bar_bot, dx1 - 1, dy1 - 1, colors.bg);
+    cv.fill_rect(drop_x, bar_bot, dx1, dy1, MENU_EDGE_COLOR);
+    cv.fill_rect(drop_x + 1, bar_bot, dx1 - 1, dy1 - 1, colors.bg);
     // Rows are the owner's measured height when it measured them
     // (WM_MEASUREITEM, pm_owner.rs); text is centred in its row.
     let row_h = parent.row_h();
@@ -619,23 +579,18 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
         // `MAX_CHROME_DIM` is cut off there); stop before the row's top
         // could overflow.
         let row_top = i64::from(bar_bot) + ci as i64 * i64::from(row_h);
-        if row_top >= buf_h as i64 { break; }
+        if row_top >= i64::from(MAX_CHROME_DIM) { break; }
         let row_top = row_top as i32;
         if child.style & MIS_SEPARATOR != 0 {
             let sep_y = row_top + row_h / 2;
-            draw_filled_rect(buf, buf_w, drop_x + 2, sep_y, dx1 - 2, sep_y + 1, MENU_EDGE_COLOR);
+            cv.fill_rect(drop_x + 2, sep_y, dx1 - 2, sep_y + 1, MENU_EDGE_COLOR);
         } else if let Some(image) = &child.image {
             // MIS_OWNERDRAW: what the owner drew (pm_owner.rs), rows top
             // down, as wide as the pull-down was when it drew.
             let w = (image.len() / row_h.max(1) as usize).max(1);
             for (r, row) in image.chunks(w).enumerate() {
-                let y = row_top + r as i32;
-                if y < 0 || y as usize >= buf_h { continue; }
                 for (c, &p) in row.iter().enumerate() {
-                    let x = drop_x + 1 + c as i32;
-                    if x >= 0 && (x as usize) < buf_w {
-                        buf[y as usize * buf_w + x as usize] = p;
-                    }
+                    cv.pel(drop_x + 1 + c as i32, row_top + r as i32, p);
                 }
             }
         } else {
@@ -645,7 +600,7 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
                 // selection's frame, as in OS/2 Warp 3.
                 let row = Rect::new(drop_x + 2, row_top, dx1 - 2, row_top.saturating_add(row_h));
                 for (r, c) in super::popup_menu::selection_parts(row, colors) {
-                    draw_filled_rect(buf, buf_w, r.x0, r.y0, r.x1, r.y1, c);
+                    cv.fill_rect(r.x0, r.y0, r.x1, r.y1, c);
                 }
             }
             // A disabled item is greyed; a checked one has a mark at the
@@ -653,19 +608,19 @@ fn draw_menu_pulldown(buf: &mut [u32], buf_w: usize, drop_x: i32, bar_bot: i32, 
             let color = if child.attr & MIA_DISABLED != 0 { colors.disabled }
                 else if lit { colors.hilite_text } else { colors.text };
             if child.attr & MIA_CHECKED != 0 {
-                super::popup_menu::draw_check(buf, buf_w, dx1 - PULLDOWN_CHECK_X, row_top + row_h / 2, color);
+                super::popup_menu::draw_check(cv, dx1 - PULLDOWN_CHECK_X, row_top + row_h / 2, color);
             }
             if !child.children.is_empty() {
-                draw_submenu_arrow(buf, buf_w, dx1 - SUBMENU_ARROW_X, row_top + row_h / 2, color);
+                draw_submenu_arrow(cv, dx1 - SUBMENU_ARROW_X, row_top + row_h / 2, color);
             }
             // Text after a tab is the item's accelerator, right-aligned
             // before the check mark's place (as in pop-up menus).
             let spec = face;
             let (label, accel) = pulldown_text(&child.text);
-            draw_text_screen(buf, buf_w, buf_h, drop_x + PULLDOWN_TEXT_X, row_top + text_dy, &menu_label(label), color, spec);
+            cv.text(drop_x + PULLDOWN_TEXT_X, row_top + text_dy, &menu_label(label), color, spec);
             if !accel.is_empty() {
                 let ax = dx1 - PULLDOWN_CHECK_X - PULLDOWN_ACCEL_GAP - font::text_width(accel, spec);
-                draw_text_screen(buf, buf_w, buf_h, ax, row_top + text_dy, accel, color, spec);
+                cv.text(ax, row_top + text_dy, accel, color, spec);
             }
         }
     }
@@ -710,15 +665,6 @@ fn collect_styles(items: &[MenuItem], styles: &mut HashMap<u32, u16>) {
     }
 }
 
-/// Draw a filled axis-aligned rectangle into a desktop-space pixel buffer.
-///
-/// Coordinates are in SDL screen space (y=0 at top). Clips to buffer bounds.
-fn draw_filled_rect(buf: &mut [u32], buf_w: usize,
-                    x0: i32, y0: i32, x1: i32, y1: i32, color: u32) {
-    let r = Rect::new(x0, y0, x1, y1);
-    fill_clipped(buf, buf_w, r, r, color);
-}
-
 // ── Compositor: chrome cache, frame placement, damage ─────────────────────
 
 /// An open pull-down, pre-rendered (`w` × `h`; `pm_types::pulldown_w`).
@@ -728,6 +674,11 @@ struct Pulldown {
     w: i32,
     h: i32,
     pixels: Vec<u32>,
+    /// The item it lists the children of, as indices from the menu bar's
+    /// items down, and its highlighted row: what draws it again at a
+    /// scale ([`ChromeCache::paint_pulldown`]).
+    path: Vec<usize>,
+    hilite: Option<usize>,
 }
 
 /// A frame's menu bar as last rendered.
@@ -863,47 +814,86 @@ impl ChromeCache {
         changed
     }
 
+    /// The title bar's state with its top-left at `(x, top)`.
+    fn frame_chrome(&self, x: i32, top: i32) -> FrameChrome<'_> {
+        FrameChrome { icon: self.icon.as_deref(), colors: self.colors, title_face: self.fonts.title,
+            x, top, cx: self.cx, cy: chrome_title_h(self.frame_flags, self.state), frame_flags: self.frame_flags,
+            title: &self.title, focused: self.focused, state: self.state, cjk: self.cjk }
+    }
+
+    /// Paint the title bar with its top-left at `(x, top)` on `cv` (pels
+    /// or host pixels at a scale, HiDPI step 4).
+    fn paint_title(&self, cv: &mut Canvas, x: i32, top: i32) {
+        if self.cx > 0 && chrome_title_h(self.frame_flags, self.state) > 0 {
+            draw_title_bar(cv, &self.frame_chrome(x, top));
+        }
+    }
+
+    /// Paint the menu bar with its top-left at `(x, top)` on `cv`; the x
+    /// of the item whose pull-down shows, relative to `x`.
+    fn paint_menu_bar(&self, cv: &mut Canvas, x: i32, top: i32) -> Option<i32> {
+        let m = self.menu.as_ref().filter(|m| m.bar_w > 0)?;
+        draw_menu_bar(cv, x, top, m.bar_w, &m.items, m.open_item, m.face, &self.colors.menu).map(|ox| ox - x)
+    }
+
+    /// Paint `pd` (the pull-down or one of its cascades) with its top-left
+    /// at the origin of `cv`.
+    fn paint_pulldown(&self, cv: &mut Canvas, pd: &Pulldown) {
+        let Some(m) = &self.menu else { return };
+        let mut items = &m.items;
+        let mut parent = None;
+        for &i in &pd.path {
+            let Some(item) = items.get(i) else { return };
+            parent = Some(item);
+            items = &item.children;
+        }
+        if let Some(parent) = parent {
+            draw_menu_pulldown(cv, 0, 0, parent, pd.w, pd.hilite, m.face, &self.colors.menu);
+        }
+    }
+
     /// Re-render the pixmaps if the state changed since the last render.
     fn render(&mut self) {
         if !std::mem::take(&mut self.stale) { return; }
         let (w, th) = (self.cx.max(0) as usize, chrome_title_h(self.frame_flags, self.state));
-        self.title_px = vec![0; w * th as usize];
-        if !self.title_px.is_empty() {
-            draw_title_bar(&mut self.title_px, w, &FrameChrome { icon: self.icon.as_deref(), colors: self.colors,
-                title_face: self.fonts.title,
-                x: 0, top: 0, cx: self.cx, cy: th, frame_flags: self.frame_flags,
-                title: &self.title, focused: self.focused, state: self.state, cjk: self.cjk,
-            });
+        let mut title_px = vec![0; w * th as usize];
+        if !title_px.is_empty() {
+            self.paint_title(&mut Canvas::pels(&mut title_px, w), 0, 0);
         }
+        self.title_px = title_px;
         let menu_face = FontSpec { cjk: self.cjk, ..self.fonts.menu };
         let Some(m) = &mut self.menu else { return };
         m.face = menu_face;
         let bw = m.bar_w.max(0) as usize;
-        m.bar_px = vec![0; bw * menu_bar_height() as usize];
-        let open_x = if bw > 0 {
-            draw_menu_bar(&mut m.bar_px, bw, 0, 0, m.bar_w, &m.items, m.open_item, menu_face, &self.colors.menu)
-        } else { None };
-        m.pulldown = match (open_x, menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i))) {
-            (Some(dx), Some(parent)) if pulldown_h(parent) > 0 => {
-                let (w, h) = (pulldown_w(parent, menu_face), pulldown_h(parent));
-                let mut pixels = vec![0; w as usize * h as usize];
-                draw_menu_pulldown(&mut pixels, w as usize, 0, 0, parent, w,
-                                   menubar::drawn_row(m.open_item), menu_face, &self.colors.menu);
-                Some(Pulldown { dx, w, h, pixels })
+        let mut bar_px = vec![0; bw * menu_bar_height() as usize];
+        let open_x = if bw > 0 { self.paint_menu_bar(&mut Canvas::pels(&mut bar_px, bw), 0, 0) } else { None };
+        let Some(m) = &mut self.menu else { return };
+        m.bar_px = bar_px;
+        let mut pulldowns = Vec::new();
+        let open = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i).map(|p| (i, p)));
+        if let (Some(dx), Some((i, parent))) = (open_x, open) && pulldown_h(parent) > 0 {
+            let (w, h) = (pulldown_w(parent, menu_face), pulldown_h(parent));
+            pulldowns.push(Pulldown { dx, w, h, pixels: Vec::new(), path: vec![i], hilite: menubar::drawn_row(m.open_item) });
+            // The open cascades, level by level (pm_menubar.rs).
+            let mut parent = parent;
+            let mut path = vec![i];
+            for c in m.cascade.iter().map_while(|&v| menubar::Cascade::decode(v)) {
+                let Some(sub) = parent.children.get(c.row).filter(|s| pulldown_h(s) > 0) else { break };
+                path.push(c.row);
+                let (w, h) = (pulldown_w(sub, menu_face), pulldown_h(sub));
+                pulldowns.push(Pulldown { dx: 0, w, h, pixels: Vec::new(), path: path.clone(), hilite: c.hilite });
+                parent = sub;
             }
-            _ => None,
-        };
-        // The open cascades, level by level (pm_menubar.rs).
-        m.cascade_pd.clear();
-        let mut parent = menubar::drawn_pulldown(m.open_item).and_then(|i| m.items.get(i)).filter(|_| m.pulldown.is_some());
-        for c in m.cascade.iter().map_while(|&v| menubar::Cascade::decode(v)) {
-            let Some(sub) = parent.and_then(|p| p.children.get(c.row)).filter(|s| pulldown_h(s) > 0) else { break };
-            let (w, h) = (pulldown_w(sub, menu_face), pulldown_h(sub));
-            let mut pixels = vec![0; w as usize * h as usize];
-            draw_menu_pulldown(&mut pixels, w as usize, 0, 0, sub, w, c.hilite, menu_face, &self.colors.menu);
-            m.cascade_pd.push((c.row, Pulldown { dx: 0, w, h, pixels }));
-            parent = Some(sub);
         }
+        for pd in &mut pulldowns {
+            let mut pixels = vec![0; pd.w as usize * pd.h as usize];
+            self.paint_pulldown(&mut Canvas::pels(&mut pixels, pd.w as usize), pd);
+            pd.pixels = pixels;
+        }
+        let Some(m) = &mut self.menu else { return };
+        let mut it = pulldowns.into_iter();
+        m.pulldown = it.next();
+        m.cascade_pd = it.map(|pd| (*pd.path.last().expect("a cascade has a row"), pd)).collect();
     }
 }
 
@@ -989,7 +979,7 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     };
     blit(buf, &fb.buffer, fb.width as i32, p.client);
     blit(buf, &chrome.title_px, chrome.cx, p.title);
-    draw_frame_border(buf, buf_w, &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::system_bold(),
+    draw_frame_border(&mut Canvas::pels(buf, buf_w), &FrameChrome { icon: None, colors: Default::default(), title_face: FontSpec::system_bold(),
         x: p.frame.x0, top: p.frame.y0, cx: p.frame.width(), cy: p.frame.height(),
         frame_flags: p.frame_flags, title: "", focused: false, state: 0, cjk: CjkRegion::Auto,
     }, clip);
@@ -1002,6 +992,44 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
             if !r.is_empty() { blit(buf, &c.pixels, c.w, *r); }
         }
     }
+}
+
+/// Paint frame `p`'s chrome — title bar, border and menu bar — at the scale
+/// `dp` over `host`, the frame's picture in host pixels (rows `hw` long,
+/// `p` placed at the picture's origin), in place of its enlarged pels
+/// (HiDPI step 4, ADR-0159 addendum). The title and the menu bar are
+/// drawn on buffers of their own, so nothing passes their edges, on the
+/// picture's grid.
+fn paint_chrome_at_scale(host: &mut [u32], hw: usize, dp: f64, p: &FramePlacement, chrome: &ChromeCache) {
+    paint_part(host, hw, dp, p.title, |cv| chrome.paint_title(cv, p.title.x0, p.title.y0));
+    draw_frame_border(&mut Canvas::new(host, hw, dp), &FrameChrome { icon: None, colors: Default::default(),
+        title_face: FontSpec::system_bold(), x: p.frame.x0, top: p.frame.y0, cx: p.frame.width(), cy: p.frame.height(),
+        frame_flags: p.frame_flags, title: "", focused: false, state: 0, cjk: CjkRegion::Auto,
+    }, p.frame);
+    paint_part(host, hw, dp, p.menu_bar, |cv| { chrome.paint_menu_bar(cv, p.menu_bar.x0, p.menu_bar.y0); });
+}
+
+/// Paint pel rectangle `r` of a picture in host pixels at `dp` (`host`,
+/// rows `hw` long) with `paint`, given a canvas of `r`'s cells alone.
+fn paint_part(host: &mut [u32], hw: usize, dp: f64, r: Rect, paint: impl FnOnce(&mut Canvas)) {
+    let probe = Canvas::new(&mut [], 1, dp);
+    let hr = probe.host_rect(r);
+    let hh = (host.len() / hw.max(1)) as i32;
+    if hr.is_empty() || hr.width() > MAX_CHROME_DIM * 4 || hr.height() > MAX_CHROME_DIM * 4 { return; }
+    let pw = hr.width() as usize;
+    let mut part = vec![0u32; pw * hr.height() as usize];
+    paint(&mut Canvas::at(&mut part, pw, dp, (r.x0, r.y0)));
+    blit_clipped(host, hw, &part, pw, hr.x0, hr.y0, hr.width(), hr.height(), Rect::at(0, 0, hw as i32, hh));
+}
+
+/// Paint `pd` (an open pull-down or cascade of `chrome`) in host pixels
+/// at `dp`: `(pixels, width)`.
+fn paint_pulldown_at_scale(chrome: &ChromeCache, pd: &Pulldown, dp: f64) -> (Vec<u32>, usize) {
+    let probe = Canvas::new(&mut [], 1, dp);
+    let (w, h) = (probe.g(pd.w).max(0) as usize, probe.g(pd.h).max(0) as usize);
+    let mut pixels = vec![0u32; w * h];
+    chrome.paint_pulldown(&mut Canvas::new(&mut pixels, w, dp), pd);
+    (pixels, w)
 }
 
 /// Longest parent chain followed when mapping a dirty window to its frame.
@@ -2416,8 +2444,11 @@ impl SdlRenderer {
             placement: p, surface: &s.surface, chrome: &self.chrome[&p.hwnd],
             cursor: cursor_marks.get(&p.hwnd).copied(),
         }).collect();
-        let overlay = self.popup.as_mut().map(|p| Overlay {
-            rect: overlay_rect, parts: p.parts(), pixels: p.pixels(), generation: self.overlay_generation,
+        let dp = f64::from(super::scale::active_dp());
+        let overlay = self.popup.as_mut().map(|p| {
+            let parts = p.parts();
+            let (pixels, hires) = p.pictures(dp);
+            Overlay { rect: overlay_rect, parts, pixels, hires, generation: self.overlay_generation }
         });
         let scene = Scene { frames, damage: &damage, chrome_changed: &chrome_changed, full, overlay };
         let present = match &mut self.host {
@@ -4261,7 +4292,7 @@ mod tests {
                          menu_item("~Edit", MIS_TEXT | MIS_SUBMENU, vec![menu_item("B", MIS_TEXT, vec![])])];
         let colors = crate::gui::popup_menu::MenuColors::default();
         let mut buf = vec![0xFFFF_FFFFu32; W * 100];
-        let open = super::draw_menu_bar(&mut buf, W, 0, 10, W as i32, &items, 2, mono, &colors);
+        let open = super::draw_menu_bar(&mut super::Canvas::pels(&mut buf, W), 0, 10, W as i32, &items, 2, mono, &colors);
         assert_eq!(open, Some(MENU_BAR_ITEM_INSET + menu_bar_item_width("File", mono)));
         let x = (MENU_BAR_ITEM_INSET + menu_bar_item_width("File", mono) + 2) as usize;
         assert_eq!(buf[10 * W + x], MENU_SUNKEN_DARK, "the open item's top edge");

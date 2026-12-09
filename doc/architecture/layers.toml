@@ -203,7 +203,7 @@ zone = "host"
 label = "PM desktop front end: surfaces, compositor, chrome, fonts, assets (ADR-0011, ADR-0012, ADR-0141)"
 modules = [
   "gui/mod.rs", "gui/renderer.rs", "gui/sdl_renderer.rs", "gui/sdl_renderer/compositor.rs",
-  "gui/surface.rs", "gui/region.rs", "gui/damage.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
+  "gui/surface.rs", "gui/canvas.rs", "gui/region.rs", "gui/damage.rs", "gui/font.rs", "gui/glyph_transform.rs", "gui/message.rs", "gui/pointer.rs",
   "gui/cursor.rs", "gui/popup_menu.rs", "gui/face.rs", "gui/system_menu.rs", "gui/frame_track.rs",
   "gui/frame_stats.rs", "gui/pacing.rs", "gui/scale.rs", "gui/icon_library.rs", "gui/gui_script.rs", "gui/headless.rs", "gui/audio.rs", "gui/assets.rs", "gui/clicks.rs",
   "gui/sdl_renderer/compositor/remote.rs",

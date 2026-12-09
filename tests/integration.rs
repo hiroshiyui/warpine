@@ -9215,6 +9215,15 @@ fn gui_at_a_fractional_scale_takes_clicks_in_pels() {
         "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")], 1.5);
 }
 
+/// The pop-up menu and its cascades at 2x: the desktop server's overlay
+/// drawn at the scale (ADR-0159 step 4), as the chrome is.
+#[test]
+fn gui_popup_cascades_at_scale_two_match_the_golden() {
+    check_gui_golden_scaled("pm_popup_cascade_scale2", "samples/pm_popupcascade_test/pm_popupcascade_test.exe",
+        "1000 text p\n1200 key down\n1400 key right\n1600 key down\n1800 key down\n2000 key right\n2400 dump {dump}\n2500 quit\n",
+        &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 // ── The icon library (ADR-0164) ──────────────────────────────────────────────
 
 /// pm_icon_library_test: KDE's Breeze Icons by name through WrpLoadIcon

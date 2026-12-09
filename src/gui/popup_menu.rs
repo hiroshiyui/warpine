@@ -14,7 +14,8 @@
 //! Which items the arrows skip (separators and disabled items) and that a
 //! click on a disabled item keeps the menu open are Warpine's choices.
 
-use super::damage::{fill_clipped, Rect};
+use super::canvas::Canvas;
+use super::damage::Rect;
 use super::font::{self, FontSpec};
 use super::surface::MAX_SURFACE_DIM;
 use crate::loader::constants::MENU_DROPDOWN_ITEM_H;
@@ -263,6 +264,9 @@ pub struct PopupMenu {
     /// The menu as last drawn (`rect`-sized), and whether it is out of date.
     pixels: Vec<u32>,
     stale: bool,
+    /// The menu as last drawn at a scale (HiDPI step 4), with the scale;
+    /// out of date with `pixels`.
+    hires: Option<(f64, Vec<u32>)>,
     colors: MenuColors,
     /// The face the items are measured and drawn in (the menu's
     /// `PP_FONTNAMESIZE`, fitted to a row; the system font by default).
@@ -287,7 +291,7 @@ impl PopupMenu {
         let y = y.min(desktop.1 - h).max(0);
         let selected = if select_first { items.iter().position(PopupItem::selectable) } else { None };
         let level = Level { items, rect: Rect::at(x, y, w, h), selected, from: 0 };
-        PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true,
+        PopupMenu { levels: vec![level], desktop, pressed: false, pixels: Vec::new(), stale: true, hires: None,
                     colors: MenuColors::default(), face }
     }
 
@@ -537,36 +541,45 @@ impl PopupMenu {
     /// top; only the [`parts`](Self::parts) are meant to show), redrawn if
     /// their look changed since the last call.
     pub fn pixels(&mut self) -> &[u32] {
-        if std::mem::take(&mut self.stale) || self.pixels.is_empty() {
-            self.render();
-        }
-        &self.pixels
+        self.pictures(1.0).0
     }
 
-    fn render(&mut self) {
-        let bounds = self.rect();
-        let (bw, bh) = (bounds.width() as usize, bounds.height() as usize);
-        let mut px = vec![MENU_EDGE_COLOR; bw * bh];
-        for level in &self.levels {
-            render_level(&mut px, bw, bh, level, (level.rect.x0 - bounds.x0, level.rect.y0 - bounds.y0), &self.colors,
-                         self.face);
+    /// [`Self::pixels`], and at a scale other than 1 the same drawn at
+    /// `dp` in host pixels (`round(w·dp)` × `round(h·dp)`, HiDPI step 4).
+    pub fn pictures(&mut self, dp: f64) -> (&[u32], Option<&[u32]>) {
+        if std::mem::take(&mut self.stale) || self.pixels.is_empty() {
+            self.pixels = self.render(1.0);
+            self.hires = None;
         }
-        self.pixels = px;
+        if dp != 1.0 && self.hires.as_ref().is_none_or(|(d, _)| *d != dp) {
+            self.hires = Some((dp, self.render(dp)));
+        }
+        (&self.pixels, self.hires.as_ref().filter(|_| dp != 1.0).map(|(_, px)| &px[..]))
+    }
+
+    fn render(&self, dp: f64) -> Vec<u32> {
+        let bounds = self.rect();
+        let probe = Canvas::new(&mut [], 1, dp);
+        let (bw, bh) = (probe.g(bounds.width()).max(0) as usize, probe.g(bounds.height()).max(0) as usize);
+        let mut px = vec![MENU_EDGE_COLOR; bw * bh];
+        let cv = &mut Canvas::new(&mut px, bw, dp);
+        for level in &self.levels {
+            render_level(cv, level, (level.rect.x0 - bounds.x0, level.rect.y0 - bounds.y0), &self.colors, self.face);
+        }
+        px
     }
 }
 
 /// Draw `level` into `px` (`bw` × `bh`) with its top-left corner at `at`.
-fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i32), colors: &MenuColors,
-                spec: FontSpec) {
+fn render_level(cv: &mut Canvas, level: &Level, at: (i32, i32), colors: &MenuColors, spec: FontSpec) {
     let (ox, oy) = at;
     let (w, h) = (level.rect.width(), level.rect.height());
-    let fill = |px: &mut [u32], r: Rect, c: u32| {
+    let fill = |cv: &mut Canvas, r: Rect, c: u32| {
         let r = r.offset(ox, oy);
-        fill_clipped(px, bw, r, r, c)
+        cv.fill_rect(r.x0, r.y0, r.x1, r.y1, c)
     };
-    fill(px, Rect::new(0, 0, w, h), MENU_EDGE_COLOR);
-    fill(px, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), colors.bg);
-    let ascent = font::metrics(spec).ascent;
+    fill(cv, Rect::new(0, 0, w, h), MENU_EDGE_COLOR);
+    fill(cv, Rect::new(POPUP_EDGE, POPUP_EDGE, w - POPUP_EDGE, h - POPUP_EDGE), colors.bg);
     // A running top (not `item_top` per item, quadratic in the items), and
     // nothing drawn below the level's bottom edge: a menu clipped to the
     // desktop (`menu_size`) may list far more items than show.
@@ -577,7 +590,7 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
         if top >= h { break; }
         if item.separator {
             let y = top + POPUP_SEPARATOR_H / 2;
-            fill(px, Rect::new(POPUP_EDGE + 2, y, w - POPUP_EDGE - 2, y + 1), MENU_EDGE_COLOR);
+            fill(cv, Rect::new(POPUP_EDGE + 2, y, w - POPUP_EDGE - 2, y + 1), MENU_EDGE_COLOR);
             continue;
         }
         let hilite = level.selected == Some(i);
@@ -585,24 +598,24 @@ fn render_level(px: &mut [u32], bw: usize, bh: usize, level: &Level, at: (i32, i
             // One pel of the menu's colour between the edge and the
             // selection's frame, as in OS/2 Warp 3.
             for (r, c) in selection_parts(Rect::new(POPUP_EDGE + 1, top, w - POPUP_EDGE - 1, top + POPUP_ITEM_H), colors) {
-                fill(px, r, c);
+                fill(cv, r, c);
             }
         }
         let color = if !item.enabled { colors.disabled }
             else if hilite { colors.hilite_text } else { colors.text };
         if item.checked {
-            draw_check(px, bw, ox + POPUP_EDGE + 4, oy + top + POPUP_ITEM_H / 2, color);
+            draw_check(cv, ox + POPUP_EDGE + 4, oy + top + POPUP_ITEM_H / 2, color);
         }
-        let baseline = oy + top + (POPUP_ITEM_H - font::metrics(spec).line_height) / 2 + ascent;
-        font::draw_text(px, bw, bh, ox + POPUP_EDGE + POPUP_CHECK_W, baseline, &menu_label(&item.text), color, spec);
+        let text_top = oy + top + (POPUP_ITEM_H - font::metrics(spec).line_height) / 2;
+        cv.text(ox + POPUP_EDGE + POPUP_CHECK_W, text_top, &menu_label(&item.text), color, spec);
         let mut right = w - POPUP_EDGE - POPUP_RIGHT_PAD;
         if !item.submenu.is_empty() {
-            draw_submenu_arrow(px, bw, ox + w - POPUP_EDGE - SUBMENU_ARROW_X, oy + top + POPUP_ITEM_H / 2, color);
+            draw_submenu_arrow(cv, ox + w - POPUP_EDGE - SUBMENU_ARROW_X, oy + top + POPUP_ITEM_H / 2, color);
             right -= SUBMENU_ARROW_X;
         }
         if !item.accel.is_empty() {
             let ax = right - font::text_width(&item.accel, spec);
-            font::draw_text(px, bw, bh, ox + ax, baseline, &item.accel, color, spec);
+            cv.text(ox + ax, text_top, &item.accel, color, spec);
         }
     }
 }
@@ -614,20 +627,20 @@ const SUBMENU_ARROW_HALF: i32 = 3;
 
 /// A small triangle pointing right, its tip's row at `mid_y`, its base at
 /// `x`: the row's item opens a cascade.
-pub(super) fn draw_submenu_arrow(buf: &mut [u32], buf_w: usize, x: i32, mid_y: i32, color: u32) {
+pub(super) fn draw_submenu_arrow(cv: &mut Canvas, x: i32, mid_y: i32, color: u32) {
     // Anti-aliased (ADR-0140 addendum), over the stepped triangle's pels.
     let (x, y, h) = (x as f32, mid_y as f32 + 0.5, SUBMENU_ARROW_HALF as f32 + 0.5);
-    super::surface::smooth_into(buf, buf_w, &super::surface::SmoothShape::Polygon(vec![(x, y - h), (x, y + h), (x + h, y)]), color);
+    cv.smooth(&super::surface::SmoothShape::Polygon(vec![(x, y - h), (x, y + h), (x + h, y)]), color);
 }
 
 /// A check mark 8 pels wide whose middle left is at `(x, y)`.
-pub(super) fn draw_check(px: &mut [u32], w: usize, x: i32, y: i32, color: u32) {
+pub(super) fn draw_check(cv: &mut Canvas, x: i32, y: i32, color: u32) {
     // An anti-aliased tick two pels thick (ADR-0140 addendum), along the
     // dots it was drawn with: down from the left, up to the right.
-    use super::surface::{smooth_into, SmoothShape::Stroke};
+    use super::surface::SmoothShape::Stroke;
     let (fx, fy) = (x as f32 + 1.0, y as f32);
     for (a, b) in [((0.0, 0.0), (2.0, 2.0)), ((2.0, 2.0), (7.0, -3.0))] {
-        smooth_into(px, w, &Stroke { x1: fx + a.0, y1: fy + a.1, x2: fx + b.0, y2: fy + b.1, width: 2.0 }, color);
+        cv.smooth(&Stroke { x1: fx + a.0, y1: fy + a.1, x2: fx + b.0, y2: fy + b.1, width: 2.0 }, color);
     }
 }
 

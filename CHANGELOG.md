@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **The frame border at a display scale**: the desktop server pasted a client area's host-pixel copy over the frame border along the client's left, right and bottom edges, so a window shown at 2× lost those edges of its border until something redrew it; the border is now painted after the client.
 - **Exceptions in 16-bit code** (ADR-0110 addendum): a fault in 16-bit code of a 32-bit program reached its 32-bit handler with the 16-bit CS and stack still loaded, and the handler faulted again, 512 deep; handlers now run with the flat selectors on the same stack seen flat, and continuing restores the fault's segments. `samples/xcpt16_test` (4 checks).
 
 - **Imports by name from a program's DLLs**: an import by name from a loaded DLL searched only Warpine's own modules and was left unresolved; it now gets the DLL's export. Open Watcom's programs import by ordinal, so no sample showed it; bitwiseworks' LIBCN0.DLL exports most of LIBCn by name only.
@@ -22,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI step 4** (ADR-0159 addendum): Warpine's chrome — title bars and their buttons, frame borders, menu bars, pull-downs, pop-up and system menus — is drawn at the display scale through the desktop server, with text in its face at the scale, so at 2× and at fractional scales it is as crisp as the client areas. The in-process desktop still enlarges it; icons and pointers come with step 5.
 - **Host-pixel goldens for HiDPI** (ADR-0159 addendum): the scaled golden tests also compare the desktop server's host pixels, counting per tile the differences inside pel cells, so a picture enlarged from pels again no longer passes for one drawn at the scale.
 - **HiDPI step 3** (ADR-0159 addendum): `WARPINE_TEXT_SCALE` now applies: the system font is 16 pels times the text scale, so dialog units and font metrics follow, and the title and menu bars grow with it (20 pels times the scale); a program takes the scales as its desktop link opens, before it draws.
 - **HiDPI step 2b, part 3** (ADR-0159 addendum; desktop protocol 19): the desktop server shows windows' client areas as drawn at the display scale: clients share pixmaps in host pixels (the client area from the surface's host-pixel copy, chrome enlarged until step 4), and both server compositors compose host pixels, so text and lines are crisp at 2× and at fractional scales. `WARPINE_HOST_DUMP` writes the host-pixel desktop with a dump. The in-process desktop still enlarges.

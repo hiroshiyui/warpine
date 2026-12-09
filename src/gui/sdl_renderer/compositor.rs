@@ -75,6 +75,8 @@ pub(super) struct Overlay<'a> {
     pub parts: Vec<Rect>,
     /// Its pixels, `rect`-sized, top row first.
     pub pixels: &'a [u32],
+    /// At a scale, the same drawn in host pixels (HiDPI step 4).
+    pub hires: Option<&'a [u32]>,
     /// Changes whenever `pixels` or `rect` do.
     pub generation: u64,
 }
@@ -1328,7 +1330,7 @@ mod tests {
     #[test]
     fn the_overlay_draws_only_its_parts() {
         let pixels = vec![7u32; 6 * 4];
-        let o = Overlay { rect: Rect::at(2, 1, 6, 4), parts: vec![Rect::at(0, 0, 2, 4), Rect::at(2, 1, 4, 2)],
+        let o = Overlay { hires: None, rect: Rect::at(2, 1, 6, 4), parts: vec![Rect::at(0, 0, 2, 4), Rect::at(2, 1, 4, 2)],
                           pixels: &pixels, generation: 1 };
         let mut buf = vec![0u32; 10 * 6];
         draw_overlay(&mut buf, 10, &o, Rect::at(0, 0, 10, 6));

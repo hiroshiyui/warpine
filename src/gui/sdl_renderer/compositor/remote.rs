@@ -26,7 +26,8 @@ use crate::gui::damage::Rect;
 use crate::loader::MutexExt;
 
 use super::{copy_rect, cursor_clip, painted_parts, partial_upload, Scene, SceneFrame};
-use super::super::{draw_placed_frame, desktop_bg};
+use super::super::{draw_placed_frame, desktop_bg, paint_chrome_at_scale, paint_pulldown_at_scale, ChromeCache, FramePlacement};
+use crate::gui::surface::Surface;
 
 /// A pixmap this process shares with the server, by id.
 struct Shared {
@@ -213,29 +214,14 @@ impl RemoteDesktop {
                     }
                 }
             };
-            write_rect(&pixmap.pix, Rect::at(0, 0, w, h), &self.scratch, self.dp);
-            // The client area as drawn at the scale, over its enlarged pels;
-            // the text cursor as it was enlarged.
-            if self.dp != 1.0 {
+            if self.dp == 1.0 {
+                write_rect(&pixmap.pix, Rect::at(0, 0, w, h), &self.scratch, self.dp);
+            } else {
                 let mut fb = f.surface.lock_or_recover();
-                if fb.dp() != 1.0 {
-                    let c0 = (local.client.x0, local.client.y0);
-                    let dst = local.client.intersect(&Rect::at(0, 0, w, h))
-                        .intersect(&Rect::at(c0.0, c0.1, fb.width as i32, fb.height as i32));
-                    if !dst.is_empty() {
-                        let src = Rect::new(dst.x0 - c0.0, dst.y0 - c0.1, dst.x1 - c0.0, dst.y1 - c0.1);
-                        write_hires(&pixmap.pix, dst, &mut fb, src, self.dp);
-                        if let Some(c) = &f.cursor {
-                            let cr = c.surface_rect(fb.height).intersect(&src);
-                            if !cr.is_empty() {
-                                let r = Rect::new(cr.x0 + c0.0, cr.y0 + c0.1, cr.x1 + c0.0, cr.y1 + c0.1);
-                                let pels: Vec<u32> = (r.y0..r.y1).flat_map(|y| {
-                                    self.scratch[y as usize * w as usize + r.x0 as usize..][..r.width() as usize].to_vec()
-                                }).collect();
-                                write_rect(&pixmap.pix, r, &pels, self.dp);
-                            }
-                        }
-                    }
+                let (host, hw) = self.frame_at_scale(&local, (w, h), &mut fb, f);
+                drop(fb);
+                for (y, row) in host.chunks(hw.max(1)).enumerate() {
+                    pixmap.pix.write_row(0, y as i64, row);
                 }
             }
             damage.push((pixmap.id, Area::new(0, 0, w, h)));
@@ -250,22 +236,54 @@ impl RemoteDesktop {
         let menu = f.chrome.menu.as_ref();
         let mut layer = self.frames.remove(&p.hwnd).expect("present");
         let pd = menu.and_then(|m| m.pulldown.as_ref());
-        self.sync_menu_picture(&mut layer.pulldown, pd, reusable, p.pulldown, p.hwnd, items, damage);
+        self.sync_menu_picture(&mut layer.pulldown, f.chrome, pd, reusable, p.pulldown, p.hwnd, items, damage);
         let cds: Vec<&super::super::Pulldown> = menu.map(|m| m.cascade_pd.iter().map(|(_, c)| c).collect()).unwrap_or_default();
         layer.cascade.resize_with(super::super::menubar::MAX_CASCADE_DEPTH, || None);
         let mut slots = std::mem::take(&mut layer.cascade);
         for (k, slot) in slots.iter_mut().enumerate() {
-            self.sync_menu_picture(slot, cds.get(k).copied(), reusable, p.cascades[k], p.hwnd, items, damage);
+            self.sync_menu_picture(slot, f.chrome, cds.get(k).copied(), reusable, p.cascades[k], p.hwnd, items, damage);
         }
         layer.cascade = slots;
         self.frames.insert(p.hwnd, layer);
     }
 
+    /// Frame `f`'s whole picture in host pixels (`local`: its placement at
+    /// the origin, `(w, h)` pels; `self.scratch` holds its pels): the pels
+    /// enlarged, the client area as its surface drew it at the scale, the
+    /// chrome painted at the scale (HiDPI step 4), the text cursor's cells
+    /// enlarged over the client. `(pixels, width)`.
+    fn frame_at_scale(&self, local: &FramePlacement, (w, h): (i32, i32), fb: &mut Surface, f: &SceneFrame)
+                      -> (Vec<u32>, usize) {
+        let dp = self.dp;
+        let (hw, hh) = (g(w, dp).max(0) as usize, g(h, dp).max(0) as usize);
+        let mut host = vec![0u32; hw * hh];
+        enlarge_into(&mut host, hw, Rect::at(0, 0, w, h), &self.scratch, dp);
+        let c0 = (local.client.x0, local.client.y0);
+        let dst = local.client.intersect(&Rect::at(0, 0, w, h))
+            .intersect(&Rect::at(c0.0, c0.1, fb.width as i32, fb.height as i32));
+        if fb.dp() != 1.0 && !dst.is_empty() {
+            let src = Rect::new(dst.x0 - c0.0, dst.y0 - c0.1, dst.x1 - c0.0, dst.y1 - c0.1);
+            hires_into(&mut host, hw, dst, fb, src, dp);
+            if let Some(c) = &f.cursor {
+                let cr = c.surface_rect(fb.height).intersect(&src);
+                if !cr.is_empty() {
+                    let r = Rect::new(cr.x0 + c0.0, cr.y0 + c0.1, cr.x1 + c0.0, cr.y1 + c0.1);
+                    let pels: Vec<u32> = (r.y0..r.y1).flat_map(|y| {
+                        self.scratch[y as usize * w as usize + r.x0 as usize..][..r.width() as usize].to_vec()
+                    }).collect();
+                    enlarge_into(&mut host, hw, r, &pels, dp);
+                }
+            }
+        }
+        paint_chrome_at_scale(&mut host, hw, dp, local, f.chrome);
+        (host, hw)
+    }
+
     /// Bring a pull-down's or cascade's picture in `slot` up to date with
     /// `pd`, and add its item at `rect` (of frame `hwnd`).
     #[allow(clippy::too_many_arguments)]
-    fn sync_menu_picture(&mut self, slot: &mut Option<(Shared, (i32, i32))>, pd: Option<&super::super::Pulldown>,
-                         reusable: bool, rect: Rect, hwnd: u32, items: &mut Vec<Item>,
+    fn sync_menu_picture(&mut self, slot: &mut Option<(Shared, (i32, i32))>, chrome: &ChromeCache,
+                         pd: Option<&super::super::Pulldown>, reusable: bool, rect: Rect, hwnd: u32, items: &mut Vec<Item>,
                          damage: &mut Vec<(u32, Area)>) {
         let Some(pd) = pd else {
             if let Some((s, _)) = slot.take() { self.drop_pixmap(s); }
@@ -274,7 +292,14 @@ impl RemoteDesktop {
         if !reusable || slot.as_ref().is_none_or(|(_, wh)| *wh != (pd.w, pd.h)) {
             if let Some((s, _)) = slot.take() { self.drop_pixmap(s); }
             if pd.h > 0 && let Some(s) = self.new_pixmap(pd.w, pd.h) {
-                write_rect(&s.pix, Rect::at(0, 0, pd.w, pd.h), &pd.pixels, self.dp);
+                if self.dp == 1.0 {
+                    write_rect(&s.pix, Rect::at(0, 0, pd.w, pd.h), &pd.pixels, self.dp);
+                } else {
+                    let (host, hw) = paint_pulldown_at_scale(chrome, pd, self.dp);
+                    for (y, row) in host.chunks(hw.max(1)).enumerate() {
+                        s.pix.write_row(0, y as i64, row);
+                    }
+                }
                 damage.push((s.id, Area::new(0, 0, pd.w, pd.h)));
                 *slot = Some((s, (pd.w, pd.h)));
             }
@@ -301,7 +326,14 @@ impl RemoteDesktop {
         if !fresh {
             if let Some((s, _)) = self.overlay.take() { self.drop_pixmap(s); }
             let s = self.new_pixmap(w, h)?;
-            write_rect(&s.pix, Rect::at(0, 0, w, h), o.pixels, self.dp);
+            match o.hires {
+                // Drawn at the scale (HiDPI step 4).
+                Some(host) if self.dp != 1.0 => {
+                    let hw = (g(w, self.dp).max(0) as usize).max(1);
+                    for (y, row) in host.chunks(hw).enumerate() { s.pix.write_row(0, y as i64, row); }
+                }
+                _ => write_rect(&s.pix, Rect::at(0, 0, w, h), o.pixels, self.dp),
+            }
             damage.push((s.id, Area::new(0, 0, w, h)));
             self.overlay = Some((s, o.generation));
         }
@@ -339,6 +371,40 @@ fn write_rect(pix: &SharedPixmap, dst: Rect, pels: &[u32], dp: f64) {
         for hy in g(y, dp)..g(y + 1, dp) {
             pix.write_row(i64::from(x0), i64::from(hy), &host);
         }
+    }
+}
+
+/// [`write_rect`] into a picture of host pixels (`host`, rows `hw` long).
+fn enlarge_into(host: &mut [u32], hw: usize, dst: Rect, pels: &[u32], dp: f64) {
+    let w = dst.width() as usize;
+    if w == 0 { return; }
+    let hh = host.len() / hw.max(1);
+    for (i, row) in pels.chunks(w).take(dst.height() as usize).enumerate() {
+        let y = dst.y0 + i as i32;
+        for (j, &p) in row.iter().enumerate() {
+            let x = dst.x0 + j as i32;
+            let (x0, x1) = (g(x, dp).clamp(0, hw as i32) as usize, g(x + 1, dp).clamp(0, hw as i32) as usize);
+            for hy in g(y, dp).clamp(0, hh as i32) as usize..g(y + 1, dp).clamp(0, hh as i32) as usize {
+                host[hy * hw + x0..hy * hw + x1].fill(p);
+            }
+        }
+    }
+}
+
+/// [`write_hires`] into a picture of host pixels (`host`, rows `hw` long).
+fn hires_into(host: &mut [u32], hw: usize, dst: Rect, fb: &mut Surface, src: Rect, dp: f64) {
+    let s = fb.hires_rect(src);
+    let Some(h) = fb.hires() else { return };
+    let hh = (host.len() / hw.max(1)) as i32;
+    let d0 = (g(dst.x0, dp), g(dst.y0, dp));
+    let (dw, dh) = (g(dst.x1, dp) - d0.0, g(dst.y1, dp) - d0.1);
+    let w = dw.min(s.width()).min(hw as i32 - d0.0).max(0) as usize;
+    let rows = dh.min(s.height()).min(hh - d0.1).max(0);
+    if d0.0 < 0 || d0.1 < 0 { return; }
+    for r in 0..rows {
+        let at = (s.y0 + r) as usize * h.width as usize + s.x0 as usize;
+        let to = (d0.1 + r) as usize * hw + d0.0 as usize;
+        host[to..to + w].copy_from_slice(&h.buffer[at..at + w]);
     }
 }
 

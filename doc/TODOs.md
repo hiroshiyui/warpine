@@ -195,7 +195,8 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 
 - [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1 and 2a done)
   - [ ] Step 2b, drawing in host pixels: part 1 done (2026-12-09) as a copy in host pixels beside the pels (ADR-0159 addendum), which also covers part 2 (programs read pels). Part 3 done for the desktop server (2026-12-09: pixmaps in host pixels, protocol 19, both server compositors). Left: the in-process desktop (`WARPINE_DESKTOP=local`: `SoftwareCompositor` and `LayeredCompositor` compose surfaces and chrome in pels and enlarge), and part 4, VIO cells from the font at the scale.
-  - [ ] Steps 4–5: chrome, controls and bitmaps at the scale.
+  - [ ] Step 4, chrome at the scale: done for the desktop server (2026-12-09: title bars, borders, menu bars, pull-downs and pop-up menus drawn at the scale on a `Canvas`, ADR-0159 addendum); the in-process desktop still enlarges it (with part 3 above).
+  - [ ] Step 5: icons, pointers and bitmaps at the scale (24-, 48- and 64-pel renders, below).
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
 - [ ] **Inline preedit**: draw the text being composed (SDL's `TextEditing`, ignored today) at the caret, underlined with the input method's cursor, in entry fields, MLEs, combo boxes and VIO windows, through the desktop server too; a GUI-script test simulating composition.
