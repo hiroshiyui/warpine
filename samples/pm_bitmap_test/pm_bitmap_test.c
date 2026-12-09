@@ -297,6 +297,16 @@ static void run_checks( HPS hps )
 
     DevQueryCaps( hdcMem, CAPS_COLOR_BITCOUNT, 1, &caps );
     check( "DevQueryCaps reports a colour depth", caps > 0, TRUE );
+    {
+        /* The resolution, for the integration test at a display scale
+         * (ADR-0159 step 7: 96 dpi times the scale). */
+        LONG res[2];
+        char line[64];
+        DevQueryCaps( hdcMem, CAPS_HORIZONTAL_RESOLUTION, 2, res );
+        check( "DevQueryCaps gives a resolution of at least 96 dpi", res[0] >= 3780 && res[1] == res[0], TRUE );
+        append_str( append_long( append_str( line, "pm_bitmap_info: resolution " ), res[0] ), "\r\n" );
+        write_stdout( line );
+    }
 }
 
 static void draw_results( HPS hps, PRECTL prcl )

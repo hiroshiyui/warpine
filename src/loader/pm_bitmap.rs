@@ -161,7 +161,8 @@ impl super::Loader {
     }
 
     /// The `CAPS_*` value Warpine's display reports (a 24-bit true-colour
-    /// device the size of the desktop at 96 dpi); 0 for the rest.
+    /// device the size of the desktop in pels, at 96 dpi times the
+    /// session's scale, ADR-0159 step 7); 0 for the rest.
     fn device_cap(&self, index: u32) -> u32 {
         let (w, h) = constants::desktop_size();
         let m = crate::gui::font::metrics(crate::gui::font::FontSpec::SYSTEM);
@@ -171,7 +172,10 @@ impl super::Loader {
             CAPS_HEIGHT => h,
             CAPS_WIDTH_IN_CHARS => w / char_w,
             CAPS_HEIGHT_IN_CHARS => h / char_h,
-            CAPS_HORIZONTAL_RESOLUTION | CAPS_VERTICAL_RESOLUTION => PELS_PER_METRE_96DPI,
+            CAPS_HORIZONTAL_RESOLUTION | CAPS_VERTICAL_RESOLUTION => {
+                let dp = self.shared.window_mgr.lock_or_recover().session_scale.dp;
+                (f64::from(PELS_PER_METRE_96DPI) * f64::from(dp)).round() as u32
+            }
             CAPS_CHAR_WIDTH => char_w,
             CAPS_CHAR_HEIGHT => char_h,
             CAPS_COLORS | CAPS_PHYS_COLORS => TRUE_COLORS,
@@ -1052,6 +1056,12 @@ mod api_tests {
         assert_eq!(gpi(&l, 606, &[hdc, CAPS_COLOR_PLANES, 2, TBL]), GPI_OK);
         assert_eq!((l.guest_read::<u32>(TBL), l.guest_read::<u32>(TBL + 4)), (Some(1), Some(24)));
         assert_eq!(gpi(&l, 606, &[0xBAD, 0, 1, TBL]), GPI_ERROR);
+        // The resolution: 96 dpi times the session's scale (ADR-0159 step 7).
+        assert_eq!(gpi(&l, 606, &[hdc, CAPS_HORIZONTAL_RESOLUTION, 2, TBL]), GPI_OK);
+        assert_eq!((l.guest_read::<u32>(TBL), l.guest_read::<u32>(TBL + 4)), (Some(3780), Some(3780)));
+        l.shared.window_mgr.lock_or_recover().session_scale.dp = 1.5;
+        assert_eq!(gpi(&l, 606, &[hdc, CAPS_VERTICAL_RESOLUTION, 1, TBL]), GPI_OK);
+        assert_eq!(l.guest_read::<u32>(TBL), Some(5670));
     }
 
     /// WinBeginPaint frees its presentation space at WinEndPaint and reports

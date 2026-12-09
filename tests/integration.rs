@@ -6541,7 +6541,22 @@ fn gui_pm_paint_test_matches_golden() {
 /// from the guest side.
 #[test]
 fn gui_pm_bitmap_test_blits_bitmaps() {
-    assert_sample_checks_pass("samples/pm_bitmap_test/pm_bitmap_test.exe", "pm_bitmap_test", 29);
+    assert_sample_checks_pass("samples/pm_bitmap_test/pm_bitmap_test.exe", "pm_bitmap_test", 30);
+}
+
+/// DevQueryCaps's resolution is 96 dpi times the session's display scale
+/// (ADR-0159 step 7): 3780 pels a metre at scale 1, 7560 at 2.
+#[test]
+fn gui_dev_query_caps_follows_the_display_scale() {
+    let sample = "samples/pm_bitmap_test/pm_bitmap_test.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    for (scale, want) in [("1", "3780"), ("2", "7560")] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let script = dir.path().join("session.script");
+        std::fs::write(&script, "5000 quit\n").unwrap();
+        let out = run_gui_script_env(sample, &script, true, &[("WARPINE_SCALE", scale)]);
+        assert!(out.contains(&format!("pm_bitmap_info: resolution {want}\r")), "scale {scale}:\n{out}");
+    }
 }
 
 /// pm_shapes_test: arcs (GpiFullArc / GpiPartialArc / GpiPointArc and arc

@@ -110,3 +110,7 @@ The design of 2026-12-05 made a surface's one buffer host pixels and had every r
 
 **Tests:** `surface.rs`: `a_surface_at_a_whole_scale_draws_crisp_boxes_lines_and_cells`, `cells_tile_the_copy_at_a_fractional_scale`, `other_operations_and_direct_writes_are_enlarged_from_the_pels`, `text_is_drawn_again_at_the_scale`, `clipping_and_scrolling_keep_the_copy_in_step`, `scale_one_keeps_no_copy`.
 
+## Addendum (2026-12-09): step 7, the resolution programs see
+
+`DevQueryCaps` gives `CAPS_HORIZONTAL_RESOLUTION` and `CAPS_VERTICAL_RESOLUTION` at 96 dpi times the session's dp scale, rounded (3780 pels a metre at 1, 7560 at 2), for every device context, as the Decision says; `SV_CXSCREEN` / `SV_CYSCREEN` and `CAPS_WIDTH` / `CAPS_HEIGHT` were in pels already. The scale is the window manager's (`session_scale`, from the desktop's handshake). Tests: `device_caps_describe_a_true_colour_display`; `pm_bitmap_test` prints its resolution, `gui_dev_query_caps_follows_the_display_scale` runs it at 1 and 2.
+

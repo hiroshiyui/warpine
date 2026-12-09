@@ -197,7 +197,6 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] Step 2b, drawing in host pixels: part 1 done (2026-12-09) as a copy in host pixels beside the pels (ADR-0159 addendum), which also covers part 2 (programs read pels). Left: part 3, showing it (pixmaps in host pixels with their size in pels, a desktop protocol bump; both compositors and the in-process desktop in host pixels; chrome enlarged until step 4), and part 4, VIO cells from the font at the scale.
   - [ ] Step 3: the system font at the text scale.
   - [ ] Steps 4–5: chrome, controls and bitmaps at the scale.
-  - [ ] Step 7: what programs see (`DevQueryCaps` at 96 × scale dpi).
 
 **Input methods** (the host's fcitx5 / IBus through SDL3: committed text already reaches `WM_CHAR` in each program's codepage, DBCS ones included, and the caret's area goes to `SDL_SetTextInputArea`)
 - [ ] **Inline preedit**: draw the text being composed (SDL's `TextEditing`, ignored today) at the caret, underlined with the input method's cursor, in entry fields, MLEs, combo boxes and VIO windows, through the desktop server too; a GUI-script test simulating composition.
