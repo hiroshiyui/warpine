@@ -116,7 +116,7 @@ impl super::Loader {
                 let i = usize::from(r.segment) - 1;
                 if let Some(seg) = ne_file.segment_table.get(i) {
                     res.add(super::managers::EXE_RESOURCE_MODULE, r.type_id, r.name_id,
-                            NE_SEGMENT_BASE + i as u32 * TILE_SIZE, seg.actual_data_length());
+                            NE_SEGMENT_BASE + i as u32 * TILE_SIZE, super::ne_dll16::ne_loaded_length(seg));
                 }
             }
         }

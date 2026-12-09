@@ -81,10 +81,16 @@ fn is_builtin_module(module: &str) -> bool {
 /// module's 16-bit entry point is its INT 3 in the 16-bit thunk tile (a
 /// Far16 call reaches the 16-bit dispatcher); an address in an executable
 /// object takes the GDT code tile over it (16-bit code a Far16 thunk jumps
-/// to and returns through); anything else its LDT data tile.
+/// to and returns through); anything else its LDT data tile. DOSCALLS'
+/// absolute symbols (`DOS32TIB`, `DosLocalInfo`, `DosGlobalInfo`) are
+/// selectors themselves: their value is the selector, at offset 0 (code
+/// review 2026-12-09: they got the thunk tile's).
 fn far16_target(lx_file: &crate::lx::LxFile, target: &FixupTarget, target_addr: u32) -> (u16, u16) {
     if let FixupTarget::ExternalOrdinal { module_ordinal, proc_ordinal } = target {
         let module = lx_file.imported_modules.get((*module_ordinal as usize).wrapping_sub(1)).map(|s| s.as_str()).unwrap_or("");
+        if super::descriptors::is_absolute_import(module, *proc_ordinal) {
+            return (0, target_addr as u16);
+        }
         if let Some(off) = u16::try_from(*proc_ordinal).ok().and_then(|o| super::ne_exec::thunk_offset_16(module, o)) {
             return (off, NE_THUNK_SELECTOR);
         }
@@ -209,7 +215,9 @@ impl super::lx_fixup::FixupHost for super::Loader {
 
 impl super::Loader {
     pub fn is_pm_app(&self, lx_file: &LxFile) -> bool {
-        lx_file.imported_modules.iter().any(|m| m == "PMWIN" || m == "PMGPI")
+        // Module names in any case, as the loader takes them (code review
+        // 2026-12-09: `pmwin` made no PM program).
+        lx_file.imported_modules.iter().any(|m| m.eq_ignore_ascii_case("PMWIN") || m.eq_ignore_ascii_case("PMGPI"))
     }
 
     pub fn get_shared(&self) -> Arc<super::SharedState> {
@@ -803,6 +811,28 @@ mod tests {
         assert_eq!(super::far16_target(&lx, &code, 0x0001_0034), (0x34, ((TILED_CODE_START_INDEX + 1) * 8) as u16 | 3));
         let data = FixupTarget::Internal { object_num: 2, target_offset: 0x10 };
         assert_eq!(super::far16_target(&lx, &data, 0x0002_0010), (0x10, ldt_selector(0x0002_0010)));
+        // DOSCALLS' absolute symbols are selectors: their value, offset 0.
+        for ord in [DOSCALLS_DOS32TIB, DOSCALLS_DOSLOCALINFO, DOSCALLS_DOSGLOBALINFO] {
+            let abs = FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: ord };
+            assert_eq!(super::far16_target(&lx, &abs, 0x0000_1237), (0, 0x1237), "DOSCALLS.{ord}");
+        }
+        lx.imported_modules[0] = "doscalls".into();
+        let abs = FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: DOSCALLS_DOS32TIB };
+        assert_eq!(super::far16_target(&lx, &abs, u32::from(TIB_SEL)), (0, TIB_SEL), "in any case");
+    }
+
+    /// A program importing PMWIN or PMGPI in any case is a PM program.
+    #[test]
+    fn pm_programs_are_told_by_their_imports_in_any_case() {
+        let path = "samples/hello/hello.exe";
+        if !std::path::Path::new(path).exists() { return; }
+        let mut lx = crate::lx::LxFile::open(path).expect("hello.exe parses");
+        let loader = super::super::Loader::new_mock();
+        assert!(!loader.is_pm_app(&lx));
+        for m in ["PMWIN", "pmwin", "PmGpi"] {
+            lx.imported_modules = vec!["DOSCALLS".into(), m.into()];
+            assert!(loader.is_pm_app(&lx), "{m}");
+        }
     }
 
     /// A module of two one-page objects at `bases` with one 32-bit fixup

@@ -251,7 +251,7 @@ impl super::Loader {
             let mut res = self.shared.resource_mgr.lock_or_recover();
             for r in &ne.resources {
                 if let Some(&base) = bases.get(usize::from(r.segment).wrapping_sub(1)) {
-                    let len = ne.segment_table[usize::from(r.segment) - 1].actual_data_length();
+                    let len = ne_loaded_length(&ne.segment_table[usize::from(r.segment) - 1]);
                     res.add(handle, r.type_id, r.name_id, base, len);
                 }
             }
@@ -467,6 +467,15 @@ fn code_tile_selector(addr: u32) -> u16 {
 /// most a tile, or expanded from iterated data (`SEG_ITERATED`, ADR-0176)
 /// to its allocation size; before, iterated segments loaded as their
 /// records.
+/// The bytes of segment `seg` in memory, as [`ne_segment_bytes`] loads
+/// them: an iterated segment's expanded size (its allocation), else its
+/// length in the file (code review 2026-12-09: a resource in an iterated
+/// segment reported its packed size).
+pub(crate) fn ne_loaded_length(seg: &crate::ne::header::NeSegmentEntry) -> u32 {
+    let len = if seg.is_iterated() { seg.actual_min_alloc() } else { seg.actual_data_length() };
+    len.min(TILE_SIZE)
+}
+
 pub(crate) fn ne_segment_bytes<R: std::io::Read + std::io::Seek + ?Sized>(file: &mut R, seg: &crate::ne::header::NeSegmentEntry, shift: u16) -> std::io::Result<Vec<u8>> {
     use std::io::SeekFrom;
     let len = (seg.actual_data_length() as usize).min(TILE_SIZE as usize);
@@ -498,6 +507,9 @@ mod tests {
         assert_eq!(&bytes[..8], &[0xAB, 0xCD, 0xAB, 0xCD, 0xAB, 0xCD, 0xEF, 0]);
         let stored = super::ne_segment_bytes(&mut cur, &seg(SEG_DATA, 11, 0x20), 4).unwrap();
         assert_eq!(stored, file[16..]);
+        // A resource there is as long as what was loaded.
+        assert_eq!(super::ne_loaded_length(&seg(SEG_DATA | SEG_ITERATED, 11, 0x20)), 0x20);
+        assert_eq!(super::ne_loaded_length(&seg(SEG_DATA, 11, 0x20)), 11);
         assert!(super::ne_segment_bytes(&mut cur, &seg(SEG_DATA | SEG_ITERATED, 11, 4), 4).is_err(), "past its allocation");
     }
     use super::*;

@@ -56,6 +56,14 @@ pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
     }
 }
 
+/// Whether `module.ordinal` is one of DOSCALLS' absolute symbols, whose
+/// value is a selector, not an address: `DOS32TIB` (the TIB's) and
+/// `DosLocalInfo` / `DosGlobalInfo` (the information segments').
+pub(crate) fn is_absolute_import(module: &str, ordinal: u32) -> bool {
+    module.eq_ignore_ascii_case("DOSCALLS")
+        && matches!(ordinal, DOSCALLS_DOS32TIB | DOSCALLS_DOSLOCALINFO | DOSCALLS_DOSGLOBALINFO)
+}
+
 impl super::Loader {
     /// The descriptor `selector` names: in the LDT (its TI bit set,
     /// ADR-0134) or the GDT; 0 (a null descriptor) past either table.
