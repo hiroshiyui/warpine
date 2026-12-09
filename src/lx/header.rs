@@ -203,18 +203,19 @@ impl LxFixupRecord {
         reader.read_exact(&mut b1)?; let source_type = b1[0];
         reader.read_exact(&mut b1)?; let target_flags = b1[0];
 
+        // A source list (0x20) has its count here and its offsets after
+        // the target and the additive value (IBM's LX description; kStuff's
+        // kLdrModLX.c reads them there too). Before 2026-12-09 they were
+        // read here, misreading every record with a list.
         let mut source_offsets = Vec::new();
-        if (source_type & 0x20) != 0 {
+        let list_count = if (source_type & 0x20) != 0 {
             reader.read_exact(&mut b1)?;
-            let count = b1[0];
-            for _ in 0..count {
-                reader.read_exact(&mut b2)?;
-                source_offsets.push(i16::from_le_bytes(b2));
-            }
+            Some(b1[0])
         } else {
             reader.read_exact(&mut b2)?;
             source_offsets.push(i16::from_le_bytes(b2));
-        }
+            None
+        };
 
         let target_type = target_flags & 0x03;
         let index_is_16bit = (target_flags & 0x40) != 0;
@@ -227,7 +228,13 @@ impl LxFixupRecord {
                 } else {
                     reader.read_exact(&mut b1)?; b1[0] as u16
                 };
-                let target_offset = if offset_is_32bit {
+                // A 16-bit selector fixup (source type 2) names only the
+                // object: it has no target offset (IBM's LX description;
+                // kStuff reads none for NRSSEG). Before 2026-12-09 two
+                // bytes were read for one, misreading what followed.
+                let target_offset = if source_type & 0x0F == 0x02 {
+                    0
+                } else if offset_is_32bit {
                     reader.read_exact(&mut b4)?; u32::from_le_bytes(b4)
                 } else {
                     reader.read_exact(&mut b2)?; u16::from_le_bytes(b2) as u32
@@ -282,6 +289,11 @@ impl LxFixupRecord {
         } else {
             None
         };
+
+        for _ in 0..list_count.unwrap_or(0) {
+            reader.read_exact(&mut b2)?;
+            source_offsets.push(i16::from_le_bytes(b2));
+        }
 
         Ok(LxFixupRecord {
             source_type,
@@ -399,6 +411,44 @@ impl LxHeader {
 
 #[cfg(test)]
 mod tests {
+
+    /// A source list: the count after the flags, the target and an
+    /// additive value next, the offsets last (IBM's LX description); a
+    /// record with one source as before, and the next record read from
+    /// where the list ended.
+    #[test]
+    fn a_source_list_follows_the_target() {
+        let bytes = [
+            0x27, 0x14, 3,          // 32-bit offset, list of 3; internal, additive, 32-bit target offset
+            2, 0x78, 0x56, 0x34, 0x12, // object 2, offset 0x12345678
+            0x10, 0x00,             // 16-bit additive 0x10
+            0x00, 0x01, 0x08, 0x01, 0xF0, 0xFF, // offsets 0x100, 0x108, -16
+            0x07, 0x00, 0x04, 0x00, 1, 0x20, 0x00, // one source at 4: object 1, offset 0x20
+        ];
+        let mut cur = std::io::Cursor::new(&bytes[..]);
+        let r = LxFixupRecord::read(&mut cur).unwrap();
+        assert_eq!(r.source_offsets, vec![0x100, 0x108, -16]);
+        assert!(matches!(r.target, FixupTarget::Internal { object_num: 2, target_offset: 0x1234_5678 }));
+        assert_eq!(r.additive, Some(0x10));
+        let r = LxFixupRecord::read(&mut cur).unwrap();
+        assert_eq!((r.source_offsets, cur.position()), (vec![4], bytes.len() as u64));
+        assert!(matches!(r.target, FixupTarget::Internal { object_num: 1, target_offset: 0x20 }));
+    }
+
+    /// A 16-bit selector fixup to an object has no target offset (as in
+    /// bitwiseworks' LIBCN0.DLL): the next record starts right after the
+    /// object number.
+    #[test]
+    fn a_selector_fixup_has_no_target_offset() {
+        let bytes = [0x02, 0x00, 0x0F, 0x00, 3, 0x05, 0x01, 0x1C, 0x00, 1, 0xA3, 0x01];
+        let mut cur = std::io::Cursor::new(&bytes[..]);
+        let r = LxFixupRecord::read(&mut cur).unwrap();
+        assert_eq!(r.source_offsets, vec![15]);
+        assert!(matches!(r.target, FixupTarget::Internal { object_num: 3, target_offset: 0 }));
+        let r = LxFixupRecord::read(&mut cur).unwrap();
+        assert!(matches!(r.target, FixupTarget::ExternalOrdinal { module_ordinal: 1, proc_ordinal: 0x1A3 }));
+        assert_eq!(cur.position(), bytes.len() as u64);
+    }
     use super::*;
     use std::io::Cursor;
 
