@@ -508,6 +508,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **The File pages and Template** (ADR-0144 addendum, 2026-12-04): the pages' layouts and what goes on which page; the subject's 40-character limit; dates as `YYYY-MM-DD HH:MM:SS`; `.COMMENTS` written as a one-entry `EAT_MVMT`.
 - **The Drives folder** (ADR-0129 addendum, 2026-12-04): the disks' object IDs `<WRP_DRIVE_X>`; the titles "Drive X" and the class title "Disk"; a disk's default view `OPEN_CONTENTS`; the drives listed being `DosQueryCurrentDisk`'s map.
 - **An idle VIO window's poll** (ADR-0052 addendum, 2026-12-09): 100 ms once the screen has been quiet for a second, 30 ms otherwise, never past the cursor's next blink.
+- **Every mix at a display scale** (ADR-0159 addendum, 2026-12-09): mixes applied to the host copy's pixels, each pixel painted once.
 - **Patterns and line styles at a display scale** (ADR-0159 addendum, 2026-12-09): each pattern bit and style step `dp` host pixels (`floor(host / dp)`); a styled line as `round(dp)` parallel one-pixel lines.
 - **Arcs through their exact points at a display scale** (ADR-0159 addendum, 2026-12-09): `f32` points, at most `MAX_SHAPE_POINTS`, each mapped to the cell centre of its position.
 - **Arcs, areas and wide lines at a display scale** (ADR-0159 addendum, 2026-12-09): points mapped to cell centres (rounded down) or, by the top-left rule, to `g(x)` and `g(y + 1) − 1`; widths `round(width · dp)`; only solid outlines and fills drawn again.

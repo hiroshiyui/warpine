@@ -865,13 +865,23 @@ impl Surface {
             DrawOp::Fine { shape, points } => (shape.as_ref(), Some(points)),
             other => (other, None),
         };
-        // A patterned line: an open path of its two ends with a styled stroke.
+        // A line `scaled_ops` left (a patterned one, or a diagonal with
+        // another mix than overpaint): an open path of its two ends. A box
+        // outline with another mix: its closed path (each pel of a box's
+        // outline once, as `apply` draws it; `scaled_ops`' four sides would
+        // overlap at the corners, and XOR them twice).
         let line_ends;
+        let box_corners;
         let Parts { figures, rule, centres, boundary, fill, stroke } = match op {
-            DrawOp::Line { x1, y1, x2, y2, color, mix, style } if *style != SOLID_LINE => {
+            DrawOp::Line { x1, y1, x2, y2, color, mix, style } => {
                 line_ends = [(*x1, *y1), (*x2, *y2)];
                 Parts { figures: vec![(line_ends.as_slice(), false)], rule: None, centres: true, boundary: 0, fill: None,
                         stroke: Some(Stroke { color: *color, mix: *mix, style: *style, width: 1 }) }
+            }
+            DrawOp::Box { x1, y1, x2, y2, color, fill: false, mix } => {
+                box_corners = [(*x1, *y1), (*x2, *y1), (*x2, *y2), (*x1, *y2)];
+                Parts { figures: vec![(box_corners.as_slice(), true)], rule: None, centres: true, boundary: 0, fill: None,
+                        stroke: Some(Stroke { color: *color, mix: *mix, style: SOLID_LINE, width: 1 }) }
             }
             DrawOp::Shape { points, closed, fill, stroke } => Parts {
                 figures: vec![(points.as_slice(), *closed)], rule: closed.then_some(FillRule::Alternate), centres: true,
@@ -883,13 +893,11 @@ impl Surface {
             },
             _ => return false,
         };
-        // Overpaint (and leave-alone) only: other mixes read the pels, which
-        // the copy does not hold at the scale. Patterns and line styles keep
-        // their pel spacing (`pel_space` below).
-        let plain = |m: Mix| matches!(m, Mix::Overpaint | Mix::LeaveAlone);
-        let fill_ok = fill.is_none_or(|f| f.mix == Mix::Overpaint && f.back_mix.is_none_or(plain));
-        let stroke_ok = stroke.is_none_or(|s| plain(s.mix));
-        if !fill_ok || !stroke_ok || clip.is_empty() { return false; }
+        // Every mix: each one is a function of a pixel and the colour drawn,
+        // and the mask below paints each pixel once, so XOR drawn twice puts
+        // the copy back as it puts the pels back (ADR-0159 addendum).
+        // Patterns and line styles keep their pel spacing (`pel_space`).
+        if clip.is_empty() { return false; }
         let wide = |w: u32| (f64::from(w.max(1)) * h.dp).round() as u32;
         let stroke = stroke.map(|s| Stroke { width: wide(s.width), ..s });
         let boundary = if boundary == 0 { 0 } else { wide(boundary) };
@@ -1928,6 +1936,56 @@ mod tests {
             assert!((0..2).all(|dy| (0..2).all(|dx| at(2 * px + dx, 2 * py + dy) == want)), "pel {px},{py}");
         } }
         assert!(pels.contains(&Some(0xFF0000)) && pels.contains(&Some(SURFACE_BLANK & RGB_MASK)), "a checker");
+    }
+
+    /// Other mixes at a scale (ADR-0159 addendum): XOR drawn twice puts the
+    /// host copy back as it was (each pixel painted once: an outline's
+    /// corners, a diagonal's brush), and an XOR outline is drawn at the
+    /// scale, not its pels enlarged.
+    #[test]
+    fn xor_drawings_at_a_scale_undo_themselves() {
+        let solid = Some(AreaFill { pattern: Pattern { rows: [0xFF; 8], fg: 0x00FF00, bg: 0, origin: (0, 0) },
+                                    mix: Mix::Xor, back_mix: None });
+        let ops = [
+            DrawOp::Box { x1: 2, y1: 3, x2: 17, y2: 12, color: 0xFFFFFF, fill: false, mix: Mix::Xor },
+            DrawOp::Line { x1: 1, y1: 1, x2: 18, y2: 13, color: 0xFF00FF, mix: Mix::Xor, style: SOLID_LINE },
+            DrawOp::Shape { points: vec![(3, 3), (16, 4), (8, 14)], closed: true, fill: solid, stroke: None },
+            DrawOp::Line { x1: 0, y1: 7, x2: 19, y2: 9, color: 0xFFFF00, mix: Mix::Xor, style: 0xCCCC },
+        ];
+        for dp in [1.5f32, 2.0] {
+            for op in &ops {
+                let mut s = Surface::new(20, 16);
+                s.set_dp(dp);
+                s.draw(DrawOp::Box { x1: 0, y1: 0, x2: 19, y2: 15, color: 0x204060, fill: true, mix: Mix::Overpaint });
+                let before = s.hires().expect("a copy").buffer.clone();
+                s.draw(op.clone());
+                let once = s.hires().expect("a copy").buffer.clone();
+                s.draw(op.clone());
+                let twice = s.hires().expect("a copy").buffer.clone();
+                assert_ne!(once, before, "dp {dp}: {op:?} drew something");
+                assert_eq!(twice, before, "dp {dp}: {op:?} twice is undone");
+            }
+        }
+        // At 2× an XOR outline's sides are 2 host pixels, exactly.
+        let mut s = Surface::new(20, 16);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Box { x1: 2, y1: 3, x2: 17, y2: 12, color: 0xFFFFFF, fill: false, mix: Mix::Xor });
+        let h = s.hires().expect("a copy");
+        let at = |x: i32, y: i32| h.buffer[(h.height as i32 - 1 - y) as usize * h.width as usize + x as usize] & RGB_MASK;
+        let lit = |x: i32, y: i32| at(x, y) != (SURFACE_BLANK & RGB_MASK);
+        assert!(lit(4, 15) && lit(5, 15) && !lit(6, 15) && !lit(3, 15), "the left side: host columns 4 and 5");
+        // An XOR diagonal at 2× steps inside cells: drawn at the scale.
+        let mut d = Surface::new(20, 16);
+        d.set_dp(2.0);
+        d.draw(DrawOp::Line { x1: 0, y1: 0, x2: 19, y2: 7, color: 0xFFFFFF, mix: Mix::Xor, style: SOLID_LINE });
+        let h = d.hires().expect("a copy");
+        let lit = |x: i32, y: i32| h.buffer[(h.height as i32 - 1 - y) as usize * h.width as usize + x as usize] & RGB_MASK
+            != (SURFACE_BLANK & RGB_MASK);
+        let split = (0..20).any(|px| (0..16).any(|py| {
+            let n = [(0, 0), (1, 0), (0, 1), (1, 1)].iter().filter(|(dx, dy)| lit(2 * px + dx, 2 * py + dy)).count();
+            (1..=3).contains(&n)
+        }));
+        assert!(split, "the XOR diagonal steps inside cells");
     }
 
     /// A styled line at a scale keeps its pattern in pels: a 4-on, 4-off

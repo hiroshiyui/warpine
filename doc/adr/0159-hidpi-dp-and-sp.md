@@ -257,3 +257,15 @@ Patterned areas and styled lines were their pels enlarged.
 **Warpine's own (unverified):** the pel a host pixel stands for (`floor(host / dp)`), the style's step count divided by dp.
 
 **Tests:** `surface.rs`'s `styled_lines_keep_their_pel_spacing_at_the_scale` (a 4-on, 4-off line in 8-pixel dashes at 2×) and `shapes_and_figures_are_drawn_at_the_scale` (a patterned fill one colour a cell inside the shape); `pm_button_test_scale2` (the dotted focus frame) and `pm_picbutton_test_scale2` (a disabled button's halftone) regenerated and looked at.
+
+## Addendum (2026-12-09): every mix at the scale
+
+Drawings with another mix than overpaint (XOR rubber bands and tracking rectangles, inverted selections, the other `FM_*` mixes) were their pels enlarged: the reasoning was that a mix reads the pels, which the copy does not hold.
+
+- **A mix is a function of a pixel and the colour drawn**, so it applies to the copy's host pixels as to the pels: XOR drawn twice puts the copy back as it puts the pels back. What must not happen is a pixel painted twice in one drawing, which XOR would undo.
+- **Each pixel once:** filled boxes, axis lines and pels were already one rectangle each, with any mix. Shapes and figures go through the figures rasteriser, whose mask paints each pixel once; it now takes every mix. A box outline with another mix goes through it as its closed path (the four sides `scaled_ops` draws overlap at the corners); a diagonal with another mix as `round(dp)` one-pixel lines side by side (its square brush overlapped).
+- **Still enlarged:** raster-operation blits.
+
+**Warpine's own (unverified):** mixes applied to host pixels.
+
+**Tests:** `surface.rs`'s `xor_drawings_at_a_scale_undo_themselves` (an outline, a diagonal, a filled shape and a dotted line drawn twice with XOR at 1.5× and 2× leave the copy as it was; an XOR diagonal steps inside cells).
