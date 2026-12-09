@@ -283,7 +283,11 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] Undeclared entries (`gen_api -- check-headers`).
   - [ ] Float and long double math.
 - [ ] **CI and C++** (ADR-0101–0110)
-  - [ ] C++ exceptions through Warpine's callbacks; clang ignores `-fnon-call-exceptions` (ADR-0110).
+  - [ ] C++ exceptions through Warpine's callbacks (ADR-0103: the unwinder ends at a window procedure's return; looked into 2026-12-09, needs an ADR first). What it takes:
+    - the SDK's unwinder (`sdk/libcxx/unwind.c`) stepping from a frame returning to `CALLBACK_RET_TRAP` into the frame that called the API, as it steps through `XCPT_RET_TRAP` into a trapping context: Warpine would keep, for each callback it starts, the calling frame's ESP, EIP and callee-saved registers where the unwinder can read them (in the thread's TIB area, a chain like the exception handlers');
+    - Warpine dropping the call chain the exception leaves, and undoing what that API had half done (a `WinDispatchMsg` or `WinSendMsg` in progress, a hook's state), the way `longjmp` out of a callback is handled now (ADR-0110), checked API by API;
+    - a sample throwing from a window procedure, a hook and a `WinSendMsg` reply, caught by the caller of `WinDispatchMsg`.
+  - [ ] clang ignores `-fnon-call-exceptions` (ADR-0110), so its code has no cleanups for an instruction that traps; nothing Warpine can change: the SDK documents the workaround (the trapping call through a pointer, as `cxx_test` does).
   - [ ] A C++ standard library.
 - [ ] **Rust as a first-class SDK language**: complete the guest crates (`warpine-os2-sys` / `-rt` / `warpine-os2`) to the C SDK's coverage, PM included, for memory safety inside the guest.
 - [ ] **A declarative UI layer** (guest-side library code over PM, like `libwps`, ADR-0129; Warpine's own names and API; needs an ADR)
@@ -295,7 +299,7 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] **Stack objects past the program area**: `ld.exe`'s stack object is 24 MB, past the 16 MB program area (ADR-0094), and is refused.
   - [ ] **REXX's `DIRECTORY()`** built-in: `dllar.exe` runs the REXX script it carries as far as `DIRECTORY()`.
   - [ ] **TCPIP32.DLL**: LIBCX0.DLL imports it (see the Blockers' TCP/IP entry).
-  - [ ] Their debug format for `--gdb`.
+  - [ ] **Their debug format for `--gdb`** (looked into 2026-12-09): bitwiseworks' GCC writes IBM's HLL format (emxomf's `stabshll.c`, GPL-2.0-or-later, converts GCC's stabs to "HLL 3"), and their `*-debuginfo` packages ship it as separate `.dbg` files with `NB04` at both ends (LIBCx 0.7.2's `libcx0.dbg`; none for the pinned LIBCn 0.1.14 or LIBCx 0.7.5). `--gdb` reads only Warpine's own ELF/DWARF companions (ADR-0102): serving them means an HLL reader that writes a DWARF companion, an own design (ADR first) after emxomf's writer.
   - [ ] LIBCn's signals between processes use the 16-bit `DosFlagProcess` and `DosSetSigHandler` (the 1.x Programming Reference) through Far16 thunks, which a 32-bit program cannot reach in Warpine yet (`Far16` calls are bypassed); its `fork` reads pages with `DosQueryMemState` (done, 2026-12-09).
   - [ ] LIBCn's other data imports from DOSCALLS: `DosLocalInfo` (216) and `DosGlobalInfo` (217), the info segments' selectors, which need the segments built before `DosGetInfoSeg` is called (`DOS32TIB`, 419, is given).
   - [ ] 🚧 `DosSysCtl` (DOSCALLS 876; LIBCn asks it whether it is being debugged): no public description.
