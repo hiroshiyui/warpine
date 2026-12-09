@@ -290,6 +290,11 @@ pub struct VioWindow {
     pixels: Vec<u32>,
     /// The client area composed from the visible part and the scroll bars.
     client_px: Vec<u32>,
+    /// At a fractional scale, the whole screen rendered at the next whole
+    /// one (ADR-0159 step 2b part 4), kept so a cursor's rows are drawn
+    /// again alone; its width, height and scale (`None`: out of date).
+    big: Vec<u32>,
+    big_key: Option<(usize, usize, usize)>,
     /// The client area as last written into the surface (its width and
     /// pels): only rows that differ from it are written again, so a cursor
     /// blink changes a few rows of the surface, not the whole window.
@@ -324,6 +329,7 @@ impl VioWindow {
             frame, shown: None, blink_epoch: Instant::now(), pixels: Vec::new(), client_px: Vec::new(), written: Default::default(),
             origin: (0, 0), layout: None, last_cursor: None, mode: VioMode::Normal, mark: None, drag: None,
             drag_point: None, last_autoscroll: None, title: None, track: None, probe: None,
+            big: Vec::new(), big_key: None,
         }
     }
 
@@ -481,6 +487,7 @@ impl VioWindow {
             .filter(|old| self.pixels.len() == w * h && old.same_but_cursor(&shown))
             .map(|old| [old.cursor, shown.cursor].into_iter().flatten().map(|c| c.0 as usize).collect::<Vec<_>>());
         self.pixels.resize(w * h, 0);
+        let drawn_rows = cursor_rows.clone();
         match cursor_rows {
             Some(rows) => for row in rows {
                 render_rows_sized(&buf, blink_on, &mut self.pixels, w, h, cell_px, row..row + 1);
@@ -510,14 +517,42 @@ impl VioWindow {
             // pixels (ADR-0159 step 2b part 4); at a whole scale its pels
             // enlarged are the same picture.
             let dp = f64::from(s.dp());
-            if dp != 1.0 && dp.fract() != 0.0 {
-                let view = super::damage::Rect::at(border, 0, layout.view_w.min(cw as i32), layout.view_h.min(ch as i32));
-                let hr = s.hires_rect(view);
-                if !hr.is_empty() {
-                    let block = text_view_at_scale(&buf, blink_on, self.mark(), &layout, self.origin, dp,
-                                                   (hr.width() as usize, hr.height() as usize));
-                    s.put_hires(view, &block, hr.width() as usize);
+            let view = super::damage::Rect::at(border, 0, layout.view_w.min(cw as i32), layout.view_h.min(ch as i32));
+            let hv = s.hires_rect(view);
+            if dp != 1.0 && dp.fract() != 0.0 && !hv.is_empty() {
+                let k = dp.ceil().clamp(1.0, 4.0) as usize;
+                let cell = (cell_px.0 * k, cell_px.1 * k);
+                let (bw, bh) = (buf.cols as usize * cell.0, buf.rows as usize * cell.1);
+                // The screen at the whole scale: only the cursor's rows when
+                // nothing else changed, as with the pels.
+                let rows = drawn_rows.filter(|_| self.big_key == Some((bw, bh, k)));
+                match &rows {
+                    Some(rows) => for &row in rows {
+                        render_rows_sized(&buf, blink_on, &mut self.big, bw, bh, cell, row..row + 1);
+                    },
+                    None => {
+                        self.big.clear();
+                        self.big.resize(bw * bh, VIO_BLANK);
+                        render_cells_sized(&buf, blink_on, &mut self.big, bw, bh, cell);
+                        if let Some(r) = self.mark() { invert_cells(&mut self.big, bw, r, cell); }
+                        self.big_key = Some((bw, bh, k));
+                    }
                 }
+                let (src, size) = view_at_scale(&self.big, (bw, bh), &layout, self.origin, cell, k);
+                let dst = (hv.width() as usize, hv.height() as usize);
+                // The view's host rows to draw: all, or the cursor's rows'.
+                let parts = match rows {
+                    None => vec![view],
+                    Some(rows) => row_bands(&rows, self.origin.1, cell_px.1 as i32, view),
+                };
+                for r in parts {
+                    let hr = s.hires_rect(r);
+                    let span = (hr.y0 - hv.y0).max(0) as usize..(hr.y1 - hv.y0).max(0) as usize;
+                    let block = super::text_renderer::reduce_smoothly_rows(&src, size, dst, span);
+                    s.put_hires(r, &block, dst.0);
+                }
+            } else {
+                self.big_key = None;
             }
         }
         self.written.1.clone_from(&self.client_px);
@@ -819,31 +854,36 @@ impl VioWindow {
     }
 }
 
-/// Invert the cells of `rect` in `pixels`, a rendered screen `w` pels wide
-/// of `cw × ch` cells.
-/// The text view of `layout` scrolled to `origin`, `size` host pixels at
-/// the fractional scale `dp`: the screen rendered with cells `ceil(dp)`
-/// times their size (the mark inverted), the view's part of it reduced
-/// smoothly to `size` (ADR-0159 step 2b part 4).
-fn text_view_at_scale(buf: &VgaTextBuffer, blink_on: bool, mark: Option<CellRect>, layout: &VioLayout,
-                      origin: (i32, i32), dp: f64, size: (usize, usize)) -> Vec<u32> {
-    let k = dp.ceil().clamp(1.0, 4.0) as usize;
-    let cell = (layout.cell.0.max(1) as usize * k, layout.cell.1.max(1) as usize * k);
-    let (w, h) = (buf.cols as usize * cell.0, buf.rows as usize * cell.1);
-    let mut big = vec![VIO_BLANK; w * h];
-    render_cells_sized(buf, blink_on, &mut big, w, h, cell);
-    if let Some(r) = mark { invert_cells(&mut big, w, r, cell); }
-    // The view's part, as large as the view at the whole scale.
+/// The bands of `view` (surface pels) that screen rows `rows` cover with
+/// the view scrolled to row `top` (cells `cell_h` pels tall), each a pel
+/// row taller above and below: a host row on a cell's edge averages
+/// source rows of both cells (ADR-0159 step 2b part 4).
+fn row_bands(rows: &[usize], top: i32, cell_h: i32, view: super::damage::Rect) -> Vec<super::damage::Rect> {
+    rows.iter().filter_map(|&row| {
+        let y0 = view.y0 + (row as i32 - top) * cell_h - 1;
+        let r = super::damage::Rect::new(view.x0, y0.max(view.y0), view.x1, (y0 + cell_h + 2).min(view.y1));
+        (!r.is_empty()).then_some(r)
+    }).collect()
+}
+
+/// The text view of `layout` scrolled to `origin` cut from `big`, the
+/// screen rendered at the whole scale `k` (`bw` × `bh`, cells `cell`):
+/// the pixels and their size, blank past the screen (ADR-0159 step 2b
+/// part 4).
+fn view_at_scale(big: &[u32], (bw, bh): (usize, usize), layout: &VioLayout, origin: (i32, i32),
+                 cell: (usize, usize), k: usize) -> (Vec<u32>, (usize, usize)) {
     let (sx, sy) = (origin.0.max(0) as usize * cell.0, origin.1.max(0) as usize * cell.1);
     let (vw, vh) = (layout.view_w.max(0) as usize * k, layout.view_h.max(0) as usize * k);
     let mut view = vec![VIO_BLANK; vw * vh];
-    for r in 0..vh.min(h.saturating_sub(sy)) {
-        let n = vw.min(w.saturating_sub(sx));
-        view[r * vw..r * vw + n].copy_from_slice(&big[(sy + r) * w + sx..(sy + r) * w + sx + n]);
+    for r in 0..vh.min(bh.saturating_sub(sy)) {
+        let n = vw.min(bw.saturating_sub(sx));
+        view[r * vw..r * vw + n].copy_from_slice(&big[(sy + r) * bw + sx..(sy + r) * bw + sx + n]);
     }
-    super::text_renderer::reduce_smoothly(&view, (vw, vh), size)
+    (view, (vw, vh))
 }
 
+/// Invert the cells of `rect` in `pixels`, a rendered screen `w` pels wide
+/// of `cw × ch` cells.
 fn invert_cells(pixels: &mut [u32], w: usize, rect: CellRect, (cw, ch): (usize, usize)) {
     let h = pixels.len() / w.max(1);
     let x0 = rect.col0.max(0) as usize * cw;
@@ -883,6 +923,18 @@ fn compose_client(out: &mut Vec<u32>, (cw, ch): (usize, usize), pixels: &[u32], 
 
 #[cfg(test)]
 mod tests {
+
+    /// A cursor's rows: their cells' band and a pel row above and below,
+    /// inside the view; rows scrolled out of the view give none.
+    #[test]
+    fn a_cursors_rows_give_their_bands() {
+        use super::super::damage::Rect;
+        let view = Rect::at(4, 0, 100, 64);
+        assert_eq!(row_bands(&[1], 0, 16, view), vec![Rect::new(4, 15, 104, 33)]);
+        assert_eq!(row_bands(&[0], 0, 16, view), vec![Rect::new(4, 0, 104, 17)], "cut at the top");
+        assert_eq!(row_bands(&[3], 0, 16, view), vec![Rect::new(4, 47, 104, 64)], "cut at the bottom");
+        assert_eq!(row_bands(&[2, 9], 2, 16, view), vec![Rect::new(4, 0, 104, 17)], "row 9 is out of view");
+    }
 
     fn shown(cursor: Option<(u16, u16, u8, u8)>) -> Shown {
         Shown {

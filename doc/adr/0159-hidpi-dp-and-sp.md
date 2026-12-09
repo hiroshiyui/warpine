@@ -173,7 +173,9 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 - The console's direct writes stay on the pels (the design's "through the cell grid" was for a surface of host pixels alone, which part 1 did not build).
 - **Not yet:** a font with native sizes (TODO "Fonts of other cell sizes").
 
-**Warpine's own (unverified):** the next whole scale and an area average as the reduction; the whole screen rendered again at each change at fractional scales.
+**Warpine's own (unverified):** the next whole scale and an area average as the reduction.
+
+**Later (2026-12-09):** the screen at the whole scale is kept between updates; when only the cursor moved or blinked, its rows alone are drawn again and reduced, with a pel row above and below (a host row on a cell's edge averages both cells), as the pels already were (`row_bands`, `text_renderer::reduce_smoothly_rows`; tests `a_cursors_rows_give_their_bands`, `some_rows_reduce_as_in_the_whole`).
 
 **Tests:** `surface.rs`'s `host_pixels_put_over_pels_stay`; `text_renderer.rs`'s `reduction_averages_what_a_pixel_covers`; `vio_window_text_is_reduced_smoothly_at_a_fractional_scale` (CMD.EXE at 1.5: its text view holds the greys between black and its text's light grey, none without the reduction), looked at in host pixels.
 

@@ -307,7 +307,15 @@ pub fn render_cells(buf: &VgaTextBuffer, blink_on: bool, pixels: &mut [u32], win
 /// VIO window's text drawn at the next whole scale (ADR-0159 step 2b
 /// part 4).
 pub fn reduce_smoothly(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, usize)) -> Vec<u32> {
-    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh { return vec![0; dw * dh]; }
+    reduce_smoothly_rows(src, (sw, sh), (dw, dh), 0..dh)
+}
+
+/// [`reduce_smoothly`]'s destination rows `rows` only (as the whole
+/// reduction gives them), rows from the top.
+pub fn reduce_smoothly_rows(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, usize),
+                            rows: std::ops::Range<usize>) -> Vec<u32> {
+    let rows = rows.start.min(dh)..rows.end.min(dh);
+    if sw == 0 || sh == 0 || dw == 0 || dh == 0 || src.len() < sw * sh { return vec![0; dw * rows.len()]; }
     // The source spans of destination pixel i out of n: (index, weight) pairs.
     let spans = |n: usize, s: usize| -> Vec<Vec<(usize, f32)>> {
         let step = s as f32 / n as f32;
@@ -325,8 +333,8 @@ pub fn reduce_smoothly(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usize, 
     };
     let (xs, ys) = (spans(dw, sw), spans(dh, sh));
     let channel = |p: u32, c: u32| ((p >> c) & 0xFF) as f32;
-    let mut out = vec![0u32; dw * dh];
-    for (dy, ys) in ys.iter().enumerate() {
+    let mut out = vec![0u32; dw * rows.len()];
+    for (dy, ys) in ys[rows].iter().enumerate() {
         for (dx, xs) in xs.iter().enumerate() {
             let (mut acc, mut total) = ([0f32; 3], 0f32);
             for &(sy, wy) in ys {
@@ -1003,6 +1011,14 @@ impl TextModeRenderer for HeadlessTextRenderer {
 
 #[cfg(test)]
 mod tests {
+
+    /// Some rows of a reduction are those rows of the whole one.
+    #[test]
+    fn some_rows_reduce_as_in_the_whole() {
+        let src: Vec<u32> = (0..6 * 9).map(|i| (i * 37 % 256) as u32 * 0x010101).collect();
+        let whole = reduce_smoothly(&src, (6, 9), (4, 6));
+        assert_eq!(reduce_smoothly_rows(&src, (6, 9), (4, 6), 2..5), whole[2 * 4..5 * 4].to_vec());
+    }
 
     /// Smooth reduction averages what each pixel covers: two pixels into
     /// one take their mean; 3 into 2 share the middle one.
