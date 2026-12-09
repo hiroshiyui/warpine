@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.32] - 2026-12-10
+
 ### Added
 
 - **Arcs in widened paths at display scales** (ADR-0159 addendum): `GpiStrokePath` and `GpiModifyPath` outline a path with an arc from the arc's exact points, so a wide curved line is smooth at 1.5× or 2× instead of a polygon through whole pels.
