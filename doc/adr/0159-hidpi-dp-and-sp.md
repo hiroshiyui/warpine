@@ -293,4 +293,16 @@ Drawings with another mix than overpaint (XOR rubber bands and tracking rectangl
 
 **Tests:** `surface.rs`'s `transformed_text_is_drawn_again_at_the_scale` (a rotation and a shear: the pels as at 1×, the host cells along the glyphs' edges split; fails with the old upright-only rule); `pm_figures_test`'s rotated and sheared words in its goldens, looked at.
 
+## Addendum (2026-12-10): arcs in widened paths
+
+**Context.** `GpiStrokePath` and `GpiModifyPath(MPATH_STROKE)` outlined a wide line from the path's pels, so an arc in it was a polygon through whole pels at any scale, while filled and outlined paths already kept their arcs' exact points.
+
+**Decision.**
+- A path with an arc is stroked from its exact points (`stroke_outline_exact`): the wide line's polygons (a rectangle a segment, a polygon a join and an end) are made from them, rounded to pels for the pels, and their exact points kept with them (`PathState::Stroked`'s third field, `DrawOp::Fine`), so a surface at a scale draws the line's curves through those. A path without an arc is stroked from its pels as before; a line one pel wide keeps the figures' exact points under its brush.
+- In that case each segment reaches half a pel past its joins (`SEAL_OVERLAP`): an exact arc's segments are shorter than a pel, and rounding each polygon's corners on its own opened slivers between them, at 1× as at 2×.
+
+**Warpine's own (unverified):** the half-pel overlap at the joins of a stroked arc; at 1× the stroked arc's pels follow the exact outline (an edge pel may differ from the outline through rounded points).
+
+**Tests:** `pm_area.rs`'s `wide_lines_along_arcs_keep_their_exact_points` (one exact list a polygon, the pels their rounding, none without an arc; a half circle of segments shorter than a pel drawn at 2× has no hole, and 44 without the overlap); `pm_figures_test`'s half circle stroked 6 pels wide (2 more checks) and its goldens, looked at.
+
 **Sample goldens (2026-12-09):** `samples/pm_figures_test` draws the addenda's figures through a program: a pie through an area, an arch filled and outlined through paths with an arc, a dashed circle and XOR bands (one drawn twice); `gui_pm_figures_test_checks_areas_paths_and_xor_at_both_scales` checks its pels at 1× and 2×, `gui_pm_figures_test_matches_the_goldens_at_one_and_two` compares its picture (`pm_figures_test`, `pm_figures_test_scale2`), both looked at.

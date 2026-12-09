@@ -10,7 +10,8 @@
  * which leaves no trace; then text, half of it inverted by a GpiBitBlt
  * with ROP_DSTINVERT, and the whole copied beside it by a GpiBitBlt from
  * the window to itself (ROP_SRCCOPY); and text at a character angle
- * (GpiSetCharAngle) and with a shear (GpiSetCharShear) below the results.
+ * (GpiSetCharAngle) and with a shear (GpiSetCharShear) below the results,
+ * and a wide arc stroked from a path (GpiStrokePath, GpiSetLineWidthGeom).
  * On the first WM_PAINT it reads pels back with
  * GpiQueryPel; each check is shown in the window and written to stdout:
  *
@@ -215,6 +216,18 @@ static void draw_picture( HPS hps, LONG top )
         shear.x = 0; shear.y = 1;
         GpiSetCharShear( hps, &shear );
     }
+
+    /* A half circle stroked 6 pels wide with round ends. */
+    GpiBeginPath( hps, 1 );
+    move_to( hps, 310, top - 340 );
+    partial_arc( hps, 280, top - 340, 30, 0, 180 );
+    GpiEndPath( hps );
+    GpiSetColor( hps, CLR_DARKRED );
+    GpiSetLineWidthGeom( hps, 6 );
+    GpiSetLineEnd( hps, LINEEND_ROUND );
+    GpiStrokePath( hps, 1, 0 );
+    GpiSetLineWidthGeom( hps, 1 );
+    GpiSetLineEnd( hps, LINEEND_DEFAULT );
 }
 
 /* ---------- the checks, on the picture's pels ---------- */
@@ -234,6 +247,8 @@ static void run_checks( HPS hps, LONG top )
     check( "XOR twice restores", pel_at( hps, x0 + 240, top - 150 ) == bg, TRUE );
     check( "DSTINVERT inverts white", pel_at( hps, x0 + 12, top - 260 ) == bg, FALSE );
     check( "DSTINVERT leaves the rest", pel_at( hps, x0 + 70, top - 260 ) == bg, TRUE );
+    check( "stroked arc's top", pel_at( hps, 280, top - 310 ), CLR_DARKRED );
+    check( "stroked arc's hollow", pel_at( hps, 280, top - 330 ) == bg, TRUE );
     check( "SRCCOPY copies the window", pel_at( hps, x0 + 152, top - 260 ), pel_at( hps, x0 + 12, top - 260 ) );
 }
 

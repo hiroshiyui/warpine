@@ -6841,7 +6841,7 @@ fn gui_pm_shapes_test_at_scale_two_matches_the_golden() {
 fn gui_pm_figures_test_checks_areas_paths_and_xor_at_both_scales() {
     let sample = "samples/pm_figures_test/pm_figures_test.exe";
     for scale in ["1", "2"] {
-        assert_scripted_checks_pass_env(sample, "pm_figures_test", 11, "5000 quit\n", &[("WARPINE_SCALE", scale)]);
+        assert_scripted_checks_pass_env(sample, "pm_figures_test", 13, "5000 quit\n", &[("WARPINE_SCALE", scale)]);
     }
 }
 

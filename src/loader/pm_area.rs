@@ -205,8 +205,9 @@ pub enum PathState {
     /// Its figures, with their exact points when an arc added some
     /// (`Figures::finish_exact`), for filling and outlining at a scale.
     Defined(Vec<Figure>, Option<ExactFigures>),
-    /// `GpiModifyPath(MPATH_STROKE)`: the wide line along the figures.
-    Stroked(Vec<Figure>, Stroke),
+    /// `GpiModifyPath(MPATH_STROKE)`: the wide line along the figures,
+    /// with its exact points when an arc gave some.
+    Stroked(Vec<Figure>, Stroke, Option<ExactFigures>),
 }
 
 /// What a stroked path holds.
@@ -252,6 +253,10 @@ fn geom_width(w: i32) -> u32 {
 /// a sharper corner is bevelled (TODO(unverified): Warpine's limit, the
 /// PM Reference names none).
 const MITRE_LIMIT: f64 = 10.0;
+/// Shortest segment of a wide line, in pels; closer points are one.
+const MIN_STROKE_STEP: f64 = 1.0 / 64.0;
+/// How far a sealed segment reaches past a join, in pels.
+const SEAL_OVERLAP: f64 = 0.5;
 /// Most sides of a round end or join.
 const MAX_ROUND_SIDES: usize = 64;
 
@@ -261,6 +266,53 @@ const MAX_ROUND_SIDES: usize = 64;
 /// polygons, all turning the same way, whose nonzero-rule union is the
 /// line (each segment a rectangle; each join and end a polygon of its own).
 fn stroke_outline(figures: &[Figure], width: u32, end: u32, join: u32) -> Vec<Figure> {
+    let figs: Vec<(Vec<(f64, f64)>, bool)> = figures.iter()
+        .map(|(p, c)| (p.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect(), *c)).collect();
+    stroke_polygons(&figs, width, end, join, false).iter().filter_map(|poly| rounded_polygon(poly)).collect()
+}
+
+/// [`stroke_outline`] along the figures' exact points (an arc's before they
+/// were rounded, ADR-0159 addendum): its polygons rounded to pels, and each
+/// one's exact points, for drawing at a display scale.
+fn stroke_outline_exact(figures: &[Figure], exact: &ExactFigures, width: u32, end: u32, join: u32)
+    -> (Vec<Figure>, ExactFigures) {
+    let figs: Vec<(Vec<(f64, f64)>, bool)> = figures.iter().zip(exact)
+        .map(|((_, c), e)| (e.iter().map(|&(x, y)| (f64::from(x), f64::from(y))).collect(), *c)).collect();
+    stroke_polygons(&figs, width, end, join, true).iter().filter_map(|poly| {
+        let pels = rounded_polygon(poly)?;
+        let mut fine: Vec<(f32, f32)> = poly.iter().map(|&(x, y)| (x as f32, y as f32)).collect();
+        let area: f64 = (0..poly.len()).map(|i| {
+            let (a, b) = (poly[i], poly[(i + 1) % poly.len()]);
+            a.0 * b.1 - b.0 * a.1
+        }).sum();
+        // Turning the way the pels' polygon turns (the nonzero rule).
+        if area < 0.0 { fine.reverse(); }
+        Some((pels, fine))
+    }).unzip()
+}
+
+/// A polygon of [`stroke_polygons`] rounded to pels, turning
+/// counter-clockwise; `None` when nothing of it is left.
+fn rounded_polygon(poly: &[(f64, f64)]) -> Option<Figure> {
+    let mut pts: Vec<(i32, i32)> = poly.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
+    pts.dedup();
+    let area: i64 = (0..pts.len()).map(|i| {
+        let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
+        a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64
+    }).sum();
+    if area == 0 { return None; }
+    if area < 0 { pts.reverse(); }
+    Some((pts, true))
+}
+
+/// The polygons of [`stroke_outline`] before they are rounded: each
+/// segment a rectangle, each join and end a polygon of its own.
+///
+/// `seal`: each segment reaches [`SEAL_OVERLAP`] past its joins, so that
+/// rounding the polygons one by one (to pels, or to host pixels at a
+/// display scale) opens no sliver between segments shorter than a pel, as
+/// an exact arc's are.
+fn stroke_polygons(figures: &[(Vec<(f64, f64)>, bool)], width: u32, end: u32, join: u32, seal: bool) -> Vec<Vec<(f64, f64)>> {
     type P = (f64, f64);
     let half = width as f64 / 2.0;
     let mut out: Vec<Vec<P>> = Vec::new();
@@ -278,9 +330,10 @@ fn stroke_outline(figures: &[Figure], width: u32, end: u32, join: u32) -> Vec<Fi
     };
     for (pts, closed) in figures {
         let mut p: Vec<P> = Vec::with_capacity(pts.len());
-        for &(x, y) in pts {
-            let q = (x as f64, y as f64);
-            if p.last() != Some(&q) { p.push(q); }
+        // Points closer than [`MIN_STROKE_STEP`] are one: an exact arc's
+        // neighbours can be, and a segment that short has no direction.
+        for &q in pts {
+            if p.last().is_none_or(|l: &P| (q.0 - l.0).hypot(q.1 - l.1) >= MIN_STROKE_STEP) { p.push(q); }
         }
         if *closed && p.len() > 2 && p.first() == p.last() { p.pop(); }
         if p.len() == 1 {
@@ -302,6 +355,12 @@ fn stroke_outline(figures: &[Figure], width: u32, end: u32, join: u32) -> Vec<Fi
         for i in 0..segs {
             let (mut a, mut b) = (p[i], p[(i + 1) % n]);
             let d = unit(a, b);
+            // Sealed: a segment reaches a little past each join, so that
+            // rounding opens no sliver between it and the next.
+            if seal {
+                if closed || i > 0 { a = (a.0 - d.0 * SEAL_OVERLAP, a.1 - d.1 * SEAL_OVERLAP); }
+                if closed || i < segs - 1 { b = (b.0 + d.0 * SEAL_OVERLAP, b.1 + d.1 * SEAL_OVERLAP); }
+            }
             // A square end reaches half the width past the end point.
             if !closed && end == LINEEND_SQUARE {
                 if i == 0 { a = (a.0 - d.0 * half, a.1 - d.1 * half); }
@@ -340,32 +399,36 @@ fn stroke_outline(figures: &[Figure], width: u32, end: u32, join: u32) -> Vec<Fi
             out.push(vec![c, o1, o2]);
         }
     }
-    out.into_iter().filter_map(|poly| {
-        let mut pts: Vec<(i32, i32)> = poly.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
-        pts.dedup();
-        let area: i64 = (0..pts.len()).map(|i| {
-            let (a, b) = (pts[i], pts[(i + 1) % pts.len()]);
-            a.0 as i64 * b.1 as i64 - b.0 as i64 * a.1 as i64
-        }).sum();
-        if area == 0 { return None; }
-        if area < 0 { pts.reverse(); }
-        Some((pts, true))
-    }).collect()
+    out
 }
 
 /// The wide line `width` pels wide along `figures`, with ends `end` and
 /// joins `join`: outline polygons, or for a line one pel wide (which
 /// polygons would break up) the figures under a one-pel brush.
-fn stroked(figures: Vec<Figure>, width: u32, end: u32, join: u32) -> (Vec<Figure>, Stroke) {
-    if width <= 1 { (figures, Stroke::Brush(1)) } else { (stroke_outline(&figures, width, end, join), Stroke::Outline) }
+/// With the figures' exact points (`exact`, when an arc gave some) the
+/// outline is made from those, and its polygons' exact points come back
+/// with it, so the line's curves are smooth at a display scale (ADR-0159
+/// addendum).
+fn stroked(figures: Vec<Figure>, exact: Option<ExactFigures>, width: u32, end: u32, join: u32) -> StrokedPath {
+    if width <= 1 { return (figures, Stroke::Brush(1), exact); }
+    match exact {
+        Some(e) if e.len() == figures.len() => {
+            let (f, e) = stroke_outline_exact(&figures, &e, width, end, join);
+            (f, Stroke::Outline, Some(e))
+        }
+        _ => (stroke_outline(&figures, width, end, join), Stroke::Outline, None),
+    }
 }
 
+/// A stroked path's figures, how they are drawn, and their exact points.
+type StrokedPath = (Vec<Figure>, Stroke, Option<ExactFigures>);
+
 /// How a stroked path is drawn and filled.
-fn stroke_op((figures, how): (Vec<Figure>, Stroke), fill: AreaFill) -> DrawOp {
-    match how {
+fn stroke_op((figures, how, exact): StrokedPath, fill: AreaFill) -> DrawOp {
+    with_exact_figures(match how {
         Stroke::Brush(w) => DrawOp::Figures { figures, rule: None, boundary: w, fill: Some(fill), stroke: None },
         Stroke::Outline => DrawOp::Figures { figures, rule: Some(FillRule::Winding), boundary: 0, fill: Some(fill), stroke: None },
-    }
+    }, exact)
 }
 
 impl Loader {
@@ -651,9 +714,9 @@ impl Loader {
                 boundary: u32::from(options & FPATH_EXCL == 0),
                 fill: Some(t.fill()), stroke: None,
             }, exact),
-            (PathUse::Fill, PathState::Stroked(f, how)) => stroke_op((f, how), t.fill()),
-            (PathUse::Stroke, PathState::Defined(f, _)) =>
-                stroke_op(stroked(f, geom_width(t.line_width_geom), t.line_end, t.line_join), t.fill()),
+            (PathUse::Fill, PathState::Stroked(f, how, exact)) => stroke_op((f, how, exact), t.fill()),
+            (PathUse::Stroke, PathState::Defined(f, exact)) =>
+                stroke_op(stroked(f, exact, geom_width(t.line_width_geom), t.line_end, t.line_join), t.fill()),
             (PathUse::Outline, PathState::Defined(f, exact)) => with_exact_figures(DrawOp::Figures {
                 figures: f, rule: None, boundary: 0, fill: None, stroke: t.stroke(),
             }, exact),
@@ -674,10 +737,10 @@ impl Loader {
             (geom_width(ps.line_width_geom), ps.line_end, ps.line_join)
         };
         match self.take_path(hps, id) {
-            Ok(PathState::Defined(f, _)) => {
-                let (f, how) = stroked(f, width, end, join);
+            Ok(PathState::Defined(f, exact)) => {
+                let (f, how, exact) = stroked(f, exact, width, end, join);
                 let mut wm = self.shared.window_mgr.lock_or_recover();
-                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(PathState::Stroked(f, how)); }
+                if let Some(ps) = wm.ps_map.get_mut(&hps) { ps.path = Some(PathState::Stroked(f, how, exact)); }
                 1
             }
             Ok(other) => {
@@ -700,7 +763,7 @@ impl Loader {
                 let figs: Vec<(&[(i32, i32)], bool)> = f.iter().map(|(p, _)| (p.as_slice(), true)).collect();
                 Region::from_figures(&figs, Some(rule(winding)), u32::from(!excl))
             }
-            PathState::Stroked(f, how) => {
+            PathState::Stroked(f, how, _) => {
                 let figs: Vec<(&[(i32, i32)], bool)> = f.iter().map(|(p, c)| (p.as_slice(), *c)).collect();
                 match how {
                     Stroke::Brush(w) => Region::from_figures(&figs, None, w),
@@ -1019,6 +1082,57 @@ mod tests {
         assert_eq!(exact[1][0], (20.0, 20.0), "the arc starts at the current position");
         assert_eq!(exact[1][2], (27.6, 25.9));
         assert_eq!(exact[2][2], (55.4, 58.2));
+    }
+
+    /// A wide line along an arc is outlined from the arc's exact points
+    /// (ADR-0159 addendum): one exact list a polygon, the pels' polygon its
+    /// rounding, and some points between pels; without an arc there are
+    /// none, and a line one pel wide keeps the figures' own.
+    #[test]
+    fn wide_lines_along_arcs_keep_their_exact_points() {
+        let n = 24;
+        let exact: Vec<(f32, f32)> = (0..=n).map(|i| {
+            let a = std::f32::consts::PI * i as f32 / n as f32;
+            (40.0 + 30.0 * a.cos(), 10.0 + 30.0 * a.sin())
+        }).collect();
+        let pels: Vec<(i32, i32)> = exact.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
+        let figs = vec![(pels, false)];
+        let (out, how, fine) = super::stroked(figs.clone(), Some(vec![exact.clone()]), 6, LINEEND_ROUND, LINEJOIN_ROUND);
+        assert_eq!(how, super::Stroke::Outline);
+        let fine = fine.expect("exact points");
+        assert_eq!(fine.len(), out.len(), "one list a polygon");
+        for ((p, _), e) in out.iter().zip(&fine) {
+            let mut r: Vec<(i32, i32)> = e.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
+            r.dedup();
+            assert!(r == *p || r.iter().rev().copied().collect::<Vec<_>>() == *p, "the pels round the exact points");
+        }
+        assert!(fine.iter().flatten().any(|&(x, y)| x.fract().abs() > 0.01 || y.fract().abs() > 0.01), "between pels");
+        assert!(super::stroked(figs.clone(), None, 6, LINEEND_ROUND, LINEJOIN_ROUND).2.is_none());
+        let (_, how, thin) = super::stroked(figs, Some(vec![exact.clone()]), 1, LINEEND_FLAT, LINEJOIN_BEVEL);
+        assert_eq!((how, thin), (super::Stroke::Brush(1), Some(vec![exact])));
+
+        // A half circle of 90 steps, segments shorter than a pel, drawn at
+        // 2×: no hole inside the band (rounding each segment's corners on
+        // its own opened slivers before segments overlapped at joins).
+        use crate::gui::surface::{AreaFill, Mix, Pattern, Surface};
+        let exact: Vec<(f32, f32)> = (0..=90).map(|i| {
+            let a = std::f32::consts::PI * i as f32 / 90.0;
+            (60.0 + 30.0 * a.cos(), 10.0 + 30.0 * a.sin())
+        }).collect();
+        let pels: Vec<(i32, i32)> = exact.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
+        let fill = AreaFill { pattern: Pattern::solid(0xFF0000), mix: Mix::Overpaint, back_mix: None };
+        let op = super::stroke_op(super::stroked(vec![(pels, false)], Some(vec![exact]), 6, LINEEND_ROUND, LINEJOIN_BEVEL), fill);
+        let mut s = Surface::new(120, 50);
+        s.set_dp(2.0);
+        s.draw(op);
+        let h = s.hires().expect("a copy");
+        let (w, hh) = (h.width as i32, h.height as i32);
+        let holes = (0..hh).flat_map(|y| (0..w).map(move |x| (x, y))).filter(|&(x, y)| {
+            let (px, py) = (f64::from(x) / 2.0, f64::from(hh - 1 - y) / 2.0);
+            let r = (px - 60.0).hypot(py - 10.0);
+            py > 11.0 && r > 28.0 && r < 32.0 && h.buffer[(y * w + x) as usize] & 0xFF_FFFF != 0xFF0000
+        }).count();
+        assert_eq!(holes, 0, "the band is whole at 2x");
     }
 
     #[test]
