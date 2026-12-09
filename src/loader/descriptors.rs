@@ -179,6 +179,16 @@ impl super::Loader {
                 MOUCALLS_NAMES.iter().find(|(n, _)| *n == proc_name).map(|(_, o)| *o)
             }
             "PMWIN" | "PMGPI" => pm_ordinal_by_name(module, proc_name),
+            // A loaded DLL's export by its name (bitwiseworks' LIBCN0.DLL
+            // exports most of LIBCn by name only): before 2026-12-09 only
+            // Warpine's own tables were searched, and every such import
+            // was left unresolved.
+            _ if module_base(module).is_none() => {
+                let found = self.shared.dll_mgr.lock_or_recover().resolve_name(module, proc_name);
+                if let Some(addr) = found { return u64::from(addr); }
+                log::warn!("resolve_import_by_name: {}.{} not found", module, proc_name);
+                return 0;
+            }
             _ => {
                 // For registry-based modules (DOSCALLS, PMSHAPI, etc.) search api_registry.
                 super::api_registry::find_by_module_and_name(module, proc_name)
@@ -380,6 +390,28 @@ mod tests {
         assert_eq!(l.resolve_import("SOM", 4000), MAGIC_API_BASE + (SOM_BASE + 4000) as u64);
         assert_eq!(l.resolve_import("SOM", SOM_ORDINALS), 0);
         assert_eq!(builtin_ordinal_limit("VIOCALLS"), 1024);
+    }
+
+    /// An import by name from a loaded DLL gets that DLL's export (in any
+    /// case of the module's name); an unknown name, or a DLL not loaded,
+    /// nothing.
+    #[test]
+    fn imports_by_name_reach_loaded_dlls() {
+        use std::collections::HashMap;
+        let l = crate::loader::Loader::new_mock();
+        {
+            let mut dm = l.shared.dll_mgr.lock_or_recover();
+            let handle = dm.alloc_handle();
+            dm.register(super::super::managers::LoadedDll { object_flags: Vec::new(),
+                name: "LIBCN0".into(), handle, object_bases: vec![], object_sizes: vec![], exports_by_ordinal: HashMap::new(),
+                exports_by_name: HashMap::from([("___READ".to_string(), 0x0203_0040)]), ref_count: 1, initterm_addr: None,
+                is_builtin: false });
+        }
+        assert_eq!(l.resolve_import_by_name("LIBCN0", "___read"), 0x0203_0040);
+        assert_eq!(l.resolve_import_by_name("libcn0", "___read"), 0x0203_0040);
+        assert_eq!(l.resolve_import_by_name("LIBCN0", "___write"), 0);
+        assert_eq!(l.resolve_import_by_name("LIBCX0", "___read"), 0);
+        assert_eq!(l.resolve_import_by_name("DOSCALLS", "DosSleep"), MAGIC_API_BASE + 229, "built-in modules as before");
     }
 
     /// DOS32TIB (DOSCALLS 419) is an absolute symbol: an import gets the

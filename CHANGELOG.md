@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Imports by name from a program's DLLs**: an import by name from a loaded DLL searched only Warpine's own modules and was left unresolved; it now gets the DLL's export. Open Watcom's programs import by ordinal, so no sample showed it; bitwiseworks' LIBCN0.DLL exports most of LIBCn by name only.
+
 - **LX files without an MZ stub, and imports by module names in any case**: a program or DLL that starts with its LX header (bitwiseworks' `LIBCN0.DLL`) was refused as having no MZ signature, by the loader, `lx-link` and `--repack`; and an import from `doscalls` (as `LIBCN0.DLL` names it) found no built-in module, as module names were matched in upper case only. OS/2 matches them in any case.
 
 - **LX fixup records with a source list or a selector**: a source list's offsets were read before the target instead of after it and the additive value, and a 16-bit selector fixup to an object was read with a target offset it does not have; either misread every record after it. Found by bitwiseworks LIBCn's tools and `LIBCN0.DLL` (IBM's LX description, kStuff's `kLdrModLX.c`).
