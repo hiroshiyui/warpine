@@ -157,29 +157,7 @@ impl RemoteDesktop {
             for rect in changed {
                 let (dst, src) = partial_upload(p, rect, (w, h));
                 if dst.is_empty() { continue; }
-                copy_rect(&fb.buffer, fb.width as usize, src, &mut self.scratch);
-                let cursor = f.cursor.as_ref().map(|c| c.surface_rect(fb.height).intersect(&src)).filter(|r| !r.is_empty());
-                if let (Some(c), Some(_)) = (&f.cursor, cursor) {
-                    c.apply(&mut self.scratch, src.width() as usize, (-src.x0, -src.y0), fb.height,
-                            Rect::at(0, 0, src.width(), src.height()));
-                }
-                if self.dp == 1.0 || fb.dp() == 1.0 {
-                    write_rect(&layer.pixmap.pix, dst, &self.scratch, self.dp);
-                } else {
-                    // The client's pels as drawn at the scale; the cursor
-                    // over them enlarged from the pels.
-                    write_hires(&layer.pixmap.pix, dst, &mut fb, src, self.dp);
-                    if let Some(cr) = cursor {
-                        let sw = src.width() as usize;
-                        let pels: Vec<u32> = (cr.y0..cr.y1).flat_map(|y| {
-                            let at = (y - src.y0) as usize * sw + (cr.x0 - src.x0) as usize;
-                            self.scratch[at..at + cr.width() as usize].to_vec()
-                        }).collect();
-                        let off = (dst.x0 - src.x0, dst.y0 - src.y0);
-                        write_rect(&layer.pixmap.pix, Rect::new(cr.x0 + off.0, cr.y0 + off.1, cr.x1 + off.0, cr.y1 + off.1),
-                                   &pels, self.dp);
-                    }
-                }
+                refresh_part(&layer.pixmap.pix, dst, src, &mut fb, f.cursor.as_ref(), &mut self.scratch, self.dp);
                 damage.push((layer.pixmap.id, area(dst)));
             }
         } else {
@@ -371,6 +349,35 @@ fn write_hires(pix: &SharedPixmap, dst: Rect, fb: &mut crate::gui::surface::Surf
     }
 }
 
+/// Bring the part `dst` of a frame's pixmap up to date from its surface's
+/// pels `src` (as large), with the text cursor `cursor` over them: the
+/// pels, or at a scale the surface's host-pixel copy with the cursor's
+/// pels enlarged over it.
+fn refresh_part(pix: &SharedPixmap, dst: Rect, src: Rect, fb: &mut Surface, cursor: Option<&CursorMark>,
+                scratch: &mut Vec<u32>, dp: f64) {
+    copy_rect(&fb.buffer, fb.width as usize, src, scratch);
+    let under = cursor.map(|c| c.surface_rect(fb.height).intersect(&src)).filter(|r| !r.is_empty());
+    if let (Some(c), Some(_)) = (cursor, under) {
+        c.apply(scratch, src.width() as usize, (-src.x0, -src.y0), fb.height, Rect::at(0, 0, src.width(), src.height()));
+    }
+    if dp == 1.0 || fb.dp() == 1.0 {
+        write_rect(pix, dst, scratch, dp);
+        return;
+    }
+    // The client's pels as drawn at the scale; the cursor over them
+    // enlarged from the pels.
+    write_hires(pix, dst, fb, src, dp);
+    if let Some(cr) = under {
+        let sw = src.width() as usize;
+        let pels: Vec<u32> = (cr.y0..cr.y1).flat_map(|y| {
+            let at = (y - src.y0) as usize * sw + (cr.x0 - src.x0) as usize;
+            scratch[at..at + cr.width() as usize].to_vec()
+        }).collect();
+        let off = (dst.x0 - src.x0, dst.y0 - src.y0);
+        write_rect(pix, Rect::new(cr.x0 + off.0, cr.y0 + off.1, cr.x1 + off.0, cr.y1 + off.1), &pels, dp);
+    }
+}
+
 fn area(r: Rect) -> Area {
     Area::new(r.x0, r.y0, r.width(), r.height())
 }
@@ -429,6 +436,39 @@ mod tests {
         let mut row = [0; 8];
         pix.read_row(0, 0, &mut row);
         assert_eq!(row.map(|p| p & 0xFF_FFFF), [0, 0, 0x123456, 0x123456, 0x123456, 0x123456, 0x123456, 0x123456]);
+    }
+
+    /// A frame's changed part at a scale (the reusable path): the host-pixel
+    /// copy where no cursor is, the cursor's pels enlarged where it is, at
+    /// a whole scale and at 1.5 (code review 2026-12-09: untested).
+    #[test]
+    fn changed_parts_at_a_scale_take_the_copy_and_the_cursor() {
+        use crate::gui::cursor::CursorKind;
+        use crate::gui::surface::{DrawOp, Mix};
+        for dp in [2.0, 1.5] {
+            let mut fb = Surface::new(4, 2);
+            fb.set_dp(dp as f32);
+            fb.draw(DrawOp::Box { x1: 0, y1: 0, x2: 3, y2: 1, color: 0x102030, fill: true, mix: Mix::Overpaint });
+            // A solid cursor over the surface's pel (1, 1) (top row), inverting it.
+            let cursor = CursorMark { rect: (1, 1, 2, 2), clip: (0, 0, 4, 2), kind: CursorKind::Solid };
+            let (pw, ph) = (g(6, dp), g(4, dp));
+            let pix = SharedPixmap::create(pw as u32, ph as u32).unwrap();
+            let mut scratch = Vec::new();
+            // The surface whole, 1 pel right and 1 down in the pixmap.
+            refresh_part(&pix, Rect::at(1, 1, 4, 2), Rect::at(0, 0, 4, 2), &mut fb, Some(&cursor), &mut scratch, dp);
+            let at = |x: i32, y: i32| {
+                let mut row = vec![0u32; pw as usize];
+                pix.read_row(0, i64::from(y), &mut row);
+                row[x as usize] & 0xFF_FFFF
+            };
+            let inverted = !0x102030 & 0xFF_FFFF;
+            // Pel (0, 0) of the surface's top row: the copy; pel 1: the cursor.
+            assert_eq!(at(g(1, dp), g(1, dp)), 0x102030, "dp {dp}: the copy");
+            assert_eq!(at(g(2, dp), g(1, dp)), inverted, "dp {dp}: the cursor's pel enlarged");
+            assert_eq!(at(g(3, dp) - 1, g(2, dp) - 1), inverted, "dp {dp}: its whole cell");
+            assert_eq!(at(g(2, dp), g(2, dp)), 0x102030, "dp {dp}: the row below, the copy");
+            assert_eq!(at(0, 0), 0, "dp {dp}: outside the part untouched");
+        }
     }
 
     #[test]
