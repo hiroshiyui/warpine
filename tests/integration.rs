@@ -9069,22 +9069,25 @@ fn independent_programs_get_their_own_process_ids() {
 
 // ── HiDPI (ADR-0159, step 2a) ────────────────────────────────────────────────
 //
-// A session at a scale presents its desktop scaled up by the renderer; it is
-// drawn in pels, so the desktop server's picture (the CPU path on the dummy
-// driver) is the 1x golden, and a scripted click (in pels) lands where it
-// does at 1x.
+// A session at a scale draws its windows' client areas in host pixels as
+// well (ADR-0159 step 2b): the desktop server composes them at the scale
+// and the dump reads the cells' centres back as pels, so a scale has a
+// golden picture of its own (looked at in host pixels with
+// WARPINE_HOST_DUMP); a scripted click (in pels) lands where it does at 1x.
 
 #[test]
 fn gui_at_scale_two_matches_the_golden() {
-    check_gui_golden_env("pm_font_test", "samples/pm_font_test/pm_font_test.exe",
-        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")]);
+    // The scale's own golden: this run writes it under WARPINE_UPDATE_GOLDEN.
+    check_gui_golden_with("pm_font_test_scale2", "samples/pm_font_test/pm_font_test.exe",
+        "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], true);
 }
 
-/// The GPU paths read the enlarged frame back in pels (code review
-/// 2026-12-05): the desktop server's textures at 2x give the 1x golden.
+/// The GPU paths read the frame back in pels (code review 2026-12-05):
+/// the desktop server's textures at 2x, drawn from the clients' pixmaps in
+/// host pixels (ADR-0159 step 2b part 3), give the CPU path's picture.
 #[test]
 fn gui_server_textures_at_scale_two_match_the_golden() {
-    check_gui_golden_env("pm_font_test", "samples/pm_font_test/pm_font_test.exe",
+    check_gui_golden_env("pm_font_test_scale2", "samples/pm_font_test/pm_font_test.exe",
         "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2"), ("WARPINE_COMPOSITOR", "layered")]);
 }
 

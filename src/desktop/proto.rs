@@ -17,7 +17,7 @@
 /// ADR-0159; 16 `HostNotify`, ADR-0171; 17 its image, actions and
 /// `HostNote`, ADR-0171 addenda; 18 `Hello` with the client's mount
 /// namespace and `Confine`, code review 2026-12-08).
-pub const PROTOCOL_VERSION: u32 = 18;
+pub const PROTOCOL_VERSION: u32 = 19;
 /// Longest summary or body of a notification on the host's desktop, in
 /// bytes (255 characters of UTF-8, ADR-0171).
 pub const MAX_NOTIFICATION_TEXT: usize = 1024;
@@ -343,7 +343,9 @@ pub enum WinReply {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMsg {
     Hello { version: u32 },
-    /// A new pixmap; the packet carries its memfd.
+    /// A new pixmap; the packet carries its memfd. Its size is in host
+    /// pixels at the session's dp (protocol 19, ADR-0159 step 2b part 3);
+    /// the areas and parts of updates stay pels.
     NewPixmap { id: u32, width: u32, height: u32 },
     DropPixmap { id: u32 },
     Update(Update),

@@ -569,6 +569,17 @@ impl Surface {
         self.hires.as_ref().map(|h| &h.surface)
     }
 
+    /// The host-pixel rectangle (rows from the top) of the copy under the
+    /// pel rectangle `r` (rows from the top); `r` itself at dp 1.
+    pub fn hires_rect(&self, r: Rect) -> Rect {
+        let Some(h) = self.hires.as_ref() else { return r };
+        let r = r.intersect(&self.bounds());
+        if r.is_empty() { return Rect::EMPTY; }
+        let rows = self.host_rows(h, r.y0).start..self.host_rows(h, r.y1 - 1).end;
+        let hw = h.surface.width as i32;
+        Rect::new(h.g(r.x0).clamp(0, hw), rows.start, h.g(r.x1).clamp(0, hw), rows.end)
+    }
+
     /// Host-pixel rows (from the top) of pel row `sy` (from the top).
     fn host_rows(&self, h: &HiRes, sy: i32) -> std::ops::Range<i32> {
         let (ph, hh) = (self.height as i32, h.surface.height as i32);

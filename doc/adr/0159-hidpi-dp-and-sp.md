@@ -114,3 +114,15 @@ The design of 2026-12-05 made a surface's one buffer host pixels and had every r
 
 `DevQueryCaps` gives `CAPS_HORIZONTAL_RESOLUTION` and `CAPS_VERTICAL_RESOLUTION` at 96 dpi times the session's dp scale, rounded (3780 pels a metre at 1, 7560 at 2), for every device context, as the Decision says; `SV_CXSCREEN` / `SV_CYSCREEN` and `CAPS_WIDTH` / `CAPS_HEIGHT` were in pels already. The scale is the window manager's (`session_scale`, from the desktop's handshake). Tests: `device_caps_describe_a_true_colour_display`; `pm_bitmap_test` prints its resolution, `gui_dev_query_caps_follows_the_display_scale` runs it at 1 and 2.
 
+## Addendum (2026-12-09): step 2b part 3, the desktop server shows the host pixels
+
+- **Pixmaps in host pixels** (desktop protocol 19): a client's frame, pull-down, cascade and pop-up pixmaps are `round(n·dp)` host pixels a side (`compositor/remote.rs`). Pel `i` of a pixmap covers host pixels `round(i·dp)` … `round((i+1)·dp)` from its top-left. A frame's picture is its pels enlarged (chrome, until step 4), with the client area copied from the surface's copy in host pixels (`write_hires`) and the text cursor's cells enlarged over it. Items, parts and damaged areas stay pels, so the server's model, hit testing and input are unchanged; the server takes a pixmap's pel size as `round(host / dp)`.
+- **The server composes in host pixels.** The CPU compositor keeps a desktop of host pixels (`HostDesk`), maps each damaged rectangle and each visible part through the grid, and shows it 1:1 on the logical canvas; its dump reads the cells' centres back as pels. The texture compositor marks a pixmap's stale areas in host pixels and draws each part's host pixels into its pel rectangle on the logical canvas.
+- **Grids round apart by a pixel** at fractional scales: a part's cells start on the pixmap's grid and land on the desktop's, and as many host pixels as both hold are copied.
+- **`WARPINE_HOST_DUMP=<file>`** makes the CPU compositor also write its host pixels as a PPM with each dump: a debugging aid, used to look at the scale-2 picture.
+- **Not yet:** the in-process desktop (`WARPINE_DESKTOP=local`, its software and layered compositors) still enlarges its pels; chrome is drawn in pels and enlarged (step 4); VIO cells (part 4).
+
+**Warpine's own (unverified):** the grid anchored at each pixmap's and the desktop's top-left, the one-pixel mismatch at fractional scales, the cursor enlarged over crisp text.
+
+**Tests:** `remote.rs`'s `pels_fill_their_cells_at_a_scale` and `client_areas_come_from_the_host_pixel_copy`; `compositor.rs`'s `pel_cells_tile_and_pixmap_sizes_come_back`; `gui_at_scale_two_matches_the_golden` writes the scale's own golden picture (`pm_font_test_scale2`, looked at in host pixels: the client's text crisp at 2×, the title bar enlarged), and `gui_server_textures_at_scale_two_match_the_golden` gives the same picture through textures.
+

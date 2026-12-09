@@ -22,6 +22,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI step 2b, part 3** (ADR-0159 addendum; desktop protocol 19): the desktop server shows windows' client areas as drawn at the display scale: clients share pixmaps in host pixels (the client area from the surface's host-pixel copy, chrome enlarged until step 4), and both server compositors compose host pixels, so text and lines are crisp at 2× and at fractional scales. `WARPINE_HOST_DUMP` writes the host-pixel desktop with a dump. The in-process desktop still enlarges.
 - **HiDPI step 7** (ADR-0159): `DevQueryCaps`'s resolution is 96 dpi times the display scale (7560 pels a metre at 2), so programs that size by resolution follow it. `pm_bitmap_test` (30 checks).
 - **HiDPI step 2b, part 1** (ADR-0159 addendum): at a display scale other than 1, a window's surface keeps a copy in host pixels beside its pels: boxes, pels, solid lines and text drawn again at the scale (one-pel lines `round(dp)` thick, text at its size × dp), everything else enlarged from the pels it changed. Programs still read pels. Not shown yet: the compositors and the desktop server take the pels until part 3.
 - **Stack objects larger than the program area** (ADR-0094 addendum): a program's stack object of zeros that reaches past the 16 MB program area is placed in the allocator, with the initial ESP and its fixups following; bitwiseworks LIBCn's `ld.exe` (24 MB of stack) loads and runs.

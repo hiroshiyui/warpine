@@ -438,7 +438,7 @@ impl PixmapCompositor {
 
     pub fn resize(&mut self, w: u32, h: u32) {
         match self {
-            PixmapCompositor::Cpu(c) => c.0.resize(w, h),
+            PixmapCompositor::Cpu(c) => c.resize(w, h),
             PixmapCompositor::Gpu(g) => { g.width = w; g.height = h; present_in_pels(&mut g.canvas, w, h); }
         }
     }
@@ -452,7 +452,7 @@ impl PixmapCompositor {
     }
 
     pub fn snapshot(&mut self) -> (Vec<u32>, u32, u32) {
-        match self { PixmapCompositor::Cpu(c) => c.0.snapshot(), PixmapCompositor::Gpu(g) => g.snapshot() }
+        match self { PixmapCompositor::Cpu(c) => c.snapshot(), PixmapCompositor::Gpu(g) => g.snapshot() }
     }
 
     /// `area` of pixmap `key` changed (the client's report). The CPU path
@@ -485,7 +485,30 @@ impl PixmapCompositor {
 /// The desktop server's CPU path: the software compositor's buffer, texture
 /// and window, filled from the clients' finished frame pictures instead of
 /// from surfaces and chrome.
-pub(crate) struct CpuPixmapCompositor(SoftwareCompositor);
+pub(crate) struct CpuPixmapCompositor(SoftwareCompositor, Option<HostDesk>);
+
+/// The CPU path's desktop in host pixels at a scale other than 1 (ADR-0159
+/// step 2b part 3): the clients' pixmaps hold host pixels, composed here
+/// cell by cell and shown 1:1 on the logical canvas; `snapshot` reads the
+/// cells' centres back as pels.
+struct HostDesk {
+    dp: f64,
+    buffer: Vec<u32>,
+    texture: Texture<'static>,
+    w: u32,
+    h: u32,
+}
+
+impl HostDesk {
+    fn new(creator: &'static TextureCreator<WindowContext>, w: u32, h: u32) -> Option<HostDesk> {
+        let dp = f64::from(scale::active_dp());
+        if dp == 1.0 { return None; }
+        let (hw, hh) = (grid(w as i32, dp).max(1) as u32, grid(h as i32, dp).max(1) as u32);
+        let mut texture = xrgb_texture(creator, hw, hh).ok()?;
+        texture.set_scale_mode(ScaleMode::Nearest);
+        Some(HostDesk { dp, buffer: vec![desktop_bg(); hw as usize * hh as usize], texture, w: hw, h: hh })
+    }
+}
 
 impl CpuPixmapCompositor {
     /// Presented through an accelerated renderer synchronised with the
@@ -500,17 +523,81 @@ impl CpuPixmapCompositor {
                 Ok(canvas) => {
                     let c = SoftwareCompositor::with_canvas(canvas);
                     info!("[desktop] compositor: {} with vsync", c.describe());
-                    return CpuPixmapCompositor(c);
+                    let host = HostDesk::new(c.creator, c.width, c.height);
+                    return CpuPixmapCompositor(c, host);
                 }
                 Err(e) => warn!("[desktop] no accelerated renderer ({e}); presenting in software"),
             }
         }
-        CpuPixmapCompositor(SoftwareCompositor::new(desktop_window(video, w, h)))
+        let c = SoftwareCompositor::new(desktop_window(video, w, h));
+        let host = HostDesk::new(c.creator, c.width, c.height);
+        CpuPixmapCompositor(c, host)
+    }
+
+    fn resize(&mut self, w: u32, h: u32) {
+        self.0.resize(w, h);
+        self.1 = HostDesk::new(self.0.creator, w, h);
+    }
+
+    /// The desktop in pels: the host pixels at the cells' centres at a
+    /// scale.
+    fn snapshot(&mut self) -> (Vec<u32>, u32, u32) {
+        match &self.1 {
+            Some(d) => {
+                // `WARPINE_HOST_DUMP=<file>`: the host pixels too, as a PPM
+                // (a debugging aid for HiDPI, ADR-0159).
+                if let Some(path) = std::env::var_os("WARPINE_HOST_DUMP") {
+                    let mut ppm = format!("P6\n{} {}\n255\n", d.w, d.h).into_bytes();
+                    ppm.extend(d.buffer.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+                    if let Err(e) = std::fs::write(&path, ppm) { warn!("[desktop] WARPINE_HOST_DUMP: {e}"); }
+                }
+                (sample_to(&d.buffer, (d.w, d.h), (self.0.width, self.0.height)), self.0.width, self.0.height)
+            }
+            None => self.0.snapshot(),
+        }
+    }
+
+    /// [`Self::compose`] in host pixels.
+    fn compose_host(&mut self, items: &[Placed], damage: &Damage) {
+        let sw = &mut self.0;
+        let Some(d) = self.1.as_mut() else { return };
+        let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
+        let host_screen = Rect::at(0, 0, d.w as i32, d.h as i32);
+        let dw = d.w as usize;
+        let mut row = Vec::new();
+        let mut presented = Vec::new();
+        for &r in damage.rects() {
+            let hr = grid_rect(r, d.dp).intersect(&host_screen);
+            presented.push(hr);
+            let (covered, blits) = visible_parts(items, r, screen);
+            if !covered { fill_clipped(&mut d.buffer, dw, hr, hr, desktop_bg()); }
+            for (i, dst) in blits {
+                let it = &items[i];
+                let hd = grid_rect(dst, d.dp).intersect(&host_screen);
+                // Where the part starts in the pixmap, on its own grid.
+                let (sx, sy) = (grid(dst.x0 - it.x, d.dp), grid(dst.y0 - it.y, d.dp));
+                let n = (hd.width() as i64).min(i64::from(it.pixmap.width()) - i64::from(sx)).max(0) as usize;
+                if n == 0 { continue; }
+                row.resize(n, 0);
+                for (k, y) in (hd.y0..hd.y1).enumerate() {
+                    if it.pixmap.read_row(i64::from(sx), i64::from(sy) + k as i64, &mut row) {
+                        let at = y as usize * dw + hd.x0 as usize;
+                        d.buffer[at..at + n].copy_from_slice(&row);
+                    }
+                }
+            }
+        }
+        for r in &presented {
+            upload(&mut d.texture, (r.x0, r.y0), &d.buffer, dw, *r).expect("desktop texture update failed");
+        }
+        sw.canvas.copy(&d.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
+        sw.canvas.present();
     }
 
     /// Redraw the `damage`d rectangles from `items` (back to front) and
     /// present them.
     fn compose(&mut self, items: &[Placed], damage: &Damage) {
+        if self.1.is_some() { return self.compose_host(items, damage); }
         let sw = &mut self.0;
         let dw = sw.width as usize;
         let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
@@ -534,6 +621,25 @@ impl CpuPixmapCompositor {
     }
 }
 
+/// Pel coordinate `i` as host pixels at `dp` (ADR-0159 step 2b part 3):
+/// pel `i` covers `grid(i)` up to `grid(i + 1)`, from the top-left, of the
+/// desktop and of each pixmap alike.
+fn grid(i: i32, dp: f64) -> i32 {
+    (f64::from(i) * dp).round().clamp(-1e7, 1e7) as i32
+}
+
+/// The host pixels under pel rectangle `r` at `dp`.
+fn grid_rect(r: Rect, dp: f64) -> Rect {
+    Rect::new(grid(r.x0, dp), grid(r.y0, dp), grid(r.x1, dp), grid(r.y1, dp))
+}
+
+/// A client's pixmap's size in pels: pixmaps hold host pixels at the
+/// session's dp, and round(round(n·dp) / dp) = n for dp ≥ 1.
+fn pixmap_pels(p: &crate::desktop::pixmap::SharedPixmap) -> (i32, i32) {
+    let dp = f64::from(scale::active_dp());
+    ((f64::from(p.width()) / dp).round() as i32, (f64::from(p.height()) / dp).round() as i32)
+}
+
 /// What to copy into damaged rectangle `r`, back to front: each item's
 /// parts inside its pixmap, on the desktop, inside `r` and the screen,
 /// leaving out the parts a later one covers entirely (code review
@@ -542,7 +648,8 @@ impl CpuPixmapCompositor {
 fn visible_parts(items: &[Placed], r: Rect, screen: Rect) -> (bool, Vec<(usize, Rect)>) {
     let mut all: Vec<(usize, Rect)> = Vec::new();
     for (i, it) in items.iter().enumerate() {
-        let bounds = Rect::at(0, 0, it.pixmap.width() as i32, it.pixmap.height() as i32);
+        let (pw, ph) = pixmap_pels(it.pixmap);
+        let bounds = Rect::at(0, 0, pw, ph);
         for part in it.parts {
             let dst = Rect::at(part.x, part.y, part.w, part.h).intersect(&bounds)
                 .offset(it.x, it.y).intersect(&r).intersect(&screen);
@@ -1089,6 +1196,8 @@ impl TextureCompositor {
     /// `area` of pixmap `key` changed: its texture (if any) uploads it
     /// before it is next drawn.
     fn changed(&mut self, key: PixmapKey, area: Rect) {
+        // The client reports pels; the pixmap holds host pixels.
+        let area = grid_rect(area, f64::from(scale::active_dp()));
         if let Some(t) = self.textures.get_mut(&key) { t.stale.add(area); }
     }
 
@@ -1143,8 +1252,10 @@ impl TextureCompositor {
         self.canvas.clear();
         for item in &self.drawn {
             let Some(t) = self.textures.get(&item.key) else { continue };
+            let dp = f64::from(scale::active_dp());
             for &part in &item.parts {
-                if let Err(e) = self.canvas.copy(&t.texture, frect(part), frect(part.offset(item.x, item.y))) {
+                // The part's host pixels into its pels on the logical canvas.
+                if let Err(e) = self.canvas.copy(&t.texture, frect(grid_rect(part, dp)), frect(part.offset(item.x, item.y))) {
                     warn!("[desktop] drawing a pixmap failed: {e}");
                 }
             }
@@ -1293,6 +1404,21 @@ mod tests {
         let mut out = vec![99];
         copy_rect(&buf, 5, Rect::new(1, 1, 3, 3), &mut out);
         assert_eq!(out, vec![6, 7, 11, 12]);
+    }
+
+    /// The grid of host pixels (ADR-0159 step 2b part 3): cells tile, and a
+    /// pixmap's pel size comes back from its host size for any dp ≥ 1.
+    #[test]
+    fn pel_cells_tile_and_pixmap_sizes_come_back() {
+        for dp in [1.0, 1.25, 1.5, 2.0, 3.0] {
+            let mut x = 0;
+            for i in 0..50 { assert!(grid(i + 1, dp) >= grid(i, dp) && grid(i, dp) == x.max(grid(i, dp))); x = grid(i + 1, dp); }
+            for n in 1..300 {
+                let host = grid(n, dp);
+                assert_eq!((f64::from(host) / dp).round() as i32, n, "{n} pels at {dp}");
+            }
+        }
+        assert_eq!(grid_rect(Rect::new(1, 2, 3, 5), 1.5), Rect::new(2, 3, 5, 8));
     }
 
     #[test]

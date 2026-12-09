@@ -51,6 +51,9 @@ struct FrameLayer {
 /// The process's side of the shared desktop.
 pub(in crate::gui::sdl_renderer) struct RemoteDesktop {
     link: Arc<DesktopLink>,
+    /// Host pixels per pel of the pixmaps it shares (ADR-0159 step 2b
+    /// part 3: the session's dp; 1 keeps them pels).
+    dp: f64,
     size: (u32, u32),
     next_id: u32,
     frames: HashMap<u32, FrameLayer>,
@@ -66,7 +69,8 @@ pub(in crate::gui::sdl_renderer) struct RemoteDesktop {
 impl RemoteDesktop {
     pub fn new(link: Arc<DesktopLink>) -> RemoteDesktop {
         let size = link.size;
-        RemoteDesktop { link, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(),
+        let dp = f64::from(link.scale.dp);
+        RemoteDesktop { link, dp, size, next_id: 1, frames: HashMap::new(), overlay: None, scratch: Vec::new(),
                         last: None, clipboard: String::new() }
     }
 
@@ -76,13 +80,15 @@ impl RemoteDesktop {
 
     pub fn resize(&mut self, w: u32, h: u32) { self.size = (w, h); }
 
-    /// A new pixmap of `w × h`, announced to the server with its memfd.
+    /// A new pixmap of `w × h` pels, in host pixels at the session's dp,
+    /// announced to the server with its memfd.
     fn new_pixmap(&mut self, w: i32, h: i32) -> Option<Shared> {
-        let pix = SharedPixmap::create(w as u32, h as u32)
-            .map_err(|e| warn!("[GUI] no {w}x{h} shared pixmap: {e}")).ok()?;
+        let (hw, hh) = (g(w, self.dp), g(h, self.dp));
+        let pix = SharedPixmap::create(hw as u32, hh as u32)
+            .map_err(|e| warn!("[GUI] no {hw}x{hh} shared pixmap: {e}")).ok()?;
         let id = self.next_id;
         self.next_id = self.next_id.wrapping_add(1).max(1);
-        self.link.send(&ClientMsg::NewPixmap { id, width: w as u32, height: h as u32 }, pix.fd());
+        self.link.send(&ClientMsg::NewPixmap { id, width: hw as u32, height: hh as u32 }, pix.fd());
         Some(Shared { id, pix })
     }
 
@@ -150,12 +156,28 @@ impl RemoteDesktop {
                 let (dst, src) = partial_upload(p, rect, (w, h));
                 if dst.is_empty() { continue; }
                 copy_rect(&fb.buffer, fb.width as usize, src, &mut self.scratch);
-                if let Some(c) = &f.cursor
-                    && !c.surface_rect(fb.height).intersect(&src).is_empty() {
+                let cursor = f.cursor.as_ref().map(|c| c.surface_rect(fb.height).intersect(&src)).filter(|r| !r.is_empty());
+                if let (Some(c), Some(_)) = (&f.cursor, cursor) {
                     c.apply(&mut self.scratch, src.width() as usize, (-src.x0, -src.y0), fb.height,
                             Rect::at(0, 0, src.width(), src.height()));
                 }
-                write_rect(&layer.pixmap.pix, dst, &self.scratch);
+                if self.dp == 1.0 || fb.dp() == 1.0 {
+                    write_rect(&layer.pixmap.pix, dst, &self.scratch, self.dp);
+                } else {
+                    // The client's pels as drawn at the scale; the cursor
+                    // over them enlarged from the pels.
+                    write_hires(&layer.pixmap.pix, dst, &mut fb, src, self.dp);
+                    if let Some(cr) = cursor {
+                        let sw = src.width() as usize;
+                        let pels: Vec<u32> = (cr.y0..cr.y1).flat_map(|y| {
+                            let at = (y - src.y0) as usize * sw + (cr.x0 - src.x0) as usize;
+                            self.scratch[at..at + cr.width() as usize].to_vec()
+                        }).collect();
+                        let off = (dst.x0 - src.x0, dst.y0 - src.y0);
+                        write_rect(&layer.pixmap.pix, Rect::new(cr.x0 + off.0, cr.y0 + off.1, cr.x1 + off.0, cr.y1 + off.1),
+                                   &pels, self.dp);
+                    }
+                }
                 damage.push((layer.pixmap.id, area(dst)));
             }
         } else {
@@ -191,7 +213,31 @@ impl RemoteDesktop {
                     }
                 }
             };
-            write_rect(&pixmap.pix, Rect::at(0, 0, w, h), &self.scratch);
+            write_rect(&pixmap.pix, Rect::at(0, 0, w, h), &self.scratch, self.dp);
+            // The client area as drawn at the scale, over its enlarged pels;
+            // the text cursor as it was enlarged.
+            if self.dp != 1.0 {
+                let mut fb = f.surface.lock_or_recover();
+                if fb.dp() != 1.0 {
+                    let c0 = (local.client.x0, local.client.y0);
+                    let dst = local.client.intersect(&Rect::at(0, 0, w, h))
+                        .intersect(&Rect::at(c0.0, c0.1, fb.width as i32, fb.height as i32));
+                    if !dst.is_empty() {
+                        let src = Rect::new(dst.x0 - c0.0, dst.y0 - c0.1, dst.x1 - c0.0, dst.y1 - c0.1);
+                        write_hires(&pixmap.pix, dst, &mut fb, src, self.dp);
+                        if let Some(c) = &f.cursor {
+                            let cr = c.surface_rect(fb.height).intersect(&src);
+                            if !cr.is_empty() {
+                                let r = Rect::new(cr.x0 + c0.0, cr.y0 + c0.1, cr.x1 + c0.0, cr.y1 + c0.1);
+                                let pels: Vec<u32> = (r.y0..r.y1).flat_map(|y| {
+                                    self.scratch[y as usize * w as usize + r.x0 as usize..][..r.width() as usize].to_vec()
+                                }).collect();
+                                write_rect(&pixmap.pix, r, &pels, self.dp);
+                            }
+                        }
+                    }
+                }
+            }
             damage.push((pixmap.id, Area::new(0, 0, w, h)));
             self.frames.insert(p.hwnd, FrameLayer { pixmap, size: (w, h), fb_size, generation,
                                                     cursor: f.cursor, parts, pulldown, cascade });
@@ -228,7 +274,7 @@ impl RemoteDesktop {
         if !reusable || slot.as_ref().is_none_or(|(_, wh)| *wh != (pd.w, pd.h)) {
             if let Some((s, _)) = slot.take() { self.drop_pixmap(s); }
             if pd.h > 0 && let Some(s) = self.new_pixmap(pd.w, pd.h) {
-                write_rect(&s.pix, Rect::at(0, 0, pd.w, pd.h), &pd.pixels);
+                write_rect(&s.pix, Rect::at(0, 0, pd.w, pd.h), &pd.pixels, self.dp);
                 damage.push((s.id, Area::new(0, 0, pd.w, pd.h)));
                 *slot = Some((s, (pd.w, pd.h)));
             }
@@ -255,7 +301,7 @@ impl RemoteDesktop {
         if !fresh {
             if let Some((s, _)) = self.overlay.take() { self.drop_pixmap(s); }
             let s = self.new_pixmap(w, h)?;
-            write_rect(&s.pix, Rect::at(0, 0, w, h), o.pixels);
+            write_rect(&s.pix, Rect::at(0, 0, w, h), o.pixels, self.dp);
             damage.push((s.id, Area::new(0, 0, w, h)));
             self.overlay = Some((s, o.generation));
         }
@@ -264,12 +310,51 @@ impl RemoteDesktop {
     }
 }
 
-/// Write `pels` (rows of `dst`'s width) into `pix` at `dst`.
-fn write_rect(pix: &SharedPixmap, dst: Rect, pels: &[u32]) {
+/// Pel coordinate `i` of a pixmap as host pixels at `dp` (ADR-0159 step
+/// 2b part 3): pel `i` covers `g(i)` up to `g(i + 1)`, from the top-left.
+fn g(i: i32, dp: f64) -> i32 {
+    (f64::from(i) * dp).round().clamp(-1e7, 1e7) as i32
+}
+
+/// Write `pels` (rows of `dst`'s width, pixmap pels) into `pix` at `dst`,
+/// each pel filling its cell of host pixels at `dp`.
+fn write_rect(pix: &SharedPixmap, dst: Rect, pels: &[u32], dp: f64) {
     let w = dst.width() as usize;
     if w == 0 { return; }
+    if dp == 1.0 {
+        for (i, row) in pels.chunks(w).take(dst.height() as usize).enumerate() {
+            pix.write_row(dst.x0 as i64, dst.y0 as i64 + i as i64, row);
+        }
+        return;
+    }
+    let x0 = g(dst.x0, dp);
+    let mut host = Vec::new();
     for (i, row) in pels.chunks(w).take(dst.height() as usize).enumerate() {
-        pix.write_row(dst.x0 as i64, dst.y0 as i64 + i as i64, row);
+        host.clear();
+        for (j, &p) in row.iter().enumerate() {
+            let x = dst.x0 + j as i32;
+            host.resize(host.len() + (g(x + 1, dp) - g(x, dp)).max(0) as usize, p);
+        }
+        let y = dst.y0 + i as i32;
+        for hy in g(y, dp)..g(y + 1, dp) {
+            pix.write_row(i64::from(x0), i64::from(hy), &host);
+        }
+    }
+}
+
+/// Copy the host pixels of surface `fb`'s copy under its pel rectangle
+/// `src` into `pix` at the pixmap's pel rectangle `dst` (as large), so
+/// what was drawn at the scale stays crisp; as much as both sides hold
+/// where their grids round apart by a pixel.
+fn write_hires(pix: &SharedPixmap, dst: Rect, fb: &mut crate::gui::surface::Surface, src: Rect, dp: f64) {
+    let s = fb.hires_rect(src);
+    let Some(h) = fb.hires() else { return };
+    let (d0, dw, dh) = ((g(dst.x0, dp), g(dst.y0, dp)), g(dst.x1, dp) - g(dst.x0, dp), g(dst.y1, dp) - g(dst.y0, dp));
+    let (w, rows) = (dw.min(s.width()).max(0) as usize, dh.min(s.height()).max(0));
+    let hw = h.width as usize;
+    for r in 0..rows {
+        let at = (s.y0 + r) as usize * hw + s.x0 as usize;
+        pix.write_row(i64::from(d0.0), i64::from(d0.1 + r), &h.buffer[at..at + w]);
     }
 }
 
@@ -292,12 +377,45 @@ mod tests {
     #[test]
     fn rectangles_are_written_row_by_row() {
         let pix = SharedPixmap::create(4, 3).unwrap();
-        write_rect(&pix, Rect::at(1, 1, 2, 2), &[1, 2, 3, 4]);
+        write_rect(&pix, Rect::at(1, 1, 2, 2), &[1, 2, 3, 4], 1.0);
         let mut row = [0; 4];
         pix.read_row(0, 1, &mut row);
         assert_eq!(row, [0, 1, 2, 0]);
         pix.read_row(0, 2, &mut row);
         assert_eq!(row, [0, 3, 4, 0]);
+    }
+
+    /// At a scale (ADR-0159 step 2b part 3) each pel fills its cell of
+    /// host pixels; at 1.5 the cells are 2, 1, 2 … wide.
+    #[test]
+    fn pels_fill_their_cells_at_a_scale() {
+        let pix = SharedPixmap::create(6, 6).unwrap();
+        write_rect(&pix, Rect::at(1, 1, 2, 1), &[7, 9], 2.0);
+        let mut row = [0; 6];
+        for y in [2, 3] {
+            pix.read_row(0, y, &mut row);
+            assert_eq!(row, [0, 0, 7, 7, 9, 9], "row {y}");
+        }
+        let pix = SharedPixmap::create(5, 2).unwrap();
+        write_rect(&pix, Rect::at(0, 0, 3, 1), &[1, 2, 3], 1.5);
+        let mut row = [0; 5];
+        pix.read_row(0, 0, &mut row);
+        assert_eq!(row, [1, 1, 2, 3, 3]);
+    }
+
+    /// A client area is copied from its surface's copy in host pixels, so
+    /// text drawn at the scale stays as drawn.
+    #[test]
+    fn client_areas_come_from_the_host_pixel_copy() {
+        let mut fb = crate::gui::surface::Surface::new(3, 2);
+        fb.set_dp(2.0);
+        fb.draw(crate::gui::surface::DrawOp::Line { x1: 0, y1: 1, x2: 2, y2: 1, color: 0x123456,
+            mix: crate::gui::surface::Mix::Overpaint, style: 0xFFFF });
+        let pix = SharedPixmap::create(8, 4).unwrap();
+        write_hires(&pix, Rect::at(1, 0, 3, 2), &mut fb, Rect::at(0, 0, 3, 2), 2.0);
+        let mut row = [0; 8];
+        pix.read_row(0, 0, &mut row);
+        assert_eq!(row.map(|p| p & 0xFF_FFFF), [0, 0, 0x123456, 0x123456, 0x123456, 0x123456, 0x123456, 0x123456]);
     }
 
     #[test]
