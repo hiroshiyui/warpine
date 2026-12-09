@@ -100,6 +100,10 @@ impl<'a> Canvas<'a> {
     /// `(x, y)`, keeping its aspect ratio; pixels at least half opaque are
     /// drawn. At a scale it is sampled into the square's host pixels.
     pub fn icon(&mut self, x: i32, y: i32, size: i32, icon: &super::pointer::PointerImage) {
+        // A larger render, at a scale (HiDPI step 5).
+        if self.dp != 1.0 && let Some(hi) = &icon.hi {
+            return self.picture(x, y, size, hi);
+        }
         let (iw, ih) = (icon.width as i32, icon.height as i32);
         let size = self.g(x + size.max(0)) - self.g(x);
         let (hx, hy) = (self.g(x) - self.origin.0, self.g(y) - self.origin.1);
@@ -280,7 +284,7 @@ mod tests {
     #[test]
     fn icons_fill_their_square_at_the_scale() {
         let icon = super::super::pointer::PointerImage { width: 2, height: 2, hot_x: 0, hot_y: 0,
-            rgba: [[255, 0, 0, 255]; 4].concat() };
+            rgba: [[255, 0, 0, 255]; 4].concat(), hi: None };
         let mut buf = vec![0u32; 8 * 8];
         Canvas::new(&mut buf, 8, 2.0).icon(1, 1, 2, &icon);
         assert_eq!(buf.iter().filter(|&&p| p == 0xFFFF_0000).count(), 16, "a 2-pel square is 4×4 at 2");

@@ -339,6 +339,17 @@ impl super::Loader {
                 let Some(t) = self.ps_target(hps) else { return Some(ApiResult::Normal(0)) };
                 if let crate::gui::pointer::PointerShape::Image(img) = shape {
                     let (w, h) = (img.width as i32, img.height as i32);
+                    // A system icon with a larger render, drawn plainly: one
+                    // blit carrying it, so a window at a display scale draws
+                    // that (HiDPI step 5). Its pels are opaque or clear, so
+                    // the pels come out as the pel-by-pel drawing below.
+                    if fs == 0 && let Some(hi) = img.hi.clone() {
+                        let argb = img.rgba.as_chunks::<4>().0.chunks(w.max(1) as usize).rev().flatten()
+                            .map(|c| if c[3] == 0 { 0 } else { 0xFF00_0000 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32 })
+                            .collect();
+                        self.draw_ps(&t, DrawOp::BlitAlpha { x, y, w: w as u32, h: h as u32, argb, hi: Some(hi) });
+                        return Some(ApiResult::Normal(1));
+                    }
                     for row in 0..h {
                         for col in 0..w {
                             if fs & DP_HALFTONED != 0 && (row + col) % 2 == 1 { continue; }
@@ -597,7 +608,7 @@ impl super::Loader {
         // The hot spot counts from the bottom-left pel, the image from the top.
         let hot_x = (info[1] as i32).clamp(0, w as i32 - 1);
         let hot_y = (h as i32 - 1).saturating_sub(info[2] as i32).clamp(0, h as i32 - 1);
-        let image = crate::gui::pointer::PointerImage { width: w, height: h, hot_x, hot_y, rgba };
+        let image = crate::gui::pointer::PointerImage { width: w, height: h, hot_x, hot_y, rgba, hi: None };
         let mut mgr = self.shared.pointers.lock_or_recover();
         let Some(hptr) = mgr.create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), vcpu_id) else {
             drop(mgr);
@@ -854,6 +865,38 @@ mod tests {
         assert_eq!(call(&l, 732, &[hps, i32::MIN as u32, i32::MIN as u32, hptr, 0]), 1);
         // WinMapDlgPoints over the end of the address space fails cleanly.
         assert_eq!(call(&l, 787, &[hwnd, u32::MAX - 3, 2, 1]), 0);
+    }
+
+    /// HiDPI step 5: WinDrawPointer of a system icon carries its 64-pel
+    /// render: the pels are the 32-pel icon's, while a surface at 2 draws
+    /// the render in its host pixels (detail inside the cells).
+    #[test]
+    fn system_icons_carry_their_larger_render_to_a_scaled_surface() {
+        use super::super::pm_region::testing::setup;
+        let (l, hwnd, hps) = setup();
+        let surface = l.shared.window_mgr.lock_or_recover().frame_surface(hwnd).expect("a surface");
+        surface.lock_or_recover().set_dp(2.0);
+        let hptr = call(&l, 828, &[HWND_DESKTOP, SPTR_ICONINFORMATION, 1]);
+        assert_ne!(hptr, 0, "a copy of the information icon");
+        assert_eq!(call(&l, 732, &[hps, 10, 10, hptr, 0]), 1);
+        let mut s = surface.lock_or_recover();
+        let icon = crate::gui::assets::icon(SPTR_ICONINFORMATION).expect("the icon");
+        let n = crate::gui::assets::ICON_SIZE as i32;
+        let pel_at = |c: i32, r: i32| icon[(r * n + c) as usize];
+        let (c, r) = (0..n * n).map(|i| (i % n, i / n)).find(|&(c, r)| pel_at(c, r).is_some()).expect("an opaque pel");
+        let origin = s.pel(0, 0).is_some();
+        assert!(origin, "the surface has pels");
+        // The PS's origin may differ from the surface's: find the icon's pel
+        // there by comparing the whole picture's opaque pels.
+        let shown = (0..s.width as i32).flat_map(|x| (0..s.height as i32).map(move |y| (x, y)))
+            .filter(|&(x, y)| s.pel(x, y) == pel_at(c, r)).count();
+        assert!(shown > 0, "the icon's pels are drawn");
+        let h = s.hires().expect("a copy");
+        let inside = (0..h.height as usize).map(|y| (0..h.width as usize / 2).filter(|&k| {
+            let i = y * h.width as usize + 2 * k;
+            h.buffer[i] != h.buffer[i + 1]
+        }).count()).sum::<usize>();
+        assert!(inside > 20, "the render's detail inside the cells: {inside}");
     }
 
     #[test]

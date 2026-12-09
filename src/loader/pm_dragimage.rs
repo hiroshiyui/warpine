@@ -134,7 +134,7 @@ pub fn compose(layers: &[ImageLayer], refused: bool) -> Option<PointerImage> {
             }
         }
     }
-    Some(PointerImage { width: w as u32, height: h as u32, hot_x: -x0, hot_y: y1 - 1, rgba })
+    Some(PointerImage { width: w as u32, height: h as u32, hot_x: -x0, hot_y: y1 - 1, rgba, hi: None })
 }
 
 /// A polygon through `points` (relative to the first, PM coordinates, y

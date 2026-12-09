@@ -191,7 +191,7 @@ pub fn wait_frames() -> &'static [Arc<PointerImage>] {
         let rest: Option<Vec<_>> = WAIT_FRAMES.iter().map(|png| {
             let (width, height, rgba) = decode_rgba(png)?;
             (width == ICON_SIZE && height == ICON_SIZE)
-                .then(|| Arc::new(PointerImage { width, height, hot_x: first.hot_x, hot_y: first.hot_y, rgba }))
+                .then(|| Arc::new(PointerImage { width, height, hot_x: first.hot_x, hot_y: first.hot_y, rgba, hi: None }))
         }).collect();
         rest.map_or_else(Vec::new, |r| std::iter::once(first).chain(r).collect())
     })
@@ -205,7 +205,7 @@ pub fn pointer(sp: SystemPointer) -> Option<Arc<PointerImage>> {
         let (width, height, rgba) = decode_rgba(png)?;
         let fits = width == ICON_SIZE && height == ICON_SIZE && (0..width as i32).contains(&hot_x)
                    && (0..height as i32).contains(&hot_y);
-        fits.then(|| Arc::new(PointerImage { width, height, hot_x, hot_y, rgba }))
+        fits.then(|| Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))
     }).collect());
     all[at].clone()
 }

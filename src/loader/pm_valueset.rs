@@ -784,7 +784,7 @@ impl Loader {
                     let i = ((ih - 1 - sy) * iw + sx) as usize * 4;
                     img.rgba.get(i..i + 4).map_or(0, |c| (c[3] as u32) << 24 | (c[0] as u32) << 16 | (c[1] as u32) << 8 | c[2] as u32)
                 };
-                blit_scaled(p, (x, y, w, h), (iw, ih), fit || iw > w || ih > h, pel);
+                blit_scaled(p, (x, y, w, h), (iw, ih), fit || iw > w || ih > h, pel, img.hi.clone());
                 true
             }
             Some(PointerShape::System(_)) => {
@@ -795,7 +795,9 @@ impl Loader {
                 let found = if mini { crate::gui::assets::mini_icon_argb(sptr).map(|p| (p, crate::gui::assets::MINI_ICON_SIZE as i32)) } else { None };
                 let Some((pels, n)) = found.or_else(|| crate::gui::assets::icon_argb(sptr).map(|p| (p, super::pm_msgbox::MSGBOX_ICON_SIZE))) else { return false };
                 let pel = |sx: i32, sy: i32| pels.get(((n - 1 - sy) * n + sx) as usize).copied().unwrap_or(0);
-                blit_scaled(p, (x, y, w, h), (n, n), fit || n > w || n > h, pel);
+                // The 32-pel form's larger render, for a display scale (HiDPI step 5).
+                let hi = if n == super::pm_msgbox::MSGBOX_ICON_SIZE { crate::gui::assets::icon_host_image(sptr) } else { None };
+                blit_scaled(p, (x, y, w, h), (n, n), fit || n > w || n > h, pel, hi);
                 true
             }
             None => false,
@@ -891,9 +893,19 @@ enum ItemPaint {
 /// Draw a `sw` × `sh` picture whose pel at `(sx, sy)` (bottom-left origin)
 /// is `pel(sx, sy)` (ARGB) into `(x, y, w, h)`: stretched to it (nearest
 /// pel) when `scale`, else centred and clipped, blended by its alpha.
+/// `hi`: the picture's larger render, carried by the blit when it holds
+/// the whole picture (HiDPI step 5).
 fn blit_scaled(p: &Painter, rect: (i32, i32, i32, i32), size: (i32, i32), scale: bool,
-               pel: impl Fn(i32, i32) -> u32) {
-    if let Some(op) = scaled_blit(rect, size, scale, pel) { p.op(op); }
+               pel: impl Fn(i32, i32) -> u32, hi: Option<std::sync::Arc<crate::gui::surface::HostImage>>) {
+    let Some(mut op) = scaled_blit(rect, size, scale, pel) else { return };
+    let (w, h) = (rect.2, rect.3);
+    let (dw, dh) = if scale { (w, h) } else { (size.0.min(w), size.1.min(h)) };
+    let whole = scale || (size.0 <= w && size.1 <= h);
+    if let DrawOp::BlitAlpha { w: bw, h: bh, hi: slot, .. } = &mut op
+        && whole && (*bw as i32, *bh as i32) == (dw, dh) {
+        *slot = hi;
+    }
+    p.op(op);
 }
 
 /// The blit [`blit_scaled`] draws, made without drawing (so that the

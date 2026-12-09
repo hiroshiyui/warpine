@@ -836,7 +836,7 @@ impl Server {
                     Pointer::System(i) => Some(PointerShape::System(
                         *SYSTEM_POINTERS.get(i as usize).ok_or("unknown system pointer")?)),
                     Pointer::Image { width, height, hot_x, hot_y, rgba } => Some(PointerShape::Image(
-                        Arc::new(PointerImage { width, height, hot_x, hot_y, rgba }))),
+                        Arc::new(PointerImage { width, height, hot_x, hot_y, rgba, hi: None }))),
                 };
                 self.pointer.apply(shape);
             }

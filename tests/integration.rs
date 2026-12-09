@@ -6858,6 +6858,16 @@ fn gui_pm_button_test_at_scale_two_matches_the_golden() {
         &format!("{BUTTON_TEST_STEPS}3400 dump {{dump}}\n3500 quit\n"), &[("WARPINE_SCALE", "2")], 2.0);
 }
 
+/// Icons from pointer handles at 2x (ADR-0159 step 5): the container's
+/// system icons and the picture buttons' drawn from their 64-pel renders.
+#[test]
+fn gui_icons_from_handles_at_scale_two_match_the_golden() {
+    check_gui_golden_scaled("pm_cnricon_test_scale2", "samples/pm_cnricon_test/pm_cnricon_test.exe",
+        &format!("{CNRICON_STEPS}2500 dump {{dump}}\n2600 quit\n"), &[("WARPINE_SCALE", "2")], 2.0);
+    check_gui_golden_scaled("pm_picbutton_test_scale2", "samples/pm_picbutton_test/pm_picbutton_test.exe",
+        &format!("{PICBUTTON_STEPS}1700 dump {{dump}}\n1900 quit\n"), &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 #[test]
 fn gui_pm_button_test_matches_golden() {
     check_gui_golden("pm_button_test", "samples/pm_button_test/pm_button_test.exe",

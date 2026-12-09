@@ -4487,7 +4487,7 @@ mod tests {
     #[test]
     fn the_frame_icon_is_the_system_menu() {
         let red = super::super::pointer::PointerImage { width: 4, height: 4, hot_x: 0, hot_y: 0,
-            rgba: [0xFF, 0, 0, 0xFF].repeat(16) };
+            rgba: [0xFF, 0, 0, 0xFF].repeat(16), hi: None };
         let draw = |state: u32| {
             let mut buf = vec![0x00FF_00FFu32; 240 * 140];
             draw_frame_chrome(&mut buf, 240, &FrameChrome { icon: Some(&red), colors: Default::default(), title_face: FontSpec::system_bold(),

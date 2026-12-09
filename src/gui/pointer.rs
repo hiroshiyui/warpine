@@ -61,6 +61,10 @@ pub struct PointerImage {
     pub hot_x: i32,
     pub hot_y: i32,
     pub rgba: Vec<u8>,
+    /// The same picture larger (a system icon's 64-pel render), drawn in
+    /// its place at a display scale (HiDPI step 5); never sent to the
+    /// desktop server or shown as the host cursor.
+    pub hi: Option<Arc<super::surface::HostImage>>,
 }
 
 /// What the host cursor shows.
@@ -224,7 +228,7 @@ mod tests {
     #[test]
     fn a_pointer_is_drawn_into_a_picture() {
         let img = PointerImage { width: 2, height: 2, hot_x: 1, hot_y: 1,
-                                 rgba: vec![255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 128] };
+                                 rgba: vec![255, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 255, 0, 128], hi: None };
         let mut px = vec![0x00FF_FFFF; 9];
         draw_pointer_into(&mut px, 3, 3, &img, (1, 1));
         assert_eq!(px[0], 0x00FF_0000, "the top-left pel, opaque red");

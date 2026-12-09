@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI: system icons through pointer handles** (ADR-0159 addendum): a system icon drawn through its handle (`WinDrawPointer`, icon buttons, containers, value sets) is drawn from its 64-pel render at a display scale.
 - **HiDPI: the controls' shapes and diagonal lines** (ADR-0159 addendum): check marks, radio buttons, arrows and the other anti-aliased shapes of the built-in controls, and solid diagonal lines, are drawn at the display scale instead of enlarged. Patterned lines, areas and arcs are still enlarged.
 - **HiDPI step 5, system icons** (ADR-0159 addendum): the system icons have 64-pel renders from Breeze's SVGs, drawn at the display scale in message boxes, system-icon static controls and a minimized frame's default icon. Other icons and the pointer are still enlarged.
 - **HiDPI step 2b, part 4** (ADR-0159 addendum): at fractional scales a VIO window's text is drawn at the next whole scale and reduced smoothly into its host pixels, so its strokes keep one width instead of alternating between one and two pixels.

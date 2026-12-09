@@ -104,7 +104,7 @@ fn decode_entry(res: &[u8], fh: usize) -> Option<(PointerImage, bool)> {
     let hy = u16_at(res, fh + FH_HOTSPOT_Y)? as i16 as i32;
     let hot_x = hx.clamp(0, w as i32 - 1);
     let hot_y = (h as i32 - 1 - hy).clamp(0, h as i32 - 1);
-    Some((PointerImage { width: w, height: h, hot_x, hot_y, rgba }, color))
+    Some((PointerImage { width: w, height: h, hot_x, hot_y, rgba, hi: None }, color))
 }
 
 /// Decode an RT_POINTER resource (a pointer or icon file, or a bitmap

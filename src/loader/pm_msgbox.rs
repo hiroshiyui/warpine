@@ -440,8 +440,20 @@ impl Loader {
         let argb = pels.chunks(n).rev().flatten().copied().collect();
         // The surface starts inside the left border (as the controls do).
         // A system icon's larger render, for a surface at a scale (HiDPI step 5).
-        let hi = if hicon != 0 { None } else { crate::gui::assets::icon_host_image(sptr) };
+        let hi = if hicon != 0 { self.pointer_host_image(hicon) } else { crate::gui::assets::icon_host_image(sptr) };
         d.op(DrawOp::BlitAlpha { x: x - border, y, w: n as u32, h: n as u32, argb, hi });
+    }
+
+    /// The larger render of pointer `hptr` when it is a system icon's
+    /// picture of the message box's size (HiDPI step 5).
+    fn pointer_host_image(&self, hptr: u32) -> Option<std::sync::Arc<crate::gui::surface::HostImage>> {
+        use crate::gui::pointer::PointerShape;
+        match self.shared.pointers.lock_or_recover().shape(hptr)? {
+            PointerShape::System(_) => crate::gui::assets::icon_host_image(
+                hptr.checked_sub(super::pm_pointer::PointerManager::system_handle(0))?),
+            PointerShape::Image(img) => img.hi.clone()
+                .filter(|_| (img.width, img.height) == (MSGBOX_ICON_SIZE as u32, MSGBOX_ICON_SIZE as u32)),
+        }
     }
 
     /// The `MSGBOX_ICON_SIZE`² pels of pointer `hptr` as a message-box

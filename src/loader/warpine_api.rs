@@ -169,7 +169,7 @@ impl super::Loader {
             return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND);
         };
         let n = icon.size;
-        let image = crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba };
+        let image = crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba, hi: None };
         let h = self.shared.pointers.lock_or_recover()
             .create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), tid);
         match h {
@@ -235,7 +235,7 @@ impl super::Loader {
             Icon::Library(name) => {
                 let icon = crate::gui::icon_library::icon(&name, cx)?;
                 let n = icon.size;
-                Some(crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba })
+                Some(crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba, hi: None })
             }
             Icon::File(path) => super::pointer_codec::decode_pointer_resource(&b.file(&path, MAX_ICON_FILE)?),
         });

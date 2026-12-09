@@ -197,3 +197,13 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** the brush `round(dp)` wide from the cells' corners; the shapes' coordinates simply multiplied by dp.
 
 **Tests:** `surface.rs`'s `smooth_shapes_are_drawn_at_the_scale` and `diagonal_lines_are_drawn_at_the_scale`; `gui_pm_button_test_at_scale_two_matches_the_golden` (`pm_button_test_scale2`: check boxes and radio buttons at 2×), looked at in host pixels.
+
+## Addendum (2026-12-09): step 5, system icons through pointer handles
+
+- **A pointer image carries its larger render:** `PointerImage::hi`, set for the system icons' pictures (`WinQuerySysPointer` copies), never sent to the desktop server nor shown as the host cursor.
+- **Drawn from it at a scale:** `WinDrawPointer` without `DP_*` options draws such an image as one `BlitAlpha` carrying the render (its pels are opaque or clear, so the pels come out as before); `paint_icon_handle` (icon buttons, containers, value sets) passes the render, or a system handle's 32-pel icon's, with a blit that holds the whole picture; a message box with a system icon's handle, and the chrome's icon (`Canvas::icon`), use it too.
+- **Not yet:** mini icons, programs' own icons (no larger picture exists), the icon library's sizes, the host pointer.
+
+**Warpine's own (unverified):** `DP_HALFTONED` / `DP_INVERTED` drawings and cropped blits keep the enlarged pels.
+
+**Tests:** `pm_winutil.rs`'s `system_icons_carry_their_larger_render_to_a_scaled_surface`; `gui_icons_from_handles_at_scale_two_match_the_golden` (`pm_cnricon_test_scale2`, `pm_picbutton_test_scale2`), looked at in host pixels.

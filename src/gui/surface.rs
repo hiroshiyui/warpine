@@ -487,7 +487,7 @@ pub struct HiRes {
 
 /// A picture larger than the pels it is drawn as (HiDPI step 5): `w` ×
 /// `h` ARGB pixels, top row first, alpha in the high byte.
-#[derive(Debug, PartialEq)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct HostImage {
     pub w: u32,
     pub h: u32,

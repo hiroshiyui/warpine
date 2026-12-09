@@ -135,7 +135,9 @@ fn icon_image(sptr: u32) -> Option<PointerImage> {
         Some(c) => [(c >> 16) as u8, (c >> 8) as u8, *c as u8, 0xFF],
         None => [0; 4],
     }).collect();
-    Some(PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba })
+    // With its 64-pel render for a display scale (HiDPI step 5).
+    Some(PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba,
+                        hi: crate::gui::assets::icon_host_image(sptr) })
 }
 
 /// Whether `iptr` is a system pointer index of `<pmwin.h>`.
