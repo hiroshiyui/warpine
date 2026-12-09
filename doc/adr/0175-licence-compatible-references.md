@@ -56,3 +56,9 @@ LIBCn (pinned at `a505565`) and LIBCx (`6b609c5`) were read for the `Dos*` calls
 - `DosFlagProcess` and `DosSetSigHandler` (its signals): 16-bit calls of the 1.x reference, reached through Far16 thunks that Warpine does not yet serve to 32-bit programs (`doc/TODOs.md`);
 - `DosSysCtl`: no public description, so blocked.
 
+## Addendum (2026-12-09): their binaries as pinned regression inputs
+
+`vendor/setup_ported.sh` downloads three fixed packages from bitwiseworks' public repository (`rpm.netlabs.org`), over HTTPS only, each refused unless its SHA-256 matches the one in the script: LIBCn 0.1.14 (`libc-0_1_14-1_oc00.zip`: its tools, such as `emxexp.exe`, and `LIBCN0.DLL`), LIBCx 0.7.5 (`libcx-0_7_5-1_oc00.zip`: `LIBCX0.DLL`) and GCC 9.2.0's runtime (`libgcc-9.2.0-5.oc00.i686.rpm`: `GCC1.DLL`). `vendor/extract_ported.py` takes only their programs and DLLs, by base name, into `vendor/ported/bin`, which is not committed. CI's watcom entry fetches them; the integration test `ported_libcn_tools_load` runs each tool and skips without them.
+
+They found, in their first run, what Open Watcom's builds never showed: packed pages from another linker (ADR-0176), an LX file without an MZ stub, two fixup record forms misread, module names in lower case, imports by name from DLLs, and `DOS32TIB` as an absolute symbol, each fixed. What still stops them is listed in `doc/TODOs.md` ("Ported software"): first, Far16 calls from 32-bit code.
+

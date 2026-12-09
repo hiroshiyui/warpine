@@ -83,6 +83,10 @@ case "$MODE" in
         step "Open Watcom (pinned snapshot) and its samples"
         ./vendor/setup_watcom.sh
         make -C samples
+        # bitwiseworks' LIBCn, LIBCx and GCC runtime as regression inputs
+        # (ADR-0175 addendum), so that ported_libcn_tools_load does not skip.
+        step "ported software (pinned packages)"
+        ./vendor/setup_ported.sh
         step "unit and integration tests"
         cargo test -- --test-threads="$JOBS"
         ;;

@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Ported software as regression inputs** (ADR-0175 addendum): `vendor/setup_ported.sh` fetches bitwiseworks' LIBCn 0.1.14, LIBCx 0.7.5 and GCC 9.2.0's runtime at pinned SHA-256 digests (CI's watcom entry too), and `ported_libcn_tools_load` runs LIBCn's 18 tools: each loads and LIBCn's start-up runs; what stops them next is in the TODOs (Far16 calls from 32-bit code first).
 - **`DOS32TIB`** (DOSCALLS 419): an import of the absolute symbol gets the TIB's selector instead of a call stub, as bitwiseworks LIBCn loads it into FS to read the thread's TIB.
 - **Packed pages (EXEPACK)** (ADR-0176): LX programs and DLLs with iterated (`/EXEPACK`) or compressed (`/EXEPACK:2`) pages load, and NE iterated segments expand; the records follow kStuff's and 2ine's readers, with overlapping copies made a byte at a time, which bitwiseworks LIBCn's packed tools confirm. `lx-link --exepack 1|2` packs what it links, `--repack IN -o OUT` an existing program. Fuzz target `lx_exepack`; `samples/exepack_test` (8 checks, as linked and packed both ways).
 

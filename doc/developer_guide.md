@@ -2394,6 +2394,7 @@ Everything the build or the samples take from outside the repository is pinned a
 | GNU Unifont | release 17.0.03 (`vendor/unifont/README.md`) | the tarball's GPG signature by the Unifont maintainer; SHA-256 recorded |
 | IBM Plex | upstream commit in `vendor/ibm-plex/README.md` | files unmodified |
 | Guest Rust toolchain | `nightly-2026-11-15` in the guest crates' `rust-toolchain.toml` | build with `cargo build`, not `cargo +nightly` |
+| Ported software (ADR-0175 addendum) | three package versions from `rpm.netlabs.org` in `vendor/setup_ported.sh` (LIBCn 0.1.14, LIBCx 0.7.5, GCC 9.2.0's runtime) | each package's SHA-256 before it is unpacked; HTTPS only; `vendor/extract_ported.py` writes only programs and DLLs, by base name |
 | Pinned GCC and clang (ADR-0101) | `BASE_DIGEST` and `SNAPSHOT` in `vendor/setup_compilers.sh` | the base image by digest; apt checks the snapshot's packages against the archive keys in it |
 | The CI image (ADR-0106) | the same digest and snapshot (with its updates and security suites); `RUSTUP_VERSION` / `RUSTUP_SHA256` in `vendor/setup_ci_image.sh`; the toolchain of `rust-toolchain.toml` | `rustup-init` by SHA-256, the toolchain by rustup's manifest hashes; the workflow uses one action, GitHub's own `actions/cache` by its full commit (ADR-0106 addendum), keeping the crates, which cargo checks against `Cargo.lock`; the published copy is pulled only by the digest `ci/image.digest` pins |
 
@@ -2692,7 +2693,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3259 unit tests (3094 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 358 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3259 unit tests (3094 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 359 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

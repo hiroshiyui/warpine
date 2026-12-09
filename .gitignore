@@ -2,6 +2,8 @@
 crates/*/target/
 samples/rust_hello/target/
 /vendor/watcom/
+# Ported OS/2 software, fetched by vendor/setup_ported.sh (ADR-0175)
+/vendor/ported/
 # OS/2 build artifacts
 *.exe
 *.dll

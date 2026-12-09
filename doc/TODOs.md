@@ -290,7 +290,12 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] A view tree diffed into real PM windows (`WinCreateWindow`, `WinSetWindowText`, `LM_*`, `WinDestroyWindow`), notifications turned into callbacks that update the state.
   - [ ] A layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`.
   - [ ] Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes.
-- [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause): bitwiseworks GCC / LIBCn / LIBCx as regression inputs, pinned and checked by SHA-256; the DOSCALLS ordinals they import (from their sources and import lists); their current versions and debug formats.
+- [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause). Pinned as regression inputs (2026-12-09: `vendor/setup_ported.sh`, LIBCn 0.1.14's tools and DLLs, LIBCx 0.7.5, GCC 9.2.0's `GCC1.DLL`; `ported_libcn_tools_load`): every tool loads and LIBCn's start-up runs. What keeps them from running to the end:
+  - [ ] **Far16 calls from 32-bit code**: LIBCn's start-up switches to a 16-bit stack (SS a tiled selector) to call 16-bit APIs (`DosSetSigHandler` …) and the stack never comes back, so its next 32-bit instruction faults (`#SS`). The first blocker of every LIBCn program.
+  - [ ] **Stack objects past the program area**: `ld.exe`'s stack object is 24 MB, past the 16 MB program area (ADR-0094), and is refused.
+  - [ ] **REXX's `DIRECTORY()`** built-in: `dllar.exe` runs the REXX script it carries as far as `DIRECTORY()`.
+  - [ ] **TCPIP32.DLL**: LIBCX0.DLL imports it (see the Blockers' TCP/IP entry).
+  - [ ] Their debug format for `--gdb`.
   - [ ] LIBCn's signals between processes use the 16-bit `DosFlagProcess` and `DosSetSigHandler` (the 1.x Programming Reference) through Far16 thunks, which a 32-bit program cannot reach in Warpine yet (`Far16` calls are bypassed); its `fork` reads pages with `DosQueryMemState` (done, 2026-12-09).
   - [ ] LIBCn's other data imports from DOSCALLS: `DosLocalInfo` (216) and `DosGlobalInfo` (217), the info segments' selectors, which need the segments built before `DosGetInfoSeg` is called (`DOS32TIB`, 419, is given).
   - [ ] 🚧 `DosSysCtl` (DOSCALLS 876; LIBCn asks it whether it is being debugged): no public description.
