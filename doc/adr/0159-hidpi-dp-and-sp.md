@@ -254,6 +254,7 @@ Patterned areas and styled lines were their pels enlarged.
 
 - **In pels at the scale:** the scratch surface that draws shapes and figures again (`figures_at_scale`) knows its scale and its origin in host pixels (`Surface::pel_space`): an area pattern is looked up at the pel each host pixel lies in, and a line style advances one bit every `dp` host steps, so the 8 × 8 patterns and the 16-pel styles keep their pel spacing, each bit `dp` host pixels.
 - **Which:** shapes and figures with any outline style (overpaint or leave-alone) and any fill pattern (overpaint, a background mix of overpaint or leave-alone); a styled `DrawOp::Line` (a dotted focus frame, a dashed line) as `round(dp)` one-pixel lines side by side across its minor axis, so its dashes keep their length.
+- **A styled outline of a shape** (later the same day): its brush is stamped across each segment (along the minor axis) rather than as a square, so its dashes keep their length too (test `styled_outlines_keep_their_dash_length_at_the_scale`).
 - **Still enlarged:** other mixes, which read the pels.
 
 **Warpine's own (unverified):** the pel a host pixel stands for (`floor(host / dp)`), the style's step count divided by dp.

@@ -1514,9 +1514,20 @@ impl Surface {
             for (pts, closed) in &figs {
                 for seg in region::outline_segments(pts, *closed) {
                     let start = n;
+                    // A styled outline drawn at a display scale stamps its
+                    // brush across the segment only, not along it, so each
+                    // dash keeps its length (a square brush made it a pixel
+                    // longer at 2×; ADR-0159 addendum).
+                    let ((sx1, sy1), (sx2, sy2)) = seg;
+                    let along_x = (sx2 - sx1).abs() >= (sy2 - sy1).abs();
+                    let (xs, ys) = match (style != SOLID_LINE && pel_space.is_some(), along_x) {
+                        (true, true) => (0..=0, lo..=hi),
+                        (true, false) => (lo..=hi, 0..=0),
+                        (false, _) => (lo..=hi, lo..=hi),
+                    };
                     region::walk_segment(seg, bounds, |x, y| {
                         if style_on(pel_space, style, n) {
-                            for oy in lo..=hi { for ox in lo..=hi { mark(x + ox, y + oy, value); } }
+                            for oy in ys.clone() { for ox in xs.clone() { mark(x + ox, y + oy, value); } }
                         }
                         n = n.wrapping_add(1);
                     });
@@ -2001,6 +2012,28 @@ mod tests {
             (1..=3).contains(&n)
         }));
         assert!(split, "the XOR diagonal steps inside cells");
+    }
+
+    /// A styled outline of a shape at a scale keeps its dashes' length:
+    /// its brush is stamped across each segment, not along it (ADR-0159
+    /// addendum).
+    #[test]
+    fn styled_outlines_keep_their_dash_length_at_the_scale() {
+        let mut s = Surface::new(40, 16);
+        s.set_dp(2.0);
+        let stroke = Some(Stroke { color: 0xFF0000, mix: Mix::Overpaint, style: 0xF0F0, width: 1 });
+        s.draw(DrawOp::Shape { points: vec![(0, 2), (39, 2), (39, 12), (0, 12)], closed: true, fill: None, stroke });
+        let h = s.hires().expect("a copy");
+        // The bottom edge, pel row 2: host rows 4 and 5.
+        let row: Vec<bool> = (0..80).map(|x| h.buffer[(h.height as usize - 1 - 4) * h.width as usize + x] & RGB_MASK == 0xFF0000).collect();
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for x in 1..=row.len() {
+            if x == row.len() || row[x] != row[start] { runs.push((row[start], x - start)); start = x; }
+        }
+        // Inside the edge (its ends meet the sides): 8-pixel dashes and gaps.
+        assert!(runs.len() >= 8, "dashes: {runs:?}");
+        assert!(runs[1..runs.len() - 1].iter().all(|&(_, n)| n == 8), "8 host pixels each: {runs:?}");
     }
 
     /// A styled line at a scale keeps its pattern in pels: a 4-on, 4-off
