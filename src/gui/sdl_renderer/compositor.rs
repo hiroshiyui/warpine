@@ -259,7 +259,7 @@ fn upload_span(src: Rect, len: usize, buf_w: usize) -> Option<std::ops::Range<us
 
 /// Copy rectangle `r` (inside the buffer) of `buf` (`buf_w` pels a row)
 /// into `out`, row after row.
-fn copy_rect(buf: &[u32], buf_w: usize, r: Rect, out: &mut Vec<u32>) {
+pub(super) fn copy_rect(buf: &[u32], buf_w: usize, r: Rect, out: &mut Vec<u32>) {
     out.clear();
     for y in r.y0..r.y1 {
         let start = y as usize * buf_w;
@@ -288,6 +288,9 @@ pub(super) struct SoftwareCompositor {
     buffer:  Vec<u32>,
     width:   u32,
     height:  u32,
+    /// At a scale other than 1, the desktop in host pixels, which is
+    /// presented in place of `buffer` (ADR-0159).
+    host: Option<HostDesk>,
 }
 
 impl SoftwareCompositor {
@@ -308,7 +311,8 @@ impl SoftwareCompositor {
             Box::leak(Box::new(canvas.texture_creator()));
         let texture = xrgb_texture(creator, w, h).expect("Failed to create desktop texture");
         let n = (w as usize).saturating_mul(h as usize);
-        SoftwareCompositor { canvas, creator, texture, buffer: vec![desktop_bg(); n], width: w, height: h }
+        let host = HostDesk::new(creator, w, h);
+        SoftwareCompositor { canvas, creator, texture, buffer: vec![desktop_bg(); n], width: w, height: h, host }
     }
 
     /// Upload the `damaged` parts of `buffer` to the texture and present.
@@ -345,12 +349,14 @@ impl Compositor for SoftwareCompositor {
         present_in_pels(&mut self.canvas, w, h);
         self.texture = xrgb_texture(self.creator, w, h).expect("Failed to create desktop texture");
         self.buffer = vec![desktop_bg(); (w as usize).saturating_mul(h as usize)];
+        self.host = HostDesk::new(self.creator, w, h);
     }
 
     /// Each damaged rectangle is filled with the desktop background and the
     /// frames that reach into it are drawn back to front, skipping frames
     /// an opaque frame above hides there.
     fn compose(&mut self, scene: &Scene) -> Duration {
+        if self.host.is_some() { return self.compose_host(scene); }
         let dw = self.width as usize;
         for &r in scene.damage.rects() {
             fill_clipped(&mut self.buffer, dw, r, r, desktop_bg());
@@ -380,8 +386,69 @@ impl Compositor for SoftwareCompositor {
         started.elapsed()
     }
 
+    /// The desktop in pels: at a scale, the host pixels at the cells'
+    /// centres.
     fn snapshot(&mut self) -> (Vec<u32>, u32, u32) {
-        (self.buffer.clone(), self.width, self.height)
+        match &self.host {
+            Some(d) => {
+                // `WARPINE_HOST_DUMP=<file>`: the host pixels too, as a PPM
+                // (a debugging aid for HiDPI, ADR-0159).
+                if let Some(path) = std::env::var_os(super::HOST_DUMP_ENV) {
+                    let mut ppm = format!("P6\n{} {}\n255\n", d.w, d.h).into_bytes();
+                    ppm.extend(d.buffer.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
+                    if let Err(e) = std::fs::write(&path, ppm) { warn!("[desktop] WARPINE_HOST_DUMP: {e}"); }
+                }
+                (sample_to(&d.buffer, (d.w, d.h), (self.width, self.height)), self.width, self.height)
+            }
+            None => (self.buffer.clone(), self.width, self.height),
+        }
+    }
+}
+
+impl SoftwareCompositor {
+    /// [`Compositor::compose`] at a scale (ADR-0159 steps 2b and 4): each
+    /// damaged rectangle's cells filled with the background and the frames
+    /// that reach into it drawn at the scale, back to front.
+    fn compose_host(&mut self, scene: &Scene) -> Duration {
+        let Some(d) = self.host.as_mut() else { return Duration::ZERO };
+        let host_screen = Rect::at(0, 0, d.w as i32, d.h as i32);
+        let dw = d.w as usize;
+        let mut presented = Vec::new();
+        for &r in scene.damage.rects() {
+            let hr = grid_rect(r, d.dp).intersect(&host_screen);
+            presented.push(hr);
+            fill_clipped(&mut d.buffer, dw, hr, hr, desktop_bg());
+            for (i, f) in scene.frames.iter().enumerate() {
+                let p = f.placement;
+                let visible = p.extent().intersect(&r);
+                if visible.is_empty()
+                    || scene.frames[i + 1..].iter()
+                        .any(|q| q.placement.opaque && q.placement.frame.contains(&visible)) {
+                    continue;
+                }
+                let mut fb = f.surface.lock_or_recover();
+                super::draw_placed_frame_at_scale(&mut d.buffer, dw, d.dp, (0, 0), p, &mut fb, f.chrome,
+                                                  f.cursor.as_ref(), r);
+            }
+            if let Some(o) = &scene.overlay {
+                draw_overlay_at_scale(&mut d.buffer, dw, d.dp, o, r);
+            }
+        }
+        let started = Instant::now();
+        self.present_host(&presented);
+        started.elapsed()
+    }
+
+    /// Upload the host rectangles `damaged` of the desktop in host pixels
+    /// and present it 1:1 on the logical canvas.
+    fn present_host(&mut self, damaged: &[Rect]) {
+        let Some(d) = self.host.as_mut() else { return };
+        let dw = d.w as usize;
+        for r in damaged {
+            upload(&mut d.texture, (r.x0, r.y0), &d.buffer, dw, *r).expect("desktop texture update failed");
+        }
+        self.canvas.copy(&d.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
+        self.canvas.present();
     }
 }
 
@@ -487,7 +554,7 @@ impl PixmapCompositor {
 /// The desktop server's CPU path: the software compositor's buffer, texture
 /// and window, filled from the clients' finished frame pictures instead of
 /// from surfaces and chrome.
-pub(crate) struct CpuPixmapCompositor(SoftwareCompositor, Option<HostDesk>);
+pub(crate) struct CpuPixmapCompositor(SoftwareCompositor);
 
 /// The CPU path's desktop in host pixels at a scale other than 1 (ADR-0159
 /// step 2b part 3): the clients' pixmaps hold host pixels, composed here
@@ -525,44 +592,28 @@ impl CpuPixmapCompositor {
                 Ok(canvas) => {
                     let c = SoftwareCompositor::with_canvas(canvas);
                     info!("[desktop] compositor: {} with vsync", c.describe());
-                    let host = HostDesk::new(c.creator, c.width, c.height);
-                    return CpuPixmapCompositor(c, host);
+                    return CpuPixmapCompositor(c);
                 }
                 Err(e) => warn!("[desktop] no accelerated renderer ({e}); presenting in software"),
             }
         }
-        let c = SoftwareCompositor::new(desktop_window(video, w, h));
-        let host = HostDesk::new(c.creator, c.width, c.height);
-        CpuPixmapCompositor(c, host)
+        CpuPixmapCompositor(SoftwareCompositor::new(desktop_window(video, w, h)))
     }
 
     fn resize(&mut self, w: u32, h: u32) {
         self.0.resize(w, h);
-        self.1 = HostDesk::new(self.0.creator, w, h);
     }
 
     /// The desktop in pels: the host pixels at the cells' centres at a
     /// scale.
     fn snapshot(&mut self) -> (Vec<u32>, u32, u32) {
-        match &self.1 {
-            Some(d) => {
-                // `WARPINE_HOST_DUMP=<file>`: the host pixels too, as a PPM
-                // (a debugging aid for HiDPI, ADR-0159).
-                if let Some(path) = std::env::var_os(super::HOST_DUMP_ENV) {
-                    let mut ppm = format!("P6\n{} {}\n255\n", d.w, d.h).into_bytes();
-                    ppm.extend(d.buffer.iter().flat_map(|p| [(p >> 16) as u8, (p >> 8) as u8, *p as u8]));
-                    if let Err(e) = std::fs::write(&path, ppm) { warn!("[desktop] WARPINE_HOST_DUMP: {e}"); }
-                }
-                (sample_to(&d.buffer, (d.w, d.h), (self.0.width, self.0.height)), self.0.width, self.0.height)
-            }
-            None => self.0.snapshot(),
-        }
+        self.0.snapshot()
     }
 
     /// [`Self::compose`] in host pixels.
     fn compose_host(&mut self, items: &[Placed], damage: &Damage) {
         let sw = &mut self.0;
-        let Some(d) = self.1.as_mut() else { return };
+        let Some(d) = sw.host.as_mut() else { return };
         let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
         let host_screen = Rect::at(0, 0, d.w as i32, d.h as i32);
         let dw = d.w as usize;
@@ -589,17 +640,13 @@ impl CpuPixmapCompositor {
                 }
             }
         }
-        for r in &presented {
-            upload(&mut d.texture, (r.x0, r.y0), &d.buffer, dw, *r).expect("desktop texture update failed");
-        }
-        sw.canvas.copy(&d.texture, None::<FRect>, None::<FRect>).expect("canvas copy failed");
-        sw.canvas.present();
+        sw.present_host(&presented);
     }
 
     /// Redraw the `damage`d rectangles from `items` (back to front) and
     /// present them.
     fn compose(&mut self, items: &[Placed], damage: &Damage) {
-        if self.1.is_some() { return self.compose_host(items, damage); }
+        if self.0.host.is_some() { return self.compose_host(items, damage); }
         let sw = &mut self.0;
         let dw = sw.width as usize;
         let screen = Rect::at(0, 0, sw.width as i32, sw.height as i32);
@@ -728,9 +775,25 @@ fn draw_overlay(buf: &mut [u32], buf_w: usize, o: &Overlay, clip: Rect) {
     }
 }
 
+/// [`draw_overlay`] at the scale: the overlay's host pixels (its pels
+/// enlarged without them) into `buf`, the desktop in host pixels (rows
+/// `buf_w` long), only inside pel rectangle `clip`.
+fn draw_overlay_at_scale(buf: &mut [u32], buf_w: usize, dp: f64, o: &Overlay, clip: Rect) {
+    let (w, h) = (o.rect.width(), o.rect.height());
+    if w <= 0 || o.pixels.len() < w as usize * h as usize { return; }
+    let cv = &mut super::Canvas::new(buf, buf_w, dp);
+    for part in &o.parts {
+        let on_desktop = part.offset(o.rect.x0, o.rect.y0).intersect(&clip);
+        match o.hires {
+            Some(px) => cv.host_pixels((o.rect.x0, o.rect.y0), px, grid(w, dp).max(1) as usize, (0, 0), on_desktop),
+            None => cv.image(o.rect, o.pixels, on_desktop),
+        }
+    }
+}
+
 /// Where a frame's cursor may show on the desktop: its client area inside
 /// the frame border (the border is drawn over the client's bottom rows).
-fn cursor_clip(p: &FramePlacement) -> Rect {
+pub(super) fn cursor_clip(p: &FramePlacement) -> Rect {
     let bw = super::frame_border_px(p.frame_flags);
     let f = p.frame;
     p.client.intersect(&Rect::new(f.x0 + bw, f.y0 + bw, f.x1 - bw, f.y1 - bw))
@@ -779,6 +842,9 @@ pub(super) struct LayeredCompositor {
     overlay: Option<(Texture<'static>, Rect, Vec<Rect>, u64)>,
     width:   u32,
     height:  u32,
+    /// The session's display scale: other than 1, the textures hold host
+    /// pixels, drawn at the scale (ADR-0159 steps 2b and 4).
+    dp: f64,
 }
 
 /// The parts of a frame that its pixels cover, as rectangles relative to
@@ -833,16 +899,21 @@ impl FramePlacement {
 /// Bring a pull-down's or cascade's texture in `slot` up to date with
 /// `pd` (re-made when `stale` or its height changed).
 fn menu_texture(creator: &'static TextureCreator<WindowContext>, slot: &mut Option<(Texture<'static>, i32)>,
-                pd: Option<&super::Pulldown>, stale: bool) {
+                chrome: &super::ChromeCache, pd: Option<&super::Pulldown>, stale: bool, dp: f64) {
     match pd {
         None => *slot = None,
         Some(pd) if stale || slot.as_ref().is_none_or(|(_, h)| *h != pd.h) => {
-            *slot = xrgb_texture(creator, pd.w as u32, pd.h as u32)
+            // At a scale, painted in host pixels (ADR-0159 step 4).
+            let host = (dp != 1.0).then(|| super::paint_pulldown_at_scale(chrome, pd, dp));
+            let (pixels, w, h) = match &host {
+                Some((px, hw)) => (&px[..], *hw, px.len() / (*hw).max(1)),
+                None => (&pd.pixels[..], pd.w as usize, pd.h as usize),
+            };
+            *slot = xrgb_texture(creator, w.max(1) as u32, h.max(1) as u32)
                 .map_err(|e| warn!("[GUI] no pull-down texture: {e}"))
                 .ok()
                 .and_then(|mut t| {
-                    upload(&mut t, (0, 0), &pd.pixels, pd.w as usize,
-                           Rect::at(0, 0, pd.w, pd.h))
+                    upload(&mut t, (0, 0), pixels, w, Rect::at(0, 0, w as i32, h as i32))
                         .map_err(|e| warn!("[GUI] pull-down upload failed: {e}"))
                         .ok()?;
                     Some((t, pd.h))
@@ -858,7 +929,8 @@ impl LayeredCompositor {
         let creator: &'static TextureCreator<WindowContext> =
             Box::leak(Box::new(canvas.texture_creator()));
         LayeredCompositor { canvas, creator, layers: HashMap::new(), draw_list: Vec::new(),
-                            scratch: Vec::new(), overlay: None, width: w, height: h }
+                            scratch: Vec::new(), overlay: None, width: w, height: h,
+                            dp: f64::from(scale::active_dp()) }
     }
 
     /// Bring `f`'s textures up to date; returns whether the frame can be
@@ -889,6 +961,22 @@ impl LayeredCompositor {
             for rect in changed {
                 let (dst, src) = partial_upload(p, rect, (w, h));
                 log::trace!("[GUI] frame {:#x}: partial upload {src:?}", p.hwnd);
+                if self.dp != 1.0 {
+                    // The client's cells as drawn at the scale.
+                    if dst.is_empty() { continue; }
+                    let local = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
+                    let hr = grid_rect(dst, self.dp);
+                    let bw = hr.width().max(1) as usize;
+                    self.scratch.clear();
+                    self.scratch.resize(bw * hr.height().max(0) as usize, desktop_bg());
+                    super::draw_placed_frame_at_scale(&mut self.scratch, bw, self.dp, (dst.x0, dst.y0), &local,
+                                                      &mut fb, f.chrome, f.cursor.as_ref(), dst);
+                    if let Err(e) = upload(&mut layer.texture, (hr.x0, hr.y0), &self.scratch, bw,
+                                           Rect::at(0, 0, hr.width(), hr.height())) {
+                        warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
+                    }
+                    continue;
+                }
                 let result = match &f.cursor {
                     // The pels under the cursor go up with it laid over them.
                     Some(c) if !c.surface_rect(fb.height).intersect(&src).is_empty() => {
@@ -909,12 +997,19 @@ impl LayeredCompositor {
             // Render the frame at the origin, without its pull-down (which
             // has its own texture), and upload all of it.
             let local = p.moved_without_pulldown(-p.frame.x0, -p.frame.y0);
+            // The texture's size: pels, or host pixels at a scale.
+            let (tw, th) = (grid(w, self.dp).max(1), grid(h, self.dp).max(1));
             self.scratch.clear();
-            self.scratch.resize(w as usize * h as usize, desktop_bg());
-            draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h));
-            if let Some(c) = &f.cursor {
-                c.apply(&mut self.scratch, w as usize, (local.client.x0, local.client.y0), fb.height,
-                        cursor_clip(&local));
+            self.scratch.resize(tw as usize * th as usize, desktop_bg());
+            if self.dp != 1.0 {
+                super::draw_placed_frame_at_scale(&mut self.scratch, tw as usize, self.dp, (0, 0), &local, &mut fb,
+                                                  f.chrome, f.cursor.as_ref(), Rect::at(0, 0, w, h));
+            } else {
+                draw_placed_frame(&mut self.scratch, w as usize, &local, &fb, f.chrome, Rect::at(0, 0, w, h));
+                if let Some(c) = &f.cursor {
+                    c.apply(&mut self.scratch, w as usize, (local.client.x0, local.client.y0), fb.height,
+                            cursor_clip(&local));
+                }
             }
             let parts: Vec<Rect> = painted_parts(&local, fb.width, fb.height).iter()
                 .map(|r| r.intersect(&Rect::at(0, 0, w, h)))
@@ -925,14 +1020,14 @@ impl LayeredCompositor {
             drop(fb);
             let reuse = self.layers.remove(&p.hwnd).filter(|l| l.size == (w, h));
             let mut texture = match reuse.map(|l| Ok(l.texture))
-                .unwrap_or_else(|| xrgb_texture(self.creator, w as u32, h as u32)) {
+                .unwrap_or_else(|| xrgb_texture(self.creator, tw as u32, th as u32)) {
                 Ok(t) => t,
                 Err(e) => {
-                    warn!("[GUI] no {w}x{h} texture for frame {:#x}: {e}", p.hwnd);
+                    warn!("[GUI] no {tw}x{th} texture for frame {:#x}: {e}", p.hwnd);
                     return false;
                 }
             };
-            if let Err(e) = upload(&mut texture, (0, 0), &self.scratch, w as usize, Rect::at(0, 0, w, h)) {
+            if let Err(e) = upload(&mut texture, (0, 0), &self.scratch, tw as usize, Rect::at(0, 0, tw, th)) {
                 warn!("[GUI] frame {:#x} texture upload failed: {e}", p.hwnd);
             }
             self.layers.insert(p.hwnd, Layer { texture, size: (w, h), generation, fb_size,
@@ -944,12 +1039,12 @@ impl LayeredCompositor {
         let menu = f.chrome.menu.as_ref();
         let pd = menu.and_then(|m| m.pulldown.as_ref());
         let cds: Vec<&super::Pulldown> = menu.map(|m| m.cascade_pd.iter().map(|(_, c)| c).collect()).unwrap_or_default();
-        let creator = self.creator;
+        let (creator, dp) = (self.creator, self.dp);
         let Some(layer) = self.layers.get_mut(&p.hwnd) else { return false };
-        menu_texture(creator, &mut layer.pulldown, pd, stale);
+        menu_texture(creator, &mut layer.pulldown, f.chrome, pd, stale, dp);
         layer.cascades.resize_with(super::menubar::MAX_CASCADE_DEPTH, || None);
         for (k, slot) in layer.cascades.iter_mut().enumerate() {
-            menu_texture(creator, slot, cds.get(k).copied(), stale);
+            menu_texture(creator, slot, f.chrome, cds.get(k).copied(), stale, dp);
         }
         true
     }
@@ -962,7 +1057,8 @@ impl LayeredCompositor {
             let Some(layer) = self.layers.get(&item.hwnd) else { continue };
             for &part in &layer.parts {
                 let dst = part.offset(item.origin.0, item.origin.1);
-                if let Err(e) = self.canvas.copy(&layer.texture, frect(part), frect(dst)) {
+                // The part's cells of a texture in host pixels.
+                if let Err(e) = self.canvas.copy(&layer.texture, frect(grid_rect(part, self.dp)), frect(dst)) {
                     warn!("[GUI] drawing frame {:#x} failed: {e}", item.hwnd);
                 }
             }
@@ -975,7 +1071,7 @@ impl LayeredCompositor {
         }
         if let Some((t, rect, parts, _)) = &self.overlay {
             for part in parts {
-                if let Err(e) = self.canvas.copy(t, frect(*part), frect(part.offset(rect.x0, rect.y0))) {
+                if let Err(e) = self.canvas.copy(t, frect(grid_rect(*part, self.dp)), frect(part.offset(rect.x0, rect.y0))) {
                     warn!("[GUI] drawing a pop-up menu failed: {e}");
                 }
             }
@@ -991,11 +1087,15 @@ impl LayeredCompositor {
         if !full && self.overlay.as_ref().is_some_and(|(_, _, _, g)| *g == o.generation) {
             return;
         }
-        let (w, h) = (o.rect.width(), o.rect.height());
+        // At a scale, its host pixels (ADR-0159 step 4).
+        let (pixels, w, h) = match o.hires {
+            Some(px) if self.dp != 1.0 => (px, grid(o.rect.width(), self.dp), grid(o.rect.height(), self.dp)),
+            _ => (o.pixels, o.rect.width(), o.rect.height()),
+        };
         self.overlay = (w > 0 && h > 0).then(|| xrgb_texture(self.creator, w as u32, h as u32))
             .and_then(|t| t.map_err(|e| warn!("[GUI] no pop-up menu texture: {e}")).ok())
             .and_then(|mut t| {
-                upload(&mut t, (0, 0), o.pixels, w as usize, Rect::at(0, 0, w, h))
+                upload(&mut t, (0, 0), pixels, w as usize, Rect::at(0, 0, w, h))
                     .map_err(|e| warn!("[GUI] pop-up menu upload failed: {e}"))
                     .ok()?;
                 Some((t, o.rect, o.parts.clone(), o.generation))
@@ -1020,6 +1120,7 @@ impl Compositor for LayeredCompositor {
         self.width = w;
         self.height = h;
         present_in_pels(&mut self.canvas, w, h);
+        self.dp = f64::from(scale::active_dp());
     }
 
     /// Re-renders the textures of frames whose content or chrome changed

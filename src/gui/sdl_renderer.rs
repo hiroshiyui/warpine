@@ -839,6 +839,11 @@ impl ChromeCache {
     /// Paint `pd` (the pull-down or one of its cascades) with its top-left
     /// at the origin of `cv`.
     fn paint_pulldown(&self, cv: &mut Canvas, pd: &Pulldown) {
+        self.paint_pulldown_at(cv, pd, (0, 0));
+    }
+
+    /// Paint `pd` with its top-left at `(x, y)` on `cv`.
+    fn paint_pulldown_at(&self, cv: &mut Canvas, pd: &Pulldown, (x, y): (i32, i32)) {
         let Some(m) = &self.menu else { return };
         let mut items = &m.items;
         let mut parent = None;
@@ -848,7 +853,7 @@ impl ChromeCache {
             items = &item.children;
         }
         if let Some(parent) = parent {
-            draw_menu_pulldown(cv, 0, 0, parent, pd.w, pd.hilite, m.face, &self.colors.menu);
+            draw_menu_pulldown(cv, x, y, parent, pd.w, pd.hilite, m.face, &self.colors.menu);
         }
     }
 
@@ -994,32 +999,76 @@ fn draw_placed_frame(buf: &mut [u32], buf_w: usize, p: &FramePlacement,
     }
 }
 
-/// Paint frame `p`'s chrome — title bar, border and menu bar — at the scale
-/// `dp` over `host`, the frame's picture in host pixels (rows `hw` long,
-/// `p` placed at the picture's origin), in place of its enlarged pels
-/// (HiDPI step 4, ADR-0159 addendum). The title and the menu bar are
-/// drawn on buffers of their own, so nothing passes their edges, on the
-/// picture's grid.
-fn paint_chrome_at_scale(host: &mut [u32], hw: usize, dp: f64, p: &FramePlacement, chrome: &ChromeCache) {
-    paint_part(host, hw, dp, p.title, |cv| chrome.paint_title(cv, p.title.x0, p.title.y0));
-    draw_frame_border(&mut Canvas::new(host, hw, dp), &FrameChrome { icon: None, colors: Default::default(),
+/// [`draw_placed_frame`] at the scale `dp` (HiDPI steps 2b and 4, ADR-0159):
+/// draw frame `p` into `host`, a picture in host pixels (rows `hw` long)
+/// whose top-left is pel `origin` of `p`'s coordinates, only inside pel
+/// rectangle `clip`: the client from its surface's copy in host pixels
+/// (its pels enlarged without one), the text cursor's cells enlarged over
+/// it, then the title bar, border, menu bar and open pull-downs painted at
+/// the scale.
+#[allow(clippy::too_many_arguments)]
+fn draw_placed_frame_at_scale(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), p: &FramePlacement,
+                              fb: &mut Surface, chrome: &ChromeCache, cursor: Option<&CursorMark>, clip: Rect) {
+    let clip = clip.intersect(&p.extent());
+    if clip.is_empty() { return; }
+    let c0 = (p.client.x0, p.client.y0);
+    let shown = p.client.intersect(&Rect::at(c0.0, c0.1, fb.width as i32, fb.height as i32)).intersect(&clip);
+    if !shown.is_empty() {
+        let src = shown.offset(-c0.0, -c0.1);
+        let cv = &mut Canvas::at(host, hw, dp, origin);
+        let hs = fb.hires_rect(src);
+        match fb.hires() {
+            Some(h) => cv.host_pixels((shown.x0, shown.y0), &h.buffer, h.width as usize, (hs.x0, hs.y0), shown),
+            None => {
+                let mut pels = Vec::new();
+                compositor::copy_rect(&fb.buffer, fb.width as usize, src, &mut pels);
+                cv.image(shown, &pels, shown);
+            }
+        }
+        // The cursor's cells, enlarged from the pels with it laid over them.
+        if let Some(c) = cursor {
+            let cr = c.surface_rect(fb.height).offset(c0.0, c0.1).intersect(&compositor::cursor_clip(p)).intersect(&shown);
+            if !cr.is_empty() {
+                let mut pels = Vec::new();
+                compositor::copy_rect(&fb.buffer, fb.width as usize, cr.offset(-c0.0, -c0.1), &mut pels);
+                c.apply(&mut pels, cr.width() as usize, (c0.0 - cr.x0, c0.1 - cr.y0), fb.height,
+                        Rect::at(0, 0, cr.width(), cr.height()));
+                cv.image(cr, &pels, cr);
+            }
+        }
+    }
+    paint_part(host, hw, dp, origin, p.title, clip, |cv| chrome.paint_title(cv, p.title.x0, p.title.y0));
+    draw_frame_border(&mut Canvas::at(host, hw, dp, origin), &FrameChrome { icon: None, colors: Default::default(),
         title_face: FontSpec::system_bold(), x: p.frame.x0, top: p.frame.y0, cx: p.frame.width(), cy: p.frame.height(),
         frame_flags: p.frame_flags, title: "", focused: false, state: 0, cjk: CjkRegion::Auto,
-    }, p.frame);
-    paint_part(host, hw, dp, p.menu_bar, |cv| { chrome.paint_menu_bar(cv, p.menu_bar.x0, p.menu_bar.y0); });
+    }, clip.intersect(&p.frame));
+    paint_part(host, hw, dp, origin, p.menu_bar, clip, |cv| { chrome.paint_menu_bar(cv, p.menu_bar.x0, p.menu_bar.y0); });
+    if let Some(m) = &chrome.menu {
+        let pds = m.pulldown.iter().map(|pd| (pd, p.pulldown))
+            .chain(m.cascade_pd.iter().map(|(_, c)| c).zip(p.cascades));
+        for (pd, r) in pds {
+            if !r.is_empty() {
+                paint_part(host, hw, dp, origin, r, clip, |cv| chrome.paint_pulldown_at(cv, pd, (r.x0, r.y0)));
+            }
+        }
+    }
 }
 
 /// Paint pel rectangle `r` of a picture in host pixels at `dp` (`host`,
-/// rows `hw` long) with `paint`, given a canvas of `r`'s cells alone.
-fn paint_part(host: &mut [u32], hw: usize, dp: f64, r: Rect, paint: impl FnOnce(&mut Canvas)) {
+/// rows `hw` long, its top-left at pel `origin`) with `paint`, given a
+/// canvas of `r`'s cells alone, so nothing passes its edges; only inside
+/// pel rectangle `clip`.
+#[allow(clippy::too_many_arguments)]
+fn paint_part(host: &mut [u32], hw: usize, dp: f64, origin: (i32, i32), r: Rect, clip: Rect,
+              paint: impl FnOnce(&mut Canvas)) {
+    let clip = clip.intersect(&r);
     let probe = Canvas::new(&mut [], 1, dp);
     let hr = probe.host_rect(r);
-    let hh = (host.len() / hw.max(1)) as i32;
-    if hr.is_empty() || hr.width() > MAX_CHROME_DIM * 4 || hr.height() > MAX_CHROME_DIM * 4 { return; }
+    if clip.is_empty() || hr.width() > MAX_CHROME_DIM * 4 || hr.height() > MAX_CHROME_DIM * 4 { return; }
     let pw = hr.width() as usize;
     let mut part = vec![0u32; pw * hr.height() as usize];
     paint(&mut Canvas::at(&mut part, pw, dp, (r.x0, r.y0)));
-    blit_clipped(host, hw, &part, pw, hr.x0, hr.y0, hr.width(), hr.height(), Rect::at(0, 0, hw as i32, hh));
+    Canvas::at(host, hw, dp, origin).host_pixels((r.x0, r.y0), &part, pw, (0, 0), clip);
 }
 
 /// Paint `pd` (an open pull-down or cascade of `chrome`) in host pixels

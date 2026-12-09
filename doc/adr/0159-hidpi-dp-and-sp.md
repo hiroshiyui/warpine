@@ -155,3 +155,13 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** text at `px × dp` placed from its top cell; the title's fit and the menu items' places measured in pels, the larger face drawn from the same cells; owner-drawn items enlarged.
 
 **Tests:** `canvas.rs`'s five tests (cells at whole and fractional scales, the clip, a part on the picture's grid, text and icons at the scale); the scaled goldens: `gui_at_scale_two_matches_the_golden` and `gui_at_a_fractional_scale_takes_clicks_in_pels` (their host goldens now count the title's and menus' detail), and `gui_popup_cascades_at_scale_two_match_the_golden` (`pm_popup_cascade_scale2`: the pop-up menu and two cascades at 2×), each looked at in host pixels.
+
+## Addendum (2026-12-09): step 2b part 3 and step 4 for the in-process desktop
+
+- **One frame painter at the scale:** `draw_placed_frame_at_scale` draws a frame into a picture in host pixels, inside a pel clip: the client from its surface's host-pixel copy (its pels enlarged when a surface has none), the text cursor's cells enlarged, then the chrome and the open pull-downs painted at the scale. The desktop server's frame pixmaps (its picture at the frame's origin), the in-process software compositor and the in-process layered compositor all use it.
+- **The in-process software compositor** keeps the desktop in host pixels at a scale (the `HostDesk` the server's CPU compositor had, now part of the software compositor both use): each damaged rectangle's cells are filled and the frames reaching into it drawn at the scale on the desktop's own grid, then presented 1:1 on the logical canvas; its dump samples the cells' centres, and `WARPINE_HOST_DUMP` writes its host pixels.
+- **The in-process layered compositor** keeps its frame, pull-down and pop-up textures in host pixels at a scale and draws each part's cells into its pel rectangle on the logical canvas; a client's changes are drawn at the scale into their cells' block and uploaded there.
+
+**Warpine's own (unverified):** the in-process desktop draws frames on the desktop's grid (the server, on each pixmap's), so at fractional scales a frame's cells may differ by a pixel between the two.
+
+**Tests:** `canvas.rs`'s `images_and_host_pixels_are_clipped_in_pels`; `gui_in_process_desktop_at_scale_two_matches_the_golden` (the software compositor against the pel and host goldens, the layered one against the pel golden), `gui_in_process_desktop_at_a_fractional_scale_matches_the_golden`, `gui_in_process_popup_cascades_at_scale_two_match_the_golden`: the server's goldens hold in-process.

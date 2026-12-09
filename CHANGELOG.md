@@ -23,6 +23,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **HiDPI in the in-process desktop** (ADR-0159 addendum): `WARPINE_DESKTOP=local` now shows windows at the display scale as the desktop server does: client areas from their host-pixel copies and the chrome drawn at the scale, with both of its compositors.
 - **HiDPI step 4** (ADR-0159 addendum): Warpine's chrome — title bars and their buttons, frame borders, menu bars, pull-downs, pop-up and system menus — is drawn at the display scale through the desktop server, with text in its face at the scale, so at 2× and at fractional scales it is as crisp as the client areas. The in-process desktop still enlarges it; icons and pointers come with step 5.
 - **Host-pixel goldens for HiDPI** (ADR-0159 addendum): the scaled golden tests also compare the desktop server's host pixels, counting per tile the differences inside pel cells, so a picture enlarged from pels again no longer passes for one drawn at the scale.
 - **HiDPI step 3** (ADR-0159 addendum): `WARPINE_TEXT_SCALE` now applies: the system font is 16 pels times the text scale, so dialog units and font metrics follow, and the title and menu bars grow with it (20 pels times the scale); a program takes the scales as its desktop link opens, before it draws.

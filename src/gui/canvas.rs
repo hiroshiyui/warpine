@@ -122,6 +122,51 @@ impl<'a> Canvas<'a> {
     }
 }
 
+impl Canvas<'_> {
+    /// `pels` (rows `dst.width()` long) of pel rectangle `dst`, each
+    /// filling its cell, only inside pel rectangle `clip`.
+    pub fn image(&mut self, dst: Rect, pels: &[u32], clip: Rect) {
+        let w = dst.width();
+        if w <= 0 { return; }
+        let hclip = self.host_rect(clip.intersect(&dst)).intersect(&Rect::at(0, 0, self.w as i32, self.h as i32));
+        if hclip.is_empty() { return; }
+        for (i, row) in pels.chunks(w as usize).take(dst.height().max(0) as usize).enumerate() {
+            let y = dst.y0 + i as i32;
+            let (y0, y1) = (self.g(y) - self.origin.1, self.g(y + 1) - self.origin.1);
+            let (y0, y1) = (y0.max(hclip.y0), y1.min(hclip.y1));
+            if y0 >= y1 { continue; }
+            for (j, &p) in row.iter().enumerate() {
+                let x = dst.x0 + j as i32;
+                let (x0, x1) = ((self.g(x) - self.origin.0).max(hclip.x0), (self.g(x + 1) - self.origin.0).min(hclip.x1));
+                if x0 >= x1 { continue; }
+                for hy in y0..y1 {
+                    let at = hy as usize * self.w;
+                    self.buf[at + x0 as usize..at + x1 as usize].fill(p);
+                }
+            }
+        }
+    }
+
+    /// Host pixels `src` (rows `src_w` long) from its pixel `(sx, sy)` on,
+    /// with that pixel at pel `(x, y)`'s corner, as many as both hold, only
+    /// inside pel rectangle `clip`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn host_pixels(&mut self, (x, y): (i32, i32), src: &[u32], src_w: usize, (sx, sy): (i32, i32), clip: Rect) {
+        let src_h = (src.len() / src_w.max(1)) as i32;
+        let (dx, dy) = (self.g(x) - self.origin.0 - sx, self.g(y) - self.origin.1 - sy);
+        // The source's pixels from (sx, sy), where they land, cut to the clip and the buffer.
+        let from = Rect::new(sx.max(0), sy.max(0), src_w as i32, src_h).offset(dx, dy);
+        let r = from.intersect(&self.host_rect(clip)).intersect(&Rect::at(0, 0, self.w as i32, self.h as i32));
+        if r.is_empty() { return; }
+        let n = r.width() as usize;
+        for hy in r.y0..r.y1 {
+            let s = (hy - dy) as usize * src_w + (r.x0 - dx) as usize;
+            let d = hy as usize * self.w + r.x0 as usize;
+            self.buf[d..d + n].copy_from_slice(&src[s..s + n]);
+        }
+    }
+}
+
 /// A font's pixel size at `dp`, at least 1.
 pub fn scaled_px(px: u16, dp: f64) -> u16 {
     if dp == 1.0 { return px; }
@@ -169,6 +214,20 @@ mod tests {
         let mut buf = vec![0u32; 6];
         Canvas::at(&mut buf, 6, 1.5, (1, 0)).fill_rect(3, 0, 4, 1, 7);
         assert_eq!(buf, [0, 0, 0, 7, 0, 0]);
+    }
+
+    /// Pel images fill their cells; host pixels land at their pel's
+    /// corner; both stay inside the clip.
+    #[test]
+    fn images_and_host_pixels_are_clipped_in_pels() {
+        let mut buf = vec![0u32; 8 * 2];
+        Canvas::new(&mut buf, 8, 2.0).image(Rect::at(0, 0, 4, 1), &[1, 2, 3, 4], Rect::at(1, 0, 2, 1));
+        assert_eq!(&buf[..8], &[0, 0, 2, 2, 3, 3, 0, 0]);
+        assert_eq!(&buf[8..], &[0, 0, 2, 2, 3, 3, 0, 0]);
+        let mut buf = vec![0u32; 8];
+        let src = [10, 11, 12, 13, 14, 15];
+        Canvas::new(&mut buf, 8, 2.0).host_pixels((1, 0), &src, 6, (1, 0), Rect::at(0, 0, 3, 1));
+        assert_eq!(buf, [0, 0, 11, 12, 13, 14, 0, 0], "from pel 1 (pixel 2) to the clip's end (pixel 6)");
     }
 
     /// The clip is in pels too.

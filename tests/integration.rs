@@ -5603,9 +5603,11 @@ fn host_signature_from_text(text: &str) -> (usize, usize, Vec<Vec<u16>>) {
 
 /// [`check_gui_golden_with`] for a session at the scale `dp` (in `env`):
 /// the pel golden `<name>.sig`, and the host golden `<name>.host.sig` from
-/// the desktop server's host pixels at the same dump. Both are written by a
-/// `WARPINE_UPDATE_GOLDEN` run.
+/// the CPU compositor's host pixels at the same dump. Both are written by
+/// a `WARPINE_UPDATE_GOLDEN` run through the desktop server (`env` naming
+/// no other desktop or compositor).
 fn check_gui_golden_scaled(name: &str, sample: &str, steps: &str, env: &[(&str, &str)], dp: f64) {
+    let writes = !env.iter().any(|(k, _)| matches!(*k, "WARPINE_DESKTOP" | "WARPINE_COMPOSITOR"));
     if !kvm_available() || !sample_exists(sample) {
         eprintln!("skipping {name}: KVM or {sample} not available");
         return;
@@ -5614,13 +5616,14 @@ fn check_gui_golden_scaled(name: &str, sample: &str, steps: &str, env: &[(&str, 
     let host_dump = dir.path().join("host.ppm");
     let mut env = env.to_vec();
     env.push(("WARPINE_HOST_DUMP", host_dump.to_str().unwrap()));
-    check_gui_golden_with(name, sample, steps, &env, true);
+    check_gui_golden_with(name, sample, steps, &env, writes);
 
     let ppm = std::fs::read(&host_dump).unwrap_or_else(|e| panic!("{name}: no host-pixel dump: {e}"));
     let (w, h, rgb) = parse_ppm(&ppm);
     let sig = host_detail_signature(w, h, &rgb, dp);
     let golden_path = Path::new("tests/golden").join(format!("{name}.host.sig"));
     if std::env::var_os("WARPINE_UPDATE_GOLDEN").is_some() {
+        if !writes { return; }
         std::fs::write(&golden_path, host_signature_to_text(w, h, &sig)).unwrap();
         eprintln!("updated {}", golden_path.display());
         return;
@@ -9213,6 +9216,35 @@ fn gui_at_a_fractional_scale_takes_clicks_in_pels() {
     // click in pels still opens the File pull-down.
     check_gui_golden_scaled("pm_menu_pulldown_scaled", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
         "1500 click 52 62\n3000 dump {dump}\n3100 quit\n", &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25")], 1.5);
+}
+
+/// The in-process desktop at a scale (`WARPINE_DESKTOP=local`, ADR-0159
+/// step 2b part 3 and step 4) composes host pixels as the server does:
+/// the same pictures, in pels and in host pixels, with both of its
+/// compositors (the layered one read back in pels).
+#[test]
+fn gui_in_process_desktop_at_scale_two_matches_the_golden() {
+    let steps = "2500 dump {dump}\n2600 quit\n";
+    check_gui_golden_scaled("pm_font_test_scale2", "samples/pm_font_test/pm_font_test.exe", steps,
+        &[("WARPINE_SCALE", "2"), ("WARPINE_DESKTOP", "local")], 2.0);
+    check_gui_golden_env("pm_font_test_scale2", "samples/pm_font_test/pm_font_test.exe", steps,
+        &[("WARPINE_SCALE", "2"), ("WARPINE_DESKTOP", "local"), ("WARPINE_COMPOSITOR", "layered")]);
+}
+
+#[test]
+fn gui_in_process_desktop_at_a_fractional_scale_matches_the_golden() {
+    check_gui_golden_scaled("pm_menu_pulldown_scaled", "samples/pm_menu_dlg_test/pm_menu_dlg_test.exe",
+        "1500 click 52 62\n3000 dump {dump}\n3100 quit\n",
+        &[("WARPINE_SCALE", "1.5"), ("WARPINE_TEXT_SCALE", "1.25"), ("WARPINE_DESKTOP", "local")], 1.5);
+}
+
+#[test]
+fn gui_in_process_popup_cascades_at_scale_two_match_the_golden() {
+    let steps = "1000 text p\n1200 key down\n1400 key right\n1600 key down\n1800 key down\n2000 key right\n2400 dump {dump}\n2500 quit\n";
+    check_gui_golden_scaled("pm_popup_cascade_scale2", "samples/pm_popupcascade_test/pm_popupcascade_test.exe", steps,
+        &[("WARPINE_SCALE", "2"), ("WARPINE_DESKTOP", "local")], 2.0);
+    check_gui_golden_env("pm_popup_cascade_scale2", "samples/pm_popupcascade_test/pm_popupcascade_test.exe", steps,
+        &[("WARPINE_SCALE", "2"), ("WARPINE_DESKTOP", "local"), ("WARPINE_COMPOSITOR", "layered")]);
 }
 
 /// The pop-up menu and its cascades at 2x: the desktop server's overlay
