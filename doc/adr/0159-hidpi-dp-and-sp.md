@@ -272,3 +272,5 @@ Drawings with another mix than overpaint (XOR rubber bands and tracking rectangl
 **Warpine's own (unverified):** mixes applied to host pixels.
 
 **Tests:** `surface.rs`'s `xor_drawings_at_a_scale_undo_themselves` (an outline, a diagonal, a filled shape and a dotted line drawn twice with XOR at 1.5× and 2× leave the copy as it was; an XOR diagonal steps inside cells).
+
+**Sample goldens (2026-12-09):** `samples/pm_figures_test` draws the addenda's figures through a program: a pie through an area, an arch filled and outlined through paths with an arc, a dashed circle and XOR bands (one drawn twice); `gui_pm_figures_test_checks_areas_paths_and_xor_at_both_scales` checks its pels at 1× and 2×, `gui_pm_figures_test_matches_the_goldens_at_one_and_two` compares its picture (`pm_figures_test`, `pm_figures_test_scale2`), both looked at.

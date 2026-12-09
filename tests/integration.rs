@@ -6833,6 +6833,30 @@ fn gui_pm_shapes_test_at_scale_two_matches_the_golden() {
         "2500 dump {dump}\n2600 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
 }
 
+/// pm_figures_test: a pie filled through an area, an arch filled and
+/// outlined through paths with an arc, a dashed circle and XOR rubber
+/// bands (one drawn twice, leaving nothing), checked with GpiQueryPel at 1×
+/// and at a display scale of 2 (the pels' meaning does not change).
+#[test]
+fn gui_pm_figures_test_checks_areas_paths_and_xor_at_both_scales() {
+    let sample = "samples/pm_figures_test/pm_figures_test.exe";
+    for scale in ["1", "2"] {
+        assert_scripted_checks_pass_env(sample, "pm_figures_test", 8, "5000 quit\n", &[("WARPINE_SCALE", scale)]);
+    }
+}
+
+/// Its picture at 1×, and at 2× in host pixels (ADR-0159 addenda): the
+/// area's and the path's arcs through their exact points, the dashes at
+/// their scaled length, and the XOR bands mixed with the host pixels, the
+/// band drawn twice leaving no trace at either scale.
+#[test]
+fn gui_pm_figures_test_matches_the_goldens_at_one_and_two() {
+    let sample = "samples/pm_figures_test/pm_figures_test.exe";
+    check_gui_golden("pm_figures_test", sample, "2500 dump {dump}\n2600 quit\n");
+    check_gui_golden_scaled("pm_figures_test_scale2", sample, "2500 dump {dump}\n2600 quit\n",
+        &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 /// pm_xform_test: model transforms (GpiTranslate / GpiScale / GpiRotate,
 /// TRANSFORM_ADD), GpiConvert / GpiConvertWithMatrix, the page viewport,
 /// PU_LOENGLISH page units, clip rectangles and viewing limits in world
