@@ -3229,6 +3229,42 @@ fn gdb_listens_on_a_unix_socket() {
     assert!(gone, "the socket's file is still there");
 }
 
+/// A `SIGTERM` ends a program waiting for its debugger's first command:
+/// the process's end wakes the vCPU waiting there (it ignored the end
+/// before, and only SIGKILL ended it). Within the kill grace (5 s) and a
+/// margin.
+#[test]
+fn a_program_waiting_for_its_debugger_ends_on_sigterm() {
+    let sample = "samples/hello/hello.exe";
+    if !can_run(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock = dir.path().join("gdb.sock");
+    let mut child = Command::new(warpine())
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(sample_path(sample))
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    while !sock.exists() {
+        if std::time::Instant::now() > deadline { let _ = child.kill(); panic!("no stub at {}", sock.display()); }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    // The socket is bound before the program loads: give it time to reach
+    // its wait (and its signal handling), as a stub left running would.
+    std::thread::sleep(Duration::from_secs(1));
+    let asked = std::time::Instant::now();
+    let _ = Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+    let ended = (0..200).any(|_| { std::thread::sleep(Duration::from_millis(50)); child.try_wait().ok().flatten().is_some() });
+    let took = asked.elapsed();
+    if !ended { let _ = child.kill(); let _ = child.wait(); }
+    assert!(ended, "still running {took:?} after SIGTERM");
+}
+
 /// A GDB stop request (the interrupt byte, Ctrl-C) stops a program that
 /// spins in guest code without calling Warpine: the stub kicks every vCPU
 /// out of KVM_RUN (ADR-0104 addendum). Spoken in raw RSP, since a batch GDB

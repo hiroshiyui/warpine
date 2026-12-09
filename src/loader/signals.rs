@@ -406,6 +406,9 @@ pub(crate) fn request_exit(shared: &SharedState, rc: u32) {
     shared.sem_mgr.lock_or_recover().wake_all();
     // Threads spinning in guest code stop too.
     shared.threads.table.lock_or_recover().kick_all_but(0);
+    // And one waiting for a debugger's command (`--gdb`): a `SIGTERM` left
+    // a stub waiting for its first client running for good.
+    if let Some(gdb) = shared.gdb_state.as_ref() { gdb.end_waits(); }
 }
 
 /// Tell thread 1 to look at its signals (and wake the waits it may be in).

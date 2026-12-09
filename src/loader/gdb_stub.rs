@@ -232,6 +232,15 @@ impl GdbState {
         c
     }
 
+    /// The process is ending (a `SIGTERM`, its session closed): a vCPU
+    /// waiting for the client's command, before the program's first
+    /// instruction or at a stop, gets [`GdbResumeCmd::Kill`] and ends the
+    /// process (it ignored the end before, as nothing woke it).
+    pub fn end_waits(&self) {
+        self.killed.store(true, Ordering::Release);
+        self.send_resume(GdbResumeCmd::Kill);
+    }
+
     /// Called by the GDB thread — posts a resume command and wakes the vCPU.
     pub fn send_resume(&self, cmd: GdbResumeCmd) {
         *self.resume_cmd.lock().unwrap() = Some(cmd);

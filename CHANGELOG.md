@@ -13,6 +13,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - **`--gdb unix:PATH`** (ADR-0102 addendum, code review 2026-12-08): the GDB stub on a Unix socket of mode 0600 (GDB's `target remote PATH`), which a package's mount namespace does not hold, so a package's process of the same user with network access cannot attach as it can to the TCP port; the client's user from `SO_PEERCRED`, the file removed once it is in.
 - **The icon library at display scales** (ADR-0177): the library's icons (`WrpLoadIcon`, packages' icons) are rendered from their Breeze SVG sources on demand at their size times the session's scale (`resvg`, a cache per process), so they are crisp at 1.5×, 2×, 4× or any scale, at 16 pels as at 32; the system icons' mini forms (containers' mini views, value sets) take their 64-pel renders. The sources pack, `assets/icons/breeze-svg.pack`, is 4.5 MB; at 1× the icons are the PNGs as before. `deny.toml` allows BSD-2-Clause (`arrayref`, under `tiny-skia`). Golden `pm_icon_library_scale2`.
 
+### Fixed
+
+- **A program waiting for its debugger ends when asked to** (ADR-0104): with `--gdb`, the vCPU waiting for the client's first command (or at a stop) was not among the waits a process's end wakes, so a `SIGTERM` or a closed session left it running for good; it now ends within the kill grace.
+
 ### Changed
 
 - **An idle VIO window wakes less** (ADR-0052 addendum): its screen is looked at every 100 ms once it has been quiet for a second (30 ms while it changes or input comes, and always at the cursor's blink), so an idle CMD.EXE window wakes the GUI loop about 20 times a second instead of 33 (1.0% → 0.7–0.8% of a CPU in a debug build).
