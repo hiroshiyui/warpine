@@ -2132,7 +2132,7 @@ fn exceptions_in_16_bit_code_reach_flat_handlers() {
 /// to its end without a crash: LIBCn's start-up calls 16-bit APIs through
 /// its Far16 thunk, which needs code tiles. Run without arguments, each
 /// says how to use it, or ends with 0; `emxexp` given an Open Watcom
-/// object lists its exports. `dllar.exe` runs the REXX script it carries;
+/// object lists its exports and `listomf` dumps its records. `dllar.exe` runs the REXX script it carries;
 /// `ld.exe`'s 24 MB stack object is placed in the allocator (ADR-0094).
 #[test]
 fn ported_libcn_tools_load() {
@@ -2181,6 +2181,12 @@ fn ported_libcn_tools_load() {
         let (stdout, stderr, code, _) = run(&bin.join("emxexp.exe"), &["C:\\NOINIT.OBJ"], &[("NOINIT.OBJ", &obj)]);
         let exports: Vec<&str> = stdout.lines().filter_map(|l| l.trim().strip_prefix('"')?.split('"').next()).collect();
         assert_eq!((exports, code), (vec!["NoInitAdd", "NoInitTwice", "NoInitAnswer"], Some(0)), "{stdout}{stderr}");
+        // listomf dumps its OMF records: the public definitions at their offsets.
+        let (stdout, stderr, code, _) = run(&bin.join("listomf.exe"), &["C:\\NOINIT.OBJ"], &[("NOINIT.OBJ", &obj)]);
+        let publics: Vec<&str> = stdout.lines().filter(|l| l.trim_start().starts_with('#') && l.contains("offset:")).map(str::trim).collect();
+        assert_eq!((publics, code), (vec!["#1: \"NoInitAdd\", offset: 0, type: 0", "#2: \"NoInitTwice\", offset: 0x9, type: 0",
+                                         "#3: \"NoInitAnswer\", offset: 0x10, type: 0"], Some(0)), "{stdout}{stderr}");
+        assert!(stdout.contains("PUBDEF32") && stdout.trim_end().ends_with("MODEND:"), "{stdout}");
     }
 }
 
