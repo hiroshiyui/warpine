@@ -245,3 +245,15 @@ The arcs drawn again at the scale (the addendum before) went through GPI's point
 **Warpine's own (unverified):** the exact points as `f32`, at most `MAX_SHAPE_POINTS` of them.
 
 **Tests:** `pm_shapes.rs`'s `exact_arc_points_round_to_the_pels`; `surface.rs`'s `arcs_with_exact_points_are_smooth_at_the_scale` (the same pels, another host picture, nothing past the cells); `pm_shapes_test_scale2` regenerated and looked at.
+
+## Addendum (2026-12-09): patterns and line styles at the scale
+
+Patterned areas and styled lines were their pels enlarged.
+
+- **In pels at the scale:** the scratch surface that draws shapes and figures again (`figures_at_scale`) knows its scale and its origin in host pixels (`Surface::pel_space`): an area pattern is looked up at the pel each host pixel lies in, and a line style advances one bit every `dp` host steps, so the 8 × 8 patterns and the 16-pel styles keep their pel spacing, each bit `dp` host pixels.
+- **Which:** shapes and figures with any outline style (overpaint or leave-alone) and any fill pattern (overpaint, a background mix of overpaint or leave-alone); a styled `DrawOp::Line` (a dotted focus frame, a dashed line) as `round(dp)` one-pixel lines side by side across its minor axis, so its dashes keep their length.
+- **Still enlarged:** other mixes, which read the pels.
+
+**Warpine's own (unverified):** the pel a host pixel stands for (`floor(host / dp)`), the style's step count divided by dp.
+
+**Tests:** `surface.rs`'s `styled_lines_keep_their_pel_spacing_at_the_scale` (a 4-on, 4-off line in 8-pixel dashes at 2×) and `shapes_and_figures_are_drawn_at_the_scale` (a patterned fill one colour a cell inside the shape); `pm_button_test_scale2` (the dotted focus frame) and `pm_picbutton_test_scale2` (a disabled button's halftone) regenerated and looked at.

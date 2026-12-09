@@ -8,6 +8,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **Patterns and dotted lines at display scales** (ADR-0159 addendum): patterned areas and styled lines (a dotted focus frame, dashed GPI lines, a disabled button's halftone) are drawn again in host pixels at 1.5× or 2×, their patterns keeping their pel spacing, instead of their pels enlarged.
 - **Box-drawing characters as shapes in IBM Plex Mono cells** (ADR-0178 addendum): code page 437's single and double lines, blocks and shades are drawn cell-exact, so frames close at any cell size and scale, their double lines meeting as Unicode's chart draws them.
 - **Smooth arcs at display scales** (ADR-0159 addendum): `GpiFullArc`, `GpiPartialArc` and `GpiPointArc` keep their points before they are rounded to pels, and a surface at 1.5× or 2× draws the arc through those, a smooth curve instead of a polygon through whole pels; at 1× the pels are as before.
 - **VIO text in IBM Plex Mono at fractional scales** (ADR-0178): a VIO window (CMD.EXE) at 1.25×, 1.5× or 1.75× draws its cells in IBM Plex Mono Regular at the host pixels instead of reducing Unifont drawn at the next whole scale, box-drawing and block characters joining across cells, missing characters from Plex's CJK faces or Unifont; the full-screen console fills a display whose size is not a whole multiple of the screen in Plex Mono instead of leaving bars; whole scales keep Unifont's crisp pels. `WARPINE_VIO_FONT=plex|unifont` chooses otherwise.

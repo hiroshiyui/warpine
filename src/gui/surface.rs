@@ -473,6 +473,11 @@ pub struct Surface {
     /// step 2b, addendum 2026-12-09); `None` at dp 1 and for memory
     /// presentation spaces' bitmaps, which stay pels.
     hires: Option<Box<HiRes>>,
+    /// A scratch surface drawing at a display scale (`figures_at_scale`):
+    /// its scale and its origin in the host pixels `(dp, ox, oy)`, so that
+    /// area patterns and line styles keep their pel spacing, each bit
+    /// `dp` host pixels (ADR-0159 addendum); `None` for every other surface.
+    pel_space: Option<(f64, i32, i32)>,
     /// Test builds can record every operation applied, so tests can check
     /// what was drawn as well as the resulting pixels.
     #[cfg(test)]
@@ -567,6 +572,23 @@ pub fn resample_argb_part(src: &[u32], (sw, sh): (usize, usize), (dw, dh): (usiz
     out
 }
 
+/// Whether a line's style mask `style` draws its `n`th step (from 0): one
+/// bit a step, or, on a scratch surface at a display scale (`pel_space`),
+/// one bit every `dp` host steps, as many as the pel it stands for.
+fn style_on(pel_space: Option<(f64, i32, i32)>, style: u16, n: u32) -> bool {
+    let k = match pel_space { Some((dp, _, _)) => (f64::from(n) / dp) as u32, None => n };
+    style & (0x8000 >> (k % 16)) != 0
+}
+
+/// The pel an area pattern is looked up at for PM `(x, y)`: itself, or on
+/// a scratch surface at a display scale the pel its host pixel lies in.
+fn pel_of(pel_space: Option<(f64, i32, i32)>, x: i32, y: i32) -> (i32, i32) {
+    match pel_space {
+        Some((dp, ox, oy)) => ((f64::from(x + ox) / dp).floor() as i32, (f64::from(y + oy) / dp).floor() as i32),
+        None => (x, y),
+    }
+}
+
 /// A font's pixel size at `dp`, at least 1.
 fn scaled_px(px: u16, dp: f64) -> u16 {
     (f64::from(px) * dp).round().clamp(1.0, f64::from(u16::MAX)) as u16
@@ -604,6 +626,7 @@ impl Surface {
         Surface {
             buffer: vec![SURFACE_BLANK; n], width, height, generation: 0, changed: Damage::new(width as i32, height as i32),
             hires: None,
+            pel_space: None,
             #[cfg(test)]
             record: None,
         }
@@ -816,9 +839,11 @@ impl Surface {
         })
     }
 
-    /// `op`, a [`DrawOp::Shape`] or [`DrawOp::Figures`] with a solid
-    /// outline and a solid fill (overpaint), drawn again into the copy at
-    /// the scale (HiDPI, ADR-0159 addendum): its points mapped into their
+    /// `op`, a [`DrawOp::Shape`], [`DrawOp::Figures`] (or [`DrawOp::Fine`])
+    /// with an overpaint or leave-alone outline and an overpaint fill, or a
+    /// patterned [`DrawOp::Line`], drawn again into the copy at the scale
+    /// (HiDPI, ADR-0159 addenda; patterns and line styles in pels, each bit
+    /// `dp` host pixels, `pel_space`): its points mapped into their
     /// cells (cell centres where the inside is by pel centres, the cells'
     /// corners where it is by the top-left rule), its outline and boundary
     /// `round(width · dp)` wide. Drawn in a scratch surface of the touched
@@ -840,7 +865,14 @@ impl Surface {
             DrawOp::Fine { shape, points } => (shape.as_ref(), Some(points)),
             other => (other, None),
         };
+        // A patterned line: an open path of its two ends with a styled stroke.
+        let line_ends;
         let Parts { figures, rule, centres, boundary, fill, stroke } = match op {
+            DrawOp::Line { x1, y1, x2, y2, color, mix, style } if *style != SOLID_LINE => {
+                line_ends = [(*x1, *y1), (*x2, *y2)];
+                Parts { figures: vec![(line_ends.as_slice(), false)], rule: None, centres: true, boundary: 0, fill: None,
+                        stroke: Some(Stroke { color: *color, mix: *mix, style: *style, width: 1 }) }
+            }
             DrawOp::Shape { points, closed, fill, stroke } => Parts {
                 figures: vec![(points.as_slice(), *closed)], rule: closed.then_some(FillRule::Alternate), centres: true,
                 boundary: Self::shape_boundary(*fill, *stroke), fill: *fill, stroke: *stroke,
@@ -851,9 +883,13 @@ impl Surface {
             },
             _ => return false,
         };
-        let solid_fill = fill.is_none_or(|f| f.pattern.rows == [0xFF; 8] && f.mix == Mix::Overpaint);
-        let solid_stroke = stroke.is_none_or(|s| s.style == SOLID_LINE && matches!(s.mix, Mix::Overpaint | Mix::LeaveAlone));
-        if !solid_fill || !solid_stroke || clip.is_empty() { return false; }
+        // Overpaint (and leave-alone) only: other mixes read the pels, which
+        // the copy does not hold at the scale. Patterns and line styles keep
+        // their pel spacing (`pel_space` below).
+        let plain = |m: Mix| matches!(m, Mix::Overpaint | Mix::LeaveAlone);
+        let fill_ok = fill.is_none_or(|f| f.mix == Mix::Overpaint && f.back_mix.is_none_or(plain));
+        let stroke_ok = stroke.is_none_or(|s| plain(s.mix));
+        if !fill_ok || !stroke_ok || clip.is_empty() { return false; }
         let wide = |w: u32| (f64::from(w.max(1)) * h.dp).round() as u32;
         let stroke = stroke.map(|s| Stroke { width: wide(s.width), ..s });
         let boundary = if boundary == 0 { 0 } else { wide(boundary) };
@@ -886,12 +922,27 @@ impl Surface {
         }
         let (cw, ch, hw) = (clip.width() as usize, clip.height() as usize, h.surface.width as usize);
         let mut scratch = Surface::new(cw as u32, ch as u32);
+        scratch.pel_space = Some((h.dp, ox, oy));
         for r in 0..ch {
             let at = (clip.y0 as usize + r) * hw + clip.x0 as usize;
             scratch.buffer[r * cw..(r + 1) * cw].copy_from_slice(&h.surface.buffer[at..at + cw]);
         }
         let edges = if centres { region::Edges::Centres } else { region::Edges::TopLeft };
-        scratch.figures(&Self::figure_slices(&mapped), rule, edges, boundary, fill, stroke);
+        match (op, mapped.as_slice()) {
+            // A styled line: `round(dp)` one-pixel lines side by side across
+            // its minor axis, so its dashes keep their length (a square brush
+            // lengthened each by a pixel).
+            (DrawOp::Line { color, mix, style, .. }, [(ends, _)]) if ends.len() == 2 => {
+                let ((x1, y1), (x2, y2)) = (ends[0], ends[1]);
+                let across_y = (x2 - x1).abs() >= (y2 - y1).abs();
+                for k in 0..h.thickness() {
+                    let (dx, dy) = if across_y { (0, k) } else { (k, 0) };
+                    scratch.apply(&DrawOp::Line { x1: x1 + dx, y1: y1 + dy, x2: x2 + dx, y2: y2 + dy,
+                                                  color: *color, mix: *mix, style: *style });
+                }
+            }
+            _ => scratch.figures(&Self::figure_slices(&mapped), rule, edges, boundary, fill, stroke),
+        }
         for r in 0..ch {
             let at = (clip.y0 as usize + r) * hw + clip.x0 as usize;
             h.surface.buffer[at..at + cw].copy_from_slice(&scratch.buffer[r * cw..(r + 1) * cw]);
@@ -1270,7 +1321,7 @@ impl Surface {
                 let (mut x, mut y, mut err) = (x1, y1, dx - dy);
                 let mut n = 0u32;
                 loop {
-                    if style & (0x8000 >> (n % 16)) != 0 {
+                    if style_on(self.pel_space, style, n) {
                         self.mix_pel(x, y, color, mix);
                     }
                     n += 1;
@@ -1431,6 +1482,7 @@ impl Surface {
         let mut passes: Vec<(u8, i32, u16)> = Vec::new();
         if let Some(s) = stroke { passes.push((OUTLINE, s.width.clamp(1, MAX_STROKE_WIDTH) as i32, s.style)); }
         if fill.is_some() && boundary > 0 { passes.push((INSIDE, boundary as i32, SOLID_LINE)); }
+        let pel_space = self.pel_space;
         for (value, width, style) in passes {
             let (lo, hi) = (-(width - 1) / 2, width / 2);
             let margin = width;
@@ -1440,7 +1492,7 @@ impl Surface {
                 for seg in region::outline_segments(pts, *closed) {
                     let start = n;
                     region::walk_segment(seg, bounds, |x, y| {
-                        if style & (0x8000 >> (n % 16)) != 0 {
+                        if style_on(pel_space, style, n) {
                             for oy in lo..=hi { for ox in lo..=hi { mark(x + ox, y + oy, value); } }
                         }
                         n = n.wrapping_add(1);
@@ -1465,7 +1517,8 @@ impl Surface {
                 (OUTLINE, Some(s), _) => *d = s.mix.apply(s.color, *d),
                 (_, _, Some(f)) => {
                     let y = height - 1 - sy;
-                    if f.pattern.bit(x, y) {
+                    let (px, py) = pel_of(self.pel_space, x, y);
+                    if f.pattern.bit(px, py) {
                         *d = f.mix.apply(f.pattern.fg, *d);
                     } else if let Some(bm) = f.back_mix {
                         *d = bm.apply(f.pattern.bg, *d);
@@ -1857,15 +1910,43 @@ mod tests {
                            want, "pel {px},{py}");
             } }
         } }
-        // A patterned fill: its pels enlarged, each cell one colour.
+        // A patterned fill is drawn at the scale too, its pattern in pels
+        // (ADR-0159 addendum): inside the shape each cell is one colour,
+        // the pattern's, while the edge steps inside cells.
         let mut p = Surface::new(16, 16);
         p.set_dp(2.0);
         let checker = Some(AreaFill { pattern: Pattern { rows: [0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55, 0xAA, 0x55], fg: 0xFF0000, bg: 0, origin: (0, 0) },
                                       mix: Mix::Overpaint, back_mix: None });
-        p.draw(DrawOp::Shape { points: tri, closed: true, fill: checker, stroke: None });
+        p.draw(DrawOp::Shape { points: tri.clone(), closed: true, fill: checker, stroke: None });
+        let pel = |x: i32, y: i32| p.pel(x, y);
+        let pels: Vec<Option<u32>> = (0..16).flat_map(|y| (0..16).map(move |x| (x, y))).map(|(x, y)| pel(x, y)).collect();
         let h = p.hires().expect("a copy");
-        let at = |x: i32, y: i32| h.buffer[(h.height as i32 - 1 - y) as usize * h.width as usize + x as usize];
-        assert!((0..16).all(|py| (0..16).all(|px| (0..2).all(|d| at(2 * px + d, 2 * py) == at(2 * px, 2 * py + d)))));
+        let at = |x: i32, y: i32| h.buffer[(h.height as i32 - 1 - y) as usize * h.width as usize + x as usize] & RGB_MASK;
+        // Well inside the triangle (pels 3..8 up and across): each cell its pel's colour.
+        for py in 3..6 { for px in 3..8 {
+            let want = pels[(py * 16 + px) as usize].unwrap();
+            assert!((0..2).all(|dy| (0..2).all(|dx| at(2 * px + dx, 2 * py + dy) == want)), "pel {px},{py}");
+        } }
+        assert!(pels.contains(&Some(0xFF0000)) && pels.contains(&Some(SURFACE_BLANK & RGB_MASK)), "a checker");
+    }
+
+    /// A styled line at a scale keeps its pattern in pels: a 4-on, 4-off
+    /// line's dashes are 8 host pixels long at 2× (ADR-0159 addendum).
+    #[test]
+    fn styled_lines_keep_their_pel_spacing_at_the_scale() {
+        let mut s = Surface::new(40, 8);
+        s.set_dp(2.0);
+        s.draw(DrawOp::Line { x1: 0, y1: 4, x2: 39, y2: 4, color: 0xFF0000, mix: Mix::Overpaint, style: 0xF0F0 });
+        let h = s.hires().expect("a copy");
+        let row: Vec<bool> = (0..80).map(|x| h.buffer[(h.height as usize - 1 - 8) * h.width as usize + x] & RGB_MASK == 0xFF0000).collect();
+        // Runs of drawn and blank host pixels.
+        let mut runs = Vec::new();
+        let mut start = 0;
+        for x in 1..=row.len() {
+            if x == row.len() || row[x] != row[start] { runs.push((row[start], x - start)); start = x; }
+        }
+        assert!(runs.len() >= 8, "dashes: {runs:?}");
+        assert!(runs[..runs.len() - 1].iter().all(|&(_, n)| n == 8), "dashes 8 host pixels long: {runs:?}");
     }
 
     /// An arc with its exact points (`DrawOp::Fine`) draws its pels as
