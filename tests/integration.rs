@@ -3198,7 +3198,7 @@ fn gdb_listens_on_a_unix_socket() {
     let dir = tempfile::tempdir().expect("tempdir");
     let sock = dir.path().join("gdb.sock");
     let mut child = Command::new(warpine())
-        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(sample)
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(sample_path(sample))
         .env("WARPINE_HEADLESS", "1")
         .env("XDG_DATA_HOME", dir.path())
         .env("XDG_STATE_HOME", dir.path())
