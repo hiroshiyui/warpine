@@ -309,7 +309,7 @@ exit 0
 - **The language core (R1):**
   - **Numbers:** decimal arithmetic rounded to `NUMERIC DIGITS` (9 by default);
   - **Instructions:** all of REXX's (`IF`, `DO`, `SELECT`, `CALL`, `PROCEDURE EXPOSE`, `SIGNAL`, `INTERPRET`, `PARSE` with full templates, `PUSH` / `QUEUE` / `PULL`, `ADDRESS`, `NUMERIC`, `TRACE`);
-  - **Built-in functions:** the string, word, conversion, number and information functions; DATE and TIME use the session clock; `VALUE(name, new, 'OS2ENVIRONMENT')` reads and sets the shell's variables.
+  - **Built-in functions:** the string, word, conversion, number and information functions; DATE and TIME use the session clock; `VALUE(name, new, 'OS2ENVIRONMENT')` reads and sets the shell's variables; `DIRECTORY([new])` gives the current directory with its drive (`C:\DIR`), after changing to `new` when it exists (a drive letter in it changes the current drive; unverified: a missing one leaves the current directory, and the name comes back as Warpine writes it).
 - **Commands.** A clause that is not REXX is a command for `ADDRESS CMD`, this shell. `RC` takes its return code. While ECHO is on, the shell echoes it with the prompt, hence `'@ECHO OFF'`.
 - **Routines.** A function or routine not found as a label or built-in is looked for as another REXX `.CMD` file (current directory, then `PATH`).
 - **The return code.** The script's `EXIT` value, if a whole number, is its return code.

@@ -111,6 +111,8 @@ impl Host for ShellHost<'_> {
     fn file_delete(&mut self, name: &[u8]) -> u32 { self.files().file_delete(name) }
     fn dir_make(&mut self, name: &[u8]) -> u32 { self.files().dir_make(name) }
     fn dir_remove(&mut self, name: &[u8]) -> u32 { self.files().dir_remove(name) }
+    fn current_dir(&mut self) -> Option<Vec<u8>> { Some(self.files().current_dir()) }
+    fn set_current_dir(&mut self, name: &[u8]) -> u32 { self.files().set_current_dir(name) }
     fn drives(&mut self) -> Vec<u8> { self.files().drives() }
 
     fn cursor_pos(&mut self, to: Option<(u16, u16)>) -> Option<(u16, u16)> { Some(self.files().cursor_pos(to)) }
@@ -278,6 +280,21 @@ say word(SysDriveMap(), 1) SysBootDrive()
         assert_eq!(out, "0 1 C:\\SUB\\A.TXT\r\n1 C:\\SUB\r\n1 C:\\SUB\\B.LOG\r\n5 12 A----\r\n0 1 1 alpha beta\r\n\
                          3 C:\\SUB\\A.TXT\r\n12 SUB\\T 1\r\n0 2 0 0\r\nC: C:\r\n");
         assert!(!dir.path().join("SUB").exists());
+    }
+
+    /// DIRECTORY() (IBM's REXX reference): the current directory with its
+    /// drive; given one that exists it changes to it first; given one that
+    /// does not, it stays (bitwiseworks' dllar.exe calls it at its start).
+    #[test]
+    fn directory_reads_and_changes_the_current_directory() {
+        let (out, _dir) = run_script("/* */
+call SysMkDir 'SUB'
+say directory()
+say directory('SUB')
+say directory('NOSUCH')
+say directory('C:\\')
+");
+        assert_eq!(out, "C:\\\r\nC:\\SUB\r\nC:\\SUB\r\nC:\\\r\n");
     }
 
     #[test]

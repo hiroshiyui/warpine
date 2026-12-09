@@ -229,6 +229,11 @@ pub trait Host {
     fn file_delete(&mut self, _name: &[u8]) -> u32 { ERROR_FILE_NOT_FOUND }
     fn dir_make(&mut self, _name: &[u8]) -> u32 { ERROR_PATH_NOT_FOUND }
     fn dir_remove(&mut self, _name: &[u8]) -> u32 { ERROR_PATH_NOT_FOUND }
+    /// The current directory with its drive (`C:\DIR`), for DIRECTORY().
+    fn current_dir(&mut self) -> Option<Vec<u8>> { None }
+    /// Make `name` the current directory, and its drive, when it has one,
+    /// the current drive: 0 or an OS/2 error code.
+    fn set_current_dir(&mut self, _name: &[u8]) -> u32 { ERROR_PATH_NOT_FOUND }
     /// The drive letters in use, in order.
     fn drives(&mut self) -> Vec<u8> { Vec::new() }
 

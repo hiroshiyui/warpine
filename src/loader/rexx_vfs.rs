@@ -35,6 +35,32 @@ impl VfsFiles<'_> {
     /// A name from the script (its codepage) as an OS/2 path.
     fn os2(&self, name: &[u8]) -> String { cp_decode(name, self.codepage) }
 
+    /// The current directory with its drive: `C:\DIR`, or `C:\` at a
+    /// drive's root (DIRECTORY()).
+    pub fn current_dir(&self) -> Vec<u8> {
+        let dm = self.shared.drive_mgr.lock_or_recover();
+        let drive = dm.current_disk();
+        cp_encode(&format!("{}:\\{}", (b'A' + drive) as char, dm.current_dir_os2(drive)), self.codepage)
+    }
+
+    /// Make `name` the current directory, and its drive, when it names
+    /// one, the current drive (a bare `D:` only the drive): 0 or an OS/2
+    /// error code; nothing changes on an error.
+    pub fn set_current_dir(&self, name: &[u8]) -> u32 {
+        let path = self.os2(name);
+        let bytes = path.as_bytes();
+        let drive = (bytes.len() >= 2 && bytes[1] == b':' && bytes[0].is_ascii_alphabetic())
+            .then(|| bytes[0].to_ascii_uppercase() - b'A' + 1);
+        let mut dm = self.shared.drive_mgr.lock_or_recover();
+        if (path.len() > 2 || drive.is_none()) && let Err(e) = dm.set_current_dir(&path) {
+            return e.0;
+        }
+        match drive.map(|d| dm.set_current_disk(d)) {
+            Some(Err(e)) => e.0,
+            _ => 0,
+        }
+    }
+
     pub fn full_name(&self, name: &[u8]) -> Option<Vec<u8>> {
         let (drive, rel) = self.shared.drive_mgr.lock_or_recover().resolve_path(&self.os2(name)).ok()?;
         let rel = super::vfs::normalize_rel_path(&rel)?;

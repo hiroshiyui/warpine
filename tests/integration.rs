@@ -2123,7 +2123,7 @@ fn text_checks_pass_env(sample: &str, prefix: &str, min: usize, env: &[(&str, &s
 /// to its end without a crash: LIBCn's start-up calls 16-bit APIs through
 /// its Far16 thunk, which needs code tiles. Run without arguments, each
 /// says how to use it, or ends with 0; `emxexp` given an Open Watcom
-/// object lists its exports.
+/// object lists its exports. `dllar.exe` runs the REXX script it carries.
 #[test]
 fn ported_libcn_tools_load() {
     let bin = Path::new(env!("CARGO_MANIFEST_DIR")).join("vendor/ported/bin");
@@ -2168,12 +2168,8 @@ fn ported_libcn_tools_load() {
             assert!(!known.contains(refused), "{name}: {refused}\n{stderr}");
         }
         assert!(!crashed, "{name} crashed\n{stderr}");
-        // dllar.exe runs the REXX script it carries, as far as REXX's
-        // DIRECTORY(), which Warpine lacks (doc/TODOs.md).
-        if name == "dllar.exe" {
-            assert!(stderr.contains("REX0043"), "dllar.exe runs DIRECTORY() now: drop this case\n{stderr}");
-            continue;
-        }
+        // dllar.exe runs the REXX script it carries (DIRECTORY() first).
+        assert!(!stderr.contains("REX00"), "{name}: a REXX error\n{stderr}");
         assert!(!(stdout.trim().is_empty() && stderr.trim().is_empty()) || code == Some(0), "{name}: neither output nor success\n{stderr}");
     }
     let obj = std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("samples/dll_noinit/noinit.obj"));

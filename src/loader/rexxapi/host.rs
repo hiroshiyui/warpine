@@ -400,6 +400,8 @@ impl Host for ApiHost {
     fn file_delete(&mut self, name: &[u8]) -> u32 { self.files().file_delete(name) }
     fn dir_make(&mut self, name: &[u8]) -> u32 { self.files().dir_make(name) }
     fn dir_remove(&mut self, name: &[u8]) -> u32 { self.files().dir_remove(name) }
+    fn current_dir(&mut self) -> Option<Vec<u8>> { Some(self.files().current_dir()) }
+    fn set_current_dir(&mut self, name: &[u8]) -> u32 { self.files().set_current_dir(name) }
     fn drives(&mut self) -> Vec<u8> { self.files().drives() }
 
     fn cursor_pos(&mut self, to: Option<(u16, u16)>) -> Option<(u16, u16)> { Some(self.files().cursor_pos(to)) }

@@ -42,7 +42,7 @@ pub fn call(interp: &mut Interp, name: &[u8], args: Args, prog: &Rc<Program>) ->
         b"CHARIN" => stream::charin, b"CHAROUT" => stream::charout, b"CHARS" => stream::chars,
         b"COMPARE" => compare, b"CONDITION" => condition, b"COPIES" => copies, b"D2C" => d2c, b"D2X" => d2x,
         b"DATATYPE" => datatype,
-        b"DATE" => date, b"DELSTR" => delstr, b"DELWORD" => delword, b"DIGITS" => digits,
+        b"DATE" => date, b"DELSTR" => delstr, b"DELWORD" => delword, b"DIGITS" => digits, b"DIRECTORY" => directory,
         b"ERRORTEXT" => errortext, b"FORM" => form, b"FORMAT" => format, b"FUZZ" => fuzz, b"INSERT" => insert,
         b"LASTPOS" => lastpos, b"LEFT" => left, b"LENGTH" => length, b"LINEIN" => stream::linein,
         b"LINEOUT" => stream::lineout, b"LINES" => stream::lines, b"MAX" | b"MIN" => maxmin,
@@ -792,6 +792,18 @@ fn condition(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
             }
         }
     })
+}
+
+/// DIRECTORY([newdirectory]) (IBM's *OS/2 Procedures Language 2/REXX*):
+/// the current directory with its drive (`C:\DIR`), after changing to
+/// `newdirectory` when it is given and exists; a drive letter in it makes
+/// that drive the current one. A directory that does not exist leaves
+/// the current one (unverified: what OS/2 returns then, and the name's
+/// case, are the host's).
+fn directory(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
+    count(n, a, 0, 1)?;
+    if let Some(dir) = opt(a, 0) { i.host.set_current_dir(dir); }
+    Ok(i.host.current_dir().unwrap_or_default())
 }
 
 fn value(i: &mut Interp, n: &[u8], a: Args, _: &Rc<Program>) -> R<Vec<u8>> {
