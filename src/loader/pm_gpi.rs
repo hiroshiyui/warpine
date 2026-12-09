@@ -148,6 +148,15 @@ const FM_OFF_NOMINALPOINTSIZE: u32 = 138; // SHORT
 /// zero (no atoms, no PANOSE classification).
 const FM_SIZE:               u32 = 228;
 
+/// `shape` with its exact points (an arc's) when there are some
+/// ([`DrawOp::Fine`]).
+fn with_exact(shape: DrawOp, exact: Option<Vec<(f32, f32)>>) -> DrawOp {
+    match exact {
+        Some(points) => DrawOp::Fine { shape: Box::new(shape), points },
+        None => shape,
+    }
+}
+
 impl super::Loader {
     pub(crate) fn handle_pmgpi_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> ApiResult {
         let regs = vcpu.get_regs().unwrap();
@@ -722,7 +731,9 @@ impl super::Loader {
                 if let Some(r) = self.figure_part(vcpu_id, hps, super::pm_area::Part::Closed(points.clone())) {
                     return ApiResult::Normal(r);
                 }
-                self.draw_area(&t, points, control);
+                let m = (!t.xform.identity).then_some(&t.xform.m);
+                let exact = pm_shapes::full_arc_exact(m, t.pos, t.arc_params, mult);
+                self.draw_area_exact(&t, points, control, Some(exact));
                 ApiResult::Normal(GPI_OK)
             }
             612 => {
@@ -752,7 +763,11 @@ impl super::Loader {
                 }
                 let mut points = vec![t.dev(t.pos)];
                 points.extend(arc);
-                self.draw_path(&t, points);
+                let m = (!t.xform.identity).then_some(&t.xform.m);
+                let from = t.dev(t.pos);
+                let mut exact = vec![(from.0 as f32, from.1 as f32)];
+                exact.extend(pm_shapes::partial_arc_exact(m, center, t.arc_params, mult, start, sweep));
+                self.draw_path_exact(&t, points, Some(exact));
                 self.set_current_pos(hps, end);
                 ApiResult::Normal(GPI_OK)
             }
@@ -773,7 +788,12 @@ impl super::Loader {
                     if r == GPI_OK { self.set_current_pos(hps, p2); }
                     return ApiResult::Normal(r);
                 }
-                self.draw_path(&t, path);
+                let exact = if t.xform.identity {
+                    pm_shapes::point_arc_exact(None, t.pos, p1, p2, t.arc_params)
+                } else {
+                    pm_shapes::point_arc_exact(Some(&t.xform.m), t.dev(t.pos), t.dev(p1), t.dev(p2), t.arc_params)
+                };
+                self.draw_path_exact(&t, path, Some(exact));
                 self.set_current_pos(hps, p2);
                 ApiResult::Normal(GPI_OK)
             }
@@ -997,8 +1017,15 @@ impl super::Loader {
 
     /// Draw an open path (arcs) with the current line attributes.
     pub(super) fn draw_path(&self, t: &PsTarget, points: Vec<(i32, i32)>) {
+        self.draw_path_exact(t, points, None);
+    }
+
+    /// [`Self::draw_path`] with the path's points before they were rounded
+    /// to pels (an arc's), for a surface at a display scale (ADR-0159
+    /// addendum).
+    fn draw_path_exact(&self, t: &PsTarget, points: Vec<(i32, i32)>, exact: Option<Vec<(f32, f32)>>) {
         if let Some(stroke) = t.stroke() {
-            self.draw_ps(t, DrawOp::Shape { points, closed: false, fill: None, stroke: Some(stroke) });
+            self.draw_ps(t, with_exact(DrawOp::Shape { points, closed: false, fill: None, stroke: Some(stroke) }, exact));
         }
     }
 
@@ -1006,10 +1033,16 @@ impl super::Loader {
     /// `DRO_OUTLINE` or `DRO_OUTLINEFILL`; the inside takes the area
     /// pattern, the outline the line attributes.
     fn draw_area(&self, t: &PsTarget, points: Vec<(i32, i32)>, control: u32) {
+        self.draw_area_exact(t, points, control, None);
+    }
+
+    /// [`Self::draw_area`] with the area's exact points (see
+    /// [`Self::draw_path_exact`]).
+    fn draw_area_exact(&self, t: &PsTarget, points: Vec<(i32, i32)>, control: u32, exact: Option<Vec<(f32, f32)>>) {
         let fill = (control == DRO_FILL || control == DRO_OUTLINEFILL).then(|| t.fill());
         let stroke = if control == DRO_OUTLINE || control == DRO_OUTLINEFILL { t.stroke() } else { None };
         if fill.is_some() || stroke.is_some() {
-            self.draw_ps(t, DrawOp::Shape { points, closed: true, fill, stroke });
+            self.draw_ps(t, with_exact(DrawOp::Shape { points, closed: true, fill, stroke }, exact));
         }
     }
 

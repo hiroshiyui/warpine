@@ -245,6 +245,12 @@ pub enum DrawOp {
     /// there is no stroke) by the fill. Used for arcs, patterned areas and
     /// wide lines; a closed rectangle covers the same pels as [`DrawOp::Box`].
     Shape { points: Vec<(i32, i32)>, closed: bool, fill: Option<AreaFill>, stroke: Option<Stroke> },
+    /// `shape` (a [`DrawOp::Shape`], drawn as it is in pels) with its
+    /// points before they were rounded to pels (an arc's, in PM
+    /// coordinates): a surface at a display scale draws the shape again
+    /// through these, a smooth curve rather than the pels' polygon (ADR-0159
+    /// addendum). At most [`MAX_SHAPE_POINTS`] of them are used.
+    Fine { shape: Box<DrawOp>, points: Vec<(f32, f32)> },
     /// Several figures drawn as one area (GPI areas, paths, polygons):
     /// each a list of points, outlined back to its start when its flag is
     /// set. The inside of all of them together (each closed for the
@@ -419,6 +425,11 @@ impl DrawOp {
             DrawOp::Shape { points, fill, .. } => {
                 points.iter_mut().for_each(mv);
                 mv_fill(fill);
+            }
+            DrawOp::Fine { shape, points } => {
+                shape.translate(dx, dy);
+                let (fx, fy) = (dx as f32, dy as f32);
+                points.iter_mut().for_each(|p| { p.0 += fx; p.1 += fy; });
             }
             DrawOp::Figures { figures, fill, .. } => {
                 for (points, _) in figures.iter_mut() { points.iter_mut().for_each(mv); }
@@ -824,6 +835,11 @@ impl Surface {
             fill: Option<AreaFill>,
             stroke: Option<Stroke>,
         }
+        // An arc's exact points, used in place of its pels (ADR-0159 addendum).
+        let (op, exact) = match op {
+            DrawOp::Fine { shape, points } => (shape.as_ref(), Some(points)),
+            other => (other, None),
+        };
         let Parts { figures, rule, centres, boundary, fill, stroke } = match op {
             DrawOp::Shape { points, closed, fill, stroke } => Parts {
                 figures: vec![(points.as_slice(), *closed)], rule: closed.then_some(FillRule::Alternate), centres: true,
@@ -859,9 +875,15 @@ impl Surface {
         } else {
             (h.g(x), h.g(y.saturating_add(1)) - 1)
         };
-        let mapped: Vec<(Vec<(i32, i32)>, bool)> = figures.iter()
+        let mut mapped: Vec<(Vec<(i32, i32)>, bool)> = figures.iter()
             .map(|(pts, closed)| (pts.iter().map(|&p| { let (x, y) = map(p); (x - ox, y - oy) }).collect(), *closed))
             .collect();
+        // The exact points: the cell centre of a point between pels, as of
+        // one on a pel (`centre` above, without rounding the pel first).
+        if let (Some(exact), [(only, _)]) = (exact, mapped.as_mut_slice()) && centres {
+            let at = |v: f32| ((f64::from(v) + 0.5) * h.dp - 0.5).floor().clamp(-1e7, 1e7) as i32;
+            *only = exact.iter().take(MAX_SHAPE_POINTS).map(|&(x, y)| (at(x) - ox, at(y) - oy)).collect();
+        }
         let (cw, ch, hw) = (clip.width() as usize, clip.height() as usize, h.surface.width as usize);
         let mut scratch = Surface::new(cw as u32, ch as u32);
         for r in 0..ch {
@@ -904,6 +926,9 @@ impl Surface {
     /// pel `op` can change.
     fn op_bounds(&self, op: &DrawOp) -> Rect {
         match *op {
+            // The shape in pels; its exact points lie within half a pel of
+            // them, inside the brush's reach the shape's bounds include.
+            DrawOp::Fine { ref shape, .. } => self.op_bounds(shape),
             DrawOp::Box { x1, y1, x2, y2, .. } => {
                 let (x1, y1, x2, y2) = (self.clamp(x1), self.clamp(y1), self.clamp(x2), self.clamp(y2));
                 Rect::new(x1.min(x2), self.row(y1.max(y2)), x1.max(x2) + 1, self.row(y1.min(y2)) + 1)
@@ -1214,6 +1239,7 @@ impl Surface {
 
     fn apply(&mut self, op: &DrawOp) {
         match *op {
+            DrawOp::Fine { ref shape, .. } => self.apply(shape),
             DrawOp::Box { x1, y1, x2, y2, color, fill, mix } => {
                 let (x1, y1, x2, y2) = (self.clamp(x1), self.clamp(y1), self.clamp(x2), self.clamp(y2));
                 let (left, right) = (x1.min(x2), x1.max(x2));
@@ -1840,6 +1866,37 @@ mod tests {
         let h = p.hires().expect("a copy");
         let at = |x: i32, y: i32| h.buffer[(h.height as i32 - 1 - y) as usize * h.width as usize + x as usize];
         assert!((0..16).all(|py| (0..16).all(|px| (0..2).all(|d| at(2 * px + d, 2 * py) == at(2 * px, 2 * py + d)))));
+    }
+
+    /// An arc with its exact points (`DrawOp::Fine`) draws its pels as
+    /// the plain shape does, and at a scale a different, smoother curve
+    /// through the exact points, inside the shape's cells (ADR-0159
+    /// addendum).
+    #[test]
+    fn arcs_with_exact_points_are_smooth_at_the_scale() {
+        let stroke = Some(Stroke { color: 0xFF0000, mix: Mix::Overpaint, style: SOLID_LINE, width: 1 });
+        let exact: Vec<(f32, f32)> = (0..64).map(|i| {
+            let t = std::f32::consts::TAU * i as f32 / 64.0;
+            (20.0 + 15.3 * t.cos(), 20.0 + 15.3 * t.sin())
+        }).collect();
+        let mut pels: Vec<(i32, i32)> = exact.iter().map(|&(x, y)| (x.round() as i32, y.round() as i32)).collect();
+        pels.dedup();
+        let shape = DrawOp::Shape { points: pels, closed: true, fill: None, stroke };
+        let draw = |op: DrawOp| {
+            let mut s = Surface::new(40, 40);
+            s.set_dp(2.0);
+            s.draw(op);
+            let pels: Vec<u32> = s.buffer.clone();
+            let host = s.hires().expect("a copy").buffer.clone();
+            (pels, host)
+        };
+        let (plain_pels, plain_host) = draw(shape.clone());
+        let (fine_pels, fine_host) = draw(DrawOp::Fine { shape: Box::new(shape), points: exact });
+        assert_eq!(plain_pels, fine_pels, "the pels as before");
+        assert_ne!(plain_host, fine_host, "a curve through the exact points at the scale");
+        // Inside the shape's cells: no red host pixel in the outer frame.
+        let red = |i: usize| fine_host[i] & RGB_MASK == 0xFF0000;
+        assert!((0..80).all(|x| !red(x) && !red(79 * 80 + x)), "nothing on the edges");
     }
 
     /// Resampling averages by alpha: a transparent pixel lends no colour.

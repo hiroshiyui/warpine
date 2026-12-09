@@ -233,3 +233,15 @@ The pel golden of a session at a scale samples the cells' centres, so a regressi
 **Warpine's own (unverified):** the cell-centre and corner mappings, centres rounded down, widths `round(width · dp)`.
 
 **Tests:** `surface.rs`'s `shapes_and_figures_are_drawn_at_the_scale` (a slanted edge stepping inside cells, nothing past the shape's cells, a top-left rectangle exactly its cells at 1.5, a patterned fill enlarged); `gui_pm_shapes_test_at_scale_two_matches_the_golden` (`pm_shapes_test_scale2`), looked at in host pixels.
+
+## Addendum (2026-12-09): arcs through their exact points
+
+The arcs drawn again at the scale (the addendum before) went through GPI's points, rounded to whole pels, so a large circle showed its polygon's corners at 2×.
+
+- **`DrawOp::Fine`:** a `DrawOp::Shape` with its points before they were rounded (`f32`, PM coordinates). It is drawn in pels, bounded and moved as its shape; a surface at a scale draws the shape again through the exact points, each mapped to the cell centre of its position (`floor((v + 0.5) · dp − 0.5)`), still in the scratch surface of the touched cells.
+- **Where:** `GpiFullArc`, `GpiPartialArc` (with the line from the current position) and `GpiPointArc` keep their exact points (`pm_shapes::*_exact`, the same points before `pel`; in device pels under a transform).
+- **Not yet:** arcs inside an area or a path, which the figure builder (`pm_area.rs`) keeps as pels (`doc/TODOs.md`).
+
+**Warpine's own (unverified):** the exact points as `f32`, at most `MAX_SHAPE_POINTS` of them.
+
+**Tests:** `pm_shapes.rs`'s `exact_arc_points_round_to_the_pels`; `surface.rs`'s `arcs_with_exact_points_are_smooth_at_the_scale` (the same pels, another host picture, nothing past the cells); `pm_shapes_test_scale2` regenerated and looked at.

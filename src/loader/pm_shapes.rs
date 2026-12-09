@@ -170,13 +170,35 @@ pub fn full_arc_mapped(m: &Affine, c: (i32, i32), params: ArcParams, mult: f64) 
     full_arc_lin(m.apply((c.0 as f64, c.1 as f64)), params.lin().then(m), mult)
 }
 
-fn full_arc_lin((cx, cy): (f64, f64), lin: Lin, mult: f64) -> Vec<(i32, i32)> {
+fn full_arc_lin(c: (f64, f64), lin: Lin, mult: f64) -> Vec<(i32, i32)> {
+    dedup(full_arc_points(c, lin, mult).into_iter().map(pel).collect())
+}
+
+/// [`full_arc`]'s points before they are rounded to pels (in device pels
+/// when `m` is given): drawn at a display scale, they give a smooth curve
+/// rather than the pels' polygon (ADR-0159 addendum).
+pub fn full_arc_exact(m: Option<&Affine>, c: (i32, i32), params: ArcParams, mult: f64) -> Vec<(f32, f32)> {
+    let c = (c.0 as f64, c.1 as f64);
+    let pts = match m {
+        Some(m) => full_arc_points(m.apply(c), params.lin().then(m), mult),
+        None => full_arc_points(c, params.lin(), mult),
+    };
+    exact(pts)
+}
+
+fn full_arc_points((cx, cy): (f64, f64), lin: Lin, mult: f64) -> Vec<(f64, f64)> {
     let n = point_count(lin.reach() * mult, 1.0);
-    dedup((0..n).map(|i| {
+    (0..n).map(|i| {
         let t = std::f64::consts::TAU * i as f64 / n as f64;
         let (x, y) = lin.map((mult * t.cos(), mult * t.sin()));
-        pel((cx + x, cy + y))
-    }).collect())
+        (cx + x, cy + y)
+    }).collect()
+}
+
+/// Points as `f32`, inside the range [`pel`] clamps to.
+fn exact(pts: Vec<(f64, f64)>) -> Vec<(f32, f32)> {
+    let c = |v: f64| v.clamp(-ARC_COORD_LIMIT, ARC_COORD_LIMIT) as f32;
+    pts.into_iter().map(|(x, y)| (c(x), c(y))).collect()
 }
 
 /// The arc of `GpiPartialArc`: from `start` degrees, `sweep` degrees
@@ -192,14 +214,30 @@ pub fn partial_arc_mapped(m: &Affine, c: (i32, i32), params: ArcParams, mult: f6
     partial_arc_lin(m.apply((c.0 as f64, c.1 as f64)), params.lin().then(m), mult, start, sweep)
 }
 
-fn partial_arc_lin((cx, cy): (f64, f64), lin: Lin, mult: f64, start: f64, sweep: f64) -> Vec<(i32, i32)> {
+fn partial_arc_lin(c: (f64, f64), lin: Lin, mult: f64, start: f64, sweep: f64) -> Vec<(i32, i32)> {
+    dedup(partial_arc_points(c, lin, mult, start, sweep).into_iter().map(pel).collect())
+}
+
+/// [`partial_arc`]'s points before they are rounded (see [`full_arc_exact`]).
+pub fn partial_arc_exact(m: Option<&Affine>, c: (i32, i32), params: ArcParams, mult: f64, start: f64, sweep: f64)
+    -> Vec<(f32, f32)>
+{
+    let c = (c.0 as f64, c.1 as f64);
+    let pts = match m {
+        Some(m) => partial_arc_points(m.apply(c), params.lin().then(m), mult, start, sweep),
+        None => partial_arc_points(c, params.lin(), mult, start, sweep),
+    };
+    exact(pts)
+}
+
+fn partial_arc_points((cx, cy): (f64, f64), lin: Lin, mult: f64, start: f64, sweep: f64) -> Vec<(f64, f64)> {
     let sweep = sweep.clamp(0.0, 360.0);
     let n = point_count(lin.reach() * mult, sweep / 360.0);
-    dedup((0..=n).map(|i| {
+    (0..=n).map(|i| {
         let t = (start + sweep * i as f64 / n as f64).to_radians();
         let (x, y) = lin.map((mult * t.cos(), mult * t.sin()));
-        pel((cx + x, cy + y))
-    }).collect())
+        (cx + x, cy + y)
+    }).collect()
 }
 
 /// The arc of `GpiPointArc`: from `p0` through `p1` to `p2`, on an ellipse
@@ -223,8 +261,27 @@ pub fn point_arc_mapped(m: &Affine, p0: (i32, i32), p1: (i32, i32), p2: (i32, i3
 }
 
 fn point_arc_lin(p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), params: Lin) -> Vec<(i32, i32)> {
-    let straight = || dedup(vec![p0, p1, p2]);
+    let mut pts: Vec<(i32, i32)> = point_arc_points(p0, p1, p2, params).into_iter().map(pel).collect();
+    let n = pts.len() - 1;
+    pts[0] = p0;
+    pts[n] = p2;
+    dedup(pts)
+}
+
+/// [`point_arc`]'s points before they are rounded (see [`full_arc_exact`];
+/// `p0`, `p1`, `p2` in device pels when `m` is given).
+pub fn point_arc_exact(m: Option<&Affine>, p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), params: ArcParams)
+    -> Vec<(f32, f32)>
+{
+    let lin = match m { Some(m) => params.lin().then(m), None => params.lin() };
+    exact(point_arc_points(p0, p1, p2, lin))
+}
+
+/// The points of the arc from `p0` through `p1` to `p2` (at least two,
+/// the first and last `p0` and `p2`).
+fn point_arc_points(p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), params: Lin) -> Vec<(f64, f64)> {
     let f = |p: (i32, i32)| (p.0 as f64, p.1 as f64);
+    let straight = || vec![f(p0), f(p1), f(p2)];
     let (Some(a), Some(b), Some(c)) = (params.unmap(f(p0)), params.unmap(f(p1)), params.unmap(f(p2)))
         else { return straight() };
     // Circumcentre of a, b, c.
@@ -242,13 +299,13 @@ fn point_arc_lin(p0: (i32, i32), p1: (i32, i32), p2: (i32, i32), params: Lin) ->
     // Go the way that passes through p1.
     let sweep = if (t1 - t0).rem_euclid(tau) <= ccw { ccw } else { ccw - tau };
     let n = point_count(params.reach() * rho, sweep / tau).max(2);
-    let mut pts: Vec<(i32, i32)> = (0..=n).map(|i| {
+    let mut pts: Vec<(f64, f64)> = (0..=n).map(|i| {
         let t = t0 + sweep * i as f64 / n as f64;
-        pel(params.map((ux + rho * t.cos(), uy + rho * t.sin())))
+        params.map((ux + rho * t.cos(), uy + rho * t.sin()))
     }).collect();
-    pts[0] = p0;
-    pts[n] = p2;
-    dedup(pts)
+    pts[0] = f(p0);
+    pts[n] = f(p2);
+    pts
 }
 
 // ── Curves: fillets and splines ──────────────────────────────────────────────
@@ -410,6 +467,24 @@ mod tests {
         assert_eq!(fixed(FIXED_ONE as u32), 1.0);
         assert_eq!(fixed(0x0002_8000), 2.5);
         assert_eq!(fixed((-FIXED_ONE) as u32), -1.0);
+    }
+
+    /// An arc's exact points round to its pels (ADR-0159 addendum: drawn
+    /// at a scale, the same curve without the rounding).
+    #[test]
+    fn exact_arc_points_round_to_the_pels() {
+        let p = ArcParams { p: 3, q: 2, r: 1, s: 0 };
+        // Each exact point within half a pel (and f32's rounding of a .5)
+        // of a pel of the arc, and each pel of one.
+        let close = |exact: Vec<(f32, f32)>, pels: Vec<(i32, i32)>| {
+            let near = |e: (f32, f32), q: (i32, i32)| (e.0 - q.0 as f32).abs() <= 0.501 && (e.1 - q.1 as f32).abs() <= 0.501;
+            assert!(exact.iter().all(|&e| pels.iter().any(|&q| near(e, q))), "an exact point far from the pels");
+            assert!(pels.iter().all(|&q| exact.iter().any(|&e| near(e, q))), "a pel far from the exact points");
+        };
+        close(full_arc_exact(None, (10, 20), p, 7.5), full_arc((10, 20), p, 7.5));
+        close(partial_arc_exact(None, (10, 20), p, 7.5, 30.0, 200.0), partial_arc((10, 20), p, 7.5, 30.0, 200.0));
+        close(point_arc_exact(None, (0, 0), (10, 10), (20, 0), p), point_arc((0, 0), (10, 10), (20, 0), p));
+        assert!(full_arc_exact(None, (0, 0), p, 7.5).iter().any(|&(x, _)| x.fract().abs() > 0.01), "points between pels");
     }
 
     #[test]
