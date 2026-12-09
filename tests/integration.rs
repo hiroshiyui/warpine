@@ -9341,6 +9341,15 @@ fn gui_icon_library_matches_golden() {
         "1500 dump {dump}\n1700 quit\n");
 }
 
+/// The same at a display scale of 2 (ADR-0164 addendum): each icon drawn
+/// from its 64-pel render, the 16-pel row too, not its pels enlarged;
+/// looked at in host pixels.
+#[test]
+fn gui_icon_library_at_scale_two_matches_the_golden() {
+    check_gui_golden_scaled("pm_icon_library_scale2", "samples/pm_icon_library_test/pm_icon_library_test.exe",
+        "1500 dump {dump}\n1700 quit\n", &[("WARPINE_SCALE", "2")], 2.0);
+}
+
 // ── The desktop server on the GPU (ADR-0161) ─────────────────────────────────
 //
 // `WARPINE_COMPOSITOR=layered` without `WARPINE_DESKTOP=local`: the desktop

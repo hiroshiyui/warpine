@@ -98,9 +98,13 @@ for j in "$SRC"/cursors/[a-z]*[a-z].json; do
 done
 
 # The icon library (ADR-0164): every icon of breeze-icons at the pinned
-# commit, at 16 and 32 pels, in assets/icons/breeze.pack. The archive is
+# commit, at 16 and 32 pels, in assets/icons/breeze.pack, and at 64 in
+# assets/icons/breeze-64.pack. The archive is
 # kept in assets/src as the icons' preferred form (LGPL-3.0-or-later).
 LIBRARY=assets/src/breeze-icons.tar.gz
 [ -f "$LIBRARY" ] || curl -sfL "https://github.com/KDE/breeze-icons/archive/$ICONS.tar.gz" -o "$LIBRARY"
 echo "$(sed -n 's/^library-tarball  //p' assets/src/breeze.sha256)  $LIBRARY" | sha256sum -c --quiet -
 python3 -I assets/src/breeze_library.py "$LIBRARY" assets/icons/breeze.pack
+# The same icons at 64 pels, drawn in their place at a display scale
+# (HiDPI, ADR-0164 addendum).
+python3 -I assets/src/breeze_library.py "$LIBRARY" assets/icons/breeze-64.pack 64

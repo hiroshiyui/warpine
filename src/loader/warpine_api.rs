@@ -165,11 +165,10 @@ impl super::Loader {
     pub(crate) fn wrp_load_icon(&self, tid: u32, psz: u32, cx: u32) -> super::ApiResult {
         use crate::gui::icon_library::{self, MAX_ICON_NAME};
         let name = self.guest_cstr(psz, MAX_ICON_NAME).and_then(|b| String::from_utf8(b).ok());
-        let Some(icon) = name.and_then(|n| icon_library::icon(&n, cx)) else {
+        // With its 64-pel render, drawn in its place at a display scale.
+        let Some(image) = name.and_then(|n| Some(icon_library::pointer_image(&n, icon_library::icon(&n, cx)?))) else {
             return self.pm_fail(tid, PMERR_RESOURCE_NOT_FOUND);
         };
-        let n = icon.size;
-        let image = crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba, hi: None };
         let h = self.shared.pointers.lock_or_recover()
             .create(crate::gui::pointer::PointerShape::Image(std::sync::Arc::new(image)), tid);
         match h {
@@ -234,8 +233,7 @@ impl super::Loader {
         let image = backend.as_ref().and_then(|b| match b.manifest().ok()?.icon? {
             Icon::Library(name) => {
                 let icon = crate::gui::icon_library::icon(&name, cx)?;
-                let n = icon.size;
-                Some(crate::gui::pointer::PointerImage { width: n, height: n, hot_x: n as i32 / 2, hot_y: n as i32 / 2, rgba: icon.rgba, hi: None })
+                Some(crate::gui::icon_library::pointer_image(&name, icon))
             }
             Icon::File(path) => super::pointer_codec::decode_pointer_resource(&b.file(&path, MAX_ICON_FILE)?),
         });

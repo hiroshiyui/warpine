@@ -65,3 +65,16 @@ The SDK's Workplace classes (`libwps`) take their icons from the library:
 - **The Text Editor** shows `accessories-text-editor` in its system-menu button, loaded with `WrpLoadIcon` and set with `WM_SETICON`. It had no toolbar or menu pictures to take from the library; its toolbar (ADR-0148 addendum, 2026-12-09) now takes ten from it, and its File and Edit menus fourteen.
 - **Tests:** `wps_object_test`'s check that a `.ZZZ` file typed `C Code` shows the `.C` icon and that an unknown type leaves a `.TXT` file's (337 checks); the `textedit_help` golden picture, with the icon.
 - **Warpine's own (unverified):** the icon of each predefined type (BASIC, COBOL, assembler and resource files as generic text, metafiles as a generic image), the first predefined type winning, and the editor's icon.
+
+## Addendum (2026-12-09): 64-pel renders for display scales
+
+HiDPI step 5 (ADR-0159) draws the system icons from 64-pel renders at a display scale; the icon library's icons were still their pels enlarged.
+
+- **A second pack**, `assets/icons/breeze-64.pack`: every name of the library at 64 pels, rendered by `breeze_library.py` with a size argument from the same pinned archive (the source Breeze draws nearest at or above 64, else its largest). It has the format of `breeze.pack`, with one image a name that both image numbers of its entry name, so the same reader opens it. It holds 3,247 images in 5.3 MB, embedded next to the 4.2 MB pack.
+- **Every pointer the library makes carries its render** (`icon_library::pointer_image`, `PointerImage::hi`): `WrpLoadIcon` and a package's library icon (`WrpLoadPackageIcon`), at 16 pels too. Wherever a system icon's render is drawn (`WinDrawPointer` without options, icon buttons, containers, value sets, the chrome's icons), theirs is.
+- **The system icons' mini forms** take their 32-pel form's render: they are drawn from the same colour source (ADR-0147 addendum).
+- **24 and 48 pels are not made:** the 64-pel render, reduced smoothly, serves every scale up to 2 for a 32-pel icon and up to 4 for a 16-pel one.
+
+**Warpine's own (unverified):** the one size 64; a second pack rather than a third image in each entry (the 16 / 32 pack and its readers stay as they are).
+
+**Tests:** `icon_library.rs`'s `every_icon_has_a_64_pel_render` (the same names, one image each at 64 pels, covering about what the 32-pel image does); `gui_icon_library_at_scale_two_matches_the_golden` (`pm_icon_library_scale2`: both rows drawn from the renders), looked at in host pixels.

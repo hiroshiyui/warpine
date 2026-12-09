@@ -795,8 +795,10 @@ impl Loader {
                 let found = if mini { crate::gui::assets::mini_icon_argb(sptr).map(|p| (p, crate::gui::assets::MINI_ICON_SIZE as i32)) } else { None };
                 let Some((pels, n)) = found.or_else(|| crate::gui::assets::icon_argb(sptr).map(|p| (p, super::pm_msgbox::MSGBOX_ICON_SIZE))) else { return false };
                 let pel = |sx: i32, sy: i32| pels.get(((n - 1 - sy) * n + sx) as usize).copied().unwrap_or(0);
-                // The 32-pel form's larger render, for a display scale (HiDPI step 5).
-                let hi = if n == super::pm_msgbox::MSGBOX_ICON_SIZE { crate::gui::assets::icon_host_image(sptr) } else { None };
+                // The larger render, for a display scale (HiDPI step 5): the
+                // mini form is the same picture, drawn from a colour source
+                // too (ADR-0147 addendum), so it takes the same one.
+                let hi = crate::gui::assets::icon_host_image(sptr);
                 blit_scaled(p, (x, y, w, h), (n, n), fit || n > w || n > h, pel, hi);
                 true
             }

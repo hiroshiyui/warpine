@@ -3,7 +3,11 @@
 """Warpine's icon library (ADR-0164): every icon of KDE's Breeze Icons,
 rendered at 16 and 32 pels into one indexed pack that Warpine embeds.
 
-    breeze_library.py TARBALL OUT.pack
+    breeze_library.py TARBALL OUT.pack [SIZE]
+
+With SIZE (64 for HiDPI, ADR-0164 addendum), every name has one image at
+that size, which both of its entry's image numbers name; the format is the
+same, so the same reader opens it.
 
 TARBALL is breeze-icons' archive at the pinned commit (assets/src/breeze.sh
 fetches and checks it). For each icon name and each size the source drawn
@@ -95,6 +99,7 @@ def choose(by_size, target):
 
 def main():
     tarball, out = sys.argv[1], sys.argv[2]
+    sizes = (int(sys.argv[3]),) if len(sys.argv) > 3 else SIZES
     with tarfile.open(tarball) as tar, tempfile.TemporaryDirectory() as tmp:
         entries = members(tar)
         names = sources(entries)
@@ -102,7 +107,7 @@ def main():
         table = []
         for name in sorted(names, key=lambda n: n.encode()):
             ids = []
-            for size in SIZES:
+            for size in sizes:
                 key = (choose(names[name], size), size)
                 ids.append(jobs.setdefault(key, len(jobs)))
             table.append((name, ids))
@@ -125,8 +130,8 @@ def main():
     strings = b"".join(n.encode() for n, _ in table)
     blob = bytearray(b"WRPICON1" + struct.pack("<II", len(table), len(pngs)))
     at = header
-    for name, (i16, i32) in table:
-        blob += struct.pack("<IIII", at, len(name.encode()), i16, i32)
+    for name, ids in table:
+        blob += struct.pack("<IIII", at, len(name.encode()), ids[0], ids[-1])
         at += len(name.encode())
     at = header + len(strings)
     for p in pngs:

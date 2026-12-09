@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **The icon library at display scales** (ADR-0164 addendum): every Breeze icon of the library rendered at 64 pels too (`assets/icons/breeze-64.pack`), so `WrpLoadIcon`'s and packages' icons are drawn from it at 1.5× or 2× rather than enlarged, at 16 pels as at 32; the system icons' mini forms (containers' mini views, value sets) as well. Golden `pm_icon_library_scale2`.
+
 ## [0.0.31] - 2026-12-09
 
 ### Fixed
