@@ -3185,6 +3185,50 @@ fn gui_c_pm_from_gcc_and_clang() {
     }
 }
 
+/// `--gdb unix:PATH` (code review 2026-12-08): the stub listens on a Unix
+/// socket of mode 0600, which a package's mount namespace does not hold,
+/// instead of a TCP port any process of the user can reach; a client there
+/// is answered, and the socket's file goes once it is in.
+#[test]
+fn gdb_listens_on_a_unix_socket() {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::PermissionsExt;
+    let sample = "samples/hello/hello.exe";
+    if !can_run(sample) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let sock = dir.path().join("gdb.sock");
+    let mut child = Command::new(warpine())
+        .arg("--gdb").arg(format!("unix:{}", sock.display())).arg(sample)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path())
+        .env("XDG_STATE_HOME", dir.path())
+        .env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    let mut conn = loop {
+        match std::os::unix::net::UnixStream::connect(&sock) {
+            Ok(c) => break c,
+            Err(_) if std::time::Instant::now() < deadline => std::thread::sleep(Duration::from_millis(50)),
+            Err(e) => { let _ = child.kill(); panic!("no stub at {}: {e}", sock.display()); }
+        }
+    };
+    let mode = std::fs::metadata(&sock).map(|m| m.permissions().mode() & 0o777);
+    conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    conn.write_all(b"$?#3f").unwrap();
+    let mut reply = [0u8; 2];
+    let answered = conn.read_exact(&mut reply).is_ok() && reply == *b"+$";
+    let gone = !sock.exists();
+    let _ = conn.write_all(b"+$k#6b");
+    let ended = (0..100).any(|_| { std::thread::sleep(Duration::from_millis(50)); child.try_wait().ok().flatten().is_some() });
+    if !ended { let _ = child.kill(); }
+    assert!(matches!(mode, Ok(0o600) | Err(_)), "the socket's mode: {mode:?}");
+    assert!(answered, "the client was not answered: {reply:?}");
+    assert!(gone, "the socket's file is still there");
+}
+
 /// A GDB stop request (the interrupt byte, Ctrl-C) stops a program that
 /// spins in guest code without calling Warpine: the stub kicks every vCPU
 /// out of KVM_RUN (ADR-0104 addendum). Spoken in raw RSP, since a batch GDB

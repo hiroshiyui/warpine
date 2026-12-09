@@ -22,7 +22,7 @@ Open work only, highest priority first. Finished work is in the [CHANGELOG](../C
   - [ ] Font readers, once Warpine reads guest-supplied fonts (none today).
   - [ ] The `ipf_file` target grows with the INF / HLP reader (ADR-0132).
   - [ ] A libFuzzer target for the whole loader (page loading, DLL dependencies, NE fixups): LX fixup application is fuzzed (`lx_fixup`, `src/loader/lx_fixup.rs`, code review 2026-12-08); the rest still needs Warpine split into a library and a binary (an ADR first). Meanwhile `damaged_modules_load_or_fail_without_a_panic` loads 3000 damaged copies each of a DLL and a program (LX only).
-- [ ] **`--gdb`'s client**: any process of the same user, a package's process with `network = "client"` or `"server"` among them, can attach while the stub listens on 127.0.0.1 (code review 2026-12-08). A random token (a `monitor` command, or a Unix socket the user names) would narrow it to the user who started it; GDB's attach sequence gives no place for one before it reads registers.
+- [ ] **`--gdb`'s TCP port**: a package's process of the same user with `network = "client"` or `"server"` can still reach `--gdb <port>` on 127.0.0.1; `--gdb unix:PATH` (2026-12-09, ADR-0102 addendum) closes that for packages in their namespaces. A confined Warpine cannot look into another process to tell a package's client (Landlock keeps `/proc/<pid>` of processes outside its domain from it), so the port stays as it is; a token is not possible either, as GDB's attach sequence reads registers before any `monitor` command.
 - [ ] **Guest ASLR**, opt-in (`WARPINE_ASLR`): a random start of each process's allocator region, when Warpine hosts network servers (ADR-0125's revisit condition).
 
 ## SOM / Workplace Shell

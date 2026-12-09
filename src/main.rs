@@ -254,7 +254,7 @@ fn main() {
     loader::exit_report::adopt_from_env();
     let args: Vec<String> = env::args().collect();
     if args.len() < 2 {
-        eprintln!("Usage: {} [--gdb <port>] <os2_executable> [arguments...]", args[0]);
+        eprintln!("Usage: {} [--gdb <port>|unix:<path>] <os2_executable> [arguments...]", args[0]);
         eprintln!("       {} --compat         Print API compatibility report", args[0]);
         eprintln!("       {} {LICENSES_SWITCH}       Print the licences of Warpine, its built-in fonts and assets", args[0]);
         eprintln!("       {} {} <path>  Confine as a program would, then try to read <path>", args[0], sandbox::CHECK_SWITCH);
@@ -413,7 +413,7 @@ fn main() {
     // before the program; everything from the program's path on is the
     // guest's (a guest argument "--gdb 4444", passed on by DosExecPgm or
     // CMD.EXE, must not open a debugger port; code review 2026-12-03).
-    let mut gdb_port: Option<u16> = None;
+    let mut gdb_port: Option<loader::gdb_stub::GdbAddress> = None;
     let mut remaining_args: Vec<&str> = Vec::new();
     let mut i = 1;
     while i < args.len() {
@@ -425,8 +425,8 @@ fn main() {
                 eprintln!("--gdb requires a port number");
                 std::process::exit(1);
             }
-            gdb_port = Some(args[i].parse::<u16>().unwrap_or_else(|_| {
-                eprintln!("Invalid GDB port: {}", args[i]);
+            gdb_port = Some(loader::gdb_stub::GdbAddress::parse(&args[i]).unwrap_or_else(|| {
+                eprintln!("Invalid GDB port or socket (a port, or unix:PATH): {}", args[i]);
                 std::process::exit(1);
             }));
         } else {
@@ -436,7 +436,7 @@ fn main() {
     }
 
     if remaining_args.is_empty() {
-        eprintln!("Usage: {} [--gdb <port>] <os2_executable> [arguments...]", args[0]);
+        eprintln!("Usage: {} [--gdb <port>|unix:<path>] <os2_executable> [arguments...]", args[0]);
         std::process::exit(1);
     }
 
@@ -716,7 +716,7 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::
     std::process::exit(code);
 }
 
-fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
+fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str]) {
     // Phase 1: Try to open and parse LX executable
     let lx_file = match lx::LxFile::open(file_path) {
         Ok(lx) => lx,
@@ -805,18 +805,20 @@ fn run_lx(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 
     let loader = loader::Loader::new();
     join_thread_session(&loader);
+    // The debugger's socket before the process confines itself: a Unix
+    // socket's file is made where Landlock would not allow it.
+    let gdb = gdb_port.as_ref().and_then(bind_gdb);
     confine(&loader, Some(sandbox::Program::Exe(std::path::Path::new(file_path))));
     // Set first: the DLLs the program imports are looked for beside it.
     *loader.shared.exe_name.lock_or_recover() = file_path.to_string();
-    let gdb = gdb_port.and_then(bind_gdb);
     run_lx_program(loader, lx_file, loader::lx_loader::ModuleFile::Host(file_path.to_string()), gdb, args);
 }
 
-/// The debugger's socket for `--gdb port`; `None`, with a warning, when it
+/// The debugger's socket for `--gdb`; `None`, with a warning, when it
 /// cannot be bound (the program then runs without a debugger).
-fn bind_gdb(port: u16) -> Option<std::net::TcpListener> {
-    loader::gdb_stub::bind_gdb_port(port)
-        .map_err(|e| eprintln!("warpine: --gdb {port}: cannot listen ({e}); running without a debugger"))
+fn bind_gdb(addr: &loader::gdb_stub::GdbAddress) -> Option<loader::gdb_stub::GdbListener> {
+    loader::gdb_stub::bind_gdb(addr)
+        .map_err(|e| eprintln!("warpine: --gdb {addr:?}: cannot listen ({e}); running without a debugger"))
         .ok()
 }
 
@@ -836,7 +838,7 @@ fn may_signal(pid: &str) -> bool {
     pid.parse::<i32>().ok().filter(|&p| p > 0).is_some_and(|p| unsafe { libc::kill(p, 0) } == 0)
 }
 
-fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
+fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str]) {
     use std::io::Read;
     let fail = |e: String| -> ! {
         eprintln!("warpine: {file_path}: {e}");
@@ -1072,6 +1074,9 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
             }
         }
     }
+    // The debugger's socket before Landlock, which would not let a Unix
+    // socket's file be made, and before the network filter.
+    let gdb = if format == ExeFormat::LX { gdb_port.as_ref().and_then(bind_gdb) } else { None };
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);
     // Its network, narrowed after the debugger's socket is bound (ADR-0165
@@ -1082,7 +1087,6 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
         Network::Client => syscall_filter::Network::Client,
         Network::Server => syscall_filter::Network::Server,
     };
-    let gdb = if format == ExeFormat::LX { gdb_port.and_then(bind_gdb) } else { None };
     sandbox::filter_network(network);
     // A client binds no port of its choosing either (UDP too: the filter
     // refuses `listen` only; code review 2026-12-06).
@@ -1108,7 +1112,7 @@ fn run_package(file_path: &str, gdb_port: Option<u16>, args: &[&str]) {
 /// Run a loaded 32-bit program, `module` being its file: as a PM program
 /// on the desktop, a VIO program in its window, or headless.
 fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: loader::lx_loader::ModuleFile,
-                  gdb: Option<std::net::TcpListener>, args: &[&str]) {
+                  gdb: Option<loader::gdb_stub::GdbListener>, args: &[&str]) {
     set_host_args(&loader, args);
 
     // Attach GDB stub if --gdb was requested.

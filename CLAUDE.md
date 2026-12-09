@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 3300 unit tests (3135 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat) + 371 integration tests
+cargo test                                 # 3302 unit tests (3137 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat) + 372 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change
@@ -45,7 +45,7 @@ WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden
   - Ported software (ADR-0175 addendum): `./vendor/setup_ported.sh` fetches bitwiseworks' LIBCn / LIBCx / GCC runtime packages (pinned, SHA-256) into `vendor/ported/bin`; `ported_libcn_tools_load` runs LIBCn's tools from there (skips without them; CI's watcom entry fetches them).
   - Pinned compilers: `./vendor/setup_compilers.sh` (Podman, Debian base by digest, dated snapshot), then `CC_CMD=vendor/pinned/gcc OUT_TAG=gcc-pinned samples/build_sdk.sh gcc`; the container sees only the repository.
 - **C++** (ADR-0103): `$(OS2_CXX) $(OS2_CXXFLAGS)`, linked with `$(OS2_LIBCXX)` before `$(OS2_LIBC)`: exceptions, RTTI, `new` / `delete`, `__cxa_atexit` (`samples/cxx_test`). Exceptions pass between a program and its DLLs (shared per-thread runtime block `WARPINE.7`–`10`, `os2/warpine.h`, ADR-0107) but must not cross a call into Warpine. An OS/2 exception handler may `throw` (unwinding from `XCPT_RET_TRAP` into the trapping frames, ADR-0110; all SDK code has `-fasynchronous-unwind-tables`). `longjmp` unwinds the OS/2 handlers registered since `setjmp`.
-- **Debugging** (ADR-0102, 0104): `-g` objects make `lx-link` write `<output>.dbg`; `warpine --gdb 1234 prog.exe`, then `gdb -ex 'symbol-file prog.dbg' -ex 'target remote :1234'` (`samples/c_gdb_test`); DLL companions follow, also after `DosLoadModule`.
+- **Debugging** (ADR-0102, 0104): `-g` objects make `lx-link` write `<output>.dbg`; `warpine --gdb 1234 prog.exe` (or `--gdb unix:PATH`, a socket of mode 0600 that packages' namespaces do not hold, GDB's `target remote PATH`), then `gdb -ex 'symbol-file prog.dbg' -ex 'target remote :1234'` (`samples/c_gdb_test`); DLL companions follow, also after `DosLoadModule`.
 - **Generators** (each has a test that fails when stale):
   - `cargo run --bin gen_api -- check | validate-doc | check-headers`: `targets/os2api.def` is the single source of ordinals; `check-headers` holds the SDK to it (ADR-0096);
   - `cargo run --bin gen_arch -- check | render` (ADR-0021): a new, renamed or removed module needs `doc/architecture/layers.toml` and a render;

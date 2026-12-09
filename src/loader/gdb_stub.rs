@@ -25,12 +25,18 @@
 // takes a client only of this process's user, as the kernel's TCP table
 // shows the peer's socket (`peer_uid`) — what a Unix socket of mode 0600
 // would allow, without changing `--gdb <port>`. Other connections are
-// closed and the stub waits on. Registers the client writes change only
+// closed and the stub waits on. A package's process of the same user, with
+// `network = "client"` or `"server"`, can reach 127.0.0.1 too, and a
+// confined Warpine cannot look into another process to tell (Landlock keeps
+// it from them): `--gdb unix:PATH` listens on a Unix socket instead, mode
+// 0600, whose path a package's mount namespace does not hold (ADR-0169;
+// code review 2026-12-08), its peer's user from `SO_PEERCRED`. Registers the client writes change only
 // EFLAGS's user bits (`USER_EFLAGS`), and Warpine's protected memory
 // (`guest_mem::protected`) is neither read nor written for it.
 
 use std::collections::HashMap;
 use std::net::{TcpListener, TcpStream};
+use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -534,21 +540,21 @@ impl SwBreakpoint for WarpineTarget {
 /// the `Running` state and calls `wait_for_stop_reason`.  We poll the vCPU
 /// stop condvar with a short timeout, checking the TCP connection for incoming
 /// bytes (e.g. Ctrl-C) between each poll.
-pub struct GdbBlockingEventLoop;
+pub struct GdbBlockingEventLoop<C>(std::marker::PhantomData<C>);
 
-impl BlockingEventLoop for GdbBlockingEventLoop {
+impl<C: ConnectionExt> BlockingEventLoop for GdbBlockingEventLoop<C> {
     type Target     = WarpineTarget;
-    type Connection = TcpStream;
+    type Connection = C;
     type StopReason = SingleThreadStopReason<u32>;
 
     fn wait_for_stop_reason(
         target: &mut WarpineTarget,
-        conn:   &mut TcpStream,
+        conn:   &mut C,
     ) -> Result<
         Event<SingleThreadStopReason<u32>>,
         WaitForStopReasonError<
             <WarpineTarget as Target>::Error,
-            <TcpStream as gdbstub::conn::Connection>::Error,
+            <C as gdbstub::conn::Connection>::Error,
         >,
     > {
         loop {
@@ -620,6 +626,69 @@ fn request_stop(gdb: &GdbState, shared: &super::SharedState) {
 
 // ── TCP listener ──────────────────────────────────────────────────────────────
 
+/// Where `--gdb` listens: a TCP port on 127.0.0.1, or (`unix:PATH`) a Unix
+/// socket at a host path, which GDB reaches as `target remote PATH` (a
+/// local socket, GDB's manual, "Connecting to a Remote Target").
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GdbAddress {
+    Port(u16),
+    Unix(PathBuf),
+}
+
+impl GdbAddress {
+    /// `--gdb`'s argument: a port number, or `unix:` and a path.
+    pub fn parse(arg: &str) -> Option<GdbAddress> {
+        match arg.strip_prefix("unix:") {
+            Some(path) if !path.is_empty() => Some(GdbAddress::Unix(PathBuf::from(path))),
+            Some(_) => None,
+            None => arg.parse().ok().map(GdbAddress::Port),
+        }
+    }
+}
+
+/// The debugger's socket, listening.
+#[derive(Debug)]
+pub enum GdbListener {
+    Tcp(TcpListener),
+    Unix(UnixListener, PathBuf),
+}
+
+/// Listen at `addr`: bound before the process confines itself, so a Unix
+/// socket's file can be made, and before a package's network filter.
+pub fn bind_gdb(addr: &GdbAddress) -> std::io::Result<GdbListener> {
+    match addr {
+        GdbAddress::Port(port) => bind_gdb_port(*port).map(GdbListener::Tcp),
+        GdbAddress::Unix(path) => bind_gdb_unix(path).map(|l| GdbListener::Unix(l, path.clone())),
+    }
+}
+
+/// A Unix socket at `path`, its file of mode 0600 (connecting needs write
+/// permission on it). A file already there is left alone: an error.
+pub fn bind_gdb_unix(path: &Path) -> std::io::Result<UnixListener> {
+    use std::os::unix::fs::PermissionsExt;
+    let listener = UnixListener::bind(path)?;
+    if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
+        let _ = std::fs::remove_file(path);
+        return Err(e);
+    }
+    info!("GDB: listening on {} — waiting for client", path.display());
+    Ok(listener)
+}
+
+/// The user of the process at the other end of a Unix socket.
+fn unix_peer_uid(stream: &UnixStream) -> Option<u32> {
+    use std::os::fd::AsRawFd;
+    let mut cred = libc::ucred { pid: 0, uid: 0, gid: 0 };
+    let mut len = std::mem::size_of::<libc::ucred>() as libc::socklen_t;
+    // SAFETY: `cred` and `len` are valid for writes of the sizes given,
+    // and the descriptor is the stream's own, open while it lives.
+    let rc = unsafe {
+        libc::getsockopt(stream.as_raw_fd(), libc::SOL_SOCKET, libc::SO_PEERCRED,
+                         (&mut cred as *mut libc::ucred).cast(), &mut len)
+    };
+    (rc == 0 && len as usize == std::mem::size_of::<libc::ucred>()).then_some(cred.uid)
+}
+
 /// The debugger's socket, listening on `127.0.0.1:<port>`: bound before a
 /// package's network filter, which refuses new sockets or `listen` (ADR-0165
 /// addendum), so the filter holds while debugging too.
@@ -656,7 +725,7 @@ pub fn peer_uid(stream: &TcpStream) -> Option<u32> {
 ///
 /// The vCPU must already be paused (waiting on `GdbState::resume_cond`) when
 /// this is called, so the first GDB `c` command starts a clean execution.
-pub fn launch_gdb_stub(shared: Arc<super::SharedState>, listener: TcpListener) {
+pub fn launch_gdb_stub(shared: Arc<super::SharedState>, listener: GdbListener) {
     std::thread::spawn(move || {
         let gdb_state = match shared.gdb_state.as_ref() {
             Some(g) => g.clone(),
@@ -665,30 +734,52 @@ pub fn launch_gdb_stub(shared: Arc<super::SharedState>, listener: TcpListener) {
 
         // SAFETY: getuid has no preconditions.
         let uid = unsafe { libc::getuid() };
-        let (stream, peer) = loop {
-            match listener.accept() {
-                Ok((stream, peer)) if peer_uid(&stream) == Some(uid) => break (stream, peer),
-                Ok((_, peer)) => warn!("GDB: refused a client from {peer}: not of this user"),
-                Err(e) => { warn!("GDB: accept error: {}", e); return; }
+        match listener {
+            GdbListener::Tcp(listener) => {
+                let (stream, peer) = loop {
+                    match listener.accept() {
+                        Ok((stream, peer)) if peer_uid(&stream) == Some(uid) => break (stream, peer),
+                        Ok((_, peer)) => warn!("GDB: refused a client from {peer}: not of this user"),
+                        Err(e) => { warn!("GDB: accept error: {}", e); return; }
+                    }
+                };
+                info!("GDB: client connected from {}", peer);
+                let _ = stream.set_nodelay(true);
+                serve(gdb_state, shared, stream);
             }
-        };
-        info!("GDB: client connected from {}", peer);
-        let _ = stream.set_nodelay(true);
-
-        let mut target = WarpineTarget::new(gdb_state, shared);
-        target.take_initial_stop(Duration::from_secs(INITIAL_STOP_WAIT_SECS));
-        let gdb = GdbStub::new(stream);
-
-        match gdb.run_blocking::<GdbBlockingEventLoop>(&mut target) {
-            Ok(DisconnectReason::Disconnect) => info!("GDB: client disconnected"),
-            Ok(DisconnectReason::Kill)       => {
-                info!("GDB: session killed");
-                target.gdb_state.send_resume(GdbResumeCmd::Kill);
+            GdbListener::Unix(listener, path) => {
+                let stream = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) if unix_peer_uid(&stream) == Some(uid) => break stream,
+                        Ok(_) => warn!("GDB: refused a client on {}: not of this user", path.display()),
+                        Err(e) => { warn!("GDB: accept error: {}", e); let _ = std::fs::remove_file(&path); return; }
+                    }
+                };
+                // One client a session: the socket's file goes at once.
+                let _ = std::fs::remove_file(&path);
+                info!("GDB: client connected on {}", path.display());
+                serve(gdb_state, shared, stream);
             }
-            Ok(reason) => info!("GDB: session ended ({:?})", reason),
-            Err(e)     => warn!("GDB: session error: {}", e),
         }
     });
+}
+
+/// Run the GDB session on `conn` to its end.
+fn serve<C>(gdb_state: Arc<GdbState>, shared: Arc<super::SharedState>, conn: C)
+where C: ConnectionExt<Error = std::io::Error> + 'static {
+    let mut target = WarpineTarget::new(gdb_state, shared);
+    target.take_initial_stop(Duration::from_secs(INITIAL_STOP_WAIT_SECS));
+    let gdb = GdbStub::new(conn);
+
+    match gdb.run_blocking::<GdbBlockingEventLoop<C>>(&mut target) {
+        Ok(DisconnectReason::Disconnect) => info!("GDB: client disconnected"),
+        Ok(DisconnectReason::Kill)       => {
+            info!("GDB: session killed");
+            target.gdb_state.send_resume(GdbResumeCmd::Kill);
+        }
+        Ok(reason) => info!("GDB: session ended ({:?})", reason),
+        Err(e)     => warn!("GDB: session error: {}", e),
+    }
 }
 
 #[cfg(test)]
@@ -767,6 +858,7 @@ mod tests {
     /// connection is of this user (review finding 17).
     #[test]
     fn a_peer_is_known_by_its_user() {
+        // (and on a Unix socket, `a_unix_socket_listens_for_this_user_alone`)
         let listener = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (server, _) = listener.accept().unwrap();
@@ -774,6 +866,32 @@ mod tests {
         let uid = unsafe { libc::getuid() };
         assert_eq!(peer_uid(&server), Some(uid));
         assert_eq!(peer_uid(&client), Some(uid), "either end");
+    }
+
+    /// `--gdb`'s argument: a port, or `unix:` and a path.
+    #[test]
+    fn gdb_addresses_are_ports_or_unix_sockets() {
+        assert_eq!(GdbAddress::parse("1234"), Some(GdbAddress::Port(1234)));
+        assert_eq!(GdbAddress::parse("unix:/tmp/x.sock"), Some(GdbAddress::Unix(PathBuf::from("/tmp/x.sock"))));
+        for bad in ["unix:", "99999", "", "x"] { assert_eq!(GdbAddress::parse(bad), None, "{bad}"); }
+    }
+
+    /// A Unix socket's file is the user's alone (mode 0600), a file already
+    /// there is not replaced, and its client is known by `SO_PEERCRED`
+    /// (code review 2026-12-08: a package's process could reach the TCP
+    /// port).
+    #[test]
+    fn a_unix_socket_listens_for_this_user_alone() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gdb.sock");
+        let listener = bind_gdb_unix(&path).expect("binds");
+        assert_eq!(std::fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        assert!(bind_gdb_unix(&path).is_err(), "a file already there stays");
+        let _client = UnixStream::connect(&path).unwrap();
+        let (server, _) = listener.accept().unwrap();
+        // SAFETY: getuid has no preconditions.
+        assert_eq!(unix_peer_uid(&server), Some(unsafe { libc::getuid() }));
     }
 
     /// A client changes only EFLAGS's user bits: not IF, IOPL, NT, VM.

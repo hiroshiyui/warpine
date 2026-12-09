@@ -30,7 +30,7 @@ Warpine is an OS/2 compatibility layer for Linux that runs 32-bit OS/2 (LX forma
 ### Usage
 
 ```
-warpine [--gdb <port>] <os2_executable> [arguments...]
+warpine [--gdb <port>|unix:<path>] <os2_executable> [arguments...]
 warpine --compat
 warpine --licenses
 warpine --inf-toc <file.inf|file.hlp>
@@ -42,7 +42,7 @@ warpine --inf-panel <file.inf|file.hlp> <title text or TOC number>
 | Argument | Type | Description |
 |----------|------|-------------|
 | `<os2_executable>` | Path | Path to an OS/2 LX or NE executable |
-| `--gdb <port>` | u16 | Enable GDB Remote Stub on the given TCP port (loopback). Give it before the executable: everything after the executable's path is the program's own arguments. Any local user can connect to the port while it waits; use it on single-user machines |
+| `--gdb <port>` or `--gdb unix:<path>` | u16 or a path | Enable the GDB Remote Stub on the given TCP port (loopback), or on a Unix socket at `<path>` (mode 0600; GDB's `target remote <path>`; its file goes once the client is in, and an existing file there is not replaced). Give it before the executable: everything after the executable's path is the program's own arguments. Only a client of the same user is taken (the TCP table's owner, or `SO_PEERCRED`); on the TCP port a package's process of that user with network access could connect too, so `unix:` is the choice while packages run: their mount namespaces do not hold the path (ADR-0102 addendum) |
 | `--compat` | Flag | Print API compatibility report and exit |
 | `--host-notification SUMMARY [BODY]` | Flag | Show one notification on the host's desktop through its session bus (ADR-0171), confined as the desktop server; prints its id or why not, and exits (0 when shown) |
 | `--inf-toc` | Path | Print an INF / HLP help file's title and table of contents (one panel a line, indented by its heading level, hidden panels marked) and exit; 1 for a file that is not one (ADR-0132) |
@@ -537,6 +537,9 @@ A program built with `-g` by GCC or clang and linked by `lx-link` has a debug co
 ```bash
 warpine --gdb 1234 prog.exe
 gdb -ex 'symbol-file prog.dbg' -ex 'target remote :1234' -ex 'break main' -ex 'continue'
+# or on a Unix socket only this user can reach:
+warpine --gdb unix:$XDG_RUNTIME_DIR/prog.gdb prog.exe
+gdb -ex 'symbol-file prog.dbg' -ex "target remote $XDG_RUNTIME_DIR/prog.gdb" -ex 'break main' -ex 'continue'
 ```
 
 Breakpoints by function or `file:line`, `next` / `step`, arguments and locals, `print` of structures, `finish`, `bt` and globals then work.
