@@ -576,7 +576,7 @@ impl super::Loader {
                     // Builtin: resolve to warpine thunk stub address below.
                     (Some(dll.name.clone()), None)
                 } else if !name.is_empty() {
-                    (None, dll.exports_by_name.get(&name.to_ascii_uppercase()).copied())
+                    (None, dll.export_by_name(&name))
                 } else if ordinal != 0 {
                     (None, dll.exports_by_ordinal.get(&ordinal).copied())
                 } else {

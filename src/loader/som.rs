@@ -2273,7 +2273,7 @@ impl Loader {
         let inits = steps.len() as u32;
         let export = |name: &str| {
             let dlls = self.shared.dll_mgr.lock_or_recover();
-            dlls.find_by_handle(hmod)?.exports_by_name.get(&name.to_ascii_uppercase()).copied()
+            dlls.find_by_handle(hmod)?.export_by_name(name)
         };
         let entry = if let Some(addr) = func.and_then(export) {
             steps.push(CallStep::hook(addr, vec![major, minor, class_ptr], false));

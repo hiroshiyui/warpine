@@ -586,6 +586,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 - **`DOS32TIB`** (DOSCALLS 419, 2026-12-09): its value Warpine's TIB selector 0x1B (OS/2's own differs); `DosQueryProcAddr` for 419 still a call stub.
 - **HiDPI's text scale** (ADR-0159 addendum, 2026-12-09): the title and menu bars 20 pels times sp, other chrome unscaled; the scales taken when a program's desktop link opens.
 - **HiDPI's host-pixel goldens** (ADR-0159 addendum, 2026-12-09): detail counted as differing neighbours inside a pel cell, per 32-pixel tile, with a tolerance of 8.
+- **Export names in another case** (code review 2026-12-09): a DLL's export is found by its name as written, and otherwise by the one name that matches in any case; OS/2's own lookup was not checked.
 - **HiDPI's one-pel lines at fractional scales** (ADR-0159 addendum, 2026-12-09, review fixes): at most their cell's host pixels thick, so they alternate between `floor(dp)` and `round(dp)` pixels.
 - **HiDPI's chrome at the scale** (ADR-0159 addendum, step 4, 2026-12-09): text at its face's size times dp, placed from its top cell; the title's fit and the menu items' places measured in pels; owner-drawn menu items enlarged.
 - **HiDPI in the in-process desktop** (ADR-0159 addendum, 2026-12-09): frames drawn on the desktop's grid, the server's on each pixmap's, a pixel apart at fractional scales.

@@ -148,7 +148,7 @@ impl super::Loader {
         let dll = dlls.find_by_handle(hmod).filter(|d| !d.is_builtin && !d.object_flags.is_empty()).ok_or(ERROR_INVALID_HANDLE)?;
         let addr = match (ordinal, name) {
             (Some(o), _) => dll.exports_by_ordinal.get(&u32::from(o)).copied(),
-            (None, Some(n)) => dll.exports_by_name.get(&n.to_ascii_uppercase()).copied(),
+            (None, Some(n)) => dll.export_by_name(n),
             (None, None) => None,
         }.ok_or(not_found)?;
         let object = dll.object_bases.iter().zip(&dll.object_sizes).position(|(&b, &s)| addr >= b && addr - b < s);

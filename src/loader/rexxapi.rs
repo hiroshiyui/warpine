@@ -634,7 +634,7 @@ impl Loader {
                 let dlls = self.shared.dll_mgr.lock_or_recover();
                 let dll = dlls.find_by_name(module)?;
                 if dll.is_builtin { return None; }
-                dll.exports_by_name.get(&proc_name.to_ascii_uppercase()).copied()
+                dll.export_by_name(proc_name)
             }
         }
     }

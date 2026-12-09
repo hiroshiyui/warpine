@@ -528,7 +528,7 @@ impl super::Loader {
         let mut exports_by_name: HashMap<String, u32> = HashMap::new();
         for (ordinal, name) in lx_file.resident_names.iter().chain(&lx_file.nonresident_names) {
             if let Some(&addr) = exports_by_ordinal.get(ordinal) {
-                exports_by_name.insert(name.to_ascii_uppercase(), addr);
+                exports_by_name.insert(name.clone(), addr);
             }
         }
 
@@ -944,6 +944,40 @@ mod tests {
         assert!(Loader::new_mock().load_placed(&declared, &path.into(), None).is_err(), "not placed by Warpine");
     }
 
+    /// A DLL loaded by `load_dll` (ADR-0134 addendum): its executable
+    /// objects start on a tile and take whole tiles, which are code
+    /// tiles; its data objects' tiles stay data; freed, they are data again.
+    #[test]
+    fn a_loaded_dlls_code_objects_get_whole_code_tiles() {
+        use super::super::constants::{ldt_selector, TILE_SIZE};
+        let path = "samples/dll_noinit/noinit.dll";
+        if !std::path::Path::new(path).exists() { return; }
+        let loader = Loader::new_mock();
+        *loader.shared.exe_name.lock_or_recover() = "samples/dll_noinit/test.exe".to_string();
+        let handle = loader.load_dll("NOINIT", &path.into()).expect("load_dll failed");
+        let is_code = |addr: u32| loader.descriptor(ldt_selector(addr)) >> 40 & 0x18 == 0x18;
+        let (bases, sizes, flags) = {
+            let dlls = loader.shared.dll_mgr.lock_or_recover();
+            let d = dlls.find_by_handle(handle).expect("registered");
+            (d.object_bases.clone(), d.object_sizes.clone(), d.object_flags.clone())
+        };
+        assert!(flags.iter().any(|f| f & super::super::vmem::LX_OBJECT_EXEC != 0), "a code object");
+        // (noinit.dll has its code alone; a data object, where there is one, keeps a data tile.)
+        for ((&base, &size), &f) in bases.iter().zip(&sizes).zip(&flags) {
+            if f & super::super::vmem::LX_OBJECT_EXEC != 0 {
+                assert_eq!(base % TILE_SIZE, 0, "a code object starts on a tile");
+                for tile in (base..base + size.max(1)).step_by(TILE_SIZE as usize) {
+                    assert!(is_code(tile), "code tile at {tile:#x}");
+                }
+            } else {
+                assert!(!is_code(base), "a data object's tile at {base:#x}");
+            }
+        }
+        let code: Vec<u32> = bases.iter().zip(&flags).filter(|(_, f)| *f & super::super::vmem::LX_OBJECT_EXEC != 0).map(|(b, _)| *b).collect();
+        loader.free_module_objects(code.iter().copied());
+        assert!(code.iter().all(|&b| !is_code(b)), "data tiles again once freed");
+    }
+
     /// Load noinit.dll (samples/dll_noinit) with the mock loader; its 3 exports are registered by ordinal and by name.
     #[test]
     fn test_load_dll_exports_by_name_and_ordinal() {
@@ -963,8 +997,9 @@ mod tests {
         assert_eq!(dll.exports_by_ordinal.len(), 3, "expected 3 exported ordinals");
         // Names from both tables: NoInitAdd / NoInitTwice non-resident,
         // NoInitAnswer resident.
-        for name in ["NOINITADD", "NOINITTWICE", "NOINITANSWER"] {
+        for name in ["NoInitAdd", "NoInitTwice", "NoInitAnswer"] {
             assert!(dll.exports_by_name.contains_key(name), "{name} export missing");
+            assert_eq!(dll.export_by_name(&name.to_ascii_uppercase()), dll.export_by_name(name), "{name} in another case");
         }
 
         // All export addresses must be within the mock guest memory range

@@ -423,12 +423,17 @@ mod tests {
             let handle = dm.alloc_handle();
             dm.register(super::super::managers::LoadedDll { object_flags: Vec::new(),
                 name: "LIBCN0".into(), handle, object_bases: vec![], object_sizes: vec![], exports_by_ordinal: HashMap::new(),
-                exports_by_name: HashMap::from([("___READ".to_string(), 0x0203_0040)]), ref_count: 1, initterm_addr: None,
+                exports_by_name: HashMap::from([("___read".to_string(), 0x0203_0040), ("Twin".to_string(), 0x0203_0050),
+                                                ("TWIN".to_string(), 0x0203_0060)]), ref_count: 1, initterm_addr: None,
                 is_builtin: false });
         }
         assert_eq!(l.resolve_import_by_name("LIBCN0", "___read"), 0x0203_0040);
         assert_eq!(l.resolve_import_by_name("libcn0", "___read"), 0x0203_0040);
+        assert_eq!(l.resolve_import_by_name("LIBCN0", "___READ"), 0x0203_0040, "another case: the one match");
         assert_eq!(l.resolve_import_by_name("LIBCN0", "___write"), 0);
+        // Names differing only in case keep their own addresses (code review 2026-12-09).
+        assert_eq!((l.resolve_import_by_name("LIBCN0", "Twin"), l.resolve_import_by_name("LIBCN0", "TWIN")), (0x0203_0050, 0x0203_0060));
+        assert_eq!(l.resolve_import_by_name("LIBCN0", "twin"), 0, "ambiguous in another case");
         assert_eq!(l.resolve_import_by_name("LIBCX0", "___read"), 0);
         assert_eq!(l.resolve_import_by_name("DOSCALLS", "DosSleep"), MAGIC_API_BASE + 229, "built-in modules as before");
     }

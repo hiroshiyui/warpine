@@ -531,7 +531,8 @@ pub struct LoadedDll {
     pub object_flags: Vec<u32>,
     /// ordinal → guest flat address
     pub exports_by_ordinal: HashMap<u32, u32>,
-    /// UPPERCASE name → guest flat address
+    /// name, as the module wrote it → guest flat address
+    /// ([`LoadedDll::export_by_name`] finds one)
     pub exports_by_name: HashMap<String, u32>,
     /// Reference count — starts at 1 on first load; DosFreeModule decrements it;
     /// the DLL is unloaded when it reaches 0.
@@ -542,6 +543,22 @@ pub struct LoadedDll {
     /// True for warpine builtin modules (UCONV, MDM, VIOCALLS, etc.) that have
     /// no real DLL file — DosQueryProcAddr resolves ordinals to thunk stubs.
     pub is_builtin: bool,
+}
+
+impl LoadedDll {
+    /// The address of the export named `name`: the name as written (OS/2's
+    /// export names keep their case, and two may differ only in it), else
+    /// the one export whose name matches in any case, as Warpine took them
+    /// before (unverified: a program asking in another case still finds
+    /// it; code review 2026-12-09).
+    pub fn export_by_name(&self, name: &str) -> Option<u32> {
+        if let Some(&addr) = self.exports_by_name.get(name) { return Some(addr); }
+        let mut any_case = self.exports_by_name.iter().filter(|(n, _)| n.eq_ignore_ascii_case(name));
+        match (any_case.next(), any_case.next()) {
+            (Some((_, &addr)), None) => Some(addr),
+            _ => None,
+        }
+    }
 }
 
 /// Tracks all user DLLs loaded into guest memory.
@@ -689,8 +706,7 @@ impl DllManager {
 
     /// Resolve an import by module name + export name → guest flat address.
     pub fn resolve_name(&self, module: &str, name: &str) -> Option<u32> {
-        let upper = name.to_ascii_uppercase();
-        self.find_by_name(module)?.exports_by_name.get(&upper).copied()
+        self.find_by_name(module)?.export_by_name(name)
     }
 
     /// Increment the reference count of the DLL identified by `handle`.
