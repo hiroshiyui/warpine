@@ -22,6 +22,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **`--gdb unix:PATH` at a path used before** (ADR-0102 addendum, code review 2026-12-10): a sandboxed process could not remove its socket's file outside its own directories, nor did one that ended before a client came, so the next run at that path had no debugger; a socket file nobody listens on is now replaced.
+- **Areas and paths count their arcs' exact points** (code review 2026-12-10): toward a bracket's 8192 points, as their pels do, so many tiny arcs stroked wide cannot make millions of polygon points.
+- **Every keyboard reader wakes for queued keys** (code review 2026-12-10): a key's string or IME text queues several keys, and a second thread waiting for one (`KbdCharIn` and `DosRead` together) slept until its one-second safety wake.
 - **A program waiting for its debugger ends when asked to** (ADR-0104): with `--gdb`, the vCPU waiting for the client's first command (or at a stop) was not among the waits a process's end wakes, so a `SIGTERM` or a closed session left it running for good; it now ends within the kill grace.
 
 ### Changed

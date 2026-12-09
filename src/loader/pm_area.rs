@@ -98,7 +98,10 @@ impl Figures {
     pub fn line_to_exact(&mut self, from: (i32, i32), from_world: (i32, i32), pts: &[(i32, i32)],
                          exact: Option<&[(f32, f32)]>) -> bool {
         let start = usize::from(self.current.is_empty());
-        if !self.room(start + pts.len()) { return false; }
+        // An arc's exact points count too: a stroke makes polygons of
+        // them (code review 2026-12-10).
+        let n = start + exact.map_or(pts.len(), |e| e.len().max(pts.len()));
+        if !self.room(n) { return false; }
         if self.current.is_empty() {
             self.current.push(from);
             self.exact_current.push(as_f32(from));
@@ -111,7 +114,7 @@ impl Figures {
             Some(e) => { self.exact_current.extend_from_slice(e); self.curved = true; }
             None => self.exact_current.extend(pts.iter().copied().map(as_f32)),
         }
-        self.total += start + pts.len();
+        self.total += n;
         true
     }
 
@@ -132,9 +135,10 @@ impl Figures {
     /// [`Self::closed_figure`] with the points before they were rounded (a
     /// full arc's).
     pub fn closed_figure_exact(&mut self, pts: Vec<(i32, i32)>, exact: Option<Vec<(f32, f32)>>) -> bool {
-        if !self.room(pts.len()) { return false; }
+        let n = exact.as_ref().map_or(pts.len(), |e| e.len().max(pts.len()));
+        if !self.room(n) { return false; }
         self.move_to();
-        self.total += pts.len();
+        self.total += n;
         let exact = match exact {
             Some(e) => { self.curved = true; e }
             None => pts.iter().copied().map(as_f32).collect(),
@@ -1133,6 +1137,20 @@ mod tests {
             py > 11.0 && r > 28.0 && r < 32.0 && h.buffer[(y * w + x) as usize] & 0xFF_FFFF != 0xFF0000
         }).count();
         assert_eq!(holes, 0, "the band is whole at 2x");
+    }
+
+    /// An arc's exact points count toward a bracket's points, as its pels
+    /// do: a stroke makes polygons of them (code review 2026-12-10: tiny
+    /// arcs of one pel each brought 16 exact points apiece uncounted).
+    #[test]
+    fn exact_points_count_toward_a_brackets_points() {
+        use crate::gui::surface::MAX_SHAPE_POINTS;
+        let mut f = super::Figures::default();
+        let many = vec![(0.5f32, 0.5f32); MAX_SHAPE_POINTS - 2];
+        assert!(f.line_to_exact((0, 0), (0, 0), &[(1, 1)], Some(&many)));
+        assert!(!f.line_to((1, 1), (1, 1), &[(2, 2), (3, 3), (4, 4)]), "the exact points took the room");
+        assert!(f.line_to((1, 1), (1, 1), &[(2, 2)]));
+        assert!(!f.closed_figure_exact(vec![(5, 5)], Some(vec![(5.0, 5.0); 2])), "a full arc's too");
     }
 
     #[test]

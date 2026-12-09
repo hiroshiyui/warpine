@@ -58,8 +58,9 @@ The stub listens on 127.0.0.1 and takes a client only of Warpine's own user (the
 - **`--gdb unix:PATH`**: the stub listens on a Unix socket at the host path `PATH`, bound before the process confines itself (Landlock would not let it make the file) and before a package's network filter. GDB connects with `target remote PATH` (GDB's manual, "Connecting to a Remote Target": a local Unix-domain socket by its path; GDB 18 tried, `unix::PATH` is not taken).
 - **Who reaches it:** its file has mode 0600 (connecting needs write permission); the client's user is taken from `SO_PEERCRED` and must be Warpine's; a package's process in its mount namespace (ADR-0169) does not see the path at all. Packages run without namespaces (`WARPINE_NAMESPACES=off`, or where they cannot be made) still could, if they can name it.
 - **One client:** the socket's file is removed once the client is in; a file already at `PATH` is left alone and the program runs without a debugger.
+  - **Later (2026-12-10, code review):** confined to its sandbox, the process can remove the file only where its Landlock policy lets it (its runtime and data directories); elsewhere, or when the program ended before a client came, the file stayed, and the next run at that path had no debugger. A socket file nobody listens on (connecting is refused) is now replaced when the stub binds, before the sandbox; a live socket and any other file are still left alone (`stale_socket`).
 - `--gdb <port>` stays as it was.
 
-**Warpine's own (unverified):** the `unix:` prefix, the mode, refusing an existing file, removing it at the first client.
+**Warpine's own (unverified):** the `unix:` prefix, the mode, refusing an existing file but a stale socket, removing it at the first client.
 
-**Tests:** `gdb_stub.rs`'s `gdb_addresses_are_ports_or_unix_sockets` and `a_unix_socket_listens_for_this_user_alone`; `gdb_listens_on_a_unix_socket` (a client answered, the file gone once it is in); a GDB 18 session over the socket read registers by hand.
+**Tests:** `gdb_stub.rs`'s `gdb_addresses_are_ports_or_unix_sockets`, `a_unix_socket_listens_for_this_user_alone` and `a_stale_unix_socket_is_replaced`; `gdb_listens_on_a_unix_socket` (a client answered, the file gone once it is in); a GDB 18 session over the socket read registers by hand.

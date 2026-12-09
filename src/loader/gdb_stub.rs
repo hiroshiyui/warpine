@@ -672,16 +672,34 @@ pub fn bind_gdb(addr: &GdbAddress) -> std::io::Result<GdbListener> {
 }
 
 /// A Unix socket at `path`, its file of mode 0600 (connecting needs write
-/// permission on it). A file already there is left alone: an error.
+/// permission on it). A file already there is left alone (an error),
+/// unless it is a socket nobody listens on: an earlier run's, which could
+/// not remove it once confined to its sandbox, or which ended before a
+/// client came (code review 2026-12-10). That one is replaced; bound before
+/// the process confines itself, the file can still be removed here.
 pub fn bind_gdb_unix(path: &Path) -> std::io::Result<UnixListener> {
     use std::os::unix::fs::PermissionsExt;
-    let listener = UnixListener::bind(path)?;
+    let listener = match UnixListener::bind(path) {
+        Err(e) if e.kind() == std::io::ErrorKind::AddrInUse && stale_socket(path) => {
+            std::fs::remove_file(path)?;
+            UnixListener::bind(path)?
+        }
+        other => other?,
+    };
     if let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o600)) {
         let _ = std::fs::remove_file(path);
         return Err(e);
     }
     info!("GDB: listening on {} — waiting for client", path.display());
     Ok(listener)
+}
+
+/// Whether `path` is a socket file nobody listens on (connecting to it is
+/// refused).
+fn stale_socket(path: &Path) -> bool {
+    use std::os::unix::fs::FileTypeExt;
+    std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_socket())
+        && UnixStream::connect(path).is_err_and(|e| e.kind() == std::io::ErrorKind::ConnectionRefused)
 }
 
 /// The user of the process at the other end of a Unix socket.
@@ -901,6 +919,24 @@ mod tests {
         let (server, _) = listener.accept().unwrap();
         // SAFETY: getuid has no preconditions.
         assert_eq!(unix_peer_uid(&server), Some(unsafe { libc::getuid() }));
+    }
+
+    /// A socket file nobody listens on (a run that could not remove it in
+    /// its sandbox, or ended before a client came) is replaced; a live
+    /// socket and any other file are not.
+    #[test]
+    fn a_stale_unix_socket_is_replaced() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("gdb.sock");
+        drop(UnixListener::bind(&path).unwrap());
+        assert!(path.exists(), "the file outlives its listener");
+        let _listener = bind_gdb_unix(&path).expect("a stale socket is replaced");
+        assert!(UnixStream::connect(&path).is_ok(), "the new one listens");
+        assert!(bind_gdb_unix(&path).is_err(), "a live one stays");
+        let file = dir.path().join("plain");
+        std::fs::write(&file, b"x").unwrap();
+        assert!(bind_gdb_unix(&file).is_err(), "a plain file stays");
+        assert_eq!(std::fs::read(&file).unwrap(), b"x");
     }
 
     /// A client changes only EFLAGS's user bits: not IF, IOPL, NT, VM.

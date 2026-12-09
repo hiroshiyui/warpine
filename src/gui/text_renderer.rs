@@ -1167,7 +1167,9 @@ pub fn kbd_key_down(shared: &SharedState, kc: sdl3::keyboard::Keycode, sc: sdl3:
             None => queue.push_back(KbdKeyInfo { ch, scan, state }),
         }
     }
-    shared.kbd_cond.notify_one();
+    // Every reader: a string may be several keys, for several waiting
+    // threads (code review 2026-12-10).
+    shared.kbd_cond.notify_all();
 }
 
 /// Text from SDL `TextInput` for a VIO program. Single ASCII characters
@@ -1186,7 +1188,7 @@ pub fn kbd_text_input(shared: &SharedState, text: &str) {
             q.push_back(KbdKeyInfo { ch: byte, scan: 0, state: 0 });
         }
     }
-    shared.kbd_cond.notify_one();
+    shared.kbd_cond.notify_all();
 }
 
 /// The printable ASCII character the host's keyboard layout gives scan
