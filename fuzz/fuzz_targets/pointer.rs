@@ -23,6 +23,9 @@ mod constants {
 mod gui {
     pub mod surface {
         pub const MAX_SURFACE_DIM: u32 = 8192;
+        /// The larger render a pointer image may carry (HiDPI), unused here.
+        #[derive(Debug)]
+        pub struct HostImage;
     }
     pub mod pointer {
         #[derive(Debug)]
@@ -32,6 +35,8 @@ mod gui {
             pub hot_x: i32,
             pub hot_y: i32,
             pub rgba: Vec<u8>,
+            #[allow(dead_code)]
+            pub hi: Option<std::sync::Arc<super::surface::HostImage>>,
         }
     }
 }
