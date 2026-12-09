@@ -90,6 +90,8 @@ const MAX_HEADER_REACH: u64 = 1 << 20;
 /// The executable format of a file starting with `head`: the signature at
 /// the MZ header's `e_lfanew`.
 fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
+    // An LX file without an MZ stub (bitwiseworks' LIBCN0.DLL and others).
+    if head.starts_with(b"LX") { return Ok(ExeFormat::LX); }
     if head.len() < 64 || &head[0..2] != b"MZ" {
         return Err("Not a DOS/OS2 executable (missing MZ header)".into());
     }
@@ -1231,6 +1233,7 @@ mod tests {
         assert!(format_of(&exe(b"PE", 0x80)).is_err());
         assert!(format_of(&exe(b"LX", 0xFFFF_FFF0)).is_err(), "past the end, no overflow");
         assert!(format_of(b"MZ").is_err() && format_of(&[0u8; 64]).is_err());
+        assert!(format_of(b"LX\0\0") == Ok(ExeFormat::LX), "an LX file without an MZ stub");
     }
 }
 

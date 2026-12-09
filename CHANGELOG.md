@@ -8,6 +8,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **LX files without an MZ stub, and imports by module names in any case**: a program or DLL that starts with its LX header (bitwiseworks' `LIBCN0.DLL`) was refused as having no MZ signature, by the loader, `lx-link` and `--repack`; and an import from `doscalls` (as `LIBCN0.DLL` names it) found no built-in module, as module names were matched in upper case only. OS/2 matches them in any case.
+
 - **LX fixup records with a source list or a selector**: a source list's offsets were read before the target instead of after it and the additive value, and a 16-bit selector fixup to an object was read with a target offset it does not have; either misread every record after it. Found by bitwiseworks LIBCn's tools and `LIBCN0.DLL` (IBM's LX description, kStuff's `kLdrModLX.c`).
 
 - **SO32DLL's calls by IBM's names** (ADR-0173 addendum): `DosQueryProcAddr` by name found only Warpine's lower-case names, so a program loading `SOCKET`, `SELECT`, `SOCK_ERRNO` … from SO32DLL, as the Apache Portable Runtime does, found nothing. Both are found now, and `SELECT` is the OS/2-form select (`os2_select`), not the SDK's `fd_set` one. `socket_test` (61 checks).

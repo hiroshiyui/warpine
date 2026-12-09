@@ -62,21 +62,17 @@ impl LxFile {
     }
 
     pub fn parse<R: Read + Seek>(mut reader: R) -> io::Result<Self> {
-        // 1. Read MZ Header
-        let mut mz_header = [0u8; 64];
-        reader.read_exact(&mut mz_header)?;
-        
-        if &mz_header[0..2] != b"MZ" {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid MZ signature"));
-        }
+        // 1. The LX header: where the MZ stub's e_lfanew (0x3C) points, or
+        // at the start of a file without a stub (bitwiseworks' LIBCN0.DLL
+        // and others; the LX description allows both).
+        let mut head = Vec::with_capacity(64);
+        reader.by_ref().take(64).read_to_end(&mut head)?;
+        let lx_offset = match head.get(..2) {
+            Some(b"MZ") if head.len() == 64 => u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as u64,
+            Some(b"LX") => 0,
+            _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "neither an MZ stub nor an LX header")),
+        };
 
-        // 2. Read LX header offset from MZ header at 0x3C
-        let lx_offset = u32::from_le_bytes([
-            mz_header[0x3C],
-            mz_header[0x3D],
-            mz_header[0x3E],
-            mz_header[0x3F],
-        ]) as u64;
 
         // The file's length bounds every table a header count sizes: the
         // capacity reserved for a count is at most the entries the file
@@ -432,9 +428,15 @@ mod tests {
             0,
         ];
         data[0x180..0x180 + table.len()].copy_from_slice(table);
+        // The same module without its MZ stub (as bitwiseworks' LIBCN0.DLL
+        // is): its tables are where they were, relative to its header.
+        let stubless = data[0x80..].to_vec();
         let lx = LxFile::parse(Cursor::new(data)).expect("parse");
         let got: Vec<(u32, u16, u32)> = lx.exports.iter().map(|e| (e.ordinal, e.object_num, e.offset)).collect();
         assert_eq!(got, vec![(1, 3, 0x10), (2, 3, 0x20), (3, 2, 0x30), (4, 1, 0x40)]);
+        let lx = LxFile::parse(Cursor::new(stubless)).expect("parse without a stub");
+        assert_eq!(lx.exports.len(), 4);
+        assert!(LxFile::parse(Cursor::new(b"NE".to_vec())).is_err() && LxFile::parse(Cursor::new(b"MZ".to_vec())).is_err());
     }
 
     /// Code review 2026-12-04: a forwarder bundle's ordinals are skipped

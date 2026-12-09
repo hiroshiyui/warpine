@@ -92,9 +92,11 @@ pub const OS2SM_16: u32 = 128;
 
 /// The ordinal base of a built-in module in the stub area: the import
 /// `MODULE.n` is the INT 3 stub at `MAGIC_API_BASE + base + n`, and the
-/// registry keys it as `base + n`. `None` for other modules.
+/// registry keys it as `base + n`. `None` for other modules. Module names
+/// are matched in any case, as OS/2's are (bitwiseworks' LIBCN0.DLL
+/// imports `doscalls`).
 pub fn module_base(module: &str) -> Option<u32> {
-    Some(match module {
+    Some(match module.to_ascii_uppercase().as_str() {
         "DOSCALLS" => 0,
         "QUECALLS" => QUECALLS_BASE,
         "PMWIN"    => PMWIN_BASE,
@@ -2883,5 +2885,17 @@ mod header_tests {
             let expected = defs.get(name).unwrap_or_else(|| panic!("{name} not in the headers"));
             assert!(expected.contains(&(atom as i64)), "{name}: {atom:#x}, header {expected:x?}");
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    /// Module names in any case, as OS/2's (bitwiseworks' LIBCN0.DLL
+    /// imports `doscalls`).
+    #[test]
+    fn module_names_match_in_any_case() {
+        assert_eq!(super::module_base("doscalls"), Some(0));
+        assert_eq!(super::module_base("PmWin"), super::module_base("PMWIN"));
+        assert_eq!(super::module_base("libcn0"), None);
     }
 }

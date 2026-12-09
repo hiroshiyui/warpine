@@ -102,6 +102,9 @@ impl super::Loader {
     ///
     /// Returns 0 if the name cannot be resolved.
     pub(crate) fn resolve_import_by_name(&self, module: &str, proc_name: &str) -> u64 {
+        // Module names in any case, as OS/2's (LIBCN0.DLL imports `doscalls`).
+        let module = module.to_ascii_uppercase();
+        let module = module.as_str();
         // VIOCALLS name → ordinal table (OS/2 Warp 4 / Warp Server ordinals).
         static VIOCALLS_NAMES: &[(&str, u32)] = &[
             ("VioGetAnsi",        3),
@@ -197,6 +200,9 @@ impl super::Loader {
     /// fails the load (code review 2026-12-08: it reached the next
     /// module's thunks, another API, or DOSCALLS.1023 the exit trap).
     pub(crate) fn resolve_import(&self, module: &str, ordinal: u32) -> u64 {
+        // Module names in any case, as OS/2's (LIBCN0.DLL imports `doscalls`).
+        let module = module.to_ascii_uppercase();
+        let module = module.as_str();
         // SOM.DLL exports data too: their addresses, not thunks (som.rs).
         if module == "SOM" && let Some(at) = self.som_data_address(ordinal) {
             return at as u64;

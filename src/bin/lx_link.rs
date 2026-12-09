@@ -320,8 +320,8 @@ mod dll_reader {
 
     /// The module name and the (name, ordinal) exports.
     pub fn read_exports(data: &[u8], source: &str) -> Result<(String, Vec<(String, u32)>), String> {
-        if !data.starts_with(b"MZ") { return Err(format!("{source}: not an LX file")); }
-        let lx = u32_at(data, LX_OFFSET_AT, source)? as usize;
+        // After an MZ stub, or at the start of a file without one.
+        let lx = if data.starts_with(b"MZ") { u32_at(data, LX_OFFSET_AT, source)? as usize } else { 0 };
         if data.get(lx..lx + 2) != Some(b"LX") { return Err(format!("{source}: not an LX file")); }
         let resident = names(data, lx + u32_at(data, lx + RESIDENT_NAMES, source)? as usize, data.len(), source)?;
         let nr_at = u32_at(data, lx + NONRESIDENT_NAMES, source)? as usize;
@@ -2579,6 +2579,14 @@ VIOCALLS.19   VioWrtTTY\n";
         exports.sort_by_key(|e| e.1);
         assert_eq!(module, "MYDLL");
         assert_eq!(exports, [("Table".to_string(), 1), ("Answer".to_string(), 3)], "the lowest free ordinal");
+        // The same DLL without its MZ stub (as bitwiseworks' LIBCN0.DLL is):
+        // the non-resident names' offset, from the file's start, moves.
+        let mut stubless = lx[hdr..].to_vec();
+        let nr = u32::from_le_bytes(stubless[0x88..0x8C].try_into().unwrap());
+        if nr != 0 { stubless[0x88..0x8C].copy_from_slice(&(nr - hdr as u32).to_le_bytes()); }
+        let (module2, mut exports2) = dll_reader::read_exports(&stubless, "mydll.dll").expect("read without a stub");
+        exports2.sort_by_key(|e| e.1);
+        assert_eq!((module2, exports2), (module.clone(), exports.clone()));
 
         // Entry table: a 32-bit bundle in object 2 for ordinal 1, ordinal 2
         // unused (a type-0 bundle), then one in object 1 for ordinal 3.
