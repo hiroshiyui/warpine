@@ -2325,7 +2325,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3245: 3084 warpine + 23 `gen_api` + 41 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 24 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3254: 3089 warpine + 23 `gen_api` + 45 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 24 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2504,6 +2504,7 @@ samples/build_sdk.sh gcc && WARPINE_SAMPLES=gcc cargo test --test integration
   - `config_sys`, `src/loader/config_sys_parse.rs` (out of `config_sys.rs`), with a shim for `MAX_ENV_BLOCK`: the LIBPATH entries, the environment block and the `THREADS=` limit stay in their bounds;
   - `profile`, `src/loader/profile_text.rs` (the model and text format, out of `profile.rs`): a parsed profile written back parses to the same profile;
   - `resolver`, `src/loader/resolver.rs` and `src/loader/inet_names.rs` (the address and name parsers, out of `tcpip_util.rs`), included through a module whose path is `src/loader`: the first byte picks a DNS message (every name expanded and skipped, the two agreeing), the hosts, networks or `resolv.conf` file, or a string (packed names expand back, addresses print and parse back);
+  - `lx_exepack`, `src/lx/exepack.rs` (packed pages, ADR-0176; its first byte picks the page size): expanding never panics or leaves its page, and every page the packers write expands to itself.
   - `lx_link`, the whole of `src/bin/lx_link.rs`: `link_in_memory` reads one input (its first byte picks `.o`, `.res`, `.dll` or `.msg`; archives are told by their magic), links it, with `--gc-sections` when the byte's top bit is set, and writes the debug companion when it has DWARF.
 - **Running:** `fuzz/seed.sh` copies the built samples' programs, DLLs, message files, resource scripts, lx-link inputs and resource files (behind each of `res_templates`' five kinds) into `fuzz/corpus/`; `fuzz/run.sh <target> [seconds]` builds with libFuzzer's instrumentation and the address sanitizer and runs. A crash's input lands in `fuzz/artifacts/<target>/`. Corpus and artifacts are ignored by git.
 - **In CI** the entries `fuzz-1`, `fuzz-2` and `fuzz-3` run every third target each for a minute, in parallel (ADR-0106 addendum, 2026-12-09); the `lint` entry runs `cargo deny check` (advisories included) in both workspaces. `.github/workflows/fuzz.yml` runs every target for ten minutes each Monday, and on demand with another length (`ci/matrix.sh fuzz`, seeded from Open Watcom's and GCC's samples; `FUZZ_SECONDS=600 ci/run.sh fuzz` on a workstation).
@@ -2691,7 +2692,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3245 unit tests (3084 warpine + 23 gen_api + 41 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 357 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3254 unit tests (3089 warpine + 23 gen_api + 45 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 358 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

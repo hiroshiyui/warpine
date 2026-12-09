@@ -293,14 +293,8 @@ impl super::Loader {
     /// Read NE segment `i` of `ne` (in `file`) into the tile at `base`,
     /// zeroing the rest of the tile (it may hold an earlier user's bytes).
     pub(crate) fn read_ne_segment(&self, file: &mut dyn super::lx_loader::ModuleReader, ne: &NeFile, i: usize, base: u32) -> std::io::Result<()> {
-        use std::io::SeekFrom;
-        let seg = &ne.segment_table[i];
-        let mut buf = vec![0u8; TILE_SIZE as usize];
-        let len = seg.actual_data_length() as usize;
-        if len > 0 && seg.data_offset != 0 {
-            file.seek(SeekFrom::Start(seg.file_offset(ne.header.alignment_shift_count)))?;
-            file.read_exact(&mut buf[..len.min(TILE_SIZE as usize)])?;
-        }
+        let mut buf = ne_segment_bytes(file, &ne.segment_table[i], ne.header.alignment_shift_count)?;
+        buf.resize(TILE_SIZE as usize, 0);
         self.guest_write_bytes(base, &buf).ok_or_else(|| std::io::Error::other("segment target out of guest memory"))
     }
 
@@ -469,8 +463,43 @@ fn code_tile_selector(addr: u32) -> u16 {
     if tile < NUM_CODE_TILES { ((TILED_CODE_START_INDEX + tile) * 8) as u16 | 3 } else { ldt_selector(addr) }
 }
 
+/// NE segment `seg`'s bytes from `file` (shift `shift`): as stored, at
+/// most a tile, or expanded from iterated data (`SEG_ITERATED`, ADR-0176)
+/// to its allocation size; before, iterated segments loaded as their
+/// records.
+pub(crate) fn ne_segment_bytes<R: std::io::Read + std::io::Seek + ?Sized>(file: &mut R, seg: &crate::ne::header::NeSegmentEntry, shift: u16) -> std::io::Result<Vec<u8>> {
+    use std::io::SeekFrom;
+    let len = (seg.actual_data_length() as usize).min(TILE_SIZE as usize);
+    if len == 0 || seg.data_offset == 0 { return Ok(Vec::new()); }
+    file.seek(SeekFrom::Start(seg.file_offset(shift)))?;
+    let mut data = vec![0u8; len];
+    file.read_exact(&mut data)?;
+    if !seg.is_iterated() { return Ok(data); }
+    let mut out = vec![0u8; (seg.actual_min_alloc() as usize).min(TILE_SIZE as usize)];
+    crate::lx::exepack::unpack_iterated(&data, &mut out)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, format!("iterated segment: {e}")))?;
+    Ok(out)
+}
+
 #[cfg(test)]
 mod tests {
+
+    /// An iterated segment (SEG_ITERATED) expands to its allocation size,
+    /// a stored one is read as it is, and broken records are refused.
+    #[test]
+    fn iterated_segments_expand() {
+        use crate::ne::header::{NeSegmentEntry, SEG_DATA, SEG_ITERATED};
+        let mut file = vec![0u8; 16];
+        file.extend_from_slice(&[3, 0, 2, 0, 0xAB, 0xCD, 1, 0, 1, 0, 0xEF]);
+        let seg = |flags, len, alloc| NeSegmentEntry { data_offset: 1, data_length: len, flags, min_alloc_size: alloc };
+        let mut cur = std::io::Cursor::new(file.clone());
+        let bytes = super::ne_segment_bytes(&mut cur, &seg(SEG_DATA | SEG_ITERATED, 11, 0x20), 4).unwrap();
+        assert_eq!(bytes.len(), 0x20);
+        assert_eq!(&bytes[..8], &[0xAB, 0xCD, 0xAB, 0xCD, 0xAB, 0xCD, 0xEF, 0]);
+        let stored = super::ne_segment_bytes(&mut cur, &seg(SEG_DATA, 11, 0x20), 4).unwrap();
+        assert_eq!(stored, file[16..]);
+        assert!(super::ne_segment_bytes(&mut cur, &seg(SEG_DATA | SEG_ITERATED, 11, 4), 4).is_err(), "past its allocation");
+    }
     use super::*;
 
     #[test]

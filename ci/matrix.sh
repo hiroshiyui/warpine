@@ -40,7 +40,7 @@ step() { echo; echo "=== $* ==="; }
 
 # The fuzz targets CI runs, in the three shares fuzz-1, fuzz-2 and fuzz-3
 # (every third one, from the first, second or third).
-FUZZ_TARGETS=(desktop_proto lx_parse ne_parse msgfile os2rc somidl lx_link bitmap res_templates pointer wav config_sys profile resolver wps_setup fea2_list ipf_file ipf_bitmap)
+FUZZ_TARGETS=(desktop_proto lx_parse ne_parse msgfile os2rc somidl lx_link bitmap res_templates pointer wav config_sys profile resolver wps_setup fea2_list ipf_file ipf_bitmap lx_exepack)
 
 # fuzz_all SECONDS TARGET...: each target for SECONDS, seeded from the
 # samples built (fuzz/). A crash prints its input to rerun.

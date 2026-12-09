@@ -132,6 +132,9 @@ pub struct NeSegmentEntry {
 
 // Segment flag constants
 pub const SEG_DATA: u16 = 0x0001;
+/// Iterated data (Open Watcom's `exeos2.h`): the segment's bytes in the
+/// file are records of EXEPACK's first kind (ADR-0176).
+pub const SEG_ITERATED: u16 = 0x0008;
 pub const SEG_MOVABLE: u16 = 0x0010;
 pub const SEG_PRELOAD: u16 = 0x0040;
 pub const SEG_HAS_RELOCS: u16 = 0x0100;
@@ -152,6 +155,7 @@ impl NeSegmentEntry {
     pub fn is_code(&self) -> bool { self.flags & SEG_DATA == 0 }
     pub fn is_data(&self) -> bool { self.flags & SEG_DATA != 0 }
     pub fn has_relocations(&self) -> bool { self.flags & SEG_HAS_RELOCS != 0 }
+    pub fn is_iterated(&self) -> bool { self.flags & SEG_ITERATED != 0 }
 
     /// Actual data length (0 means 64KB).
     pub fn actual_data_length(&self) -> u32 {

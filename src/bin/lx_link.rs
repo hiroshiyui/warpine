@@ -19,6 +19,10 @@ use std::process;
 
 use object::read::archive::ArchiveFile;
 
+#[path = "../lx/exepack.rs"]
+#[allow(dead_code)] // the readers are Warpine's
+mod exepack;
+
 #[path = "../loader/msgfile.rs"]
 #[allow(dead_code)] // the reader's lookups are Warpine's
 mod msgfile;
@@ -105,6 +109,12 @@ mod args {
         /// input has debugging information); `--no-debug-file` writes none.
         pub debug_file: Option<PathBuf>,
         pub no_debug_file: bool,
+        /// `--exepack 1|2`: pack the output's pages, iterated (1) or
+        /// compressed (2), where that makes them smaller (ADR-0176).
+        pub exepack: Option<String>,
+        /// `--repack IN`: pack the LX program or DLL `IN` (one from any
+        /// linker) into the output instead of linking.
+        pub repack: Option<PathBuf>,
     }
 
     /// `NAME` or `NAME.ORDINAL`. An ordinal too large for a number stays,
@@ -130,6 +140,8 @@ mod args {
         let mut term_instance = false;
         let mut debug_file = None;
         let mut no_debug_file = false;
+        let mut exepack = None;
+        let mut repack = None;
         let mut i = 1usize;
         while i < raw.len() {
             let arg = &raw[i];
@@ -163,6 +175,10 @@ mod args {
                 i += 1;
                 let Some(v) = raw.get(i) else { break };
                 debug_file = Some(PathBuf::from(v));
+            } else if arg == "--exepack" || arg == "--repack" {
+                i += 1;
+                let Some(v) = raw.get(i) else { break };
+                if arg == "--exepack" { exepack = Some(v.clone()); } else { repack = Some(PathBuf::from(v)); }
             } else if arg == "--no-debug-file" {
                 no_debug_file = true;
             } else if arg == "--gc-sections" {
@@ -190,7 +206,7 @@ mod args {
         }
         let dll = dll || output.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
         Args { inputs, output, def_file, gc_sections, dll, module_name, exports, init_instance, term_instance,
-               debug_file, no_debug_file }
+               debug_file, no_debug_file, exepack, repack }
     }
 }
 
@@ -1799,9 +1815,43 @@ fn resolve_import(module: &str, ordinal: u32) -> Option<u32> {
 
 // ─── main ─────────────────────────────────────────────────────────────────────
 
+/// The `--exepack` method: 1 or 2 (none: no packing; `--repack` alone: 2).
+fn exepack_method(parsed: &args::Args) -> Result<Option<u8>, String> {
+    match parsed.exepack.as_deref() {
+        None => Ok(parsed.repack.is_some().then_some(2)),
+        Some("1") => Ok(Some(1)),
+        Some("2") => Ok(Some(2)),
+        Some(other) => Err(format!("--exepack takes 1 or 2, not {other:?}")),
+    }
+}
+
+/// Pack `lx`'s pages by `method` (ADR-0176).
+fn pack(lx: Vec<u8>, method: Option<u8>) -> Result<Vec<u8>, String> {
+    match method {
+        Some(m) => exepack::repack(&lx, m).map(|(packed, _)| packed),
+        None => Ok(lx),
+    }
+}
+
 fn main() {
     let raw_args: Vec<String> = std::env::args().collect();
     let parsed = args::parse_args(&raw_args);
+    let method = exepack_method(&parsed).unwrap_or_else(|e| {
+        eprintln!("lx-link: {e}");
+        process::exit(1);
+    });
+
+    // `--repack IN -o OUT`: an existing program's pages packed, no link.
+    if let Some(input) = &parsed.repack {
+        let packed = std::fs::read(input).map_err(|e| format!("cannot read {input:?}: {e}"))
+            .and_then(|lx| pack(lx, method))
+            .and_then(|lx| std::fs::write(&parsed.output, lx).map_err(|e| format!("cannot write {:?}: {e}", parsed.output)));
+        if let Err(e) = packed {
+            eprintln!("lx-link: {e}");
+            process::exit(1);
+        }
+        return;
+    }
 
     if parsed.inputs.is_empty() {
         eprintln!("lx-link: no input files");
@@ -1826,7 +1876,11 @@ fn main() {
         }
     };
 
-    if let Err(e) = std::fs::write(&parsed.output, &linked.lx) {
+    let lx = pack(linked.lx.clone(), method).unwrap_or_else(|e| {
+        eprintln!("lx-link: {e}");
+        process::exit(1);
+    });
+    if let Err(e) = std::fs::write(&parsed.output, &lx) {
         eprintln!("lx-link: cannot write {:?}: {}", parsed.output, e);
         process::exit(1);
     }

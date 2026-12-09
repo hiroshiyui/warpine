@@ -27,6 +27,8 @@ The project's owner set the principle (2026-12-09): **ported software is adopted
 |---|---|---|
 | GCC (`bitwiseworks/gcc-os2`) | GPL-3.0-or-later with the GCC Runtime Library Exception 3.1; older parts GPL-2.0-or-later | Adopted |
 | LIBCx (`bitwiseworks/libcx`) | LGPL-2.1 (which allows taking the code under the GPL) | Adopted |
+| kStuff (`kLdrModLX.c`, Knut St. Osmundsen) | MIT | Adopted (ADR-0176, 2026-12-09) |
+| 2ine (`icculus/2ine`) | zlib | Adopted (ADR-0176, 2026-12-09); its EXEPACK:2 reader says it follows lxlite, whose own licence is not read here, so lxlite itself is not a reference |
 | LIBCn (`bitwiseworks/libc`) | LGPL-2.1, except parts marked otherwise, mostly BSD-style (`doc/Licenses.os2`) | Adopted, except files whose BSD licence still carries an advertising clause: `nl_types` (Alfalfa Software) and John Birrell's code. UC Berkeley withdrew its advertising clause in 1999, so Berkeley's BSD files are adopted. |
 
 The LIBCn files ADR-0173 used are in the adopted parts: the generated import list `socket_tcpipv4.imp` is LGPL, and `<sys/socket.h>` is Berkeley's BSD.

@@ -10,6 +10,8 @@ samples/rust_hello/target/
 *.err
 *.res
 *.map
+# Import libraries Open Watcom writes for a sample's DLL (samples/exepack_test)
+samples/**/*.lib
 # Warpine Application Packages and their staging folders (ADR-0165)
 *.wap
 /apps/*/wap-pkg/

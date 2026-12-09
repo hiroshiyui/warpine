@@ -4,7 +4,7 @@ use super::constants::*;
 use super::MutexExt;
 use crate::ne::NeFile;
 use crate::ne::header::{NeHeader, NeSegmentEntry};
-use std::io::{self, Seek, SeekFrom};
+use std::io;
 use std::sync::atomic::Ordering;
 use super::vm_backend::{VcpuBackend, GuestSegment};
 use log::{info, debug, error, warn};
@@ -98,14 +98,10 @@ impl super::Loader {
 
         for (i, seg) in ne_file.segment_table.iter().enumerate() {
             let guest_addr = NE_SEGMENT_BASE + (i as u32) * TILE_SIZE;
-            let data_len = seg.actual_data_length();
-            let file_off = seg.file_offset(shift);
-
-            if data_len > 0 && seg.data_offset != 0 {
-                file.seek(SeekFrom::Start(file_off))?;
-                let mut buf = self.guest_slice_mut(guest_addr, data_len as usize)
-                    .ok_or_else(|| bad("NE segment outside the program area"))?;
-                buf.read_exact_from(&mut file)?;
+            let data = super::ne_dll16::ne_segment_bytes(&mut *file, seg, shift)?;
+            let data_len = data.len();
+            if !data.is_empty() {
+                self.guest_write_bytes(guest_addr, &data).ok_or_else(|| bad("NE segment outside the program area"))?;
             }
             debug!("  NE Segment {}: {} bytes at 0x{:08X} ({})",
                 i + 1, data_len, guest_addr, if seg.is_code() { "CODE" } else { "DATA" });

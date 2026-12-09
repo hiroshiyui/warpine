@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test",
+    const NOT_BUILT: &[&str] = &["exepack_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -2112,6 +2112,30 @@ fn text_checks_pass_env(sample: &str, prefix: &str, min: usize, env: &[(&str, &s
     assert!(out.contains(&format!("{prefix}: done {n}/{n}", n = checks.len())), "{out}");
     assert_eq!(code, 0, "{out}");
     Some(out)
+}
+
+/// Packed pages (EXEPACK, ADR-0176): exepack_test and its DLL as Open
+/// Watcom linked them, then with every page that shrinks packed by
+/// `lx-link --repack`, iterated (1) and compressed (2): each run passes
+/// every check, so each packed page expanded exactly, the DLL's too.
+#[test]
+fn packed_pages_load_as_they_were_linked() {
+    let (exe, dll) = ("samples/exepack_test/exepack_test.exe", "samples/exepack_test/exepkdll.dll");
+    if text_checks_pass_env(exe, "exepack_test", 8, &[]).is_none() { return; }
+    for method in ["1", "2"] {
+        let dir = tempfile::tempdir().expect("tempdir");
+        for file in [exe, dll] {
+            let out = dir.path().join(Path::new(file).file_name().unwrap());
+            let status = Command::new(env!("CARGO_BIN_EXE_lx_link"))
+                .args(["--exepack", method, "--repack", file, "-o"]).arg(&out).status().expect("run lx-link");
+            assert!(status.success(), "lx-link --exepack {method} --repack {file}");
+            let (before, after) = (std::fs::read(file).unwrap(), std::fs::read(&out).unwrap());
+            assert_eq!(before.len(), after.len(), "packed in place");
+            assert_ne!(before, after, "{file}: some page packed by method {method}");
+        }
+        let packed = dir.path().join("exepack_test.exe");
+        text_checks_pass_env(packed.to_str().unwrap(), "exepack_test", 8, &[]).expect("the packed program ran");
+    }
 }
 
 /// The Landlock sandbox (ADR-0111): a confined process cannot read the

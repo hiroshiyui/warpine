@@ -11,12 +11,13 @@
 # profile written here for config_sys and profile, the resolver's
 # inputs, setup strings for wps_setup, an EA list for fea2_list, and
 # console output with escape sequences for ansi, and a DosFileIO command
-# list for fileio16, and the samples' REXX scripts for rexx_compile.
+# list for fileio16, the samples' REXX scripts for rexx_compile, and
+# the samples' first pages for lx_exepack.
 # desktop_proto starts from nothing;
 # libFuzzer finds its tags quickly.
 set -euo pipefail
 cd "$(dirname "$(readlink -f "$0")")"
-mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message
+mkdir -p corpus/lx_parse corpus/lx_fixup corpus/ne_parse corpus/msgfile corpus/desktop_proto corpus/os2rc corpus/somidl corpus/somir_file corpus/help_table corpus/lx_link corpus/bitmap corpus/res_templates corpus/pointer corpus/wav corpus/config_sys corpus/profile corpus/resolver corpus/wps_setup corpus/fea2_list corpus/ipf_file corpus/ipf_bitmap corpus/lx_exepack corpus/suballoc_table corpus/ansi corpus/fileio16 corpus/rexx_compile corpus/wap_zip corpus/wap_manifest corpus/wap_imports corpus/cpp corpus/bus_proto corpus/hostbus_message
 n=0
 while IFS= read -r -d '' f; do
     case $(head -c 2 "$f" | od -An -c | tr -d ' ') in
@@ -118,6 +119,11 @@ fi
 # A help library with a bitmap (:artwork.), for both help-file targets.
 cp -- "$ROOT/tests/ipf/artwork.hlp" corpus/ipf_file/artwork.hlp
 cp -- "$ROOT/tests/ipf/artwork.hlp" corpus/ipf_bitmap/artwork.hlp
+# lx_exepack: a page-size picker byte (0: an LX page), then the start
+# of each sample program, as data to expand and as a page to pack.
+while IFS= read -r -d '' f; do
+    { printf '\0'; head -c 4096 -- "$f"; } > "corpus/lx_exepack/$(sha256sum -- "$f" | cut -c1-16)"
+done < <(find ../samples -maxdepth 2 -type f -name '*.exe' -size -2048k -print0)
 cp -- "$ROOT/tests/ipf/artlink.hlp" corpus/ipf_file/artlink.hlp
 # A shared suballocation table: two pools, two processes, free ranges.
 printf 'warpine-suballoc 1\n234881024 4096 0 1:1,2:3 234881152:3968\n234889216 72 1 5:1 -\n' > corpus/suballoc_table/seed

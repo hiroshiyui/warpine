@@ -159,6 +159,12 @@ test = false
 doc = false
 
 [[bin]]
+name = "lx_exepack"
+path = "fuzz_targets/lx_exepack.rs"
+test = false
+doc = false
+
+[[bin]]
 name = "suballoc_table"
 path = "fuzz_targets/suballoc_table.rs"
 test = false
