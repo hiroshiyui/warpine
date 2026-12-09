@@ -936,6 +936,27 @@ mod tests {
         (loader, dir)
     }
 
+    /// A prompt waiting for a key ends as soon as the process is asked to:
+    /// the end wakes the wait, which has only a safety timeout of a second
+    /// (an idle prompt woke 20 times a second; measured 2026-12-09).
+    #[test]
+    fn a_waiting_prompt_ends_when_the_process_does() {
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        let shared = Arc::clone(&loader.shared);
+        let waiter = std::thread::spawn(move || {
+            let shell = CmdShell::new(shared, Vec::new());
+            let asked = std::time::Instant::now();
+            (shell.read_key().is_none(), asked)
+        });
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        let ended_at = std::time::Instant::now();
+        super::super::signals::request_exit(&loader.shared, 0);
+        let (none, _) = waiter.join().unwrap();
+        assert!(none, "no key: the shell ends");
+        assert!(ended_at.elapsed() < std::time::Duration::from_millis(500), "woken, not timed out");
+    }
+
     #[test]
     fn test_cmd_echo_redirect_to_file() {
         let (loader, drive) = loader_with_drive_c();

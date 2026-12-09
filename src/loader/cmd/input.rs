@@ -5,6 +5,10 @@
 
 use super::*;
 
+/// How long the line editor waits for a key before it looks again at
+/// whether the process is ending (it is woken for both).
+const KEY_WAIT_SAFETY: Duration = Duration::from_secs(1);
+
 impl CmdShell {
     // ── Keyboard input ───────────────────────────────────────────────────────
 
@@ -19,8 +23,12 @@ impl CmdShell {
                 if let Some(ki) = queue.pop_front() {
                     return Some(ki);
                 }
+                // A key (the window's input) and the process's end
+                // (`signals::request_exit`) both notify the condvar: the
+                // timeout is only a safety net, so an idle prompt does not
+                // wake 20 times a second (measured 2026-12-09).
                 let (q, _) = self.shared.kbd_cond
-                    .wait_timeout(queue, Duration::from_millis(50))
+                    .wait_timeout(queue, KEY_WAIT_SAFETY)
                     .unwrap();
                 queue = q;
             }

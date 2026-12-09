@@ -214,6 +214,8 @@ A VIO program, and CMD.EXE (Warpine's own code), writes the screen without wakin
 - **Input** for the window (`handle_sdl_event`'s input events, the desktop server's too) brings the fast pace back at once, so typing echoes as before; a program's output after a quiet second shows within 100 ms rather than 30.
 - **Measured:** the GUI thread wakes about 20 times a second instead of 33; the idle window takes 0.7–0.8% of a CPU in a debug build. The rest is each loop pass's own cost and another thread's 10 wake-ups a second (`doc/TODOs.md`).
 
+**Later (2026-12-09):** traced per thread (`strace -f`), the idle CMD.EXE window had two more sources of wake-ups: the shell's line editor waited for a key with a 50 ms timeout to look at the process's end, which notifies its condition variable anyway; it now waits up to a second (`cmd/input.rs`, `KEY_WAIT_SAFETY`), and an idle prompt wakes about once a second instead of 20 times (0.6–0.7% of a CPU). A thread sleeping 50 ms at a time turned out to be the kill-grace watcher (`signals::exit_after`), which runs only while the process ends. `KbdCharIn` keeps its 50 ms wait: it also looks for a session's stop or restart, which do not notify it.
+
 **Warpine's own (unverified):** the 100 ms idle pace and the one second of fast pace.
 
 **Tests:** `vio_window.rs`'s `the_poll_slows_down_when_the_screen_is_quiet`; the VIO window's integration tests (scripted text and dumps) as before.
