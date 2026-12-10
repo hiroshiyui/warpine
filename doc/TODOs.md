@@ -72,7 +72,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Signals** (ADR-0035, 0093)
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Asynchronous I/O** (ADR-0185, accepted 2026-12-10: completion queues `WrpIoOpenQueue` … in WARPINE.DLL): a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
-- [ ] **UTF-8 for new programs** (ADR-0184, accepted 2026-12-10; step 1, the conversions and the `WARPINE_CODEPAGE=1208` opt-in, step 2, VIO cells by a character's width, step 3, the keyboard's UTF-8 key packets, and step 4, `lx-link --utf8` and the manifest key `codepage = "utf-8"`, built): step 5, PM queue codepages.
 - [ ] **Services** (ADR-0186, accepted 2026-12-10: `.SVC` files, `org.warpine.Services`, `RUN=` as session services): a service manager (start on demand, restart on failure, ordered dependencies) in place of `CONFIG.SYS`'s `RUN=` lines; needs an ADR.
 - [ ] **Profiles**
   - [ ] 🚧 Binary OS/2 INI files.

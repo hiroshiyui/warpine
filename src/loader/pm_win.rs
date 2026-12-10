@@ -4272,6 +4272,35 @@ mod tests {
         assert_eq!(call_pmwin(&loader, &mut vcpu, 735, &[0xDEAD, 1]), 0, "no window");
     }
 
+    /// ADR-0184 step 5: an entry field in a queue of codepage 1208 puts a
+    /// character in once its last UTF-8 byte came, a WM_CHAR a byte; the
+    /// window text reads back in UTF-8. WinQueryCpList lists 1208 for an
+    /// opted-in program.
+    #[test]
+    fn an_entry_field_assembles_utf8_bytes_typed_a_message_each() {
+        use super::super::constants::{WM_CHAR, KC_CHAR};
+        super::super::codepage::opt_in_utf8();
+        let loader = Loader::new_mock();
+        let (_frame, _client, _owner, entry) = window_with_entry(&loader);
+        {
+            let wm = loader.shared.window_mgr.lock_or_recover();
+            let hmq = wm.find_hmq_for_hwnd(entry).unwrap();
+            wm.get_mq(hmq).unwrap().lock_or_recover().codepage = super::super::codepage::CP_UTF8;
+        }
+        let mut vcpu = MockVcpu::new();
+        let (qmsg, buf) = (0x2000u32, 0x2100u32);
+        for b in "日é!".bytes() {
+            for (i, v) in [entry, WM_CHAR, KC_CHAR, u32::from(b)].into_iter().enumerate() {
+                loader.guest_write::<u32>(qmsg + i as u32 * 4, v).unwrap();
+            }
+            call_pmwin(&loader, &mut vcpu, 912, &[0, qmsg]);
+        }
+        let n = call_pmwin(&loader, &mut vcpu, 841, &[entry, 16, buf]);
+        // The fixture's field holds "ab", the caret before it.
+        assert_eq!(loader.guest_read_bytes(buf, n as usize).unwrap(), "日é!ab".as_bytes());
+        assert!(super::super::stubs::pm_codepages().contains(&1208));
+    }
+
     /// End to end through the PMWIN API: a click and keystrokes dispatched
     /// with WinDispatchMsg (912) edit the entry field, WinQueryWindowText
     /// (841) returns the edited text, EN_CHANGE goes to the owner given to

@@ -125,6 +125,15 @@ pub fn char_message(ch: char, cp: u32) -> Option<(u32, u32)> {
     Some((KC_CHAR | (1 << WM_CHAR_REPEAT_SHIFT), chr))
 }
 
+/// The `WM_CHAR` parameters of typed character `ch` in codepage 1208
+/// (UTF-8, ADR-0184 step 5): one message a byte of its UTF-8, each
+/// `KC_CHAR` with a repeat count of one; none for a control character.
+pub fn utf8_char_messages(ch: char) -> Vec<(u32, u32)> {
+    if ch.is_control() { return Vec::new(); }
+    let mut buf = [0u8; 4];
+    ch.encode_utf8(&mut buf).bytes().map(|b| (KC_CHAR | (1 << WM_CHAR_REPEAT_SHIFT), u32::from(b))).collect()
+}
+
 /// What reading the head of the input queue gives.
 enum Head {
     /// The event goes to `hmq` as this message.
@@ -392,6 +401,14 @@ impl WindowManager {
                 // Pointer events are hit-tested when read anyway.
                 InputEvent::Window { .. } | InputEvent::Pointer { .. } => queued.ev.clone(),
                 _ => match self.resolve_input(&queued) {
+                    // A character of several UTF-8 bytes: each its message.
+                    Head::Deliver { hmq, msg } if let Some(ch) = self.utf8_multibyte(&queued.ev, hmq) => {
+                        for (mp1, mp2) in utf8_char_messages(ch) {
+                            let ev = InputEvent::Window { hwnd: msg.hwnd, msg: WM_CHAR, mp1, mp2 };
+                            self.input.push_back(QueuedInput { ev, skip: Vec::new(), ..queued.clone() });
+                        }
+                        continue;
+                    }
                     Head::Deliver { msg, .. } =>
                         InputEvent::Window { hwnd: msg.hwnd, msg: msg.msg, mp1: msg.mp1, mp2: msg.mp2 },
                     Head::Drop => continue,
@@ -431,6 +448,7 @@ impl WindowManager {
                         self.wake_queue(target);
                         return None;
                     }
+                    if self.split_utf8_char(target, &msg) { continue; }
                     if !pass(&msg) {
                         return None;
                     }
@@ -520,7 +538,11 @@ impl WindowManager {
         let (mp1, mp2) = match *ev {
             InputEvent::Char(ch) => {
                 let cp = self.get_mq(hmq).map_or(0, |mq| mq.lock_or_recover().codepage);
-                match char_message(ch, cp) {
+                // In UTF-8 the first of the character's byte messages
+                // (`split_utf8_char` makes the others).
+                let message = if cp == super::codepage::CP_UTF8 { utf8_char_messages(ch).first().copied() }
+                              else { char_message(ch, cp) };
+                match message {
                     Some(m) => m,
                     None => return Head::Drop,
                 }
@@ -529,6 +551,30 @@ impl WindowManager {
         };
         let (x, y) = queued.pos;
         Head::Deliver { hmq, msg: OS2Message { hwnd: target, msg, mp1, mp2, time: queued.time, x, y } }
+    }
+
+    /// `ev` as a character of several UTF-8 bytes for queue `hmq` in
+    /// codepage 1208: the character.
+    fn utf8_multibyte(&self, ev: &InputEvent, hmq: u32) -> Option<char> {
+        let InputEvent::Char(ch) = *ev else { return None };
+        let cp = self.get_mq(hmq).map(|mq| mq.lock_or_recover().codepage)?;
+        (cp == super::codepage::CP_UTF8 && ch.len_utf8() > 1).then_some(ch)
+    }
+
+    /// The head of the input queue as a character of several UTF-8 bytes
+    /// for queue `hmq` in codepage 1208 (ADR-0184 step 5): it becomes that
+    /// many `WM_CHAR` messages, a byte each, for `msg`'s window, as the
+    /// keyboard gives a VIO program the bytes (`KbdCharIn`). Whether it did.
+    fn split_utf8_char(&mut self, hmq: u32, msg: &OS2Message) -> bool {
+        let Some(front) = self.input.front() else { return false };
+        let Some(ch) = self.utf8_multibyte(&front.ev, hmq) else { return false };
+        let Some(front) = self.input.pop_front() else { return false };
+        for (i, (mp1, mp2)) in utf8_char_messages(ch).into_iter().enumerate().rev() {
+            let seq = if i == 0 { front.seq } else { self.input_seq += 1; self.input_seq };
+            let ev = InputEvent::Window { hwnd: msg.hwnd, msg: WM_CHAR, mp1, mp2 };
+            self.input.push_front(QueuedInput { ev, skip: Vec::new(), seq, ..front.clone() });
+        }
+        true
     }
 
     /// Wake the thread that is to read the oldest input event.
@@ -902,6 +948,29 @@ mod tests {
         assert_eq!(wm.next_input(q1, true, |m| m.msg != WM_CHAR), None);
         assert_eq!(wm.pending_input(), 1);
         assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, 7, 0)));
+    }
+
+    /// ADR-0184 step 5: in a queue of codepage 1208 a character of several
+    /// UTF-8 bytes is as many WM_CHAR messages, a byte each, in order and
+    /// for the same window — also when pinned before it is read.
+    #[test]
+    fn a_utf8_character_comes_as_a_wm_char_a_byte() {
+        let (mut wm, [q1, _], [_, c1, ..], entry) = two_frames();
+        wm.get_mq(q1).unwrap().lock_or_recover().codepage = super::super::codepage::CP_UTF8;
+        let one = KC_CHAR | (1 << WM_CHAR_REPEAT_SHIFT);
+        wm.post_input(InputEvent::Char('日'));
+        wm.post_input(InputEvent::Char('a'));
+        assert_eq!(wm.next_input(q1, false, |_| true).map(|m| m.mp2), Some(0xE6), "a peek sees the first byte");
+        for b in [0xE6, 0x97, 0xA5, b'a' as u32] {
+            assert_eq!(take(&mut wm, q1), Some((c1, WM_CHAR, one, b)));
+        }
+        assert_eq!(wm.pending_input(), 0);
+        wm.focus_hwnd = entry;
+        wm.post_input(InputEvent::Char('é'));
+        wm.pin_pending_input();
+        wm.focus_hwnd = 0;
+        assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, one, 0xC3)));
+        assert_eq!(take(&mut wm, q1), Some((entry, WM_CHAR, one, 0xA9)), "pinned whole");
     }
 
     #[test]

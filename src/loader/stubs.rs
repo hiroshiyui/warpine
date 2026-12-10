@@ -36,10 +36,12 @@ pub(crate) fn set_process_codepage(shared: &super::SharedState, cp: u32) -> bool
 }
 
 /// Codepages a PM message queue may use (`WinSetCp`, `WinQueryCpList`): the
-/// process codepages plus 1004, the PM-only "Windows Extended" codepage.
+/// process codepages plus 1004, the PM-only "Windows Extended" codepage, and
+/// 1208 (UTF-8) for a program that opted in (ADR-0184 step 5).
 pub(crate) fn pm_codepages() -> Vec<u32> {
     let mut cps = SUPPORTED_CODEPAGES.to_vec();
     cps.push(super::codepage::CP1004);
+    if super::codepage::utf8_opted_in() { cps.push(super::codepage::CP_UTF8); }
     cps.sort_unstable();
     cps
 }

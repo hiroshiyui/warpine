@@ -210,6 +210,9 @@ pub struct OS2Window {
     pub notebook: Option<Box<super::pm_notebook::NotebookState>>,
     /// A container's records and views (`pm_container.rs`).
     pub container: Option<Box<super::pm_container::CnrState>>,
+    /// A built-in control's typed UTF-8 character so far: in codepage 1208
+    /// a character comes as a `WM_CHAR` a byte (ADR-0184 step 5).
+    pub typed_utf8: super::vio_utf8::Utf8Assembler,
 }
 
 /// Map a PM colour value to 0x00RRGGBB with the default colour table: the
@@ -1134,6 +1137,7 @@ impl WindowManager {
             valueset: None,
             notebook: None,
             container: None,
+            typed_utf8: Default::default(),
         });
         // Register as child of parent
         if parent != 0

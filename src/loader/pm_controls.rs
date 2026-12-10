@@ -1118,6 +1118,14 @@ impl Loader {
         } else if class == CLASS_LISTBOX && mp1 & KC_VIRTUALKEY != 0
             && mp2 >> WM_CHAR_VKEY_SHIFT == VK_SPACE {
             self.listbox_space(hwnd, mp1 & KC_KEYUP != 0)
+        } else if let Some(typed) = self.typed_utf8(hwnd, codepage, mp1, mp2) {
+            // A byte of a UTF-8 character (codepage 1208): taken; the
+            // character goes in once its last byte came.
+            match typed {
+                Some(ch) if class == CLASS_LISTBOX => self.listbox_key(hwnd, EditKey::Char(ch), false, false),
+                Some(ch) => self.edit_key(hwnd, class == CLASS_MLE, EditKey::Char(ch), false, false),
+                None => true,
+            }
         } else { match pm_edit::key_from_wm_char(mp1, mp2, codepage) {
             Some((key, key_up)) if class == CLASS_LISTBOX => {
                 self.listbox_key(hwnd, key, mp1 & KC_SHIFT != 0, key_up)
@@ -1136,6 +1144,25 @@ impl Loader {
             }
         }
         handled
+    }
+
+    /// A `WM_CHAR` carrying a byte of a UTF-8 character above ASCII, in
+    /// codepage 1208 (ADR-0184 step 5): `Some(Some(ch))` when it completes
+    /// character `ch`, `Some(None)` when more are to come (or it was no
+    /// character), `None` for any other message — which drops a character
+    /// left unfinished.
+    fn typed_utf8(&self, hwnd: u32, codepage: u32, mp1: u32, mp2: u32) -> Option<Option<char>> {
+        let mut wm = self.shared.window_mgr.lock_or_recover();
+        let win = wm.get_window_mut(hwnd)?;
+        let byte = (mp2 & 0xFFFF) as u8;
+        let char_byte = codepage == super::codepage::CP_UTF8 && mp1 & KC_CHAR != 0
+            && mp1 & (KC_KEYUP | KC_CTRL | KC_ALT | KC_VIRTUALKEY) == 0 && mp2 & 0xFF00 == 0 && byte >= 0x80;
+        if !char_byte {
+            win.typed_utf8.flush();
+            return None;
+        }
+        let ch = win.typed_utf8.feed(byte).ch;
+        Some(ch.filter(|&c| c != char::REPLACEMENT_CHARACTER))
     }
 
     /// Whether MLE `hwnd` has `MLS_IGNORETAB`.

@@ -8396,6 +8396,17 @@ fn gui_pm_inputorder_test_routes_clicks_when_they_are_read() {
     assert_scripted_checks_pass("samples/pm_inputorder_test/pm_inputorder_test.exe", "pm_inputorder_test", 3, steps);
 }
 
+/// pm_utf8_test (ADR-0184 step 5): with `WARPINE_CODEPAGE=1208` a PM
+/// program's queue starts in codepage 1208, which `WinQueryCpList` lists;
+/// window text is UTF-8 both ways; 日é typed into an entry field comes as a
+/// WM_CHAR a UTF-8 byte and reads back whole.
+#[test]
+fn gui_pm_utf8_test_types_utf8_into_an_entry_field() {
+    let steps = "2000 text 日é\n12000 quit\n";
+    assert_scripted_checks_pass_env("samples/pm_utf8_test/pm_utf8_test.exe", "pm_utf8_test", 6, steps,
+                                    &[("WARPINE_CODEPAGE", "1208")]);
+}
+
 /// pm_twoproc_test: two PM programs — a parent and the child it starts —
 /// on the one desktop of the session's desktop server (ADR-0052). Frame A
 /// (the parent, desktop x 40–340) and frame B (the child, x 400–700) at PM
