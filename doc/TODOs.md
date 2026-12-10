@@ -278,7 +278,7 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
 - [ ] **Then**
   - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `DosQueryAppType` / `DosExecPgm` recognising WE files.
   - [ ] Exit lists; the 64-bit layouts of the structures that hold pointers, so their calls take more than NULL (ADR-0180 addendum); WE programs in a VIO window and in packages; `--gdb`.
-  - [ ] A C runtime (`$(OS2_LIBC)`) and the crates' allocator for WE (`DosAllocMem` among `WE_CALLS`): C and Rust programs use the API alone today.
+  - [ ] `setjmp` / `longjmp` and `DosGetMessage` in WE's C runtime (i386 assembly today; ADR-0180 addendum).
   - [ ] LX and WE side by side: `DosExecPgm` and `WinStartApp` starting WE programs and back.
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` with an OS/2-style handler API (ADR-0109 addendum).

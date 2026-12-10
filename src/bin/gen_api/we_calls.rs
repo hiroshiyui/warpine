@@ -9,9 +9,13 @@
 //! - a pointer to data laid out alike in 32-bit and 64-bit code (bytes,
 //!   scalars, structures of scalars without `long` or 64-bit fields): the
 //!   address, checked whole (`pointers`);
+//! - a pointer to a pointer to data (`PPVOID`, `PULONG *`): the address,
+//!   checked whole; the place it points to is 8 bytes in 64-bit code, the
+//!   handler writing its low half, so Warpine clears the upper half first
+//!   (`pointer_outs`; its low half, an input there, is kept);
 //! - a pointer to data whose 64-bit layout differs (a structure holding
-//!   pointers, `long` or 64-bit fields; a pointer to a pointer): only NULL
-//!   until those layouts are defined (`null_only`).
+//!   pointers, `long` or 64-bit fields; a pointer to a function pointer):
+//!   only NULL until those layouts are defined (`null_only`).
 //!
 //! A call is left out when a parameter is a function pointer (callbacks
 //! into WE code do not exist yet), a 64-bit or structure value (two stack
@@ -26,6 +30,9 @@ use std::collections::HashMap;
 /// handlers; a test in `we_exec.rs` keeps this list complete).
 pub const VCPU_HANDLERS: &[&str] = &["DosDumpProcess", "DosGetInfoBlocks", "DosRaiseException",
                                      "DosFlatToSel", "DosSelToFlat", "TypeCodeNew", "WrpSOMClass_somInitMIClass"];
+
+/// Calls that load or reach 32-bit DLLs, which a WE process cannot run.
+pub const LX_MODULE_CALLS: &[&str] = &["DosLoadModule", "DosQueryProcAddr", "DosQueryProcType"];
 
 /// Modules whose calls go to sub-dispatchers that read the stack directly
 /// (`api_dispatch.rs`): not for WE programs yet.
@@ -61,6 +68,11 @@ pub struct WeCallSpec {
     /// Bit i: argument i is a pointer to data whose 64-bit layout differs:
     /// NULL only.
     pub null_only: u16,
+    /// Bit i: argument i points to a pointer: its place's upper half is
+    /// cleared before the call.
+    pub pointer_outs: u16,
+    /// How many arguments the prototype takes.
+    pub args: u8,
 }
 
 /// The headers' types: typedef names and structure tags.
@@ -245,14 +257,16 @@ fn ident(s: &str) -> &str {
 }
 
 /// How a WE caller passes a parameter of type `ty`: `Some(0)` a value,
-/// `Some(1)` a pointer checked whole, `Some(2)` NULL only; None leaves the
-/// call out.
+/// `Some(1)` a pointer checked whole, `Some(2)` NULL only, `Some(3)` a
+/// pointer to a pointer; None leaves the call out.
 fn pass(ty: &Ty) -> Option<u8> {
     match ty {
         Ty::Scalar => Some(0),
         Ty::Ptr(to) => match to.as_ref() {
             Ty::Void | Ty::Scalar | Ty::Wide | Ty::Struct { same_layout: true } => Some(1),
             Ty::Func => None,
+            // A pointer to a data pointer: the place is 8 bytes.
+            Ty::Ptr(inner) if !matches!(inner.as_ref(), Ty::Func | Ty::Unknown(_)) => Some(3),
             Ty::Ptr(_) | Ty::Long | Ty::Struct { same_layout: false } => Some(2),
             Ty::Unknown(_) => None,
         },
@@ -283,7 +297,7 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
         let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
         let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
         if params.len() > 10 || params.contains(&"...") { continue; }
-        let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0 };
+        let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0, pointer_outs: 0, args: params.len() as u8 };
         let all = params.iter().enumerate().all(|(i, p)| {
             // The type is the parameter but its name (when it has one).
             let p = p.split('[').next().unwrap_or(p);
@@ -296,6 +310,7 @@ pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
             match pass(&ty) {
                 Some(1) => { spec.pointers |= 1 << i; true }
                 Some(2) => { spec.null_only |= 1 << i; true }
+                Some(3) => { spec.pointers |= 1 << i; spec.pointer_outs |= 1 << i; true }
                 Some(_) => true,
                 None => false,
             }
@@ -362,7 +377,8 @@ ULONG APIENTRY DosArray(ULONG a[4]);
     #[test]
     fn pointers_and_values_are_told_apart() {
         let c = calls();
-        assert_eq!((c["DosWrite"].pointers, c["DosWrite"].null_only), (0b1010, 0));
+        assert_eq!((c["DosWrite"].pointers, c["DosWrite"].null_only, c["DosWrite"].args), (0b1010, 0, 4));
+        assert_eq!(c["DosNone"].args, 0, "(VOID)");
         assert_eq!(c["DosGetDateTime"].pointers, 0b1, "a structure of scalars");
         assert_eq!(c["DosNone"].pointers, 0);
         assert_eq!(c["DosArray"].pointers, 0b1, "an array is a pointer");
@@ -374,7 +390,8 @@ ULONG APIENTRY DosArray(ULONG a[4]);
     fn layout_dependent_pointers_are_null_only() {
         let c = calls();
         assert_eq!((c["DosOpen"].pointers, c["DosOpen"].null_only), (0b01, 0b10), "a structure holding a pointer");
-        assert_eq!((c["DosAllocMem"].pointers, c["DosAllocMem"].null_only), (0, 0b1), "a pointer to a pointer");
+        assert_eq!((c["DosAllocMem"].pointers, c["DosAllocMem"].null_only, c["DosAllocMem"].pointer_outs), (0b1, 0, 0b1),
+                   "a pointer to a pointer: checked, its place's upper half cleared");
         assert_eq!(c["DosWide"].null_only, 0b1, "a structure with a 64-bit member");
     }
 

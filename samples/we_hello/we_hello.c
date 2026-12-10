@@ -12,12 +12,15 @@
  *     the generated table, src/loader/we_calls.rs);
  *   - DosGetInfoBlocks: the 64-bit TIB and PIB (thread 1, the process's
  *     id, its command line, the stack around a local);
- *   - a pointer to data laid out otherwise in 64-bit code refused unless
- *     NULL (DosAllocMem's PPVOID: ERROR_INVALID_PARAMETER for now);
+ *   - DosAllocMem: its address in the program's 8-byte place;
+ *   - the SDK's C runtime as x86-64 code: printf, snprintf, malloc, free;
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
  * Open Watcom builds no 64-bit code, so only GCC and clang build it. */
 #define INCL_DOS
 #include <os2.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
 
 static ULONG written_total;
 
@@ -94,8 +97,22 @@ int main(int argc, char **argv)
           && tib->tib_ptib2 && tib->tib_ptib2->tib2_ultid == 1 && pib->pib_ulpid != 0
           && pib->pib_pchcmd && same(pib->pib_pchcmd, argv[0])
           && (char *)tib->tib_pstack <= (char *)&local && (char *)&local < (char *)tib->tib_pstacklimit);
-    PVOID mem = 0;
-    check("a pointer to a pointer is refused for now", DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT) == 87);
+    PVOID mem = (PVOID)~0UL;      /* both halves set: Warpine clears the upper one */
+    int allocated = DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT) == NO_ERROR;
+    check("DosAllocMem fills an 8-byte place", allocated && (ULONG_PTR)mem < 0x100000000UL && (ULONG_PTR)mem != 0
+          && ((*(volatile ULONG *)mem = 0xFEEDu) == 0xFEEDu) && DosFreeMem(mem) == NO_ERROR);
+    char buf[64];
+    int n = snprintf(buf, sizeof buf, "%d %s %lx %p", 42, "we", 0x123456789UL, (void *)0x10000);
+    /* The runtime prints %p in eight digits: WE's addresses lie below 4 GB. */
+    check("snprintf with 64-bit values", n > 0 && same(buf, "42 we 123456789 0x00010000"));
+    char *heap = malloc(100000);
+    char *small = malloc(24);
+    int heaped = heap && small && ((ULONG_PTR)heap & 15) == 0 && ((ULONG_PTR)small & 15) == 0;
+    if (heaped) { memset(heap, 'x', 100000); strcpy(small, "on the heap"); heaped = heap[99999] == 'x' && same(small, "on the heap"); }
+    free(heap);
+    free(small);
+    check("malloc and free, 16-byte aligned", heaped);
+    printf("we_hello: printf works too (%d arguments)\n", argc);
     check("DosWrite wrote every byte", written_total > 0);
     out("we_hello: done\r\n");
     return 7;

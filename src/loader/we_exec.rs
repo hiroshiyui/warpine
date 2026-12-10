@@ -103,14 +103,20 @@ pub fn exception_context(frame: [u64; FRAME_WORDS]) -> super::crash_dump::CrashC
 /// A call WE programs may make (ADR-0180 point 4), as `gen_api
 /// gen-we-calls` writes them into `we_calls.rs` from the SDK headers: the
 /// registry's name; which of its arguments are pointers (bit i: argument
-/// i), checked whole; which point to data laid out otherwise in 64-bit
-/// code, NULL only. The others are 32-bit values, whose registers' upper
-/// halves the psABI leaves undefined, truncated.
+/// i), checked whole; which point to pointers, whose 8-byte places' upper
+/// halves are cleared before the call (the handler writes the low half);
+/// which point to data laid out otherwise in 64-bit code, NULL only. The
+/// others are 32-bit values, whose registers' upper halves the psABI
+/// leaves undefined, truncated.
 pub(crate) struct WeCall {
     pub module: &'static str,
     pub name: &'static str,
+    /// The prototype's argument count (the registry's `argc` serves the
+    /// trace only, and is not always the handler's).
+    pub args: u8,
     pub pointers: u16,
     pub null_only: u16,
+    pub pointer_outs: u16,
 }
 
 use super::we_calls::WE_CALLS;
@@ -346,9 +352,17 @@ impl super::Loader {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
                     .and_then(|at| self.guest_read::<u64>(at));
-                match we_args(usize::from(entry.argc), call.pointers, call.null_only, registers, stack) {
+                let argc = usize::from(call.args);
+                match we_args(argc, call.pointers, call.null_only, registers, stack) {
                     Ok(args) => {
-                        debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..usize::from(entry.argc).min(MAX_ARGS)]);
+                        debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..argc.min(MAX_ARGS)]);
+                        // A pointer's place is 8 bytes: its upper half
+                        // cleared, the handler writes the low one.
+                        for (i, &place) in args.iter().enumerate().take(argc.min(MAX_ARGS)) {
+                            if call.pointer_outs & (1 << i) != 0 && place != 0 && self.guest_write::<u32>(place.wrapping_add(4), 0).is_none() {
+                                return self.we_return(vcpu, vcpu_id, ordinal, ApiResult::Normal(ERROR_INVALID_PARAMETER));
+                            }
+                        }
                         (entry.handler)(self, vcpu, vcpu_id, args)
                     }
                     Err(e) => {
@@ -358,6 +372,12 @@ impl super::Loader {
                 }
             }
         };
+        self.we_return(vcpu, vcpu_id, ordinal, result)
+    }
+
+    /// The end of a WE call with `result`: its return, or the thread's or
+    /// process's end.
+    fn we_return(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32, result: ApiResult) -> WeCallEnd {
         match result {
             ApiResult::Normal(rc) => {
                 let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
@@ -498,9 +518,22 @@ mod tests {
     fn we_calls_are_found_through_the_registry() {
         let write = api_registry::find_by_module_and_name("DOSCALLS", "DosWrite").expect("DosWrite");
         let (entry, call) = we_call(write).expect("a WE call");
-        assert_eq!((entry.name, entry.argc, call.pointers, call.null_only), ("DosWrite", 4, 0b1010, 0));
+        assert_eq!((entry.name, call.args, call.pointers, call.null_only), ("DosWrite", 4, 0b1010, 0));
         let thread = api_registry::find_by_module_and_name("DOSCALLS", "DosCreateThread").expect("DosCreateThread");
         assert!(we_call(thread).is_none(), "a function pointer: no callbacks into WE code yet");
+    }
+
+    /// The registry's argument counts (what the trace prints) agree with
+    /// the headers' prototypes for every call WE programs may make (three
+    /// did not: DosSetFileMode, DosOpen, DosAllocMem).
+    #[test]
+    fn registry_argument_counts_match_the_prototypes() {
+        for c in WE_CALLS {
+            let ordinal = api_registry::find_by_module_and_name(c.module, c.name).expect("in the registry")
+                + crate::loader::constants::module_base(c.module).expect("a module");
+            let entry = api_registry::find(ordinal).expect("its entry");
+            assert_eq!(entry.argc, c.args, "{}'s argc", c.name);
+        }
     }
 
     /// No registry handler that reads the caller's registers or stack

@@ -2,7 +2,8 @@
 /* malloc.c - Warpine's small C runtime (ADR-0096): a first-fit heap.
  *
  * Memory comes from DosAllocMem in arenas of at least ARENA_SIZE, never
- * given back. Every block starts with a 16-byte header, so the memory
+ * given back. Every block starts with a header of a multiple of 16 bytes
+ * (16 in 32-bit code, 32 in a WE program's 64-bit code), so the memory
  * handed out is 16-byte aligned. Free blocks sit on one list in address
  * order, and a freed block merges with the free neighbours it touches.
  * Requests of LARGE_SIZE or more get their own DosAllocMem object, which
@@ -27,9 +28,9 @@ typedef struct block {
     unsigned      flags;
     unsigned      magic;
     struct block *next;    /* the next free block, by address */
-} block;
+} __attribute__((aligned(ALIGN))) block;
 
-_Static_assert(sizeof(block) == ALIGN, "the header keeps blocks aligned");
+_Static_assert(sizeof(block) % ALIGN == 0, "the header keeps blocks aligned");
 
 static block *free_list;
 static libc_lock heap_lock;
@@ -68,7 +69,7 @@ static block *take_free(size_t need)
     for (block **link = &free_list; *link; link = &(*link)->next) {
         block *b = *link;
         if (b->size < need) continue;
-        if (b->size - need >= 2 * ALIGN) {
+        if (b->size - need >= sizeof(block) + ALIGN) {
             block *rest = (block *)((char *)b + need);
             rest->size = b->size - need;
             rest->next = b->next;
@@ -85,7 +86,7 @@ static block *take_free(size_t need)
 void *malloc(size_t size)
 {
     if (size == 0) size = 1;
-    if (size > SIZE_MAX - 2 * ALIGN) { errno = ENOMEM; return NULL; }
+    if (size > SIZE_MAX - sizeof(block) - ALIGN) { errno = ENOMEM; return NULL; }
     size_t need = round_up(size + sizeof(block), ALIGN);
     block *b;
     if (need >= LARGE_SIZE) {

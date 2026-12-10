@@ -2933,7 +2933,7 @@ fn test_rust_we_hello() {
     let exe = "samples/rust_we_hello/target/x86_64-warpine-we/debug/rust_we_hello.exe";
     let (out, code) = run_sample(exe, 15);
     assert!(!out.contains("FAIL"), "{out}");
-    assert_eq!(out.matches("ok   ").count(), 3, "{out}");
+    assert_eq!(out.matches("ok   ").count(), 4, "{out}");
     assert!(out.contains("Hello from Rust on WE!") && out.contains("rust_we_hello: done"), "{out}");
     assert_eq!(code, 7, "{out}");
 }
@@ -2994,39 +2994,32 @@ fn test_c_hello_from_gcc_and_clang() {
 }
 
 /// WE (ADR-0179 / ADR-0180): samples/we_hello built by GCC and by clang
-/// (each when installed) as x86-64 objects with the SDK's headers and its
-/// WE start-up code, linked by `lx-link --we`, run in long mode with two
-/// arguments: every check ok, its output written, its exit code 7.
+/// (each when installed) through its Makefile and the SDK: x86-64 objects,
+/// the SDK's C runtime built as x86-64 code (`make -C sdk we`), linked by
+/// `lx-link --we`; run in long mode with two arguments: every check ok,
+/// printf's output flushed at exit, its exit code 7.
 #[test]
 fn test_we_hello_from_gcc_and_clang() {
-    if !kvm_available() { return; }
+    let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_make { return; }
     for compiler in ["gcc", "clang"] {
         if !compiler_available(compiler) {
             eprintln!("skipping we_hello with {compiler}: not installed");
             continue;
         }
         let dir = tempfile::tempdir().expect("tempdir");
-        let include = Command::new(compiler).args(["-m64", "-print-file-name=include"]).output().expect("run the compiler");
-        let include = String::from_utf8_lossy(&include.stdout).trim().to_string();
-        let mut flags = vec!["-m64", "-O2", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector",
-                             "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
-                             "-nostdinc", "-isystem", "sdk/include", "-isystem", &include];
-        if compiler == "clang" { flags.push("--target=x86_64-unknown-none"); }
-        let objects: Vec<_> = [("crt0", "sdk/libc/we_crt0.c"), ("we_hello", "samples/we_hello/we_hello.c")].iter().map(|(name, src)| {
-            let obj = dir.path().join(format!("{name}.o"));
-            let out = Command::new(compiler).args(&flags).args(["-c", src, "-o"]).arg(&obj)
-                .output().expect("run the compiler");
-            assert!(out.status.success(), "{compiler} {src}:\n{}", String::from_utf8_lossy(&out.stderr));
-            obj
-        }).collect();
+        let vars = [format!("CC={compiler}"), format!("OS2_BUILD={}", dir.path().join("sdk").display()),
+                    format!("BUILD={}", dir.path().display()),
+                    format!("LX_LINK={}", env!("CARGO_BIN_EXE_lx_link"))];
+        let out = Command::new("make").args(["-s", "-C", "samples/we_hello"]).args(&vars).output().expect("run make");
+        assert!(out.status.success(), "make -C samples/we_hello ({compiler}):\n{}{}",
+                String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_hello.exe");
-        let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).args(["--we", "--gc-sections"]).args(&objects)
-            .arg("-o").arg(&exe).output().expect("run lx-link");
-        assert!(out.status.success(), "lx-link --we ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 14, "{compiler}:\n{out}");
-        assert!(out.contains("Hello from WE") && out.contains("we_hello: done"), "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 16, "{compiler}:\n{out}");
+        assert!(out.contains("Hello from WE") && out.contains("printf works too (3 arguments)")
+                && out.contains("we_hello: done"), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
     }
 }

@@ -100,8 +100,9 @@ OS2_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_BASEFLAGS)) \
 # WE programs (Warpine's 64-bit format, ADR-0179 / ADR-0180): x86-64 code,
 # not position-independent, the small code model (everything below 2 GB),
 # the SDK's headers; linked with `$(LX_LINK) --we --gc-sections
-# $(OS2_WE_CRT0) <objects> -o prog.exe`. Only the start-up code exists for
-# them yet: the C runtime ($(OS2_LIBC)) is 32-bit (samples/we_hello).
+# $(OS2_WE_CRT0) <objects> $(OS2_WE_LIBC) -o prog.exe`: the same C runtime
+# as 32-bit programs' (but for setjmp / longjmp and DosGetMessage), built
+# as x86-64 code by `make -C $(WARPINE_SDK) we` (samples/we_hello).
 OS2_WE_BASEFLAGS = -m64 -O2 -ffreestanding -fno-pic -mcmodel=small -fno-stack-protector \
                    -ffunction-sections -fdata-sections
 ifneq ($(findstring clang,$(notdir $(CC))),)
@@ -110,11 +111,11 @@ endif
 OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include \
                 -isystem $(shell $(CC) -m64 -print-file-name=include)
 OS2_WE_CRT0 = $(OS2_BUILD)/we/crt0.o
-$(OS2_WE_CRT0): $(WARPINE_SDK)/libc/we_crt0.c
-	@mkdir -p $(dir $@)
-	$(CC) $(OS2_WE_CFLAGS) -Wall -Wextra -c $< -o $@
+OS2_WE_LIBC = $(OS2_BUILD)/we/libos2c.a
 
 ifndef WARPINE_SDK_BUILDING
+$(OS2_WE_CRT0) $(OS2_WE_LIBC):
+	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD) we
 $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)
 $(OS2_LIBWPS) $(OS2_WPS_DLL): $(SOMIDL) $(wildcard $(WARPINE_SDK)/wps/* $(WARPINE_SDK)/include/wp*.idl)

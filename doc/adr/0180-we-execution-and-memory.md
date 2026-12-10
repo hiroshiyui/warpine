@@ -86,6 +86,18 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): a C runtime and an allocator for WE
+
+- **Pointers to pointers:** a parameter pointing to a data pointer (`PPVOID`, `PULONG *`) is a "pointer out" in the generated table (`pointer_outs`). Its address is checked below 4 GB, and before the handler runs Warpine clears the upper half of the 8-byte place it points to. The handler writes the low half; an input value there keeps its low half. `DosAllocMem`, `DosSubAllocMem`, `DosGetNamedSharedMem` and `DosAllocThreadLocalMemory` work so. A pointer to a function pointer stays NULL-only.
+- **No 32-bit DLLs:** `DosLoadModule`, `DosQueryProcAddr` and `DosQueryProcType` are left out of the table (`LX_MODULE_CALLS`): a WE process cannot run a 32-bit DLL's code.
+- **Argument counts from the prototypes:** a WE call takes as many arguments as its header prototype names. The registry's `argc` serves the trace only, and three entries had it wrong (`DosSetFileMode`, `DosOpen`, `DosAllocMem`: so `DosAllocMem`'s flags arrived as 0). They are corrected, and `registry_argument_counts_match_the_prototypes` holds the registry to the prototypes for every WE call.
+- **The C runtime:** `make -C sdk we` builds the SDK's runtime as x86-64 code into `$(OS2_BUILD)/we`: `$(OS2_WE_CRT0)`, from the same `crt0.c` (argv with quotes, the environment, constructors, `exit` flushing stdio), and `$(OS2_WE_LIBC)`, every source but the i386-only ones (`setjmp.c` and `msgstub.c`, assembly; `divdi3.c`, i386's 64-bit division). `malloc`'s block header is aligned to 16 bytes, so 32 bytes in 64-bit code. `sdk/libc/we_crt0.c` is gone.
+- **Rust:** the runtime crate's allocator (`DosAllocMem`) works for WE programs: `samples/rust_we_hello` fills a `Vec`.
+
+**Warpine's own (unverified):** pointers to data pointers treated as outputs whose places' upper halves are cleared; the 32-bit DLL calls left out.
+
+**Tests:** `we_exec.rs`'s `registry_argument_counts_match_the_prototypes`; `gen_api`'s `we_calls` tests (pointer outs, argument counts); `test_we_hello_from_gcc_and_clang` builds `samples/we_hello` through its Makefile and the SDK's WE runtime (16 checks: `printf`, `snprintf` with 64-bit values, `malloc` / `free` aligned, `DosAllocMem` filling an 8-byte place); `test_rust_we_hello` (a `Vec`).
+
 ## Addendum (2026-12-10): the 64-bit TIB and PIB
 
 Point 5's layouts are built. Warpine's own records stay the 32-bit TIB and PIB, which its code reads throughout; WE programs see 64-bit copies, written from them:
@@ -117,7 +129,7 @@ WE now has its own descriptors and IDT, so a CPU exception reaches Warpine inste
 
 - **a 32-bit value:** its register's low half;
 - **a pointer to data laid out alike** in 32- and 64-bit code (bytes, scalars, structures of them without pointers, `long` or 64-bit members): checked below 4 GB;
-- **a pointer to data laid out otherwise** (a structure holding pointers, a pointer to a pointer, `long` or 64-bit members): only NULL is taken (`ERROR_INVALID_PARAMETER` otherwise) until that structure's 64-bit layout is defined. `DosOpen` works with no EA buffer; `DosAllocMem`'s `PPVOID` waits for its own step.
+- **a pointer to data laid out otherwise** (a structure holding pointers, a pointer to a pointer, `long` or 64-bit members): only NULL is taken (`ERROR_INVALID_PARAMETER` otherwise) until that structure's 64-bit layout is defined. `DosOpen` works with no EA buffer; `DosAllocMem`'s `PPVOID` waits for its own step (since taken: the addendum "a C runtime and an allocator for WE").
 
 Left out: calls with function pointers (no callbacks into WE code yet), 64-bit or structure values (one register for WE, two stack slots for LX), variable arguments or types the headers do not define; the modules served by sub-dispatchers that read the stack directly (PMWIN, PMGPI, VIO, KBD, MOU); the seven registry handlers that read the vCPU themselves. That makes 377 calls.
 

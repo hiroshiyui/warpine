@@ -118,7 +118,7 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,i,a| ApiResult::Normal(l.dos_get_info_seg(i,a[0],a[1])) },
     ApiEntry { ordinal: 75,  module: "DOSCALLS", name: "DosQueryFileMode16", argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_file_mode_16(a[0],a[1])) },
-    ApiEntry { ordinal: 84,  module: "DOSCALLS", name: "DosSetFileMode",   argc: 2,
+    ApiEntry { ordinal: 84,  module: "DOSCALLS", name: "DosSetFileMode",   argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_file_mode(a[0],a[1])) },
     ApiEntry { ordinal: 110, module: "DOSCALLS", name: "DosForceDelete",   argc: 1,
                handler: |l,_v,_i,a| { debug!("DosForceDelete stub"); ApiResult::Normal(l.dos_delete(a[0])) } },
@@ -262,7 +262,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 272, module: "DOSCALLS", name: "DosSetFileSize",   argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_set_file_size(a[0],a[1])) },
     // DosOpen: pszName, phf, pulAction, [cbFile@16 unused], [ulAttr@20 unused], fsOpenFlags, fsOpenMode
-    ApiEntry { ordinal: 273, module: "DOSCALLS", name: "DosOpen",          argc: 7,
+    ApiEntry { ordinal: 273, module: "DOSCALLS", name: "DosOpen",          argc: 8,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_open_with_eas(a[0],a[1],a[2],a[5],a[6],a[7])) },
     ApiEntry { ordinal: 274, module: "DOSCALLS", name: "DosQueryCurrentDir",  argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_query_current_dir(a[0],a[1],a[2])) },
@@ -308,7 +308,7 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,id,a| l.dos_exit_list(id, a[0], a[1]) },
 
     // ── DOSCALLS — memory ─────────────────────────────────────────────────
-    ApiEntry { ordinal: 299, module: "DOSCALLS", name: "DosAllocMem",      argc: 2,
+    ApiEntry { ordinal: 299, module: "DOSCALLS", name: "DosAllocMem",      argc: 3,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_alloc_mem(a[0],a[1],a[2])) },
     ApiEntry { ordinal: 300, module: "DOSCALLS", name: "DosAllocSharedMem", argc: 4,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_alloc_shared_mem(a[0],a[1],a[2],a[3])) },

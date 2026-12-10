@@ -26,6 +26,18 @@ ifeq ($(findstring clang,$(notdir $(CC))),)
 LIBC_CFLAGS += -fno-tree-loop-distribute-patterns
 endif
 
+# WE programs (ADR-0180): the same runtime as x86-64 code, built by
+# `make we` into $(OS2_BUILD)/we, but for the i386-only parts (setjmp's and
+# DosGetMessage's assembly, the 64-bit division helpers); its crt0 from the
+# same source.
+WE_BUILD       = $(OS2_BUILD)/we
+WE_LIBC_SRCS   = $(filter-out setjmp.c msgstub.c divdi3.c,$(LIBC_SRCS))
+WE_LIBC_OBJS   = $(WE_LIBC_SRCS:%.c=$(WE_BUILD)/%.o)
+WE_LIBC_CFLAGS = $(OS2_WE_CFLAGS) -std=gnu11 -Wall -Wextra -Werror
+ifeq ($(findstring clang,$(notdir $(CC))),)
+WE_LIBC_CFLAGS += -fno-tree-loop-distribute-patterns
+endif
+
 CXX_SRCS  = new.cc stdexcept.cc typeinfo.cc cxa_exception.cc
 CXX_OBJS  = $(OS2_BUILD)/unwind.o $(CXX_SRCS:%.cc=$(OS2_BUILD)/%.o)
 CXX_HEADERS = $(wildcard include/c++/*) include/unwind.h libcxx/cxxabi_internal.h
@@ -36,6 +48,16 @@ $(OS2_BUILD)/%.o: libc/%.c $(HEADERS) | $(OS2_BUILD)
 	$(CC) $(LIBC_CFLAGS) -c $< -o $@
 
 $(OS2_LIBC): $(LIBC_OBJS)
+	rm -f $@
+	$(AR) rcs $@ $^
+
+we: $(OS2_WE_CRT0) $(OS2_WE_LIBC)
+
+$(WE_BUILD)/%.o: libc/%.c $(HEADERS)
+	@mkdir -p $(WE_BUILD)
+	$(CC) $(WE_LIBC_CFLAGS) -c $< -o $@
+
+$(OS2_WE_LIBC): $(WE_LIBC_OBJS)
 	rm -f $@
 	$(AR) rcs $@ $^
 

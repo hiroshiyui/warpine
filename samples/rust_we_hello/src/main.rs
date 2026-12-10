@@ -8,14 +8,18 @@
 //!     -Z json-target-spec \
 //!     --target ../../targets/x86_64-warpine-we.json
 //!
-//! It prints an ok or FAIL line for what a 64-bit program relies on and
+//! It prints an ok or FAIL line for what a 64-bit program relies on (the
+//! heap too, through the runtime's DosAllocMem allocator) and
 //! ends with 7 (`test_rust_we_hello`).
 
 #![no_std]
 #![no_main]
 
-// The runtime: `_start`, the panic handler.
+// The runtime: `_start`, the panic handler, the allocator (DosAllocMem).
 extern crate warpine_os2_rt;
+extern crate alloc;
+
+use alloc::vec::Vec;
 
 use warpine_os2 as os2;
 
@@ -40,6 +44,8 @@ pub extern "C" fn os2_main() -> u32 {
     check(b"calls through a table of pointers", TABLE[0](21) == 42 && TABLE[1](5) == 15);
     let big = core::hint::black_box(0x1_2345_6789u64);
     check(b"64-bit arithmetic", big * 16 == 0x12_3456_7890 && big >> 32 == 1);
+    let squares: Vec<u64> = (1..=1000u64).map(|i| i * i).collect();
+    check(b"a Vec on the heap (DosAllocMem)", squares.len() == 1000 && squares.iter().sum::<u64>() == 333_833_500);
     let _ = os2::file::write_stdout(b"rust_we_hello: done\r\n");
     7
 }
