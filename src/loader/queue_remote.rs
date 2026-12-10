@@ -441,8 +441,15 @@ fn mount_namespace(pid: u32) -> Option<crate::bus::broker::Namespace> {
 /// writer's own check stands alone; an owner in a package cannot tell a
 /// program outside packages, which may reach it, from another package's
 /// (both in another namespace), and serves both.
+///
+/// A writer with a package record (`writer_package`, written by unconfined
+/// Warpine code into the guarded directory, ADR-0172 addendum 2026-12-10,
+/// part 2) is that package's whatever its namespace: served only by its
+/// own package's owner. So an owner inside a package refuses another
+/// package's writer, which it could not tell from one outside packages.
 pub fn owner_serves(owner: &str, own_ns: Option<crate::bus::broker::Namespace>,
-                    writer_ns: Option<crate::bus::broker::Namespace>) -> bool {
+                    writer_ns: Option<crate::bus::broker::Namespace>, writer_package: Option<&str>) -> bool {
+    if let Some(p) = writer_package { return p == owner; }
     match (own_ns, writer_ns) {
         (Some(o), Some(w)) if o != w => owner != NO_PACKAGE,
         _ => true,
@@ -459,7 +466,11 @@ fn serve_writer(shared: Arc<SharedState>, mut s: UnixStream, peer: u32, idle: Du
     // read holds this one no longer than a writer waits for it.
     let _ = s.set_read_timeout(Some(idle));
     let _ = s.set_write_timeout(Some(REPLY_TIMEOUT));
-    let writer = if owner_serves(&own_package(), own_ns, mount_namespace(peer)) {
+    let recorded = {
+        let slots = shared.thread_slots.lock_or_recover();
+        slots.session().map(|s| super::session_threads::guarded_of_session(s.dir_path()))
+    }.and_then(|g| super::session_threads::package_of(&g, peer, &super::session_threads::proc_start_time));
+    let writer = if owner_serves(&own_package(), own_ns, mount_namespace(peer), recorded.as_deref()) {
         let slots = shared.thread_slots.lock_or_recover();
         slots.session().and_then(|t| t.tables().ok()).and_then(|t| t.os2_of_host(peer).ok().flatten())
     } else {
@@ -954,11 +965,17 @@ mod tests {
     #[test]
     fn an_owner_outside_packages_refuses_a_writer_in_another_namespace() {
         let (a, b) = (Some((1, 10)), Some((1, 11)));
-        assert!(owner_serves(NO_PACKAGE, a, a));
-        assert!(!owner_serves(NO_PACKAGE, a, b), "a package's process");
-        assert!(owner_serves(NO_PACKAGE, a, None) && owner_serves(NO_PACKAGE, None, b), "cannot be told");
-        assert!(owner_serves("org.example.p", a, b), "a package's owner: a program outside packages may reach it");
-        assert!(owner_serves("org.example.p", a, a));
+        assert!(owner_serves(NO_PACKAGE, a, a, None));
+        assert!(!owner_serves(NO_PACKAGE, a, b, None), "a package's process");
+        assert!(owner_serves(NO_PACKAGE, a, None, None) && owner_serves(NO_PACKAGE, None, b, None), "cannot be told");
+        assert!(owner_serves("org.example.p", a, b, None), "a package's owner: a program outside packages may reach it");
+        assert!(owner_serves("org.example.p", a, a, None));
+        // A writer's package record decides (ADR-0172 addendum 2026-12-10,
+        // part 2): an owner inside a package refuses another package's
+        // writer even in another namespace, and serves its own package's.
+        assert!(!owner_serves("org.example.p", a, b, Some("org.example.q")), "another package's writer");
+        assert!(owner_serves("org.example.p", a, b, Some("org.example.p")), "its own package's");
+        assert!(!owner_serves(NO_PACKAGE, a, a, Some("org.example.q")), "a recorded package's writer, unconfined owner");
         let own = mount_namespace(std::process::id());
         assert!(own.is_some(), "this process's own namespace");
         assert_eq!(mount_namespace(std::process::id()), own, "the same each time");

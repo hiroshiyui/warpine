@@ -417,8 +417,80 @@ fn remove_guarded(path: &std::path::Path) {
                 let _ = std::fs::remove_file(format!("/proc/self/fd/{}/{name}", dir.as_raw_fd()));
             }
         }
+        // The package records (ADR-0172 addendum 2026-12-10, part 2).
+        if let Ok(entries) = std::fs::read_dir(format!("/proc/self/fd/{}", dir.as_raw_fd())) {
+            for e in entries.take(MAX_ENTRIES).flatten() {
+                let name = e.file_name();
+                if name.to_str().is_some_and(|n| n.starts_with(PACKAGE_RECORD_PREFIX)) {
+                    let _ = std::fs::remove_file(e.path());
+                }
+            }
+        }
     }
     let _ = std::fs::remove_dir(&guarded);
+}
+
+/// The start of a package record's name in the guarded directory:
+/// `pkg-<host pid>`, holding `<start time> <package id>` (ADR-0172
+/// addendum 2026-12-10, part 2). Written only by unconfined Warpine code
+/// (a package's anchor, or the process itself before it confines itself),
+/// read by any process of the session, packages' too (read-only).
+pub const PACKAGE_RECORD_PREFIX: &str = "pkg-";
+/// Largest package record.
+const MAX_PACKAGE_RECORD: usize = 256;
+
+/// The guarded directory of session directory `session`, as it is (not
+/// made).
+pub fn guarded_of_session(session: &std::path::Path) -> PathBuf { guarded_of(session) }
+
+/// The guarded directory of session directory `session` (the thread
+/// session's), made when missing.
+pub fn guarded_dir(session: &std::path::Path) -> PathBuf {
+    let g = guarded_of(session);
+    let _ = open_private_dir(&g, true);
+    g
+}
+
+/// Record that host process `pid` (started at `start`) is package
+/// `package`'s.
+pub fn write_package_record(guarded: &std::path::Path, pid: u32, start: u64, package: &str) -> std::io::Result<()> {
+    let dir = open_private_dir(guarded, true)?.ok_or_else(|| std::io::Error::other("no guarded directory"))?;
+    let at = |name: &str| format!("/proc/self/fd/{}/{name}", dir.as_raw_fd());
+    let name = format!("{PACKAGE_RECORD_PREFIX}{pid}");
+    let aside = format!("{name}.new");
+    let _ = std::fs::remove_file(at(&aside));
+    let mut f = OpenOptions::new().write(true).create_new(true).mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW).open(at(&aside))?;
+    f.write_all(format!("{start} {package}\n").as_bytes())?;
+    drop(f);
+    std::fs::rename(at(&aside), at(&name))
+}
+
+/// Forget host process `pid`'s package record.
+pub fn remove_package_record(guarded: &std::path::Path, pid: u32) {
+    if let Ok(Some(dir)) = open_private_dir(guarded, false) {
+        let _ = std::fs::remove_file(format!("/proc/self/fd/{}/{PACKAGE_RECORD_PREFIX}{pid}", dir.as_raw_fd()));
+    }
+}
+
+/// The package of live host process `pid`, by its record (its start time
+/// checked against `start_time`); `None` without one.
+pub fn package_of(guarded: &std::path::Path, pid: u32, start_time: &dyn Fn(u32) -> Option<u64>) -> Option<String> {
+    let path = guarded.join(format!("{PACKAGE_RECORD_PREFIX}{pid}"));
+    let f = OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).ok()?;
+    let mut buf = Vec::new();
+    f.take(MAX_PACKAGE_RECORD as u64).read_to_end(&mut buf).ok()?;
+    let (start, package) = parse_package_record(&buf)?;
+    (start_time(pid) == Some(start)).then_some(package)
+}
+
+/// A package record's start time and package ID.
+pub fn parse_package_record(bytes: &[u8]) -> Option<(u64, String)> {
+    let text = std::str::from_utf8(bytes).ok()?.strip_suffix('\n')?;
+    let (start, package) = text.split_once(' ')?;
+    let start = start.parse().ok()?;
+    (!package.is_empty() && package.len() <= 128 && !package.contains(char::is_whitespace))
+        .then(|| (start, package.to_string()))
 }
 
 fn euid() -> u32 {
@@ -1027,6 +1099,30 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    /// Package records (ADR-0172 addendum 2026-12-10, part 2): one
+    /// written is read back for the live process it names, not for a pid
+    /// used again; removed, it is gone; the guarded directory is swept of
+    /// them with the session.
+    #[test]
+    fn package_records_name_a_live_process_only() {
+        let base = tempfile::tempdir().unwrap();
+        let session = base.path().join("s");
+        std::fs::create_dir(&session).unwrap();
+        let g = guarded_dir(&session);
+        assert!(g.is_dir());
+        write_package_record(&g, 42, 7, "org.example.p").unwrap();
+        assert_eq!(package_of(&g, 42, &|_| Some(7)).as_deref(), Some("org.example.p"));
+        assert_eq!(package_of(&g, 42, &|_| Some(8)), None, "a pid used again");
+        assert_eq!(package_of(&g, 43, &|_| Some(7)), None, "no record");
+        remove_package_record(&g, 42);
+        assert_eq!(package_of(&g, 42, &|_| Some(7)), None);
+        write_package_record(&g, 44, 1, "org.example.q").unwrap();
+        remove_guarded(&session);
+        assert!(!g.exists(), "swept with its records");
+        assert_eq!(parse_package_record(b"12 org.example.p\n"), Some((12, "org.example.p".into())));
+        assert!(parse_package_record(b"12 two words\n").is_none() && parse_package_record(b"x p\n").is_none());
+    }
 
     /// The tree table (ADR-0090 addendum 2026-12-10): what it writes it
     /// reads back; malformed lines are skipped.

@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **A queue owner inside a package refuses another package's writers** (ADR-0172 addendum, part 2): each package's process has a record in the guarded session directory, written by unconfined Warpine code and readable (not writable) by packages, and an owner serves a recorded writer only when it is its own package's.
 - The bus launcher lists and reads the packages in `C:\WARPINE\APPS` through the drive, not by host path; a `.WAP` named from outside its package starts only when its host path names the file checked beneath the drive's root (ADR-0009 addendum).
 - **Drive files are no longer opened by a host path that was checked earlier** (ADR-0009 addendum): DLLs and programs on a drive, the `%ETC%` files, copies between drives and CMD's `TYPE`, `>` / `>>` and `COPY a+b` read and write through descriptors opened beneath the drive's root, so a link swapped in after the check cannot lead them outside the drive. A copy between drives also works from a package's folder now.
 - **A package can no longer take a queue server's name first** (ADR-0172 addendum): a process outside packages records a name a package already holds, and clients outside packages reach its queue rather than the package's. An owner also caps the connections of one package's processes (one mount namespace, as the kernel tells) at 16 of its 64, so a package with many processes cannot take them all.

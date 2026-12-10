@@ -985,9 +985,21 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // (the records, the table of which blocks each process may map) gives
     // a package no more than its process holds already: it maps the whole
     // shared arena, the table bounds only what its guest reaches.
+    // And its guarded sibling, read-only: the package records there tell
+    // a queue owner inside a package which package a writer is (ADR-0172
+    // addendum 2026-12-10, part 2); unconfined Warpine code writes them.
+    let mut guarded = None;
     if let Some(dir) = loader.shared.thread_slots.lock_or_recover().session().map(|s| s.dir_path().to_path_buf()) {
+        let g = loader::session_threads::guarded_dir(&dir);
         granted.push((dir, false));
+        granted.push((g.clone(), true));
+        guarded = Some(g);
     }
+    let record_package = |pid: u32| if let Some(g) = &guarded
+        && let Some(start) = loader::session_threads::proc_start_time(pid)
+        && let Err(e) = loader::session_threads::write_package_record(g, pid, start, &package.manifest.id) {
+        log::warn!("{}: its package record cannot be written: {e}", package.manifest.id);
+    };
     let session = loader.shared.npipes.lock_or_recover().session_dir();
     if let Some(session) = &session {
         granted.push((session.clone(), false));
@@ -1070,7 +1082,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         let started = |pid: Option<u32>| {
             if let Some(adm) = admitted.borrow_mut().take() { loader::inherit::child_started(&loader.shared, adm, pid); }
             host.set(pid);
-            if let Some(pid) = pid { register(pid); }
+            if let Some(pid) = pid { register(pid); record_package(pid); }
         };
         match namespace::run_inside(&plan, (std::ffi::OsStr::new(file_path), &absolute), link, setup, started) {
             Ok(status) => {
@@ -1079,6 +1091,9 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                     Some(host) => loader.shared.child_exit_code(host, status),
                     None => status.code().map(|c| c as u32),
                 };
+                if let (Some(g), Some(pid)) = (&guarded, host.get()) {
+                    loader::session_threads::remove_package_record(g, pid);
+                }
                 loader.shared.leave_thread_session();
                 let code = code.unwrap_or_else(|| 128 + status.signal().unwrap_or(0) as u32);
                 loader::exit_report::report(code);
@@ -1095,6 +1110,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
     // The debugger's socket before Landlock, which would not let a Unix
     // socket's file be made, and before the network filter.
     let gdb = if format == ExeFormat::LX { gdb_port.as_ref().and_then(bind_gdb) } else { None };
+    // Without namespaces: its own record, written before it is confined.
+    record_package(std::process::id());
     sandbox::confine_process(&granted, Some(sandbox::Program::Package(std::path::Path::new(file_path))),
                              syscall_filter::Role::Guest);
     // Its network, narrowed after the debugger's socket is bound (ADR-0165

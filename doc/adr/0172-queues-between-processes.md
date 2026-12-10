@@ -67,3 +67,14 @@ The data already reaches the owner: giveable shared memory lives in the session'
 - **One package's processes share 16 places of an owner's 64.** The owner counts the connections of writers in another mount namespace than its own by that namespace (`Serving::by_namespace`, `MAX_CONNECTIONS_PER_NAMESPACE`), which the kernel gives, not the writer; 8 per process still hold. A package with many processes can no longer take all 64; where the namespace cannot be read, only the per-process count holds.
 - **Not done: the trusted package record** the TODO proposed (written by the anchor into the guarded directory). An owner inside a package, the case it was for, cannot read the guarded directory either: packages are not granted it (ADR-0169). It needs packages granted read access there first, which is a decision of its own; `doc/TODOs.md` keeps it.
 - **Warpine's own (unverified):** the order of holders, 16 places per namespace.
+
+## Addendum (2026-12-10, part 2): trusted package records
+
+The user chose a read-only grant of the guarded session directory to packages (2026-12-10), so the record the first part left can be built.
+
+- **The record:** `pkg-<host pid>` = `<start time> <package id>` in the guarded directory (`session_threads.rs`: `write_package_record`, `package_of`).
+  - A package's anchor writes it as its process inside starts, before that runs guest code. Without namespaces, the process writes its own before it confines itself.
+  - It is removed when the anchor's process ends, and swept with the session.
+- **Who can write it:** only unconfined Warpine code writes these records. Packages get the directory read-only (their Landlock grants, and so their namespace's bind mounts).
+- **The owner's check:** `owner_serves` takes a writer's recorded package first. A recorded writer is served only by its own package's owner, so an owner inside a package now refuses another package's writer, which it could not tell from one outside packages. Without a record the namespaces decide as before.
+- **Left (unverified, `doc/TODOs.md`):** a process a package's process starts without an anchor of its own (without namespaces, where its starter is already confined) has no record. There the namespace and the writer's own check remain.
