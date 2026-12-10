@@ -23,6 +23,13 @@ APIRET APIENTRY WrpQueryUnwindTables(PVOID pCode, PVOID *ppBegin);
  * Warpine's own bit, above those IBM documents. */
 #define WRP_FAPPTYP_WE  0x00010000
 
+/* Warpine's program flags (ADR-0184): `lx-link --utf8` writes a resource of
+ * type WRP_RT_FLAGS, id 1, holding "WRPF" and a ULONG of these flags, which
+ * the loader reads before the program runs. WRP_FLAG_UTF8: the program
+ * opted in to codepage 1208 (UTF-8) as its process codepage. Warpine's own. */
+#define WRP_RT_FLAGS    0x7FF0
+#define WRP_FLAG_UTF8   0x0001
+
 /* The calling thread's runtime block: WRP_RUNTIME_BLOCK_SIZE bytes, zero
  * when the thread starts, that every module of the process shares on
  * that thread (the same address on every thread). Words 0 and 1 belong to

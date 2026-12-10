@@ -187,6 +187,9 @@ pub struct Manifest {
     pub permissions: Permissions,
     /// `[bus]` (format 2); nothing when absent.
     pub bus: BusGrants,
+    /// `codepage = "utf-8"` (format 2, ADR-0184 step 4): the package's
+    /// programs opt in to codepage 1208 (UTF-8) as their process codepage.
+    pub utf8: bool,
 }
 
 /// Parse the TOML subset.
@@ -333,9 +336,9 @@ const FORMAT_1: Schema = &[
     ("permissions", &["read", "write", "network", "devices"]),
 ];
 
-/// Format 2's: format 1's and `[bus]` (ADR-0166).
+/// Format 2's: format 1's, `[bus]` (ADR-0166) and `codepage` (ADR-0184).
 const FORMAT_2: Schema = &[
-    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file"]),
+    ("package", &["format", "id", "name", "version", "program", "description", "icon", "icon-file", "codepage"]),
     ("file-types", &["extensions", "types"]),
     ("permissions", &["read", "write", "network", "devices"]),
     ("bus", &["own", "talk", "allow", "provides"]),
@@ -452,7 +455,12 @@ pub fn parse(text: &str) -> Result<Manifest, ManifestError> {
         }
         *list = names;
     }
-    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus })
+    let utf8 = match string("package", "codepage")? {
+        None => false,
+        Some((cp, _)) if cp == "utf-8" => true,
+        Some((cp, line)) => return err(line, format!("codepage must be \"utf-8\" (the only one a package chooses), not {cp:?}")),
+    };
+    Ok(Manifest { format, id, name, version, program, description, icon, extensions, types, permissions, bus, utf8 })
 }
 
 /// An ID: reverse-DNS, at least two parts, each a lower-case letter then
@@ -730,6 +738,19 @@ devices = ["sound"]
         assert_eq!(parse("id = \"a.b\"\n").unwrap_err().line, 1, "a key outside a table");
         assert_eq!(parse("").unwrap_err().line, 0, "no [package]");
         assert_eq!(parse("[package]\nid = \"a.b\"\n").unwrap_err().line, 0, "required keys");
+    }
+
+    /// `codepage = "utf-8"` (ADR-0184 step 4): format 2 only, and no other
+    /// codepage.
+    #[test]
+    fn a_format_2_package_opts_in_to_utf8() {
+        let base = "[package]\nid = \"a.b\"\nname = \"N\"\nversion = \"1\"\nprogram = \"P.EXE\"\n";
+        assert!(!parse(&format!("{base}format = \"2\"\n")).unwrap().utf8);
+        assert!(parse(&format!("{base}format = \"2\"\ncodepage = \"utf-8\"\n")).unwrap().utf8);
+        let e = parse(&format!("{base}format = \"2\"\ncodepage = \"850\"\n")).unwrap_err();
+        assert!(e.message.contains("utf-8"), "{e}");
+        let e = parse(&format!("{base}format = \"1\"\ncodepage = \"utf-8\"\n")).unwrap_err();
+        assert!(e.message.contains("unknown key \"codepage\""), "a format 1 manifest: {e}");
     }
 
     /// Code review 2026-12-08: nothing in `C:\WARPINE` is granted, in any

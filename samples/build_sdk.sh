@@ -161,6 +161,12 @@ build_special() {
             cc "$out/somb.o" "$src/somb.c" -I "$SAMPLES/som_test/include"
             program "$out/somb.exe" "$out/somb.o"
             ;;
+        vio_utf8_test)
+            # Also linked with --utf8 (ADR-0184 step 4): it opts in by itself.
+            cc "$out/vio_utf8_test.o" "$src/vio_utf8_test.c"
+            program "$out/vio_utf8_test.exe" "$out/vio_utf8_test.o"
+            program "$out/vio_utf8_test_u8.exe" --utf8 "$out/vio_utf8_test.o"
+            ;;
         som_layout_test|som_ordinal_test)
             local c=("$src"/*.c)
             local base

@@ -561,6 +561,49 @@ fn test_kbd_in_utf8() {
     assert!(out.contains("Passed: 3") && out.contains("Failed: 0"), "vio_utf8_test keys (exit {code}):\n{out}");
 }
 
+/// vio_utf8_test linked with `lx-link --utf8` (ADR-0184 step 4, by
+/// `samples/build_sdk.sh` for GCC and clang): the program opts in by itself,
+/// over the pinned `WARPINE_CODEPAGE=437`.
+#[test]
+fn test_vio_in_utf8_by_link_flag() {
+    let sample = "samples/vio_utf8_test/vio_utf8_test_u8.exe";
+    if !kvm_available() || !sample_exists(sample) { return; }
+    let (out, code) = run_sample(sample, 15);
+    assert!(out.contains("codepage=1208") && out.contains("Passed: 13") && out.contains("Failed: 0"),
+            "vio_utf8_test_u8 (exit {code}):\n{out}");
+}
+
+/// A package whose manifest says `codepage = "utf-8"` (ADR-0184 step 4):
+/// vio_utf8_test, not linked with `--utf8`, runs opted in from its `.WAP`.
+#[test]
+fn a_package_opts_its_program_in_to_utf8() {
+    const SAMPLE: &str = "samples/vio_utf8_test/vio_utf8_test.exe";
+    if !kvm_available() || !sample_exists(SAMPLE) { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let (home, state, run) = (dir.path().join("home"), dir.path().join("state"), dir.path().join("run"));
+    let drive_c = home.join("warpine/drive_c");
+    for d in [drive_c.clone(), state.clone(), run.clone()] { std::fs::create_dir_all(d).unwrap(); }
+    std::fs::set_permissions(&run, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let pkg = dir.path().join("pkg");
+    std::fs::create_dir_all(&pkg).unwrap();
+    std::fs::copy(sample_path(SAMPLE), pkg.join("UTF8.EXE")).unwrap();
+    std::fs::write(pkg.join("WAP.TOML"), "[package]\nformat = \"2\"\nid = \"org.warpine.tests.utf8\"\nname = \"UTF-8\"\n\
+        version = \"1\"\nprogram = \"UTF8.EXE\"\ncodepage = \"utf-8\"\n").unwrap();
+    let wap = drive_c.join("UTF8.WAP");
+    let packed = Command::new(env!("CARGO_BIN_EXE_wap")).arg("build").arg(&pkg).arg("-o").arg(&wap).output().expect("wap build");
+    assert!(packed.status.success(), "wap build: {}", String::from_utf8_lossy(&packed.stderr));
+    let out = Command::new("timeout").arg("30").arg(warpine()).arg(&wap)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", &home).env("XDG_STATE_HOME", &state).env("XDG_RUNTIME_DIR", &run)
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "warn")
+        .stdin(Stdio::null())
+        .output().expect("run warpine");
+    let text = String::from_utf8_lossy(&out.stdout);
+    assert!(text.contains("codepage=1208") && text.contains("Passed: 13") && text.contains("Failed: 0"),
+            "the package's program:\n{text}\n{}", String::from_utf8_lossy(&out.stderr));
+}
+
 /// vio_utf8_test full-screen: 漢字 in Unifont's 16 × 16 glyphs over two
 /// cells each, then " UTF-8", in white on row 0; → é on row 1 — compared
 /// with `tests/golden/vio_utf8_screen.sig` (looked at).

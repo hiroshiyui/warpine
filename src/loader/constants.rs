@@ -2338,6 +2338,18 @@ pub const EXE_MODULE_HANDLE: u32 = 0;
 /// `DosQueryAppType`: a WE program (ADR-0180 addendum), besides its type;
 /// Warpine's own bit, above the `FAPPTYP_*` IBM documents (os2/warpine.h).
 pub const WRP_FAPPTYP_WE: u32 = 0x0001_0000;
+
+/// Warpine's program flags (ADR-0184 step 4): a resource of this type, id
+/// [`WRP_FLAGS_ID`], holding [`WRP_FLAGS_MAGIC`] and a flag word, written by
+/// `lx-link --utf8` and read by the loader before the program runs.
+/// Warpine's own type number, far above the types OS/2 defines.
+pub const WRP_RT_FLAGS: u16 = 0x7FF0;
+/// The flags resource's id.
+pub const WRP_FLAGS_ID: u16 = 1;
+/// The flags resource's first four bytes.
+pub const WRP_FLAGS_MAGIC: [u8; 4] = *b"WRPF";
+/// The program opted in to codepage 1208 (UTF-8) as its process codepage.
+pub const WRP_FLAG_UTF8: u32 = 0x0001;
 /// `DosQueryAppType`'s `FAPPTYP_NOTWINDOWCOMPAT`: a text-mode program.
 pub const FAPPTYP_NOTWINDOWCOMPAT: u32 = 0x0001;
 pub const SEARCH_PATH: u32 = 0;

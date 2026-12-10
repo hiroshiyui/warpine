@@ -225,6 +225,33 @@ impl super::lx_fixup::FixupHost for super::Loader {
 }
 
 impl super::Loader {
+    /// The program's flags resource (`WRP_RT_FLAGS`, `lx-link --utf8`):
+    /// `WRP_FLAG_UTF8` opts the process in to codepage 1208 and makes it
+    /// the process codepage (ADR-0184 step 4). A resource without the magic,
+    /// or too short, is not Warpine's and is ignored.
+    pub(crate) fn apply_program_flags(&self) {
+        use super::constants::{WRP_FLAGS_ID, WRP_FLAGS_MAGIC, WRP_FLAG_UTF8, WRP_RT_FLAGS};
+        let found = self.shared.resource_mgr.lock_or_recover()
+            .find(super::managers::EXE_RESOURCE_MODULE, WRP_RT_FLAGS, WRP_FLAGS_ID);
+        let Some((at, size)) = found else { return };
+        if size < 8 { return; }
+        let Some(bytes) = self.guest_read_bytes(at, 8) else { return };
+        if bytes[..4] != WRP_FLAGS_MAGIC { return; }
+        let flags = u32::from_le_bytes([bytes[4], bytes[5], bytes[6], bytes[7]]);
+        if flags & WRP_FLAG_UTF8 != 0 {
+            log::info!("the program opted in to UTF-8 (codepage 1208)");
+            self.opt_in_utf8();
+        }
+    }
+
+    /// Opt this process in to codepage 1208 (UTF-8) and make it the
+    /// process codepage (ADR-0184): a program linked with `--utf8`, a
+    /// package whose manifest says `codepage = "utf-8"`.
+    pub fn opt_in_utf8(&self) {
+        super::codepage::opt_in_utf8();
+        super::stubs::set_process_codepage(&self.shared, super::codepage::CP_UTF8);
+    }
+
     pub fn is_pm_app(&self, lx_file: &LxFile) -> bool {
         // Module names in any case, as the loader takes them (code review
         // 2026-12-09: `pmwin` made no PM program).
@@ -353,6 +380,10 @@ impl super::Loader {
                 }
             }
         }
+
+        // `lx-link --utf8`: the program opted in to UTF-8 (ADR-0184 step 4),
+        // before any of its code (or its DLLs' initialisation) runs.
+        self.apply_program_flags();
 
         // The DLLs the program imports, before its fixups refer to them.
         self.load_dependencies("the program", &lx_file.imported_modules, &mut HashSet::new());
@@ -760,6 +791,30 @@ fn exe_dir(exe: &str) -> Option<String> {
 mod tests {
     use super::super::Loader;
     use super::super::MutexExt;
+
+    /// The flags resource of `lx-link --utf8` (ADR-0184 step 4): a resource
+    /// of its type without Warpine's magic is a program's own and changes
+    /// nothing; with it, the UTF-8 flag makes 1208 the process codepage.
+    #[test]
+    fn the_flags_resource_opts_the_program_in_to_utf8() {
+        use super::super::constants::{WRP_FLAGS_ID, WRP_RT_FLAGS};
+        use super::super::managers::EXE_RESOURCE_MODULE;
+        use std::sync::atomic::Ordering;
+        let loader = Loader::new_mock();
+        loader.shared.active_codepage.store(437, Ordering::Relaxed);
+        let at = 0x0020_0000u32;
+        loader.guest_write_bytes(at, b"MINE\x01\0\0\0").unwrap();
+        loader.shared.resource_mgr.lock_or_recover().add(EXE_RESOURCE_MODULE, WRP_RT_FLAGS, WRP_FLAGS_ID, at, 8);
+        loader.apply_program_flags();
+        assert_eq!(loader.shared.active_codepage.load(Ordering::Relaxed), 437, "not Warpine's resource");
+        loader.guest_write_bytes(at, b"WRPF\0\0\0\0").unwrap();
+        loader.apply_program_flags();
+        assert_eq!(loader.shared.active_codepage.load(Ordering::Relaxed), 437, "no flag set");
+        loader.guest_write_bytes(at, b"WRPF\x01\0\0\0").unwrap();
+        loader.apply_program_flags();
+        assert_eq!(loader.shared.active_codepage.load(Ordering::Relaxed), super::super::codepage::CP_UTF8);
+        assert_eq!(loader.shared.console_mgr.lock_or_recover().codepage, 1208, "the screen follows");
+    }
 
     /// Code review 2026-12-04: a DLL whose pages cannot be read gives its
     /// objects back (each failed DosLoadModule lost them). Uses the

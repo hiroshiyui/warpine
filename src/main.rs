@@ -919,6 +919,8 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         loader::inherit::keep_from_sound();
         loader.shared.audio.refuse();
     }
+    // `codepage = "utf-8"`: its programs opt in to UTF-8 (ADR-0184 step 4).
+    if package.manifest.utf8 { loader.opt_in_utf8(); }
     // Its user profile is its own, in its data folder; Warpine's profiles
     // in C:\OS2 (the session's objects, the classes the shell loads) are
     // read only, and it cannot choose the session's user profile.

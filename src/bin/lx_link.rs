@@ -8,6 +8,7 @@
 //
 // Usage:
 //   lx-link file1.o file2.o ... [libname.rlib ...] -o output.exe [--def os2api.def]
+//   --utf8 marks the program as opting in to codepage 1208, UTF-8 (ADR-0184).
 //
 // All unknown flags (--sysroot, -m, -static, --as-needed, etc.) are silently ignored.
 
@@ -128,6 +129,9 @@ mod args {
         /// `--we`: link x86-64 objects into a WE (Warpine Executable)
         /// program, Warpine's 64-bit format (ADR-0179).
         pub we: bool,
+        /// `--utf8`: the program opts in to codepage 1208 (UTF-8) as its
+        /// process codepage (ADR-0184 step 4).
+        pub utf8: bool,
     }
 
     /// `NAME` or `NAME.ORDINAL`. An ordinal too large for a number stays,
@@ -156,6 +160,7 @@ mod args {
         let mut exepack = None;
         let mut repack = None;
         let mut we = false;
+        let mut utf8 = false;
         let mut i = 1usize;
         while i < raw.len() {
             let arg = &raw[i];
@@ -195,6 +200,8 @@ mod args {
                 if arg == "--exepack" { exepack = Some(v.clone()); } else { repack = Some(PathBuf::from(v)); }
             } else if arg == "--we" {
                 we = true;
+            } else if arg == "--utf8" {
+                utf8 = true;
             } else if arg == "--no-debug-file" {
                 no_debug_file = true;
             } else if arg == "--gc-sections" {
@@ -222,7 +229,7 @@ mod args {
         }
         let dll = dll || output.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
         Args { inputs, output, def_file, gc_sections, dll, module_name, exports, init_instance, term_instance,
-               debug_file, no_debug_file, exepack, repack, we }
+               debug_file, no_debug_file, exepack, repack, we, utf8 }
     }
 }
 
@@ -2049,9 +2056,29 @@ impl Linked {
     }
 }
 
+/// Warpine's program flags resource (ADR-0184 step 4), as the loader reads
+/// it (`src/loader/constants.rs`, `os2/warpine.h`): type `WRP_RT_FLAGS`,
+/// id 1, "WRPF" and the flag word.
+const WRP_RT_FLAGS: u16 = 0x7FF0;
+const WRP_FLAGS_ID: u16 = 1;
+const WRP_FLAGS_MAGIC: [u8; 4] = *b"WRPF";
+/// The program opted in to codepage 1208 (UTF-8).
+const WRP_FLAG_UTF8: u32 = 0x0001;
+
+/// The flags resource holding `flags`.
+fn program_flags(flags: u32) -> res_reader::ResEntry {
+    let mut data = WRP_FLAGS_MAGIC.to_vec();
+    data.extend_from_slice(&flags.to_le_bytes());
+    res_reader::ResEntry { type_id: WRP_RT_FLAGS, name: WRP_FLAGS_ID, data }
+}
+
 /// Link `inputs` as `parsed` asks, with the API ordinals of `def_map`.
 fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (String, u32)>, mut inputs: Inputs) -> Result<Linked, String> {
-    let resources = std::mem::take(&mut inputs.resources);
+    let mut resources = std::mem::take(&mut inputs.resources);
+    if parsed.utf8 {
+        if parsed.dll { return Err("--utf8 marks a program; a DLL takes its program's codepage".into()); }
+        resources.push(program_flags(WRP_FLAG_UTF8));
+    }
     let messages = std::mem::take(&mut inputs.messages);
     if !messages.is_empty() {
         inputs.objects.push(message_object(&messages).map_err(|e| format!("bad message file: {e}"))?);
@@ -3010,6 +3037,27 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!(&link_as(false, elf_reader::Machine::I386).expect("LX")[LX_HEADER_OFFSET as usize..][..2], b"LX");
         assert!(link_as(true, elf_reader::Machine::I386).expect_err("refused").contains("start.o: an i386 object"));
         assert!(link_as(false, elf_reader::Machine::X86_64).expect_err("refused").contains("--we"));
+    }
+
+    /// `--utf8` (ADR-0184 step 4) adds Warpine's flags resource to a
+    /// program, LX or WE; a DLL is refused.
+    #[test]
+    fn utf8_programs_carry_the_flags_resource() {
+        let link_with = |extra: &[&str], machine| {
+            let mut raw = vec!["lx-link".to_string(), "-o".into(), "x.exe".into()];
+            raw.extend(extra.iter().map(|s| s.to_string()));
+            let mut o = start_object(vec![]);
+            o.machine = machine;
+            let inputs = Inputs { objects: vec![o], ..Default::default() };
+            super::link(&args::parse_args(&raw), HashMap::new(), inputs).map(|l| l.lx)
+        };
+        let flags = program_flags(WRP_FLAG_UTF8).data;
+        assert_eq!(flags, b"WRPF\x01\0\0\0");
+        let has = |lx: &[u8]| lx.windows(flags.len()).any(|w| w == flags.as_slice());
+        assert!(has(&link_with(&["--utf8"], elf_reader::Machine::I386).expect("LX")));
+        assert!(has(&link_with(&["--utf8", "--we"], elf_reader::Machine::X86_64).expect("WE")));
+        assert!(!has(&link_with(&[], elf_reader::Machine::I386).expect("plain")));
+        assert!(link_with(&["--utf8", "--dll"], elf_reader::Machine::I386).expect_err("refused").contains("--utf8"));
     }
 
     #[test]
