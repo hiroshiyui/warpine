@@ -1822,6 +1822,7 @@ Checked against IBM's OS/2 *SOM Programming Reference* on 2026-11-23: of its 130
 `exit_report.rs`, `signals.rs`, `session_threads.rs` (ADR-0090):
 - **The pipe.** `admit_child` makes an `ExitPipe` per child (`pipe2(O_CLOEXEC)`); `pass_to` names the write end in `WARPINE_EXIT_FD=<fd>:<parent host pid>` and clears its close-on-exec in a `pre_exec` hook; `child_started` keeps the read end in `SharedState::exit_reports` by host pid (`into_read` closes the parent's write end).
 - **The child.** At start, `main` calls `adopt_from_env`, which believes the value only for a direct child (`getppid`) and a write-only FIFO, and makes the descriptor close-on-exec. Every exit path (`vcpu.rs` ×2, `ne_exec.rs`, `cmd.rs`, `main.rs` ×2) calls `report(code)` before `std::process::exit`.
+- **Process trees** (ADR-0090 addendum 2026-12-10): `SharedState::record_live_children` (at `leave_thread_session`) writes the process's running child-table children into the session table `trees` (`TreeLine`, `parse_tree_table` / `format_tree_table`, pruned and bounded); `dos_wait_child` with `DCWA_PROCESSTREE` and a pid keeps the child in the table while `ProcessTree::any_alive`, adding each ended member's recorded children (`SessionTables::tree_children`). `WinStartApp`'s children get `process_group(0)` (ADR-0093 addendum).
 - **Reaping.** Every reaping path goes through `SharedState::child_exit_code(host, status)` → `full_code`: a 4-byte report whose low byte matches the host status, else the host status, `None` for a host signal. That covers `EXEC_SYNC`, `DosWaitChild` (one loop: a pid waits for that child only, with either action; pid 0 only for `EXEC_ASYNCRESULT` children, `ProcessManager::wait_any` skipping discarded ones, which are reaped first through `inherit::live_children`, so `ERROR_WAIT_NO_CHILDREN` comes once nothing else is left; a bad action or option `ERROR_INVALID_DATA`, `DosCwait` too; `DCWA_PROCESS` / `DCWA_PROCESSTREE` in `constants.rs`), `wait_any`, `WinStartApp`'s poll, CMD's `wait_child` and the `DETACH` reaper; a path without a status removes the entry.
 - **Signals.** For an OS/2 pid that is no child, `dos_send_signal_exception` asks `SessionTables::host_of(os2pid)` for the live `p-` record (an `Identity`: host pid and start time), and `host_signal::send_to_identity` opens a pidfd, checks the start time and sends.
 - **Tests:** unit tests in `exit_report.rs`, `session_threads.rs`; `samples/proc_test` with `test_whole_exit_codes_and_signals_between_processes`.
@@ -2346,7 +2347,7 @@ The pre-commit hook (`githooks/pre-commit`; `git config core.hooksPath githooks`
 
 Tests never use the user's drive C (`$XDG_DATA_HOME/warpine/drive_c`): `Loader::new_mock` mounts C: at `target/test-drive-c` (`DriveManager::with_drive_c`; `default_drive_c_path()` only computes the user's path), and every Warpine process an integration test starts gets `XDG_DATA_HOME` in a temporary directory (`run_sample_env`, `run_gui_script_env` and the CMD.EXE / ANSI session helpers), unless the test names its own. The same helpers set `XDG_RUNTIME_DIR` to that temporary directory, so the named-pipe session directories (ADR-0022) and the thread-session directories (ADR-0032) of test runs never land in the user's `/run/user/<uid>`.
 
-The unit tests (3397: 3223 warpine + 27 `gen_api` + 50 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 24 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
+The unit tests (3398: 3224 warpine + 27 `gen_api` + 50 `lx_link` + 15 `os2rc` + 31 `somidl` + 6 `os2msg` + 24 `wap` + 6 `gen_arch` + 15 `gen_compat`) include, among others:
 
 | Module | What's tested |
 |---|---|
@@ -2718,7 +2719,7 @@ The `ne_hello` sample (`samples/ne_hello/ne_hello.asm`) is a minimal 3-segment N
 - **NE (16-bit OS/2 1.x) execution** — full NE loader in `ne_exec.rs`: segments loaded into GDT-tiled memory, CALL FAR fixups patched to code tile `NE_THUNK_CODE_SELECTOR` (0x87B0), API dispatch via Pascal calling convention thunks, `ne_hello` pure assembly sample runs end-to-end.
 - **Modifier key suppression** — pure modifier keys (LShift, RShift, Ctrl, Alt, CapsLock) are filtered before `KbdCharIn` enqueueing; fixes 4OS2 printing raw scan codes on Shift press.
 - **Developer tooling** — crash dump facility (`crash_dump.rs`), GDB Remote Stub (`gdb_stub.rs`, `--gdb <port>`), API call ring buffer (`api_ring.rs`, 256 entries).
-- **Testing** — 3397 unit tests (3223 warpine + 27 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 383 integration tests, compatibility report (`warpine --compat`).
+- **Testing** — 3398 unit tests (3224 warpine + 27 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat), 383 integration tests, compatibility report (`warpine --compat`).
 
 ---
 

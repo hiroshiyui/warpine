@@ -72,7 +72,14 @@ pub const SHARED_MEM_TABLE: &str = "shmem";
 /// The shared suballocation pools (`suballoc.rs`); not a record either.
 pub const SUBALLOC_TABLE: &str = "suballoc";
 /// Session-wide tables removed with the last process.
-const TABLES: [&str; 3] = [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE];
+/// Each ended process's live `DosExecPgm` children, for a parent's
+/// `DCWA_PROCESSTREE` wait (ADR-0090 addendum 2026-12-10); not a record.
+pub const TREE_TABLE: &str = "trees";
+/// Most lines of the tree table (dead children's are pruned at each write).
+const MAX_TREE_LINES: usize = 4096;
+/// Largest tree table.
+const MAX_TREE_BYTES: usize = MAX_TREE_LINES * 48;
+const TABLES: [&str; 4] = [SHARED_MEM_TABLE, SUBALLOC_TABLE, super::pmshapi::USER_PROFILE_TABLE, TREE_TABLE];
 /// Tables a package's process may not change, kept in a directory beside
 /// the session's (its name and [`GUARDED_SUFFIX`]) that packages are not
 /// granted, as they are the session's directory: the user profile
@@ -939,9 +946,76 @@ impl super::Loader {
     }
 }
 
+/// One line of the tree table: an ended process and one of its children.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TreeLine {
+    pub parent: Identity,
+    pub child: Identity,
+}
+
+/// The lines of a tree table (malformed ones skipped, at most
+/// `MAX_TREE_LINES`; it is read from a file other processes write).
+pub fn parse_tree_table(bytes: &[u8]) -> Vec<TreeLine> {
+    let text = String::from_utf8_lossy(bytes);
+    text.lines().filter_map(|l| {
+        let mut f = l.split(' ').map(str::parse::<u64>);
+        let (pp, ps, cp, cs) = (f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?, f.next()?.ok()?);
+        if f.next().is_some() { return None; }
+        Some(TreeLine {
+            parent: Identity { pid: u32::try_from(pp).ok()?, start: ps },
+            child: Identity { pid: u32::try_from(cp).ok()?, start: cs },
+        })
+    }).take(MAX_TREE_LINES).collect()
+}
+
+/// The table holding `lines`.
+pub fn format_tree_table(lines: &[TreeLine]) -> Vec<u8> {
+    lines.iter().map(|l| format!("{} {} {} {}\n", l.parent.pid, l.parent.start, l.child.pid, l.child.start))
+        .collect::<String>().into_bytes()
+}
+
+impl SessionTables<'_> {
+    /// The children recorded for ended process `parent` (`start`: `None`
+    /// matches any start time, for a child seen only after it ended).
+    pub fn tree_children(&self, parent: u32, start: Option<u64>) -> Vec<Identity> {
+        let Ok(Some(bytes)) = self.read(TREE_TABLE, MAX_TREE_BYTES) else { return Vec::new() };
+        parse_tree_table(&bytes).into_iter()
+            .filter(|l| l.parent.pid == parent && start.is_none_or(|s| s == l.parent.start))
+            .map(|l| l.child).collect()
+    }
+}
+
 impl super::SharedState {
+    /// At this process's end, its `DosExecPgm` children still running go
+    /// into the session's tree table, so that its parent's
+    /// `DCWA_PROCESSTREE` wait follows them after it (ADR-0090 addendum
+    /// 2026-12-10). A process can name only children of its own here: it
+    /// can make no other program's wait longer than by not ending.
+    fn record_live_children(&self) {
+        let me = std::process::id();
+        let kids: Vec<Identity> = {
+            let procs = self.process_mgr.lock_or_recover();
+            procs.children.values().map(std::process::Child::id)
+                .filter_map(|pid| proc_start_time(pid).map(|start| Identity { pid, start })).collect()
+        };
+        if kids.is_empty() { return; }
+        let Some(my_start) = proc_start_time(me) else { return };
+        let slots = self.thread_slots.lock_or_recover();
+        let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
+        let old = t.read(TREE_TABLE, MAX_TREE_BYTES).ok().flatten().unwrap_or_default();
+        let mut lines: Vec<TreeLine> = parse_tree_table(&old).into_iter()
+            .filter(|l| proc_start_time(l.child.pid) == Some(l.child.start)).collect();
+        let parent = Identity { pid: me, start: my_start };
+        lines.extend(kids.into_iter().map(|child| TreeLine { parent, child }));
+        let skip = lines.len().saturating_sub(MAX_TREE_LINES);
+        if let Err(e) = t.write(TREE_TABLE, &format_tree_table(&lines[skip..])) {
+            log::debug!("the children of this process are not recorded for its parent: {e}");
+        }
+    }
+
     /// This process leaves the session's thread accounting (it ends).
     pub fn leave_thread_session(&self) {
+        self.record_live_children();
         self.release_shared_arena();
         if let Some(s) = self.shared_sems.get() { s.leave(); }
         self.thread_slots.lock_or_recover().leave();
@@ -953,6 +1027,15 @@ mod tests {
     use super::*;
     use std::collections::HashMap;
     use std::sync::Mutex;
+
+    /// The tree table (ADR-0090 addendum 2026-12-10): what it writes it
+    /// reads back; malformed lines are skipped.
+    #[test]
+    fn the_tree_table_reads_what_it_writes() {
+        let l = TreeLine { parent: Identity { pid: 10, start: 20 }, child: Identity { pid: 30, start: 40 } };
+        assert_eq!(parse_tree_table(&format_tree_table(&[l, l])), vec![l, l]);
+        assert!(parse_tree_table(b"1 2 3\n1 2 3 4 5\nx 2 3 4\n99999999999 1 2 3\n").is_empty());
+    }
 
     /// Simulated host processes: pid → start time while alive.
     #[derive(Clone, Default)]

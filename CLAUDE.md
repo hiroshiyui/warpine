@@ -21,7 +21,7 @@ Warpine is an OS/2 compatibility layer for Linux, like WINE for OS/2: 32-bit (LX
 ```bash
 cargo build
 cargo run -- samples/hello/hello.exe       # run an OS/2 program
-cargo test                                 # 3397 unit tests (3223 warpine + 27 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat) + 384 integration tests
+cargo test                                 # 3398 unit tests (3224 warpine + 27 gen_api + 50 lx_link + 15 os2rc + 31 somidl + 6 os2msg + 24 wap + 6 gen_arch + 15 gen_compat) + 384 integration tests
 cargo clippy --all-targets -- -D warnings  # must be clean before every commit (the pre-commit hook runs it)
 systemd-run --user --scope -p MemoryMax=24G -p MemorySwapMax=0 -p TasksMax=4096 -- cargo test   # as the hook runs it (ADR-0031); then `pgrep -c -x warpine` must be 0
 WARPINE_UPDATE_GOLDEN=1 cargo test --test integration gui_   # regenerate golden pictures after an intended rendering change

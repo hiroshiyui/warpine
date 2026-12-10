@@ -26,6 +26,52 @@ fn is_builtin_shell(prog_name: &str) -> bool {
 
 /// How often a waiting DosWaitChild looks at its children.
 const CHILD_WAIT_POLL: std::time::Duration = std::time::Duration::from_millis(50);
+/// Most processes a `DCWA_PROCESSTREE` wait follows (ADR-0090 addendum).
+const MAX_TREE: usize = 4096;
+
+/// A child's process tree (`DCWA_PROCESSTREE`, ADR-0090 addendum
+/// 2026-12-10): the child and, as each member ends, the `DosExecPgm`
+/// children it recorded at its end (the session's tree table), each by pid
+/// and start time, so a pid used again is not taken for one of them.
+#[derive(Default)]
+struct ProcessTree {
+    /// The members still to end, and whether their children were read.
+    members: Vec<(super::session_threads::Identity, bool)>,
+}
+
+impl ProcessTree {
+    /// Follow the tree: the ended members' recorded children join it.
+    /// `root`: the named child's pid and, while it runs, its start time.
+    fn grow(&mut self, shared: &super::SharedState, root: (u32, Option<u64>)) {
+        let slots = shared.thread_slots.lock_or_recover();
+        let Some(t) = slots.session().and_then(|s| s.tables().ok()) else { return };
+        let mut ended: Vec<(u32, Option<u64>)> = Vec::new();
+        for (m, read) in self.members.iter_mut() {
+            if !*read && !Self::alive(*m) { *read = true; ended.push((m.pid, Some(m.start))); }
+        }
+        if root.1.is_none() && !self.members.iter().any(|(m, _)| m.pid == root.0 && m.start == u64::MAX) {
+            // The named child ended: its children once.
+            self.members.push((super::session_threads::Identity { pid: root.0, start: u64::MAX }, true));
+            ended.push(root);
+        }
+        for (pid, start) in ended {
+            for kid in t.tree_children(pid, start) {
+                if self.members.len() >= MAX_TREE { return; }
+                if !self.members.iter().any(|(m, _)| *m == kid) { self.members.push((kid, false)); }
+            }
+        }
+    }
+
+    fn alive(m: super::session_threads::Identity) -> bool {
+        m.start != u64::MAX && super::session_threads::proc_start_time(m.pid) == Some(m.start)
+    }
+
+    /// Whether a member still runs, or one ended whose children were not
+    /// read yet.
+    fn any_alive(&self) -> bool {
+        self.members.iter().any(|(m, read)| Self::alive(*m) || (!*read && m.start != u64::MAX))
+    }
+}
 
 /// What a child process gets for one of its standard handles.
 enum ChildStdio {
@@ -338,9 +384,11 @@ impl super::Loader {
     ///
     /// Code review 2026-12-08: `DCWA_PROCESSTREE` returned whichever child
     /// ended first, whatever `pid` named, and a wait for any child returned
-    /// children whose results were discarded. A process tree is waited for
-    /// as its child alone: Warpine does not follow a child's own children
-    /// (unverified, doc/unverified.md).
+    /// children whose results were discarded. `DCWA_PROCESSTREE` for a
+    /// child named by `pid` returns once the child and its descendants
+    /// have ended (ADR-0090 addendum 2026-12-10: each ended member's
+    /// `DosExecPgm` children, recorded at its end); for any
+    /// child (`pid` 0) it waits as `DCWA_PROCESS` (unverified).
     pub fn dos_wait_child(&self, action: u32, option: u32, p_res: u32, p_pid: u32, pid: u32) -> u32 {
         debug!("  DosWaitChild(action={}, option={}, pid={})", action, option, pid);
         // ERROR_INVALID_DATA: the only input error the 1.x reference lists
@@ -349,7 +397,16 @@ impl super::Loader {
         if action > DCWA_PROCESSTREE || option > DCWW_NOWAIT {
             return ERROR_INVALID_DATA;
         }
+        let mut tree = ProcessTree::default();
         loop {
+            // The named child's tree, followed while the wait goes on.
+            let tree_wait = action == DCWA_PROCESSTREE && pid != 0;
+            if tree_wait {
+                let host = self.shared.process_mgr.lock_or_recover().children.get(&pid).map(std::process::Child::id);
+                if let Some(h) = host {
+                    tree.grow(&self.shared, (h, super::session_threads::proc_start_time(h)));
+                }
+            }
             let finished = if pid != 0 {
                 // The child stays in the table while it runs, so
                 // DosKillProcess and DosSendSignalException reach it
@@ -360,6 +417,9 @@ impl super::Loader {
                 let Some(child) = procs.children.get_mut(&pid) else { return ERROR_INVALID_PROCID };
                 let host = child.id();
                 match child.try_wait() {
+                    // Its descendants still run: the child stays in the
+                    // table (its status kept by `try_wait`) until they end.
+                    Ok(Some(_)) if tree_wait && tree.any_alive() => None,
                     Ok(Some(status)) => {
                         procs.take_child(pid);
                         Some((pid, host, status))

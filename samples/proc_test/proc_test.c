@@ -15,6 +15,8 @@
  *                        came (1 after 10 s without)
  *   child sendto <pid>   XCPT_SIGNAL_BREAK to <pid>; exits with the rc
  *   child nap <ms> <n>   DosSleep(ms), then exits n
+ *   child grandparent <ms>  starts "child nap <ms> 0" (EXEC_ASYNC) and
+ *                        exits 5 at once: a process tree outliving its root
  *   child pkgparent <wap>  outside packages (ADR-0169 decision 5): a
  *                        handler and the signal focus; runs <wap> (this
  *                        program in a package) as "child pkgsignal", prints
@@ -33,7 +35,9 @@
  * and for any child), that its handler got the child's signal, and that a
  * sibling's signal reached the sleeper. Then (code review 2026-12-08):
  * DCWA_PROCESSTREE waits for the child its pid names, not one that ended
- * first; a wait for any child skips a child started with EXEC_ASYNC, whose
+ * first, and for the child's own children too (ADR-0090 addendum
+ * 2026-12-10: a child ending at once whose child naps 1.5 s), where
+ * DCWA_PROCESS returns with the child alone; a wait for any child skips a child started with EXEC_ASYNC, whose
  * result is discarded; CMD.EXE runs with the environment given (EXEC_SYNC)
  * and as a child with a process id of its own (EXEC_ASYNCRESULT).
  *
@@ -129,6 +133,26 @@ static void wait_and_shell(void)
     check("DosWaitChild(DCWA_PROCESS, the other)", DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &waited, &ended, quick), NO_ERROR);
     check("-> its exit code 3", waited.codeResult, 3);
 
+    /* A tree outliving its root: DCWA_PROCESSTREE waits for the grandchild
+       too, DCWA_PROCESS for the child alone. */
+    {
+        ULONG t0, t1;
+        PID root;
+        check("start a child whose child naps (EXEC_ASYNCRESULT)", start(EXEC_ASYNCRESULT, "grandparent 1500", &res), NO_ERROR);
+        root = res.codeTerminate;
+        DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &t0, sizeof(t0));
+        check("DosWaitChild(DCWA_PROCESSTREE, it)", DosWaitChild(DCWA_PROCESSTREE, DCWW_WAIT, &waited, &ended, root), NO_ERROR);
+        DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &t1, sizeof(t1));
+        check("-> its exit code 5", waited.codeResult, 5);
+        check("-> only after its napping child ended", t1 - t0 >= 1200, 1);
+        check("start it again", start(EXEC_ASYNCRESULT, "grandparent 1500", &res), NO_ERROR);
+        root = res.codeTerminate;
+        DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &t0, sizeof(t0));
+        check("DosWaitChild(DCWA_PROCESS, it)", DosWaitChild(DCWA_PROCESS, DCWW_WAIT, &waited, &ended, root), NO_ERROR);
+        DosQuerySysInfo(QSV_MS_COUNT, QSV_MS_COUNT, &t1, sizeof(t1));
+        check("-> at once, without its child", t1 - t0 < 1000, 1);
+    }
+
     check("start a child whose result is discarded (EXEC_ASYNC)", start(EXEC_ASYNC, "exit 9", &res), NO_ERROR);
     rc = ERROR_CHILD_NOT_COMPLETE;
     for (i = 0; i < 200 && rc == ERROR_CHILD_NOT_COMPLETE; i++) {
@@ -220,6 +244,13 @@ static int child_main(const char *mode, PPIB ppib)
         for (i = 0; i < 200 && got_signal == 0; i++) DosSleep(50);
         DosUnsetExceptionHandler(&rec);
         return got_signal == XCPT_SIGNAL_BREAK ? 0x1234 : 1;
+    }
+    if (strncmp(mode, "grandparent ", 12) == 0) {
+        RESULTCODES r;
+        char nap[32];
+        sprintf(nap, "nap %lu 0", strtoul(mode + 12, NULL, 10));
+        if (start(EXEC_ASYNC, nap, &r) != NO_ERROR) return 1;
+        DosExit(EXIT_PROCESS, 5);
     }
     if (strncmp(mode, "nap ", 4) == 0) {
         char *end;

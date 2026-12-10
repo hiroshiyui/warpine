@@ -1142,15 +1142,16 @@ fn test_config_sys_libpath_and_set() {
 
 /// proc_test: a child's whole exit code reaches its parent (EXEC_SYNC,
 /// DosWaitChild for one child and for any), and DosSendSignalException
-/// reaches the parent and a sibling of the session (ADR-0090). The sample
-/// starts copies of itself.
+/// reaches the parent and a sibling of the session (ADR-0090), and
+/// DCWA_PROCESSTREE waits for a child's own child too (ADR-0090 addendum
+/// 2026-12-10). The sample starts copies of itself.
 #[test]
 fn test_whole_exit_codes_and_signals_between_processes() {
     let sample = "samples/proc_test/proc_test.exe";
     if !kvm_available() || !sample_exists(sample) { return; }
     let (out, code) = run_sample(sample, 60);
     assert!(!out.contains("FAIL"), "{out}");
-    assert!(out.contains("proc_test: done 36/36"), "{out}");
+    assert!(out.contains("proc_test: done 43/43"), "{out}");
     assert_eq!(code, 0, "{out}");
 }
 

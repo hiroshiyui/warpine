@@ -100,3 +100,7 @@ Warpine ends a process that has no focus when INTR or BREAK arrives, without run
 **Not yet (`doc/TODOs.md`):** `WinStartApp`'s children share the starter's process group, and so its key.
 
 **Tests:** `signals.rs` `a_package_takes_no_focus_from_the_terminals_program`, `nested_focus_counts_do_not_take_the_focus_back`, `typed_ctrl_c_goes_on_to_the_focus`, `a_child_is_signalled_through_its_pidfd`, `a_background_job_keeps_its_focus_and_typed_ctrl_c`; `test_ctrl_c_at_the_terminal_goes_to_the_signal_focus` still passes.
+
+## Addendum (2026-12-10): `WinStartApp`'s children in a screen group of their own
+
+`WinStartApp`'s children shared their starter's host process group, so its screen group and signal focus. A session it starts is the user's own program, not part of the starter. Its children now start in a process group of their own (`Command::process_group(0)`), so they get a screen group of their own. The terminal's Ctrl+C is not theirs, and they are background jobs of the terminal (`in_background`). Their standard input is `/dev/null`, so no read of the terminal stops them; their output stops only where the terminal's `tostop` is set. `DosExecPgm`'s children keep their parent's group, as OS/2's child processes share its session.

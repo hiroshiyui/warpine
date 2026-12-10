@@ -375,6 +375,10 @@ impl super::Loader {
         }
         cmd.env(inherit::CWD_ENV, inherit::escape(&cwd));
         cmd.stdin(Stdio::null());
+        // A session of its own: its own host process group, so its own
+        // screen group and signal focus, apart from its starter's
+        // (ADR-0093 addendum 2026-12-10); the terminal's Ctrl+C is not its.
+        std::os::unix::process::CommandExt::process_group(&mut cmd, 0);
         debug!("WinStartApp: {} {:?}", prog_path.module(), String::from_utf8_lossy(&params));
         let spawned = cmd.spawn();
         self.child_started(slot, spawned.as_ref().ok().map(std::process::Child::id));

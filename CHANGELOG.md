@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Added
+
+- **`DosWaitChild(DCWA_PROCESSTREE)` waits for the child's descendants** (ADR-0090 addendum): each Warpine process records its running `DosExecPgm` children when it ends, and a tree wait follows them, so it returns once the whole tree has ended, not with the named child alone. `samples/proc_test` checks a child whose own child naps.
+
+### Changed
+
+- `WinStartApp`'s children start in a host process group of their own, so a screen group and signal focus of their own, apart from the program that started them (ADR-0093 addendum).
+
 ### Fixed
 
 - **A package can no longer take a queue server's name first** (ADR-0172 addendum): a process outside packages records a name a package already holds, and clients outside packages reach its queue rather than the package's. An owner also caps the connections of one package's processes (one mount namespace, as the kernel tells) at 16 of its 64, so a package with many processes cannot take them all.
