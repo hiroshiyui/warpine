@@ -5,6 +5,7 @@ use std::path::Path;
 
 pub mod exepack;
 pub mod header;
+pub mod we;
 use header::{LxHeader, ObjectTableEntry, ObjectPageMapEntry, LxFixupRecord, LxResourceEntry};
 
 /// An exported entry from the LX entry table.
@@ -53,6 +54,8 @@ pub struct LxFile {
     /// module's own name (ordinal 0) left out. Open Watcom's linker puts a
     /// DLL's exported names here.
     pub resident_names: Vec<(u32, String)>,
+    /// A WE file's extension header (ADR-0179); `None` for an LX file.
+    pub we: Option<we::WeExtension>,
 }
 
 impl LxFile {
@@ -61,7 +64,19 @@ impl LxFile {
         Self::parse(file)
     }
 
-    pub fn parse<R: Read + Seek>(mut reader: R) -> io::Result<Self> {
+    /// Parse an LX file. A WE file is refused: only [`parse_we`](Self::parse_we),
+    /// for Warpine's 64-bit loader, takes one.
+    pub fn parse<R: Read + Seek>(reader: R) -> io::Result<Self> {
+        Self::parse_signed(reader, header::LxHeader::SIGNATURE)
+    }
+
+    /// Parse a WE file (ADR-0179): the LX layout with signature `WE` and
+    /// its extension header. An LX file is refused.
+    pub fn parse_we<R: Read + Seek>(reader: R) -> io::Result<Self> {
+        Self::parse_signed(reader, we::WE_SIGNATURE)
+    }
+
+    fn parse_signed<R: Read + Seek>(mut reader: R, signature: [u8; 2]) -> io::Result<Self> {
         // 1. The LX header: where the MZ stub's e_lfanew (0x3C) points, or
         // at the start of a file without a stub (bitwiseworks' LIBCN0.DLL
         // and others; the LX description allows both).
@@ -69,7 +84,7 @@ impl LxFile {
         reader.by_ref().take(64).read_to_end(&mut head)?;
         let lx_offset = match head.get(..2) {
             Some(b"MZ") if head.len() == 64 => u32::from_le_bytes([head[0x3C], head[0x3D], head[0x3E], head[0x3F]]) as u64,
-            Some(b"LX") => 0,
+            Some(b"LX") | Some(b"WE") => 0,
             _ => return Err(io::Error::new(io::ErrorKind::InvalidData, "neither an MZ stub nor an LX header")),
         };
 
@@ -83,7 +98,7 @@ impl LxFile {
         };
 
         // 3. Read LX Header
-        let header = LxHeader::read(&mut reader, lx_offset)?;
+        let header = LxHeader::read_signed(&mut reader, lx_offset, signature)?;
 
         // Validate header fields to prevent resource exhaustion from malformed inputs
         const MAX_OBJECTS: u32 = 1024;
@@ -108,6 +123,24 @@ impl LxFile {
             return Err(io::Error::new(io::ErrorKind::InvalidData,
                 format!("esp_object {} exceeds object_count {}", header.esp_object, header.object_count)));
         }
+
+        // A WE file's extension, at the offset its header's reserved word
+        // gives (ADR-0179).
+        let we = if signature == we::WE_SIGNATURE {
+            if header.object_table_offset < we::WE_EXTENSION_FIELD + 4 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "WE header too short for its extension"));
+            }
+            reader.seek(SeekFrom::Start(lx_offset + u64::from(we::WE_EXTENSION_FIELD)))?;
+            let mut field = [0u8; 4];
+            reader.read_exact(&mut field)?;
+            let at = u32::from_le_bytes(field);
+            if at == 0 {
+                return Err(io::Error::new(io::ErrorKind::InvalidData, "WE header without its extension"));
+            }
+            Some(we::WeExtension::read(&mut reader, lx_offset + u64::from(at), header.object_count)?)
+        } else {
+            None
+        };
 
         // 4. Read Object Table
         let object_table_start = lx_offset + header.object_table_offset as u64;
@@ -314,6 +347,7 @@ impl LxFile {
             exports,
             nonresident_names,
             resident_names,
+            we,
         })
     }
 
@@ -408,6 +442,35 @@ mod tests {
         // It will fail because object tables etc are missing, 
         // but it should at least get past MZ check
         assert!(res.is_ok() || !res.unwrap_err().to_string().contains("Invalid LX signature"));
+    }
+
+    /// A WE file (ADR-0179) is the LX layout with signature `WE` and an
+    /// extension header its reserved word points to: `parse_we` reads it
+    /// and its extension, `parse` refuses it, and `parse_we` refuses an LX
+    /// file and a WE header without a valid extension.
+    #[test]
+    fn a_we_file_is_read_only_as_one() {
+        use super::we::{WeExtension, WE_EXTENSION_FIELD};
+        let ext = WeExtension { cpu_level: 2, image_base: 0x10000, stack_reserve: 0x40000, stack_commit: 0x4000, unwind_object: 0 };
+        let file = |sig: &[u8; 2], ext_at: u32| {
+            let mut data = vec![0u8; 1024];
+            data[0] = b'M'; data[1] = b'Z';
+            data[0x3C] = 0x80;
+            data[0x80..0x82].copy_from_slice(sig);
+            data[0x80 + 0x40..0x80 + 0x44].copy_from_slice(&0xC4u32.to_le_bytes()); // the object table after the header
+            let field = 0x80 + WE_EXTENSION_FIELD as usize;
+            data[field..field + 4].copy_from_slice(&ext_at.to_le_bytes());
+            data[0x80 + 0x200..0x80 + 0x228].copy_from_slice(&ext.to_bytes());
+            data
+        };
+        let we = LxFile::parse_we(Cursor::new(file(b"WE", 0x200))).expect("a WE file");
+        assert_eq!(we.we, Some(ext));
+        let err = LxFile::parse(Cursor::new(file(b"WE", 0x200))).expect_err("not for the LX loader");
+        assert!(err.to_string().contains("WE"), "{err}");
+        assert!(LxFile::parse(Cursor::new(file(b"LX", 0))).expect("an LX file").we.is_none());
+        assert!(LxFile::parse_we(Cursor::new(file(b"LX", 0x200))).is_err(), "an LX file is not a WE one");
+        assert!(LxFile::parse_we(Cursor::new(file(b"WE", 0))).is_err(), "no extension");
+        assert!(LxFile::parse_we(Cursor::new(file(b"WE", 0x204))).is_err(), "a damaged extension");
     }
 
     /// ENTRY16 and CALLGATE bundles carry their object number, as ENTRY32

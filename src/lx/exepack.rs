@@ -276,7 +276,8 @@ pub fn repack(file: &[u8], method: u8) -> Result<(Vec<u8>, usize), String> {
         .ok_or_else(|| "truncated LX file".to_string());
     // After an MZ stub, or at the start of a file without one.
     let lx = if file.starts_with(b"MZ") { u32_at(0x3C)? } else { 0 };
-    if file.get(lx..lx + 2) != Some(b"LX") { return Err("not an LX file".into()); }
+    // A WE file (ADR-0179) has the LX layout: its pages pack the same way.
+    if !matches!(file.get(lx..lx + 2), Some(b"LX") | Some(b"WE")) { return Err("not an LX file".into()); }
     let (pages, shift, map, data_pages) = (u32_at(lx + 0x14)?, u32_at(lx + 0x2C)?, u32_at(lx + 0x48)?, u32_at(lx + 0x80)?);
     if shift > 12 { return Err(format!("page offset shift {shift} is too large")); }
     let mut out = file.to_vec();

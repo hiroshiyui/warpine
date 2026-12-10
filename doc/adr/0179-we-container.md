@@ -65,6 +65,25 @@ The user chose that route, and chose to keep the name WE. "LX64" was considered 
 - `.eh_frame` in an object of its own;
 - the 4 GB image limit.
 
+## Addendum (2026-12-10): built
+
+`src/lx/we.rs` (shared with `lx-link` through `#[path]`), `LxFile::parse_we`, `lx_fixup.rs`'s source type 0x09, and `lx-link --we`. What the build settled:
+
+- **The stub:** 0x80 bytes, a DOS program printing "This program requires Warpine." and ending with code 1; so the WE header is at 0x80, where LX's is at 0x40.
+- **The extension** lies right after the 0xC4-byte header; the object table follows it.
+- **The LX header's CPU and OS types are 0** in a WE file: its CPU level is in the extension, and it is no OS/2 module.
+- **The unwind object:** `lx-link` still writes `.eh_frame` into the data object, between `__EH_FRAME_BEGIN__` and `__EH_FRAME_END__` as for 32-bit programs, and names no unwind object (0). The object of its own comes with WE's exceptions (ADR-0109 addendum).
+- **The CPU level** `lx-link` writes is 1 (`x86-64-v1`, GCC's and clang's default).
+- **Images below 2 GB in practice:** `R_X86_64_32S` sign-extends, so the program area's 16 MB is well within it.
+
+**Tests:**
+- `we.rs`'s `an_extension_reads_back_as_written`, `a_damaged_extension_is_refused` and `only_the_64_bit_source_is_added`;
+- `lx.rs`'s `a_we_file_is_read_only_as_one`;
+- `lx_loader.rs`'s `a_64_bit_fixup_is_a_we_files`;
+- `lx_link.rs`'s `a_we_program_has_its_signature_extension_and_64_bit_fixups` and `objects_must_be_of_the_kind_linked`;
+- `main.rs`'s format test;
+- the fuzz target `lx_parse` tries `parse_we` too.
+
 **Tests (when implemented):**
 - the WE header and extension parsed and refused when malformed (a fuzz target beside `lx_fixup`);
 - `lx-link --we`'s relocations;

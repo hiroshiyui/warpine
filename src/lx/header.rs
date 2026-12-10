@@ -341,6 +341,12 @@ impl LxHeader {
     }
 
     pub fn read<R: Read + Seek>(reader: &mut R, offset: u64) -> io::Result<Self> {
+        Self::read_signed(reader, offset, Self::SIGNATURE)
+    }
+
+    /// Read a header whose signature must be `signature`: `LX`, or `WE`
+    /// for a WE file (ADR-0179), which has the same layout.
+    pub fn read_signed<R: Read + Seek>(reader: &mut R, offset: u64, signature: [u8; 2]) -> io::Result<Self> {
         reader.seek(SeekFrom::Start(offset))?;
         let mut header = Self::default();
         
@@ -349,8 +355,15 @@ impl LxHeader {
         let mut buf4 = [0u8; 4];
 
         reader.read_exact(&mut header.signature)?;
-        if header.signature != Self::SIGNATURE {
-            return Err(io::Error::new(io::ErrorKind::InvalidData, "Invalid LX signature"));
+        if header.signature != signature {
+            let what = if header.signature == super::we::WE_SIGNATURE {
+                "a WE (Warpine Executable) file, not an LX one"
+            } else if header.signature == Self::SIGNATURE {
+                "an LX file, not a WE one"
+            } else {
+                "Invalid LX signature"
+            };
+            return Err(io::Error::new(io::ErrorKind::InvalidData, what));
         }
 
         reader.read_exact(&mut b1)?; header.byte_order = b1[0];

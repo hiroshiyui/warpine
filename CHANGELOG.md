@@ -11,6 +11,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 - The full-screen console (`WARPINE_VIO=fullscreen`) is drawn in IBM Plex Mono at the display's size, as ADR-0178 meant: on a real display its fill scale was read from SDL's render output, which is the whole-multiple presentation's rectangle, so it stayed in Unifont at 2× (ADR-0178 addendum).
 - An idle full-screen console no longer takes 19% of a CPU: it drew and presented its whole screen about 125 times a second. It now looks at the screen on the VIO window's beat and draws only what changed (6 ms of CPU a second in Plex Mono; ADR-0052 addendum, measured on a real display with the idle VIO window and PM program).
 
+### Added
+
+- **WE files** (ADR-0179): `lx-link --we` links x86-64 objects from GCC or clang (`-m64 -fno-pic -mcmodel=small`) into a WE program. The file has the LX layout with signature `WE`, behind a DOS stub that prints "This program requires Warpine.". An extension header after the LX header gives the CPU level, image base and stack sizes, and `R_X86_64_64` becomes an 8-byte fixup (source type 0x09). The parser reads WE files only through `LxFile::parse_we`, and `warpine` recognises them. Running them waits for long mode (ADR-0180).
+
 ### Changed
 
 - WE (Warpine Executable), Warpine's 64-bit platform with an OS/2-style API, moves from a long-term vision to work in progress: its ABI is accepted with an addendum after 64-bit Windows (ADR-0109), its container is the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), and its programs run in long mode at ring 3 with memory below 4 GB first (ADR-0180). Nothing is implemented yet; the first milestone is `we_hello` (`doc/TODOs.md`).

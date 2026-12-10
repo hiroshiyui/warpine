@@ -849,8 +849,30 @@ mod tests {
             }], vec![]],
             resources: vec![], imported_modules: vec!["DOSCALLS".into(), "SOM".into()], import_procedure_names: vec![],
             exports: vec![crate::lx::LxExport { ordinal: 5, object_num: 2, offset: 0x40 }],
-            nonresident_names: vec![], resident_names: vec![],
+            nonresident_names: vec![], resident_names: vec![], we: None,
         }
+    }
+
+    /// WE's 64-bit offset (ADR-0179) writes the target's address in 8
+    /// bytes, in a WE module only; in an LX module the source type is not
+    /// one and the word is left as the linker wrote it.
+    #[test]
+    fn a_64_bit_fixup_is_a_we_files() {
+        use crate::lx::header::FixupTarget;
+        use crate::lx::we::{SOURCE_OFFSET64, WeExtension};
+        let l = Loader::new_mock();
+        let bases = [0x0001_0000u32, 0x0002_0000];
+        let mut module = module_with_fixup(FixupTarget::Internal { object_num: 2, target_offset: 0x40 });
+        module.fixup_records_by_page[0][0].source_type = SOURCE_OFFSET64;
+        l.guest_write::<u64>(bases[0] + 0x10, u64::MAX).unwrap();
+        l.apply_fixups(&module, &bases).unwrap();
+        assert_eq!(l.guest_read::<u64>(bases[0] + 0x10).unwrap(), u64::MAX, "not an LX source type");
+        module.we = Some(WeExtension { cpu_level: 1, image_base: 0x10000, stack_reserve: 0x10000, stack_commit: 0x1000, unwind_object: 0 });
+        l.apply_fixups(&module, &bases).unwrap();
+        assert_eq!(l.guest_read::<u64>(bases[0] + 0x10).unwrap(), u64::from(bases[1] + 0x40), "all 8 bytes");
+        // A source whose 8 bytes pass its object's end is refused.
+        module.fixup_records_by_page[0][0].source_offsets = vec![0xFFC];
+        assert!(l.apply_fixups(&module, &bases).is_err());
     }
 
     /// Code review 2026-12-08: a fixup to an internal entry (target type

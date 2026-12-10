@@ -10,6 +10,7 @@
 
 use crate::lx::LxFile;
 use crate::lx::header::FixupTarget;
+use crate::lx::we;
 
 /// A page of an LX object: 4 KB.
 const LX_PAGE: u64 = 4096;
@@ -101,7 +102,8 @@ pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result
                     // wrote 64 KB away, or panicked), as is one past the
                     // address space (it would wrap to 0).
                     let source = i64::from(base) + (p as i64) * LX_PAGE as i64 + i64::from(off);
-                    let width = fixup_source_width(src_type);
+                    // A WE file adds the 64-bit offset (ADR-0179).
+                    let width = lx.we.and_then(|_| we::source_width(src_type)).unwrap_or_else(|| fixup_source_width(src_type));
                     if source < i64::from(base) || source as u64 + width > object_end.max(page_end)
                         || source as u64 + width > ADDRESS_SPACE_END {
                         return Err(format!("a fixup at offset {off} of page {} lies outside object {}", p + 1, obj_idx + 1));
@@ -109,6 +111,7 @@ pub fn apply_fixups(lx: &LxFile, bases: &[u32], host: &impl FixupHost) -> Result
                     let at = source as u32;
                     let bytes: Vec<u8> = match src_type {
                         0x07 => target_addr.to_le_bytes().to_vec(),
+                        we::SOURCE_OFFSET64 if lx.we.is_some() => u64::from(target_addr).to_le_bytes().to_vec(),
                         0x08 => target_addr.wrapping_sub(at).wrapping_sub(4).to_le_bytes().to_vec(),
                         0x02 | 0x03 => {
                             // A 16:16 pointer (0x03) or its selector alone

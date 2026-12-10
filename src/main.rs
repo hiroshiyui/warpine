@@ -92,6 +92,7 @@ const MAX_HEADER_REACH: u64 = 1 << 20;
 fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
     // An LX file without an MZ stub (bitwiseworks' LIBCN0.DLL and others).
     if head.starts_with(b"LX") { return Ok(ExeFormat::LX); }
+    if head.starts_with(b"WE") { return Ok(ExeFormat::WE); }
     if head.len() < 64 || &head[0..2] != b"MZ" {
         return Err("Not a DOS/OS2 executable (missing MZ header)".into());
     }
@@ -99,13 +100,15 @@ fn format_of(head: &[u8]) -> Result<ExeFormat, String> {
     match head.get(e_lfanew..e_lfanew + 2) {
         Some(b"NE") => Ok(ExeFormat::NE),
         Some(b"LX") | Some(b"LE") => Ok(ExeFormat::LX),
+        // Warpine's 64-bit format (ADR-0179).
+        Some(b"WE") => Ok(ExeFormat::WE),
         Some(sig) => Err(format!("Unknown executable format: {:?}", sig)),
         None => Err("the new header lies past the file's end".into()),
     }
 }
 
-#[derive(PartialEq, Eq)]
-enum ExeFormat { LX, NE }
+#[derive(PartialEq, Eq, Debug)]
+enum ExeFormat { LX, NE, WE }
 
 /// Whether `path` names a Warpine Application Package (ADR-0165): its
 /// extension is `.WAP`, in any case.
@@ -506,7 +509,20 @@ fn main() {
     match format {
         ExeFormat::NE => run_ne(file_path, &remaining_args[1..]),
         ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..]),
+        ExeFormat::WE => run_we(file_path),
     }
+}
+
+/// A WE (Warpine Executable) program (ADR-0179): its file is checked, but
+/// long mode (ADR-0180) is not built yet, so it is refused with a message
+/// saying so rather than as an unknown format.
+fn run_we(file_path: &str) {
+    if let Err(e) = std::fs::File::open(file_path).and_then(lx::LxFile::parse_we) {
+        eprintln!("warpine: {file_path}: {e}");
+        std::process::exit(1);
+    }
+    eprintln!("warpine: {file_path}: a WE (Warpine Executable) program; this Warpine does not run 64-bit programs yet (ADR-0180)");
+    std::process::exit(1);
 }
 
 /// Confine this process with Landlock (ADR-0111) to its drives, the
@@ -1100,6 +1116,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
                 .unwrap_or_else(|e| fail(format!("{program}: {e}")));
             run_lx_program(loader, lx_file, module, gdb, args);
         }
+        ExeFormat::WE => fail(format!("{program}: a WE (Warpine Executable) program; this Warpine does not run 64-bit programs yet (ADR-0180)")),
         // A 16-bit program (no debugger: `--gdb` takes 32-bit ones).
         ExeFormat::NE => {
             let ne_file = ne::NeFile::parse(std::io::Cursor::new(image))
@@ -1248,6 +1265,8 @@ mod tests {
         assert!(format_of(&exe(b"LX", 0xFFFF_FFF0)).is_err(), "past the end, no overflow");
         assert!(format_of(b"MZ").is_err() && format_of(&[0u8; 64]).is_err());
         assert!(format_of(b"LX\0\0") == Ok(ExeFormat::LX), "an LX file without an MZ stub");
+        assert_eq!(format_of(&exe(b"WE", 0x80)), Ok(ExeFormat::WE), "Warpine's 64-bit format");
+        assert_eq!(format_of(b"WE\0\0"), Ok(ExeFormat::WE));
     }
 }
 

@@ -274,8 +274,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 A platform for new native programs (Warpine's own apps first), never called a 64-bit OS/2: the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), long mode at ring 3 with memory below 4 GB first (ADR-0180), the System V AMD64 psABI with LP64 (ADR-0109 and its addendum).
 
 - [ ] **First milestone: `we_hello`** (`DosWrite`, `DosExit`) built by GCC, clang and Rust, with integration tests.
-  - [ ] Format: `ExeFormat::WE` (`format_of`'s `WE` signature), one parser for LX and WE (`src/lx.rs`), the extension header, the 64-bit fixup source type; the signature checks in `process.rs` and `pm_startapp.rs`; a fuzz target.
-  - [ ] `lx-link --we`: x86-64 ELF objects, `R_X86_64_64` / `32` / `32S` / `PC32` / `PLT32`, the WE header and extension, `.eh_frame` in an object of its own.
+  - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `ExeFormat::WE` running its program instead of refusing it, and `DosQueryAppType` / `DosExecPgm` recognising WE files.
   - [ ] Long mode: `setup_vcpu_segments_64bit`, the fourth paging level over the PAE tables, 64-bit descriptors, IDT stubs and TSS, r8–r15 and CPUID's long-mode bit, 64-bit fault frames in `ring.rs`.
   - [ ] Calls: System V arguments into the registry's argument array, pointers told from the SDK headers (through `gen_api`) and refused above 4 GB, the return through RAX.
   - [ ] The 64-bit TIB and PIB (ADR-0180 point 5), `DosGetInfoBlocks`.

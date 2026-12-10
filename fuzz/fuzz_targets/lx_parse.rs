@@ -16,4 +16,6 @@ use src::lx;
 
 fuzz_target!(|data: &[u8]| {
     let _ = lx::LxFile::parse(std::io::Cursor::new(data));
+    // A WE file (ADR-0179): the same tables and its extension header.
+    let _ = lx::LxFile::parse_we(std::io::Cursor::new(data));
 });

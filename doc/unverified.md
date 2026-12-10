@@ -437,7 +437,7 @@ features keep this list in their ADR, under "Warpine's choices (unverified)".
 
 ## Other
 
-- **WE's container** (ADR-0179, Warpine's own): the signature `WE`; the extension header's place, version and fields (CPU baseline, 64-bit image base and stack sizes, the unwind object); the 64-bit fixup source type's number; `.eh_frame` in an object of its own; images under 4 GB.
+- **WE's container** (ADR-0179, Warpine's own): the stub's message and its exit code 1; the LX header's CPU and OS types 0 in a WE file; the CPU level 1 `lx-link` writes; the signature `WE`; the extension header's place, version and fields (CPU baseline, 64-bit image base and stack sizes, the unwind object); the 64-bit fixup source type's number; `.eh_frame` in an object of its own; images under 4 GB.
 - **WE's execution and memory** (ADR-0180, Warpine's own): the same API thunks as 32-bit programs; pointer arguments told from the SDK headers and refused above 4 GB; the 64-bit TIB and PIB layouts; handles of 32 significant bits; the fourth paging level built over the PAE tables.
 - **WE's types and exceptions** (ADR-0109 addendum, Warpine's own): the `_PTR` types' names in an OS/2-style API; pointer-sized `MPARAM` / `MRESULT`; OS/2's chain of exception registration records dropped for `.eh_frame` tables.
 - **Warpine's own pipes closed to a package** (ADR-0165 addendum, 2026-12-06): every pipe named `\PIPE\WARPINE\…` refused with `ERROR_ACCESS_DENIED` to a package's process and the processes it starts, served or opened; its object calls carried out in its own process when the Shell's bus service does not answer (ADR-0170 step 3).

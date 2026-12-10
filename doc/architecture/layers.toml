@@ -76,7 +76,7 @@ modules = ["main.rs", "api.rs", "sandbox.rs", "syscall_filter.rs", "cgroup.rs", 
 id = "formats"
 zone = "host"
 label = "Executable formats"
-modules = ["lx.rs", "lx/header.rs", "lx/exepack.rs", "ne.rs", "ne/header.rs"]
+modules = ["lx.rs", "lx/header.rs", "lx/exepack.rs", "lx/we.rs", "ne.rs", "ne/header.rs"]
 
 [[layer]]
 id = "loading"

@@ -23,6 +23,11 @@ use object::read::archive::ArchiveFile;
 #[allow(dead_code)] // the readers are Warpine's
 mod exepack;
 
+// WE's signature, extension header and 64-bit fixups (ADR-0179).
+#[path = "../lx/we.rs"]
+#[allow(dead_code)] // the reader and the checks are Warpine's
+mod we;
+
 #[path = "../loader/msgfile.rs"]
 #[allow(dead_code)] // the reader's lookups are Warpine's
 mod msgfile;
@@ -73,6 +78,9 @@ const LX_HEADER_OFFSET: u32 = 0x40;
 /// The LX header's size: through `STACKSIZE` (ACh) and the reserved
 /// bytes after it, as Open Watcom's linker writes it (0xC4).
 const LX_HEADER_SIZE: u32 = 0xC4;
+/// A WE file's header (ADR-0179): after an MZ stub with a DOS program that
+/// says Warpine is needed, so 0x80 instead of LX's 0x40.
+const WE_HEADER_OFFSET: u32 = 0x80;
 
 // LX object flags
 const OBJ_READ: u32 = 0x0001;
@@ -115,6 +123,9 @@ mod args {
         /// `--repack IN`: pack the LX program or DLL `IN` (one from any
         /// linker) into the output instead of linking.
         pub repack: Option<PathBuf>,
+        /// `--we`: link x86-64 objects into a WE (Warpine Executable)
+        /// program, Warpine's 64-bit format (ADR-0179).
+        pub we: bool,
     }
 
     /// `NAME` or `NAME.ORDINAL`. An ordinal too large for a number stays,
@@ -142,6 +153,7 @@ mod args {
         let mut no_debug_file = false;
         let mut exepack = None;
         let mut repack = None;
+        let mut we = false;
         let mut i = 1usize;
         while i < raw.len() {
             let arg = &raw[i];
@@ -179,6 +191,8 @@ mod args {
                 i += 1;
                 let Some(v) = raw.get(i) else { break };
                 if arg == "--exepack" { exepack = Some(v.clone()); } else { repack = Some(PathBuf::from(v)); }
+            } else if arg == "--we" {
+                we = true;
             } else if arg == "--no-debug-file" {
                 no_debug_file = true;
             } else if arg == "--gc-sections" {
@@ -206,7 +220,7 @@ mod args {
         }
         let dll = dll || output.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll"));
         Args { inputs, output, def_file, gc_sections, dll, module_name, exports, init_instance, term_instance,
-               debug_file, no_debug_file, exepack, repack }
+               debug_file, no_debug_file, exepack, repack, we }
     }
 }
 
@@ -363,6 +377,18 @@ mod elf_reader {
     pub const R_386_32: u32 = 1;
     pub const R_386_PC32: u32 = 2;
     pub const R_386_PLT32: u32 = 4;
+    /// x86-64 relocation types (System V AMD64 psABI) a WE program's
+    /// non-PIC objects use (`-fno-pic -mcmodel=small`, ADR-0179).
+    pub const R_X86_64_64: u32 = 1;
+    pub const R_X86_64_PC32: u32 = 2;
+    pub const R_X86_64_PLT32: u32 = 4;
+    pub const R_X86_64_32: u32 = 10;
+    pub const R_X86_64_32S: u32 = 11;
+
+    /// The machine an object was compiled for: i386 for LX programs,
+    /// x86-64 for WE ones; `Any` for objects lx-link makes itself.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+    pub enum Machine { #[default] Any, I386, X86_64 }
 
     /// Where a section goes.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -388,7 +414,7 @@ mod elf_reader {
 
     /// How a relocation is computed (S + A, or S + A − P).
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-    pub enum RelocKind { Abs32, Pc32 }
+    pub enum RelocKind { Abs32, Pc32, /** S + A in 8 bytes (x86-64's `R_X86_64_64`). */ Abs64 }
 
     /// A relocation of a section.
     #[derive(Debug, Clone)]
@@ -461,6 +487,8 @@ mod elf_reader {
         pub undefined: Vec<String>,
         /// Undefined weak symbols: 0 when nothing defines them.
         pub weak_refs: Vec<String>,
+        /// What it was compiled for (`--we` links only x86-64 objects).
+        pub machine: Machine,
     }
 
     /// The largest uninitialized section accepted: the whole guest
@@ -522,12 +550,26 @@ mod elf_reader {
         }
     }
 
+    /// The name of an x86-64 relocation type, for messages.
+    pub fn reloc_name_x86_64(r_type: u32) -> &'static str {
+        match r_type {
+            3 => "R_X86_64_GOT32", 9 => "R_X86_64_GOTPCREL", 12 => "R_X86_64_16", 13 => "R_X86_64_PC16",
+            14 => "R_X86_64_8", 15 => "R_X86_64_PC8", 24 => "R_X86_64_PC64", 25 => "R_X86_64_GOTOFF64",
+            26 => "R_X86_64_GOTPC32", 41 => "R_X86_64_GOTPCRELX", 42 => "R_X86_64_REX_GOTPCRELX",
+            5..=8 | 16..=23 => "a thread-local or dynamic relocation",
+            _ => "an unknown relocation",
+        }
+    }
+
     /// Parse one ELF object from raw bytes.
     pub fn parse_elf(data: &[u8], source_name: &str) -> Result<ElfObject, Box<dyn super::Error>> {
         let obj = object::File::parse(data)?;
-        if obj.architecture() != object::Architecture::I386 {
-            return Err(format!("{source_name}: not an i386 object ({:?}); compile with -m32", obj.architecture()).into());
-        }
+        let machine = match obj.architecture() {
+            object::Architecture::I386 => Machine::I386,
+            // A WE program's (ADR-0179); `--we` links them.
+            object::Architecture::X86_64 => Machine::X86_64,
+            other => return Err(format!("{source_name}: not an i386 or x86-64 object ({other:?}); compile with -m32 (or -m64 for --we)").into()),
+        };
 
         let mut sections: Vec<ElfSection> = Vec::new();
         let mut index_map: HashMap<object::SectionIndex, usize> = HashMap::new();
@@ -561,10 +603,15 @@ mod elf_reader {
                     return Err(format!("{source_name}: not an ELF relocation").into());
                 };
                 let debug = sections[local].class == SecClass::Debug;
-                let kind = match r_type {
-                    R_386_32 => RelocKind::Abs32,
+                let kind = match (machine, r_type) {
+                    (Machine::I386, R_386_32) => RelocKind::Abs32,
                     // A PLT reference is a direct call in a static link.
-                    R_386_PC32 | R_386_PLT32 => RelocKind::Pc32,
+                    (Machine::I386, R_386_PC32 | R_386_PLT32) => RelocKind::Pc32,
+                    (Machine::X86_64, R_X86_64_64) => RelocKind::Abs64,
+                    // 32-bit absolute values, zero- or sign-extended: the
+                    // same while the image lies below 2 GB (ADR-0180).
+                    (Machine::X86_64, R_X86_64_32 | R_X86_64_32S) => RelocKind::Abs32,
+                    (Machine::X86_64, R_X86_64_PC32 | R_X86_64_PLT32) => RelocKind::Pc32,
                     // Debugging information may describe what the program
                     // cannot have (thread-local variables): its value is
                     // left as it is.
@@ -572,9 +619,9 @@ mod elf_reader {
                     other => {
                         let sec = &sections[local].name;
                         return Err(format!(
-                            "{source_name}: section {sec} at {offset:#x}: {} (type {other}) is not supported; \
+                            "{source_name}: section {sec} at {offset:#x}: {} (type {}) is not supported; \
                              compile with -fno-pic (position-independent code needs a GOT, which OS/2 programs do not have)",
-                            reloc_name(other)).into());
+                            if other.0 == Machine::X86_64 { reloc_name_x86_64(other.1) } else { reloc_name(other.1) }, other.1).into());
                     }
                 };
                 let mut addend = reloc.addend();
@@ -645,7 +692,7 @@ mod elf_reader {
                 _ => {}
             }
         }
-        Ok(ElfObject { name: source_name.to_string(), sections, symbols, commons, undefined, weak_refs })
+        Ok(ElfObject { name: source_name.to_string(), sections, symbols, commons, undefined, weak_refs, machine })
     }
 }
 
@@ -983,7 +1030,8 @@ mod debug_elf {
     /// pages (relocations applied): the code object's bytes, then the
     /// data object's, from the start of the data pages.
     pub fn linked_images(lx: &[u8], state: &LinkerState) -> Option<(Vec<u8>, Vec<u8>)> {
-        let hdr = super::LX_HEADER_OFFSET as usize;
+        // The header where the stub points (0x40 for LX, 0x80 for WE).
+        let hdr = u32::from_le_bytes(lx.get(0x3C..0x40)?.try_into().ok()?) as usize;
         let pages = u32::from_le_bytes(lx.get(hdr + 0x80..hdr + 0x84)?.try_into().ok()?) as usize;
         let code = lx.get(pages..pages + state.code.len())?.to_vec();
         let data = lx.get(pages + state.code.len()..pages + state.code.len() + state.data.len())?.to_vec();
@@ -1209,7 +1257,7 @@ mod lx_writer {
     use super::linker_state::{page_count, LinkerState};
     use super::res_reader::ResEntry;
     use super::{
-        resolve_import, LX_HEADER_OFFSET, LX_HEADER_SIZE,
+        resolve_import, LX_HEADER_OFFSET, LX_HEADER_SIZE, WE_HEADER_OFFSET,
         OBJ_BIG, OBJ_EXEC, OBJ_READ, OBJ_RESOURCE, OBJ_USE32, OBJ_WRITE, PAGE_SIZE, STACK_SIZE,
     };
 
@@ -1231,6 +1279,8 @@ mod lx_writer {
     #[derive(Debug, Clone, Default)]
     pub struct Spec {
         pub dll: Option<DllSpec>,
+        /// A WE (Warpine Executable) program (ADR-0179), from x86-64 objects.
+        pub we: bool,
         pub user_modules: std::collections::HashSet<String>,
     }
 
@@ -1242,6 +1292,8 @@ mod lx_writer {
     /// LX fixup source types: 32-bit offset and 32-bit self-relative.
     const SRC_OFFSET32: u8 = 0x07;
     const SRC_SELF_REL32: u8 = 0x08;
+    /// WE's 64-bit offset (ADR-0179).
+    const SRC_OFFSET64: u8 = super::we::SOURCE_OFFSET64;
     /// Entry table: a bundle of 32-bit entries, of unused ordinals; an
     /// entry's flag that it is exported.
     const BUNDLE_32BIT: u8 = 3;
@@ -1350,22 +1402,29 @@ mod lx_writer {
                         Resolved::Import { va, .. } => va.unwrap_or(0),
                     };
                     let value = match reloc.kind {
-                        RelocKind::Abs32 => target_va.wrapping_add(reloc.addend as u32),
+                        RelocKind::Abs32 | RelocKind::Abs64 => target_va.wrapping_add(reloc.addend as u32),
                         RelocKind::Pc32 => target_va.wrapping_add(reloc.addend as u32).wrapping_sub(source_va),
                     };
+                    // A WE program's 64-bit absolute address (ADR-0179):
+                    // below 4 GB, so its upper half is zero (ADR-0180).
+                    let bytes: Vec<u8> = match reloc.kind {
+                        RelocKind::Abs64 => u64::from(value).to_le_bytes().to_vec(),
+                        _ => value.to_le_bytes().to_vec(),
+                    };
                     let buf = if is_code { &mut code_data } else { &mut data_data };
-                    let Some(slot) = buf_off.checked_add(4).and_then(|end| buf.get_mut(buf_off..end)) else {
+                    let Some(slot) = buf_off.checked_add(bytes.len()).and_then(|end| buf.get_mut(buf_off..end)) else {
                         return Err(outside());
                     };
-                    slot.copy_from_slice(&value.to_le_bytes());
+                    slot.copy_from_slice(&bytes);
                     // The loader writes T for an offset fixup and T - (P + 4)
                     // for a self-relative one, so a PC-relative S + A - P
                     // needs T = S + A + 4. A PC-relative reference within its
                     // own object needs no fixup: the object moves as a whole.
                     let (source_type, fixup_target) = match (reloc.kind, resolved) {
-                        (RelocKind::Abs32, Resolved::Internal(va)) => {
+                        (RelocKind::Abs32 | RelocKind::Abs64, Resolved::Internal(va)) => {
                             let (object_num, base) = state.object_of(va);
-                            (SRC_OFFSET32, FixupTarget::Internal { object_num, target_offset: value.wrapping_sub(base) })
+                            let source_type = if reloc.kind == RelocKind::Abs64 { SRC_OFFSET64 } else { SRC_OFFSET32 };
+                            (source_type, FixupTarget::Internal { object_num, target_offset: value.wrapping_sub(base) })
                         }
                         (RelocKind::Pc32, Resolved::Internal(va)) => {
                             let (object_num, base) = state.object_of(va);
@@ -1377,6 +1436,7 @@ mod lx_writer {
                             let module_idx = get_or_insert_module(&module, &mut module_map, &mut imported_modules);
                             let (source_type, additive) = match kind {
                                 RelocKind::Abs32 => (SRC_OFFSET32, reloc.addend as u32),
+                                RelocKind::Abs64 => (SRC_OFFSET64, reloc.addend as u32),
                                 RelocKind::Pc32 => (SRC_SELF_REL32, (reloc.addend as u32).wrapping_add(4)),
                             };
                             (source_type, FixupTarget::ExternalOrdinal { module_idx, ordinal, additive })
@@ -1431,7 +1491,19 @@ mod lx_writer {
 
         // ── Compute table offsets (all relative to LX header start, 0x40) ─────
         let num_objects: u32 = 2 + u32::from(dll.is_none()) + u32::from(!resources.is_empty());
-        let obj_table_off: u32 = LX_HEADER_SIZE;
+        // A WE file's extension header follows the LX header (ADR-0179).
+        let header_kind = HeaderKind::of(dll, state);
+        let we_ext = spec.we.then(|| super::we::WeExtension {
+            cpu_level: WE_CPU_LEVEL,
+            image_base: u64::from(state.code_va),
+            stack_reserve: u64::from(header_kind.stack_size),
+            stack_commit: u64::from(header_kind.stack_size),
+            // `.eh_frame` stays in the data object until WE's exceptions
+            // (ADR-0109 addendum) give it an object of its own.
+            unwind_object: 0,
+        });
+        let header_offset = if spec.we { WE_HEADER_OFFSET } else { LX_HEADER_OFFSET };
+        let obj_table_off: u32 = LX_HEADER_SIZE + if spec.we { super::we::WE_EXTENSION_SIZE } else { 0 };
         let page_map_off: u32 = obj_table_off + num_objects * 24;
         let resource_table_off: u32 = page_map_off + total_pages as u32 * 8;
         let resident_name_off: u32 = resource_table_off + res_table.len() as u32;
@@ -1448,18 +1520,24 @@ mod lx_writer {
             + import_modules_bytes.len() as u32;
 
         // data_pages_offset is an ABSOLUTE file offset.
-        let loader_section_end = LX_HEADER_OFFSET + import_proc_name_off;
+        let loader_section_end = header_offset + import_proc_name_off;
         let data_pages_offset_abs = align_to(loader_section_end, 16);
         let padding_before_data = data_pages_offset_abs - loader_section_end;
 
         // ── Assemble output ───────────────────────────────────────────────────
         let mut out: Vec<u8> = Vec::new();
 
-        // 1. MZ stub (64 bytes).
-        let mut mz = [0u8; 64];
-        mz[0] = b'M'; mz[1] = b'Z';
-        mz[0x3C] = LX_HEADER_OFFSET as u8;
-        out.extend_from_slice(&mz);
+        // 1. MZ stub: 64 bytes for LX; for WE, with a DOS program saying
+        // that Warpine is needed.
+        if spec.we {
+            out.extend_from_slice(&we_stub());
+        } else {
+            let mut mz = [0u8; 64];
+            mz[0] = b'M'; mz[1] = b'Z';
+            mz[0x3C] = LX_HEADER_OFFSET as u8;
+            out.extend_from_slice(&mz);
+        }
+        debug_assert_eq!(out.len(), header_offset as usize);
 
         // 2. LX header (LX_HEADER_SIZE bytes).
         out.extend_from_slice(&build_lx_header(
@@ -1471,7 +1549,7 @@ mod lx_writer {
             loader_section_size, fixup_section_size,
             data_pages_offset_abs,
             if resources.is_empty() { 0 } else { resource_table_off }, resources.len() as u32,
-            HeaderKind::of(dll, state),
+            header_kind, we_ext,
         ));
 
         // 3. Object table.
@@ -1723,13 +1801,16 @@ mod lx_writer {
         resource_table_off: u32,
         resource_count: u32,
         kind: HeaderKind,
+        we_ext: Option<super::we::WeExtension>,
     ) -> Vec<u8> {
         let mut h = Vec::with_capacity(LX_HEADER_SIZE as usize);
-        h.extend_from_slice(b"LX");
+        // A WE file: its signature; its CPU is in the extension, and it is
+        // no OS/2 module, so both types are 0 (ADR-0179).
+        h.extend_from_slice(if we_ext.is_some() { &super::we::WE_SIGNATURE } else { b"LX" });
         h.push(0); h.push(0);                                       // byte_order, word_order
         h.extend_from_slice(&0u32.to_le_bytes());                   // format_level
-        h.extend_from_slice(&2u16.to_le_bytes());                   // cpu_type = 386
-        h.extend_from_slice(&1u16.to_le_bytes());                   // os_type = OS/2
+        h.extend_from_slice(&(if we_ext.is_some() { 0u16 } else { 2 }).to_le_bytes()); // cpu_type = 386
+        h.extend_from_slice(&(if we_ext.is_some() { 0u16 } else { 1 }).to_le_bytes()); // os_type = OS/2
         h.extend_from_slice(&0u32.to_le_bytes());                   // module_version
         h.extend_from_slice(&kind.module_flags.to_le_bytes());      // module_flags
         h.extend_from_slice(&total_pages.to_le_bytes());            // module_num_pages
@@ -1773,7 +1854,46 @@ mod lx_writer {
         h.extend_from_slice(&kind.stack_size.to_le_bytes());        // stack_size (the whole stack object)
         h.resize(LX_HEADER_SIZE as usize, 0);                       // reserved
         assert_eq!(h.len(), LX_HEADER_SIZE as usize);
+        if let Some(ext) = we_ext {
+            // The extension right after the header, its offset in the
+            // first reserved word (ADR-0179).
+            let field = super::we::WE_EXTENSION_FIELD as usize;
+            h[field..field + 4].copy_from_slice(&LX_HEADER_SIZE.to_le_bytes());
+            h.extend_from_slice(&ext.to_bytes());
+        }
         h
+    }
+
+    /// The psABI level a WE program asks for: `x86-64-v1`, what GCC and
+    /// clang build for unless told otherwise.
+    const WE_CPU_LEVEL: u8 = 1;
+
+    /// A WE file's MZ stub (0x80 bytes): a DOS program that prints that
+    /// the program requires Warpine and ends with code 1, as a PE file's
+    /// stub prints that it cannot run in DOS mode; `e_lfanew` (0x3C)
+    /// points past it, to the WE header.
+    pub(super) fn we_stub() -> [u8; WE_HEADER_OFFSET as usize] {
+        /// The header's paragraphs: the program starts at 0x40.
+        const HEADER_PARAGRAPHS: u16 = 4;
+        /// push cs; pop ds; mov dx, MESSAGE; mov ah, 9; int 21h;
+        /// mov ax, 4C01h; int 21h
+        const CODE: [u8; 14] = [0x0E, 0x1F, 0xBA, 0x0E, 0x00, 0xB4, 0x09, 0xCD, 0x21, 0xB8, 0x01, 0x4C, 0xCD, 0x21];
+        const MESSAGE: &[u8] = b"This program requires Warpine.\r\n$";
+        let mut s = [0u8; WE_HEADER_OFFSET as usize];
+        let put16 = |s: &mut [u8], at: usize, v: u16| s[at..at + 2].copy_from_slice(&v.to_le_bytes());
+        s[0] = b'M'; s[1] = b'Z';
+        put16(&mut s, 0x02, WE_HEADER_OFFSET as u16 % 512); // bytes in the last page
+        put16(&mut s, 0x04, 1);                              // pages
+        put16(&mut s, 0x08, HEADER_PARAGRAPHS);
+        put16(&mut s, 0x0A, 0x10);                           // 256 bytes more for the stack
+        put16(&mut s, 0x0C, 0xFFFF);
+        put16(&mut s, 0x10, 0x100);                          // SP; SS = CS = 0, IP = 0
+        put16(&mut s, 0x18, 0x40);                           // relocation table (none)
+        s[0x3C..0x40].copy_from_slice(&WE_HEADER_OFFSET.to_le_bytes());
+        let code = 16 * usize::from(HEADER_PARAGRAPHS);
+        s[code..code + CODE.len()].copy_from_slice(&CODE);
+        s[code + CODE.len()..code + CODE.len() + MESSAGE.len()].copy_from_slice(MESSAGE);
+        s
     }
 }
 
@@ -1951,6 +2071,17 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
     let objects = select_objects(inputs, &def_map);
     if objects.is_empty() {
         return Err("no ELF objects found in inputs".into());
+    }
+    // An LX program from i386 objects, a WE one (`--we`, ADR-0179) from
+    // x86-64 ones: never a mix.
+    spec.we = parsed.we;
+    let wanted = if parsed.we { elf_reader::Machine::X86_64 } else { elf_reader::Machine::I386 };
+    if let Some(o) = objects.iter().find(|o| o.machine != elf_reader::Machine::Any && o.machine != wanted) {
+        return Err(if parsed.we {
+            format!("{}: an i386 object; --we links x86-64 objects (compile with -m64)", o.name)
+        } else {
+            format!("{}: an x86-64 object; link it with --we for a WE program, or compile with -m32", o.name)
+        });
     }
     let roots: Vec<&str> = match &spec.dll {
         Some(d) => std::iter::once(DLL_ENTRY).chain(d.exports.iter().map(|(n, _)| n.as_str())).collect(),
@@ -2468,7 +2599,7 @@ VIOCALLS.19   VioWrtTTY\n";
                     name: s.name.clone(), class: s.class, data: s.data.clone(), size: s.size, align: s.align, relocs: s.relocs.clone(),
                 }).collect(),
                 symbols: self.symbols.clone(), commons: self.commons.clone(),
-                undefined: self.undefined.clone(), weak_refs: self.weak_refs.clone(),
+                undefined: self.undefined.clone(), weak_refs: self.weak_refs.clone(), machine: self.machine,
             }
         }
     }
@@ -2823,6 +2954,58 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!(lx[fx + 1] & 0x03, 0x01, "an import by ordinal");
         assert_eq!(u16::from_le_bytes([lx[fx + 2], lx[fx + 3]]), 1, "at the call's operand");
         assert_eq!((lx[fx + 4], u16::from_le_bytes([lx[fx + 5], lx[fx + 6]])), (1, 3), "module 1, ordinal 3");
+    }
+
+    /// A WE program (ADR-0179): the stub saying Warpine is needed, the
+    /// `WE` header it points to, the extension after the header, and an
+    /// `R_X86_64_64` linked in 8 bytes with a 64-bit offset fixup.
+    #[test]
+    fn a_we_program_has_its_signature_extension_and_64_bit_fixups() {
+        let mut o = start_object(vec![reloc(0, RelocKind::Abs64, 4, RelocTarget::Local { section: 1, offset: 0 })]);
+        o.machine = elf_reader::Machine::X86_64;
+        let objects = [o];
+        let state = LinkerState::build(&objects, None).expect("build");
+        let spec = lx_writer::Spec { we: true, ..Default::default() };
+        let lx = lx_writer::write_lx(&objects, &state, &HashMap::new(), &[], &spec).expect("write");
+        let u32_at = |o: usize| u32::from_le_bytes(lx[o..o + 4].try_into().unwrap());
+        // The stub: e_lfanew past it, and its message.
+        assert_eq!(&lx[..2], b"MZ");
+        assert_eq!(u32_at(0x3C), WE_HEADER_OFFSET);
+        assert!(lx[..WE_HEADER_OFFSET as usize].windows(30).any(|w| w == b"This program requires Warpine."));
+        let hdr = WE_HEADER_OFFSET as usize;
+        assert_eq!(&lx[hdr..hdr + 2], b"WE");
+        assert_eq!(u32_at(hdr + we::WE_EXTENSION_FIELD as usize), LX_HEADER_SIZE, "the extension follows the header");
+        assert_eq!(u32_at(hdr + 0x40), LX_HEADER_SIZE + we::WE_EXTENSION_SIZE, "the object table follows the extension");
+        let ext = we::WeExtension::read(&mut std::io::Cursor::new(&lx), (hdr as u32 + LX_HEADER_SIZE) as u64, 3).expect("valid");
+        assert_eq!((ext.cpu_level, ext.image_base, ext.stack_reserve), (1, u64::from(state.code_va), u64::from(STACK_SIZE)));
+        // The fixup: a 64-bit offset to the data object.
+        let fx = hdr + u32_at(hdr + 0x6C) as usize;
+        assert_eq!((lx[fx], lx[fx + 1] & 0x03), (we::SOURCE_OFFSET64, 0), "a 64-bit internal fixup");
+        assert_eq!(lx[fx + 4], 2, "to the data object");
+        // The linked bytes: the address, its upper half zero.
+        let pages = u32_at(hdr + 0x80) as usize;
+        assert_eq!(u64::from_le_bytes(lx[pages..pages + 8].try_into().unwrap()), u64::from(state.data_va) + 4);
+    }
+
+    /// i386 objects make LX programs, x86-64 ones WE programs (`--we`):
+    /// a link of the other kind is refused, saying which object.
+    #[test]
+    fn objects_must_be_of_the_kind_linked() {
+        let object = |machine| {
+            let mut o = start_object(vec![]);
+            o.machine = machine;
+            o
+        };
+        let link_as = |we: bool, machine| {
+            let mut raw = vec!["lx-link".to_string(), "-o".into(), "x.exe".into()];
+            if we { raw.push("--we".into()); }
+            let inputs = Inputs { objects: vec![object(machine)], ..Default::default() };
+            super::link(&args::parse_args(&raw), HashMap::new(), inputs).map(|l| l.lx)
+        };
+        assert_eq!(&link_as(true, elf_reader::Machine::X86_64).expect("WE")[WE_HEADER_OFFSET as usize..][..2], b"WE");
+        assert_eq!(&link_as(false, elf_reader::Machine::I386).expect("LX")[LX_HEADER_OFFSET as usize..][..2], b"LX");
+        assert!(link_as(true, elf_reader::Machine::I386).expect_err("refused").contains("start.o: an i386 object"));
+        assert!(link_as(false, elf_reader::Machine::X86_64).expect_err("refused").contains("--we"));
     }
 
     #[test]
