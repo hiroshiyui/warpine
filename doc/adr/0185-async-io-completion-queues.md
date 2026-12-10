@@ -34,3 +34,13 @@ OS/2's file, pipe and socket calls block the calling thread; a program that want
 - Servers and Warpine's own applications can multiplex I/O without a thread per operation.
 - A buffer is in use until its completion is collected; the program must not free it before. That is documented, and a freed buffer's write fails quietly (`guest_write` refuses it).
 - **Warpine's own (unverified):** the whole API.
+
+## Addendum (2026-12-11): the pre-release review's fixes
+
+- **A budget for held writes:** a write's or send's data is copied when submitted, so a process may hold at most 128 MB of it (`MAX_HELD_BYTES`, Warpine's own, unverified); a submission past it stops with `ERROR_NOT_ENOUGH_MEMORY`. Before, 16 queues of 1024 requests of 64 MB to a pipe nobody read could exhaust the session's memory.
+- **Nothing blocks a worker:** pipe, FIFO and device reads wait with `poll` and then read without waiting (`RWF_NOWAIT`, or the descriptor's `O_NONBLOCK`), and writes go in `PIPE_BUF` chunks that never wait (as `write_fd_steps`), so closing a queue or the process's end stops them. Before, a blocking write to a full pipe held a worker for good; a few could stall every queue of the process.
+- **Locks:** a read or write at an offset honours other handles' `DosSetFileLocks` ranges there (`range_free_of_others_locks_at`), as `DosRead` / `DosWrite` do; an offset on a FIFO or device is `ERROR_SEEK_ON_DEVICE`.
+- **A close ends a wait:** `WrpIoWait` on a queue another thread closes returns `ERROR_INVALID_HANDLE` instead of waiting on.
+- Left: the event semaphore is checked to be one of the process's or shared when the queue opens, not again; a closed one's number reused later is posted (a nit).
+
+Tests: `closing_a_queue_ends_a_wait_on_it`, `writes_are_bounded_and_a_full_pipe_does_not_hold_a_worker`.

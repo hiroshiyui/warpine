@@ -502,10 +502,21 @@ struct OpenFileState {
 fn range_free_of_others_locks(file: &File, len: usize, write: bool) -> bool {
     use std::os::unix::io::AsRawFd;
     if len == 0 { return true; }
-    let fd = file.as_raw_fd();
     // SAFETY: lseek on our own open descriptor; it only reports the offset.
-    let pos = unsafe { libc::lseek(fd, 0, libc::SEEK_CUR) };
+    let pos = unsafe { libc::lseek(file.as_raw_fd(), 0, libc::SEEK_CUR) };
     if pos < 0 { return true; }
+    range_free_of_others_locks_at(file, pos as u64, len, write)
+}
+
+/// [`range_free_of_others_locks`] at offset `pos` rather than the
+/// position: a read or write at an offset (`WrpIoSubmit`'s, through a
+/// duplicate of the descriptor, whose open file and so whose locks it
+/// shares; code review 2026-12-11).
+pub(crate) fn range_free_of_others_locks_at(file: &File, pos: u64, len: usize, write: bool) -> bool {
+    use std::os::unix::io::AsRawFd;
+    if len == 0 { return true; }
+    let fd = file.as_raw_fd();
+    let Ok(pos) = libc::off_t::try_from(pos) else { return true };
     let mut probe = libc::flock {
         l_type: if write { libc::F_WRLCK } else { libc::F_RDLCK } as i16,
         l_whence: libc::SEEK_SET as i16,

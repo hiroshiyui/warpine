@@ -200,9 +200,11 @@ APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTE
  * completion, for DosWaitMuxWaitSem; at most 16 queues a process
  * (ERROR_TOO_MANY_HANDLES). WrpIoSubmit takes as many as the queue has room
  * for (*pcSubmitted); a request not well formed stops it there with
- * ERROR_INVALID_PARAMETER. WrpIoWait gives up to cMax completions, waiting
- * up to msTimeout (SEM_INDEFINITE_WAIT, SEM_IMMEDIATE_RETURN) for the first:
- * ERROR_TIMEOUT when none came. WrpIoCloseQueue cancels what is in flight;
+ * ERROR_INVALID_PARAMETER, and a write whose data would bring the process's
+ * held writes past 128 MB with ERROR_NOT_ENOUGH_MEMORY. WrpIoWait gives up
+ * to cMax completions, waiting up to msTimeout (SEM_INDEFINITE_WAIT,
+ * SEM_IMMEDIATE_RETURN) for the first: ERROR_TIMEOUT when none came,
+ * ERROR_INVALID_HANDLE when another thread closed the queue. WrpIoCloseQueue cancels what is in flight;
  * its completions are dropped. A read's buffer must stay until its
  * completion is collected. The records hold the buffer's address as a
  * ULONG (below 4 GB), so they are laid out alike in WE programs. */

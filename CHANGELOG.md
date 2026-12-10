@@ -29,6 +29,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Fixed
 
+- **Asynchronous I/O cannot exhaust memory or stall** (ADR-0185 addendum, code review): a process holds at most 128 MB of submitted write data (`ERROR_NOT_ENOUGH_MEMORY` past it); pipe, FIFO and device I/O never blocks a worker, so a close or the process's end stops it; offset reads and writes honour file locks; a wait on a queue another thread closes returns `ERROR_INVALID_HANDLE`.
 - **A host's `SIGTERM` ends a WE program at once, through its exit list** (ADR-0180 addendum, part 9): signals for a WE program waited for 32-bit code, so `XCPT_SIGNAL_KILLPROC` (`SIGTERM`, `DosKillProcess`) ended it only by the grace kill about 5 s later, without its exit list.
 - **A WE program's 64-bit values are no longer cut to 32 bits** (ADR-0180 addendum): a thread's parameter reaches its RDI whole; UCONV's conversions refuse an in/out place (a buffer's place, a count) holding more than 32 bits rather than using its low half; a fault above 4 GB is reported with its 64-bit address.
 - **A WE program's exit list runs after a fault** (ADR-0180 addendum): after a fault on thread 1 (its long-mode state was not kept to restart from), and after a termination from another thread — a fault there, `DosExit(EXIT_PROCESS)` from a thread, a kill — which skipped the list for WE; a routine that faults itself ends and the next one runs.
