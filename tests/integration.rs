@@ -7035,6 +7035,45 @@ fn vio_window_cmd_cls_and_redirection() {
     }
 }
 
+/// A WE program opens in a VIO window as a 32-bit text program does
+/// (ADR-0180 addendum, part 12): its console's DosWrite shows there and its
+/// DosRead takes the window's keys — a prompt, a line typed, the answer.
+#[test]
+fn a_we_program_reads_and_writes_in_a_vio_window() {
+    let has_script = Command::new("script").arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has_script || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    std::fs::create_dir_all(dir.path().join("warpine/drive_c")).unwrap();
+    let exe = build_we_program(dir.path(), "window", "ULONG DosRead(ULONG hf, void *buf, ULONG cb, ULONG *got); \
+        ULONG DosSleep(ULONG ms); \
+        void _start(void) { char line[64]; ULONG len = 0, got; say(\"Name? \"); \
+            while (len < sizeof line && DosRead(0, line + len, 1, &got) == 0 && got == 1 && line[len] != '\\r' && line[len] != '\\n') len++; \
+            say(\"\\r\\nHello from WE, \"); DosWrite(1, line, len, &got); say(\"!\\r\\n\"); DosSleep(1500); DosExit(1, 0); }");
+    let shots: Vec<_> = (0..2).map(|i| dir.path().join(format!("screen{i}.ppm"))).collect();
+    let session = dir.path().join("session.script");
+    std::fs::write(&session, format!("1400 dump {}\n1500 text WEwin\n1600 key enter\n2200 dump {}\n2300 quit\n",
+                                     shots[0].display(), shots[1].display())).unwrap();
+    let status = Command::new("script")
+        .args(["-qec", &format!("timeout 40 {} {}", warpine(), exe.display())])
+        .arg("/dev/null")
+        .envs(PINNED_ENV.iter().copied())
+        .env("SDL_VIDEODRIVER", "dummy").env("SDL_AUDIODRIVER", "dummy").env("RUST_LOG", "error")
+        .env("WARPINE_GUI_SCRIPT", &session)
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .env_remove("WARPINE_VIO").env_remove("WARPINE_COMPOSITOR").env_remove("WARPINE_DESKTOP")
+        .env_remove("WARPINE_DESKTOP_W").env_remove("WARPINE_DESKTOP_H").env_remove("WARPINE_HEADLESS")
+        .stdout(Stdio::null())
+        .status().expect("run script");
+    assert_session_closed(status, "the WE program");
+    let shots: Vec<_> = shots.iter().map(|p| parse_ppm(&std::fs::read(p).unwrap_or_else(|e| panic!("no screen dump {}: {e}", p.display())))).collect();
+    // The prompt alone on row 0; then the line typed beside it and the
+    // answer on row 2.
+    let (prompt, typed) = (lit_in_cell_row(&shots[0], 0), lit_in_cell_row(&shots[1], 0));
+    assert!(prompt > 20, "the prompt in the window: {prompt}");
+    assert!(typed > prompt + 20, "the line typed echoed beside it: {typed} vs {prompt}");
+    assert!(lit_in_cell_row(&shots[1], 2) > 2 * prompt, "the answer on row 2");
+}
+
 /// Mark a rectangle with the mouse (shown inverted, title "Marking: "),
 /// Copy it, and Paste it: the marked `md Zk4` runs.
 #[test]

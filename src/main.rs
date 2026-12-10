@@ -1283,10 +1283,11 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         // When stdout is piped (e.g. spawned as a child by DosExecPgm), fall
         // back to headless mode automatically — no env var needed.
         use std::io::IsTerminal;
-        // A WE program runs on the console it was started from: VIO for
-        // WE programs is not built yet (ADR-0180).
-        let headless = we || headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(),
-                                                std::io::stdout().is_terminal());
+        // A WE program too: its DosWrite / DosRead of the console are the
+        // window's (ADR-0180 addendum, part 12); the VIO, KBD and MOU calls
+        // are not WE calls yet.
+        let headless = headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(),
+                                          std::io::stdout().is_terminal());
         if headless {
             // Headless / terminal mode: run directly (never returns).
             loader.setup_and_run_cli(&lx_file);

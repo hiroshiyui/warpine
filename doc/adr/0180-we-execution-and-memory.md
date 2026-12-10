@@ -296,3 +296,9 @@ The generated table (`we_calls.rs`) allows a pointer to a structure laid out oth
 
 Tests: `struct_layouts_cover_their_bytes`, `structures_narrow_and_widen`, `we_layouts_match_the_sdk_headers`; `we_structures_from_gcc_and_clang` (`samples/we_struct_test`). Writing it found that `DosCreateDir` dropped its `EAOP2`'s EAs for every program (fixed on its own).
 
+## Addendum (2026-12-11): robustness, part 12: a VIO window of their own
+
+A WE program started on a terminal ran headless on it, as only text programs that could make VIO calls were given a window. Its console, though, is reached through `DosWrite` and `DosRead`, which a VIO window serves as it does a 32-bit program's (output into the window's cells, the window's keys as input, a character a call). `main.rs` now decides a WE program's window as a 32-bit text program's (`headless_requested`: `WARPINE_HEADLESS`, or a standard output that is no terminal); a program started with piped output, as by CMD or `DosExecPgm`, still runs without one. The VIO, KBD and MOU calls stay out of `WE_CALLS`: their sub-dispatchers read 32-bit stack frames (left in `doc/TODOs.md`).
+
+Test: `a_we_program_reads_and_writes_in_a_vio_window`.
+
