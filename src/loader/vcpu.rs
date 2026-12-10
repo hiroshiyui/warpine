@@ -843,6 +843,21 @@ impl super::Loader {
                     // Compute flat_rip = CS.base + rip for range checks (harmless in 32-bit: CS.base=0).
                     let flat_rip = vcpu.get_sregs().unwrap().cs.base + rip;
                     // Check if this is from an IDT exception handler stub
+                    if rip >= IDT_HANDLER_BASE as u64 && rip < IDT_HANDLER_BASE as u64 + 32 * 16 && self.is_we() {
+                        // A WE program's exception (ADR-0180 addendum): no
+                        // handlers for WE programs yet, so it ends as a trap
+                        // with its report.
+                        let context = self.we_exception(&*vcpu).unwrap_or(CrashContext::UnhandledVmexit {
+                            description: "a WE program's exception whose frame cannot be read".into(),
+                        });
+                        let report = self.collect_crash_report(&*vcpu, vcpu_id, context);
+                        self.dump_crash_report(&report);
+                        match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
+                                                &mut callback_stack, TC_TRAP) {
+                            Some(end) => return end,
+                            None => continue,
+                        }
+                    }
                     if rip >= IDT_HANDLER_BASE as u64 && rip < IDT_HANDLER_BASE as u64 + 32 * 16 {
                         // An exception from ring 3 (ADR-0113): its frame
                         // moves to the guest's stack, so what follows reads

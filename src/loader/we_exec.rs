@@ -4,10 +4,11 @@
 // long mode at ring 3, its memory below 4 GB, calling Warpine through the
 // same INT 3 thunks as 32-bit programs with System V arguments.
 //
-// What this first milestone does: thread 1 of a console program, the calls
-// in `WE_CALLS`. Not yet (`doc/TODOs.md`, "WE"): 64-bit descriptors, TSS
-// and IDT — a fault meets no valid gate and the program ends as a triple
-// fault does (`TC_TRAP`); the 64-bit TIB and PIB; more threads; callbacks.
+// What it does so far: thread 1 of a console program, the calls in
+// `WE_CALLS`; a CPU exception reaches Warpine through WE's 64-bit IDT and
+// ends the program as a trap with its report. Not yet (`doc/TODOs.md`,
+// "WE"): exception handlers for WE programs; the 64-bit TIB and PIB; more
+// threads; callbacks.
 
 use std::sync::atomic::Ordering;
 
@@ -27,6 +28,42 @@ pub const REGISTER_ARGS: usize = 6;
 const RETURN_ADDRESS_BYTES: u64 = 8;
 /// The most arguments a Warpine call takes (`handle_api_call_ex`'s array).
 const MAX_ARGS: usize = 10;
+/// The exception vectors the IDT holds (`setup_idt`'s stubs).
+const EXCEPTION_VECTORS: u32 = 32;
+/// A long-mode IDT gate's size.
+const GATE_BYTES: u32 = 16;
+/// Each exception stub's size (`setup_idt`: `push 0` when the CPU pushes
+/// no error code, `push vector`, `int3`; the same bytes in 64-bit mode).
+const STUB_BYTES: u32 = 16;
+/// A 64-bit interrupt gate at DPL 0, present.
+const INTERRUPT_GATE_64: u64 = 0x8E;
+/// A 64-bit code descriptor's flags (granularity, long mode): `make_gdt_entry`'s high nibble.
+const CODE64_FLAGS: u8 = 0xA0;
+/// Ring 0's code descriptor's access byte: present, DPL 0, execute/read.
+const KERNEL_CODE_ACCESS: u8 = 0x9B;
+/// The words of a WE exception's frame on the ring-0 stack, 8 bytes each:
+/// the stub's vector and error code (or 0), then RIP, CS, RFLAGS, RSP and
+/// SS as the CPU pushed them.
+const FRAME_WORDS: usize = 7;
+
+/// A long-mode interrupt gate to `handler` through code selector
+/// `selector`, as its two 8-byte halves (Intel SDM Vol. 3A, 6.14.1): offset
+/// 15:0, the selector, IST 0, the type and attributes, offset 31:16; then
+/// offset 63:32 and a reserved half.
+pub fn long_mode_gate(handler: u64, selector: u16) -> [u64; 2] {
+    let low = (handler & 0xFFFF) | (u64::from(selector) << 16) | (INTERRUPT_GATE_64 << 40) | (((handler >> 16) & 0xFFFF) << 48);
+    [low, handler >> 32]
+}
+
+/// A WE exception's frame (`FRAME_WORDS`), as the crash report shows it:
+/// the vector, error code, RIP, CS and RFLAGS (below 4 GB, so 32-bit).
+pub fn exception_context(frame: [u64; FRAME_WORDS]) -> super::crash_dump::CrashContext {
+    let [vector, error_code, rip, cs, rflags, _rsp, _ss] = frame;
+    super::crash_dump::CrashContext::GuestException {
+        vector: vector as u32, error_code: error_code as u32, fault_eip: rip as u32,
+        fault_cs: cs as u32, fault_eflags: rflags as u32,
+    }
+}
 
 /// A call WE programs may make (ADR-0180 point 4), as `gen_api
 /// gen-we-calls` writes them into `we_calls.rs` from the SDK headers: the
@@ -102,9 +139,8 @@ impl super::Loader {
 
     /// Long mode for a WE thread (ADR-0180): 64-bit code at ring 3, the
     /// thread's tables under its PML4 (`cr3`), FS at its TIB as in 32-bit.
-    /// The code and data selectors are the 32-bit ones' (only their hidden
-    /// state counts while no gate or `iretq` loads them); the 64-bit
-    /// descriptors come with WE's exceptions.
+    /// The code selector's descriptor is 64-bit in a WE process
+    /// (`setup_we_descriptors`); the IDT holds 16-byte gates.
     pub(crate) fn setup_vcpu_segments_64bit(&self, vcpu: &mut dyn VcpuBackend, tib_base: u64, cr3: u32) {
         use super::ring::{user_selector, USER_RING};
         const EFER_LME: u64 = 1 << 8;
@@ -139,8 +175,40 @@ impl super::Loader {
         sregs.gdt_base = u64::from(GDT_BASE);
         sregs.gdt_limit = GDT_SIZE - 1;
         sregs.idt_base = u64::from(IDT_BASE);
-        sregs.idt_limit = 32 * 8 - 1;
+        sregs.idt_limit = EXCEPTION_VECTORS * GATE_BYTES - 1;
         vcpu.set_sregs(&sregs).expect("WE: long mode refused by the hypervisor");
+    }
+
+    /// WE's descriptors and IDT (ADR-0180 addendum), once a process: the
+    /// user and ring-0 code descriptors become 64-bit (a WE process runs no
+    /// 32-bit code), and the IDT's gates 16-byte ones to the same stubs.
+    fn setup_we_descriptors(&self) {
+        use super::ring::{access_byte, USER_RING};
+        const USER_CODE: u32 = 0x08;
+        let user = Self::make_gdt_entry(0, 0xFFFFF, access_byte(USER_RING, true), CODE64_FLAGS);
+        let kernel = Self::make_gdt_entry(0, 0xFFFFF, KERNEL_CODE_ACCESS, CODE64_FLAGS);
+        self.system_write::<u64>(GDT_BASE + USER_CODE, user).expect("WE: the GDT");
+        self.system_write::<u64>(GDT_BASE + u32::from(KERNEL_CODE_SEL), kernel).expect("WE: the GDT");
+        for vector in 0..EXCEPTION_VECTORS {
+            let gate = long_mode_gate(u64::from(IDT_HANDLER_BASE + vector * STUB_BYTES), KERNEL_CODE_SEL);
+            let at = IDT_BASE + vector * GATE_BYTES;
+            self.system_write::<u64>(at, gate[0]).expect("WE: the IDT");
+            self.system_write::<u64>(at + 8, gate[1]).expect("WE: the IDT");
+        }
+    }
+
+    /// A CPU exception in a WE program, at its stub (ring 0): the frame the
+    /// CPU left on the thread's ring-0 stack, as a crash report's context;
+    /// None when it cannot be read.
+    pub(crate) fn we_exception(&self, vcpu: &dyn VcpuBackend) -> Option<super::crash_dump::CrashContext> {
+        let rsp = u32::try_from(vcpu.get_regs().ok()?.rsp).ok()?;
+        let offset = rsp.checked_sub(RING0_WINDOW).filter(|&o| o as usize + 8 * FRAME_WORDS <= PAGE_SIZE as usize)?;
+        let ring0_page = super::paging::ring0_page_of_tlm(super::guest_mem::thread_tlm_backing())?;
+        let mut frame = [0u64; FRAME_WORDS];
+        for (i, word) in frame.iter_mut().enumerate() {
+            *word = self.system_read::<u64>(ring0_page + offset + 8 * i as u32)?;
+        }
+        Some(exception_context(frame))
     }
 
     /// Thread 1 of a WE program, at `entry` with its stack top `stack_top`
@@ -150,6 +218,7 @@ impl super::Loader {
     /// module handle, 0, the environment and the command line.
     pub(crate) fn create_initial_vcpu_we(&self, entry: u64, stack_top: u64) -> Box<dyn VcpuBackend> {
         let mut vcpu = self.vm.create_vcpu(0).expect("WE: a vCPU");
+        self.setup_we_descriptors();
         let Some(cr3) = self.alloc_paging_block_we(TIB_BASE) else {
             tracing::error!("no memory for thread 1's page tables: the program cannot start");
             std::process::exit(1);
@@ -266,6 +335,48 @@ mod tests {
     fn layout_dependent_pointers_pass_only_as_null() {
         assert!(we_args(2, 0, 0b10, [7, 0, 0, 0, 0, 0], |_| None).is_ok(), "NULL");
         assert_eq!(we_args(2, 0, 0b10, [7, 0x1000, 0, 0, 0, 0], |_| None), Err(ArgError::LayoutNotYet(1)));
+    }
+
+    /// A long-mode gate: the handler's offset split around the selector and
+    /// type, its upper half in the second word (Intel SDM Vol. 3A, 6.14.1).
+    #[test]
+    fn long_mode_gates_hold_the_whole_offset() {
+        let [low, high] = long_mode_gate(0x0001_2345_6789_ABCD, 0x1030);
+        assert_eq!(low & 0xFFFF, 0xABCD);
+        assert_eq!((low >> 16) & 0xFFFF, 0x1030, "the selector");
+        assert_eq!((low >> 32) & 0x7, 0, "IST 0");
+        assert_eq!((low >> 40) & 0xFF, 0x8E, "a present 64-bit interrupt gate at DPL 0");
+        assert_eq!(low >> 48, 0x6789);
+        assert_eq!(high, 0x0001_2345);
+    }
+
+    /// A WE thread's block: its TSS holds an 8-byte RSP0 (the 32-bit
+    /// ESP0 and SS0 replaced), and its CR3 page is a PML4 leading to its
+    /// PDPT; the process's code descriptors are 64-bit and its IDT 16-byte
+    /// gates to the stubs.
+    #[test]
+    fn a_we_thread_gets_long_mode_tables_and_a_64_bit_tss() {
+        let l = crate::loader::Loader::new_mock();
+        let cr3 = l.alloc_paging_block_we(TIB_BASE).expect("a block");
+        let base = crate::loader::paging::block_of_cr3(u64::from(cr3)).expect("its block");
+        const RING0_PAGE: u32 = 3 * PAGE_SIZE;
+        assert_eq!(l.system_read::<u64>(base + RING0_PAGE + TSS_ESP0_OFFSET), Some(u64::from(RING0_STACK_TOP)));
+        let pml4 = l.system_read::<u64>(cr3).expect("the PML4");
+        assert_eq!(pml4 & 0x7, 0x7, "present, writable, user");
+        l.setup_we_descriptors();
+        let code = l.system_read::<u64>(GDT_BASE + 0x08).expect("the user code descriptor");
+        assert_eq!((code >> 53) & 1, 1, "L: 64-bit code");
+        assert_eq!((code >> 54) & 1, 0, "D clear, as long mode wants");
+        let gate = [l.system_read::<u64>(IDT_BASE + 14 * GATE_BYTES).unwrap(), l.system_read::<u64>(IDT_BASE + 14 * GATE_BYTES + 8).unwrap()];
+        assert_eq!(gate, long_mode_gate(u64::from(IDT_HANDLER_BASE + 14 * STUB_BYTES), KERNEL_CODE_SEL), "#PF's gate");
+    }
+
+    /// The frame's words become the report's vector, error code and RIP.
+    #[test]
+    fn an_exception_frame_is_read_as_the_cpu_pushed_it() {
+        let ctx = exception_context([14, 6, 0x0001_0040, 0x0B, 0x246, 0x0003_FF00, 0x13]);
+        assert!(matches!(ctx, crate::loader::crash_dump::CrashContext::GuestException {
+            vector: 14, error_code: 6, fault_eip: 0x0001_0040, fault_cs: 0x0B, fault_eflags: 0x246 }));
     }
 
     /// WE's calls are the registry's, by name; others are not available.

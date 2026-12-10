@@ -81,10 +81,23 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 - **CPUID** reports long mode (EDX bit 29 of `0x80000001`) to every process: KVM accepts EFER.LME only then. It is true of the processor, and a 32-bit program that asks learns no more than OS/2 on the same machine would tell it.
 - **Entry:** RSP 16-byte aligned less the 8-byte return address, which is the exit trap (a return ends the program). RDI, RSI, RDX and RCX hold what a 32-bit program finds on its stack: the module handle, 0, the environment, the command line.
 - **The calls WE programs may make** are a table by registry name (`WE_CALLS`): `DosWrite` and `DosExit` so far, each with its pointer arguments. It is written by hand until `gen_api` derives it from the SDK headers. Another call returns `ERROR_INVALID_FUNCTION`, and a pointer at or above 4 GB returns `ERROR_INVALID_PARAMETER`.
-- **No 64-bit descriptors, TSS or IDT yet:** CS's hidden state is 64-bit with the 32-bit code selector, as nothing reloads it. A fault meets the 32-bit IDT, which long mode cannot use, so it ends as a triple fault: a crash report and `TC_TRAP`, as any trap ends.
+- **No 64-bit descriptors, TSS or IDT yet:** CS's hidden state is 64-bit with the 32-bit code selector, as nothing reloads it. A fault meets the 32-bit IDT, which long mode cannot use, so it ends as a triple fault: a crash report and `TC_TRAP`, as any trap ends. (Superseded by the addendum "exceptions reach Warpine".)
 - **Not yet:** the 64-bit TIB and PIB (FS still points at the 32-bit TIB, which WE programs should not read); exit lists; callbacks into WE code; VIO (WE programs run on the console they were started from); WE programs in packages; `--gdb`.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
+
+## Addendum (2026-12-10): exceptions reach Warpine
+
+WE now has its own descriptors and IDT, so a CPU exception reaches Warpine instead of ending in a triple fault (Intel SDM Vol. 3A: 6.14, interrupt handling in 64-bit mode; 8.7, the 64-bit TSS):
+
+- **Descriptors:** once a WE process starts (`setup_we_descriptors`), its user code descriptor (selector 0x08, used at ring 3) and ring 0's become 64-bit code ones (L set, D clear). A WE process runs no 32-bit code.
+- **IDT:** 32 sixteen-byte interrupt gates at `IDT_BASE`, to the same stubs as for 32-bit programs (`push 0` without a CPU error code, `push vector`, `int3`: the same bytes in 64-bit mode); its limit covers the 16-byte gates.
+- **TSS:** each WE thread's TSS holds an 8-byte RSP0, the top of its ring-0 page, where a 32-bit TSS has ESP0 and SS0.
+- **Ending:** at the stub, Warpine reads the CPU's frame from the thread's ring-0 page (vector, error code, RIP, CS, RFLAGS, RSP, SS: 8 bytes each), writes the crash report (the exception's name, RIP, error code, CR2) and ends the program as a trap (`TC_TRAP`, exit code 1). WE programs have no exception handlers yet; those follow `.eh_frame` (ADR-0109 addendum).
+
+**Warpine's own (unverified):** the user and ring-0 code descriptors rewritten as 64-bit ones in a WE process; every exception of a WE program ending it as a trap.
+
+**Tests:** `we_exec.rs`'s `long_mode_gates_hold_the_whole_offset`, `an_exception_frame_is_read_as_the_cpu_pushed_it` and `a_we_thread_gets_long_mode_tables_and_a_64_bit_tss`; `test_we_refuses_high_pointers_and_ends_on_a_fault` now finds the page fault (#14) in the report, and no triple fault.
 
 ## Addendum (2026-12-10): the calls generated from the SDK headers
 

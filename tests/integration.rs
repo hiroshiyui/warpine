@@ -3034,7 +3034,7 @@ fn test_we_hello_from_gcc_and_clang() {
 /// A WE program's pointer argument at or above 4 GB is refused with
 /// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (one taking
 /// a function pointer) returns ERROR_INVALID_FUNCTION, and a fault ends the
-/// program as a trap
+/// program as a trap, its report naming the page fault
 /// (ADR-0180 addendum): built from a small source here.
 #[test]
 fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
@@ -3070,6 +3070,8 @@ void _start(void) {
     assert!(out.contains("ok high pointer") && out.contains("ok unavailable call") && out.contains("faulting"), "{out}");
     assert!(!out.contains("FAIL"), "{out}");
     assert_ne!(code, 0, "the fault ends the program:\n{out}");
+    // Through WE's 64-bit IDT, not a triple fault (ADR-0180 addendum).
+    assert!(out.contains("CPU Exception #14") && !out.contains("Triple Fault"), "{out}");
 }
 
 /// lx-link refuses position-independent code with a message that says

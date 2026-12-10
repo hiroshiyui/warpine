@@ -627,7 +627,11 @@ impl super::Loader {
     pub(crate) fn alloc_paging_block_we(&self, tib: u32) -> Option<u32> {
         self.ensure_process_tables();
         let base = self.shared.paging_arena.lock_or_recover().alloc()?;
-        let block = paging_block(base, tib, nx_enforced());
+        let mut block = paging_block(base, tib, nx_enforced());
+        // A 64-bit TSS: RSP0 is 8 bytes where the 32-bit one has ESP0 and SS0
+        // (Intel SDM Vol. 3A, 8.7); the I/O map's offset is where it was.
+        let rsp0 = (RING0_OFFSET + TSS_ESP0_OFFSET) as usize;
+        block[rsp0..rsp0 + 8].copy_from_slice(&u64::from(RING0_STACK_TOP).to_le_bytes());
         let written = long_mode_tables(base).is_some_and(|tables| self.system_write_bytes(base, &block).is_some()
             && tables.iter().all(|(at, page)| self.system_write_bytes(*at, page).is_some()));
         if !written {
