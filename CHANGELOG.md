@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.34] - 2026-12-11
+
 ### Added
 
 - **Signals and `longjmp` for WE programs' exception handlers** (ADR-0180 addendum, part 9): `XCPT_SIGNAL` reaches thread 1's handlers (a continue acknowledges the signal), and WE's `longjmp` unwinds the handlers registered since `setjmp` (its `jmp_buf` grows to 10 words: rebuild WE programs). A raised exception nobody handles ends the program after its exit list (`TC_EXCEPTION`), a signal nobody takes too (`TC_KILLPROCESS`).
