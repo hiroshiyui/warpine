@@ -37,7 +37,7 @@ const NP_SET_STATE_BITS: u32 = NP_NOWAIT | 0x0300;
 /// "including message headers", the header size is not documented).
 const NP_MESSAGE_HEADER: usize = 2;
 /// Largest single read or peek from a named pipe.
-const NP_MAX_READ: u32 = 64 * 1024 * 1024;
+pub(super) const NP_MAX_READ: u32 = 64 * 1024 * 1024;
 
 impl NpEnd {
     pub(crate) fn spec(&self) -> &PipeSpec {
@@ -47,7 +47,7 @@ impl NpEnd {
         }
     }
 
-    fn mode(&self) -> EndMode {
+    pub(super) fn mode(&self) -> EndMode {
         match self {
             NpEnd::Server(i) => i.mode(),
             NpEnd::Client(c) => *c.mode.lock_or_recover(),
@@ -90,7 +90,7 @@ impl NpEnd {
 
     /// Whether this end may read (`handle_access`: the client's `DosOpen`
     /// access) — inbound pipes carry data from the client to the server.
-    fn may_read(&self, handle_access: u32) -> bool {
+    pub(super) fn may_read(&self, handle_access: u32) -> bool {
         let a = self.spec().access();
         match self {
             NpEnd::Server(_) => a == NP_ACCESS_INBOUND || a == NP_ACCESS_DUPLEX,

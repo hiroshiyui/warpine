@@ -694,7 +694,7 @@ impl super::Loader {
     /// The MutexGuard from `lock_or_recover()` used for the lookup is **dropped
     /// before this function returns**, so callers are free to call
     /// `lock_or_recover()` again with no risk of self-deadlock.
-    fn so_fd(&self, s: u32) -> Option<Arc<OwnedFd>> {
+    pub(super) fn so_fd(&self, s: u32) -> Option<Arc<OwnedFd>> {
         let fd_opt = self.shared.socket_mgr.lock_or_recover().lookup(s);
         // ^^^ MutexGuard dropped at the semicolon (Option<i32> is an owned value).
         if fd_opt.is_none() {

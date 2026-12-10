@@ -71,7 +71,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
 - [ ] **Signals** (ADR-0035, 0093)
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
-- [ ] **Asynchronous I/O** (ADR-0185, accepted 2026-12-10: completion queues `WrpIoOpenQueue` … in WARPINE.DLL): a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
 - [ ] **Services** (ADR-0186, accepted 2026-12-10: `.SVC` files, `org.warpine.Services`, `RUN=` as session services): a service manager (start on demand, restart on failure, ordered dependencies) in place of `CONFIG.SYS`'s `RUN=` lines; needs an ADR.
 - [ ] **Profiles**
   - [ ] 🚧 Binary OS/2 INI files.

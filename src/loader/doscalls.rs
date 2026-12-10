@@ -1774,7 +1774,7 @@ impl super::Loader {
     /// (`SEM_INDEFINITE_WAIT`: forever) pass; polls the process end. While
     /// it blocks the thread counts among the semaphore's waiters
     /// (`ERROR_SEM_BUSY` on close); `SemaphoreManager::wake_all` wakes it.
-    fn wait_sem<'a, T: Waiters>(&self, cvar: &std::sync::Condvar, mut guard: std::sync::MutexGuard<'a, T>,
+    pub(super) fn wait_sem<'a, T: Waiters>(&self, cvar: &std::sync::Condvar, mut guard: std::sync::MutexGuard<'a, T>,
                        msec: u32, mut ready: impl FnMut(&mut T) -> bool) -> Result<std::sync::MutexGuard<'a, T>, u32> {
         if ready(&mut guard) { return Ok(guard); }
         let deadline = sem_deadline(msec);

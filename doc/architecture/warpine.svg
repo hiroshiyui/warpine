@@ -254,7 +254,7 @@
 <text xml:space="preserve" text-anchor="start" x="1719" y="-1490.38" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/msgcalls.rs, loader/msgfile.rs, loader/pm_startapp.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1690.88" y="-1482.38" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/config_sys.rs, loader/config_sys_parse.rs, loader/session_threads.rs</text>
 <text xml:space="preserve" text-anchor="start" x="1713" y="-1474.38" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/shared_arena.rs, loader/shared_sem.rs, loader/clock.rs</text>
-<text xml:space="preserve" text-anchor="start" x="1753.5" y="-1466.38" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/warpine_api.rs, loader/infoseg.rs</text>
+<text xml:space="preserve" text-anchor="start" x="1722.38" y="-1466.38" font-family="Helvetica,sans-Serif" font-size="8.00" fill="#37474f">loader/warpine_api.rs, loader/wrp_io.rs, loader/infoseg.rs</text>
 </g>
 <!-- dispatch&#45;&gt;kernel -->
 <g id="edge10" class="edge">

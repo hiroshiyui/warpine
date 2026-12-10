@@ -564,6 +564,10 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             29 => "WrpShowHostNotification",
             30 => "WrpShowHostNotificationIcon",
             31 => "WrpShowHostNotificationEx",
+            32 => "WrpIoOpenQueue",
+            33 => "WrpIoSubmit",
+            34 => "WrpIoWait",
+            35 => "WrpIoCloseQueue",
             _ => "?",
         },
 

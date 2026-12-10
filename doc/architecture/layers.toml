@@ -120,7 +120,7 @@ modules = [
   "loader/rexxapi.rs", "loader/rexxapi/host.rs", "loader/cmd/input.rs", "loader/cmd/parse.rs",
   "loader/npipe.rs", "loader/npipe_dir.rs", "loader/npipe_api.rs", "loader/npipe_sem.rs", "loader/inherit.rs", "loader/msgcalls.rs", "loader/msgfile.rs",
   "loader/pm_startapp.rs", "loader/config_sys.rs", "loader/config_sys_parse.rs", "loader/session_threads.rs", "loader/shared_arena.rs", "loader/shared_sem.rs",
-  "loader/clock.rs", "loader/warpine_api.rs", "loader/infoseg.rs",
+  "loader/clock.rs", "loader/warpine_api.rs", "loader/wrp_io.rs", "loader/infoseg.rs",
 ]
 
 [[layer]]

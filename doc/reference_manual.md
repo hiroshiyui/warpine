@@ -1170,7 +1170,7 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 - `wpclsQueryObject` and `wpclsQueryObjectFromPath` return the object locked (the Reference): unlock it with `wpUnlockObject` when done.
 - Make a class (`<Class>NewClass`, or `_Class` alone) before calling its class methods: `_wpclsNew( _Card, … )` may read the method's token before `_Card` makes the class.
 
-### WARPINE — Warpine's own extensions (9 APIs)
+### WARPINE — Warpine's own extensions (35 APIs)
 
 `WARPINE.DLL` is not an OS/2 module: a program that can be recompiled loads it with `DosLoadModule("WARPINE")` (which fails on OS/2, so it can fall back) and finds the calls with `DosQueryProcAddr` by name or ordinal. They are `_System` (`APIENTRY`) calls returning an `APIRET`, and they take a signed 64-bit count of seconds since 1970-01-01 00:00 UTC (`long long`) on the session clock:
 
@@ -1203,6 +1203,10 @@ WinStoreWindowPos (207), WinRestoreWindowPos (208): a window's position, size an
 | 29 | `WrpShowHostNotification(PCSZ pszSummary, PCSZ pszBody)` | show a notification on the host's desktop (ADR-0171) from "Warpine" for 8 s, its texts in the process codepage cut at 255 characters (`pszBody` may be NULL), through the session's desktop server, or from the program itself with `WARPINE_DESKTOP=local`; the body's `&`, `<` and `>` escaped when the host's service reads markup. `NO_ERROR` when the host showed it; `ERROR_ACCESS_DENIED` in a package's process (packages notify through `org.warpine.Notifications`); `ERROR_INVALID_PARAMETER` for a NULL or empty summary; `ERROR_BUSY` past 20 in 10 s in the session; `ERROR_NOT_SUPPORTED` without a host notification service or a PM desktop, or with `WARPINE_NOTIFICATIONS=desktop` (the caller may show it its own way); `ERROR_GEN_FAILURE` with `WARPINE_NOTIFICATIONS=host` when the host failed (show it nowhere). The Workplace Shell's `org.warpine.Notifications` goes through it, at most 5 in 10 s from one sender. Sample: `host_notify_test` |
 | 30 | `WrpShowHostNotificationIcon(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon)` | as `WrpShowHostNotification`, with an icon of this process (`WrpLoadIcon`, `WrpLoadPackageIcon`, `WinLoadPointer`: one made from an image, at most 128 pels a side) shown with it as the freedesktop specification's `image-data` hint (RGBA, ADR-0171 addendum); `NULLHANDLE` shows none; `ERROR_INVALID_PARAMETER` for any other handle that is not such an icon. The Workplace Shell gives a package's notification the package's icon at 32 pels. Sample: `host_notify_test` |
 | 31 | `WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTER hptrIcon, PCSZ pszActions, HWND hwndNotify, ULONG ulUser)` | as `WrpShowHostNotificationIcon` (`hptrIcon` may be `NULLHANDLE`), with buttons: `pszActions` key and label pairs, each NUL-terminated, ended by an empty string, at most 4 pairs of at most 64 bytes, or NULL. When `hwndNotify` is a window of this process, `WM_WRPHOSTNOTE` (0x0FB1) is posted to it with `mp1` = `ulUser` and `mp2` = MPFROM2SHORT(`WRPNOTE_ACTION`, the chosen action's number from 1) or MPFROM2SHORT(`WRPNOTE_CLOSED`, the reason: 1 expired, 2 dismissed, 3 closed, 4 undefined), from the host's `ActionInvoked` / `NotificationClosed` signals (ADR-0171 addendum; the 64 latest such notifications are heard). Actions without a window, a window not of this process, an odd list or one past its bounds: `ERROR_INVALID_PARAMETER`. Sample: `host_notify_test` |
+| 32 | `WrpIoOpenQueue(PHIOQ phioq, ULONG ulDepth, HEV hevPosted)` | an asynchronous I/O completion queue (ADR-0185, Warpine's own): up to `ulDepth` (1 to `WRPIO_MAX_DEPTH`, 1024) requests in flight and completions not yet collected; `hevPosted` (0: none) is posted at each completion, so `DosWaitMuxWaitSem` can wait for it with other semaphores. At most 16 queues a process (`ERROR_TOO_MANY_HANDLES`); a depth out of range `ERROR_INVALID_PARAMETER`, a semaphore that is no event semaphore `ERROR_INVALID_HANDLE` |
+| 33 | `WrpIoSubmit(HIOQ, PWRPIOREQ pReq, ULONG cReq, PULONG pcSubmitted)` | submit `WRPIOREQ`s (`ulOp` `WRPIO_READ` / `WRPIO_WRITE` of a file or pipe handle, `WRPIO_RECV` / `WRPIO_SEND` on a socket; `hHandle`; the buffer's address `ulBuffer` and `cbBuffer`, at most 64 MB; `lOffset`, a file's offset, `WRPIO_POSITION` (-1) for the handle's position — refused on a socket; `ulTag`), as many as the queue has room for (`*pcSubmitted`). A read's buffer is checked now and written when it completes; a write's data is taken now. A request not well formed — an unknown operation, a buffer the program may not use or in the thread-local page — stops the submission there with `ERROR_INVALID_PARAMETER`. A host worker thread (at most 16 a process) carries each out: a file read or write at an offset with `pread` / `pwrite`, leaving the handle's position; a pipe or socket waiting for data or room. Console handles: `ERROR_NOT_SUPPORTED` |
+| 34 | `WrpIoWait(HIOQ, PWRPIOCOMPLETION pComp, ULONG cMax, PULONG pcGot, ULONG msTimeout)` | up to `cMax` completions (`ulTag`, `ulResult`: the `APIRET` a `DosRead` / `DosWrite` would give, or a socket error, `SOCE*`; `cbDone`), waiting up to `msTimeout` (`SEM_INDEFINITE_WAIT`, `SEM_IMMEDIATE_RETURN`) for the first: `ERROR_TIMEOUT` when none came, `ERROR_INTERRUPT` for a signal; completions come in the order they finished |
+| 35 | `WrpIoCloseQueue(HIOQ)` | close the queue: requests in flight stop (a pipe or socket wait at once) and their completions are dropped; an unknown queue `ERROR_INVALID_HANDLE`. The records hold no pointer, so WE programs make the same calls. Sample: `wrp_aio_test` |
 
 A null pointer, or a time whose year is outside 1–9999, is `ERROR_INVALID_PARAMETER`; a `DATETIME` that names no real date or time is `ERROR_TS_DATETIME`. Sample: `datetime_test`.
 
@@ -1468,7 +1472,7 @@ GpiLoadFonts (400), GpiLoadPublicFonts (622), GpiUnloadPublicFonts (623)
 
 ### Summary
 
-Counts are taken from the static registry (`api_registry.rs`, 678 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 466 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
+Counts are taken from the static registry (`api_registry.rs`, 682 entries) and the sub-dispatchers (`viocalls.rs`, `kbdcalls.rs`, `moucalls.rs`, `pm_win.rs` with `pm_winutil.rs`, `pm_gpi.rs` with `pm_region.rs`, `pm_area.rs`, `pm_text.rs`, `pmspl.rs`, `pm_coords.rs` and `pm_psstate.rs`, 466 ordinals; `--compat` prints the same counts, and a unit test checks the PM ones against the dispatch arms). A stub accepts the call and returns success without doing any work.
 
 | Module | Dispatch | Implemented | Stub | Total |
 |--------|----------|------------:|-----:|------:|
@@ -1487,7 +1491,7 @@ Counts are taken from the static registry (`api_registry.rs`, 678 entries) and t
 | HELPMGR (a first help window) | registry | 6 | 0 | 6 |
 | PMSPL (no printers) | registry | 15 | 0 | 15 |
 | PMCTLS (standard dialogs, circular slider) | registry | 6 | 0 | 6 |
-| WARPINE (Warpine's own extensions) | registry | 31 | 0 | 31 |
+| WARPINE (Warpine's own extensions) | registry | 35 | 0 | 35 |
 | PMDRAG (drag and drop, lazy drag) | registry | 41 | 0 | 41 |
 | SOM (the SOM runtime kernel) | registry | 181 | 3 | 184 |
 | REXX (the REXX API) | registry | 5 | 0 | 5 |
@@ -1495,7 +1499,7 @@ Counts are taken from the static registry (`api_registry.rs`, 678 entries) and t
 | PMWP (window positions, Workplace objects and classes) | registry | 14 | 0 | 14 |
 | PMWIN | sub-dispatcher | 218 | 0 | 218 |
 | PMGPI | sub-dispatcher | 153 | 3 | 156 |
-| **Total** | | **1098** | **23** | **1121** |
+| **Total** | | **1102** | **23** | **1125** |
 
 PMWIN handlers are not individually classified as stubs; some return fixed values.
 

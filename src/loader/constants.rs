@@ -1182,6 +1182,8 @@ pub const ERROR_GEN_FAILURE: u32 = 31;
 /// A name in use (bseerr.h): a bus name owned by another (ADR-0166).
 pub const ERROR_DUP_NAME: u32 = 52;
 pub const ERROR_NEGATIVE_SEEK: u32 = 131;
+/// A seek (or a positioned read or write) on a pipe or device.
+pub const ERROR_SEEK_ON_DEVICE: u32 = 132;
 pub const ERROR_BUFFER_OVERFLOW: u32 = 111;
 /// DosSetVerify with a flag other than 0 or 1 (bseerr.h).
 pub const ERROR_INVALID_VERIFY_SWITCH: u32 = 118;

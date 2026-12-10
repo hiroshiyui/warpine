@@ -984,6 +984,14 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification_icon(a[0],a[1],a[2])) },
     ApiEntry { ordinal: WARPINE_BASE + 31, module: "WARPINE", name: "WrpShowHostNotificationEx", argc: 6,
                handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_show_host_notification_ex(a[0],a[1],a[2],a[3],a[4],a[5])) },
+    ApiEntry { ordinal: WARPINE_BASE + 32, module: "WARPINE", name: "WrpIoOpenQueue", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_open_queue(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: WARPINE_BASE + 33, module: "WARPINE", name: "WrpIoSubmit", argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_submit(a[0],a[1],a[2],a[3])) },
+    ApiEntry { ordinal: WARPINE_BASE + 34, module: "WARPINE", name: "WrpIoWait", argc: 5,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_wait(a[0],a[1],a[2],a[3],a[4])) },
+    ApiEntry { ordinal: WARPINE_BASE + 35, module: "WARPINE", name: "WrpIoCloseQueue", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.wrp_io_close_queue(a[0])) },
 
     // ── PMDRAG — drag and drop (base PMDRAG_BASE = 21504; pm_drag.rs, ADR-0045)
     ApiEntry { ordinal: PMDRAG_BASE + 32, module: "PMDRAG", name: "DrgAccessDraginfo",          argc: 1,

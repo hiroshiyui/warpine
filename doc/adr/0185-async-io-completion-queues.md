@@ -1,6 +1,6 @@
 # ADR-0185: Asynchronous I/O for programs: completion queues in WARPINE.DLL
 
-- **Status:** Accepted (2026-12-10)
+- **Status:** Accepted (2026-12-10); implemented (2026-12-10): `src/loader/wrp_io.rs`, WARPINE.32–35, `os2/warpine.h`; the records hold the buffer's address as a `ULONG` (no pointer), so they are laid out alike in WE programs, which get the calls through `WE_CALLS` without a 64-bit variant of their own; `samples/wrp_aio_test`
 - **Date:** 2026-12-10
 - **Sources:** own design after Linux's io_uring and Windows' I/O completion ports (their public documentation for the model only); IBM's *Control Program Programming Reference* (event semaphores, `DosWaitMuxWaitSem`, which the queues combine with).
 

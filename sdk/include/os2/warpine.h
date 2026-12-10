@@ -190,6 +190,50 @@ APIRET APIENTRY WrpShowHostNotificationEx(PCSZ pszSummary, PCSZ pszBody, HPOINTE
 #define WRPNOTE_ACTION      1       /* an action chosen; its number in mp2's high word */
 #define WRPNOTE_CLOSED      2       /* it closed; the reason in mp2's high word */
 
+/* Asynchronous I/O (ADR-0185, Warpine's own): a completion queue takes
+ * requests to read or write a file or pipe handle, or to receive or send on
+ * a socket, carries them out while the program goes on, and gives back a
+ * WRPIOCOMPLETION for each: its tag, its result (the APIRET a DosRead or
+ * DosWrite would give, a socket error for WRPIO_RECV / WRPIO_SEND) and the
+ * bytes moved. WrpIoOpenQueue: at most WRPIO_MAX_DEPTH requests in flight
+ * (and completions not yet collected), hevPosted (0: none) posted at each
+ * completion, for DosWaitMuxWaitSem; at most 16 queues a process
+ * (ERROR_TOO_MANY_HANDLES). WrpIoSubmit takes as many as the queue has room
+ * for (*pcSubmitted); a request not well formed stops it there with
+ * ERROR_INVALID_PARAMETER. WrpIoWait gives up to cMax completions, waiting
+ * up to msTimeout (SEM_INDEFINITE_WAIT, SEM_IMMEDIATE_RETURN) for the first:
+ * ERROR_TIMEOUT when none came. WrpIoCloseQueue cancels what is in flight;
+ * its completions are dropped. A read's buffer must stay until its
+ * completion is collected. The records hold the buffer's address as a
+ * ULONG (below 4 GB), so they are laid out alike in WE programs. */
+typedef ULONG HIOQ;
+typedef HIOQ *PHIOQ;
+#define WRPIO_READ        1     /* read a file or pipe handle */
+#define WRPIO_WRITE       2     /* write a file or pipe handle */
+#define WRPIO_RECV        3     /* receive on a socket */
+#define WRPIO_SEND        4     /* send on a socket */
+#define WRPIO_POSITION    (-1L) /* lOffset: at the handle's position */
+#define WRPIO_MAX_DEPTH   1024
+typedef struct _WRPIOREQ {
+    ULONG ulOp;         /* WRPIO_* */
+    ULONG hHandle;      /* an HFILE, or a socket */
+    ULONG ulBuffer;     /* the buffer's address */
+    ULONG cbBuffer;
+    LONG  lOffset;      /* a file's offset, or WRPIO_POSITION */
+    ULONG ulTag;        /* the program's, given back in the completion */
+} WRPIOREQ;
+typedef WRPIOREQ *PWRPIOREQ;
+typedef struct _WRPIOCOMPLETION {
+    ULONG ulTag;
+    ULONG ulResult;
+    ULONG cbDone;
+} WRPIOCOMPLETION;
+typedef WRPIOCOMPLETION *PWRPIOCOMPLETION;
+APIRET APIENTRY WrpIoOpenQueue(PHIOQ phioq, ULONG ulDepth, HEV hevPosted);
+APIRET APIENTRY WrpIoSubmit(HIOQ hioq, PWRPIOREQ pReq, ULONG cReq, PULONG pcSubmitted);
+APIRET APIENTRY WrpIoWait(HIOQ hioq, PWRPIOCOMPLETION pComp, ULONG cMax, PULONG pcGot, ULONG msTimeout);
+APIRET APIENTRY WrpIoCloseQueue(HIOQ hioq);
+
 /* An MLE's undo history (ADR-0174), messages to a WC_MLE. With one level,
  * the default, MLM_UNDO undoes the last change and undoing again redoes it,
  * as on OS/2. MLM_WRPSETUNDOLEVELS (mp1 the levels, 1 to 1000) keeps that

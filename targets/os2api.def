@@ -904,6 +904,10 @@ WARPINE.28    WrpBusQueryCallerAccess   # NOTE: Warpine extension: a caller's gr
 WARPINE.29    WrpShowHostNotification   # NOTE: Warpine extension: a notification on the host's desktop (ADR-0171)
 WARPINE.30    WrpShowHostNotificationIcon # NOTE: Warpine extension: a notification on the host's desktop with an icon (ADR-0171 addendum)
 WARPINE.31    WrpShowHostNotificationEx # NOTE: Warpine extension: a notification on the host's desktop with actions (ADR-0171 addendum)
+WARPINE.32    WrpIoOpenQueue            # NOTE: Warpine extension: an asynchronous I/O completion queue (ADR-0185)
+WARPINE.33    WrpIoSubmit               # NOTE: Warpine extension: submit asynchronous reads and writes (ADR-0185)
+WARPINE.34    WrpIoWait                 # NOTE: Warpine extension: collect completions (ADR-0185)
+WARPINE.35    WrpIoCloseQueue           # NOTE: Warpine extension: close a completion queue (ADR-0185)
 
 # ── PMDRAG (drag and drop; pm_drag.rs, ADR-0045)
 PMDRAG.32     DrgAccessDraginfo

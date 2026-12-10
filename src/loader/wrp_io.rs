@@ -1,0 +1,593 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Asynchronous I/O for programs: completion queues in WARPINE.DLL
+// (ADR-0185). Warpine's own API (unverified): no OS/2 has it.
+//
+// A program opens a queue (`WrpIoOpenQueue`), submits requests to it
+// (`WrpIoSubmit`: read or write a file or pipe handle, receive or send on a
+// socket), and collects their completions (`WrpIoWait`); the queue's event
+// semaphore is posted at each completion, so `DosWaitMuxWaitSem` can wait for
+// it with other things. A pool of host worker threads (at most
+// `MAX_WORKERS` a process, made as needed) carries the requests out on the
+// program's memory: a read's buffer is checked when the request is
+// submitted and written when it completes, a write's data is taken when it
+// is submitted. Closing a queue (`WrpIoCloseQueue`) or the process's end
+// cancels what is in flight; a cancelled request's completion is dropped.
+//
+// The records hold no pointer (a buffer is a ULONG address), so they are
+// laid out alike in 32-bit and WE programs, which get the calls the same way.
+
+use std::collections::{HashMap, VecDeque};
+use std::os::fd::AsRawFd;
+use std::os::unix::fs::FileExt;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+
+use log::debug;
+
+use super::constants::*;
+use super::mutex_ext::MutexExt;
+
+/// `WRPIOREQ.ulOp`: read a file or pipe handle into the buffer.
+pub const WRPIO_READ: u32 = 1;
+/// Write the buffer to a file or pipe handle.
+pub const WRPIO_WRITE: u32 = 2;
+/// Receive on a socket into the buffer.
+pub const WRPIO_RECV: u32 = 3;
+/// Send the buffer on a socket.
+pub const WRPIO_SEND: u32 = 4;
+/// `WRPIOREQ.lOffset`: at the handle's position (as `DosRead` / `DosWrite`).
+pub const WRPIO_POSITION: i32 = -1;
+/// A request's size: ulOp, hHandle, ulBuffer, cbBuffer, lOffset, ulTag.
+pub const WRPIOREQ_SIZE: u32 = 24;
+/// A completion's size: ulTag, ulResult, cbDone.
+pub const WRPIOCOMPLETION_SIZE: u32 = 12;
+/// Requests in flight a queue, at most (`WRPIO_MAX_DEPTH`).
+pub const WRPIO_MAX_DEPTH: u32 = 1024;
+pub const MAX_QUEUE_DEPTH: u32 = WRPIO_MAX_DEPTH;
+/// Queues a process, at most.
+pub const MAX_QUEUES: usize = 16;
+/// Worker threads a process, at most.
+pub const MAX_WORKERS: usize = 16;
+/// Bytes a request moves, at most (as `DosRead`'s cap).
+const MAX_IO_BYTES: usize = 64 * 1024 * 1024;
+/// How long a worker's wait for a pipe or socket lasts before it looks at
+/// its cancellation again.
+const POLL_SLICE_MS: i32 = 50;
+/// How long an idle worker waits for a request before looking at the
+/// process's end again.
+const IDLE_WAIT: std::time::Duration = std::time::Duration::from_millis(500);
+
+/// A request as submitted.
+#[derive(Debug)]
+struct Request {
+    op: u32,
+    handle: u32,
+    buffer: u32,
+    len: usize,
+    offset: i32,
+    tag: u32,
+    /// A write's or send's data, taken when submitted.
+    data: Vec<u8>,
+}
+
+/// A completion: the request's tag, its result (an `APIRET`, or a socket
+/// error for a receive or send) and the bytes moved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Completion {
+    pub tag: u32,
+    pub result: u32,
+    pub count: u32,
+}
+
+/// A queue's requests in flight and completions waiting.
+#[derive(Default)]
+pub struct QueueState {
+    in_flight: u32,
+    done: VecDeque<Completion>,
+    waiters: u32,
+}
+
+impl super::ipc::Waiters for QueueState {
+    fn waiters_mut(&mut self) -> &mut u32 { &mut self.waiters }
+}
+
+/// A completion queue.
+pub struct IoQueue {
+    depth: u32,
+    /// The event semaphore posted at each completion (0: none).
+    hev: u32,
+    state: Mutex<QueueState>,
+    cond: Condvar,
+    /// Closed: what is in flight stops, its completions are dropped.
+    closed: AtomicBool,
+}
+
+/// A request for a worker.
+struct Job {
+    queue: Arc<IoQueue>,
+    req: Request,
+}
+
+/// The process's queues and worker pool.
+#[derive(Default)]
+pub struct IoPool {
+    state: Mutex<PoolState>,
+    cond: Condvar,
+}
+
+#[derive(Default)]
+struct PoolState {
+    queues: HashMap<u32, Arc<IoQueue>>,
+    last_handle: u32,
+    jobs: VecDeque<Job>,
+    workers: usize,
+    idle: usize,
+}
+
+impl super::Loader {
+    /// WrpIoOpenQueue (WARPINE.32): a queue for up to `depth` requests in
+    /// flight (1 to `MAX_QUEUE_DEPTH`), posting event semaphore `hev` (0:
+    /// none) at each completion; its handle at `phioq`.
+    pub fn wrp_io_open_queue(&self, phioq: u32, depth: u32, hev: u32) -> u32 {
+        debug!("  WrpIoOpenQueue(depth={depth}, hev={hev:#x})");
+        if phioq == 0 || depth == 0 || depth > MAX_QUEUE_DEPTH { return ERROR_INVALID_PARAMETER; }
+        if hev != 0 && !self.is_event_sem(hev) { return ERROR_INVALID_HANDLE; }
+        let mut st = self.shared.io_pool.state.lock_or_recover();
+        if st.queues.len() >= MAX_QUEUES { return ERROR_TOO_MANY_HANDLES; }
+        let handle = (1..=u32::MAX).map(|i| st.last_handle.wrapping_add(i)).find(|h| *h != 0 && !st.queues.contains_key(h))
+            .unwrap_or(1);
+        if self.guest_write::<u32>(phioq, handle).is_none() { return ERROR_INVALID_PARAMETER; }
+        st.last_handle = handle;
+        st.queues.insert(handle, Arc::new(IoQueue {
+            depth, hev, state: Mutex::new(QueueState::default()), cond: Condvar::new(), closed: AtomicBool::new(false),
+        }));
+        NO_ERROR
+    }
+
+    /// Whether `h` is an event semaphore of this process (or a shared one).
+    fn is_event_sem(&self, h: u32) -> bool {
+        super::shared_sem::is_shared(h) || self.shared.sem_mgr.lock_or_recover().get_event(h).is_some()
+    }
+
+    /// WrpIoSubmit (WARPINE.33): submit the `count` requests at `preq`, as
+    /// many as the queue takes; how many at `pcSubmitted`. A request that
+    /// is not well formed (an unknown operation, a buffer the program may
+    /// not use) stops the submission there with `ERROR_INVALID_PARAMETER`.
+    pub fn wrp_io_submit(&self, hioq: u32, preq: u32, count: u32, pc_submitted: u32) -> u32 {
+        debug!("  WrpIoSubmit(hioq={hioq}, count={count})");
+        let Some(queue) = self.io_queue(hioq) else { return ERROR_INVALID_HANDLE };
+        let mut submitted = 0u32;
+        let mut rc = NO_ERROR;
+        for i in 0..count {
+            let Some(at) = preq.checked_add(i.saturating_mul(WRPIOREQ_SIZE)) else { rc = ERROR_INVALID_PARAMETER; break };
+            let Some(req) = self.read_request(at) else { rc = ERROR_INVALID_PARAMETER; break };
+            {
+                let mut st = queue.state.lock_or_recover();
+                if st.in_flight + st.done.len() as u32 >= queue.depth { break; }
+                st.in_flight += 1;
+            }
+            self.start_job(Job { queue: Arc::clone(&queue), req });
+            submitted += 1;
+        }
+        if pc_submitted != 0 && self.guest_write::<u32>(pc_submitted, submitted).is_none() && rc == NO_ERROR {
+            rc = ERROR_INVALID_PARAMETER;
+        }
+        rc
+    }
+
+    /// The request at `at`, checked: a known operation, a buffer the program
+    /// may write (a read) or read (a write, its data taken now).
+    fn read_request(&self, at: u32) -> Option<Request> {
+        let word = |off: u32| self.guest_read::<u32>(at.checked_add(off)?);
+        let (op, handle, buffer, len, offset, tag) = (word(0)?, word(4)?, word(8)?, word(12)?, word(16)? as i32, word(20)?);
+        let len = len as usize;
+        if len > MAX_IO_BYTES || offset < WRPIO_POSITION { return None; }
+        // A worker has no thread-local page: no buffer there.
+        let end = u64::from(buffer) + len as u64;
+        if u64::from(buffer) < u64::from(TLM_PAGE) + u64::from(PAGE_SIZE) && end > u64::from(TLM_PAGE) { return None; }
+        let data = match op {
+            WRPIO_READ | WRPIO_RECV => {
+                if len > 0 { self.guest_slice_mut(buffer, len)?; }
+                Vec::new()
+            }
+            WRPIO_WRITE | WRPIO_SEND => if len > 0 { self.guest_read_buffer(buffer, len)? } else { Vec::new() },
+            _ => return None,
+        };
+        if matches!(op, WRPIO_RECV | WRPIO_SEND) && offset != WRPIO_POSITION { return None; }
+        Some(Request { op, handle, buffer, len, offset, tag, data })
+    }
+
+    /// Queue `job` for a worker, making one when none waits and the pool
+    /// has room.
+    fn start_job(&self, job: Job) {
+        let pool = &self.shared.io_pool;
+        let mut st = pool.state.lock_or_recover();
+        st.jobs.push_back(job);
+        if st.idle == 0 && st.workers < MAX_WORKERS {
+            let worker = super::Loader { vm: Arc::clone(&self.vm), shared: Arc::clone(&self.shared) };
+            match std::thread::Builder::new().name("wrp-io".into()).spawn(move || worker.io_worker()) {
+                Ok(_) => st.workers += 1,
+                // A thread the host refuses: the request waits for a worker
+                // already there; with none, it fails at once.
+                Err(e) if st.workers == 0 => {
+                    log::warn!("WrpIoSubmit: no worker thread: {e}");
+                    if let Some(job) = st.jobs.pop_back() {
+                        drop(st);
+                        complete(&self.shared, &job, ERROR_NOT_ENOUGH_MEMORY, 0);
+                    }
+                    return;
+                }
+                Err(_) => {}
+            }
+        }
+        drop(st);
+        pool.cond.notify_one();
+    }
+
+    /// A worker: carry out requests until the process ends.
+    fn io_worker(&self) {
+        let pool = &self.shared.io_pool;
+        loop {
+            let job = {
+                let mut st = pool.state.lock_or_recover();
+                loop {
+                    if self.shared.exit_requested.load(Ordering::Relaxed) {
+                        st.workers -= 1;
+                        return;
+                    }
+                    if let Some(job) = st.jobs.pop_front() { break job; }
+                    st.idle += 1;
+                    st = pool.cond.wait_timeout(st, IDLE_WAIT).map(|(g, _)| g).unwrap_or_else(|e| e.into_inner().0);
+                    st.idle -= 1;
+                }
+            };
+            let (result, count) = if job.queue.closed.load(Ordering::Relaxed) { (ERROR_INTERRUPT, 0) }
+                                  else { self.carry_out(&job) };
+            complete(&self.shared, &job, result, count);
+        }
+    }
+
+    /// Carry out `job`'s request: its result and the bytes moved.
+    fn carry_out(&self, job: &Job) -> (u32, u32) {
+        let req = &job.req;
+        let cancelled = || job.queue.closed.load(Ordering::Relaxed) || self.shared.exit_requested.load(Ordering::Relaxed);
+        match req.op {
+            WRPIO_READ => match self.io_read(req, &cancelled) {
+                Ok(data) => {
+                    if !data.is_empty() && self.guest_write_bytes(req.buffer, &data).is_none() {
+                        return (ERROR_INVALID_PARAMETER, 0);
+                    }
+                    (NO_ERROR, data.len() as u32)
+                }
+                Err(e) => (e, 0),
+            },
+            WRPIO_WRITE => match self.io_write(req, &cancelled) {
+                Ok(n) => (NO_ERROR, n),
+                Err(e) => (e, 0),
+            },
+            WRPIO_RECV => match self.io_recv(req, &cancelled) {
+                Ok(data) => {
+                    if !data.is_empty() && self.guest_write_bytes(req.buffer, &data).is_none() {
+                        return (super::tcpip::SOCE_FAULT as u32, 0);
+                    }
+                    (NO_ERROR, data.len() as u32)
+                }
+                Err(e) => (e, 0),
+            },
+            WRPIO_SEND => match self.io_send(req, &cancelled) {
+                Ok(n) => (NO_ERROR, n),
+                Err(e) => (e, 0),
+            },
+            _ => (ERROR_INVALID_FUNCTION, 0),
+        }
+    }
+
+    /// A read of a file or pipe handle.
+    fn io_read(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, u32> {
+        let mut data = vec![0u8; req.len];
+        match self.handle_target(req.handle) {
+            None => Err(ERROR_INVALID_HANDLE),
+            Some(super::doscalls::HandleTarget::Console(_)) => Err(ERROR_NOT_SUPPORTED),
+            Some(super::doscalls::HandleTarget::Pipe) => {
+                if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
+                if let Some((end, fh_state)) = self.np_end(req.handle) {
+                    if !end.may_read(fh_state & 0x7) { return Err(ERROR_ACCESS_DENIED); }
+                    let conn = end.conn()?;
+                    let message = end.mode().read_message && end.spec().message_type();
+                    return conn.read(req.len.min(super::npipe_api::NP_MAX_READ as usize), message, false, cancelled)
+                        .map(|out| out.data);
+                }
+                let file = self.shared.handle_mgr.lock_or_recover().host_file(req.handle).ok_or(ERROR_INVALID_HANDLE)?;
+                if req.len > 0 && !wait_fd(file.as_raw_fd(), libc::POLLIN, cancelled) { return Err(ERROR_INTERRUPT); }
+                let n = std::io::Read::read(&mut &*file, &mut data).map_err(|_| ERROR_ACCESS_DENIED)?;
+                data.truncate(n);
+                Ok(data)
+            }
+            Some(super::doscalls::HandleTarget::File) => {
+                if req.offset != WRPIO_POSITION {
+                    let file = self.shared.drive_mgr.lock_or_recover().clone_host_file(req.handle)
+                        .ok_or(ERROR_NOT_SUPPORTED)?;
+                    let n = file.read_at(&mut data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
+                    data.truncate(n);
+                    return Ok(data);
+                }
+                let target = self.shared.drive_mgr.lock_or_recover().io_target(req.handle).map_err(|e| e.0)?;
+                if let Some(file) = target.stream_file() && req.len > 0 {
+                    if !wait_fd(file.as_raw_fd(), libc::POLLIN, cancelled) { return Err(ERROR_INTERRUPT); }
+                    let n = std::io::Read::read(&mut &file, &mut data).map_err(|_| ERROR_ACCESS_DENIED)?;
+                    data.truncate(n);
+                    return Ok(data);
+                }
+                let n = target.read(&mut data).map_err(|e| e.0)?;
+                data.truncate(n);
+                Ok(data)
+            }
+        }
+    }
+
+    /// A write to a file or pipe handle.
+    fn io_write(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
+        match self.handle_target(req.handle) {
+            None => Err(ERROR_INVALID_HANDLE),
+            Some(super::doscalls::HandleTarget::Console(_)) => Err(ERROR_NOT_SUPPORTED),
+            Some(super::doscalls::HandleTarget::Pipe) => {
+                if req.offset != WRPIO_POSITION { return Err(ERROR_SEEK_ON_DEVICE); }
+                if let Some((end, fh_state)) = self.np_end(req.handle) {
+                    if !end.may_write(fh_state & 0x7) { return Err(ERROR_ACCESS_DENIED); }
+                    let conn = end.conn()?;
+                    return conn.write(&req.data, end.spec().message_type(), false, cancelled, &|_| cancelled())
+                        .map(|n| n as u32);
+                }
+                let file = self.shared.handle_mgr.lock_or_recover().host_file(req.handle).ok_or(ERROR_INVALID_HANDLE)?;
+                let mut done = 0;
+                while done < req.data.len() {
+                    if !wait_fd(file.as_raw_fd(), libc::POLLOUT, cancelled) { break; }
+                    match std::io::Write::write(&mut &*file, &req.data[done..]) {
+                        Ok(0) | Err(_) if done == 0 => return Err(ERROR_BROKEN_PIPE),
+                        Ok(0) | Err(_) => break,
+                        Ok(n) => done += n,
+                    }
+                }
+                Ok(done as u32)
+            }
+            Some(super::doscalls::HandleTarget::File) => {
+                if req.offset != WRPIO_POSITION {
+                    let file = self.shared.drive_mgr.lock_or_recover().clone_host_file(req.handle)
+                        .ok_or(ERROR_NOT_SUPPORTED)?;
+                    file.write_all_at(&req.data, req.offset as u64).map_err(|_| ERROR_ACCESS_DENIED)?;
+                    return Ok(req.data.len() as u32);
+                }
+                let target = self.shared.drive_mgr.lock_or_recover().io_target(req.handle).map_err(|e| e.0)?;
+                target.write(&req.data).map(|n| n as u32).map_err(|e| e.0)
+            }
+        }
+    }
+
+    /// A receive on a socket; its error is a socket error (`SOCE*`).
+    fn io_recv(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<Vec<u8>, u32> {
+        let fd = self.so_fd(req.handle).ok_or(super::tcpip::SOCE_NOTSOCK as u32)?;
+        let len = req.len.min(super::tcpip::MAX_SOCKET_BUF);
+        let mut data = vec![0u8; len];
+        loop {
+            if !wait_fd(fd.as_raw_fd(), libc::POLLIN, cancelled) { return Err(super::tcpip::SOCE_INTR as u32); }
+            // SAFETY: `data` is a live buffer of `len` bytes.
+            let n = unsafe { libc::recv(fd.as_raw_fd(), data.as_mut_ptr().cast(), len, libc::MSG_DONTWAIT) };
+            if n >= 0 {
+                data.truncate(n as usize);
+                return Ok(data);
+            }
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno != libc::EAGAIN && errno != libc::EINTR {
+                return Err(super::tcpip::errno_to_soce(errno) as u32);
+            }
+        }
+    }
+
+    /// A send on a socket, whole unless the connection fails partway.
+    fn io_send(&self, req: &Request, cancelled: &dyn Fn() -> bool) -> Result<u32, u32> {
+        let fd = self.so_fd(req.handle).ok_or(super::tcpip::SOCE_NOTSOCK as u32)?;
+        let mut done = 0;
+        while done < req.data.len() {
+            if !wait_fd(fd.as_raw_fd(), libc::POLLOUT, cancelled) {
+                return if done == 0 { Err(super::tcpip::SOCE_INTR as u32) } else { Ok(done as u32) };
+            }
+            let rest = &req.data[done..];
+            // SAFETY: `rest` is a live buffer of `rest.len()` bytes.
+            let n = unsafe { libc::send(fd.as_raw_fd(), rest.as_ptr().cast(), rest.len(), libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL) };
+            if n >= 0 { done += n as usize; continue; }
+            let errno = std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
+            if errno == libc::EAGAIN || errno == libc::EINTR { continue; }
+            return if done == 0 { Err(super::tcpip::errno_to_soce(errno) as u32) } else { Ok(done as u32) };
+        }
+        Ok(done as u32)
+    }
+
+    /// The queue of handle `hioq`.
+    fn io_queue(&self, hioq: u32) -> Option<Arc<IoQueue>> {
+        self.shared.io_pool.state.lock_or_recover().queues.get(&hioq).cloned()
+    }
+
+    /// WrpIoWait (WARPINE.34): up to `max` completions into `pcomp` (their
+    /// number at `pcGot`), waiting up to `ms` for the first
+    /// (`SEM_INDEFINITE_WAIT`, `SEM_IMMEDIATE_RETURN`): `ERROR_TIMEOUT`
+    /// when none came, `ERROR_INTERRUPT` for a signal.
+    pub fn wrp_io_wait(&self, hioq: u32, pcomp: u32, max: u32, pc_got: u32, ms: u32) -> u32 {
+        debug!("  WrpIoWait(hioq={hioq}, max={max}, ms={ms})");
+        let Some(queue) = self.io_queue(hioq) else { return ERROR_INVALID_HANDLE };
+        if max == 0 || pcomp == 0 { return ERROR_INVALID_PARAMETER; }
+        let room = u64::from(max) * u64::from(WRPIOCOMPLETION_SIZE);
+        if room > u64::from(u32::MAX) || self.guest_slice_mut(pcomp, room as usize).is_none() { return ERROR_INVALID_PARAMETER; }
+        let guard = queue.state.lock_or_recover();
+        let mut st = match self.wait_sem(&queue.cond, guard, ms, |s| !s.done.is_empty()) {
+            Ok(st) => st,
+            Err(e) => {
+                if pc_got != 0 { self.guest_write::<u32>(pc_got, 0); }
+                return e;
+            }
+        };
+        let got: Vec<Completion> = (0..max).map_while(|_| st.done.pop_front()).collect();
+        drop(st);
+        for (i, c) in got.iter().enumerate() {
+            let at = pcomp + i as u32 * WRPIOCOMPLETION_SIZE;
+            self.guest_write::<u32>(at, c.tag);
+            self.guest_write::<u32>(at + 4, c.result);
+            self.guest_write::<u32>(at + 8, c.count);
+        }
+        if pc_got != 0 { self.guest_write::<u32>(pc_got, got.len() as u32); }
+        NO_ERROR
+    }
+
+    /// WrpIoCloseQueue (WARPINE.35): close the queue; what is in flight is
+    /// cancelled and its completions dropped.
+    pub fn wrp_io_close_queue(&self, hioq: u32) -> u32 {
+        debug!("  WrpIoCloseQueue(hioq={hioq})");
+        let Some(queue) = self.shared.io_pool.state.lock_or_recover().queues.remove(&hioq) else {
+            return ERROR_INVALID_HANDLE;
+        };
+        queue.closed.store(true, Ordering::Relaxed);
+        queue.cond.notify_all();
+        NO_ERROR
+    }
+}
+
+/// Record `job`'s completion in its queue (dropped once the queue is
+/// closed) and post the queue's event semaphore.
+fn complete(shared: &super::SharedState, job: &Job, result: u32, count: u32) {
+    let q = &job.queue;
+    {
+        let mut st = q.state.lock_or_recover();
+        st.in_flight = st.in_flight.saturating_sub(1);
+        if q.closed.load(Ordering::Relaxed) { return; }
+        st.done.push_back(Completion { tag: job.req.tag, result, count });
+    }
+    q.cond.notify_all();
+    if q.hev != 0 {
+        // ERROR_ALREADY_POSTED is fine; a closed semaphore is the program's.
+        let _ = shared.sem_mgr.lock_or_recover().post_event(q.hev);
+    }
+}
+
+/// Wait in slices until `fd` is ready for `events`; false when cancelled.
+fn wait_fd(fd: i32, events: i16, cancelled: &dyn Fn() -> bool) -> bool {
+    loop {
+        if cancelled() { return false; }
+        let mut p = libc::pollfd { fd, events, revents: 0 };
+        // SAFETY: one valid pollfd for the duration of the call.
+        let r = unsafe { libc::poll(&mut p, 1, POLL_SLICE_MS) };
+        if r > 0 { return true; }
+        if r < 0 && std::io::Error::last_os_error().kind() != std::io::ErrorKind::Interrupted { return true; }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use super::super::Loader;
+
+    const REQS: u32 = 0x0020_0000;
+    const COMPS: u32 = 0x0020_1000;
+    const BUF: u32 = 0x0020_2000;
+    const OUT: u32 = 0x0020_3000;
+
+    fn put_request(l: &Loader, i: u32, words: [u32; 6]) {
+        for (k, w) in words.iter().enumerate() {
+            l.guest_write::<u32>(REQS + i * WRPIOREQ_SIZE + k as u32 * 4, *w).unwrap();
+        }
+    }
+
+    fn completions(l: &Loader, n: u32) -> Vec<(u32, u32, u32)> {
+        (0..n).map(|i| {
+            let at = COMPS + i * WRPIOCOMPLETION_SIZE;
+            (l.guest_read::<u32>(at).unwrap(), l.guest_read::<u32>(at + 4).unwrap(), l.guest_read::<u32>(at + 8).unwrap())
+        }).collect()
+    }
+
+    /// An anonymous pipe written and read through one queue: the read
+    /// completes once the write gave it data, the event semaphore is
+    /// posted, the buffer holds the bytes.
+    #[test]
+    fn a_pipe_read_completes_after_its_write() {
+        let l = Loader::new_mock();
+        let (hr, hw) = (OUT, OUT + 4);
+        assert_eq!(l.dos_create_pipe(hr, hw, 4096), NO_ERROR);
+        let (r, w) = (l.guest_read::<u32>(hr).unwrap(), l.guest_read::<u32>(hw).unwrap());
+        assert_eq!(l.dos_create_event_sem(0, OUT + 8, 0, 0), NO_ERROR);
+        let hev = l.guest_read::<u32>(OUT + 8).unwrap();
+        assert_eq!(l.wrp_io_open_queue(OUT + 12, 8, hev), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT + 12).unwrap();
+        l.guest_write_bytes(BUF + 0x100, b"hello").unwrap();
+        put_request(&l, 0, [WRPIO_READ, r, BUF, 16, WRPIO_POSITION as u32, 7]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(OUT + 16), Some(1));
+        // Nothing yet: the pipe is empty.
+        assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 0), ERROR_TIMEOUT);
+        put_request(&l, 0, [WRPIO_WRITE, w, BUF + 0x100, 5, WRPIO_POSITION as u32, 8]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 16), NO_ERROR);
+        let mut got = Vec::new();
+        while got.len() < 2 {
+            assert_eq!(l.wrp_io_wait(q, COMPS, 4, OUT + 20, 5000), NO_ERROR);
+            let n = l.guest_read::<u32>(OUT + 20).unwrap();
+            got.extend(completions(&l, n));
+        }
+        got.sort();
+        assert_eq!(got, [(7, NO_ERROR, 5), (8, NO_ERROR, 5)]);
+        assert_eq!(l.guest_read_bytes(BUF, 5).unwrap(), b"hello");
+        assert_eq!(l.dos_query_event_sem(hev, OUT + 24), NO_ERROR);
+        assert!(l.guest_read::<u32>(OUT + 24).unwrap() >= 1, "posted");
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
+        assert_eq!(l.wrp_io_close_queue(q), ERROR_INVALID_HANDLE);
+    }
+
+    /// Requests are checked when submitted: an unknown operation, a buffer
+    /// the program may not write, an offset on a socket; the queue's depth
+    /// and the number of queues are bounded.
+    #[test]
+    fn requests_and_queues_are_checked() {
+        let l = Loader::new_mock();
+        assert_eq!(l.wrp_io_open_queue(OUT, 0, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_io_open_queue(OUT, MAX_QUEUE_DEPTH + 1, 0), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.wrp_io_open_queue(OUT, 1, 0xDEAD), ERROR_INVALID_HANDLE);
+        assert_eq!(l.wrp_io_open_queue(OUT, 1, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT).unwrap();
+        put_request(&l, 0, [9, 1, BUF, 4, WRPIO_POSITION as u32, 0]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER);
+        assert_eq!(l.guest_read::<u32>(OUT + 4), Some(0));
+        put_request(&l, 0, [WRPIO_READ, 1, TLM_PAGE, 4, WRPIO_POSITION as u32, 0]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER, "the thread-local page");
+        put_request(&l, 0, [WRPIO_READ, 1, MAGIC_API_BASE as u32, 4, WRPIO_POSITION as u32, 0]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER, "read-only thunks");
+        put_request(&l, 0, [WRPIO_RECV, 1, BUF, 4, 0, 0]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 4), ERROR_INVALID_PARAMETER, "an offset on a socket");
+        // A depth of 1: the second request waits outside.
+        put_request(&l, 0, [WRPIO_READ, 0xBAD, BUF, 4, WRPIO_POSITION as u32, 1]);
+        put_request(&l, 1, [WRPIO_READ, 0xBAD, BUF, 4, WRPIO_POSITION as u32, 2]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 2, OUT + 4), NO_ERROR);
+        assert_eq!(l.guest_read::<u32>(OUT + 4), Some(1));
+        assert_eq!(l.wrp_io_wait(q, COMPS, 1, OUT + 8, 5000), NO_ERROR);
+        assert_eq!(completions(&l, 1), [(1, ERROR_INVALID_HANDLE, 0)], "a handle that is not open");
+        for _ in 1..MAX_QUEUES { assert_eq!(l.wrp_io_open_queue(OUT, 1, 0), NO_ERROR); }
+        assert_eq!(l.wrp_io_open_queue(OUT, 1, 0), ERROR_TOO_MANY_HANDLES);
+        assert_eq!(l.wrp_io_wait(0xBAD, COMPS, 1, OUT + 8, 0), ERROR_INVALID_HANDLE);
+    }
+
+    /// Closing a queue ends a read waiting on an empty pipe.
+    #[test]
+    fn closing_a_queue_cancels_what_is_in_flight() {
+        let l = Loader::new_mock();
+        assert_eq!(l.dos_create_pipe(OUT, OUT + 4, 4096), NO_ERROR);
+        let r = l.guest_read::<u32>(OUT).unwrap();
+        assert_eq!(l.wrp_io_open_queue(OUT + 8, 4, 0), NO_ERROR);
+        let q = l.guest_read::<u32>(OUT + 8).unwrap();
+        put_request(&l, 0, [WRPIO_READ, r, BUF, 16, WRPIO_POSITION as u32, 1]);
+        assert_eq!(l.wrp_io_submit(q, REQS, 1, OUT + 12), NO_ERROR);
+        let queue = l.io_queue(q).unwrap();
+        assert_eq!(l.wrp_io_close_queue(q), NO_ERROR);
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        while queue.state.lock_or_recover().in_flight > 0 {
+            assert!(std::time::Instant::now() < deadline, "the read did not stop");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        assert!(queue.state.lock_or_recover().done.is_empty(), "its completion dropped");
+    }
+}
