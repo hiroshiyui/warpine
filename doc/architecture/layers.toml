@@ -89,7 +89,7 @@ id = "vcpu"
 zone = "host"
 label = "vCPUs and threads: VM exits, kicks, callbacks, exceptions, signals (ADR-0007, ADR-0023)"
 modules = [
-  "loader/vm_backend.rs", "loader/kvm_backend.rs", "loader/vcpu.rs", "loader/we_exec.rs", "loader/threads.rs",
+  "loader/vm_backend.rs", "loader/kvm_backend.rs", "loader/vcpu.rs", "loader/we_exec.rs", "loader/we_calls.rs", "loader/threads.rs",
   "loader/critsec.rs", "loader/exitlist.rs", "loader/seh.rs", "loader/signals.rs",
   "loader/host_signal.rs", "loader/interrupt.rs",
 ]
@@ -233,7 +233,7 @@ id = "tools"
 zone = "build"
 label = "Build tools: lx-link, os2rc, os2msg, somidl (with the shared C preprocessor), wap (packages and their signatures), gen_api, gen_arch, gen_compat (ADR-0006, ADR-0015, ADR-0021, ADR-0033, ADR-0099, ADR-0105, ADR-0122, ADR-0145, ADR-0165)"
 modules = ["bin/lx_link.rs", "bin/os2rc.rs", "bin/os2msg.rs", "bin/somidl.rs", "cpp.rs", "somidl/mod.rs", "somidl/ast.rs",
-  "somidl/parser.rs", "somidl/dump.rs", "somidl/emit_c.rs", "somidl/emit_c/bus.rs", "somidl/ir.rs", "bin/gen_api.rs", "bin/gen_arch.rs", "bin/gen_compat.rs",
+  "somidl/parser.rs", "somidl/dump.rs", "somidl/emit_c.rs", "somidl/emit_c/bus.rs", "somidl/ir.rs", "bin/gen_api.rs", "bin/gen_api/we_calls.rs", "bin/gen_arch.rs", "bin/gen_compat.rs",
   "bin/wap.rs", "wap/mod.rs", "wap/zip.rs", "wap/manifest.rs", "wap/imports.rs", "wap/sig.rs"]
 
 [[layer]]

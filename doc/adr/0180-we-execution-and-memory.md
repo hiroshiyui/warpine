@@ -86,6 +86,23 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): the calls generated from the SDK headers
+
+`WE_CALLS` is no longer written by hand. `gen_api gen-we-calls` derives it from the SDK headers into `src/loader/we_calls.rs`, as point 4 asked; `check-we-calls` and a test hold it current. Each `APIENTRY` prototype's parameters are classified by the headers' own typedefs and structures:
+
+- **a 32-bit value:** its register's low half;
+- **a pointer to data laid out alike** in 32- and 64-bit code (bytes, scalars, structures of them without pointers, `long` or 64-bit members): checked below 4 GB;
+- **a pointer to data laid out otherwise** (a structure holding pointers, a pointer to a pointer, `long` or 64-bit members): only NULL is taken (`ERROR_INVALID_PARAMETER` otherwise) until that structure's 64-bit layout is defined. `DosOpen` works with no EA buffer; `DosAllocMem`'s `PPVOID` waits for its own step.
+
+Left out: calls with function pointers (no callbacks into WE code yet), 64-bit or structure values (one register for WE, two stack slots for LX), variable arguments or types the headers do not define; the modules served by sub-dispatchers that read the stack directly (PMWIN, PMGPI, VIO, KBD, MOU); the seven registry handlers that read the vCPU themselves. That makes 377 calls.
+
+**Warpine's own (unverified):** the classification rules; NULL-only parameters.
+
+**Tests:**
+- `gen_api`'s `we_calls` tests (values, pointers, NULL-only, calls left out, `extern "C"` blocks, attributes after a prototype) and `test_we_calls_are_current`;
+- `we_exec.rs`'s `layout_dependent_pointers_pass_only_as_null` and `handlers_reading_the_vcpu_are_not_we_calls`;
+- `samples/we_hello` now writes, reads back and deletes a file and calls `DosQuerySysInfo`, `DosGetDateTime` and `DosSleep`; `DosAllocMem` is refused for now (13 checks).
+
 **Tests (when implemented):**
 - the PML4 tables: only Warpine's pages present, supervisor-only and no-execute as in 32-bit;
 - register arguments read and truncated by kind, pointers above 4 GB refused;

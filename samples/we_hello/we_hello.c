@@ -7,6 +7,11 @@
  *   - a table of pointers (8-byte fixups) and code calling through it;
  *   - 64-bit arithmetic in registers;
  *   - its arguments (run with "one two");
+ *   - files: DosOpen (its EA buffer NULL), DosWrite, DosRead, DosClose,
+ *     DosDelete; DosQuerySysInfo, DosGetDateTime, DosSleep (the calls of
+ *     the generated table, src/loader/we_calls.rs);
+ *   - a pointer to data laid out otherwise in 64-bit code refused unless
+ *     NULL (DosAllocMem's PPVOID: ERROR_INVALID_PARAMETER for now);
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
  * Open Watcom builds no 64-bit code, so only GCC and clang build it. */
 #define INCL_DOS
@@ -42,6 +47,26 @@ static int same(const char *a, const char *b)
     return *a == *b;
 }
 
+/* A file written, read back and deleted. */
+static int file_round_trip(void)
+{
+    static const char name[] = "WEHELLO.TMP";
+    static const char text[] = "a WE program's file";
+    HFILE hf = 0;
+    ULONG action = 0, n = 0;
+    char back[sizeof text] = {0};
+    if (DosOpen(name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_CREATE_IF_NEW | OPEN_ACTION_REPLACE_IF_EXISTS,
+                OPEN_ACCESS_READWRITE | OPEN_SHARE_DENYNONE, NULL) != NO_ERROR) return 0;
+    int ok = DosWrite(hf, (PVOID)text, sizeof text - 1, &n) == NO_ERROR && n == sizeof text - 1;
+    ok &= DosClose(hf) == NO_ERROR;
+    ok &= DosOpen(name, &hf, &action, 0, FILE_NORMAL, OPEN_ACTION_OPEN_IF_EXISTS | OPEN_ACTION_FAIL_IF_NEW,
+                  OPEN_ACCESS_READONLY | OPEN_SHARE_DENYNONE, NULL) == NO_ERROR;
+    ok &= DosRead(hf, back, sizeof back - 1, &n) == NO_ERROR && n == sizeof text - 1 && same(back, text);
+    ok &= DosClose(hf) == NO_ERROR;
+    ok &= DosDelete(name) == NO_ERROR;
+    return ok;
+}
+
 int main(int argc, char **argv)
 {
     out("Hello from WE, Warpine's 64-bit platform!\r\n");
@@ -53,6 +78,15 @@ int main(int argc, char **argv)
     check("64-bit arithmetic", big * 16 == 0x1234567890ULL && (big >> 32) == 1);
     check("the program's name is argv[0]", argc >= 1 && argv[0] && argv[0][0]);
     check("its arguments", argc == 3 && same(argv[1], "one") && same(argv[2], "two"));
+    check("a file written, read back and deleted", file_round_trip());
+    ULONG version = 0;
+    check("DosQuerySysInfo", DosQuerySysInfo(QSV_VERSION_MAJOR, QSV_VERSION_MAJOR, &version, sizeof version) == NO_ERROR
+                             && version == 20);
+    DATETIME dt;
+    check("DosGetDateTime", DosGetDateTime(&dt) == NO_ERROR && dt.year >= 2000 && dt.month >= 1 && dt.month <= 12);
+    check("DosSleep", DosSleep(1) == NO_ERROR);
+    PVOID mem = 0;
+    check("a pointer to a pointer is refused for now", DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT) == 87);
     check("DosWrite wrote every byte", written_total > 0);
     out("we_hello: done\r\n");
     return 7;

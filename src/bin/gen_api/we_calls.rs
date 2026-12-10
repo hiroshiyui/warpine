@@ -1,0 +1,390 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! The calls WE programs may make (ADR-0180 point 4), from the SDK's
+//! headers: each `APIENTRY` prototype's parameters classified by what a
+//! 64-bit caller passes, written as `src/loader/we_calls.rs`.
+//!
+//! A WE program passes System V arguments; Warpine's handlers take 32-bit
+//! values and addresses below 4 GB. So, per parameter:
+//! - a 32-bit (or narrower) value: its register's low half;
+//! - a pointer to data laid out alike in 32-bit and 64-bit code (bytes,
+//!   scalars, structures of scalars without `long` or 64-bit fields): the
+//!   address, checked whole (`pointers`);
+//! - a pointer to data whose 64-bit layout differs (a structure holding
+//!   pointers, `long` or 64-bit fields; a pointer to a pointer): only NULL
+//!   until those layouts are defined (`null_only`).
+//!
+//! A call is left out when a parameter is a function pointer (callbacks
+//! into WE code do not exist yet), a 64-bit or structure value (two stack
+//! slots for a 32-bit caller), a variable argument list, or a type the
+//! headers do not define; and when its handler reads the caller's
+//! registers itself (`VCPU_HANDLERS`). Warpine's own design (unverified).
+
+use std::collections::HashMap;
+
+/// Registry handlers that read the vCPU's registers or stack themselves,
+/// so they cannot serve a WE caller (`api_registry.rs`'s `|l,v,…|`
+/// handlers; a test in `we_exec.rs` keeps this list complete).
+pub const VCPU_HANDLERS: &[&str] = &["DosDumpProcess", "DosGetInfoBlocks", "DosRaiseException",
+                                     "DosFlatToSel", "DosSelToFlat", "TypeCodeNew", "WrpSOMClass_somInitMIClass"];
+
+/// Modules whose calls go to sub-dispatchers that read the stack directly
+/// (`api_dispatch.rs`): not for WE programs yet.
+pub const STACK_MODULES: &[&str] = &["PMWIN", "PMGPI", "VIOCALLS", "KBDCALLS", "MOUCALLS"];
+
+/// What a C type is, as far as a WE caller is concerned.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Ty {
+    /// `void`.
+    Void,
+    /// An integer or floating type of the same size in both models.
+    Scalar,
+    /// A plain `long`: 32-bit for LX programs, 64-bit for WE ones.
+    Long,
+    /// A 64-bit integer: one register for WE, two slots for LX.
+    Wide,
+    /// A pointer to the type.
+    Ptr(Box<Ty>),
+    /// A structure or union: whether it is laid out alike in both models.
+    Struct { same_layout: bool },
+    /// A function type (pointers to it are code addresses).
+    Func,
+    /// A name the headers do not define.
+    Unknown(String),
+}
+
+/// One classified call.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WeCallSpec {
+    pub name: String,
+    /// Bit i: argument i is a pointer, checked whole.
+    pub pointers: u16,
+    /// Bit i: argument i is a pointer to data whose 64-bit layout differs:
+    /// NULL only.
+    pub null_only: u16,
+}
+
+/// The headers' types: typedef names and structure tags.
+#[derive(Default)]
+pub struct Types {
+    names: HashMap<String, Ty>,
+    tags: HashMap<String, Ty>,
+}
+
+/// The text without comments and preprocessor lines.
+pub fn strip(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(i) = rest.find("/*") {
+        out.push_str(&rest[..i]);
+        rest = rest[i + 2..].split_once("*/").map_or("", |(_, after)| after);
+        out.push(' ');
+    }
+    out.push_str(rest);
+    // C++ blocks (`extern "C" {` … `}` under `#ifdef __cplusplus`) go
+    // whole, so their braces do not hide the declarations between them.
+    let mut kept = Vec::new();
+    let mut in_cplusplus = false;
+    for line in out.lines() {
+        let l = line.trim_start();
+        if let Some(directive) = l.strip_prefix('#') {
+            let directive = directive.trim_start();
+            if directive.starts_with("ifdef __cplusplus") || directive.starts_with("if defined(__cplusplus)") {
+                in_cplusplus = true;
+            } else if in_cplusplus && directive.starts_with("endif") {
+                in_cplusplus = false;
+            }
+            continue;
+        }
+        if !in_cplusplus {
+            kept.push(line.split_once("//").map_or(line, |(code, _)| code));
+        }
+    }
+    kept.join("\n")
+}
+
+/// The statements of `text` (stripped): split at `;` outside braces.
+pub fn statements(text: &str) -> Vec<String> {
+    let (mut out, mut cur, mut depth) = (Vec::new(), String::new(), 0i32);
+    for c in text.chars() {
+        match c {
+            '{' => depth += 1,
+            '}' => depth -= 1,
+            ';' if depth == 0 => {
+                out.push(std::mem::take(&mut cur).split_whitespace().collect::<Vec<_>>().join(" "));
+                continue;
+            }
+            _ => {}
+        }
+        cur.push(c);
+    }
+    out
+}
+
+/// Words that qualify a type without changing it.
+const QUALIFIERS: &[&str] = &["const", "volatile", "signed", "extern", "static", "inline", "register",
+                              "APIENTRY", "EXPENTRY", "_System", "SOMLINK", "SOMDLINK"];
+
+impl Types {
+    /// The type that `words` (a declaration's type, `*`s separate) name.
+    pub fn resolve(&self, words: &str) -> Ty {
+        let stars = words.matches('*').count();
+        let unstarred = words.replace('*', " ");
+        let base: Vec<&str> = unstarred.split_whitespace().filter(|w| !QUALIFIERS.contains(w)).collect();
+        let mut ty = self.base(&base);
+        for _ in 0..stars { ty = Ty::Ptr(Box::new(ty)); }
+        ty
+    }
+
+    fn base(&self, words: &[&str]) -> Ty {
+        let has = |w: &str| words.contains(&w);
+        if let Some(i) = words.iter().position(|w| *w == "struct" || *w == "union") {
+            return words.get(i + 1).and_then(|tag| self.tags.get(*tag)).cloned()
+                .unwrap_or_else(|| Ty::Unknown(words.join(" ")));
+        }
+        if words.iter().filter(|w| **w == "long").count() >= 2 { return Ty::Wide; }
+        if has("long") && !has("double") { return Ty::Long; }
+        if has("void") || has("VOID") { return Ty::Void; }
+        if words.iter().any(|w| matches!(*w, "char" | "short" | "int" | "unsigned" | "float" | "double" | "_Bool")) {
+            return Ty::Scalar;
+        }
+        match words {
+            [name] => match *name {
+                "int8_t" | "uint8_t" | "int16_t" | "uint16_t" | "int32_t" | "uint32_t" => Ty::Scalar,
+                "int64_t" | "uint64_t" => Ty::Wide,
+                // Pointer-sized: whole in either model.
+                "intptr_t" | "uintptr_t" | "size_t" | "ssize_t" | "ptrdiff_t" | "__INTPTR_TYPE__" | "__UINTPTR_TYPE__" =>
+                    Ty::Ptr(Box::new(Ty::Void)),
+                _ => self.names.get(*name).cloned().unwrap_or_else(|| Ty::Unknown((*name).to_owned())),
+            },
+            _ => Ty::Unknown(words.join(" ")),
+        }
+    }
+
+    /// Learn the typedefs and structures of one statement.
+    pub fn learn(&mut self, stmt: &str) {
+        let Some(rest) = stmt.strip_prefix("typedef ") else {
+            // `struct tag { … }` on its own.
+            if let Some((head, body)) = stmt.split_once('{')
+                && let Some(tag) = head.trim().strip_prefix("struct ").or_else(|| head.trim().strip_prefix("union ")) {
+                let ty = self.record(body.rsplit_once('}').map_or(body, |(b, _)| b));
+                self.tags.insert(tag.trim().to_owned(), ty);
+            }
+            return;
+        };
+        // A structure or union: `struct _X { … } X, *PX`.
+        if let Some((head, body_rest)) = rest.split_once('{') {
+            let Some((body, declarators)) = body_rest.rsplit_once('}') else { return };
+            let ty = self.record(body);
+            if let Some(tag) = head.split_whitespace().nth(1) { self.tags.insert(tag.to_owned(), ty.clone()); }
+            for d in declarators.split(',') { self.declare(d, ty.clone()); }
+            return;
+        }
+        // A function type or function pointer type.
+        if let Some((before, after)) = rest.split_once('(') {
+            // `(*NAME)` or `(APIENTRY *NAME)`: a pointer; else `NAME(…)`, a
+            // function type.
+            let inner = after.split(')').next().unwrap_or("");
+            let pointer = inner.contains('*');
+            let name = if pointer {
+                inner.rsplit_once('*').map(|(_, n)| ident(n.trim_start()))
+            } else {
+                before.split_whitespace().last().map(|w| ident(w.trim_start_matches('*')))
+            };
+            if let Some(name) = name.filter(|n| !n.is_empty()) {
+                let ty = if pointer { Ty::Ptr(Box::new(Ty::Func)) } else { Ty::Func };
+                self.names.entry(name.to_owned()).or_insert(ty);
+            }
+            return;
+        }
+        // `typedef TYPE D1, *D2, …`: the type is the first declarator's
+        // words but its name.
+        let mut parts = rest.split(',');
+        let first = parts.next().unwrap_or("").trim();
+        let Some(split) = first.rfind([' ', '*']) else { return };
+        let (base_words, name) = first.split_at(split + 1);
+        let base_stars = base_words.matches('*').count();
+        let base_ty = self.resolve(base_words.trim_end_matches('*'));
+        let wrap = |mut t: Ty, n: usize| { for _ in 0..n { t = Ty::Ptr(Box::new(t)); } t };
+        self.declare(name, wrap(base_ty.clone(), base_stars));
+        for d in parts { self.declare(d, base_ty.clone()); }
+    }
+
+    /// `name` (with its `*`s and array suffix) as a typedef of `ty`; the
+    /// first definition stays (os2def.h gives WE's first).
+    fn declare(&mut self, declarator: &str, ty: Ty) {
+        let stars = declarator.matches('*').count();
+        let name = ident(declarator.trim().trim_start_matches(['*', ' ']));
+        if name.is_empty() { return; }
+        let mut t = ty;
+        for _ in 0..stars { t = Ty::Ptr(Box::new(t)); }
+        self.names.entry(name.to_owned()).or_insert(t);
+    }
+
+    /// A structure's body: laid out alike when every member is a scalar
+    /// (or an array of them) or a structure laid out alike.
+    fn record(&self, body: &str) -> Ty {
+        let same = statements(body).iter().filter(|m| !m.is_empty()).all(|member| {
+            // A nested structure or union.
+            if let Some((_, inner)) = member.split_once('{') {
+                return matches!(self.record(inner.rsplit_once('}').map_or(inner, |(b, _)| b)), Ty::Struct { same_layout: true });
+            }
+            let words = member.split('[').next().unwrap_or(member);
+            let decl = words.split(',').next().unwrap_or(words);
+            let Some(split) = decl.trim().rfind([' ', '*']) else { return false };
+            let ty = self.resolve(&decl.trim()[..=split]);
+            matches!(ty, Ty::Scalar | Ty::Struct { same_layout: true })
+        });
+        Ty::Struct { same_layout: same }
+    }
+}
+
+/// The identifier at the start of `s`.
+fn ident(s: &str) -> &str {
+    let end = s.find(|c: char| !(c.is_ascii_alphanumeric() || c == '_')).unwrap_or(s.len());
+    &s[..end]
+}
+
+/// How a WE caller passes a parameter of type `ty`: `Some(0)` a value,
+/// `Some(1)` a pointer checked whole, `Some(2)` NULL only; None leaves the
+/// call out.
+fn pass(ty: &Ty) -> Option<u8> {
+    match ty {
+        Ty::Scalar => Some(0),
+        Ty::Ptr(to) => match to.as_ref() {
+            Ty::Void | Ty::Scalar | Ty::Wide | Ty::Struct { same_layout: true } => Some(1),
+            Ty::Func => None,
+            Ty::Ptr(_) | Ty::Long | Ty::Struct { same_layout: false } => Some(2),
+            Ty::Unknown(_) => None,
+        },
+        _ => None,
+    }
+}
+
+/// The calls of the stripped header `text` that WE programs may make, by
+/// name, given the headers' `types`.
+pub fn classify(text: &str, types: &Types) -> Vec<WeCallSpec> {
+    let mut out = Vec::new();
+    for stmt in statements(text) {
+        if stmt.starts_with("typedef") { continue; }
+        let Some((_, after)) = stmt.split_once("APIENTRY ").or_else(|| stmt.split_once("EXPENTRY ")) else { continue };
+        let name = ident(after.trim_start());
+        let Some(params) = after.trim_start()[name.len()..].trim_start().strip_prefix('(') else { continue };
+        // Up to the `)` that closes the list (an `__attribute__((…))` may
+        // follow it).
+        let mut depth = 0i32;
+        let Some(end) = params.char_indices().find_map(|(i, c)| {
+            match c { '(' => depth += 1, ')' if depth == 0 => return Some(i), ')' => depth -= 1, _ => {} }
+            None
+        }) else { continue };
+        let params = &params[..end];
+        // An import under another C name links as OS2_IMPORT's.
+        let name = stmt.split_once("OS2_IMPORT(").map_or(name, |(_, n)| ident(n.trim_start()));
+        if name.is_empty() { continue; }
+        let params: Vec<&str> = params.split(',').map(str::trim).filter(|p| !p.is_empty()).collect();
+        let params = if params == ["void"] || params == ["VOID"] { Vec::new() } else { params };
+        if params.len() > 10 || params.contains(&"...") { continue; }
+        let mut spec = WeCallSpec { name: name.to_owned(), pointers: 0, null_only: 0 };
+        let all = params.iter().enumerate().all(|(i, p)| {
+            // The type is the parameter but its name (when it has one).
+            let p = p.split('[').next().unwrap_or(p);
+            let ty_words = match p.rfind([' ', '*']) {
+                Some(split) if !types_name_only(p, types) => &p[..=split],
+                _ => p,
+            };
+            let array = p.len() != params[i].len();
+            let ty = if array { Ty::Ptr(Box::new(types.resolve(ty_words))) } else { types.resolve(ty_words) };
+            match pass(&ty) {
+                Some(1) => { spec.pointers |= 1 << i; true }
+                Some(2) => { spec.null_only |= 1 << i; true }
+                Some(_) => true,
+                None => false,
+            }
+        });
+        if all { out.push(spec); }
+    }
+    out
+}
+
+/// Whether the parameter `p` is a type alone, without a name (`PVOID`).
+fn types_name_only(p: &str, types: &Types) -> bool {
+    !p.contains(' ') && !p.contains('*') && types.names.contains_key(p)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HEADER: &str = r#"
+#ifdef __cplusplus
+extern "C" {
+#endif
+typedef unsigned int ULONG;
+typedef unsigned long ULONG32BIT;  /* a plain long */
+typedef void *PVOID;
+typedef PVOID *PPVOID;
+typedef ULONG *PULONG;
+typedef char *PSZ;
+typedef const char *PCSZ;
+typedef struct _DT { unsigned char h, m; unsigned short y; } DT, *PDT;
+typedef struct _EA { PVOID list; ULONG n; } EA, *PEA;
+typedef struct _WIDE { long long v; } WIDE, *PWIDE;
+typedef VOID APIENTRY FNTHREAD(ULONG);
+typedef FNTHREAD *PFNTHREAD;
+typedef void (APIENTRY *PFNX)(void);
+ULONG APIENTRY DosWrite(ULONG hf, PVOID buf, ULONG cb, PULONG written);
+ULONG APIENTRY DosOpen(PCSZ name, PEA eaop);
+ULONG APIENTRY DosAllocMem(PPVOID ppb, ULONG cb, ULONG flags);
+ULONG APIENTRY DosGetDateTime(PDT pdt);
+ULONG APIENTRY DosWide(PWIDE p);
+ULONG APIENTRY DosThread(PFNTHREAD f);
+ULONG APIENTRY DosX(PFNX f);
+ULONG APIENTRY DosLong(ULONG32BIT v);
+ULONG APIENTRY DosByValue(long long v);
+ULONG APIENTRY DosUnknown(HWHAT h);
+ULONG APIENTRY DosNone(VOID);
+void APIENTRY DosQuit(ULONG a, ULONG b) __attribute__((__noreturn__));
+ULONG APIENTRY DosPrintf(PCSZ f, ...);
+ULONG APIENTRY DosArray(ULONG a[4]);
+#ifdef __cplusplus
+}
+#endif
+"#;
+
+    fn calls() -> HashMap<String, WeCallSpec> {
+        let text = strip(HEADER);
+        let mut types = Types::default();
+        for s in statements(&text) { types.learn(&s); }
+        classify(&text, &types).into_iter().map(|c| (c.name.clone(), c)).collect()
+    }
+
+    /// Pointers to bytes, scalars and structures laid out alike are
+    /// checked whole; values pass as they are.
+    #[test]
+    fn pointers_and_values_are_told_apart() {
+        let c = calls();
+        assert_eq!((c["DosWrite"].pointers, c["DosWrite"].null_only), (0b1010, 0));
+        assert_eq!(c["DosGetDateTime"].pointers, 0b1, "a structure of scalars");
+        assert_eq!(c["DosNone"].pointers, 0);
+        assert_eq!(c["DosArray"].pointers, 0b1, "an array is a pointer");
+        assert_eq!(c["DosQuit"].pointers, 0, "an attribute after the parameters");
+    }
+
+    /// Pointers to data laid out otherwise in 64-bit code are NULL only.
+    #[test]
+    fn layout_dependent_pointers_are_null_only() {
+        let c = calls();
+        assert_eq!((c["DosOpen"].pointers, c["DosOpen"].null_only), (0b01, 0b10), "a structure holding a pointer");
+        assert_eq!((c["DosAllocMem"].pointers, c["DosAllocMem"].null_only), (0, 0b1), "a pointer to a pointer");
+        assert_eq!(c["DosWide"].null_only, 0b1, "a structure with a 64-bit member");
+    }
+
+    /// Function pointers, 64-bit and long values, unknown types and
+    /// variable arguments leave a call out.
+    #[test]
+    fn calls_that_cannot_be_made_are_left_out() {
+        let c = calls();
+        for name in ["DosThread", "DosX", "DosLong", "DosByValue", "DosUnknown", "DosPrintf"] {
+            assert!(!c.contains_key(name), "{name} left out");
+        }
+    }
+}

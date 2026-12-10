@@ -28,29 +28,29 @@ const RETURN_ADDRESS_BYTES: u64 = 8;
 /// The most arguments a Warpine call takes (`handle_api_call_ex`'s array).
 const MAX_ARGS: usize = 10;
 
-/// A call WE programs may make (ADR-0180 point 4): the registry's name, and
-/// which of its arguments are pointers (bit i: argument i), checked whole;
-/// the others are 32-bit values, whose registers' upper halves the psABI
-/// leaves undefined, truncated. Written by hand for the first milestone;
-/// to be generated from the SDK headers through `gen_api` (TODOs).
-struct WeCall {
-    module: &'static str,
-    name: &'static str,
-    pointers: u16,
+/// A call WE programs may make (ADR-0180 point 4), as `gen_api
+/// gen-we-calls` writes them into `we_calls.rs` from the SDK headers: the
+/// registry's name; which of its arguments are pointers (bit i: argument
+/// i), checked whole; which point to data laid out otherwise in 64-bit
+/// code, NULL only. The others are 32-bit values, whose registers' upper
+/// halves the psABI leaves undefined, truncated.
+pub(crate) struct WeCall {
+    pub module: &'static str,
+    pub name: &'static str,
+    pub pointers: u16,
+    pub null_only: u16,
 }
 
-static WE_CALLS: &[WeCall] = &[
-    // DosExit(ULONG action, ULONG result)
-    WeCall { module: "DOSCALLS", name: "DosExit", pointers: 0 },
-    // DosWrite(HFILE, PVOID buffer, ULONG length, PULONG written)
-    WeCall { module: "DOSCALLS", name: "DosWrite", pointers: 0b1010 },
-];
+use super::we_calls::WE_CALLS;
 
 /// Why a WE call's arguments were refused.
 #[derive(Debug, PartialEq, Eq)]
 pub enum ArgError {
     /// Argument `n` is a pointer at or above 4 GB (ADR-0180 point 3).
     PointerAbove4Gb(usize),
+    /// Argument `n` points to data whose 64-bit layout is not defined yet:
+    /// only NULL is taken.
+    LayoutNotYet(usize),
     /// A stack argument could not be read.
     StackUnreadable(usize),
 }
@@ -58,8 +58,9 @@ pub enum ArgError {
 /// The 32-bit argument array the registry's handlers take, from a WE
 /// call's System V arguments: `registers` (RDI … R9), then `stack(i)` for
 /// argument `REGISTER_ARGS + i`. Pointers (`pointers`, bit per argument)
-/// must lie below 4 GB; the other values keep their low 32 bits.
-pub fn we_args(argc: usize, pointers: u16, registers: [u64; REGISTER_ARGS],
+/// must lie below 4 GB, those of `null_only` be NULL; the other values keep
+/// their low 32 bits.
+pub fn we_args(argc: usize, pointers: u16, null_only: u16, registers: [u64; REGISTER_ARGS],
                stack: impl Fn(usize) -> Option<u64>) -> Result<[u32; MAX_ARGS], ArgError> {
     let mut args = [0u32; MAX_ARGS];
     for (i, slot) in args.iter_mut().enumerate().take(argc.min(MAX_ARGS)) {
@@ -70,16 +71,19 @@ pub fn we_args(argc: usize, pointers: u16, registers: [u64; REGISTER_ARGS],
         if pointers & (1 << i) != 0 && value > u64::from(u32::MAX) {
             return Err(ArgError::PointerAbove4Gb(i));
         }
+        if null_only & (1 << i) != 0 && value != 0 {
+            return Err(ArgError::LayoutNotYet(i));
+        }
         *slot = value as u32;
     }
     Ok(args)
 }
 
-/// The WE call made at thunk `ordinal`: its registry entry and pointer
-/// mask, or None for a call WE programs cannot make yet.
-fn we_call(ordinal: u32) -> Option<(&'static api_registry::ApiEntry, u16)> {
+/// The WE call made at thunk `ordinal`: its registry entry and the table's
+/// row, or None for a call WE programs cannot make yet.
+fn we_call(ordinal: u32) -> Option<(&'static api_registry::ApiEntry, &'static WeCall)> {
     let entry = api_registry::find(ordinal)?;
-    WE_CALLS.iter().find(|c| c.module == entry.module && c.name == entry.name).map(|c| (entry, c.pointers))
+    WE_CALLS.iter().find(|c| c.module == entry.module && c.name == entry.name).map(|c| (entry, c))
 }
 
 /// What the run loop does after a WE call.
@@ -183,11 +187,11 @@ impl super::Loader {
                       super::api_trace::ordinal_to_name(ordinal));
                 ApiResult::Normal(ERROR_INVALID_FUNCTION)
             }
-            Some((entry, pointers)) => {
+            Some((entry, call)) => {
                 let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
                 let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
                     .and_then(|at| self.guest_read::<u64>(at));
-                match we_args(usize::from(entry.argc), pointers, registers, stack) {
+                match we_args(usize::from(entry.argc), call.pointers, call.null_only, registers, stack) {
                     Ok(args) => {
                         debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..usize::from(entry.argc).min(MAX_ARGS)]);
                         (entry.handler)(self, vcpu, vcpu_id, args)
@@ -240,7 +244,7 @@ mod tests {
     fn arguments_come_from_registers_then_the_stack() {
         let regs = [0xDEAD_0000_0000_0001, 0x0000_0000_0040_1000, 3, 4, 5, 6];
         let stack = |i: usize| Some(100 + i as u64);
-        let a = we_args(8, 0b10, regs, stack).expect("valid");
+        let a = we_args(8, 0b10, 0, regs, stack).expect("valid");
         assert_eq!(&a[..8], &[1, 0x0040_1000, 3, 4, 5, 6, 100, 101]);
         assert_eq!(a[8..], [0, 0], "past argc: zero");
     }
@@ -250,22 +254,43 @@ mod tests {
     #[test]
     fn pointers_above_4_gb_are_refused() {
         let regs = [1 << 32, 0, 0, 0, 0, 0];
-        assert_eq!(we_args(2, 0b01, regs, |_| None), Err(ArgError::PointerAbove4Gb(0)));
-        assert_eq!(we_args(2, 0b10, regs, |_| None).expect("a value")[0], 0);
-        assert_eq!(we_args(7, 0b100_0000, [0; 6], |_| Some(u64::from(u32::MAX) + 1)), Err(ArgError::PointerAbove4Gb(6)));
-        assert_eq!(we_args(7, 0, [0; 6], |_| None), Err(ArgError::StackUnreadable(6)));
+        assert_eq!(we_args(2, 0b01, 0, regs, |_| None), Err(ArgError::PointerAbove4Gb(0)));
+        assert_eq!(we_args(2, 0b10, 0, regs, |_| None).expect("a value")[0], 0);
+        assert_eq!(we_args(7, 0b100_0000, 0, [0; 6], |_| Some(u64::from(u32::MAX) + 1)), Err(ArgError::PointerAbove4Gb(6)));
+        assert_eq!(we_args(7, 0, 0, [0; 6], |_| None), Err(ArgError::StackUnreadable(6)));
+    }
+
+    /// A pointer to data whose 64-bit layout is not defined yet passes only
+    /// as NULL.
+    #[test]
+    fn layout_dependent_pointers_pass_only_as_null() {
+        assert!(we_args(2, 0, 0b10, [7, 0, 0, 0, 0, 0], |_| None).is_ok(), "NULL");
+        assert_eq!(we_args(2, 0, 0b10, [7, 0x1000, 0, 0, 0, 0], |_| None), Err(ArgError::LayoutNotYet(1)));
     }
 
     /// WE's calls are the registry's, by name; others are not available.
     #[test]
     fn we_calls_are_found_through_the_registry() {
         let write = api_registry::find_by_module_and_name("DOSCALLS", "DosWrite").expect("DosWrite");
-        let (entry, pointers) = we_call(write).expect("a WE call");
-        assert_eq!((entry.name, entry.argc, pointers), ("DosWrite", 4, 0b1010));
-        let open = api_registry::find_by_module_and_name("DOSCALLS", "DosOpen").expect("DosOpen");
-        assert!(we_call(open).is_none());
-        for c in WE_CALLS {
-            assert!(api_registry::find_by_module_and_name(c.module, c.name).is_some(), "{} is in the registry", c.name);
+        let (entry, call) = we_call(write).expect("a WE call");
+        assert_eq!((entry.name, entry.argc, call.pointers, call.null_only), ("DosWrite", 4, 0b1010, 0));
+        let thread = api_registry::find_by_module_and_name("DOSCALLS", "DosCreateThread").expect("DosCreateThread");
+        assert!(we_call(thread).is_none(), "a function pointer: no callbacks into WE code yet");
+    }
+
+    /// No registry handler that reads the caller's registers or stack
+    /// itself (`|l,v,…|`) serves WE programs: `gen_api`'s `VCPU_HANDLERS`
+    /// leaves each out of the generated table.
+    #[test]
+    fn handlers_reading_the_vcpu_are_not_we_calls() {
+        let source = include_str!("api_registry.rs");
+        let mut found = 0;
+        for (i, _) in source.match_indices("handler: |l,v,") {
+            let before = &source[..i];
+            let name = before.rsplit_once("name: \"").and_then(|(_, n)| n.split_once('"')).map(|(n, _)| n).expect("its name");
+            assert!(!WE_CALLS.iter().any(|c| c.name == name), "{name} reads the vCPU");
+            found += 1;
         }
+        assert!(found >= 7, "the handlers that read the vCPU are found ({found})");
     }
 }

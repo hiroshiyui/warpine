@@ -3025,15 +3025,16 @@ fn test_we_hello_from_gcc_and_clang() {
         assert!(out.status.success(), "lx-link --we ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 8, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 13, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("we_hello: done"), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
     }
 }
 
 /// A WE program's pointer argument at or above 4 GB is refused with
-/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet returns
-/// ERROR_INVALID_FUNCTION, and a fault ends the program as a trap
+/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet (one taking
+/// a function pointer) returns ERROR_INVALID_FUNCTION, and a fault ends the
+/// program as a trap
 /// (ADR-0180 addendum): built from a small source here.
 #[test]
 fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
@@ -3044,12 +3045,13 @@ fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
 typedef unsigned int ULONG;
 ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
 void DosExit(ULONG action, ULONG result);
-ULONG DosBeep(ULONG freq, ULONG duration);
+ULONG DosCreateThread(ULONG *tid, void (*fn)(ULONG), ULONG arg, ULONG flags, ULONG stack);
 static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
 void _start(void) {
     ULONG w;
     say(DosWrite(1, (const void *)0x100000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
-    say(DosBeep(440, 1) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
+    ULONG tid;
+    say(DosCreateThread(&tid, 0, 0, 0, 8192) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
     say("faulting\n");
     *(volatile int *)16 = 1;
     say("FAIL after the fault\n");
