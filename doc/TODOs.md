@@ -277,7 +277,7 @@ A platform for new native programs (Warpine's own apps first), never called a 64
   - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `DosQueryAppType` / `DosExecPgm` recognising WE files.
   - [ ] The 64-bit TIB and PIB (ADR-0180 point 5), `DosGetInfoBlocks`.
   - [ ] WE's 64-bit descriptors, TSS and IDT, so a fault reaches Warpine as an exception instead of a triple fault (ADR-0180 addendum); exit lists; `WE_CALLS` generated from the SDK headers through `gen_api`, and more calls; WE programs in a VIO window and in packages; `--gdb`.
-  - [ ] SDK: OS/2 types from `<stdint.h>` under `__x86_64__` with the `_PTR` types, a WE `crt0`, `$(OS2_WE_*)` in `sdk/os2.mk`; `targets/x86_64-warpine-we.json` and width-agnostic guest crates; `samples/we_hello`.
+  - [ ] Rust: `targets/x86_64-warpine-we.json` and the guest crates made width-agnostic (`target_pointer_width`; no `stdcall` on x86-64), `we_hello` in Rust; a C runtime (`$(OS2_LIBC)`) for WE (C: done, `samples/we_hello` with `we_crt0.c`, ADR-0180).
 - [ ] **Then**
   - [ ] LX and WE side by side: `DosExecPgm` and `WinStartApp` starting WE programs and back.
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.

@@ -59,6 +59,7 @@ _Screenshots captured from commit `7468ba1f` on 2026-12-09, every image retaken 
 - **Multimedia and files:** `DosBeep` and MCI `waveaudio` through SDL3 audio; an HPFS-like VFS on host directories (case-insensitive names, extended attributes, locking), drive C: in `$XDG_DATA_HOME/warpine/drive_c`.
 - **Security:** a systemd scope per session, Landlock confinement and a seccomp filter per process, no-execute memory, supervisor-only system structures, read-only API thunks ([ADR-0111](doc/adr/0111-landlock-sandbox.md), 0113, 0116, 0124, 0131).
 - **Toolchains:** Open Watcom builds the test programs; GCC and clang build OS/2 programs through Warpine's SDK (`<os2.h>`, a C and C++ runtime, `os2rc`, `os2msg`, `somidl`, `lx-link`, GDB debugging at the source level; `wap` packs a program and its DLLs into a `.WAP` application package, which `warpine NAME.WAP` runs in place, ADR-0165); Rust guests through the `crates/`.
+- **WE (Warpine Executable):** Warpine's own 64-bit platform with an OS/2-style API — not a 64-bit OS/2. Its format is the LX layout carried to 64-bit, as PE32+ carries PE (ADR-0179), and its programs run in long mode with System V calls into Warpine (ADR-0180). GCC and clang build them through the SDK (`lx-link --we`, `samples/we_hello`); the first milestone has `DosWrite` and `DosExit`.
 - **Applications of its own:** the [Text Editor](apps/README.md) (`apps/textedit`, ADR-0148), with help panels, and the command-line tools `PING.EXE`, `HOSTNAME.EXE`, `HOST.EXE`, `FIND.EXE`, `SORT.EXE` and `MORE.EXE` (ADR-0152), installed on drive C by `make -C apps install` (ADR-0150).
 
 The [reference manual](doc/reference_manual.md) describes what each API does; the [compatibility chart](doc/compat/SOURCES.md) shows how much is there.
@@ -111,7 +112,7 @@ Rust guests (`samples/rust_hello`), C++ (`samples/cxx_test`), pinned compilers i
 ## Tests and contributing
 
 ```bash
-cargo test                                  # 3339 unit tests and 377 integration tests (these need /dev/kvm)
+cargo test                                  # 3339 unit tests and 379 integration tests (these need /dev/kvm)
 cargo clippy --all-targets -- -D warnings   # must be clean
 WARPINE_SAMPLES=gcc cargo test --test integration   # the integration tests on the GCC builds
 git config core.hooksPath githooks          # once: the pre-commit hook (tests, clippy, cargo deny)

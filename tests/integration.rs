@@ -49,7 +49,7 @@ fn sample_path(path: impl AsRef<Path>) -> String {
     let compiler = cc.strip_prefix("ci-").unwrap_or(&cc);
     let compiler = compiler.strip_suffix("-pinned").unwrap_or(compiler);
     assert!(compiler == "gcc" || compiler == "clang", "WARPINE_SAMPLES names gcc, clang or watcom, not {cc:?}");
-    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test",
+    const NOT_BUILT: &[&str] = &["exepack_test", "xcpt16_test", "ne_hello", "ne_ring_test", "c_hello", "c_sdk_test", "c_socket_test", "c_pm_test", "c_gdb_test", "c_msg_test", "c_som_test", "som_idl_test", "wps_object_test", "wps_dll_test", "wps_shell_test", "som_ir_test", "cxx_test", "wap_hello", "bus_test", "host_notify_test", "som_bus_test", "file_thread_test", "we_hello",
                                   "rust_hello", "shapes", "som_test", "wcxx_throw_test"];
     let Some(rest) = path.strip_prefix("samples/") else { return path };
     let Some((dir, _)) = rest.split_once('/') else { return path };
@@ -2949,6 +2949,83 @@ fn test_c_hello_from_gcc_and_clang() {
             assert_eq!(code, 0, "{compiler}, gc {gc}:\n{out}");
         }
     }
+}
+
+/// WE (ADR-0179 / ADR-0180): samples/we_hello built by GCC and by clang
+/// (each when installed) as x86-64 objects with the SDK's headers and its
+/// WE start-up code, linked by `lx-link --we`, run in long mode with two
+/// arguments: every check ok, its output written, its exit code 7.
+#[test]
+fn test_we_hello_from_gcc_and_clang() {
+    if !kvm_available() { return; }
+    for compiler in ["gcc", "clang"] {
+        if !compiler_available(compiler) {
+            eprintln!("skipping we_hello with {compiler}: not installed");
+            continue;
+        }
+        let dir = tempfile::tempdir().expect("tempdir");
+        let include = Command::new(compiler).args(["-m64", "-print-file-name=include"]).output().expect("run the compiler");
+        let include = String::from_utf8_lossy(&include.stdout).trim().to_string();
+        let mut flags = vec!["-m64", "-O2", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector",
+                             "-ffunction-sections", "-fdata-sections", "-Wall", "-Wextra", "-Werror",
+                             "-nostdinc", "-isystem", "sdk/include", "-isystem", &include];
+        if compiler == "clang" { flags.push("--target=x86_64-unknown-none"); }
+        let objects: Vec<_> = [("crt0", "sdk/libc/we_crt0.c"), ("we_hello", "samples/we_hello/we_hello.c")].iter().map(|(name, src)| {
+            let obj = dir.path().join(format!("{name}.o"));
+            let out = Command::new(compiler).args(&flags).args(["-c", src, "-o"]).arg(&obj)
+                .output().expect("run the compiler");
+            assert!(out.status.success(), "{compiler} {src}:\n{}", String::from_utf8_lossy(&out.stderr));
+            obj
+        }).collect();
+        let exe = dir.path().join("we_hello.exe");
+        let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).args(["--we", "--gc-sections"]).args(&objects)
+            .arg("-o").arg(&exe).output().expect("run lx-link");
+        assert!(out.status.success(), "lx-link --we ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
+        assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 8, "{compiler}:\n{out}");
+        assert!(out.contains("Hello from WE") && out.contains("we_hello: done"), "{compiler}:\n{out}");
+        assert_eq!(code, 7, "{compiler}:\n{out}");
+    }
+}
+
+/// A WE program's pointer argument at or above 4 GB is refused with
+/// ERROR_INVALID_PARAMETER, a call WE programs cannot make yet returns
+/// ERROR_INVALID_FUNCTION, and a fault ends the program as a trap
+/// (ADR-0180 addendum): built from a small source here.
+#[test]
+fn test_we_refuses_high_pointers_and_ends_on_a_fault() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("edge.c");
+    std::fs::write(&src, r#"
+typedef unsigned int ULONG;
+ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);
+void DosExit(ULONG action, ULONG result);
+ULONG DosBeep(ULONG freq, ULONG duration);
+static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }
+void _start(void) {
+    ULONG w;
+    say(DosWrite(1, (const void *)0x100000000UL, 4, &w) == 87 ? "ok high pointer\n" : "FAIL high pointer\n");
+    say(DosBeep(440, 1) == 1 ? "ok unavailable call\n" : "FAIL unavailable call\n");
+    say("faulting\n");
+    *(volatile int *)16 = 1;
+    say("FAIL after the fault\n");
+    DosExit(1, 0);
+}
+"#).expect("write the source");
+    let obj = dir.path().join("edge.o");
+    let out = Command::new("gcc").args(["-m64", "-O1", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
+        .arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("edge.exe");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&obj).arg("-o").arg(&exe)
+        .output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 15, &[("WARPINE_CRASH_DIALOG", "off")]);
+    assert!(out.contains("ok high pointer") && out.contains("ok unavailable call") && out.contains("faulting"), "{out}");
+    assert!(!out.contains("FAIL"), "{out}");
+    assert_ne!(code, 0, "the fault ends the program:\n{out}");
 }
 
 /// lx-link refuses position-independent code with a message that says

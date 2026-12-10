@@ -15,17 +15,25 @@
 #ifndef WARPINE_OS2_OS2DEF_H
 #define WARPINE_OS2_OS2DEF_H
 
-/* The resource compiler (os2rc) reads only the #defines. */
-#if !defined(RC_INVOKED) && (!defined(__GNUC__) || !defined(__i386__))
-#  error "Warpine's os2.h is for GCC or clang building i386 code (-m32, or --target=i386-unknown-none)"
+/* The resource compiler (os2rc) reads only the #defines. WE programs
+ * (Warpine's 64-bit format, ADR-0179 / ADR-0180) are x86-64 code. */
+#if !defined(RC_INVOKED) && (!defined(__GNUC__) || !(defined(__i386__) || defined(__x86_64__)))
+#  error "Warpine's os2.h is for GCC or clang building i386 code (-m32, or --target=i386-unknown-none), or x86-64 code for WE programs (-m64)"
 #endif
 
-#define APIENTRY    __attribute__((__cdecl__))
+#if defined(__x86_64__)
+/* WE: the System V AMD64 psABI is the one convention (ADR-0180), for every
+ * module; VIO, KBD and MOU lose their Pascal order there. */
+#  define APIENTRY
+#  define OS2_PASCAL
+#else
+#  define APIENTRY  __attribute__((__cdecl__))
+#  define OS2_PASCAL __attribute__((__stdcall__))
+#endif
 #define EXPENTRY    APIENTRY
 #ifndef _System
 #  define _System   APIENTRY
 #endif
-#define OS2_PASCAL  __attribute__((__stdcall__))
 /* Other OS/2 compilers' convention keywords, for their sources: __syscall
  * is _System; _Optlink becomes cdecl too (both sides of a call are
  * compiled the same way). */
@@ -54,12 +62,37 @@ typedef char            CHAR;
 typedef unsigned char   UCHAR;
 typedef short           SHORT;
 typedef unsigned short  USHORT;
+/* LONG and ULONG are 32-bit everywhere: in WE's LP64 too, where long is
+ * 64-bit (ADR-0109 addendum), so int there; i386 keeps long, the type
+ * OS/2 compilers use. */
+#if defined(__x86_64__)
+typedef int             LONG;
+typedef unsigned int    ULONG;
+typedef unsigned int    BOOL;
+typedef unsigned int    BOOL32;
+#else
 typedef long            LONG;
 typedef unsigned long   ULONG;
-typedef unsigned char   BYTE;
 typedef unsigned long   BOOL;
 typedef unsigned long   BOOL32;
+#endif
+typedef unsigned char   BYTE;
 typedef unsigned short  BOOL16;
+/* Pointer-sized integers (ADR-0109 addendum, after 64-bit Windows' types):
+ * 32-bit for LX programs, 64-bit for WE ones. */
+typedef __INTPTR_TYPE__  INT_PTR,  *PINT_PTR;
+typedef __UINTPTR_TYPE__ UINT_PTR, *PUINT_PTR;
+typedef __INTPTR_TYPE__  LONG_PTR, *PLONG_PTR;
+typedef __UINTPTR_TYPE__ ULONG_PTR, *PULONG_PTR;
+#if !defined(RC_INVOKED)
+#  ifdef __cplusplus
+static_assert(sizeof(ULONG) == 4 && sizeof(LONG) == 4, "ULONG and LONG are 32-bit");
+static_assert(sizeof(ULONG_PTR) == sizeof(void *), "ULONG_PTR holds a pointer");
+#  else
+_Static_assert(sizeof(ULONG) == 4 && sizeof(LONG) == 4, "ULONG and LONG are 32-bit");
+_Static_assert(sizeof(ULONG_PTR) == sizeof(void *), "ULONG_PTR holds a pointer");
+#  endif
+#endif
 
 typedef CHAR           *PCHAR;
 typedef UCHAR          *PUCHAR;

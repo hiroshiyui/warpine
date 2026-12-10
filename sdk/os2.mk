@@ -97,6 +97,23 @@ OS2_CXXFLAGS = $(filter-out -ffreestanding,$(OS2_BASEFLAGS)) \
                -isystem $(WARPINE_SDK)/include -isystem $(OS2_COMPILER_INCLUDE) \
                -std=gnu++17 -fexceptions -frtti
 
+# WE programs (Warpine's 64-bit format, ADR-0179 / ADR-0180): x86-64 code,
+# not position-independent, the small code model (everything below 2 GB),
+# the SDK's headers; linked with `$(LX_LINK) --we --gc-sections
+# $(OS2_WE_CRT0) <objects> -o prog.exe`. Only the start-up code exists for
+# them yet: the C runtime ($(OS2_LIBC)) is 32-bit (samples/we_hello).
+OS2_WE_BASEFLAGS = -m64 -O2 -ffreestanding -fno-pic -mcmodel=small -fno-stack-protector \
+                   -ffunction-sections -fdata-sections
+ifneq ($(findstring clang,$(notdir $(CC))),)
+OS2_WE_BASEFLAGS += --target=x86_64-unknown-none
+endif
+OS2_WE_CFLAGS = $(OS2_WE_BASEFLAGS) -nostdinc -isystem $(WARPINE_SDK)/include \
+                -isystem $(shell $(CC) -m64 -print-file-name=include)
+OS2_WE_CRT0 = $(OS2_BUILD)/we/crt0.o
+$(OS2_WE_CRT0): $(WARPINE_SDK)/libc/we_crt0.c
+	@mkdir -p $(dir $@)
+	$(CC) $(OS2_WE_CFLAGS) -Wall -Wextra -c $< -o $@
+
 ifndef WARPINE_SDK_BUILDING
 $(OS2_LIBC) $(OS2_CRT0) $(OS2_DLL0) $(OS2_LIBCXX):
 	$(MAKE) -C $(WARPINE_SDK) CC=$(CC) OS2_BUILD=$(OS2_BUILD)
