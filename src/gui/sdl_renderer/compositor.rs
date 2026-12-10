@@ -180,7 +180,9 @@ fn present_in_pels(canvas: &mut Canvas<Window>, w: u32, h: u32) {
 /// The desktop's size in pels for `canvas`: its window's host pixels at
 /// the session's scale; the canvas presents it so.
 fn canvas_pels(canvas: &mut Canvas<Window>) -> (u32, u32) {
-    let (hw, hh) = canvas.output_size().expect("output_size failed");
+    // The window's pixels, not the render output's: that is the logical
+    // presentation's rectangle once one is set.
+    let (hw, hh) = canvas.window().size_in_pixels();
     let (w, h) = scale::to_pels(hw, hh, scale::active_dp());
     present_in_pels(canvas, w, h);
     (w, h)

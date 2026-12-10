@@ -6,6 +6,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- The full-screen console (`WARPINE_VIO=fullscreen`) is drawn in IBM Plex Mono at the display's size, as ADR-0178 meant: on a real display its fill scale was read from SDL's render output, which is the whole-multiple presentation's rectangle, so it stayed in Unifont at 2× (ADR-0178 addendum).
+- An idle full-screen console no longer takes 19% of a CPU: it drew and presented its whole screen about 125 times a second. It now looks at the screen on the VIO window's beat and draws only what changed (6 ms of CPU a second in Plex Mono; ADR-0052 addendum, measured on a real display with the idle VIO window and PM program).
+
 ## [0.0.32] - 2026-12-10
 
 ### Added

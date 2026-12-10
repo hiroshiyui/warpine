@@ -106,6 +106,18 @@ pub const VIO_IDLE_POLL: Duration = Duration::from_millis(100);
 /// How long after a change or an input the window keeps [`VIO_POLL`].
 pub const VIO_ACTIVE_FOR: Duration = Duration::from_secs(1);
 
+/// How long a loop showing a VIO screen may wait before it looks at it
+/// again: [`VIO_POLL`] while it changed or input came within
+/// [`VIO_ACTIVE_FOR`] of `last_activity`, else [`VIO_IDLE_POLL`]; never past
+/// the cursor's next blink (counted from `blink_epoch`), so the blink keeps
+/// its beat. Shared by the VIO window and the full-screen text window.
+pub fn screen_poll_wait(now: Instant, last_activity: Instant, blink_epoch: Instant) -> Duration {
+    let pace = if now.saturating_duration_since(last_activity) < VIO_ACTIVE_FOR { VIO_POLL } else { VIO_IDLE_POLL };
+    let into = now.saturating_duration_since(blink_epoch).as_millis() % CURSOR_BLINK.as_millis();
+    let to_blink = CURSOR_BLINK - Duration::from_millis(into as u64);
+    pace.min(to_blink.max(Duration::from_millis(1)))
+}
+
 /// Title prefix while the window is in Mark mode (Warpine's wording).
 pub const MARKING_PREFIX: &str = "Marking: ";
 /// Title prefix while the window is in Scroll mode (Warpine's wording).
@@ -424,10 +436,7 @@ impl VioWindow {
     /// [`VIO_ACTIVE_FOR`], else [`VIO_IDLE_POLL`]; never past the cursor's
     /// next blink, so the blink keeps its beat.
     pub fn poll_wait(&self, now: Instant) -> Duration {
-        let pace = if now.saturating_duration_since(self.last_activity) < VIO_ACTIVE_FOR { VIO_POLL } else { VIO_IDLE_POLL };
-        let into = now.saturating_duration_since(self.blink_epoch).as_millis() % CURSOR_BLINK.as_millis();
-        let to_blink = CURSOR_BLINK - Duration::from_millis(into as u64);
-        pace.min(to_blink.max(Duration::from_millis(1)))
+        screen_poll_wait(now, self.last_activity, self.blink_epoch)
     }
 
     /// Whether a keyboard move or size is in progress.

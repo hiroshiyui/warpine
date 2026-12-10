@@ -22,11 +22,17 @@ A VIO screen's cells are 8 × 16 pels of GNU Unifont. At a whole display scale i
 - Text at 1.25×, 1.5× and 1.75× is drawn at its size, not resampled; the full-screen console fills the display.
 - Box lines join only where the cell's height is at most Plex Mono's line at that width (8 × 16 cells and the like); a much taller cell (a "Font Size" of a narrow, tall cell) leaves a gap above and below its vertical lines.
 - The glyphs the face lacks look different from its own (Plex Sans JP's Greek, Unifont's bitmaps).
-- The full-screen console's presentation needs a real display to be seen: SDL's dummy driver keeps the window at 640 × 400, so tests take the whole-multiple path.
+- The full-screen console's presentation needs a real display to be seen: SDL's dummy driver keeps the window at 640 × 400, so tests take the whole-multiple path (seen on one since, addendum 2026-12-10).
 
 **Warpine's own (unverified):** Plex Mono at fractional scales only by default; the advance rounded up to the cell; the box lines' span centred; the full-screen cells `floor(8 · fill)` × `floor(16 · fill)`; the setting's values.
 
 **Tests:** `text_renderer.rs`'s `outline_cells_join_box_lines_and_keep_to_their_cells` and `full_screen_cells_follow_the_fill_scale`; `vio_window.rs`'s `plex_mono_is_chosen_by_scale_and_setting`; `vio_window_text_is_smooth_at_a_fractional_scale_in_either_font` (CMD.EXE at 1.5× in Plex Mono and in Unifont reduced: smooth, and different); CMD.EXE at 1.5× looked at in host pixels.
+
+## Addendum (2026-12-10): the full-screen console seen on a real display
+
+On a 1920 × 1080 display (fill 2.7) the console was drawn in Unifont at 2×, 1280 × 800 in black bars: the fill scale came from the render output's size, and SDL gives that (`SDL_GetCurrentRenderOutputSize`) as the logical presentation's rectangle once one is set, so 1920 × 1080 read as 1280 × 800, a whole 2. The fill now comes from the window's pixels (`text_renderer::display_pixels`; the desktop compositor's `canvas_pels` takes them too, though it reads them before any presentation is set). Seen since: 21 × 43 cells of Plex Mono, fitted edge to edge with bars of 96 pixels at the sides, the cursor blinking in place, screens cleared and rewritten without leftovers.
+
+**Tests:** `text_renderer.rs`'s `the_full_screen_fill_comes_from_the_window_pixels` (SDL's dummy driver: a 1920 × 1080 window under the whole-multiple presentation gives 21 × 43 cells; its render output reads 1280 × 800).
 
 ## Addendum (2026-12-09): box-drawing characters as shapes
 

@@ -181,7 +181,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 **Rendering** (measure with `RUST_LOG=warpine::gui=debug` and `samples/pm_bench`)
 - [ ] **Smoothness** (ADR-0052 addendum; `ci/measure_smoothness.sh`; HiDPI: ADR-0159)
   - [ ] A debug build scrolls an MLE by the wheel at 16-ms frames at the median but 24 ms at the 95th percentile, missing 7 refreshes in 5 s (real display, 2026-12-05; ADR-0161 addendum; a release build keeps up).
-  - [ ] Idle CPU on a real display (headless: an idle PM program 0.1–0.3% of a CPU, 2026-12-05; an idle CMD.EXE window 0.2% in a release build, 12 loop passes and 2 composites, the cursor's blink, a second, nothing left worth skipping, 2026-12-10, ADR-0052 addendum). Only a real display's present is unmeasured.
   - [ ] A shared glyph atlas, if profiling asks for it.
 - [ ] **The desktop server's GPU path on other drivers** (ADR-0161; measured on the developer's Wayland / OpenGL desktop, ADR-0161 addendum)
   - [ ] `ci/measure_smoothness.sh` on other GPU drivers and X11.
@@ -192,7 +191,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 Features for people using Warpine day to day. Each PM program keeps drawing on Warpine's own desktop (ADR-0011); one host window per PM window is not planned.
 
 - [ ] **HiDPI** (ADR-0159: OS/2 pels as density-independent pels drawn at the display's scale, `WARPINE_SCALE`, and a text scale for the system font, `WARPINE_TEXT_SCALE`; fractional scales with snapped lines, one per session; steps 1–4, 6 and 7 done and step 5 in part, 2026-12-09)
-  - [ ] The full-screen console in IBM Plex Mono (ADR-0178) on a real display: SDL's dummy driver keeps its window at 640 × 400, so its fitted presentation has not been seen.
   - [ ] Step 5, icons, pointers and bitmaps at the scale: the system icons are drawn from 64-pel renders wherever they are drawn whole, by `SPTR_*` or through a handle (message boxes, `SS_SYSICON` statics, `WinDrawPointer`, icon buttons, containers, value sets, the chrome; 2026-12-09, ADR-0159 addenda). The icon library's icons (`WrpLoadIcon`, packages' icons) are rendered from their SVG sources at the scale, any size (ADR-0177), and the system icons' mini forms take their 64-pel renders (ADR-0164 addendum). Left: programs' own icons (no larger picture exists for them), `WinDrawPointer`'s `DP_MINI`, and the host pointer at the scale (SDL's alternate cursor images, `SDL_AddSurfaceAlternateImage`, are not in the safe `sdl3` API, and need a real display to check).
   - [ ] More drawing at the scale: a blit's source at a fractional scale, a stretched one and a memory bitmap's are their pels enlarged (raster operations themselves are applied to the host pixels, ADR-0159 addendum).
 

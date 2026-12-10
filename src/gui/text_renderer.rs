@@ -13,6 +13,7 @@
 
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
 use crate::loader::{SharedState, KbdKeyInfo, MutexExt};
 use crate::loader::ansi::AnsiKey;
 
@@ -146,7 +147,9 @@ pub fn annotate_dbcs(raw_bytes: &[u8], codepage: u32, cols: u16) -> Vec<CellKind
 
 // ── VgaTextBuffer snapshot ───────────────────────────────────────────────────
 
-/// Snapshot of the VioManager state for a single rendered frame.
+/// Snapshot of the VioManager state for a single rendered frame. Compared
+/// with the last one drawn, it tells the full-screen loop whether to draw.
+#[derive(Clone, PartialEq)]
 pub struct VgaTextBuffer {
     pub rows: u16,
     pub cols: u16,
@@ -248,9 +251,19 @@ pub fn full_screen_snapshot(shared: &SharedState) -> VgaTextBuffer {
 pub trait TextModeRenderer {
     /// Render one frame.  `blink_on` toggles the cursor blink phase.
     fn render_frame(&mut self, buf: &VgaTextBuffer, blink_on: bool);
-    /// Poll input events; push keyboard info to `shared.kbd_queue`.
-    /// Returns `false` to stop the loop (window closed or Ctrl+Esc).
-    fn poll_events(&mut self, shared: &Arc<SharedState>) -> bool;
+    /// Poll input events, waiting up to `wait` for the first; push keyboard
+    /// info to `shared.kbd_queue`. Returns `false` to stop the loop (window
+    /// closed or Ctrl+Esc).
+    fn poll_events(&mut self, shared: &Arc<SharedState>, wait: Duration) -> bool;
+    /// Whether input arrived since the last call (the screen is then looked
+    /// at more often for a while).
+    fn take_input(&mut self) -> bool { false }
+    /// Whether the display needs the screen drawn again although it did not
+    /// change (shown, exposed, resized), since the last call.
+    fn take_redraw(&mut self) -> bool { false }
+    /// The longest the next [`poll_events`](Self::poll_events) may wait
+    /// (sound playing, a GUI script's next step).
+    fn wait_limit(&self, _now: Instant) -> Option<Duration> { None }
     /// Frame-rate limiter; default ≈60 fps (16 ms).
     fn frame_sleep(&self) {
         std::thread::sleep(std::time::Duration::from_millis(16));
@@ -263,15 +276,32 @@ pub trait TextModeRenderer {
 /// when the program ends, or with `SharedState::vio_switch_requested` set
 /// when Alt+Home asks for the other display of a VIO session (`vio_switch`);
 /// the program then keeps running.
+///
+/// The program writes the screen without waking the loop, so the loop looks
+/// at it on the VIO window's beat (`vio_window::screen_poll_wait`) and draws
+/// only when it, or the cursor's blink, changed, or the display asks for it.
 pub fn run_text_loop<R: TextModeRenderer>(renderer: &mut R, shared: Arc<SharedState>) {
     // Use wall-clock time for cursor blink so it is frame-rate independent.
     // 500 ms on / 500 ms off → 1 Hz blink, matching real VGA behaviour.
-    let blink_epoch = std::time::Instant::now();
+    let blink_epoch = Instant::now();
+    // The last change of the screen or input: the loop looks often for a
+    // while after it.
+    let mut last_activity = blink_epoch;
+    // The screen last drawn, and its blink phase.
+    let mut shown: Option<(VgaTextBuffer, bool)> = None;
 
     loop {
         if shared.exit_requested.load(Ordering::Relaxed) { break; }
 
-        let keep_going = renderer.poll_events(&shared);
+        let now = Instant::now();
+        let mut wait = super::vio_window::screen_poll_wait(now, last_activity, blink_epoch);
+        if let Some(limit) = renderer.wait_limit(now) {
+            wait = wait.min(limit);
+        }
+        let keep_going = renderer.poll_events(&shared, wait);
+        if renderer.take_input() {
+            last_activity = Instant::now();
+        }
         // Alt+Home in a VIO session: the caller shows the other display.
         if super::vio_switch::switch_pending(&shared) { break; }
         if !keep_going {
@@ -286,7 +316,15 @@ pub fn run_text_loop<R: TextModeRenderer>(renderer: &mut R, shared: Arc<SharedSt
 
         let blink_on = (blink_epoch.elapsed().as_millis() / 500).is_multiple_of(2);
         let buf = full_screen_snapshot(&shared);
-        renderer.render_frame(&buf, blink_on);
+        let changed = shown.as_ref().is_none_or(|(b, _)| *b != buf);
+        let blinked = shown.as_ref().is_some_and(|(_, on)| *on != blink_on);
+        if renderer.take_redraw() | changed | blinked {
+            if changed {
+                last_activity = Instant::now();
+            }
+            renderer.render_frame(&buf, blink_on);
+            shown = Some((buf, blink_on));
+        }
 
         renderer.frame_sleep();
     }
@@ -751,6 +789,10 @@ pub struct SdlTextRenderer {
     /// fills the display by a fractional scale (ADR-0178); `None` while the
     /// 8 × 16 cells are scaled by whole multiples.
     plex: Option<PlexScreen>,
+    /// Input arrived since `take_input`.
+    input_seen: bool,
+    /// The window was shown, exposed or resized since `take_redraw`.
+    redraw_owed: bool,
 }
 
 /// A full-screen text screen in IBM Plex Mono (ADR-0178): cells of `cell`
@@ -762,6 +804,47 @@ struct PlexScreen {
     made_for: ((u32, u32), (u16, u16)),
     texture: sdl3::render::Texture<'static>,
     pixels: Vec<u32>,
+    /// The screen in `pixels`, and its blink phase: the next frame draws
+    /// only the rows that differ from it (outline glyphs are costly to draw
+    /// at the display's size).
+    drawn: Option<(VgaTextBuffer, bool)>,
+}
+
+/// The rows of `new` (shown with `blink_on`) that differ from `old`, the
+/// screen drawn before: the rows whose cells changed, the cursor's rows
+/// when it moved, changed or blinked, the rows with blinking characters
+/// when the phase changed; every row after any other change.
+pub fn rows_to_draw(old: Option<&(VgaTextBuffer, bool)>, new: &VgaTextBuffer, blink_on: bool) -> Vec<usize> {
+    let all = || (0..new.rows as usize).collect();
+    let Some((old, old_blink)) = old else { return all() };
+    if (old.rows, old.cols, old.palette, old.blink_mode, old.border) != (new.rows, new.cols, new.palette, new.blink_mode, new.border)
+        || old.font != new.font || old.cells.len() != new.cells.len() || old.raw_bytes.len() != new.raw_bytes.len()
+    {
+        return all();
+    }
+    let cols = new.cols as usize;
+    let blinked = *old_blink != blink_on;
+    let mut rows: Vec<usize> = (0..new.rows as usize).filter(|&r| {
+        let cells = r * cols..(r + 1) * cols;
+        old.cells.get(cells.clone()) != new.cells.get(cells.clone())
+            || old.raw_bytes.get(cells.clone()) != new.raw_bytes.get(cells.clone())
+            || (blinked && new.blink_mode && new.cells.get(cells).is_some_and(|c| c.iter().any(|&(_, a)| a & 0x80 != 0)))
+    }).collect();
+    let cursor = |b: &VgaTextBuffer| (b.cursor_row, b.cursor_col, b.cursor_visible, b.cursor_start, b.cursor_end);
+    if cursor(old) != cursor(new) || (blinked && (old.cursor_visible || new.cursor_visible)) {
+        rows.extend([old.cursor_row as usize, new.cursor_row as usize].into_iter().filter(|&r| r < new.rows as usize));
+    }
+    rows.sort_unstable();
+    rows.dedup();
+    rows
+}
+
+/// The pixels the text window shows: its own, not the render output's
+/// (`SDL_GetCurrentRenderOutputSize` gives the logical presentation's
+/// rectangle once one is set, which hid the fill scale: 1920 × 1080 read as
+/// the whole-multiple 1280 × 800).
+pub fn display_pixels(canvas: &sdl3::render::Canvas<sdl3::video::Window>) -> (u32, u32) {
+    canvas.window().size_in_pixels()
 }
 
 /// The cells, in pixels, of a `cols × rows` screen filling an output of
@@ -869,8 +952,16 @@ impl SdlTextRenderer {
         let event_pump = sdl.event_pump().expect("SDL event pump");
         let pixels = vec![0xFF_00_00_00u32; (w * h) as usize];
         let mut audio_out = parked.take_audio(sdl, audio);
-        // This loop polls every 8 ms, so it needs no wake-up hook.
-        audio_out.attach(audio, Box::new(|| {}));
+        // Sound to play ends the loop's wait at once (a pushed user event).
+        let event = sdl.event().expect("SDL event subsystem");
+        let wake: super::audio::WakeFn = if super::sdl_renderer::wake_event_registered(&event) {
+            let sender = event.event_sender();
+            Box::new(move || { let _ = sender.push_custom_event(super::sdl_renderer::WakeEvent); })
+        } else {
+            // Without it a beep waits for the next look at the screen.
+            Box::new(|| {})
+        };
+        audio_out.attach(audio, wake);
         SdlTextRenderer {
             canvas, texture_creator, texture, event_pump, pixels,
             audio: audio_out,
@@ -878,6 +969,8 @@ impl SdlTextRenderer {
             current_rows: rows,
             script: parked.take_script(),
             plex: None,
+            input_seen: false,
+            redraw_owed: true,
         }
     }
 
@@ -921,8 +1014,9 @@ impl SdlTextRenderer {
         cell_in_window(x, y, self.current_cols, self.current_rows)
     }
 
-    /// Upload the pixel buffer to the texture and blit to the screen.
-    fn present(&mut self, border: u32) {
+    /// Upload the pixel buffer to the texture (only the pixel rows `band`,
+    /// from and to, when given) and blit to the screen.
+    fn present(&mut self, border: u32, band: Option<(usize, usize)>) {
         let w = match &self.plex {
             Some(p) => p.cell.0 * self.current_cols as usize,
             None => text_screen_px(self.current_cols, self.current_rows).0 as usize,
@@ -931,12 +1025,17 @@ impl SdlTextRenderer {
             Some(p) => (&mut p.texture, &p.pixels),
             None => (&mut self.texture, &self.pixels),
         };
-        texture.with_lock(None, |data: &mut [u8], pitch: usize| {
-            for (y, row) in pixels.chunks(w).enumerate() {
-                let dst = &mut data[y * pitch..y * pitch + w * 4];
-                dst.copy_from_slice(bytemuck::cast_slice(row));
-            }
-        }).expect("texture lock failed");
+        let h = pixels.len() / w.max(1);
+        let (top, bottom) = band.map_or((0, h), |(a, b)| (a.min(h), b.min(h)));
+        if bottom > top {
+            let rect = sdl3::rect::Rect::new(0, top as i32, w as u32, (bottom - top) as u32);
+            texture.with_lock(Some(rect), |data: &mut [u8], pitch: usize| {
+                for (y, row) in pixels[top * w..bottom * w].chunks(w).enumerate() {
+                    let dst = &mut data[y * pitch..y * pitch + w * 4];
+                    dst.copy_from_slice(bytemuck::cast_slice(row));
+                }
+            }).expect("texture lock failed");
+        }
         // The bars around the scaled screen are the clear colour: the
         // border (overscan) colour, as a CRT shows it around the text.
         let [b, g, r, _] = border.to_le_bytes();
@@ -980,7 +1079,9 @@ impl TextModeRenderer for SdlTextRenderer {
 
         // At a fractional fill scale, IBM Plex Mono at the display's size
         // (ADR-0178); else the cells scaled by whole multiples.
-        let out = self.canvas.output_size().unwrap_or((0, 0));
+        let out = display_pixels(&self.canvas);
+        // The pixel rows to upload; `None`: all of them.
+        let mut band = None;
         let screen = (self.current_cols, self.current_rows);
         match plex_cells(out, screen, super::vio_window::vio_font_choice()) {
             Some(cell) => {
@@ -989,7 +1090,7 @@ impl TextModeRenderer for SdlTextRenderer {
                     let mut texture = text_texture(self.texture_creator, tw as u32, th as u32);
                     texture.set_scale_mode(sdl3::render::ScaleMode::Linear);
                     self.plex = Some(PlexScreen { font: OutlineCells::plex_mono(cell.0 as f64), cell, made_for: (out, screen),
-                                                  texture, pixels: vec![0xFF00_0000; tw * th] });
+                                                  texture, pixels: vec![0xFF00_0000; tw * th], drawn: None });
                     log::info!("[TEXT] IBM Plex Mono cells {}x{} for an output of {}x{} (ADR-0178)", cell.0, cell.1, out.0, out.1);
                     // Fitted, not by whole multiples: the texture is near the fill size.
                     let (w, h) = text_screen_px(screen.0, screen.1);
@@ -1001,7 +1102,13 @@ impl TextModeRenderer for SdlTextRenderer {
                     let tw = p.cell.0 * screen.0 as usize;
                     let xs: Vec<usize> = (0..=screen.0 as usize).map(|i| i * p.cell.0).collect();
                     let ys: Vec<usize> = (0..=screen.1 as usize).map(|j| j * p.cell.1).collect();
-                    render_rows_outline(buf, blink_on, &mut p.pixels, tw, (0, &xs), (0, &ys), 0..screen.1 as usize, &p.font);
+                    let rows = rows_to_draw(p.drawn.as_ref(), buf, blink_on);
+                    for &row in &rows {
+                        render_rows_outline(buf, blink_on, &mut p.pixels, tw, (0, &xs), (0, &ys), row..row + 1, &p.font);
+                    }
+                    p.drawn = Some((buf.clone(), blink_on));
+                    // Only the band of rows drawn goes to the texture.
+                    band = rows.first().zip(rows.last()).map(|(&a, &b)| (a * p.cell.1, (b + 1) * p.cell.1));
                 }
             }
             None if self.plex.take().is_some() => {
@@ -1011,21 +1118,19 @@ impl TextModeRenderer for SdlTextRenderer {
             None => {}
         }
 
-        self.present(buf.border);
+        self.present(buf.border, band);
     }
 
-    fn poll_events(&mut self, shared: &Arc<SharedState>) -> bool {
+    fn poll_events(&mut self, shared: &Arc<SharedState>, wait: Duration) -> bool {
         use sdl3::event::Event;
         use sdl3::keyboard::{Keycode, Mod as KeyMod};
 
         // Audio commands from the vCPU threads.
         self.audio.pump(&shared.audio);
 
-        // Use wait_event_timeout so the thread sleeps inside SDL when idle
-        // instead of busy-polling with poll_iter().  The 8 ms timeout gives
-        // ~125 Hz frame rate (matching the PM renderer) while the OS
-        // scheduler can keep this core idle between events.
-        let maybe_event = self.event_pump.wait_event_timeout(std::time::Duration::from_millis(8));
+        // Sleep inside SDL until an event (sound to play pushes one) or the
+        // loop's next look at the screen.
+        let maybe_event = self.event_pump.wait_event_timeout(wait);
         // A scripted session ignores the host keyboard, so it runs the same
         // on a real display as on the dummy driver.
         let scripted = self.script.is_some();
@@ -1047,7 +1152,14 @@ impl TextModeRenderer for SdlTextRenderer {
             }
         }
 
+        let own_window = self.canvas.window().id();
         for event in events {
+            match &event {
+                Event::KeyDown { .. } | Event::KeyUp { .. } | Event::TextInput { .. } | Event::MouseMotion { .. }
+                | Event::MouseButtonDown { .. } | Event::MouseButtonUp { .. } | Event::MouseWheel { .. } => self.input_seen = true,
+                Event::Window { window_id, .. } if *window_id == own_window => self.redraw_owed = true,
+                _ => {}
+            }
             match event {
                 Event::Quit { .. } => return false,
                 // SDL sends Quit only when the last window closes; after
@@ -1095,13 +1207,31 @@ impl TextModeRenderer for SdlTextRenderer {
         }
         for path in dumps {
             self.dump_frame(shared, &path);
+            // The dump drew the cursor shown; the loop draws what is due.
+            self.redraw_owed = true;
         }
         true
     }
 
+    fn take_input(&mut self) -> bool {
+        std::mem::take(&mut self.input_seen)
+    }
+
+    fn take_redraw(&mut self) -> bool {
+        std::mem::take(&mut self.redraw_owed)
+    }
+
+    fn wait_limit(&self, now: Instant) -> Option<Duration> {
+        // Finished sound is noticed promptly (MCI_WAIT, DosBeep).
+        let audio = self.audio.busy().then_some(super::audio::AUDIO_PUMP_INTERVAL);
+        let script = self.script.as_ref().and_then(super::gui_script::GuiScript::next_due)
+            .map(|due| due.saturating_duration_since(now));
+        audio.into_iter().chain(script).min()
+    }
+
     fn frame_sleep(&self) {
-        // No additional sleep needed — wait_event_timeout(8) in poll_events
-        // already provides the frame-rate throttle and CPU yield.
+        // No additional sleep needed — wait_event_timeout in poll_events
+        // already provides the throttle and CPU yield.
     }
 }
 
@@ -1315,7 +1445,7 @@ impl TextModeRenderer for HeadlessTextRenderer {
         self.frame_count += 1;
     }
 
-    fn poll_events(&mut self, _shared: &Arc<SharedState>) -> bool {
+    fn poll_events(&mut self, _shared: &Arc<SharedState>, _wait: Duration) -> bool {
         self.keep_running
     }
 
@@ -1597,6 +1727,111 @@ mod tests {
         shared.exit_requested.store(true, Ordering::Relaxed);
         let mut r = HeadlessTextRenderer::new();
         run_text_loop(&mut r, shared);
+    }
+
+    /// A renderer whose polls run a step each: the step may change the
+    /// screen or ask for a redraw; the loop ends after the last step.
+    /// One step of a [`StepRenderer`]: whether it asks for a redraw.
+    type Step = Box<dyn FnMut(&SharedState) -> bool>;
+
+    struct StepRenderer {
+        steps: Vec<Step>,
+        polls: usize,
+        drawn: Vec<usize>,
+        waits: Vec<Duration>,
+        redraw: bool,
+    }
+
+    impl TextModeRenderer for StepRenderer {
+        fn render_frame(&mut self, _buf: &VgaTextBuffer, _blink_on: bool) {
+            self.drawn.push(self.polls);
+        }
+        fn poll_events(&mut self, shared: &Arc<SharedState>, wait: Duration) -> bool {
+            self.waits.push(wait);
+            let Some(step) = self.steps.get_mut(self.polls) else { return false };
+            self.redraw = step(shared);
+            self.polls += 1;
+            true
+        }
+        fn take_redraw(&mut self) -> bool {
+            std::mem::take(&mut self.redraw)
+        }
+        fn frame_sleep(&self) {}
+    }
+
+    /// The full-screen loop draws a screen once, and again only when it
+    /// changed or the display asked (an idle screen took 19% of a CPU on a
+    /// real display when every pass drew it); it waits on the VIO window's
+    /// beat.
+    #[test]
+    fn the_full_screen_loop_draws_only_what_changed() {
+        let shared = make_shared();
+        // Every step runs well within a blink's half period.
+        let idle = || -> Step { Box::new(|_| false) };
+        let write = || -> Step { Box::new(|s: &SharedState| {
+            s.console_mgr.lock_or_recover().write_char_str_att(3, 4, b"X", 0x07, 437);
+            false
+        }) };
+        let mut r = StepRenderer {
+            steps: vec![idle(), idle(), idle(), write(), idle(), Box::new(|_| true), idle()],
+            polls: 0, drawn: Vec::new(), waits: Vec::new(), redraw: false,
+        };
+        let started = Instant::now();
+        run_text_loop(&mut r, shared);
+        assert!(started.elapsed() < Duration::from_millis(400), "steps within one blink phase");
+        // Drawn after the first poll, the write (step 4) and the redraw (step 6).
+        assert_eq!(r.drawn, vec![1, 4, 6]);
+        // Just started and active: the busy beat.
+        assert!(r.waits.iter().all(|w| *w <= crate::gui::vio_window::VIO_POLL), "{:?}", r.waits);
+    }
+
+    /// The fill scale is taken from the window's pixels: once the
+    /// whole-multiple presentation is set, SDL's render output is its
+    /// rectangle (1280 × 800 on a 1920 × 1080 display), which kept IBM Plex
+    /// Mono from ever being chosen full screen on a real display.
+    #[test]
+    fn the_full_screen_fill_comes_from_the_window_pixels() {
+        assert!(sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy"));
+        let sdl = sdl3::init().expect("SDL");
+        let video = sdl.video().expect("SDL video");
+        let window = video.window("fill", 1920, 1080).build().expect("window");
+        let mut canvas = window.into_canvas();
+        let (w, h) = text_screen_px(80, 25);
+        canvas.set_logical_size(w, h, TEXT_PRESENTATION).expect("logical size");
+        assert_eq!(canvas.output_size().expect("output size"), (1280, 800), "SDL's render output, the trap");
+        assert_eq!(display_pixels(&canvas), (1920, 1080));
+        assert_eq!(plex_cells(display_pixels(&canvas), (80, 25), None), Some((21, 43)));
+    }
+
+    /// Only the rows that differ are drawn again: written cells, the
+    /// cursor's old and new rows, its blink, blinking characters on a phase
+    /// change; everything after a change of the palette or size.
+    #[test]
+    fn only_the_rows_that_differ_are_drawn_again() {
+        let shared = make_shared();
+        let snap = || VgaTextBuffer::snapshot(&shared);
+        let mut old = snap();
+        old.cursor_visible = true;
+        old.cursor_row = 2;
+        assert_eq!(rows_to_draw(None, &old, true).len(), old.rows as usize, "nothing drawn yet");
+        let drawn = (old.clone(), true);
+        assert!(rows_to_draw(Some(&drawn), &old, true).is_empty(), "unchanged");
+        assert_eq!(rows_to_draw(Some(&drawn), &old, false), vec![2], "the cursor blinked");
+        let mut moved = old.clone();
+        moved.cursor_row = 7;
+        assert_eq!(rows_to_draw(Some(&drawn), &moved, true), vec![2, 7], "the cursor moved");
+        shared.console_mgr.lock_or_recover().write_char_str_att(5, 4, b"X", 0x07, 437);
+        let mut written = snap();
+        (written.cursor_visible, written.cursor_row) = (true, 2);
+        assert_eq!(rows_to_draw(Some(&drawn), &written, true), vec![5], "a written cell");
+        let mut blinking = old.clone();
+        blinking.blink_mode = true;
+        blinking.cells[10 * blinking.cols as usize].1 = 0x87;
+        let drawn_blinking = (blinking.clone(), true);
+        assert_eq!(rows_to_draw(Some(&drawn_blinking), &blinking, false), vec![2, 10], "blinking characters");
+        let mut repainted = old.clone();
+        repainted.palette[1] ^= 0xFF;
+        assert_eq!(rows_to_draw(Some(&drawn), &repainted, true).len(), old.rows as usize, "a new palette");
     }
 
     #[test]

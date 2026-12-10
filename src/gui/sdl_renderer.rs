@@ -1958,9 +1958,6 @@ impl SdlRenderer {
     /// session (Alt+Home). See [`new`](Self::new).
     pub fn open(sdl: &sdl3::Sdl, audio: &super::audio::AudioService,
                 parked: &mut super::vio_switch::Parked) -> Self {
-        /// SDL accepts a custom event type once per process; whether that
-        /// worked is remembered for every later renderer.
-        static WAKE_EVENT_REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
         let (dw, dh) = crate::loader::constants::desktop_size();
         let video      = sdl.video().expect("SDL video subsystem init failed");
         log::info!("PM window: SDL video driver {}", video.current_video_driver());
@@ -1990,10 +1987,7 @@ impl SdlRenderer {
         // Block in SDL's own wait only where the video driver can really
         // block on input; the headless drivers have no input to wait for and
         // SDL would poll internally instead.
-        let native_wait = real_display
-            && *WAKE_EVENT_REGISTERED.get_or_init(|| event.register_custom_event::<WakeEvent>()
-                .map_err(|e| log::warn!("[GUI] no SDL user event for wake-ups ({e})"))
-                .is_ok());
+        let native_wait = real_display && wake_event_registered(&event);
         let script = parked.take_script().inspect(|_| {
             log::info!("[GUI] GUI script active: host mouse and keyboard input is ignored");
         });
@@ -3510,6 +3504,16 @@ fn set_frame_rect(wm: &mut WindowManager, frame: u32, r: WinRect) {
 /// The user event the wake hook pushes: zero-sized, so pushing it
 /// allocates nothing.
 pub(crate) struct WakeEvent;
+
+/// Whether [`WakeEvent`] is registered with SDL. SDL accepts a custom event
+/// type once per process; whether that worked is remembered for every later
+/// renderer (the PM window's and the full-screen text window's).
+pub(crate) fn wake_event_registered(event: &sdl3::EventSubsystem) -> bool {
+    static REGISTERED: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *REGISTERED.get_or_init(|| event.register_custom_event::<WakeEvent>()
+        .map_err(|e| log::warn!("[GUI] no SDL user event for wake-ups ({e})"))
+        .is_ok())
+}
 
 /// Whether `event` is a [`WakeEvent`]. Warpine pushes no other user events.
 pub(crate) fn is_wake_event(event: &Event) -> bool {
