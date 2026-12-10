@@ -1,6 +1,6 @@
 # ADR-0178: VIO text in IBM Plex Mono at fractional display scales
 
-- **Status:** Accepted, implemented 2026-12-09 (the full-screen console's presentation not yet tried on a real display)
+- **Status:** Accepted, implemented 2026-12-09 (the full-screen console's presentation seen on a real display 2026-12-10, addendum)
 - **Date:** 2026-12-09
 - **Amends:** ADR-0159 (step 2b part 4: VIO windows at fractional scales), ADR-0014 (the full-screen text display)
 - **Sources:** IBM Plex Mono (SIL Open Font License 1.1), already embedded for PM text (`vendor/ibm-plex`, `src/gui/font.rs`); GNU Unifont's bitmaps (`text_renderer.rs`) as the fallback.

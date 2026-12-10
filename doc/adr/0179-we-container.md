@@ -1,0 +1,71 @@
+# ADR-0179: WE's container: the LX layout carried to 64-bit, as PE32+ carries PE
+
+- **Status:** Accepted (2026-12-10); not yet implemented (`doc/TODOs.md`, "WE")
+- **Date:** 2026-12-10
+- **Amends:** ADR-0109 (its open question on the container)
+- **Sources:**
+  - Microsoft's [*PE Format*](https://learn.microsoft.com/en-us/windows/win32/debug/pe-format) specification. It is used for the way PE was carried to 64-bit, as a precedent only; WE is not PE. The points used:
+    - PE32+ is told from PE32 by the optional header's magic (`0x10B` / `0x20B`);
+    - it "allow[s] for a 64-bit address space while limiting the image size to 2 gigabytes";
+    - `ImageBase` and the stack and heap sizes are 8 bytes wide, and `BaseOfData` is dropped;
+    - base relocations add `IMAGE_REL_BASED_DIR64` (10), which applies the difference to a 64-bit field;
+    - import lookup entries are 64-bit with the ordinal flag in bit 63;
+    - the MS-DOS stub prints a message on systems that cannot run the image, while the loader reads the header at the offset stored at `0x3C`.
+  - IBM's LX format as Warpine reads it already (`src/lx.rs`, `src/lx/exepack.rs`; ADR-0176's sources) and `lx-link`'s output (ADR-0095).
+  - The *System V AMD64 psABI* (ADR-0109): the relocations `R_X86_64_64`, `R_X86_64_32`, `R_X86_64_32S`, `R_X86_64_PC32` and `R_X86_64_PLT32`, and `.eh_frame`.
+
+## Context
+
+WE (Warpine Executable) is Warpine's own 64-bit platform with an OS/2-style API (ADR-0109); it is never called a 64-bit OS/2. Its programs need a container. The candidates were:
+
+- **ELF64 with a Warpine note:** stock linkers produce it, but Warpine would need its own import mechanism inside ELF anyway (OS/2 modules are imported by ordinal).
+- **WE's own format:** as `doc/TODOs.md` planned.
+
+Microsoft faced the same question for 64-bit Windows and answered with PE32+: the same container, told apart by one magic number, with only the fields that must hold a 64-bit value widened. Everything else carried over: the loader, the linker, imports, resources and the tools around them. Warpine has the same assets for LX:
+- a loader with fixups (fuzzed);
+- exepack, resources and imports by ordinal and by name;
+- `lx-link`, which already turns ELF objects from GCC, clang and Rust into LX files.
+
+The user chose that route, and chose to keep the name WE. "LX64" was considered and declined: LX is IBM's OS/2 format, and the name would read as OS/2's 64-bit format.
+
+## Decision
+
+1. **The LX layout, a new signature.**
+   - A WE file is an LX file in layout: its header, object table, object page table, resource, entry, module-name, import and fixup tables are read as LX's (`src/lx.rs`, one parser for both).
+   - The signature at the offset stored at `0x3C` is `WE` instead of `LX`, so no OS/2 loader mistakes a WE file for an LX one.
+   - The MZ stub's message says the program requires Warpine.
+2. **The 32-bit fields stay 32-bit, as PE32+'s RVAs do.**
+   - Offsets within objects, object sizes, the entry point (object and offset) and the table offsets keep their widths.
+   - So an image is under 4 GB, and with WE's memory below 4 GB (ADR-0180) the objects' base addresses fit their 32-bit fields too.
+3. **A WE extension header,** right after the LX header (its offset in the LX header's reserved space, its size in its first field). It carries:
+   - the extension's version;
+   - the CPU baseline, a psABI microarchitecture level (`x86-64-v1`–`v4`); the loader refuses a program the CPU cannot run (ADR-0109 point 5);
+   - a 64-bit preferred image base, and 64-bit stack reserve and commit sizes (PE32+ widened them for later 64-bit spaces; WE does too, though ADR-0180 loads below 4 GB first);
+   - the number of the object holding the unwind tables (`.eh_frame`), or 0.
+4. **Fixups.**
+   - LX's fixup records stay as they are, with one source type added: **a 64-bit offset** (PE32+'s `DIR64`), to an internal target or to an import. It is what `R_X86_64_64` and pointer tables need.
+   - RIP-relative references (`R_X86_64_PC32`, `R_X86_64_PLT32`) are LX's 32-bit self-relative fixups, additive where the addend asks, as `lx-link` writes `R_386_PC32` today.
+   - `R_X86_64_32` / `32S` are LX's 32-bit offsets, valid because images load below 4 GB.
+   - Position-independent code stays refused, as for 32-bit (`-fno-pic -mcmodel=small`).
+5. **Imports** stay by module and ordinal or by name. An import fixup to a 64-bit field holds the API thunk's address in 8 bytes; calls reach the thunks RIP-relative, as the thunks lie below 4 GB.
+6. **Unwind tables:** `lx-link` puts `.eh_frame` in an object of its own, marked readable only, and names it in the extension header. It is PE32+'s `.pdata` / `.xdata` counterpart; WE's exception handling builds on it (ADR-0109 addendum).
+7. **Unchanged from LX:** resources, exepack (ADR-0176), module names, entry tables for DLL exports, the debug companion (`.dbg`).
+
+## Consequences
+
+- One parser and one linker serve LX and WE: `lx-link --we` adds x86-64 relocations and writes the signature and the extension; the loader's fixup code gains one source type.
+- A WE file is refused by OS/2 and by Warpine's LX path alike, and recognised at once.
+- An image is limited to 4 GB (PE32+'s is 2 GB); programs needing more data allocate it.
+- Stock toolchains build WE objects; only the final link is `lx-link`'s, as for 32-bit programs.
+
+**Warpine's own (unverified):**
+- the signature `WE`;
+- the extension header's place, version and fields;
+- the 64-bit source type's number (the next free one after LX's 32-bit self-relative, chosen when implemented);
+- `.eh_frame` in an object of its own;
+- the 4 GB image limit.
+
+**Tests (when implemented):**
+- the WE header and extension parsed and refused when malformed (a fuzz target beside `lx_fixup`);
+- `lx-link --we`'s relocations;
+- `we_hello` built by GCC, clang and Rust.

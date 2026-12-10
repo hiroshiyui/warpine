@@ -269,6 +269,26 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] REXXUTIL's `SysSaveObject` (with `WinSaveObject`) and `SysSetIcon`, `SysWaitNamedPipe`, `SysGetMessage`, `SysGetKey` under RexxStart.
   - [ ] `TRACE ?`; a separate error output.
 
+## WE (Warpine Executable), a 64-bit platform with an OS/2-style API
+
+A platform for new native programs (Warpine's own apps first), never called a 64-bit OS/2: the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), long mode at ring 3 with memory below 4 GB first (ADR-0180), the System V AMD64 psABI with LP64 (ADR-0109 and its addendum).
+
+- [ ] **First milestone: `we_hello`** (`DosWrite`, `DosExit`) built by GCC, clang and Rust, with integration tests.
+  - [ ] Format: `ExeFormat::WE` (`format_of`'s `WE` signature), one parser for LX and WE (`src/lx.rs`), the extension header, the 64-bit fixup source type; the signature checks in `process.rs` and `pm_startapp.rs`; a fuzz target.
+  - [ ] `lx-link --we`: x86-64 ELF objects, `R_X86_64_64` / `32` / `32S` / `PC32` / `PLT32`, the WE header and extension, `.eh_frame` in an object of its own.
+  - [ ] Long mode: `setup_vcpu_segments_64bit`, the fourth paging level over the PAE tables, 64-bit descriptors, IDT stubs and TSS, r8–r15 and CPUID's long-mode bit, 64-bit fault frames in `ring.rs`.
+  - [ ] Calls: System V arguments into the registry's argument array, pointers told from the SDK headers (through `gen_api`) and refused above 4 GB, the return through RAX.
+  - [ ] The 64-bit TIB and PIB (ADR-0180 point 5), `DosGetInfoBlocks`.
+  - [ ] SDK: OS/2 types from `<stdint.h>` under `__x86_64__` with the `_PTR` types, a WE `crt0`, `$(OS2_WE_*)` in `sdk/os2.mk`; `targets/x86_64-warpine-we.json` and width-agnostic guest crates; `samples/we_hello`.
+- [ ] **Then**
+  - [ ] LX and WE side by side: `DosExecPgm` and `WinStartApp` starting WE programs and back.
+  - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
+  - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` with an OS/2-style handler API (ADR-0109 addendum).
+  - [ ] GDB's x86-64 description in the stub.
+  - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
+  - [ ] SOM's 64-bit binary interface.
+- [ ] **IPv6** (own design, an ADR first): OS/2 TCP/IP 4.0 is IPv4-only, so 32-bit programs keep `AF_INET` alone (`check_socket_kind` refuses `AF_INET6`). WE's sockets could add RFC 3493's interface — `AF_INET6`, `sockaddr_in6`, `getaddrinfo` / `getnameinfo`, `inet_pton` / `inet_ntop` — on the host's own IPv6 sockets, with rxSock and `PING.EXE` / `HOST.EXE` following; IPv6-only hosts are unreachable until then.
+
 ## Development toolchain
 
 Open Watcom stays the ABI baseline; a modern toolchain enters only through stable formats (i386 ELF in, LX out, `lx-link` the bridge).
@@ -306,16 +326,3 @@ Each waits on a permissive public source; where none turns up and the original c
 ## Long-term: Warpine as a Wayland compositor
 
 - [ ] **Linux applications in a Warpine session** (after level 2 of the login session): the desktop server as a Wayland compositor (Smithay), Linux windows as surfaces in Warpine's own compositor (ADR-0011) beside OS/2 programs; its own seccomp role and Landlock policy for the larger surface; needs an ADR.
-
-## Long-term: WE (Warpine Executable), a 64-bit platform with an OS/2-style API
-
-- [ ] **Format**: a WE spec (`entry_rip: u64`, 64-bit objects, fixups, imports, exports) behind an MZ stub that says "requires Warpine" (an ADR); `src/we/`, `detect_format()` → `load_we()` / `run_we()`. WE is Warpine's own format, never called a 64-bit OS/2.
-- [ ] **Long mode**: `EFER.LME`, 4-level paging, a 64-bit GDT with FS / GS for TIB / PIB, System V AMD64 thunks.
-- [ ] **ABI** (ADR-0109, proposed)
-  - [ ] System V AMD64 psABI and Itanium C++ ABI, LP64 (`ULONG` 32-bit, handles and `MPARAM` 64-bit, a layout table per structure and message), a psABI CPU level in the header.
-  - [ ] To decide: OS/2 handlers against `.eh_frame`, the red zone, ELF-specific parts, SOM's 64-bit interface.
-- [ ] **APIs and tools**
-  - [ ] `DOSCALLS64`, `PMWIN64`, `UCONV64` on UTF-8.
-  - [ ] A `warpine-we` crate, `x86_64-warpine-we`, `we_hello` in Rust and C.
-  - [ ] LX and WE side by side, `DosExecPgm` starting WE.
-- [ ] **IPv6** (own design, an ADR first): OS/2 TCP/IP 4.0 is IPv4-only, so 32-bit programs keep `AF_INET` alone (`check_socket_kind` refuses `AF_INET6`). WE's sockets could add RFC 3493's interface — `AF_INET6`, `sockaddr_in6`, `getaddrinfo` / `getnameinfo`, `inet_pton` / `inet_ntop` — on the host's own IPv6 sockets, with rxSock and `PING.EXE` / `HOST.EXE` following; IPv6-only hosts are unreachable until then.

@@ -1,0 +1,80 @@
+# ADR-0180: WE's execution and memory: long mode at ring 3, memory below 4 GB first, System V calls into Warpine
+
+- **Status:** Accepted (2026-12-10); not yet implemented (`doc/TODOs.md`, "WE")
+- **Date:** 2026-12-10
+- **Amends:** ADR-0109 (where WE's programs run, the red zone), ADR-0113 (rings: a 64-bit variant), ADR-0131 (paging: a fourth level)
+- **Sources:**
+  - Intel's and AMD's architecture manuals (*Intel 64 and IA-32 Architectures Software Developer's Manual*, Vol. 3A: long mode, 4-level paging, 64-bit descriptors, the 64-bit TSS, IDT gates).
+  - The *System V AMD64 psABI* (ADR-0109): argument registers, the return register, the red zone, the rule that a 32-bit argument's register has undefined upper bits.
+  - Microsoft's [*Interprocess Communication*](https://learn.microsoft.com/en-us/windows/win32/winprog64/interprocess-communication) (64-bit Windows): "When sharing a handle between 32-bit and 64-bit applications, only the lower 32 bits are significant" (window handles among its examples). This is a precedent for WE's handles; Warpine's design is its own.
+  - Microsoft's [*x64 calling convention*](https://learn.microsoft.com/en-us/cpp/build/x64-calling-convention): x64 has one default calling convention in place of x86's several, a precedent for WE's single convention.
+
+## Context
+
+WE programs are 64-bit (ADR-0109, ADR-0179). Warpine runs every guest under KVM at ring 3 with its own page tables (ADR-0113, ADR-0131), and that isolation is not negotiable for WE. The host side assumes 32-bit guests throughout:
+
+- guest addresses are `u32` in `guest_mem` and its 3439 call sites;
+- the API arguments come from the stack;
+- structure layouts are fixed offsets.
+
+A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
+
+## Decision
+
+1. **Long mode at ring 3.**
+   - **The vCPU:** EFER.LME (and NXE, as 32-bit's ADR-0131), CR4.PAE, CR0.PG and WP, set by a 64-bit counterpart of `setup_vcpu_segments_32bit`.
+   - **Descriptors:** 64-bit code and data descriptors at DPL 3 beside the 32-bit ones; a 64-bit TSS (RSP0 for the ring-0 stack, as ADR-0113's TSS gives ESP0).
+   - **The IDT:** 16-byte gates and 64-bit stubs.
+   - **Registers:** the vCPU's register set gains r8–r15, and CPUID reports long mode.
+   - **The red zone (128 bytes below RSP):** safe without any change to the psABI. A trap or interrupt at ring 3 switches to the ring-0 stack, so ADR-0109's question is settled.
+2. **Paging: a fourth level above today's.**
+   - Each thread gets a PML4 whose first entry points to a page directory pointer table. Its first four entries are the thread's present PAE ones, with the user, write and NX bits long mode requires; the rest is not present.
+   - The identity map, the thread-local page, supervisor-only system areas and no-execute data stay exactly as ADR-0088 / 0114 / 0131 make them.
+3. **Memory below 4 GB first.**
+   - A WE process's memory lies in the same 256 MB guest window as a 32-bit one (`GUEST_MEM_SIZE`), so host code keeps its `u32` guest addresses.
+   - A pointer argument or field whose upper 32 bits are not zero is refused with `ERROR_INVALID_PARAMETER`, never truncated.
+   - A 64-bit space beyond 4 GB is a later decision of its own.
+4. **Calls into Warpine: the same thunks, System V arguments.**
+   - A WE program calls the INT 3 thunks at `MAGIC_API_BASE` + ordinal like a 32-bit one; the process's kind decides how arguments are read.
+   - The arguments are in RDI, RSI, RDX, RCX, R8 and R9, then on the stack above the 8-byte return address; the result is in RAX.
+   - The return pops the 8-byte return address. The callee-saved registers are the guest's; Warpine does not touch them.
+   - **One convention for every module:** VIO, KBD, MOU and MSG lose their Pascal order in WE.
+   - **Argument widths:** under the psABI a 32-bit argument's register has undefined upper bits, so each WE entry point knows which of its arguments are pointers: those are checked whole (point 3), the others truncated to 32 bits. This comes from the SDK headers through `gen_api`, as the 16-bit calls' argument sizes do (`ne_api_arg_bytes`).
+   - The registry's handlers see the same argument array as for 32-bit callers, so each 32-bit API serves WE without change wherever its structures do not differ.
+5. **Thread and process information.**
+   - The TIB is reached by the FS base, as in 32-bit.
+   - The structures are laid out by the psABI's rules from their OS/2 members: pointers 8 bytes, `ULONG` 4, natural alignment. That gives:
+
+     | Structure | Members (byte offset) | Size |
+     |---|---|---|
+     | TIB | `pexchain` 0x00, `pstack` 0x08, `pstacklimit` 0x10, `ptib2` 0x18, `version` 0x20, `ordinal` 0x24 | 0x28 |
+     | TIB2 | unchanged | 16 |
+     | PIB | `pid` 0x00, `ppid` 0x04, `hmte` 0x08, `pchcmd` 0x10, `pchenv` 0x18, `status` 0x20, `type` 0x24 | 0x28 |
+
+   - Each structure WE shares gets such a table, written through named offsets. `tests/sdk_layout` checks the SDK's against them.
+6. **Handles keep 32 significant bits,** as 64-bit Windows keeps its handles for 32-bit programs. `HWND`, `HFILE`, `HMQ` and the rest hold the same values in LX, NE and WE processes, so they send to each other's windows and share files.
+7. **Processes side by side.** LX, NE and WE processes run in one session, as 64-bit Windows runs 32-bit programs beside 64-bit ones; `DosExecPgm` and `WinStartApp` start any of them, each in its own host process (ADR-0020).
+
+## Consequences
+
+- `guest_mem` and most host code are unchanged for WE. The changes are:
+  - the vCPU setup, the paging builder, the descriptors and the IDT stubs;
+  - the argument reading, at one place for the registry;
+  - the 64-bit structure layouts.
+- PM, VIO and KBD read the stack directly at 842 places. They must read through the argument array before they serve WE (a later step).
+- WE's memory is the 32-bit one's size until the beyond-4 GB step: a WE program gains 64-bit integers and registers, not more memory, at first.
+- Debugging a WE program needs the GDB stub's x86-64 description (later).
+
+**Warpine's own (unverified):**
+- the same thunks for WE;
+- pointer arguments told from the SDK headers;
+- the refusal of pointers above 4 GB;
+- the 64-bit TIB and PIB layouts;
+- handles of 32 significant bits;
+- the paging's fourth level built over the PAE tables.
+
+**Tests (when implemented):**
+- the PML4 tables: only Warpine's pages present, supervisor-only and no-execute as in 32-bit;
+- register arguments read and truncated by kind, pointers above 4 GB refused;
+- a 64-bit fault frame ending the process as a 32-bit trap does;
+- `we_hello` started from an LX program by `DosExecPgm` and back.

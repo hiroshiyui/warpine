@@ -2,18 +2,20 @@
 //
 //! Guest paging for thread-local memory (ADR-0088).
 //!
-//! 32-bit guest threads run with 32-bit paging (`CR0.PG`, `CR4.PSE`):
+//! 32-bit guest threads run with PAE paging (`CR0.PG`, `CR4.PAE`, with
+//! no-execute pages, ADR-0131):
 //! - each thread has its own block of four pages: a page directory, its
 //!   TLM table, its thread-local page and its ring-0 page (its TSS and
-//!   ring-0 stack, ADR-0113);
-//! - the directory maps the whole 4 GB linear space one-to-one with 4 MB
-//!   pages, except the 4 MB holding `TLM_PAGE` (in the system area,
-//!   ADR-0094), which go through the TLM table, and the program area and
-//!   the allocator's region, which go through the process tables every
-//!   thread shares (ADR-0114); the 4 MB after the TLM table's, and the
-//!   4 MB before it, are paging arena, each a supervisor-only large page
-//!   (ADR-0115);
-//! - the TLM table maps its 4 MB one-to-one too, except `TLM_PAGE`, which
+//!   ring-0 stack, ADR-0113), and its own PDPT (`pdpt_of_block`): its
+//!   directory for the first gigabyte, the process's three for the rest;
+//! - the directories map the linear space one-to-one with 2 MB pages,
+//!   except the 2 MB holding `TLM_PAGE` (in the system area, ADR-0094),
+//!   which go through the TLM table, and the program area, the
+//!   allocator's region and the shared arena, which go through the process
+//!   tables every thread shares (ADR-0114); the process tables' pages, the
+//!   paging arena, the extra and high blocks and the PDPT area are
+//!   supervisor-only large pages (ADR-0115, ADR-0131 addendum);
+//! - the TLM table maps its 2 MB one-to-one too, except `TLM_PAGE`, which
 //!   leads to the thread's own page, and the FS and ring-0 windows, which
 //!   lead to its TIB's page and its ring-0 page;
 //! - the process tables map their pages one-to-one, but for the low 64 KB,
@@ -30,7 +32,7 @@
 //! Protection (ADR-0113): every guest thread runs at ring 3. Every block
 //! lies in the paging arena, whose pages, the GDT, IDT and stubs, and the
 //! ring-0 window are supervisor-only in every thread's tables, and the API
-//! thunks' 4 MB are read-only (`CR0.WP` holds Warpine's ring-0 stubs to
+//! thunks' 2 MB are read-only (`CR0.WP` holds Warpine's ring-0 stubs to
 //! that too). A guest therefore cannot reach its tables, its TSS or
 //! Warpine's descriptor tables, and `mov cr3` / `mov cr0` fault as
 //! privileged instructions (`ring.rs`). Warpine itself does not write
