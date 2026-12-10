@@ -26,7 +26,7 @@ use tracing::debug;
 
 use super::constants::{NLS_BASE, MSG_BASE, MDM_BASE, UCONV_BASE, SO32DLL_BASE, TCP32DLL_BASE,
                        PMSHAPI_BASE, HELPMGR_BASE, PMSPL_BASE, PMCTLS_BASE, WARPINE_BASE, PMDRAG_BASE, SOM_BASE,
-                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE,
+                       REXX_BASE, REXXAPI_BASE, PMWP_BASE, TCPIP64_BASE, TCPIP32_BASE,
                        module_base};
 use super::pmspl::SplEnum;
 use super::rexxapi::{Kind, RexxSignal};
@@ -67,10 +67,9 @@ fn longlong(lo: u32, hi: u32) -> i64 {
 /// (e.g., PMWIN/PMGPI/KBDCALLS/VIOCALLS — handled by sub-dispatchers).
 #[inline]
 pub fn find(ordinal: u32) -> Option<&'static ApiEntry> {
-    REGISTRY
-        .binary_search_by_key(&ordinal, |e| e.ordinal)
-        .ok()
-        .map(|i| &REGISTRY[i])
+    let exact = |o: u32| REGISTRY.binary_search_by_key(&o, |e| e.ordinal).ok().map(|i| &REGISTRY[i]);
+    // TCPIP32's ordinals that SO32DLL / TCP32DLL's entries serve (ADR-0182).
+    exact(ordinal).or_else(|| super::tcpip32::forwarded(ordinal).and_then(exact))
 }
 
 /// Look up an entry by module name and function name (linear search).
@@ -80,6 +79,9 @@ pub fn find(ordinal: u32) -> Option<&'static ApiEntry> {
 /// takes), `None` if not found.
 pub fn find_by_module_and_name(module: &str, name: &str) -> Option<u32> {
     let base = module_base(module)?;
+    if module == "TCPIP32" {
+        return super::tcpip32::ordinal_by_name(name);
+    }
     let found = |same: &dyn Fn(&str) -> bool| REGISTRY.iter()
         .find(|e| e.module == module && same(e.name))
         .map(|e| e.ordinal - base);
@@ -1593,6 +1595,14 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |l,_v,_i,a| ApiResult::Normal(l.tcpip64_call(27, a)) },
     ApiEntry { ordinal: TCPIP64_BASE + 28, module: "TCPIP64", name: "tcpip64_sock_errno", argc: 0,
                handler: |l,_v,_i,a| ApiResult::Normal(l.tcpip64_call(28, a)) },
+    // ── TCPIP32 — TCP/IP 4.21's own calls (ADR-0182, tcpip32.rs); the rest
+    // of its ordinals are served by SO32DLL / TCP32DLL's entries (`find`).
+    ApiEntry { ordinal: TCPIP32_BASE + 35, module: "TCPIP32", name: "tcpip32_set_errno", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.tcpip32_set_errno(a[0])) },
+    ApiEntry { ordinal: TCPIP32_BASE + 201, module: "TCPIP32", name: "tcpip32_TCPFDIsSet", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.tcpip32_fd_isset(a[0],a[1])) },
+    ApiEntry { ordinal: TCPIP32_BASE + 246, module: "TCPIP32", name: "tcpip32_inet_aton", argc: 2,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_inet_aton(a[0],a[1])) },
 ];
 
 // ── Compatibility report ──────────────────────────────────────────────────────

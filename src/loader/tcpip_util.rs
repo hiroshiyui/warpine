@@ -194,6 +194,19 @@ impl super::Loader {
         addr.map_or(INADDR_NONE, u32::to_be)
     }
 
+    /// inet_aton (TCPIP32 246, ADR-0182): the address of a dotted string
+    /// (`inet_addr`'s forms) into `*addr` in network order; 1, or 0 for a
+    /// string that is not one (`255.255.255.255` too, which `inet_addr`
+    /// cannot tell from `INADDR_NONE`). A NULL `addr` only checks it, as
+    /// BSD's does.
+    pub fn net_inet_aton(&self, p: u32, addr: u32) -> u32 {
+        let Some(a) = self.net_string(p).and_then(|s| parse_inet_addr(&s)) else { return 0 };
+        if addr != 0 && self.guest_write::<u32>(addr, a.to_be()).is_none() {
+            return 0;
+        }
+        1
+    }
+
     /// inet_network: the host-order network number of a dotted string, or
     /// `INADDR_NONE`.
     pub fn net_inet_network(&self, p: u32) -> u32 {

@@ -57,7 +57,7 @@ pub const STACK_MODULES: &[&str] = &["PMWIN", "PMGPI", "VIOCALLS", "KBDCALLS", "
 /// TCP/IP's modules (ADR-0181): SO32DLL and TCP32DLL hand back 32-bit
 /// records (`hostent`, `addrinfo` …), so WE programs use TCPIP64, whose
 /// calls `tcpip64.rs` reads itself (its own pointer masks and results).
-pub const SOCKET_MODULES: &[&str] = &["SO32DLL", "TCP32DLL", "TCPIP64"];
+pub const SOCKET_MODULES: &[&str] = &["SO32DLL", "TCP32DLL", "TCPIP64", "TCPIP32"];
 
 /// What a C type is, as far as a WE caller is concerned.
 #[derive(Debug, Clone, PartialEq, Eq)]

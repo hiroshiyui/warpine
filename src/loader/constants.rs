@@ -78,7 +78,10 @@ pub const PMWP_BASE: u32     = REXXAPI_BASE + 1024; // 28672
 /// TCPIP64, WE programs' socket module (ADR-0181, `tcpip64.rs`): the
 /// POSIX / RFC 3493 interface, Warpine's own ordinals.
 pub const TCPIP64_BASE: u32  = PMWP_BASE + 1024; // 29696
-pub const STUB_AREA_SIZE: u32 = TCPIP64_BASE + 1024; // 30720
+/// TCPIP32, TCP/IP 4.21's socket module (ADR-0182, `tcpip32.rs`): Open
+/// Watcom's `tcpip32.lib` imports, served by SO32DLL / TCP32DLL's handlers.
+pub const TCPIP32_BASE: u32  = TCPIP64_BASE + 1024; // 30720
+pub const STUB_AREA_SIZE: u32 = TCPIP32_BASE + 1024; // 31744
 /// QUECALLS ordinals follow DOSCALLS' 1024.
 pub const QUECALLS_BASE: u32 = 1024;
 /// QUECALLS's 16-bit entry points (in the 16-bit thunk tile's DOSCALLS
@@ -125,6 +128,7 @@ pub fn module_base(module: &str) -> Option<u32> {
         "REXXAPI"  => REXXAPI_BASE,
         "PMWP"     => PMWP_BASE,
         "TCPIP64"  => TCPIP64_BASE,
+        "TCPIP32"  => TCPIP32_BASE,
         _ => return None,
     })
 }
@@ -143,7 +147,8 @@ const _: () = assert!(SOM_BASE + SOM_ORDINALS <= REXX_BASE);
 const _: () = assert!(REXX_BASE + 1024 <= REXXAPI_BASE);
 const _: () = assert!(REXXAPI_BASE + 1024 <= PMWP_BASE);
 const _: () = assert!(PMWP_BASE + 1024 <= TCPIP64_BASE);
-const _: () = assert!(TCPIP64_BASE + 1024 <= STUB_AREA_SIZE);
+const _: () = assert!(TCPIP64_BASE + 1024 <= TCPIP32_BASE);
+const _: () = assert!(TCPIP32_BASE + 1024 <= STUB_AREA_SIZE);
 // The INT 3 stub area must not reach the dynamic allocation pool.
 const _: () = assert!(MAGIC_API_BASE + STUB_AREA_SIZE as u64 <= DYNAMIC_ALLOC_BASE as u64);
 // The NE loader addresses stubs with 16-bit offsets.

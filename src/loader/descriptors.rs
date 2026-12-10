@@ -41,7 +41,7 @@ pub(crate) fn pm_ordinal_is_dispatched(module: &str, ordinal: u32) -> Option<boo
 
 /// Ordinals of the built-in modules: each has 1024 thunks from its base
 /// (SOM `SOM_ORDINALS`), ordinal 0 unused; DOSCALLS' last thunk is the exit
-/// trap (`EXIT_TRAP_ADDR`) and the stub area's last (TCPIP64's) the trap of
+/// trap (`EXIT_TRAP_ADDR`) and the stub area's last (TCPIP32's) the trap of
 /// an unknown module's import, so neither is an ordinal. An import at or past the limit names no
 /// API of its module.
 pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
@@ -51,7 +51,7 @@ pub(crate) fn builtin_ordinal_limit(module: &str) -> u32 {
     match module {
         "SOM" => SOM_ORDINALS,
         "DOSCALLS" => DOSCALLS_LAST,
-        "TCPIP64" => STUB_AREA_SIZE - 1 - TCPIP64_BASE,
+        "TCPIP32" => STUB_AREA_SIZE - 1 - TCPIP32_BASE,
         _ => MODULE_ORDINALS,
     }
 }
@@ -405,7 +405,8 @@ mod tests {
         assert_eq!(l.resolve_import("DOSCALLS", 1024 + 1), 0, "QUECALLS' range");
         assert_eq!(l.resolve_import("PMWIN", 1024 + 356), 0, "PMGPI's range");
         assert_eq!(l.resolve_import("PMWIN", 0), 0);
-        assert_eq!(l.resolve_import("TCPIP64", 1023), 0, "the unknown-import trap");
+        assert_eq!(l.resolve_import("TCPIP32", 1023), 0, "the unknown-import trap");
+        assert_eq!(l.resolve_import("TCPIP64", 1023), MAGIC_API_BASE + (TCPIP64_BASE + 1023) as u64, "TCPIP64 has all 1024 now");
         assert_eq!(l.resolve_import("PMWP", 1023), MAGIC_API_BASE + (PMWP_BASE + 1023) as u64, "PMWP has all 1024 now");
         assert_eq!(l.resolve_import("SOM", 4000), MAGIC_API_BASE + (SOM_BASE + 4000) as u64);
         assert_eq!(l.resolve_import("SOM", SOM_ORDINALS), 0);

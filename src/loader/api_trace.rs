@@ -859,8 +859,94 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             _ => "?",
         },
 
+        // ── TCPIP32 (TCP/IP 4.21's module; tcpip32.rs, ADR-0182) ─────────
+        o if (TCPIP32_BASE..STUB_AREA_SIZE).contains(&o) => match o - TCPIP32_BASE {
+            1 => "tcpip32_accept",
+            2 => "tcpip32_bind",
+            3 => "tcpip32_connect",
+            4 => "tcpip32_gethostid",
+            5 => "tcpip32_getpeername",
+            6 => "tcpip32_getsockname",
+            7 => "tcpip32_getsockopt",
+            8 => "tcpip32_ioctl",
+            9 => "tcpip32_listen",
+            10 => "tcpip32_recv",
+            11 => "tcpip32_recvfrom",
+            12 => "tcpip32_os2_select",
+            13 => "tcpip32_send",
+            14 => "tcpip32_sendto",
+            15 => "tcpip32_setsockopt",
+            16 => "tcpip32_socket",
+            17 => "tcpip32_soclose",
+            18 => "tcpip32_so_cancel",
+            20 => "tcpip32_sock_errno",
+            21 => "tcpip32_recvmsg",
+            22 => "tcpip32_sendmsg",
+            23 => "tcpip32_readv",
+            24 => "tcpip32_writev",
+            25 => "tcpip32_shutdown",
+            26 => "tcpip32_sock_init",
+            27 => "tcpip32_addsockettolist",
+            28 => "tcpip32_removesocketfromlist",
+            30 => "tcpip32_psock_errno",
+            32 => "tcpip32_select",
+            35 => "tcpip32_set_errno",
+            103 => "tcpip32_lswap",
+            104 => "tcpip32_bswap",
+            105 => "tcpip32_inet_addr",
+            106 => "tcpip32_inet_lnaof",
+            107 => "tcpip32_inet_netof",
+            108 => "tcpip32_inet_makeaddr",
+            109 => "tcpip32_inet_network",
+            110 => "tcpip32_inet_ntoa",
+            111 => "tcpip32_gethostbyname",
+            112 => "tcpip32_gethostbyaddr",
+            113 => "tcpip32_getnetbyname",
+            114 => "tcpip32_getnetbyaddr",
+            115 => "tcpip32_setnetent",
+            116 => "tcpip32_endnetent",
+            117 => "tcpip32_getnetent",
+            118 => "tcpip32_setprotoent",
+            119 => "tcpip32_endprotoent",
+            120 => "tcpip32_getprotoent",
+            121 => "tcpip32_getprotobyname",
+            122 => "tcpip32_getprotobynumber",
+            123 => "tcpip32_getservbyport",
+            124 => "tcpip32_getservbyname",
+            125 => "tcpip32_setservent",
+            126 => "tcpip32_endservent",
+            127 => "tcpip32_getservent",
+            128 => "tcpip32_sethostent",
+            129 => "tcpip32_endhostent",
+            130 => "tcpip32_gethostent",
+            131 => "tcpip32_dn_expand",
+            132 => "tcpip32_dn_comp",
+            133 => "tcpip32_dn_skipname",
+            135 => "tcpip32_getshort",
+            136 => "tcpip32_getlong",
+            137 => "tcpip32_putshort",
+            138 => "tcpip32_putlong",
+            139 => "tcpip32_res_init",
+            140 => "tcpip32_res_mkquery",
+            141 => "tcpip32_res_send",
+            144 => "tcpip32_gethostname",
+            151 => "tcpip32_tcp_h_errno1",
+            152 => "tcpip32_res_search",
+            153 => "tcpip32_res_query",
+            154 => "tcpip32_res_querydomain",
+            201 => "tcpip32_TCPFDIsSet",
+            203 => "tcpip32_htonl",
+            204 => "tcpip32_ntohl",
+            205 => "tcpip32_htons",
+            206 => "tcpip32_ntohs",
+            246 => "tcpip32_inet_aton",
+            250 => "tcpip32_inet_pton",
+            251 => "tcpip32_inet_ntop",
+            _ => "?",
+        },
+
         // ── TCPIP64 (WE programs' sockets; tcpip64.rs) ───────────────────
-        o if (TCPIP64_BASE..STUB_AREA_SIZE).contains(&o) => match o - TCPIP64_BASE {
+        o if (TCPIP64_BASE..TCPIP32_BASE).contains(&o) => match o - TCPIP64_BASE {
             1 => "tcpip64_socket",
             2 => "tcpip64_bind",
             3 => "tcpip64_connect",
@@ -924,7 +1010,8 @@ pub fn module_for_ordinal(ordinal: u32) -> &'static str {
     else if ordinal < REXXAPI_BASE { "REXX" }      // 26624–27647
     else if ordinal < PMWP_BASE    { "REXXAPI" }   // 27648–28671
     else if ordinal < TCPIP64_BASE { "PMWP" }      // 28672–29695
-    else if ordinal < STUB_AREA_SIZE { "TCPIP64" } // 29696–30719
+    else if ordinal < TCPIP32_BASE { "TCPIP64" }   // 29696–30719
+    else if ordinal < STUB_AREA_SIZE { "TCPIP32" } // 30720–31743
     else                            { "?" }
 }
 
@@ -1629,7 +1716,8 @@ mod tests {
         assert_eq!(module_for_ordinal(REXX_BASE),          "REXX");
         assert_eq!(module_for_ordinal(PMWP_BASE - 1),      "REXXAPI");
         assert_eq!(module_for_ordinal(TCPIP64_BASE - 1), "PMWP");
-        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "TCPIP64");
+        assert_eq!(module_for_ordinal(TCPIP32_BASE - 1), "TCPIP64");
+        assert_eq!(module_for_ordinal(STUB_AREA_SIZE - 1), "TCPIP32");
         assert_eq!(module_for_ordinal(STUB_AREA_SIZE),     "?");
     }
 

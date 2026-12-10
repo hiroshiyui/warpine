@@ -88,7 +88,7 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Compatibility chart** (ADR-0033)
   - [ ] Date the `unknown` exports (22 of os2386.lib, 7 elsewhere).
   - [ ] Check the Warp 3 data and dates (SOM 2.0, the VIO / MOU threshold, `VioGlobalReg`).
-  - [ ] Chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI, TCPIP32.
+  - [ ] Chart Open32 (PMWINX), OpenGL, DIVE, MMIO, MCIAPI, LIBUNI (TCPIP32 is served, ADR-0182, and counted through SO32DLL / TCP32DLL).
 
 ## Presentation Manager
 
@@ -237,7 +237,7 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
   - [ ] `rexec` (TCP32DLL 45): a remote command with the user's password sent in the clear; needs a security decision first.
   - [ ] SOCKS: `Raccept`, `Rbind`, `Rconnect`, `Rlisten`, `Rgetsockname`, `Rgethostbyname`.
   - [ ] `bsdselect` (SO32DLL 32, ADR-0173): a BSD bit mask of `nfds` bits (libc's `sys/select.h`; at most `BSDMAXSOCKETS`, 2048, Open Watcom's `types.h`), which cannot hold Warpine's socket numbers from `0xA000`; it needs sockets numbered from a small number (as OS/2's are) first, an ADR (ADR-0041 chose `0xA000`).
-  - [ ] TCPIP32.DLL (TCP/IP 4.21, BSD 4.4): Open Watcom's `tcpip32.lib` imports from it (its ordinals: the socket calls at SO32DLL's numbers, the utility routines at TCP32DLL's plus 100), so an Open Watcom program linked the usual way needs it; a module of its own (an ADR: a base, BSD 4.4 layouts such as `sockaddr`'s length byte, `select` 32 on the count-and-array `fd_set`).
+  - [ ] TCPIP32 (ADR-0182; served since 2026-12-10), its step 3: `gethostbyname2`, `herror` / `hstrerror`, `socketpair` (a local pair), BIND 4.9's `inet_neta` / `inet_net_ntop` / `inet_net_pton` / `inet_nsap_*`, `sock_strerror`, `accept_and_recv`, `send_file`, `os2_ioctl`.
   - [ ] 🚧 The other exports of TCP/IP 4.0's lists (ADR-0173) that the TCP/IP Programming Reference does not describe: `soabort`, `getinetversion`, `gethostbyname_r` / `gethostbyaddr_r` / `getservbyname_r`; and the `h_errno` / `_res` data exports.
 - [ ] **KBD**
   - [ ] The other layouts of the Command Reference's table (ADR-0139).
@@ -309,7 +309,6 @@ Open Watcom stays the ABI baseline; a modern toolchain enters only through stabl
   - [ ] A layout engine (stacks, grids, fill) applied with `WinSetMultWindowPos`.
   - [ ] Rust first (macro syntax over `warpine-os2`), then a markup language compiled to C by a Warpine tool, with state from SOM attributes.
 - [ ] **Ported software** (licences checked, ADR-0175: GCC and LIBCx adopted, LIBCn but its BSD files with an advertising clause). Pinned as regression inputs (2026-12-09: `vendor/setup_ported.sh`, LIBCn 0.1.14's tools and DLLs, LIBCx 0.7.5, GCC 9.2.0's `GCC1.DLL`; `ported_libcn_tools_load`): all 18 tools run to their end (`emxexp` does its work). What is left:
-  - [ ] **TCPIP32.DLL**: LIBCX0.DLL imports it (see the TCP/IP entry). Its 13 imports (2026-12-09, named by Open Watcom's `tcpip32.lib`) need no BSD 4.4 layout: `getsockopt` (7), `socket` (16), `soclose` (17), `sock_errno` (20), `set_errno` (35), `inet_ntoa` (110), `gethostbyname` (111), `gethostbyaddr` (112), `getservbyport` (123), `getservbyname` (124), `gethostname` (144), `tcp_h_errno1` (151), `inet_aton` (246). A first step could serve those through SO32DLL / TCP32DLL's code, the calls with `sockaddr` or `fd_set` later; still a module of its own with an ADR (a base, `gen_api` entries).
   - [ ] **Their debug format for `--gdb`** (looked into 2026-12-09): bitwiseworks' GCC writes IBM's HLL format (emxomf's `stabshll.c`, GPL-2.0-or-later, converts GCC's stabs to "HLL 3"), and their `*-debuginfo` packages ship it as separate `.dbg` files with `NB04` at both ends (LIBCx 0.7.2's `libcx0.dbg`; none for the pinned LIBCn 0.1.14 or LIBCx 0.7.5). `--gdb` reads only Warpine's own ELF/DWARF companions (ADR-0102): serving them means an HLL reader that writes a DWARF companion, an own design (ADR first) after emxomf's writer.
   - [ ] LIBCn's signals between processes use the 16-bit `DosFlagProcess` and `DosSetSigHandler` (the 1.x Programming Reference) through its Far16 thunk, which reaches them now (2026-12-09); `DosFlagProcess` to another process is not served yet (`ne_signal16.rs`: this process only). What it takes (looked into 2026-12-09): the host-signal path (`host_signal.rs`) carries only which request came (bits set by a plain handler), not a value; a flag needs its number and 16-bit argument, so a new `HostRequest::Flag`, an `SA_SIGINFO` handler keeping each flag's argument, `pidfd_send_signal` with an `SI_QUEUE` value (the seccomp lists checked for its `info` argument), and a 16-bit sample whose child sets its handler before the parent flags it. Its `fork` reads pages with `DosQueryMemState` (done).
   - [ ] 🚧 `DosSysCtl` (DOSCALLS 876; LIBCn asks it whether it is being debugged): no public description.

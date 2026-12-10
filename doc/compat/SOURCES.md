@@ -553,5 +553,6 @@ MDM 2/8 (`mciSendCommand`, `mciSendString`), SO32DLL 20/28, TCP32DLL 6/55.
    rebuilt from its change notes; a call added between 4.0 and 4.21 without a
    change note (e.g. `so_cancel`, `readv`/`writev`, `recvmsg`/`sendmsg`)
    would be wrongly dated 4.0.
-6. **Out of scope:** TCPIP32.DLL (BSD 4.4, 149 imports in tcpip32.lib), MCIAPI,
+6. **Not charted:** TCPIP32.DLL (BSD 4.4, 149 imports in tcpip32.lib), served since
+   ADR-0182 by SO32DLL / TCP32DLL's calls, which the chart counts. **Out of scope:** MCIAPI,
    MMIO, DIVE, SW (secondary windows), LIBUNI — not mapped by Warpine.

@@ -12,7 +12,7 @@ socket44_test.exe: socket44_test.c
 		exit 1; \
 	fi
 	INCLUDE=$(INCLUDE) WATCOM=$(WATCOM_ROOT) PATH=$(WATCOM_ROOT)/binl64:$(PATH) \
-	$(WCL386) -q -za99 -bt=os2 -l=os2v2 socket44_test.c
+	$(WCL386) -q -za99 -bt=os2 -l=os2v2 socket44_test.c $(WATCOM_ROOT)/lib386/os2/tcpip32.lib
 
 clean:
 	rm -f *.exe *.obj *.err

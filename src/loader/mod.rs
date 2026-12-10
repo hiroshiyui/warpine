@@ -155,6 +155,7 @@ pub mod netdb_records;
 pub mod netif;
 pub mod tcpip_addrinfo;
 pub mod tcpip64;
+pub mod tcpip32;
 pub mod resolver;
 pub mod npipe;
 mod npipe_dir;

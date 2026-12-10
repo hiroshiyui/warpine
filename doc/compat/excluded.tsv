@@ -274,7 +274,7 @@ TCPIP32	-	os2_select	new in TCP/IP 4.21 (S46); exported by TCPIP32.DLL (BSD 4.4,
 TCP32DLL	-	h_errno	exported data, not a function
 SO32DLL	-	os2_connect	removed before the TCP/IP 4.0 edition (S46 'Changes in Version 4'); pre-4.0 only
 SO32DLL	-	os2_gethostbyname	removed before the TCP/IP 4.0 edition (S46 'Changes in Version 4'); pre-4.0 only
-TCPIP32	-	(149 imports of tcpip32.lib)	TCPIP32.DLL (TCP/IP 4.1+/4.21, BSD 4.4) is not mapped by Warpine; out of scope (S50)
+TCPIP32	-	(149 imports of tcpip32.lib)	TCPIP32.DLL (TCP/IP 4.1+/4.21, BSD 4.4) is served since ADR-0182 (81 of its imports), by the same calls as SO32DLL / TCP32DLL, which this chart counts; not charted twice (S50)
 TCP32DLL	-	accept	Warpine maps it in TCP32DLL too, but S46 puts socket calls in the Sockets chapter (SO32DLL, S47/S48); counted under SO32DLL
 TCP32DLL	-	bind	Warpine maps it in TCP32DLL too, but S46 puts socket calls in the Sockets chapter (SO32DLL, S47/S48); counted under SO32DLL
 TCP32DLL	-	connect	Warpine maps it in TCP32DLL too, but S46 puts socket calls in the Sockets chapter (SO32DLL, S47/S48); counted under SO32DLL

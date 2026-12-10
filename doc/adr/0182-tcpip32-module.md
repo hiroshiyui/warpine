@@ -1,13 +1,13 @@
 # ADR-0182: TCPIP32.DLL, TCP/IP 4.21's socket module, served from SO32DLL / TCP32DLL's code
 
-- **Status:** Accepted (2026-12-10)
+- **Status:** Accepted (2026-12-10); steps 1 and 2 implemented (2026-12-10): the module, its table (81 ordinals), LIBCx's 13 imports (`ported_libcn_tools_load` without exemption), `samples/socket44_test` linked with `tcpip32.lib` (`select`, `FD_ISSET`, `inet_aton`); def names `tcpip32_<name>` (the def maps each name to one module); the layout becomes BSD 4.4 at each TCPIP32 call (`tcpip32_enter`). Left (`doc/TODOs.md`): step 3 (`gethostbyname2`, `herror` / `hstrerror`, `socketpair`, BIND 4.9's `inet_*` routines, `sock_strerror`, `accept_and_recv`, `send_file`, `os2_ioctl`)
 - **Date:** 2026-12-10
 - **Amends:** ADR-0173 (TCP/IP's public ordinals), ADR-0181 (the sockaddr layouts), ADR-0175 (what LIBCx needs)
 - **Sources:**
   - Open Watcom's `lib386/os2/tcpip32.lib` (vendored, ADR-0066): every TCPIP32 import by name and ordinal, read from its OMF import records (for example `accept` 1, `os2_select` 12, `socket` 16, `sock_errno` 20, `select` 32, `set_errno` 35, `__TCPFDIsSet` 201, `inet_aton` 246).
   - bitwiseworks libc, [`src/emx/src/libsocket/socket.imp`](https://github.com/bitwiseworks/libc/blob/a505565664ac43843f6cb5363755675f2f9c16c1/src/emx/src/libsocket/socket.imp) ("tcpip32.imp", made by `emximp` from `tcpip32.lib`): the same list, agreeing with Open Watcom's on every number checked, but for the name of 32 (below).
   - Open Watcom's OS/2 TCP/IP headers (`h/os2/sys/socket.h`, `netinet/in.h`, `types.h`, `tcpustd.h`): the BSD 4.4 structures, and `fd_set` as a count and an array (`u_short fd_count; int fd_array[64]`, `FD_ISSET` through `__TCPFDIsSet`).
-  - IBM's *TCP/IP 4.0 Programming Reference* (the calls' behaviour, as SO32DLL / TCP32DLL serve them, ADR-0041 / 0173).
+  - IBM's *TCP/IP 4.0 Programming Reference* (the calls' behaviour, as SO32DLL / TCP32DLL serve them, ADR-0041 / 0173), and the OS/2 Warp 4.5 Toolkit's *TCP/IP Programming Reference* (TCP/IP 4.21), [`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html): "An fd_set is made up of an array of integers", `nfds` "unused", the ready sockets moved to the top and `fd_count` adjusted.
 
 ## Context
 
@@ -63,3 +63,7 @@
   - `socket44_test` linked statically;
   - a `select` sample;
   - LIBCx loading.
+
+## Addendum (2026-12-10): ordinal 32 settled by IBM's 4.21 reference
+
+The OS/2 Warp 4.5 Toolkit's *TCP/IP Programming Reference*, which documents TCP/IP 4.21, describes [`select()`](https://github.com/komh/komh.github.io/blob/f80362d5ad2067477171e9f03df9c30a4f90e997/os2books/os2tk45/tcppr/197_L2_select.html) on an `fd_set` "made up of an array of integers" with `fd_count` and `fd_array`, and `nfds` as unused, kept for BSD compatibility. This is the count-and-array layout of Open Watcom's headers, so point 4's choice for TCPIP32.32 is IBM's documented behaviour, not Warpine's guess. libc's name `bsdselect` for 32 (and its bit mask) remains unexplained; libc's bit-mask callers stay unserved by 32.

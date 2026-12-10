@@ -43,6 +43,9 @@ impl super::Loader {
         }
 
         let result = if let Some(entry) = api_registry::find(ordinal) {
+            if super::tcpip32::is_tcpip32(ordinal) {
+                self.tcpip32_enter(); // its addresses are BSD 4.4's (ADR-0182)
+            }
             (entry.handler)(self, vcpu, vcpu_id, args)
         } else {
             // Registry covers DOSCALLS, QUECALLS, NLS, and MDM.
