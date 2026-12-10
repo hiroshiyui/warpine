@@ -67,6 +67,8 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
 - [ ] **Host paths handed out of the drive backend** (ADR-0009 addendum 2026-12-10): everything reads and writes drive files through descriptors opened beneath the root, but a `.WAP` named from outside its package, whose checked host path the child opens again (`program_in_package`: a swap between that check and the child's open is not caught; passing the child the descriptor itself, `/proc/self/fd/N`, needs the package's namespace and Landlock rules to follow it).
 - [ ] **Processes** (ADR-0090)
   - [ ] An asynchronous `DosExecPgm` child of a program in a window, and the first programs of a CMD.EXE pipeline, still read the host's standard input, not the window's keys (ADR-0014 addendum: only a child waited for gets them).
+  - [ ] `DCWA_PROCESSTREE` (ADR-0090 addendum 2026-12-10): the `trees` table's lines are read as written, not checked against the start times they name (the v0.0.34 review's suggestion); and an integration test with a grandchild that outlives its child (`samples/proc_test` checks a napping grandchild only through its parent).
+- [ ] **Asynchronous I/O** (ADR-0185): a queue's event semaphore is checked when the queue opens, not again, so a closed one whose number is reused is still posted (a nit).
 - [ ] **Queues between processes** (ADR-0172 addendum)
   - [ ] Package records (ADR-0172 addendum 2026-12-10, part 2) name each package's anchored process to queue owners; a process a package's process starts without namespaces (its starter already confined, so unable to write the guarded directory) has none, and there the namespace and the writer's own check remain.
 - [ ] **Signals** (ADR-0035, 0093)

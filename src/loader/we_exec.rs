@@ -7,11 +7,14 @@
 // What it does: console programs with threads (DosCreateThread, the
 // parameter in RDI), the 64-bit TIB and PIB, exit lists, the calls in
 // `WE_CALLS` (a pointer refused above 4 GB, a read-and-written place
-// refused with a high half); the CPU a program declares (its extension's
+// refused with a high half) and the structures `STRUCT_CALLS` converts
+// from their 64-bit layouts; the CPU a program declares (its extension's
 // psABI level, `kvm_backend::WeCpu`), execute protection; a CPU exception
-// reaches Warpine through WE's 64-bit IDT and ends the program as a trap,
-// its exit list run. Not yet (`doc/TODOs.md`, "WE"): exception handlers
-// for WE programs; callbacks; PM, VIO and KBD.
+// reaches Warpine through WE's 64-bit IDT, goes to the program's
+// exception handlers (`we_xcpt.rs`) and, when none takes it, ends the
+// program as a trap, its exit list run. Its console is the terminal or a
+// VIO window of its own (`DosRead` / `DosWrite`). Not yet (`doc/TODOs.md`,
+// "WE"): callbacks; PM, VIO, KBD and MOU calls.
 
 use std::sync::atomic::Ordering;
 
