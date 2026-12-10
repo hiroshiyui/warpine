@@ -210,6 +210,33 @@ pub fn choose_holder(writer: &str, holders: Vec<Named>) -> Option<Named> {
     holders.into_iter().filter(|e| may_reach(writer, &e.package)).min_by_key(rank)
 }
 
+/// Set each line's `<package>` from what a package's process cannot write
+/// (code review 2026-12-11: the table is in the session directory, which
+/// packages may write, so a package's line could claim `-` and take a
+/// server's name first or be chosen before it):
+/// - a package record in the guarded directory (`package_of`, written by
+///   unconfined Warpine code for each package's first process) names the
+///   owner's package, whatever its line says;
+/// - for a reader outside packages (`reader_outside`), a `-` line whose
+///   owner is in another mount namespace (`namespace_of`) is a package's
+///   that cannot be told: packages run in namespaces of their own
+///   (ADR-0169).
+///
+/// Where neither can be told (packages run without namespaces, a package's
+/// descendant with no record), the line stands.
+pub fn trust_packages(entries: &mut [Named], package_of: &dyn Fn(&Identity) -> Option<String>,
+                      reader_outside: bool, namespace_of: &dyn Fn(u32) -> Option<crate::bus::broker::Namespace>) {
+    let mine = if reader_outside { namespace_of(std::process::id()) } else { None };
+    for e in entries.iter_mut() {
+        if let Some(p) = package_of(&e.owner) {
+            e.package = package_tag(Some(&p));
+        } else if e.package == NO_PACKAGE && let Some(mine) = &mine
+            && namespace_of(e.owner.pid).is_some_and(|theirs| &theirs != mine) {
+            e.package = UNKNOWN_PACKAGE.into();
+        }
+    }
+}
+
 /// Whether `name` can be recorded: a queue name, one line, not too long.
 fn valid_name(name: &str) -> bool {
     name.starts_with(QUEUE_NAME_PREFIX) && name.len() > QUEUE_NAME_PREFIX.len() && name.len() <= MAX_QUEUE_NAME
@@ -609,8 +636,14 @@ impl super::Loader {
             })?;
             let mut entries: Vec<Named> = table.map(|b| parse_table(&b)).unwrap_or_default().into_iter()
                 .filter(|e| t.is_alive(e.owner)).collect();
+            // What `add_named` weighs is checked; what is written back is
+            // the lines as they were, with this one added.
+            let mut checked = entries.clone();
+            trust_tables(session.dir_path(), &mut checked);
             let new = Named { owner: me, os2pid: session.os2pid(), package: own_package(), name: name.to_string() };
-            add_named(&mut entries, new)?;
+            add_named(&mut checked, new.clone())?;
+            entries.retain(|e| !(e.owner == new.owner && e.name.eq_ignore_ascii_case(&new.name)));
+            entries.push(new);
             if let Err(e) = t.write(QUEUE_TABLE, &format_table(&entries)) {
                 log::debug!("queue {name} not recorded for other processes: {e}");
                 return Ok(());
@@ -648,8 +681,9 @@ impl super::Loader {
         let slots = self.shared.thread_slots.lock_or_recover();
         let t = slots.session()?.tables().ok()?;
         let me = t.me();
-        let holders: Vec<Named> = parse_table(&t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok()??).into_iter()
+        let mut holders: Vec<Named> = parse_table(&t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok()??).into_iter()
             .filter(|e| e.name.eq_ignore_ascii_case(name) && e.owner != me && t.is_alive(e.owner)).collect();
+        trust_tables(slots.session()?.dir_path(), &mut holders);
         let Some(named) = choose_holder(&own_package(), holders) else {
             log::debug!("queue {name}: none this process may reach");
             return None;
@@ -657,6 +691,17 @@ impl super::Loader {
         let socket = socket_path(&dir, named.owner.pid);
         Some(RemoteQueue::new(named, socket))
     }
+}
+
+/// [`trust_packages`] for this process, a reader of session directory
+/// `session`'s table.
+fn trust_tables(session: &Path, entries: &mut [Named]) {
+    let guarded = super::session_threads::guarded_of_session(session);
+    let package_of = |o: &Identity| super::session_threads::package_of(&guarded, o.pid, &|pid| {
+        // The record's start time must be the owner's, as the table says.
+        super::session_threads::proc_start_time(pid).filter(|&s| s == o.start)
+    });
+    trust_packages(entries, &package_of, own_package() == NO_PACKAGE, &mount_namespace);
 }
 
 /// Ask another process's queue `q` to take an element: the owner's code.
@@ -693,6 +738,31 @@ mod tests {
 
     fn named(pid: u32, name: &str) -> Named {
         Named { owner: Identity { pid, start: 1 }, os2pid: pid, package: NO_PACKAGE.into(), name: name.into() }
+    }
+
+    /// A package's line claiming `-` (code review 2026-12-11) is taken for
+    /// what the guarded record or its namespace says: it no longer keeps
+    /// the real server from the name, nor is it chosen before it; a reader
+    /// inside a package weighs the records only.
+    #[test]
+    fn a_line_cannot_claim_to_be_outside_packages() {
+        const ME: u32 = 1;
+        let outside_ns = (1, 1);
+        let ns = |pid: u32| Some(if pid == 7 || pid == 8 { (2, 2) } else { outside_ns });
+        let record = |o: &Identity| (o.pid == 8).then(|| "org.b".to_string());
+        // 7: a package's process with no record, in another namespace; 8: one
+        // with a record; both wrote `-`.
+        let mut lines = vec![named(7, "\\QUEUES\\S"), named(8, "\\QUEUES\\T")];
+        trust_packages(&mut lines, &record, true, &|pid| if pid == std::process::id() { ns(ME) } else { ns(pid) });
+        assert_eq!((lines[0].package.as_str(), lines[1].package.as_str()), (UNKNOWN_PACKAGE, "org.b"));
+        // The server outside packages takes its name, and its clients get it.
+        let server = named(3, "\\QUEUES\\S");
+        assert_eq!(add_named(&mut lines.clone(), server.clone()), Ok(()));
+        assert_eq!(choose_holder(NO_PACKAGE, vec![lines[0].clone(), server.clone()]).map(|n| n.owner.pid), Some(3));
+        // Inside a package: no namespace check, the record still counts.
+        let mut lines = vec![named(7, "\\QUEUES\\S"), named(8, "\\QUEUES\\T")];
+        trust_packages(&mut lines, &record, false, &ns);
+        assert_eq!((lines[0].package.as_str(), lines[1].package.as_str()), (NO_PACKAGE, "org.b"));
     }
 
     /// A mock loader that is this process (OS/2 id 42) of a session in

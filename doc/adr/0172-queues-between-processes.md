@@ -78,3 +78,15 @@ The user chose a read-only grant of the guarded session directory to packages (2
 - **Who can write it:** only unconfined Warpine code writes these records. Packages get the directory read-only (their Landlock grants, and so their namespace's bind mounts).
 - **The owner's check:** `owner_serves` takes a writer's recorded package first. A recorded writer is served only by its own package's owner, so an owner inside a package now refuses another package's writer, which it could not tell from one outside packages. Without a record the namespaces decide as before.
 - **Left (unverified, `doc/TODOs.md`):** a process a package's process starts without an anchor of its own (without namespaces, where its starter is already confined) has no record. There the namespace and the writer's own check remain.
+
+## Addendum (2026-12-11): a line's package is checked
+
+The table is in the session directory, which packages may write, so a package's process could write its line with package `-`: the real server's `DosCreateQueue` then got `ERROR_QUE_DUPLICATE`, and clients outside packages could pick the package's queue (code review 2026-12-11). Before `add_named` weighs a line and before `choose_holder` ranks one, `trust_packages` sets its package from what a package cannot write:
+
+- the guarded package record of its owner (`package_of`, its start time the line's), where there is one;
+- for a reader outside packages, a `-` line whose owner is in another mount namespace is a package's that cannot be told (`UNKNOWN_PACKAGE`): packages run in namespaces of their own (ADR-0169).
+
+Left: where packages run without namespaces, a package's descendant (which writes no record of its own) can still claim `-` (unverified; the table is written back as it was read, with the writer's own line added).
+
+Test: `a_line_cannot_claim_to_be_outside_packages`.
+
