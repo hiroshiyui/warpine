@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+## [0.0.33] - 2026-12-10
+
 ### Fixed
 
 - **Fixes from the pre-release review** (2026-12-10):
