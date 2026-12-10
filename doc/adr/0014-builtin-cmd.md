@@ -22,7 +22,7 @@ Many OS/2 programs start `CMD.EXE` (or `OS2SHELL.EXE`) through `DosExecPgm` to r
 
 `DosExecPgm` of CMD.EXE always ran the built-in shell synchronously in the caller's process, whatever `execFlag` said, and ignored `pEnv`. Now `EXEC_SYNC` runs the shell in the caller's process with the given `pEnv` (`run_builtin_cmd(p_arg, p_env, p_res)`), where it reads that process's keyboard (a child would get none of an SDL window's input). `EXEC_ASYNC`, `EXEC_ASYNCRESULT` and `EXEC_BACKGROUND` start `warpine CMD.EXE` as an ordinary child: its own process id for `DosWaitChild` and `DosKillProcess`, its environment, current directories and handles, and its command line from `WARPINE_OS2ARGS` (which `WinStartApp` of CMD.EXE now passes too). Warpine's choice (unverified). Tests: `process.rs` `the_builtin_shell_is_found_by_its_name`, `proc_test`'s CMD.EXE lines.
 
-## Addendum (2026-12-10, proposed): keyboard input for a child in a window
+## Addendum (2026-12-10, accepted): keyboard input for a child in a window
 
 A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input: its output is relayed (`relay_pipe_to_vio`), its standard input is the host's. That is why `EXEC_SYNC` CMD.EXE runs in its parent's process.
 

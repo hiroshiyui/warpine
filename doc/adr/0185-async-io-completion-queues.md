@@ -1,6 +1,6 @@
 # ADR-0185: Asynchronous I/O for programs: completion queues in WARPINE.DLL
 
-- **Status:** Proposed (2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Sources:** own design after Linux's io_uring and Windows' I/O completion ports (their public documentation for the model only); IBM's *Control Program Programming Reference* (event semaphores, `DosWaitMuxWaitSem`, which the queues combine with).
 

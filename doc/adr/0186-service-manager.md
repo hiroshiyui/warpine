@@ -1,6 +1,6 @@
 # ADR-0186: A service manager in place of CONFIG.SYS's RUN= lines
 
-- **Status:** Proposed (2026-12-10)
+- **Status:** Accepted (2026-12-10)
 - **Date:** 2026-12-10
 - **Sources:** IBM's *OS/2 Command Reference* (`CONFIG.SYS`'s `RUN=`: a program started at boot, detached); own design for the rest, after systemd's units (their public documentation for the model only).
 
