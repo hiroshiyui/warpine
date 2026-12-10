@@ -6,6 +6,7 @@
 #define WARPINE_NETDB_H
 
 #include <types.h>
+#include <sys/socket.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -64,6 +65,53 @@ struct netent * APIENTRY getnetbyaddr(unsigned long net, int type);
 
 /* The resolver's last error. */
 int APIENTRY tcp_h_errno(void);
+
+/* RFC 3493 §6.1-6.4: Warpine's extension, TCP32DLL's own ordinals; the
+ * AI_*, NI_* and EAI_* values are BSD's (ADR-0181). The addresses are
+ * sockaddr_in / sockaddr_in6; freeaddrinfo gives the chain back. */
+struct addrinfo {
+    int              ai_flags;
+    int              ai_family;
+    int              ai_socktype;
+    int              ai_protocol;
+    socklen_t        ai_addrlen;
+    char            *ai_canonname;
+    struct sockaddr *ai_addr;
+    struct addrinfo *ai_next;
+};
+
+#define AI_PASSIVE     0x1
+#define AI_CANONNAME   0x2
+#define AI_NUMERICHOST 0x4
+#define AI_NUMERICSERV 0x8
+#define AI_ALL         0x100
+#define AI_ADDRCONFIG  0x400
+#define AI_V4MAPPED    0x800
+
+#define NI_NOFQDN      0x1
+#define NI_NUMERICHOST 0x2
+#define NI_NAMEREQD    0x4
+#define NI_NUMERICSERV 0x8
+#define NI_DGRAM       0x10
+#define NI_MAXHOST     1025
+#define NI_MAXSERV     32
+
+#define EAI_AGAIN      2
+#define EAI_BADFLAGS   3
+#define EAI_FAIL       4
+#define EAI_FAMILY     5
+#define EAI_MEMORY     6
+#define EAI_NONAME     8
+#define EAI_SERVICE    9
+#define EAI_SOCKTYPE   10
+#define EAI_SYSTEM     11
+#define EAI_OVERFLOW   14
+
+int APIENTRY getaddrinfo(const char *node, const char *service, const struct addrinfo *hints, struct addrinfo **res);
+void APIENTRY freeaddrinfo(struct addrinfo *ai);
+int APIENTRY getnameinfo(const struct sockaddr *sa, socklen_t salen, char *host, socklen_t hostlen,
+                         char *serv, socklen_t servlen, int flags);
+const char * APIENTRY gai_strerror(int ecode);
 #define h_errno (tcp_h_errno())
 #define HOST_NOT_FOUND 1
 #define TRY_AGAIN      2

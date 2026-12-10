@@ -9,6 +9,12 @@
 //   +0x0C h_length (4), +0x10 h_addr_list,
 // then the alias pointers (NULL-ended), the address pointers (NULL-ended),
 // the addresses, and the strings.
+//
+// `addrinfo` (RFC 3493 §6.1's member order: ai_flags, ai_family,
+// ai_socktype, ai_protocol, ai_addrlen, ai_canonname, ai_addr, ai_next):
+// 32 bytes with 4-byte pointers for a 32-bit program, 48 with 8-byte ones
+// (ai_addrlen padded to 8) for a WE program. A chain is one block: the
+// records, then their sockaddrs, then the canonical name.
 
 /// `sizeof(struct hostent)` for a 32-bit program.
 pub const HOSTENT_LEN: usize = 0x14;
@@ -70,6 +76,61 @@ pub fn hostent_image(base: u32, name: &str, aliases: &[String], addrs: &[[u8; 4]
     Some(img)
 }
 
+/// Pointer width of the program a record is for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PtrWidth { Bits32, Bits64 }
+
+impl PtrWidth {
+    /// `sizeof(struct addrinfo)`.
+    pub fn addrinfo_len(self) -> usize { match self { PtrWidth::Bits32 => 32, PtrWidth::Bits64 => 48 } }
+    fn ptr(self, v: u32, out: &mut Vec<u8>) {
+        match self {
+            PtrWidth::Bits32 => out.extend_from_slice(&v.to_le_bytes()),
+            PtrWidth::Bits64 => out.extend_from_slice(&u64::from(v).to_le_bytes()),
+        }
+    }
+}
+
+/// One answer of `getaddrinfo`: the guest's family, socket type and
+/// protocol, and the address as the guest's sockaddr.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AddrInfo {
+    pub family: u32,
+    pub socktype: u32,
+    pub protocol: u32,
+    pub addr: Vec<u8>,
+}
+
+/// Most answers a chain holds.
+pub const MAX_ADDRINFO: usize = 64;
+
+/// The block of an `addrinfo` chain at guest address `base`: the records
+/// (at most `MAX_ADDRINFO`, each `ai_flags` = `flags`), their sockaddrs,
+/// and `canon` on the first record when given (cut to 255 bytes).
+pub fn addrinfo_image(base: u32, entries: &[AddrInfo], canon: Option<&str>, flags: u32, width: PtrWidth) -> Vec<u8> {
+    let entries = &entries[..entries.len().min(MAX_ADDRINFO)];
+    let rec = width.addrinfo_len();
+    let addrs_at = entries.len() * rec;
+    let canon_at = addrs_at + entries.iter().map(|e| e.addr.len()).sum::<usize>();
+    let at = |off: usize| base.wrapping_add(off as u32);
+    let mut img = Vec::new();
+    let mut addr_off = addrs_at;
+    for (i, e) in entries.iter().enumerate() {
+        for v in [flags, e.family, e.socktype, e.protocol, e.addr.len() as u32] { img.extend_from_slice(&v.to_le_bytes()); }
+        if width == PtrWidth::Bits64 { img.extend_from_slice(&[0; 4]); }
+        width.ptr(if i == 0 && canon.is_some() { at(canon_at) } else { 0 }, &mut img);
+        width.ptr(at(addr_off), &mut img);
+        width.ptr(if i + 1 < entries.len() { at((i + 1) * rec) } else { 0 }, &mut img);
+        addr_off += e.addr.len();
+    }
+    for e in entries { img.extend_from_slice(&e.addr); }
+    if let Some(c) = canon {
+        img.extend_from_slice(&c.as_bytes()[..c.len().min(255)]);
+        img.push(0);
+    }
+    img
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -80,6 +141,33 @@ mod tests {
         let off = (ptr - base) as usize;
         let end = img[off..].iter().position(|&b| b == 0).unwrap();
         String::from_utf8(img[off..off + end].to_vec()).unwrap()
+    }
+
+    /// A chain of two answers in both widths: RFC 3493's member order, the
+    /// next pointers, the sockaddrs after the records, the canonical name
+    /// on the first.
+    #[test]
+    fn addrinfo_chains_in_both_widths() {
+        let v4 = AddrInfo { family: 2, socktype: 1, protocol: 6, addr: vec![2, 0, 0, 80, 127, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0] };
+        let mut v6 = v4.clone();
+        v6.family = 24;
+        v6.addr = vec![0; 28];
+        v6.addr[0] = 24;
+        let base = 0x0300_0000;
+        let img = addrinfo_image(base, &[v4.clone(), v6.clone()], Some("box.example"), 2, PtrWidth::Bits32);
+        assert_eq!(img.len(), 64 + 16 + 28 + 12);
+        assert_eq!((word(&img, 0), word(&img, 4), word(&img, 8), word(&img, 12), word(&img, 16)), (2, 2, 1, 6, 16));
+        assert_eq!(string(&img, base, word(&img, 20)), "box.example");
+        assert_eq!(word(&img, 24), base + 64, "ai_addr");
+        assert_eq!(word(&img, 28), base + 32, "ai_next");
+        assert_eq!((word(&img, 32 + 4), word(&img, 32 + 16), word(&img, 32 + 20)), (24, 28, 0), "no name on the second");
+        assert_eq!(word(&img, 32 + 24), base + 80);
+        assert_eq!(word(&img, 32 + 28), 0, "the end");
+        let wide = addrinfo_image(base, &[v4, v6], None, 0, PtrWidth::Bits64);
+        assert_eq!(wide.len(), 96 + 16 + 28);
+        let q = |off: usize| u64::from_le_bytes(wide[off..off + 8].try_into().unwrap());
+        assert_eq!((word(&wide, 16), q(24), q(32), q(40)), (16, 0, u64::from(base) + 96, u64::from(base) + 48));
+        assert_eq!(q(48 + 40), 0);
     }
 
     /// Every address and alias, each list NULL-ended, pointers into the

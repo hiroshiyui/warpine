@@ -414,6 +414,12 @@ pub fn ordinal_to_name(ordinal: u32) -> &'static str {
             101 => "htons",
             102 => "ntohl",
             103 => "ntohs",
+            104 => "getaddrinfo",
+            105 => "freeaddrinfo",
+            106 => "getnameinfo",
+            107 => "gai_strerror",
+            108 => "inet_pton",
+            109 => "inet_ntop",
             _ => "?",
         },
 

@@ -20,6 +20,13 @@ extern "C" {
 #define AF_INET        2
 #define PF_UNSPEC      AF_UNSPEC
 #define PF_INET        AF_INET
+/* IPv6, Warpine's extension (ADR-0181): Open Watcom's sys/socket.h's
+ * value (BSD's). */
+#define AF_INET6       24
+#define PF_INET6       AF_INET6
+
+/* A socket address's length (RFC 3493). */
+typedef unsigned int socklen_t;
 
 #define SOL_SOCKET     0xffff
 

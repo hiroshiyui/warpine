@@ -781,6 +781,19 @@ static REGISTRY: &[ApiEntry] = &[
                handler: |_l,_v,_i,a| ApiResult::Normal(a[0].swap_bytes()) },
     ApiEntry { ordinal: TCP32DLL_BASE + 103, module: "TCP32DLL", name: "ntohs", argc: 1,
                handler: |_l,_v,_i,a| ApiResult::Normal(u32::from((a[0] as u16).swap_bytes())) },
+    // RFC 3493's calls, Warpine's own ordinals (ADR-0181, tcpip_addrinfo.rs).
+    ApiEntry { ordinal: TCP32DLL_BASE + 104, module: "TCP32DLL", name: "getaddrinfo", argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_getaddrinfo(a[0],a[1],a[2],a[3])) },
+    ApiEntry { ordinal: TCP32DLL_BASE + 105, module: "TCP32DLL", name: "freeaddrinfo", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_freeaddrinfo(a[0])) },
+    ApiEntry { ordinal: TCP32DLL_BASE + 106, module: "TCP32DLL", name: "getnameinfo", argc: 7,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_getnameinfo(&a)) },
+    ApiEntry { ordinal: TCP32DLL_BASE + 107, module: "TCP32DLL", name: "gai_strerror", argc: 1,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_gai_strerror(a[0])) },
+    ApiEntry { ordinal: TCP32DLL_BASE + 108, module: "TCP32DLL", name: "inet_pton", argc: 3,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_inet_pton(a[0],a[1],a[2])) },
+    ApiEntry { ordinal: TCP32DLL_BASE + 109, module: "TCP32DLL", name: "inet_ntop", argc: 4,
+               handler: |l,_v,_i,a| ApiResult::Normal(l.net_inet_ntop(a[0],a[1],a[2],a[3])) },
 
     // ── PMSHAPI — profiles (base PMSHAPI_BASE = 16384) ───────────────────────
     ApiEntry { ordinal: PMSHAPI_BASE + 101, module: "PMSHAPI", name: "PrfQueryProfileSize",   argc: 4,

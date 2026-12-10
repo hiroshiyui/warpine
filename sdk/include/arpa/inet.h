@@ -5,6 +5,7 @@
 #define WARPINE_ARPA_INET_H
 
 #include <netinet/in.h>
+#include <sys/socket.h>
 
 #ifdef __cplusplus
 extern "C" {
@@ -15,6 +16,11 @@ u_long APIENTRY inet_network(char *cp);
 char * APIENTRY inet_ntoa(struct in_addr in);
 u_long APIENTRY inet_lnaof(struct in_addr in);
 u_long APIENTRY inet_netof(struct in_addr in);
+
+/* RFC 3493 §6.6: Warpine's extension, TCP32DLL's own ordinals (ADR-0181).
+ * af is AF_INET or AF_INET6; inet_ntop writes RFC 5952's form. */
+int APIENTRY inet_pton(int af, const char *src, void *dst);
+const char * APIENTRY inet_ntop(int af, const void *src, char *dst, socklen_t size);
 
 /* inet_makeaddr returns its in_addr in EAX, as OS/2's _System returns a
  * 4-byte structure; GCC's i386 code returns structures in memory, so the

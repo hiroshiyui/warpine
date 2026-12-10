@@ -52,6 +52,7 @@ use super::MutexExt;
 /// for the stack's own kernel code).
 pub const SOCBASEERR: u32 = 10000;
 pub const SOCE_INTR:           i32 = 4;
+pub const SOCE_NOSPC:          i32 = 28;
 pub const SOCE_NXIO:           i32 = 6;
 pub const SOCE_BADF:           i32 = 9;
 pub const SOCE_ACCES:          i32 = 13;
@@ -380,6 +381,11 @@ pub struct SocketManager {
     /// The layout of the process's socket addresses, from its first
     /// sockaddr (`sockaddr.rs`, ADR-0181); BSD 4.3 until one comes.
     pub layout: Option<super::sockaddr::Layout>,
+    /// The `addrinfo` chains `getaddrinfo` made and `freeaddrinfo` has not
+    /// given back, by their guest address (`tcpip_addrinfo.rs`).
+    pub addrinfo_chains: std::collections::HashSet<u32>,
+    /// `gai_strerror`'s guest buffer, allocated on first use.
+    pub gai_text_addr: Option<u32>,
     /// Descriptors `so_cancel` was called for: the next wait on one (a
     /// blocked call, or `select` / `os2_select` holding it) ends with
     /// `SOCEINTR` and clears it.
@@ -412,6 +418,8 @@ impl SocketManager {
             net_cursor: 0,
             ping: HashMap::new(),
             layout: None,
+            addrinfo_chains: std::collections::HashSet::new(),
+            gai_text_addr: None,
             cancelled: std::collections::HashSet::new(),
             unlisted: std::collections::HashSet::new(),
         }

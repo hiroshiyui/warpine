@@ -772,6 +772,12 @@ TCP32DLL.100  htonl   # NOTE: Warpine's own ordinal (ADR-0123)
 TCP32DLL.101  htons   # NOTE: Warpine's own ordinal (ADR-0123)
 TCP32DLL.102  ntohl   # NOTE: Warpine's own ordinal (ADR-0123)
 TCP32DLL.103  ntohs   # NOTE: Warpine's own ordinal (ADR-0123)
+TCP32DLL.104  getaddrinfo   # NOTE: Warpine's own ordinal (ADR-0181)
+TCP32DLL.105  freeaddrinfo  # NOTE: Warpine's own ordinal (ADR-0181)
+TCP32DLL.106  getnameinfo   # NOTE: Warpine's own ordinal (ADR-0181)
+TCP32DLL.107  gai_strerror  # NOTE: Warpine's own ordinal (ADR-0181)
+TCP32DLL.108  inet_pton     # NOTE: Warpine's own ordinal (ADR-0181)
+TCP32DLL.109  inet_ntop     # NOTE: Warpine's own ordinal (ADR-0181)
 
 # ── MOUCALLS (ordinals from Open Watcom os2386.lib MOU16* imports) ──────────
 MOUCALLS.1    MouGetPtrShape

@@ -16,6 +16,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **`getaddrinfo` and the rest of RFC 3493 for 32-bit programs** (ADR-0181): `getaddrinfo`, `freeaddrinfo`, `getnameinfo`, `gai_strerror`, `inet_pton` and `inet_ntop` at TCP32DLL's own ordinals 104–109, and the SDK's IPv6 declarations (`sockaddr_in6`, `in6_addr`, `in6addr_any` / `in6addr_loopback`, `IN6_IS_ADDR_*`, `addrinfo`, `AI_*`, `NI_*`, `EAI_*`, `socklen_t`). `samples/c_socket6_test` talks TCP over `::1` and sees an IPv4 sender as a v4-mapped address.
 - **The interface list** (ADR-0181): SO32DLL's `ioctl` answers `SIOCGIFCONF`, `SIOCGIFADDR`, `SIOCGIFNETMASK`, `SIOCGIFBRDADDR` and `SIOCGIFFLAGS` (by Open Watcom's `sys/sockio.h` numbers, the older `OSIOCGIF*` too) from the host's IPv4 interfaces; the SDK has `<net/if.h>` and the numbers in `<sys/ioctl.h>`.
 - **More socket options** (ADR-0181): `SO_SNDTIMEO` / `SO_RCVTIMEO` with their `timeval` converted, `IPPROTO_IP`'s options by Open Watcom's numbers (`IP_TTL`, `IP_TOS`, the multicast ones with `struct ip_mreq`) and `IPPROTO_IPV6`'s (`IPV6_V6ONLY`, hops, multicast, Warpine's own numbers); the SDK's `netinet/in.h` declares them. They failed with `SOCENOPROTOOPT`.
 - **A full `hostent`** (ADR-0181): `gethostbyname` gives every IPv4 address of a name (up to 16) and its aliases, from `%ETC%\HOSTS` (every entry naming it) or from the host (the canonical name, the name asked for as an alias); `gethostbyaddr` and `gethostent` give a hosts entry's aliases. They were one address and no aliases.

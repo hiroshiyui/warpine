@@ -53,6 +53,53 @@ struct sockaddr_in {
     char           sin_zero[8];
 };
 
+/* IPv6 (RFC 3493 §3.2-3.3), Warpine's extension of TCP/IP 4.0 (ADR-0181):
+ * sockaddr_in6 in the SDK's BSD 4.3 layout, a 16-bit family (AF_INET6). */
+#define INET_ADDRSTRLEN  16
+#define INET6_ADDRSTRLEN 46
+
+struct in6_addr {
+    union {
+        u_char  __u6_addr8[16];
+        u_short __u6_addr16[8];
+        u_int   __u6_addr32[4];
+    } __u6_addr;
+};
+#define s6_addr __u6_addr.__u6_addr8
+
+struct sockaddr_in6 {
+    u_short         sin6_family;
+    u_short         sin6_port;
+    u_int           sin6_flowinfo;
+    struct in6_addr sin6_addr;
+    u_int           sin6_scope_id;
+};
+
+/* IPV6_JOIN_GROUP / IPV6_LEAVE_GROUP's value. */
+struct ipv6_mreq {
+    struct in6_addr ipv6mr_multiaddr;
+    u_int           ipv6mr_interface;
+};
+
+#define IN6ADDR_ANY_INIT      {{{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 }}}
+#define IN6ADDR_LOOPBACK_INIT {{{ 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }}}
+/* In the SDK's C runtime (in6addr.c). */
+extern const struct in6_addr in6addr_any;
+extern const struct in6_addr in6addr_loopback;
+
+#define IN6_IS_ADDR_UNSPECIFIED(a) \
+    ((a)->__u6_addr.__u6_addr32[0] == 0 && (a)->__u6_addr.__u6_addr32[1] == 0 && \
+     (a)->__u6_addr.__u6_addr32[2] == 0 && (a)->__u6_addr.__u6_addr32[3] == 0)
+#define IN6_IS_ADDR_LOOPBACK(a) \
+    ((a)->__u6_addr.__u6_addr32[0] == 0 && (a)->__u6_addr.__u6_addr32[1] == 0 && \
+     (a)->__u6_addr.__u6_addr32[2] == 0 && (a)->s6_addr[15] == 1 && (a)->s6_addr[14] == 0 && \
+     (a)->s6_addr[13] == 0 && (a)->s6_addr[12] == 0)
+#define IN6_IS_ADDR_V4MAPPED(a) \
+    ((a)->__u6_addr.__u6_addr32[0] == 0 && (a)->__u6_addr.__u6_addr32[1] == 0 && \
+     (a)->__u6_addr.__u6_addr16[4] == 0 && (a)->__u6_addr.__u6_addr16[5] == 0xffff)
+#define IN6_IS_ADDR_LINKLOCAL(a) ((a)->s6_addr[0] == 0xfe && ((a)->s6_addr[1] & 0xc0) == 0x80)
+#define IN6_IS_ADDR_MULTICAST(a) ((a)->s6_addr[0] == 0xff)
+
 /* IP_ADD_MEMBERSHIP / IP_DROP_MEMBERSHIP's value. */
 struct ip_mreq {
     struct in_addr imr_multiaddr;
