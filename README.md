@@ -127,7 +127,7 @@ The hook runs the tests inside `systemd-run --user --scope` with hard caps (24 G
 | LX loader, KVM, Control Program, VFS, threads, IPC, processes | ✅ |
 | Presentation Manager, text mode, CMD.EXE, REXX, MMPM/2 audio, 16-bit NE programs | ✅ |
 | Application compatibility (case by case), SOM and the Workplace Shell, Warpine's own applications | 🔄 In progress |
-| WE (Warpine Executable): a 64-bit platform with an OS/2-style API | 🔮 Far future |
+| WE (Warpine Executable): a 64-bit platform with an OS/2-style API | 🔄 In progress |
 
 ## License
 
