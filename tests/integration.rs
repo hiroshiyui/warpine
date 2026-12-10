@@ -3312,6 +3312,40 @@ fn we_faults_run_the_exit_list() {
     }
 }
 
+/// A host's `SIGTERM` (`XCPT_SIGNAL_KILLPROC`) ends a WE program at once,
+/// its exit list given `TC_KILLPROCESS` (ADR-0180 addendum, robustness
+/// part 9). Before, the signal waited for 32-bit code that never came,
+/// and the process ended only by the grace kill, about 5 s later, without
+/// its exit list.
+#[test]
+fn a_we_program_ends_on_sigterm_through_its_exit_list() {
+    if !kvm_available() || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let exe = build_we_program(dir.path(), "term", "ULONG DosExitList(ULONG op, void (*fn)(ULONG)); ULONG DosSleep(ULONG ms); \
+        static void r(ULONG tc) { say(tc == 3 ? \"exit list killproc\\n\" : \"FAIL exit list code\\n\"); DosExitList(3, 0); } \
+        void _start(void) { DosExitList(1, r); say(\"ready\\n\"); for (;;) DosSleep(100); }");
+    let mut child = Command::new(warpine()).arg(&exe)
+        .env("WARPINE_HEADLESS", "1").env("WARPINE_CRASH_DIALOG", "off")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied()).env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let mut stdout = child.stdout.take().unwrap();
+    let mut out = Vec::new();
+    use std::io::Read;
+    let mut byte = [0u8; 1];
+    while !out.ends_with(b"ready\n") && stdout.read(&mut byte).unwrap_or(0) == 1 { out.push(byte[0]); }
+    let asked = std::time::Instant::now();
+    let _ = Command::new("kill").args(["-TERM", &child.id().to_string()]).status();
+    let ended = (0..200).any(|_| { std::thread::sleep(Duration::from_millis(25)); child.try_wait().ok().flatten().is_some() });
+    let took = asked.elapsed();
+    if !ended { let _ = child.kill(); let _ = child.wait(); }
+    stdout.read_to_end(&mut out).ok();
+    let out = String::from_utf8_lossy(&out);
+    assert!(ended && took < Duration::from_secs(3), "ended {ended} after {took:?}:\n{out}");
+    assert!(out.contains("exit list killproc") && !out.contains("FAIL"), "{out}");
+}
+
 /// A WE program's 64-bit values are passed whole or refused, never cut:
 /// a thread's parameter above 4 GB reaches the thread in RDI whole, and a
 /// UCONV conversion whose in/out count holds more than 32 bits is refused
@@ -3381,8 +3415,10 @@ fn a_we_program_runs_from_its_package() {
 /// exception handlers through the SDK's 64-bit layouts — a handler fixing
 /// a write to a NULL page and continuing (the SSE state kept across it), a
 /// breakpoint passed on by an inner handler, DosRaiseException with
-/// parameters, DosUnwindException — then a fault with no handler left
-/// ending it as a trap. GCC and clang.
+/// parameters, DosUnwindException, `longjmp` out of a handler unwinding
+/// it, signals to a handler (part 9) — then a fault with no handler left
+/// ending it as a trap; and a raise nobody handles running the exit list.
+/// GCC and clang.
 #[test]
 fn we_exception_handlers_from_gcc_and_clang() {
     let has_make = Command::new("make").arg("--version").output().is_ok_and(|o| o.status.success());
@@ -3397,8 +3433,12 @@ fn we_exception_handlers_from_gcc_and_clang() {
         assert!(out.status.success(), "make ({compiler}):\n{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
         let exe = dir.path().join("we_xcpt_test.exe");
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &[], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
-        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 10/10"), "{compiler}:\n{out}");
+        assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 15/15"), "{compiler}:\n{out}");
         assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
+        // A raise nobody handles: the exit list runs, given TC_EXCEPTION.
+        let (out, code) = run_sample_args(exe.to_str().unwrap(), &["raise"], 30, &[("WARPINE_CRASH_DIALOG", "off")]);
+        assert!(!out.contains("FAIL") && out.contains("the exit list ran with TC_EXCEPTION: ok"), "{compiler} raise:\n{out}");
+        assert_ne!(code, 0, "{compiler}: an unhandled raise ends the program:\n{out}");
     }
 }
 

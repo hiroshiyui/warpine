@@ -15,9 +15,10 @@ extern "C" {
 #endif
 
 #if defined(__x86_64__)
-/* WE programs (ADR-0180): RBX, RBP, R12-R15, RSP after the return and the
- * return address (the psABI's callee-saved registers); no handler chain. */
-typedef long long jmp_buf[8];
+/* WE programs (ADR-0180): RBX, RBP, R12-R15, RSP after the return, the
+ * return address (the psABI's callee-saved registers), the thread's
+ * exception-handler chain head, one word spare. */
+typedef long long jmp_buf[10];
 #else
 /* EBX, ESI, EDI, EBP, ESP after the return, the return address, the
  * thread's exception-handler chain head, one word spare. */

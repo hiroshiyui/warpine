@@ -657,7 +657,8 @@ impl super::Loader {
                     }
                     continue;
                 }
-                SignalAction::EndProcess => {
+                SignalAction::We(signal) if self.we_signal_to_handlers(&mut *vcpu, vcpu_id, signal) => continue,
+                SignalAction::EndProcess | SignalAction::We(_) => {
                     match self.begin_exit_list(&mut *vcpu, vcpu_id, SIGNAL_EXIT_CODE, TC_KILLPROCESS,
                                                initial_esp, &mut callback_stack) {
                         ExitListStart::Running => continue,
@@ -1271,13 +1272,16 @@ impl super::Loader {
                         if rip == XCPT_RET_TRAP as u64 && self.is_we() {
                             match self.we_handler_returned(&mut *vcpu, vcpu_id) {
                                 super::we_xcpt::Returned::Running => continue,
-                                super::we_xcpt::Returned::Unhandled => {
-                                    let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
-                                        description: "a WE program's exception that no handler took".into(),
-                                    });
-                                    self.dump_crash_report(&report);
+                                super::we_xcpt::Returned::Unhandled { tc } => {
+                                    // A signal ends the program as asked, without a report.
+                                    if tc != TC_KILLPROCESS {
+                                        let report = self.collect_crash_report(&*vcpu, vcpu_id, CrashContext::UnhandledVmexit {
+                                            description: "a WE program's exception that no handler took".into(),
+                                        });
+                                        self.dump_crash_report(&report);
+                                    }
                                     match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
-                                                            &mut callback_stack, TC_TRAP) {
+                                                            &mut callback_stack, tc) {
                                         Some(end) => return end,
                                         None => continue,
                                     }
@@ -1559,6 +1563,15 @@ impl super::Loader {
                                 super::we_exec::WeCallEnd::ExitListNext => {
                                     if self.next_exit_routine(&mut *vcpu) { continue; }
                                     return ThreadEnd::Process;
+                                }
+                                // An exception nobody handled: the exit list,
+                                // as after a fault (ADR-0180 addendum, part 9).
+                                super::we_exec::WeCallEnd::Unhandled(tc) => {
+                                    match self.end_by_fault(&mut *vcpu, vcpu_id, initial_esp, restart_sregs.as_ref(),
+                                                            &mut callback_stack, tc) {
+                                        Some(end) => return end,
+                                        None => continue,
+                                    }
                                 }
                             }
                         }

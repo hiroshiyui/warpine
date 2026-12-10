@@ -3,11 +3,17 @@
  * Warpine's own 64-bit layouts): a handler fixes a write to a NULL page
  * and continues, the x87 / SSE state kept across it; a breakpoint passes
  * an inner handler that searches on to an outer one; DosRaiseException
- * with parameters; DosUnwindException unwinds an inner handler; then, with
- * no handler left, a fault ends the program as a trap. Each check prints
- * an ok / FAIL line through DosWrite (unbuffered), then "done N/M". */
+ * with parameters; DosUnwindException unwinds an inner handler; longjmp
+ * out of a handler unwinds the handlers registered since setjmp; signals
+ * reach a handler, each continued one acknowledged; then, with no handler
+ * left, a fault ends the program as a trap. Each check prints an ok / FAIL
+ * line through DosWrite (unbuffered), then "done N/M".
+ *
+ * `we_xcpt_test raise`: a DosRaiseException nobody handles ends the
+ * program after its exit list, whose routine is given TC_EXCEPTION. */
 #define INCL_DOS
 #include <os2.h>
+#include <setjmp.h>
 #include <string.h>
 
 static int passed, total;
@@ -69,12 +75,62 @@ static ULONG APIENTRY outer(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECO
     return XCPT_CONTINUE_SEARCH;
 }
 
-int main(void)
+static jmp_buf env;
+static int jumper_unwound, signals_seen;
+
+/* Leaves the raised exception by longjmp; unwound by it. */
+static ULONG APIENTRY jumper(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d)
+{
+    (void)reg; (void)c; (void)d;
+    if (r->fHandlerFlags & EH_UNWINDING) { jumper_unwound++; return XCPT_CONTINUE_SEARCH; }
+    if (r->ExceptionNum == 0xE0000002UL) longjmp(env, 5);
+    return XCPT_CONTINUE_SEARCH;
+}
+
+static ULONG APIENTRY on_signal(PEXCEPTIONREPORTRECORD r, PEXCEPTIONREGISTRATIONRECORD reg, PCONTEXTRECORD c, PVOID d)
+{
+    (void)reg; (void)c; (void)d;
+    if (r->ExceptionNum == XCPT_SIGNAL && r->cParameters == 1 && r->ExceptionInfo[0] == XCPT_SIGNAL_INTR) {
+        signals_seen++;
+        return XCPT_CONTINUE_EXECUTION;
+    }
+    return XCPT_CONTINUE_SEARCH;
+}
+
+static void *chain_head(void)
+{
+    void *head;
+    __asm__ volatile("movq %%fs:0, %0" : "=r"(head));
+    return head;
+}
+
+static void APIENTRY exit_routine(ULONG tc)
+{
+    say(tc == TC_EXCEPTION ? "we_xcpt_test: the exit list ran with TC_EXCEPTION: ok\n"
+                           : "we_xcpt_test: the exit list ran with another code: FAIL\n");
+    DosExitList(EXLST_EXIT, 0);
+}
+
+/* `raise`: nobody handles it; the exit list runs. */
+static int raise_unhandled(void)
+{
+    EXCEPTIONREPORTRECORD raise;
+    DosExitList(EXLST_ADD, exit_routine);
+    memset(&raise, 0, sizeof(raise));
+    raise.ExceptionNum = 0xE0000003UL;
+    DosRaiseException(&raise);
+    say("we_xcpt_test: after an unhandled raise: FAIL\n");
+    return 0;
+}
+
+int main(int argc, char **argv)
 {
     EXCEPTIONREGISTRATIONRECORD fix = { 0, fixer }, in = { 0, inner }, out = { 0, outer };
     EXCEPTIONREPORTRECORD raise;
     unsigned long rax, xmm;
     unsigned long sentinel = 0x1122334455667788UL;
+
+    if (argc > 1 && strcmp(argv[1], "raise") == 0) return raise_unhandled();
 
     check("the records are 16 bytes", sizeof(EXCEPTIONREGISTRATIONRECORD) == 16);
     check("DosSetExceptionHandler", DosSetExceptionHandler(&fix) == NO_ERROR);
@@ -101,6 +157,41 @@ int main(void)
     check("a breakpoint passes the inner handler to the outer one", inner_calls == 1 && outer_calls == 1);
     check("DosUnwindException unwinds the inner handler", DosUnwindException(&out, 0, 0) == NO_ERROR && unwound == 1);
     check("DosUnsetExceptionHandler of the outer one", DosUnsetExceptionHandler(&out) == NO_ERROR);
+
+    {
+        EXCEPTIONREGISTRATIONRECORD jump = { 0, jumper };
+        void *before = chain_head();
+        int value = setjmp(env);
+        if (value == 0) {
+            DosSetExceptionHandler(&jump);
+            memset(&raise, 0, sizeof(raise));
+            raise.ExceptionNum = 0xE0000002UL;
+            DosRaiseException(&raise);
+        }
+        check("longjmp leaves a handler", value == 5);
+        check("longjmp unwinds the handlers registered since setjmp", jumper_unwound == 1 && chain_head() == before);
+    }
+
+    {
+        EXCEPTIONREGISTRATIONRECORD sig = { 0, on_signal };
+        PTIB ptib;
+        PPIB ppib;
+        ULONG times, pid;
+        int i;
+        DosGetInfoBlocks(&ptib, &ppib);
+        pid = ppib->pib_ulpid;
+        DosSetSignalExceptionFocus(TRUE, &times);
+        DosSetExceptionHandler(&sig);
+        check("DosSendSignalException to itself", DosSendSignalException(pid, XCPT_SIGNAL_INTR) == NO_ERROR);
+        for (i = 0; i < 200 && signals_seen < 1; i++) DosSleep(10);
+        check("a signal reaches the handler", signals_seen == 1);
+        /* Continuing acknowledged the first: a second one is delivered. */
+        DosSendSignalException(pid, XCPT_SIGNAL_INTR);
+        for (i = 0; i < 200 && signals_seen < 2; i++) DosSleep(10);
+        check("a continued signal was acknowledged", signals_seen == 2);
+        DosUnsetExceptionHandler(&sig);
+        DosSetSignalExceptionFocus(FALSE, &times);
+    }
 
     {
         char line[48] = "we_xcpt_test: done ";

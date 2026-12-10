@@ -16,9 +16,10 @@
 
 #if defined(__x86_64__)
 /* WE programs (ADR-0180 addendum): jmp_buf holds RBX, RBP, R12-R15 (the
- * System V AMD64 psABI's callee-saved registers), RSP after setjmp returns
- * and its return address. WE keeps no exception-handler chain (ADR-0109
- * addendum), so longjmp unwinds nothing. */
+ * System V AMD64 psABI's callee-saved registers), RSP after setjmp returns,
+ * its return address and the handler chain's head (%fs:0, the 64-bit
+ * TIB's first member). longjmp unwinds the handlers registered since, as
+ * the 32-bit one does (robustness part 9). */
 __asm__(
     ".text\n"
     ".globl setjmp\n"
@@ -34,6 +35,8 @@ __asm__(
     "    movq %rdx, 48(%rdi)\n"
     "    movq (%rsp), %rdx\n"
     "    movq %rdx, 56(%rdi)\n"
+    "    movq %fs:0, %rdx\n"
+    "    movq %rdx, 64(%rdi)\n"
     "    xorl %eax, %eax\n"
     "    ret\n"
     ".size setjmp, . - setjmp\n"
@@ -45,7 +48,20 @@ __asm__(
     "    testl %eax, %eax\n"
     "    jnz 1f\n"
     "    incl %eax\n"                   /* longjmp( env, 0 ) returns 1 */
-    "1:  movq 0(%rdi), %rbx\n"
+    "1:  movq %fs:0, %rcx\n"
+    "    cmpq 64(%rdi), %rcx\n"
+    "    je 2f\n"
+    "    pushq %rdi\n"
+    "    pushq %rax\n"
+    "    subq $8, %rsp\n"              /* 16-byte aligned at the call */
+    "    movq 64(%rdi), %rdi\n"        /* phandler: the head at setjmp */
+    "    xorl %esi, %esi\n"            /* pTargetIP: return here */
+    "    xorl %edx, %edx\n"            /* pERepRec: Warpine's XCPT_UNWIND */
+    "    call DosUnwindException\n"
+    "    addq $8, %rsp\n"
+    "    popq %rax\n"
+    "    popq %rdi\n"
+    "2:  movq 0(%rdi), %rbx\n"
     "    movq 8(%rdi), %rbp\n"
     "    movq 16(%rdi), %r12\n"
     "    movq 24(%rdi), %r13\n"

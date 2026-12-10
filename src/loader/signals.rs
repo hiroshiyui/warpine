@@ -387,6 +387,9 @@ pub(crate) enum SignalAction {
     /// Call a 16-bit program's handler (`ne_signal16.rs`): handler,
     /// signal, argument.
     Handler16(super::ne_signal16::Far, u16, u16),
+    /// Call a WE program's handlers with `XCPT_SIGNAL` for this signal
+    /// (`we_xcpt.rs`, ADR-0180 addendum, robustness part 9).
+    We(u32),
 }
 
 /// End the process with `rc` now, without an exit list (unless it is
@@ -786,9 +789,16 @@ impl super::Loader {
     }
 
     /// Whether thread 1, now at `vcpu`'s registers, can take a handler
-    /// call: 32-bit code with room on its stack.
+    /// call: 32-bit code with room on its stack, or a WE program's 64-bit
+    /// code at ring 3 with room below its red zone for the records.
     pub(crate) fn can_take_signal(&self, vcpu: &dyn VcpuBackend) -> bool {
         let (Ok(regs), Ok(sregs)) = (vcpu.get_regs(), vcpu.get_sregs()) else { return false };
+        if sregs.cs.l != 0 {
+            return sregs.cs.selector != KERNEL_CODE_SEL
+                && u32::try_from(regs.rsp).ok()
+                    .and_then(|rsp| rsp.checked_sub(super::we_xcpt::FRAME_BYTES))
+                    .is_some_and(|low| self.guest_read::<u64>(low).is_some());
+        }
         let esp = regs.rsp as u32;
         let room = esp.checked_sub(HANDLER_FRAME_BYTES)
             .is_some_and(|low| self.guest_read::<u32>(low).is_some() && self.guest_read::<u32>(esp - 4).is_some());
@@ -844,7 +854,8 @@ impl super::Loader {
                 Signal16::Nothing => SignalAction::None,
             };
         }
-        // Only 32-bit code with room on its stack can take a handler call.
+        // Only 32-bit code or a WE program's with room on its stack can
+        // take a handler call.
         if !self.can_take_signal(vcpu) {
             return SignalAction::None;
         }
@@ -865,6 +876,9 @@ impl super::Loader {
         debug!("  [VCPU {}] XCPT_SIGNAL {} for thread 1", vcpu_id, signal);
         if ends {
             return SignalAction::EndProcess;
+        }
+        if sregs.cs.l != 0 {
+            return SignalAction::We(signal);
         }
         let fault = FaultContext {
             eax: regs.rax as u32, ebx: regs.rbx as u32, ecx: regs.rcx as u32, edx: regs.rdx as u32,

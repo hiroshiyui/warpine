@@ -231,6 +231,9 @@ pub(crate) enum WeCallEnd {
     ExitProcess(u32),
     /// `DosExitList(EXLST_EXIT)` from an exit-list routine: the next one.
     ExitListNext,
+    /// An exception nobody handled (`DosRaiseException`'s): the process
+    /// ends after its exit list, whose routines get this termination code.
+    Unhandled(u32),
 }
 
 /// Whether `addr` is canonical in 48-bit long mode: bits 63–47 all equal.
@@ -511,8 +514,7 @@ impl super::Loader {
                         description: "a WE program's DosRaiseException that no handler took".into(),
                     });
                     self.dump_crash_report(&report);
-                    self.end_process(TC_TRAP);
-                    WeCallEnd::End(ThreadEnd::Process)
+                    WeCallEnd::Unhandled(TC_EXCEPTION)
                 }
             },
             Some("DosUnwindException") => return match self.we_unwind_exception(vcpu, vcpu_id, regs.rdi, regs.rsi, regs.rdx) {
