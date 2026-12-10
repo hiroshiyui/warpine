@@ -1791,7 +1791,9 @@ mod tests {
     /// Mono from ever being chosen full screen on a real display.
     #[test]
     fn the_full_screen_fill_comes_from_the_window_pixels() {
-        assert!(sdl3::hint::set("SDL_VIDEO_DRIVER", "dummy"));
+        // Over the environment's driver too (CI names one; SDL then refuses
+        // a hint of normal priority).
+        assert!(sdl3::hint::set_with_priority("SDL_VIDEO_DRIVER", "dummy", &sdl3::hint::Hint::Override));
         let sdl = sdl3::init().expect("SDL");
         let video = sdl.video().expect("SDL video");
         let window = video.window("fill", 1920, 1080).build().expect("window");
