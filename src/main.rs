@@ -508,21 +508,10 @@ fn main() {
     loader::paging::set_nx_enforced(nx);
     match format {
         ExeFormat::NE => run_ne(file_path, &remaining_args[1..]),
-        ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..]),
-        ExeFormat::WE => run_we(file_path),
+        ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false),
+        // Warpine's 64-bit programs (ADR-0179, ADR-0180): no debugger yet.
+        ExeFormat::WE => run_lx(file_path, None, &remaining_args[1..], true),
     }
-}
-
-/// A WE (Warpine Executable) program (ADR-0179): its file is checked, but
-/// long mode (ADR-0180) is not built yet, so it is refused with a message
-/// saying so rather than as an unknown format.
-fn run_we(file_path: &str) {
-    if let Err(e) = std::fs::File::open(file_path).and_then(lx::LxFile::parse_we) {
-        eprintln!("warpine: {file_path}: {e}");
-        std::process::exit(1);
-    }
-    eprintln!("warpine: {file_path}: a WE (Warpine Executable) program; this Warpine does not run 64-bit programs yet (ADR-0180)");
-    std::process::exit(1);
 }
 
 /// Confine this process with Landlock (ADR-0111) to its drives, the
@@ -732,9 +721,15 @@ fn run_vio_session(shared: Arc<loader::SharedState>, title: &str, app_type: lx::
     std::process::exit(code);
 }
 
-fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str]) {
+/// Run a 32-bit LX program, or with `we` a WE one (ADR-0180).
+fn run_lx(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, args: &[&str], we: bool) {
     // Phase 1: Try to open and parse LX executable
-    let lx_file = match lx::LxFile::open(file_path) {
+    let parsed = if we {
+        std::fs::File::open(file_path).and_then(lx::LxFile::parse_we)
+    } else {
+        lx::LxFile::open(file_path)
+    };
+    let lx_file = match parsed {
         Ok(lx) => lx,
         Err(e) => {
             eprintln!("Failed to parse LX executable '{}': {}", file_path, e);
@@ -1142,7 +1137,10 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
     }
 
     let shared = loader.get_shared();
-    let is_pm = loader.is_pm_app(&lx_file);
+    // A WE program runs in long mode (ADR-0180), a console program for now.
+    let we = lx_file.we.is_some();
+    shared.we_program.store(we, std::sync::atomic::Ordering::Relaxed);
+    let is_pm = !we && loader.is_pm_app(&lx_file);
     shared.pm_app.store(is_pm, std::sync::atomic::Ordering::Relaxed);
 
     // A stack object past the program area, placed in the allocator
@@ -1196,8 +1194,10 @@ fn run_lx_program(mut loader: loader::Loader, mut lx_file: lx::LxFile, module: l
         // When stdout is piped (e.g. spawned as a child by DosExecPgm), fall
         // back to headless mode automatically — no env var needed.
         use std::io::IsTerminal;
-        let headless = headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(),
-                                          std::io::stdout().is_terminal());
+        // A WE program runs on the console it was started from: VIO for
+        // WE programs is not built yet (ADR-0180).
+        let headless = we || headless_requested(std::env::var_os("WARPINE_HEADLESS").is_some(),
+                                                std::io::stdout().is_terminal());
         if headless {
             // Headless / terminal mode: run directly (never returns).
             loader.setup_and_run_cli(&lx_file);

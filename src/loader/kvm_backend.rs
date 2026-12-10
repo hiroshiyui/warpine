@@ -75,14 +75,16 @@ impl VmBackend for KvmVmBackend {
 }
 
 /// The guest's CPUID table: the extended leaves up to `0x80000001`, whose
-/// EDX reports NX (ADR-0131); nothing else.
+/// EDX reports NX (ADR-0131) and long mode (ADR-0180: KVM accepts
+/// EFER.LME only then, for WE programs); nothing else.
 fn nx_cpuid() -> Result<kvm_bindings::CpuId, String> {
     const EXT_MAX: u32 = 0x8000_0000;
     const EXT_FEATURES: u32 = 0x8000_0001;
     const EDX_NX: u32 = 1 << 20;
+    const EDX_LM: u32 = 1 << 29;
     let entries = [
         kvm_bindings::kvm_cpuid_entry2 { function: EXT_MAX, eax: EXT_FEATURES, ..Default::default() },
-        kvm_bindings::kvm_cpuid_entry2 { function: EXT_FEATURES, edx: EDX_NX, ..Default::default() },
+        kvm_bindings::kvm_cpuid_entry2 { function: EXT_FEATURES, edx: EDX_NX | EDX_LM, ..Default::default() },
     ];
     kvm_bindings::CpuId::from_entries(&entries).map_err(|e| format!("CPUID table: {e:?}"))
 }
@@ -201,6 +203,11 @@ impl VcpuBackend for KvmVcpu {
             rcx: r.rcx, rdx: r.rdx, rsi: r.rsi, rdi: r.rdi,
             rbp: r.rbp, rflags: r.rflags,
         })
+    }
+
+    fn get_upper_regs(&self) -> Result<[u64; 8], String> {
+        let r = self.fd.get_regs().map_err(|e| e.to_string())?;
+        Ok([r.r8, r.r9, r.r10, r.r11, r.r12, r.r13, r.r14, r.r15])
     }
 
     fn set_regs(&mut self, g: &GuestRegs) -> Result<(), String> {

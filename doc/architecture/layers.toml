@@ -89,7 +89,7 @@ id = "vcpu"
 zone = "host"
 label = "vCPUs and threads: VM exits, kicks, callbacks, exceptions, signals (ADR-0007, ADR-0023)"
 modules = [
-  "loader/vm_backend.rs", "loader/kvm_backend.rs", "loader/vcpu.rs", "loader/threads.rs",
+  "loader/vm_backend.rs", "loader/kvm_backend.rs", "loader/vcpu.rs", "loader/we_exec.rs", "loader/threads.rs",
   "loader/critsec.rs", "loader/exitlist.rs", "loader/seh.rs", "loader/signals.rs",
   "loader/host_signal.rs", "loader/interrupt.rs",
 ]

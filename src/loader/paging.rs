@@ -445,6 +445,34 @@ pub fn pdpt_of_block(base: u32) -> [u8; PDPT_SIZE as usize] {
     pdpt
 }
 
+/// WE (ADR-0180): a WE process's threads take the first half of the slots
+/// only. For each, the page of its slot in the PDPT area holds its PML4, so
+/// its CR3 is the page a 32-bit thread's would be (`block_of_cr3` holds),
+/// and the page of slot + `WE_SLOTS` its PDPT.
+pub const WE_SLOTS: u32 = PAGING_BLOCKS / 2;
+/// Long mode's entries above the directories: present, writable and user,
+/// so the directories' and tables' own entries decide (ADR-0180).
+const UPPER_ENTRY_FLAGS: u64 = PTE_PRESENT | PTE_WRITABLE | PTE_USER | PTE_ACCESSED;
+
+/// A WE thread's PML4 and PDPT pages for the block at `base` (address and
+/// contents each, ADR-0180): the PML4's first entry leads to the PDPT, whose
+/// four entries are the PAE PDPT's (`pdpt_of_block`) with long mode's
+/// flags; the rest is not present. None for a block outside WE's slots.
+pub fn long_mode_tables(base: u32) -> Option<[(u32, Vec<u8>); 2]> {
+    let slot = block_slot(base).filter(|&s| s < WE_SLOTS)?;
+    let pml4_at = PDPT_AREA_BASE + slot * PAGE_SIZE;
+    let pdpt_at = PDPT_AREA_BASE + (slot + WE_SLOTS) * PAGE_SIZE;
+    let mut pml4 = vec![0u8; PAGE_SIZE as usize];
+    pml4[..8].copy_from_slice(&(u64::from(pdpt_at) | UPPER_ENTRY_FLAGS).to_le_bytes());
+    let mut pdpt = vec![0u8; PAGE_SIZE as usize];
+    let pae = pdpt_of_block(base);
+    for k in 0..PDPT_SIZE as usize / 8 {
+        let dir = u64::from_le_bytes(pae[8 * k..8 * k + 8].try_into().expect("8 bytes")) & !PDPTE_PRESENT;
+        pdpt[8 * k..8 * k + 8].copy_from_slice(&(dir | UPPER_ENTRY_FLAGS).to_le_bytes());
+    }
+    Some([(pml4_at, pml4), (pdpt_at, pdpt)])
+}
+
 /// The CR3 value of the block at `base`: its PDPT, the page of its slot in
 /// the PDPT area; None for an address that is no block.
 pub fn cr3_of_block(base: u32) -> Option<u32> {
@@ -591,6 +619,22 @@ impl super::Loader {
             return None;
         }
         cr3
+    }
+
+    /// Allocate and fill a WE thread's paging block (ADR-0180): the same
+    /// block and directories as a 32-bit thread's, under a PML4; its CR3
+    /// value, or None without memory or past WE's slots.
+    pub(crate) fn alloc_paging_block_we(&self, tib: u32) -> Option<u32> {
+        self.ensure_process_tables();
+        let base = self.shared.paging_arena.lock_or_recover().alloc()?;
+        let block = paging_block(base, tib, nx_enforced());
+        let written = long_mode_tables(base).is_some_and(|tables| self.system_write_bytes(base, &block).is_some()
+            && tables.iter().all(|(at, page)| self.system_write_bytes(*at, page).is_some()));
+        if !written {
+            self.shared.paging_arena.lock_or_recover().free(base);
+            return None;
+        }
+        cr3_of_block(base)
     }
 
     /// Write the process tables (ADR-0114) once, before the first thread's
@@ -823,6 +867,20 @@ mod tests {
         assert_eq!(ring0_page_of_tlm(BASE + TLM_OFFSET), Some(BASE + RING0_OFFSET));
         assert_eq!(ring0_page_of_tlm(0), None);
         assert_eq!(KERNEL_DATA_SEL & 3, 0, "SS0's RPL is 0");
+        // A WE thread (ADR-0180): its PML4 in the same page CR3 names, its
+        // PDPT in slot 5 + WE_SLOTS's, the same directories with long
+        // mode's flags; past WE's slots, none.
+        let [(pml4_at, pml4), (pdpt_at, pdpt)] = long_mode_tables(BASE).expect("slot 5");
+        assert_eq!(Some(pml4_at), cr3_of_block(BASE));
+        assert_eq!(pdpt_at, PDPT_AREA_BASE + (5 + WE_SLOTS) * PAGE_SIZE);
+        assert_eq!(entry(&pml4, 0), u64::from(pdpt_at) | UPPER_ENTRY_FLAGS);
+        assert!((1..512).all(|i| entry(&pml4, 8 * i) == 0), "one PML4 entry");
+        let long: Vec<u64> = (0..4).map(|k| entry(&pdpt, 8 * k)).collect();
+        let pae: Vec<u64> = (0..4).map(|k| (entry(&p, 8 * k) & !PDPTE_PRESENT) | UPPER_ENTRY_FLAGS).collect();
+        assert_eq!(long, pae, "the PAE PDPT's directories");
+        assert!((4..512).all(|i| entry(&pdpt, 8 * i) == 0));
+        const { assert!(UPPER_ENTRY_FLAGS & PTE_XD == 0, "no-execute is the directories' to decide") };
+        assert_eq!(long_mode_tables(block_base(WE_SLOTS)), None, "past WE's slots");
         let fields = [TSS_ESP0_OFFSET, TSS_SS0_OFFSET, TSS_IOMAP_OFFSET - 2];
         for off in (0..PAGE_SIZE).step_by(4).filter(|o| !fields.contains(o)) {
             assert_eq!(word(off), 0, "ring-0 page offset {off:#x}");

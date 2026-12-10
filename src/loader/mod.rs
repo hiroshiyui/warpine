@@ -86,6 +86,8 @@ pub(crate) mod exit_report;
 pub(crate) mod file_attrs;
 mod pm_track;
 mod vcpu;
+/// WE programs in long mode (ADR-0180).
+mod we_exec;
 mod api_dispatch;
 mod doscalls;
 mod pm_win;
@@ -602,6 +604,9 @@ pub struct SharedState {
     /// or PMGPI); set before its first thread runs. Calls OS/2 refuses to
     /// PM programs (`DosSetSignalExceptionFocus`) check it.
     pub pm_app: AtomicBool,
+    /// The program is a WE (Warpine Executable) one, run in long mode
+    /// (ADR-0180); set before its first thread runs.
+    pub we_program: AtomicBool,
     /// A 16-bit program's segments (`DosAllocSeg`, `DosAllocHuge`; ADR-0134).
     pub seg16: Mutex<seg16::Seg16Table>,
     /// The free scratch blocks of the 16-bit file calls (`ne_file16.rs`):
@@ -795,6 +800,7 @@ impl Loader {
             kbd_cond: Condvar::new(),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
+            we_program: AtomicBool::new(false),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
             ne_program: AtomicBool::new(false),
@@ -941,6 +947,7 @@ impl Loader {
             kbd_cond:     Condvar::new(),
             use_sdl_text: AtomicBool::new(false),
             pm_app: AtomicBool::new(false),
+            we_program: AtomicBool::new(false),
             seg16: Mutex::new(seg16::Seg16Table::default()),
             ne_scratch: Mutex::new(Vec::new()),
             ne_program: AtomicBool::new(false),

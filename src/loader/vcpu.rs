@@ -157,6 +157,10 @@ impl super::Loader {
     }
 
     pub(crate) fn create_initial_vcpu(&self, entry_eip: u64, entry_esp: u64) -> Box<dyn VcpuBackend> {
+        // A WE program starts in long mode (ADR-0180).
+        if self.is_we() {
+            return self.create_initial_vcpu_we(entry_eip, entry_esp);
+        }
         let mut vcpu = self.vm.create_vcpu(0).unwrap();
         // Set up 32-bit flat segment registers, CR0/CR4, GDT, IDT, and
         // thread 1's page tables (thread-local memory, ADR-0088).
@@ -1494,6 +1498,16 @@ impl super::Loader {
                         // signal for thread 1 only when it can take it now.
                         let signals_ok = tid == MAIN_TID && self.can_take_signal(&*vcpu);
                         interrupt::begin_call(tid, signals_ok);
+                        // A WE program's call: System V arguments, its own
+                        // return (ADR-0180).
+                        if self.is_we() {
+                            let end = self.we_api_call(&mut *vcpu, vcpu_id, ordinal);
+                            interrupt::end_call();
+                            match end {
+                                super::we_exec::WeCallEnd::Continue => continue,
+                                super::we_exec::WeCallEnd::End(end) => return end,
+                            }
+                        }
                         // A call a registered 16-bit subsystem replaces goes
                         // to its routine; the registration calls themselves
                         // (ne_register16.rs, ADR-0137 addendum).

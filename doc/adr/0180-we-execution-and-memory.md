@@ -73,6 +73,19 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 - handles of 32 significant bits;
 - the paging's fourth level built over the PAE tables.
 
+## Addendum (2026-12-10): the first milestone built
+
+`src/loader/we_exec.rs`, `paging.rs`'s `long_mode_tables` / `alloc_paging_block_we`, and `main.rs` running a WE program through `run_lx`. A WE console program now runs: GCC's `-m64` output prints through `DosWrite` and ends through `DosExit`. What the build settled, and what is still interim:
+
+- **Where the PML4 lives:** a WE thread's CR3 is its slot's page in the PDPT area, as for a 32-bit thread, so `block_of_cr3` holds; that page is its PML4, and the PDPT goes into the page of slot + `WE_SLOTS` (2048). So a WE process may have at most 2048 threads. Only thread 1 exists yet; `DosCreateThread` for WE must keep to it.
+- **CPUID** reports long mode (EDX bit 29 of `0x80000001`) to every process: KVM accepts EFER.LME only then. It is true of the processor, and a 32-bit program that asks learns no more than OS/2 on the same machine would tell it.
+- **Entry:** RSP 16-byte aligned less the 8-byte return address, which is the exit trap (a return ends the program). RDI, RSI, RDX and RCX hold what a 32-bit program finds on its stack: the module handle, 0, the environment, the command line.
+- **The calls WE programs may make** are a table by registry name (`WE_CALLS`): `DosWrite` and `DosExit` so far, each with its pointer arguments. It is written by hand until `gen_api` derives it from the SDK headers. Another call returns `ERROR_INVALID_FUNCTION`, and a pointer at or above 4 GB returns `ERROR_INVALID_PARAMETER`.
+- **No 64-bit descriptors, TSS or IDT yet:** CS's hidden state is 64-bit with the 32-bit code selector, as nothing reloads it. A fault meets the 32-bit IDT, which long mode cannot use, so it ends as a triple fault: a crash report and `TC_TRAP`, as any trap ends.
+- **Not yet:** the 64-bit TIB and PIB (FS still points at the 32-bit TIB, which WE programs should not read); exit lists; callbacks into WE code; VIO (WE programs run on the console they were started from); WE programs in packages; `--gdb`.
+
+**Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); the integration test with `samples/we_hello` (next).
+
 **Tests (when implemented):**
 - the PML4 tables: only Warpine's pages present, supervisor-only and no-execute as in 32-bit;
 - register arguments read and truncated by kind, pointers above 4 GB refused;

@@ -274,10 +274,9 @@ Features for people using Warpine day to day. Each PM program keeps drawing on W
 A platform for new native programs (Warpine's own apps first), never called a 64-bit OS/2: the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), long mode at ring 3 with memory below 4 GB first (ADR-0180), the System V AMD64 psABI with LP64 (ADR-0109 and its addendum).
 
 - [ ] **First milestone: `we_hello`** (`DosWrite`, `DosExit`) built by GCC, clang and Rust, with integration tests.
-  - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `ExeFormat::WE` running its program instead of refusing it, and `DosQueryAppType` / `DosExecPgm` recognising WE files.
-  - [ ] Long mode: `setup_vcpu_segments_64bit`, the fourth paging level over the PAE tables, 64-bit descriptors, IDT stubs and TSS, r8–r15 and CPUID's long-mode bit, 64-bit fault frames in `ring.rs`.
-  - [ ] Calls: System V arguments into the registry's argument array, pointers told from the SDK headers (through `gen_api`) and refused above 4 GB, the return through RAX.
+  - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `DosQueryAppType` / `DosExecPgm` recognising WE files.
   - [ ] The 64-bit TIB and PIB (ADR-0180 point 5), `DosGetInfoBlocks`.
+  - [ ] WE's 64-bit descriptors, TSS and IDT, so a fault reaches Warpine as an exception instead of a triple fault (ADR-0180 addendum); exit lists; `WE_CALLS` generated from the SDK headers through `gen_api`, and more calls; WE programs in a VIO window and in packages; `--gdb`.
   - [ ] SDK: OS/2 types from `<stdint.h>` under `__x86_64__` with the `_PTR` types, a WE `crt0`, `$(OS2_WE_*)` in `sdk/os2.mk`; `targets/x86_64-warpine-we.json` and width-agnostic guest crates; `samples/we_hello`.
 - [ ] **Then**
   - [ ] LX and WE side by side: `DosExecPgm` and `WinStartApp` starting WE programs and back.

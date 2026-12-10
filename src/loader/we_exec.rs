@@ -1,0 +1,271 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//
+// Running WE programs (ADR-0180): Warpine's 64-bit format (ADR-0179) in
+// long mode at ring 3, its memory below 4 GB, calling Warpine through the
+// same INT 3 thunks as 32-bit programs with System V arguments.
+//
+// What this first milestone does: thread 1 of a console program, the calls
+// in `WE_CALLS`. Not yet (`doc/TODOs.md`, "WE"): 64-bit descriptors, TSS
+// and IDT — a fault meets no valid gate and the program ends as a triple
+// fault does (`TC_TRAP`); the 64-bit TIB and PIB; more threads; callbacks.
+
+use std::sync::atomic::Ordering;
+
+use tracing::{debug, warn};
+
+use super::api_registry;
+use super::constants::*;
+use super::threads::ThreadEnd;
+use super::vm_backend::VcpuBackend;
+use super::ApiResult;
+
+/// The System V AMD64 psABI's integer argument registers, in order, as
+/// `we_args` takes them: RDI, RSI, RDX, RCX, R8, R9; more arguments are on
+/// the stack above the return address.
+pub const REGISTER_ARGS: usize = 6;
+/// The return address a call pushes: 8 bytes.
+const RETURN_ADDRESS_BYTES: u64 = 8;
+/// The most arguments a Warpine call takes (`handle_api_call_ex`'s array).
+const MAX_ARGS: usize = 10;
+
+/// A call WE programs may make (ADR-0180 point 4): the registry's name, and
+/// which of its arguments are pointers (bit i: argument i), checked whole;
+/// the others are 32-bit values, whose registers' upper halves the psABI
+/// leaves undefined, truncated. Written by hand for the first milestone;
+/// to be generated from the SDK headers through `gen_api` (TODOs).
+struct WeCall {
+    module: &'static str,
+    name: &'static str,
+    pointers: u16,
+}
+
+static WE_CALLS: &[WeCall] = &[
+    // DosExit(ULONG action, ULONG result)
+    WeCall { module: "DOSCALLS", name: "DosExit", pointers: 0 },
+    // DosWrite(HFILE, PVOID buffer, ULONG length, PULONG written)
+    WeCall { module: "DOSCALLS", name: "DosWrite", pointers: 0b1010 },
+];
+
+/// Why a WE call's arguments were refused.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ArgError {
+    /// Argument `n` is a pointer at or above 4 GB (ADR-0180 point 3).
+    PointerAbove4Gb(usize),
+    /// A stack argument could not be read.
+    StackUnreadable(usize),
+}
+
+/// The 32-bit argument array the registry's handlers take, from a WE
+/// call's System V arguments: `registers` (RDI … R9), then `stack(i)` for
+/// argument `REGISTER_ARGS + i`. Pointers (`pointers`, bit per argument)
+/// must lie below 4 GB; the other values keep their low 32 bits.
+pub fn we_args(argc: usize, pointers: u16, registers: [u64; REGISTER_ARGS],
+               stack: impl Fn(usize) -> Option<u64>) -> Result<[u32; MAX_ARGS], ArgError> {
+    let mut args = [0u32; MAX_ARGS];
+    for (i, slot) in args.iter_mut().enumerate().take(argc.min(MAX_ARGS)) {
+        let value = match registers.get(i) {
+            Some(&v) => v,
+            None => stack(i - REGISTER_ARGS).ok_or(ArgError::StackUnreadable(i))?,
+        };
+        if pointers & (1 << i) != 0 && value > u64::from(u32::MAX) {
+            return Err(ArgError::PointerAbove4Gb(i));
+        }
+        *slot = value as u32;
+    }
+    Ok(args)
+}
+
+/// The WE call made at thunk `ordinal`: its registry entry and pointer
+/// mask, or None for a call WE programs cannot make yet.
+fn we_call(ordinal: u32) -> Option<(&'static api_registry::ApiEntry, u16)> {
+    let entry = api_registry::find(ordinal)?;
+    WE_CALLS.iter().find(|c| c.module == entry.module && c.name == entry.name).map(|c| (entry, c.pointers))
+}
+
+/// What the run loop does after a WE call.
+pub(crate) enum WeCallEnd {
+    /// The program goes on.
+    Continue,
+    /// The thread (or the process) ends.
+    End(ThreadEnd),
+}
+
+impl super::Loader {
+    /// Whether this process runs a WE program (ADR-0180).
+    pub(crate) fn is_we(&self) -> bool {
+        self.shared.we_program.load(Ordering::Relaxed)
+    }
+
+    /// Long mode for a WE thread (ADR-0180): 64-bit code at ring 3, the
+    /// thread's tables under its PML4 (`cr3`), FS at its TIB as in 32-bit.
+    /// The code and data selectors are the 32-bit ones' (only their hidden
+    /// state counts while no gate or `iretq` loads them); the 64-bit
+    /// descriptors come with WE's exceptions.
+    pub(crate) fn setup_vcpu_segments_64bit(&self, vcpu: &mut dyn VcpuBackend, tib_base: u64, cr3: u32) {
+        use super::ring::{user_selector, USER_RING};
+        const EFER_LME: u64 = 1 << 8;
+        const EFER_LMA: u64 = 1 << 10;
+        const CR0_PE: u64 = 1 << 0;
+        const CR0_NE: u64 = 1 << 5;
+        const CR0_EM: u64 = 1 << 2;
+        const CR0_TS: u64 = 1 << 3;
+        const CR4_OSFXSR: u64 = 1 << 9;
+        const CR4_OSXMMEXCPT: u64 = 1 << 10;
+        const CODE_TYPE: u8 = 11; // execute/read, accessed
+        const DATA_TYPE: u8 = 3; // read/write, accessed
+        let mut sregs = vcpu.get_sregs().expect("WE: the vCPU's special registers");
+        let mut cs = sregs.cs.clone();
+        cs.base = 0; cs.limit = 0xFFFF_FFFF; cs.g = 1; cs.present = 1; cs.s = 1; cs.type_ = CODE_TYPE;
+        cs.l = 1; cs.db = 0; // 64-bit code
+        cs.selector = user_selector(0x08); cs.dpl = USER_RING;
+        let mut ds = cs.clone();
+        ds.type_ = DATA_TYPE; ds.l = 0; ds.db = 1; ds.selector = user_selector(0x10);
+        sregs.cs = cs;
+        sregs.ds = ds.clone(); sregs.es = ds.clone(); sregs.gs = ds.clone(); sregs.ss = ds.clone();
+        // The thread's TIB through the FS window, as for 32-bit threads.
+        let mut fs = ds;
+        fs.base = u64::from(FS_WINDOW) + (tib_base & 0xFFF); fs.limit = 0xFFF; fs.g = 0; fs.selector = user_selector(0x18);
+        sregs.fs = fs;
+        sregs.cr0 = ((sregs.cr0 | CR0_PE | CR0_NE) & !CR0_EM & !CR0_TS) | super::paging::CR0_PG | super::paging::CR0_WP;
+        sregs.cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT | super::paging::CR4_PAE;
+        sregs.cr3 = u64::from(cr3);
+        sregs.efer |= EFER_LME | EFER_LMA | super::paging::EFER_NXE;
+        sregs.tr = super::vcpu::task_register();
+        sregs.ldt = super::vcpu::ldt_register();
+        sregs.gdt_base = u64::from(GDT_BASE);
+        sregs.gdt_limit = GDT_SIZE - 1;
+        sregs.idt_base = u64::from(IDT_BASE);
+        sregs.idt_limit = 32 * 8 - 1;
+        vcpu.set_sregs(&sregs).expect("WE: long mode refused by the hypervisor");
+    }
+
+    /// Thread 1 of a WE program, at `entry` with its stack top `stack_top`
+    /// (ADR-0180): long mode, the stack 16-byte aligned with Warpine's
+    /// exit trap as the return address (a return ends the program), and in
+    /// RDI, RSI, RDX and RCX what a 32-bit program finds on its stack: the
+    /// module handle, 0, the environment and the command line.
+    pub(crate) fn create_initial_vcpu_we(&self, entry: u64, stack_top: u64) -> Box<dyn VcpuBackend> {
+        let mut vcpu = self.vm.create_vcpu(0).expect("WE: a vCPU");
+        let Some(cr3) = self.alloc_paging_block_we(TIB_BASE) else {
+            tracing::error!("no memory for thread 1's page tables: the program cannot start");
+            std::process::exit(1);
+        };
+        self.setup_vcpu_segments_64bit(&mut *vcpu, u64::from(TIB_BASE), cr3);
+        let env = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(ENV_ADDR);
+        let cmdline = self.guest_read::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET).unwrap_or(ENV_ADDR);
+        let rsp = (stack_top & !0xF) - RETURN_ADDRESS_BYTES;
+        self.guest_write::<u64>(rsp as u32, u64::from(EXIT_TRAP_ADDR)).expect("WE: the entry stack");
+        let mut regs = vcpu.get_regs().expect("WE: the vCPU's registers");
+        regs.rip = entry;
+        regs.rsp = rsp;
+        regs.rflags = 2;
+        regs.rdi = u64::from(EXE_MODULE_HANDLE);
+        regs.rsi = 0;
+        regs.rdx = u64::from(env);
+        regs.rcx = u64::from(cmdline);
+        vcpu.set_regs(&regs).expect("WE: the vCPU's registers");
+        vcpu
+    }
+
+    /// A call from a WE program at thunk `ordinal` (ADR-0180 point 4): its
+    /// arguments from the registers, the registry's handler, the result in
+    /// RAX and a return past the 8-byte return address. A call WE programs
+    /// cannot make yet returns `ERROR_INVALID_FUNCTION`; a pointer above
+    /// 4 GB, `ERROR_INVALID_PARAMETER`.
+    pub(crate) fn we_api_call(&self, vcpu: &mut dyn VcpuBackend, vcpu_id: u32, ordinal: u32) -> WeCallEnd {
+        let (Ok(regs), Ok(upper)) = (vcpu.get_regs(), vcpu.get_upper_regs()) else {
+            warn!("[VCPU {vcpu_id}] WE call {ordinal}: the registers cannot be read");
+            return WeCallEnd::End(ThreadEnd::Process);
+        };
+        let result = match we_call(ordinal) {
+            None => {
+                warn!("[VCPU {vcpu_id}] WE call {ordinal} ({}) is not available to 64-bit programs yet",
+                      super::api_trace::ordinal_to_name(ordinal));
+                ApiResult::Normal(ERROR_INVALID_FUNCTION)
+            }
+            Some((entry, pointers)) => {
+                let registers = [regs.rdi, regs.rsi, regs.rdx, regs.rcx, upper[0], upper[1]];
+                let stack = |i: usize| u32::try_from(regs.rsp + RETURN_ADDRESS_BYTES * (1 + i as u64)).ok()
+                    .and_then(|at| self.guest_read::<u64>(at));
+                match we_args(usize::from(entry.argc), pointers, registers, stack) {
+                    Ok(args) => {
+                        debug!("[VCPU {vcpu_id}] WE {}({:?})", entry.name, &args[..usize::from(entry.argc).min(MAX_ARGS)]);
+                        (entry.handler)(self, vcpu, vcpu_id, args)
+                    }
+                    Err(e) => {
+                        warn!("[VCPU {vcpu_id}] WE {}: {e:?}", entry.name);
+                        ApiResult::Normal(ERROR_INVALID_PARAMETER)
+                    }
+                }
+            }
+        };
+        match result {
+            ApiResult::Normal(rc) => {
+                let Ok(mut regs) = vcpu.get_regs() else { return WeCallEnd::End(ThreadEnd::Process) };
+                let Some(ret) = u32::try_from(regs.rsp).ok().and_then(|at| self.guest_read::<u64>(at)) else {
+                    warn!("[VCPU {vcpu_id}] WE call {ordinal}: the return address cannot be read");
+                    self.end_process(TC_TRAP);
+                    return WeCallEnd::End(ThreadEnd::Process);
+                };
+                regs.rax = u64::from(rc);
+                regs.rip = ret;
+                regs.rsp += RETURN_ADDRESS_BYTES;
+                if vcpu.set_regs(&regs).is_err() { return WeCallEnd::End(ThreadEnd::Process); }
+                WeCallEnd::Continue
+            }
+            ApiResult::ExitThread(rc) => WeCallEnd::End(ThreadEnd::Thread(rc)),
+            ApiResult::ExitProcess(rc) => {
+                // No exit lists for WE programs yet.
+                if !self.exit_on_thread_1(vcpu_id, rc) {
+                    self.end_process(rc);
+                }
+                WeCallEnd::End(ThreadEnd::Process)
+            }
+            _ => {
+                warn!("[VCPU {vcpu_id}] WE call {ordinal} asked for a 32-bit callback: not for WE programs yet");
+                self.end_process(TC_TRAP);
+                WeCallEnd::End(ThreadEnd::Process)
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Registers in order, then the stack; pointers whole, values
+    /// truncated (their upper halves are undefined in the psABI).
+    #[test]
+    fn arguments_come_from_registers_then_the_stack() {
+        let regs = [0xDEAD_0000_0000_0001, 0x0000_0000_0040_1000, 3, 4, 5, 6];
+        let stack = |i: usize| Some(100 + i as u64);
+        let a = we_args(8, 0b10, regs, stack).expect("valid");
+        assert_eq!(&a[..8], &[1, 0x0040_1000, 3, 4, 5, 6, 100, 101]);
+        assert_eq!(a[8..], [0, 0], "past argc: zero");
+    }
+
+    /// A pointer at or above 4 GB is refused, never truncated; a value
+    /// there is only truncated.
+    #[test]
+    fn pointers_above_4_gb_are_refused() {
+        let regs = [1 << 32, 0, 0, 0, 0, 0];
+        assert_eq!(we_args(2, 0b01, regs, |_| None), Err(ArgError::PointerAbove4Gb(0)));
+        assert_eq!(we_args(2, 0b10, regs, |_| None).expect("a value")[0], 0);
+        assert_eq!(we_args(7, 0b100_0000, [0; 6], |_| Some(u64::from(u32::MAX) + 1)), Err(ArgError::PointerAbove4Gb(6)));
+        assert_eq!(we_args(7, 0, [0; 6], |_| None), Err(ArgError::StackUnreadable(6)));
+    }
+
+    /// WE's calls are the registry's, by name; others are not available.
+    #[test]
+    fn we_calls_are_found_through_the_registry() {
+        let write = api_registry::find_by_module_and_name("DOSCALLS", "DosWrite").expect("DosWrite");
+        let (entry, pointers) = we_call(write).expect("a WE call");
+        assert_eq!((entry.name, entry.argc, pointers), ("DosWrite", 4, 0b1010));
+        let open = api_registry::find_by_module_and_name("DOSCALLS", "DosOpen").expect("DosOpen");
+        assert!(we_call(open).is_none());
+        for c in WE_CALLS {
+            assert!(api_registry::find_by_module_and_name(c.module, c.name).is_some(), "{} is in the registry", c.name);
+        }
+    }
+}

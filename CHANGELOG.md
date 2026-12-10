@@ -13,6 +13,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- **WE programs run** (ADR-0180): in long mode under KVM at ring 3, with their memory below 4 GB. Each thread's existing page tables sit under a PML4, and CPUID reports long mode. Calls into Warpine take System V arguments through the same thunks: RDI, RSI, RDX, RCX, R8, R9, then the stack. A table says which arguments are pointers; those are checked whole and refused above 4 GB, and the rest are truncated. `DosWrite` and `DosExit` come first; a fault ends the program as a trap.
 - **WE files** (ADR-0179): `lx-link --we` links x86-64 objects from GCC or clang (`-m64 -fno-pic -mcmodel=small`) into a WE program. The file has the LX layout with signature `WE`, behind a DOS stub that prints "This program requires Warpine.". An extension header after the LX header gives the CPU level, image base and stack sizes, and `R_X86_64_64` becomes an 8-byte fixup (source type 0x09). The parser reads WE files only through `LxFile::parse_we`, and `warpine` recognises them. Running them waits for long mode (ADR-0180).
 
 ### Changed

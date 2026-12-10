@@ -161,6 +161,11 @@ pub trait VcpuBackend: Send {
     /// Write the general-purpose register state.
     fn set_regs(&mut self, regs: &GuestRegs) -> Result<(), String>;
 
+    /// R8–R15, which only a WE program's 64-bit code uses (ADR-0180: R8
+    /// and R9 carry its fifth and sixth arguments). A backend without them
+    /// gives zeros.
+    fn get_upper_regs(&self) -> Result<[u64; 8], String> { Ok([0; 8]) }
+
     /// Read the current special-register state.
     fn get_sregs(&self) -> Result<GuestSregs, String>;
 
