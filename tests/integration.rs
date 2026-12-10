@@ -3083,6 +3083,14 @@ void _start(void) {
     assert_ne!(code, 0, "the fault ends the program:\n{out}");
     // Through WE's 64-bit IDT, not a triple fault (ADR-0180 addendum).
     assert!(out.contains("CPU Exception #14") && !out.contains("Triple Fault"), "{out}");
+    // --gdb is not served for WE programs yet: said, not ignored.
+    let home = tempfile::tempdir().expect("tempdir");
+    let out = Command::new(env!("CARGO_BIN_EXE_warpine")).args(["--gdb", "1234"]).arg(&exe)
+        .env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path()).env("XDG_RUNTIME_DIR", home.path())
+        .env("WARPINE_HEADLESS", "1").env("WARPINE_CRASH_DIALOG", "off").env("SDL_VIDEODRIVER", "dummy")
+        .output().expect("run warpine");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(err.contains("--gdb is not available for WE (64-bit) programs yet"), "{err}");
 }
 
 /// lx-link refuses position-independent code with a message that says

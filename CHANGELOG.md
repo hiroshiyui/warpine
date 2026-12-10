@@ -14,6 +14,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Added
 
+- `warpine --gdb` with a WE program says that no debugger is available for 64-bit programs yet, where it was ignored; ADR-0180's addendum plans the stub's x86-64 target and `lx-link`'s ELF64 debug companion.
 - **Exit lists for WE programs** (ADR-0180 addendum): `DosExitList` adds a WE program's routines, and its `DosExit(EXIT_PROCESS)` runs them on thread 1 as for a 32-bit program, each called with the termination code in RDI.
 - **Threads for WE programs** (ADR-0180 addendum): `DosCreateThread` starts a WE thread in long mode, with its own paging block, 64-bit TIB and growing stack, and its parameter in RDI. `samples/we_hello` runs one and waits for it.
 - **`setjmp`, `longjmp` and messages for WE programs** (ADR-0180 addendum): x86-64 versions of `setjmp` / `longjmp` (a 64-byte `jmp_buf`) and of the `DosGetMessage` stub are in the WE C runtime. `DosInsertMessage` and `DosGetMessage` take a WE program's table of 8-byte string pointers; Warpine copies it into 4-byte entries for the handler. `samples/we_hello` reads a message from its bound message file.

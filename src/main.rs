@@ -509,8 +509,15 @@ fn main() {
     match format {
         ExeFormat::NE => run_ne(file_path, &remaining_args[1..]),
         ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false),
-        // Warpine's 64-bit programs (ADR-0179, ADR-0180): no debugger yet.
-        ExeFormat::WE => run_lx(file_path, None, &remaining_args[1..], true),
+        // Warpine's 64-bit programs (ADR-0179, ADR-0180): no debugger yet
+        // (the stub speaks i386 only, ADR-0180 addendum), said rather than
+        // ignored.
+        ExeFormat::WE => {
+            if gdb_port.is_some() {
+                eprintln!("warpine: --gdb is not available for WE (64-bit) programs yet; running without a debugger");
+            }
+            run_lx(file_path, None, &remaining_args[1..], true)
+        }
     }
 }
 

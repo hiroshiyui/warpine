@@ -86,6 +86,17 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
 
+## Addendum (2026-12-10): GDB for WE programs, the plan
+
+`--gdb` with a WE program now says that no debugger is available, where it was ignored. Debugging WE programs is larger than a step of its own, and its parts are these:
+
+- **The stub:** `gdb_stub.rs`'s target is built for `gdbstub_arch`'s i386 type (`X86_SSE`: 32-bit registers and addresses, in the register packets, the breakpoints and the stop reasons). A WE program needs `X86_64_SSE`. Either the target becomes generic over a small trait bridging the two register sets and address widths, or a second target type serves WE processes; the session loop (`GdbBlockingEventLoop`) follows the target's address width. The stub is launched before the program's kind is known (`run_lx_program`), so `we_program` must be set first.
+- **The target description:** `i386:x86-64` with the SSE feature, no OS ABI (as for i386, ADR-0104).
+- **The debug companion:** `lx-link`'s `debug_elf` writes an i386 ELF (`ELFCLASS32`, `EM_386`) and applies only 32-bit absolute relocations to the DWARF sections. A WE program's companion needs ELF64 (`EM_X86_64`), and `R_X86_64_64` / `R_X86_64_32` applied in its debug sections; library lists follow (ADR-0104).
+- **Memory:** addresses above 4 GB are refused, as WE's memory lies below it.
+
+Sources when built: GDB's documentation (the remote protocol, target descriptions), the ELF and DWARF specifications, the psABI. This addendum records a plan, not a decision made in code.
+
 ## Addendum (2026-12-10): exit lists for WE programs
 
 `DosExitList` works for WE programs, as `exitlist.rs` runs it for 32-bit ones:
