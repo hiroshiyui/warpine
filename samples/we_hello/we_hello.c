@@ -10,6 +10,8 @@
  *   - files: DosOpen (its EA buffer NULL), DosWrite, DosRead, DosClose,
  *     DosDelete; DosQuerySysInfo, DosGetDateTime, DosSleep (the calls of
  *     the generated table, src/loader/we_calls.rs);
+ *   - DosGetInfoBlocks: the 64-bit TIB and PIB (thread 1, the process's
+ *     id, its command line, the stack around a local);
  *   - a pointer to data laid out otherwise in 64-bit code refused unless
  *     NULL (DosAllocMem's PPVOID: ERROR_INVALID_PARAMETER for now);
  *   - DosWrite's result and count, and DosExit's code (it ends with 7).
@@ -85,6 +87,13 @@ int main(int argc, char **argv)
     DATETIME dt;
     check("DosGetDateTime", DosGetDateTime(&dt) == NO_ERROR && dt.year >= 2000 && dt.month >= 1 && dt.month <= 12);
     check("DosSleep", DosSleep(1) == NO_ERROR);
+    PTIB tib = 0;
+    PPIB pib = 0;
+    int local = 0;
+    check("DosGetInfoBlocks", DosGetInfoBlocks(&tib, &pib) == NO_ERROR && tib && pib
+          && tib->tib_ptib2 && tib->tib_ptib2->tib2_ultid == 1 && pib->pib_ulpid != 0
+          && pib->pib_pchcmd && same(pib->pib_pchcmd, argv[0])
+          && (char *)tib->tib_pstack <= (char *)&local && (char *)&local < (char *)tib->tib_pstacklimit);
     PVOID mem = 0;
     check("a pointer to a pointer is refused for now", DosAllocMem(&mem, 4096, PAG_READ | PAG_WRITE | PAG_COMMIT) == 87);
     check("DosWrite wrote every byte", written_total > 0);

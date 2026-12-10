@@ -3025,7 +3025,7 @@ fn test_we_hello_from_gcc_and_clang() {
         assert!(out.status.success(), "lx-link --we ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         let (out, code) = run_sample_args(exe.to_str().unwrap(), &["one", "two"], 15, &[]);
         assert!(!out.contains("FAIL"), "{compiler}:\n{out}");
-        assert_eq!(out.matches("ok   ").count(), 13, "{compiler}:\n{out}");
+        assert_eq!(out.matches("ok   ").count(), 14, "{compiler}:\n{out}");
         assert!(out.contains("Hello from WE") && out.contains("we_hello: done"), "{compiler}:\n{out}");
         assert_eq!(code, 7, "{compiler}:\n{out}");
     }

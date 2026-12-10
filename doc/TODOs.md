@@ -277,7 +277,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
 
 - [ ] **Then**
   - [ ] `.eh_frame` in an object of its own, named by the extension (ADR-0179 addendum: in the data object for now); `DosQueryAppType` / `DosExecPgm` recognising WE files.
-  - [ ] The 64-bit TIB and PIB (ADR-0180 point 5), `DosGetInfoBlocks`.
   - [ ] Exit lists; the 64-bit layouts of the structures that hold pointers, so their calls take more than NULL (ADR-0180 addendum); WE programs in a VIO window and in packages; `--gdb`.
   - [ ] A C runtime (`$(OS2_LIBC)`) and the crates' allocator for WE (`DosAllocMem` among `WE_CALLS`): C and Rust programs use the API alone today.
   - [ ] LX and WE side by side: `DosExecPgm` and `WinStartApp` starting WE programs and back.

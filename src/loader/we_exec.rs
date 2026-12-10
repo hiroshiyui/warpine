@@ -46,6 +46,41 @@ const KERNEL_CODE_ACCESS: u8 = 0x9B;
 /// SS as the CPU pushed them.
 const FRAME_WORDS: usize = 7;
 
+/// WE's 64-bit TIB and PIB (ADR-0180 point 5): written beside Warpine's
+/// 32-bit ones, which stay its records, from them; the TIB `WE_TIB_OFFSET`
+/// past the thread's 32-bit TIB (its TIB2, the same in both models, shared),
+/// the PIB `WE_PIB_OFFSET` past the 32-bit PIB. The members' offsets
+/// follow from the psABI's rules (pointers 8 bytes, ULONG 4, natural
+/// alignment), as the SDK's own `TIB` and `PIB` lay out for x86-64.
+pub const WE_TIB_OFFSET: u32 = 0x80;
+pub const WE_PIB_OFFSET: u32 = 0x40;
+mod we_tib {
+    pub const PEXCHAIN: u32 = 0x00;
+    pub const PSTACK: u32 = 0x08;
+    pub const PSTACKLIMIT: u32 = 0x10;
+    pub const PTIB2: u32 = 0x18;
+    pub const VERSION: u32 = 0x20;
+    pub const ORDINAL: u32 = 0x24;
+}
+mod we_pib {
+    pub const PID: u32 = 0x00;
+    pub const PPID: u32 = 0x04;
+    pub const HMTE: u32 = 0x08;
+    pub const PCHCMD: u32 = 0x10;
+    pub const PCHENV: u32 = 0x18;
+    pub const STATUS: u32 = 0x20;
+    pub const TYPE: u32 = 0x24;
+}
+/// The 32-bit TIB's members (`tib_pstack` … `tib_ordinal`) and PIB's, by
+/// their offsets there.
+const TIB32_PSTACK: u32 = 0x04;
+const TIB32_PSTACKLIMIT: u32 = 0x08;
+const TIB32_VERSION: u32 = 0x10;
+const TIB32_ORDINAL: u32 = 0x14;
+const PIB32_HMTE: u32 = 0x08;
+const PIB32_STATUS: u32 = 0x14;
+const PIB32_TYPE: u32 = 0x18;
+
 /// A long-mode interrupt gate to `handler` through code selector
 /// `selector`, as its two 8-byte halves (Intel SDM Vol. 3A, 6.14.1): offset
 /// 15:0, the selector, IST 0, the type and attributes, offset 31:16; then
@@ -162,9 +197,11 @@ impl super::Loader {
         ds.type_ = DATA_TYPE; ds.l = 0; ds.db = 1; ds.selector = user_selector(0x10);
         sregs.cs = cs;
         sregs.ds = ds.clone(); sregs.es = ds.clone(); sregs.gs = ds.clone(); sregs.ss = ds.clone();
-        // The thread's TIB through the FS window, as for 32-bit threads.
+        // The thread's 64-bit TIB through the FS window, as 32-bit threads
+        // see theirs.
         let mut fs = ds;
-        fs.base = u64::from(FS_WINDOW) + (tib_base & 0xFFF); fs.limit = 0xFFF; fs.g = 0; fs.selector = user_selector(0x18);
+        fs.base = u64::from(FS_WINDOW) + (tib_base & 0xFFF) + u64::from(WE_TIB_OFFSET);
+        fs.limit = 0xFFF; fs.g = 0; fs.selector = user_selector(0x18);
         sregs.fs = fs;
         sregs.cr0 = ((sregs.cr0 | CR0_PE | CR0_NE) & !CR0_EM & !CR0_TS) | super::paging::CR0_PG | super::paging::CR0_WP;
         sregs.cr4 |= CR4_OSFXSR | CR4_OSXMMEXCPT | super::paging::CR4_PAE;
@@ -197,6 +234,47 @@ impl super::Loader {
         }
     }
 
+    /// Write a WE thread's 64-bit TIB and the process's 64-bit PIB from the
+    /// 32-bit ones (the thread's TIB at `tib`): where they are, or None when
+    /// they cannot be written.
+    pub(crate) fn write_we_info_blocks(&self, tib: u32) -> Option<(u32, u32)> {
+        let read = |at: u32| self.guest_read::<u32>(at).unwrap_or(0);
+        let we_tib = tib.checked_add(WE_TIB_OFFSET)?;
+        let we_pib = PIB_BASE + WE_PIB_OFFSET;
+        let wide = |at: u32, v: u32| self.guest_write::<u64>(at, u64::from(v));
+        let narrow = |at: u32, v: u32| self.guest_write::<u32>(at, v);
+        // No registration records in WE (ADR-0109 addendum): its place, NULL.
+        wide(we_tib + we_tib::PEXCHAIN, 0)?;
+        wide(we_tib + we_tib::PSTACK, read(tib + TIB32_PSTACK))?;
+        wide(we_tib + we_tib::PSTACKLIMIT, read(tib + TIB32_PSTACKLIMIT))?;
+        wide(we_tib + we_tib::PTIB2, read(tib + TIB_PTIB2_OFFSET))?;
+        narrow(we_tib + we_tib::VERSION, read(tib + TIB32_VERSION))?;
+        narrow(we_tib + we_tib::ORDINAL, read(tib + TIB32_ORDINAL))?;
+        narrow(we_pib + we_pib::PID, read(PIB_BASE + PIB_PID_OFFSET))?;
+        narrow(we_pib + we_pib::PPID, read(PIB_BASE + PIB_PPID_OFFSET))?;
+        narrow(we_pib + we_pib::HMTE, read(PIB_BASE + PIB32_HMTE))?;
+        wide(we_pib + we_pib::PCHCMD, read(PIB_BASE + PIB_PCHCMD_OFFSET))?;
+        wide(we_pib + we_pib::PCHENV, read(PIB_BASE + PIB_PCHENV_OFFSET))?;
+        narrow(we_pib + we_pib::STATUS, read(PIB_BASE + PIB32_STATUS))?;
+        narrow(we_pib + we_pib::TYPE, read(PIB_BASE + PIB32_TYPE))?;
+        Some((we_tib, we_pib))
+    }
+
+    /// `DosGetInfoBlocks(PTIB *pptib, PPIB *pppib)` for a WE program: the
+    /// 64-bit TIB and PIB, written afresh, their addresses in the 8-byte
+    /// places the arguments point to (either may be NULL).
+    fn we_get_info_blocks(&self, pptib: u64, pppib: u64) -> u32 {
+        let (Ok(pptib), Ok(pppib)) = (u32::try_from(pptib), u32::try_from(pppib)) else { return ERROR_INVALID_PARAMETER };
+        let tib = match super::guest_mem::thread_tib() { 0 => TIB_BASE, t => t };
+        let Some((we_tib, we_pib)) = self.write_we_info_blocks(tib) else { return ERROR_INVALID_PARAMETER };
+        for (place, value) in [(pptib, we_tib), (pppib, we_pib)] {
+            if place != 0 && self.guest_write::<u64>(place, u64::from(value)).is_none() {
+                return ERROR_INVALID_PARAMETER;
+            }
+        }
+        NO_ERROR
+    }
+
     /// A CPU exception in a WE program, at its stub (ring 0): the frame the
     /// CPU left on the thread's ring-0 stack, as a crash report's context;
     /// None when it cannot be read.
@@ -224,6 +302,10 @@ impl super::Loader {
             std::process::exit(1);
         };
         self.setup_vcpu_segments_64bit(&mut *vcpu, u64::from(TIB_BASE), cr3);
+        if self.write_we_info_blocks(TIB_BASE).is_none() {
+            tracing::error!("the 64-bit TIB and PIB cannot be written: the program cannot start");
+            std::process::exit(1);
+        }
         let env = self.guest_read::<u32>(PIB_BASE + PIB_PCHENV_OFFSET).unwrap_or(ENV_ADDR);
         let cmdline = self.guest_read::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET).unwrap_or(ENV_ADDR);
         let rsp = (stack_top & !0xF) - RETURN_ADDRESS_BYTES;
@@ -250,7 +332,11 @@ impl super::Loader {
             warn!("[VCPU {vcpu_id}] WE call {ordinal}: the registers cannot be read");
             return WeCallEnd::End(ThreadEnd::Process);
         };
+        // DosGetInfoBlocks reads the caller's thread itself, and gives WE
+        // programs their 64-bit blocks.
+        let get_info_blocks = api_registry::find(ordinal).is_some_and(|e| e.module == "DOSCALLS" && e.name == "DosGetInfoBlocks");
         let result = match we_call(ordinal) {
+            None if get_info_blocks => ApiResult::Normal(self.we_get_info_blocks(regs.rdi, regs.rsi)),
             None => {
                 warn!("[VCPU {vcpu_id}] WE call {ordinal} ({}) is not available to 64-bit programs yet",
                       super::api_trace::ordinal_to_name(ordinal));
@@ -369,6 +455,34 @@ mod tests {
         assert_eq!((code >> 54) & 1, 0, "D clear, as long mode wants");
         let gate = [l.system_read::<u64>(IDT_BASE + 14 * GATE_BYTES).unwrap(), l.system_read::<u64>(IDT_BASE + 14 * GATE_BYTES + 8).unwrap()];
         assert_eq!(gate, long_mode_gate(u64::from(IDT_HANDLER_BASE + 14 * STUB_BYTES), KERNEL_CODE_SEL), "#PF's gate");
+    }
+
+    /// The 64-bit TIB and PIB carry the 32-bit ones' values at ADR-0180's
+    /// offsets; DosGetInfoBlocks puts their addresses in 8-byte places.
+    #[test]
+    fn we_info_blocks_are_widened_from_the_32_bit_ones() {
+        let l = crate::loader::Loader::new_mock();
+        l.guest_write::<u32>(TIB_BASE + TIB32_PSTACK, 0x0003_0000).unwrap();
+        l.guest_write::<u32>(TIB_BASE + TIB32_PSTACKLIMIT, 0x0004_0000).unwrap();
+        l.guest_write::<u32>(TIB_BASE + TIB_PTIB2_OFFSET, TIB_BASE + 0x40).unwrap();
+        l.guest_write::<u32>(PIB_BASE + PIB_PID_OFFSET, 42).unwrap();
+        l.guest_write::<u32>(PIB_BASE + PIB_PCHCMD_OFFSET, 0x0005_0000).unwrap();
+        let (tib, pib) = l.write_we_info_blocks(TIB_BASE).expect("written");
+        assert_eq!((tib, pib), (TIB_BASE + WE_TIB_OFFSET, PIB_BASE + WE_PIB_OFFSET));
+        assert_eq!(l.guest_read::<u64>(tib + we_tib::PSTACK), Some(0x0003_0000));
+        assert_eq!(l.guest_read::<u64>(tib + we_tib::PSTACKLIMIT), Some(0x0004_0000));
+        assert_eq!(l.guest_read::<u64>(tib + we_tib::PTIB2), Some(u64::from(TIB_BASE + 0x40)));
+        assert_eq!(l.guest_read::<u32>(pib + we_pib::PID), Some(42));
+        assert_eq!(l.guest_read::<u64>(pib + we_pib::PCHCMD), Some(0x0005_0000));
+        // The places a WE program passes are 8 bytes; NULL is skipped, a
+        // place above 4 GB refused.
+        let places = 0x0006_0000u32;
+        l.guest_write::<u64>(places, u64::MAX).unwrap();
+        assert_eq!(l.we_get_info_blocks(u64::from(places), 0), NO_ERROR);
+        assert_eq!(l.guest_read::<u64>(places), Some(u64::from(tib)), "the upper half cleared");
+        assert_eq!(l.we_get_info_blocks(1 << 32, 0), ERROR_INVALID_PARAMETER);
+        // The 64-bit blocks fit before what follows the 32-bit ones.
+        const { assert!(WE_TIB_OFFSET + we_tib::ORDINAL + 4 <= 0x100 && WE_PIB_OFFSET >= 0x1C) };
     }
 
     /// The frame's words become the report's vector, error code and RIP.

@@ -82,9 +82,21 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 - **Entry:** RSP 16-byte aligned less the 8-byte return address, which is the exit trap (a return ends the program). RDI, RSI, RDX and RCX hold what a 32-bit program finds on its stack: the module handle, 0, the environment, the command line.
 - **The calls WE programs may make** are a table by registry name (`WE_CALLS`): `DosWrite` and `DosExit` so far, each with its pointer arguments. It is written by hand until `gen_api` derives it from the SDK headers. Another call returns `ERROR_INVALID_FUNCTION`, and a pointer at or above 4 GB returns `ERROR_INVALID_PARAMETER`.
 - **No 64-bit descriptors, TSS or IDT yet:** CS's hidden state is 64-bit with the 32-bit code selector, as nothing reloads it. A fault meets the 32-bit IDT, which long mode cannot use, so it ends as a triple fault: a crash report and `TC_TRAP`, as any trap ends. (Superseded by the addendum "exceptions reach Warpine".)
-- **Not yet:** the 64-bit TIB and PIB (FS still points at the 32-bit TIB, which WE programs should not read); exit lists; callbacks into WE code; VIO (WE programs run on the console they were started from); WE programs in packages; `--gdb`.
+- **Not yet:** the 64-bit TIB and PIB (FS still points at the 32-bit TIB, which WE programs should not read; built since, addendum "the 64-bit TIB and PIB"); exit lists; callbacks into WE code; VIO (WE programs run on the console they were started from); WE programs in packages; `--gdb`.
 
 **Tests:** `we_exec.rs`'s `arguments_come_from_registers_then_the_stack`, `pointers_above_4_gb_are_refused` and `we_calls_are_found_through_the_registry`; `paging.rs`'s `the_ring0_page_holds_the_threads_tss_and_stack` (the long-mode tables); `test_we_hello_from_gcc_and_clang` (`samples/we_hello` from both compilers, through the SDK's `os2def.h` and `we_crt0.c`) and `test_we_refuses_high_pointers_and_ends_on_a_fault`; `test_rust_we_hello` (`samples/rust_we_hello` for `targets/x86_64-warpine-we.json`).
+
+## Addendum (2026-12-10): the 64-bit TIB and PIB
+
+Point 5's layouts are built. Warpine's own records stay the 32-bit TIB and PIB, which its code reads throughout; WE programs see 64-bit copies, written from them:
+
+- **Where they are:** the 64-bit TIB lies 0x80 past the thread's 32-bit TIB, in the page each thread's TIB has to itself, and FS points at it through the FS window, as a 32-bit thread's FS points at its TIB. Its `tib_ptib2` is the 32-bit TIB2, laid out alike in both models. The 64-bit PIB lies 0x40 past the 32-bit one. The SDK's own `TIB` and `PIB`, compiled for x86-64, have exactly point 5's offsets.
+- **When they are written:** at thread 1's start, and again at each `DosGetInfoBlocks`, so they carry the 32-bit blocks' current values (the stack bounds, the IDs, the command line and environment). `tib_pexchain` is NULL: WE keeps no registration records (ADR-0109 addendum).
+- **`DosGetInfoBlocks`** for a WE caller writes the blocks' addresses into the 8-byte places its arguments point to (either may be NULL). The registry's handler reads the vCPU and writes 4 bytes, so `we_exec.rs` answers this call itself.
+
+**Warpine's own (unverified):** the copies' places (0x80 past the TIB, 0x40 past the PIB); their being written afresh at each call.
+
+**Tests:** `we_exec.rs`'s `we_info_blocks_are_widened_from_the_32_bit_ones`; `samples/we_hello`'s `DosGetInfoBlocks` check (thread 1, the process ID, its command line, the stack around a local; 14 checks).
 
 ## Addendum (2026-12-10): exceptions reach Warpine
 
