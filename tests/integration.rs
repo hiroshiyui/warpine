@@ -4767,7 +4767,7 @@ fn hostname_and_host_built_by_gcc_and_clang() {
                 .output().expect("make");
             assert!(out.status.success(), "make {tool} ({compiler}):\n{}", String::from_utf8_lossy(&out.stderr));
         }
-        let line = "hostname & host localhost & host 127.0.0.1 & \
+        let line = "hostname & host localhost & host 127.0.0.1 & host ::1 & \
                     host no-such-host.invalid & IF ERRORLEVEL 1 ECHO lookup failed";
         let out = Command::new("timeout").arg("30").arg(warpine()).arg("CMD.EXE").arg("/C").arg(line)
             .env("WARPINE_HEADLESS", "1").env("RUST_LOG", "error")
@@ -4777,6 +4777,11 @@ fn hostname_and_host_built_by_gcc_and_clang() {
         assert!(text.lines().next().is_some_and(|l| l.trim() == me), "{compiler}: the host's name {me:?}:\n{text}");
         assert!(text.contains("localhost has address 127.0.0.1"), "{compiler}:\n{text}");
         assert!(text.contains("127.0.0.1 is ") && !text.contains("127.0.0.1 is 127.0.0.1"), "{compiler}:\n{text}");
+        // IPv6 (ADR-0181): an IPv6 address named through getnameinfo, where
+        // the host's hosts file names ::1.
+        if std::fs::read_to_string("/etc/hosts").is_ok_and(|h| h.lines().any(|l| l.split_whitespace().next() == Some("::1"))) {
+            assert!(text.contains("::1 is "), "{compiler}:\n{text}");
+        }
         assert!(text.contains("host: no-such-host.invalid: not found") && text.contains("lookup failed"),
                 "{compiler}:\n{text}");
     }
@@ -4903,6 +4908,17 @@ fn ping_built_by_gcc_and_clang_pings_the_loopback_address() {
         }
         assert!(text.contains("3 packets transmitted, 3 packets received, 0% packet loss"), "{compiler}:\n{text}");
         assert!(text.contains("round-trip min/avg/max = "), "{compiler}:\n{text}");
+        // PING -6 (ADR-0181): ICMPv6 through a raw ICMPv6 socket (an ICMPv6
+        // ping socket stands for it), where the host has ::1.
+        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+            let out = cmd("ping -6 -c 2 ::1");
+            let text = String::from_utf8_lossy(&out.stdout);
+            assert!(text.contains("PING ::1 (::1): 56 data bytes"), "{compiler}:\n{text}");
+            for seq in 0..2 {
+                assert!(text.contains(&format!("64 bytes from ::1: icmp_seq={seq} time=")), "{compiler}:\n{text}");
+            }
+            assert!(text.contains("2 packets transmitted, 2 packets received, 0% packet loss"), "{compiler}:\n{text}");
+        }
         let out = cmd("ping -c 1 no-such-host.invalid");
         assert!(String::from_utf8_lossy(&out.stdout).contains("ping: unknown host no-such-host.invalid"),
                 "{compiler}: {}", String::from_utf8_lossy(&out.stdout));

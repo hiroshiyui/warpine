@@ -284,9 +284,9 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] GDB for WE programs (ADR-0180 addendum "GDB for WE programs, the plan"): a stub target for `X86_64_SSE` (generic over the register sets and address widths, or a second target type), the session loop's address width, `i386:x86-64` as the target description, `we_program` set before the stub starts; `lx-link`'s debug companion as ELF64 (`EM_X86_64`) with `R_X86_64_64` / `32` applied in the DWARF sections. `--gdb` says it is not available meanwhile.
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
-- [ ] **TCP/IP with IPv6** (ADR-0181, accepted 2026-12-10; to build, in this order):
+- [ ] **TCP/IP with IPv6, what ADR-0181 left** (built 2026-12-10; rxSock stays IPv4 by decision):
   - [ ] Sockets for Rust WE programs: a `net` module in `crates/` over TCPIP64 (the C SDK has it).
-  - [ ] `HOST.EXE` with IPv6 addresses, `PING.EXE -6` (ICMPv6 ping socket); rxSock stays IPv4.
+  - [ ] `SIOCGIFMTU` and the interface list for WE programs (its records hold pointers; Open Watcom's `sys/sockio.h` gives `SIOCGIFMTU` no number).
 
 ## Development toolchain
 

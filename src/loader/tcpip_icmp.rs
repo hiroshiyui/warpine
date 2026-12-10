@@ -22,6 +22,12 @@
 //! Only echo requests can be sent and only echo replies (and the errors
 //! about them) arrive, which is what a ping needs.
 //!
+//! ICMPv6 (ADR-0181): `socket(AF_INET6, SOCK_RAW, IPPROTO_ICMPV6)` falls
+//! back the same way, to an ICMPv6 ping socket. A raw ICMPv6 socket
+//! receives the message without an IPv6 header (RFC 3542 §3), so only the
+//! echo identifier is put back, the checksum mended incrementally (RFC
+//! 1624: it covers a pseudo-header Warpine does not see).
+//!
 //! Unverified (Warpine's own): the IP header's id, TOS and flags (0), the
 //! destination when the socket is not bound (0.0.0.0), and that a raw ICMP
 //! socket falls back only when the kernel refuses the raw one.
@@ -30,6 +36,10 @@
 pub const IPPROTO_ICMP: u32 = 1;
 pub const ICMP_ECHOREPLY: u8 = 0;
 pub const ICMP_ECHO: u8 = 8;
+/// `IPPROTO_ICMPV6` and ICMPv6's echo types (RFC 4443 §4).
+pub const IPPROTO_ICMPV6: u32 = 58;
+pub const ICMP6_ECHO_REQUEST: u8 = 128;
+pub const ICMP6_ECHO_REPLY: u8 = 129;
 /// The length of the IPv4 header Warpine writes (no options).
 pub const IP_HEADER_LEN: usize = 20;
 /// The TTL reported when the kernel gives none.
@@ -51,7 +61,24 @@ pub fn checksum(data: &[u8]) -> u16 {
 /// The echo identifier of an ICMP echo request the program sends (the
 /// two bytes after type, code and checksum, as written), if it is one.
 pub fn echo_ident(icmp: &[u8]) -> Option<[u8; 2]> {
-    (icmp.len() >= 8 && icmp[0] == ICMP_ECHO).then(|| [icmp[4], icmp[5]])
+    (icmp.len() >= 8 && (icmp[0] == ICMP_ECHO || icmp[0] == ICMP6_ECHO_REQUEST)).then(|| [icmp[4], icmp[5]])
+}
+
+/// An ICMPv6 echo reply with its identifier set back to `ident`, its
+/// checksum updated for the change (RFC 1624 eqn. 3); other messages as
+/// they are.
+pub fn icmp6_message(icmp: &[u8], ident: Option<[u8; 2]>) -> Vec<u8> {
+    let mut msg = icmp.to_vec();
+    if let Some(id) = ident && msg.len() >= 8 && msg[0] == ICMP6_ECHO_REPLY && msg[4..6] != id {
+        let old_id = u32::from(u16::from_be_bytes([msg[4], msg[5]]));
+        let old_sum = u32::from(u16::from_be_bytes([msg[2], msg[3]]));
+        // HC' = ~(~HC + ~m + m')
+        let mut sum = u32::from(!(old_sum as u16)) + u32::from(!(old_id as u16)) + u32::from(u16::from_be_bytes(id));
+        while sum > 0xFFFF { sum = (sum & 0xFFFF) + (sum >> 16); }
+        msg[4..6].copy_from_slice(&id);
+        msg[2..4].copy_from_slice(&(!(sum as u16)).to_be_bytes());
+    }
+    msg
 }
 
 /// What a raw socket would have received: an IPv4 header (`src` to `dst`,
@@ -85,6 +112,8 @@ pub fn raw_datagram(icmp: &[u8], src: [u8; 4], dst: [u8; 4], ttl: u8, ident: Opt
 pub struct PingSocket {
     /// The identifier of the last echo request the program sent.
     pub ident: Option<[u8; 2]>,
+    /// An ICMPv6 one (its messages have no IP header put before them).
+    pub v6: bool,
 }
 
 /// Open a Linux ping socket (close-on-exec) with `IP_RECVTTL` on; the
@@ -102,6 +131,33 @@ pub fn open_ping_socket() -> Result<i32, i32> {
                          std::mem::size_of::<libc::c_int>() as libc::socklen_t);
     }
     Ok(fd)
+}
+
+/// Open a Linux ICMPv6 ping socket (close-on-exec); the descriptor, or the
+/// `errno` it failed with.
+pub fn open_ping_socket6() -> Result<i32, i32> {
+    // SAFETY: plain socket(2) with constant arguments.
+    let fd = unsafe { libc::socket(libc::AF_INET6, libc::SOCK_DGRAM | libc::SOCK_CLOEXEC, libc::IPPROTO_ICMPV6) };
+    if fd < 0 { return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EACCES)); }
+    Ok(fd)
+}
+
+/// One message from ICMPv6 ping socket `fd`: the message and its sender
+/// as a host sockaddr; the `errno` on failure.
+pub fn receive6(fd: i32, max: usize, flags: i32) -> Result<(Vec<u8>, Vec<u8>), i32> {
+    let mut buf = vec![0u8; max.max(1)];
+    // SAFETY: zeroed plain-old-data storage.
+    let mut from: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
+    let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
+    // SAFETY: `buf` and `from` are live buffers whose sizes are passed.
+    let n = unsafe { libc::recvfrom(fd, buf.as_mut_ptr() as *mut libc::c_void, buf.len(), flags,
+                                    &mut from as *mut _ as *mut libc::sockaddr, &mut len) };
+    if n < 0 { return Err(std::io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)); }
+    buf.truncate(n as usize);
+    let len = (len as usize).min(std::mem::size_of::<libc::sockaddr_storage>());
+    // SAFETY: `from` is a live local of at least `len` bytes.
+    let addr = unsafe { std::slice::from_raw_parts(&from as *const _ as *const u8, len) }.to_vec();
+    Ok((buf, addr))
 }
 
 /// One message from ping socket `fd` (`flags` as `recv`'s): the ICMP
@@ -162,6 +218,22 @@ mod tests {
         let s = checksum(&m);
         m[2..4].copy_from_slice(&s.to_be_bytes());
         assert_eq!(checksum(&m), 0);
+    }
+
+    /// An ICMPv6 echo reply gets the program's identifier back, its
+    /// checksum updated so it still sums as before the change.
+    #[test]
+    fn an_icmpv6_reply_gets_the_programs_identifier() {
+        let reply = [ICMP6_ECHO_REPLY, 0, 0x12, 0x34, 0x00, 0x07, 0x00, 0x01, b'v', b'6'];
+        let out = icmp6_message(&reply, Some([0xAB, 0xCD]));
+        assert_eq!(&out[4..6], &[0xAB, 0xCD]);
+        // The ones' complement sum over the message (with the checksum) is
+        // unchanged by the update: pseudo-header + message still checks.
+        assert_eq!(checksum(&out), checksum(&reply));
+        assert_eq!(&out[6..], &reply[6..]);
+        let other = [1u8, 4, 0, 0, 0, 0, 0, 0];
+        assert_eq!(icmp6_message(&other, Some([1, 2])), other);
+        assert_eq!(echo_ident(&[ICMP6_ECHO_REQUEST, 0, 0, 0, 0x55, 0x66, 0, 1]), Some([0x55, 0x66]));
     }
 
     #[test]

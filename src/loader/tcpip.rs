@@ -745,13 +745,15 @@ impl super::Loader {
         // A raw ICMP socket the kernel refuses (no CAP_NET_RAW): a ping
         // socket stands for it (tcpip_icmp.rs, ADR-0152).
         let refused = fd < 0 && matches!(last_errno(), libc::EPERM | libc::EACCES);
-        if refused && host_domain == libc::AF_INET && sock_type == libc::SOCK_RAW as u32
-            && protocol == super::tcpip_icmp::IPPROTO_ICMP
-            && let Ok(fd) = super::tcpip_icmp::open_ping_socket() {
+        let v6 = host_domain == libc::AF_INET6;
+        let ping_kind = (host_domain == libc::AF_INET && protocol == super::tcpip_icmp::IPPROTO_ICMP)
+            || (v6 && protocol == super::tcpip_icmp::IPPROTO_ICMPV6);
+        if refused && sock_type == libc::SOCK_RAW as u32 && ping_kind
+            && let Ok(fd) = if v6 { super::tcpip_icmp::open_ping_socket6() } else { super::tcpip_icmp::open_ping_socket() } {
             let mut mgr = self.shared.socket_mgr.lock_or_recover();
             mgr.clear_errno();
             let h = mgr.alloc(fd);
-            mgr.ping.insert(h, Default::default());
+            mgr.ping.insert(h, super::tcpip_icmp::PingSocket { ident: None, v6 });
             debug!("  → handle 0x{:X} (fd {}, a ping socket for raw ICMP)", h, fd);
             return h;
         }
@@ -1089,8 +1091,7 @@ impl super::Loader {
         let fd = sock.as_raw_fd();
         if let Err(e) = self.so_wait(fd, libc::POLLIN, flags) { return Err(self.so_fail(e)); }
         if self.shared.socket_mgr.lock_or_recover().is_ping(s) {
-            let (data, from) = self.ping_datagram(s, fd, len.min(MAX_SOCKET_BUF), flags)?;
-            return Ok((data, super::sockaddr::guest_sockaddr_in(from, self.sockaddr_layout())));
+            return self.ping_datagram(s, fd, len.min(MAX_SOCKET_BUF), flags);
         }
         let mut buf = vec![0u8; len.min(MAX_SOCKET_BUF)];
         // SAFETY: zeroed plain-old-data storage.
@@ -1364,7 +1365,7 @@ impl super::Loader {
         };
         if !self.so_recv_deliver(buf_ptr, &datagram) { return SOCK_ERROR; }
         if from_ptr != 0 && fromlen_ptr != 0 {
-            let addr = super::sockaddr::guest_sockaddr_in(from, self.sockaddr_layout());
+            let addr = from;
             let room = (self.guest_read::<u32>(fromlen_ptr).unwrap_or(0) as usize).min(addr.len());
             self.guest_write_bytes(from_ptr, &addr[..room]);
             let _ = self.guest_write::<u32>(fromlen_ptr, addr.len() as u32);
@@ -1373,11 +1374,22 @@ impl super::Loader {
         datagram.len() as u32
     }
 
-    /// A ping socket's next datagram as a raw socket gives it (its IP
-    /// header first), at most `len` bytes, and the sender's address; `Err`
-    /// holds the call's result.
-    fn ping_datagram(&self, s: u32, fd: i32, len: usize, flags: u32) -> Result<(Vec<u8>, [u8; 4]), u32> {
+    /// A ping socket's next datagram as a raw socket gives it (its IPv4
+    /// header first; an ICMPv6 message alone), at most `len` bytes, and the
+    /// sender as the guest's sockaddr; `Err` holds the call's result.
+    fn ping_datagram(&self, s: u32, fd: i32, len: usize, flags: u32) -> Result<(Vec<u8>, Vec<u8>), u32> {
         use super::tcpip_icmp as icmp;
+        let (v6, ident) = self.shared.socket_mgr.lock_or_recover().ping.get(&s).map_or((false, None), |p| (p.v6, p.ident));
+        if v6 {
+            let (msg, from) = match icmp::receive6(fd, MAX_SOCKET_BUF, flags as i32) {
+                Ok(r) => r,
+                Err(e) => return Err(self.so_fail(errno_to_soce(e))),
+            };
+            let mut message = icmp::icmp6_message(&msg, ident);
+            message.truncate(len);
+            self.shared.socket_mgr.lock_or_recover().clear_errno();
+            return Ok((message, self.guest_sockaddr(&from)));
+        }
         let (msg, from, ttl) = match icmp::receive(fd, MAX_SOCKET_BUF, flags as i32) {
             Ok(r) => r,
             Err(e) => {
@@ -1385,11 +1397,10 @@ impl super::Loader {
                 return Err(SOCK_ERROR);
             }
         };
-        let ident = self.shared.socket_mgr.lock_or_recover().ping.get(&s).and_then(|p| p.ident);
         let mut datagram = icmp::raw_datagram(&msg, from, icmp::local_address(fd), ttl, ident);
         datagram.truncate(len);
         self.shared.socket_mgr.lock_or_recover().clear_errno();
-        Ok((datagram, from))
+        Ok((datagram, super::sockaddr::guest_sockaddr_in(from, self.sockaddr_layout())))
     }
 
     // ── shutdown (ordinal 17) ─────────────────────────────────────────────────
@@ -2487,6 +2498,32 @@ mod tests {
             assert_eq!(loader.so_setsockopt(s6, 41, 27, 0x9048, 4), 0, "IPV6_V6ONLY");
             loader.so_close(s6);
         }
+    }
+
+    /// A raw ICMPv6 socket (AF_INET6 24, IPPROTO_ICMPV6 58) falls back to
+    /// an ICMPv6 ping socket: an echo to ::1 comes back as the message
+    /// alone, with the program's identifier, from ::1 (ADR-0181).
+    #[test]
+    fn a_raw_icmpv6_socket_pings_the_ipv6_loopback() {
+        if !have_ipv6_loopback() { eprintln!("skipped: no IPv6 loopback"); return; }
+        let loader = Loader::new_mock();
+        let s = loader.so_socket(24, 3, 58);
+        if s == SOCK_ERROR { eprintln!("skipped: no ICMPv6 sockets here"); return; }
+        let req = [128u8, 0, 0, 0, 0xBE, 0xEF, 0, 7, b'v', b'6'];
+        loader.guest_write_bytes(0x9000, &req).unwrap();
+        let mut to = vec![0u8; 28];
+        to[0] = 24;
+        to[23] = 1;
+        loader.guest_write_bytes(0x9100, &to).unwrap();
+        assert_eq!(loader.so_sendto(s, 0x9000, req.len() as u32, 0, 0x9100, 28), req.len() as u32);
+        loader.guest_write::<u32>(0x9300, 28).unwrap();
+        let n = loader.so_recvfrom(s, 0x9200, 64, 0, 0x9180, 0x9300);
+        assert_eq!(n, req.len() as u32, "the echo reply without an IP header");
+        let reply = loader.read_guest_bytes(0x9200, n as usize);
+        assert_eq!((reply[0], &reply[4..6], &reply[8..]), (129, &[0xBE, 0xEF][..], &b"v6"[..]));
+        let from = loader.read_guest_bytes(0x9180, 28);
+        assert_eq!((from[0], from[23]), (24, 1), "from ::1");
+        loader.so_close(s);
     }
 
     /// Whether this host has an IPv6 loopback (some CI containers do not).

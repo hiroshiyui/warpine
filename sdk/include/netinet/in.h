@@ -15,6 +15,7 @@ extern "C" {
 #define IPPROTO_TCP   6
 #define IPPROTO_UDP   17
 #define IPPROTO_IPV6  41
+#define IPPROTO_ICMPV6 58
 
 /* IPPROTO_IP's options, as Open Watcom's OS/2 netinet/in.h numbers them:
  * an int, a u_char (the multicast TTL and loop), an in_addr (the multicast

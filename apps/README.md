@@ -18,11 +18,11 @@ The help library `textedit.hlp` is committed; after editing `textedit.ipf`, rebu
 | Tool | What it is |
 |---|---|
 | [`hostname`](hostname/) | **HOSTNAME.EXE**: the host's name. |
-| [`host`](host/) | **HOST.EXE**: `host name` gives its addresses and aliases, `host a.b.c.d` its name; exit code 1 when not found. |
+| [`host`](host/) | **HOST.EXE**: `host name` gives its addresses (IPv6 ones too, through `getaddrinfo`, ADR-0181) and aliases, `host a.b.c.d` or `host x:y::z` its name; exit code 1 when not found. |
 | [`find`](find/) | **FIND.EXE**: `find [/v] [/c] [/n] [/i] "string" [file ...]` prints the lines of the files, or of the standard input, that contain the string (`/v` those that do not, `/c` only their number, `/n` with their numbers, `/i` any case); exit code 1 when none. |
 | [`sort`](sort/) | **SORT.EXE**: `sort [/r] [/+n] < input` writes the lines of its input in order, any case alike, `/r` reversed, `/+n` from column n. |
 | [`more`](more/) | **MORE.EXE**: `more < file` or `command \| more` shows its input a screenful at a time, waiting at `-- More --` for a key; to a file or a pipe it passes the text through. |
-| [`ping`](ping/) | **PING.EXE** (ADR-0152): `ping [-c count] [-s size] [-w seconds] host` sends ICMP echo requests through a raw ICMP socket (a Linux ping socket stands for it, no privileges needed) and prints each reply's time and TTL, then the statistics. |
+| [`ping`](ping/) | **PING.EXE** (ADR-0152): `ping [-6] [-c count] [-s size] [-w seconds] host` sends ICMP echo requests through a raw ICMP socket (a Linux ping socket stands for it, no privileges needed) and prints each reply's time and TTL, then the statistics; `-6` pings over IPv6 with ICMPv6 (RFC 4443) through a raw ICMPv6 socket, its lines without a TTL (ADR-0181). |
 
 Command-line tools install into `C:\WARPINE\BIN`, which Warpine's default `PATH` names, so `ping 127.0.0.1`, `hostname`, `host`, `find`, `sort` and `more` work in CMD.EXE (`type notes.txt | sort | more`) after `make -C apps install`.
 
