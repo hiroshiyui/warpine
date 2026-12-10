@@ -49,6 +49,7 @@ impl Os2Error {
     pub const INVALID_LEVEL: Self = Self(124);
     pub const DIRECTORY_NOT_EMPTY: Self = Self(145);
     pub const FILENAME_EXCED_RANGE: Self = Self(206);
+    pub const PIPE_NOT_CONNECTED: Self = Self(233);
     pub const CIRCULARITY_REQUESTED: Self = Self(250);
     pub const DIRECTORY_IN_CDS: Self = Self(251);
     pub const EA_NOT_FOUND: Self = Self(254);
@@ -82,6 +83,7 @@ impl fmt::Debug for Os2Error {
             124 => "INVALID_LEVEL",
             145 => "DIRECTORY_NOT_EMPTY",
             206 => "FILENAME_EXCED_RANGE",
+            233 => "PIPE_NOT_CONNECTED",
             250 => "CIRCULARITY_REQUESTED",
             251 => "DIRECTORY_IN_CDS",
             254 => "EA_NOT_FOUND",
@@ -476,6 +478,12 @@ pub trait VfsBackend: Send + Sync {
     /// pointer), so `DosExecPgm` can hand a redirected standard handle to a
     /// child process. `None` if the backend has no host file.
     fn clone_host_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
+
+    /// The host file of an open handle that is a FIFO or a character
+    /// device (a *stream*, ADR-0035 addendum): its I/O can wait for another
+    /// program, so the caller waits in steps a signal can end. `None` for a
+    /// regular file, or a backend without host files.
+    fn stream_file(&self, _handle: VfsFileHandle) -> Option<std::fs::File> { None }
 }
 
 /// Make folder `path` (relative, `/` between its parts) of `backend` and
@@ -528,6 +536,9 @@ impl IoTarget {
     pub fn seek(&self, offset: i64, mode: SeekMode) -> VfsResult<u64> { self.backend.seek(self.handle, offset, mode) }
     pub fn flush(&self) -> VfsResult<()> { self.backend.flush(self.handle) }
     pub fn set_size(&self, size: u64) -> VfsResult<()> { self.backend.set_file_size(self.handle, size) }
+    /// The host file when it is a FIFO or a character device (ADR-0035
+    /// addendum), for I/O that waits in steps.
+    pub fn stream_file(&self) -> Option<std::fs::File> { self.backend.stream_file(self.handle) }
 }
 
 /// Read the whole file at `os2_path` (at most `max` bytes) holding `dm`

@@ -205,13 +205,21 @@ impl super::Loader {
         let sharing = SharingMode::from_raw(fs_open_mode);
         let flags = OpenFlags::from_raw(fs_open_flags);
 
-        let mut dm = self.shared.drive_mgr.lock_or_recover();
-        let (handle, action) = match dm.open_file(&name, mode, sharing, flags, FileAttribute::NORMAL) {
-            Ok(r) => r,
-            Err(e) => return e.0,
+        // A FIFO opened for writing waits for a reader in steps a signal
+        // or the thread's end can stop (ADR-0035 addendum); the drive
+        // manager's lock is not held while it waits.
+        const FIFO_OPEN_RETRY: std::time::Duration = std::time::Duration::from_millis(100);
+        let (handle, action) = loop {
+            match self.shared.drive_mgr.lock_or_recover().open_file(&name, mode, sharing, flags, FileAttribute::NORMAL) {
+                Ok(r) => break r,
+                Err(e) if e == Os2Error::PIPE_NOT_CONNECTED => {
+                    if self.stop_or_restart() { return ERROR_INTERRUPT; }
+                    std::thread::sleep(FIFO_OPEN_RETRY);
+                }
+                Err(e) => return e.0,
+            }
         };
-        let target = dm.file_path(handle).ok();
-        drop(dm);
+        let target = self.shared.drive_mgr.lock_or_recover().file_path(handle).ok();
         self.guest_write::<u32>(phf_ptr, handle);
         if pul_action_ptr != 0 {
             self.guest_write::<u32>(pul_action_ptr, action as u32);
@@ -343,7 +351,17 @@ impl super::Loader {
                 Err(e) => return e.0,
             };
             let mut data = vec![0u8; len as usize];
-            match target.read(&mut data) {
+            // A FIFO or a device waits for data in steps a signal can end
+            // (ADR-0035 addendum).
+            let read = match target.stream_file() {
+                Some(file) if len > 0 => match self.read_stream(&file, &mut data) {
+                    Ok(n) => Ok(n),
+                    Err(None) => return ERROR_INTERRUPT,
+                    Err(Some(e)) => Err(Os2Error(e)),
+                },
+                _ => target.read(&mut data),
+            };
+            match read {
                 Ok(n) => {
                     // A buffer the program may not write (read-only, not
                     // its own) fails the call, as for a pipe.
@@ -613,6 +631,17 @@ impl super::Loader {
             Some(HandleTarget::File) => {
                 // Without the drive manager's lock (ADR-0168).
                 let target = self.shared.drive_mgr.lock_or_recover().io_target(fd).map_err(|e| e.0)?;
+                // A FIFO or a device: as a pipe, in steps a signal can end
+                // (ADR-0035 addendum).
+                if let Some(file) = target.stream_file() {
+                    use std::os::fd::AsRawFd;
+                    return match self.write_fd_steps(file.as_raw_fd(), data, true) {
+                        Ok(n) => Ok(n as u32),
+                        Err(None) => Err(ERROR_INTERRUPT),
+                        Err(Some(libc::EPIPE)) => Err(ERROR_BROKEN_PIPE),
+                        Err(Some(_)) => Err(ERROR_ACCESS_DENIED),
+                    };
+                }
                 target.write(data).map(|n| n as u32).map_err(|e| e.0)
             }
             None => Err(ERROR_INVALID_HANDLE),
@@ -1347,6 +1376,22 @@ impl super::Loader {
     pub(crate) fn wait_host_readable(&self, file: &std::fs::File) -> bool {
         use std::os::fd::AsRawFd;
         self.wait_fd_readable(file.as_raw_fd())
+    }
+
+    /// A read of a FIFO or a device on a drive (ADR-0035 addendum): wait for
+    /// data in steps, then read, waiting again when another reader took
+    /// it first (the FIFO is non-blocking). `Err(None)` when the wait gave
+    /// up (a signal, the thread's or the process's end), `Err(Some(rc))` for
+    /// a failed read.
+    fn read_stream(&self, file: &std::fs::File, buf: &mut [u8]) -> Result<usize, Option<u32>> {
+        loop {
+            if !self.wait_host_readable(file) { return Err(None); }
+            match (&*file).read(buf) {
+                Ok(n) => return Ok(n),
+                Err(e) if matches!(e.kind(), std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted) => continue,
+                Err(_) => return Err(Some(ERROR_ACCESS_DENIED)),
+            }
+        }
     }
 
     /// [`Self::wait_host_readable`] for descriptor `fd` (standard input).
@@ -3431,6 +3476,74 @@ mod tests {
         loader.guest_write::<u32>(PNEW, new);
         let rc = loader.dos_dup_handle(old, PNEW);
         (rc, loader.guest_read::<u32>(PNEW).unwrap())
+    }
+
+    /// DosOpen of an existing `name` (`OPEN_ACTION_OPEN_IF_EXISTS`) with
+    /// open mode `mode`: its result code and handle.
+    fn open_existing(loader: &Loader, name: &str, mode: u32) -> (u32, u32) {
+        loader.guest_write_bytes(NAME, name.as_bytes());
+        loader.guest_write::<u8>(NAME + name.len() as u32, 0);
+        let rc = loader.dos_open(NAME, PHF, PACTION, 0x01, mode);
+        (rc, loader.guest_read::<u32>(PHF).unwrap())
+    }
+
+    /// A FIFO on a drive (ADR-0035 addendum): a write-only open waits for a
+    /// reader and a read for a writer, in steps a signal ends with
+    /// ERROR_INTERRUPT; with the other end there, data goes both ways and
+    /// the writer's end reads as the end of data.
+    #[test]
+    fn a_fifo_on_a_drive_waits_in_steps_a_signal_ends() {
+        use super::super::interrupt::{begin_call, end_call};
+        use super::super::threads::MAIN_TID;
+        use std::io::{Read, Write};
+        use std::os::unix::fs::OpenOptionsExt;
+        let (loader, dir) = loader_with_drive_c();
+        let fifo = dir.path().join("FIFO");
+        let c = std::ffi::CString::new(fifo.as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo with a NUL-terminated path owned here.
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+
+        // No reader: a write-only open waits, and a signal ends it.
+        begin_call(MAIN_TID, true);
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        assert_eq!(open_existing(&loader, "C:\\FIFO", 0x41).0, ERROR_INTERRUPT);
+        assert!(end_call(), "made again after the handler");
+
+        // A read open does not wait; its read waits for a writer. (A fresh
+        // process: the first signal is held until acknowledged.)
+        drop(loader);
+        let loader = Loader::new_mock();
+        loader.shared.use_sdl_text.store(true, Ordering::Relaxed);
+        loader.shared.drive_mgr.lock_or_recover().mount(2,
+            Box::new(super::super::vfs_hostdir::HostDirBackend::new(dir.path().to_path_buf()).unwrap()));
+        loader.dos_set_signal_exception_focus(SIG_SETFOCUS, 0);
+        let (rc, hf) = open_existing(&loader, "C:\\FIFO", 0x40);
+        assert_eq!(rc, NO_ERROR, "a read open does not wait for a writer");
+        begin_call(MAIN_TID, true);
+        loader.post_signal(XCPT_SIGNAL_INTR);
+        assert_eq!(loader.dos_read(hf, TEXT, 16, PACTUAL), ERROR_INTERRUPT);
+        assert!(end_call());
+
+        // A writer: its data, then the end of data once it has gone.
+        let mut writer = std::fs::OpenOptions::new().write(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+        writer.write_all(b"hi").unwrap();
+        assert_eq!(loader.dos_read(hf, TEXT, 16, PACTUAL), NO_ERROR);
+        assert_eq!((loader.guest_read::<u32>(PACTUAL), loader.guest_read_bytes(TEXT, 2)), (Some(2), Some(b"hi".to_vec())));
+        drop(writer);
+        assert_eq!(loader.dos_read(hf, TEXT, 16, PACTUAL), NO_ERROR);
+        assert_eq!(loader.guest_read::<u32>(PACTUAL), Some(0), "the end of data");
+        assert_eq!(loader.dos_close(hf), NO_ERROR);
+
+        // With a reader there, a write-only open and its writes go through.
+        let mut reader = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NONBLOCK).open(&fifo).unwrap();
+        let (rc, hw) = open_existing(&loader, "C:\\FIFO", 0x41);
+        assert_eq!(rc, NO_ERROR);
+        assert_eq!(write(&loader, hw, b"ok"), NO_ERROR);
+        let mut got = [0u8; 2];
+        reader.read_exact(&mut got).unwrap();
+        assert_eq!(&got, b"ok");
+        assert_eq!(loader.dos_close(hw), NO_ERROR);
     }
 
     /// The redirection a shell does for `echo text > file`: save the console

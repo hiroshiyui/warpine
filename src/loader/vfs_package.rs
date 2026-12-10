@@ -794,6 +794,10 @@ impl VfsBackend for MountedBackend {
         let (w, i) = self.untag(h.0).ok()?;
         if w == 0 { self.base.clone_host_file(VfsFileHandle(i)) } else { None }
     }
+    fn stream_file(&self, h: VfsFileHandle) -> Option<std::fs::File> {
+        let (w, i) = self.untag(h.0).ok()?;
+        if w == 0 { self.base.stream_file(VfsFileHandle(i)) } else { None }
+    }
 }
 
 #[cfg(test)]

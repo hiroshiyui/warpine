@@ -5595,6 +5595,11 @@ fn a_threads_slow_read_holds_up_no_other_file_call() {
         std::fs::create_dir_all(&drive_c).unwrap();
         let fifo = drive_c.join("SLOW.FIF");
         assert!(Command::new("mkfifo").arg(&fifo).status().expect("mkfifo").success());
+        // FIFOs whose other end never comes: a killed thread's wait on
+        // them ends (ADR-0035 addendum).
+        for name in ["IDLE.FIF", "DEAF.FIF"] {
+            assert!(Command::new("mkfifo").arg(drive_c.join(name)).status().expect("mkfifo").success());
+        }
         // The writer: opens when the program does, gives the byte 3 s on.
         let writer = std::thread::spawn(move || {
             let mut f = std::fs::OpenOptions::new().write(true).open(&fifo).expect("open the FIFO");
@@ -5612,7 +5617,7 @@ fn a_threads_slow_read_holds_up_no_other_file_call() {
             .output().expect("run warpine");
         writer.join().expect("the writer");
         let text = String::from_utf8_lossy(&out.stdout);
-        assert!(!text.contains("FAIL") && text.contains("file_thread_test: done 10/10"), "{compiler}:\n{text}");
+        assert!(!text.contains("FAIL") && text.contains("file_thread_test: done 12/12"), "{compiler}:\n{text}");
         assert_eq!(out.status.code(), Some(0), "{compiler}:\n{text}");
     }
 }

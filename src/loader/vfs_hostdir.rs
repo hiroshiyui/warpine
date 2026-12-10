@@ -489,6 +489,8 @@ struct FindState {
 struct OpenFileState {
     file: File,
     host_path: PathBuf,
+    /// A FIFO or a character device (ADR-0035 addendum).
+    stream: bool,
 }
 
 /// Whether `len` bytes from `file`'s position may be read (`write`: written)
@@ -946,6 +948,15 @@ impl HostDirBackend {
 
     /// `host` opened beneath the root with `O_PATH`, for a status read or
     /// changed through it.
+    /// Whether `host` (checked, beneath the root) is a FIFO, its last
+    /// name not followed.
+    fn is_fifo(&self, host: &Path) -> bool {
+        use std::os::unix::fs::FileTypeExt;
+        self.beneath.node(host).ok()
+            .and_then(|fd| File::from(fd).metadata().ok())
+            .is_some_and(|m| m.file_type().is_fifo())
+    }
+
     fn node(&self, host: &Path) -> VfsResult<OwnedFd> {
         self.beneath.node(host).map_err(|e| Self::map_io_error(&e))
     }
@@ -1014,13 +1025,24 @@ impl VfsBackend for HostDirBackend {
         };
         if action == OpenAction::Created { flags |= libc::O_CREAT; }
         if action == OpenAction::Replaced { flags |= libc::O_CREAT | libc::O_TRUNC; }
+        // A FIFO opens without waiting for the other end (ADR-0035
+        // addendum): `DosOpen` waits for a reader in steps, and reads and
+        // writes wait in steps too; a blocking open could not be ended.
+        let fifo = action == OpenAction::Existed && self.is_fifo(&open_path);
+        if fifo { flags |= libc::O_NONBLOCK; }
 
         let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| {
             // Clean up sharing table on failure
             let mut sharing_table = self.sharing.lock().unwrap();
             sharing_table.remove(&host_path, handle_id);
+            // A write-only FIFO without a reader yet: DosOpen tries again.
+            if fifo && e.raw_os_error() == Some(libc::ENXIO) { return Os2Error::PIPE_NOT_CONNECTED; }
             Self::map_io_error(&e)
         })?;
+        let stream = file.metadata().is_ok_and(|m| {
+            use std::os::unix::fs::FileTypeExt;
+            m.file_type().is_fifo() || m.file_type().is_char_device()
+        });
 
         // Invalidate cache if we created or replaced a file
         if (action == OpenAction::Created || action == OpenAction::Replaced)
@@ -1031,7 +1053,7 @@ impl VfsBackend for HostDirBackend {
         if mode != OpenMode::ReadOnly || action == OpenAction::Replaced {
             self.mark_archived(&host_path, file.as_fd());
         }
-        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path }));
+        self.files.lock().unwrap().insert(handle_id, Arc::new(OpenFileState { file, host_path, stream }));
         Ok((VfsFileHandle(handle_id), action))
     }
 
@@ -1081,6 +1103,11 @@ impl VfsBackend for HostDirBackend {
 
     fn clone_host_file(&self, handle: VfsFileHandle) -> Option<File> {
         self.files.lock().unwrap().get(&handle.0)?.file.try_clone().ok()
+    }
+
+    fn stream_file(&self, handle: VfsFileHandle) -> Option<File> {
+        let entry = self.open_file(handle).ok()?;
+        if entry.stream { entry.file.try_clone().ok() } else { None }
     }
 
     fn find_first(

@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **FIFOs and devices on a drive no longer block for ever** (ADR-0035 addendum): a FIFO or a character device the host put in a drive's folder was opened, read and written blocking, so neither a signal nor `DosKillThread` could end a wait for its other end. A FIFO now opens without waiting (a write-only `DosOpen` waits for a reader in 100 ms steps); reads and writes of FIFOs and devices wait as a pipe's do, ending with `ERROR_INTERRUPT` (or a short write) on a signal and when the thread is killed. `samples/file_thread_test` kills threads waiting on such FIFOs.
+
 ## [0.0.33] - 2026-12-10
 
 ### Fixed

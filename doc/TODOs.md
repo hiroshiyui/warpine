@@ -76,7 +76,6 @@ The SOM kernel (ADR-0059–0063, 0070–0073, 0122, 0126) is done; the WPS is to
   - [ ] A package with 8 or more processes that keep sending within the idle time can still fill an owner's 64 places; the per-process cap and the idle timeout only raise the cost.
 - [ ] **Signals** (ADR-0035, 0093)
   - [ ] `WinStartApp`'s children share the starter's host process group and so its signal-focus screen group; a session of their own would need a key (or a process group) of their own.
-  - [ ] Interrupting host I/O on FIFOs and devices the host put in a drive: their open, reads and writes run in the drive backend, which cannot look for a signal (anonymous-pipe and console writes are done, ADR-0035 addendum; `file_thread_test` reads such a FIFO on purpose, ADR-0168).
 - [ ] **Pipes**: muxwait semaphores as pipe semaphores and a real `NPSS_WAIT` (on hold: the reference names muxwait pipe semaphores without saying what posting one means, and `NPSS_WAIT` needs to know of a thread waiting at the other end, maybe in another process; no public description found).
 - [ ] **Asynchronous I/O**: a completion-based interface (like io_uring or completion ports) as `Wrp*` calls in `WARPINE.DLL`, over threads and event semaphores.
 - [ ] **UTF-8 for new programs**: an opt-in per program making codepage 1208 its process codepage, so text passes through as UTF-8 (ADR-0008); old programs keep theirs.

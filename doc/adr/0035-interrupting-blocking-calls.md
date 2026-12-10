@@ -53,3 +53,12 @@ ADR-0023 stops a thread that runs guest code. A thread blocked inside an API cal
 **Round 2 (review of the fixes).** `RWF_NOWAIT` on a regular file makes some file systems (XFS, btrfs) answer `EAGAIN` for a write that would block on its pages, so a console write redirected to a file (`warpine prog.exe > log`) could spin. `doscalls::nowait_suits` now looks at the descriptor once (`fstat`), and `write_fd_steps` uses `RWF_NOWAIT` only for FIFOs and sockets; terminals, files and descriptors whose type cannot be told get plain writes.
 
 **Tests:** `interrupt.rs` `a_killed_thread_stops_a_write_after_its_first_chunk`, `a_full_pipe_is_never_written_to_blocking`, `a_write_to_a_regular_file_is_plain_and_completes`; `test_pipe_block` still passes.
+
+## Addendum (2026-12-10): FIFOs and devices on a drive
+
+The host may put a FIFO or a character device in a drive's folder (ADR-0168's `file_thread_test` reads one on purpose). Their open, reads and writes ran in the drive backend, blocking, so neither a signal nor `DosKillThread` could end them.
+
+- **Open:** the backend looks at the node beneath the drive's root first. A FIFO is opened with `O_NONBLOCK`. A write-only open with no reader yet fails with `ENXIO`, which the backend gives as `ERROR_PIPE_NOT_CONNECTED`; `DosOpen` tries again every 100 ms until a reader comes, a signal arrives (`ERROR_INTERRUPT`, made again after a handler that restarts) or the thread is killed. A read open succeeds at once, where a blocking one would wait for a writer.
+- **Reads and writes:** an open file that is a FIFO or a character device is a *stream* (`IoTarget::stream_file`). `DosRead` on it waits with `wait_fd_readable` (100 ms `poll` slices checking for a signal) and then reads, waiting again when the read finds nothing (`EAGAIN`). Since the FIFO was opened without waiting for a writer, a read before any writer came waits for one; after the last writer has gone, it reads the end of data. `DosWrite` writes through `write_fd_steps`, as to a pipe: a short count after a signal, `ERROR_BROKEN_PIPE` once the reader is gone.
+- **Unchanged:** regular files and directories (their I/O never waits on another program), and the drive manager's lock, which none of these waits hold (ADR-0168).
+- **Warpine's own (unverified):** `ERROR_PIPE_NOT_CONNECTED` inside `DosOpen`'s retries, the 100 ms step, and the read open not waiting for a writer.
