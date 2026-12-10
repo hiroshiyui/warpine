@@ -2526,9 +2526,12 @@ mod tests {
         loader.so_close(s);
     }
 
-    /// Whether this host has an IPv6 loopback (some CI containers do not).
+    /// Whether this host has an IPv6 loopback (some CI containers do not);
+    /// with `WARPINE_REQUIRE_IPV6` set (CI), its absence fails the test.
     pub(crate) fn have_ipv6_loopback() -> bool {
-        std::net::UdpSocket::bind("[::1]:0").is_ok()
+        let have = std::net::UdpSocket::bind("[::1]:0").is_ok();
+        assert!(have || std::env::var_os("WARPINE_REQUIRE_IPV6").is_none(), "no IPv6 loopback here, and it is required");
+        have
     }
 
     /// `AF_INET6` (24) datagrams over `::1`: `sockaddr_in6` in, the

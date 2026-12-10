@@ -516,7 +516,11 @@ mod tests {
     fn ipv6_name_servers_are_kept_and_used() {
         let (s, _) = resolver_of(b"nameserver 2001:db8::53\nnameserver fe80::1%eth0\nnameserver 192.0.2.1\n");
         assert_eq!(s, ["[2001:db8::53]:53".parse::<SocketAddr>().unwrap(), "192.0.2.1:53".parse().unwrap()]);
-        if UdpSocket::bind("[::1]:0").is_err() { eprintln!("skipped: no IPv6 loopback"); return; }
+        if UdpSocket::bind("[::1]:0").is_err() {
+            assert!(std::env::var_os("WARPINE_REQUIRE_IPV6").is_none(), "no IPv6 loopback here, and it is required");
+            eprintln!("skipped: no IPv6 loopback");
+            return;
+        }
         let server = UdpSocket::bind("[::1]:0").unwrap();
         let addr = server.local_addr().unwrap();
         let t = std::thread::spawn(move || {

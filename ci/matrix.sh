@@ -30,6 +30,9 @@ export SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy
 # Packages' namespaces (ADR-0169): their tests fail here rather than skip
 # when the container allows no user namespaces, so CI is known to run them.
 export WARPINE_REQUIRE_NAMESPACES=1
+# IPv6 (ADR-0181): its tests skip without an IPv6 loopback; here they fail
+# instead, so a green run shows they ran.
+export WARPINE_REQUIRE_IPV6=1
 # Drive C and the session directories: a fresh place, never a home's.
 SCRATCH=$(mktemp -d)
 trap 'rm -rf -- "$SCRATCH"' EXIT

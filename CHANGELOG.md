@@ -39,6 +39,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ### Changed
 
+- CI fails where it used to skip the IPv6 tests: `ci/matrix.sh` sets `WARPINE_REQUIRE_IPV6=1`, and every test that needs `::1` (the IPv6 samples, `PING.EXE -6`, the resolver over IPv6) fails without it, so a green run shows the IPv6 paths ran.
 - WE (Warpine Executable), Warpine's 64-bit platform with an OS/2-style API, moves from a long-term vision to work in progress: its ABI is accepted with an addendum after 64-bit Windows (ADR-0109), its container is the LX layout carried to 64-bit as PE32+ carries PE (ADR-0179), and its programs run in long mode at ring 3 with memory below 4 GB first (ADR-0180). Nothing is implemented yet; the first milestone is `we_hello` (`doc/TODOs.md`).
 
 ## [0.0.32] - 2026-12-10

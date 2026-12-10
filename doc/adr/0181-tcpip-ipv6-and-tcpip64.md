@@ -56,7 +56,7 @@ The user asked (2026-12-10) for IPv6 on both sides, with a new module for WE pro
 ## Consequences
 
 - Programs built with Open Watcom's own TCP/IP headers work, as programs built with Warpine's SDK do.
-- IPv6 works for both kinds of program, on hosts with IPv6. Tests that need it probe `::1` first and skip without it (some CI containers have no IPv6 loopback).
+- IPv6 works for both kinds of program, on hosts with IPv6. Tests that need it probe `::1` first and skip without it, but in CI, which sets `WARPINE_REQUIRE_IPV6=1` and fails instead (2026-12-10; some containers have no IPv6 loopback).
 - WE programs network through an interface any POSIX programmer knows; porting code to WE needs no OS/2 socket knowledge.
 - Two record layouts (32-bit and 64-bit) for `addrinfo` and `timeval`, written through one place each.
 

@@ -59,6 +59,15 @@ fn sample_path(path: impl AsRef<Path>) -> String {
 }
 
 /// Whether the sample program `path` names (after [`sample_path`]) exists.
+/// Whether the host has an IPv6 loopback (some containers do not). With
+/// `WARPINE_REQUIRE_IPV6` set (CI, `ci/matrix.sh`), its absence fails the
+/// test, so a green run shows the IPv6 paths ran.
+fn have_ipv6_loopback() -> bool {
+    let have = std::net::UdpSocket::bind("[::1]:0").is_ok();
+    assert!(have || std::env::var_os("WARPINE_REQUIRE_IPV6").is_none(), "no IPv6 loopback here, and it is required");
+    have
+}
+
 fn sample_exists(path: impl AsRef<Path>) -> bool {
     Path::new(&sample_path(path)).exists()
 }
@@ -3220,7 +3229,7 @@ fn we_sockets_through_tcpip64_from_gcc_and_clang() {
         let done = out.lines().find_map(|l| l.strip_prefix("we_socket_test: done ")).unwrap_or("");
         let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
         assert!(total.parse::<u32>().is_ok_and(|t| t >= 17) && passed == total, "{compiler}: done {done}\n{out}");
-        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+        if have_ipv6_loopback() {
             assert!(out.contains("PASS  IPv6: accept, send, recv (ssize_t)"), "{compiler}: the host has ::1\n{out}");
         }
         assert_eq!(code, 0, "{compiler}:\n{out}");
@@ -3255,7 +3264,7 @@ fn ipv6_and_getaddrinfo_from_gcc_and_clang() {
         let done = out.lines().find_map(|l| l.strip_prefix("c_socket6_test: done ")).unwrap_or("");
         let (passed, total) = done.split_once('/').unwrap_or(("", "?"));
         assert!(total.parse::<u32>().is_ok_and(|t| t >= 14) && passed == total, "{compiler}: done {done}\n{out}");
-        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+        if have_ipv6_loopback() {
             assert!(out.contains("PASS  data over IPv6"), "{compiler}: the host has ::1\n{out}");
         }
         assert_eq!(code, 0, "{compiler}:\n{out}");
@@ -4910,7 +4919,7 @@ fn ping_built_by_gcc_and_clang_pings_the_loopback_address() {
         assert!(text.contains("round-trip min/avg/max = "), "{compiler}:\n{text}");
         // PING -6 (ADR-0181): ICMPv6 through a raw ICMPv6 socket (an ICMPv6
         // ping socket stands for it), where the host has ::1.
-        if std::net::UdpSocket::bind("[::1]:0").is_ok() {
+        if have_ipv6_loopback() {
             let out = cmd("ping -6 -c 2 ::1");
             let text = String::from_utf8_lossy(&out.stdout);
             assert!(text.contains("PING ::1 (::1): 56 data bytes"), "{compiler}:\n{text}");
