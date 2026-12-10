@@ -87,6 +87,10 @@ const CONN_POLL: Duration = Duration::from_millis(10);
 const MAX_WRITERS: usize = 64;
 /// Most of them from one writer process.
 const MAX_CONNECTIONS_PER_WRITER: usize = 8;
+/// Connections an owner serves at once from the processes of one other
+/// mount namespace (one package's, ADR-0169): a package with many
+/// processes cannot take all `MAX_WRITERS` (ADR-0172 addendum 2026-12-10).
+const MAX_CONNECTIONS_PER_NAMESPACE: usize = 16;
 /// An owner closes a writer's connection idle this long.
 const WRITER_IDLE: Duration = Duration::from_secs(30);
 /// How long a writer waits for the owner's answer.
@@ -171,7 +175,12 @@ pub fn may_reach(writer: &str, owner: &str) -> bool {
 /// `MAX_QUEUES_PER_PACKAGE`. No live process's line is ever pushed out
 /// (the dead ones are gone from `entries` already).
 pub fn add_named(entries: &mut Vec<Named>, new: Named) -> Result<(), u32> {
-    if entries.iter().any(|e| e.name.eq_ignore_ascii_case(&new.name) && e.owner != new.owner) {
+    // A name only packages hold does not keep a process outside packages
+    // from it: a package recording a server's name first must not catch
+    // the clients outside packages (`find_remote_queue` takes theirs
+    // first; ADR-0172 addendum 2026-12-10).
+    let blocks = |e: &Named| new.package != NO_PACKAGE || e.package == NO_PACKAGE;
+    if entries.iter().any(|e| e.name.eq_ignore_ascii_case(&new.name) && e.owner != new.owner && blocks(e)) {
         return Err(ERROR_QUE_DUPLICATE);
     }
     // The owner's own stale line of that name (a close that was not
@@ -190,6 +199,15 @@ pub fn add_named(entries: &mut Vec<Named>, new: Named) -> Result<(), u32> {
         return Err(ERROR_QUE_NO_MEMORY);
     }
     Ok(())
+}
+
+/// Of the live holders of a name, the one a process of `writer` (its
+/// `<package>`) opens: its own package's first, then one outside packages
+/// (which a package's earlier record of the name never hides), then a
+/// package's, among those `may_reach` allows.
+pub fn choose_holder(writer: &str, holders: Vec<Named>) -> Option<Named> {
+    let rank = |e: &Named| if e.package == writer { 0 } else if e.package == NO_PACKAGE { 1 } else { 2 };
+    holders.into_iter().filter(|e| may_reach(writer, &e.package)).min_by_key(rank)
 }
 
 /// Whether `name` can be recorded: a queue name, one line, not too long.
@@ -479,32 +497,48 @@ struct Limits {
     total: usize,
     /// At once, from one writer process.
     per_writer: usize,
+    /// At once, from the processes of one other mount namespace.
+    per_namespace: usize,
     /// How long a connection may stay idle.
     idle: Duration,
 }
 
-const LIMITS: Limits = Limits { total: MAX_WRITERS, per_writer: MAX_CONNECTIONS_PER_WRITER, idle: WRITER_IDLE };
+const LIMITS: Limits = Limits {
+    total: MAX_WRITERS, per_writer: MAX_CONNECTIONS_PER_WRITER,
+    per_namespace: MAX_CONNECTIONS_PER_NAMESPACE, idle: WRITER_IDLE,
+};
 
-/// The connections an owner serves, by writer process.
+/// The connections an owner serves, by writer process and by the mount
+/// namespace of writers in another one than the owner's.
 #[derive(Debug, Default)]
-struct Serving(HashMap<u32, usize>);
+struct Serving {
+    by_writer: HashMap<u32, usize>,
+    by_namespace: HashMap<crate::bus::broker::Namespace, usize>,
+}
 
 impl Serving {
-    /// Take a place for a connection of writer `peer`, within `limits`.
-    fn take(&mut self, peer: u32, limits: Limits) -> bool {
-        let total: usize = self.0.values().sum();
-        let mine = self.0.get(&peer).copied().unwrap_or(0);
-        if total >= limits.total || mine >= limits.per_writer { return false; }
-        self.0.insert(peer, mine + 1);
+    /// Take a place for a connection of writer `peer` (in mount namespace
+    /// `ns`, when another than the owner's and known), within `limits`.
+    fn take(&mut self, peer: u32, ns: Option<crate::bus::broker::Namespace>, limits: Limits) -> bool {
+        let total: usize = self.by_writer.values().sum();
+        let mine = self.by_writer.get(&peer).copied().unwrap_or(0);
+        let theirs = ns.and_then(|n| self.by_namespace.get(&n)).copied().unwrap_or(0);
+        if total >= limits.total || mine >= limits.per_writer || theirs >= limits.per_namespace { return false; }
+        self.by_writer.insert(peer, mine + 1);
+        if let Some(n) = ns { self.by_namespace.insert(n, theirs + 1); }
         true
     }
 
-    /// Give back a place of writer `peer`.
-    fn give(&mut self, peer: u32) {
-        if let Some(n) = self.0.get_mut(&peer) {
-            *n = n.saturating_sub(1);
-            if *n == 0 { self.0.remove(&peer); }
+    /// Give back a place of writer `peer` (in `ns`, as taken).
+    fn give(&mut self, peer: u32, ns: Option<crate::bus::broker::Namespace>) {
+        fn less<K: std::hash::Hash + Eq>(map: &mut HashMap<K, usize>, key: K) {
+            if let Some(n) = map.get_mut(&key) {
+                *n = n.saturating_sub(1);
+                if *n == 0 { map.remove(&key); }
+            }
         }
+        less(&mut self.by_writer, peer);
+        if let Some(n) = ns { less(&mut self.by_namespace, n); }
     }
 }
 
@@ -527,13 +561,16 @@ fn start_listener_with(shared: &Arc<SharedState>, path: PathBuf, limits: Limits)
             // Refused connections are closed at once: their writer finds
             // the queue's handle invalid.
             let Some(peer) = peer_pid(&s) else { continue };
-            if !serving.lock_or_recover().take(peer, limits) { continue; }
+            // A writer in another namespace (a package's) counts against
+            // that namespace's places too; the kernel's, not its claim.
+            let ns = mount_namespace(peer).filter(|n| Some(*n) != own_ns);
+            if !serving.lock_or_recover().take(peer, ns, limits) { continue; }
             let (shared, places) = (Arc::clone(&shared), Arc::clone(&serving));
             let started = std::thread::Builder::new().name("os2-queue-writer".into()).spawn(move || {
                 serve_writer(shared, s, peer, limits.idle, own_ns);
-                places.lock_or_recover().give(peer);
+                places.lock_or_recover().give(peer, ns);
             });
-            if started.is_err() { serving.lock_or_recover().give(peer); }
+            if started.is_err() { serving.lock_or_recover().give(peer, ns); }
         }
     })?;
     Ok(())
@@ -600,12 +637,12 @@ impl super::Loader {
         let slots = self.shared.thread_slots.lock_or_recover();
         let t = slots.session()?.tables().ok()?;
         let me = t.me();
-        let named = parse_table(&t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok()??).into_iter()
-            .find(|e| e.name.eq_ignore_ascii_case(name) && e.owner != me && t.is_alive(e.owner))?;
-        if !may_reach(&own_package(), &named.package) {
-            log::debug!("queue {name}: outside this package, not opened");
+        let holders: Vec<Named> = parse_table(&t.read(QUEUE_TABLE, MAX_TABLE_BYTES).ok()??).into_iter()
+            .filter(|e| e.name.eq_ignore_ascii_case(name) && e.owner != me && t.is_alive(e.owner)).collect();
+        let Some(named) = choose_holder(&own_package(), holders) else {
+            log::debug!("queue {name}: none this process may reach");
             return None;
-        }
+        };
         let socket = socket_path(&dir, named.owner.pid);
         Some(RemoteQueue::new(named, socket))
     }
@@ -772,7 +809,7 @@ mod tests {
         let (l, me) = owner_in(dir.path());
         let path = socket_path(dir.path(), me.pid);
         let idle = Duration::from_millis(300);
-        start_listener_with(&l.shared, path.clone(), Limits { total: 4, per_writer: 2, idle }).unwrap();
+        start_listener_with(&l.shared, path.clone(), Limits { total: 4, per_writer: 2, per_namespace: 4, idle }).unwrap();
         let named = Named { owner: me, os2pid: 42, package: NO_PACKAGE.into(), name: "\\QUEUES\\T".into() };
         let write = Request { op: OP_WRITE, event: 1, len: 0, addr: 0, priority: 0, name: named.name.clone() };
         // Two idle connections of this process take its places.
@@ -949,15 +986,53 @@ mod tests {
 
     #[test]
     fn writer_places_are_counted_per_process() {
-        let limits = Limits { total: 3, per_writer: 2, idle: WRITER_IDLE };
+        let limits = Limits { total: 3, per_writer: 2, per_namespace: 3, idle: WRITER_IDLE };
         let mut s = Serving::default();
-        assert!(s.take(1, limits) && s.take(1, limits));
-        assert!(!s.take(1, limits), "its own limit");
-        assert!(s.take(2, limits));
-        assert!(!s.take(3, limits), "the owner's limit");
-        s.give(1);
-        assert!(s.take(3, limits));
-        s.give(9);
-        assert_eq!(s.0.values().sum::<usize>(), 3);
+        assert!(s.take(1, None, limits) && s.take(1, None, limits));
+        assert!(!s.take(1, None, limits), "its own limit");
+        assert!(s.take(2, None, limits));
+        assert!(!s.take(3, None, limits), "the owner's limit");
+        s.give(1, None);
+        assert!(s.take(3, None, limits));
+        s.give(9, None);
+        assert_eq!(s.by_writer.values().sum::<usize>(), 3);
+    }
+
+    /// ADR-0172 addendum 2026-12-10: the processes of one other mount
+    /// namespace (a package's) share `per_namespace` places, however many
+    /// they are; another namespace's and the owner's own are not held up.
+    #[test]
+    fn a_namespaces_processes_share_their_places() {
+        let limits = Limits { total: 64, per_writer: 8, per_namespace: 3, idle: WRITER_IDLE };
+        let (pkg, other) = (Some((1, 10)), Some((1, 11)));
+        let mut s = Serving::default();
+        for peer in 100..103 { assert!(s.take(peer, pkg, limits), "{peer}"); }
+        assert!(!s.take(103, pkg, limits), "a fourth process of that namespace");
+        assert!(s.take(200, other, limits), "another namespace");
+        assert!(s.take(300, None, limits), "the owner's own namespace");
+        s.give(100, pkg);
+        assert!(s.take(103, pkg, limits), "a place given back");
+        assert_eq!(s.by_namespace.get(&(1, 10)), Some(&3));
+    }
+
+    /// ADR-0172 addendum 2026-12-10: a package recording a name first does
+    /// not keep a process outside packages from it, nor catch the clients
+    /// outside packages; a package's own processes still find their own.
+    #[test]
+    fn a_package_cannot_take_a_servers_name_first() {
+        let mut t = vec![in_package(5, "org.example.squat", "\\QUEUES\\SERVER")];
+        assert_eq!(add_named(&mut t, named(6, "\\QUEUES\\server")), Ok(()), "the server outside packages records it");
+        assert_eq!(add_named(&mut t, in_package(7, "org.example.other", "\\QUEUES\\SERVER")), Err(ERROR_QUE_DUPLICATE),
+                   "another package does not");
+        assert_eq!(add_named(&mut t, named(8, "\\QUEUES\\SERVER")), Err(ERROR_QUE_DUPLICATE),
+                   "nor a second process outside packages");
+        let mut later = vec![named(6, "\\QUEUES\\SERVER")];
+        assert_eq!(add_named(&mut later, in_package(5, "org.example.squat", "\\QUEUES\\SERVER")), Err(ERROR_QUE_DUPLICATE),
+                   "a package cannot take a name a process outside packages holds");
+        assert_eq!(choose_holder(NO_PACKAGE, t.clone()).map(|e| e.owner.pid), Some(6), "clients outside packages reach the server");
+        assert_eq!(choose_holder("org.example.squat", t.clone()).map(|e| e.owner.pid), Some(5), "the package its own");
+        assert_eq!(choose_holder("org.example.other", t.clone()), None, "another package neither");
+        assert_eq!(choose_holder(NO_PACKAGE, vec![in_package(5, "org.example.squat", "\\QUEUES\\SERVER")]).map(|e| e.owner.pid),
+                   Some(5), "a package's queue alone is still reached from outside");
     }
 }
