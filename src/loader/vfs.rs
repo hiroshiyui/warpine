@@ -594,9 +594,15 @@ const COPY_STEP: usize = 64 * 1024;
 
 /// Copy `rel_src` of `src` to `rel_dst` of `dst` (made or replaced), in
 /// steps, through the backends' own opens.
-fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBackend, rel_dst: &str) -> VfsResult<()> {
+pub(crate) fn copy_between(src: &dyn VfsBackend, rel_src: &str, dst: &dyn VfsBackend, rel_dst: &str) -> VfsResult<()> {
     let (from, _) = src.open(rel_src, OpenMode::ReadOnly, SharingMode::DenyWrite,
         OpenFlags { exist_action: ExistAction::Open, new_action: NewAction::Fail }, FileAttribute::NORMAL)?;
+    // A FIFO or a device is not copied (code review 2026-12-11: a device
+    // on a drive was copied until the disk was full).
+    if src.stream_file(from).is_some() {
+        let _ = src.close(from);
+        return Err(Os2Error::ACCESS_DENIED);
+    }
     let to = match dst.open(rel_dst, OpenMode::WriteOnly, SharingMode::DenyReadWrite,
         OpenFlags { exist_action: ExistAction::Replace, new_action: NewAction::Create }, FileAttribute::NORMAL) {
         Ok((h, _)) => h,

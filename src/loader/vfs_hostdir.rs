@@ -1039,7 +1039,9 @@ impl VfsBackend for HostDirBackend {
         // A FIFO opens without waiting for the other end (ADR-0035
         // addendum): `DosOpen` waits for a reader in steps, and reads and
         // writes wait in steps too; a blocking open could not be ended.
-        let fifo = action == OpenAction::Existed && self.is_fifo(&open_path);
+        // Replacing one opens it too (code review 2026-12-11: it opened
+        // blocking, waiting for a reader under the drive manager's lock).
+        let fifo = action != OpenAction::Created && self.is_fifo(&open_path);
         if fifo { flags |= libc::O_NONBLOCK; }
 
         let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| {
@@ -1126,7 +1128,17 @@ impl VfsBackend for HostDirBackend {
         };
         self.enforce_sandbox(&host)?;
         let open_path = self.sandboxed_path(&host)?;
-        let file = self.beneath.open_file(&open_path, flags, 0o666).map_err(|e| Self::map_io_error(&e))?;
+        // Without waiting, and only a regular file (code review
+        // 2026-12-11): a FIFO or a device there opened blocking held the
+        // caller, under the drive manager's lock, for good; its callers
+        // (programs, CMD's TYPE, COPY and redirections) want files.
+        let file = self.beneath.open_file(&open_path, flags | libc::O_NONBLOCK, 0o666).map_err(|e| Self::map_io_error(&e))?;
+        if !file.metadata().is_ok_and(|m| m.file_type().is_file()) {
+            return Err(Os2Error::ACCESS_DENIED);
+        }
+        use std::os::fd::AsRawFd;
+        // SAFETY: F_SETFL on the descriptor just opened, owned here.
+        unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags & libc::O_APPEND) };
         if flags & libc::O_CREAT != 0 && let Some(parent) = host.parent() {
             self.dir_cache.invalidate(parent);
         }
@@ -1552,6 +1564,35 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         let backend = HostDirBackend::new(tmp.path().to_path_buf()).unwrap();
         (tmp, backend)
+    }
+
+    /// A FIFO on a drive never holds the caller (code review 2026-12-11):
+    /// `DosOpen` replacing it opens it without waiting for a reader (a
+    /// write-only one without a reader is `PIPE_NOT_CONNECTED`, which
+    /// `DosOpen` tries again in steps); `open_host_file` refuses it; a copy
+    /// to another drive refuses it.
+    #[test]
+    fn a_fifo_never_blocks_an_open_or_a_copy() {
+        let (tmp, b) = create_temp_backend();
+        let fifo = std::ffi::CString::new(tmp.path().join("F").as_os_str().as_encoded_bytes()).unwrap();
+        // SAFETY: mkfifo with a NUL-terminated path owned here.
+        assert_eq!(unsafe { libc::mkfifo(fifo.as_ptr(), 0o600) }, 0);
+        let started = std::time::Instant::now();
+        let replace = OpenFlags { exist_action: super::super::vfs::ExistAction::Replace, new_action: NewAction::Create };
+        assert_eq!(b.open("F", OpenMode::WriteOnly, SharingMode::DenyNone, replace, FileAttribute::NORMAL).err(),
+                   Some(Os2Error::PIPE_NOT_CONNECTED));
+        assert_eq!(b.open_host_file("F", super::super::vfs::HostOpen::Read).err(), Some(Os2Error::ACCESS_DENIED));
+        assert!(b.open_host_file("F", super::super::vfs::HostOpen::Write { append: false }).is_err());
+        let (tmp2, other) = create_temp_backend();
+        assert_eq!(super::super::vfs::copy_between(&b, "F", &other, "G").err(), Some(Os2Error::ACCESS_DENIED));
+        assert!(!tmp2.path().join("G").exists());
+        assert!(started.elapsed() < std::time::Duration::from_secs(2), "nothing waited for the other end");
+        // A regular file still opens for writing, not in non-blocking mode.
+        fs::write(tmp.path().join("R.TXT"), b"x").unwrap();
+        let f = b.open_host_file("R.TXT", super::super::vfs::HostOpen::Write { append: true }).unwrap();
+        // SAFETY: F_GETFL only reports the flags of a descriptor owned here.
+        let flags = unsafe { libc::fcntl(std::os::fd::AsRawFd::as_raw_fd(&f), libc::F_GETFL) };
+        assert_eq!((flags & libc::O_NONBLOCK, flags & libc::O_APPEND), (0, libc::O_APPEND));
     }
 
     /// to_host_path stays inside the drive: not through `..` (with the
