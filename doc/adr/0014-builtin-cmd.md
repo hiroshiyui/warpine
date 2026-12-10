@@ -21,3 +21,14 @@ Many OS/2 programs start `CMD.EXE` (or `OS2SHELL.EXE`) through `DosExecPgm` to r
 ## Addendum (2026-12-08): CMD.EXE started by `DosExecPgm` (code review)
 
 `DosExecPgm` of CMD.EXE always ran the built-in shell synchronously in the caller's process, whatever `execFlag` said, and ignored `pEnv`. Now `EXEC_SYNC` runs the shell in the caller's process with the given `pEnv` (`run_builtin_cmd(p_arg, p_env, p_res)`), where it reads that process's keyboard (a child would get none of an SDL window's input). `EXEC_ASYNC`, `EXEC_ASYNCRESULT` and `EXEC_BACKGROUND` start `warpine CMD.EXE` as an ordinary child: its own process id for `DosWaitChild` and `DosKillProcess`, its environment, current directories and handles, and its command line from `WARPINE_OS2ARGS` (which `WinStartApp` of CMD.EXE now passes too). Warpine's choice (unverified). Tests: `process.rs` `the_builtin_shell_is_found_by_its_name`, `proc_test`'s CMD.EXE lines.
+
+## Addendum (2026-12-10, proposed): keyboard input for a child in a window
+
+A `DosExecPgm` child of a program in an SDL window gets none of its keyboard input: its output is relayed (`relay_pipe_to_vio`), its standard input is the host's. That is why `EXEC_SYNC` CMD.EXE runs in its parent's process.
+
+**Proposed:**
+- While such a child runs, with the console as the parent's handle 0, its standard input is a pipe, announced to it by `WARPINE_KBD_RELAY=<fd>`.
+- The parent moves the keys of its window's queue (`kbd_queue`) into the pipe, one 8-byte record per key: the character, scan code, shift state and flags of `KBDKEYINFO`. Scan codes and shift state are kept, which terminal bytes would lose. The parent's own `KbdCharIn` waits meanwhile.
+- The child's `KbdCharIn` and `KbdStringIn` read those records in place of terminal bytes. The end of the pipe is the end of input.
+- Then `EXEC_SYNC` CMD.EXE can run as a real child.
+- Warpine's own (unverified): the record and the variable.

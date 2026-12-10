@@ -1,0 +1,36 @@
+# ADR-0184: UTF-8 (codepage 1208) as a process codepage for new programs, by opt-in
+
+- **Status:** Proposed (2026-12-10)
+- **Date:** 2026-12-10
+- **Amends:** ADR-0008 (Unicode inside)
+- **Sources:** IBM's *Control Program Programming Reference* (`DosSetProcessCp`, `DosQueryCp`: process codepages are the system's prepared ones); UCONV's codepage 1208 (Warpine's `uconv.rs`, `CP_UTF8_NUMBER`); [RFC 3629](https://www.rfc-editor.org/rfc/rfc3629) (UTF-8).
+
+## Context
+
+Inside Warpine text is Unicode (ADR-0008). At every API boundary it is converted to or from the process codepage (`cp_decode` / `cp_encode`, `codepage.rs`). OS/2 never offered UTF-8 as a process codepage, so a new program has to pick a legacy codepage and lose what it cannot hold. Codepage 1208 exists only in UCONV.
+
+## Decision (proposed)
+
+1. **The opt-in**, per program; old programs keep their codepage.
+   - `lx-link --utf8` marks an LX or WE file with a Warpine resource (type `WRP_RT_FLAGS`, id 1, a flag word), which the loader reads before the program runs.
+   - A package's manifest sets `codepage = "utf-8"` (format `"2"`'s whitelist).
+   - `WARPINE_CODEPAGE=1208` sets it for a whole run (tests, experiments).
+2. **Codepage 1208 as the process codepage** of an opted-in program:
+   - `cp_decode` / `cp_encode` pass UTF-8 through, invalid bytes as U+FFFD on the way in;
+   - `DosQueryCp` lists 1208 first;
+   - `DosSetProcessCp(1208)` is accepted only for an opted-in program (`ERROR_INVALID_CODE_PAGE` for the others, as before).
+3. **VIO** keeps one character a cell. A string written in 1208 is split into characters, not bytes; a wide character takes two cells, as DBCS ones do (`VioManager`'s pairing generalised from a lead byte to a character's width). `VioReadCellStr` returns the cells' characters in UTF-8, so a cell's text may be up to 4 bytes (documented for opted-in programs).
+4. **Keyboard:** `KbdCharIn` gives a character's UTF-8 bytes one key packet at a time (the first in `chChar`, the rest as following packets with the scan code 0), so `KbdStringIn` and C runtimes reading bytes see UTF-8.
+5. **PM:** message-queue text (`WinSetCp`) follows the process codepage; 1208 joins the queue codepages for opted-in programs.
+6. **File names** are already Unicode inside the VFS; they reach an opted-in program in UTF-8.
+
+## Consequences
+
+- New programs (Warpine's own applications first) handle every script without a codepage switch.
+- The VIO cell model learns a character's width, where it knew a DBCS lead byte; every VIO read and write is touched, which is why this record comes first and is built in steps:
+  1. the conversions, the env opt-in and `DosQueryCp` / `DosSetProcessCp`;
+  2. VIO;
+  3. the keyboard;
+  4. `lx-link --utf8` and the manifest key;
+  5. PM.
+- **Warpine's own (unverified):** all of it; OS/2 has no UTF-8 process codepage.
