@@ -1492,6 +1492,15 @@ mod tests {
         assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 8, 0), ERROR_BUFFER_OVERFLOW, "a short EAOP2");
         l.guest_write::<u32>(eaop.wrapping_add(4), 0).unwrap();
         assert_eq!(l.dos_set_path_info(path, FIL_QUERYEASIZE, eaop, 12, 0), ERROR_INVALID_PARAMETER, "no FEA2LIST");
+        // DosCreateDir sets its EAOP2's EAs on the new directory (code
+        // review 2026-12-11: they were dropped).
+        let dir = put(&l, 0x0030_0100, "C:\\WITHEA");
+        l.guest_write_bytes(fea, &entry(b"DIRS", b"xyz")).unwrap();
+        l.guest_write::<u32>(eaop.wrapping_add(4), fea).unwrap();
+        assert_eq!(l.dos_create_dir_with_eas(dir, eaop), NO_ERROR);
+        let got = l.shared.drive_mgr.lock_or_recover().backend(2).unwrap().get_ea("WITHEA", "DIRS").ok().map(|e| e.value);
+        assert_eq!(got.as_deref(), Some(&b"xyz"[..]));
+        assert_eq!(l.dos_create_dir_with_eas(put(&l, 0x0030_0200, "C:\\NOEA"), 0), NO_ERROR, "no EAOP2");
     }
 
     /// EAs by handle and the queries: DosSetFileInfo level 2 sets them on

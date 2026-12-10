@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/), and this
 
 ## [Unreleased]
 
+### Fixed
+
+- **`DosCreateDir` sets the extended attributes of its `EAOP2`**: they were dropped for 32-bit and WE programs alike (the 16-bit `DosMkDir2` set them); they are set as `DosSetPathInfo(FIL_QUERYEASIZE)` sets them.
+
 ## [0.0.34] - 2026-12-11
 
 ### Added

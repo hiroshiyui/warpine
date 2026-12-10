@@ -258,7 +258,7 @@ static REGISTRY: &[ApiEntry] = &[
     ApiEntry { ordinal: 267, module: "DOSCALLS", name: "DOS16REQUESTVDD",  argc: 3,
                handler: |_l,_v,_i,_a| { debug!("DOS16REQUESTVDD stub"); ApiResult::Normal(0) } },
     ApiEntry { ordinal: 270, module: "DOSCALLS", name: "DosCreateDir",     argc: 2,
-               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_create_dir(a[0])) },
+               handler: |l,_v,_i,a| ApiResult::Normal(l.dos_create_dir_with_eas(a[0], a[1])) },
     ApiEntry { ordinal: 271, module: "DOSCALLS", name: "DosMove",          argc: 2,
                handler: |l,_v,_i,a| ApiResult::Normal(l.dos_move(a[0],a[1])) },
     ApiEntry { ordinal: 272, module: "DOSCALLS", name: "DosSetFileSize",   argc: 2,

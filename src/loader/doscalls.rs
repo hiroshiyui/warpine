@@ -865,6 +865,18 @@ impl super::Loader {
         }
     }
 
+    /// DosCreateDir(pszDirName, peaop2): the directory, then the EAs of
+    /// the `EAOP2` at `peaop2` (0: none) set on it, as DosSetPathInfo's
+    /// `FIL_QUERYEASIZE` sets them (code review 2026-12-11: they were
+    /// dropped; the 16-bit DosMkDir2 set them). Their error is the
+    /// result, the directory kept (as DosMkDir2; unverified).
+    pub fn dos_create_dir_with_eas(&self, psz_name_ptr: u32, peaop2: u32) -> u32 {
+        match self.dos_create_dir(psz_name_ptr) {
+            NO_ERROR if peaop2 != 0 => self.dos_set_path_info(psz_name_ptr, FIL_QUERYEASIZE, peaop2, EAOP2_SIZE, 0),
+            rc => rc,
+        }
+    }
+
     pub fn dos_delete_dir(&self, psz_name_ptr: u32) -> u32 {
         let name = self.read_guest_string(psz_name_ptr);
         let dm = self.shared.drive_mgr.lock_or_recover();
