@@ -3254,14 +3254,6 @@ void _start(void) {
     assert_ne!(code, 0, "the fault ends the program:\n{out}");
     // Through WE's 64-bit IDT, not a triple fault (ADR-0180 addendum).
     assert!(out.contains("CPU Exception #14") && !out.contains("Triple Fault"), "{out}");
-    // --gdb is not served for WE programs yet: said, not ignored.
-    let home = tempfile::tempdir().expect("tempdir");
-    let out = Command::new(env!("CARGO_BIN_EXE_warpine")).args(["--gdb", "1234"]).arg(&exe)
-        .env("XDG_DATA_HOME", home.path()).env("XDG_STATE_HOME", home.path()).env("XDG_RUNTIME_DIR", home.path())
-        .env("WARPINE_HEADLESS", "1").env("WARPINE_CRASH_DIALOG", "off").env("SDL_VIDEODRIVER", "dummy")
-        .output().expect("run warpine");
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(err.contains("--gdb is not available for WE (64-bit) programs yet"), "{err}");
 }
 
 /// A freestanding WE program from `body` (C after the OS/2 declarations,
@@ -3408,6 +3400,66 @@ fn we_exception_handlers_from_gcc_and_clang() {
         assert!(!out.contains("FAIL") && out.contains("we_xcpt_test: done 10/10"), "{compiler}:\n{out}");
         assert_ne!(code, 0, "{compiler}: the last fault ends it as a trap:\n{out}");
     }
+}
+
+/// GDB debugs a WE program (ADR-0180 addendum, robustness part 8): lx-link
+/// writes an ELF64 (x86-64) debug companion with its DWARF relocated, and
+/// the stub speaks x86-64 — a breakpoint by function name, arguments
+/// above 32 bits, a backtrace, `finish` with a 64-bit value, the program
+/// going on to its end.
+#[test]
+fn gdb_debugs_a_we_program() {
+    let has = |tool: &str| Command::new(tool).arg("--version").output().is_ok_and(|o| o.status.success());
+    if !kvm_available() || !has("gdb") || !compiler_available("gcc") { return; }
+    let dir = tempfile::tempdir().expect("tempdir");
+    let src = dir.path().join("g.c");
+    std::fs::write(&src, "typedef unsigned int ULONG;\n\
+        ULONG DosWrite(ULONG hf, const void *buf, ULONG cb, ULONG *written);\n\
+        void DosExit(ULONG action, ULONG result);\n\
+        static void say(const char *s) { ULONG n = 0, w; while (s[n]) n++; DosWrite(1, s, n, &w); }\n\
+        volatile long counter = 5;\n\
+        long add3(long a, long b, long c) {\n    long s = a + b + c;\n    return s * 2;\n}\n\
+        void _start(void) {\n    long r = add3(1, 2, 0x100000000L);\n    counter = r;\n    say(\"done\\n\");\n    DosExit(1, 0);\n}\n").unwrap();
+    let obj = dir.path().join("g.o");
+    let out = Command::new("gcc").args(["-m64", "-g", "-O0", "-ffreestanding", "-fno-pic", "-mcmodel=small", "-fno-stack-protector", "-c"])
+        .arg(&src).arg("-o").arg(&obj).output().expect("run gcc");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let exe = dir.path().join("g.exe");
+    let out = Command::new(env!("CARGO_BIN_EXE_lx_link")).arg("--we").arg(&obj).arg("-o").arg(&exe).output().expect("run lx-link");
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let dbg = dir.path().join("g.dbg");
+    let elf = std::fs::read(&dbg).expect("an ELF64 companion");
+    assert_eq!((&elf[..4], elf[4], u16::from_le_bytes([elf[18], elf[19]])), (&b"\x7fELF"[..], 2, 62), "ELF64, EM_X86_64");
+    let port = std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+    let mut child = Command::new(warpine())
+        .args(["--gdb", &port.to_string()]).arg(&exe)
+        .env("WARPINE_HEADLESS", "1")
+        .env("XDG_DATA_HOME", dir.path()).env("XDG_STATE_HOME", dir.path()).env("XDG_RUNTIME_DIR", dir.path())
+        .envs(PINNED_ENV.iter().copied())
+        .env("RUST_LOG", "error")
+        .stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null())
+        .spawn().expect("spawn warpine");
+    let gdb = Command::new("timeout")
+        .args(["60", "gdb", "-nx", "-batch", "-ex", "set confirm off", "-ex", "set tcp connect-timeout 20"])
+        .args(["-ex", &format!("symbol-file {}", dbg.display())])
+        .args(["-ex", &format!("target remote 127.0.0.1:{port}")])
+        .args(["-ex", "break add3", "-ex", "continue", "-ex", "print c", "-ex", "bt", "-ex", "finish", "-ex", "continue"])
+        .output().expect("run gdb");
+    let text = String::from_utf8_lossy(&gdb.stdout).into_owned() + &String::from_utf8_lossy(&gdb.stderr);
+    let deadline = std::time::Instant::now() + Duration::from_secs(20);
+    loop {
+        if child.try_wait().expect("try_wait").is_some() { break; }
+        if std::time::Instant::now() >= deadline { let _ = child.kill(); panic!("warpine did not end after the gdb session:\n{text}"); }
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let mut program_out = String::new();
+    use std::io::Read;
+    child.stdout.take().unwrap().read_to_string(&mut program_out).ok();
+    for want in ["Breakpoint 1, add3 (a=1, b=2, c=4294967296)", "g.c:7", "$1 = 4294967296", "in _start () at",
+                 "Value returned is $2 = 8589934598"] {
+        assert!(text.contains(want), "gdb did not show {want:?}:\n{text}");
+    }
+    assert!(program_out.contains("done"), "the program went on to its end:\n{program_out}\n{text}");
 }
 
 /// A WE program declares the x86-64 psABI level it needs (`lx-link

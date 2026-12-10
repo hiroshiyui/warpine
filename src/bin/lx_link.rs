@@ -908,31 +908,34 @@ mod debug_elf {
             for (si, sec) in o.sections.iter().enumerate().filter(|(_, s)| s.class == SecClass::Debug) {
                 let base = start[oi][si].unwrap_or(0) as usize;
                 for r in &sec.relocs {
-                    if r.kind != RelocKind::Abs32 { continue; }
+                    if r.kind == RelocKind::Pc32 { continue; }
+                    let width = if r.kind == RelocKind::Abs64 { 8 } else { 4 };
                     let target: i64 = match &r.target {
                         RelocTarget::Local { section, offset } => {
                             let in_debug = start[oi].get(*section).copied().flatten();
                             match in_debug.or_else(|| state.section_va[oi].get(*section).copied().flatten()) {
                                 Some(at) => i64::from(at) + *offset as i64,
-                                None => { patch(sections.get_mut(&sec.name), base + r.offset as usize, 0); continue; }
+                                None => { patch(sections.get_mut(&sec.name), base + r.offset as usize, 0, width); continue; }
                             }
                         }
                         RelocTarget::Symbol(name) => match state.symbol_table.get(name) {
                             Some(&va) => i64::from(va),
-                            None => { patch(sections.get_mut(&sec.name), base + r.offset as usize, 0); continue; }
+                            None => { patch(sections.get_mut(&sec.name), base + r.offset as usize, 0, width); continue; }
                         },
                         RelocTarget::Absolute(v) => *v as i64,
                     };
-                    patch(sections.get_mut(&sec.name), base + r.offset as usize, (target + r.addend) as u32);
+                    patch(sections.get_mut(&sec.name), base + r.offset as usize, (target + r.addend) as u64, width);
                 }
             }
         }
         Ok(sections)
     }
 
-    fn patch(section: Option<&mut Vec<u8>>, at: usize, value: u32) {
-        if let Some(bytes) = section.and_then(|s| s.get_mut(at..at + 4)) {
-            bytes.copy_from_slice(&value.to_le_bytes());
+    /// Write `value`'s low `width` bytes (4, or 8 for x86-64's 64-bit
+    /// addresses in a WE program's DWARF) at `at`.
+    fn patch(section: Option<&mut Vec<u8>>, at: usize, value: u64, width: usize) {
+        if let Some(bytes) = section.and_then(|s| s.get_mut(at..at + width)) {
+            bytes.copy_from_slice(&value.to_le_bytes()[..width]);
         }
     }
 
@@ -945,15 +948,33 @@ mod debug_elf {
         at
     }
 
+    /// The ELF class a companion is written in: ELF32 for i386 (`EM_386`),
+    /// ELF64 for a WE program's x86-64 code (`EM_X86_64`; ADR-0180
+    /// addendum): their headers, program headers, section headers and
+    /// symbols differ only in their widths.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    pub enum Class { Elf32, Elf64 }
+
+    impl Class {
+        fn ehdr(self) -> usize { if self == Class::Elf64 { 64 } else { EHDR_SIZE } }
+        fn phdr(self) -> usize { if self == Class::Elf64 { 56 } else { PHDR_SIZE } }
+        fn shdr(self) -> usize { if self == Class::Elf64 { 64 } else { SHDR_SIZE } }
+        fn sym(self) -> usize { if self == Class::Elf64 { 24 } else { SYM_SIZE } }
+        /// An address or offset field: 4 or 8 bytes.
+        fn word(self, out: &mut Vec<u8>, v: u64) {
+            if self == Class::Elf64 { out.extend_from_slice(&v.to_le_bytes()) } else { out.extend_from_slice(&(v as u32).to_le_bytes()) }
+        }
+    }
+
     /// The companion file: `code` and `data` are the program's linked
-    /// bytes (relocations applied, as in its pages).
-    pub fn write(objects: &[ElfObject], state: &LinkerState, code: &[u8], data: &[u8]) -> Result<Vec<u8>, String> {
+    /// bytes (relocations applied, as in its pages), in ELF `class`.
+    pub fn write(objects: &[ElfObject], state: &LinkerState, code: &[u8], data: &[u8], class: Class) -> Result<Vec<u8>, String> {
         let joined = join(objects, state)?;
         let bss_va = state.data_va + data.len() as u32;
 
         // Contents after the headers: code, data, the debug sections, the
         // symbol and string tables, then the section headers.
-        let mut out = vec![0u8; EHDR_SIZE + 2 * PHDR_SIZE];
+        let mut out = vec![0u8; class.ehdr() + 2 * class.phdr()];
         let mut shstrtab = vec![0u8];
         let mut shdrs = vec![Shdr { name: 0, kind: 0, flags: 0, addr: 0, offset: 0, size: 0, link: 0, info: 0, align: 0, entsize: 0 }];
         let place = |out: &mut Vec<u8>, bytes: &[u8], align: usize| {
@@ -979,9 +1000,11 @@ mod debug_elf {
                               size: bytes.len() as u32, link: 0, info: 0, align: 1, entsize: 0 });
         }
 
-        // The global symbols, sorted by address.
+        // The global symbols, sorted by address. ELF32's symbol is name,
+        // value, size, info, other, shndx; ELF64's name, info, other,
+        // shndx, value, size.
         let mut strtab = vec![0u8];
-        let mut symtab = vec![0u8; SYM_SIZE];
+        let mut symtab = vec![0u8; class.sym()];
         let mut symbols: Vec<(&String, &u32)> = state.symbol_table.iter().collect();
         symbols.sort_by(|a, b| a.1.cmp(b.1).then(a.0.cmp(b.0)));
         let code_end = state.code_va + code.len() as u32;
@@ -990,17 +1013,27 @@ mod debug_elf {
                 else if (state.data_va..bss_va).contains(&va) { (DATA, STT_OBJECT) }
                 else if (bss_va..bss_va + state.bss_size).contains(&va) { (BSS, STT_OBJECT) }
                 else { continue };
-            symtab.extend_from_slice(&add_name(&mut strtab, name).to_le_bytes());
-            symtab.extend_from_slice(&va.to_le_bytes());
-            symtab.extend_from_slice(&0u32.to_le_bytes());
-            symtab.push((STB_GLOBAL << 4) | kind);
-            symtab.push(0);
-            symtab.extend_from_slice(&shndx.to_le_bytes());
+            let name = add_name(&mut strtab, name);
+            let info = (STB_GLOBAL << 4) | kind;
+            symtab.extend_from_slice(&name.to_le_bytes());
+            if class == Class::Elf64 {
+                symtab.push(info);
+                symtab.push(0);
+                symtab.extend_from_slice(&shndx.to_le_bytes());
+                symtab.extend_from_slice(&u64::from(va).to_le_bytes());
+                symtab.extend_from_slice(&0u64.to_le_bytes());
+            } else {
+                symtab.extend_from_slice(&va.to_le_bytes());
+                symtab.extend_from_slice(&0u32.to_le_bytes());
+                symtab.push(info);
+                symtab.push(0);
+                symtab.extend_from_slice(&shndx.to_le_bytes());
+            }
         }
         let symtab_idx = shdrs.len() as u32;
-        let sym_off = place(&mut out, &symtab, 4);
+        let sym_off = place(&mut out, &symtab, 8);
         shdrs.push(Shdr { name: add_name(&mut shstrtab, ".symtab"), kind: SHT_SYMTAB, flags: 0, addr: 0, offset: sym_off,
-                          size: symtab.len() as u32, link: symtab_idx + 1, info: 1, align: 4, entsize: SYM_SIZE as u32 });
+                          size: symtab.len() as u32, link: symtab_idx + 1, info: 1, align: 8, entsize: class.sym() as u32 });
         let str_off = place(&mut out, &strtab, 1);
         shdrs.push(Shdr { name: add_name(&mut shstrtab, ".strtab"), kind: SHT_STRTAB, flags: 0, addr: 0, offset: str_off,
                           size: strtab.len() as u32, link: 0, info: 0, align: 1, entsize: 0 });
@@ -1009,36 +1042,51 @@ mod debug_elf {
         let shstrndx = shdrs.len() as u16;
         shdrs.push(Shdr { name: shstr_name, kind: SHT_STRTAB, flags: 0, addr: 0, offset: shstr_off,
                           size: shstrtab.len() as u32, link: 0, info: 0, align: 1, entsize: 0 });
-        while !out.len().is_multiple_of(4) { out.push(0); }
+        while !out.len().is_multiple_of(8) { out.push(0); }
         let shoff = out.len() as u32;
         for h in &shdrs {
-            for v in [h.name, h.kind, h.flags, h.addr, h.offset, h.size, h.link, h.info, h.align, h.entsize] {
-                out.extend_from_slice(&v.to_le_bytes());
-            }
+            // name, type; flags (a word); addr, offset (words); size (a
+            // word); link, info; align, entsize (words).
+            out.extend_from_slice(&h.name.to_le_bytes());
+            out.extend_from_slice(&h.kind.to_le_bytes());
+            class.word(&mut out, u64::from(h.flags));
+            class.word(&mut out, u64::from(h.addr));
+            class.word(&mut out, u64::from(h.offset));
+            class.word(&mut out, u64::from(h.size));
+            out.extend_from_slice(&h.link.to_le_bytes());
+            out.extend_from_slice(&h.info.to_le_bytes());
+            class.word(&mut out, u64::from(h.align));
+            class.word(&mut out, u64::from(h.entsize));
         }
 
-        // The ELF header: 32-bit, little-endian, an i386 executable with no
-        // entry (GDB is told where the program is, not asked to run it).
-        let mut ehdr = Vec::with_capacity(EHDR_SIZE);
-        ehdr.extend_from_slice(&[0x7F, b'E', b'L', b'F', 1, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+        // The ELF header: little-endian, an executable with no entry (GDB
+        // is told where the program is, not asked to run it).
+        let (elf_class, machine) = if class == Class::Elf64 { (2u8, 62u16) } else { (1u8, 3u16) }; // EM_X86_64, EM_386
+        let mut ehdr = Vec::with_capacity(class.ehdr());
+        ehdr.extend_from_slice(&[0x7F, b'E', b'L', b'F', elf_class, 1, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
         ehdr.extend_from_slice(&2u16.to_le_bytes());          // ET_EXEC
-        ehdr.extend_from_slice(&3u16.to_le_bytes());          // EM_386
+        ehdr.extend_from_slice(&machine.to_le_bytes());
         ehdr.extend_from_slice(&1u32.to_le_bytes());          // EV_CURRENT
-        ehdr.extend_from_slice(&0u32.to_le_bytes());          // e_entry
-        ehdr.extend_from_slice(&(EHDR_SIZE as u32).to_le_bytes());
-        ehdr.extend_from_slice(&shoff.to_le_bytes());
+        class.word(&mut ehdr, 0);                             // e_entry
+        class.word(&mut ehdr, class.ehdr() as u64);           // e_phoff
+        class.word(&mut ehdr, u64::from(shoff));              // e_shoff
         ehdr.extend_from_slice(&0u32.to_le_bytes());          // e_flags
-        for v in [EHDR_SIZE, PHDR_SIZE, 2, SHDR_SIZE, shdrs.len()] { ehdr.extend_from_slice(&(v as u16).to_le_bytes()); }
+        for v in [class.ehdr(), class.phdr(), 2, class.shdr(), shdrs.len()] { ehdr.extend_from_slice(&(v as u16).to_le_bytes()); }
         ehdr.extend_from_slice(&shstrndx.to_le_bytes());
-        out[..EHDR_SIZE].copy_from_slice(&ehdr);
-        // Program headers: the code, and the data with its zeros.
+        out[..class.ehdr()].copy_from_slice(&ehdr);
+        // Program headers: the code, and the data with its zeros. ELF64
+        // moves p_flags to second place.
         let phdrs = [(code_off, state.code_va, code.len() as u32, code.len() as u32, PF_R | PF_X),
                      (data_off, state.data_va, data.len() as u32, data.len() as u32 + state.bss_size, PF_R | PF_W)];
         for (i, (off, va, filesz, memsz, flags)) in phdrs.into_iter().enumerate() {
-            let at = EHDR_SIZE + i * PHDR_SIZE;
-            for (j, v) in [PT_LOAD, off, va, va, filesz, memsz, flags, 4096].into_iter().enumerate() {
-                out[at + 4 * j..at + 4 * j + 4].copy_from_slice(&v.to_le_bytes());
-            }
+            let mut ph = Vec::with_capacity(class.phdr());
+            ph.extend_from_slice(&PT_LOAD.to_le_bytes());
+            if class == Class::Elf64 { ph.extend_from_slice(&flags.to_le_bytes()); }
+            for v in [off, va, va, filesz, memsz] { class.word(&mut ph, u64::from(v)); }
+            if class == Class::Elf32 { ph.extend_from_slice(&flags.to_le_bytes()); }
+            class.word(&mut ph, 4096);
+            let at = class.ehdr() + i * class.phdr();
+            out[at..at + class.phdr()].copy_from_slice(&ph);
         }
         Ok(out)
     }
@@ -2049,6 +2097,8 @@ pub(crate) struct Linked {
     pub(crate) lx: Vec<u8>,
     objects: Vec<elf_reader::ElfObject>,
     state: linker_state::LinkerState,
+    /// A WE program: its companion is ELF64 (ADR-0180 addendum).
+    we: bool,
 }
 
 impl Linked {
@@ -2056,7 +2106,8 @@ impl Linked {
     pub(crate) fn debug_file(&self) -> Result<Vec<u8>, String> {
         debug_elf::linked_images(&self.lx, &self.state)
             .ok_or_else(|| "the linked image is cut short".to_string())
-            .and_then(|(code, data)| debug_elf::write(&self.objects, &self.state, &code, &data))
+            .and_then(|(code, data)| debug_elf::write(&self.objects, &self.state, &code, &data,
+                                                      if self.we { debug_elf::Class::Elf64 } else { debug_elf::Class::Elf32 }))
     }
 
     /// Whether the objects carry debug information.
@@ -2147,7 +2198,7 @@ fn link(parsed: &args::Args, mut def_map: std::collections::HashMap<String, (Str
     };
     let state = built.map_err(|e| e.to_string())?;
     let lx = lx_writer::write_lx(&objects, &state, &def_map, &resources, &spec).map_err(|e| e.to_string())?;
-    Ok(Linked { lx, objects, state })
+    Ok(Linked { lx, objects, state, we: spec.we })
 }
 
 /// Link the one input `data`, named `name` (its extension says what it
@@ -2833,7 +2884,7 @@ VIOCALLS.19   VioWrtTTY\n";
         let lx = lx_writer::write_lx(&objects, &state, &HashMap::new(), &[], &lx_writer::Spec::default()).expect("lx");
         let (code, data) = debug_elf::linked_images(&lx, &state).expect("images");
         assert_eq!(code, [0x90, 0xC3]);
-        let elf = debug_elf::write(&objects, &state, &code, &data).expect("elf");
+        let elf = debug_elf::write(&objects, &state, &code, &data, debug_elf::Class::Elf32).expect("elf");
         let file = object::File::parse(&*elf).expect("parses as ELF");
         assert_eq!(file.architecture(), object::Architecture::I386);
         let text = file.section_by_name(".text").expect(".text");
@@ -2844,6 +2895,17 @@ VIOCALLS.19   VioWrtTTY\n";
         assert_eq!((start.address(), start.kind()), (u64::from(state.code_va), object::SymbolKind::Text));
         let counter = file.symbols().find(|s| s.name() == Ok("counter")).expect("counter");
         assert_eq!((counter.address(), counter.kind()), (u64::from(state.data_va), object::SymbolKind::Data));
+        // A WE program's companion: the same, as ELF64 for x86-64 (ADR-0180
+        // addendum), which the object crate reads alike.
+        let elf = debug_elf::write(&objects, &state, &code, &data, debug_elf::Class::Elf64).expect("elf64");
+        let file = object::File::parse(&*elf).expect("parses as ELF64");
+        assert_eq!((file.architecture(), file.is_64()), (object::Architecture::X86_64, true));
+        assert_eq!(file.section_by_name(".text").unwrap().data().unwrap(), &[0x90u8, 0xC3][..]);
+        assert_eq!(file.section_by_name(".debug_line").unwrap().data().unwrap(), &[9; 6]);
+        let counter = file.symbols().find(|s| s.name() == Ok("counter")).expect("counter");
+        assert_eq!((counter.address(), counter.kind()), (u64::from(state.data_va), object::SymbolKind::Data));
+        let segments: Vec<u64> = file.segments().map(|s| object::ObjectSegment::address(&s)).collect();
+        assert_eq!(segments, [u64::from(state.code_va), u64::from(state.data_va)]);
     }
 
     /// `--debug-file` names the companion, `--no-debug-file` turns it off.

@@ -58,8 +58,9 @@ use gdbstub::target::ext::breakpoints::{
     Breakpoints, BreakpointsOps, SwBreakpoint, SwBreakpointOps,
 };
 use gdbstub::target::{Target, TargetError, TargetResult};
-use gdbstub_arch::x86::X86_SSE;
-use gdbstub_arch::x86::reg::{X86CoreRegs, X86SegmentRegs};
+use gdbstub::arch::Arch;
+use gdbstub_arch::x86::{X86_SSE, X86_64_SSE};
+use gdbstub_arch::x86::reg::{X86CoreRegs, X86SegmentRegs, X86_64CoreRegs};
 use log::{info, warn};
 
 use super::mutex_ext::MutexExt;
@@ -91,11 +92,23 @@ pub struct GdbStopInfo {
     pub reason: GdbVcpuStopReason,
     pub regs:   GuestRegs,
     pub sregs:  GuestSregs,
+    /// R8–R15, which a WE program's x86-64 code uses (ADR-0180 addendum).
+    pub upper:  [u64; 8],
 }
 
 impl GdbStopInfo {
+    /// The stop of `vcpu` for `reason`, its registers as they are.
+    pub fn of(reason: GdbVcpuStopReason, vcpu: &dyn super::vm_backend::VcpuBackend) -> GdbStopInfo {
+        GdbStopInfo {
+            reason,
+            regs: vcpu.get_regs().unwrap_or_default(),
+            sregs: vcpu.get_sregs().unwrap_or_default(),
+            upper: vcpu.get_upper_regs().unwrap_or_default(),
+        }
+    }
+
     /// Map the stop reason to the gdbstub `SingleThreadStopReason` wire type.
-    fn to_stop_reason(&self) -> SingleThreadStopReason<u32> {
+    fn to_stop_reason<U>(&self) -> SingleThreadStopReason<U> {
         match self.reason {
             GdbVcpuStopReason::Initial      => SingleThreadStopReason::Signal(Signal::SIGTRAP),
             GdbVcpuStopReason::SwBreakpoint => SingleThreadStopReason::SwBreak(()),
@@ -144,6 +157,8 @@ pub struct GdbState {
     /// before it resumes (code review 2026-12-04: they were kept only in
     /// the stub's cache, so `set $eax` and `jump` did nothing).
     pub pending_regs: Mutex<Option<GuestRegs>>,
+    /// R8–R15 the client wrote (a WE program's), set with `pending_regs`.
+    pub pending_upper: Mutex<Option<[u64; 8]>>,
     pub resume_cond: Condvar,
 
     /// Software breakpoints: guest flat address → original byte saved before
@@ -180,6 +195,7 @@ impl GdbState {
             stop_cond:      Condvar::new(),
             resume_cmd:     Mutex::new(None),
             pending_regs:   Mutex::new(None),
+            pending_upper:  Mutex::new(None),
             resume_cond:    Condvar::new(),
             sw_breakpoints: Mutex::new(HashMap::new()),
             hw_breakpoints: Mutex::new([None; 4]),
@@ -250,48 +266,124 @@ impl GdbState {
 
 // ── GDB Target ────────────────────────────────────────────────────────────────
 
-/// Implements `gdbstub::target::Target` for the Warpine KVM guest.
+/// The registers the vCPU last reported (and the client may change).
+#[derive(Default)]
+pub struct Cached {
+    regs: GuestRegs,
+    sregs: GuestSregs,
+    upper: [u64; 8],
+}
+
+/// What the stub serves (ADR-0180 addendum, robustness part 8): a 32-bit
+/// program's i386 registers and addresses (`I386`), or a WE program's
+/// x86-64 ones (`X86_64`), whose memory lies below 4 GB.
+pub trait Mode: 'static + Send {
+    type Arch: Arch<BreakpointKind = usize>;
+    /// The target description.
+    const XML: &'static str;
+    /// A client's address as a guest address (None: beyond the guest's).
+    fn addr(a: <Self::Arch as Arch>::Usize) -> Option<u32>;
+    fn read(c: &Cached, regs: &mut <Self::Arch as Arch>::Registers);
+    fn write(c: &mut Cached, regs: &<Self::Arch as Arch>::Registers);
+}
+
+/// A 32-bit program (LX, or an NE one through its flat view).
+pub struct I386;
+/// A WE program (ADR-0179 / ADR-0180).
+pub struct X86_64;
+
+fn segments(s: &GuestSregs) -> X86SegmentRegs {
+    X86SegmentRegs {
+        cs: s.cs.selector as u32, ss: s.ss.selector as u32, ds: s.ds.selector as u32,
+        es: s.es.selector as u32, fs: s.fs.selector as u32, gs: s.gs.selector as u32,
+    }
+}
+
+impl Mode for I386 {
+    type Arch = X86_SSE;
+    const XML: &'static str = TARGET_XML;
+    fn addr(a: u32) -> Option<u32> { Some(a) }
+    fn read(c: &Cached, regs: &mut X86CoreRegs) {
+        let r = &c.regs;
+        regs.eax = r.rax as u32; regs.ecx = r.rcx as u32; regs.edx = r.rdx as u32; regs.ebx = r.rbx as u32;
+        regs.esp = r.rsp as u32; regs.ebp = r.rbp as u32; regs.esi = r.rsi as u32; regs.edi = r.rdi as u32;
+        regs.eip = r.rip as u32;
+        regs.eflags = r.rflags as u32;
+        regs.segments = segments(&c.sregs);
+    }
+    fn write(c: &mut Cached, regs: &X86CoreRegs) {
+        let r = &mut c.regs;
+        r.rax = regs.eax as u64; r.rcx = regs.ecx as u64; r.rdx = regs.edx as u64; r.rbx = regs.ebx as u64;
+        r.rsp = regs.esp as u64; r.rbp = regs.ebp as u64; r.rsi = regs.esi as u64; r.rdi = regs.edi as u64;
+        r.rip = regs.eip as u64;
+        r.rflags = merge_eflags(r.rflags, regs.eflags);
+    }
+}
+
+/// The target description of a WE program: x86-64 with SSE, no OS ABI
+/// (as for i386, ADR-0104).
+pub const TARGET_XML_X86_64: &str = r#"<target version="1.0"><architecture>i386:x86-64</architecture><osabi>none</osabi><feature name="org.gnu.gdb.i386.sse"></feature></target>"#;
+
+impl Mode for X86_64 {
+    type Arch = X86_64_SSE;
+    const XML: &'static str = TARGET_XML_X86_64;
+    fn addr(a: u64) -> Option<u32> { u32::try_from(a).ok() }
+    fn read(c: &Cached, regs: &mut X86_64CoreRegs) {
+        let r = &c.regs;
+        let mut all = [r.rax, r.rbx, r.rcx, r.rdx, r.rsi, r.rdi, r.rbp, r.rsp, 0, 0, 0, 0, 0, 0, 0, 0];
+        all[8..].copy_from_slice(&c.upper);
+        regs.regs = all;
+        regs.rip = r.rip;
+        regs.eflags = r.rflags as u32;
+        regs.segments = segments(&c.sregs);
+    }
+    fn write(c: &mut Cached, regs: &X86_64CoreRegs) {
+        let g = &regs.regs;
+        let r = &mut c.regs;
+        r.rax = g[0]; r.rbx = g[1]; r.rcx = g[2]; r.rdx = g[3]; r.rsi = g[4]; r.rdi = g[5]; r.rbp = g[6]; r.rsp = g[7];
+        c.upper.copy_from_slice(&g[8..]);
+        // RIP as the CPU takes it: a non-canonical one is not set.
+        if super::we_exec::is_canonical(regs.rip) { r.rip = regs.rip; }
+        r.rflags = merge_eflags(r.rflags, regs.eflags);
+    }
+}
+
+/// Implements `gdbstub::target::Target` for the Warpine KVM guest, in
+/// mode `M`.
 ///
 /// Owned exclusively by the GDB stub thread.  Guest memory is accessed only
 /// while the vCPU is paused (gdbstub guarantees this through the
 /// Idle/Running state machine).
-pub struct WarpineTarget {
+pub struct WarpineTarget<M: Mode> {
     gdb_state: Arc<GdbState>,
     /// Reference to the whole shared state for guest memory access.
     shared:    Arc<super::SharedState>,
     /// Last register snapshot received from the vCPU.
-    cached_regs:  GuestRegs,
-    cached_sregs: GuestSregs,
+    cached:    Cached,
+    _mode:     std::marker::PhantomData<M>,
 }
 
-impl WarpineTarget {
+impl<M: Mode> WarpineTarget<M> {
     pub fn new(gdb_state: Arc<GdbState>, shared: Arc<super::SharedState>) -> Self {
-        WarpineTarget {
-            gdb_state,
-            shared,
-            cached_regs:  GuestRegs::default(),
-            cached_sregs: GuestSregs::default(),
-        }
+        WarpineTarget { gdb_state, shared, cached: Cached::default(), _mode: std::marker::PhantomData }
     }
 
     fn update_cache(&mut self, info: &GdbStopInfo) {
-        self.cached_regs  = info.regs.clone();
-        self.cached_sregs = info.sregs.clone();
+        self.cached.regs  = info.regs.clone();
+        self.cached.sregs = info.sregs.clone();
+        self.cached.upper = info.upper;
     }
+}
 
-    /// The vCPU's stop at the entry point, which it reports before the
-    /// client attaches: its registers are what the client reads first, and
-    /// taking it keeps the first `continue` from returning it as a new stop.
-    fn take_initial_stop(&mut self, wait: Duration) {
-        let guard = self.gdb_state.stopped.lock().unwrap();
-        let (mut stopped, _) = self.gdb_state.stop_cond
-            .wait_timeout_while(guard, wait, |s| s.is_none())
-            .unwrap();
-        if let Some(info) = stopped.take() {
-            drop(stopped);
-            self.update_cache(&info);
-        }
-    }
+/// The vCPU's stop at the entry point, which it reports before the
+/// client attaches: its registers are what the client reads first, and
+/// taking it keeps the first `continue` from returning it as a new stop.
+fn take_initial_stop(gdb_state: &GdbState, wait: Duration) -> Option<GdbStopInfo> {
+    let guard = gdb_state.stopped.lock().unwrap();
+    let (mut stopped, _) = gdb_state.stop_cond
+        .wait_timeout_while(guard, wait, |s| s.is_none())
+        .unwrap();
+    stopped.take()
 }
 
 /// How long the stub waits for the vCPU to stop at the entry point after
@@ -313,8 +405,8 @@ pub fn merge_eflags(current: u64, written: u32) -> u64 {
 
 // ── Target trait ─────────────────────────────────────────────────────────────
 
-impl Target for WarpineTarget {
-    type Arch  = X86_SSE;
+impl<M: Mode> Target for WarpineTarget<M> {
+    type Arch  = M::Arch;
     type Error = &'static str;
 
     fn base_ops(&mut self) -> gdbstub::target::ext::base::BaseOps<'_, Self::Arch, Self::Error> {
@@ -340,10 +432,10 @@ impl Target for WarpineTarget {
 /// with none it reads Warpine's (ADR-0104).
 pub const TARGET_XML: &str = r#"<target version="1.0"><architecture>i386:intel</architecture><osabi>none</osabi><feature name="org.gnu.gdb.i386.sse"></feature></target>"#;
 
-impl TargetDescriptionXmlOverride for WarpineTarget {
+impl<M: Mode> TargetDescriptionXmlOverride for WarpineTarget<M> {
     fn target_description_xml(&self, annex: &[u8], offset: u64, length: usize, buf: &mut [u8]) -> TargetResult<usize, Self> {
         if annex != b"target.xml" { return Err(TargetError::NonFatal); }
-        Ok(copy_window(TARGET_XML.as_bytes(), offset, length, buf))
+        Ok(copy_window(M::XML.as_bytes(), offset, length, buf))
     }
 }
 
@@ -387,7 +479,7 @@ fn copy_window(data: &[u8], offset: u64, length: usize, buf: &mut [u8]) -> usize
     n
 }
 
-impl Libraries for WarpineTarget {
+impl<M: Mode> Libraries for WarpineTarget<M> {
     fn get_libraries(&self, offset: u64, length: usize, buf: &mut [u8]) -> TargetResult<usize, Self> {
         let modules: Vec<(PathBuf, Vec<u32>)> = self.shared.dll_mgr.lock_or_recover().loaded_files()
             .into_iter()
@@ -414,62 +506,36 @@ fn read_guest(mem: &super::guest_mem::GuestMemory, start: u32, data: &mut [u8]) 
 
 // ── SingleThreadBase ──────────────────────────────────────────────────────────
 
-impl SingleThreadBase for WarpineTarget {
+impl<M: Mode> SingleThreadBase for WarpineTarget<M> {
     /// Populate `regs` from the cached register snapshot.
-    fn read_registers(&mut self, regs: &mut X86CoreRegs) -> TargetResult<(), Self> {
-        let r = &self.cached_regs;
-        let s = &self.cached_sregs;
-        regs.eax    = r.rax as u32;
-        regs.ecx    = r.rcx as u32;
-        regs.edx    = r.rdx as u32;
-        regs.ebx    = r.rbx as u32;
-        regs.esp    = r.rsp as u32;
-        regs.ebp    = r.rbp as u32;
-        regs.esi    = r.rsi as u32;
-        regs.edi    = r.rdi as u32;
-        regs.eip    = r.rip as u32;
-        regs.eflags = r.rflags as u32;
-        regs.segments = X86SegmentRegs {
-            cs: s.cs.selector as u32,
-            ss: s.ss.selector as u32,
-            ds: s.ds.selector as u32,
-            es: s.es.selector as u32,
-            fs: s.fs.selector as u32,
-            gs: s.gs.selector as u32,
-        };
+    fn read_registers(&mut self, regs: &mut <M::Arch as Arch>::Registers) -> TargetResult<(), Self> {
+        M::read(&self.cached, regs);
         Ok(())
     }
 
     /// Update the cached register state, which the vCPU takes before it
-    /// resumes (`GdbState::pending_regs`).
-    fn write_registers(&mut self, regs: &X86CoreRegs) -> TargetResult<(), Self> {
-        self.cached_regs.rax    = regs.eax as u64;
-        self.cached_regs.rcx    = regs.ecx as u64;
-        self.cached_regs.rdx    = regs.edx as u64;
-        self.cached_regs.rbx    = regs.ebx as u64;
-        self.cached_regs.rsp    = regs.esp as u64;
-        self.cached_regs.rbp    = regs.ebp as u64;
-        self.cached_regs.rsi    = regs.esi as u64;
-        self.cached_regs.rdi    = regs.edi as u64;
-        self.cached_regs.rip    = regs.eip as u64;
-        self.cached_regs.rflags = merge_eflags(self.cached_regs.rflags, regs.eflags);
-        *self.gdb_state.pending_regs.lock().unwrap() = Some(self.cached_regs.clone());
+    /// resumes (`GdbState::pending_regs`, `pending_upper`).
+    fn write_registers(&mut self, regs: &<M::Arch as Arch>::Registers) -> TargetResult<(), Self> {
+        M::write(&mut self.cached, regs);
+        *self.gdb_state.pending_regs.lock().unwrap() = Some(self.cached.regs.clone());
+        *self.gdb_state.pending_upper.lock().unwrap() = Some(self.cached.upper);
         Ok(())
     }
 
-    /// Read guest physical memory.  Returns the number of bytes read (may be
-    /// less than `data.len()` if the range extends past the end of guest RAM
-    /// or reaches Warpine's protected memory, which the client is not shown).
-    fn read_addrs(&mut self, start_addr: u32, data: &mut [u8]) -> TargetResult<usize, Self> {
-        Ok(read_guest(&self.shared.guest_mem, start_addr, data))
+    /// Read guest memory. Returns the number of bytes read (may be less
+    /// than `data.len()` if the range extends past the end of guest RAM or
+    /// reaches Warpine's protected memory, which the client is not shown);
+    /// an address beyond the guest's is an error.
+    fn read_addrs(&mut self, start_addr: <M::Arch as Arch>::Usize, data: &mut [u8]) -> TargetResult<usize, Self> {
+        let start = M::addr(start_addr).ok_or(TargetError::NonFatal)?;
+        Ok(read_guest(&self.shared.guest_mem, start, data))
     }
 
-    /// Write to guest physical memory.
-    fn write_addrs(&mut self, start_addr: u32, data: &[u8]) -> TargetResult<(), Self> {
+    /// Write to guest memory.
+    fn write_addrs(&mut self, start_addr: <M::Arch as Arch>::Usize, data: &[u8]) -> TargetResult<(), Self> {
+        let start = M::addr(start_addr).ok_or(TargetError::NonFatal)?;
         for (i, &byte) in data.iter().enumerate() {
-            if self.shared.guest_mem.write::<u8>(
-                start_addr.wrapping_add(i as u32), byte,
-            ).is_none() {
+            if self.shared.guest_mem.write::<u8>(start.wrapping_add(i as u32), byte).is_none() {
                 return Err(TargetError::NonFatal);
             }
         }
@@ -483,7 +549,7 @@ impl SingleThreadBase for WarpineTarget {
 
 // ── SingleThreadResume ────────────────────────────────────────────────────────
 
-impl SingleThreadResume for WarpineTarget {
+impl<M: Mode> SingleThreadResume for WarpineTarget<M> {
     /// Signal the vCPU to continue running (gdbstub calls this for 'c').
     fn resume(&mut self, _signal: Option<Signal>) -> Result<(), Self::Error> {
         self.gdb_state.send_resume(GdbResumeCmd::Continue);
@@ -497,7 +563,7 @@ impl SingleThreadResume for WarpineTarget {
 
 // ── SingleThreadSingleStep ────────────────────────────────────────────────────
 
-impl SingleThreadSingleStep for WarpineTarget {
+impl<M: Mode> SingleThreadSingleStep for WarpineTarget<M> {
     /// Signal the vCPU to execute exactly one instruction (gdbstub calls this
     /// for 'si').
     fn step(&mut self, _signal: Option<Signal>) -> Result<(), Self::Error> {
@@ -508,14 +574,15 @@ impl SingleThreadSingleStep for WarpineTarget {
 
 // ── Breakpoints ───────────────────────────────────────────────────────────────
 
-impl Breakpoints for WarpineTarget {
+impl<M: Mode> Breakpoints for WarpineTarget<M> {
     fn support_sw_breakpoint(&mut self) -> Option<SwBreakpointOps<'_, Self>> {
         Some(self)
     }
 }
 
-impl SwBreakpoint for WarpineTarget {
-    fn add_sw_breakpoint(&mut self, addr: u32, _kind: usize) -> TargetResult<bool, Self> {
+impl<M: Mode> SwBreakpoint for WarpineTarget<M> {
+    fn add_sw_breakpoint(&mut self, addr: <M::Arch as Arch>::Usize, _kind: usize) -> TargetResult<bool, Self> {
+        let Some(addr) = M::addr(addr) else { return Ok(false) };
         let mut bps = self.gdb_state.sw_breakpoints.lock().unwrap();
         if bps.contains_key(&addr) {
             return Ok(true); // already installed
@@ -530,7 +597,8 @@ impl SwBreakpoint for WarpineTarget {
         Ok(true)
     }
 
-    fn remove_sw_breakpoint(&mut self, addr: u32, _kind: usize) -> TargetResult<bool, Self> {
+    fn remove_sw_breakpoint(&mut self, addr: <M::Arch as Arch>::Usize, _kind: usize) -> TargetResult<bool, Self> {
+        let Some(addr) = M::addr(addr) else { return Ok(false) };
         let mut bps = self.gdb_state.sw_breakpoints.lock().unwrap();
         if let Some(orig) = bps.remove(&addr) {
             self.shared.guest_mem.write::<u8>(addr, orig);
@@ -549,20 +617,20 @@ impl SwBreakpoint for WarpineTarget {
 /// the `Running` state and calls `wait_for_stop_reason`.  We poll the vCPU
 /// stop condvar with a short timeout, checking the TCP connection for incoming
 /// bytes (e.g. Ctrl-C) between each poll.
-pub struct GdbBlockingEventLoop<C>(std::marker::PhantomData<C>);
+pub struct GdbBlockingEventLoop<C, M>(std::marker::PhantomData<(C, M)>);
 
-impl<C: ConnectionExt> BlockingEventLoop for GdbBlockingEventLoop<C> {
-    type Target     = WarpineTarget;
+impl<C: ConnectionExt, M: Mode> BlockingEventLoop for GdbBlockingEventLoop<C, M> {
+    type Target     = WarpineTarget<M>;
     type Connection = C;
-    type StopReason = SingleThreadStopReason<u32>;
+    type StopReason = SingleThreadStopReason<<M::Arch as Arch>::Usize>;
 
     fn wait_for_stop_reason(
-        target: &mut WarpineTarget,
+        target: &mut WarpineTarget<M>,
         conn:   &mut C,
     ) -> Result<
-        Event<SingleThreadStopReason<u32>>,
+        Event<Self::StopReason>,
         WaitForStopReasonError<
-            <WarpineTarget as Target>::Error,
+            <WarpineTarget<M> as Target>::Error,
             <C as gdbstub::conn::Connection>::Error,
         >,
     > {
@@ -601,8 +669,8 @@ impl<C: ConnectionExt> BlockingEventLoop for GdbBlockingEventLoop<C> {
     /// Called when the GDB client sends a Ctrl-C interrupt packet.
     /// Requests the vCPU to stop and waits up to 2 s for it.
     fn on_interrupt(
-        target: &mut WarpineTarget,
-    ) -> Result<Option<SingleThreadStopReason<u32>>, <WarpineTarget as Target>::Error> {
+        target: &mut WarpineTarget<M>,
+    ) -> Result<Option<Self::StopReason>, <WarpineTarget<M> as Target>::Error> {
         request_stop(&target.gdb_state, &target.shared);
 
         let deadline = std::time::Instant::now() + Duration::from_secs(2);
@@ -791,14 +859,26 @@ pub fn launch_gdb_stub(shared: Arc<super::SharedState>, listener: GdbListener) {
     });
 }
 
-/// Run the GDB session on `conn` to its end.
+/// Run the GDB session on `conn` to its end: as i386 for a 32-bit
+/// program, as x86-64 for a WE one (known once the program stopped at its
+/// entry point, ADR-0180 addendum).
 fn serve<C>(gdb_state: Arc<GdbState>, shared: Arc<super::SharedState>, conn: C)
 where C: ConnectionExt<Error = std::io::Error> + 'static {
-    let mut target = WarpineTarget::new(gdb_state, shared);
-    target.take_initial_stop(Duration::from_secs(INITIAL_STOP_WAIT_SECS));
+    let initial = take_initial_stop(&gdb_state, Duration::from_secs(INITIAL_STOP_WAIT_SECS));
+    if shared.we_program.load(Ordering::Relaxed) {
+        run_session::<C, X86_64>(gdb_state, shared, conn, initial);
+    } else {
+        run_session::<C, I386>(gdb_state, shared, conn, initial);
+    }
+}
+
+fn run_session<C, M>(gdb_state: Arc<GdbState>, shared: Arc<super::SharedState>, conn: C, initial: Option<GdbStopInfo>)
+where C: ConnectionExt<Error = std::io::Error> + 'static, M: Mode {
+    let mut target = WarpineTarget::<M>::new(gdb_state, shared);
+    if let Some(info) = initial { target.update_cache(&info); }
     let gdb = GdbStub::new(conn);
 
-    match gdb.run_blocking::<GdbBlockingEventLoop<C>>(&mut target) {
+    match gdb.run_blocking::<GdbBlockingEventLoop<C, M>>(&mut target) {
         Ok(DisconnectReason::Disconnect) => info!("GDB: client disconnected"),
         Ok(DisconnectReason::Kill)       => {
             info!("GDB: session killed");
@@ -812,6 +892,32 @@ where C: ConnectionExt<Error = std::io::Error> + 'static {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A WE program's registers as GDB's x86-64 set: R8–R15 from the
+    /// upper registers, all 64 bits; a written non-canonical RIP is not
+    /// taken, and only the user flags of RFLAGS.
+    #[test]
+    fn x86_64_registers_map_both_ways() {
+        let mut c = Cached::default();
+        c.regs.rax = 0x1_0000_0001;
+        c.regs.rsp = 0x7_fff0;
+        c.regs.rip = 0x1_0010;
+        c.regs.rflags = 0x202;
+        c.upper = [8, 9, 10, 11, 12, 13, 14, 0x1_0000_000F];
+        let mut regs = X86_64CoreRegs::default();
+        X86_64::read(&c, &mut regs);
+        assert_eq!((regs.regs[0], regs.regs[7], regs.regs[8], regs.regs[15]), (0x1_0000_0001, 0x7_fff0, 8, 0x1_0000_000F));
+        assert_eq!(regs.rip, 0x1_0010);
+        regs.regs[9] = 99;
+        regs.rip = 0x8000_0000_0000_0000;
+        regs.eflags = 0x202 | 0x1 | 0x3000; // CF, and IOPL the client may not set
+        X86_64::write(&mut c, &regs);
+        assert_eq!(c.upper[1], 99);
+        assert_eq!(c.regs.rip, 0x1_0010, "a non-canonical RIP is not taken");
+        assert_eq!(c.regs.rflags & 0x3001, 0x1, "CF taken, IOPL not");
+        assert_eq!(X86_64::addr(0x1_0000_0000), None);
+        assert_eq!(X86_64::addr(0x1_0000), Some(0x1_0000));
+    }
 
     #[test]
     fn library_list_names_each_companion_with_its_object_addresses() {
@@ -969,7 +1075,7 @@ mod tests {
     /// 32c). A kill ends every vCPU stopped or stopping.
     #[test]
     fn simultaneous_stops_are_reported_in_turn() {
-        let stop_info = || GdbStopInfo { reason: GdbVcpuStopReason::SwBreakpoint, regs: GuestRegs::default(), sregs: GuestSregs::default() };
+        let stop_info = || GdbStopInfo { reason: GdbVcpuStopReason::SwBreakpoint, regs: GuestRegs::default(), sregs: GuestSregs::default(), upper: [0; 8] };
         let take_stop = |g: &GdbState| {
             let guard = g.stopped.lock().unwrap();
             let (mut stopped, timeout) = g.stop_cond.wait_timeout_while(guard, Duration::from_secs(10), |s| s.is_none()).unwrap();
@@ -999,7 +1105,7 @@ mod tests {
 
     #[test]
     fn library_stop_asks_the_client_to_reread_the_list() {
-        let info = GdbStopInfo { reason: GdbVcpuStopReason::Library, regs: GuestRegs::default(), sregs: GuestSregs::default() };
-        assert!(matches!(info.to_stop_reason(), SingleThreadStopReason::Library(())));
+        let info = GdbStopInfo { reason: GdbVcpuStopReason::Library, regs: GuestRegs::default(), sregs: GuestSregs::default(), upper: [0; 8] };
+        assert!(matches!(info.to_stop_reason::<u32>(), SingleThreadStopReason::Library(())));
     }
 }

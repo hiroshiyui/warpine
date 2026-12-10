@@ -539,15 +539,9 @@ fn main() {
     match format {
         ExeFormat::NE => run_ne(file_path, &remaining_args[1..]),
         ExeFormat::LX => run_lx(file_path, gdb_port, &remaining_args[1..], false),
-        // Warpine's 64-bit programs (ADR-0179, ADR-0180): no debugger yet
-        // (the stub speaks i386 only, ADR-0180 addendum), said rather than
-        // ignored.
-        ExeFormat::WE => {
-            if gdb_port.is_some() {
-                eprintln!("warpine: --gdb is not available for WE (64-bit) programs yet; running without a debugger");
-            }
-            run_lx(file_path, None, &remaining_args[1..], true)
-        }
+        // Warpine's 64-bit programs (ADR-0179, ADR-0180); the debugger
+        // speaks x86-64 to them (ADR-0180 addendum).
+        ExeFormat::WE => run_lx(file_path, gdb_port, &remaining_args[1..], true),
     }
 }
 
@@ -1205,10 +1199,7 @@ fn run_package(file_path: &str, gdb_port: Option<loader::gdb_stub::GdbAddress>, 
         ExeFormat::WE => {
             let lx_file = lx::LxFile::parse_we(std::io::Cursor::new(image))
                 .unwrap_or_else(|e| fail(format!("{program}: {e}")));
-            if gdb.is_some() {
-                eprintln!("warpine: --gdb is not available for WE (64-bit) programs yet; running without a debugger");
-            }
-            run_lx_program(loader, lx_file, module, None, args);
+            run_lx_program(loader, lx_file, module, gdb, args);
         }
         // A 16-bit program (no debugger: `--gdb` takes 32-bit ones).
         ExeFormat::NE => {

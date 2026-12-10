@@ -97,6 +97,8 @@ A 64-bit guest whose memory stays below 4 GB keeps nearly all of that unchanged.
 
 Sources when built: GDB's documentation (the remote protocol, target descriptions), the ELF and DWARF specifications, the psABI. This addendum records a plan, not a decision made in code.
 
+**Built** (2026-12-10, robustness part 8): `gdb_stub.rs`'s target is generic over a `Mode` (`I386`, `X86_64`), chosen once the program stopped at its entry point (`serve`: `we_program` is known by then); `GdbStopInfo` carries R8–R15 and the client's writes to them reach the vCPU (`pending_upper`, `set_upper_regs`); a written non-canonical RIP is not taken. `lx-link`'s `debug_elf::write` takes the ELF class (`Elf64`: `EM_X86_64`, 64-bit headers, symbols and program headers) and applies `R_X86_64_64` in the DWARF sections. Tests: `x86_64_registers_map_both_ways`, lx-link's `the_debug_companion_is_an_elf_with_code_symbols_and_dwarf` (an ELF64 companion too), `gdb_debugs_a_we_program` (a batch GDB: a breakpoint, a 64-bit argument, a backtrace, `finish`).
+
 ## Addendum (2026-12-10): exit lists for WE programs
 
 `DosExitList` works for WE programs, as `exitlist.rs` runs it for 32-bit ones:

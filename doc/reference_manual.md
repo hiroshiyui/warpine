@@ -545,7 +545,7 @@ gdb -ex 'target remote :1234'
 
 ### Source-level debugging
 
-A program built with `-g` by GCC or clang and linked by `lx-link` has a debug companion beside it, `prog.dbg` (ADR-0102): the linked code at its addresses, the symbols, and the DWARF. Load it before connecting:
+A program built with `-g` by GCC or clang and linked by `lx-link` has a debug companion beside it, `prog.dbg` (ADR-0102): the linked code at its addresses, the symbols, and the DWARF. A WE program's companion is ELF64 for x86-64, and the stub speaks x86-64 to it (its registers, R8–R15 included, and addresses below 4 GB; ADR-0180 addendum); the same commands apply. Load it before connecting:
 
 ```bash
 warpine --gdb 1234 prog.exe

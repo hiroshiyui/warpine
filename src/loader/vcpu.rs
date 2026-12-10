@@ -337,6 +337,10 @@ impl super::Loader {
             && let Err(e) = vcpu.set_regs(&regs) {
             warn!("  GDB: the registers written could not be set: {e}");
         }
+        if let Some(upper) = gdb.pending_upper.lock().unwrap_or_else(|e| e.into_inner()).take()
+            && let Err(e) = vcpu.set_upper_regs(&upper) {
+            warn!("  GDB: R8-R15 written could not be set: {e}");
+        }
         cmd
     }
 
@@ -589,13 +593,7 @@ impl super::Loader {
         // first 'continue' or 'step' command before executing any guest code.
         if !resumed && let Some(gdb) = self.shared.gdb_state.as_ref() {
             gdb.started.store(true, Ordering::Release);
-            let regs  = vcpu.get_regs().unwrap();
-            let sregs = vcpu.get_sregs().unwrap();
-            gdb.notify_stopped(GdbStopInfo {
-                reason: GdbVcpuStopReason::Initial,
-                regs,
-                sregs,
-            });
+            gdb.notify_stopped(GdbStopInfo::of(GdbVcpuStopReason::Initial, &*vcpu));
             match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                 GdbResumeCmd::Kill => return ThreadEnd::Process,
                 GdbResumeCmd::Step => {
@@ -692,14 +690,8 @@ impl super::Loader {
             // the vCPU and wait for a resume command.
             if let Some(gdb) = self.shared.gdb_state.as_ref()
                 && gdb.stop_requested.swap(false, Ordering::AcqRel) {
-                let regs  = vcpu.get_regs().unwrap();
-                let sregs = vcpu.get_sregs().unwrap();
                 let library = gdb.library_event.swap(false, Ordering::AcqRel);
-                gdb.notify_stopped(GdbStopInfo {
-                    reason: if library { GdbVcpuStopReason::Library } else { GdbVcpuStopReason::Interrupt },
-                    regs,
-                    sregs,
-                });
+                gdb.notify_stopped(GdbStopInfo::of(if library { GdbVcpuStopReason::Library } else { GdbVcpuStopReason::Interrupt }, &*vcpu));
                 match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                     GdbResumeCmd::Kill => return ThreadEnd::Process,
                     GdbResumeCmd::Step => {
@@ -803,12 +795,7 @@ impl super::Loader {
                             && gdb.sw_breakpoints.lock().unwrap().contains_key(&flat_pc);
                         if is_gdb_bp {
                             vcpu.set_single_step(false).unwrap();
-                            let sregs = vcpu.get_sregs().unwrap();
-                            gdb.notify_stopped(GdbStopInfo {
-                                reason: GdbVcpuStopReason::SwBreakpoint,
-                                regs,
-                                sregs,
-                            });
+                            gdb.notify_stopped(GdbStopInfo::of(GdbVcpuStopReason::SwBreakpoint, &*vcpu));
                             match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                                 GdbResumeCmd::Kill => return ThreadEnd::Process,
                                 GdbResumeCmd::Step => {
@@ -830,12 +817,7 @@ impl super::Loader {
                         if vector == DB_VECTOR && !in_api_range && !in_idt_range && !in_ne_range {
                             // Single-step stop.
                             vcpu.set_single_step(false).unwrap();
-                            let sregs = vcpu.get_sregs().unwrap();
-                            gdb.notify_stopped(GdbStopInfo {
-                                reason: GdbVcpuStopReason::SingleStep,
-                                regs,
-                                sregs,
-                            });
+                            gdb.notify_stopped(GdbStopInfo::of(GdbVcpuStopReason::SingleStep, &*vcpu));
                             match self.gdb_wait_for_resume(gdb, &mut *vcpu) {
                                 GdbResumeCmd::Kill => return ThreadEnd::Process,
                                 GdbResumeCmd::Step => {

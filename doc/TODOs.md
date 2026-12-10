@@ -271,7 +271,6 @@ The first milestone is reached (2026-12-10): `samples/we_hello` from GCC and cla
   - [ ] WE programs in a VIO window (they run on the console they were started from).
   - [ ] PM for WE: `MPARAM` / `MRESULT` pointer-sized, PM's, VIO's and KBD's direct stack reads (842) through the argument array, a layout table per structure and message.
   - [ ] C++ for WE (the Itanium ABI, libc++) and exceptions on `.eh_frame` (ADR-0109 addendum); the OS/2-style handler API is built (`we_xcpt.rs`), but signals (`XCPT_SIGNAL`) do not reach WE handlers yet, and WE's `longjmp` does not unwind them.
-  - [ ] GDB for WE programs (ADR-0180 addendum "GDB for WE programs, the plan"): a stub target for `X86_64_SSE` (generic over the register sets and address widths, or a second target type), the session loop's address width, `i386:x86-64` as the target description, `we_program` set before the stub starts; `lx-link`'s debug companion as ELF64 (`EM_X86_64`) with `R_X86_64_64` / `32` applied in the DWARF sections. `--gdb` says it is not available meanwhile.
   - [ ] Memory beyond 4 GB (its own ADR: `u64` guest addresses in the host).
   - [ ] SOM's 64-bit binary interface.
 - [ ] **TCP/IP with IPv6, what ADR-0181 left** (built 2026-12-10; rxSock stays IPv4 by decision):
