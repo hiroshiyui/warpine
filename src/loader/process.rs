@@ -360,9 +360,21 @@ impl super::Loader {
     fn program_in_package(&self, prog_name: &str) -> Option<ProgramFile> {
         let os2 = self.shared.drive_mgr.lock_or_recover().qualified_name(prog_name).ok()?;
         let (wap, program) = split_package_name(&os2)?;
-        let host = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(wap)?;
+        let (host, opened) = {
+            let dm = self.shared.drive_mgr.lock_or_recover();
+            (dm.resolve_to_host_path(wap)?, dm.open_host_file(wap, super::vfs::HostOpen::Read).ok()?)
+        };
         if !host.is_file() { return None; }
         let package = std::fs::canonicalize(host).ok()?;
+        // The path the child is given must name the file opened beneath the
+        // drive's root (the same device and inode): a link swapped in after
+        // the check leads nowhere (ADR-0009 addendum 2026-12-10).
+        use std::os::unix::fs::MetadataExt;
+        let (a, b) = (opened.metadata().ok()?, std::fs::metadata(&package).ok()?);
+        if (a.dev(), a.ino()) != (b.dev(), b.ino()) {
+            log::warn!("SECURITY: {wap}: its host path does not name the file checked; not started");
+            return None;
+        }
         let program = super::vfs_package::program_in_package(&package, program)?;
         Some(ProgramFile::InPackage { package, program })
     }

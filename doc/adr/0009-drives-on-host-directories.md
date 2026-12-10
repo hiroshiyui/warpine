@@ -61,7 +61,6 @@ Help and message files and the profiles already read through the backends.
 - the program a child process runs (its argv; the child opens it again through its own drives);
 - Landlock's rules for a package's grants;
 - path comparisons (`same_entry`, the guarded and hidden folders);
-- a `.WAP` named from outside its package (`program_in_package`, passed on to the child as a path);
-- the bus launcher's scan of `C:\WARPINE\APPS` (a process of its own, with its own drive manager).
+- a `.WAP` named from outside its package (`program_in_package`, passed on to the child as a path). Its canonical path must name the file opened beneath the drive's root (the same device and inode), so a link swapped in before the check leads nowhere. A swap between the check and the child's own open is left (`doc/TODOs.md`).
 
-`doc/TODOs.md` keeps the last two.
+The bus launcher's scan of `C:\WARPINE\APPS` (`package_files`, `provider_in`) lists and reads the packages through the drive too: through its own drive manager in the launcher, and through the shared one in a program, each package read after the drive manager's lock.

@@ -69,28 +69,37 @@ pub fn is_package_file(file: &str) -> bool {
     file.len() > 4 && file.is_char_boundary(file.len() - 4) && file[file.len() - 4..].eq_ignore_ascii_case(".wap")
 }
 
-/// The OS/2 path of the program that provides `name`: the Workplace Shell
-/// for its services, else the first package in `apps` (the host folder of
-/// [`APPS_DIR`]), by file name, whose manifest's `[bus] provides` lists it.
-pub fn provider_in(apps: Option<&Path>, name: &str) -> Option<String> {
-    if SHELL_SERVICES.contains(&name) { return Some(crate::loader::pmwp_objects::SHELL_PROGRAM.to_string()); }
-    let dir = apps?;
-    let mut files: Vec<String> = std::fs::read_dir(dir).ok()?.flatten()
-        .filter(|e| e.file_type().is_ok_and(|t| t.is_file()))
-        .filter_map(|e| e.file_name().into_string().ok())
-        .filter(|f| is_package_file(f) && !f.contains(['\\', ';']))
-        .take(MAX_PROVIDER_SCAN).collect();
+/// The packages installed in [`APPS_DIR`]: their file names, sorted, at
+/// most [`MAX_PROVIDER_SCAN`], listed through the drive (ADR-0009 addendum
+/// 2026-12-10: no host path is opened).
+pub fn package_files(drives: &mut crate::loader::vfs::DriveManager) -> Vec<String> {
+    use crate::loader::vfs::FileAttribute;
+    let mut files = Vec::new();
+    let Ok((handle, first)) = drives.find_first(&format!("{APPS_DIR}\\*"), FileAttribute::NORMAL, 1) else { return files };
+    let mut entry = Some(first);
+    while let Some(e) = entry.take() {
+        if is_package_file(&e.name) && !e.name.contains(['\\', ';']) { files.push(e.name); }
+        if files.len() >= MAX_PROVIDER_SCAN { break; }
+        entry = drives.find_next(handle).ok();
+    }
+    let _ = drives.find_close(handle);
     files.sort();
-    // At most a package's largest size read from each.
-    files.into_iter().find(|f| {
-        use std::io::Read;
-        let max = crate::wap::zip::MAX_TOTAL_SIZE;
-        let mut data = Vec::new();
-        let read = std::fs::File::open(dir.join(f)).and_then(|h| h.take(max + 1).read_to_end(&mut data));
-        read.is_ok() && data.len() as u64 <= max
-            && crate::loader::vfs_package::PackageBackend::new(data).ok().and_then(|p| p.manifest().ok())
-                .is_some_and(|m| m.bus.provides.iter().any(|p| p == name))
-    }).map(|f| format!("{APPS_DIR}\\{f}"))
+    files
+}
+
+/// The OS/2 path of the program that provides `name`: the Workplace Shell
+/// for its services, else the first of the installed packages `files` (by
+/// file name, [`package_files`]) whose manifest's `[bus] provides` lists
+/// it, each read through the drive by `read` (an OS/2 path, at most a
+/// package's largest size).
+pub fn provider_in(files: &[String], read: impl Fn(&str, usize) -> Option<Vec<u8>>, name: &str) -> Option<String> {
+    if SHELL_SERVICES.contains(&name) { return Some(crate::loader::pmwp_objects::SHELL_PROGRAM.to_string()); }
+    let max = crate::wap::zip::MAX_TOTAL_SIZE as usize;
+    files.iter().map(|f| format!("{APPS_DIR}\\{f}")).find(|path| {
+        read(path, max).and_then(|data| crate::loader::vfs_package::PackageBackend::new(data).ok())
+            .and_then(|p| p.manifest().ok())
+            .is_some_and(|m| m.bus.provides.iter().any(|p| p == name))
+    })
 }
 
 /// What the launcher may start.
@@ -133,7 +142,7 @@ impl Limits {
 /// until the broker closes it; the process's exit code.
 pub fn run(session: &Path, conn: Conn) -> i32 {
     let conn = Arc::new(conn);
-    let drives = drive_c(crate::loader::vfs::DriveManager::default_drive_c_path());
+    let mut drives = drive_c(crate::loader::vfs::DriveManager::default_drive_c_path());
     let Ok(exe) = std::env::current_exe() else { return 1 };
     let mut limits = Limits::default();
     loop {
@@ -144,8 +153,7 @@ pub fn run(session: &Path, conn: Conn) -> i32 {
         };
         let Ok(LaunchMsg::Start { name }) = LaunchMsg::decode(&packet) else { return 1 };
         // Looked up at each request: packages come and go while it runs.
-        let apps = drives.resolve_to_host_path(APPS_DIR);
-        let code = launch(&name, apps.as_deref(), &drives, &exe, session, &mut limits, Some(&conn));
+        let code = launch(&name, &mut drives, &exe, session, &mut limits, Some(&conn));
         if conn.send(&LaunchMsg::Result { name, code }.encode(), None).is_err() { return 0; }
     }
 }
@@ -162,10 +170,11 @@ fn drive_c(path: PathBuf) -> crate::loader::vfs::DriveManager {
 }
 
 /// Start the provider of `name`; the answer's code.
-fn launch(name: &str, apps: Option<&Path>, drives: &crate::loader::vfs::DriveManager, exe: &Path, session: &Path,
+fn launch(name: &str, drives: &mut crate::loader::vfs::DriveManager, exe: &Path, session: &Path,
           limits: &mut Limits, broker: Option<&Arc<Conn>>) -> u32 {
     if !proto::valid_bus_name(name) { return proto::LAUNCH_NONE; }
-    let Some(program) = provider_in(apps, name) else { return proto::LAUNCH_NONE };
+    let files = if SHELL_SERVICES.contains(&name) { Vec::new() } else { package_files(drives) };
+    let Some(program) = provider_in(&files, |p, max| drives.read_whole_file(p, max).ok(), name) else { return proto::LAUNCH_NONE };
     let Some(host) = drives.resolve_to_host_path(&program).filter(|p| p.is_file()) else { return proto::LAUNCH_NONE };
     let now = Instant::now();
     match limits.admit(&program, now) {
@@ -249,11 +258,17 @@ mod tests {
     /// manifest lists; nothing else is provided.
     #[test]
     fn providers_are_found_by_name() {
-        assert_eq!(provider_in(None, "org.warpine.Notifications").as_deref(), Some(crate::loader::pmwp_objects::SHELL_PROGRAM));
+        let none = |_: &str, _: usize| None;
+        assert_eq!(provider_in(&[], none, "org.warpine.Notifications").as_deref(), Some(crate::loader::pmwp_objects::SHELL_PROGRAM));
         let dir = tempfile::tempdir().unwrap();
-        assert_eq!(provider_in(Some(dir.path()), "org.example.calc"), None);
-        std::fs::write(dir.path().join("JUNK.WAP"), b"not a package").unwrap();
-        assert_eq!(provider_in(Some(dir.path()), "org.example.calc"), None);
+        let mut drives = drive_c(dir.path().to_path_buf());
+        assert!(package_files(&mut drives).is_empty(), "no APPS folder");
+        std::fs::create_dir_all(dir.path().join("WARPINE/APPS")).unwrap();
+        std::fs::write(dir.path().join("WARPINE/APPS/JUNK.WAP"), b"not a package").unwrap();
+        std::fs::write(dir.path().join("WARPINE/APPS/README.TXT"), b"x").unwrap();
+        let files = package_files(&mut drives);
+        assert_eq!(files, ["JUNK.WAP"], "packages only, through the drive");
+        assert_eq!(provider_in(&files, |p, max| drives.read_whole_file(p, max).ok(), "org.example.calc"), None);
         assert!(is_package_file("calc.wap") && !is_package_file(".wap") && !is_package_file("calc.exe"));
     }
 
@@ -261,14 +276,14 @@ mod tests {
     #[test]
     fn nothing_is_started_for_a_name_nobody_provides() {
         let dir = tempfile::tempdir().unwrap();
-        let drives = drive_c(dir.path().to_path_buf());
+        let mut drives = drive_c(dir.path().to_path_buf());
         assert!(drives.resolve_to_host_path("C:\\").is_some(), "drive C mounted");
         let mut l = Limits::default();
         let exe = PathBuf::from("/nonexistent");
-        assert_eq!(launch("not a name", None, &drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
-        assert_eq!(launch("org.example.calc", Some(dir.path()), &drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
+        assert_eq!(launch("not a name", &mut drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
+        assert_eq!(launch("org.example.calc", &mut drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
         // The Shell, not installed on this drive C.
-        assert_eq!(launch("org.warpine.Shell", None, &drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
+        assert_eq!(launch("org.warpine.Shell", &mut drives, &exe, dir.path(), &mut l, None), proto::LAUNCH_NONE);
         assert!(l.recent.is_empty());
     }
 }

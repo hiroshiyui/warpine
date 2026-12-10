@@ -92,9 +92,6 @@ pub struct BusState {
 /// (decision 7: 15 s), and how often it calls again meanwhile.
 pub const ACTIVATION_TIMEOUT: Duration = Duration::from_secs(15);
 const ACTIVATION_POLL: Duration = Duration::from_millis(100);
-/// Where installed packages are (ADR-0165, step 5).
-use crate::bus::launcher::APPS_DIR;
-
 
 /// The most values one encoding or freeing walks (the broker's bound).
 fn steps_budget() -> usize { types::MAX_CHECK_STEPS }
@@ -276,8 +273,12 @@ impl super::Loader {
     /// Workplace Shell for its services, else the first installed package
     /// (by file name) whose manifest's `[bus] provides` lists it.
     fn bus_provider(&self, name: &str) -> Option<String> {
-        let apps = self.shared.drive_mgr.lock_or_recover().resolve_to_host_path(APPS_DIR);
-        crate::bus::launcher::provider_in(apps.as_deref(), name)
+        // Listed under the drive manager's lock, each package read after it
+        // (ADR-0168), through the drive (ADR-0009 addendum 2026-12-10).
+        let files = crate::bus::launcher::package_files(&mut self.shared.drive_mgr.lock_or_recover());
+        crate::bus::launcher::provider_in(&files, |p, max| {
+            crate::loader::vfs::read_whole_file_unlocked(&self.shared.drive_mgr, p, max).ok()
+        }, name)
     }
 
     /// Start `program` for activation, unless the one started before
